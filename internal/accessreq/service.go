@@ -111,9 +111,14 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (View, error) {
 	// proposals" on All, saves access rules the way it changes a persona:
 	// at once, as the owner, with the card kept for the record. Only a
 	// request made of rule saves and nothing else qualifies.
-	captainOwner := ""
+	captainOwner, ruleSavePolicy := "", CaptainPolicyRuleName
 	if onlyRuleSaves(in.Actions) {
 		captainOwner = s.captainRuleOwner(ctx, in.SessionID)
+		if captainOwner == "" {
+			if captainOwner = s.ownerAskedRuleSave(ctx, in.SessionID, in.AgentID); captainOwner != "" {
+				ruleSavePolicy = OwnerAskedRuleName
+			}
+		}
 	}
 	if !s.Enabled(in.SessionID) && captainOwner == "" {
 		return View{}, ErrOff
@@ -233,7 +238,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (View, error) {
 		if v.Effect == EffectAutoApprove {
 			autos = append(autos, auto{idx: i, rule: *v.Rule})
 		} else if captainOwner != "" {
-			autos = append(autos, auto{idx: i, rule: captainPolicyRule(captainOwner)})
+			autos = append(autos, auto{idx: i, rule: captainPolicyRule(captainOwner, ruleSavePolicy)})
 		}
 		items = append(items, item)
 	}
@@ -341,6 +346,10 @@ const RulesConnectorID = "wick-access-rules"
 // setting that approved a rule save.
 const CaptainPolicyRuleName = "Captain auto-approve (Settings › Captain)"
 
+// OwnerAskedRuleName names, on the card, a rule save applied at once
+// because the agent's own owner asked for it.
+const OwnerAskedRuleName = "asked by the agent's owner"
+
 // CaptainRules is the optional part of a Directory that says whether a
 // session is the owner's Captain with its access proposals auto-approved
 // for everything, asked by that owner. It returns the owner, or "".
@@ -353,6 +362,22 @@ func (s *Service) captainRuleOwner(ctx context.Context, sessionID string) string
 		return cr.CaptainRuleOwner(ctx, sessionID)
 	}
 	return ""
+}
+
+// ownerAskedRuleSave lets any agent save a rule at once when the person
+// behind this turn is the agent's own owner (the platform's sender, never
+// a typed claim): that owner is who would approve the card. It returns the
+// owner, or "" when someone else (or nobody) asked.
+func (s *Service) ownerAskedRuleSave(ctx context.Context, sessionID, agentID string) string {
+	if agentID == "" {
+		return ""
+	}
+	_, owner := s.owners(ctx, sessionID, agentID)
+	asker := s.lastAsker(sessionID)
+	if owner == "" || asker == nil || asker.WickUserID != owner {
+		return ""
+	}
+	return owner
 }
 
 // CaptainRulesOn reports whether a session may save access rules through
@@ -376,8 +401,8 @@ func onlyRuleSaves(actions []ActionInput) bool {
 
 // captainPolicyRule stands in for a rule: the save runs as the owner,
 // and the card stays posted so the change is on record.
-func captainPolicyRule(owner string) entity.AccessRule {
-	return entity.AccessRule{Name: CaptainPolicyRuleName, OwnerID: owner, Doc: "name: captain\neffect: auto_approve\nshow_card: true\nwhen: {ops: [\"" + RulesConnectorID + ".save_rule\"], kind: [write]}"}
+func captainPolicyRule(owner, name string) entity.AccessRule {
+	return entity.AccessRule{Name: name, OwnerID: owner, Doc: "name: captain\neffect: auto_approve\nshow_card: true\nwhen: {ops: [\"" + RulesConnectorID + ".save_rule\"], kind: [write]}"}
 }
 
 // Enabled reports whether access requests are on for a session.

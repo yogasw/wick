@@ -75,11 +75,39 @@ func TestCaptainPolicyOffStaysOff(t *testing.T) {
 }
 
 func TestCaptainPolicyRuleDocIsValid(t *testing.T) {
-	d, err := ParseRule(captainPolicyRule("owner-a").Doc)
+	d, err := ParseRule(captainPolicyRule("owner-a", CaptainPolicyRuleName).Doc)
 	if err != nil {
 		t.Fatalf("captain policy rule doc does not parse: %v", err)
 	}
 	if !d.ShowCard {
 		t.Fatal("captain policy rule must keep the card")
+	}
+}
+
+// Any agent saves a rule at once when its own owner asked in this turn;
+// asked by someone else, the card waits as before.
+func TestOwnerAskedRuleSaveAppliesAtOnce(t *testing.T) {
+	e := captainEnv(t, false)
+	d := e.svc.dir.(captainDir)
+	d.askers = map[string]*Asker{"sess-1": {ID: "U-TEST-1", Channel: "slack", WickUserID: "owner-a"}}
+	e.svc.dir = d
+	v, err := e.svc.Create(context.Background(), CreateInput{SessionID: "sess-1", AgentID: "agent-1", Reason: "owner asked",
+		Actions: []ActionInput{act(RulesConnectorID, "save_rule", map[string]any{"project_id": "proj-9", "doc": "name: x"})}})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if len(e.cat.runs) != 1 || e.cat.runs[0].user != "owner-a" || !strings.Contains(v.Items[0].DecidedBy, OwnerAskedRuleName) {
+		t.Fatalf("runs = %+v item = %+v", e.cat.runs, v.Items[0])
+	}
+
+	d.askers = map[string]*Asker{"sess-1": {ID: "U-TEST-2", Channel: "slack", WickUserID: "someone-else"}}
+	e2 := captainEnv(t, false)
+	e2.svc.dir = d
+	if _, err := e2.svc.Create(context.Background(), CreateInput{SessionID: "sess-1", AgentID: "agent-1", Reason: "not the owner",
+		Actions: []ActionInput{act(RulesConnectorID, "save_rule", map[string]any{"project_id": "proj-9", "doc": "name: x"})}}); err != ErrOff {
+		t.Fatalf("someone else asked = %v, want ErrOff (no card in a project with requests off)", err)
+	}
+	if len(e2.cat.runs) != 0 {
+		t.Fatalf("ran without the owner: %+v", e2.cat.runs)
 	}
 }
