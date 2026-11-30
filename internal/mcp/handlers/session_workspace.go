@@ -84,13 +84,13 @@ func WickSessionWorkspace(
 	case "list":
 		sessionWorkspaceList(w, req, rsp, svc, layout, sessionID, r, tagIDs, user.IsAdmin())
 	case "add":
-		sessionWorkspaceAdd(w, r, req, rsp, svc, layout, asks, askAllowed, sessionID, args, tagIDs, user.IsAdmin())
+		sessionWorkspaceAdd(w, r, req, rsp, svc, layout, asks, askAllowed, sessionID, args, tagIDs, user.IsAdmin(), user.ID)
 	case "duplicate":
 		sessionWorkspaceDuplicate(w, req, rsp, svc, layout, sessionID, args)
 	case "configure":
 		sessionWorkspaceConfigure(w, r, req, rsp, svc, layout, asks, askAllowed, sessionID, args)
 	case "set_config":
-		sessionWorkspaceSetConfig(w, req, rsp, svc, layout, sessionID, args)
+		sessionWorkspaceSetConfig(w, req, rsp, svc, layout, sessionID, args, user.ID)
 	case "test":
 		sessionWorkspaceTest(w, r, req, rsp, svc, layout, sessionID, args, user)
 	case "set_expiry":
@@ -198,7 +198,7 @@ func sessionWorkspaceList(w http.ResponseWriter, req RPCRequest, rsp Responder, 
 	writeWorkspaceResult(w, req, rsp, out)
 }
 
-func sessionWorkspaceAdd(w http.ResponseWriter, r *http.Request, req RPCRequest, rsp Responder, svc *connectors.Service, layout agentconfig.Layout, asks askuser.Asker, askAllowed func(string) (bool, string), sessionID string, args map[string]any, tagIDs []string, isAdmin bool) {
+func sessionWorkspaceAdd(w http.ResponseWriter, r *http.Request, req RPCRequest, rsp Responder, svc *connectors.Service, layout agentconfig.Layout, asks askuser.Asker, askAllowed func(string) (bool, string), sessionID string, args map[string]any, tagIDs []string, isAdmin bool, userID string) {
 	baseKey := strings.TrimSpace(argString(args, "base_key"))
 	if baseKey == "" {
 		rsp.ToolError(w, req.ID, "base_key is required (call action=list to see available_bases)", sessionWorkspaceToolName)
@@ -249,7 +249,7 @@ func sessionWorkspaceAdd(w http.ResponseWriter, r *http.Request, req RPCRequest,
 	// asking the user for config the agent is about to overwrite is only
 	// a form to click through.
 	if len(vals) > 0 {
-		keys, err := storeSessionConfig(svc, layout, sessionID, inst.ID, specByKey, vals)
+		keys, err := storeSessionConfigAs(svc, layout, sessionID, inst.ID, specByKey, vals, userID)
 		if err != nil {
 			rsp.ToolError(w, req.ID, err.Error(), sessionWorkspaceToolName)
 			return
@@ -393,7 +393,7 @@ func sessionWorkspaceConfigure(w http.ResponseWriter, r *http.Request, req RPCRe
 // never flows through the agent; a plaintext secret is master-encrypted
 // server-side as a fallback. Unknown keys are rejected so a typo can't
 // silently no-op.
-func sessionWorkspaceSetConfig(w http.ResponseWriter, req RPCRequest, rsp Responder, svc *connectors.Service, layout agentconfig.Layout, sessionID string, args map[string]any) {
+func sessionWorkspaceSetConfig(w http.ResponseWriter, req RPCRequest, rsp Responder, svc *connectors.Service, layout agentconfig.Layout, sessionID string, args map[string]any, userID string) {
 	cid := strings.TrimSpace(argString(args, "connector_id"))
 	if cid == "" {
 		rsp.ToolError(w, req.ID, "connector_id is required (the session instance to configure)", sessionWorkspaceToolName)
@@ -431,7 +431,7 @@ func sessionWorkspaceSetConfig(w http.ResponseWriter, req RPCRequest, rsp Respon
 		}
 	}
 
-	applied, err := storeSessionConfig(svc, layout, sessionID, inst.ID, specByKey, values)
+	applied, err := storeSessionConfigAs(svc, layout, sessionID, inst.ID, specByKey, values, userID)
 	if err != nil {
 		rsp.ToolError(w, req.ID, err.Error(), sessionWorkspaceToolName)
 		return
@@ -717,6 +717,15 @@ func openConfigModal(r *http.Request, svc *connectors.Service, layout agentconfi
 //     disk (errors if encryption is disabled on this server).
 //   - non-secret field → stored verbatim.
 func storeSessionConfig(svc *connectors.Service, layout agentconfig.Layout, sessionID, instID string, specByKey map[string]entity.Config, values map[string]string) ([]string, error) {
+	return storeSessionConfigAs(svc, layout, sessionID, instID, specByKey, values, "")
+}
+
+// storeSessionConfigAs is storeSessionConfig for a known caller. A
+// per-user wick_enc_ token the caller relays is opened with the caller's
+// key and stored as a master (wick_cenc_) token instead: the instance is
+// shared by the session, and an approved call runs as the approver,
+// whose key could never open a token made for someone else.
+func storeSessionConfigAs(svc *connectors.Service, layout agentconfig.Layout, sessionID, instID string, specByKey map[string]entity.Config, values map[string]string, userID string) ([]string, error) {
 	toStore := make(map[string]string, len(values))
 	for k, v := range values {
 		sp, ok := specByKey[k]
@@ -725,6 +734,17 @@ func storeSessionConfig(svc *connectors.Service, layout agentconfig.Layout, sess
 		}
 		if strings.ContainsRune(v, 0) {
 			return nil, fmt.Errorf("config %q: value must not contain a NUL byte", k)
+		}
+		if userID != "" && enc.IsToken(v) && !enc.IsMasterToken(v) {
+			if e := svc.Enc(); e != nil && !e.Disabled() {
+				plain, err := e.DecryptValue(v, userID)
+				if err != nil {
+					return nil, fmt.Errorf("config %q: this wick_enc_ token does not open with your key (was it made for another user?): %w", k, err)
+				}
+				if v, err = e.EncryptMaster(plain); err != nil {
+					return nil, fmt.Errorf("config %q: encrypt: %w", k, err)
+				}
+			}
 		}
 		if sp.IsSecret && !enc.IsMasterToken(v) && !enc.IsToken(v) {
 			e := svc.Enc()

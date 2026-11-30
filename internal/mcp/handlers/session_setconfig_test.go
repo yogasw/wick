@@ -96,3 +96,39 @@ func TestStoreSessionConfig_EmptyAndUnknownSkipped(t *testing.T) {
 		t.Fatalf("applied = %v, want none", applied)
 	}
 }
+
+// A per-user token the caller relays is stored as a master token, so a
+// call an approver runs with their own key can still open it.
+func TestStoreSessionConfigAs_UserTokenBecomesMaster(t *testing.T) {
+	layout, sid := newTestLayout(t)
+	inst, err := sessionworkspace.Add(layout, sid, sessionworkspace.Instance{BaseKey: "httprest", Label: "T"})
+	if err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	e, err := enc.New(testMasterKeyHex)
+	if err != nil {
+		t.Fatalf("enc.New: %v", err)
+	}
+	svc := connectors.NewService(nil)
+	svc.SetEnc(e)
+	const caller = "00000000-0000-0000-0000-00000000000a"
+	tok, err := e.EncryptValue("user-secret", caller)
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	if _, err := storeSessionConfigAs(svc, layout, sid, inst.ID, specMap(), map[string]string{"api_key": tok}, caller); err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	got, _, _ := sessionworkspace.Get(layout, sid, inst.ID)
+	if !enc.IsMasterToken(got.Config["api_key"]) {
+		t.Fatalf("user token not converted: %q", got.Config["api_key"])
+	}
+	if plain, err := e.DecryptMaster(got.Config["api_key"]); err != nil || plain != "user-secret" {
+		t.Fatalf("master token opens to %q, %v", plain, err)
+	}
+	// A token made for someone else is refused, not stored.
+	other, _ := e.EncryptValue("x", "00000000-0000-0000-0000-00000000000b")
+	if _, err := storeSessionConfigAs(svc, layout, sid, inst.ID, specMap(), map[string]string{"api_key": other}, caller); err == nil {
+		t.Fatal("token of another user accepted")
+	}
+}
