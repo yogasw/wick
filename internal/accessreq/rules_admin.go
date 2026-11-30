@@ -2,6 +2,8 @@ package accessreq
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/yogasw/wick/internal/entity"
 )
@@ -85,4 +87,44 @@ func (s *Service) Simulate(ctx context.Context, a Action, destructive bool) (Sim
 		out.Rule = v.Rule.Name
 	}
 	return out, nil
+}
+
+// SessionRule is one rule as the agent of a session reads it: what it
+// says, never who owns it.
+type SessionRule struct {
+	ID        string    `json:"rule_id"`
+	Name      string    `json:"name"`
+	Effect    string    `json:"effect"`
+	Rev       int       `json:"rev"`
+	Disabled  bool      `json:"disabled,omitempty"`
+	Simulate  bool      `json:"simulate,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+	YAML      string    `json:"yaml"`
+}
+
+// SessionRules lists, read-only, the rules of the project a session
+// belongs to, so its agent can check them before proposing a change.
+// Reading never lets an agent change a rule: saving still goes through
+// save_rule and a person's approval.
+func (s *Service) SessionRules(ctx context.Context, sessionID string) (string, []SessionRule, error) {
+	pid := s.sessionProject(sessionID)
+	if pid == "" {
+		return "", nil, errors.New("this session belongs to no project, so no project rule covers it")
+	}
+	rules, err := s.store.rules(ctx)
+	if err != nil {
+		return pid, nil, err
+	}
+	out := []SessionRule{}
+	for _, r := range rules {
+		if r.ProjectID != pid {
+			continue
+		}
+		sr := SessionRule{ID: r.ID, Name: r.Name, Effect: r.Effect, Rev: r.Rev, Disabled: r.Disabled, Simulate: r.Simulate, UpdatedAt: r.UpdatedAt, YAML: r.Doc}
+		if d, err := ParseRule(r.Doc); err == nil {
+			sr.YAML = d.YAML()
+		}
+		out = append(out, sr)
+	}
+	return pid, out, nil
 }

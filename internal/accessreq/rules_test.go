@@ -357,3 +357,28 @@ func TestRuleShowCardKeepsCard(t *testing.T) {
 		t.Fatal("show_card accepted on require")
 	}
 }
+
+// A session's agent reads its own project's rules, with the YAML and the
+// id it needs to propose a change, and nothing of another project.
+func TestSessionRulesReadsOwnProjectOnly(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	saveRule(t, e, "owner-a", stagingAuto)
+	if _, err := e.svc.SaveProjectRule(ctx, "owner-a", "proj-other", "", "name: elsewhere\neffect: require\nwhen: {ops: [x.*]}", "test"); err != nil {
+		t.Fatalf("save other: %v", err)
+	}
+	pid, rules, err := e.svc.SessionRules(ctx, "sess-1")
+	if err != nil {
+		t.Fatalf("rules: %v", err)
+	}
+	if pid != "proj-1" || len(rules) != 1 {
+		t.Fatalf("project %q rules %+v", pid, rules)
+	}
+	r := rules[0]
+	if r.ID == "" || r.Rev != 1 || r.Effect != EffectAutoApprove || !strings.Contains(r.YAML, "name:") {
+		t.Fatalf("rule = %+v", r)
+	}
+	if _, _, err := e.svc.SessionRules(ctx, ""); err == nil {
+		t.Fatal("a session with no project read rules")
+	}
+}

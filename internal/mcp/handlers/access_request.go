@@ -59,14 +59,14 @@ func AccessRequestDescriptor() ToolDescriptor {
 			"after=<id or key>: the card can be approved any time but runs only after that request finished OK, and is skipped when it did not. " +
 			"A create that repeats a pending request's tool and target is refused with how to replace it; pass force=true only to keep both cards on purpose. " +
 			"Every turn opens with an [access requests] line listing this session's requests, so check it before filing. " +
-			"action=list shows every request of this session, action=status reads one, action=cancel withdraws one. " +
+			"action=list shows every request of this session, action=status reads one, action=cancel withdraws one, action=rules reads this project's access rules (rule_id, rev, YAML; read-only). " +
 			"Do not post the payload or a \"card X ran\" message to the thread yourself: the card shows the summary, a payload file and the result. " +
 			"When you tell the person, keep it to one line (\"waiting for approval\"): never repeat the request id, who can approve, the params or config_override; the card already shows them.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"action": map[string]any{"type": "string", "enum": []string{"create", "status", "cancel", "list"},
-					"description": "create (default), list, status or cancel."},
+				"action": map[string]any{"type": "string", "enum": []string{"create", "status", "cancel", "list", "rules"},
+					"description": "create (default), list, status, cancel, or rules (read this project's access rules: rule_id, rev, YAML)."},
 				"key":        map[string]any{"type": "string", "description": "create: a stable name for this plan step, e.g. \"deploy-step-2\". The same key again replaces the untouched earlier card (v2) or follows the one that already ran."},
 				"supersedes": map[string]any{"type": "string", "description": "create: id (or key) of an untouched request of this session that this one replaces."},
 				"after":      map[string]any{"type": "string", "description": "create: id or key of a request of this session that must finish OK before this one runs."},
@@ -128,8 +128,20 @@ func WickRequestAccess(w http.ResponseWriter, r *http.Request, req RPCRequest, r
 		}
 		writeAccessResult(w, req, rsp, map[string]any{"request_id": v.ID, "status": accessreq.StatusCancelled}, err)
 		return
+	case "rules":
+		rl, ok := AccessRequests.(interface {
+			SessionRules(ctx context.Context, sessionID string) (string, []accessreq.SessionRule, error)
+		})
+		if !ok {
+			rsp.ToolError(w, req.ID, "reading rules is not available on this wick", accessRequestTool)
+			return
+		}
+		pid, rules, err := rl.SessionRules(ctx, sessionID)
+		writeAccessResult(w, req, rsp, map[string]any{"project_id": pid, "rules": rules,
+			"note": "Read-only. To change one, propose save_rule with its rule_id (a person approves it)."}, err)
+		return
 	default:
-		rsp.ToolError(w, req.ID, "action must be create, list, status or cancel", accessRequestTool)
+		rsp.ToolError(w, req.ID, "action must be create, list, status, cancel or rules", accessRequestTool)
 		return
 	}
 	raw, _ := args["actions"].([]any)
