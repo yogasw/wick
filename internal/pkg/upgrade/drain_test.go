@@ -75,7 +75,7 @@ func TestWaitSettled(t *testing.T) {
 		// while the one below mutates.
 		var n atomic.Int64
 		n.Store(1)
-		tr.Add(Work{Name: "workflow runs", InFlight: func() int { return int(n.Load()) }})
+		tr.Add(Work{Name: "agent turns", InFlight: func() int { return int(n.Load()) }})
 		go func() {
 			time.Sleep(150 * time.Millisecond)
 			n.Store(0)
@@ -94,7 +94,9 @@ func TestWaitSettled(t *testing.T) {
 	t.Run("new work restarts the window", func(t *testing.T) {
 		tr := &Tracker{}
 		var n atomic.Int64
-		tr.Add(Work{Name: "cron jobs", InFlight: func() int { return int(n.Load()) }})
+		// Agent turns: a kind the default swap checklist waits for (cron jobs
+		// are not waited for by default, see swappolicy.go).
+		tr.Add(Work{Name: "agent turns", InFlight: func() int { return int(n.Load()) }})
 		go func() {
 			// A cron job fires while the drain was already quiet: the window
 			// must start again, not resume where it left off.
