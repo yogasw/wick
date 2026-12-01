@@ -174,6 +174,7 @@ Scopes, with their default (OFF ones need an admin to allow them):
 | `config.read_secret` | **OFF** | other owners' declared secrets — sensitive, shown highlighted |
 | `connectors.read` | allow | list connector instances |
 | `connectors.execute` | allow | the declared connector ops, as the acting user; destructive ops show red |
+| `connectors.unmask` | **OFF** | the declared ops' results reach the plugin decoded (plaintext secrets) — sensitive, shown highlighted |
 | `rest.read` | allow | declared GET paths of wick's API |
 | `rest.write` | **OFF** | declared write paths — destructive |
 | `db.read` | **OFF** | read-only SQL on declared tables |
