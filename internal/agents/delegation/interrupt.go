@@ -64,6 +64,10 @@ func (s *Service) Interrupt(ctx context.Context, delegationID, actorID string, i
 					Msg("delegation.interrupt: row was already terminal but the agent was still alive; killed it")
 			}
 		}
+		// A Run can still be waiting on a row that is already closed (the
+		// Done event was lost). Release it, or it stays in the inflight set
+		// forever and holds a drain on "delegations=1" with nothing to stop.
+		s.cancelInflight(delegationID)
 		return OutcomeAlreadyDone, nil
 	}
 

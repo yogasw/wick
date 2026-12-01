@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -322,16 +323,16 @@ func (h *Handler) servingPayload() map[string]any {
 		}
 	}
 	body := map[string]any{
-		"pid":      os.Getpid(),
-		"commit": h.sys.Commit,
-		"build_time": h.sys.BuildTime,
-		"app_version": h.sys.AppVersion,
+		"pid":          os.Getpid(),
+		"commit":       h.sys.Commit,
+		"build_time":   h.sys.BuildTime,
+		"app_version":  h.sys.AppVersion,
 		"handing_over": upgrade.HandingOver(),
-		"version":  version,
-		"graceful": upgrade.Armed(),
-		"forced":   upgrade.Forced(),
-		"settle":   upgrade.DrainQuiet().String(),
-		"busy":     upgrade.Busy(),
+		"version":      version,
+		"graceful":     upgrade.Armed(),
+		"forced":       upgrade.Forced(),
+		"settle":       upgrade.DrainQuiet().String(),
+		"busy":         upgrade.Busy(),
 		// The same thing in words, for the panel and the confirm dialog.
 		"busy_label": upgrade.BusyHuman(),
 		"swap":       h.pendingSwap(),
@@ -444,9 +445,8 @@ func (h *Handler) ManagerForceSwap(expectedVersion string) (map[string]any, erro
 	if sw.Blocked != "" {
 		return nil, fmt.Errorf("candidate blocked: %s", sw.Blocked)
 	}
-	if _, ok := upgrade.ReadDrainState(h.sys.DataDir); ok {
-		return nil, fmt.Errorf("previous generation still draining; cannot start a third generation")
-	}
+	// A previous generation still draining is handled by requestSwap: the
+	// force is passed on to it and the swap follows once it exits.
 	status, payload := h.requestSwap(true)
 	if status != http.StatusOK {
 		return nil, fmt.Errorf("%v", payload["error"])
@@ -466,6 +466,32 @@ func (h *Handler) requestSwap(forced bool) (int, map[string]any) {
 		log.Warn().Strs("interrupting", busy).
 			Msg("swap now: forced — running work will be cut off")
 		upgrade.ForceDrain()
+		// The swap can be blocked by an OLDER generation, not by this
+		// process: at most two may exist, and that one answers no requests.
+		// Setting the flag here alone left it waiting while the click
+		// reported success. Pass the force on to it; the auto-swap watcher
+		// starts this handover once it has exited, and the flag set above
+		// keeps that handover forced too.
+		if st, ok := upgrade.ReadDrainState(h.sys.DataDir); ok {
+			if err := upgrade.RequestDrainForce(h.sys.DataDir, st.PID); err != nil {
+				upgrade.ClearForce()
+				return http.StatusInternalServerError, map[string]any{
+					"ok": false, "error": "could not reach the previous process (pid " + strconv.Itoa(st.PID) + "): " + err.Error(),
+				}
+			}
+			log.Warn().Int("previous_pid", st.PID).Strs("previous_outstanding", st.Outstanding).
+				Msg("swap now: forced — told the previous generation to stop waiting")
+			to := ""
+			if sw := h.pendingSwap(); sw.Pending {
+				to = sw.To
+			}
+			upgrade.SetAutoSwap(upgrade.AutoSwap{State: "previous_draining", To: to})
+			return http.StatusOK, map[string]any{
+				"ok": true, "forced": true, "previous_pid": st.PID,
+				"message": "The previous process (pid " + strconv.Itoa(st.PID) + ") was still finishing " +
+					strings.Join(st.Outstanding, ", ") + ". It has been told to stop waiting; the swap starts as soon as it exits.",
+			}
+		}
 	} else {
 		log.Info().Strs("outstanding", busy).Msg("swap now: handover requested from the admin UI")
 	}
@@ -506,6 +532,11 @@ func (h *Handler) requestSwap(forced bool) (int, map[string]any) {
 			note := "A handover is already underway — nothing new to start."
 			if forced {
 				note = "A handover is already underway; it will now hand over without waiting for the work above."
+			}
+			if strings.Contains(msg, "parent hasn't exited") {
+				// Not this process's handover: an older generation is still
+				// draining, and the swap waits for it to exit.
+				note = "The previous process is still finishing its work; the swap starts as soon as it exits. Force swap stops it waiting."
 			}
 			return http.StatusOK, map[string]any{
 				"ok": true, "forced": forced, "already": true, "message": note,

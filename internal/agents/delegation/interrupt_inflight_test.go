@@ -42,3 +42,17 @@ func TestInterruptInflightNoopWhenIdle(t *testing.T) {
 		t.Fatalf("kills = %v, want none", k)
 	}
 }
+
+// A row already closed while its Run still waits (the Done event was lost)
+// must still release that waiter, or the drain counts it forever.
+func TestInterruptInflightReleasesWaiterOfClosedRow(t *testing.T) {
+	s, r, _ := newService(t)
+	seedDelegation(t, r, "d1", "root-1", entity.DelegationDone, 1)
+	released := false
+	s.trackInflight("d1", func() { released = true })
+
+	s.InterruptInflight(context.Background())
+	if !released {
+		t.Fatal("waiter of an already-closed delegation was not released")
+	}
+}

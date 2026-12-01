@@ -4973,8 +4973,16 @@ func (s *Server) drainForUpgrade(logger *zerolog.Logger, httpSrv *http.Server, b
 			select {
 			case <-stopPublish:
 				upgrade.ClearDrainState(drainDir)
+				upgrade.ClearDrainForce(drainDir)
 				return
 			case <-t.C:
+				// A Force click lands in the successor, which serves the
+				// page; it addresses the request here by pid.
+				if !upgrade.Forced() && upgrade.DrainForceRequested(drainDir, os.Getpid()) {
+					logger.Warn().Strs("interrupting", upgrade.Busy()).
+						Msg("upgrade: force requested by the successor — not waiting for the work above")
+					upgrade.ForceDrain()
+				}
 				upgrade.PublishDrainState(drainDir, os.Getpid(), drainStarted, upgrade.Busy(), turnSessions(s.agentsPool)...)
 			}
 		}
