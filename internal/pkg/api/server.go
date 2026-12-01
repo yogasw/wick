@@ -4610,6 +4610,16 @@ func (s *Server) Run(ctx context.Context, port int) error {
 		}()
 	}
 
+	// The swap checklist lives in the user config; read on every check so a
+	// change saved in the successor reaches a process that is draining.
+	upgrade.SetSwapWaitForSource(func() []string {
+		cfg, err := userconfig.Load(appname.Resolve())
+		if err != nil || cfg.SwapWaitFor == nil {
+			return nil
+		}
+		return *cfg.SwapWaitFor
+	})
+
 	s.httpInflight = newHTTPInflight()
 	// A request being handled is work: declare it so the drain waits for it.
 	upgrade.RegisterDetailed("http requests", s.httpInflight.Count, s.httpInflight.Names)
@@ -5022,6 +5032,9 @@ func (s *Server) drainForUpgrade(logger *zerolog.Logger, httpSrv *http.Server, b
 	if len(left) > 0 {
 		logger.Warn().Strs("still_running", left).
 			Msg("upgrade: drain cap reached — exiting with work still running (it will be interrupted)")
+	} else if rest := upgrade.Busy(); len(rest) > 0 {
+		logger.Warn().Strs("cut_off", rest).Strs("waited_for", upgrade.SwapWaitFor()).
+			Msg("upgrade: settled — work the swap checklist does not wait for is cut off")
 	} else {
 		logger.Info().Msg("upgrade: settled — nothing is still running")
 	}

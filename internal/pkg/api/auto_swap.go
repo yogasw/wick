@@ -35,8 +35,8 @@ const autoSwapInterval = 15 * time.Second
 //     half-written file is never executed,
 //   - no work that could be disrupted is in flight.
 //
-// Linux and macOS can keep agent turns alive in the draining predecessor, so
-// only workflow, cron and connector work blocks there. On Termux/Android,
+// Which work blocks is the operator's swap checklist (upgrade.SwapGroups),
+// agents only by default. On Termux/Android,
 // however, starting the successor while an agent turn is active is the
 // reproducible unsafe path: the daemon can be killed before handover. There,
 // every running turn blocks the automatic trigger.
@@ -65,7 +65,11 @@ func (s *Server) watchBinarySwap(ctx context.Context, runningVersion, runningBui
 		// pool's direct active count is deliberate: the generic drain
 		// tracker omits a turn once it becomes resumable, while the Termux
 		// safety gate must wait until the reply has actually finished.
-		busy := upgrade.BusyKind(false)
+		// What holds the swap is the operator's checklist (see
+		// upgrade.SwapGroups): by default agents only. Once that work is idle
+		// the swap starts, and the outgoing process does not wait for the
+		// unticked kinds either.
+		busy := upgrade.BusyWaited()
 		if wickenv.IsTermux() {
 			busy = upgrade.Busy()
 			if s.agentsPool != nil {
@@ -195,9 +199,8 @@ func (a *autoSwapper) shouldSwap(p daemon.Pending, pending bool, busy []string) 
 		a.seen = p // first sighting, or still being written — wait one more tick
 		return false
 	}
-	// busy here is the UNRESUMABLE work only (see watchBinarySwap): those are
-	// the calls a handover could strand. Agent turns finish in the outgoing
-	// process either way, so they are not consulted.
+	// busy here is the work the swap checklist waits for (see
+	// watchBinarySwap); anything else does not hold the swap back.
 	return len(busy) == 0
 }
 

@@ -42,6 +42,11 @@ type Config struct {
 	// Self-update toggle.
 	AutoUpdate bool `json:"auto_update"`
 
+	// SwapWaitFor lists the kinds of running work a binary swap waits for
+	// (keys of upgrade.SwapGroups). Nil = never saved, use the default
+	// (agents only); an empty list = wait for none of them.
+	SwapWaitFor *[]string `json:"swap_wait_for,omitempty"`
+
 	// Port overrides the HTTP listen port. 0 = use env PORT or default 9425.
 	// Set this in config.json to pin a custom port without touching .env.
 	Port int `json:"port,omitempty"`

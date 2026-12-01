@@ -298,6 +298,7 @@ func (h *Handler) Register(mux *http.ServeMux, sessionMidd *login.Middleware) {
 	mux.Handle("POST /admin/advanced/software-update/swap", admin(h.systemSwapNow))
 	mux.Handle("POST /admin/advanced/software-update/restart", admin(h.systemRestartNow))
 	mux.Handle("POST /admin/advanced/software-update/auto-update", admin(h.systemSetAutoUpdate))
+	mux.Handle("POST /admin/advanced/software-update/swap-wait-for", admin(h.systemSetSwapWaitFor))
 
 	// Variables (app-level configs)
 	mux.Handle("GET /admin/variables", admin(h.variablesPage))

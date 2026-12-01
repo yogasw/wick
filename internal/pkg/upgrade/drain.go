@@ -281,7 +281,11 @@ func (t *Tracker) wait(ctx context.Context, keep func(Work) bool) []string {
 //     moment is not the same as being done, so the counter has to stay at
 //     zero for quiet before this returns, and any new work restarts it.
 //
-// Returns the still-busy descriptions: empty means everything really settled.
+// Only work the swap checklist waits for counts (see BusyWaited); work of an
+// unticked kind is left running and cut off when the process exits.
+//
+// Returns the still-busy descriptions: empty means everything waited for
+// really settled.
 func (t *Tracker) WaitSettled(ctx context.Context, quiet time.Duration) []string {
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
@@ -294,7 +298,7 @@ func (t *Tracker) WaitSettled(ctx context.Context, quiet time.Duration) []string
 			// A human looked at what was running and chose not to wait.
 			return t.Busy()
 		}
-		busy := t.Busy()
+		busy := t.BusyWaited()
 		switch {
 		case len(busy) > 0:
 			since = time.Time{}

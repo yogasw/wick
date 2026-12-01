@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -55,6 +56,13 @@ func (h *Handler) systemPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if cfg, err := userconfig.Load(h.sys.AppName); err == nil {
 		vm.AutoUpdate = cfg.AutoUpdate
+	}
+	waitFor := upgrade.SwapWaitFor()
+	for _, g := range upgrade.SwapGroups {
+		vm.SwapChecklist = append(vm.SwapChecklist, view.SwapCheckItem{
+			Key: g.Key, Label: g.Label, Hint: g.Hint, Default: g.Default,
+			Checked: slices.Contains(waitFor, g.Key),
+		})
 	}
 	if h.sys.Coordinator != nil {
 		st := h.sys.Coordinator.Snapshot()
@@ -553,6 +561,29 @@ func (h *Handler) requestSwap(forced bool) (int, map[string]any) {
 	}
 	upgrade.SetAutoSwap(upgrade.AutoSwap{State: "handing_over", To: to})
 	return http.StatusOK, map[string]any{"ok": true, "forced": forced}
+}
+
+// systemSetSwapWaitFor saves the swap checklist: which kinds of running work
+// a binary swap waits for. Unticked kinds neither hold the automatic swap
+// back nor keep the outgoing process alive.
+func (h *Handler) systemSetSwapWaitFor(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	cfg, err := userconfig.Load(h.sys.AppName)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	keys := upgrade.NormalizeSwapWaitFor(r.Form["wait_for"])
+	cfg.SwapWaitFor = &keys
+	if err := userconfig.Save(h.sys.AppName, cfg); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	log.Info().Strs("wait_for", keys).Msg("swap checklist saved")
+	http.Redirect(w, r, "/admin/advanced/software-update", http.StatusFound)
 }
 
 // systemSetAutoUpdate persists the auto-update toggle into userconfig.
