@@ -77,7 +77,7 @@ type usageSkillsInput struct {
 	Window   string `wick:"desc=Range: today, 7d, 30d, 90d, 1y or all (default all). Ignored when since/until is set."`
 	Since    string `wick:"desc=Start, YYYY-MM-DD (whole day) or YYYY-MM-DDTHH:MM with optional zone. Server timezone when no zone is given."`
 	Until    string `wick:"desc=End, same forms as since. A date alone means the end of that day."`
-	GroupBy  string `wick:"desc=skill (default), agent or person: what one row is."`
+	GroupBy  string `wick:"desc=skill (default), agent, person or provider (claude, codex, omp…): what one row is."`
 	Agent    string `wick:"desc=Only this agent: project id or project name. A project id also lists that project's own skills as available. Non-admin callers are always pinned to their own agent."`
 	People   string `wick:"desc=Comma list of people: user id, or part of a name or email. Narrows to conversations they took part in. Admin only."`
 	Channels string `wick:"desc=Comma list of channels: slack, telegram, ui, rest, workflow…"`

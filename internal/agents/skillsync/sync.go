@@ -44,6 +44,12 @@ func KnownDirs() []string {
 		filepath.Join(home, ".gemini", "skills"),
 		wickDir,
 	}
+	// Provider-registered user-level roots (RegisterSkillRoot), listed
+	// only when they exist like the rest.
+	for d := range registeredGlobalDirs(home) {
+		candidates = append(candidates, d)
+	}
+	sort.Strings(candidates[5:])
 	var out []string
 	seen := map[string]bool{}
 	for _, d := range candidates {
@@ -61,6 +67,9 @@ func KnownDirs() []string {
 // DirLabel returns a short human label for a dir path (e.g. "claude", "codex").
 func DirLabel(dir string) string {
 	home, _ := os.UserHomeDir()
+	if p, ok := registeredGlobalDirs(home)[filepath.Clean(dir)]; ok {
+		return p
+	}
 	rel, err := filepath.Rel(home, dir)
 	if err != nil {
 		return filepath.Base(dir)

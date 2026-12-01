@@ -20,6 +20,10 @@ const (
 	SkillsBySkill  = "skill"
 	SkillsByAgent  = "agent"
 	SkillsByPerson = "person"
+	// SkillsByProvider rows are provider types (claude, codex, omp…).
+	SkillsByProvider = "provider"
+	// SkillNoProvider keys uses recorded before the ledger kept the provider.
+	SkillNoProvider = "(unknown)"
 )
 
 // NoAgent files sessions outside any project.
@@ -98,6 +102,9 @@ type SkillRow struct {
 
 	AgentList  []string `json:"agent_list,omitempty"`
 	PeopleList []string `json:"people_list,omitempty"`
+	// Providers are the provider types (claude, codex, omp, opencode,
+	// wick…) that loaded the skill.
+	Providers []string `json:"providers,omitempty"`
 	// SkillList is the skills an agent or person row used.
 	SkillList []string `json:"skill_list,omitempty"`
 
@@ -118,11 +125,16 @@ type skillAcc struct {
 	agents   map[string]bool
 	people   map[string]bool
 	skills   map[string]bool
-	first    time.Time
-	last     time.Time
+	// providers are the provider types behind the uses.
+	providers map[string]bool
+	first     time.Time
+	last      time.Time
 }
 
-func (a *skillAcc) add(n int, sessionID, agent, person, skill string, first, last time.Time) {
+func (a *skillAcc) add(n int, sessionID, agent, person, skill, provider string, first, last time.Time) {
+	if provider != "" && provider != SkillNoProvider {
+		a.providers[provider] = true
+	}
 	a.uses += n
 	a.sessions[sessionID] = true
 	a.agents[agent] = true
@@ -148,7 +160,7 @@ func (b *Builder) Skills(w Window, sc Scope, opt SkillsOptions) (SkillsReport, e
 
 func (b *Builder) skillsFor(ids []string, w Window, sc Scope, opt SkillsOptions) SkillsReport {
 	switch opt.GroupBy {
-	case SkillsByAgent, SkillsByPerson:
+	case SkillsByAgent, SkillsByPerson, SkillsByProvider:
 	default:
 		opt.GroupBy = SkillsBySkill
 	}
@@ -186,14 +198,17 @@ func (b *Builder) skillsFor(ids []string, w Window, sc Scope, opt SkillsOptions)
 	row := func(key string) *skillAcc {
 		a := rows[key]
 		if a == nil {
-			a = &skillAcc{sessions: map[string]bool{}, agents: map[string]bool{}, people: map[string]bool{}, skills: map[string]bool{}}
+			a = &skillAcc{sessions: map[string]bool{}, agents: map[string]bool{}, people: map[string]bool{}, skills: map[string]bool{}, providers: map[string]bool{}}
 			rows[key] = a
 		}
 		return a
 	}
-	add := func(id, agent, skill, source, person string, n int, first, last time.Time) {
+	add := func(id, agent, skill, source, person, provider string, n int, first, last time.Time) *skillAcc {
 		if person == "" {
 			person = NoPerson
+		}
+		if provider == "" {
+			provider = SkillNoProvider
 		}
 		key := skill
 		switch opt.GroupBy {
@@ -201,6 +216,8 @@ func (b *Builder) skillsFor(ids []string, w Window, sc Scope, opt SkillsOptions)
 			key = agent
 		case SkillsByPerson:
 			key = person
+		case SkillsByProvider:
+			key = provider
 		}
 		if inv, ok := invSource[skill]; ok {
 			source = inv
@@ -213,10 +230,11 @@ func (b *Builder) skillsFor(ids []string, w Window, sc Scope, opt SkillsOptions)
 		if opt.GroupBy == SkillsBySkill && a.source == "" {
 			a.source = source
 		}
-		a.add(n, id, agent, person, skill, first, last)
+		a.add(n, id, agent, person, skill, provider, first, last)
 		out.Uses += n
 		used[skill] = true
 		sessions[id] = true
+		return a
 	}
 
 	for _, id := range ids {
@@ -245,12 +263,30 @@ func (b *Builder) skillsFor(ids []string, w Window, sc Scope, opt SkillsOptions)
 					continue
 				}
 				attributed := 0
+				if opt.GroupBy == SkillsByProvider {
+					// The all-time tally splits by provider or by person,
+					// not both: a provider row has no people.
+					for p, n := range tally.ByProvider {
+						add(id, agent, name, tally.Source, "", p, n, tally.FirstAt, tally.LastAt)
+						attributed += n
+					}
+					if rest := tally.Count - attributed; rest > 0 {
+						add(id, agent, name, tally.Source, "", "", rest, tally.FirstAt, tally.LastAt)
+					}
+					continue
+				}
+				var accs []*skillAcc
 				for person, n := range tally.BySender {
-					add(id, agent, name, tally.Source, person, n, tally.FirstAt, tally.LastAt)
+					accs = append(accs, add(id, agent, name, tally.Source, person, "", n, tally.FirstAt, tally.LastAt))
 					attributed += n
 				}
 				if rest := tally.Count - attributed; rest > 0 {
-					add(id, agent, name, tally.Source, "", rest, tally.FirstAt, tally.LastAt)
+					accs = append(accs, add(id, agent, name, tally.Source, "", "", rest, tally.FirstAt, tally.LastAt))
+				}
+				for _, a := range accs {
+					for p := range tally.ByProvider {
+						a.providers[p] = true
+					}
 				}
 			}
 			continue
@@ -269,7 +305,7 @@ func (b *Builder) skillsFor(ids []string, w Window, sc Scope, opt SkillsOptions)
 			if tally := ss.Skills[ev.Skill]; tally != nil {
 				src = tally.Source
 			}
-			add(id, agent, ev.Skill, src, ev.Sender, 1, ev.At, ev.At)
+			add(id, agent, ev.Skill, src, ev.Sender, ev.Provider, 1, ev.At, ev.At)
 		}
 	}
 	if out.Partial {
@@ -283,6 +319,7 @@ func (b *Builder) skillsFor(ids []string, w Window, sc Scope, opt SkillsOptions)
 			Key: key, Source: a.source, Uses: a.uses,
 			Sessions: len(a.sessions), Agents: len(a.agents), People: countPeople(a.people),
 			AgentList: b.agentLabels(a.agents, names), PeopleList: b.personLabels(a.people),
+			Providers: sortedKeys(a.providers),
 		}
 		if !a.first.IsZero() {
 			r.FirstUsed = a.first.UTC().Format(time.RFC3339)

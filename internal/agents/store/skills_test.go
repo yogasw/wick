@@ -79,16 +79,16 @@ func TestSkillFoldDedupesWithinTurn(t *testing.T) {
 	read := SkillHit{Name: "acme-report", Source: SkillSourceGlobal, Via: SkillViaRead}
 
 	turn := skillTurn{}
-	ss.fold(turn, tool, "user-a", t0)
-	ss.fold(turn, read, "user-a", t0.Add(time.Second))
+	ss.fold(turn, tool, "user-a", "", t0)
+	ss.fold(turn, read, "user-a", "", t0.Add(time.Second))
 	if got := ss.Skills["acme-report"].Count; got != 1 {
 		t.Fatalf("Skill + Read in one turn counted %d, want 1", got)
 	}
-	ss.fold(turn, tool, "user-a", t0.Add(2*time.Second))
+	ss.fold(turn, tool, "user-a", "", t0.Add(2*time.Second))
 	if got := ss.Skills["acme-report"].Count; got != 2 {
 		t.Fatalf("second Skill call counted %d total, want 2", got)
 	}
-	ss.fold(skillTurn{}, read, "user-b", t0.Add(time.Hour))
+	ss.fold(skillTurn{}, read, "user-b", "", t0.Add(time.Hour))
 	tally := ss.Skills["acme-report"]
 	if tally.Count != 3 || tally.BySender["user-a"] != 2 || tally.BySender["user-b"] != 1 {
 		t.Fatalf("tally = %+v, want 3 uses, user-a 2, user-b 1", tally)
@@ -108,7 +108,7 @@ func TestSkillEventsCapped(t *testing.T) {
 	ss := newSessionSkills("s1")
 	t0 := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
 	for i := 0; i < SkillEventsMax+5; i++ {
-		ss.fold(skillTurn{}, SkillHit{Name: "one", Via: SkillViaRead}, "", t0.Add(time.Duration(i)*time.Second))
+		ss.fold(skillTurn{}, SkillHit{Name: "one", Via: SkillViaRead}, "", "", t0.Add(time.Duration(i)*time.Second))
 	}
 	if len(ss.Events) != SkillEventsMax || ss.Dropped != 5 || ss.Skills["one"].Count != SkillEventsMax+5 {
 		t.Fatalf("events %d dropped %d count %d", len(ss.Events), ss.Dropped, ss.Skills["one"].Count)

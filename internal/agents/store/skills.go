@@ -74,6 +74,8 @@ type SkillTally struct {
 	LastAt   time.Time      `json:"last_at"`
 	Via      map[string]int `json:"via,omitempty"`
 	BySender map[string]int `json:"by_sender,omitempty"`
+	// ByProvider counts uses per provider type (claude, codex, omp…).
+	ByProvider map[string]int `json:"by_provider,omitempty"`
 }
 
 // SkillEvent is one use on the trail.
@@ -81,6 +83,8 @@ type SkillEvent struct {
 	At     time.Time `json:"at"`
 	Skill  string    `json:"skill"`
 	Sender string    `json:"sender,omitempty"`
+	// Provider is the provider type that ran the turn.
+	Provider string `json:"provider,omitempty"`
 }
 
 // SkillHit is one skill load seen in a tool call.
@@ -126,24 +130,53 @@ var writeTools = map[string]bool{
 	"apply_patch": true, "str_replace_based_edit_tool": true,
 }
 
-// DetectSkills reports the skills one tool call loads.
+// ProviderType is the type half of a "type/name" provider label.
+func ProviderType(p string) string {
+	typ, _, _ := strings.Cut(strings.TrimSpace(p), "/")
+	return typ
+}
+
+// skillTools are the tool names providers use to load a skill by name:
+// claude's Skill, opencode's skill, and the load/use forms other agents
+// expose. An MCP-namespaced tool (server__skill) counts too.
+var skillTools = map[string]bool{"skill": true, "skills": true, "load_skill": true, "use_skill": true}
+
+func isSkillTool(name string) bool {
+	if skillTools[name] {
+		return true
+	}
+	if i := strings.LastIndex(name, "__"); i >= 0 {
+		return skillTools[name[i+2:]]
+	}
+	return false
+}
+
+// DetectSkills reports the skills one tool call loads: a skill tool by
+// name (field skill, name, skill_name or command), or a read of a
+// .../<name>/SKILL.md by any tool and any path field (path, file_path,
+// filePath, a shell command) — how codex, omp, opencode and wick's own
+// providers load one.
 func DetectSkills(toolName, toolInput string) []SkillHit {
 	name := strings.ToLower(strings.TrimSpace(toolName))
-	if name == "skill" {
+	if isSkillTool(name) {
 		var in struct {
-			Skill   string `json:"skill"`
-			Command string `json:"command"`
-			Name    string `json:"name"`
+			Skill     string `json:"skill"`
+			Command   string `json:"command"`
+			Name      string `json:"name"`
+			SkillName string `json:"skill_name"`
 		}
 		if json.Unmarshal([]byte(toolInput), &in) != nil {
 			return nil
 		}
 		s := strings.TrimSpace(in.Skill)
 		if s == "" {
-			s = strings.TrimSpace(in.Command)
+			s = strings.TrimSpace(in.Name)
 		}
 		if s == "" {
-			s = strings.TrimSpace(in.Name)
+			s = strings.TrimSpace(in.SkillName)
+		}
+		if s == "" {
+			s = strings.TrimSpace(in.Command)
 		}
 		s = strings.TrimPrefix(s, "/")
 		if s == "" {
@@ -251,7 +284,7 @@ func expandHome(p string) string {
 type skillTurn map[string]map[string]bool
 
 // fold applies one hit to the ledger, honouring the turn's dedupe.
-func (ss *SessionSkills) fold(turn skillTurn, h SkillHit, sender string, at time.Time) {
+func (ss *SessionSkills) fold(turn skillTurn, h SkillHit, sender, provider string, at time.Time) {
 	t := ss.Skills[h.Name]
 	if t == nil {
 		t = &SkillTally{Source: h.Source, FirstAt: at}
@@ -282,7 +315,13 @@ func (ss *SessionSkills) fold(turn skillTurn, h SkillHit, sender string, at time
 		}
 		t.BySender[sender]++
 	}
-	ss.Events = append(ss.Events, SkillEvent{At: at, Skill: h.Name, Sender: sender})
+	if provider != "" {
+		if t.ByProvider == nil {
+			t.ByProvider = map[string]int{}
+		}
+		t.ByProvider[provider]++
+	}
+	ss.Events = append(ss.Events, SkillEvent{At: at, Skill: h.Name, Sender: sender, Provider: provider})
 	if n := len(ss.Events); n > SkillEventsMax {
 		ss.Dropped += n - SkillEventsMax
 		ss.Events = append(ss.Events[:0], ss.Events[n-SkillEventsMax:]...)
@@ -355,7 +394,7 @@ func BackfillSessionSkills(layout config.Layout, sessionID string) (*SessionSkil
 				at = t.Timestamp
 			}
 			for _, h := range DetectSkills(ev.ToolName, ev.ToolInput) {
-				ss.fold(turn, h, sender, at.UTC())
+				ss.fold(turn, h, sender, ProviderType(t.Provider), at.UTC())
 			}
 		}
 		return true
@@ -415,9 +454,10 @@ func (s *Store) recordSkills(ev event.AgentEvent, at time.Time) error {
 	}
 	turn := s.turnSkills
 	sender := s.skillSender()
+	provider := ProviderType(s.provider)
 	s.mu.Unlock()
 	for _, h := range hits {
-		ss.fold(turn, h, sender, at)
+		ss.fold(turn, h, sender, provider, at)
 	}
 	return storage.WriteJSON(path, ss)
 }
