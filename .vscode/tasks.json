@@ -207,7 +207,8 @@
         "notion",
         "notion_unofficial",
         "phoenix",
-        "playwright_browser"
+        "playwright_browser",
+        "tailscale"
       ]
     }
   ]
