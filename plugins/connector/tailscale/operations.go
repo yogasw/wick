@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -218,7 +217,7 @@ func runCLI(c *connector.Ctx) (any, error) {
 	}
 	ctx, cancel := commandContext(c.Context(), c.Input("timeout_seconds"))
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := safeexec.CommandContext(ctx, bin, args...)
 	cmd.Env = safeCommandEnv()
 	var stdout, stderr cappedBuffer
 	cmd.Stdout = &stdout
@@ -261,7 +260,7 @@ func runSSH(c *connector.Ctx) (any, error) {
 	}
 	ctx, cancel := commandContext(c.Context(), c.Input("timeout_seconds"))
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "ssh", destination, command)
+	cmd := safeexec.CommandContext(ctx, bin, "ssh", destination, command)
 	cmd.Env = safeCommandEnv()
 	var stdout, stderr cappedBuffer
 	cmd.Stdout = &stdout
