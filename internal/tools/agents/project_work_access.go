@@ -6,14 +6,15 @@ import (
 	"github.com/yogasw/wick/internal/entity"
 )
 
-// UserCanWorkInProject reports whether u may work inside projectID by the
-// rule the sidebar and project pickers use: owned, granted per user
-// ("owner:<id>" tag), shared by filter tag on /admin/projects, or ownerless
-// for an admin. The workflow save gate asks it so a person who can open a
-// project can also save a workflow node that runs in it.
-func UserCanWorkInProject(ctx context.Context, u *entity.User, projectID string) bool {
-	if u == nil || globalMgr == nil || projectID == "" {
+// ProjectGrantedTo reports whether userID was granted projectID beyond what
+// the project's metadata says: a per-user "owner:<id>" tag or a filter-tag
+// share on /admin/projects. It backs project.GrantedTo so every
+// project.CanAccess caller agrees with the sidebar. No admin bypass here:
+// the caller's own rule decides that.
+func ProjectGrantedTo(userID, projectID string) bool {
+	if userID == "" || projectID == "" || globalMgr == nil {
 		return false
 	}
-	return scopedProjectAccess(ctx, u).allowProject(projectID)
+	_, ok := cachedGrantSet(context.Background(), &entity.User{ID: userID})[projectID]
+	return ok
 }

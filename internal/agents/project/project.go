@@ -280,6 +280,8 @@ type Access struct {
 //   - a project with no owner and no tags is shared (everyone)
 //   - the owner sees their own project
 //   - a user carrying any of the project's tags sees it (tag share)
+//   - a grant the server knows about (GrantedTo): a per-user grant or a
+//     tag share made on /admin/projects, the rule the sidebar uses
 func CanAccess(meta Meta, acc Access) bool {
 	if acc.IsAdmin {
 		return true
@@ -297,8 +299,18 @@ func CanAccess(meta Meta, acc Access) bool {
 			}
 		}
 	}
+	if g := GrantedTo; g != nil && acc.UserID != "" && meta.ID != "" {
+		return g(acc.UserID, meta.ID)
+	}
 	return false
 }
+
+// GrantedTo reports whether userID was granted projectID outside Meta: a
+// per-user "owner:<id>" tag or a filter-tag share on /admin/projects. The
+// server wires it at boot; nil (tests, minimal boots) adds nothing. Without
+// it every CanAccess caller (workflow save, schedules, data scope) refused
+// people the sidebar lets into the project.
+var GrantedTo func(userID, projectID string) bool
 
 // CanManage reports whether userID may change meta's settings or delete
 // the project. Narrower than CanAccess on purpose: a tag grant lets a

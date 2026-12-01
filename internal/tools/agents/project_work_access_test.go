@@ -10,11 +10,12 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"github.com/yogasw/wick/internal/agents/project"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/tags"
 )
 
-func TestUserCanWorkInProject(t *testing.T) {
+func TestProjectGrantedToCountsForCanAccess(t *testing.T) {
 	withTeamWorld(t)
 	// A fresh database per run: -count=N reuses the test name, and a shared
 	// in-memory DSN would keep the previous run's grant.
@@ -35,21 +36,32 @@ func TestUserCanWorkInProject(t *testing.T) {
 	t.Cleanup(func() { globalTagsSvc = prev; resetGrants() })
 	seedTeamProject(t, "proj-a", "owner1")
 	ctx := context.Background()
+	prevGrant := project.GrantedTo
+	project.GrantedTo = ProjectGrantedTo
+	t.Cleanup(func() { project.GrantedTo = prevGrant })
+	p, ok := globalMgr.Registry().Project("proj-a")
+	if !ok {
+		t.Fatal("project not seeded")
+	}
+	member := project.Access{UserID: "member1"}
 
-	if !UserCanWorkInProject(ctx, &entity.User{ID: "owner1"}, "proj-a") {
+	if !project.CanAccess(p.Meta, project.Access{UserID: "owner1"}) {
 		t.Fatal("owner works in own project")
 	}
-	if UserCanWorkInProject(ctx, &entity.User{ID: "member1"}, "proj-a") {
+	if project.CanAccess(p.Meta, member) {
 		t.Fatal("no grant, no access")
 	}
 	resetGrants()
 	if err := globalTagsSvc.CreateResourceOwnerTag(ctx, "proj-a", "member1"); err != nil {
 		t.Fatal(err)
 	}
-	if !UserCanWorkInProject(ctx, &entity.User{ID: "member1"}, "proj-a") {
-		t.Fatal("a per-user grant must let the member work in the project")
+	if !project.CanAccess(p.Meta, member) {
+		t.Fatal("a per-user grant must count for project.CanAccess")
 	}
-	if UserCanWorkInProject(ctx, &entity.User{ID: "member1"}, "") || UserCanWorkInProject(ctx, nil, "proj-a") {
+	if ProjectGrantedTo("member1", "") || ProjectGrantedTo("", "proj-a") {
 		t.Fatal("empty project or user must be refused")
+	}
+	if project.CanAccess(p.Meta, project.Access{UserID: "other1"}) {
+		t.Fatal("a grant to one user must not open the project to others")
 	}
 }
