@@ -13,6 +13,7 @@ vi.mock("$lib/logintty.js", async (importOriginal) => {
     apiLoginTTYStart: vi.fn(),
     apiLoginTTYUsageRefresh: vi.fn(),
     apiLoginTTYLogout: vi.fn(),
+    apiLoginTTYRecheck: vi.fn(),
     apiSetAPIKey: vi.fn(),
   };
 });
@@ -22,7 +23,7 @@ vi.mock("@wick-fe/common-stores", () => ({
   toastWarn: vi.fn(),
   toasts: { subscribe: vi.fn(() => vi.fn()) },
 }));
-import { toastWarn } from "@wick-fe/common-stores";
+import { toastWarn, toastOk, toastError } from "@wick-fe/common-stores";
 
 function makeStatus(over: Partial<LoginTTYStatus> = {}): LoginTTYStatus {
   return {
@@ -387,5 +388,52 @@ describe("ReconnectPanel unmount", () => {
     await Promise.resolve();
     expect(spy.mock.calls.filter((c) => c[1] === 5000)).toHaveLength(0);
     spy.mockRestore();
+  });
+});
+
+describe("ReconnectPanel omp re-check", () => {
+  const acct = (over: Partial<logintty.PoolAccount>): logintty.PoolAccount => ({
+    id: "openai-codex#1", label: "a@example.test", provider: "openai-codex", email: "a@example.test",
+    plan: "plus", org: "", kind: "oauth", status: "active", disabledCause: "", disabledAt: "", blockedUntil: "", usage: [],
+    ...over,
+  });
+
+  it("shows a rate-limited account and clears it with Re-check", async () => {
+    const future = new Date(Date.now() + 3600_000).toISOString();
+    vi.mocked(logintty.apiLoginTTYStatus).mockResolvedValue(makeStatus({ accounts: [acct({ blockedUntil: future })] }));
+    vi.mocked(logintty.apiLoginTTYUsage).mockResolvedValue(makeUsage());
+    vi.mocked(logintty.apiLoginTTYRecheck).mockResolvedValue({ cleared: 2, usageError: "", account: { status: "active", disabledCause: "" } });
+    render(ReconnectPanel, { props: { base: "/tools/agents", type: "omp", name: "main", defaultExpanded: true } });
+    expect(await screen.findByTestId("panel-account-limited")).toBeTruthy();
+    await fireEvent.click(screen.getByTestId("panel-recheck-openai-codex#1"));
+    await vi.waitFor(() => expect(vi.mocked(toastOk)).toHaveBeenCalled());
+    expect(vi.mocked(logintty.apiLoginTTYRecheck)).toHaveBeenCalledWith("/tools/agents", "omp", "main", "openai-codex#1");
+  });
+
+  it("offers no Re-check on a disabled account and says to log in again", async () => {
+    vi.mocked(logintty.apiLoginTTYStatus).mockResolvedValue(
+      makeStatus({ accounts: [acct({ status: "disabled", disabledCause: "oauth refresh failed: 401" })] }),
+    );
+    vi.mocked(logintty.apiLoginTTYUsage).mockResolvedValue(makeUsage());
+    render(ReconnectPanel, { props: { base: "/tools/agents", type: "omp", name: "main", defaultExpanded: true } });
+    expect(await screen.findByText(/log in again/)).toBeTruthy();
+    expect(screen.queryByTestId("panel-recheck-openai-codex#1")).toBeNull();
+  });
+
+  it("reports a failed re-check", async () => {
+    vi.mocked(logintty.apiLoginTTYStatus).mockResolvedValue(makeStatus({ accounts: [acct({})] }));
+    vi.mocked(logintty.apiLoginTTYUsage).mockResolvedValue(makeUsage());
+    vi.mocked(logintty.apiLoginTTYRecheck).mockRejectedValue(new Error("boom"));
+    render(ReconnectPanel, { props: { base: "/tools/agents", type: "omp", name: "main", defaultExpanded: true } });
+    await fireEvent.click(await screen.findByTestId("panel-recheck-openai-codex#1"));
+    await vi.waitFor(() => expect(vi.mocked(toastError)).toHaveBeenCalledWith("Re-check failed", "boom"));
+  });
+
+  it("has no Re-check for other provider types", async () => {
+    vi.mocked(logintty.apiLoginTTYStatus).mockResolvedValue(makeStatus({ accounts: [acct({ id: "main/openai" })] }));
+    vi.mocked(logintty.apiLoginTTYUsage).mockResolvedValue(makeUsage());
+    render(ReconnectPanel, { props: { base: "/tools/agents", type: "opencode", name: "main", defaultExpanded: true } });
+    await screen.findAllByTestId("panel-account-row");
+    expect(screen.queryByTestId("panel-recheck-main/openai")).toBeNull();
   });
 });
