@@ -82,3 +82,48 @@ func EffectiveSkills(localDir string, others []SkillInfo) []EffectiveSkill {
 	})
 	return out
 }
+
+// projectSkillRoots are the provider skill folders a project can carry,
+// keyed by the provider label they belong to — the same labels DirLabel
+// gives the home-level roots.
+var projectSkillRoots = []struct{ Provider, Rel string }{
+	{"claude", filepath.Join(".claude", "skills")},
+	{"codex", filepath.Join(".codex", "skills")},
+	{"agents", filepath.Join(".agents", "skills")},
+	{"gemini", filepath.Join(".gemini", "skills")},
+}
+
+// ProjectSkill is one skill folder inside a project's own provider dir.
+type ProjectSkill struct {
+	Name     string `json:"name"`
+	Provider string `json:"provider"`
+}
+
+// ListProjectSkills lists the skills a project carries itself, in every
+// provider folder (.claude/skills, .codex/skills, …). A skill present in
+// two folders is listed once per folder: each provider loads its own copy.
+func ListProjectSkills(projectDir string) []ProjectSkill {
+	if projectDir == "" {
+		return nil
+	}
+	var out []ProjectSkill
+	for _, r := range projectSkillRoots {
+		entries, err := os.ReadDir(filepath.Join(projectDir, r.Rel))
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			out = append(out, ProjectSkill{Name: e.Name(), Provider: r.Provider})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Provider < out[j].Provider
+	})
+	return out
+}

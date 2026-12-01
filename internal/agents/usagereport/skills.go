@@ -41,8 +41,21 @@ type InstalledSkill struct {
 type SkillsOptions struct {
 	GroupBy string
 	// Agent narrows to one agent: project id or name, case-insensitive.
-	Agent     string
+	// AgentExact matches the project id only — the self scope of a
+	// non-admin caller, which must never widen to a look-alike name.
+	Agent      string
+	AgentExact bool
+	// Installed is what the never-used rows are drawn from: the global
+	// and built-in skills, plus the agent's own project skills
+	// ("project:claude", "project:codex") when the report is for one agent.
 	Installed []InstalledSkill
+}
+
+// SourceSplit is one source's skills, used and not, so an agent can say
+// "these global skills I never use" apart from its own project's.
+type SourceSplit struct {
+	Used      []string `json:"used"`
+	NeverUsed []string `json:"never_used"`
 }
 
 // SkillsReport is the usage_skills answer.
@@ -62,6 +75,9 @@ type SkillsReport struct {
 	// NeverUsed lists installed skills with no use in the window. In the
 	// skill grouping they are also the trailing rows.
 	NeverUsed []InstalledSkill `json:"never_used"`
+	// BySource splits used and never-used skill names by source (global,
+	// builtin, project:<provider>, plugin).
+	BySource map[string]*SourceSplit `json:"by_source"`
 
 	Partial bool   `json:"partial,omitempty"`
 	Note    string `json:"note,omitempty"`
@@ -139,6 +155,16 @@ func (b *Builder) skillsFor(ids []string, w Window, sc Scope, opt SkillsOptions)
 	out := SkillsReport{
 		Window: w.Key, WindowLabel: w.Label, GroupBy: opt.GroupBy,
 		Agent: strings.TrimSpace(opt.Agent), Rows: []SkillRow{}, NeverUsed: []InstalledSkill{},
+		BySource: map[string]*SourceSplit{},
+	}
+	// Where a skill lives, from the inventory: it names a project skill's
+	// provider folder, which the recorder cannot see. A project copy wins
+	// over a global one of the same name, as it does at load time.
+	invSource := map[string]string{}
+	for _, s := range opt.Installed {
+		if cur, ok := invSource[s.Name]; !ok || (!strings.HasPrefix(cur, store.SkillSourceProject) && strings.HasPrefix(s.Source, store.SkillSourceProject)) {
+			invSource[s.Name] = s.Source
+		}
 	}
 	if !w.Since.IsZero() {
 		out.Since = w.Since.UTC().Format(time.RFC3339)
@@ -155,6 +181,7 @@ func (b *Builder) skillsFor(ids []string, w Window, sc Scope, opt SkillsOptions)
 
 	rows := map[string]*skillAcc{}
 	used := map[string]bool{}
+	srcOf := map[string]string{} // used skill -> source
 	sessions := map[string]bool{}
 	row := func(key string) *skillAcc {
 		a := rows[key]
@@ -175,6 +202,13 @@ func (b *Builder) skillsFor(ids []string, w Window, sc Scope, opt SkillsOptions)
 		case SkillsByPerson:
 			key = person
 		}
+		if inv, ok := invSource[skill]; ok {
+			source = inv
+		}
+		if source == "" {
+			source = store.SkillSourceProject
+		}
+		srcOf[skill] = source
 		a := row(key)
 		if opt.GroupBy == SkillsBySkill && a.source == "" {
 			a.source = source
@@ -195,7 +229,10 @@ func (b *Builder) skillsFor(ids []string, w Window, sc Scope, opt SkillsOptions)
 		if agent == "" {
 			agent = NoAgent
 		}
-		if out.Agent != "" && !b.agentMatches(out.Agent, t, names) {
+		if opt.AgentExact && t.ProjectID != out.Agent {
+			continue
+		}
+		if out.Agent != "" && !opt.AgentExact && !b.agentMatches(out.Agent, t, names) {
 			continue
 		}
 		ss, err := store.LoadSessionSkills(b.Layout, id)
@@ -282,8 +319,22 @@ func (b *Builder) skillsFor(ids []string, w Window, sc Scope, opt SkillsOptions)
 		if opt.GroupBy == SkillsBySkill {
 			out.Rows = append(out.Rows, SkillRow{Key: s.Name, Source: s.Source, NeverUsed: true})
 		}
+		split(out.BySource, s.Source).NeverUsed = append(split(out.BySource, s.Source).NeverUsed, s.Name)
+	}
+	for _, name := range sortedKeys(used) {
+		sp := split(out.BySource, srcOf[name])
+		sp.Used = append(sp.Used, name)
 	}
 	return out
+}
+
+func split(m map[string]*SourceSplit, source string) *SourceSplit {
+	sp := m[source]
+	if sp == nil {
+		sp = &SourceSplit{Used: []string{}, NeverUsed: []string{}}
+		m[source] = sp
+	}
+	return sp
 }
 
 // agentMatches reports whether a session belongs to the asked-for agent:

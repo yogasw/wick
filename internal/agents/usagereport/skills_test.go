@@ -165,3 +165,52 @@ func TestSkillsReportPartialWhenTrailDropped(t *testing.T) {
 		t.Fatalf("report = %+v, want partial", r)
 	}
 }
+
+// An agent auditing itself: global + builtin + its own project skills in
+// two provider folders, some used, some not, split by source. Another
+// agent's sessions never show, even when they used the same skill.
+func TestSkillsReportAgentSelfAudit(t *testing.T) {
+	b, ids, _ := skillsFixture(t)
+	inv := []InstalledSkill{
+		{Name: "acme-report", Source: store.SkillSourceGlobal},
+		{Name: "client-a-notes", Source: store.SkillSourceGlobal},
+		{Name: "wick-docs", Source: store.SkillSourceBuiltin},
+		{Name: "deck-pdf", Source: "project:claude"},
+		{Name: "acme-sync", Source: "project:claude"},
+		{Name: "acme-sync", Source: "project:codex"},
+	}
+	r := b.skillsFor(ids, Window{Key: "all"}, Scope{}, SkillsOptions{Agent: "proj-a", AgentExact: true, Installed: inv})
+	if r.Sessions != 2 || r.Uses != 4 {
+		t.Fatalf("proj-a self audit = uses %d sessions %d, want only its 2 sessions", r.Uses, r.Sessions)
+	}
+	for _, row := range r.Rows {
+		for _, a := range row.AgentList {
+			if a != "proj-a" {
+				t.Fatalf("row %s leaks agent %s", row.Key, a)
+			}
+		}
+		if row.Key == "deck-pdf" && row.Source != "project:claude" {
+			t.Fatalf("deck-pdf source = %q, want the project folder it lives in", row.Source)
+		}
+	}
+	want := map[string][2]int{ // source -> used, never used
+		store.SkillSourceGlobal:  {1, 1},
+		store.SkillSourceBuiltin: {0, 1},
+		"project:claude":         {1, 1},
+		"project:codex":          {0, 1},
+	}
+	for src, w := range want {
+		sp := r.BySource[src]
+		if sp == nil || len(sp.Used) != w[0] || len(sp.NeverUsed) != w[1] {
+			t.Fatalf("by_source[%s] = %+v, want %d used / %d never used", src, sp, w[0], w[1])
+		}
+	}
+
+	// Exact scope: a project NAME equal to another id does not widen it.
+	none := b.skillsFor(ids, Window{Key: "all"}, Scope{}, SkillsOptions{Agent: "PROJ-A", AgentExact: true})
+	if none.Uses != 0 {
+		t.Fatalf("exact scope matched case-insensitively: %+v", none)
+	}
+	data, _ := json.MarshalIndent(r.BySource, "", "  ")
+	t.Logf("by_source example:\n%s", data)
+}

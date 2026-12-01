@@ -77,7 +77,7 @@ type usageSkillsInput struct {
 	Since    string `wick:"desc=Start, YYYY-MM-DD (whole day) or YYYY-MM-DDTHH:MM with optional zone. Server timezone when no zone is given."`
 	Until    string `wick:"desc=End, same forms as since. A date alone means the end of that day."`
 	GroupBy  string `wick:"desc=skill (default), agent or person: what one row is."`
-	Agent    string `wick:"desc=Only this agent: project id or project name."`
+	Agent    string `wick:"desc=Only this agent: project id or project name. A project id also lists that project's own skills as available. Non-admin callers are always pinned to their own agent."`
 	People   string `wick:"desc=Comma list of people: user id, or part of a name or email. Narrows to conversations they took part in. Admin only."`
 	Channels string `wick:"desc=Comma list of channels: slack, telegram, ui, rest, workflow…"`
 }
@@ -94,7 +94,7 @@ func usageOps(h *handlers) []connector.Operation {
 			"The People & usage page's tables: people (logins, conversations started/joined, channels, projects, providers, models, recent conversations), projects, channels and providers, with conversation counts for the range. Access: ADMIN ONLY. UI: <app_url>/admin/analytics.",
 			usagePeopleInput{}, h.usagePeople, wickdocs.Docs{}),
 		connector.Op("usage_skills", "Skill Usage",
-			"Which skills agents actually load: per skill (or per agent / person with group_by) the uses, sessions, agents, people, first and last use, a single_agent flag for a skill only one agent used, and every installed skill with no use in the range (never_used). Access: admin sees every conversation, anyone else only the conversations they took part in.",
+			"Which skills agents actually load: per skill (or per agent / person with group_by) the uses, sessions, agents, people, first and last use, a single_agent flag for a skill only one agent used, and every installed skill with no use in the range (never_used). With agent (or when a non-admin agent calls it) the available skills are the global, built-in and that agent's own project skills (source project:<provider>), and by_source splits used from never used. Access: admin sees all and may pass agent. A non-admin agent session sees only its own agent, a non-admin person only the conversations they took part in.",
 			usageSkillsInput{}, h.usageSkills, wickdocs.Docs{}),
 	}
 }
@@ -132,7 +132,7 @@ func (h *handlers) usageSkills(c *connector.Ctx) (out any, err error) {
 	if err != nil {
 		return nil, err
 	}
-	scopeSkillsQuery(q, user.IsAdmin(), user.ID)
+	scopeSkillsQuery(q, user.IsAdmin(), user.ID, c.SessionID())
 	src := h.usageSource()
 	if src == nil {
 		err = errUsageUnavailable
@@ -141,12 +141,23 @@ func (h *handlers) usageSkills(c *connector.Ctx) (out any, err error) {
 	return src.UsageSkills(ctx, q)
 }
 
-// scopeSkillsQuery pins a non-admin's query to their own conversations.
-func scopeSkillsQuery(q url.Values, admin bool, userID string) {
+// scopeSkillsQuery marks a non-admin's query as self-scoped: the source
+// pins it to the calling agent's own project when the call comes from an
+// agent session, else to the conversations the person took part in. The
+// scope_* keys are never read from the caller's input (usageQueryKeys).
+func scopeSkillsQuery(q url.Values, admin bool, userID, sessionID string) {
+	q.Del("scope_self")
+	q.Del("scope_user")
+	q.Del("scope_session")
 	if admin {
 		return
 	}
+	q.Set("scope_self", "1")
+	q.Set("scope_user", userID)
 	q.Set("people", userID)
+	if sessionID != "" {
+		q.Set("scope_session", sessionID)
+	}
 }
 
 func usageQuery(c *connector.Ctx) url.Values {
