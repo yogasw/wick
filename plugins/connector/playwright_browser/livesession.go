@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -175,6 +176,9 @@ func openSession(c *connector.Ctx) (any, error) {
 	// lost its session_id should land on the one browser, never start a second.
 	// Checked before the cap so "reopen my profile" never reads as "limit hit".
 	if profile, err := resolveProfile(c, c.Input("profile")); err == nil && profile != "" {
+		if profileReserved(c, profile) {
+			return nil, fmt.Errorf("profile %q is reserved for another browser instance (reserved_profiles in this instance's config): open it on the instance that holds it, or use a tab in a session of your own profile here", profile)
+		}
 		if owner, ok := profileInUse(c, profile); ok {
 			touchSession(c, owner)
 			return map[string]any{
@@ -189,12 +193,15 @@ func openSession(c *connector.Ctx) (any, error) {
 	// Enforce the live-session cap (count valid, still-running sessions).
 	// listSessions already sweeps dead ones, so a browser that crashed or was
 	// killed no longer counts against the cap. cap == 0 means unlimited.
-	live, err := listSessions(c)
+	live, err := ownedLiveSessions(c)
 	if err != nil {
 		return nil, err
 	}
 	if cap := maxLiveSessions(c); cap > 0 && len(live) >= cap {
-		return nil, fmt.Errorf("live session limit reached (%d/%d). %s", len(live), cap, describeBlockingSessions(c, live))
+		live = evictForSlot(c, live, cap)
+		if len(live) >= cap {
+			return nil, fmt.Errorf("live session limit reached (%d/%d). %s", len(live), cap, describeBlockingSessions(c, live))
+		}
 	}
 
 	// Live sessions rely on the Chromium DevTools protocol (--remote-debugging-port
@@ -421,15 +428,21 @@ func moliSessionNote(extensions int) string {
 // connectSession reads a session's metadata and reconnects over CDP. The
 // returned liveConn.close() disconnects without killing the browser.
 func connectSession(c *connector.Ctx, id string) (*liveConn, error) {
-	meta, err := readMeta(sessionDir(c), id)
-	if err != nil {
-		return nil, err
-	}
 	// Every live-session op funnels through here, so this is the one place that
 	// has to record activity for the idle reaper. Done before the CDP dial: a
 	// slow or failing connect is still someone using the session, and letting a
 	// failed reconnect count as "idle" would reap a browser mid-retry.
 	touchSession(c, id)
+	return connectSessionNoTouch(c, id)
+}
+
+// connectSessionNoTouch reconnects without recording activity, for reads
+// (listing) that must not keep an unused browser alive.
+func connectSessionNoTouch(c *connector.Ctx, id string) (*liveConn, error) {
+	meta, err := readMeta(sessionDir(c), id)
+	if err != nil {
+		return nil, err
+	}
 	// Reconnecting to an already-running browser over CDP never launches a new
 	// browser, so it only needs the node driver — never the Chromium download.
 	pw, err := ensureDriverNoInstall()
@@ -493,10 +506,85 @@ func listSessions(c *connector.Ctx) ([]sessionMeta, error) {
 	return out, nil
 }
 
+// ownedLiveSessions is listSessions narrowed to this instance. The cap is per
+// instance, so a browser another instance opened (another profile, another
+// job) never makes this one wait.
+func ownedLiveSessions(c *connector.Ctx) ([]sessionMeta, error) {
+	metas, err := listSessions(c)
+	if err != nil {
+		return nil, err
+	}
+	out := metas[:0]
+	for _, m := range metas {
+		if ownsSession(c, m.ID) {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+// evictIdleAfter is the config evict_idle_min as a duration; 0 disables
+// eviction.
+func evictIdleAfter(c *connector.Ctx) time.Duration {
+	v := c.CfgInt("evict_idle_min")
+	if v <= 0 {
+		return 0
+	}
+	return time.Duration(v) * time.Minute
+}
+
+// evictForSlot closes this instance's sessions idle past evict_idle_min, the
+// longest idle first, until one slot is free. It returns the sessions still
+// alive. A session in use (idle under the threshold) is never touched, so a
+// running test is not cut short; a forgotten one stops blocking the cap.
+func evictForSlot(c *connector.Ctx, live []sessionMeta, cap int) []sessionMeta {
+	after := evictIdleAfter(c)
+	if after <= 0 {
+		return live
+	}
+	now := sessionNow(c)
+	sorted := append([]sessionMeta(nil), live...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		return sessionIdleFor(sorted[i], now) > sessionIdleFor(sorted[j], now)
+	})
+	dir := sessionDir(c)
+	evicted := map[string]bool{}
+	remaining := len(live)
+	for _, m := range sorted {
+		if remaining < cap {
+			break
+		}
+		if sessionIdleFor(m, now) < after {
+			break // sorted: nobody after this one is idle long enough either
+		}
+		killPID(m.PID)
+		if m.UserData != "" {
+			clearStaleProfileLocks(m.UserData)
+		}
+		removeSession(dir, m)
+		evicted[m.ID] = true
+		remaining--
+	}
+	out := make([]sessionMeta, 0, remaining)
+	for _, m := range live {
+		if !evicted[m.ID] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 // sessionList is the session_list op: this instance's live sessions plus their
-// open tabs. Sessions of other instances still count toward the shared cap;
-// others_live says how many there are so a full cap is not a mystery.
+// open tabs. others_live counts sessions of other instances (which have their
+// own cap) for information only.
+//
+// Listing is NOT activity: it must never refresh a session's idle clock. The
+// live-browser panel polls this op every few seconds while it is on screen,
+// and when listing touched every session a browser nobody used stayed alive
+// for as long as anyone had the panel open. It also sweeps, so an abandoned
+// browser is reclaimed while somebody is watching.
 func sessionList(c *connector.Ctx) (any, error) {
+	maybeReap(c)
 	metas, err := listSessions(c)
 	if err != nil {
 		return nil, err
@@ -520,8 +608,6 @@ func sessionList(c *connector.Ctx) (any, error) {
 		}
 		// Surface the idle clock so a caller can decide whether to reuse this
 		// session, close it, or simply wait for it to be reclaimed.
-		// describeTabs above already refreshed LastUsed via connectSession, so
-		// read the idle window from the pre-refresh metadata.
 		row["idle_seconds"] = int(sessionIdleFor(m, now).Seconds())
 		if t := idleTimeoutFor(c, m); t > 0 {
 			remain := t - sessionIdleFor(m, now)
@@ -538,16 +624,21 @@ func sessionList(c *connector.Ctx) (any, error) {
 
 // describeTabs lists a session's open pages (index, url, title). Best-effort:
 // returns nil on any connect error rather than failing the whole list.
+//
+// Read over plain HTTP (/json/list), for every engine: it neither attaches a
+// CDP client (Moli shares Playwright's utility world across clients, so an
+// attach/detach tears down the world a running script uses) nor refreshes the
+// idle clock (see sessionList). Playwright is only the fallback when the HTTP
+// listing fails.
 func describeTabs(c *connector.Ctx, id string) []map[string]any {
-	if meta, err := readMeta(sessionDir(c), id); err == nil && isMoliEngine(meta.Browser) {
-		// Moli shares Playwright's utility world across CDP clients, so a
-		// listing that attaches and detaches Playwright tears down the world
-		// a run on the same browser is using ("Execution context was
-		// destroyed"). Read the tabs over plain HTTP instead.
-		touchSession(c, id)
-		return tabsOverHTTP(meta.CDPURL)
+	meta, err := readMeta(sessionDir(c), id)
+	if err != nil {
+		return nil
 	}
-	lc, err := connectSession(c, id)
+	if tabs := tabsOverHTTP(meta.CDPURL); tabs != nil || isMoliEngine(meta.Browser) {
+		return tabs
+	}
+	lc, err := connectSessionNoTouch(c, id)
 	if err != nil {
 		return nil
 	}
