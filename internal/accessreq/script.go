@@ -165,6 +165,14 @@ func (s *Service) actionOfItem(ctx context.Context, req *entity.AccessRequest, i
 	if sc, ok := s.cat.(SubjectConfigs); ok {
 		a.Config = sc.SubjectConfig(ctx, it.ConnectorID)
 	}
+	// The person the agent was answering when it asked: an approvers rule
+	// reads it as input.requester, so it must survive to decision time.
+	if req.AskedBy != "" {
+		var asker Asker
+		if json.Unmarshal([]byte(req.AskedBy), &asker) == nil && asker.ID != "" {
+			a.AskedBy = &asker
+		}
+	}
 	return a
 }
 
