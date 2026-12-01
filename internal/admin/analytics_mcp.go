@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yogasw/wick/internal/agents/skillsync"
+	"github.com/yogasw/wick/internal/agents/store"
 	"github.com/yogasw/wick/internal/agents/usagereport"
 )
 
@@ -190,5 +192,38 @@ func (h *Handler) resolvePeople(ctx context.Context, q url.Values) url.Values {
 		out[k] = v
 	}
 	out.Set("people", strings.Join(ids, ","))
+	return out
+}
+
+// UsageSkills is the skill-use report: per skill (or per agent, per
+// person with q["group_by"]) how often it was loaded, in how many
+// sessions, by how many agents and for how many people, plus every
+// installed skill nobody used in the window. q["agent"] narrows to one
+// agent (project id or name).
+func (h *Handler) UsageSkills(ctx context.Context, q url.Values) (any, error) {
+	q = h.resolvePeople(ctx, q)
+	win, sc := h.ledgerQuery(q)
+	return h.ledger().Skills(win, sc, usagereport.SkillsOptions{
+		GroupBy:   strings.TrimSpace(q.Get("group_by")),
+		Agent:     strings.TrimSpace(q.Get("agent")),
+		Installed: installedSkills(skillsync.ListSkills()),
+	})
+}
+
+// installedSkills is the wick_skill_list catalog as never-used candidates:
+// skill folders only (a loose README is not a skill), shipped ones marked
+// builtin.
+func installedSkills(list []skillsync.SkillInfo) []usagereport.InstalledSkill {
+	out := make([]usagereport.InstalledSkill, 0, len(list))
+	for _, s := range list {
+		if !s.IsDir || s.Name == "" {
+			continue
+		}
+		src := store.SkillSourceGlobal
+		if s.Builtin {
+			src = store.SkillSourceBuiltin
+		}
+		out = append(out, usagereport.InstalledSkill{Name: s.Name, Source: src})
+	}
 	return out
 }
