@@ -41,8 +41,11 @@ const (
 	accessSavingCallback = "access_req_saving"
 	accessNoteBlock      = "access_note"
 	accessItemBlockPfx   = "access_item:"
-	accessAllBlock       = "access_all"
-	maxSectionText       = 2900
+	// accessFillBlockPfx + "<item id>|<param>" is the input where the
+	// approver types a value the action asked them to fill.
+	accessFillBlockPfx = "access_fill:"
+	accessAllBlock     = "access_all"
+	maxSectionText     = 2900
 )
 
 // accessBinding is where the session's card goes: its Slack thread, DMs
@@ -736,6 +739,14 @@ func payloadPreview(it accessreq.ItemView, max int) string {
 			params[p.Name] = p.Value
 		}
 	}
+	if len(it.Fill) > 0 {
+		if params == nil {
+			params = map[string]any{}
+		}
+		for _, k := range it.Fill {
+			params[k] = "(you fill this in when approving)"
+		}
+	}
 	if len(params) == 0 {
 		return "(no parameters)"
 	}
@@ -879,6 +890,7 @@ func reviewModal(v accessreq.View, meta string) map[string]any {
 				input["hint"] = plain(hint)
 			}
 			blocks = append(blocks, input)
+			blocks = append(blocks, fillInputs(it)...)
 			continue
 		}
 		if it.Status == accessreq.ItemPending {
@@ -1234,9 +1246,43 @@ func approveAllDecisions(v accessreq.View) (ds []accessreq.Decision, locked []st
 			}
 			continue
 		}
+		if len(it.Fill) > 0 {
+			locked = append(locked, fmt.Sprintf("Action %d needs you to fill in %s: open Review", it.Idx+1, strings.Join(it.Fill, ", ")))
+			continue
+		}
 		ds = append(ds, accessreq.Decision{ItemID: it.ID, Mode: accessreq.ModeOnce})
 	}
 	return ds, locked
+}
+
+// fillInputs are the text boxes for the values an action asks the
+// approver to type. Slack has no password field: the value is visible
+// to the approver while typing only, and never stored by wick.
+func fillInputs(it accessreq.ItemView) []map[string]any {
+	var out []map[string]any
+	for _, k := range it.Fill {
+		out = append(out, map[string]any{
+			"type": "input", "block_id": accessFillBlockPfx + it.ID + "|" + k, "optional": true,
+			"label":   plain(fmt.Sprintf("Action %d: %s", it.Idx+1, k)),
+			"hint":    plain("Required to approve. Goes to this action only; never stored or shown to the agent."),
+			"element": map[string]any{"type": "plain_text_input", "action_id": "text"},
+		})
+	}
+	return out
+}
+
+// fillValues collects what the approver typed for one item.
+func fillValues(values map[string]any, itemID string) map[string]string {
+	out := map[string]string{}
+	pfx := accessFillBlockPfx + itemID + "|"
+	for blockID := range values {
+		if k, ok := strings.CutPrefix(blockID, pfx); ok {
+			if v := strings.TrimSpace(stateText(values, blockID, "text")); v != "" {
+				out[k] = v
+			}
+		}
+	}
+	return out
 }
 
 func threadOf(cb slackgo.InteractionCallback) string {
@@ -1374,6 +1420,8 @@ func (s *Channel) handleAccessSubmit(ctx context.Context, cb slackgo.Interaction
 			d := accessreq.Decision{ItemID: itemID, Mode: mode}
 			if mode == accessreq.ModeDeny {
 				d.Note = note
+			} else {
+				d.Values = fillValues(values, itemID)
 			}
 			ds = append(ds, d)
 		}

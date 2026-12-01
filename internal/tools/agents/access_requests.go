@@ -250,8 +250,9 @@ func accessRequestViewJSON(c *tool.Ctx) {
 
 type accessDecisionsBody struct {
 	Decisions []struct {
-		ItemID string `json:"item_id"`
-		Mode   string `json:"mode"`
+		ItemID string            `json:"item_id"`
+		Mode   string            `json:"mode"`
+		Values map[string]string `json:"values"`
 	} `json:"decisions"`
 	Note    string `json:"note"`
 	DenyAll bool   `json:"deny_all"`
@@ -285,7 +286,7 @@ func accessRequestDecisionsJSON(c *tool.Ctx) {
 			if d.ItemID == "" || d.Mode == "" {
 				continue
 			}
-			dd := accessreq.Decision{ItemID: d.ItemID, Mode: d.Mode}
+			dd := accessreq.Decision{ItemID: d.ItemID, Mode: d.Mode, Values: d.Values}
 			if d.Mode == accessreq.ModeDeny {
 				dd.Note = note
 			}

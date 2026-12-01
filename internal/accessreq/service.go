@@ -60,6 +60,10 @@ type Service struct {
 	// runLocks serializes execution per request, so actions approved in
 	// separate clicks still run one after another in list order.
 	runLocks sync.Map // request id -> *sync.Mutex
+
+	// filled holds what approvers typed for Fill parameters, item id ->
+	// values, from the approval until the action runs. Memory only.
+	filled sync.Map
 }
 
 // New builds a service.
@@ -197,6 +201,13 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (View, error) {
 		if a.Params == nil {
 			a.Params = map[string]any{}
 		}
+		fill, ferr := cleanFill(a.Fill)
+		if ferr != nil {
+			return View{}, fmt.Errorf("action %d: %w", i+1, ferr)
+		}
+		for _, k := range fill {
+			delete(a.Params, k) // the approver supplies it, never the agent
+		}
 		hash := HashParams(a.ConnectorID, a.OpKey, a.AccountID, a.Params)
 		if seen[hash] {
 			return View{}, fmt.Errorf("action %d repeats an earlier action with the same parameters", i+1)
@@ -223,7 +234,8 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (View, error) {
 			// always_ask rule only puts a card in front of calls the agent
 			// could make itself: its card offers the timed modes like any
 			// request.
-			OnceOnly: (v.Effect == EffectRequire && !ruleAlwaysAsks(v.Rule)) || !HasTarget(act.Params),
+			OnceOnly: (v.Effect == EffectRequire && !ruleAlwaysAsks(v.Rule)) || !HasTarget(act.Params) || len(fill) > 0,
+			FillKeys: strings.Join(fill, ","),
 		}
 		if len(v.Simulated) > 0 {
 			item.Note = "would auto-approve (simulate): " + strings.Join(v.Simulated, ", ")
@@ -235,7 +247,9 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (View, error) {
 			}
 			item.Note = note
 		}
-		if v.Effect == EffectAutoApprove {
+		if len(fill) > 0 {
+			// A person has to type the values: never auto-approved.
+		} else if v.Effect == EffectAutoApprove {
 			autos = append(autos, auto{idx: i, rule: *v.Rule})
 		} else if captainOwner != "" {
 			autos = append(autos, auto{idx: i, rule: captainPolicyRule(captainOwner, ruleSavePolicy)})
@@ -541,6 +555,7 @@ func (s *Service) view(ctx context.Context, req *entity.AccessRequest, items []e
 			Status: it.Status, Mode: it.Mode, DecidedAt: it.DecidedAt, Note: it.Note,
 			Result: it.Result, Error: it.Error, AccountID: it.AccountID,
 		}
+		iv.Fill = fillKeys(it)
 		if al, ok := s.cat.(AccountLabels); ok && it.AccountID != "" {
 			iv.AccountLabel = al.AccountLabel(ctx, it.AccountID)
 		}
@@ -741,6 +756,11 @@ func (s *Service) Decide(ctx context.Context, id, viewerID string, ds []Decision
 			continue
 		}
 		if d.Mode != ModeDeny {
+			if missing := missingFill(fillKeys(rawByID[d.ItemID]), d.Values); len(missing) > 0 {
+				results = append(results, DecideResult{ItemID: d.ItemID, Code: ReasonNeedsValues,
+					Error: fmt.Sprintf("action %d needs you to fill in: %s", iv.Idx+1, strings.Join(missing, ", "))})
+				continue
+			}
 			if prev, ok := earlierPending(items, rawByID[d.ItemID], deciding); ok {
 				results = append(results, DecideResult{ItemID: d.ItemID, Code: ReasonEarlierPending,
 					Error: fmt.Sprintf("action %d (%s) comes first in this request: approve it in the same submit, or decide it before this one", prev.Idx+1, prev.OpKey)})
@@ -759,6 +779,11 @@ func (s *Service) Decide(ctx context.Context, id, viewerID string, ds []Decision
 		if !ok {
 			results = append(results, DecideResult{ItemID: d.ItemID, Code: ReasonDecided, Error: "someone already decided this action"})
 			continue
+		}
+		if d.Mode != ModeDeny {
+			if keys := fillKeys(rawByID[d.ItemID]); len(keys) > 0 {
+				s.filled.Store(d.ItemID, pickFill(keys, d.Values))
+			}
 		}
 		results = append(results, DecideResult{ItemID: d.ItemID, OK: true})
 		if d.Mode == ModeDeny {
@@ -902,6 +927,21 @@ func (s *Service) runItems(ctx context.Context, req entity.AccessRequest, items 
 		}
 		var params map[string]any
 		_ = json.Unmarshal([]byte(it.Params), &params)
+		if keys := fillKeys(it); len(keys) > 0 {
+			raw, ok := s.filled.LoadAndDelete(it.ID)
+			if !ok {
+				if ferr := s.store.finishItem(ctx, it.ID, ItemError, "", "", "the values typed on approval are gone (wick restarted?): file the request again"); ferr != nil {
+					log.Warn().Err(ferr).Str("item", it.ID).Msg("accessreq: record fill loss failed")
+				}
+				continue
+			}
+			if params == nil {
+				params = map[string]any{}
+			}
+			for k, v := range raw.(map[string]string) {
+				params[k] = v
+			}
+		}
 		user := runAs(it)
 		runID, result, err := s.cat.Run(ctx, user, it.ConnectorID, it.OpKey, it.AccountID, params)
 		status, errText := ItemOK, ""
@@ -1648,3 +1688,60 @@ func countsLine(c map[string]int) string {
 
 // CountsLine is countsLine for channels.
 func CountsLine(c map[string]int) string { return countsLine(c) }
+
+// ReasonNeedsValues: an approval came without the values the approver
+// must type for the action's Fill parameters.
+const ReasonNeedsValues = "needs_values"
+
+// maxFillKeys bounds how many values one action may ask the approver for.
+const maxFillKeys = 5
+
+// cleanFill validates an action's Fill list: plain parameter names, no
+// duplicates, at most maxFillKeys.
+func cleanFill(in []string) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, k := range in {
+		k = strings.TrimSpace(k)
+		if k == "" || seen[k] {
+			continue
+		}
+		if strings.ContainsAny(k, ", \t\n") {
+			return nil, fmt.Errorf("fill %q is not a plain parameter name", k)
+		}
+		seen[k] = true
+		out = append(out, k)
+	}
+	if len(out) > maxFillKeys {
+		return nil, fmt.Errorf("fill asks for %d values; at most %d", len(out), maxFillKeys)
+	}
+	return out, nil
+}
+
+// fillKeys reads an item's Fill parameters.
+func fillKeys(it entity.AccessRequestItem) []string {
+	if strings.TrimSpace(it.FillKeys) == "" {
+		return nil
+	}
+	return strings.Split(it.FillKeys, ",")
+}
+
+// missingFill lists the Fill parameters a decision did not give a value.
+func missingFill(keys []string, values map[string]string) []string {
+	var out []string
+	for _, k := range keys {
+		if strings.TrimSpace(values[k]) == "" {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// pickFill keeps only the values for the item's Fill parameters.
+func pickFill(keys []string, values map[string]string) map[string]string {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		out[k] = strings.TrimSpace(values[k])
+	}
+	return out
+}

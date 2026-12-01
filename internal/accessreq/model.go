@@ -145,6 +145,9 @@ type ActionInput struct {
 	OpKey       string
 	AccountID   string
 	Params      map[string]any
+	// Fill names parameters the approver types in on the card (a token,
+	// a password). The agent never sees or sends their values.
+	Fill []string
 }
 
 // CreateInput is a new request.
@@ -176,6 +179,9 @@ type Decision struct {
 	Mode string
 	// Note is the approver's reason for a deny, passed to the agent.
 	Note string
+	// Values are what the approver typed for the item's Fill parameters.
+	// Required for every one of them when approving; never stored.
+	Values map[string]string
 }
 
 // ActionMeta describes a connector operation for the card.
@@ -329,6 +335,8 @@ type ItemView struct {
 	Target string
 	// Params lists every parameter, secrets masked, long values cut.
 	Params []Param
+	// Fill names the parameters the approver types in when approving.
+	Fill []string
 	// ParamsJSON is the full masked parameter object.
 	ParamsJSON string
 	Status     string

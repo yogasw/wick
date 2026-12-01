@@ -81,6 +81,7 @@ func AccessRequestDescriptor() ToolDescriptor {
 						"properties": map[string]any{
 							"tool_id": map[string]any{"type": "string", "description": "conn:<connector_id>/<op_key> exactly as wick_execute takes it."},
 							"params":  map[string]any{"type": "object", "description": "The exact parameters the action runs with. To run it with a few config keys set differently for this call only (when the connector lists them as overridable, e.g. an op off because mode is read), add config_override: {\"mode\": \"write\"} here; such an action is approved once, by someone who may configure the connector."},
+							"fill":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Parameter names the APPROVER types in on the card when approving, for values only a person has (a fresh token, a password, an OTP). Leave them out of params: the card asks for them, they reach the action only, are never stored and never shown to you. Such an action is approved once, never auto-approved."},
 						},
 					},
 				},
@@ -166,7 +167,15 @@ func WickRequestAccess(w http.ResponseWriter, r *http.Request, req RPCRequest, r
 			return
 		}
 		params, _ := m["params"].(map[string]any)
-		in.Actions = append(in.Actions, accessreq.ActionInput{ConnectorID: connectorID, OpKey: opKey, AccountID: accountID, Params: params})
+		var fill []string
+		if fl, ok := m["fill"].([]any); ok {
+			for _, f := range fl {
+				if k, ok := f.(string); ok {
+					fill = append(fill, k)
+				}
+			}
+		}
+		in.Actions = append(in.Actions, accessreq.ActionInput{ConnectorID: connectorID, OpKey: opKey, AccountID: accountID, Params: params, Fill: fill})
 	}
 	v, err := AccessRequests.Create(ctx, in)
 	out := accessSummary(v)

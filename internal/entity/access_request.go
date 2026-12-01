@@ -85,7 +85,11 @@ type AccessRequestItem struct {
 	Mode string `gorm:"type:varchar(16)"`
 	// OnceOnly: this action can only be approved once (a "require" rule
 	// matched, or it names no clear target), never for a while.
-	OnceOnly  bool       `gorm:"not null;default:false"`
+	OnceOnly bool `gorm:"not null;default:false"`
+	// FillKeys lists, comma-separated, the parameters the APPROVER types
+	// in when approving (a token, a password). Their values are never
+	// stored: they live in memory until the action runs.
+	FillKeys  string     `gorm:"type:text"`
 	DecidedBy string     `gorm:"type:text"`
 	DecidedAt *time.Time `gorm:""`
 	// Note is the approver's reason when denying, or the rule that decided.
