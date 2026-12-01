@@ -207,7 +207,10 @@ func accessViewDTO(v accessreq.View) map[string]any {
 			"op_key": it.OpKey, "op_name": it.OpName, "kind": it.Kind, "target": it.Target, "status": it.Status,
 			"mode": it.Mode, "decided_by": it.DecidedBy, "note": it.Note, "error": it.Error, "result": it.Result,
 			"approvers": names, "approvers_text": it.ApproversText, "can_decide": it.CanDecide, "modes": it.Modes, "locked_reason": it.LockedReason,
-			"locked_code": it.LockedCode, "params": params, "params_json": it.ParamsJSON,
+			"locked_code": it.LockedCode, "params": params, "params_json": it.ParamsJSON, "fill": it.Fill,
+		}
+		if it.Fill == nil {
+			m["fill"] = []string{}
 		}
 		if it.Modes == nil {
 			m["modes"] = []string{}

@@ -25,6 +25,8 @@
   let mine = $state<AccessRequestView | null>(null);
   let picks = $state<Record<string, string>>({});
   let note = $state("");
+  // What the approver typed for an action's fill parameters, per item.
+  let fills = $state<Record<string, Record<string, string>>>({});
   let error = $state("");
   let failed = $state<string[]>([]);
 
@@ -35,6 +37,7 @@
     error = "";
     failed = [];
     picks = {};
+    fills = {};
     note = "";
     const res = await Effect.runPromise(Effect.either(getAccessRequestView(card.api).pipe(Effect.provide(WickClientLayer))));
     loading = false;
@@ -44,6 +47,14 @@
       return;
     }
     mine = res.right;
+    // An action that asks for values: start on "Once" so the approver
+    // only has to type them in.
+    for (const it of mine.items) {
+      if (it.can_decide && it.status === "pending" && (it.fill?.length ?? 0) > 0) {
+        fills[it.id] = Object.fromEntries((it.fill ?? []).map((k) => [k, ""]));
+        if (it.modes.includes("once")) picks[it.id] = "once";
+      }
+    }
   }
 
   function close() {
@@ -55,10 +66,21 @@
     if (!mine || saving) return;
     const body = modal === "deny"
       ? { deny_all: true, note }
-      : { decisions: Object.entries(picks).filter(([, m]) => !!m).map(([item_id, mode]) => ({ item_id, mode })), note };
+      : {
+          decisions: Object.entries(picks).filter(([, m]) => !!m).map(([item_id, mode]) =>
+            mode !== "deny" && fills[item_id] ? { item_id, mode, values: { ...fills[item_id] } } : { item_id, mode }),
+          note: anyDeny ? note : "",
+        };
     if (modal === "review" && (body.decisions?.length ?? 0) === 0) {
       error = "Pick a decision for at least one action.";
       return;
+    }
+    if (modal === "review") {
+      const missing = missingFills();
+      if (missing.length) {
+        error = "Fill in " + missing.join(", ") + " to approve, or pick Deny.";
+        return;
+      }
     }
     saving = true;
     error = "";
@@ -78,6 +100,20 @@
   }
 
   const decidable = $derived(mine ? mine.items.filter((i) => i.can_decide) : []);
+  const anyDeny = $derived(Object.values(picks).includes("deny"));
+
+  function missingFills(): string[] {
+    const out: string[] = [];
+    for (const it of mine?.items ?? []) {
+      const m = picks[it.id];
+      if (!m || m === "deny") continue;
+      for (const k of it.fill ?? []) {
+        if (!(fills[it.id]?.[k] ?? "").trim()) out.push(`${k} (action ${it.n})`);
+      }
+    }
+    return out;
+  }
+
 </script>
 
 <div data-testid="access-request" data-state={card.open ? "pending" : "settled"} class="flex w-full max-w-md flex-col gap-1.5 rounded-xl border border-amber-400/40 bg-white-100 px-3 py-2 text-left text-xs shadow-sm dark:bg-navy-800">
@@ -178,6 +214,13 @@
                     <label class="inline-flex cursor-pointer items-center gap-1"><input type="radio" name={"mode-" + it.id} value={m} bind:group={picks[it.id]} /> {MODE_LABEL[m] ?? m}</label>
                   {/each}
                 </div>
+                {#if fills[it.id] && picks[it.id] && picks[it.id] !== "deny"}
+                  {#each it.fill ?? [] as k (k)}
+                    <label class="flex flex-col gap-1 text-xs" data-testid="access-fill">{k} <span class="text-[11px] text-black-700 dark:text-black-500">required to approve · goes to this action only, never shown to the agent</span>
+                      <input type="password" autocomplete="off" bind:value={fills[it.id][k]} class="rounded-lg border border-white-300 bg-white-200 p-2 font-mono text-xs dark:border-navy-600 dark:bg-navy-900" />
+                    </label>
+                  {/each}
+                {/if}
                 {#if kindHint(it.kind)}<div class="text-[11px] text-black-700 dark:text-black-500">{kindHint(it.kind)}</div>{/if}
               {:else if it.status === "pending"}
                 <div class="rounded-md border-l-2 border-neg-400 bg-white-200 px-2 py-1 text-[11px] dark:bg-navy-900" data-testid="access-locked">⛔ {it.locked_reason}</div>
@@ -187,7 +230,7 @@
             </div>
           {/each}
           {#if mine.viewer_can_decide}
-            <label class="flex flex-col gap-1 text-xs">Note for the agent (sent with a deny)<textarea bind:value={note} rows="2" class="rounded-lg border border-white-300 bg-white-200 p-2 text-xs dark:border-navy-600 dark:bg-navy-900"></textarea></label>
+            {#if anyDeny}<label class="flex flex-col gap-1 text-xs">Reason for the deny (sent to the agent)<textarea bind:value={note} rows="2" class="rounded-lg border border-white-300 bg-white-200 p-2 text-xs dark:border-navy-600 dark:bg-navy-900"></textarea></label>{/if}
             <p class="text-[11px] text-black-700 dark:text-black-500">Leave an action unselected to keep it waiting. Approved actions run right away with your access. The timed choices (1, 8, 24 hours, This session) cover the same operation on the same target, with the same config override, in this session only; an action with no clear target, or one a require rule matches, is approved once. Standing access is set with rules.</p>
           {:else if mine.viewer_reason}
             <p class="text-xs text-black-700 dark:text-black-500">{mine.viewer_reason}</p>

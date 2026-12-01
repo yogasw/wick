@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/rs/zerolog/log"
@@ -31,10 +32,14 @@ type AccessRequestService interface {
 var AccessRequests AccessRequestService
 
 const (
-	accessBlockID        = "access_req"
-	accessReviewAction   = "access_review"
-	accessDenyAction     = "access_deny"
-	accessApproveAll     = "access_approve_all"
+	accessBlockID      = "access_req"
+	accessReviewAction = "access_review"
+	accessDenyAction   = "access_deny"
+	accessApproveAll   = "access_approve_all"
+	// accessFillApprove opens the review modal with "Once" picked and the
+	// fill boxes showing: the approve button of a card whose actions ask
+	// the approver to type values.
+	accessFillApprove    = "access_fill_approve"
 	accessOpenWebAction  = "access_open_web"
 	accessDecideCallback = "access_req_decide"
 	accessDenyCallback   = "access_req_deny"
@@ -682,14 +687,19 @@ func accessCardBlocks(v accessreq.View) []map[string]any {
 			if v.AfterRef != nil && v.AfterState == accessreq.AfterWaiting {
 				confirm += " They run once " + v.AfterRef.Name() + " finished OK."
 			}
+			primary := map[string]any{"type": "button", "action_id": accessApproveAll, "value": v.ID, "style": "primary", "text": plain(approve),
+				"confirm": map[string]any{
+					"title":   plain("Approve"),
+					"text":    map[string]any{"type": "plain_text", "text": clipText(confirm, 300)},
+					"confirm": plain("Approve"),
+					"deny":    plain("Cancel"),
+				}}
+			if pendingFill(v) {
+				// Values to type: the button opens the form, no confirm.
+				primary = map[string]any{"type": "button", "action_id": accessFillApprove, "value": v.ID, "style": "primary", "text": plain("Fill in & approve")}
+			}
 			elems := []any{
-				map[string]any{"type": "button", "action_id": accessApproveAll, "value": v.ID, "style": "primary", "text": plain(approve),
-					"confirm": map[string]any{
-						"title":   plain("Approve"),
-						"text":    map[string]any{"type": "plain_text", "text": clipText(confirm, 300)},
-						"confirm": plain("Approve"),
-						"deny":    plain("Cancel"),
-					}},
+				primary,
 				map[string]any{"type": "button", "action_id": accessReviewAction, "value": v.ID, "text": plain("Review & decide")},
 				map[string]any{"type": "button", "action_id": accessDenyAction, "value": v.ID, "style": "danger", "text": plain("Deny")},
 			}
@@ -827,7 +837,59 @@ func loadingModal() map[string]any {
 // reviewModal lists every action with its real parameters and, for the
 // ones the viewer may decide, a mode picker. Rows they cannot decide stay
 // visible with the reason and who can.
+// pendingFill reports whether a waiting action asks the approver to type
+// values.
+func pendingFill(v accessreq.View) bool {
+	for _, it := range v.Items {
+		if it.Status == accessreq.ItemPending && len(it.Fill) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// fillPicks is "Once" for every waiting action the viewer may decide:
+// the picks a "Fill in & approve" click opens the review modal with.
+func fillPicks(v accessreq.View) map[string]string {
+	picks := map[string]string{}
+	for _, it := range v.Items {
+		if it.Status == accessreq.ItemPending && it.CanDecide && slices.Contains(it.Modes, accessreq.ModeOnce) {
+			picks[it.ID] = accessreq.ModeOnce
+		}
+	}
+	return picks
+}
+
+// statePicks reads the decisions picked so far in an open review modal
+// (per action, or the one decision of a bulk modal under accessAllBlock).
+func statePicks(values map[string]any) map[string]string {
+	picks := map[string]string{}
+	for blockID := range values {
+		if id, ok := strings.CutPrefix(blockID, accessItemBlockPfx); ok {
+			if m := stateSelected(values, blockID, "mode"); m != "" {
+				picks[id] = m
+			}
+		}
+	}
+	if m := stateSelected(values, accessAllBlock, "mode"); m != "" {
+		picks[accessAllBlock] = m
+	}
+	return picks
+}
+
+func modeOption(m string) map[string]any {
+	return map[string]any{"text": plain(accessreq.ModeLabel(m)), "value": m}
+}
+
 func reviewModal(v accessreq.View, meta string) map[string]any {
+	return reviewModalWith(v, meta, nil)
+}
+
+// reviewModalWith draws the review modal with picks already made: a
+// picked decision shows as selected, an approve shows the action's fill
+// boxes, and the note box shows only once something is denied (the
+// radios re-draw the modal as they change).
+func reviewModalWith(v accessreq.View, meta string, picks map[string]string) map[string]any {
 	blocks := []map[string]any{
 		section(fmt.Sprintf("*%s* asks to run %d action(s)", escapeMrkdwn(agentLabel(v)), len(v.Items))),
 	}
@@ -851,8 +913,9 @@ func reviewModal(v accessreq.View, meta string) map[string]any {
 		blocks = append(blocks, section("⛔ *"+escapeMrkdwn(v.ViewerReason)+"*"))
 	}
 	if len(v.Items) > modalDetailItems {
-		return bulkReviewModal(v, meta, blocks)
+		return bulkReviewModal(v, meta, blocks, picks[accessAllBlock])
 	}
+	denied := false
 	for _, it := range v.Items {
 		blocks = append(blocks, map[string]any{"type": "divider"})
 		text := accessStatusIcon(it.Status) + " " + itemHeading(it)
@@ -870,8 +933,9 @@ func reviewModal(v accessreq.View, meta string) map[string]any {
 		if it.CanDecide {
 			var opts []any
 			for _, m := range append(append([]string{}, it.Modes...), accessreq.ModeDeny) {
-				opts = append(opts, map[string]any{"text": plain(accessreq.ModeLabel(m)), "value": m})
+				opts = append(opts, modeOption(m))
 			}
+			pick := picks[it.ID]
 			hint := ""
 			switch it.Kind {
 			case accessreq.KindSend:
@@ -885,12 +949,24 @@ func reviewModal(v accessreq.View, meta string) map[string]any {
 				"optional": true,
 				"label":    plain(fmt.Sprintf("Decision for action %d", it.Idx+1)),
 				"element":  map[string]any{"type": "radio_buttons", "action_id": "mode", "options": opts},
+				// Re-draw on change: the fill boxes and the deny note follow the pick.
+				"dispatch_action": true,
+			}
+			if pick != "" && (pick == accessreq.ModeDeny || slices.Contains(it.Modes, pick)) {
+				input["element"].(map[string]any)["initial_option"] = modeOption(pick)
 			}
 			if hint != "" {
 				input["hint"] = plain(hint)
 			}
 			blocks = append(blocks, input)
-			blocks = append(blocks, fillInputs(it)...)
+			switch {
+			case pick == accessreq.ModeDeny:
+				denied = true
+			case pick != "":
+				blocks = append(blocks, fillInputs(it)...)
+			case len(it.Fill) > 0:
+				blocks = append(blocks, contextBlock(fmt.Sprintf("✏️ Approving asks you to fill in %s.", strings.Join(it.Fill, ", "))))
+			}
 			continue
 		}
 		if it.Status == accessreq.ItemPending {
@@ -902,11 +978,9 @@ func reviewModal(v accessreq.View, meta string) map[string]any {
 	submit := ""
 	if v.ViewerCanDecide {
 		blocks = append(blocks, map[string]any{"type": "divider"})
-		blocks = append(blocks, map[string]any{
-			"type": "input", "block_id": accessNoteBlock, "optional": true,
-			"label":   plain("Note for the agent (sent with a deny)"),
-			"element": map[string]any{"type": "plain_text_input", "action_id": "text", "multiline": true},
-		})
+		if denied {
+			blocks = append(blocks, denyNoteInput())
+		}
 		blocks = append(blocks, contextBlock("Leave an action unselected to keep it waiting. Approved actions run right away with your access. \"This session\" covers the same operation on the same target only; standing access is set with rules."))
 		submit = "Save decisions"
 	}
@@ -957,7 +1031,7 @@ func bulkModes(v accessreq.View) (modes []string, decidable, locked int) {
 // grouped per operation, a pointer to the full payload, and ONE decision
 // for every action the viewer may decide (they run in order and stop at
 // the first failure).
-func bulkReviewModal(v accessreq.View, meta string, blocks []map[string]any) map[string]any {
+func bulkReviewModal(v accessreq.View, meta string, blocks []map[string]any, pick string) map[string]any {
 	blocks = append(blocks, map[string]any{"type": "divider"})
 	blocks = append(blocks, section(groupLines(v.Items)))
 	if l := failureLine(v); l != "" {
@@ -979,22 +1053,24 @@ func bulkReviewModal(v accessreq.View, meta string, blocks []map[string]any) map
 	if v.ViewerCanDecide && decidable > 0 {
 		var opts []any
 		for _, m := range append(modes, accessreq.ModeDeny) {
-			opts = append(opts, map[string]any{"text": plain(accessreq.ModeLabel(m)), "value": m})
+			opts = append(opts, modeOption(m))
+		}
+		el := map[string]any{"type": "radio_buttons", "action_id": "mode", "options": opts}
+		if pick != "" && (pick == accessreq.ModeDeny || slices.Contains(modes, pick)) {
+			el["initial_option"] = modeOption(pick)
 		}
 		blocks = append(blocks, map[string]any{"type": "divider"})
 		blocks = append(blocks, map[string]any{
-			"type": "input", "block_id": accessAllBlock,
+			"type": "input", "block_id": accessAllBlock, "dispatch_action": true,
 			"label":   plain(fmt.Sprintf("Decision for the %d action(s) you may decide", decidable)),
-			"element": map[string]any{"type": "radio_buttons", "action_id": "mode", "options": opts},
+			"element": el,
 		})
 		if locked > 0 {
 			blocks = append(blocks, contextBlock(fmt.Sprintf("%d action(s) outside your access stay waiting for another approver.", locked)))
 		}
-		blocks = append(blocks, map[string]any{
-			"type": "input", "block_id": accessNoteBlock, "optional": true,
-			"label":   plain("Note for the agent (sent with a deny)"),
-			"element": map[string]any{"type": "plain_text_input", "action_id": "text", "multiline": true},
-		})
+		if pick == accessreq.ModeDeny {
+			blocks = append(blocks, denyNoteInput())
+		}
 		blocks = append(blocks, contextBlock("Approved actions run right away, in order, with your access, and stop at the first failure."))
 		submit = "Save decision"
 	}
@@ -1003,6 +1079,15 @@ func bulkReviewModal(v accessreq.View, meta string, blocks []map[string]any) map
 		title = "No access"
 	}
 	return modalBase(title, accessDecideCallback, meta, capBlocks(blocks), submit)
+}
+
+// denyNoteInput is the reason box, shown once something is denied.
+func denyNoteInput() map[string]any {
+	return map[string]any{
+		"type": "input", "block_id": accessNoteBlock, "optional": true,
+		"label":   plain("Reason for the deny (sent to the agent)"),
+		"element": map[string]any{"type": "plain_text_input", "action_id": "text", "multiline": true},
+	}
 }
 
 // bulkDecisions turns the one decision of a bulk modal into a decision
@@ -1170,6 +1255,8 @@ func (s *Channel) handleAccessClick(ctx context.Context, cb slackgo.InteractionC
 			view = reviewModal(v, meta)
 		case action.ActionID == accessDenyAction:
 			view = denyModal(v, meta)
+		case action.ActionID == accessFillApprove:
+			view = reviewModalWith(v, meta, fillPicks(v))
 		default:
 			view = reviewModal(v, meta)
 		}
@@ -1184,6 +1271,45 @@ func (s *Channel) handleAccessClick(ctx context.Context, cb slackgo.InteractionC
 	}
 	if _, err := api.UpdateViewContext(ctx, req, "", resp.View.Hash, resp.View.ID); err != nil {
 		log.Warn().Str("channel", "slack").Err(err).Msg("access request: update modal failed")
+	}
+}
+
+// handleAccessPick re-draws an open review modal after a decision radio
+// changed, so the fill boxes and the deny note follow the picks. What was
+// typed stays: Slack keeps input state across updates of the same blocks.
+func (s *Channel) handleAccessPick(ctx context.Context, cb slackgo.InteractionCallback) {
+	if AccessRequests == nil || cb.View.CallbackID != accessDecideCallback {
+		return
+	}
+	parts := strings.SplitN(cb.View.PrivateMetadata, "|", 3)
+	if len(parts) != 3 || parts[0] == "" {
+		return
+	}
+	s.cfgMu.Lock()
+	api := s.api
+	s.cfgMu.Unlock()
+	if api == nil {
+		return
+	}
+	ctx = accessCtx(ctx, cb.User.ID)
+	viewer := s.accessViewerID(ctx, cb.User.ID)
+	if viewer == "" {
+		return
+	}
+	v, err := AccessRequests.ViewFor(ctx, parts[0], viewer)
+	if err != nil {
+		return
+	}
+	view := reviewModalWith(v, cb.View.PrivateMetadata, statePicks(viewStateValues(cb.View)))
+	if name, icon := s.accessSender(ctx, api, parts[2]); name != "" {
+		view = withSenderHeader(view, name, icon)
+	}
+	req, err := toModalRequest(view)
+	if err != nil {
+		return
+	}
+	if _, err := api.UpdateViewContext(ctx, req, "", cb.View.Hash, cb.View.ID); err != nil {
+		log.Debug().Str("channel", "slack").Err(err).Msg("access request: redraw modal failed")
 	}
 }
 
@@ -1262,9 +1388,9 @@ func fillInputs(it accessreq.ItemView) []map[string]any {
 	var out []map[string]any
 	for _, k := range it.Fill {
 		out = append(out, map[string]any{
-			"type": "input", "block_id": accessFillBlockPfx + it.ID + "|" + k, "optional": true,
-			"label":   plain(fmt.Sprintf("Action %d: %s", it.Idx+1, k)),
-			"hint":    plain("Required to approve. Goes to this action only; never stored or shown to the agent."),
+			"type": "input", "block_id": accessFillBlockPfx + it.ID + "|" + k,
+			"label":   plain(fmt.Sprintf("✏️ %s (action %d)", k, it.Idx+1)),
+			"hint":    plain("Goes to this action only; never stored or shown to the agent. To skip it, pick Deny."),
 			"element": map[string]any{"type": "plain_text_input", "action_id": "text"},
 		})
 	}

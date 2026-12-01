@@ -27,6 +27,8 @@ export type AccessItemView = {
   locked_code: string;
   params: { name: string; value: string; long: boolean }[];
   params_json: string;
+  /** Parameters the approver types in when approving (a token, a password). */
+  fill?: string[];
 };
 
 export type AccessRequestView = {

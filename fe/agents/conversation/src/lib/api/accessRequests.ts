@@ -8,7 +8,7 @@ import type { AccessRequestView } from "../accessRequests.js";
 export const getAccessRequestView = (api: string) => apiGetE<AccessRequestView>(`${api}/view`);
 
 export type AccessDecisionsBody = {
-  decisions?: { item_id: string; mode: string }[];
+  decisions?: { item_id: string; mode: string; values?: Record<string, string> }[];
   note?: string;
   deny_all?: boolean;
 };

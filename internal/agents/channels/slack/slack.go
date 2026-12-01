@@ -4928,6 +4928,10 @@ func (s *Channel) handleInteraction(ctx context.Context, cb slackgo.InteractionC
 		return
 	}
 	action := cb.ActionCallback.BlockActions[0]
+	if cb.View.ID != "" && (strings.HasPrefix(action.BlockID, accessItemBlockPfx) || action.BlockID == accessAllBlock) {
+		s.handleAccessPick(ctx, cb)
+		return
+	}
 	if action.BlockID == accessBlockID {
 		s.handleAccessClick(ctx, cb, action)
 		return
