@@ -2664,7 +2664,13 @@ func (s *Channel) handleMessage(ctx context.Context, ev *slackevents.MessageEven
 	// A whitelisted bot has no wick account behind it, so it is not
 	// mapped: its turns run as the channel owner (see callerUserID below).
 	if !fromBot {
-		if msg := s.checkSenderIdentity(ev.User); msg != "" {
+		if msg := s.checkSenderIdentity(ev.User); msg == identitySilentDrop {
+			log.Debug().Str("channel", "slack").
+				Str("user", ev.User).
+				Str("slack_channel", ev.Channel).
+				Msg("sender has no email (bot/app), ignoring message")
+			return
+		} else if msg != "" {
 			log.Warn().Str("channel", "slack").
 				Str("user", ev.User).
 				Str("slack_channel", ev.Channel).
