@@ -57,6 +57,8 @@ var migratedModels = []any{
 	&entity.ConnectorOperation{},
 	&entity.ConnectorRun{},
 	&entity.ConnectorRunLend{},
+	// Durable per-day rollup of connector runs (kept past the runs purge).
+	&entity.ConnectorUsageDaily{},
 	// Access requests: per-action approval cards, the standing grants a
 	// "session"/"always" decision leaves, and the rules + facts that
 	// decide an action without a card.

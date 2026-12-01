@@ -50,3 +50,22 @@ func TestProjectSkillsLabelledByProvider(t *testing.T) {
 		t.Fatalf("project skills = %+v", got)
 	}
 }
+
+// usage_connectors: a non-admin agent session is pinned to its own Team
+// agent whatever it asked; a person without one keeps only their own
+// uses and loses any agent filter; an admin's filter passes through.
+func TestConnectorsScopeSelf(t *testing.T) {
+	agentOf := func(sid string) string { return map[string]string{"sess-a": "agent-a"}[sid] }
+	q := url.Values{"agent": {"agent-b"}, "scope_self": {"1"}, "scope_user": {"user-a"}, "scope_session": {"sess-a"}}
+	if agent, exact := connectorsScope(q, agentOf); agent != "agent-a" || !exact {
+		t.Fatalf("agent session scope = %q exact=%v", agent, exact)
+	}
+	q = url.Values{"agent": {"agent-b"}, "scope_self": {"1"}, "scope_user": {"user-a"}, "scope_session": {"sess-plain"}}
+	if agent, exact := connectorsScope(q, agentOf); agent != "" || exact || q.Get("people") != "user-a" {
+		t.Fatalf("person scope = %q exact=%v q=%v", agent, exact, q)
+	}
+	q = url.Values{"agent": {"agent-b"}}
+	if agent, exact := connectorsScope(q, agentOf); agent != "agent-b" || exact {
+		t.Fatalf("admin scope = %q exact=%v", agent, exact)
+	}
+}

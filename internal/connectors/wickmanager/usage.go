@@ -20,6 +20,7 @@ type UsageSource interface {
 	UsageSessions(ctx context.Context, q url.Values) (any, error)
 	UsagePeople(ctx context.Context, q url.Values) (any, error)
 	UsageSkills(ctx context.Context, q url.Values) (any, error)
+	UsageConnectors(ctx context.Context, q url.Values) (any, error)
 }
 
 var errUsageUnavailable = errors.New("usage analytics unavailable in this run mode")
@@ -96,7 +97,19 @@ func usageOps(h *handlers) []connector.Operation {
 		connector.Op("usage_skills", "Skill Usage",
 			"Which skills agents actually load: per skill (or per agent / person with group_by) the uses, sessions, agents, people, first and last use, a single_agent flag for a skill only one agent used, and every installed skill with no use in the range (never_used). With agent (or when a non-admin agent calls it) the available skills are the global, built-in and that agent's own project skills (source project:<provider>), and by_source splits used from never used. Access: admin sees all and may pass agent. A non-admin agent session sees only its own agent, a non-admin person only the conversations they took part in.",
 			usageSkillsInput{}, h.usageSkills, wickdocs.Docs{}),
+		connector.Op("usage_connectors", "Connector Usage",
+			"Which connectors and ops agents actually run, from a daily rollup kept past the 7-day run history: rows per connector (or op, agent, person with group_by) with calls, errors, agents, people, first and last use. agents lists each Team agent's connector access (its current grants, so a newly added connector shows up) split into used (ops, calls, errors, people who asked, first/last used) and never_used. Admin view adds never_used (connectors nobody used) and single_agent (connectors only one agent used). Report only, it never changes access. Access: admin sees all and may pass agent. A non-admin agent session sees only its own agent, a non-admin person only their own uses.",
+			usageConnectorsInput{}, h.usageConnectors, wickdocs.Docs{}),
 	}
+}
+
+type usageConnectorsInput struct {
+	Window  string `wick:"desc=Range: today, 7d, 30d, 90d, 1y or all (default all). Ignored when since/until is set. Counted per whole day."`
+	Since   string `wick:"desc=Start day, YYYY-MM-DD. Server timezone."`
+	Until   string `wick:"desc=End day, YYYY-MM-DD (inclusive)."`
+	GroupBy string `wick:"desc=connector (default), op, agent or person: what one row is."`
+	Agent   string `wick:"desc=Only this Team agent: agent id, handle or name. Non-admin callers are always pinned to their own agent."`
+	People  string `wick:"desc=Comma list of people: user id, or part of a name or email. Admin only."`
 }
 
 func (h *handlers) usageReport(c *connector.Ctx) (any, error) {
@@ -139,6 +152,28 @@ func (h *handlers) usageSkills(c *connector.Ctx) (out any, err error) {
 		return nil, err
 	}
 	return src.UsageSkills(ctx, q)
+}
+
+// usageConnectors is open to every signed-in user with usage_skills'
+// self scope (scopeSkillsQuery).
+func (h *handlers) usageConnectors(c *connector.Ctx) (out any, err error) {
+	start := time.Now()
+	ctx := c.Context()
+	q := usageQuery(c)
+	user, err := requireUser(ctx)
+	defer func() {
+		logOp(user, "usage_connectors", map[string]string{"query": q.Encode()}, err, time.Since(start))
+	}()
+	if err != nil {
+		return nil, err
+	}
+	scopeSkillsQuery(q, user.IsAdmin(), user.ID, c.SessionID())
+	src := h.usageSource()
+	if src == nil {
+		err = errUsageUnavailable
+		return nil, err
+	}
+	return src.UsageConnectors(ctx, q)
 }
 
 // scopeSkillsQuery marks a non-admin's query as self-scoped: the source

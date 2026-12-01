@@ -69,6 +69,7 @@ import (
 	"github.com/yogasw/wick/internal/agents/aigen"
 	"github.com/yogasw/wick/internal/agents/clitoken"
 	"github.com/yogasw/wick/internal/agents/teamlink"
+	"github.com/yogasw/wick/internal/agents/usagereport"
 	wf "github.com/yogasw/wick/internal/agents/workflow"
 	wfguard "github.com/yogasw/wick/internal/agents/workflow/guard"
 	wfnodes "github.com/yogasw/wick/internal/agents/workflow/nodes"
@@ -3347,6 +3348,7 @@ func NewServer() *Server {
 	adminHandler := admin.NewHandler(db, allItems, configsSvc, ssoSvc, jobsSvc, connectorsSvc, tokensSvc, oauthSvc, authSvc, agentsMgr.Registry(), wfLister, skillsStore, sysCfg)
 	adminHandler.SetToolsSource(liveItems)
 	adminUsage = adminHandler
+	agentstool.SetSkillUsageSource(adminHandler.AgentSkillUses)
 	adminPeople = adminHandler
 	adminSystem = adminHandler
 	// The People & usage page reads the session store. Handed the SAME
@@ -3367,6 +3369,18 @@ func NewServer() *Server {
 	adminHandler.SetProjectTrash(agentstool.ProjectTrash{})
 	// /admin/team-agents — share Team agents by tag.
 	adminHandler.SetTeamAgents(teamAgentLister{})
+	// usage_connectors — each Team agent's connector access lists.
+	adminHandler.SetAgentAccess(agentAccessLister{})
+	// Fold connector runs that predate the daily usage rollup into it.
+	// Idempotent (only runs older than the rollup's first row), so it is
+	// safe on every boot; in the background so boot never waits on it.
+	go func() {
+		if n, err := connectorsSvc.BackfillUsageDaily(context.Background()); err != nil {
+			log.Warn().Err(err).Msg("connectors: usage rollup backfill failed")
+		} else if n > 0 {
+			log.Info().Int("runs", n).Msg("connectors: usage rollup backfilled")
+		}
+	}()
 	// /admin/workflows — same for a workflow's owner. Only the DB-backed
 	// service can re-stamp one, so the picker appears when that is what is
 	// running and stays a plain label otherwise.
@@ -5365,6 +5379,14 @@ func (n scheduleProjectNamer) ProjectName(id string) string {
 }
 
 // teamAgentLister feeds /admin/team-agents from the agents tool.
+// agentAccessLister adapts agentstool.AgentConnectorAccess for the
+// admin usage_connectors report.
+type agentAccessLister struct{}
+
+func (agentAccessLister) AgentConnectorAccess(ctx context.Context) ([]usagereport.AgentAccess, error) {
+	return agentstool.AgentConnectorAccess(ctx)
+}
+
 type teamAgentLister struct{}
 
 func (teamAgentLister) TeamAgents(ctx context.Context) ([]admin.TeamAgent, error) {

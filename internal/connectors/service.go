@@ -2845,6 +2845,9 @@ func (s *Service) Execute(ctx context.Context, p ExecuteParams) (*ExecuteResult,
 	if err := s.repo.CreateRun(ctx, run); err != nil {
 		return nil, fmt.Errorf("create run: %w", err)
 	}
+	// usageUser is who the daily usage rollup credits: the requester of a
+	// lent run, else the run's own user.
+	usageUser := p.UserID
 	if lent {
 		// The run row names the lender; this names who actually asked.
 		// Best effort: the run itself is already recorded, and refusing a
@@ -2852,6 +2855,9 @@ func (s *Service) Execute(ctx context.Context, p ExecuteParams) (*ExecuteResult,
 		l := &entity.ConnectorRunLend{
 			RunID: run.ID, OnBehalfOf: p.UserID, CallerUserID: s.lendRequester(requester, sessionID),
 			AgentID: agentIDOf(ctx), SessionID: sessionID,
+		}
+		if l.CallerUserID != "" {
+			usageUser = l.CallerUserID
 		}
 		if err := s.repo.CreateRunLend(ctx, l); err != nil {
 			log.Warn().Err(err).Str("run", run.ID).Msg("connectors: record lend of run failed")
@@ -2903,6 +2909,11 @@ func (s *Service) Execute(ctx context.Context, p ExecuteParams) (*ExecuteResult,
 		latencyMs := int(time.Since(startedAt).Milliseconds())
 		if ferr := s.repo.FinishRun(ctx, run.ID, res.Status, res.ResponseJSON, res.ErrorMessage, latencyMs, 0); ferr != nil {
 			log.Warn().Err(ferr).Str("run_id", run.ID).Msg("connectors: finish run failed")
+		}
+		// Durable daily rollup (connector_runs is purged). Best effort: one
+		// upsert, never fails the call.
+		if uerr := s.repo.RecordUsage(ctx, run, usageUser, res.Status, time.Now()); uerr != nil {
+			log.Warn().Err(uerr).Str("run_id", run.ID).Msg("connectors: record usage failed")
 		}
 		s.trackAccountAuth(ctx, acct, res)
 		s.metrics.DecActive()
