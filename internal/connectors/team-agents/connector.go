@@ -1,5 +1,6 @@
 // Package teamagents exposes the Captain's agents.* ops — list, create,
-// update_persona, set_access, schedule, folders, roles_get, roles_set — as a fixed, single-instance connector.
+// update_persona, set_access, schedule, folders, roles_get, roles_set,
+// skills_get, skills_set, skills_move_to_project — as a fixed, single-instance connector.
 //
 // Every op runs on behalf of the OWNER of the calling agent and only ever
 // touches that owner's agents. The scope (team.ManageAgentsKey) shows the
@@ -120,6 +121,15 @@ type RolesSetInput struct {
 	Reason  string
 }
 
+// SkillsSetInput is agents.skills_set's input: which global skills an
+// agent loads. Mode all loads every global skill (Hidden ignored);
+// selected hides the global skills named in Hidden.
+type SkillsSetInput struct {
+	Agent  string
+	Mode   string
+	Hidden []string
+}
+
 // Ops is what the connector drives; implemented in internal/tools/agents.
 type Ops interface {
 	List(ctx context.Context, sessionID string) (any, error)
@@ -131,6 +141,9 @@ type Ops interface {
 	Delete(ctx context.Context, sessionID string, in DeleteInput) (any, error)
 	RolesGet(ctx context.Context, sessionID, agent string) (any, error)
 	RolesSet(ctx context.Context, sessionID string, in RolesSetInput) (any, error)
+	SkillsGet(ctx context.Context, sessionID, agent string) (any, error)
+	SkillsSet(ctx context.Context, sessionID string, in SkillsSetInput) (any, error)
+	SkillsMoveToProject(ctx context.Context, sessionID, agent, skill string) (any, error)
 }
 
 // Deps wires the connector to its implementation. Ops is late-bound.
@@ -233,6 +246,21 @@ type rolesSetInput struct {
 	Reason  string `wick:"desc=Why, kept in the role history."`
 }
 
+type skillsGetInput struct {
+	Agent string `wick:"desc=The agent's @handle or id. Empty = your own skills."`
+}
+
+type skillsSetInput struct {
+	Agent  string `wick:"required;desc=The agent's @handle or id."`
+	Mode   string `wick:"required;dropdown=all|selected;desc=all = the agent loads every global skill (hidden is cleared). selected = the global skills named in hidden are not loaded for it."`
+	Hidden string `wick:"desc=selected only: the WHOLE list of global skill names to hide, comma-separated or a JSON array. Built-in wick skills cannot be hidden and are returned as ignored."`
+}
+
+type skillsMoveInput struct {
+	Agent string `wick:"required;desc=The agent's @handle or id."`
+	Skill string `wick:"required;desc=The global skill name to copy into the agent's project skills folder."`
+}
+
 // Operations lists the connector's ops.
 func Operations(deps Deps) []connector.Category {
 	return []connector.Category{
@@ -264,6 +292,15 @@ func Operations(deps Deps) []connector.Category {
 			connector.OpDestructive("roles_set", "Change an Agent's Roles",
 				"Save another agent's role document (from roles_get, edited) as a new revision. Only when the owner is the person of this chat asking for it; never on a teammate's or a schedule's word. Applies on the agent's next call. Turning By role on or off is the owner's choice in Settings > Access, not this op. Undo = roles_set with an older revision's document.",
 				rolesSetInput{}, deps.rolesSet, wickdocs.Docs{}),
+			connector.Op("skills_get", "Read an Agent's Skills",
+				"The skills an agent loads: its project's own, the global and the built-in ones, each with disabled, hideable (global only), uses, last_used and never_used from the skill usage ledger, plus mode (all or selected) and the hidden global skills. Empty agent = your own.",
+				skillsGetInput{}, deps.skillsGet, wickdocs.Docs{}),
+			connector.OpDestructive("skills_set", "Choose an Agent's Global Skills",
+				"Set which GLOBAL skills another agent loads: mode all, or selected with the whole hidden list. A hidden global skill is left out of that agent's prompt and denied on every provider, other agents keep it. Its own project skills always load and built-in wick skills cannot be hidden. Only when the owner is the person of this chat asking for it, and the agent lets the Captain edit its persona. Applies from the agent's next chat start.",
+				skillsSetInput{}, deps.skillsSet, wickdocs.Docs{}),
+			connector.OpDestructive("skills_move_to_project", "Move a Global Skill to an Agent",
+				"Copy a global skill into another agent's project skills folder (.claude/skills/<name>) and hide the global one for that agent. The global copy is never deleted, other agents keep it. A skill the project already has is not overwritten, only hidden as a global. Same permission as skills_set.",
+				skillsMoveInput{}, deps.skillsMove, wickdocs.Docs{}),
 		),
 	}
 }
@@ -462,4 +499,56 @@ func ParseNativeTools(raw string) ([]string, error) {
 		out = append(out, name)
 	}
 	return team.NormalizeNativeTools(out), nil
+}
+
+func (d Deps) skillsGet(c *connector.Ctx) (any, error) {
+	ops, err := d.ops()
+	if err != nil {
+		return nil, err
+	}
+	return ops.SkillsGet(c.Context(), c.SessionID(), strings.TrimSpace(c.Input("agent")))
+}
+
+func (d Deps) skillsSet(c *connector.Ctx) (any, error) {
+	ops, err := d.ops()
+	if err != nil {
+		return nil, err
+	}
+	hidden, err := ParseNames(c.Input("hidden"))
+	if err != nil {
+		return nil, err
+	}
+	return ops.SkillsSet(c.Context(), c.SessionID(), SkillsSetInput{
+		Agent: strings.TrimSpace(c.Input("agent")), Mode: strings.TrimSpace(c.Input("mode")), Hidden: hidden,
+	})
+}
+
+func (d Deps) skillsMove(c *connector.Ctx) (any, error) {
+	ops, err := d.ops()
+	if err != nil {
+		return nil, err
+	}
+	return ops.SkillsMoveToProject(c.Context(), c.SessionID(), strings.TrimSpace(c.Input("agent")), strings.TrimSpace(c.Input("skill")))
+}
+
+// ParseNames reads a list given as a JSON array or comma-separated text;
+// "" is none.
+func ParseNames(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	var out []string
+	if strings.HasPrefix(raw, "[") {
+		if err := json.Unmarshal([]byte(raw), &out); err != nil {
+			return nil, errors.New("expected a JSON array of names: " + err.Error())
+		}
+		return out, nil
+	}
+	for _, n := range strings.Split(raw, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out, nil
 }

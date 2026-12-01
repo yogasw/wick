@@ -221,3 +221,14 @@ func profileLocked(c *connector.Ctx, name string) bool {
 	}
 	return false
 }
+
+// profileReserved reports whether name is listed in reserved_profiles: a
+// profile that belongs to another instance, which this one refuses to open.
+func profileReserved(c *connector.Ctx, name string) bool {
+	for _, n := range strings.Split(c.Cfg("reserved_profiles"), ",") {
+		if strings.EqualFold(strings.TrimSpace(n), name) {
+			return true
+		}
+	}
+	return false
+}

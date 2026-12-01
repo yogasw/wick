@@ -191,4 +191,47 @@ describe("ProviderPicker inside a transformed container", () => {
     expect(document.body.contains(row)).toBe(true);
     host.remove();
   });
+  // Picked provider/type stays pinned at the top of each level so the
+  // active choice is never lost in the list.
+  test("pinned item sorts to the top on every level", async () => {
+    const W2 = { value: "wick/a", label: "wick/a", models: [] as ComposerModelOption[] };
+    const W3 = { value: "wick/b", label: "wick/b", models: [] as ComposerModelOption[] };
+    const onChange = vi.fn();
+    render(ProviderPicker, { options: [W2, W3], value: "wick/b", onChange });
+
+    // The trigger names the selection, so it is the first button; two
+    // instances of one type sit under the type's row.
+    await fireEvent.click(screen.getAllByRole("button")[0]);
+    await fireEvent.click(await screen.findByRole("button", { name: /^wick$/i }));
+    const rows = (await screen.findAllByRole("button", { name: /wick\/(a|b)/i })).slice(1);
+    expect(rows[0].textContent).toContain("wick/b");
+    expect(rows[1].textContent).toContain("wick/a");
+  });
+
+  test("pinned model sorts to the top of its instance list", async () => {
+    const loadModels = vi.fn().mockResolvedValue([
+      { id: "m2", label: "Model B" },
+      { id: "m1", label: "Model A", default: true },
+    ] satisfies ComposerModelOption[]);
+    render(ProviderPicker, { options: [WICK], value: "wick/x::m2", onChange: vi.fn(), loadModels });
+
+    await fireEvent.click(screen.getAllByRole("button")[0]);
+    const inst = await screen.findAllByRole("button", { name: /wick\/x/i });
+    await fireEvent.click(inst[inst.length - 1]);
+    const rows = (await screen.findAllByText(/^Model [AB]$/));
+    expect(rows.map((r) => r.textContent)).toEqual(["Model B", "Model A"]);
+  });
+  test("pinned model sorts to the top with full type/name::id pin", async () => {
+    const loadModels = vi.fn().mockResolvedValue([
+      { id: "m2", label: "Model B" },
+      { id: "m1", label: "Model A", default: true },
+    ] satisfies ComposerModelOption[]);
+    render(ProviderPicker, { options: [WICK], value: "wick/x::m2", onChange: vi.fn(), loadModels });
+
+    await fireEvent.click(screen.getAllByRole("button")[0]);
+    const inst = await screen.findAllByRole("button", { name: /wick\/x/i });
+    await fireEvent.click(inst[inst.length - 1]);
+    const rows = (await screen.findAllByText(/^Model [AB]$/));
+    expect(rows.map((r) => r.textContent)).toEqual(["Model B", "Model A"]);
+  });
 });

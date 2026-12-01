@@ -79,6 +79,11 @@ type Pool struct {
 	spawningKeys map[string]struct{}  // sessions mid-spawn: slot reserved, not yet in active
 	queue        []queueEntry
 	buffers      map[string]*Buffer // per-session buffer, lazily created
+	// joinedSpawn names the source of a spawn-worthy send that found its
+	// session mid-spawn and left the buffered message to that spawn. When
+	// the spawn ends with no live process (it died before Start returned)
+	// endSpawn starts the agent again for it instead of stranding it.
+	joinedSpawn map[string]string
 	// predWait: session+agent keys held for a draining predecessor's turn
 	// (waitForPredecessor). Guarded by mu.
 	predWait map[string]bool
@@ -482,6 +487,9 @@ type FactoryOptions struct {
 	// spawn (claude). Pulled from the agent entry by the pool; empty = unset
 	// (provider default, thinking on); "0" = disabled; "<n>" = budget.
 	ThinkingTokens string
+	// Effort is the requested reasoning effort ("" = none, "default", or
+	// a native id); the agent resolves it against each spawn's model.
+	Effort string
 	// ModelID pins a model id on the spawn, scoped to the active provider
 	// instance. Pulled from the agent entry by the pool; empty = that
 	// provider's own default.
@@ -521,6 +529,10 @@ type runEntry struct {
 	// (before a foreign pin is dropped): maybeFollowDefault compares it
 	// with agents.json to spot a process left on an older pin.
 	pinnedModel string
+	// effort is the reasoning effort agents.json named at spawn (as
+	// requested, before resolution): maybeFollowDefault compares it with
+	// agents.json so a pick made meanwhile respawns at the next turn.
+	effort string
 	// callerUserID is the wick user whose message caused this subprocess to
 	// spawn. Its MCP credential is minted for that human, and the credential
 	// is baked into the spawn argv — so it cannot change while the process
@@ -593,6 +605,7 @@ func New(cfg PoolConfig) *Pool {
 		cfg:          cfg,
 		active:       map[string]*runEntry{},
 		spawningKeys: map[string]struct{}{},
+		joinedSpawn:  map[string]string{},
 		buffers:      map[string]*Buffer{},
 		stopCh:       make(chan struct{}),
 		providerMax:  providerMaxConcurrent,
@@ -1247,6 +1260,7 @@ func (p *Pool) spawnOrQueue(ctx context.Context, sessionID, agentName, source st
 	// If this session is already mid-spawn, the in-flight spawn's Drain
 	// will pick up the buffered message — nothing more to do here.
 	if _, spawning := p.spawningKeys[key]; spawning {
+		p.joinedSpawn[key] = source
 		p.mu.Unlock()
 		return nil
 	}
@@ -1275,13 +1289,17 @@ func (p *Pool) spawnOrQueue(ctx context.Context, sessionID, agentName, source st
 	if p.slotFreeLocked(pType, pName) {
 		p.spawningKeys[key] = struct{}{}
 		p.mu.Unlock()
+		// Tell viewers at once: the spawn below (credentials, idle-server
+		// yield, the process start) can take a while, and until its own
+		// "spawning" lands the chat would show nothing at all.
+		p.announceLifecycle(ctx, sessionID, agentName, "spawning", pType, pName)
 		// Admitted: idle warm omp/opencode servers that will not serve
 		// this spawn give their memory back first (before the free-RAM
 		// check, which they would otherwise fail). Only here — a send that
 		// is queued or joins a spawn in flight starts nothing.
 		yieldIdleServers(sessionID, pType, pName)
 		err := p.spawn(ctx, sessionID, agentName, source)
-		p.endSpawn(key, sessionID)
+		p.endSpawn(key, sessionID, agentName)
 		return err
 	}
 	// Full — queue the request (dedup: one slot per session+agent; the
@@ -1300,10 +1318,30 @@ func (p *Pool) spawnOrQueue(ctx context.Context, sessionID, agentName, source st
 	if !already {
 		p.waitChanged()
 	}
+	p.announceLifecycle(ctx, sessionID, agentName, "queued", pType, pName)
 	if p.cfg.PreemptIdle {
 		p.preemptIdleSlot()
 	}
 	return p.markStatus(sessionID, session.StatusQueued)
+}
+
+// announceLifecycle publishes a lifecycle edge that has no process behind
+// it yet (queued, about to spawn), so an open chat shows the state the
+// moment the message is accepted instead of after the process is up.
+// Never call it with p.mu held: the listener may read the pool.
+func (p *Pool) announceLifecycle(ctx context.Context, sessionID, agentName, lifecycle, pType, pName string) {
+	if p.cfg.OnLifecycle == nil {
+		return
+	}
+	p.cfg.OnLifecycle(LifecycleEvent{
+		SessionID:    sessionID,
+		AgentName:    agentName,
+		Lifecycle:    lifecycle,
+		Ctx:          ctx,
+		At:           time.Now().UTC(),
+		ProviderType: pType,
+		ProviderName: pName,
+	})
 }
 
 // predecessorPoll is how often a held session checks whether the draining
@@ -1660,6 +1698,7 @@ func (p *Pool) spawn(ctx context.Context, sessionID, agentName, source string) (
 	resumeID := ""
 	maxTurns := 0
 	thinkingTokens := ""
+	effort := ""
 	modelID := ""
 	pinnedModel := ""
 	pType := ""
@@ -1669,6 +1708,7 @@ func (p *Pool) spawn(ctx context.Context, sessionID, agentName, source string) (
 			resumeID = a.CLISessionID
 			maxTurns = a.MaxTurns
 			thinkingTokens = a.ThinkingTokens
+			effort = a.Effort
 			modelID = a.ModelID
 			pinnedModel = a.ModelID
 			// A pin only means anything on the instance it was chosen on.
@@ -1723,6 +1763,7 @@ func (p *Pool) spawn(ctx context.Context, sessionID, agentName, source string) (
 		TitleCustom:     sess.Meta.TitleCustom,
 		MaxTurns:        maxTurns,
 		ThinkingTokens:  thinkingTokens,
+		Effort:          p.requestedEffort(ctx, sessionID, effort),
 		ModelID:         modelID,
 		OnFailover:      failoverHook(sess.Meta, p.decideFailover),
 		FailoverMsgKey:  resend.msgKey,
@@ -1758,6 +1799,7 @@ func (p *Pool) spawn(ctx context.Context, sessionID, agentName, source string) (
 		provType:    pType,
 		provName:    pName,
 		pinnedModel: pinnedModel,
+		effort:      effort,
 		// Remember who this process speaks for, and with which credential,
 		// so a later message from a DIFFERENT user can be detected (the MCP
 		// identity is fixed in the argv) and so the credential dies with the
@@ -2184,7 +2226,7 @@ func (p *Pool) tryGrantQueue() {
 		// serve it go first (as on the direct Send path).
 		yieldIdleServers(q.sessionID, qType, qName)
 		_ = p.spawn(context.Background(), q.sessionID, q.agentName, "queue")
-		p.endSpawn(key, q.sessionID)
+		p.endSpawn(key, q.sessionID, q.agentName)
 	}()
 }
 
@@ -2195,12 +2237,26 @@ func (p *Pool) tryGrantQueue() {
 // that drain, which already happened. Checked after spawningKeys is
 // cleared, so every such message is in the buffer by then, and a later
 // sender sees no spawn and delivers its own.
-func (p *Pool) endSpawn(key, sessionID string) {
+//
+// A process that dies before Start returns has its exit handled while the
+// spawn is still in flight, so the entry is gone by now. A send that
+// joined the spawn meanwhile (a crash-recovery restart, a user turn) would
+// then wait in the buffer for a drain that never comes; it gets its own
+// spawn here instead.
+func (p *Pool) endSpawn(key, sessionID, agentName string) {
 	p.mu.Lock()
 	delete(p.spawningKeys, key)
+	joined, rejoin := p.joinedSpawn[key]
+	delete(p.joinedSpawn, key)
 	e, alive := p.active[key]
+	closed := p.closed
 	p.mu.Unlock()
 	if !alive {
+		if rejoin && !closed {
+			if buf, err := p.bufferFor(sessionID); err == nil && buf.Len() > 0 {
+				_ = p.spawnOrQueue(context.Background(), sessionID, agentName, joined)
+			}
+		}
 		return
 	}
 	buf, err := p.bufferFor(sessionID)
@@ -2276,6 +2332,25 @@ func (p *Pool) bufferFor(sessionID string) (*Buffer, error) {
 // entry (creating it if missing) so the next spawn passes --max-turns.
 func (p *Pool) SetMaxTurns(sessionID, agentName string, maxTurns int) error {
 	return session.SetMaxTurns(p.cfg.Layout, sessionID, agentName, maxTurns)
+}
+
+// SetEffort persists the picked reasoning effort on the agent entry. The
+// running process keeps its effort until its turn ends; the next message
+// respawns it with the new one (maybeFollowDefault), so no turn is cut.
+func (p *Pool) SetEffort(sessionID, agentName, v string) error {
+	return session.SetEffort(p.cfg.Layout, sessionID, agentName, v)
+}
+
+// requestedEffort is the effort a spawn asks for: the session's own pick,
+// else the default its Team agent or project sets (provider.EffortInherited).
+func (p *Pool) requestedEffort(ctx context.Context, sessionID, picked string) string {
+	if picked != "" || provider.EffortInherited == nil {
+		return picked
+	}
+	if e, ok := provider.EffortInherited(ctx, sessionID); ok {
+		return e
+	}
+	return ""
 }
 
 // SetThinkingTokens persists the resolved MAX_THINKING_TOKENS env value on
@@ -3001,9 +3076,15 @@ var ErrHandedOver = errors.New("wick is handing over to a new build: this proces
 // keeps channel intake (Slack, Telegram, …) until it exits, so those are
 // not refused; these come from in-process paths that also run in the
 // successor.
+//
+// "workflow" is not among them. A draining process hands its cron and
+// trigger intake to the successor as soon as the drain starts, so a
+// workflow turn that still arrives here belongs to a run already in flight
+// in this process: refusing it fails that run mid-node, and a run kept
+// alive by a long drain would fail on every agent node it reaches.
 var drainRefused = map[string]bool{
 	"team": true, "subagent": true, "schedule": true, "watch": true, "agent": true,
-	"agentctl": true, "cli": true, "workflow": true, "failover": true,
+	"agentctl": true, "cli": true, "failover": true,
 }
 
 // drainingNow is upgrade.Draining; tests swap it.
@@ -3078,13 +3159,15 @@ func killCause(op, by, note string) string {
 	return c
 }
 
-// ReconcileDead scans active entries and Stops any whose subprocess is
-// no longer alive at the OS level — a crash or external kill that the
-// reader loop never saw as stdout EOF (common on Windows, where killing
-// a process does not reliably close its pipe). Stop() fires the exit
-// hook, releasing the slot and draining the queue, so a zombie entry
-// can't wedge the pool. Cheap signal-0 probe per entry; safe to call
-// from request handlers (panel open) and a periodic ticker.
+// ReconcileDead scans active entries and Stops idle entries whose subprocess
+// is no longer alive at the OS level — a crash or external kill that the
+// reader loop never saw as stdout EOF (common on Windows, where killing a
+// process does not reliably close its pipe). A process attached without an OS
+// PID is not dead: omp RPC, opencode, and the in-process provider deliberately
+// expose their turns that way. Stop() fires the exit hook, releasing the slot
+// and draining the queue, so a zombie entry can't wedge the pool. Cheap
+// signal-0 probe per PID; safe to call from request handlers (panel open) and
+// a periodic ticker.
 func (p *Pool) ReconcileDead() {
 	p.mu.Lock()
 	var dead []*runEntry
@@ -3096,9 +3179,9 @@ func (p *Pool) ReconcileDead() {
 		if e.state != nil {
 			lc = e.state.Lifecycle()
 		}
-		pid := e.agent.PID()
+		pid, attached := e.agent.ProcessState()
 		alive := pid != 0 && processctl.ProcessAlive(pid)
-		reap, next := reapDecision(lc, pid, alive, e.deadProbes)
+		reap, next := reapDecision(lc, pid, attached, alive, e.deadProbes)
 		e.deadProbes = next
 		if reap {
 			dead = append(dead, e)
@@ -3113,26 +3196,24 @@ func (p *Pool) ReconcileDead() {
 	}
 }
 
-// reapDecision is the pure core of ReconcileDead: given an entry's
-// lifecycle, its PID, whether that PID is alive, and how many consecutive
-// prior ticks it looked dead, it returns whether to reap now and the
-// updated dead-probe counter. Kept pure (no pool state) so the safety
-// rules can be unit-tested without spawning real processes.
+// reapDecision is the pure core of ReconcileDead: given an entry's lifecycle,
+// its process state, whether its PID is alive, and how many consecutive prior
+// ticks it looked dead, it returns whether to reap now and the updated
+// dead-probe counter. Kept pure (no pool state) so the safety rules can be
+// unit-tested without spawning real processes.
 //
 // Rules, in order:
 //   - working/spawning → NEVER reap (a long turn must not be pulled out
-//     from under a running process); counter resets. This is the sole
-//     protection long-running work needs.
+//     from under a running process); counter resets.
+//   - pid-less attached transport → NEVER reap. Its provider owns a shared or
+//     in-process server, so ProcessAlive has no meaningful target.
 //   - alive → healthy (resident codex or any live idle process); reset.
-//   - idle + (no live process: pid 0 OR dead pid) → a slot held with
-//     nothing running behind it (the "dead"/"idle · kill in Ns" card that
-//     never clears). Increment; reap only after it stays that way for
-//     reconcileDeadThreshold consecutive ticks, so a single transient probe
-//     miss can't reap a process that is actually alive. A codex that is
-//     merely idle-between-turns and gets reaped here is harmless: the next
-//     Send respawns it and resumes the same conversation.
-func reapDecision(lc state.Lifecycle, pid int, alive bool, deadProbes int) (reap bool, nextProbes int) {
-	if lc == state.LifecycleWorking || lc == state.LifecycleSpawning {
+//   - idle + no attachment + (no live process: pid 0 OR dead pid) → a slot
+//     held with nothing running behind it. Increment; reap only after it
+//     stays that way for reconcileDeadThreshold consecutive ticks, so a
+//     single transient probe miss can't reap a process that is actually alive.
+func reapDecision(lc state.Lifecycle, pid int, attached, alive bool, deadProbes int) (reap bool, nextProbes int) {
+	if lc == state.LifecycleWorking || lc == state.LifecycleSpawning || (attached && pid == 0) {
 		return false, 0
 	}
 	if alive {

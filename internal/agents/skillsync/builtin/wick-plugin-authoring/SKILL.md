@@ -136,6 +136,7 @@ Any kind can call wick: users, sessions, tickets, config, another connector's op
 | `config.read_secret` | `GetConfig` of another owner's secret (sensitive); without it the reply is `withheld: true` | **OFF** | `config` |
 | `connectors.read` | `ListConnectorInstances` | allow | – |
 | `connectors.execute` | `ExecuteConnector` | allow | `connectors` |
+| `connectors.unmask` | `ExecuteConnector` result decoded (no `wick_enc_`) for the declared ops (sensitive); without it results stay masked | **OFF** | `connectors` |
 | `rest.read` | `Rest` GET/HEAD | allow | `rest` |
 | `rest.write` | `Rest` POST/PUT/PATCH/DELETE (destructive) | **OFF** | `rest` |
 | `db.read` | `Query` | **OFF** | `db` |

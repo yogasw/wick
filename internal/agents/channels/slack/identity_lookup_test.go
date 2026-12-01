@@ -78,3 +78,17 @@ func TestSenderIdentityLegitimatePaths(t *testing.T) {
 		t.Errorf("legacy channel: resolved=%v failed=%v, want owner fallback", resolved, failed)
 	}
 }
+
+// A sender with no email (Slackbot huddle notes, an app) is dropped
+// silently: no "email is required" warning posted into the thread.
+func TestSenderWithoutEmailIsDroppedSilently(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"user":{"id":"U01TESTBOT","name":"bot-a","profile":{"real_name":"Bot A"}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := &Channel{api: slackgo.New("xoxb-test", slackgo.OptionAPIURL(srv.URL+"/")), users: fakeUsers{id: "user-a"}, ownerUserID: "user-owner"}
+	if msg := c.checkSenderIdentity("U01TESTBOT"); msg != identitySilentDrop {
+		t.Fatalf("sender without email got %q, want a silent drop", msg)
+	}
+}

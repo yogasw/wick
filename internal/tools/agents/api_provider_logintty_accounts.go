@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -46,6 +47,36 @@ func apiProviderLoginTTYLogout(c *tool.Ctx) {
 	// The account lost a provider: its cached model list is wrong now.
 	provider.InvalidateCLIModels(ins)
 	c.JSON(http.StatusOK, map[string]any{"ok": true})
+}
+
+// apiProviderLoginTTYRecheck is POST .../logintty/recheck?account=<id>:
+// clears an omp account's usage-limit blocks so omp may use it again
+// right away (the provider's limit already reset), then re-reads its
+// usage. A disabled account (refresh token rejected) is refused with 409:
+// only a new login restores it. A manage grant, like logout.
+func apiProviderLoginTTYRecheck(c *tool.Ctx) {
+	if notReady(c) || !requireApprovedUser(c) {
+		return
+	}
+	ins, ok := findLoginInstance(c)
+	if !ok {
+		return
+	}
+	if !requireProviderManage(c, ins.Type, ins.Name) || refuseSharer(c, ins) {
+		return
+	}
+	acct := strings.TrimSpace(c.Query("account"))
+	res, err := logintty.RecheckAccount(ins.Type, provider.AccountEnv(ins), acct)
+	switch {
+	case errors.Is(err, logintty.ErrRecheckDisabled):
+		c.JSON(http.StatusConflict, map[string]any{"error": err.Error(), "disabled": true})
+		return
+	case err != nil:
+		c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	log.Info().Str("type", string(ins.Type)).Str("instance", ins.Name).Str("account", acct).Int("cleared", res.Cleared).Str("usage_error", res.UsageError).Msg("agents.providers: account re-check")
+	c.JSON(http.StatusOK, res)
 }
 
 // apiProviderAPIKeySet is POST .../logintty/apikey with JSON body

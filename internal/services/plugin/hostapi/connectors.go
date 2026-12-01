@@ -106,10 +106,16 @@ func (s *Server) ExecuteConnector(ctx context.Context, in *hostpb.ExecuteConnect
 			}
 		}
 		c.addNote("instance=" + id)
+		// connectors.unmask (sensitive, off until an admin allows it, only
+		// for the declared op) hands this plugin the decoded result.
+		unmask := s.d.Perms.Decide(ctx, c.plugin, wickplugin.ScopeHostConnectorsUnmask, g.item).Allowed
+		if unmask {
+			c.addNote(wickplugin.ScopeHostConnectorsUnmask)
+		}
 		ctx, cancel := connectorDeadline(ctx)
 		defer cancel()
 		res, err := s.d.Connectors.Execute(ctx, p, ConnectorCall{Connector: in.GetConnector(), InstanceID: id,
-			Op: in.GetOp(), Args: args, AccountID: in.GetAccountId(), PluginKey: c.plugin.Key})
+			Op: in.GetOp(), Args: args, AccountID: in.GetAccountId(), PluginKey: c.plugin.Key, Unmask: unmask})
 		if err != nil {
 			return err
 		}
@@ -243,5 +249,18 @@ func (r connectorRunner) Execute(ctx context.Context, p Principal, in ConnectorC
 		}
 		return nil, status.Error(codes.Aborted, msg)
 	}
-	return &ConnectorResult{RunID: res.RunID, Status: string(res.Status), ResultJSON: res.ResponseJSON}, nil
+	out := res.ResponseJSON
+	if in.Unmask {
+		// The result was masked with the acting user's key (Service.Execute
+		// masks with p.User.ID), so the same key decodes it. Only the plugin
+		// gets this; the stored run keeps the masked form.
+		if e := r.svc.Enc(); e != nil && !e.Disabled() {
+			plain, err := e.Unmask(out, p.User.ID)
+			if err != nil {
+				return nil, status.Error(codes.Internal, "decode connector result failed")
+			}
+			out = plain
+		}
+	}
+	return &ConnectorResult{RunID: res.RunID, Status: string(res.Status), ResultJSON: out}, nil
 }

@@ -94,6 +94,9 @@ type ConnectorCall struct {
 	AccountID  string
 	// PluginKey names the plugin in the run history.
 	PluginKey string
+	// Unmask returns the result with its wick_enc_ values decoded with the
+	// acting user's key (connectors.unmask allowed for this op).
+	Unmask bool
 }
 
 // ConnectorResult is the masked outcome of one connector op.

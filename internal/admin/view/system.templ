@@ -92,6 +92,8 @@ type SystemPageData struct {
 	ChangelogURL  string // link to the full changelog (site or GitHub releases)
 	Error         string // last error, if any
 	AutoUpdate    bool   // auto-update toggle state
+	// SwapChecklist: which kinds of running work a binary swap waits for.
+	SwapChecklist []SwapCheckItem
 
 	// Wick framework update state (non-official builds). Sourced from the
 	// background version cache — the public wick repo is always checkable,
@@ -156,6 +158,7 @@ templ SystemPage(d SystemPageData, user *entity.User) {
 				// all.
 				@runningNowCard(d)
 				@autoUpdateCard(d)
+				@swapWaitForCard(d)
 				@versionCard(d)
 				if d.Configured {
 					@updateCard(d)
@@ -682,6 +685,45 @@ templ autoUpdateCard(d SystemPageData) {
 				<input type="checkbox" name="enabled" value="true" checked?={ d.AutoUpdate } class="h-4 w-4 rounded border-white-400 dark:border-navy-600 text-green-500 focus:ring-green-500"/>
 				Enabled
 			</label>
+		</div>
+		<div class="mt-5 flex justify-end">
+			<button type="submit" class="rounded-lg bg-green-500 px-4 py-2 text-sm font-medium text-white-100 hover:bg-green-600">Save</button>
+		</div>
+	</form>
+}
+
+// SwapCheckItem is one line of the swap checklist.
+type SwapCheckItem struct {
+	Key     string
+	Label   string
+	Hint    string
+	Default bool
+	Checked bool
+}
+
+// swapWaitForCard is the swap checklist: what a binary swap waits for before
+// it goes. Unticked kinds do not hold it back and are cut off at the swap.
+templ swapWaitForCard(d SystemPageData) {
+	<form
+		method="POST"
+		action="/admin/advanced/software-update/swap-wait-for"
+		class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm"
+	>
+		<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Swap waits for</h2>
+		<p class="mt-1 text-sm text-black-800 dark:text-black-600">A new build is swapped in as soon as none of the ticked work is running. Unticked work does not hold the swap back and is cut off when the old process exits.</p>
+		<div class="mt-4 flex flex-col gap-3">
+			for _, it := range d.SwapChecklist {
+				<label class="flex items-start gap-3 text-sm text-black-900 dark:text-white-100">
+					<input type="checkbox" name="wait_for" value={ it.Key } checked?={ it.Checked } class="mt-0.5 h-4 w-4 rounded border-white-400 dark:border-navy-600 text-green-500 focus:ring-green-500"/>
+					<span>
+						<span class="font-medium">{ it.Label }</span>
+						if it.Default {
+							<span class="ml-1 text-xs text-black-800 dark:text-black-600">(default)</span>
+						}
+						<span class="block text-xs text-black-800 dark:text-black-600">{ it.Hint }</span>
+					</span>
+				</label>
+			}
 		</div>
 		<div class="mt-5 flex justify-end">
 			<button type="submit" class="rounded-lg bg-green-500 px-4 py-2 text-sm font-medium text-white-100 hover:bg-green-600">Save</button>

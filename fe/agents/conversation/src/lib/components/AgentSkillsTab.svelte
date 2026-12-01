@@ -1,13 +1,14 @@
 <!--
   Settings › Skills: every skill the agent's spawns see (project-local,
-  global, built-in), a switch per skill, and "Create skill from this chat".
+  global, built-in), a switch per skill with its uses, "Move to this agent"
+  for a global one, and "Create skill from this chat".
 -->
 <script lang="ts">
   import { onMount } from "svelte";
   import { Toggle } from "@wick-fe/common-ui";
   import { toastOk } from "@wick-fe/common-stores";
-  import { getAgentSkills, sendToChat, runApi, type AgentSkill } from "../api/team.js";
-  import { SKILL_SOURCE_LABEL, createSkillPrompt, skillNote, toggleSkill } from "../agentSkills.js";
+  import { getAgentSkills, moveAgentSkill, sendToChat, runApi, type AgentSkill } from "../api/team.js";
+  import { SKILL_SOURCE_LABEL, createSkillPrompt, skillNote, skillUsage, toggleSkill } from "../agentSkills.js";
 
   type Props = {
     base: string;
@@ -23,6 +24,7 @@
   let loading = $state(true);
   let error = $state("");
   let sending = $state(false);
+  let moving = $state("");
 
   onMount(async () => {
     try {
@@ -35,6 +37,24 @@
       loading = false;
     }
   });
+
+  async function moveToAgent(name: string) {
+    if (!confirm(`Copy "${name}" into this agent's project skills and hide the global one for it? The global skill stays for the other agents.`)) return;
+    moving = name;
+    error = "";
+    try {
+      const r = await runApi(moveAgentSkill(base, agentId, name));
+      items = r.items ?? [];
+      // Already saved server-side; keep the draft in step so a later save
+      // does not switch the global copy back on.
+      onChange(toggleSkill(disabled, name, false));
+      toastOk(`${name} moved to this agent.`);
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      moving = "";
+    }
+  }
 
   async function createFromChat() {
     if (!mainSessionId) return;
@@ -58,7 +78,7 @@
 <div class="flex items-start justify-between gap-3">
   <div>
     <p class="text-sm font-semibold text-black-900 dark:text-white-100">Skills</p>
-    <p class="mt-1 text-xs text-black-800 dark:text-black-600">Skills this agent can load. A skill in the agent's own project folder wins over a global one with the same name.</p>
+    <p class="mt-1 text-xs text-black-800 dark:text-black-600">Skills this agent can load. Switch a global skill off to keep it out of this agent's prompt on every provider; other agents keep it. A skill in the agent's own project folder always loads and wins over a global one with the same name.</p>
   </div>
   <button type="button" class="shrink-0 rounded-lg border border-white-300 px-3 py-1.5 text-xs font-medium text-black-900 hover:bg-white-200 disabled:opacity-50 dark:border-navy-600 dark:text-white-100 dark:hover:bg-navy-700" disabled={!mainSessionId || sending} title={mainSessionId ? "Ask the agent to write a SKILL.md from its chat" : "Open the agent's chat first"} onclick={createFromChat} data-testid="create-skill">Create skill from this chat</button>
 </div>
@@ -85,7 +105,19 @@
           </span>
           {#if s.description}<span class="mt-0.5 line-clamp-2 block text-xs text-black-800 dark:text-black-600">{s.description}</span>{/if}
           {#if note}<span class="mt-0.5 block text-xs italic text-black-800 dark:text-black-600">{note}</span>{/if}
+          {#if !s.shadowed}
+            <span class="mt-1 flex items-center gap-2 text-[11px] text-black-800 dark:text-black-600" data-testid="skill-usage">
+              {#if s.never_used}
+                <span class="rounded-full bg-amber-50 px-2 py-0.5 font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">never used</span>
+              {:else}
+                <span>{skillUsage(s)}</span>
+              {/if}
+            </span>
+          {/if}
         </span>
+        {#if s.hideable && !s.shadowed}
+          <button type="button" class="shrink-0 rounded-lg border border-white-300 px-2.5 py-1 text-[11px] font-medium text-black-900 hover:bg-white-200 disabled:opacity-50 dark:border-navy-600 dark:text-white-100 dark:hover:bg-navy-700" disabled={!!moving} title="Copy into this agent's project skills and hide the global one for it" onclick={() => moveToAgent(s.name)} data-testid="move-skill">{moving === s.name ? "Moving…" : "Move to this agent"}</button>
+        {/if}
       </li>
     {/each}
   </ul>

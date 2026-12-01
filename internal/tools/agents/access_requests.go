@@ -85,6 +85,7 @@ func accessReady(c *tool.Ctx) bool {
 const accessRuleExample = `name: staging-apps-auto
 effect: auto_approve        # or: require (a card every call, once only) / deny / approvers
 simulate: true              # log "would auto-approve" first; set false to act
+# show_card: true           # auto_approve only: still post the card when every action is approved (default: run inline, no card)
 when:
   ops: [apps.*, bots.*]
   kind: [read, write]       # delete is never auto-approved
@@ -134,6 +135,18 @@ when:
   script: |
     const ops = ["U01TESTUSER"];   // chat user ids
     return !input.requester || !ops.includes(input.requester.id);
+
+# 4. A card for every post outside the agent's own channels, even though
+#    the agent may post on its own (always_ask: require/deny only)
+name: posts-outside-own-channels
+effect: require
+always_ask: true            # also holds calls the agent's own access allows
+when:
+  ops: [slack.*]
+  kind: [send]
+  script: |
+    const ch = String(input.action.params.channel_id || input.action.params.channel || "");
+    return !["C01TESTCHAN", "C02TESTCHAN"].includes(ch);
 
 # input = {action: {connector_id, connector_key, op, kind, params, config, agent, session_id},
 #          requester: {id, name, channel, wick_user_id} | null   (whose message the agent answered;
@@ -194,7 +207,10 @@ func accessViewDTO(v accessreq.View) map[string]any {
 			"op_key": it.OpKey, "op_name": it.OpName, "kind": it.Kind, "target": it.Target, "status": it.Status,
 			"mode": it.Mode, "decided_by": it.DecidedBy, "note": it.Note, "error": it.Error, "result": it.Result,
 			"approvers": names, "approvers_text": it.ApproversText, "can_decide": it.CanDecide, "modes": it.Modes, "locked_reason": it.LockedReason,
-			"locked_code": it.LockedCode, "params": params, "params_json": it.ParamsJSON,
+			"locked_code": it.LockedCode, "params": params, "params_json": it.ParamsJSON, "fill": it.Fill,
+		}
+		if it.Fill == nil {
+			m["fill"] = []string{}
 		}
 		if it.Modes == nil {
 			m["modes"] = []string{}
@@ -206,7 +222,17 @@ func accessViewDTO(v accessreq.View) map[string]any {
 		"pending": v.Pending, "items": items, "viewer_can_decide": v.ViewerCanDecide,
 		"viewer_reason": v.ViewerReason, "viewer_reason_code": v.ViewerReasonCode,
 		"created_at": v.CreatedAt, "asked_by": askedByName(v.AskedBy),
+		"key": v.Key, "version": v.Version, "after": refJSON(v.AfterRef), "after_state": v.AfterState,
+		"replaced_by": refJSON(v.Replacement),
 	}
+}
+
+// refJSON is another request a view points to, for the web card.
+func refJSON(r *accessreq.Ref) map[string]any {
+	if r == nil {
+		return nil
+	}
+	return map[string]any{"id": r.ID, "name": r.Name(), "url": r.URL}
 }
 
 func accessRequestViewJSON(c *tool.Ctx) {
@@ -227,8 +253,9 @@ func accessRequestViewJSON(c *tool.Ctx) {
 
 type accessDecisionsBody struct {
 	Decisions []struct {
-		ItemID string `json:"item_id"`
-		Mode   string `json:"mode"`
+		ItemID string            `json:"item_id"`
+		Mode   string            `json:"mode"`
+		Values map[string]string `json:"values"`
 	} `json:"decisions"`
 	Note    string `json:"note"`
 	DenyAll bool   `json:"deny_all"`
@@ -262,7 +289,7 @@ func accessRequestDecisionsJSON(c *tool.Ctx) {
 			if d.ItemID == "" || d.Mode == "" {
 				continue
 			}
-			dd := accessreq.Decision{ItemID: d.ItemID, Mode: d.Mode}
+			dd := accessreq.Decision{ItemID: d.ItemID, Mode: d.Mode, Values: d.Values}
 			if d.Mode == accessreq.ModeDeny {
 				dd.Note = note
 			}

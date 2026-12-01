@@ -3,7 +3,9 @@ package delegation
 import (
 	"strings"
 
+	"github.com/yogasw/wick/internal/agents/config"
 	"github.com/yogasw/wick/internal/agents/provider"
+	"github.com/yogasw/wick/internal/agents/session"
 	"github.com/yogasw/wick/internal/entity"
 )
 
@@ -88,4 +90,40 @@ func resolveChildTarget(
 		got.ModelID = parent.ModelID
 	}
 	return got
+}
+
+// DelegationEffort is the effort one delegation asks for: the call's own,
+// else its role's. "" = inherit the parent conversation's.
+func DelegationEffort(requested, roleDefault string) string {
+	if v := strings.ToLower(strings.TrimSpace(requested)); v != "" {
+		return v
+	}
+	return strings.ToLower(strings.TrimSpace(roleDefault))
+}
+
+// childEffort is the reasoning effort a sub-agent runs at: the delegation's
+// own (call, then role), else its parent conversation's pick. A level the
+// child's model does not offer runs at the nearest one it does, so the
+// parent's pick carries across providers and models.
+func childEffort(layout config.Layout, spec ChildSpec) string {
+	if spec.Effort != "" {
+		return spec.Effort
+	}
+	if strings.TrimSpace(spec.ParentSessionID) == "" {
+		return ""
+	}
+	parent, err := session.Load(layout, spec.ParentSessionID)
+	if err != nil || len(parent.Agents) == 0 {
+		return ""
+	}
+	a := parent.Agents[0]
+	if active := parent.Meta.ActiveAgent; active != "" {
+		for _, x := range parent.Agents {
+			if x.Name == active {
+				a = x
+				break
+			}
+		}
+	}
+	return a.Effort
 }

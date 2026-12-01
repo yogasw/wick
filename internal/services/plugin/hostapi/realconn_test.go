@@ -106,6 +106,33 @@ func TestExecuteConnectorRealService(t *testing.T) {
 		t.Fatalf("run = %+v %v", runs, err)
 	}
 
+	// connectors.unmask: declared but not allowed keeps the result masked;
+	// once an admin allows it the plugin gets the plaintext, while the
+	// stored run stays masked.
+	perms := NewPermissions(NewMemoryPermissionStore())
+	srvU := NewServer(Deps{
+		Plugins: fakePlugins{"pu": {Key: "pu", Kind: "connector", Scopes: []string{"connectors.read", "connectors.execute", "connectors.unmask"},
+			Resources: &wickplugin.HostResources{Connectors: []wickplugin.HostConnectorResource{{Connector: "stub", Ops: []string{"echo"}}}}}},
+		Users:      users,
+		Principals: fakePrincipals{users},
+		Connectors: NewConnectorRunner(svc),
+		Perms:      perms,
+	})
+	asPU := as(Caller{PluginKey: "pu", UserID: "admin", Source: SourceCaller})
+	out, err = srvU.ExecuteConnector(asPU, &hostpb.ExecuteConnectorRequest{Connector: "stub", Op: "echo", InstanceId: id})
+	if err != nil || strings.Contains(string(out.ResultJson), secret) {
+		t.Fatalf("unmask not allowed yet must stay masked: %s %v", out.GetResultJson(), err)
+	}
+	if err := perms.Set(ctx, "pu", "connectors.unmask", "", true, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = srvU.ExecuteConnector(asPU, &hostpb.ExecuteConnectorRequest{Connector: "stub", Op: "echo", InstanceId: id})
+	if err != nil || !strings.Contains(string(out.ResultJson), secret) || strings.Contains(string(out.ResultJson), "wick_enc_") {
+		t.Fatalf("allowed unmask must decode: %s %v", out.GetResultJson(), err)
+	}
+	if runs, _ := svc.ListRuns(ctx, id, 1); len(runs) == 1 && strings.Contains(runs[0].ResponseJSON, secret) {
+		t.Fatal("the stored run must stay masked")
+	}
 	// Restrict the instance to a filter tag "plain" does not carry: a user
 	// who cannot see it gets NotFound, named or not.
 	if err := db.Create(&entity.Tag{ID: "tag-ops", Name: "ops", IsFilter: true}).Error; err != nil {

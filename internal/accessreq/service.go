@@ -20,8 +20,13 @@ import (
 
 // Limits that keep a card readable and an agent from flooding approvers.
 const (
-	MaxActions          = 10
-	MaxOpenPerSession   = 5
+	// MaxActions is high enough for one plan step on one card: actions
+	// run one after another and stop at the first failure, so a long
+	// card is no riskier than several short ones.
+	MaxActions = 50
+	// MaxOpenPerSession leaves room for a plan's steps queued with after
+	// (replaced cards do not count).
+	MaxOpenPerSession   = 10
 	maxResultChars      = 1500
 	maxParamChars       = 300
 	runTimeout          = 5 * time.Minute
@@ -55,6 +60,10 @@ type Service struct {
 	// runLocks serializes execution per request, so actions approved in
 	// separate clicks still run one after another in list order.
 	runLocks sync.Map // request id -> *sync.Mutex
+
+	// filled holds what approvers typed for Fill parameters, item id ->
+	// values, from the approval until the action runs. Memory only.
+	filled sync.Map
 }
 
 // New builds a service.
@@ -102,7 +111,20 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (View, error) {
 	if strings.TrimSpace(in.SessionID) == "" {
 		return View{}, errors.New("an access request needs a session: call it from an agent session")
 	}
-	if !s.Enabled(in.SessionID) {
+	// The owner's Captain, with "Auto-approve the Captain's access
+	// proposals" on All, saves access rules the way it changes a persona:
+	// at once, as the owner, with the card kept for the record. Only a
+	// request made of rule saves and nothing else qualifies.
+	captainOwner, ruleSavePolicy := "", CaptainPolicyRuleName
+	if onlyRuleSaves(in.Actions) {
+		captainOwner = s.captainRuleOwner(ctx, in.SessionID)
+		if captainOwner == "" {
+			if captainOwner = s.ownerAskedRuleSave(ctx, in.SessionID, in.AgentID); captainOwner != "" {
+				ruleSavePolicy = OwnerAskedRuleName
+			}
+		}
+	}
+	if !s.Enabled(in.SessionID) && captainOwner == "" {
 		return View{}, ErrOff
 	}
 	if len(in.Actions) == 0 {
@@ -111,8 +133,31 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (View, error) {
 	if len(in.Actions) > MaxActions {
 		return View{}, fmt.Errorf("at most %d actions per request", MaxActions)
 	}
-	if n, err := s.store.countOpen(ctx, in.SessionID); err == nil && n >= MaxOpenPerSession {
-		return View{}, fmt.Errorf("this session already has %d open access requests; wait for a decision or cancel one", n)
+	pl, err := s.planFor(ctx, in)
+	if err != nil {
+		return View{}, err
+	}
+	if pl.after != "" {
+		// Filing behind a request that already failed would only make a
+		// card that can never run.
+		if prev, _, err := s.store.request(ctx, pl.after); err == nil {
+			if state, _ := s.afterState(ctx, &entity.AccessRequest{After: prev.ID}); state == AfterFailed {
+				return View{}, fmt.Errorf("after: request %s already finished without success (failed, denied or cancelled), so this one would never run; fix that step first (file it again with its key) and run after the new one", refName(prev))
+			}
+		}
+	}
+	if pl.supersedes == nil && strings.TrimSpace(in.After) == "" && pl.after == "" && !in.Force {
+		if sim := s.similarPending(ctx, in.SessionID, pl.key, in.Actions); sim != nil {
+			return View{}, sim
+		}
+	}
+	if n, err := s.store.countOpen(ctx, in.SessionID); err == nil {
+		if pl.supersedes != nil {
+			n-- // replaced, so no longer open
+		}
+		if n >= MaxOpenPerSession {
+			return View{}, fmt.Errorf("this session already has %d open access requests; wait for a decision, cancel one, or replace one (same key, or supersedes)", n)
+		}
 	}
 	now := s.now()
 	req := entity.AccessRequest{
@@ -123,6 +168,9 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (View, error) {
 		ProjectID:       s.sessionProject(in.SessionID),
 		Reason:          strings.TrimSpace(in.Reason),
 		Status:          StatusPending,
+		Key:             pl.key,
+		Version:         pl.version,
+		After:           pl.after,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
@@ -153,6 +201,13 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (View, error) {
 		if a.Params == nil {
 			a.Params = map[string]any{}
 		}
+		fill, ferr := cleanFill(a.Fill)
+		if ferr != nil {
+			return View{}, fmt.Errorf("action %d: %w", i+1, ferr)
+		}
+		for _, k := range fill {
+			delete(a.Params, k) // the approver supplies it, never the agent
+		}
 		hash := HashParams(a.ConnectorID, a.OpKey, a.AccountID, a.Params)
 		if seen[hash] {
 			return View{}, fmt.Errorf("action %d repeats an earlier action with the same parameters", i+1)
@@ -175,8 +230,12 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (View, error) {
 			ConnectorKey: meta.ConnectorKey, ConnectorLabel: meta.ConnectorLabel, OpKey: a.OpKey, OpName: meta.OpName,
 			AccountID: a.AccountID, Params: string(params), ParamsHash: hash, Kind: kind, Status: ItemPending,
 			// A "require" rule, or an action that names no clear target,
-			// is approved one call at a time, never for a while.
-			OnceOnly: v.Effect == EffectRequire || !HasTarget(act.Params),
+			// is approved one call at a time, never for a while. An
+			// always_ask rule only puts a card in front of calls the agent
+			// could make itself: its card offers the timed modes like any
+			// request.
+			OnceOnly: (v.Effect == EffectRequire && !ruleAlwaysAsks(v.Rule)) || !HasTarget(act.Params) || len(fill) > 0,
+			FillKeys: strings.Join(fill, ","),
 		}
 		if len(v.Simulated) > 0 {
 			item.Note = "would auto-approve (simulate): " + strings.Join(v.Simulated, ", ")
@@ -188,13 +247,27 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (View, error) {
 			}
 			item.Note = note
 		}
-		if v.Effect == EffectAutoApprove {
+		if len(fill) > 0 {
+			// A person has to type the values: never auto-approved.
+		} else if v.Effect == EffectAutoApprove {
 			autos = append(autos, auto{idx: i, rule: *v.Rule})
+		} else if captainOwner != "" {
+			autos = append(autos, auto{idx: i, rule: captainPolicyRule(captainOwner, ruleSavePolicy)})
 		}
 		items = append(items, item)
 	}
 	if err := s.store.createRequest(ctx, &req, items); err != nil {
 		return View{}, fmt.Errorf("save request: %w", err)
+	}
+	if pl.supersedes != nil {
+		if ok, err := s.store.supersede(ctx, pl.supersedes.ID, req.ID); err != nil || !ok {
+			// Someone decided on it meanwhile: keep both, in order.
+			if req.After == "" {
+				req.After = pl.supersedes.ID
+				_ = s.store.setAfter(ctx, req.ID, req.After)
+			}
+			pl.supersedes = nil
+		}
 	}
 	if len(autos) > 0 {
 		var run []entity.AccessRequestItem
@@ -217,9 +290,28 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (View, error) {
 		for _, a := range autos {
 			autoOwner[items[a.idx].ID] = a.rule.OwnerID
 		}
-		s.execute(req, run, func(it entity.AccessRequestItem) string { return autoOwner[it.ID] }, "")
+		runAs := func(it entity.AccessRequestItem) string { return autoOwner[it.ID] }
+		showCard := in.ShowCard
+		for _, a := range autos {
+			showCard = showCard || ruleShowsCard(&a.rule)
+		}
+		if len(run) == len(items) && req.After == "" && pl.supersedes == nil && !showCard {
+			// Every action is the rule's to approve: nobody has anything to
+			// click, so no card. Run them now, like a plain execute, and
+			// hand the results straight back to the caller.
+			s.runQuiet(ctx, req, run, runAs)
+			v, err := s.ViewFor(ctx, req.ID, "")
+			v.AutoRan = err == nil
+			return v, err
+		}
+		s.execute(req, run, runAs, "")
 	}
 	s.publish(ctx, req.ID)
+	if pl.supersedes != nil {
+		// After the new card is posted, so the old one can link to it.
+		s.publish(ctx, pl.supersedes.ID)
+		s.releaseFollowers(ctx, req.ID)
+	}
 	return s.ViewFor(ctx, req.ID, "")
 }
 
@@ -258,6 +350,73 @@ func (s *Service) sessionProject(sessionID string) string {
 // overrides — a refused op stays refused as it always was.
 type ProjectSwitches interface {
 	AccessRequestsOn(projectID string) bool
+}
+
+// RulesConnectorID is the pseudo connector of save_rule, the action an
+// agent files to propose a project's access rule.
+const RulesConnectorID = "wick-access-rules"
+
+// CaptainPolicyRuleName names, on the card, the Captain auto-approve
+// setting that approved a rule save.
+const CaptainPolicyRuleName = "Captain auto-approve (Settings › Captain)"
+
+// OwnerAskedRuleName names, on the card, a rule save applied at once
+// because the agent's own owner asked for it.
+const OwnerAskedRuleName = "asked by the agent's owner"
+
+// CaptainRules is the optional part of a Directory that says whether a
+// session is the owner's Captain with its access proposals auto-approved
+// for everything, asked by that owner. It returns the owner, or "".
+type CaptainRules interface {
+	CaptainRuleOwner(ctx context.Context, sessionID string) string
+}
+
+func (s *Service) captainRuleOwner(ctx context.Context, sessionID string) string {
+	if cr, ok := s.dir.(CaptainRules); ok && sessionID != "" {
+		return cr.CaptainRuleOwner(ctx, sessionID)
+	}
+	return ""
+}
+
+// ownerAskedRuleSave lets any agent save a rule at once when the person
+// behind this turn is the agent's own owner (the platform's sender, never
+// a typed claim): that owner is who would approve the card. It returns the
+// owner, or "" when someone else (or nobody) asked.
+func (s *Service) ownerAskedRuleSave(ctx context.Context, sessionID, agentID string) string {
+	if agentID == "" {
+		return ""
+	}
+	_, owner := s.owners(ctx, sessionID, agentID)
+	asker := s.lastAsker(sessionID)
+	if owner == "" || asker == nil || asker.WickUserID != owner {
+		return ""
+	}
+	return owner
+}
+
+// CaptainRulesOn reports whether a session may save access rules through
+// the Captain auto-approve setting, even where its project left access
+// requests off.
+func (s *Service) CaptainRulesOn(ctx context.Context, sessionID string) bool {
+	return s.captainRuleOwner(ctx, sessionID) != ""
+}
+
+func onlyRuleSaves(actions []ActionInput) bool {
+	if len(actions) == 0 {
+		return false
+	}
+	for _, a := range actions {
+		if a.ConnectorID != RulesConnectorID {
+			return false
+		}
+	}
+	return true
+}
+
+// captainPolicyRule stands in for a rule: the save runs as the owner,
+// and the card stays posted so the change is on record.
+func captainPolicyRule(owner, name string) entity.AccessRule {
+	return entity.AccessRule{Name: name, OwnerID: owner, Doc: "name: captain\neffect: auto_approve\nshow_card: true\nwhen: {ops: [\"" + RulesConnectorID + ".save_rule\"], kind: [write]}"}
 }
 
 // Enabled reports whether access requests are on for a session.
@@ -343,6 +502,18 @@ func (s *Service) view(ctx context.Context, req *entity.AccessRequest, items []e
 	v := View{
 		ID: req.ID, SessionID: req.SessionID, AgentID: req.AgentID, AgentName: req.AgentName,
 		Reason: req.Reason, Status: req.Status, CreatedAt: req.CreatedAt, ViewerID: viewerID,
+		Key: req.Key, Version: req.Version, SupersededBy: req.SupersededBy, After: req.After,
+		Counts: map[string]int{},
+	}
+	if v.Version == 0 {
+		v.Version = 1
+	}
+	if req.After != "" {
+		v.AfterState, _ = s.afterState(ctx, req)
+		v.AfterRef = s.refOf(ctx, req.After)
+	}
+	if req.SupersededBy != "" {
+		v.Replacement = s.refOf(ctx, req.SupersededBy)
 	}
 	if s.dir != nil && req.RequesterUserID != "" {
 		if p, ok := s.dir.User(ctx, req.RequesterUserID); ok {
@@ -382,7 +553,11 @@ func (s *Service) view(ctx context.Context, req *entity.AccessRequest, items []e
 			ID: it.ID, Idx: it.Idx, ConnectorID: it.ConnectorID, ConnectorKey: it.ConnectorKey,
 			ConnectorLabel: it.ConnectorLabel, OpKey: it.OpKey, OpName: it.OpName, Kind: it.Kind,
 			Status: it.Status, Mode: it.Mode, DecidedAt: it.DecidedAt, Note: it.Note,
-			Result: it.Result, Error: it.Error,
+			Result: it.Result, Error: it.Error, AccountID: it.AccountID,
+		}
+		iv.Fill = fillKeys(it)
+		if al, ok := s.cat.(AccountLabels); ok && it.AccountID != "" {
+			iv.AccountLabel = al.AccountLabel(ctx, it.AccountID)
 		}
 		iv.DecidedBy = s.personName(ctx, it.DecidedBy)
 		var params map[string]any
@@ -398,9 +573,10 @@ func (s *Service) view(ctx context.Context, req *entity.AccessRequest, items []e
 		if it.Status == ItemPending {
 			v.Pending++
 		}
-		if it.Status == ItemRunning {
+		if it.Status == ItemRunning || it.Status == ItemQueued {
 			v.Pending++
 		}
+		v.Counts[it.Status]++
 		if it.Status == ItemPending {
 			// The rule label is computed for every undecided item, also
 			// once the request ended, so no view falls back to names.
@@ -445,7 +621,7 @@ func (s *Service) lockFor(ctx context.Context, req *entity.AccessRequest, it ent
 		names, extra = []string{iv.ApproversText}, ""
 	}
 	switch {
-	case req.Status == StatusCancelled:
+	case req.Status == StatusCancelled || req.Status == StatusSuperseded:
 		iv.LockedCode, iv.LockedReason = ReasonInactive, "This request is no longer active."
 	case it.Status != ItemPending:
 		iv.LockedCode = ReasonDecided
@@ -486,6 +662,9 @@ func (s *Service) lockFor(ctx context.Context, req *entity.AccessRequest, it ent
 func (s *Service) viewerReason(req *entity.AccessRequest, v View, known bool, viewer Person, isRole bool) (string, string) {
 	if req.Status == StatusCancelled {
 		return "This request is no longer active.", ReasonInactive
+	}
+	if req.Status == StatusSuperseded {
+		return "A newer version replaced this request: decide that one instead.", ReasonInactive
 	}
 	if v.Pending == 0 {
 		return "Every action in this request has been decided.", ReasonDecided
@@ -577,6 +756,11 @@ func (s *Service) Decide(ctx context.Context, id, viewerID string, ds []Decision
 			continue
 		}
 		if d.Mode != ModeDeny {
+			if missing := missingFill(fillKeys(rawByID[d.ItemID]), d.Values); len(missing) > 0 {
+				results = append(results, DecideResult{ItemID: d.ItemID, Code: ReasonNeedsValues,
+					Error: fmt.Sprintf("action %d needs you to fill in: %s", iv.Idx+1, strings.Join(missing, ", "))})
+				continue
+			}
 			if prev, ok := earlierPending(items, rawByID[d.ItemID], deciding); ok {
 				results = append(results, DecideResult{ItemID: d.ItemID, Code: ReasonEarlierPending,
 					Error: fmt.Sprintf("action %d (%s) comes first in this request: approve it in the same submit, or decide it before this one", prev.Idx+1, prev.OpKey)})
@@ -595,6 +779,11 @@ func (s *Service) Decide(ctx context.Context, id, viewerID string, ds []Decision
 		if !ok {
 			results = append(results, DecideResult{ItemID: d.ItemID, Code: ReasonDecided, Error: "someone already decided this action"})
 			continue
+		}
+		if d.Mode != ModeDeny {
+			if keys := fillKeys(rawByID[d.ItemID]); len(keys) > 0 {
+				s.filled.Store(d.ItemID, pickFill(keys, d.Values))
+			}
 		}
 		results = append(results, DecideResult{ItemID: d.ItemID, OK: true})
 		if d.Mode == ModeDeny {
@@ -654,6 +843,7 @@ func (s *Service) Cancel(ctx context.Context, id, sessionID string) error {
 		return errors.New("this request is no longer pending")
 	}
 	s.publish(ctx, id)
+	s.releaseFollowers(ctx, id)
 	return nil
 }
 
@@ -670,33 +860,27 @@ func (s *Service) execute(req entity.AccessRequest, items []entity.AccessRequest
 		defer mu.Unlock()
 		ctx, cancel := context.WithTimeout(WithSession(context.Background(), req.SessionID), runTimeout)
 		defer cancel()
-		for _, it := range items {
-			// Re-read the request: an earlier action may have been denied,
-			// failed, or run in another click since this one was approved.
-			if _, cur, err := s.store.request(ctx, req.ID); err == nil {
-				if prev, bad := earlierUnfinished(cur, it); bad {
-					msg := fmt.Sprintf("skipped: action %d (%s) did not succeed (%s), so this one was not run", prev.Idx+1, prev.OpKey, prev.Status)
-					if ferr := s.store.finishItem(ctx, it.ID, ItemError, "", "", msg); ferr != nil {
-						log.Warn().Err(ferr).Str("item", it.ID).Msg("accessreq: record skip failed")
-					}
-					continue
+		// A request that runs after another waits for it: approved
+		// actions are queued until it finished OK, skipped when it did
+		// not.
+		if cur, _, err := s.store.request(ctx, req.ID); err == nil {
+			switch state, prev := s.afterState(ctx, cur); state {
+			case AfterWaiting:
+				ids := make([]string, 0, len(items))
+				for _, it := range items {
+					ids = append(ids, it.ID)
 				}
-			}
-			var params map[string]any
-			_ = json.Unmarshal([]byte(it.Params), &params)
-			user := runAs(it)
-			runID, result, err := s.cat.Run(ctx, user, it.ConnectorID, it.OpKey, it.AccountID, params)
-			status, errText := ItemOK, ""
-			if err != nil {
-				status, errText = ItemError, truncate(err.Error(), maxResultChars)
-			}
-			if ferr := s.store.finishItem(ctx, it.ID, status, runID, truncate(result, maxResultChars), errText); ferr != nil {
-				log.Warn().Err(ferr).Str("item", it.ID).Msg("accessreq: record result failed")
-			}
-			if err == nil && grantBy != "" {
-				s.leaveGrant(ctx, req, it, grantBy)
+				if err := s.store.queueItems(ctx, ids); err != nil {
+					log.Warn().Err(err).Str("request", req.ID).Msg("accessreq: queue items failed")
+				}
+				s.publish(ctx, req.ID)
+				return
+			case AfterFailed:
+				s.skipAll(ctx, cur, prev)
+				return
 			}
 		}
+		s.runItems(ctx, req, items, runAs, grantBy)
 		s.afterChange(ctx, req.ID, true)
 	}
 	if s.sync {
@@ -704,6 +888,73 @@ func (s *Service) execute(req entity.AccessRequest, items []entity.AccessRequest
 		return
 	}
 	go work()
+}
+
+// runQuiet runs a request whose actions a rule approved in full, inline
+// and without a card or a wake: the caller gets the outcome in its own
+// tool result. The request stays on record (web list, audit).
+func (s *Service) runQuiet(ctx context.Context, req entity.AccessRequest, items []entity.AccessRequestItem, runAs func(entity.AccessRequestItem) string) {
+	items = append([]entity.AccessRequestItem(nil), items...)
+	sort.SliceStable(items, func(i, j int) bool { return items[i].Idx < items[j].Idx })
+	lk, _ := s.runLocks.LoadOrStore(req.ID, &sync.Mutex{})
+	mu := lk.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
+	rctx, cancel := context.WithTimeout(WithSession(context.WithoutCancel(ctx), req.SessionID), runTimeout)
+	defer cancel()
+	s.runItems(rctx, req, items, runAs, "")
+	if n, err := s.store.pendingCount(rctx, req.ID); err == nil && n == 0 {
+		if closed, _ := s.store.setRequestStatus(rctx, req.ID, StatusPending, StatusDone); closed {
+			s.releaseFollowers(rctx, req.ID)
+		}
+	}
+}
+
+// runItems runs approved items in order and records each outcome; an
+// item whose earlier action did not succeed is skipped.
+func (s *Service) runItems(ctx context.Context, req entity.AccessRequest, items []entity.AccessRequestItem, runAs func(entity.AccessRequestItem) string, grantBy string) {
+	for _, it := range items {
+		// Re-read the request: an earlier action may have been denied,
+		// failed, or run in another click since this one was approved.
+		if _, cur, err := s.store.request(ctx, req.ID); err == nil {
+			if prev, bad := earlierUnfinished(cur, it); bad {
+				msg := fmt.Sprintf("skipped: action %d (%s) did not succeed (%s), so this one was not run", prev.Idx+1, prev.OpKey, prev.Status)
+				if ferr := s.store.finishItem(ctx, it.ID, ItemSkipped, "", "", msg); ferr != nil {
+					log.Warn().Err(ferr).Str("item", it.ID).Msg("accessreq: record skip failed")
+				}
+				continue
+			}
+		}
+		var params map[string]any
+		_ = json.Unmarshal([]byte(it.Params), &params)
+		if keys := fillKeys(it); len(keys) > 0 {
+			raw, ok := s.filled.LoadAndDelete(it.ID)
+			if !ok {
+				if ferr := s.store.finishItem(ctx, it.ID, ItemError, "", "", "the values typed on approval are gone (wick restarted?): file the request again"); ferr != nil {
+					log.Warn().Err(ferr).Str("item", it.ID).Msg("accessreq: record fill loss failed")
+				}
+				continue
+			}
+			if params == nil {
+				params = map[string]any{}
+			}
+			for k, v := range raw.(map[string]string) {
+				params[k] = v
+			}
+		}
+		user := runAs(it)
+		runID, result, err := s.cat.Run(ctx, user, it.ConnectorID, it.OpKey, it.AccountID, params)
+		status, errText := ItemOK, ""
+		if err != nil {
+			status, errText = ItemError, truncate(err.Error(), maxResultChars)
+		}
+		if ferr := s.store.finishItem(ctx, it.ID, status, runID, truncate(result, maxResultChars), errText); ferr != nil {
+			log.Warn().Err(ferr).Str("item", it.ID).Msg("accessreq: record result failed")
+		}
+		if err == nil && grantBy != "" {
+			s.leaveGrant(ctx, req, it, grantBy)
+		}
+	}
 }
 
 // earlierPending returns the first action before it that is still
@@ -758,12 +1009,16 @@ func (s *Service) leaveGrant(ctx context.Context, req entity.AccessRequest, it e
 // afterChange redraws the card, closes a fully decided request and, when
 // wake is set, tells the session what happened.
 func (s *Service) afterChange(ctx context.Context, id string, wake bool) {
+	closed := false
 	if n, err := s.store.pendingCount(ctx, id); err == nil && n == 0 {
-		_, _ = s.store.setRequestStatus(ctx, id, StatusPending, StatusDone)
+		closed, _ = s.store.setRequestStatus(ctx, id, StatusPending, StatusDone)
 	}
 	s.publish(ctx, id)
 	if wake {
 		s.wakeSession(ctx, id)
+	}
+	if closed {
+		s.releaseFollowers(ctx, id)
 	}
 }
 
@@ -787,8 +1042,23 @@ func (s *Service) wakeSession(ctx context.Context, id string) {
 // of every decided action, written by wick from the stored results.
 func WakeText(v View) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[access request %s] Update on the actions you asked for:\n", short(v.ID))
+	name := short(v.ID)
+	if v.Key != "" {
+		name = fmt.Sprintf("%s · key %q v%d", short(v.ID), v.Key, v.Version)
+	}
+	fmt.Fprintf(&b, "[access request %s] Update on the actions you asked for:\n", name)
+	// A long card: one line per action that did not just run OK, and a
+	// short result each, so the wake stays readable.
+	long := len(v.Items) > 10
+	resultLimit := wakeResultCharLimit
+	if long {
+		resultLimit = 200
+		fmt.Fprintf(&b, "%d action(s): %s\n", len(v.Items), countsLine(v.Counts))
+	}
 	for _, it := range v.Items {
+		if long && it.Status == ItemOK && it.Result == "" {
+			continue
+		}
 		fmt.Fprintf(&b, "%d. %s.%s", it.Idx+1, it.ConnectorKey, it.OpKey)
 		if it.Target != "" {
 			fmt.Fprintf(&b, " (%s)", it.Target)
@@ -797,8 +1067,16 @@ func WakeText(v View) string {
 		case ItemOK:
 			fmt.Fprintf(&b, " — approved %s, ran OK", modeLabel(it.Mode))
 			if it.Result != "" {
-				fmt.Fprintf(&b, "\n   result: %s", truncate(it.Result, wakeResultCharLimit))
+				fmt.Fprintf(&b, "\n   result: %s", truncate(it.Result, resultLimit))
 			}
+		case ItemQueued:
+			after := "the request it runs after"
+			if v.AfterRef != nil {
+				after = v.AfterRef.Name()
+			}
+			fmt.Fprintf(&b, " — approved %s, waiting for %s to finish OK", modeLabel(it.Mode), after)
+		case ItemSkipped:
+			fmt.Fprintf(&b, " — not run: %s", it.Error)
 		case ItemError:
 			fmt.Fprintf(&b, " — approved %s, FAILED: %s", modeLabel(it.Mode), it.Error)
 		case ItemDenied:
@@ -816,6 +1094,8 @@ func WakeText(v View) string {
 	switch {
 	case v.Status == StatusCancelled:
 		b.WriteString("The request was cancelled.")
+	case v.Status == StatusSuperseded:
+		b.WriteString("A newer version replaced this request.")
 	case v.Pending > 0:
 		fmt.Fprintf(&b, "%d action(s) still pending; you will be told when they are decided. Do not re-run approved actions yourself.", v.Pending)
 	default:
@@ -922,6 +1202,66 @@ func (s *Service) Check(ctx context.Context, a Action) (runAs, note string, err 
 		return v.Rule.OwnerID, "rule " + v.Rule.Name, nil
 	}
 	return "", "", nil
+}
+
+// ruleAlwaysAsks reports whether a stored rule carries always_ask.
+func ruleAlwaysAsks(r *entity.AccessRule) bool {
+	if r == nil {
+		return false
+	}
+	d, err := ParseRule(r.Doc)
+	return err == nil && d.AlwaysAsk
+}
+
+// ruleShowsCard reports whether an auto_approve rule asks for the card
+// even when it approves a request in full.
+func ruleShowsCard(r *entity.AccessRule) bool {
+	if r == nil {
+		return false
+	}
+	d, err := ParseRule(r.Doc)
+	return err == nil && d.ShowCard
+}
+
+// ErrNeedsApproval marks a call an always_ask rule holds for a person.
+var ErrNeedsApproval = errors.New("needs a person's approval")
+
+// Gate is the connector-side hook for a call the agent's own access
+// allows. Only always_ask rules speak here: a deny one refuses, a
+// require one holds the call until a person approves that exact call on
+// a card (wick_request_access; the approved run never comes back here).
+// A grant left by an earlier card for the same operation on the same
+// target (an hour, this session…) lets it through until it lapses.
+func (s *Service) Gate(ctx context.Context, a Action) error {
+	ctx = WithSession(ctx, a.SessionID)
+	if !s.Enabled(a.SessionID) {
+		return nil
+	}
+	if a.AgentName == "" && a.AgentID != "" && s.dir != nil {
+		a.AgentName = s.dir.AgentName(ctx, a.AgentID)
+	}
+	if a.AskedBy == nil {
+		a.AskedBy = s.lastAsker(a.SessionID)
+	}
+	v := s.evaluate(ctx, a, true)
+	switch v.Effect {
+	case EffectDeny:
+		return fmt.Errorf("denied by access rule %q", v.Rule.Name)
+	case EffectRequire:
+		if s.store != nil && HasTarget(a.Params) {
+			scopes := map[string]string{ModeSession: a.SessionID, "agent": a.AgentID}
+			if grants, err := s.store.grants(ctx, a.ConnectorID, a.OpKey, scopes, s.now()); err == nil {
+				target := TargetKey(a.Params)
+				for _, g := range grants {
+					if g.Target == target {
+						return nil
+					}
+				}
+			}
+		}
+		return fmt.Errorf("%w (access rule %q): do not retry it; file this exact call with wick_request_access (same tool_id and params, plus a reason) and end your turn — a person approves or rejects it on a card, and a rejection comes back with their note", ErrNeedsApproval, v.Rule.Name)
+	}
+	return nil
 }
 
 // Grants lists standing grants (all when scopeType is "").
@@ -1164,7 +1504,18 @@ func TargetKey(params map[string]string) string {
 	return "params:" + hex.EncodeToString(h.Sum(nil))[:32]
 }
 
-var targetKeys = []string{"title", "name", "page_id", "database_id", "channel", "channel_id", "repo", "repository", "branch", "app_code", "app_id", "room_id", "path", "url", "id", "email", "query"}
+// targetKeys are tried in this order: WHERE the action lands first (the
+// repository, branch, page, channel, app), then what it is called, so a
+// pull request reads "repo_slug=… · source_branch=…" before its title.
+var targetKeys = []string{
+	"workspace", "project_key", "repo", "repository", "repo_slug", "project", "project_id",
+	"branch", "branch_name", "source_branch", "destination_branch", "target_branch", "ref",
+	"page_id", "database_id", "channel", "channel_id", "app_code", "app_id", "room_id", "ticket_id",
+	"path", "url", "id", "email", "title", "name", "query",
+}
+
+// targetSummaryParts is how many target parameters the summary shows.
+const targetSummaryParts = 4
 
 // targetSummary is a short line saying what the action touches, built
 // from its real parameters (never from the agent's description).
@@ -1185,7 +1536,7 @@ func targetSummary(params map[string]any) string {
 			continue
 		}
 		parts = append(parts, k+"="+truncate(s, 60))
-		if len(parts) == 3 {
+		if len(parts) == targetSummaryParts {
 			break
 		}
 	}
@@ -1312,6 +1663,85 @@ func decidedText(it ItemView) string {
 		return fmt.Sprintf("Approved %s by %s%s. Result: OK.", modeLabel(it.Mode), it.DecidedBy, at)
 	case ItemError:
 		return fmt.Sprintf("Approved %s by %s%s. Result: error.", modeLabel(it.Mode), it.DecidedBy, at)
+	case ItemQueued:
+		return fmt.Sprintf("Approved %s by %s%s, waiting for the request it runs after.", modeLabel(it.Mode), it.DecidedBy, at)
+	case ItemSkipped:
+		return "Not run: " + it.Error
 	}
 	return "Already decided."
+}
+
+// countsLine is "3 ok · 1 failed · 2 waiting" in a fixed order.
+func countsLine(c map[string]int) string {
+	order := []struct{ st, label string }{
+		{ItemOK, "ok"}, {ItemError, "failed"}, {ItemSkipped, "skipped"}, {ItemDenied, "denied"},
+		{ItemRunning, "running"}, {ItemQueued, "queued"}, {ItemPending, "waiting"},
+	}
+	var parts []string
+	for _, o := range order {
+		if n := c[o.st]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, o.label))
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+// CountsLine is countsLine for channels.
+func CountsLine(c map[string]int) string { return countsLine(c) }
+
+// ReasonNeedsValues: an approval came without the values the approver
+// must type for the action's Fill parameters.
+const ReasonNeedsValues = "needs_values"
+
+// maxFillKeys bounds how many values one action may ask the approver for.
+const maxFillKeys = 5
+
+// cleanFill validates an action's Fill list: plain parameter names, no
+// duplicates, at most maxFillKeys.
+func cleanFill(in []string) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, k := range in {
+		k = strings.TrimSpace(k)
+		if k == "" || seen[k] {
+			continue
+		}
+		if strings.ContainsAny(k, ", \t\n") {
+			return nil, fmt.Errorf("fill %q is not a plain parameter name", k)
+		}
+		seen[k] = true
+		out = append(out, k)
+	}
+	if len(out) > maxFillKeys {
+		return nil, fmt.Errorf("fill asks for %d values; at most %d", len(out), maxFillKeys)
+	}
+	return out, nil
+}
+
+// fillKeys reads an item's Fill parameters.
+func fillKeys(it entity.AccessRequestItem) []string {
+	if strings.TrimSpace(it.FillKeys) == "" {
+		return nil
+	}
+	return strings.Split(it.FillKeys, ",")
+}
+
+// missingFill lists the Fill parameters a decision did not give a value.
+func missingFill(keys []string, values map[string]string) []string {
+	var out []string
+	for _, k := range keys {
+		if strings.TrimSpace(values[k]) == "" {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// pickFill keeps only the values for the item's Fill parameters.
+func pickFill(keys []string, values map[string]string) map[string]string {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		out[k] = strings.TrimSpace(values[k])
+	}
+	return out
 }

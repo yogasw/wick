@@ -9,7 +9,8 @@ package logintty
 // only official machine-readable listing (cli/usage-cli.ts): live
 // accounts are `reports` (with usage) + `accountsWithoutUsage`, torn-down
 // ones are `disabledCredentials`. Temporary usage-limit blocks
-// (auth_credential_blocks) are not in that output, so they are not shown.
+// (auth_credential_blocks) are not in that output; wick reads them from
+// agent.db itself (omp_recheck.go).
 //
 // Removal: omp has no non-interactive per-account logout (the TUI
 // /logout account picker is the only one). `omp auth-broker logout
@@ -51,6 +52,10 @@ type PoolAccount struct {
 	Status        string    `json:"status"`
 	DisabledCause string    `json:"disabled_cause,omitempty"`
 	DisabledAt    time.Time `json:"disabled_at,omitzero"`
+	// BlockedUntil is set while omp skips a live account after a usage
+	// limit (agent.db auth_credential_blocks; omp only, see
+	// omp_recheck.go). Zero = usable.
+	BlockedUntil time.Time `json:"blocked_until,omitzero"`
 	// Usage is the account's own windows (reports only).
 	Usage []UsageWindow `json:"usage,omitempty"`
 }
@@ -132,7 +137,7 @@ func ListAccounts(t provider.Type, env []string) []PoolAccount {
 		if err != nil {
 			return nil
 		}
-		return labelPool(ompPool(u))
+		return labelPool(withOMPBlocks(ompPool(u), readOMPBlocks(env, time.Now())))
 	case provider.TypeOpencode:
 		return opencodeAllAccounts(env)
 	}

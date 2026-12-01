@@ -251,7 +251,9 @@ func MetaToolDescriptors() []ToolDescriptor {
 				"  return t.messages.filter(m => m.user === input.user).map(m => m.text);\n" +
 				"Return a small summary, not raw data (results over 20 KB are cut). " +
 				"Pass exactly one of code or script_path. Prefer script_path for a script reused across runs or a watch code step: a file relative to this session's project folder, read fresh every run; vary it through `input`. " +
-				"Result: {ok, result, error, logs, calls:[{tool_id, label, ok, ms, error}], duration_ms}; a failed script is isError with the calls already made listed.",
+				"Result: {ok, result, error, logs, calls:[{tool_id, label, ok, ms, error}], duration_ms}; a failed script is isError with the calls already made listed.\n\n" +
+				"WRITES THAT NEED APPROVAL: pass request_access {reason, key?, after?, show_card?} to run the script as a dry run: reads run as usual, every write (destructive op) is NOT run but recorded and returns {recorded:true}; " +
+				"the recorded writes become ONE wick_request_access card (in call order, max 50) and the result carries access_request. Use it when a script's writes are outside your access; a script that needs a write's real answer to continue cannot be recorded.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -270,6 +272,15 @@ func MetaToolDescriptors() []ToolDescriptor {
 					},
 					"input": map[string]any{
 						"description": "Optional JSON value exposed to the script as `input` (ids, a previous snapshot, …).",
+					},
+					"request_access": map[string]any{
+						"type":        "object",
+						"description": "Dry run for approval: {reason (required, for the approver), key (plan step name), after (id or key of the request it runs after)}. Writes are recorded instead of run and filed as one access card.",
+						"properties": map[string]any{
+							"reason": map[string]any{"type": "string"},
+							"key":    map[string]any{"type": "string"},
+							"after":  map[string]any{"type": "string"},
+						},
 					},
 					"timeout_ms": map[string]any{
 						"type":        "integer",
@@ -564,8 +575,8 @@ func MetaToolDescriptors() []ToolDescriptor {
 				"'list' shows this session's instances (id, status, missing keys) and available_bases (connectors you may add). " +
 				"'add' creates an instance from a base_key. Pass values to fill it in the same call when you already hold them; pass prompt:true to have the user fill it in a modal instead. It opens no modal otherwise. " +
 				"'duplicate' copies an existing session instance (config and all) into a new one. " +
-				"'configure' reopens the fill modal so the user edits an instance's config; blocks until submit, like ask_user. Needs a UI transport — not available from Slack/channel automations. " +
-				"'set_config' writes config values directly WITHOUT a modal, for UI-less transports (Slack) and automations. Pass values as a map; for secret fields pass an enc token (wick_cenc_/wick_enc_) so the plaintext never passes through you — only master-encrypt a raw secret if you truly have no token. " +
+				"'configure' reopens the fill modal so the user edits an instance's config; blocks until submit, like ask_user. In a Slack thread (and for add with prompt:true) it posts a Fill in card instead and returns status card_posted at once: end your turn, you are woken when it is filled. " +
+				"'set_config' writes config values directly WITHOUT a modal, for automations. Pass values as a map; for secret fields pass an enc token (wick_cenc_/wick_enc_) so the plaintext never passes through you — only master-encrypt a raw secret if you truly have no token. " +
 				"'test' verifies setup — runs the base connector's health check, or pass operation (+ params) to run a real call. " +
 				"'set_expiry' sets an instance's lifetime — expires_in (e.g. 4h) or idle_after (e.g. 1d), or neither to go back to the default idle window — use it when the user wants a connector kept longer. " +
 				"'remove' deletes a session instance (use it to clean up an instance you no longer need). " +

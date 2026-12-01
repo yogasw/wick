@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -138,12 +139,43 @@ func (a accessCatalog) Run(ctx context.Context, userID, connectorID, opKey, acco
 	return a.svc.RunOwn(ctx, userID, connectorID, opKey, accountID, params)
 }
 
+// AccountLabel names a connector account for the card ("" when unknown).
+func (a accessCatalog) AccountLabel(ctx context.Context, accountID string) string {
+	acc, err := a.svc.GetAccount(ctx, accountID)
+	if err != nil || acc == nil {
+		return ""
+	}
+	return acc.DisplayName
+}
+
 // accessDirectory is accessreq.Directory over users, sessions and the Team.
 type accessDirectory struct {
 	users  *login.Service
 	team   *team.Service
 	ids    *channelidentity.Store
 	layout agentconfig.Layout
+}
+
+// CaptainRuleOwner is the owner of sessionID's agent when that agent is
+// the owner's Captain, working in its own chat, with "Auto-approve the
+// Captain's access proposals" on All, and the latest request came from
+// that owner: its access-rule saves then apply at once, like a persona
+// change. "" otherwise.
+func (d accessDirectory) CaptainRuleOwner(ctx context.Context, sessionID string) string {
+	if d.team == nil || sessionID == "" {
+		return ""
+	}
+	mgr, err := d.team.ManagerFor(ctx, sessionID)
+	if err != nil || !mgr.IsCaptain || mgr.OwnerUserID == "" {
+		return ""
+	}
+	if team.NormalizeAutoApprove(team.DecodeCaptainPolicy(mgr.CaptainPolicy).AutoApprove) != team.AutoApproveAll {
+		return ""
+	}
+	if !agentstool.RequestedByOwner(sessionID, mgr.OwnerUserID) {
+		return ""
+	}
+	return mgr.OwnerUserID
 }
 
 // SessionProject names a session's project, for project-scoped rules and
@@ -250,11 +282,28 @@ func (p accessPublisher) Publish(ctx context.Context, v accessreq.View) (map[str
 // wireAccessRequests builds the access-request service and connects it
 // to the connector hook, the MCP tool, the Slack cards, the web page and
 // the session wake-up.
+// accessTurnNote holds the access-request service for the pool's turn
+// note (set once wired; empty before).
+var accessTurnNote atomic.Pointer[accessreq.Service]
+
+// accessRequestsNote is the session's [access requests] turn line, ""
+// before access requests are wired or when there is nothing to say.
+func accessRequestsNote(sessionID string) string {
+	ar := accessTurnNote.Load()
+	if ar == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return ar.TurnNote(ctx, sessionID)
+}
+
 func wireAccessRequests(db *gorm.DB, svc *connectors.Service, users *login.Service, teamSvc *team.Service,
 	reg *agentchannels.Registry, deliver func(ctx context.Context, sessionID, text string) error, _ func() string,
 	layout agentconfig.Layout) *accessreq.Service {
 	ar := accessreq.New(accessreq.NewStore(db), accessCatalog{svc: svc, users: users, layout: layout}, accessDirectory{users: users, team: teamSvc, ids: channelidentity.NewStore(db), layout: layout})
 	accessRules = ar
+	accessTurnNote.Store(ar)
 	ar.AddPublisher(accessPublisher{reg: reg})
 	ar.AddPublisher(agentstool.AccessWebPublisher{})
 	ar.AddPublisher(agentstool.AccessFilePublisher{Layout: layout, Project: auditPlaces{layout: layout}.SessionProject})
@@ -280,9 +329,17 @@ func wireAccessRequests(db *gorm.DB, svc *connectors.Service, users *login.Servi
 		defer cancel()
 		return ar.HoldsConnector(ctx, sessionID, instanceID)
 	})
-	mcphandlers.AccessRequestsOn = ar.Enabled
+	mcphandlers.AccessRequestsOn = func(sessionID string) bool {
+		return ar.Enabled(sessionID) || ar.CaptainRulesOn(context.Background(), sessionID)
+	}
 	svc.SetAccessCheck(func(ctx context.Context, q connectors.AccessQuery) (string, string, error) {
 		return ar.Check(ctx, accessreq.Action{
+			SessionID: q.SessionID, AgentID: q.AgentID, ConnectorID: q.ConnectorID, ConnectorKey: q.ConnectorKey,
+			OpKey: q.OpKey, Kind: accessreq.ClassifyOp(q.OpKey, q.Destructive), Params: q.Input, Config: q.Config,
+		})
+	})
+	svc.SetRuleGate(func(ctx context.Context, q connectors.AccessQuery) error {
+		return ar.Gate(ctx, accessreq.Action{
 			SessionID: q.SessionID, AgentID: q.AgentID, ConnectorID: q.ConnectorID, ConnectorKey: q.ConnectorKey,
 			OpKey: q.OpKey, Kind: accessreq.ClassifyOp(q.OpKey, q.Destructive), Params: q.Input, Config: q.Config,
 		})
@@ -369,6 +426,28 @@ func (a accessCatalog) runSession(ctx context.Context, t connectors.SessionInsta
 	if err != nil {
 		return "", "", err
 	}
+	// The session's own user stored (or passed) its secrets as per-user
+	// tokens; this run is as the approver or rule owner, whose key cannot
+	// open them. Re-seal them as master tokens first. Keys a human locked
+	// keep their value, so their seal still matches.
+	if owner := agentstool.SessionUserOf(accessreq.SessionOf(ctx)); owner != "" && owner != u.ID {
+		unlocked := make(map[string]string, len(t.Config))
+		for k, v := range t.Config {
+			if _, locked := t.LockSeals[k]; !locked {
+				unlocked[k] = v
+			}
+		}
+		resealed := connectors.ResealForRunner(a.svc.Enc(), unlocked, owner, u.ID)
+		cfg := make(map[string]string, len(t.Config))
+		for k, v := range t.Config {
+			cfg[k] = v
+		}
+		for k, v := range resealed {
+			cfg[k] = v
+		}
+		t.Config = cfg
+		override = connectors.ResealForRunner(a.svc.Enc(), override, owner, u.ID)
+	}
 	res, err := a.svc.Execute(connectors.WithoutAgentScope(ctx), connectors.ExecuteParams{
 		ConnectorID: connectorID, OperationKey: opKey, Input: mcphandlers.StringifyArgs(params), RawInput: params,
 		Source: entity.ConnectorRunSourceMCP, UserID: u.ID, IsAdmin: u.IsAdmin(),
@@ -387,4 +466,15 @@ func (a accessCatalog) runSession(ctx context.Context, t connectors.SessionInsta
 		return runID, "", errors.New(body)
 	}
 	return res.RunID, res.ResponseJSON, nil
+}
+
+// joinNotes joins the non-empty turn-note blocks with a blank line.
+func joinNotes(notes ...string) string {
+	var out []string
+	for _, n := range notes {
+		if strings.TrimSpace(n) != "" {
+			out = append(out, n)
+		}
+	}
+	return strings.Join(out, "\n\n")
 }

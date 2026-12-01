@@ -383,13 +383,24 @@ install_build() {
   target="$(command -v "$APP")"; sudo="$(priv "$target")"
   case "$mode" in
     graceful)
-      say "swap + zero-downtime reload"
-      # reload checks the candidate (wick module, app, arch, version direction), swaps it
-      # in atomically, hands the socket over and rolls back if the successor never serves.
-      # --sudo only when the install dir is not ours: root, Termux and ~/.local/bin swap
-      # without it.
-      run "$APP" reload --binary "$PWD/$bin" ${sudo:+--sudo} -y --wait || \
-        die "reload refused or failed — the running binary is unchanged (reason above). A daemon from before graceful was on by default ignores reload: rerun with --restart once."
+      if [ -d /data/data/com.termux/files/usr ]; then
+        say "stage + Termux auto-detect handover"
+        # The daemon owns the trigger: it waits for a stable binary and for
+        # unresumable work to clear before it calls tableflip. Do not wait
+        # here. The source-deploy RPC is itself active work, so --wait would
+        # keep that gate closed until its own timeout.
+        run "$PWD/$bin" reload --binary "$PWD/$bin" ${sudo:+--sudo} -y --stage || \
+          die "could not stage the candidate for the admin auto-detect gate"
+        echo "   candidate staged; the daemon will hand over after this deploy call returns"
+      else
+        say "swap + zero-downtime reload"
+        # reload checks the candidate (wick module, app, arch, version direction), swaps it
+        # in atomically, hands the socket over and rolls back if the successor never serves.
+        # --sudo only when the install dir is not ours: root, Termux and ~/.local/bin swap
+        # without it.
+        run "$APP" reload --binary "$PWD/$bin" ${sudo:+--sudo} -y --wait || \
+          die "reload refused or failed — the running binary is unchanged (reason above). A daemon from before graceful was on by default ignores reload: rerun with --restart once."
+      fi
       mark_built
       ;;
     running)
@@ -585,7 +596,14 @@ wick_self() {
   elif [ -e "$SRC/.git" ]; then
     say "wick source $SRC -> $REF"
     run git -C "$SRC" fetch --quiet origin "$REF"
-    run git -C "$SRC" checkout --quiet --force --detach FETCH_HEAD   # a build dir: local edits are not kept
+    if git -C "$SRC" show-ref --verify --quiet "refs/heads/$REF"; then
+      # Keep local commits on the requested branch. Fast-forward only: never
+      # replace a branch with FETCH_HEAD and silently discard local history.
+      run git -C "$SRC" checkout --quiet "$REF"
+      run git -C "$SRC" merge --ff-only --quiet FETCH_HEAD
+    else
+      run git -C "$SRC" checkout --quiet --detach FETCH_HEAD
+    fi
   else
     say "clone wick ($REF) -> $SRC"
     run git clone --quiet --branch "$REF" https://github.com/yogasw/wick.git "$SRC"
@@ -699,12 +717,17 @@ wick_self() {
   say "version $ver"; run sedi "s/^version:.*/version: $ver/" wick.yml
   run rm -f bin/"$APP"-linux-* bin/"$APP"-darwin-*
   say "build ($TARGET)"
+  # Stamp the Wick source revision, not the scaffold's (usually absent) VCS.
+  # A dirty checkout must not masquerade as an exact committed build.
+  local build_commit="${BUILT_SHA:-dirty}" build_ref=""
+  # Only claim a requested ref for detached builds that actually fetched it.
+  [ "$PULL" = 1 ] && [ "$LOCAL" = 0 ] && build_ref="$REF"
   if [ "$(go env GOOS 2>/dev/null || true)" = android ]; then
     # Termux's cgo headers are for Android and fail when Wick cross-builds a
     # linux/arm64 binary. Wick has a pure-Go path, so disable cgo for this build.
-    heavy "$APP-build" env CGO_ENABLED=0 GOFLAGS= wick build --target "$TARGET"
+    heavy "$APP-build" env WICK_BUILD_SOURCE_DIR="$SRC" WICK_BUILD_REF="$build_ref" WICK_BUILD_COMMIT="$build_commit" CGO_ENABLED=0 GOFLAGS= wick build --target "$TARGET"
   else
-    heavy "$APP-build" env GOFLAGS= wick build --target "$TARGET"
+    heavy "$APP-build" env WICK_BUILD_SOURCE_DIR="$SRC" WICK_BUILD_REF="$build_ref" WICK_BUILD_COMMIT="$build_commit" GOFLAGS= wick build --target "$TARGET"
   fi
   install_build "$installed"
   [ "$NOINSTALL" = 1 ] || done_note "${BUILT_SHA:0:12}"
@@ -748,7 +771,13 @@ plugins() {
     ver="$(tr -d '[:space:]' <"plugins/$kind/$key/VERSION")"
     [ "$TEST" = 1 ] && heavy "plugin-test-$key" env GOFLAGS= go test "./plugins/$kind/$key/..."
     # GOWORK=off: a go.work would put plugins/ in workspace mode and break -mod=mod.
-    (cd plugins && heavy "plugin-build-$key" env GOWORK=off GOFLAGS= wick plugin build --kind "$kind" "$key" --target "$TARGET")
+    # Like the core cross-build, Termux must not use Android cgo headers for Linux.
+    # Shipped plugins are pure Go; keep an explicit override on other hosts.
+    local plugin_cgo="${CGO_ENABLED:-0}"
+    if [ "$(go env GOOS 2>/dev/null || true)" = android ] || [ -n "${TERMUX_VERSION:-}" ]; then
+      plugin_cgo=0
+    fi
+    (cd plugins && heavy "plugin-build-$key" env CGO_ENABLED="$plugin_cgo" GOWORK=off GOFLAGS= wick plugin build --kind "$kind" "$key" --target "$TARGET")
     zip="plugins/bin/$key-$ver-$OS-$ARCH.zip"
     [ "$DRY" = 1 ] || [ -f "$zip" ] || die "build produced no $zip"
     run "$APP" plugin install "$zip"

@@ -163,6 +163,11 @@ func (s *Channel) resolveSessionOwner(slackUserID string) (id string, ok bool, l
 // the sender is. Nothing ran, so retrying is safe.
 const identityLookupFailedMessage = ":warning: I could not look up your Slack profile just now, so I did not run this. Please try again in a moment."
 
+// identitySilentDrop is what checkSenderIdentity returns for a sender with
+// no email to map (Slackbot, apps, bot users): the message is dropped with
+// no reply and no reaction.
+const identitySilentDrop = "\x00silent-drop"
+
 // checkSenderIdentity resolves the sender and returns the reply to post when
 // they cannot be mapped to a wick account. Empty string = allowed.
 //
@@ -198,6 +203,12 @@ func (s *Channel) checkSenderIdentity(slackUserID string) string {
 		return identityLookupFailedMessage
 	}
 	if _, rerr := agentchannels.ResolveWickUser(context.Background(), users, senderIdentityFrom(slackUserFrom(u), slackUserID), autoRegister, "slack", instanceKey); rerr != nil {
+		if errors.Is(rerr, ErrEmailRequired) {
+			// No email: Slackbot, an app, a bot user. There is nobody to
+			// register or to tell, and a warning on every huddle note or
+			// app post only spams the thread.
+			return identitySilentDrop
+		}
 		return identityErrorMessage(rerr, autoRegister)
 	}
 	return ""

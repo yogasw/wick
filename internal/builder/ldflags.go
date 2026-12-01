@@ -3,7 +3,11 @@ package builder
 import (
 	"encoding/base64"
 	"fmt"
+	"os"
+	"regexp"
 	"time"
+
+	"github.com/yogasw/wick/internal/buildsource"
 )
 
 // obfPATKey MUST match app/app.go patObfKey — runtime XORs back with it.
@@ -49,6 +53,16 @@ func assembleLDFlags(cfg Config) []string {
 		// which left "Built" reading "unknown"); this overrides it everywhere
 		// with the actual compile time, which is what "Built" should mean.
 		fmt.Sprintf("-X github.com/yogasw/wick/app.BuildTime=%s", time.Now().UTC().Format(time.RFC3339)),
+	}
+	// A source deploy builds a scaffold, not the source checkout itself.
+	// Stamp the actual base SHA. Dirty state stays separate in build metadata.
+	commit := os.Getenv("WICK_BUILD_COMMIT")
+	if meta, ok := sourceMetadata(); ok {
+		flags = append(flags, "-X github.com/yogasw/wick/internal/buildsource.Encoded="+buildsource.Encode(meta))
+		commit = meta.Revision
+	}
+	if commit == "dirty" || regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(commit) {
+		flags = append(flags, "-X github.com/yogasw/wick/app.BuildCommit="+commit)
 	}
 	if cfg.GitHubPAT != "" {
 		flags = append(flags, fmt.Sprintf("-X github.com/yogasw/wick/app.GitHubPATEnc=%s", obfuscatePAT(cfg.GitHubPAT)))

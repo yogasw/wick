@@ -42,6 +42,11 @@ type AgentEntry struct {
 	// "0" = disabled; "<n>" = budget. Set per workflow agent node from its
 	// thinking + max_thinking_tokens inputs.
 	ThinkingTokens string `json:"thinking_tokens,omitempty"`
+	// Effort is the reasoning effort picked for this agent in this session:
+	// "" = none picked (the agent/project default applies), "default" =
+	// the provider/model default on purpose, else a native id ("high").
+	// Checked against the model at each spawn; see provider.ResolveSpawnEffort.
+	Effort string `json:"effort,omitempty"`
 	// ModelID pins a specific model id this agent uses on its next spawn,
 	// scoped to whichever provider Provider currently points at. Empty =
 	// use that provider instance's own default-model resolution. Every
@@ -77,6 +82,9 @@ type FailoverState struct {
 	HomeProvider string `json:"home_provider,omitempty"`
 	// HomeModelID is the model pin the home runs with ("" = its default).
 	HomeModelID string `json:"home_model_id,omitempty"`
+	// HomeEffort is the reasoning effort the home runs with ("" = none
+	// picked); a stand-in runs its own target's, a return home restores it.
+	HomeEffort string `json:"home_effort,omitempty"`
 	// Tried lists the instance keys this run already failed on, so one
 	// message never visits an instance twice.
 	Tried []string `json:"tried,omitempty"`
@@ -346,6 +354,26 @@ func SetThinkingTokens(layout config.Layout, id, name, v string) error {
 	}
 	return updateAgent(layout, id, name, newIdleAgent, func(a *AgentEntry) bool {
 		a.ThinkingTokens = v
+		return true
+	})
+}
+
+// SetEffort persists the picked reasoning effort on the agent entry,
+// creating it if missing. "" clears the pick.
+func SetEffort(layout config.Layout, id, name, v string) error {
+	if name == "" {
+		return ErrNoAgentName
+	}
+	return updateAgent(layout, id, name, newIdleAgent, func(a *AgentEntry) bool {
+		if a.Effort == v {
+			return false
+		}
+		a.Effort = v
+		// A pick made on the home is the home's; one made on a stand-in
+		// is the stand-in's and leaves the home alone.
+		if a.Failover != nil && a.Failover.HomeProvider != "" && a.Failover.HomeProvider == a.Provider {
+			a.Failover.HomeEffort = v
+		}
 		return true
 	})
 }

@@ -27,7 +27,7 @@ func init() {
 }
 
 // accountPlanLabel names the plan of the account a refused turn ran on, for
-// "gpt-5.5 tidak tersedia untuk akun ChatGPT free ini". omp only: opencode's
+// "gpt-5.5 is not available on this ChatGPT free account". omp only: opencode's
 // auth.json carries no plan. account "" = the provider's single active
 // account (Auto with several is ambiguous → "").
 func accountPlanLabel(ins provider.Instance, prov, account string) string {
@@ -221,11 +221,19 @@ func modelRows(ins provider.Instance, models []provider.LiveModel, prov, account
 				Default: m.Default || (m.ID == ins.LiveModelDefault && ins.LiveModelDefault != "")})
 			continue
 		}
+		// A refusal is shown next to the model's own description, not
+		// instead of it being one: a row like "Auto Free" used to read as a
+		// healthy model while every pin of it was being dropped.
 		desc := m.Desc
-		if m.Unavailable && desc == "" {
-			desc = provider.NotAvailableDesc
+		if m.Unavailable {
+			note := provider.NotAvailableDesc
 			if m.Reason != "" {
-				desc += " — " + m.Reason
+				note += " — " + m.Reason
+			}
+			if desc == "" {
+				desc = note
+			} else {
+				desc += " · " + note
 			}
 		}
 		rows = append(rows, provider.ModelChoice{ID: m.ID, Label: label, Desc: desc, Default: m.Default, Unavailable: m.Unavailable})

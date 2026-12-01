@@ -179,19 +179,19 @@ func (w *modelTurnWatch) say(msg string) {
 func (w *modelTurnWatch) rotationNotice() string {
 	from := w.quotaAcct
 	if w.pinned {
-		return fmt.Sprintf("Akun %s (%s) kena limit — akun ini dipilih manual, jadi tidak dipindah. Pilih akun lain atau Auto.", from, w.quotaProv)
+		return fmt.Sprintf("Account %s (%s) hit its limit — it was picked manually, so it is not switched. Pick another account or Auto.", from, w.quotaProv)
 	}
 	next := OpencodeAutoAccount(w.ins, w.quotaProv)
 	if next == "" {
 		next = OpencodeMainAccount
 	}
 	if next == from {
-		return fmt.Sprintf("Akun %s (%s) kena limit dan tidak ada akun lain yang tersedia untuk provider ini.", from, w.quotaProv)
+		return fmt.Sprintf("Account %s (%s) hit its limit and no other account is available for this provider.", from, w.quotaProv)
 	}
 	if w.rotate != nil && w.rotate() {
-		return fmt.Sprintf("Akun %s (%s) kena limit → pindah ke akun %s; pesan ini diulang sekali di sana.", from, w.quotaProv, next)
+		return fmt.Sprintf("Account %s (%s) hit its limit → switched to account %s; this message is retried there once.", from, w.quotaProv, next)
 	}
-	return fmt.Sprintf("Akun %s (%s) kena limit → turn berikutnya memakai akun %s.", from, w.quotaProv, next)
+	return fmt.Sprintf("Account %s (%s) hit its limit → the next turn uses account %s.", from, w.quotaProv, next)
 }
 
 // turnEnded reports a line that closes one turn of the CLI's JSON stream.
@@ -210,7 +210,12 @@ func (w *modelTurnWatch) observe(line string) {
 		return
 	}
 	w.learnModel(line)
-	if IsModelAccessError(line) {
+	// Only a line that ends the request can refuse a model. Every stream
+	// line passes through here — tool output, a file the agent read, the
+	// answer itself — and any of them may quote "model_not_found" or "do not
+	// have access" while the turn runs fine; matching those marked a working
+	// model refused for good.
+	if isErrorLine(line) && IsModelAccessError(line) {
 		w.failed = true
 		if w.model != "" {
 			reason, plan := "", ""
@@ -243,6 +248,12 @@ func (w *modelTurnWatch) observe(line string) {
 		MarkAccountExhausted(w.ins, w.quotaProv, w.quotaAcct)
 		w.say(w.rotationNotice())
 		return
+	}
+	// Any error that ends the request (a quota hit, an unknown model, an
+	// upstream outage) means the turn did not run on this model: it must not
+	// become the model that last worked, or the next fallback picks it again.
+	if isErrorLine(line) {
+		w.failed = true
 	}
 	if turnEnded(w.ins.Type, line) {
 		// A finished turn is when the CLI may have refreshed its own model

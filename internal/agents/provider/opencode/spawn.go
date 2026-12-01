@@ -20,7 +20,9 @@ import (
 
 // Spawner spawns `opencode run --format json`, one process per turn.
 type Spawner struct {
-	Binary    string // empty → "opencode"
+	Binary string // empty → "opencode"
+	// BinaryFn re-resolves the binary at every Spawn (see omp.Spawner).
+	BinaryFn  func() string
 	ExtraArgs []string
 	// MCPToken is the per-session credential for wick's MCP server.
 	MCPToken string
@@ -34,6 +36,11 @@ func buildArgs(opt provider.SpawnOptions, extra []string, model string, modelInA
 	args = append(args, opt.ExtraArgs...)
 	if model != "" && !modelInArgs {
 		args = append(args, "--model", model)
+	}
+	// A variant is opencode's per-model reasoning effort; after the
+	// instance's args so a pick overrides an instance-wide --variant.
+	if opt.Effort != "" {
+		args = append(args, "--variant", opt.Effort)
 	}
 	if opt.ResumeID != "" {
 		args = append(args, "--session", opt.ResumeID)
@@ -95,7 +102,7 @@ func spawnEnv(ins provider.Instance, soulPath, endpoint, token string, disable [
 
 // Spawn starts one opencode run with opt.InitialMessage as the prompt.
 func (s Spawner) Spawn(ctx context.Context, opt provider.SpawnOptions) (provider.Process, error) {
-	bin := s.Binary
+	bin := provider.SpawnBinary(s.Binary, s.BinaryFn)
 	if bin == "" {
 		bin = "opencode"
 	}
@@ -171,7 +178,7 @@ func (s Spawner) Spawn(ctx context.Context, opt provider.SpawnOptions) (provider
 	}
 	cmd.Stderr = os.Stderr
 
-	log.Info().Str("bin", bin).Strs("argv", args).Str("cwd", opt.Workspace).
+	log.Info().Str("bin", bin).Strs("argv", provider.RedactArgv(args)).Str("cwd", opt.Workspace).
 		Str("resume", opt.ResumeID).Msg("agents.spawn: starting (opencode)")
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()

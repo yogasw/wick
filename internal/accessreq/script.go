@@ -165,6 +165,14 @@ func (s *Service) actionOfItem(ctx context.Context, req *entity.AccessRequest, i
 	if sc, ok := s.cat.(SubjectConfigs); ok {
 		a.Config = sc.SubjectConfig(ctx, it.ConnectorID)
 	}
+	// The person the agent was answering when it asked: an approvers rule
+	// reads it as input.requester, so it must survive to decision time.
+	if req.AskedBy != "" {
+		var asker Asker
+		if json.Unmarshal([]byte(req.AskedBy), &asker) == nil && asker.ID != "" {
+			a.AskedBy = &asker
+		}
+	}
 	return a
 }
 
@@ -222,14 +230,21 @@ type ViewerIdentities interface {
 // itemRole decides whether viewer may approve one action: the default
 // role (admin, session owner, agent owner) and the approvers rules that
 // match it. "add" rules let in whoever their script allows; "only" rules
-// must allow every approver. reason explains a refusal by a script.
+// must allow every approver, and whoever they all allow approves. reason explains a refusal by a script.
 func (s *Service) itemRole(ctx context.Context, a Action, viewer Person, defaultRole bool, rules []approverRule) (ok bool, reason string) {
 	if len(rules) == 0 {
 		return defaultRole, ""
 	}
-	var ids map[string]string
+	ids := map[string]string{}
 	if vi, has := s.dir.(ViewerIdentities); has {
-		ids = vi.Identities(ctx, viewer.ID)
+		for k, v := range vi.Identities(ctx, viewer.ID) {
+			ids[k] = v
+		}
+	}
+	// The account the person clicked with wins over a stored link: it
+	// is who is deciding right now, and often the only one there is.
+	for k, v := range ViewerIdentitiesOf(ctx) {
+		ids[k] = v
 	}
 	input := scriptInput(a, viewerInput(viewer, ids))
 	added := false
@@ -252,6 +267,9 @@ func (s *Service) itemRole(ctx context.Context, a Action, viewer Person, default
 				}
 				return false, "Rule \"" + ar.rule.Name + "\" decides who may approve this: " + why + "."
 			}
+			// The card names an "only" rule as who approves, so whoever
+			// it allows approves, not just the default approvers.
+			added = true
 			continue
 		}
 		if allow {
