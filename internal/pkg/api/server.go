@@ -1628,7 +1628,13 @@ func NewServer() *Server {
 		for _, t := range tags {
 			acc.TagIDs = append(acc.TagIDs, t.TagID)
 		}
-		return agentproject.CanAccess(p.Meta, acc)
+		if agentproject.CanAccess(p.Meta, acc) {
+			return true
+		}
+		// Same rule as the sidebar and project pickers: a per-user grant or
+		// a tag share on /admin/projects lets the person who can open the
+		// project save workflows that run in it.
+		return agentstool.UserCanWorkInProject(context.Background(), &u, projectID)
 	})
 	// Cron waits for the intake baton (started from Run); the rest of the
 	// workflow subsystem — router workers, webhook index, channel triggers —
