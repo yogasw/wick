@@ -425,6 +425,7 @@ func Register(r tool.Router) {
 	r.GET("/api/team/agents/{id}/rbac", apiTeamAgentRBAC)
 	r.PUT("/api/team/agents/{id}/rbac", apiTeamAgentRBACPut)
 	r.GET("/api/team/agents/{id}/skills", apiTeamAgentSkills)
+	r.POST("/api/team/agents/{id}/skills/move", apiTeamAgentSkillMove)
 	r.GET("/api/team/agents/{id}/slack/manifest", apiTeamAgentSlackManifest)
 	r.GET("/api/team/agents/{id}/slack", apiTeamAgentSlackGet)
 	r.PUT("/api/team/agents/{id}/slack", apiTeamAgentSlackConnect)

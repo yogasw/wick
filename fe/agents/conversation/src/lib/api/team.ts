@@ -318,7 +318,16 @@ export type AgentSkill = {
   /** Cannot be switched off. */
   required?: boolean;
   disabled: boolean;
+  /** A global skill: hideable per agent and movable into its project. */
+  hideable?: boolean;
+  /** Loads recorded for this agent (skill usage ledger, all time). */
+  uses?: number;
+  last_used?: string;
+  never_used?: boolean;
 };
+
+/** GET …/skills and POST …/skills/move. */
+export type AgentSkillsView = { items: AgentSkill[] | null; local_dir: string; mode?: "all" | "selected"; hidden?: string[] };
 
 /** team.CaptainCan: what the Captain may do to one agent. Access is only
     ever a proposal the owner approves, even when on. */
@@ -557,7 +566,12 @@ export const getAccessHistory = (base: string, id: string) =>
 
 /** The skills the agent's spawns see: project-local, global, built-in. */
 export const getAgentSkills = (base: string, id: string) =>
-  apiGetE<{ items: AgentSkill[] | null; local_dir: string }>(`${base}/api/team/agents/${enc(id)}/skills`);
+  apiGetE<AgentSkillsView>(`${base}/api/team/agents/${enc(id)}/skills`);
+
+/** "Move to this agent": copies a global skill into the agent's project
+    and hides the global one for it (the global copy stays). */
+export const moveAgentSkill = (base: string, id: string, name: string) =>
+  apiPostE<AgentSkillsView>(`${base}/api/team/agents/${enc(id)}/skills/move`, { name });
 
 /** chats="delete" takes the agent's own project with it (chats, files,
     memory); "keep" leaves it as an ordinary project in the sidebar. */

@@ -221,6 +221,22 @@ func (h *Handler) UsageSkills(ctx context.Context, q url.Values) (any, error) {
 	})
 }
 
+// AgentSkillUses is one agent's skill uses over all time, keyed by skill
+// name: the usage column of the agent's Settings › Skills and skills_get.
+// projectID is the agent's project, matched exactly.
+func (h *Handler) AgentSkillUses(_ context.Context, projectID string) (map[string]usagereport.SkillRow, error) {
+	rep, err := h.ledger().Skills(usagereport.ParseWindow("all", time.Now()), usagereport.Scope{},
+		usagereport.SkillsOptions{Agent: projectID, AgentExact: true})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]usagereport.SkillRow, len(rep.Rows))
+	for _, r := range rep.Rows {
+		out[r.Key] = r
+	}
+	return out, nil
+}
+
 // skillsScope applies the gate's self scope (scope_* keys, set by the
 // wick manager connector for a non-admin caller, never by the caller).
 // From an agent session the report is that agent's project, every

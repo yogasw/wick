@@ -135,7 +135,7 @@ func (p *wickProcess) runEngine(opt provider.SpawnOptions) {
 	// Skill catalog: wick runs in-process (no CLI --add-dir), so it must tell
 	// the model which skills exist. Compact — names + descriptions + SKILL.md
 	// paths; the agent reads a skill's body on demand via read_file.
-	if cat := skillCatalog(); cat != "" {
+	if cat := skillCatalog(opt.SkipSkills...); cat != "" {
 		sysPrompt = strings.TrimSpace(sysPrompt + "\n\n" + cat)
 	}
 
