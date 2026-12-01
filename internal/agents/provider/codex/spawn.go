@@ -47,6 +47,12 @@ type Spawner struct {
 	// leave this empty: bypass modes generally skip PreToolUse hooks
 	// (verify per release), which would silently disable the gate.
 	AskForApproval string
+	// BypassPermissions is codex's counterpart of claude's
+	// bypassPermissions: wick runs in permission mode "bypass", so the
+	// spawn must never stop on an approval. The gate hook is removed
+	// (instead of installed from Instance.Hooks) and codex's own approval
+	// policy is pinned to "never", whatever the instance asks for.
+	BypassPermissions bool
 	// ExtraArgs is appended after the canonical headless flags, before
 	// any caller-supplied ResumeID. Useful for tests / debugging.
 	ExtraArgs []string
@@ -173,7 +179,11 @@ func (s Spawner) Spawn(ctx context.Context, opt provider.SpawnOptions) (provider
 	// --ask-for-approval to a bypass value — codex's approval flag
 	// generally skips PreToolUse under bypass modes, which would
 	// disable the gate. Defer to the hook envelope instead.
-	if !gateActive && s.AskForApproval != "" {
+	if s.BypassPermissions {
+		// -c works on every subcommand; exec has had --ask-for-approval
+		// renamed/removed across releases.
+		args = append(args, "-c", `approval_policy="never"`)
+	} else if !gateActive && s.AskForApproval != "" {
 		args = append(args, "--ask-for-approval", s.AskForApproval)
 	}
 	// Register wick's MCP server for this spawn. Skipped when no endpoint is
@@ -299,6 +309,15 @@ func (s Spawner) applyHookConfig(opt provider.SpawnOptions) bool {
 	}
 	writer, ok := capability.LookupHookConfigWriter("codex")
 	if !ok {
+		return false
+	}
+	// Bypass mode owns the spawn, as it does for claude: a gate hook
+	// would post approval prompts nobody should have to answer. Strip
+	// any hook left by an earlier gate-on spawn and run unguarded.
+	if s.BypassPermissions {
+		if err := writer.Remove(opt.Workspace); err != nil {
+			log.Warn().Err(err).Str("workspace", opt.Workspace).Msg("agents.spawn: codex hook config remove failed (bypass mode)")
+		}
 		return false
 	}
 	enabled := opt.Instance != nil && opt.Instance.HookEnabled(provider.HookEventPreToolUse)

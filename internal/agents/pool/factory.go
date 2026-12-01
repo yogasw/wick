@@ -357,7 +357,7 @@ func (f *ClaudeFactory) Build(opt FactoryOptions) (BuildResult, error) {
 				// shared per-boot token is not, so it stays unreported.
 				claudeMCPToken = tok
 			}
-			spawner = codexpkg.Spawner{Binary: bin, MCPToken: tok}
+			spawner = codexpkg.Spawner{Binary: bin, BypassPermissions: bypassPerms, MCPToken: tok}
 		case provider.TypeGemini:
 			spawner = geminipkg.Spawner{Binary: bin, YoloMode: bypassPerms}
 		case provider.TypeOMP:
