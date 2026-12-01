@@ -35,7 +35,7 @@ type cliInput struct {
 type sshInput struct {
 	Host           string `wick:"required;desc=MagicDNS name or Tailscale IP of the destination device."`
 	User           string `wick:"desc=Optional remote account name."`
-	Command        string `wick:"required;textarea;desc=Remote command string. This runs with the remote account's permissions; use only for trusted devices."`
+	Command        string `wick:"required;textarea;desc=Remote command string. This runs with the remote account's permissions, use only for trusted devices."`
 	TimeoutSeconds int    `wick:"desc=Timeout in seconds, defaults to 30 and is capped at 300."`
 }
 
