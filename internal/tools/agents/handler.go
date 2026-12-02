@@ -260,6 +260,7 @@ func Register(r tool.Router) {
 	// Svelte SPA shell + assets for the workflow editor.
 	registerSPA(r)
 	registerSPAWorkflows(r)
+	registerSPAWorkflowShares(r)
 	registerSPAWorkflowHistory(r)
 	registerSPAPanels(r)
 	registerSPAWorkflowRunIdentity(r)

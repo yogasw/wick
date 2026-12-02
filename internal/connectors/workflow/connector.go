@@ -119,6 +119,15 @@ func Operations(ops *wfmcp.Ops, runner *wftest.Runner) []connector.Category {
 		connector.Op("workflow_create", "Create Workflow",
 			"Scaffold a new workflow folder with a template. Templates: empty, support-triage, incident-response, daily-digest. Returns {id, name}. Newly created workflows start disabled — admin must enable.",
 			createInput{}, h.create, wickdocs.Docs{}),
+		connector.Op("workflow_shares", "List Workflow Shares",
+			"Who has this workflow: its owner and everyone it is shared with ({user_id, name, email, owner}). Only the owner, someone it is shared with, or an admin may ask.",
+			idInput{}, h.shares, wickdocs.Docs{}),
+		connector.Op("workflow_share", "Share Workflow",
+			"Share a workflow with a person by their wick account email: they see it in their Workflows list and can edit it. Saving still checks their own access to the projects and sessions its nodes use. Only the owner, someone it is shared with, or an admin may share. Returns the updated list of people with access.",
+			shareInput{}, h.share, wickdocs.Docs{}),
+		connector.OpDestructive("workflow_unshare", "Unshare Workflow",
+			"Take a workflow away from someone it was shared with (user = their user id or email). The owner cannot be removed; an admin hands a workflow on from /admin/workflows. Returns the updated list.",
+			unshareInput{}, h.unshare, wickdocs.Docs{}),
 		connector.OpDestructive("workflow_delete", "Delete Workflow",
 			"Delete the full workflow folder and unregister all scheduled triggers.",
 			idInput{}, h.deleteWorkflow, wickdocs.Docs{}),
@@ -294,6 +303,16 @@ type pickerResolveInput struct {
 	Source string `wick:"required;desc=Picker source name (e.g. slack.channels, slack.users, slack.usergroups)."`
 	Query  string `wick:"desc=Optional case-insensitive substring filter on id/name."`
 	Limit  int    `wick:"number;desc=Optional cap on returned items (0 = no limit)."`
+}
+
+type shareInput struct {
+	ID    string `wick:"required;desc=Workflow ID."`
+	Email string `wick:"required;desc=Email of the wick account to share with (the account must exist and be approved)."`
+}
+
+type unshareInput struct {
+	ID   string `wick:"required;desc=Workflow ID."`
+	User string `wick:"required;desc=User id or email of the person to remove."`
 }
 
 type listInput struct {

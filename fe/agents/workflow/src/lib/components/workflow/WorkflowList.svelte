@@ -3,6 +3,7 @@
   import { KebabMenu } from "@wick-fe/common-ui";
   import { workflowAPI, type WorkflowSummary } from "$lib/api/workflow";
   import type { Workflow } from "$lib/types/workflow";
+  import ShareWorkflowModal from "./ShareWorkflowModal.svelte";
 
   type Props = { onpick?: (id: string) => void; base?: string };
   let { onpick, base = "" }: Props = $props();
@@ -26,6 +27,7 @@
   let importFile  = $state<File | null>(null);
   let importing   = $state(false);
   let fileInput   : HTMLInputElement;
+  let sharing     = $state<{ id: string; name: string } | null>(null);
 
   type Template = { value: string; label: string; desc: string };
   let templates = $state<Template[]>([]);
@@ -340,6 +342,10 @@
     </div>
   {/if}
 
+  {#if sharing}
+    <ShareWorkflowModal id={sharing.id} name={sharing.name} onclose={() => sharing = null} />
+  {/if}
+
   <!-- List -->
   <div class="flex-1 min-h-0 overflow-y-auto px-6 py-4">
     {#if loading}
@@ -419,6 +425,7 @@
                 items={[
                   { label: "Open editor", onclick: () => open(wf.id) },
                   { label: "Duplicate", onclick: () => duplicate(wf.id) },
+                  { label: "Share", onclick: () => { sharing = { id: wf.id, name: wf.name }; } },
                   { label: wf.enabled ? "Disable" : "Enable", onclick: () => toggleEnabled(wf) },
                   { label: "Delete", onclick: () => deleteWorkflow(wf.id, wf.name), danger: true },
                 ]}

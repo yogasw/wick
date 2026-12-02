@@ -3144,6 +3144,7 @@ func NewServer() *Server {
 	// Same idea for workflows the agent creates: record the session owner so
 	// the workflow shows up for them, instead of being visible to admins only.
 	wfconn.SetWorkflowOwnership(workflowOwnership{tags: tagsSvc})
+	wfconn.SetWorkflowSharing(agentstool.WorkflowShares{})
 	// Connect MCP custom connectors before the gate lifts: boot
 	// registered them without probing, this pass pulls each server's
 	// live catalog now that configs (incl. oauth instance tokens) are
