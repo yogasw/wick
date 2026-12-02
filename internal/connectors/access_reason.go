@@ -3,6 +3,8 @@ package connectors
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 
 	"gorm.io/gorm"
 )
@@ -59,7 +61,58 @@ func (s *Service) AccessDenial(ctx context.Context, connectorID, userID string, 
 func (s *Service) AccessDeniedMessage(ctx context.Context, what, connectorID, userID string, userTagIDs []string, isAdmin bool) string {
 	reason, notFound := s.AccessDenial(ctx, connectorID, userID, userTagIDs, isAdmin)
 	if notFound {
-		return what + " not found: " + reason
+		return what + " not found: " + reason + s.connectorSuggestions(ctx, connectorID, userID, userTagIDs, isAdmin)
 	}
 	return what + " not accessible: " + reason
+}
+
+// maxConnectorSuggestions caps the "did you mean" list of a not-found id.
+const maxConnectorSuggestions = 5
+
+// connectorSuggestions turns a wrong connector id into a hint the agent can
+// act on in its next call: the connectors the caller can reach whose key or
+// label equals what was passed (an agent writing wick_get id:"git") or whose
+// id starts like it (a UUID retyped with a few wrong characters). Without it
+// the agent pays wick_list plus a read of its spilled output to recover.
+// "" when nothing matches or the list cannot be read.
+func (s *Service) connectorSuggestions(ctx context.Context, given, userID string, userTagIDs []string, isAdmin bool) string {
+	given = strings.TrimSpace(given)
+	if given == "" {
+		return ""
+	}
+	rows, err := s.repo.List(ctx)
+	if err != nil {
+		return ""
+	}
+	var picks []string
+	for _, c := range rows {
+		if len(picks) == maxConnectorSuggestions {
+			break
+		}
+		if c.Disabled || !suggestsConnector(given, c.ID, c.Key, c.Label) {
+			continue
+		}
+		if ok, verr := s.IsVisibleTo(ctx, c.ID, userID, userTagIDs, isAdmin); verr != nil || !ok {
+			continue
+		}
+		picks = append(picks, fmt.Sprintf("%s (%s, key %s)", c.ID, c.Label, c.Key))
+	}
+	if len(picks) == 0 {
+		return ""
+	}
+	return "; did you mean: " + strings.Join(picks, ", ")
+}
+
+// suggestsConnector reports whether given plausibly meant the connector
+// (id, key, label): the same key or label ignoring case, or an id sharing
+// its first 4 characters when given is id-sized. A retyped UUID usually
+// keeps the head right and drifts a few characters in (81a97e0f… for
+// 81a97be9…), and among a few dozen hex ids 4 shared characters rarely
+// match by chance.
+func suggestsConnector(given, id, key, label string) bool {
+	if strings.EqualFold(given, key) || strings.EqualFold(given, label) {
+		return true
+	}
+	const prefix, idSized = 4, 8
+	return len(given) >= idSized && len(id) >= prefix && strings.EqualFold(given[:prefix], id[:prefix])
 }
