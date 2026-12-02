@@ -149,7 +149,7 @@ func writeOverlay(opt provider.SpawnOptions) string {
 		return ""
 	}
 	p := filepath.Join(d, "wick-settings.yml")
-	if err := os.WriteFile(p, isolationOverlay(), 0o644); err != nil {
+	if err := os.WriteFile(p, isolationOverlay(overlaySkillDirs(skillsync.BuiltinDir(), opt.Workspace)...), 0o644); err != nil {
 		log.Warn().Err(err).Str("path", p).Msg("agents.spawn: omp write settings overlay failed")
 		return ""
 	}

@@ -140,27 +140,66 @@ func contains(xs []string, x string) bool {
 //   - mcp.enableProjectConfig=false drops every project-level MCP source
 //     (.omp/mcp.json, .claude/.mcp.json, .cursor/, .vscode/, opencode.json,
 //     root mcp.json …) — mcp/settings.ts, docs/mcp-config.md.
+//
 //   - enabledProviders=[] keeps foreign USER-level configs (~/.claude.json,
 //     ~/.cursor, ~/.codex, …) at their opt-in default of off, even when the
 //     host's own omp config opted in — capability/index.ts
 //     FOREIGN_USER_PROVIDERS / isUserSourceEnabled. disabledProviders is
 //     deliberately NOT used: it would also switch off those providers'
 //     skills and context files.
+//
 //   - startup.checkUpdate=false / marketplace.autoUpdate=off: no update
 //     check and no plugin self-update (modes/settings.ts). omp never
 //     replaces its own binary: `omp update` is manual, and print mode skips
 //     the version check entirely (main.ts checks only in interactive mode) —
 //     a managed binary's sha256 keeps matching state.json.
 //
+//   - skills.customDirectories lists wick's own skill root and the
+//     project's .claude/skills. Without it omp's skill:// only sees its
+//     native roots (~/.agents/skills, .omp/skills): the shipped wick skills
+//     named in the system prompt answered "Unknown skill", and project
+//     skills under .claude/skills stayed invisible because enabledProviders
+//     is pinned empty above.
+//
 // JSON is valid YAML, which is what omp reads.
-func isolationOverlay() []byte {
-	b, _ := json.MarshalIndent(map[string]any{
+func isolationOverlay(skillDirs ...string) []byte {
+	cfg := map[string]any{
 		"mcp":              map[string]any{"enableProjectConfig": false},
 		"enabledProviders": []string{},
 		"startup":          map[string]any{"checkUpdate": false},
 		"marketplace":      map[string]any{"autoUpdate": "off"},
-	}, "", "  ")
+	}
+	if len(skillDirs) > 0 {
+		cfg["skills"] = map[string]any{"customDirectories": skillDirs}
+	}
+	b, _ := json.MarshalIndent(cfg, "", "  ")
 	return b
+}
+
+// overlaySkillDirs is the skill roots omp should load besides its own:
+// wick's shipped skills and the workspace's .claude/skills, each only when
+// it exists, deduplicated in that order.
+func overlaySkillDirs(builtin, workspace string) []string {
+	var out []string
+	add := func(d string) {
+		if d == "" {
+			return
+		}
+		if st, err := os.Stat(d); err != nil || !st.IsDir() {
+			return
+		}
+		for _, have := range out {
+			if have == d {
+				return
+			}
+		}
+		out = append(out, d)
+	}
+	add(builtin)
+	if workspace != "" {
+		add(filepath.Join(workspace, ".claude", "skills"))
+	}
+	return out
 }
 
 // mcpEnv is the per-spawn env carrying the values the placeholders expand to.
