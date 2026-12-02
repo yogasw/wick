@@ -10,7 +10,6 @@ require (
 	github.com/aymanbagabas/go-pty v0.2.3
 	github.com/blakesmith/ar v0.0.0-20190502131153-809d4375e1fb
 	github.com/caarlos0/env/v9 v9.0.0
-	github.com/cloudflare/tableflip v1.2.3
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/glebarez/go-sqlite v1.21.2
 	github.com/glebarez/sqlite v1.11.0
@@ -107,5 +106,3 @@ require (
 	golang.org/x/text v0.41.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1
 )
-
-replace github.com/cloudflare/tableflip => github.com/yogasw/tableflip v0.0.0-20261121023209-5d2b4d66db86
