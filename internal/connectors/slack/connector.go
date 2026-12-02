@@ -17,7 +17,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/yogasw/wick/internal/pkg/slackmd"
 	"github.com/yogasw/wick/pkg/connector"
@@ -79,6 +82,13 @@ type SearchChannelsInput struct {
 	Types           string `wick:"desc=Comma-separated channel types. Default: public_channel,private_channel."`
 	ExcludeArchived bool   `wick:"desc=Exclude archived channels. Default: true."`
 	Limit           int    `wick:"desc=Max matches to return. Default: 50."`
+}
+
+type SearchMessagesInput struct {
+	Query    string `wick:"required;desc=Slack search query (same syntax as the Slack search box, e.g. 'timeout in:#ops from:@someone')."`
+	Count    int    `wick:"desc=Max results to return, one per thread (1-50). Default: 10."`
+	After    string `wick:"desc=Only messages after this date, YYYY-MM-DD (exclusive, Slack's after: modifier)."`
+	Channels string `wick:"desc=Optional allowlist of channel ids or names, comma-separated (e.g. C01ABC,ops-alerts). Results from any other channel are dropped."`
 }
 
 type GetChannelInfoInput struct {
@@ -338,6 +348,28 @@ func Operations() []connector.Category {
 				"Find channels whose name contains the query (case-insensitive). Returns up to {limit} matches with id, name, is_private.",
 				SearchChannelsInput{},
 				searchChannels, wickdocs.Docs{},
+			),
+			connector.Op(
+				"search_messages",
+				"Search Messages",
+				"Search messages across channels (needs a USER token; bot tokens cannot search). Read only. Returns one compact hit per thread: channel id/name, date, thread permalink, text cut to 300 chars. Direct and group-direct messages are always dropped.",
+				SearchMessagesInput{},
+				searchMessages,
+				wickdocs.Docs{
+					OutputShape: map[string]string{
+						"query":   "The query sent to Slack, after: modifier included.",
+						"total":   "Total matches Slack reported before filtering.",
+						"results": "Array of {channel_id, channel, ts, date (RFC3339 UTC), user, permalink, text}; newest first, one per thread.",
+					},
+					Quirks: []string{
+						"Needs the search:read scope, which only user tokens carry: run it as a connected account (op@account), not the bot.",
+						"DMs and group DMs are dropped on the server side; they never reach the caller.",
+						"Several matches in the same thread collapse into the newest one; permalink points at that message inside the thread.",
+					},
+					PairWith:     []string{"connector:slack.get_thread_replies"},
+					InputSample:  `{"query":"timeout","count":10,"after":"2026-01-01","channels":"C01TESTCHAN"}`,
+					OutputSample: `{"query":"timeout after:2026-01-01","total":3,"results":[{"channel_id":"C01TESTCHAN","channel":"ops","ts":"1767225600.000100","date":"2026-01-01T00:00:00Z","user":"U01TESTUSER","permalink":"https://acme.slack.com/archives/C01TESTCHAN/p1767225600000100","text":"request timeout on ..."}]}`,
+				},
 			),
 			connector.Op(
 				"get_channel_info",
@@ -1068,6 +1100,182 @@ func searchChannels(c *connector.Ctx) (any, error) {
 		return nil, err
 	}
 	return shapeChannelSearch(raw, strings.ToLower(q), limit), nil
+}
+
+// searchMessagesPage is how many matches one search.messages call asks
+// for; searchMessagesMaxPages bounds the pages read to fill count after
+// DMs, off-allowlist channels and same-thread duplicates are dropped.
+const (
+	searchMessagesPage     = 100
+	searchMessagesMaxPages = 3
+	searchMessagesTextMax  = 300
+)
+
+func searchMessages(c *connector.Ctx) (any, error) {
+	q := strings.TrimSpace(c.Input("query"))
+	if q == "" {
+		return nil, fmt.Errorf("query is required")
+	}
+	if after := strings.TrimSpace(c.Input("after")); after != "" {
+		if _, err := time.Parse("2006-01-02", after); err != nil {
+			return nil, fmt.Errorf("after must be YYYY-MM-DD, got %q", after)
+		}
+		q += " after:" + after
+	}
+	count := clampInt(c.InputInt("count"), 1, 50, 10)
+	allow := parseChannelAllowlist(c.Input("channels"))
+	f := newSearchFilter(count, allow)
+	total := 0
+	for page := 1; page <= searchMessagesMaxPages && !f.full(); page++ {
+		raw, err := slackGet(c, "search.messages", map[string]string{
+			"query":    q,
+			"count":    fmt.Sprintf("%d", searchMessagesPage),
+			"page":     fmt.Sprintf("%d", page),
+			"sort":     "timestamp",
+			"sort_dir": "desc",
+		})
+		if err != nil {
+			return nil, err
+		}
+		matches, t, pages := searchMatches(raw)
+		if page == 1 {
+			total = t
+		}
+		for _, m := range matches {
+			f.add(m)
+		}
+		if page >= pages || len(matches) == 0 {
+			break
+		}
+	}
+	return map[string]any{"query": q, "total": total, "results": f.results}, nil
+}
+
+// searchMatches pulls messages.matches, messages.total and the page count
+// out of a search.messages reply.
+func searchMatches(raw any) ([]any, int, int) {
+	m, _ := raw.(map[string]any)
+	msgs, _ := m["messages"].(map[string]any)
+	matches, _ := msgs["matches"].([]any)
+	total, _ := msgs["total"].(float64)
+	pages := 1
+	if p, ok := msgs["paging"].(map[string]any); ok {
+		if n, ok := p["pages"].(float64); ok {
+			pages = int(n)
+		}
+	}
+	return matches, int(total), pages
+}
+
+func parseChannelAllowlist(raw string) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, part := range strings.Split(raw, ",") {
+		v := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(part), "#"))
+		if v != "" {
+			out[v] = struct{}{}
+		}
+	}
+	return out
+}
+
+// searchFilter keeps at most limit hits, one per thread, dropping DMs and
+// channels outside the allowlist (an empty allowlist allows every channel).
+type searchFilter struct {
+	limit   int
+	allow   map[string]struct{}
+	seen    map[string]struct{}
+	results []map[string]any
+}
+
+func newSearchFilter(limit int, allow map[string]struct{}) *searchFilter {
+	return &searchFilter{limit: limit, allow: allow, seen: map[string]struct{}{}, results: []map[string]any{}}
+}
+
+func (f *searchFilter) full() bool { return len(f.results) >= f.limit }
+
+func (f *searchFilter) add(raw any) {
+	if f.full() {
+		return
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return
+	}
+	ch, _ := m["channel"].(map[string]any)
+	chID, _ := ch["id"].(string)
+	chName, _ := ch["name"].(string)
+	if isDirectChannel(ch, chID, chName) {
+		return
+	}
+	if len(f.allow) > 0 {
+		_, byID := f.allow[strings.ToLower(chID)]
+		_, byName := f.allow[strings.ToLower(chName)]
+		if !byID && !byName {
+			return
+		}
+	}
+	ts, _ := m["ts"].(string)
+	permalink, _ := m["permalink"].(string)
+	key := chID + "/" + threadKey(permalink, ts)
+	if _, dup := f.seen[key]; dup {
+		return
+	}
+	f.seen[key] = struct{}{}
+	user, _ := m["user"].(string)
+	if user == "" {
+		user, _ = m["username"].(string)
+	}
+	text, _ := m["text"].(string)
+	f.results = append(f.results, map[string]any{
+		"channel_id": chID,
+		"channel":    chName,
+		"ts":         ts,
+		"date":       slackTSDate(ts),
+		"user":       user,
+		"permalink":  permalink,
+		"text":       truncateRunes(text, searchMessagesTextMax),
+	})
+}
+
+// isDirectChannel reports a DM or group DM, by flag or by the id/name
+// shape Slack uses for them.
+func isDirectChannel(ch map[string]any, id, name string) bool {
+	if b, _ := ch["is_im"].(bool); b {
+		return true
+	}
+	if b, _ := ch["is_mpim"].(bool); b {
+		return true
+	}
+	return strings.HasPrefix(id, "D") || strings.HasPrefix(name, "mpdm-")
+}
+
+// threadKey is the thread a match belongs to: the thread_ts in its
+// permalink for a reply, its own ts for a parent or a loose message.
+func threadKey(permalink, ts string) string {
+	if u, err := url.Parse(permalink); err == nil {
+		if t := u.Query().Get("thread_ts"); t != "" {
+			return t
+		}
+	}
+	return ts
+}
+
+func slackTSDate(ts string) string {
+	sec, _, _ := strings.Cut(ts, ".")
+	n, err := strconv.ParseInt(sec, 10, 64)
+	if err != nil || n <= 0 {
+		return ""
+	}
+	return time.Unix(n, 0).UTC().Format(time.RFC3339)
+}
+
+// truncateRunes cuts s to n runes without splitting a multi-byte one.
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "..."
 }
 
 func getChannelInfo(c *connector.Ctx) (any, error) {
