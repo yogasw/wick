@@ -2,7 +2,7 @@
 
 package upgrade
 
-import "github.com/cloudflare/tableflip"
+import "github.com/yogasw/wick/internal/pkg/tableflip"
 
 func supported() bool { return true }
 

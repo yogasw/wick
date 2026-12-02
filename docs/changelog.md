@@ -10,6 +10,17 @@ _Nothing yet — notes for the next release go here._
 
 ---
 
+## [v1.20.1](https://github.com/yogasw/wick/compare/v1.20.0...v1.20.1) — Build System
+
+_Released on 2026-12-02_
+
+### Changed
+
+- Moved the `tableflip` fork in-tree instead of referencing it through a `go.mod` `replace` directive.
+
+---
+
+
 ## [v1.20.0](https://github.com/yogasw/wick/compare/v1.19.0...v1.20.0) — Agents & Platform
 
 _Released on 2026-12-02_
