@@ -161,6 +161,12 @@ func contains(xs []string, x string) bool {
 //     skills under .claude/skills stayed invisible because enabledProviders
 //     is pinned empty above.
 //
+//   - tools.outputMaxColumns=0 drops omp's per-line cap (768 bytes) on
+//     bash/eval/read output. wick tool results are one-line JSON, so every
+//     wick_list / wick_get / wick_execute result was cut mid-line and the
+//     agent spent a `read local://N.log:raw` per call to see it whole. The
+//     total stays bounded by tools.artifactSpillThreshold (50 KB default).
+//
 // JSON is valid YAML, which is what omp reads.
 func isolationOverlay(skillDirs ...string) []byte {
 	cfg := map[string]any{
@@ -168,6 +174,7 @@ func isolationOverlay(skillDirs ...string) []byte {
 		"enabledProviders": []string{},
 		"startup":          map[string]any{"checkUpdate": false},
 		"marketplace":      map[string]any{"autoUpdate": "off"},
+		"tools":            map[string]any{"outputMaxColumns": 0},
 	}
 	if len(skillDirs) > 0 {
 		cfg["skills"] = map[string]any{"customDirectories": skillDirs}

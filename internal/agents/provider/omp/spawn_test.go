@@ -160,6 +160,9 @@ func TestIsolationOverlay(t *testing.T) {
 	if _, bad := cfg["disabledProviders"]; bad {
 		t.Fatal("disabledProviders would switch off foreign skills too")
 	}
+	if tl, _ := cfg["tools"].(map[string]any); tl == nil || tl["outputMaxColumns"] != float64(0) {
+		t.Fatalf("one-line JSON tool results must not be column-capped: %v", cfg["tools"])
+	}
 }
 
 func TestIsolationOverlaySkillDirs(t *testing.T) {
