@@ -4,7 +4,9 @@
 // logic for HealthCheck, and URL parameter builders for the repo layer.
 //
 // Caller:   connector.go handlers (validation), repo.go (param builders),
-//           connector.go HealthCheck (scope eval)
+//
+//	connector.go HealthCheck (scope eval)
+//
 // Dependencies: standard library only (encoding/csv, encoding/json, fmt, net/url, strings)
 // Side Effects: none (pure functions + type definitions)
 package main
@@ -30,9 +32,11 @@ type FileItem struct {
 // FileDetail is the extended response shape for get_file_info.
 type FileDetail struct {
 	FileItem
-	OwnerEmail string   `json:"ownerEmail"`
-	Shared     bool     `json:"shared"`
-	Parents    []string `json:"parents"`
+	OwnerEmail          string   `json:"ownerEmail"`
+	Shared              bool     `json:"shared"`
+	Parents             []string `json:"parents"`
+	LastModifiedBy      string   `json:"lastModifiedBy,omitempty"`
+	LastModifiedByEmail string   `json:"lastModifiedByEmail,omitempty"`
 }
 
 // FileContent is the response shape for get_file_content.
@@ -106,9 +110,9 @@ type MailMessageSummary struct {
 // MailMessage is the full-detail shape for gmail_get_message.
 type MailMessage struct {
 	MailMessageSummary
-	Cc      string   `json:"cc"`
-	Labels  []string `json:"labels"`
-	Body    string   `json:"body"`
+	Cc     string   `json:"cc"`
+	Labels []string `json:"labels"`
+	Body   string   `json:"body"`
 }
 
 // MailSendResult is the response for gmail_send and gmail_reply.
@@ -193,11 +197,11 @@ type MeetConferenceRecord struct {
 
 // MeetRecording is one recording in meet_list_recordings.
 type MeetRecording struct {
-	Name       string `json:"name"`
-	State      string `json:"state"`
-	StartTime  string `json:"start_time"`
-	EndTime    string `json:"end_time"`
-	DriveFile  string `json:"drive_file,omitempty"`
+	Name      string `json:"name"`
+	State     string `json:"state"`
+	StartTime string `json:"start_time"`
+	EndTime   string `json:"end_time"`
+	DriveFile string `json:"drive_file,omitempty"`
 }
 
 // MeetTranscript is one transcript in meet_list_transcripts.
@@ -222,10 +226,14 @@ type driveFile struct {
 	Owners       []struct {
 		EmailAddress string `json:"emailAddress"`
 	} `json:"owners"`
+	LastModifyingUser struct {
+		DisplayName  string `json:"displayName"`
+		EmailAddress string `json:"emailAddress"`
+	} `json:"lastModifyingUser"`
 }
 
 const driveFileFields = "id,name,mimeType,modifiedTime,webViewLink,size"
-const driveDetailFields = "id,name,mimeType,modifiedTime,webViewLink,size,shared,parents,owners"
+const driveDetailFields = "id,name,mimeType,modifiedTime,webViewLink,size,shared,parents,owners,lastModifyingUser(displayName,emailAddress)"
 
 // opScopes maps each operation key to alternative scope groups (OR of ANDs).
 var opScopes = map[string][][]string{
@@ -257,6 +265,19 @@ var opScopes = map[string][][]string{
 	"sheets_read_range": {
 		{"https://www.googleapis.com/auth/spreadsheets.readonly"},
 		{"https://www.googleapis.com/auth/spreadsheets"},
+		{"https://www.googleapis.com/auth/drive"},
+	},
+	"sheets_read_formatting": {
+		{"https://www.googleapis.com/auth/spreadsheets.readonly"},
+		{"https://www.googleapis.com/auth/spreadsheets"},
+		{"https://www.googleapis.com/auth/drive"},
+	},
+	"list_revisions": {
+		{"https://www.googleapis.com/auth/drive.readonly"},
+		{"https://www.googleapis.com/auth/drive"},
+	},
+	"get_revision_content": {
+		{"https://www.googleapis.com/auth/drive.readonly"},
 		{"https://www.googleapis.com/auth/drive"},
 	},
 	"sheets_append_rows":  {{"https://www.googleapis.com/auth/spreadsheets"}},
@@ -446,6 +467,9 @@ func shapeFileDetail(f driveFile) FileDetail {
 		OwnerEmail: ownerEmail,
 		Shared:     f.Shared,
 		Parents:    f.Parents,
+
+		LastModifiedBy:      f.LastModifyingUser.DisplayName,
+		LastModifiedByEmail: f.LastModifyingUser.EmailAddress,
 	}
 }
 
