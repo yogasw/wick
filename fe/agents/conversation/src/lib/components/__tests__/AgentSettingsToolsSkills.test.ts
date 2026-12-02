@@ -2,6 +2,7 @@ import { describe, test, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/svelte";
 
 const updateAgent = vi.fn((_b: string, _id: string, body: unknown) => Promise.resolve({ ...agent, ...(body as object) }));
+const moveAgentSkill = vi.fn((_b: string, _id: string, _n: string) => Promise.resolve({ local_dir: "/p/files/.claude/skills", items: [] }));
 const sendToChat = vi.fn((_b: string, _s: string, _t: string) => Promise.resolve({ status: "sent" }));
 vi.mock("../../api/team.js", async (orig) => ({
   ...(await orig<typeof import("../../api/team.js")>()),
@@ -11,13 +12,14 @@ vi.mock("../../api/team.js", async (orig) => ({
   getAgent: () => Promise.resolve(null),
   getProjectPersona: () => Promise.resolve(null),
   getAgentSkills: () => Promise.resolve({ local_dir: "/p/files/.claude/skills", items: [
-    { name: "deploy", description: "ship it", source: "local", disabled: false },
-    { name: "loki", description: "logs", source: "global", disabled: true },
+    { name: "deploy", description: "ship it", source: "local", disabled: false, uses: 3, last_used: "2026-11-30T10:00:00Z" },
+    { name: "loki", description: "logs", source: "global", disabled: true, hideable: true, never_used: true },
     { name: "wick-agent-cards", description: "cards", source: "builtin", required: true, disabled: false },
     { name: "wick-notes", description: "mine", source: "local", overrides: "builtin", disabled: false },
     { name: "wick-notes", description: "shipped", source: "builtin", shadowed: true, disabled: false },
   ] }),
   sendToChat: (b: string, s: string, t: string) => sendToChat(b, s, t),
+  moveAgentSkill: (b: string, id: string, n: string) => moveAgentSkill(b, id, n),
   runApi: <T,>(p: Promise<T>) => p,
 }));
 vi.mock("../../api/options.js", () => ({
@@ -85,6 +87,19 @@ describe("AgentSettings › Skills", () => {
     expect(screen.getByRole("switch", { name: "loki" }).getAttribute("aria-checked")).toBe("false");
     await fireEvent.click(screen.getByRole("switch", { name: "deploy" }));
     await waitFor(() => expect(lastBody()?.disabled_skills).toEqual(["deploy", "loki"]));
+  });
+
+  test("shows uses, a never used badge and moves a global skill to the agent", async () => {
+    render(AgentSettings, { props: props(agent, "skills") });
+    const list = await screen.findByTestId("skills-list");
+    expect(list.textContent).toContain("3 uses · last used 30 Nov 2026");
+    expect(list.textContent).toContain("never used");
+    const moves = screen.getAllByTestId("move-skill");
+    expect(moves).toHaveLength(1);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await fireEvent.click(moves[0]);
+    await waitFor(() => expect(moveAgentSkill).toHaveBeenCalled());
+    expect(moveAgentSkill.mock.calls[0][2]).toBe("loki");
   });
 
   test("Create skill from this chat sends an instruction to the agent's chat", async () => {

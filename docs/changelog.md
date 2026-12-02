@@ -10,6 +10,42 @@ _Nothing yet — notes for the next release go here._
 
 ---
 
+## [v1.20.0](https://github.com/yogasw/wick/compare/v1.19.0...v1.20.0) — Agents & Platform
+
+_Released on 2026-12-02_
+
+### Added
+
+*   **Reasoning Effort Controls:** Added per-session, project, Team agent, workflow node, failover target, and sub-agent reasoning effort configuration with a model-aware resolver, per-instance/model capability caching, nearest-level fallback, `claude --effort` max support, and a reusable discrete effort slider with a dynamic gauge across the chat composer, settings, failover, and new session flows.
+*   **Host Access Plugin (`host_access`):** Added an optional single-instance host access plugin featuring strict JSON policy enforcement with deny precedence, fail-closed platform checks, no-follow descriptor-based file CRUD and search for Linux and Termux/Android, bounded terminal execution via `safeexec`, payload-free operation audit logging, and an interactive HTML policy manager.
+*   **Tailscale Connector:** Added a Tailscale API and remote SSH connector running CLI commands through `safeexec`.
+*   **Interactive Access Requests & Rules:** Added approver value-fill forms on approval cards (with Cancel and 30-minute expiry), compact per-step plan cards, inline execution for fully auto-approved requests (with `show_card` support), `always_ask` rules for agent-executable calls, immediate rule saving for agent owners and Captain auto-approve, and read access for session agents to their project's rules.
+*   **Skill & Connector Usage Reporting:** Added per-session skill usage tracking attributed to providers and provider-registered skill roots with `usage_skills` reporting (including agent self-auditing), plus durable connector usage rollups and `usage_connectors` reporting.
+*   **Connector Sharing, Health & Execution:** Added connector-level sharing controls (`Hidden`, `shared`, `everyone`), account health tracking and persistence, long-running job tracking for `wick_execute`, and a `connectors.unmask` scope to decode `ExecuteConnector` results.
+*   **Account Menu, Build Provenance & Live Handover:** Added a shared account menu across sidebars with a canonical theme palette selector, running build commit/source provenance, upstream release lag comparison, and live update status, alongside Wick Manager `build_status`, live handover, confirmed force-swap controls, and a swap checklist for selecting work to wait on during upgrades.
+*   **Slack, Team & Signup Enhancements:** Added Slack reaction triggers (carrying the reacted message), a listen-request whitelist setting, session secrets with Slack fill forms, per-agent global skill settings and move-to-agent support in Teams, and domain/channel-based user sign-up auto-registration, auto-approval, user tagging, and alert targets.
+*   **Provider Output Filtering & Usage Limits:** Added configurable per-instance `StripPatterns` (`strip_tags`) to strip harness `` `<system-reminder>` `` tags from assistant output and streamed deltas, plus OMP usage-limit blocks and per-account re-checks.
+
+### Improved
+
+*   **Upgrade & Handover Lifecycle:** Hand cron jobs and schedules to the successor when drain starts, stop delegations that outlive the drain stuck-work timeout, allow force swaps to reach draining previous generations, exempt live checks from drain, and harden Termux staged handovers (disabling cgo for Termux plugin cross-builds and using a `tableflip` fork without `faccessat2`).
+*   **Plugin & Connector Lifecycle:** Mirror hot-reloaded connector modules into dependent registries, refresh workflow connector registries on plugin lifecycle events, rescan upgraded plugin manifests for existing keys, auto-track source deploy runs, and add a focused connector quality gate (`gofmt`, `safeexec`, `vet`, and unit tests).
+*   **Provider & Agent UX:** Pin the selected model at the top of the provider picker, render tool calls and OMP device calls consistently across providers, auto-save provider detail settings, make Shortcuts editable on the agent Slack settings card, and normalize blank lines across tool boundaries and stripped context tags.
+*   **Plugin & Dependency Updates:** Bumped `playwright_browser` to `0.14.48` and `bitbucket` to `0.2.13`.
+
+### Fixed
+
+*   Redact Cloudflare Access JWT assertion values from HTTP request logs.
+*   Log daemon startup PID/source, stale-PID recovery, and handled shutdown signals for lifecycle diagnosis.
+*   **Security & Secrets:** Keep MCP bearer tokens out of logs and the journal, store relayed per-user tokens as master tokens in session workspaces, re-seal per-user secrets before running approved access-request actions, scrub the daemon environment for source metadata git calls, reject path traversal before normalization in `host_access`, and traverse Android directories without read access.
+*   **Access Control & Approval Cards:** Count per-user grants and tag shares in `project.CanAccess`, accept tag-based project access in the workflow save gate, keep the original requester when an approver decides, allow anyone permitted by an `"only"` approvers rule to approve, ensure Captain rule-save stand-in rules parse, and refine Slack approval card/modal feedback.
+*   **Providers & Agent Execution:** Honor bypass permission mode in Codex, keep refused models pickable with the active model listed first, only mark models refused on request errors while letting manual picks run again, prevent errored turns from recording as last working, write provider session notices in English, keep managed `omp`/`opencode` binaries aligned with version switches, recover provider turns and PID-less RPC turns after reload, restart sends whose spawn process died at start, show queued/spawning immediately upon message acceptance, and drop streamed replies once their persisted counterpart lands.
+*   **Slack, Schedules & Connectors:** Silently drop Slack senders without an email, reply in English to Slack meta-commands, link Team agent chats to the Team app, name same-thread cards instead of linking them, close the Fill in card and wake the agent after config save, resolve schedules by short ID, cap `playwright_browser` sessions per instance so listing does not keep browsers alive, request explicit OAuth scopes and fix Gmail/Meet scope checks in `google_workspace` (`0.2.5`), and preserve full tag/command descriptions in `host_access` and `tailscale`.
+*   **Daemon, Builds & UI:** Hand over on `reload --binary` when the binary changes even if the process has not, retain source commit SHAs on dirty builds, distinguish unstamped source builds from official releases, display 7-character commit IDs in the account menu, preserve local deploy commits, include deploy traces in initial results, fix `ProviderPicker` sort/derived syntax issues, and hide the sidebar resize layer while the account popover is open.
+
+---
+
+
 ## [v1.19.0](https://github.com/yogasw/wick/compare/v1.18.1...v1.19.0) — Access Control
 
 _Released on 2026-11-21_

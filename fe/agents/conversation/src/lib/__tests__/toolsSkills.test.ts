@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { bashNote, bashPatternError, bashScopeError, enforcementNote, nativeToolsOf, toggleTool } from "../nativeTools.js";
-import { createSkillPrompt, skillNote, toggleSkill } from "../agentSkills.js";
+import { createSkillPrompt, skillNote, skillUsage, toggleSkill } from "../agentSkills.js";
 
 describe("native tools", () => {
   it("reads an absent field as every tool and keeps order", () => {
@@ -41,5 +41,13 @@ describe("skills", () => {
     expect(skillNote({ name: "x", description: "", source: "local", overrides: "global", disabled: false })).toMatch(/Global/);
     expect(skillNote({ name: "x", description: "", source: "builtin", required: true, disabled: false })).toMatch(/always on/);
     expect(createSkillPrompt("/p/files/.claude/skills/")).toContain("/p/files/.claude/skills/<kebab-name>/SKILL.md");
+  });
+});
+
+describe("skill usage line", () => {
+  it("counts uses and dates the last one", () => {
+    expect(skillUsage({ uses: 1 })).toBe("1 use");
+    expect(skillUsage({ uses: 4, last_used: "2026-11-30T10:00:00Z" })).toBe("4 uses · last used 30 Nov 2026");
+    expect(skillUsage({ uses: 2, last_used: "not a date" })).toBe("2 uses");
   });
 });

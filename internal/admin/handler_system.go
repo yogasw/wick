@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -54,6 +56,13 @@ func (h *Handler) systemPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if cfg, err := userconfig.Load(h.sys.AppName); err == nil {
 		vm.AutoUpdate = cfg.AutoUpdate
+	}
+	waitFor := upgrade.SwapWaitFor()
+	for _, g := range upgrade.SwapGroups {
+		vm.SwapChecklist = append(vm.SwapChecklist, view.SwapCheckItem{
+			Key: g.Key, Label: g.Label, Hint: g.Hint, Default: g.Default,
+			Checked: slices.Contains(waitFor, g.Key),
+		})
 	}
 	if h.sys.Coordinator != nil {
 		st := h.sys.Coordinator.Snapshot()
@@ -309,6 +318,11 @@ func (h *Handler) systemServingStream(w http.ResponseWriter, r *http.Request) {
 // servingPayload is the one description of "which process is answering, what
 // is it doing, and what is waiting to replace it" — shared by the one-shot
 // GET and the stream so the two can never drift.
+// ServingPayload is the shared live snapshot for the admin page and Wick Manager.
+func (h *Handler) ServingPayload() map[string]any {
+	return h.servingPayload()
+}
+
 func (h *Handler) servingPayload() map[string]any {
 	version := h.sys.WickVersion
 	if h.sys.Coordinator != nil {
@@ -317,12 +331,16 @@ func (h *Handler) servingPayload() map[string]any {
 		}
 	}
 	body := map[string]any{
-		"pid":      os.Getpid(),
-		"version":  version,
-		"graceful": upgrade.Armed(),
-		"forced":   upgrade.Forced(),
-		"settle":   upgrade.DrainQuiet().String(),
-		"busy":     upgrade.Busy(),
+		"pid":          os.Getpid(),
+		"commit":       h.sys.Commit,
+		"build_time":   h.sys.BuildTime,
+		"app_version":  h.sys.AppVersion,
+		"handing_over": upgrade.HandingOver(),
+		"version":      version,
+		"graceful":     upgrade.Armed(),
+		"forced":       upgrade.Forced(),
+		"settle":       upgrade.DrainQuiet().String(),
+		"busy":         upgrade.Busy(),
 		// The same thing in words, for the panel and the confirm dialog.
 		"busy_label": upgrade.BusyHuman(),
 		"swap":       h.pendingSwap(),
@@ -420,19 +438,68 @@ func (h *Handler) systemRestartNow(w http.ResponseWriter, r *http.Request) {
 const swapNowGrace = 2 * time.Second
 
 func (h *Handler) systemSwapNow(w http.ResponseWriter, r *http.Request) {
+	status, payload := h.requestSwap(boolParam(r, "force"))
+	writeJSON(w, status, payload)
+}
+
+// ManagerForceSwap only operates on a validated installed candidate matching
+// the version the administrator explicitly approved. A downloaded but not yet
+// installed release must still go through the updater's apply path.
+func (h *Handler) ManagerForceSwap(expectedVersion string) (map[string]any, error) {
+	sw := detectPendingSwap(h.sys.AppVersion, h.sys.BuildTime)
+	if !sw.Pending || sw.To == "" || sw.To != expectedVersion {
+		return nil, fmt.Errorf("no installed candidate matching %q; read build_status again", expectedVersion)
+	}
+	if sw.Blocked != "" {
+		return nil, fmt.Errorf("candidate blocked: %s", sw.Blocked)
+	}
+	// A previous generation still draining is handled by requestSwap: the
+	// force is passed on to it and the swap follows once it exits.
+	status, payload := h.requestSwap(true)
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("%v", payload["error"])
+	}
+	return payload, nil
+}
+
+func (h *Handler) requestSwap(forced bool) (int, map[string]any) {
 	if !upgrade.Armed() {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
+		return http.StatusBadRequest, map[string]any{
 			"ok":    false,
 			"error": "graceful handover is not available in this process — restart the service instead",
-		})
-		return
+		}
 	}
-	forced := boolParam(r, "force")
 	busy := upgrade.Busy()
 	if forced {
 		log.Warn().Strs("interrupting", busy).
 			Msg("swap now: forced — running work will be cut off")
 		upgrade.ForceDrain()
+		// The swap can be blocked by an OLDER generation, not by this
+		// process: at most two may exist, and that one answers no requests.
+		// Setting the flag here alone left it waiting while the click
+		// reported success. Pass the force on to it; the auto-swap watcher
+		// starts this handover once it has exited, and the flag set above
+		// keeps that handover forced too.
+		if st, ok := upgrade.ReadDrainState(h.sys.DataDir); ok {
+			if err := upgrade.RequestDrainForce(h.sys.DataDir, st.PID); err != nil {
+				upgrade.ClearForce()
+				return http.StatusInternalServerError, map[string]any{
+					"ok": false, "error": "could not reach the previous process (pid " + strconv.Itoa(st.PID) + "): " + err.Error(),
+				}
+			}
+			log.Warn().Int("previous_pid", st.PID).Strs("previous_outstanding", st.Outstanding).
+				Msg("swap now: forced — told the previous generation to stop waiting")
+			to := ""
+			if sw := h.pendingSwap(); sw.Pending {
+				to = sw.To
+			}
+			upgrade.SetAutoSwap(upgrade.AutoSwap{State: "previous_draining", To: to})
+			return http.StatusOK, map[string]any{
+				"ok": true, "forced": true, "previous_pid": st.PID,
+				"message": "The previous process (pid " + strconv.Itoa(st.PID) + ") was still finishing " +
+					strings.Join(st.Outstanding, ", ") + ". It has been told to stop waiting; the swap starts as soon as it exits.",
+			}
+		}
 	} else {
 		log.Info().Strs("outstanding", busy).Msg("swap now: handover requested from the admin UI")
 	}
@@ -447,7 +514,7 @@ func (h *Handler) systemSwapNow(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		err := upgrade.Trigger()
 		done <- err
-		if err != nil {
+		if err != nil && !strings.Contains(err.Error(), "upgrade in progress") {
 			log.Error().Err(err).Msg("swap now: successor not started — this process keeps serving")
 			upgrade.SetAutoSwap(upgrade.AutoSwap{})
 			if forced {
@@ -474,13 +541,16 @@ func (h *Handler) systemSwapNow(w http.ResponseWriter, r *http.Request) {
 			if forced {
 				note = "A handover is already underway; it will now hand over without waiting for the work above."
 			}
-			writeJSON(w, http.StatusOK, map[string]any{
+			if strings.Contains(msg, "parent hasn't exited") {
+				// Not this process's handover: an older generation is still
+				// draining, and the swap waits for it to exit.
+				note = "The previous process is still finishing its work; the swap starts as soon as it exits. Force swap stops it waiting."
+			}
+			return http.StatusOK, map[string]any{
 				"ok": true, "forced": forced, "already": true, "message": note,
-			})
-			return
+			}
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": msg})
-		return
+		return http.StatusInternalServerError, map[string]any{"ok": false, "error": msg}
 	}
 	// Same phase the watcher publishes, so the page shows "handing over — the
 	// new process is booting" for the ~90s that takes, whether the handover
@@ -490,7 +560,30 @@ func (h *Handler) systemSwapNow(w http.ResponseWriter, r *http.Request) {
 		to = sw.To
 	}
 	upgrade.SetAutoSwap(upgrade.AutoSwap{State: "handing_over", To: to})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "forced": forced})
+	return http.StatusOK, map[string]any{"ok": true, "forced": forced}
+}
+
+// systemSetSwapWaitFor saves the swap checklist: which kinds of running work
+// a binary swap waits for. Unticked kinds neither hold the automatic swap
+// back nor keep the outgoing process alive.
+func (h *Handler) systemSetSwapWaitFor(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	cfg, err := userconfig.Load(h.sys.AppName)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	keys := upgrade.NormalizeSwapWaitFor(r.Form["wait_for"])
+	cfg.SwapWaitFor = &keys
+	if err := userconfig.Save(h.sys.AppName, cfg); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	log.Info().Strs("wait_for", keys).Msg("swap checklist saved")
+	http.Redirect(w, r, "/admin/advanced/software-update", http.StatusFound)
 }
 
 // systemSetAutoUpdate persists the auto-update toggle into userconfig.

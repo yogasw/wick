@@ -57,6 +57,8 @@ var migratedModels = []any{
 	&entity.ConnectorOperation{},
 	&entity.ConnectorRun{},
 	&entity.ConnectorRunLend{},
+	// Durable per-day rollup of connector runs (kept past the runs purge).
+	&entity.ConnectorUsageDaily{},
 	// Access requests: per-action approval cards, the standing grants a
 	// "session"/"always" decision leaves, and the rules + facts that
 	// decide an action without a card.
@@ -65,6 +67,9 @@ var migratedModels = []any{
 	&entity.AccessGrant{},
 	&entity.AccessRule{},
 	&entity.AccessRuleRevision{},
+	// Credential requests: values a person typed into a card for one
+	// session, encrypted, with a retention they picked.
+	&entity.CredentialRequest{},
 	&entity.CodeModeRun{},
 	&entity.ConnectorAccount{},
 	&entity.ConnectorCredentialPolicy{},

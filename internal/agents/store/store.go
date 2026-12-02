@@ -403,6 +403,13 @@ type Store struct {
 	// turn ends with no usage of its own.
 	turnLevel int
 
+	// turnSkills dedupes skill uses within the running turn; lastSender
+	// is who sent the latest user turn (senderKnown once it was looked
+	// up). Guarded by mu. See skills.go.
+	turnSkills  skillTurn
+	lastSender  string
+	senderKnown bool
+
 	// recordRaw mirrors every event line into raw.jsonl. Off by
 	// default per design (raw is opt-in, retention agressive).
 	recordRaw bool
@@ -576,6 +583,7 @@ func (s *Store) AppendUserTurnWithReply(role, source, text string, atts []Attach
 		Postback:    postback,
 		ReplyTo:     reply,
 	}
+	s.noteUserSender(role, sender)
 	return storage.AppendJSONL(
 		s.layout.SessionConversation(s.sessionID),
 		"wick-conv-v1",
@@ -695,6 +703,8 @@ func (s *Store) Apply(ev event.AgentEvent) (bool, error) {
 			At:        now,
 			Display:   ev.Display,
 		})
+		// Skill analytics (skills.json): best-effort, like the token ledger.
+		_ = s.recordSkills(ev, now)
 		return false, nil
 
 	case event.ToolResult:
@@ -742,6 +752,7 @@ func (s *Store) Apply(ev event.AgentEvent) (bool, error) {
 			_ = s.recordLevelPoint(s.turnLevel, s.now().UTC())
 		}
 		s.turnLevel = 0
+		s.endSkillTurn()
 		s.remoteNote = ev.RemoteNote
 		if err := s.flushAssistantTurn(false); err != nil {
 			return false, err
@@ -762,6 +773,7 @@ func (s *Store) Apply(ev event.AgentEvent) (bool, error) {
 			_ = s.recordLevelPoint(s.turnLevel, s.now().UTC())
 		}
 		s.turnLevel = 0
+		s.endSkillTurn()
 		// On error we still want whatever partial text accumulated;
 		// don't lose it.
 		if err := s.flushAssistantTurn(false); err != nil {
@@ -825,6 +837,7 @@ func (s *Store) Apply(ev event.AgentEvent) (bool, error) {
 		// recordCompaction plotted this level: a usage-less Done right
 		// after must not plot it a second time.
 		s.turnLevel = 0
+		s.endSkillTurn()
 		return false, nil
 
 	case event.Trace:

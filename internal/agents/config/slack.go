@@ -54,6 +54,9 @@ type SlackChannelConfig struct {
 	// ListenManualChannels: client-facing channels where listening is only
 	// ever switched on by a person, thread by thread.
 	ListenManualChannels string `wick:"picker=slack.channels;hidden;key=listen_manual_channels;visible_when=reaction_trigger_enabled:true;group=Reaction Auto-Reply;desc=Channels where a new thread does NOT start listening on its own and an agent's channel/all listen scope never applies: someone has to put 🤖 on the thread or ask the agent to listen. Use it for client-facing channels. A channel rule with mode manual does the same."`
+	// ListenRequestWhitelistOnly is an opt-out so the zero value keeps an
+	// agent's listen request (wick_slack_listen) working in any channel.
+	ListenRequestWhitelistOnly bool `wick:"bool;hidden;key=listen_request_whitelist_only;group=Reaction Auto-Reply;desc=Limit an agent's listen request to the whitelist above. Off (default): an agent that is asked to listen can switch its thread on in any channel the bot is in, even outside the whitelist and while the 🤖 switch is off. On: the request is refused outside the whitelist, like the 🤖."`
 	// ListenIgnoredBots: bots whose replies in a listening thread never wake
 	// the agent (ticket/status notifiers that only echo what happened).
 	ListenIgnoredBots string `wick:"picker=slack.bots;hidden;key=listen_ignored_bots;visible_when=reaction_trigger_enabled:true;group=Reaction Auto-Reply;desc=Bots a listening thread never hears: their replies start no turn at all. Matched against the bot user ID or bot ID. A bot reply with no text and no files (an attachment-only notification) is skipped without being listed here."`
@@ -70,6 +73,11 @@ type SlackChannelConfig struct {
 	GateApprovers      string `wick:"dropdown=trigger_users|admins|custom;default=trigger_users;hidden;key=gate_approvers;group=Approval Gates|Who may resolve interactive approval gate buttons. trigger_users = anyone who passed the access checks.;desc=Who may resolve approval gates."`
 	GateApproverUsers  string `wick:"picker=slack.users;hidden;key=gate_approver_users;visible_when=gate_approvers:custom;group=Approval Gates;desc=Custom approver users."`
 	GateApproverGroups string `wick:"picker=slack.usergroups;hidden;key=gate_approver_groups;visible_when=gate_approvers:custom;group=Approval Gates;desc=Custom approver user groups."`
+
+	// Shortcuts maps a Slack message-shortcut callback_id or slash command
+	// to a built-in action. JSON list of {key, action}; empty = the default
+	// session_secret → session_secret.
+	Shortcuts string `wick:"kvlist=key|action;hidden;key=shortcuts;group=Shortcuts|Built-in actions behind your Slack app's shortcuts. Create the shortcut in the Slack app (Interactivity → Shortcuts → On messages, or Slash Commands) with the same key as its Callback ID / command name, then map it here. Action session_secret opens a form that hands values (a login, an API key) to the thread's agent session encrypted, never through the chat. A message shortcut knows its thread; a slash command asks for the thread link. Empty = key session_secret mapped to session_secret.;desc=Shortcut key (callback ID or slash command, without /) → action. Actions: session_secret."`
 
 	ProjectID string `wick:"dropdown;hidden;key=project_id;group=Routing;desc=Project to use for sessions from this Slack channel. Leave empty to use the global default."`
 }

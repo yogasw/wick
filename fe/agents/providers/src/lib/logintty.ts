@@ -69,6 +69,9 @@ export type PoolAccount = {
   status: string; // active | disabled
   disabledCause: string;
   disabledAt: string;
+  /* blockedUntil: omp skips this live account after a usage limit until
+     then ("" = usable). Re-check clears it. */
+  blockedUntil?: string;
   usage?: UsageWindow[];
 };
 
@@ -157,7 +160,7 @@ interface WireLoginStatus {
   account_store?: string;
   accounts?: Array<{
     id?: string; label?: string; provider?: string; email?: string; plan?: string; org?: string; kind?: string;
-    status?: string; disabled_cause?: string; disabled_at?: string;
+    status?: string; disabled_cause?: string; disabled_at?: string; blocked_until?: string;
     usage?: Array<{ key?: string; utilization?: number; resets_at?: string }> | null;
   }> | null;
   api_keys?: Array<{ id?: string; label?: string; env?: string; set?: boolean }> | null;
@@ -228,11 +231,40 @@ export function normalizeLoginStatus(w: WireLoginStatus): LoginTTYStatus {
       status: a.status ?? "active",
       disabledCause: a.disabled_cause ?? "",
       disabledAt: a.disabled_at ?? "",
+      blockedUntil: a.blocked_until ?? "",
       usage: (a.usage ?? []).map((x) => ({ key: x.key ?? "", utilization: x.utilization ?? 0, resetsAt: x.resets_at ?? "" })),
     })),
     apiKeys: (w.api_keys ?? []).map((k) => ({ id: k.id ?? "", label: k.label ?? k.id ?? "", env: k.env ?? "", set: k.set ?? false })),
     authFrom: w.auth_from ?? "",
   };
+}
+
+export type RecheckResult = { cleared: number; usageError: string; account: { status: string; disabledCause: string } | null };
+
+/* apiLoginTTYRecheck clears an omp account's usage-limit blocks and
+   re-reads its usage. A disabled account (refresh token rejected) comes
+   back as an Error whose message says to log in again. */
+export async function apiLoginTTYRecheck(base: string, type: string, name: string, accountId: string): Promise<RecheckResult> {
+  try {
+    const r = await post<{ cleared?: number; usage_error?: string; account?: { status?: string; disabled_cause?: string } | null }>(
+      `${ttyPath(base, type, name)}/recheck?account=${encodeURIComponent(accountId)}`,
+    );
+    return {
+      cleared: r?.cleared ?? 0,
+      usageError: r?.usage_error ?? "",
+      account: r?.account ? { status: r.account.status ?? "active", disabledCause: r.account.disabled_cause ?? "" } : null,
+    };
+  } catch (e) {
+    // The API answers {"error": "..."}; show its text, not the raw JSON.
+    let msg = e instanceof Error ? e.message : String(e);
+    try {
+      const j = JSON.parse(msg) as { error?: string };
+      if (j?.error) msg = j.error;
+    } catch {
+      /* not JSON: keep the text as is */
+    }
+    throw new Error(msg);
+  }
 }
 
 /* apiLoginTTYLogout removes every stored credential of one provider from

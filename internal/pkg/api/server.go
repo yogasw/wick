@@ -69,6 +69,7 @@ import (
 	"github.com/yogasw/wick/internal/agents/aigen"
 	"github.com/yogasw/wick/internal/agents/clitoken"
 	"github.com/yogasw/wick/internal/agents/teamlink"
+	"github.com/yogasw/wick/internal/agents/usagereport"
 	wf "github.com/yogasw/wick/internal/agents/workflow"
 	wfguard "github.com/yogasw/wick/internal/agents/workflow/guard"
 	wfnodes "github.com/yogasw/wick/internal/agents/workflow/nodes"
@@ -79,6 +80,7 @@ import (
 	"github.com/yogasw/wick/internal/agents/workflow/wftest"
 	"github.com/yogasw/wick/internal/appname"
 	"github.com/yogasw/wick/internal/bookmark"
+	"github.com/yogasw/wick/internal/buildsource"
 	"github.com/yogasw/wick/internal/channelidentity"
 	"github.com/yogasw/wick/internal/codemode"
 	"github.com/yogasw/wick/internal/configs"
@@ -96,6 +98,7 @@ import (
 	ticketconn "github.com/yogasw/wick/internal/connectors/tickets"
 	"github.com/yogasw/wick/internal/connectors/wickmanager"
 	wfconn "github.com/yogasw/wick/internal/connectors/workflow"
+	"github.com/yogasw/wick/internal/credreq"
 	"github.com/yogasw/wick/internal/enc"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/health"
@@ -487,11 +490,17 @@ func NewServer() *Server {
 	// notifier fans out over browser push AND every un-paused chat connection;
 	// Channels is attached below, once the registry exists.
 	channelIdentities := channelidentity.NewStore(db)
+	if err := configsSvc.EnsureOwned(context.Background(), channelidentity.AlertConfigOwner, channelidentity.AlertConfigRows()...); err != nil {
+		log.Warn().Err(err).Msg("user alert config bootstrap failed")
+	}
 	channelNotifier := &channelidentity.Notifier{
 		Store:  channelIdentities,
 		Push:   pushSvc,
 		Admins: authSvc,
 		AppURL: configsSvc.AppURL,
+		AlertTargets: func() string {
+			return configsSvc.GetOwned(channelidentity.AlertConfigOwner, channelidentity.AlertConfigTargets)
+		},
 	}
 	// The encfields tool resolves its cipher through a package
 	// singleton — built-in tools register from cmd/lab before the DB
@@ -1153,7 +1162,11 @@ func NewServer() *Server {
 		OnSessionMeta: syncSessionMeta,
 		// Sessions linked to this one that are working right now, in front
 		// of each user turn (sessionlink).
-		TurnNote: func(sessionID string) string { return sessionlink.Note(agentsLayout, sessionID, time.Now()) },
+		// The session's own access requests too, so the agent replaces a
+		// step instead of filing a second card after a compaction.
+		TurnNote: func(sessionID string) string {
+			return joinNotes(sessionlink.Note(agentsLayout, sessionID, time.Now()), accessRequestsNote(sessionID))
+		},
 		// Ticket auto-join, then auto-create: both can key off the opening
 		// text, which is only knowable here — not when the session was
 		// created. A project with no rules costs one meta read.
@@ -1617,6 +1630,9 @@ func NewServer() *Server {
 		}
 		return agentproject.CanAccess(p.Meta, acc)
 	})
+	// Per-user grants and /admin/projects tag shares count for every
+	// project.CanAccess caller, the same way the sidebar counts them.
+	agentproject.GrantedTo = agentstool.ProjectGrantedTo
 	// Cron waits for the intake baton (started from Run); the rest of the
 	// workflow subsystem — router workers, webhook index, channel triggers —
 	// boots now so the UI and MCP are complete either way.
@@ -1827,6 +1843,8 @@ func NewServer() *Server {
 	// host behind a proxy that address is not the loopback port.
 	clitoken.SetBaseURL(configsSvc.AppURL)
 	slackch.SetAppURL(configsSvc.AppURL)
+	// !link / !status on a Team agent's chat open it in the Team app.
+	slackch.SetTeamSessionPath(agentstool.TeamSessionPath)
 	// CLI tokens are signed statements, not rows in a map: the app's own
 	// session secret is what lets ANY process — including a successor that
 	// booted after the token was minted — verify one. Rotating that secret
@@ -1998,6 +2016,7 @@ func NewServer() *Server {
 	var pluginReloader *connplugin.Reloader
 	if pluginMgr != nil {
 		pluginReloader = connplugin.NewReloader(connplugin.DefaultDir(), connectorsSvc, pluginMgr, 0, pluginStore)
+		pluginReloader.SetModuleObserver(wfMgr.Connectors.Register, wfMgr.Connectors.Unregister)
 	}
 	// Wire the connectors service into the agents tool so the session
 	// Config tab can read connector field schemas + AllowSessionConfig.
@@ -2102,8 +2121,34 @@ func NewServer() *Server {
 	// The admin handler that serves People & usage is built further down;
 	// the usage_* ops read it through this variable once it exists.
 	var adminUsage wickmanager.UsageSource
+	var adminPeople wickmanager.PeopleSource
+	var adminSystem *admin.Handler
 	connectors.Register(wickmanager.Module(wickmanager.Deps{
-		Usage:      func() wickmanager.UsageSource { return adminUsage },
+		Usage:  func() wickmanager.UsageSource { return adminUsage },
+		People: func() wickmanager.PeopleSource { return adminPeople },
+		LiveHandover: func() map[string]any {
+			if adminSystem == nil {
+				return nil
+			}
+			return adminSystem.ServingPayload()
+		},
+		ForceSwap: func(expectedVersion string) (map[string]any, error) {
+			if adminSystem == nil {
+				return nil, fmt.Errorf("system handler unavailable")
+			}
+			return adminSystem.ManagerForceSwap(expectedVersion)
+		},
+		AlertDoors: func(ctx context.Context, userID string) []string {
+			rows, err := channelIdentities.ActiveForUser(ctx, userID)
+			if err != nil {
+				return nil
+			}
+			out := make([]string, 0, len(rows))
+			for _, r := range rows {
+				out = append(out, r.InstanceKey)
+			}
+			return out
+		},
 		Configs:    configsSvc,
 		Connectors: connectorsSvc,
 		Jobs:       jobsSvc,
@@ -2180,6 +2225,58 @@ func NewServer() *Server {
 			},
 			configsSvc.AppURL, agentsLayout)
 	}
+	// Session secrets: values a person hands a session through the Slack
+	// form, encrypted; the agent gets tokens, a script resolves them.
+	{
+		d := poolDeliverer{pool: agentsPool, channels: channelReg}
+		cr := credreq.New(db, encSvc)
+		cr.SetWaker(func(ctx context.Context, sessionID, text string) error {
+			return d.DeliverToSession(ctx, sessionID, "", text)
+		})
+		slackch.SessionSecrets = cr
+		agentstool.SetSessionSecrets(cr)
+		// Session connector setup from Slack: a Fill in card instead of the
+		// web-only modal when the session lives in a Slack thread.
+		slackch.WakeSession = func(ctx context.Context, sessionID, text string) error {
+			return d.DeliverToSession(ctx, sessionID, "", text)
+		}
+		slackch.SessionConfigForm = func(sessionID, instID string, keys []string) (string, []slackch.ConfigField, error) {
+			label, fs, err := mcphandlers.SessionConfigForm(connectorsSvc, agentsLayout, sessionID, instID, keys)
+			out := make([]slackch.ConfigField, 0, len(fs))
+			for _, f := range fs {
+				cf := slackch.ConfigField{Key: f.Key, Help: f.Help, Type: f.Type, Value: f.Value, Placeholder: f.Placeholder}
+				for _, o := range f.Options {
+					cf.Options = append(cf.Options, o.Value)
+				}
+				out = append(out, cf)
+			}
+			return label, out, err
+		}
+		slackch.SessionConfigSave = func(sessionID, instID string, values map[string]string) ([]string, error) {
+			return mcphandlers.StoreSessionConfigFromUser(connectorsSvc, agentsLayout, sessionID, instID, values)
+		}
+		mcphandlers.SlackConfigCard = func(ctx context.Context, sessionID, instID, label, reason string, keys []string) (bool, error) {
+			for _, c := range channelReg.Channels() {
+				if sc, ok := c.(interface {
+					OwnsSession(string) bool
+					PostSessionConfigCard(context.Context, string, string, string, string, []string) (bool, error)
+				}); ok && sc.OwnsSession(sessionID) {
+					return sc.PostSessionConfigCard(ctx, sessionID, instID, label, reason, keys)
+				}
+			}
+			return false, nil
+		}
+		go func() {
+			for {
+				if n, err := cr.Sweep(context.Background()); err != nil {
+					log.Warn().Err(err).Msg("credreq: sweep failed")
+				} else if n > 0 {
+					log.Info().Int("requests", n).Msg("credreq: wiped idle session secrets")
+				}
+				time.Sleep(10 * time.Minute)
+			}
+		}()
+	}
 	connectors.Register(teamagentsconn.Module(teamagentsconn.Deps{Ops: agentstool.TeamAgentOps}))
 	agentstool.SetTeamHub(hub)
 	agentsFactory.LinkedChatsLoader = agentstool.TeamLinkedChatsPrompt
@@ -2207,6 +2304,8 @@ func NewServer() *Server {
 		Keys:       configsSvc,
 		BaseURL:    configsSvc.AppURL,
 	})
+	// Type-level sharing: a custom connector's creator always sees its type.
+	connectorsSvc.SetTypeOwnerResolver(customConnSvc.OwnerOfKey)
 	// Paste-page AI tab: the provider list resolves live per render /
 	// per parse, so adding or disabling a provider instance shows up
 	// without a restart. Only structured-output-capable providers
@@ -2279,6 +2378,7 @@ func NewServer() *Server {
 	// construction because the registry does not exist yet when the notifier is
 	// built, and the notifier needs the registry to pick the right instance.
 	channelNotifier.Channels = channelSenderFunc(channelReg.SendDirect)
+	channelNotifier.Rooms = roomPosterFunc(channelReg.PostToRoom)
 
 	// Wire Slack user-token lookup via the connectors service.
 	// SetTokenRefreshFn + RefreshTokenMap seeds the initial userID→token cache
@@ -2357,6 +2457,13 @@ func NewServer() *Server {
 				// would let any user with their own bot mint pending accounts.
 				autoRegister: func() bool {
 					return configsSvc.GetOwned("agents", "channel_auto_register") == "true"
+				},
+				// Same auto-approve domain list as Google sign-in. Slack
+				// reports the workspace's verified email, so a listed domain
+				// is the same claim the Google path accepts.
+				autoApprove: func(email string) (bool, []string) {
+					p := ssoSvc.SignupPolicy(entity.SSOProviderGoogle, email)
+					return p.AutoApprove, login.SplitIDs(p.Tags)
 				},
 				// Which bot this resolver serves. A recorded identity must be
 				// messaged back through the SAME instance: a Slack user id only
@@ -2480,7 +2587,7 @@ func NewServer() *Server {
 	// Shared between the delegation service (which computes the narrowing)
 	// and the MCP minter above (which must apply it).
 	delegationChildGrants := delegation.NewChildGrants()
-	agentsFactory.SessionMCPToken = func(sessionID, callerUserID string) (string, string, bool) {
+	agentsFactory.SessionMCPToken = func(sessionID, callerUserID string) (func() (string, error), string) {
 		// A running SUB-AGENT has an identity chosen for it: its triggering
 		// human, with tags already intersected against the role's allowed
 		// list. Honour that first — the delegation computing the narrowing
@@ -2490,17 +2597,17 @@ func NewServer() *Server {
 			// stripAdmin=true: the narrowing is the whole point, so a child
 			// must be tag-filtered even when the human who triggered it is
 			// an administrator.
-			tok, err := mcpScopedTokens.IssueForSession(g.UserID, sessionID, g.TagIDs, true)
-			if err != nil {
-				log.Warn().Err(err).Str("session", sessionID).
-					Msg("mcp: sub-agent token mint failed; falling back to internal token")
-				return "", "", false
-			}
-			return tok, g.UserID, true
+			return func() (string, error) {
+				current, ok := delegationChildGrants.Get(sessionID)
+				if !ok || current.UserID != g.UserID || !slices.Equal(current.TagIDs, g.TagIDs) {
+					return "", fmt.Errorf("delegation MCP grant changed")
+				}
+				return mcpScopedTokens.IssueForSession(g.UserID, sessionID, g.TagIDs, true)
+			}, g.UserID
 		}
 		sess, found := agentsMgr.Registry().Session(sessionID)
 		if !found {
-			return "", "", false
+			return nil, ""
 		}
 		// WHOSE access this spawn gets. The caller wins when a human
 		// triggered it: a turn must run with the reach of the person who
@@ -2525,25 +2632,17 @@ func NewServer() *Server {
 		// request, and a deleted agent resolves to deny-all.
 		identity := team.SpawnIdentity(sess.Meta, teamSvc.AgentFor(context.Background(), sessionID), callerUserID)
 		if identity == "" {
-			return "", "", false
+			return nil, ""
 		}
 		// The session rides in the token as well as in the per-spawn
 		// header. claude sends the header; codex cannot send any header at
 		// all, so without this its calls have no session to resolve and
 		// every session-scoped tool falls back to whatever id the model
 		// remembered to type.
-		tok, err := mcpScopedTokens.IssueForSession(
-			identity,
-			sessionID,
-			authSvc.GetUserFilterTagIDs(context.Background(), identity),
-			false,
-		)
-		if err != nil {
-			log.Warn().Err(err).Str("session", sessionID).Str("identity", identity).
-				Msg("mcp: per-user token mint failed; falling back to internal token")
-			return "", "", false
-		}
-		return tok, identity, true
+		return func() (string, error) {
+			return mcpScopedTokens.IssueForSession(identity, sessionID,
+				authSvc.GetUserFilterTagIDs(context.Background(), identity), false)
+		}, identity
 	}
 	delegationSvc = &delegation.Service{
 		Repo:     delegation.NewRepo(db),
@@ -2784,6 +2883,11 @@ func NewServer() *Server {
 			syncSessionMeta(id)
 			return nil
 		})
+
+	// Ops that start a long-running job (connector Track) are followed by a
+	// watch in this store, mirrored into the caller's checklist.
+	mcphandlers.SetAutoTrackStore(scheduleStore)
+	mcphandlers.AutoTrackTodoNotify = agentstool.PublishTodoChanged
 
 	// Expose the full MCP tool surface (ask_user, wick_set_title,
 	// wick_session_info, connectors, providers, skills, wickmanager, …) to
@@ -3247,6 +3351,9 @@ func NewServer() *Server {
 	adminHandler := admin.NewHandler(db, allItems, configsSvc, ssoSvc, jobsSvc, connectorsSvc, tokensSvc, oauthSvc, authSvc, agentsMgr.Registry(), wfLister, skillsStore, sysCfg)
 	adminHandler.SetToolsSource(liveItems)
 	adminUsage = adminHandler
+	agentstool.SetSkillUsageSource(adminHandler.AgentSkillUses)
+	adminPeople = adminHandler
+	adminSystem = adminHandler
 	// The People & usage page reads the session store. Handed the SAME
 	// resolved layout the agents tool uses — resolving that path twice is how
 	// two parts of one binary end up reading two different directories.
@@ -3265,6 +3372,18 @@ func NewServer() *Server {
 	adminHandler.SetProjectTrash(agentstool.ProjectTrash{})
 	// /admin/team-agents — share Team agents by tag.
 	adminHandler.SetTeamAgents(teamAgentLister{})
+	// usage_connectors — each Team agent's connector access lists.
+	adminHandler.SetAgentAccess(agentAccessLister{})
+	// Fold connector runs that predate the daily usage rollup into it.
+	// Idempotent (only runs older than the rollup's first row), so it is
+	// safe on every boot; in the background so boot never waits on it.
+	go func() {
+		if n, err := connectorsSvc.BackfillUsageDaily(context.Background()); err != nil {
+			log.Warn().Err(err).Msg("connectors: usage rollup backfill failed")
+		} else if n > 0 {
+			log.Info().Int("runs", n).Msg("connectors: usage rollup backfilled")
+		}
+	}()
 	// /admin/workflows — same for a workflow's owner. Only the DB-backed
 	// service can re-stamp one, so the picker appears when that is what is
 	// running and stays a plain label otherwise.
@@ -3728,6 +3847,45 @@ func NewServer() *Server {
 
 	// API — JSON endpoints
 	r.Handle("GET /api/tools", http.HandlerFunc(homeHandler.APITools))
+	// The account-menu details compare the immutable running build with GitHub.
+	// The checker caches responses, so opening the normal menu never hits the network.
+	sourceChecker := buildsource.NewChecker(buildsource.Current(buildWickVersion, releaseAppVersion, releaseRepo), buildTime)
+	r.HandleFunc("GET /api/account-menu-status", func(w http.ResponseWriter, r *http.Request) {
+		user := login.GetUser(r.Context())
+		if user == nil {
+			http.Error(w, "authentication required", http.StatusUnauthorized)
+			return
+		}
+		snap := verCache.Snapshot()
+		out := map[string]any{
+			"pid": os.Getpid(), "app_version": snap.AppVersion, "wick_version": snap.WickVersion,
+			"commit": buildCommit, "official": snap.IsOfficial,
+			"update_available": (snap.AppUpdateKnown && snap.AppUpdate) || (snap.WickUpdateKnown && snap.WickUpdate),
+			"handing_over":     upgrade.HandingOver(), "draining": upgrade.Draining(),
+		}
+		if user.IsAdmin() && adminSystem != nil {
+			state := adminSystem.ServingPayload()
+			for _, key := range []string{"swap", "auto_swap", "last_handover"} {
+				if value, ok := state[key]; ok {
+					out[key] = value
+				}
+			}
+			_, previousDraining := state["draining"]
+			out["previous_draining"] = previousDraining
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "private, no-store")
+		_ = json.NewEncoder(w).Encode(out)
+	})
+	r.HandleFunc("GET /api/build-source", func(w http.ResponseWriter, r *http.Request) {
+		if login.GetUser(r.Context()) == nil {
+			http.Error(w, "authentication required", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "private, no-store")
+		_ = json.NewEncoder(w).Encode(sourceChecker.Snapshot(r.Context()))
+	})
 
 	// Prometheus-compatible metrics scrape endpoint. Admin-only — bearer
 	// token or session required so the endpoint is not public by default.
@@ -3910,6 +4068,25 @@ func (s *Server) startChannelListeners(ctx context.Context) {
 	})
 }
 
+// resyncAfterPredecessor waits for the draining predecessor to exit, then
+// reads back the session meta its last turns wrote to disk.
+func (s *Server) resyncAfterPredecessor(ctx context.Context) {
+	dir := s.agentsLayout.BaseDir
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		if _, draining := upgrade.ReadDrainState(dir); !draining {
+			s.resyncSessions()
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
 // startIntakeWatchers starts what must run in one process only and so
 // moves with the intake baton: background-set replay and the workflow
 // watcher.
@@ -3932,6 +4109,7 @@ func (s *Server) appNameHandler(next http.Handler) http.Handler {
 			snap := s.verCache.Snapshot()
 			ctx = ui.WithVersionInfo(ctx, ui.VersionInfo{
 				AppVersion:      snap.AppVersion,
+				BuildCommit:     buildCommit,
 				AppDev:          snap.AppDev,
 				AppLatest:       snap.AppLatest,
 				AppUpdate:       snap.AppUpdate,
@@ -4382,9 +4560,11 @@ func (s *Server) Run(ctx context.Context, port int) error {
 		close(intakeHeld)
 		logger.Info().Msg("intake: baton acquired — starting channels, cron and scheduled messages")
 		if s.resyncSessions != nil && upg.IsChild() {
-			// The predecessor is gone now; whatever turns it ran since our
-			// boot read only reached disk.
+			// The predecessor hands the baton over when its drain BEGINS, so
+			// it may still be finishing turns: read what reached disk now,
+			// and once more when it has exited.
 			go s.resyncSessions()
+			go s.resyncAfterPredecessor(ctx)
 		}
 		s.startChannels(ctx)
 		if s.teamHub != nil {
@@ -4402,6 +4582,7 @@ func (s *Server) Run(ctx context.Context, port int) error {
 				WithRunAsCheck(s.runAsUsable).
 				WithConnectorExecutor(s.scheduleConnExec).
 				WithCodeExecutor(s.scheduleCodeExec).
+				WithTodoNotify(agentstool.PublishTodoChanged).
 				Run(ctx)
 		}
 		close(s.intakeReady)
@@ -4431,6 +4612,16 @@ func (s *Server) Run(ctx context.Context, port int) error {
 			}
 		}()
 	}
+
+	// The swap checklist lives in the user config; read on every check so a
+	// change saved in the successor reaches a process that is draining.
+	upgrade.SetSwapWaitForSource(func() []string {
+		cfg, err := userconfig.Load(appname.Resolve())
+		if err != nil || cfg.SwapWaitFor == nil {
+			return nil
+		}
+		return *cfg.SwapWaitFor
+	})
 
 	s.httpInflight = newHTTPInflight()
 	// A request being handled is work: declare it so the drain waits for it.
@@ -4604,6 +4795,7 @@ func (s *Server) Run(ctx context.Context, port int) error {
 		// is about to be told to expect next time.
 		upgrade.RecordBootComplete(s.agentsLayout.BaseDir)
 		upg.Ready()
+		upgrade.RecordSuccessorReady(upg.IsChild())
 	}()
 
 	select {
@@ -4774,6 +4966,14 @@ func (s *Server) drainForUpgrade(logger *zerolog.Logger, httpSrv *http.Server, b
 		upgrade.ReleaseChannels()
 		go s.handOverChannels(logger, drainDir)
 	}
+	// Hand cron, workflow triggers and scheduled messages over now, not when
+	// the drain ends. This process fires none of them any more (the schedule
+	// runner skips while draining, and it refuses the agent turns they start),
+	// so keeping the baton until it exits leaves NOTHING running them: one
+	// stuck delegation would stop every schedule and monitor for as long as
+	// the drain lasts. Runs already in flight here keep going and the drain
+	// still waits for them.
+	go s.releaseIntakeEarly(logger, batonCh)
 	stopPublish := make(chan struct{})
 	go func() {
 		t := time.NewTicker(3 * time.Second)
@@ -4786,13 +4986,40 @@ func (s *Server) drainForUpgrade(logger *zerolog.Logger, httpSrv *http.Server, b
 			select {
 			case <-stopPublish:
 				upgrade.ClearDrainState(drainDir)
+				upgrade.ClearDrainForce(drainDir)
 				return
 			case <-t.C:
+				// A Force click lands in the successor, which serves the
+				// page; it addresses the request here by pid.
+				if !upgrade.Forced() && upgrade.DrainForceRequested(drainDir, os.Getpid()) {
+					logger.Warn().Strs("interrupting", upgrade.Busy()).
+						Msg("upgrade: force requested by the successor — not waiting for the work above")
+					upgrade.ForceDrain()
+				}
 				upgrade.PublishDrainState(drainDir, os.Getpid(), drainStarted, upgrade.Busy(), turnSessions(s.agentsPool)...)
 			}
 		}
 	}()
 	defer close(stopPublish)
+	// Cancellable work that has run past the stuck-work timeout is stopped
+	// (see upgrade.RegisterStuckCancel), so one hung sub-agent cannot keep
+	// this generation — and every deploy after it — waiting forever.
+	if limit := upgrade.StuckWorkTimeout(); limit > 0 {
+		go func() {
+			t := time.NewTimer(limit)
+			defer t.Stop()
+			select {
+			case <-stopPublish:
+				return
+			case <-t.C:
+			}
+			stopped := upgrade.CancelStuck(context.Background())
+			if len(stopped) > 0 {
+				logger.Warn().Interface("stopped", stopped).Dur("after", limit).
+					Msg("upgrade: stopped work that outlived the drain's stuck-work timeout")
+			}
+		}()
+	}
 
 	quiet := upgrade.DrainQuiet()
 	ev := logger.Info().Strs("outstanding", upgrade.Busy()).Dur("settle", quiet)
@@ -4808,6 +5035,9 @@ func (s *Server) drainForUpgrade(logger *zerolog.Logger, httpSrv *http.Server, b
 	if len(left) > 0 {
 		logger.Warn().Strs("still_running", left).
 			Msg("upgrade: drain cap reached — exiting with work still running (it will be interrupted)")
+	} else if rest := upgrade.Busy(); len(rest) > 0 {
+		logger.Warn().Strs("cut_off", rest).Strs("waited_for", upgrade.SwapWaitFor()).
+			Msg("upgrade: settled — work the swap checklist does not wait for is cut off")
 	} else {
 		logger.Info().Msg("upgrade: settled — nothing is still running")
 	}
@@ -4860,9 +5090,27 @@ func (s *Server) drainForUpgrade(logger *zerolog.Logger, httpSrv *http.Server, b
 		baton.Release()
 		logger.Info().Msg("upgrade: intake baton handed to the successor")
 	default:
-		logger.Warn().Msg("upgrade: no intake baton held — successor may already have taken over")
+		// The usual case: releaseIntakeEarly handed it over when the drain began.
 	}
 	logger.Info().Msg("upgrade: drained, exiting")
+}
+
+// releaseIntakeEarly runs at the start of a drain. It stops this process's
+// workflow triggers, then releases the intake baton so the successor starts
+// cron, workflow triggers and scheduled messages while this process finishes
+// its remaining work. The triggers stop BEFORE the baton goes, so a tick is
+// never fired by both processes.
+func (s *Server) releaseIntakeEarly(logger *zerolog.Logger, batonCh chan *upgrade.IntakeBaton) {
+	if s.wfMgr != nil {
+		s.wfMgr.StopTriggers()
+	}
+	select {
+	case baton := <-batonCh:
+		baton.Release()
+		logger.Info().Msg("upgrade: intake baton handed to the successor at drain start — cron and schedules run there now")
+	default:
+		logger.Warn().Msg("upgrade: no intake baton held at drain start — successor may already have taken over")
+	}
 }
 
 // Stdio MCP entry points (BuildMCPHandler, RunMCPStdio, resolveWickGateBin)
@@ -5155,6 +5403,14 @@ func (n scheduleProjectNamer) ProjectName(id string) string {
 }
 
 // teamAgentLister feeds /admin/team-agents from the agents tool.
+// agentAccessLister adapts agentstool.AgentConnectorAccess for the
+// admin usage_connectors report.
+type agentAccessLister struct{}
+
+func (agentAccessLister) AgentConnectorAccess(ctx context.Context) ([]usagereport.AgentAccess, error) {
+	return agentstool.AgentConnectorAccess(ctx)
+}
+
 type teamAgentLister struct{}
 
 func (teamAgentLister) TeamAgents(ctx context.Context) ([]admin.TeamAgent, error) {

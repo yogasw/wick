@@ -290,6 +290,8 @@ func Register(r tool.Router) {
 	r.GET("/sessions/{id}", sessionDetail)
 	r.POST("/sessions/{id}/send", sendMessage)
 	r.POST("/sessions/{id}/provider", switchProvider)
+	r.GET("/sessions/{id}/effort", getSessionEffort)
+	r.POST("/sessions/{id}/effort", setSessionEffort)
 	r.POST("/sessions/{id}/project", moveSessionToProject)
 	r.POST("/sessions/{id}/kill", killAgent)
 	r.POST("/sessions/{id}/runs/{runID}/cancel", cancelSessionRun)
@@ -423,6 +425,7 @@ func Register(r tool.Router) {
 	r.GET("/api/team/agents/{id}/rbac", apiTeamAgentRBAC)
 	r.PUT("/api/team/agents/{id}/rbac", apiTeamAgentRBACPut)
 	r.GET("/api/team/agents/{id}/skills", apiTeamAgentSkills)
+	r.POST("/api/team/agents/{id}/skills/move", apiTeamAgentSkillMove)
 	r.GET("/api/team/agents/{id}/slack/manifest", apiTeamAgentSlackManifest)
 	r.GET("/api/team/agents/{id}/slack", apiTeamAgentSlackGet)
 	r.PUT("/api/team/agents/{id}/slack", apiTeamAgentSlackConnect)
@@ -542,6 +545,7 @@ func Register(r tool.Router) {
 	r.POST("/api/cli/send", apiCLISend)
 	r.POST("/api/cli/todo", apiCLITodo)
 	r.GET("/api/cli/whoami", apiCLIWhoami)
+	r.POST("/api/cli/secret", apiCLISecret)
 	// A Code Mode script run as the token's session (api_cli_codemode.go).
 	r.POST("/api/cli/codemode/run", apiCLICodemodeRun)
 
@@ -605,6 +609,7 @@ func Register(r tool.Router) {
 	r.POST("/api/providers/{type}/{name}/logintty/extend", apiProviderLoginTTYExtend)
 	r.POST("/api/providers/{type}/{name}/logintty/kill", apiProviderLoginTTYKill)
 	r.POST("/api/providers/{type}/{name}/logintty/logout", apiProviderLoginTTYLogout)
+	r.POST("/api/providers/{type}/{name}/logintty/recheck", apiProviderLoginTTYRecheck)
 	r.POST("/api/providers/{type}/{name}/logintty/apikey", apiProviderAPIKeySet)
 	r.GET("/api/providers/{type}/{name}/logintty/ws", apiProviderLoginTTYWS)
 
@@ -676,6 +681,7 @@ func Register(r tool.Router) {
 	r.GET("/projects", projectsRedirect) // legacy entry → all chats
 	r.GET("/projects/options", projectOptionsJSON)
 	r.GET("/providers/options", providerOptionsJSON)
+	r.GET("/providers/effort", getProviderEffort)
 	r.GET("/providers/options/{type}/{name}/models", providerOptionModelsJSON)
 	r.GET("/presets/options", presetOptionsJSON)
 	r.GET("/projects/{id}", projectSettingsPage) // owner-only inside, rendered as a page
@@ -1836,6 +1842,19 @@ func startNewSession(c *tool.Ctx) {
 	if modelID != "" {
 		if err := session.SetModelID(globalLayout, id, "main", modelID); err != nil {
 			log.Ctx(c.Context()).Warn().Msgf("compose set model id: %s", err.Error())
+		}
+	}
+	// The effort picked on the new-session composer, for the provider +
+	// model this session actually landed on: kept when that pair offers it
+	// or has a nearest level to run it at (a Team responder may have moved
+	// the session elsewhere).
+	// "default" is kept too: picked on purpose, it stops a project default
+	// from applying.
+	if eff := strings.TrimSpace(c.Form("effort")); eff != "" {
+		if info := provider.EffortInfoFor(c.Context(), prov, modelID, "", ""); provider.KeepableEffortPick(info, eff) {
+			if err := session.SetEffort(globalLayout, id, "main", eff); err != nil {
+				log.Ctx(c.Context()).Warn().Msgf("compose set effort: %s", err.Error())
+			}
 		}
 	}
 	// Pre-subscribe: the new-session composer carries a bell with a
@@ -3210,6 +3229,9 @@ func projectOptionsJSON(c *tool.Ctx) {
 		// one instance's registry and is meaningless beside another.
 		DefaultModel  string `json:"default_model"`
 		DefaultPreset string `json:"default_preset"`
+		// DefaultEffort is the reasoning effort on that pair ("" = model
+		// default): chats on the pair inherit it.
+		DefaultEffort string `json:"default_effort,omitempty"`
 		// TicketEnabled lets the UI offer ticket affordances (the board jump
 		// in a chat's menu) only where a board exists. Without it the client
 		// would have to fetch each project's ticket config to find out.
@@ -3300,6 +3322,7 @@ func projectOptionsJSON(c *tool.Ctx) {
 			Pinned:          id == pinned,
 			DefaultProvider: p.Meta.Defaults.Provider,
 			DefaultModel:    p.Meta.Defaults.Model,
+			DefaultEffort:   p.Meta.Defaults.Effort,
 			DefaultPreset:   p.Meta.Defaults.Preset,
 			TicketEnabled:   p.Meta.Ticket.Enabled,
 			Shared:          isShared(shared, id),
@@ -3529,7 +3552,15 @@ func providerOptionModelsJSON(c *tool.Ctx) {
 	if out == nil {
 		out = []modelDTO{}
 	}
-	c.JSON(http.StatusOK, map[string]any{"models": out})
+	// Stamped like the grouped levels: an EMPTY live list lands here, and
+	// without can_refresh the picker hides Refresh and its reload only
+	// re-reads the cache, so the list could never be filled from it.
+	if provider.LiveModelsEnabled(ins) {
+		if at, src := provider.CLIModelsInfo(ins); !at.IsZero() {
+			stamp["fetched_at"], stamp["source"] = at.UTC().Format(time.RFC3339), src
+		}
+	}
+	c.JSON(http.StatusOK, withStamp(map[string]any{"models": out}))
 }
 
 // presetOptionsJSON returns [{name}] for every configured preset —
@@ -3584,6 +3615,14 @@ func createProject(c *tool.Ctx) {
 			Model:       modelWithProvider(c.Form("provider"), c.Form("model")),
 			SystemAddon: c.Form("system_addon"),
 		},
+	}
+	if v := strings.TrimSpace(c.Form("effort")); v != "" {
+		eff, err := nextDefaultEffort(c.Context(), opt.Defaults, "", &v)
+		if err != nil {
+			c.Error(http.StatusBadRequest, err.Error())
+			return
+		}
+		opt.Defaults.Effort = eff
 	}
 	if _, err := globalMgr.CreateProject(c.Context(), opt); err != nil {
 		log.Ctx(c.Context()).Error().Msgf("create project %s: %s", name, err.Error())
@@ -3646,9 +3685,12 @@ func updateProject(c *tool.Ctx) {
 		c.Error(http.StatusForbidden, errNoProviderAccess(prov))
 		return
 	}
+	formPair := meta.Defaults.Provider + "\x00" + meta.Defaults.Model
 	meta.Defaults.Provider = strings.TrimSpace(c.Form("provider"))
 	meta.Defaults.Model = modelWithProvider(c.Form("provider"), c.Form("model"))
 	meta.Defaults.SystemAddon = c.Form("system_addon")
+	// This form has no effort field: keep the effort while the pair stays.
+	meta.Defaults.Effort, _ = nextDefaultEffort(c.Context(), meta.Defaults, formPair, nil)
 	// Folder mode radio: "managed" forces empty custom path; "custom"
 	// keeps the path input. Managed files/ left in place on switch (§4.2).
 	customPath := strings.TrimSpace(c.Form("custom_path"))

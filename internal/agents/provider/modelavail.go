@@ -162,6 +162,42 @@ func MarkModelWorked(ins Instance, account, model string) {
 	saveModelState(st, path)
 }
 
+// ForgetPickedRefusal drops every refusal ins holds for the model a person
+// just picked (pin): the pick is newer evidence than a refusal recorded
+// turns or days ago, which may have been a one-off or a plan since changed.
+// Without this a refused model stayed dropped as "not available" on every
+// turn, however often it was picked, until someone refreshed the list. If
+// it is still refused, the next turn records it again. Only omp/opencode
+// keep refusals.
+func ForgetPickedRefusal(ins Instance, pin string) {
+	if pin == "" || !SupportsAutoRetryModel(ins.Type) {
+		return
+	}
+	m, keys := pin, []string{""}
+	if p, ok := ResolvePin(&ins, pin); ok {
+		m = p.Model
+		keys = append(keys, AvailabilityAccount(p.Provider, p.Account))
+	} else if isForeignModelPin(pin) {
+		return
+	}
+	keys = append(keys, modelPrefix(m))
+	modelStateMu.Lock()
+	defer modelStateMu.Unlock()
+	st, path := loadModelState(ins)
+	changed := false
+	for _, k := range keys {
+		if e := st.Accounts[k]; e != nil {
+			if _, ok := e.Unavailable[m]; ok {
+				delete(e.Unavailable, m)
+				changed = true
+			}
+		}
+	}
+	if changed {
+		saveModelState(st, path)
+	}
+}
+
 // ModelUnavailable reports whether account was refused model, with the reason.
 func ModelUnavailable(ins Instance, account, model string) (string, bool) {
 	modelStateMu.Lock()
@@ -281,7 +317,11 @@ func IsModelAccessError(msg string) bool {
 			return true
 		}
 	}
-	return false
+	// A gateway that dropped the id altogether (an alias retired upstream):
+	// "404 The requested model 'x' does not exist. Please use an exact model
+	// id …". Without this the dead id kept counting as the model that last
+	// worked, and every fallback went straight back to it.
+	return strings.Contains(low, "requested model") && strings.Contains(low, "does not exist")
 }
 
 // ModelUnavailableMessage is the user-facing text for a refused model, with
@@ -292,9 +332,9 @@ func ModelUnavailableMessage(model, plan string) string {
 		short = short[i+1:]
 	}
 	if plan = strings.TrimSpace(plan); plan != "" {
-		return fmt.Sprintf("%s tidak tersedia untuk akun %s ini — pilih model lain.", short, plan)
+		return fmt.Sprintf("%s is not available on this %s account — pick another model.", short, plan)
 	}
-	return fmt.Sprintf("%s tidak tersedia untuk akun ini — pilih model lain.", short)
+	return fmt.Sprintf("%s is not available on this account — pick another model.", short)
 }
 
 // SetModelStateDirForTest points the availability store at dir and empties

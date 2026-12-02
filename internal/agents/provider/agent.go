@@ -29,15 +29,13 @@ import (
 // kills its own subprocess. State machine is reset to Idle so callers
 // can spawn a fresh process on the next message (with --resume if a
 // CLI session ID was captured).
-//
-// Callers (the pool) treat Agent as one-shot per spawn — kill returns
-// the agent to "ready to spawn again" rather than reusing the process.
 type Agent struct {
-	cfg     Options
-	parser  event.Parser
-	state   *state.Machine
-	store   *store.Store
-	spawner Spawner
+	cfg       Options
+	stripTags []string
+	parser    event.Parser
+	state     *state.Machine
+	store     *store.Store
+	spawner   Spawner
 
 	mu      sync.Mutex
 	proc    Process
@@ -339,6 +337,11 @@ type Options struct {
 	// each spawn (claude). Empty = unset (provider default). Forwarded
 	// verbatim into SpawnOptions.
 	ThinkingTokens string
+	// Effort is the requested reasoning effort for this agent: "" =
+	// inherit (nothing set), "default" = the provider/model default, else
+	// a native id. Resolved against the model of each spawn (a model retry
+	// may land on a model that does not offer it), see spawnEffortLocked.
+	Effort string
 	// ModelID pins a model id on each spawn, scoped to the active provider
 	// instance. Empty = that provider's own default. Forwarded verbatim
 	// into SpawnOptions.
@@ -352,11 +355,11 @@ type Options struct {
 	// OnTurnOK fires (in its own goroutine) after a turn ends in Done with
 	// no error since the message that started it, sentAt being when that
 	// message went out. The pool clears the account's failure with it.
-	OnTurnOK func(sentAt time.Time)
-	// FailoverMsgKey marks a spawn made to carry a failover run on: the
-	// first turn's failure reports it (FailoverRequest.MsgKey), so the
-	// pool keeps counting that run's tried targets and hops.
+	OnTurnOK       func(sentAt time.Time)
 	FailoverMsgKey string
+	// StripTags are the harness context tags (<name>…</name>) removed from
+	// streamed assistant text before store/apply/channel. Nil = default.
+	StripTags []string
 }
 
 // SendMode controls how an Agent delivers a user message to its CLI.
@@ -445,6 +448,7 @@ func New(opt Options) *Agent {
 		resumeID:     opt.ResumeID,
 		done:         make(chan struct{}),
 		activityCh:   make(chan struct{}, 1),
+		stripTags:    opt.StripTags,
 	}
 }
 
@@ -496,6 +500,7 @@ func (a *Agent) Start(ctx context.Context) error {
 		IdleTimeout:       a.cfg.IdleTimeout,
 		ThinkingTokens:    a.cfg.ThinkingTokens,
 		ModelID:           a.spawnModelIDLocked(),
+		Effort:            a.spawnEffortLocked(ctx),
 		MemGuard:          a.cfg.MemGuard,
 		SpawnSeq:          nextSpawnSeq(),
 		ToolMemoryMaxMB:   a.cfg.ToolMemoryMaxMB,
@@ -957,6 +962,7 @@ func (a *Agent) respawnWithMessage(text string) error {
 		IdleTimeout:       a.cfg.IdleTimeout,
 		ThinkingTokens:    a.cfg.ThinkingTokens,
 		ModelID:           a.spawnModelIDLocked(),
+		Effort:            a.spawnEffortLocked(ctx),
 		MemGuard:          a.cfg.MemGuard,
 		SpawnSeq:          nextSpawnSeq(),
 		ToolMemoryMaxMB:   a.cfg.ToolMemoryMaxMB,
@@ -1416,6 +1422,14 @@ func (a *Agent) run(ctx context.Context) {
 		for {
 			select {
 			case <-idle.C:
+				// A provider may keep reporting itself busy after its stream
+				// has wedged. The foreground-turn ceiling is authoritative:
+				// Busy still protects tools and background work, but cannot
+				// make a silent model turn live forever.
+				if a.turnTimedOut() {
+					a.idleKill()
+					return
+				}
 				if a.procBusy() {
 					idle.Reset(a.cfg.IdleTimeout)
 					continue
@@ -1432,6 +1446,11 @@ func (a *Agent) run(ctx context.Context) {
 				grace := time.NewTimer(a.cfg.KillAfterIdle)
 				select {
 				case <-grace.C:
+					if a.turnTimedOut() {
+						a.idleKill()
+						grace.Stop()
+						return
+					}
 					if a.procBusy() {
 						grace.Stop()
 						idle.Reset(a.cfg.IdleTimeout)
@@ -1486,6 +1505,7 @@ func (a *Agent) run(ctx context.Context) {
 	// they do not arrive glued together. Per-run state; the loop below is
 	// the only writer.
 	var joiner textJoiner
+	tags := newTagStripper(a.stripTags)
 	// bgThisTurn: the running turn launched a background task (bgPending).
 	bgThisTurn := false
 
@@ -1558,6 +1578,9 @@ func (a *Agent) run(ctx context.Context) {
 			log.Warn().Err(err).Int("line_bytes", len(line)).Msg("agent.reader: unparsable stdout line, continuing")
 			evs = []event.AgentEvent{{Type: event.Warning, ErrorMsg: err.Error(), Raw: line}}
 		}
+		// Harness context tags arrive split over token deltas: strip them
+		// across events, before the joiner or anything else reads the text.
+		evs = tags.stripStream(evs)
 		for _, ev := range evs {
 			// A live rate-limit report keeps the usage card current without
 			// probing the usage endpoint. Read before any turn handling: it
@@ -1584,7 +1607,11 @@ func (a *Agent) run(ctx context.Context) {
 				joiner.turnEnded()
 			}
 			if ev.Type == event.TextDelta {
-				ev.Text = joiner.breakBefore(ev.Text) + ev.Text
+				ev.Text = joiner.join(ev.Text)
+				if ev.Text == "" {
+					// Only newlines so far: held until text follows them.
+					continue
+				}
 			}
 			if countsAsProduced(ev) {
 				produced = true
@@ -1921,9 +1948,9 @@ func exitSignalNote(sig, wickCause string) string {
 	if sig == "" && wickCause == "" {
 		return ""
 	}
-	who := "dihentikan dari luar wick (bukan Stop/Kill wick): tidak ada Stop/Kill dari wick yang tercatat"
+	who := "stopped from outside wick (not a wick Stop/Kill): no Stop/Kill from wick was recorded"
 	if wickCause != "" {
-		who = "dihentikan oleh wick: " + wickCause
+		who = "stopped by wick: " + wickCause
 	}
 	if sig == "" {
 		return who
@@ -2113,6 +2140,18 @@ func (a *Agent) procBusy() bool {
 	a.mu.Unlock()
 	b, ok := proc.(BusyReporter)
 	return ok && b.Busy()
+}
+
+// turnTimedOut reports a foreground turn whose silence reached the configured
+// ceiling even though its provider still claims to be busy. Background work
+// and foreground tools are excluded: the latter stops the idle timer, and the
+// former is allowed to await its later report.
+func (a *Agent) turnTimedOut() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ceiling := a.cfg.TurnIdleTimeout
+	return a.turnOpen && !a.bgPending && ceiling > a.cfg.IdleTimeout &&
+		!a.lastOutput.IsZero() && time.Since(a.lastOutput) >= ceiling
 }
 
 // turnWait is how much longer a silent stream may stay silent before the

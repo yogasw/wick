@@ -284,6 +284,9 @@ type ConnectorAccount struct {
 	//
 	// Example: {"send_message":false,"get_channel_history":true}
 	OpOverrides string `gorm:"type:text;default:''"`
+	// HealthDisabledOps holds only this credential's failing health checks (op key to reason).
+	// Empty means unchecked; a successful check stores an empty JSON object.
+	HealthDisabledOps string `gorm:"type:text;default:''"`
 	// AuthError is the last call's auth failure on this account (token
 	// revoked, refresh refused), so the UI can ask for a reconnect before
 	// the next call fails too. Cleared by a reconnect or a call that works.
@@ -369,7 +372,12 @@ type ConnectorOpPref struct {
 	Note         string `gorm:"type:text"`
 	// Keywords is a comma-separated list of extra words wick_search should
 	// match this op on ("revert, undo deploy").
-	Keywords  string `gorm:"type:text"`
+	Keywords string `gorm:"type:text"`
+	// Track is a JSON connector.Track: the op starts long-running work and
+	// wick follows it after a successful agent call (checklist item + one
+	// message when it ends). Overrides the op's code default. "" = use the
+	// code default (if any).
+	Track     string `gorm:"type:text"`
 	UpdatedBy string `gorm:"type:text"`
 	UpdatedAt time.Time
 }

@@ -26,6 +26,7 @@ const (
 	ScopeHostConfigReadSecret = "config.read_secret"
 	ScopeHostConnectorsRead   = "connectors.read"
 	ScopeHostConnectorsExec   = "connectors.execute"
+	ScopeHostConnectorsUnmask = "connectors.unmask"
 	ScopeHostRestRead         = "rest.read"
 	ScopeHostRestWrite        = "rest.write"
 	ScopeHostDBRead           = "db.read"
@@ -90,6 +91,7 @@ var HostScopes = []HostScope{
 	{Name: ScopeHostConfigReadSecret, Label: "Read other secrets", Description: "Read the declared secret config values of other owners (needs config.read_other too).", Sensitive: true, Resource: HostResourceConfig},
 	{Name: ScopeHostConnectorsRead, Label: "List connector instances", Description: "List the connector instances the acting user can see.", DefaultAllow: true},
 	{Name: ScopeHostConnectorsExec, Label: "Run connector operations", Description: "Run the declared connector operations as the acting user.", DefaultAllow: true, Resource: HostResourceConnectors},
+	{Name: ScopeHostConnectorsUnmask, Label: "Read connector results unmasked", Description: "Receive the results of the declared connector operations with their wick_enc_ values decoded (needs connectors.execute too). The plugin sees the plaintext; what it returns to an agent is masked again.", Sensitive: true, Resource: HostResourceConnectors},
 	{Name: ScopeHostRestRead, Label: "Read wick API", Description: "Call the declared GET paths of wick's REST API as the acting user.", DefaultAllow: true, Resource: HostResourceRest},
 	{Name: ScopeHostRestWrite, Label: "Change via wick API", Description: "Call the declared POST/PUT/PATCH/DELETE paths of wick's REST API as the acting user.", Destructive: true, Resource: HostResourceRest},
 	{Name: ScopeHostDBRead, Label: "Read wick database", Description: "Run read-only SQL against the declared tables.", Resource: HostResourceDB},

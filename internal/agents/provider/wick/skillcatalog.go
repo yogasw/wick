@@ -2,6 +2,7 @@ package wick
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -38,8 +39,12 @@ const builtinTag = "[built-in]"
 // skillCatalog returns a markdown catalog block for the system prompt, or ""
 // when there are no skills. Each line: name — description  (path/SKILL.md).
 // Prefers the wick copy's path so the read target is one the agent can reach.
-func skillCatalog() string {
-	skills := skillsync.ListSkills()
+// skip names skills a Team agent has switched off; they are left out unless
+// wick cannot work without them (skillsync.IsRequiredSkill).
+func skillCatalog(skip ...string) string {
+	skills := slices.DeleteFunc(skillsync.ListSkills(), func(s skillsync.SkillInfo) bool {
+		return slices.Contains(skip, s.Name) && !skillsync.IsRequiredSkill(s.Name)
+	})
 	if len(skills) == 0 {
 		return ""
 	}

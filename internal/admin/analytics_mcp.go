@@ -8,6 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yogasw/wick/internal/agents/project"
+	"github.com/yogasw/wick/internal/agents/session"
+	"github.com/yogasw/wick/internal/agents/skillsync"
+	"github.com/yogasw/wick/internal/agents/store"
 	"github.com/yogasw/wick/internal/agents/usagereport"
 )
 
@@ -190,5 +194,106 @@ func (h *Handler) resolvePeople(ctx context.Context, q url.Values) url.Values {
 		out[k] = v
 	}
 	out.Set("people", strings.Join(ids, ","))
+	return out
+}
+
+// UsageSkills is the skill-use report: per skill (or per agent, per
+// person with q["group_by"]) how often it was loaded, in how many
+// sessions, by how many agents and for how many people, plus every
+// installed skill nobody used in the window. q["agent"] narrows to one
+// agent (project id or name).
+func (h *Handler) UsageSkills(ctx context.Context, q url.Values) (any, error) {
+	agent, exact := skillsScope(q, sessionProject)
+	q = h.resolvePeople(ctx, q)
+	win, sc := h.ledgerQuery(q)
+	installed := installedSkills(skillsync.ListSkills())
+	if agent != "" {
+		// A project id: that agent's own skills are available to it too.
+		if dir, err := project.ResolvePath(agentsLayout, agent); err == nil {
+			installed = append(installed, projectSkills(skillsync.ListProjectSkills(dir))...)
+		}
+	}
+	return h.ledger().Skills(win, sc, usagereport.SkillsOptions{
+		GroupBy:    strings.TrimSpace(q.Get("group_by")),
+		Agent:      agent,
+		AgentExact: exact,
+		Installed:  installed,
+	})
+}
+
+// AgentSkillUses is one agent's skill uses over all time, keyed by skill
+// name: the usage column of the agent's Settings › Skills and skills_get.
+// projectID is the agent's project, matched exactly.
+func (h *Handler) AgentSkillUses(_ context.Context, projectID string) (map[string]usagereport.SkillRow, error) {
+	rep, err := h.ledger().Skills(usagereport.ParseWindow("all", time.Now()), usagereport.Scope{},
+		usagereport.SkillsOptions{Agent: projectID, AgentExact: true})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]usagereport.SkillRow, len(rep.Rows))
+	for _, r := range rep.Rows {
+		out[r.Key] = r
+	}
+	return out, nil
+}
+
+// skillsScope applies the gate's self scope (scope_* keys, set by the
+// wick manager connector for a non-admin caller, never by the caller).
+// From an agent session the report is that agent's project, every
+// session of it, whoever asked — and only it, whatever agent was passed.
+// Without one it stays the person's own conversations. An admin's agent
+// filter passes through as given.
+func skillsScope(q url.Values, projectOf func(sessionID string) string) (agent string, exact bool) {
+	agent = strings.TrimSpace(q.Get("agent"))
+	if q.Get("scope_self") != "1" {
+		return agent, false
+	}
+	if sid := q.Get("scope_session"); sid != "" {
+		if pid := projectOf(sid); pid != "" {
+			q.Del("people")
+			return pid, true
+		}
+	}
+	q.Set("people", q.Get("scope_user"))
+	return agent, false
+}
+
+// sessionProject is the project an agent session runs in, "" when the
+// session is unknown or outside any project.
+func sessionProject(sessionID string) string {
+	if sessionID == "" {
+		return ""
+	}
+	s, err := session.Load(agentsLayout, sessionID)
+	if err != nil {
+		return ""
+	}
+	return s.Meta.ProjectID
+}
+
+// projectSkills labels a project's own skills by provider folder.
+func projectSkills(list []skillsync.ProjectSkill) []usagereport.InstalledSkill {
+	out := make([]usagereport.InstalledSkill, 0, len(list))
+	for _, s := range list {
+		out = append(out, usagereport.InstalledSkill{Name: s.Name, Source: store.SkillSourceProject + ":" + s.Provider})
+	}
+	return out
+}
+
+// installedSkills is the wick_skill_list catalog as never-used candidates:
+// skill folders only (a loose README is not a skill), shipped ones marked
+// builtin.
+func installedSkills(list []skillsync.SkillInfo) []usagereport.InstalledSkill {
+	out := make([]usagereport.InstalledSkill, 0, len(list))
+	for _, s := range list {
+		if !s.IsDir || s.Name == "" {
+			continue
+		}
+		src := store.SkillSourceGlobal
+		if s.Builtin {
+			src = store.SkillSourceBuiltin
+		}
+		out = append(out, usagereport.InstalledSkill{Name: s.Name, Source: src})
+	}
 	return out
 }

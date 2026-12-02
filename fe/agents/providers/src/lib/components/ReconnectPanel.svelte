@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { Button, Select, SavedResetsSection } from "@wick-fe/common-ui";
   import { seedUsage } from "@wick-fe/common-ui/usage";
-  import { toastError, toastWarn } from "@wick-fe/common-stores";
+  import { toastError, toastOk, toastWarn } from "@wick-fe/common-stores";
   import {
     apiLoginTTYStatus,
     apiLoginTTYUsage,
@@ -14,6 +14,7 @@
     prettyPlan,
     validTime,
     apiLoginTTYLogout,
+    apiLoginTTYRecheck,
     apiSetAPIKey,
     type LoginTTYStatus,
     type LoginTTYSession,
@@ -264,6 +265,23 @@
     }
   }
 
+  let recheckingAcct = $state("");
+  async function recheckAccount(accountId: string) {
+    recheckingAcct = accountId;
+    try {
+      const r = await apiLoginTTYRecheck(base, type, name, accountId);
+      await refresh();
+      if (r.account?.status === "disabled") toastError("Account disabled", r.account.disabledCause || "log in again");
+      else if (r.usageError) toastWarn(r.cleared ? "Block cleared, usage not refreshed" : "Usage not refreshed", r.usageError);
+      else toastOk(r.cleared ? "Block cleared — account usable again" : "Account is usable (it was not blocked)");
+    } catch (e) {
+      toastError("Re-check failed", e instanceof Error ? e.message : String(e));
+      await refresh().catch(() => {});
+    } finally {
+      recheckingAcct = "";
+    }
+  }
+
   async function saveAPIKey(remove = false) {
     if (!apiKeyProvider) return;
     apiKeyBusy = true;
@@ -440,6 +458,8 @@
           onAdd={() => void reconnect()}
           onRemove={(prov, id) => void logoutProvider(prov, id)}
           perAccount={type === "opencode"}
+          onRecheck={type === "omp" ? (id) => void recheckAccount(id) : undefined}
+          rechecking={recheckingAcct}
         >
           {#snippet note()}
             {#if type === "omp"}

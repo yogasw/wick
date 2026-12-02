@@ -33,7 +33,7 @@ func instanceTag(c *connector.Ctx) string {
 }
 
 // ownsSession reports whether a session id was opened by this instance. All
-// instances share one session dir (and its cap), so session_list filters on it
+// instances share one session dir; the cap and session_list filter on it
 // to keep one instance's panel from showing another engine's browsers.
 func ownsSession(c *connector.Ctx, id string) bool {
 	return strings.HasPrefix(id, instanceTag(c)+"-")

@@ -311,6 +311,18 @@ func TestToolStatusLabel(t *testing.T) {
 		{"empty tool falls back to Working", "", ``, statusLabelWorking},
 		{"unknown mcp tool", "mcp__foo__bar", `{}`, "Running mcp__foo__bar"},
 		{"bad json falls back", "Read", `{not json`, "Reading"},
+		// Non-claude providers name tools and arguments differently.
+		{"omp write", "write", `{"path":"src/app.go","content":"x"}`, "Editing app.go"},
+		{"omp edit", "edit", `{"path":"a/b.ts","old_string":"a","new_string":"b"}`, "Editing b.ts"},
+		{"omp read", "read", `{"path":"/x/notes.md"}`, "Reading notes.md"},
+		{"omp bash", "bash", `{"command":"ls -la"}`, "Running: ls -la"},
+		{"omp grep", "grep", `{"pattern":"TODO"}`, "Searching: TODO"},
+		{"omp task", "task", `{"description":"scan repo"}`, "Delegating: scan repo"},
+		{"omp todo", "todo", `{}`, "Updating plan"},
+		{"codex exec_command", "exec_command", `{"cmd":"go test ./..."}`, "Running: go test ./..."},
+		{"codex shell argv", "shell", `{"command":["git","status"]}`, "Running: git status"},
+		{"opencode edit", "edit", `{"filePath":"pkg/x.go"}`, "Editing x.go"},
+		{"omp mcp keeps name", "mcp__wick_execute", `{}`, "Running mcp__wick_execute"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -635,7 +647,43 @@ func TestDashboardURL(t *testing.T) {
 
 	// Neither: a short plain line, no config jargon.
 	s.pubURL = ""
-	if got = s.dashboardURL("T123"); !strings.Contains(got, "belum diatur") {
+	if got = s.dashboardURL("T123"); !strings.Contains(got, "not set") {
 		t.Errorf("expected the unset message, got %q", got)
+	}
+}
+
+// A Team agent's session links to the Team app; anything else keeps the
+// sessions page.
+func TestDashboardURLTeamSession(t *testing.T) {
+	prevURL, prevTeam := appURL, teamSessionPath
+	t.Cleanup(func() { appURL, teamSessionPath = prevURL, prevTeam })
+
+	SetAppURL(func() string { return "https://app.example.com" })
+	SetTeamSessionPath(func(id string) string {
+		if id == "agent-chat" {
+			return "/tools/agents/team/franky?session=agent-chat"
+		}
+		return ""
+	})
+	s := &Channel{}
+	if got, want := s.dashboardURL("agent-chat"), "<https://app.example.com/tools/agents/team/franky?session=agent-chat|Open this chat in Team>"; got != want {
+		t.Errorf("team: got %q want %q", got, want)
+	}
+	if got, want := s.dashboardURL("T123"), "<https://app.example.com/tools/agents/sessions/T123|Open session in the dashboard>"; got != want {
+		t.Errorf("plain: got %q want %q", got, want)
+	}
+}
+
+// !help is wick's own reply, in English like every other meta-command.
+func TestMetaHelpTextEnglish(t *testing.T) {
+	for _, w := range []string{"*Commands*", "`!link`", "`!status`", "`!help`", "goes to the agent as usual"} {
+		if !strings.Contains(metaHelpText, w) {
+			t.Errorf("help text misses %q", w)
+		}
+	}
+	for _, w := range []string{"Perintah", "daftar ini", "seperti biasa"} {
+		if strings.Contains(metaHelpText, w) {
+			t.Errorf("help text still has Indonesian %q", w)
+		}
 	}
 }

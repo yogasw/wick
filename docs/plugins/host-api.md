@@ -53,6 +53,7 @@ decision when no admin has touched the scope; *declaration* is the
 | `config.read_secret` | `GetConfig` for another owner's **secret** (needs `config.read_other` too) | **OFF** | sensitive | `config` |
 | `connectors.read` | `ListConnectorInstances` (`GET /api/connectors`) | allow | – | – |
 | `connectors.execute` | `ExecuteConnector` (`POST /api/connectors/execute`) | allow | per op (follows the op's destructive flag) | `connectors` |
+| `connectors.unmask` | `ExecuteConnector` result with its `wick_enc_` values decoded (acting user's key), for the declared ops only; needs `connectors.execute` | **OFF** | sensitive | `connectors` |
 | `rest.read` | `Rest` with GET/HEAD (`ANY /api/rest/<wick path>`) | allow | – | `rest` |
 | `rest.write` | `Rest` with POST/PUT/PATCH/DELETE | **OFF** | destructive | `rest` |
 | `db.read` | `Query` (`POST /api/query`, `write=false`) | **OFF** | – | `db` |

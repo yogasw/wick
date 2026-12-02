@@ -42,6 +42,11 @@ type Config struct {
 	// Self-update toggle.
 	AutoUpdate bool `json:"auto_update"`
 
+	// SwapWaitFor lists the kinds of running work a binary swap waits for
+	// (keys of upgrade.SwapGroups). Nil = never saved, use the default
+	// (agents only); an empty list = wait for none of them.
+	SwapWaitFor *[]string `json:"swap_wait_for,omitempty"`
+
 	// Port overrides the HTTP listen port. 0 = use env PORT or default 9425.
 	// Set this in config.json to pin a custom port without touching .env.
 	Port int `json:"port,omitempty"`
@@ -285,6 +290,10 @@ type ProviderInstance struct {
 	IdleCompactScope string `json:"idle_compact_scope,omitempty"`
 	IdleCompactMatch string `json:"idle_compact_match,omitempty"`
 
+	// StripTags lists extra harness context tags, one per line, removed
+	// from assistant output (provider.StripTagList).
+	StripTags string `json:"strip_tags,omitempty"`
+
 	// AuthFrom (omp/opencode) names another instance of the same type whose
 	// login this one uses; empty = its own login. See provider/authshare.go.
 	AuthFrom string `json:"auth_from,omitempty"`
@@ -376,6 +385,9 @@ type FailoverConfig struct {
 type FailoverTarget struct {
 	Instance string `json:"instance"`
 	ModelID  string `json:"model_id,omitempty"`
+	// Effort is the reasoning effort this target runs with ("" = its
+	// model default); it must be offered by Instance + ModelID.
+	Effort string `json:"effort,omitempty"`
 }
 
 // WickModel is one registered custom model on the wick provider.

@@ -643,7 +643,7 @@ func TestMultiActionStopsAfterFailure(t *testing.T) {
 	if len(e.cat.runs) != 1 {
 		t.Fatalf("runs = %+v, the second action must not run after the first failed", e.cat.runs)
 	}
-	if out.Items[1].Status != ItemError || !strings.Contains(out.Items[1].Error, "skipped") {
+	if out.Items[1].Status != ItemSkipped || !strings.Contains(out.Items[1].Error, "skipped") {
 		t.Fatalf("second item = %+v", out.Items[1])
 	}
 	if out.Status != StatusDone {
@@ -680,7 +680,7 @@ func TestDeniedEarlierActionSkipsLaterOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(e.cat.runs) != 0 || out.Items[1].Status != ItemError {
+	if len(e.cat.runs) != 0 || out.Items[1].Status != ItemSkipped {
 		t.Fatalf("runs %+v item %+v", e.cat.runs, out.Items[1])
 	}
 }
@@ -702,5 +702,19 @@ func TestHoldsConnectorWhileWaiting(t *testing.T) {
 	}
 	if e.svc.HoldsConnector(ctx, "sess-1", "c-notes") {
 		t.Fatal("a decided action no longer holds its connector")
+	}
+}
+
+func TestTargetSummaryNamesRepositoryBeforeTitle(t *testing.T) {
+	got := targetSummary(map[string]any{
+		"workspace": "acme", "repo_slug": "widget-api", "source_branch": "fix/a",
+		"destination_branch": "main", "title": "fix: something", "description": "long text",
+	})
+	want := "workspace=acme · repo_slug=widget-api · source_branch=fix/a · destination_branch=main"
+	if got != want {
+		t.Fatalf("summary = %q, want %q", got, want)
+	}
+	if got := targetSummary(map[string]any{"title": "hello", "text": "x"}); got != "title=hello" {
+		t.Fatalf("title-only summary = %q", got)
 	}
 }

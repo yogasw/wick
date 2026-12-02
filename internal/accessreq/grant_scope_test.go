@@ -126,6 +126,23 @@ func TestAskedByRecordedAndInScript(t *testing.T) {
 	}
 }
 
+func TestAskedByReachesApproverScript(t *testing.T) {
+	e := newEnv(t)
+	v := e.create(t, act("c-notes", "update_page", map[string]any{"page_id": "p1"}))
+	req, items, err := e.svc.store.request(context.Background(), v.ID)
+	if err != nil || len(items) == 0 {
+		t.Fatalf("items = %v, %v", items, err)
+	}
+	a := e.svc.actionOfItem(context.Background(), req, items[0])
+	if a.AskedBy == nil || a.AskedBy.ID != "U-TEST-1" {
+		t.Fatalf("decision-time action lost the requester: %+v", a.AskedBy)
+	}
+	r, _ := scriptInput(a, nil)["requester"].(map[string]any)
+	if r["id"] != "U-TEST-1" {
+		t.Fatalf("requester = %v", r)
+	}
+}
+
 func TestApproversText(t *testing.T) {
 	only := approverRule{doc: RuleDoc{Approvers: ApproversOnly, ApproversLabel: "members of @ops"}}
 	add := approverRule{doc: RuleDoc{Approvers: ApproversAdd, ApproversLabel: "the on-call"}}

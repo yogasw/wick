@@ -78,7 +78,7 @@ type Config struct {
 
 	// Live-session mode (session_open / session_list / tab_* / session_close).
 	SessionDir      string `wick:"group=Live sessions|Persistent-browser mode: where sessions are stored and how many may run.|collapsed;desc=Directory where live-session metadata, browser profiles, and downloaded engines (e.g. cloakbrowser) are stored. Live browsers survive plugin restarts via these files. Default: the plugin's persistent data dir under the app tree (~/.<app>/plugins/playwright_browser), set this only to override that location."`
-	MaxLiveSessions int    `wick:"default=1;group=Live sessions;desc=Maximum persistent browsers alive at once (session_open cap). Guards RAM. Set 0 for unlimited. Default 1."`
+	MaxLiveSessions int    `wick:"default=1;group=Live sessions;desc=Maximum persistent browsers this instance may keep alive at once (session_open cap). Each instance has its own cap. Guards RAM. Set 0 for unlimited. Default 1."`
 	// MaxTabsPerSession caps tabs within one session. Default 1 (single-tab):
 	// extra tabs each hold a live page in RAM, so multi-tab is opt-in. Raise it
 	// to allow parallel tabs; 0 = unlimited. tab_new is rejected past the cap.
@@ -109,6 +109,13 @@ type Config struct {
 	// LockedProfiles guards logins that are costly to redo (a scanned QR, a
 	// 2FA device): profile_delete refuses these names outright.
 	LockedProfiles string `wick:"group=Live sessions;desc=Comma-separated profile names that profile_delete refuses to remove, so a hard-won login cannot be wiped by an agent. Example: wa-test, meta-admin. Clear the name here first to delete it."`
+	// ReservedProfiles keeps a profile on its own instance: this instance
+	// refuses to open it, so its sessions never compete with that instance's
+	// cap (e.g. a WhatsApp test profile on a dedicated instance).
+	ReservedProfiles string `wick:"group=Live sessions;desc=Comma-separated profile names this instance refuses to open because they belong to another instance. Example: wa-test on the general instance when a dedicated WhatsApp instance holds it."`
+	// EvictIdleMin frees a slot when the cap is full instead of making the
+	// caller wait out a long profile timeout behind a forgotten browser.
+	EvictIdleMin int `wick:"number;default=5;group=Live sessions;desc=When this instance's session cap is full, a session of this instance idle at least this many minutes is closed to make room for the new one. 0 = never, wait for the idle timeout. Default 5."`
 
 	// InProcessIframes keeps cross-origin iframes in the page's own renderer.
 	// With site isolation on, such an iframe is a separate target (OOPIF); a
@@ -391,7 +398,7 @@ func Module() connector.Module {
 				connector.Op(
 					"session_list",
 					"List Live Sessions",
-					"List this instance's live sessions with their open tabs (index, url, title), how long it has been idle (idle_seconds), and how long until it auto-closes (auto_close_in_seconds). Dead sessions are swept automatically. Call this before session_open to reuse an existing session, or to decide between closing one now and waiting for it to expire. Sessions of other instances are not listed but share the cap, others_live counts them.",
+					"List this instance's live sessions with their open tabs (index, url, title), how long it has been idle (idle_seconds), and how long until it auto-closes (auto_close_in_seconds). Dead sessions are swept automatically. Call this before session_open to reuse an existing session, or to decide between closing one now and waiting for it to expire. Listing does not count as activity (it never resets the idle clock). Each instance has its own cap; sessions of other instances are not listed, others_live counts them.",
 					sessionListInput{},
 					sessionListOp, wickdocs.Docs{},
 				),

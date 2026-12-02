@@ -122,7 +122,10 @@ type Handler struct {
 	// Nil when unwired — the picker stays hidden and the endpoint refuses.
 	workflowOwner WorkflowOwnerWriter
 	skillsDB      SkillLister
-	dataTables    DataTableLister // optional; wired post-construction via SetDataTables
+	// agentAccess lists Team agents' connector access for usage_connectors
+	// (SetAgentAccess); nil = the report has no per-agent access lists.
+	agentAccess AgentAccessLister
+	dataTables  DataTableLister // optional; wired post-construction via SetDataTables
 	// schedules + projectNames back /admin/schedule, where the identity a
 	// scheduled fire runs as is inspected and changed. Optional: nil renders
 	// the page as "scheduling is not configured".
@@ -295,6 +298,7 @@ func (h *Handler) Register(mux *http.ServeMux, sessionMidd *login.Middleware) {
 	mux.Handle("POST /admin/advanced/software-update/swap", admin(h.systemSwapNow))
 	mux.Handle("POST /admin/advanced/software-update/restart", admin(h.systemRestartNow))
 	mux.Handle("POST /admin/advanced/software-update/auto-update", admin(h.systemSetAutoUpdate))
+	mux.Handle("POST /admin/advanced/software-update/swap-wait-for", admin(h.systemSetSwapWaitFor))
 
 	// Variables (app-level configs)
 	mux.Handle("GET /admin/variables", admin(h.variablesPage))

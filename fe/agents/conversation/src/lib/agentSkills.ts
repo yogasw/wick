@@ -33,3 +33,14 @@ export function createSkillPrompt(localDir: string): string {
     "and the steps, then tell me the path. Keep it to this project — do not write to any global skills folder."
   );
 }
+
+/** "3 uses · last used 30 Nov 2026": the usage line of a skill row. */
+export function skillUsage(s: Pick<AgentSkill, "uses" | "last_used">): string {
+  const n = s.uses ?? 0;
+  const parts = [`${n} ${n === 1 ? "use" : "uses"}`];
+  const d = s.last_used ? new Date(s.last_used) : null;
+  if (d && !Number.isNaN(d.getTime())) {
+    parts.push(`last used ${d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}`);
+  }
+  return parts.join(" · ");
+}

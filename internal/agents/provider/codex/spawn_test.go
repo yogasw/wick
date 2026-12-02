@@ -146,6 +146,20 @@ func TestSpawnerArgv(t *testing.T) {
 			},
 		},
 		{
+			name:    "bypass pins approval_policy never over AskForApproval",
+			spawner: Spawner{BypassPermissions: true, AskForApproval: "on-request"},
+			opt:     provider.SpawnOptions{Workspace: t.TempDir()},
+			wantArgs: []string{
+				"exec",
+				"--json",
+				"--skip-git-repo-check",
+				"-c", "features.multi_agent=false",
+				"--sandbox", "danger-full-access",
+				"-c", `approval_policy="never"`,
+			},
+			wantNoFlag: "--ask-for-approval",
+		},
+		{
 			name:    "opt.ExtraArgs (instance config) forwarded",
 			spawner: Spawner{},
 			opt: provider.SpawnOptions{
@@ -250,5 +264,30 @@ func TestSpawnerArgv_SkillsDir(t *testing.T) {
 	}
 	if !sawAddDir {
 		t.Errorf("argv missing --add-dir %s\n  got: %v", skills, got)
+	}
+}
+
+// TestApplyHookConfig_BypassRemovesGate: in bypass mode the gate hook is
+// never installed, even when the instance asks for PreToolUse, and a hook
+// left by an earlier gate-on spawn is removed.
+func TestApplyHookConfig_BypassRemovesGate(t *testing.T) {
+	ws := t.TempDir()
+	inst := &provider.Instance{Hooks: map[string]provider.HookInstanceConfig{
+		provider.HookEventPreToolUse: {Enabled: true},
+	}}
+	opt := provider.SpawnOptions{Workspace: ws, Instance: inst, GateBinary: "/bin/true"}
+	hookPath := filepath.Join(ws, ".codex", "hooks.json")
+
+	if !(Spawner{}).applyHookConfig(opt) {
+		t.Fatal("gate-on spawn should install the hook")
+	}
+	if _, err := os.Stat(hookPath); err != nil {
+		t.Fatalf("hook file missing after gate-on spawn: %v", err)
+	}
+	if (Spawner{BypassPermissions: true}).applyHookConfig(opt) {
+		t.Fatal("bypass spawn must not report the gate active")
+	}
+	if _, err := os.Stat(hookPath); !os.IsNotExist(err) {
+		t.Fatalf("bypass spawn should remove the hook file, stat err = %v", err)
 	}
 }

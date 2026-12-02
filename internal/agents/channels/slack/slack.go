@@ -377,6 +377,8 @@ type Channel struct {
 	bgTick      time.Duration
 
 	cfgMu     sync.Mutex
+	cfgCards  map[string]cfgCardRef // open Fill in cards by "session|instance"; guarded by cfgMu
+	cfgClosed map[string]bool       // ts of Fill in cards already closed; guarded by cfgMu
 	cfg       agentconfig.SlackChannelConfig
 	pubURL    string
 	api       *slackgo.Client
@@ -505,6 +507,9 @@ type Channel struct {
 	// commands, view submissions, …). nil when no workflow router is
 	// attached; channel-only deployments leave it nil with no overhead.
 	workflowEmit WorkflowEventSink
+	// workflowWants says whether an enabled workflow listens to an event
+	// (SetWorkflowWants); nil = no.
+	workflowWants func(event string) bool
 
 	// halted is set by Stop (the instance is being retired: switched
 	// off, removed) and cleared only by Start; Reload and the watchdog
@@ -1734,14 +1739,17 @@ var socketAckTimeout = 2 * time.Second
 
 // ack answers a socket request on the client currently in use; serve swaps
 // the client when it reconnects, so it is read under cfgMu.
-func (s *Channel) ack(evt socketmode.Event) {
+func (s *Channel) ack(evt socketmode.Event) { s.ackWith(evt, nil) }
+
+// ackWith answers a socket request with a payload (nil = empty ack).
+func (s *Channel) ackWith(evt socketmode.Event, payload any) {
 	s.cfgMu.Lock()
 	socket := s.socket
 	s.cfgMu.Unlock()
 	if socket != nil && evt.Request != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), socketAckTimeout)
 		defer cancel()
-		if err := socket.AckCtx(ctx, evt.Request.EnvelopeID, nil); err != nil {
+		if err := socket.AckCtx(ctx, evt.Request.EnvelopeID, payload); err != nil {
 			log.Warn().Str("channel", "slack").Str("bot", s.logBot()).Err(err).Msg("socket ack not queued")
 		}
 	}
@@ -1758,11 +1766,15 @@ func (s *Channel) handleSocketEvent(ctx context.Context, evt socketmode.Event) {
 		}
 		s.handleEventsAPI(ctx, apiEvent)
 	case socketmode.EventTypeInteractive:
-		s.ack(evt)
 		cb, ok := evt.Data.(slackgo.InteractionCallback)
 		if !ok {
+			s.ack(evt)
 			return
 		}
+		// Most interactions ack empty; an access-request submit answers in
+		// the ack itself (a validation error, or "saving…" in place of the
+		// modal) so the approver is never left looking at nothing.
+		s.ackWith(evt, accessSubmitAck(cb))
 		go s.handleInteraction(ctx, cb)
 	case socketmode.EventTypeSlashCommand:
 		// Slash commands need an immediate ack so the user doesn't see
@@ -1798,11 +1810,15 @@ func (s *Channel) handleSocketEvent(ctx context.Context, evt socketmode.Event) {
 	}
 }
 
-// handleSlashCommand fires the workflow trigger for a slash command.
-// The Slack channel itself has no agent-session role for slash
-// commands — they exist purely to be workflow-driven.
+// handleSlashCommand fires the workflow trigger for a slash command,
+// unless the bot's Shortcuts setting maps it to a built-in action.
 func (s *Channel) handleSlashCommand(ctx context.Context, cmd slackgo.SlashCommand) {
 	defer agentchannels.RecoverPanic("slack", "slash command")
+	// A command mapped in the bot's Shortcuts setting is handled here
+	// (session_secret.go) instead of firing a workflow.
+	if s.handleSecretShortcut(ctx, cmd.Command, cmd.TriggerID, cmd.UserID, cmd.ChannelID, "") {
+		return
+	}
 	s.emitWorkflow(ctx, "command", map[string]any{
 		"user":         cmd.UserID,
 		"command":      cmd.Command,
@@ -1958,6 +1974,9 @@ func (s *Channel) handleEventsAPI(ctx context.Context, outer slackevents.EventsA
 				"event_key":    slackEventKey(ev.Channel, ev.TimeStamp),
 			}
 			s.emitWorkflow(ctx, "message", msgPayload)
+			// "approve" typed under an open access card does nothing:
+			// tell the person (only them) to use the button.
+			go s.nudgeTypedApprove(context.WithoutCancel(ctx), ev.Channel, ev.ThreadTimeStamp, ev.TimeStamp, ev.User, ev.Text)
 			// A top-level post (no parent thread_ts, or thread_ts == its own
 			// ts) STARTS a thread. Fire the separate thread_started event so
 			// workflows can trigger on new threads only, not replies. Same
@@ -2020,9 +2039,11 @@ func (s *Channel) handleEventsAPI(ctx context.Context, outer slackevents.EventsA
 			s.handleAgentSessionStopped(ctx, ev)
 		case *slackevents.ReactionAddedEvent:
 			slackremote.Shared.DispatchReaction(ev.Item.Channel, ev.Item.Timestamp, ev.User, ev.Reaction, true)
+			go s.emitReactionWorkflow(context.WithoutCancel(ctx), "reaction", ev.User, ev.ItemUser, ev.Reaction, ev.Item.Channel, ev.Item.Timestamp, true)
 			s.handleReactionAdded(ctx, ev)
 		case *slackevents.ReactionRemovedEvent:
 			slackremote.Shared.DispatchReaction(ev.Item.Channel, ev.Item.Timestamp, ev.User, ev.Reaction, false)
+			go s.emitReactionWorkflow(context.WithoutCancel(ctx), "reaction_removed", ev.User, ev.ItemUser, ev.Reaction, ev.Item.Channel, ev.Item.Timestamp, false)
 			s.handleReactionRemoved(ev)
 		}
 	}
@@ -2643,7 +2664,13 @@ func (s *Channel) handleMessage(ctx context.Context, ev *slackevents.MessageEven
 	// A whitelisted bot has no wick account behind it, so it is not
 	// mapped: its turns run as the channel owner (see callerUserID below).
 	if !fromBot {
-		if msg := s.checkSenderIdentity(ev.User); msg != "" {
+		if msg := s.checkSenderIdentity(ev.User); msg == identitySilentDrop {
+			log.Debug().Str("channel", "slack").
+				Str("user", ev.User).
+				Str("slack_channel", ev.Channel).
+				Msg("sender has no email (bot/app), ignoring message")
+			return
+		} else if msg != "" {
 			log.Warn().Str("channel", "slack").
 				Str("user", ev.User).
 				Str("slack_channel", ev.Channel).
@@ -4889,12 +4916,38 @@ func (s *Channel) handleInteraction(ctx context.Context, cb slackgo.InteractionC
 		s.handleAccessSubmit(ctx, cb)
 		return
 	}
+	// Session secrets (session_secret.go): the modal's save, and a message
+	// shortcut mapped to it in the bot's Shortcuts setting.
+	if cb.Type == slackgo.InteractionTypeViewSubmission && cb.View.CallbackID == secretCallback {
+		s.handleSecretSubmit(ctx, cb)
+		return
+	}
+	if cb.Type == slackgo.InteractionTypeViewSubmission && cb.View.CallbackID == cfgSaveCallback {
+		s.handleConfigSubmit(ctx, cb)
+		return
+	}
+	if cb.Type == slackgo.InteractionTypeMessageAction &&
+		s.handleSecretShortcut(ctx, cb.CallbackID, cb.TriggerID, cb.User.ID, cb.Channel.ID, threadOf(cb)) {
+		return
+	}
 	if len(cb.ActionCallback.BlockActions) == 0 {
 		return
 	}
 	action := cb.ActionCallback.BlockActions[0]
+	if cb.View.ID != "" && (strings.HasPrefix(action.BlockID, accessItemBlockPfx) || action.BlockID == accessAllBlock) {
+		s.handleAccessPick(ctx, cb)
+		return
+	}
 	if action.BlockID == accessBlockID {
 		s.handleAccessClick(ctx, cb, action)
+		return
+	}
+	if action.BlockID == cfgCardBlockID && action.ActionID == cfgFillAction {
+		s.handleConfigFill(ctx, cb, action)
+		return
+	}
+	if action.BlockID == cfgCardBlockID && action.ActionID == cfgCancelAction {
+		s.handleConfigCancel(ctx, cb, action)
 		return
 	}
 	if action.BlockID == cardBlockID {
@@ -5158,37 +5211,67 @@ func toolStatusLabel(toolName, toolInput string) string {
 		return verb
 	}
 
+	// first returns the first non-empty field among keys: providers name
+	// the same argument differently (claude file_path, omp/codex path,
+	// opencode filePath; codex cmd).
+	first := func(keys ...string) string {
+		for _, k := range keys {
+			if v := str(k); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	fileVerb := func(verb string) string {
+		if f := base(first("file_path", "path", "filePath", "notebook_path")); f != "" {
+			return verb + " " + f
+		}
+		return verb
+	}
+
+	// Claude-only names first, then the provider-neutral family, so omp's
+	// "write", codex's "exec_command" and opencode's "edit" read the same
+	// as claude's Write / Bash / Edit.
 	switch toolName {
-	case "Bash":
-		return withSummary("Running", str("command"))
-	case "Read":
-		if f := base(str("file_path")); f != "" {
-			return "Reading " + f
-		}
-		return "Reading"
-	case "Edit", "Write", "NotebookEdit":
-		if f := base(str("file_path")); f != "" {
-			return "Editing " + f
-		}
-		return "Editing"
-	case "Grep":
-		return withSummary("Searching", str("pattern"))
-	case "Glob":
-		return withSummary("Finding files", str("pattern"))
-	case "WebFetch":
-		return withSummary("Fetching", str("url"))
-	case "WebSearch":
-		return withSummary("Searching the web", str("query"))
-	case "Task", "Agent":
-		return withSummary("Delegating", str("description"))
-	case "TodoWrite":
+	case "Task", "Agent", "task":
+		return withSummary("Delegating", first("description", "prompt"))
+	case "TodoWrite", "todo", "todowrite", "update_plan":
 		return "Updating plan"
 	case "":
 		return statusLabelWorking
-	default:
-		// Unknown/MCP tool — show its name so the operator still sees activity.
-		return "Running " + toolName
 	}
+	switch event.ToolFamily(toolName) {
+	case event.ToolBash:
+		cmd := first("command", "cmd")
+		if cmd == "" {
+			if argv, ok := args["command"].([]any); ok {
+				parts := make([]string, 0, len(argv))
+				for _, a := range argv {
+					if s, ok := a.(string); ok {
+						parts = append(parts, s)
+					}
+				}
+				cmd = strings.Join(parts, " ")
+			}
+		}
+		return withSummary("Running", cmd)
+	case event.ToolRead:
+		return fileVerb("Reading")
+	case event.ToolWrite, event.ToolEdit:
+		return fileVerb("Editing")
+	case event.ToolPatch:
+		return "Editing"
+	case event.ToolGrep:
+		return withSummary("Searching", first("pattern", "query", "regex"))
+	case event.ToolGlob:
+		return withSummary("Finding files", first("pattern", "glob", "path"))
+	case event.ToolFetch:
+		return withSummary("Fetching", first("url"))
+	case event.ToolWebSearch:
+		return withSummary("Searching the web", first("query", "q"))
+	}
+	// Unknown/MCP tool — show its name so the operator still sees activity.
+	return "Running " + toolName
 }
 
 // subAgentStatusLabel renders a relayed sub-agent event as one banner line,
@@ -5433,20 +5516,22 @@ func (s *Channel) userGroupMembers() ([]slackgo.UserGroup, error) {
 	return groups, nil
 }
 
+// metaHelpText is the reply to !help. Each command must be the whole message,
+// except !agent and !log, which take an argument. English, like every other
+// meta-command reply: this text comes from wick, not from the agent, so the
+// agent's persona or reply language never applies to it.
+const metaHelpText = "*Commands* (exact match, starting with `!`):\n" +
+	"• `!link` / `!dashboard`: link to this session\n" +
+	"• `!status`: session status\n" +
+	"• `!reset`: start a fresh context\n" +
+	"• `!log <N>`: last N gate log lines\n" +
+	"• `!agent <name>`: switch agent\n" +
+	"• `!help`: this list\n" +
+	"Any other message, including one that only starts with these words, goes to the agent as usual."
+
 // slackMeta is ParseMeta for Slack, where a command must start with "!". A "/"
 // is Slack's own slash-command syntax and never reaches the bot as a message,
 // and one prefix everywhere keeps what counts as a command exact.
-// metaHelpText is the reply to !help. Each command must be the whole message,
-// except !agent and !log, which take an argument.
-const metaHelpText = "*Perintah* (harus persis, diawali `!`):\n" +
-	"• `!link` / `!dashboard`: link sesi ini di dashboard\n" +
-	"• `!status`: status sesi\n" +
-	"• `!reset`: mulai konteks baru\n" +
-	"• `!log <N>`: N baris log gate terakhir\n" +
-	"• `!agent <nama>`: ganti agent\n" +
-	"• `!help`: daftar ini\n" +
-	"Pesan lain, termasuk yang hanya diawali kata-kata ini, dikirim ke agent seperti biasa."
-
 func slackMeta(text string) agentchannels.MetaResult {
 	if !strings.HasPrefix(strings.TrimSpace(text), "!") {
 		return agentchannels.MetaResult{}
@@ -5469,7 +5554,7 @@ func (s *Channel) handleMetaCmd(_ context.Context, meta agentchannels.MetaResult
 		s.postReply(channelID, threadTS, "_Reset acknowledged. The next message will start a fresh context._")
 	case "agent":
 		if meta.Arg == "" {
-			s.postReply(channelID, threadTS, "_Usage: /agent <name>_")
+			s.postReply(channelID, threadTS, "_Usage: `!agent <name>`_")
 			return
 		}
 		s.postReply(channelID, threadTS, fmt.Sprintf("_Switching to agent `%s` is not yet wired. Coming soon._", meta.Arg))
@@ -5482,6 +5567,19 @@ func (s *Channel) handleMetaCmd(_ context.Context, meta agentchannels.MetaResult
 // at boot. It is THE base for every link a bot posts: one value for the whole
 // instance, not one per channel row.
 var appURL = func() string { return "" }
+
+// teamSessionPath resolves a session to its page in the Team app, relative to
+// the app URL ("/tools/agents/team/<handle>…"), or "" when the session belongs
+// to no Team agent. The Team wiring lives outside this package, so it is
+// injected at boot (SetTeamSessionPath); unset, every link is the sessions page.
+var teamSessionPath = func(string) string { return "" }
+
+// SetTeamSessionPath installs the resolver for a Team agent session's page.
+func SetTeamSessionPath(f func(sessionID string) string) {
+	if f != nil {
+		teamSessionPath = f
+	}
+}
 
 // SetAppURL installs the resolver for the app URL.
 func SetAppURL(f func() string) {
@@ -5503,17 +5601,22 @@ func (s *Channel) baseURL() string {
 }
 
 // dashboardURL is the session's page as a Slack link (<url|label>), so it is
-// one click rather than a pasted address.
+// one click rather than a pasted address. A Team agent's conversation opens in
+// the Team app, where its owner chats with it; any other session opens the
+// sessions page.
 func (s *Channel) dashboardURL(sessionID string) string {
 	// A command is answered before any session exists: in a thread whose
 	// first message is "!link" there is nothing to open yet, and a link would
 	// land on "session not found".
 	if s.sessions != nil && !s.sessions.SessionExists(sessionID) {
-		return "Belum ada sesi di thread ini. Kirim pesan dulu, lalu ketik `!link` lagi."
+		return "No session in this thread yet. Send a message first, then type `!link` again."
 	}
 	base := s.baseURL()
 	if base == "" {
-		return "Alamat dashboard belum diatur di Settings (app_url)."
+		return "The dashboard address is not set yet (Settings › app_url)."
+	}
+	if p := teamSessionPath(sessionID); p != "" {
+		return fmt.Sprintf("<%s%s|Open this chat in Team>", base, p)
 	}
 	return fmt.Sprintf("<%s/tools/agents/sessions/%s|Open session in the dashboard>", base, url.PathEscape(sessionID))
 }

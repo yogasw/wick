@@ -126,9 +126,17 @@ func BuiltinCatalog(skip ...string) string {
 // agent, and a bare agent is exactly the one that most needs to be told the
 // shipped skills exist.
 //
-// skip names skills to leave out (a Team agent's disabled skills).
+// skip names skills to leave out (a Team agent's disabled skills); the
+// global ones among them are also named in HiddenSkillsNote.
 func AppendBuiltinCatalog(preset string, skip ...string) string {
 	cat := BuiltinCatalog(skip...)
+	if note := HiddenSkillsNote(skip); note != "" {
+		if cat == "" {
+			cat = note
+		} else {
+			cat += "\n\n" + note
+		}
+	}
 	if cat == "" {
 		return preset
 	}

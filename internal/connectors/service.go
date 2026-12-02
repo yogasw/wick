@@ -128,6 +128,11 @@ type Service struct {
 	// see SetAccessCheck. nil changes nothing.
 	accessCheck AccessCheck
 
+	// ruleGate is asked when an agent's own access ALLOWS an op: an
+	// always_ask rule may still hold it for a person's approval — see
+	// SetRuleGate. nil changes nothing.
+	ruleGate RuleGate
+
 	// ownerCheck tells whether a user owns an instance (its owner tag),
 	// for who may approve a config override — see SetOwnerCheck.
 	ownerCheck OwnerCheck
@@ -202,6 +207,12 @@ type Service struct {
 	// via SetUserFilterTagResolver; nil means no per-account tag share can be
 	// proven for a caller known only by id (see AccountUsableBy).
 	userTags func(ctx context.Context, userID string) []string
+	// typeOwner resolves a connector key to its creator (custom connectors),
+	// used by the type-level sharing gate (type_share.go). nil = no owners.
+	typeOwner func(ctx context.Context, key string) string
+	// typeCache memoises restrictedTypes (type_share.go) so the sharing gate
+	// adds no query to hot listings; writes through Service invalidate it.
+	typeCache typeShareCache
 
 	// runObserver, when set, is notified as a run enters "running" and again when
 	// it reaches a terminal status, so the agent conversation UI can surface a
@@ -677,6 +688,8 @@ func (s *Service) Bootstrap(ctx context.Context, mods []connector.Module) error 
 	} else if n > 0 {
 		log.Ctx(ctx).Info().Int64("count", n).Msg("connectors bootstrap: reclaimed stale running runs")
 	}
+	// Warm the connector-type sharing cache so the first listing pays nothing.
+	_, _ = s.restrictedTypes(ctx)
 	return nil
 }
 
@@ -979,6 +992,14 @@ func (s *Service) ListVisibleTo(ctx context.Context, userID string, userTagIDs [
 }
 
 func (s *Service) listVisibleTo(ctx context.Context, userID string, userTagIDs []string, isAdmin bool) ([]entity.Connector, error) {
+	rows, err := s.listVisibleByTags(ctx, userID, userTagIDs, isAdmin)
+	if err != nil {
+		return nil, err
+	}
+	return s.filterRowsByType(ctx, rows, userID, isAdmin), nil
+}
+
+func (s *Service) listVisibleByTags(ctx context.Context, userID string, userTagIDs []string, isAdmin bool) ([]entity.Connector, error) {
 	if s.adminBypass(isAdmin) {
 		rows, err := s.repo.List(ctx)
 		if err != nil {
@@ -1143,7 +1164,17 @@ func (s *Service) isVisibleDirect(ctx context.Context, connectorID, userID strin
 			return true, nil
 		}
 	}
-	return s.repo.IsAccessibleTo(ctx, connectorID, userTagIDs)
+	ok, err := s.repo.IsAccessibleTo(ctx, connectorID, userTagIDs)
+	if err != nil || !ok {
+		return ok, err
+	}
+	// Type-level sharing (type_share.go): a hidden connector type is not
+	// dispatchable by someone it was not shared with.
+	row, err := s.repo.Get(ctx, connectorID)
+	if err != nil {
+		return false, err
+	}
+	return s.TypeVisibleTo(ctx, row.Key, userID, isAdmin), nil
 }
 
 // ListForManager returns rows the caller can see in the admin manager.
@@ -1178,7 +1209,7 @@ func (s *Service) ListForManager(ctx context.Context, userID string, userTagIDs 
 			rows = append(rows, r)
 		}
 	}
-	return rows, nil
+	return s.filterRowsByType(ctx, rows, userID, isAdmin), nil
 }
 
 // IsManageableBy reports whether the caller may operate on a row from
@@ -1197,7 +1228,11 @@ func (s *Service) IsManageableBy(ctx context.Context, connectorID, userID string
 	if s.adminBypass(isAdmin) || OwnsConnector(*row, userID) {
 		return true, nil
 	}
-	return s.repo.IsAccessibleForManager(ctx, connectorID, userTagIDs)
+	ok, err := s.repo.IsAccessibleForManager(ctx, connectorID, userTagIDs)
+	if err != nil || !ok {
+		return ok, err
+	}
+	return s.TypeVisibleTo(ctx, row.Key, userID, isAdmin), nil
 }
 
 // Update writes label / configs / disabled changes. Identity fields
@@ -1368,7 +1403,16 @@ func (s *Service) SaveAccountTokens(ctx context.Context, connectorID, wickUserID
 		ExpiresAt:      expiresAt,
 		UpdatedAt:      time.Now(),
 	}
-	return s.repo.UpsertAccount(ctx, acc, row.MultiAccount)
+	if err := s.repo.UpsertAccount(ctx, acc, row.MultiAccount); err != nil {
+		return err
+	}
+	// A failed permission probe must not turn a successful consent into a failed login.
+	if mod, ok := s.Module(row.Key); ok && mod.HealthCheck != nil {
+		if _, err := s.RunAccountHealthCheck(ctx, connectorID, acc.ID, wickUserID); err != nil {
+			log.Warn().Str("connector_id", connectorID).Str("account_id", acc.ID).Msg("account connected; permission check failed, retry from Manage Operations")
+		}
+	}
+	return nil
 }
 
 // UpdateAccountTokens persists a refreshed token set onto one account.
@@ -1496,7 +1540,7 @@ type AccountOpState struct {
 	// Inherited is what the instance says, shown as the value the account
 	// would fall back to when the override is cleared.
 	Inherited bool
-	// SystemDisabled is the health-check lock on the instance. It is a
+	// SystemDisabled is the health-check lock on this credential. It is a
 	// ceiling, not a default: an override cannot switch an operation back
 	// on when the credential genuinely lacks the upstream permission, so
 	// forcing it would only buy an error from the provider.
@@ -1507,16 +1551,16 @@ type AccountOpState struct {
 // ResolveAccountOps resolves every operation in opKeys for one account
 // against the instance's own operation state.
 //
-// Precedence, tightest first: SystemDisabled wins over everything, then the
-// account's own override, then the instance's Enabled flag.
+// Precedence: the account health lock, its manual override, then the instance Enabled flag.
+// The instance health report belongs to its shared credential, never to an account.
 func ResolveAccountOps(acc *entity.ConnectorAccount, instance map[string]OpState, opKeys []string) []AccountOpState {
 	overrides := AccountOpOverrides(acc)
 	out := make([]AccountOpState, 0, len(opKeys))
 	for _, key := range opKeys {
-		st := instance[key]
-		inherited := st.Enabled && !st.SystemDisabled
+		st := accountHealthState(acc, key, instance[key])
+		inherited := st.Enabled
 		forced, overridden := overrides[key]
-		enabled := inherited
+		enabled := inherited && !st.SystemDisabled
 		if overridden {
 			enabled = forced && !st.SystemDisabled
 		}
@@ -1535,6 +1579,7 @@ func ResolveAccountOps(acc *entity.ConnectorAccount, instance map[string]OpState
 // AccountOpEnabled answers the single question Execute needs: may this
 // account run this operation? Same precedence as ResolveAccountOps.
 func AccountOpEnabled(acc *entity.ConnectorAccount, opKey string, st OpState) bool {
+	st = accountHealthState(acc, opKey, st)
 	if st.SystemDisabled {
 		return false
 	}
@@ -1542,6 +1587,24 @@ func AccountOpEnabled(acc *entity.ConnectorAccount, opKey string, st OpState) bo
 		return forced
 	}
 	return st.Enabled
+}
+
+// accountHealthLocks is independent of the manual override map.
+func accountHealthLocks(acc *entity.ConnectorAccount) map[string]string {
+	locks := make(map[string]string)
+	if acc != nil && acc.HealthDisabledOps != "" {
+		if err := json.Unmarshal([]byte(acc.HealthDisabledOps), &locks); err != nil || locks == nil {
+			return make(map[string]string)
+		}
+	}
+	return locks
+}
+
+func accountHealthState(acc *entity.ConnectorAccount, key string, st OpState) OpState {
+	if acc != nil {
+		st.SystemDisabledReason, st.SystemDisabled = accountHealthLocks(acc)[key]
+	}
+	return st
 }
 
 // GetAccount returns one ConnectorAccount by ID.
@@ -2506,6 +2569,8 @@ func (s *Service) Execute(ctx context.Context, p ExecuteParams) (*ExecuteResult,
 				}
 				return nil, fmt.Errorf("operation %q is not allowed for this agent on a %q session instance%s", op.Key, c.Key, s.requestHint(p.SessionID))
 			}
+		} else if err := s.checkRuleGate(ctx, p, c, op); err != nil {
+			return nil, err
 		}
 	}
 	if scope := AgentScopeFrom(ctx); scope != nil && !virtual {
@@ -2560,6 +2625,8 @@ func (s *Service) Execute(ctx context.Context, p ExecuteParams) (*ExecuteResult,
 					}
 				}
 			}
+		} else if err := s.checkRuleGate(ctx, p, c, op); err != nil {
+			return nil, err
 		}
 	}
 
@@ -2778,6 +2845,9 @@ func (s *Service) Execute(ctx context.Context, p ExecuteParams) (*ExecuteResult,
 	if err := s.repo.CreateRun(ctx, run); err != nil {
 		return nil, fmt.Errorf("create run: %w", err)
 	}
+	// usageUser is who the daily usage rollup credits: the requester of a
+	// lent run, else the run's own user.
+	usageUser := p.UserID
 	if lent {
 		// The run row names the lender; this names who actually asked.
 		// Best effort: the run itself is already recorded, and refusing a
@@ -2785,6 +2855,9 @@ func (s *Service) Execute(ctx context.Context, p ExecuteParams) (*ExecuteResult,
 		l := &entity.ConnectorRunLend{
 			RunID: run.ID, OnBehalfOf: p.UserID, CallerUserID: s.lendRequester(requester, sessionID),
 			AgentID: agentIDOf(ctx), SessionID: sessionID,
+		}
+		if l.CallerUserID != "" {
+			usageUser = l.CallerUserID
 		}
 		if err := s.repo.CreateRunLend(ctx, l); err != nil {
 			log.Warn().Err(err).Str("run", run.ID).Msg("connectors: record lend of run failed")
@@ -2836,6 +2909,11 @@ func (s *Service) Execute(ctx context.Context, p ExecuteParams) (*ExecuteResult,
 		latencyMs := int(time.Since(startedAt).Milliseconds())
 		if ferr := s.repo.FinishRun(ctx, run.ID, res.Status, res.ResponseJSON, res.ErrorMessage, latencyMs, 0); ferr != nil {
 			log.Warn().Err(ferr).Str("run_id", run.ID).Msg("connectors: finish run failed")
+		}
+		// Durable daily rollup (connector_runs is purged). Best effort: one
+		// upsert, never fails the call.
+		if uerr := s.repo.RecordUsage(ctx, run, usageUser, res.Status, time.Now()); uerr != nil {
+			log.Warn().Err(uerr).Str("run_id", run.ID).Msg("connectors: record usage failed")
 		}
 		s.trackAccountAuth(ctx, acct, res)
 		s.metrics.DecActive()

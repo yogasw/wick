@@ -102,10 +102,18 @@
       ? (modelCache[cacheKey(d.value, encodePath(drillPath))] ?? [])
       : (modelCache[cacheKey(d.value)] ?? d.models ?? []);
     const q = modelSearch.trim();
-    return q ? all.filter((m) => modelMatches(m, q)) : all;
-  });
-
-  // Re-place once the popup exists (real height), and again whenever the level
+    // A copy: sorting the cached list in place mutated state inside a
+    // derived, so the selected model never actually moved.
+    const filtered = q ? all.filter((m) => modelMatches(m, q)) : [...all];
+    // The same key the row's checkmark uses, so "selected" means one thing.
+    const packed = (m: { id: string }) =>
+      `${d.value}::${drillStack.length ? encodePin(drillPath, m.id) : m.id}`;
+    const selected = (m: ComposerModelOption) =>
+      !isLiveSet(m) && (value === packed(m) || (value === d.value && !!m.default));
+    // The model in use goes first, so a long list never hides it.
+    const sel = filtered.filter(selected);
+    return sel.length ? [...sel, ...filtered.filter((m) => !selected(m))] : filtered;
+});
   // changes — drilling in or out changes the height, and a stale position
   // would leave the menu hanging off the trigger it belongs to.
   $effect(() => {
@@ -196,6 +204,7 @@
     return !!o.models && o.models.length > 1;
   }
 
+  const selKey = $derived(splitPin(value).key);
   const groups = $derived.by(() => {
     const gs: { type: string; opts: ComposerSelectOption[] }[] = [];
     const idx = new Map<string, number>();
@@ -205,8 +214,9 @@
       if (i === undefined) { i = gs.length; idx.set(t, i); gs.push({ type: t, opts: [] }); }
       gs[i].opts.push(o);
     }
-    return gs;
+    return gs.map(g => ({ ...g, opts: [...g.opts].sort((a, b) => (b.value === selKey ? 1 : 0) - (a.value === selKey ? 1 : 0)) }));
   });
+  const sortedGroups = $derived.by(() => groups.slice().sort((ga, gb) => (gb.opts.some(o => o.value === selKey) ? 1 : 0) - (ga.opts.some(o => o.value === selKey) ? 1 : 0)));
 
   // Label of the current value: "claude · opus" when a model is pinned.
   //
@@ -435,17 +445,20 @@
             {@const opensSet = live}
             {@const pinned = `${d.value}::${drillStack.length ? encodePin(drillPath, m.id) : m.id}`}
             {@const isSel = !opensSet && (value === pinned || (value === d.value && m.default))}
-            <div class="flex w-full items-stretch {isSel ? 'bg-green-500/10' : 'hover:bg-white-200 dark:hover:bg-navy-700'} {m.unavailable && !live ? 'opacity-50' : ''}">
+            <!-- A model refused before stays pickable: the refusal may be
+                 stale (a one-off error, a plan since changed). Picking it
+                 tries again; a real refusal is reported on that turn. -->
+            <div class="flex w-full items-stretch {isSel ? 'bg-green-500/10' : 'hover:bg-white-200 dark:hover:bg-navy-700'}">
               <button
                 type="button"
-                disabled={!live && !!m.unavailable}
-                onclick={() => { if (opensSet) pushDrill(m); else if (!m.unavailable) pickModel(d, m.id); }}
-                class="flex min-w-0 flex-1 items-start justify-between gap-3 px-3 py-1.5 text-left {m.unavailable && !live ? 'cursor-not-allowed' : ''} text-black-900 dark:text-white-100"
+                onclick={() => { if (opensSet) pushDrill(m); else pickModel(d, m.id); }}
+                title={m.unavailable && !live ? "Refused on this account before — picking it tries again" : undefined}
+                class="flex min-w-0 flex-1 items-start justify-between gap-3 px-3 py-1.5 text-left text-black-900 dark:text-white-100"
               >
                 <span class="flex flex-col min-w-0">
                   <span class="flex items-center gap-2 text-sm">
                     <span class="truncate">{m.label}</span>
-                    {#if m.unavailable && !live}<span class="shrink-0 rounded-full bg-black-500/10 px-1.5 py-0.5 text-[10px] font-medium text-black-700 dark:text-black-600">unavailable</span>
+                    {#if m.unavailable && !live}<span data-testid="model-refused-badge" class="shrink-0 rounded-full bg-cau-400/20 px-1.5 py-0.5 text-[10px] font-medium text-black-900 dark:text-white-100">unavailable · retry</span>
                     {:else if m.default}<span class="shrink-0 rounded-full bg-green-500/10 px-1.5 py-0.5 text-[10px] font-medium text-green-600 dark:text-green-400">default</span>{/if}
                     {#if opensSet && drillStack.length === 0}<span class="shrink-0 rounded-full bg-green-500/10 px-1.5 py-0.5 text-[10px] font-medium text-green-600 dark:text-green-400">live set</span>{/if}
                   </span>
@@ -474,7 +487,7 @@
           </div>
         {/if}
       {:else if typeDrill}
-        {@const group = groups.find((g) => g.type === typeDrill)}
+        {@const group = sortedGroups.find((g) => g.type === typeDrill)}
         <button type="button" onclick={() => (typeDrill = "")} class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold text-black-800 dark:text-black-600 hover:bg-white-200 dark:hover:bg-navy-700">
           <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 4L6 8l4 4" stroke-linecap="round" stroke-linejoin="round"/></svg>
           {typeDrill}
@@ -494,7 +507,7 @@
       {:else}
         {@const selKey = splitPin(value).key}
         <div class="min-h-0 flex-1 overflow-y-auto py-1">
-          {#each groups as g (g.type)}
+          {#each sortedGroups as g (g.type)}
             {@const single = g.opts.length === 1 ? g.opts[0] : null}
             {@const nested = g.opts.length > 1 || (single ? hasModels(single) : false)}
             <button type="button" onclick={() => pickType(g)} class="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-sm {(single && single.value === selKey) ? 'bg-green-500/10' : 'hover:bg-white-200 dark:hover:bg-navy-700'} text-black-900 dark:text-white-100">

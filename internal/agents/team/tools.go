@@ -10,6 +10,7 @@ import (
 
 	"github.com/yogasw/wick/internal/agents/gate"
 	"github.com/yogasw/wick/internal/agents/project"
+	"github.com/yogasw/wick/internal/agents/skillsync"
 	"github.com/yogasw/wick/internal/entity"
 )
 
@@ -215,9 +216,23 @@ func LimitsOf(p entity.AgentPersona, projectDir string) Limits {
 		AgentID:        p.ID,
 		NativeTools:    DecodeNativeTools(p.AllowedNativeTools),
 		BashRules:      ResolveBashRules(DecodeBashRules(p.BashRules), projectDir),
-		DisabledSkills: DecodeSkillNames(p.DisabledSkills),
+		DisabledSkills: withoutProjectSkills(DecodeSkillNames(p.DisabledSkills), projectDir),
 		ProjectDir:     projectDir,
 	}
+}
+
+// withoutProjectSkills drops from names every skill the project at
+// projectDir carries itself: an agent's own skills always load, and a
+// global skill moved into the project ("Move to this agent") stays hidden
+// as a global while its project copy must not be denied by name.
+func withoutProjectSkills(names []string, projectDir string) []string {
+	own := skillsync.ListProjectSkills(projectDir)
+	if len(own) == 0 {
+		return names
+	}
+	return slices.DeleteFunc(slices.Clone(names), func(n string) bool {
+		return slices.ContainsFunc(own, func(s skillsync.ProjectSkill) bool { return s.Name == n })
+	})
 }
 
 // LimitsFor returns the Limits of the Team agent sessionID works for.

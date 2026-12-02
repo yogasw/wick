@@ -817,6 +817,14 @@ func TestRestartSealsAnUnsealedBatch(t *testing.T) {
 	settled(t, h1, a.TaskID, "completed")
 	settled(t, h1, v.TaskID, "completed")
 	quiet(t, note1, 0)
+	// The in-memory state settles before the task files are written; a
+	// restart reading a file still marked working settles it as interrupted.
+	for _, id := range []string{a.TaskID, v.TaskID} {
+		waitFor(t, id+" on disk", func() bool {
+			rec, ok := readRecord(filepath.Join(dir, id+".json"))
+			return ok && rec.Finished
+		})
+	}
 
 	h2, _, note2 := newFanHub(t, true)
 	h2.TurnSeals = true

@@ -29,6 +29,9 @@ const (
 	StatusPending   = "pending"
 	StatusDone      = "done"
 	StatusCancelled = "cancelled"
+	// StatusSuperseded: a newer version (same key, or supersedes) replaced
+	// it before anything ran.
+	StatusSuperseded = "superseded"
 )
 
 // Item statuses.
@@ -38,6 +41,11 @@ const (
 	ItemOK      = "ok"
 	ItemError   = "error"
 	ItemDenied  = "denied"
+	// ItemQueued: approved, waiting for the request this one runs after.
+	ItemQueued = "queued"
+	// ItemSkipped: approved (or still waiting) but never run, because an
+	// earlier action or the request it runs after did not succeed.
+	ItemSkipped = "skipped"
 )
 
 // Modes an approver picks per action. ModeDeny is a decision, not a
@@ -75,6 +83,7 @@ const (
 	ReasonInactive       = "inactive"
 	ReasonModeNotAllowed = "mode_not_allowed"
 	ReasonEarlierPending = "earlier_pending"
+	ReasonSimilar        = "similar_pending"
 )
 
 // ClassifyOp names the kind of an operation from its key and its own
@@ -136,6 +145,9 @@ type ActionInput struct {
 	OpKey       string
 	AccountID   string
 	Params      map[string]any
+	// Fill names parameters the approver types in on the card (a token,
+	// a password). The agent never sees or sends their values.
+	Fill []string
 }
 
 // CreateInput is a new request.
@@ -144,6 +156,20 @@ type CreateInput struct {
 	AgentID   string
 	Reason    string
 	Actions   []ActionInput
+	// Key names one step of the agent's plan. Filing the same key again
+	// replaces the earlier request while nothing of it ran, else follows
+	// it (After).
+	Key string
+	// Supersedes replaces another untouched request of this session
+	// explicitly (any key).
+	Supersedes string
+	// After is a request of this session that must finish OK first.
+	After string
+	// Force files the request even when a pending one looks the same.
+	Force bool
+	// ShowCard posts the card even when a rule approves every action
+	// (default: such a request runs inline, without a card).
+	ShowCard bool
 }
 
 // Decision is one approver choice on one item.
@@ -153,6 +179,9 @@ type Decision struct {
 	Mode string
 	// Note is the approver's reason for a deny, passed to the agent.
 	Note string
+	// Values are what the approver typed for the item's Fill parameters.
+	// Required for every one of them when approving; never stored.
+	Values map[string]string
 }
 
 // ActionMeta describes a connector operation for the card.
@@ -189,6 +218,12 @@ type Catalog interface {
 	// Run executes the action as userID with their own access and
 	// returns the run id and the response.
 	Run(ctx context.Context, userID, connectorID, opKey, accountID string, params map[string]any) (runID, result string, err error)
+}
+
+// AccountLabels is the optional part of a Catalog that names a
+// connector account, so a card says whose account an action runs on.
+type AccountLabels interface {
+	AccountLabel(ctx context.Context, accountID string) string
 }
 
 // Directory is who people and sessions are.
@@ -262,6 +297,23 @@ type View struct {
 	Origin map[string]string
 	// Pending counts items still waiting.
 	Pending int
+	// AutoRan is set on the view Create returns when a rule approved
+	// every action: they already ran, and no card was posted.
+	AutoRan bool
+	// Key, Version, SupersededBy and After: see entity.AccessRequest.
+	Key          string
+	Version      int
+	SupersededBy string
+	After        string
+	// AfterState says where the request it runs after stands ("" when
+	// none): waiting, ok, failed.
+	AfterState string
+	// Counts per item status, for the compact card.
+	Counts map[string]int
+	// AfterRef is the request this one runs after; Replacement the one
+	// that replaced it (nil when none).
+	AfterRef    *Ref
+	Replacement *Ref
 }
 
 // ItemView is one action as a viewer sees it.
@@ -274,11 +326,17 @@ type ItemView struct {
 	OpKey          string
 	OpName         string
 	Kind           string
+	// AccountID / AccountLabel: the connector account the action runs on
+	// ("" = the instance's own credential).
+	AccountID    string
+	AccountLabel string
 	// Target is a one-line, server-computed summary of what the action
 	// touches, built from its real parameters.
 	Target string
 	// Params lists every parameter, secrets masked, long values cut.
 	Params []Param
+	// Fill names the parameters the approver types in when approving.
+	Fill []string
 	// ParamsJSON is the full masked parameter object.
 	ParamsJSON string
 	Status     string
@@ -372,5 +430,30 @@ func WithSession(ctx context.Context, sessionID string) context.Context {
 // SessionOf is the session WithSession set ("" when none).
 func SessionOf(ctx context.Context) string {
 	v, _ := ctx.Value(sessionCtxKey{}).(string)
+	return v
+}
+
+type viewerIDsCtxKey struct{}
+
+// WithViewerIdentity names an account of the person deciding, as the
+// channel they clicked in saw it (e.g. "slack_id" of the Slack clicker).
+// Approver scripts read it as input.viewer.<key>, ahead of the accounts
+// linked to the wick user, so a person signed in by email alone still
+// carries the Slack id they clicked with.
+func WithViewerIdentity(ctx context.Context, key, value string) context.Context {
+	if key == "" || value == "" {
+		return ctx
+	}
+	ids := map[string]string{}
+	for k, v := range ViewerIdentitiesOf(ctx) {
+		ids[k] = v
+	}
+	ids[key] = value
+	return context.WithValue(ctx, viewerIDsCtxKey{}, ids)
+}
+
+// ViewerIdentitiesOf lists what WithViewerIdentity set (nil when none).
+func ViewerIdentitiesOf(ctx context.Context) map[string]string {
+	v, _ := ctx.Value(viewerIDsCtxKey{}).(map[string]string)
 	return v
 }
