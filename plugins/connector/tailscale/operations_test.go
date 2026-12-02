@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -131,6 +133,31 @@ func TestValidHost(t *testing.T) {
 		if validHost(host) {
 			t.Errorf("validHost(%q) = true", host)
 		}
+	}
+}
+
+func TestBuildSSHArgsUsesOpenSSHOverTailscale(t *testing.T) {
+	knownHosts := filepath.Join(t.TempDir(), "palembang-known-hosts")
+	got, err := buildSSHArgs("100.71.195.17", "root", "id", knownHosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"-o", "BatchMode=yes",
+		"-o", "ConnectTimeout=8",
+		"-o", "StrictHostKeyChecking=yes",
+		"-o", "UserKnownHostsFile=" + knownHosts,
+		"-o", "ProxyCommand=tailscale nc %h %p",
+		"root@100.71.195.17", "id",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("buildSSHArgs() = %#v, want %#v", got, want)
+	}
+}
+
+func TestBuildSSHArgsRejectsRelativeKnownHostsPath(t *testing.T) {
+	if _, err := buildSSHArgs("100.71.195.17", "root", "id", "known_hosts"); err == nil {
+		t.Fatal("expected relative known-hosts path to be rejected")
 	}
 }
 

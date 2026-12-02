@@ -8,11 +8,13 @@ import (
 	"github.com/yogasw/wick/plugins/tags"
 )
 
-// Config stores the API credential and local CLI executable used by this connector.
+// Config stores API credentials and executable paths used by this connector.
 type Config struct {
-	APIKey        string `wick:"required;secret;desc=Tailscale API access token or API key. Use a narrowly scoped credential when possible."`
-	Tailnet       string `wick:"desc=Tailnet name or ID used when an endpoint contains {tailnet}. Defaults to - (the credential's tailnet)."`
-	TailscalePath string `wick:"desc=Optional path to the local tailscale executable. Defaults to tailscale found on PATH."`
+	APIKey            string `wick:"required;secret;desc=Tailscale API access token or API key. Use a narrowly scoped credential when possible."`
+	Tailnet           string `wick:"desc=Tailnet name or ID used when an endpoint contains {tailnet}. Defaults to - (the credential's tailnet)."`
+	TailscalePath     string `wick:"desc=Optional path to the local tailscale executable. Defaults to tailscale found on PATH."`
+	SSHPath           string `wick:"key=ssh_path;desc=Optional absolute path to the local OpenSSH client. Defaults to ssh found on PATH."`
+	SSHKnownHostsPath string `wick:"key=ssh_known_hosts_path;desc=Optional absolute path to the OpenSSH known-hosts file. When empty, OpenSSH uses its default known-hosts files."`
 }
 
 type apiReadInput struct {
@@ -45,8 +47,7 @@ func Module() connector.Module {
 		Meta: connector.Meta{
 			Key:         "tailscale",
 			Name:        "Tailscale",
-			Description: "Manage a Tailscale tailnet through its API and local CLI, and run commands on permitted devices using Tailscale SSH.",
-			Icon:        "🔐",
+			Description: "Manage a Tailscale tailnet through its API and local CLI, and run remote commands with OpenSSH over Tailscale.",
 			DefaultTags: []entity.DefaultTag{tags.Connector, tags.Development},
 		},
 		Configs: entity.StructToConfigs(Config{}),
@@ -64,9 +65,9 @@ func Module() connector.Module {
 					"Run the local tailscale executable with the supplied literal arguments. This can change local or tailnet settings.",
 					cliInput{}, runCLI, wickdocs.Docs{}),
 			),
-			connector.Cat("Remote access", "Run a command on a remote device. The tailnet's Tailscale SSH policy still controls access.",
-				connector.OpDestructive("ssh", "Run command over Tailscale SSH",
-					"Run a command on a Tailscale SSH destination. The command has the selected remote account's permissions and is not sandboxed.",
+			connector.Cat("Remote access", "Run a command on a remote device using OpenSSH through the local Tailscale network path.",
+				connector.OpDestructive("ssh", "Run OpenSSH command over Tailscale",
+					"Run a command using the local OpenSSH client through `tailscale nc`. OpenSSH key authentication and strict host-key checking apply; the command has the selected remote account's permissions and is not sandboxed.",
 					sshInput{}, runSSH, wickdocs.Docs{}),
 			),
 		},
