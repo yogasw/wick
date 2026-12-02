@@ -205,7 +205,7 @@ func YourAccess(sc *Scope, reach Reach) string {
 			if label == "" {
 				label = it.Key
 			}
-			text := fmt.Sprintf("- %s (%s): %s", label, it.Key, level)
+			text := fmt.Sprintf("- %s (%s) id %s: %s", label, it.Key, id, level)
 			if g != nil && len(g.Accounts) > 0 {
 				names := make([]string, 0, len(g.Accounts))
 				for _, a := range g.Accounts {
@@ -235,7 +235,7 @@ func YourAccess(sc *Scope, reach Reach) string {
 	case len(lines) == 0:
 		b.WriteString("You have no connectors.\n")
 	default:
-		b.WriteString("Connectors you may use (Write = every op, Read = read-only ops):\n")
+		b.WriteString("Connectors you may use (Write = every op, Read = read-only ops). The id is the connector id for wick_get and for tool_id conn:<id>/<op>, so no wick_list is needed to find it:\n")
 		for i, l := range lines {
 			if i == maxAccessListed {
 				fmt.Fprintf(&b, "- +%d more; wick_list (include_hidden:true) shows them all.\n", len(lines)-maxAccessListed)
