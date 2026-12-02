@@ -3,7 +3,7 @@
     "key": "bitbucket",
     "name": "Bitbucket",
     "description": "Search repositories, inspect commits and pull requests, and create branch/commit/PR changes in Bitbucket Cloud.",
-    "version": "0.2.12",
+    "version": "0.2.13",
     "default_tags": [
       {
         "Name": "Connector",
@@ -23,8 +23,8 @@
       }
     ],
     "assets": {
-      "linux/amd64": "https://github.com/yogasw/wick/releases/download/bitbucket/v0.2.12/bitbucket-0.2.12-linux-amd64.zip",
-      "linux/arm64": "https://github.com/yogasw/wick/releases/download/bitbucket/v0.2.12/bitbucket-0.2.12-linux-arm64.zip"
+      "linux/amd64": "https://github.com/yogasw/wick/releases/download/bitbucket/v0.2.13/bitbucket-0.2.13-linux-amd64.zip",
+      "linux/arm64": "https://github.com/yogasw/wick/releases/download/bitbucket/v0.2.13/bitbucket-0.2.13-linux-arm64.zip"
     }
   },
   {
@@ -170,7 +170,7 @@
     "key": "google_workspace",
     "name": "Google Workspace",
     "description": "Manage Drive files, Sheets data, Docs content, and Slides; read, send, and label Gmail; manage Calendar events with Meet links; and read Meet recordings and transcripts — all with one Google OAuth account.",
-    "version": "0.2.4",
+    "version": "0.2.5",
     "default_tags": [
       {
         "Name": "Connector",
@@ -190,8 +190,36 @@
       }
     ],
     "assets": {
-      "linux/amd64": "https://github.com/yogasw/wick/releases/download/google_workspace/v0.2.4/google_workspace-0.2.4-linux-amd64.zip",
-      "linux/arm64": "https://github.com/yogasw/wick/releases/download/google_workspace/v0.2.4/google_workspace-0.2.4-linux-arm64.zip"
+      "linux/amd64": "https://github.com/yogasw/wick/releases/download/google_workspace/v0.2.5/google_workspace-0.2.5-linux-amd64.zip",
+      "linux/arm64": "https://github.com/yogasw/wick/releases/download/google_workspace/v0.2.5/google_workspace-0.2.5-linux-arm64.zip"
+    }
+  },
+  {
+    "key": "host_access",
+    "name": "Host Access",
+    "description": "Optional host filesystem and terminal access. Default deny. Terminal is explicitly trusted host execution, not a sandbox.",
+    "version": "0.1.2",
+    "default_tags": [
+      {
+        "Name": "Connector",
+        "Description": "LLM-callable connectors that wrap external APIs.",
+        "IsGroup": true,
+        "IsFilter": false,
+        "IsSystem": false,
+        "SortOrder": 50
+      },
+      {
+        "Name": "System",
+        "Description": "Built-in maintenance items shipped with wick. Hidden from non-admin users.",
+        "IsGroup": true,
+        "IsFilter": true,
+        "IsSystem": true,
+        "SortOrder": 1000
+      }
+    ],
+    "assets": {
+      "linux/amd64": "https://github.com/yogasw/wick/releases/download/host_access/v0.1.2/host_access-0.1.2-linux-amd64.zip",
+      "linux/arm64": "https://github.com/yogasw/wick/releases/download/host_access/v0.1.2/host_access-0.1.2-linux-arm64.zip"
     }
   },
   {
@@ -366,7 +394,7 @@
     "key": "playwright_browser",
     "name": "Playwright Browser",
     "description": "Drive a real browser (Chromium/Firefox/WebKit, or the lightweight Moli engine) to screenshot, scrape, render PDFs, evaluate JS, and run scripted interaction flows. Runs an isolated browser per call inside the plugin process. Moli is DOM-first: best for reading pages (get_markdown, scrape, content) at low memory, its live view is low frame rate. For flows that should move and click like a person, or that someone watches live, use a chromium or cloakbrowser instance.",
-    "version": "0.14.47",
+    "version": "0.14.48",
     "default_tags": [
       {
         "Name": "Connector",
@@ -386,15 +414,15 @@
       }
     ],
     "assets": {
-      "linux/amd64": "https://github.com/yogasw/wick/releases/download/playwright_browser/v0.14.47/playwright_browser-0.14.47-linux-amd64.zip",
-      "linux/arm64": "https://github.com/yogasw/wick/releases/download/playwright_browser/v0.14.47/playwright_browser-0.14.47-linux-arm64.zip"
+      "linux/amd64": "https://github.com/yogasw/wick/releases/download/playwright_browser/v0.14.48/playwright_browser-0.14.48-linux-amd64.zip",
+      "linux/arm64": "https://github.com/yogasw/wick/releases/download/playwright_browser/v0.14.48/playwright_browser-0.14.48-linux-arm64.zip"
     }
   },
   {
     "key": "source_deploy",
     "name": "Deploy from Source",
     "description": "Update THIS wick from source — a branch (develop, a feature branch), a fork or a local checkout — without a release. Runs the deploy-from-source script (.sh on Linux/macOS/Termux, .ps1 on Windows) in the background, outside wick, so it survives the reload it performs. Save a profile once, then deploy with no input.",
-    "version": "0.2.1",
+    "version": "0.2.2",
     "default_tags": [
       {
         "Name": "Connector",
@@ -414,8 +442,36 @@
       }
     ],
     "assets": {
-      "linux/amd64": "https://github.com/yogasw/wick/releases/download/source_deploy/v0.2.1/source_deploy-0.2.1-linux-amd64.zip",
-      "linux/arm64": "https://github.com/yogasw/wick/releases/download/source_deploy/v0.2.1/source_deploy-0.2.1-linux-arm64.zip"
+      "linux/amd64": "https://github.com/yogasw/wick/releases/download/source_deploy/v0.2.2/source_deploy-0.2.2-linux-amd64.zip",
+      "linux/arm64": "https://github.com/yogasw/wick/releases/download/source_deploy/v0.2.2/source_deploy-0.2.2-linux-arm64.zip"
+    }
+  },
+  {
+    "key": "tailscale",
+    "name": "Tailscale",
+    "description": "Manage a Tailscale tailnet through its API and local CLI, and run commands on permitted devices using Tailscale SSH.",
+    "version": "0.1.0",
+    "default_tags": [
+      {
+        "Name": "Connector",
+        "Description": "LLM-callable connectors that wrap external APIs.",
+        "IsGroup": true,
+        "IsFilter": false,
+        "IsSystem": false,
+        "SortOrder": 50
+      },
+      {
+        "Name": "Development",
+        "Description": "Source hosts and developer platforms.",
+        "IsGroup": true,
+        "IsFilter": false,
+        "IsSystem": false,
+        "SortOrder": 52
+      }
+    ],
+    "assets": {
+      "linux/amd64": "https://github.com/yogasw/wick/releases/download/tailscale/v0.1.0/tailscale-0.1.0-linux-amd64.zip",
+      "linux/arm64": "https://github.com/yogasw/wick/releases/download/tailscale/v0.1.0/tailscale-0.1.0-linux-arm64.zip"
     }
   }
 ]
