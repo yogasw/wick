@@ -15,6 +15,11 @@ import (
 	"github.com/yogasw/wick/internal/agents/store"
 )
 
+// idleSlack is the idle window of tests whose lines must all be read
+// before the timer fires: on a loaded CI runner 50ms elapsed before the
+// first line was parsed, so the kill raced the turn it was meant to cut.
+const idleSlack = 400 * time.Millisecond
+
 type idleKillRig struct {
 	a        *Agent
 	pw       interface{ Write([]byte) (int, error) }
@@ -112,7 +117,7 @@ func TestAgentIdleKillMidTurnIsExitIdle(t *testing.T) {
 // said and who stopped it, instead of waiting in inflight.jsonl for the
 // next boot.
 func TestAgentIdleKillMidTurnFlushesInterruptedTurn(t *testing.T) {
-	r := newIdleKillRig(t, 50*time.Millisecond)
+	r := newIdleKillRig(t, idleSlack)
 	r.say(t, `{"type":"assistant","message":{"content":[{"type":"text","text":"half an answer"}]}}`)
 	r.waitExit(t)
 	turns := r.turns(t)
@@ -130,7 +135,7 @@ func TestAgentIdleKillMidTurnFlushesInterruptedTurn(t *testing.T) {
 
 // Reaping an agent between turns interrupts nothing, so it writes nothing.
 func TestAgentIdleKillBetweenTurnsWritesNothing(t *testing.T) {
-	r := newIdleKillRig(t, 50*time.Millisecond)
+	r := newIdleKillRig(t, idleSlack)
 	r.say(t, `{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}`)
 	r.say(t, `{"type":"result","subtype":"success","is_error":false,"result":"done"}`)
 	waitFor(t, func() bool { return len(r.turns(t)) == 1 }, 2*time.Second)
