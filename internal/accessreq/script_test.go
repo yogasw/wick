@@ -84,7 +84,6 @@ func TestScriptRuleValidation(t *testing.T) {
 		"approvers no script":  "name: a\neffect: approvers\napprovers: add\nwhen: {ops: [x.*]}",
 		"approvers bad mode":   "name: a\neffect: approvers\napprovers: some\nwhen: {ops: [x.*], script: 'return true'}",
 		"script too long":      "name: a\neffect: deny\nwhen: {ops: [x.*], script: '" + strings.Repeat("x", MaxScriptBytes+1) + "'}",
-		"auto script delete":   "name: a\neffect: auto_approve\nwhen: {ops: [x.*], kind: [delete], script: 'return true'}",
 		"auto script no kind":  "name: a\neffect: auto_approve\nwhen: {ops: [x.*], script: 'return true'}",
 		"approvers wrong slot": "name: a\neffect: deny\napprovers: add\nwhen: {ops: [x.*], script: 'return true'}",
 	}

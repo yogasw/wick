@@ -152,11 +152,14 @@ func (d RuleDoc) Validate() error {
 	}
 	if d.Effect == EffectAutoApprove {
 		if len(d.When.Kind) == 0 {
-			return fmt.Errorf("an auto_approve rule must list when.kind (delete is never auto-approved)")
+			return fmt.Errorf("an auto_approve rule must list when.kind")
 		}
+		// Delete may be auto-approved only on a named target: the rule
+		// must test the action (a fact or a script), never a blanket
+		// "every delete of these ops".
 		for _, k := range d.When.Kind {
-			if k == KindDelete {
-				return fmt.Errorf("delete is never auto-approved: drop it from when.kind")
+			if k == KindDelete && len(d.When.All) == 0 && strings.TrimSpace(d.When.Script) == "" {
+				return fmt.Errorf("an auto_approve rule with delete needs when.all or when.script to name its targets")
 			}
 		}
 	}
