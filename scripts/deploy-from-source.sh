@@ -55,6 +55,8 @@ Flags
   --force-fe       rebuild every frontend workspace even when the FE source is unchanged
   --force-fe-deps  rerun npm ci even when package-lock.json and node_modules are unchanged
   --dry-run        print what would run, change nothing
+  --clean-caches  clear Go build/module and npm caches after a successful build
+                  (default: keep all caches)
 EOF
 }
 
@@ -64,6 +66,8 @@ SELF_SUM="$( [ -f "$SELF" ] && cksum <"$SELF" || true)"
 CMD=wick; case "${1:-}" in ""|-*) ;; *) CMD=$1; shift ;; esac
 DIR=""; GIT_URL=""; BRANCH=""; APP=""; WICK_DIR=""; REF=master; SRC="$HOME/wick-src"; FORCE=""; BUILT_SHA=""; RELOAD_FORCE=""
 UPGRADE=1; PULL=1; BUMP=1; TEST=1; ALL_PLUGINS=0; BUMP_PLUGINS=0; DRY=0; RESTART=0; NOINSTALL=0
+CLEAN_CACHES=0
+BUILD_SUCCEEDED=0
 FORCE_FE=0; FORCE_FE_DEPS=0; KEYS=(); SRC_SET=0; REF_SET=0; LOCAL=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -86,6 +90,7 @@ while [ $# -gt 0 ]; do
     --all-plugins) ALL_PLUGINS=1; shift ;;
     --bump-plugins) BUMP_PLUGINS=1; shift ;;
     --dry-run) DRY=1; shift ;;
+    --clean-caches) CLEAN_CACHES=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) echo "unknown flag: $1" >&2; usage >&2; exit 2 ;;
     *) KEYS+=("$1"); shift ;;
@@ -280,6 +285,7 @@ core() {
   run rm -f bin/"$APP"-linux-* bin/"$APP"-darwin-*   # a stale build must never be the one installed
   [ "$TEST" = 1 ] && { say "test"; heavy "$APP-test" env GOFLAGS= go test -p 1 ./...; }
   say "build ($TARGET)"; heavy "$APP-build" wick build --target "$TARGET"
+  if [ "$DRY" = 0 ]; then BUILD_SUCCEEDED=1; fi
   restore_gomod
   install_build "$installed"
 }
@@ -729,6 +735,7 @@ wick_self() {
   else
     heavy "$APP-build" env WICK_BUILD_SOURCE_DIR="$SRC" WICK_BUILD_REF="$build_ref" WICK_BUILD_COMMIT="$build_commit" GOFLAGS= wick build --target "$TARGET"
   fi
+  if [ "$DRY" = 0 ]; then BUILD_SUCCEEDED=1; fi
   install_build "$installed"
   [ "$NOINSTALL" = 1 ] || done_note "${BUILT_SHA:0:12}"
 }
@@ -778,6 +785,7 @@ plugins() {
       plugin_cgo=0
     fi
     (cd plugins && heavy "plugin-build-$key" env CGO_ENABLED="$plugin_cgo" GOWORK=off GOFLAGS= wick plugin build --kind "$kind" "$key" --target "$TARGET")
+    if [ "$DRY" = 0 ]; then BUILD_SUCCEEDED=1; fi
     zip="plugins/bin/$key-$ver-$OS-$ARCH.zip"
     [ "$DRY" = 1 ] || [ -f "$zip" ] || die "build produced no $zip"
     run "$APP" plugin install "$zip"
@@ -790,6 +798,28 @@ plugins() {
   restore_gomod
 }
 
+cleanup_build_caches() {
+  [ "$BUILD_SUCCEEDED" = 1 ] || return 0
+  [ "$CLEAN_CACHES" = 1 ] || return 0
+  [ "$DRY" = 0 ] || return 0
+
+  say "clean Go build/module and npm caches"
+  if command -v go >/dev/null 2>&1; then
+    if GOTOOLCHAIN=local go clean -cache -modcache; then
+      echo "   Go build and module caches cleared"
+    else
+      echo "   warning: could not clear Go caches"
+    fi
+  fi
+  if command -v npm >/dev/null 2>&1; then
+    if npm --logs-max=0 cache clean --force; then
+      echo "   npm cache cleared"
+    else
+      echo "   warning: could not clear npm cache"
+    fi
+  fi
+}
+
 case "$CMD" in
   wick)    wick_self ;;
   setup)   resolve_dir; setup ;;
@@ -800,3 +830,5 @@ case "$CMD" in
   -h|--help|help) usage ;;
   *) usage >&2; exit 2 ;;
 esac
+
+cleanup_build_caches
