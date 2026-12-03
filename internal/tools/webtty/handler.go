@@ -9,6 +9,7 @@ package webtty
 import (
 	"net/http"
 
+	"github.com/yogasw/wick/internal/agents/terminal"
 	"github.com/yogasw/wick/internal/tty"
 	"github.com/yogasw/wick/pkg/tool"
 )
@@ -18,8 +19,11 @@ func Register(r tool.Router) {
 	base := r.Meta().Path // /tools/webtty
 	ttyAbsMount := base + "/tty"
 
+	// Same managed gotty as the provider terminals; downloaded on first
+	// start when missing.
 	srv := tty.New(tty.Config{
-		Prefix: ttyAbsMount,
+		Prefix:       ttyAbsMount,
+		ResolveGotty: terminal.EnsureGotty,
 	})
 
 	r.GET("/", index)

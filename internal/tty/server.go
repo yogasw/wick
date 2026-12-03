@@ -26,6 +26,9 @@ type Config struct {
 	GottyPort int    // gotty listen port, default 8081
 	GottyAddr string // gotty listen addr, default "127.0.0.1"
 	Prefix    string // URL prefix the handler is mounted at, e.g. "/tools/webtty/tty"
+	// ResolveGotty, when set, picks the gotty binary (and may download
+	// it) instead of looking GottyBin up on PATH.
+	ResolveGotty func(ctx context.Context) (string, error)
 }
 
 type Server struct {
@@ -83,7 +86,22 @@ func New(cfg Config) *Server {
 	}
 }
 
-func (s *Server) start() error {
+func (s *Server) start(ctx context.Context) error {
+	if s.isRunning() {
+		s.log.Info().Msg("tty: gotty already running")
+		return nil
+	}
+	// Resolved outside the lock: a first-use download can take a while.
+	gottyBin := s.cfg.GottyBin
+	if s.cfg.ResolveGotty != nil {
+		p, err := s.cfg.ResolveGotty(ctx)
+		if err != nil {
+			s.log.Error().Err(err).Msg("tty: gotty unavailable")
+			return fmt.Errorf("start gotty: %w", err)
+		}
+		gottyBin = p
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -99,9 +117,9 @@ func (s *Server) start() error {
 	// Termux/Android (kernel < 5.8) crashes via faccessat2 SIGSYS when
 	// the shell is a bare name — passing an absolute path bypasses Go's
 	// internal LookPath inside the gotty subprocess.
-	bin, err := safeexec.ResolveBin(s.cfg.GottyBin)
+	bin, err := safeexec.ResolveBin(gottyBin)
 	if err != nil {
-		s.log.Error().Err(err).Str("bin", s.cfg.GottyBin).Msg("tty: gotty not found on PATH")
+		s.log.Error().Err(err).Str("bin", gottyBin).Msg("tty: gotty not found on PATH")
 		return fmt.Errorf("start gotty: %w", err)
 	}
 	shell, err := safeexec.ResolveBin(s.cfg.Shell)
@@ -193,7 +211,11 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 	s.log.Info().Str("remote", r.RemoteAddr).Msg("tty: /start requested")
 
-	if err := s.start(); err != nil {
+	// Room for a first-use gotty download before the browser gives up.
+	sctx, scancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	err := s.start(sctx)
+	scancel()
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

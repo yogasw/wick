@@ -120,7 +120,7 @@ func RegisterBuiltins() {
 		Meta: tool.Tool{
 			Key:               "webtty",
 			Name:              "Web Terminal",
-			Description:       "Browser-based terminal session. Requires gotty on PATH.",
+			Description:       "Browser-based terminal session. Uses the wick-managed gotty, downloaded on first start.",
 			Icon:              ">_",
 			Category:          "System",
 			DefaultVisibility: entity.VisibilityPrivate,
