@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -170,5 +171,112 @@ func TestParseArgs(t *testing.T) {
 		if _, err := parseArgs(raw); err == nil {
 			t.Errorf("parseArgs(%q) should fail", raw)
 		}
+	}
+}
+
+func TestValidateServicePath(t *testing.T) {
+	valid := filepath.Join(t.TempDir(), "tailscaled")
+	got, err := validateServicePath(valid)
+	if err != nil || got != valid {
+		t.Fatalf("validateServicePath(%q) = %q, %v", valid, got, err)
+	}
+	for _, path := range []string{"", "relative/path", "/tmp/tailscaled\n"} {
+		if _, err := validateServicePath(path); err == nil {
+			t.Errorf("validateServicePath(%q) should fail", path)
+		}
+	}
+}
+
+func TestRecoverLocalDaemonRunsRunitAndChecksStatus(t *testing.T) {
+	dir := t.TempDir()
+	servicePath := filepath.Join(dir, "tailscaled")
+	if err := os.Mkdir(servicePath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	svBin := filepath.Join(dir, "sv")
+	tailscaleBin := filepath.Join(dir, "tailscale")
+	writeTestExecutable(t, svBin, "#!/bin/sh\ntest \"$1\" = up && test \"$2\" = \""+servicePath+"\"\n")
+	writeTestExecutable(t, tailscaleBin, "#!/bin/sh\ntest \"$1\" = status && echo '100.71.195.17 active'\n")
+
+	got, err := recoverLocalDaemon(context.Background(), tailscaleBin, svBin, servicePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, ok := got.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected recovery result type: %T", got)
+	}
+	status, ok := result["status"].(string)
+	if !ok || result["service"] != "up" || !strings.Contains(status, "active") {
+		t.Fatalf("unexpected recovery result: %#v", got)
+	}
+}
+
+func writeTestExecutable(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecoverLocalDaemonReportsSupervisorFailure(t *testing.T) {
+	dir := t.TempDir()
+	svBin := filepath.Join(dir, "sv")
+	tailscaleBin := filepath.Join(dir, "tailscale")
+	writeTestExecutable(t, svBin, "#!/bin/sh\nexit 1\n")
+	writeTestExecutable(t, tailscaleBin, "#!/bin/sh\nexit 1\n")
+
+	if _, err := recoverLocalDaemon(context.Background(), tailscaleBin, svBin, filepath.Join(dir, "tailscaled")); err == nil {
+		t.Fatal("expected runit failure to be returned")
+	}
+}
+
+func TestMaybeRecoverLocalDaemonStartsConfiguredServiceOnce(t *testing.T) {
+	dir := t.TempDir()
+	servicePath := filepath.Join(dir, "tailscaled")
+	if err := os.Mkdir(servicePath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "started")
+	svBin := filepath.Join(dir, "sv")
+	tailscaleBin := filepath.Join(dir, "tailscale")
+	writeTestExecutable(t, svBin, "#!/bin/sh\ntest \"$1\" = up && test \"$2\" = \""+servicePath+"\" && touch \""+marker+"\"\n")
+	writeTestExecutable(t, tailscaleBin, "#!/bin/sh\nif [ -f \""+marker+"\" ]; then echo active; exit 0; fi\nexit 1\n")
+	c := connector.NewCtx(context.Background(), "", map[string]string{
+		"tailscale_service_path": servicePath,
+		"runit_sv_path":          svBin,
+	}, nil, nil, nil, nil)
+
+	recovered, err := maybeRecoverLocalDaemon(context.Background(), c, tailscaleBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !recovered {
+		t.Fatal("expected daemon recovery")
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("runit recovery did not run: %v", err)
+	}
+}
+
+func TestMaybeRecoverLocalDaemonSkipsSupervisorWhenHealthy(t *testing.T) {
+	dir := t.TempDir()
+	servicePath := filepath.Join(dir, "tailscaled")
+	if err := os.Mkdir(servicePath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tailscaleBin := filepath.Join(dir, "tailscale")
+	writeTestExecutable(t, tailscaleBin, "#!/bin/sh\necho active\n")
+	c := connector.NewCtx(context.Background(), "", map[string]string{
+		"tailscale_service_path": servicePath,
+		"runit_sv_path":          filepath.Join(dir, "missing-sv"),
+	}, nil, nil, nil, nil)
+
+	recovered, err := maybeRecoverLocalDaemon(context.Background(), c, tailscaleBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered {
+		t.Fatal("healthy daemon should not trigger recovery")
 	}
 }
