@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 21443)
-Total output lines: 1594
-
 <script lang="ts">
   /* The Team app (/team; "Agents" in code): a messaging-style roster on the left and the
      chosen agent's chat on the right. The chat IS the ordinary
@@ -483,7 +480,694 @@ Total output lines: 1594
         msg,
         () => runApi(openAgentChat(base, a.id, true)),
         (id, m) => runApi(sendMessage(base, id, m)),
-        isPl…9443 tokens truncated…opens upward over the roster, so this footer must stack above the rows (a group row's overlapping avatars carry their own z-index). -->
+        isPluginRemote(a) ? (id) => runApi(putSessionOptions(base, a.id, id, options)) : undefined,
+        (id) => {
+          draftFor = null;
+          go({ session: id, panel: null });
+        },
+      );
+      if (r.error) toastError(`Send: ${r.error}`);
+    } catch (e) {
+      toastError(`New chat: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /* A chat was pinned as the main chat. The page stays on the chat it
+     shows: the old main, open as "the main chat", is now addressed by id. */
+  function pinnedMain(id: string) {
+    const a = selected;
+    if (!a) return;
+    const prev = a.main_session_id;
+    agents = agents.map((x) => (x.id === a.id ? { ...x, main_session_id: id } : x));
+    if (route.session === id) go({ session: null }, true);
+    else if (!route.session && prev) go({ session: prev }, true);
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key === "Escape" && route.panel) {
+      e.preventDefault();
+      openPanel(null);
+    }
+  }
+
+  function onSaved(next: AgentItem) {
+    const prevHandle = selected?.handle;
+    agents = withSaved(agents, next);
+    if (next.is_captain) captainId = next.id;
+    // A renamed handle moves the page with it, or the next refresh 404s.
+    if (prevHandle && next.handle !== prevHandle) go({ handle: next.handle }, true);
+  }
+
+  /* Empty-Team page: hand the Captain role to one of the user's own
+     agents (after the old Captain was deleted). */
+  async function claimCaptain(c: { id: string }, giveAccess: boolean) {
+    try {
+      const { agent: a, accessFailed } = await makeCaptainWithAccess(base, c.id, giveAccess);
+      onSaved(a);
+      // A failed access update already toasted that the role moved.
+      if (!accessFailed) toastOk(`🧭 @${a.handle} is now your Team's Captain`);
+      navigate({ handle: a.handle, session: null, panel: null }, { replace: true });
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function onDeleted(id: string) {
+    agents = agents.filter((a) => a.id !== id);
+    navigate({ handle: captain?.handle ?? null, session: null, panel: null }, { replace: true });
+  }
+
+  /* A new agent hatches: its avatar is an egg for a moment, then pops. */
+  const HATCH_MS = 2600;
+  let hatching = $state<string[]>([]);
+
+  function onCreated(a: AgentItem) {
+    agents = [...agents, a];
+    if (a.is_captain) {
+      captainId = a.id;
+      toastOk(`🧭 @${a.handle} is created and is now your Team's Captain`);
+    }
+    hatching = [...hatching, a.id];
+    setTimeout(() => (hatching = hatching.filter((id) => id !== a.id)), HATCH_MS);
+    navigate({ handle: a.handle, session: null, panel: null });
+  }
+
+  /* A copy gets its own project holding a copy of the persona, plus the same
+     look and access, under the next free @handle. It then hatches. */
+  async function duplicate() {
+    if (!selected) return;
+    try {
+      const a = await runApi(createAgent(base, duplicateBody(selected, agents.map((x) => x.handle))));
+      toastOk(`Agent @${a.handle} created`);
+      onCreated(a);
+    } catch (e) {
+      toastError(`Duplicate: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  async function toggleDisabled() {
+    if (!selected) return;
+    const off = !selected.disabled;
+    try {
+      onSaved(await runApi(updateAgent(base, selected.id, { disabled: off })));
+      toastOk(off ? `@${selected.handle} disabled` : `@${selected.handle} enabled again`);
+    } catch (e) {
+      toastError(`${off ? "Disable" : "Enable"}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /* Same order as the mockup: where to go first, then what to do to the
+     agent. A new chat lives in the Chats drawer, not here. */
+  const fullMenu = $derived([
+    { label: "Chats", hint: "main chat and history", onclick: () => openPanel({ kind: "sessions" }) },
+    selected && isRemoteAgent(selected)
+      ? { label: "Settings", hint: isSlackRemote(selected) ? "remote Slack, mention, avatar" : "remote A2A, mention, avatar", onclick: () => openPanel({ kind: "settings", tab: "remote" }) }
+      : { label: "Settings", hint: "persona, access, tools, avatar", onclick: () => openPanel({ kind: "settings", tab: "persona" }) },
+    { label: "Connections", hint: "Slack, Telegram, A2A, REST", onclick: () => openPanel({ kind: "connections" }) },
+    { label: "Scheduled", hint: "work it runs on a schedule", onclick: () => openPanel({ kind: "scheduled" }) },
+    // A copy of a remote agent would be a local one with no persona.
+    ...(selected && isRemoteAgent(selected) ? [] : [{ label: "Duplicate agent", hint: "copies persona & access, not connections", divider: true, onclick: duplicate }]),
+    selected?.disabled
+      ? { label: "Enable", hint: "the agent can be used again", onclick: toggleDisabled }
+      : { label: "Disable", hint: "closes all connector access", danger: true, onclick: toggleDisabled },
+  ]);
+  /* An agent shared with the user: chat and a read-only info card only. */
+  const menuItems = $derived(
+    agentMenu(selected, fullMenu, { label: "Info", hint: selected ? sharedLabel(selected) : "", onclick: () => openPanel({ kind: "settings", tab: "persona" }) }),
+  );
+
+  /* The main chat's turn started or ended on the stream: flip the row and
+     header now, and re-read the roster once it ends so the preview and
+     status match the server. Another conversation on screen is not the
+     main chat, so it leaves the row alone. */
+  function onTurnChange(active: boolean) {
+    const a = selected;
+    if (!a || route.session) return;
+    agents = withTurn(agents, a.id, active);
+    if (!active) load();
+  }
+
+  /* The main chat's tool, off the same stream as its working bubble: the
+     row and header switch between thinking and the tool with the thread,
+     not a poll later. */
+  /* Teammates the chat on screen waits on, for the header chip. Keyed by
+     the session it came from, so it never follows the user elsewhere. */
+  let teammatesBusy = $state<{ sid: string; n: number } | null>(null);
+  function onTeammatesBusy(n: number) {
+    teammatesBusy = { sid: chatSessionId, n };
+  }
+  const headerTeammates = $derived(teammatesBusy && teammatesBusy.sid === chatSessionId ? teammatesBusy.n : 0);
+
+  function onActivity(tool: string | undefined) {
+    const a = selected;
+    if (!a || route.session) return;
+    agents = agents.map((x) => (x.id === a.id && isWorking(x.status) ? { ...x, current_action: tool ?? "" } : x));
+  }
+
+  /* The header's panel button drives DetailView's rail: a press bumps the
+     count, DetailView reports back whether the rail is open. */
+  let railToggle = $state(0);
+  let railOpen = $state(false);
+
+  // An A2A remote agent has no local process: no rail, its own caption.
+  const remoteMode = $derived(selected && isRemoteAgent(selected) ? remoteChatMode(selected) : null);
+  // A shared agent's rail is its owner's project: chat only.
+  const sharedMode = $derived(sharedChatMode(selected));
+  // A remote agent's progress label from its chat (DetailView), keyed by
+  // agent so a label never follows the user to another agent's header.
+  let progress = $state<{ id: string; label: string } | null>(null);
+  const progressLabel = $derived(selected && progress?.id === selected.id ? progress.label : undefined);
+  const agentMode = $derived({
+    hideTabs: sharedMode?.hideTabs ?? remoteMode?.hideTabs ?? hiddenTabsFor(selected?.features, selected ? nativeToolsOf(selected.allowed_native_tools) : null),
+    ...(sharedMode ? { railNote: sharedMode.railNote, chatOnly: true } : remoteMode ? { railNote: remoteMode.railNote } : {}),
+    ...(selected && !sharedMode && isSlackRemote(selected) ? { recheckAgentId: selected.id } : {}),
+    ...(selected && !sharedMode && isPluginRemote(selected) ? { sessionFieldsAgentId: selected.id } : {}),
+    hideHeader: true,
+    hidePickers: true,
+    onDeleted: () => go({ session: null }),
+    onTurnChange,
+    onActivity,
+    onTeammatesBusy,
+    ...(selected && isRemoteAgent(selected)
+      ? { remoteProgress: true, onProgress: ((id: string) => (label: string | undefined) => (progress = label ? { id, label } : null))(selected.id) }
+      : {}),
+    providerSwitch: !!selected?.allow_provider_switch,
+    onOpenSettings: () => openPanel({ kind: "settings", tab: "advanced" }),
+    onNewChat: newChat,
+    onOpenTicket: openTicketInTeam,
+    agent: selected
+      ? {
+          id: selected.id,
+          handle: selected.handle,
+          name: selected.name,
+          tagline: selected.tagline,
+          description: selected.description,
+          kind: selected.avatar?.kind,
+          shape: selected.avatar?.shape,
+          color: selected.avatar?.color,
+          expression: selected.avatar?.expression,
+          image: selected.avatar?.image,
+          avatarEvents: selected.avatar?.events,
+          caption: remoteMode?.caption,
+          showTeammates: selected.channel_show_teammates !== false,
+        }
+      : undefined,
+  });
+
+  /* Team-sidebar folders (teamFolders.ts): the viewer's own, read with
+     every roster read and on a folders signal (a save in another tab, or
+     the Captain's agents.folders). An edit applies at once and is saved
+     FOLDER_SAVE_MS later, one PUT a burst; a read or a save answer that
+     predates the newest edit is dropped. The last answer is kept in
+     FOLDERS_CACHE so a cached roster paints grouped at once; until the
+     folders are known (cached, read, or the read failed) no row paints,
+     so nothing shows loose and then jumps into its folder. */
+  const FOLDER_SAVE_MS = 300;
+  const FOLDERS_CACHE = "wick.team.folders";
+  const NO_FOLDERS: TeamFolders = { folders: [], place: {}, inherited: {} };
+  let cachedFolders: TeamFolders | null = null;
+  try {
+    cachedFolders = parseFoldersCache(localStorage.getItem(FOLDERS_CACHE));
+  } catch {
+    /* storage off */
+  }
+  let folderState = $state<TeamFolders | null>(cachedFolders);
+  let foldersSettled = $state(cachedFolders !== null);
+  /* rev counts local edits, acked is the newest a PUT saved; saves run
+     one at a time (a second waits in saveQueued), so an older PUT never
+     lands after a newer one. A read applies only when every edit was saved
+     both when it started and when it landed (readApplies): a roster
+     reload's read never folds back what the user just changed. */
+  let folderRev = 0;
+  let folderAcked = 0;
+  let folderSaving = false;
+  let saveQueued = false;
+  let folderTimer: ReturnType<typeof setTimeout> | undefined;
+  onDestroy(() => clearTimeout(folderTimer));
+  const folderSync = (): FolderSync => ({ rev: folderRev, acked: folderAcked, busy: !!folderTimer || folderSaving || saveQueued });
+  function cacheFolders() {
+    try {
+      localStorage.setItem(FOLDERS_CACHE, JSON.stringify($state.snapshot(folderState)));
+    } catch {
+      /* storage full or off */
+    }
+  }
+  function setFolders(r: TeamFolders) {
+    folderState = foldersOf(r);
+    cacheFolders();
+  }
+  const loadFolders = singleFlight(async () => {
+    const start = folderSync();
+    try {
+      if (!readApplies(start, start)) return;
+      const r = await runApi(getTeamFolders(base));
+      if (readApplies(start, folderSync())) setFolders(r);
+    } catch {
+      /* an older server has no folders: everything stays loose */
+    } finally {
+      foldersSettled = true;
+    }
+  });
+  function editFolders(next: TeamFolders) {
+    folderState = next;
+    folderRev++;
+    // The cache follows at once: a reload before the PUT lands still
+    // paints the fold the user made.
+    cacheFolders();
+    clearTimeout(folderTimer);
+    folderTimer = setTimeout(saveFolders, FOLDER_SAVE_MS);
+  }
+  async function saveFolders() {
+    folderTimer = undefined;
+    if (!folderState) return;
+    if (folderSaving) {
+      saveQueued = true;
+      return;
+    }
+    const sent = folderRev;
+    folderSaving = true;
+    let failed = false;
+    try {
+      const r = await runApi(saveTeamFolders(base, materialize($state.snapshot(folderState), agentIds)));
+      folderAcked = sent;
+      if (saveApplies(sent, folderSync())) setFolders(r);
+    } catch (e) {
+      toastError(`Save folders: ${e instanceof Error ? e.message : String(e)}`);
+      failed = true;
+    } finally {
+      folderSaving = false;
+    }
+    if (saveQueued) {
+      saveQueued = false;
+      if (!folderTimer) await saveFolders();
+    } else if (failed && !folderTimer) {
+      // Nothing newer to save: show what the server kept.
+      folderAcked = folderRev;
+      await loadFolders();
+    }
+  }
+  const agentIds = $derived(agents.map((a) => a.id));
+  const folders = $derived(folderState ?? NO_FOLDERS);
+  const resolved = $derived(resolveFolders(folderState, agentIds));
+  const searching = $derived(!!query.trim());
+  /* Rows glide to their new place (flip within a list, a crossfade between
+     the loose list and a folder) instead of jumping. */
+  const reducedMotion = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
+  const motionMs = () => rosterMotionMs(!!reducedMotion?.matches, searching);
+  const [rowSend, rowReceive] = crossfade({ duration: () => motionMs(), fallback: (node) => fade(node, { duration: motionMs() }) });
+  const statusOf = (a: AgentItem) => rosterStatus(a, { activeId: selected?.id, hatching: hatching.includes(a.id) });
+  /* A group member as its roster row: same agent, same status. */
+  const liveMember = (id: string) => {
+    const a = agents.find((x) => x.id === id);
+    return a ? { agent: a, st: statusOf(a) } : null;
+  };
+  /* A group row's faces: still unless the member works in that group. */
+  const groupMember = (g: GroupItem) => (id: string) => {
+    const a = agents.find((x) => x.id === id);
+    return a ? groupFace(a, statusOf(a), !!g.members.find((m) => m.id === id)?.working) : null;
+  };
+  /* Loose rows on top (agents in no folder, and group chats), then the
+     folders in the viewer's order; agents sort by tier in both. */
+  const list = $derived(teamList(entries, resolved, statusOf, searching, rosterNow));
+
+  /* Folder ids the viewer opened in this page session. In memory only: every
+     folder is folded on load, and nothing but a click unfolds one. */
+  let openFolders = $state<ReadonlySet<string>>(new Set());
+  function toggleFolder(f: TeamFolder) {
+    openFolders = toggleOpen(openFolders, f.id);
+  }
+  function askFolderName(title: string, current: string, id: string): string | null {
+    const n = window.prompt(title, current);
+    if (n === null) return null;
+    const err = renameError(folders, agentIds, id, n);
+    if (err) {
+      toastError(err);
+      return null;
+    }
+    return n.trim();
+  }
+  function folderMenu(v: FolderView) {
+    const f = v.folder;
+    const inherited = isInheritedFolder(f.id);
+    return [
+      { label: openFolders.has(f.id) ? "Collapse" : "Expand", onclick: () => toggleFolder(f) },
+      {
+        label: "Rename",
+        onclick: () => {
+          const n = askFolderName("Rename folder", f.name, f.id);
+          if (n && n !== f.name) editFolders(renameFolder(folders, agentIds, f.id, n));
+        },
+      },
+      {
+        label: "Delete folder",
+        danger: true,
+        divider: true,
+        disabled: inherited,
+        hint: inherited ? "Shared agents follow their owner's folder." : "Its agents move out of it.",
+        onclick: () => editFolders(deleteFolder(folders, f.id)),
+      },
+    ];
+  }
+  function agentFolderMenu(a: AgentItem) {
+    const cur = resolved.placeOf[a.id] ?? "";
+    const pick = (id: string, label: string) => ({
+      label: cur === id ? `✓ ${label}` : label,
+      disabled: cur === id,
+      onclick: () => editFolders(moveAgent(folders, agentIds, a.id, id)),
+    });
+    const unfile = canUnfile(folderState, a.id);
+    return [
+      {
+        label: "Move to folder",
+        submenu: [
+          ...resolved.folders.map((f) => pick(f.id, f.name)),
+          { ...pick("", "No folder"), disabled: cur === "" || !unfile, hint: unfile ? undefined : "Shared: it follows its owner's folder." },
+          {
+            label: "New folder…",
+            divider: true,
+            onclick: () => {
+              const n = askFolderName("New folder", "", "");
+              if (!n) return;
+              const made = createFolder(folders, n);
+              editFolders(moveAgent(made.state, agentIds, a.id, made.id));
+            },
+          },
+        ],
+      },
+    ];
+  }
+  /* Drag a folder row to reorder folders; dropAt draws the 2px line
+     above or below the row under the pointer. */
+  let dragFolder = $state("");
+  let dropAt = $state<{ id: string; after: boolean } | null>(null);
+  function folderDragOver(e: DragEvent, id: string) {
+    if (!dragFolder || dragFolder === id) return;
+    e.preventDefault();
+    const b = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    dropAt = { id, after: e.clientY > b.top + b.height / 2 };
+  }
+  function folderDrop(e: DragEvent, id: string) {
+    e.preventDefault();
+    if (dragFolder && dropAt?.id === id) editFolders(reorderFolder(folders, agentIds, dragFolder, id, dropAt.after));
+    dragFolder = "";
+    dropAt = null;
+  }
+
+  function rowPreview(a: AgentItem): { text: string; silent: boolean } {
+    if (a.disabled) return { text: "Disabled", silent: false };
+    if (a.attention_preview) return { text: a.attention_preview, silent: false };
+    // A [silent] reply previews dimmed, never with its raw marker.
+    const last = silentPreview(a.last_preview || "", a.last_silent);
+    if (last.text) return last;
+    // Never "shared by …": the chat header says whose it is, once.
+    return { text: a.description || "No chats yet", silent: false };
+  }
+
+  const mutedBell = "M8.7 3.7A6 6 0 0 1 18 8.5c0 3 .5 4.4 1.3 5.6M17 17H4c1.5-1.5 3-3 3-8.5";
+
+</script>
+
+{#snippet agentRow(a: AgentItem)}
+  {@const active = !route.group && selected?.id === a.id}
+  {@const st = rosterStatus(a, { activeId: selected?.id, hatching: hatching.includes(a.id) })}
+  {@const tone = rowTone(st.unread, st.attention)}
+  {@const pv = rowPreview(a)}
+  {@const running = runningSessions(a)}
+  {@const last = lastSession(a, seenLast, route.session)}
+  <!-- The row, plus beside it (a button holds no other button) the
+       count of chats running elsewhere and the Last line. -->
+  <div class="roster-item relative {pinIds.has(a.id) ? 'hidden lg:block' : ''}" data-active={active || undefined} data-testid="roster-agent-wrap">
+  <button
+    type="button"
+    class="roster-row relative mb-0.5 w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left {pinIds.has(a.id) ? 'hidden lg:flex' : 'flex'} {active
+      ? 'bg-white-300 dark:bg-navy-600'
+      : 'hover:bg-white-300 dark:hover:bg-navy-600'}"
+    aria-current={active ? "page" : undefined}
+    data-testid="roster-agent"
+    onclick={() => openAgent(a)}
+  >
+    <!-- Sub-agents still working after its own turn: the orbit, plus
+         a 🤖 so it reads apart from the agent's own tool call. -->
+    <span class="relative flex shrink-0">
+      <RosterAvatar agent={a} {st} open={mainChatOpen(a, selected?.id, route)} hatching={hatching.includes(a.id)} dozing={dozing(a, st, rosterNow)} />
+      <!-- The status dot replaces the hover tip; its label is read
+           out with the row (sr-only). -->
+      <PresenceDot presence={st.presence} label={st.label} ring={active ? "border-white-300 dark:border-navy-600" : "border-white-200 dark:border-navy-700"} mark={teamMark(a, st)} />
+      {#if st.work === "subagent"}<span class="pointer-events-none absolute -bottom-1 -left-1 text-[11px] leading-none" aria-hidden="true" data-testid="roster-subagent">🤖</span>{/if}
+    </span>
+    <!-- A disabled agent's name and line fade with its avatar: the
+         only row that reads switched off (an idle one dozes). -->
+    <span class="min-w-0 flex-1" class:opacity-50={a.disabled} data-testid="roster-meta">
+      <span class="flex items-baseline gap-2">
+        <!-- No pills: a remote agent gets its source icon after the
+             name; being shared is told in the chat header. -->
+        <span class="flex min-w-0 flex-1 items-center gap-1.5 text-sm {tone.name}">
+          <span class="truncate">{a.name}{#if a.is_captain}<span class="ml-1.5 align-middle text-[10px] font-semibold tracking-wider text-green-600 dark:text-green-400">CAPTAIN</span>{/if}</span>
+          <RemoteKindIcon agent={a} />
+        </span>
+        <span class="roster-hide-on-menu shrink-0 text-[11px] {tone.time}">{rosterTime(rowActive(a, st.work), rosterNow)}</span>
+      </span>
+      <span class="roster-line2 mt-0.5 flex items-center gap-1.5" class:pr-6={running.length > 1}>
+        <span class="min-w-0 flex-1 truncate text-xs {st.typing !== null ? 'font-medium text-green-600 dark:text-green-400' : st.attention && a.attention_preview ? 'font-medium text-amber-700 dark:text-amber-300' : pv.silent ? silentPreviewClass : tone.preview}">
+          {#if st.typing !== null}<span data-testid="roster-working" data-work={st.work}>{st.typing.replace(/…$/, "")}<Dots /></span>{:else}{#if pv.silent}{@render silentBell()}{/if}{pv.text}{/if}
+        </span>
+        <!-- A teammate's question back to its sender: the amber count (the
+             avatar carries the "?"). -->
+        {#if a.team_asks && !a.disabled}<span class="roster-badge shrink-0 rounded-full bg-amber-500 font-bold text-[#1b1300]" aria-label="1 question" data-testid="roster-asks">1</span>{/if}
+        {#if st.unread}<span class="roster-badge shrink-0 rounded-full bg-green-500 text-white-100" class:roster-badge-dot={!unreadLabel(a.unread_count)} aria-label="{a.unread_count || 'new'} unread" data-testid="roster-unread">{unreadLabel(a.unread_count)}</span>{/if}
+      </span>
+    </span>
+  </button>
+  <!-- ⋯ on hover, in place of the time: Move to folder. -->
+  <span class="roster-kebab absolute right-1.5 top-1.5" data-testid="roster-agent-menu"><KebabMenu items={agentFolderMenu(a)} ariaLabel="Folder for {a.name}" size="sm" width={220} /></span>
+  {#if running.length > 1}<RosterSessionsMenu sessions={running} now={rosterNow} onopen={(id) => openRowChat(a, id)} />{/if}
+  {#if last}
+    <button
+      type="button"
+      class="roster-last -mt-1 mb-1 block w-full truncate pr-2 text-left text-[11px] text-black-800 hover:underline dark:text-black-600"
+      title="Open {sessionTitle(last)}"
+      data-testid="roster-last"
+      onclick={() => {
+        // Read the chat first: marking it seen re-derives `last` to null.
+        const { id, key } = { id: last.id, key: lastSessionKey(last) };
+        openRowChat(a, id);
+        seenLast = markSeen(seenLast, key);
+      }}>Last: {sessionTitle(last)}</button
+    >
+  {/if}
+  </div>
+{/snippet}
+
+{#snippet silentBell()}
+  <svg data-testid="roster-silent" viewBox="0 0 24 24" class="mr-1 inline h-3 w-3 shrink-0 align-[-2px]" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Silent reply"><path d={mutedBell}></path><path d="M10.3 21a2 2 0 0 0 3.4 0"></path><line x1="2" y1="2" x2="22" y2="22"></line></svg>
+{/snippet}
+
+<svelte:window onkeydown={onKey} />
+
+<ToastHost />
+
+<!-- viewport-fit=cover (layout.templ) lets the page reach under a notch
+     and the status bar of an installed PWA: the app keeps clear of them
+     here. The bottom inset is the composer's (DetailView), so its
+     background runs under the home indicator; the shell itself adds none
+     (agents_app_viewport_test). env() is 0 everywhere else. -->
+<div class="team-app relative flex h-full w-full overflow-hidden bg-white-100 dark:bg-navy-800 pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+  <!-- Roster -->
+  {#if rosterOpen}
+    <button
+      type="button"
+      class="lg:hidden fixed inset-0 z-30 bg-navy-900/40"
+      aria-label="Close agent list"
+      onclick={() => (rosterOpen = false)}
+    ></button>
+  {/if}
+  <aside
+    data-space-sidebar
+    class="{rosterOpen ? 'flex' : 'hidden'} lg:flex fixed lg:sticky inset-y-0 left-0 z-40 w-[300px] shrink-0 flex-col border-r border-white-300 dark:border-navy-600 bg-white-200 dark:bg-navy-700"
+  >
+    <!-- Drag the right edge to resize (sidebarResize in agents_app.templ
+         does the drag and saves the width on the account). -->
+    <div data-sidebar-resize="{base}/api/me/sidebar" data-space="team" data-default="300px" title="Drag to resize · double-click to reset"></div>
+    <!-- The Team | Agents switch on top (same control as the Agents
+         sidebar, layout.templ sidebarSpaceSwitch), then Search and the grey
+         +, the list, and the account row at the foot. -->
+    <div class="px-2.5 pt-3">
+      <div class="flex rounded-xl bg-white-300 p-0.5 dark:bg-navy-800" role="group" aria-label="Switch between Team and Agents" data-testid="space-switch" data-space-switch>
+        <span aria-current="page" data-space-active class="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-white-100 px-2 py-1.5 text-xs font-medium text-black-900 shadow-sm dark:bg-navy-600 dark:text-white-100">
+          <svg viewBox="0 0 16 16" class="h-4 w-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="5" r="2"></circle><circle cx="3.5" cy="7" r="1.5"></circle><circle cx="12.5" cy="7" r="1.5"></circle><path d="M4.5 13.5a3.5 3.5 0 017 0M1 13a2.5 2.5 0 013-2.4M15 13a2.5 2.5 0 00-3-2.4" stroke-linecap="round"></path></svg>
+          Team
+        </span>
+        <a href={exitHref} onclick={() => document.documentElement.classList.add("wick-space-loading")} class="flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-black-700 transition-colors hover:text-black-900 dark:text-black-600 dark:hover:text-white-100" data-testid="switch-agents">
+          <svg viewBox="0 0 16 16" class="h-4 w-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="2"></rect><path d="M5.5 7h5M5.5 10h3" stroke-linecap="round"></path></svg>
+          Agents
+        </a>
+      </div>
+    </div>
+    <div class="flex items-center gap-1.5 px-2.5 pb-2 pt-3">
+      <label class="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-xl border border-transparent bg-white-300 px-3 focus-within:border-green-500 dark:bg-navy-600">
+        <svg class="h-4 w-4 shrink-0 text-black-700" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"></circle><path d="M10.5 10.5L14 14"></path></svg>
+        <input
+          type="search"
+          bind:value={query}
+          placeholder="Search"
+          aria-label="Search agents"
+          class="min-w-0 flex-1 border-0 bg-transparent p-0 text-sm text-black-900 placeholder:text-black-700 focus:outline-none dark:text-white-100"
+        />
+      </label>
+      <TeamAddMenu canGroup={canMakeGroup(agents)} onAgent={newAgent} onGroup={() => { rosterOpen = false; newGroupOpen = true; }} />
+    </div>
+    <!-- Mobile drawer only: three big agents to jump to; the list below
+         then skips them (lg shows every row, pins hidden). -->
+    {#if pins.length}
+      <div class="flex justify-center gap-2 px-2 pb-3 pt-1 lg:hidden" data-testid="roster-pins">
+        {#each pins as a (a.id)}
+          {@const pst = statusOf(a)}
+          <button type="button" class="flex w-20 flex-col items-center gap-1.5 rounded-xl py-1 text-xs text-black-800 hover:bg-white-300 dark:text-black-600 dark:hover:bg-navy-600" onclick={() => openAgent(a)}>
+            <span class="relative inline-flex">
+              <RosterAvatar agent={a} st={pst} open={mainChatOpen(a, selected?.id, route)} hatching={hatching.includes(a.id)} dozing={dozing(a, pst, rosterNow)} size={54} />
+              <!-- Same cue as the list's SHARED badge, sized for a pin. -->
+              {#if isSharedAgent(a)}<span class="absolute bottom-0 right-0 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white-100 bg-white-300 text-black-800 dark:border-navy-700 dark:bg-navy-600 dark:text-black-600" title={sharedLabel(a)} data-testid="pin-shared-badge"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4" /></svg><span class="sr-only">{sharedLabel(a)}</span></span>{/if}
+            </span>
+            <span class="w-full truncate text-center">{a.name}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+    <nav class="flex-1 overflow-y-auto px-1.5 pb-2" aria-label="Agent list">
+      {#if !loaded || !foldersSettled || !groupsSettled}
+        <!-- Skeleton rows while the roster or the folders load (a cached
+             roster with cached folders shows at once instead, see
+             ROSTER_CACHE and FOLDERS_CACHE). -->
+        {#if agents.length === 0 || !foldersSettled || !groupsSettled}
+          <div class="animate-pulse" aria-label="Loading agents" data-testid="roster-skeleton">
+            {#each [62, 48, 70, 55, 40] as w}
+              <div class="flex items-center gap-2.5 px-2 py-2">
+                <span class="h-[38px] w-[38px] shrink-0 rounded-full bg-white-300 dark:bg-navy-600"></span>
+                <span class="min-w-0 flex-1">
+                  <span class="mb-1.5 block h-2.5 rounded bg-white-300 dark:bg-navy-600" style="width:{w}%"></span>
+                  <span class="block h-2 w-4/5 rounded bg-white-300 dark:bg-navy-600"></span>
+                </span>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {:else if loadError}
+        <p class="px-3 py-4 text-sm text-neg-400">{loadError}</p>
+      {:else if noCaptain}
+        <!-- Empty Team (or one without a Captain): a short hint over ghost
+             rows; the main pane has the full explanation and buttons
+             (TeamEmptyState). -->
+        <div class="px-1.5 pt-1" data-testid="roster-empty">
+          <p class="mb-2 rounded-xl border border-dashed border-white-300 px-3 py-2.5 text-xs text-black-800 dark:border-navy-600 dark:text-black-600">
+            <b class="text-black-900 dark:text-white-100">No agents yet</b><br />Your first agent becomes your <b class="text-black-900 dark:text-white-100">Captain</b>.
+          </p>
+          {#each [{ o: 0.55, a: 60, b: 85 }, { o: 0.35, a: 45, b: 70 }, { o: 0.2, a: 55, b: 65 }] as g}
+            <div class="flex items-center gap-2.5 px-2 py-2" style:opacity={g.o} aria-hidden="true">
+              <span class="h-9 w-9 shrink-0 rounded-full border-2 border-dashed border-white-300 dark:border-navy-600"></span>
+              <span class="min-w-0 flex-1">
+                <span class="mb-1.5 block h-2 rounded bg-white-300 dark:bg-navy-600" style="width:{g.a}%"></span>
+                <span class="block h-2 rounded bg-white-300 dark:bg-navy-600" style="width:{g.b}%"></span>
+              </span>
+            </div>
+          {/each}
+        </div>
+      {:else if list.loose.length === 0 && list.folders.length === 0}
+        <p class="px-3 py-4 text-sm text-black-800 dark:text-black-600">No matches.</p>
+      {/if}
+      {#each noCaptain || !foldersSettled || !groupsSettled ? [] : list.loose as e (e.kind + e.id)}
+        <div animate:flip={{ duration: motionMs() }} in:rowReceive={{ key: e.kind + e.id }} out:rowSend={{ key: e.kind + e.id }}>
+        {#if e.kind === "agent"}
+          {@render agentRow(e.agent)}
+        {:else}
+        {@const g = e.group}
+        {@const unread = g.unread && activeGroupId !== g.id}
+        {@const tone = rowTone(!!unread)}
+        {@const gp = silentPreview(g.last_preview || "", g.last_silent)}
+        <button
+          type="button"
+          class="roster-row relative mb-0.5 flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left {activeGroupId === g.id ? 'bg-white-300 dark:bg-navy-600' : 'hover:bg-white-300 dark:hover:bg-navy-600'}"
+          aria-current={activeGroupId === g.id ? "page" : undefined}
+          data-testid="roster-group"
+          onclick={() => { rosterOpen = false; g.unread = false; navigate({ handle: null, session: null, panel: null, group: g.id }); }}
+        >
+          <span class="flex shrink-0 items-center justify-center" style="width:38px;height:38px"><GroupAvatars members={g.members} size={17} max={2} showMore={false} ring="bg-white-200 dark:bg-navy-700" live={groupMember(g)} /></span>
+          <span class="min-w-0 flex-1">
+            <span class="flex items-baseline gap-2">
+              <span class="min-w-0 flex-1 truncate text-sm {tone.name}">{g.name}</span>
+              <span class="shrink-0 text-[11px] {tone.time}">{rosterTime(g.last_active, rosterNow)}</span>
+            </span>
+            <span class="roster-line2 mt-0.5 flex items-center gap-1.5">
+              <span class="min-w-0 flex-1 truncate text-xs {gp.silent && gp.text ? silentPreviewClass : tone.preview}">{#if gp.silent && gp.text}{@render silentBell()}{/if}{gp.text || `${g.members.length} agents`}</span>
+              {#if unread}<span class="roster-badge shrink-0 rounded-full bg-green-500 text-white-100" class:roster-badge-dot={!unreadLabel(g.unread_count)} aria-label="{g.unread_count || 'new'} unread">{unreadLabel(g.unread_count)}</span>{/if}
+            </span>
+          </span>
+        </button>
+        {/if}
+        </div>
+      {/each}
+      <!-- Folders, in the viewer's order (drag to reorder): one row with the
+           members' faces, whose ring tells what runs inside even folded. -->
+      {#each noCaptain || !foldersSettled || !groupsSettled ? [] : list.folders as v (v.folder.id)}
+        {@const f = v.folder}
+        {@const open = folderOpen(openFolders, f.id, searching)}
+        {@const tone = rowTone(v.unread > 0)}
+        <!-- Expanded, the folder row and its members share one soft card
+             (style "A · Soft card"); folded, it is a plain row. -->
+        <div
+          class="relative rounded-2xl transition-colors {open && v.agents.length ? 'my-1 bg-white-300/40 p-0.5 dark:bg-navy-600/30' : ''}"
+          class:opacity-40={dragFolder === f.id}
+          draggable={!searching}
+          role="group"
+          aria-label="Folder {f.name}"
+          animate:flip={{ duration: motionMs() }}
+          data-testid="roster-folder"
+          data-folder={f.id}
+          ondragstart={(e) => { dragFolder = f.id; e.dataTransfer?.setData("text/plain", f.id); if (e.dataTransfer) e.dataTransfer.effectAllowed = "move"; }}
+          ondragend={() => { dragFolder = ""; dropAt = null; }}
+          ondragover={(e) => folderDragOver(e, f.id)}
+          ondragleave={() => { if (dropAt?.id === f.id) dropAt = null; }}
+          ondrop={(e) => folderDrop(e, f.id)}
+        >
+          {#if dropAt?.id === f.id}<span class="pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-full bg-green-500 {dropAt.after ? '-bottom-px' : '-top-px'}" data-testid="roster-folder-drop"></span>{/if}
+          <!-- The folder's own row; its members sit outside it, so hovering
+               one of them does not swap this row's time for its ⋯. -->
+          <div class="roster-item relative">
+          <button
+            type="button"
+            class="roster-row relative mb-0.5 flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2 py-2 text-left hover:bg-white-300 dark:hover:bg-navy-600"
+            aria-expanded={open}
+            onclick={() => toggleFolder(f)}
+          >
+            <FolderTile members={v.agents.slice(0, 4).map((m) => {
+              const mst = statusOf(m);
+              return { agent: m, st: mst, open: mainChatOpen(m, selected?.id, route), dozing: dozing(m, mst, rosterNow), hatching: hatching.includes(m.id) };
+            })} />
+            <span class="min-w-0 flex-1" class:opacity-60={v.sleepy && !v.busy}>
+              <span class="flex items-center gap-2">
+                <span class="min-w-0 flex-1 truncate text-sm {tone.name}">{f.name}</span>
+                <span class="roster-hide-on-menu shrink-0 text-[11px] {tone.time}">{rosterTime(v.last_active, rosterNow)}</span>
+                <svg viewBox="0 0 10 10" class="roster-hide-on-menu h-2.5 w-2.5 shrink-0 text-black-700 transition-transform" class:-rotate-90={!open} aria-hidden="true"><path d="M2 3.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+              </span>
+              <span class="roster-line2 mt-0.5 flex items-center gap-1.5">
+                <span class="min-w-0 flex-1 truncate text-xs {v.busy === 'thinking' ? 'font-medium text-violet-500' : v.busy === 'waiting' ? 'font-medium text-amber-700 dark:text-amber-300' : tone.preview}" data-testid="roster-folder-summary">{v.summary}</span>
+                {#if v.unread && !v.busy}<span class="roster-badge shrink-0 rounded-full bg-green-500 text-white-100" aria-label="{v.unread} unread">{unreadLabel(v.unread)}</span>{/if}
+              </span>
+            </span>
+          </button>
+          <!-- ⋯ on hover, in place of the time and the chevron. -->
+          <span class="roster-kebab absolute right-1.5 top-1.5" data-testid="roster-folder-menu"><KebabMenu items={folderMenu(v)} ariaLabel="Folder {f.name}" size="sm" width={220} /></span>
+          </div>
+          {#if open && v.agents.length}
+            <div class="pb-1 pl-2" data-testid="roster-folder-members" transition:slide={{ duration: motionMs() }}>
+              {#each v.agents as a (a.id)}
+                <div animate:flip={{ duration: motionMs() }} in:rowReceive={{ key: "agent" + a.id }} out:rowSend={{ key: "agent" + a.id }}>{@render agentRow(a)}</div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {/each}
+    </nav>
+    <!-- relative z-20: the account menu opens upward over the roster, so this footer must stack above the rows (a group row's overlapping avatars carry their own z-index). -->
     <div class="relative z-20 border-t border-white-300 px-1.5 pb-2.5 pt-1.5 dark:border-navy-600" data-testid="roster-account" data-space-account>
       <!-- Tickets: app navigation next to Team settings, not a roster row. -->
       {#if hasTickets}

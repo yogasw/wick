@@ -21,6 +21,7 @@ describe("composerPlaceholder", () => {
   });
 });
 
+
 describe("feature flags", () => {
   it("never gates Todos or Workspace, even with an old flag set to false", () => {
     expect(hiddenTabsFor({ todos: false, workspace: false } as never)).toEqual([]);

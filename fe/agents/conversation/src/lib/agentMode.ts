@@ -200,3 +200,4 @@ export function composerPlaceholder(name: string | null | undefined): string {
   const n = (name ?? "").trim();
   return `Message ${n || "agent"}…`;
 }
+
