@@ -80,6 +80,7 @@ export default withMermaid(defineConfig({
           { text: 'Connector Module', link: '/guide/connector-module' },
           { text: 'Custom Connectors', link: '/guide/custom-connectors' },
           { text: 'Connector Plugins', link: '/guide/connector-plugins' },
+          { text: 'Skins', link: '/guide/ui-skins' },
         ],
       },
       {
@@ -90,6 +91,7 @@ export default withMermaid(defineConfig({
           { text: 'Tool plugin', link: '/plugins/authoring-tool' },
           { text: 'Job plugin', link: '/plugins/authoring-job' },
           { text: 'Service plugin', link: '/plugins/authoring-service' },
+          { text: 'Skin', link: '/plugins/authoring-skin' },
           { text: 'Index format', link: '/plugins/index-format' },
           { text: 'Sources', link: '/plugins/sources' },
           { text: 'Release', link: '/plugins/release' },

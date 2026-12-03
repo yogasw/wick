@@ -15,7 +15,7 @@ type Config struct {
 	TailscalePath        string `wick:"desc=Optional path to the local tailscale executable. Defaults to tailscale found on PATH."`
 	SSHPath              string `wick:"key=ssh_path;desc=Optional absolute path to the local OpenSSH client. Defaults to ssh found on PATH."`
 	SSHKnownHostsPath    string `wick:"key=ssh_known_hosts_path;desc=Optional absolute path to the OpenSSH known-hosts file. When empty, OpenSSH uses its default known-hosts files."`
-	TailscaleServicePath string `wick:"desc=Optional absolute path to the supervised tailscaled service directory. When set, CLI and SSH operations auto-recover an unavailable daemon; recover_local_daemon can also be called explicitly."`
+	TailscaleServicePath string `wick:"desc=Optional absolute path to the supervised tailscaled service directory. When set, CLI and SSH operations auto-recover an unavailable daemon, and recover_local_daemon can also be called explicitly."`
 	RunitSVPath          string `wick:"key=runit_sv_path;desc=Optional absolute path to runit's sv executable. Defaults to sv found on PATH."`
 }
 

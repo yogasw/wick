@@ -1,6 +1,7 @@
 package view
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"strconv"
@@ -10,8 +11,8 @@ import (
 )
 
 // Keep the catalog in Go: adding a palette once updates both sidebars.
-func accountThemeCatalog() string {
-	b, _ := json.Marshal(ui.Themes)
+func accountThemeCatalog(ctx context.Context) string {
+	b, _ := json.Marshal(ui.ThemesFor(ctx))
 	return string(b)
 }
 
@@ -44,7 +45,7 @@ templ sharedAgentAccountMenu(user *entity.User, settingsHref string) {
 		data-theme-mode={ accountThemeMode(user) }
 		data-theme-light={ ui.EffectiveLightTheme(user.Metadata.LightTheme) }
 		data-theme-dark={ ui.EffectiveDarkTheme(user.Metadata.DarkTheme) }
-		data-account-themes={ accountThemeCatalog() }
+		data-account-themes={ accountThemeCatalog(ctx) }
 		if user.IsAdmin() {
 			data-settings-href={ settingsHref }
 		}

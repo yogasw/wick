@@ -282,6 +282,10 @@ func (h *Handler) updateTheme(w http.ResponseWriter, r *http.Request) {
 	user := GetUser(r.Context())
 	themeID := r.FormValue("theme")
 	t := ui.ThemeByID(themeID)
+	if !skinAllowed(themeID, t, user) {
+		http.Error(w, "that skin is not available", http.StatusBadRequest)
+		return
+	}
 
 	var light, dark string
 	if user != nil {
@@ -311,6 +315,22 @@ func (h *Handler) updateTheme(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode,
 	})
 	http.Redirect(w, r, themeRedirect(r), http.StatusSeeOther)
+}
+
+// skinAllowed refuses a skin id that does not resolve to that skin (removed,
+// broken, or skins switched off) and a personal skin of someone else — a
+// guest can pick global skins only. Built-in ids and "" pass untouched.
+func skinAllowed(id string, t ui.Theme, user *entity.User) bool {
+	if !strings.HasPrefix(id, "skin:") {
+		return true
+	}
+	if t.ID != id {
+		return false
+	}
+	if rest, ok := strings.CutPrefix(id, "skin:u:"); ok {
+		return user != nil && strings.HasPrefix(rest, user.ID+":")
+	}
+	return true
 }
 
 // themeRedirect decides where switching the theme lands you. The picker

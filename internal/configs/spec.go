@@ -42,6 +42,7 @@ const (
 	KeyStartupScriptEnabled  = "startup_script_enabled"
 	KeyProfile               = "profile"
 	KeyPluginTestEnabled     = "plugin_test_enabled"
+	KeyUISkinsEnabled        = "ui_skins_enabled"
 	KeyConfigGroupsCollapsed = "config_groups_collapsed"
 	DefaultProfile           = "full"
 	KeyFileAllowedFormats    = "file_io.allowed_formats"
@@ -151,6 +152,12 @@ func appDefaults() []entity.Config {
 			Value:       "false",
 			Hidden:      true,
 			Description: "Allow plugin test requests: a locally built connector plugin (go run / dlv with --run-op) may ask to run against a real instance's config. Each request still needs admin approval on Admin → Plugins → Development mode.",
+		},
+		{
+			Key:         KeyUISkinsEnabled,
+			Type:        "bool",
+			Value:       "false",
+			Description: "Let users install and pick skins (custom stylesheets over a built-in theme) under Account → theme. Off: skins are hidden and every page uses the built-in themes only.",
 		},
 		{
 			Key:         KeyConfigGroupsCollapsed,

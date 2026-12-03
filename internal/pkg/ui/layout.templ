@@ -11,6 +11,10 @@ templ Layout(title string) {
 			<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"/>
 			<title>{ title } | { AppNameFromContext(ctx) }</title>
 			<link rel="stylesheet" href="/public/css/app.css"/>
+			if theme.StylesheetURL != "" {
+				<!-- Installed skin: restyles the page on top of its base theme. -->
+				<link rel="stylesheet" href={ theme.StylesheetURL } data-wick-skin/>
+			}
 			<!-- PWA manifest + icons. Install-to-home works on Chrome/Android
 			     and iOS Safari 16+; older iOS keeps the default web-clip icon. -->
 			<link rel="manifest" href="/public/manifest.json"/>

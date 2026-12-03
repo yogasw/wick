@@ -1,0 +1,17 @@
+/* Space skin — palette.
+ *
+ * Every value is an "R G B" triplet (no commas), the same format the
+ * built-in themes use in web/src/input.css. The skin class sits on <html>
+ * next to its base theme (github-dark here), so only what you set changes.
+ */
+.wick-skin-space {
+  /* Dark surfaces: 900 = deepest background, 600 = borders/raised. */
+  --color-navy-600: 52 64 120;
+  --color-navy-700: 28 34 78;
+  --color-navy-800: 15 19 48;
+  --color-navy-900: 8 10 30;
+
+  /* Text on dark: 600 = primary, 700 = secondary. */
+  --color-black-600: 228 232 255;
+  --color-black-700: 156 170 230;
+}

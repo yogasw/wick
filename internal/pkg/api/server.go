@@ -122,6 +122,7 @@ import (
 	"github.com/yogasw/wick/internal/pkg/memreport"
 	"github.com/yogasw/wick/internal/pkg/postgres"
 	"github.com/yogasw/wick/internal/pkg/pwa"
+	"github.com/yogasw/wick/internal/pkg/skins"
 	"github.com/yogasw/wick/internal/pkg/spa"
 	"github.com/yogasw/wick/internal/pkg/sysmem"
 	"github.com/yogasw/wick/internal/pkg/ui"
@@ -130,6 +131,7 @@ import (
 	pluginsource "github.com/yogasw/wick/internal/plugins/source"
 	"github.com/yogasw/wick/internal/processctl"
 	serviceplugin "github.com/yogasw/wick/internal/services/plugin"
+	"github.com/yogasw/wick/internal/skinsweb"
 	"github.com/yogasw/wick/internal/sso"
 	"github.com/yogasw/wick/internal/startupscript"
 	"github.com/yogasw/wick/internal/tags"
@@ -3515,6 +3517,15 @@ func NewServer() *Server {
 
 	// Auth routes: /auth/login, /auth/callback, /auth/logout, /auth/pending
 	authHandler.Register(r, authMidd)
+
+	// Skins: user-installable stylesheets over a built-in theme. Off until
+	// an admin turns on ui_skins_enabled; with it off the theme pickers and
+	// every page render exactly as before.
+	skinStore := skins.NewStore(filepath.Join(connplugin.RootDir(), "skins"), func() bool {
+		return configsSvc.Get(configs.KeyUISkinsEnabled) == "true"
+	})
+	ui.SetSkinProvider(skinStore)
+	(&skinsweb.Handler{Store: skinStore}).Register(r)
 
 	// Admin routes: /admin, /admin/tools, /admin/configs, /admin/configs/sso, ...
 	// Tell a user their account was approved, on every door they have. The

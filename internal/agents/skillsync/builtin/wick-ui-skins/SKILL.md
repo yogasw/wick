@@ -1,0 +1,75 @@
+---
+name: wick-ui-skins
+description: Use when someone asks to make, change, install, remove, pick or debug a wick SKIN — "buatkan skin tema taman", "make me a space theme for wick", "ganti tampilan wick jadi ...", "skin-ku tidak muncul", "hapus skin X". A skin is a folder (manifest.json + tokens.css/custom.css + image/font assets) layered over a built-in theme, installed per user (or globally by an admin) with no wick rebuild. Covers the folder rules, the palette variables, what the stylesheet checker refuses, installing through the ui_skins connector or /api/skins, and reading validation errors. Not for HTML artifacts in chat (wick-html-widget) and not for changing wick's own built-in themes.
+---
+
+# wick skins
+
+A skin restyles wick for one person (personal) or everyone (global, admin
+only). It is data, not code: CSS and images, no script. Full reference:
+`docs/guide/ui-skins.md`. Working example: `plugins/skin/space/` in the wick
+repo. Read those instead of guessing; this file is the checklist.
+
+## Before you start
+
+- Skins must be enabled: config `ui_skins_enabled = true`. If the list call
+  says `enabled: false`, tell the person an admin has to turn it on.
+- Personal skins belong to the person you act for. Never try to install into
+  or remove someone else's skin; the API ignores any owner you pass anyway.
+- Global skins need an admin. If the caller is not one, install it as a
+  personal skin instead and say so.
+
+## Make a skin
+
+1. Copy the `space` example's shape:
+   ```
+   <key>/manifest.json   {"key","label","type":"css","contract":"ui-v1","base"}
+   <key>/tokens.css      palette
+   <key>/custom.css      extras (optional)
+   <key>/assets/         png/jpg/webp/gif/avif/woff/woff2 only
+   ```
+2. `key`: lowercase letters, digits, dashes, ≤ 40 chars. `base`: a built-in
+   theme id (`github-dark`, `github-light`, `dracula`, `nord`, …). It decides
+   light vs dark.
+3. Scope EVERY rule to `.wick-skin-<key>`. Override wick's palette
+   variables as `R G B` triplets (no commas):
+   - dark base: `--color-navy-600..900` (surfaces), `--color-black-600/700` (text)
+   - light base: `--color-white-100..400` (surfaces/borders), `--color-black-800/900` (text)
+4. Images: put them in `assets/` and reference `url(assets/<file>)`. No SVG.
+5. Keep text readable (contrast) and give the person a short description of
+   the look before installing.
+
+## Never write
+
+`@import`, any `url()` outside `assets/` (`https:`, `//`, `/`, `data:`, `..`),
+`expression()`, `behavior:`, `-moz-binding`, `javascript:`, `image-set()`,
+backslash escapes, `</`, `.js`/`.svg`/`.html` files. The checker refuses
+them; do not try to work around it.
+
+## Install, pick, remove
+
+Prefer the `ui_skins` connector when it is available (`wick_get` it for the
+exact ops). Otherwise the REST API, as the signed-in user:
+
+| Step | Call |
+|---|---|
+| Check | `POST /api/skins/validate` `{"files": {...}}` |
+| Install / update | `POST /api/skins` `{"scope":"user","files": {...}}` |
+| List | `GET /api/skins` |
+| Remove | `DELETE /api/skins/user/<key>` |
+
+`files` maps relative path → content; binary assets as `"base64:<data>"`.
+Always validate first and fix every message in `errors` (a refused install
+answers `422` with the same list). Installing an existing key replaces it.
+
+To use it, the person picks the skin's label in the account menu's theme
+list (it is a normal theme choice: saved on the account, remembered on the
+device, shown on the sign-in page when global).
+
+## Debug "my skin does not show"
+
+1. `GET /api/skins` → `enabled`? Is the skin there, `valid: true`?
+2. `valid: false` → read `errors`, fix, re-install.
+3. Valid but the page looks like the base theme → the person picked a
+   different theme, or the page needs a refresh after re-install.
+4. Image missing → path not under `assets/`, wrong case, or an SVG.
