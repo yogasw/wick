@@ -479,7 +479,43 @@ func (o CaptainOps) SetAccess(ctx context.Context, sessionID string, in teamagen
 	if !team.DecodeCaptainCan(p.CaptainCan).Access {
 		return nil, fmt.Errorf("@%s does not let the Captain propose access changes (its Settings › Captain); ask the owner to change it there", p.Handle)
 	}
-	return o.propose(ctx, sessionID, mgr, p, accessProposal{Grants: in.Grants, NativeTools: in.NativeTools, Reason: in.Reason})
+	grants := in.Grants
+	if in.Merge && grants != nil {
+		grants = team.MergeGrants(team.DecodeGrants(p.AllowedConnectors), grants)
+	}
+	return o.propose(ctx, sessionID, mgr, p, accessProposal{Grants: grants, NativeTools: in.NativeTools, Reason: in.Reason})
+}
+
+// accessGrantView is one row of agents.access_get.
+type accessGrantView struct {
+	team.ConnectorGrant
+	Label string `json:"label"`
+}
+
+// AccessGet implements agents.access_get: another agent's current
+// connector checklist and native tools, so a merge or a whole-list
+// set_access starts from what is really there.
+func (o CaptainOps) AccessGet(ctx context.Context, sessionID, agent string) (any, error) {
+	mgr, err := o.manager(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	p, err := o.target(ctx, mgr, agent)
+	if err != nil {
+		return nil, err
+	}
+	label := o.labeler(ctx, mgr.OwnerUserID)
+	grants := team.DecodeGrants(p.AllowedConnectors)
+	rows := make([]accessGrantView, 0, len(grants))
+	for _, g := range grants {
+		rows = append(rows, accessGrantView{ConnectorGrant: g, Label: label(g.ConnectorID)})
+	}
+	return map[string]any{
+		"agent": "@" + p.Handle, "agent_id": p.ID,
+		"grants":       rows,
+		"native_tools": team.DecodeNativeTools(p.AllowedNativeTools),
+		"can_propose":  team.DecodeCaptainCan(p.CaptainCan).Access,
+	}, nil
 }
 
 // accessProposal is what a Captain asks for. Grants nil = keep the

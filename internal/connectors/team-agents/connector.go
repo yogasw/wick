@@ -1,5 +1,5 @@
 // Package teamagents exposes the Captain's agents.* ops — list, create,
-// update_persona, set_access, schedule, folders, roles_get, roles_set,
+// update_persona, access_get, set_access, schedule, folders, roles_get, roles_set,
 // skills_get, skills_set, skills_move_to_project — as a fixed, single-instance connector.
 //
 // Every op runs on behalf of the OWNER of the calling agent and only ever
@@ -69,6 +69,9 @@ type AccessInput struct {
 	Grants      []team.ConnectorGrant
 	NativeTools []string
 	Reason      string
+	// Merge folds Grants into the agent's current checklist (one row per
+	// connector, see team.MergeGrants) instead of replacing it.
+	Merge bool
 }
 
 // ScheduleInput is agents.schedule's input: one action on another
@@ -135,6 +138,7 @@ type Ops interface {
 	List(ctx context.Context, sessionID string) (any, error)
 	Create(ctx context.Context, sessionID string, in CreateInput) (any, error)
 	UpdatePersona(ctx context.Context, sessionID string, in PersonaInput) (any, error)
+	AccessGet(ctx context.Context, sessionID, agent string) (any, error)
 	SetAccess(ctx context.Context, sessionID string, in AccessInput) (any, error)
 	Schedule(ctx context.Context, sessionID string, in ScheduleInput) (any, error)
 	Folders(ctx context.Context, sessionID string, in FoldersInput) (any, error)
@@ -208,6 +212,11 @@ type accessInput struct {
 	Grants      string `wick:"textarea;desc=JSON array: the agent's WHOLE new connector checklist [{connector_id,level:read|all|pick|off,ops?,accounts?}]. Only connectors the owner can use. Empty = keep the connectors as they are."`
 	NativeTools string `wick:"desc=The agent's WHOLE new native-tool list, comma-separated or a JSON array, from Read, Grep, Glob, WebFetch, WebSearch, Bash, Edit, Write. Empty = keep the tools as they are. Give grants, native_tools or both."`
 	Reason      string `wick:"desc=Why, shown to the owner on the approval card."`
+	Mode        string `wick:"dropdown=replace|merge;desc=replace (default): grants is the WHOLE new checklist. merge: grants only lists the connectors to add or change, every other connector stays as it is. A pick row merged onto a pick row adds its ops and accounts. Use access_get first to see the current checklist."`
+}
+
+type accessGetInput struct {
+	Agent string `wick:"required;desc=The agent's @handle or id."`
 }
 
 type scheduleInput struct {
@@ -274,8 +283,11 @@ func Operations(deps Deps) []connector.Category {
 			connector.OpDestructive("update_persona", "Edit an Agent's Persona",
 				"Change another agent's name, tagline, description, system prompt, default provider/model or avatar (shape/colour/blob mascot, or a picture file from your working folder). For a remote agent the system prompt is its agent description (what it does, when to call it); nothing is sent to the remote. Refused when that agent does not let the Captain edit its persona.",
 				personaInput{}, deps.updatePersona, wickdocs.Docs{}),
+			connector.Op("access_get", "Read an Agent's Access",
+				"Another agent's current connector checklist (connector_id, label, level, ops, accounts, lend) and native tools: what set_access starts from.",
+				accessGetInput{}, deps.accessGet, wickdocs.Docs{}),
 			connector.OpDestructive("set_access", "Propose an Access Change",
-				"Ask the owner to change another agent's connector access and/or native tools (Bash, Edit, Write…). Returns pending_approval: the owner accepts or declines on a card, and the change applies only then — or status applied when the owner set the Captain to auto-approve. Can never exceed the owner's own access. Refused when that agent does not let the Captain propose access changes.",
+				"Ask the owner to change another agent's connector access and/or native tools (Bash, Edit, Write…). mode=merge adds or changes only the connectors given and keeps the rest. Returns pending_approval: the owner accepts or declines on a card, and the change applies only then — or status applied when the owner set the Captain to auto-approve. Can never exceed the owner's own access. Refused when that agent does not let the Captain propose access changes.",
 				accessInput{}, deps.setAccess, wickdocs.Docs{}),
 			connector.OpDestructive("schedule", "Manage an Agent's Schedules",
 				"List, create, update, pause or resume the schedules in another agent's Scheduled drawer. New schedules fire into that agent's main chat. Applies at once and is announced in that agent's chat. Refused when that agent does not let the Captain manage its routines.",
@@ -384,7 +396,26 @@ func (d Deps) setAccess(c *connector.Ctx) (any, error) {
 	if gs == nil && tools == nil {
 		return nil, errors.New("give grants, native_tools or both")
 	}
-	return ops.SetAccess(c.Context(), c.SessionID(), AccessInput{Agent: c.Input("agent"), Grants: gs, NativeTools: tools, Reason: c.Input("reason")})
+	merge := false
+	switch strings.TrimSpace(strings.ToLower(c.Input("mode"))) {
+	case "", "replace":
+	case "merge":
+		merge = true
+	default:
+		return nil, errors.New("mode must be replace or merge")
+	}
+	if merge && len(gs) == 0 {
+		return nil, errors.New("mode=merge needs at least one grant")
+	}
+	return ops.SetAccess(c.Context(), c.SessionID(), AccessInput{Agent: c.Input("agent"), Grants: gs, NativeTools: tools, Reason: c.Input("reason"), Merge: merge})
+}
+
+func (d Deps) accessGet(c *connector.Ctx) (any, error) {
+	ops, err := d.ops()
+	if err != nil {
+		return nil, err
+	}
+	return ops.AccessGet(c.Context(), c.SessionID(), strings.TrimSpace(c.Input("agent")))
 }
 
 func (d Deps) schedule(c *connector.Ctx) (any, error) {

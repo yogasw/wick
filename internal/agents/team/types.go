@@ -399,3 +399,49 @@ func EncodeAvatar(a Avatar) string {
 	b, _ := json.Marshal(NormalizeAvatar(a))
 	return string(b)
 }
+
+// MergeGrants folds add into base, one row per connector: a connector
+// only in base stays as it is, one only in add is appended, and one in
+// both takes add's row — except a pick row onto a pick row, which keeps
+// base's ops and accounts and adds add's (an empty accounts list means
+// every account and wins), and keeps lend when either had it.
+func MergeGrants(base, add []ConnectorGrant) []ConnectorGrant {
+	out := make([]ConnectorGrant, 0, len(base)+len(add))
+	at := map[string]int{}
+	for _, g := range base {
+		at[g.ConnectorID] = len(out)
+		out = append(out, g)
+	}
+	for _, g := range add {
+		i, ok := at[g.ConnectorID]
+		if !ok {
+			at[g.ConnectorID] = len(out)
+			out = append(out, g)
+			continue
+		}
+		old := out[i]
+		if old.Level == LevelPick && g.Level == LevelPick {
+			g.Ops = unionStrings(old.Ops, g.Ops)
+			if len(old.Accounts) == 0 || len(g.Accounts) == 0 {
+				g.Accounts = []string{}
+			} else {
+				g.Accounts = unionStrings(old.Accounts, g.Accounts)
+			}
+			g.Lend = g.Lend || old.Lend
+		}
+		out[i] = g
+	}
+	return withEmptyLists(out)
+}
+
+func unionStrings(a, b []string) []string {
+	out := make([]string, 0, len(a)+len(b))
+	seen := map[string]bool{}
+	for _, s := range append(append([]string{}, a...), b...) {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
