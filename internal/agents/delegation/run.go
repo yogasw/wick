@@ -72,6 +72,9 @@ type StreamEvent struct {
 	// FailedOver: a Warning standing for a turn a provider failover took
 	// over. The text so far is the failed provider's (its limit line).
 	FailedOver bool
+	// Synthetic: a TextDelta the CLI wrote itself (its limit notice),
+	// never part of the turn's answer.
+	Synthetic bool
 }
 
 // Runner drives one session as a sub-agent. Implemented by the pool

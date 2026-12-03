@@ -1528,6 +1528,11 @@ func collectTurnErr(ctx context.Context, ch <-chan delegation.StreamEvent, remot
 			case event.ToolUse:
 				afterTool = true
 			case event.TextDelta:
+				// The CLI's own notice (its limit line) is not the reply,
+				// whichever side of a failover Warning it arrives on.
+				if ev.Synthetic {
+					continue
+				}
 				if afterTool && strings.TrimSpace(ev.Text) != "" {
 					b.Reset()
 					afterTool = false
