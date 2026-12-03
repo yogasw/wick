@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import {
-    sessionID, repos, activeRepo, changes, branch, loading, loadRepos, applySnapshot,
+    sessionID, repos, activeRepo, changes, branch, loading, loaded, loadRepos, applySnapshot,
   } from "$lib/stores/scm";
   import { subscribeGitStatus } from "$lib/sse";
   import { stagePaths, unstagePaths, discardPaths, excludePaths, commit, loadCompare, loadCommitCompare, saveFile, langFor, type FileChange, type CompareData } from "$lib/git-actions";
@@ -59,6 +59,17 @@
   }
 
   let busy = $state(false);
+  // Seconds since the repo scan started, shown while the first snapshot is
+  // still on its way. A big working dir on a busy host can take a while, and
+  // a bare "No git repos" in the meantime read as broken.
+  let scanSecs = $state(0);
+  $effect(() => {
+    if ($loaded) return;
+    scanSecs = 0;
+    const started = Date.now();
+    const t = setInterval(() => { scanSecs = Math.floor((Date.now() - started) / 1000); }, 1000);
+    return () => clearInterval(t);
+  });
   let noSession = $state(false);
   // compare holds the file to diff. commitSha set → diff a past commit;
   // otherwise staged picks the HEAD↔index vs index↔working sides.
@@ -220,6 +231,16 @@
 <!-- One tab strip, rendered in both layouts: the dock and the full pane
      showed different sets of views, so a tab opened in one vanished when the
      panel was widened. -->
+{#snippet scanning()}
+  <div class="flex items-center gap-2 px-3 py-3 text-xs text-black-700 dark:text-black-600" role="status" aria-live="polite">
+    <svg viewBox="0 0 16 16" class="h-3 w-3 shrink-0 animate-spin" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="8" r="6" opacity="0.25"/><path d="M14 8a6 6 0 00-6-6" stroke-linecap="round"/></svg>
+    <span>Scanning repositories…{scanSecs >= 2 ? ` ${scanSecs}s` : ""}</span>
+  </div>
+  {#if scanSecs >= 10}
+    <p class="px-3 pb-3 text-[11px] text-black-600">Reading git status of every repo in this session. A busy host makes this slower.</p>
+  {/if}
+{/snippet}
+
 {#snippet tabStrip()}
   <div class="flex shrink-0 border-b border-white-300 dark:border-navy-600 text-[11px]">
     {#each TABS as t (t.id)}
@@ -278,6 +299,8 @@
     <!-- Repositories section (collapsible). Hidden when only one repo. -->
     {#if $repos.length > 1}
       <RepoSection repos={$repos} activeRepo={$activeRepo} onSelect={selectRepo} />
+    {:else if $repos.length === 0 && !$loaded}
+      {@render scanning()}
     {:else if $repos.length === 0}
       <p class="px-3 py-3 text-xs text-black-700 dark:text-black-600">No git repos in this session's working directory.</p>
     {/if}
@@ -359,6 +382,9 @@
       </div>
     </div>
 
+    {#if !$loaded && $repos.length === 0}
+      {@render scanning()}
+    {:else}
     {@render tabStrip()}
 
     <div class="flex min-h-0 flex-1 overflow-hidden">
@@ -512,6 +538,7 @@
         </main>
       {/if}
     </div>
+    {/if}
   </div>
 {/if}
 

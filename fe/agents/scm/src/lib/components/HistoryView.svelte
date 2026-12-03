@@ -287,7 +287,12 @@
     }
   }
 
+  // Each load gets a sequence number; a response that lands after a newer
+  // load started is dropped instead of painting another repo's history.
+  let loadSeq = 0;
+
   async function load() {
+    const seq = ++loadSeq;
     loading = true;
     try {
       const id = get(sessionID);
@@ -298,6 +303,7 @@
         // must not empty the graph.
         api.getHistoryRefs(id, repo).catch(() => ({ refs: [], trunk: "" })),
       ]);
+      if (seq !== loadSeq) return;
       commits = log.commits;
       avatars = log.avatars ?? {};
       hasMore = log.has_more ?? false;
@@ -319,9 +325,9 @@
         }
       }
     } catch (e) {
-      toastError("History", String(e));
+      if (seq === loadSeq) toastError("History", String(e));
     } finally {
-      loading = false;
+      if (seq === loadSeq) loading = false;
     }
   }
 
@@ -450,10 +456,18 @@
     // fresh array each time, so the identity never settles either — the
     // panel sat on "Loading history…" while re-firing /git/log + /git/refs
     // in a loop.
-    untrack(() => {
-      selectedRefs = readRefs(repo);
-      load();
-    });
+    // Debounced: the selection can change several times in a row (a
+    // snapshot catching up, quick clicks), and each change used to fire
+    // its own /git/log + /git/refs pair — on a busy host they piled up
+    // until the whole panel stalled.
+    untrack(() => { loading = true; });
+    const t = setTimeout(() => {
+      untrack(() => {
+        selectedRefs = readRefs(repo);
+        load();
+      });
+    }, 250);
+    return () => clearTimeout(t);
   });
 </script>
 

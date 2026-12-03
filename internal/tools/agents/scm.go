@@ -122,8 +122,8 @@ type GitStatusSnapshot struct {
 	TotalChanged   int    `json:"total_changed"`
 }
 
-// buildGitSnapshot scans cwd and computes the full snapshot. One
-// `git status` per repo; bounded by repo count. Errors on a single repo
+// buildGitSnapshot scans cwd and computes the full snapshot. One tree
+// walk, then one `git status` per repo; bounded by repo count. Errors on a single repo
 // are skipped so one broken repo doesn't blank the whole panel.
 func buildGitSnapshot(ctx context.Context, cwd, storedRepo string) GitStatusSnapshot {
 	snap := GitStatusSnapshot{Statuses: map[string]scm.StatusResult{}}
@@ -134,7 +134,7 @@ func buildGitSnapshot(ctx context.Context, cwd, storedRepo string) GitStatusSnap
 	}
 	snap.Repos = make([]RepoSummary, 0, len(repos))
 	for _, rp := range repos {
-		dir, derr := scm.ResolveRepoDir(cwd, rp.Rel)
+		dir, derr := scm.RepoDirIn(cwd, repos, rp.Rel)
 		if derr != nil {
 			continue
 		}
@@ -149,7 +149,7 @@ func buildGitSnapshot(ctx context.Context, cwd, storedRepo string) GitStatusSnap
 		}
 		snap.Repos = append(snap.Repos, s)
 	}
-	if sel, err := scm.ResolveSelection(cwd, storedRepo); err == nil {
+	if sel, err := scm.SelectionIn(cwd, repos, storedRepo); err == nil {
 		snap.Active, snap.ActiveExplicit = sel.Rel, sel.Explicit
 	}
 	return snap

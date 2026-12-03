@@ -222,6 +222,14 @@ func ResolveRepoDir(root, rel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return RepoDirIn(root, repos, rel)
+}
+
+// RepoDirIn is ResolveRepoDir against a repo list the caller already
+// discovered under root. Code that handles every repo of one scan must use
+// this: calling ResolveRepoDir per repo re-walked the whole tree once per
+// repo, which on a cwd with dozens of clones kept the host's CPU pinned.
+func RepoDirIn(root string, repos []Repo, rel string) (string, error) {
 	rel = filepath.ToSlash(strings.TrimSpace(rel))
 	if rel == "" {
 		rel = "."
