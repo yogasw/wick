@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { FEATURE_TABS, composerPlaceholder, providerSwitchWarns, providerLabel, providerSwitchBody, connectorCaption, hiddenTabNote, hiddenTabsFor } from "../agentMode.js";
+import { FEATURE_TABS, composerPlaceholder, providerSwitchWarns, providerLabel, providerSwitchBody, hiddenTabNote, hiddenTabsFor } from "../agentMode.js";
 
 describe("hiddenTabNote", () => {
   it("is empty when nothing is hidden", () => {
@@ -21,14 +21,6 @@ describe("composerPlaceholder", () => {
   });
 });
 
-describe("connectorCaption", () => {
-  it("counts connectors, not grants per account", () => {
-    expect(connectorCaption([{ connector_id: "a" }, { connector_id: "b" }, { connector_id: "a" }])).toBe("2 connectors");
-  });
-  it("reads zero for no grants", () => {
-    expect(connectorCaption(null)).toBe("0 connectors");
-  });
-});
 
 describe("feature flags", () => {
   it("never gates Todos or Workspace, even with an old flag set to false", () => {
