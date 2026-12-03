@@ -688,27 +688,31 @@ wick_self() {
   base="$(tr -d '[:space:]' <"$SRC/VERSION" 2>/dev/null || echo 0.0.0)"
   base="$(echo "${base#v}" | awk -F. -v OFS=. '{print $1,$2,$3}')"
   # Never generate a candidate older than the daemon that is currently running.
-  # A source checkout can lag behind an installed release (for example 1.18.1
-  # source while 1.18.2 is running), and wick correctly refuses that as a
-  # downgrade. Keep the running semver as the floor, then add a build stamp.
-  if command -v "$APP" >/dev/null 2>&1; then
-    # Prefer the daemon status record: the installed executable may already be
-    # an older candidate while a newer process is still serving or is pending
-    # in auto_swap. Include all version fields and keep the greatest semver.
-    running_base="$("$APP" status --json 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -1 || true)"
-    [ -n "$running_base" ] || running_base="$("$APP" version 2>/dev/null | awk '/wick-agent version/{split($3,a,"."); print a[1]"."a[2]"."a[3]; exit}' || true)"
-    if [ -n "$running_base" ] && [ "$(printf '%s\n%s\n' "$base" "$running_base" | sort -V | tail -1)" = "$running_base" ]; then
-      base="$running_base"
+  # The command on PATH can be a stale launcher distinct from the binary serving
+  # requests; on Linux, prefer the actual process executable when choosing the
+  # next source-build number.
+  local running_bin="" running_pid="" running_base="" cur_ver="" n=1
+  running_bin="$(command -v "$APP" 2>/dev/null || true)"
+  if [ "$OS" = linux ]; then
+    running_pid="$(pgrep -x "$APP" 2>/dev/null | head -1 || true)"
+    if [ -n "$running_pid" ]; then
+      local proc_bin=""
+      proc_bin="$(readlink -f "/proc/$running_pid/exe" 2>/dev/null || true)"
+      [ -x "$proc_bin" ] && running_bin="$proc_bin"
     fi
+  fi
+  if [ -n "$running_bin" ]; then
+    cur_ver="$("$running_bin" version 2>/dev/null | awk -v app="$APP" '$1 == app && $2 == "version" {print $3; exit}' || true)"
+  fi
+  running_base="$(printf '%s\n' "$cur_ver" | sed -nE 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/p')"
+  if [ -n "$running_base" ] && [ "$(printf '%s\n%s\n' "$base" "$running_base" | sort -V | tail -1)" = "$running_base" ]; then
+    base="$running_base"
   fi
   # The fourth part counts local builds of that semver, marked as local:
   # 1.18.1.1-source-build, .2-source-build, … The running build says where to go
   # on: a local build of the same semver gets +1, anything else (a release, a
   # newer semver, the old date stamp) starts again at 1. reload compares only
   # the numbers before "-", so the mark changes nothing there.
-  local cur_ver="" n=1
-  command -v "$APP" >/dev/null 2>&1 && \
-    cur_ver="$("$APP" version 2>/dev/null | awk -v app="$APP" '$1 == app && $2 == "version" {print $3; exit}' || true)"
   case "$cur_ver" in
     "$base".*-source-build)
       local cur_n="${cur_ver#"$base".}"; cur_n="${cur_n%-source-build}"
