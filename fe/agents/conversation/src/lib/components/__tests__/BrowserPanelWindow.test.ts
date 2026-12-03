@@ -1,5 +1,5 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/svelte";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/svelte";
 import { Effect } from "effect";
 
 const closed: string[] = [];
@@ -131,5 +131,92 @@ describe("BrowserPanel session list and window modes", () => {
     await fireEvent.click(screen.getByTestId("browser-close"));
     await waitFor(() => expect(screen.queryByTestId("browser-overlay")).toBeNull());
     expect(closed).toEqual(["s1"]);
+  });
+});
+
+describe("BrowserPanel pop out of the tab (Document Picture-in-Picture)", () => {
+  let frame: HTMLIFrameElement;
+  const stubPip = (impl?: () => Promise<Window>) => {
+    frame = document.createElement("iframe");
+    document.body.appendChild(frame);
+    const requestWindow = vi.fn(impl ?? (async () => frame.contentWindow as Window));
+    vi.stubGlobal("documentPictureInPicture", { requestWindow });
+    return requestWindow;
+  };
+
+  beforeEach(() => {
+    closed.length = 0;
+    vi.stubGlobal("WebSocket", FakeWS);
+    vi.stubGlobal("ResizeObserver", NoopObserver);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    frame?.remove();
+  });
+
+  test("no button where the browser has no Picture-in-Picture window API", async () => {
+    render(BrowserPanel, { props: { onError: vi.fn() } });
+    await fireEvent.click(await screen.findByTestId("browser-session-open"));
+    expect(screen.queryByTestId("browser-pip")).toBeNull();
+    expect(screen.getByTestId("browser-float")).toBeTruthy(); // the in-page pop out stays
+  });
+
+  test("the viewer moves into the PiP window and keeps working there", async () => {
+    const requestWindow = stubPip();
+    render(BrowserPanel, { props: { onError: vi.fn() } });
+    await fireEvent.click(await screen.findByTestId("browser-session-open"));
+    await fireEvent.click(screen.getByTestId("browser-pip"));
+
+    const pipBody = (frame.contentWindow as Window).document.body;
+    await waitFor(() => expect(within(pipBody).getByTestId("browser-overlay")).toBeTruthy());
+    expect(requestWindow).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("browser-overlay")).toBeNull(); // not drawn in the page too
+    expect(within(pipBody).getByTestId("browser-canvas")).toBeTruthy();
+    // It fills the window instead of floating over the page.
+    expect(within(pipBody).getByTestId("browser-overlay").className).toContain("inset-0");
+
+    // Clicks inside the other window reach the component (own event root).
+    const full = within(pipBody).getByTestId("browser-mode-full");
+    await fireEvent.click(full);
+    await waitFor(() => expect(full.className).toContain("bg-green-500"));
+  });
+
+  test("closing the PiP window docks the viewer back into the panel", async () => {
+    stubPip();
+    render(BrowserPanel, { props: { onError: vi.fn() } });
+    await fireEvent.click(await screen.findByTestId("browser-session-open"));
+    await fireEvent.click(screen.getByTestId("browser-pip"));
+    const w = frame.contentWindow as Window;
+    await waitFor(() => expect(within(w.document.body).getByTestId("browser-overlay")).toBeTruthy());
+
+    w.dispatchEvent(new (w as unknown as { Event: typeof Event }).Event("pagehide"));
+    await waitFor(() => expect(screen.getByTestId("browser-back")).toBeTruthy());
+    expect(screen.queryByTestId("browser-overlay")).toBeNull();
+    expect(screen.getByTestId("browser-pip")).toBeTruthy(); // can be popped out again
+  });
+
+  test("Back to the wick tab button docks it too", async () => {
+    stubPip();
+    render(BrowserPanel, { props: { onError: vi.fn() } });
+    await fireEvent.click(await screen.findByTestId("browser-session-open"));
+    await fireEvent.click(screen.getByTestId("browser-pip"));
+    const pipBody = (frame.contentWindow as Window).document.body;
+    await waitFor(() => expect(within(pipBody).getByTestId("browser-dock")).toBeTruthy());
+    expect(within(pipBody).queryByTestId("browser-max")).toBeNull(); // no fullscreen inside a PiP window
+
+    await fireEvent.click(within(pipBody).getByTestId("browser-dock"));
+    await waitFor(() => expect(screen.getByTestId("browser-back")).toBeTruthy());
+  });
+
+  test("a refused PiP window falls back to the in-page float and says why", async () => {
+    stubPip(async () => {
+      throw new Error("needs a user gesture");
+    });
+    const onError = vi.fn();
+    render(BrowserPanel, { props: { onError } });
+    await fireEvent.click(await screen.findByTestId("browser-session-open"));
+    await fireEvent.click(screen.getByTestId("browser-pip"));
+    await waitFor(() => expect(screen.getByTestId("browser-overlay")).toBeTruthy());
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining("needs a user gesture"));
   });
 });

@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, mount, unmount } from "svelte";
   import { Effect } from "effect";
+  import PipPortal from "./PipPortal.svelte";
   import { WickClientLayer } from "@wick-fe/common-api";
   import {
     listInstances,
@@ -78,6 +79,117 @@
     setView(prevView === "max" ? "docked" : prevView);
   }
 
+  /* ── pop out of the tab (Document Picture-in-Picture) ─────────── */
+  /* The same floating window Google Meet uses: a small always-on-top window
+   * that stays up when the wick tab is hidden or another app is in front.
+   * Chrome/Edge desktop only (window.documentPictureInPicture); elsewhere the
+   * button is not shown and the in-page float stays the only pop out.
+   * The viewer is mounted as a second Svelte root inside that window (see
+   * PipPortal) but is the same component instance, so the socket, the canvas
+   * and the mode keep running. Closing the window (X or "back to tab") docks
+   * the viewer back into the panel. */
+  type PipApi = { requestWindow: (o?: { width?: number; height?: number }) => Promise<Window> };
+  const pipApi = (): PipApi | undefined =>
+    typeof window === "undefined" ? undefined : (window as unknown as { documentPictureInPicture?: PipApi }).documentPictureInPicture;
+  const pipSupported = pipApi() !== undefined;
+  const PIP_W = 560;
+  let pipWin = $state<Window | null>(null);
+  let pipRoot: Record<string, unknown> | null = null;
+  // The floating box that moves with the mouse exists only in the page.
+  const floating = $derived(view === "float" && !pipWin);
+
+  // The PiP window starts empty: bring the page's stylesheets along. Linked
+  // sheets by absolute URL (relative url() in their rules keeps working),
+  // inline style sheets by their rules.
+  function copyStyles(from: Document, to: Document) {
+    for (const sheet of Array.from(from.styleSheets)) {
+      try {
+        if (sheet.href) {
+          const link = to.createElement("link");
+          link.rel = "stylesheet";
+          link.href = sheet.href;
+          to.head.appendChild(link);
+        } else {
+          const style = to.createElement("style");
+          style.textContent = Array.from(sheet.cssRules).map((r) => r.cssText).join("\n");
+          to.head.appendChild(style);
+        }
+      } catch {
+        /* an unreadable sheet: skip it, the rest still applies */
+      }
+    }
+  }
+
+  async function popOutOfTab() {
+    const api = pipApi();
+    menuOpen = false;
+    if (!api || pipWin) return;
+    let w: Window;
+    try {
+      // Must run straight from the click: the API wants a user gesture.
+      w = await api.requestWindow({ width: PIP_W, height: Math.round((PIP_W * 10) / 16) + FLOAT_BAR_PX + 16 });
+    } catch (e) {
+      setView("float"); // no PiP right now: the in-page window still works
+      onError(`Pop out of the tab: ${errMsg(e)}`);
+      return;
+    }
+    openPip(w);
+  }
+
+  function openPip(w: Window) {
+    refreshTheme();
+    copyStyles(document, w.document);
+    w.document.documentElement.className = document.documentElement.className;
+    w.document.documentElement.style.colorScheme = isDark ? "dark" : "light";
+    Object.assign(w.document.body.style, { margin: "0", overflow: "hidden", background: ovBg });
+    closeCtxMenu();
+    menuOpen = false;
+    w.addEventListener("pagehide", onPipClosed);
+    w.document.addEventListener("keydown", onEscKey);
+    pipWin = w; // the page's own overlay steps aside while the window is open
+    setView("float");
+    pipRoot = mount(PipPortal, { target: w.document.body, props: { children: pipUI } });
+  }
+
+  // The window is gone (X, "back to tab", or the tab itself closed).
+  function onPipClosed() {
+    const w = pipWin;
+    if (!w) return;
+    try {
+      w.removeEventListener("pagehide", onPipClosed);
+      w.document.removeEventListener("keydown", onEscKey);
+    } catch {
+      /* a closed window may no longer expose its document */
+    }
+    pipWin = null;
+    const root = pipRoot;
+    pipRoot = null;
+    if (root) void unmount(root);
+    closeCtxMenu();
+    menuOpen = false;
+    if (sessionId) setView("docked");
+    // Nothing is watching any more if the page is also hidden.
+    if (document.hidden) pauseStream();
+  }
+
+  function closePip() {
+    try {
+      pipWin?.close(); // fires pagehide → onPipClosed
+    } catch {
+      /* already gone */
+    }
+    if (pipWin) onPipClosed();
+  }
+
+  // The clipboard belongs to whichever window holds focus, so while the viewer
+  // lives in the PiP window its calls must go through that window's navigator.
+  const clip = () => (pipWin?.navigator ?? navigator).clipboard;
+  const nextFrame = (cb: () => void) => (pipWin ?? window).requestAnimationFrame(cb);
+
+  function onEscKey(e: KeyboardEvent) {
+    if (e.key === "Escape") closeCtxMenu();
+  }
+
   /* The ⋯ menu holds what the toolbar has no room for: the address bar,
    * chrome:// shortcuts, copying the session id and closing the session. */
   let menuOpen = $state(false);
@@ -110,8 +222,11 @@
       menuOpen = false;
       cardMenu = "";
     };
-    document.addEventListener("pointerdown", onDown, true);
-    return () => document.removeEventListener("pointerdown", onDown, true);
+    const docs = pipWin ? [document, pipWin.document] : [document];
+    for (const d of docs) d.addEventListener("pointerdown", onDown, true);
+    return () => {
+      for (const d of docs) d.removeEventListener("pointerdown", onDown, true);
+    };
   });
 
   /* The overlay is position:fixed and can render outside the app's themed
@@ -248,7 +363,7 @@
   async function copySessionId() {
     menuOpen = false;
     try {
-      await navigator.clipboard.writeText(sessionId);
+      await clip().writeText(sessionId);
     } catch (e) {
       onError(`Copy session id: ${errMsg(e)}`);
     }
@@ -610,8 +725,11 @@
   }
 
   function onVisibility() {
-    if (document.hidden) pauseStream();
-    else if (wantLive && !connected) reconnectNow(); // dropped while away (laptop sleep)
+    // A hidden page keeps streaming while the PiP window is up: that window
+    // is what is being watched.
+    if (document.hidden) {
+      if (!pipWin) pauseStream();
+    } else if (wantLive && !connected) reconnectNow(); // dropped while away (laptop sleep)
     else resumeStream();
   }
 
@@ -625,7 +743,7 @@
   function applyViewport() {
     if (!connected) return;
     send("Page.stopScreencast");
-    requestAnimationFrame(startScreencast);
+    nextFrame(startScreencast);
   }
 
   function onCdpMessage(raw: string) {
@@ -898,7 +1016,7 @@
     if (mode !== "full" || !connected) return;
     let text = "";
     try {
-      text = await navigator.clipboard.readText();
+      text = await clip().readText();
     } catch {
       return;
     }
@@ -931,7 +1049,7 @@
     }
     if (!text) return;
     try {
-      await navigator.clipboard.writeText(text);
+      await clip().writeText(text);
     } catch {
       /* local clipboard write blocked */
     }
@@ -975,21 +1093,20 @@
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("online", onOnline);
     // Esc closes the right-click menu.
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") closeCtxMenu(); };
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onEscKey);
     // Sessions opened elsewhere (an agent's tool call) appear without Refresh.
     // Listing sessions makes the plugin connect to every browser, so it is
     // not free: only a panel that is on screen polls. The conversation
     // mounts one per layout and the other sits under display:none.
     const poll = setInterval(() => {
       const onScreen = !!rootEl && rootEl.getClientRects().length > 0;
-      if (!document.hidden && onScreen && instanceId && !busy && !loadingSessions) void loadSessions(true);
+      if ((!document.hidden || pipWin) && onScreen && instanceId && !busy && !loadingSessions) void loadSessions(true);
     }, 5000);
     return () => {
       clearInterval(poll);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("online", onOnline);
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onEscKey);
       disconnect();
       resizeObs?.disconnect();
     };
@@ -1000,10 +1117,14 @@
   // ResizeObserver is (re)bound to whichever canvas box is currently mounted.
   $effect(() => {
     view; // track: canvas remounts on view change
+    pipWin; // track: the canvas moves to another window
     refreshTheme(); // overlay opens on view change — resolve theme for its colors
     resizeObs?.disconnect();
     if (viewportEl) {
-      resizeObs = new ResizeObserver(() => applyViewport());
+      // An observer made by the page does not get its callbacks while the page
+      // is hidden; the PiP window's own one does.
+      const RO = (pipWin as unknown as { ResizeObserver?: typeof ResizeObserver } | null)?.ResizeObserver ?? ResizeObserver;
+      resizeObs = new RO(() => applyViewport());
       resizeObs.observe(viewportEl);
     }
     applyViewport();
@@ -1019,7 +1140,21 @@
     if (wantLive) reconnectNow();
   });
 
-  onDestroy(disconnect);
+  onDestroy(() => {
+    disconnect();
+    // Closing the PiP window with the panel: nothing to dock back to.
+    const w = pipWin;
+    if (w) {
+      try {
+        w.removeEventListener("pagehide", onPipClosed);
+        w.document.removeEventListener("keydown", onEscKey);
+        if (pipRoot) void unmount(pipRoot);
+        w.close();
+      } catch {
+        /* the window is already gone */
+      }
+    }
+  });
 </script>
 
 <div class="flex-1 min-h-0 overflow-y-auto" bind:this={rootEl} data-testid="browser-panel">
@@ -1155,17 +1290,32 @@
 
 <!-- Floating / fullscreen overlay. visibility and pointer-events are set
      explicitly: the parent hides its side panel (visibility:hidden) while the
-     browser is detached, and this window must stay on screen. -->
-{#if sessionId && view !== "docked"}
-  {#if view === "max"}
+     browser is detached, and this window must stay on screen. While the
+     Picture-in-Picture window is open the same snippet renders there instead
+     (see pipUI), so it is never drawn twice. -->
+{#if sessionId && view !== "docked" && !pipWin}
+  {@render overlayWindow()}
+{/if}
+
+<!-- Right-click menu on the live view. Rendered at the top level so its fixed
+     position isn't clipped by the panel. A full-screen invisible backdrop closes
+     it on any outside click / right-click. -->
+{#if ctxMenu.open && !pipWin}
+  {@render ctxMenuView()}
+{/if}
+
+<!-- ── Reusable snippets ──────────────────────────────────────────── -->
+
+{#snippet overlayWindow()}
+  {#if view === "max" && !pipWin}
     <div class="fixed inset-0 z-40 bg-black-900/60" style="visibility:visible" aria-hidden="true"></div>
   {/if}
   <div
-    class={view === "max"
+    class={view === "max" || pipWin
       ? "fixed inset-0 z-50 flex flex-col"
       : "fixed z-50 flex flex-col rounded-xl border shadow-2xl overflow-hidden"}
     style={`background:${ovBg}; border-color:${ovBorder}; color:${ovText}; visibility:visible; pointer-events:auto;` +
-      (view === "float" ? ` left:${fx}px; top:${fy}px; width:${fw}px; height:${fh}px;` : "")}
+      (floating ? ` left:${fx}px; top:${fy}px; width:${fw}px; height:${fh}px;` : "")}
     data-testid="browser-overlay"
   >
     {@render titleBar(true)}
@@ -1177,8 +1327,8 @@
       {@render fullHint()}
     </div>
 
-    <!-- Resize handle (float only) -->
-    {#if view === "float"}
+    <!-- Resize handle (in-page float only) -->
+    {#if floating}
       <div
         class="absolute bottom-0 right-0 h-4 w-4 cursor-nwse-resize"
         style="touch-action:none"
@@ -1192,13 +1342,9 @@
       </div>
     {/if}
   </div>
-{/if}
+{/snippet}
 
-
-<!-- Right-click menu on the live view. Rendered at the top level so its fixed
-     position isn't clipped by the panel. A full-screen invisible backdrop closes
-     it on any outside click / right-click. -->
-{#if ctxMenu.open}
+{#snippet ctxMenuView()}
   <div
     class="fixed inset-0 z-[60]"
     onclick={closeCtxMenu}
@@ -1218,9 +1364,16 @@
       </button>
     </div>
   </div>
-{/if}
+{/snippet}
 
-<!-- ── Reusable snippets ──────────────────────────────────────────── -->
+<!-- What the Picture-in-Picture window shows: the overlay filling the window
+     (and the right-click menu, which must live in the same document). -->
+{#snippet pipUI()}
+  {@render overlayWindow()}
+  {#if ctxMenu.open}
+    {@render ctxMenuView()}
+  {/if}
+{/snippet}
 
 {#snippet titleBar(overlay: boolean)}
   <!-- One row: ← (docked) · status · name · View only/Full · window buttons · ⋯.
@@ -1228,12 +1381,12 @@
   <div
     class={"relative flex items-center gap-1.5 px-2.5 py-2 border-b " +
       (overlay ? "" : "border-white-300 dark:border-navy-600 ") +
-      (overlay && view === "float" ? "cursor-move select-none" : "")}
-    style={overlay ? `background:${ovBar}; border-color:${ovBorder};` + (view === "float" ? " touch-action:none;" : "") : ""}
+      (overlay && floating ? "cursor-move select-none" : "")}
+    style={overlay ? `background:${ovBar}; border-color:${ovBorder};` + (floating ? " touch-action:none;" : "") : ""}
     role="toolbar"
     aria-label="Browser controls"
     tabindex="-1"
-    onpointerdown={overlay && view === "float" ? (e) => beginDrag("move", e) : undefined}
+    onpointerdown={overlay && floating ? (e) => beginDrag("move", e) : undefined}
     onpointermove={overlay ? onDragMove : undefined}
     onpointerup={overlay ? endDrag : undefined}
   >
@@ -1279,15 +1432,22 @@
       >Full</button>
     </div>
 
-    {#if view === "float"}
-      {@render iconBtn("Dock to panel", "M3 3h10v10H3z M3 6h10", () => setView("docked"), "browser-dock")}
-      {@render iconBtn("Fullscreen", "M2 6V2h4 M14 6V2h-4 M2 10v4h4 M14 10v4h-4", () => setView("max"), "browser-max")}
-    {:else if view === "max"}
-      {@render iconBtn("Pop out", "M2 4h12v8H2z M2 4l4 3", () => setView("float"), "browser-float")}
-      {@render iconBtn("Exit fullscreen", "M4 4l8 8M12 4l-8 8", exitMax, "browser-exit-max")}
+    {#if pipWin}
+      {@render iconBtn("Back to the wick tab", "M3 3h10v10H3z M3 6h10", closePip, "browser-dock")}
     {:else}
-      {@render iconBtn("Pop out", "M2 4h12v8H2z M2 4l4 3", () => setView("float"), "browser-float")}
-      {@render iconBtn("Fullscreen", "M2 6V2h4 M14 6V2h-4 M2 10v4h4 M14 10v4h-4", () => setView("max"), "browser-max")}
+      {#if pipSupported}
+        {@render iconBtn("Float outside this tab (stays on top, like Meet)", "M2 3h12v10H2z M8 8h5v4H8z", popOutOfTab, "browser-pip")}
+      {/if}
+      {#if view === "float"}
+        {@render iconBtn("Dock to panel", "M3 3h10v10H3z M3 6h10", () => setView("docked"), "browser-dock")}
+        {@render iconBtn("Fullscreen", "M2 6V2h4 M14 6V2h-4 M2 10v4h4 M14 10v4h-4", () => setView("max"), "browser-max")}
+      {:else if view === "max"}
+        {@render iconBtn("Pop out", "M2 4h12v8H2z M2 4l4 3", () => setView("float"), "browser-float")}
+        {@render iconBtn("Exit fullscreen", "M4 4l8 8M12 4l-8 8", exitMax, "browser-exit-max")}
+      {:else}
+        {@render iconBtn("Pop out", "M2 4h12v8H2z M2 4l4 3", () => setView("float"), "browser-float")}
+        {@render iconBtn("Fullscreen", "M2 6V2h4 M14 6V2h-4 M2 10v4h4 M14 10v4h-4", () => setView("max"), "browser-max")}
+      {/if}
     {/if}
     {@render iconBtn("More", "M4 8h.01M8 8h.01M12 8h.01", () => (menuOpen = !menuOpen), "browser-more")}
 
