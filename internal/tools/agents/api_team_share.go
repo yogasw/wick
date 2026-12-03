@@ -365,6 +365,7 @@ func sharedTeamAgentItem(p entity.AgentPersona, sh entity.AgentShare, viewer str
 	it.Remote, it.SlackRemote = nil, nil
 	it.ManageAgents, it.CaptainCan = false, team.CaptainCan{}
 	it.CaptainPolicy = team.CaptainPolicy{AutoApprove: team.AutoApproveOff}
+	it.AdminAccess = team.AdminAccessOff
 	it.SharedWith = 0
 	fillChatState(&it, viewer, p.ID, sh.LastReadAt, live)
 	return it

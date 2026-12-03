@@ -1027,6 +1027,9 @@ type TeamSpawn struct {
 	// TeamInstructions is the owner's Team prompt, for every agent in
 	// their Team; "" = no "## Team instructions" section.
 	TeamInstructions string
+	// AdminAccess is the agent's "## Admin access" section, placed right
+	// after the security rules it relaxes; "" = off.
+	AdminAccess string
 }
 
 // composePrompt assembles the system prompt of one spawn. Layered, top
@@ -1045,7 +1048,8 @@ type TeamSpawn struct {
 // config below tries to relax.
 //
 // A Team agent's own session is assembled differently: immutable (with
-// its gated sections cut to the agent's access) → security rules → Team overlay + "Who
+// its gated sections cut to the agent's access) → security rules → admin
+// access (only when the agent has it) → Team overlay + "Who
 // you are" → "Your access" → catalog → preset → `system_prompt` (the
 // shared base) → `system_prompt_team` (Team-only addition, skipped when
 // empty) → "## Team instructions" (the owner's Team settings, skipped
@@ -1087,6 +1091,7 @@ func (f *ClaudeFactory) composePrompt(opt FactoryOptions, providerType string) s
 			Files:     ts.Files,
 		}))
 		add(security)
+		add(ts.AdminAccess)
 		add(ts.Prompt)
 		add(ts.Access)
 	} else {

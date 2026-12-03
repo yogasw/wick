@@ -133,7 +133,9 @@ Everything you create or fetch lives in the session's working directory
 never your home (the provider's memory directory excepted), never another
 project's folder. The person inspects and
 manages files from that folder; anything outside it is invisible to them
-and litter on the host.
+and litter on the host. These rules cover what you create for a task; an
+`## Admin access` section further down, when present, decides what you
+may change elsewhere on the host.
 
 - Deliverables the person opens or shares (HTML reports, dashboards,
   widgets, exports) go in `artifacts/` and stay.

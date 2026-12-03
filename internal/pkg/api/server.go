@@ -1428,7 +1428,7 @@ func NewServer() *Server {
 	agentsFactory.RemoteSpawnerLoader = agentstool.RemoteSpawnerFor
 	agentsFactory.TeamSpawnLoader = func(sessionID string) (agentpool.TeamSpawn, bool) {
 		sp, ok := teamSvc.SpawnPromptFor(context.Background(), sessionID)
-		return agentpool.TeamSpawn{Prompt: sp.Prompt, Access: sp.Access, Subagents: sp.Subagents, Schedule: sp.Schedule, Files: sp.Files, UseGlobalPrompt: sp.UseGlobalPrompt, TeamInstructions: sp.TeamInstructions}, ok
+		return agentpool.TeamSpawn{Prompt: sp.Prompt, Access: sp.Access, Subagents: sp.Subagents, Schedule: sp.Schedule, Files: sp.Files, UseGlobalPrompt: sp.UseGlobalPrompt, TeamInstructions: sp.TeamInstructions, AdminAccess: sp.AdminAccess}, ok
 	}
 	// Action cards outside the web UI: Slack buttons and numbered replies
 	// reach the agent through the same postback check as the web endpoint.

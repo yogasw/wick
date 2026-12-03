@@ -125,8 +125,11 @@ type TeamAgentItem struct {
 	// CaptainPolicy is the Captain's auto-approve rule (read on the
 	// Captain only). See team.CaptainPolicy.
 	CaptainPolicy team.CaptainPolicy `json:"captain_policy"`
-	MainSessionID string             `json:"main_session_id"`
-	LastActive    *time.Time         `json:"last_active"`
+	// AdminAccess is off, admin or full_host (team.AdminAccessOff…):
+	// what the agent may do on the host when a wick admin asks.
+	AdminAccess   string     `json:"admin_access"`
+	MainSessionID string     `json:"main_session_id"`
+	LastActive    *time.Time `json:"last_active"`
 	// LastAnyActive is the newest LastActive of all the agent's chats with
 	// the owner, main and side chats alike: the roster's dozing reads it,
 	// so work in a side chat keeps the agent awake. LastActive (order,
@@ -308,6 +311,9 @@ type teamAgentWriteReq struct {
 	ManageAgents         *bool                   `json:"manage_agents"`
 	CaptainCan           *team.CaptainCan        `json:"captain_can"`
 	CaptainPolicy        *team.CaptainPolicy     `json:"captain_policy"`
+	// AdminAccess is off, admin or full_host; only a wick admin, acting
+	// as a person (not from an agent session), may change it.
+	AdminAccess *string `json:"admin_access"`
 	// ShowInProjects keeps the agent's own project in the sidebar's
 	// Projects list as well (project.VisibleTag). Nil leaves it as is;
 	// on create, nil means hidden.
@@ -477,6 +483,41 @@ func validRunAs(c *tool.Ctx, v *string, current string) (string, bool) {
 	}
 	c.JSON(http.StatusBadRequest, map[string]string{"error": "run_as must be caller or owner"})
 	return "", false
+}
+
+// validAdminAccess reads req.AdminAccess: the stored value (unchanged
+// when absent), or the new level. Changing it needs a wick admin acting
+// as themselves: a non-admin gets 403, and so does a call carrying an
+// agent scope, so no agent can raise its own (or a teammate's) level.
+// false = stop.
+func validAdminAccess(c *tool.Ctx, v *string, current string) (string, bool) {
+	cur := team.NormalizeAdminAccess(current)
+	if v == nil {
+		return cur, true
+	}
+	next := strings.TrimSpace(*v)
+	if !team.ValidAdminAccess(next) {
+		c.JSON(http.StatusBadRequest, map[string]string{"error": "admin_access must be off, admin or full_host"})
+		return "", false
+	}
+	if next == cur {
+		return cur, true
+	}
+	if !canSetAdminAccess(c) {
+		c.JSON(http.StatusForbidden, map[string]string{"error": "only a wick admin can change admin access"})
+		return "", false
+	}
+	return next, true
+}
+
+// canSetAdminAccess: the caller is a wick admin and the request does not
+// come from inside an agent session.
+var canSetAdminAccess = func(c *tool.Ctx) bool {
+	if connectors.AgentScopeFrom(c.Context()) != nil {
+		return false
+	}
+	u := login.GetUser(c.Context())
+	return u != nil && u.IsAdmin()
 }
 
 // validAccessMode reads req.AccessMode: the stored value (unchanged when
@@ -1120,6 +1161,7 @@ func teamAgentToItem(p entity.AgentPersona, users teamProjectUsers, live teamLiv
 		ManageAgents:         team.ManagesAgents(p),
 		CaptainCan:           team.DecodeCaptainCan(p.CaptainCan),
 		CaptainPolicy:        team.DecodeCaptainPolicy(p.CaptainPolicy),
+		AdminAccess:          team.NormalizeAdminAccess(p.AdminAccess),
 		Status:               string(session.StatusIdle),
 	}
 	if p.ProjectID != "" {
@@ -1719,6 +1761,9 @@ func apiTeamAgentUpdate(c *tool.Ctx) {
 	}
 	if req.CaptainPolicy != nil {
 		p.CaptainPolicy = team.EncodeCaptainPolicy(*req.CaptainPolicy)
+	}
+	if p.AdminAccess, ok = validAdminAccess(c, req.AdminAccess, p.AdminAccess); !ok {
+		return
 	}
 	// Captaincy moves by promoting another agent; un-ticking the current
 	// one would leave the owner with none. Promoting goes through the same
