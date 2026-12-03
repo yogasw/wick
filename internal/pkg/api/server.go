@@ -1443,6 +1443,7 @@ func NewServer() *Server {
 	// teammate of its turn still works (channel_hide_interim).
 	agentchannels.HideInterim = agentstool.TeamHidesInterimCached
 	agentchannels.TasksActive = agentstool.TeamTasksActive
+	agentchannels.WakePending = agentstool.TeamWakePending
 	agentsFactory.TeamLimitsLoader = func(sessionID string) (agentpool.TeamLimits, bool) {
 		lim, ok := teamSvc.LimitsFor(context.Background(), sessionID)
 		if !ok {

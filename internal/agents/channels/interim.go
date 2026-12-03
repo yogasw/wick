@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // The in-between text of a Team lead (P60). After team_message returns,
@@ -51,6 +52,19 @@ type TasksActiveFn func(taskIDs []string) bool
 var (
 	HideInterim HideInterimFn
 	TasksActive TasksActiveFn
+)
+
+// WakePending reports whether the Hub handed sessionID a teammate's
+// reply that no turn has taken yet. Wired by the server; nil reads as
+// none.
+var WakePending func(sessionID string) bool
+
+// The follow-up of a dropped in-between line (FollowDropped). Variables
+// so tests can shorten them.
+var (
+	droppedPoll  = 5 * time.Second
+	droppedGrace = 5 * time.Second
+	droppedMax   = 6 * time.Hour
 )
 
 // HidesInterim is the session's switch, false without a resolver.
@@ -171,4 +185,36 @@ func (it *InterimTurn) Final(text string) (post string, dropped bool) {
 		return text, false
 	}
 	return "", true
+}
+
+// Tasks returns the task ids the turn's sends named.
+func (it *InterimTurn) Tasks() []string { return slices.Clone(it.tasks) }
+
+// FollowDropped keeps a dropped in-between line from being lost. The
+// line was left out because a teammate's reply was expected to wake the
+// lead into a real answer; a teammate that ends with no text (or
+// [silent]) or is canceled wakes nobody, and the person who asked would
+// see nothing at all. Once every task settled, and after a short grace
+// for the Hub to hand a reply over, post(text) runs unless moved reports
+// a newer turn of the session (a woken lead, a new message) or the Hub
+// still holds a reply for it. It runs in its own goroutine.
+func FollowDropped(sessionID string, tasks []string, text string, moved func() bool, post func(string)) {
+	if strings.TrimSpace(text) == "" || len(tasks) == 0 || TasksActive == nil || moved == nil || post == nil {
+		return
+	}
+	tasks = slices.Clone(tasks)
+	go func() {
+		deadline := time.Now().Add(droppedMax)
+		for TasksActive(tasks) && time.Now().Before(deadline) {
+			if moved() {
+				return
+			}
+			time.Sleep(droppedPoll)
+		}
+		time.Sleep(droppedGrace)
+		if moved() || (WakePending != nil && WakePending(sessionID)) {
+			return
+		}
+		post(text)
+	}()
 }

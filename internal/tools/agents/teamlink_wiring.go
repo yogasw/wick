@@ -345,6 +345,16 @@ func TeamTasksActive(taskIDs []string) bool {
 	return false
 }
 
+// TeamWakePending reports whether the Hub handed sessionID a teammate's
+// reply no turn has taken yet. No Hub: false.
+func TeamWakePending(sessionID string) bool {
+	if globalTeamHub == nil {
+		return false
+	}
+	h := globalTeamHub()
+	return h != nil && h.HasWake(sessionID)
+}
+
 // TeamHidesTeammates is the server's hidden probe for the background set.
 func TeamHidesTeammates(sessionID string) bool { return !teamShowsTeammatesCached(sessionID) }
 

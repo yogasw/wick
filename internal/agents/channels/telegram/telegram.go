@@ -47,6 +47,9 @@ type turn struct {
 	// interim follows the turn's team_message calls, for the Done to
 	// tell the lead's in-between line (agentchannels.InterimTurn).
 	interim agentchannels.InterimTurn
+	// seq counts the session's text and tool events: a dropped
+	// in-between line sees a later turn by it (FollowDropped).
+	seq int
 }
 
 // Channel implements agentchannels.Channel for Telegram via long polling.
@@ -707,6 +710,7 @@ func (t *Channel) OnAgentEvent(sessionID string, ev event.AgentEvent) {
 		tn := t.turnLocked(sessionID)
 		if tn != nil {
 			tn.buf.WriteString(ev.Text)
+			tn.seq++
 		}
 		t.mu.Unlock()
 
@@ -752,6 +756,7 @@ func (t *Channel) OnAgentEvent(sessionID string, ev event.AgentEvent) {
 		// The lead's in-between line while a teammate of the turn still
 		// works stays out of the chat; the answer comes in a later turn.
 		if _, dropped := interim.Final(text); dropped {
+			t.followDropped(sessionID, tn, chatID, interim.Tasks(), text)
 			return
 		}
 		// No buttons here: a card becomes a numbered list, and a bare
@@ -773,6 +778,7 @@ func (t *Channel) OnAgentEvent(sessionID string, ev event.AgentEvent) {
 		t.mu.Lock()
 		if tn := t.turnLocked(sessionID); tn != nil {
 			tn.interim.Tool(ev.ToolName, ev.ToolInput, ev.ToolUseID, hide)
+			tn.seq++
 		}
 		t.mu.Unlock()
 
@@ -909,4 +915,27 @@ func escapeMarkdown(s string) string {
 		"!", "\\!",
 	)
 	return replacer.Replace(s)
+}
+
+// followDropped sends a dropped in-between line later when the teammates
+// it waited on settle without waking the session (FollowDropped). Any
+// later activity of the session cancels it.
+func (t *Channel) followDropped(sessionID string, tn *turn, chatID int64, tasks []string, text string) {
+	t.mu.Lock()
+	seq := tn.seq
+	t.mu.Unlock()
+	moved := func() bool {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		cur := t.turns[sessionID]
+		return cur != tn || cur.seq != seq
+	}
+	agentchannels.FollowDropped(sessionID, tasks, text, moved, func(text string) {
+		text, _ = actioncard.Split(text, actioncard.PlainText)
+		text = agentchannels.RewriteSourceTags(sessionID, text, nil)
+		text = agentchannels.RewriteOptionsLine(text)
+		if text != "" {
+			t.postChunked(chatID, text)
+		}
+	})
 }

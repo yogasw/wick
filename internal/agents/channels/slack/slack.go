@@ -141,6 +141,10 @@ type turn struct {
 	// agent wrote between tools.
 	segStart int
 	lastSeg  string
+	// reopens counts the turns that reused this entry (reopenTurn): a
+	// dropped in-between line checks it to see a later turn
+	// (FollowDropped).
+	reopens int
 	// postedInThread is set when a tool call of the turn wrote into this
 	// thread itself (a Slack send/update op naming its channel and
 	// thread_ts). The agent delivered its answer that way, so a turn
@@ -4064,6 +4068,7 @@ func (s *Channel) reopenTurn(sessionKey string) {
 		return
 	}
 	t.running = true
+	t.reopens++
 	t.untyped = true
 	t.human, t.quiet = false, false
 	t.lastActivity = time.Now()
@@ -4288,6 +4293,7 @@ func (s *Channel) OnAgentEvent(sessionKey string, ev event.AgentEvent) {
 		if !hasError {
 			if _, dropped := interim.Final(text); dropped {
 				s.dropLiveReply(sessionKey, text)
+				s.followDropped(sessionKey, t, interim.Tasks(), text)
 				text = ""
 			}
 		} else if interim.Holding() && strings.TrimSpace(text) != "" {
@@ -5625,4 +5631,25 @@ func (s *Channel) dashboardURL(sessionID string) string {
 // bot (a "D…" id), not a channel or a group conversation.
 func isDirectChannel(channelID string) bool {
 	return strings.HasPrefix(channelID, "D")
+}
+
+// followDropped posts a dropped in-between line later when the teammates
+// it waited on settle without waking the session (FollowDropped): the
+// person who wrote gets that line rather than nothing. A later turn of
+// the session (a new entry, or this one reopened or running) cancels it.
+func (s *Channel) followDropped(sessionKey string, t *turn, tasks []string, text string) {
+	s.mu.Lock()
+	reopens := t.reopens
+	s.mu.Unlock()
+	moved := func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		cur := s.turns[sessionKey]
+		return cur != t || cur.running || cur.reopens != reopens
+	}
+	agentchannels.FollowDropped(sessionKey, tasks, text, moved, func(text string) {
+		log.Info().Str("channel", "slack").Str("session", sessionKey).
+			Msg("slack: teammates settled without waking the lead; posting its held in-between line")
+		s.NotifyState(sessionKey, "done", text)
+	})
 }
