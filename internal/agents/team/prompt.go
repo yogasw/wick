@@ -47,6 +47,9 @@ type SpawnPrompt struct {
 	// TeamInstructions is the agent OWNER's Team prompt (Team settings),
 	// whoever sent the message; "" when they set none.
 	TeamInstructions string
+	// AdminAccess is the "## Admin access" section (AdminAccessBlock), ""
+	// when the agent's admin access is off.
+	AdminAccess string
 }
 
 // SpawnPromptFor returns the spawn prompt parts of the Team agent
@@ -75,6 +78,7 @@ func (s *Service) SpawnPromptFor(ctx context.Context, sessionID string) (SpawnPr
 
 		UseGlobalPrompt:  p.UseGlobalPrompt,
 		TeamInstructions: s.teamInstructions(ctx, p.OwnerUserID),
+		AdminAccess:      s.adminAccessFor(ctx, *p),
 	}, true
 }
 
