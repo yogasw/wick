@@ -382,7 +382,7 @@ func fillChatState(it *TeamAgentItem, userID, agentID string, lastRead *time.Tim
 	it.SubagentsSession, it.SubagentsActive = "", nil
 	it.WorkingSessions, it.LastSession, it.LastAnyActive = nil, nil, nil
 	// One scan of the registry serves the main chat and the others.
-	sessions := agentSessions(userID, agentID)
+	sessions := live.sessionsOf(userID, agentID)
 	it.LastAnyActive = newestActive(sessions)
 	s, ok := mainSessionIn(sessions)
 	if !ok {

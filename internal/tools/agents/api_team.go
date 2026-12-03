@@ -654,6 +654,34 @@ func agentSessions(ownerID, agentID string) []session.Session {
 	return out
 }
 
+// agentChatIndex groups every agent chat by viewKey(agent, person) in one
+// pass over the registry, each list ordered as agentSessions orders it.
+func agentChatIndex() map[string][]session.Session {
+	if globalMgr == nil {
+		return nil
+	}
+	idx := map[string][]session.Session{}
+	for _, s := range globalMgr.Registry().Sessions() {
+		if s.Meta.AgentID == "" || s.Meta.GroupSessionID != "" {
+			continue
+		}
+		k := viewKey(s.Meta.AgentID, s.Meta.UserID)
+		idx[k] = append(idx[k], s)
+	}
+	for _, list := range idx {
+		sort.Slice(list, func(i, j int) bool { return list[i].Meta.LastActive.After(list[j].Meta.LastActive) })
+	}
+	return idx
+}
+
+// sessionsOf is agentSessions answered from the response's index.
+func (l teamLive) sessionsOf(ownerID, agentID string) []session.Session {
+	if l.chats == nil {
+		return agentSessions(ownerID, agentID)
+	}
+	return l.chats[viewKey(agentID, ownerID)]
+}
+
 // mainSessionOf returns the agent's main conversation, if it has one.
 func mainSessionOf(ownerID, agentID string) (session.Session, bool) {
 	return mainSessionIn(agentSessions(ownerID, agentID))
@@ -704,6 +732,12 @@ type teamLive struct {
 	// turn was first seen (noteTurns).
 	taskChats map[string]string
 	since     map[string]time.Time
+	// chats is every agent chat grouped by viewKey(agent, person), newest
+	// first, built in one registry pass per response. Without it each row
+	// of the roster scanned every session again, which on a host with many
+	// sessions made the Team sidebar one of the busiest things on the CPU.
+	// nil (tests, a zero teamLive) falls back to agentSessions.
+	chats map[string][]session.Session
 }
 
 // viewKey keys the teammate-side Team task state: the teammate and the
@@ -792,6 +826,7 @@ type TeamAsk struct {
 
 func teamLiveNow() teamLive {
 	l := teamTurnsNow()
+	l.chats = agentChatIndex()
 	// One query for every live background delegation, not one per agent.
 	if globalDelegation != nil && globalDelegation.Repo != nil {
 		if subs, err := globalDelegation.LiveBackgroundByParent(context.Background()); err != nil {
