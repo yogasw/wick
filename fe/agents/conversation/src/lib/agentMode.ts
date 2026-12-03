@@ -135,8 +135,8 @@ export type AgentIdentity = {
   image?: { v: string; aspect: number; fit: string; x: number; y: number; zoom: number; crop?: string; src?: string };
   /** Per-event avatar poses (Avatar.events); unset = defaults. */
   avatarEvents?: Record<string, { state?: string; expression?: string; off?: boolean }>;
-  /** Right-hand composer caption, e.g. "3 connector". */
-  caption: string;
+  /** Optional destination caption for remote agents. */
+  caption?: string;
   /** "Show teammates in channels" (default on). Off: the channel saw one
       agent working, so a sent reply carries "teammates hidden in …". */
   showTeammates?: boolean;
@@ -199,12 +199,4 @@ export function hiddenTabNote(hidden: RailTab[] | null | undefined): string {
 export function composerPlaceholder(name: string | null | undefined): string {
   const n = (name ?? "").trim();
   return `Message ${n || "agent"}…`;
-}
-
-/** connectorCaption counts the connectors the agent is granted, one per
-    connector however many accounts the grant covers. Native tools are not
-    a persona field yet, so they are not counted here. */
-export function connectorCaption(grants: { connector_id: string }[] | null | undefined): string {
-  const n = new Set((grants ?? []).map((g) => g.connector_id)).size;
-  return `${n} connector${n === 1 ? "" : "s"}`;
 }
