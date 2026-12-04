@@ -33,7 +33,7 @@ type refInput struct {
 }
 
 type filesInput struct {
-	Files string `wick:"required;textarea;desc=JSON object mapping relative path to content, e.g. {\"manifest.json\": \"{...}\", \"tokens.css\": \".wick-skin-space{...}\"}. Binary assets as \"base64:<data>\". Allowed: manifest.json, tokens.css, custom.css, README.md, VERSION, assets/<file> (png, jpg, webp, gif, avif, woff, woff2)."`
+	Files string `wick:"required;textarea;desc=JSON object mapping relative path to content, e.g. {\"manifest.json\": \"{...}\", \"tokens.css\": \".wick-skin-space{...}\"}. Binary assets as \"base64:<data>\". Allowed: manifest.json, tokens.css, custom.css, README.md, VERSION, assets/<file> (png, jpg, webp, gif, avif, woff, woff2), and for type \"app\" its own screen under app/ (app/index.html required, plus html, js, css, json, svg, images, fonts). A user skin shows only for its owner, right away."`
 }
 
 type installInput struct {
@@ -47,7 +47,7 @@ func Module() connector.Module {
 		Meta: connector.Meta{
 			Key:         "ui_skins",
 			Name:        "Skins",
-			Description: "Manage wick skins (custom stylesheets over a built-in theme) for the person you act for: list, read, validate, install, remove. Read the wick-ui-skins skill first.",
+			Description: "Manage wick skins for the person you act for: css skins restyle wick over a built-in theme, app skins replace the home with their own screen. List, read, validate, install, remove. A personal skin shows for its owner at once; sharing one with everyone (global) needs an admin. Read the wick-ui-skins skill first.",
 			Icon:        "🎨",
 			// One instance, seeded on install: nothing to set up.
 			Fixed: true,

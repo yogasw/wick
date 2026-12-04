@@ -1,7 +1,10 @@
-// Package skins loads user-installable UI skins: a folder with a manifest,
-// a stylesheet and image/font assets that restyle wick on top of one of the
-// built-in themes. A skin is data, never code — the stylesheet is checked by
-// CheckCSS before it is served and assets are limited to images and fonts.
+// Package skins loads user-installable UI skins. A "css" skin is a folder
+// with a manifest, a stylesheet and image/font assets that restyle wick on
+// top of one of the built-in themes; the stylesheet is checked by CheckCSS
+// and assets are limited to images and fonts. An "app" skin also ships its
+// own screen in app/ (index.html plus scripts, styles and images): while it
+// is active, wick's home is that screen. Global skins are installed by an
+// admin only, so sharing a screen with everyone always goes through one.
 //
 // Layout on disk (under the plugins root, next to connectors/, tools/, …):
 //
@@ -44,6 +47,9 @@ const (
 	TokensFile     = "tokens.css"
 	CustomFile     = "custom.css"
 	AssetsDir      = "assets"
+	AppDir         = "app"
+	AppIndex       = "app/index.html"
+	MaxAppFiles    = 200
 	ContractV1     = "ui-v1"
 	TypeCSS        = "css"
 	TypeApp        = "app"
@@ -68,11 +74,32 @@ var AssetTypes = map[string]string{
 	".woff2": "font/woff2",
 }
 
+// AppTypes maps the file extensions an app skin's screen (app/) may hold to
+// the Content-Type they are served with.
+var AppTypes = map[string]string{
+	".html":  "text/html; charset=utf-8",
+	".js":    "text/javascript; charset=utf-8",
+	".mjs":   "text/javascript; charset=utf-8",
+	".css":   "text/css; charset=utf-8",
+	".json":  "application/json",
+	".svg":   "image/svg+xml",
+	".png":   "image/png",
+	".jpg":   "image/jpeg",
+	".jpeg":  "image/jpeg",
+	".webp":  "image/webp",
+	".gif":   "image/gif",
+	".avif":  "image/avif",
+	".ico":   "image/x-icon",
+	".woff":  "font/woff",
+	".woff2": "font/woff2",
+}
+
 var (
-	keyRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
-	ownerRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	assetRe  = regexp.MustCompile(`^assets/[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)?$`)
-	errNoKey = errors.New("skin not found")
+	appFileRe = regexp.MustCompile(`^app/[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*){0,4}$`)
+	keyRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+	ownerRe   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	assetRe   = regexp.MustCompile(`^assets/[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)?$`)
+	errNoKey  = errors.New("skin not found")
 )
 
 // Manifest is manifest.json.
@@ -85,9 +112,8 @@ type Manifest struct {
 	Description string `json:"description,omitempty"`
 	Version     string `json:"version,omitempty"`
 	Author      string `json:"author,omitempty"`
-	// App is the page an app skin opens instead of wick's home: a tool
-	// path ("/tools/<key>"). Its logic lives in that tool plugin, which
-	// keeps its own access rules; the skin only points at it.
+	// App is no longer used: an app skin ships its screen in app/. Kept so
+	// an old manifest gets a clear message instead of a JSON error.
 	App string `json:"app,omitempty"`
 }
 
@@ -255,6 +281,38 @@ func (sk *Skin) AssetPath(name string) string {
 	return filepath.Join(sk.dir, filepath.FromSlash(name))
 }
 
+// AppFilePath returns the on-disk path of a file of sk's screen (name is
+// relative to app/, "" = index.html), or "" when sk has no screen or name
+// is not an allowed file.
+func (sk *Skin) AppFilePath(name string) string {
+	if sk.Type != TypeApp {
+		return ""
+	}
+	if name == "" {
+		name = "index.html"
+	}
+	full := path.Clean(AppDir + "/" + name)
+	if !appFileRe.MatchString(full) || strings.Contains(full, "..") {
+		return ""
+	}
+	if _, ok := AppTypes[strings.ToLower(path.Ext(full))]; !ok {
+		return ""
+	}
+	return filepath.Join(sk.dir, filepath.FromSlash(full))
+}
+
+// AppURL is the base URL sk's screen is served under (with a trailing
+// slash), or "" for a css skin.
+func (sk *Skin) AppURL() string {
+	if sk.Type != TypeApp {
+		return ""
+	}
+	if sk.Scope == ScopeGlobal {
+		return "/skins/global/" + sk.Key + "/app/"
+	}
+	return "/skins/me/" + sk.Key + "/app/"
+}
+
 // StylesheetURL is where the skin stylesheet is served from; the hash makes
 // the URL change whenever the content does.
 func (sk *Skin) StylesheetURL() string {
@@ -273,9 +331,6 @@ func (sk *Skin) stylesheetIfAny() string {
 	}
 	return sk.StylesheetURL()
 }
-
-// appPathRe is the only shape an app skin may point at: one tool's page.
-var appPathRe = regexp.MustCompile(`^/tools/[a-z0-9][a-z0-9_-]{0,59}$`)
 
 // Theme converts sk into the ui.Theme the pickers and the layout use. When
 // skins are switched off, the base theme is returned so a user who picked a
@@ -299,7 +354,7 @@ func (s *Store) Theme(id string) (ui.Theme, bool) {
 		IsDark:        base.IsDark,
 		StylesheetURL: sk.stylesheetIfAny(),
 		Base:          base.ID,
-		AppURL:        sk.App,
+		AppURL:        sk.AppURL(),
 	}, true
 }
 
@@ -383,8 +438,11 @@ func Validate(files map[string][]byte, wantKey string) (Manifest, []byte, []stri
 			errs = append(errs, `"app" is only for type "app"`)
 		}
 	case TypeApp:
-		if !appPathRe.MatchString(m.App) {
-			errs = append(errs, `type "app" needs "app": a tool path like "/tools/my_tool"`)
+		if m.App != "" {
+			errs = append(errs, `"app" is no longer used: put the screen in app/index.html`)
+		}
+		if _, ok := files[AppIndex]; !ok {
+			errs = append(errs, `type "app" needs its screen: app/index.html`)
 		}
 	default:
 		errs = append(errs, skinErr("unknown type %q (use \"css\" or \"app\")", m.Type))
@@ -417,15 +475,30 @@ func Validate(files map[string][]byte, wantKey string) (Manifest, []byte, []stri
 		css = append(css, '\n')
 	}
 
-	var total, assets int
+	var total, assets, appFiles int
 	for name, body := range files {
 		total += len(body)
 		switch name {
 		case ManifestFile, TokensFile, CustomFile, "README.md", "VERSION":
 			continue
 		}
+		if strings.HasPrefix(name, AppDir+"/") {
+			if m.Type != TypeApp {
+				errs = append(errs, skinErr(`%s: app/ is only for type "app"`, name))
+				continue
+			}
+			appFiles++
+			if !appFileRe.MatchString(name) || strings.Contains(name, "..") {
+				errs = append(errs, skinErr("%s: app file names must be letters, digits, dots, dashes or underscores, at most 5 folders deep", name))
+				continue
+			}
+			if _, ok := AppTypes[strings.ToLower(path.Ext(name))]; !ok {
+				errs = append(errs, skinErr("%s: app/ holds html, js, css, json, svg, images and fonts only", name))
+			}
+			continue
+		}
 		if !strings.HasPrefix(name, AssetsDir+"/") {
-			errs = append(errs, skinErr("%s: only manifest.json, tokens.css, custom.css, README.md, VERSION and assets/ are allowed", name))
+			errs = append(errs, skinErr("%s: only manifest.json, tokens.css, custom.css, README.md, VERSION, assets/ and (type app) app/ are allowed", name))
 			continue
 		}
 		assets++
@@ -439,6 +512,9 @@ func Validate(files map[string][]byte, wantKey string) (Manifest, []byte, []stri
 		if len(body) > MaxAssetBytes {
 			errs = append(errs, skinErr("%s: %d bytes, limit is %d", name, len(body), MaxAssetBytes))
 		}
+	}
+	if appFiles > MaxAppFiles {
+		errs = append(errs, skinErr("%d files in app/, limit is %d", appFiles, MaxAppFiles))
 	}
 	if assets > MaxAssets {
 		errs = append(errs, skinErr("%d assets, limit is %d", assets, MaxAssets))

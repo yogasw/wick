@@ -19,6 +19,14 @@ type Handler struct {
 	authSvc  *login.Service
 	tagsSvc  *tags.Service
 	bookmark *bookmark.Service
+	// appHome serves the active app skin's screen as home; false = none.
+	appHome func(http.ResponseWriter, *http.Request, ui.Theme) bool
+}
+
+// SetAppHome wires the app-skin home (skinsweb.Handler.ServeHome).
+func (h *Handler) SetAppHome(fn func(http.ResponseWriter, *http.Request, ui.Theme) bool) *Handler {
+	h.appHome = fn
+	return h
 }
 
 func NewHandler(items []tool.Tool, authSvc *login.Service, tagsSvc *tags.Service, bookmarkSvc *bookmark.Service) *Handler {
@@ -42,46 +50,22 @@ func (h *Handler) items() []tool.Tool {
 
 const guestViewCookie = "_st_view"
 
-// RootRedirect serves "/": it redirects to the agent flagship UI and
-// keeps the catch-all 404 role for every other unmatched path.
+// RootRedirect serves "/": the active app skin's screen when there is one,
+// otherwise a redirect to the agent flagship UI. It keeps the catch-all
+// 404 role for every other unmatched path. "?classic=1" always opens the
+// classic home, so a skin screen never strands anyone.
 func (h *Handler) RootRedirect(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		ui.RenderNotFound(w, r, login.GetUser(r.Context()), http.StatusNotFound)
 		return
 	}
-	if app := h.appSkinHome(r); app != "" {
-		http.Redirect(w, r, app, http.StatusFound)
-		return
+	if h.appHome != nil && r.URL.Query().Get("classic") == "" {
+		t := ui.ThemeByID(ui.ThemeFromContext(r.Context()))
+		if t.AppURL != "" && h.appHome(w, r, t) {
+			return
+		}
 	}
 	http.Redirect(w, r, "/tools/agents/", http.StatusFound)
-}
-
-// appSkinHome is the page an active app skin opens instead of the agents
-// UI, or "" to keep the usual home: no app skin, "?classic=1" (the way back
-// the skin switcher links to), or a tool the viewer cannot open — an app
-// skin must never strand someone on a page they get a 403 on.
-func (h *Handler) appSkinHome(r *http.Request) string {
-	if r.URL.Query().Get("classic") != "" {
-		return ""
-	}
-	app := ui.ThemeByID(ui.ThemeFromContext(r.Context())).AppURL
-	if app == "" {
-		return ""
-	}
-	for _, t := range h.items() {
-		if t.Path != app {
-			continue
-		}
-		vis := t.DefaultVisibility
-		if vis == "" {
-			vis = entity.VisibilityPrivate
-		}
-		if h.authSvc.CanAccessTool(r.Context(), login.GetUser(r.Context()), app, vis) {
-			return app
-		}
-		return ""
-	}
-	return ""
 }
 
 // Launcher renders the Mini Tools grid at /mini-tools (GET) and handles

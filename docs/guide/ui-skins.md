@@ -6,10 +6,18 @@ stylesheet and a few images, layered on top of one of the built-in themes.
 Installing, updating or removing a skin never needs a wick rebuild or a
 restart.
 
-A skin is **data, not code**. It can change colours, fonts, backgrounds and
-effects; it cannot run script or load anything from outside its own folder.
-That is what lets every user install their own skins without an admin
-approving them.
+There are two kinds:
+
+- a **css skin** is data, not code: it changes colours, fonts, backgrounds
+  and effects, and cannot run script or load anything from outside its own
+  folder;
+- an **app skin** brings its own screen (HTML, script, styles) in `app/`.
+  While it is active that screen *is* wick's home — not a tool page, not a
+  redirect.
+
+Personal and global skins can do the same things. The difference is who
+sees them: a personal skin shows only for its owner, right after install;
+sharing a skin with everyone (global) always goes through an admin.
 
 ## Turning skins off
 
@@ -36,7 +44,17 @@ skins. A user may keep up to 20 personal skins.
 
 ## Picking a skin
 
-The account menu has a **Skin** row under **Theme** whenever skins are on.
+The floating **🎨 button** is the one place to switch. It shows on every
+page while any skin is installed — in Classic and in every skin, app
+screens included — names the active look, and lists **Classic** plus every
+skin you can use. Picking one switches fully: a css skin restyles the page
+in place, an app skin opens its screen, and leaving an app skin returns to
+the classic home. While an app skin is active the button also offers
+**Open Classic in new window** (on the skin's screen) or **Back to
+<skin>** (on a classic page). Drag the button anywhere; the spot is saved
+on your profile.
+
+The account menu also has a **Skin** row under **Theme** whenever skins are on.
 It lists **Classic** (wick's own look, no skin) and every skin you can use,
 global and your own, the moment it is installed. Picking one is the same
 `POST /theme` as any theme, so the choice:
@@ -58,7 +76,7 @@ global and your own, the moment it is installed. Picking one is the same
   VERSION         optional
 ```
 
-Nothing else is accepted (no `.js`, no `.svg`, no `.html`).
+Nothing else is accepted in a css skin (no `.js`, no `.svg`, no `.html`); an app skin adds its screen under `app/`.
 
 ### manifest.json
 
@@ -79,28 +97,31 @@ Nothing else is accepted (no `.js`, no `.svg`, no `.html`).
 |---|---|
 | `key` | 1–40 chars, lowercase letters, digits, dashes. Must equal the folder name. |
 | `label` | Shown in the picker, max 60 chars. |
-| `type` | `css` (restyles wick) or `app` (replaces wick's home with a tool page, see [App skins](#app-skins)). |
-| `app` | Only for `type: "app"`: the tool page to open, `/tools/<key>`. |
+| `type` | `css` (restyles wick) or `app` (replaces wick's home with its own screen in `app/`, see [App skins](#app-skins)). |
 | `contract` | `ui-v1` (optional). |
 | `base` | A built-in theme id the skin builds on: `light`, `dark`, `github-light`, `github-dark`, `material-light`, `material-dark`, `solarized-light`, `solarized-dark`, `dracula`, `nord`, `gruvbox-dark`, `monokai`. Decides light vs dark. |
 
 ### App skins
 
-An app skin swaps wick's home for a page of its own, such as an office
-view of your agents. The page is a normal tool plugin, so its code and
-access rules stay with the tool; the skin only points at it:
+An app skin replaces wick's home with a screen of its own, such as an
+office view of your agents. The screen ships inside the skin:
 
-```json
-{ "key": "team-office", "label": "Team Office", "type": "app",
-  "app": "/tools/team_office", "base": "github-dark" }
+```
+office/
+  manifest.json   { "key": "office", "label": "Office", "type": "app", "base": "github-dark" }
+  app/
+    index.html    required
+    app.js        any html, js, css, json, svg, images, fonts (up to 200 files)
 ```
 
-`tokens.css` / `custom.css` are optional for an app skin. While it is
-active, `/` opens the tool instead of the agents UI, unless you cannot
-open that tool, in which case home stays as it is. Every server-rendered
-page also shows a floating 🎨 button in the bottom-left corner with
-**Open classic home** (`/?classic=1`), **Classic** and the other skins, so
-a page that forgets its own way out never leaves you stuck.
+While it is active, `/` serves `app/index.html` with a `<base>` pointing
+at the skin's folder (so relative links work), the active theme's classes
+on `<html>`, and wick's 🎨 button added before `</body>`. The rest of the
+files are served from `/skins/me/<key>/app/` (personal) or
+`/skins/global/<key>/app/` (global). The screen runs with the viewer's
+wick session, so it reads the same APIs the viewer could — install only
+screens you trust. `/?classic=1` always opens the classic home.
+`tokens.css` / `custom.css` are optional for an app skin.
 
 ### tokens.css
 

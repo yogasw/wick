@@ -102,7 +102,7 @@ templ Layout(title string) {
 			@impersonationBanner(ImpersonationFromContext(ctx))
 			{ children... }
 			if showSkinSwitcher(ctx, theme) {
-				@SkinSwitcher(theme)
+				@SkinSwitcher(theme, false)
 			}
 			@Palette()
 			@Dialog()

@@ -90,14 +90,23 @@ func TestValidate(t *testing.T) {
 		"app type": func(f map[string][]byte) {
 			f[ManifestFile] = []byte(`{"key":"space","label":"x","type":"app","base":"github-dark"}`)
 		},
-		"app outside tools": func(f map[string][]byte) {
-			f[ManifestFile] = []byte(`{"key":"space","label":"x","type":"app","app":"https://example.com/x","base":"github-dark"}`)
-		},
-		"app path traversal": func(f map[string][]byte) {
-			f[ManifestFile] = []byte(`{"key":"space","label":"x","type":"app","app":"/tools/../admin","base":"github-dark"}`)
+		"app old tool link": func(f map[string][]byte) {
+			f[ManifestFile] = []byte(`{"key":"space","label":"x","type":"app","app":"/tools/office","base":"github-dark"}`)
+			f[AppIndex] = []byte("<html></html>")
 		},
 		"app on css skin": func(f map[string][]byte) {
 			f[ManifestFile] = []byte(`{"key":"space","label":"x","app":"/tools/office","base":"github-dark"}`)
+		},
+		"app folder on css skin": func(f map[string][]byte) { f[AppIndex] = []byte("<html></html>") },
+		"app bad file type": func(f map[string][]byte) {
+			f[ManifestFile] = []byte(`{"key":"space","label":"x","type":"app","base":"github-dark"}`)
+			f[AppIndex] = []byte("<html></html>")
+			f["app/run.sh"] = []byte("echo")
+		},
+		"app traversal": func(f map[string][]byte) {
+			f[ManifestFile] = []byte(`{"key":"space","label":"x","type":"app","base":"github-dark"}`)
+			f[AppIndex] = []byte("<html></html>")
+			f["app/../x.js"] = []byte("x")
 		},
 		"no stylesheet": func(f map[string][]byte) { delete(f, TokensFile); delete(f, CustomFile) },
 		"svg asset":     func(f map[string][]byte) { f["assets/x.svg"] = []byte("<svg/>") },
@@ -284,21 +293,36 @@ func TestAssetPath(t *testing.T) {
 	}
 }
 
-// TestAppSkin: an app skin points at one tool page, needs no stylesheet,
-// and its theme carries the page so home can open it.
+// TestAppSkin: an app skin ships its screen in app/, needs no stylesheet,
+// and its theme carries the screen's URL so home can serve it.
 func TestAppSkin(t *testing.T) {
-	files := map[string][]byte{ManifestFile: []byte(`{"key":"office","label":"Office","type":"app","app":"/tools/team_office","base":"github-dark"}`)}
+	files := map[string][]byte{
+		ManifestFile:       []byte(`{"key":"office","label":"Office","type":"app","base":"github-dark"}`),
+		AppIndex:           []byte(`<html><head></head><body><script src="app.js"></script></body></html>`),
+		"app/app.js":       []byte(`console.log(1)`),
+		"app/img/desk.png": []byte("png"),
+	}
 	m, css, errs := Validate(files, "office")
-	if len(errs) != 0 || m.Type != TypeApp || m.App != "/tools/team_office" || len(css) != 0 {
+	if len(errs) != 0 || m.Type != TypeApp || len(css) != 0 {
 		t.Fatalf("app skin rejected: %+v errs=%v", m, errs)
 	}
 	s := NewStore(t.TempDir(), func() bool { return true })
-	sk, errs, err := s.Install(ScopeGlobal, "", files)
+	sk, errs, err := s.Install(ScopeUser, "u1", files)
 	if err != nil || len(errs) != 0 {
 		t.Fatalf("install: %v %v", err, errs)
 	}
 	th, ok := s.Theme(sk.ID)
-	if !ok || th.AppURL != "/tools/team_office" || th.StylesheetURL != "" || th.Base != "github-dark" {
+	if !ok || th.AppURL != "/skins/me/office/app/" || th.StylesheetURL != "" || th.Base != "github-dark" {
 		t.Fatalf("theme: %+v", th)
+	}
+	for _, good := range []string{"", "index.html", "app.js", "img/desk.png"} {
+		if sk.AppFilePath(good) == "" {
+			t.Errorf("AppFilePath(%q) refused", good)
+		}
+	}
+	for _, bad := range []string{"../manifest.json", "../tokens.css", "x.sh", "/etc/passwd", "a/../../x.js"} {
+		if p := sk.AppFilePath(bad); p != "" {
+			t.Errorf("AppFilePath(%q) = %q, want refused", bad, p)
+		}
 	}
 }

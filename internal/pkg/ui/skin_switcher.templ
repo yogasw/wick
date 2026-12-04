@@ -5,43 +5,62 @@ import (
 	"fmt"
 )
 
-// SkinSwitcher is the floating button every page shows while an app skin
-// is active. An app skin replaces wick's home with its own page, and that
-// page may forget a way out; this button is the way out that is always
-// there: open the app, the classic home, or switch skin / back to Classic.
+// SkinSwitcher is the floating 🎨 button: the one place to switch how wick
+// looks. It shows on every page while skins are installed — in Classic
+// and in every skin — and names the active one. Picking a skin switches
+// fully: a css skin restyles the page in place, an app skin (or leaving
+// one) opens the new home. While an app skin is active the button also
+// opens Classic in a new window (on the skin's screen, onApp) or goes back
+// to the skin's screen (on a classic page).
 //
-// It works without script (plain forms in a <details>); with script, a
-// style skin is applied in place with no page load, an app skin opens its
-// screen, and the button can be dragged anywhere — the spot is saved on
-// the person's profile so it stays put on every page and device.
-templ SkinSwitcher(active Theme) {
+// It works without script (plain forms in a <details>); with script the
+// button can be dragged anywhere — the spot is saved on the person's
+// profile so it stays put on every page and device.
+templ SkinSwitcher(active Theme, onApp bool) {
 	{{ x, y, placed := SkinButtonFromContext(ctx) }}
-	{{ base := BuiltinThemeByID(active.Base) }}
+	{{ classic := active.Base == "" }}
+	{{ classicID := classicThemeID(active) }}
+	{{ base := BuiltinThemeByID(classicID) }}
 	<details
 		class="wick-skin-switcher"
 		data-wick-skin-switcher
+		if onApp {
+			data-on-app
+		}
+		if active.AppURL != "" {
+			data-app-active
+		}
 		if placed {
 			data-placed
 			style={ fmt.Sprintf("left:%.2f%%;top:%.2f%%;right:auto;bottom:auto;transform:translate(-50%%,-50%%)", x*100, y*100) }
 		}
 	>
-		<summary title="Skin menu · drag to move" aria-label="Skin menu">🎨</summary>
+		<summary title={ "Skin: " + skinLabel(active) + " · click to switch, drag to move" } aria-label={ "Skin: " + skinLabel(active) }>🎨</summary>
 		<div class="wsw-menu">
-			<div class="wsw-head">Skin · { active.Label }</div>
+			<div class="wsw-head">Skin · <b>{ skinLabel(active) }</b></div>
 			if active.AppURL != "" {
-				<a class="wsw-item" href={ templ.SafeURL(active.AppURL) }>Open { active.Label }</a>
+				if onApp {
+					<a class="wsw-item wsw-act" href="/tools/agents/" target="_blank" rel="noopener" data-wsw-classic-window>Open Classic in new window ↗</a>
+				} else {
+					<a class="wsw-item wsw-act" href="/">Back to { active.Label }</a>
+				}
+				<div class="wsw-sep"></div>
 			}
-			<a class="wsw-item" href="/?classic=1">Open classic home</a>
 			<form method="POST" action="/theme">
-				<input type="hidden" name="theme" value={ active.Base }/>
+				<input type="hidden" name="theme" value={ classicID }/>
 				<input type="hidden" name="redirect" value="/"/>
-				<button type="submit" class="wsw-item" data-class={ base.ClassName } data-dark?={ base.IsDark }>Classic · wick default</button>
+				<button type="submit" class="wsw-item" data-class={ base.ClassName } data-dark?={ base.IsDark } aria-pressed={ fmt.Sprint(classic) } disabled?={ classic }>
+					<span>Classic</span>
+					if classic {
+						<span class="wsw-on">✓</span>
+					}
+				</button>
 			</form>
 			for _, t := range ThemesFor(ctx) {
-				if t.Base != "" && t.ID != active.ID {
+				if t.Base != "" {
 					<form method="POST" action="/theme">
 						<input type="hidden" name="theme" value={ t.ID }/>
-						<input type="hidden" name="redirect" value={ skinRedirect(t) }/>
+						<input type="hidden" name="redirect" value="/"/>
 						<button
 							type="submit"
 							class="wsw-item"
@@ -49,7 +68,16 @@ templ SkinSwitcher(active Theme) {
 							data-dark?={ t.IsDark }
 							data-css={ t.StylesheetURL }
 							data-app={ t.AppURL }
-						>{ t.Label }</button>
+							aria-pressed={ fmt.Sprint(t.ID == active.ID) }
+							disabled?={ t.ID == active.ID }
+						>
+							<span>{ t.Label }</span>
+							if t.ID == active.ID {
+								<span class="wsw-on">✓</span>
+							} else if t.AppURL != "" {
+								<span class="wsw-tag">screen</span>
+							}
+						</button>
 					</form>
 				}
 			}
@@ -66,7 +94,13 @@ templ SkinSwitcher(active Theme) {
 		.wick-skin-switcher .wsw-head{padding:6px 10px;font-size:11px;opacity:.7}
 		.wick-skin-switcher form{margin:0}
 		.wick-skin-switcher .wsw-item{display:block;width:100%;text-align:left;padding:7px 10px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-decoration:none;cursor:pointer}
-		.wick-skin-switcher .wsw-item:hover{background:rgba(255,255,255,.1)}
+		.wick-skin-switcher .wsw-item{display:flex;align-items:center;justify-content:space-between;gap:8px}
+		.wick-skin-switcher .wsw-item:hover:not([disabled]){background:rgba(255,255,255,.1)}
+		.wick-skin-switcher .wsw-item[disabled]{cursor:default}
+		.wick-skin-switcher .wsw-act{color:#93c5fd}
+		.wick-skin-switcher .wsw-on{color:#4ade80}
+		.wick-skin-switcher .wsw-tag{font-size:10px;opacity:.6;border:1px solid rgba(255,255,255,.25);border-radius:5px;padding:0 4px}
+		.wick-skin-switcher .wsw-sep{height:1px;margin:4px 6px;background:rgba(255,255,255,.12)}
 	</style>
 	<script>
 		(function () {
@@ -114,15 +148,18 @@ templ SkinSwitcher(active Theme) {
 				fetch('/profile/skin-button', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ x: fx, y: fy }) }).catch(function () {});
 			});
 			sum.addEventListener('click', function (e) { if (moved) { e.preventDefault(); moved = false; } });
-			// Pick a skin on this page: save it, then restyle in place. An app
-			// skin opens its own screen instead.
+			// Pick a skin: save it, then switch fully. A css skin restyles this
+			// page in place; an app skin, or leaving one, opens the new home.
+			var onApp = d.hasAttribute('data-on-app'), appActive = d.hasAttribute('data-app-active');
 			d.querySelectorAll('button[data-class]').forEach(function (b) {
 				b.addEventListener('click', function (e) {
 					var f = b.form;
 					e.preventDefault();
+					if (b.disabled) return;
 					fetch('/theme', { method: 'POST', credentials: 'same-origin', body: new FormData(f), redirect: 'manual' })
 						.then(function () {
-							if (b.dataset.app) { location.href = b.dataset.app; return; }
+							if (b.dataset.app || onApp) { location.href = '/'; return; }
+							if (appActive) { location.reload(); return; }
 							var h = document.documentElement;
 							h.className.split(/\s+/).forEach(function (c) {
 								if (c === 'dark' || c.indexOf('theme-') === 0 || c.indexOf('wick-skin') === 0) h.classList.remove(c);
@@ -134,29 +171,60 @@ templ SkinSwitcher(active Theme) {
 								if (!link) { link = document.createElement('link'); link.rel = 'stylesheet'; link.setAttribute('data-wick-skin', ''); document.head.appendChild(link); }
 								link.href = b.dataset.css;
 							} else if (link) { link.remove(); }
-							// Not an app skin any more: the button's job is done.
-							d.remove();
+							// Move the tick and the label to the new pick.
+							d.querySelectorAll('button[data-class]').forEach(function (o) {
+								var on = o === b;
+								o.disabled = on;
+								o.setAttribute('aria-pressed', on ? 'true' : 'false');
+								var t = o.querySelector('.wsw-on');
+								if (on && !t) { t = document.createElement('span'); t.className = 'wsw-on'; t.textContent = '\u2713'; o.appendChild(t); }
+								if (!on && t) t.remove();
+							});
+							var name = b.querySelector('span').textContent;
+							d.querySelector('.wsw-head b').textContent = name;
+							sum.title = 'Skin: ' + name + ' \u00b7 click to switch, drag to move';
+							d.open = false;
 						})
 						.catch(function () { f.submit(); });
 				});
 			});
+			// Esc closes the menu.
+			d.addEventListener('keydown', function (e) { if (e.key === 'Escape' && d.open) { d.open = false; sum.focus(); } });
 		})();
 	</script>
 }
 
-// showSkinSwitcher: only while an app skin is active, and never inside a
-// frame — the page around the frame already has its own way out, and a
-// second floating button inside every embedded window would just be in
-// the way.
+// showSkinSwitcher: on every page while skins are on and there is any
+// skin to pick (or one is active), never inside a frame — the page around
+// the frame already has its own button.
 func showSkinSwitcher(ctx context.Context, active Theme) bool {
-	return active.AppURL != "" && !EmbeddedFromContext(ctx)
+	if EmbeddedFromContext(ctx) {
+		return false
+	}
+	if active.Base != "" {
+		return true
+	}
+	for _, t := range ThemesFor(ctx) {
+		if t.Base != "" {
+			return true
+		}
+	}
+	return false
 }
 
-// skinRedirect is where the no-script form lands after picking t: an app
-// skin opens its own screen, anything else returns home.
-func skinRedirect(t Theme) string {
-	if t.AppURL != "" {
-		return t.AppURL
+// classicThemeID is the built-in theme "Classic" switches to: the active
+// skin's base, or the active built-in theme itself.
+func classicThemeID(t Theme) string {
+	if t.Base != "" {
+		return t.Base
 	}
-	return "/"
+	return t.ID
+}
+
+// skinLabel names the active look: the skin's label, or Classic.
+func skinLabel(t Theme) string {
+	if t.Base == "" {
+		return "Classic"
+	}
+	return t.Label
 }

@@ -3526,7 +3526,9 @@ func NewServer() *Server {
 	authHandler.Register(r, authMidd)
 
 	// Skins (store built before the connector bootstrap, see skinStore).
-	(&skinsweb.Handler{Store: skinStore}).Register(r)
+	skinWeb := &skinsweb.Handler{Store: skinStore}
+	skinWeb.Register(r)
+	homeHandler.SetAppHome(skinWeb.ServeHome)
 
 	// Admin routes: /admin, /admin/tools, /admin/configs, /admin/configs/sso, ...
 	// Tell a user their account was approved, on every door they have. The

@@ -1,12 +1,15 @@
 ---
 name: wick-ui-skins
-description: Use when someone asks to make, change, install, remove, pick or debug a wick SKIN — "buatkan skin tema taman", "make me a space theme for wick", "ganti tampilan wick jadi ...", "skin-ku tidak muncul", "hapus skin X". A skin is a folder (manifest.json + tokens.css/custom.css + image/font assets) layered over a built-in theme, installed per user (or globally by an admin) with no wick rebuild. Covers the folder rules, the palette variables, what the stylesheet checker refuses, installing through the ui_skins connector or /api/skins, and reading validation errors. Not for HTML artifacts in chat (wick-html-widget) and not for changing wick's own built-in themes.
+description: Use when someone asks to make, change, install, remove, pick or debug a wick SKIN — "buatkan skin tema taman", "make me a space theme for wick", "ganti tampilan wick jadi ...", "skin-ku tidak muncul", "hapus skin X". A css skin is a folder (manifest.json + tokens.css/custom.css + image/font assets) layered over a built-in theme; an app skin also ships its own screen in app/ that becomes wick's home. Installed per user (or globally by an admin) with no wick rebuild. Covers the folder rules, the palette variables, what the stylesheet checker refuses, installing through the ui_skins connector or /api/skins, and reading validation errors. Not for HTML artifacts in chat (wick-html-widget) and not for changing wick's own built-in themes.
 ---
 
 # wick skins
 
 A skin restyles wick for one person (personal) or everyone (global, admin
-only). It is data, not code: CSS and images, no script. Full reference:
+only). A css skin is data, not code: CSS and images, no script. An app
+skin (`"type":"app"`) also ships its own screen in `app/` (index.html +
+js/css/images); while active, that screen is wick's home and the 🎨 button
+switches back. Full reference:
 `docs/guide/ui-skins.md`. Working example: `plugins/skin/space/` in the wick
 repo. Read those instead of guessing; this file is the checklist.
 
@@ -18,6 +21,17 @@ repo. Read those instead of guessing; this file is the checklist.
   or remove someone else's skin; the API ignores any owner you pass anyway.
 - Global skins need an admin. If the caller is not one, install it as a
   personal skin instead and say so.
+
+## App skin (own screen)
+
+- `manifest.json` with `"type":"app"` (no `"app"` field), plus
+  `app/index.html` and whatever it loads (html, js, css, json, svg, images,
+  fonts; ≤ 200 files). Relative links only: wick serves `/` with a `<base>`
+  pointing at the skin folder and adds the 🎨 button itself.
+- The screen runs with the viewer's wick session. Personal = only its owner
+  sees it, at once; global (shared) = admin installs it.
+- Shape to copy: `manifest.json` + `app/index.html` + `app/app.js` (a Svelte
+  or plain bundle built into `app/`).
 
 ## Make a skin
 

@@ -145,3 +145,58 @@ func TestDisabledServesNothing(t *testing.T) {
 		t.Fatalf("disabled css got %d, want 404", rec.Code)
 	}
 }
+
+func TestAppSkinScreenServedToOwnerOnly(t *testing.T) {
+	mux, store := setup(t)
+	files := map[string][]byte{
+		"manifest.json":  []byte(`{"key":"desk","label":"Desk","type":"app","base":"github-dark"}`),
+		"app/index.html": []byte(`<html><head><title>x</title></head><body><div id="root"></div><script src="app.js"></script></body></html>`),
+		"app/app.js":     []byte(`console.log("hi")`),
+	}
+	sk, errs, err := store.Install(skins.ScopeUser, alice.ID, files)
+	if err != nil || len(errs) != 0 {
+		t.Fatalf("install: %v %v", err, errs)
+	}
+	rec := do(mux, alice, "GET", "/skins/me/desk/app/app.js", "")
+	if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/javascript") {
+		t.Fatalf("owner js: %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if rec := do(mux, bob, "GET", "/skins/me/desk/app/app.js", ""); rec.Code != 404 {
+		t.Fatalf("another user must not get the screen: %d", rec.Code)
+	}
+	if rec := do(mux, alice, "GET", "/skins/me/desk/app/../manifest.json", ""); rec.Code == 200 {
+		t.Fatal("traversal served")
+	}
+
+	th, ok := store.Theme(sk.ID)
+	if !ok {
+		t.Fatal("theme")
+	}
+	h := &Handler{Store: store}
+	req := httptest.NewRequest("GET", "/", nil).WithContext(login.WithUser(context.Background(), alice, nil))
+	w := httptest.NewRecorder()
+	if !h.ServeHome(w, req, th) {
+		t.Fatal("owner home not served")
+	}
+	out := w.Body.String()
+	if !strings.Contains(out, `<html class="theme-github-dark wick-skin wick-skin-desk dark">`) {
+		t.Errorf("theme classes missing: %s", out[:80])
+	}
+	if !strings.Contains(out, `<head><base href="/skins/me/desk/app/">`) {
+		t.Errorf("base missing: %s", out)
+	}
+	if i, j := strings.Index(out, "data-wick-skin-switcher"), strings.Index(out, "</body>"); i < 0 || i > j {
+		t.Errorf("skin button must sit inside body: %s", out)
+	}
+	req = httptest.NewRequest("GET", "/", nil).WithContext(login.WithUser(context.Background(), bob, nil))
+	if h.ServeHome(httptest.NewRecorder(), req, th) {
+		t.Fatal("another user's app skin must not become their home")
+	}
+}
+
+func TestInjectHomeWithoutHeadOrBody(t *testing.T) {
+	got := string(injectHome([]byte(`<p>x</p>`), `<base>`, []byte(`<i>`)))
+	if got != `<base><p>x</p><i>` {
+		t.Fatalf("got %q", got)
+	}
+}

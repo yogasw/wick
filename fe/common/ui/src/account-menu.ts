@@ -1,5 +1,6 @@
 // The same server-rendered data contract feeds Team and Agents.
-export type ThemeChoice = { ID: string; Label: string; IsDark: boolean; Base?: string; StylesheetURL?: string };
+/** AppURL is set for an app skin: it replaces the home with its own screen. */
+export type ThemeChoice = { ID: string; Label: string; IsDark: boolean; Base?: string; StylesheetURL?: string; AppURL?: string };
 export type AccountTheme = { mode: "light" | "dark"; light: string; dark: string };
 export type LiveAccountStatus = {
   pid?: number; app_version?: string; wick_version?: string; commit?: string; official?: boolean;
