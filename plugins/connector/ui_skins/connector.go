@@ -8,9 +8,11 @@ import (
 	"strings"
 
 	"github.com/yogasw/wick/pkg/connector"
+	"github.com/yogasw/wick/pkg/entity"
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 	"github.com/yogasw/wick/pkg/plugin/proto/hostpb"
 	"github.com/yogasw/wick/pkg/wickdocs"
+	"github.com/yogasw/wick/plugins/tags"
 )
 
 var hostScopes = []string{wickplugin.ScopeHostRestRead, wickplugin.ScopeHostRestWrite}
@@ -49,6 +51,8 @@ func Module() connector.Module {
 			Icon:        "🎨",
 			// One instance, seeded on install: nothing to set up.
 			Fixed: true,
+			// Platform tier: every agent gets it by default, like notes.
+			DefaultTags: []entity.DefaultTag{tags.Connector, tags.Platform},
 		},
 		Operations: []connector.Category{
 			connector.Cat("Skins", "List, read, validate, install and remove skins",
