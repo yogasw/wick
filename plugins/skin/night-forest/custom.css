@@ -1,7 +1,10 @@
 /* Night Forest — game-style extras. CSS only, scoped to the skin class. */
 
 /* The scene, fixed behind every page. */
-.wick-skin-night-forest body { background: rgb(6 16 30); }
+/* Base colour on <html>; body stays transparent so the scene layer
+   (body::before, z-index -1) shows through instead of sitting behind it. */
+.wick-skin-night-forest { background-color: rgb(6 16 30); }
+.wick-skin-night-forest body { background: transparent; }
 .wick-skin-night-forest body::before {
   content: "";
   position: fixed;
@@ -44,7 +47,8 @@
 }
 
 .wick-skin-night-forest ::selection { background: rgb(217 255 107 / 0.3); }
-.wick-skin-night-forest :focus-visible { outline: 2px solid rgb(217 249 157 / 0.7); outline-offset: 2px; }
+/* Focus ring on buttons and links only: text boxes keep wick's own focus look. */
+.wick-skin-night-forest :is(button, a, [role="button"], summary):focus-visible { outline: 2px solid rgb(217 249 157 / 0.7); outline-offset: 2px; }
 .wick-skin-night-forest * { scrollbar-color: rgb(52 84 110) transparent; }
 .wick-skin-night-forest *::-webkit-scrollbar-thumb { background: rgb(52 84 110); background-clip: padding-box; }
 

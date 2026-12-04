@@ -1,7 +1,10 @@
 /* Morning Valley — game-style extras. CSS only, scoped to the skin class. */
 
 /* The scene, fixed behind every page. */
-.wick-skin-morning-valley body { background: rgb(207 234 255); }
+/* Base colour on <html>; body stays transparent so the scene layer
+   (body::before, z-index -1) shows through instead of sitting behind it. */
+.wick-skin-morning-valley { background-color: rgb(207 234 255); }
+.wick-skin-morning-valley body { background: transparent; }
 .wick-skin-morning-valley body::before {
   content: "";
   position: fixed;
@@ -44,7 +47,8 @@
 }
 
 .wick-skin-morning-valley ::selection { background: rgb(134 239 172 / 0.45); }
-.wick-skin-morning-valley :focus-visible { outline: 2px solid rgb(34 197 94 / 0.6); outline-offset: 2px; }
+/* Focus ring on buttons and links only: text boxes keep wick's own focus look. */
+.wick-skin-morning-valley :is(button, a, [role="button"], summary):focus-visible { outline: 2px solid rgb(34 197 94 / 0.6); outline-offset: 2px; }
 .wick-skin-morning-valley * { scrollbar-color: rgb(150 196 150) transparent; }
 .wick-skin-morning-valley *::-webkit-scrollbar-thumb { background: rgb(150 196 150); background-clip: padding-box; }
 

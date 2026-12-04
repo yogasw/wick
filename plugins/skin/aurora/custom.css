@@ -13,7 +13,8 @@
 
 /* Selected text and keyboard focus in the aurora teal. */
 .wick-skin-aurora ::selection { background: rgb(45 212 191 / 0.35); color: rgb(240 253 250); }
-.wick-skin-aurora :focus-visible { outline: 2px solid rgb(94 234 212 / 0.7); outline-offset: 2px; }
+/* Focus ring on buttons and links only: text boxes keep wick's own focus look. */
+.wick-skin-aurora :is(button, a, [role="button"], summary):focus-visible { outline: 2px solid rgb(94 234 212 / 0.7); outline-offset: 2px; }
 
 /* Slim scrollbars in the panel colour. */
 .wick-skin-aurora * { scrollbar-color: rgb(64 78 128) transparent; }

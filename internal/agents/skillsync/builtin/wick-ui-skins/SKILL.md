@@ -49,6 +49,11 @@ hundreds of times and the whole UI lags (hover, typing):
 - no `background-attachment: fixed`; put the image on a fixed
   `body::before` layer (`position: fixed; inset: 0; z-index: -1`).
 
+With that layer, put the base colour on the skin class (it sits on
+`<html>`) and keep `body { background: transparent; }`, or the body colour
+covers the image. Style `:focus-visible` on buttons and links only; text
+boxes keep wick's own focus look.
+
 These still install, but validate/install/list return them in `warnings`.
 Fix every warning before you hand a skin over.
 

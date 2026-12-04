@@ -9,7 +9,8 @@
 }
 
 .wick-skin-sakura ::selection { background: rgb(244 114 182 / 0.25); color: rgb(48 34 40); }
-.wick-skin-sakura :focus-visible { outline: 2px solid rgb(236 72 153 / 0.55); outline-offset: 2px; }
+/* Focus ring on buttons and links only: text boxes keep wick's own focus look. */
+.wick-skin-sakura :is(button, a, [role="button"], summary):focus-visible { outline: 2px solid rgb(236 72 153 / 0.55); outline-offset: 2px; }
 
 .wick-skin-sakura * { scrollbar-color: rgb(226 196 201) transparent; }
 .wick-skin-sakura *::-webkit-scrollbar-thumb { background: rgb(226 196 201); background-clip: padding-box; }

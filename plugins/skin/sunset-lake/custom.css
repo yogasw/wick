@@ -1,7 +1,10 @@
 /* Sunset Lake — game-style extras. CSS only, scoped to the skin class. */
 
 /* The scene, fixed behind every page. */
-.wick-skin-sunset-lake body { background: rgb(42 24 64); }
+/* Base colour on <html>; body stays transparent so the scene layer
+   (body::before, z-index -1) shows through instead of sitting behind it. */
+.wick-skin-sunset-lake { background-color: rgb(42 24 64); }
+.wick-skin-sunset-lake body { background: transparent; }
 .wick-skin-sunset-lake body::before {
   content: "";
   position: fixed;
@@ -44,7 +47,8 @@
 }
 
 .wick-skin-sunset-lake ::selection { background: rgb(251 146 60 / 0.4); }
-.wick-skin-sunset-lake :focus-visible { outline: 2px solid rgb(253 186 116 / 0.7); outline-offset: 2px; }
+/* Focus ring on buttons and links only: text boxes keep wick's own focus look. */
+.wick-skin-sunset-lake :is(button, a, [role="button"], summary):focus-visible { outline: 2px solid rgb(253 186 116 / 0.7); outline-offset: 2px; }
 .wick-skin-sunset-lake * { scrollbar-color: rgb(120 70 130) transparent; }
 .wick-skin-sunset-lake *::-webkit-scrollbar-thumb { background: rgb(120 70 130); background-clip: padding-box; }
 
