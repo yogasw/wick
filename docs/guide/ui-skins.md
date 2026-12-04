@@ -167,16 +167,19 @@ Served files:
 - `/skins/me/<key>/skin.css`, `/skins/me/<key>/assets/<file>`: your own
   personal skin, `404` for anyone else
 
-## For agents: the `skins` connector
+## For agents: the `ui_skins` connector
 
-`skins` is a built-in, fixed connector: it exists on every wick with no
-setup, like Notes or Tickets. It lets an agent manage skins for the person it
-acts for: `skin_list`, `skin_get`, `skin_validate`, `skin_install`,
-`skin_remove`. `files` is the same path → content object, passed as a JSON
-string.
+The `ui_skins` connector plugin (`plugins/connector/ui_skins`) wraps the API
+above so an agent can manage skins for the person it acts for:
+`skin_list`, `skin_get`, `skin_validate`, `skin_install`, `skin_remove`.
+`files` is the same path → content object, passed as a JSON string.
 
-It uses the same rules as the API: personal skins belong to the caller, and
-`scope: global` needs an admin.
+It is a fixed connector: installing the plugin creates its single instance,
+so there is nothing to set up. It calls `/api/skins` through the plugin Host
+API's Rest door **as the acting user**, so the same rules apply as in the
+browser. Reads use `rest.read` (on by default); install and remove use
+`rest.write`, which an admin allows once for this plugin under
+**Admin → Plugins**.
 
 The built-in skill `wick-ui-skins` tells agents how to build a skin and what
 the checker refuses.

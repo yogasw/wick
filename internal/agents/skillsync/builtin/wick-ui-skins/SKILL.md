@@ -1,6 +1,6 @@
 ---
 name: wick-ui-skins
-description: Use when someone asks to make, change, install, remove, pick or debug a wick SKIN — "buatkan skin tema taman", "make me a space theme for wick", "ganti tampilan wick jadi ...", "skin-ku tidak muncul", "hapus skin X". A skin is a folder (manifest.json + tokens.css/custom.css + image/font assets) layered over a built-in theme, installed per user (or globally by an admin) with no wick rebuild. Covers the folder rules, the palette variables, what the stylesheet checker refuses, installing through the built-in skins connector or /api/skins, and reading validation errors. Not for HTML artifacts in chat (wick-html-widget) and not for changing wick's own built-in themes.
+description: Use when someone asks to make, change, install, remove, pick or debug a wick SKIN — "buatkan skin tema taman", "make me a space theme for wick", "ganti tampilan wick jadi ...", "skin-ku tidak muncul", "hapus skin X". A skin is a folder (manifest.json + tokens.css/custom.css + image/font assets) layered over a built-in theme, installed per user (or globally by an admin) with no wick rebuild. Covers the folder rules, the palette variables, what the stylesheet checker refuses, installing through the ui_skins connector or /api/skins, and reading validation errors. Not for HTML artifacts in chat (wick-html-widget) and not for changing wick's own built-in themes.
 ---
 
 # wick skins
@@ -48,8 +48,8 @@ them; do not try to work around it.
 
 ## Install, pick, remove
 
-Use the built-in `skins` connector (always there, no setup; `wick_get` it
-for the exact ops). Otherwise the REST API, as the signed-in user:
+Use the `ui_skins` connector plugin when it is installed (one fixed
+instance, no setup; `wick_get` it for the exact ops). Otherwise the REST API, as the signed-in user:
 
 | Step | Call |
 |---|---|

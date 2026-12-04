@@ -96,7 +96,6 @@ import (
 	teamagentsconn "github.com/yogasw/wick/internal/connectors/team-agents"
 	teamlinkconn "github.com/yogasw/wick/internal/connectors/team-link"
 	ticketconn "github.com/yogasw/wick/internal/connectors/tickets"
-	"github.com/yogasw/wick/internal/connectors/uiskins"
 	"github.com/yogasw/wick/internal/connectors/wickmanager"
 	wfconn "github.com/yogasw/wick/internal/connectors/workflow"
 	"github.com/yogasw/wick/internal/credreq"
@@ -2174,13 +2173,11 @@ func NewServer() *Server {
 	}))
 	// Skins: user-installable stylesheets over a built-in theme. Served while
 	// ui_skins_enabled is on (the default); with it off the theme pickers and
-	// every page render exactly as before. The fixed "skins" connector lets
-	// any agent manage them for the person it acts for, no setup needed.
+	// every page render exactly as before.
 	skinStore := skins.NewStore(filepath.Join(connplugin.RootDir(), "skins"), func() bool {
 		return configsSvc.Get(configs.KeyUISkinsEnabled) == "true"
 	})
 	ui.SetSkinProvider(skinStore)
-	connectors.Register(uiskins.Module(skinStore))
 	// delegationSvc is declared with the spawn factory above and assigned
 	// much further down, once every service it needs exists. The
 	// sub-agents connector closes over the variable, not its value.
