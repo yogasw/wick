@@ -31,9 +31,13 @@
   box-shadow: 0 1px 0 rgb(20 83 45), 0 4px 8px -4px rgb(0 0 0 / 0.4);
 }
 
-/* Text fields sit slightly sunken. */
-.wick-skin-sunset-lake textarea, .wick-skin-sunset-lake input[type="text"], .wick-skin-sunset-lake input[type="search"] {
-  box-shadow: inset 0 2px 6px rgb(0 0 0 / 0.35);
+/* Text boxes keep wick's normal look: solid, no glass, no extra shadow.
+   (Higher specificity than the glass rule above, so it always wins.) */
+.wick-skin-sunset-lake textarea[class], .wick-skin-sunset-lake input[class], .wick-skin-sunset-lake select[class],
+.wick-skin-sunset-lake [class*="bg-"]:has(> textarea), .wick-skin-sunset-lake [class*="bg-"]:has(> input) {
+  --tw-bg-opacity: 1;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .wick-skin-sunset-lake ::selection { background: rgb(251 146 60 / 0.4); }

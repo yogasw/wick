@@ -31,9 +31,13 @@
   box-shadow: 0 1px 0 rgb(20 83 45), 0 4px 8px -4px rgb(0 0 0 / 0.4);
 }
 
-/* Text fields sit slightly sunken. */
-.wick-skin-night-forest textarea, .wick-skin-night-forest input[type="text"], .wick-skin-night-forest input[type="search"] {
-  box-shadow: inset 0 2px 6px rgb(0 0 0 / 0.35);
+/* Text boxes keep wick's normal look: solid, no glass, no extra shadow.
+   (Higher specificity than the glass rule above, so it always wins.) */
+.wick-skin-night-forest textarea[class], .wick-skin-night-forest input[class], .wick-skin-night-forest select[class],
+.wick-skin-night-forest [class*="bg-"]:has(> textarea), .wick-skin-night-forest [class*="bg-"]:has(> input) {
+  --tw-bg-opacity: 1;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .wick-skin-night-forest ::selection { background: rgb(217 255 107 / 0.3); }
