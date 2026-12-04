@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"gorm.io/gorm"
 
+	"github.com/yogasw/wick/internal/agents/gate"
 	connplugin "github.com/yogasw/wick/internal/connectors/plugin"
 	"github.com/yogasw/wick/internal/pkg/config"
 	"github.com/yogasw/wick/internal/pkg/daemon"
@@ -101,7 +103,7 @@ func pluginSearchCmd() *cobra.Command {
 }
 
 func pluginInstallCmd() *cobra.Command {
-	var owner string
+	var token, base string
 	cmd := &cobra.Command{
 		Use:   "install <name|path|url>",
 		Short: "Install a plugin by registry name, or from a local path, archive, or URL",
@@ -117,10 +119,19 @@ service) decides which plugins folder it lands in.
 The marketplace catalog is a plugins.json fetched raw from the wick repo's
 default branch; override its URL with WICK_PLUGIN_CATALOG.
 
---owner <email|user id> makes a new tool personal to that person: it shows
-on their home only, until an admin shares it with filter tags.`,
+With $WICK_CLI_TOKEN set (an agent mints one with wick_cli_token), a new
+tool becomes personal to the person behind that session: it shows on their
+home only, until an admin shares it with filter tags. Run from inside an
+agent session, the token is required. Without one (an admin at a shell),
+the tool is shared by the usual tool rules.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// From inside an agent session the install must name its person:
+			// without a token it would land as an admin install, shared by
+			// the usual tool rules, which a session must not do on its own.
+			if os.Getenv(gate.SessionEnv) != "" && token == "" && strings.TrimSpace(os.Getenv(envToken)) == "" {
+				return exitErr(exitUsage, fmt.Errorf("installing from an agent session needs %s (mint one with the wick_cli_token MCP tool); the tool then becomes personal to that session's user", envToken))
+			}
 			src := args[0]
 			official := false
 			// Bare name (not a URL, not an existing path) → resolve via registry.
@@ -154,24 +165,15 @@ on their home only, until an admin shares it with filter tags.`,
 					fmt.Fprintf(os.Stderr, "warning: could not record origin: %v\n", err)
 				}
 			}
-			if owner != "" && in.Kind == wickplugin.KindTool {
-				if err := withPluginDB(func(db *gorm.DB) error {
-					ok, err := source.ClaimTool(db, in.Key, owner)
-					if err == nil && ok {
-						fmt.Printf("tool %q is personal to %s until an admin shares it with tags\n", in.Key, owner)
-					} else if err == nil {
-						fmt.Printf("tool %q already has access settings (or %s is not a user); left as is\n", in.Key, owner)
-					}
-					return err
-				}); err != nil {
-					fmt.Fprintf(os.Stderr, "warning: could not set the owner: %v\n", err)
-				}
+			if in.Kind == wickplugin.KindTool {
+				claimForTokenUser(in.Key, token, base)
 			}
 			fmt.Println(installLoadHint(in.Kind, daemonRunning()))
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&owner, "owner", "", "make a new tool personal to this user (email or id)")
+	cmd.Flags().StringVar(&token, "token", "", "CLI token whose user owns a new tool (default: $"+envToken+")")
+	cmd.Flags().StringVar(&base, "base-url", "", "wick base URL (default: $"+envBase+")")
 	return cmd
 }
 
@@ -305,4 +307,35 @@ func daemonRunning() bool {
 	}
 	st, err := daemon.Check(p)
 	return err == nil && st.Running
+}
+
+// claimForTokenUser makes a newly installed tool personal to the user behind
+// the CLI token, resolved by the running wick (`agent whoami`). No token, or
+// wick not answering, leaves the tool shared the old way, with a note.
+func claimForTokenUser(key, token, base string) {
+	if token == "" && strings.TrimSpace(os.Getenv(envToken)) == "" {
+		fmt.Printf("no %s: tool %q is not personal to anyone (shared by the usual tool rules)\n", envToken, key)
+		return
+	}
+	resp, err := callCLIAPI(http.MethodGet, base, token, "/api/cli/whoami", nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not resolve the token's user, tool %q left shared: %v\n", key, err)
+		return
+	}
+	uid, _ := resp["user_id"].(string)
+	if uid == "" {
+		fmt.Fprintf(os.Stderr, "warning: the token names no user, tool %q left shared\n", key)
+		return
+	}
+	if err := withPluginDB(func(db *gorm.DB) error {
+		ok, err := source.ClaimTool(db, key, uid)
+		if err == nil && ok {
+			fmt.Printf("tool %q is personal to you until an admin shares it with tags\n", key)
+		} else if err == nil {
+			fmt.Printf("tool %q already has access settings; left as is\n", key)
+		}
+		return err
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not set the owner: %v\n", err)
+	}
 }
