@@ -1,0 +1,10 @@
+{
+  "key": "morning-valley",
+  "label": "Morning Valley",
+  "type": "css",
+  "contract": "ui-v1",
+  "base": "github-light",
+  "description": "Sunny mountain valley with a river. Light, game-style glass panels and chunky 3D buttons.",
+  "version": "0.1.0",
+  "author": "wick"
+}

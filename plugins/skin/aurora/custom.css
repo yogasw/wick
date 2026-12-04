@@ -1,0 +1,21 @@
+/* Aurora — extras. CSS only, scoped to the skin class. */
+
+/* Northern-lights glow behind everything, fixed so it does not scroll. */
+.wick-skin-aurora body {
+  background-color: rgb(10 14 31);
+  background-image:
+    radial-gradient(60% 45% at 12% 0%, rgb(45 212 191 / 0.14), transparent 70%),
+    radial-gradient(55% 40% at 88% 6%, rgb(129 140 248 / 0.16), transparent 70%),
+    radial-gradient(70% 50% at 50% 110%, rgb(56 189 248 / 0.10), transparent 70%);
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Selected text and keyboard focus in the aurora teal. */
+.wick-skin-aurora ::selection { background: rgb(45 212 191 / 0.35); color: rgb(240 253 250); }
+.wick-skin-aurora :focus-visible { outline: 2px solid rgb(94 234 212 / 0.7); outline-offset: 2px; }
+
+/* Slim scrollbars in the panel colour. */
+.wick-skin-aurora * { scrollbar-color: rgb(64 78 128) transparent; }
+.wick-skin-aurora *::-webkit-scrollbar-thumb { background: rgb(64 78 128); background-clip: padding-box; }
+.wick-skin-aurora *::-webkit-scrollbar-thumb:hover { background: rgb(94 110 168); background-clip: padding-box; }

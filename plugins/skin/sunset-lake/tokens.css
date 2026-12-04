@@ -1,0 +1,9 @@
+/* Sunset Lake palette (R G B triplets, dark base). */
+.wick-skin-sunset-lake {
+  --color-navy-600: 120 70 130;
+  --color-navy-700: 64 36 84;
+  --color-navy-800: 42 24 64;
+  --color-navy-900: 26 16 46;
+  --color-black-600: 255 236 224;
+  --color-black-700: 236 184 172;
+}

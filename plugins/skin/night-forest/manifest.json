@@ -1,0 +1,10 @@
+{
+  "key": "night-forest",
+  "label": "Night Forest",
+  "type": "css",
+  "contract": "ui-v1",
+  "base": "github-dark",
+  "description": "Moonlit pine forest with fireflies. Dark, game-style glass panels and chunky 3D buttons.",
+  "version": "0.1.0",
+  "author": "wick"
+}

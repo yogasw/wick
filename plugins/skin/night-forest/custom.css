@@ -1,0 +1,47 @@
+/* Night Forest — game-style extras. CSS only, scoped to the skin class. */
+
+/* The scene, fixed behind every page. */
+.wick-skin-night-forest body {
+  background: rgb(6 16 30) url(assets/scene.png) center / cover no-repeat fixed;
+}
+
+/* Glass panels: the page's own surfaces turn translucent and blur the scene. */
+.wick-skin-night-forest [class*="bg-navy-9"], .wick-skin-night-forest [class*="bg-navy-8"] {
+  --tw-bg-opacity: 0.42;
+  backdrop-filter: blur(3px) saturate(1.2);
+  -webkit-backdrop-filter: blur(3px) saturate(1.2);
+}
+.wick-skin-night-forest [class*="bg-navy-7"] { --tw-bg-opacity: 0.8; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+
+/* Cards float a little, with a light edge on top like a game HUD. */
+.wick-skin-night-forest [class*="rounded-xl"][class*="border"],
+.wick-skin-night-forest [class*="rounded-2xl"][class*="border"] {
+  box-shadow: 0 16px 32px -14px rgb(0 0 0 / 0.6), inset 0 1px 0 rgb(190 220 255 / 0.08);
+}
+
+/* Chunky 3D action buttons that press down when clicked. */
+.wick-skin-night-forest button[class*="bg-green"], .wick-skin-night-forest a[class*="bg-green"] {
+  border-radius: 12px;
+  box-shadow: 0 4px 0 rgb(20 83 45), 0 10px 18px -6px rgb(0 0 0 / 0.45);
+  transform: translateY(-2px);
+  transition: transform 80ms ease, box-shadow 80ms ease;
+}
+.wick-skin-night-forest button[class*="bg-green"]:active, .wick-skin-night-forest a[class*="bg-green"]:active {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 rgb(20 83 45), 0 4px 8px -4px rgb(0 0 0 / 0.4);
+}
+
+/* Text fields sit slightly sunken. */
+.wick-skin-night-forest textarea, .wick-skin-night-forest input[type="text"], .wick-skin-night-forest input[type="search"] {
+  box-shadow: inset 0 2px 6px rgb(0 0 0 / 0.35);
+}
+
+.wick-skin-night-forest ::selection { background: rgb(217 255 107 / 0.3); }
+.wick-skin-night-forest :focus-visible { outline: 2px solid rgb(217 249 157 / 0.7); outline-offset: 2px; }
+.wick-skin-night-forest * { scrollbar-color: rgb(52 84 110) transparent; }
+.wick-skin-night-forest *::-webkit-scrollbar-thumb { background: rgb(52 84 110); background-clip: padding-box; }
+
+/* Respect reduced-motion and very small screens. */
+@media (prefers-reduced-motion: reduce) {
+  .wick-skin-night-forest button[class*="bg-green"], .wick-skin-night-forest a[class*="bg-green"] { transition: none; }
+}

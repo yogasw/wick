@@ -1,0 +1,9 @@
+/* Morning Valley palette (R G B triplets, light base). */
+.wick-skin-morning-valley {
+  --color-white-100: 250 253 247;
+  --color-white-200: 238 247 234;
+  --color-white-300: 196 222 190;
+  --color-white-400: 150 196 150;
+  --color-black-800: 70 96 74;
+  --color-black-900: 22 44 28;
+}
