@@ -22,6 +22,7 @@ func TestCheckCSS(t *testing.T) {
 		`.a { background: url("assets/bg.webp"); }`,
 		".a { background: url( 'assets/img/bg-1.png' ); }",
 		"/* @import is only mentioned in a comment */ .a{}",
+		`.a::before { content: ""; position: fixed; inset: 0; background: url(assets/bg.png) center / cover no-repeat; }`,
 	}
 	for _, c := range ok {
 		if errs := CheckCSS(c); len(errs) != 0 {
@@ -48,6 +49,26 @@ func TestCheckCSS(t *testing.T) {
 		if errs := CheckCSS(c); len(errs) == 0 {
 			t.Errorf("CheckCSS(%q) accepted, want refused", c)
 		}
+	}
+}
+
+func TestLintCSS(t *testing.T) {
+	for _, c := range []string{
+		".a { backdrop-filter: blur(3px); }",
+		".a:has(> textarea) { color: red; }",
+		".a { background: rgb(1 2 3) url(assets/bg.png) center / cover no-repeat fixed; }",
+		".a { background-attachment: fixed; }",
+	} {
+		if len(LintCSS(c)) == 0 {
+			t.Errorf("LintCSS(%q) = none, want a warning", c)
+		}
+		if errs := CheckCSS(c); len(errs) != 0 {
+			t.Errorf("CheckCSS(%q) = %v, slow effects must only warn", c, errs)
+		}
+	}
+	quiet := `.a::before { content: ""; position: fixed; inset: 0; background: url(assets/bg.png) center / cover no-repeat; }`
+	if w := LintCSS(quiet); len(w) != 0 {
+		t.Errorf("LintCSS(fixed layer) = %v, want none", w)
 	}
 }
 

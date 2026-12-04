@@ -49,6 +49,9 @@ hundreds of times and the whole UI lags (hover, typing):
 - no `background-attachment: fixed`; put the image on a fixed
   `body::before` layer (`position: fixed; inset: 0; z-index: -1`).
 
+These still install, but validate/install/list return them in `warnings`.
+Fix every warning before you hand a skin over.
+
 ## Never write
 
 `@import`, any `url()` outside `assets/` (`https:`, `//`, `/`, `data:`, `..`),

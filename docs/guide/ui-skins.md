@@ -131,6 +131,15 @@ loaded. It refuses, with a message naming the file:
 A skin that fails the check is listed with its errors and is never offered
 or served.
 
+### Warnings
+
+Some effects are allowed but make the whole UI slow, because skin selectors
+usually match hundreds of elements: `backdrop-filter`, `:has()` and
+`background-attachment: fixed`. The skin still installs; validate, install
+and list return a `warnings` list naming each one. Use a translucent
+background instead of a blur, target elements directly, and put a background
+image on a fixed `body::before` layer.
+
 ## API
 
 All endpoints need a signed-in user. Write calls take `application/json`.

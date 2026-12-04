@@ -58,6 +58,10 @@ func CheckCSS(src string) []string {
 	return errs
 }
 
+// fixedBgRe catches "fixed" as a background attachment, longhand or inside
+// the background shorthand (position: fixed is fine and not matched).
+var fixedBgRe = regexp.MustCompile(`background(-attachment)?\s*:[^;{}]*\bfixed\b`)
+
 var urlRe = regexp.MustCompile(`url\(\s*([^)]*)\)`)
 
 // checkAssetRef accepts only a relative path inside assets/, quoted or not.
@@ -91,4 +95,23 @@ func stripComments(s string) string {
 		}
 		s = s[i+2+j+2:]
 	}
+}
+
+// LintCSS reports effects that are allowed but can make the whole UI slow.
+// Skin selectors usually match hundreds of elements, so a costly effect is
+// paid hundreds of times. These are warnings: the skin still installs and
+// serves, the author is told what to change.
+func LintCSS(src string) []string {
+	code := strings.ToLower(stripComments(src))
+	var warns []string
+	if strings.Contains(code, "backdrop-filter") {
+		warns = append(warns, "backdrop-filter over many elements makes hover and typing lag; prefer a translucent background")
+	}
+	if strings.Contains(code, ":has(") {
+		warns = append(warns, ":has() is re-checked on every change and can make typing lag; target the element directly")
+	}
+	if fixedBgRe.MatchString(code) {
+		warns = append(warns, "background-attachment: fixed repaints on every scroll; put the image on a fixed body::before layer instead")
+	}
+	return warns
 }

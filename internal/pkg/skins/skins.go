@@ -95,9 +95,11 @@ type Skin struct {
 	ID     string   `json:"id"`
 	Valid  bool     `json:"valid"`
 	Errors []string `json:"errors,omitempty"`
-	Hash   string   `json:"hash,omitempty"`
-	dir    string
-	css    []byte
+	// Warnings name allowed effects that can slow the UI (see LintCSS).
+	Warnings []string `json:"warnings,omitempty"`
+	Hash     string   `json:"hash,omitempty"`
+	dir      string
+	css      []byte
 }
 
 // ClassName is the class pair a skin adds to <html> next to its base theme.
@@ -328,6 +330,7 @@ func loadDir(dir, wantKey string) *Skin {
 	sk.Errors = errs
 	sk.Valid = len(errs) == 0
 	if sk.Valid {
+		sk.Warnings = LintCSS(string(css))
 		sk.css = css
 		sum := sha256.Sum256(css)
 		sk.Hash = hex.EncodeToString(sum[:])[:12]

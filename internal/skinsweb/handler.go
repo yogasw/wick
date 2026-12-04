@@ -216,8 +216,8 @@ func (h *Handler) validate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	m, _, errs := skins.Validate(files, "")
-	writeJSON(w, http.StatusOK, map[string]any{"valid": len(errs) == 0, "errors": nonNil(errs), "manifest": m})
+	m, css, errs := skins.Validate(files, "")
+	writeJSON(w, http.StatusOK, map[string]any{"valid": len(errs) == 0, "errors": nonNil(errs), "warnings": nonNil(skins.LintCSS(string(css))), "manifest": m})
 }
 
 func (h *Handler) install(w http.ResponseWriter, r *http.Request) {
