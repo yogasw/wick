@@ -85,6 +85,11 @@ To remove it: `DELETE /api/skins/user/garden`.
 
 ## Tips
 
+- Keep it fast: skin selectors match hundreds of elements. Avoid
+  `backdrop-filter` and `:has()` on broad selectors, and put a background
+  image on a fixed `body::before` layer instead of `background-attachment:
+  fixed`. Otherwise hover and typing lag.
+
 - Keep text readable: check contrast between your text and surface colours.
 - Test the pages you use most (Team, a chat, settings) before sharing a
   global skin.

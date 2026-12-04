@@ -39,6 +39,16 @@ repo. Read those instead of guessing; this file is the checklist.
 5. Keep text readable (contrast) and give the person a short description of
    the look before installing.
 
+## Keep it fast
+
+Skin selectors match hundreds of elements, so a costly effect is paid
+hundreds of times and the whole UI lags (hover, typing):
+- no `backdrop-filter` on broad selectors (`[class*="bg-navy-8"]` …); use a
+  translucent background instead,
+- no `:has()`; it is re-checked on every keystroke,
+- no `background-attachment: fixed`; put the image on a fixed
+  `body::before` layer (`position: fixed; inset: 0; z-index: -1`).
+
 ## Never write
 
 `@import`, any `url()` outside `assets/` (`https:`, `//`, `/`, `data:`, `..`),
