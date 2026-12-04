@@ -23,6 +23,9 @@ type Theme struct {
 	// Base is the built-in theme a skin builds on ("Classic" in the skin
 	// picker switches back to it). Empty for built-in themes.
 	Base string `json:",omitempty"`
+	// AppURL is set for an app skin: the tool page that replaces wick's
+	// home while the skin is active. Empty for every other theme.
+	AppURL string `json:",omitempty"`
 }
 
 // Themes is the ordered list rendered in the theme picker. Add new

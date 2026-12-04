@@ -49,7 +49,39 @@ func (h *Handler) RootRedirect(w http.ResponseWriter, r *http.Request) {
 		ui.RenderNotFound(w, r, login.GetUser(r.Context()), http.StatusNotFound)
 		return
 	}
+	if app := h.appSkinHome(r); app != "" {
+		http.Redirect(w, r, app, http.StatusFound)
+		return
+	}
 	http.Redirect(w, r, "/tools/agents/", http.StatusFound)
+}
+
+// appSkinHome is the page an active app skin opens instead of the agents
+// UI, or "" to keep the usual home: no app skin, "?classic=1" (the way back
+// the skin switcher links to), or a tool the viewer cannot open — an app
+// skin must never strand someone on a page they get a 403 on.
+func (h *Handler) appSkinHome(r *http.Request) string {
+	if r.URL.Query().Get("classic") != "" {
+		return ""
+	}
+	app := ui.ThemeByID(ui.ThemeFromContext(r.Context())).AppURL
+	if app == "" {
+		return ""
+	}
+	for _, t := range h.items() {
+		if t.Path != app {
+			continue
+		}
+		vis := t.DefaultVisibility
+		if vis == "" {
+			vis = entity.VisibilityPrivate
+		}
+		if h.authSvc.CanAccessTool(r.Context(), login.GetUser(r.Context()), app, vis) {
+			return app
+		}
+		return ""
+	}
+	return ""
 }
 
 // Launcher renders the Mini Tools grid at /mini-tools (GET) and handles

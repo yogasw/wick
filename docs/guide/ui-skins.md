@@ -79,9 +79,28 @@ Nothing else is accepted (no `.js`, no `.svg`, no `.html`).
 |---|---|
 | `key` | 1–40 chars, lowercase letters, digits, dashes. Must equal the folder name. |
 | `label` | Shown in the picker, max 60 chars. |
-| `type` | `css`. (`app` is reserved for skins with their own pages; not supported yet.) |
+| `type` | `css` (restyles wick) or `app` (replaces wick's home with a tool page, see [App skins](#app-skins)). |
+| `app` | Only for `type: "app"`: the tool page to open, `/tools/<key>`. |
 | `contract` | `ui-v1` (optional). |
 | `base` | A built-in theme id the skin builds on: `light`, `dark`, `github-light`, `github-dark`, `material-light`, `material-dark`, `solarized-light`, `solarized-dark`, `dracula`, `nord`, `gruvbox-dark`, `monokai`. Decides light vs dark. |
+
+### App skins
+
+An app skin swaps wick's home for a page of its own, such as an office
+view of your agents. The page is a normal tool plugin, so its code and
+access rules stay with the tool; the skin only points at it:
+
+```json
+{ "key": "team-office", "label": "Team Office", "type": "app",
+  "app": "/tools/team_office", "base": "github-dark" }
+```
+
+`tokens.css` / `custom.css` are optional for an app skin. While it is
+active, `/` opens the tool instead of the agents UI, unless you cannot
+open that tool, in which case home stays as it is. Every server-rendered
+page also shows a floating 🎨 button in the bottom-left corner with
+**Open classic home** (`/?classic=1`), **Classic** and the other skins, so
+a page that forgets its own way out never leaves you stuck.
 
 ### tokens.css
 

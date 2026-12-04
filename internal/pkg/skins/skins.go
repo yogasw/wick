@@ -85,6 +85,10 @@ type Manifest struct {
 	Description string `json:"description,omitempty"`
 	Version     string `json:"version,omitempty"`
 	Author      string `json:"author,omitempty"`
+	// App is the page an app skin opens instead of wick's home: a tool
+	// path ("/tools/<key>"). Its logic lives in that tool plugin, which
+	// keeps its own access rules; the skin only points at it.
+	App string `json:"app,omitempty"`
 }
 
 // Skin is one installed skin as read from disk.
@@ -262,6 +266,17 @@ func (sk *Skin) StylesheetURL() string {
 	}
 }
 
+// stylesheetIfAny is StylesheetURL, or "" for an app skin that ships no CSS.
+func (sk *Skin) stylesheetIfAny() string {
+	if len(sk.css) == 0 {
+		return ""
+	}
+	return sk.StylesheetURL()
+}
+
+// appPathRe is the only shape an app skin may point at: one tool's page.
+var appPathRe = regexp.MustCompile(`^/tools/[a-z0-9][a-z0-9_-]{0,59}$`)
+
 // Theme converts sk into the ui.Theme the pickers and the layout use. When
 // skins are switched off, the base theme is returned so a user who picked a
 // skin keeps a sensible look instead of falling back to the device setting.
@@ -282,8 +297,9 @@ func (s *Store) Theme(id string) (ui.Theme, bool) {
 		Label:         sk.Label,
 		ClassName:     base.ClassName + " " + ClassName(sk.Key),
 		IsDark:        base.IsDark,
-		StylesheetURL: sk.StylesheetURL(),
+		StylesheetURL: sk.stylesheetIfAny(),
 		Base:          base.ID,
+		AppURL:        sk.App,
 	}, true
 }
 
@@ -363,10 +379,15 @@ func Validate(files map[string][]byte, wantKey string) (Manifest, []byte, []stri
 	switch m.Type {
 	case TypeCSS, "":
 		m.Type = TypeCSS
+		if m.App != "" {
+			errs = append(errs, `"app" is only for type "app"`)
+		}
 	case TypeApp:
-		errs = append(errs, `type "app" is not supported yet; use "css"`)
+		if !appPathRe.MatchString(m.App) {
+			errs = append(errs, `type "app" needs "app": a tool path like "/tools/my_tool"`)
+		}
 	default:
-		errs = append(errs, skinErr("unknown type %q (use \"css\")", m.Type))
+		errs = append(errs, skinErr("unknown type %q (use \"css\" or \"app\")", m.Type))
 	}
 	if m.Contract != "" && m.Contract != ContractV1 {
 		errs = append(errs, skinErr("unknown contract %q (use %q)", m.Contract, ContractV1))
@@ -378,7 +399,7 @@ func Validate(files map[string][]byte, wantKey string) (Manifest, []byte, []stri
 	var css []byte
 	tokens, hasTokens := files[TokensFile]
 	custom, hasCustom := files[CustomFile]
-	if !hasTokens && !hasCustom {
+	if !hasTokens && !hasCustom && m.Type != TypeApp {
 		errs = append(errs, "add tokens.css and/or custom.css")
 	}
 	for _, f := range []struct {

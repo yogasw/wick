@@ -1,0 +1,41 @@
+package ui
+
+// SkinSwitcher is the floating button every page shows while an app skin
+// is active. An app skin replaces wick's home with its own page, and that
+// page may forget a way out; this button is the way out that is always
+// there: open the classic home, or switch skin / back to Classic.
+// Plain forms and <details>, no script, so it works even when the skin's
+// own page breaks.
+templ SkinSwitcher(active Theme) {
+	<details class="wick-skin-switcher" data-wick-skin-switcher>
+		<summary title="Skin menu" aria-label="Skin menu">🎨</summary>
+		<div class="wsw-menu">
+			<div class="wsw-head">Skin · { active.Label }</div>
+			<a class="wsw-item" href="/?classic=1">Open classic home</a>
+			<form method="POST" action="/theme">
+				<input type="hidden" name="theme" value={ active.Base }/>
+				<input type="hidden" name="redirect" value="/"/>
+				<button type="submit" class="wsw-item">Classic · wick default</button>
+			</form>
+			for _, t := range ThemesFor(ctx) {
+				if t.Base != "" && t.ID != active.ID {
+					<form method="POST" action="/theme">
+						<input type="hidden" name="theme" value={ t.ID }/>
+						<input type="hidden" name="redirect" value="/"/>
+						<button type="submit" class="wsw-item">{ t.Label }</button>
+					</form>
+				}
+			}
+		</div>
+	</details>
+	<style>
+		.wick-skin-switcher{position:fixed;left:14px;bottom:14px;z-index:2147483000;font:13px/1.3 system-ui,sans-serif}
+		.wick-skin-switcher>summary{list-style:none;width:42px;height:42px;border-radius:50%;display:grid;place-items:center;cursor:pointer;font-size:19px;background:#1e293b;color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.35);user-select:none}
+		.wick-skin-switcher>summary::-webkit-details-marker{display:none}
+		.wick-skin-switcher .wsw-menu{position:absolute;left:0;bottom:50px;min-width:220px;padding:6px;border-radius:12px;background:#1e293b;color:#e5e7eb;box-shadow:0 8px 28px rgba(0,0,0,.4)}
+		.wick-skin-switcher .wsw-head{padding:6px 10px;font-size:11px;opacity:.7}
+		.wick-skin-switcher form{margin:0}
+		.wick-skin-switcher .wsw-item{display:block;width:100%;text-align:left;padding:7px 10px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-decoration:none;cursor:pointer}
+		.wick-skin-switcher .wsw-item:hover{background:rgba(255,255,255,.1)}
+	</style>
+}

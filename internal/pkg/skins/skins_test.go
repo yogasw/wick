@@ -90,6 +90,15 @@ func TestValidate(t *testing.T) {
 		"app type": func(f map[string][]byte) {
 			f[ManifestFile] = []byte(`{"key":"space","label":"x","type":"app","base":"github-dark"}`)
 		},
+		"app outside tools": func(f map[string][]byte) {
+			f[ManifestFile] = []byte(`{"key":"space","label":"x","type":"app","app":"https://example.com/x","base":"github-dark"}`)
+		},
+		"app path traversal": func(f map[string][]byte) {
+			f[ManifestFile] = []byte(`{"key":"space","label":"x","type":"app","app":"/tools/../admin","base":"github-dark"}`)
+		},
+		"app on css skin": func(f map[string][]byte) {
+			f[ManifestFile] = []byte(`{"key":"space","label":"x","app":"/tools/office","base":"github-dark"}`)
+		},
 		"no stylesheet": func(f map[string][]byte) { delete(f, TokensFile); delete(f, CustomFile) },
 		"svg asset":     func(f map[string][]byte) { f["assets/x.svg"] = []byte("<svg/>") },
 		"script file":   func(f map[string][]byte) { f["app.js"] = []byte("alert(1)") },
@@ -272,5 +281,24 @@ func TestAssetPath(t *testing.T) {
 		if p := sk.AssetPath(bad); p != "" {
 			t.Errorf("AssetPath(%q) = %q, want refused", bad, p)
 		}
+	}
+}
+
+// TestAppSkin: an app skin points at one tool page, needs no stylesheet,
+// and its theme carries the page so home can open it.
+func TestAppSkin(t *testing.T) {
+	files := map[string][]byte{ManifestFile: []byte(`{"key":"office","label":"Office","type":"app","app":"/tools/team_office","base":"github-dark"}`)}
+	m, css, errs := Validate(files, "office")
+	if len(errs) != 0 || m.Type != TypeApp || m.App != "/tools/team_office" || len(css) != 0 {
+		t.Fatalf("app skin rejected: %+v errs=%v", m, errs)
+	}
+	s := NewStore(t.TempDir(), func() bool { return true })
+	sk, errs, err := s.Install(ScopeGlobal, "", files)
+	if err != nil || len(errs) != 0 {
+		t.Fatalf("install: %v %v", err, errs)
+	}
+	th, ok := s.Theme(sk.ID)
+	if !ok || th.AppURL != "/tools/team_office" || th.StylesheetURL != "" || th.Base != "github-dark" {
+		t.Fatalf("theme: %+v", th)
 	}
 }
