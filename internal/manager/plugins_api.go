@@ -52,6 +52,23 @@ type PluginsHandler struct {
 	builtin func(key string) bool
 	// loadState reports what the running process has loaded (SetLoadState).
 	loadState func(kind, key string) (state, reason string)
+	// db holds tool permissions (who installed a tool); autoInstall reports
+	// the plugin_auto_install setting: non-admins may install catalog tool
+	// plugins for themselves (user_plugins_api.go).
+	db          *gorm.DB
+	autoInstall func() bool
+	// resolve / install / toolDir are the user-install seams (tests replace
+	// them); nil / empty means the catalog, the real installer and the
+	// tool plugins folder.
+	resolve func(ctx context.Context, name string) (connplugin.Available, string, error)
+	install userInstallFn
+	toolDir string
+}
+
+// SetAutoInstall wires the plugin_auto_install setting read.
+func (h *PluginsHandler) SetAutoInstall(fn func() bool) *PluginsHandler {
+	h.autoInstall = fn
+	return h
 }
 
 // SetUninstall wires what Uninstall needs beyond deleting files: unload
@@ -82,6 +99,7 @@ func NewPluginsHandler(db *gorm.DB) *PluginsHandler {
 		registry: connplugin.DefaultRegistry(),
 		dir:      connplugin.DefaultDir(),
 		replacer: pluginreplace.New(db),
+		db:       db,
 	}
 }
 
@@ -130,6 +148,10 @@ func (h *PluginsHandler) RegisterRoutes(mux *http.ServeMux, authMidd *login.Midd
 	mux.Handle("POST /manager/api/plugins/{key}/remove", admin(h.apiRemove))
 	mux.Handle("GET /manager/api/plugins/{key}/replace", admin(h.apiReplacePlan))
 	mux.Handle("POST /manager/api/plugins/{key}/replace", admin(h.apiReplaceApply))
+	// Per-person install of tool plugins (any signed-in user, gated inside).
+	mux.Handle("GET /manager/api/user-plugins", auth(h.apiUserList))
+	mux.Handle("POST /manager/api/user-plugins/install", auth(h.apiUserInstall))
+	mux.Handle("POST /manager/api/user-plugins/{key}/remove", auth(h.apiUserRemove))
 }
 
 // pluginEntry is the JSON shape the SPA renders. installed=false entries come

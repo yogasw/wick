@@ -43,6 +43,7 @@ const (
 	KeyProfile               = "profile"
 	KeyPluginTestEnabled     = "plugin_test_enabled"
 	KeyUISkinsEnabled        = "ui_skins_enabled"
+	KeyPluginAutoInstall     = "plugin_auto_install"
 	KeyConfigGroupsCollapsed = "config_groups_collapsed"
 	DefaultProfile           = "full"
 	KeyFileAllowedFormats    = "file_io.allowed_formats"
@@ -158,6 +159,12 @@ func appDefaults() []entity.Config {
 			Type:        "bool",
 			Value:       "true",
 			Description: "Let users install and pick skins (custom stylesheets over a built-in theme) under Account → theme. Turn off to hide every skin at once: pages then use the built-in themes only.",
+		},
+		{
+			Key:         KeyPluginAutoInstall,
+			Type:        "bool",
+			Value:       "false",
+			Description: "Let people who are not admins install tool plugins from the marketplace catalog for themselves, for example through the Plugins connector. The tool stays personal to the person who installed it. Off: only admins can install. Other plugin kinds, and plugins from a URL or file, always need an admin.",
 		},
 		{
 			Key:         KeyConfigGroupsCollapsed,

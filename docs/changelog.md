@@ -8,6 +8,7 @@ All notable changes to Wick are documented here.
 
 ### Added
 
+*   **Plugins connector:** the `plugin_manager` connector plugin (fixed, nothing to set up) lets an agent list, install and remove tool plugins for the person it acts for, through new `/manager/api/user-plugins` routes. A new tool is personal to whoever installed it. Non-admins can install catalog tool plugins by name only while the new **Plugin auto install** setting (`plugin_auto_install`, off by default) is on; other plugin kinds, URLs and files stay admin-only, and nobody can replace or remove a tool somebody else owns.
 *   **Skins:** Users can install personal skins (a manifest, a checked stylesheet and image/font assets layered over a built-in theme) and pick them from a new **Skin** row in the account menu (Classic + every installed skin); admins can install global skins for everyone. The `ui_skins` connector plugin is fixed: installing it creates its one instance, nothing to set up. On by default; `ui_skins_enabled` switches every skin off at once. Includes the `/api/skins` API, a stylesheet checker that refuses imports, external URLs and script hooks, example skins in `plugins/skin/`, and the [Skins](/guide/ui-skins) guide.
 
 ---

@@ -71,6 +71,23 @@ You can install without the catalog too:
 <app> plugin install https://example.com/foo-0.1.0-linux-arm64.zip
 ```
 
+### From an agent: the Plugins connector
+
+When someone asks you to install or remove a TOOL plugin for themselves, use the `plugin_manager` connector (named **Plugins**; one fixed instance, nothing to set up) instead of the CLI. It acts as the person you act for, so no token is needed:
+
+- `plugin_list`: installed tool plugins (`mine` = they installed it, `shared` = no personal owner), tool plugins in the catalog they could install, and `can_install` / `auto_install` / `is_admin`.
+- `plugin_install` `{name}`: a catalog name such as `team_office`. The tool becomes personal to them (only they see it until an admin shares it).
+- `plugin_remove` `{key}`: only tools they installed; an admin can remove any.
+
+Rules the server enforces, so tell the person why a call was refused instead of retrying:
+
+- A non-admin can install only while the **Plugin auto install** app setting is on (off by default); otherwise the answer is 403 and an admin installs it. An admin can always install.
+- Non-admins install catalog tool plugins by name only: never a URL, a file, or a connector, job or service plugin. Those need an admin (marketplace page or CLI).
+- A tool that somebody else installed, or that an admin set up, is not replaced (409).
+- The plugin itself still asks for Host access the usual way: an admin approves its scopes once.
+
+The shell route still works for someone at a terminal: `<app> plugin install <name>` with `WICK_CLI_TOKEN` (mint one with `wick_cli_token`) also makes the tool personal to the token's user. Inside an agent session the CLI refuses to install without that token.
+
 ## Add new plugin (sources)
 
 Admin → **Plugins** → *Add new plugin* — admin only:

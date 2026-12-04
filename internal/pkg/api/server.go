@@ -3604,6 +3604,9 @@ func NewServer() *Server {
 	// disable / remove reconcile immediately. Guard the typed-nil: passing a nil
 	// *Reloader into the interface would make it non-nil (and panic on Reload).
 	pluginsHandler := manager.NewPluginsHandler(db).SetReplaceRefresh(configsSvc.EnsureOwned)
+	// Non-admins may install catalog tool plugins for themselves only while
+	// this setting is on (off by default).
+	pluginsHandler.SetAutoInstall(func() bool { return configsSvc.Get(configs.KeyPluginAutoInstall) == "true" })
 	// Install / enable / disable reconcile connectors and tool plugins at once.
 	pluginsHandler.SetReloader(pluginReloaders{conn: pluginReloader, tools: toolPlugins})
 	// Admin → Plugins shows what this process serves, not just the stored flag.
