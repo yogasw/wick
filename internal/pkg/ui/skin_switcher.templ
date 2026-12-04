@@ -1,6 +1,9 @@
 package ui
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+)
 
 // SkinSwitcher is the floating button every page shows while an app skin
 // is active. An app skin replaces wick's home with its own page, and that
@@ -139,6 +142,14 @@ templ SkinSwitcher(active Theme) {
 			});
 		})();
 	</script>
+}
+
+// showSkinSwitcher: only while an app skin is active, and never inside a
+// frame — the page around the frame already has its own way out, and a
+// second floating button inside every embedded window would just be in
+// the way.
+func showSkinSwitcher(ctx context.Context, active Theme) bool {
+	return active.AppURL != "" && !EmbeddedFromContext(ctx)
 }
 
 // skinRedirect is where the no-script form lands after picking t: an app

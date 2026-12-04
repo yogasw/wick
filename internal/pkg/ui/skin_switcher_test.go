@@ -34,3 +34,16 @@ func TestSkinRedirect(t *testing.T) {
 		t.Fatal("redirect")
 	}
 }
+
+func TestShowSkinSwitcherHiddenWhenEmbedded(t *testing.T) {
+	app := Theme{AppURL: "/tools/office"}
+	if !showSkinSwitcher(context.Background(), app) {
+		t.Error("app skin should show the button")
+	}
+	if showSkinSwitcher(context.Background(), Theme{}) {
+		t.Error("style skin should not show the button")
+	}
+	if showSkinSwitcher(WithEmbedded(context.Background(), true), app) {
+		t.Error("embedded page should not show the button")
+	}
+}

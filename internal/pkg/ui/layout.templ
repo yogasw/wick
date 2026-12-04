@@ -101,7 +101,7 @@ templ Layout(title string) {
 		<body>
 			@impersonationBanner(ImpersonationFromContext(ctx))
 			{ children... }
-			if theme.AppURL != "" {
+			if showSkinSwitcher(ctx, theme) {
 				@SkinSwitcher(theme)
 			}
 			@Palette()

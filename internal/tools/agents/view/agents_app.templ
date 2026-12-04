@@ -36,6 +36,9 @@ templ AgentsApp(vm AgentsAppVM) {
 	@sidebarResize("team", sidebarWidth(login.GetUser(ctx), "team"))
 	@tooltipStyles()
 	@scrollbarStyles()
+	if ui.EmbeddedFromContext(ctx) {
+		@embeddedChatOnly()
+	}
 	<style>
 		html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
 		[data-agents-app] { height: calc(var(--wick-vvh, 100svh) - var(--wick-chrome-top, 0px)); }
@@ -131,4 +134,16 @@ templ AgentsApp(vm AgentsAppVM) {
 	</div>
 	@ui.Dialog()
 	<script src="/public/js/dialog.js"></script>
+}
+
+// embeddedChatOnly is the Team app inside another page's frame (an app
+// skin's floating chat window): only the conversation, no roster sidebar
+// and no button to open it, so the frame reads as one chat, not a second
+// copy of the app.
+templ embeddedChatOnly() {
+	<style data-embedded-chat-only>
+		[data-space-sidebar],
+		button[aria-label="Agent list"],
+		button[aria-label="Close agent list"] { display: none !important; }
+	</style>
 }
