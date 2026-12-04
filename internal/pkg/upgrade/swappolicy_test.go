@@ -56,3 +56,31 @@ func TestNormalizeSwapWaitFor(t *testing.T) {
 		t.Fatalf("empty selection = %#v, want empty non-nil", got)
 	}
 }
+
+func TestBusyBlockingStartLetsHTTPMove(t *testing.T) {
+	tr := &Tracker{}
+	tr.Add(Work{Name: "http requests", InFlight: func() int { return 1 }})
+	tr.Add(Work{Name: "connector ops", InFlight: func() int { return 1 }})
+	if b := tr.BusyBlockingStart(); len(b) != 0 {
+		t.Fatalf("start held by %v", b)
+	}
+	// The outgoing process still waits for in-flight requests before exit.
+	if b := tr.BusyWaited(); !slices.Equal(b, []string{"http requests=1"}) {
+		t.Fatalf("drain waits for %v, want [http requests=1]", b)
+	}
+	tr.Add(Work{Name: "agent turns", InFlight: func() int { return 2 }})
+	if b := tr.BusyBlockingStart(); !slices.Equal(b, []string{"agent turns=2"}) {
+		t.Fatalf("start held by %v, want [agent turns=2]", b)
+	}
+	if b := tr.BusyBlockingStartHuman(); !slices.Equal(b, []string{"2 agents still replying"}) {
+		t.Fatalf("human = %v", b)
+	}
+	// The words for the waited subset match the full list entry for entry,
+	// so the panel can tell waited from not-waited by string.
+	all := tr.BusyHuman()
+	for _, w := range tr.BusyBlockingStartHuman() {
+		if !slices.Contains(all, w) {
+			t.Fatalf("%q missing from BusyHuman %v", w, all)
+		}
+	}
+}

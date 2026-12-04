@@ -60,6 +60,13 @@ func (s *Server) watchBinarySwap(ctx context.Context, runningVersion, runningBui
 			// been superseded and the successor owns the decision.
 			return
 		}
+		if upgrade.HandingOver() {
+			// A successor is already booting (a click, a SIGHUP or an earlier
+			// tick started it). Publishing "waiting" now would overwrite the
+			// "handing_over" phase the page shows, and triggering again only
+			// answers "upgrade in progress".
+			continue
+		}
 		p, ok := sw.inspect(runningVersion, runningBuiltAt)
 		// Termux cannot safely drain agent turns across its handover. Its
 		// pool's direct active count is deliberate: the generic drain
@@ -69,7 +76,7 @@ func (s *Server) watchBinarySwap(ctx context.Context, runningVersion, runningBui
 		// upgrade.SwapGroups): by default agents only. Once that work is idle
 		// the swap starts, and the outgoing process does not wait for the
 		// unticked kinds either.
-		busy := upgrade.BusyWaited()
+		busy := upgrade.BusyBlockingStart()
 		if wickenv.IsTermux() {
 			busy = upgrade.Busy()
 			if s.agentsPool != nil {

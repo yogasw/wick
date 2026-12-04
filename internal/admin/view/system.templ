@@ -770,7 +770,7 @@ templ systemUpdateScript() {
 		var swapSrcEl = document.getElementById('sys-swap-source');
 		var myPID = liveEl ? liveEl.dataset.pid : '';
 		var graceful = liveEl ? liveEl.dataset.graceful === '1' : false;
-		var lastBusy = [];
+		var lastBusy = [], lastWaited = null;
 
 		var applying = false; // latched once Apply is clicked, until reload
 
@@ -886,9 +886,25 @@ templ systemUpdateScript() {
 
 		// renderBusy only records; step B does the talking. lastBusy is also
 		// what the Force confirm dialog enumerates.
-		function renderBusy(list) {
+		function renderBusy(list, waited) {
 			lastBusy = list || [];
+			// null = an older daemon that does not say which work is waited
+			// for; then everything running counts, as before.
+			lastWaited = Array.isArray(waited) ? waited : null;
 			paintAuto();
+		}
+
+		// What step B names as the wait: only the work the swap checklist
+		// holds it back for. Running work it does NOT wait for is listed
+		// after it, so a running workflow never reads as the reason.
+		function waitText(fallback) {
+			var waited = lastWaited === null ? lastBusy : lastWaited;
+			var t = waited.length ? waited.join(', ') : fallback;
+			if (lastWaited !== null) {
+				var other = lastBusy.filter(function (b) { return waited.indexOf(b) < 0; });
+				if (other.length) t += ' · not waited for: ' + other.join(', ');
+			}
+			return t;
 		}
 
 		// renderSwap reveals the card when a build is installed but not yet
@@ -962,10 +978,10 @@ templ systemUpdateScript() {
 					// turns never hold the swap back: they finish in the
 					// outgoing process either way.
 					case 'blocked': return 'refused — see the note above';
-					case 'waiting': return lastBusy.length ? lastBusy.join(', ') : 'work that cannot be interrupted';
+					case 'waiting': return waitText('work that cannot be interrupted');
 					case 'handing_over': return 'clear — running turns finish in the old process';
 				}
-				return lastBusy.length ? lastBusy.join(', ') : 'nothing to wait for';
+				return waitText('nothing to wait for');
 			}
 			if (autoState !== 'handing_over') return 'not started yet';
 			var t = 'new process booting — ' + mmss(autoElapsed);
@@ -1079,6 +1095,9 @@ templ systemUpdateScript() {
 			if (autoState === 'blocked') { paintAuto(); return; } // no clock: nothing is coming
 			if (autoState === 'handing_over') autoElapsed++;
 			if (autoLeft > 0) autoLeft--;
+			// "installed 1m40s ago" is a clock too; without this it froze
+			// between server updates.
+			if (installedAgo > 0) installedAgo++;
 			if (autoState !== '') paintAuto();
 		}, 1000);
 
@@ -1099,6 +1118,15 @@ templ systemUpdateScript() {
 					} else if (d.message && swapMsgEl) {
 						// e.g. the click raced a handover that had just started
 						swapMsgEl.textContent = d.message;
+					}
+					// The successor is booting: move to step C now instead of
+					// leaving "Waiting for idle" up until the next update. Not
+					// when an older generation still has to exit first.
+					if (d && d.ok && !d.already && !d.previous_pid) {
+						autoState = 'handing_over';
+						autoElapsed = 0;
+						autoLeft = 0;
+						paintAuto();
 					}
 					// On success there is nothing more to do here: the poll
 					// notices a different pid answering and reloads.
@@ -1202,7 +1230,7 @@ templ systemUpdateScript() {
 			if (myPID && String(d.pid) !== String(myPID)) { location.reload(); return; }
 			if (!myPID) myPID = String(d.pid);
 			graceful = !!d.graceful;
-			renderBusy(d.busy);
+			renderBusy(d.busy, d.busy_waited_label);
 			renderSwap(d.swap);
 			renderAuto(d.auto_swap);
 		}

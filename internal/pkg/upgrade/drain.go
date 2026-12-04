@@ -160,6 +160,11 @@ func (t *Tracker) busy(keep func(Work) bool) []string {
 // workflow — never a session or request id, which wrap across three lines and
 // tell a reader nothing they can act on.
 func (t *Tracker) BusyHuman() []string {
+	return t.busyHuman(func(Work) bool { return true })
+}
+
+// busyHuman is BusyHuman restricted to the work keep accepts.
+func (t *Tracker) busyHuman(keep func(Work) bool) []string {
 	t.mu.Lock()
 	items := make([]Work, len(t.items))
 	copy(items, t.items)
@@ -167,6 +172,9 @@ func (t *Tracker) BusyHuman() []string {
 
 	var out []string
 	for _, w := range items {
+		if !keep(w) {
+			continue
+		}
 		n := w.InFlight()
 		if n <= 0 {
 			continue
