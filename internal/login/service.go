@@ -207,6 +207,18 @@ func (s *Service) SetUIScale(ctx context.Context, userID string, pct int) error 
 	return s.repo.SetMetadata(ctx, userID, meta)
 }
 
+// SetSkinButton saves where the person dragged the floating skin button
+// (viewport fractions); see entity.ValidSkinButton.
+func (s *Service) SetSkinButton(ctx context.Context, userID string, x, y float64) error {
+	u, err := s.repo.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	meta := u.Metadata
+	meta.SkinButton = entity.ValidSkinButton(x, y)
+	return s.repo.SetMetadata(ctx, userID, meta)
+}
+
 // SetTicketFilter saves the user's ticket-board filter for one project.
 // A zero-value filter removes the entry so the metadata bag doesn't
 // accumulate empty objects for every project ever visited.

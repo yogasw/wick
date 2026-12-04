@@ -1,41 +1,151 @@
 package ui
 
+import "fmt"
+
 // SkinSwitcher is the floating button every page shows while an app skin
 // is active. An app skin replaces wick's home with its own page, and that
 // page may forget a way out; this button is the way out that is always
-// there: open the classic home, or switch skin / back to Classic.
-// Plain forms and <details>, no script, so it works even when the skin's
-// own page breaks.
+// there: open the app, the classic home, or switch skin / back to Classic.
+//
+// It works without script (plain forms in a <details>); with script, a
+// style skin is applied in place with no page load, an app skin opens its
+// screen, and the button can be dragged anywhere — the spot is saved on
+// the person's profile so it stays put on every page and device.
 templ SkinSwitcher(active Theme) {
-	<details class="wick-skin-switcher" data-wick-skin-switcher>
-		<summary title="Skin menu" aria-label="Skin menu">🎨</summary>
+	{{ x, y, placed := SkinButtonFromContext(ctx) }}
+	{{ base := BuiltinThemeByID(active.Base) }}
+	<details
+		class="wick-skin-switcher"
+		data-wick-skin-switcher
+		if placed {
+			data-placed
+			style={ fmt.Sprintf("left:%.2f%%;top:%.2f%%;right:auto;bottom:auto;transform:translate(-50%%,-50%%)", x*100, y*100) }
+		}
+	>
+		<summary title="Skin menu · drag to move" aria-label="Skin menu">🎨</summary>
 		<div class="wsw-menu">
 			<div class="wsw-head">Skin · { active.Label }</div>
+			if active.AppURL != "" {
+				<a class="wsw-item" href={ templ.SafeURL(active.AppURL) }>Open { active.Label }</a>
+			}
 			<a class="wsw-item" href="/?classic=1">Open classic home</a>
 			<form method="POST" action="/theme">
 				<input type="hidden" name="theme" value={ active.Base }/>
 				<input type="hidden" name="redirect" value="/"/>
-				<button type="submit" class="wsw-item">Classic · wick default</button>
+				<button type="submit" class="wsw-item" data-class={ base.ClassName } data-dark?={ base.IsDark }>Classic · wick default</button>
 			</form>
 			for _, t := range ThemesFor(ctx) {
 				if t.Base != "" && t.ID != active.ID {
 					<form method="POST" action="/theme">
 						<input type="hidden" name="theme" value={ t.ID }/>
-						<input type="hidden" name="redirect" value="/"/>
-						<button type="submit" class="wsw-item">{ t.Label }</button>
+						<input type="hidden" name="redirect" value={ skinRedirect(t) }/>
+						<button
+							type="submit"
+							class="wsw-item"
+							data-class={ t.ClassName }
+							data-dark?={ t.IsDark }
+							data-css={ t.StylesheetURL }
+							data-app={ t.AppURL }
+						>{ t.Label }</button>
 					</form>
 				}
 			}
 		</div>
 	</details>
 	<style>
-		.wick-skin-switcher{position:fixed;left:14px;bottom:14px;z-index:2147483000;font:13px/1.3 system-ui,sans-serif}
-		.wick-skin-switcher>summary{list-style:none;width:42px;height:42px;border-radius:50%;display:grid;place-items:center;cursor:pointer;font-size:19px;background:#1e293b;color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.35);user-select:none}
+		.wick-skin-switcher{position:fixed;right:20px;bottom:88px;z-index:2147483000;font:13px/1.3 system-ui,sans-serif}
+		.wick-skin-switcher>summary{list-style:none;width:42px;height:42px;border-radius:50%;display:grid;place-items:center;cursor:grab;font-size:19px;background:#1e293b;color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.35);user-select:none;touch-action:none}
+		.wick-skin-switcher.wsw-drag>summary{cursor:grabbing}
 		.wick-skin-switcher>summary::-webkit-details-marker{display:none}
-		.wick-skin-switcher .wsw-menu{position:absolute;left:0;bottom:50px;min-width:220px;padding:6px;border-radius:12px;background:#1e293b;color:#e5e7eb;box-shadow:0 8px 28px rgba(0,0,0,.4)}
+		.wick-skin-switcher .wsw-menu{position:absolute;right:0;bottom:50px;min-width:220px;padding:6px;border-radius:12px;background:#1e293b;color:#e5e7eb;box-shadow:0 8px 28px rgba(0,0,0,.4)}
+		.wick-skin-switcher.wsw-left .wsw-menu{right:auto;left:0}
+		.wick-skin-switcher.wsw-down .wsw-menu{bottom:auto;top:50px}
 		.wick-skin-switcher .wsw-head{padding:6px 10px;font-size:11px;opacity:.7}
 		.wick-skin-switcher form{margin:0}
 		.wick-skin-switcher .wsw-item{display:block;width:100%;text-align:left;padding:7px 10px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-decoration:none;cursor:pointer}
 		.wick-skin-switcher .wsw-item:hover{background:rgba(255,255,255,.1)}
 	</style>
+	<script>
+		(function () {
+			var d = document.querySelector('[data-wick-skin-switcher]');
+			if (!d || d.dataset.ready) return;
+			d.dataset.ready = '1';
+			var sum = d.querySelector('summary');
+			// Open the menu toward the middle of the screen.
+			function aim() {
+				var r = sum.getBoundingClientRect();
+				d.classList.toggle('wsw-left', r.left + r.width / 2 < innerWidth / 2);
+				d.classList.toggle('wsw-down', r.top + r.height / 2 < innerHeight / 2);
+			}
+			aim();
+			addEventListener('resize', aim);
+			// Drag: a press that moves more than a few pixels is a move, not a click.
+			var start = null, moved = false;
+			sum.addEventListener('pointerdown', function (e) {
+				if (e.button !== 0) return;
+				var r = d.getBoundingClientRect();
+				start = { x: e.clientX, y: e.clientY, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+				moved = false;
+				sum.setPointerCapture(e.pointerId);
+			});
+			sum.addEventListener('pointermove', function (e) {
+				if (!start) return;
+				var dx = e.clientX - start.x, dy = e.clientY - start.y;
+				if (!moved && Math.abs(dx) + Math.abs(dy) < 5) return;
+				moved = true;
+				d.classList.add('wsw-drag');
+				d.open = false;
+				var x = Math.max(24, Math.min(innerWidth - 24, start.cx + dx));
+				var y = Math.max(24, Math.min(innerHeight - 24, start.cy + dy));
+				d.style.cssText = 'left:' + x + 'px;top:' + y + 'px;right:auto;bottom:auto;transform:translate(-50%,-50%)';
+			});
+			sum.addEventListener('pointerup', function () {
+				if (!start) return;
+				start = null;
+				d.classList.remove('wsw-drag');
+				if (!moved) return;
+				var r = d.getBoundingClientRect();
+				var fx = (r.left + r.width / 2) / innerWidth, fy = (r.top + r.height / 2) / innerHeight;
+				d.style.cssText = 'left:' + (fx * 100) + '%;top:' + (fy * 100) + '%;right:auto;bottom:auto;transform:translate(-50%,-50%)';
+				aim();
+				fetch('/profile/skin-button', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ x: fx, y: fy }) }).catch(function () {});
+			});
+			sum.addEventListener('click', function (e) { if (moved) { e.preventDefault(); moved = false; } });
+			// Pick a skin on this page: save it, then restyle in place. An app
+			// skin opens its own screen instead.
+			d.querySelectorAll('button[data-class]').forEach(function (b) {
+				b.addEventListener('click', function (e) {
+					var f = b.form;
+					e.preventDefault();
+					fetch('/theme', { method: 'POST', credentials: 'same-origin', body: new FormData(f), redirect: 'manual' })
+						.then(function () {
+							if (b.dataset.app) { location.href = b.dataset.app; return; }
+							var h = document.documentElement;
+							h.className.split(/\s+/).forEach(function (c) {
+								if (c === 'dark' || c.indexOf('theme-') === 0 || c.indexOf('wick-skin') === 0) h.classList.remove(c);
+							});
+							(b.dataset.class || '').split(/\s+/).forEach(function (c) { if (c) h.classList.add(c); });
+							if (b.hasAttribute('data-dark')) h.classList.add('dark');
+							var link = document.querySelector('link[data-wick-skin]');
+							if (b.dataset.css) {
+								if (!link) { link = document.createElement('link'); link.rel = 'stylesheet'; link.setAttribute('data-wick-skin', ''); document.head.appendChild(link); }
+								link.href = b.dataset.css;
+							} else if (link) { link.remove(); }
+							// Not an app skin any more: the button's job is done.
+							d.remove();
+						})
+						.catch(function () { f.submit(); });
+				});
+			});
+		})();
+	</script>
+}
+
+// skinRedirect is where the no-script form lands after picking t: an app
+// skin opens its own screen, anything else returns home.
+func skinRedirect(t Theme) string {
+	if t.AppURL != "" {
+		return t.AppURL
+	}
+	return "/"
 }

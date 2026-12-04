@@ -116,6 +116,7 @@ func (h *Handler) Register(mux *http.ServeMux, sessionMidd *Middleware) {
 	mux.Handle("POST /profile/setup", sessionMidd.RequireAuth(http.HandlerFunc(h.setupSubmit)))
 	mux.Handle("POST /profile/password", sessionMidd.RequireAuth(http.HandlerFunc(h.changePassword)))
 	mux.Handle("POST /profile/preferences", sessionMidd.RequireAuth(http.HandlerFunc(h.updatePreferences)))
+	mux.Handle("POST /profile/skin-button", sessionMidd.RequireAuth(http.HandlerFunc(h.updateSkinButton)))
 	mux.Handle("POST /theme", http.HandlerFunc(h.updateTheme))
 }
 
@@ -375,6 +376,29 @@ func safeLocalPath(v string) string {
 		return "/" // never bounce back into the POST-only endpoint
 	}
 	return v
+}
+
+// updateSkinButton stores where the floating skin button was dragged to:
+// JSON {"x":0..1,"y":0..1}, viewport fractions. Same-site only.
+func (h *Handler) updateSkinButton(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		http.Error(w, "cross-site request refused", http.StatusForbidden)
+		return
+	}
+	var in struct {
+		X float64 `json:"x"`
+		Y float64 `json:"y"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&in); err != nil {
+		http.Error(w, "send {x, y}", http.StatusBadRequest)
+		return
+	}
+	user := GetUser(r.Context())
+	if err := h.svc.SetSkinButton(r.Context(), user.ID, in.X, in.Y); err != nil {
+		http.Error(w, "failed to save", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) updatePreferences(w http.ResponseWriter, r *http.Request) {

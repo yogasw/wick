@@ -164,6 +164,9 @@ func (m *Middleware) Session(next http.Handler) http.Handler {
 		ctx = ui.WithTheme(ctx, ui.EffectiveTheme(user.Metadata.Theme))
 		ctx = ui.WithViewerID(ctx, user.ID)
 		ctx = ui.WithUIScale(ctx, user.Metadata.UIScaleOrDefault())
+		if b := user.Metadata.SkinButton; b != nil {
+			ctx = ui.WithSkinButton(ctx, b.X, b.Y)
+		}
 		// Surface an active "view as" session so every page can warn about it.
 		// An admin who forgets they switched misreads every permission and
 		// every empty list they see, so the banner is not optional decoration.

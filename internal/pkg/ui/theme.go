@@ -214,6 +214,20 @@ func UIScaleFromContext(ctx context.Context) int {
 	return v
 }
 
+type skinButtonCtxKey struct{}
+
+// WithSkinButton stores where the signed-in user put the floating skin
+// button (viewport fractions).
+func WithSkinButton(ctx context.Context, x, y float64) context.Context {
+	return context.WithValue(ctx, skinButtonCtxKey{}, [2]float64{x, y})
+}
+
+// SkinButtonFromContext reads the saved button spot; ok false = default.
+func SkinButtonFromContext(ctx context.Context) (x, y float64, ok bool) {
+	v, ok := ctx.Value(skinButtonCtxKey{}).([2]float64)
+	return v[0], v[1], ok
+}
+
 // htmlScaleAttrs is the style attribute <html> carries for the user's
 // interface size; nothing for a guest, who gets the CSS default.
 func htmlScaleAttrs(ctx context.Context) templ.Attributes {
