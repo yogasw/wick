@@ -117,6 +117,7 @@ templ AgentsApp(vm AgentsAppVM) {
 				data-wick-version={ ui.VersionInfoFromContext(ctx).WickVersion }
 				data-build-commit={ ui.VersionInfoFromContext(ctx).BuildCommit }
 				data-account-themes={ accountThemeCatalog(ctx) }
+				data-skins-enabled?={ ui.SkinsEnabled() }
 				data-serving-pid={ accountServingPID() }
 				data-update-available?={ ui.VersionInfoFromContext(ctx).AnyUpdate() }
 				data-official-build?={ ui.VersionInfoFromContext(ctx).IsOfficial }

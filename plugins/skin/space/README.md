@@ -9,6 +9,6 @@ Files:
 - `tokens.css` — the palette (wick's `--color-*` variables)
 - `custom.css` — extra CSS (background, scrollbars)
 
-Install it for yourself through the `ui_skins` connector (`skin_install`) or
+Install it for yourself through the built-in `skins` connector (`skin_install`) or
 `POST /api/skins`, then pick **Space** in the account menu's theme list.
 See `docs/guide/ui-skins.md`.

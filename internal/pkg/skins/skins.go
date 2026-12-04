@@ -281,8 +281,12 @@ func (s *Store) Theme(id string) (ui.Theme, bool) {
 		ClassName:     base.ClassName + " " + ClassName(sk.Key),
 		IsDark:        base.IsDark,
 		StylesheetURL: sk.StylesheetURL(),
+		Base:          base.ID,
 	}, true
 }
+
+// IsEnabled reports whether skins are switched on (ui.SkinProvider).
+func (s *Store) IsEnabled() bool { return s.Enabled() }
 
 // Themes lists the valid skins viewer may pick, as picker entries. Nothing
 // when skins are switched off.

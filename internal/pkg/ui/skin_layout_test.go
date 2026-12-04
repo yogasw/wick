@@ -16,6 +16,8 @@ func (fakeSkins) Theme(id string) (Theme, bool) {
 	return Theme{}, false
 }
 
+func (fakeSkins) IsEnabled() bool { return true }
+
 func (fakeSkins) Themes(viewer string) []Theme {
 	t, _ := fakeSkins{}.Theme("skin:g:space")
 	return []Theme{t}

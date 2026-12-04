@@ -20,6 +20,9 @@ type Theme struct {
 	// StylesheetURL is set for an installed skin: the extra stylesheet the
 	// layout links after app.css. Empty for built-in themes.
 	StylesheetURL string `json:",omitempty"`
+	// Base is the built-in theme a skin builds on ("Classic" in the skin
+	// picker switches back to it). Empty for built-in themes.
+	Base string `json:",omitempty"`
 }
 
 // Themes is the ordered list rendered in the theme picker. Add new
@@ -73,6 +76,8 @@ type SkinProvider interface {
 	Theme(id string) (Theme, bool)
 	// Themes lists the skins viewer may pick (empty viewer = guest).
 	Themes(viewer string) []Theme
+	// IsEnabled reports whether skins are switched on.
+	IsEnabled() bool
 }
 
 var skinProvider SkinProvider
@@ -86,6 +91,12 @@ type viewerCtxKey struct{}
 // that user's personal skins.
 func WithViewerID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, viewerCtxKey{}, id)
+}
+
+// SkinsEnabled reports whether the skin picker should be offered.
+func SkinsEnabled() bool {
+	p := skinProvider
+	return p != nil && p.IsEnabled()
 }
 
 // ThemesFor is the picker list for the viewer in ctx: the built-in themes

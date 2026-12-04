@@ -46,6 +46,7 @@ templ sharedAgentAccountMenu(user *entity.User, settingsHref string) {
 		data-theme-light={ ui.EffectiveLightTheme(user.Metadata.LightTheme) }
 		data-theme-dark={ ui.EffectiveDarkTheme(user.Metadata.DarkTheme) }
 		data-account-themes={ accountThemeCatalog(ctx) }
+		data-skins-enabled?={ ui.SkinsEnabled() }
 		if user.IsAdmin() {
 			data-settings-href={ settingsHref }
 		}

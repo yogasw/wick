@@ -27,6 +27,8 @@
         theme ids, posted to wick's /theme. null hides it (signed out). */
     theme: AccountTheme | null;
     themes?: ThemeChoice[];
+    /** Skins switched on: show the Skin row (Classic + installed skins). */
+    skinsEnabled?: boolean;
     settingsLabel?: string;
     onSettings?: () => void;
     settingsHref?: string;
@@ -34,7 +36,7 @@
     official?: boolean;
     servingPID?: string;
   };
-  let { viewerName, viewerEmail = "", viewerAvatar = "", isAdmin = false, viewingAs = "", appVersion = "", wickVersion = "", buildCommit = "", theme, themes = [], settingsLabel = "Team settings", onSettings, settingsHref = "", updateAvailable = false, official = false, servingPID = "" }: Props = $props();
+  let { viewerName, viewerEmail = "", viewerAvatar = "", isAdmin = false, viewingAs = "", appVersion = "", wickVersion = "", buildCommit = "", theme, themes = [], skinsEnabled = false, settingsLabel = "Team settings", onSettings, settingsHref = "", updateAvailable = false, official = false, servingPID = "" }: Props = $props();
 
   type SourceDetails = {
     kind: string;
@@ -58,6 +60,13 @@
 
   let live = $state<LiveAccountStatus | null>(null);
   let themeOpen = $state(false);
+  let skinOpen = $state(false);
+  const isSkin = (t: ThemeChoice) => t.ID.startsWith("skin:");
+  // Skins live in their own row; the palette list keeps built-ins only.
+  const palettes = $derived(themes.filter(t => !isSkin(t)));
+  const skins = $derived(themes.filter(isSkin));
+  const activeID = $derived(theme ? (theme.mode === "dark" ? theme.dark : theme.light) : "");
+  const activeSkin = $derived(skins.find(t => t.ID === activeID));
   let statusUnavailable = $state(false);
   const swapped = $derived(!!live && ((!!servingPID && !!live.pid && String(live.pid) !== servingPID) || (!!appVersion && !!live.app_version && live.app_version !== appVersion)));
   const activeApp = $derived(live?.app_version || appVersion);
@@ -131,6 +140,7 @@
     open = false;
     detailsOpen = false;
     themeOpen = false;
+    skinOpen = false;
     if (refocus) {
       await tick();
       button?.focus();
@@ -140,6 +150,7 @@
     if (open && e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
+      if (skinOpen) { skinOpen = false; root?.querySelector<HTMLButtonElement>('[data-account-skin-toggle]')?.focus(); return; }
       if (themeOpen) { themeOpen = false; root?.querySelector<HTMLButtonElement>('[data-account-theme-toggle]')?.focus(); return; }
       void close(true);
     }
@@ -255,18 +266,39 @@
                   >{t.label}</button>
                 </form>
               {/each}
-              {#if themes.length}<button type="button" class="ml-0.5 border-l border-white-400 dark:border-navy-600 px-1.5 text-black-700 dark:text-black-600" data-account-theme-toggle title="Choose theme palette" aria-label="Pick theme" aria-expanded={themeOpen} onclick={() => { themeOpen = !themeOpen; }}><svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d={themeOpen ? "m6 15 6-6 6 6" : "m6 9 6 6 6-6"}/></svg></button>{/if}
+              {#if palettes.length}<button type="button" class="ml-0.5 border-l border-white-400 dark:border-navy-600 px-1.5 text-black-700 dark:text-black-600" data-account-theme-toggle title="Choose theme palette" aria-label="Pick theme" aria-expanded={themeOpen} onclick={() => { themeOpen = !themeOpen; }}><svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d={themeOpen ? "m6 15 6-6 6 6" : "m6 9 6 6 6-6"}/></svg></button>{/if}
             </span>
           </div>
           {#if themeOpen}
             <div class="mt-2 max-h-48 overflow-y-auto rounded-lg border border-white-300 p-1 dark:border-navy-600" data-testid="theme-options">
               {#each [false, true] as darkMode}
                 <p class="px-2 py-1 text-[10px] font-medium text-black-700 dark:text-black-600">{darkMode ? "Dark themes" : "Light themes"}</p>
-                {#each themes.filter(t => t.IsDark === darkMode) as t (t.ID)}
+                {#each palettes.filter(t => t.IsDark === darkMode) as t (t.ID)}
                   <form method="POST" action="/theme"><input type="hidden" name="theme" value={t.ID}/><input type="hidden" name="redirect" value={here()}/><button type="submit" class="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs hover:bg-white-300 dark:hover:bg-navy-600" aria-pressed={t.ID === (theme.mode === "dark" ? theme.dark : theme.light)}>{t.Label}{#if t.ID === (theme.mode === "dark" ? theme.dark : theme.light)}<span class="text-green-600 dark:text-green-400">✓</span>{/if}</button></form>
                 {/each}
               {/each}
             </div>
+          {/if}
+          {#if skinsEnabled}
+            <div class="mt-2 flex items-center justify-between gap-2" role="group" aria-label="Skin">
+              <span class="flex items-center gap-2.5 text-sm text-black-800 dark:text-black-600">
+                <svg class="h-4 w-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9.53 16.122a3 3 0 0 0-5.78 1.128 2.25 2.25 0 0 1-2.4 2.245 4.5 4.5 0 0 0 8.4-2.245c0-.399-.078-.78-.22-1.128Zm0 0a15.998 15.998 0 0 0 3.388-1.62m-5.043-.025a15.994 15.994 0 0 1 1.622-3.395m3.42 3.42a15.995 15.995 0 0 0 4.764-4.648l3.876-5.814a1.151 1.151 0 0 0-1.597-1.597L14.146 6.32a15.996 15.996 0 0 0-4.649 4.763m3.42 3.42a6.776 6.776 0 0 0-3.42-3.42"/></svg>
+                Skin
+              </span>
+              <button type="button" class="flex max-w-[60%] items-center gap-1 rounded-lg bg-white-300 px-2 py-1 text-xs text-black-900 dark:bg-navy-800 dark:text-white-100" data-account-skin-toggle aria-label="Pick skin" aria-expanded={skinOpen} onclick={() => { skinOpen = !skinOpen; }}>
+                <span class="truncate" data-testid="skin-current">{activeSkin ? activeSkin.Label : "Classic"}</span>
+                <svg class="h-3 w-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d={skinOpen ? "m6 15 6-6 6 6" : "m6 9 6 6 6-6"}/></svg>
+              </button>
+            </div>
+            {#if skinOpen}
+              <div class="mt-2 max-h-48 overflow-y-auto rounded-lg border border-white-300 p-1 dark:border-navy-600" data-testid="skin-options">
+                <form method="POST" action="/theme"><input type="hidden" name="theme" value={activeSkin?.Base || activeID}/><input type="hidden" name="redirect" value={here()}/><button type="submit" class="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs hover:bg-white-300 dark:hover:bg-navy-600" aria-pressed={!activeSkin}><span>Classic <span class="text-black-700 dark:text-black-600">· wick default</span></span>{#if !activeSkin}<span class="text-green-600 dark:text-green-400">✓</span>{/if}</button></form>
+                {#each skins as t (t.ID)}
+                  <form method="POST" action="/theme"><input type="hidden" name="theme" value={t.ID}/><input type="hidden" name="redirect" value={here()}/><button type="submit" class="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs hover:bg-white-300 dark:hover:bg-navy-600" aria-pressed={t.ID === activeID}><span>{t.Label} <span class="text-black-700 dark:text-black-600">· {t.IsDark ? "dark" : "light"}</span></span>{#if t.ID === activeID}<span class="text-green-600 dark:text-green-400">✓</span>{/if}</button></form>
+                {/each}
+                {#if !skins.length}<p class="px-2 py-1.5 text-xs text-black-700 dark:text-black-600">No skins installed yet.</p>{/if}
+              </div>
+            {/if}
           {/if}
           </div>
         {/if}

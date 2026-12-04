@@ -1,6 +1,6 @@
 ---
 name: wick-ui-skins
-description: Use when someone asks to make, change, install, remove, pick or debug a wick SKIN — "buatkan skin tema taman", "make me a space theme for wick", "ganti tampilan wick jadi ...", "skin-ku tidak muncul", "hapus skin X". A skin is a folder (manifest.json + tokens.css/custom.css + image/font assets) layered over a built-in theme, installed per user (or globally by an admin) with no wick rebuild. Covers the folder rules, the palette variables, what the stylesheet checker refuses, installing through the ui_skins connector or /api/skins, and reading validation errors. Not for HTML artifacts in chat (wick-html-widget) and not for changing wick's own built-in themes.
+description: Use when someone asks to make, change, install, remove, pick or debug a wick SKIN — "buatkan skin tema taman", "make me a space theme for wick", "ganti tampilan wick jadi ...", "skin-ku tidak muncul", "hapus skin X". A skin is a folder (manifest.json + tokens.css/custom.css + image/font assets) layered over a built-in theme, installed per user (or globally by an admin) with no wick rebuild. Covers the folder rules, the palette variables, what the stylesheet checker refuses, installing through the built-in skins connector or /api/skins, and reading validation errors. Not for HTML artifacts in chat (wick-html-widget) and not for changing wick's own built-in themes.
 ---
 
 # wick skins
@@ -48,8 +48,8 @@ them; do not try to work around it.
 
 ## Install, pick, remove
 
-Prefer the `ui_skins` connector when it is available (`wick_get` it for the
-exact ops). Otherwise the REST API, as the signed-in user:
+Use the built-in `skins` connector (always there, no setup; `wick_get` it
+for the exact ops). Otherwise the REST API, as the signed-in user:
 
 | Step | Call |
 |---|---|
@@ -62,8 +62,8 @@ exact ops). Otherwise the REST API, as the signed-in user:
 Always validate first and fix every message in `errors` (a refused install
 answers `422` with the same list). Installing an existing key replaces it.
 
-To use it, the person picks the skin's label in the account menu's theme
-list (it is a normal theme choice: saved on the account, remembered on the
+To use it, the person picks the skin's label in the account menu's **Skin**
+row (it is a normal theme choice: saved on the account, remembered on the
 device, shown on the sign-in page when global).
 
 ## Debug "my skin does not show"

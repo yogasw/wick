@@ -36,9 +36,10 @@ skins. A user may keep up to 20 personal skins.
 
 ## Picking a skin
 
-Installed skins appear in the theme list of the account menu next to the
-built-in themes, grouped under their base theme's light/dark mode. Picking
-one is the same `POST /theme` as any theme, so the choice:
+The account menu has a **Skin** row under **Theme** whenever skins are on.
+It lists **Classic** (wick's own look, no skin) and every skin you can use,
+global and your own, the moment it is installed. Picking one is the same
+`POST /theme` as any theme, so the choice:
 
 - is saved on the account and follows you to every device,
 - is remembered on the device, so the **sign-in page** shows the last theme
@@ -166,17 +167,16 @@ Served files:
 - `/skins/me/<key>/skin.css`, `/skins/me/<key>/assets/<file>`: your own
   personal skin, `404` for anyone else
 
-## For agents: the `ui_skins` connector
+## For agents: the `skins` connector
 
-The `ui_skins` connector plugin (`plugins/connector/ui_skins`) wraps the API
-above so an agent can manage skins for the person it acts for:
-`skin_list`, `skin_get`, `skin_validate`, `skin_install`, `skin_remove`.
-`files` is the same path → content object, passed as a JSON string.
+`skins` is a built-in, fixed connector: it exists on every wick with no
+setup, like Notes or Tickets. It lets an agent manage skins for the person it
+acts for: `skin_list`, `skin_get`, `skin_validate`, `skin_install`,
+`skin_remove`. `files` is the same path → content object, passed as a JSON
+string.
 
-It calls `/api/skins` through the plugin Host API's Rest door **as the
-acting user**, so the same rules apply as in the browser. Reads use
-`rest.read` (on by default); install and remove use `rest.write`, which an
-admin allows once for this plugin under **Admin → Plugins**.
+It uses the same rules as the API: personal skins belong to the caller, and
+`scope: global` needs an admin.
 
 The built-in skill `wick-ui-skins` tells agents how to build a skin and what
 the checker refuses.
