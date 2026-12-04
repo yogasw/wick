@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"gorm.io/gorm"
 
 	connplugin "github.com/yogasw/wick/internal/connectors/plugin"
 	"github.com/yogasw/wick/internal/pkg/config"
@@ -20,6 +21,11 @@ import (
 
 // withPluginStore opens the DB and runs fn against a plugin StateStore.
 func withPluginStore(fn func(store *connplugin.StateStore) error) error {
+	return withPluginDB(func(db *gorm.DB) error { return fn(connplugin.NewStateStore(db)) })
+}
+
+// withPluginDB opens the app database for one CLI step and closes it.
+func withPluginDB(fn func(db *gorm.DB) error) error {
 	userconfig.ResolveDBPath(BuildAppName, "")
 	db := postgres.NewGORM(config.Load().Database)
 	defer func() {
@@ -27,7 +33,7 @@ func withPluginStore(fn func(store *connplugin.StateStore) error) error {
 			_ = sqlDB.Close()
 		}
 	}()
-	return fn(connplugin.NewStateStore(db))
+	return fn(db)
 }
 
 // installedPlugin is one plugin found on disk, with the kind folder it sits in.
@@ -95,7 +101,8 @@ func pluginSearchCmd() *cobra.Command {
 }
 
 func pluginInstallCmd() *cobra.Command {
-	return &cobra.Command{
+	var owner string
+	cmd := &cobra.Command{
 		Use:   "install <name|path|url>",
 		Short: "Install a plugin by registry name, or from a local path, archive, or URL",
 		Long: `Install a plugin. The kind in its plugin.json (connector, tool, job,
@@ -108,7 +115,10 @@ service) decides which plugins folder it lands in.
   <file>  a local .zip / .tar.gz archive
 
 The marketplace catalog is a plugins.json fetched raw from the wick repo's
-default branch; override its URL with WICK_PLUGIN_CATALOG.`,
+default branch; override its URL with WICK_PLUGIN_CATALOG.
+
+--owner <email|user id> makes a new tool personal to that person: it shows
+on their home only, until an admin shares it with filter tags.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			src := args[0]
@@ -144,10 +154,25 @@ default branch; override its URL with WICK_PLUGIN_CATALOG.`,
 					fmt.Fprintf(os.Stderr, "warning: could not record origin: %v\n", err)
 				}
 			}
+			if owner != "" && in.Kind == wickplugin.KindTool {
+				if err := withPluginDB(func(db *gorm.DB) error {
+					ok, err := source.ClaimTool(db, in.Key, owner)
+					if err == nil && ok {
+						fmt.Printf("tool %q is personal to %s until an admin shares it with tags\n", in.Key, owner)
+					} else if err == nil {
+						fmt.Printf("tool %q already has access settings (or %s is not a user); left as is\n", in.Key, owner)
+					}
+					return err
+				}); err != nil {
+					fmt.Fprintf(os.Stderr, "warning: could not set the owner: %v\n", err)
+				}
+			}
 			fmt.Println(installLoadHint(in.Kind, daemonRunning()))
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&owner, "owner", "", "make a new tool personal to this user (email or id)")
+	return cmd
 }
 
 func pluginListCmd() *cobra.Command {

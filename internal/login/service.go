@@ -573,7 +573,7 @@ func (s *Service) SetEmail(ctx context.Context, userID, newEmail string) error {
 }
 
 func (s *Service) CanAccessTool(ctx context.Context, user *entity.User, toolPath string, defaultVis entity.ToolVisibility) bool {
-	vis, disabled := s.repo.GetToolPerm(ctx, toolPath, defaultVis)
+	vis, disabled, owner := s.repo.GetToolPerm(ctx, toolPath, defaultVis)
 	if disabled {
 		// Disabled means hidden for everyone, admins included. Admins
 		// manage the flag from /admin/tools.
@@ -586,6 +586,15 @@ func (s *Service) CanAccessTool(ctx context.Context, user *entity.User, toolPath
 	// the user must carry at least one of them (admins bypass).
 	if user == nil || !user.Approved {
 		return false
+	}
+	if owner != "" {
+		// A personal plugin tool: its installer always sees it; anyone
+		// else, admins included, only once an admin shares it by tag.
+		if user.ID == owner {
+			return true
+		}
+		filterTagIDs := s.repo.GetToolFilterTagIDs(ctx, toolPath)
+		return len(filterTagIDs) > 0 && anyTagMatch(s.effectiveTagIDs(ctx, user.ID), filterTagIDs)
 	}
 	if user.IsAdmin() {
 		return true

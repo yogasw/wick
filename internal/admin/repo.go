@@ -326,6 +326,8 @@ type ToolPerm struct {
 	Visibility entity.ToolVisibility
 	Disabled   bool
 	TagIDs     []string
+	// Owner is the installer of a personal plugin tool, "" otherwise.
+	Owner string
 }
 
 func (r *repo) ListToolPerms(ctx context.Context, toolPaths []string) ([]*ToolPerm, error) {
@@ -350,7 +352,7 @@ func (r *repo) ListToolPerms(ctx context.Context, toolPaths []string) ([]*ToolPe
 		if !ok {
 			vis = entity.VisibilityPrivate
 		}
-		result[i] = &ToolPerm{Path: path, Visibility: vis, Disabled: p.Disabled, TagIDs: tagMap[path]}
+		result[i] = &ToolPerm{Path: path, Visibility: vis, Disabled: p.Disabled, TagIDs: tagMap[path], Owner: p.OwnerUserID}
 	}
 	return result, nil
 }

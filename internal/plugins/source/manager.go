@@ -421,6 +421,15 @@ func (m *Manager) record(ctx context.Context, in Installed, sourceID, origin, ac
 	m.DB.Model(&entity.PluginState{}).Where("key = ?", in.Key).
 		Updates(map[string]any{"source_id": sourceID, "available_version": "", "origin": origin})
 	m.audit(entity.PluginAudit{Actor: actor, Action: action, SourceID: sourceID, Key: in.Key, FromVersion: from, ToVersion: in.Version, ZipSHA256: in.ZipSHA256})
+	// A new tool shows up for its installer only, with no toggle to flip;
+	// an admin shares it later with filter tags.
+	if in.Kind == wickplugin.KindTool && from == "" {
+		if ok, err := ClaimTool(m.DB, in.Key, actor); err != nil {
+			log.Warn().Err(err).Str("key", in.Key).Msg("plugin: could not make the tool personal to its installer")
+		} else if ok {
+			m.audit(entity.PluginAudit{Actor: actor, Action: "claim", Key: in.Key, ToVersion: in.Version})
+		}
+	}
 	if m.OnInstalled != nil {
 		m.OnInstalled(ctx, in.Kind, in.Key)
 	}
