@@ -123,6 +123,11 @@ wick session, so it reads the same APIs the viewer could — install only
 screens you trust. `/?classic=1` always opens the classic home.
 `tokens.css` / `custom.css` are optional for an app skin.
 
+Write the screen as a small Svelte 5 app built with bun (`fe/` source,
+Vite library build into `app/app.js`), so it is split into components and
+can import wick's own front-end pieces; plain HTML/CSS/JS works too when
+the screen is simple. Only `manifest.json` and `app/` are installed.
+
 ### tokens.css
 
 When the skin is active, `<html>` carries its base theme's classes plus

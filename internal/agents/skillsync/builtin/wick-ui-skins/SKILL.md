@@ -33,6 +33,29 @@ repo. Read those instead of guessing; this file is the checklist.
 - Shape to copy: `manifest.json` + `app/index.html` + `app/app.js` (a Svelte
   or plain bundle built into `app/`).
 
+### Build it with Svelte + bun (default)
+
+An app skin is a small app, so write it as one unless the owner asks for
+plain files:
+
+- Source in `fe/` next to `app/`: Svelte 5 components (`src/App.svelte`,
+  `src/components/*.svelte`, `src/lib/*.ts`), one concern per file, so
+  pieces are imported and reused instead of one long HTML page.
+- Tooling is bun, never npm: `bun install`, `bun run build` (Vite with
+  `@sveltejs/vite-plugin-svelte`, library mode, IIFE, `outDir: "../app"`,
+  `emptyOutDir: false` so `index.html` stays). On a shared host run the
+  build through the host's build queue.
+- Reuse wick's own front-end packages through a Vite alias to the wick
+  source (e.g. the living avatar) and link `/public/css/app.css` in
+  `app/index.html` so wick components render at their real size.
+- `app/index.html` stays tiny: the stylesheet, a mount element with data
+  attributes (API paths), and `<script src="app.js">`.
+- Install only `manifest.json` + `app/` (the built output); `fe/` is the
+  source and is kept in the owner's repo, not shipped.
+
+Plain HTML/CSS/JS is still fine when the owner asks for it or the screen
+is a single static page: same folder rules, just no build step.
+
 ## Make a skin
 
 1. Copy the `space` example's shape:
