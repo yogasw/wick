@@ -370,14 +370,26 @@ func (m Manifest) ValidateHostAccess() error {
 // (/manager/api/plugins..., plugin-sources, plugin-audit, service-plugins
 // and the host access pages under them). A plugin must not install,
 // replace or re-permission plugins, itself included.
+//
+// One exception: /manager/api/user-plugins, the caller-scoped API that
+// installs a PERSONAL tool plugin for the person the call acts for (the
+// plugin_manager connector). It cannot touch admin installs, sources or
+// permissions, and declaring it is still a host resource an admin approves.
 func RestPathReserved(p string) bool {
 	rest, ok := strings.CutPrefix(p, "/manager/api/")
 	if !ok {
 		return false
 	}
 	seg, _, _ := strings.Cut(rest, "/")
+	if seg == UserPluginsSegment {
+		return false
+	}
 	return strings.Contains(seg, "plugin") || strings.Contains(seg, "*")
 }
+
+// UserPluginsSegment is the one plugin-management path segment a plugin may
+// declare: see RestPathReserved.
+const UserPluginsSegment = "user-plugins"
 
 func validateRestPath(p string) error {
 	if !strings.HasPrefix(p, "/api/") && !strings.HasPrefix(p, "/manager/api/") {
