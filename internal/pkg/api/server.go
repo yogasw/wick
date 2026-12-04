@@ -3518,8 +3518,8 @@ func NewServer() *Server {
 	// Auth routes: /auth/login, /auth/callback, /auth/logout, /auth/pending
 	authHandler.Register(r, authMidd)
 
-	// Skins: user-installable stylesheets over a built-in theme. Off until
-	// an admin turns on ui_skins_enabled; with it off the theme pickers and
+	// Skins: user-installable stylesheets over a built-in theme. Served while
+	// ui_skins_enabled is on (the default); with it off the theme pickers and
 	// every page render exactly as before.
 	skinStore := skins.NewStore(filepath.Join(connplugin.RootDir(), "skins"), func() bool {
 		return configsSvc.Get(configs.KeyUISkinsEnabled) == "true"

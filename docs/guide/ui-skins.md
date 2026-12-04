@@ -11,12 +11,10 @@ effects; it cannot run script or load anything from outside its own folder.
 That is what lets every user install their own skins without an admin
 approving them.
 
-## Turning skins on
+## Turning skins off
 
-Skins are off by default. An admin enables them in **Admin → Configs**:
-`ui_skins_enabled = true`.
-
-While it is off:
+Skins are on by default (`ui_skins_enabled = true`). An admin can switch
+them off in **Admin → Configs**. While it is off:
 
 - the theme pickers show only the built-in themes,
 - a user who had picked a skin sees that skin's base theme,
@@ -187,7 +185,7 @@ the checker refuses.
 
 | Symptom | Check |
 |---|---|
-| Skin not in the picker | `ui_skins_enabled` on? `GET /api/skins` → is it `valid`? Read `errors`. |
+| Skin not in the picker | `ui_skins_enabled` still on? `GET /api/skins` → is it `valid`? Read `errors`. |
 | Picked a skin, page looks like the base theme | The skin was removed, broke, or skins were turned off. |
 | Background image missing | The file must be under `assets/` and referenced as `url(assets/<file>)`; SVG is not allowed. |
 | `415` on install | Send `Content-Type: application/json`. |

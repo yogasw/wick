@@ -8,7 +8,7 @@ All notable changes to Wick are documented here.
 
 ### Added
 
-*   **Skins:** Users can install personal skins (a manifest, a checked stylesheet and image/font assets layered over a built-in theme) and pick them from the account menu's theme list; admins can install global skins for everyone. Off by default behind `ui_skins_enabled`. Includes the `/api/skins` API, a stylesheet checker that refuses imports, external URLs and script hooks, an example skin in `plugins/skin/space`, and the [Skins](/guide/ui-skins) guide.
+*   **Skins:** Users can install personal skins (a manifest, a checked stylesheet and image/font assets layered over a built-in theme) and pick them from the account menu's theme list; admins can install global skins for everyone. On by default; `ui_skins_enabled` switches every skin off at once. Includes the `/api/skins` API, a stylesheet checker that refuses imports, external URLs and script hooks, an example skin in `plugins/skin/space`, and the [Skins](/guide/ui-skins) guide.
 
 ---
 

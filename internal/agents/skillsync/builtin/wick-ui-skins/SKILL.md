@@ -12,8 +12,8 @@ repo. Read those instead of guessing; this file is the checklist.
 
 ## Before you start
 
-- Skins must be enabled: config `ui_skins_enabled = true`. If the list call
-  says `enabled: false`, tell the person an admin has to turn it on.
+- Skins are on by default. If the list call says `enabled: false`, an admin
+  switched them off (`ui_skins_enabled`); tell the person.
 - Personal skins belong to the person you act for. Never try to install into
   or remove someone else's skin; the API ignores any owner you pass anyway.
 - Global skins need an admin. If the caller is not one, install it as a

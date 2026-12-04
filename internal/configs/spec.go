@@ -156,8 +156,8 @@ func appDefaults() []entity.Config {
 		{
 			Key:         KeyUISkinsEnabled,
 			Type:        "bool",
-			Value:       "false",
-			Description: "Let users install and pick skins (custom stylesheets over a built-in theme) under Account → theme. Off: skins are hidden and every page uses the built-in themes only.",
+			Value:       "true",
+			Description: "Let users install and pick skins (custom stylesheets over a built-in theme) under Account → theme. Turn off to hide every skin at once: pages then use the built-in themes only.",
 		},
 		{
 			Key:         KeyConfigGroupsCollapsed,
