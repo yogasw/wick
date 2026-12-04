@@ -392,3 +392,17 @@ func TestStripSystemReminder(t *testing.T) {
 		}
 	}
 }
+
+// A --resume the provider could not find is handled by the pool (fresh
+// restart + its own notice); the raw stderr must not also surface as a
+// crash banner. A real crash still does.
+func TestExitChatMessageSkipsResumeNotFound(t *testing.T) {
+	lost := ExitDetail{Reason: ExitError, StderrTail: "No conversation found with session ID: 00000000-aaaa"}
+	if got := exitChatMessage(lost); got != "" {
+		t.Fatalf("exitChatMessage(resume not found) = %q, want empty", got)
+	}
+	crash := ExitDetail{Reason: ExitError, StderrTail: "panic: boom"}
+	if got := exitChatMessage(crash); got == "" {
+		t.Fatal("exitChatMessage(real crash) = empty, want the banner")
+	}
+}

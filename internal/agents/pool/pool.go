@@ -3319,8 +3319,9 @@ func (p *Pool) HandleExitOutcome(sessionID, agentName string, reason provider.Ex
 func (p *Pool) handleExit(sessionID, agentName string, reason provider.ExitReason, reasonDetail string) bool {
 	// ExitClean too: omp RPC / opencode report a missing resume as the
 	// turn's own error and exit clean, so the flag, not stderr, says so.
+	resumeLost := false
 	if reason == provider.ExitError || reason == provider.ExitClean {
-		p.healStaleResume(sessionID, agentName)
+		resumeLost = p.healStaleResume(sessionID, agentName)
 	}
 	if reason == provider.ExitClean || reason == provider.ExitRespawn {
 		p.mu.Lock()
@@ -3382,8 +3383,37 @@ func (p *Pool) handleExit(sessionID, agentName string, reason provider.ExitReaso
 	// restart and tell the agent what happened. Ordered after
 	// onAgentExit so the restart competes for a free slot like any other
 	// spawn rather than racing the one it just vacated.
+	if resumeLost && reason == provider.ExitError {
+		// Not a crash: the provider no longer had the conversation and
+		// healStaleResume already cleared the id and told the person.
+		// Restart fresh with a notice that says so, instead of the crash
+		// notice ("your conversation is intact") and without spending the
+		// crash budget on it.
+		return p.restartAfterResumeLost(sessionID, agentName)
+	}
 	return p.recoverFromExit(sessionID, agentName, reason, reasonDetail)
 }
+
+// restartAfterResumeLost starts the agent again after a --resume spawn
+// died because the provider could not find the conversation. The id is
+// already cleared, so this spawn is fresh; the notice tells the agent its
+// memory is gone rather than intact.
+func (p *Pool) restartAfterResumeLost(sessionID, agentName string) bool {
+	log.Warn().
+		Str("component", "pool").
+		Str("session", sessionID).
+		Str("agent", agentName).
+		Msg("pool.recover: resume id not found by the provider; restarting fresh")
+	p.notifySession(sessionID, agentName, ResumeLostAgentNotice)
+	return true
+}
+
+// ResumeLostAgentNotice is what a freshly restarted agent reads after its
+// earlier conversation could not be resumed.
+const ResumeLostAgentNotice = "[system] Your earlier conversation in this session could not be resumed " +
+	"(the provider no longer has it), so you were started fresh and do not remember earlier turns. " +
+	"Nothing crashed in your work. If the person's last request is not in front of you, " +
+	"say briefly that the earlier context was lost and ask them to resend it; do not guess what it was."
 
 // recoverFromExit restarts an agent that died for no stated reason, and
 // leaves the session an explanation either way.
@@ -3658,33 +3688,35 @@ func (p *Pool) notifySession(sessionID, agentName, msg string) {
 
 // healStaleResume clears the CLI session id when a --resume spawn failed
 // because the CLI couldn't find the conversation, so the next is fresh.
-func (p *Pool) healStaleResume(sessionID, agentName string) {
+// Reports whether it cleared one.
+func (p *Pool) healStaleResume(sessionID, agentName string) bool {
 	p.mu.Lock()
 	entry, ok := p.active[sessionKey(sessionID, agentName)]
 	p.mu.Unlock()
 	if !ok || entry.agent == nil {
-		return
+		return false
 	}
 	// A turn that already reported the missing conversation in-band, or
 	// a --resume spawn that died saying so on stderr.
 	if !entry.agent.TakeResumeLost() {
 		if entry.agent.SpawnResumeID() == "" {
-			return // fresh spawn — nothing stale to clear
+			return false // fresh spawn — nothing stale to clear
 		}
 		if !provider.IsResumeNotFound(entry.agent.StderrTail()) {
-			return
+			return false
 		}
 	}
 	if err := session.SetCLISessionID(p.cfg.Layout, sessionID, agentName, ""); err != nil {
 		log.Warn().Str("session", sessionID).Str("agent", agentName).Err(err).
 			Msg("pool: failed clearing stale resume id")
-		return
+		return false
 	}
 	log.Info().Str("session", sessionID).Str("agent", agentName).
 		Msg("pool: cleared stale CLI resume id (No conversation found) — next spawn starts fresh")
 	// Never a silent drop: the user reads that the conversation restarts.
 	// Off the exit path: the entry is still being torn down here.
 	go p.noticeNotify(sessionID, agentName, ResumeDroppedNotice, errResumeDropped)
+	return true
 }
 
 // ResumeDroppedNotice is what the user reads when healStaleResume drops a

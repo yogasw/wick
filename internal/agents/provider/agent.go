@@ -2070,7 +2070,10 @@ func exitChatMessage(d ExitDetail) string {
 	// idle-kill between turns injected a spurious turn, dropping later turns
 	// and wedging the queue). The idle/stop REASON stays in the spawn log via
 	// ExitDetail.ReasonDetail (Recent Spawns), so a kill is never truly silent.
-	if d.Reason == ExitError && d.StderrTail != "" {
+	// A --resume the provider could not find is not a crash: the pool
+	// clears the id, restarts fresh and posts its own notice, so the raw
+	// stderr would only repeat it as an alarming error banner.
+	if d.Reason == ExitError && d.StderrTail != "" && !IsResumeNotFound(d.StderrTail) {
 		return "Agent process exited abnormally:\n" + d.StderrTail
 	}
 	return ""
