@@ -473,5 +473,16 @@
       "linux/amd64": "https://github.com/yogasw/wick/releases/download/tailscale/v0.1.0/tailscale-0.1.0-linux-amd64.zip",
       "linux/arm64": "https://github.com/yogasw/wick/releases/download/tailscale/v0.1.0/tailscale-0.1.0-linux-arm64.zip"
     }
+  },
+  {
+    "key": "tunnel",
+    "name": "Tunnel",
+    "description": "Configure, start and monitor OpenAI and Cloudflare tunnels from Wick.",
+    "version": "0.1.0",
+    "kind": "tool",
+    "assets": {
+      "linux/amd64": "https://github.com/yogasw/wick/releases/download/tunnel/v0.1.0/tunnel-0.1.0-linux-amd64.zip",
+      "linux/arm64": "https://github.com/yogasw/wick/releases/download/tunnel/v0.1.0/tunnel-0.1.0-linux-arm64.zip"
+    }
   }
 ]
