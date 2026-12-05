@@ -1,0 +1,21 @@
+# Tunnel tool
+
+The Tunnel tool keeps OpenAI Secure MCP Tunnel and Cloudflare Tunnel clients under Wick's keep-warm tool process. Open the tool as an admin to configure providers, install their official clients, and start/stop them. Enabled providers are reconciled after Wick starts the keep-warm plugin and when the tool UI is opened. An explicit Stop is remembered until Start is pressed or the provider is disabled and re-enabled.
+
+## OpenAI Secure MCP Tunnel
+
+1. Create a tunnel in OpenAI Platform and copy its tunnel ID and Runtime API key. The key is passed only to the local `tunnel-client` process through its environment.
+2. Set the Wick MCP URL reachable from this host, such as `http://127.0.0.1:8080`. The tool appends `/mcp` automatically.
+3. If the Wick MCP listener is protected by a personal access token, enter it in Optional Wick PAT. This is separate from the OpenAI tunnel key.
+4. Save and enable the provider. The status panel checks the client's readiness endpoint; it does not claim an MCP tool call succeeded.
+5. In ChatGPT, add the custom MCP server using the tunnel connection and the same tunnel ID. OAuth and Wick PAT authentication are independent.
+
+## Cloudflare Tunnel
+
+Paste a remotely managed named-tunnel token, enable the provider and save. The tool checks Cloudflare's local readiness endpoint.
+
+## Installation and support
+
+The Install / update client buttons download official provider release assets, verify the published SHA-256 digest, then atomically select the installed version. Installed binaries and provider data are stored under the Wick plugin data directory. A compatible `tunnel-client` or `cloudflared` found on PATH may be used when no managed client is installed. Automatic downloads require an official release for the host OS and architecture; Android/Termux may need a package-managed binary on PATH.
+
+Wick supervises the child processes and restarts unexpected exits with a delay. On Linux, an already-active `tunnel-client.service` or `cloudflared.service` is detected and Wick avoids starting a duplicate. Termux does not require systemd. The connector catalog shown in the tool is Wick's connector-definition catalog; it is separate from provider tunnel readiness and does not prove that ChatGPT can invoke a tool.
