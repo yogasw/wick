@@ -62,7 +62,7 @@ func apiSessionListen(c *tool.Ctx) {
 		return
 	}
 	if globalChannels == nil {
-		c.JSON(http.StatusNotFound, map[string]string{"error": "no channels"})
+		listenNotApplicable(c, "no channels")
 		return
 	}
 	req := agentchannels.ListenRequest{Action: "status"}
@@ -89,10 +89,22 @@ func apiSessionListen(c *tool.Ctx) {
 	}
 	out, err := globalChannels.ThreadListen(id, req)
 	if err != nil {
-		c.JSON(http.StatusNotFound, map[string]string{"error": err.Error()})
+		listenNotApplicable(c, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, out)
+}
+
+// listenNotApplicable answers a session that has no Slack listen state (a
+// direct message, a web chat). A read answers 200 {applicable:false}, so a
+// page that asks on every chat does not fill the browser console with 404s;
+// a write keeps the 404, there is nothing to change.
+func listenNotApplicable(c *tool.Ctx, reason string) {
+	if c.R.Method == http.MethodGet {
+		c.JSON(http.StatusOK, map[string]any{"applicable": false, "reason": reason})
+		return
+	}
+	c.JSON(http.StatusNotFound, map[string]string{"error": reason})
 }
 
 // sessionReplyMode is POST /api/sessions/{id}/listen {action: "mode"}: the

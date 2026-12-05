@@ -4,6 +4,8 @@ import { apiGetE, apiPostE } from "@wick-fe/common-api";
    (api_listen.go). A session that is no Slack channel thread answers 404:
    the chip stays hidden. */
 export type ListenState = {
+  /** false: the session is no Slack channel thread (a read answers 200, not 404). */
+  applicable?: boolean;
   listening: boolean;
   channel_id: string;
   thread_ts: string;
