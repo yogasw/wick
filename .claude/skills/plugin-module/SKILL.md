@@ -373,3 +373,12 @@ no-dlv round-trip test first**, don't debug through the UI.
 - Build-to-lab scripts must resolve the lab home from `USERPROFILE`, not `$HOME`:
   the VSCode task shell is msys2/zsh whose `$HOME` (`/home/<user>`) is a
   DIFFERENT folder than `C:\Users\<user>` the Windows binary scans.
+
+## Standalone MCP
+
+A connector executable built through `plugin.Serve` accepts `--stdio` or
+`--port 8080 --auth` as its first arguments. Supply connector settings with
+`--config <file.json>`. HTTP listens on loopback at `/mcp` and requires
+`WICK_PLUGIN_MCP_TOKEN` as a bearer token. Enable a destructive operation
+explicitly with `--allow-destructive <key>`. Install the same release ZIP
+in Wick to use its usual plugin runtime.

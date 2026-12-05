@@ -233,3 +233,12 @@ Service plugin config is edited on its admin page; there is no MCP operation for
 - **Process isolation** — a plugin crash cannot take down the core.
 
 Installing a plugin runs third-party native code. Recommend only trusted plugins, and `WICK_PLUGIN_REQUIRE_SIGNATURE=1` in production.
+
+## Standalone MCP
+
+A connector executable built through `plugin.Serve` accepts `--stdio` or
+`--port 8080 --auth` as its first arguments. Supply connector settings with
+`--config <file.json>`. HTTP listens on loopback at `/mcp` and requires
+`WICK_PLUGIN_MCP_TOKEN` as a bearer token. Enable a destructive operation
+explicitly with `--allow-destructive <key>`. Install the same release ZIP
+in Wick to use its usual plugin runtime.
