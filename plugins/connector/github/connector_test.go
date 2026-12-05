@@ -143,7 +143,7 @@ func TestOperations(t *testing.T) {
 	for _, c := range Operations() {
 		ops = append(ops, c.Ops...)
 	}
-	assert.Len(t, ops, 66)
+	assert.Len(t, ops, 67)
 	keys := make([]string, len(ops))
 	for i, op := range ops {
 		keys[i] = op.Key
@@ -154,7 +154,7 @@ func TestOperations(t *testing.T) {
 		"get_repo", "list_branches", "list_commits", "list_forks", "create_fork",
 		"list_stargazers", "star_repo", "unstar_repo",
 		"get_issue", "update_issue", "list_issue_comments",
-		"get_pr", "list_pr_files", "update_pr",
+		"get_pr", "list_pr_files", "update_pr", "set_pr_draft",
 		"list_releases", "get_latest_release", "get_release", "create_release", "update_release", "delete_release",
 		"list_tags", "get_me",
 		"update_comment", "delete_comment",
@@ -1135,4 +1135,74 @@ func TestGetJobLogRejectsBadPattern(t *testing.T) {
 	)
 	_, err := getJobLog(c)
 	require.Error(t, err)
+}
+
+func TestSetPRDraftMarksReady(t *testing.T) {
+	var gql map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/repos/octocat/hello/pulls/7":
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 7, "node_id": "PR_node"})
+		case r.Method == "POST" && r.URL.Path == "/graphql":
+			_ = json.NewDecoder(r.Body).Decode(&gql)
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"markPullRequestReadyForReview": map[string]any{"pullRequest": map[string]any{"number": 7, "isDraft": false}},
+			}})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	c := newCtx(
+		map[string]string{"base_url": srv.URL, "token": "ghp_test"},
+		map[string]string{"owner": "octocat", "repo": "hello", "number": "7"},
+	)
+	result, err := setPRDraft(c)
+	require.NoError(t, err)
+	assert.Contains(t, gql["query"], "markPullRequestReadyForReview")
+	assert.Equal(t, "PR_node", gql["variables"].(map[string]any)["id"])
+	m := result.(map[string]any)
+	assert.Equal(t, false, m["is_draft"])
+}
+
+func TestSetPRDraftConvertsToDraftAndReportsGraphQLErrors(t *testing.T) {
+	var query string
+	fail := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == "GET" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"node_id": "PR_node"})
+			return
+		}
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		query, _ = req["query"].(string)
+		if fail {
+			_ = json.NewEncoder(w).Encode(map[string]any{"errors": []any{map[string]any{"message": "not allowed"}}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"convertPullRequestToDraft": map[string]any{"pullRequest": map[string]any{"number": 3, "isDraft": true}},
+		}})
+	}))
+	t.Cleanup(srv.Close)
+
+	in := map[string]string{"owner": "o", "repo": "r", "number": "3", "draft": "true"}
+	cfg := map[string]string{"base_url": srv.URL, "token": "ghp_test"}
+	result, err := setPRDraft(newCtx(cfg, in))
+	require.NoError(t, err)
+	assert.Contains(t, query, "convertPullRequestToDraft")
+	assert.Equal(t, true, result.(map[string]any)["is_draft"])
+
+	fail = true
+	_, err = setPRDraft(newCtx(cfg, in))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not allowed")
+}
+
+func TestGraphQLURLFollowsTheBaseURL(t *testing.T) {
+	assert.Equal(t, "https://api.github.com/graphql", graphqlURL(newCtx(nil, nil)))
+	assert.Equal(t, "https://ghe.example.com/api/graphql", graphqlURL(newCtx(map[string]string{"base_url": "https://ghe.example.com/api/v3/"}, nil)))
 }
