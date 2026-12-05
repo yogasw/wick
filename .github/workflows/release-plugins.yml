@@ -347,6 +347,26 @@ jobs:
           # repo resolves the release without the catalog.
           wick plugin index --dir bin --key "${{ matrix.name }}" --out bin/plugins.json
 
+      - name: Prepare standalone FreeCAD executables
+        if: steps.ver.outputs.skip == 'false' && matrix.kind == 'connector' && matrix.name == 'freecad_mcp'
+        id: standalone
+        working-directory: plugins/bin
+        run: |
+          set -euo pipefail
+          echo 'files<<EOF' >> "$GITHUB_OUTPUT"
+          for archive in freecad_mcp-*.zip; do
+            stem=${archive%.zip}
+            member=freecad_mcp
+            if [[ "$stem" == *-windows-* ]]; then
+              member=freecad_mcp.exe
+              stem="$stem.exe"
+            fi
+            unzip -p "$archive" "$member" > "$stem"
+            chmod +x "$stem"
+            echo "plugins/bin/$stem" >> "$GITHUB_OUTPUT"
+          done
+          echo EOF >> "$GITHUB_OUTPUT"
+
       # On the normal path this CREATES the "<name>/v<ver>" release. On a forced
       # re-release the tag already exists, so softprops UPDATES that release
       # instead: same-name zips are replaced, new-arch zips are added — nothing
@@ -360,6 +380,7 @@ jobs:
           files: |
             plugins/bin/${{ matrix.name }}-*.zip
             plugins/bin/plugins.json
+            ${{ steps.standalone.outputs.files }}
           fail_on_unmatched_files: true
           # Plugins share this repo's Releases with the core wick binary. Without
           # this, the most recent release (often a plugin) steals the "Latest"

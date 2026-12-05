@@ -202,6 +202,7 @@
         "bitbucket",
         "github",
         "google_workspace",
+        "freecad_mcp",
         "httpbin",
         "loki",
         "notion",

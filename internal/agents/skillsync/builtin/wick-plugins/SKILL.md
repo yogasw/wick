@@ -233,3 +233,10 @@ Service plugin config is edited on its admin page; there is no MCP operation for
 - **Process isolation** — a plugin crash cannot take down the core.
 
 Installing a plugin runs third-party native code. Recommend only trusted plugins, and `WICK_PLUGIN_REQUIRE_SIGNATURE=1` in production.
+
+## FreeCAD MCP
+
+Install the release ZIP in Wick. For standalone use, download the executable
+for your OS and run it with `--stdio` or `--port 8080 --auth`. The executable
+requires upstream FreeCAD MCP and FreeCAD on the host. See the [FreeCAD
+connector setup](https://github.com/yogasw/wick/tree/develop/plugins/connector/freecad_mcp).

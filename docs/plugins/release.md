@@ -81,3 +81,12 @@ public key reject unsigned or wrongly signed releases.
 - The plugins repo must depend on a released `github.com/yogasw/wick` that
   contains the plugin SDK (`pkg/plugin`, `pkg/plugin/toolplugin`,
   `pkg/service`); local `replace` lines do not work in CI.
+
+## FreeCAD MCP executable
+
+The FreeCAD connector's release ZIP contains `freecad_mcp` (`freecad_mcp.exe`
+on Windows). GitHub also lists the same executable as a separate download for
+each release target. Install the ZIP in Wick or run the executable with
+`--stdio` or `--port 8080 --auth`. See the
+[FreeCAD setup guide](https://github.com/yogasw/wick/tree/develop/plugins/connector/freecad_mcp)
+for backend prerequisites and JSON settings.

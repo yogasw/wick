@@ -373,3 +373,10 @@ no-dlv round-trip test first**, don't debug through the UI.
 - Build-to-lab scripts must resolve the lab home from `USERPROFILE`, not `$HOME`:
   the VSCode task shell is msys2/zsh whose `$HOME` (`/home/<user>`) is a
   DIFFERENT folder than `C:\Users\<user>` the Windows binary scans.
+
+## FreeCAD MCP
+
+Install the release ZIP in Wick. For standalone use, download the executable
+for your OS and run it with `--stdio` or `--port 8080 --auth`. The executable
+requires upstream FreeCAD MCP and FreeCAD on the host. See the [FreeCAD
+connector setup](https://github.com/yogasw/wick/tree/develop/plugins/connector/freecad_mcp).
