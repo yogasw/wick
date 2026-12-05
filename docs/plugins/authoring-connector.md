@@ -188,3 +188,32 @@ An operation can call back into wick with `wickplugin.Host(c.Context())` — loo
 ## Release
 
 Bump `VERSION` and follow [Release](./release.md).
+
+## Run the connector binary as an MCP server
+
+A connector built with the current SDK and started by `plugin.Serve` can
+also serve MCP directly. Extract its executable from the plugin release ZIP.
+For a local MCP client, set the executable as its command and pass `--stdio`
+as its first argument.
+
+```sh
+./my_connector --stdio --config connector.json
+
+export WICK_PLUGIN_MCP_TOKEN='replace-with-your-token'
+./my_connector --port 8080 --auth --config connector.json
+```
+
+HTTP mode serves Streamable HTTP at `http://127.0.0.1:8080/mcp`. Clients send
+`Authorization: Bearer <token>`. A remote client needs a TLS proxy in front
+of this loopback listener.
+
+The config file is a JSON object keyed by the connector's declared settings,
+for example `{"base_url":"https://example.com"}`. You can omit the file if
+the defaults cover all required settings. The standalone process uses these
+settings for every request. Wick account sessions, Host API and instance
+configuration are available through the installed plugin path.
+
+Each eligible operation appears as its own MCP tool. Operations marked
+destructive require `--allow-destructive <key>` on the command line. Repeat the
+flag for each operation you intend to expose. Values marked secret or passed
+through the connector's masking helpers are redacted in MCP responses.

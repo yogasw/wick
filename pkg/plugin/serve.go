@@ -45,7 +45,8 @@ func DumpManifest(mod connector.Module) ([]byte, error) {
 // Serve is the entire main() of a connector plugin binary. Call it with the
 // module the binary wraps. When invoked with --dump-manifest it prints the
 // manifest JSON and exits (used by `make plugins` / CI); otherwise it serves
-// the gRPC plugin and blocks until the host disconnects.
+// the gRPC plugin and blocks until the host disconnects. Start with --stdio
+// or --port to expose this module as a standalone MCP server.
 func Serve(mod connector.Module) {
 	// Connector binaries run as native child processes. Configure DNS and the
 	// Termux CA bundle before any connector can make an outbound request. Other
@@ -59,6 +60,13 @@ func Serve(mod connector.Module) {
 	// against a local or admin-approved config). See runop.go.
 	if hasRunOpFlag(args) {
 		os.Exit(RunOpMain(mod, args, os.Stdout, os.Stderr))
+	}
+	if isStandaloneMCP(args) {
+		if err := serveStandaloneMCP(mod, args); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
 	}
 	dump := false
 	signKey := ""
