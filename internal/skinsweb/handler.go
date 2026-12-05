@@ -25,6 +25,7 @@ import (
 	"github.com/yogasw/wick/internal/login"
 	"github.com/yogasw/wick/internal/pkg/skins"
 	"github.com/yogasw/wick/internal/pkg/ui"
+	"github.com/yogasw/wick/internal/skinstate"
 )
 
 // maxBody caps an install request: the skin limit plus base64 overhead.
@@ -33,6 +34,9 @@ const maxBody = skins.MaxTotalBytes*4/3 + 1<<20
 // Handler serves the skin routes.
 type Handler struct {
 	Store *skins.Store
+	// State stores per-user app state and its live feed. Nil leaves the
+	// /api/skins/state routes unmounted.
+	State *skinstate.Store
 }
 
 // Mux is the subset of http.ServeMux used, so tests can pass their own.
@@ -54,6 +58,9 @@ func (h *Handler) Register(r Mux) {
 	r.HandleFunc("POST /api/skins/validate", h.validate)
 	r.HandleFunc("POST /api/skins", h.install)
 	r.HandleFunc("DELETE /api/skins/{scope}/{key}", h.remove)
+	if h.State != nil {
+		h.registerState(r)
+	}
 }
 
 // skinFor resolves the skin a serving request refers to. Personal skins are

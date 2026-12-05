@@ -105,6 +105,7 @@ var migratedModels = []any{
 	&entity.PluginHostPermission{},
 	&entity.PluginHostCall{},
 	&entity.ConnectorState{},
+	&entity.SkinState{},
 	&entity.ScheduledMessage{},
 	&entity.ScheduleLease{},
 	// Multi-agent sub-agent delegation — see

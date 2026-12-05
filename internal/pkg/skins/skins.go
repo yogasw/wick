@@ -143,6 +143,9 @@ func validKey(k string) bool            { return keyRe.MatchString(k) }
 func validOwner(o string) bool          { return ownerRe.MatchString(o) }
 func skinErr(f string, a ...any) string { return fmt.Sprintf(f, a...) }
 
+// ValidKey reports whether k is a well-formed skin key.
+func ValidKey(k string) bool { return validKey(k) }
+
 // ParseID splits a skin theme id into scope, owner and key.
 func ParseID(id string) (scope, owner, key string, ok bool) {
 	switch {

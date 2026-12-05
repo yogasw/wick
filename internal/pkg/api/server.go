@@ -131,6 +131,7 @@ import (
 	pluginsource "github.com/yogasw/wick/internal/plugins/source"
 	"github.com/yogasw/wick/internal/processctl"
 	serviceplugin "github.com/yogasw/wick/internal/services/plugin"
+	"github.com/yogasw/wick/internal/skinstate"
 	"github.com/yogasw/wick/internal/skinsweb"
 	"github.com/yogasw/wick/internal/sso"
 	"github.com/yogasw/wick/internal/startupscript"
@@ -3526,7 +3527,7 @@ func NewServer() *Server {
 	authHandler.Register(r, authMidd)
 
 	// Skins (store built before the connector bootstrap, see skinStore).
-	skinWeb := &skinsweb.Handler{Store: skinStore}
+	skinWeb := &skinsweb.Handler{Store: skinStore, State: skinstate.NewStore(db)}
 	skinWeb.Register(r)
 	homeHandler.SetAppHome(skinWeb.ServeHome)
 
