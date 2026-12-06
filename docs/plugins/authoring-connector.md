@@ -226,6 +226,15 @@ destructive require `--allow-destructive <key>` on the command line. Repeat the
 flag for each operation you intend to expose. Values marked secret or passed
 through the connector's masking helpers are redacted in MCP responses.
 
+When launched directly without arguments, a connector starts standalone MCP using
+its saved profile. Set `"full_access": true` in that profile to expose every
+visible operation, including destructive operations, to clients authenticated
+against that endpoint. Use `"blocked_operations": ["operation_key"]` to exclude
+specific operations from both discovery and execution. This is an endpoint-wide
+policy. Operations that dispatch their own subcommands, such as generic
+dispatchers, must enforce their own restrictions. Existing profiles keep the
+current destructive-operation opt-in behavior until full access is enabled.
+
 ### Start HTTP MCP with saved defaults
 
 Run `./my_connector --mcp` for a loopback listener on port 8765 with a generated bearer token.

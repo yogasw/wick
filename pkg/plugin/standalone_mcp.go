@@ -151,13 +151,16 @@ func serveStandaloneMCP(mod connector.Module, args []string) error {
 	if err != nil {
 		return err
 	}
-	server, err := standaloneServer(mod, cfg, o.allowed)
-	if err != nil {
-		return err
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	newServer := func(profile standaloneProfile) (*mcp.Server, error) {
+		return standaloneServerWithPolicy(mod, cfg, o.allowed, profile.FullAccess, profile.BlockedOperations)
+	}
 	if o.stdio {
+		server, err := newServer(standaloneProfile{})
+		if err != nil {
+			return err
+		}
 		return server.Run(ctx, &mcp.StdioTransport{})
 	}
 	var profile standaloneProfile
@@ -169,7 +172,7 @@ func serveStandaloneMCP(mod connector.Module, args []string) error {
 		}
 		fmt.Fprintf(os.Stderr, "MCP config: %s\n", path)
 		if o.quick {
-			return watchMCPProfile(ctx, mod.Meta.Key, server, o, path)
+			return watchMCPProfile(ctx, mod.Meta.Key, newServer, o, path)
 		}
 		if profile.ClientSecret == "" {
 			var saved mcpOAuthKey
@@ -177,6 +180,10 @@ func serveStandaloneMCP(mod connector.Module, args []string) error {
 				o.profileSecret = saved.Secret
 			}
 		}
+	}
+	server, err := newServer(standaloneProfile{})
+	if err != nil {
+		return err
 	}
 	endpoint, err := configureMCPEndpoint(mod.Meta.Key, server, o, profile, os.Stderr)
 	if err != nil {
@@ -324,6 +331,15 @@ func standaloneConfig(mod connector.Module, path string) (map[string]string, err
 }
 
 func standaloneServer(mod connector.Module, cfg map[string]string, allowed map[string]bool) (*mcp.Server, error) {
+	return standaloneServerWithPolicy(mod, cfg, allowed, false, nil)
+}
+
+func standaloneServerWithPolicy(mod connector.Module, cfg map[string]string, allowed map[string]bool, fullAccess bool, blockedOperations []string) (*mcp.Server, error) {
+	blocked := make(map[string]bool, len(blockedOperations))
+	for _, key := range blockedOperations {
+		blocked[key] = true
+	}
+
 	if err := connector.ValidateModule(mod); err != nil {
 		return nil, err
 	}
@@ -345,7 +361,7 @@ func standaloneServer(mod connector.Module, cfg map[string]string, allowed map[s
 	})
 	for _, op := range operations {
 		if op.Execute == nil || op.ConfigOnly || !connector.OpVisible(op, cfg) ||
-			(op.Destructive && !allowed[op.Key]) {
+			blocked[op.Key] || (op.Destructive && !fullAccess && !allowed[op.Key]) {
 			continue
 		}
 		server.AddTool(&mcp.Tool{
