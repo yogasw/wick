@@ -26,11 +26,11 @@ import (
 func RunningTarget(p Paths, appName string) (string, int, error) {
 	pid := ServiceMainPID(appName)
 	if pid <= 0 {
-		filePID, _, err := readPID(p.PIDFile)
+		var err error
+		pid, _, err = servingPID(p)
 		if err != nil {
 			return "", 0, ErrNotRunning
 		}
-		pid = filePID
 	}
 	if pid <= 0 || !processAlive(pid) {
 		return "", 0, ErrNotRunning
@@ -89,7 +89,7 @@ func WaitSuccessor(p Paths, appName string, oldPID int, timeout time.Duration) (
 	for {
 		pid := ServiceMainPID(appName)
 		if pid <= 0 {
-			pid, _, _ = readPID(p.PIDFile)
+			pid, _, _ = servingPID(p)
 		}
 		if pid > 0 && pid != oldPID && processAlive(pid) &&
 			upgrade.SuccessorReadySince(p.Dir, started, pid) {
