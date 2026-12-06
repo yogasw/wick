@@ -186,8 +186,7 @@
     toastOk(`Updated ${p.key} to v${p.latest_version}`);
     await load();
   });
-  // Check updates: one source, or every enabled source. The official catalog
-  // has no check endpoint; reloading re-reads it (cached a few minutes).
+  // Check updates: refresh the official catalog and/or enabled custom sources.
   const checkUpdates = (sourceID?: string) => run(sourceID ? `check:${sourceID}` : "check:all", async () => {
     const ids = sourceID ? (sourceID === "official" ? [] : [sourceID]) : sources.filter((s) => s.enabled).map((s) => s.id);
     const checks: Promise<unknown>[] = ids.map((id) => checkPluginSource(id));
@@ -715,6 +714,7 @@
   {:else if query.tab === "marketplace"}
     <div class="flex flex-wrap items-center gap-1.5" data-testid="market-summary">
       <button class={chipClass(query.avail === "all")} onclick={() => setQuery({ avail: "all" })}>{market.length} in catalog</button>
+      {#if isAdmin}<Button variant="secondary" size="sm" onclick={() => checkUpdates("official")} disabled={busy !== ""}>{busy === "check:official" ? "Refreshing…" : "Refresh catalog"}</Button>{/if}
       <button class={chipClass(query.avail === "not-installed")} onclick={() => setQuery({ avail: query.avail === "not-installed" ? "all" : "not-installed" })}>{notInstalled} not installed</button>
     </div>
     <div class="flex flex-wrap items-center gap-2">
