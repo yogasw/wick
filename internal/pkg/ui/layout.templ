@@ -8,7 +8,12 @@ templ Layout(title string) {
 	<html lang="en" class={ htmlThemeClasses(theme) } { htmlScaleAttrs(ctx)... }>
 		<head>
 			<meta charset="UTF-8"/>
-			<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
+			<!-- interactive-widget (keyboard resizes the layout) is a Chromium key: Safari and WebKit
+			     webviews log "Viewport argument key not recognized" for it, so only Chromium gets it. -->
+			<script>
+				(function(){if(/Chrom(e|ium)\//.test(navigator.userAgent)){var m=document.querySelector('meta[name=viewport]');if(m)m.content+=', interactive-widget=resizes-content'}})()
+			</script>
 			<title>{ title } | { AppNameFromContext(ctx) }</title>
 			<link rel="stylesheet" href="/public/css/app.css"/>
 			if theme.StylesheetURL != "" {
