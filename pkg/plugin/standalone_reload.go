@@ -1,7 +1,6 @@
 package plugin
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,6 +37,11 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 	if err := tryStandaloneLock(lock); err != nil {
 		return fmt.Errorf("MCP config is already in use or could not be locked (%s): %w", path, err)
 	}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	prompt := newMCPPrompt()
+	defer prompt.restore()
+	out := prompt.out
 	approvalsPath := path + ".approved.json"
 	var lastApprovals []approvedOAuthClient
 	var approvalsWritten bool
@@ -51,7 +55,7 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 		}{clients}
 		if err := writeMCPProfileFile(approvalsPath, snapshot); err != nil {
 			if !approvalsWritten {
-				fmt.Fprintf(os.Stderr, "Write OAuth approved clients list: %v\n", err)
+				fmt.Fprintf(out, "Write OAuth approved clients list: %v\n", err)
 			}
 			return
 		}
@@ -60,7 +64,7 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 	statusPath := path + ".status.json"
 	defer os.Remove(statusPath)
 	showReady := func(endpoint mcpEndpoint) {
-		printMCPEndpoint(endpoint.port, endpoint.route)
+		printMCPEndpoint(out, endpoint.port, endpoint.route)
 		status := struct {
 			PID  int    `json:"pid"`
 			Port int    `json:"port"`
@@ -68,7 +72,7 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 		}{os.Getpid(), endpoint.port, fmt.Sprintf("http://localhost:%d%s", endpoint.port, endpoint.route)}
 		data, _ := json.MarshalIndent(status, "", "  ")
 		if err := os.WriteFile(statusPath, data, 0600); err != nil {
-			fmt.Fprintf(os.Stderr, "Write MCP status: %v\n", err)
+			fmt.Fprintf(out, "Write MCP status: %v\n", err)
 		}
 	}
 	original, err := readStandaloneProfile(path)
@@ -85,11 +89,11 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 		opts.oauthOnly = false
 		opts.auth = ""
 	}
-	endpoint, err := configureMCPEndpoint(key, server, opts, profile)
+	endpoint, err := configureMCPEndpoint(key, server, opts, profile, out)
 	if err != nil {
 		return err
 	}
-	activity := &mcpActivity{out: os.Stderr}
+	activity := &mcpActivity{out: out}
 	var active atomic.Pointer[mcpEndpoint]
 	active.Store(&endpoint)
 	dispatch := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -117,39 +121,29 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 	showReady(endpoint)
 	activity.add("MCP listener ready")
 	publishApprovals(endpoint)
-	fmt.Fprintf(os.Stderr, "OAuth approved clients: %s\n", approvalsPath)
-	input, inputErr := os.Stdin.Stat()
-	output, outputErr := os.Stderr.Stat()
-	interactive := inputErr == nil && outputErr == nil &&
-		input.Mode()&os.ModeCharDevice != 0 && output.Mode()&os.ModeCharDevice != 0
-	go func() {
-		scanner := bufio.NewScanner(os.Stdin)
-		for {
-			if interactive {
-				printMCPPrompt(os.Stderr)
-			}
-			if !scanner.Scan() {
-				return
-			}
-			fields := strings.Fields(scanner.Text())
-			if len(fields) > 0 && strings.EqualFold(fields[0], "logs") {
-				activity.menu(fields)
-				continue
-			}
-			if err := runMCPMenu(os.Stderr, active.Load(), path, fields); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-			} else if len(fields) > 0 {
-				switch strings.ToLower(fields[0]) {
-				case "set":
-					fmt.Fprintln(os.Stderr, "Config saved. Reloading settings.")
-					activity.add("MCP settings saved")
-				case "y", "n", "allow", "deny", "revoke":
-					fmt.Fprintln(os.Stderr, "OAuth command applied")
-					activity.add("OAuth approval or revocation command applied")
-				}
-			}
+	fmt.Fprintf(out, "OAuth approved clients: %s\n", approvalsPath)
+	go prompt.readCommands(ctx, stop, func(line string) {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			return
 		}
-	}()
+		if strings.EqualFold(fields[0], "logs") {
+			activity.menu(fields)
+			return
+		}
+		if err := runMCPMenu(out, active.Load(), path, fields); err != nil {
+			fmt.Fprintln(out, err)
+			return
+		}
+		switch strings.ToLower(fields[0]) {
+		case "set":
+			fmt.Fprintln(out, "Config saved. Reloading settings.")
+			activity.add("MCP settings saved")
+		case "y", "n", "allow", "deny", "revoke":
+			fmt.Fprintln(out, "OAuth command applied")
+			activity.add("OAuth approval or revocation command applied")
+		}
+	})
 
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -174,7 +168,7 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 		}
 		if err == nil {
 			var replacement mcpEndpoint
-			replacement, err = configureMCPEndpoint(key, server, opts, next)
+			replacement, err = configureMCPEndpoint(key, server, opts, next, out)
 			if err == nil && replacement.oauth != nil && endpoint.oauth != nil &&
 				replacement.oauth.binding == endpoint.oauth.binding &&
 				replacement.oauth.opts.statePath == endpoint.oauth.opts.statePath {
@@ -200,7 +194,7 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) && err.Error() != lastError {
 			lastError = err.Error()
-			fmt.Fprintf(os.Stderr, "MCP config reload failed: %v\n", err)
+			fmt.Fprintf(out, "MCP config reload failed: %v\n", err)
 		}
 	}
 }
