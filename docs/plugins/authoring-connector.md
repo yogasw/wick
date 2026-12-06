@@ -274,7 +274,8 @@ type `y` to approve or `n` to deny when there is one pending request. Use `l` to
 list requests, followed by `allow CODE` or `deny CODE` to select one. The
 `later` command leaves the requests pending until their original expiry.
 
-The interactive prompt shows common shortcuts below each command result.
+In an interactive terminal, the shortcuts and command prompt are redrawn below
+live traffic. Any command you are typing is preserved.
 Type `h` for the full MCP menu, `config` for saved settings and the active endpoint,
 or `set port 9000` to save a setting without closing the terminal. The other
 settings accepted by `set` are `base-url`, `path`, and `auth`. Startup flags

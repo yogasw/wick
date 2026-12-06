@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -168,7 +169,7 @@ func serveStandaloneMCP(mod connector.Module, args []string) error {
 			}
 		}
 	}
-	endpoint, err := configureMCPEndpoint(mod.Meta.Key, server, o, profile)
+	endpoint, err := configureMCPEndpoint(mod.Meta.Key, server, o, profile, os.Stderr)
 	if err != nil {
 		return err
 	}
@@ -178,7 +179,7 @@ func serveStandaloneMCP(mod connector.Module, args []string) error {
 	return runMCPHTTP(ctx, endpoint.port, endpoint.route, endpoint.handler)
 }
 
-func configureMCPEndpoint(key string, server *mcp.Server, o mcpOptions, profile standaloneProfile) (mcpEndpoint, error) {
+func configureMCPEndpoint(key string, server *mcp.Server, o mcpOptions, profile standaloneProfile, output io.Writer) (mcpEndpoint, error) {
 	var err error
 	var endpoint mcpEndpoint
 	secret := os.Getenv(oauthClientSecretEnv)
@@ -256,7 +257,7 @@ func configureMCPEndpoint(key string, server *mcp.Server, o mcpOptions, profile 
 	}
 	var oauth *standaloneOAuth
 	if o.auth == "oauth" {
-		oauth, err = newStandaloneOAuth(o.oauth, secret, key, os.Stderr)
+		oauth, err = newStandaloneOAuth(o.oauth, secret, key, output)
 		if err != nil {
 			return endpoint, err
 		}
@@ -271,7 +272,7 @@ func configureMCPEndpoint(key string, server *mcp.Server, o mcpOptions, profile 
 		return endpoint, err
 	}
 	if path != "" {
-		fmt.Fprintf(os.Stderr, "MCP bearer token is in %s (mcp_bearer_token)\n", path)
+		fmt.Fprintf(output, "MCP bearer token is in %s (mcp_bearer_token)\n", path)
 	}
 	if oauth != nil {
 		oauth.headerDigest = tokenDigest(token)
@@ -424,7 +425,7 @@ func runMCPHTTP(ctx context.Context, port int, route string, handler http.Handle
 	if err != nil {
 		return err
 	}
-	printMCPEndpoint(port, route)
+	printMCPEndpoint(os.Stderr, port, route)
 	return serveMCPListener(ctx, listener, handler)
 }
 
@@ -436,8 +437,8 @@ func listenMCP(port int) (net.Listener, error) {
 	return listener, nil
 }
 
-func printMCPEndpoint(port int, route string) {
-	fmt.Fprintf(os.Stderr, "Connector MCP ready. Port %d, local URL http://localhost:%d%s\n", port, port, route)
+func printMCPEndpoint(output io.Writer, port int, route string) {
+	fmt.Fprintf(output, "Connector MCP ready. Port %d, local URL http://localhost:%d%s\n", port, port, route)
 }
 
 func serveMCPListener(ctx context.Context, listener net.Listener, handler http.Handler) error {

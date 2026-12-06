@@ -8,10 +8,6 @@ import (
 	"strings"
 )
 
-func printMCPPrompt(w io.Writer) {
-	fmt.Fprint(w, "\n[y/n] Decide  [l] Pending  [a] Clients  [config] Settings  [logs] Traffic  [h] Help\nMCP > ")
-}
-
 func printMCPMenu(w io.Writer) {
 	fmt.Fprintln(w, `MCP terminal menu
   y / n              Approve or deny the only pending request
