@@ -2,10 +2,12 @@ package plugin
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -141,5 +143,62 @@ func TestStandaloneMCPHTTPAuth(t *testing.T) {
 		if res.Code != tc.status {
 			t.Fatalf("status = %d, want %d", res.Code, tc.status)
 		}
+	}
+}
+
+func TestStandaloneMCPNegotiatesStatelessAndLegacy(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	server.AddTool(&mcp.Tool{Name: "doctor", InputSchema: map[string]any{"type": "object"}},
+		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{}, nil
+		})
+	handler := standaloneHTTPHandler(server, "test-token")
+	post := func(body, version, method, session string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer test-token")
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		if version != "" {
+			r.Header.Set("MCP-Protocol-Version", version)
+		}
+		if method != "" {
+			r.Header.Set("Mcp-Method", method)
+		}
+		if session != "" {
+			r.Header.Set("Mcp-Session-Id", session)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	const current = "2026-07-28"
+	const meta = `{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}`
+	discover := post(`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":`+meta+`}}`, current, "server/discover", "")
+	var discovery struct {
+		Result mcp.DiscoverResult `json:"result"`
+	}
+	if err := json.Unmarshal(discover.Body.Bytes(), &discovery); discover.Code != http.StatusOK || err != nil ||
+		!slices.Contains(discovery.Result.SupportedVersions, current) || discover.Header().Get("Mcp-Session-Id") != "" {
+		t.Fatalf("stateless discovery: HTTP %d %s (%v)", discover.Code, discover.Body.String(), err)
+	}
+	list := post(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":`+meta+`}}`, current, "tools/list", "")
+	if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), `"name":"doctor"`) {
+		t.Fatalf("stateless tools/list: HTTP %d %s", list.Code, list.Body.String())
+	}
+
+	const legacy = "2025-11-25"
+	init := post(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"test","version":"1"},"capabilities":{}}}`, "", "", "")
+	session := init.Header().Get("Mcp-Session-Id")
+	if init.Code != http.StatusOK || session == "" {
+		t.Fatalf("legacy initialization: HTTP %d %s, session %q", init.Code, init.Body.String(), session)
+	}
+	ready := post(`{"jsonrpc":"2.0","method":"notifications/initialized"}`, legacy, "", session)
+	if ready.Code != http.StatusAccepted {
+		t.Fatalf("legacy initialized: HTTP %d %s", ready.Code, ready.Body.String())
+	}
+	list = post(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, legacy, "", session)
+	if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), `"name":"doctor"`) {
+		t.Fatalf("legacy tools/list: HTTP %d %s", list.Code, list.Body.String())
 	}
 }

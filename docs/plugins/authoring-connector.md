@@ -267,6 +267,9 @@ An empty array allows dynamic registration without an explicit list.
 
 Existing configured clients may continue using explicit credentials.
 
+The same standalone endpoint supports stateless MCP `2026-07-28` and older
+session-based clients. Each connector exposes its own operations.
+
 The binary listens on `127.0.0.1:8765`. Configure your tunnel or HTTPS reverse
 proxy to reach that listener. The externally visible HTTPS host must route
 `/mcp`, `/.well-known/*`, and `/oauth/*` to the same process. Set

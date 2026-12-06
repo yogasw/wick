@@ -406,10 +406,26 @@ func standaloneResult(result string, failed bool) *mcp.CallToolResult {
 }
 
 func standaloneStreamableHandler(server *mcp.Server) http.Handler {
-	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
+	getServer := func(*http.Request) *mcp.Server { return server }
+	stateful := mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
 		JSONResponse:        true,
 		SessionTimeout:      10 * time.Minute,
 		MaxRequestBodyBytes: MaxGRPCMessageBytes,
+	})
+	stateless := mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
+		Stateless:           true,
+		JSONResponse:        true,
+		MaxRequestBodyBytes: MaxGRPCMessageBytes,
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// SEP-2575 negotiates per-request metadata. Route its discovery and
+		// calls through the stateless transport. Older clients keep their
+		// initialize handshake and session on the same public endpoint.
+		if r.Header.Get("MCP-Protocol-Version") == "2026-07-28" {
+			stateless.ServeHTTP(w, r)
+			return
+		}
+		stateful.ServeHTTP(w, r)
 	})
 }
 
