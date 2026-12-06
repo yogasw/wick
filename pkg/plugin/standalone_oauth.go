@@ -101,7 +101,7 @@ type standaloneOAuth struct {
 
 type standaloneOAuthState struct {
 	mu      sync.Mutex
-	pending *oauthRequest
+	pending map[string]*oauthRequest
 	grants  map[string]oauthGrant
 }
 
@@ -250,7 +250,7 @@ func (s *standaloneOAuth) saveGrants(grants map[string]oauthGrant) error {
 }
 
 func (s *standaloneOAuth) commands(input io.Reader) {
-	fmt.Fprintln(s.terminal, "MCP OAuth terminal commands: allow CODE, deny CODE, clients, revoke [CLIENT_ID]")
+	fmt.Fprintln(s.terminal, "MCP OAuth terminal commands: y/n, allow CODE, deny CODE, clients, revoke [CLIENT_ID]")
 	scanner := bufio.NewScanner(input)
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
@@ -280,16 +280,14 @@ func (s *standaloneOAuth) command(fields []string) error {
 	if (len(fields) == 1 || len(fields) == 2) && fields[0] == "revoke" {
 		remaining := maps.Clone(s.grants)
 		if len(fields) == 1 {
-			s.pending = nil
+			clear(s.pending)
 			clear(remaining)
 		} else {
 			if _, ok := remaining[fields[1]]; !ok {
 				return errors.New("no matching approved client")
 			}
 			delete(remaining, fields[1])
-			if s.pending != nil && s.pending.clientID == fields[1] {
-				s.pending = nil
-			}
+			maps.DeleteFunc(s.pending, func(_ string, p *oauthRequest) bool { return p.clientID == fields[1] })
 		}
 		s.grants = remaining
 		if err := s.saveGrants(remaining); err != nil {
@@ -297,15 +295,60 @@ func (s *standaloneOAuth) command(fields []string) error {
 		}
 		return nil
 	}
-	if len(fields) != 2 || (fields[0] != "allow" && fields[0] != "deny") {
-		return errors.New("use allow CODE, deny CODE, clients, or revoke [CLIENT_ID]")
+	var decision string
+	if len(fields) == 1 {
+		switch strings.ToLower(fields[0]) {
+		case "l", "pending", "later":
+			s.showPending()
+			return nil
+		case "y":
+			decision = "allow"
+		case "n":
+			decision = "deny"
+		}
 	}
-	p := s.pending
-	if p == nil || p.pairing != fields[1] || time.Now().After(p.expires) || p.decision != "" {
+	if len(fields) == 2 && (fields[0] == "allow" || fields[0] == "deny") {
+		decision = fields[0]
+	}
+	if decision == "" {
+		return errors.New("use y/n, allow CODE, deny CODE, clients, or revoke [CLIENT_ID]")
+	}
+	var p *oauthRequest
+	for _, request := range s.pending {
+		if time.Now().After(request.expires) || request.decision != "" {
+			continue
+		}
+		if len(fields) == 2 && !strings.EqualFold(request.pairing, fields[1]) {
+			continue
+		}
+		if p != nil {
+			return errors.New("multiple OAuth requests pending; use l, then allow CODE or deny CODE")
+		}
+		p = request
+	}
+	if p == nil {
 		return errors.New("no matching pending OAuth request")
 	}
-	p.decision = fields[0]
+	p.decision = decision
 	return nil
+}
+
+// showPending runs under the OAuth state lock.
+func (s *standaloneOAuth) showPending() {
+	var waiting []*oauthRequest
+	for _, request := range s.pending {
+		if time.Now().Before(request.expires) && request.decision == "" {
+			waiting = append(waiting, request)
+		}
+	}
+	slices.SortFunc(waiting, func(a, b *oauthRequest) int { return a.expires.Compare(b.expires) })
+	if len(waiting) == 0 {
+		fmt.Fprintln(s.terminal, "No pending OAuth requests.")
+		return
+	}
+	for _, p := range waiting {
+		fmt.Fprintf(s.terminal, "  %s  %s  expires in %s\n", p.pairing, p.clientID, time.Until(p.expires).Round(time.Second))
+	}
 }
 
 func (s *standaloneOAuth) handler(mcpHandler http.Handler) http.Handler {
@@ -392,8 +435,9 @@ func (s *standaloneOAuth) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.pending != nil && time.Now().Before(s.pending.expires) {
-		http.Error(w, "An OAuth request is already pending. Deny it in the terminal or retry after it expires.", http.StatusTooManyRequests)
+	maps.DeleteFunc(s.pending, func(_ string, p *oauthRequest) bool { return time.Now().After(p.expires) })
+	if len(s.pending) >= 16 {
+		http.Error(w, "Too many pending OAuth requests. Try again shortly.", http.StatusTooManyRequests)
 		return
 	}
 	ticket := rand.Text()
@@ -401,8 +445,11 @@ func (s *standaloneOAuth) authorize(w http.ResponseWriter, r *http.Request) {
 		clientID: clientID, ticket: ticket, pairing: rand.Text()[:8], state: q.Get("state"),
 		challenge: q.Get("code_challenge"), expires: time.Now().Add(pendingLifetime),
 	}
-	s.pending = p
-	fmt.Fprintf(s.terminal, "MCP OAuth request for %s. Approve with allow %s or deny %s.\n", clientID, p.pairing, p.pairing)
+	if s.pending == nil {
+		s.pending = make(map[string]*oauthRequest)
+	}
+	s.pending[ticket] = p
+	fmt.Fprintf(s.terminal, "MCP OAuth request for %s (code %s). Reply y/n for one request, or l to list and choose.\n", clientID, p.pairing)
 	s.waitPage(w, p)
 }
 
@@ -417,14 +464,14 @@ func (s *standaloneOAuth) waitPage(w http.ResponseWriter, p *oauthRequest) {
 func (s *standaloneOAuth) poll(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := s.pending
-	if p == nil || p.ticket != r.URL.Query().Get("ticket") || p.codeDigest != "" {
+	p := s.pending[r.URL.Query().Get("ticket")]
+	if p == nil || p.codeDigest != "" {
 		http.Error(w, "No pending request", http.StatusNotFound)
 		return
 	}
 	switch {
 	case time.Now().After(p.expires) || p.decision == "deny":
-		s.pending = nil
+		delete(s.pending, p.ticket)
 		s.callback(w, r, p.state, "error", "access_denied")
 	case p.decision == "allow":
 		code := rand.Text()
@@ -469,13 +516,20 @@ func (s *standaloneOAuth) token(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	isCode := r.PostForm.Get("grant_type") == "authorization_code"
 	valid := false
+	var codeTicket string
 	switch r.PostForm.Get("grant_type") {
 	case "authorization_code":
-		p := s.pending
+		var p *oauthRequest
+		for ticket, request := range s.pending {
+			if request.clientID == id && request.codeDigest != "" && matchesToken(r.PostForm.Get("code"), request.codeDigest) {
+				p, codeTicket = request, ticket
+				break
+			}
+		}
 		verifier := r.PostForm.Get("code_verifier")
 		sum := sha256.Sum256([]byte(verifier))
 		valid = p != nil && p.clientID == id && time.Now().Before(p.expires) && p.decision == "allow" &&
-			matchesToken(r.PostForm.Get("code"), p.codeDigest) && pkceVerifier.MatchString(verifier) &&
+			pkceVerifier.MatchString(verifier) &&
 			base64.RawURLEncoding.EncodeToString(sum[:]) == p.challenge &&
 			r.PostForm.Get("redirect_uri") == s.opts.redirectURI
 	case "refresh_token":
@@ -505,7 +559,7 @@ func (s *standaloneOAuth) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if isCode {
-		s.pending = nil
+		delete(s.pending, codeTicket)
 	}
 	oauthJSON(w, http.StatusOK, map[string]any{
 		"access_token": access, "refresh_token": refresh, "token_type": "Bearer", "expires_in": int(accessLifetime.Seconds()),

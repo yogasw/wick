@@ -89,10 +89,11 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 	if err != nil {
 		return err
 	}
+	activity := &mcpActivity{out: os.Stderr}
 	var active atomic.Pointer[mcpEndpoint]
 	active.Store(&endpoint)
 	dispatch := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		active.Load().handler.ServeHTTP(w, r)
+		activity.serve(active.Load(), w, r)
 	})
 	listener, err := listenMCP(endpoint.port)
 	if err != nil {
@@ -114,18 +115,28 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 	cancel, result := start()
 	defer func() { cancel(); <-result }()
 	showReady(endpoint)
+	activity.add("MCP listener ready")
 	publishApprovals(endpoint)
 	fmt.Fprintf(os.Stderr, "OAuth approved clients: %s\n", approvalsPath)
-	fmt.Fprintln(os.Stderr, "MCP config reloads after edits. OAuth commands: allow CODE, deny CODE, clients, revoke [CLIENT_ID].")
+	fmt.Fprintln(os.Stderr, "Type h for the MCP menu.")
 	go func() {
 		scanner := bufio.NewScanner(os.Stdin)
 		for scanner.Scan() {
 			fields := strings.Fields(scanner.Text())
-			if oauth := active.Load().oauth; oauth != nil && len(fields) > 0 {
-				if err := oauth.command(fields); err != nil {
-					fmt.Fprintln(os.Stderr, err)
-				} else {
+			if len(fields) > 0 && strings.EqualFold(fields[0], "logs") {
+				activity.menu(fields)
+				continue
+			}
+			if err := runMCPMenu(os.Stderr, active.Load(), path, fields); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			} else if len(fields) > 0 {
+				switch strings.ToLower(fields[0]) {
+				case "set":
+					fmt.Fprintln(os.Stderr, "Config saved. Reloading settings.")
+					activity.add("MCP settings saved")
+				case "y", "n", "allow", "deny", "revoke":
 					fmt.Fprintln(os.Stderr, "OAuth command applied")
+					activity.add("OAuth approval or revocation command applied")
 				}
 			}
 		}
@@ -173,6 +184,7 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 				active.Store(&replacement)
 				endpoint, profile = replacement, next
 				showReady(endpoint)
+				activity.add("MCP settings reloaded")
 				publishApprovals(endpoint)
 				lastError = ""
 			}

@@ -269,13 +269,24 @@ proxy to reach that listener. The externally visible HTTPS host must route
 `/mcp`, `/.well-known/*`, and `/oauth/*` to the same process. Set
 `--base-url` to the external HTTPS base URL. The SDK appends `/mcp` automatically.
 
-The browser waits for approval and continues automatically. Type `allow CODE`
-or `deny CODE` in the terminal using the code printed there. Several registered
-clients can stay approved independently. Use `clients` to list approved clients,
-`revoke CLIENT_ID` to remove one, or `revoke` to remove all. The list shows client
-IDs and the callback, since standalone OAuth has no Wick user accounts.
-Standalone MCP also writes a read-only snapshot next to the selected profile
-as `<profile>.approved.json`. The snapshot contains no token material.
+The browser waits for approval and continues automatically. In the terminal,
+type `y` to approve or `n` to deny when there is one pending request. Use `l` to
+list requests, followed by `allow CODE` or `deny CODE` to select one. The
+`later` command leaves the requests pending until their original expiry.
+
+Type `h` for the MCP menu, `config` for saved settings and the active endpoint,
+or `set port 9000` to save a setting without closing the terminal. The other
+settings accepted by `set` are `base-url`, `path`, and `auth`. Startup flags
+such as `--port` retain priority over saved settings for that run.
+Use `logs` for recent traffic, `logs live` to follow new requests, or `logs off`
+to pause the display. Traffic shows method, route category, status, and duration.
+
+Several registered clients can stay approved independently. Use `a` or
+`clients` to list approved clients, `revoke CLIENT_ID` to remove one, or
+`revoke` to remove all. The list shows client IDs and the callback, since
+standalone OAuth has no Wick user accounts. Standalone MCP also writes a
+read-only snapshot next to the selected profile as `<profile>.approved.json`.
+The snapshot contains no token material.
 
 The private grant file stores token hashes. The default is under
 `wick/mcp-oauth` in your OS user configuration directory. Override it with
