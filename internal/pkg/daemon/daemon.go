@@ -237,7 +237,7 @@ func Reload(p Paths) error {
 	if err != nil {
 		return err
 	}
-	if !processAlive(pid) {
+	if !processAlive(pid) || !matchesDaemonBinary(p, pid) {
 		return ErrNotRunning
 	}
 	return reloadSignal(pid)
@@ -387,9 +387,23 @@ func readPID(path string) (int, time.Time, error) {
 // writePID writes the daemon's pid to the file atomically (write to
 // tmp + rename) so a crash mid-write can't leave a partial number.
 func writePID(path string, pid int) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(strconv.Itoa(pid)+"\n"), 0o644); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), ".run-pid-*")
+	if err != nil {
 		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Chmod(0o644); err != nil {
+		_ = f.Close()
+		return err
+	}
+	_, err = f.WriteString(strconv.Itoa(pid) + "\n")
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
 	}
 	return os.Rename(tmp, path)
 }
