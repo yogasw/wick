@@ -51,8 +51,7 @@ type Available struct {
 	Description string `json:"description"`
 	Version     string `json:"version"`
 	// Kind is the plugin kind ("" = connector, the only kind older catalogs
-	// carried). Catalog.List offers connectors only; other kinds (a Code
-	// Mode runner service) are installed through their own path.
+	// carried). List is connector-only for legacy consumers; ListAll is kind-aware.
 	Kind string `json:"kind,omitempty"`
 	// DefaultTags are the plugin's Meta.DefaultTags, carried verbatim from the
 	// released manifest — the SAME []entity.DefaultTag a built-in connector
@@ -117,6 +116,21 @@ func (c *Catalog) FetchedAt() time.Time {
 // cache while the TTL is fresh; otherwise a conditional GET (ETag) reuses the
 // cache on a 304.
 func (c *Catalog) List(ctx context.Context) ([]Available, error) {
+	all, err := c.ListAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Available, 0, len(all))
+	for _, a := range all {
+		if wickplugin.NormalizeKind(a.Kind) == wickplugin.KindConnector {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+// ListAll returns all supported kinds for the unified marketplace.
+func (c *Catalog) ListAll(ctx context.Context) ([]Available, error) {
 	c.mu.Lock()
 	if c.cached != nil && time.Since(c.fetchedAt) < c.ttl {
 		out := append([]Available(nil), c.cached...)
@@ -155,7 +169,7 @@ func (c *Catalog) List(ctx context.Context) ([]Available, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read catalog: %w", err)
 	}
-	avail, err := parseCatalog(raw)
+	avail, err := parseCatalogAll(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -195,6 +209,20 @@ func (c *Catalog) Resolve(ctx context.Context, name, host string) (Available, st
 // parseCatalog parses the plugins.json array, skipping malformed entries and
 // sorting by name for a stable render order.
 func parseCatalog(raw []byte) ([]Available, error) {
+	all, err := parseCatalogAll(raw)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Available, 0, len(all))
+	for _, a := range all {
+		if wickplugin.NormalizeKind(a.Kind) == wickplugin.KindConnector {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+func parseCatalogAll(raw []byte) ([]Available, error) {
 	var entries []Available
 	if err := json.Unmarshal(raw, &entries); err != nil {
 		return nil, fmt.Errorf("parse plugins.json: %w", err)
@@ -212,8 +240,8 @@ func parseCatalog(raw []byte) ([]Available, error) {
 		if a.Key == "" {
 			continue // neither → unusable
 		}
-		if wickplugin.NormalizeKind(a.Kind) != wickplugin.KindConnector {
-			continue // the connector marketplace never installs another kind
+		if a.Kind != "" && wickplugin.NormalizeKind(a.Kind) != a.Kind {
+			continue // unknown kinds must not silently become connectors
 		}
 		if a.Assets == nil {
 			a.Assets = map[string]string{}
