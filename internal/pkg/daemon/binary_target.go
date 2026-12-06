@@ -92,7 +92,7 @@ func WaitSuccessor(p Paths, appName string, oldPID int, timeout time.Duration) (
 			pid, _, _ = servingPID(p)
 		}
 		if pid > 0 && pid != oldPID && processAlive(pid) &&
-			upgrade.SuccessorReadySince(p.Dir, started, pid) {
+			(upgrade.SuccessorReadySince(filepath.Join(p.Dir, "agents"), started, pid) || upgrade.SuccessorReadySince(p.Dir, started, pid)) {
 			return pid, nil
 		}
 		// The daemon may have REFUSED to start a successor — most often
@@ -100,6 +100,9 @@ func WaitSuccessor(p Paths, appName string, oldPID int, timeout time.Duration) (
 		// instantly; without reading its answer we would sit here for the
 		// whole timeout waiting for a process nobody is starting, which is
 		// five minutes of somebody's evening for a one-line reason.
+		if why, ok := refusedSince(filepath.Join(p.Dir, "agents"), started); ok {
+			return 0, fmt.Errorf("the daemon did not start a successor: %s", why)
+		}
 		if why, ok := refusedSince(p.Dir, started); ok {
 			return 0, fmt.Errorf("the daemon did not start a successor: %s", why)
 		}
