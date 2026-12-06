@@ -79,7 +79,7 @@ func (h *PluginsHandler) apiInstalled(w http.ResponseWriter, r *http.Request) {
 
 	catalog := map[string]connplugin.Available{}
 	if h.registry != nil {
-		avail, err := h.registry.List(ctx)
+		avail, err := h.registry.ListAll(ctx)
 		resp.Official.URL = safeURL(h.registry.URL())
 		resp.Official.Plugins = len(avail)
 		if err != nil {
@@ -89,7 +89,7 @@ func (h *PluginsHandler) apiInstalled(w http.ResponseWriter, r *http.Request) {
 			resp.Official.LastCheckAt = &t
 		}
 		for _, a := range avail {
-			catalog[a.Key] = a
+			catalog[wickplugin.NormalizeKind(a.Kind)+":"+a.Key] = a
 		}
 	}
 
@@ -143,8 +143,7 @@ func (h *PluginsHandler) apiInstalled(w http.ResponseWriter, r *http.Request) {
 					fillFromSource(&p, s, st, host)
 				}
 			case originOfficial:
-				// The official catalog only carries connectors.
-				if a, ok := catalog[f.Key]; ok && kind == wickplugin.KindConnector {
+				if a, ok := catalog[kind+":"+f.Key]; ok {
 					p.LatestVersion = a.Version
 					p.UpdateAvailable = connplugin.VersionNewer(a.Version, p.Version)
 					p.DownloadURL = safeURL(a.AssetFor(host))
