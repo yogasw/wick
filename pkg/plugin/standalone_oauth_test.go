@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStandaloneOAuthAuthFlag(t *testing.T) {
@@ -24,7 +25,7 @@ func TestStandaloneOAuthAuthFlag(t *testing.T) {
 
 func TestStandaloneOAuthApprovalRefreshAndRevoke(t *testing.T) {
 	t.Run("configured client", func(t *testing.T) { testStandaloneOAuthFlow(t, false) })
-	t.Run("dynamic registration and browser approval", func(t *testing.T) { testStandaloneOAuthFlow(t, true) })
+	t.Run("dynamic registration and terminal approval", func(t *testing.T) { testStandaloneOAuthFlow(t, true) })
 }
 
 func testStandaloneOAuthFlow(t *testing.T, dynamic bool) {
@@ -105,14 +106,10 @@ func testStandaloneOAuthFlow(t *testing.T, dynamic bool) {
 	if err := server.command([]string{"allow", "incorrect"}); err == nil {
 		t.Fatal("accepted wrong pairing code")
 	}
-	if dynamic {
-		form := url.Values{"ticket": {server.pending.ticket}, "pairing": {"incorrect"}}
-		status(request(http.MethodPost, "/oauth/approve", "", form), http.StatusForbidden)
-		form.Set("pairing", server.pending.pairing)
-		status(request(http.MethodPost, "/oauth/approve", "", form), http.StatusSeeOther)
-	} else if err := server.command([]string{"allow", server.pending.pairing}); err != nil {
+	if err := server.command([]string{"allow", server.pending.pairing}); err != nil {
 		t.Fatal(err)
 	}
+
 	callback := request(http.MethodGet, pending, "", nil)
 	status(callback, http.StatusSeeOther)
 	redirect, err := url.Parse(callback.Header().Get("Location"))
@@ -155,4 +152,41 @@ func testStandaloneOAuthFlow(t *testing.T, dynamic bool) {
 	_, handler = start()
 	refresh.Set("refresh_token", tokens["refresh_token"].(string))
 	status(request(http.MethodPost, "/oauth/token", "", refresh), http.StatusBadRequest)
+}
+
+func TestStandaloneOAuthRevokesOnlySelectedClient(t *testing.T) {
+	opts := oauthOptions{publicURL: "https://example.com", clientID: "legacy", redirectURI: chatGPTRedirect, statePath: filepath.Join(t.TempDir(), "grants.json")}
+	server, err := newStandaloneOAuth(opts, strings.Repeat("s", 48), "test_connector", &strings.Builder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants := map[string]oauthGrant{}
+	for _, id := range []string{"one", "two"} {
+		grants[id] = oauthGrant{ClientID: id, Binding: server.binding, Access: tokenDigest(id), Refresh: tokenDigest("refresh-" + id), Expires: time.Now().Add(time.Hour)}
+	}
+	if err := server.saveGrants(grants); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := newStandaloneOAuth(opts, strings.Repeat("s", 48), "test_connector", &strings.Builder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := reloaded.handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	check := func(id string, want int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+		r.Header.Set("Authorization", "Bearer "+id)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("client %s got %d, want %d", id, w.Code, want)
+		}
+	}
+	check("one", http.StatusNoContent)
+	check("two", http.StatusNoContent)
+	if err := reloaded.command([]string{"revoke", "one"}); err != nil {
+		t.Fatal(err)
+	}
+	check("one", http.StatusUnauthorized)
+	check("two", http.StatusNoContent)
 }

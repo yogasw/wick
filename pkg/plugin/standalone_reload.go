@@ -25,7 +25,7 @@ type mcpEndpoint struct {
 
 // Reload the selected file by path so atomic file replacements are picked up.
 // Keep the current listener and credentials until the replacement is usable.
-func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts mcpOptions, profile standaloneProfile, path string) error {
+func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts mcpOptions, path string) error {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	}
@@ -51,6 +51,20 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 			fmt.Fprintf(os.Stderr, "Write MCP status: %v\n", err)
 		}
 	}
+	original, err := readStandaloneProfile(path)
+	if err != nil {
+		return err
+	}
+	profile, secret, err := prepareMCPProfile(path, opts, original)
+	opts.profileSecret = secret
+	if err != nil {
+		return err
+	}
+	opts.oauth.publicURL = ""
+	if opts.oauthOnly {
+		opts.oauthOnly = false
+		opts.auth = ""
+	}
 	endpoint, err := configureMCPEndpoint(key, server, opts, profile)
 	if err != nil {
 		return err
@@ -64,6 +78,12 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 	if err != nil {
 		return err
 	}
+	if profile != original {
+		if err := writeMCPProfileFile(path, profile); err != nil {
+			_ = listener.Close()
+			return err
+		}
+	}
 	start := func() (context.CancelFunc, <-chan error) {
 		runCtx, cancel := context.WithCancel(ctx)
 		result := make(chan error, 1)
@@ -74,7 +94,7 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 	cancel, result := start()
 	defer func() { cancel(); <-result }()
 	showReady(endpoint)
-	fmt.Fprintln(os.Stderr, "MCP config reloads after edits. OAuth commands: allow CODE, deny CODE, revoke.")
+	fmt.Fprintln(os.Stderr, "MCP config reloads after edits. OAuth commands: allow CODE, deny CODE, clients, revoke [CLIENT_ID].")
 	go func() {
 		scanner := bufio.NewScanner(os.Stdin)
 		for scanner.Scan() {
@@ -112,6 +132,11 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 		if err == nil {
 			var replacement mcpEndpoint
 			replacement, err = configureMCPEndpoint(key, server, opts, next)
+			if err == nil && replacement.oauth != nil && endpoint.oauth != nil &&
+				replacement.oauth.binding == endpoint.oauth.binding &&
+				replacement.oauth.opts.statePath == endpoint.oauth.opts.statePath {
+				replacement.oauth.standaloneOAuthState = endpoint.oauth.standaloneOAuthState
+			}
 			if err == nil && replacement.port != endpoint.port {
 				listener, err = listenMCP(replacement.port)
 				if err == nil {
