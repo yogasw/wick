@@ -10,6 +10,7 @@
 // connector.go's Module(). wickplugin.Serve turns it into a gRPC plugin binary
 // that the wick host spawns on demand (and that responds to --dump-manifest at
 // build time).
+// The same entry point also supports standalone MCP via --stdio or --port with --auth.
 package main
 
 import (
