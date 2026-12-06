@@ -26,7 +26,7 @@ type mcpEndpoint struct {
 
 // Reload the selected file by path so atomic file replacements are picked up.
 // Keep the current listener and credentials until the replacement is usable.
-func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts mcpOptions, path string) error {
+func watchMCPProfile(ctx context.Context, key string, newServer func(standaloneProfile) (*mcp.Server, error), opts mcpOptions, path string) error {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	}
@@ -91,6 +91,10 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 	if opts.oauthOnly {
 		opts.oauthOnly = false
 		opts.auth = ""
+	}
+	server, err := newServer(profile)
+	if err != nil {
+		return err
 	}
 	endpoint, err := configureMCPEndpoint(key, server, opts, profile, out)
 	if err != nil {
@@ -172,7 +176,19 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 		}
 		if err == nil {
 			var replacement mcpEndpoint
-			replacement, err = configureMCPEndpoint(key, server, opts, next, out)
+			nextServer := server
+			if !reflect.DeepEqual(next.BlockedOperations, profile.BlockedOperations) {
+				nextServer, err = newServer(next)
+				if err == nil {
+					nextServer.AddReceivingMiddleware(activity.receiving)
+				}
+			}
+			if err == nil {
+				replacement, err = configureMCPEndpoint(key, nextServer, opts, next, out)
+			}
+			if err == nil {
+				server = nextServer
+			}
 			if err == nil && replacement.oauth != nil && endpoint.oauth != nil &&
 				replacement.oauth.binding == endpoint.oauth.binding &&
 				replacement.oauth.opts.statePath == endpoint.oauth.opts.statePath {

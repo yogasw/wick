@@ -32,7 +32,7 @@ func isStandaloneMCP(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	return args[0] == "--help" || args[0] == "-h" || args[0] == "--mcp" || args[0] == "--stdio" || args[0] == "--port" || strings.HasPrefix(args[0], "--port=")
+	return args[0] == "--help" || args[0] == "-h" || args[0] == "--mcp" || args[0] == "--no" || strings.HasPrefix(args[0], "--no=") || args[0] == "--stdio" || args[0] == "--port" || strings.HasPrefix(args[0], "--port=")
 }
 
 type mcpOptions struct {
@@ -49,6 +49,7 @@ type mcpOptions struct {
 	profileSecret string
 	configPath    string
 	allowed       map[string]bool
+	blocked       []string
 }
 
 func parseMCPOptions(args []string) (mcpOptions, error) {
@@ -88,6 +89,16 @@ func parseMCPOptions(args []string) (mcpOptions, error) {
 		o.allowed[key] = true
 		return nil
 	})
+	f.Func("no", "Disable one MCP operation by exact key for this run; repeat as needed", func(key string) error {
+		if strings.TrimSpace(key) == "" {
+			return errors.New("--no requires an operation key")
+		}
+		o.blocked = append(o.blocked, key)
+		return nil
+	})
+	if len(args) > 0 && (args[0] == "--no" || strings.HasPrefix(args[0], "--no=")) {
+		args = append([]string{"--mcp"}, args...)
+	}
 	args = append([]string(nil), args...)
 	for i, arg := range args {
 		if arg == "--public-url" || strings.HasPrefix(arg, "--public-url=") {
@@ -151,13 +162,17 @@ func serveStandaloneMCP(mod connector.Module, args []string) error {
 	if err != nil {
 		return err
 	}
-	server, err := standaloneServer(mod, cfg, o.allowed)
-	if err != nil {
-		return err
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	newServer := func(profile standaloneProfile) (*mcp.Server, error) {
+		blocked := append(append([]string(nil), profile.BlockedOperations...), o.blocked...)
+		return standaloneServerWithPolicy(mod, cfg, o.allowed, o.quick, blocked)
+	}
 	if o.stdio {
+		server, err := newServer(standaloneProfile{})
+		if err != nil {
+			return err
+		}
 		return server.Run(ctx, &mcp.StdioTransport{})
 	}
 	var profile standaloneProfile
@@ -169,7 +184,7 @@ func serveStandaloneMCP(mod connector.Module, args []string) error {
 		}
 		fmt.Fprintf(os.Stderr, "MCP config: %s\n", path)
 		if o.quick {
-			return watchMCPProfile(ctx, mod.Meta.Key, server, o, path)
+			return watchMCPProfile(ctx, mod.Meta.Key, newServer, o, path)
 		}
 		if profile.ClientSecret == "" {
 			var saved mcpOAuthKey
@@ -177,6 +192,10 @@ func serveStandaloneMCP(mod connector.Module, args []string) error {
 				o.profileSecret = saved.Secret
 			}
 		}
+	}
+	server, err := newServer(standaloneProfile{})
+	if err != nil {
+		return err
 	}
 	endpoint, err := configureMCPEndpoint(mod.Meta.Key, server, o, profile, os.Stderr)
 	if err != nil {
@@ -324,6 +343,15 @@ func standaloneConfig(mod connector.Module, path string) (map[string]string, err
 }
 
 func standaloneServer(mod connector.Module, cfg map[string]string, allowed map[string]bool) (*mcp.Server, error) {
+	return standaloneServerWithPolicy(mod, cfg, allowed, false, nil)
+}
+
+func standaloneServerWithPolicy(mod connector.Module, cfg map[string]string, allowed map[string]bool, fullAccess bool, blockedOperations []string) (*mcp.Server, error) {
+	blocked := make(map[string]bool, len(blockedOperations))
+	for _, key := range blockedOperations {
+		blocked[key] = true
+	}
+
 	if err := connector.ValidateModule(mod); err != nil {
 		return nil, err
 	}
@@ -345,7 +373,7 @@ func standaloneServer(mod connector.Module, cfg map[string]string, allowed map[s
 	})
 	for _, op := range operations {
 		if op.Execute == nil || op.ConfigOnly || !connector.OpVisible(op, cfg) ||
-			(op.Destructive && !allowed[op.Key]) {
+			blocked[op.Key] || (op.Destructive && !fullAccess && !allowed[op.Key]) {
 			continue
 		}
 		server.AddTool(&mcp.Tool{

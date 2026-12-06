@@ -64,12 +64,18 @@ func TestStandaloneMCPTools(t *testing.T) {
 	if _, err := standaloneServer(mod, cfg, map[string]bool{"missing": true}); err == nil {
 		t.Fatal("unknown opt-in accepted")
 	}
-	for _, allowWrite := range []bool{false, true} {
-		var allowed map[string]bool
-		if allowWrite {
-			allowed = map[string]bool{"write": true}
-		}
-		server, err := standaloneServer(mod, cfg, allowed)
+	for _, tc := range []struct {
+		allowed    map[string]bool
+		fullAccess bool
+		blocked    []string
+		allowWrite bool
+	}{
+		{},
+		{allowed: map[string]bool{"write": true}, allowWrite: true},
+		{fullAccess: true, allowWrite: true},
+		{allowed: map[string]bool{"write": true}, fullAccess: true, blocked: []string{"write"}},
+	} {
+		server, err := standaloneServerWithPolicy(mod, cfg, tc.allowed, tc.fullAccess, tc.blocked)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -94,7 +100,7 @@ func TestStandaloneMCPTools(t *testing.T) {
 		for _, tool := range list.Tools {
 			names[tool.Name] = true
 		}
-		if !names["lookup"] || names["write"] != allowWrite || names["picker"] || names["hidden"] {
+		if !names["lookup"] || names["write"] != tc.allowWrite || names["picker"] || names["hidden"] {
 			t.Fatalf("unexpected tools: %v", names)
 		}
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "lookup", Arguments: map[string]int{"count": 7}})

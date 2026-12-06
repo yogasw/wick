@@ -226,6 +226,16 @@ destructive require `--allow-destructive <key>` on the command line. Repeat the
 flag for each operation you intend to expose. Values marked secret or passed
 through the connector's masking helpers are redacted in MCP responses.
 
+When launched directly without arguments, a connector starts standalone MCP using
+its saved profile. Profile-based standalone MCP exposes every visible operation,
+including destructive operations, to authenticated clients by default. Use
+`"blocked_operations": ["operation_key"]` to exclude specific operations from
+both discovery and execution. This policy applies to the entire endpoint.
+To disable an operation for one run, use `./connector --no operation_key`.
+Repeat `--no` for additional operation keys.
+Operations that dispatch their own subcommands must enforce their own restrictions.
+Explicit `--stdio` and `--port` launches retain their per-operation opt-in behavior.
+
 ### Start HTTP MCP with saved defaults
 
 Run `./my_connector --mcp` for a loopback listener on port 8765 with a generated bearer token.

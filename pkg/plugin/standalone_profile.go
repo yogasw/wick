@@ -12,6 +12,7 @@ import (
 // standaloneProfile holds restart defaults and the private client credential.
 // The OAuth secret and bearer credential can be rotated independently.
 type standaloneProfile struct {
+	BlockedOperations []string `json:"blocked_operations,omitempty"`
 	RedirectWhitelist []string `json:"oauth_redirect_whitelist,omitempty"`
 	ExtraRedirect     string   `json:"oauth_allow_redirect,omitempty"`
 	Auth              string   `json:"auth,omitempty"`

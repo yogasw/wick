@@ -62,6 +62,9 @@ func Serve(mod connector.Module) {
 	if hasRunOpFlag(args) {
 		os.Exit(RunOpMain(mod, args, os.Stdout, os.Stderr))
 	}
+	if len(args) == 0 && os.Getenv(Handshake.MagicCookieKey) == "" && strings.TrimSpace(os.Getenv(EnvReattachOut)) == "" {
+		args = []string{"--mcp"}
+	}
 	if isStandaloneMCP(args) {
 		if err := serveStandaloneMCP(mod, args); err != nil {
 			fmt.Fprintln(os.Stderr, err)
