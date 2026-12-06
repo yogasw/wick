@@ -1,32 +1,46 @@
 package plugin
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const recentMCPEvents = 40
 
 type mcpActivity struct {
-	mu     sync.Mutex
-	out    io.Writer
-	recent []string
-	live   bool
+	mu        sync.Mutex
+	out       io.Writer
+	recent    []string
+	live      bool
+	tail      bool
+	requestID atomic.Uint64
 }
 
 func (a *mcpActivity) add(message string) {
-	entry := time.Now().Format("15:04:05") + "  " + message
+	a.record(message, "")
+}
+
+func (a *mcpActivity) record(message, detail string) {
+	stamp := time.Now().Format("15:04:05") + "  "
+	entry := stamp + message
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if len(a.recent) == recentMCPEvents {
 		a.recent = slices.Delete(a.recent, 0, 1)
 	}
 	a.recent = append(a.recent, entry)
-	if a.live {
+	if a.tail && detail != "" {
+		fmt.Fprintln(a.out, stamp+detail)
+	} else if a.live {
 		fmt.Fprintln(a.out, entry)
 	}
 }
@@ -43,13 +57,16 @@ func (a *mcpActivity) menu(fields []string) {
 			fmt.Fprintln(a.out, event)
 		}
 	case len(fields) == 2 && fields[1] == "live":
-		a.live = true
+		a.live, a.tail = true, false
 		fmt.Fprintln(a.out, "Live MCP traffic on. Type logs off to pause display.")
+	case len(fields) == 2 && fields[1] == "tail":
+		a.live, a.tail = true, true
+		fmt.Fprintln(a.out, "MCP tail on. Auth values, queries, and bodies are hidden. Type logs off to pause.")
 	case len(fields) == 2 && fields[1] == "off":
-		a.live = false
+		a.live, a.tail = false, false
 		fmt.Fprintln(a.out, "Live MCP traffic display paused.")
 	default:
-		fmt.Fprintln(a.out, "Use logs, logs live, or logs off.")
+		fmt.Fprintln(a.out, "Use logs, logs live, logs tail, or logs off.")
 	}
 }
 
@@ -70,7 +87,8 @@ func (a *mcpActivity) serve(endpoint *mcpEndpoint, w http.ResponseWriter, r *htt
 	case http.MethodGet, http.MethodPost, http.MethodDelete, http.MethodHead, http.MethodOptions:
 		method = r.Method
 	}
-	a.add(fmt.Sprintf("%s %s started", method, route))
+	id := a.requestID.Add(1)
+	a.record(fmt.Sprintf("%s %s started", method, route), requestTailLine(id, method, r))
 	start := time.Now()
 	response := &mcpActivityResponse{ResponseWriter: w}
 	endpoint.handler.ServeHTTP(response, r)
@@ -78,7 +96,53 @@ func (a *mcpActivity) serve(endpoint *mcpEndpoint, w http.ResponseWriter, r *htt
 	if code == 0 {
 		code = http.StatusOK
 	}
-	a.add(fmt.Sprintf("%s %s → %d (%s)", method, route, code, time.Since(start).Round(time.Millisecond)))
+	elapsed := time.Since(start).Round(time.Millisecond)
+	a.record(fmt.Sprintf("%s %s → %d (%s)", method, route, code, elapsed),
+		fmt.Sprintf("#%d %s → %d (%s)", id, method, code, elapsed))
+}
+
+func requestTailLine(id uint64, method string, r *http.Request) string {
+	auth := "missing"
+	if r.Header.Get("Authorization") != "" || r.Header.Get("X-API-Key") != "" {
+		auth = "present (redacted)"
+	}
+	return fmt.Sprintf("#%d %s %q ua=%q accept=%q content-type=%q mcp-version=%q auth=%s",
+		id, method, boundedTraceValue(r.URL.EscapedPath()), boundedTraceValue(r.UserAgent()),
+		boundedTraceValue(r.Header.Get("Accept")), boundedTraceValue(r.Header.Get("Content-Type")),
+		boundedTraceValue(r.Header.Get("MCP-Protocol-Version")), auth)
+}
+
+func boundedTraceValue(value string) string {
+	const limit = 240
+	value = strings.ToValidUTF8(value, "?")
+	if len(value) > limit {
+		return strings.ToValidUTF8(value[:limit], "?") + "…"
+	}
+	return value
+}
+
+// Observe only protocol method names and the size of the tool catalog. HTTP
+// status alone cannot tell whether an MCP response carried a JSON-RPC error.
+func (a *mcpActivity) receiving(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		result, err := next(ctx, method, req)
+		switch method {
+		case "initialize", "tools/list", "tools/call", "notifications/initialized":
+			outcome := "ok"
+			if err != nil {
+				outcome = "error"
+			}
+			if call, ok := result.(*mcp.CallToolResult); ok && call != nil && call.IsError {
+				outcome = "error"
+			}
+			detail := "MCP " + method + " → " + outcome
+			if list, ok := result.(*mcp.ListToolsResult); ok && list != nil {
+				detail += fmt.Sprintf(" (%d tools)", len(list.Tools))
+			}
+			a.add(detail)
+		}
+		return result, err
+	}
 }
 
 type mcpActivityResponse struct {

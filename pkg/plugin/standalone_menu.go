@@ -18,7 +18,7 @@ func printMCPMenu(w io.Writer) {
   revoke [CLIENT_ID] Revoke one client or all clients
   config             Show active endpoint and saved settings
   set KEY VALUE      Save port, base-url, path, or auth
-  logs [live|off]   Show recent traffic, start live view, or pause it
+  logs [live|tail|off]   Show recent traffic, start live view, or pause it
   h / help           Show this menu`)
 }
 

@@ -283,8 +283,12 @@ Type `h` for the full MCP menu, `config` for saved settings and the active endpo
 or `set port 9000` to save a setting without closing the terminal. The other
 settings accepted by `set` are `base-url`, `path`, and `auth`. Startup flags
 such as `--port` retain priority over saved settings for that run.
-Use `logs` for recent traffic, `logs live` to follow new requests, or `logs off`
-to pause the display. Traffic shows method, route category, status, and duration.
+Use `logs` for recent traffic, `logs live` for the compact live view, or
+`logs tail` to troubleshoot requests with paths, User-Agent, selected protocol
+headers, and request numbers. The tail indicates whether authentication is
+present and never prints its value. Query strings and bodies are omitted.
+MCP protocol events show whether tool discovery ran and how many tools it returned.
+Use `logs off` to pause live output.
 
 Several registered clients can stay approved independently. Use `a` or
 `clients` to list approved clients, `revoke CLIENT_ID` to remove one, or
