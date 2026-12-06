@@ -217,3 +217,39 @@ Each eligible operation appears as its own MCP tool. Operations marked
 destructive require `--allow-destructive <key>` on the command line. Repeat the
 flag for each operation you intend to expose. Values marked secret or passed
 through the connector's masking helpers are redacted in MCP responses.
+
+### OAuth with terminal approval
+
+For one private ChatGPT connection, rebuild the connector with the SDK that
+supports this mode, then start it in an interactive terminal:
+
+```sh
+export WICK_PLUGIN_MCP_OAUTH_CLIENT_SECRET="$(openssl rand -hex 32)"
+./my_connector --port 8765 --auth=oauth \
+  --public-url https://mcp.example.com/mcp \
+  --oauth-client-id chatgpt-local \
+  --config connector.json
+```
+
+Keep the client secret in your local credential store and reuse it on restart.
+When setting up the custom MCP server, select **OAuth** and provide that client
+secret and the client ID `chatgpt-local`. The default callback is
+`https://chatgpt.com/connector_platform_oauth_redirect`. If the client shows a
+different callback, pass its exact URL with `--oauth-redirect-uri`.
+
+The binary listens on `127.0.0.1:8765`. Configure your tunnel or HTTPS reverse
+proxy to reach that listener. The externally visible HTTPS host must route
+`/mcp`, `/.well-known/*`, and `/oauth/*` to the same process. Set
+`--public-url` to the externally visible MCP URL including `/mcp`.
+
+During connection, match the code in the browser with the code shown in your
+terminal. Type `allow CODE` to remember that connection across restarts, or
+`deny CODE` to reject it. Type `revoke` at any time to invalidate the connection
+and its refresh grant. The access token has a short lifetime and the client can
+refresh it without another approval. A new connection must be paired again.
+
+The private grant file stores token hashes. The default is under
+`wick/mcp-oauth` in your OS user configuration directory. Override it with
+`--oauth-state`. Use one process per grant file. This mode is designed for one
+preconfigured OAuth client and one operator. It uses authorization code with
+PKCE and rotating refresh tokens.
