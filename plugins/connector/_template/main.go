@@ -6,9 +6,11 @@
 //  3. Set VERSION (e.g. 0.1.0).
 //  4. Build:   wick plugin build <your-name> --target linux/arm64
 //
-// Define connector operations in Module(). Serve uses them for the Wick host
-// protocol, --dump-manifest, and standalone MCP (--stdio or --port with --auth).
-// Rebuild existing connectors against this SDK to enable standalone mode.
+// main() is intentionally tiny — all the connector definition lives in
+// connector.go's Module(). wickplugin.Serve turns it into a gRPC plugin binary
+// that the wick host spawns on demand (and that responds to --dump-manifest at
+// build time).
+// The same entry point also supports standalone MCP via --stdio or --port with --auth.
 package main
 
 import (
