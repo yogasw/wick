@@ -4,10 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -101,12 +103,13 @@ func testStandaloneOAuthFlow(t *testing.T, dynamic bool) {
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])},
 	}
 	status(request(http.MethodGet, "/oauth/authorize?"+query.Encode(), "", nil), http.StatusOK)
-	pending := "/oauth/pending?ticket=" + server.pending.ticket
+	p := slices.Collect(maps.Values(server.pending))[0]
+	pending := "/oauth/pending?ticket=" + p.ticket
 	status(request(http.MethodGet, pending, "", nil), http.StatusOK)
 	if err := server.command([]string{"allow", "incorrect"}); err == nil {
 		t.Fatal("accepted wrong pairing code")
 	}
-	if err := server.command([]string{"allow", server.pending.pairing}); err != nil {
+	if err := server.command([]string{"allow", p.pairing}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -191,5 +194,41 @@ func TestStandaloneOAuthRevokesOnlySelectedClient(t *testing.T) {
 	check("two", http.StatusNoContent)
 	if clients := reloaded.approvedClients(); len(clients) != 1 || clients[0].ClientID != "two" || clients[0].Callback != chatGPTRedirect {
 		t.Fatalf("approved clients: %+v", clients)
+	}
+}
+
+func TestStandaloneOAuthYesNo(t *testing.T) {
+	s := &standaloneOAuth{standaloneOAuthState: &standaloneOAuthState{}}
+	if err := s.command([]string{"y"}); err == nil {
+		t.Fatal("approved without a pending request")
+	}
+	s.pending = map[string]*oauthRequest{"a": {expires: time.Now().Add(-time.Second)}}
+	if err := s.command([]string{"Y"}); err == nil {
+		t.Fatal("approved expired request")
+	}
+	for reply, want := range map[string]string{"Y": "allow", "n": "deny"} {
+		p := &oauthRequest{expires: time.Now().Add(time.Minute)}
+		s.pending["a"] = p
+		if err := s.command([]string{reply}); err != nil || p.decision != want {
+			t.Fatalf("%s: decision %q, error %v", reply, p.decision, err)
+		}
+	}
+	if err := s.command([]string{"y"}); err == nil {
+		t.Fatal("changed an existing decision")
+	}
+	a, b := &oauthRequest{pairing: "A", expires: time.Now().Add(time.Minute)}, &oauthRequest{pairing: "B", expires: time.Now().Add(time.Minute)}
+	s.pending = map[string]*oauthRequest{"a": a, "b": b}
+	s.terminal = &strings.Builder{}
+	if err := s.command([]string{"y"}); err == nil {
+		t.Fatal("approved ambiguous request")
+	}
+	if err := s.command([]string{"later"}); err != nil || a.decision != "" || b.decision != "" {
+		t.Fatal("later changed requests", err)
+	}
+	if err := s.command([]string{"allow", "b"}); err != nil || b.decision != "allow" || a.decision != "" {
+		t.Fatal("wrong request selected", err)
+	}
+	if err := s.command([]string{"n"}); err != nil || a.decision != "deny" {
+		t.Fatal("did not deny the remaining request", err)
 	}
 }
