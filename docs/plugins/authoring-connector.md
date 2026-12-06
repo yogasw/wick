@@ -226,6 +226,23 @@ destructive require `--allow-destructive <key>` on the command line. Repeat the
 flag for each operation you intend to expose. Values marked secret or passed
 through the connector's masking helpers are redacted in MCP responses.
 
+### Start HTTP MCP with saved defaults
+
+Run `./my_connector --mcp` for a loopback listener on port 8765 with a generated bearer token.
+For a public HTTPS tunnel, supply its address on the first run:
+
+```sh
+./my_connector --mcp --public-url https://mcp.example.com
+```
+
+With the public URL configured, clients can use either OAuth with terminal approval
+or an Authorization bearer header. The SDK prints the file paths for the credentials.
+The profile in the user configuration directory under `wick/mcp/<key>.json` holds
+the port, public URL, OAuth client ID and generated secret. The same profile stores the independent
+header credential in `mcp_bearer_token`. Edit the files to change restart defaults,
+or override the port and URL for one run. Restart after editing. Use a separate local
+port for each concurrently running connector. Route the tunnel as described below.
+
 ### OAuth with terminal approval
 
 For one private ChatGPT connection, rebuild the connector with the SDK that
@@ -234,7 +251,7 @@ supports this mode, then start it in an interactive terminal:
 ```sh
 export WICK_PLUGIN_MCP_OAUTH_CLIENT_SECRET="$(openssl rand -hex 32)"
 ./my_connector --port 8765 --auth=oauth \
-  --public-url https://mcp.example.com/mcp \
+  --public-url https://mcp.example.com \
   --oauth-client-id chatgpt-local \
   --config connector.json
 ```
@@ -248,7 +265,7 @@ different callback, pass its exact URL with `--oauth-redirect-uri`.
 The binary listens on `127.0.0.1:8765`. Configure your tunnel or HTTPS reverse
 proxy to reach that listener. The externally visible HTTPS host must route
 `/mcp`, `/.well-known/*`, and `/oauth/*` to the same process. Set
-`--public-url` to the externally visible MCP URL including `/mcp`.
+`--public-url` to the external HTTPS base URL. The SDK appends `/mcp` automatically.
 
 During connection, match the code in the browser with the code shown in your
 terminal. Type `allow CODE` to remember that connection across restarts, or

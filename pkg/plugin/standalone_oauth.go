@@ -83,6 +83,7 @@ type oauthRequest struct {
 type standaloneOAuth struct {
 	opts               oauthOptions
 	issuer             string
+	headerDigest       string
 	clientSecretDigest string
 	binding            string
 	terminal           io.Writer
@@ -94,9 +95,13 @@ type standaloneOAuth struct {
 
 func newStandaloneOAuth(opts oauthOptions, secret, pluginKey string, terminal io.Writer) (*standaloneOAuth, error) {
 	resource, err := parseOAuthHTTPS(opts.publicURL)
-	if err != nil || resource.Path != "/mcp" || resource.RawPath != "" || resource.RawQuery != "" {
-		return nil, errors.New("--public-url must be an HTTPS URL ending in /mcp")
+	if err == nil && (resource.Path == "" || resource.Path == "/") {
+		resource.Path = "/mcp"
 	}
+	if err != nil || resource.Path != "/mcp" || resource.RawPath != "" || resource.RawQuery != "" {
+		return nil, errors.New("--public-url must be an HTTPS base URL or MCP endpoint")
+	}
+	opts.publicURL = resource.String()
 	if _, err := parseOAuthHTTPS(opts.redirectURI); err != nil {
 		return nil, errors.New("--oauth-redirect-uri must be an exact HTTPS callback URL")
 	}
@@ -238,7 +243,8 @@ func (s *standaloneOAuth) handler(mcpHandler http.Handler) http.Handler {
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		s.mu.Lock()
 		valid := ok && len(r.Header.Values("Authorization")) == 1 &&
-			time.Now().Before(s.grant.Expires) && matchesToken(token, s.grant.Access)
+			((time.Now().Before(s.grant.Expires) && matchesToken(token, s.grant.Access)) ||
+				(s.headerDigest != "" && matchesToken(token, s.headerDigest)))
 		s.mu.Unlock()
 		if !valid {
 			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource/mcp"`, s.issuer))
