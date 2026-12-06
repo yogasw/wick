@@ -449,8 +449,8 @@
   {
     "key": "tailscale",
     "name": "Tailscale",
-    "description": "Manage a Tailscale tailnet through its API and local CLI, and run commands on permitted devices using Tailscale SSH.",
-    "version": "0.1.0",
+    "description": "Manage a Tailscale tailnet through its API and local CLI, and run remote commands with OpenSSH over Tailscale.",
+    "version": "0.1.2",
     "default_tags": [
       {
         "Name": "Connector",
@@ -470,8 +470,8 @@
       }
     ],
     "assets": {
-      "linux/amd64": "https://github.com/yogasw/wick/releases/download/tailscale/v0.1.0/tailscale-0.1.0-linux-amd64.zip",
-      "linux/arm64": "https://github.com/yogasw/wick/releases/download/tailscale/v0.1.0/tailscale-0.1.0-linux-arm64.zip"
+      "linux/amd64": "https://github.com/yogasw/wick/releases/download/tailscale/v0.1.2/tailscale-0.1.2-linux-amd64.zip",
+      "linux/arm64": "https://github.com/yogasw/wick/releases/download/tailscale/v0.1.2/tailscale-0.1.2-linux-arm64.zip"
     }
   },
   {
