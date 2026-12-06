@@ -189,4 +189,7 @@ func TestStandaloneOAuthRevokesOnlySelectedClient(t *testing.T) {
 	}
 	check("one", http.StatusUnauthorized)
 	check("two", http.StatusNoContent)
+	if clients := reloaded.approvedClients(); len(clients) != 1 || clients[0].ClientID != "two" || clients[0].Callback != chatGPTRedirect {
+		t.Fatalf("approved clients: %+v", clients)
+	}
 }

@@ -195,6 +195,25 @@ func (s *standaloneOAuth) loadGrant() error {
 	return nil
 }
 
+type approvedOAuthClient struct {
+	ClientID   string    `json:"client_id"`
+	Callback   string    `json:"callback"`
+	ApprovedAt time.Time `json:"approved_at"`
+}
+
+func (s *standaloneOAuth) approvedClients() []approvedOAuthClient {
+	clients := make([]approvedOAuthClient, 0)
+	if s == nil {
+		return clients
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range slices.Sorted(maps.Keys(s.grants)) {
+		clients = append(clients, approvedOAuthClient{id, s.opts.redirectURI, s.grants[id].ApprovedAt})
+	}
+	return clients
+}
+
 func (s *standaloneOAuth) saveGrants(grants map[string]oauthGrant) error {
 	dir := filepath.Dir(s.opts.statePath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {

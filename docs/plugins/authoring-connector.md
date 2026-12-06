@@ -274,6 +274,8 @@ or `deny CODE` in the terminal using the code printed there. Several registered
 clients can stay approved independently. Use `clients` to list approved clients,
 `revoke CLIENT_ID` to remove one, or `revoke` to remove all. The list shows client
 IDs and the callback, since standalone OAuth has no Wick user accounts.
+Standalone MCP also writes a read-only snapshot next to the selected profile
+as `<profile>.approved.json`. The snapshot contains no token material.
 
 The private grant file stores token hashes. The default is under
 `wick/mcp-oauth` in your OS user configuration directory. Override it with
