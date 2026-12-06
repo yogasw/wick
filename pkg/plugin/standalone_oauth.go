@@ -55,6 +55,7 @@ func (m *standaloneAuthMode) Set(value string) error {
 }
 
 type oauthOptions struct {
+	route       string
 	publicURL   string
 	clientID    string
 	redirectURI string
@@ -81,8 +82,10 @@ type oauthRequest struct {
 }
 
 type standaloneOAuth struct {
+	headerName         string
 	opts               oauthOptions
 	issuer             string
+	headerDigest       string
 	clientSecretDigest string
 	binding            string
 	terminal           io.Writer
@@ -93,10 +96,17 @@ type standaloneOAuth struct {
 }
 
 func newStandaloneOAuth(opts oauthOptions, secret, pluginKey string, terminal io.Writer) (*standaloneOAuth, error) {
-	resource, err := parseOAuthHTTPS(opts.publicURL)
-	if err != nil || resource.Path != "/mcp" || resource.RawPath != "" || resource.RawQuery != "" {
-		return nil, errors.New("--public-url must be an HTTPS URL ending in /mcp")
+	if opts.route == "" {
+		opts.route = "/mcp"
 	}
+	resource, err := parseOAuthHTTPS(opts.publicURL)
+	if err == nil && (resource.Path == "" || resource.Path == "/") {
+		resource.Path = opts.route
+	}
+	if err != nil || resource.Path != opts.route || resource.RawPath != "" || resource.RawQuery != "" {
+		return nil, errors.New("--base-url must be an HTTPS base URL or MCP endpoint")
+	}
+	opts.publicURL = resource.String()
 	if _, err := parseOAuthHTTPS(opts.redirectURI); err != nil {
 		return nil, errors.New("--oauth-redirect-uri must be an exact HTTPS callback URL")
 	}
@@ -227,21 +237,32 @@ func (s *standaloneOAuth) command(fields []string) error {
 }
 
 func (s *standaloneOAuth) handler(mcpHandler http.Handler) http.Handler {
+	route := s.opts.route
+	if route == "" {
+		route = "/mcp"
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.resourceMetadata)
-	mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", s.resourceMetadata)
+	mux.HandleFunc("GET /.well-known/oauth-protected-resource"+route, s.resourceMetadata)
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.serverMetadata)
 	mux.HandleFunc("GET /oauth/authorize", s.authorize)
 	mux.HandleFunc("GET /oauth/pending", s.poll)
 	mux.HandleFunc("POST /oauth/token", s.token)
-	mux.Handle("/mcp", http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle(route, http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		s.mu.Lock()
 		valid := ok && len(r.Header.Values("Authorization")) == 1 &&
 			time.Now().Before(s.grant.Expires) && matchesToken(token, s.grant.Access)
 		s.mu.Unlock()
+		if s.headerDigest != "" {
+			if s.headerName == "" || s.headerName == "Authorization" {
+				valid = valid || (ok && len(r.Header.Values("Authorization")) == 1 && matchesToken(token, s.headerDigest))
+			} else {
+				valid = valid || (len(r.Header.Values(s.headerName)) == 1 && matchesToken(r.Header.Get(s.headerName), s.headerDigest))
+			}
+		}
 		if !valid {
-			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource/mcp"`, s.issuer))
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource%s"`, s.issuer, route))
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}
