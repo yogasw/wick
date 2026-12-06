@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -141,6 +142,7 @@ func (h *PluginsHandler) RegisterRoutes(mux *http.ServeMux, authMidd *login.Midd
 	}
 	mux.Handle("GET /manager/api/plugins", auth(h.apiList))
 	mux.Handle("GET /manager/api/plugins/installed", auth(h.apiInstalled))
+	mux.Handle("POST /manager/api/plugins/catalog/refresh", admin(h.apiRefreshCatalog))
 	mux.Handle("POST /manager/api/plugins/install", admin(h.apiInstall))
 	mux.Handle("POST /manager/api/plugins/{key}/update", admin(h.apiUpdate))
 	mux.Handle("POST /manager/api/plugins/{key}/enable", admin(h.apiEnable))
@@ -157,6 +159,7 @@ func (h *PluginsHandler) RegisterRoutes(mux *http.ServeMux, authMidd *login.Midd
 // pluginEntry is the JSON shape the SPA renders. installed=false entries come
 // from the marketplace registry (Available); installed=true from the local scan.
 type pluginEntry struct {
+	Kind string `json:"kind"`
 	Key         string   `json:"key"`
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
@@ -205,22 +208,42 @@ func (h *PluginsHandler) apiList(w http.ResponseWriter, r *http.Request) {
 	// Catalog fetched once up front: used both to flag updates on installed
 	// plugins and to build the Available list. A fetch error is non-fatal —
 	// installed plugins still render, just without an update hint.
-	avail, regErr := h.registry.List(ctx)
+	allKinds := r.URL.Query().Get("all") == "1"
+	var avail []connplugin.Available
+	var regErr error
+	if allKinds {
+		avail, regErr = h.registry.ListAll(ctx)
+	} else {
+		avail, regErr = h.registry.List(ctx)
+	}
 	if regErr != nil {
 		resp.RegistryError = regErr.Error()
 	}
 	catalogByKey := make(map[string]connplugin.Available, len(avail))
 	for _, a := range avail {
-		catalogByKey[a.Key] = a
+		catalogByKey[wickplugin.NormalizeKind(a.Kind)+":"+a.Key] = a
 	}
 
 	// Installed: scan the plugins dir + overlay enable state.
-	found, _ := connplugin.Scan(h.dir)
-	states, _ := h.store.List()
+	kinds := []string{wickplugin.KindConnector}
+	if allKinds {
+		kinds = wickplugin.Kinds
+	}
+	states := map[string]bool{}
+	if rows, err := h.store.All(); err == nil {
+		for _, st := range rows {
+			states[stateKind(st)+":"+st.Key] = st.Enabled
+		}
+	}
 	installedKeys := map[string]bool{}
+	for _, kind := range kinds {
+		root := connplugin.KindDir(kind)
+		if kind == wickplugin.KindConnector { root = h.dir }
+		found, _ := connplugin.ScanKind(root, kind)
 	for _, f := range found {
+		id := kind+":"+f.Key
 		enabled := true
-		if v, ok := states[f.Key]; ok {
+		if v, ok := states[id]; ok {
 			enabled = v
 		}
 		archOK := false
@@ -237,9 +260,10 @@ func (h *PluginsHandler) apiList(w http.ResponseWriter, r *http.Request) {
 				signed = "INVALID"
 			}
 		}
-		installedKeys[f.Key] = true
+		installedKeys[id] = true
 		cat, _, _ := connectorCategory(f.Manifest.Module.Meta.DefaultTags, false)
 		entry := pluginEntry{
+			Kind:        kind,
 			Key:         f.Key,
 			Name:        f.Manifest.Module.Meta.Name,
 			Description: f.Manifest.Module.Meta.Description,
@@ -251,11 +275,12 @@ func (h *PluginsHandler) apiList(w http.ResponseWriter, r *http.Request) {
 			Signed:      signed,
 		}
 		// Flag an update when the catalog carries a newer version than disk.
-		if c, ok := catalogByKey[f.Key]; ok && connplugin.VersionNewer(c.Version, f.Manifest.Version) {
+		if c, ok := catalogByKey[id]; ok && connplugin.VersionNewer(c.Version, f.Manifest.Version) {
 			entry.UpdateAvailable = true
 			entry.LatestVersion = c.Version
 		}
 		resp.Installed = append(resp.Installed, entry)
+	}
 	}
 
 	// Catalog: every entry; Available: the ones not already installed.
@@ -269,11 +294,12 @@ func (h *PluginsHandler) apiList(w http.ResponseWriter, r *http.Request) {
 		// the identical []entity.DefaultTag (= tool.DefaultTag) type.
 		cat, _, _ := connectorCategory(a.DefaultTags, false)
 		entry := pluginEntry{
+			Kind:        wickplugin.NormalizeKind(a.Kind),
 			Key:         a.Key,
 			Name:        a.Name,
 			Description: a.Description,
 			Version:     a.Version,
-			Installed:   installedKeys[a.Key],
+			Installed:   installedKeys[wickplugin.NormalizeKind(a.Kind)+":"+a.Key],
 			ArchOK:      a.AssetFor(host) != "",
 			Host:        host,
 			OSArch:      osArch,
@@ -290,12 +316,26 @@ func (h *PluginsHandler) apiList(w http.ResponseWriter, r *http.Request) {
 
 type installRequest struct {
 	Name string `json:"name"`
+	Kind string `json:"kind,omitempty"`
 }
 
 func (h *PluginsHandler) apiInstall(w http.ResponseWriter, r *http.Request) {
 	var req installRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
 		http.Error(w, "name required", http.StatusBadRequest)
+		return
+	}
+	if req.Kind != "" && wickplugin.NormalizeKind(req.Kind) != req.Kind {
+		http.Error(w, "unknown plugin kind", http.StatusBadRequest)
+		return
+	}
+	kind := wickplugin.NormalizeKind(req.Kind)
+	if h.sources != nil && h.sources.Sources != nil {
+		h.installOfficial(w, r, req.Name, kind)
+		return
+	}
+	if kind != wickplugin.KindConnector {
+		http.Error(w, "plugin source manager unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	ctx := r.Context()
@@ -324,7 +364,28 @@ func (h *PluginsHandler) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "key required", http.StatusBadRequest)
 		return
 	}
+	kind := r.URL.Query().Get("kind")
+	if kind != "" && wickplugin.NormalizeKind(kind) != kind {
+		http.Error(w, "unknown plugin kind", http.StatusBadRequest)
+		return
+	}
+	if st, ok := h.store.Get(k); ok {
+		if kind == "" { kind = stateKind(st) }
+		if stateKind(st) != kind && st.InstalledVersion != "" {
+			http.Error(w, "plugin kind does not match installed state", http.StatusConflict)
+			return
+		}
+	}
 	if h.sources.updateFromSource(w, r, k) {
+		return
+	}
+	kind = wickplugin.NormalizeKind(kind)
+	if h.sources != nil && h.sources.Sources != nil {
+		h.installOfficial(w, r, k, kind)
+		return
+	}
+	if kind != wickplugin.KindConnector {
+		http.Error(w, "plugin source manager unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	ctx := r.Context()
@@ -334,6 +395,59 @@ func (h *PluginsHandler) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.installOrUpdate(w, r, k, url, avail.Version, map[string]any{"ok": true, "updated": k, "version": avail.Version})
+}
+
+// installOfficial reuses the verified source installer and its kind-specific
+// lifecycle hooks. The state table still has a key-only primary key, so refuse
+// conflicting installed kinds instead of overwriting another plugin's state.
+func (h *PluginsHandler) installOfficial(w http.ResponseWriter, r *http.Request, key, kind string) {
+	if st, ok := h.store.Get(key); ok && st.InstalledVersion != "" && stateKind(st) != kind {
+		http.Error(w, "another plugin kind already uses this key", http.StatusConflict)
+		return
+	}
+	for _, other := range wickplugin.Kinds {
+		if other == kind { continue }
+		dir := connplugin.KindDir(other)
+		if other == wickplugin.KindConnector { dir = h.dir }
+		found, _ := connplugin.ScanKind(dir, other)
+		for _, f := range found {
+			if f.Key == key {
+				http.Error(w, "another plugin kind already uses this key", http.StatusConflict)
+				return
+			}
+		}
+	}
+	run := func(pf connplugin.ProgressFunc) (map[string]any, error) {
+		in, err := h.sources.Sources.InstallFromIndexProgress(r.Context(), h.registry.URL(), key, kind, actor(r), pf)
+		if err != nil { return nil, err }
+		return map[string]any{"ok": true, "installed": in.Key, "updated": in.Key, "kind": in.Kind, "version": in.Version}, nil
+	}
+	if !wantsSSE(r) {
+		out, err := run(nil)
+		if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	rc := http.NewResponseController(w)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	send := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+		_ = rc.Flush()
+	}
+	out, err := run(func(p connplugin.Progress) { send(p) })
+	if err != nil { send(map[string]any{"phase":"error","error":err.Error()}); return }
+	send(out)
+}
+
+func (h *PluginsHandler) apiRefreshCatalog(w http.ResponseWriter, r *http.Request) {
+	h.registry.Invalidate()
+	rows, err := h.registry.ListAll(r.Context())
+	if err != nil { http.Error(w, err.Error(), http.StatusBadGateway); return }
+	writeJSON(w, http.StatusOK, map[string]any{"ok":true,"count":len(rows)})
 }
 
 // key normalizes a marketplace name to a plugin key for progress labelling.
