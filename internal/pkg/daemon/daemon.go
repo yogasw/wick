@@ -93,7 +93,7 @@ type Status struct {
 // cleaning up.
 func Check(p Paths) (Status, error) {
 	s := Status{PIDFile: p.PIDFile, LogFile: p.LogFile}
-	pid, mtime, err := readPID(p.PIDFile)
+	pid, mtime, err := servingPID(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return s, nil
@@ -106,7 +106,7 @@ func Check(p Paths) (Status, error) {
 	// queryProcess reads exe+name+uid; Verified() matches against our
 	// binary path. If nothing is readable (e.g. Termux, process owned
 	// by another user) Verified returns false → treat as not running.
-	if processAlive(pid) && queryProcess(pid).Verified(p.ExePath) {
+	if processAlive(pid) && matchesDaemonBinary(p, pid) {
 		s.Running = true
 	}
 	return s, nil
@@ -168,6 +168,10 @@ func Start(p Paths, args []string) (int, error) {
 	// Release parent ref so the child outlives this process cleanly.
 	_ = cmd.Process.Release()
 	_ = logF.Close()
+	// Do not clobber a PID already registered by a ready successor.
+	if current, _, err := servingPID(p); err == nil && current != pid && processAlive(current) && matchesDaemonBinary(p, current) {
+		return current, nil
+	}
 	if err := writePID(p.PIDFile, pid); err != nil {
 		return pid, fmt.Errorf("write pid: %w", err)
 	}
@@ -229,7 +233,7 @@ func ReloadPID(pid int) error {
 // (WICK_GRACEFUL_UPGRADE=1); without it the signal is logged and ignored, and
 // the caller should fall back to Restart.
 func Reload(p Paths) error {
-	pid, _, err := readPID(p.PIDFile)
+	pid, _, err := servingPID(p)
 	if err != nil {
 		return err
 	}
@@ -321,7 +325,45 @@ var ErrNotRunning = errors.New("daemon not running")
 // run.pid but no `start` parent verified it. os.ErrNotExist is returned
 // verbatim when the file is absent.
 func ReadPID(p Paths) (int, time.Time, error) {
-	return readPID(p.PIDFile)
+	return servingPID(p)
+}
+
+// servingPID prefers the tableflip PID written after the server becomes ready.
+// run.pid is written during bootstrap and may refer to a rejected successor
+// or an obsolete launch. Never adopt the fallback unless the executable
+// matches this app; a recycled PID must not become a signal target.
+func servingPID(p Paths) (int, time.Time, error) {
+	pid, at, err := readPID(p.PIDFile)
+	if p.Dir != "" {
+		readyPID, readyAt, readyErr := readPID(filepath.Join(p.Dir, "agents", "wick.pid"))
+		if readyErr == nil && processAlive(readyPID) && matchesDaemonBinary(p, readyPID) {
+			return readyPID, readyAt, nil
+		}
+	}
+	return pid, at, err
+}
+
+// matchesDaemonBinary also handles an installed CLI and a running binary
+// at different paths (for example an external supervisor's persistent dir).
+// Compare embedded app identity without executing an unknown binary.
+func matchesDaemonBinary(p Paths, pid int) bool {
+	if p.ExePath == "" || pid <= 0 {
+		return false
+	}
+	proc := queryProcess(pid)
+	if proc.Verified(p.ExePath) {
+		return true
+	}
+	if proc.Exe == "" {
+		return false
+	}
+	expected, err := InspectBinary(p.ExePath)
+	if err != nil || !expected.IsWick() || expected.AppName == "" {
+		return false
+	}
+	actual, err := InspectBinary(proc.Exe)
+	return err == nil && actual.IsWick() &&
+		actual.AppName == expected.AppName && actual.MainModule == expected.MainModule
 }
 
 // readPID parses the PID file and returns the stored pid + mtime.
