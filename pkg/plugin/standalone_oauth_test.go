@@ -31,6 +31,8 @@ func TestStandaloneOAuthApprovalRefreshAndRevoke(t *testing.T) {
 	t.Run("Wick callback", func(t *testing.T) {
 		testStandaloneOAuthFlow(t, true, "https://wick.example.com/manager/connectors/custom/mcp-servers/oauth/callback")
 	})
+	t.Run("OpenCode loopback callback", func(t *testing.T) { testStandaloneOAuthFlow(t, true, "http://127.0.0.1:52817/callback") })
+	t.Run("Claude Code loopback callback", func(t *testing.T) { testStandaloneOAuthFlow(t, true, "http://localhost:52818/callback") })
 }
 
 func testStandaloneOAuthFlow(t *testing.T, dynamic bool, callbackURI string) {
@@ -38,9 +40,7 @@ func testStandaloneOAuthFlow(t *testing.T, dynamic bool, callbackURI string) {
 		publicURL: "https://mcp.example.com/mcp", clientID: "chatgpt-test",
 		redirectURI: chatGPTRedirect, statePath: filepath.Join(t.TempDir(), "grant.json"),
 	}
-	if callbackURI != chatGPTRedirect {
-		opts.extraRedirect = callbackURI
-	}
+
 	secret := strings.Repeat("s", 48)
 	start := func() (*standaloneOAuth, http.Handler) {
 		t.Helper()
@@ -90,7 +90,7 @@ func testStandaloneOAuthFlow(t *testing.T, dynamic bool, callbackURI string) {
 			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(string(body))))
 			return w
 		}
-		status(register("https://other.example/callback"), http.StatusBadRequest)
+		status(register("http://other.example/callback"), http.StatusBadRequest)
 		status(register(opts.redirectURI), http.StatusCreated)
 		w := register(callbackURI)
 		status(w, http.StatusCreated)
@@ -247,5 +247,22 @@ func TestStandaloneOAuthYesNo(t *testing.T) {
 	}
 	if err := s.command([]string{"n"}); err != nil || a.decision != "deny" {
 		t.Fatal("did not deny the remaining request", err)
+	}
+}
+
+func TestStandaloneOAuthRedirectWhitelist(t *testing.T) {
+	const allowed = "http://[::1]:52817/callback"
+	s := &standaloneOAuth{opts: oauthOptions{redirectWhitelist: []string{allowed}}}
+	for _, redirect := range []string{chatGPTRedirect, "http://[::1]:52818/callback", "http://localhost.evil.test:1234/callback", "https://other.example/callback"} {
+		if s.allowedRedirect(redirect) {
+			t.Fatalf("accepted unlisted redirect %s", redirect)
+		}
+	}
+	if !s.allowedRedirect(allowed) {
+		t.Fatal("rejected explicit loopback callback")
+	}
+	s.opts.redirectWhitelist = nil
+	if !s.allowedRedirect(chatGPTRedirect) || !s.allowedRedirect(allowed) || s.allowedRedirect("http://127.0.0.1/callback") {
+		t.Fatal("unexpected default callback policy")
 	}
 }

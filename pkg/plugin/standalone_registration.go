@@ -7,6 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -26,7 +29,7 @@ func (s *standaloneOAuth) register(w http.ResponseWriter, r *http.Request) {
 	}
 	nonce := rand.Text()
 	oauthJSON(w, http.StatusCreated, map[string]any{
-		"client_id":                  nonce + "." + s.registrationSignature(nonce, request.RedirectURIs[0]),
+		"client_id":                  nonce + "." + base64.RawURLEncoding.EncodeToString([]byte(request.RedirectURIs[0])) + "." + s.registrationSignature(nonce, request.RedirectURIs[0]),
 		"redirect_uris":              request.RedirectURIs,
 		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
@@ -46,18 +49,62 @@ func (s *standaloneOAuth) registrationSignature(nonce, redirect string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
+const maxOAuthRedirectLength = 512
+
+func validOAuthClientRedirect(raw string) bool {
+	if len(raw) == 0 || len(raw) > maxOAuthRedirectLength {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || strings.Contains(raw, "#") || u.ForceQuery {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	if u.Scheme != "http" {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "localhost", "127.0.0.1", "::1":
+		port, err := strconv.Atoi(u.Port())
+		return err == nil && port > 0 && port <= 65535
+	default:
+		return false
+	}
+}
+
+func callbackLabel(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "unknown callback"
+	}
+	return strconv.Quote(u.Scheme + "://" + u.Host + u.EscapedPath())
+}
+
 func (s *standaloneOAuth) allowedRedirect(redirect string) bool {
-	return redirect != "" && (redirect == s.opts.redirectURI || redirect == s.opts.extraRedirect)
+	return validOAuthClientRedirect(redirect) && (len(s.opts.redirectWhitelist) == 0 || slices.Contains(s.opts.redirectWhitelist, redirect))
 }
 
 func (s *standaloneOAuth) registeredRedirect(id string) string {
-	nonce, mac, ok := strings.Cut(id, ".")
-	if !ok || len(nonce) != 26 || len(mac) != 43 {
+	if len(id) > 26+2+base64.RawURLEncoding.EncodedLen(maxOAuthRedirectLength)+43 {
 		return ""
 	}
-	for _, redirect := range []string{s.opts.redirectURI, s.opts.extraRedirect} {
-		if redirect != "" && hmac.Equal([]byte(mac), []byte(s.registrationSignature(nonce, redirect))) {
+	parts := strings.Split(id, ".")
+	if len(parts) == 3 && len(parts[0]) == 26 && len(parts[2]) == 43 {
+		raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+		redirect := string(raw)
+		if err == nil && s.allowedRedirect(redirect) && hmac.Equal([]byte(parts[2]), []byte(s.registrationSignature(parts[0], redirect))) {
 			return redirect
+		}
+		return ""
+	}
+	// Continue to recognize clients created before the redirect was embedded.
+	if len(parts) == 2 && len(parts[0]) == 26 && len(parts[1]) == 43 {
+		for _, redirect := range []string{s.opts.redirectURI, s.opts.extraRedirect} {
+			if s.allowedRedirect(redirect) && hmac.Equal([]byte(parts[1]), []byte(s.registrationSignature(parts[0], redirect))) {
+				return redirect
+			}
 		}
 	}
 	return ""

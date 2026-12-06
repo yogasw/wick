@@ -258,14 +258,13 @@ Start the connector in an interactive terminal:
 ./my_connector --mcp --base-url https://mcp.example.com --oauth
 ```
 
-Select **OAuth** in ChatGPT. Dynamic client registration uses the advertised
-registration endpoint. The default callback is
-`https://chatgpt.com/connector_platform_oauth_redirect`. If the client shows a
-different callback, pass its exact URL with `--oauth-redirect-uri`. To keep
-the default ChatGPT callback and accept a Wick Custom Connector on another
-host, add its exact callback with
-`--oauth-allow-redirect https://wick.example.com/manager/connectors/custom/mcp-servers/oauth/callback`.
-Quick mode saves this setting as `oauth_allow_redirect` in the selected profile.
+Select **OAuth** in ChatGPT. Dynamic client registration accepts an HTTPS
+callback or an HTTP loopback callback with an explicit port. Each registered
+client can use only its exact callback. The terminal shows the destination
+before approval. To restrict registration to specific callbacks, repeat
+`--oauth-whitelist URL`, or set `oauth_redirect_whitelist` to a JSON array.
+An empty array allows dynamic registration without an explicit list.
+
 Existing configured clients may continue using explicit credentials.
 
 The binary listens on `127.0.0.1:8765`. Configure your tunnel or HTTPS reverse

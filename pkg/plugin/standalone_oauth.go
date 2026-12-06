@@ -57,12 +57,13 @@ func (m *standaloneAuthMode) Set(value string) error {
 }
 
 type oauthOptions struct {
-	route         string
-	publicURL     string
-	clientID      string
-	redirectURI   string
-	extraRedirect string
-	statePath     string
+	route             string
+	publicURL         string
+	clientID          string
+	redirectURI       string
+	extraRedirect     string
+	redirectWhitelist []string
+	statePath         string
 }
 
 // oauthGrant stores only token digests. The refresh grant survives restarts
@@ -120,12 +121,17 @@ func newStandaloneOAuth(opts oauthOptions, secret, pluginKey string, terminal io
 		return nil, errors.New("--base-url must be an HTTPS base URL or MCP endpoint")
 	}
 	opts.publicURL = resource.String()
-	if _, err := parseOAuthHTTPS(opts.redirectURI); err != nil {
-		return nil, errors.New("--oauth-redirect-uri must be an exact HTTPS callback URL")
+	if !validOAuthClientRedirect(opts.redirectURI) {
+		return nil, errors.New("--oauth-redirect-uri must be an HTTPS or loopback callback URL")
 	}
 	if opts.extraRedirect != "" {
-		if _, err := parseOAuthHTTPS(opts.extraRedirect); err != nil {
-			return nil, errors.New("--oauth-allow-redirect must be an exact HTTPS callback URL")
+		if !validOAuthClientRedirect(opts.extraRedirect) {
+			return nil, errors.New("--oauth-allow-redirect must be an HTTPS or loopback callback URL")
+		}
+	}
+	for _, redirect := range opts.redirectWhitelist {
+		if !validOAuthClientRedirect(redirect) {
+			return nil, errors.New("oauth_redirect_whitelist contains an invalid callback")
 		}
 	}
 	if strings.TrimSpace(opts.clientID) == "" || len(opts.clientID) > 128 || len(secret) < 32 {
@@ -365,7 +371,7 @@ func (s *standaloneOAuth) showPending() {
 		return
 	}
 	for _, p := range waiting {
-		fmt.Fprintf(s.terminal, "  %s  %s  expires in %s\n", p.pairing, p.clientID, time.Until(p.expires).Round(time.Second))
+		fmt.Fprintf(s.terminal, "  %s  %s  expires in %s\n", p.pairing, callbackLabel(p.redirectURI), time.Until(p.expires).Round(time.Second))
 	}
 }
 
@@ -445,7 +451,7 @@ func (s *standaloneOAuth) authorize(w http.ResponseWriter, r *http.Request) {
 	if clientID == s.opts.clientID {
 		redirect = s.opts.redirectURI
 	}
-	if redirect == "" || q.Get("redirect_uri") != redirect {
+	if !s.allowedRedirect(redirect) || q.Get("redirect_uri") != redirect {
 		http.Error(w, "Unknown OAuth client or callback", http.StatusBadRequest)
 		return
 	}
@@ -471,7 +477,7 @@ func (s *standaloneOAuth) authorize(w http.ResponseWriter, r *http.Request) {
 		s.pending = make(map[string]*oauthRequest)
 	}
 	s.pending[ticket] = p
-	fmt.Fprintf(s.terminal, "MCP OAuth request for %s (code %s). Reply y/n for one request, or l to list and choose.\n", clientID, p.pairing)
+	fmt.Fprintf(s.terminal, "MCP OAuth request to %s (code %s). Reply y/n for one request, or l to list and choose.\n", callbackLabel(redirect), p.pairing)
 	s.waitPage(w, p)
 }
 
@@ -532,7 +538,7 @@ func (s *standaloneOAuth) token(w http.ResponseWriter, r *http.Request) {
 	} else if secret == "" && !ok {
 		redirect = s.registeredRedirect(id)
 	}
-	if redirect == "" {
+	if !s.allowedRedirect(redirect) {
 		oauthJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 		return
 	}

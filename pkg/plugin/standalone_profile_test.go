@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -24,7 +25,7 @@ func TestStandaloneQuickProfile(t *testing.T) {
 		t.Fatalf("invalid profile defaults: %v", err)
 	}
 	again, next, err := loadStandaloneProfile("test_connector", mcpOptions{})
-	if err != nil || path != next || p != again {
+	if err != nil || path != next || !reflect.DeepEqual(p, again) {
 		t.Fatalf("restart changed profile: %v", err)
 	}
 }
@@ -113,7 +114,7 @@ func TestStandaloneProfileSavesBaseURLAndMigratesCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved, err := readStandaloneProfile(path)
-	if err != nil || saved != p {
+	if err != nil || !reflect.DeepEqual(saved, p) {
 		t.Fatalf("profile did not persist: %v", err)
 	}
 }
