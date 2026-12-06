@@ -39,6 +39,7 @@ type mcpOptions struct {
 	port       int
 	auth       standaloneAuthMode
 	oauth      oauthOptions
+	bearer     standaloneBearerOptions
 	configPath string
 	allowed    map[string]bool
 }
@@ -53,6 +54,8 @@ func parseMCPOptions(args []string) (mcpOptions, error) {
 	f.StringVar(&o.oauth.clientID, "oauth-client-id", "", "Preconfigured OAuth client ID")
 	f.StringVar(&o.oauth.redirectURI, "oauth-redirect-uri", "", "Exact callback URL (default: ChatGPT callback)")
 	f.StringVar(&o.oauth.statePath, "oauth-state", "", "Path to the private OAuth grant file")
+	f.StringVar(&o.bearer.token, "token", "", "Override the standalone HTTP bearer token for this run")
+	f.StringVar(&o.bearer.path, "token-config", "", "Local JSON file for the standalone HTTP bearer token")
 	f.StringVar(&o.configPath, "config", "", "Connector settings as a JSON object")
 	f.Func("allow-destructive", "Enable one destructive operation by key; repeat for each operation", func(key string) error {
 		o.allowed[key] = true
@@ -71,7 +74,7 @@ func parseMCPOptions(args []string) (mcpOptions, error) {
 	if o.auth == "oauth" && o.oauth.redirectURI == "" {
 		o.oauth.redirectURI = chatGPTRedirect
 	}
-	if f.NArg() != 0 || (!validStdio && !validHTTP) {
+	if f.NArg() != 0 || (!validStdio && !validHTTP) || (o.auth != "bearer" && o.bearer != (standaloneBearerOptions{})) {
 		return o, errors.New("use --stdio, --port <1-65535> --auth, or --port <1-65535> --auth=oauth")
 	}
 	return o, nil
@@ -84,10 +87,6 @@ func serveStandaloneMCP(mod connector.Module, args []string) error {
 	}
 	if err != nil {
 		return err
-	}
-	token := os.Getenv(standaloneTokenEnv)
-	if o.auth == "bearer" && (token == "" || strings.ContainsAny(token, " \r\n\t")) {
-		return fmt.Errorf("HTTP mode requires a nonempty %s without whitespace", standaloneTokenEnv)
 	}
 	var oauth *standaloneOAuth
 	if o.auth == "oauth" {
@@ -112,6 +111,13 @@ func serveStandaloneMCP(mod connector.Module, args []string) error {
 	if oauth != nil {
 		go oauth.commands(os.Stdin)
 		return runMCPHTTP(ctx, o.port, oauth.handler(standaloneStreamableHandler(server)))
+	}
+	token, path, err := standaloneBearerToken(mod.Meta.Key, o.bearer, os.Getenv(standaloneTokenEnv))
+	if err != nil {
+		return err
+	}
+	if path != "" {
+		fmt.Fprintf(os.Stderr, "MCP bearer token is in %s (mcp_bearer_token)\n", path)
 	}
 	return runMCPHTTP(ctx, o.port, standaloneHTTPHandler(server, token))
 }
