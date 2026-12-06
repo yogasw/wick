@@ -5,6 +5,7 @@ import (
 	"github.com/a-h/templ"
 	"github.com/yogasw/wick/pkg/tool"
 	"io"
+	"html/template"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -12,18 +13,89 @@ import (
 	"strings"
 )
 
+type dashboardConfig struct {
+	TunnelID string `json:"tunnel_id"`
+	MCPURL string `json:"mcp_url"`
+	AuthMode string `json:"auth_mode"`
+	RuntimeKeySet bool `json:"runtime_key_set"`
+	CloudflareTokenSet bool `json:"cloudflare_token_set"`
+}
+
+func publicConfig(s settings) dashboardConfig {
+	d := dashboardConfig{
+		TunnelID: strings.TrimSpace(s.TunnelID),
+		AuthMode: "OAuth discovery",
+		RuntimeKeySet: strings.TrimSpace(s.RuntimeKey) != "",
+		CloudflareTokenSet: strings.TrimSpace(s.CloudflareToken) != "",
+	}
+	if strings.TrimSpace(s.WickToken) != "" {
+		d.AuthMode = "Wick PAT · OAuth discovery disabled"
+	}
+	if validMCPURL(s.MCPURL) {
+		d.MCPURL = normalizeMCP(s.MCPURL)
+	}
+	return d
+}
+
+type dashboardData struct {
+	Host string `json:"host"`
+	Providers []providerState `json:"providers"`
+	Config dashboardConfig `json:"config"`
+}
+
+func dashboard(s settings) dashboardData {
+	return dashboardData{Host: runtime.GOOS + "/" + runtime.GOARCH, Providers: tunnelController.states(s), Config: publicConfig(s)}
+}
+
+var dashboardTemplate = template.Must(template.New("tunnel").Parse(`<main id="tunnel-dashboard" class="mx-auto max-w-5xl space-y-5 p-4">
+<header class="flex flex-wrap items-center justify-between gap-3">
+<div><h1 class="text-xl font-semibold">Tunnel overview</h1><p class="text-sm opacity-70">Manage private connectivity and inspect provider readiness.</p></div>
+<a href="/manager/tools/tunnel" class="rounded-lg border border-white-300 dark:border-navy-600 px-4 py-2 text-sm font-medium">Settings</a>
+</header>
+<div class="flex flex-wrap items-center justify-between gap-2 text-sm opacity-75"><span id="runtime">Host {{.Host}} · Wick managed clients</span><span id="refresh-state" role="status">Initial status loaded</span></div>
+<section id="providers" class="grid gap-4 lg:grid-cols-2">
+{{range .Providers}}
+<article data-card="{{.Provider}}" class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-800 p-4 space-y-4">
+<div class="flex items-start justify-between gap-3"><div><h2 class="font-semibold">{{if eq .Provider "openai-mcp"}}OpenAI Secure MCP{{else}}Cloudflare Tunnel{{end}}</h2><p data-enabled class="text-xs opacity-70">{{if .Enabled}}Enabled{{else}}Disabled{{end}}</p></div><span data-state class="rounded-full border px-3 py-1 text-xs font-medium">{{.State}}</span></div>
+<p data-detail class="text-sm opacity-80">{{.Detail}}</p>
+<dl class="space-y-2 text-sm">
+{{if eq .Provider "openai-mcp"}}
+<div><dt class="text-xs opacity-60">MCP endpoint</dt><dd data-config="mcp_url" class="font-mono break-all">{{if $.Config.MCPURL}}{{$.Config.MCPURL}}{{else}}Not configured{{end}}</dd></div>
+<div><dt class="text-xs opacity-60">Tunnel ID</dt><dd data-config="tunnel_id" class="font-mono break-all">{{if $.Config.TunnelID}}{{$.Config.TunnelID}}{{else}}Not configured{{end}}</dd></div>
+<div><dt class="text-xs opacity-60">Authentication</dt><dd data-config="auth_mode">{{$.Config.AuthMode}}</dd></div>
+<div><dt class="text-xs opacity-60">Runtime API key</dt><dd data-config="runtime_key_set">{{if $.Config.RuntimeKeySet}}Stored{{else}}Not configured{{end}}</dd></div>
+{{else}}
+<div><dt class="text-xs opacity-60">Tunnel token</dt><dd data-config="cloudflare_token_set">{{if $.Config.CloudflareTokenSet}}Stored{{else}}Not configured{{end}}</dd></div>
+{{end}}
+<div><dt class="text-xs opacity-60">Client binary</dt><dd data-source>{{.Source}}</dd></div>
+</dl>
+<div class="flex flex-wrap gap-2 border-t border-white-300 dark:border-navy-600 pt-3">
+<button type="button" data-action="start" data-provider="{{.Provider}}" class="rounded-lg border px-3 py-2 text-sm" {{if or (not .Enabled) .External}}disabled{{end}}>Start</button>
+<button type="button" data-action="stop" data-provider="{{.Provider}}" class="rounded-lg border px-3 py-2 text-sm" {{if or (not .Enabled) .External}}disabled{{end}}>Stop</button>
+<button type="button" data-action="install" data-provider="{{.Provider}}" class="rounded-lg border px-3 py-2 text-sm">Install / update client</button>
+</div>
+</article>
+{{end}}
+</section>
+<p class="text-xs opacity-70">Start and stop control this runtime only. To change saved configuration, use Settings. Provider readiness does not verify an end-to-end MCP tool call.</p>
+<p id="message" role="status" class="text-sm"></p>
+<details id="catalog-panel" class="rounded-xl border border-white-300 dark:border-navy-600 p-4"><summary class="cursor-pointer font-medium">Wick connector catalog</summary><p class="mt-2 text-xs opacity-70">Connector catalog is independent of tunnel connectivity.</p><div id="catalog" class="mt-2 text-sm">Open to load connectors.</div></details>
+</main><script src="/tools/tunnel/static/tunnel.js?v=0.1.1" defer></script>`))
+
 func page(c *tool.Ctx) {
 	u, _ := c.User()
 	if !u.IsAdmin {
 		c.W.WriteHeader(403)
 		return
 	}
-	tunnelController.update(cfg(c))
+	s := cfg(c)
+	tunnelController.update(s)
+	data := dashboard(s)
 	c.HTML(templ.ComponentFunc(func(_ context.Context, w io.Writer) error {
-		_, e := io.WriteString(w, `<main class="mx-auto max-w-5xl space-y-6 p-4"><header><h1 class="text-2xl font-bold">Tunnel</h1><p class="text-sm opacity-75">Manage provider tunnel clients. Provider readiness does not confirm an MCP tool call.</p></header><section class="rounded-xl border p-4"><h2 class="text-lg font-semibold">Runtime status</h2><p id="runtime" class="text-sm">Loading…</p><div id="providers" class="mt-3 grid gap-3 md:grid-cols-2"></div></section><section class="rounded-xl border p-4"><h2 class="text-lg font-semibold">OpenAI Secure MCP Tunnel</h2><form id="openai" class="grid gap-3 md:grid-cols-2"><label><input name="openai_enabled" type="checkbox"> Enabled</label><label>Tunnel ID<input name="openai_tunnel_id" class="block w-full rounded border p-2"></label><label>Runtime API key<input name="openai_runtime_key" type="password" autocomplete="new-password" class="block w-full rounded border p-2" placeholder="Leave blank to keep saved key"></label><label>Optional Wick PAT<input name="openai_wick_token" type="password" autocomplete="new-password" class="block w-full rounded border p-2" placeholder="Leave blank to keep saved token"></label><label class="md:col-span-2">Wick MCP URL<input name="openai_mcp_url" class="block w-full rounded border p-2" placeholder="http://127.0.0.1:8080"></label><button class="rounded bg-blue-600 px-4 py-2 text-white">Save OpenAI settings</button></form><p class="mt-2 text-sm opacity-75">The /mcp path is appended automatically. ChatGPT OAuth and a Wick PAT are separate credentials.</p></section><section class="rounded-xl border p-4"><h2 class="text-lg font-semibold">Cloudflare Tunnel</h2><form id="cloudflare" class="grid gap-3 md:grid-cols-2"><label><input name="cloudflare_enabled" type="checkbox"> Enabled</label><label>Named tunnel token<input name="cloudflare_token" type="password" autocomplete="new-password" class="block w-full rounded border p-2" placeholder="Leave blank to keep saved token"></label><button class="rounded bg-blue-600 px-4 py-2 text-white">Save Cloudflare settings</button></form></section><section class="rounded-xl border p-4"><h2 class="text-lg font-semibold">Wick MCP connector catalog</h2><p class="text-sm opacity-75">This catalog is distinct from provider tunnel status. Catalog presence does not prove that a ChatGPT MCP tool call succeeds.</p><div id="catalog" class="mt-2 text-sm">Loading connector catalog…</div></section><p id="message" role="status" class="text-sm"></p></main><script src="/tools/tunnel/static/tunnel.js"></script>`)
-		return e
+		return dashboardTemplate.Execute(w, data)
 	}))
 }
+
 func status(c *tool.Ctx) {
 	u, _ := c.User()
 	if !u.IsAdmin {
@@ -32,8 +104,9 @@ func status(c *tool.Ctx) {
 	}
 	s := cfg(c)
 	tunnelController.update(s)
-	c.JSON(200, map[string]any{"host": runtime.GOOS + "/" + runtime.GOARCH, "supervisor": "Wick tool plugin (keep-warm managed children)", "systemd_available": systemdAvailable(), "providers": tunnelController.states(s)})
+	c.JSON(200, dashboard(s))
 }
+
 func action(c *tool.Ctx) {
 	u, _ := c.User()
 	if !u.IsAdmin || !sameOrigin(c.R) {
@@ -58,10 +131,12 @@ func action(c *tool.Ctx) {
 		tunnelController.mu.Unlock()
 		tunnelController.reconcile()
 	case "stop":
+		tunnelController.reconcileMu.Lock()
 		tunnelController.mu.Lock()
 		tunnelController.stopped[p] = true
 		tunnelController.mu.Unlock()
 		tunnelController.stop(p)
+		tunnelController.reconcileMu.Unlock()
 	case "install":
 		binary, e := installProviderClient(c.R.Context(), tunnelController.dir, p)
 		if e != nil {

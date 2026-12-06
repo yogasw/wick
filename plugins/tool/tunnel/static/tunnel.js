@@ -1,12 +1,84 @@
-(()=>{
- const base='/tools/tunnel', $=s=>document.querySelector(s), msg=(s)=>$('#message').textContent=s;
- async function loadConfig(){let r=await fetch('/manager/api/tools/tunnel',{credentials:'same-origin'});if(!r.ok)throw Error('Could not load settings');let d=await r.json();for(const f of d.fields||[]){let el=document.querySelector(`[name="${f.key}"]`);if(!el)continue;if(el.type==='checkbox')el.checked=String(f.value).toLowerCase()==='true';else if(!f.is_secret)el.value=f.value||'';else el.placeholder=f.has_value?'Saved secret; blank keeps it':'Enter secret'} }
- async function putConfig(key,value){let r=await fetch(`/manager/api/tools/tunnel/configs/${encodeURIComponent(key)}`,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({value})});if(!r.ok)throw Error('Setting save failed: '+key)}
- async function save(form){for(const el of form.elements){if(!el.name)continue;if(el.type==='password'&&!el.value)continue;let value=el.type==='checkbox'?String(el.checked):el.value;await putConfig(el.name,value)}msg('Settings saved.');await refresh();}
- for(const [id] of [['openai'],['cloudflare']])$('#'+id).addEventListener('submit',async e=>{e.preventDefault();try{await save(e.currentTarget)}catch(x){msg(x.message)}});
- async function refresh(){try{let r=await fetch(base+'/api/status',{credentials:'same-origin'});if(!r.ok)throw Error('Status unavailable');let d=await r.json();$('#runtime').textContent=`Host ${d.host} · ${d.supervisor} · systemd ${d.systemd_available?'available':'unavailable'}`;$('#providers').innerHTML=d.providers.map(p=>`<article class="rounded border p-3"><div class="flex items-center justify-between"><strong>${esc(p.provider==='openai-mcp'?'OpenAI Secure MCP Tunnel':'Cloudflare Tunnel')}</strong><span>${esc(p.state)}</span></div><p class="text-sm opacity-75">${esc(p.detail||'')}</p><p class="text-xs opacity-60">Client: ${esc(p.binary_source||'unavailable')} · ${p.enabled?'enabled':'disabled'}</p><div class="mt-2 flex gap-2"><button data-action="start" data-provider="${p.provider}" class="rounded border px-3 py-1">Start</button><button data-action="stop" data-provider="${p.provider}" class="rounded border px-3 py-1">Stop</button><button data-action="install" data-provider="${p.provider}" class="rounded border px-3 py-1">Install / update client</button></div></article>`).join('');}catch(e){$('#runtime').textContent=e.message}}
- function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
- document.addEventListener('click',async e=>{let b=e.target.closest('[data-action]');if(!b)return;try{if(b.dataset.action==='stop'||b.dataset.action==='start'){let key=b.dataset.provider==='openai-mcp'?'openai_enabled':'cloudflare_enabled';let enabled=String(b.dataset.action==='start');await putConfig(key,enabled);let checkbox=document.querySelector(`[name="${key}"]`);if(checkbox)checkbox.checked=enabled==='true'}let r=await fetch(`${base}/api/action/${b.dataset.provider}/${b.dataset.action}`,{method:'POST',credentials:'same-origin',headers:{'X-Requested-With':'fetch'}});let d=await r.json();if(!r.ok)throw Error(d.error||'Action failed');msg(b.dataset.action==='install'?'Client installed.':'Action sent.');await refresh()}catch(x){msg(x.message)}});
- async function connectors(){try{let r=await fetch('/manager/api/connectors',{credentials:'same-origin'});if(!r.ok)throw Error();let d=await r.json();let rows=Array.isArray(d)?d:(d.connectors||d.items||[]);$('#catalog').innerHTML=rows.length?rows.map(x=>`<div class="border-b py-2"><strong>${esc(x.name||x.key||'Connector')}</strong> <span class="opacity-70">${esc(x.key||'')}</span> · ${Number(x.active_count||0)} active · ${Number(x.needs_setup_count||0)} need setup · ${Number(x.disabled_count||0)} disabled${x.disabled_type?' · type disabled':''}</div>`).join(''):'No connector definitions returned.'}catch{$('#catalog').textContent='Could not load the Wick connector catalog.'}}
- loadConfig().catch(e=>msg(e.message));refresh();connectors();setInterval(refresh,6000);
+(() => {
+  const root = document.querySelector('#tunnel-dashboard');
+  if (!root || root.dataset.initialized) return;
+  root.dataset.initialized = 'true';
+  const $ = selector => root.querySelector(selector);
+  const base = '/tools/tunnel';
+  const message = text => { $('#message').textContent = text; };
+  let busy = false, refreshing = false, catalogLoaded = false;
+  async function request(path, options = {}) {
+    const response = await fetch(path, {credentials: 'same-origin', ...options});
+    if (!response.ok) {
+      let detail = '';
+      try { detail = (await response.json()).error || ''; } catch {}
+      throw new Error(detail || 'Request failed (HTTP ' + response.status + ')');
+    }
+    return response.json();
+  }
+  function render(data) {
+    $('#runtime').textContent = 'Host ' + data.host + ' · Wick managed clients';
+    for (const p of data.providers || []) {
+      const card = [...root.querySelectorAll('[data-card]')].find(c => c.dataset.card === p.provider);
+      if (!card) continue;
+      card.querySelector('[data-enabled]').textContent = p.enabled ? 'Enabled' : 'Disabled';
+      const badge = card.querySelector('[data-state]');
+      badge.textContent = p.state;
+      badge.classList.toggle('text-green-600', p.state === 'connected' || p.state === 'running');
+      badge.classList.toggle('text-red-600', p.state === 'attention');
+      card.querySelector('[data-detail]').textContent = p.detail || '';
+      card.querySelector('[data-source]').textContent = p.binary_source || 'unavailable';
+      card.querySelector('[data-action="start"]').disabled = busy || !p.enabled || !!p.external || ['running','connected','connecting'].includes(p.state);
+      card.querySelector('[data-action="stop"]').disabled = busy || !p.enabled || !!p.external || p.state === 'stopped';
+      card.querySelector('[data-action="install"]').disabled = busy;
+    }
+    for (const field of root.querySelectorAll('[data-config]')) {
+      const value = data.config?.[field.dataset.config];
+      field.textContent = typeof value === 'boolean' ? (value ? 'Stored' : 'Not configured') : (value || 'Not configured');
+    }
+    $('#refresh-state').textContent = 'Updated ' + new Date().toLocaleTimeString();
+  }
+  async function refresh() {
+    if (refreshing || !root.isConnected) return;
+    refreshing = true;
+    try { render(await request(base + '/api/status', {cache:'no-store'})); }
+    catch (error) { $('#refresh-state').textContent = 'Refresh failed: ' + error.message + ' · showing last known state'; }
+    finally { refreshing = false; }
+  }
+  root.addEventListener('click', async event => {
+    const button = event.target.closest('[data-action]');
+    if (!button || busy || button.disabled) return;
+    busy = true;
+    for (const b of root.querySelectorAll('[data-action]')) b.disabled = true;
+    message('Working…');
+    try {
+      await request(base + '/api/action/' + encodeURIComponent(button.dataset.provider) + '/' + encodeURIComponent(button.dataset.action), {
+        method:'POST', headers:{'X-Requested-With':'fetch'}
+      });
+      message(button.dataset.action === 'install' ? 'Client installed.' : 'Action sent.');
+    } catch (error) { message(error.message); }
+    finally { busy = false; await refresh(); }
+  });
+  $('#catalog-panel').addEventListener('toggle', async event => {
+    if (!event.target.open || catalogLoaded) return;
+    $('#catalog').textContent = 'Loading connectors…';
+    try {
+      const data = await request('/manager/api/connectors');
+      const rows = Array.isArray(data) ? data : (data.connectors || data.items || []);
+      $('#catalog').replaceChildren();
+      for (const row of rows) {
+        const div = document.createElement('div');
+        div.className = 'border-b py-2';
+        div.textContent = (row.name || row.key || 'Connector') + ' · ' + Number(row.active_count || 0) + ' active · ' + Number(row.needs_setup_count || 0) + ' need setup';
+        $('#catalog').append(div);
+      }
+      if (!rows.length) $('#catalog').textContent = 'No connector definitions returned.';
+      catalogLoaded = true;
+    } catch (error) { $('#catalog').textContent = error.message + ' · close and reopen to retry'; }
+  });
+  async function poll() {
+    if (!root.isConnected) return;
+    if (!document.hidden) await refresh();
+    setTimeout(poll, 6000);
+  }
+  poll();
 })();

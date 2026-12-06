@@ -31,6 +31,13 @@ func (s settings) enabled(p string) bool {
 	}
 	return strings.EqualFold(s.CloudflareEnabled, "true")
 }
+func (s settings) fingerprint(p string) [32]byte {
+	if p == openAIProvider {
+		return sha256.Sum256([]byte(fmt.Sprintf("%q", []string{s.Enabled, s.TunnelID, s.RuntimeKey, s.WickToken, s.MCPURL})))
+	}
+	return sha256.Sum256([]byte(fmt.Sprintf("%q", []string{s.CloudflareEnabled, s.CloudflareToken})))
+}
+
 func (s settings) valid(p string) bool {
 	if p == openAIProvider {
 		return strings.TrimSpace(s.TunnelID) != "" && strings.TrimSpace(s.RuntimeKey) != "" && validMCPURL(s.MCPURL)
@@ -69,8 +76,9 @@ type child struct {
 	fingerprint [32]byte
 }
 type controller struct {
-	mu       sync.Mutex
-	dir      string
+	mu          sync.Mutex
+	reconcileMu sync.Mutex
+	dir         string
 	cfg      settings
 	children map[string]*child
 	stopped  map[string]bool
@@ -105,6 +113,8 @@ func (c *controller) run() {
 	}
 }
 func (c *controller) reconcile() {
+	c.reconcileMu.Lock()
+	defer c.reconcileMu.Unlock()
 	c.mu.Lock()
 	s := c.cfg
 	c.mu.Unlock()
@@ -114,7 +124,7 @@ func (c *controller) reconcile() {
 		stopped := c.stopped[p]
 		c.mu.Unlock()
 		want := s.enabled(p) && s.valid(p) && !stopped
-		fp := sha256.Sum256([]byte(fmt.Sprintf("%#v:%s", s, p)))
+		fp := s.fingerprint(p)
 		if ch != nil && (!want || ch.fingerprint != fp) {
 			c.stop(p)
 			ch = nil
@@ -127,7 +137,7 @@ func (c *controller) reconcile() {
 		}
 		if want && ch == nil {
 			c.mu.Lock()
-			busy := c.started[p]
+			busy := c.started[p] || c.children[p] != nil
 			if !busy {
 				c.started[p] = true
 			}
@@ -161,9 +171,7 @@ func (c *controller) launch(p string, s settings, fp [32]byte) {
 		cmd = exec.CommandContext(ctx, binary, "run", "--control-plane.tunnel-id", s.TunnelID, "--mcp.server-url", normalizeMCP(s.MCPURL), "--health.listen-addr", "127.0.0.1:0", "--health.url-file", file)
 		ready = file
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + c.dir, "CONTROL_PLANE_API_KEY=" + s.RuntimeKey}
-		if strings.TrimSpace(s.WickToken) != "" {
-			cmd.Env = append(cmd.Env, "MCP_EXTRA_HEADERS=Authorization: env:WICK_MCP_AUTH_HEADER", "WICK_MCP_AUTH_HEADER=Bearer "+s.WickToken)
-		}
+		cmd.Env = append(cmd.Env, openAIAuthEnv(s.WickToken)...)
 	} else {
 		addr, e := freeLoopbackAddress()
 		if e != nil {
@@ -183,10 +191,10 @@ func (c *controller) launch(p string, s settings, fp [32]byte) {
 	}
 	ch := &child{cmd: cmd, cancel: cancel, done: make(chan struct{}), ready: ready, fingerprint: fp}
 	c.mu.Lock()
-	if !c.cfg.enabled(p) || c.stopped[p] || sha256.Sum256([]byte(fmt.Sprintf("%#v:%s", c.cfg, p))) != fp {
+	if !c.cfg.enabled(p) || c.stopped[p] || c.cfg.fingerprint(p) != fp || c.children[p] != nil {
 		c.mu.Unlock()
 		cancel()
-		go func() { _ = cmd.Wait() }()
+		_ = cmd.Wait()
 		return
 	}
 	c.children[p] = ch
@@ -207,6 +215,18 @@ func (c *controller) launch(p string, s settings, fp [32]byte) {
 		c.mu.Unlock()
 	}()
 }
+// A configured Wick PAT authenticates MCP requests without public OAuth discovery.
+func openAIAuthEnv(token string) []string {
+	if strings.TrimSpace(token) == "" {
+		return []string{"MCP_OAUTH_DISCOVERY=auto"}
+	}
+	return []string{
+		"MCP_EXTRA_HEADERS=Authorization: env:WICK_MCP_AUTH_HEADER",
+		"WICK_MCP_AUTH_HEADER=Bearer " + strings.TrimSpace(token),
+		"MCP_OAUTH_DISCOVERY=disabled",
+	}
+}
+
 func (c *controller) fail(p, msg string) {
 	c.mu.Lock()
 	c.errors[p] = msg
@@ -247,6 +267,14 @@ func (c *controller) states(s settings) []providerState {
 			x.State = "attention"
 			x.Detail = "Complete the provider settings to start."
 		} else if ch != nil {
+			c.mu.Lock()
+			stopped := c.stopped[p]
+			c.mu.Unlock()
+			if stopped {
+				x.Detail = "Stopping client."
+				out = append(out, x)
+				continue
+			}
 			ok := false
 			if p == openAIProvider {
 				ok = openAIReady(ch.ready)
@@ -399,7 +427,7 @@ func (c *controller) pullConfig() {
 	vals := map[string]string{}
 	for _, key := range []string{"openai_enabled", "openai_tunnel_id", "openai_runtime_key", "openai_wick_token", "openai_mcp_url", "cloudflare_enabled", "cloudflare_token"} {
 		r, e := h.GetConfig(ctx, &hostpb.GetConfigRequest{Owner: "", Key: key})
-		if e != nil || r == nil || !r.GetFound() || r.GetWithheld() {
+		if e != nil || r == nil || r.GetWithheld() {
 			return
 		}
 		vals[key] = r.GetValue()
