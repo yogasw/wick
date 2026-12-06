@@ -278,8 +278,9 @@ func configureMCPEndpoint(key string, server *mcp.Server, o mcpOptions, profile 
 		}
 	}
 	endpoint.port, endpoint.route, endpoint.oauth = o.port, o.route, oauth
+	mcpHandler := standaloneTunnelHost(standaloneStreamableHandler(server), o.oauth.publicURL)
 	if oauth != nil && (!o.quick || o.oauthOnly) {
-		endpoint.handler = oauth.handler(standaloneStreamableHandler(server))
+		endpoint.handler = oauth.handler(mcpHandler)
 		return endpoint, nil
 	}
 	token, path, err := standaloneBearerToken(key, o.bearer, os.Getenv(standaloneTokenEnv))
@@ -292,10 +293,10 @@ func configureMCPEndpoint(key string, server *mcp.Server, o mcpOptions, profile 
 	if oauth != nil {
 		oauth.headerDigest = tokenDigest(token)
 		oauth.headerName = headerName
-		endpoint.handler = oauth.handler(standaloneStreamableHandler(server))
+		endpoint.handler = oauth.handler(mcpHandler)
 		return endpoint, nil
 	}
-	endpoint.handler = standaloneHeaderHandler(server, token, o.route, headerName)
+	endpoint.handler = standaloneHeaderAuth(mcpHandler, token, o.route, headerName)
 	return endpoint, nil
 }
 
@@ -412,12 +413,32 @@ func standaloneStreamableHandler(server *mcp.Server) http.Handler {
 	})
 }
 
+// standaloneTunnelHost lets the SDK see a loopback Host only for the explicitly
+// configured HTTPS tunnel authority. All other requests keep the SDK's default
+// Host validation, and auth middleware sees the original request.
+func standaloneTunnelHost(handler http.Handler, publicURL string) http.Handler {
+	public, err := parseOAuthHTTPS(publicURL)
+	if err != nil {
+		return handler
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(r.Host, public.Host) {
+			r = r.Clone(r.Context())
+			r.Host = "localhost"
+		}
+		handler.ServeHTTP(w, r)
+	})
+}
+
 func standaloneHTTPHandler(server *mcp.Server, token string) http.Handler {
 	return standaloneHeaderHandler(server, token, "/mcp", "Authorization")
 }
 
 func standaloneHeaderHandler(server *mcp.Server, token, route, headerName string) http.Handler {
-	handler := standaloneStreamableHandler(server)
+	return standaloneHeaderAuth(standaloneStreamableHandler(server), token, route, headerName)
+}
+
+func standaloneHeaderAuth(handler http.Handler, token, route, headerName string) http.Handler {
 	want := tokenDigest(token)
 	if headerName == "Authorization" {
 		want = tokenDigest("Bearer " + token)
