@@ -483,13 +483,15 @@ func (u *Upgrader) NotifyServing() {
 // PARENT's Exit channel, which is what starts the drain over there — so call
 // it only once this process can genuinely do the work, not merely accept
 // connections.
-func (u *Upgrader) Ready() {
+func (u *Upgrader) Ready() error {
 	if u.Enabled() {
 		if err := u.flip.Ready(); err != nil {
 			log.Warn().Err(err).Msg("upgrade: signalling readiness failed")
+			return err
 		}
 	}
 	_ = NotifyStatus("ready")
+	return nil
 }
 
 // Exit closes when a successor has taken over and this process should drain

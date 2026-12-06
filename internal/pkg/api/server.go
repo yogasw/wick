@@ -118,6 +118,7 @@ import (
 	mcphandlers "github.com/yogasw/wick/internal/mcp/handlers"
 	"github.com/yogasw/wick/internal/metrics"
 	"github.com/yogasw/wick/internal/oauth"
+	"github.com/yogasw/wick/internal/pkg/daemon"
 	"github.com/yogasw/wick/internal/pkg/config"
 	"github.com/yogasw/wick/internal/pkg/memreport"
 	"github.com/yogasw/wick/internal/pkg/postgres"
@@ -4811,11 +4812,24 @@ func (s *Server) Run(ctx context.Context, port int) error {
 		// side, where the failure is safe: the predecessor gives up on it,
 		// keeps serving, and the binary is rolled back.
 		s.waitBootGate(ctx)
+		if ctx.Err() != nil {
+			return
+		}
 		// Measure before announcing: this is the duration a watching operator
 		// is about to be told to expect next time.
 		upgrade.RecordBootComplete(s.agentsLayout.BaseDir)
-		upg.Ready()
-		upgrade.RecordSuccessorReady(upg.IsChild())
+		child := upg.IsChild()
+		if err := upg.Ready(); err != nil {
+			return
+		}
+		if child {
+			if dp, err := daemon.ResolvePaths(appname.Resolve()); err == nil {
+				if err := daemon.RegisterServing(dp, daemon.DetectSource()); err != nil {
+					logger.Warn().Err(err).Msg("daemon: could not register serving PID")
+				}
+			}
+		}
+		upgrade.RecordSuccessorReady(child)
 	}()
 
 	select {
