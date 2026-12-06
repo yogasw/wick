@@ -352,6 +352,11 @@ var ErrNotInIndex = errors.New("plugin not offered by the catalog")
 // set, must match the plugin's kind. The install is recorded with the
 // official origin and OnInstalled runs.
 func (m *Manager) InstallFromIndex(ctx context.Context, indexURL, key, wantKind, actor string) (Installed, error) {
+	return m.InstallFromIndexProgress(ctx, indexURL, key, wantKind, actor, nil)
+}
+
+// InstallFromIndexProgress uses the same verification and lifecycle hooks with optional progress.
+func (m *Manager) InstallFromIndexProgress(ctx context.Context, indexURL, key, wantKind, actor string, pf connplugin.ProgressFunc) (Installed, error) {
 	res, err := m.Client.Fetch(ctx, &entity.PluginSource{Type: TypeURL, URL: indexURL}, "")
 	if err != nil {
 		return Installed{}, err
@@ -371,7 +376,11 @@ func (m *Manager) InstallFromIndex(ctx context.Context, indexURL, key, wantKind,
 		entry.Kind = wantKind
 	}
 	from := m.installedVersions()[key][1]
-	in, err := m.Client.InstallEntry(ctx, nil, *entry, m.Install)
+	opts := m.Install
+	if pf != nil {
+		opts.Progress = pf
+	}
+	in, err := m.Client.InstallEntry(ctx, nil, *entry, opts)
 	if err != nil {
 		m.audit(entity.PluginAudit{Actor: actor, Action: "install.fail", Key: key, FromVersion: from, ToVersion: entry.Version, Detail: err.Error()})
 		return Installed{}, err
