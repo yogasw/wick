@@ -199,13 +199,21 @@ as its first argument.
 ```sh
 ./my_connector --stdio --config connector.json
 
-export WICK_PLUGIN_MCP_TOKEN='replace-with-your-token'
 ./my_connector --port 8080 --auth --config connector.json
 ```
 
 HTTP mode serves Streamable HTTP at `http://127.0.0.1:8080/mcp`. Clients send
-`Authorization: Bearer <token>`. A remote client needs a TLS proxy in front
-of this loopback listener.
+`Authorization: Bearer <token>`. Use `--token <value>` for a per-run override.
+The SDK also accepts `WICK_PLUGIN_MCP_TOKEN` when the flag is omitted. If neither
+is set, it reads `mcp_bearer_token` from a local JSON file and creates a random
+token on the first run. Neither override modifies the saved token.
+
+The default JSON location is `wick/mcp-tokens/<connector-key>.json` under the
+OS user config directory. On Windows that is
+`%APPDATA%\wick\mcp-tokens\<connector-key>.json`. The binary prints the path,
+and `--token-config` can select a different file. This file is separate from
+the connector's `--config` settings. A remote client needs a TLS proxy in front
+of the loopback listener.
 
 The config file is a JSON object keyed by the connector's declared settings,
 for example `{"base_url":"https://example.com"}`. You can omit the file if
