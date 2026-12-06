@@ -147,16 +147,24 @@ func TestStandaloneMCPHTTPAuth(t *testing.T) {
 }
 
 func TestStandaloneMCPNegotiatesStatelessAndLegacy(t *testing.T) {
-	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
-	server.AddTool(&mcp.Tool{Name: "doctor", InputSchema: map[string]any{"type": "object"}},
-		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return &mcp.CallToolResult{}, nil
-		})
+	doctor := connector.Op("doctor", "Doctor", "Check connector status", struct{}{}, func(*connector.Ctx) (any, error) {
+		return "diagnosis-ok", nil
+	}, wickdocs.Docs{})
+	mod := connector.Module{
+		Meta:       connector.Meta{Key: "test_connector"},
+		Operations: []connector.Category{connector.Cat("Diagnostics", "", doctor)},
+	}
+	server, err := standaloneServer(mod, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	handler := standaloneHTTPHandler(server, "test-token")
-	post := func(body, version, method, session string) *httptest.ResponseRecorder {
+	post := func(body, version, method, session string, authenticated bool) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
-		r.Header.Set("Authorization", "Bearer test-token")
+		if authenticated {
+			r.Header.Set("Authorization", "Bearer test-token")
+		}
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Accept", "application/json, text/event-stream")
 		if version != "" {
@@ -165,6 +173,9 @@ func TestStandaloneMCPNegotiatesStatelessAndLegacy(t *testing.T) {
 		if method != "" {
 			r.Header.Set("Mcp-Method", method)
 		}
+		if method == "tools/call" {
+			r.Header.Set("Mcp-Name", "doctor")
+		}
 		if session != "" {
 			r.Header.Set("Mcp-Session-Id", session)
 		}
@@ -172,9 +183,19 @@ func TestStandaloneMCPNegotiatesStatelessAndLegacy(t *testing.T) {
 		handler.ServeHTTP(w, r)
 		return w
 	}
+	checkTools := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		var rs struct {
+			Result mcp.ListToolsResult `json:"result"`
+		}
+		err := json.Unmarshal(w.Body.Bytes(), &rs)
+		if w.Code != http.StatusOK || err != nil || len(rs.Result.Tools) != 1 || rs.Result.Tools[0].Name != "doctor" {
+			t.Fatalf("tools/list: HTTP %d %s (%v)", w.Code, w.Body.String(), err)
+		}
+	}
 	const current = "2026-07-28"
 	const meta = `{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}`
-	discover := post(`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":`+meta+`}}`, current, "server/discover", "")
+	discover := post(`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":`+meta+`}}`, current, "server/discover", "", true)
 	var discovery struct {
 		Result mcp.DiscoverResult `json:"result"`
 	}
@@ -182,23 +203,25 @@ func TestStandaloneMCPNegotiatesStatelessAndLegacy(t *testing.T) {
 		!slices.Contains(discovery.Result.SupportedVersions, current) || discover.Header().Get("Mcp-Session-Id") != "" {
 		t.Fatalf("stateless discovery: HTTP %d %s (%v)", discover.Code, discover.Body.String(), err)
 	}
-	list := post(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":`+meta+`}}`, current, "tools/list", "")
-	if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), `"name":"doctor"`) {
-		t.Fatalf("stateless tools/list: HTTP %d %s", list.Code, list.Body.String())
+	listBody := `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":` + meta + `}}`
+	if unauthorized := post(listBody, current, "tools/list", "", false); unauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated tools/list: HTTP %d", unauthorized.Code)
+	}
+	checkTools(post(listBody, current, "tools/list", "", true))
+	call := post(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"doctor","arguments":{},"_meta":`+meta+`}}`, current, "tools/call", "", true)
+	if call.Code != http.StatusOK || !strings.Contains(call.Body.String(), "diagnosis-ok") {
+		t.Fatalf("stateless tools/call: HTTP %d %s", call.Code, call.Body.String())
 	}
 
 	const legacy = "2025-11-25"
-	init := post(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"test","version":"1"},"capabilities":{}}}`, "", "", "")
+	init := post(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"test","version":"1"},"capabilities":{}}}`, "", "", "", true)
 	session := init.Header().Get("Mcp-Session-Id")
 	if init.Code != http.StatusOK || session == "" {
 		t.Fatalf("legacy initialization: HTTP %d %s, session %q", init.Code, init.Body.String(), session)
 	}
-	ready := post(`{"jsonrpc":"2.0","method":"notifications/initialized"}`, legacy, "", session)
+	ready := post(`{"jsonrpc":"2.0","method":"notifications/initialized"}`, legacy, "", session, true)
 	if ready.Code != http.StatusAccepted {
 		t.Fatalf("legacy initialized: HTTP %d %s", ready.Code, ready.Body.String())
 	}
-	list = post(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, legacy, "", session)
-	if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), `"name":"doctor"`) {
-		t.Fatalf("legacy tools/list: HTTP %d %s", list.Code, list.Body.String())
-	}
+	checkTools(post(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, legacy, "", session, true))
 }
