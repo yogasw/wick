@@ -85,6 +85,7 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 		return err
 	}
 	opts.oauth.publicURL = ""
+	opts.oauth.extraRedirect = ""
 	if opts.oauthOnly {
 		opts.oauthOnly = false
 		opts.auth = ""

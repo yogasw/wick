@@ -69,6 +69,7 @@ func parseMCPOptions(args []string) (mcpOptions, error) {
 
 	f.StringVar(&o.oauth.clientID, "oauth-client-id", "", "Preconfigured OAuth client ID")
 	f.StringVar(&o.oauth.redirectURI, "oauth-redirect-uri", "", "Exact callback URL (default: ChatGPT callback)")
+	f.StringVar(&o.oauth.extraRedirect, "oauth-allow-redirect", "", "Additional exact HTTPS callback URL for OAuth registration")
 	f.StringVar(&o.oauth.statePath, "oauth-state", "", "Path to the private OAuth grant file")
 	f.StringVar(&o.bearer.token, "token", "", "Override the standalone HTTP bearer token for this run")
 	f.StringVar(&o.bearer.path, "token-config", "", "Local JSON file for the standalone HTTP bearer token")
@@ -233,6 +234,9 @@ func configureMCPEndpoint(key string, server *mcp.Server, o mcpOptions, profile 
 		}
 		if o.oauth.redirectURI == "" {
 			o.oauth.redirectURI = chatGPTRedirect
+		}
+		if o.oauth.extraRedirect == "" {
+			o.oauth.extraRedirect = profile.ExtraRedirect
 		}
 		if secret == "" {
 			secret = profile.ClientSecret
