@@ -154,7 +154,7 @@ func serveStandaloneMCP(mod connector.Module, args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	newServer := func(profile standaloneProfile) (*mcp.Server, error) {
-		return standaloneServerWithPolicy(mod, cfg, o.allowed, profile.FullAccess, profile.BlockedOperations)
+		return standaloneServerWithPolicy(mod, cfg, o.allowed, o.quick, profile.BlockedOperations)
 	}
 	if o.stdio {
 		server, err := newServer(standaloneProfile{})

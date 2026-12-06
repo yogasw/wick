@@ -227,13 +227,12 @@ flag for each operation you intend to expose. Values marked secret or passed
 through the connector's masking helpers are redacted in MCP responses.
 
 When launched directly without arguments, a connector starts standalone MCP using
-its saved profile. Set `"full_access": true` in that profile to expose every
-visible operation, including destructive operations, to clients authenticated
-against that endpoint. Use `"blocked_operations": ["operation_key"]` to exclude
-specific operations from both discovery and execution. This is an endpoint-wide
-policy. Operations that dispatch their own subcommands, such as generic
-dispatchers, must enforce their own restrictions. Existing profiles keep the
-current destructive-operation opt-in behavior until full access is enabled.
+its saved profile. Profile-based standalone MCP exposes every visible operation,
+including destructive operations, to authenticated clients by default. Use
+`"blocked_operations": ["operation_key"]` to exclude specific operations from
+both discovery and execution. This policy applies to the entire endpoint.
+Operations that dispatch their own subcommands must enforce their own restrictions.
+Explicit `--stdio` and `--port` launches retain their per-operation opt-in behavior.
 
 ### Start HTTP MCP with saved defaults
 

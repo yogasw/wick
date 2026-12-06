@@ -177,7 +177,7 @@ func watchMCPProfile(ctx context.Context, key string, newServer func(standaloneP
 		if err == nil {
 			var replacement mcpEndpoint
 			nextServer := server
-			if next.FullAccess != profile.FullAccess || !reflect.DeepEqual(next.BlockedOperations, profile.BlockedOperations) {
+			if !reflect.DeepEqual(next.BlockedOperations, profile.BlockedOperations) {
 				nextServer, err = newServer(next)
 				if err == nil {
 					nextServer.AddReceivingMiddleware(activity.receiving)
