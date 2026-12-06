@@ -23,6 +23,11 @@ func TestStandaloneOAuthAuthFlag(t *testing.T) {
 }
 
 func TestStandaloneOAuthApprovalRefreshAndRevoke(t *testing.T) {
+	t.Run("configured client", func(t *testing.T) { testStandaloneOAuthFlow(t, false) })
+	t.Run("dynamic registration and browser approval", func(t *testing.T) { testStandaloneOAuthFlow(t, true) })
+}
+
+func testStandaloneOAuthFlow(t *testing.T, dynamic bool) {
 	opts := oauthOptions{
 		publicURL: "https://mcp.example.com/mcp", clientID: "chatgpt-test",
 		redirectURI: chatGPTRedirect, statePath: filepath.Join(t.TempDir(), "grant.json"),
@@ -43,6 +48,9 @@ func TestStandaloneOAuthApprovalRefreshAndRevoke(t *testing.T) {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(form.Encode()))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if path == "/oauth/approve" {
+			r.Header.Set("Origin", "https://mcp.example.com")
+		}
 		if bearer != "" {
 			r.Header.Set("Authorization", "Bearer "+bearer)
 		}
@@ -65,10 +73,29 @@ func TestStandaloneOAuthApprovalRefreshAndRevoke(t *testing.T) {
 	status(request(http.MethodGet, "/.well-known/oauth-protected-resource/mcp", "", nil), http.StatusOK)
 	status(request(http.MethodGet, "/.well-known/oauth-authorization-server", "", nil), http.StatusOK)
 
+	clientID, clientSecret := opts.clientID, secret
+	if dynamic {
+		register := func(uri string) *httptest.ResponseRecorder {
+			body, _ := json.Marshal(map[string]any{"redirect_uris": []string{uri}, "token_endpoint_auth_method": "none"})
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(string(body))))
+			return w
+		}
+		status(register("https://other.example/callback"), http.StatusBadRequest)
+		w := register(opts.redirectURI)
+		status(w, http.StatusCreated)
+		var result struct {
+			ClientID string `json:"client_id"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		clientID, clientSecret = result.ClientID, ""
+	}
 	verifier := strings.Repeat("v", 43)
 	sum := sha256.Sum256([]byte(verifier))
 	query := url.Values{
-		"response_type": {"code"}, "client_id": {opts.clientID}, "redirect_uri": {opts.redirectURI},
+		"response_type": {"code"}, "client_id": {clientID}, "redirect_uri": {opts.redirectURI},
 		"state": {"test-state"}, "resource": {opts.publicURL}, "code_challenge_method": {"S256"},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])},
 	}
@@ -78,7 +105,12 @@ func TestStandaloneOAuthApprovalRefreshAndRevoke(t *testing.T) {
 	if err := server.command([]string{"allow", "incorrect"}); err == nil {
 		t.Fatal("accepted wrong pairing code")
 	}
-	if err := server.command([]string{"allow", server.pending.pairing}); err != nil {
+	if dynamic {
+		form := url.Values{"ticket": {server.pending.ticket}, "pairing": {"incorrect"}}
+		status(request(http.MethodPost, "/oauth/approve", "", form), http.StatusForbidden)
+		form.Set("pairing", server.pending.pairing)
+		status(request(http.MethodPost, "/oauth/approve", "", form), http.StatusSeeOther)
+	} else if err := server.command([]string{"allow", server.pending.pairing}); err != nil {
 		t.Fatal(err)
 	}
 	callback := request(http.MethodGet, pending, "", nil)
@@ -90,7 +122,7 @@ func TestStandaloneOAuthApprovalRefreshAndRevoke(t *testing.T) {
 	}
 	form := url.Values{
 		"grant_type": {"authorization_code"}, "code": {redirect.Query().Get("code")},
-		"client_id": {opts.clientID}, "client_secret": {secret}, "redirect_uri": {opts.redirectURI},
+		"client_id": {clientID}, "client_secret": {clientSecret}, "redirect_uri": {opts.redirectURI},
 		"code_verifier": {strings.Repeat("x", 43)}, "resource": {opts.publicURL},
 	}
 	status(request(http.MethodPost, "/oauth/token", "", form), http.StatusBadRequest)
@@ -107,7 +139,7 @@ func TestStandaloneOAuthApprovalRefreshAndRevoke(t *testing.T) {
 	server, handler = start()
 	refresh := url.Values{
 		"grant_type": {"refresh_token"}, "refresh_token": {tokens["refresh_token"].(string)},
-		"client_id": {opts.clientID}, "client_secret": {secret},
+		"client_id": {clientID}, "client_secret": {clientSecret},
 	}
 	second := request(http.MethodPost, "/oauth/token", "", refresh)
 	status(second, http.StatusOK)

@@ -263,8 +263,9 @@ export WICK_PLUGIN_MCP_OAUTH_CLIENT_SECRET="$(openssl rand -hex 32)"
 ```
 
 Keep the client secret in your local credential store and reuse it on restart.
-When setting up the custom MCP server, select **OAuth** and provide that client
-secret and the client ID `chatgpt-local`. The default callback is
+When setting up the custom MCP server, select **OAuth**. Dynamic client registration
+uses the advertised registration endpoint and the exact allowed callback. Existing
+clients can still provide a configured client ID and secret. The default callback is
 `https://chatgpt.com/connector_platform_oauth_redirect`. If the client shows a
 different callback, pass its exact URL with `--oauth-redirect-uri`.
 
@@ -274,7 +275,8 @@ proxy to reach that listener. The externally visible HTTPS host must route
 `--base-url` to the external HTTPS base URL. The SDK appends `/mcp` automatically.
 
 During connection, match the code in the browser with the code shown in your
-terminal. Type `allow CODE` to remember that connection across restarts, or
+terminal. Enter the terminal code in the browser and click **Allow** to remember the
+connection across restarts. You can also type `allow CODE` in the terminal, or
 `deny CODE` to reject it. Type `revoke` at any time to invalidate the connection
 and its refresh grant. The access token has a short lifetime and the client can
 refresh it without another approval. A new connection must be paired again.
