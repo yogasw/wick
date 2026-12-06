@@ -32,7 +32,7 @@ func RunningTarget(p Paths, appName string) (string, int, error) {
 			return "", 0, ErrNotRunning
 		}
 	}
-	if pid <= 0 || !processAlive(pid) {
+	if pid <= 0 || !processAlive(pid) || (p.ExePath != "" && !matchesDaemonBinary(p, pid)) {
 		return "", 0, ErrNotRunning
 	}
 
