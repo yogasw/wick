@@ -3,29 +3,29 @@ package main
 import (
 	"context"
 	"github.com/a-h/templ"
+	"github.com/yogasw/wick/pkg/safeexec"
 	"github.com/yogasw/wick/pkg/tool"
-	"io"
 	"html/template"
+	"io"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"runtime"
 	"strings"
 )
 
 type dashboardConfig struct {
-	TunnelID string `json:"tunnel_id"`
-	MCPURL string `json:"mcp_url"`
-	AuthMode string `json:"auth_mode"`
-	RuntimeKeySet bool `json:"runtime_key_set"`
-	CloudflareTokenSet bool `json:"cloudflare_token_set"`
+	TunnelID           string `json:"tunnel_id"`
+	MCPURL             string `json:"mcp_url"`
+	AuthMode           string `json:"auth_mode"`
+	RuntimeKeySet      bool   `json:"runtime_key_set"`
+	CloudflareTokenSet bool   `json:"cloudflare_token_set"`
 }
 
 func publicConfig(s settings) dashboardConfig {
 	d := dashboardConfig{
-		TunnelID: strings.TrimSpace(s.TunnelID),
-		AuthMode: "OAuth discovery",
-		RuntimeKeySet: strings.TrimSpace(s.RuntimeKey) != "",
+		TunnelID:           strings.TrimSpace(s.TunnelID),
+		AuthMode:           "OAuth discovery",
+		RuntimeKeySet:      strings.TrimSpace(s.RuntimeKey) != "",
 		CloudflareTokenSet: strings.TrimSpace(s.CloudflareToken) != "",
 	}
 	if strings.TrimSpace(s.WickToken) != "" {
@@ -38,9 +38,9 @@ func publicConfig(s settings) dashboardConfig {
 }
 
 type dashboardData struct {
-	Host string `json:"host"`
+	Host      string          `json:"host"`
 	Providers []providerState `json:"providers"`
-	Config dashboardConfig `json:"config"`
+	Config    dashboardConfig `json:"config"`
 }
 
 func dashboard(s settings) dashboardData {
@@ -182,7 +182,7 @@ func providerClientSource(dir, p string) string {
 	if managedBinary(dir, p) != "" {
 		return "managed"
 	}
-	if _, e := exec.LookPath(clientName(p)); e == nil {
+	if _, e := safeexec.LookPath(clientName(p)); e == nil {
 		return "PATH"
 	}
 	return "unavailable"

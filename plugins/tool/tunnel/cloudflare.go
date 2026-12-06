@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/yogasw/wick/pkg/safeexec"
 	"net"
 	"net/http"
 	"os/exec"
@@ -11,7 +12,7 @@ import (
 
 // Cloudflare remotely managed tunnels receive their ingress rules from Cloudflare.
 func cloudflareCmd(ctx context.Context, binary, token, metrics string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, binary, "tunnel", "--no-autoupdate", "--metrics", metrics, "run")
+	cmd := safeexec.CommandContext(ctx, binary, "tunnel", "--no-autoupdate", "--metrics", metrics, "run")
 	cmd.Env = []string{"TUNNEL_TOKEN=" + token}
 	return cmd
 }

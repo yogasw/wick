@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/yogasw/wick/pkg/safeexec"
 	"io"
 	"net"
 	"net/http"
@@ -79,12 +80,12 @@ type controller struct {
 	mu          sync.Mutex
 	reconcileMu sync.Mutex
 	dir         string
-	cfg      settings
-	children map[string]*child
-	stopped  map[string]bool
-	errors   map[string]string
-	updated  map[string]time.Time
-	started  map[string]bool
+	cfg         settings
+	children    map[string]*child
+	stopped     map[string]bool
+	errors      map[string]string
+	updated     map[string]time.Time
+	started     map[string]bool
 }
 
 func newController(dir string) *controller {
@@ -152,7 +153,7 @@ func (c *controller) launch(p string, s settings, fp [32]byte) {
 	defer func() { c.mu.Lock(); c.started[p] = false; c.mu.Unlock() }()
 	binary := managedBinary(c.dir, p)
 	if binary == "" {
-		binary, _ = exec.LookPath(clientName(p))
+		binary, _ = safeexec.LookPath(clientName(p))
 	}
 	if binary == "" {
 		var err error
@@ -168,7 +169,7 @@ func (c *controller) launch(p string, s settings, fp [32]byte) {
 	if p == openAIProvider {
 		file := filepath.Join(c.dir, "openai-health.url")
 		_ = os.Remove(file)
-		cmd = exec.CommandContext(ctx, binary, "run", "--control-plane.tunnel-id", s.TunnelID, "--mcp.server-url", normalizeMCP(s.MCPURL), "--health.listen-addr", "127.0.0.1:0", "--health.url-file", file)
+		cmd = safeexec.CommandContext(ctx, binary, "run", "--control-plane.tunnel-id", s.TunnelID, "--mcp.server-url", normalizeMCP(s.MCPURL), "--health.listen-addr", "127.0.0.1:0", "--health.url-file", file)
 		ready = file
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + c.dir, "CONTROL_PLANE_API_KEY=" + s.RuntimeKey}
 		cmd.Env = append(cmd.Env, openAIAuthEnv(s.WickToken)...)
@@ -215,6 +216,7 @@ func (c *controller) launch(p string, s settings, fp [32]byte) {
 		c.mu.Unlock()
 	}()
 }
+
 // A configured Wick PAT authenticates MCP requests without public OAuth discovery.
 func openAIAuthEnv(token string) []string {
 	if strings.TrimSpace(token) == "" {
@@ -390,20 +392,20 @@ func systemdAvailable() bool {
 	if runtime.GOOS != "linux" {
 		return false
 	}
-	p, e := exec.LookPath("systemctl")
+	p, e := safeexec.LookPath("systemctl")
 	if e != nil {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 	defer cancel()
-	return exec.CommandContext(ctx, p, "--version").Run() == nil
+	return safeexec.CommandContext(ctx, p, "--version").Run() == nil
 }
 
 func systemdUnitActive(provider string) bool {
 	if runtime.GOOS != "linux" {
 		return false
 	}
-	bin, e := exec.LookPath("systemctl")
+	bin, e := safeexec.LookPath("systemctl")
 	if e != nil {
 		return false
 	}
@@ -413,7 +415,7 @@ func systemdUnitActive(provider string) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
-	out, e := exec.CommandContext(ctx, bin, "show", "--property=ActiveState", "--value", unit).Output()
+	out, e := safeexec.CommandContext(ctx, bin, "show", "--property=ActiveState", "--value", unit).Output()
 	return e == nil && strings.TrimSpace(string(out)) == "active"
 }
 
