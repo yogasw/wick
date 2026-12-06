@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -85,6 +86,8 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 		return err
 	}
 	opts.oauth.publicURL = ""
+	opts.oauth.extraRedirect = ""
+	opts.oauth.redirectWhitelist = nil
 	if opts.oauthOnly {
 		opts.oauthOnly = false
 		opts.auth = ""
@@ -103,7 +106,7 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 	if err != nil {
 		return err
 	}
-	if profile != original {
+	if !reflect.DeepEqual(profile, original) {
 		if err := writeMCPProfileFile(path, profile); err != nil {
 			_ = listener.Close()
 			return err
@@ -162,7 +165,7 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 		}
 		publishApprovals(endpoint)
 		next, err := readStandaloneProfile(path)
-		if err == nil && next == profile {
+		if err == nil && reflect.DeepEqual(next, profile) {
 			lastError = ""
 			continue
 		}

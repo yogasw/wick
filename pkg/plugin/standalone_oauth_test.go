@@ -26,15 +26,21 @@ func TestStandaloneOAuthAuthFlag(t *testing.T) {
 }
 
 func TestStandaloneOAuthApprovalRefreshAndRevoke(t *testing.T) {
-	t.Run("configured client", func(t *testing.T) { testStandaloneOAuthFlow(t, false) })
-	t.Run("dynamic registration and terminal approval", func(t *testing.T) { testStandaloneOAuthFlow(t, true) })
+	t.Run("configured client", func(t *testing.T) { testStandaloneOAuthFlow(t, false, chatGPTRedirect) })
+	t.Run("dynamic registration and terminal approval", func(t *testing.T) { testStandaloneOAuthFlow(t, true, chatGPTRedirect) })
+	t.Run("Wick callback", func(t *testing.T) {
+		testStandaloneOAuthFlow(t, true, "https://wick.example.com/manager/connectors/custom/mcp-servers/oauth/callback")
+	})
+	t.Run("OpenCode loopback callback", func(t *testing.T) { testStandaloneOAuthFlow(t, true, "http://127.0.0.1:52817/callback") })
+	t.Run("Claude Code loopback callback", func(t *testing.T) { testStandaloneOAuthFlow(t, true, "http://localhost:52818/callback") })
 }
 
-func testStandaloneOAuthFlow(t *testing.T, dynamic bool) {
+func testStandaloneOAuthFlow(t *testing.T, dynamic bool, callbackURI string) {
 	opts := oauthOptions{
 		publicURL: "https://mcp.example.com/mcp", clientID: "chatgpt-test",
 		redirectURI: chatGPTRedirect, statePath: filepath.Join(t.TempDir(), "grant.json"),
 	}
+
 	secret := strings.Repeat("s", 48)
 	start := func() (*standaloneOAuth, http.Handler) {
 		t.Helper()
@@ -84,8 +90,9 @@ func testStandaloneOAuthFlow(t *testing.T, dynamic bool) {
 			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(string(body))))
 			return w
 		}
-		status(register("https://other.example/callback"), http.StatusBadRequest)
-		w := register(opts.redirectURI)
+		status(register("http://other.example/callback"), http.StatusBadRequest)
+		status(register(opts.redirectURI), http.StatusCreated)
+		w := register(callbackURI)
 		status(w, http.StatusCreated)
 		var result struct {
 			ClientID string `json:"client_id"`
@@ -98,9 +105,14 @@ func testStandaloneOAuthFlow(t *testing.T, dynamic bool) {
 	verifier := strings.Repeat("v", 43)
 	sum := sha256.Sum256([]byte(verifier))
 	query := url.Values{
-		"response_type": {"code"}, "client_id": {clientID}, "redirect_uri": {opts.redirectURI},
+		"response_type": {"code"}, "client_id": {clientID}, "redirect_uri": {callbackURI},
 		"state": {"test-state"}, "resource": {opts.publicURL}, "code_challenge_method": {"S256"},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])},
+	}
+	if callbackURI != opts.redirectURI {
+		query.Set("redirect_uri", opts.redirectURI)
+		status(request(http.MethodGet, "/oauth/authorize?"+query.Encode(), "", nil), http.StatusBadRequest)
+		query.Set("redirect_uri", callbackURI)
 	}
 	status(request(http.MethodGet, "/oauth/authorize?"+query.Encode(), "", nil), http.StatusOK)
 	p := slices.Collect(maps.Values(server.pending))[0]
@@ -122,11 +134,16 @@ func testStandaloneOAuthFlow(t *testing.T, dynamic bool) {
 	}
 	form := url.Values{
 		"grant_type": {"authorization_code"}, "code": {redirect.Query().Get("code")},
-		"client_id": {clientID}, "client_secret": {clientSecret}, "redirect_uri": {opts.redirectURI},
+		"client_id": {clientID}, "client_secret": {clientSecret}, "redirect_uri": {callbackURI},
 		"code_verifier": {strings.Repeat("x", 43)}, "resource": {opts.publicURL},
 	}
 	status(request(http.MethodPost, "/oauth/token", "", form), http.StatusBadRequest)
 	form.Set("code_verifier", verifier)
+	if callbackURI != opts.redirectURI {
+		form.Set("redirect_uri", opts.redirectURI)
+		status(request(http.MethodPost, "/oauth/token", "", form), http.StatusBadRequest)
+		form.Set("redirect_uri", callbackURI)
+	}
 	first := request(http.MethodPost, "/oauth/token", "", form)
 	status(first, http.StatusOK)
 	var tokens map[string]any
@@ -230,5 +247,22 @@ func TestStandaloneOAuthYesNo(t *testing.T) {
 	}
 	if err := s.command([]string{"n"}); err != nil || a.decision != "deny" {
 		t.Fatal("did not deny the remaining request", err)
+	}
+}
+
+func TestStandaloneOAuthRedirectWhitelist(t *testing.T) {
+	const allowed = "http://[::1]:52817/callback"
+	s := &standaloneOAuth{opts: oauthOptions{redirectWhitelist: []string{allowed}}}
+	for _, redirect := range []string{chatGPTRedirect, "http://[::1]:52818/callback", "http://localhost.evil.test:1234/callback", "https://other.example/callback"} {
+		if s.allowedRedirect(redirect) {
+			t.Fatalf("accepted unlisted redirect %s", redirect)
+		}
+	}
+	if !s.allowedRedirect(allowed) {
+		t.Fatal("rejected explicit loopback callback")
+	}
+	s.opts.redirectWhitelist = nil
+	if !s.allowedRedirect(chatGPTRedirect) || !s.allowedRedirect(allowed) || s.allowedRedirect("http://127.0.0.1/callback") {
+		t.Fatal("unexpected default callback policy")
 	}
 }

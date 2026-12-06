@@ -57,33 +57,37 @@ func (m *standaloneAuthMode) Set(value string) error {
 }
 
 type oauthOptions struct {
-	route       string
-	publicURL   string
-	clientID    string
-	redirectURI string
-	statePath   string
+	route             string
+	publicURL         string
+	clientID          string
+	redirectURI       string
+	extraRedirect     string
+	redirectWhitelist []string
+	statePath         string
 }
 
 // oauthGrant stores only token digests. The refresh grant survives restarts
 // until the local operator revokes its client grant.
 type oauthGrant struct {
-	ApprovedAt time.Time
-	ClientID   string
-	Binding    string
-	Access     string
-	Refresh    string
-	Expires    time.Time
+	RedirectURI string `json:",omitempty"`
+	ApprovedAt  time.Time
+	ClientID    string
+	Binding     string
+	Access      string
+	Refresh     string
+	Expires     time.Time
 }
 
 type oauthRequest struct {
-	clientID   string
-	ticket     string
-	pairing    string
-	state      string
-	challenge  string
-	codeDigest string
-	expires    time.Time
-	decision   string
+	redirectURI string
+	clientID    string
+	ticket      string
+	pairing     string
+	state       string
+	challenge   string
+	codeDigest  string
+	expires     time.Time
+	decision    string
 }
 
 type standaloneOAuth struct {
@@ -117,8 +121,18 @@ func newStandaloneOAuth(opts oauthOptions, secret, pluginKey string, terminal io
 		return nil, errors.New("--base-url must be an HTTPS base URL or MCP endpoint")
 	}
 	opts.publicURL = resource.String()
-	if _, err := parseOAuthHTTPS(opts.redirectURI); err != nil {
-		return nil, errors.New("--oauth-redirect-uri must be an exact HTTPS callback URL")
+	if !validOAuthClientRedirect(opts.redirectURI) {
+		return nil, errors.New("--oauth-redirect-uri must be an HTTPS or loopback callback URL")
+	}
+	if opts.extraRedirect != "" {
+		if !validOAuthClientRedirect(opts.extraRedirect) {
+			return nil, errors.New("--oauth-allow-redirect must be an HTTPS or loopback callback URL")
+		}
+	}
+	for _, redirect := range opts.redirectWhitelist {
+		if !validOAuthClientRedirect(redirect) {
+			return nil, errors.New("oauth_redirect_whitelist contains an invalid callback")
+		}
 	}
 	if strings.TrimSpace(opts.clientID) == "" || len(opts.clientID) > 128 || len(secret) < 32 {
 		return nil, fmt.Errorf("OAuth requires --oauth-client-id and %s (at least 32 characters)", oauthClientSecretEnv)
@@ -201,6 +215,13 @@ type approvedOAuthClient struct {
 	ApprovedAt time.Time `json:"approved_at"`
 }
 
+func (s *standaloneOAuth) grantRedirect(grant oauthGrant) string {
+	if grant.RedirectURI != "" {
+		return grant.RedirectURI
+	}
+	return s.opts.redirectURI
+}
+
 func (s *standaloneOAuth) approvedClients() []approvedOAuthClient {
 	clients := make([]approvedOAuthClient, 0)
 	if s == nil {
@@ -209,7 +230,10 @@ func (s *standaloneOAuth) approvedClients() []approvedOAuthClient {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, id := range slices.Sorted(maps.Keys(s.grants)) {
-		clients = append(clients, approvedOAuthClient{id, s.opts.redirectURI, s.grants[id].ApprovedAt})
+		grant := s.grants[id]
+		if s.allowedRedirect(s.grantRedirect(grant)) {
+			clients = append(clients, approvedOAuthClient{id, s.grantRedirect(grant), grant.ApprovedAt})
+		}
 	}
 	return clients
 }
@@ -273,7 +297,7 @@ func (s *standaloneOAuth) command(fields []string) error {
 			fmt.Fprintln(s.terminal, "No approved OAuth clients.")
 		}
 		for _, id := range slices.Sorted(maps.Keys(s.grants)) {
-			fmt.Fprintf(s.terminal, "%s  %s  approved %s\n", id, s.opts.redirectURI, s.grants[id].ApprovedAt.Format(time.RFC3339))
+			fmt.Fprintf(s.terminal, "%s  %s  approved %s\n", id, s.grantRedirect(s.grants[id]), s.grants[id].ApprovedAt.Format(time.RFC3339))
 		}
 		return nil
 	}
@@ -347,7 +371,7 @@ func (s *standaloneOAuth) showPending() {
 		return
 	}
 	for _, p := range waiting {
-		fmt.Fprintf(s.terminal, "  %s  %s  expires in %s\n", p.pairing, p.clientID, time.Until(p.expires).Round(time.Second))
+		fmt.Fprintf(s.terminal, "  %s  %s  expires in %s\n", p.pairing, callbackLabel(p.redirectURI), time.Until(p.expires).Round(time.Second))
 	}
 }
 
@@ -370,7 +394,7 @@ func (s *standaloneOAuth) handler(mcpHandler http.Handler) http.Handler {
 		valid := false
 		if ok && len(r.Header.Values("Authorization")) == 1 {
 			for _, grant := range s.grants {
-				if time.Now().Before(grant.Expires) && matchesToken(token, grant.Access) {
+				if s.allowedRedirect(s.grantRedirect(grant)) && time.Now().Before(grant.Expires) && matchesToken(token, grant.Access) {
 					valid = true
 					break
 				}
@@ -423,14 +447,18 @@ func (s *standaloneOAuth) serverMetadata(w http.ResponseWriter, _ *http.Request)
 func (s *standaloneOAuth) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	clientID := q.Get("client_id")
-	if (clientID != s.opts.clientID && !s.registeredClient(clientID)) || q.Get("redirect_uri") != s.opts.redirectURI {
+	redirect := s.registeredRedirect(clientID)
+	if clientID == s.opts.clientID {
+		redirect = s.opts.redirectURI
+	}
+	if !s.allowedRedirect(redirect) || q.Get("redirect_uri") != redirect {
 		http.Error(w, "Unknown OAuth client or callback", http.StatusBadRequest)
 		return
 	}
 	if q.Get("response_type") != "code" || q.Get("resource") != s.opts.publicURL ||
 		q.Get("code_challenge_method") != "S256" || !pkceChallenge.MatchString(q.Get("code_challenge")) ||
 		len(q.Get("state")) > 2048 || q.Get("state") == "" || q.Get("scope") != "" {
-		s.callback(w, r, q.Get("state"), "error", "invalid_request")
+		s.callback(w, r, redirect, q.Get("state"), "error", "invalid_request")
 		return
 	}
 	s.mu.Lock()
@@ -442,14 +470,14 @@ func (s *standaloneOAuth) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	ticket := rand.Text()
 	p := &oauthRequest{
-		clientID: clientID, ticket: ticket, pairing: rand.Text()[:8], state: q.Get("state"),
+		clientID: clientID, redirectURI: redirect, ticket: ticket, pairing: rand.Text()[:8], state: q.Get("state"),
 		challenge: q.Get("code_challenge"), expires: time.Now().Add(pendingLifetime),
 	}
 	if s.pending == nil {
 		s.pending = make(map[string]*oauthRequest)
 	}
 	s.pending[ticket] = p
-	fmt.Fprintf(s.terminal, "MCP OAuth request for %s (code %s). Reply y/n for one request, or l to list and choose.\n", clientID, p.pairing)
+	fmt.Fprintf(s.terminal, "MCP OAuth request to %s (code %s). Reply y/n for one request, or l to list and choose.\n", callbackLabel(redirect), p.pairing)
 	s.waitPage(w, p)
 }
 
@@ -465,25 +493,25 @@ func (s *standaloneOAuth) poll(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.pending[r.URL.Query().Get("ticket")]
-	if p == nil || p.codeDigest != "" {
+	if p == nil || p.codeDigest != "" || !s.allowedRedirect(p.redirectURI) {
 		http.Error(w, "No pending request", http.StatusNotFound)
 		return
 	}
 	switch {
 	case time.Now().After(p.expires) || p.decision == "deny":
 		delete(s.pending, p.ticket)
-		s.callback(w, r, p.state, "error", "access_denied")
+		s.callback(w, r, p.redirectURI, p.state, "error", "access_denied")
 	case p.decision == "allow":
 		code := rand.Text()
 		p.codeDigest = tokenDigest(code)
-		s.callback(w, r, p.state, "code", code)
+		s.callback(w, r, p.redirectURI, p.state, "code", code)
 	default:
 		s.waitPage(w, p)
 	}
 }
 
-func (s *standaloneOAuth) callback(w http.ResponseWriter, r *http.Request, state, key, value string) {
-	u, _ := url.Parse(s.opts.redirectURI)
+func (s *standaloneOAuth) callback(w http.ResponseWriter, r *http.Request, redirect, state, key, value string) {
+	u, _ := url.Parse(redirect)
 	q := u.Query()
 	q.Set("state", state)
 	q.Set("iss", s.issuer)
@@ -504,7 +532,13 @@ func (s *standaloneOAuth) token(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		id, secret = r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
 	}
-	if !((id == s.opts.clientID && matchesToken(secret, s.clientSecretDigest)) || (secret == "" && !ok && s.registeredClient(id))) {
+	var redirect string
+	if id == s.opts.clientID && matchesToken(secret, s.clientSecretDigest) {
+		redirect = s.opts.redirectURI
+	} else if secret == "" && !ok {
+		redirect = s.registeredRedirect(id)
+	}
+	if !s.allowedRedirect(redirect) {
 		oauthJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 		return
 	}
@@ -531,9 +565,9 @@ func (s *standaloneOAuth) token(w http.ResponseWriter, r *http.Request) {
 		valid = p != nil && p.clientID == id && time.Now().Before(p.expires) && p.decision == "allow" &&
 			pkceVerifier.MatchString(verifier) &&
 			base64.RawURLEncoding.EncodeToString(sum[:]) == p.challenge &&
-			r.PostForm.Get("redirect_uri") == s.opts.redirectURI
+			p.redirectURI == redirect && r.PostForm.Get("redirect_uri") == redirect
 	case "refresh_token":
-		valid = matchesToken(r.PostForm.Get("refresh_token"), s.grants[id].Refresh)
+		valid = s.grantRedirect(s.grants[id]) == redirect && matchesToken(r.PostForm.Get("refresh_token"), s.grants[id].Refresh)
 	default:
 		oauthJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported_grant_type"})
 		return
@@ -552,7 +586,7 @@ func (s *standaloneOAuth) token(w http.ResponseWriter, r *http.Request) {
 	if isCode || approvedAt.IsZero() {
 		approvedAt = time.Now()
 	}
-	grants[id] = oauthGrant{ClientID: id, Binding: s.binding, Access: tokenDigest(access), Refresh: tokenDigest(refresh), Expires: time.Now().Add(accessLifetime), ApprovedAt: approvedAt}
+	grants[id] = oauthGrant{ClientID: id, RedirectURI: redirect, Binding: s.binding, Access: tokenDigest(access), Refresh: tokenDigest(refresh), Expires: time.Now().Add(accessLifetime), ApprovedAt: approvedAt}
 	if err := s.saveGrants(grants); err != nil {
 		fmt.Fprintln(s.terminal, "Could not persist OAuth grant:", err)
 		oauthJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})

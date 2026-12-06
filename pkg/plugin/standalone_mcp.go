@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
@@ -69,6 +70,14 @@ func parseMCPOptions(args []string) (mcpOptions, error) {
 
 	f.StringVar(&o.oauth.clientID, "oauth-client-id", "", "Preconfigured OAuth client ID")
 	f.StringVar(&o.oauth.redirectURI, "oauth-redirect-uri", "", "Exact callback URL (default: ChatGPT callback)")
+	f.StringVar(&o.oauth.extraRedirect, "oauth-allow-redirect", "", "Additional exact HTTPS callback URL for OAuth registration")
+	f.Func("oauth-whitelist", "Allow only these exact OAuth callbacks; repeat for each URL", func(value string) error {
+		if !validOAuthClientRedirect(value) {
+			return errors.New("invalid OAuth callback URL")
+		}
+		o.oauth.redirectWhitelist = append(o.oauth.redirectWhitelist, value)
+		return nil
+	})
 	f.StringVar(&o.oauth.statePath, "oauth-state", "", "Path to the private OAuth grant file")
 	f.StringVar(&o.bearer.token, "token", "", "Override the standalone HTTP bearer token for this run")
 	f.StringVar(&o.bearer.path, "token-config", "", "Local JSON file for the standalone HTTP bearer token")
@@ -118,7 +127,7 @@ func parseMCPOptions(args []string) (mcpOptions, error) {
 			return o, errors.New("--mcp requires HTTP mode and a valid port")
 		}
 	}
-	oauthFlags := o.oauth != (oauthOptions{})
+	oauthFlags := !reflect.DeepEqual(o.oauth, oauthOptions{})
 	validStdio := o.stdio && !portSet && o.auth == "" && !oauthFlags
 	validHTTP := !o.stdio && o.port >= 1 && o.port <= 65535 && o.auth != "" && (!oauthFlags || o.auth == "oauth")
 	if o.auth == "oauth" && o.oauth.redirectURI == "" {
@@ -194,7 +203,7 @@ func configureMCPEndpoint(key string, server *mcp.Server, o mcpOptions, profile 
 			return endpoint, errors.New("MCP profile auth must be auto, header, or oauth")
 		}
 	}
-	if profile != (standaloneProfile{}) || o.quick {
+	if !reflect.DeepEqual(profile, standaloneProfile{}) || o.quick {
 		if o.route == "" {
 			o.route = profile.Path
 		}
@@ -233,6 +242,12 @@ func configureMCPEndpoint(key string, server *mcp.Server, o mcpOptions, profile 
 		}
 		if o.oauth.redirectURI == "" {
 			o.oauth.redirectURI = chatGPTRedirect
+		}
+		if len(o.oauth.redirectWhitelist) == 0 {
+			o.oauth.redirectWhitelist = profile.RedirectWhitelist
+		}
+		if o.oauth.extraRedirect == "" {
+			o.oauth.extraRedirect = profile.ExtraRedirect
 		}
 		if secret == "" {
 			secret = profile.ClientSecret

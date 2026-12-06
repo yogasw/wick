@@ -12,15 +12,17 @@ import (
 // standaloneProfile holds restart defaults and the private client credential.
 // The OAuth secret and bearer credential can be rotated independently.
 type standaloneProfile struct {
-	Auth         string `json:"auth,omitempty"`
-	Path         string `json:"path,omitempty"`
-	Header       string `json:"header,omitempty"`
-	BearerToken  string `json:"mcp_bearer_token"`
-	Port         int    `json:"port"`
-	BaseURL      string `json:"base_url"`
-	PublicURL    string `json:"public_url,omitempty"`
-	ClientID     string `json:"oauth_client_id,omitempty"`
-	ClientSecret string `json:"oauth_client_secret,omitempty"`
+	RedirectWhitelist []string `json:"oauth_redirect_whitelist,omitempty"`
+	ExtraRedirect     string   `json:"oauth_allow_redirect,omitempty"`
+	Auth              string   `json:"auth,omitempty"`
+	Path              string   `json:"path,omitempty"`
+	Header            string   `json:"header,omitempty"`
+	BearerToken       string   `json:"mcp_bearer_token"`
+	Port              int      `json:"port"`
+	BaseURL           string   `json:"base_url"`
+	PublicURL         string   `json:"public_url,omitempty"`
+	ClientID          string   `json:"oauth_client_id,omitempty"`
+	ClientSecret      string   `json:"oauth_client_secret,omitempty"`
 }
 
 func loadStandaloneProfile(key string, opts mcpOptions) (standaloneProfile, string, error) {
@@ -112,6 +114,12 @@ func writeMCPProfileFile(path string, value any) error {
 func prepareMCPProfile(path string, opts mcpOptions, profile standaloneProfile) (standaloneProfile, string, error) {
 	if opts.oauth.publicURL != "" {
 		profile.BaseURL, profile.PublicURL = opts.oauth.publicURL, ""
+	}
+	if len(opts.oauth.redirectWhitelist) > 0 {
+		profile.RedirectWhitelist = opts.oauth.redirectWhitelist
+	}
+	if opts.oauth.extraRedirect != "" {
+		profile.ExtraRedirect = opts.oauth.extraRedirect
 	}
 	if opts.oauthOnly {
 		profile.Auth = "oauth"
