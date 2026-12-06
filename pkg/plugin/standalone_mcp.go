@@ -34,18 +34,19 @@ func isStandaloneMCP(args []string) bool {
 }
 
 type mcpOptions struct {
-	quick       bool
-	oauthOnly   bool
-	route       string
-	header      string
-	stdio       bool
-	port        int
-	auth        standaloneAuthMode
-	oauth       oauthOptions
-	bearer      standaloneBearerOptions
-	profilePath string
-	configPath  string
-	allowed     map[string]bool
+	quick         bool
+	oauthOnly     bool
+	route         string
+	header        string
+	stdio         bool
+	port          int
+	auth          standaloneAuthMode
+	oauth         oauthOptions
+	bearer        standaloneBearerOptions
+	profilePath   string
+	profileSecret string
+	configPath    string
+	allowed       map[string]bool
 }
 
 func parseMCPOptions(args []string) (mcpOptions, error) {
@@ -158,7 +159,13 @@ func serveStandaloneMCP(mod connector.Module, args []string) error {
 		}
 		fmt.Fprintf(os.Stderr, "MCP config: %s\n", path)
 		if o.quick {
-			return watchMCPProfile(ctx, mod.Meta.Key, server, o, profile, path)
+			return watchMCPProfile(ctx, mod.Meta.Key, server, o, path)
+		}
+		if profile.ClientSecret == "" {
+			var saved mcpOAuthKey
+			if bytes, err := os.ReadFile(path + ".oauth-key.json"); err == nil && json.Unmarshal(bytes, &saved) == nil {
+				o.profileSecret = saved.Secret
+			}
 		}
 	}
 	endpoint, err := configureMCPEndpoint(mod.Meta.Key, server, o, profile)
@@ -219,12 +226,18 @@ func configureMCPEndpoint(key string, server *mcp.Server, o mcpOptions, profile 
 		}
 		if o.oauth.clientID == "" {
 			o.oauth.clientID = profile.ClientID
+			if o.oauth.clientID == "" {
+				o.oauth.clientID = "chatgpt-local"
+			}
 		}
 		if o.oauth.redirectURI == "" {
 			o.oauth.redirectURI = chatGPTRedirect
 		}
 		if secret == "" {
 			secret = profile.ClientSecret
+			if secret == "" {
+				secret = o.profileSecret
+			}
 		}
 	}
 	if o.route == "" {

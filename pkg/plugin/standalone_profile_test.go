@@ -20,7 +20,7 @@ func TestStandaloneQuickProfile(t *testing.T) {
 		t.Fatalf("quick mode: %v", err)
 	}
 	p, path, err := loadStandaloneProfile("test_connector", opts)
-	if err != nil || p.Port != 8765 || p.ClientID != "chatgpt-local" || len(p.ClientSecret) < 32 || p.BaseURL != opts.oauth.publicURL {
+	if err != nil || p.Port != 8765 || p.ClientID != "" || p.ClientSecret != "" || p.BaseURL != opts.oauth.publicURL {
 		t.Fatalf("invalid profile defaults: %v", err)
 	}
 	again, next, err := loadStandaloneProfile("test_connector", mcpOptions{})
@@ -40,7 +40,7 @@ func TestOAuthBaseURL(t *testing.T) {
 }
 
 func TestStandaloneOAuthHeaderAlternative(t *testing.T) {
-	s := &standaloneOAuth{headerDigest: tokenDigest("test-header")}
+	s := &standaloneOAuth{headerDigest: tokenDigest("test-header"), standaloneOAuthState: &standaloneOAuthState{}}
 	h := s.handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	for _, tc := range []struct {
 		values []string
@@ -95,5 +95,25 @@ func TestStandaloneProfileLock(t *testing.T) {
 	}
 	if err := tryStandaloneLock(second); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStandaloneProfileSavesBaseURLAndMigratesCredentials(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	opts, err := parseMCPOptions([]string{"--mcp", "--config", path, "--base-url", "https://example.com", "--oauth", "--port", "9000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := standaloneProfile{Port: 8765, ClientID: "chatgpt-local", ClientSecret: "0123456789abcdef0123456789abcdef"}
+	p, secret, err := prepareMCPProfile(path, opts, original)
+	if err != nil || p.Port != 8765 || p.BaseURL != "https://example.com" || p.Auth != "oauth" || p.ClientID != "" || p.ClientSecret != "" || secret != original.ClientSecret {
+		t.Fatalf("profile migration failed: %v", err)
+	}
+	if err := writeMCPProfileFile(path, p); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := readStandaloneProfile(path)
+	if err != nil || saved != p {
+		t.Fatalf("profile did not persist: %v", err)
 	}
 }

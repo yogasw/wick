@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,15 +65,18 @@ type oauthOptions struct {
 }
 
 // oauthGrant stores only token digests. The refresh grant survives restarts
-// until the local operator revokes it or approves a replacement connection.
+// until the local operator revokes its client grant.
 type oauthGrant struct {
-	Binding string
-	Access  string
-	Refresh string
-	Expires time.Time
+	ApprovedAt time.Time
+	ClientID   string
+	Binding    string
+	Access     string
+	Refresh    string
+	Expires    time.Time
 }
 
 type oauthRequest struct {
+	clientID   string
 	ticket     string
 	pairing    string
 	state      string
@@ -88,11 +93,16 @@ type standaloneOAuth struct {
 	headerDigest       string
 	clientSecretDigest string
 	binding            string
+	registrationKey    string
 	terminal           io.Writer
 
+	*standaloneOAuthState
+}
+
+type standaloneOAuthState struct {
 	mu      sync.Mutex
 	pending *oauthRequest
-	grant   oauthGrant
+	grants  map[string]oauthGrant
 }
 
 func newStandaloneOAuth(opts oauthOptions, secret, pluginKey string, terminal io.Writer) (*standaloneOAuth, error) {
@@ -123,7 +133,7 @@ func newStandaloneOAuth(opts oauthOptions, secret, pluginKey string, terminal io
 		key := tokenDigest(pluginKey + "\x00" + opts.publicURL)
 		opts.statePath = filepath.Join(root, "wick", "mcp-oauth", key+".json")
 	}
-	s := &standaloneOAuth{opts: opts, issuer: issuer, clientSecretDigest: tokenDigest(secret), binding: binding, terminal: terminal}
+	s := &standaloneOAuth{opts: opts, issuer: issuer, clientSecretDigest: tokenDigest(secret), binding: binding, registrationKey: tokenDigest("registration\x00" + binding + "\x00" + secret), terminal: terminal, standaloneOAuthState: &standaloneOAuthState{grants: make(map[string]oauthGrant)}}
 	if err := s.loadGrant(); err != nil {
 		return nil, err
 	}
@@ -160,20 +170,51 @@ func (s *standaloneOAuth) loadGrant() error {
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Size() > 4096 {
+	const maxGrantFile = 256 << 10
+	if !info.Mode().IsRegular() || info.Size() > maxGrantFile {
 		return errors.New("invalid OAuth grant file")
 	}
-	var grant oauthGrant
-	if err := json.NewDecoder(io.LimitReader(f, 4096)).Decode(&grant); err != nil {
-		return fmt.Errorf("decode OAuth grant: %w", err)
+	var state struct {
+		oauthGrant
+		ApprovedClients []oauthGrant `json:"approved_clients"`
 	}
-	if grant.Binding == s.binding {
-		s.grant = grant
+	if err := json.NewDecoder(io.LimitReader(f, maxGrantFile)).Decode(&state); err != nil {
+		return fmt.Errorf("decode OAuth grants: %w", err)
+	}
+	if state.Binding == s.binding && state.Refresh != "" {
+		if state.ClientID == "" {
+			state.ClientID = s.opts.clientID
+		}
+		state.ApprovedClients = append(state.ApprovedClients, state.oauthGrant)
+	}
+	for _, grant := range state.ApprovedClients {
+		if grant.Binding == s.binding && grant.ClientID != "" {
+			s.grants[grant.ClientID] = grant
+		}
 	}
 	return nil
 }
 
-func (s *standaloneOAuth) saveGrant(grant oauthGrant) error {
+type approvedOAuthClient struct {
+	ClientID   string    `json:"client_id"`
+	Callback   string    `json:"callback"`
+	ApprovedAt time.Time `json:"approved_at"`
+}
+
+func (s *standaloneOAuth) approvedClients() []approvedOAuthClient {
+	clients := make([]approvedOAuthClient, 0)
+	if s == nil {
+		return clients
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range slices.Sorted(maps.Keys(s.grants)) {
+		clients = append(clients, approvedOAuthClient{id, s.opts.redirectURI, s.grants[id].ApprovedAt})
+	}
+	return clients
+}
+
+func (s *standaloneOAuth) saveGrants(grants map[string]oauthGrant) error {
 	dir := filepath.Dir(s.opts.statePath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -183,7 +224,18 @@ func (s *standaloneOAuth) saveGrant(grant oauthGrant) error {
 		return err
 	}
 	defer os.Remove(temp.Name())
-	err = json.NewEncoder(temp).Encode(grant)
+	state := struct {
+		ApprovedClients []oauthGrant `json:"approved_clients"`
+		Origin          string       `json:"callback_origin"`
+	}{ApprovedClients: make([]oauthGrant, 0, len(grants))}
+	callback, _ := url.Parse(s.opts.redirectURI)
+	state.Origin = callback.Scheme + "://" + callback.Host
+	for _, id := range slices.Sorted(maps.Keys(grants)) {
+		state.ApprovedClients = append(state.ApprovedClients, grants[id])
+	}
+	encoder := json.NewEncoder(temp)
+	encoder.SetIndent("", "  ")
+	err = encoder.Encode(state)
 	if closeErr := temp.Close(); err == nil {
 		err = closeErr
 	}
@@ -193,12 +245,12 @@ func (s *standaloneOAuth) saveGrant(grant oauthGrant) error {
 	if err := os.Rename(temp.Name(), s.opts.statePath); err != nil {
 		return err
 	}
-	s.grant = grant
+	s.grants = grants
 	return nil
 }
 
 func (s *standaloneOAuth) commands(input io.Reader) {
-	fmt.Fprintln(s.terminal, "MCP OAuth terminal commands: allow CODE, deny CODE, revoke")
+	fmt.Fprintln(s.terminal, "MCP OAuth terminal commands: allow CODE, deny CODE, clients, revoke [CLIENT_ID]")
 	scanner := bufio.NewScanner(input)
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
@@ -216,17 +268,37 @@ func (s *standaloneOAuth) commands(input io.Reader) {
 func (s *standaloneOAuth) command(fields []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(fields) == 1 && fields[0] == "revoke" {
-		s.pending = nil
-		// Disable the grant in memory even if persisting revocation fails.
-		s.grant = oauthGrant{}
-		if err := s.saveGrant(oauthGrant{}); err != nil {
+	if len(fields) == 1 && fields[0] == "clients" {
+		if len(s.grants) == 0 {
+			fmt.Fprintln(s.terminal, "No approved OAuth clients.")
+		}
+		for _, id := range slices.Sorted(maps.Keys(s.grants)) {
+			fmt.Fprintf(s.terminal, "%s  %s  approved %s\n", id, s.opts.redirectURI, s.grants[id].ApprovedAt.Format(time.RFC3339))
+		}
+		return nil
+	}
+	if (len(fields) == 1 || len(fields) == 2) && fields[0] == "revoke" {
+		remaining := maps.Clone(s.grants)
+		if len(fields) == 1 {
+			s.pending = nil
+			clear(remaining)
+		} else {
+			if _, ok := remaining[fields[1]]; !ok {
+				return errors.New("no matching approved client")
+			}
+			delete(remaining, fields[1])
+			if s.pending != nil && s.pending.clientID == fields[1] {
+				s.pending = nil
+			}
+		}
+		s.grants = remaining
+		if err := s.saveGrants(remaining); err != nil {
 			return fmt.Errorf("OAuth revoked for this process; could not persist revocation: %w", err)
 		}
 		return nil
 	}
 	if len(fields) != 2 || (fields[0] != "allow" && fields[0] != "deny") {
-		return errors.New("use allow CODE, deny CODE, or revoke")
+		return errors.New("use allow CODE, deny CODE, clients, or revoke [CLIENT_ID]")
 	}
 	p := s.pending
 	if p == nil || p.pairing != fields[1] || time.Now().After(p.expires) || p.decision != "" {
@@ -245,14 +317,22 @@ func (s *standaloneOAuth) handler(mcpHandler http.Handler) http.Handler {
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.resourceMetadata)
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource"+route, s.resourceMetadata)
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.serverMetadata)
+	mux.HandleFunc("POST /oauth/register", s.register)
 	mux.HandleFunc("GET /oauth/authorize", s.authorize)
 	mux.HandleFunc("GET /oauth/pending", s.poll)
 	mux.HandleFunc("POST /oauth/token", s.token)
 	mux.Handle(route, http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		s.mu.Lock()
-		valid := ok && len(r.Header.Values("Authorization")) == 1 &&
-			time.Now().Before(s.grant.Expires) && matchesToken(token, s.grant.Access)
+		valid := false
+		if ok && len(r.Header.Values("Authorization")) == 1 {
+			for _, grant := range s.grants {
+				if time.Now().Before(grant.Expires) && matchesToken(token, grant.Access) {
+					valid = true
+					break
+				}
+			}
+		}
 		s.mu.Unlock()
 		if s.headerDigest != "" {
 			if s.headerName == "" || s.headerName == "Authorization" {
@@ -287,18 +367,20 @@ func (s *standaloneOAuth) resourceMetadata(w http.ResponseWriter, _ *http.Reques
 func (s *standaloneOAuth) serverMetadata(w http.ResponseWriter, _ *http.Request) {
 	oauthJSON(w, http.StatusOK, map[string]any{
 		"issuer": s.issuer, "authorization_endpoint": s.issuer + "/oauth/authorize",
-		"token_endpoint": s.issuer + "/oauth/token",
+		"token_endpoint":        s.issuer + "/oauth/token",
+		"registration_endpoint": s.issuer + "/oauth/register",
 		"authorization_response_iss_parameter_supported": true,
 		"response_types_supported":                       []string{"code"},
 		"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported":               []string{"S256"},
-		"token_endpoint_auth_methods_supported":          []string{"client_secret_post", "client_secret_basic"},
+		"token_endpoint_auth_methods_supported":          []string{"none", "client_secret_post", "client_secret_basic"},
 	})
 }
 
 func (s *standaloneOAuth) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	if q.Get("client_id") != s.opts.clientID || q.Get("redirect_uri") != s.opts.redirectURI {
+	clientID := q.Get("client_id")
+	if (clientID != s.opts.clientID && !s.registeredClient(clientID)) || q.Get("redirect_uri") != s.opts.redirectURI {
 		http.Error(w, "Unknown OAuth client or callback", http.StatusBadRequest)
 		return
 	}
@@ -316,11 +398,11 @@ func (s *standaloneOAuth) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	ticket := rand.Text()
 	p := &oauthRequest{
-		ticket: ticket, pairing: rand.Text()[:8], state: q.Get("state"),
+		clientID: clientID, ticket: ticket, pairing: rand.Text()[:8], state: q.Get("state"),
 		challenge: q.Get("code_challenge"), expires: time.Now().Add(pendingLifetime),
 	}
 	s.pending = p
-	fmt.Fprintf(s.terminal, "MCP OAuth request. Match code %s in your browser, then type allow %s (Always allow) or deny %s.\n", p.pairing, p.pairing, p.pairing)
+	fmt.Fprintf(s.terminal, "MCP OAuth request for %s. Approve with allow %s or deny %s.\n", clientID, p.pairing, p.pairing)
 	s.waitPage(w, p)
 }
 
@@ -329,7 +411,7 @@ func (s *standaloneOAuth) waitPage(w http.ResponseWriter, p *oauthRequest) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-	fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="2;url=/oauth/pending?ticket=%s"><title>Wick MCP approval</title><p>In your local terminal, type <strong>allow %s</strong> to approve this connection until you revoke it.</p>`, p.ticket, p.pairing)
+	fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="2;url=/oauth/pending?ticket=%s"><title>Wick MCP approval</title><h1>Waiting for approval</h1><p>Check the Wick terminal to approve this connection.</p>`, p.ticket)
 }
 
 func (s *standaloneOAuth) poll(w http.ResponseWriter, r *http.Request) {
@@ -375,7 +457,7 @@ func (s *standaloneOAuth) token(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		id, secret = r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
 	}
-	if id != s.opts.clientID || !matchesToken(secret, s.clientSecretDigest) {
+	if !((id == s.opts.clientID && matchesToken(secret, s.clientSecretDigest)) || (secret == "" && !ok && s.registeredClient(id))) {
 		oauthJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 		return
 	}
@@ -392,12 +474,12 @@ func (s *standaloneOAuth) token(w http.ResponseWriter, r *http.Request) {
 		p := s.pending
 		verifier := r.PostForm.Get("code_verifier")
 		sum := sha256.Sum256([]byte(verifier))
-		valid = p != nil && time.Now().Before(p.expires) && p.decision == "allow" &&
+		valid = p != nil && p.clientID == id && time.Now().Before(p.expires) && p.decision == "allow" &&
 			matchesToken(r.PostForm.Get("code"), p.codeDigest) && pkceVerifier.MatchString(verifier) &&
 			base64.RawURLEncoding.EncodeToString(sum[:]) == p.challenge &&
 			r.PostForm.Get("redirect_uri") == s.opts.redirectURI
 	case "refresh_token":
-		valid = matchesToken(r.PostForm.Get("refresh_token"), s.grant.Refresh)
+		valid = matchesToken(r.PostForm.Get("refresh_token"), s.grants[id].Refresh)
 	default:
 		oauthJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported_grant_type"})
 		return
@@ -407,7 +489,17 @@ func (s *standaloneOAuth) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	access, refresh := rand.Text(), rand.Text()
-	if err := s.saveGrant(oauthGrant{s.binding, tokenDigest(access), tokenDigest(refresh), time.Now().Add(accessLifetime)}); err != nil {
+	if _, exists := s.grants[id]; !exists && len(s.grants) >= 100 {
+		oauthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "temporarily_unavailable"})
+		return
+	}
+	grants := maps.Clone(s.grants)
+	approvedAt := grants[id].ApprovedAt
+	if isCode || approvedAt.IsZero() {
+		approvedAt = time.Now()
+	}
+	grants[id] = oauthGrant{ClientID: id, Binding: s.binding, Access: tokenDigest(access), Refresh: tokenDigest(refresh), Expires: time.Now().Add(accessLifetime), ApprovedAt: approvedAt}
+	if err := s.saveGrants(grants); err != nil {
 		fmt.Fprintln(s.terminal, "Could not persist OAuth grant:", err)
 		oauthJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
 		return

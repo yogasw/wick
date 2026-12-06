@@ -229,7 +229,7 @@ through the connector's masking helpers are redacted in MCP responses.
 ### Start HTTP MCP with saved defaults
 
 Run `./my_connector --mcp` for a loopback listener on port 8765 with a generated bearer token.
-For a public HTTPS tunnel, supply its address on the first run:
+For a public HTTPS tunnel, supply its address:
 
 ```sh
 ./my_connector --mcp --base-url https://mcp.example.com
@@ -238,9 +238,10 @@ For a public HTTPS tunnel, supply its address on the first run:
 On startup, the terminal shows the active port, localhost URL and JSON file path.
 Use `--config work.json` to select a profile. The first run creates a missing
 profile. Open the JSON file to inspect or edit the saved port, `base_url`, endpoint
-`path`, OAuth credentials and bearer token. Set `auth` to `auto`, `header` or `oauth`. The running process applies valid
-file replacements automatically. `--port`, `--base-url` and `--path` override
-the selected profile for the current run. Each profile allows one process, and
+`path` and bearer token. Set `auth` to `auto`, `header` or `oauth`. The running process applies valid
+file replacements automatically. At startup, `--base-url` and `--oauth` save
+the new URL and auth selection before the server begins serving. `--port`
+and `--path` override the selected profile for the current run. Each profile allows one process, and
 its adjacent `.status.json` records the active PID, port and URL.
 
 With a base URL configured, clients can use OAuth or an Authorization bearer
@@ -251,33 +252,30 @@ See all options with `--help`.
 
 ### OAuth with terminal approval
 
-For one private ChatGPT connection, rebuild the connector with the SDK that
-supports this mode, then start it in an interactive terminal:
+Start the connector in an interactive terminal:
 
 ```sh
-export WICK_PLUGIN_MCP_OAUTH_CLIENT_SECRET="$(openssl rand -hex 32)"
-./my_connector --port 8765 --auth=oauth \
-  --base-url https://mcp.example.com \
-  --oauth-client-id chatgpt-local \
-  --config connector.json
+./my_connector --mcp --base-url https://mcp.example.com --oauth
 ```
 
-Keep the client secret in your local credential store and reuse it on restart.
-When setting up the custom MCP server, select **OAuth** and provide that client
-secret and the client ID `chatgpt-local`. The default callback is
+Select **OAuth** in ChatGPT. Dynamic client registration uses the advertised
+registration endpoint. The default callback is
 `https://chatgpt.com/connector_platform_oauth_redirect`. If the client shows a
 different callback, pass its exact URL with `--oauth-redirect-uri`.
+Existing configured clients may continue using explicit credentials.
 
 The binary listens on `127.0.0.1:8765`. Configure your tunnel or HTTPS reverse
 proxy to reach that listener. The externally visible HTTPS host must route
 `/mcp`, `/.well-known/*`, and `/oauth/*` to the same process. Set
 `--base-url` to the external HTTPS base URL. The SDK appends `/mcp` automatically.
 
-During connection, match the code in the browser with the code shown in your
-terminal. Type `allow CODE` to remember that connection across restarts, or
-`deny CODE` to reject it. Type `revoke` at any time to invalidate the connection
-and its refresh grant. The access token has a short lifetime and the client can
-refresh it without another approval. A new connection must be paired again.
+The browser waits for approval and continues automatically. Type `allow CODE`
+or `deny CODE` in the terminal using the code printed there. Several registered
+clients can stay approved independently. Use `clients` to list approved clients,
+`revoke CLIENT_ID` to remove one, or `revoke` to remove all. The list shows client
+IDs and the callback, since standalone OAuth has no Wick user accounts.
+Standalone MCP also writes a read-only snapshot next to the selected profile
+as `<profile>.approved.json`. The snapshot contains no token material.
 
 The private grant file stores token hashes. The default is under
 `wick/mcp-oauth` in your OS user configuration directory. Override it with
