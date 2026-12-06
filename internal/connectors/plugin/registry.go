@@ -112,6 +112,13 @@ func (c *Catalog) FetchedAt() time.Time {
 	return c.fetchedAt
 }
 
+// Invalidate forces the next catalog request to revalidate with the origin.
+func (c *Catalog) Invalidate() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.fetchedAt = time.Time{}
+}
+
 // List returns every installable connector from the catalog JSON. Served from
 // cache while the TTL is fresh; otherwise a conditional GET (ETag) reuses the
 // cache on a 304.
