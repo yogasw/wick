@@ -37,7 +37,8 @@ func isStandaloneMCP(args []string) bool {
 type mcpOptions struct {
 	stdio      bool
 	port       int
-	auth       bool
+	auth       standaloneAuthMode
+	oauth      oauthOptions
 	configPath string
 	allowed    map[string]bool
 }
@@ -47,7 +48,11 @@ func parseMCPOptions(args []string) (mcpOptions, error) {
 	f := flag.NewFlagSet("connector MCP", flag.ContinueOnError)
 	f.BoolVar(&o.stdio, "stdio", false, "Serve MCP via stdin and stdout")
 	f.IntVar(&o.port, "port", 0, "Serve MCP over loopback HTTP")
-	f.BoolVar(&o.auth, "auth", false, "Require a bearer token from "+standaloneTokenEnv)
+	f.Var(&o.auth, "auth", "Use a static bearer token (bare --auth) or OAuth (--auth=oauth)")
+	f.StringVar(&o.oauth.publicURL, "public-url", "", "Public HTTPS MCP endpoint for OAuth")
+	f.StringVar(&o.oauth.clientID, "oauth-client-id", "", "Preconfigured OAuth client ID")
+	f.StringVar(&o.oauth.redirectURI, "oauth-redirect-uri", "", "Exact callback URL (default: ChatGPT callback)")
+	f.StringVar(&o.oauth.statePath, "oauth-state", "", "Path to the private OAuth grant file")
 	f.StringVar(&o.configPath, "config", "", "Connector settings as a JSON object")
 	f.Func("allow-destructive", "Enable one destructive operation by key; repeat for each operation", func(key string) error {
 		o.allowed[key] = true
@@ -60,10 +65,14 @@ func parseMCPOptions(args []string) (mcpOptions, error) {
 	f.Visit(func(current *flag.Flag) {
 		portSet = portSet || current.Name == "port"
 	})
-	validStdio := o.stdio && !portSet && !o.auth
-	validHTTP := !o.stdio && o.port >= 1 && o.port <= 65535 && o.auth
+	oauthFlags := o.oauth != (oauthOptions{})
+	validStdio := o.stdio && !portSet && o.auth == "" && !oauthFlags
+	validHTTP := !o.stdio && o.port >= 1 && o.port <= 65535 && o.auth != "" && (!oauthFlags || o.auth == "oauth")
+	if o.auth == "oauth" && o.oauth.redirectURI == "" {
+		o.oauth.redirectURI = chatGPTRedirect
+	}
 	if f.NArg() != 0 || (!validStdio && !validHTTP) {
-		return o, errors.New("use --stdio or --port <1-65535> --auth")
+		return o, errors.New("use --stdio, --port <1-65535> --auth, or --port <1-65535> --auth=oauth")
 	}
 	return o, nil
 }
@@ -77,8 +86,15 @@ func serveStandaloneMCP(mod connector.Module, args []string) error {
 		return err
 	}
 	token := os.Getenv(standaloneTokenEnv)
-	if !o.stdio && (token == "" || strings.ContainsAny(token, " \r\n\t")) {
+	if o.auth == "bearer" && (token == "" || strings.ContainsAny(token, " \r\n\t")) {
 		return fmt.Errorf("HTTP mode requires a nonempty %s without whitespace", standaloneTokenEnv)
+	}
+	var oauth *standaloneOAuth
+	if o.auth == "oauth" {
+		oauth, err = newStandaloneOAuth(o.oauth, os.Getenv(oauthClientSecretEnv), mod.Meta.Key, os.Stderr)
+		if err != nil {
+			return err
+		}
 	}
 	cfg, err := standaloneConfig(mod, o.configPath)
 	if err != nil {
@@ -92,6 +108,10 @@ func serveStandaloneMCP(mod connector.Module, args []string) error {
 	defer stop()
 	if o.stdio {
 		return server.Run(ctx, &mcp.StdioTransport{})
+	}
+	if oauth != nil {
+		go oauth.commands(os.Stdin)
+		return runMCPHTTP(ctx, o.port, oauth.handler(standaloneStreamableHandler(server)))
 	}
 	return runMCPHTTP(ctx, o.port, standaloneHTTPHandler(server, token))
 }
@@ -201,12 +221,16 @@ func standaloneResult(result string, failed bool) *mcp.CallToolResult {
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: result}}, IsError: failed}
 }
 
-func standaloneHTTPHandler(server *mcp.Server, token string) http.Handler {
-	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
+func standaloneStreamableHandler(server *mcp.Server) http.Handler {
+	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
 		JSONResponse:        true,
 		SessionTimeout:      10 * time.Minute,
 		MaxRequestBodyBytes: MaxGRPCMessageBytes,
 	})
+}
+
+func standaloneHTTPHandler(server *mcp.Server, token string) http.Handler {
+	handler := standaloneStreamableHandler(server)
 	want := sha256.Sum256([]byte("Bearer " + token))
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

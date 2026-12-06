@@ -242,3 +242,10 @@ A connector executable built through `plugin.Serve` accepts `--stdio` or
 `WICK_PLUGIN_MCP_TOKEN` as a bearer token. Enable a destructive operation
 explicitly with `--allow-destructive <key>`. Install the same release ZIP
 in Wick to use its usual plugin runtime.
+
+For one private OAuth connection, use `--port 8765 --auth=oauth` with
+`--public-url` and `--oauth-client-id`. Set
+`WICK_PLUGIN_MCP_OAUTH_CLIENT_SECRET` locally. Match the browser pairing code
+with the terminal, then type `allow CODE` to save the grant or `deny CODE` to
+reject. `revoke` invalidates the saved grant. The public HTTPS route needs to
+forward the MCP endpoint and OAuth discovery and exchange endpoints.
