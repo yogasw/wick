@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	goplugin "github.com/hashicorp/go-plugin"
@@ -114,6 +115,12 @@ func Serve(mod connector.Module) {
 	if out := strings.TrimSpace(os.Getenv(EnvReattachOut)); out != "" {
 		serveReattach(cfg, out)
 		return
+	}
+	if os.Getenv(Handshake.MagicCookieKey) == "" {
+		fmt.Fprintln(os.Stderr, "Wick normally starts this connector as a gRPC plugin.")
+		fmt.Fprintf(os.Stderr, "For standalone MCP, run %s --stdio or %s --port 8765 --auth.\n", filepath.Base(os.Args[0]), filepath.Base(os.Args[0]))
+		fmt.Fprintln(os.Stderr, "For OAuth setup options, start with --port 8765 --help.")
+		os.Exit(1)
 	}
 	goplugin.Serve(cfg)
 }
