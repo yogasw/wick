@@ -97,6 +97,7 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 		return err
 	}
 	activity := &mcpActivity{out: out}
+	server.AddReceivingMiddleware(activity.receiving)
 	var active atomic.Pointer[mcpEndpoint]
 	active.Store(&endpoint)
 	dispatch := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
