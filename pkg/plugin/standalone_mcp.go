@@ -3,8 +3,7 @@ package plugin
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
+
 	"encoding/json"
 	"errors"
 	"flag"
@@ -31,41 +30,83 @@ func isStandaloneMCP(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	return args[0] == "--mcp" || args[0] == "--stdio" || args[0] == "--port" || strings.HasPrefix(args[0], "--port=")
+	return args[0] == "--help" || args[0] == "-h" || args[0] == "--mcp" || args[0] == "--stdio" || args[0] == "--port" || strings.HasPrefix(args[0], "--port=")
 }
 
 type mcpOptions struct {
-	quick      bool
-	stdio      bool
-	port       int
-	auth       standaloneAuthMode
-	oauth      oauthOptions
-	bearer     standaloneBearerOptions
-	configPath string
-	allowed    map[string]bool
+	quick       bool
+	oauthOnly   bool
+	route       string
+	header      string
+	stdio       bool
+	port        int
+	auth        standaloneAuthMode
+	oauth       oauthOptions
+	bearer      standaloneBearerOptions
+	profilePath string
+	configPath  string
+	allowed     map[string]bool
 }
 
 func parseMCPOptions(args []string) (mcpOptions, error) {
 	o := mcpOptions{allowed: map[string]bool{}}
 	f := flag.NewFlagSet("connector MCP", flag.ContinueOnError)
+	f.Usage = func() {
+		fmt.Fprintln(f.Output(), "Wick starts this connector via gRPC. For standalone HTTP run --mcp.")
+		fmt.Fprintln(f.Output(), "Example: --mcp --base-url https://mcp.example.com --path /cad --oauth")
+		f.PrintDefaults()
+	}
+	f.StringVar(&o.oauth.publicURL, "base-url", "", "External HTTPS origin for the tunnel")
+	f.StringVar(&o.route, "path", "", "MCP endpoint path (default /mcp)")
+	f.StringVar(&o.header, "header", "", "Override credential for this run: X-API-Key=VALUE or Authorization=Bearer TOKEN")
+	forceOAuth := f.Bool("oauth", false, "Require OAuth and disable static header access for this run")
 	f.BoolVar(&o.quick, "mcp", false, "Start HTTP MCP using saved settings (default port 8765)")
 	f.BoolVar(&o.stdio, "stdio", false, "Serve MCP via stdin and stdout")
 	f.IntVar(&o.port, "port", 0, "Serve MCP over loopback HTTP")
 	f.Var(&o.auth, "auth", "Use a static bearer token (bare --auth) or OAuth (--auth=oauth)")
-	f.StringVar(&o.oauth.publicURL, "public-url", "", "Public HTTPS base URL for OAuth (/mcp is added automatically)")
+
 	f.StringVar(&o.oauth.clientID, "oauth-client-id", "", "Preconfigured OAuth client ID")
 	f.StringVar(&o.oauth.redirectURI, "oauth-redirect-uri", "", "Exact callback URL (default: ChatGPT callback)")
 	f.StringVar(&o.oauth.statePath, "oauth-state", "", "Path to the private OAuth grant file")
 	f.StringVar(&o.bearer.token, "token", "", "Override the standalone HTTP bearer token for this run")
 	f.StringVar(&o.bearer.path, "token-config", "", "Local JSON file for the standalone HTTP bearer token")
-	f.StringVar(&o.configPath, "config", "", "Connector settings as a JSON object")
+	var configFile string
+	f.StringVar(&configFile, "config", "", "JSON profile with --mcp; connector settings with --stdio or --port")
+	f.StringVar(&o.configPath, "connector-config", "", "Connector operation settings as JSON")
 	f.Func("allow-destructive", "Enable one destructive operation by key; repeat for each operation", func(key string) error {
 		o.allowed[key] = true
 		return nil
 	})
+	args = append([]string(nil), args...)
+	for i, arg := range args {
+		if arg == "--public-url" || strings.HasPrefix(arg, "--public-url=") {
+			args[i] = "--base-url" + strings.TrimPrefix(arg, "--public-url")
+		}
+	}
 	if err := f.Parse(args); err != nil {
 		return o, err
 	}
+	if o.quick {
+		o.profilePath = configFile
+	} else if configFile != "" {
+		if o.configPath != "" {
+			return o, errors.New("choose --config or --connector-config")
+		}
+		o.configPath = configFile
+	}
+	if *forceOAuth {
+		if o.auth == "bearer" || o.header != "" || o.bearer != (standaloneBearerOptions{}) {
+			return o, errors.New("--oauth conflicts with static header options")
+		}
+		o.auth = "oauth"
+	}
+	if o.header != "" && (o.bearer != (standaloneBearerOptions{}) || !o.quick) {
+		return o, errors.New("use --mcp --header without other token flags")
+	}
+	if o.route != "" && !validMCPPath(o.route) {
+		return o, errors.New("invalid MCP endpoint path")
+	}
+	o.oauthOnly = *forceOAuth
 	portSet := false
 	f.Visit(func(current *flag.Flag) {
 		portSet = portSet || current.Name == "port"
@@ -95,26 +136,80 @@ func serveStandaloneMCP(mod connector.Module, args []string) error {
 	if err != nil {
 		return err
 	}
-	secret := os.Getenv(oauthClientSecretEnv)
-	if o.quick || o.auth == "oauth" && (secret == "" || o.oauth.clientID == "") {
-		profile, path, err := loadStandaloneProfile(mod.Meta.Key, o)
+	cfg, err := standaloneConfig(mod, o.configPath)
+	if err != nil {
+		return err
+	}
+	server, err := standaloneServer(mod, cfg, o.allowed)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if o.stdio {
+		return server.Run(ctx, &mcp.StdioTransport{})
+	}
+	var profile standaloneProfile
+	if o.quick || o.auth == "oauth" && (os.Getenv(oauthClientSecretEnv) == "" || o.oauth.clientID == "") {
+		var path string
+		profile, path, err = loadStandaloneProfile(mod.Meta.Key, o)
 		if err != nil {
 			return err
 		}
-		if o.quick && o.bearer == (standaloneBearerOptions{}) && os.Getenv(standaloneTokenEnv) == "" {
+		fmt.Fprintf(os.Stderr, "MCP config: %s\n", path)
+		if o.quick {
+			return watchMCPProfile(ctx, mod.Meta.Key, server, o, profile, path)
+		}
+	}
+	endpoint, err := configureMCPEndpoint(mod.Meta.Key, server, o, profile)
+	if err != nil {
+		return err
+	}
+	if endpoint.oauth != nil {
+		go endpoint.oauth.commands(os.Stdin)
+	}
+	return runMCPHTTP(ctx, endpoint.port, endpoint.route, endpoint.handler)
+}
+
+func configureMCPEndpoint(key string, server *mcp.Server, o mcpOptions, profile standaloneProfile) (mcpEndpoint, error) {
+	var err error
+	var endpoint mcpEndpoint
+	secret := os.Getenv(oauthClientSecretEnv)
+	if o.quick && o.auth == "" {
+		switch profile.Auth {
+		case "", "auto":
+		case "header":
+			o.auth = "bearer"
+		case "oauth":
+			o.auth, o.oauthOnly = "oauth", true
+		default:
+			return endpoint, errors.New("MCP profile auth must be auto, header, or oauth")
+		}
+	}
+	if profile != (standaloneProfile{}) || o.quick {
+		if o.route == "" {
+			o.route = profile.Path
+		}
+		if o.header == "" && o.quick && !o.oauthOnly && o.bearer == (standaloneBearerOptions{}) && os.Getenv(standaloneTokenEnv) == "" {
+			o.header = profile.Header
+		}
+		if o.quick && !o.oauthOnly && o.header == "" && o.bearer == (standaloneBearerOptions{}) && os.Getenv(standaloneTokenEnv) == "" {
 			o.bearer.token = profile.BearerToken
 			if err := validateBearerToken(o.bearer.token); err != nil {
-				return fmt.Errorf("mcp_bearer_token in %s: %w", path, err)
+				return endpoint, fmt.Errorf("mcp_bearer_token: %w", err)
 			}
 		}
 		if o.port == 0 {
 			o.port = profile.Port
 		}
 		if o.port < 1 || o.port > 65535 {
-			return fmt.Errorf("invalid port in %s", path)
+			return endpoint, errors.New("invalid MCP port")
 		}
 		if o.oauth.publicURL == "" {
-			o.oauth.publicURL = profile.PublicURL
+			o.oauth.publicURL = profile.BaseURL
+			if o.oauth.publicURL == "" {
+				o.oauth.publicURL = profile.PublicURL
+			}
 		}
 		if o.auth == "" {
 			o.auth = "bearer"
@@ -131,45 +226,48 @@ func serveStandaloneMCP(mod connector.Module, args []string) error {
 		if secret == "" {
 			secret = profile.ClientSecret
 		}
-		fmt.Fprintf(os.Stderr, "MCP settings: %s (port %d)\n", path, o.port)
+	}
+	if o.route == "" {
+		o.route = "/mcp"
+	}
+	if !validMCPPath(o.route) {
+		return endpoint, errors.New("invalid MCP endpoint path")
+	}
+	o.oauth.route = o.route
+	headerName := "Authorization"
+	if o.header != "" {
+		headerName, o.bearer.token, err = parseMCPHeader(o.header)
+		if err != nil {
+			return endpoint, err
+		}
 	}
 	var oauth *standaloneOAuth
 	if o.auth == "oauth" {
-		oauth, err = newStandaloneOAuth(o.oauth, secret, mod.Meta.Key, os.Stderr)
+		oauth, err = newStandaloneOAuth(o.oauth, secret, key, os.Stderr)
 		if err != nil {
-			return err
+			return endpoint, err
 		}
 	}
-	cfg, err := standaloneConfig(mod, o.configPath)
+	endpoint.port, endpoint.route, endpoint.oauth = o.port, o.route, oauth
+	if oauth != nil && (!o.quick || o.oauthOnly) {
+		endpoint.handler = oauth.handler(standaloneStreamableHandler(server))
+		return endpoint, nil
+	}
+	token, path, err := standaloneBearerToken(key, o.bearer, os.Getenv(standaloneTokenEnv))
 	if err != nil {
-		return err
-	}
-	server, err := standaloneServer(mod, cfg, o.allowed)
-	if err != nil {
-		return err
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if o.stdio {
-		return server.Run(ctx, &mcp.StdioTransport{})
-	}
-	if oauth != nil && !o.quick {
-		go oauth.commands(os.Stdin)
-		return runMCPHTTP(ctx, o.port, oauth.handler(standaloneStreamableHandler(server)))
-	}
-	token, path, err := standaloneBearerToken(mod.Meta.Key, o.bearer, os.Getenv(standaloneTokenEnv))
-	if err != nil {
-		return err
+		return endpoint, err
 	}
 	if path != "" {
 		fmt.Fprintf(os.Stderr, "MCP bearer token is in %s (mcp_bearer_token)\n", path)
 	}
 	if oauth != nil {
 		oauth.headerDigest = tokenDigest(token)
-		go oauth.commands(os.Stdin)
-		return runMCPHTTP(ctx, o.port, oauth.handler(standaloneStreamableHandler(server)))
+		oauth.headerName = headerName
+		endpoint.handler = oauth.handler(standaloneStreamableHandler(server))
+		return endpoint, nil
 	}
-	return runMCPHTTP(ctx, o.port, standaloneHTTPHandler(server, token))
+	endpoint.handler = standaloneHeaderHandler(server, token, o.route, headerName)
+	return endpoint, nil
 }
 
 func standaloneConfig(mod connector.Module, path string) (map[string]string, error) {
@@ -286,12 +384,19 @@ func standaloneStreamableHandler(server *mcp.Server) http.Handler {
 }
 
 func standaloneHTTPHandler(server *mcp.Server, token string) http.Handler {
+	return standaloneHeaderHandler(server, token, "/mcp", "Authorization")
+}
+
+func standaloneHeaderHandler(server *mcp.Server, token, route, headerName string) http.Handler {
 	handler := standaloneStreamableHandler(server)
-	want := sha256.Sum256([]byte("Bearer " + token))
+	want := tokenDigest(token)
+	if headerName == "Authorization" {
+		want = tokenDigest("Bearer " + token)
+	}
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got := sha256.Sum256([]byte(r.Header.Get("Authorization")))
-		if len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+	mux.Handle(route, http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := r.Header.Get(headerName)
+		if len(r.Header.Values(headerName)) != 1 || !matchesToken(got, want) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
@@ -301,11 +406,28 @@ func standaloneHTTPHandler(server *mcp.Server, token string) http.Handler {
 	return mux
 }
 
-func runMCPHTTP(ctx context.Context, port int, handler http.Handler) error {
+func runMCPHTTP(ctx context.Context, port int, route string, handler http.Handler) error {
+	listener, err := listenMCP(port)
+	if err != nil {
+		return err
+	}
+	printMCPEndpoint(port, route)
+	return serveMCPListener(ctx, listener, handler)
+}
+
+func listenMCP(port int) (net.Listener, error) {
 	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
-		return fmt.Errorf("listen for connector MCP: %w", err)
+		return nil, fmt.Errorf("listen for connector MCP: %w", err)
 	}
+	return listener, nil
+}
+
+func printMCPEndpoint(port int, route string) {
+	fmt.Fprintf(os.Stderr, "Connector MCP ready. Port %d, local URL http://localhost:%d%s\n", port, port, route)
+}
+
+func serveMCPListener(ctx context.Context, listener net.Listener, handler http.Handler) error {
 	server := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -321,8 +443,7 @@ func runMCPHTTP(ctx context.Context, port int, handler http.Handler) error {
 			_ = server.Close()
 		}
 	})
-	fmt.Fprintf(os.Stderr, "Connector MCP listening at http://%s/mcp\n", listener.Addr())
-	err = server.Serve(listener)
+	err := server.Serve(listener)
 	if !stop() {
 		<-stopped
 	}

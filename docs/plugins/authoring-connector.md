@@ -232,16 +232,22 @@ Run `./my_connector --mcp` for a loopback listener on port 8765 with a generated
 For a public HTTPS tunnel, supply its address on the first run:
 
 ```sh
-./my_connector --mcp --public-url https://mcp.example.com
+./my_connector --mcp --base-url https://mcp.example.com
 ```
 
-With the public URL configured, clients can use either OAuth with terminal approval
-or an Authorization bearer header. The SDK prints the file paths for the credentials.
-The profile in the user configuration directory under `wick/mcp/<key>.json` holds
-the port, public URL, OAuth client ID and generated secret. The same profile stores the independent
-header credential in `mcp_bearer_token`. Edit the files to change restart defaults,
-or override the port and URL for one run. Restart after editing. Use a separate local
-port for each concurrently running connector. Route the tunnel as described below.
+On startup, the terminal shows the active port, localhost URL and JSON file path.
+Use `--config work.json` to select a profile. The first run creates a missing
+profile. Open the JSON file to inspect or edit the saved port, `base_url`, endpoint
+`path`, OAuth credentials and bearer token. Set `auth` to `auto`, `header` or `oauth`. The running process applies valid
+file replacements automatically. `--port`, `--base-url` and `--path` override
+the selected profile for the current run. Each profile allows one process, and
+its adjacent `.status.json` records the active PID, port and URL.
+
+With a base URL configured, clients can use OAuth or an Authorization bearer
+header. Use `--oauth` to require OAuth. Use
+`--header "X-API-Key=VALUE"` or `--header "Authorization=Bearer TOKEN"` to
+override the header credential for a run. Edit the JSON to save a credential.
+See all options with `--help`.
 
 ### OAuth with terminal approval
 
@@ -251,7 +257,7 @@ supports this mode, then start it in an interactive terminal:
 ```sh
 export WICK_PLUGIN_MCP_OAUTH_CLIENT_SECRET="$(openssl rand -hex 32)"
 ./my_connector --port 8765 --auth=oauth \
-  --public-url https://mcp.example.com \
+  --base-url https://mcp.example.com \
   --oauth-client-id chatgpt-local \
   --config connector.json
 ```
@@ -265,7 +271,7 @@ different callback, pass its exact URL with `--oauth-redirect-uri`.
 The binary listens on `127.0.0.1:8765`. Configure your tunnel or HTTPS reverse
 proxy to reach that listener. The externally visible HTTPS host must route
 `/mcp`, `/.well-known/*`, and `/oauth/*` to the same process. Set
-`--public-url` to the external HTTPS base URL. The SDK appends `/mcp` automatically.
+`--base-url` to the external HTTPS base URL. The SDK appends `/mcp` automatically.
 
 During connection, match the code in the browser with the code shown in your
 terminal. Type `allow CODE` to remember that connection across restarts, or

@@ -12,9 +12,13 @@ import (
 // standaloneProfile holds restart defaults and the private client credential.
 // The OAuth secret and bearer credential can be rotated independently.
 type standaloneProfile struct {
+	Auth         string `json:"auth,omitempty"`
+	Path         string `json:"path,omitempty"`
+	Header       string `json:"header,omitempty"`
 	BearerToken  string `json:"mcp_bearer_token"`
 	Port         int    `json:"port"`
-	PublicURL    string `json:"public_url"`
+	BaseURL      string `json:"base_url"`
+	PublicURL    string `json:"public_url,omitempty"`
 	ClientID     string `json:"oauth_client_id"`
 	ClientSecret string `json:"oauth_client_secret"`
 }
@@ -24,18 +28,22 @@ func loadStandaloneProfile(key string, opts mcpOptions) (standaloneProfile, stri
 	if err := ValidateKey(key); err != nil {
 		return p, "", err
 	}
-	root, err := os.UserConfigDir()
+	path := opts.profilePath
+	if path == "" {
+		root, err := os.UserConfigDir()
+		if err != nil {
+			return p, "", err
+		}
+		path = filepath.Join(root, "wick", "mcp", key+".json")
+	}
+	path, err := filepath.Abs(path)
 	if err != nil {
 		return p, "", err
 	}
-	dir := filepath.Join(root, "wick", "mcp")
-	path := filepath.Join(dir, key+".json")
-	data, err := os.ReadFile(path)
+	dir := filepath.Dir(path)
+	p, err = readStandaloneProfile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		p = standaloneProfile{BearerToken: rand.Text(), Port: opts.port, PublicURL: opts.oauth.publicURL, ClientID: opts.oauth.clientID, ClientSecret: rand.Text() + rand.Text()}
-		if p.Port == 0 {
-			p.Port = 8765
-		}
+		p = standaloneProfile{Path: opts.route, BearerToken: rand.Text(), Port: 8765, BaseURL: opts.oauth.publicURL, ClientID: opts.oauth.clientID, ClientSecret: rand.Text() + rand.Text()}
 		if p.ClientID == "" {
 			p.ClientID = "chatgpt-local"
 		}
@@ -47,7 +55,9 @@ func loadStandaloneProfile(key string, opts mcpOptions) (standaloneProfile, stri
 			return p, path, err
 		}
 		defer os.Remove(f.Name())
-		err = json.NewEncoder(f).Encode(p)
+		encoder := json.NewEncoder(f)
+		encoder.SetIndent("", "  ")
+		err = encoder.Encode(p)
 		if closeErr := f.Close(); err == nil {
 			err = closeErr
 		}
@@ -60,14 +70,22 @@ func loadStandaloneProfile(key string, opts mcpOptions) (standaloneProfile, stri
 		if !errors.Is(err, os.ErrExist) {
 			return p, path, err
 		}
-		data, err = os.ReadFile(path)
+		p, err = readStandaloneProfile(path)
 	}
 	if err != nil {
 		return p, path, err
 	}
-	p = standaloneProfile{}
-	if err := json.Unmarshal(data, &p); err != nil {
-		return p, path, fmt.Errorf("read %s: %w", path, err)
-	}
 	return p, path, nil
+}
+
+func readStandaloneProfile(path string) (standaloneProfile, error) {
+	var p standaloneProfile
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return p, err
+	}
+	if err := json.Unmarshal(data, &p); err != nil {
+		return p, fmt.Errorf("invalid MCP config JSON (%s)", path)
+	}
+	return p, nil
 }

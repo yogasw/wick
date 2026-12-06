@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -19,7 +20,7 @@ func TestStandaloneQuickProfile(t *testing.T) {
 		t.Fatalf("quick mode: %v", err)
 	}
 	p, path, err := loadStandaloneProfile("test_connector", opts)
-	if err != nil || p.Port != 8765 || p.ClientID != "chatgpt-local" || len(p.ClientSecret) < 32 || p.PublicURL != opts.oauth.publicURL {
+	if err != nil || p.Port != 8765 || p.ClientID != "chatgpt-local" || len(p.ClientSecret) < 32 || p.BaseURL != opts.oauth.publicURL {
 		t.Fatalf("invalid profile defaults: %v", err)
 	}
 	again, next, err := loadStandaloneProfile("test_connector", mcpOptions{})
@@ -56,5 +57,43 @@ func TestStandaloneOAuthHeaderAlternative(t *testing.T) {
 		if w.Code != tc.want {
 			t.Fatalf("got %d, want %d", w.Code, tc.want)
 		}
+	}
+}
+
+func TestStandaloneNamedProfilePort(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "work.json")
+	opts, err := parseMCPOptions([]string{"--mcp", "--config", path, "--port=9000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, actual, err := loadStandaloneProfile("test_connector", opts)
+	if err != nil || actual != path || p.Port != 8765 || opts.port != 9000 {
+		t.Fatalf("profile port must stay at its default when the run uses an override: %v", err)
+	}
+}
+
+func TestStandaloneProfileLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profile.lock")
+	first, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := os.OpenFile(path, os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	if err := tryStandaloneLock(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := tryStandaloneLock(second); err == nil {
+		t.Fatal("second lock acquired")
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := tryStandaloneLock(second); err != nil {
+		t.Fatal(err)
 	}
 }
