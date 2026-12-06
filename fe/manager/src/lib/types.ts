@@ -763,6 +763,7 @@ export interface CodeRunFilter {
 
 /* Plugin marketplace — one installable/installed connector plugin. */
 export interface PluginEntry {
+  kind?: "connector" | "tool" | "job" | "service";
   key: string;
   name: string;
   description: string;

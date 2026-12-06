@@ -35,6 +35,9 @@ type InstallOptions struct {
 	DryRun   bool
 	Root     func(kind string) string
 	Progress connplugin.ProgressFunc
+	// Expected identity is checked before replacing any files.
+	ExpectedKey string
+	ExpectedVersion string
 }
 
 func (o InstallOptions) root(kind string) string {
@@ -62,6 +65,7 @@ func (c *Client) InstallEntry(ctx context.Context, src *entity.PluginSource, e E
 	if err != nil {
 		return Installed{}, err
 	}
+	opts.ExpectedKey, opts.ExpectedVersion = e.Key, e.Version
 	return installArchive(archive, sum, a, e.Kind, pinnedKeys(src), opts)
 }
 
@@ -133,6 +137,12 @@ func installDir(dir, sum, wantKind string, opts InstallOptions) (Installed, erro
 	// typo'd or future kind is not silently installed as a connector.
 	if m.Kind != "" && wickplugin.NormalizeKind(m.Kind) != m.Kind {
 		return Installed{}, fmt.Errorf("plugin.json has unknown kind %q (want one of %s)", m.Kind, strings.Join(wickplugin.Kinds, ", "))
+	}
+	if opts.ExpectedKey != "" && m.Module.Meta.Key != opts.ExpectedKey {
+		return Installed{}, fmt.Errorf("index key %q does not match manifest %q", opts.ExpectedKey, m.Module.Meta.Key)
+	}
+	if opts.ExpectedVersion != "" && strings.TrimPrefix(m.Version, "v") != strings.TrimPrefix(opts.ExpectedVersion, "v") {
+		return Installed{}, fmt.Errorf("index version %q does not match manifest %q", opts.ExpectedVersion, m.Version)
 	}
 	kind := wickplugin.NormalizeKind(m.Kind)
 	if wantKind != "" && wickplugin.NormalizeKind(wantKind) != kind {

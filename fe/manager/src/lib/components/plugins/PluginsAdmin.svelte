@@ -20,7 +20,7 @@
   import {
     listPluginSources, savePluginSource, deletePluginSource, testPluginSource, testPluginSourceInput, checkPluginSource,
     listAvailablePlugins, installFromSource, uploadPluginZip,
-    listInstalledPlugins, listPlugins, installPlugin, updatePluginStream, setPluginEnabled, removePlugin, serviceAction, listServicePlugins,
+    listInstalledPlugins, listPlugins, refreshOfficialPluginCatalog, installPlugin, updatePluginStream, setPluginEnabled, removePlugin, serviceAction, listServicePlugins,
     type PluginSource, type PluginSourceInput, type SourceStep, type AvailablePlugin,
     type InstalledPlugin, type OfficialCatalog, type PluginOrigin, type PluginProgress,
   } from "$lib/api.js";
@@ -109,7 +109,7 @@
       // The catalog list is best-effort: its fetch failing must not hide
       // the installed plugins or the sources.
       const [s, a, i, c, svc] = await Promise.all([
-        listPluginSources(), listAvailablePlugins(), listInstalledPlugins(), listPlugins().catch(() => null),
+        listPluginSources(), listAvailablePlugins(), listInstalledPlugins(), listPlugins(true).catch(() => null),
         // Live service states (Sleeping badge); best-effort as well.
         Promise.resolve().then(() => listServicePlugins()).catch(() => null),
       ]);
@@ -163,7 +163,7 @@
   });
 
   const installOfficial = (e: PluginEntry) => run(`install:${e.key}`, async () => {
-    await installPlugin(e.key);
+    await installPlugin(e.key, e.kind || "connector");
     toastOk(`Installed ${e.key} v${e.version}`);
     await load();
   });
@@ -175,7 +175,7 @@
     try {
       await updatePluginStream(p.key, (pr) => {
         progress = { ...progress, [rowID(p)]: pr };
-      });
+      }, undefined, p.kind);
     } finally {
       const { [rowID(p)]: _, ...rest } = progress;
       progress = rest;
@@ -186,11 +186,12 @@
     toastOk(`Updated ${p.key} to v${p.latest_version}`);
     await load();
   });
-  // Check updates: one source, or every enabled source. The official catalog
-  // has no check endpoint; reloading re-reads it (cached a few minutes).
+  // Check updates: refresh the official catalog and/or enabled custom sources.
   const checkUpdates = (sourceID?: string) => run(sourceID ? `check:${sourceID}` : "check:all", async () => {
-    const ids = sourceID ? [sourceID] : sources.filter((s) => s.enabled).map((s) => s.id);
-    const res = await Promise.allSettled(ids.map((id) => checkPluginSource(id)));
+    const ids = sourceID ? (sourceID === "official" ? [] : [sourceID]) : sources.filter((s) => s.enabled).map((s) => s.id);
+    const checks: Promise<unknown>[] = ids.map((id) => checkPluginSource(id));
+    if (!sourceID || sourceID === "official") checks.push(refreshOfficialPluginCatalog());
+    const res = await Promise.allSettled(checks);
     const failed = res.filter((r) => r.status === "rejected").length;
     await load();
     const n = installed.filter((p) => p.update_available).length;
@@ -713,10 +714,14 @@
   {:else if query.tab === "marketplace"}
     <div class="flex flex-wrap items-center gap-1.5" data-testid="market-summary">
       <button class={chipClass(query.avail === "all")} onclick={() => setQuery({ avail: "all" })}>{market.length} in catalog</button>
+      {#if isAdmin}<Button variant="secondary" size="sm" onclick={() => checkUpdates("official")} disabled={busy !== ""}>{busy === "check:official" ? "Refreshing…" : "Refresh catalog"}</Button>{/if}
       <button class={chipClass(query.avail === "not-installed")} onclick={() => setQuery({ avail: query.avail === "not-installed" ? "all" : "not-installed" })}>{notInstalled} not installed</button>
     </div>
     <div class="flex flex-wrap items-center gap-2">
       {@render searchBox("Search the marketplace…")}
+      <select class={selectClass} aria-label="Plugin kind" value={query.kind} onchange={(e) => setQuery({ kind: (e.currentTarget as HTMLSelectElement).value as ListQuery["kind"] })}>
+        {#each KINDS as k}<option value={k}>{k === "all" ? "All types" : filterLabel(k)}</option>{/each}
+      </select>
       <select class={selectClass} aria-label="Source" value={query.src} onchange={(e) => setQuery({ src: (e.currentTarget as HTMLSelectElement).value })}>
         <option value="all">All sources</option>
         {#if official}<option value="official">Official</option>{/if}
