@@ -118,10 +118,19 @@ func watchMCPProfile(ctx context.Context, key string, server *mcp.Server, opts m
 	activity.add("MCP listener ready")
 	publishApprovals(endpoint)
 	fmt.Fprintf(os.Stderr, "OAuth approved clients: %s\n", approvalsPath)
-	fmt.Fprintln(os.Stderr, "Type h for the MCP menu.")
+	input, inputErr := os.Stdin.Stat()
+	output, outputErr := os.Stderr.Stat()
+	interactive := inputErr == nil && outputErr == nil &&
+		input.Mode()&os.ModeCharDevice != 0 && output.Mode()&os.ModeCharDevice != 0
 	go func() {
 		scanner := bufio.NewScanner(os.Stdin)
-		for scanner.Scan() {
+		for {
+			if interactive {
+				printMCPPrompt(os.Stderr)
+			}
+			if !scanner.Scan() {
+				return
+			}
 			fields := strings.Fields(scanner.Text())
 			if len(fields) > 0 && strings.EqualFold(fields[0], "logs") {
 				activity.menu(fields)
