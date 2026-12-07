@@ -164,6 +164,12 @@ func SeedInstanceConfig(ins Instance) []pkgentity.Config {
 			IdleCompactMatch:     ins.IdleCompactMatch,
 		})...)
 	}
+	if usageSupported(ins.Type) && ins.AuthFrom == "" {
+		rows = append(rows, pkgentity.StructToConfigs(UsageRecordConfig{
+			UsageRecord:        ins.UsageRecord,
+			UsageRecordMinutes: ins.UsageRecordMinutes,
+		})...)
+	}
 	rows = append(rows, pkgentity.StructToConfigs(StripTagsConfig{StripTags: ins.StripTags})...)
 	// CLI model picker — claude/codex/gemini only (wick uses WickModels).
 	if ins.Type != TypeWick {
@@ -249,6 +255,10 @@ func ApplyInstanceConfigKey(ins *Instance, key, value string) {
 		ins.IdleCompactMatch = value
 	case "strip_tags":
 		ins.StripTags = strings.TrimSpace(value)
+	default:
+		if IsUsageRecordKey(key) {
+			applyUsageRecordKey(ins, key, value)
+		}
 	}
 }
 
@@ -263,6 +273,9 @@ func ensureOpencodeConfig(ins *Instance) *OpencodeConfig {
 func ValidateInstanceConfigKey(key, value string) error {
 	if strings.HasPrefix(key, "idle_compact") {
 		return validateIdleCompactKey(key, value)
+	}
+	if IsUsageRecordKey(key) {
+		return validateUsageRecordKey(key, value)
 	}
 	switch key {
 	case "sandbox_mode":

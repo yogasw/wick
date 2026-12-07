@@ -174,6 +174,11 @@ type usageCache struct {
 	// the last reading instead of probing; save writes every good one.
 	load func(key string) (provider.UsageDisk, bool)
 	save func(provider.UsageDisk)
+	// onGood hears every good reading as it lands: source is "probe"
+	// (a usage check answered) or "observed" (the CLI reported its
+	// limits). The usage recorder hooks in here. Runs after c.mu is
+	// released; nil = nobody listens.
+	onGood func(key, source string, windows []logintty.UsageWindow, at time.Time)
 
 	mu       sync.Mutex
 	entries  map[string]*usageEntry
@@ -383,15 +388,23 @@ func (c *usageCache) store(key string, windows []logintty.UsageWindow, err error
 	now := c.now()
 	// The file write runs after the unlock (deferred first, so it runs
 	// last): readers of every account must not wait on disk I/O.
-	var persist func()
+	var persist, record func()
 	defer func() {
 		if persist != nil {
 			persist()
 		}
+		if record != nil {
+			record()
+		}
 	}()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	defer func() { persist = c.persistLocked(key, err) }()
+	defer func() {
+		persist = c.persistLocked(key, err)
+		if err == nil {
+			record = c.goodLocked(key, "probe")
+		}
+	}()
 	e := c.entries[key]
 	if e == nil {
 		e = &usageEntry{}
@@ -422,6 +435,21 @@ func (c *usageCache) store(key string, windows []logintty.UsageWindow, err error
 	if e.serverUntil.After(e.nextAt) {
 		e.nextAt = e.serverUntil
 	}
+}
+
+// goodLocked hands key's current good reading to onGood, as a func to
+// run after c.mu is released (nil = nothing to hand). Callers hold c.mu.
+func (c *usageCache) goodLocked(key, source string) func() {
+	if c.onGood == nil {
+		return nil
+	}
+	e := c.entries[key]
+	if e == nil || e.goodAt.IsZero() || e.err != nil || len(e.windows) == 0 {
+		return nil
+	}
+	ws := append([]logintty.UsageWindow(nil), e.windows...)
+	at, f := e.goodAt, c.onGood
+	return func() { f(key, source, ws, at) }
 }
 
 // retryOnNewCreds reports whether a cached FAILURE deserves one more

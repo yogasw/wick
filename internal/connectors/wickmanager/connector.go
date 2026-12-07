@@ -195,7 +195,7 @@ func Operations(deps Deps) []connector.Category {
 				// empty Configs slice; the LLM sees `{}` as the input schema.
 			}),
 	),
-		connector.Cat("Usage", "Who uses wick and what it costs: the People & usage page as data.", usageOps(h)...),
+		connector.Cat("Usage", "Who uses wick and what it costs: the People & usage page as data.", append(usageOps(h), usageLimitOps(h)...)...),
 		connector.Cat("Users & access", "Approve users, set roles and tags, manage tags, Google sign-up auto-register / auto-approve domains, and where account alerts go.", peopleOps(h)...),
 	}
 }
@@ -204,7 +204,7 @@ type emptyInput struct{}
 
 type forceSwapInput struct {
 	ExpectedVersion string `wick:"required;desc=Exact pending installed version from build_status."`
-	Confirm bool `wick:"required;desc=True only after the administrator explicitly approves interrupting running work for this version."`
+	Confirm         bool   `wick:"required;desc=True only after the administrator explicitly approves interrupting running work for this version."`
 }
 
 type appGetInput struct {

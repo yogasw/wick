@@ -118,8 +118,8 @@ import (
 	mcphandlers "github.com/yogasw/wick/internal/mcp/handlers"
 	"github.com/yogasw/wick/internal/metrics"
 	"github.com/yogasw/wick/internal/oauth"
-	"github.com/yogasw/wick/internal/pkg/daemon"
 	"github.com/yogasw/wick/internal/pkg/config"
+	"github.com/yogasw/wick/internal/pkg/daemon"
 	"github.com/yogasw/wick/internal/pkg/memreport"
 	"github.com/yogasw/wick/internal/pkg/postgres"
 	"github.com/yogasw/wick/internal/pkg/pwa"
@@ -4732,6 +4732,7 @@ func (s *Server) Run(ctx context.Context, port int) error {
 			s.agentsPool.Stop()
 		}
 		agentstool.StopFailoverRecovery()
+		agentstool.StopUsageRecorder()
 		// After the pool: its turns are gone, so the shared opencode
 		// servers have no one left to serve and must not outlive wick.
 		opencodeprovider.ShutdownServers()

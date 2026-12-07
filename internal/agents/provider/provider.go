@@ -118,6 +118,10 @@ type Instance struct {
 	IdleCompactThreshold int
 	IdleCompactScope     string
 	IdleCompactMatch     string
+	// UsageRecord* (types with a usage API): keep a history of the
+	// account's rate-limit windows as JSON files. See usagerecord.go.
+	UsageRecord        bool
+	UsageRecordMinutes int
 	// StripTags is the strip_tags setting as typed: extra harness context
 	// tags, one per line, removed from assistant output on top of the
 	// built-in ones. See StripTagList.
@@ -1113,6 +1117,7 @@ func mergeWithDefaults(c userconfig.ProvidersConfig) []Instance {
 			ins.IdleCompactTrigger, ins.IdleCompactThreshold = raw.IdleCompactTrigger, raw.IdleCompactThreshold
 			ins.IdleCompactScope = raw.IdleCompactScope
 			ins.IdleCompactMatch = raw.IdleCompactMatch
+			ins.UsageRecord, ins.UsageRecordMinutes = raw.UsageRecord, raw.UsageRecordMinutes
 			ins.StripTags = raw.StripTags
 			ins.AuthFrom = raw.AuthFrom
 			ins.OwnerPerms = raw.OwnerPerms
@@ -1206,6 +1211,7 @@ func toUserInstance(ins Instance) userconfig.ProviderInstance {
 	raw.IdleCompactTrigger, raw.IdleCompactThreshold = ins.IdleCompactTrigger, ins.IdleCompactThreshold
 	raw.IdleCompactScope = ins.IdleCompactScope
 	raw.IdleCompactMatch = ins.IdleCompactMatch
+	raw.UsageRecord, raw.UsageRecordMinutes = ins.UsageRecord, ins.UsageRecordMinutes
 	raw.StripTags = ins.StripTags
 	raw.AuthFrom = ins.AuthFrom
 	raw.OwnerPerms = ins.OwnerPerms

@@ -290,6 +290,11 @@ type ProviderInstance struct {
 	IdleCompactScope string `json:"idle_compact_scope,omitempty"`
 	IdleCompactMatch string `json:"idle_compact_match,omitempty"`
 
+	// UsageRecord* keep a history of the account's rate-limit windows,
+	// one JSON file per good reading. Off by default.
+	UsageRecord        bool `json:"usage_record,omitempty"`
+	UsageRecordMinutes int  `json:"usage_record_minutes,omitempty"`
+
 	// StripTags lists extra harness context tags, one per line, removed
 	// from assistant output (provider.StripTagList).
 	StripTags string `json:"strip_tags,omitempty"`

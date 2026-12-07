@@ -89,6 +89,8 @@ type GeneralConfig struct {
 	ResourceSampleIntervalSec   int    `wick:"number;group=Usage History;desc=Seconds between samples. Shorter shows brief spikes (a browser opening) but stores more points, 15 is a good balance. Default: 15."`
 	ResourceRetentionMinutes    int    `wick:"number;group=Usage History;desc=How long to keep samples, in minutes. Anything older is discarded automatically. 360 = 6 hours (default), 1440 = one day. Lowering this frees memory immediately."`
 	ResourceHistoryMaxPoints    int    `wick:"number;group=Usage History;desc=Hard ceiling on stored samples, whatever the retention window says. Protects against a very short interval filling memory. Default: 4096."`
+	UsageLimitRecord            bool   `wick:"bool;key=usage_limit_record;group=Usage Limit History|Keep a history of each provider account's rate-limit windows (Session 5hr, Weekly…): every good reading wick receives (a usage check answered, or the CLI reporting its limits) is saved as one JSON file under providers/usages/<type>-<name>/, with an hourly check as fallback when nothing arrived. Read through Wick Manager usage_limit_history, no LLM needed.;desc=Record usage limit history. Off by default."`
+	UsageLimitRecordAll         bool   `wick:"bool;key=usage_limit_record_all;group=Usage Limit History;desc=Record every provider that reports usage limits, including ones added later. Off = only the providers ticked 'Record usage limit history' on the Providers page. The fallback interval is set per provider there. Default on."`
 	AdminContact                string `wick:"text;desc=Who agents tell people to ask when an access, connector or project is missing, e.g. a name and where to reach them. Fills the built-in rule. Empty = the wick admin."`
 	PathGuard                   string `wick:"dropdown=block|off;desc=Path guard for claude agents. block (default) = a tool call (file tools or Bash) that reaches into another agent's project folder or another session's folder is refused, in every permission mode, by a hook the agent cannot edit. off = no guard."`
 	PathGuardAllow              string `wick:"textarea;desc=Exceptions to the path guard, one per line: a path every agent may reach, or a project id, a space and a path only that project's agents may reach. A path may hold * per segment (e.g. projects/*/files/knowledge). Lines starting with # are comments."`
@@ -258,6 +260,10 @@ func DefaultGeneralConfig() GeneralConfig {
 		ResourceSampleIntervalSec: 15,
 		ResourceRetentionMinutes:  360,
 		ResourceHistoryMaxPoints:  4096,
+		// Usage limit recording ships off; once switched on it covers
+		// every provider unless narrowed to the ticked ones.
+		UsageLimitRecord:    false,
+		UsageLimitRecordAll: true,
 		// Widget CSP ships sealed — identical to the hardcoded policy that
 		// preceded this config, so a fresh install and an upgraded one behave
 		// the same. Seeded explicitly (rather than left empty) so the

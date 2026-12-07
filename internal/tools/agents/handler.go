@@ -109,6 +109,7 @@ func SetPool(p *pool.Pool) {
 	if p != nil {
 		startProviderIdleCompactor()
 		startFailoverRecovery()
+		startUsageRecorder()
 		startProjectTrashSweeper()
 	}
 }
