@@ -18,6 +18,8 @@ export {
   SAVED_RESET_SOON_DAYS,
 } from "./savedResets.js";
 export type { SavedResets, SavedResetItem, WireSavedResets, RingTone } from "./savedResets.js";
+export { parseUsageHistory, historyRows, historyKeys, historyWindowLabel } from "./usageHistory.js";
+export type { UsageHistory, UsageHistoryDay, UsageHistoryWindow, WireUsageHistory } from "./usageHistory.js";
 export {
   usageStore,
   loadUsage,

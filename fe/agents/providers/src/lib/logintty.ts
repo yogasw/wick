@@ -3,7 +3,14 @@
    websocket URL + small view helpers for the terminal modal. */
 
 import { get, post, ApiError } from "./api.js";
-import { parseSavedResets, type SavedResets, type WireSavedResets } from "@wick-fe/common-ui/usage";
+import {
+  parseSavedResets,
+  parseUsageHistory,
+  type SavedResets,
+  type UsageHistory,
+  type WireSavedResets,
+  type WireUsageHistory,
+} from "@wick-fe/common-ui/usage";
 
 export type LoginAccount = {
   connected: boolean;
@@ -116,6 +123,8 @@ export type UsageResult = {
   rateLimited?: boolean;
   /* Saved rate-limit resets from the same cached reading; null = hidden. */
   savedResets?: SavedResets | null;
+  /* Recorded usage limit history per day; null = section hidden. */
+  history?: UsageHistory | null;
 };
 
 /* One frame on the login TTY websocket (server → client). */
@@ -179,6 +188,7 @@ interface WireUsage {
   last_error?: string;
   rate_limited?: boolean;
   saved_resets?: WireSavedResets | null;
+  usage_history?: WireUsageHistory | null;
 }
 
 export function mapLoginAccount(w: WireLoginAccount | null | undefined): LoginAccount {
@@ -297,6 +307,7 @@ export function normalizeUsage(w: WireUsage): UsageResult {
     lastError: w.last_error ?? "",
     rateLimited: w.rate_limited ?? false,
     savedResets: parseSavedResets(w.saved_resets),
+    history: parseUsageHistory(w.usage_history),
   };
 }
 

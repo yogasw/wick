@@ -191,6 +191,9 @@ func apiProviderLoginTTYUsage(c *tool.Ctx) {
 	if sr := savedResetsDTOOf(v.SavedResets); sr != nil {
 		body["saved_resets"] = sr
 	}
+	if h := usageHistoryOf(ins, time.Now()); h != nil {
+		body["usage_history"] = h
+	}
 	// Same provenance the list carries: this panel is looking at a
 	// SHARED, cached reading, so it says how old it is.
 	now := time.Now()

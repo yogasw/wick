@@ -1,5 +1,12 @@
 import { apiGetE, apiPostE } from "@wick-fe/common-api";
-import { parseSavedResets, type SavedResets, type WireSavedResets } from "@wick-fe/common-ui/usage";
+import {
+  parseSavedResets,
+  parseUsageHistory,
+  type SavedResets,
+  type UsageHistory,
+  type WireSavedResets,
+  type WireUsageHistory,
+} from "@wick-fe/common-ui/usage";
 
 /* Mirrors internal/tools/agents/api_composer_usage.go — GET
    /api/composer/usage. Backs the `/usage` popover: the session provider's
@@ -65,6 +72,8 @@ export type ComposerUsage = {
   rotation: string;
   /* Saved rate-limit resets (shared model); null = section hidden. */
   savedResets?: SavedResets | null;
+  /* Recorded usage limit history per day; null = section hidden. */
+  history?: UsageHistory | null;
 };
 
 type WireWindow = { key?: string; utilization?: number; resets_at?: string; observed_at?: string };
@@ -91,6 +100,7 @@ type WireComposerUsage = {
   }[] | null;
   rotation?: string;
   saved_resets?: WireSavedResets | null;
+  usage_history?: WireUsageHistory | null;
 };
 
 function normalizeWindows(ws: WireWindow[] | null | undefined): ComposerUsageWindow[] {
@@ -139,6 +149,7 @@ export function normalizeComposerUsage(w: WireComposerUsage): ComposerUsage {
     })),
     rotation: w.rotation ?? "",
     savedResets: parseSavedResets(w.saved_resets),
+    history: parseUsageHistory(w.usage_history),
   };
 }
 

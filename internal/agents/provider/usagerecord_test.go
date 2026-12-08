@@ -62,3 +62,26 @@ func TestUsageRecordPolicyAndKeys(t *testing.T) {
 		t.Fatal("UsageSupported")
 	}
 }
+
+func TestRecentUsageRecordsCache(t *testing.T) {
+	dir := t.TempDir()
+	defer SetUsageRecordRootForTest(dir)()
+	now := time.Now().UTC().Truncate(time.Second)
+	old := UsageRecord{Provider: "claude/acme", TakenAt: now.Add(-10 * 24 * time.Hour), Source: "probe"}
+	first := UsageRecord{Provider: "claude/acme", TakenAt: now.Add(-2 * time.Hour), Source: "probe"}
+	for _, r := range []UsageRecord{old, first} {
+		if err := WriteUsageRecord(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rs := RecentUsageRecords("claude/acme", time.Time{}); len(rs) != 1 || !rs[0].TakenAt.Equal(first.TakenAt) {
+		t.Fatalf("first load = %+v", rs)
+	}
+	// a write after the load lands in memory without another disk read
+	if err := WriteUsageRecord(UsageRecord{Provider: "claude/acme", TakenAt: now, Source: "observed"}); err != nil {
+		t.Fatal(err)
+	}
+	if rs := RecentUsageRecords("claude/acme", now.Add(-time.Hour)); len(rs) != 1 || rs[0].Source != "observed" {
+		t.Fatalf("after write = %+v", rs)
+	}
+}

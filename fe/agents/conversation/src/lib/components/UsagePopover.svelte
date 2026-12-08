@@ -28,7 +28,7 @@
      own observation time and are dated per window, because "last check
      just now" describes when WE looked, not when codex last knew. */
   import type { ComposerUsage, ComposerUsageAccount, ComposerUsageWindow } from "../api/usage.js";
-  import { SavedResetsSection } from "@wick-fe/common-ui";
+  import { SavedResetsSection, UsageHistorySection } from "@wick-fe/common-ui";
 
   type Props = {
     open: boolean;
@@ -378,6 +378,7 @@
         {#if data.supported}
           <!-- Saved resets from the same cached reading; hidden when absent. -->
           <SavedResetsSection resets={data.savedResets} />
+          <UsageHistorySection history={data.history} />
         {/if}
 
         {#if data.ageS >= 0 && data.fetchedAt}

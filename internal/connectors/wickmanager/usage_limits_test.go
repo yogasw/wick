@@ -23,7 +23,7 @@ func TestUsageLimitBuckets(t *testing.T) {
 		{TakenAt: at(12, 7), Windows: w(3, reset2)}, // reset in between
 		{TakenAt: at(12, 9), Error: "boom"},
 	}
-	bs := usageLimitBuckets(recs, "day", 6, loc)
+	bs := provider.UsageRecordBuckets(recs, "day", 6, loc)
 	if len(bs) != 3 {
 		t.Fatalf("buckets = %d: %+v", len(bs), bs)
 	}
@@ -39,7 +39,7 @@ func TestUsageLimitBuckets(t *testing.T) {
 	if u := bs[2].Windows[0]; u.Resets != 1 || u.Used != 3 || u.Last != 3 || bs[2].Errors != 1 {
 		t.Fatalf("day12 = %+v errors=%d", u, bs[2].Errors)
 	}
-	if hs := usageLimitBuckets(recs, "hour", 0, loc); len(hs) != 6 {
+	if hs := provider.UsageRecordBuckets(recs, "hour", 0, loc); len(hs) != 6 {
 		t.Fatalf("hour buckets = %d", len(hs))
 	}
 }

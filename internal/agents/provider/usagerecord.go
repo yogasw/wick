@@ -136,6 +136,9 @@ var usageRecordRoot = func() string {
 func SetUsageRecordRootForTest(dir string) func() {
 	prev := usageRecordRoot
 	usageRecordRoot = func() string { return dir }
+	usageRecentMu.Lock()
+	usageRecent = map[string][]UsageRecord{}
+	usageRecentMu.Unlock()
 	return func() { usageRecordRoot = prev }
 }
 
@@ -176,7 +179,11 @@ func WriteUsageRecord(r UsageRecord) error {
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	rememberUsageRecord(r)
+	return nil
 }
 
 // usageRecordFileTime parses a reading's file name.
@@ -258,4 +265,62 @@ func PruneUsageRecords(providerKey string, before time.Time) int {
 		}
 	}
 	return n
+}
+
+// The recent readings of every instance are kept in memory, so a panel
+// that shows the last days of history reads no files: an instance's
+// folder is read once (the first time it is asked for), then every
+// WriteUsageRecord appends to it. Only usageRecentKeep is held.
+const usageRecentKeep = 8 * 24 * time.Hour
+
+var (
+	usageRecentMu sync.Mutex
+	usageRecent   = map[string][]UsageRecord{}
+)
+
+// rememberUsageRecord appends r to the in-memory recent readings of its
+// instance, when that instance was already loaded.
+func rememberUsageRecord(r UsageRecord) {
+	usageRecentMu.Lock()
+	defer usageRecentMu.Unlock()
+	rs, ok := usageRecent[r.Provider]
+	if !ok {
+		return // loaded from disk on first read, which includes r
+	}
+	rs = append(rs, r)
+	cut := r.TakenAt.Add(-usageRecentKeep)
+	i := 0
+	for i < len(rs) && rs[i].TakenAt.Before(cut) {
+		i++
+	}
+	usageRecent[r.Provider] = append([]UsageRecord(nil), rs[i:]...)
+}
+
+// RecentUsageRecords returns the instance's readings since since (at most
+// usageRecentKeep back), oldest first, from memory.
+func RecentUsageRecords(providerKey string, since time.Time) []UsageRecord {
+	usageRecentMu.Lock()
+	rs, ok := usageRecent[providerKey]
+	usageRecentMu.Unlock()
+	if !ok {
+		loaded, err := ReadUsageRecords(providerKey, time.Now().Add(-usageRecentKeep), time.Time{}, 0)
+		if err != nil {
+			return nil
+		}
+		usageRecentMu.Lock()
+		if cur, again := usageRecent[providerKey]; again {
+			loaded = cur
+		} else {
+			usageRecent[providerKey] = loaded
+		}
+		usageRecentMu.Unlock()
+		rs = loaded
+	}
+	out := make([]UsageRecord, 0, len(rs))
+	for _, r := range rs {
+		if !r.TakenAt.Before(since) {
+			out = append(out, r)
+		}
+	}
+	return out
 }

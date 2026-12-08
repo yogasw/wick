@@ -142,6 +142,7 @@ export type { LayerOptions } from "./layers.js";
 export { clock24 } from "./time24.js";
 export { default as SavedResetsChip } from "./usage/SavedResetsChip.svelte";
 export { default as SavedResetsSection } from "./usage/SavedResetsSection.svelte";
+export { default as UsageHistorySection } from "./usage/UsageHistorySection.svelte";
 export { default as UsageMiniRings } from "./usage/UsageMiniRings.svelte";
 // Usage base (types + parser + shared store); also importable on its own
 // as "@wick-fe/common-ui/usage".
