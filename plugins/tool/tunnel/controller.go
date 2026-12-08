@@ -398,8 +398,14 @@ func systemdAvailable() bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 	defer cancel()
-	return safeexec.CommandContext(ctx, p, "--version").Run() == nil
+	cmd := safeexec.CommandContext(ctx, p, "--version")
+	cmd.Env = systemctlEnv()
+	return cmd.Run() == nil
 }
+
+// systemctlEnv is the environment of the systemctl probes: PATH only, so
+// the plugin's own (daemon) environment, secrets included, is not handed on.
+func systemctlEnv() []string { return []string{"PATH=" + os.Getenv("PATH")} }
 
 func systemdUnitActive(provider string) bool {
 	if runtime.GOOS != "linux" {
@@ -415,7 +421,9 @@ func systemdUnitActive(provider string) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
-	out, e := safeexec.CommandContext(ctx, bin, "show", "--property=ActiveState", "--value", unit).Output()
+	cmd := safeexec.CommandContext(ctx, bin, "show", "--property=ActiveState", "--value", unit)
+	cmd.Env = systemctlEnv()
+	out, e := cmd.Output()
 	return e == nil && strings.TrimSpace(string(out)) == "active"
 }
 
