@@ -9,7 +9,7 @@
   import { WickClientLayer, listAgentProfiles } from "@wick-fe/common-api";
   import { toastError, toastOk, toastWarn, pushToast, dismissToast } from "@wick-fe/common-stores";
   import { Button, ConfirmDialog, Composer, Modal, effortClampMessage, effortPickerConfig, type EffortInfo } from "@wick-fe/common-ui";
-  import { seedUsage, glanceFromWire } from "@wick-fe/common-ui/usage";
+  import { seedUsage, glanceFromWire, projectRunOut, type UsageGlance } from "@wick-fe/common-ui/usage";
   import { NOTIFY_KEY } from "../notify-pref.js";
 
   import { createThreadStore, isLocalTurnId, TURN_SETTLE_MS } from "../stores/thread.js";
@@ -612,7 +612,49 @@
       .finally(() => { usageLoading = false; });
   }
 
-  function openUsagePopover() {
+  /* The composer's meter shield: 5h / 7d rings + ✦N from the same reading
+     the popover shows, re-read (from the server's cached file, no probe)
+     whenever the provider changes or the agent's lifecycle moves — so the
+     rings follow every usage update without a timer. */
+  let usageFocus = $state("");
+  let usageReadAt = "";
+  $effect(() => {
+    const k = `${activeProvider ?? ""}|${agentLifecycle.state}`;
+    if (!activeProvider || k === usageReadAt) return;
+    usageReadAt = k;
+    loadUsage(true);
+  });
+  const limitGlance = $derived<UsageGlance | null>(
+    usageData && usageData.supported && usageData.windows.length > 0
+      ? {
+          supported: true,
+          checked: true,
+          windows: usageData.windows.map((w) => ({ key: w.key, utilization: w.utilization, resetsAt: w.resetsAt })),
+          savedResets: usageData.savedResets ?? null,
+          error: usageData.error,
+          fetchedAt: usageData.fetchedAt,
+        }
+      : null,
+  );
+  // pulse when the recent pace runs a window out before it resets
+  const limitAlert = $derived(
+    (usageData?.series ?? []).some((s) => {
+      const w = usageData?.windows.find((x) => x.key === s.key);
+      return !!projectRunOut(s.points, w?.resetsAt || s.resetsAt, Date.now(), s.key === "five_hour" ? 1_800_000 : 3 * 3_600_000).runsOutAt;
+    }),
+  );
+  function openUsageAt(key: string) {
+    if (usagePopoverOpen && usageFocus === key) {
+      usagePopoverOpen = false;
+      stopUsagePoll();
+      return;
+    }
+    contextPopoverOpen = false;
+    openUsagePopover(key);
+  }
+
+  function openUsagePopover(focus = "") {
+    usageFocus = focus;
     usagePopoverOpen = true;
     usageError = "";
     usageRecheckWait = 0;
@@ -3493,6 +3535,7 @@
             rechecking={usageRechecking}
             recheckWait={usageRecheckWait}
             onClose={() => { usagePopoverOpen = false; stopUsagePoll(); }}
+            focus={usageFocus}
           />
           <!-- /context — the window meter and the manual Compact action. -->
           <ContextPopover
@@ -3572,6 +3615,7 @@
                   onClick: openContextPopover,
                 }
               : undefined}
+            limitMeter={limitGlance ? { glance: limitGlance, alert: limitAlert, onClick: openUsageAt } : undefined}
             caption={agentMode?.agent?.caption}
             running={composerRunning}
             queued={composerQueued}

@@ -2,7 +2,10 @@ import { apiGetE, apiPostE } from "@wick-fe/common-api";
 import {
   parseSavedResets,
   parseUsageHistory,
+  parseUsageSeries,
   type SavedResets,
+  type UsageSeries,
+  type WireUsageSeries,
   type UsageHistory,
   type WireSavedResets,
   type WireUsageHistory,
@@ -74,6 +77,8 @@ export type ComposerUsage = {
   savedResets?: SavedResets | null;
   /* Recorded usage limit history per day; null = section hidden. */
   history?: UsageHistory | null;
+  /* Every recorded reading per window (chart + run-out projection); [] = per-day history only. */
+  series?: UsageSeries[];
 };
 
 type WireWindow = { key?: string; utilization?: number; resets_at?: string; observed_at?: string };
@@ -101,6 +106,7 @@ type WireComposerUsage = {
   rotation?: string;
   saved_resets?: WireSavedResets | null;
   usage_history?: WireUsageHistory | null;
+  usage_series?: WireUsageSeries[] | null;
 };
 
 function normalizeWindows(ws: WireWindow[] | null | undefined): ComposerUsageWindow[] {
@@ -150,6 +156,7 @@ export function normalizeComposerUsage(w: WireComposerUsage): ComposerUsage {
     rotation: w.rotation ?? "",
     savedResets: parseSavedResets(w.saved_resets),
     history: parseUsageHistory(w.usage_history),
+    series: parseUsageSeries(w.usage_series),
   };
 }
 

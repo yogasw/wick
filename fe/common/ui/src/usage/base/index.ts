@@ -21,6 +21,14 @@ export type { SavedResets, SavedResetItem, WireSavedResets, RingTone } from "./s
 export { parseUsageHistory, historyRows, historyKeys, historyWindowLabel } from "./usageHistory.js";
 export type { UsageHistory, UsageHistoryDay, UsageHistoryWindow, WireUsageHistory } from "./usageHistory.js";
 export {
+  parseUsageSeries,
+  bucketSeries,
+  projectRunOut,
+  RESOLUTION_STEP_MS,
+  RESOLUTION_BUCKETS,
+} from "./usageSeries.js";
+export type { UsagePoint, UsageSeries, WireUsageSeries, Resolution, UsageBucket, Projection } from "./usageSeries.js";
+export {
   usageStore,
   loadUsage,
   seedUsage,

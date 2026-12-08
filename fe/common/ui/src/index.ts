@@ -144,6 +144,7 @@ export { default as SavedResetsChip } from "./usage/SavedResetsChip.svelte";
 export { default as SavedResetsSection } from "./usage/SavedResetsSection.svelte";
 export { default as UsageHistorySection } from "./usage/UsageHistorySection.svelte";
 export { default as UsageMiniRings } from "./usage/UsageMiniRings.svelte";
+export { default as UsageHistoryChart } from "./usage/UsageHistoryChart.svelte";
 // Usage base (types + parser + shared store); also importable on its own
 // as "@wick-fe/common-ui/usage".
 export * from "./usage/base/index.js";

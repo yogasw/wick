@@ -7,8 +7,10 @@
   import { ringTone, fmtResetDateTime } from "./base/index.js";
   import type { GlanceWindow, UsageGlance } from "./base/index.js";
 
-  type Props = { glance: UsageGlance | null | undefined; size?: number };
-  let { glance, size = 18 }: Props = $props();
+  /* onPick makes every ring (and the ✦N chip, key "saved_resets") its own
+     button, so a click lands straight on that window's details. */
+  type Props = { glance: UsageGlance | null | undefined; size?: number; onPick?: (key: string) => void };
+  let { glance, size = 18, onPick }: Props = $props();
 
   const LABELS: Record<string, string> = { five_hour: "5h", seven_day: "7d" };
   let rings = $derived(
@@ -29,13 +31,22 @@
 </script>
 
 {#if glance?.supported}
-  <span class="inline-flex shrink-0 items-center gap-1.5" data-testid="usage-mini-rings" {title}>
+  <span class="inline-flex shrink-0 items-center gap-1" data-testid="usage-mini-rings" {title}>
     {#if rings.length === 0}
       <span class="text-xs text-black-700 dark:text-black-600" title="Not checked yet">—</span>
     {:else}
       {#each rings as w (w.key)}
         {@const pct = Math.min(100, Math.max(0, w.utilization || 0))}
-        <span class="relative inline-flex items-center justify-center" style="width:{size}px;height:{size}px" aria-label={tip(w)}>
+        <svelte:element
+          this={onPick ? "button" : "span"}
+          type={onPick ? "button" : undefined}
+          data-testid="usage-ring-{w.key}"
+          class="relative inline-flex items-center justify-center rounded-full {onPick ? 'cursor-pointer hover:bg-white-300 dark:hover:bg-navy-600' : ''}"
+          style="width:{size}px;height:{size}px"
+          aria-label={tip(w)}
+          title={onPick ? tip(w) : undefined}
+          onclick={onPick ? () => onPick(w.key) : undefined}
+        >
           <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} class="absolute inset-0">
             <g transform={`rotate(-90 ${size / 2} ${size / 2})`} fill="none" stroke-linecap="round">
               <circle cx={size / 2} cy={size / 2} {r} stroke-width={stroke} stroke="currentColor" class="text-white-300 dark:text-navy-600" />
@@ -47,13 +58,20 @@
                 stroke="currentColor"
                 stroke-dasharray={`${(pct / 100) * circ} ${circ}`}
                 class={toneClass[ringTone(w.utilization)]}
+                style="transition: stroke-dasharray 0.6s ease"
               />
             </g>
           </svg>
-          <span class="relative text-[7px] font-bold text-black-800 dark:text-black-600">{LABELS[w.key]}</span>
-        </span>
+          <span class="relative font-bold leading-none text-black-800 dark:text-black-600" style="font-size:{Math.max(7, Math.round(size * 0.36))}px">{LABELS[w.key]}</span>
+        </svelte:element>
       {/each}
     {/if}
-    <SavedResetsChip resets={glance.savedResets} />
+    {#if onPick}
+      <button type="button" data-testid="usage-ring-saved_resets" class="inline-flex rounded-full" onclick={() => onPick("saved_resets")}>
+        <SavedResetsChip resets={glance.savedResets} />
+      </button>
+    {:else}
+      <SavedResetsChip resets={glance.savedResets} />
+    {/if}
   </span>
 {/if}

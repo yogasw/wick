@@ -18,7 +18,7 @@
   import CapabilityModal from "./CapabilityModal.svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
   import UsageMiniRings from "./usage/UsageMiniRings.svelte";
-  import { usageStore, loadUsage } from "./usage/base/index.js";
+  import { usageStore, loadUsage, type UsageGlance } from "./usage/base/index.js";
   import { modelListMeta, describeModelListMeta, type ModelListMeta } from "./model-list-meta.js";
   import type { ComposerCommand, ComposerSelect, ComposerSelectOption, ComposerModelOption, ComposerMentionAgent } from "./composer-types.js";
   import { agentMentionRows, fileMentionRows } from "./mention-menu.js";
@@ -69,6 +69,11 @@
         window to report, and an empty ring reads as "0% used" rather
         than "not measured yet". */
     contextMeter?: ContextMeter;
+    /** Rate-limit meter beside the context ring: the 5h and 7d rings plus
+        ✦N saved resets of this session's provider account, kept current
+        by the caller (every usage update re-renders it). Click opens the
+        caller's usage panel. Omit for a provider that reports no limits. */
+    limitMeter?: LimitMeter;
     /** One short line about this chat (an agent's connector count), shown
         in the toolbar beside the context meter rather than on a row of
         its own under the composer. */
@@ -97,6 +102,15 @@
       `pct` is 0-100; `window` 0 means the provider never said how big
       the window is, and then the ring is replaced by a plain token count
       (a fill bar needs a denominator to mean anything). */
+  type LimitMeter = {
+    glance: UsageGlance | null | undefined;
+    /** At the current pace a window runs out before it resets: the rings pulse. */
+    alert?: boolean;
+    title?: string;
+    /** Called with the ring clicked: "five_hour", "seven_day" or "saved_resets". */
+    onClick: (key: string) => void;
+  };
+
   type ContextMeter = {
     pct: number;
     used: number;
@@ -124,6 +138,7 @@
     mentionAgents = [],
     mentionAvatar,
     contextMeter,
+    limitMeter,
     caption,
     commands = [],
     running = false,
@@ -671,6 +686,16 @@
     return {
       btn: "border-green-500/40 bg-green-500/10 text-green-600 dark:text-green-400 hover:bg-green-500/20",
     };
+  }
+
+  /* meterTone colours the one shield holding the context ring, the 5h /
+     7d rings and ✦N by whichever is fullest — same palette as the context chip, the ring
+     thresholds (amber from 80%, red at the limit or when the current
+     pace runs out before the reset). */
+  function meterTone() {
+    const top = Math.max(0, ...(limitMeter?.glance?.windows ?? []).map((w) => w.utilization || 0));
+    const lim = limitMeter?.alert || top >= 100 ? 100 : top >= 80 ? 75 : 0;
+    return ctxTone(Math.max(lim, contextMeter?.pct ?? 0));
   }
 
   /* ctxShort is the fallback label when no window size is known — the
@@ -1717,31 +1742,53 @@
       {#if caption}
         <span data-testid="composer-caption" title={caption} class="min-w-0 truncate text-[11px] text-black-600 dark:text-black-700" style="max-width: 14rem">{caption}</span>
       {/if}
-      {#if contextMeter}
-        <!-- The ring is a gauge, not a button-with-a-number: at a glance
-             you want "how full", and only then the exact figure. It turns
-             amber past 75% and red past 90% because those are the points
-             where the next long turn starts risking a compaction, which
-             is the only thing the reader can act on. -->
-        <button
-          type="button"
-          aria-label="Context window"
-          title={contextMeter.title ?? "Context window"}
-          onclick={contextMeter.onClick}
-          class="inline-flex items-center gap-1.5 h-8 shrink-0 rounded-lg border px-2 transition-colors {ctxTone(contextMeter.pct).btn}"
+      {#if contextMeter || limitMeter?.glance?.supported}
+        <!-- One shield for everything this session spends: the context
+             window ring and the account's 5h / 7d limit rings with ✦N
+             saved resets. Each ring is a gauge first (how full), the
+             exact figure is one click away; the shield takes the colour
+             of whichever is closest to running out. -->
+        <span
+          data-testid="composer-meters"
+          class="inline-flex items-center h-8 shrink-0 rounded-lg border px-0.5 gap-0.5 transition-colors {meterTone().btn} {limitMeter?.alert ? 'animate-pulse' : ''}"
         >
-          <svg viewBox="0 0 20 20" class="h-4 w-4 -rotate-90" aria-hidden="true">
-            <circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" stroke-width="3" class="opacity-25" />
-            <circle
-              cx="10" cy="10" r="8" fill="none" stroke="currentColor" stroke-width="3"
-              stroke-linecap="round"
-              stroke-dasharray="{(Math.max(0, Math.min(100, contextMeter.pct)) / 100) * 50.27} 50.27"
-            />
-          </svg>
-          <span class="text-xs font-medium tabular-nums">
-            {contextMeter.window > 0 ? `${Math.round(contextMeter.pct)}%` : ctxShort(contextMeter.used)}
-          </span>
-        </button>
+          {#if contextMeter}
+            <button
+              type="button"
+              aria-label="Context window"
+              data-testid="composer-context-meter"
+              title={contextMeter.title ?? "Context window"}
+              onclick={contextMeter.onClick}
+              class="relative inline-flex items-center justify-center h-7 shrink-0 rounded-md {contextMeter.window > 0 ? 'w-7' : 'px-1.5'} {contextMeter.pct >= 90 ? 'text-neg-400' : contextMeter.pct >= 75 ? 'text-cau-400' : 'text-green-500'}"
+            >
+              {#if contextMeter.window > 0}
+                <svg viewBox="0 0 26 26" class="absolute inset-0 -rotate-90" style="width:26px;height:26px;margin:auto" aria-hidden="true">
+                  <circle cx="13" cy="13" r="11" fill="none" stroke="currentColor" stroke-width="2.5" class="opacity-25" />
+                  <circle
+                    cx="13" cy="13" r="11" fill="none" stroke="currentColor" stroke-width="2.5"
+                    stroke-linecap="round"
+                    stroke-dasharray="{(Math.max(0, Math.min(100, contextMeter.pct)) / 100) * 69.12} 69.12"
+                    style="transition: stroke-dasharray 0.6s ease"
+                  />
+                </svg>
+                <span class="relative font-bold leading-none tabular-nums" style="font-size:8px">{Math.round(contextMeter.pct)}%</span>
+              {:else}
+                <span class="text-xs font-medium tabular-nums">{ctxShort(contextMeter.used)}</span>
+              {/if}
+            </button>
+          {/if}
+          {#if limitMeter?.glance?.supported}
+            {#if contextMeter}<span class="h-4 w-px bg-current opacity-25" aria-hidden="true"></span>{/if}
+            <span
+              role="group"
+              aria-label={limitMeter.title ?? "Usage limits"}
+              data-testid="composer-limit-meter"
+              class="inline-flex items-center h-7 shrink-0 px-0.5"
+            >
+              <UsageMiniRings glance={limitMeter.glance} size={26} onPick={limitMeter.onClick} />
+            </span>
+          {/if}
+        </span>
       {/if}
       {#if provider}
         <button

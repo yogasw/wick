@@ -28,7 +28,8 @@
      own observation time and are dated per window, because "last check
      just now" describes when WE looked, not when codex last knew. */
   import type { ComposerUsage, ComposerUsageAccount, ComposerUsageWindow } from "../api/usage.js";
-  import { SavedResetsSection, UsageHistorySection } from "@wick-fe/common-ui";
+  import { SavedResetsSection, UsageHistoryChart, UsageHistorySection } from "@wick-fe/common-ui";
+  import { projectRunOut } from "@wick-fe/common-ui/usage";
 
   type Props = {
     open: boolean;
@@ -41,9 +42,17 @@
     /** Seconds the server said to wait, when it declined the last click. */
     recheckWait: number;
     onClose: () => void;
+    /** Window the user clicked in the composer ("five_hour", "seven_day",
+        "saved_resets"); that block is highlighted and scrolled into view. */
+    focus?: string;
   };
 
-  let { open, data, loading, error, onRecheck, rechecking, recheckWait, onClose }: Props = $props();
+  let { open, data, loading, error, onRecheck, rechecking, recheckWait, onClose, focus = "" }: Props = $props();
+
+  $effect(() => {
+    if (!open || !focus || !el) return;
+    el.querySelector(`[data-usage-focus="${focus}"]`)?.scrollIntoView({ block: "nearest" });
+  });
 
   let el: HTMLDivElement | undefined = $state();
 
@@ -138,6 +147,20 @@
     if (s < 3600) return `${Math.round(s / 60)}m`;
     if (s < 86400) return `${Math.round(s / 3600)}h`;
     return `${Math.round(s / 86400)}d`;
+  }
+
+  /* "runs out ~14:20, before reset" when the recent pace reaches 100%
+     before the window resets; needs the per-reading series. */
+  function runOut(key: string, resetsAt: string): { text: string; bad: boolean } | null {
+    const s = data?.series?.find((x) => x.key === key);
+    if (!s || s.points.length < 2) return null;
+    const p = projectRunOut(s.points, resetsAt || s.resetsAt, Date.now(), key === "five_hour" ? 1_800_000 : 3 * 3_600_000);
+    if (p.pacePerHour <= 0) return null;
+    if (p.runsOutAt) {
+      const d = new Date(p.runsOutAt);
+      return { text: `runs out ~${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}, before reset`, bad: true };
+    }
+    return p.atReset === null ? null : { text: `~${Math.round(p.atReset)}% at reset`, bad: false };
   }
 
   function resetsIn(resetsAt: string): string {
@@ -355,7 +378,11 @@
               {@const pct = Math.min(100, Math.max(0, Math.round(w.utilization)))}
               {@const reset = resetsIn(w.resetsAt)}
               {@const observed = observedAgo(w.observedAt)}
-              <div class="space-y-1">
+              {@const ro = runOut(w.key, w.resetsAt)}
+              <div
+                data-usage-focus={w.key}
+                class="space-y-1 rounded-md transition-colors {focus === w.key ? 'px-1.5 py-1 bg-green-500/10 ring-1 ring-green-500/50' : ''}"
+              >
                 <div class="flex items-baseline justify-between gap-4 text-[11px]">
                   <span class="text-black-900 dark:text-white-100">{windowLabel(w.key)}</span>
                   <span class="font-medium text-black-900 dark:text-white-100">{pct}%</span>
@@ -363,10 +390,10 @@
                 <div class="h-1.5 w-full rounded-full bg-white-300 dark:bg-navy-600 overflow-hidden">
                   <div class={`h-full rounded-full ${barColor(pct)}`} style={`width: ${pct}%`}></div>
                 </div>
-                {#if reset || observed}
+                {#if reset || observed || ro}
                   <p class="text-[10px] text-black-600 dark:text-black-700">
                     {#if reset}Resets in {reset}{/if}{#if reset && observed} ·
-                    {/if}{#if observed}<span data-testid="observed-at">as of {observed}</span>{/if}
+                    {/if}{#if observed}<span data-testid="observed-at">as of {observed}</span>{/if}{#if ro}{#if reset || observed}{" · "}{/if}<span data-testid="usage-runout" class={ro.bad ? "font-semibold text-neg-400" : ""}>{ro.text}</span>{/if}
                   </p>
                 {/if}
               </div>
@@ -377,8 +404,14 @@
 
         {#if data.supported}
           <!-- Saved resets from the same cached reading; hidden when absent. -->
-          <SavedResetsSection resets={data.savedResets} />
-          <UsageHistorySection history={data.history} />
+          <div data-usage-focus="saved_resets" class="rounded-md {focus === 'saved_resets' ? 'px-1.5 py-1 bg-green-500/10 ring-1 ring-green-500/50' : ''}">
+            <SavedResetsSection resets={data.savedResets} />
+          </div>
+          {#if data.series && data.series.length > 0}
+            <UsageHistoryChart series={data.series} focusKey={focus === "saved_resets" ? "" : focus} />
+          {:else}
+            <UsageHistorySection history={data.history} />
+          {/if}
         {/if}
 
         {#if data.ageS >= 0 && data.fetchedAt}
