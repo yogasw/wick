@@ -75,3 +75,65 @@ func usageHistoryOf(ins provider.Instance, now time.Time) *usageHistoryDTO {
 	}
 	return out
 }
+
+// usageSeriesMaxPoints caps one window's series so a busy week does not
+// bloat the panel response; older points are thinned, the newest kept.
+const usageSeriesMaxPoints = 2000
+
+type usageSeriesPointDTO struct {
+	T   int64   `json:"t"` // epoch ms
+	Pct float64 `json:"pct"`
+}
+
+// usageSeriesDTO is every recorded reading of one window: the panel's
+// chart (minute / hour / day buckets) and its run-out projection.
+type usageSeriesDTO struct {
+	Key      string                `json:"key"`
+	ResetsAt string                `json:"resets_at,omitempty"`
+	Points   []usageSeriesPointDTO `json:"points"`
+}
+
+// usageSeriesOf returns ins's readings per window over the history span,
+// nil when nothing was recorded. Same source as usageHistoryOf.
+func usageSeriesOf(ins provider.Instance, now time.Time) []usageSeriesDTO {
+	owner, _ := provider.AuthOwner(ins)
+	key := string(owner.Type) + "/" + owner.Name
+	recs := provider.RecentUsageRecords(key, now.Add(-usageHistoryDays*24*time.Hour))
+	if len(recs) == 0 {
+		return nil
+	}
+	idx := map[string]int{}
+	var out []usageSeriesDTO
+	for _, r := range recs {
+		for _, w := range r.Windows {
+			i, ok := idx[w.Key]
+			if !ok {
+				i = len(out)
+				idx[w.Key] = i
+				out = append(out, usageSeriesDTO{Key: w.Key})
+			}
+			out[i].Points = append(out[i].Points, usageSeriesPointDTO{T: r.TakenAt.UnixMilli(), Pct: w.Utilization})
+			if !w.ResetsAt.IsZero() {
+				out[i].ResetsAt = w.ResetsAt.UTC().Format(time.RFC3339)
+			}
+		}
+	}
+	for i := range out {
+		out[i].Points = thinUsagePoints(out[i].Points, usageSeriesMaxPoints)
+	}
+	return out
+}
+
+// thinUsagePoints keeps at most max points, evenly spread, always keeping
+// the last one (the current value).
+func thinUsagePoints(p []usageSeriesPointDTO, max int) []usageSeriesPointDTO {
+	if len(p) <= max || max < 2 {
+		return p
+	}
+	out := make([]usageSeriesPointDTO, 0, max)
+	step := float64(len(p)-1) / float64(max-1)
+	for i := 0; i < max-1; i++ {
+		out = append(out, p[int(float64(i)*step)])
+	}
+	return append(out, p[len(p)-1])
+}

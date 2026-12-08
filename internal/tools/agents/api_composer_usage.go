@@ -57,6 +57,9 @@ type ComposerUsageResponse struct {
 	// History is the recorded usage limit history, per day; absent when
 	// recording is off or nothing was recorded yet.
 	History *usageHistoryDTO `json:"usage_history,omitempty"`
+	// Series is every recorded reading per window (chart + run-out
+	// projection); absent when nothing was recorded.
+	Series []usageSeriesDTO `json:"usage_series,omitempty"`
 
 	// Err is a failed probe (expired token, rate limit) — shown as text,
 	// never as an empty set of bars.
@@ -190,6 +193,7 @@ func apiComposerUsage(c *tool.Ctx) {
 	}
 	res.SavedResets = savedResetsDTOOf(v.SavedResets)
 	res.History = usageHistoryOf(ins, now)
+	res.Series = usageSeriesOf(ins, now)
 	res.Accounts, res.Rotation = composerUsageAccounts(ins, strings.TrimSpace(c.Query("model")), v)
 	c.JSON(http.StatusOK, res)
 }
