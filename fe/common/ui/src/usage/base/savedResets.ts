@@ -150,3 +150,26 @@ export function ringTone(pct: number): RingTone {
   if (pct >= 80) return "warn";
   return "ok";
 }
+
+/** usageColor blends a usage percentage from yellow (0) to red (100) along
+ *  fixed stops, so each band is easy to tell apart at a glance:
+ *  0 yellow → 50 amber → 80 orange → 100 red. */
+const USAGE_STOPS: [number, number][] = [
+  [0, 52],
+  [50, 38],
+  [80, 22],
+  [100, 0],
+];
+export function usageColor(pct: number, alpha = 1): string {
+  const p = Math.min(100, Math.max(0, Number.isFinite(pct) ? pct : 0));
+  let hue = USAGE_STOPS[USAGE_STOPS.length - 1][1];
+  for (let i = 1; i < USAGE_STOPS.length; i++) {
+    const [p1, h1] = USAGE_STOPS[i];
+    if (p <= p1) {
+      const [p0, h0] = USAGE_STOPS[i - 1];
+      hue = h0 + ((h1 - h0) * (p - p0)) / (p1 - p0);
+      break;
+    }
+  }
+  return alpha < 1 ? `hsl(${Math.round(hue)} 92% 52% / ${alpha})` : `hsl(${Math.round(hue)} 92% 52%)`;
+}

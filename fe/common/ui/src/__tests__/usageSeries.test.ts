@@ -89,3 +89,27 @@ describe("chart viewport", () => {
     expect(valueAt([{ t: 10, pct: 2 }], 5)).toBeNull();
   });
 });
+
+import { runOutLookback, runOutLabel } from "../usage/base/usageSeries.js";
+
+describe("run-out projection helpers", () => {
+  const H = 3_600_000;
+  it("paces the 5h window on 30 minutes and longer windows on a full day", () => {
+    expect(runOutLookback("five_hour")).toBe(30 * 60_000);
+    expect(runOutLookback("seven_day")).toBe(24 * H);
+  });
+  it("does not warn about a 7d run-out from one busy hour", () => {
+    const t0 = new Date(2030, 0, 7, 12, 0).getTime();
+    const pts = [{ t: t0 - 25 * H, pct: 30 }, { t: t0 - H, pct: 30 }, { t: t0, pct: 37 }];
+    const reset = new Date(t0 + 3 * 24 * H).toISOString();
+    expect(projectRunOut(pts, reset, t0, 3 * H).runsOutAt).toBeGreaterThan(0);
+    expect(projectRunOut(pts, reset, t0, runOutLookback("seven_day")).runsOutAt).toBe(0);
+  });
+  it("labels the run-out in local time with the day and distance", () => {
+    const now = new Date(2030, 0, 7, 16, 0).getTime();
+    expect(runOutLabel(new Date(2030, 0, 7, 18, 30).getTime(), now)).toBe("today 18:30 (in 3h)");
+    expect(runOutLabel(new Date(2030, 0, 8, 9, 16).getTime(), now)).toBe("tomorrow 09:16 (in 17h)");
+    expect(runOutLabel(new Date(2030, 0, 7, 16, 20).getTime(), now)).toBe("today 16:20 (in 20m)");
+    expect(runOutLabel(new Date(2030, 0, 10, 16, 3).getTime(), now)).toMatch(/^Thu, Jan 10 16:03 \(in 3d\)$/);
+  });
+});

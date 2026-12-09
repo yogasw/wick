@@ -29,7 +29,7 @@
      just now" describes when WE looked, not when codex last knew. */
   import type { ComposerUsage, ComposerUsageAccount, ComposerUsageWindow } from "../api/usage.js";
   import { SavedResetsSection, UsageHistoryChart } from "@wick-fe/common-ui";
-  import { projectRunOut } from "@wick-fe/common-ui/usage";
+  import { projectRunOut, runOutLookback, runOutLabel } from "@wick-fe/common-ui/usage";
 
   type Props = {
     open: boolean;
@@ -149,16 +149,15 @@
     return `${Math.round(s / 86400)}d`;
   }
 
-  /* "runs out ~14:20, before reset" when the recent pace reaches 100%
+  /* "runs out ~tomorrow 14:20 (in 21h), before reset" when the recent pace reaches 100%
      before the window resets; needs the per-reading series. */
   function runOut(key: string, resetsAt: string): { text: string; bad: boolean } | null {
     const s = data?.series?.find((x) => x.key === key);
     if (!s || s.points.length < 2) return null;
-    const p = projectRunOut(s.points, resetsAt || s.resetsAt, Date.now(), key === "five_hour" ? 1_800_000 : 3 * 3_600_000);
+    const p = projectRunOut(s.points, resetsAt || s.resetsAt, Date.now(), runOutLookback(key));
     if (p.pacePerHour <= 0) return null;
     if (p.runsOutAt) {
-      const d = new Date(p.runsOutAt);
-      return { text: `runs out ~${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}, before reset`, bad: true };
+      return { text: `runs out ~${runOutLabel(p.runsOutAt, Date.now())}, before reset`, bad: true };
     }
     return p.atReset === null ? null : { text: `~${Math.round(p.atReset)}% at reset`, bad: false };
   }
@@ -393,7 +392,7 @@
                 {#if reset || observed || ro}
                   <p class="text-[10px] text-black-600 dark:text-black-700">
                     {#if reset}Resets in {reset}{/if}{#if reset && observed} ·
-                    {/if}{#if observed}<span data-testid="observed-at">as of {observed}</span>{/if}{#if ro}{#if reset || observed}{" · "}{/if}<span data-testid="usage-runout" class={ro.bad ? "font-semibold text-neg-400" : ""}>{ro.text}</span>{/if}
+                    {/if}{#if observed}<span data-testid="observed-at">as of {observed}</span>{/if}{#if ro}{#if reset || observed}{" · "}{/if}<span data-testid="usage-runout" class={ro.bad ? "font-semibold text-cau-400" : ""}>{ro.text}</span>{/if}
                   </p>
                 {/if}
               </div>

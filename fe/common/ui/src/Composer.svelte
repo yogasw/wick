@@ -18,7 +18,7 @@
   import CapabilityModal from "./CapabilityModal.svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
   import UsageMiniRings from "./usage/UsageMiniRings.svelte";
-  import { usageStore, loadUsage, type UsageGlance } from "./usage/base/index.js";
+  import { usageStore, loadUsage, usageColor, type UsageGlance } from "./usage/base/index.js";
   import { modelListMeta, describeModelListMeta, type ModelListMeta } from "./model-list-meta.js";
   import type { ComposerCommand, ComposerSelect, ComposerSelectOption, ComposerModelOption, ComposerMentionAgent } from "./composer-types.js";
   import { agentMentionRows, fileMentionRows } from "./mention-menu.js";
@@ -671,31 +671,14 @@
   }
 
   // Toolbar chips open the + menu straight at the matching drill-in. The
-  /* ctxTone maps window fill to a colour. Green below 75% is deliberate:
-     most of a session lives there and a permanently amber chip teaches
-     people to ignore it. */
-  function ctxTone(pct: number) {
-    if (pct >= 90)
-      return {
-        btn: "border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20",
-      };
-    if (pct >= 75)
-      return {
-        btn: "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20",
-      };
-    return {
-      btn: "border-green-500/40 bg-green-500/10 text-green-600 dark:text-green-400 hover:bg-green-500/20",
-    };
-  }
-
-  /* meterTone colours the one shield holding the context ring, the 5h /
-     7d rings and ✦N by whichever is fullest — same palette as the context chip, the ring
-     thresholds (amber from 80%, red at the limit or when the current
-     pace runs out before the reset). */
-  function meterTone() {
+  /* meterPct is the fullest of the context ring and the 5h / 7d rings;
+     the shield holding them takes the same yellow → red blend, so the
+     frame only turns red when something is actually close to the limit.
+     A pace projection that runs a window out before it resets only
+     pulses the shield, it does not repaint it. */
+  function meterPct(): number {
     const top = Math.max(0, ...(limitMeter?.glance?.windows ?? []).map((w) => w.utilization || 0));
-    const lim = limitMeter?.alert || top >= 100 ? 100 : top >= 80 ? 75 : 0;
-    return ctxTone(Math.max(lim, contextMeter?.pct ?? 0));
+    return Math.max(top, contextMeter?.pct ?? 0);
   }
 
   /* ctxShort is the fallback label when no window size is known — the
@@ -1750,7 +1733,8 @@
              of whichever is closest to running out. -->
         <span
           data-testid="composer-meters"
-          class="inline-flex items-center h-8 shrink-0 rounded-lg border px-0.5 gap-0.5 transition-colors {meterTone().btn} {limitMeter?.alert ? 'animate-pulse' : ''}"
+          class="inline-flex items-center h-8 shrink-0 rounded-lg border px-0.5 gap-0.5 transition-colors {limitMeter?.alert ? 'animate-pulse' : ''}"
+          style="border-color:{usageColor(meterPct(), 0.45)};background-color:{usageColor(meterPct(), 0.1)};color:{usageColor(meterPct())}"
         >
           {#if contextMeter}
             <button
@@ -1759,7 +1743,8 @@
               data-testid="composer-context-meter"
               title={contextMeter.title ?? "Context window"}
               onclick={contextMeter.onClick}
-              class="relative inline-flex items-center justify-center h-7 shrink-0 rounded-md {contextMeter.window > 0 ? 'w-7' : 'px-1.5'} {contextMeter.pct >= 90 ? 'text-neg-400' : contextMeter.pct >= 75 ? 'text-cau-400' : 'text-green-500'}"
+              class="relative inline-flex items-center justify-center h-7 shrink-0 rounded-md {contextMeter.window > 0 ? 'w-7' : 'px-1.5'}"
+              style="color:{usageColor(contextMeter.pct)}"
             >
               {#if contextMeter.window > 0}
                 <svg viewBox="0 0 26 26" class="absolute inset-0 -rotate-90" style="width:26px;height:26px;margin:auto" aria-hidden="true">

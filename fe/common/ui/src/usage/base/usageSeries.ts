@@ -59,6 +59,35 @@ export type Projection = {
   atReset: number | null;
 };
 
+/** runOutLookback is how much recent history sets the pace for a window's
+ *  run-out projection. The 5h window moves fast, so the last 30 minutes
+ *  say enough. Longer windows (7d) average a full day: a busy hour
+ *  stretched over several days, nights included, warns about a run-out
+ *  that never comes. */
+export function runOutLookback(key: string): number {
+  return key === "five_hour" ? 30 * 60_000 : 24 * 3_600_000;
+}
+
+/** runOutLabel names a projected run-out in the viewer's local time, with
+ *  the day when it is not today and how far away it is:
+ *  "today 16:03 (in 2h)", "tomorrow 09:16 (in 17h)", "Fri, Dec 11 16:03 (in 2d)". */
+export function runOutLabel(t: number, now: number): string {
+  const d = new Date(t);
+  const clock = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const dayStart = (x: number) => {
+    const y = new Date(x);
+    y.setHours(0, 0, 0, 0);
+    return y.getTime();
+  };
+  const days = Math.round((dayStart(t) - dayStart(now)) / 86_400_000);
+  const day =
+    days <= 0 ? "today" : days === 1 ? "tomorrow" : d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+  const left = Math.max(0, t - now);
+  const rel =
+    left < 3_600_000 ? `${Math.max(1, Math.round(left / 60_000))}m` : left < 86_400_000 ? `${Math.round(left / 3_600_000)}h` : `${Math.round(left / 86_400_000)}d`;
+  return `${day} ${clock} (in ${rel})`;
+}
+
 /** projectRunOut extends the recent pace until 100% or the window's reset. */
 export function projectRunOut(points: UsagePoint[], resetsAt: string, now: number, lookbackMs = 3_600_000): Projection {
   const from = now - lookbackMs;

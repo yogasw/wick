@@ -1,10 +1,10 @@
 <script lang="ts">
   /* Usage at a glance for one picker row: a small 5h ring and 7d ring
-     (green < 80, amber 80–99, red at the limit) plus ✦N saved resets.
+     (colour blends yellow at 0% to red at 100%) plus ✦N saved resets.
      "—" when the account was never checked. Takes a UsageGlance from the
      shared usage store, so the row never fetches on its own. */
   import SavedResetsChip from "./SavedResetsChip.svelte";
-  import { ringTone, fmtResetDateTime } from "./base/index.js";
+  import { usageColor, fmtResetDateTime } from "./base/index.js";
   import type { GlanceWindow, UsageGlance } from "./base/index.js";
 
   /* onPick makes every ring (and the ✦N chip, key "saved_resets") its own
@@ -18,7 +18,6 @@
       .map((k) => glance?.windows.find((w) => w.key === k))
       .filter((w): w is GlanceWindow => !!w),
   );
-  const toneClass = { ok: "text-green-500", warn: "text-cau-400", full: "text-neg-400" } as const;
   const stroke = 2.5;
   let r = $derived(size / 2 - stroke / 2 - 0.5);
   let circ = $derived(2 * Math.PI * r);
@@ -55,10 +54,9 @@
                 cy={size / 2}
                 {r}
                 stroke-width={stroke}
-                stroke="currentColor"
+                stroke={usageColor(pct)}
                 stroke-dasharray={`${(pct / 100) * circ} ${circ}`}
-                class={toneClass[ringTone(w.utilization)]}
-                style="transition: stroke-dasharray 0.6s ease"
+                style="transition: stroke-dasharray 0.6s ease, stroke 0.6s ease"
               />
             </g>
           </svg>

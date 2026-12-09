@@ -18,7 +18,9 @@
     clampView,
     historyWindowLabel,
     projectRunOut,
-    ringTone,
+    runOutLookback,
+    runOutLabel,
+    usageColor,
     tickLabel,
     timeTicks,
     valueAt,
@@ -69,10 +71,12 @@
 
   let cur = $derived(pts.length ? pts[pts.length - 1].pct : 0);
   let lastT = $derived(pts.length ? pts[pts.length - 1].t : nowT);
-  let proj = $derived(s ? projectRunOut(pts, s.resetsAt, nowT, key === "five_hour" ? 1_800_000 : 3 * 3_600_000) : null);
+  let proj = $derived(s ? projectRunOut(pts, s.resetsAt, nowT, runOutLookback(key)) : null);
 
-  const toneClass = { ok: "text-green-500", warn: "text-cau-400", full: "text-neg-400" } as const;
-  let tone = $derived(toneClass[ringTone(proj?.runsOutAt ? 100 : cur)]);
+  /* The line and area follow how full the window is (yellow → red, same
+     blend as the composer rings); a projected run-out is a warning in the
+     footer text, it does not repaint a half-empty chart red. */
+  let toneColor = $derived(usageColor(cur));
 
   // geometry (viewBox units)
   const W = 600, H = 180, X0 = 34, X1 = W - 8, Y0 = 158, PH = 140;
@@ -335,7 +339,7 @@
           {#if line}
             <!-- left: the band between the line and 100% -->
             <path d="M{firstX},{yPct(100)} L{line} L{lastX},{yPct(100)} Z" fill="currentColor" fill-opacity="0.12" />
-            <g class={tone}>
+            <g style="color:{toneColor}">
               <path d="M{line} L{lastX},{Y0} L{firstX},{Y0} Z" fill="currentColor" fill-opacity="0.18" />
               <path d="M{line}" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
               {#if projEnd}
@@ -375,7 +379,7 @@
       {#if hv}
         <g data-testid="usage-chart-highlight" pointer-events="none">
           <line x1={hv.x} x2={hv.x} y1={yPct(100)} y2={Y0} stroke="currentColor" stroke-opacity="0.7" />
-          {#if hv.y !== null}<circle cx={hv.x} cy={hv.y} r="3.5" class={tone} fill="currentColor" stroke="white" stroke-width="1" />{/if}
+          {#if hv.y !== null}<circle cx={hv.x} cy={hv.y} r="3.5" style="color:{toneColor}" fill="currentColor" stroke="white" stroke-width="1" />{/if}
         </g>
       {/if}
 
@@ -398,9 +402,9 @@
       {#if mode === "remaining"}
         <span>{historyWindowLabel(key)} · used {Math.round(cur)}% · {Math.round(100 - cur)}% left</span>
         {#if proj && proj.pacePerHour > 0}
-          <span class={proj.runsOutAt ? "text-neg-400" : ""}>
+          <span class={proj.runsOutAt ? "text-cau-400" : ""}>
             pace +{proj.pacePerHour.toFixed(1)}%/h ·
-            {proj.runsOutAt ? `runs out ~${clockLabel(proj.runsOutAt)}, before reset` : proj.atReset !== null ? `~${Math.round(proj.atReset)}% at reset` : ""}
+            {proj.runsOutAt ? `runs out ~${runOutLabel(proj.runsOutAt, nowT)}, before reset` : proj.atReset !== null ? `~${Math.round(proj.atReset)}% at reset` : ""}
           </span>
         {/if}
       {:else}

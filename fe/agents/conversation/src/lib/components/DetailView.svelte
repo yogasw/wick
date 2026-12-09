@@ -9,7 +9,7 @@
   import { WickClientLayer, listAgentProfiles } from "@wick-fe/common-api";
   import { toastError, toastOk, toastWarn, pushToast, dismissToast } from "@wick-fe/common-stores";
   import { Button, ConfirmDialog, Composer, Modal, effortClampMessage, effortPickerConfig, type EffortInfo } from "@wick-fe/common-ui";
-  import { seedUsage, glanceFromWire, projectRunOut, type UsageGlance } from "@wick-fe/common-ui/usage";
+  import { seedUsage, glanceFromWire, projectRunOut, runOutLookback, type UsageGlance } from "@wick-fe/common-ui/usage";
   import { NOTIFY_KEY } from "../notify-pref.js";
 
   import { createThreadStore, isLocalTurnId, TURN_SETTLE_MS } from "../stores/thread.js";
@@ -640,7 +640,7 @@
   const limitAlert = $derived(
     (usageData?.series ?? []).some((s) => {
       const w = usageData?.windows.find((x) => x.key === s.key);
-      return !!projectRunOut(s.points, w?.resetsAt || s.resetsAt, Date.now(), s.key === "five_hour" ? 1_800_000 : 3 * 3_600_000).runsOutAt;
+      return !!projectRunOut(s.points, w?.resetsAt || s.resetsAt, Date.now(), runOutLookback(s.key)).runsOutAt;
     }),
   );
   function openUsageAt(key: string) {
