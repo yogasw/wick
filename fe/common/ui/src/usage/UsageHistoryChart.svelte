@@ -181,7 +181,11 @@
 
   function down(e: PointerEvent) {
     if (e.pointerType === "mouse" && e.button !== 0) return;
-    svg?.setPointerCapture(e.pointerId);
+    try {
+      svg?.setPointerCapture?.(e.pointerId);
+    } catch {
+      // a pointer the browser no longer tracks: drag still works without capture
+    }
     ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (ptrs.size === 1) {
       drag = { x0: e.clientX, v0: view, moved: false };
@@ -265,9 +269,6 @@
     const txt = `${stamp(b.start)}–${clockLabel(b.start + step)} · +${b.up.toFixed(2)}%${b.down < 0 ? ` · reset ${b.down.toFixed(1)}%` : ""}`;
     return { x: tx(b.start) + bwx / 2, y: null, text: txt };
   });
-  // keep the label inside the plot
-  let hvW = $derived(hv ? Math.min(PW, hv.text.length * 5.6 + 12) : 0);
-  let hvX = $derived(hv ? Math.max(X0, Math.min(X1 - hvW, hv.x - hvW / 2)) : 0);
 </script>
 
 {#if s && pts.length > 0}
@@ -302,6 +303,7 @@
       </div>
     </div>
 
+    <div class="relative">
     <svg
       bind:this={svg}
       viewBox="0 0 {W} {H + 16}"
@@ -374,8 +376,6 @@
         <g data-testid="usage-chart-highlight" pointer-events="none">
           <line x1={hv.x} x2={hv.x} y1={yPct(100)} y2={Y0} stroke="currentColor" stroke-opacity="0.7" />
           {#if hv.y !== null}<circle cx={hv.x} cy={hv.y} r="3.5" class={tone} fill="currentColor" stroke="white" stroke-width="1" />{/if}
-          <rect x={hvX} y={yPct(100) - 1} width={hvW} height="16" rx="3" class="fill-white-100 dark:fill-navy-800" fill-opacity="0.95" stroke="currentColor" stroke-opacity="0.3" />
-          <text x={hvX + 6} y={yPct(100) + 10} font-size="10" class="fill-black-900 dark:fill-white-100">{hv.text}</text>
         </g>
       {/if}
 
@@ -383,6 +383,16 @@
         <text x={tx(t)} y={H + 12} font-size="10" fill="currentColor" text-anchor="middle">{tickLabel(t, view.span)}</text>
       {/each}
     </svg>
+    {#if hv}
+      <!-- the highlight label is HTML, not SVG text: theme colours come
+           from bg/text classes the stylesheet always carries -->
+      <div
+        data-testid="usage-chart-highlight-label"
+        class="pointer-events-none absolute whitespace-nowrap rounded border border-white-300 bg-white-100 px-1.5 py-0.5 text-[10px] text-black-900 shadow-sm dark:border-navy-600 dark:bg-navy-700 dark:text-white-100"
+        style={`top: 0; ${hv.x / W > 0.6 ? `right: ${100 - (hv.x / W) * 100}%` : `left: ${Math.max(0, (hv.x / W) * 100)}%`}`}
+      >{hv.text}</div>
+    {/if}
+    </div>
 
     <div class="flex flex-wrap justify-between gap-x-3 text-[10px] text-black-600 dark:text-black-700">
       {#if mode === "remaining"}
