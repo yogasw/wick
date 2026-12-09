@@ -28,7 +28,7 @@
      own observation time and are dated per window, because "last check
      just now" describes when WE looked, not when codex last knew. */
   import type { ComposerUsage, ComposerUsageAccount, ComposerUsageWindow } from "../api/usage.js";
-  import { SavedResetsSection, UsageHistoryChart, UsageHistorySection } from "@wick-fe/common-ui";
+  import { SavedResetsSection, UsageHistoryChart } from "@wick-fe/common-ui";
   import { projectRunOut } from "@wick-fe/common-ui/usage";
 
   type Props = {
@@ -407,11 +407,7 @@
           <div data-usage-focus="saved_resets" class="rounded-md {focus === 'saved_resets' ? 'px-1.5 py-1 bg-green-500/10 ring-1 ring-green-500/50' : ''}">
             <SavedResetsSection resets={data.savedResets} />
           </div>
-          {#if data.series && data.series.length > 0}
-            <UsageHistoryChart series={data.series} focusKey={focus === "saved_resets" ? "" : focus} />
-          {:else}
-            <UsageHistorySection history={data.history} />
-          {/if}
+          <UsageHistoryChart series={data.series} focusKey={focus === "saved_resets" ? "" : focus} />
         {/if}
 
         {#if data.ageS >= 0 && data.fetchedAt}

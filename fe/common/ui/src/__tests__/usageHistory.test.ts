@@ -1,7 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/svelte";
 import { parseUsageHistory, historyRows, historyKeys } from "../usage/base/usageHistory.js";
-import UsageHistorySection from "../usage/UsageHistorySection.svelte";
 
 const wire = {
   day_start_hour: 6,
@@ -26,20 +24,5 @@ describe("usage history", () => {
     const rows = historyRows(h, "seven_day");
     expect(rows.map((r) => r.used)).toEqual([33, 13]);
     expect(historyRows(h, "five_hour")).toHaveLength(1);
-  });
-
-  it("renders the weekly rows with a total and switches window", async () => {
-    render(UsageHistorySection, { props: { history: parseUsageHistory(wire) } });
-    expect(screen.getByTestId("usage-history-section")).toBeTruthy();
-    expect(screen.getByText("+33%")).toBeTruthy();
-    expect(screen.getByText("total +46%")).toBeTruthy();
-    const keys = screen.getAllByTestId("usage-history-key");
-    await fireEvent.click(keys[1]);
-    expect(screen.getByText("total +40%")).toBeTruthy();
-  });
-
-  it("renders nothing without history", () => {
-    render(UsageHistorySection, { props: { history: null } });
-    expect(screen.queryByTestId("usage-history-section")).toBeNull();
   });
 });

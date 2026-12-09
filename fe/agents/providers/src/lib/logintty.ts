@@ -5,11 +5,11 @@
 import { get, post, ApiError } from "./api.js";
 import {
   parseSavedResets,
-  parseUsageHistory,
+  parseUsageSeries,
   type SavedResets,
-  type UsageHistory,
+  type UsageSeries,
   type WireSavedResets,
-  type WireUsageHistory,
+  type WireUsageSeries,
 } from "@wick-fe/common-ui/usage";
 
 export type LoginAccount = {
@@ -123,8 +123,8 @@ export type UsageResult = {
   rateLimited?: boolean;
   /* Saved rate-limit resets from the same cached reading; null = hidden. */
   savedResets?: SavedResets | null;
-  /* Recorded usage limit history per day; null = section hidden. */
-  history?: UsageHistory | null;
+  /* Every recorded reading per window (the HISTORY chart); empty = hidden. */
+  series?: UsageSeries[];
 };
 
 /* One frame on the login TTY websocket (server → client). */
@@ -188,7 +188,7 @@ interface WireUsage {
   last_error?: string;
   rate_limited?: boolean;
   saved_resets?: WireSavedResets | null;
-  usage_history?: WireUsageHistory | null;
+  usage_series?: WireUsageSeries[] | null;
 }
 
 export function mapLoginAccount(w: WireLoginAccount | null | undefined): LoginAccount {
@@ -307,7 +307,7 @@ export function normalizeUsage(w: WireUsage): UsageResult {
     lastError: w.last_error ?? "",
     rateLimited: w.rate_limited ?? false,
     savedResets: parseSavedResets(w.saved_resets),
-    history: parseUsageHistory(w.usage_history),
+    series: parseUsageSeries(w.usage_series),
   };
 }
 

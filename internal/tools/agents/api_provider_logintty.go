@@ -194,6 +194,9 @@ func apiProviderLoginTTYUsage(c *tool.Ctx) {
 	if h := usageHistoryOf(ins, time.Now()); h != nil {
 		body["usage_history"] = h
 	}
+	if sr := usageSeriesOf(ins, time.Now()); len(sr) > 0 {
+		body["usage_series"] = sr
+	}
 	// Same provenance the list carries: this panel is looking at a
 	// SHARED, cached reading, so it says how old it is.
 	now := time.Now()

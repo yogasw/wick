@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { Button, Select, SavedResetsSection, UsageHistorySection } from "@wick-fe/common-ui";
+  import { Button, Select, SavedResetsSection, UsageHistoryChart } from "@wick-fe/common-ui";
   import { seedUsage } from "@wick-fe/common-ui/usage";
   import { toastError, toastOk, toastWarn } from "@wick-fe/common-stores";
   import {
@@ -565,9 +565,9 @@
             <!-- Saved resets ride in the same cached reading; hidden when
                  there is none to spend or the read failed. -->
             <SavedResetsSection resets={usage.savedResets} />
-            <!-- Recorded usage limit history (per day), from memory; hidden
-                 when recording is off or nothing was recorded yet. -->
-            <UsageHistorySection history={usage.history} />
+            <!-- Recorded usage readings as the HISTORY chart (same one as the
+                 /usage popover); hidden when nothing was recorded yet. -->
+            <UsageHistoryChart series={usage.series} />
             <!-- Shared, cached reading (see UsageCacheChip): say its age
                  rather than implying this panel fetched it on open. -->
             <p class="flex items-center gap-1 text-[11px] text-black-700 dark:text-black-600">

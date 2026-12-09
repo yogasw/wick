@@ -51,3 +51,41 @@ describe("projectRunOut", () => {
     expect(projectRunOut(pts, "", now, HOUR).pacePerHour).toBe(5);
   });
 });
+
+import { clampView, zoomView, bucketStep, bucketRange, timeTicks, valueAt, VIEW_MIN_SPAN, VIEW_MAX_SPAN } from "../usage/base/usageSeries.js";
+
+describe("chart viewport", () => {
+  const H = 3_600_000;
+  it("zooms around the anchor and keeps that time in place", () => {
+    const v = { end: 100 * H, span: 24 * H };
+    const z = zoomView(v, 0.5, 0.5);
+    expect(z.span).toBe(12 * H);
+    expect(z.end - z.span / 2).toBe(v.end - v.span / 2);
+  });
+  it("limits the span", () => {
+    expect(zoomView({ end: 0, span: H }, 0.0001, 1).span).toBe(VIEW_MIN_SPAN);
+    expect(zoomView({ end: 0, span: H }, 1e6, 1).span).toBe(VIEW_MAX_SPAN);
+  });
+  it("cannot move past now or before the first reading", () => {
+    const now = 1000 * H;
+    expect(clampView({ end: now + 100 * H, span: 4 * H }, 900 * H, now).end).toBe(now + H);
+    expect(clampView({ end: 0, span: 4 * H }, 900 * H, now).end).toBe(900 * H + H);
+  });
+  it("picks a round bucket step", () => {
+    expect(bucketStep(H)).toBe(60_000);
+    expect(bucketStep(24 * H)).toBe(15 * 60_000);
+    expect(bucketStep(7 * 24 * H)).toBe(3 * H);
+  });
+  it("buckets an arbitrary range", () => {
+    const b = bucketRange([{ t: 0, pct: 10 }, { t: 30, pct: 15 }, { t: 70, pct: 5 }], 0, 50, 2);
+    expect(b[0].up).toBe(5);
+    expect(b[1].down).toBe(-10);
+  });
+  it("gives round ticks inside the range and the value at a time", () => {
+    const ticks = timeTicks(0, 24 * H, 5);
+    expect(ticks.length).toBeGreaterThan(2);
+    expect(ticks.every((t) => t >= 0 && t <= 24 * H)).toBe(true);
+    expect(valueAt([{ t: 0, pct: 1 }, { t: 10, pct: 2 }], 5)).toBe(1);
+    expect(valueAt([{ t: 10, pct: 2 }], 5)).toBeNull();
+  });
+});

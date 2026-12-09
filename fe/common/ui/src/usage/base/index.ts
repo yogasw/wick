@@ -26,8 +26,18 @@ export {
   projectRunOut,
   RESOLUTION_STEP_MS,
   RESOLUTION_BUCKETS,
+  RESOLUTION_SPAN,
+  VIEW_MIN_SPAN,
+  VIEW_MAX_SPAN,
+  clampView,
+  zoomView,
+  bucketStep,
+  bucketRange,
+  timeTicks,
+  tickLabel,
+  valueAt,
 } from "./usageSeries.js";
-export type { UsagePoint, UsageSeries, WireUsageSeries, Resolution, UsageBucket, Projection } from "./usageSeries.js";
+export type { UsagePoint, UsageSeries, WireUsageSeries, Resolution, UsageBucket, Projection, ChartView } from "./usageSeries.js";
 export {
   usageStore,
   loadUsage,
