@@ -22,7 +22,13 @@ import (
 //   - no filter tag on the type path        → everyone (today's behaviour,
 //     and the default for built-ins and installed plugins)
 //   - one or more filter tags on the path   → only holders of one of those
-//     tags, the type's owner (creator of a custom connector) and admins
+//     tags and the type's owner (creator of a custom connector). Admins
+//     follow the admin_see_all_connectors knob: on (the default) they see
+//     every type, off they are scoped like everybody else, so a private
+//     connector stays with its creator and what a caller sees is what is
+//     theirs or shared with them. Even then an admin keeps a restricted type
+//     nobody owns (made before owners were recorded), so it is never
+//     orphaned. The /admin/connectors panel lists every row either way.
 //
 // The owner shares by email: the user is added as a holder of the type's
 // own "share:<key>" tag. Admins may additionally link any existing filter
@@ -180,6 +186,7 @@ type typeGate struct {
 	held       map[string]bool
 	owner      map[string]string
 	userID     string
+	admin      bool
 	open       bool
 }
 
@@ -194,6 +201,10 @@ func (g *typeGate) allows(key string) bool {
 	if g.userID != "" && g.owner[key] == g.userID {
 		return true
 	}
+	// Nobody owns it, so nobody else can share it: keep it reachable.
+	if g.admin && g.owner[key] == "" {
+		return true
+	}
 	for _, id := range ids {
 		if g.held[id] {
 			return true
@@ -202,11 +213,13 @@ func (g *typeGate) allows(key string) bool {
 	return false
 }
 
-// loadTypeGate builds the gate for one caller. Admins always pass. A load
-// error opens the gate rather than hiding every connector on a transient
-// DB hiccup — instance tags still apply underneath.
+// loadTypeGate builds the gate for one caller. An admin passes while the
+// admin_see_all_connectors knob is on, the same switch IsVisibleTo and the
+// listings use, so a listing and a dispatch can never disagree. A load error
+// opens the gate rather than hiding every connector on a transient DB hiccup
+// — instance tags still apply underneath.
 func (s *Service) loadTypeGate(ctx context.Context, userID string, isAdmin bool) *typeGate {
-	if isAdmin {
+	if s.adminBypass(isAdmin) {
 		return &typeGate{open: true}
 	}
 	restricted, err := s.restrictedTypes(ctx)
@@ -225,7 +238,7 @@ func (s *Service) loadTypeGate(ctx context.Context, userID string, isAdmin bool)
 	for key := range restricted {
 		owner[key] = s.typeOwnerOf(ctx, key)
 	}
-	return &typeGate{restricted: restricted, held: held, owner: owner, userID: userID}
+	return &typeGate{restricted: restricted, held: held, owner: owner, userID: userID, admin: isAdmin}
 }
 
 // TypeVisibleTo reports whether the caller may see connector type key.
