@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,9 +42,20 @@ type claudeProfileMemo struct {
 }
 
 var (
-	claudeProfileMu    sync.Mutex
+	claudeProfileMu sync.Mutex
+	// claudeProfileByDir is keyed by login (email) rather than by
+	// credential dir: several instances can be the same login, but the
+	// usage cache probes only one of them, so a per-dir memo would stay
+	// empty for the others. Without an email the dir is the key.
 	claudeProfileByDir = map[string]claudeProfileMemo{}
 )
+
+func claudeProfileKey(dir, email string) string {
+	if email != "" {
+		return "email:" + strings.ToLower(email)
+	}
+	return "dir:" + dir
+}
 
 // claudeProfileOrg is the subset of the profile's organization block
 // wick reads.
@@ -97,7 +109,7 @@ func claudeProfileDetails(dir string) []AccountDetail {
 	email := claudeAccountEmail(dir)
 	claudeProfileMu.Lock()
 	defer claudeProfileMu.Unlock()
-	m, ok := claudeProfileByDir[dir]
+	m, ok := claudeProfileByDir[claudeProfileKey(dir, email)]
 	if !ok || m.email != email || len(m.details) == 0 {
 		return nil
 	}
@@ -110,7 +122,8 @@ func claudeProfileDetails(dir string) []AccountDetail {
 func refreshClaudeProfile(dir, token string, now time.Time) {
 	email := claudeAccountEmail(dir)
 	claudeProfileMu.Lock()
-	m := claudeProfileByDir[dir]
+	key := claudeProfileKey(dir, email)
+	m := claudeProfileByDir[key]
 	sameLogin := m.email == email
 	fresh := sameLogin && !m.ok.IsZero() && now.Sub(m.ok) < claudeProfileMaxAge
 	backoff := sameLogin && now.Sub(m.tried) < claudeProfileRetryAfter
@@ -124,7 +137,7 @@ func refreshClaudeProfile(dir, token string, now time.Time) {
 	// Mark the attempt before releasing the lock so two probes of one
 	// dir cannot both ask.
 	m.tried = now
-	claudeProfileByDir[dir] = m
+	claudeProfileByDir[key] = m
 	claudeProfileMu.Unlock()
 
 	org, err := fetchClaudeProfile(token)
@@ -134,11 +147,11 @@ func refreshClaudeProfile(dir, token string, now time.Time) {
 	}
 	claudeProfileMu.Lock()
 	defer claudeProfileMu.Unlock()
-	m = claudeProfileByDir[dir]
+	m = claudeProfileByDir[key]
 	m.email = email
 	m.ok = now
 	m.details = claudeProfileRows(org)
-	claudeProfileByDir[dir] = m
+	claudeProfileByDir[key] = m
 }
 
 func fetchClaudeProfile(token string) (claudeProfileOrg, error) {

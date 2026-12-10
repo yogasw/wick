@@ -37,6 +37,9 @@ type composerUsageAccount struct {
 	Org        string `json:"org,omitempty"`
 	AuthMethod string `json:"auth_method,omitempty"`
 	ExpiresAt  string `json:"expires_at,omitempty"`
+	// Details are the extra account facts the provider knows (seat
+	// tier, ...); see logintty.AccountDetail.
+	Details []logintty.AccountDetail `json:"details,omitempty"`
 }
 
 // ComposerUsageResponse is GET /api/composer/usage.
@@ -142,6 +145,7 @@ func apiComposerUsage(c *tool.Ctx) {
 		Plan:       acc.Plan,
 		Org:        acc.Org,
 		AuthMethod: acc.AuthMethod,
+		Details:    acc.Details,
 	}
 	if !acc.ExpiresAt.IsZero() {
 		res.Account.ExpiresAt = acc.ExpiresAt.UTC().Format(time.RFC3339)

@@ -353,6 +353,12 @@
                 <span class="text-black-900 dark:text-white-100">{data.account.org}</span>
               </div>
             {/if}
+            {#each data.account.details as d (d.label)}
+              <div class="flex justify-between gap-4" data-testid="usage-account-detail-row">
+                <span class="text-black-700 dark:text-black-600">{d.label}</span>
+                <span class="text-black-900 dark:text-white-100" title={d.hint}>{d.value}</span>
+              </div>
+            {/each}
           </div>
         {/if}
 

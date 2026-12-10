@@ -58,6 +58,8 @@ export type ComposerUsage = {
     org: string;
     authMethod: string;
     expiresAt: string;
+    /* Extra account rows the provider knows (seat tier, ...). */
+    details: { label: string; value: string; hint: string }[];
   } | null;
   windows: ComposerUsageWindow[];
   error: string;
@@ -90,6 +92,7 @@ type WireComposerUsage = {
   account?: {
     connected?: boolean; email?: string; plan?: string; org?: string;
     auth_method?: string; expires_at?: string;
+    details?: { label?: string; value?: string; hint?: string }[] | null;
   } | null;
   windows?: { key?: string; utilization?: number; resets_at?: string; observed_at?: string }[] | null;
   error?: string;
@@ -131,6 +134,9 @@ export function normalizeComposerUsage(w: WireComposerUsage): ComposerUsage {
           org: w.account.org ?? "",
           authMethod: w.account.auth_method ?? "",
           expiresAt: w.account.expires_at ?? "",
+          details: (w.account.details ?? [])
+            .filter((d) => d.label && d.value)
+            .map((d) => ({ label: d.label ?? "", value: d.value ?? "", hint: d.hint ?? "" })),
         }
       : null,
     windows: normalizeWindows(w.windows),

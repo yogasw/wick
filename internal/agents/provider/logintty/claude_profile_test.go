@@ -83,7 +83,14 @@ func fakeClaudeAPI(t *testing.T, profileStatus int, profileBody string) (*int32,
 	}))
 	old := anthropicAPIBase
 	anthropicAPIBase = srv.URL
-	return &profileCalls, func() { anthropicAPIBase = old; srv.Close() }
+	// The memo is keyed by login, and tests reuse addresses: start clean.
+	resetProfile := func() {
+		claudeProfileMu.Lock()
+		claudeProfileByDir = map[string]claudeProfileMemo{}
+		claudeProfileMu.Unlock()
+	}
+	resetProfile()
+	return &profileCalls, func() { anthropicAPIBase = old; srv.Close(); resetProfile() }
 }
 
 func claudeTestDir(t *testing.T, email string) (string, []string) {
@@ -160,5 +167,21 @@ func TestClaudeProfileFailureHidesAndBacksOff(t *testing.T) {
 	}
 	if n := atomic.LoadInt32(calls); n != 1 {
 		t.Fatalf("profile requests = %d, want 1 (backoff)", n)
+	}
+}
+
+// Instances that share one login share the reading: the usage cache
+// probes only one of them, the others must still show the seat.
+func TestClaudeProfileSharedAcrossDirsOfOneLogin(t *testing.T) {
+	_, restore := fakeClaudeAPI(t, 200, `{"organization":{"seat_tier":"team_tier_1"}}`)
+	defer restore()
+	_, envA := claudeTestDir(t, "shared@example.com")
+	_, envB := claudeTestDir(t, "shared@example.com")
+	if _, err := ReadUsage(provider.TypeClaude, envA); err != nil {
+		t.Fatal(err)
+	}
+	acc := ReadAccount(provider.TypeClaude, envB)
+	if d, ok := detailByLabel(acc.Details, "Seat"); !ok || d.Value != "Premium" {
+		t.Fatalf("sibling instance seat = %+v ok=%v", d, ok)
 	}
 }
