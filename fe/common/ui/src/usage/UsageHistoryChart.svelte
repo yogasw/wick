@@ -21,6 +21,7 @@
     runOutLookback,
     runOutLabel,
     usageColor,
+    usageGradientStops,
     tickLabel,
     timeTicks,
     valueAt,
@@ -77,6 +78,10 @@
      blend as the composer rings); a projected run-out is a warning in the
      footer text, it does not repaint a half-empty chart red. */
   let toneColor = $derived(usageColor(cur));
+  /* The line and area are painted by a vertical gradient in plot space,
+     so each part of the line takes the colour of the level it sits at:
+     a low stretch stays green even when the latest reading is high. */
+  const levelStops = usageGradientStops();
 
   // geometry (viewBox units)
   const W = 600, H = 180, X0 = 34, X1 = W - 8, Y0 = 158, PH = 140;
@@ -266,12 +271,12 @@
     const t = hoverT;
     if (mode === "remaining") {
       const v = t > lastT ? null : valueAt(pts, t);
-      return { x: tx(t), y: v === null ? null : yPct(v), text: v === null ? stamp(t) : `${stamp(t)} · used ${Math.round(v)}% · ${Math.round(100 - v)}% left` };
+      return { x: tx(t), y: v === null ? null : yPct(v), pct: v, text: v === null ? stamp(t) : `${stamp(t)} · used ${Math.round(v)}% · ${Math.round(100 - v)}% left` };
     }
     const b = buckets.find((k) => t >= k.start && t < k.start + step);
     if (!b) return null;
     const txt = `${stamp(b.start)}–${clockLabel(b.start + step)} · +${b.up.toFixed(2)}%${b.down < 0 ? ` · reset ${b.down.toFixed(1)}%` : ""}`;
-    return { x: tx(b.start) + bwx / 2, y: null, text: txt };
+    return { x: tx(b.start) + bwx / 2, y: null, pct: null, text: txt };
   });
 </script>
 
@@ -329,6 +334,9 @@
     >
       <defs>
         <clipPath id="usage-plot-clip"><rect x={X0} y={0} width={PW} height={H} /></clipPath>
+        <linearGradient id="usage-level-grad" data-testid="usage-level-grad" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1={yPct(0)} y2={yPct(100)}>
+          {#each levelStops as st (st.offset)}<stop offset={st.offset} stop-color={st.color} />{/each}
+        </linearGradient>
       </defs>
       {#if mode === "remaining"}
         {#each [0, 50, 100] as v (v)}
@@ -339,14 +347,12 @@
           {#if line}
             <!-- left: the band between the line and 100% -->
             <path d="M{firstX},{yPct(100)} L{line} L{lastX},{yPct(100)} Z" fill="currentColor" fill-opacity="0.12" />
-            <g style="color:{toneColor}">
-              <path d="M{line} L{lastX},{Y0} L{firstX},{Y0} Z" fill="currentColor" fill-opacity="0.18" />
-              <path d="M{line}" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
-              {#if projEnd}
-                <line x1={lastX} y1={yPct(cur)} x2={projEnd.x} y2={projEnd.y} stroke="currentColor" stroke-width="1.5" stroke-dasharray="5 4" />
-              {/if}
-              {#if lastVisible}<circle cx={lastX} cy={yPct(cur)} r="3.5" fill="currentColor" />{/if}
-            </g>
+            <path d="M{line} L{lastX},{Y0} L{firstX},{Y0} Z" fill="url(#usage-level-grad)" fill-opacity="0.18" />
+            <path d="M{line}" data-testid="usage-chart-line" fill="none" stroke="url(#usage-level-grad)" stroke-width="2" stroke-linejoin="round" />
+            {#if projEnd}
+              <line x1={lastX} y1={yPct(cur)} x2={projEnd.x} y2={projEnd.y} stroke="url(#usage-level-grad)" stroke-width="1.5" stroke-dasharray="5 4" />
+            {/if}
+            {#if lastVisible}<circle cx={lastX} cy={yPct(cur)} r="3.5" fill={toneColor} />{/if}
           {/if}
           {#each resets as t (t)}
             <line x1={tx(t)} x2={tx(t)} y1={yPct(100)} y2={Y0} class="text-link-400" stroke="currentColor" stroke-opacity="0.6" stroke-dasharray="3 3" />
@@ -379,7 +385,7 @@
       {#if hv}
         <g data-testid="usage-chart-highlight" pointer-events="none">
           <line x1={hv.x} x2={hv.x} y1={yPct(100)} y2={Y0} stroke="currentColor" stroke-opacity="0.7" />
-          {#if hv.y !== null}<circle cx={hv.x} cy={hv.y} r="3.5" style="color:{toneColor}" fill="currentColor" stroke="white" stroke-width="1" />{/if}
+          {#if hv.y !== null}<circle cx={hv.x} cy={hv.y} r="3.5" fill={usageColor(hv.pct ?? cur)} stroke="white" stroke-width="1" />{/if}
         </g>
       {/if}
 

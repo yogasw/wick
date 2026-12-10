@@ -2,6 +2,8 @@ package custom
 
 import (
 	"context"
+	"fmt"
+	"sync/atomic"
 	"testing"
 
 	"github.com/yogasw/wick/internal/configs"
@@ -24,6 +26,14 @@ func (r *ownerTagRecorder) CreateOwnerTag(_ context.Context, connectorID, userID
 	}
 	r.owners[connectorID] = userID
 	return nil
+}
+
+// saveNewSeq keeps draft keys unique: SaveNew registers its module in the
+// process-wide registry, so a repeated run (-count) must not reuse a key.
+var saveNewSeq atomic.Int64
+
+func uniqueKey(prefix string) string {
+	return fmt.Sprintf("%s_%d", prefix, saveNewSeq.Add(1))
 }
 
 // newSaveNewService wires a custom Service over a real connectors service,
@@ -51,7 +61,7 @@ func TestSaveNewSingleInstanceRowBelongsToCreator(t *testing.T) {
 	svc, connSvc, rec := newSaveNewService(t)
 
 	d := validDraft()
-	d.Key = "adopt_seed_single"
+	d.Key = uniqueKey("adopt_seed_single")
 	d.Name = "Adopt Seed Single"
 	d.Single = true
 
@@ -81,7 +91,7 @@ func TestSaveNewMultiInstanceSeedsNoRow(t *testing.T) {
 	svc, _, rec := newSaveNewService(t)
 
 	d := validDraft()
-	d.Key = "adopt_seed_multi"
+	d.Key = uniqueKey("adopt_seed_multi")
 	d.Name = "Adopt Seed Multi"
 
 	_, instanceID, err := svc.SaveNew(ctx, d, "user-creator")

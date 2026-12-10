@@ -996,11 +996,11 @@ func (s *Service) listVisibleTo(ctx context.Context, userID string, userTagIDs [
 	if err != nil {
 		return nil, err
 	}
-	return s.filterRowsByType(ctx, rows, userID, isAdmin), nil
+	return s.filterRowsByType(ctx, rows, userID, isAdmin, true), nil
 }
 
 func (s *Service) listVisibleByTags(ctx context.Context, userID string, userTagIDs []string, isAdmin bool) ([]entity.Connector, error) {
-	if s.adminBypass(isAdmin) {
+	if s.adminBypassUse(isAdmin) {
 		rows, err := s.repo.List(ctx)
 		if err != nil {
 			return nil, err
@@ -1072,10 +1072,29 @@ func (s *Service) AdminSeesAllConnectors() bool {
 	return adminscope.AdminSeeAllConnectors(s.cfgs)
 }
 
+// AdminUsesAllConnectors reports whether an admin may list and run every
+// instance — the admin_use_all_connectors knob, which can only narrow the
+// look-only admin_see_all_connectors: what the dashboard hides cannot be used.
+func (s *Service) AdminUsesAllConnectors() bool {
+	if !s.AdminSeesAllConnectors() {
+		return false
+	}
+	if s.cfgs == nil {
+		return true
+	}
+	return adminscope.AdminUseAllConnectors(s.cfgs)
+}
+
 // adminBypass reports whether this caller's admin role currently bypasses
-// tag filtering — isAdmin AND the knob.
+// tag filtering in the dashboard — isAdmin AND the see-all knob.
 func (s *Service) adminBypass(isAdmin bool) bool {
 	return isAdmin && s.AdminSeesAllConnectors()
+}
+
+// adminBypassUse is adminBypass for the surfaces that act on a connector:
+// wick_list, wick_search and dispatch. Same rule plus the use-all knob.
+func (s *Service) adminBypassUse(isAdmin bool) bool {
+	return isAdmin && s.AdminUsesAllConnectors()
 }
 
 // FilterBotSlot removes non-SSO instance rows from a row set when at least
@@ -1151,7 +1170,7 @@ func (s *Service) isVisibleDirect(ctx context.Context, connectorID, userID strin
 			return false, nil
 		}
 	}
-	if s.adminBypass(isAdmin) {
+	if s.adminBypassUse(isAdmin) {
 		c, err := s.repo.Get(ctx, connectorID)
 		if err != nil {
 			return false, err
@@ -1174,7 +1193,7 @@ func (s *Service) isVisibleDirect(ctx context.Context, connectorID, userID strin
 	if err != nil {
 		return false, err
 	}
-	return s.TypeVisibleTo(ctx, row.Key, userID, isAdmin), nil
+	return s.typeVisibleToUse(ctx, row.Key, userID, isAdmin), nil
 }
 
 // ListForManager returns rows the caller can see in the admin manager.
@@ -1209,7 +1228,7 @@ func (s *Service) ListForManager(ctx context.Context, userID string, userTagIDs 
 			rows = append(rows, r)
 		}
 	}
-	return s.filterRowsByType(ctx, rows, userID, isAdmin), nil
+	return s.filterRowsByType(ctx, rows, userID, isAdmin, false), nil
 }
 
 // IsManageableBy reports whether the caller may operate on a row from

@@ -21,6 +21,15 @@ const H = 3_600_000;
 const series = [{ key: "seven_day", resetsAt: "", points: Array.from({ length: 25 }, (_, i) => ({ t: now - (24 - i) * H, pct: i })) }];
 
 describe("UsageHistoryChart", () => {
+  it("paints the line by the level each part sits at", () => {
+    const { container } = render(UsageHistoryChart, { props: { series, now } });
+    expect(screen.getByTestId("usage-chart-line").getAttribute("stroke")).toBe("url(#usage-level-grad)");
+    const stops = [...container.querySelectorAll('[data-testid="usage-level-grad"] stop')];
+    expect(stops[0].getAttribute("stop-color")).toBe("hsl(142 71% 45%)");
+    expect(stops[stops.length - 1].getAttribute("offset")).toBe("1");
+    expect(stops[stops.length - 1].getAttribute("stop-color")).toBe("hsl(0 84% 58%)");
+  });
+
   it("shows the value under the pointer as an HTML label", async () => {
     render(UsageHistoryChart, { props: { series, now } });
     const svg = screen.getByRole("img");

@@ -15,8 +15,9 @@ import (
 // Type-level sharing sits above instance tags: a restricted connector type
 // disappears for everyone it is not shared with, while its owner, the
 // people it is shared with and holders of a linked tag keep it. Admins keep
-// it while admin_see_all_connectors is on; with it off they are scoped like
-// anybody else, except for a restricted type nobody owns.
+// it while both admin knobs are on: see-all covers the dashboard, use-all
+// covers wick_list and dispatch. A knob off scopes that surface like anybody
+// else, except for a restricted type nobody owns.
 func TestTypeSharing(t *testing.T) {
 	ctx := context.Background()
 	svc, db := newSvcAccountVisDB(t)
@@ -72,26 +73,41 @@ func TestTypeSharing(t *testing.T) {
 		assert.True(t, svc.TypeVisibleTo(ctx, "acct-vis", "u-owner", false))
 	})
 
-	t.Run("an admin sees it while admin_see_all_connectors is on", func(t *testing.T) {
+	setKnob := func(key, value string) {
+		require.NoError(t, svc.cfgs.EnsureOwned(ctx, "agents", wickentity.Config{Key: key, Value: "true", Type: "bool"}))
+		require.NoError(t, svc.cfgs.SetOwned(ctx, "agents", key, value))
+	}
+
+	t.Run("an admin sees and uses it while both knobs are on", func(t *testing.T) {
+		assert.True(t, svc.TypeVisibleTo(ctx, "acct-vis", "u-admin", true))
 		assert.True(t, sees("u-admin", true))
 	})
 
-	// From here on an admin is scoped like anybody else.
-	require.NoError(t, svc.cfgs.EnsureOwned(ctx, "agents", wickentity.Config{Key: adminscope.KeyAdminSeeAllConnectors, Value: "true", Type: "bool"}))
-	require.NoError(t, svc.cfgs.SetOwned(ctx, "agents", adminscope.KeyAdminSeeAllConnectors, "false"))
+	// Look-only: the dashboard still shows it, wick_list and dispatch do not.
+	setKnob(adminscope.KeyAdminUseAllConnectors, "false")
 
-	t.Run("with the knob off a private connector stays with its creator", func(t *testing.T) {
+	t.Run("use off: still visible in the dashboard, gone from wick_list and dispatch", func(t *testing.T) {
+		assert.True(t, svc.TypeVisibleTo(ctx, "acct-vis", "u-admin", true), "the dashboard is look-only")
 		assert.False(t, sees("u-admin", true))
 	})
 
-	t.Run("with the knob off an admin keeps a restricted type nobody owns", func(t *testing.T) {
+	// Now the dashboard is scoped too.
+	setKnob(adminscope.KeyAdminSeeAllConnectors, "false")
+
+	t.Run("see off: a private connector stays with its creator everywhere", func(t *testing.T) {
+		assert.False(t, svc.TypeVisibleTo(ctx, "acct-vis", "u-admin", true))
+		assert.False(t, sees("u-admin", true))
+	})
+
+	t.Run("an admin keeps a restricted type nobody owns", func(t *testing.T) {
 		require.NoError(t, svc.RestrictType(ctx, "ownerless-key", ""))
 		assert.True(t, svc.TypeVisibleTo(ctx, "ownerless-key", "u-admin", true))
 		assert.False(t, svc.TypeVisibleTo(ctx, "ownerless-key", "u-stranger", false))
 	})
 
-	t.Run("with the knob off, sharing with an admin shows it to them", func(t *testing.T) {
+	t.Run("sharing with an admin shows it to them", func(t *testing.T) {
 		require.NoError(t, svc.ShareTypeWithUser(ctx, "acct-vis", "u-admin"))
+		assert.True(t, svc.TypeVisibleTo(ctx, "acct-vis", "u-admin", true))
 		assert.True(t, sees("u-admin", true))
 		require.NoError(t, svc.UnshareTypeUser(ctx, "acct-vis", "u-admin"))
 		assert.False(t, sees("u-admin", true))

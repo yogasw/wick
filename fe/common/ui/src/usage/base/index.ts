@@ -14,6 +14,7 @@ export {
   inCooldown,
   ringTone,
   usageColor,
+  usageGradientStops,
   fmtResetDate,
   fmtResetDateTime,
   SAVED_RESET_SOON_DAYS,

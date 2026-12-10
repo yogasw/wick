@@ -162,6 +162,12 @@ const USAGE_STOPS: [pct: number, h: number, s: number, l: number][] = [
   [80, 22, 92, 52],
   [100, 0, 84, 58],
 ];
+/** usageGradientStops lists the colour stops as 0..1 offsets, for an SVG
+ *  gradient that paints a chart line by the level each part sits at. */
+export function usageGradientStops(): { offset: number; color: string }[] {
+  return USAGE_STOPS.map(([p]) => ({ offset: p / 100, color: usageColor(p) }));
+}
+
 export function usageColor(pct: number, alpha = 1): string {
   const p = Math.min(100, Math.max(0, Number.isFinite(pct) ? pct : 0));
   let [, h, sat, l] = USAGE_STOPS[USAGE_STOPS.length - 1];
