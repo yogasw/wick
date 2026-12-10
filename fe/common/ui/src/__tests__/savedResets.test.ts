@@ -114,17 +114,16 @@ describe("usage store", () => {
 });
 
 describe("usageColor", () => {
-  it("blends yellow at 0 to red at 100 and clamps", async () => {
+  it("stays calm green early, then yellow, orange and red", async () => {
     const { usageColor } = await import("../usage/base/index.js");
-    expect(usageColor(0)).toBe("hsl(52 92% 52%)");
-    expect(usageColor(25)).toBe("hsl(45 92% 52%)");
-    expect(usageColor(50)).toBe("hsl(38 92% 52%)");
+    expect(usageColor(0)).toBe("hsl(142 71% 45%)");
+    expect(usageColor(25)).toBe("hsl(142 71% 45%)");
+    expect(usageColor(40)).toBe("hsl(142 71% 45%)");
+    expect(usageColor(55)).toBe("hsl(48 95% 53%)");
     expect(usageColor(80)).toBe("hsl(22 92% 52%)");
-    expect(usageColor(90)).toBe("hsl(11 92% 52%)");
-    expect(usageColor(100)).toBe("hsl(0 92% 52%)");
-    expect(usageColor(150)).toBe("hsl(0 92% 52%)");
-    expect(usageColor(-5)).toBe("hsl(52 92% 52%)");
-    expect(usageColor(NaN)).toBe("hsl(52 92% 52%)");
-    expect(usageColor(100, 0.45)).toBe("hsl(0 92% 52% / 0.45)");
+    expect(usageColor(100)).toBe("hsl(0 84% 58%)");
+    expect(usageColor(150)).toBe("hsl(0 84% 58%)");
+    expect(usageColor(NaN)).toBe("hsl(142 71% 45%)");
+    expect(usageColor(100, 0.45)).toBe("hsl(0 84% 58% / 0.45)");
   });
 });

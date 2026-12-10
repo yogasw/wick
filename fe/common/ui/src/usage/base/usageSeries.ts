@@ -60,12 +60,12 @@ export type Projection = {
 };
 
 /** runOutLookback is how much recent history sets the pace for a window's
- *  run-out projection. The 5h window moves fast, so the last 30 minutes
- *  say enough. Longer windows (7d) average a full day: a busy hour
+ *  run-out projection. The 5h window moves fast, so the last hour says
+ *  enough. Longer windows (7d) average a full day: a busy hour
  *  stretched over several days, nights included, warns about a run-out
  *  that never comes. */
 export function runOutLookback(key: string): number {
-  return key === "five_hour" ? 30 * 60_000 : 24 * 3_600_000;
+  return key === "five_hour" ? 3_600_000 : 24 * 3_600_000;
 }
 
 /** runOutLabel names a projected run-out in the viewer's local time, with
@@ -88,19 +88,28 @@ export function runOutLabel(t: number, now: number): string {
   return `${day} ${clock} (in ${rel})`;
 }
 
+/** RESET_DROP is how far a reading must fall to count as a window reset
+ *  rather than noise. */
+const RESET_DROP = 5;
+
 /** projectRunOut extends the recent pace until 100% or the window's reset. */
 export function projectRunOut(points: UsagePoint[], resetsAt: string, now: number, lookbackMs = 3_600_000): Projection {
   const from = now - lookbackMs;
+  // Readings wobble by a point or so (14 → 13 → 14). Counting every rise
+  // would add that noise up as usage, so only a new high counts; a drop
+  // bigger than RESET_DROP is a reset and starts a new high.
   let up = 0;
-  let prev: number | null = null;
+  let high: number | null = null;
   for (const p of points) {
-    if (p.t < from) {
-      prev = p.pct;
+    if (p.t > now) break;
+    if (high === null || p.pct < high - RESET_DROP) {
+      high = p.pct;
       continue;
     }
-    if (p.t > now) break;
-    if (prev !== null && p.pct > prev) up += p.pct - prev;
-    prev = p.pct;
+    if (p.pct > high) {
+      if (p.t >= from) up += p.pct - high;
+      high = p.pct;
+    }
   }
   const pacePerHour = up / (lookbackMs / 3_600_000);
   const cur = points.length ? points[points.length - 1].pct : 0;

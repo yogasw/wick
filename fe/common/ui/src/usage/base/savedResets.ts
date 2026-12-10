@@ -151,25 +151,31 @@ export function ringTone(pct: number): RingTone {
   return "ok";
 }
 
-/** usageColor blends a usage percentage from yellow (0) to red (100) along
- *  fixed stops, so each band is easy to tell apart at a glance:
- *  0 yellow → 50 amber → 80 orange → 100 red. */
-const USAGE_STOPS: [number, number][] = [
-  [0, 52],
-  [50, 38],
-  [80, 22],
-  [100, 0],
+/** usageColor maps a usage percentage to a colour: calm green while the
+ *  window is early (below 40%), then yellow at 55%, orange at 80% and red
+ *  at 100%, blended between the stops. A low reading must not look like a
+ *  warning; the colour only starts to speak once it matters. */
+const USAGE_STOPS: [pct: number, h: number, s: number, l: number][] = [
+  [0, 142, 71, 45],
+  [40, 142, 71, 45],
+  [55, 48, 95, 53],
+  [80, 22, 92, 52],
+  [100, 0, 84, 58],
 ];
 export function usageColor(pct: number, alpha = 1): string {
   const p = Math.min(100, Math.max(0, Number.isFinite(pct) ? pct : 0));
-  let hue = USAGE_STOPS[USAGE_STOPS.length - 1][1];
+  let [, h, sat, l] = USAGE_STOPS[USAGE_STOPS.length - 1];
   for (let i = 1; i < USAGE_STOPS.length; i++) {
-    const [p1, h1] = USAGE_STOPS[i];
+    const [p1, h1, s1, l1] = USAGE_STOPS[i];
     if (p <= p1) {
-      const [p0, h0] = USAGE_STOPS[i - 1];
-      hue = h0 + ((h1 - h0) * (p - p0)) / (p1 - p0);
+      const [p0, h0, s0, l0] = USAGE_STOPS[i - 1];
+      const f = (p - p0) / (p1 - p0);
+      h = h0 + (h1 - h0) * f;
+      sat = s0 + (s1 - s0) * f;
+      l = l0 + (l1 - l0) * f;
       break;
     }
   }
-  return alpha < 1 ? `hsl(${Math.round(hue)} 92% 52% / ${alpha})` : `hsl(${Math.round(hue)} 92% 52%)`;
+  const hsl = `${Math.round(h)} ${Math.round(sat)}% ${Math.round(l)}%`;
+  return alpha < 1 ? `hsl(${hsl} / ${alpha})` : `hsl(${hsl})`;
 }

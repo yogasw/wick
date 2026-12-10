@@ -94,8 +94,8 @@ import { runOutLookback, runOutLabel } from "../usage/base/usageSeries.js";
 
 describe("run-out projection helpers", () => {
   const H = 3_600_000;
-  it("paces the 5h window on 30 minutes and longer windows on a full day", () => {
-    expect(runOutLookback("five_hour")).toBe(30 * 60_000);
+  it("paces the 5h window on the last hour and longer windows on a full day", () => {
+    expect(runOutLookback("five_hour")).toBe(H);
     expect(runOutLookback("seven_day")).toBe(24 * H);
   });
   it("does not warn about a 7d run-out from one busy hour", () => {
@@ -104,6 +104,13 @@ describe("run-out projection helpers", () => {
     const reset = new Date(t0 + 3 * 24 * H).toISOString();
     expect(projectRunOut(pts, reset, t0, 3 * H).runsOutAt).toBeGreaterThan(0);
     expect(projectRunOut(pts, reset, t0, runOutLookback("seven_day")).runsOutAt).toBe(0);
+  });
+  it("does not count readings that wobble around the same level as usage", () => {
+    const t0 = new Date(2030, 0, 7, 8, 0).getTime();
+    const pts = [8, 9, 8, 9, 8, 9, 8, 9, 9].map((pct, i) => ({ t: t0 - (8 - i) * 5 * 60_000, pct }));
+    const p = projectRunOut(pts, new Date(t0 + 5 * H).toISOString(), t0, H);
+    expect(p.pacePerHour).toBe(1);
+    expect(p.runsOutAt).toBe(0);
   });
   it("labels the run-out in local time with the day and distance", () => {
     const now = new Date(2030, 0, 7, 16, 0).getTime();
