@@ -103,6 +103,37 @@ describe("ReconnectPanel", () => {
     expect(screen.queryByText("Auth method")).toBeNull();
   });
 
+  it("extra account info sits behind Show more info, and is absent when the provider has none", async () => {
+    vi.mocked(logintty.apiLoginTTYUsage).mockResolvedValue(makeUsage());
+    // No details: no toggle at all.
+    vi.mocked(logintty.apiLoginTTYStatus).mockResolvedValue(makeStatus());
+    const first = render(ReconnectPanel, { props: { base: "/tools/agents", type: "claude", name: "main" } });
+    await screen.findByText("Connected");
+    await fireEvent.click(screen.getByText("Connection"));
+    await screen.findByText("Auth method");
+    expect(screen.queryByTestId("panel-account-more-toggle")).toBeNull();
+    first.unmount();
+
+    // With details: hidden until the toggle is clicked.
+    const withDetails = makeStatus();
+    withDetails.account.details = [
+      { label: "Seat", value: "Premium", hint: "team_tier_1", short: true },
+      { label: "Extra usage", value: "On" },
+    ];
+    vi.mocked(logintty.apiLoginTTYStatus).mockResolvedValue(withDetails);
+    render(ReconnectPanel, { props: { base: "/tools/agents", type: "claude", name: "main" } });
+    await screen.findByText("Connected");
+    await fireEvent.click(screen.getByText("Connection"));
+    const toggle = await screen.findByTestId("panel-account-more-toggle");
+    expect(toggle.textContent).toContain("Show more info");
+    expect(screen.queryByText("Seat")).toBeNull();
+    await fireEvent.click(toggle);
+    expect(screen.getByText("Seat")).toBeTruthy();
+    expect(screen.getByText("Premium").getAttribute("title")).toBe("team_tier_1");
+    expect(screen.getByText("Extra usage")).toBeTruthy();
+    expect(toggle.textContent).toContain("Hide info");
+  });
+
   it("clicking the header row toggles the details", async () => {
     vi.mocked(logintty.apiLoginTTYStatus).mockResolvedValue(makeStatus());
     vi.mocked(logintty.apiLoginTTYUsage).mockResolvedValue(makeUsage());

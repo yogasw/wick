@@ -23,6 +23,7 @@
     apiHookCheck,
     apiGetWickConfig,
     apiGetConnections,
+    accountLine,
   } from "$lib/api.js";
   import type { ProvidersListResponse, ProviderStatusDTO, ProviderConnection } from "$lib/types.js";
   import UsageRings from "$lib/components/UsageRings.svelte";
@@ -869,7 +870,7 @@
                     </p>
                   {:else}
                     <p data-testid="card-account" class="text-xs mt-0.5 font-mono truncate {conn?.connected ? 'text-black-800 dark:text-black-600' : 'text-neg-400'}">
-                      {conn?.connected ? (conn.email || conn.plan || "logged in") : "not logged in — open Detail to log in"}
+                      {conn?.connected ? accountLine(conn) : "not logged in — open Detail to log in"}
                     </p>
                   {/if}
                 {/if}

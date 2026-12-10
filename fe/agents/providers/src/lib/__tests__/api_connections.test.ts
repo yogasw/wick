@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { normalizeConnections } from "../api.js";
+import { normalizeConnections, accountLine } from "../api.js";
 
 describe("normalizeConnections", () => {
   it("maps wire snake_case onto the camelCase view model", () => {
@@ -87,5 +87,41 @@ describe("normalizeConnections", () => {
     expect(got[1].usagePending).toBe(true);
     expect(got[1].usageErr).toBe("");
     expect(got[1].usageAgeS).toBe(0);
+  });
+});
+
+describe("account details", () => {
+  it("keeps rows that have a label and a value, drops the rest, and omits the field when none are left", () => {
+    const got = normalizeConnections({
+      connections: [
+        {
+          type: "claude",
+          name: "a",
+          details: [
+            { label: "Seat", value: "Premium", hint: "team_tier_1", short: true },
+            { label: "Extra usage", value: "" },
+            { label: "", value: "x" },
+          ],
+        },
+        { type: "claude", name: "b", details: [{ label: "Seat", value: "" }] },
+        { type: "codex", name: "c" },
+      ],
+    });
+    expect(got[0].details).toEqual([{ label: "Seat", value: "Premium", hint: "team_tier_1", short: true }]);
+    expect(got[1].details).toBeUndefined();
+    expect(got[2].details).toBeUndefined();
+  });
+
+  it("accountLine puts the short rows in brackets after the email, and leaves other rows out", () => {
+    const base = { email: "dev@example.com", plan: "team" };
+    expect(accountLine(base)).toBe("dev@example.com");
+    expect(accountLine({ ...base, details: [{ label: "Seat", value: "Premium", short: true }] })).toBe(
+      "dev@example.com (Premium)",
+    );
+    expect(accountLine({ ...base, details: [{ label: "Extra usage", value: "On" }] })).toBe("dev@example.com");
+    expect(accountLine({ email: "", plan: "", details: [] })).toBe("logged in");
+    expect(accountLine({ email: "", plan: "team", details: [{ label: "Seat", value: "Standard", short: true }] })).toBe(
+      "team (Standard)",
+    );
   });
 });

@@ -1,4 +1,5 @@
 import type {
+  AccountDetail,
   ProvidersListResponse,
   ProviderDetailResponse,
   StorageResponse,
@@ -1584,6 +1585,32 @@ export type { StorageFileDTO };
 
 export { ApiError };
 
+export interface WireAccountDetail {
+  label?: string;
+  value?: string;
+  hint?: string;
+  short?: boolean;
+}
+
+/* mapAccountDetails drops rows with no label or value and returns
+   undefined when nothing is left, so an account that has no extra facts
+   carries no field at all. */
+export function mapAccountDetails(raw: WireAccountDetail[] | null | undefined): AccountDetail[] | undefined {
+  const rows = (raw ?? [])
+    .filter((d) => (d.label ?? "") !== "" && (d.value ?? "") !== "")
+    .map((d) => ({ label: d.label as string, value: d.value as string, hint: d.hint || undefined, short: d.short || undefined }));
+  return rows.length ? rows : undefined;
+}
+
+/* accountLine is the compact account text of a provider card: the email
+   (or plan) followed by the short details in brackets, e.g.
+   "dev@example.com (Premium)". */
+export function accountLine(c: Pick<ProviderConnection, "email" | "plan" | "details">): string {
+  const base = c.email || c.plan || "logged in";
+  const short = (c.details ?? []).filter((d) => d.short && d.value !== "").map((d) => d.value);
+  return short.length ? `${base} (${short.join(", ")})` : base;
+}
+
 interface WireProviderConnection {
   type: string;
   name: string;
@@ -1593,6 +1620,7 @@ interface WireProviderConnection {
   plan?: string;
   org?: string;
   auth_method?: string;
+  details?: WireAccountDetail[] | null;
   usage_supported?: boolean;
   usage_err?: string;
   usage_pending?: boolean;
@@ -1619,6 +1647,7 @@ export function normalizeConnections(
     plan: c.plan ?? "",
     org: c.org ?? "",
     authMethod: c.auth_method ?? "",
+    details: mapAccountDetails(c.details),
     usageSupported: c.usage_supported ?? false,
     usageErr: c.usage_err ?? "",
     usagePending: c.usage_pending ?? false,

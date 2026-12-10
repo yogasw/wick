@@ -2,7 +2,8 @@
    provider instance, session lifecycle (start / extend / kill), and the
    websocket URL + small view helpers for the terminal modal. */
 
-import { get, post, ApiError } from "./api.js";
+import { get, post, ApiError, mapAccountDetails, type WireAccountDetail } from "./api.js";
+import type { AccountDetail } from "./types.js";
 import {
   parseSavedResets,
   parseUsageSeries,
@@ -21,6 +22,7 @@ export type LoginAccount = {
   org: string;
   authMethod: string;
   expiresAt: string; // RFC3339 or ""
+  details?: AccountDetail[];
 };
 
 export type LoginTTYSession = {
@@ -148,6 +150,7 @@ interface WireLoginAccount {
   org?: string;
   auth_method?: string;
   expires_at?: string;
+  details?: WireAccountDetail[] | null;
 }
 
 interface WireLoginSession {
@@ -200,6 +203,7 @@ export function mapLoginAccount(w: WireLoginAccount | null | undefined): LoginAc
     org: w?.org ?? "",
     authMethod: w?.auth_method ?? "",
     expiresAt: w?.expires_at ?? "",
+    details: mapAccountDetails(w?.details),
   };
 }
 

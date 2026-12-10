@@ -148,6 +148,9 @@ type providerConnectionDTO struct {
 	Plan           string `json:"plan,omitempty"`
 	Org            string `json:"org,omitempty"`
 	AuthMethod     string `json:"auth_method,omitempty"`
+	// Details are the extra account facts the provider knows (seat tier,
+	// ...); see logintty.AccountDetail. Absent when it knows none.
+	Details []logintty.AccountDetail `json:"details,omitempty"`
 	// UsageSupported is false for provider types with no usage API
 	// (codex/gemini today) — a different state from a failed fetch.
 	UsageSupported bool `json:"usage_supported"`
@@ -271,6 +274,7 @@ func collectConnections(ctx context.Context, instances []provider.Instance, p co
 			Plan:           acc.Plan,
 			Org:            acc.Org,
 			AuthMethod:     acc.AuthMethod,
+			Details:        acc.Details,
 		}
 		if s.key == "" {
 			// Type has no usage API — not a failure, just nothing to show.

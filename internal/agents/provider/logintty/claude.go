@@ -152,6 +152,9 @@ func readClaudeUsage(env []string) ([]UsageWindow, error) {
 		return nil, err
 	}
 	rememberClaudeSavedResets(dir, raw["cedar_ember"], time.Now())
+	// Seat tier and the like come from the profile endpoint: rarely
+	// changing, so cached and only re-asked once it has gone stale.
+	refreshClaudeProfile(dir, token, time.Now())
 	var windows []UsageWindow
 	for key, val := range raw {
 		var w struct {
@@ -244,6 +247,7 @@ func readClaudeAccount(dir string) Account {
 	if readJSON(filepath.Join(dir, ".credentials.json"), &creds) {
 		acc.Connected = creds.ClaudeAiOauth.AccessToken != ""
 		acc.Plan = creds.ClaudeAiOauth.SubscriptionType
+		acc.Details = claudeProfileDetails(dir)
 		if acc.Connected {
 			acc.AuthMethod = "Claude AI"
 		}
