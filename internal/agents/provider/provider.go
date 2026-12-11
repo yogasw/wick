@@ -47,6 +47,9 @@ const (
 	// TypeOpencode is sst's opencode (`opencode`). One instance = one data
 	// dir (XDG_DATA_HOME), which is where opencode keeps auth.json.
 	TypeOpencode Type = "opencode"
+	// TypeAgy is Google's Antigravity CLI (`agy`): headless stream-json
+	// in/out, one persistent process per session, resume by conversation id.
+	TypeAgy Type = "agy"
 	// TypeWick is the built-in in-process provider (adk-go engine, no
 	// external CLI). Single-instance: exactly one "wick/wick" — model
 	// multiplicity lives in Instance.WickModels. See
@@ -57,7 +60,7 @@ const (
 // SupportedTypes returns all CLI types the agents module knows how to
 // spawn. Order is the UI display order.
 func SupportedTypes() []Type {
-	return []Type{TypeClaude, TypeCodex, TypeGemini, TypeOMP, TypeOpencode, TypeWick}
+	return []Type{TypeClaude, TypeCodex, TypeGemini, TypeOMP, TypeOpencode, TypeAgy, TypeWick}
 }
 
 // InProcess reports whether this provider type runs inside the wick
@@ -1151,6 +1154,8 @@ func readList(c userconfig.ProvidersConfig, t Type) []userconfig.ProviderInstanc
 		return c.OMP
 	case TypeOpencode:
 		return c.Opencode
+	case TypeAgy:
+		return c.Agy
 	case TypeWick:
 		return c.Wick
 	}
@@ -1169,6 +1174,8 @@ func pickList(c *userconfig.ProvidersConfig, t Type) *[]userconfig.ProviderInsta
 		return &c.OMP
 	case TypeOpencode:
 		return &c.Opencode
+	case TypeAgy:
+		return &c.Agy
 	case TypeWick:
 		return &c.Wick
 	}

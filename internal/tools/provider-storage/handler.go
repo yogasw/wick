@@ -603,6 +603,12 @@ func knownProviderPaths(providerType, home string) []detectedPath {
 		return []detectedPath{
 			{Label: "Gemini config folder", SyncPath: filepath.Join(home, ".gemini"), Mode: "folder"},
 		}
+	case "agy":
+		// Antigravity CLI settings + global MCP/skills/rules.
+		return []detectedPath{
+			{Label: "Antigravity CLI settings", SyncPath: filepath.Join(home, ".gemini", "antigravity-cli"), Mode: "folder"},
+			{Label: "Antigravity config folder", SyncPath: filepath.Join(home, ".gemini", "config"), Mode: "folder"},
+		}
 	case "omp":
 		// Profiles (one per omp instance) live under ~/.omp/profiles.
 		return []detectedPath{
@@ -627,7 +633,7 @@ func knownProviderPaths(providerType, home string) []detectedPath {
 func listPresets(c *tool.Ctx) {
 	home, _ := os.UserHomeDir()
 	pt := c.Query("provider_type")
-	providers := []string{"claude", "codex", "gemini", "omp", "opencode"}
+	providers := []string{"claude", "codex", "gemini", "omp", "opencode", "agy"}
 	if pt != "" {
 		providers = []string{pt}
 	}

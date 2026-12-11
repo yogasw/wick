@@ -242,6 +242,11 @@ func oneShotArgs(ins agentprovider.Instance, prompt string) (env, args []string,
 			args = append(args, "--model", m)
 		}
 		return env, append(args, "--", prompt), nil
+	case agentprovider.TypeAgy:
+		// agy's -p takes its prompt as the flag's own value; attached with
+		// "=" so a prompt starting with "-" is never read as a flag.
+		args = append([]string{"--dangerously-skip-permissions", "--disable-slash-commands"}, ins.ExtraArgs...)
+		return nil, append(args, "--print="+prompt), nil
 	}
 	return nil, nil, nil
 }

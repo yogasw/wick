@@ -15,6 +15,7 @@ import (
 	"github.com/yogasw/wick/internal/agents/gate"
 	"github.com/yogasw/wick/internal/agents/preset"
 	"github.com/yogasw/wick/internal/agents/provider"
+	agypkg "github.com/yogasw/wick/internal/agents/provider/agy"
 	"github.com/yogasw/wick/internal/agents/provider/claude"
 	codexpkg "github.com/yogasw/wick/internal/agents/provider/codex"
 	geminipkg "github.com/yogasw/wick/internal/agents/provider/gemini"
@@ -360,6 +361,13 @@ func (f *ClaudeFactory) Build(opt FactoryOptions) (BuildResult, error) {
 			spawner = codexpkg.Spawner{Binary: bin, BypassPermissions: bypassPerms, MCPToken: tok}
 		case provider.TypeGemini:
 			spawner = geminipkg.Spawner{Binary: bin, YoloMode: bypassPerms}
+		case provider.TypeAgy:
+			tok, identity := f.mcpCredentialFor(opt.SessionID, opt.CallerUserID)
+			runAsUserID = identity
+			if tok != f.MCPToken {
+				claudeMCPToken = tok
+			}
+			spawner = agypkg.Spawner{Binary: bin, BinaryFn: managedBinaryFn(src, opt.ProviderType, opt.ProviderName), SkipPermissions: bypassPerms, MCPToken: tok}
 		case provider.TypeOMP:
 			mint, identity := f.mcpIssuerFor(opt.SessionID, opt.CallerUserID)
 			runAsUserID = identity
@@ -588,6 +596,8 @@ func (f *ClaudeFactory) Build(opt FactoryOptions) (BuildResult, error) {
 				return event.NewOMPParser(resolvedIns.Name)
 			case provider.TypeOpencode:
 				return event.NewOpencodeParser(resolvedIns.Name)
+			case provider.TypeAgy:
+				return event.NewAgyParser(resolvedIns.Name)
 			}
 			return event.NewClaudeParser()
 		},
@@ -643,6 +653,14 @@ func (f *ClaudeFactory) Build(opt FactoryOptions) (BuildResult, error) {
 		// per-instance override (providers UI) takes precedence over the
 		// type default.
 		SendMode: sendModeFor(pType, resolvedIns.SendMode),
+		// agy reads stream-json lines of its own shape and has no
+		// system-prompt flag: the preset rides on the first message.
+		MessageEncoder: func() func(string) string {
+			if pType != provider.TypeAgy {
+				return nil
+			}
+			return agypkg.MessageEncoder(presetContent, opt.ResumeID, skipSkills...)
+		}(),
 		OnFailover: func() func(provider.FailoverRequest) provider.FailoverVerdict {
 			if remote || opt.OnFailover == nil {
 				return nil

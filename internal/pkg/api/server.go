@@ -930,7 +930,7 @@ func NewServer() *Server {
 		sampler := &memreport.Sampler{
 			History:  hist,
 			Interval: time.Duration(cfgInt("resource_sample_interval_sec", 15)) * time.Second,
-			Names:    []string{"claude", "codex", "gemini", "omp", "opencode"},
+			Names:    []string{"claude", "codex", "gemini", "omp", "opencode", "agy"},
 			TotalAvail: func() (uint64, uint64) {
 				total, _ := sysmem.Total()
 				avail, _ := sysmem.Available()

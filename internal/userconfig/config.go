@@ -137,6 +137,8 @@ type ProvidersConfig struct {
 	// OMP / Opencode: one entry per account (omp profile / opencode data dir).
 	OMP      []ProviderInstance `json:"omp,omitempty"`
 	Opencode []ProviderInstance `json:"opencode,omitempty"`
+	// Agy: Antigravity CLI instances.
+	Agy []ProviderInstance `json:"agy,omitempty"`
 
 	// ManagedBinaries configures the CLI binaries wick downloads and
 	// keeps itself (<data dir>/providers/bin). nil = defaults.

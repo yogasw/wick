@@ -2283,3 +2283,7 @@ func countsAsProduced(ev event.AgentEvent) bool {
 	}
 	return false
 }
+
+// JSONString is jsonString for providers that build their own stdin
+// envelope (MessageEncoder).
+func JSONString(s string) string { return jsonString(s) }

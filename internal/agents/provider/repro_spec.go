@@ -84,6 +84,14 @@ var reproSpecs = map[Type]ReproSpec{
 		HeadlessPrompt:    PromptStdinStreamJSON,
 		InteractivePrompt: PromptPositional,
 	},
+	// agy/spawn.go: -p + stream-json both ways; resume via --conversation.
+	TypeAgy: {
+		HeadlessFlags:      []string{"-p", "--print", "--prompt"},
+		HeadlessValueFlags: []string{"--input-format", "--output-format"},
+		ResumeValueFlags:   []string{"--conversation"},
+		HeadlessPrompt:     PromptStdinStreamJSON,
+		InteractivePrompt:  PromptPositional,
+	},
 	// omp/spawn.go: print mode + json stream; --profile stays (it selects
 	// the account an interactive repro must run under too).
 	TypeOMP: {
