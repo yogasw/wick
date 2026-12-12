@@ -193,6 +193,12 @@ var accountEnvKeys = map[Type][]string{
 	TypeOpencode: {"XDG_DATA_HOME", "XDG_CONFIG_HOME", "OPENCODE_DISABLE_AUTOUPDATE"},
 }
 
+// cliProbeTypes have no account-store keys but their usage probe execs the
+// CLI itself (`agy usage --json`), so OwnAccountEnv must still carry
+// AccountBinEnvKey: without it the probe falls back to a bare PATH lookup
+// and misses the wick-managed binary.
+var cliProbeTypes = map[Type]bool{TypeAgy: true}
+
 // AccountEnv is ins.Env with the instance's account store made explicit:
 // OMP_PROFILE=<profile> for omp (omp's own profile env, utils/src/dirs.ts)
 // and XDG_DATA_HOME=<dir> for opencode. Any conflicting key in ins.Env is
@@ -211,7 +217,7 @@ func AccountEnv(ins Instance) []string { return OwnAccountEnv(authOwnerOrSelf(in
 // own store (its terminal opens its own profile / data dir).
 func OwnAccountEnv(ins Instance) []string {
 	keys := accountEnvKeys[ins.Type]
-	if len(keys) == 0 {
+	if len(keys) == 0 && !cliProbeTypes[ins.Type] {
 		return ins.Env
 	}
 	out := make([]string, 0, len(ins.Env)+1)
