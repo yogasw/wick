@@ -34,3 +34,16 @@ func TestReadAgyAccountNewestLogDecides(t *testing.T) {
 		t.Fatalf("newest log is a signed-in run, got %+v", acc)
 	}
 }
+
+// A signed-in run logs the "not logged in" warning while its token loads,
+// then the authenticated line: that run is connected, with its email.
+func TestReadAgyAccountAuthedRunWinsOverStartupWarning(t *testing.T) {
+	dir := t.TempDir()
+	writeAgyLog(t, dir, "cli-20260104_100000.log",
+		"W cache: error getting token source: "+agyNotLoggedIn+".\n"+
+			"I server_oauth.go:327] OAuth: "+agyAuthedAs+"dev@example.com\n")
+	acc := readAgyAccount(dir)
+	if !acc.Connected || acc.Email != "dev@example.com" {
+		t.Fatalf("acc = %+v, want connected as dev@example.com", acc)
+	}
+}

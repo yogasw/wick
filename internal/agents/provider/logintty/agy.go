@@ -8,8 +8,14 @@ import (
 	"strings"
 )
 
-// agyNotLoggedIn is what the CLI logs on every start without a login.
+// agyNotLoggedIn is what the CLI logs on every start without a login. A
+// signed-in run logs it too, while its token is still loading, so it only
+// decides when the run never authenticated (agyAuthedAs).
 const agyNotLoggedIn = "You are not logged into Antigravity"
+
+// agyAuthedAs precedes the account email once the CLI has signed in:
+// "OAuth: authenticated successfully as <email>".
+const agyAuthedAs = "authenticated successfully as "
 
 // agyConfigDir is the Antigravity CLI settings folder. The OAuth login
 // itself lives in the OS keyring (or a file it does not document), so the
@@ -40,7 +46,15 @@ func readAgyAccount(dir string) Account {
 	if err != nil {
 		return Account{Unknown: true}
 	}
-	if strings.Contains(string(b), agyNotLoggedIn) {
+	text := string(b)
+	if i := strings.LastIndex(text, agyAuthedAs); i >= 0 {
+		email := text[i+len(agyAuthedAs):]
+		if j := strings.IndexAny(email, " \t\r\n"); j >= 0 {
+			email = email[:j]
+		}
+		return Account{Connected: true, AuthMethod: "Google", Email: email}
+	}
+	if strings.Contains(text, agyNotLoggedIn) {
 		return Account{}
 	}
 	return Account{Connected: true, AuthMethod: "Google"}
