@@ -321,8 +321,11 @@ func saveProviderDetail(c *tool.Ctx) {
 	}
 	// omp/opencode: extra MCP servers + opencode model/hosting. Validated
 	// here so a bad JSON (or a plaintext secret) never reaches the file.
-	if t == provider.TypeOMP || t == provider.TypeOpencode {
+	if t == provider.TypeOMP || t == provider.TypeOpencode || t == provider.TypeAgy {
 		keys := []string{"extra_mcp_servers"}
+		if t == provider.TypeAgy {
+			keys = []string{"share_brain"}
+		}
 		if t == provider.TypeOpencode {
 			keys = append(keys, "opencode_model", "opencode_allow_hosted", "load_external_skills")
 		}

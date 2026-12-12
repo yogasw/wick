@@ -292,11 +292,13 @@
     load_external_skills: "Load Claude/Codex skills",
     auto_retry_model: "Auto-retry with the next model on access error",
     auth_from: "Use login of",
+    share_brain: "Share brain",
   };
   const SWITCH_TESTIDS: Record<string, string> = {
     server_mode: "server-mode-toggle",
     load_external_skills: "load-skills-toggle",
     auto_retry_model: "auto-retry-model-toggle",
+    share_brain: "share-brain-toggle",
   };
 
   let simpleFields = $derived(data ? data.ConfigFields.filter((f) => isSimpleField(f) && !isModelField(f) && fieldVisible(f)) : []);

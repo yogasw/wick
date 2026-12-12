@@ -305,6 +305,10 @@ type ProviderInstance struct {
 	// from assistant output (provider.StripTagList).
 	StripTags string `json:"strip_tags,omitempty"`
 
+	// AgyPrivateBrain (agy) keeps this instance's brain in its own folder
+	// instead of the brain shared by every agy instance. Off = shared.
+	AgyPrivateBrain bool `json:"agy_private_brain,omitempty"`
+
 	// AuthFrom (omp/opencode/agy) names another instance of the same type whose
 	// login this one uses; empty = its own login. See provider/authshare.go.
 	AuthFrom string `json:"auth_from,omitempty"`

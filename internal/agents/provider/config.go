@@ -75,6 +75,12 @@ type ModelRetryConfig struct {
 // SupportsAutoRetryModel reports whether t has the refused-model retry.
 func SupportsAutoRetryModel(t Type) bool { return t == TypeOpencode || t == TypeOMP }
 
+// AgyBrainConfig is the agy shared-brain switch (stored inverted, so an
+// instance saved before it existed keeps sharing).
+type AgyBrainConfig struct {
+	ShareBrain bool `wick:"bool;key=share_brain;desc=Share brain: this instance's brain (per-conversation tool outputs) is the folder every agy instance shares. Off = its own brain folder, the shared one is left as it is."`
+}
+
 // AuthShareConfig is the omp/opencode shared-login section. The FE renders
 // it as a dropdown of the instances this one may take its login from.
 type AuthShareConfig struct {
@@ -149,6 +155,9 @@ func SeedInstanceConfig(ins Instance) []pkgentity.Config {
 	}
 	if SupportsAutoRetryModel(ins.Type) {
 		rows = append(rows, pkgentity.StructToConfigs(ModelRetryConfig{AutoRetryModel: ins.AutoRetryModel})...)
+	}
+	if ins.Type == TypeAgy {
+		rows = append(rows, pkgentity.StructToConfigs(AgyBrainConfig{ShareBrain: !ins.AgyPrivateBrain})...)
 	}
 	if SharesAuth(ins.Type) {
 		share := pkgentity.StructToConfigs(AuthShareConfig{AuthFrom: ins.AuthFrom})
@@ -263,6 +272,8 @@ func ApplyInstanceConfigKey(ins *Instance, key, value string) {
 		ins.AutoRetryModel = value == "true" || value == "on"
 	case "auth_from":
 		ins.AuthFrom = strings.TrimSpace(value)
+	case "share_brain":
+		ins.AgyPrivateBrain = !(value == "true" || value == "on")
 	case "idle_compact":
 		ins.IdleCompact = value == "true" || value == "on"
 	case "idle_compact_seconds":

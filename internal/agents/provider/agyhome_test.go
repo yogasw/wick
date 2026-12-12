@@ -25,7 +25,7 @@ func TestEnsureAgyHomeOwnFolderSharedBrain(t *testing.T) {
 	if want, _ := DefaultAgyHome("agy-a"); a != want || a == real {
 		t.Fatalf("home %q want %q", a, want)
 	}
-	if _, err := os.Lstat(AgyTokenFile(a)); !os.IsNotExist(err) {
+	if _, err := os.Lstat(AgyTokenFiles(a)[0]); !os.IsNotExist(err) {
 		t.Fatal("the user's login must not be copied into an instance")
 	}
 	if b, _ := os.ReadFile(tok); string(b) != "tok" {
@@ -74,6 +74,50 @@ func TestLinkSharedBrainMovesExistingOutputs(t *testing.T) {
 	}
 }
 
+func TestAgyPrivateBrain(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ins := Instance{Type: TypeAgy, Name: "agy-a"}
+	h, err := EnsureAgyHome(ins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	brain := filepath.Join(AgyGeminiDir(h), "antigravity-cli", "brain")
+	shared := filepath.Join(filepath.Dir(h), agySharedBrain)
+	if err := os.MkdirAll(filepath.Join(shared, "c1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ins.AgyPrivateBrain = true
+	if _, err := EnsureAgyHome(ins); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(brain); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		t.Fatalf("private brain must be a real folder: %v %v", fi, err)
+	}
+	if _, err := os.Stat(filepath.Join(shared, "c1")); err != nil {
+		t.Fatal("the shared brain must be left as it is")
+	}
+	ins.AgyPrivateBrain = false
+	if _, err := EnsureAgyHome(ins); err != nil {
+		t.Fatal(err)
+	}
+	if cur, _ := os.Readlink(brain); cur != shared {
+		t.Fatalf("sharing again must relink, got %q", cur)
+	}
+}
+
+func TestAgyBrainConfigKey(t *testing.T) {
+	ins := Instance{Type: TypeAgy, Name: "agy-a"}
+	ApplyInstanceConfigKey(&ins, "share_brain", "false")
+	if !ins.AgyPrivateBrain {
+		t.Fatal("share_brain=false must keep the brain private")
+	}
+	ApplyInstanceConfigKey(&ins, "share_brain", "true")
+	if ins.AgyPrivateBrain {
+		t.Fatal("share_brain=true must share")
+	}
+}
+
 func TestAgyAuthShare(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -88,17 +132,17 @@ func TestAgyAuthShare(t *testing.T) {
 	defer restore()
 
 	oh, _ := EnsureAgyHome(owner)
-	if err := os.WriteFile(AgyTokenFile(oh), []byte("tok"), 0o600); err != nil {
+	if err := os.WriteFile(AgyTokenFiles(oh)[0], []byte("tok"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := EnsureAgyAuthLink(sharer); err != nil {
 		t.Fatal(err)
 	}
 	sh, _ := AgyHome(sharer)
-	if b, err := os.ReadFile(AgyTokenFile(sh)); err != nil || string(b) != "tok" {
+	if b, err := os.ReadFile(AgyTokenFiles(sh)[0]); err != nil || string(b) != "tok" {
 		t.Fatalf("sharer token %q %v", b, err)
 	}
-	if cur, err := os.Readlink(AgyTokenFile(sh)); err != nil || cur != AgyTokenFile(oh) {
+	if cur, err := os.Readlink(AgyTokenFiles(sh)[0]); err != nil || cur != AgyTokenFiles(oh)[0] {
 		t.Fatalf("sharer token must be a link, got %q %v", cur, err)
 	}
 	if err := EnsureAgyAuthLink(owner); err != nil {
@@ -107,20 +151,20 @@ func TestAgyAuthShare(t *testing.T) {
 	if err := UnlinkAgyAuth(sharer); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Lstat(AgyTokenFile(sh)); !os.IsNotExist(err) {
+	if _, err := os.Lstat(AgyTokenFiles(sh)[0]); !os.IsNotExist(err) {
 		t.Fatal("unlink left the link")
 	}
-	if b, _ := os.ReadFile(AgyTokenFile(oh)); string(b) != "tok" {
+	if b, _ := os.ReadFile(AgyTokenFiles(oh)[0]); string(b) != "tok" {
 		t.Fatal("owner token touched")
 	}
 
-	if err := os.WriteFile(AgyTokenFile(sh), []byte("own"), 0o600); err != nil {
+	if err := os.WriteFile(AgyTokenFiles(sh)[0], []byte("own"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := EnsureAgyAuthLink(sharer); err == nil {
 		t.Fatal("a sharer with its own login must not be overwritten")
 	}
-	if b, _ := os.ReadFile(AgyTokenFile(sh)); string(b) != "own" {
+	if b, _ := os.ReadFile(AgyTokenFiles(sh)[0]); string(b) != "own" {
 		t.Fatal("own login deleted")
 	}
 }

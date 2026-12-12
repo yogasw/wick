@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	provider "github.com/yogasw/wick/internal/agents/provider"
 )
@@ -44,14 +45,23 @@ func agyHomeEnv(env []string) []string {
 
 // readAgyAccount reads the newest CLI run log: a run without a login says
 // so in it. No log at all means agy never ran here, so it is not connected
-// either. A newest log without that line is a run that was signed in.
+// either. A newest log without that line is a run that was signed in. A
+// login file newer than that log is a login made since (`agy login` writes
+// no run log), so it counts as connected until the next run says more.
 func readAgyAccount(dir string) Account {
 	logs, _ := filepath.Glob(filepath.Join(dir, "log", "cli-*.log"))
-	if len(logs) == 0 {
+	sort.Strings(logs) // cli-YYYYMMDD_HHMMSS.log sorts by time
+	newest := ""
+	if len(logs) > 0 {
+		newest = logs[len(logs)-1]
+	}
+	if agyLoginNewerThan(dir, newest) {
+		return Account{Connected: true, AuthMethod: "Google"}
+	}
+	if newest == "" {
 		return Account{}
 	}
-	sort.Strings(logs) // cli-YYYYMMDD_HHMMSS.log sorts by time
-	f, err := os.Open(logs[len(logs)-1])
+	f, err := os.Open(newest)
 	if err != nil {
 		return Account{Unknown: true}
 	}
@@ -72,4 +82,23 @@ func readAgyAccount(dir string) Account {
 		return Account{}
 	}
 	return Account{Connected: true, AuthMethod: "Google"}
+}
+
+// agyLoginNewerThan reports whether a login file under dir was written
+// after log ("" = no log at all).
+func agyLoginNewerThan(dir, log string) bool {
+	var since time.Time
+	if log != "" {
+		fi, err := os.Stat(log)
+		if err != nil {
+			return false
+		}
+		since = fi.ModTime()
+	}
+	for _, n := range []string{"antigravity-oauth-token-unified", "antigravity-oauth-token"} {
+		if fi, err := os.Stat(filepath.Join(dir, n)); err == nil && fi.ModTime().After(since) {
+			return true
+		}
+	}
+	return false
 }

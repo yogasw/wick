@@ -18,7 +18,8 @@ import (
 // by their working directory.
 //
 //   - brain (per-conversation tool outputs) is one folder shared by every
-//     agy instance: each instance's antigravity-cli/brain links to it.
+//     agy instance: each instance's antigravity-cli/brain links to it,
+//     unless the instance turns Share brain off (AgyPrivateBrain).
 //   - the login is the instance's own unless AuthFrom names another agy
 //     instance: then its token file links to that owner's (authshare.go).
 //     Nothing is ever copied.
@@ -66,9 +67,17 @@ func AgyHome(ins Instance) (string, error) {
 // AgyGeminiDir is the --gemini-dir agy runs with for ins.
 func AgyGeminiDir(home string) string { return filepath.Join(home, ".gemini") }
 
-// AgyTokenFile is where agy keeps the login under home.
-func AgyTokenFile(home string) string {
-	return filepath.Join(AgyGeminiDir(home), "antigravity-cli", "antigravity-oauth-token")
+// agyTokenNames are the files agy keeps its login in, newest name first
+// (1.5.30 writes the -unified one; older builds the plain one).
+var agyTokenNames = []string{"antigravity-oauth-token-unified", "antigravity-oauth-token"}
+
+// AgyTokenFiles are the login files agy may keep under home.
+func AgyTokenFiles(home string) []string {
+	out := make([]string, len(agyTokenNames))
+	for i, n := range agyTokenNames {
+		out[i] = filepath.Join(AgyGeminiDir(home), "antigravity-cli", n)
+	}
+	return out
 }
 
 var agyHomeMu sync.Mutex
@@ -90,7 +99,20 @@ func EnsureAgyHome(ins Instance) (string, error) {
 	if def, derr := DefaultAgyHome(ins.Name); derr != nil || def != home {
 		return home, nil
 	}
-	return home, linkSharedBrain(filepath.Join(filepath.Dir(home), agySharedBrain), filepath.Join(cli, "brain"))
+	brain := filepath.Join(cli, "brain")
+	if ins.AgyPrivateBrain {
+		return home, privateBrain(brain)
+	}
+	return home, linkSharedBrain(filepath.Join(filepath.Dir(home), agySharedBrain), brain)
+}
+
+// privateBrain makes brain a folder of its own: a link to the shared
+// brain is dropped (the shared folder is left as it is).
+func privateBrain(brain string) error {
+	if err := removeIfSymlink(brain); err != nil {
+		return err
+	}
+	return os.MkdirAll(brain, 0o700)
 }
 
 // linkSharedBrain points link at shared. A real brain folder already
@@ -138,8 +160,9 @@ func EnsureAgyAuthLink(sharer Instance) error {
 	return LinkAgyAuth(sharer, owner)
 }
 
-// LinkAgyAuth links sharer's token file to owner's. A sharer holding a
-// real token of its own keeps it: credentials are never deleted.
+// LinkAgyAuth links sharer's login files to owner's (each name the owner
+// has). A sharer holding a real login of its own keeps it: credentials
+// are never deleted.
 func LinkAgyAuth(sharer, owner Instance) error {
 	oh, err := EnsureAgyHome(owner)
 	if err != nil {
@@ -149,28 +172,49 @@ func LinkAgyAuth(sharer, owner Instance) error {
 	if err != nil {
 		return err
 	}
-	src, dst := AgyTokenFile(oh), AgyTokenFile(sh)
-	if filepath.Clean(src) == filepath.Clean(dst) {
+	if filepath.Clean(oh) == filepath.Clean(sh) {
 		return fmt.Errorf("agy instance %s: owner and sharer have the same home", sharer.Name)
 	}
-	if cur, err := os.Readlink(dst); err == nil && cur == src {
-		return nil
+	srcs, dsts := AgyTokenFiles(oh), AgyTokenFiles(sh)
+	for _, dst := range dsts {
+		if fi, err := os.Lstat(dst); err == nil && fi.Mode()&os.ModeSymlink == 0 {
+			return fmt.Errorf("agy instance %s already has its own login — log out of this instance first", sharer.Name)
+		}
 	}
-	if fi, err := os.Lstat(dst); err == nil && fi.Mode()&os.ModeSymlink == 0 {
-		return fmt.Errorf("agy instance %s already has its own login — log out of this instance first", sharer.Name)
+	linked := 0
+	for i, src := range srcs {
+		if _, err := os.Stat(src); err != nil {
+			_ = removeIfSymlink(dsts[i]) // the owner no longer has this one
+			continue
+		}
+		linked++
+		if cur, err := os.Readlink(dsts[i]); err == nil && cur == src {
+			continue
+		}
+		if err := os.Remove(dsts[i]); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.Symlink(src, dsts[i]); err != nil {
+			return err
+		}
 	}
-	if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
-		return err
+	if linked == 0 {
+		return fmt.Errorf("agy instance %s: %s is not logged in yet", sharer.Name, owner.Name)
 	}
-	return os.Symlink(src, dst)
+	return nil
 }
 
-// UnlinkAgyAuth removes sharer's token link, leaving a real token alone.
+// UnlinkAgyAuth removes sharer's login links, leaving a real login alone.
 func UnlinkAgyAuth(sharer Instance) error {
 	sharer.AuthFrom = ""
 	h, err := AgyHome(sharer)
 	if err != nil {
 		return err
 	}
-	return removeIfSymlink(AgyTokenFile(h))
+	for _, p := range AgyTokenFiles(h) {
+		if err := removeIfSymlink(p); err != nil {
+			return err
+		}
+	}
+	return nil
 }

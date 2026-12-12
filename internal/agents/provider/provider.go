@@ -133,6 +133,9 @@ type Instance struct {
 	// tags, one per line, removed from assistant output on top of the
 	// built-in ones. See StripTagList.
 	StripTags string
+	// AgyPrivateBrain (agy): this instance's brain stays in its own folder
+	// instead of the brain shared by every agy instance (agyhome.go).
+	AgyPrivateBrain bool
 	// AuthFrom (omp/opencode/agy only) is the name of another instance of the
 	// same type that owns the login this one uses; empty = its own login.
 	// Profile, config, soul and sessions stay this instance's own. See
@@ -1129,6 +1132,7 @@ func mergeWithDefaults(c userconfig.ProvidersConfig) []Instance {
 			ins.UsageRecord, ins.UsageRecordMinutes = raw.UsageRecord, raw.UsageRecordMinutes
 			ins.StripTags = raw.StripTags
 			ins.AuthFrom = raw.AuthFrom
+			ins.AgyPrivateBrain = raw.AgyPrivateBrain
 			ins.OwnerPerms = raw.OwnerPerms
 			ins.Failover = failoverFromUser(raw.Failover)
 			if t == TypeOpencode && ins.OpencodeConfig == nil {
@@ -1229,6 +1233,7 @@ func toUserInstance(ins Instance) userconfig.ProviderInstance {
 	raw.UsageRecord, raw.UsageRecordMinutes = ins.UsageRecord, ins.UsageRecordMinutes
 	raw.StripTags = ins.StripTags
 	raw.AuthFrom = ins.AuthFrom
+	raw.AgyPrivateBrain = ins.AgyPrivateBrain
 	raw.OwnerPerms = ins.OwnerPerms
 	raw.Failover = failoverToUser(ins.Failover)
 	if ins.OpencodeConfig != nil {
