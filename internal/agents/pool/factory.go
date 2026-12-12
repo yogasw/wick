@@ -657,8 +657,8 @@ func (f *ClaudeFactory) Build(opt FactoryOptions) (BuildResult, error) {
 		// per-instance override (providers UI) takes precedence over the
 		// type default.
 		SendMode: sendModeFor(pType, resolvedIns.SendMode),
-		// agy reads stream-json lines of its own shape and has no
-		// system-prompt flag: the preset rides on the first message.
+		// agy's adapter (agy/acp.go) reads stream-json lines of its own
+		// shape; the preset rides on the first message.
 		MessageEncoder: func() func(string) string {
 			if pType != provider.TypeAgy {
 				return nil

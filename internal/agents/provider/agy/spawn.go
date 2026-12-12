@@ -1,20 +1,18 @@
 // Package agy implements provider.Spawner for the Antigravity CLI (`agy`).
 //
-// Headless contract (verified against agy 1.5.29 `--help`):
+// agy runs as an ACP server (verified against agy 1.5.30):
 //
-//	agy --input-format stream-json --output-format stream-json
-//	    [--dangerously-skip-permissions] [--model <slug>] [--effort <id>]
-//	    [--conversation <conversation_id>]
+//	agy acp [--dangerously-skip-permissions]
 //
-// No -p: it takes the next argument as its prompt. With stream-json
-// input the process stays alive and reads one user
-// message per stdin line ({"event":"user","message":{"content":"..."}}),
-// so agy runs in wick's append mode like claude: one process, many turns.
-// The conversation_id from the init/result frames is the resume handle.
+// ACP (JSON-RPC over stdio) is the only agy mode that takes MCP servers per
+// session with their headers, which wick needs: its MCP bearer is unique
+// per wick session. acp.go adapts the ACP stream to the stream-json lines
+// the rest of wick already reads (event.AgyParser), so the process keeps
+// wick's append mode: one process, many turns, one user line per turn.
+// The ACP sessionId is the resume handle (session/resume).
 //
-// agy has no system-prompt flag. The preset rides on the FIRST message of
-// a fresh conversation (see MessageEncoder); a resumed conversation
-// already holds it.
+// agy has no system-prompt flag in this path either; the preset rides on
+// the FIRST message of a fresh conversation (see MessageEncoder).
 package agy
 
 import (
@@ -50,26 +48,26 @@ type Spawner struct {
 	ExtraArgs       []string
 }
 
-// buildArgs assembles agy's argv for one spawn.
-func buildArgs(opt provider.SpawnOptions, skipPerms bool, extra []string) []string {
-	args := []string{"--input-format", "stream-json", "--output-format", "stream-json"}
+// buildArgs assembles agy's argv and the session plan for one spawn.
+func buildArgs(opt provider.SpawnOptions, skipPerms bool, extra []string) ([]string, acpPlan) {
+	args := []string{"acp"}
 	if skipPerms && !slices.Contains(extra, "--dangerously-skip-permissions") {
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	args = append(args, extra...)
+	plan := acpPlan{ResumeID: opt.ResumeID, Cwd: opt.Workspace, AllowTools: skipPerms || slices.Contains(extra, "--dangerously-skip-permissions")}
 	model, passEffort := spawnModel(opt.Instance, opt.ModelID, opt.Effort)
 	opt.ModelID = model
-	args = append(args, provider.ModelArgs(opt, args)...)
-	if passEffort && opt.Effort != "" && !slices.Contains(args, "--effort") {
-		args = append(args, "--effort", opt.Effort)
+	if m := provider.ModelArgs(opt, nil); len(m) == 2 && m[0] == "--model" {
+		plan.Model = m[1]
 	}
-	if opt.ResumeID != "" {
-		args = append(args, "--conversation", opt.ResumeID)
+	if passEffort && opt.Effort != "" {
+		plan.Effort = opt.Effort
 	}
-	return args
+	return args, plan
 }
 
-// Spawn starts the subprocess.
+// Spawn starts `agy acp` and the adapter between it and wick.
 func (s Spawner) Spawn(ctx context.Context, opt provider.SpawnOptions) (provider.Process, error) {
 	bin := provider.SpawnBinary(s.Binary, s.BinaryFn)
 	if bin == "" {
@@ -82,7 +80,7 @@ func (s Spawner) Spawn(ctx context.Context, opt provider.SpawnOptions) (provider
 	bin = resolved
 
 	extra := append(append([]string{}, s.ExtraArgs...), opt.ExtraArgs...)
-	args := buildArgs(opt, s.SkipPermissions, extra)
+	args, plan := buildArgs(opt, s.SkipPermissions, extra)
 
 	execBin, execArgs, scopeUnit := opt.MemGuard.Wrap(bin, args, "agy", opt.SpawnSeq)
 
@@ -90,10 +88,11 @@ func (s Spawner) Spawn(ctx context.Context, opt provider.SpawnOptions) (provider
 	cmd.Dir = opt.Workspace
 	cmd.Env = append(envscrub.ScrubOSEnv(), opt.ExtraEnv...)
 	if endpoint := mcpEndpointFromEnv(); endpoint != "" && s.MCPToken != "" {
-		if err := ensureMCPEntry(homeFor(cmd.Env), endpoint); err != nil {
-			log.Warn().Err(err).Msg("agents.spawn: agy wick MCP entry not written; the agent runs without wick tools")
-		} else {
-			cmd.Env = append(cmd.Env, mcpTokenEnvVar+"="+s.MCPToken)
+		plan.MCPURL, plan.MCPToken = endpoint, s.MCPToken
+		// The old user-level entry sent a literal "${WICK_MCP_TOKEN}" and
+		// only ever got 401: drop it so agy stops dialing it.
+		if err := removeLegacyMCPEntry(homeFor(cmd.Env)); err != nil {
+			log.Warn().Err(err).Msg("agents.spawn: agy legacy wick MCP entry not removed")
 		}
 	}
 	hideConsole(cmd)
@@ -101,13 +100,13 @@ func (s Spawner) Spawn(ctx context.Context, opt provider.SpawnOptions) (provider
 
 	addedEnv := provider.MaskSpawnEnv(opt.ExtraEnv)
 
-	stdin, err := cmd.StdinPipe()
+	agyIn, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("stdin pipe: %w", err)
 	}
-	stdout, err := cmd.StdoutPipe()
+	agyOut, err := cmd.StdoutPipe()
 	if err != nil {
-		_ = stdin.Close()
+		_ = agyIn.Close()
 		return nil, fmt.Errorf("stdout pipe: %w", err)
 	}
 	cmd.Stderr = os.Stderr
@@ -117,20 +116,52 @@ func (s Spawner) Spawn(ctx context.Context, opt provider.SpawnOptions) (provider
 		Strs("argv", provider.RedactArgv(args)).
 		Str("cwd", opt.Workspace).
 		Str("resume", opt.ResumeID).
-		Msg("agents.spawn: starting (agy)")
+		Str("model", plan.Model).
+		Bool("wick_mcp", plan.MCPToken != "").
+		Msg("agents.spawn: starting (agy acp)")
 	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
+		_ = agyIn.Close()
 		log.Error().Err(err).Str("bin", bin).Msg("agents.spawn: agy start failed")
 		return nil, fmt.Errorf("start agy: %w", err)
 	}
 	opt.MemGuard.BiasChild(cmd.Process.Pid)
 
-	log.Info().Int("pid", cmd.Process.Pid).Str("bin", bin).
-		Str("scope", scopeUnit).Msg("agents.spawn: started (agy)")
-	return &process{
-		cmd: cmd, stdin: stdin, stdout: stdout, env: addedEnv,
+	wickInR, wickInW := io.Pipe()
+	wickOutR, wickOutW := io.Pipe()
+	p := &process{
+		cmd: cmd, stdin: wickInW, stdout: wickOutR, env: addedEnv,
 		scopeUnit: scopeUnit, realBin: bin, realArgv: args,
-	}, nil
+		adapterDone: make(chan struct{}),
+	}
+	ad := newACPAdapter(plan, agyIn, wickOutW)
+	userLines := queueWick(wickInR)
+	readDone := make(chan struct{})
+	go func() {
+		ad.readAgy(agyOut)
+		close(readDone)
+		// agy is gone (exit, kill): unblock the wait for wick's next line.
+		_ = wickInR.CloseWithError(io.EOF)
+	}()
+	go func() {
+		defer close(p.adapterDone)
+		defer func() { _ = wickOutW.Close() }()
+		if err := ad.open(ctx); err != nil {
+			log.Error().Err(err).Int("pid", cmd.Process.Pid).Msg("agents.spawn: agy acp session not opened")
+			ad.emitError(err.Error())
+			_ = agyIn.Close()
+			_ = wickInR.Close()
+			<-readDone
+			return
+		}
+		ad.serveWick(ctx, userLines)
+		// wick closed its side: let agy finish and exit.
+		_ = agyIn.Close()
+		<-readDone
+	}()
+
+	log.Info().Int("pid", cmd.Process.Pid).Str("bin", bin).
+		Str("scope", scopeUnit).Msg("agents.spawn: started (agy acp)")
+	return p, nil
 }
 
 // MessageEncoder returns the stdin encoder for one agy process. The
@@ -168,13 +199,21 @@ type process struct {
 	scopeUnit string
 	realBin   string
 	realArgv  []string
+	// adapterDone closes once the ACP adapter has written its last line.
+	adapterDone chan struct{}
 }
 
 func (p *process) ScopeUnit() string     { return p.scopeUnit }
 func (p *process) Stdout() io.Reader     { return p.stdout }
 func (p *process) Stdin() io.WriteCloser { return p.stdin }
 func (p *process) Env() []string         { return p.env }
-func (p *process) Wait() error           { return p.cmd.Wait() }
+func (p *process) Wait() error {
+	err := p.cmd.Wait()
+	if p.adapterDone != nil {
+		<-p.adapterDone
+	}
+	return err
+}
 func (p *process) Pid() int {
 	if p.cmd == nil || p.cmd.Process == nil {
 		return 0

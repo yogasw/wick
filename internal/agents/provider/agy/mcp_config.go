@@ -9,12 +9,13 @@ import (
 	"sync"
 )
 
-// mcp_config.go registers wick's own MCP server with agy. agy has no MCP
-// flag and its --settings rejects mcpServers, so the server goes into the
-// user-level ~/.gemini/config/mcp_config.json (the file `agy mcp add`
-// writes). The entry is the same for every spawn: the bearer is a
-// ${WICK_MCP_TOKEN} reference agy expands from the spawn's env, so no
-// token is ever written to disk and concurrent spawns never fight over it.
+// mcp_config.go cleans up after the old way wick registered its MCP
+// server with agy: a user-level ~/.gemini/config/mcp_config.json entry
+// whose bearer was a ${WICK_MCP_TOKEN} reference. agy never expands that
+// reference (it sends the literal text, so wick answers 401), and the file
+// is shared by every agy session while the token is per session. The server
+// now rides on each ACP session instead (acp.go); the stale entry is
+// removed so agy stops dialing it.
 
 const (
 	mcpServerName  = "wick"
@@ -47,45 +48,38 @@ func mcpConfigPath(home string) string {
 	return filepath.Join(home, ".gemini", "config", "mcp_config.json")
 }
 
-// ensureMCPEntry makes the wick entry in home's mcp_config.json point at
-// endpoint, keeping every other server and key as it was. A file it
-// cannot parse is left alone (an error): overwriting it would drop the
-// user's own servers.
-func ensureMCPEntry(home, endpoint string) error {
+// removeLegacyMCPEntry drops the "wick" server from home's mcp_config.json
+// when it is the entry wick used to write (its header names
+// ${WICK_MCP_TOKEN}). Every other server and key stays; a "wick" entry
+// someone wrote by hand stays too. A file it cannot parse is left alone.
+func removeLegacyMCPEntry(home string) error {
 	mcpFileMu.Lock()
 	defer mcpFileMu.Unlock()
 	path := mcpConfigPath(home)
-	doc := map[string]any{}
-	if b, err := os.ReadFile(path); err == nil && len(strings.TrimSpace(string(b))) > 0 {
-		if err := json.Unmarshal(b, &doc); err != nil {
-			return fmt.Errorf("parse %s: %w", path, err)
-		}
-	} else if err != nil && !os.IsNotExist(err) {
-		return err
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) || (err == nil && len(strings.TrimSpace(string(b))) == 0) {
+		return nil
 	}
-	servers, _ := doc["mcpServers"].(map[string]any)
-	if servers == nil {
-		servers = map[string]any{}
-	}
-	want := map[string]any{
-		"serverUrl": endpoint,
-		"headers":   map[string]any{"Authorization": "Bearer ${" + mcpTokenEnvVar + "}"},
-		"disabled":  false,
-	}
-	if cur, ok := servers[mcpServerName]; ok {
-		a, _ := json.Marshal(cur)
-		b, _ := json.Marshal(want)
-		if string(a) == string(b) {
-			return nil
-		}
-	}
-	servers[mcpServerName] = want
-	doc["mcpServers"] = servers
-	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	doc := map[string]any{}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	servers, _ := doc["mcpServers"].(map[string]any)
+	cur, ok := servers[mcpServerName]
+	if !ok {
+		return nil
+	}
+	raw, _ := json.Marshal(cur)
+	if !strings.Contains(string(raw), "${"+mcpTokenEnvVar+"}") {
+		return nil
+	}
+	delete(servers, mcpServerName)
+	doc["mcpServers"] = servers
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
 		return err
 	}
 	tmp := path + ".wick.tmp"

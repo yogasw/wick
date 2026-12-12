@@ -47,8 +47,8 @@ const (
 	// TypeOpencode is sst's opencode (`opencode`). One instance = one data
 	// dir (XDG_DATA_HOME), which is where opencode keeps auth.json.
 	TypeOpencode Type = "opencode"
-	// TypeAgy is Google's Antigravity CLI (`agy`): headless stream-json
-	// in/out, one persistent process per session, resume by conversation id.
+	// TypeAgy is Google's Antigravity CLI (`agy`): driven over ACP (`agy
+	// acp`), one persistent process per session, resume by session id.
 	TypeAgy Type = "agy"
 	// TypeWick is the built-in in-process provider (adk-go engine, no
 	// external CLI). Single-instance: exactly one "wick/wick" — model

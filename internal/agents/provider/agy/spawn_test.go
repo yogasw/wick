@@ -12,21 +12,24 @@ import (
 )
 
 func TestBuildArgs(t *testing.T) {
-	args := buildArgs(provider.SpawnOptions{ResumeID: "conv-1", Effort: "high", ModelID: "gemini-3.8-flash-high"}, true, nil)
-	if slices.Contains(args, "-p") {
-		t.Fatalf("-p would swallow the next flag as a prompt: %v", args)
-	}
-	for _, want := range [][]string{{"--input-format", "stream-json"}, {"--output-format", "stream-json"}, {"--conversation", "conv-1"}, {"--model", "gemini-3.8-flash-high"}} {
-		i := slices.Index(args, want[0])
-		if i < 0 || i+1 >= len(args) || args[i+1] != want[1] {
-			t.Fatalf("missing %v in %v", want, args)
-		}
-	}
-	if !slices.Contains(args, "--dangerously-skip-permissions") || slices.Contains(args, "--effort") {
+	args, plan := buildArgs(provider.SpawnOptions{ResumeID: "conv-1", Effort: "high", ModelID: "model-x-high", Workspace: "/w"}, true, nil)
+	if args[0] != "acp" || !slices.Contains(args, "--dangerously-skip-permissions") {
 		t.Fatalf("args %v", args)
 	}
-	if a := buildArgs(provider.SpawnOptions{}, false, nil); slices.Contains(a, "--dangerously-skip-permissions") || slices.Contains(a, "--conversation") {
-		t.Fatalf("args %v", a)
+	for _, flag := range []string{"-p", "--model", "--effort", "--conversation", "--output-format"} {
+		if slices.Contains(args, flag) {
+			t.Fatalf("%s belongs to the ACP session, not argv: %v", flag, args)
+		}
+	}
+	if plan.ResumeID != "conv-1" || plan.Model != "model-x-high" || plan.Effort != "" || plan.Cwd != "/w" || !plan.AllowTools {
+		t.Fatalf("plan %+v", plan)
+	}
+	a, p := buildArgs(provider.SpawnOptions{}, false, nil)
+	if slices.Contains(a, "--dangerously-skip-permissions") || p.AllowTools || p.ResumeID != "" || p.Model != "" {
+		t.Fatalf("args %v plan %+v", a, p)
+	}
+	if _, p := buildArgs(provider.SpawnOptions{ModelID: "unknown-model", Effort: "low"}, false, nil); p.Effort != "low" {
+		t.Fatalf("a model without levels in its id takes the effort apart: %+v", p)
 	}
 }
 
@@ -53,30 +56,42 @@ func TestMessageEncoder(t *testing.T) {
 	}
 }
 
-func TestEnsureMCPEntryKeepsOtherServers(t *testing.T) {
+func TestRemoveLegacyMCPEntry(t *testing.T) {
 	home := t.TempDir()
 	path := mcpConfigPath(home)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(`{"mcpServers":{"fs":{"command":"x"}},"other":1}`), 0o600); err != nil {
+	legacy := `{"mcpServers":{"fs":{"command":"x"},"wick":{"serverUrl":"http://127.0.0.1:9/mcp","headers":{"Authorization":"Bearer ${WICK_MCP_TOKEN}"}}},"other":1}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureMCPEntry(home, "http://127.0.0.1:9/mcp"); err != nil {
+	if err := removeLegacyMCPEntry(home); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(path)
 	s := string(b)
-	for _, want := range []string{`"fs"`, `"other"`, `"wick"`, `${WICK_MCP_TOKEN}`, `127.0.0.1:9`} {
-		if !strings.Contains(s, want) {
-			t.Fatalf("missing %s in %s", want, s)
-		}
+	if strings.Contains(s, `"wick"`) || !strings.Contains(s, `"fs"`) || !strings.Contains(s, `"other"`) {
+		t.Fatalf("after cleanup: %s", s)
+	}
+	own := `{"mcpServers":{"wick":{"command":"my-own"}}}`
+	if err := os.WriteFile(path, []byte(own), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeLegacyMCPEntry(home); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != own {
+		t.Fatalf("a hand-written wick entry must stay: %s", b)
 	}
 	if err := os.WriteFile(path, []byte(`{broken`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureMCPEntry(home, "http://127.0.0.1:9/mcp"); err == nil {
-		t.Fatal("broken file must not be overwritten")
+	if err := removeLegacyMCPEntry(home); err == nil {
+		t.Fatal("broken file must not be rewritten")
+	}
+	if err := removeLegacyMCPEntry(t.TempDir()); err != nil {
+		t.Fatalf("no file is fine: %v", err)
 	}
 }
 

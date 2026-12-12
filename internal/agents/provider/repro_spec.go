@@ -84,12 +84,15 @@ var reproSpecs = map[Type]ReproSpec{
 		HeadlessPrompt:    PromptStdinStreamJSON,
 		InteractivePrompt: PromptPositional,
 	},
-	// agy/spawn.go: -p + stream-json both ways; resume via --conversation.
+	// agy/spawn.go: `agy acp` (JSON-RPC over stdio, driven by acp.go); the
+	// resume id travels in session/resume, not argv. Dropping `acp` gives
+	// the interactive CLI, which resumes with --conversation. A headless
+	// replay needs an ACP client, so no prompt line is added for it.
 	TypeAgy: {
 		HeadlessFlags:      []string{"-p", "--print", "--prompt"},
 		HeadlessValueFlags: []string{"--input-format", "--output-format"},
+		HeadlessSubcmds:    []string{"acp"},
 		ResumeValueFlags:   []string{"--conversation"},
-		HeadlessPrompt:     PromptStdinStreamJSON,
 		InteractivePrompt:  PromptPositional,
 	},
 	// omp/spawn.go: print mode + json stream; --profile stays (it selects
