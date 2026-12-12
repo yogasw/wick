@@ -647,6 +647,9 @@ func (f *ClaudeFactory) Build(opt FactoryOptions) (BuildResult, error) {
 			if opt.SessionID != "" {
 				env = append(env, gate.SessionEnv+"="+opt.SessionID)
 			}
+			if bypassPerms {
+				env = append(env, gate.BypassEnv+"=1")
+			}
 			return env
 		}(),
 		// claude = persistent stdin (append); codex = one-shot per turn,
