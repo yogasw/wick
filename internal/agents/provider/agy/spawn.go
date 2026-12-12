@@ -57,8 +57,10 @@ func buildArgs(opt provider.SpawnOptions, skipPerms bool, extra []string) []stri
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	args = append(args, extra...)
+	model, passEffort := spawnModel(opt.ModelID, opt.Effort)
+	opt.ModelID = model
 	args = append(args, provider.ModelArgs(opt, args)...)
-	if opt.Effort != "" && !slices.Contains(args, "--effort") {
+	if passEffort && opt.Effort != "" && !slices.Contains(args, "--effort") {
 		args = append(args, "--effort", opt.Effort)
 	}
 	if opt.ResumeID != "" {

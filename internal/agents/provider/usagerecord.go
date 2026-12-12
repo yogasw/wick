@@ -25,7 +25,7 @@ import (
 // (logintty.SupportsUsage answers from here, so the list lives once).
 func UsageSupported(t Type) bool {
 	switch t {
-	case TypeClaude, TypeCodex, TypeOMP, TypeOpencode:
+	case TypeClaude, TypeCodex, TypeOMP, TypeOpencode, TypeAgy:
 		return true
 	}
 	return false

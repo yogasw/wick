@@ -2,9 +2,8 @@ package agy
 
 import "github.com/yogasw/wick/internal/agents/provider"
 
-// agy takes `--effort <id>`; which ids a model accepts varies, and the CLI
-// does not report a default, so none is claimed.
+// agy carries effort in the model id for the models it ships (see
+// variants.go); other models take `--effort <id>`.
 func init() {
-	provider.RegisterEffortResolver(provider.TypeAgy,
-		provider.StaticEffortResolver("agy --effort", "", "low", "medium", "high", "xhigh", "max"))
+	provider.RegisterEffortResolver(provider.TypeAgy, resolveEffort)
 }

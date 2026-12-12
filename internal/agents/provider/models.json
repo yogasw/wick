@@ -46,15 +46,13 @@
       { "id": "gemini-2.5-flash", "desc": "Fast and cost-efficient for everyday tasks", "enabled": false, "updated_at": "2026-10-07T00:00:00Z" }
     ],
     "agy": [
-      { "id": "gemini-4-neon-high", "desc": "Gemini 4 Neon, high effort", "enabled": true, "updated_at": "2026-12-12T00:00:00Z" },
-      { "id": "gemini-4-neon-medium", "desc": "Gemini 4 Neon, medium effort", "enabled": true, "updated_at": "2026-12-12T00:00:00Z" },
-      { "id": "gemini-4-carbon-high", "desc": "Gemini 4 Carbon, high effort", "enabled": true, "updated_at": "2026-12-12T00:00:00Z" },
-      { "id": "gemini-4-hydrogen-high", "desc": "Gemini 4 Hydrogen, high effort", "enabled": true, "updated_at": "2026-12-12T00:00:00Z" },
-      { "id": "gemini-4-argon-high", "desc": "Gemini 4 Argon, high effort", "enabled": true, "updated_at": "2026-12-12T00:00:00Z" },
+      { "id": "gemini-4-hydrogen", "desc": "Gemini 4 Hydrogen (effort low to xhigh)", "enabled": true, "updated_at": "2026-12-12T06:00:00Z" },
+      { "id": "gemini-4-neon", "desc": "Gemini 4 Neon (effort high or medium)", "enabled": true, "updated_at": "2026-12-12T06:00:00Z" },
+      { "id": "gemini-4-carbon", "desc": "Gemini 4 Carbon", "enabled": true, "updated_at": "2026-12-12T06:00:00Z" },
+      { "id": "gemini-4-argon", "desc": "Gemini 4 Argon", "enabled": true, "updated_at": "2026-12-12T06:00:00Z" },
       { "id": "gemini-pro-orchestrator", "desc": "Gemini Pro orchestrator", "enabled": true, "updated_at": "2026-12-12T00:00:00Z" },
-      { "id": "gemini-3.8-flash-high", "desc": "Gemini 3.8 Flash, high effort", "enabled": true, "updated_at": "2026-12-12T00:00:00Z" },
-      { "id": "gemini-3.8-flash-medium", "desc": "Gemini 3.8 Flash, medium effort", "enabled": true, "updated_at": "2026-12-12T00:00:00Z" },
-      { "id": "gemini-3.1-pro-high", "desc": "Gemini 3.1 Pro, high effort", "enabled": true, "updated_at": "2026-12-12T00:00:00Z" }
+      { "id": "gemini-3.8-flash", "desc": "Gemini 3.8 Flash (effort high or medium)", "enabled": true, "updated_at": "2026-12-12T06:00:00Z" },
+      { "id": "gemini-3.1-pro", "desc": "Gemini 3.1 Pro", "enabled": true, "updated_at": "2026-12-12T06:00:00Z" }
     ],
     "omp": [
       { "id": "openai-codex/gpt-5.5", "desc": "ChatGPT subscription (openai-codex) default model", "enabled": true, "updated_at": "2026-09-29T00:00:00Z" },

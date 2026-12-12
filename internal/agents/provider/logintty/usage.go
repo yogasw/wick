@@ -159,6 +159,9 @@ func ReadUsage(t provider.Type, env []string) ([]UsageWindow, error) {
 		// opencode has no usage command; its ChatGPT logins are read
 		// from the same endpoint omp and codex use. See opencode_usage.go.
 		return readOpencodeUsage(env)
+	case provider.TypeAgy:
+		// `agy usage --json`: the share left of each weekly limit.
+		return readAgyUsage(env)
 	default:
 		return nil, ErrUsageUnsupported
 	}
