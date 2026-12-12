@@ -82,23 +82,11 @@ func (s Spawner) Spawn(ctx context.Context, opt provider.SpawnOptions) (provider
 	extra := append(append([]string{}, s.ExtraArgs...), opt.ExtraArgs...)
 	args, plan := buildArgs(opt, s.SkipPermissions, extra)
 
-	env := append(envscrub.ScrubOSEnv(), opt.ExtraEnv...)
-	// agy keeps conversations, memory and caches under one user-level
-	// folder; a wick session gets its own (see sessionDataDir), so agents
-	// and people sharing this host never share agy's recall.
-	dataDir, derr := sessionDataDir(opt.SessionDir, homeFor(env))
-	if derr != nil {
-		log.Warn().Err(derr).Str("session", opt.SessionID).Msg("agents.spawn: agy session data dir not prepared; using the shared one")
-	}
-	if dataDir != "" && !slices.Contains(args, "--gemini-dir") {
-		args = append(args, "--gemini-dir", dataDir)
-	}
-
 	execBin, execArgs, scopeUnit := opt.MemGuard.Wrap(bin, args, "agy", opt.SpawnSeq)
 
 	cmd := safeexec.CommandContext(ctx, execBin, execArgs...)
 	cmd.Dir = opt.Workspace
-	cmd.Env = env
+	cmd.Env = append(envscrub.ScrubOSEnv(), opt.ExtraEnv...)
 	if endpoint := mcpEndpointFromEnv(); endpoint != "" && s.MCPToken != "" {
 		plan.MCPURL, plan.MCPToken = endpoint, s.MCPToken
 		// The old user-level entry sent a literal "${WICK_MCP_TOKEN}" and
@@ -149,7 +137,7 @@ func (s Spawner) Spawn(ctx context.Context, opt provider.SpawnOptions) (provider
 	userLines := queueWick(wickInR)
 	readDone := make(chan struct{})
 	cacheDir := ""
-	if dataDir == "" && plan.MCPToken != "" && plan.MCPName != mcpServerName {
+	if plan.MCPToken != "" && plan.MCPName != mcpServerName {
 		cacheDir = mcpCacheDir(homeFor(cmd.Env), plan.MCPName)
 	}
 	go func() {
