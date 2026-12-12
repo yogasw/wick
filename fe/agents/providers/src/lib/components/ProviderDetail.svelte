@@ -25,6 +25,7 @@
   import { UsageReport } from "@wick-fe/common-ui";
   import ReconnectPanel from "$lib/components/ReconnectPanel.svelte";
   import ManagedBinaryPanel from "$lib/components/ManagedBinaryPanel.svelte";
+  import { MANAGED_BINARY_TYPES } from "$lib/accounts";
   import TerminalPanel from "$lib/components/TerminalPanel.svelte";
   import LiveModelsPanel from "$lib/components/LiveModelsPanel.svelte";
   import IdleCompactCard from "$lib/components/IdleCompactCard.svelte";
@@ -90,7 +91,8 @@
      summary in its header, open state remembered per browser. */
   let liveCount = $state<number | null>(null);
   // Types whose binary wick downloads and switches itself.
-  let managedType = $derived(type === "omp" || type === "opencode");
+  // Types whose binary wick downloads from GitHub releases (managedbin).
+  let managedType = $derived(MANAGED_BINARY_TYPES.has(type));
   // The backend says whether this type has a web terminal (its terminal
   // registry), so a new type needs no change here.
   let hasTerminal = $derived(data?.HasTerminal ?? false);

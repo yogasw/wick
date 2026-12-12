@@ -5,6 +5,9 @@
 
 export const ACCOUNT_ISOLATED = new Set(["omp", "opencode"]);
 
+/* Provider types whose binary wick downloads and updates itself. */
+export const MANAGED_BINARY_TYPES = new Set(["omp", "opencode", "agy", "claude", "codex"]);
+
 /* What one instance holds for an account-isolated type — the hint behind
    the card's info icon. omp pools several accounts in one profile and
    opencode takes extra accounts as extra folders, so "1 instance = 1

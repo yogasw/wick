@@ -24,6 +24,8 @@ import (
 type ManagedBinaryDTO struct {
 	managedbin.Status
 	Enabled bool `json:"enabled"`
+	// AutoUpdate: wick installs + activates each new stable release itself.
+	AutoUpdate bool `json:"auto_update"`
 	// SessionsOnOld counts running processes per non-current version —
 	// "2 sessions still on v18.4.2".
 	SessionsOnOld map[string]int `json:"sessions_on_old,omitempty"`
@@ -38,7 +40,7 @@ func managedDTO(t provider.Type) (ManagedBinaryDTO, error) {
 	if err != nil {
 		return ManagedBinaryDTO{}, err
 	}
-	dto := ManagedBinaryDTO{Status: st, Enabled: provider.ManagedEnabled(t)}
+	dto := ManagedBinaryDTO{Status: st, Enabled: provider.ManagedEnabled(t), AutoUpdate: provider.ManagedAutoUpdate(t)}
 	for _, iv := range st.Installed {
 		if !iv.Current && iv.InUse > 0 {
 			if dto.SessionsOnOld == nil {
@@ -177,6 +179,28 @@ func managedAction(c *tool.Ctx, do func(provider.Type, string) error) {
 		return
 	}
 	provider.InvalidateProbeCache("", "")
+	dto, err := managedDTO(t)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, dto)
+}
+
+// apiManagedBinaryAutoUpdate: POST …/{type}/auto-update?on=true|false.
+func apiManagedBinaryAutoUpdate(c *tool.Ctx) {
+	if notReady(c) || !requireProviderAdmin(c) {
+		return
+	}
+	t, ok := managedTypeParam(c)
+	if !ok {
+		return
+	}
+	on := strings.TrimSpace(c.Query("on")) == "true"
+	if err := provider.SetManagedAutoUpdate(t, on); err != nil {
+		c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
 	dto, err := managedDTO(t)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})

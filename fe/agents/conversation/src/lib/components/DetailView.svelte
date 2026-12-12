@@ -856,7 +856,9 @@
   });
   // Toolbar dropdowns for the shared Composer (same look as the new-session page).
   const providerSelect = $derived({
-    options: providerOptions.map((p) => ({
+    // Only providers that can run here (binary found); the one this session
+    // already uses stays listed even when it is not.
+    options: providerOptions.filter((p) => p.ready !== false || (activeProvider && normKey(activeProvider) === `${p.type}/${p.name}`)).map((p) => ({
       label: p.name && p.name !== p.type ? `${p.type} · ${p.name}` : p.type,
       value: `${p.type}/${p.name}`,
       badge: p.usesAIRouter ? "AI Router" : undefined,

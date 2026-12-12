@@ -638,10 +638,14 @@ describe("ProviderDetail - layout", () => {
 
 describe("ProviderDetail - Binary section", () => {
   it("non-managed type: one Binary section, path + version rows, no managed rows", async () => {
-    render(ProviderDetail, { props: defaultProps });
+    const d = makeDetail();
+    d.Instance = { ...d.Instance, Type: "gemini", Name: "gemini" };
+    d.Path = "/usr/bin/gemini";
+    vi.mocked(api.apiGetProviderDetail).mockResolvedValue(d);
+    render(ProviderDetail, { props: { ...defaultProps, type: "gemini", name: "gemini" } });
     const sec = await screen.findByTestId("section-binary");
     expect(sec.textContent).toContain("Resolved path");
-    expect(sec.textContent).toContain("/usr/bin/claude");
+    expect(sec.textContent).toContain("/usr/bin/gemini");
     expect(sec.textContent).not.toContain("managed by wick");
     expect(screen.queryByTestId("managed-binary-panel")).toBeNull();
   });
@@ -696,10 +700,10 @@ describe("ProviderDetail - Terminal section", () => {
     expect(await screen.findByTestId("section-terminal")).toBeTruthy();
   });
 
-  it("claude: no managed pill on the Binary section", async () => {
+  it("claude: the Binary section is wick-managed", async () => {
     render(ProviderDetail, { props: defaultProps });
     await screen.findByTestId("section-terminal");
-    expect(screen.getByTestId("section-binary").textContent).not.toContain("managed by wick");
+    expect(screen.getByTestId("section-binary").textContent).toContain("managed by wick");
   });
 
   it("hides the Terminal section from a non-admin", async () => {

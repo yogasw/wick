@@ -45,12 +45,20 @@ type VersionContract struct {
 // MatchesTag reports whether a parsed version is the release tag
 // ("v18.4.3" ↔ "18.4.3").
 func MatchesTag(tag, version string) bool {
-	t := strings.TrimPrefix(strings.TrimSpace(tag), "v")
+	t := TagVersion(tag)
 	return t != "" && t == strings.TrimSpace(version)
 }
 
-// TagVersion is the bare version of a release tag.
-func TagVersion(tag string) string { return strings.TrimPrefix(strings.TrimSpace(tag), "v") }
+// TagVersion is the bare version of a release tag: "v18.4.3" and
+// "rust-v0.177.3" both give the semver inside; a tag with none is only
+// stripped of a leading "v".
+func TagVersion(tag string) string {
+	t := strings.TrimSpace(tag)
+	if m := semverRe.FindString(t); m != "" {
+		return m
+	}
+	return strings.TrimPrefix(t, "v")
+}
 
 var semverRe = regexp.MustCompile(`\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.\-]+)?`)
 

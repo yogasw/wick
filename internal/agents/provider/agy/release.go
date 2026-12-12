@@ -1,14 +1,8 @@
 package agy
 
 import (
-	"archive/tar"
-	"archive/zip"
-	"compress/gzip"
 	"context"
-	"errors"
 	"fmt"
-	"io"
-	"os"
 	"path"
 
 	"github.com/yogasw/wick/internal/agents/provider/managedbin"
@@ -27,14 +21,6 @@ type releaseSource struct{}
 
 func (releaseSource) Binary() string { return "agy" }
 func (releaseSource) Repo() string   { return "google-antigravity/antigravity-cli" }
-
-// member is the executable's name inside the archive.
-func member(h managedbin.Host) string {
-	if h.OS == "windows" {
-		return "antigravity.exe"
-	}
-	return "antigravity"
-}
 
 func assetName(h managedbin.Host) (string, error) {
 	if h.Arch != "x64" && h.Arch != "arm64" {
@@ -70,88 +56,12 @@ func (releaseSource) PickAsset(h managedbin.Host, assets []managedbin.Asset) (ma
 
 // Unpack extracts the antigravity executable from the tar.gz / zip.
 func (releaseSource) Unpack(downloaded, dest string) error {
-	f, err := os.Open(downloaded)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	var head [2]byte
-	if _, err := io.ReadFull(f, head[:]); err != nil {
-		return err
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	if head[0] == 0x1f && head[1] == 0x8b {
-		return untarMember(f, dest)
-	}
-	if head[0] == 'P' && head[1] == 'K' {
-		st, err := f.Stat()
-		if err != nil {
-			return err
-		}
-		return unzipMember(f, st.Size(), dest)
-	}
-	return errors.New("unknown archive format")
+	return managedbin.UnpackMember(downloaded, dest, isMember)
 }
 
 func isMember(name string) bool {
 	b := path.Base(name)
 	return b == "antigravity" || b == "antigravity.exe" || b == "agy" || b == "agy.exe"
-}
-
-func writeMember(r io.Reader, dest string) error {
-	out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o700)
-	if err != nil {
-		return err
-	}
-	n, err := io.Copy(out, io.LimitReader(r, managedbin.MaxDownloadBytes+1))
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil && n > managedbin.MaxDownloadBytes {
-		err = errors.New("archive member exceeds the size limit")
-	}
-	return err
-}
-
-func untarMember(r io.Reader, dest string) error {
-	gz, err := gzip.NewReader(r)
-	if err != nil {
-		return err
-	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			return errors.New("archive has no antigravity executable")
-		}
-		if err != nil {
-			return err
-		}
-		if hdr.Typeflag == tar.TypeReg && isMember(hdr.Name) {
-			return writeMember(tr, dest)
-		}
-	}
-}
-
-func unzipMember(r io.ReaderAt, size int64, dest string) error {
-	zr, err := zip.NewReader(r, size)
-	if err != nil {
-		return err
-	}
-	for _, zf := range zr.File {
-		if !zf.FileInfo().IsDir() && isMember(zf.Name) {
-			rc, err := zf.Open()
-			if err != nil {
-				return err
-			}
-			defer rc.Close()
-			return writeMember(rc, dest)
-		}
-	}
-	return errors.New("archive has no antigravity executable")
 }
 
 // CrossCheck: the release ships no checksum file; the GitHub API digest

@@ -86,7 +86,11 @@ type Instance struct {
 	// when empty) and passes the pick to the CLI via --model on spawn. See
 	// modelseed.go + the cli-provider-model-picker plan. Ignored by wick.
 	ModelSelect bool
-	Models      []ModelEntry
+	// DefaultModel / DefaultEffort apply when the session and its project
+	// left model / effort unset (factory fallback). "" = the CLI's own.
+	DefaultModel  string
+	DefaultEffort string
+	Models        []ModelEntry
 
 	// LiveModels (omp/opencode only): offer the CLI's own model list,
 	// cached ~10 min and narrowed by LiveModelFilter, in place of Models.
@@ -1093,6 +1097,8 @@ func mergeWithDefaults(c userconfig.ProvidersConfig) []Instance {
 				Env:               raw.Env,
 				Disabled:          raw.Disabled,
 				ModelSelect:       raw.ModelSelect,
+				DefaultModel:      raw.DefaultModel,
+				DefaultEffort:     raw.DefaultEffort,
 				Models:            modelsFromUser(raw.Models),
 				Hooks:             hooksFromUser(raw.Hooks),
 				Storage:           storageFromUser(raw.Storage),
@@ -1190,6 +1196,8 @@ func toUserInstance(ins Instance) userconfig.ProviderInstance {
 		ExtraArgs:         ins.ExtraArgs,
 		Env:               ins.Env,
 		ModelSelect:       ins.ModelSelect,
+		DefaultModel:      ins.DefaultModel,
+		DefaultEffort:     ins.DefaultEffort,
 		Models:            modelsToUser(ins.Models),
 		Hooks:             hooksToUser(ins.Hooks),
 		Storage:           storageToUser(ins.Storage),

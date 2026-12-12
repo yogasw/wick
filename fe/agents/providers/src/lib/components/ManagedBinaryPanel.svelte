@@ -20,6 +20,7 @@
     apiManagedRemove,
     apiManagedCheck,
     apiManagedVerify,
+    apiManagedAutoUpdate,
     CheckTooSoonError,
     isRunning,
     jobLabel,
@@ -129,6 +130,10 @@
   const activate = (v: string) => act("act-" + v, async () => { await apiManagedActivate(base, type, v); toastOk(`${type} v${v} is now active`); });
   const remove = (v: string) => act("rm-" + v, async () => { await apiManagedRemove(base, type, v); toastOk(`Removed ${type} v${v}`); });
   const check = () => act("check", () => apiManagedCheck(base, type));
+  const setAuto = (on: boolean) => act("auto", async () => {
+    await apiManagedAutoUpdate(base, type, on);
+    toastOk(on ? `${type}: new releases install automatically` : `${type}: auto-update off`);
+  });
   const verify = () => act("verify", async () => { verifyOut = await apiManagedVerify(base, type); });
 
   const job = $derived(data && isRunning(data.job) ? data.job : null);
@@ -209,6 +214,13 @@
           <span data-testid="managed-sessions-old" class="text-black-800 dark:text-black-600">{note}</span>
         {/if}
       </div>
+    {/if}
+    {#if !compact && data.current}
+      <label data-testid="managed-auto-update" class="flex items-center gap-2 text-xs text-black-900 dark:text-white-100 cursor-pointer select-none">
+        <input type="checkbox" class="accent-pos-400" checked={data.autoUpdate} disabled={locked} onchange={(e) => setAuto((e.currentTarget as HTMLInputElement).checked)} />
+        Auto-update to the latest release
+        <span class="text-black-700 dark:text-black-600">· older versions stay below for rollback</span>
+      </label>
     {/if}
     {#if data.currentPath && !compact && !embedded}
       <p class="font-mono text-[11px] text-black-700 dark:text-black-600 break-all">{data.currentPath}</p>

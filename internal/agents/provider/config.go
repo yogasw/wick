@@ -34,6 +34,12 @@ type CLIModelConfig struct {
 	Models      string `wick:"key=models;kvlist=id|desc;group=Model selection;visible_when=model_select:true;desc=Models the picker offers (id/alias + short description). Empty = this provider's built-in defaults."`
 }
 
+// InstanceDefaultsConfig is the per-instance fallback model and effort.
+type InstanceDefaultsConfig struct {
+	DefaultModel  string `wick:"key=default_model;group=Defaults|Used when a session and its project did not pick one.;desc=Model id passed as --model by default (e.g. sonnet, gpt-5.5, gemini-3.8-flash-high). Empty = the CLI's own default."`
+	DefaultEffort string `wick:"key=default_effort;group=Defaults;desc=Reasoning effort by default (low, medium, high, xhigh, max — whatever this CLI accepts). Empty = the CLI's own default."`
+}
+
 // AccountCLIConfig is the omp/opencode-only section: extra MCP servers.
 type AccountCLIConfig struct {
 	ExtraMCPServers string `wick:"key=extra_mcp_servers;textarea;desc=Extra MCP servers for this instance, JSON in mcpServers shape — e.g. {\"github\": {\"type\": \"http\", \"url\": \"https://…\", \"headers\": {\"Authorization\": \"Bearer ${GITHUB_TOKEN}\"}}}. Merged next to wick's own server (the name \"wick\" is reserved). Secrets must be ${VAR} references to the Env above, never plaintext. MCP from the host (~/.claude.json, ~/.cursor, project opencode.json, …) is NOT loaded — only wick + these."`
@@ -171,6 +177,12 @@ func SeedInstanceConfig(ins Instance) []pkgentity.Config {
 		})...)
 	}
 	rows = append(rows, pkgentity.StructToConfigs(StripTagsConfig{StripTags: ins.StripTags})...)
+	if ins.Type != TypeWick {
+		rows = append(rows, pkgentity.StructToConfigs(InstanceDefaultsConfig{
+			DefaultModel:  ins.DefaultModel,
+			DefaultEffort: ins.DefaultEffort,
+		})...)
+	}
 	// CLI model picker — claude/codex/gemini only (wick uses WickModels).
 	if ins.Type != TypeWick {
 		rows = append(rows, pkgentity.StructToConfigs(CLIModelConfig{
@@ -192,6 +204,10 @@ func ApplyInstanceConfigKey(ins *Instance, key, value string) {
 			ins.CodexConfig = &CodexConfig{}
 		}
 		ins.CodexConfig.SandboxMode = CodexSandboxMode(strings.TrimSpace(value))
+	case "default_model":
+		ins.DefaultModel = strings.TrimSpace(value)
+	case "default_effort":
+		ins.DefaultEffort = strings.TrimSpace(value)
 	case "binary":
 		ins.Binary = strings.TrimSpace(value)
 	case "extra_args":

@@ -590,6 +590,7 @@ func Register(r tool.Router) {
 	r.POST("/api/managed-binaries/{type}/activate", apiManagedBinaryActivate)
 	r.POST("/api/managed-binaries/{type}/remove", apiManagedBinaryRemove)
 	r.POST("/api/managed-binaries/{type}/verify", apiManagedBinaryVerify)
+	r.POST("/api/managed-binaries/{type}/auto-update", apiManagedBinaryAutoUpdate)
 	r.GET("/api/providers/storage", apiProvidersStorage)
 	// Token ledger: fleet-wide report, and one provider's slice of it.
 	r.GET("/api/providers/usage", apiUsageReport)
@@ -3375,6 +3376,7 @@ func providerOptionsJSON(c *tool.Ctx) {
 		Type         string  `json:"type"`
 		Name         string  `json:"name"`
 		Version      string  `json:"version"`
+		Ready        bool    `json:"ready"`
 		UsesAIRouter bool    `json:"uses_airouter"`
 		Models       []model `json:"models,omitempty"`
 		// Capability-chip settings — wick-scoped, so they ride on the wick
@@ -3398,7 +3400,7 @@ func providerOptionsJSON(c *tool.Ctx) {
 		for _, m := range p.Models {
 			models = append(models, model{ID: m.ID, Label: m.Label, Default: m.Default, Desc: m.Desc, Live: m.Live, Caps: m.Caps})
 		}
-		o := option{Type: p.Type, Name: p.Name, Version: p.Version, UsesAIRouter: p.UsesAIRouter, Models: models}
+		o := option{Type: p.Type, Name: p.Name, Version: p.Version, Ready: p.Ready, UsesAIRouter: p.UsesAIRouter, Models: models}
 		if !p.ModelsAt.IsZero() {
 			o.FetchedAt, o.Source = p.ModelsAt.UTC().Format(time.RFC3339), p.ModelsSource
 			o.CanRefresh = canManageProvider(c, provider.Type(p.Type), p.Name)

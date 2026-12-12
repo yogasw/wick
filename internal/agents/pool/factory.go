@@ -625,10 +625,11 @@ func (f *ClaudeFactory) Build(opt FactoryOptions) (BuildResult, error) {
 		}(),
 		MaxTurns:       opt.MaxTurns,
 		ThinkingTokens: opt.ThinkingTokens,
-		Effort:         opt.Effort,
-		ModelID:        opt.ModelID,
-		StripTags:      provider.StripTagList(resolvedIns.StripTags),
-		MemGuard:       memGuard,
+		// The instance defaults fill what the session and project left unset.
+		Effort:    firstNonEmpty(opt.Effort, resolvedIns.DefaultEffort),
+		ModelID:   firstNonEmpty(opt.ModelID, resolvedIns.DefaultModel),
+		StripTags: provider.StripTagList(resolvedIns.StripTags),
+		MemGuard:  memGuard,
 		// Only applied when the guard is on: a tool ceiling without a mode
 		// would limit commands the operator never asked to limit.
 		ToolMemoryMaxMB: func() int {
@@ -1250,4 +1251,14 @@ func (f *ClaudeFactory) pathGuardSpec(opt FactoryOptions, allow string) gate.Pat
 		spec.Allow = append(spec.Allow, real(path))
 	}
 	return spec
+}
+
+// firstNonEmpty returns the first non-blank value, "" when all are blank.
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }

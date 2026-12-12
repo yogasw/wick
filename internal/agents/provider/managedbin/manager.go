@@ -33,6 +33,10 @@ type Manager struct {
 	InUse func(versionsDir string) map[string]int
 	// Enabled gates the background release check per type. nil = all.
 	Enabled func(typ string) bool
+	// AutoUpdate reports whether a newer stable release found by the
+	// background check is installed and activated without a click. nil =
+	// never. Only for a type that already has a current version.
+	AutoUpdate func(typ string) bool
 
 	client *client
 	prep   hostPrep
@@ -48,6 +52,9 @@ type Manager struct {
 	snaps       map[string]LatestSnapshot
 	inflight    map[string]chan struct{}
 	forcedAt    map[string]time.Time
+	// autoTried: the last tag auto-update started per type, so a failing
+	// release is attempted once, not every minute.
+	autoTried map[string]string
 }
 
 // New returns a Manager with production defaults (Root must be set).

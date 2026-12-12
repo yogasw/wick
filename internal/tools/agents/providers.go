@@ -1832,6 +1832,7 @@ func providerChoicesCached(ctx context.Context) []view.ProviderChoiceVM {
 			Type:         string(st.Instance.Type),
 			Name:         st.Instance.Name,
 			Version:      st.Version,
+			Ready:        st.PathFound || st.Instance.Type.InProcess(),
 			UsesAIRouter: st.Instance.UseAIRouter,
 			Models:       modelChoicesForList(st.Instance),
 		}

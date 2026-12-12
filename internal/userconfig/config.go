@@ -216,6 +216,10 @@ type ProviderInstance struct {
 	// model, no picker (unchanged behaviour). Ignored by wick (which has
 	// its own WickModels).
 	ModelSelect bool `json:"model_select,omitempty"`
+	// DefaultModel / DefaultEffort are what a spawn on this instance uses
+	// when neither the session nor its project picked one.
+	DefaultModel  string `json:"default_model,omitempty"`
+	DefaultEffort string `json:"default_effort,omitempty"`
 	// Models is the user-curated list of models offered when ModelSelect is
 	// on: each an alias plus an optional description. Empty → the per-type
 	// seed defaults are used. CLIs can't enumerate their own models, so this
@@ -853,6 +857,9 @@ type ManagedBinariesConfig struct {
 type ManagedBinaryType struct {
 	// Enabled nil = default (true for types wick can manage).
 	Enabled *bool `json:"enabled,omitempty"`
+	// AutoUpdate installs and activates each new stable release on its
+	// own (the background release check finds it). nil/false = manual.
+	AutoUpdate *bool `json:"auto_update,omitempty"`
 }
 
 func (c ManagedBinariesConfig) MarshalJSON() ([]byte, error) {

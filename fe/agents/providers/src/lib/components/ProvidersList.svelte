@@ -513,7 +513,7 @@
       await apiCreateProvider({
         type: formType,
         name: formName.trim(),
-        binary: formIsolated && formBinarySource === "managed" ? "" : formBinary.trim(),
+        binary: managedTypes.includes(formType) && formBinarySource === "managed" ? "" : formBinary.trim(),
         extra_args: formExtraArgs.trim(),
         env: formEnv,
         use_airouter: formUseAirouter && airouterSupported,
@@ -1343,7 +1343,7 @@
         </div>
         {#if hostCfg}
         {#if createBinary}
-        {#if formIsolated && managedTypes.includes(formType)}
+        {#if managedTypes.includes(formType)}
           <div class="space-y-2" data-testid="add-binary-source">
             <label for="add-binary-source" class="block text-xs font-medium text-black-800 dark:text-black-600">Binary</label>
             <Select
@@ -1360,7 +1360,7 @@
             {/if}
           </div>
         {/if}
-        {#if !formIsolated || !managedTypes.includes(formType) || formBinarySource === "manual"}
+        {#if !managedTypes.includes(formType) || formBinarySource === "manual"}
           <div>
             <label for="add-provider-binary" class="block text-xs font-medium text-black-800 dark:text-black-600 mb-1">Binary path (optional)</label>
             <input id="add-provider-binary" type="text" bind:value={formBinary} placeholder="leave empty to use PATH lookup" class="w-full rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2 text-sm font-mono text-black-900 dark:text-white-100" />
