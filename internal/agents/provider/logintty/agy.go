@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	provider "github.com/yogasw/wick/internal/agents/provider"
 )
 
 // agyNotLoggedIn is what the CLI logs on every start without a login. A
@@ -20,12 +22,24 @@ const agyAuthedAs = "authenticated successfully as "
 // agyConfigDir is the Antigravity CLI settings folder. The OAuth login
 // itself lives in the OS keyring (or a file it does not document), so the
 // account is read from the CLI's own per-run log instead.
-func agyConfigDir() string {
+func agyConfigDir(env []string) string {
+	if h := envValue(env, provider.AgyHomeEnvKey); h != "" {
+		return filepath.Join(provider.AgyGeminiDir(h), "antigravity-cli")
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
 	}
 	return filepath.Join(home, ".gemini", "antigravity-cli")
+}
+
+// agyHomeEnv points a helper agy run (login, usage: commands without
+// --gemini-dir) at the instance's own folder by giving it that HOME.
+func agyHomeEnv(env []string) []string {
+	if h := envValue(env, provider.AgyHomeEnvKey); h != "" {
+		return append(append([]string{}, env...), "HOME="+h)
+	}
+	return env
 }
 
 // readAgyAccount reads the newest CLI run log: a run without a login says

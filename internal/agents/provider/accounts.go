@@ -239,6 +239,10 @@ func OwnAccountEnv(ins Instance) []string {
 		if d, err := OpencodeDataDir(ins); err == nil {
 			out = append(out, opencodeStoreEnv(d)...)
 		}
+	case TypeAgy:
+		if h, err := EnsureAgyHome(ins); err == nil {
+			out = append(out, AgyHomeEnvKey+"="+h)
+		}
 	}
 	// The binary the probes must exec: the same one spawn resolves
 	// (override → managed current → PATH).

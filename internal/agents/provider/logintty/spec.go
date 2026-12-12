@@ -89,7 +89,7 @@ func ConfigDir(t provider.Type, env []string) string {
 	case provider.TypeOpencode:
 		return opencodeConfigDir(env)
 	case provider.TypeAgy:
-		return agyConfigDir()
+		return agyConfigDir(env)
 	default:
 		return ""
 	}

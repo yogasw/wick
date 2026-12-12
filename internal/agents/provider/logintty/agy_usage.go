@@ -31,7 +31,7 @@ type agyUsageJSON struct {
 
 // agyUsageRunner execs `agy usage --json`. Swapped in tests.
 var agyUsageRunner = func(ctx context.Context, env []string) ([]byte, error) {
-	cmd, release, err := cliCommand(ctx, env, "agy", "usage", "--json")
+	cmd, release, err := cliCommand(ctx, agyHomeEnv(env), "agy", "usage", "--json")
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +57,7 @@ const agyUsageTTL = 2 * time.Minute
 // readAgyUsage maps agy's weekly (and any other) buckets to usage
 // windows. agy reports what is LEFT; wick shows what is used.
 func readAgyUsage(env []string) ([]UsageWindow, error) {
-	key := agyConfigDir() + "|" + envValue(env, "WICK_ACCOUNT_BIN")
+	key := agyConfigDir(env) + "|" + envValue(env, "WICK_ACCOUNT_BIN")
 	agyUsageMu.Lock()
 	if e, ok := agyUsageCache[key]; ok && time.Since(e.at) < agyUsageTTL {
 		agyUsageMu.Unlock()

@@ -81,6 +81,19 @@ func (s Spawner) Spawn(ctx context.Context, opt provider.SpawnOptions) (provider
 
 	extra := append(append([]string{}, s.ExtraArgs...), opt.ExtraArgs...)
 	args, plan := buildArgs(opt, s.SkipPermissions, extra)
+	// One agy folder per provider instance (login, conversations, memory),
+	// like CLAUDE_CONFIG_DIR; sessions of the instance differ by cwd only.
+	agyHome := ""
+	if opt.Instance != nil {
+		h, herr := provider.EnsureAgyHome(*opt.Instance)
+		if herr != nil {
+			log.Warn().Err(herr).Str("instance", opt.Instance.Name).Msg("agents.spawn: agy instance home not prepared")
+		}
+		agyHome = h
+	}
+	if agyHome != "" && !slices.Contains(args, "--gemini-dir") {
+		args = append(args, "--gemini-dir", provider.AgyGeminiDir(agyHome))
+	}
 
 	execBin, execArgs, scopeUnit := opt.MemGuard.Wrap(bin, args, "agy", opt.SpawnSeq)
 
@@ -138,7 +151,11 @@ func (s Spawner) Spawn(ctx context.Context, opt provider.SpawnOptions) (provider
 	readDone := make(chan struct{})
 	cacheDir := ""
 	if plan.MCPToken != "" && plan.MCPName != mcpServerName {
-		cacheDir = mcpCacheDir(homeFor(cmd.Env), plan.MCPName)
+		h := agyHome
+		if h == "" {
+			h = homeFor(cmd.Env)
+		}
+		cacheDir = mcpCacheDir(h, plan.MCPName)
 	}
 	go func() {
 		ad.readAgy(agyOut)
