@@ -38,7 +38,7 @@ func LoginCommand(t provider.Type, extraArgs []string) ([]string, bool) {
 		// and reads the code back, which is what a TTY in a browser tab
 		// needs. Credentials go to the keyring, or a file under HOME when
 		// no keyring is running (headless hosts).
-		return []string{"agy", "login", "--no-browser"}, true
+		return []string{"login", "--no-browser"}, true
 	default:
 		// gemini: TTY login lands in gemini.go later.
 		return nil, false
