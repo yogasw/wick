@@ -3476,7 +3476,7 @@ func providerOptionModelsJSON(c *tool.Ctx) {
 	// `?refresh=1`: the picker's Refresh — the one path that runs the CLI
 	// for an omp/opencode list (guarded, serialized, killed after; see
 	// provider.CachedCLIModels). Provider managers only.
-	if grouped && provider.LiveModelsEnabled(ins) && c.Query("refresh") == "1" {
+	if provider.LiveModelsEnabled(ins) && c.Query("refresh") == "1" {
 		if !requireProviderManage(c, ins.Type, ins.Name) {
 			return
 		}
@@ -3487,7 +3487,7 @@ func providerOptionModelsJSON(c *tool.Ctx) {
 	// "last updated" for the picker / provider page (zero when nothing is
 	// cached yet: the UI says "click Refresh").
 	stamp := map[string]any{}
-	if grouped && provider.LiveModelsEnabled(ins) && canManageProvider(c, ins.Type, ins.Name) {
+	if provider.LiveModelsEnabled(ins) && canManageProvider(c, ins.Type, ins.Name) {
 		stamp["can_refresh"] = true
 	}
 	if provider.LiveModelsEnabled(ins) {

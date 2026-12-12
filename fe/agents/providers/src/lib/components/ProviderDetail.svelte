@@ -1212,7 +1212,7 @@
           <!-- omp/opencode: the list is either what the CLI lists (live,
                filtered) or hand-curated. The live default also drives the
                spawn's --model when a session picked none. -->
-          {#if liveModelsField}
+          {#if liveModelsField && type !== "agy"}
             <div class="inline-flex rounded-lg border border-white-400 dark:border-navy-600 p-0.5" role="radiogroup" aria-label="Model list source" data-testid="model-source-toggle">
               {#each [{ v: "true", l: "Live from CLI" }, { v: "false", l: "Manual" }] as o (o.v)}
                 <button

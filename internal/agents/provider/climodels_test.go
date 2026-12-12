@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -43,5 +44,13 @@ func TestListCLIModelsRunsUnderAccountStore(t *testing.T) {
 	}
 	if _, err := ListCLIModels(context.Background(), Instance{Type: TypeClaude}); err == nil {
 		t.Fatal("claude must be rejected")
+	}
+}
+
+func TestParseAgyModelsFoldsEffortVariants(t *testing.T) {
+	out := "Fetching available models...\nmodel-a-high\tModel A (High)\nmodel-a-xhigh\tModel A (XHigh)\nmodel-a-low\tModel A (Low)\nmodel-b\tModel B\n"
+	got := parseAgyModels([]byte(out))
+	if len(got) != 2 || got[0].ID != "model-a" || got[0].Desc != "Model A" || strings.Join(got[0].Variants, ",") != "high,xhigh,low" || got[1].ID != "model-b" || len(got[1].Variants) != 0 {
+		t.Fatalf("parsed %+v", got)
 	}
 }

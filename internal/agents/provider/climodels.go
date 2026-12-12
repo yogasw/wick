@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/yogasw/wick/internal/pkg/envscrub"
@@ -56,6 +57,8 @@ func ListCLIModels(ctx context.Context, ins Instance) ([]ModelSeed, error) {
 			return models, nil
 		}
 		args = []string{"models"}
+	case TypeAgy:
+		args = []string{"models"}
 	default:
 		return nil, fmt.Errorf("model refresh is not available for %s", ins.Type)
 	}
@@ -72,6 +75,9 @@ func ListCLIModels(ctx context.Context, ins Instance) ([]ModelSeed, error) {
 	}
 	if ins.Type == TypeOMP {
 		return parseOMPModels(out)
+	}
+	if ins.Type == TypeAgy {
+		return parseAgyModels(out), nil
 	}
 	return parseOpencodeModels(out), nil
 }
@@ -121,6 +127,44 @@ func parseOpencodeModels(out []byte) []ModelSeed {
 			continue
 		}
 		seeds = append(seeds, ModelSeed{ID: line})
+	}
+	return seeds
+}
+
+// agyEffortLevels are the suffixes agy puts on a model id for its effort.
+var agyEffortLevels = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+// parseAgyModels reads `agy models` ("<id>\t<label>" per line). agy lists
+// one id per effort ("gemini-4-hydrogen-high"); they fold into one model
+// whose Variants are those levels, in the CLI's order, so the picker shows
+// the model once and the effort slider its levels.
+func parseAgyModels(out []byte) []ModelSeed {
+	var seeds []ModelSeed
+	idx := map[string]int{}
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	for sc.Scan() {
+		id, label, ok := strings.Cut(strings.TrimSpace(sc.Text()), "\t")
+		id = strings.TrimSpace(id)
+		if !ok || id == "" || strings.ContainsAny(id, " /") {
+			continue // banner ("Fetching available models...") or noise
+		}
+		base, level := id, ""
+		if i := strings.LastIndex(id, "-"); i > 0 && slices.Contains(agyEffortLevels, id[i+1:]) {
+			base, level = id[:i], id[i+1:]
+		}
+		desc := strings.TrimSpace(label)
+		if p := strings.LastIndex(desc, " ("); level != "" && p > 0 && strings.HasSuffix(desc, ")") {
+			desc = desc[:p]
+		}
+		i, seen := idx[base]
+		if !seen {
+			i = len(seeds)
+			idx[base] = i
+			seeds = append(seeds, ModelSeed{ID: base, Desc: desc})
+		}
+		if level != "" && !slices.Contains(seeds[i].Variants, level) {
+			seeds[i].Variants = append(seeds[i].Variants, level)
+		}
 	}
 	return seeds
 }

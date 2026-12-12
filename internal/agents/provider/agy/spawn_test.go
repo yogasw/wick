@@ -80,23 +80,33 @@ func TestEnsureMCPEntryKeepsOtherServers(t *testing.T) {
 	}
 }
 
+func liveAgy(t *testing.T) *provider.Instance {
+	t.Helper()
+	ins := &provider.Instance{Type: provider.TypeAgy, Name: "agy-test"}
+	t.Cleanup(provider.SetCLIModelSeedsForTest(*ins,
+		provider.ModelSeed{ID: "model-a", Variants: []string{"high", "xhigh", "medium", "low"}},
+		provider.ModelSeed{ID: "model-plain"},
+	))
+	return ins
+}
+
 func TestSpawnModelJoinsEffortIntoID(t *testing.T) {
+	ins := liveAgy(t)
 	cases := []struct {
 		model, effort, want string
 		pass                bool
 	}{
-		{"gemini-4-neon", "medium", "gemini-4-neon-medium", false},
-		{"gemini-4-neon", "", "gemini-4-neon-high", false},
-		{"gemini-4-neon", "low", "gemini-4-neon-high", false},
-		{"gemini-4-neon-medium", "low", "gemini-4-neon-medium", false}, // an old pin keeps its own level
-		{"gemini-4-neon-medium", "high", "gemini-4-neon-high", false},
-		{"gemini-pro-orchestrator", "high", "gemini-pro-orchestrator", false},
-		{"some-new-model", "high", "some-new-model", true},
-		{"gemini-9-new-high", "low", "gemini-9-new-high", false},
-		{"gemini-4-hydrogen", "xhigh", "gemini-4-hydrogen-xhigh", false},
+		{"model-a", "xhigh", "model-a-xhigh", false},
+		{"model-a", "", "model-a-high", false},
+		{"model-a", "max", "model-a-high", false},
+		{"model-a-medium", "", "model-a-medium", false}, // an older pin keeps its level
+		{"model-a-medium", "low", "model-a-low", false},
+		{"model-plain", "high", "model-plain", false},
+		{"unknown-model", "high", "unknown-model", true},
+		{"unknown-model-high", "low", "unknown-model-high", false},
 	}
 	for _, c := range cases {
-		got, pass := spawnModel(c.model, c.effort)
+		got, pass := spawnModel(ins, c.model, c.effort)
 		if got != c.want || pass != c.pass {
 			t.Errorf("spawnModel(%q,%q) = %q,%v want %q,%v", c.model, c.effort, got, pass, c.want, c.pass)
 		}
@@ -104,11 +114,12 @@ func TestSpawnModelJoinsEffortIntoID(t *testing.T) {
 }
 
 func TestResolveEffortPerModel(t *testing.T) {
-	caps, _ := resolveEffort(t.Context(), provider.Instance{}, "gemini-4-neon")
-	if len(caps.Options) != 2 || caps.Default != "high" {
-		t.Fatalf("neon caps %+v", caps)
+	ins := liveAgy(t)
+	caps, _ := resolveEffort(t.Context(), *ins, "model-a")
+	if len(caps.Options) != 4 || caps.Default != "high" {
+		t.Fatalf("model-a caps %+v", caps)
 	}
-	if caps, _ := resolveEffort(t.Context(), provider.Instance{}, "gemini-pro-orchestrator"); len(caps.Options) != 0 {
-		t.Fatalf("orchestrator offers no effort, got %+v", caps)
+	if caps, _ := resolveEffort(t.Context(), *ins, "model-plain"); len(caps.Options) != 0 {
+		t.Fatalf("a model listed without levels offers none, got %+v", caps)
 	}
 }

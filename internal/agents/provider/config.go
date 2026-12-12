@@ -124,6 +124,15 @@ func SeedInstanceConfig(ins Instance) []pkgentity.Config {
 			LiveModelDefault: ins.LiveModelDefault,
 		})...)
 	}
+	if ins.Type == TypeAgy {
+		// Always live (LiveModelsEnabled): the field only carries the
+		// filter / pinned default the live list panel edits.
+		rows = append(rows, pkgentity.StructToConfigs(LiveCLIModelConfig{
+			LiveModels:       true,
+			LiveModelFilter:  ins.LiveModelFilter,
+			LiveModelDefault: ins.LiveModelDefault,
+		})...)
+	}
 	if ins.Type == TypeOpencode {
 		oc := OpencodeModelConfig{AllowHosted: true}
 		if ins.OpencodeConfig != nil {
