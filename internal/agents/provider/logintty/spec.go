@@ -115,6 +115,8 @@ func ReadAccount(t provider.Type, env []string) Account {
 		return readOMPAccount(env)
 	case provider.TypeOpencode:
 		return readOpencodeAccount(dir)
+	case provider.TypeAgy:
+		return readAgyAccount(dir)
 	}
 	return Account{}
 }

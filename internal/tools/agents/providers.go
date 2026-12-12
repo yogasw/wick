@@ -17,6 +17,7 @@ import (
 	"github.com/yogasw/wick/internal/agents/gate"
 	agentproject "github.com/yogasw/wick/internal/agents/project"
 	"github.com/yogasw/wick/internal/agents/provider"
+	"github.com/yogasw/wick/internal/agents/provider/logintty"
 	"github.com/yogasw/wick/internal/appname"
 	"github.com/yogasw/wick/internal/mcpconfig"
 	"github.com/yogasw/wick/internal/processctl"
@@ -1825,7 +1826,7 @@ func providerChoicesCached(ctx context.Context) []view.ProviderChoiceVM {
 	}
 	out := make([]view.ProviderChoiceVM, 0, len(statuses))
 	for _, st := range statuses {
-		if st.Instance.Disabled {
+		if st.Instance.Disabled || clearlyNotConnected(st.Instance) {
 			continue
 		}
 		vm := view.ProviderChoiceVM{
@@ -1842,6 +1843,30 @@ func providerChoicesCached(ctx context.Context) []view.ProviderChoiceVM {
 		out = append(out, vm)
 	}
 	return out
+}
+
+// clearlyNotConnected is an instance the pickers hide: a CLI whose login
+// is read from local files (no subprocess, so it is cheap here) and that
+// reads as definitely signed out, with no API key or router to fall back
+// on. An unreadable login (Unknown) stays listed.
+func clearlyNotConnected(ins provider.Instance) bool {
+	switch ins.Type {
+	case provider.TypeClaude, provider.TypeCodex, provider.TypeGemini, provider.TypeAgy:
+	default:
+		return false
+	}
+	if ins.UseAIRouter {
+		return false
+	}
+	env := provider.AccountEnv(ins)
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		if strings.HasSuffix(k, "API_KEY") && v != "" {
+			return false
+		}
+	}
+	acc := logintty.ReadAccount(ins.Type, env)
+	return !acc.Connected && !acc.Unknown
 }
 
 // liveModelChoices is an omp/opencode instance's grouped first level (the
