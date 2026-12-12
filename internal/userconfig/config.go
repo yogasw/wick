@@ -305,7 +305,7 @@ type ProviderInstance struct {
 	// from assistant output (provider.StripTagList).
 	StripTags string `json:"strip_tags,omitempty"`
 
-	// AuthFrom (omp/opencode) names another instance of the same type whose
+	// AuthFrom (omp/opencode/agy) names another instance of the same type whose
 	// login this one uses; empty = its own login. See provider/authshare.go.
 	AuthFrom string `json:"auth_from,omitempty"`
 

@@ -133,7 +133,7 @@ type Instance struct {
 	// tags, one per line, removed from assistant output on top of the
 	// built-in ones. See StripTagList.
 	StripTags string
-	// AuthFrom (omp/opencode only) is the name of another instance of the
+	// AuthFrom (omp/opencode/agy only) is the name of another instance of the
 	// same type that owns the login this one uses; empty = its own login.
 	// Profile, config, soul and sessions stay this instance's own. See
 	// authshare.go.

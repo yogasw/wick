@@ -78,7 +78,7 @@ func SupportsAutoRetryModel(t Type) bool { return t == TypeOpencode || t == Type
 // AuthShareConfig is the omp/opencode shared-login section. The FE renders
 // it as a dropdown of the instances this one may take its login from.
 type AuthShareConfig struct {
-	AuthFrom string `wick:"key=auth_from;desc=Use the login of another instance of the same type instead of logging in here. This instance keeps its own profile, config, soul and sessions, only the credentials are shared (omp: wick runs an auth broker for the owner, opencode: auth.json is linked to the owner's). Empty = its own login. The owner cannot itself use another's login."`
+	AuthFrom string `wick:"key=auth_from;desc=Use the login of another instance of the same type instead of logging in here. This instance keeps its own profile, config, soul and sessions, only the credentials are shared (omp: wick runs an auth broker for the owner, opencode: auth.json is linked to the owner's, agy: the token file is linked to the owner's). Empty = its own login. The owner cannot itself use another's login."`
 }
 
 // ExternalSkillsConfig is opencode's host-skill switch (omp has none, so

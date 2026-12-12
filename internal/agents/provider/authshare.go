@@ -22,13 +22,15 @@ import (
 //     rename), so the sharer's auth.json is a symlink to the owner's and
 //     survives a token refresh. There is no cross-process lock: two
 //     instances refreshing a rotating refresh token at once can race.
+//   - agy: the sharer's antigravity-oauth-token is a symlink to the
+//     owner's (agyhome.go); spawn re-links it every time.
 //
 // Reads of the login (account, usage, account list, login TTY) resolve the
 // owner through AccountEnv, so a sharer reports the owner's identity and
 // shares its usage probe.
 
 // SharesAuth reports whether instances of t can use another's login.
-func SharesAuth(t Type) bool { return t == TypeOMP || t == TypeOpencode }
+func SharesAuth(t Type) bool { return t == TypeOMP || t == TypeOpencode || t == TypeAgy }
 
 // findInstance resolves the owner, loadInstances lists every instance;
 // swapped in tests.
@@ -133,6 +135,22 @@ func applyAuthFromChange(all []Instance, ins Instance, prev string) error {
 	}
 	if err := ValidateAuthFrom(all, ins); err != nil {
 		return err
+	}
+	if ins.Type == TypeAgy {
+		if prev != "" {
+			if err := UnlinkAgyAuth(ins); err != nil {
+				return err
+			}
+		}
+		if ins.AuthFrom == "" {
+			return nil
+		}
+		for _, o := range all {
+			if o.Type == ins.Type && o.Name == ins.AuthFrom {
+				return LinkAgyAuth(ins, o)
+			}
+		}
+		return fmt.Errorf("no %s instance named %q", ins.Type, ins.AuthFrom)
 	}
 	if ins.Type != TypeOpencode {
 		return nil

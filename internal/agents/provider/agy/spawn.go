@@ -82,7 +82,8 @@ func (s Spawner) Spawn(ctx context.Context, opt provider.SpawnOptions) (provider
 	extra := append(append([]string{}, s.ExtraArgs...), opt.ExtraArgs...)
 	args, plan := buildArgs(opt, s.SkipPermissions, extra)
 	// One agy folder per provider instance (login, conversations, memory),
-	// like CLAUDE_CONFIG_DIR; sessions of the instance differ by cwd only.
+	// like opencode/omp; brain is shared by every instance and a sharer's
+	// login links to its owner's. Sessions differ by cwd only.
 	agyHome := ""
 	if opt.Instance != nil {
 		h, herr := provider.EnsureAgyHome(*opt.Instance)
@@ -90,6 +91,9 @@ func (s Spawner) Spawn(ctx context.Context, opt provider.SpawnOptions) (provider
 			log.Warn().Err(herr).Str("instance", opt.Instance.Name).Msg("agents.spawn: agy instance home not prepared")
 		}
 		agyHome = h
+		if lerr := provider.EnsureAgyAuthLink(*opt.Instance); lerr != nil {
+			log.Warn().Err(lerr).Str("instance", opt.Instance.Name).Msg("agents.spawn: agy shared login not linked")
+		}
 	}
 	if agyHome != "" && !slices.Contains(args, "--gemini-dir") {
 		args = append(args, "--gemini-dir", provider.AgyGeminiDir(agyHome))
