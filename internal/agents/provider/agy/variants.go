@@ -88,6 +88,11 @@ func resolveEffort(ctx context.Context, ins provider.Instance, modelID string) (
 		base = modelID[:i]
 	}
 	if levels := levelsFor(&ins, base); len(levels) > 0 {
+		// Weakest to strongest, whatever order the list came in.
+		levels = slices.Clone(levels)
+		slices.SortStableFunc(levels, func(a, b string) int {
+			return slices.Index(effortLevels, a) - slices.Index(effortLevels, b)
+		})
 		opts := make([]provider.EffortOption, 0, len(levels))
 		for _, l := range levels {
 			opts = append(opts, provider.EffortOption{ID: l, Label: provider.EffortLabel(l)})

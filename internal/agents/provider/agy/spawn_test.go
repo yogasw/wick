@@ -116,7 +116,7 @@ func TestSpawnModelJoinsEffortIntoID(t *testing.T) {
 func TestResolveEffortPerModel(t *testing.T) {
 	ins := liveAgy(t)
 	caps, _ := resolveEffort(t.Context(), *ins, "model-a")
-	if len(caps.Options) != 4 || caps.Default != "high" {
+	if len(caps.Options) != 4 || caps.Default != "high" || caps.Options[0].ID != "low" || caps.Options[3].ID != "xhigh" {
 		t.Fatalf("model-a caps %+v", caps)
 	}
 	if caps, _ := resolveEffort(t.Context(), *ins, "model-plain"); len(caps.Options) != 0 {

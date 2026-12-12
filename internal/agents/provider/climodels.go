@@ -166,5 +166,12 @@ func parseAgyModels(out []byte) []ModelSeed {
 			seeds[i].Variants = append(seeds[i].Variants, level)
 		}
 	}
+	// agy lists levels in its own order (high, xhigh, medium, low); the
+	// effort slider needs them weakest to strongest.
+	for i := range seeds {
+		slices.SortStableFunc(seeds[i].Variants, func(a, b string) int {
+			return slices.Index(agyEffortLevels, a) - slices.Index(agyEffortLevels, b)
+		})
+	}
 	return seeds
 }
