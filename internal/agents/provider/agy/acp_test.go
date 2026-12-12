@@ -20,6 +20,10 @@ type fakeAgy struct {
 	got     []map[string]any
 	resumeE bool // session/resume fails
 	perm    chan map[string]any
+	// steer: the first prompt stays open until a second one arrives, which
+	// answers the first at once and carries the turn (agy's steering).
+	steer  bool
+	heldID any
 }
 
 func (f *fakeAgy) write(v any) {
@@ -63,6 +67,20 @@ func (f *fakeAgy) run() {
 		case "session/new":
 			reply(map[string]any{"sessionId": "sess-1", "models": map[string]any{"currentModelId": "model-a-high"}})
 		case "session/prompt":
+			if f.steer {
+				if f.heldID == nil {
+					f.heldID = id
+					continue
+				}
+				f.write(map[string]any{"jsonrpc": "2.0", "id": f.heldID, "result": map[string]any{"stopReason": "end_turn"}})
+				f.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "m1", "name": "call_mcp_tool", "status": "in_progress",
+					"rawInput": map[string]any{"ServerName": "wick", "ToolName": "wick_list", "Arguments": map[string]any{"q": "slack"}}})
+				f.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "m1", "name": "call_mcp_tool", "status": "completed",
+					"rawOutput": `{"connectors":["slack"]}`})
+				f.update(map[string]any{"sessionUpdate": "agent_message_chunk", "messageId": "s9", "content": map[string]any{"type": "text", "text": "both"}})
+				reply(map[string]any{"stopReason": "end_turn", "usage": map[string]any{"inputTokens": 7, "outputTokens": 1, "totalTokens": 8}})
+				continue
+			}
 			f.update(map[string]any{"sessionUpdate": "agent_thought_chunk", "messageId": "t1", "content": map[string]any{"type": "text", "text": "hmm"}})
 			f.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "c1", "name": "run_command", "status": "in_progress",
 				"rawInput": map[string]any{"CommandLine": "echo hi"}})
@@ -105,13 +123,13 @@ type harness struct {
 	done   chan struct{}
 }
 
-func startAdapter(t *testing.T, plan acpPlan, resumeFails bool) *harness {
+func startAdapter(t *testing.T, plan acpPlan, resumeFails bool, steer ...bool) *harness {
 	t.Helper()
 	toAgyR, toAgyW := io.Pipe()
 	fromAgyR, fromAgyW := io.Pipe()
 	wickInR, wickInW := io.Pipe()
 	wickOutR, wickOutW := io.Pipe()
-	f := &fakeAgy{t: t, in: toAgyR, out: fromAgyW, resumeE: resumeFails, perm: make(chan map[string]any, 4)}
+	f := &fakeAgy{t: t, in: toAgyR, out: fromAgyW, resumeE: resumeFails, perm: make(chan map[string]any, 4), steer: len(steer) > 0 && steer[0]}
 	go f.run()
 	ad := newACPAdapter(plan, toAgyW, wickOutW)
 	userLines := queueWick(wickInR)
@@ -303,4 +321,53 @@ func TestACPAdapterResumesConversation(t *testing.T) {
 func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// A message sent while a prompt runs steers it: one turn, one result, and
+// it comes only after the last prompt is answered.
+func TestACPAdapterSteersMidTurnMessages(t *testing.T) {
+	h := startAdapter(t, acpPlan{Cwd: "/w"}, false, true)
+	h.until(t, "init")
+	for _, m := range []string{"first", "second"} {
+		if _, err := h.wickIn.Write([]byte(EncodeUser(m) + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := h.until(t, "result")
+	var tool map[string]any
+	for _, l := range lines {
+		if su, _ := l["step_update"].(map[string]any); su != nil && su["step_type"] == "tool" && su["state"] == "DONE" {
+			tool = su
+		}
+	}
+	if tool == nil || tool["tool_name"] != "mcp__wick__wick_list" {
+		t.Fatalf("MCP call not renamed: %v", tool)
+	}
+	info := tool["tool_info"].(map[string]any)
+	if mustJSON(info["parameters"]) != `{"q":"slack"}` || info["output"] != `{"connectors":["slack"]}` {
+		t.Fatalf("MCP call input/output: %v", info)
+	}
+	res := lines[len(lines)-1]["result"].(map[string]any)
+	if res["status"] != "SUCCESS" || res["usage"].(map[string]any)["input_tokens"] != float64(7) {
+		t.Fatalf("result %v", res)
+	}
+	select {
+	case extra := <-h.lines:
+		if extra["event"] == "result" {
+			t.Fatalf("a second result for one turn: %v", extra)
+		}
+	case <-time.After(300 * time.Millisecond):
+	}
+	_ = h.wickIn.Close()
+	<-h.done
+}
+
+func TestMCPCallRename(t *testing.T) {
+	name, in, ok := mcpCall("call_mcp_tool", json.RawMessage(`{"ServerName":"wick","ToolName":"wick_get","Arguments":null}`))
+	if !ok || name != "mcp__wick__wick_get" || string(in) != `{}` {
+		t.Fatalf("got %q %s %v", name, in, ok)
+	}
+	if _, _, ok := mcpCall("run_command", json.RawMessage(`{}`)); ok {
+		t.Fatal("other tools stay as they are")
+	}
 }

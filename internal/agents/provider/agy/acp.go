@@ -73,7 +73,14 @@ type acpAdapter struct {
 	tools  map[string]acpTool
 	nstep  int
 
-	usage acpCumulative
+	usageMu sync.Mutex
+	usage   acpCumulative
+}
+
+func (a *acpAdapter) usageSnapshot() acpCumulative {
+	a.usageMu.Lock()
+	defer a.usageMu.Unlock()
+	return a.usage
 }
 
 type acpTool struct {
@@ -320,16 +327,51 @@ func queueWick(r io.Reader) <-chan string {
 	return ch
 }
 
-// serveWick runs one prompt per user line, in order, emitting a result
-// line after each, until the queue closes.
+// serveWick sends each user line to agy as soon as it arrives, until the
+// queue closes. A line that arrives while a prompt runs steers that turn
+// (agy folds a new session/prompt into the running one and answers the
+// older prompt at once), which is what wick means by a mid-turn send. The
+// result line is held until no prompt is outstanding: a result per prompt
+// would tell wick the turn ended while later messages were still being
+// worked on, and a pool that then stopped the process lost them. The
+// first failed prompt of a turn is the result reported.
 func (a *acpAdapter) serveWick(ctx context.Context, lines <-chan string) {
+	var (
+		mu          sync.Mutex
+		outstanding int
+		failed      map[string]any
+		wg          sync.WaitGroup
+	)
 	for line := range lines {
 		text, ok := userText(line)
 		if !ok {
 			continue
 		}
-		a.prompt(ctx, text)
+		mu.Lock()
+		outstanding++
+		mu.Unlock()
+		wg.Add(1)
+		go func(text string) {
+			defer wg.Done()
+			res := a.prompt(ctx, text)
+			mu.Lock()
+			defer mu.Unlock()
+			outstanding--
+			if failed == nil && res["status"] != "SUCCESS" {
+				failed = res
+			}
+			if outstanding > 0 {
+				return // the turn goes on with a later prompt
+			}
+			if failed != nil {
+				res = failed
+				res["usage"] = a.usageSnapshot()
+			}
+			failed = nil
+			a.emit(map[string]any{"event": "result", "result": res})
+		}(text)
 	}
+	wg.Wait()
 }
 
 // userText pulls the message out of {"event":"user","message":{"content":...}}.
@@ -350,16 +392,17 @@ func userText(line string) (string, bool) {
 	return m.Message.Content, true
 }
 
-func (a *acpAdapter) prompt(ctx context.Context, text string) {
+// prompt runs one session/prompt and returns its stream-json result
+// (cumulative usage); serveWick decides when to emit it.
+func (a *acpAdapter) prompt(ctx context.Context, text string) map[string]any {
 	res, err := a.call(ctx, "session/prompt", map[string]any{
 		"sessionId": a.sessionID,
 		"prompt":    []any{map[string]any{"type": "text", "text": text}},
 	})
 	if err != nil {
-		a.emit(map[string]any{"event": "result", "result": map[string]any{
-			"conversation_id": a.sessionID, "status": "ERROR", "error": err.Error(), "usage": a.usage,
-		}})
-		return
+		return map[string]any{
+			"conversation_id": a.sessionID, "status": "ERROR", "error": err.Error(), "usage": a.usageSnapshot(),
+		}
 	}
 	var r struct {
 		StopReason string `json:"stopReason"`
@@ -372,12 +415,15 @@ func (a *acpAdapter) prompt(ctx context.Context, text string) {
 		} `json:"usage"`
 	}
 	_ = json.Unmarshal(res, &r)
+	a.usageMu.Lock()
 	a.usage.Input += r.Usage.InputTokens
 	a.usage.Output += r.Usage.OutputTokens
 	a.usage.Thinking += r.Usage.ThoughtTokens
 	a.usage.CacheRead += r.Usage.CachedReadTokens
 	a.usage.Total += r.Usage.TotalTokens
-	result := map[string]any{"conversation_id": a.sessionID, "status": "SUCCESS", "usage": a.usage}
+	usage := a.usage
+	a.usageMu.Unlock()
+	result := map[string]any{"conversation_id": a.sessionID, "status": "SUCCESS", "usage": usage}
 	switch r.StopReason {
 	case "", "end_turn", "max_tokens", "max_turn_requests":
 	case "cancelled":
@@ -387,7 +433,7 @@ func (a *acpAdapter) prompt(ctx context.Context, text string) {
 		result["status"] = "REFUSED"
 		result["error"] = "agy refused to continue"
 	}
-	a.emit(map[string]any{"event": "result", "result": result})
+	return result
 }
 
 // stepIndex numbers each message or tool call of the stream, as the
@@ -464,6 +510,9 @@ func (a *acpAdapter) onTool(u acpUpdate, raw json.RawMessage) {
 	if in := firstRaw(u.RawInput, u.Args); len(in) > 0 {
 		t.input = in
 	}
+	if name, in, ok := mcpCall(t.name, t.input); ok {
+		t.name, t.input = name, in
+	}
 	a.tools[u.ToolCallID] = t
 	a.stepMu.Unlock()
 
@@ -503,6 +552,10 @@ func toolOutput(rawOutput, update json.RawMessage) string {
 	if json.Unmarshal(rawOutput, &o) == nil && o.Output != "" {
 		return o.Output
 	}
+	var str string
+	if json.Unmarshal(rawOutput, &str) == nil && str != "" {
+		return str // an MCP tool's raw text
+	}
 	var c struct {
 		Content []struct {
 			Type    string `json:"type"`
@@ -526,6 +579,29 @@ func toolOutput(rawOutput, update json.RawMessage) string {
 		return string(rawOutput)
 	}
 	return ""
+}
+
+// mcpCall rewrites agy's generic MCP tool ("call_mcp_tool" with
+// {ServerName, ToolName, Arguments}) to claude's mcp__<server>__<tool>
+// naming with the arguments as its input, the shape wick renders as a
+// connector call card. Anything else is left as it is.
+func mcpCall(name string, input json.RawMessage) (string, json.RawMessage, bool) {
+	if name != "call_mcp_tool" || len(input) == 0 {
+		return "", nil, false
+	}
+	var c struct {
+		ServerName string          `json:"ServerName"`
+		ToolName   string          `json:"ToolName"`
+		Arguments  json.RawMessage `json:"Arguments"`
+	}
+	if json.Unmarshal(input, &c) != nil || c.ServerName == "" || c.ToolName == "" {
+		return "", nil, false
+	}
+	args := c.Arguments
+	if len(args) == 0 || string(args) == "null" {
+		args = json.RawMessage(`{}`)
+	}
+	return "mcp__" + c.ServerName + "__" + c.ToolName, args, true
 }
 
 func firstNonEmpty(s ...string) string {
