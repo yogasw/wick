@@ -38,6 +38,20 @@ func (r *repo) ListToolTags(ctx context.Context, toolPaths []string) ([]entity.T
 	return rows, nil
 }
 
+// ListAllTags returns every tag row.
+func (r *repo) ListAllTags(ctx context.Context) ([]*entity.Tag, error) {
+	var tags []*entity.Tag
+	err := r.db.WithContext(ctx).Find(&tags).Error
+	return tags, err
+}
+
+// ListLinkedToolPaths returns every tool_path that has at least one tool_tag row.
+func (r *repo) ListLinkedToolPaths(ctx context.Context) ([]string, error) {
+	var paths []string
+	err := r.db.WithContext(ctx).Model(&entity.ToolTag{}).Distinct("tool_path").Pluck("tool_path", &paths).Error
+	return paths, err
+}
+
 // GetTagByName returns the tag with the given name, or gorm.ErrRecordNotFound.
 func (r *repo) GetTagByName(ctx context.Context, name string) (*entity.Tag, error) {
 	var t entity.Tag

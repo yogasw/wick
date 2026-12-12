@@ -3966,6 +3966,8 @@ func NewServer() *Server {
 			return &schedule.CodeOutcome{OK: res.OK, Result: res.Result, Error: res.Error, Logs: res.Logs, Calls: len(res.Calls)}, nil
 		},
 	)
+	// Boot-time tag snapshot ends here: later seeds read the DB.
+	tagsSvc.EndBoot()
 	return &Server{runAsUsable: runAsUsable, scheduleConnExec: scheduleConnExec, scheduleCodeExec: scheduleCodeExec, router: r, configsSvc: configsSvc, authMidd: authMidd, agentsPool: agentsPool, agentsLayout: agentsLayout, syncSessionMeta: syncSessionMeta, resyncSessions: agentsMgr.Registry().ResyncFromDisk, channelReg: channelReg, bgSets: bgSets, db: db, scheduleStore: scheduleStore, gateBin: resolvedGateBin, jobsSvc: jobsSvc, wfMgr: wfMgr, bootGate: bootGate, intakeReady: make(chan struct{}), pluginMgr: pluginMgr, toolPlugins: toolPlugins, servicePlugins: servicePlugins, hostAPI: hostAPISvc, pluginReloader: pluginReloader, verCache: verCache, resourceSampler: resourceSampler, mcpScopedTokens: mcpScopedTokens, teamHub: hub, customConn: customConnSvc}
 }
 
@@ -4159,6 +4161,8 @@ func buildSlackUserTokenMap(ctx context.Context, svc *connectors.Service) map[st
 		log.Warn().Err(err).Msg("buildSlackUserTokenMap: ListByKey failed")
 		return out
 	}
+	type job struct{ connectorID, token string }
+	var jobs []job
 	for _, row := range rows {
 		cfgs := svc.LoadConfigs(row)
 		if strings.TrimSpace(cfgs["auth_mode"]) != "user_token" {
@@ -4168,17 +4172,62 @@ func buildSlackUserTokenMap(ctx context.Context, svc *connectors.Service) map[st
 		if token == "" {
 			continue
 		}
-		userID, err := slackch.AuthTestWithToken(ctx, token)
-		if err != nil {
-			log.Warn().Err(err).Str("connector_id", row.ID).
-				Msg("buildSlackUserTokenMap: auth.test failed for row")
-			continue
-		}
-		out[userID] = token
-		log.Info().Str("user_id", userID).Str("connector_id", row.ID).
-			Msg("slack: user token registered")
+		jobs = append(jobs, job{row.ID, token})
 	}
+	// Every Slack channel instance builds this map at boot, so the same
+	// tokens were checked once per bot, one auth.test at a time. Answers
+	// are memoized briefly per token and the remaining calls run in
+	// parallel; the result is identical.
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for _, j := range jobs {
+		wg.Add(1)
+		go func(j job) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			userID, err := slackUserIDForToken(ctx, j.token)
+			if err != nil {
+				log.Warn().Err(err).Str("connector_id", j.connectorID).
+					Msg("buildSlackUserTokenMap: auth.test failed for row")
+				return
+			}
+			mu.Lock()
+			out[userID] = j.token
+			mu.Unlock()
+			log.Debug().Str("user_id", userID).Str("connector_id", j.connectorID).
+				Msg("slack: user token registered")
+		}(j)
+	}
+	wg.Wait()
 	return out
+}
+
+// slackTokenOwners memoizes auth.test answers per xoxp token. Successes
+// only; a failed token is asked again next time.
+var slackTokenOwners sync.Map // token -> slackTokenOwner
+
+type slackTokenOwner struct {
+	userID string
+	at     time.Time
+}
+
+const slackTokenOwnerTTL = 4 * time.Minute
+
+func slackUserIDForToken(ctx context.Context, token string) (string, error) {
+	if v, ok := slackTokenOwners.Load(token); ok {
+		o := v.(slackTokenOwner)
+		if time.Since(o.at) < slackTokenOwnerTTL {
+			return o.userID, nil
+		}
+	}
+	userID, err := slackch.AuthTestWithToken(ctx, token)
+	if err != nil {
+		return "", err
+	}
+	slackTokenOwners.Store(token, slackTokenOwner{userID: userID, at: time.Now()})
+	return userID, nil
 }
 
 // hostAllowlistHandler rejects requests whose Host header doesn't match

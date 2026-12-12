@@ -6,6 +6,7 @@ import (
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/pkg/tool"
 	"strings"
+	"sync"
 
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
@@ -13,10 +14,62 @@ import (
 
 type Service struct {
 	repo *repo
+
+	// boot is a read-through snapshot used only while the process boots
+	// (see EndBoot). Boot seeds default tags for every tool and connector
+	// instance; against a remote Postgres the per-tag lookups added up to
+	// many seconds. Nil outside boot, so live admin edits are always read
+	// fresh from the DB.
+	bootMu sync.Mutex
+	boot   *bootSnap
+}
+
+type bootSnap struct {
+	byName    map[string]*entity.Tag
+	withLinks map[string]bool
+}
+
+// bootSnapshot returns the boot snapshot, loading it on first use.
+// Nil when boot has ended or the load failed (callers fall back to DB).
+func (s *Service) bootSnapshot(ctx context.Context) *bootSnap {
+	s.bootMu.Lock()
+	defer s.bootMu.Unlock()
+	if s.boot == nil {
+		return nil
+	}
+	if s.boot.byName == nil {
+		tags, err := s.repo.ListAllTags(ctx)
+		if err != nil {
+			s.boot = nil
+			return nil
+		}
+		paths, err := s.repo.ListLinkedToolPaths(ctx)
+		if err != nil {
+			s.boot = nil
+			return nil
+		}
+		s.boot.byName = make(map[string]*entity.Tag, len(tags))
+		for _, t := range tags {
+			s.boot.byName[t.Name] = t
+		}
+		s.boot.withLinks = make(map[string]bool, len(paths))
+		for _, p := range paths {
+			s.boot.withLinks[p] = true
+		}
+	}
+	return s.boot
+}
+
+// EndBoot drops the boot snapshot. Call once boot is done; every later
+// call reads the DB directly.
+func (s *Service) EndBoot() {
+	s.bootMu.Lock()
+	s.boot = nil
+	s.bootMu.Unlock()
 }
 
 func NewService(db *gorm.DB) *Service {
-	return &Service{repo: newRepo(db)}
+	return &Service{repo: newRepo(db), boot: &bootSnap{}}
 }
 
 // GroupTags returns tags that should render as groups on the home page,
@@ -42,13 +95,27 @@ func (s *Service) EnsureToolDefaultTags(ctx context.Context, toolPath string, de
 	if len(defaults) == 0 {
 		return nil
 	}
+	snap := s.bootSnapshot(ctx)
 	tagIDs := make([]string, 0, len(defaults))
 	for _, d := range defaults {
 		name := strings.TrimSpace(d.Name)
 		if name == "" {
 			continue
 		}
-		t, err := s.repo.GetTagByName(ctx, name)
+		var t *entity.Tag
+		var err error
+		if snap != nil {
+			s.bootMu.Lock()
+			if hit, ok := snap.byName[name]; ok {
+				cp := *hit
+				t = &cp
+			} else {
+				err = gorm.ErrRecordNotFound
+			}
+			s.bootMu.Unlock()
+		} else {
+			t, err = s.repo.GetTagByName(ctx, name)
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			t = &entity.Tag{
 				Name:        name,
@@ -59,9 +126,16 @@ func (s *Service) EnsureToolDefaultTags(ctx context.Context, toolPath string, de
 				SortOrder:   d.SortOrder,
 			}
 			if err := s.repo.CreateTag(ctx, t); err != nil {
-				log.Ctx(ctx).Error().Msgf("seed tag %q for %s: %s", name, toolPath, err.Error())
-				continue
+				// Another writer may have created it since the snapshot:
+				// re-read before giving up.
+				if got, gerr := s.repo.GetTagByName(ctx, name); gerr == nil {
+					t = got
+				} else {
+					log.Ctx(ctx).Error().Msgf("seed tag %q for %s: %s", name, toolPath, err.Error())
+					continue
+				}
 			}
+			s.snapPutTag(snap, t)
 		} else if err != nil {
 			log.Ctx(ctx).Error().Msgf("lookup tag %q for %s: %s", name, toolPath, err.Error())
 			continue
@@ -70,6 +144,7 @@ func (s *Service) EnsureToolDefaultTags(ctx context.Context, toolPath string, de
 				log.Ctx(ctx).Error().Msgf("backfill is_system on tag %q: %s", name, err.Error())
 			} else {
 				t.IsSystem = true
+				s.snapPutTag(snap, t)
 			}
 		}
 		tagIDs = append(tagIDs, t.ID)
@@ -77,6 +152,17 @@ func (s *Service) EnsureToolDefaultTags(ctx context.Context, toolPath string, de
 	if len(tagIDs) == 0 {
 		return nil
 	}
+	if snap != nil {
+		s.bootMu.Lock()
+		linked := snap.withLinks[toolPath]
+		s.bootMu.Unlock()
+		if linked {
+			return nil
+		}
+	}
+	// Not linked per snapshot (or no snapshot): confirm against the DB
+	// before writing, so the rule "never re-link a tool that has links"
+	// holds even if another writer linked it meanwhile.
 	hasLinks, err := s.repo.HasToolTags(ctx, toolPath)
 	if err != nil {
 		return err
@@ -89,7 +175,22 @@ func (s *Service) EnsureToolDefaultTags(ctx context.Context, toolPath string, de
 			log.Ctx(ctx).Error().Msgf("link tag %s to %s: %s", id, toolPath, err.Error())
 		}
 	}
+	if snap != nil {
+		s.bootMu.Lock()
+		snap.withLinks[toolPath] = true
+		s.bootMu.Unlock()
+	}
 	return nil
+}
+
+func (s *Service) snapPutTag(snap *bootSnap, t *entity.Tag) {
+	if snap == nil || t == nil {
+		return
+	}
+	cp := *t
+	s.bootMu.Lock()
+	snap.byName[cp.Name] = &cp
+	s.bootMu.Unlock()
 }
 
 // SwapToolTag moves toolPath from the tag named from onto to, for a tool
