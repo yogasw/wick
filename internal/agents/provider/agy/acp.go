@@ -3,10 +3,13 @@ package agy
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,9 +33,12 @@ type acpPlan struct {
 	Model    string // full agy model id, "" = agy's default
 	Effort   string // thought_level, only for models that take it apart from the id
 	Cwd      string
-	// MCPURL / MCPToken register wick's MCP server for this session only.
+	// MCPURL / MCPToken register wick's MCP server for this session only,
+	// under MCPName (unique per wick session: agy caches each server's
+	// tool schemas in a user-level folder named after it).
 	MCPURL   string
 	MCPToken string
+	MCPName  string
 	// AllowTools answers agy's permission requests with "allow"; without it
 	// they are rejected (no human can answer them headless).
 	AllowTools bool
@@ -236,7 +242,7 @@ func (a *acpAdapter) mcpServers() []any {
 		return []any{}
 	}
 	return []any{map[string]any{
-		"type": "http", "name": mcpServerName, "url": a.plan.MCPURL,
+		"type": "http", "name": firstNonEmpty(a.plan.MCPName, mcpServerName), "url": a.plan.MCPURL,
 		"headers": []any{map[string]any{"name": "Authorization", "value": "Bearer " + a.plan.MCPToken}},
 	}}
 }
@@ -601,7 +607,29 @@ func mcpCall(name string, input json.RawMessage) (string, json.RawMessage, bool)
 	if len(args) == 0 || string(args) == "null" {
 		args = json.RawMessage(`{}`)
 	}
-	return "mcp__" + c.ServerName + "__" + c.ToolName, args, true
+	server := c.ServerName
+	if strings.HasPrefix(server, mcpServerName+"_") {
+		server = mcpServerName // this session's wick server, see sessionMCPName
+	}
+	return "mcp__" + server + "__" + c.ToolName, args, true
+}
+
+// sessionMCPName is the name wick's MCP server gets in one wick session's
+// agy: "wick_" + a short hash of the session id. agy caches every server's
+// tool schemas and instructions under ~/.gemini/antigravity-cli/mcp/<name>/,
+// a folder shared by every agy process of the user; one name for all
+// sessions let each connect overwrite the cache the others read.
+func sessionMCPName(sessionID string) string {
+	if sessionID == "" {
+		return mcpServerName
+	}
+	sum := sha256.Sum256([]byte(sessionID))
+	return mcpServerName + "_" + hex.EncodeToString(sum[:])[:10]
+}
+
+// mcpCacheDir is the folder agy keeps a server's schema cache in.
+func mcpCacheDir(home, name string) string {
+	return filepath.Join(home, ".gemini", "antigravity-cli", "mcp", name)
 }
 
 func firstNonEmpty(s ...string) string {

@@ -55,7 +55,7 @@ func buildArgs(opt provider.SpawnOptions, skipPerms bool, extra []string) ([]str
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	args = append(args, extra...)
-	plan := acpPlan{ResumeID: opt.ResumeID, Cwd: opt.Workspace, AllowTools: skipPerms || slices.Contains(extra, "--dangerously-skip-permissions")}
+	plan := acpPlan{ResumeID: opt.ResumeID, Cwd: opt.Workspace, MCPName: sessionMCPName(opt.SessionID), AllowTools: skipPerms || slices.Contains(extra, "--dangerously-skip-permissions")}
 	model, passEffort := spawnModel(opt.Instance, opt.ModelID, opt.Effort)
 	opt.ModelID = model
 	if m := provider.ModelArgs(opt, nil); len(m) == 2 && m[0] == "--model" {
@@ -136,9 +136,18 @@ func (s Spawner) Spawn(ctx context.Context, opt provider.SpawnOptions) (provider
 	ad := newACPAdapter(plan, agyIn, wickOutW)
 	userLines := queueWick(wickInR)
 	readDone := make(chan struct{})
+	cacheDir := ""
+	if plan.MCPToken != "" && plan.MCPName != mcpServerName {
+		cacheDir = mcpCacheDir(homeFor(cmd.Env), plan.MCPName)
+	}
 	go func() {
 		ad.readAgy(agyOut)
 		close(readDone)
+		// The session's schema cache is rebuilt on the next connect; left
+		// behind, one folder per session would pile up.
+		if cacheDir != "" {
+			_ = os.RemoveAll(cacheDir)
+		}
 		// agy is gone (exit, kill): unblock the wait for wick's next line.
 		_ = wickInR.CloseWithError(io.EOF)
 	}()

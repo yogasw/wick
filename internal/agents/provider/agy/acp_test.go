@@ -371,3 +371,17 @@ func TestMCPCallRename(t *testing.T) {
 		t.Fatal("other tools stay as they are")
 	}
 }
+
+func TestSessionMCPName(t *testing.T) {
+	a, b := sessionMCPName("session-a"), sessionMCPName("session-b")
+	if a == b || !strings.HasPrefix(a, "wick_") || len(a) != len("wick_")+10 || a != sessionMCPName("session-a") {
+		t.Fatalf("names %q %q", a, b)
+	}
+	if sessionMCPName("") != "wick" {
+		t.Fatal("no session id keeps the plain name")
+	}
+	name, _, ok := mcpCall("call_mcp_tool", json.RawMessage(`{"ServerName":"`+a+`","ToolName":"wick_list","Arguments":{}}`))
+	if !ok || name != "mcp__wick__wick_list" {
+		t.Fatalf("session server not mapped back to wick: %q", name)
+	}
+}
