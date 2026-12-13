@@ -171,7 +171,8 @@
     ...projects.map((p) => ({ label: `${FOLDER_ICON} ${p.name}`, value: p.id })),
   ]);
   const providerOptions = $derived(
-    providers.map((p) => ({
+    // Only providers that can run here (binary found on this host).
+    providers.filter((p) => p.ready !== false).map((p) => ({
       label: p.name === p.type ? p.type : `${p.type} · ${p.name}`,
       value: providerKey(p),
       badge: p.usesAIRouter ? "AI Router" : undefined,

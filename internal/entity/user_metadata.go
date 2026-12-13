@@ -4,6 +4,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"math"
 	"time"
 )
 
@@ -20,6 +21,11 @@ type UserMetadata struct {
 	// 150 in steps of 5. 0 means the default (UIScaleDefault). Read it
 	// through UIScaleOrDefault.
 	UIScale int `json:"ui_scale,omitempty"`
+
+	// SkinButton is where the person dragged the floating skin button to,
+	// as fractions of the viewport (0..1) so it lands in the same spot on
+	// any screen size. Nil = the default corner. See ValidSkinButton.
+	SkinButton *SkinButtonPos `json:"skin_button,omitempty"`
 
 	// Theme picks the UI color palette. Values are Theme.ID from
 	// internal/pkg/ui/theme.go ("light", "dark", "dracula", …).
@@ -289,4 +295,21 @@ func (m *UserMetadata) Scan(value any) error {
 		return nil
 	}
 	return json.Unmarshal(b, m)
+}
+
+// SkinButtonPos is a point on the viewport as fractions of its width and
+// height, the centre of the floating skin button.
+type SkinButtonPos struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+// ValidSkinButton clamps a dragged position into the viewport, keeping the
+// button a little away from every edge; NaN or infinity give nil (default).
+func ValidSkinButton(x, y float64) *SkinButtonPos {
+	if math.IsNaN(x) || math.IsNaN(y) || math.IsInf(x, 0) || math.IsInf(y, 0) {
+		return nil
+	}
+	clamp := func(v float64) float64 { return math.Max(0.02, math.Min(0.98, v)) }
+	return &SkinButtonPos{X: clamp(x), Y: clamp(y)}
 }

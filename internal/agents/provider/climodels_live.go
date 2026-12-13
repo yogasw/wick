@@ -132,6 +132,10 @@ func cliModelsKey(ins Instance) string {
 
 // LiveModelsEnabled reports whether ins offers its CLI's live model list.
 func LiveModelsEnabled(ins Instance) bool {
+	// agy has no curated list: its CLI is the only source, always live.
+	if ins.Type == TypeAgy {
+		return true
+	}
 	return ins.LiveModels && (ins.Type == TypeOMP || ins.Type == TypeOpencode)
 }
 
@@ -412,6 +416,20 @@ func SetCLIModelsForTest(ins Instance, ids ...string) (restore func()) {
 	for _, id := range ids {
 		seeds = append(seeds, ModelSeed{ID: id})
 	}
+	key := cliModelsKey(ins)
+	cliModelsMu.Lock()
+	cliModelsCache[key] = cliModelsEntry{models: seeds, at: cliModelsNow()}
+	cliModelsMu.Unlock()
+	return func() {
+		cliModelsMu.Lock()
+		delete(cliModelsCache, key)
+		cliModelsMu.Unlock()
+	}
+}
+
+// SetCLIModelSeedsForTest is SetCLIModelsForTest with whole seeds
+// (descriptions, variants). Tests only.
+func SetCLIModelSeedsForTest(ins Instance, seeds ...ModelSeed) (restore func()) {
 	key := cliModelsKey(ins)
 	cliModelsMu.Lock()
 	cliModelsCache[key] = cliModelsEntry{models: seeds, at: cliModelsNow()}

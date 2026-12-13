@@ -137,13 +137,7 @@ func AccountWindows(ws []UsageWindow, account string) (windows []UsageWindow, er
 // can read. Callers use it to skip the probe machinery entirely for
 // types that would only answer ErrUsageUnsupported — no cache entry, no
 // pacing slot, no goroutine for a verdict that is a build constant.
-func SupportsUsage(t provider.Type) bool {
-	switch t {
-	case provider.TypeClaude, provider.TypeCodex, provider.TypeOMP, provider.TypeOpencode:
-		return true
-	}
-	return false
-}
+func SupportsUsage(t provider.Type) bool { return provider.UsageSupported(t) }
 
 // ReadUsage fetches the current rate-limit utilization for one
 // instance using its stored credentials (claude) or the journal it
@@ -165,6 +159,9 @@ func ReadUsage(t provider.Type, env []string) ([]UsageWindow, error) {
 		// opencode has no usage command; its ChatGPT logins are read
 		// from the same endpoint omp and codex use. See opencode_usage.go.
 		return readOpencodeUsage(env)
+	case provider.TypeAgy:
+		// `agy usage --json`: the share left of each weekly limit.
+		return readAgyUsage(env)
 	default:
 		return nil, ErrUsageUnsupported
 	}

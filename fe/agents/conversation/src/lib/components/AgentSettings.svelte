@@ -28,7 +28,8 @@
   import { deleteAlert, canDeleteAgent, type AgentProjectPreview } from "../agentDelete.js";
   import { PERSONA_KIND, PERSONA_UPDATE_FIELDS, improveInput, type PersonaDraft, type PersonaUpdateField } from "../personaGen.js";
   import { MENTION_FROM_OPTIONS, MAX_HOPS_MIN, MAX_HOPS_MAX, clampHops, hopsNote, mentionFromOf } from "../mentionSettings.js";
-  import type { MentionFrom, CaptainCan, CaptainPolicy } from "../api/team.js";
+  import type { MentionFrom, CaptainCan, CaptainPolicy, AdminAccess } from "../api/team.js";
+  import { ADMIN_ACCESS_OPTIONS, ADMIN_ACCESS_NOTE, adminAccessOf } from "../adminAccess.js";
   import { CAPTAIN_CAN_OPTIONS, CAPTAIN_ACCESS_NOTE, MANAGE_AGENTS_NOTE, AUTO_APPROVE_OPTIONS, AUTO_APPROVE_NOTE, FOLDERS_NOTE, captainCanOf, captainPolicyOf, captainBlock } from "../captainSettings.js";
   import { OWNER_ACCESS_HINT, accessToday, makeCaptainWithAccess } from "../captainAccess.js";
   import AccessHistory from "./AccessHistory.svelte";
@@ -64,7 +65,7 @@
     project_id: string; grants: ConnectorGrant[]; include_new_connectors: boolean; access_mode: AccessMode; run_as: "caller" | "owner";
     disabled: boolean; allow_provider_switch: boolean; force_default_provider: boolean; channel_show_teammates: boolean; channel_hide_interim: boolean; stop_after_team_task: boolean; use_global_prompt: boolean; show_in_projects: boolean;
     mention_from: MentionFrom; mention_allow: string[]; max_hops: number; reach_allow: string[];
-    manage_agents: boolean; captain_can: CaptainCan; captain_policy: CaptainPolicy;
+    manage_agents: boolean; captain_can: CaptainCan; captain_policy: CaptainPolicy; admin_access: AdminAccess;
     native_tools: string[]; bash_rules: BashRule[]; disabled_skills: string[];
     suggested_prompts: SuggestedPrompt[];
   };
@@ -78,7 +79,7 @@
       disabled: a.disabled, allow_provider_switch: !!a.allow_provider_switch, force_default_provider: !!a.force_default_provider, channel_show_teammates: a.channel_show_teammates !== false, channel_hide_interim: a.channel_hide_interim !== false, stop_after_team_task: a.stop_after_team_task !== false, use_global_prompt: !!a.use_global_prompt,
       show_in_projects: a.show_in_projects ?? !a.own_project,
       mention_from: mentionFromOf(a.mention_from), mention_allow: [...(a.mention_allow ?? [])], max_hops: clampHops(a.max_hops), reach_allow: [...(a.reach_allow ?? [])],
-      manage_agents: a.manage_agents ?? a.is_captain, captain_can: captainCanOf(a.captain_can), captain_policy: captainPolicyOf(a.captain_policy),
+      manage_agents: a.manage_agents ?? a.is_captain, captain_can: captainCanOf(a.captain_can), captain_policy: captainPolicyOf(a.captain_policy), admin_access: adminAccessOf(a.admin_access),
       native_tools: nativeToolsOf(a.allowed_native_tools), bash_rules: (a.bash_rules ?? []).map((r) => ({ ...r })),
       disabled_skills: [...(a.disabled_skills ?? [])],
       suggested_prompts: (a.suggested_prompts ?? []).map((p) => ({ ...p })),
@@ -349,6 +350,7 @@
     if (d.manage_agents !== (saved.manage_agents ?? saved.is_captain)) p.manage_agents = d.manage_agents;
     if (!sameValue(d.captain_can, captainCanOf(saved.captain_can))) p.captain_can = { ...d.captain_can };
     if (!sameValue(d.captain_policy, captainPolicyOf(saved.captain_policy))) p.captain_policy = { ...d.captain_policy };
+    if (d.admin_access !== adminAccessOf(saved.admin_access)) p.admin_access = d.admin_access;
     if (!sameValue(d.native_tools, nativeToolsOf(saved.allowed_native_tools))) p.allowed_native_tools = [...d.native_tools];
     if (!sameValue(d.bash_rules, saved.bash_rules ?? [])) p.bash_rules = d.bash_rules.map((r) => ({ ...r }));
     if (!sameValue(d.disabled_skills, saved.disabled_skills ?? [])) p.disabled_skills = [...d.disabled_skills];
@@ -712,6 +714,19 @@
       {#if draft.access_mode === "roles"}
         <RolesViewer {base} agentId={agent.id} {catalog} grants={draft.grants} captainHandle={agents.find((a) => a.is_captain)?.handle ?? "captain"} />
       {/if}
+      <h3 class="mb-1.5 mt-5 text-sm font-semibold text-black-900 dark:text-white-100">Admin access</h3>
+      <p class="mb-2 text-xs text-black-800 dark:text-black-600">{ADMIN_ACCESS_NOTE}</p>
+      <div class="space-y-2" role="radiogroup" aria-label="Admin access" data-testid="admin-access">
+        {#each ADMIN_ACCESS_OPTIONS as o (o.value)}
+          <label class="flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2 {draft.admin_access === o.value ? 'border-green-500 bg-green-50 dark:bg-navy-700' : 'border-white-300 dark:border-navy-600'}">
+            <input type="radio" name="admin-access" class="mt-1" value={o.value} checked={draft.admin_access === o.value} onchange={() => (draft.admin_access = o.value)} />
+            <span>
+              <span class="block text-sm font-medium text-black-900 dark:text-white-100">{o.label}</span>
+              <span class="block text-xs text-black-800 dark:text-black-600">{o.hint}</span>
+            </span>
+          </label>
+        {/each}
+      </div>
       <AccessHistory {base} agentId={agent.id} />
       {#if agent.project_id}
         <h3 class="mb-1.5 mt-5 text-sm font-semibold text-black-900 dark:text-white-100">Access requests</h3>

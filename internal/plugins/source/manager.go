@@ -352,6 +352,11 @@ var ErrNotInIndex = errors.New("plugin not offered by the catalog")
 // set, must match the plugin's kind. The install is recorded with the
 // official origin and OnInstalled runs.
 func (m *Manager) InstallFromIndex(ctx context.Context, indexURL, key, wantKind, actor string) (Installed, error) {
+	return m.InstallFromIndexProgress(ctx, indexURL, key, wantKind, actor, nil)
+}
+
+// InstallFromIndexProgress uses the same verification and lifecycle hooks with optional progress.
+func (m *Manager) InstallFromIndexProgress(ctx context.Context, indexURL, key, wantKind, actor string, pf connplugin.ProgressFunc) (Installed, error) {
 	res, err := m.Client.Fetch(ctx, &entity.PluginSource{Type: TypeURL, URL: indexURL}, "")
 	if err != nil {
 		return Installed{}, err
@@ -371,7 +376,11 @@ func (m *Manager) InstallFromIndex(ctx context.Context, indexURL, key, wantKind,
 		entry.Kind = wantKind
 	}
 	from := m.installedVersions()[key][1]
-	in, err := m.Client.InstallEntry(ctx, nil, *entry, m.Install)
+	opts := m.Install
+	if pf != nil {
+		opts.Progress = pf
+	}
+	in, err := m.Client.InstallEntry(ctx, nil, *entry, opts)
 	if err != nil {
 		m.audit(entity.PluginAudit{Actor: actor, Action: "install.fail", Key: key, FromVersion: from, ToVersion: entry.Version, Detail: err.Error()})
 		return Installed{}, err
@@ -421,6 +430,15 @@ func (m *Manager) record(ctx context.Context, in Installed, sourceID, origin, ac
 	m.DB.Model(&entity.PluginState{}).Where("key = ?", in.Key).
 		Updates(map[string]any{"source_id": sourceID, "available_version": "", "origin": origin})
 	m.audit(entity.PluginAudit{Actor: actor, Action: action, SourceID: sourceID, Key: in.Key, FromVersion: from, ToVersion: in.Version, ZipSHA256: in.ZipSHA256})
+	// A new tool shows up for its installer only, with no toggle to flip;
+	// an admin shares it later with filter tags.
+	if in.Kind == wickplugin.KindTool && from == "" {
+		if ok, err := ClaimTool(m.DB, in.Key, actor); err != nil {
+			log.Warn().Err(err).Str("key", in.Key).Msg("plugin: could not make the tool personal to its installer")
+		} else if ok {
+			m.audit(entity.PluginAudit{Actor: actor, Action: "claim", Key: in.Key, ToVersion: in.Version})
+		}
+	}
 	if m.OnInstalled != nil {
 		m.OnInstalled(ctx, in.Kind, in.Key)
 	}

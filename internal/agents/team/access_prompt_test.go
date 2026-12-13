@@ -26,9 +26,9 @@ func TestYourAccess(t *testing.T) {
 	got := YourAccess(NewScope(grants, false, false, reach), reach)
 	for _, want := range []string{
 		"## Your access",
-		"- Slack (slack): Write, as @yoga, the bot",
-		"- Loki (loki): Read",
-		"- Notes (notes): Write",
+		"- Slack (slack) id c-slack: Write, as @yoga, the bot",
+		"- Loki (loki) id c-loki: Read",
+		"- Notes (notes) id c-plat: Write",
 		"Anything not listed is not available; the owner can change it in Settings.",
 	} {
 		if !strings.Contains(got, want) {

@@ -2,8 +2,16 @@
    provider instance, session lifecycle (start / extend / kill), and the
    websocket URL + small view helpers for the terminal modal. */
 
-import { get, post, ApiError } from "./api.js";
-import { parseSavedResets, type SavedResets, type WireSavedResets } from "@wick-fe/common-ui/usage";
+import { get, post, ApiError, mapAccountDetails, type WireAccountDetail } from "./api.js";
+import type { AccountDetail } from "./types.js";
+import {
+  parseSavedResets,
+  parseUsageSeries,
+  type SavedResets,
+  type UsageSeries,
+  type WireSavedResets,
+  type WireUsageSeries,
+} from "@wick-fe/common-ui/usage";
 
 export type LoginAccount = {
   connected: boolean;
@@ -14,6 +22,7 @@ export type LoginAccount = {
   org: string;
   authMethod: string;
   expiresAt: string; // RFC3339 or ""
+  details?: AccountDetail[];
 };
 
 export type LoginTTYSession = {
@@ -116,6 +125,8 @@ export type UsageResult = {
   rateLimited?: boolean;
   /* Saved rate-limit resets from the same cached reading; null = hidden. */
   savedResets?: SavedResets | null;
+  /* Every recorded reading per window (the HISTORY chart); empty = hidden. */
+  series?: UsageSeries[];
 };
 
 /* One frame on the login TTY websocket (server → client). */
@@ -139,6 +150,7 @@ interface WireLoginAccount {
   org?: string;
   auth_method?: string;
   expires_at?: string;
+  details?: WireAccountDetail[] | null;
 }
 
 interface WireLoginSession {
@@ -179,6 +191,7 @@ interface WireUsage {
   last_error?: string;
   rate_limited?: boolean;
   saved_resets?: WireSavedResets | null;
+  usage_series?: WireUsageSeries[] | null;
 }
 
 export function mapLoginAccount(w: WireLoginAccount | null | undefined): LoginAccount {
@@ -190,6 +203,7 @@ export function mapLoginAccount(w: WireLoginAccount | null | undefined): LoginAc
     org: w?.org ?? "",
     authMethod: w?.auth_method ?? "",
     expiresAt: w?.expires_at ?? "",
+    details: mapAccountDetails(w?.details),
   };
 }
 
@@ -297,6 +311,7 @@ export function normalizeUsage(w: WireUsage): UsageResult {
     lastError: w.last_error ?? "",
     rateLimited: w.rate_limited ?? false,
     savedResets: parseSavedResets(w.saved_resets),
+    series: parseUsageSeries(w.usage_series),
   };
 }
 

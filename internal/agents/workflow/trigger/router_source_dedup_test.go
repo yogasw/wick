@@ -13,7 +13,7 @@ import (
 func withFreshSourceDedup(t *testing.T) {
 	t.Helper()
 	prev := sourceDedup
-	sourceDedup = NewDedup(64, 5*time.Minute)
+	sourceDedup = NewDedup(64, 15*time.Minute)
 	t.Cleanup(func() { sourceDedup = prev })
 }
 

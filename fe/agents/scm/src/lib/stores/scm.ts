@@ -28,6 +28,9 @@ function readStoredRepo(id: string): string {
   try { return localStorage.getItem(repoKey(id)) ?? ""; } catch { return ""; }
 }
 
+// pendingRepo is a pick the user made that the server has not confirmed
+// yet; snapshots naming another repo are not followed while it is set.
+let pendingRepo = "";
 // The island mounts before it is told its session (the prop lands in
 // onMount), so the first value is read under an id we may not have yet;
 // re-hydrate from the right key the moment the session is known.
@@ -36,10 +39,12 @@ export const activeRepo = writable<string>(readStoredRepo(currentSession));
 sessionID.subscribe((id) => {
   if (id === currentSession) return;
   currentSession = id;
+  pendingRepo = "";
   // The store outlives the island: remounted for another session (often
   // in another project), it still held the previous session's repos and
   // drew them until the first fetch landed.
   snapshot.set(emptySnapshot());
+  loaded.set(false);
   activeRepo.set(readStoredRepo(id));
 });
 // hydrating suppresses the server write while a value is being applied
@@ -57,7 +62,15 @@ activeRepo.subscribe((v) => {
     // being worked on and what wick_scm reports. localStorage alone
     // would leave the two sides describing different repos.
     if (!hydrating && v) {
-      void api.setActiveRepo(currentSession, v).catch(() => { /* panel still works */ });
+      // Until the server has stored this pick, snapshots still carry the
+      // OLD selection. Following them flipped the panel back, and every
+      // flip reloaded history, refs and connectors — on a busy host the
+      // write took seconds, so one click became a storm of requests.
+      pendingRepo = v;
+      const sid = currentSession;
+      void api.setActiveRepo(sid, v)
+        .catch(() => { /* panel still works */ })
+        .finally(() => { if (pendingRepo === v && currentSession === sid) pendingRepo = ""; });
     }
   }
   // The SCM panel is a separate bundle from the conversation shell that
@@ -69,6 +82,9 @@ activeRepo.subscribe((v) => {
   } catch { /* ignore */ }
 });
 export const loading = writable<boolean>(false);
+// loaded turns true once the first snapshot for the session has arrived,
+// so an empty list can be told apart from one that is still being read.
+export const loaded = writable<boolean>(false);
 
 // Derived views the components bind to.
 export const repos = derived(snapshot, ($s) => $s.repos);
@@ -88,6 +104,7 @@ export const selection = writable<Selection | null>(null);
 // the first repo — the same rule the server applies.
 export function applySnapshot(s: GitStatusSnapshot): void {
   snapshot.set(s);
+  loaded.set(true);
   const cur = get(activeRepo);
   const known = s.repos.some((r) => r.rel === cur);
   if (!cur || !known) {
@@ -98,6 +115,10 @@ export function applySnapshot(s: GitStatusSnapshot): void {
   }
   // Somebody else moved the selection — the agent via the Source
   // connector, or this session in another tab. Follow it.
+  if (pendingRepo) {
+    if (s.active === pendingRepo) pendingRepo = "";
+    return;
+  }
   if (s.active_explicit && s.active && s.active !== cur) {
     setActiveRepoQuietly(s.active);
   }

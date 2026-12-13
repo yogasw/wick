@@ -26,6 +26,12 @@ const (
 	// knob nobody has written yet must not take connectors away from an admin.
 	KeyAdminSeeAllConnectors = "admin_see_all_connectors"
 
+	// KeyAdminUseAllConnectors gates what an admin may USE of connectors:
+	// wick_list, wick_search and dispatch. KeyAdminSeeAllConnectors is the
+	// look-only half (dashboard); this is the act-on half. Default ON like
+	// its sibling, and it can only narrow: with see-all off, use is off too.
+	KeyAdminUseAllConnectors = "admin_use_all_connectors"
+
 	// KeyAdminSeeAllProviderInstances gates provider instances: which ones
 	// an admin may pick for a project/session/channel/workflow (access
 	// tags) and which ones they look after in the Providers menu (manage
@@ -69,6 +75,17 @@ func AdminSeeAllConnectors(r ConfigReader) bool {
 		return true
 	}
 	return r.GetOwned(ConfigOwner, KeyAdminSeeAllConnectors) != "false"
+}
+
+// AdminUseAllConnectors reports whether the admin role alone may list and
+// run every connector instance (wick_list, wick_search, dispatch). On unless
+// explicitly turned off. Callers combine it with AdminSeeAllConnectors:
+// an admin cannot use what the dashboard does not show them.
+func AdminUseAllConnectors(r ConfigReader) bool {
+	if r == nil {
+		return true
+	}
+	return r.GetOwned(ConfigOwner, KeyAdminUseAllConnectors) != "false"
 }
 
 // AdminSeeAllProviderInstances reports whether the admin role alone may use

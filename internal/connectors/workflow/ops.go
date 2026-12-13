@@ -29,6 +29,49 @@ var workflowOwnership WorkflowOwnership
 // SetWorkflowOwnership wires the owner recorder. Called once at boot.
 func SetWorkflowOwnership(o WorkflowOwnership) { workflowOwnership = o }
 
+// WorkflowSharing shares a workflow with people: each holder of its
+// owner:<id> tag sees and edits it. Implemented by the agents API layer
+// (one implementation with the workflow list's Share dialog); every call is
+// checked against the caller. nil when unwired, and the ops say so.
+type WorkflowSharing interface {
+	List(ctx context.Context, callerID, workflowID string) (any, error)
+	Add(ctx context.Context, callerID, workflowID, email string) (any, error)
+	Remove(ctx context.Context, callerID, workflowID, who string) (any, error)
+}
+
+var workflowSharing WorkflowSharing
+
+// SetWorkflowSharing wires the sharing implementation. Called once at boot.
+func SetWorkflowSharing(s WorkflowSharing) { workflowSharing = s }
+
+func sharingReady() error {
+	if workflowSharing == nil {
+		return fmt.Errorf("workflow sharing is not available on this install")
+	}
+	return nil
+}
+
+func (h *handlers) shares(c *connector.Ctx) (any, error) {
+	if err := sharingReady(); err != nil {
+		return nil, err
+	}
+	return workflowSharing.List(c.Context(), strings.TrimSpace(c.CallerUserID()), c.Input("id"))
+}
+
+func (h *handlers) share(c *connector.Ctx) (any, error) {
+	if err := sharingReady(); err != nil {
+		return nil, err
+	}
+	return workflowSharing.Add(c.Context(), strings.TrimSpace(c.CallerUserID()), c.Input("id"), c.Input("email"))
+}
+
+func (h *handlers) unshare(c *connector.Ctx) (any, error) {
+	if err := sharingReady(); err != nil {
+		return nil, err
+	}
+	return workflowSharing.Remove(c.Context(), strings.TrimSpace(c.CallerUserID()), c.Input("id"), c.Input("user"))
+}
+
 // ── Tier 1: introspection ──────────────────────────────────────────────
 
 func (h *handlers) workspace(c *connector.Ctx) (any, error) {
@@ -161,7 +204,7 @@ func (h *handlers) checkName(c *connector.Ctx) (any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"available":     conflict == "",
+		"available":   conflict == "",
 		"conflict_id": conflict,
 	}, nil
 }
@@ -256,9 +299,9 @@ func withArgModesWarnings(h *handlers, id string, w any) any {
 		msgs = append(msgs, warn.Path+": "+warn.Message)
 	}
 	return map[string]any{
-		"workflow":  w,
-		"warnings":  msgs,
-		"_hint":     "⚠ Some nodes have arg_modes=fixed but contain {{...}} — these templates will NOT render at runtime. Set arg_modes to expression or remove {{}} if you want static text.",
+		"workflow": w,
+		"warnings": msgs,
+		"_hint":    "⚠ Some nodes have arg_modes=fixed but contain {{...}} — these templates will NOT render at runtime. Set arg_modes to expression or remove {{}} if you want static text.",
 	}
 }
 

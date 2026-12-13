@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -186,5 +187,36 @@ func TestParamFromAuthHeader(t *testing.T) {
 	}
 	if !strings.Contains(cases[0].header, "resource_metadata") {
 		t.Fatal("sanity")
+	}
+}
+
+func TestOAuthDiscoveryReportsInitialMCPChallenge(t *testing.T) {
+	var requests []string
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		if r.URL.Path == "/mcp" {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	svc := &Service{http: server.Client()}
+	_, _, err := svc.discoverOAuth(t.Context(), server.URL+"/mcp")
+	if err == nil || !strings.Contains(err.Error(), "POST initialize returned HTTP 401 without resource_metadata") ||
+		!strings.Contains(err.Error(), "/.well-known/oauth-authorization-server") {
+		t.Fatalf("unexpected discovery error: %v", err)
+	}
+	want := []string{"POST /mcp", "GET /.well-known/oauth-protected-resource/mcp",
+		"GET /.well-known/oauth-authorization-server", "GET /.well-known/openid-configuration"}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(requests, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("requests = %v, want %v", requests, want)
 	}
 }

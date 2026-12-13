@@ -1,0 +1,10 @@
+/* Sakura — warm light palette (R G B triplets, light base). */
+.wick-skin-sakura {
+  --color-white-100: 255 252 250; /* main surface */
+  --color-white-200: 252 244 243; /* subtle surface, sidebars */
+  --color-white-300: 242 222 224; /* borders */
+  --color-white-400: 226 196 201; /* strong borders */
+
+  --color-black-800: 120 98 104;  /* muted text */
+  --color-black-900: 48 34 40;    /* text */
+}

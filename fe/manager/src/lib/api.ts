@@ -582,8 +582,8 @@ export async function cancelConnectorRun(
 
 /* Plugin marketplace. Listing is readable by any logged-in user; the
    actions below are admin-only server-side. Backed by internal/manager/plugins_api.go. */
-export async function listPlugins(): Promise<import("./types.js").PluginsList> {
-  return apiGet<import("./types.js").PluginsList>("/manager/api/plugins");
+export async function listPlugins(allKinds = false): Promise<import("./types.js").PluginsList> {
+  return apiGet<import("./types.js").PluginsList>("/manager/api/plugins" + (allKinds ? "?all=1" : ""));
 }
 /* Install/update progress phases streamed over SSE by plugins_api.go.
    pct is the download percentage while phase==="downloading" (-1 = unknown
@@ -592,13 +592,17 @@ export type PluginProgress =
   | { phase: "downloading" | "verifying" | "replacing" | "done"; pct: number }
   | { phase: "error"; error: string };
 
-export async function installPlugin(name: string): Promise<{ ok: boolean }> {
-  return apiPost<{ ok: boolean }>("/manager/api/plugins/install", { name });
+export async function installPlugin(name: string, kind?: string): Promise<{ ok: boolean }> {
+  return apiPost<{ ok: boolean }>("/manager/api/plugins/install", { name, kind });
 }
 export async function updatePlugin(key: string): Promise<{ ok: boolean; version?: string }> {
   return apiPost<{ ok: boolean; version?: string }>(
     `/manager/api/plugins/${encodeURIComponent(key)}/update`,
   );
+}
+
+export async function refreshOfficialPluginCatalog(): Promise<{ ok: boolean; count: number }> {
+  return apiPost<{ ok: boolean; count: number }>("/manager/api/plugins/catalog/refresh", {});
 }
 
 /* Streaming variants: same endpoints, but with Accept: text/event-stream so the
@@ -608,8 +612,9 @@ export async function updatePluginStream(
   key: string,
   onProgress: (p: PluginProgress) => void,
   signal?: AbortSignal,
+  kind?: string,
 ): Promise<void> {
-  return streamInstall(`/manager/api/plugins/${encodeURIComponent(key)}/update`, onProgress, signal);
+  return streamInstall(`/manager/api/plugins/${encodeURIComponent(key)}/update${kind ? "?kind=" + encodeURIComponent(kind) : ""}`, onProgress, signal);
 }
 
 async function streamInstall(

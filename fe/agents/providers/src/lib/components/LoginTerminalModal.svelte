@@ -71,9 +71,28 @@
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   }
 
+  /* Device-flow CLIs (omp/codex) print a one-time code next to the
+     link ("Enter code: ABCD-1234"); surface it with a Copy button so the
+     user does not have to select it in the terminal. */
+  let outTail = "";
+  let deviceCode = $state("");
+  const outDecoder = new TextDecoder();
+  function scanCode(bytes: Uint8Array) {
+    outTail = (outTail + outDecoder.decode(bytes, { stream: true })).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").slice(-2000);
+    // Upper-case "XXXX-XXXX" token (omp/codex print it on the same or the
+    // next line after "code"); URLs are lower-case so they never match.
+    const m = outTail.match(/(?<![A-Za-z0-9])[A-Z0-9]{4,6}-[A-Z0-9]{4,6}(?![A-Za-z0-9])/g);
+    if (m && /code/i.test(outTail)) {
+      const last = m[m.length - 1];
+      if (last !== deviceCode) deviceCode = last;
+    }
+  }
+
   function handleFrame(fr: LoginTTYFrame) {
     if (fr.t === "out" && fr.data && term) {
-      term.write(b64ToBytes(fr.data));
+      const bytes = b64ToBytes(fr.data);
+      term.write(bytes);
+      scanCode(bytes);
       return;
     }
     feed = applyFrame(feed, fr, Date.now());
@@ -203,10 +222,10 @@
     toastOk("Code submitted");
   }
 
-  async function copyLink(url: string) {
+  async function copyLink(url: string, what = "Link") {
     try {
       await navigator.clipboard.writeText(url);
-      toastOk("Link copied");
+      toastOk(`${what} copied`);
     } catch {
       toastError("Copy failed — select it in the terminal instead");
     }
@@ -278,6 +297,13 @@
           rel="noopener noreferrer"
           class="rounded-lg bg-green-500 hover:bg-green-600 px-3 py-1.5 text-xs font-semibold text-white-100 transition-colors"
         >Open</a>
+      </div>
+    {/if}
+    {#if deviceCode}
+      <div class="flex items-center gap-2 text-xs">
+        <span class="shrink-0 font-medium text-black-800 dark:text-black-600">Code</span>
+        <span class="min-w-0 flex-1 truncate font-mono font-semibold text-black-900 dark:text-white-100">{deviceCode}</span>
+        <Button variant="secondary" onclick={() => copyLink(deviceCode, "Code")}>Copy</Button>
       </div>
     {/if}
 

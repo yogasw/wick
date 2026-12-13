@@ -41,6 +41,8 @@ export type ManagedBinary = {
   repo: string;
   hostLabel: string;
   enabled: boolean;
+  /** wick installs + activates each new stable release by itself. */
+  autoUpdate: boolean;
   current: string;
   currentPath: string;
   installed: InstalledVersion[];
@@ -71,7 +73,7 @@ type WireInstalled = Partial<{
 }>;
 
 type WireManaged = Partial<{
-  type: string; binary: string; repo: string; host_label: string; enabled: boolean;
+  type: string; binary: string; repo: string; host_label: string; enabled: boolean; auto_update: boolean;
   current: string; current_path: string; installed: WireInstalled[] | null;
   latest: WireRelease | null; latest_checked_at: string; latest_err: string; update_available: boolean;
   releases: WireRelease[] | null;
@@ -108,6 +110,7 @@ export function normalizeManaged(w: WireManaged): ManagedBinary {
     repo: w.repo ?? "",
     hostLabel: w.host_label ?? "",
     enabled: w.enabled ?? false,
+    autoUpdate: w.auto_update ?? false,
     current: w.current ?? "",
     currentPath: w.current_path ?? "",
     installed: (w.installed ?? []).map((i) => ({
@@ -369,6 +372,10 @@ export async function apiManagedActivate(b: string, type: string, version: strin
 
 export async function apiManagedRemove(b: string, type: string, version: string): Promise<ManagedBinary> {
   return normalizeManaged(await post<WireManaged>(`${base(b)}/${encodeURIComponent(type)}/remove?version=${encodeURIComponent(version)}`));
+}
+
+export async function apiManagedAutoUpdate(b: string, type: string, on: boolean): Promise<ManagedBinary> {
+  return normalizeManaged(await post<WireManaged>(`${base(b)}/${encodeURIComponent(type)}/auto-update?on=${on ? "true" : "false"}`));
 }
 
 export async function apiManagedVerify(b: string, type: string): Promise<{ output: string; error: string }> {

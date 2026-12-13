@@ -137,6 +137,8 @@ type ProvidersConfig struct {
 	// OMP / Opencode: one entry per account (omp profile / opencode data dir).
 	OMP      []ProviderInstance `json:"omp,omitempty"`
 	Opencode []ProviderInstance `json:"opencode,omitempty"`
+	// Agy: Antigravity CLI instances.
+	Agy []ProviderInstance `json:"agy,omitempty"`
 
 	// ManagedBinaries configures the CLI binaries wick downloads and
 	// keeps itself (<data dir>/providers/bin). nil = defaults.
@@ -214,6 +216,10 @@ type ProviderInstance struct {
 	// model, no picker (unchanged behaviour). Ignored by wick (which has
 	// its own WickModels).
 	ModelSelect bool `json:"model_select,omitempty"`
+	// DefaultModel / DefaultEffort are what a spawn on this instance uses
+	// when neither the session nor its project picked one.
+	DefaultModel  string `json:"default_model,omitempty"`
+	DefaultEffort string `json:"default_effort,omitempty"`
 	// Models is the user-curated list of models offered when ModelSelect is
 	// on: each an alias plus an optional description. Empty → the per-type
 	// seed defaults are used. CLIs can't enumerate their own models, so this
@@ -290,11 +296,20 @@ type ProviderInstance struct {
 	IdleCompactScope string `json:"idle_compact_scope,omitempty"`
 	IdleCompactMatch string `json:"idle_compact_match,omitempty"`
 
+	// UsageRecord* keep a history of the account's rate-limit windows,
+	// one JSON file per good reading. Off by default.
+	UsageRecord        bool `json:"usage_record,omitempty"`
+	UsageRecordMinutes int  `json:"usage_record_minutes,omitempty"`
+
 	// StripTags lists extra harness context tags, one per line, removed
 	// from assistant output (provider.StripTagList).
 	StripTags string `json:"strip_tags,omitempty"`
 
-	// AuthFrom (omp/opencode) names another instance of the same type whose
+	// AgyPrivateBrain (agy) keeps this instance's brain in its own folder
+	// instead of the brain shared by every agy instance. Off = shared.
+	AgyPrivateBrain bool `json:"agy_private_brain,omitempty"`
+
+	// AuthFrom (omp/opencode/agy) names another instance of the same type whose
 	// login this one uses; empty = its own login. See provider/authshare.go.
 	AuthFrom string `json:"auth_from,omitempty"`
 
@@ -846,6 +861,9 @@ type ManagedBinariesConfig struct {
 type ManagedBinaryType struct {
 	// Enabled nil = default (true for types wick can manage).
 	Enabled *bool `json:"enabled,omitempty"`
+	// AutoUpdate installs and activates each new stable release on its
+	// own (the background release check finds it). nil/false = manual.
+	AutoUpdate *bool `json:"auto_update,omitempty"`
 }
 
 func (c ManagedBinariesConfig) MarshalJSON() ([]byte, error) {

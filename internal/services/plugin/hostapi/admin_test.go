@@ -385,3 +385,46 @@ func TestAdminCallsFilter(t *testing.T) {
 		t.Errorf("page 2 = %d %+v (want newest-first, 3rd and 4th)", total, calls)
 	}
 }
+
+func TestAdminExactMountGrants(t *testing.T) {
+	f := newAdminFixture(t, nil)
+	const public = "http.mount.public"
+	routes := map[string]string{"GET /open": "public", "POST /public": "public", "GET /": "session"}
+	p := PluginInfo{Key: "demo", Kind: wickplugin.KindConnector, Scopes: []string{"http.mount", public}, Resources: &wickplugin.HostResources{HTTPRoutes: routes}}
+	f.admin.Plugins = adminDir{p.Key: p}
+	ctx := t.Context()
+	for _, scope := range p.Scopes {
+		if err := f.admin.Perms.Set(ctx, p.Key, scope, "", true, "admin"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set := func(item string, blocked bool, want int) PluginAccess {
+		t.Helper()
+		rec, v := f.do(t, "POST", AdminBase+"/demo/item", map[string]any{"scope": public, "item": item, "blocked": blocked})
+		if rec.Code != want {
+			t.Fatalf("item %s: %d %s", item, rec.Code, rec.Body)
+		}
+		return v
+	}
+	for _, item := range []string{"GET /", "GET /*", "POST /open", "GET /other"} {
+		set(item, false, 400)
+	}
+	if rec, _ := f.do(t, "POST", AdminBase+"/demo/item", map[string]string{"scope": public, "item": "GET /open"}); rec.Code != 400 {
+		t.Fatal("missing decision granted access")
+	}
+	v := set("GET /open", false, 200)
+	items := scopeOf(v, public).Items
+	if len(items) != 2 || items[0].Item != "GET /open" || items[0].Blocked || !items[1].Blocked {
+		t.Fatalf("wrong UI grants: %+v", items)
+	}
+	routes["GET /new"] = "public"
+	for route := range routes {
+		if f.admin.Perms.Decide(ctx, p, public, route).Allowed != (route == "GET /open") {
+			t.Fatalf("incorrect permission: %s", route)
+		}
+	}
+	set("GET /open", true, 200)
+	if f.admin.Perms.Decide(ctx, p, public, "GET /open").Allowed {
+		t.Fatal("revocation ignored")
+	}
+}

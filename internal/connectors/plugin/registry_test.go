@@ -96,3 +96,30 @@ func TestCatalogListAndResolve(t *testing.T) {
 		t.Error("expected error for unknown connector")
 	}
 }
+
+func TestCatalogAllKinds(t *testing.T) {
+	raw := []byte(`[
+		{"key":"conn","version":"1.0.0"},
+		{"key":"tool","kind":"tool","version":"1.0.0"},
+		{"key":"job","kind":"job","version":"1.0.0"},
+		{"key":"service","kind":"service","version":"1.0.0"},
+		{"key":"unknown","kind":"future","version":"1.0.0"}
+	]`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(raw)
+	}))
+	defer srv.Close()
+	c := &Catalog{url: srv.URL, hc: srv.Client()}
+	all, err := c.ListAll(t.Context())
+	if err != nil || len(all) != 4 {
+		t.Fatalf("all kinds: %+v, %v", all, err)
+	}
+	legacy, err := c.List(t.Context())
+	if err != nil || len(legacy) != 1 || legacy[0].Key != "conn" {
+		t.Fatalf("legacy connectors: %+v, %v", legacy, err)
+	}
+	c.Invalidate()
+	if !c.FetchedAt().IsZero() {
+		t.Fatal("catalog not invalidated")
+	}
+}

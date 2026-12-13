@@ -188,3 +188,130 @@ An operation can call back into wick with `wickplugin.Host(c.Context())` — loo
 ## Release
 
 Bump `VERSION` and follow [Release](./release.md).
+
+## Run the connector binary as an MCP server
+
+A connector built with the current SDK and started by `plugin.Serve` can
+also serve MCP directly. Extract its executable from the plugin release ZIP.
+For a local MCP client, set the executable as its command and pass `--stdio`
+as its first argument.
+
+```sh
+./my_connector --stdio --config connector.json
+
+./my_connector --port 8080 --auth --config connector.json
+```
+
+HTTP mode serves Streamable HTTP at `http://127.0.0.1:8080/mcp`. Clients send
+`Authorization: Bearer <token>`. Use `--token <value>` for a per-run override.
+The SDK also accepts `WICK_PLUGIN_MCP_TOKEN` when the flag is omitted. If neither
+is set, it reads `mcp_bearer_token` from a local JSON file and creates a random
+token on the first run. Neither override modifies the saved token.
+
+The default JSON location is `wick/mcp-tokens/<connector-key>.json` under the
+OS user config directory. On Windows that is
+`%APPDATA%\wick\mcp-tokens\<connector-key>.json`. The binary prints the path,
+and `--token-config` can select a different file. This file is separate from
+the connector's `--config` settings. A remote client needs a TLS proxy in front
+of the loopback listener.
+
+The config file is a JSON object keyed by the connector's declared settings,
+for example `{"base_url":"https://example.com"}`. You can omit the file if
+the defaults cover all required settings. The standalone process uses these
+settings for every request. Wick account sessions, Host API and instance
+configuration are available through the installed plugin path.
+
+Each eligible operation appears as its own MCP tool. Operations marked
+destructive require `--allow-destructive <key>` on the command line. Repeat the
+flag for each operation you intend to expose. Values marked secret or passed
+through the connector's masking helpers are redacted in MCP responses.
+
+When launched directly without arguments, a connector starts standalone MCP using
+its saved profile. Profile-based standalone MCP exposes every visible operation,
+including destructive operations, to authenticated clients by default. Use
+`"blocked_operations": ["operation_key"]` to exclude specific operations from
+both discovery and execution. This policy applies to the entire endpoint.
+To disable an operation for one run, use `./connector --no operation_key`.
+Repeat `--no` for additional operation keys.
+Operations that dispatch their own subcommands must enforce their own restrictions.
+Explicit `--stdio` and `--port` launches retain their per-operation opt-in behavior.
+
+### Start HTTP MCP with saved defaults
+
+Run `./my_connector --mcp` for a loopback listener on port 8765 with a generated bearer token.
+For a public HTTPS tunnel, supply its address:
+
+```sh
+./my_connector --mcp --base-url https://mcp.example.com
+```
+
+On startup, the terminal shows the active port, localhost URL and JSON file path.
+Use `--config work.json` to select a profile. The first run creates a missing
+profile. Open the JSON file to inspect or edit the saved port, `base_url`, endpoint
+`path` and bearer token. Set `auth` to `auto`, `header` or `oauth`. The running process applies valid
+file replacements automatically. At startup, `--base-url` and `--oauth` save
+the new URL and auth selection before the server begins serving. `--port`
+and `--path` override the selected profile for the current run. Each profile allows one process, and
+its adjacent `.status.json` records the active PID, port and URL.
+
+With a base URL configured, clients can use OAuth or an Authorization bearer
+header. Use `--oauth` to require OAuth. Use
+`--header "X-API-Key=VALUE"` or `--header "Authorization=Bearer TOKEN"` to
+override the header credential for a run. Edit the JSON to save a credential.
+See all options with `--help`.
+
+### OAuth with terminal approval
+
+Start the connector in an interactive terminal:
+
+```sh
+./my_connector --mcp --base-url https://mcp.example.com --oauth
+```
+
+Select **OAuth** in ChatGPT. Dynamic client registration accepts an HTTPS
+callback or an HTTP loopback callback with an explicit port. Each registered
+client can use only its exact callback. The terminal shows the destination
+before approval. To restrict registration to specific callbacks, repeat
+`--oauth-whitelist URL`, or set `oauth_redirect_whitelist` to a JSON array.
+An empty array allows dynamic registration without an explicit list.
+
+Existing configured clients may continue using explicit credentials.
+
+The same standalone endpoint supports stateless MCP `2026-07-28` and older
+session-based clients. Each connector exposes its own operations.
+
+The binary listens on `127.0.0.1:8765`. Configure your tunnel or HTTPS reverse
+proxy to reach that listener. The externally visible HTTPS host must route
+`/mcp`, `/.well-known/*`, and `/oauth/*` to the same process. Set
+`--base-url` to the external HTTPS base URL. The SDK appends `/mcp` automatically.
+
+The browser waits for approval and continues automatically. In the terminal,
+type `y` to approve or `n` to deny when there is one pending request. Use `l` to
+list requests, followed by `allow CODE` or `deny CODE` to select one. The
+`later` command leaves the requests pending until their original expiry.
+
+In an interactive terminal, the shortcuts and command prompt are redrawn below
+live traffic. Any command you are typing is preserved.
+Type `h` for the full MCP menu, `config` for saved settings and the active endpoint,
+or `set port 9000` to save a setting without closing the terminal. The other
+settings accepted by `set` are `base-url`, `path`, and `auth`. Startup flags
+such as `--port` retain priority over saved settings for that run.
+Use `logs` for recent traffic, `logs live` for the compact live view, or
+`logs tail` to troubleshoot requests with paths, User-Agent, selected protocol
+headers, and request numbers. The tail indicates whether authentication is
+present and never prints its value. Query strings and bodies are omitted.
+MCP protocol events show whether tool discovery ran and how many tools it returned.
+Use `logs off` to pause live output.
+
+Several registered clients can stay approved independently. Use `a` or
+`clients` to list approved clients, `revoke CLIENT_ID` to remove one, or
+`revoke` to remove all. The list shows client IDs and the callback, since
+standalone OAuth has no Wick user accounts. Standalone MCP also writes a
+read-only snapshot next to the selected profile as `<profile>.approved.json`.
+The snapshot contains no token material.
+
+The private grant file stores token hashes. The default is under
+`wick/mcp-oauth` in your OS user configuration directory. Override it with
+`--oauth-state`. Use one process per grant file. This mode is designed for one
+preconfigured OAuth client and one operator. It uses authorization code with
+PKCE and rotating refresh tokens.

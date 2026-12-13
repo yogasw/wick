@@ -217,6 +217,10 @@ func runCLI(c *connector.Ctx) (any, error) {
 	}
 	ctx, cancel := commandContext(c.Context(), c.Input("timeout_seconds"))
 	defer cancel()
+	recovered, err := maybeRecoverLocalDaemon(ctx, c, bin)
+	if err != nil {
+		return nil, err
+	}
 	cmd := safeexec.CommandContext(ctx, bin, args...)
 	cmd.Env = safeCommandEnv()
 	var stdout, stderr cappedBuffer
@@ -224,9 +228,10 @@ func runCLI(c *connector.Ctx) (any, error) {
 	cmd.Stderr = &stderr
 	err = cmd.Run()
 	result := map[string]any{
-		"stdout":    maskSecrets(c, stdout.String()),
-		"stderr":    maskSecrets(c, stderr.String()),
-		"truncated": stdout.Truncated() || stderr.Truncated(),
+		"stdout":           maskSecrets(c, stdout.String()),
+		"stderr":           maskSecrets(c, stderr.String()),
+		"truncated":        stdout.Truncated() || stderr.Truncated(),
+		"daemon_recovered": recovered,
 	}
 	if ctx.Err() != nil {
 		return result, fmt.Errorf("Tailscale CLI timed out or was canceled: %w", ctx.Err())
@@ -235,6 +240,135 @@ func runCLI(c *connector.Ctx) (any, error) {
 		return result, fmt.Errorf("run Tailscale CLI: %w", err)
 	}
 	return result, nil
+}
+
+func runDaemonRecovery(c *connector.Ctx) (any, error) {
+	servicePath, configured, err := configuredRunitService(c)
+	if err != nil {
+		return nil, err
+	}
+	if !configured {
+		return nil, errors.New("configure tailscale_service_path before recovering the local daemon")
+	}
+	tailscaleBin, err := resolveTailscale(c.Cfg("tailscale_path"))
+	if err != nil {
+		return nil, err
+	}
+	svBin, err := resolveExecutable(c.Cfg("runit_sv_path"), "sv", "runit sv")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := commandContext(c.Context(), c.Input("timeout_seconds"))
+	defer cancel()
+	return recoverLocalDaemon(ctx, tailscaleBin, svBin, servicePath)
+}
+
+func configuredRunitService(c *connector.Ctx) (string, bool, error) {
+	rawPath := strings.TrimSpace(c.Cfg("tailscale_service_path"))
+	if rawPath == "" {
+		return "", false, nil
+	}
+	servicePath, err := validateServicePath(rawPath)
+	if err != nil {
+		return "", false, err
+	}
+	info, err := os.Stat(servicePath)
+	if err != nil {
+		return "", false, fmt.Errorf("inspect tailscale_service_path: %w", err)
+	}
+	if !info.IsDir() {
+		return "", false, errors.New("tailscale_service_path must be an existing directory")
+	}
+	return servicePath, true, nil
+}
+
+func maybeRecoverLocalDaemon(ctx context.Context, c *connector.Ctx, tailscaleBin string) (bool, error) {
+	servicePath, configured, err := configuredRunitService(c)
+	if err != nil || !configured {
+		return false, err
+	}
+	statusCmd := safeexec.CommandContext(ctx, tailscaleBin, "status")
+	statusCmd.Env = safeCommandEnv()
+	if err := statusCmd.Run(); err == nil {
+		return false, nil
+	}
+	if ctx.Err() != nil {
+		return false, fmt.Errorf("check local Tailscale daemon: %w", ctx.Err())
+	}
+	svBin, err := resolveExecutable(c.Cfg("runit_sv_path"), "sv", "runit sv")
+	if err != nil {
+		return false, err
+	}
+	if _, err := recoverLocalDaemon(ctx, tailscaleBin, svBin, servicePath); err != nil {
+		return false, fmt.Errorf("local Tailscale daemon is unavailable; automatic recovery failed: %w", err)
+	}
+	return true, nil
+}
+
+func validateServicePath(path string) (string, error) {
+	if strings.ContainsAny(path, "\x00\r\n") {
+		return "", errors.New("tailscale_service_path must be an absolute path without control characters")
+	}
+	path = strings.TrimSpace(path)
+	if path == "" || !filepath.IsAbs(path) {
+		return "", errors.New("tailscale_service_path must be an absolute path without control characters")
+	}
+	return filepath.Clean(path), nil
+}
+
+func recoverLocalDaemon(ctx context.Context, tailscaleBin, svBin, servicePath string) (any, error) {
+	var svOut, svErr cappedBuffer
+	svCmd := safeexec.CommandContext(ctx, svBin, "up", servicePath)
+	svCmd.Env = safeCommandEnv()
+	svCmd.Stdout = &svOut
+	svCmd.Stderr = &svErr
+	if err := svCmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("local Tailscale recovery timed out or was canceled: %w", ctx.Err())
+		}
+		return map[string]any{
+			"service_path": servicePath,
+			"stdout":       svOut.String(),
+			"stderr":       svErr.String(),
+		}, fmt.Errorf("bring up local Tailscale service with runit: %w", err)
+	}
+
+	readyBy := time.Now().Add(10 * time.Second)
+	for {
+		var statusOut, statusErr cappedBuffer
+		statusCmd := safeexec.CommandContext(ctx, tailscaleBin, "status")
+		statusCmd.Env = safeCommandEnv()
+		statusCmd.Stdout = &statusOut
+		statusCmd.Stderr = &statusErr
+		err := statusCmd.Run()
+		if err == nil {
+			return map[string]any{
+				"service_path": servicePath,
+				"service":      "up",
+				"status":       statusOut.String(),
+				"stderr":       statusErr.String(),
+				"truncated":    statusOut.Truncated() || statusErr.Truncated() || svOut.Truncated() || svErr.Truncated(),
+			}, nil
+		}
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("local Tailscale recovery timed out or was canceled: %w", ctx.Err())
+		}
+		if time.Now().After(readyBy) {
+			return map[string]any{
+				"service_path": servicePath,
+				"service":      "up",
+				"stdout":       statusOut.String(),
+				"stderr":       statusErr.String(),
+			}, fmt.Errorf("runit accepted the service start, but local Tailscale status stayed unavailable: %w", err)
+		}
+		timer := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, fmt.Errorf("local Tailscale recovery timed out or was canceled: %w", ctx.Err())
+		case <-timer.C:
+		}
+	}
 }
 
 func runSSH(c *connector.Ctx) (any, error) {
@@ -250,36 +384,78 @@ func runSSH(c *connector.Ctx) (any, error) {
 	if strings.TrimSpace(command) == "" || len(command) > 64*1024 || strings.ContainsRune(command, 0) {
 		return nil, errors.New("command is required, must be at most 64 KiB, and cannot contain NUL")
 	}
-	bin, err := resolveTailscale(c.Cfg("tailscale_path"))
+	tailscaleBin, err := resolveTailscale(c.Cfg("tailscale_path"))
 	if err != nil {
 		return nil, err
 	}
-	destination := host
-	if user != "" {
-		destination = user + "@" + host
+	sshBin, err := resolveSSH(c.Cfg("ssh_path"))
+	if err != nil {
+		return nil, err
+	}
+	args, err := buildSSHArgs(host, user, command, c.Cfg("ssh_known_hosts_path"))
+	if err != nil {
+		return nil, err
 	}
 	ctx, cancel := commandContext(c.Context(), c.Input("timeout_seconds"))
 	defer cancel()
-	cmd := safeexec.CommandContext(ctx, bin, "ssh", destination, command)
-	cmd.Env = safeCommandEnv()
+	recovered, err := maybeRecoverLocalDaemon(ctx, c, tailscaleBin)
+	if err != nil {
+		return nil, err
+	}
+	cmd := safeexec.CommandContext(ctx, sshBin, args...)
+	cmd.Env = prependPath(safeCommandEnv(), filepath.Dir(tailscaleBin))
 	var stdout, stderr cappedBuffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err = cmd.Run()
 	result := map[string]any{
-		"host":      host,
-		"user":      user,
-		"stdout":    maskSecrets(c, stdout.String()),
-		"stderr":    maskSecrets(c, stderr.String()),
-		"truncated": stdout.Truncated() || stderr.Truncated(),
+		"host":             host,
+		"user":             user,
+		"stdout":           maskSecrets(c, stdout.String()),
+		"stderr":           maskSecrets(c, stderr.String()),
+		"truncated":        stdout.Truncated() || stderr.Truncated(),
+		"daemon_recovered": recovered,
 	}
 	if ctx.Err() != nil {
-		return result, fmt.Errorf("Tailscale SSH timed out or was canceled: %w", ctx.Err())
+		return result, fmt.Errorf("OpenSSH command timed out or was canceled: %w", ctx.Err())
 	}
 	if err != nil {
-		return result, fmt.Errorf("Tailscale SSH command failed: %w", err)
+		return result, fmt.Errorf("OpenSSH command failed: %w", err)
 	}
 	return result, nil
+}
+
+func buildSSHArgs(host, user, command, knownHostsPath string) ([]string, error) {
+	if knownHostsPath != "" && (strings.ContainsAny(knownHostsPath, "\x00\r\n") || !filepath.IsAbs(knownHostsPath)) {
+		return nil, errors.New("SSH known-hosts path must be an absolute path without NUL or newlines")
+	}
+	destination := host
+	if user != "" {
+		destination = user + "@" + host
+	}
+	args := []string{
+		"-o", "BatchMode=yes",
+		"-o", "ConnectTimeout=8",
+		"-o", "StrictHostKeyChecking=yes",
+	}
+	if knownHostsPath != "" {
+		args = append(args, "-o", "UserKnownHostsFile="+knownHostsPath)
+	}
+	args = append(args, "-o", "ProxyCommand=tailscale nc %h %p")
+	return append(args, destination, command), nil
+}
+
+func prependPath(env []string, dir string) []string {
+	if dir == "" {
+		return env
+	}
+	for i, entry := range env {
+		if strings.HasPrefix(entry, "PATH=") {
+			env[i] = "PATH=" + dir + string(os.PathListSeparator) + strings.TrimPrefix(entry, "PATH=")
+			return env
+		}
+	}
+	return append(env, "PATH="+dir)
 }
 
 func validHost(host string) bool {
@@ -303,22 +479,30 @@ func validHost(host string) bool {
 }
 
 func resolveTailscale(configuredPath string) (string, error) {
+	return resolveExecutable(configuredPath, "tailscale", "Tailscale")
+}
+
+func resolveSSH(configuredPath string) (string, error) {
+	return resolveExecutable(configuredPath, "ssh", "OpenSSH")
+}
+
+func resolveExecutable(configuredPath, defaultName, label string) (string, error) {
 	name := strings.TrimSpace(configuredPath)
 	if name == "" {
-		name = "tailscale"
+		name = defaultName
 	}
 	if strings.ContainsAny(name, "\x00\r\n") {
-		return "", errors.New("invalid Tailscale executable path")
+		return "", fmt.Errorf("invalid %s executable path", label)
 	}
 	if strings.ContainsAny(name, "/\\") && !filepath.IsAbs(name) {
-		return "", errors.New("Tailscale executable path must be absolute")
+		return "", fmt.Errorf("%s executable path must be absolute", label)
 	}
 	bin, err := safeexec.ResolveBin(name)
 	if err != nil {
-		return "", fmt.Errorf("resolve Tailscale executable: %w", err)
+		return "", fmt.Errorf("resolve %s executable: %w", label, err)
 	}
 	if !filepath.IsAbs(bin) {
-		return "", errors.New("Tailscale executable must resolve to an absolute path")
+		return "", fmt.Errorf("%s executable must resolve to an absolute path", label)
 	}
 	return bin, nil
 }

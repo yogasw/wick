@@ -22,6 +22,39 @@ func init() {
 	managedbin.Default.Root = ManagedBinRoot
 	managedbin.Default.KeepVersions = managedKeepVersions
 	managedbin.Default.Enabled = func(t string) bool { return ManagedEnabled(Type(t)) }
+	managedbin.Default.AutoUpdate = func(t string) bool { return ManagedAutoUpdate(Type(t)) }
+}
+
+// ManagedAutoUpdate reports providers.managed_binaries.<t>.auto_update.
+func ManagedAutoUpdate(t Type) bool {
+	if c := managedConfig(); c != nil {
+		if tc, ok := c.Types[string(t)]; ok && tc.AutoUpdate != nil {
+			return *tc.AutoUpdate
+		}
+	}
+	return false
+}
+
+// SetManagedAutoUpdate saves providers.managed_binaries.<t>.auto_update.
+func SetManagedAutoUpdate(t Type, on bool) error {
+	configMu.Lock()
+	defer configMu.Unlock()
+	cfg, err := userconfig.Load(AppName())
+	if err != nil {
+		return err
+	}
+	mb := cfg.Providers.ManagedBinaries
+	if mb == nil {
+		mb = &userconfig.ManagedBinariesConfig{}
+	}
+	if mb.Types == nil {
+		mb.Types = map[string]userconfig.ManagedBinaryType{}
+	}
+	tc := mb.Types[string(t)]
+	tc.AutoUpdate = &on
+	mb.Types[string(t)] = tc
+	cfg.Providers.ManagedBinaries = mb
+	return userconfig.SaveProviders(AppName(), cfg.Providers)
 }
 
 // ManagedBinRoot is <wick data dir>/providers/bin, "" when the data dir

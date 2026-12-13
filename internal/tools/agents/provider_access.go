@@ -399,7 +399,7 @@ func providerKeyPerm(key string) string {
 		return ownerPermSandbox
 	case "auth_from", "opencode_data_dir", "omp_profile":
 		return ownerPermAuthFrom
-	case "models", "model_select", "live_models", "live_model_filter", "live_model_default", "opencode_model":
+	case "models", "model_select", "default_model", "default_effort", "live_models", "live_model_filter", "live_model_default", "opencode_model":
 		return ownerPermModels
 	}
 	return ownerPermConfigure

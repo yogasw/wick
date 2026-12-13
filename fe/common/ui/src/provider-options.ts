@@ -20,7 +20,12 @@ export function buildProviderOptions(
   list: ProviderListItem[],
   current: string,
 ): ComposerSelectOption[] {
-  const opts: ComposerSelectOption[] = list.map((p) => ({
+  const bare0 = (current ?? "").split("::")[0];
+  const key0 = bare0 ? normalizeProviderKey(bare0) : "";
+  // Providers whose binary is missing here are not offered, except the one
+  // already saved (it then shows as an ordinary option, not "(unavailable)").
+  const usable = list.filter((p) => p.ready !== false || `${p.type}/${p.name}` === key0);
+  const opts: ComposerSelectOption[] = usable.map((p) => ({
     value: `${p.type}/${p.name}`,
     label:
       p.name === p.type ? p.type.charAt(0).toUpperCase() + p.type.slice(1) : `${p.type}/${p.name}`,

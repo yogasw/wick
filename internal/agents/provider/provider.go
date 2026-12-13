@@ -47,6 +47,9 @@ const (
 	// TypeOpencode is sst's opencode (`opencode`). One instance = one data
 	// dir (XDG_DATA_HOME), which is where opencode keeps auth.json.
 	TypeOpencode Type = "opencode"
+	// TypeAgy is Google's Antigravity CLI (`agy`): driven over ACP (`agy
+	// acp`), one persistent process per session, resume by session id.
+	TypeAgy Type = "agy"
 	// TypeWick is the built-in in-process provider (adk-go engine, no
 	// external CLI). Single-instance: exactly one "wick/wick" — model
 	// multiplicity lives in Instance.WickModels. See
@@ -57,7 +60,7 @@ const (
 // SupportedTypes returns all CLI types the agents module knows how to
 // spawn. Order is the UI display order.
 func SupportedTypes() []Type {
-	return []Type{TypeClaude, TypeCodex, TypeGemini, TypeOMP, TypeOpencode, TypeWick}
+	return []Type{TypeClaude, TypeCodex, TypeGemini, TypeOMP, TypeOpencode, TypeAgy, TypeWick}
 }
 
 // InProcess reports whether this provider type runs inside the wick
@@ -83,7 +86,11 @@ type Instance struct {
 	// when empty) and passes the pick to the CLI via --model on spawn. See
 	// modelseed.go + the cli-provider-model-picker plan. Ignored by wick.
 	ModelSelect bool
-	Models      []ModelEntry
+	// DefaultModel / DefaultEffort apply when the session and its project
+	// left model / effort unset (factory fallback). "" = the CLI's own.
+	DefaultModel  string
+	DefaultEffort string
+	Models        []ModelEntry
 
 	// LiveModels (omp/opencode only): offer the CLI's own model list,
 	// cached ~10 min and narrowed by LiveModelFilter, in place of Models.
@@ -118,11 +125,18 @@ type Instance struct {
 	IdleCompactThreshold int
 	IdleCompactScope     string
 	IdleCompactMatch     string
+	// UsageRecord* (types with a usage API): keep a history of the
+	// account's rate-limit windows as JSON files. See usagerecord.go.
+	UsageRecord        bool
+	UsageRecordMinutes int
 	// StripTags is the strip_tags setting as typed: extra harness context
 	// tags, one per line, removed from assistant output on top of the
 	// built-in ones. See StripTagList.
 	StripTags string
-	// AuthFrom (omp/opencode only) is the name of another instance of the
+	// AgyPrivateBrain (agy): this instance's brain stays in its own folder
+	// instead of the brain shared by every agy instance (agyhome.go).
+	AgyPrivateBrain bool
+	// AuthFrom (omp/opencode/agy only) is the name of another instance of the
 	// same type that owns the login this one uses; empty = its own login.
 	// Profile, config, soul and sessions stay this instance's own. See
 	// authshare.go.
@@ -1086,6 +1100,8 @@ func mergeWithDefaults(c userconfig.ProvidersConfig) []Instance {
 				Env:               raw.Env,
 				Disabled:          raw.Disabled,
 				ModelSelect:       raw.ModelSelect,
+				DefaultModel:      raw.DefaultModel,
+				DefaultEffort:     raw.DefaultEffort,
 				Models:            modelsFromUser(raw.Models),
 				Hooks:             hooksFromUser(raw.Hooks),
 				Storage:           storageFromUser(raw.Storage),
@@ -1113,8 +1129,10 @@ func mergeWithDefaults(c userconfig.ProvidersConfig) []Instance {
 			ins.IdleCompactTrigger, ins.IdleCompactThreshold = raw.IdleCompactTrigger, raw.IdleCompactThreshold
 			ins.IdleCompactScope = raw.IdleCompactScope
 			ins.IdleCompactMatch = raw.IdleCompactMatch
+			ins.UsageRecord, ins.UsageRecordMinutes = raw.UsageRecord, raw.UsageRecordMinutes
 			ins.StripTags = raw.StripTags
 			ins.AuthFrom = raw.AuthFrom
+			ins.AgyPrivateBrain = raw.AgyPrivateBrain
 			ins.OwnerPerms = raw.OwnerPerms
 			ins.Failover = failoverFromUser(raw.Failover)
 			if t == TypeOpencode && ins.OpencodeConfig == nil {
@@ -1146,6 +1164,8 @@ func readList(c userconfig.ProvidersConfig, t Type) []userconfig.ProviderInstanc
 		return c.OMP
 	case TypeOpencode:
 		return c.Opencode
+	case TypeAgy:
+		return c.Agy
 	case TypeWick:
 		return c.Wick
 	}
@@ -1164,6 +1184,8 @@ func pickList(c *userconfig.ProvidersConfig, t Type) *[]userconfig.ProviderInsta
 		return &c.OMP
 	case TypeOpencode:
 		return &c.Opencode
+	case TypeAgy:
+		return &c.Agy
 	case TypeWick:
 		return &c.Wick
 	}
@@ -1178,6 +1200,8 @@ func toUserInstance(ins Instance) userconfig.ProviderInstance {
 		ExtraArgs:         ins.ExtraArgs,
 		Env:               ins.Env,
 		ModelSelect:       ins.ModelSelect,
+		DefaultModel:      ins.DefaultModel,
+		DefaultEffort:     ins.DefaultEffort,
 		Models:            modelsToUser(ins.Models),
 		Hooks:             hooksToUser(ins.Hooks),
 		Storage:           storageToUser(ins.Storage),
@@ -1206,8 +1230,10 @@ func toUserInstance(ins Instance) userconfig.ProviderInstance {
 	raw.IdleCompactTrigger, raw.IdleCompactThreshold = ins.IdleCompactTrigger, ins.IdleCompactThreshold
 	raw.IdleCompactScope = ins.IdleCompactScope
 	raw.IdleCompactMatch = ins.IdleCompactMatch
+	raw.UsageRecord, raw.UsageRecordMinutes = ins.UsageRecord, ins.UsageRecordMinutes
 	raw.StripTags = ins.StripTags
 	raw.AuthFrom = ins.AuthFrom
+	raw.AgyPrivateBrain = ins.AgyPrivateBrain
 	raw.OwnerPerms = ins.OwnerPerms
 	raw.Failover = failoverToUser(ins.Failover)
 	if ins.OpencodeConfig != nil {

@@ -5,6 +5,9 @@
 
 export const ACCOUNT_ISOLATED = new Set(["omp", "opencode"]);
 
+/* Provider types whose binary wick downloads and updates itself. */
+export const MANAGED_BINARY_TYPES = new Set(["omp", "opencode", "agy", "claude", "codex"]);
+
 /* What one instance holds for an account-isolated type — the hint behind
    the card's info icon. omp pools several accounts in one profile and
    opencode takes extra accounts as extra folders, so "1 instance = 1
@@ -28,6 +31,7 @@ export const TYPE_INFO: Record<string, TypeInfo> = {
   gemini: { label: "Gemini CLI", desc: "Google gemini CLI", badge: "experimental" },
   omp: { label: "oh-my-pi (omp)", desc: "Sign in with ChatGPT or Claude · 1 profile per instance" },
   opencode: { label: "opencode", desc: "Own data dir per instance · Claude subscription not supported" },
+  agy: { label: "Antigravity CLI (agy)", desc: "Google Antigravity agy CLI · login once with `agy`", badge: "experimental" },
   wick: { label: "Wick", desc: "Built-in engine" },
 };
 

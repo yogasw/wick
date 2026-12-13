@@ -373,3 +373,24 @@ no-dlv round-trip test first**, don't debug through the UI.
 - Build-to-lab scripts must resolve the lab home from `USERPROFILE`, not `$HOME`:
   the VSCode task shell is msys2/zsh whose `$HOME` (`/home/<user>`) is a
   DIFFERENT folder than `C:\Users\<user>` the Windows binary scans.
+
+## Standalone MCP
+
+A connector executable built through `plugin.Serve` accepts `--stdio` or
+`--port 8080 --auth` as its first arguments. Supply connector settings with
+`--config <file.json>`. HTTP listens on loopback at `/mcp` and requires
+a bearer token. Enable a destructive operation
+explicitly with `--allow-destructive <key>`. Install the same release ZIP
+in Wick to use its usual plugin runtime.
+
+HTTP bearer mode takes a token from `--token`, `WICK_PLUGIN_MCP_TOKEN`, or the
+local JSON token file, in that order. It creates a random token in that file
+on the first run if needed. Use `--token-config` to change the location. The
+connector settings stay in `--config`.
+
+For one private OAuth connection, use `--port 8765 --auth=oauth` with
+`--public-url` and `--oauth-client-id`. Set
+`WICK_PLUGIN_MCP_OAUTH_CLIENT_SECRET` locally. Match the browser pairing code
+with the terminal, then type `allow CODE` to save the grant or `deny CODE` to
+reject. `revoke` invalidates the saved grant. The public HTTPS route needs to
+forward the MCP endpoint and OAuth discovery and exchange endpoints.

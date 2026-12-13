@@ -15,6 +15,7 @@ function usage(over: Partial<ComposerUsage> = {}): ComposerUsage {
       org: "",
       authMethod: "ChatGPT",
       expiresAt: "",
+      details: [],
     },
     windows: [
       { key: "five_hour", utilization: 12, resetsAt: "", observedAt: "" },
@@ -53,6 +54,14 @@ const base = {
 };
 
 describe("UsagePopover", () => {
+  it("lists the account's detail rows such as the seat tier", () => {
+    const u = usage();
+    u.account!.details = [{ label: "Seat", value: "Premium", hint: "team_tier_1" }];
+    render(UsagePopover, { props: { ...base, data: u } });
+    expect(screen.getByText("Seat")).toBeTruthy();
+    expect(screen.getByText("Premium")).toBeTruthy();
+  });
+
   it("shows a window's utilization", () => {
     render(UsagePopover, { props: { ...base, data: usage() } });
     expect(screen.getByText("Weekly (7 day)")).toBeTruthy();

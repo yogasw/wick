@@ -15,6 +15,17 @@ describe("normalizeComposerUsage", () => {
     expect(normalizeComposerUsage({}).accounts).toEqual([]);
   });
 
+  it("maps the account's detail rows and drops empty ones", () => {
+    const got = normalizeComposerUsage({
+      account: {
+        connected: true,
+        details: [{ label: "Seat", value: "Premium", hint: "team_tier_1" }, { label: "Extra usage", value: "" }],
+      },
+    });
+    expect(got.account?.details).toEqual([{ label: "Seat", value: "Premium", hint: "team_tier_1" }]);
+    expect(normalizeComposerUsage({ account: { connected: true } }).account?.details).toEqual([]);
+  });
+
   it("maps a supported provider's windows and cache provenance", () => {
     const got = normalizeComposerUsage({
       provider: "claude/enginer",

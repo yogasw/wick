@@ -105,6 +105,11 @@ type AgentPersona struct {
 	// "{}" = every proposal waits.
 	CaptainPolicy string `gorm:"type:text;not null;default:'{}'" json:"captain_policy"`
 
+	// AdminAccess is how far the agent may act on the host when a wick
+	// admin asks: "off" (the default rules), "admin" or "full_host" (see
+	// team.AdminAccessOff and friends). Only a wick admin can change it.
+	AdminAccess string `gorm:"type:varchar(16);not null;default:'off'" json:"admin_access"`
+
 	Disabled bool `gorm:"not null;default:false" json:"disabled"`
 	// SessionPolicy is a JSON object of team.SessionPolicy: how the
 	// agent's main chat is compacted. "{}" = provider default.

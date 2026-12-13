@@ -234,4 +234,40 @@ func (m *Manager) refreshStale(ctx context.Context) {
 		}
 		cancel()
 	}
+	for _, typ := range Types() {
+		if m.Enabled != nil && !m.Enabled(typ) {
+			continue
+		}
+		m.maybeAutoUpdate(typ)
+	}
+}
+
+// maybeAutoUpdate starts an install+activate of the newest stable release
+// when typ has auto-update on, a current version installed, and the cached
+// check says a newer one exists. Each tag is tried once; a failure is left
+// in the job's status for the Providers page.
+func (m *Manager) maybeAutoUpdate(typ string) {
+	if m.AutoUpdate == nil || !m.AutoUpdate(typ) {
+		return
+	}
+	st, err := m.Status(typ)
+	if err != nil || st.Current == "" || !st.UpdateAvailable || st.Latest == nil || st.Latest.Prerelease {
+		return
+	}
+	tag := st.Latest.Tag
+	m.mu.Lock()
+	if m.autoTried == nil {
+		m.autoTried = map[string]string{}
+	}
+	if m.autoTried[typ] == tag {
+		m.mu.Unlock()
+		return
+	}
+	m.autoTried[typ] = tag
+	m.mu.Unlock()
+	if _, err := m.StartInstall(typ, tag, true); err != nil && !errors.Is(err, ErrJobRunning) {
+		log.Warn().Err(err).Str("type", typ).Str("tag", tag).Msg("managedbin: auto-update did not start")
+		return
+	}
+	log.Info().Str("type", typ).Str("from", st.Current).Str("tag", tag).Msg("managedbin: auto-update started")
 }

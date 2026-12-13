@@ -61,8 +61,9 @@ type GRPCConn interface {
 // grpcClient is the host's handle to one connector plugin's gRPC service.
 // It is what GRPCClient() dispenses; the manager keeps it alive per plugin.
 type grpcClient struct {
-	inner pb.ConnectorClient
-	key   string // plugin key for Host API call ids ("" = none)
+	httpConn httpInvoker
+	inner    pb.ConnectorClient
+	key      string // plugin key for Host API call ids ("" = none)
 }
 
 // Execute runs one operation in the plugin and returns the raw result JSON.

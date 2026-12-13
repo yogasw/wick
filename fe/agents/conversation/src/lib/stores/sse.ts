@@ -71,9 +71,13 @@ function makeWorkerTransport(base: string, sessionID: string): SSETransport {
     };
   }
 
-  /* Fallback: direct EventSource for environments without SharedWorker. Made
-     self-healing to match the worker: reconnect once the browser gives up
-     (CLOSED) and replay the snapshot on every re-open. */
+  return makeEventSourceTransport(base, sessionID);
+}
+
+/* Direct EventSource transport, for environments without SharedWorker or whose
+   worker never answers. Made self-healing to match the worker: reconnect once
+   the browser gives up (CLOSED) and replay the snapshot on every re-open. */
+function makeEventSourceTransport(base: string, sessionID: string): SSETransport {
   let handler: ((msg: unknown) => void) | null = null;
   let es: EventSource | null = null;
   let everOpen = false;
@@ -149,12 +153,54 @@ function makeWorkerTransport(base: string, sessionID: string): SSETransport {
   };
 }
 
+
+/* A SharedWorker that exists but never starts (some embedded webviews load the
+   page yet refuse the worker script, and the page gets no error event) leaves
+   the chat with no live updates at all. The worker answers a subscribe with a
+   status message, so silence means it is dead: after a few seconds, or on a
+   worker error, switch this session to a direct EventSource. */
+const WORKER_ANSWER_MS = 6000;
+function makeResilientTransport(base: string, sessionID: string): SSETransport {
+  let inner = makeWorkerTransport(base, sessionID);
+  if (typeof SharedWorker === "undefined") return inner;
+  let handler: ((msg: unknown) => void) | null = null;
+  let answered = false;
+  let swapped = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const swap = () => {
+    if (swapped) return;
+    swapped = true;
+    console.debug("sse: worker silent, using EventSource");
+    if (timer) { clearTimeout(timer); timer = null; }
+    try { inner.post({ type: "unsubscribe", sessionID }); inner.close(); } catch (_) { /* worker already gone */ }
+    inner = makeEventSourceTransport(base, sessionID);
+    if (handler) inner.onMessage(handler);
+  };
+  const wire = () => inner.onMessage((raw) => {
+    answered = true;
+    if (timer) { clearTimeout(timer); timer = null; }
+    handler?.(raw);
+  });
+  return {
+    post(msg) {
+      const m = msg as { type: string };
+      if (!swapped && m.type === "subscribe" && !answered && !timer) {
+        timer = setTimeout(() => { timer = null; if (!answered) swap(); }, WORKER_ANSWER_MS);
+      }
+      inner.post(msg);
+    },
+    onMessage(cb) { handler = cb; wire(); },
+    resync() { inner.resync?.(); },
+    close() { if (timer) { clearTimeout(timer); timer = null; } inner.close(); },
+  };
+}
+
 export function connectSession(
   base: string,
   sessionId: string,
   opts?: { transport?: SSETransport }
 ): SessionStream {
-  const transport = opts?.transport ?? makeWorkerTransport(base, sessionId);
+  const transport = opts?.transport ?? makeResilientTransport(base, sessionId);
   const statusStore = writable<SSEStatus>("connecting");
   const eventCbs = new Set<(e: AgentEvent) => void>();
   let closed = false;

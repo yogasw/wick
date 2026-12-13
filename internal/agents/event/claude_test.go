@@ -502,3 +502,38 @@ func TestClaudeStringContentDoesNotError(t *testing.T) {
 		}
 	}
 }
+
+// Resuming a session whose background task died with the last process,
+// claude closes an empty task-notification turn before the message wick
+// sent. That result must not end wick's turn; the real one after it must.
+func TestClaudeParserSkipsCLINotificationTurnResult(t *testing.T) {
+	p := NewClaudeParser()
+	lines := []string{
+		`{"type":"system","subtype":"task_notification","status":"stopped","reason":"unfinished_at_resume"}`,
+		`{"type":"system","subtype":"init","session_id":"s1"}`,
+		`{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"","origin":{"kind":"task-notification"},"session_id":"s1"}`,
+		`{"type":"system","subtype":"init","session_id":"s1"}`,
+		`{"type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"ok","session_id":"s1"}`,
+	}
+	var done int
+	for i, l := range lines {
+		ev, err := p.Parse(l)
+		if err != nil {
+			t.Fatalf("line %d: %v", i, err)
+		}
+		if ev.Type == Done {
+			done++
+			if i != len(lines)-1 {
+				t.Fatalf("line %d ended the turn: %s", i, l)
+			}
+		}
+	}
+	if done != 1 {
+		t.Fatalf("Done events = %d, want 1 (the real result)", done)
+	}
+	// A task-notification turn that did work is a real turn.
+	ev, _ := NewClaudeParser().Parse(`{"type":"result","subtype":"success","num_turns":2,"result":"x","origin":{"kind":"task-notification"}}`)
+	if ev.Type != Done {
+		t.Fatalf("a notification turn with work = %v, want Done", ev.Type)
+	}
+}

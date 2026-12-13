@@ -1,5 +1,15 @@
 import { apiGetE, apiPostE } from "@wick-fe/common-api";
-import { parseSavedResets, type SavedResets, type WireSavedResets } from "@wick-fe/common-ui/usage";
+import {
+  parseSavedResets,
+  parseUsageHistory,
+  parseUsageSeries,
+  type SavedResets,
+  type UsageSeries,
+  type WireUsageSeries,
+  type UsageHistory,
+  type WireSavedResets,
+  type WireUsageHistory,
+} from "@wick-fe/common-ui/usage";
 
 /* Mirrors internal/tools/agents/api_composer_usage.go — GET
    /api/composer/usage. Backs the `/usage` popover: the session provider's
@@ -48,6 +58,8 @@ export type ComposerUsage = {
     org: string;
     authMethod: string;
     expiresAt: string;
+    /* Extra account rows the provider knows (seat tier, ...). */
+    details: { label: string; value: string; hint: string }[];
   } | null;
   windows: ComposerUsageWindow[];
   error: string;
@@ -65,6 +77,10 @@ export type ComposerUsage = {
   rotation: string;
   /* Saved rate-limit resets (shared model); null = section hidden. */
   savedResets?: SavedResets | null;
+  /* Recorded usage limit history per day; null = section hidden. */
+  history?: UsageHistory | null;
+  /* Every recorded reading per window (chart + run-out projection); [] = per-day history only. */
+  series?: UsageSeries[];
 };
 
 type WireWindow = { key?: string; utilization?: number; resets_at?: string; observed_at?: string };
@@ -76,6 +92,7 @@ type WireComposerUsage = {
   account?: {
     connected?: boolean; email?: string; plan?: string; org?: string;
     auth_method?: string; expires_at?: string;
+    details?: { label?: string; value?: string; hint?: string }[] | null;
   } | null;
   windows?: { key?: string; utilization?: number; resets_at?: string; observed_at?: string }[] | null;
   error?: string;
@@ -91,6 +108,8 @@ type WireComposerUsage = {
   }[] | null;
   rotation?: string;
   saved_resets?: WireSavedResets | null;
+  usage_history?: WireUsageHistory | null;
+  usage_series?: WireUsageSeries[] | null;
 };
 
 function normalizeWindows(ws: WireWindow[] | null | undefined): ComposerUsageWindow[] {
@@ -115,6 +134,9 @@ export function normalizeComposerUsage(w: WireComposerUsage): ComposerUsage {
           org: w.account.org ?? "",
           authMethod: w.account.auth_method ?? "",
           expiresAt: w.account.expires_at ?? "",
+          details: (w.account.details ?? [])
+            .filter((d) => d.label && d.value)
+            .map((d) => ({ label: d.label ?? "", value: d.value ?? "", hint: d.hint ?? "" })),
         }
       : null,
     windows: normalizeWindows(w.windows),
@@ -139,6 +161,8 @@ export function normalizeComposerUsage(w: WireComposerUsage): ComposerUsage {
     })),
     rotation: w.rotation ?? "",
     savedResets: parseSavedResets(w.saved_resets),
+    history: parseUsageHistory(w.usage_history),
+    series: parseUsageSeries(w.usage_series),
   };
 }
 

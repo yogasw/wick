@@ -101,15 +101,20 @@
     current?.candidates.find((c) => c.id === current?.selected)?.label ?? "",
   );
 
+  let currentSeq = 0;
   async function refreshCurrent() {
-    current = await gitConnectors();
+    const seq = ++currentSeq;
+    const v = await gitConnectors();
+    if (seq === currentSeq) current = v;
   }
 
   // Re-read on repo switch: the choice is per repo, so the marker has to
-  // follow the selection rather than the panel's lifetime.
+  // follow the selection rather than the panel's lifetime. Debounced so a
+  // burst of selection changes asks once.
   $effect(() => {
     void $activeRepo;
-    void refreshCurrent();
+    const t = setTimeout(() => void refreshCurrent(), 250);
+    return () => clearTimeout(t);
   });
 
   // Plain git is the default: a repo whose remote needs no credential

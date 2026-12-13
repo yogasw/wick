@@ -71,6 +71,23 @@ You can install without the catalog too:
 <app> plugin install https://example.com/foo-0.1.0-linux-arm64.zip
 ```
 
+### From an agent: the Plugins connector
+
+When someone asks you to install or remove a TOOL plugin for themselves, use the `plugin_manager` connector (named **Plugins**; one fixed instance, nothing to set up) instead of the CLI. It acts as the person you act for, so no token is needed:
+
+- `plugin_list`: installed tool plugins (`mine` = they installed it, `shared` = no personal owner), tool plugins in the catalog they could install, and `can_install` / `auto_install` / `is_admin`.
+- `plugin_install` `{name}`: a catalog name such as `team_office`. The tool becomes personal to them (only they see it until an admin shares it).
+- `plugin_remove` `{key}`: only tools they installed; an admin can remove any.
+
+Rules the server enforces, so tell the person why a call was refused instead of retrying:
+
+- A non-admin can install only while the **Plugin auto install** app setting is on (off by default); otherwise the answer is 403 and an admin installs it. An admin can always install.
+- Non-admins install catalog tool plugins by name only: never a URL, a file, or a connector, job or service plugin. Those need an admin (marketplace page or CLI).
+- A tool that somebody else installed, or that an admin set up, is not replaced (409).
+- The plugin itself still asks for Host access the usual way: an admin approves its scopes once.
+
+The shell route still works for someone at a terminal: `<app> plugin install <name>` with `WICK_CLI_TOKEN` (mint one with `wick_cli_token`) also makes the tool personal to the token's user. Inside an agent session the CLI refuses to install without that token.
+
 ## Add new plugin (sources)
 
 Admin → **Plugins** → *Add new plugin* — admin only:
@@ -181,7 +198,13 @@ Scopes, with their default (OFF ones need an admin to allow them):
 | `db.write` | **OFF** | SQL that changes declared tables — destructive |
 | `events.publish` | allow | wake the watches subscribed to its events (`wake_on`); they run as their owners |
 | `datadir` | allow | declarative only, nothing to toggle |
+| `http.mount` | **OFF** | Serve fixed connector pages and scripts on the Wick origin with session or token authentication — sensitive |
+| `http.mount.public` | **OFF** | Allow unauthenticated connector routes in addition to `http.mount` — sensitive |
 | `net.listen` | allow | declarative only, nothing to toggle |
+
+For connector mounts, Wick derives private and public items from HTTPRoutes.
+Declare exact method/path pairs. Admins must approve each endpoint as well
+as its scope. Public routes require both scopes. New items start blocked.
 
 What the admin can do (applies immediately, no plugin restart):
 
@@ -216,3 +239,24 @@ Service plugin config is edited on its admin page; there is no MCP operation for
 - **Process isolation** — a plugin crash cannot take down the core.
 
 Installing a plugin runs third-party native code. Recommend only trusted plugins, and `WICK_PLUGIN_REQUIRE_SIGNATURE=1` in production.
+
+## Standalone MCP
+
+A connector executable built through `plugin.Serve` accepts `--stdio` or
+`--port 8080 --auth` as its first arguments. Supply connector settings with
+`--config <file.json>`. HTTP listens on loopback at `/mcp` and requires
+a bearer token. Enable a destructive operation
+explicitly with `--allow-destructive <key>`. Install the same release ZIP
+in Wick to use its usual plugin runtime.
+
+HTTP bearer mode takes a token from `--token`, `WICK_PLUGIN_MCP_TOKEN`, or the
+local JSON token file, in that order. It creates a random token in that file
+on the first run if needed. Use `--token-config` to change the location. The
+connector settings stay in `--config`.
+
+For one private OAuth connection, use `--port 8765 --auth=oauth` with
+`--public-url` and `--oauth-client-id`. Set
+`WICK_PLUGIN_MCP_OAUTH_CLIENT_SECRET` locally. Match the browser pairing code
+with the terminal, then type `allow CODE` to save the grant or `deny CODE` to
+reject. `revoke` invalidates the saved grant. The public HTTPS route needs to
+forward the MCP endpoint and OAuth discovery and exchange endpoints.

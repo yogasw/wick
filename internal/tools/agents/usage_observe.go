@@ -80,10 +80,13 @@ func (c *usageCache) observe(key string, observed []logintty.UsageWindow) bool {
 		return false
 	}
 	now := c.now()
-	var persist func()
+	var persist, record func()
 	defer func() {
 		if persist != nil {
 			persist()
+		}
+		if record != nil {
+			record()
 		}
 	}()
 	c.mu.Lock()
@@ -103,6 +106,7 @@ func (c *usageCache) observe(key string, observed []logintty.UsageWindow) bool {
 	if !changed && !e.persistedAt.IsZero() && now.Sub(e.persistedAt) < usageObservePersistEvery {
 		return false
 	}
+	record = c.goodLocked(key, "observed")
 	persist = c.persistLocked(key, nil)
 	if persist == nil {
 		return false

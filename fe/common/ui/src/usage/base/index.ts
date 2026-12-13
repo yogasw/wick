@@ -13,11 +13,35 @@ export {
   usableNowText,
   inCooldown,
   ringTone,
+  usageColor,
+  usageGradientStops,
   fmtResetDate,
   fmtResetDateTime,
   SAVED_RESET_SOON_DAYS,
 } from "./savedResets.js";
 export type { SavedResets, SavedResetItem, WireSavedResets, RingTone } from "./savedResets.js";
+export { parseUsageHistory, historyRows, historyKeys, historyWindowLabel } from "./usageHistory.js";
+export type { UsageHistory, UsageHistoryDay, UsageHistoryWindow, WireUsageHistory } from "./usageHistory.js";
+export {
+  parseUsageSeries,
+  bucketSeries,
+  projectRunOut,
+  runOutLookback,
+  runOutLabel,
+  RESOLUTION_STEP_MS,
+  RESOLUTION_BUCKETS,
+  RESOLUTION_SPAN,
+  VIEW_MIN_SPAN,
+  VIEW_MAX_SPAN,
+  clampView,
+  zoomView,
+  bucketStep,
+  bucketRange,
+  timeTicks,
+  tickLabel,
+  valueAt,
+} from "./usageSeries.js";
+export type { UsagePoint, UsageSeries, WireUsageSeries, Resolution, UsageBucket, Projection, ChartView } from "./usageSeries.js";
 export {
   usageStore,
   loadUsage,

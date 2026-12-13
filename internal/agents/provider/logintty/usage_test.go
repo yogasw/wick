@@ -17,6 +17,10 @@ func TestReadUsageClaude(t *testing.T) {
 		`{"claudeAiOauth":{"accessToken":"tok-123"}}`)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/oauth/profile" {
+			_, _ = w.Write([]byte(`{}`)) // seat refresh, covered in claude_profile_test.go
+			return
+		}
 		if r.URL.Path != "/api/oauth/usage" {
 			t.Errorf("path = %s", r.URL.Path)
 		}

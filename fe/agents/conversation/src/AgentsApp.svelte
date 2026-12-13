@@ -39,7 +39,7 @@
   import AgentConnections from "./lib/components/AgentConnections.svelte";
   import AgentScheduled from "./lib/components/AgentScheduled.svelte";
   import { agentsRoute, navigate, type AgentsRoute, type AgentsPanel, type TicketsRoute } from "./lib/agentsRouter.js";
-  import { connectorCaption, hiddenTabsFor, type AgentMode } from "./lib/agentMode.js";
+  import { hiddenTabsFor, type AgentMode } from "./lib/agentMode.js";
   import { nativeToolsOf } from "./lib/nativeTools.js";
   import { makeCaptainWithAccess } from "./lib/captainAccess.js";
   import { rosterTime } from "./lib/timeFormat.js";
@@ -668,7 +668,7 @@
           expression: selected.avatar?.expression,
           image: selected.avatar?.image,
           avatarEvents: selected.avatar?.events,
-          caption: remoteMode?.caption ?? connectorCaption(selected.allowed_connectors),
+          caption: remoteMode?.caption,
           showTeammates: selected.channel_show_teammates !== false,
         }
       : undefined,

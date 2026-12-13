@@ -8,6 +8,9 @@ import { invalidateProjectOptions } from "./projectOptionsCache.js";
    caller as owner server-side, so nothing here passes a user id. */
 
 /** team.Avatar: kind "" = classic, "blob" = blob mascot (+ expression). */
+/** Host access of a Team agent, unlocked only on a wick admin's turn. */
+export type AdminAccess = "off" | "admin" | "full_host";
+
 export type AgentAvatarSpec = {
   kind?: string;
   shape: string;
@@ -112,6 +115,9 @@ export type AgentItem = {
   /** The Captain's auto-approve rule, read on the Captain only. Older
       servers omit it. */
   captain_policy?: CaptainPolicy;
+  /** What the agent may do on the host when a wick admin asks. Only a
+      wick admin can change it. Older servers omit it (= off). */
+  admin_access?: AdminAccess;
   /** Tools & features: native tools on, Bash commands that run unasked,
       and whether the provider is held to them. Skills tab: skills off.
       Older servers omit them. */
@@ -296,6 +302,7 @@ export type AgentWrite = Partial<{
   manage_agents: boolean;
   captain_can: CaptainCan;
   captain_policy: CaptainPolicy;
+  admin_access: AdminAccess;
   allowed_native_tools: string[];
   bash_rules: BashRule[];
   disabled_skills: string[];

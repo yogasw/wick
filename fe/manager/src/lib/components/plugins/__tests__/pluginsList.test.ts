@@ -86,7 +86,7 @@ describe("marketplace rules", () => {
       inst,
     );
     expect(Object.fromEntries(rows.map((r) => [r.id, r.state]))).toEqual({
-      "official:c": "installed", "s1:a": "update", "s1:b": "installed", "s2:a": "other", "s1:d": "no-arch", "s1:e": "install",
+      "official:connector:c": "installed", "s1:tool:a": "update", "s1:tool:b": "installed", "s2:tool:a": "other", "s1:tool:d": "no-arch", "s1:tool:e": "install",
     });
     expect(filterMarket(rows, { q: "", avail: "installed", src: "all" })).toHaveLength(4);
     expect(filterMarket(rows, { q: "", avail: "not-installed", src: "s1" }).map((r) => r.key)).toEqual(["d", "e"]);
@@ -109,4 +109,15 @@ describe("pluginsList load status", () => {
     expect(filterInstalled(rows, { ...f, status: "error" }).map((p) => p.key)).toEqual(["bad"]);
     expect(filterInstalled(rows, { ...f, status: "active" }).map((p) => p.key)).toEqual(["ok"]);
   });
+});
+
+it("lists all official kinds and filters by kind", () => {
+  const kinds = ["connector", "tool", "job", "service"] as const;
+  const official = kinds.map(kind => ({
+    key: kind, kind, name: kind, description: "", version: "1.0.0",
+    installed: false, enabled: false, arch_ok: true, signed: "none",
+  }));
+  const rows = marketRows([], official, []);
+  expect(rows.map(r => r.kind)).toEqual(kinds);
+  expect(filterMarket(rows, {q:"",avail:"all",src:"all",kind:"tool"}).map(r=>r.key)).toEqual(["tool"]);
 });

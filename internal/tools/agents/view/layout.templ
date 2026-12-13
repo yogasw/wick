@@ -95,7 +95,7 @@ templ AgentsLayout(vm AgentsLayoutVM) {
 	     height (address bar counted in), so the bottom-pinned chat composer
 	     isn't pushed below the fold on first paint before the dynamic
 	     viewport settles. Keyboard still shrinks it via the viewport meta's
-	     interactive-widget=resizes-content. -->
+	     interactive-widget=resizes-content (added to the viewport meta for Chromium only). -->
 	<div class="flex w-full h-[100svh]" data-agents-shell>
 		<!-- Mobile hamburger (md:hidden). Hidden when drawer open. -->
 		<button

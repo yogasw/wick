@@ -81,6 +81,7 @@ func providerTypes(pc *ProvidersConfig) map[string]*[]ProviderInstance {
 		"gemini":   &pc.Gemini,
 		"omp":      &pc.OMP,
 		"opencode": &pc.Opencode,
+		"agy":      &pc.Agy,
 		"wick":     &pc.Wick,
 	}
 }

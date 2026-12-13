@@ -169,7 +169,11 @@ templ pendingSwapBanner() {
 				// "nothing running, it would swap straight away" next to a
 				// handover already in flight reads as a swap that never
 				// started.
-				var busy = (d.busy_label && d.busy_label.length) ? d.busy_label : (d.busy || []);
+				// busy_waited_label = only what holds the swap back (the
+				// checklist); older daemons do not send it.
+				var busy = Array.isArray(d.busy_waited_label)
+					? d.busy_waited_label
+					: ((d.busy_label && d.busy_label.length) ? d.busy_label : (d.busy || []));
 				waitingEl.textContent = handingOver()
 					? ''
 					: (busy.length

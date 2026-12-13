@@ -160,6 +160,45 @@ func TestIsolationOverlay(t *testing.T) {
 	if _, bad := cfg["disabledProviders"]; bad {
 		t.Fatal("disabledProviders would switch off foreign skills too")
 	}
+	if tl, _ := cfg["tools"].(map[string]any); tl == nil || tl["outputMaxColumns"] != float64(0) {
+		t.Fatalf("one-line JSON tool results must not be column-capped: %v", cfg["tools"])
+	}
+}
+
+func TestIsolationOverlaySkillDirs(t *testing.T) {
+	var cfg map[string]any
+	if err := json.Unmarshal(isolationOverlay(), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg["skills"]; ok {
+		t.Fatal("no skill dirs must leave omp's skills settings alone")
+	}
+
+	builtin := t.TempDir()
+	ws := t.TempDir()
+	proj := filepath.Join(ws, ".claude", "skills")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dirs := overlaySkillDirs(builtin, ws)
+	if len(dirs) != 2 || dirs[0] != builtin || dirs[1] != proj {
+		t.Fatalf("dirs = %v", dirs)
+	}
+	if got := overlaySkillDirs(filepath.Join(builtin, "missing"), t.TempDir()); len(got) != 0 {
+		t.Fatalf("missing dirs must be skipped: %v", got)
+	}
+	if got := overlaySkillDirs(proj, ws); len(got) != 1 {
+		t.Fatalf("duplicate dir must be listed once: %v", got)
+	}
+
+	cfg = nil
+	if err := json.Unmarshal(isolationOverlay(dirs...), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := cfg["skills"].(map[string]any)["customDirectories"].([]any)
+	if len(got) != 2 || got[0] != builtin || got[1] != proj {
+		t.Fatalf("customDirectories = %v", got)
+	}
 }
 
 func TestExtraMCPEntriesRejectsPlaintext(t *testing.T) {

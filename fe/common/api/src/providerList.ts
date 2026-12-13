@@ -19,5 +19,7 @@ export interface ProviderModelItem {
 export interface ProviderListItem {
   type: string;
   name: string;
+  /** false when the instance's CLI binary is not on this host. */
+  ready?: boolean;
   models?: ProviderModelItem[];
 }

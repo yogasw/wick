@@ -1,0 +1,10 @@
+/* Aurora — midnight blue palette (R G B triplets, dark base). */
+.wick-skin-aurora {
+  --color-navy-600: 64 78 128;   /* borders, raised edges */
+  --color-navy-700: 31 40 74;    /* cards, panels */
+  --color-navy-800: 17 23 47;    /* main background */
+  --color-navy-900: 10 14 31;    /* deepest: sidebars, wells */
+
+  --color-black-600: 233 237 251; /* primary text */
+  --color-black-700: 163 178 216; /* secondary text */
+}

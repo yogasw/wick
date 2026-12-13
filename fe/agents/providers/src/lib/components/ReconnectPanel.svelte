@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { Button, Select, SavedResetsSection } from "@wick-fe/common-ui";
+  import { Button, Select, SavedResetsSection, UsageHistoryChart } from "@wick-fe/common-ui";
   import { seedUsage } from "@wick-fe/common-ui/usage";
   import { toastError, toastOk, toastWarn } from "@wick-fe/common-stores";
   import {
@@ -302,6 +302,11 @@
     return "bg-link-400";
   }
 
+  // Extra account facts the provider knows (seat tier, ...), kept behind
+  // a toggle; absent entirely when it knows none.
+  let moreRows = $derived(status?.account.details ?? []);
+  let showMore = $state(false);
+
   // Account rows in the CLI's Account & Usage order. Empty values are
   // skipped at render.
   let accountRows = $derived.by(() => {
@@ -426,6 +431,23 @@
             <span class="min-w-0 truncate text-right font-medium text-black-900 dark:text-white-100">{row.value}</span>
           </div>
         {/each}
+        {#if moreRows.length}
+          <button
+            type="button"
+            data-testid="panel-account-more-toggle"
+            class="text-left text-[11px] text-link-400 hover:underline"
+            aria-expanded={showMore}
+            onclick={() => (showMore = !showMore)}
+          >{showMore ? "Hide info" : "Show more info"}</button>
+          {#if showMore}
+            {#each moreRows as row (row.label)}
+              <div data-testid="panel-account-more-row" class="flex items-baseline justify-between gap-4 text-xs">
+                <span class="shrink-0 text-black-800 dark:text-black-600">{row.label}</span>
+                <span class="min-w-0 truncate text-right font-medium text-black-900 dark:text-white-100" title={row.hint ?? ""}>{row.value}</span>
+              </div>
+            {/each}
+          {/if}
+        {/if}
         {#if status.account.connected && validTime(status.account.expiresAt)}
           <p class="text-[11px] text-black-700 dark:text-black-600">Token expires {fmtExpiry(status.account.expiresAt)}</p>
         {/if}
@@ -565,6 +587,9 @@
             <!-- Saved resets ride in the same cached reading; hidden when
                  there is none to spend or the read failed. -->
             <SavedResetsSection resets={usage.savedResets} />
+            <!-- Recorded usage readings as the HISTORY chart (same one as the
+                 /usage popover); hidden when nothing was recorded yet. -->
+            <UsageHistoryChart series={usage.series} />
             <!-- Shared, cached reading (see UsageCacheChip): say its age
                  rather than implying this panel fetched it on open. -->
             <p class="flex items-center gap-1 text-[11px] text-black-700 dark:text-black-600">

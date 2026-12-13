@@ -365,6 +365,7 @@ func sharedTeamAgentItem(p entity.AgentPersona, sh entity.AgentShare, viewer str
 	it.Remote, it.SlackRemote = nil, nil
 	it.ManageAgents, it.CaptainCan = false, team.CaptainCan{}
 	it.CaptainPolicy = team.CaptainPolicy{AutoApprove: team.AutoApproveOff}
+	it.AdminAccess = team.AdminAccessOff
 	it.SharedWith = 0
 	fillChatState(&it, viewer, p.ID, sh.LastReadAt, live)
 	return it
@@ -381,7 +382,7 @@ func fillChatState(it *TeamAgentItem, userID, agentID string, lastRead *time.Tim
 	it.SubagentsSession, it.SubagentsActive = "", nil
 	it.WorkingSessions, it.LastSession, it.LastAnyActive = nil, nil, nil
 	// One scan of the registry serves the main chat and the others.
-	sessions := agentSessions(userID, agentID)
+	sessions := live.sessionsOf(userID, agentID)
 	it.LastAnyActive = newestActive(sessions)
 	s, ok := mainSessionIn(sessions)
 	if !ok {

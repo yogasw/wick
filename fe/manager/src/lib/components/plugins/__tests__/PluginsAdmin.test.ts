@@ -23,6 +23,7 @@ const installed: InstalledPlugin[] = [
 ];
 
 function mockAll(isAdmin: boolean) {
+  vi.mocked(api.refreshOfficialPluginCatalog).mockResolvedValue({ok:true,count:3});
   vi.mocked(api.listPluginSources).mockResolvedValue({ sources: [], is_admin: isAdmin } as never);
   vi.mocked(api.listAvailablePlugins).mockResolvedValue({ available: [], is_admin: isAdmin });
   vi.mocked(api.listInstalledPlugins).mockResolvedValue({
@@ -153,7 +154,7 @@ describe("PluginsAdmin installed tab", () => {
     render(PluginsAdmin);
     await openMenu("loki");
     await fireEvent.click(await screen.findByText("Update to v1.2.0"));
-    await waitFor(() => expect(api.updatePluginStream).toHaveBeenCalledWith("loki", expect.any(Function)));
+    await waitFor(() => expect(api.updatePluginStream).toHaveBeenCalledWith("loki", expect.any(Function), undefined, "connector"));
   });
 
   it("shows the shared update progress (same phases as the connector page) while streaming", async () => {
@@ -392,7 +393,7 @@ describe("PluginsAdmin marketplace", () => {
     const btn = screen.getByRole("button", { name: "Install" }) as HTMLButtonElement;
     await waitFor(() => expect(btn.disabled).toBe(false));
     await fireEvent.click(btn);
-    await waitFor(() => expect(api.installPlugin).toHaveBeenCalledWith("notion"));
+    await waitFor(() => expect(api.installPlugin).toHaveBeenCalledWith("notion", "connector"));
   });
 
   it("hides Install, Update and Uninstall from non-admins", async () => {

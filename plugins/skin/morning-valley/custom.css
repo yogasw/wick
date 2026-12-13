@@ -1,0 +1,58 @@
+/* Morning Valley — game-style extras. CSS only, scoped to the skin class. */
+
+/* The scene, fixed behind every page. */
+/* Base colour on <html>; body stays transparent so the scene layer
+   (body::before, z-index -1) shows through instead of sitting behind it. */
+.wick-skin-morning-valley { background-color: rgb(207 234 255); }
+.wick-skin-morning-valley body { background: transparent; }
+.wick-skin-morning-valley body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: url(assets/scene.png) center / cover no-repeat;
+}
+
+/* Glass panels: the page's own surfaces turn translucent over the scene.
+   No blur filter: blurring hundreds of nested panels makes hover and
+   typing lag. */
+.wick-skin-morning-valley [class*="bg-white-1"], .wick-skin-morning-valley [class*="bg-white-2"] {
+  --tw-bg-opacity: 0.62;
+}
+.wick-skin-morning-valley [class*="bg-white-3"] { --tw-bg-opacity: 0.8; }
+
+/* Cards float a little, with a light edge on top like a game HUD. */
+.wick-skin-morning-valley [class*="rounded-xl"][class*="border"],
+.wick-skin-morning-valley [class*="rounded-2xl"][class*="border"] {
+  box-shadow: 0 16px 32px -14px rgb(0 0 0 / 0.3), inset 0 1px 0 rgb(255 255 255 / 0.55);
+}
+
+/* Chunky 3D action buttons that press down when clicked. */
+.wick-skin-morning-valley button[class*="bg-green"], .wick-skin-morning-valley a[class*="bg-green"] {
+  border-radius: 12px;
+  box-shadow: 0 4px 0 rgb(21 101 52), 0 10px 18px -6px rgb(0 0 0 / 0.45);
+  transform: translateY(-2px);
+  transition: transform 80ms ease, box-shadow 80ms ease;
+}
+.wick-skin-morning-valley button[class*="bg-green"]:active, .wick-skin-morning-valley a[class*="bg-green"]:active {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 rgb(21 101 52), 0 4px 8px -4px rgb(0 0 0 / 0.4);
+}
+
+/* Text boxes keep wick's normal look: solid, no glass, no extra shadow.
+   (Higher specificity than the glass rule above, so it always wins.) */
+.wick-skin-morning-valley textarea[class], .wick-skin-morning-valley input[class], .wick-skin-morning-valley select[class]  {
+  --tw-bg-opacity: 1;
+}
+
+.wick-skin-morning-valley ::selection { background: rgb(134 239 172 / 0.45); }
+/* Focus ring on buttons and links only: text boxes keep wick's own focus look. */
+.wick-skin-morning-valley :is(button, a, [role="button"], summary):focus-visible { outline: 2px solid rgb(34 197 94 / 0.6); outline-offset: 2px; }
+.wick-skin-morning-valley * { scrollbar-color: rgb(150 196 150) transparent; }
+.wick-skin-morning-valley *::-webkit-scrollbar-thumb { background: rgb(150 196 150); background-clip: padding-box; }
+
+/* Respect reduced-motion and very small screens. */
+@media (prefers-reduced-motion: reduce) {
+  .wick-skin-morning-valley button[class*="bg-green"], .wick-skin-morning-valley a[class*="bg-green"] { transition: none; }
+}

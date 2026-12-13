@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/yogasw/wick/internal/agents/provider"
-	"github.com/yogasw/wick/internal/agents/provider/managedbin"
 	"github.com/yogasw/wick/internal/agents/terminal"
 	"github.com/yogasw/wick/internal/login"
 	"github.com/yogasw/wick/pkg/tool"
@@ -22,12 +21,10 @@ import (
 // and credential; see internal/agents/terminal.
 
 // terminalGotty is the gotty binary to run: the wick-managed current
-// version only (Download it in the section's Binary panel). A var so
-// tests can point it at a fake.
-var terminalGotty = func() (string, bool) {
-	p, _, ok := managedbin.Default.CurrentPath(terminal.GottyType)
-	return p, ok
-}
+// version only (Download it in the section's Binary panel). The Web
+// Terminal tool runs this same binary (terminal.EnsureGotty), so one
+// update here covers both. A var so tests can point it at a fake.
+var terminalGotty = terminal.GottyPath
 
 // terminalManager is the manager the routes use (a var for tests).
 var terminalManager = terminal.Default

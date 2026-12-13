@@ -8,9 +8,18 @@ templ Layout(title string) {
 	<html lang="en" class={ htmlThemeClasses(theme) } { htmlScaleAttrs(ctx)... }>
 		<head>
 			<meta charset="UTF-8"/>
-			<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
+			<!-- interactive-widget (keyboard resizes the layout) is a Chromium key: Safari and WebKit
+			     webviews log "Viewport argument key not recognized" for it, so only Chromium gets it. -->
+			<script>
+				(function(){if(/Chrom(e|ium)\//.test(navigator.userAgent)){var m=document.querySelector('meta[name=viewport]');if(m)m.content+=', interactive-widget=resizes-content'}})()
+			</script>
 			<title>{ title } | { AppNameFromContext(ctx) }</title>
 			<link rel="stylesheet" href="/public/css/app.css"/>
+			if theme.StylesheetURL != "" {
+				<!-- Installed skin: restyles the page on top of its base theme. -->
+				<link rel="stylesheet" href={ theme.StylesheetURL } data-wick-skin/>
+			}
 			<!-- PWA manifest + icons. Install-to-home works on Chrome/Android
 			     and iOS Safari 16+; older iOS keeps the default web-clip icon. -->
 			<link rel="manifest" href="/public/manifest.json"/>
@@ -97,6 +106,9 @@ templ Layout(title string) {
 		<body>
 			@impersonationBanner(ImpersonationFromContext(ctx))
 			{ children... }
+			if showSkinSwitcher(ctx, theme) {
+				@SkinSwitcher(theme, false)
+			}
 			@Palette()
 			@Dialog()
 			<script src="/public/js/app.js"></script>

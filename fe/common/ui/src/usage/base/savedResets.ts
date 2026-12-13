@@ -150,3 +150,38 @@ export function ringTone(pct: number): RingTone {
   if (pct >= 80) return "warn";
   return "ok";
 }
+
+/** usageColor maps a usage percentage to a colour: calm green while the
+ *  window is early (below 40%), then yellow at 55%, orange at 80% and red
+ *  at 100%, blended between the stops. A low reading must not look like a
+ *  warning; the colour only starts to speak once it matters. */
+const USAGE_STOPS: [pct: number, h: number, s: number, l: number][] = [
+  [0, 142, 71, 45],
+  [40, 142, 71, 45],
+  [55, 48, 95, 53],
+  [80, 22, 92, 52],
+  [100, 0, 84, 58],
+];
+/** usageGradientStops lists the colour stops as 0..1 offsets, for an SVG
+ *  gradient that paints a chart line by the level each part sits at. */
+export function usageGradientStops(): { offset: number; color: string }[] {
+  return USAGE_STOPS.map(([p]) => ({ offset: p / 100, color: usageColor(p) }));
+}
+
+export function usageColor(pct: number, alpha = 1): string {
+  const p = Math.min(100, Math.max(0, Number.isFinite(pct) ? pct : 0));
+  let [, h, sat, l] = USAGE_STOPS[USAGE_STOPS.length - 1];
+  for (let i = 1; i < USAGE_STOPS.length; i++) {
+    const [p1, h1, s1, l1] = USAGE_STOPS[i];
+    if (p <= p1) {
+      const [p0, h0, s0, l0] = USAGE_STOPS[i - 1];
+      const f = (p - p0) / (p1 - p0);
+      h = h0 + (h1 - h0) * f;
+      sat = s0 + (s1 - s0) * f;
+      l = l0 + (l1 - l0) * f;
+      break;
+    }
+  }
+  const hsl = `${Math.round(h)} ${Math.round(sat)}% ${Math.round(l)}%`;
+  return alpha < 1 ? `hsl(${hsl} / ${alpha})` : `hsl(${hsl})`;
+}

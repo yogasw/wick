@@ -974,6 +974,7 @@ var opScopes = map[string][][]string{
 	"list_channels":          {{"channels:read", "groups:read", "im:read", "mpim:read"}},
 	"search_channels":        {{"channels:read", "groups:read", "im:read", "mpim:read"}},
 	"get_channel_info":       {{"channels:read", "groups:read", "im:read", "mpim:read"}},
+	"search_messages":        {{"search:read"}},
 	"get_channel_history":    {{"channels:history", "groups:history", "im:history", "mpim:history"}},
 	"get_thread_replies":     {{"channels:history", "groups:history", "im:history", "mpim:history"}},
 	"list_users":             {{"users:read"}},

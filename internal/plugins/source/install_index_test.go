@@ -114,3 +114,20 @@ func TestInstallFromIndexChecks(t *testing.T) {
 		t.Fatalf("hooks ran: %v", hooks)
 	}
 }
+
+func TestInstallOfficialEveryKind(t *testing.T) {
+	for _, kind := range wickplugin.Kinds {
+		t.Run(kind, func(t *testing.T) {
+			var hooks []string
+			m := indexManager(t, &hooks)
+			u := catalogServer(t, "example", kind, kind, bareURL)
+			in, err := m.InstallFromIndex(context.Background(), u, "example", kind, "admin")
+			if err != nil || in.Kind != kind || in.Key != "example" {
+				t.Fatalf("installed: %+v; err: %v", in, err)
+			}
+			if len(hooks) != 1 || hooks[0] != kind+":example" {
+				t.Fatalf("lifecycle hooks: %v", hooks)
+			}
+		})
+	}
+}

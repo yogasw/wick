@@ -45,6 +45,7 @@ package connector
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/yogasw/wick/pkg/entity"
 	"github.com/yogasw/wick/pkg/wickdocs"
@@ -333,8 +334,12 @@ type OAuthMeta struct {
 // shows an "OAuth App" section on the list page and a "Connect" button on
 // detail pages automatically — no per-connector handler wiring needed.
 type Module struct {
-	Meta    Meta
-	Configs []entity.Config
+	// HTTPRoutes maps exact "METHOD /path" keys to session, token or public.
+	// Only fixed connectors can mount under /c/{key}. HTTP runs inside the worker.
+	HTTPRoutes map[string]string `json:"http_routes,omitempty"`
+	HTTP       http.Handler      `json:"-"`
+	Meta       Meta
+	Configs    []entity.Config
 	// Operations is the connector's operations grouped into titled
 	// sections, in display order — the single, canonical representation.
 	// The admin detail page renders one section per Category (Title +

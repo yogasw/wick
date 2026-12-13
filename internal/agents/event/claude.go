@@ -256,6 +256,15 @@ type claudeRaw struct {
 	// .rate_limit_info. Kept raw so an odd field there can never fail the
 	// whole line: parseClaudeRateLimit reads it field by field.
 	RateLimitInfo json.RawMessage `json:"rate_limit_info,omitempty"`
+
+	// Origin / NumTurns tell a turn the CLI ran on its own apart from one
+	// wick asked for: resuming a session whose background task died with
+	// the last process, claude first closes an empty "task-notification"
+	// turn (num_turns 0) before it reads the message wick sent.
+	Origin *struct {
+		Kind string `json:"kind"`
+	} `json:"origin,omitempty"`
+	NumTurns *int `json:"num_turns,omitempty"`
 }
 
 // claudeStreamEvent mirrors the Anthropic Messages API streaming event
@@ -813,6 +822,14 @@ func (p *ClaudeParser) parse(line string) (AgentEvent, error) {
 		return AgentEvent{Type: Unknown, Raw: trimmed}, nil
 
 	case "result":
+		// An empty turn claude closed on its own for a task notification
+		// is not the end of the turn wick opened: the message wick sent
+		// is still waiting behind it. Taking it as Done let the pool stop
+		// the process before that message was read, and the message was
+		// lost. Its spend lands on the next real result (running totals).
+		if raw.cliNotificationTurn() {
+			return AgentEvent{Type: Unknown, Raw: trimmed}, nil
+		}
 		// `result` ends the current turn. is_error=true means claude
 		// itself failed (auth, rate limit, model error) — surface as
 		// Error so the agent can react. .result holds the final
@@ -946,3 +963,10 @@ func parseClaudeRateLimitWindow(raw json.RawMessage) (RateLimitWindow, bool) {
 // SessionID returns the captured CLI session ID, or "" if no `system
 // init` event has been seen yet.
 func (p *ClaudeParser) SessionID() string { return p.sessionID }
+
+// cliNotificationTurn reports a result claude produced for its own
+// task-notification turn without running anything (num_turns 0).
+func (r claudeRaw) cliNotificationTurn() bool {
+	return !r.IsError && r.Origin != nil && r.Origin.Kind == "task-notification" &&
+		r.NumTurns != nil && *r.NumTurns == 0
+}
