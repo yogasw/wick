@@ -77,6 +77,8 @@ jobs:
       # <name>/v<VERSION> tag exists AND the folder differs from that tag, the
       # VERSION is stale — fail and tell the author to bump it.
       - name: Verify changed plugins bumped their VERSION
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # Local refs for the plugin tags so `git diff <tag>` resolves offline.
@@ -95,6 +97,14 @@ jobs:
               git rev-parse -q --verify "refs/tags/$tag" >/dev/null 2>&1 || continue
               # Tag exists → the folder must be byte-identical to what was released.
               if ! git diff --quiet "refs/tags/$tag" -- "$d"; then
+                # A manual re-release keeps the tag on its old commit but records
+                # the folder's tree hash in the release body; same hash = shipped.
+                tree=$(git rev-parse "HEAD:${d%/}")
+                rel=$(gh api "repos/${{ github.repository }}/releases/tags/$tag" --jq .body 2>/dev/null | sed -n 's/^tree: *//p' | head -1 || true)
+                if [ -n "$rel" ] && [ "$rel" = "$tree" ]; then
+                  echo "$kind/$n matches the tree released as $tag — ok"
+                  continue
+                fi
                 echo "::error file=$d/VERSION::$kind/$n changed since $tag but VERSION is still $v — bump plugins/$kind/$n/VERSION"
                 stale="$stale $kind/$n"
               fi
