@@ -77,3 +77,7 @@ version. GitHub sync follows the setup of the desktop vault.
 
 Use `folder_create` with `{"path":"Projects/2027"}` to create a vault folder.
 Use native file move, rename, and property commands to organize notes.
+
+## Obsidian skills reference
+
+For agent guidance on Obsidian-flavored Markdown, Bases, JSON Canvas, and the Obsidian CLI, see [Obsidian Skills](https://github.com/obsidianmd/obsidian-skills).
