@@ -42,7 +42,12 @@ func render(w http.ResponseWriter, r *http.Request) {
 	private(w)
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = page.Execute(w, base)
+	root := webBase(r)
+	assetsBase := root
+	if root == mount && r.URL.Path == base+"/open" {
+		assetsBase += "/open"
+	}
+	_ = page.Execute(w, struct{ Base, Assets string }{root, assetsBase})
 }
 
 func private(w http.ResponseWriter) {
@@ -108,7 +113,7 @@ func (s *Service) endpoint(auth principal, browser bool) http.HandlerFunc {
 				w.WriteHeader(400)
 				return
 			}
-			respond(w, receipt(p, ""))
+			respond(w, receiptAt(p, webBase(r)))
 			return
 		}
 		id := r.Header.Get("X-Exchange-ID")
@@ -120,7 +125,7 @@ func (s *Service) endpoint(auth principal, browser bool) http.HandlerFunc {
 		writer := browser == (p.Direction != "to_browser") && auth != nil
 		switch op {
 		case "info":
-			d := details{Receipt: receipt(p, ""), Writer: writer, Size: p.Size, Locked: k.Password != ""}
+			d := details{Receipt: receiptAt(p, webBase(r)), Writer: writer, Size: p.Size, Locked: k.Password != ""}
 			if writer && !p.Ready {
 				d.Key = k.Write
 			}
@@ -130,7 +135,7 @@ func (s *Service) endpoint(auth principal, browser bool) http.HandlerFunc {
 					d.Key = k.Read
 				}
 				if browser && p.Direction == "share" {
-					d.Public = base + "/open#" + id + "." + k.Share
+					d.Public = webBase(r) + "/open#" + id + "." + k.Share
 				}
 			}
 			respond(w, d)
@@ -271,6 +276,7 @@ func (s *Service) take(w http.ResponseWriter, r *http.Request, p Exchange, k key
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", "attachment")
 	w.Header().Set("X-Exchange-Name", url.PathEscape(k.Name))
+	w.Header().Set("X-Connector-Exchange-Name", url.PathEscape(k.Name))
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	_, _ = w.Write(data)
 }

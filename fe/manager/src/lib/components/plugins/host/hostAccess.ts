@@ -44,3 +44,35 @@ export function summary(a: PluginHostAccess): string {
 }
 
 export const hostAccessLink = (key: string) => `/admin/plugins?tab=host&q=${encodeURIComponent(key)}`;
+
+// A selection over the displayed manifest only. Never send patterns to Wick.
+// A single star stays within a segment, ** crosses slashes. Leading */ is
+// shorthand for any parent path. Match literally without building a regex.
+export function matchesEndpoint(input: string, item: string): boolean {
+  const [method, path] = item.split(" ");
+  const parts = input.trim().split(/\s+/);
+  if (!path || parts.length > 2) return false;
+  if (parts.length === 2 && parts[0] !== "*" && parts[0].toUpperCase() !== method) return false;
+  let glob = parts[parts.length - 1];
+  if (glob === "*" || glob === "**") return true;
+  if (glob.startsWith("*/")) glob = "*" + glob;
+  else if (!glob.includes("/") && glob.includes("*")) glob = "**/" + glob;
+  else if (!glob.startsWith("/") && !glob.startsWith("**/")) glob = "/" + glob;
+  if (glob === "/*" && path === "/") return false;
+  let prev = new Array<boolean>(path.length + 1).fill(false);
+  prev[0] = true;
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i];
+    const deep = ch === "*" && glob[i + 1] === "*";
+    if (deep) i++;
+    const next = new Array<boolean>(prev.length).fill(false);
+    next[0] = ch === "*" && prev[0];
+    for (let j = 1; j <= path.length; j++) {
+      next[j] = ch === "*"
+        ? prev[j] || ((deep || path[j - 1] !== "/") && next[j - 1])
+        : prev[j - 1] && ch === path[j - 1];
+    }
+    prev = next;
+  }
+  return prev[path.length];
+}

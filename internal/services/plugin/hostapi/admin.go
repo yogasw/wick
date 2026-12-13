@@ -248,7 +248,7 @@ func (a *Admin) view(ctx context.Context, p PluginInfo, day, week map[string]Cal
 		}
 		if sc.Resource != "" {
 			for _, it := range scopeItems(p.Resources, sc) {
-				blocked := false
+				blocked := sc.ExplicitItems() && !ov[permKey{sc.Name, it}]
 				if v, ok := ov[permKey{sc.Name, it}]; ok && !v {
 					blocked = true
 				}
@@ -399,12 +399,12 @@ func (a *Admin) serveScope(w http.ResponseWriter, r *http.Request, p PluginInfo)
 
 // serveItem blocks (✕) or allows again (↺) one declared item:
 // {"scope", "item", "blocked"}. Allowing removes the block row, so the item
-// follows its scope again.
+// follows its scope again. Mount routes instead store explicit grants.
 func (a *Admin) serveItem(w http.ResponseWriter, r *http.Request, p PluginInfo) {
 	var body struct {
 		Scope   string `json:"scope"`
 		Item    string `json:"item"`
-		Blocked bool   `json:"blocked"`
+		Blocked *bool  `json:"blocked"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		adminError(w, http.StatusBadRequest, "invalid body")
@@ -415,12 +415,18 @@ func (a *Admin) serveItem(w http.ResponseWriter, r *http.Request, p PluginInfo) 
 		adminError(w, http.StatusBadRequest, "scope has no items")
 		return
 	}
-	if !slices.Contains(scopeItems(p.Resources, sc), body.Item) {
+	if sc.ExplicitItems() && body.Blocked == nil {
+		adminError(w, http.StatusBadRequest, "explicit endpoint decision required")
+		return
+	}
+	if (sc.ExplicitItems() && !slices.Contains(p.Scopes, sc.Name)) || !slices.Contains(scopeItems(p.Resources, sc), body.Item) {
 		adminError(w, http.StatusBadRequest, "item not declared by the plugin")
 		return
 	}
 	var err error
-	if body.Blocked {
+	if sc.ExplicitItems() {
+		err = a.Perms.Set(r.Context(), p.Key, body.Scope, body.Item, !*body.Blocked, a.actor(r))
+	} else if body.Blocked != nil && *body.Blocked {
 		err = a.Perms.Set(r.Context(), p.Key, body.Scope, body.Item, false, a.actor(r))
 	} else {
 		err = a.Perms.Clear(r.Context(), p.Key, body.Scope, body.Item)

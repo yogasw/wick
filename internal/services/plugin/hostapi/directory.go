@@ -59,6 +59,14 @@ func (d *ManifestDirectory) Reload(ctx context.Context) {
 				unknown[key] = u
 			}
 			info := PluginInfo{Key: key, Kind: kind, Version: m.Version, Scopes: slices.Clone(m.HostScopes), Resources: m.HostResources}
+			if kind == wickplugin.KindConnector && len(m.Module.HTTPRoutes) > 0 {
+				var resources wickplugin.HostResources
+				if m.HostResources != nil {
+					resources = *m.HostResources
+				}
+				resources.HTTPRoutes = m.Module.HTTPRoutes
+				info.Resources = &resources
+			}
 			if d.ConfigOwner != nil {
 				info.ConfigOwner = d.ConfigOwner(kind, key)
 			}

@@ -47,7 +47,14 @@ async function request(op, body, extra = {}) {
     headers["X-Exchange-Key"] = info.key;
   const res = await fetch(base + (guest ? "/public" : "/browser"), {
     method: "POST",
-    headers,
+    headers: base.startsWith("/c/")
+      ? Object.fromEntries(
+          Object.entries(headers).map(([k, v]) => [
+            k.replace(/^X-/, "X-Connector-"),
+            v,
+          ]),
+        )
+      : headers,
     body,
     credentials: guest ? "omit" : "same-origin",
     redirect: "error",
@@ -237,7 +244,7 @@ async function preview() {
   const res = await request("take", el("unlock").value);
   const blob = await res.blob();
   const name = decodeURIComponent(
-    res.headers.get("X-Exchange-Name") || "transfer.bin",
+    res.headers.get("X-Connector-Exchange-Name") || res.headers.get("X-Exchange-Name") || "transfer.bin",
   );
   el("unlock").value = "";
   show("unlock", false);

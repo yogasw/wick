@@ -4,12 +4,12 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Secure Exchange · Wick</title>
-    <link rel="stylesheet" href="{{.}}/static/app.css" />
+    <link rel="stylesheet" href="{{.Assets}}/static/app.css" />
   </head>
   <body>
     <main
       id="exchange"
-      data-base="{{.}}"
+      data-base="{{.Base}}"
       class="mx-auto w-full max-w-container px-6 py-8"
     >
       <header>
@@ -149,9 +149,9 @@
       <footer>
         <span id="ex-note">Wick · Terenkripsi saat disimpan</span
         ><button hidden id="ex-cancel">Batalkan kiriman</button
-        ><a hidden id="ex-new" href="{{.}}/">Mulai lagi</a>
+        ><a hidden id="ex-new" href="{{.Base}}/">Mulai lagi</a>
       </footer>
     </main>
-    <script src="{{.}}/static/app.js" defer></script>
+    <script src="{{.Assets}}/static/app.js" defer></script>
   </body>
 </html>

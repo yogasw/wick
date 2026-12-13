@@ -6,8 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
+
 	"strings"
 	"testing"
 
@@ -20,6 +19,22 @@ func TestFixedConnector(t *testing.T) {
 	if !m.Meta.Fixed || m.Meta.Key != key || len(m.AllOps()) != 2 {
 		t.Fatal("expected one fixed connector with two operations")
 	}
+	if m.HTTP == nil || m.HTTPRoutes["GET /"] != "session" || m.HTTPRoutes["POST /cli"] != "token" || m.HTTPRoutes["GET /open"] != "public" {
+		t.Fatal("invalid mount permissions")
+	}
+	for _, tag := range m.Meta.DefaultTags {
+		if tag.Name == "System" {
+			t.Fatal("admin-only default")
+		}
+	}
+	for _, scopes := range [][]string{nil, {"http.mount"}, {"http.mount.public"}} {
+		manifest := wickplugin.Manifest{Module: m, HostScopes: scopes}
+		if manifest.ValidateHostAccess() == nil {
+			t.Fatalf("accepted incomplete mount scopes %v", scopes)
+		}
+	}
+	wickplugin.DeclareHostAccess([]string{wickplugin.ScopeHostHTTPMount, wickplugin.ScopeHostHTTPMountPublic}, nil)
+	t.Cleanup(func() { wickplugin.DeclareHostAccess(nil, nil) })
 	if _, err := wickplugin.BuildSelfManifest(m, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -32,9 +47,7 @@ func TestFixedConnector(t *testing.T) {
 func TestPersistentExchange(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(wickplugin.EnvDataDir, dir)
-	if err := os.WriteFile(filepath.Join(dir, "web-origin"), []byte("https://share.example"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("WICK_CONNECTOR_BASE", "https://share.example/c/secure_exchange")
 	// Reset the worker cache to isolate repeated invocations of this test.
 	previous := local
 	t.Cleanup(func() { local = previous })
@@ -61,7 +74,7 @@ func TestPersistentExchange(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := result.(Receipt)
-	if rec.Link != "https://share.example/exchange/#"+rec.ID || !rec.Once {
+	if rec.Link != "https://share.example/c/secure_exchange/#"+rec.ID || !rec.Once {
 		t.Fatal("incorrect receipt")
 	}
 	if _, _, ok := web.find(t.Context(), rec.ID, "owner", ""); !ok {

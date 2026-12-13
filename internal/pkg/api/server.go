@@ -348,6 +348,7 @@ func NewServer() *Server {
 	if mgr, n, err := connplugin.Load(connplugin.DefaultDir(), 5*time.Minute, pluginStore.Enabled); err != nil {
 		log.Warn().Err(err).Msg("connector plugins: load failed")
 	} else if mgr != nil {
+		mgr.PublicBase = configsSvc.AppURL
 		mgr.SetDNSServersLoader(func() string { return configsSvc.Get(configs.KeyDNSServers) })
 		log.Info().Int("plugins", n).Msg("connector plugins: loaded")
 		pluginMgr = mgr
@@ -3666,6 +3667,10 @@ func NewServer() *Server {
 		},
 	})
 	hostAPISvc.RegisterAdmin(r, authMidd.RequireAdmin)
+	if pluginMgr != nil {
+		r.Handle("/c/{key}/", connectorHTTP(connectorsSvc, pluginStore, pluginMgr.Client, authMidd.RequireAuth, authSvc.GetUserFilterTagIDs, hostAPISvc.allowConnectorHTTP))
+	}
+
 	// Plugin processes spawned from here on carry the Host API; keep_warm
 	// tools and the connector warm-up start only now (see TestHostAPIStartsBeforePluginSpawns).
 	toolSink := newLiveToolSink(pluginTools)

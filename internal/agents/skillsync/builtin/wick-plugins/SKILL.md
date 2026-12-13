@@ -198,7 +198,13 @@ Scopes, with their default (OFF ones need an admin to allow them):
 | `db.write` | **OFF** | SQL that changes declared tables — destructive |
 | `events.publish` | allow | wake the watches subscribed to its events (`wake_on`); they run as their owners |
 | `datadir` | allow | declarative only, nothing to toggle |
+| `http.mount` | **OFF** | Serve fixed connector pages and scripts on the Wick origin with session or token authentication — sensitive |
+| `http.mount.public` | **OFF** | Allow unauthenticated connector routes in addition to `http.mount` — sensitive |
 | `net.listen` | allow | declarative only, nothing to toggle |
+
+For connector mounts, Wick derives private and public items from HTTPRoutes.
+Declare exact method/path pairs. Admins must approve each endpoint as well
+as its scope. Public routes require both scopes. New items start blocked.
 
 What the admin can do (applies immediately, no plugin restart):
 
