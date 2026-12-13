@@ -363,6 +363,34 @@
     }
   },
   {
+    "key": "obsidian",
+    "name": "Obsidian",
+    "description": "Read, search, organize, and edit a GitHub-backed Obsidian vault directly from Wick.",
+    "version": "0.4.5",
+    "default_tags": [
+      {
+        "Name": "Connector",
+        "Description": "LLM-callable connectors that wrap external APIs.",
+        "IsGroup": true,
+        "IsFilter": false,
+        "IsSystem": false,
+        "SortOrder": 50
+      },
+      {
+        "Name": "Platform",
+        "Description": "Built-in wick capabilities: data, workflows, and delegation.",
+        "IsGroup": true,
+        "IsFilter": false,
+        "IsSystem": false,
+        "SortOrder": 56
+      }
+    ],
+    "assets": {
+      "linux/amd64": "https://github.com/yogasw/wick/releases/download/obsidian/v0.4.5/obsidian-0.4.5-linux-amd64.zip",
+      "linux/arm64": "https://github.com/yogasw/wick/releases/download/obsidian/v0.4.5/obsidian-0.4.5-linux-arm64.zip"
+    }
+  },
+  {
     "key": "phoenix",
     "name": "Phoenix",
     "description": "Debug LLM behaviour in Arize Phoenix: list LLM spans by room or app_id and inspect a single span's prompt, messages, tool calls, and token usage. Read-only.",
