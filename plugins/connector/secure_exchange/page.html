@@ -1,16 +1,15 @@
 <!doctype html>
-<html lang="id">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Secure Exchange · Wick</title>
-    <link rel="stylesheet" href="{{.Assets}}/static/app.css" />
+    <link rel="stylesheet" href="{{.Assets}}/static/app.css?v={{.Version}}" />
   </head>
   <body>
     <main
       id="exchange"
       data-base="{{.Base}}"
-      class="mx-auto w-full max-w-container px-6 py-8"
     >
       <header>
         <span class="ex-brand"
@@ -24,46 +23,16 @@
             <path d="M3 8h17m-5-5 5 5-5 5m6 3H4l5-5m-5 5 5 5" />
           </svg>
           Secure Exchange</span
-        ><span id="ex-time">50 MB</span>
+        ><span id="ex-time" hidden></span>
       </header>
-      <h1 id="ex-title">Bagikan dengan aman</h1>
+      <h1 id="ex-title">Open transfer</h1>
       <p id="ex-intro">
-        Bagikan satu file atau teks pribadi melalui tautan atau terminal Wick.
+        Use a link created by the Secure Exchange connector.
       </p>
-      <div id="ex-options" hidden>
-        <label
-          >Masa berlaku<select id="ex-ttl">
-            <option value="10m">10 menit</option>
-            <option value="1h">1 jam</option>
-            <option value="1d">1 hari</option>
-            <option value="7d">7 hari</option>
-            <option value="30d">30 hari</option>
-          </select></label
-        >
-        <label
-          >Akses<select id="ex-access">
-            <option value="once">Sekali baca</option>
-            <option value="repeat">Baca berulang</option>
-          </select></label
-        >
-      </div>
-      <section id="ex-start" hidden>
-        <button data-mode="share">
-          <b>↗　Bagikan lewat tautan</b
-          ><small>Buat tautan acak dengan opsi kata sandi.</small>
-        </button>
-        <button data-mode="to_shell">
-          <b>↗　Kirim ke terminal</b
-          ><small>Pilih file atau tempel teks di sini.</small>
-        </button>
-        <button data-mode="to_browser">
-          <b>↙　Terima di browser</b><small>Buka kiriman dari terminal.</small>
-        </button>
-      </section>
       <section id="ex-write" hidden>
         <div id="ex-tabs">
           <button aria-pressed="true" id="ex-file-tab">File</button
-          ><button aria-pressed="false" id="ex-text-tab">Teks rahasia</button>
+          ><button aria-pressed="false" id="ex-text-tab">Private text</button>
         </div>
         <input hidden type="file" id="ex-input" />
         <button id="ex-drop">
@@ -78,80 +47,94 @@
               d="M12 16V3m-5 5 5-5 5 5M3 14v5a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5"
             />
           </svg>
-          <b id="ex-file-name">Pilih atau seret file ke sini</b
-          ><small id="ex-size">Satu file hingga 50 MB</small>
+          <b id="ex-file-name">Choose or drop a file</b
+          ><small id="ex-size">One file, up to 50 MB</small>
         </button>
         <div hidden id="ex-secret">
-          <label for="ex-text">Teks atau token</label>
+          <label for="ex-text">Text or secret</label>
           <textarea
             id="ex-text"
             autocomplete="off"
             autocapitalize="off"
             spellcheck="false"
             rows="5"
-            placeholder="Tempel teks di sini"
+            placeholder="Paste your text"
             data-private="true"
           ></textarea>
-          <button id="ex-reveal">Tampilkan teks</button>
+          <button id="ex-reveal">Show text</button>
         </div>
         <div id="ex-protect" hidden>
           <label
-            ><input type="checkbox" id="ex-lock" /> Lindungi dengan kata
-            sandi</label
+            ><input type="checkbox" id="ex-lock" /> Protect with a password</label
           >
           <input
             type="password"
             id="ex-pass"
             autocomplete="new-password"
-            placeholder="Minimal 10 karakter"
+            placeholder="At least 10 characters"
             hidden
-            aria-label="Kata sandi baru"
+            aria-label="New password"
           />
           <small id="ex-warning"
-            >Siapa pun yang memiliki tautan bisa membuka kiriman.</small
+            >Anyone with the link can open the transfer.</small
           >
         </div>
-        <button class="ex-primary" disabled id="ex-send">Kirim sekali</button>
+        <button class="ex-primary" disabled id="ex-send">Send transfer</button>
       </section>
       <section hidden id="ex-read">
         <div class="ex-card">
-          <b id="ex-name"></b><small id="ex-meta"></small>
+          <span class="ex-file-mark" aria-hidden="true">⇣</span>
+          <div class="ex-file-info">
+            <b id="ex-name"></b>
+            <small id="ex-meta"></small>
+          </div>
+          <span id="ex-policy" class="ex-policy"></span>
         </div>
-        <input
-          type="password"
-          hidden
-          autocomplete="off"
-          id="ex-unlock"
-          aria-label="Kata sandi"
-          placeholder="Masukkan kata sandi"
-        />
-        <button id="ex-open" class="ex-primary">Ambil sekali &amp; buka</button>
+        <form id="ex-read-form">
+          <div id="ex-unlock-group" hidden>
+            <label for="ex-unlock">Transfer password</label>
+            <div class="ex-password">
+              <input type="password" autocomplete="off" id="ex-unlock"
+                placeholder="Enter the password" />
+              <button type="button" id="ex-unlock-toggle" aria-controls="ex-unlock"
+                aria-pressed="false">Show</button>
+            </div>
+          </div>
+          <p id="ex-read-rule" class="ex-read-rule" hidden>
+            This link can be opened once. Save the transfer before closing this page.
+          </p>
+          <button type="submit" id="ex-open" class="ex-primary">Open transfer</button>
+        </form>
         <div hidden id="ex-view">
           <pre hidden id="ex-preview" tabindex="0"></pre>
-          <img hidden id="ex-image" alt="Pratinjau kiriman" />
+          <img hidden id="ex-image" alt="Transfer preview" />
           <div class="ex-row">
-            <a id="ex-save" class="ex-primary">Unduh file</a
-            ><button id="ex-copy" hidden>Salin teks</button
-            ><button id="ex-close">Tutup &amp; hapus</button>
+            <a id="ex-save" class="ex-primary">Download file</a
+            ><button id="ex-copy" hidden>Copy text</button
+            ><button id="ex-close">Close preview</button>
           </div>
         </div>
       </section>
       <div id="ex-link" hidden>
-        <label>Tautan penerima<input readonly id="ex-url" /></label>
-        <button id="ex-copy-link" class="ex-primary">Salin tautan</button>
+        <label>Recipient link<input readonly id="ex-url" /></label>
+        <button id="ex-copy-link" class="ex-primary">Copy link</button>
       </div>
       <p role="status" aria-live="polite" id="ex-status"></p>
       <details hidden id="ex-command">
-        <summary>Perintah terminal</summary>
-        <code id="ex-code"></code
-        ><button id="ex-copy-code">Salin perintah</button>
+        <summary>API and AI access</summary>
+        <button id="ex-copy-prompt" hidden>Copy AI prompt</button>
+        <button id="ex-create-api-key" hidden>Generate API read key</button>
+        <div id="ex-api-access" hidden>
+          <label>API URL<input readonly id="ex-api-url" /></label>
+          <label>Temporary key<input readonly type="password" id="ex-api-key" /></label>
+          <button id="ex-copy-api">Copy API details</button>
+        </div>
       </details>
       <footer>
-        <span id="ex-note">Wick · Terenkripsi saat disimpan</span
-        ><button hidden id="ex-cancel">Batalkan kiriman</button
-        ><a hidden id="ex-new" href="{{.Base}}/">Mulai lagi</a>
+        <span id="ex-note">Wick · Encrypted at rest</span>
+        <button hidden id="ex-cancel">Cancel transfer</button>
       </footer>
     </main>
-    <script src="{{.Assets}}/static/app.js" defer></script>
+    <script src="{{.Assets}}/static/app.js?v={{.Version}}" defer></script>
   </body>
 </html>

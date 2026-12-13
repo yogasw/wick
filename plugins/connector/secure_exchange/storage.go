@@ -104,7 +104,9 @@ func openStore(dir string) (*Service, error) {
 		pool.Close()
 		return nil, err
 	}
-	return New(db, crypt), nil
+	s := New(db, crypt)
+	s.notifyReady = publishReady
+	return s, nil
 }
 
 func publishedOrigin(dir, configured string) (string, error) {

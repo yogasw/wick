@@ -14,7 +14,7 @@ func mounted(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(503)
 		return
 	}
-	// Only the host supplies this identity, never the browser or PAT holder.
+	// Only the host supplies this identity, never a caller-supplied header.
 	identity := func(r *http.Request) string { id, _ := wickplugin.HTTPCaller(r); return id }
 	for name, vs := range r.Header {
 		if name, ok := strings.CutPrefix(name, "X-Connector-"); ok && (strings.HasPrefix(name, "Exchange-") || name == "Password-Bytes") {
@@ -22,7 +22,7 @@ func mounted(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	mux := http.NewServeMux()
-	s.Register(mux, func(next http.Handler) http.Handler { return next }, identity, identity)
+	s.Register(mux, func(next http.Handler) http.Handler { return next }, identity)
 	r.URL.Path = base + strings.Replace(r.URL.Path, "/open/static/", "/static/", 1)
 	mux.ServeHTTP(w, r)
 }

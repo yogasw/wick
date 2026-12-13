@@ -26,6 +26,6 @@ func main() {
 		}
 		return
 	}
-	wickplugin.DeclareHostAccess([]string{wickplugin.ScopeHostHTTPMount, wickplugin.ScopeHostHTTPMountPublic}, nil)
+	wickplugin.DeclareHostAccess([]string{wickplugin.ScopeHostHTTPMount, wickplugin.ScopeHostHTTPMountPublic, wickplugin.ScopeHostEventsPublish}, nil)
 	wickplugin.Serve(Module())
 }

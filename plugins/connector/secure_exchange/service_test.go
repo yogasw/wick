@@ -37,7 +37,7 @@ func setup(t *testing.T) (*Service, *http.ServeMux) {
 	s := New(db, c)
 	mux := http.NewServeMux()
 	who := func(r *http.Request) string { return r.Header.Get("User") }
-	s.Register(mux, func(h http.Handler) http.Handler { return h }, who, who)
+	s.Register(mux, func(h http.Handler) http.Handler { return h }, who)
 	return s, mux
 }
 
@@ -70,50 +70,40 @@ func inspect(t *testing.T, h http.Handler, path, id string) details {
 
 func TestPrivate(t *testing.T) {
 	s, h := setup(t)
-	for _, dir := range []string{"to_shell", "to_browser"} {
-		writer, reader := "browser", "cli"
-		if dir == "to_browser" {
-			writer, reader = reader, writer
+	rec, err := s.Control(t.Context(), "a", "https://wick.test", map[string]any{"action": "create", "direction": "to_shell"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := rec.ID
+	key := inspect(t, h, "browser", id).Key
+	if key == "" || strings.Contains(rec.Link, key) {
+		t.Fatal("missing or leaked capability")
+	}
+	if call(h, "browser", "info", id, "", "", "b", nil).Code != 404 {
+		t.Fatal("cross-account access")
+	}
+	payload := []byte("secret\x00data")
+	send := func() int { return call(h, "browser", "send", id, key, "", "a", payload).Code }
+	if send() != 204 || send() != 403 {
+		t.Fatal("write replay")
+	}
+	var stored Exchange
+	if s.db.Take(&stored, "id = ?", id).Error != nil || bytes.Contains(stored.Payload, payload) || strings.Contains(stored.Envelope, "test.txt") {
+		t.Fatal("storage")
+	}
+	results := make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		go func() { results <- call(h, "public", "take", id, rec.Transfer.Key, "", "", nil) }()
+	}
+	wins := 0
+	for range 2 {
+		w := <-results
+		if w.Code == 200 && bytes.Equal(w.Body.Bytes(), payload) {
+			wins++
 		}
-		rec, err := s.Control(t.Context(), "a", "https://wick.test", map[string]any{"action": "create", "direction": dir})
-		if err != nil {
-			t.Fatal(err)
-		}
-		id := rec.ID
-		key := inspect(t, h, writer, id).Key
-		if key == "" || strings.Contains(rec.Link, key) {
-			t.Fatal("missing or leaked capability")
-		}
-		if call(h, writer, "info", id, "", "", "b", nil).Code != 404 {
-			t.Fatal("cross-account access")
-		}
-		payload := []byte("secret\x00data")
-		send := func() int { return call(h, writer, "send", id, key, "", "a", payload).Code }
-		if send() != 204 || send() != 403 {
-			t.Fatal("write replay")
-		}
-		var row Exchange
-		if s.db.Take(&row, "id = ?", id).Error != nil || bytes.Contains(row.Payload, payload) || strings.Contains(row.Envelope, "test.txt") {
-			t.Fatal("storage")
-		}
-		if call(h, reader, "take", id, key, "", "a", nil).Code != 403 {
-			t.Fatal("wrong key")
-		}
-		read := inspect(t, h, reader, id).Key
-		results := make(chan *httptest.ResponseRecorder, 2)
-		for range 2 {
-			go func() { results <- call(h, reader, "take", id, read, "", "a", nil) }()
-		}
-		wins := 0
-		for range 2 {
-			r := <-results
-			if r.Code == 200 && bytes.Equal(r.Body.Bytes(), payload) {
-				wins++
-			}
-		}
-		if wins != 1 {
-			t.Fatal("expected exactly one reader", wins)
-		}
+	}
+	if wins != 1 {
+		t.Fatal("expected exactly one reader", wins)
 	}
 }
 
@@ -156,7 +146,7 @@ func TestLimits(t *testing.T) {
 	if filename("..%2Fbad") != "transfer.bin" {
 		t.Fatal("path")
 	}
-	if call(h, "cli", "info", "", "", "", "", nil).Code != 401 {
+	if call(h, "browser", "info", "", "", "", "", nil).Code != 401 {
 		t.Fatal("anonymous")
 	}
 	if call(h, "public", "create", "", "", "wrong", "", nil).Code != 403 {

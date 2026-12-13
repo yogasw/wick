@@ -8,16 +8,17 @@ additional plugin to install.
 ## Automatic Wick mount
 
 Install or upgrade this connector on a Wick host with connector HTTP support.
-In Plugins → Host access, an admin must allow `http.mount` for private pages
-and the CLI. Additionally allow `http.mount.public` for recipient links.
+In Plugins → Host access, an admin must allow `http.mount` for private pages.
+Additionally allow `http.mount.public` for recipient links and temporary API keys.
 Both are off by default. Approve individual method/path entries as well.
-For private transfers include the session page, JS, CSS, browser API and CLI.
+For private transfers include the session page, JS, CSS and browser API.
 For recipients include GET /open, its two assets and POST /public.
 New endpoints start blocked even after a plugin update. Grants persist across remounts and can be revoked.
 Default tags are Connector and Platform. Check existing instance tags when
 upgrading because Wick preserves prior assignments, including System.
-Leave Origin blank and set Wick's public HTTPS URL. Open
-`/c/secure_exchange/` or follow a receipt from MCP. The host checks
+Leave Origin blank and set Wick's public HTTPS URL. Create an exchange
+using the authenticated connector operation, then follow its receipt. The
+web page cannot create exchanges. It only acts on existing receipts. The host checks
 the current plugin, connector type, instance and route on each request.
 After hot reload, disabling, enabling or replacing the plugin requires no
 Wick restart. Existing ingress login policies still apply to recipient links.
@@ -54,41 +55,70 @@ data directory. Installation alone does not publish a port.
 ## Exchange a file or secret
 
 Use `create` with `direction`, optional `ttl` and optional boolean `repeat`.
-Use `status` with the receipt ID to check readiness. The connector returns
-only private owner links and receipt metadata. Never pass a file, token or
-password to either operation. An authenticated Wick caller ID is required.
+An authenticated MCP caller receives the browser link and a `transfer`
+object for terminal transfers. The object contains the API URL, action and
+one-transfer key. `status` shows readiness and does not return the key.
+Send file contents and custom passwords directly to the transfer API.
+
+For an incoming exchange, select **Generate API read key**
+after uploading to generate a URL, receipt ID and temporary key. The copied
+API JSON can be used directly with only the temporary key.
+For an exchange waiting for an upload, use **Generate API upload key**
+to authorize the sender. The received content remains accessible to the
+signed-in owner through the browser.
+For an authenticated Wick AI client, copy the AI prompt instead. It contains
+the receipt ID and handling instructions. Call `receive_file` with
+`wait_seconds: 45` to wait for an upload in the current MCP call. It returns
+`ready: false` on timeout or the filename, byte count and private Kilo path
+on success. It never returns the file contents or a transfer key. The
+saved copy is plaintext and mode 0600 inside a private plugin directory.
+Move it to an explicitly approved destination or remove it when done.
+
+The create/status receipt also returns `wake_on` (for example,
+`secure_exchange:ready/<id>`). A Wick session watch can subscribe to that
+exact topic. Use `status` for the first step, then check `ready=true`,
+then call `receive_file` if automatic pickup is intended. Configure
+`on_match=stop`, a timeout no longer than the receipt TTL, and a polling
+fallback such as `every=10s` in case an event is missed. The plugin emits
+only the ID and ready state after a committed upload. Allow the declared
+`events.publish` scope if it has been disabled.
 
 | Direction | Sender | Recipient |
 | --- | --- | --- |
-| to_shell | Signed-in browser | Owner's terminal |
-| to_browser | Owner's terminal | Same account in the browser |
-| share | Signed-in browser | Holder of a separate recipient link and optional password |
+| to_shell | Signed-in browser using the owner link | Terminal with the temporary read key |
+| to_browser | Terminal with the temporary upload key | Browser with the read link and password |
+| share | Signed-in browser | Holder of the resulting link and optional password |
 
-For a public recipient link, open the owner link, choose a payload, optionally
-set a password and copy the resulting recipient link. Send passwords separately.
-A link fragment contains the share capability. Protect history and clipboard.
-For API tokens prefer a private, one-read transfer.
+For `to_browser`, the default `password_mode=generated` returns a random
+`read_password` on create. Share the link and password separately. To choose
+the password, set `password_mode=custom` and supply it  during the upload.
+A custom password must contain 10–72 UTF-8 bytes.
 
-### Terminal
+### Terminal without an account token
 
-Extract the included helper once. Use Python 3 on a trusted Unix host.
-The helper sends the account PAT to the configured exchange origin, which
-validates it with the trusted Wick server. Only use an origin you administer.
-Store the PAT in a regular file owned by the user with mode 0600, outside
-the project. Protect it from untrusted agents and scripts.
+Extract the helper once, then store the temporary transfer key in a private
+0600 file for the duration of the transfer. Set `EXCHANGE_URL` to the root
+of the mounted plugin. Enable the exact `POST /public` permission for this
+flow. The public page and its assets need their own permissions.
 
 ```sh
 ./secure_exchange --print-cli > "$HOME/.local/bin/wick-exchange"
 chmod 700 "$HOME/.local/bin/wick-exchange"
-export EXCHANGE_URL=https://share.example.org
-export WICK_PAT_FILE="$HOME/.config/wick/exchange.pat"
-cat report.pdf | wick-exchange send "$ID" report.pdf
-# A different to_shell exchange, using a new destination
-wick-exchange receive "$OTHER_ID" ./received.bin
+export EXCHANGE_URL=https://wick.example.org/c/secure_exchange
+cat note.txt | wick-exchange send "$ID" note.txt --transfer-key-file "$KEY_FILE"
+wick-exchange receive "$OTHER_ID" --transfer-key-file "$OTHER_KEY_FILE"
 ```
 
-Receiving a token creates a private file. It does not configure another
-connector. A shell with access to that file can read it.
+When receiving, the original filename is used unless you supply an output
+path. The helper never overwrites an existing destination.
+
+For custom passwords, add `--password-file "$PASSWORD_FILE"` to the send
+command. The helper puts the password in the body before the payload and
+sets the byte count in `X-Connector-Password-Bytes`. Store the password in a
+0600 file and remove the credential files when the transfer is done.
+
+Temporary uploads on Wick are limited to a 64 KiB request body, including
+any custom password. Signed-in browser uploads still support files up to 50 MB.
 
 ## Operational limits
 

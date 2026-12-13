@@ -16,10 +16,10 @@ import (
 
 func TestFixedConnector(t *testing.T) {
 	m := Module()
-	if !m.Meta.Fixed || m.Meta.Key != key || len(m.AllOps()) != 2 {
-		t.Fatal("expected one fixed connector with two operations")
+	if !m.Meta.Fixed || m.Meta.Key != key || len(m.AllOps()) != 4 {
+		t.Fatal("expected one fixed connector with four operations")
 	}
-	if m.HTTP == nil || m.HTTPRoutes["GET /"] != "session" || m.HTTPRoutes["POST /cli"] != "token" || m.HTTPRoutes["GET /open"] != "public" {
+	if m.HTTP == nil || m.HTTPRoutes["GET /"] != "session" || m.HTTPRoutes["POST /cli"] != "" || m.HTTPRoutes["GET /open"] != "public" {
 		t.Fatal("invalid mount permissions")
 	}
 	for _, tag := range m.Meta.DefaultTags {
@@ -74,7 +74,7 @@ func TestPersistentExchange(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := result.(Receipt)
-	if rec.Link != "https://share.example/c/secure_exchange/#"+rec.ID || !rec.Once {
+	if !strings.HasPrefix(rec.Link, "https://share.example/c/secure_exchange/open#"+rec.ID+".") || !rec.Once || rec.Transfer == nil {
 		t.Fatal("incorrect receipt")
 	}
 	if _, _, ok := web.find(t.Context(), rec.ID, "owner", ""); !ok {
@@ -161,11 +161,7 @@ func TestWickLogin(t *testing.T) {
 			req.AddCookie(c)
 		}
 	}
-	if a.session(req) != "u1" || a.terminal(req) != "" {
+	if a.session(req) != "u1" {
 		t.Fatal("browser and CLI auth confused")
-	}
-	req.Header.Set("Authorization", "Bearer demo")
-	if a.terminal(req) != "u1" {
-		t.Fatal("missing CLI identity")
 	}
 }

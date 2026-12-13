@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
@@ -58,7 +57,7 @@ func runWeb(args []string) error {
 	}
 	mux := http.NewServeMux()
 	auth.register(mux)
-	s.Register(mux, auth.gate, auth.session, auth.terminal)
+	s.Register(mux, auth.gate, auth.session)
 	go func() {
 		for {
 			_ = s.Sweep(context.Background())
@@ -87,12 +86,4 @@ func (a *login) gate(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-func (a *login) terminal(r *http.Request) string {
-	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || token == "" {
-		return ""
-	}
-	return a.identity(r.Context(), token)
 }

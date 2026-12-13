@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"html/template"
 	"io"
@@ -20,12 +22,23 @@ import (
 //go:embed static page.html
 var assets embed.FS
 var page = template.Must(template.ParseFS(assets, "page.html"))
+var assetVersion = func() string {
+	hash := sha256.New()
+	for _, name := range []string{"static/app.css", "static/app.js"} {
+		data, err := assets.ReadFile(name)
+		if err != nil {
+			panic(err)
+		}
+		_, _ = hash.Write(data)
+	}
+	return hex.EncodeToString(hash.Sum(nil))[:16]
+}()
 
 type principal func(*http.Request) string
 
 // Register serves an isolated page, without analytics, third-party assets or
 // the Wick shell. Public GETs never disclose metadata or redeem a link.
-func (s *Service) Register(mux *http.ServeMux, gate func(http.Handler) http.Handler, session, pat principal) {
+func (s *Service) Register(mux *http.ServeMux, gate func(http.Handler) http.Handler, session principal) {
 	mux.Handle("GET /exchange/{$}", gate(http.HandlerFunc(render)))
 	mux.HandleFunc("GET /exchange/open", render)
 	for _, file := range []string{"app.css", "app.js"} {
@@ -34,7 +47,6 @@ func (s *Service) Register(mux *http.ServeMux, gate func(http.Handler) http.Hand
 		})
 	}
 	mux.Handle("POST /exchange/browser", gate(s.endpoint(session, true)))
-	mux.Handle("POST /exchange/cli", s.endpoint(pat, false))
 	mux.Handle("POST /exchange/public", s.endpoint(nil, false))
 }
 
@@ -47,7 +59,7 @@ func render(w http.ResponseWriter, r *http.Request) {
 	if root == mount && r.URL.Path == base+"/open" {
 		assetsBase += "/open"
 	}
-	_ = page.Execute(w, struct{ Base, Assets string }{root, assetsBase})
+	_ = page.Execute(w, struct{ Base, Assets, Version string }{root, assetsBase, assetVersion})
 }
 
 func private(w http.ResponseWriter) {
@@ -90,6 +102,10 @@ func (s *Service) endpoint(auth principal, browser bool) http.HandlerFunc {
 		}
 		var owner, share string
 		if auth == nil {
+			if token := r.Header.Get("X-Exchange-Key"); token != "" {
+				s.terminalGrant(w, r, op, token)
+				return
+			}
 			share = r.Header.Get("X-Exchange-Share")
 			if share == "" || (op != "info" && op != "take") {
 				w.WriteHeader(403)
@@ -102,21 +118,30 @@ func (s *Service) endpoint(auth principal, browser bool) http.HandlerFunc {
 				return
 			}
 		}
-		if op == "create" {
-			dir := r.Header.Get("X-Exchange-Direction")
-			if dir == "share" && !browser {
-				w.WriteHeader(403)
+		id := r.Header.Get("X-Exchange-ID")
+		if op == "grant_receive" || op == "grant_send" {
+			if !browser {
+				w.WriteHeader(http.StatusForbidden)
 				return
 			}
-			p, err := s.create(r.Context(), owner, dir, r.Header.Get("X-Exchange-TTL"), r.Header.Get("X-Exchange-Repeat") == "true")
+			root := ""
+			if webBase(r) == mount {
+				root = mount
+			}
+			var rec Receipt
+			var err error
+			if op == "grant_send" {
+				rec, err = s.grantUpload(r.Context(), owner, webBase(r), id)
+			} else {
+				rec, err = s.grantReceive(r.Context(), owner, root, id)
+			}
 			if err != nil {
-				w.WriteHeader(400)
+				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			respond(w, receiptAt(p, webBase(r)))
+			respond(w, rec)
 			return
 		}
-		id := r.Header.Get("X-Exchange-ID")
 		p, k, ok := s.find(r.Context(), id, owner, share)
 		if !ok {
 			w.WriteHeader(404)
@@ -163,6 +188,35 @@ func (s *Service) endpoint(auth principal, browser bool) http.HandlerFunc {
 	}
 }
 
+// terminalGrant has no account session. Both the operation and the direction
+// must match the capability held by the caller.
+func (s *Service) terminalGrant(w http.ResponseWriter, r *http.Request, op, token string) {
+	if len(token) != 64 || (op != "send" && op != "take" && op != "info") {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	p, k, ok := s.load(r.Context(), r.Header.Get("X-Exchange-ID"))
+	if ok && op == "send" && p.Direction == "to_browser" && (k.TerminalWrite || k.Share != "") && !p.Ready && matches(token, k.Write) {
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		s.withSlot(w, func() { s.upload(w, r, p, k) })
+		return
+	}
+	if ok && p.Direction == "to_shell" && p.Ready && matches(token, k.TerminalRead) {
+		switch op {
+		case "info":
+			respond(w, struct {
+				Name string `json:"name"`
+			}{k.Name})
+		case "take":
+			s.withSlot(w, func() { s.take(w, r, p, k) })
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+		return
+	}
+	w.WriteHeader(http.StatusNotFound)
+}
+
 func (s *Service) withSlot(w http.ResponseWriter, f func()) {
 	select {
 	case s.slots <- struct{}{}:
@@ -174,10 +228,10 @@ func (s *Service) withSlot(w http.ResponseWriter, f func()) {
 }
 
 func (s *Service) upload(w http.ResponseWriter, r *http.Request, p Exchange, k keys) {
-	if p.Direction == "share" {
+	if p.Direction == "share" || k.CustomPassword {
 		// A length-delimited password prefix keeps the password out of URLs and headers.
 		n, err := strconv.Atoi(r.Header.Get("X-Password-Bytes"))
-		if err != nil || n < 0 || n > 72 || (n > 0 && n < 10) {
+		if err != nil || n < 0 || n > 72 || (n > 0 && n < 10) || (k.CustomPassword && n == 0) {
 			w.WriteHeader(400)
 			return
 		}
@@ -194,6 +248,7 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request, p Exchange, k k
 				return
 			}
 			k.Password = string(hash)
+			k.CustomPassword = false
 		}
 	}
 	if r.ContentLength > maxBytes && p.Direction != "share" {
@@ -231,7 +286,13 @@ func (s *Service) store(ctx context.Context, id, envelope string, sealed []byte,
 	res := s.db.WithContext(ctx).Model(&Exchange{}).
 		Where("id = ? AND ready = ? AND expires > ?", id, false, time.Now().UTC()).
 		Updates(map[string]any{"ready": true, "size": size, "payload": sealed, "envelope": envelope})
-	return res.Error == nil && res.RowsAffected == 1
+	if res.Error != nil || res.RowsAffected != 1 {
+		return false
+	}
+	if s.notifyReady != nil {
+		s.notifyReady(id)
+	}
+	return true
 }
 
 func (s *Service) take(w http.ResponseWriter, r *http.Request, p Exchange, k keys) {
