@@ -34,11 +34,12 @@ type cryptor interface {
 
 // Service uses a private plugin database shared by the connector and web modes.
 type Service struct {
-	attempts map[string]int
-	db       *gorm.DB
-	crypt    cryptor
-	slots    chan struct{}
-	mu       sync.Mutex
+	notifyReady func(string)
+	attempts    map[string]int
+	db          *gorm.DB
+	crypt       cryptor
+	slots       chan struct{}
+	mu          sync.Mutex
 }
 
 // New builds a transfer service.
@@ -56,6 +57,7 @@ type Receipt struct {
 	Once      bool           `json:"once"`
 	Link      string         `json:"link"`
 	Transfer  *transferGrant `json:"transfer,omitempty"`
+	WakeOn    string         `json:"wake_on,omitempty"`
 }
 
 type transferGrant struct {
@@ -114,7 +116,7 @@ func receipt(p Exchange, origin string) Receipt {
 }
 
 func receiptAt(p Exchange, root string) Receipt {
-	return Receipt{ID: p.ID, Direction: p.Direction, Expires: p.Expires, Ready: p.Ready, Once: p.Once, Link: root + "/#" + p.ID}
+	return Receipt{ID: p.ID, Direction: p.Direction, Expires: p.Expires, Ready: p.Ready, Once: p.Once, Link: root + "/#" + p.ID, WakeOn: key + ":" + readyTopic(p.ID)}
 }
 
 func (s *Service) create(ctx context.Context, owner, dir, ttl string, repeat bool) (Exchange, error) {

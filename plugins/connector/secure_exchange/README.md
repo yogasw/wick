@@ -67,12 +67,21 @@ For an exchange waiting for an upload, use **Generate API upload key**
 to authorize the sender. The received content remains accessible to the
 signed-in owner through the browser.
 For an authenticated Wick AI client, copy the AI prompt instead. It contains
-the receipt ID and handling instructions. An MCP client on the same account
-can call `grant_receive` to
-get or rotate the terminal read key, then write the payload directly to a
-private file via the helper. The prompt contains no payload or key.
-Explicitly choose the destination before configuring a production secret,
-and avoid printing the downloaded file into an AI tool result.
+the receipt ID and handling instructions. Call `receive_file` with
+`wait_seconds: 45` to wait for an upload in the current MCP call. It returns
+`ready: false` on timeout or the filename, byte count and private Kilo path
+on success. It never returns the file contents or a transfer key. The
+saved copy is plaintext and mode 0600 inside a private plugin directory.
+Move it to an explicitly approved destination or remove it when done.
+
+The create/status receipt also returns `wake_on` (for example,
+`secure_exchange:ready/<id>`). A Wick session watch can subscribe to that
+exact topic. Use `status` for the first step, then check `ready=true`,
+then call `receive_file` if automatic pickup is intended. Configure
+`on_match=stop`, a timeout no longer than the receipt TTL, and a polling
+fallback such as `every=10s` in case an event is missed. The plugin emits
+only the ID and ready state after a committed upload. Allow the declared
+`events.publish` scope if it has been disabled.
 
 | Direction | Sender | Recipient |
 | --- | --- | --- |

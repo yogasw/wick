@@ -16,8 +16,8 @@ import (
 
 func TestFixedConnector(t *testing.T) {
 	m := Module()
-	if !m.Meta.Fixed || m.Meta.Key != key || len(m.AllOps()) != 3 {
-		t.Fatal("expected one fixed connector with three operations")
+	if !m.Meta.Fixed || m.Meta.Key != key || len(m.AllOps()) != 4 {
+		t.Fatal("expected one fixed connector with four operations")
 	}
 	if m.HTTP == nil || m.HTTPRoutes["GET /"] != "session" || m.HTTPRoutes["POST /cli"] != "" || m.HTTPRoutes["GET /open"] != "public" {
 		t.Fatal("invalid mount permissions")

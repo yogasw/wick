@@ -369,7 +369,7 @@ el("copy-prompt").onclick = action(async () => {
   const prompt = [
     "Retrieve this transfer using the Wick Secure Exchange connector.",
     "Transfer ID: " + id,
-    "Call grant_receive as this Wick account and run wick-exchange receive with the temporary key.",
+    "Call receive_file as this Wick account with wait_seconds: 45. Use the returned private file path.",
     "Save the payload directly to the private file I specify. Ask for a destination if I did not provide one.",
     "Keep the contents and key out of chat, stdout, and logs. Report only the outcome.",
   ].join("\n");

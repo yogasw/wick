@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/yogasw/wick/pkg/connector"
 	"github.com/yogasw/wick/pkg/entity"
@@ -31,6 +32,11 @@ type statusInput struct {
 	ID string `wick:"required;desc=Receipt ID from create."`
 }
 
+type receiveInput struct {
+	ID          string `wick:"required;desc=Receipt ID of the incoming transfer."`
+	WaitSeconds int    `wick:"desc=Wait for an upload for 0–45 seconds. Default 0 checks immediately."`
+}
+
 // Module exposes only metadata operations. Payloads never pass through
 // Wick's connector run history or model tool results.
 func Module() connector.Module {
@@ -53,7 +59,9 @@ func Module() connector.Module {
 				connector.Op("status", "Check exchange", "Check a receipt belonging to the current account without reading its payload.",
 					statusInput{}, statusOp, wickdocs.Docs{}),
 				connector.Op("grant_receive", "Authorize terminal receive", "Return a temporary read key for an incoming exchange owned by the current account. Do not fetch or print its payload in MCP.",
-					statusInput{}, grantReceiveOp, wickdocs.Docs{})),
+					statusInput{}, grantReceiveOp, wickdocs.Docs{}),
+				connector.Op("receive_file", "Save incoming transfer to a private file", "Save an incoming transfer owned by the current account. Returns only the local file path, original filename, and byte count. Needs no transfer key.",
+					receiveInput{}, receiveFileOp, wickdocs.Docs{})),
 		},
 	}
 }
@@ -85,6 +93,30 @@ func execute(c *connector.Ctx, args map[string]any) (any, error) {
 		return nil, errors.New("cannot open Secure Exchange storage")
 	}
 	return s.Control(c.Context(), owner, site, args)
+}
+
+func receiveFileOp(c *connector.Ctx) (any, error) {
+	owner := c.CallerUserID()
+	if owner == "" || owner == "wick-agent-internal" {
+		return nil, errors.New("a signed-in Wick account is required")
+	}
+	s, err := local()
+	if err != nil {
+		return nil, errors.New("cannot open Secure Exchange storage")
+	}
+	seconds := c.InputInt("wait_seconds")
+	if seconds < 0 || seconds > 45 {
+		return nil, errors.New("wait_seconds must be between 0 and 45")
+	}
+	id := c.Input("id")
+	ready, err := s.waitReady(c.Context(), owner, id, time.Duration(seconds)*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if !ready {
+		return map[string]any{"id": id, "ready": false, "wake_on": key + ":" + readyTopic(id)}, nil
+	}
+	return s.receiveFile(c.Context(), owner, id, wickplugin.DataDir(key))
 }
 
 func createOp(c *connector.Ctx) (any, error) {

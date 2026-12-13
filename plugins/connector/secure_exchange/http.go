@@ -286,7 +286,13 @@ func (s *Service) store(ctx context.Context, id, envelope string, sealed []byte,
 	res := s.db.WithContext(ctx).Model(&Exchange{}).
 		Where("id = ? AND ready = ? AND expires > ?", id, false, time.Now().UTC()).
 		Updates(map[string]any{"ready": true, "size": size, "payload": sealed, "envelope": envelope})
-	return res.Error == nil && res.RowsAffected == 1
+	if res.Error != nil || res.RowsAffected != 1 {
+		return false
+	}
+	if s.notifyReady != nil {
+		s.notifyReady(id)
+	}
+	return true
 }
 
 func (s *Service) take(w http.ResponseWriter, r *http.Request, p Exchange, k keys) {
