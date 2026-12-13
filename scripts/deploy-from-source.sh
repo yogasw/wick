@@ -55,6 +55,8 @@ Flags
   --force-fe       rebuild every frontend workspace even when the FE source is unchanged
   --force-fe-deps  rerun npm ci even when package-lock.json and node_modules are unchanged
   --dry-run        print what would run, change nothing
+  --low-resource   wick: use Linux cgroup v1 memory and disk guards for the build
+  --swap-mib N     with --low-resource, allocate N MiB of optional temporary swap
   --clean-caches  clear Go build/module and npm caches after a successful build
                   (default: keep all caches)
 EOF
@@ -66,7 +68,7 @@ SELF_SUM="$( [ -f "$SELF" ] && cksum <"$SELF" || true)"
 CMD=wick; case "${1:-}" in ""|-*) ;; *) CMD=$1; shift ;; esac
 DIR=""; GIT_URL=""; BRANCH=""; APP=""; WICK_DIR=""; REF=master; SRC="$HOME/wick-src"; FORCE=""; BUILT_SHA=""; RELOAD_FORCE=""
 UPGRADE=1; PULL=1; BUMP=1; TEST=1; ALL_PLUGINS=0; BUMP_PLUGINS=0; DRY=0; RESTART=0; NOINSTALL=0
-CLEAN_CACHES=0
+CLEAN_CACHES=0; LOW_RESOURCE=0; SWAP_MIB=0
 BUILD_SUCCEEDED=0
 FORCE_FE=0; FORCE_FE_DEPS=0; KEYS=(); SRC_SET=0; REF_SET=0; LOCAL=0
 while [ $# -gt 0 ]; do
@@ -90,6 +92,10 @@ while [ $# -gt 0 ]; do
     --all-plugins) ALL_PLUGINS=1; shift ;;
     --bump-plugins) BUMP_PLUGINS=1; shift ;;
     --dry-run) DRY=1; shift ;;
+    --low-resource) LOW_RESOURCE=1; shift ;;
+    --swap-mib)
+      [[ ${2:-} =~ ^(0|[1-9][0-9]{0,3})$ ]] || { echo "invalid --swap-mib" >&2; exit 2; }
+      SWAP_MIB=$2; shift 2 ;;
     --clean-caches) CLEAN_CACHES=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) echo "unknown flag: $1" >&2; usage >&2; exit 2 ;;
@@ -124,6 +130,12 @@ fi
 say() { printf '\n== %s\n' "$*"; }
 die() { printf '!! %s\n' "$*" >&2; exit 1; }
 run() { printf '   $ %s\n' "$*"; [ "$DRY" = 1 ] || "$@"; }
+if [ "$LOW_RESOURCE" = 1 ]; then
+  [ "$CMD" = wick ] || die "--low-resource supports the wick build only"
+  FORCE=1; CLEAN_CACHES=1
+elif [ "$SWAP_MIB" != 0 ]; then
+  die "--swap-mib requires --low-resource"
+fi
 # sudo only when not root and the machine has it: Termux and many containers have none, and
 # a `sudo` that is not there fails a step that never needed it.
 SUDO=""; [ "$(id -u)" = 0 ] || ! command -v sudo >/dev/null 2>&1 || SUDO="sudo"
@@ -133,7 +145,55 @@ SUDO=""; [ "$(id -u)" = 0 ] || ! command -v sudo >/dev/null 2>&1 || SUDO="sudo"
 priv() { [ -w "$(dirname "$1")" ] || echo "$SUDO"; }
 # heavy runs a build/test through buildq when the host has one (a shared-host build
 # queue), else at low priority.
+limited_build_step() {
+  local stage=$1 workspace name
+  shift
+  if [[ $stage == wick-cli ]]; then
+    local deps="$SRC/fe/node_modules"
+    if [[ -f "$deps/.wick-lock-sha" && ! -L "$deps" ]]; then
+      du -sh "$deps"
+      rm -rf -- "$deps"
+      echo "Released frontend dependencies after frontend preparation"
+    fi
+    npm --logs-max=0 cache clean --force || echo "Could not clear npm cache" >&2
+  fi
+  if [[ $stage != wick-fe-build ]]; then
+    run nice -n 10 "$@"
+    return
+  fi
+  [[ $# -gt 5 && $1 == env && $2 == NODE_OPTIONS=* && $3 == npm && $4 == run && $5 == build ]] || exit 2
+  shift 5
+  for workspace in "$@"; do
+    [[ $workspace == --workspace=* ]] || exit 2
+    name=${workspace#--workspace=}
+    echo "Building $name"
+    npm run --if-present prebuild "$workspace"
+    nice -n 10 env NODE_OPTIONS="--max-old-space-size=${WICK_LIMITED_NODE_MIB:?} --max-semi-space-size=4" \
+      node --optimize-for-size --input-type=module - "$name" <<'JS'
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = resolve(process.argv[2]);
+const require = createRequire(join(root, 'package.json'));
+const vite = dirname(require.resolve('vite/package.json'));
+process.chdir(root);
+const { build } = await import(pathToFileURL(join(vite, 'dist/node/index.js')).href);
+await build({
+  build: {
+    reportCompressedSize: false,
+    minify: false,
+    cssMinify: false,
+    rollupOptions: { maxParallelFileOps: 8 },
+  },
+});
+JS
+    npm run --if-present postbuild "$workspace"
+  done
+}
+
 heavy() { local label=$1; shift
+  if [ "$LOW_RESOURCE" = 1 ] && [ "$DRY" = 0 ]; then limited_build_step "$label" "$@"; return; fi
   if command -v buildq >/dev/null 2>&1; then run buildq -n "$label" -m 2100M -- "$@"; else run nice -n 10 "$@"; fi; }
 
 case "$(uname -m)" in x86_64|amd64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; *) die "unsupported arch $(uname -m)" ;; esac
@@ -740,6 +800,11 @@ wick_self() {
     heavy "$APP-build" env WICK_BUILD_SOURCE_DIR="$SRC" WICK_BUILD_REF="$build_ref" WICK_BUILD_COMMIT="$build_commit" GOFLAGS= wick build --target "$TARGET"
   fi
   if [ "$DRY" = 0 ]; then BUILD_SUCCEEDED=1; fi
+  if [ -n "${LIMITED_INSTALL_RECORD:-}" ]; then
+    # Hand off to the supervisor so a daemon reload is outside the build cgroup.
+    printf '%s\0' "$PWD" "$APP" "$installed" "$RELOAD_FORCE" "$BUILT_SHA" > "$LIMITED_INSTALL_RECORD"
+    return
+  fi
   install_build "$installed"
   [ "$NOINSTALL" = 1 ] || done_note "${BUILT_SHA:0:12}"
 }
@@ -823,6 +888,136 @@ cleanup_build_caches() {
     fi
   fi
 }
+
+run_limited_build() (
+  state="${XDG_STATE_HOME:-$HOME/.local/state}/wick-build"
+  scratch=${TMPDIR:-/tmp}
+  swap_mib=$SWAP_MIB
+  build_dir=${DIR:-$HOME}
+  while [[ ! -d "$build_dir" ]]; do build_dir=$(dirname -- "$build_dir"); done
+  mkdir -p "$state"
+  exec 9>"$state/limited.lock"
+  flock -n 9 || { echo "A limited build is already running" >&2; exit 75; }
+
+  available_mib() { awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo; }
+  source_disk=$SRC
+  while [[ ! -d "$source_disk" ]]; do source_disk=$(dirname -- "$source_disk"); done
+  disk_mib() { df -Pk -- "$source_disk" "$state" "$scratch" "$build_dir" | awk 'NR>1 && (!n || $4<n) {n=$4} END {print int(n/1024)}'; }
+  available=$(available_mib)
+  disk=$(disk_mib)
+  memory_mib=$((available - 400))
+  if ((memory_mib > 1700)); then memory_mib=1700; fi
+  if ((memory_mib < 1300 || disk < 1536 + swap_mib)); then
+    echo "Not enough headroom: RAM available ${available} MiB, disk free ${disk} MiB" >&2
+    exit 75
+  fi
+  if ((swap_mib)); then
+    export WICK_LIMITED_NODE_MIB=$((memory_mib + swap_mib - 500))
+  else
+    export WICK_LIMITED_NODE_MIB=$((memory_mib * 79 / 100))
+  fi
+  printf 'RAM available %s MiB, build cap %s MiB, swap %s MiB, Node heap %s MiB, disk free %s MiB\n' \
+    "$available" "$memory_mib" "$swap_mib" "$WICK_LIMITED_NODE_MIB" "$disk"
+  controller=/sys/fs/cgroup/memory
+  [[ -w "$controller" && -r "$controller/memory.limit_in_bytes" ]] || {
+    echo "A writable cgroup v1 memory controller is required" >&2
+    exit 75
+  }
+
+
+  cgroup="$controller/wick-build-$$"
+  work_dir=
+  swap_file=
+  release_build_resources() {
+    local result=0
+    if rmdir "$cgroup"; then
+      if [[ -n "$work_dir" ]]; then rm -rf -- "$work_dir" || result=1; fi
+    else
+      echo "Build processes still present in $cgroup; retaining temporary files" >&2
+      return 1
+    fi
+    if [[ -n "$swap_file" ]]; then
+      if awk -v file="$swap_file" '$1==file {found=1} END {exit !found}' /proc/swaps; then
+        swapoff "$swap_file" || { echo "Temporary swap still active at $swap_file" >&2; return 1; }
+      fi
+      rm -f -- "$swap_file" || result=1
+    fi
+    return "$result"
+  }
+  mkdir "$cgroup"
+  trap release_build_resources EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  printf '%s\n' "$((memory_mib * 1024 * 1024))" > "$cgroup/memory.limit_in_bytes"
+  if ((swap_mib)); then
+    printf '%s\n' "$(((memory_mib + swap_mib) * 1024 * 1024))" > "$cgroup/memory.memsw.limit_in_bytes"
+    printf '100\n' > "$cgroup/memory.swappiness"
+    swap_file=$(mktemp "$state/build-swap.XXXXXX")
+    fallocate -l "${swap_mib}M" "$swap_file"
+    mkswap "$swap_file" >/dev/null
+    swapon "$swap_file"
+  fi
+
+  work_dir=$(mktemp -d "$scratch/wick-build.XXXXXX")
+  mkdir "$work_dir/mod" "$work_dir/cache" "$work_dir/go-tmp"
+  export GOMAXPROCS=1 GOMEMLIMIT=750MiB
+  export GOMODCACHE="$work_dir/mod" GOCACHE="$work_dir/cache" GOTMPDIR="$work_dir/go-tmp"
+  stop_build() {
+    echo "Stopping build: $1"
+    local pid attempt
+    for attempt in 1 2 3 4; do
+      while read -r pid; do kill -KILL "$pid" 2>/dev/null || true; done < "$cgroup/cgroup.procs"
+      [[ -z $(cat "$cgroup/cgroup.procs") ]] && break
+      sleep 0.2
+    done
+  }
+  (
+    printf '%s\n' "$BASHPID" > "$cgroup/cgroup.procs"
+    # A pull may update the script on disk. Keep the already parsed build
+    # inside this cgroup so it cannot add a second supervisor or swap file.
+    WICK_DEPLOY_REEXEC=1
+    if [ "$NOINSTALL" = 0 ]; then LIMITED_INSTALL_RECORD="$work_dir/install"; fi
+    wick_self
+    cleanup_build_caches
+  ) &
+  build_pid=$!
+  trap 'stop_build "wrapper interrupted"' INT TERM
+  while kill -0 "$build_pid" 2>/dev/null; do
+    disk=$(disk_mib)
+    available=$(available_mib)
+    committed=$(awk '$1=="total_rss" || $1=="total_swap" {n+=$2} END {print int(n/1048576)}' "$cgroup/memory.stat")
+    if ((disk < 768)); then stop_build "only ${disk} MiB free on a build filesystem"; break; fi
+    if ((available < 384)); then stop_build "only ${available} MiB system RAM available"; break; fi
+    if ((committed >= memory_mib + swap_mib - 96)); then stop_build "build RAM plus swap near the combined cap"; break; fi
+    sleep 2
+  done
+  result=0
+  wait "$build_pid" || result=$?
+  printf 'Peak memory: %s bytes\n' "$(cat "$cgroup/memory.max_usage_in_bytes")"
+  cat "$cgroup/memory.oom_control"
+  printf 'Build exit: %s\n' "$result"
+  if ((result)); then exit "$result"; fi
+  if [ "$NOINSTALL" = 0 ]; then
+    mapfile -d '' -t install_record < "$work_dir/install"
+    [ "${#install_record[@]}" = 5 ] || die "incomplete install record from limited build"
+  fi
+  trap - EXIT INT TERM
+  release_build_resources || die "could not release limited build resources"
+  if [ "$NOINSTALL" = 0 ]; then
+    cd "${install_record[0]}"
+    APP=${install_record[1]}
+    RELOAD_FORCE=${install_record[3]}
+    BUILT_SHA=${install_record[4]}
+    say "install outside build limits"
+    install_build "${install_record[2]}"
+    done_note "${BUILT_SHA:0:12}"
+  fi
+)
+
+if [ "$LOW_RESOURCE" = 1 ] && [ "$DRY" = 0 ]; then
+  run_limited_build
+  exit
+fi
 
 case "$CMD" in
   wick)    wick_self ;;
