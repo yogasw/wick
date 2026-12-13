@@ -253,7 +253,8 @@ var retiredTags = map[string]struct {
 	from string
 	to   tool.DefaultTag
 }{
-	"notifications": {from: tags.Communication.Name, to: tags.Platform},
+	"secure_exchange": {from: tags.System.Name, to: tags.Platform},
+	"notifications":   {from: tags.Communication.Name, to: tags.Platform},
 }
 
 // SetTags wires the tags service used to attach Meta.DefaultTags onto

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -110,9 +111,19 @@ func publishedOrigin(dir, configured string) (string, error) {
 	if configured != "" {
 		return origin(configured)
 	}
+	if u := os.Getenv("WICK_CONNECTOR_BASE"); u != "" {
+		if u == mount {
+			return mount, nil
+		}
+		site, err := origin(strings.TrimSuffix(u, mount))
+		if err != nil {
+			return "", err
+		}
+		return site + mount, nil
+	}
 	b, err := os.ReadFile(filepath.Join(dir, "web-origin"))
 	if err != nil {
-		return "", errors.New("start secure_exchange --web with the same data directory first")
+		return "", errors.New("update Wick for automatic connector mounts or configure a standalone origin")
 	}
 	return origin(string(b))
 }

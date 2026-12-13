@@ -17,7 +17,11 @@ def request(op, headers=None, body=b""):
         "X-Exchange-ID": args.id,
         "X-Exchange-Action": op,
     }
-    connection.request("POST", "/exchange/cli", body, {**common, **(headers or {})})
+    fields = {**common, **(headers or {})}
+    prefix = origin.path.rstrip("/")
+    if prefix:
+        fields = {k.replace("X-", "X-Connector-", 1): v for k, v in fields.items()}
+    connection.request("POST", prefix + "/exchange/cli", body, fields)
     response = connection.getresponse()
     if response.status not in (200, 204):
         sys.exit(f"Wick returned HTTP {response.status}. Check account and expiry.")
@@ -63,7 +67,7 @@ if __name__ == "__main__":
     parser.add_argument("file", help="Display name for send or new path for receive")
     args = parser.parse_args()
     origin = urllib.parse.urlsplit(os.environ["EXCHANGE_URL"])
-    if origin.scheme != "https" or not origin.hostname or origin.username or origin.path not in ("", "/"):
+    if origin.scheme != "https" or not origin.hostname or origin.username or origin.path.rstrip("/") not in ("", "/c/secure_exchange"):
         sys.exit("Set EXCHANGE_URL to the trusted HTTPS origin of Secure Exchange.")
     if not re.fullmatch("[0-9a-f]{64}", args.id):
         sys.exit("Invalid exchange ID.")

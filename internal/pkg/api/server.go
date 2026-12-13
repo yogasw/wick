@@ -348,6 +348,7 @@ func NewServer() *Server {
 	if mgr, n, err := connplugin.Load(connplugin.DefaultDir(), 5*time.Minute, pluginStore.Enabled); err != nil {
 		log.Warn().Err(err).Msg("connector plugins: load failed")
 	} else if mgr != nil {
+		mgr.PublicBase = configsSvc.AppURL
 		mgr.SetDNSServersLoader(func() string { return configsSvc.Get(configs.KeyDNSServers) })
 		log.Info().Int("plugins", n).Msg("connector plugins: loaded")
 		pluginMgr = mgr
@@ -3470,6 +3471,9 @@ func NewServer() *Server {
 	spa.RegisterGlobalHandler(r)
 
 	// Health check endpoint — used by load balancers and uptime monitoring.
+	if pluginMgr != nil {
+		r.Handle("/c/{key}/", connectorHTTP(connectorsSvc, pluginStore, pluginMgr.Client, authMidd.RequireAuth, authSvc.GetUserFilterTagIDs))
+	}
 	r.Handle("GET /health", http.HandlerFunc(healthHandler.Check))
 	// /boot-status reports readiness for the boot gate page. The gate
 	// middleware answers this with {"ready":false} while booting; once

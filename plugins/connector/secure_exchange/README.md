@@ -5,7 +5,18 @@ Wick exposes the operations through the normal connector discovery and
 `wick_execute` flow. There is no Tools tile, host schema migration or
 additional plugin to install.
 
-## Set up the web endpoint
+## Automatic Wick mount
+
+Install or upgrade this connector on a Wick host with connector HTTP support.
+Leave Origin blank and set Wick's public HTTPS URL. Open
+`/c/secure_exchange/exchange/` or follow a receipt from MCP. The host checks
+the current plugin, connector type, instance and route on each request.
+After hot reload, disabling, enabling or replacing the plugin requires no
+Wick restart. Existing ingress login policies still apply to recipient links.
+Use the matching CLI with EXCHANGE_URL=https://wick.example.org/c/secure_exchange.
+Allow 51 MiB request bodies and disable caching and request body logging.
+
+## Optional standalone endpoint for older hosts
 
 Connector workers can sleep or restart between calls. To keep links reachable,
 supervise the **same installed binary** in web mode independently of the
@@ -27,7 +38,7 @@ data directory. Installation alone does not publish a port.
   checks identity at sign-in, so account revocation can take up to that long
   to reach an existing browser session. Any approved user of that Wick
   can sign in to this web origin. Restrict ingress if necessary.
-- Web mode records the origin for the connector. For a nonstandard installation,
+- On older hosts web mode records the origin. On mount-capable hosts set Origin explicitly for standalone mode. For a nonstandard installation,
   set `WICK_PLUGIN_DATA_DIR` to the same private absolute directory in both
   processes. The optional Origin setting overrides the recorded URL.
 - Stop the web process and remove the reverse proxy when uninstalling.

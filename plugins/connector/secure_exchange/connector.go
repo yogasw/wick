@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -17,7 +18,7 @@ const key = "secure_exchange"
 
 // Config describes the public origin published by this binary's web mode.
 type Config struct {
-	Origin string `wick:"url;desc=HTTPS origin serving /exchange/ (no path). Defaults to the origin recorded by --web."`
+	Origin string `wick:"url;desc=HTTPS origin serving /exchange/ (no path). Leave blank for the automatic Wick mount. Set only for standalone --web."`
 }
 
 type createInput struct {
@@ -35,7 +36,14 @@ func Module() connector.Module {
 	return connector.Module{
 		Meta: connector.Meta{Key: key, Name: "Secure Exchange", Icon: "🔐", Fixed: true,
 			Description: "Transfer files and secrets between a browser and terminal, or share a protected link.",
-			DefaultTags: []entity.DefaultTag{tags.Connector, tags.System}},
+			DefaultTags: []entity.DefaultTag{tags.Connector, tags.Platform}},
+		HTTPRoutes: map[string]string{
+			"GET /exchange/": "session", "POST /exchange/browser": "session",
+			"GET /exchange/open": "public", "POST /exchange/public": "public",
+			"GET /exchange/static/app.js": "public", "GET /exchange/static/app.css": "public",
+			"POST /exchange/cli": "token",
+		},
+		HTTP:    http.HandlerFunc(mounted),
 		Configs: entity.StructToConfigs(Config{}),
 		Operations: []connector.Category{
 			connector.Cat("Exchange", "Private files and text",
