@@ -93,8 +93,8 @@ runs low, and keeps Go caches and intermediates in `TMPDIR` or `/tmp`. It
 builds frontend workspaces one at a time without minifying assets and removes
 the generated npm dependencies before compiling Go. The optional swap file
 requires permission to enable swap. It is removed at normal exit along with
-the temporary Go cache. The build produces a candidate binary without
-installing it or restarting the running Wick instance.
+the temporary Go cache. After cleanup, the script installs the result using the usual reload flow.
+Use `--no-install` to keep the candidate without installing it.
 
 ## Your own app
 

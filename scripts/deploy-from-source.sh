@@ -55,7 +55,7 @@ Flags
   --force-fe       rebuild every frontend workspace even when the FE source is unchanged
   --force-fe-deps  rerun npm ci even when package-lock.json and node_modules are unchanged
   --dry-run        print what would run, change nothing
-  --low-resource   wick: build only with Linux cgroup v1 memory and disk guards
+  --low-resource   wick: use Linux cgroup v1 memory and disk guards for the build
   --swap-mib N     with --low-resource, allocate N MiB of optional temporary swap
   --clean-caches  clear Go build/module and npm caches after a successful build
                   (default: keep all caches)
@@ -132,8 +132,7 @@ die() { printf '!! %s\n' "$*" >&2; exit 1; }
 run() { printf '   $ %s\n' "$*"; [ "$DRY" = 1 ] || "$@"; }
 if [ "$LOW_RESOURCE" = 1 ]; then
   [ "$CMD" = wick ] || die "--low-resource supports the wick build only"
-  [ "$RESTART" = 0 ] || die "--low-resource builds only and cannot be combined with --restart"
-  FORCE=1; NOINSTALL=1; CLEAN_CACHES=1
+  FORCE=1; CLEAN_CACHES=1
 elif [ "$SWAP_MIB" != 0 ]; then
   die "--swap-mib requires --low-resource"
 fi
@@ -801,6 +800,11 @@ wick_self() {
     heavy "$APP-build" env WICK_BUILD_SOURCE_DIR="$SRC" WICK_BUILD_REF="$build_ref" WICK_BUILD_COMMIT="$build_commit" GOFLAGS= wick build --target "$TARGET"
   fi
   if [ "$DRY" = 0 ]; then BUILD_SUCCEEDED=1; fi
+  if [ -n "${LIMITED_INSTALL_RECORD:-}" ]; then
+    # Hand off to the supervisor so a daemon reload is outside the build cgroup.
+    printf '%s\0' "$PWD" "$APP" "$installed" "$RELOAD_FORCE" "$BUILT_SHA" > "$LIMITED_INSTALL_RECORD"
+    return
+  fi
   install_build "$installed"
   [ "$NOINSTALL" = 1 ] || done_note "${BUILT_SHA:0:12}"
 }
@@ -924,24 +928,24 @@ run_limited_build() (
   cgroup="$controller/wick-build-$$"
   work_dir=
   swap_file=
-  cleanup() {
-    local result=$?
+  release_build_resources() {
+    local result=0
     if rmdir "$cgroup"; then
       if [[ -n "$work_dir" ]]; then rm -rf -- "$work_dir" || result=1; fi
     else
       echo "Build processes still present in $cgroup; retaining temporary files" >&2
-      exit 1
+      return 1
     fi
     if [[ -n "$swap_file" ]]; then
       if awk -v file="$swap_file" '$1==file {found=1} END {exit !found}' /proc/swaps; then
-        swapoff "$swap_file" || { echo "Temporary swap still active at $swap_file" >&2; exit 1; }
+        swapoff "$swap_file" || { echo "Temporary swap still active at $swap_file" >&2; return 1; }
       fi
       rm -f -- "$swap_file" || result=1
     fi
-    exit "$result"
+    return "$result"
   }
   mkdir "$cgroup"
-  trap cleanup EXIT
+  trap release_build_resources EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   printf '%s\n' "$((memory_mib * 1024 * 1024))" > "$cgroup/memory.limit_in_bytes"
@@ -972,6 +976,7 @@ run_limited_build() (
     # A pull may update the script on disk. Keep the already parsed build
     # inside this cgroup so it cannot add a second supervisor or swap file.
     WICK_DEPLOY_REEXEC=1
+    if [ "$NOINSTALL" = 0 ]; then LIMITED_INSTALL_RECORD="$work_dir/install"; fi
     wick_self
     cleanup_build_caches
   ) &
@@ -991,7 +996,22 @@ run_limited_build() (
   printf 'Peak memory: %s bytes\n' "$(cat "$cgroup/memory.max_usage_in_bytes")"
   cat "$cgroup/memory.oom_control"
   printf 'Build exit: %s\n' "$result"
-  exit "$result"
+  if ((result)); then exit "$result"; fi
+  if [ "$NOINSTALL" = 0 ]; then
+    mapfile -d '' -t install_record < "$work_dir/install"
+    [ "${#install_record[@]}" = 5 ] || die "incomplete install record from limited build"
+  fi
+  trap - EXIT INT TERM
+  release_build_resources || die "could not release limited build resources"
+  if [ "$NOINSTALL" = 0 ]; then
+    cd "${install_record[0]}"
+    APP=${install_record[1]}
+    RELOAD_FORCE=${install_record[3]}
+    BUILT_SHA=${install_record[4]}
+    say "install outside build limits"
+    install_build "${install_record[2]}"
+    done_note "${BUILT_SHA:0:12}"
+  fi
 )
 
 if [ "$LOW_RESOURCE" = 1 ] && [ "$DRY" = 0 ]; then
