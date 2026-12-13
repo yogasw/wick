@@ -362,7 +362,13 @@ func scheduleList(w http.ResponseWriter, r *http.Request, req RPCRequest, rsp Re
 	// scheduled?", and it crowds out the rest of the context. The full text
 	// is one get away — any by-id action returns it whole.
 	out := make([]map[string]any, 0, len(rows))
+	inAgent := team.InAgent(r.Context())
 	for _, m := range rows {
+		// An agent sees only rows it may also act on by id, so list and
+		// cancel/run_now/... never disagree about whether a schedule exists.
+		if inAgent && !scheduleAgentMayManage(r, layout, m) {
+			continue
+		}
 		vm := scheduleVM(m)
 		if preview, truncated := truncateRunes(m.Message, scheduleListMessageRunes); truncated {
 			delete(vm, "message")
@@ -470,6 +476,9 @@ func scheduleMutate(w http.ResponseWriter, r *http.Request, req RPCRequest, rsp 
 		rsp.ToolError(w, req.ID, "only the watch's owner or an admin can "+action+" it", scheduleToolName)
 		return
 	}
+	// Get also resolves a short id ("sm_" + 8 hex); every store call below
+	// must use the full id, or a live row reads as "not live".
+	id = m.ID
 
 	switch action {
 	case "cancel":
