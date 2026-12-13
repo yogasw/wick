@@ -72,8 +72,6 @@ func Module() connector.Module {
 				connector.Op("list_tags", "List vault tags", "Aggregate YAML frontmatter and inline tags from vault Markdown notes.", listInput{}, listTags, wickdocs.Docs{}),
 				connector.OpDestructive("create_folder", "Create a vault folder", "Create a folder with an index note so it is tracked by GitHub.", folderInput{}, createFolder, wickdocs.Docs{}),
 				connector.Op("read_note", "Read a note", "Read a Markdown note by its vault-relative path.", notePathInput{}, readNote, wickdocs.Docs{}),
-				connector.OpDestructive("create_folder", "Create a vault folder", "Create a visible folder index note in the GitHub-backed vault.", folderInput{}, createFolder, wickdocs.Docs{}),
-				connector.Op("list_tags", "List vault tags", "Aggregate frontmatter and inline tags from Markdown notes.", listInput{}, listTags, wickdocs.Docs{}),
 				connector.OpDestructive("create_note", "Create a note", "Create a new Markdown note. Fails if the path already exists.", writeNoteInput{}, createNote, wickdocs.Docs{}),
 				connector.OpDestructive("update_note", "Replace a note", "Replace the full contents of an existing Markdown note.", writeNoteInput{}, updateNote, wickdocs.Docs{}),
 				connector.OpDestructive("move_note", "Move or rename a note", "Move a note to another path in the same vault.", moveNoteInput{}, moveNote, wickdocs.Docs{}),
