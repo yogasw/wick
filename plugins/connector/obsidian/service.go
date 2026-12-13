@@ -288,7 +288,11 @@ func (v vault) list(ctx context.Context, folder string, offset int) (noteListRes
 		if v.root == "" {
 			relative, ok = entry.Path, true
 		}
-		if !ok || !validNotePath(relative) {
+		if !ok {
+			continue
+		}
+		keepFile := path.Base(relative) == ".keep"
+		if !validNotePath(relative) && !keepFile {
 			continue
 		}
 		parts := strings.Split(relative, "/")
@@ -430,7 +434,28 @@ func (v vault) createFolder(ctx context.Context, folder string) (appendResult, e
 	if !validNotePath(folder) || strings.HasSuffix(folder, ".md") {
 		return appendResult{}, errors.New("provide a visible folder path relative to the vault")
 	}
-	return v.create(ctx, path.Join(folder, "index.md"), "")
+	branch, err := v.resolveBranch(ctx)
+	if err != nil {
+		return appendResult{}, err
+	}
+	entries, err := v.tree(ctx, branch)
+	if err != nil {
+		return appendResult{}, err
+	}
+	fullFolder := path.Join(v.root, folder)
+	prefix := fullFolder + "/"
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Path, prefix) {
+			return appendResult{}, errors.New("folder already exists")
+		}
+	}
+	keepPath := path.Join(fullFolder, ".keep")
+	sha, err := v.write(ctx, keepPath, writeRequest{
+		Message: "Create Obsidian folder",
+		Content: base64.StdEncoding.EncodeToString(nil),
+		Branch:  branch,
+	})
+	return appendResult{Path: path.Join(folder, ".keep"), Branch: branch, Commit: sha, Created: true}, err
 }
 
 func (v vault) tags(ctx context.Context, folder string, offset int) (tagListResult, error) {
@@ -499,11 +524,35 @@ func extractTags(content string) []string {
 			seen[tag] = struct{}{}
 		}
 	}
+	parseInline := func(value string) {
+		value = strings.Trim(strings.TrimSpace(value), "[]")
+		for _, item := range strings.Split(value, ",") {
+			add(item)
+		}
+	}
 	if strings.HasPrefix(content, "---\n") {
 		if end := strings.Index(content[4:], "\n---"); end >= 0 {
-			for _, match := range frontmatterTagPattern.FindAllStringSubmatch(content[4:4+end], -1) {
-				for _, item := range strings.Split(strings.Trim(match[1], "[]"), ",") {
-					add(item)
+			lines := strings.Split(content[4:4+end], "\n")
+			for i, line := range lines {
+				key, value, found := strings.Cut(strings.TrimSpace(line), ":")
+				if !found || (key != "tags" && key != "tag") {
+					continue
+				}
+				if strings.TrimSpace(value) != "" {
+					parseInline(value)
+					continue
+				}
+				for _, item := range lines[i+1:] {
+					trimmed := strings.TrimSpace(item)
+					if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+						continue
+					}
+					if !strings.HasPrefix(item, " ") && !strings.HasPrefix(item, "\t") {
+						break
+					}
+					if value, ok := strings.CutPrefix(trimmed, "- "); ok {
+						add(value)
+					}
 				}
 			}
 		}
