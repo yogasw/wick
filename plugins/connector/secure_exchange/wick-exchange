@@ -2,6 +2,7 @@
 """Pipe a file into or out of a private Wick exchange without printing it."""
 import argparse
 import http.client
+import json
 import os
 import re
 import stat
@@ -31,6 +32,11 @@ def request(op, headers=None, body=b""):
 def receive(key):
     # Reserve a new private destination before consuming a one-time transfer.
     path = args.file
+    if path is None:
+        name = json.loads(request("info", {"X-Exchange-Key": key}))["name"]
+        if not name or name.strip(". ") == "" or "/" in name or "\\" in name or "\x00" in name:
+            sys.exit("Invalid original filename. Specify an output path.")
+        path = "./" + name
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "wb") as output:
@@ -70,10 +76,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("send", "receive"))
     parser.add_argument("id")
-    parser.add_argument("file", help="Display name for send or new path for receive")
+    parser.add_argument("file", nargs="?", help="Display name for send, or output path for receive (defaults to the original name)")
     parser.add_argument("--transfer-key-file", required=True, help="0600 file containing the temporary transfer key")
     parser.add_argument("--password-file", help="0600 file containing an optional custom read password for upload")
     args = parser.parse_args()
+    if args.action == "send" and not args.file:
+        parser.error("send requires a filename")
     if args.password_file and args.action != "send":
         parser.error("--password-file requires send with --transfer-key-file")
     origin = urllib.parse.urlsplit(os.environ["EXCHANGE_URL"])

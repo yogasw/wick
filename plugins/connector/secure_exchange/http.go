@@ -191,7 +191,7 @@ func (s *Service) endpoint(auth principal, browser bool) http.HandlerFunc {
 // terminalGrant has no account session. Both the operation and the direction
 // must match the capability held by the caller.
 func (s *Service) terminalGrant(w http.ResponseWriter, r *http.Request, op, token string) {
-	if len(token) != 64 || (op != "send" && op != "take") {
+	if len(token) != 64 || (op != "send" && op != "take" && op != "info") {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -201,8 +201,17 @@ func (s *Service) terminalGrant(w http.ResponseWriter, r *http.Request, op, toke
 		s.withSlot(w, func() { s.upload(w, r, p, k) })
 		return
 	}
-	if ok && op == "take" && p.Direction == "to_shell" && p.Ready && matches(token, k.TerminalRead) {
-		s.withSlot(w, func() { s.take(w, r, p, k) })
+	if ok && p.Direction == "to_shell" && p.Ready && matches(token, k.TerminalRead) {
+		switch op {
+		case "info":
+			respond(w, struct {
+				Name string `json:"name"`
+			}{k.Name})
+		case "take":
+			s.withSlot(w, func() { s.take(w, r, p, k) })
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
 		return
 	}
 	w.WriteHeader(http.StatusNotFound)

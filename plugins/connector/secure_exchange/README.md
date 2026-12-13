@@ -97,8 +97,11 @@ flow. The public page and its assets need their own permissions.
 chmod 700 "$HOME/.local/bin/wick-exchange"
 export EXCHANGE_URL=https://wick.example.org/c/secure_exchange
 cat note.txt | wick-exchange send "$ID" note.txt --transfer-key-file "$KEY_FILE"
-wick-exchange receive "$OTHER_ID" ./received.bin --transfer-key-file "$OTHER_KEY_FILE"
+wick-exchange receive "$OTHER_ID" --transfer-key-file "$OTHER_KEY_FILE"
 ```
+
+When receiving, the original filename is used unless you supply an output
+path. The helper never overwrites an existing destination.
 
 For custom passwords, add `--password-file "$PASSWORD_FILE"` to the send
 command. The helper puts the password in the body before the payload and

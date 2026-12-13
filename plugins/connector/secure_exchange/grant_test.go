@@ -90,6 +90,14 @@ func TestTemporaryReceiveAfterBrowserUpload(t *testing.T) {
 	if call(h, "browser", "send", rec.ID, writer.Key, "", "a", payload).Code != 204 {
 		t.Fatal("browser upload failed")
 	}
+	meta := call(h, "public", "info", rec.ID, grant.Key, "", "", nil)
+	var f struct{ Name string }
+	if meta.Code != 200 || json.Unmarshal(meta.Body.Bytes(), &f) != nil || f.Name != "test.txt" {
+		t.Fatalf("missing filename: HTTP %d", meta.Code)
+	}
+	if call(h, "public", "info", rec.ID, writer.Key, "", "", nil).Code != 404 {
+		t.Fatal("write key exposed read metadata")
+	}
 	if call(h, "public", "take", rec.ID, writer.Key, "", "", nil).Code != 404 {
 		t.Fatal("write key can read")
 	}

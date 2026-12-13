@@ -391,7 +391,9 @@ window.addEventListener("pagehide", resetData);
 window.addEventListener("pageshow", (e) => {
   if (e.persisted) location.reload();
 });
-if (
+if (!guest && !location.hash && location.pathname === "/c/secure_exchange/") {
+  location.replace("/");
+} else if (
   id &&
   /^[a-f0-9]{64}$/.test(id) &&
   (!guest || /^[a-f0-9]{64}$/.test(share))
