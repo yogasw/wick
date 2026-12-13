@@ -57,6 +57,7 @@ async function request(op, body, extra = {}) {
     throw new Error(
       {
         400: "Periksa pengaturan dan batas kiriman aktif.",
+        401: "Sesi berakhir. Muat ulang untuk masuk lagi ke Wick.",
         403: "Kata sandi salah atau akses ditolak.",
         404: "Kiriman sudah diambil, kedaluwarsa, atau tidak tersedia.",
         409: "Kiriman berubah. Muat ulang halaman.",

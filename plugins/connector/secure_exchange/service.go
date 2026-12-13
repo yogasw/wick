@@ -1,5 +1,5 @@
-// Package exchange provides account-bound transfers and explicit bearer shares.
-package exchange
+// Command secure_exchange provides account-bound transfers and explicit bearer shares.
+package main
 
 import (
 	"context"
@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/yogasw/wick/internal/entity"
 	"gorm.io/gorm"
 )
 
@@ -31,7 +30,7 @@ type cryptor interface {
 	DecryptMaster(string) (string, error)
 }
 
-// Service shares the host database and master-key service across HTTP and MCP.
+// Service uses a private plugin database shared by the connector and web modes.
 type Service struct {
 	attempts map[string]int
 	db       *gorm.DB
@@ -40,7 +39,7 @@ type Service struct {
 	mu       sync.Mutex
 }
 
-// New builds a transfer service. A disabled Wick master key fails closed.
+// New builds a transfer service.
 func New(db *gorm.DB, crypt cryptor) *Service {
 	return &Service{db: db, crypt: crypt, slots: make(chan struct{}, 3)}
 }
@@ -90,17 +89,17 @@ func (s *Service) seal(k keys) (string, error) {
 	return s.crypt.EncryptMaster(string(data))
 }
 
-func receipt(p entity.Exchange, origin string) Receipt {
+func receipt(p Exchange, origin string) Receipt {
 	return Receipt{p.ID, p.Direction, p.Expires, p.Ready, p.Once, strings.TrimRight(origin, "/") + base + "/#" + p.ID}
 }
 
-func (s *Service) create(ctx context.Context, owner, dir, ttl string, repeat bool) (entity.Exchange, error) {
+func (s *Service) create(ctx context.Context, owner, dir, ttl string, repeat bool) (Exchange, error) {
 	if ttl == "" {
 		ttl = "10m"
 	}
 	d, ok := durations[ttl]
 	if owner == "" || !ok || (dir != "to_browser" && dir != "to_shell" && dir != "share") {
-		return entity.Exchange{}, errors.New("invalid transfer options")
+		return Exchange{}, errors.New("invalid transfer options")
 	}
 	k := keys{ID: random(), Write: random(), Read: random()}
 	if dir == "share" {
@@ -108,24 +107,24 @@ func (s *Service) create(ctx context.Context, owner, dir, ttl string, repeat boo
 	}
 	envelope, err := s.seal(k)
 	if err != nil {
-		return entity.Exchange{}, errors.New("enable Wick encryption first")
+		return Exchange{}, errors.New("cannot encrypt exchange")
 	}
-	p := entity.Exchange{ID: k.ID, Owner: owner, Direction: dir, Expires: time.Now().UTC().Add(d), Once: !repeat, Envelope: envelope}
+	p := Exchange{ID: k.ID, Owner: owner, Direction: dir, Expires: time.Now().UTC().Add(d), Once: !repeat, Envelope: envelope}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	db := s.db.WithContext(ctx)
 	var count int64
-	if db.Model(&entity.Exchange{}).Where("owner = ? AND expires > ?", owner, time.Now().UTC()).Count(&count).Error != nil || count >= 16 {
-		return entity.Exchange{}, errors.New("transfer limit reached or storage unavailable")
+	if db.Model(&Exchange{}).Where("owner = ? AND expires > ?", owner, time.Now().UTC()).Count(&count).Error != nil || count >= 16 {
+		return Exchange{}, errors.New("transfer limit reached or storage unavailable")
 	}
 	if db.Create(&p).Error != nil {
-		return entity.Exchange{}, errors.New("cannot create transfer")
+		return Exchange{}, errors.New("cannot create transfer")
 	}
 	return p, nil
 }
 
-func (s *Service) find(ctx context.Context, id, owner, share string) (entity.Exchange, keys, bool) {
-	var p entity.Exchange
+func (s *Service) find(ctx context.Context, id, owner, share string) (Exchange, keys, bool) {
+	var p Exchange
 	var k keys
 	if len(id) != 64 || s.db.WithContext(ctx).Omit("payload").Where("id = ? AND expires > ?", id, time.Now().UTC()).Take(&p).Error != nil {
 		return p, k, false
@@ -163,7 +162,7 @@ func (s *Service) Control(ctx context.Context, owner, origin string, args map[st
 
 // Sweep physically removes expired rows. Every access also checks expiry.
 func (s *Service) Sweep(ctx context.Context) error {
-	return s.db.WithContext(ctx).Where("expires <= ?", time.Now().UTC()).Delete(&entity.Exchange{}).Error
+	return s.db.WithContext(ctx).Where("expires <= ?", time.Now().UTC()).Delete(&Exchange{}).Error
 }
 
 // Limit costly bcrypt checks per valid share. Invalid links never allocate

@@ -1,4 +1,4 @@
-package exchange
+package main
 
 import (
 	"bytes"
@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/glebarez/sqlite"
-	"github.com/yogasw/wick/internal/enc"
-	"github.com/yogasw/wick/internal/entity"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -29,10 +27,10 @@ func setup(t *testing.T) (*Service, *http.ServeMux) {
 	}
 	sql.SetMaxOpenConns(1)
 	t.Cleanup(func() { sql.Close() })
-	if err := db.AutoMigrate(&entity.Exchange{}); err != nil {
+	if err := db.AutoMigrate(&Exchange{}); err != nil {
 		t.Fatal(err)
 	}
-	c, err := enc.New(random())
+	c, err := newCipher(random())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +92,7 @@ func TestPrivate(t *testing.T) {
 		if send() != 204 || send() != 403 {
 			t.Fatal("write replay")
 		}
-		var row entity.Exchange
+		var row Exchange
 		if s.db.Take(&row, "id = ?", id).Error != nil || bytes.Contains(row.Payload, payload) || strings.Contains(row.Envelope, "test.txt") {
 			t.Fatal("storage")
 		}

@@ -16,7 +16,6 @@ import (
 	"github.com/yogasw/wick/internal/agents/schedule"
 	"github.com/yogasw/wick/internal/connectors"
 	"github.com/yogasw/wick/internal/entity"
-	"github.com/yogasw/wick/internal/exchange"
 	"github.com/yogasw/wick/internal/login"
 	"github.com/yogasw/wick/internal/mcp/handlers"
 	"gorm.io/gorm"
@@ -36,7 +35,6 @@ const latestProtocolVersion = "2025-03-26"
 // wick_search, wick_execute) let the LLM discover connectors at runtime.
 // Adding/removing connectors never changes the cached tool list.
 type Handler struct {
-	exchange   *exchange.Service
 	connectors *connectors.Service
 	version    string
 	commit     string
@@ -443,21 +441,6 @@ func (h *Handler) dispatchTool(w http.ResponseWriter, r *http.Request, hreq hand
 		handlers.WickRunCode(w, r, hreq, rsp, h.connectors, h.layout, args, user, tagIDs)
 	case "wick_info":
 		handlers.WickInfo(w, hreq, rsp, h.version, h.commit, h.buildTime, h.wickRoot, h.db)
-	case "wick_exchange":
-		if h.exchange == nil || user == nil || !user.Approved || user.ID == "" || user.ID == "wick-agent-internal" || login.IsScopedPrincipal(r.Context()) {
-			rsp.ToolError(w, hreq.ID, "requires a signed-in Wick account", name)
-			return
-		}
-		origin := ""
-		if h.appURL != nil {
-			origin = h.appURL()
-		}
-		rec, err := h.exchange.Control(r.Context(), user.ID, origin, args)
-		if err != nil {
-			rsp.ToolError(w, hreq.ID, err.Error(), name)
-			return
-		}
-		rsp.ToolJSON(w, hreq.ID, rec)
 	case "wick_encrypt":
 		handlers.WickEncrypt(w, hreq, rsp, func(s string) string { return handlers.EncfieldsURL(h.appURL, s) })
 	case "wick_decrypt":
@@ -519,10 +502,4 @@ func (h *Handler) dispatchTool(w http.ResponseWriter, r *http.Request, hreq hand
 			rsp.WriteError(w, hreq.ID, errInvalidParams, "unknown tool: "+name, nil)
 		}
 	}
-}
-
-// WithExchange enables owner-bound browser and terminal transfers.
-func (h *Handler) WithExchange(s *exchange.Service) *Handler {
-	h.exchange = s
-	return h
 }

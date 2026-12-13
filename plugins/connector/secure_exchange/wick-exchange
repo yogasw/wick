@@ -62,9 +62,9 @@ if __name__ == "__main__":
     parser.add_argument("id")
     parser.add_argument("file", help="Display name for send or new path for receive")
     args = parser.parse_args()
-    origin = urllib.parse.urlsplit(os.environ["WICK_URL"])
+    origin = urllib.parse.urlsplit(os.environ["EXCHANGE_URL"])
     if origin.scheme != "https" or not origin.hostname or origin.username or origin.path not in ("", "/"):
-        sys.exit("Set WICK_URL to the trusted HTTPS origin of your Wick instance.")
+        sys.exit("Set EXCHANGE_URL to the trusted HTTPS origin of Secure Exchange.")
     if not re.fullmatch("[0-9a-f]{64}", args.id):
         sys.exit("Invalid exchange ID.")
     token = read_token()

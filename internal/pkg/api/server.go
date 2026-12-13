@@ -101,7 +101,6 @@ import (
 	"github.com/yogasw/wick/internal/credreq"
 	"github.com/yogasw/wick/internal/enc"
 	"github.com/yogasw/wick/internal/entity"
-	"github.com/yogasw/wick/internal/exchange"
 	"github.com/yogasw/wick/internal/health"
 	"github.com/yogasw/wick/internal/home"
 	"github.com/yogasw/wick/internal/initcreds"
@@ -485,7 +484,6 @@ func NewServer() *Server {
 	// encrypted at rest from this point on. Also migrates any
 	// pre-existing plaintext secret rows to ciphertext on next boot.
 	configsSvc.SetEncryptor(encSvc)
-	exchanges := exchange.New(db, encSvc)
 	if err := pwa.EnsurePushConfig(context.Background(), configsSvc); err != nil {
 		log.Warn().Err(err).Msg("notification config bootstrap failed")
 	}
@@ -2282,9 +2280,6 @@ func NewServer() *Server {
 		}
 		go func() {
 			for {
-				if err := exchanges.Sweep(context.Background()); err != nil {
-					log.Warn().Err(err).Msg("exchange: expiry sweep failed")
-				}
 				if n, err := cr.Sweep(context.Background()); err != nil {
 					log.Warn().Err(err).Msg("credreq: sweep failed")
 				} else if n > 0 {
@@ -2833,7 +2828,6 @@ func NewServer() *Server {
 
 	bootClk.mark("delegation roles seeded")
 	mcpHandler := mcp.NewHandler(connectorsSvc).
-		WithExchange(exchanges).
 		WithBuildInfo(releaseAppVersion, buildCommit, buildTime).
 		WithAppURL(configsSvc.AppURL).
 		WithDB(db).
@@ -3470,22 +3464,6 @@ func NewServer() *Server {
 
 	// ── Router ───────────────────────────────────────────────────
 	r := http.NewServeMux()
-	exchanges.Register(r, authMidd.RequireAuth, func(req *http.Request) string {
-		if u := login.GetUser(req.Context()); u != nil && u.Approved {
-			return u.ID
-		}
-		return ""
-	}, func(req *http.Request) string {
-		token, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
-		if !ok {
-			return ""
-		}
-		user, ok := tool.ResolveToken(req.Context(), token)
-		if !ok {
-			return ""
-		}
-		return user.ID
-	})
 
 	// Global SPA dev-reload SSE endpoint. No-op when WICK_DEV_REPO_ROOT is
 	// unset — all Loader.New() calls auto-register their dist/ dirs.

@@ -1,4 +1,4 @@
-package exchange
+package main
 
 import (
 	"context"
@@ -14,7 +14,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/yogasw/wick/internal/entity"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -136,7 +135,7 @@ func (s *Service) endpoint(auth principal, browser bool) http.HandlerFunc {
 			}
 			respond(w, d)
 		case "cancel":
-			if !browser || s.db.WithContext(r.Context()).Delete(&entity.Exchange{}, "id = ? AND owner = ?", id, owner).Error != nil {
+			if !browser || s.db.WithContext(r.Context()).Delete(&Exchange{}, "id = ? AND owner = ?", id, owner).Error != nil {
 				w.WriteHeader(403)
 				return
 			}
@@ -169,7 +168,7 @@ func (s *Service) withSlot(w http.ResponseWriter, f func()) {
 	}
 }
 
-func (s *Service) upload(w http.ResponseWriter, r *http.Request, p entity.Exchange, k keys) {
+func (s *Service) upload(w http.ResponseWriter, r *http.Request, p Exchange, k keys) {
 	if p.Direction == "share" {
 		// A length-delimited password prefix keeps the password out of URLs and headers.
 		n, err := strconv.Atoi(r.Header.Get("X-Password-Bytes"))
@@ -224,13 +223,13 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request, p entity.Exchan
 
 // A conditional write prevents two concurrent senders from replacing a file.
 func (s *Service) store(ctx context.Context, id, envelope string, sealed []byte, size int) bool {
-	res := s.db.WithContext(ctx).Model(&entity.Exchange{}).
+	res := s.db.WithContext(ctx).Model(&Exchange{}).
 		Where("id = ? AND ready = ? AND expires > ?", id, false, time.Now().UTC()).
 		Updates(map[string]any{"ready": true, "size": size, "payload": sealed, "envelope": envelope})
 	return res.Error == nil && res.RowsAffected == 1
 }
 
-func (s *Service) take(w http.ResponseWriter, r *http.Request, p entity.Exchange, k keys) {
+func (s *Service) take(w http.ResponseWriter, r *http.Request, p Exchange, k keys) {
 	if k.Password != "" {
 		if !s.allowAttempt(p.ID) {
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -244,7 +243,7 @@ func (s *Service) take(w http.ResponseWriter, r *http.Request, p entity.Exchange
 		}
 	}
 	db := s.db.WithContext(r.Context())
-	var row entity.Exchange
+	var row Exchange
 	if db.Select("payload").Where("id = ? AND expires > ?", p.ID, time.Now().UTC()).Take(&row).Error != nil {
 		w.WriteHeader(404)
 		return
@@ -263,7 +262,7 @@ func (s *Service) take(w http.ResponseWriter, r *http.Request, p entity.Exchange
 	// Delete before writing any bytes. Concurrent readers must win this
 	// conditional delete even when served by different Wick processes.
 	if p.Once {
-		result := db.Delete(&entity.Exchange{}, "id = ? AND expires > ?", p.ID, time.Now().UTC())
+		result := db.Delete(&Exchange{}, "id = ? AND expires > ?", p.ID, time.Now().UTC())
 		if result.Error != nil || result.RowsAffected != 1 {
 			w.WriteHeader(410)
 			return

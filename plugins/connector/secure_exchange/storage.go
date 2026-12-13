@@ -1,0 +1,118 @@
+package main
+
+import (
+	"crypto/cipher"
+	"encoding/base64"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+type envelopeCipher struct{ a cipher.AEAD }
+
+func newCipher(master string) (*envelopeCipher, error) {
+	a, err := (keys{Read: master}).cipher()
+	if err != nil {
+		return nil, err
+	}
+	return &envelopeCipher{a}, nil
+}
+
+func (c *envelopeCipher) EncryptMaster(plain string) (string, error) {
+	b := c.a.Seal(nil, nil, []byte(plain), []byte(key))
+	return base64.RawStdEncoding.EncodeToString(b), nil
+}
+
+func (c *envelopeCipher) DecryptMaster(token string) (string, error) {
+	b, err := base64.RawStdEncoding.DecodeString(token)
+	if err != nil {
+		return "", err
+	}
+	p, err := c.a.Open(nil, nil, b, []byte(key))
+	return string(p), err
+}
+
+func masterKey(dir string) (string, error) {
+	path := filepath.Join(dir, "master.key")
+	data, err := os.ReadFile(path)
+	if err == nil {
+		st, e := os.Lstat(path)
+		if e != nil || !st.Mode().IsRegular() || (runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0) {
+			return "", errors.New("master.key requires owner-only permissions")
+		}
+		return string(data), nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if _, err := os.Stat(filepath.Join(dir, "exchange.db")); !errors.Is(err, os.ErrNotExist) {
+		return "", errors.New("missing master.key for existing store")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return "", err
+	}
+	seed := random()
+	_, err = f.WriteString(seed)
+	closeErr := f.Close()
+	return seed, errors.Join(err, closeErr)
+}
+
+func openStore(dir string) (*Service, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	st, err := os.Lstat(dir)
+	if err != nil || !st.IsDir() || (runtime.GOOS != "windows" && st.Mode().Perm()&0022 != 0) {
+		return nil, errors.New("unsafe exchange data directory")
+	}
+	folder := filepath.Join(dir, "vault")
+	if err := os.MkdirAll(folder, 0700); err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(folder)
+	if err != nil || !info.IsDir() {
+		return nil, errors.New("invalid vault directory")
+	}
+	if err := os.Chmod(folder, 0700); err != nil {
+		return nil, err
+	}
+	master, err := masterKey(folder)
+	if err != nil {
+		return nil, err
+	}
+	crypt, err := newCipher(master)
+	if err != nil {
+		return nil, err
+	}
+	db, err := gorm.Open(sqlite.Open(filepath.Join(folder, "exchange.db")+"?_pragma=busy_timeout(5000)"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		return nil, err
+	}
+	pool, err := db.DB()
+	if err != nil {
+		return nil, err
+	}
+	pool.SetMaxOpenConns(1)
+	if err := db.AutoMigrate(&Exchange{}); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return New(db, crypt), nil
+}
+
+func publishedOrigin(dir, configured string) (string, error) {
+	if configured != "" {
+		return origin(configured)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "web-origin"))
+	if err != nil {
+		return "", errors.New("start secure_exchange --web with the same data directory first")
+	}
+	return origin(string(b))
+}
