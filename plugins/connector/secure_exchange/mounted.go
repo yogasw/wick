@@ -23,12 +23,13 @@ func mounted(w http.ResponseWriter, r *http.Request) {
 	}
 	mux := http.NewServeMux()
 	s.Register(mux, func(next http.Handler) http.Handler { return next }, identity, identity)
+	r.URL.Path = base + r.URL.Path
 	mux.ServeHTTP(w, r)
 }
 
-func prefix(r *http.Request) string {
+func webBase(r *http.Request) string {
 	if _, ok := wickplugin.HTTPCaller(r); ok {
 		return mount
 	}
-	return ""
+	return base
 }

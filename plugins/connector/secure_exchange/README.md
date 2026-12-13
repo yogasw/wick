@@ -9,7 +9,7 @@ additional plugin to install.
 
 Install or upgrade this connector on a Wick host with connector HTTP support.
 Leave Origin blank and set Wick's public HTTPS URL. Open
-`/c/secure_exchange/exchange/` or follow a receipt from MCP. The host checks
+`/c/secure_exchange/` or follow a receipt from MCP. The host checks
 the current plugin, connector type, instance and route on each request.
 After hot reload, disabling, enabling or replacing the plugin requires no
 Wick restart. Existing ingress login policies still apply to recipient links.

@@ -90,7 +90,15 @@ func (s *Service) seal(k keys) (string, error) {
 }
 
 func receipt(p Exchange, origin string) Receipt {
-	return Receipt{p.ID, p.Direction, p.Expires, p.Ready, p.Once, strings.TrimRight(origin, "/") + base + "/#" + p.ID}
+	root := strings.TrimRight(origin, "/")
+	if !strings.HasSuffix(root, mount) {
+		root += base
+	}
+	return receiptAt(p, root)
+}
+
+func receiptAt(p Exchange, root string) Receipt {
+	return Receipt{p.ID, p.Direction, p.Expires, p.Ready, p.Once, root + "/#" + p.ID}
 }
 
 func (s *Service) create(ctx context.Context, owner, dir, ttl string, repeat bool) (Exchange, error) {

@@ -35,13 +35,14 @@ type statusInput struct {
 func Module() connector.Module {
 	return connector.Module{
 		Meta: connector.Meta{Key: key, Name: "Secure Exchange", Icon: "🔐", Fixed: true,
-			Description: "Transfer files and secrets between a browser and terminal, or share a protected link.",
-			DefaultTags: []entity.DefaultTag{tags.Connector, tags.Platform}},
+			Description:         "Transfer files and secrets between a browser and terminal, or share a protected link.",
+			DefaultTags:         []entity.DefaultTag{tags.Connector, tags.Platform},
+			PreviousDefaultTags: []string{tags.Connector.Name, tags.System.Name}},
 		HTTPRoutes: map[string]string{
-			"GET /exchange/": "session", "POST /exchange/browser": "session",
-			"GET /exchange/open": "public", "POST /exchange/public": "public",
-			"GET /exchange/static/app.js": "public", "GET /exchange/static/app.css": "public",
-			"POST /exchange/cli": "token",
+			"GET /": "session", "POST /browser": "session",
+			"GET /open": "public", "POST /public": "public",
+			"GET /static/app.js": "public", "GET /static/app.css": "public",
+			"POST /cli": "token",
 		},
 		HTTP:    http.HandlerFunc(mounted),
 		Configs: entity.StructToConfigs(Config{}),

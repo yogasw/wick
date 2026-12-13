@@ -21,7 +21,7 @@ def request(op, headers=None, body=b""):
     prefix = origin.path.rstrip("/")
     if prefix:
         fields = {k.replace("X-", "X-Connector-", 1): v for k, v in fields.items()}
-    connection.request("POST", prefix + "/exchange/cli", body, fields)
+    connection.request("POST", (prefix or "/exchange") + "/cli", body, fields)
     response = connection.getresponse()
     if response.status not in (200, 204):
         sys.exit(f"Wick returned HTTP {response.status}. Check account and expiry.")

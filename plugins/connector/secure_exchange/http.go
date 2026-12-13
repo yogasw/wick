@@ -42,7 +42,7 @@ func render(w http.ResponseWriter, r *http.Request) {
 	private(w)
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = page.Execute(w, prefix(r)+base)
+	_ = page.Execute(w, webBase(r))
 }
 
 func private(w http.ResponseWriter) {
@@ -108,7 +108,7 @@ func (s *Service) endpoint(auth principal, browser bool) http.HandlerFunc {
 				w.WriteHeader(400)
 				return
 			}
-			respond(w, receipt(p, prefix(r)))
+			respond(w, receiptAt(p, webBase(r)))
 			return
 		}
 		id := r.Header.Get("X-Exchange-ID")
@@ -120,7 +120,7 @@ func (s *Service) endpoint(auth principal, browser bool) http.HandlerFunc {
 		writer := browser == (p.Direction != "to_browser") && auth != nil
 		switch op {
 		case "info":
-			d := details{Receipt: receipt(p, prefix(r)), Writer: writer, Size: p.Size, Locked: k.Password != ""}
+			d := details{Receipt: receiptAt(p, webBase(r)), Writer: writer, Size: p.Size, Locked: k.Password != ""}
 			if writer && !p.Ready {
 				d.Key = k.Write
 			}
@@ -130,7 +130,7 @@ func (s *Service) endpoint(auth principal, browser bool) http.HandlerFunc {
 					d.Key = k.Read
 				}
 				if browser && p.Direction == "share" {
-					d.Public = prefix(r) + base + "/open#" + id + "." + k.Share
+					d.Public = webBase(r) + "/open#" + id + "." + k.Share
 				}
 			}
 			respond(w, d)
