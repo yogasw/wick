@@ -56,7 +56,9 @@ async function request(op, body, extra = {}) {
         )
       : headers,
     body,
-    credentials: guest ? "omit" : "same-origin",
+    // An ingress gateway may need its own cookie on the same origin.
+    // Wick still authenticates this public route with the exchange grant.
+    credentials: "same-origin",
     redirect: "error",
     cache: "no-store",
   });
