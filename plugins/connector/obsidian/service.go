@@ -415,3 +415,106 @@ func (v vault) remove(ctx context.Context, name string) (appendResult, error) {
 	err = v.request(ctx, http.MethodDelete, "/contents/"+strings.Join(segments, "/"), map[string]string{"message": "Delete Obsidian note", "sha": entry.SHA, "branch": branch}, &result, 1<<20)
 	return appendResult{Path: name, Branch: branch, Commit: result.Commit.SHA}, err
 }
+
+type tagSummary struct {
+	Tag   string `json:"tag"`
+	Count int    `json:"count"`
+}
+
+type tagListResult struct {
+	Tags       []tagSummary `json:"tags"`
+	NextOffset int          `json:"next_offset,omitempty"`
+}
+
+func (v vault) createFolder(ctx context.Context, folder string) (appendResult, error) {
+	if !validNotePath(folder) || strings.HasSuffix(folder, ".md") {
+		return appendResult{}, errors.New("provide a visible folder path relative to the vault")
+	}
+	return v.create(ctx, path.Join(folder, "index.md"), "")
+}
+
+func (v vault) tags(ctx context.Context, folder string, offset int) (tagListResult, error) {
+	if offset < 0 || (folder != "" && !validNotePath(folder)) {
+		return tagListResult{}, errors.New("invalid folder or offset")
+	}
+	branch, err := v.resolveBranch(ctx)
+	if err != nil {
+		return tagListResult{}, err
+	}
+	entries, err := v.tree(ctx, branch)
+	if err != nil {
+		return tagListResult{}, err
+	}
+	prefix := ""
+	if v.root != "" {
+		prefix = v.root + "/"
+	}
+	counts := make(map[string]int)
+	processed := 0
+	for _, entry := range entries {
+		relative, ok := strings.CutPrefix(entry.Path, prefix)
+		if !ok || !entry.isMarkdown() || !validNotePath(relative) ||
+			(folder != "" && !strings.HasPrefix(relative, folder+"/")) {
+			continue
+		}
+		if processed < offset {
+			processed++
+			continue
+		}
+		if processed >= offset+searchPageSize {
+			break
+		}
+		processed++
+		if entry.Size > maxNoteBytes {
+			continue
+		}
+		content, err := v.blob(ctx, entry)
+		if err != nil {
+			return tagListResult{}, err
+		}
+		for _, tag := range extractTags(content) {
+			counts[tag]++
+		}
+	}
+	result := tagListResult{Tags: make([]tagSummary, 0, len(counts))}
+	for tag, count := range counts {
+		result.Tags = append(result.Tags, tagSummary{Tag: tag, Count: count})
+	}
+	sort.Slice(result.Tags, func(i, j int) bool { return result.Tags[i].Tag < result.Tags[j].Tag })
+	if processed >= offset+searchPageSize {
+		result.NextOffset = processed
+	}
+	return result, nil
+}
+
+var inlineTagPattern = regexp.MustCompile(`(?:^|[[:space:]])#([[:alnum:]_/-]+)`)
+var frontmatterTagPattern = regexp.MustCompile(`(?m)^tags?:[[:space:]]*(.*)$`)
+
+func extractTags(content string) []string {
+	seen := map[string]struct{}{}
+	add := func(tag string) {
+		tag = strings.TrimSpace(strings.Trim(tag, `"'[]`))
+		tag = strings.TrimPrefix(tag, "#")
+		if tag != "" {
+			seen[tag] = struct{}{}
+		}
+	}
+	if strings.HasPrefix(content, "---\n") {
+		if end := strings.Index(content[4:], "\n---"); end >= 0 {
+			for _, match := range frontmatterTagPattern.FindAllStringSubmatch(content[4:4+end], -1) {
+				for _, item := range strings.Split(strings.Trim(match[1], "[]"), ",") {
+					add(item)
+				}
+			}
+		}
+	}
+	for _, match := range inlineTagPattern.FindAllStringSubmatch(content, -1) {
+		add(match[1])
+	}
+	out := make([]string, 0, len(seen))
+	for tag := range seen {
+		out = append(out, tag)
+	}
+	sort.Strings(out)
+	return out
+}

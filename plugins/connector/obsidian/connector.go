@@ -20,12 +20,15 @@ type Config struct {
 	DailyFolder string `wick:"desc=Daily Notes folder relative to the vault. Leave blank for the vault root."`
 	DailyFormat string `wick:"default=2006-01-02;desc=Daily filename in Go date layout without .md. 2006-01-02 corresponds to YYYY-MM-DD in Obsidian."`
 	Timezone    string `wick:"default=UTC;desc=IANA time zone for today's note. Use Asia/Jakarta for WIB (UTC+7)."`
-	CLIVault    string `wick:"desc=Vault name for native Obsidian CLI on this Wick host. An explicit vault argument overrides it."`
 	TestSync    string `wick:"html=test_sync;desc=Read-only check of the saved vault configuration."`
 }
 
 type appendInput struct {
 	Content string `wick:"required;textarea;desc=Markdown to append. Example: - [ ] Buy groceries"`
+}
+
+type folderInput struct {
+	Path string `wick:"required;desc=Vault-relative folder path."`
 }
 
 type listInput struct {
@@ -52,12 +55,12 @@ type searchInput struct {
 	Offset int    `wick:"desc=Start at this note index. Continue with next_offset when present."`
 }
 
-// Module exposes native CLI and GitHub vault operations as an external connector.
+// Module exposes GitHub-backed Obsidian vault operations as an external connector.
 func Module() connector.Module {
 	return connector.Module{
 		Meta: connector.Meta{
 			Key: "obsidian", Name: "Obsidian", Icon: "💎",
-			Description: "Manage a vault through the native Obsidian CLI or connect a GitHub-backed vault.",
+			Description: "Read, search, organize, and edit a GitHub-backed Obsidian vault directly from Wick.",
 			DefaultTags: []entity.DefaultTag{tags.Connector, tags.Platform},
 		},
 		Configs: entity.StructToConfigs(Config{}),
@@ -66,17 +69,16 @@ func Module() connector.Module {
 				connector.Op("daily", "Open today's daily note", "Read today's Markdown note from the configured vault.", struct{}{}, daily, wickdocs.Docs{}),
 				connector.Op("search", "Search the vault", "Find plain text in Markdown notes. Follow next_offset to continue a large vault search.", searchInput{}, search, wickdocs.Docs{}),
 				connector.Op("list_notes", "List vault notes and folders", "List note paths and inferred folders from the repository tree.", listInput{}, listNotes, wickdocs.Docs{}),
+				connector.Op("list_tags", "List vault tags", "Aggregate YAML frontmatter and inline tags from vault Markdown notes.", listInput{}, listTags, wickdocs.Docs{}),
+				connector.OpDestructive("create_folder", "Create a vault folder", "Create a folder with an index note so it is tracked by GitHub.", folderInput{}, createFolder, wickdocs.Docs{}),
 				connector.Op("read_note", "Read a note", "Read a Markdown note by its vault-relative path.", notePathInput{}, readNote, wickdocs.Docs{}),
+				connector.OpDestructive("create_folder", "Create a vault folder", "Create a visible folder index note in the GitHub-backed vault.", folderInput{}, createFolder, wickdocs.Docs{}),
+				connector.Op("list_tags", "List vault tags", "Aggregate frontmatter and inline tags from Markdown notes.", listInput{}, listTags, wickdocs.Docs{}),
 				connector.OpDestructive("create_note", "Create a note", "Create a new Markdown note. Fails if the path already exists.", writeNoteInput{}, createNote, wickdocs.Docs{}),
 				connector.OpDestructive("update_note", "Replace a note", "Replace the full contents of an existing Markdown note.", writeNoteInput{}, updateNote, wickdocs.Docs{}),
 				connector.OpDestructive("move_note", "Move or rename a note", "Move a note to another path in the same vault.", moveNoteInput{}, moveNote, wickdocs.Docs{}),
 				connector.OpDestructive("delete_note", "Delete a note", "Delete an existing Markdown note.", notePathInput{}, deleteNote, wickdocs.Docs{}),
 				connector.OpDestructive("daily_append", "Append to today's daily note", "Append Markdown and commit it to GitHub. Creates today's note if absent.", appendInput{}, dailyAppend, wickdocs.Docs{})),
-			connector.Cat("Obsidian CLI", "Run native commands in the Obsidian desktop session on this Wick host",
-				connector.Op("cli_help", "List native Obsidian commands", "Get the command help from the installed Obsidian CLI.", struct{}{}, cliHelp, wickdocs.Docs{}),
-				connector.OpDestructive("cli", "Run a native Obsidian command", "Run official CLI arguments verbatim. Can modify files, settings, plugins and application state.", cliInput{}, cliRun, wickdocs.Docs{}),
-				connector.OpDestructive("folder_create", "Create a vault folder", "Create a folder using the desktop Obsidian Vault API.",
-					folderInput{}, folderCreate, wickdocs.Docs{})),
 			connector.Cat("Setup", "Validate the saved vault configuration",
 				connector.OpConfigOnly("test_sync", "Test Vault Sync", "Check GitHub access and daily note visibility without changing the vault.",
 					struct{}{}, testSync, wickdocs.Docs{})),
@@ -94,14 +96,6 @@ func openVault(c *connector.Ctx) (vault, error) {
 }
 
 func health(c *connector.Ctx) ([]connector.OpHealth, error) {
-	if c.Cfg("repository") == "" && c.Cfg("token") == "" {
-		result, err := callCLI(c.Context(), []string{"help"})
-		if err != nil {
-			return nil, err
-		}
-		ok := result.ExitCode == 0
-		return []connector.OpHealth{{Key: "cli_help", OK: ok}}, nil
-	}
 	v, err := openVault(c)
 	if err != nil {
 		return nil, err
@@ -122,6 +116,22 @@ func listNotes(c *connector.Ctx) (any, error) {
 		return nil, err
 	}
 	return v.list(c.Context(), c.Input("prefix"), c.InputInt("offset"))
+}
+
+func listTags(c *connector.Ctx) (any, error) {
+	v, err := openVault(c)
+	if err != nil {
+		return nil, err
+	}
+	return v.tags(c.Context(), c.Input("prefix"), c.InputInt("offset"))
+}
+
+func createFolder(c *connector.Ctx) (any, error) {
+	v, err := openVault(c)
+	if err != nil {
+		return nil, err
+	}
+	return v.createFolder(c.Context(), c.Input("path"))
 }
 
 func readNote(c *connector.Ctx) (any, error) {

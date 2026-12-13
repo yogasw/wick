@@ -42,9 +42,9 @@ commit, and today's note path and presence without fetching its contents.
 Compare the commit with the local vault to check whether the device has pulled.
 The panel leaves the repository unchanged.
 
-## Native Obsidian CLI
+## Native Obsidian CLI (removed)
 
-Enable **Command line interface** in Obsidian's General settings and register
+The earlier CLI passthrough required a desktop session and has been removed. Enable **Command line interface** in Obsidian's General settings and register
 it for the account that runs Wick. Run Wick on the same desktop and under
 the same user as the running Obsidian app. A Wick instance running on a
 different machine can connect to that desktop's Wick MCP server. GitHub
@@ -85,3 +85,22 @@ Obsidian stores in frontmatter. Use native `cli` for installed-app features
 and commands that depend on plugins, workspace state, Canvas, Bases, or the
 Obsidian developer API. The CLI operation forwards arbitrary native commands,
 subject to the installed CLI's own capabilities.
+
+
+## Vault management from Wick
+
+Wick manages the selected repository directly. Use `list_notes` to enumerate
+Markdown notes and inferred folders, `list_tags` to count frontmatter and
+inline tags, and `read_note` to read a note by path. Create, replace, move,
+and delete notes with the corresponding operations. `create_folder` creates
+an `index.md` so GitHub stores the folder in the vault tree. Markdown
+frontmatter and Obsidian-compatible links remain plain text and can be edited
+with `update_note`. These operations do not require a running Obsidian app.
+
+The connector follows Obsidian's open Markdown and API concepts. For
+agent-facing authoring guidance and format conventions, consult
+[Obsidian Skills](https://github.com/obsidianmd/obsidian-skills). The official
+[Obsidian API](https://github.com/obsidianmd/obsidian-api) describes behavior
+available to plugins running inside Obsidian. Native UI state, community
+plugins, and features that require the app are outside the GitHub-backed
+connector surface.
