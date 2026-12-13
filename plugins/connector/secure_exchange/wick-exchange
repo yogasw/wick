@@ -13,15 +13,17 @@ import urllib.parse
 def request(op, headers=None, body=b""):
     connection = http.client.HTTPSConnection(origin.hostname, origin.port, timeout=120)
     common = {
-        "Authorization": "Bearer " + token,
         "X-Exchange-ID": args.id,
         "X-Exchange-Action": op,
     }
+    if token:
+        common["Authorization"] = "Bearer " + token
     fields = {**common, **(headers or {})}
     prefix = origin.path.rstrip("/")
     if prefix:
         fields = {k.replace("X-", "X-Connector-", 1): v for k, v in fields.items()}
-    connection.request("POST", (prefix or "/exchange") + "/cli", body, fields)
+    endpoint = "/public" if args.transfer_key_file else "/cli"
+    connection.request("POST", (prefix or "/exchange") + endpoint, body, fields)
     response = connection.getresponse()
     if response.status not in (200, 204):
         sys.exit(f"Wick returned HTTP {response.status}. Check account and expiry.")
@@ -43,21 +45,29 @@ def receive(key):
 
 
 def send(key):
-    data = sys.stdin.buffer.read(50_000_001)
-    if len(data) > 50_000_000:
-        sys.exit("File exceeds 50 MB.")
+    password = b""
+    if args.password_file:
+        password = read_private(args.password_file).rstrip(b"\r\n")
+        if not 10 <= len(password) <= 72:
+            sys.exit("Custom password must be 10–72 bytes.")
+    limit = (64 << 10) - len(password) if args.transfer_key_file else 50_000_000
+    data = sys.stdin.buffer.read(limit + 1)
+    if len(data) > limit:
+        sys.exit(f"Upload exceeds {limit} bytes.")
     name = urllib.parse.quote(os.path.basename(args.file), safe="")
-    request("send", {"X-Exchange-Key": key, "X-Exchange-Name": name}, data)
+    headers = {"X-Exchange-Key": key, "X-Exchange-Name": name}
+    if password:
+        headers["X-Password-Bytes"] = str(len(password))
+    request("send", headers, password + data)
 
 
-def read_token():
-    path = os.environ["WICK_PAT_FILE"]
+def read_private(path):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd) as f:
+    with os.fdopen(fd, "rb") as f:
         meta = os.fstat(fd)
         if not stat.S_ISREG(meta.st_mode) or meta.st_mode & 0o077 or meta.st_uid != os.getuid():
-            sys.exit("Use a private token file owned by this user (0600).")
-        return f.read(4096).strip()
+            sys.exit("Use a private credential file owned by this user (0600).")
+        return f.read(4096)
 
 
 if __name__ == "__main__":
@@ -65,17 +75,31 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=("send", "receive"))
     parser.add_argument("id")
     parser.add_argument("file", help="Display name for send or new path for receive")
+    parser.add_argument("--transfer-key-file", help="0600 file containing the temporary MCP transfer key")
+    parser.add_argument("--password-file", help="0600 file containing an optional custom read password for upload")
     args = parser.parse_args()
+    if args.password_file and (args.action != "send" or not args.transfer_key_file):
+        parser.error("--password-file requires send with --transfer-key-file")
     origin = urllib.parse.urlsplit(os.environ["EXCHANGE_URL"])
     if origin.scheme != "https" or not origin.hostname or origin.username or origin.path.rstrip("/") not in ("", "/c/secure_exchange"):
         sys.exit("Set EXCHANGE_URL to the trusted HTTPS origin of Secure Exchange.")
     if not re.fullmatch("[0-9a-f]{64}", args.id):
         sys.exit("Invalid exchange ID.")
-    token = read_token()
-    info = json.loads(request("info"))
-    if not info.get("key") or info["writer"] != (args.action == "send"):
-        sys.exit("Wrong direction, already sent, or not ready.")
-    if args.action == "send":
-        send(info["key"])
+    if args.transfer_key_file:
+        token = ""
+        transfer_key = read_private(args.transfer_key_file).decode("ascii").strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", transfer_key):
+            sys.exit("Invalid temporary transfer key.")
     else:
-        receive(info["key"])
+        path = os.environ.get("WICK_PAT_FILE")
+        if not path:
+            sys.exit("Provide --transfer-key-file or a legacy WICK_PAT_FILE.")
+        token = read_private(path).decode("ascii").strip()
+        info = json.loads(request("info"))
+        if not info.get("key") or info["writer"] != (args.action == "send"):
+            sys.exit("Wrong direction, already sent, or not ready.")
+        transfer_key = info["key"]
+    if args.action == "send":
+        send(transfer_key)
+    else:
+        receive(transfer_key)

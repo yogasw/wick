@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"gorm.io/gorm"
 )
 
@@ -44,17 +46,30 @@ func New(db *gorm.DB, crypt cryptor) *Service {
 	return &Service{db: db, crypt: crypt, slots: make(chan struct{}, 3)}
 }
 
-// Receipt contains only non-secret information safe to return to MCP.
+// Receipt includes a narrowly scoped grant on create only. Status never
+// reissues credentials.
 type Receipt struct {
-	ID        string    `json:"id"`
-	Direction string    `json:"direction"`
-	Expires   time.Time `json:"expires"`
-	Ready     bool      `json:"ready"`
-	Once      bool      `json:"once"`
-	Link      string    `json:"link"`
+	ID        string         `json:"id"`
+	Direction string         `json:"direction"`
+	Expires   time.Time      `json:"expires"`
+	Ready     bool           `json:"ready"`
+	Once      bool           `json:"once"`
+	Link      string         `json:"link"`
+	Transfer  *transferGrant `json:"transfer,omitempty"`
+}
+
+type transferGrant struct {
+	URL            string `json:"url"`
+	Action         string `json:"action"`
+	Key            string `json:"key"`
+	PasswordMode   string `json:"password_mode,omitempty"`
+	ReadPassword   string `json:"read_password,omitempty"`
+	MaxUploadBytes int    `json:"max_upload_bytes,omitempty"`
 }
 
 type keys struct {
+	TerminalRead                           string
+	CustomPassword                         bool
 	ID, Write, Read, Share, Password, Name string
 }
 
@@ -98,10 +113,14 @@ func receipt(p Exchange, origin string) Receipt {
 }
 
 func receiptAt(p Exchange, root string) Receipt {
-	return Receipt{p.ID, p.Direction, p.Expires, p.Ready, p.Once, root + "/#" + p.ID}
+	return Receipt{ID: p.ID, Direction: p.Direction, Expires: p.Expires, Ready: p.Ready, Once: p.Once, Link: root + "/#" + p.ID}
 }
 
 func (s *Service) create(ctx context.Context, owner, dir, ttl string, repeat bool) (Exchange, error) {
+	return s.createWithGrant(ctx, owner, dir, ttl, repeat, nil, "")
+}
+
+func (s *Service) createWithGrant(ctx context.Context, owner, dir, ttl string, repeat bool, grant *transferGrant, mode string) (Exchange, error) {
 	if ttl == "" {
 		ttl = "10m"
 	}
@@ -110,8 +129,35 @@ func (s *Service) create(ctx context.Context, owner, dir, ttl string, repeat boo
 		return Exchange{}, errors.New("invalid transfer options")
 	}
 	k := keys{ID: random(), Write: random(), Read: random()}
-	if dir == "share" {
+	if dir == "share" || grant != nil && dir == "to_browser" {
 		k.Share = random()
+	}
+	if grant != nil {
+		switch dir {
+		case "to_browser":
+			grant.Action = "send"
+			grant.Key = k.Write
+			grant.PasswordMode = mode
+			grant.MaxUploadBytes = 64 << 10
+			switch mode {
+			case "generated":
+				pass := random()[:32]
+				hash, err := bcrypt.GenerateFromPassword([]byte(pass), 12)
+				if err != nil {
+					return Exchange{}, errors.New("cannot protect exchange")
+				}
+				k.Password = string(hash)
+				grant.ReadPassword = pass
+			case "custom":
+				k.CustomPassword = true
+			default:
+				return Exchange{}, errors.New("password_mode must be generated or custom")
+			}
+		case "to_shell":
+			k.TerminalRead = random()
+			grant.Action = "take"
+			grant.Key = k.TerminalRead
+		}
 	}
 	envelope, err := s.seal(k)
 	if err != nil {
@@ -132,6 +178,17 @@ func (s *Service) create(ctx context.Context, owner, dir, ttl string, repeat boo
 }
 
 func (s *Service) find(ctx context.Context, id, owner, share string) (Exchange, keys, bool) {
+	p, k, ok := s.load(ctx, id)
+	if !ok {
+		return p, k, false
+	}
+	if share != "" {
+		return p, k, p.Ready && (p.Direction == "share" || p.Direction == "to_browser") && matches(share, k.Share)
+	}
+	return p, k, owner != "" && p.Owner == owner
+}
+
+func (s *Service) load(ctx context.Context, id string) (Exchange, keys, bool) {
 	var p Exchange
 	var k keys
 	if len(id) != 64 || s.db.WithContext(ctx).Omit("payload").Where("id = ? AND expires > ?", id, time.Now().UTC()).Take(&p).Error != nil {
@@ -141,31 +198,75 @@ func (s *Service) find(ctx context.Context, id, owner, share string) (Exchange, 
 	if err != nil || json.Unmarshal([]byte(raw), &k) != nil || k.ID != p.ID {
 		return p, k, false
 	}
-	if share != "" {
-		return p, k, p.Direction == "share" && p.Ready && matches(share, k.Share)
-	}
-	return p, k, owner != "" && p.Owner == owner
+	return p, k, true
 }
 
-// Control never returns a read/write capability. Only browser and terminal
-// endpoints may request a key after proving identity independently.
+// Control issues terminal capabilities only when the authenticated caller creates a transfer.
 func (s *Service) Control(ctx context.Context, owner, origin string, args map[string]any) (Receipt, error) {
 	op, _ := args["action"].(string)
 	if op == "create" {
 		dir, _ := args["direction"].(string)
 		ttl, _ := args["ttl"].(string)
 		repeat, _ := args["repeat"].(bool)
-		p, err := s.create(ctx, owner, dir, ttl, repeat)
+		var grant *transferGrant
+		mode, _ := args["password_mode"].(string)
+		if mode == "" {
+			mode = "generated"
+		}
+		if dir == "to_browser" || dir == "to_shell" {
+			grant = &transferGrant{}
+		}
+		p, err := s.createWithGrant(ctx, owner, dir, ttl, repeat, grant, mode)
 		if err != nil {
 			return Receipt{}, err
 		}
-		return receipt(p, origin), nil
+		result := receipt(p, origin)
+		if grant != nil {
+			root, _, _ := strings.Cut(result.Link, "/#")
+			grant.URL = root + "/public"
+			result.Transfer = grant
+			if dir == "to_browser" {
+				_, k, ok := s.load(ctx, p.ID)
+				if !ok {
+					return Receipt{}, errors.New("cannot prepare read link")
+				}
+				result.Link = root + "/open#" + p.ID + "." + k.Share
+			}
+		}
+		return result, nil
 	}
 	id, _ := args["id"].(string)
+	if op == "grant_receive" {
+		return s.grantReceive(ctx, owner, origin, id)
+	}
 	if p, _, ok := s.find(ctx, id, owner, ""); ok && op == "status" {
 		return receipt(p, origin), nil
 	}
 	return Receipt{}, errors.New("transfer unavailable")
+}
+
+// grantReceive also supports exchanges created in the web UI, whose creation
+// response intentionally does not include a terminal key.
+func (s *Service) grantReceive(ctx context.Context, owner, origin, id string) (Receipt, error) {
+	p, k, ok := s.find(ctx, id, owner, "")
+	if !ok || p.Direction != "to_shell" || !p.Ready {
+		return Receipt{}, errors.New("incoming transfer unavailable")
+	}
+	k.TerminalRead = random()
+	envelope, err := s.seal(k)
+	if err != nil {
+		return Receipt{}, errors.New("cannot authorize transfer")
+	}
+	updated := s.db.WithContext(ctx).Model(&Exchange{}).
+		Where("id = ? AND owner = ? AND envelope = ? AND expires > ?", id, owner, p.Envelope, time.Now().UTC()).
+		Update("envelope", envelope)
+	if updated.Error != nil || updated.RowsAffected != 1 {
+		return Receipt{}, errors.New("transfer changed; check status and try again")
+	}
+	rec := receipt(p, origin)
+	root, _, _ := strings.Cut(rec.Link, "/#")
+	rec.Transfer = &transferGrant{URL: root + "/public", Action: "take", Key: k.TerminalRead}
+	return rec, nil
 }
 
 // Sweep physically removes expired rows. Every access also checks expiry.

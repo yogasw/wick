@@ -116,10 +116,11 @@ function finish(message) {
 }
 function command() {
   show("command", !guest && info.direction !== "share");
+  show("copy-prompt", !guest && info.direction === "to_shell" && info.ready);
   set(
     "code",
     info.writer
-      ? "wick-exchange receive " + id + " ./kiriman.bin"
+      ? 'wick-exchange receive ' + id + ' ./kiriman.bin --transfer-key-file "$KEY_FILE"'
       : "cat ./laporan.pdf | wick-exchange send " + id + " laporan.pdf",
   );
 }
@@ -138,7 +139,7 @@ async function refresh() {
     "note",
     (info.once ? "Sekali baca" : "Baca berulang") +
       " · " +
-      (sharing ? "Via tautan" : "Hanya akunmu"),
+      (sharing || guest ? "Via tautan" : "Hanya akunmu"),
   );
   command();
   status("");
@@ -155,7 +156,7 @@ async function refresh() {
           : "Bagikan hanya kepada penerima yang kamu percaya.",
       );
     } else {
-      status("Ambil dari terminal Wick dengan perintah di bawah.");
+      status("Gunakan Salin prompt AI untuk meminta kunci baca sementara.");
       el("command").open = true;
     }
     return;
@@ -334,6 +335,18 @@ el("cancel").onclick = action(async () => {
   finish("Kiriman dibatalkan");
 });
 el("close").onclick = () => finish("Pratinjau ditutup");
+el("copy-prompt").onclick = action(async () => {
+  if (guest || info?.direction !== "to_shell" || !info.ready) return;
+  const prompt = [
+    "Ambil kiriman dari connector Wick Secure Exchange.",
+    "ID kiriman: " + id,
+    "Gunakan grant_receive dari akun Wick ini dan jalankan wick-exchange receive dengan kunci sementara.",
+    "Simpan langsung ke file privat yang aku tentukan. Jika tujuan belum disebutkan, tanyakan dulu.",
+    "Jangan tampilkan isi file atau kunci di chat, stdout, atau log. Laporkan status saja.",
+  ].join("\n");
+  await navigator.clipboard.writeText(prompt);
+  status("Prompt AI disalin tanpa isi kiriman atau kunci.");
+});
 for (const [button, source] of [
   ["copy", "preview"],
   ["copy-code", "code"],

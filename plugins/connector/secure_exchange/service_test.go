@@ -75,10 +75,11 @@ func TestPrivate(t *testing.T) {
 		if dir == "to_browser" {
 			writer, reader = reader, writer
 		}
-		rec, err := s.Control(t.Context(), "a", "https://wick.test", map[string]any{"action": "create", "direction": dir})
+		row, err := s.create(t.Context(), "a", dir, "", false)
 		if err != nil {
 			t.Fatal(err)
 		}
+		rec := receipt(row, "https://wick.test")
 		id := rec.ID
 		key := inspect(t, h, writer, id).Key
 		if key == "" || strings.Contains(rec.Link, key) {
@@ -92,8 +93,8 @@ func TestPrivate(t *testing.T) {
 		if send() != 204 || send() != 403 {
 			t.Fatal("write replay")
 		}
-		var row Exchange
-		if s.db.Take(&row, "id = ?", id).Error != nil || bytes.Contains(row.Payload, payload) || strings.Contains(row.Envelope, "test.txt") {
+		var stored Exchange
+		if s.db.Take(&stored, "id = ?", id).Error != nil || bytes.Contains(stored.Payload, payload) || strings.Contains(stored.Envelope, "test.txt") {
 			t.Fatal("storage")
 		}
 		if call(h, reader, "take", id, key, "", "a", nil).Code != 403 {

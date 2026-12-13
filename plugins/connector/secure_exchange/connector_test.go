@@ -16,8 +16,8 @@ import (
 
 func TestFixedConnector(t *testing.T) {
 	m := Module()
-	if !m.Meta.Fixed || m.Meta.Key != key || len(m.AllOps()) != 2 {
-		t.Fatal("expected one fixed connector with two operations")
+	if !m.Meta.Fixed || m.Meta.Key != key || len(m.AllOps()) != 3 {
+		t.Fatal("expected one fixed connector with three operations")
 	}
 	if m.HTTP == nil || m.HTTPRoutes["GET /"] != "session" || m.HTTPRoutes["POST /cli"] != "token" || m.HTTPRoutes["GET /open"] != "public" {
 		t.Fatal("invalid mount permissions")
@@ -74,7 +74,7 @@ func TestPersistentExchange(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := result.(Receipt)
-	if rec.Link != "https://share.example/c/secure_exchange/#"+rec.ID || !rec.Once {
+	if !strings.HasPrefix(rec.Link, "https://share.example/c/secure_exchange/open#"+rec.ID+".") || !rec.Once || rec.Transfer == nil {
 		t.Fatal("incorrect receipt")
 	}
 	if _, _, ok := web.find(t.Context(), rec.ID, "owner", ""); !ok {

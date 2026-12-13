@@ -90,6 +90,10 @@ func (s *Service) endpoint(auth principal, browser bool) http.HandlerFunc {
 		}
 		var owner, share string
 		if auth == nil {
+			if token := r.Header.Get("X-Exchange-Key"); token != "" {
+				s.terminalGrant(w, r, op, token)
+				return
+			}
 			share = r.Header.Get("X-Exchange-Share")
 			if share == "" || (op != "info" && op != "take") {
 				w.WriteHeader(403)
@@ -163,6 +167,26 @@ func (s *Service) endpoint(auth principal, browser bool) http.HandlerFunc {
 	}
 }
 
+// terminalGrant has no account session. Both the operation and the direction
+// must match the capability held by the caller.
+func (s *Service) terminalGrant(w http.ResponseWriter, r *http.Request, op, token string) {
+	if len(token) != 64 || (op != "send" && op != "take") {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	p, k, ok := s.load(r.Context(), r.Header.Get("X-Exchange-ID"))
+	if ok && op == "send" && p.Direction == "to_browser" && k.Share != "" && !p.Ready && matches(token, k.Write) {
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		s.withSlot(w, func() { s.upload(w, r, p, k) })
+		return
+	}
+	if ok && op == "take" && p.Direction == "to_shell" && p.Ready && matches(token, k.TerminalRead) {
+		s.withSlot(w, func() { s.take(w, r, p, k) })
+		return
+	}
+	w.WriteHeader(http.StatusNotFound)
+}
+
 func (s *Service) withSlot(w http.ResponseWriter, f func()) {
 	select {
 	case s.slots <- struct{}{}:
@@ -174,10 +198,10 @@ func (s *Service) withSlot(w http.ResponseWriter, f func()) {
 }
 
 func (s *Service) upload(w http.ResponseWriter, r *http.Request, p Exchange, k keys) {
-	if p.Direction == "share" {
+	if p.Direction == "share" || k.CustomPassword {
 		// A length-delimited password prefix keeps the password out of URLs and headers.
 		n, err := strconv.Atoi(r.Header.Get("X-Password-Bytes"))
-		if err != nil || n < 0 || n > 72 || (n > 0 && n < 10) {
+		if err != nil || n < 0 || n > 72 || (n > 0 && n < 10) || (k.CustomPassword && n == 0) {
 			w.WriteHeader(400)
 			return
 		}
@@ -194,6 +218,7 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request, p Exchange, k k
 				return
 			}
 			k.Password = string(hash)
+			k.CustomPassword = false
 		}
 	}
 	if r.ContentLength > maxBytes && p.Direction != "share" {

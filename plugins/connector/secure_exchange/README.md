@@ -54,41 +54,54 @@ data directory. Installation alone does not publish a port.
 ## Exchange a file or secret
 
 Use `create` with `direction`, optional `ttl` and optional boolean `repeat`.
-Use `status` with the receipt ID to check readiness. The connector returns
-only private owner links and receipt metadata. Never pass a file, token or
-password to either operation. An authenticated Wick caller ID is required.
+An authenticated MCP caller receives the browser link and a `transfer`
+object for terminal transfers. The object contains the API URL, action and
+one-transfer key. `status` shows readiness and does not return the key.
+Send file contents and custom passwords directly to the transfer API.
+
+For an incoming exchange created on the web, copy the AI prompt after
+uploading. It contains the receipt ID and handling instructions. An
+authenticated MCP client on the same account can call `grant_receive` to
+get or rotate the terminal read key, then write the payload directly to a
+private file via the helper. The prompt contains no payload or key.
+Explicitly choose the destination before configuring a production secret,
+and avoid printing the downloaded file into an AI tool result.
 
 | Direction | Sender | Recipient |
 | --- | --- | --- |
-| to_shell | Signed-in browser | Owner's terminal |
-| to_browser | Owner's terminal | Same account in the browser |
-| share | Signed-in browser | Holder of a separate recipient link and optional password |
+| to_shell | Signed-in browser using the owner link | Terminal with the temporary read key |
+| to_browser | Terminal with the temporary upload key | Browser with the read link and password |
+| share | Signed-in browser | Holder of the resulting link and optional password |
 
-For a public recipient link, open the owner link, choose a payload, optionally
-set a password and copy the resulting recipient link. Send passwords separately.
-A link fragment contains the share capability. Protect history and clipboard.
-For API tokens prefer a private, one-read transfer.
+For `to_browser`, the default `password_mode=generated` returns a random
+`read_password` on create. Share the link and password separately. To choose
+the password, set `password_mode=custom` and supply it  during the upload.
+A custom password must contain 10–72 UTF-8 bytes.
 
-### Terminal
+### Terminal without an account token
 
-Extract the included helper once. Use Python 3 on a trusted Unix host.
-The helper sends the account PAT to the configured exchange origin, which
-validates it with the trusted Wick server. Only use an origin you administer.
-Store the PAT in a regular file owned by the user with mode 0600, outside
-the project. Protect it from untrusted agents and scripts.
+Extract the helper once, then store the temporary transfer key in a private
+0600 file for the duration of the transfer. Set `EXCHANGE_URL` to the root
+of the mounted plugin. Enable the exact `POST /public` permission for this
+flow. The public page and its assets need their own permissions.
 
 ```sh
 ./secure_exchange --print-cli > "$HOME/.local/bin/wick-exchange"
 chmod 700 "$HOME/.local/bin/wick-exchange"
-export EXCHANGE_URL=https://share.example.org
-export WICK_PAT_FILE="$HOME/.config/wick/exchange.pat"
-cat report.pdf | wick-exchange send "$ID" report.pdf
-# A different to_shell exchange, using a new destination
-wick-exchange receive "$OTHER_ID" ./received.bin
+export EXCHANGE_URL=https://wick.example.org/c/secure_exchange
+cat note.txt | wick-exchange send "$ID" note.txt --transfer-key-file "$KEY_FILE"
+wick-exchange receive "$OTHER_ID" ./received.bin --transfer-key-file "$OTHER_KEY_FILE"
 ```
 
-Receiving a token creates a private file. It does not configure another
-connector. A shell with access to that file can read it.
+For custom passwords, add `--password-file "$PASSWORD_FILE"` to the send
+command. The helper puts the password in the body before the payload and
+sets the byte count in `X-Connector-Password-Bytes`. Store the password in a
+0600 file and remove the credential files when the transfer is done.
+
+Temporary uploads on Wick are limited to a 64 KiB request body, including
+any custom password. Browser uploads and the existing account-authenticated
+terminal path still support files up to 50 MB. For old terminal workflows,
+omit `--transfer-key-file` and set `WICK_PAT_FILE` to the existing PAT file.
 
 ## Operational limits
 
