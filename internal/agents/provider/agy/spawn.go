@@ -103,7 +103,7 @@ func (s Spawner) Spawn(ctx context.Context, opt provider.SpawnOptions) (provider
 
 	cmd := safeexec.CommandContext(ctx, execBin, execArgs...)
 	cmd.Dir = opt.Workspace
-	cmd.Env = append(envscrub.ScrubOSEnv(), opt.ExtraEnv...)
+	cmd.Env = withAgyHome(append(envscrub.ScrubOSEnv(), opt.ExtraEnv...), agyHome)
 	if endpoint := mcpEndpointFromEnv(); endpoint != "" && s.MCPToken != "" {
 		plan.MCPURL, plan.MCPToken = endpoint, s.MCPToken
 		// The old user-level entry sent a literal "${WICK_MCP_TOKEN}" and
@@ -269,4 +269,14 @@ func (p *process) Kill() error {
 		return nil
 	}
 	return p.cmd.Process.Kill()
+}
+
+// withAgyHome points agy's HOME at the instance home: agy reads its login
+// through HOME (with only --gemini-dir, session/new answers
+// "Authentication required"). exec takes the last HOME, so it is appended.
+func withAgyHome(env []string, home string) []string {
+	if home == "" {
+		return env
+	}
+	return append(env, "HOME="+home)
 }

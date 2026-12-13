@@ -138,3 +138,13 @@ func TestResolveEffortPerModel(t *testing.T) {
 		t.Fatalf("a model listed without levels offers none, got %+v", caps)
 	}
 }
+
+func TestWithAgyHome(t *testing.T) {
+	env := withAgyHome([]string{"HOME=/home/someone", "A=1"}, "/data/agy/a")
+	if env[len(env)-1] != "HOME=/data/agy/a" {
+		t.Fatalf("instance HOME must come last: %v", env)
+	}
+	if got := withAgyHome([]string{"A=1"}, ""); len(got) != 1 {
+		t.Fatalf("no home must leave env alone: %v", got)
+	}
+}
