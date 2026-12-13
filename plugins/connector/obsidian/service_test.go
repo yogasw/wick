@@ -107,7 +107,7 @@ func TestGitHubVault(t *testing.T) {
 				if err == nil {
 					t.Fatal("concurrent edit was overwritten")
 				}
-			} else if err != nil || write.Commit != "new-sha" || write.Created != tc.exists {
+			} else if err != nil || write.Commit != "new-sha" || write.Created != !tc.exists {
 				t.Fatalf("append %+v: %v", write, err)
 			}
 		})
