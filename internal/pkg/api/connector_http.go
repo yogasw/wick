@@ -85,7 +85,7 @@ func connectorHTTP(s mountedConnectors, store mountState, get connplugin.ConnGet
 				w.WriteHeader(401)
 				return
 			}
-			forward(u.ID, u.IsAdmin)
+			forward(u.ID, u.IsAdmin())
 		case "public":
 			forward("", false)
 		default:
