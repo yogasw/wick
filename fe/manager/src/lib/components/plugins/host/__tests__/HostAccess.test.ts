@@ -1,3 +1,4 @@
+import { matchesEndpoint } from "../hostAccess.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/svelte";
 import HostAccess from "../HostAccess.svelte";
@@ -147,4 +148,42 @@ describe("HostAccessCard", () => {
     expect(api.getHostAccess).not.toHaveBeenCalled();
     expect(screen.queryByTestId("host-access-card")).toBeNull();
   });
+});
+
+
+it("matches only the selected paths and methods", () => {
+  const items = ["GET /", "GET /xx", "POST /xx", "GET /open/xx.js", "GET /open/xxy/css"];
+  const select = (pattern: string) => items.filter(it => matchesEndpoint(pattern, it));
+  expect(select("*")).toEqual(items);
+  expect(select("/*")).toEqual(items.slice(1, 3));
+  expect(select("/**")).toEqual(items);
+  expect(select("*/xx*")).toEqual(items.slice(1, 4));
+  expect(select("open/*")).toEqual([items[3]]);
+  expect(select("*.*")).toEqual([items[3]]);
+  expect(select("*.js")).toEqual([items[3]]);
+  expect(select("GET open/**")).toEqual(items.slice(3));
+  expect(matchesEndpoint("share/*", "GET /share/abc")).toBe(true);
+  expect(matchesEndpoint("share/*", "GET /share/abc/file")).toBe(false);
+  expect(matchesEndpoint("share/**", "GET /share/abc/file")).toBe(true);
+  expect(matchesEndpoint("*.*", "GET /a.b/file")).toBe(false);
+  expect(matchesEndpoint("*.*", "GET /a.b/file.css")).toBe(true);
+  expect(select("GET /open/*")).toEqual([items[3]]);
+  expect(select("GET /open/**")).toEqual(items.slice(3));
+  expect(select("GET /open/xx.js")).toEqual([items[3]]);
+  expect(select("GET /open/xx?js")).toEqual([]);
+});
+
+it("sends explicit grants for the previewed endpoints only", async () => {
+  const items = ["GET /open", "GET /open/app.js", "GET /open/app.css", "POST /public"].map(item => ({item, blocked:true, destructive:false}));
+  const plugin = fixture({scopes:[scope({scope:"http.mount.public",items})]});
+  vi.mocked(api.listHostAccess).mockResolvedValue([plugin]);
+  vi.mocked(api.setHostItem).mockResolvedValue(plugin);
+  render(HostAccess);
+  const field = await screen.findByLabelText("Filter http.mount.public endpoints");
+  await fireEvent.input(field,{target:{value:"GET /open/*"}});
+  expect(screen.getAllByTestId("host-item")).toHaveLength(2);
+  expect(api.setHostItem).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByRole("button",{name:"Allow 2"}));
+  await waitFor(() => expect(api.setHostItem).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(api.setHostItem).mock.calls).toEqual(items.slice(1,3).map(it => ["syncer","http.mount.public",it.item,false]));
 });

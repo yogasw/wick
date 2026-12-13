@@ -202,6 +202,10 @@ Scopes, with their default (OFF ones need an admin to allow them):
 | `http.mount.public` | **OFF** | Allow unauthenticated connector routes in addition to `http.mount` — sensitive |
 | `net.listen` | allow | declarative only, nothing to toggle |
 
+For connector mounts, Wick derives private and public items from HTTPRoutes.
+Declare exact method/path pairs. Admins must approve each endpoint as well
+as its scope. Public routes require both scopes. New items start blocked.
+
 What the admin can do (applies immediately, no plugin restart):
 
 - **Allow / block a scope**, or reset it to the default.

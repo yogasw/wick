@@ -60,8 +60,8 @@ decision when no admin has touched the scope; *declaration* is the
 | `db.write` | `Query` with `write=true` | **OFF** | destructive | `db` |
 | `events.publish` | `Invoke` method `events.publish` (`POST /api/invoke`): wakes the watches whose `wake_on` matches `<plugin key>:<topic>`; plugin-level, no acting user | allow | – | – |
 | `datadir` | none — declarative: keeps a persistent data folder | allow | – | – |
-| `http.mount` | Serve fixed connector pages and scripts on the Wick origin with session or token authentication | **OFF** | sensitive | – |
-| `http.mount.public` | Allow unauthenticated connector routes in addition to `http.mount` | **OFF** | sensitive | – |
+| `http.mount` | Serve fixed connector pages and scripts on the Wick origin with session or token authentication | **OFF** | sensitive | `http_routes` |
+| `http.mount.public` | Allow unauthenticated connector routes in addition to `http.mount` | **OFF** | sensitive | `public_http_routes` |
 | `net.listen` | none — declarative: opens a local port | allow | – | – |
 
 `Invoke` (`POST /api/invoke`) calls a method by name and uses **that
@@ -355,7 +355,18 @@ What an admin can do — every change applies at once, no plugin restart:
   (capped) params; config items are recorded, never their values.
 
 A manifest update that adds an item to a scope the admin already allowed
-inherits that decision.
+inherits that decision except for connector HTTP mounts. For `http.mount`
+and `http.mount.public`, approve each exact method and path separately.
+New items start blocked. Public routes require both scopes and an explicit
+public item grant. Private routes require the base scope and a private item
+grant. The two item lists (`http_routes` and `public_http_routes`) are
+derived from the module's HTTPRoutes map. No second list is accepted from
+host_resources. Paths are relative to /c/{key}. Manifest routes and permission records must be exact.
+In the admin UI, use `*` for all current items in a scope, `/*` for one
+level, `/**` for any depth, or `*/xx*` for names beginning with xx.
+An initial slash is optional for `share/*`. Use `*.*` for final names containing a dot.
+A method prefix such as `GET /open/*` narrows the preview. Bulk actions
+submit the displayed exact items individually and stop at the first error. Grant mounts only to trusted plugins serving code on Wick's origin.
 
 ## Compatibility
 

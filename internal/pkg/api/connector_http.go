@@ -24,7 +24,7 @@ type mountState interface{ EnabledErr(string) (bool, error) }
 
 // Resolve both the route and worker on every request. Never bind a plugin
 // binary or closure into the process-wide ServeMux.
-func connectorHTTP(s mountedConnectors, store mountState, get connplugin.ConnGetter, gate func(http.Handler) http.Handler, tags func(context.Context, string) []string, allowed func(context.Context, string, bool) bool) http.Handler {
+func connectorHTTP(s mountedConnectors, store mountState, get connplugin.ConnGetter, gate func(http.Handler) http.Handler, tags func(context.Context, string) []string, allowed func(context.Context, string, string, bool) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("key")
 		path := strings.TrimPrefix(r.URL.Path, "/c/"+key)
@@ -39,7 +39,7 @@ func connectorHTTP(s mountedConnectors, store mountState, get connplugin.ConnGet
 			http.NotFound(w, r)
 			return
 		}
-		if !allowed(r.Context(), key, auth == "public") {
+		if !allowed(r.Context(), key, r.Method+" "+path, auth == "public") {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -99,7 +99,7 @@ func connectorHTTP(s mountedConnectors, store mountState, get connplugin.ConnGet
 	})
 }
 
-func (h *hostAPI) allowConnectorHTTP(ctx context.Context, key string, public bool) bool {
+func (h *hostAPI) allowConnectorHTTP(ctx context.Context, key, item string, public bool) bool {
 	if h == nil || h.admin == nil || h.admin.Perms == nil || h.admin.Plugins == nil || (h.bridge != nil && h.bridge.Revoked(key)) {
 		return false
 	}
@@ -107,8 +107,12 @@ func (h *hostAPI) allowConnectorHTTP(ctx context.Context, key string, public boo
 	if !ok || p.Kind != wickplugin.KindConnector {
 		return false
 	}
-	allowed := func(scope string) bool {
-		return h.admin.Perms.Decide(ctx, p, scope, "").Status == hostapi.StatusAllowed
+	scope := wickplugin.ScopeHostHTTPMount
+	if public {
+		if !h.admin.Perms.Decide(ctx, p, scope, "").Allowed {
+			return false
+		}
+		scope = wickplugin.ScopeHostHTTPMountPublic
 	}
-	return allowed(wickplugin.ScopeHostHTTPMount) && (!public || allowed(wickplugin.ScopeHostHTTPMountPublic))
+	return h.admin.Perms.Decide(ctx, p, scope, item).Status == hostapi.StatusAllowed
 }

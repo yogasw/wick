@@ -176,3 +176,22 @@ func TestUserPluginsPathDeclarable(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateMountManifest(t *testing.T) {
+	m := Manifest{Kind: KindConnector, HostScopes: []string{ScopeHostHTTPMount, ScopeHostHTTPMountPublic}}
+	m.Module.Meta.Fixed = true
+	for _, route := range []string{"GET /*", "GET /../admin", "GET //page", "GET /{id}", "GET /open?key=x", "get /open", "GET /%2e", "GET /a/", "GET /a b"} {
+		m.Module.HTTPRoutes = map[string]string{route: "public"}
+		if m.ValidateHostAccess() == nil {
+			t.Errorf("accepted %q", route)
+		}
+	}
+	m.Module.HTTPRoutes = map[string]string{"GET /": "session"}
+	if m.ValidateHostAccess() == nil {
+		t.Error("accepted public scope without public endpoints")
+	}
+	m.Module.HTTPRoutes["GET /open"] = "public"
+	if err := m.ValidateHostAccess(); err != nil {
+		t.Fatal(err)
+	}
+}

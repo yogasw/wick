@@ -73,9 +73,21 @@ func TestConnectorRemount(t *testing.T) {
 	f.installed = true
 	check("page", 403, "")
 	grant("http.mount", true)
+	check("page", 403, "")
+	approve := func(scope, item string) {
+		t.Helper()
+		if err := perms.Set(t.Context(), "demo", scope, item, true, "admin"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	approve("http.mount", "GET /page")
+	check("cli", 403, "")
+	approve("http.mount", "POST /cli")
 	check("page", 200, "v1alice")
 	check("open", 403, "")
 	grant("http.mount.public", true)
+	check("open", 403, "")
+	approve("http.mount.public", "GET /open")
 	check("cli", 401, "")
 	check("unknown", 404, "")
 	f.visible = false

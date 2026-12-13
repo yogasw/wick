@@ -146,6 +146,9 @@ func (p *Permissions) Decide(ctx context.Context, plugin PluginInfo, scope, item
 		return Decision{Status: StatusBlocked, Reason: "scope blocked by an admin"}
 	}
 	if item != "" {
+		if sc.ExplicitItems() && !ov[permKey{scope, item}] {
+			return Decision{Status: StatusBlocked, Reason: "endpoint needs explicit admin approval"}
+		}
 		if a, ok := ov[permKey{scope, item}]; ok && !a {
 			return Decision{Status: StatusBlocked, Reason: "item blocked by an admin"}
 		}
