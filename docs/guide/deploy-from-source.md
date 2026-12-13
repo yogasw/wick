@@ -78,20 +78,17 @@ includes these scripts, use the raw files from a branch:
 
 ## Build on a low-memory Linux host
 
-The repository includes a build-only wrapper for Linux hosts with a writable
-cgroup v1 memory controller. Run it from a checkout already on the branch you
-want to build.
+Pass `--low-resource` to the existing source-build script on Linux hosts
+with a writable cgroup v1 memory controller.
 
 ```bash
-bash scripts/deploy-from-source-limited.sh --src "$PWD" --ref develop --check
-bash scripts/deploy-from-source-limited.sh --src "$PWD" --ref develop --swap-mib 640
+bash scripts/deploy-from-source.sh --src "$PWD" --ref develop --low-resource --swap-mib 640
 ```
 
-To use **Deploy from Source**, save a separate profile pointing to the local
-`scripts/deploy-from-source-limited.sh` and pass `--src`, `--ref`, and any
-optional `--swap-mib` as profile arguments.
+In **Deploy from Source**, append `--low-resource` and, optionally,
+`--swap-mib 640` to the profile args. The script URL stays the same.
 
-The wrapper reserves system memory, stops the build if memory or disk headroom
+This mode reserves system memory, stops the build if memory or disk headroom
 runs low, and keeps Go caches and intermediates in `TMPDIR` or `/tmp`. It
 builds frontend workspaces one at a time without minifying assets and removes
 the generated npm dependencies before compiling Go. The optional swap file
