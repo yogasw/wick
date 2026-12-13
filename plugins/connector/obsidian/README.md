@@ -48,7 +48,7 @@ Wick manages the selected repository directly. Use `list_notes` to enumerate
 Markdown notes and inferred folders, `list_tags` to count frontmatter and
 inline tags, and `read_note` to read a note by path. Create, replace, move,
 and delete notes with the corresponding operations. `create_folder` creates
-an `index.md` so GitHub stores the folder in the vault tree. Markdown
+a `.keep` file so GitHub stores the folder in the vault tree. Markdown
 frontmatter and Obsidian-compatible links remain plain text and can be edited
 with `update_note`. These operations do not require a running Obsidian app.
 

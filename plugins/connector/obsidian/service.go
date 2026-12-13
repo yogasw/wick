@@ -291,7 +291,7 @@ func (v vault) list(ctx context.Context, folder string, offset int) (noteListRes
 		if !ok {
 			continue
 		}
-		keepFile := path.Base(relative) == ".keep"
+		keepFile := path.Base(relative) == ".keep" && validNotePath(path.Dir(relative))
 		if !validNotePath(relative) && !keepFile {
 			continue
 		}
@@ -513,8 +513,6 @@ func (v vault) tags(ctx context.Context, folder string, offset int) (tagListResu
 }
 
 var inlineTagPattern = regexp.MustCompile(`(?:^|[[:space:]])#([[:alnum:]_/-]+)`)
-var frontmatterTagPattern = regexp.MustCompile(`(?m)^tags?:[[:space:]]*(.*)$`)
-
 func extractTags(content string) []string {
 	seen := map[string]struct{}{}
 	add := func(tag string) {
@@ -547,11 +545,12 @@ func extractTags(content string) []string {
 					if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 						continue
 					}
-					if !strings.HasPrefix(item, " ") && !strings.HasPrefix(item, "\t") {
-						break
-					}
 					if value, ok := strings.CutPrefix(trimmed, "- "); ok {
 						add(value)
+						continue
+					}
+					if !strings.HasPrefix(item, " ") && !strings.HasPrefix(item, "\t") {
+						break
 					}
 				}
 			}

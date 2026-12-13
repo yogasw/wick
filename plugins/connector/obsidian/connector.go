@@ -75,7 +75,7 @@ func Module() connector.Module {
 				connector.Op("search", "Search the vault", "Find plain text in Markdown notes. Follow next_offset to continue a large vault search.", searchInput{}, search, wickdocs.Docs{}),
 				connector.Op("list_notes", "List vault notes and folders", "List note paths and inferred folders from the repository tree.", listInput{}, listNotes, wickdocs.Docs{}),
 				connector.Op("list_tags", "List vault tags", "Aggregate YAML frontmatter and inline tags from vault Markdown notes.", listInput{}, listTags, wickdocs.Docs{}),
-				connector.OpDestructive("create_folder", "Create a vault folder", "Create a folder with an index note so it is tracked by GitHub.", folderInput{}, createFolder, wickdocs.Docs{}),
+				connector.OpDestructive("create_folder", "Create a vault folder", "Create a folder with a .keep file so it is tracked by GitHub.", folderInput{}, createFolder, wickdocs.Docs{}),
 				connector.Op("read_note", "Read a note", "Read a Markdown note by its vault-relative path.", notePathInput{}, readNote, wickdocs.Docs{}),
 				connector.OpDestructive("upload_image", "Add an image to the vault", "Upload a PNG, JPEG, GIF, or WebP attachment and commit it to GitHub.", uploadAssetInput{}, uploadImage, wickdocs.Docs{}),
 				connector.OpDestructive("create_note", "Create a note", "Create a new Markdown note. Fails if the path already exists.", writeNoteInput{}, createNote, wickdocs.Docs{}),
