@@ -132,7 +132,7 @@ function command() {
   set(
     "code",
     info.writer
-      ? 'wick-exchange receive ' + id + ' ./kiriman.bin --transfer-key-file "$KEY_FILE"'
+      ? "wick-exchange receive " + id + " ./kiriman.bin"
       : "cat ./laporan.pdf | wick-exchange send " + id + " laporan.pdf",
   );
 }
@@ -168,7 +168,7 @@ async function refresh() {
           : "Bagikan hanya kepada penerima yang kamu percaya.",
       );
     } else {
-      status("Gunakan Salin prompt AI untuk meminta kunci baca sementara.");
+      status("Tanpa PAT, buat kunci ambil API atau salin prompt AI.");
       el("command").open = true;
     }
     return;
