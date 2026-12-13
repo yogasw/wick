@@ -76,6 +76,29 @@ includes these scripts, use the raw files from a branch:
 (`.ps1` for Windows; `/develop/` for the newest version).
 :::
 
+## Build on a low-memory Linux host
+
+The repository includes a build-only wrapper for Linux hosts with a writable
+cgroup v1 memory controller. Run it from a checkout already on the branch you
+want to build.
+
+```bash
+bash scripts/deploy-from-source-limited.sh --src "$PWD" --ref develop --check
+bash scripts/deploy-from-source-limited.sh --src "$PWD" --ref develop --swap-mib 640
+```
+
+To use **Deploy from Source**, save a separate profile pointing to the local
+`scripts/deploy-from-source-limited.sh` and pass `--src`, `--ref`, and any
+optional `--swap-mib` as profile arguments.
+
+The wrapper reserves system memory, stops the build if memory or disk headroom
+runs low, and keeps Go caches and intermediates in `TMPDIR` or `/tmp`. It
+builds frontend workspaces one at a time without minifying assets and removes
+the generated npm dependencies before compiling Go. The optional swap file
+requires permission to enable swap. It is removed at normal exit along with
+the temporary Go cache. The build produces a candidate binary without
+installing it or restarting the running Wick instance.
+
 ## Your own app
 
 For a project made with `wick init`, in its own repo:
