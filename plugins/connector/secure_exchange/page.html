@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Secure Exchange · Wick</title>
+    <link rel="stylesheet" href="{{.}}/static/app.css" />
+  </head>
+  <body>
+    <main
+      id="exchange"
+      data-base="{{.}}"
+      class="mx-auto w-full max-w-container px-6 py-8"
+    >
+      <header>
+        <span class="ex-brand"
+          ><svg
+            viewBox="0 0 24 24"
+            width="21"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+          >
+            <path d="M3 8h17m-5-5 5 5-5 5m6 3H4l5-5m-5 5 5 5" />
+          </svg>
+          Secure Exchange</span
+        ><span id="ex-time">50 MB</span>
+      </header>
+      <h1 id="ex-title">Bagikan dengan aman</h1>
+      <p id="ex-intro">
+        Bagikan satu file atau teks pribadi melalui tautan atau terminal Wick.
+      </p>
+      <div id="ex-options" hidden>
+        <label
+          >Masa berlaku<select id="ex-ttl">
+            <option value="10m">10 menit</option>
+            <option value="1h">1 jam</option>
+            <option value="1d">1 hari</option>
+            <option value="7d">7 hari</option>
+            <option value="30d">30 hari</option>
+          </select></label
+        >
+        <label
+          >Akses<select id="ex-access">
+            <option value="once">Sekali baca</option>
+            <option value="repeat">Baca berulang</option>
+          </select></label
+        >
+      </div>
+      <section id="ex-start" hidden>
+        <button data-mode="share">
+          <b>↗　Bagikan lewat tautan</b
+          ><small>Buat tautan acak dengan opsi kata sandi.</small>
+        </button>
+        <button data-mode="to_shell">
+          <b>↗　Kirim ke terminal</b
+          ><small>Pilih file atau tempel teks di sini.</small>
+        </button>
+        <button data-mode="to_browser">
+          <b>↙　Terima di browser</b><small>Buka kiriman dari terminal.</small>
+        </button>
+      </section>
+      <section id="ex-write" hidden>
+        <div id="ex-tabs">
+          <button aria-pressed="true" id="ex-file-tab">File</button
+          ><button aria-pressed="false" id="ex-text-tab">Teks rahasia</button>
+        </div>
+        <input hidden type="file" id="ex-input" />
+        <button id="ex-drop">
+          <svg
+            width="36"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            fill="none"
+            stroke-width="1.5"
+          >
+            <path
+              d="M12 16V3m-5 5 5-5 5 5M3 14v5a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5"
+            />
+          </svg>
+          <b id="ex-file-name">Pilih atau seret file ke sini</b
+          ><small id="ex-size">Satu file hingga 50 MB</small>
+        </button>
+        <div hidden id="ex-secret">
+          <label for="ex-text">Teks atau token</label>
+          <textarea
+            id="ex-text"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            rows="5"
+            placeholder="Tempel teks di sini"
+            data-private="true"
+          ></textarea>
+          <button id="ex-reveal">Tampilkan teks</button>
+        </div>
+        <div id="ex-protect" hidden>
+          <label
+            ><input type="checkbox" id="ex-lock" /> Lindungi dengan kata
+            sandi</label
+          >
+          <input
+            type="password"
+            id="ex-pass"
+            autocomplete="new-password"
+            placeholder="Minimal 10 karakter"
+            hidden
+            aria-label="Kata sandi baru"
+          />
+          <small id="ex-warning"
+            >Siapa pun yang memiliki tautan bisa membuka kiriman.</small
+          >
+        </div>
+        <button class="ex-primary" disabled id="ex-send">Kirim sekali</button>
+      </section>
+      <section hidden id="ex-read">
+        <div class="ex-card">
+          <b id="ex-name"></b><small id="ex-meta"></small>
+        </div>
+        <input
+          type="password"
+          hidden
+          autocomplete="off"
+          id="ex-unlock"
+          aria-label="Kata sandi"
+          placeholder="Masukkan kata sandi"
+        />
+        <button id="ex-open" class="ex-primary">Ambil sekali &amp; buka</button>
+        <div hidden id="ex-view">
+          <pre hidden id="ex-preview" tabindex="0"></pre>
+          <img hidden id="ex-image" alt="Pratinjau kiriman" />
+          <div class="ex-row">
+            <a id="ex-save" class="ex-primary">Unduh file</a
+            ><button id="ex-copy" hidden>Salin teks</button
+            ><button id="ex-close">Tutup &amp; hapus</button>
+          </div>
+        </div>
+      </section>
+      <div id="ex-link" hidden>
+        <label>Tautan penerima<input readonly id="ex-url" /></label>
+        <button id="ex-copy-link" class="ex-primary">Salin tautan</button>
+      </div>
+      <p role="status" aria-live="polite" id="ex-status"></p>
+      <details hidden id="ex-command">
+        <summary>Perintah terminal</summary>
+        <code id="ex-code"></code
+        ><button id="ex-copy-code">Salin perintah</button>
+      </details>
+      <footer>
+        <span id="ex-note">Wick · Terenkripsi saat disimpan</span
+        ><button hidden id="ex-cancel">Batalkan kiriman</button
+        ><a hidden id="ex-new" href="{{.}}/">Mulai lagi</a>
+      </footer>
+    </main>
+    <script src="{{.}}/static/app.js" defer></script>
+  </body>
+</html>
