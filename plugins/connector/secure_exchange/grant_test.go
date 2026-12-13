@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -136,5 +137,29 @@ func TestGrantReceiveForBrowserCreatedExchange(t *testing.T) {
 	w := call(h, "public", "take", rec.ID, next.Transfer.Key, "", "", nil)
 	if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), payload) {
 		t.Fatal("failed to receive with rotated key")
+	}
+}
+
+func TestBrowserCanIssueAPIGrant(t *testing.T) {
+	s, h := setup(t)
+	p, err := s.create(t.Context(), "a", "to_shell", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := inspect(t, h, "browser", p.ID)
+	if call(h, "browser", "send", p.ID, writer.Key, "", "a", []byte("direct API")).Code != 204 {
+		t.Fatal("browser upload failed")
+	}
+	if call(h, "browser", "grant_receive", p.ID, "", "", "b", nil).Code != 404 {
+		t.Fatal("nonowner obtained a browser grant")
+	}
+	res := call(h, "browser", "grant_receive", p.ID, "", "", "a", nil)
+	var rec Receipt
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &rec) != nil || rec.Transfer == nil || rec.Transfer.URL != "/exchange/public" {
+		t.Fatalf("invalid browser grant: HTTP %d", res.Code)
+	}
+	got := call(h, "public", "take", p.ID, rec.Transfer.Key, "", "", nil)
+	if got.Code != 200 || got.Body.String() != "direct API" {
+		t.Fatalf("API receive failed: HTTP %d", got.Code)
 	}
 }

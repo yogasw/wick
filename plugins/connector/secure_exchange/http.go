@@ -121,6 +121,23 @@ func (s *Service) endpoint(auth principal, browser bool) http.HandlerFunc {
 			return
 		}
 		id := r.Header.Get("X-Exchange-ID")
+		if op == "grant_receive" {
+			if !browser {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			root := ""
+			if webBase(r) == mount {
+				root = mount
+			}
+			rec, err := s.grantReceive(r.Context(), owner, root, id)
+			if err != nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			respond(w, rec)
+			return
+		}
 		p, k, ok := s.find(r.Context(), id, owner, share)
 		if !ok {
 			w.WriteHeader(404)

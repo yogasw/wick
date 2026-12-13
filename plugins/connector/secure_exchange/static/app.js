@@ -98,8 +98,9 @@ function resetData() {
   el("image").removeAttribute("src");
   el("save").removeAttribute("href");
   set("preview", "");
-  for (const field of ["input", "text", "pass", "unlock", "url"])
+  for (const field of ["input", "text", "pass", "unlock", "url", "api-url", "api-key"])
     el(field).value = "";
+  show("api-access", false);
   file = null;
   info = null;
   clearInterval(timer);
@@ -116,7 +117,9 @@ function finish(message) {
 }
 function command() {
   show("command", !guest && info.direction !== "share");
-  show("copy-prompt", !guest && info.direction === "to_shell" && info.ready);
+  const canReceive = !guest && info.direction === "to_shell" && info.ready;
+  show("copy-prompt", canReceive);
+  show("create-api-key", canReceive);
   set(
     "code",
     info.writer
@@ -335,6 +338,29 @@ el("cancel").onclick = action(async () => {
   finish("Kiriman dibatalkan");
 });
 el("close").onclick = () => finish("Pratinjau ditutup");
+el("create-api-key").onclick = action(async () => {
+  if (guest || info?.direction !== "to_shell" || !info.ready) return;
+  const { transfer } = await (await request("grant_receive")).json();
+  el("api-url").value = new URL(transfer.url, location.origin).href;
+  el("api-key").value = transfer.key;
+  show("api-access");
+  status("Kunci ambil siap. Membuat kunci baru membatalkan kunci sebelumnya.");
+});
+el("copy-api").onclick = action(async () => {
+  const key = el("api-key").value;
+  if (!key || guest) return;
+  const prefix = base.startsWith("/c/") ? "X-Connector-" : "X-";
+  await navigator.clipboard.writeText(JSON.stringify({
+    url: el("api-url").value,
+    method: "POST",
+    headers: {
+      [prefix + "Exchange-Action"]: "take",
+      [prefix + "Exchange-ID"]: id,
+      [prefix + "Exchange-Key"]: key,
+    },
+  }, null, 2));
+  status("Detail API disalin. Bagikan hanya kepada penerima yang dipercaya.");
+});
 el("copy-prompt").onclick = action(async () => {
   if (guest || info?.direction !== "to_shell" || !info.ready) return;
   const prompt = [

@@ -59,8 +59,10 @@ object for terminal transfers. The object contains the API URL, action and
 one-transfer key. `status` shows readiness and does not return the key.
 Send file contents and custom passwords directly to the transfer API.
 
-For an incoming exchange created on the web, copy the AI prompt after
-uploading. It contains the receipt ID and handling instructions. An
+For an incoming exchange created on the web, select **Buat kunci ambil API**
+after uploading to generate a URL, receipt ID and temporary key. The copied
+API JSON can be used directly without a Wick connector or a PAT.
+For an authenticated Wick AI client, copy the AI prompt instead. It contains the receipt ID and handling instructions. An
 authenticated MCP client on the same account can call `grant_receive` to
 get or rotate the terminal read key, then write the payload directly to a
 private file via the helper. The prompt contains no payload or key.
