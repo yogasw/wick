@@ -198,6 +198,8 @@ Scopes, with their default (OFF ones need an admin to allow them):
 | `db.write` | **OFF** | SQL that changes declared tables — destructive |
 | `events.publish` | allow | wake the watches subscribed to its events (`wake_on`); they run as their owners |
 | `datadir` | allow | declarative only, nothing to toggle |
+| `http.mount` | **OFF** | Serve fixed connector pages and scripts on the Wick origin with session or token authentication — sensitive |
+| `http.mount.public` | **OFF** | Allow unauthenticated connector routes in addition to `http.mount` — sensitive |
 | `net.listen` | allow | declarative only, nothing to toggle |
 
 What the admin can do (applies immediately, no plugin restart):

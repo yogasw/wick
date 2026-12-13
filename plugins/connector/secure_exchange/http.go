@@ -42,7 +42,12 @@ func render(w http.ResponseWriter, r *http.Request) {
 	private(w)
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = page.Execute(w, webBase(r))
+	root := webBase(r)
+	assetsBase := root
+	if root == mount && r.URL.Path == base+"/open" {
+		assetsBase += "/open"
+	}
+	_ = page.Execute(w, struct{ Base, Assets string }{root, assetsBase})
 }
 
 func private(w http.ResponseWriter) {

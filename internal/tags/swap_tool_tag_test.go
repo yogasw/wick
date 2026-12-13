@@ -49,38 +49,3 @@ func TestSwapToolTag(t *testing.T) {
 		t.Fatal("swap re-linked a tag the admin removed")
 	}
 }
-
-func TestMigrateDefaultTags(t *testing.T) {
-	ctx := t.Context()
-	svc := NewService(newTagsSQLite(t))
-	for _, tc := range []struct {
-		path  string
-		extra bool
-	}{{"/old", false}, {"/custom", true}} {
-		old := []tool.DefaultTag{Connector, System}
-		if tc.extra {
-			old = append(old, Communication)
-		}
-		defaults := []tool.DefaultTag{Connector, Platform}
-		for _, seed := range [][]tool.DefaultTag{old, defaults} {
-			if err := svc.EnsureToolDefaultTags(ctx, tc.path, seed); err != nil {
-				t.Fatal(err)
-			}
-		}
-		for range 2 {
-			if err := svc.MigrateDefaultTags(ctx, tc.path, []string{System.Name, Connector.Name}, defaults); err != nil {
-				t.Fatal(err)
-			}
-		}
-		for name, want := range map[string]bool{System.Name: tc.extra, Connector.Name: true, Platform.Name: !tc.extra} {
-			tag, err := svc.repo.GetTagByName(ctx, name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := svc.repo.ToolHasTag(ctx, tc.path, tag.ID)
-			if err != nil || got != want {
-				t.Fatalf("%s %s got %v err %v", tc.path, name, got, err)
-			}
-		}
-	}
-}

@@ -3471,9 +3471,6 @@ func NewServer() *Server {
 	spa.RegisterGlobalHandler(r)
 
 	// Health check endpoint — used by load balancers and uptime monitoring.
-	if pluginMgr != nil {
-		r.Handle("/c/{key}/", connectorHTTP(connectorsSvc, pluginStore, pluginMgr.Client, authMidd.RequireAuth, authSvc.GetUserFilterTagIDs))
-	}
 	r.Handle("GET /health", http.HandlerFunc(healthHandler.Check))
 	// /boot-status reports readiness for the boot gate page. The gate
 	// middleware answers this with {"ready":false} while booting; once
@@ -3670,6 +3667,10 @@ func NewServer() *Server {
 		},
 	})
 	hostAPISvc.RegisterAdmin(r, authMidd.RequireAdmin)
+	if pluginMgr != nil {
+		r.Handle("/c/{key}/", connectorHTTP(connectorsSvc, pluginStore, pluginMgr.Client, authMidd.RequireAuth, authSvc.GetUserFilterTagIDs, hostAPISvc.allowConnectorHTTP))
+	}
+
 	// Plugin processes spawned from here on carry the Host API; keep_warm
 	// tools and the connector warm-up start only now (see TestHostAPIStartsBeforePluginSpawns).
 	toolSink := newLiveToolSink(pluginTools)

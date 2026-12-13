@@ -60,6 +60,8 @@ decision when no admin has touched the scope; *declaration* is the
 | `db.write` | `Query` with `write=true` | **OFF** | destructive | `db` |
 | `events.publish` | `Invoke` method `events.publish` (`POST /api/invoke`): wakes the watches whose `wake_on` matches `<plugin key>:<topic>`; plugin-level, no acting user | allow | – | – |
 | `datadir` | none — declarative: keeps a persistent data folder | allow | – | – |
+| `http.mount` | Serve fixed connector pages and scripts on the Wick origin with session or token authentication | **OFF** | sensitive | – |
+| `http.mount.public` | Allow unauthenticated connector routes in addition to `http.mount` | **OFF** | sensitive | – |
 | `net.listen` | none — declarative: opens a local port | allow | – | – |
 
 `Invoke` (`POST /api/invoke`) calls a method by name and uses **that

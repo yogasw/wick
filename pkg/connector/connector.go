@@ -108,9 +108,6 @@ type Meta struct {
 	// tags (e.g. `tags.System` for built-in maintenance connectors) on
 	// top of that.
 	DefaultTags []entity.DefaultTag
-	// PreviousDefaultTags permits a registration-time upgrade only when the
-	// existing tag names match this complete former default set.
-	PreviousDefaultTags []string `json:"previous_default_tags,omitempty"`
 }
 
 // ExecuteFunc is the per-operation handler signature. It receives a

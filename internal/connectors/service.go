@@ -775,15 +775,6 @@ func (s *Service) seedModuleRows(ctx context.Context, m connector.Module) error 
 			if err := s.tags.EnsureToolDefaultTags(ctx, path, m.Meta.DefaultTags); err != nil {
 				return fmt.Errorf("ensure tags for %q: %w", row.ID, err)
 			}
-			if len(m.Meta.PreviousDefaultTags) > 0 {
-				if migrator, ok := s.tags.(interface {
-					MigrateDefaultTags(context.Context, string, []string, []tool.DefaultTag) error
-				}); ok {
-					if err := migrator.MigrateDefaultTags(ctx, path, m.Meta.PreviousDefaultTags, m.Meta.DefaultTags); err != nil {
-						return fmt.Errorf("migrate defaults for %q: %w", row.ID, err)
-					}
-				}
-			}
 			if r, ok := retiredTags[m.Meta.Key]; ok {
 				if sw, ok := s.tags.(tagSwapper); ok {
 					if err := sw.SwapToolTag(ctx, path, r.from, r.to); err != nil {

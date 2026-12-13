@@ -27,6 +27,14 @@ func TestFixedConnector(t *testing.T) {
 			t.Fatal("admin-only default")
 		}
 	}
+	for _, scopes := range [][]string{nil, {"http.mount"}, {"http.mount.public"}} {
+		manifest := wickplugin.Manifest{Module: m, HostScopes: scopes}
+		if manifest.ValidateHostAccess() == nil {
+			t.Fatalf("accepted incomplete mount scopes %v", scopes)
+		}
+	}
+	wickplugin.DeclareHostAccess([]string{wickplugin.ScopeHostHTTPMount, wickplugin.ScopeHostHTTPMountPublic}, nil)
+	t.Cleanup(func() { wickplugin.DeclareHostAccess(nil, nil) })
 	if _, err := wickplugin.BuildSelfManifest(m, ""); err != nil {
 		t.Fatal(err)
 	}

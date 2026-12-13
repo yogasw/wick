@@ -33,6 +33,8 @@ const (
 	ScopeHostDBWrite          = "db.write"
 	ScopeHostEventsPublish    = "events.publish"
 	ScopeHostDatadir          = "datadir"
+	ScopeHostHTTPMount        = "http.mount"
+	ScopeHostHTTPMountPublic  = "http.mount.public"
 	ScopeHostNetListen        = "net.listen"
 )
 
@@ -98,6 +100,8 @@ var HostScopes = []HostScope{
 	{Name: ScopeHostDBWrite, Label: "Write wick database", Description: "Run SQL that changes the declared tables.", Destructive: true, Resource: HostResourceDB},
 	{Name: ScopeHostEventsPublish, Label: "Wake watches", Description: "Publish an event under its own key; watches subscribed to it with wake_on run right away, as their owners.", DefaultAllow: true},
 	{Name: ScopeHostDatadir, Label: "Keep a data folder", Description: "Store files in its own persistent data folder.", DefaultAllow: true, Declarative: true},
+	{Name: ScopeHostHTTPMount, Label: "Mount connector pages", Description: "Serve connector pages and scripts on the Wick origin for signed-in users and token clients.", Sensitive: true},
+	{Name: ScopeHostHTTPMountPublic, Label: "Publish connector pages", Description: "Also serve public routes without Wick login. Requires http.mount.", Sensitive: true},
 	{Name: ScopeHostNetListen, Label: "Open a local port", Description: "Listen on a local network port.", DefaultAllow: true, Declarative: true},
 }
 
@@ -302,6 +306,20 @@ func (m Manifest) ValidateHostAccess() error {
 			return fmt.Errorf("host_scopes: scope %q listed twice", s)
 		}
 		seen[s] = true
+	}
+	for route, auth := range m.Module.HTTPRoutes {
+		if !m.Module.Meta.Fixed || !seen[ScopeHostHTTPMount] {
+			return fmt.Errorf("route %q requires a fixed connector and http.mount", route)
+		}
+		switch auth {
+		case "session", "token":
+		case "public":
+			if !seen[ScopeHostHTTPMountPublic] {
+				return fmt.Errorf("route %q requires http.mount.public", route)
+			}
+		default:
+			return fmt.Errorf("invalid authentication for route %q", route)
+		}
 	}
 	res := m.HostResources
 	if res == nil {

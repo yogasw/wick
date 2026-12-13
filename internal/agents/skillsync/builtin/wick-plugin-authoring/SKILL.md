@@ -143,6 +143,8 @@ Any kind can call wick: users, sessions, tickets, config, another connector's op
 | `db.write` | `Query` with `write=true` (destructive) | **OFF** | `db` |
 | `events.publish` | `Invoke` method `events.publish` (wakes `wake_on` watches) | allow | – |
 | `datadir` | none (declarative) | allow | – |
+| `http.mount` | Serve fixed connector pages and scripts on the Wick origin with session or token authentication (sensitive) | **OFF** | – |
+| `http.mount.public` | Allow unauthenticated connector routes in addition to `http.mount` (sensitive) | **OFF** | – |
 | `net.listen` | none (declarative) | allow | – |
 
 `Invoke` calls a method by name under that method's scope. A plugin's own config needs no scope; `wick_pat` is never readable.

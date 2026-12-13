@@ -8,6 +8,11 @@ additional plugin to install.
 ## Automatic Wick mount
 
 Install or upgrade this connector on a Wick host with connector HTTP support.
+In Plugins → Host access, an admin must allow `http.mount` for private pages
+and the CLI. Additionally allow `http.mount.public` for recipient links.
+Both are off by default. Grants persist across remounts and can be revoked.
+Default tags are Connector and Platform. Check existing instance tags when
+upgrading because Wick preserves prior assignments, including System.
 Leave Origin blank and set Wick's public HTTPS URL. Open
 `/c/secure_exchange/` or follow a receipt from MCP. The host checks
 the current plugin, connector type, instance and route on each request.

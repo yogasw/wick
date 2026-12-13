@@ -8,6 +8,7 @@ import (
 	connplugin "github.com/yogasw/wick/internal/connectors/plugin"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/login"
+	"github.com/yogasw/wick/internal/services/plugin/hostapi"
 	"github.com/yogasw/wick/pkg/connector"
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 	"github.com/yogasw/wick/pkg/tool"
@@ -23,7 +24,7 @@ type mountState interface{ EnabledErr(string) (bool, error) }
 
 // Resolve both the route and worker on every request. Never bind a plugin
 // binary or closure into the process-wide ServeMux.
-func connectorHTTP(s mountedConnectors, store mountState, get connplugin.ConnGetter, gate func(http.Handler) http.Handler, tags func(context.Context, string) []string) http.Handler {
+func connectorHTTP(s mountedConnectors, store mountState, get connplugin.ConnGetter, gate func(http.Handler) http.Handler, tags func(context.Context, string) []string, allowed func(context.Context, string, bool) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("key")
 		path := strings.TrimPrefix(r.URL.Path, "/c/"+key)
@@ -36,6 +37,10 @@ func connectorHTTP(s mountedConnectors, store mountState, get connplugin.ConnGet
 		enabled, err := store.EnabledErr(key)
 		if err != nil || !enabled {
 			http.NotFound(w, r)
+			return
+		}
+		if !allowed(r.Context(), key, auth == "public") {
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		rows, err := s.ListByKey(r.Context(), key)
@@ -85,11 +90,25 @@ func connectorHTTP(s mountedConnectors, store mountState, get connplugin.ConnGet
 				w.WriteHeader(401)
 				return
 			}
-			forward(u.ID, u.IsAdmin())
+			forward(u.ID, u.IsAdmin)
 		case "public":
 			forward("", false)
 		default:
 			http.NotFound(w, r)
 		}
 	})
+}
+
+func (h *hostAPI) allowConnectorHTTP(ctx context.Context, key string, public bool) bool {
+	if h == nil || h.admin == nil || h.admin.Perms == nil || h.admin.Plugins == nil || (h.bridge != nil && h.bridge.Revoked(key)) {
+		return false
+	}
+	p, ok := h.admin.Plugins.Plugin(key)
+	if !ok || p.Kind != wickplugin.KindConnector {
+		return false
+	}
+	allowed := func(scope string) bool {
+		return h.admin.Perms.Decide(ctx, p, scope, "").Status == hostapi.StatusAllowed
+	}
+	return allowed(wickplugin.ScopeHostHTTPMount) && (!public || allowed(wickplugin.ScopeHostHTTPMountPublic))
 }

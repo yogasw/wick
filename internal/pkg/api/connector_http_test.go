@@ -9,6 +9,7 @@ import (
 	connplugin "github.com/yogasw/wick/internal/connectors/plugin"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/login"
+	"github.com/yogasw/wick/internal/services/plugin/hostapi"
 	"github.com/yogasw/wick/pkg/connector"
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 )
@@ -35,8 +36,25 @@ func (f *mountFixture) ForwardHTTP(w http.ResponseWriter, r *http.Request, path,
 }
 func TestConnectorRemount(t *testing.T) {
 	f := &mountFixture{enabled: true, visible: true, version: "v1"}
+	perms := hostapi.NewPermissions(hostapi.NewMemoryPermissionStore())
+	dir := hostapi.NewManifestDirectory(func(kind string) ([]wickplugin.Manifest, error) {
+		if kind != wickplugin.KindConnector {
+			return nil, nil
+		}
+		m, _ := f.Module("demo")
+		m.Meta.Key = "demo"
+		return []wickplugin.Manifest{{Module: m, HostScopes: []string{"http.mount", "http.mount.public"}}}, nil
+	})
+	dir.Reload(t.Context())
+	host := &hostAPI{admin: &hostapi.Admin{Plugins: dir, Perms: perms}}
+	grant := func(scope string, allowed bool) {
+		t.Helper()
+		if err := perms.Set(t.Context(), "demo", scope, "", allowed, "admin"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	mux := http.NewServeMux()
-	mux.Handle("/c/{key}/", connectorHTTP(f, f, func(string) (*connplugin.Lease, error) { worker := *f; return &connplugin.Lease{Conn: &worker}, nil }, func(h http.Handler) http.Handler { return h }, func(context.Context, string) []string { return nil }))
+	mux.Handle("/c/{key}/", connectorHTTP(f, f, func(string) (*connplugin.Lease, error) { worker := *f; return &connplugin.Lease{Conn: &worker}, nil }, func(h http.Handler) http.Handler { return h }, func(context.Context, string) []string { return nil }, host.allowConnectorHTTP))
 	check := func(path string, code int, body string) {
 		t.Helper()
 		method := "GET"
@@ -53,7 +71,11 @@ func TestConnectorRemount(t *testing.T) {
 	}
 	check("page", 404, "")
 	f.installed = true
+	check("page", 403, "")
+	grant("http.mount", true)
 	check("page", 200, "v1alice")
+	check("open", 403, "")
+	grant("http.mount.public", true)
 	check("cli", 401, "")
 	check("unknown", 404, "")
 	f.visible = false
@@ -73,4 +95,12 @@ func TestConnectorRemount(t *testing.T) {
 	f.installed = true
 	f.version = "v3"
 	check("page", 200, "v3alice")
+	check("open", 200, "v3")
+	grant("http.mount.public", false)
+	check("open", 403, "")
+	check("page", 200, "v3alice")
+	grant("http.mount.public", true)
+	grant("http.mount", false)
+	check("open", 403, "")
+	check("page", 403, "")
 }

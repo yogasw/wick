@@ -23,7 +23,7 @@ func mounted(w http.ResponseWriter, r *http.Request) {
 	}
 	mux := http.NewServeMux()
 	s.Register(mux, func(next http.Handler) http.Handler { return next }, identity, identity)
-	r.URL.Path = base + r.URL.Path
+	r.URL.Path = base + strings.Replace(r.URL.Path, "/open/static/", "/static/", 1)
 	mux.ServeHTTP(w, r)
 }
 
