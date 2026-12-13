@@ -163,3 +163,20 @@ func TestBrowserCanIssueAPIGrant(t *testing.T) {
 		t.Fatalf("API receive failed: HTTP %d", got.Code)
 	}
 }
+
+func TestRecipientPageVersionsAssets(t *testing.T) {
+	_, h := setup(t)
+	res := httptest.NewRecorder()
+	h.ServeHTTP(res, httptest.NewRequest("GET", "/exchange/open", nil))
+	for _, asset := range []string{"app.js", "app.css"} {
+		path := "/exchange/static/" + asset + "?v=" + assetVersion
+		if !strings.Contains(res.Body.String(), path) {
+			t.Fatalf("page omits versioned URL for %s", asset)
+		}
+		file := httptest.NewRecorder()
+		h.ServeHTTP(file, httptest.NewRequest("GET", path, nil))
+		if file.Code != 200 {
+			t.Fatalf("versioned asset %s returned HTTP %d", asset, file.Code)
+		}
+	}
+}

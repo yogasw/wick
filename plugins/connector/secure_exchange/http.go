@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"html/template"
 	"io"
@@ -20,6 +22,17 @@ import (
 //go:embed static page.html
 var assets embed.FS
 var page = template.Must(template.ParseFS(assets, "page.html"))
+var assetVersion = func() string {
+	hash := sha256.New()
+	for _, name := range []string{"static/app.css", "static/app.js"} {
+		data, err := assets.ReadFile(name)
+		if err != nil {
+			panic(err)
+		}
+		_, _ = hash.Write(data)
+	}
+	return hex.EncodeToString(hash.Sum(nil))[:16]
+}()
 
 type principal func(*http.Request) string
 
@@ -47,7 +60,7 @@ func render(w http.ResponseWriter, r *http.Request) {
 	if root == mount && r.URL.Path == base+"/open" {
 		assetsBase += "/open"
 	}
-	_ = page.Execute(w, struct{ Base, Assets string }{root, assetsBase})
+	_ = page.Execute(w, struct{ Base, Assets, Version string }{root, assetsBase, assetVersion})
 }
 
 func private(w http.ResponseWriter) {

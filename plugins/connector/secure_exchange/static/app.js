@@ -45,23 +45,30 @@ async function request(op, body, extra = {}) {
   if (guest) headers["X-Exchange-Share"] = share;
   if (info?.key && ["send", "take"].includes(op))
     headers["X-Exchange-Key"] = info.key;
-  const res = await fetch(base + (guest ? "/public" : "/browser"), {
-    method: "POST",
-    headers: base.startsWith("/c/")
-      ? Object.fromEntries(
-          Object.entries(headers).map(([k, v]) => [
-            k.replace(/^X-/, "X-Connector-"),
-            v,
-          ]),
-        )
-      : headers,
-    body,
-    // An ingress gateway may need its own cookie on the same origin.
-    // Wick still authenticates this public route with the exchange grant.
-    credentials: "same-origin",
-    redirect: "error",
-    cache: "no-store",
-  });
+  let res;
+  try {
+    res = await fetch(base + (guest ? "/public" : "/browser"), {
+      method: "POST",
+      headers: base.startsWith("/c/")
+        ? Object.fromEntries(
+            Object.entries(headers).map(([k, v]) => [
+              k.replace(/^X-/, "X-Connector-"),
+              v,
+            ]),
+          )
+        : headers,
+      body,
+      // An ingress gateway may need its own cookie on the same origin.
+      // Wick still authenticates this public route with the exchange grant.
+      credentials: "same-origin",
+      redirect: "manual",
+      cache: "no-store",
+    });
+  } catch {
+    throw new Error("Tidak bisa menghubungi API Secure Exchange. Coba muat ulang halaman.");
+  }
+  if (res.type === "opaqueredirect" || res.redirected || (res.status >= 300 && res.status < 400))
+    throw new Error("Akses ke API dialihkan. Masuk kembali ke akses domain Wick, lalu buka ulang tautannya.");
   if (!res.ok)
     throw new Error(
       {
