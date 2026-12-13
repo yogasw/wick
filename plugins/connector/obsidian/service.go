@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path"
 	"regexp"
 	"sort"
@@ -252,4 +253,165 @@ func findLine(name, content, query string) (searchMatch, bool) {
 		return searchMatch{Path: name, Line: index + 1, Snippet: string(chars[start:end])}, true
 	}
 	return searchMatch{}, false
+}
+
+type noteListResult struct {
+	Branch     string   `json:"branch"`
+	Notes      []string `json:"notes"`
+	Folders    []string `json:"folders"`
+	NextOffset int      `json:"next_offset,omitempty"`
+}
+
+func (v vault) list(ctx context.Context, folder string, offset int) (noteListResult, error) {
+	if offset < 0 || (folder != "" && !validNotePath(folder)) {
+		return noteListResult{}, errors.New("invalid folder or offset")
+	}
+	branch, err := v.resolveBranch(ctx)
+	if err != nil {
+		return noteListResult{}, err
+	}
+	entries, err := v.tree(ctx, branch)
+	if err != nil {
+		return noteListResult{}, err
+	}
+	prefix := path.Join(v.root, folder)
+	if prefix == "." {
+		prefix = ""
+	}
+	if prefix != "" {
+		prefix += "/"
+	}
+	all := make([]string, 0)
+	folders := map[string]struct{}{}
+	for _, entry := range entries {
+		relative, ok := strings.CutPrefix(entry.Path, path.Join(v.root)+"/")
+		if v.root == "" {
+			relative, ok = entry.Path, true
+		}
+		if !ok || !validNotePath(relative) {
+			continue
+		}
+		parts := strings.Split(relative, "/")
+		for i := 1; i < len(parts); i++ {
+			folders[strings.Join(parts[:i], "/")] = struct{}{}
+		}
+		if entry.isMarkdown() && (folder == "" || strings.HasPrefix(relative, folder+"/")) {
+			all = append(all, relative)
+		}
+	}
+	sort.Strings(all)
+	result := noteListResult{Branch: branch, Notes: []string{}, Folders: []string{}}
+	for f := range folders {
+		if folder == "" || strings.HasPrefix(f, folder+"/") {
+			result.Folders = append(result.Folders, f)
+		}
+	}
+	sort.Strings(result.Folders)
+	if offset >= len(all) {
+		return result, nil
+	}
+	end := min(offset+100, len(all))
+	result.Notes = all[offset:end]
+	if end < len(all) {
+		result.NextOffset = end
+	}
+	return result, nil
+}
+
+func (v vault) read(ctx context.Context, name string) (dailyNote, error) {
+	entry, branch, err := v.findNote(ctx, name)
+	if err != nil {
+		return dailyNote{}, err
+	}
+	content, err := v.blob(ctx, entry)
+	return dailyNote{Path: name, Branch: branch, Exists: true, Content: content}, err
+}
+
+func (v vault) findNote(ctx context.Context, name string) (treeEntry, string, error) {
+	if !validNotePath(name) || !strings.EqualFold(path.Ext(name), ".md") {
+		return treeEntry{}, "", errors.New("note path must be a visible Markdown file")
+	}
+	branch, err := v.resolveBranch(ctx)
+	if err != nil {
+		return treeEntry{}, "", err
+	}
+	entries, err := v.tree(ctx, branch)
+	if err != nil {
+		return treeEntry{}, "", err
+	}
+	full := path.Join(v.root, name)
+	for _, e := range entries {
+		if e.Path == full && e.isMarkdown() {
+			return e, branch, nil
+		}
+	}
+	return treeEntry{}, "", apiError(http.StatusNotFound)
+}
+
+func (v vault) create(ctx context.Context, name, content string) (appendResult, error) {
+	if !validNotePath(name) || !strings.EqualFold(path.Ext(name), ".md") || len(content) > maxNoteBytes {
+		return appendResult{}, errors.New("provide a valid Markdown path and content up to 256 KiB")
+	}
+	branch, err := v.resolveBranch(ctx)
+	if err != nil {
+		return appendResult{}, err
+	}
+	entries, err := v.tree(ctx, branch)
+	if err != nil {
+		return appendResult{}, err
+	}
+	full := path.Join(v.root, name)
+	for _, e := range entries {
+		if e.Path == full {
+			return appendResult{}, errors.New("note already exists")
+		}
+	}
+	sha, err := v.write(ctx, full, writeRequest{Message: "Create Obsidian note", Content: base64.StdEncoding.EncodeToString([]byte(content)), Branch: branch})
+	return appendResult{Path: name, Branch: branch, Commit: sha, Created: true}, err
+}
+
+func (v vault) update(ctx context.Context, name, content string) (appendResult, error) {
+	if len(content) > maxNoteBytes {
+		return appendResult{}, errors.New("note exceeds 256 KiB")
+	}
+	entry, branch, err := v.findNote(ctx, name)
+	if err != nil {
+		return appendResult{}, err
+	}
+	sha, err := v.write(ctx, path.Join(v.root, name), writeRequest{Message: "Update Obsidian note", Content: base64.StdEncoding.EncodeToString([]byte(content)), Branch: branch, SHA: entry.SHA})
+	return appendResult{Path: name, Branch: branch, Commit: sha}, err
+}
+
+func (v vault) move(ctx context.Context, source, destination string) (appendResult, error) {
+	note, err := v.read(ctx, source)
+	if err != nil {
+		return appendResult{}, err
+	}
+	created, err := v.create(ctx, destination, note.Content)
+	if err != nil {
+		return appendResult{}, err
+	}
+	removed, err := v.remove(ctx, source)
+	if err != nil {
+		return appendResult{}, err
+	}
+	return appendResult{Path: destination, Branch: removed.Branch, Commit: removed.Commit, Created: created.Created}, nil
+}
+
+func (v vault) remove(ctx context.Context, name string) (appendResult, error) {
+	entry, branch, err := v.findNote(ctx, name)
+	if err != nil {
+		return appendResult{}, err
+	}
+	var result struct {
+		Commit struct {
+			SHA string `json:"sha"`
+		}
+	}
+	segments := strings.Split(path.Join(v.root, name), "/")
+	for i := range segments {
+		segments[i] = url.PathEscape(segments[i])
+	}
+	err = v.request(ctx, http.MethodDelete, "/contents/"+strings.Join(segments, "/"), map[string]string{"message": "Delete Obsidian note", "sha": entry.SHA, "branch": branch}, &result, 1<<20)
+	return appendResult{Path: name, Branch: branch, Commit: result.Commit.SHA}, err
 }

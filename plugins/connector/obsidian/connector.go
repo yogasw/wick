@@ -28,6 +28,25 @@ type appendInput struct {
 	Content string `wick:"required;textarea;desc=Markdown to append. Example: - [ ] Buy groceries"`
 }
 
+type listInput struct {
+	Prefix string `wick:"desc=Optional folder prefix relative to the configured vault."`
+	Offset int    `wick:"desc=Start at this result index."`
+}
+
+type notePathInput struct {
+	Path string `wick:"required;desc=Vault-relative Markdown note path, including .md."`
+}
+
+type writeNoteInput struct {
+	Path    string `wick:"required;desc=Vault-relative Markdown note path, including .md."`
+	Content string `wick:"required;textarea;desc=Full Markdown content to create or replace."`
+}
+
+type moveNoteInput struct {
+	Path        string `wick:"required;desc=Existing vault-relative Markdown path."`
+	Destination string `wick:"required;desc=New vault-relative Markdown path."`
+}
+
 type searchInput struct {
 	Query  string `wick:"required;desc=Case-insensitive plain text to find in Markdown notes."`
 	Offset int    `wick:"desc=Start at this note index. Continue with next_offset when present."`
@@ -46,6 +65,12 @@ func Module() connector.Module {
 			connector.Cat("Vault", "Obsidian notes",
 				connector.Op("daily", "Open today's daily note", "Read today's Markdown note from the configured vault.", struct{}{}, daily, wickdocs.Docs{}),
 				connector.Op("search", "Search the vault", "Find plain text in Markdown notes. Follow next_offset to continue a large vault search.", searchInput{}, search, wickdocs.Docs{}),
+				connector.Op("list_notes", "List vault notes and folders", "List note paths and inferred folders from the repository tree.", listInput{}, listNotes, wickdocs.Docs{}),
+				connector.Op("read_note", "Read a note", "Read a Markdown note by its vault-relative path.", notePathInput{}, readNote, wickdocs.Docs{}),
+				connector.OpDestructive("create_note", "Create a note", "Create a new Markdown note. Fails if the path already exists.", writeNoteInput{}, createNote, wickdocs.Docs{}),
+				connector.OpDestructive("update_note", "Replace a note", "Replace the full contents of an existing Markdown note.", writeNoteInput{}, updateNote, wickdocs.Docs{}),
+				connector.OpDestructive("move_note", "Move or rename a note", "Move a note to another path in the same vault.", moveNoteInput{}, moveNote, wickdocs.Docs{}),
+				connector.OpDestructive("delete_note", "Delete a note", "Delete an existing Markdown note.", notePathInput{}, deleteNote, wickdocs.Docs{}),
 				connector.OpDestructive("daily_append", "Append to today's daily note", "Append Markdown and commit it to GitHub. Creates today's note if absent.", appendInput{}, dailyAppend, wickdocs.Docs{})),
 			connector.Cat("Obsidian CLI", "Run native commands in the Obsidian desktop session on this Wick host",
 				connector.Op("cli_help", "List native Obsidian commands", "Get the command help from the installed Obsidian CLI.", struct{}{}, cliHelp, wickdocs.Docs{}),
@@ -89,6 +114,54 @@ func health(c *connector.Ctx) ([]connector.OpHealth, error) {
 		return nil, err
 	}
 	return []connector.OpHealth{{Key: "daily", OK: true}, {Key: "search", OK: true}}, nil
+}
+
+func listNotes(c *connector.Ctx) (any, error) {
+	v, err := openVault(c)
+	if err != nil {
+		return nil, err
+	}
+	return v.list(c.Context(), c.Input("prefix"), c.InputInt("offset"))
+}
+
+func readNote(c *connector.Ctx) (any, error) {
+	v, err := openVault(c)
+	if err != nil {
+		return nil, err
+	}
+	return v.read(c.Context(), c.Input("path"))
+}
+
+func createNote(c *connector.Ctx) (any, error) {
+	v, err := openVault(c)
+	if err != nil {
+		return nil, err
+	}
+	return v.create(c.Context(), c.Input("path"), c.Input("content"))
+}
+
+func updateNote(c *connector.Ctx) (any, error) {
+	v, err := openVault(c)
+	if err != nil {
+		return nil, err
+	}
+	return v.update(c.Context(), c.Input("path"), c.Input("content"))
+}
+
+func moveNote(c *connector.Ctx) (any, error) {
+	v, err := openVault(c)
+	if err != nil {
+		return nil, err
+	}
+	return v.move(c.Context(), c.Input("path"), c.Input("destination"))
+}
+
+func deleteNote(c *connector.Ctx) (any, error) {
+	v, err := openVault(c)
+	if err != nil {
+		return nil, err
+	}
+	return v.remove(c.Context(), c.Input("path"))
 }
 
 func daily(c *connector.Ctx) (any, error) {

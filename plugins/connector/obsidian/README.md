@@ -78,6 +78,10 @@ version. GitHub sync follows the setup of the desktop vault.
 Use `folder_create` with `{"path":"Projects/2027"}` to create a vault folder.
 Use native file move, rename, and property commands to organize notes.
 
-## Obsidian skills reference
-
-For agent guidance on Obsidian-flavored Markdown, Bases, JSON Canvas, and the Obsidian CLI, see [Obsidian Skills](https://github.com/obsidianmd/obsidian-skills).
+The GitHub vault mode also provides paginated `list_notes` (with inferred
+folders), `read_note`, `create_note`, `update_note`, `move_note`, and
+`delete_note`. These operations cover Markdown files and the text metadata
+Obsidian stores in frontmatter. Use native `cli` for installed-app features
+and commands that depend on plugins, workspace state, Canvas, Bases, or the
+Obsidian developer API. The CLI operation forwards arbitrary native commands,
+subject to the installed CLI's own capabilities.
