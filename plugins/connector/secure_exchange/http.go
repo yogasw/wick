@@ -38,7 +38,7 @@ type principal func(*http.Request) string
 
 // Register serves an isolated page, without analytics, third-party assets or
 // the Wick shell. Public GETs never disclose metadata or redeem a link.
-func (s *Service) Register(mux *http.ServeMux, gate func(http.Handler) http.Handler, session, pat principal) {
+func (s *Service) Register(mux *http.ServeMux, gate func(http.Handler) http.Handler, session principal) {
 	mux.Handle("GET /exchange/{$}", gate(http.HandlerFunc(render)))
 	mux.HandleFunc("GET /exchange/open", render)
 	for _, file := range []string{"app.css", "app.js"} {
@@ -47,7 +47,6 @@ func (s *Service) Register(mux *http.ServeMux, gate func(http.Handler) http.Hand
 		})
 	}
 	mux.Handle("POST /exchange/browser", gate(s.endpoint(session, true)))
-	mux.Handle("POST /exchange/cli", s.endpoint(pat, false))
 	mux.Handle("POST /exchange/public", s.endpoint(nil, false))
 }
 
@@ -119,22 +118,8 @@ func (s *Service) endpoint(auth principal, browser bool) http.HandlerFunc {
 				return
 			}
 		}
-		if op == "create" {
-			dir := r.Header.Get("X-Exchange-Direction")
-			if dir == "share" && !browser {
-				w.WriteHeader(403)
-				return
-			}
-			p, err := s.create(r.Context(), owner, dir, r.Header.Get("X-Exchange-TTL"), r.Header.Get("X-Exchange-Repeat") == "true")
-			if err != nil {
-				w.WriteHeader(400)
-				return
-			}
-			respond(w, receiptAt(p, webBase(r)))
-			return
-		}
 		id := r.Header.Get("X-Exchange-ID")
-		if op == "grant_receive" {
+		if op == "grant_receive" || op == "grant_send" {
 			if !browser {
 				w.WriteHeader(http.StatusForbidden)
 				return
@@ -143,7 +128,13 @@ func (s *Service) endpoint(auth principal, browser bool) http.HandlerFunc {
 			if webBase(r) == mount {
 				root = mount
 			}
-			rec, err := s.grantReceive(r.Context(), owner, root, id)
+			var rec Receipt
+			var err error
+			if op == "grant_send" {
+				rec, err = s.grantUpload(r.Context(), owner, webBase(r), id)
+			} else {
+				rec, err = s.grantReceive(r.Context(), owner, root, id)
+			}
 			if err != nil {
 				w.WriteHeader(http.StatusNotFound)
 				return
@@ -205,7 +196,7 @@ func (s *Service) terminalGrant(w http.ResponseWriter, r *http.Request, op, toke
 		return
 	}
 	p, k, ok := s.load(r.Context(), r.Header.Get("X-Exchange-ID"))
-	if ok && op == "send" && p.Direction == "to_browser" && k.Share != "" && !p.Ready && matches(token, k.Write) {
+	if ok && op == "send" && p.Direction == "to_browser" && (k.TerminalWrite || k.Share != "") && !p.Ready && matches(token, k.Write) {
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 		s.withSlot(w, func() { s.upload(w, r, p, k) })
 		return

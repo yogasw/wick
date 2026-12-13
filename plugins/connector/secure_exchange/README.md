@@ -8,16 +8,17 @@ additional plugin to install.
 ## Automatic Wick mount
 
 Install or upgrade this connector on a Wick host with connector HTTP support.
-In Plugins → Host access, an admin must allow `http.mount` for private pages
-and the CLI. Additionally allow `http.mount.public` for recipient links.
+In Plugins → Host access, an admin must allow `http.mount` for private pages.
+Additionally allow `http.mount.public` for recipient links and temporary API keys.
 Both are off by default. Approve individual method/path entries as well.
-For private transfers include the session page, JS, CSS, browser API and CLI.
+For private transfers include the session page, JS, CSS and browser API.
 For recipients include GET /open, its two assets and POST /public.
 New endpoints start blocked even after a plugin update. Grants persist across remounts and can be revoked.
 Default tags are Connector and Platform. Check existing instance tags when
 upgrading because Wick preserves prior assignments, including System.
-Leave Origin blank and set Wick's public HTTPS URL. Open
-`/c/secure_exchange/` or follow a receipt from MCP. The host checks
+Leave Origin blank and set Wick's public HTTPS URL. Create an exchange
+using the authenticated connector operation, then follow its receipt. The
+web page cannot create exchanges. It only acts on existing receipts. The host checks
 the current plugin, connector type, instance and route on each request.
 After hot reload, disabling, enabling or replacing the plugin requires no
 Wick restart. Existing ingress login policies still apply to recipient links.
@@ -59,11 +60,15 @@ object for terminal transfers. The object contains the API URL, action and
 one-transfer key. `status` shows readiness and does not return the key.
 Send file contents and custom passwords directly to the transfer API.
 
-For an incoming exchange created on the web, select **Buat kunci ambil API**
+For an incoming exchange, select **Generate API read key**
 after uploading to generate a URL, receipt ID and temporary key. The copied
-API JSON can be used directly without a Wick connector or a PAT.
-For an authenticated Wick AI client, copy the AI prompt instead. It contains the receipt ID and handling instructions. An
-authenticated MCP client on the same account can call `grant_receive` to
+API JSON can be used directly with only the temporary key.
+For an exchange waiting for an upload, use **Generate API upload key**
+to authorize the sender. The received content remains accessible to the
+signed-in owner through the browser.
+For an authenticated Wick AI client, copy the AI prompt instead. It contains
+the receipt ID and handling instructions. An MCP client on the same account
+can call `grant_receive` to
 get or rotate the terminal read key, then write the payload directly to a
 private file via the helper. The prompt contains no payload or key.
 Explicitly choose the destination before configuring a production secret,
@@ -101,9 +106,7 @@ sets the byte count in `X-Connector-Password-Bytes`. Store the password in a
 0600 file and remove the credential files when the transfer is done.
 
 Temporary uploads on Wick are limited to a 64 KiB request body, including
-any custom password. Browser uploads and the existing account-authenticated
-terminal path still support files up to 50 MB. For old terminal workflows,
-omit `--transfer-key-file` and set `WICK_PAT_FILE` to the existing PAT file.
+any custom password. Signed-in browser uploads still support files up to 50 MB.
 
 ## Operational limits
 

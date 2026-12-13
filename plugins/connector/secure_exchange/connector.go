@@ -43,7 +43,6 @@ func Module() connector.Module {
 			"GET /open": "public", "POST /public": "public",
 			"GET /static/app.js": "session", "GET /static/app.css": "session",
 			"GET /open/static/app.js": "public", "GET /open/static/app.css": "public",
-			"POST /cli": "token",
 		},
 		HTTP:    http.HandlerFunc(mounted),
 		Configs: entity.StructToConfigs(Config{}),

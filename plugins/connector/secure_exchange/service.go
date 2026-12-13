@@ -68,6 +68,7 @@ type transferGrant struct {
 }
 
 type keys struct {
+	TerminalWrite                          bool
 	TerminalRead                           string
 	CustomPassword                         bool
 	ID, Write, Read, Share, Password, Name string
@@ -136,6 +137,7 @@ func (s *Service) createWithGrant(ctx context.Context, owner, dir, ttl string, r
 		switch dir {
 		case "to_browser":
 			grant.Action = "send"
+			k.TerminalWrite = true
 			grant.Key = k.Write
 			grant.PasswordMode = mode
 			grant.MaxUploadBytes = 64 << 10
@@ -266,6 +268,30 @@ func (s *Service) grantReceive(ctx context.Context, owner, origin, id string) (R
 	rec := receipt(p, origin)
 	root, _, _ := strings.Cut(rec.Link, "/#")
 	rec.Transfer = &transferGrant{URL: root + "/public", Action: "take", Key: k.TerminalRead}
+	return rec, nil
+}
+
+// grantUpload authorizes the awaiting owner to receive an API upload while
+// retaining the account-protected read path.
+func (s *Service) grantUpload(ctx context.Context, owner, root, id string) (Receipt, error) {
+	p, k, ok := s.find(ctx, id, owner, "")
+	if !ok || p.Direction != "to_browser" || p.Ready {
+		return Receipt{}, errors.New("waiting transfer unavailable")
+	}
+	k.Write = random()
+	k.TerminalWrite = true
+	envelope, err := s.seal(k)
+	if err != nil {
+		return Receipt{}, errors.New("cannot authorize transfer")
+	}
+	result := s.db.WithContext(ctx).Model(&Exchange{}).
+		Where("id = ? AND owner = ? AND envelope = ? AND ready = ? AND expires > ?", id, owner, p.Envelope, false, time.Now().UTC()).
+		Update("envelope", envelope)
+	if result.Error != nil || result.RowsAffected != 1 {
+		return Receipt{}, errors.New("transfer changed; check status and try again")
+	}
+	rec := receiptAt(p, root)
+	rec.Transfer = &transferGrant{URL: root + "/public", Action: "send", Key: k.Write, MaxUploadBytes: 64 << 10}
 	return rec, nil
 }
 

@@ -180,3 +180,50 @@ func TestRecipientPageVersionsAssets(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserCanGrantUploadWithoutPAT(t *testing.T) {
+	s, h := setup(t)
+	p, err := s.create(t.Context(), "a", "to_browser", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if call(h, "browser", "grant_send", p.ID, "", "", "b", nil).Code != 404 {
+		t.Fatal("nonowner obtained upload grant")
+	}
+	w := call(h, "browser", "grant_send", p.ID, "", "", "a", nil)
+	var rec Receipt
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &rec) != nil || rec.Transfer == nil || rec.Transfer.Action != "send" {
+		t.Fatalf("invalid upload grant: HTTP %d", w.Code)
+	}
+	if call(h, "public", "send", p.ID, rec.Transfer.Key, "", "", []byte("from terminal")).Code != 204 {
+		t.Fatal("API upload failed")
+	}
+	writer := inspect(t, h, "browser", p.ID)
+	got := call(h, "browser", "take", p.ID, writer.Key, "", "a", nil)
+	if got.Code != 200 || got.Body.String() != "from terminal" {
+		t.Fatalf("browser read failed: HTTP %d", got.Code)
+	}
+}
+
+func TestBrowserCannotCreateExchange(t *testing.T) {
+	s, h := setup(t)
+	r := httptest.NewRequest("POST", "/exchange/browser", nil)
+	r.Header.Set("User", "a")
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	r.Header.Set("X-Exchange-Action", "create")
+	r.Header.Set("X-Exchange-Direction", "share")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code < 400 {
+		t.Fatalf("browser creation returned HTTP %d", w.Code)
+	}
+	var rows int64
+	if err := s.db.Model(&Exchange{}).Count(&rows).Error; err != nil || rows != 0 {
+		t.Fatalf("browser created a record: count %d, err %v", rows, err)
+	}
+	page := httptest.NewRecorder()
+	h.ServeHTTP(page, httptest.NewRequest("GET", "/exchange/", nil))
+	if page.Code != 200 || strings.Contains(page.Body.String(), "data-mode=") {
+		t.Fatal("owner page still presents creation controls")
+	}
+}

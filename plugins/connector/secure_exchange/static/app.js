@@ -65,41 +65,41 @@ async function request(op, body, extra = {}) {
       cache: "no-store",
     });
   } catch {
-    throw new Error("Tidak bisa menghubungi API Secure Exchange. Coba muat ulang halaman.");
+    throw new Error("Could not reach Secure Exchange. Reload the page and try again.");
   }
   if (res.type === "opaqueredirect" || res.redirected || (res.status >= 300 && res.status < 400))
-    throw new Error("Akses ke API dialihkan. Masuk kembali ke akses domain Wick, lalu buka ulang tautannya.");
+    throw new Error("The API request was redirected. Sign in to the Wick domain and reopen this link.");
   if (!res.ok)
     throw new Error(
       {
-        400: "Periksa pengaturan dan batas kiriman aktif.",
-        401: "Sesi berakhir. Muat ulang untuk masuk lagi ke Wick.",
-        403: "Kata sandi salah atau akses ditolak.",
-        404: "Kiriman sudah diambil, kedaluwarsa, atau tidak tersedia.",
-        409: "Kiriman berubah. Muat ulang halaman.",
-        410: "Kiriman ini sudah diambil.",
-        413: "Ukuran maksimal 50 MB.",
-        429: "Server sibuk. Coba lagi sebentar.",
-      }[res.status] || "Transfer gagal. Periksa koneksi dan coba lagi.",
+        400: "Check your settings and active transfer limit.",
+        401: "Your session expired. Reload to sign in again.",
+        403: "Incorrect password or access denied.",
+        404: "This transfer is unavailable, expired, or already opened.",
+        409: "The transfer changed. Reload the page.",
+        410: "This transfer has already been opened.",
+        413: "File size cannot exceed 50 MB.",
+        429: "The server is busy. Try again shortly.",
+      }[res.status] || "Transfer failed. Check your connection and try again.",
     );
   return res;
 }
 function countdown() {
   const seconds = Math.ceil((Date.parse(info.expires) - Date.now()) / 1000);
   if (seconds <= 0) {
-    finish("Waktu akses berakhir.");
+    finish("This transfer has expired.");
     return;
   }
   const duration =
     seconds >= 86400
-      ? Math.ceil(seconds / 86400) + " hari"
+      ? Math.ceil(seconds / 86400) + " days"
       : seconds >= 3600
-        ? Math.ceil(seconds / 3600) + " jam"
+        ? Math.ceil(seconds / 3600) + " hours"
         : Math.floor(seconds / 60) +
           ":" +
           String(seconds % 60).padStart(2, "0");
-  set("time", "Sisa " + duration);
-  el("time").title = new Date(info.expires).toLocaleString("id-ID");
+  set("time", "Expires in " + duration);
+  el("time").title = new Date(info.expires).toLocaleString("en");
 }
 function resetData() {
   if (objectURL) URL.revokeObjectURL(objectURL);
@@ -110,6 +110,7 @@ function resetData() {
   for (const field of ["input", "text", "pass", "unlock", "url", "api-url", "api-key"])
     el(field).value = "";
   show("api-access", false);
+  resetPasskeyVisibility();
   file = null;
   info = null;
   clearInterval(timer);
@@ -119,22 +120,17 @@ function finish(message) {
   resetData();
   for (const key of ["write", "read", "link", "command", "cancel", "time"])
     show(key, false);
-  show("new", !guest);
   set("title", message);
-  set("intro", "Data pratinjau sudah dibersihkan dari halaman ini.");
+  set("intro", "The preview was cleared from this page.");
   status("");
 }
-function command() {
-  show("command", !guest && info.direction !== "share");
+function transferActions() {
   const canReceive = !guest && info.direction === "to_shell" && info.ready;
+  const canSend = !guest && info.direction === "to_browser" && !info.ready;
+  show("command", canReceive || canSend);
   show("copy-prompt", canReceive);
-  show("create-api-key", canReceive);
-  set(
-    "code",
-    info.writer
-      ? "wick-exchange receive " + id + " ./kiriman.bin"
-      : "cat ./laporan.pdf | wick-exchange send " + id + " laporan.pdf",
-  );
+  show("create-api-key", canReceive || canSend);
+  set("create-api-key", canSend ? "Generate API upload key" : "Generate API read key");
 }
 async function refresh() {
   info = await (await request("info")).json();
@@ -142,89 +138,74 @@ async function refresh() {
   timer = setInterval(countdown, 1000);
   countdown();
   if (!info) return;
-  show("start", false);
-  show("options", false);
+  show("time");
   show("cancel", !guest);
-  show("new", !guest);
   const sharing = info.direction === "share";
-  set(
-    "note",
-    (info.once ? "Sekali baca" : "Baca berulang") +
-      " · " +
-      (sharing || guest ? "Via tautan" : "Hanya akunmu"),
-  );
-  command();
+  transferActions();
   status("");
   if (info.writer && info.ready) {
     show("write", false);
-    set("title", "Kiriman siap");
+    set("title", "Transfer ready");
     set("intro", info.name + " · " + bytes(info.size));
     if (info.public) {
       el("url").value = new URL(info.public, location.origin).href;
       show("link");
       status(
         info.locked
-          ? "Kirim kata sandi melalui saluran terpisah."
-          : "Bagikan hanya kepada penerima yang kamu percaya.",
+          ? "Send the password separately."
+          : "Share only with trusted recipients.",
       );
     } else {
-      status("Tanpa PAT, buat kunci ambil API atau salin prompt AI.");
+      status("Generate a read key or copy the AI prompt.");
       el("command").open = true;
     }
     return;
   }
   if (info.writer) {
-    set("title", sharing ? "Bagikan lewat tautan" : "Kirim ke terminal");
+    set("title", sharing ? "Share by link" : "Send to terminal");
     set(
       "intro",
       sharing
-        ? "Pilih file atau teks. Tautan acak dibuat setelah unggahan selesai."
-        : "Kirim langsung ke terminal Wick milikmu tanpa menempelkan isi ke chat.",
+        ? "Choose a file or text. The recipient link appears after upload."
+        : "Send to your Wick terminal without pasting the contents into chat.",
     );
     show("write");
     show("protect", sharing);
-    set("send", sharing ? "Buat tautan" : "Kirim ke terminal");
+    set("send", sharing ? "Create link" : "Send to terminal");
     return;
   }
   if (!info.ready) {
-    set("title", "Menunggu kiriman");
-    set("intro", "Kiriman muncul otomatis saat unggahan terminal selesai.");
+    set("title", "Waiting for an upload");
+    set("intro", "Generate an upload key to receive a transfer on this page.");
     el("command").open = true;
     poll = setTimeout(action(refresh), 3000);
     return;
   }
   show("command", false);
   show("read");
-  set("title", "Kiriman untukmu");
-  set(
-    "intro",
-    info.once
-      ? "Hanya bisa diambil sekali. Simpan file sebelum menutup halaman."
-      : "Kamu bisa membuka kembali kiriman sampai masa berlakunya habis.",
-  );
-  show("unlock", info.locked);
-  set(
-    "name",
-    info.name ||
-      (info.locked ? "Kiriman dengan kata sandi" : "Kiriman pribadi"),
-  );
-  set(
-    "meta",
-    bytes(info.size) + " · " + new Date(info.expires).toLocaleString("id-ID"),
-  );
-  set("open", info.once ? "Ambil sekali & buka" : "Buka kiriman");
+  show("read-form");
+  set("title", "You have a transfer");
+  set("intro", info.locked ? "Enter the password from the sender." : "Your transfer is ready to open.");
+  show("unlock-group", info.locked);
+  el("unlock").required = info.locked;
+  resetPasskeyVisibility();
+  show("read-rule", info.once);
+  set("name", info.name || (info.locked ? "Password-protected transfer" : "Private transfer"));
+  set("meta", bytes(info.size) + " · " + (guest ? "Link access" : "Wick account"));
+  set("policy", info.once ? "One-time access" : "Repeat access");
+  set("open", info.once ? "Open once" : "Open transfer");
 }
 function selectFile(files) {
   file = files.length === 1 ? files[0] : null;
   if (file && file.size > 50000000) file = null;
-  set("file-name", file?.name || "Pilih atau seret file ke sini");
+  set("file-name", file?.name || "Choose or drop a file");
   set(
     "size",
     file
-      ? bytes(file.size) + " · Klik untuk mengganti"
-      : "Satu file hingga 50 MB",
+      ? bytes(file.size) + " · Click to replace"
+      : "One file, up to 50 MB",
   );
-  status(file ? "" : "Pilih satu file maksimal 50 MB.", !file);
+  status(file ? "" : "Choose one file, up to 50 MB.", !file);
   el("send").disabled = !file;
 }
 function tab(text) {
@@ -239,43 +220,44 @@ function tab(text) {
 async function upload() {
   const content = textMode ? new Blob([el("text").value]) : file;
   if (!content || content.size > 50000000)
-    throw new Error("Pilih data maksimal 50 MB.");
+    throw new Error("Choose a payload of up to 50 MB.");
   const locked = info.direction === "share" && el("lock").checked;
   const password = new TextEncoder().encode(locked ? el("pass").value : "");
   if (locked && (el("pass").value.length < 10 || password.length > 72))
-    throw new Error("Gunakan minimal 10 karakter dan maksimal 72 byte.");
-  status("Mengirim " + bytes(content.size) + "…");
+    throw new Error("Use at least 10 characters and no more than 72 bytes.");
+  status("Uploading " + bytes(content.size) + "…");
   await request("send", new Blob([password, content]), {
-    "X-Exchange-Name": encodeURIComponent(textMode ? "pesan.txt" : file.name),
+    "X-Exchange-Name": encodeURIComponent(textMode ? "message.txt" : file.name),
     "X-Password-Bytes": String(password.length),
   });
   resetData();
   await refresh();
 }
 async function preview() {
-  status("Mengambil kiriman…");
+  status("Opening transfer…");
   const res = await request("take", el("unlock").value);
   const blob = await res.blob();
   const name = decodeURIComponent(
     res.headers.get("X-Connector-Exchange-Name") || res.headers.get("X-Exchange-Name") || "transfer.bin",
   );
   el("unlock").value = "";
-  show("unlock", false);
-  show("open", false);
+  resetPasskeyVisibility();
+  show("read-form", false);
   show("cancel", false);
   set("name", name);
-  set("title", "Kiriman diterima");
+  set("title", "Transfer opened");
   if (info.once) {
     clearInterval(timer);
-    set("time", "✓ Sudah diambil");
-    set("meta", bytes(blob.size) + " · Salinan lokal");
+    set("time", "Opened");
+    set("policy", "Opened");
+    set("meta", bytes(blob.size) + " · Local copy");
   }
-  set("close", "Tutup pratinjau");
+  set("close", "Close preview");
   set(
     "intro",
     info.once
-      ? "Tautan sekali baca sudah digunakan. Unduh sebelum menutup halaman."
-      : "Pratinjau hanya tersedia di halaman ini.",
+      ? "This one-time link has been used. Download the file before closing this page."
+      : "The preview is available on this page only.",
   );
   objectURL = URL.createObjectURL(blob);
   el("save").href = objectURL;
@@ -295,24 +277,10 @@ async function preview() {
     el("image").src = objectURL;
     el("image").onerror = () => {
       show("image", false);
-      status("Pratinjau tidak tersedia. Unduh file untuk membukanya.");
+      status("Preview unavailable. Download the file to view it.");
     };
     show("image");
-  } else status("Unduh file untuk membukanya di perangkatmu.");
-}
-for (const btn of document.querySelectorAll("[data-mode]")) {
-  btn.onclick = action(async () => {
-    const rec = await (
-      await request("create", null, {
-        "X-Exchange-Direction": btn.dataset.mode,
-        "X-Exchange-TTL": el("ttl").value,
-        "X-Exchange-Repeat": String(el("access").value === "repeat"),
-      })
-    ).json();
-    id = rec.id;
-    history.replaceState(null, "", rec.link);
-    await refresh();
-  });
+  } else status("Download the file to open it on your device.");
 }
 el("drop").onclick = () => el("input").click();
 el("input").onchange = (e) => selectFile(e.target.files);
@@ -334,83 +302,103 @@ el("text").oninput = () => {
 el("reveal").onclick = () => {
   const hidden = el("text").dataset.private !== "true";
   el("text").dataset.private = String(hidden);
-  set("reveal", hidden ? "Tampilkan teks" : "Sembunyikan teks");
+  set("reveal", hidden ? "Show text" : "Hide text");
 };
 el("lock").onchange = () => {
   show("pass", el("lock").checked);
   show("warning", !el("lock").checked);
 };
 el("send").onclick = action(upload);
-el("open").onclick = action(preview);
+function resetPasskeyVisibility() {
+  el("unlock").type = "password";
+  el("unlock-toggle").setAttribute("aria-pressed", "false");
+  set("unlock-toggle", "Show");
+}
+el("unlock-toggle").onclick = () => {
+  const reveal = el("unlock").type === "password";
+  el("unlock").type = reveal ? "text" : "password";
+  el("unlock-toggle").setAttribute("aria-pressed", String(reveal));
+  set("unlock-toggle", reveal ? "Hide" : "Show");
+};
+const redeem = action(async () => {
+  el("open").disabled = true;
+  try {
+    await preview();
+  } finally {
+    el("open").disabled = false;
+  }
+});
+el("read-form").onsubmit = (event) => {
+  event.preventDefault();
+  void redeem();
+};
 el("cancel").onclick = action(async () => {
   await request("cancel");
-  finish("Kiriman dibatalkan");
+  finish("Transfer canceled");
 });
-el("close").onclick = () => finish("Pratinjau ditutup");
+el("close").onclick = () => finish("Preview closed");
 el("create-api-key").onclick = action(async () => {
-  if (guest || info?.direction !== "to_shell" || !info.ready) return;
-  const { transfer } = await (await request("grant_receive")).json();
+  if (guest || !info) return;
+  const canSend = info.direction === "to_browser" && !info.ready;
+  const canReceive = info.direction === "to_shell" && info.ready;
+  if (!canSend && !canReceive) return;
+  const { transfer } = await (await request(canSend ? "grant_send" : "grant_receive")).json();
   el("api-url").value = new URL(transfer.url, location.origin).href;
   el("api-key").value = transfer.key;
+  el("api-key").dataset.action = transfer.action;
   show("api-access");
-  status("Kunci ambil siap. Membuat kunci baru membatalkan kunci sebelumnya.");
+  status("Your API key is ready. Generating a new key revokes the previous one.");
 });
 el("copy-api").onclick = action(async () => {
-  const key = el("api-key").value;
-  if (!key || guest) return;
+  const field = el("api-key");
+  if (!field.value || guest) return;
   const prefix = base.startsWith("/c/") ? "X-Connector-" : "X-";
   await navigator.clipboard.writeText(JSON.stringify({
     url: el("api-url").value,
     method: "POST",
     headers: {
-      [prefix + "Exchange-Action"]: "take",
+      [prefix + "Exchange-Action"]: field.dataset.action,
       [prefix + "Exchange-ID"]: id,
-      [prefix + "Exchange-Key"]: key,
+      [prefix + "Exchange-Key"]: field.value,
     },
   }, null, 2));
-  status("Detail API disalin. Bagikan hanya kepada penerima yang dipercaya.");
+  status("API details copied. Share them only with trusted recipients.");
 });
 el("copy-prompt").onclick = action(async () => {
   if (guest || info?.direction !== "to_shell" || !info.ready) return;
   const prompt = [
-    "Ambil kiriman dari connector Wick Secure Exchange.",
-    "ID kiriman: " + id,
-    "Gunakan grant_receive dari akun Wick ini dan jalankan wick-exchange receive dengan kunci sementara.",
-    "Simpan langsung ke file privat yang aku tentukan. Jika tujuan belum disebutkan, tanyakan dulu.",
-    "Jangan tampilkan isi file atau kunci di chat, stdout, atau log. Laporkan status saja.",
+    "Retrieve this transfer using the Wick Secure Exchange connector.",
+    "Transfer ID: " + id,
+    "Call grant_receive as this Wick account and run wick-exchange receive with the temporary key.",
+    "Save the payload directly to the private file I specify. Ask for a destination if I did not provide one.",
+    "Keep the contents and key out of chat, stdout, and logs. Report only the outcome.",
   ].join("\n");
   await navigator.clipboard.writeText(prompt);
-  status("Prompt AI disalin tanpa isi kiriman atau kunci.");
+  status("AI prompt copied without the contents or key.");
 });
 for (const [button, source] of [
   ["copy", "preview"],
-  ["copy-code", "code"],
   ["copy-link", "url"],
 ]) {
   el(button).onclick = action(async () => {
     await navigator.clipboard.writeText(
       el(source).value || el(source).textContent,
     );
-    status("Berhasil disalin.");
+    status("Copied.");
   });
 }
 window.addEventListener("pagehide", resetData);
 window.addEventListener("pageshow", (e) => {
   if (e.persisted) location.reload();
 });
-if (guest) {
-  set("title", "Buka kiriman");
-  set("intro", "Memeriksa tautan…");
-}
 if (
   id &&
   /^[a-f0-9]{64}$/.test(id) &&
   (!guest || /^[a-f0-9]{64}$/.test(share))
 ) {
+  set("intro", "Checking link…");
   action(refresh)();
-} else if (guest) {
-  finish("Tautan tidak lengkap");
 } else {
-  show("options");
-  show("start");
+  set("title", id ? "Incomplete link" : "No transfer selected");
+  set("intro", "Use the Secure Exchange connector in Wick or MCP to create a link.");
 }

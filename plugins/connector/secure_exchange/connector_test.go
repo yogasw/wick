@@ -19,7 +19,7 @@ func TestFixedConnector(t *testing.T) {
 	if !m.Meta.Fixed || m.Meta.Key != key || len(m.AllOps()) != 3 {
 		t.Fatal("expected one fixed connector with three operations")
 	}
-	if m.HTTP == nil || m.HTTPRoutes["GET /"] != "session" || m.HTTPRoutes["POST /cli"] != "token" || m.HTTPRoutes["GET /open"] != "public" {
+	if m.HTTP == nil || m.HTTPRoutes["GET /"] != "session" || m.HTTPRoutes["POST /cli"] != "" || m.HTTPRoutes["GET /open"] != "public" {
 		t.Fatal("invalid mount permissions")
 	}
 	for _, tag := range m.Meta.DefaultTags {
@@ -161,11 +161,7 @@ func TestWickLogin(t *testing.T) {
 			req.AddCookie(c)
 		}
 	}
-	if a.session(req) != "u1" || a.terminal(req) != "" {
+	if a.session(req) != "u1" {
 		t.Fatal("browser and CLI auth confused")
-	}
-	req.Header.Set("Authorization", "Bearer demo")
-	if a.terminal(req) != "u1" {
-		t.Fatal("missing CLI identity")
 	}
 }
