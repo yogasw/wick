@@ -70,6 +70,7 @@ var migratedModels = []any{
 	// Credential requests: values a person typed into a card for one
 	// session, encrypted, with a retention they picked.
 	&entity.CredentialRequest{},
+	&entity.Exchange{},
 	&entity.CodeModeRun{},
 	&entity.ConnectorAccount{},
 	&entity.ConnectorCredentialPolicy{},

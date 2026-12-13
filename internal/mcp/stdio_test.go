@@ -57,16 +57,16 @@ func TestDispatchLineToolsList(t *testing.T) {
 	if err := json.Unmarshal(got, &resp); err != nil {
 		t.Fatalf("unmarshal: %v\nbody=%s", err, got)
 	}
-	// 28 meta tools minus wick_request_access, which only shows where the
+	// 29 meta tools minus wick_request_access, which only shows where the
 	// session's project turned access requests on.
-	if len(resp.Result.Tools) != 27 {
-		t.Fatalf("tools count = %d, want 27", len(resp.Result.Tools))
+	if len(resp.Result.Tools) != 28 {
+		t.Fatalf("tools count = %d, want 28", len(resp.Result.Tools))
 	}
 	names := make([]string, len(resp.Result.Tools))
 	for i, tool := range resp.Result.Tools {
 		names[i] = tool.Name
 	}
-	for _, want := range []string{"wick_list", "wick_search", "wick_get", "wick_execute", "wick_info", "wick_encrypt", "wick_decrypt", "ask_user", "wick_list_providers"} {
+	for _, want := range []string{"wick_list", "wick_search", "wick_get", "wick_execute", "wick_info", "wick_exchange", "wick_encrypt", "wick_decrypt", "ask_user", "wick_list_providers"} {
 		found := false
 		for _, n := range names {
 			if n == want {

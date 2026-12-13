@@ -314,6 +314,20 @@ func MetaToolDescriptors() []ToolDescriptor {
 			},
 		},
 		{
+			Name: "wick_exchange",
+			Description: "Create a private Wick link or check readiness. to_shell: user uploads in browser. to_browser: shell uploads. " +
+				"share: user uploads and creates a separate bearer link in browser. Never pass content, passwords or keys to MCP. " +
+				"Use wick-exchange send ID NAME from stdin or wick-exchange receive ID PATH in the owner's authenticated shell.",
+			InputSchema: map[string]any{"type": "object", "additionalProperties": false, "required": []string{"action"},
+				"properties": map[string]any{
+					"action":    map[string]any{"type": "string", "enum": []string{"create", "status"}},
+					"id":        map[string]any{"type": "string", "description": "Receipt ID for status."},
+					"direction": map[string]any{"type": "string", "enum": []string{"to_browser", "to_shell", "share"}},
+					"ttl":       map[string]any{"type": "string", "enum": []string{"10m", "1h", "1d", "7d", "30d"}},
+					"repeat":    map[string]any{"type": "boolean", "description": "Allow repeated reads until expiration. Defaults to false."},
+				}},
+			Annotations: &ToolAnnotation{Title: "Secure Exchange", DestructiveHint: PtrBool(false)},
+		}, {
 			Name: "wick_encrypt",
 			Description: "Mint a wick_enc_ token from a plaintext value. " +
 				"This tool never runs the crypto over MCP — calling it returns a URL pointing " +

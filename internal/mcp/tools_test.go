@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yogasw/wick/internal/enc"
 	"github.com/yogasw/wick/internal/entity"
+	"github.com/yogasw/wick/internal/exchange"
 	"github.com/yogasw/wick/internal/login"
 	"github.com/yogasw/wick/internal/mcp/handlers"
 )
@@ -496,7 +498,7 @@ func TestAskUserDisabledReturnsError(t *testing.T) {
 func TestToolsListContainsAllExpectedTools(t *testing.T) {
 	want := []string{
 		"wick_list", "wick_search", "wick_get", "wick_execute", "wick_run_code",
-		"wick_info", "wick_encrypt", "wick_decrypt",
+		"wick_info", "wick_exchange", "wick_encrypt", "wick_decrypt",
 		"todo", "ask_user", "wick_list_providers",
 		"wick_skill_list", "wick_skill_sync",
 		"wick_session_info", "wick_set_title",
@@ -672,5 +674,35 @@ func TestRequestAccessToolOnlyWhereProjectTurnedItOn(t *testing.T) {
 	}
 	if !has(accessRequestTools(handlers.MetaToolDescriptors(), "sess-on")) {
 		t.Fatal("missing for a project that is on")
+	}
+}
+
+func TestExchangeReceiptOnly(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.AutoMigrate(&entity.Exchange{}); err != nil {
+		t.Fatal(err)
+	}
+	crypt, err := enc.New(strings.Repeat("12", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(nil).WithAppURL(func() string { return "https://wick.example" }).WithExchange(exchange.New(db, crypt))
+	ctx := login.WithUser(t.Context(), &entity.User{ID: "owner", Approved: true}, nil)
+	message := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wick_exchange","arguments":{"action":"create","direction":"to_shell","ttl":"7d"}}}`)
+	var response struct {
+		Result handlers.ToolCallResult `json:"result"`
+	}
+	if err := json.Unmarshal(h.dispatchLine(ctx, message), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Result.IsError || len(response.Result.Content) != 1 {
+		t.Fatal(response)
+	}
+	var rec map[string]any
+	if err := json.Unmarshal([]byte(response.Result.Content[0].Text), &rec); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec) != 6 || rec["once"] != true || rec["link"] != "https://wick.example/exchange/#"+fmt.Sprint(rec["id"]) {
+		t.Fatalf("unexpected receipt: %v", rec)
 	}
 }

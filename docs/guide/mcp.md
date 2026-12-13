@@ -685,3 +685,70 @@ The reap also records a `[system]` context turn on the session (naming what was 
 - Streamable HTTP transport: <https://spec.modelcontextprotocol.io/specification/2025-03-26/basic/transports/#streamable-http>
 - OAuth 2.1: [Connections](./oauth-connections)
 - PAT: [Access Tokens](./access-tokens)
+
+## Secure Exchange
+
+Use `wick_exchange` on an authenticated Wick server to move a file or private
+text outside the conversation. The server needs its normal master key,
+an HTTPS app URL and a database migration for the exchanges table. There
+is no separate plugin or Tools entry. Sign in before opening a private link.
+
+```json
+{"action":"create","direction":"to_shell","ttl":"10m","repeat":false}
+```
+
+| Direction | Upload | Read |
+| --- | --- | --- |
+| to_shell | Signed-in browser | Same owner's terminal |
+| to_browser | Owner's terminal | Same signed-in account |
+| share | Signed-in browser | Anyone with the separate random recipient link and optional password |
+
+Send only the returned owner link to the user. Call `wick_exchange` with
+`{"action":"status","id":"<receipt ID>"}` to check readiness. MCP does
+not return file contents, filenames, passwords, or transfer keys. Private
+links require the owner's login. For a recipient link, choose **Bagikan
+lewat tautan** at `/exchange/` or open a share receipt. The sender can
+set a password before uploading. Copy the generated recipient link in the
+browser. Deliver passwords separately. Keep Cloudflare tokens in private
+one-read transfers.
+
+### Terminal
+
+Install `scripts/wick-exchange` in your PATH with Python 3 on a trusted
+Unix host. Set WICK_URL to the trusted HTTPS origin and WICK_PAT_FILE
+to a private regular file containing a Wick personal access token belonging
+to the same user. Keep it outside the project and restrict access to the
+owner (0600). The helper refuses redirects and never prints file data.
+
+```bash
+export WICK_URL=https://wick.example.org
+export WICK_PAT_FILE="$HOME/.config/wick/exchange.pat"
+cat report.pdf | wick-exchange send "$ID" report.pdf
+# For a different, browser-to-terminal exchange, use a new output path.
+wick-exchange receive "$OTHER_ID" ./received.bin
+```
+
+The PAT has account privileges. Do not grant untrusted agents or scripts
+access to its file. Limit shell access to the intended destination and
+avoid logging inputs, headers or output files. A terminal able to read
+the destination can also read the contents. Receiving a token does not
+automatically install it into a connector.
+
+### Limits and recovery
+
+- Choose 10m (default), 1h, 1d, 7d or 30d. A single read consumes the
+  record before sending bytes. A dropped connection may require a new
+  transfer. Opening a page does not consume it. Repeat access requires
+  explicit selection. Cancel from the owner page.
+- Each account can have 16 active transfers. Up to three concurrent
+  payload operations run per process. Allow 50,000,000 bytes plus up to
+  72 password bytes at the proxy. Uploads and downloads are buffered in
+  memory. Size the database, memory and reverse proxy limits accordingly.
+- Payloads use AES-256-GCM and a per-transfer key wrapped under Wick's
+  master key. Wick is trusted to decrypt data. Backups may retain encrypted
+  rows after deletion. Expiry blocks access immediately, with a periodic
+  cleanup every ten minutes while the server is running.
+- The recipient secret is in the URL fragment. Protect browser history,
+  clipboard and proxy logs. The server checks a bcrypt hash for protected
+  links and permits five checks per minute per share per process. Rate
+  limit public routes at the edge. Keep HTTPS and Wick host checks enabled.
