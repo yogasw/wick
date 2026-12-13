@@ -40,6 +40,11 @@ type notePathInput struct {
 	Path string `wick:"required;desc=Vault-relative Markdown note path, including .md."`
 }
 
+type uploadAssetInput struct {
+	Path          string `wick:"required;desc=Vault-relative path for PNG, JPEG, GIF, or WebP."`
+	ContentBase64 string `wick:"required;textarea;desc=Base64-encoded image bytes. Maximum decoded size 8 MiB."`
+}
+
 type writeNoteInput struct {
 	Path    string `wick:"required;desc=Vault-relative Markdown note path, including .md."`
 	Content string `wick:"required;textarea;desc=Full Markdown content to create or replace."`
@@ -72,6 +77,7 @@ func Module() connector.Module {
 				connector.Op("list_tags", "List vault tags", "Aggregate YAML frontmatter and inline tags from vault Markdown notes.", listInput{}, listTags, wickdocs.Docs{}),
 				connector.OpDestructive("create_folder", "Create a vault folder", "Create a folder with an index note so it is tracked by GitHub.", folderInput{}, createFolder, wickdocs.Docs{}),
 				connector.Op("read_note", "Read a note", "Read a Markdown note by its vault-relative path.", notePathInput{}, readNote, wickdocs.Docs{}),
+				connector.OpDestructive("upload_image", "Add an image to the vault", "Upload a PNG, JPEG, GIF, or WebP attachment and commit it to GitHub.", uploadAssetInput{}, uploadImage, wickdocs.Docs{}),
 				connector.OpDestructive("create_note", "Create a note", "Create a new Markdown note. Fails if the path already exists.", writeNoteInput{}, createNote, wickdocs.Docs{}),
 				connector.OpDestructive("update_note", "Replace a note", "Replace the full contents of an existing Markdown note.", writeNoteInput{}, updateNote, wickdocs.Docs{}),
 				connector.OpDestructive("move_note", "Move or rename a note", "Move a note to another path in the same vault.", moveNoteInput{}, moveNote, wickdocs.Docs{}),
@@ -138,6 +144,14 @@ func readNote(c *connector.Ctx) (any, error) {
 		return nil, err
 	}
 	return v.read(c.Context(), c.Input("path"))
+}
+
+func uploadImage(c *connector.Ctx) (any, error) {
+	v, err := openVault(c)
+	if err != nil {
+		return nil, err
+	}
+	return v.uploadImage(c.Context(), c.Input("path"), c.Input("content_base64"))
 }
 
 func createNote(c *connector.Ctx) (any, error) {

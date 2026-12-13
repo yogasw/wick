@@ -518,3 +518,39 @@ func extractTags(content string) []string {
 	sort.Strings(out)
 	return out
 }
+
+func (v vault) uploadImage(ctx context.Context, name, encoded string) (appendResult, error) {
+	ext := strings.ToLower(path.Ext(name))
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+	default:
+		return appendResult{}, errors.New("image must be PNG, JPEG, GIF, or WebP")
+	}
+	if !validNotePath(name) || len(encoded) > 12<<20 {
+		return appendResult{}, errors.New("invalid image path or encoded size exceeds limit")
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(raw) == 0 || len(raw) > 8<<20 {
+		return appendResult{}, errors.New("image data must be valid base64 up to 8 MiB")
+	}
+	branch, err := v.resolveBranch(ctx)
+	if err != nil {
+		return appendResult{}, err
+	}
+	entries, err := v.tree(ctx, branch)
+	if err != nil {
+		return appendResult{}, err
+	}
+	full := path.Join(v.root, name)
+	for _, entry := range entries {
+		if entry.Path == full {
+			return appendResult{}, errors.New("vault path already exists")
+		}
+	}
+	sha, err := v.write(ctx, full, writeRequest{
+		Message: "Add image to Obsidian vault",
+		Content: base64.StdEncoding.EncodeToString(raw),
+		Branch:  branch,
+	})
+	return appendResult{Path: name, Branch: branch, Commit: sha, Created: true}, err
+}
