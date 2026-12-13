@@ -33,3 +33,11 @@ symlinks and non-Markdown files. Individual notes are capped at 256 KiB.
 Appends create a missing daily note and preserve existing Markdown and line
 endings. If the branch moved and GitHub rejects the write, reload the note
 before trying again.
+
+## Test Sync
+
+Open the connector settings and select **Test Sync** after saving. The panel
+checks GitHub read access and shows the repository visibility, branch, head
+commit, and today's note path and presence without fetching its contents.
+Compare the commit with the local vault to check whether the device has pulled.
+The panel leaves the repository unchanged.

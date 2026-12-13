@@ -89,16 +89,24 @@ type dailyNote struct {
 	Content string `json:"content"`
 }
 
-func (v vault) loadDaily(ctx context.Context, now time.Time) (dailyNote, string, error) {
+func (v vault) dailyPath(now time.Time) (string, error) {
 	name := now.In(v.location).Format(v.dailyFormat) + ".md"
 	if !validNotePath(name) {
-		return dailyNote{}, "", errors.New("daily format produced an invalid note path")
+		return "", errors.New("daily format produced an invalid note path")
+	}
+	return path.Join(v.dailyFolder, name), nil
+}
+
+func (v vault) loadDaily(ctx context.Context, now time.Time) (dailyNote, string, error) {
+	name, err := v.dailyPath(now)
+	if err != nil {
+		return dailyNote{}, "", err
 	}
 	branch, err := v.resolveBranch(ctx)
 	if err != nil {
 		return dailyNote{}, "", err
 	}
-	note := dailyNote{Path: path.Join(v.dailyFolder, name), Branch: branch}
+	note := dailyNote{Path: name, Branch: branch}
 	entries, err := v.tree(ctx, branch)
 	if err != nil {
 		return dailyNote{}, "", err
