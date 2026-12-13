@@ -422,7 +422,7 @@
     "key": "secure_exchange",
     "name": "Secure Exchange",
     "description": "Transfer files and secrets between a browser and terminal, or share a protected link.",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "default_tags": [
       {
         "Name": "Connector",
@@ -433,17 +433,17 @@
         "SortOrder": 50
       },
       {
-        "Name": "System",
-        "Description": "Built-in maintenance items shipped with wick. Hidden from non-admin users.",
+        "Name": "Platform",
+        "Description": "Built-in wick capabilities: data, workflows, and delegation.",
         "IsGroup": true,
-        "IsFilter": true,
-        "IsSystem": true,
-        "SortOrder": 1000
+        "IsFilter": false,
+        "IsSystem": false,
+        "SortOrder": 56
       }
     ],
     "assets": {
-      "linux/amd64": "https://github.com/yogasw/wick/releases/download/secure_exchange/v0.1.0/secure_exchange-0.1.0-linux-amd64.zip",
-      "linux/arm64": "https://github.com/yogasw/wick/releases/download/secure_exchange/v0.1.0/secure_exchange-0.1.0-linux-arm64.zip"
+      "linux/amd64": "https://github.com/yogasw/wick/releases/download/secure_exchange/v0.1.1/secure_exchange-0.1.1-linux-amd64.zip",
+      "linux/arm64": "https://github.com/yogasw/wick/releases/download/secure_exchange/v0.1.1/secure_exchange-0.1.1-linux-arm64.zip"
     }
   },
   {
