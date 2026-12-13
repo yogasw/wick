@@ -41,3 +41,39 @@ checks GitHub read access and shows the repository visibility, branch, head
 commit, and today's note path and presence without fetching its contents.
 Compare the commit with the local vault to check whether the device has pulled.
 The panel leaves the repository unchanged.
+
+## Native Obsidian CLI
+
+Enable **Command line interface** in Obsidian's General settings and register
+it for the account that runs Wick. Run Wick on the same desktop and under
+the same user as the running Obsidian app. A Wick instance running on a
+different machine can connect to that desktop's Wick MCP server. GitHub
+settings are optional for native CLI mode.
+
+Use `cli_help` to list commands for the installed app and enable the
+**Run a native Obsidian command** operation for the users who should have
+desktop vault access. The official CLI can grant broad access to local data
+and settings, including through its developer commands. Command arguments
+and output are visible to the Wick caller and may be stored in run history.
+Use **CLI Vault** for the default desktop vault name. A leading `vault=…`
+argument selects a vault for one call.
+
+Pass `args_json` as a JSON array encoded as a string, with one string for
+each literal argument following `obsidian`. For example:
+
+| Native CLI invocation | Value of `args_json` |
+| --- | --- |
+| `obsidian search query="meeting notes"` | `["search","query=meeting notes"]` |
+| `obsidian daily:append content="- [ ] Check calendar"` | `["daily:append","content=- [ ] Check calendar"]` |
+| `obsidian create name="Trip to Paris" template=Travel` | `["create","name=Trip to Paris","template=Travel"]` |
+| `obsidian tags counts` | `["tags","counts"]` |
+| `obsidian vault="Notes" search query="status::active" format=json` | `["vault=Notes","search","query=status::active","format=json"]` |
+| `obsidian dev:screenshot path=shot.png` | `["dev:screenshot","path=shot.png"]` |
+
+The result includes the native exit code, stdout, stderr, and an output
+truncation flag. Commands run individually. A routine uses one call per
+command in order. Features and command syntax follow the installed Obsidian
+version. GitHub sync follows the setup of the desktop vault.
+
+Use `folder_create` with `{"path":"Projects/2027"}` to create a vault folder.
+Use native file move, rename, and property commands to organize notes.
