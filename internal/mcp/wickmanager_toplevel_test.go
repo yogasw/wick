@@ -28,6 +28,10 @@ func wickManagerStubModule() connector.Module {
 					func(c *connector.Ctx) (any, error) {
 						return map[string]any{"ok": true, "keys": []string{}}, nil
 					}, wickdocs.Docs{}),
+				connector.Op("job_run_now", "Run Job Now", "Run a job immediately", AppListInput{},
+					func(c *connector.Ctx) (any, error) {
+						return map[string]any{"ok": true}, nil
+					}, wickdocs.Docs{}),
 				connector.OpDestructive("force_swap", "Force Swap", "Force swap build", AppListInput{},
 					func(c *connector.Ctx) (any, error) {
 						return map[string]any{"ok": true}, nil
@@ -112,59 +116,57 @@ func TestWickManagerDispatchSSE(t *testing.T) {
 	}
 }
 
-// TestWickManagerTopLevelAnnotations: top-level connector tools propagate
-// op.Destructive into explicit MCP ToolAnnotation hints so read/safe ops are
-// not treated as destructive by default.
+// TestWickManagerTopLevelAnnotations: top-level connector tools carry only
+// the destructive flag the op declares. A non-destructive op can still change
+// state, so neither readOnlyHint nor idempotentHint may be claimed for it.
 func TestWickManagerTopLevelAnnotations(t *testing.T) {
 	db := newTestDB(t)
 	svc := newTestService(t, db, wickManagerStubModule())
 	h := NewHandler(svc)
 
 	raw := dispatchJSON(t, h, "tools/list", map[string]any{})
+	type hints struct {
+		ReadOnlyHint    *bool `json:"readOnlyHint"`
+		DestructiveHint *bool `json:"destructiveHint"`
+		IdempotentHint  *bool `json:"idempotentHint"`
+	}
 	var resp struct {
 		Result struct {
 			Tools []struct {
 				Name        string `json:"name"`
-				Annotations *struct {
-					ReadOnlyHint    *bool `json:"readOnlyHint"`
-					DestructiveHint *bool `json:"destructiveHint"`
-				} `json:"annotations"`
+				Annotations *hints `json:"annotations"`
 			} `json:"tools"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		t.Fatalf("unmarshal tools/list: %v", err)
 	}
-
-	byName := map[string]struct {
-		readOnly    *bool
-		destructive *bool
-	}{}
+	byName := map[string]*hints{}
 	for _, tool := range resp.Result.Tools {
-		if tool.Annotations != nil {
-			byName[tool.Name] = struct {
-				readOnly    *bool
-				destructive *bool
-			}{
-				readOnly:    tool.Annotations.ReadOnlyHint,
-				destructive: tool.Annotations.DestructiveHint,
-			}
+		byName[tool.Name] = tool.Annotations
+	}
+
+	cases := []struct {
+		name        string
+		destructive bool
+	}{
+		{"wick_manager_app_list", false},
+		{"wick_manager_job_run_now", false},
+		{"wick_manager_force_swap", true},
+	}
+	for _, c := range cases {
+		a, ok := byName[c.name]
+		if !ok || a == nil {
+			t.Fatalf("%s: missing tool or annotations", c.name)
 		}
-	}
-
-	safe, ok := byName["wick_manager_app_list"]
-	if !ok || safe.destructive == nil || *safe.destructive {
-		t.Fatalf("wick_manager_app_list must set destructiveHint=false, got %+v", safe)
-	}
-	if safe.readOnly == nil || !*safe.readOnly {
-		t.Fatalf("wick_manager_app_list must set readOnlyHint=true, got %+v", safe)
-	}
-
-	destr, ok := byName["wick_manager_force_swap"]
-	if !ok || destr.destructive == nil || !*destr.destructive {
-		t.Fatalf("wick_manager_force_swap must set destructiveHint=true, got %+v", destr)
-	}
-	if destr.readOnly == nil || *destr.readOnly {
-		t.Fatalf("wick_manager_force_swap must set readOnlyHint=false, got %+v", destr)
+		if a.DestructiveHint == nil || *a.DestructiveHint != c.destructive {
+			t.Errorf("%s: destructiveHint = %v, want %v", c.name, a.DestructiveHint, c.destructive)
+		}
+		if a.ReadOnlyHint != nil && *a.ReadOnlyHint {
+			t.Errorf("%s: must not claim readOnlyHint", c.name)
+		}
+		if a.IdempotentHint != nil && *a.IdempotentHint {
+			t.Errorf("%s: must not claim idempotentHint", c.name)
+		}
 	}
 }

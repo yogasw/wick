@@ -474,8 +474,9 @@ func MetaToolDescriptors() []ToolDescriptor {
 				// items nor a goal field.
 			},
 			Annotations: &ToolAnnotation{
-				Title:        "Update task list",
-				ReadOnlyHint: PtrBool(false),
+				Title:           "Update task list",
+				ReadOnlyHint:    PtrBool(false),
+				DestructiveHint: PtrBool(false),
 			},
 		},
 		{
@@ -576,8 +577,9 @@ func MetaToolDescriptors() []ToolDescriptor {
 				// here anyway — the question must land in THIS conversation.
 			},
 			Annotations: &ToolAnnotation{
-				Title:        "Ask the human operator",
-				ReadOnlyHint: PtrBool(false),
+				Title:           "Ask the human operator",
+				ReadOnlyHint:    PtrBool(false),
+				DestructiveHint: PtrBool(false),
 			},
 		},
 		{

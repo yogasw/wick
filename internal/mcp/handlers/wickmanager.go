@@ -95,11 +95,13 @@ func (t topLevelConnector) descriptors(ctx context.Context, svc *connectors.Serv
 			Name:        t.prefix + op.Key,
 			Description: op.Description,
 			InputSchema: schema,
+			// Only the destructive flag is known per op. A non-destructive op
+			// may still change state (run a job, delegate to an agent), so
+			// readOnlyHint and idempotentHint stay unset: MCP clients may
+			// auto-approve or retry tools that claim either one.
 			Annotations: &ToolAnnotation{
 				Title:           op.Name,
-				ReadOnlyHint:    PtrBool(!op.Destructive),
 				DestructiveHint: PtrBool(op.Destructive),
-				IdempotentHint:  PtrBool(!op.Destructive),
 			},
 		})
 	}
