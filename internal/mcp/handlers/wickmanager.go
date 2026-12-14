@@ -8,6 +8,7 @@ import (
 	agentconfig "github.com/yogasw/wick/internal/agents/config"
 	"github.com/yogasw/wick/internal/connectors"
 	"github.com/yogasw/wick/internal/entity"
+	"github.com/yogasw/wick/pkg/connector"
 )
 
 const (
@@ -95,14 +96,7 @@ func (t topLevelConnector) descriptors(ctx context.Context, svc *connectors.Serv
 			Name:        t.prefix + op.Key,
 			Description: op.Description,
 			InputSchema: schema,
-			// Only the destructive flag is known per op. A non-destructive op
-			// may still change state (run a job, delegate to an agent), so
-			// readOnlyHint and idempotentHint stay unset: MCP clients may
-			// auto-approve or retry tools that claim either one.
-			Annotations: &ToolAnnotation{
-				Title:           op.Name,
-				DestructiveHint: PtrBool(op.Destructive),
-			},
+			Annotations: opAnnotation(op),
 		})
 	}
 	return out
@@ -187,4 +181,17 @@ func TeamToolDescriptors(ctx context.Context, svc *connectors.Service, tagIDs []
 // path. The op itself resolves the calling agent from the session.
 func TeamExecute(w http.ResponseWriter, r *http.Request, req RPCRequest, rsp Responder, svc *connectors.Service, layout agentconfig.Layout, name string, params map[string]any, user *entity.User, tagIDs []string) {
 	teamTopLevel.execute(w, r, req, rsp, svc, layout, name, params, user, tagIDs)
+}
+
+// opAnnotation maps an op's declared nature onto MCP tool hints. Only an op
+// declared ReadOnly claims readOnlyHint and idempotentHint: a non-destructive
+// op may still change state (run a job, delegate to an agent), and MCP
+// clients may auto-approve or retry a tool that claims either hint.
+func opAnnotation(op connector.Operation) *ToolAnnotation {
+	a := &ToolAnnotation{Title: op.Name, DestructiveHint: PtrBool(op.Destructive)}
+	if op.ReadOnly {
+		a.ReadOnlyHint = PtrBool(true)
+		a.IdempotentHint = PtrBool(true)
+	}
+	return a
 }

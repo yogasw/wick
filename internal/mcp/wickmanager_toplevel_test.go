@@ -24,7 +24,7 @@ func wickManagerStubModule() connector.Module {
 		},
 		Operations: []connector.Category{
 			connector.Cat("", "",
-				connector.Op("app_list", "App List", "List app config keys", AppListInput{},
+				connector.OpReadOnly("app_list", "App List", "List app config keys", AppListInput{},
 					func(c *connector.Ctx) (any, error) {
 						return map[string]any{"ok": true, "keys": []string{}}, nil
 					}, wickdocs.Docs{}),
@@ -116,9 +116,9 @@ func TestWickManagerDispatchSSE(t *testing.T) {
 	}
 }
 
-// TestWickManagerTopLevelAnnotations: top-level connector tools carry only
-// the destructive flag the op declares. A non-destructive op can still change
-// state, so neither readOnlyHint nor idempotentHint may be claimed for it.
+// TestWickManagerTopLevelAnnotations: top-level connector tools carry the
+// nature each op declares. Only a ReadOnly op claims readOnlyHint and
+// idempotentHint; a non-destructive op that changes state claims neither.
 func TestWickManagerTopLevelAnnotations(t *testing.T) {
 	db := newTestDB(t)
 	svc := newTestService(t, db, wickManagerStubModule())
@@ -148,11 +148,12 @@ func TestWickManagerTopLevelAnnotations(t *testing.T) {
 
 	cases := []struct {
 		name        string
+		readOnly    bool
 		destructive bool
 	}{
-		{"wick_manager_app_list", false},
-		{"wick_manager_job_run_now", false},
-		{"wick_manager_force_swap", true},
+		{"wick_manager_app_list", true, false},
+		{"wick_manager_job_run_now", false, false},
+		{"wick_manager_force_swap", false, true},
 	}
 	for _, c := range cases {
 		a, ok := byName[c.name]
@@ -162,11 +163,10 @@ func TestWickManagerTopLevelAnnotations(t *testing.T) {
 		if a.DestructiveHint == nil || *a.DestructiveHint != c.destructive {
 			t.Errorf("%s: destructiveHint = %v, want %v", c.name, a.DestructiveHint, c.destructive)
 		}
-		if a.ReadOnlyHint != nil && *a.ReadOnlyHint {
-			t.Errorf("%s: must not claim readOnlyHint", c.name)
-		}
-		if a.IdempotentHint != nil && *a.IdempotentHint {
-			t.Errorf("%s: must not claim idempotentHint", c.name)
+		gotRO := a.ReadOnlyHint != nil && *a.ReadOnlyHint
+		gotIdem := a.IdempotentHint != nil && *a.IdempotentHint
+		if gotRO != c.readOnly || gotIdem != c.readOnly {
+			t.Errorf("%s: readOnlyHint=%v idempotentHint=%v, want both %v", c.name, gotRO, gotIdem, c.readOnly)
 		}
 	}
 }
