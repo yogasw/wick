@@ -140,6 +140,13 @@ type Operation struct {
 	Input       []entity.Config
 	Execute     ExecuteFunc `json:"-"`
 	Destructive bool
+	// ReadOnly marks an op that only reads: it changes nothing anywhere, so
+	// running it twice is harmless. MCP advertises it with readOnlyHint and
+	// idempotentHint, which lets a client run it without asking. Leave it
+	// false when unsure — an op that queues work, hands over a result once,
+	// or notifies someone is NOT read-only even though it destroys nothing.
+	// Mutually exclusive with Destructive (ValidateModule rejects both).
+	ReadOnly bool
 	// ConfigOnly marks an operation that exists only to back a config-form
 	// widget (e.g. an `html=<op>` datasource/browser picker) — NOT a tool the
 	// LLM should ever call. Such an op is hidden from the entire MCP surface
@@ -202,6 +209,14 @@ func Op[I any](key, name, description string, input I, exec ExecuteFunc, docs wi
 func OpDestructive[I any](key, name, description string, input I, exec ExecuteFunc, docs wickdocs.Docs) Operation {
 	op := Op(key, name, description, input, exec, docs)
 	op.Destructive = true
+	return op
+}
+
+// OpReadOnly is the read-only variant of Op, for an op that only reads
+// and changes nothing (see Operation.ReadOnly).
+func OpReadOnly[I any](key, name, description string, input I, exec ExecuteFunc, docs wickdocs.Docs) Operation {
+	op := Op(key, name, description, input, exec, docs)
+	op.ReadOnly = true
 	return op
 }
 

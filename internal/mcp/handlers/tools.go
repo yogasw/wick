@@ -55,6 +55,12 @@ func MetaToolDescriptors() []ToolDescriptor {
 				"type":       "object",
 				"properties": map[string]any{},
 			},
+			Annotations: &ToolAnnotation{
+				Title:           "Who am I",
+				ReadOnlyHint:    PtrBool(true),
+				DestructiveHint: PtrBool(false),
+				IdempotentHint:  PtrBool(true),
+			},
 		},
 		{
 			Name: "wick_list",
@@ -84,8 +90,10 @@ func MetaToolDescriptors() []ToolDescriptor {
 				},
 			},
 			Annotations: &ToolAnnotation{
-				Title:        "List wick connectors",
-				ReadOnlyHint: PtrBool(true),
+				Title:           "List wick connectors",
+				ReadOnlyHint:    PtrBool(true),
+				DestructiveHint: PtrBool(false),
+				IdempotentHint:  PtrBool(true),
 			},
 		},
 		{
@@ -116,8 +124,10 @@ func MetaToolDescriptors() []ToolDescriptor {
 				"required": []string{"query"},
 			},
 			Annotations: &ToolAnnotation{
-				Title:        "Search wick tools",
-				ReadOnlyHint: PtrBool(true),
+				Title:           "Search wick tools",
+				ReadOnlyHint:    PtrBool(true),
+				DestructiveHint: PtrBool(false),
+				IdempotentHint:  PtrBool(true),
 			},
 		},
 		{
@@ -150,8 +160,10 @@ func MetaToolDescriptors() []ToolDescriptor {
 				"required": []string{"id"},
 			},
 			Annotations: &ToolAnnotation{
-				Title:        "Get wick connector tools",
-				ReadOnlyHint: PtrBool(true),
+				Title:           "Get wick connector tools",
+				ReadOnlyHint:    PtrBool(true),
+				DestructiveHint: PtrBool(false),
+				IdempotentHint:  PtrBool(true),
 			},
 		},
 		{
@@ -309,8 +321,10 @@ func MetaToolDescriptors() []ToolDescriptor {
 				"properties": map[string]any{},
 			},
 			Annotations: &ToolAnnotation{
-				Title:        "Wick server info",
-				ReadOnlyHint: PtrBool(true),
+				Title:           "Wick server info",
+				ReadOnlyHint:    PtrBool(true),
+				DestructiveHint: PtrBool(false),
+				IdempotentHint:  PtrBool(true),
 			},
 		},
 		{
@@ -327,8 +341,10 @@ func MetaToolDescriptors() []ToolDescriptor {
 				"properties": map[string]any{},
 			},
 			Annotations: &ToolAnnotation{
-				Title:        "Encrypt a value (UI redirect)",
-				ReadOnlyHint: PtrBool(true),
+				Title:           "Encrypt a value (UI redirect)",
+				ReadOnlyHint:    PtrBool(true),
+				DestructiveHint: PtrBool(false),
+				IdempotentHint:  PtrBool(true),
 			},
 		},
 		{
@@ -458,8 +474,9 @@ func MetaToolDescriptors() []ToolDescriptor {
 				// items nor a goal field.
 			},
 			Annotations: &ToolAnnotation{
-				Title:        "Update task list",
-				ReadOnlyHint: PtrBool(false),
+				Title:           "Update task list",
+				ReadOnlyHint:    PtrBool(false),
+				DestructiveHint: PtrBool(false),
 			},
 		},
 		{
@@ -560,8 +577,9 @@ func MetaToolDescriptors() []ToolDescriptor {
 				// here anyway — the question must land in THIS conversation.
 			},
 			Annotations: &ToolAnnotation{
-				Title:        "Ask the human operator",
-				ReadOnlyHint: PtrBool(false),
+				Title:           "Ask the human operator",
+				ReadOnlyHint:    PtrBool(false),
+				DestructiveHint: PtrBool(false),
 			},
 		},
 		{
@@ -662,8 +680,10 @@ func MetaToolDescriptors() []ToolDescriptor {
 				"properties": map[string]any{},
 			},
 			Annotations: &ToolAnnotation{
-				Title:        "Decrypt a wick_enc_ token (UI redirect)",
-				ReadOnlyHint: PtrBool(true),
+				Title:           "Decrypt a wick_enc_ token (UI redirect)",
+				ReadOnlyHint:    PtrBool(true),
+				DestructiveHint: PtrBool(false),
+				IdempotentHint:  PtrBool(true),
 			},
 		},
 		{
@@ -687,8 +707,10 @@ func MetaToolDescriptors() []ToolDescriptor {
 				},
 			},
 			Annotations: &ToolAnnotation{
-				Title:        "List AI providers",
-				ReadOnlyHint: PtrBool(true),
+				Title:           "List AI providers",
+				ReadOnlyHint:    PtrBool(true),
+				DestructiveHint: PtrBool(false),
+				IdempotentHint:  PtrBool(true),
 			},
 		},
 		{
@@ -702,8 +724,10 @@ func MetaToolDescriptors() []ToolDescriptor {
 				"properties": map[string]any{},
 			},
 			Annotations: &ToolAnnotation{
-				Title:        "List skill entries",
-				ReadOnlyHint: PtrBool(true),
+				Title:           "List skill entries",
+				ReadOnlyHint:    PtrBool(true),
+				DestructiveHint: PtrBool(false),
+				IdempotentHint:  PtrBool(true),
 			},
 		},
 		{
@@ -745,8 +769,10 @@ func MetaToolDescriptors() []ToolDescriptor {
 				},
 			},
 			Annotations: &ToolAnnotation{
-				Title:        "Read session info",
-				ReadOnlyHint: PtrBool(true),
+				Title:           "Read session info",
+				ReadOnlyHint:    PtrBool(true),
+				DestructiveHint: PtrBool(false),
+				IdempotentHint:  PtrBool(true),
 			},
 		},
 		SlackListenDescriptor(),
@@ -808,8 +834,10 @@ func MetaToolDescriptors() []ToolDescriptor {
 				},
 			},
 			Annotations: &ToolAnnotation{
-				Title:        "Session context window",
-				ReadOnlyHint: PtrBool(true),
+				Title:           "Session context window",
+				ReadOnlyHint:    PtrBool(true),
+				DestructiveHint: PtrBool(false),
+				IdempotentHint:  PtrBool(true),
 			},
 		},
 		{
@@ -837,8 +865,10 @@ func MetaToolDescriptors() []ToolDescriptor {
 				},
 			},
 			Annotations: &ToolAnnotation{
-				Title:        "Session token usage",
-				ReadOnlyHint: PtrBool(true),
+				Title:           "Session token usage",
+				ReadOnlyHint:    PtrBool(true),
+				DestructiveHint: PtrBool(false),
+				IdempotentHint:  PtrBool(true),
 			},
 		},
 		{

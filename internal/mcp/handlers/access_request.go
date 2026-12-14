@@ -89,7 +89,7 @@ func AccessRequestDescriptor() ToolDescriptor {
 				"request_id": map[string]any{"type": "string", "description": "status / cancel: the request id create returned (or its key)."},
 			},
 		},
-		Annotations: &ToolAnnotation{Title: "Request access", ReadOnlyHint: PtrBool(false)},
+		Annotations: &ToolAnnotation{Title: "Request access", ReadOnlyHint: PtrBool(false), DestructiveHint: PtrBool(false)},
 	}
 }
 

@@ -24,9 +24,17 @@ func wickManagerStubModule() connector.Module {
 		},
 		Operations: []connector.Category{
 			connector.Cat("", "",
-				connector.Op("app_list", "App List", "List app config keys", AppListInput{},
+				connector.OpReadOnly("app_list", "App List", "List app config keys", AppListInput{},
 					func(c *connector.Ctx) (any, error) {
 						return map[string]any{"ok": true, "keys": []string{}}, nil
+					}, wickdocs.Docs{}),
+				connector.Op("job_run_now", "Run Job Now", "Run a job immediately", AppListInput{},
+					func(c *connector.Ctx) (any, error) {
+						return map[string]any{"ok": true}, nil
+					}, wickdocs.Docs{}),
+				connector.OpDestructive("force_swap", "Force Swap", "Force swap build", AppListInput{},
+					func(c *connector.Ctx) (any, error) {
+						return map[string]any{"ok": true}, nil
 					}, wickdocs.Docs{}),
 			),
 		},
@@ -105,5 +113,60 @@ func TestWickManagerDispatchSSE(t *testing.T) {
 	}
 	if !strings.Contains(body, "\"isError\":false") {
 		t.Fatalf("expected a successful op result over SSE, got:\n%s", body)
+	}
+}
+
+// TestWickManagerTopLevelAnnotations: top-level connector tools carry the
+// nature each op declares. Only a ReadOnly op claims readOnlyHint and
+// idempotentHint; a non-destructive op that changes state claims neither.
+func TestWickManagerTopLevelAnnotations(t *testing.T) {
+	db := newTestDB(t)
+	svc := newTestService(t, db, wickManagerStubModule())
+	h := NewHandler(svc)
+
+	raw := dispatchJSON(t, h, "tools/list", map[string]any{})
+	type hints struct {
+		ReadOnlyHint    *bool `json:"readOnlyHint"`
+		DestructiveHint *bool `json:"destructiveHint"`
+		IdempotentHint  *bool `json:"idempotentHint"`
+	}
+	var resp struct {
+		Result struct {
+			Tools []struct {
+				Name        string `json:"name"`
+				Annotations *hints `json:"annotations"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatalf("unmarshal tools/list: %v", err)
+	}
+	byName := map[string]*hints{}
+	for _, tool := range resp.Result.Tools {
+		byName[tool.Name] = tool.Annotations
+	}
+
+	cases := []struct {
+		name        string
+		readOnly    bool
+		destructive bool
+	}{
+		{"wick_manager_app_list", true, false},
+		{"wick_manager_job_run_now", false, false},
+		{"wick_manager_force_swap", false, true},
+	}
+	for _, c := range cases {
+		a, ok := byName[c.name]
+		if !ok || a == nil {
+			t.Fatalf("%s: missing tool or annotations", c.name)
+		}
+		if a.DestructiveHint == nil || *a.DestructiveHint != c.destructive {
+			t.Errorf("%s: destructiveHint = %v, want %v", c.name, a.DestructiveHint, c.destructive)
+		}
+		gotRO := a.ReadOnlyHint != nil && *a.ReadOnlyHint
+		gotIdem := a.IdempotentHint != nil && *a.IdempotentHint
+		if gotRO != c.readOnly || gotIdem != c.readOnly {
+			t.Errorf("%s: readOnlyHint=%v idempotentHint=%v, want both %v", c.name, gotRO, gotIdem, c.readOnly)
+		}
 	}
 }
