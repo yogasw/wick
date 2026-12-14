@@ -45,9 +45,15 @@
 
   function startSession() {
     retries = 0;
+    // The first start may download gotty, so it can take a while.
+    setStatus('starting', 'Starting…');
     fetch(base + '/tty/start', { method: 'POST' })
       .then(function (r) {
-        if (!r.ok) throw new Error('start failed: ' + r.status);
+        if (!r.ok) {
+          return r.text().then(function (t) {
+            throw new Error('start failed (' + r.status + '): ' + (t || '').trim());
+          });
+        }
         setStatus('running', 'Running');
         setPlaceholder(false);
         if (iframe) {

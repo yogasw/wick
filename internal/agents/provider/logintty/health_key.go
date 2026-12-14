@@ -27,6 +27,13 @@ var geminiIdentityEnv = []string{
 	"GEMINI_CLI_HOME", "GOOGLE_CLOUD_PROJECT",
 }
 
+// agyIdentityEnv are the env keys that pick an agy account. The OAuth
+// login sits in the OS keyring, shared by every instance.
+var agyIdentityEnv = []string{
+	"GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS",
+	"GOOGLE_CLOUD_QUOTA_PROJECT",
+}
+
 // HealthKey is the registry key of an instance, "" for "use type/name".
 //   - types with a usage API: UsageIdentity, the same key the usage probe
 //     and its file use, so the registry reads what the probe wrote;
@@ -50,6 +57,9 @@ func HealthKey(ins provider.Instance) string {
 	}
 	if ins.Type == provider.TypeGemini {
 		return envHealthKey("gemini", env, geminiIdentityEnv)
+	}
+	if ins.Type == provider.TypeAgy {
+		return envHealthKey("agy", env, agyIdentityEnv)
 	}
 	return ""
 }

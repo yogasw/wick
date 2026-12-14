@@ -94,7 +94,7 @@ templ ThemePicker(current Theme, lightPref, darkPref string) {
 			class="hidden absolute right-0 top-full mt-2 w-52 overflow-hidden rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 shadow-lg z-50"
 		>
 			<div class="py-1">
-				for _, t := range Themes {
+				for _, t := range ThemesFor(ctx) {
 					<form method="POST" action="/theme" class="block">
 						<input type="hidden" name="theme" value={ t.ID }/>
 						<button

@@ -714,6 +714,7 @@ func (h *Handler) toolsPage(w http.ResponseWriter, r *http.Request) {
 	// Reach badge: a tool set to public visibility is reachable without a
 	// login at all, which outranks whatever its tags say.
 	access := h.accessSummaries(r.Context(), paths)
+	h.personalToolReach(r.Context(), perms, access)
 	for i := range items {
 		sum := access[items[i].Tool.Path]
 		sum.Anyone = items[i].Visibility == entity.VisibilityPublic

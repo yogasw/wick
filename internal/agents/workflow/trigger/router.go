@@ -893,10 +893,11 @@ func PathMatches(tmpl, got string) bool {
 // distinct from the per-trigger Dedup, which
 // is an opt-in (DedupTTLSec) "don't re-run for this event id" rule.
 //
-// 5 minutes covers both cases this exists for: N channel instances
-// handing over the same message within milliseconds, and an upstream
-// webhook retry minutes later.
-var sourceDedup = NewDedup(4096, 5*time.Minute)
+// 15 minutes covers both cases this exists for: N channel instances
+// handing over the same message (usually within milliseconds, but a
+// lagging instance has been seen delivering its copy over 6 minutes
+// late), and an upstream webhook retry minutes later.
+var sourceDedup = NewDedup(4096, 15*time.Minute)
 
 // firstDelivery reports whether this is the first time the trigger
 // identified by scope ("wfID#triggerIdx") has accepted a given physical

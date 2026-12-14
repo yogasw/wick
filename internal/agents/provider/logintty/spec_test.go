@@ -75,3 +75,16 @@ func TestLoginEnvClaudeSuppressesBrowserAutoOpen(t *testing.T) {
 		t.Fatalf("LoginEnv(codex) = %v, want empty", got)
 	}
 }
+
+// The argv is what follows the binary: repeating "agy" made the CLI read
+// it as a prompt and refuse to start the login.
+func TestLoginCommandAgyStartsWithSubcommand(t *testing.T) {
+	args, ok := LoginCommand(provider.TypeAgy, []string{"--model", "x"})
+	if !ok {
+		t.Fatal("agy must support tty login")
+	}
+	want := []string{"login", "--no-browser"}
+	if !reflect.DeepEqual(args, want) {
+		t.Fatalf("args = %v, want %v", args, want)
+	}
+}

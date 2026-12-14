@@ -33,6 +33,12 @@ func LoginCommand(t provider.Type, extraArgs []string) ([]string, bool) {
 		// Supported; the real argv needs the instance (profile / choice)
 		// — see LoginCommandFor.
 		return LoginCommandFor(provider.Instance{Type: t, Name: string(t)}, "")
+	case provider.TypeAgy:
+		// `agy login` signs in (Google OAuth); --no-browser prints the URL
+		// and reads the code back, which is what a TTY in a browser tab
+		// needs. Credentials go to the keyring, or a file under HOME when
+		// no keyring is running (headless hosts).
+		return []string{"login", "--no-browser"}, true
 	default:
 		// gemini: TTY login lands in gemini.go later.
 		return nil, false
@@ -82,6 +88,8 @@ func ConfigDir(t provider.Type, env []string) string {
 		return ompConfigDir(env)
 	case provider.TypeOpencode:
 		return opencodeConfigDir(env)
+	case provider.TypeAgy:
+		return agyConfigDir(env)
 	default:
 		return ""
 	}
@@ -107,6 +115,8 @@ func ReadAccount(t provider.Type, env []string) Account {
 		return readOMPAccount(env)
 	case provider.TypeOpencode:
 		return readOpencodeAccount(dir)
+	case provider.TypeAgy:
+		return readAgyAccount(dir)
 	}
 	return Account{}
 }

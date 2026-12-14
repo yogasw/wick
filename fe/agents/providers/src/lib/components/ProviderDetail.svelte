@@ -2,7 +2,7 @@
   import { sendModeNote } from "../sendmode";
   import CollapsibleSection from "$lib/components/CollapsibleSection.svelte";
   import { onMount } from "svelte";
-  import { ConfirmDialog, KvList, Breadcrumb, Modal, Select, Button, TextInput, ProviderIcon, type BreadcrumbItem } from "@wick-fe/common-ui";
+  import { ConfirmDialog, KvList, Breadcrumb, Modal, Select, Button, TextInput, ProviderIcon, EffortField, type BreadcrumbItem } from "@wick-fe/common-ui";
   import { toastOk, toastError } from "@wick-fe/common-stores";
   import {
     apiGetProviderDetail,
@@ -17,6 +17,7 @@
     apiGetProviderCatalog,
     apiSaveAIRouter,
     apiSaveOwnerPerms,
+    apiProviderEffort,
   } from "$lib/api.js";
   import type { CatalogEntry, ProviderCatalog } from "$lib/api.js";
   import type { ProviderDetailResponse, ConfigFieldDTO, SpawnLogFileDTO } from "$lib/types.js";
@@ -25,6 +26,7 @@
   import { UsageReport } from "@wick-fe/common-ui";
   import ReconnectPanel from "$lib/components/ReconnectPanel.svelte";
   import ManagedBinaryPanel from "$lib/components/ManagedBinaryPanel.svelte";
+  import { MANAGED_BINARY_TYPES } from "$lib/accounts";
   import TerminalPanel from "$lib/components/TerminalPanel.svelte";
   import LiveModelsPanel from "$lib/components/LiveModelsPanel.svelte";
   import IdleCompactCard from "$lib/components/IdleCompactCard.svelte";
@@ -90,7 +92,8 @@
      summary in its header, open state remembered per browser. */
   let liveCount = $state<number | null>(null);
   // Types whose binary wick downloads and switches itself.
-  let managedType = $derived(type === "omp" || type === "opencode");
+  // Types whose binary wick downloads from GitHub releases (managedbin).
+  let managedType = $derived(MANAGED_BINARY_TYPES.has(type));
   // The backend says whether this type has a web terminal (its terminal
   // registry), so a new type needs no change here.
   let hasTerminal = $derived(data?.HasTerminal ?? false);
@@ -279,7 +282,7 @@
   // sections (else they'd appear twice).
   // live_models / live_model_filter / live_model_default (omp/opencode's
   // "live from CLI" list) render in the same card.
-  const MODEL_KEYS = new Set(["model_select", "models", "live_models", "live_model_filter", "live_model_default"]);
+  const MODEL_KEYS = new Set(["model_select", "models", "live_models", "live_model_filter", "live_model_default", "default_model", "default_effort"]);
   const isModelField = (f: ConfigFieldDTO) => MODEL_KEYS.has(f.Key);
   // Shared-CLI-server settings (opencode today, omp next): generic keys, so
   // one label + test id per key covers every provider that has them.
@@ -289,11 +292,13 @@
     load_external_skills: "Load Claude/Codex skills",
     auto_retry_model: "Auto-retry with the next model on access error",
     auth_from: "Use login of",
+    share_brain: "Share brain",
   };
   const SWITCH_TESTIDS: Record<string, string> = {
     server_mode: "server-mode-toggle",
     load_external_skills: "load-skills-toggle",
     auto_retry_model: "auto-retry-model-toggle",
+    share_brain: "share-brain-toggle",
   };
 
   let simpleFields = $derived(data ? data.ConfigFields.filter((f) => isSimpleField(f) && !isModelField(f) && fieldVisible(f)) : []);
@@ -309,6 +314,21 @@
   // Present only for omp/opencode: the CLI can list its own models.
   const liveModelsField = $derived(data?.ConfigFields.find((f) => f.Key === "live_models"));
   const liveMode = $derived(!!liveModelsField && fieldValues["live_models"] === "true");
+  // Instance defaults (used when neither the session nor its project picked
+  // one) live in the Model selection card, next to the list they draw from.
+  const defaultModelField = $derived(data?.ConfigFields.find((f) => f.Key === "default_model"));
+  const defaultEffortField = $derived(data?.ConfigFields.find((f) => f.Key === "default_effort"));
+  // Suggestions for the default model: the offered list, else the seed list.
+  const defaultModelChoices = $derived.by(() => {
+    const ids = (modelsField ? (editorRows[modelsField.Key] ?? []) : []).map((r) => (r.id ?? "").trim()).filter(Boolean);
+    return ids.length > 0 ? ids : defaultModels.map((m) => m.id);
+  });
+  const defaultModelOptions = $derived.by(() => {
+    const cur = (fieldValues["default_model"] ?? "").trim();
+    const ids = [...defaultModelChoices];
+    if (cur && !ids.includes(cur)) ids.push(cur);
+    return [{ label: "CLI default", value: "" }, ...ids.map((id) => ({ label: id, value: id }))];
+  });
 
   function saveModelKey(key: string, value: string) {
     fieldValues[key] = value;
@@ -1161,10 +1181,40 @@
             </span>
           </label>
 
+          {#if defaultModelField || defaultEffortField}
+            <!-- Instance default: same model → effort flow as a failover
+                 target. The model list is this instance's own, and the
+                 effort stops are what that model offers. -->
+            <div class="space-y-2" data-testid="instance-defaults">
+              <div class="text-xs font-medium text-black-900 dark:text-white-100">Default when the session and project picked none</div>
+              {#if defaultModelField}
+                <Select
+                  id="default-model"
+                  ariaLabel="Default model"
+                  searchable
+                  value={fieldValues["default_model"] ?? ""}
+                  options={defaultModelOptions}
+                  onChange={(v) => saveModelKey("default_model", v)}
+                />
+              {/if}
+              {#if defaultEffortField}
+                <div data-testid="default-effort">
+                  <EffortField
+                    provider={`${type}/${name}`}
+                    model={fieldValues["default_model"] ?? ""}
+                    value={fieldValues["default_effort"] ?? ""}
+                    onChange={(v) => saveModelKey("default_effort", v)}
+                    load={(prov, model) => apiProviderEffort(base, prov, model)}
+                  />
+                </div>
+              {/if}
+            </div>
+          {/if}
+
           <!-- omp/opencode: the list is either what the CLI lists (live,
                filtered) or hand-curated. The live default also drives the
                spawn's --model when a session picked none. -->
-          {#if liveModelsField}
+          {#if liveModelsField && type !== "agy"}
             <div class="inline-flex rounded-lg border border-white-400 dark:border-navy-600 p-0.5" role="radiogroup" aria-label="Model list source" data-testid="model-source-toggle">
               {#each [{ v: "true", l: "Live from CLI" }, { v: "false", l: "Manual" }] as o (o.v)}
                 <button

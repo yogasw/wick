@@ -36,6 +36,12 @@ func ResolveSelection(cwd, stored string) (Selection, error) {
 	if err != nil {
 		return Selection{}, err
 	}
+	return SelectionIn(cwd, repos, stored)
+}
+
+// SelectionIn is ResolveSelection against a repo list already discovered
+// under cwd, so a caller holding a fresh scan does not walk the tree again.
+func SelectionIn(cwd string, repos []Repo, stored string) (Selection, error) {
 	sel := Selection{Total: len(repos)}
 	if len(repos) == 0 {
 		return sel, nil
@@ -50,7 +56,7 @@ func ResolveSelection(cwd, stored string) (Selection, error) {
 			}
 		}
 	}
-	dir, err := ResolveRepoDir(cwd, pick.Rel)
+	dir, err := RepoDirIn(cwd, repos, pick.Rel)
 	if err != nil {
 		return sel, err
 	}
@@ -79,7 +85,7 @@ func ValidateRepo(cwd, rel string) (Repo, error) {
 	// likely to say "wick" or the path it has been editing than the
 	// exact relative handle.
 	for _, r := range repos {
-		dir, derr := ResolveRepoDir(cwd, r.Rel)
+		dir, derr := RepoDirIn(cwd, repos, r.Rel)
 		if derr == nil && (dir == filepath.Clean(rel) || r.Name == rel) {
 			return r, nil
 		}

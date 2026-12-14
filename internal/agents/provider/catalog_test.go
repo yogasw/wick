@@ -7,6 +7,7 @@ import (
 
 	// Blank-import each subpackage so its init() registers its catalog,
 	// mirroring how the agents UI module wires them at process start.
+	_ "github.com/yogasw/wick/internal/agents/provider/agy"
 	_ "github.com/yogasw/wick/internal/agents/provider/claude"
 	_ "github.com/yogasw/wick/internal/agents/provider/codex"
 	_ "github.com/yogasw/wick/internal/agents/provider/gemini"

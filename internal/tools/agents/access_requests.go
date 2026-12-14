@@ -88,7 +88,7 @@ simulate: true              # log "would auto-approve" first; set false to act
 # show_card: true           # auto_approve only: still post the card when every action is approved (default: run inline, no card)
 when:
   ops: [apps.*, bots.*]
-  kind: [read, write]       # delete is never auto-approved
+  kind: [read, write]       # delete only with a condition (all / script)
   agents: [captain]         # optional: agent id or name
   all:
     - fact: app             # the app code from the action or its connector

@@ -146,6 +146,9 @@ func apiCLIWhoami(c *tool.Ctx) {
 		"expires_at": g.ExpiresAt.Format(time.RFC3339),
 		"expires_in": int(time.Until(g.ExpiresAt).Round(time.Second).Seconds()),
 		"note":       g.Note,
+		// user_id lets a CLI step act for the person behind the session
+		// (e.g. `plugin install` making a new tool personal to them).
+		"user_id": g.UserID,
 	}
 	if sess, found := globalMgr.Registry().Session(g.SessionID); found {
 		out["session_label"] = sess.Meta.Label

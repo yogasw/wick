@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/a-h/templ"
 )
@@ -16,6 +17,15 @@ type Theme struct {
 	Label     string // shown in UI
 	ClassName string // applied to <html>
 	IsDark    bool
+	// StylesheetURL is set for an installed skin: the extra stylesheet the
+	// layout links after app.css. Empty for built-in themes.
+	StylesheetURL string `json:",omitempty"`
+	// Base is the built-in theme a skin builds on ("Classic" in the skin
+	// picker switches back to it). Empty for built-in themes.
+	Base string `json:",omitempty"`
+	// AppURL is set for an app skin: the tool page that replaces wick's
+	// home while the skin is active. Empty for every other theme.
+	AppURL string `json:",omitempty"`
 }
 
 // Themes is the ordered list rendered in the theme picker. Add new
@@ -39,12 +49,75 @@ var Themes = []Theme{
 // default. Unknown IDs fall back to an empty Theme which callers should
 // treat as "use system preference".
 func ThemeByID(id string) Theme {
+	if t := BuiltinThemeByID(id); t.ID != "" {
+		return t
+	}
+	if p := skinProvider; p != nil && strings.HasPrefix(id, "skin:") {
+		if t, ok := p.Theme(id); ok {
+			return t
+		}
+	}
+	return Theme{}
+}
+
+// BuiltinThemeByID looks id up in the built-in list only, ignoring skins.
+func BuiltinThemeByID(id string) Theme {
 	for _, t := range Themes {
 		if t.ID == id {
 			return t
 		}
 	}
 	return Theme{}
+}
+
+// SkinProvider resolves installed skins (see internal/pkg/skins). It is
+// registered once at startup; nil means skins are not wired in and only the
+// built-in themes exist.
+type SkinProvider interface {
+	// Theme resolves a skin theme id ("skin:…"). A disabled or broken skin
+	// resolves to its base theme.
+	Theme(id string) (Theme, bool)
+	// Themes lists the skins viewer may pick (empty viewer = guest).
+	Themes(viewer string) []Theme
+	// IsEnabled reports whether skins are switched on.
+	IsEnabled() bool
+}
+
+var skinProvider SkinProvider
+
+// SetSkinProvider registers the skin source. Call once during startup.
+func SetSkinProvider(p SkinProvider) { skinProvider = p }
+
+type viewerCtxKey struct{}
+
+// WithViewerID records the signed-in user's id so ThemesFor can include
+// that user's personal skins.
+func WithViewerID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, viewerCtxKey{}, id)
+}
+
+// SkinsEnabled reports whether the skin picker should be offered.
+func SkinsEnabled() bool {
+	p := skinProvider
+	return p != nil && p.IsEnabled()
+}
+
+// ThemesFor is the picker list for the viewer in ctx: the built-in themes
+// followed by the skins that viewer may use. With no skins installed (or
+// skins switched off) it is exactly Themes.
+func ThemesFor(ctx context.Context) []Theme {
+	p := skinProvider
+	if p == nil {
+		return Themes
+	}
+	viewer, _ := ctx.Value(viewerCtxKey{}).(string)
+	extra := p.Themes(viewer)
+	if len(extra) == 0 {
+		return Themes
+	}
+	out := make([]Theme, 0, len(Themes)+len(extra))
+	out = append(out, Themes...)
+	return append(out, extra...)
 }
 
 // Defaults applied when a user or guest has no stored preference, so
@@ -139,6 +212,20 @@ func WithUIScale(ctx context.Context, pct int) context.Context {
 func UIScaleFromContext(ctx context.Context) int {
 	v, _ := ctx.Value(uiScaleCtxKey{}).(int)
 	return v
+}
+
+type skinButtonCtxKey struct{}
+
+// WithSkinButton stores where the signed-in user put the floating skin
+// button (viewport fractions).
+func WithSkinButton(ctx context.Context, x, y float64) context.Context {
+	return context.WithValue(ctx, skinButtonCtxKey{}, [2]float64{x, y})
+}
+
+// SkinButtonFromContext reads the saved button spot; ok false = default.
+func SkinButtonFromContext(ctx context.Context) (x, y float64, ok bool) {
+	v, ok := ctx.Value(skinButtonCtxKey{}).([2]float64)
+	return v[0], v[1], ok
 }
 
 // htmlScaleAttrs is the style attribute <html> carries for the user's

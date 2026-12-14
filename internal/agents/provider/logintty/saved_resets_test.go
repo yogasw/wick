@@ -63,6 +63,10 @@ func TestClaudeSavedResetsPiggybackOnUsage(t *testing.T) {
 	writeFile(t, filepath.Join(dir, ".credentials.json"), `{"claudeAiOauth":{"accessToken":"synthetic"}}`)
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/oauth/usage" {
+			_, _ = w.Write([]byte(`{}`)) // the profile refresh, not under test here
+			return
+		}
 		calls++
 		if r.URL.Query().Get("cedar_ember") != "1" {
 			t.Errorf("query = %q, want cedar_ember=1", r.URL.RawQuery)

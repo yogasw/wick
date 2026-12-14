@@ -23,6 +23,7 @@
     apiHookCheck,
     apiGetWickConfig,
     apiGetConnections,
+    accountLine,
   } from "$lib/api.js";
   import type { ProvidersListResponse, ProviderStatusDTO, ProviderConnection } from "$lib/types.js";
   import UsageRings from "$lib/components/UsageRings.svelte";
@@ -512,7 +513,7 @@
       await apiCreateProvider({
         type: formType,
         name: formName.trim(),
-        binary: formIsolated && formBinarySource === "managed" ? "" : formBinary.trim(),
+        binary: managedTypes.includes(formType) && formBinarySource === "managed" ? "" : formBinary.trim(),
         extra_args: formExtraArgs.trim(),
         env: formEnv,
         use_airouter: formUseAirouter && airouterSupported,
@@ -869,7 +870,7 @@
                     </p>
                   {:else}
                     <p data-testid="card-account" class="text-xs mt-0.5 font-mono truncate {conn?.connected ? 'text-black-800 dark:text-black-600' : 'text-neg-400'}">
-                      {conn?.connected ? (conn.email || conn.plan || "logged in") : "not logged in — open Detail to log in"}
+                      {conn?.connected ? accountLine(conn) : "not logged in — open Detail to log in"}
                     </p>
                   {/if}
                 {/if}
@@ -1342,7 +1343,7 @@
         </div>
         {#if hostCfg}
         {#if createBinary}
-        {#if formIsolated && managedTypes.includes(formType)}
+        {#if managedTypes.includes(formType)}
           <div class="space-y-2" data-testid="add-binary-source">
             <label for="add-binary-source" class="block text-xs font-medium text-black-800 dark:text-black-600">Binary</label>
             <Select
@@ -1359,7 +1360,7 @@
             {/if}
           </div>
         {/if}
-        {#if !formIsolated || !managedTypes.includes(formType) || formBinarySource === "manual"}
+        {#if !managedTypes.includes(formType) || formBinarySource === "manual"}
           <div>
             <label for="add-provider-binary" class="block text-xs font-medium text-black-800 dark:text-black-600 mb-1">Binary path (optional)</label>
             <input id="add-provider-binary" type="text" bind:value={formBinary} placeholder="leave empty to use PATH lookup" class="w-full rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2 text-sm font-mono text-black-900 dark:text-white-100" />

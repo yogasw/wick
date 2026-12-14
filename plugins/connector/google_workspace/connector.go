@@ -3,7 +3,7 @@
 // wraps Google Drive, Sheets, Docs, Slides, Gmail, Calendar, and Meet REST APIs
 // for LLM consumption.
 //
-// Purpose: Provides Meta, Configs, 38 Operations across 7 categories, and
+// Purpose: Provides Meta, Configs, 41 Operations across 7 categories, and
 // HealthCheck. Each user authenticates their own Google account via OAuth2
 // (Connect Account button). Operations are split read-only (list, search,
 // info, content, get) vs mutating (upload, create, delete, share, send, RSVP).
@@ -71,7 +71,7 @@ type Configs struct {
 // input_docs.go, input_slides.go, input_gmail.go, input_calendar.go,
 // input_meet.go) — one struct per operation, grouped to match the repo_*.go split.
 
-// Operations returns all 38 operations for the Google Workspace connector.
+// Operations returns all 41 operations for the Google Workspace connector.
 // Operations groups every Google Workspace action into its product
 // section. Group() flattens these into the Module's op list + the section
 // metadata the admin detail page renders.
@@ -85,7 +85,7 @@ func Operations() []connector.Category {
 				"Search Google Drive using Drive query syntax (e.g. name contains 'report'). Returns matched files with metadata. See Google Drive API docs for query syntax.",
 				SearchFilesInput{}, searchFiles, wickdocs.Docs{}),
 			connector.Op("get_file_info", "Get File Info",
-				"Get metadata for a single file or folder: name, MIME type, size, owner email, sharing state, parent folder IDs, and web view link.",
+				"Get metadata for a single file or folder: name, MIME type, size, owner email, who modified it last (name + email), sharing state, parent folder IDs, and web view link.",
 				GetFileInfoInput{}, getFileInfo, wickdocs.Docs{}),
 			connector.Op("get_file_content", "Read File Content",
 				"Read the text content of a file. Google Docs → plain text, Google Sheets → CSV, Google Slides → plain text, other files → raw bytes (first 100 KB).",
@@ -111,11 +111,20 @@ func Operations() []connector.Category {
 			connector.OpDestructive("create_slides", "Create Google Slides",
 				"Create a new Google Slides presentation in Drive. Optionally set the title of the first slide. Returns file ID and web view link.",
 				CreateSlidesInput{}, createSlides, wickdocs.Docs{}),
+			connector.Op("list_revisions", "List Revisions",
+				"Version history of a Drive file (Docs, Sheets, Slides, uploads): newest first, each with revision id, time, and who modified it (name + email). Google merges small edits, so this is coarser than the UI Version history. Pair with get_revision_content to see what changed.",
+				ListRevisionsInput{}, listRevisions, wickdocs.Docs{}),
+			connector.Op("get_revision_content", "Read Revision Content",
+				"Read the content of one older revision of a file, to diff against the current version. Sheets → CSV (one tab, pick with sheet_gid), Docs/Slides → plain text, uploaded files → raw bytes. Max 200 KB.",
+				GetRevisionContentInput{}, getRevisionContent, wickdocs.Docs{}),
 		),
 		connector.Cat("Sheets", "Read and write cell ranges in Google Spreadsheets.",
 			connector.Op("sheets_read_range", "Read Sheet Range",
 				"Read cell values from a Google Spreadsheet range. Returns rows as a JSON array. Use A1 notation for range (e.g. Sheet1!A1:C10).",
 				SheetsReadRangeInput{}, sheetsReadRange, wickdocs.Docs{}),
+			connector.Op("sheets_read_formatting", "Read Sheet Formatting",
+				"Read how cells in a range are marked up — fill color, font color, bold/italic, strikethrough, and cell notes — with the A1 address and value of each. Default returns only marked cells: a fill or font color that differs from the sheet's normal look (theme color and row banding are detected and listed as baseline), strikethrough, or a note. Set all_cells=true for every non-empty cell.",
+				SheetsReadFormattingInput{}, sheetsReadFormatting, wickdocs.Docs{}),
 			connector.OpDestructive("sheets_append_rows", "Append Sheet Rows",
 				"Append rows to a Google Spreadsheet from a CSV string. Rows are inserted after the last existing row in the table. Does not overwrite existing data.",
 				SheetsAppendRowsInput{}, sheetsAppendRows, wickdocs.Docs{}),
@@ -374,6 +383,39 @@ func sheetsReadRange(c *connector.Ctx) (any, error) {
 		return nil, err
 	}
 	return readSheetRange(c, fileID, rangeStr)
+}
+
+func listRevisions(c *connector.Ctx) (any, error) {
+	fileID, err := validateString(c.Input("file_id"), "file_id")
+	if err != nil {
+		return nil, err
+	}
+	return fetchRevisions(c, fileID, c.InputInt("limit"))
+}
+
+func getRevisionContent(c *connector.Ctx) (any, error) {
+	fileID, err := validateString(c.Input("file_id"), "file_id")
+	if err != nil {
+		return nil, err
+	}
+	revID, err := validateString(c.Input("revision_id"), "revision_id")
+	if err != nil {
+		return nil, err
+	}
+	return fetchRevisionContent(c, fileID, revID, strings.TrimSpace(c.Input("format")), strings.TrimSpace(c.Input("sheet_gid")))
+}
+
+func sheetsReadFormatting(c *connector.Ctx) (any, error) {
+	fileID, err := validateString(c.Input("file_id"), "file_id")
+	if err != nil {
+		return nil, err
+	}
+	rangeStr, err := validateString(c.Input("range"), "range")
+	if err != nil {
+		return nil, err
+	}
+	all := c.InputBool("all_cells")
+	return readSheetFormatting(c, fileID, rangeStr, all)
 }
 
 func sheetsAppendRows(c *connector.Ctx) (any, error) {

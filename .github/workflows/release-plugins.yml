@@ -276,6 +276,9 @@ jobs:
           set -euo pipefail
           v=$(cat "plugins/${{ matrix.kind }}/${{ matrix.name }}/VERSION")
           echo "v=$v" >> "$GITHUB_OUTPUT"
+          # Git tree hash of the plugin folder; recorded in the release body so
+          # release.yml's bump check accepts a manual (forced) re-release.
+          echo "tree=$(git rev-parse "HEAD:plugins/${{ matrix.kind }}/${{ matrix.name }}")" >> "$GITHUB_OUTPUT"
           tag="${{ matrix.name }}/v$v"
           if [ "$FORCE" != "true" ] && git ls-remote --tags origin "refs/tags/$tag" | grep -q .; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -357,6 +360,7 @@ jobs:
         with:
           tag_name: ${{ matrix.name }}/v${{ steps.ver.outputs.v }}
           name: ${{ matrix.name }} v${{ steps.ver.outputs.v }}
+          body: "tree: ${{ steps.ver.outputs.tree }}"
           files: |
             plugins/bin/${{ matrix.name }}-*.zip
             plugins/bin/plugins.json

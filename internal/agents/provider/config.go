@@ -34,6 +34,12 @@ type CLIModelConfig struct {
 	Models      string `wick:"key=models;kvlist=id|desc;group=Model selection;visible_when=model_select:true;desc=Models the picker offers (id/alias + short description). Empty = this provider's built-in defaults."`
 }
 
+// InstanceDefaultsConfig is the per-instance fallback model and effort.
+type InstanceDefaultsConfig struct {
+	DefaultModel  string `wick:"key=default_model;group=Defaults|Used when a session and its project did not pick one.;desc=Model id passed as --model by default (e.g. sonnet, gpt-5.5, gemini-3.8-flash-high). Empty = the CLI's own default."`
+	DefaultEffort string `wick:"key=default_effort;group=Defaults;desc=Reasoning effort by default (low, medium, high, xhigh, max — whatever this CLI accepts). Empty = the CLI's own default."`
+}
+
 // AccountCLIConfig is the omp/opencode-only section: extra MCP servers.
 type AccountCLIConfig struct {
 	ExtraMCPServers string `wick:"key=extra_mcp_servers;textarea;desc=Extra MCP servers for this instance, JSON in mcpServers shape — e.g. {\"github\": {\"type\": \"http\", \"url\": \"https://…\", \"headers\": {\"Authorization\": \"Bearer ${GITHUB_TOKEN}\"}}}. Merged next to wick's own server (the name \"wick\" is reserved). Secrets must be ${VAR} references to the Env above, never plaintext. MCP from the host (~/.claude.json, ~/.cursor, project opencode.json, …) is NOT loaded — only wick + these."`
@@ -69,10 +75,16 @@ type ModelRetryConfig struct {
 // SupportsAutoRetryModel reports whether t has the refused-model retry.
 func SupportsAutoRetryModel(t Type) bool { return t == TypeOpencode || t == TypeOMP }
 
+// AgyBrainConfig is the agy shared-brain switch (stored inverted, so an
+// instance saved before it existed keeps sharing).
+type AgyBrainConfig struct {
+	ShareBrain bool `wick:"bool;key=share_brain;desc=Share brain: this instance's brain (per-conversation tool outputs) is the folder every agy instance shares. Off = its own brain folder, the shared one is left as it is."`
+}
+
 // AuthShareConfig is the omp/opencode shared-login section. The FE renders
 // it as a dropdown of the instances this one may take its login from.
 type AuthShareConfig struct {
-	AuthFrom string `wick:"key=auth_from;desc=Use the login of another instance of the same type instead of logging in here. This instance keeps its own profile, config, soul and sessions, only the credentials are shared (omp: wick runs an auth broker for the owner, opencode: auth.json is linked to the owner's). Empty = its own login. The owner cannot itself use another's login."`
+	AuthFrom string `wick:"key=auth_from;desc=Use the login of another instance of the same type instead of logging in here. This instance keeps its own profile, config, soul and sessions, only the credentials are shared (omp: wick runs an auth broker for the owner, opencode: auth.json is linked to the owner's, agy: the token file is linked to the owner's). Empty = its own login. The owner cannot itself use another's login."`
 }
 
 // ExternalSkillsConfig is opencode's host-skill switch (omp has none, so
@@ -118,6 +130,15 @@ func SeedInstanceConfig(ins Instance) []pkgentity.Config {
 			LiveModelDefault: ins.LiveModelDefault,
 		})...)
 	}
+	if ins.Type == TypeAgy {
+		// Always live (LiveModelsEnabled): the field only carries the
+		// filter / pinned default the live list panel edits.
+		rows = append(rows, pkgentity.StructToConfigs(LiveCLIModelConfig{
+			LiveModels:       true,
+			LiveModelFilter:  ins.LiveModelFilter,
+			LiveModelDefault: ins.LiveModelDefault,
+		})...)
+	}
 	if ins.Type == TypeOpencode {
 		oc := OpencodeModelConfig{AllowHosted: true}
 		if ins.OpencodeConfig != nil {
@@ -134,6 +155,9 @@ func SeedInstanceConfig(ins Instance) []pkgentity.Config {
 	}
 	if SupportsAutoRetryModel(ins.Type) {
 		rows = append(rows, pkgentity.StructToConfigs(ModelRetryConfig{AutoRetryModel: ins.AutoRetryModel})...)
+	}
+	if ins.Type == TypeAgy {
+		rows = append(rows, pkgentity.StructToConfigs(AgyBrainConfig{ShareBrain: !ins.AgyPrivateBrain})...)
 	}
 	if SharesAuth(ins.Type) {
 		share := pkgentity.StructToConfigs(AuthShareConfig{AuthFrom: ins.AuthFrom})
@@ -164,7 +188,19 @@ func SeedInstanceConfig(ins Instance) []pkgentity.Config {
 			IdleCompactMatch:     ins.IdleCompactMatch,
 		})...)
 	}
+	if usageSupported(ins.Type) && ins.AuthFrom == "" {
+		rows = append(rows, pkgentity.StructToConfigs(UsageRecordConfig{
+			UsageRecord:        ins.UsageRecord,
+			UsageRecordMinutes: ins.UsageRecordMinutes,
+		})...)
+	}
 	rows = append(rows, pkgentity.StructToConfigs(StripTagsConfig{StripTags: ins.StripTags})...)
+	if ins.Type != TypeWick {
+		rows = append(rows, pkgentity.StructToConfigs(InstanceDefaultsConfig{
+			DefaultModel:  ins.DefaultModel,
+			DefaultEffort: ins.DefaultEffort,
+		})...)
+	}
 	// CLI model picker — claude/codex/gemini only (wick uses WickModels).
 	if ins.Type != TypeWick {
 		rows = append(rows, pkgentity.StructToConfigs(CLIModelConfig{
@@ -186,6 +222,10 @@ func ApplyInstanceConfigKey(ins *Instance, key, value string) {
 			ins.CodexConfig = &CodexConfig{}
 		}
 		ins.CodexConfig.SandboxMode = CodexSandboxMode(strings.TrimSpace(value))
+	case "default_model":
+		ins.DefaultModel = strings.TrimSpace(value)
+	case "default_effort":
+		ins.DefaultEffort = strings.TrimSpace(value)
 	case "binary":
 		ins.Binary = strings.TrimSpace(value)
 	case "extra_args":
@@ -232,6 +272,8 @@ func ApplyInstanceConfigKey(ins *Instance, key, value string) {
 		ins.AutoRetryModel = value == "true" || value == "on"
 	case "auth_from":
 		ins.AuthFrom = strings.TrimSpace(value)
+	case "share_brain":
+		ins.AgyPrivateBrain = !(value == "true" || value == "on")
 	case "idle_compact":
 		ins.IdleCompact = value == "true" || value == "on"
 	case "idle_compact_seconds":
@@ -249,6 +291,10 @@ func ApplyInstanceConfigKey(ins *Instance, key, value string) {
 		ins.IdleCompactMatch = value
 	case "strip_tags":
 		ins.StripTags = strings.TrimSpace(value)
+	default:
+		if IsUsageRecordKey(key) {
+			applyUsageRecordKey(ins, key, value)
+		}
 	}
 }
 
@@ -263,6 +309,9 @@ func ensureOpencodeConfig(ins *Instance) *OpencodeConfig {
 func ValidateInstanceConfigKey(key, value string) error {
 	if strings.HasPrefix(key, "idle_compact") {
 		return validateIdleCompactKey(key, value)
+	}
+	if IsUsageRecordKey(key) {
+		return validateUsageRecordKey(key, value)
 	}
 	switch key {
 	case "sandbox_mode":

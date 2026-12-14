@@ -359,6 +359,15 @@ func run() int {
 		"pid":        os.Getpid(),
 	})
 
+	// A spawn with approvals off loaded a hook another session of the
+	// same project wrote: nobody is meant to be asked. A Team agent's own
+	// spec (its Bash rules) still applies.
+	if os.Getenv(gate.BypassEnv) == "1" && gate.SpecArg(os.Args[1:]) == "" {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		gate.LogDaily(app, "info", "allowed: spawn runs in bypass", map[string]any{"request_id": requestID})
+		return 0
+	}
+
 	spec, err := gate.LoadSpec(app)
 	// A Team agent's spawn names its own spec: its Bash rules replace the
 	// shared whitelist (see gate.AgentSpec).

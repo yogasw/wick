@@ -343,8 +343,12 @@ func (h *Handler) servingPayload() map[string]any {
 		"busy":         upgrade.Busy(),
 		// The same thing in words, for the panel and the confirm dialog.
 		"busy_label": upgrade.BusyHuman(),
-		"swap":       h.pendingSwap(),
-		"auto_swap":  upgrade.AutoSwapStatus(),
+		// What actually holds the automatic swap back (the checklist, minus
+		// HTTP requests, which move to the successor on their own). The
+		// panel names these as the wait; the rest only as "also running".
+		"busy_waited_label": upgrade.BusyBlockingStartHuman(),
+		"swap":              h.pendingSwap(),
+		"auto_swap":         upgrade.AutoSwapStatus(),
 		// How long a boot took here last time, so the UI can say "usually
 		// about this long" instead of leaving a minute of silence unexplained.
 		"typical_boot_seconds": upgrade.TypicalBootSeconds(),

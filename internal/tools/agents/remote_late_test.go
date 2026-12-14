@@ -280,6 +280,35 @@ func TestCollectTurnErrDropsFailedOverText(t *testing.T) {
 	}
 }
 
+// The limit line can land AFTER the failover Warning (both in the same
+// instant): it is still the CLI's notice, never the teammate's reply.
+func TestCollectTurnErrDropsSyntheticAfterFailover(t *testing.T) {
+	ch := make(chan delegation.StreamEvent, 4)
+	ch <- delegation.StreamEvent{Type: event.Warning, Text: "Provider failed over", FailedOver: true}
+	ch <- delegation.StreamEvent{Type: event.TextDelta, Text: "You've hit your weekly limit · resets Oct 24", Synthetic: true}
+	ch <- delegation.StreamEvent{Type: event.TextDelta, Text: "checked, looks fine"}
+	ch <- delegation.StreamEvent{Type: event.Done}
+	if text, failed := collectTurnErr(context.Background(), ch, false); text != "checked, looks fine" || failed != "" {
+		t.Fatalf("= %q, %q", text, failed)
+	}
+}
+
+// The SSE bridge carries the synthetic mark of a text event.
+func TestDelegationStreamCarriesSynthetic(t *testing.T) {
+	b := NewBroadcaster()
+	ch, unsub := NewDelegationStream(b).SubscribeSession("S1")
+	defer unsub()
+	b.Publish("S1", "claude", event.AgentEvent{Type: event.TextDelta, Text: "You've hit your limit", Synthetic: true})
+	select {
+	case ev := <-ch:
+		if ev.Type != event.TextDelta || !ev.Synthetic {
+			t.Fatalf("ev = %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no event")
+	}
+}
+
 // The SSE bridge carries the failover mark to the collectors.
 func TestDelegationStreamCarriesFailedOver(t *testing.T) {
 	b := NewBroadcaster()

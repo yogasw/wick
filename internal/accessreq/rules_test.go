@@ -34,6 +34,15 @@ func TestParseRuleValidation(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+	// Delete is allowed only when the rule names its targets.
+	for name, raw := range map[string]string{
+		"delete with fact":   "name: a\neffect: auto_approve\nwhen: {ops: [x.*], kind: [delete], all: [{fact: app, in: [acme-stag]}]}",
+		"delete with script": "name: a\neffect: auto_approve\nwhen: {ops: [x.*], kind: [write, delete], script: 'return true'}",
+	} {
+		if _, err := ParseRule(raw); err != nil {
+			t.Errorf("%s: refused: %v", name, err)
+		}
+	}
 	d, err := ParseRule(stagingAuto)
 	if err != nil {
 		t.Fatalf("good rule refused: %v", err)

@@ -22,6 +22,12 @@ type SessionRole struct {
 // hook (a child of the provider) finds that session's SessionRole.
 const SessionEnv = "WICK_GATE_SESSION"
 
+// BypassEnv marks a spawn that runs with approvals off. The workspace hook
+// file is shared by every session of a project, so a session that turned
+// the gate on writes a hook a bypass session then loads too; with this set
+// the gate lets the call through instead of asking.
+const BypassEnv = "WICK_GATE_BYPASS"
+
 // SessionRolePath is where the SessionRole of a wick session lives: under
 // the shared gate dir, outside any workspace the agent can edit.
 func SessionRolePath(appName, sessionID string) string {

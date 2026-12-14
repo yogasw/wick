@@ -1,0 +1,19 @@
+/* Space skin — extras. Plain CSS only: no @import, no external url(),
+ * images must live in assets/ and be referenced as url(assets/<file>). */
+
+/* Starfield drawn with gradients, so the skin needs no image at all. */
+.wick-skin-space body {
+  background-color: rgb(8 10 30);
+  background-image:
+    radial-gradient(1px 1px at 20% 30%, rgb(255 255 255 / 0.8), transparent 60%),
+    radial-gradient(1px 1px at 70% 80%, rgb(255 255 255 / 0.6), transparent 60%),
+    radial-gradient(1.5px 1.5px at 40% 60%, rgb(180 200 255 / 0.7), transparent 60%),
+    radial-gradient(1px 1px at 85% 15%, rgb(255 255 255 / 0.7), transparent 60%),
+    radial-gradient(1px 1px at 10% 85%, rgb(200 210 255 / 0.6), transparent 60%);
+  background-size: 240px 240px;
+  background-attachment: fixed;
+}
+
+/* Softer, rounder scrollbars in the skin's colours. */
+.wick-skin-space * { scrollbar-color: rgb(52 64 120) transparent; }
+.wick-skin-space *::-webkit-scrollbar-thumb { background: rgb(52 64 120); background-clip: padding-box; }

@@ -153,10 +153,45 @@ func TestMatchRestPattern(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"/api/%2e%2e/x", "/api/x?y=1", "/api/**/x", "/api/a\\b",
-		"/manager/api/plugins/x", "/manager/api/plugin-sources", "/manager/api/service-plugins/**", "/manager/api/**", "/manager/api/*/x"} {
+		"/manager/api/plugins/x", "/manager/api/plugin-sources", "/manager/api/service-plugins/**", "/manager/api/**", "/manager/api/*/x",
+		"/manager/api/user-pluginsx", "/manager/api/xuser-plugins/x"} {
 		m := Manifest{HostScopes: []string{ScopeHostRestRead}, HostResources: &HostResources{Rest: []HostRestResource{{Method: "GET", Path: bad}}}}
 		if m.ValidateHostAccess() == nil {
 			t.Errorf("path %q should not validate", bad)
 		}
+	}
+}
+
+// TestUserPluginsPathDeclarable: the caller-scoped personal-plugin API is
+// the single plugin-management path a plugin may declare.
+func TestUserPluginsPathDeclarable(t *testing.T) {
+	for _, p := range []string{"/manager/api/user-plugins", "/manager/api/user-plugins/**"} {
+		if RestPathReserved(p) {
+			t.Errorf("%q should be declarable", p)
+		}
+	}
+	for _, p := range []string{"/manager/api/plugins", "/manager/api/user-plugins-admin", "/manager/api/plugin-audit"} {
+		if !RestPathReserved(p) {
+			t.Errorf("%q must stay reserved", p)
+		}
+	}
+}
+
+func TestValidateMountManifest(t *testing.T) {
+	m := Manifest{Kind: KindConnector, HostScopes: []string{ScopeHostHTTPMount, ScopeHostHTTPMountPublic}}
+	m.Module.Meta.Fixed = true
+	for _, route := range []string{"GET /*", "GET /../admin", "GET //page", "GET /{id}", "GET /open?key=x", "get /open", "GET /%2e", "GET /a/", "GET /a b"} {
+		m.Module.HTTPRoutes = map[string]string{route: "public"}
+		if m.ValidateHostAccess() == nil {
+			t.Errorf("accepted %q", route)
+		}
+	}
+	m.Module.HTTPRoutes = map[string]string{"GET /": "session"}
+	if m.ValidateHostAccess() == nil {
+		t.Error("accepted public scope without public endpoints")
+	}
+	m.Module.HTTPRoutes["GET /open"] = "public"
+	if err := m.ValidateHostAccess(); err != nil {
+		t.Fatal(err)
 	}
 }

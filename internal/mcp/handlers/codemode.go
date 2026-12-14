@@ -223,7 +223,7 @@ func checkToolAccess(ctx context.Context, svc *connectors.Service, layout agentc
 	}
 	allowed, verr := svc.IsVisibleTo(ctx, connectorID, callerIDFromCtx(ctx), tagIDs, user.IsAdmin())
 	if verr != nil || !allowed {
-		return errors.New("not found or not accessible")
+		return errors.New(svc.AccessDeniedMessage(ctx, "connector", connectorID, callerIDFromCtx(ctx), tagIDs, user.IsAdmin()))
 	}
 	row, err := svc.Get(ctx, connectorID)
 	if err != nil || row == nil {

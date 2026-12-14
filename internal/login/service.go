@@ -207,6 +207,18 @@ func (s *Service) SetUIScale(ctx context.Context, userID string, pct int) error 
 	return s.repo.SetMetadata(ctx, userID, meta)
 }
 
+// SetSkinButton saves where the person dragged the floating skin button
+// (viewport fractions); see entity.ValidSkinButton.
+func (s *Service) SetSkinButton(ctx context.Context, userID string, x, y float64) error {
+	u, err := s.repo.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	meta := u.Metadata
+	meta.SkinButton = entity.ValidSkinButton(x, y)
+	return s.repo.SetMetadata(ctx, userID, meta)
+}
+
 // SetTicketFilter saves the user's ticket-board filter for one project.
 // A zero-value filter removes the entry so the metadata bag doesn't
 // accumulate empty objects for every project ever visited.
@@ -573,7 +585,7 @@ func (s *Service) SetEmail(ctx context.Context, userID, newEmail string) error {
 }
 
 func (s *Service) CanAccessTool(ctx context.Context, user *entity.User, toolPath string, defaultVis entity.ToolVisibility) bool {
-	vis, disabled := s.repo.GetToolPerm(ctx, toolPath, defaultVis)
+	vis, disabled, owner := s.repo.GetToolPerm(ctx, toolPath, defaultVis)
 	if disabled {
 		// Disabled means hidden for everyone, admins included. Admins
 		// manage the flag from /admin/tools.
@@ -586,6 +598,15 @@ func (s *Service) CanAccessTool(ctx context.Context, user *entity.User, toolPath
 	// the user must carry at least one of them (admins bypass).
 	if user == nil || !user.Approved {
 		return false
+	}
+	if owner != "" {
+		// A personal plugin tool: its installer always sees it; anyone
+		// else, admins included, only once an admin shares it by tag.
+		if user.ID == owner {
+			return true
+		}
+		filterTagIDs := s.repo.GetToolFilterTagIDs(ctx, toolPath)
+		return len(filterTagIDs) > 0 && anyTagMatch(s.effectiveTagIDs(ctx, user.ID), filterTagIDs)
 	}
 	if user.IsAdmin() {
 		return true

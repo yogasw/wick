@@ -316,13 +316,14 @@ func (r *repo) FirstAdmin(ctx context.Context) (*entity.User, error) {
 }
 
 // GetToolPerm returns the per-tool permission row, falling back to
-// (fallback, false) when no row exists.
-func (r *repo) GetToolPerm(ctx context.Context, toolPath string, fallback entity.ToolVisibility) (vis entity.ToolVisibility, disabled bool) {
+// (fallback, false, "") when no row exists. owner is the installer of a
+// personal plugin tool (ToolPermission.OwnerUserID).
+func (r *repo) GetToolPerm(ctx context.Context, toolPath string, fallback entity.ToolVisibility) (vis entity.ToolVisibility, disabled bool, owner string) {
 	var p entity.ToolPermission
 	if err := r.db.WithContext(ctx).First(&p, "tool_path = ?", toolPath).Error; err != nil {
-		return fallback, false
+		return fallback, false, ""
 	}
-	return p.Visibility, p.Disabled
+	return p.Visibility, p.Disabled, p.OwnerUserID
 }
 
 // GetUserFilterTagIDs returns the tag IDs of all filter-type tags assigned to a user.

@@ -97,8 +97,12 @@ func TestHealStaleResumeInBandOnCleanExit(t *testing.T) {
 		p.mu.Unlock()
 	})
 
-	p.healStaleResume("s-heal", "default")
-	p.healStaleResume("s-heal", "default") // a second exit must not repeat it
+	if !p.healStaleResume("s-heal", "default") {
+		t.Fatal("healStaleResume = false, want true for a lost resume")
+	}
+	if p.healStaleResume("s-heal", "default") { // a second exit must not repeat it
+		t.Fatal("second healStaleResume = true, want false")
+	}
 
 	loaded, err := session.Load(layout, "s-heal")
 	if err != nil {

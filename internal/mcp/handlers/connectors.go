@@ -411,7 +411,7 @@ func WickGet(w http.ResponseWriter, r *http.Request, req RPCRequest, rsp Respond
 	}
 	allowed, err := svc.IsVisibleTo(r.Context(), connectorID, callerIDFromCtx(r.Context()), tagIDs, isAdmin)
 	if err != nil || !allowed {
-		rsp.ToolError(w, req.ID, "connector not found or not accessible", connectorID)
+		rsp.ToolError(w, req.ID, svc.AccessDeniedMessage(r.Context(), "connector", connectorID, callerIDFromCtx(r.Context()), tagIDs, isAdmin), connectorID)
 		return
 	}
 	row, err := svc.Get(r.Context(), connectorID)
@@ -854,7 +854,7 @@ func executeOneFrom(ctx context.Context, r *http.Request, svc *connectors.Servic
 	if !isSession {
 		allowed, verr := svc.IsVisibleTo(ctx, connectorID, callerIDFromCtx(ctx), tagIDs, user.IsAdmin())
 		if verr != nil || !allowed {
-			return "", errors.New("tool_id not found or not accessible")
+			return "", errors.New(svc.AccessDeniedMessage(ctx, "tool_id", connectorID, callerIDFromCtx(ctx), tagIDs, user.IsAdmin()))
 		}
 	}
 	override, rawParams, err := connectors.OverrideFromParams(rawParams)
@@ -922,7 +922,7 @@ func ExecuteAs(ctx context.Context, svc *connectors.Service, layout agentconfig.
 	if !isSession {
 		allowed, verr := svc.IsVisibleTo(ctx, connectorID, user.ID, tagIDs, user.IsAdmin())
 		if verr != nil || !allowed {
-			return "", errors.New("tool_id not found or not accessible")
+			return "", errors.New(svc.AccessDeniedMessage(ctx, "tool_id", connectorID, user.ID, tagIDs, user.IsAdmin()))
 		}
 	}
 	override, rawParams, err := connectors.OverrideFromParams(rawParams)

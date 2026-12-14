@@ -27,8 +27,13 @@ type ToolPermission struct {
 	// Disabled hides the tool from every user (including admins) and makes
 	// direct hits to /tools/{slug}/* return 404. Admins re-enable from
 	// /admin/tools.
-	Disabled  bool `gorm:"default:false"`
-	UpdatedAt time.Time
+	Disabled bool `gorm:"default:false"`
+	// OwnerUserID is the person who installed the tool as a plugin. While
+	// set, the tool is personal: only the owner sees it, until an admin
+	// shares it with filter tags (then tag holders see it too) or makes
+	// it public. Empty for built-in tools and tools shared the old way.
+	OwnerUserID string `gorm:"type:varchar(36);default:''"`
+	UpdatedAt   time.Time
 }
 
 // Tag is a first-class label that can be attached to users and tools.

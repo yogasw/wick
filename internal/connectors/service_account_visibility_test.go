@@ -249,6 +249,44 @@ func TestAdminSeeAllConnectorsKnob(t *testing.T) {
 	require.False(t, ok)
 }
 
+// admin_use_all_connectors is the act-on half: with it off an admin still
+// sees every instance in the dashboard, but wick_list and dispatch are scoped
+// like anybody else.
+func TestAdminUseAllConnectorsKnob(t *testing.T) {
+	svc, db := newSvcAccountVisDB(t)
+	ctx := context.Background()
+	row, err := svc.Create(ctx, "acct-vis", "Tagged row", nil, "u-owner")
+	require.NoError(t, err)
+
+	tag := &entity.Tag{Name: "team-only-use", IsFilter: true}
+	require.NoError(t, db.Create(tag).Error)
+	require.NoError(t, db.Create(&entity.ToolTag{ToolPath: "/connectors/" + row.ID, TagID: tag.ID}).Error)
+
+	require.True(t, svc.AdminUsesAllConnectors(), "default is on, like the see-all knob")
+
+	require.NoError(t, svc.cfgs.EnsureOwned(ctx, "agents", wickentity.Config{Key: adminscope.KeyAdminUseAllConnectors, Value: "true", Type: "bool"}))
+	require.NoError(t, svc.cfgs.SetOwned(ctx, "agents", adminscope.KeyAdminUseAllConnectors, "false"))
+	require.False(t, svc.AdminUsesAllConnectors())
+	require.True(t, svc.AdminSeesAllConnectors(), "turning use off must not touch the look-only knob")
+
+	listed, err := svc.ListVisibleTo(ctx, "u-admin", nil, true)
+	require.NoError(t, err)
+	require.False(t, containsRow(listed, row.ID), "wick_list is scoped when use is off")
+	ok, err := svc.IsVisibleTo(ctx, row.ID, "u-admin", nil, true)
+	require.NoError(t, err)
+	require.False(t, ok, "dispatch agrees with wick_list")
+
+	managed, err := svc.ListForManager(ctx, "u-admin", nil, true)
+	require.NoError(t, err)
+	require.True(t, containsRow(managed, row.ID), "the dashboard still shows it for looking")
+
+	// See-all off beats use-all on: nothing is usable that cannot be seen.
+	require.NoError(t, svc.cfgs.SetOwned(ctx, "agents", adminscope.KeyAdminUseAllConnectors, "true"))
+	require.NoError(t, svc.cfgs.EnsureOwned(ctx, "agents", wickentity.Config{Key: adminscope.KeyAdminSeeAllConnectors, Value: "true", Type: "bool"}))
+	require.NoError(t, svc.cfgs.SetOwned(ctx, "agents", adminscope.KeyAdminSeeAllConnectors, "false"))
+	require.False(t, svc.AdminUsesAllConnectors())
+}
+
 func containsRow(rows []entity.Connector, id string) bool {
 	for _, r := range rows {
 		if r.ID == id {

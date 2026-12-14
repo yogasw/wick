@@ -100,6 +100,9 @@ type ProviderChoiceVM struct {
 	Type    string
 	Name    string
 	Version string
+	// Ready is false when the instance cannot run here: its CLI binary
+	// was not found. Pickers hide such rows (unless already selected).
+	Ready bool
 	// UsesAIRouter is true when this instance routes through the embedded
 	// AI Router — the composer marks it with a badge.
 	UsesAIRouter bool

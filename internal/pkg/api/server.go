@@ -119,9 +119,11 @@ import (
 	"github.com/yogasw/wick/internal/metrics"
 	"github.com/yogasw/wick/internal/oauth"
 	"github.com/yogasw/wick/internal/pkg/config"
+	"github.com/yogasw/wick/internal/pkg/daemon"
 	"github.com/yogasw/wick/internal/pkg/memreport"
 	"github.com/yogasw/wick/internal/pkg/postgres"
 	"github.com/yogasw/wick/internal/pkg/pwa"
+	"github.com/yogasw/wick/internal/pkg/skins"
 	"github.com/yogasw/wick/internal/pkg/spa"
 	"github.com/yogasw/wick/internal/pkg/sysmem"
 	"github.com/yogasw/wick/internal/pkg/ui"
@@ -130,6 +132,8 @@ import (
 	pluginsource "github.com/yogasw/wick/internal/plugins/source"
 	"github.com/yogasw/wick/internal/processctl"
 	serviceplugin "github.com/yogasw/wick/internal/services/plugin"
+	"github.com/yogasw/wick/internal/skinstate"
+	"github.com/yogasw/wick/internal/skinsweb"
 	"github.com/yogasw/wick/internal/sso"
 	"github.com/yogasw/wick/internal/startupscript"
 	"github.com/yogasw/wick/internal/tags"
@@ -344,6 +348,7 @@ func NewServer() *Server {
 	if mgr, n, err := connplugin.Load(connplugin.DefaultDir(), 5*time.Minute, pluginStore.Enabled); err != nil {
 		log.Warn().Err(err).Msg("connector plugins: load failed")
 	} else if mgr != nil {
+		mgr.PublicBase = configsSvc.AppURL
 		mgr.SetDNSServersLoader(func() string { return configsSvc.Get(configs.KeyDNSServers) })
 		log.Info().Int("plugins", n).Msg("connector plugins: loaded")
 		pluginMgr = mgr
@@ -926,7 +931,7 @@ func NewServer() *Server {
 		sampler := &memreport.Sampler{
 			History:  hist,
 			Interval: time.Duration(cfgInt("resource_sample_interval_sec", 15)) * time.Second,
-			Names:    []string{"claude", "codex", "gemini", "omp", "opencode"},
+			Names:    []string{"claude", "codex", "gemini", "omp", "opencode", "agy"},
 			TotalAvail: func() (uint64, uint64) {
 				total, _ := sysmem.Total()
 				avail, _ := sysmem.Available()
@@ -1428,7 +1433,7 @@ func NewServer() *Server {
 	agentsFactory.RemoteSpawnerLoader = agentstool.RemoteSpawnerFor
 	agentsFactory.TeamSpawnLoader = func(sessionID string) (agentpool.TeamSpawn, bool) {
 		sp, ok := teamSvc.SpawnPromptFor(context.Background(), sessionID)
-		return agentpool.TeamSpawn{Prompt: sp.Prompt, Access: sp.Access, Subagents: sp.Subagents, Schedule: sp.Schedule, Files: sp.Files, UseGlobalPrompt: sp.UseGlobalPrompt, TeamInstructions: sp.TeamInstructions}, ok
+		return agentpool.TeamSpawn{Prompt: sp.Prompt, Access: sp.Access, Subagents: sp.Subagents, Schedule: sp.Schedule, Files: sp.Files, UseGlobalPrompt: sp.UseGlobalPrompt, TeamInstructions: sp.TeamInstructions, AdminAccess: sp.AdminAccess}, ok
 	}
 	// Action cards outside the web UI: Slack buttons and numbered replies
 	// reach the agent through the same postback check as the web endpoint.
@@ -1443,6 +1448,7 @@ func NewServer() *Server {
 	// teammate of its turn still works (channel_hide_interim).
 	agentchannels.HideInterim = agentstool.TeamHidesInterimCached
 	agentchannels.TasksActive = agentstool.TeamTasksActive
+	agentchannels.WakePending = agentstool.TeamWakePending
 	agentsFactory.TeamLimitsLoader = func(sessionID string) (agentpool.TeamLimits, bool) {
 		lim, ok := teamSvc.LimitsFor(context.Background(), sessionID)
 		if !ok {
@@ -2168,6 +2174,13 @@ func NewServer() *Server {
 		DB:   db,
 		Push: pushSvc,
 	}))
+	// Skins: user-installable stylesheets over a built-in theme. Served while
+	// ui_skins_enabled is on (the default); with it off the theme pickers and
+	// every page render exactly as before.
+	skinStore := skins.NewStore(filepath.Join(connplugin.RootDir(), "skins"), func() bool {
+		return configsSvc.Get(configs.KeyUISkinsEnabled) == "true"
+	})
+	ui.SetSkinProvider(skinStore)
 	// delegationSvc is declared with the spawn factory above and assigned
 	// much further down, once every service it needs exists. The
 	// sub-agents connector closes over the variable, not its value.
@@ -3144,6 +3157,7 @@ func NewServer() *Server {
 	// Same idea for workflows the agent creates: record the session owner so
 	// the workflow shows up for them, instead of being visible to admins only.
 	wfconn.SetWorkflowOwnership(workflowOwnership{tags: tagsSvc})
+	wfconn.SetWorkflowSharing(agentstool.WorkflowShares{})
 	// Connect MCP custom connectors before the gate lifts: boot
 	// registered them without probing, this pass pulls each server's
 	// live catalog now that configs (incl. oauth instance tokens) are
@@ -3514,6 +3528,11 @@ func NewServer() *Server {
 	// Auth routes: /auth/login, /auth/callback, /auth/logout, /auth/pending
 	authHandler.Register(r, authMidd)
 
+	// Skins (store built before the connector bootstrap, see skinStore).
+	skinWeb := &skinsweb.Handler{Store: skinStore, State: skinstate.NewStore(db)}
+	skinWeb.Register(r)
+	homeHandler.SetAppHome(skinWeb.ServeHome)
+
 	// Admin routes: /admin, /admin/tools, /admin/configs, /admin/configs/sso, ...
 	// Tell a user their account was approved, on every door they have. The
 	// channel they registered from is usually where they are waiting, so a
@@ -3590,6 +3609,9 @@ func NewServer() *Server {
 	// disable / remove reconcile immediately. Guard the typed-nil: passing a nil
 	// *Reloader into the interface would make it non-nil (and panic on Reload).
 	pluginsHandler := manager.NewPluginsHandler(db).SetReplaceRefresh(configsSvc.EnsureOwned)
+	// Non-admins may install catalog tool plugins for themselves only while
+	// this setting is on (off by default).
+	pluginsHandler.SetAutoInstall(func() bool { return configsSvc.Get(configs.KeyPluginAutoInstall) == "true" })
 	// Install / enable / disable reconcile connectors and tool plugins at once.
 	pluginsHandler.SetReloader(pluginReloaders{conn: pluginReloader, tools: toolPlugins})
 	// Admin → Plugins shows what this process serves, not just the stored flag.
@@ -3645,6 +3667,10 @@ func NewServer() *Server {
 		},
 	})
 	hostAPISvc.RegisterAdmin(r, authMidd.RequireAdmin)
+	if pluginMgr != nil {
+		r.Handle("/c/{key}/", connectorHTTP(connectorsSvc, pluginStore, pluginMgr.Client, authMidd.RequireAuth, authSvc.GetUserFilterTagIDs, hostAPISvc.allowConnectorHTTP))
+	}
+
 	// Plugin processes spawned from here on carry the Host API; keep_warm
 	// tools and the connector warm-up start only now (see TestHostAPIStartsBeforePluginSpawns).
 	toolSink := newLiveToolSink(pluginTools)
@@ -3945,6 +3971,8 @@ func NewServer() *Server {
 			return &schedule.CodeOutcome{OK: res.OK, Result: res.Result, Error: res.Error, Logs: res.Logs, Calls: len(res.Calls)}, nil
 		},
 	)
+	// Boot-time tag snapshot ends here: later seeds read the DB.
+	tagsSvc.EndBoot()
 	return &Server{runAsUsable: runAsUsable, scheduleConnExec: scheduleConnExec, scheduleCodeExec: scheduleCodeExec, router: r, configsSvc: configsSvc, authMidd: authMidd, agentsPool: agentsPool, agentsLayout: agentsLayout, syncSessionMeta: syncSessionMeta, resyncSessions: agentsMgr.Registry().ResyncFromDisk, channelReg: channelReg, bgSets: bgSets, db: db, scheduleStore: scheduleStore, gateBin: resolvedGateBin, jobsSvc: jobsSvc, wfMgr: wfMgr, bootGate: bootGate, intakeReady: make(chan struct{}), pluginMgr: pluginMgr, toolPlugins: toolPlugins, servicePlugins: servicePlugins, hostAPI: hostAPISvc, pluginReloader: pluginReloader, verCache: verCache, resourceSampler: resourceSampler, mcpScopedTokens: mcpScopedTokens, teamHub: hub, customConn: customConnSvc}
 }
 
@@ -4138,6 +4166,8 @@ func buildSlackUserTokenMap(ctx context.Context, svc *connectors.Service) map[st
 		log.Warn().Err(err).Msg("buildSlackUserTokenMap: ListByKey failed")
 		return out
 	}
+	type job struct{ connectorID, token string }
+	var jobs []job
 	for _, row := range rows {
 		cfgs := svc.LoadConfigs(row)
 		if strings.TrimSpace(cfgs["auth_mode"]) != "user_token" {
@@ -4147,17 +4177,62 @@ func buildSlackUserTokenMap(ctx context.Context, svc *connectors.Service) map[st
 		if token == "" {
 			continue
 		}
-		userID, err := slackch.AuthTestWithToken(ctx, token)
-		if err != nil {
-			log.Warn().Err(err).Str("connector_id", row.ID).
-				Msg("buildSlackUserTokenMap: auth.test failed for row")
-			continue
-		}
-		out[userID] = token
-		log.Info().Str("user_id", userID).Str("connector_id", row.ID).
-			Msg("slack: user token registered")
+		jobs = append(jobs, job{row.ID, token})
 	}
+	// Every Slack channel instance builds this map at boot, so the same
+	// tokens were checked once per bot, one auth.test at a time. Answers
+	// are memoized briefly per token and the remaining calls run in
+	// parallel; the result is identical.
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for _, j := range jobs {
+		wg.Add(1)
+		go func(j job) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			userID, err := slackUserIDForToken(ctx, j.token)
+			if err != nil {
+				log.Warn().Err(err).Str("connector_id", j.connectorID).
+					Msg("buildSlackUserTokenMap: auth.test failed for row")
+				return
+			}
+			mu.Lock()
+			out[userID] = j.token
+			mu.Unlock()
+			log.Debug().Str("user_id", userID).Str("connector_id", j.connectorID).
+				Msg("slack: user token registered")
+		}(j)
+	}
+	wg.Wait()
 	return out
+}
+
+// slackTokenOwners memoizes auth.test answers per xoxp token. Successes
+// only; a failed token is asked again next time.
+var slackTokenOwners sync.Map // token -> slackTokenOwner
+
+type slackTokenOwner struct {
+	userID string
+	at     time.Time
+}
+
+const slackTokenOwnerTTL = 4 * time.Minute
+
+func slackUserIDForToken(ctx context.Context, token string) (string, error) {
+	if v, ok := slackTokenOwners.Load(token); ok {
+		o := v.(slackTokenOwner)
+		if time.Since(o.at) < slackTokenOwnerTTL {
+			return o.userID, nil
+		}
+	}
+	userID, err := slackch.AuthTestWithToken(ctx, token)
+	if err != nil {
+		return "", err
+	}
+	slackTokenOwners.Store(token, slackTokenOwner{userID: userID, at: time.Now()})
+	return userID, nil
 }
 
 // hostAllowlistHandler rejects requests whose Host header doesn't match
@@ -4711,6 +4786,7 @@ func (s *Server) Run(ctx context.Context, port int) error {
 			s.agentsPool.Stop()
 		}
 		agentstool.StopFailoverRecovery()
+		agentstool.StopUsageRecorder()
 		// After the pool: its turns are gone, so the shared opencode
 		// servers have no one left to serve and must not outlive wick.
 		opencodeprovider.ShutdownServers()
@@ -4791,11 +4867,24 @@ func (s *Server) Run(ctx context.Context, port int) error {
 		// side, where the failure is safe: the predecessor gives up on it,
 		// keeps serving, and the binary is rolled back.
 		s.waitBootGate(ctx)
+		if ctx.Err() != nil {
+			return
+		}
 		// Measure before announcing: this is the duration a watching operator
 		// is about to be told to expect next time.
 		upgrade.RecordBootComplete(s.agentsLayout.BaseDir)
-		upg.Ready()
-		upgrade.RecordSuccessorReady(upg.IsChild())
+		child := upg.IsChild()
+		if err := upg.Ready(); err != nil {
+			return
+		}
+		if child {
+			if dp, err := daemon.ResolvePaths(appname.Resolve()); err == nil {
+				if err := daemon.RegisterServing(dp, daemon.DetectSource()); err != nil {
+					logger.Warn().Err(err).Msg("daemon: could not register serving PID")
+				}
+			}
+		}
+		upgrade.RecordSuccessorReady(child)
 	}()
 
 	select {

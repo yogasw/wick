@@ -333,7 +333,7 @@ func (h *Handler) sseWickExecute(sess *sseSession, r *http.Request, req rpcReque
 	if !isSession {
 		allowed, err := h.connectors.IsVisibleTo(r.Context(), connectorID, user.ID, tagIDs, user.IsAdmin())
 		if err != nil || !allowed {
-			sseWriteToolError(sess, req, "tool_id not found or not accessible", toolID)
+			sseWriteToolError(sess, req, h.connectors.AccessDeniedMessage(r.Context(), "tool_id", connectorID, user.ID, tagIDs, user.IsAdmin()), toolID)
 			return
 		}
 	}

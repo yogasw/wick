@@ -416,7 +416,29 @@ func (s *Service) SaveNew(ctx context.Context, d *Draft, createdBy string) (*ent
 		return nil, "", err
 	}
 	s.hideNewType(ctx, def)
+	s.adoptSeededInstance(ctx, instanceID, createdBy)
 	return def, instanceID, nil
+}
+
+// adoptSeededInstance hands the creator the row a single-instance def seeds
+// for itself. A Fixed module gets its one row from the system, so the row
+// has no creator and carries only the custom:<key> filter tag that nobody
+// holds yet. The person who just made the connector could then neither see
+// nor use it, and neither could an admin once admin_see_all_connectors is
+// off. Rows that already have an owner are left alone.
+func (s *Service) adoptSeededInstance(ctx context.Context, instanceID, userID string) {
+	if instanceID == "" || userID == "" {
+		return
+	}
+	row, err := s.conns.Get(ctx, instanceID)
+	if err != nil || row.CreatedBy != "" {
+		return
+	}
+	if err := s.conns.SetOwner(ctx, instanceID, userID); err != nil {
+		log.Warn().Err(err).Str("instance_id", instanceID).Msg("adopt seeded custom connector instance")
+		return
+	}
+	s.TagInstanceOwner(ctx, instanceID, userID)
 }
 
 // hideNewType makes a freshly created definition visible only to its

@@ -361,6 +361,17 @@ export interface AIRouterDetailDTO {
   Preview: string;
 }
 
+/* AccountDetail is one extra account fact a provider knows (seat tier,
+   extra usage, ...). Rows without a value are dropped at the edge, so
+   whatever a provider does not know is simply not shown. short rows are
+   also shown next to the email on provider cards. */
+export interface AccountDetail {
+  label: string;
+  value: string;
+  hint?: string;
+  short?: boolean;
+}
+
 /* ProviderConnection is one instance's account + usage, from
    GET /api/providers/connections. Keyed by {type, name} so the list can
    join it onto cards it already rendered. */
@@ -375,6 +386,7 @@ export interface ProviderConnection {
   plan: string;
   org: string;
   authMethod: string;
+  details?: AccountDetail[];
   /* usageSupported is false for provider types with no usage API
      (codex/gemini today) — distinct from a fetch that failed. */
   usageSupported: boolean;

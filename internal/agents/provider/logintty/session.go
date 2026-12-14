@@ -155,6 +155,10 @@ func (m *Manager) StartWith(ins provider.Instance, bin, choice string) (*Session
 	}
 	accountEnv := provider.AccountEnv(ins)
 	env := append(append(envscrub.ScrubOSEnv(), accountEnv...), LoginEnv(ins.Type)...)
+	if ins.Type == provider.TypeAgy {
+		// `agy login` has no --gemini-dir: the instance's folder is its HOME.
+		env = agyHomeEnv(env)
+	}
 	run, err := m.spawn(bin, args, env, defaultCols, defaultRows)
 	if err != nil {
 		return nil, fmt.Errorf("spawn login tty: %w", err)

@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/rs/zerolog/log"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/yogasw/wick/internal/enc"
 	"github.com/yogasw/wick/internal/entity"
@@ -59,7 +61,19 @@ type Service struct {
 	// onChange is told about every write that changed a value (see
 	// SetChangeHook). Nil = nobody listens.
 	onChange ChangeHook
+	// snap is a one-query snapshot of the whole configs table taken on the
+	// first reconcile. Boot reconciles thousands of rows (app defaults plus
+	// every connector instance); against a remote Postgres each row used to
+	// cost ~6 sequential round trips. A row whose stored metadata already
+	// matches its declaration is served from the snapshot with no query.
+	// Entries are dropped on every write and the snapshot expires after
+	// snapTTL so it never outlives boot by much.
+	snap    map[ownerKey]entity.Config
+	snapAt  time.Time
+	snapErr bool
 }
+
+const snapTTL = 5 * time.Minute
 
 // ChangeHook is told, after the write, that (owner, key) went from before
 // to after (plaintext). ctx is the writer's, so it carries who wrote it.
@@ -175,6 +189,7 @@ func (s *Service) SetEncryptor(e Encryptor) {
 		if err != nil {
 			continue
 		}
+		s.dropSnapshot(p.owner, p.key)
 		_ = s.repo.SetValue(context.Background(), p.owner, p.key, ct)
 	}
 }
@@ -217,6 +232,13 @@ func (s *Service) EnsureOwned(ctx context.Context, owner string, rows ...entity.
 // in-memory cache. Used when a connector / tool / job instance is
 // destroyed. Returns nil when owner has no rows.
 func (s *Service) DeleteOwned(ctx context.Context, owner string) error {
+	s.mu.Lock()
+	for k := range s.snap {
+		if k.Owner == owner {
+			delete(s.snap, k)
+		}
+	}
+	s.mu.Unlock()
 	if err := s.repo.DeleteByOwner(ctx, owner); err != nil {
 		return fmt.Errorf("delete configs for owner %q: %w", owner, err)
 	}
@@ -241,6 +263,7 @@ func (s *Service) DeleteOwned(ctx context.Context, owner string) error {
 // key without touching siblings. Returns nil even when no such row
 // existed — callers treat it as idempotent.
 func (s *Service) DeleteOwnedKey(ctx context.Context, owner, key string) error {
+	s.dropSnapshot(owner, key)
 	if err := s.repo.DeleteByOwnerKey(ctx, owner, key); err != nil {
 		return fmt.Errorf("delete config %s/%s: %w", owner, key, err)
 	}
@@ -252,7 +275,100 @@ func (s *Service) DeleteOwnedKey(ctx context.Context, owner, key string) error {
 	return nil
 }
 
+// snapshotRow returns the snapshot copy of (owner, key) when the
+// snapshot is live. Loads it on first use.
+func (s *Service) snapshotRow(ctx context.Context, owner, key string) (entity.Config, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.snapErr {
+		return entity.Config{}, false
+	}
+	if s.snap == nil {
+		rows, err := s.repo.ListAll(ctx)
+		if err != nil {
+			s.snapErr = true
+			return entity.Config{}, false
+		}
+		s.snap = make(map[ownerKey]entity.Config, len(rows))
+		for _, r := range rows {
+			s.snap[ownerKey{Owner: r.Owner, Key: r.Key}] = r
+		}
+		s.snapAt = time.Now()
+	}
+	if time.Since(s.snapAt) > snapTTL {
+		return entity.Config{}, false
+	}
+	r, ok := s.snap[ownerKey{Owner: owner, Key: key}]
+	return r, ok
+}
+
+// dropSnapshot forgets (owner, key) so the next reconcile reads the DB.
+func (s *Service) dropSnapshot(owner, key string) {
+	s.mu.Lock()
+	delete(s.snap, ownerKey{Owner: owner, Key: key})
+	s.mu.Unlock()
+}
+
+// metaEqual reports whether stored metadata already matches the
+// declaration, i.e. UpsertMeta would write nothing new.
+func metaEqual(stored, decl entity.Config) bool {
+	return normType(stored.Type) == normType(decl.Type) && stored.Options == decl.Options &&
+		stored.IsSecret == decl.IsSecret && stored.CanRegenerate == decl.CanRegenerate &&
+		stored.Locked == decl.Locked && stored.Required == decl.Required &&
+		stored.Description == decl.Description
+}
+
+// normType treats an empty type as the column default "text": rows
+// written through UpsertMeta can store "" while the declaration says
+// "text" (or the reverse), which is the same thing.
+func normType(t string) string {
+	if t == "" {
+		return "text"
+	}
+	return t
+}
+
+// metaDiff names the fields metaEqual found different (debug logging).
+func metaDiff(stored, decl entity.Config) string {
+	var d []string
+	if normType(stored.Type) != normType(decl.Type) {
+		d = append(d, "type")
+	}
+	if stored.Options != decl.Options {
+		d = append(d, "options")
+	}
+	if stored.IsSecret != decl.IsSecret {
+		d = append(d, "is_secret")
+	}
+	if stored.CanRegenerate != decl.CanRegenerate {
+		d = append(d, "can_regenerate")
+	}
+	if stored.Locked != decl.Locked {
+		d = append(d, "locked")
+	}
+	if stored.Required != decl.Required {
+		d = append(d, "required")
+	}
+	if stored.Description != decl.Description {
+		d = append(d, "description")
+	}
+	if len(d) == 0 {
+		return "value-backfill"
+	}
+	return strings.Join(d, ",")
+}
+
 func (s *Service) reconcile(ctx context.Context, row entity.Config) error {
+	// Fast path: row exists, metadata unchanged, no empty-value back-fill
+	// due. Nothing to write, so serve it from the snapshot.
+	if snap, ok := s.snapshotRow(ctx, row.Owner, row.Key); ok {
+		if metaEqual(snap, row) && !(snap.Value == "" && row.Value != "" && !row.IsSecret) {
+			return s.store(row, snap)
+		}
+		log.Debug().Str("owner", row.Owner).Str("key", row.Key).
+			Str("diff", metaDiff(snap, row)).Msg("configs: reconcile writes (metadata changed)")
+	}
+	s.dropSnapshot(row.Owner, row.Key)
 	existing, err := s.repo.FindByOwnerKey(ctx, row.Owner, row.Key)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return fmt.Errorf("load config %s/%s: %w", row.Owner, row.Key, err)
@@ -298,6 +414,12 @@ func (s *Service) reconcile(ctx context.Context, row entity.Config) error {
 		_ = s.repo.SetValue(ctx, row.Owner, row.Key, value)
 		fresh.Value = value
 	}
+	return s.store(row, *fresh)
+}
+
+// store puts a reconciled row into the cache and the declaration maps.
+func (s *Service) store(row entity.Config, stored entity.Config) error {
+	fresh := &stored
 	// Cache holds plaintext: reads via Get/GetOwned must return what
 	// the admin pasted, not the ciphertext.
 	if fresh.IsSecret && enc.IsMasterToken(fresh.Value) && s.enc != nil {
@@ -514,6 +636,7 @@ func (s *Service) setOwned(ctx context.Context, owner, key, value string) error 
 		}
 		stored = ct
 	}
+	s.dropSnapshot(owner, key)
 	if err := s.repo.SetValue(ctx, owner, key, stored); err != nil {
 		return err
 	}
@@ -556,6 +679,7 @@ func (s *Service) ClearOwned(ctx context.Context, owner, key string) error {
 			return fmt.Errorf("config %q is overridden by the %s environment variable — unset it and restart to edit from the UI", key, envName)
 		}
 	}
+	s.dropSnapshot(owner, key)
 	if err := s.repo.SetValue(ctx, owner, key, ""); err != nil {
 		return err
 	}

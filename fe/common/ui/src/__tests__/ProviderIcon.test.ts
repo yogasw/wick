@@ -6,6 +6,8 @@ import { providerBrand } from "../provider-brand";
 describe("providerBrand", () => {
   it("maps types and type/name values to a brand", () => {
     expect(providerBrand("omp/yoga")).toBe("omp");
+    expect(providerBrand("agy/work")).toBe("agy");
+    expect(providerBrand("antigravity")).toBe("agy");
     expect(providerBrand("opencode")).toBe("opencode");
     expect(providerBrand("claude/engineer")).toBe("claude");
     expect(providerBrand("codex/codex")).toBe("codex");

@@ -345,6 +345,16 @@ func TeamTasksActive(taskIDs []string) bool {
 	return false
 }
 
+// TeamWakePending reports whether the Hub handed sessionID a teammate's
+// reply no turn has taken yet. No Hub: false.
+func TeamWakePending(sessionID string) bool {
+	if globalTeamHub == nil {
+		return false
+	}
+	h := globalTeamHub()
+	return h != nil && h.HasWake(sessionID)
+}
+
 // TeamHidesTeammates is the server's hidden probe for the background set.
 func TeamHidesTeammates(sessionID string) bool { return !teamShowsTeammatesCached(sessionID) }
 
@@ -1528,6 +1538,11 @@ func collectTurnErr(ctx context.Context, ch <-chan delegation.StreamEvent, remot
 			case event.ToolUse:
 				afterTool = true
 			case event.TextDelta:
+				// The CLI's own notice (its limit line) is not the reply,
+				// whichever side of a failover Warning it arrives on.
+				if ev.Synthetic {
+					continue
+				}
 				if afterTool && strings.TrimSpace(ev.Text) != "" {
 					b.Reset()
 					afterTool = false

@@ -623,6 +623,8 @@ export type ProviderOption = {
   type: string;
   name: string;
   version: string;
+  /** false when the CLI binary is not on this host; pickers hide it. */
+  ready?: boolean;
   usesAIRouter?: boolean;
   /** Only populated for wick instances with >1 enabled model — the composer
       picker adds a 3rd "model" level only when there's a real choice. */

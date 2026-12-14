@@ -261,6 +261,14 @@ type UpdatePRInput struct {
 	Base   string `wick:"desc=New base branch. Omit to leave unchanged."`
 }
 
+// SetPRDraftInput switches a pull request between draft and ready for review.
+type SetPRDraftInput struct {
+	Owner  string `wick:"required;desc=Repository owner."`
+	Repo   string `wick:"required;desc=Repository name."`
+	Number int    `wick:"required;desc=PR number."`
+	Draft  bool   `wick:"desc=true converts the PR to a draft. Leave off (default) to mark it ready for review."`
+}
+
 // ── RELEASE inputs ───────────────────────────────────────────────────
 
 // ListReleasesInput lists releases in a repository.
@@ -1060,6 +1068,26 @@ func Operations() []connector.Category {
 					},
 					PairWith:    []string{"connector:github.get_pr", "connector:github.merge_pr"},
 					InputSample: `{"owner":"abc","repo":"web","number":7,"title":"Updated title","state":"open"}`,
+				},
+			),
+			connector.OpDestructive(
+				"set_pr_draft",
+				"Set PR Draft State",
+				"Mark a draft pull request ready for review, or convert a ready one back to a draft (GraphQL; the REST API cannot do this).",
+				SetPRDraftInput{},
+				setPRDraft,
+				wickdocs.Docs{
+					OutputShape: map[string]string{
+						"number":   "PR number.",
+						"is_draft": "Draft state after the change.",
+					},
+					Quirks: []string{
+						"Default (draft off) marks the PR ready for review; pass draft=true to convert it back to a draft.",
+						"Uses the GraphQL API (markPullRequestReadyForReview / convertPullRequestToDraft); on GitHub Enterprise the endpoint is derived from base_url (/api/v3 becomes /api/graphql).",
+						"PAT scope: repo (or fine-grained Pull requests: write).",
+					},
+					PairWith:    []string{"connector:github.get_pr", "connector:github.merge_pr"},
+					InputSample: `{"owner":"abc","repo":"web","number":7}`,
 				},
 			),
 		),
@@ -2355,6 +2383,62 @@ func updatePR(c *connector.Ctx) (any, error) {
 	}
 	u := buildURL(c, fmt.Sprintf("/repos/%s/%s/pulls/%d", owner, repo, number))
 	return doRequest(c, "PATCH", u, body)
+}
+
+// graphqlURL derives the GraphQL endpoint from the REST base URL.
+func graphqlURL(c *connector.Ctx) string {
+	base := strings.TrimRight(strings.TrimSpace(c.Cfg("base_url")), "/")
+	switch {
+	case base == "":
+		return "https://api.github.com/graphql"
+	case strings.HasSuffix(base, "/api/v3"):
+		return strings.TrimSuffix(base, "/api/v3") + "/api/graphql"
+	default:
+		return base + "/graphql"
+	}
+}
+
+func setPRDraft(c *connector.Ctx) (any, error) {
+	owner, repo, err := requireOwnerRepo(c)
+	if err != nil {
+		return nil, err
+	}
+	number := c.InputInt("number")
+	if number == 0 {
+		return nil, fmt.Errorf("number is required")
+	}
+	info, err := doRequest(c, "GET", buildURL(c, fmt.Sprintf("/repos/%s/%s/pulls/%d", owner, repo, number)), nil)
+	if err != nil {
+		return nil, err
+	}
+	pr, _ := info.(map[string]any)
+	nodeID, _ := pr["node_id"].(string)
+	if nodeID == "" {
+		return nil, fmt.Errorf("pull request %d has no node_id", number)
+	}
+	mutation, field := "markPullRequestReadyForReview", "markPullRequestReadyForReview"
+	if c.InputBool("draft") {
+		mutation, field = "convertPullRequestToDraft", "convertPullRequestToDraft"
+	}
+	query := fmt.Sprintf("mutation($id: ID!) { %s(input: {pullRequestId: $id}) { pullRequest { number isDraft } } }", mutation)
+	res, err := doRequest(c, "POST", graphqlURL(c), map[string]any{"query": query, "variables": map[string]any{"id": nodeID}})
+	if err != nil {
+		return nil, err
+	}
+	out, _ := res.(map[string]any)
+	if errs, ok := out["errors"].([]any); ok && len(errs) > 0 {
+		msg := "GraphQL error"
+		if first, ok := errs[0].(map[string]any); ok {
+			if m, ok := first["message"].(string); ok && m != "" {
+				msg = m
+			}
+		}
+		return nil, fmt.Errorf("%s", msg)
+	}
+	data, _ := out["data"].(map[string]any)
+	payload, _ := data[field].(map[string]any)
+	pull, _ := payload["pullRequest"].(map[string]any)
+	return map[string]any{"number": pull["number"], "is_draft": pull["isDraft"]}, nil
 }
 
 // ── RELEASE handlers ─────────────────────────────────────────────────

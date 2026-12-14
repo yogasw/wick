@@ -353,6 +353,11 @@ func ValidateRepoPath(p string) error {
 	}
 	st, err := os.Stat(abs)
 	if err != nil {
+		if !filepath.IsAbs(p) {
+			// A relative path resolves against the plugin process's dir, not
+			// the agent's working directory, so it almost never exists.
+			return fmt.Errorf("repo_path %q does not exist: pass an absolute path (relative paths resolve against the wick process, not your working directory; e.g. \"$(pwd)/%s\")", p, p)
+		}
 		return fmt.Errorf("repo_path %q does not exist", p)
 	}
 	if !st.IsDir() {

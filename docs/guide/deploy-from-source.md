@@ -76,6 +76,26 @@ includes these scripts, use the raw files from a branch:
 (`.ps1` for Windows; `/develop/` for the newest version).
 :::
 
+## Build on a low-memory Linux host
+
+Pass `--low-resource` to the existing source-build script on Linux hosts
+with a writable cgroup v1 memory controller.
+
+```bash
+bash scripts/deploy-from-source.sh --src "$PWD" --ref develop --low-resource --swap-mib 640
+```
+
+In **Deploy from Source**, append `--low-resource` and, optionally,
+`--swap-mib 640` to the profile args. The script URL stays the same.
+
+This mode reserves system memory, stops the build if memory or disk headroom
+runs low, and keeps Go caches and intermediates in `TMPDIR` or `/tmp`. It
+builds frontend workspaces one at a time without minifying assets and removes
+the generated npm dependencies before compiling Go. The optional swap file
+requires permission to enable swap. It is removed at normal exit along with
+the temporary Go cache. After cleanup, the script installs the result using the usual reload flow.
+Use `--no-install` to keep the candidate without installing it.
+
 ## Your own app
 
 For a project made with `wick init`, in its own repo:
@@ -182,7 +202,7 @@ What the script runs, if you prefer the steps yourself:
 curl -fsSL -o go.tgz https://go.dev/dl/go1.26.0.linux-amd64.tar.gz   # the version in go.mod
 sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go.tgz
 export PATH=/usr/local/go/bin:$HOME/go/bin:$PATH
-go install github.com/yogasw/wick@v1.20.1                          # the wick CLI
+go install github.com/yogasw/wick@v1.21.0                          # the wick CLI
 
 # 2. app
 git clone https://github.com/org/myapp.git && cd myapp

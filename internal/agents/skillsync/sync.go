@@ -110,6 +110,9 @@ func DirLabelForProvider(providerType string) string {
 		// default; foreign ~/.claude/skills needs enabledProviders) —
 		// oh-my-pi docs/skills.md.
 		return "agents"
+	case "agy":
+		// agy reads <workspace>/.agents/skills natively (Antigravity docs).
+		return "agents"
 	case "opencode":
 		// opencode loads ~/.claude/skills (and ~/.agents/skills) natively —
 		// opencode docs skills.mdx.

@@ -82,6 +82,16 @@ var (
 		SortOrder:   55,
 	}
 
+	// Platform marks plugins that are wick's own working tools rather than a
+	// third-party integration. Same spec as wick's built-in Platform tag:
+	// every Team agent gets it by default (write), like notes or tickets.
+	Platform = entity.DefaultTag{
+		Name:        "Platform",
+		Description: "Built-in wick capabilities: data, workflows, and delegation.",
+		IsGroup:     true,
+		SortOrder:   56,
+	}
+
 	// System marks maintenance plugins only admins should see or run (updating
 	// wick itself, say). Same spec as wick's built-in System tag: no user can be
 	// given it, so the access filter hides the item from every non-admin.

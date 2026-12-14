@@ -16,6 +16,8 @@ export type ProviderOption = {
   type: string;
   name: string;
   version: string;
+  /** false when the CLI binary is not on this host; pickers hide it. */
+  ready?: boolean;
   usesAIRouter?: boolean;
   // Selectable models for a multi-model provider (wick). >1 entry makes the
   // composer show a nested model picker (the "›" arrow). Absent for

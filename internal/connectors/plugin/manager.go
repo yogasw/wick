@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,6 +45,7 @@ type Manager struct {
 	killFn       func(key string)
 	now          func() time.Time
 	dnsServers   func() string
+	PublicBase   func() string
 	stop         chan struct{}
 	cond         *sync.Cond
 	breakers     map[string]*breaker
@@ -318,6 +320,9 @@ func (m *Manager) pluginCommand(key, bin string) *exec.Cmd {
 	cmd := safeexec.Command(bin)
 	// Plugins can be third-party binaries; none of them reads the daemon's DSN.
 	cmd.Env = append(envscrub.ScrubOSEnv(), wickplugin.EnvDataDir+"="+DataDirFor(key))
+	if m.PublicBase != nil {
+		cmd.Env = append(cmd.Env, "WICK_CONNECTOR_BASE="+strings.TrimRight(m.PublicBase(), "/")+"/c/"+key)
+	}
 	if wickenv.IsTermux() && m.dnsServers != nil {
 		cmd.Env = append(cmd.Env, "WICK_DNS_SERVERS="+m.dnsServers())
 	}

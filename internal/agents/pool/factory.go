@@ -15,6 +15,7 @@ import (
 	"github.com/yogasw/wick/internal/agents/gate"
 	"github.com/yogasw/wick/internal/agents/preset"
 	"github.com/yogasw/wick/internal/agents/provider"
+	agypkg "github.com/yogasw/wick/internal/agents/provider/agy"
 	"github.com/yogasw/wick/internal/agents/provider/claude"
 	codexpkg "github.com/yogasw/wick/internal/agents/provider/codex"
 	geminipkg "github.com/yogasw/wick/internal/agents/provider/gemini"
@@ -360,6 +361,13 @@ func (f *ClaudeFactory) Build(opt FactoryOptions) (BuildResult, error) {
 			spawner = codexpkg.Spawner{Binary: bin, BypassPermissions: bypassPerms, MCPToken: tok}
 		case provider.TypeGemini:
 			spawner = geminipkg.Spawner{Binary: bin, YoloMode: bypassPerms}
+		case provider.TypeAgy:
+			tok, identity := f.mcpCredentialFor(opt.SessionID, opt.CallerUserID)
+			runAsUserID = identity
+			if tok != f.MCPToken {
+				claudeMCPToken = tok
+			}
+			spawner = agypkg.Spawner{Binary: bin, BinaryFn: managedBinaryFn(src, opt.ProviderType, opt.ProviderName), SkipPermissions: bypassPerms, MCPToken: tok}
 		case provider.TypeOMP:
 			mint, identity := f.mcpIssuerFor(opt.SessionID, opt.CallerUserID)
 			runAsUserID = identity
@@ -588,6 +596,8 @@ func (f *ClaudeFactory) Build(opt FactoryOptions) (BuildResult, error) {
 				return event.NewOMPParser(resolvedIns.Name)
 			case provider.TypeOpencode:
 				return event.NewOpencodeParser(resolvedIns.Name)
+			case provider.TypeAgy:
+				return event.NewAgyParser(resolvedIns.Name)
 			}
 			return event.NewClaudeParser()
 		},
@@ -615,10 +625,11 @@ func (f *ClaudeFactory) Build(opt FactoryOptions) (BuildResult, error) {
 		}(),
 		MaxTurns:       opt.MaxTurns,
 		ThinkingTokens: opt.ThinkingTokens,
-		Effort:         opt.Effort,
-		ModelID:        opt.ModelID,
-		StripTags:      provider.StripTagList(resolvedIns.StripTags),
-		MemGuard:       memGuard,
+		// The instance defaults fill what the session and project left unset.
+		Effort:    firstNonEmpty(opt.Effort, resolvedIns.DefaultEffort),
+		ModelID:   firstNonEmpty(opt.ModelID, resolvedIns.DefaultModel),
+		StripTags: provider.StripTagList(resolvedIns.StripTags),
+		MemGuard:  memGuard,
 		// Only applied when the guard is on: a tool ceiling without a mode
 		// would limit commands the operator never asked to limit.
 		ToolMemoryMaxMB: func() int {
@@ -636,6 +647,9 @@ func (f *ClaudeFactory) Build(opt FactoryOptions) (BuildResult, error) {
 			if opt.SessionID != "" {
 				env = append(env, gate.SessionEnv+"="+opt.SessionID)
 			}
+			if bypassPerms {
+				env = append(env, gate.BypassEnv+"=1")
+			}
 			return env
 		}(),
 		// claude = persistent stdin (append); codex = one-shot per turn,
@@ -643,6 +657,14 @@ func (f *ClaudeFactory) Build(opt FactoryOptions) (BuildResult, error) {
 		// per-instance override (providers UI) takes precedence over the
 		// type default.
 		SendMode: sendModeFor(pType, resolvedIns.SendMode),
+		// agy's adapter (agy/acp.go) reads stream-json lines of its own
+		// shape; the preset rides on the first message.
+		MessageEncoder: func() func(string) string {
+			if pType != provider.TypeAgy {
+				return nil
+			}
+			return agypkg.MessageEncoder(presetContent, opt.ResumeID, skipSkills...)
+		}(),
 		OnFailover: func() func(provider.FailoverRequest) provider.FailoverVerdict {
 			if remote || opt.OnFailover == nil {
 				return nil
@@ -1027,6 +1049,9 @@ type TeamSpawn struct {
 	// TeamInstructions is the owner's Team prompt, for every agent in
 	// their Team; "" = no "## Team instructions" section.
 	TeamInstructions string
+	// AdminAccess is the agent's "## Admin access" section, placed right
+	// after the security rules it relaxes; "" = off.
+	AdminAccess string
 }
 
 // composePrompt assembles the system prompt of one spawn. Layered, top
@@ -1045,7 +1070,8 @@ type TeamSpawn struct {
 // config below tries to relax.
 //
 // A Team agent's own session is assembled differently: immutable (with
-// its gated sections cut to the agent's access) → security rules → Team overlay + "Who
+// its gated sections cut to the agent's access) → security rules → admin
+// access (only when the agent has it) → Team overlay + "Who
 // you are" → "Your access" → catalog → preset → `system_prompt` (the
 // shared base) → `system_prompt_team` (Team-only addition, skipped when
 // empty) → "## Team instructions" (the owner's Team settings, skipped
@@ -1087,6 +1113,7 @@ func (f *ClaudeFactory) composePrompt(opt FactoryOptions, providerType string) s
 			Files:     ts.Files,
 		}))
 		add(security)
+		add(ts.AdminAccess)
 		add(ts.Prompt)
 		add(ts.Access)
 	} else {
@@ -1227,4 +1254,14 @@ func (f *ClaudeFactory) pathGuardSpec(opt FactoryOptions, allow string) gate.Pat
 		spec.Allow = append(spec.Allow, real(path))
 	}
 	return spec
+}
+
+// firstNonEmpty returns the first non-blank value, "" when all are blank.
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }

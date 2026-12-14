@@ -20,7 +20,7 @@
 
   function load(sid: string) {
     runApi(getListen(base, sid))
-      .then((r) => { if (sid === sessionId) st = r; })
+      .then((r) => { if (sid === sessionId) st = r.applicable === false ? null : r; })
       .catch(() => { if (sid === sessionId) st = null; });
   }
 

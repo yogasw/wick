@@ -222,9 +222,10 @@ export function marketRows(
 ): MarketRow[] {
   const find = (key: string, kind: string) => installed.find((p) => p.key === key && p.kind === kind);
   const rows: MarketRow[] = official.map((e) => {
-    const inst = find(e.key, "connector");
+    const kind = asKind(e.kind || "connector");
+    const inst = find(e.key, kind);
     return {
-      id: `official:${e.key}`, sourceID: "official", sourceName: "Official wick", key: e.key, kind: "connector",
+      id: `official:${kind}:${e.key}`, sourceID: "official", sourceName: "Official wick", key: e.key, kind,
       name: e.name, description: e.description, version: e.version, installed: inst, checkedAt: checked.official, off: e,
       state: stateOf(inst, inst?.origin === "official", e.version, e.arch_ok),
     };
@@ -233,7 +234,7 @@ export function marketRows(
     const kind = asKind(a.kind);
     const inst = find(a.key, kind);
     rows.push({
-      id: `${a.source_id}:${a.key}`, sourceID: a.source_id, sourceName: a.source_name, key: a.key, kind,
+      id: `${a.source_id}:${kind}:${a.key}`, sourceID: a.source_id, sourceName: a.source_name, key: a.key, kind,
       name: a.name, description: a.description ?? "", version: a.version, installed: inst, checkedAt: checked[a.source_id], src: a,
       state: stateOf(inst, !!inst && inst.source_id === a.source_id, a.version, a.arch_ok),
     });
@@ -250,9 +251,10 @@ export function matchesMarket(r: MarketRow, f: MarketFilter): boolean {
   }
 }
 
-export function filterMarket(rows: MarketRow[], f: Pick<ListQuery, "q" | "avail" | "src">): MarketRow[] {
+export function filterMarket(rows: MarketRow[], f: Pick<ListQuery, "q" | "avail" | "src"> & Partial<Pick<ListQuery, "kind">>): MarketRow[] {
   return rows.filter((r) => matchesText(f.q, r.name, r.key, r.description, r.sourceName, r.kind)
     && (f.src === "all" || r.sourceID === f.src)
+    && (!f.kind || f.kind === "all" || r.kind === f.kind)
     && matchesMarket(r, f.avail));
 }
 

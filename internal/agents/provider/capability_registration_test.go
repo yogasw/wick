@@ -7,6 +7,7 @@ import (
 
 	// Blank-import each provider sub-package to trigger init().
 	// Mirrors what cmd/wick and cmd/gate do at process start.
+	_ "github.com/yogasw/wick/internal/agents/provider/agy"
 	_ "github.com/yogasw/wick/internal/agents/provider/claude"
 	_ "github.com/yogasw/wick/internal/agents/provider/codex"
 	_ "github.com/yogasw/wick/internal/agents/provider/gemini"
@@ -19,8 +20,8 @@ import (
 // contract matches the implementations.
 func TestProviderRegistrationsLoadAll(t *testing.T) {
 	cases := []struct {
-		name       string
-		wantScope  string
+		name      string
+		wantScope string
 	}{
 		{"claude", "bash+edit+mcp"},
 		{"codex", "shell-only"},

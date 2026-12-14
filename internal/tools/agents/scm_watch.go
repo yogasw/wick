@@ -603,7 +603,7 @@ func publishGitSnapshot(sessionID, cwd, touched string, base GitStatusSnapshot) 
 	// but Active is this session's own answer and must not be written into
 	// a value other sessions are about to read.
 	snap := base
-	if sel, err := scm.ResolveSelection(cwd, stored); err == nil {
+	if sel, err := scm.SelectionIn(cwd, summaryRepos(base.Repos), stored); err == nil {
 		snap.Active, snap.ActiveExplicit = sel.Rel, sel.Explicit
 	}
 	// Follow the work: whoever just edited a file — the agent or the
@@ -656,9 +656,12 @@ func repoForPath(cwd string, repos []RepoSummary, path string) string {
 	if err != nil {
 		return ""
 	}
+	// The snapshot's list IS a fresh scan: resolve against it instead of
+	// re-walking the tree once per repo on every file change.
+	scanned := summaryRepos(repos)
 	best, bestLen := "", -1
 	for _, r := range repos {
-		dir, derr := scm.ResolveRepoDir(cwd, r.Rel)
+		dir, derr := scm.RepoDirIn(cwd, scanned, r.Rel)
 		if derr != nil {
 			continue
 		}
@@ -684,4 +687,14 @@ func (m *gitWatchManager) attachedLocked(sessionID string) bool {
 		}
 	}
 	return false
+}
+
+// summaryRepos turns a snapshot's repo list back into scan results, for the
+// scm helpers that resolve against an existing scan.
+func summaryRepos(in []RepoSummary) []scm.Repo {
+	out := make([]scm.Repo, 0, len(in))
+	for _, r := range in {
+		out = append(out, scm.Repo{Rel: r.Rel, Name: r.Name})
+	}
+	return out
 }

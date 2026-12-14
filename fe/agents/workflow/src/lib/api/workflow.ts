@@ -13,6 +13,9 @@ export type WorkflowSummary = {
   updated_at?: string;
 };
 
+/** One person who has a workflow. owner = its creator (cannot be removed). */
+export type WorkflowShare = { user_id: string; name: string; email: string; owner: boolean };
+
 export type WorkflowState = {
   approved?: boolean;
   approved_by?: string;
@@ -275,6 +278,16 @@ export const workflowAPI = {
 
   duplicate: (id: string): Promise<{ id: string; name: string }> =>
     apiPost(`${BASE}/api/workflows/duplicate/${encodeURIComponent(id)}`, {}),
+
+  // Who has a workflow (holders of its owner tag) — the ⋯ menu's Share dialog.
+  shares: (id: string): Promise<{ shares: WorkflowShare[] }> =>
+    apiGet(`${BASE}/api/workflows/shares/${encodeURIComponent(id)}`),
+
+  addShare: (id: string, email: string): Promise<{ shares: WorkflowShare[] }> =>
+    apiPost(`${BASE}/api/workflows/shares/${encodeURIComponent(id)}`, { email }),
+
+  removeShare: (id: string, userID: string): Promise<{ shares: WorkflowShare[] }> =>
+    apiPost(`${BASE}/api/workflows/shares/${encodeURIComponent(id)}/${encodeURIComponent(userID)}/remove`, {}),
 
   get: (id: string): Promise<WorkflowGetResponse> =>
     apiGet(`${BASE}/api/workflows/get/${encodeURIComponent(id)}`),

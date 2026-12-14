@@ -3,6 +3,9 @@ package plugin
 import (
 	"fmt"
 	"net/http"
+	"path"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -33,6 +36,8 @@ const (
 	ScopeHostDBWrite          = "db.write"
 	ScopeHostEventsPublish    = "events.publish"
 	ScopeHostDatadir          = "datadir"
+	ScopeHostHTTPMount        = "http.mount"
+	ScopeHostHTTPMountPublic  = "http.mount.public"
 	ScopeHostNetListen        = "net.listen"
 )
 
@@ -44,10 +49,12 @@ const (
 // internal/agents/skillsync/builtin/wick-plugins/SKILL.md. A guard test fails
 // when they drift.
 const (
-	HostResourceRest       = "rest"
-	HostResourceDB         = "db"
-	HostResourceConnectors = "connectors"
-	HostResourceConfig     = "config"
+	HostResourceMount       = "http_routes"
+	HostResourcePublicMount = "public_http_routes"
+	HostResourceRest        = "rest"
+	HostResourceDB          = "db"
+	HostResourceConnectors  = "connectors"
+	HostResourceConfig      = "config"
 )
 
 // HostScope describes one Host API scope: what the admin page shows for it
@@ -98,6 +105,8 @@ var HostScopes = []HostScope{
 	{Name: ScopeHostDBWrite, Label: "Write wick database", Description: "Run SQL that changes the declared tables.", Destructive: true, Resource: HostResourceDB},
 	{Name: ScopeHostEventsPublish, Label: "Wake watches", Description: "Publish an event under its own key; watches subscribed to it with wake_on run right away, as their owners.", DefaultAllow: true},
 	{Name: ScopeHostDatadir, Label: "Keep a data folder", Description: "Store files in its own persistent data folder.", DefaultAllow: true, Declarative: true},
+	{Name: ScopeHostHTTPMount, Resource: HostResourceMount, Label: "Mount connector pages", Description: "Serve connector pages and scripts on the Wick origin for signed-in users and token clients.", Sensitive: true},
+	{Name: ScopeHostHTTPMountPublic, Resource: HostResourcePublicMount, Label: "Publish connector pages", Description: "Also serve public routes without Wick login. Requires http.mount.", Sensitive: true},
 	{Name: ScopeHostNetListen, Label: "Open a local port", Description: "Listen on a local network port.", DefaultAllow: true, Declarative: true},
 }
 
@@ -174,6 +183,8 @@ func LookupHostMethod(name string) (HostMethod, bool) {
 // internal/agents/skillsync/builtin/wick-plugins/SKILL.md. A guard test fails
 // when they drift.
 type HostResources struct {
+	// Derived from the verified connector module, never from host_resources JSON.
+	HTTPRoutes map[string]string       `json:"-"`
 	Rest       []HostRestResource      `json:"rest,omitempty"`
 	DB         []HostDBResource        `json:"db,omitempty"`
 	Connectors []HostConnectorResource `json:"connectors,omitempty"`
@@ -209,7 +220,7 @@ type HostConnectorResource struct {
 
 // Empty reports whether nothing is declared.
 func (r *HostResources) Empty() bool {
-	return r == nil || (len(r.Rest) == 0 && len(r.DB) == 0 && len(r.Connectors) == 0 && len(r.Config) == 0)
+	return r == nil || (len(r.HTTPRoutes) == 0 && len(r.Rest) == 0 && len(r.DB) == 0 && len(r.Connectors) == 0 && len(r.Config) == 0)
 }
 
 // Admin overlay items: the one place their shape is defined. A call is
@@ -233,6 +244,13 @@ func (r *HostResources) Items(kind string) []string {
 	}
 	var out []string
 	switch kind {
+	case HostResourceMount, HostResourcePublicMount:
+		for route, auth := range r.HTTPRoutes {
+			if (auth == "public" && kind == HostResourcePublicMount) || ((auth == "session" || auth == "token") && kind == HostResourceMount) {
+				out = append(out, route)
+			}
+		}
+		slices.Sort(out)
 	case HostResourceRest:
 		for _, x := range r.Rest {
 			out = append(out, RestItem(x.Method, x.Path))
@@ -303,6 +321,32 @@ func (m Manifest) ValidateHostAccess() error {
 		}
 		seen[s] = true
 	}
+	hasPublic := false
+	for route, auth := range m.Module.HTTPRoutes {
+		_, pattern, _ := strings.Cut(route, " ")
+		if NormalizeKind(m.Kind) != KindConnector || len(route) > 255 || !exactMountRoute.MatchString(route) || path.Clean(pattern) != pattern {
+			return fmt.Errorf("invalid exact connector route %q", route)
+		}
+		if !m.Module.Meta.Fixed || !seen[ScopeHostHTTPMount] {
+			return fmt.Errorf("route %q requires a fixed connector and http.mount", route)
+		}
+		switch auth {
+		case "session", "token":
+		case "public":
+			hasPublic = true
+			if !seen[ScopeHostHTTPMountPublic] {
+				return fmt.Errorf("route %q requires http.mount.public", route)
+			}
+		default:
+			return fmt.Errorf("invalid authentication for route %q", route)
+		}
+	}
+	if seen[ScopeHostHTTPMount] && len(m.Module.HTTPRoutes) == 0 {
+		return fmt.Errorf("http.mount needs connector HTTP routes")
+	}
+	if seen[ScopeHostHTTPMountPublic] && !hasPublic {
+		return fmt.Errorf("http.mount.public needs public HTTP routes")
+	}
 	res := m.HostResources
 	if res == nil {
 		res = &HostResources{}
@@ -370,14 +414,26 @@ func (m Manifest) ValidateHostAccess() error {
 // (/manager/api/plugins..., plugin-sources, plugin-audit, service-plugins
 // and the host access pages under them). A plugin must not install,
 // replace or re-permission plugins, itself included.
+//
+// One exception: /manager/api/user-plugins, the caller-scoped API that
+// installs a PERSONAL tool plugin for the person the call acts for (the
+// plugin_manager connector). It cannot touch admin installs, sources or
+// permissions, and declaring it is still a host resource an admin approves.
 func RestPathReserved(p string) bool {
 	rest, ok := strings.CutPrefix(p, "/manager/api/")
 	if !ok {
 		return false
 	}
 	seg, _, _ := strings.Cut(rest, "/")
+	if seg == UserPluginsSegment {
+		return false
+	}
 	return strings.Contains(seg, "plugin") || strings.Contains(seg, "*")
 }
+
+// UserPluginsSegment is the one plugin-management path segment a plugin may
+// declare: see RestPathReserved.
+const UserPluginsSegment = "user-plugins"
 
 func validateRestPath(p string) error {
 	if !strings.HasPrefix(p, "/api/") && !strings.HasPrefix(p, "/manager/api/") {
@@ -424,4 +480,11 @@ func MatchRestPattern(pattern, path string) bool {
 		}
 	}
 	return len(xs) == len(ps)
+}
+
+var exactMountRoute = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /[A-Za-z0-9._~/-]*$`)
+
+// ExplicitItems requires a separate admin grant even when the parent scope is on.
+func (s HostScope) ExplicitItems() bool {
+	return s.Name == ScopeHostHTTPMount || s.Name == ScopeHostHTTPMountPublic
 }

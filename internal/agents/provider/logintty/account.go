@@ -24,6 +24,22 @@ type Account struct {
 	// method" row.
 	AuthMethod string    `json:"auth_method,omitempty"`
 	ExpiresAt  time.Time `json:"expires_at,omitzero"` // zero = unknown / not applicable
+	// Details are extra account facts a provider happens to know (seat
+	// tier, extra usage, ...). Generic on purpose: a provider fills what
+	// it has and leaves the rest out, and the UI shows only what is here.
+	Details []AccountDetail `json:"details,omitempty"`
+}
+
+// AccountDetail is one extra row of the account block. An empty Value
+// is never shown, so a provider can build rows unconditionally.
+type AccountDetail struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+	// Hint is the raw value behind a friendly one (tooltip text).
+	Hint string `json:"hint,omitempty"`
+	// Short marks a row worth showing in the compact account line of a
+	// provider card too (next to the email), not only in the detail view.
+	Short bool `json:"short,omitempty"`
 }
 
 // envValue returns the value of key in a KEY=VALUE env list, or "".

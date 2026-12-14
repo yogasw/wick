@@ -165,7 +165,7 @@ func randB64(n int) string {
 // read from /.well-known/oauth-authorization-server with an OIDC
 // discovery fallback.
 func (s *Service) discoverOAuth(ctx context.Context, mcpURL string) (*oauthClientMeta, string, error) {
-	resourceMetaURL := s.probeResourceMetadataURL(ctx, mcpURL)
+	resourceMetaURL, probe := s.probeResourceMetadataURL(ctx, mcpURL)
 
 	asURL, resource := "", ""
 	if resourceMetaURL != "" {
@@ -195,7 +195,7 @@ func (s *Service) discoverOAuth(ctx context.Context, mcpURL string) (*oauthClien
 
 	meta, regEndpoint, err := s.fetchASMetadata(ctx, asURL)
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("MCP discovery (%s): %w", probe, err)
 	}
 	meta.Resource = resource
 	return meta, regEndpoint, nil
@@ -204,32 +204,34 @@ func (s *Service) discoverOAuth(ctx context.Context, mcpURL string) (*oauthClien
 // probeResourceMetadataURL fires one unauthenticated initialize and
 // reads the WWW-Authenticate resource_metadata parameter from the 401.
 // Falls back to the RFC 9728 default well-known path on the MCP origin.
-func (s *Service) probeResourceMetadataURL(ctx context.Context, mcpURL string) string {
+func (s *Service) probeResourceMetadataURL(ctx context.Context, mcpURL string) (string, string) {
 	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"wick","version":"1.0"}}}`
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, mcpURL, strings.NewReader(body))
 	if err != nil {
-		return ""
+		return "", "could not construct MCP initialize request"
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	resp, err := s.http.Do(req)
 	if err != nil {
-		return ""
+		return "", "POST initialize could not reach MCP endpoint"
 	}
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	resp.Body.Close()
+	probe := fmt.Sprintf("POST initialize returned HTTP %d", resp.StatusCode)
 	if resp.StatusCode == http.StatusUnauthorized {
 		for _, h := range resp.Header.Values("WWW-Authenticate") {
 			if v := paramFromAuthHeader(h, "resource_metadata"); v != "" {
-				return v
+				return v, probe + " with resource_metadata"
 			}
 		}
+		probe += " without resource_metadata"
 	}
 	if u, err := url.Parse(mcpURL); err == nil {
 		p := strings.TrimSuffix(u.Path, "/")
-		return u.Scheme + "://" + u.Host + "/.well-known/oauth-protected-resource" + p
+		return u.Scheme + "://" + u.Host + "/.well-known/oauth-protected-resource" + p, probe
 	}
-	return ""
+	return "", probe
 }
 
 // paramFromAuthHeader extracts a quoted auth-param from a
@@ -249,7 +251,7 @@ func paramFromAuthHeader(header, param string) string {
 
 func (s *Service) fetchASMetadata(ctx context.Context, asURL string) (*oauthClientMeta, string, error) {
 	asURL = strings.TrimSuffix(asURL, "/")
-	var doc struct {
+	type authorizationMetadata struct {
 		Issuer                string `json:"issuer"`
 		AuthorizationEndpoint string `json:"authorization_endpoint"`
 		TokenEndpoint         string `json:"token_endpoint"`
@@ -268,10 +270,18 @@ func (s *Service) fetchASMetadata(ctx context.Context, asURL string) (*oauthClie
 		origin + "/.well-known/openid-configuration" + path,
 		origin + path + "/.well-known/openid-configuration",
 	}
-	var lastErr error
+	var firstErr error
+	seen := make(map[string]bool, len(candidates))
 	for _, c := range candidates {
+		if seen[c] {
+			continue
+		}
+		seen[c] = true
+		var doc authorizationMetadata
 		if err := s.getJSON(ctx, c, &doc); err != nil {
-			lastErr = err
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
 		if doc.AuthorizationEndpoint != "" && doc.TokenEndpoint != "" {
@@ -282,8 +292,11 @@ func (s *Service) fetchASMetadata(ctx context.Context, asURL string) (*oauthClie
 				UserinfoEndpoint: doc.UserinfoEndpoint,
 			}, doc.RegistrationEndpoint, nil
 		}
+		if firstErr == nil {
+			firstErr = fmt.Errorf("GET %s: missing authorization_endpoint or token_endpoint", c)
+		}
 	}
-	return nil, "", fmt.Errorf("authorization server metadata not found for %s: %v", asURL, lastErr)
+	return nil, "", fmt.Errorf("authorization server metadata not found for %s: %w", asURL, firstErr)
 }
 
 func (s *Service) getJSON(ctx context.Context, rawURL string, out any) error {

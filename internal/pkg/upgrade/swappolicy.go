@@ -117,3 +117,33 @@ func (t *Tracker) BusyWaited() []string {
 
 // BusyWaited on the default tracker.
 func BusyWaited() []string { return Default.BusyWaited() }
+
+// startUnblocked lists work that never holds back STARTING a swap, whatever
+// the checklist says. HTTP requests move on their own: the successor takes
+// the listening socket, new requests reach it, and the ones already in
+// flight finish in the outgoing process, which still waits for them before
+// it exits.
+var startUnblocked = []string{"http requests"}
+
+// BusyBlockingStart lists the running work that holds back starting a
+// swap: BusyWaited minus the kinds that move to the successor by themselves.
+func (t *Tracker) BusyBlockingStart() []string {
+	keys := SwapWaitFor()
+	return t.busy(func(w Work) bool {
+		return !slices.Contains(startUnblocked, w.Name) && waitedFor(w.Name, keys)
+	})
+}
+
+// BusyBlockingStart on the default tracker.
+func BusyBlockingStart() []string { return Default.BusyBlockingStart() }
+
+// BusyBlockingStartHuman is BusyBlockingStart in words.
+func (t *Tracker) BusyBlockingStartHuman() []string {
+	keys := SwapWaitFor()
+	return t.busyHuman(func(w Work) bool {
+		return !slices.Contains(startUnblocked, w.Name) && waitedFor(w.Name, keys)
+	})
+}
+
+// BusyBlockingStartHuman on the default tracker.
+func BusyBlockingStartHuman() []string { return Default.BusyBlockingStartHuman() }

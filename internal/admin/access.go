@@ -754,3 +754,38 @@ func (b accountReachBatch) summaryFor(row entity.Connector, acc entity.Connector
 	}
 	return adminview.AccessSummary{Path: path, UserCount: len(reach), TotalUser: b.total}
 }
+
+// personalToolReach rewrites the badge of every personal plugin tool (one
+// with an installer recorded): it is not public when untagged, admins do
+// not bypass it, and its reach is the installer plus whoever holds one of
+// its filter tags — the rule login.CanAccessTool applies.
+func (h *Handler) personalToolReach(ctx context.Context, perms []*ToolPerm, access map[string]adminview.AccessSummary) {
+	var owned []string
+	for _, p := range perms {
+		if p != nil && p.Owner != "" {
+			owned = append(owned, p.Path)
+		}
+	}
+	if len(owned) == 0 {
+		return
+	}
+	sets, err := h.repo.AccessUserIDs(ctx, owned)
+	for _, p := range perms {
+		if p == nil || p.Owner == "" {
+			continue
+		}
+		sum := access[p.Path]
+		sum.Path, sum.Public, sum.OwnerScoped, sum.TagsInert = p.Path, false, true, false
+		if err != nil {
+			sum.Unknown = true
+			access[p.Path] = sum
+			continue
+		}
+		reach := map[string]bool{p.Owner: true}
+		for id := range sets[p.Path] {
+			reach[id] = true
+		}
+		sum.UserCount = len(reach)
+		access[p.Path] = sum
+	}
+}

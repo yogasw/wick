@@ -97,6 +97,15 @@ func ReadSource(p Paths) Source {
 // accurate no matter who spawned the process — systemd, the daemon
 // parent, or a direct foreground run. Idempotent across restarts.
 func SelfRegister(p Paths, src Source) error {
+	// A successor still booting must not replace the serving parent PID.
+	if pid, _, err := servingPID(p); err == nil && pid != os.Getpid() && processAlive(pid) && matchesDaemonBinary(p, pid) {
+		return nil
+	}
+	return RegisterServing(p, src)
+}
+
+// RegisterServing updates the CLI PID after the server is ready.
+func RegisterServing(p Paths, src Source) error {
 	WriteSource(p, src)
 	return writePID(p.PIDFile, os.Getpid())
 }

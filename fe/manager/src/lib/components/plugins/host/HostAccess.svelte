@@ -12,7 +12,7 @@
     listHostAccess, setHostScope, setHostItem, setHostBlockAll, setHostRevoked, listHostCalls,
     type PluginHostAccess, type HostAccessScope, type HostCall,
   } from "$lib/api.js";
-  import { STATUS_LABEL, statusClass, scopeOn, canToggle, scopeTone } from "./hostAccess.js";
+  import { matchesEndpoint, STATUS_LABEL, statusClass, scopeOn, canToggle, scopeTone } from "./hostAccess.js";
 
   let { filter = "" }: { filter?: string } = $props();
 
@@ -77,6 +77,23 @@
     change(`${p.key}/${s.scope}`, () => setHostScope(p.key, s.scope, null));
   const item = (p: PluginHostAccess, s: HostAccessScope, it: string, blocked: boolean) =>
     change(`${p.key}/${s.scope}/${it}`, () => setHostItem(p.key, s.scope, it, blocked));
+  let patterns = $state<Record<string, string>>({});
+  async function applySelection(p: PluginHostAccess, s: HostAccessScope, entries: string[], block: boolean) {
+    busy = p.key + "/" + s.scope;
+    let done = 0;
+    try {
+      for (const endpoint of entries) {
+        const updated = await setHostItem(p.key, s.scope, endpoint, block);
+        plugins = plugins.map((v) => v.key === p.key ? updated : v);
+        done++;
+      }
+      toastOk(`${done} endpoints ${block ? "blocked" : "allowed"}`);
+    } catch (e) {
+      toastError(`Updated ${done} of ${entries.length}. ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      busy = "";
+    }
+  }
   const blockAll = (p: PluginHostAccess) =>
     change(`${p.key}/*`, () => setHostBlockAll(p.key, !p.blocked_all), p.blocked_all ? "Host access unblocked" : "All host access blocked");
   /* Revoke / restore, with a toast that says what actually happened. */
@@ -162,15 +179,31 @@
               {/if}
             </div>
             {#if s.items?.length}
+              {@const mount = s.scope === "http.mount" || s.scope === "http.mount.public"}
+              {@const field = p.key + "/" + s.scope}
+              {@const pattern = mount ? (patterns[field] ?? "").trim() : ""}
+              {@const shownItems = pattern ? s.items.filter(it => matchesEndpoint(pattern, it.item)) : s.items}
+              {#if mount}
+                {@const grants = shownItems.filter(it => it.blocked).map(it => it.item)}
+                {@const blocks = shownItems.filter(it => !it.blocked).map(it => it.item)}
+                <p class="mt-2 text-xs">Allow only the endpoints you need under <code>/c/{p.key}</code>. New endpoints start blocked.</p>
+                <div class="mt-2 flex flex-wrap items-center gap-2">
+                  <input class="rounded border px-2 py-1 font-mono text-sm dark:bg-navy-800" aria-label={`Filter ${s.scope} endpoints`} placeholder="GET /open/**" maxlength="255" disabled={!!busy} bind:value={patterns[field]} />
+                  <span class="text-xs">{shownItems.length} of {s.items.length} endpoints</span>
+                  <Button size="sm" disabled={!!busy || !pattern || !grants.length || p.blocked_all || p.revoked || !scopeOn(s)} onclick={() => applySelection(p, s, grants, false)}>Allow {pattern ? grants.length : 0}</Button>
+                  <Button size="sm" variant="secondary" disabled={!!busy || !pattern || !blocks.length} onclick={() => applySelection(p, s, blocks, true)}>Block {pattern ? blocks.length : 0}</Button>
+                </div>
+                <p class="mt-1 text-xs">Use * for all, share/* for one level, share/** for all levels, or *.* for names with a dot.</p>
+              {/if}
               <ul class="mt-2 space-y-1">
-                {#each s.items as it (it.item)}
+                {#each shownItems as it (it.item)}
                   <li class="flex items-center gap-2 text-xs" data-testid="host-item">
-                    <code class={`flex-1 truncate font-mono ${it.blocked ? "text-black-700 line-through dark:text-black-600" : it.destructive ? "text-red-600" : s.sensitive ? "text-cau-400" : "text-black-900 dark:text-white-100"}`}>{it.item}</code>
+                    <code class={`flex-1 break-all font-mono ${it.blocked ? "text-black-700 line-through dark:text-black-600" : it.destructive ? "text-red-600" : s.sensitive ? "text-cau-400" : "text-black-900 dark:text-white-100"}`}>{it.item}</code>
                     {#if it.blocked}
                       <span class={statusClass("blocked")}>blocked</span>
-                      <button class="rounded px-1.5 text-sm text-black-800 hover:bg-white-300 dark:text-black-600 dark:hover:bg-navy-600" aria-label={`Allow ${it.item}`} title="Allow again" disabled={!!busy} onclick={() => item(p, s, it.item, false)}>↺</button>
+                      <button class="rounded px-1.5 text-sm text-black-800 hover:bg-white-300 dark:text-black-600 dark:hover:bg-navy-600" aria-label={`Allow ${it.item}`} title={mount ? "Allow endpoint" : "Allow again"} disabled={!!busy} onclick={() => item(p, s, it.item, false)}>{mount ? "Allow" : "↺"}</button>
                     {:else}
-                      <button class="rounded px-1.5 text-sm text-red-600 hover:bg-white-300 dark:hover:bg-navy-600" aria-label={`Block ${it.item}`} title="Block this item" disabled={!!busy} onclick={() => item(p, s, it.item, true)}>✕</button>
+                      <button class="rounded px-1.5 text-sm text-red-600 hover:bg-white-300 dark:hover:bg-navy-600" aria-label={`Block ${it.item}`} title="Block this item" disabled={!!busy} onclick={() => item(p, s, it.item, true)}>{mount ? "Block" : "✕"}</button>
                     {/if}
                   </li>
                 {/each}

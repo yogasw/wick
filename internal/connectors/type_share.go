@@ -22,7 +22,15 @@ import (
 //   - no filter tag on the type path        → everyone (today's behaviour,
 //     and the default for built-ins and installed plugins)
 //   - one or more filter tags on the path   → only holders of one of those
-//     tags, the type's owner (creator of a custom connector) and admins
+//     tags and the type's owner (creator of a custom connector). Admins
+//     follow two knobs. admin_see_all_connectors is the look-only half (the
+//     dashboard), admin_use_all_connectors the act-on half (wick_list,
+//     wick_search, dispatch). Both on (the default): an admin gets every
+//     type. A knob off scopes that surface like everybody else, so a private
+//     connector stays with its creator and what a caller uses is what is
+//     theirs or shared with them. Even then an admin keeps a restricted type
+//     nobody owns (made before owners were recorded), so it is never
+//     orphaned. The /admin/connectors panel lists every row either way.
 //
 // The owner shares by email: the user is added as a holder of the type's
 // own "share:<key>" tag. Admins may additionally link any existing filter
@@ -180,6 +188,7 @@ type typeGate struct {
 	held       map[string]bool
 	owner      map[string]string
 	userID     string
+	admin      bool
 	open       bool
 }
 
@@ -194,6 +203,10 @@ func (g *typeGate) allows(key string) bool {
 	if g.userID != "" && g.owner[key] == g.userID {
 		return true
 	}
+	// Nobody owns it, so nobody else can share it: keep it reachable.
+	if g.admin && g.owner[key] == "" {
+		return true
+	}
 	for _, id := range ids {
 		if g.held[id] {
 			return true
@@ -202,11 +215,18 @@ func (g *typeGate) allows(key string) bool {
 	return false
 }
 
-// loadTypeGate builds the gate for one caller. Admins always pass. A load
-// error opens the gate rather than hiding every connector on a transient
-// DB hiccup — instance tags still apply underneath.
-func (s *Service) loadTypeGate(ctx context.Context, userID string, isAdmin bool) *typeGate {
-	if isAdmin {
+// loadTypeGate builds the gate for one caller. An admin passes while the
+// matching knob is on: admin_see_all_connectors for the dashboard (look),
+// and additionally admin_use_all_connectors when use is true (wick_list and
+// dispatch, which must agree with each other). A load error opens the gate
+// rather than hiding every connector on a transient DB hiccup — instance
+// tags still apply underneath.
+func (s *Service) loadTypeGate(ctx context.Context, userID string, isAdmin, use bool) *typeGate {
+	bypass := s.adminBypass(isAdmin)
+	if use {
+		bypass = s.adminBypassUse(isAdmin)
+	}
+	if bypass {
 		return &typeGate{open: true}
 	}
 	restricted, err := s.restrictedTypes(ctx)
@@ -225,25 +245,32 @@ func (s *Service) loadTypeGate(ctx context.Context, userID string, isAdmin bool)
 	for key := range restricted {
 		owner[key] = s.typeOwnerOf(ctx, key)
 	}
-	return &typeGate{restricted: restricted, held: held, owner: owner, userID: userID}
+	return &typeGate{restricted: restricted, held: held, owner: owner, userID: userID, admin: isAdmin}
 }
 
-// TypeVisibleTo reports whether the caller may see connector type key.
+// TypeVisibleTo reports whether the caller may see connector type key in the
+// dashboard.
 func (s *Service) TypeVisibleTo(ctx context.Context, key, userID string, isAdmin bool) bool {
-	return s.loadTypeGate(ctx, userID, isAdmin).allows(key)
+	return s.loadTypeGate(ctx, userID, isAdmin, false).allows(key)
+}
+
+// typeVisibleToUse is TypeVisibleTo for dispatch: the same answer wick_list
+// gives, so a listing and a call never disagree.
+func (s *Service) typeVisibleToUse(ctx context.Context, key, userID string, isAdmin bool) bool {
+	return s.loadTypeGate(ctx, userID, isAdmin, true).allows(key)
 }
 
 // TypeVisibility returns a gate function for many keys at once (catalogue
 // listings). Same rule as TypeVisibleTo.
 func (s *Service) TypeVisibility(ctx context.Context, userID string, isAdmin bool) func(key string) bool {
-	g := s.loadTypeGate(ctx, userID, isAdmin)
+	g := s.loadTypeGate(ctx, userID, isAdmin, false)
 	return g.allows
 }
 
 // filterRowsByType drops instance rows whose type the caller may not see,
 // keeping rows the caller created (see the file comment).
-func (s *Service) filterRowsByType(ctx context.Context, rows []entity.Connector, userID string, isAdmin bool) []entity.Connector {
-	g := s.loadTypeGate(ctx, userID, isAdmin)
+func (s *Service) filterRowsByType(ctx context.Context, rows []entity.Connector, userID string, isAdmin, use bool) []entity.Connector {
+	g := s.loadTypeGate(ctx, userID, isAdmin, use)
 	if g.open {
 		return rows
 	}

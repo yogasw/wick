@@ -1,0 +1,9 @@
+/* Night Forest palette (R G B triplets, dark base). */
+.wick-skin-night-forest {
+  --color-navy-600: 52 84 110;
+  --color-navy-700: 22 44 66;
+  --color-navy-800: 12 28 46;
+  --color-navy-900: 6 16 30;
+  --color-black-600: 226 240 248;
+  --color-black-700: 150 186 204;
+}
