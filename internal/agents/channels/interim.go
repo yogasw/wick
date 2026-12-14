@@ -203,16 +203,20 @@ func FollowDropped(sessionID string, tasks []string, text string, moved func() b
 		return
 	}
 	tasks = slices.Clone(tasks)
+	// Capture the hooks now: tests swap these package vars, and a goroutine
+	// outliving its test must not read a nil one.
+	active, wakePending := TasksActive, WakePending
+	maxWait, poll, grace := droppedMax, droppedPoll, droppedGrace
 	go func() {
-		deadline := time.Now().Add(droppedMax)
-		for TasksActive(tasks) && time.Now().Before(deadline) {
+		deadline := time.Now().Add(maxWait)
+		for active(tasks) && time.Now().Before(deadline) {
 			if moved() {
 				return
 			}
-			time.Sleep(droppedPoll)
+			time.Sleep(poll)
 		}
-		time.Sleep(droppedGrace)
-		if moved() || (WakePending != nil && WakePending(sessionID)) {
+		time.Sleep(grace)
+		if moved() || (wakePending != nil && wakePending(sessionID)) {
 			return
 		}
 		post(text)
