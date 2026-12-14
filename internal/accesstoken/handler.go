@@ -3,9 +3,9 @@ package accesstoken
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"gorm.io/gorm"
-	"strings"
 
 	"github.com/yogasw/wick/internal/accesstoken/view"
 	"github.com/yogasw/wick/internal/entity"

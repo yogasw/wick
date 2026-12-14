@@ -269,9 +269,12 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 	// Render consent. POST goes to /oauth/authorize (POST handler
 	// below); on Approve it mints the code + redirects back to the
 	// client's redirect_uri.
+	// A paused grant is resumed by approving again; say so up front.
+	pauseStatus, _ := h.svc.GrantStatus(r.Context(), user.ID, clientID)
 	view.ConsentPage(view.ConsentData{
 		User:                user,
 		ClientName:          client.Name,
+		Paused:              pauseStatus != "",
 		Scope:               scope,
 		ClientID:            clientID,
 		RedirectURI:         redirectURI,
@@ -308,6 +311,10 @@ func (h *Handler) consent(w http.ResponseWriter, r *http.Request) {
 	}
 	if decision != "approve" {
 		redirectAuthError(w, r, redirectURI, state, "access_denied", "user denied")
+		return
+	}
+	if err := h.svc.ResumeForConsent(r.Context(), user.ID, clientID); err != nil {
+		redirectAuthError(w, r, redirectURI, state, "server_error", "could not resume the paused app")
 		return
 	}
 	code, err := h.svc.IssueAuthCode(r.Context(), IssueAuthCodeParams{

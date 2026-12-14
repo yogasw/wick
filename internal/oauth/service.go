@@ -317,6 +317,23 @@ func (s *Service) ListGrants(ctx context.Context, userID string) ([]Grant, error
 	return s.repo.ListGrantsByUser(ctx, userID)
 }
 
+// GrantStatus reports whether the user's grant for clientID is paused.
+func (s *Service) GrantStatus(ctx context.Context, userID, clientID string) (credentialpause.Status, error) {
+	return s.repo.GrantStatus(ctx, userID, clientID)
+}
+
+// ResumeForConsent clears a pause when the owner approves the app again on
+// the consent page. A fresh sign-in plus an explicit approval is a stronger
+// signal than the dashboard Resume button, so it is not refused. It is a
+// no-op when the grant is active or does not exist.
+func (s *Service) ResumeForConsent(ctx context.Context, userID, clientID string) error {
+	status, err := s.repo.GrantStatus(ctx, userID, clientID)
+	if err != nil || status == "" {
+		return err
+	}
+	return s.repo.SetGrantPaused(ctx, userID, clientID, false)
+}
+
 // SetGrantPaused pauses or resumes the user's grant without rotating credentials.
 func (s *Service) SetGrantPaused(ctx context.Context, userID, clientID string, paused bool) error {
 	return s.repo.SetGrantPaused(ctx, userID, clientID, paused)
@@ -357,7 +374,7 @@ func (s *Service) Authenticate(ctx context.Context, plain string) (string, error
 	if row.Kind != "access" {
 		return "", ErrInvalid
 	}
-	if err := s.repo.requireGrantActive(ctx, row.UserID, row.ClientID); err != nil {
+	if err := s.repo.requireGrantNotPaused(ctx, row.UserID, row.ClientID); err != nil {
 		return "", err
 	}
 	_ = s.repo.MarkUsed(ctx, row.ID)

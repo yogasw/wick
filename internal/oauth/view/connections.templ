@@ -60,7 +60,7 @@ templ grantsCard(grants []GrantRow) {
 	<div class="mt-6 rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm">
 		<h2 class="text-base font-semibold text-black-900 dark:text-white-100">OAuth grants</h2>
 		<p class="mt-1 text-sm text-black-800 dark:text-black-600">
-			OAuth tokens continue to expire while an app is paused.
+			Pause suspends an app until you resume it, and its tokens keep expiring meanwhile. Disconnect revokes every token, so the app must authorize again.
 		</p>
 		if len(grants) == 0 {
 			<div class="mt-5 rounded-lg border border-dashed border-white-400 dark:border-navy-600 px-4 py-10 text-center">

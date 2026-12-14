@@ -169,12 +169,21 @@ func (s *Service) AuthenticateToken(ctx context.Context, plain string) (*entity.
 	if err != nil {
 		return nil, ErrInvalid
 	}
-	idleDays, err := credentialpause.IdleDays(ctx, s.repo.db, row.UserID)
-	if err != nil {
-		return nil, ErrInvalid
-	}
-	if credentialpause.Evaluate(time.Now(), row.CreatedAt, row.LastUsedAt, row.PausedAt, row.ResumedAt, idleDays) != "" {
+	if row.PausedAt != nil {
 		return nil, credentialpause.ErrPaused
+	}
+	// The shortest inactivity period is one day, so a token used, created or
+	// resumed within the last day cannot be idle. Skipping the profile read
+	// keeps the hot path at one query for tokens in regular use.
+	now := time.Now()
+	if !credentialpause.ActiveWithin(now, 24*time.Hour, row.CreatedAt, row.LastUsedAt, row.ResumedAt) {
+		idleDays, err := credentialpause.IdleDays(ctx, s.repo.db, row.UserID)
+		if err != nil {
+			return nil, ErrInvalid
+		}
+		if credentialpause.Evaluate(now, row.CreatedAt, row.LastUsedAt, row.PausedAt, row.ResumedAt, idleDays) != "" {
+			return nil, credentialpause.ErrPaused
+		}
 	}
 	_ = s.repo.TouchLastUsed(ctx, row.ID)
 	return row, nil

@@ -36,6 +36,22 @@ const (
 	Idle Status = "Paused · inactive"
 )
 
+// ActiveWithin reports whether the newest of the creation, use and resume
+// times falls inside the window ending at now.
+func ActiveWithin(now time.Time, window time.Duration, createdAt time.Time, lastUsedAt, resumedAt *time.Time) bool {
+	return baseline(createdAt, lastUsedAt, resumedAt).After(now.Add(-window))
+}
+
+func baseline(createdAt time.Time, lastUsedAt, resumedAt *time.Time) time.Time {
+	b := createdAt
+	for _, t := range []*time.Time{lastUsedAt, resumedAt} {
+		if t != nil && t.After(b) {
+			b = *t
+		}
+	}
+	return b
+}
+
 // Evaluate applies the current policy using the most recent creation, use
 // or resume as the idle baseline. Resuming does not fabricate a usage event.
 func Evaluate(now, createdAt time.Time, lastUsedAt, pausedAt, resumedAt *time.Time, idleDays int) Status {
@@ -45,13 +61,7 @@ func Evaluate(now, createdAt time.Time, lastUsedAt, pausedAt, resumedAt *time.Ti
 	if idleDays == 0 {
 		return ""
 	}
-	baseline := createdAt
-	for _, t := range []*time.Time{lastUsedAt, resumedAt} {
-		if t != nil && t.After(baseline) {
-			baseline = *t
-		}
-	}
-	if !baseline.After(now.Add(-time.Duration(idleDays) * 24 * time.Hour)) {
+	if !ActiveWithin(now, time.Duration(idleDays)*24*time.Hour, createdAt, lastUsedAt, resumedAt) {
 		return Idle
 	}
 	return ""

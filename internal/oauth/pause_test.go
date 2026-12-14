@@ -131,3 +131,50 @@ func TestIdleGrantUsesLastActivityAndProfilePeriod(t *testing.T) {
 		t.Fatalf("configured 10-day period: %v", err)
 	}
 }
+
+func TestConsentResumesPausedGrant(t *testing.T) {
+	ctx := context.Background()
+	r := newGrantTestRepo(t)
+	s := NewService(r, "")
+	owner := &entity.User{ID: "owner", Name: "Owner", Email: "owner@example.test"}
+	if err := r.db.Create(owner).Error; err != nil {
+		t.Fatal(err)
+	}
+	const clientID = "wick_app_test"
+	if err := s.ResumeForConsent(ctx, owner.ID, clientID); err != nil {
+		t.Fatalf("no grant yet must be a no-op: %v", err)
+	}
+	const refresh = RefreshTokenPrefix + "idle-consent"
+	mustCreateToken(t, r, &entity.OAuthToken{
+		UserID: owner.ID, ClientID: clientID, Kind: "refresh", TokenHash: hashToken(refresh),
+		CreatedAt: time.Now().Add(-8 * 24 * time.Hour), ExpiresAt: time.Now().Add(RefreshTokenTTL),
+	})
+	if status, err := s.GrantStatus(ctx, owner.ID, clientID); err != nil || status != credentialpause.Idle {
+		t.Fatalf("idle grant status: %q, %v", status, err)
+	}
+	if err := s.ResumeForConsent(ctx, owner.ID, clientID); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := s.GrantStatus(ctx, owner.ID, clientID); err != nil || status != "" {
+		t.Fatalf("approval must resume the idle grant: %q, %v", status, err)
+	}
+
+	if err := s.SetGrantPaused(ctx, owner.ID, clientID, true); err != nil {
+		t.Fatal(err)
+	}
+	const verifier = "consent-verifier"
+	challenge := sha256.Sum256([]byte(verifier))
+	params := IssueAuthCodeParams{
+		UserID: owner.ID, ClientID: clientID, RedirectURI: "https://client.example.test/callback",
+		CodeChallenge: base64.RawURLEncoding.EncodeToString(challenge[:]), CodeChallengeMethod: "S256",
+	}
+	if _, err := s.IssueAuthCode(ctx, params); !errors.Is(err, credentialpause.ErrPaused) {
+		t.Fatalf("paused grant must not get a code without approval: %v", err)
+	}
+	if err := s.ResumeForConsent(ctx, owner.ID, clientID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IssueAuthCode(ctx, params); err != nil {
+		t.Fatalf("approval must resume a manual pause: %v", err)
+	}
+}

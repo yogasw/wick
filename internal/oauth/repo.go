@@ -317,20 +317,45 @@ func (r *Repo) withGrantUpdate(ctx context.Context, clientID string, change func
 	})
 }
 
-func (r *Repo) requireGrantActive(ctx context.Context, userID, clientID string) error {
-	grants, err := r.listGrants(ctx, userID, clientID)
-	if err != nil || len(grants) == 0 {
-		return err
-	}
-	g := grants[0]
-	if g.PausedAt != nil {
-		return credentialpause.ErrPaused
-	}
-	days, err := credentialpause.IdleDays(ctx, r.db, userID)
+// requireGrantNotPaused is the per-request check for an access token. It
+// reads only the manual pause flag: an access token lives far shorter than
+// the smallest inactivity period and is minted only after a full
+// requireGrantActive check, so it cannot cross the idle threshold itself.
+func (r *Repo) requireGrantNotPaused(ctx context.Context, userID, clientID string) error {
+	var state entity.OAuthGrantAccess
+	err := r.db.WithContext(ctx).Select("paused_at").
+		Where("user_id = ? AND client_id = ?", userID, clientID).
+		Limit(1).Find(&state).Error
 	if err != nil {
 		return err
 	}
-	if credentialpause.Evaluate(time.Now(), g.GrantedAt, g.LastUsedAt, g.PausedAt, g.ResumedAt, days) != "" {
+	if state.PausedAt != nil {
+		return credentialpause.ErrPaused
+	}
+	return nil
+}
+
+// GrantStatus reports the pause status of the user's grant for one client.
+// An empty status means the grant is active or does not exist.
+func (r *Repo) GrantStatus(ctx context.Context, userID, clientID string) (credentialpause.Status, error) {
+	grants, err := r.listGrants(ctx, userID, clientID)
+	if err != nil || len(grants) == 0 {
+		return "", err
+	}
+	g := grants[0]
+	days, err := credentialpause.IdleDays(ctx, r.db, userID)
+	if err != nil {
+		return "", err
+	}
+	return credentialpause.Evaluate(time.Now(), g.GrantedAt, g.LastUsedAt, g.PausedAt, g.ResumedAt, days), nil
+}
+
+func (r *Repo) requireGrantActive(ctx context.Context, userID, clientID string) error {
+	status, err := r.GrantStatus(ctx, userID, clientID)
+	if err != nil {
+		return err
+	}
+	if status != "" {
 		return credentialpause.ErrPaused
 	}
 	return nil
