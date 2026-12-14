@@ -6,12 +6,42 @@ All notable changes to Wick are documented here.
 
 ## [Unreleased]
 
-### Added
-
-*   **Plugins connector:** the `plugin_manager` connector plugin (fixed, nothing to set up) lets an agent list, install and remove tool plugins for the person it acts for, through new `/manager/api/user-plugins` routes. A new tool is personal to whoever installed it. Non-admins can install catalog tool plugins by name only while the new **Plugin auto install** setting (`plugin_auto_install`, off by default) is on; other plugin kinds, URLs and files stay admin-only, and nobody can replace or remove a tool somebody else owns.
-*   **Skins:** Users can install personal skins (a manifest, a checked stylesheet and image/font assets layered over a built-in theme) and pick them from a new **Skin** row in the account menu (Classic + every installed skin); admins can install global skins for everyone. The `ui_skins` connector plugin is fixed: installing it creates its one instance, nothing to set up. On by default; `ui_skins_enabled` switches every skin off at once. Includes the `/api/skins` API, a stylesheet checker that refuses imports, external URLs and script hooks, example skins in `plugins/skin/`, and the [Skins](/guide/ui-skins) guide.
+_Nothing yet — notes for the next release go here._
 
 ---
+
+## [v1.21.0](https://github.com/yogasw/wick/compare/v1.20.1...v1.21.0) — Connectors & Skins
+
+_Released on 2026-12-14_
+
+### Added
+
+* **Plugins connector:** The `plugin_manager` connector plugin (fixed, nothing to set up) lets an agent list, install, and remove tool plugins for the person it acts for through new `/manager/api/user-plugins` routes. A new tool is personal to whoever installed it (with CLI installs taking ownership from `WICK_CLI_TOKEN`). Non-admins can install catalog tool plugins by name only while the new **Plugin auto install** setting (`plugin_auto_install`, off by default) is on; other plugin kinds, URLs, and files stay admin-only, and nobody can replace or remove a tool somebody else owns.
+* **Skins:** Users can install personal skins (a manifest, a checked stylesheet, and image/font assets layered over a built-in theme) and pick them from a new **Skin** row in the account menu (Classic plus every installed skin); admins can install global skins for everyone. The `ui_skins` connector plugin is fixed—installing it creates its one instance with nothing to set up—and is on by default (`ui_skins_enabled` switches every skin off at once). Includes the `/api/skins` API, a stylesheet checker that refuses imports, external URLs, and script hooks, example skins in `plugins/skin/`, app skins that ship their own home screen with a way back and a movable profile-saved toggle button, live compare-and-set per-user app skin state, UI slowdown warnings for heavy visual effects, and the [Skins](/guide/ui-skins) guide.
+* **Antigravity CLI (`agy`) provider:** Added the `agy` provider driven over ACP for per-session MCP tokens, with live model and effort lists (plus refresh), usage limit reading, mid-turn message steering, MCP call cards, per-instance data folders with a **Share brain** switch and login sharing, and managed auto-updating binaries alongside `claude` and `codex`.
+* **Obsidian connector:** Added an Obsidian connector for GitHub-backed vaults with full note and folder management (including empty folder markers), image attachment uploads, and read-only sync diagnostics in connector settings.
+* **Secure Exchange connector:** Added the fixed `secure_exchange` connector and MCP/HTTP support for encrypted file and text exchange links served through Wick, using temporary receive API keys, recipient upload waiting, and preserved filenames.
+* **Tunnel Manager tool:** Added the `tunnel` tool plugin with a live status dashboard, auth modes, fingerprinted static assets, and scoped status polling.
+* **Standalone connector MCP mode:** Connector binaries can now run as standalone HTTP MCP servers from reusable connector profiles, featuring an interactive terminal menu, terminal-approved OAuth (with automatic client registration, persisted bearer tokens, and optional callback whitelists), stateless MCP negotiation, and a redacted MCP diagnostic tail.
+* **Usage limit history & composer meter:** Recorded per-provider usage limit readings to JSON history files, added an interactive pan-and-zoom history chart in the usage panels, combined context and rate-limit indicators into one meter shield in the composer, and surfaced seat tier and account facts on provider cards, details, and usage popovers.
+* **Additional UI, agent & connector capabilities:** Added Document Picture-in-Picture pop-out for the live browser panel, embedded conversation-only Team chat, workflow sharing by email, per-agent admin access for host work, `access_get` and `set_access` (`mode=merge`) ops for team agents, GitHub `set_pr_draft`, Google Workspace revision history and cell formatting ops, Slack read-only `search_messages`, and OpenSSH over Tailscale.
+
+### Improved
+
+* **Marketplace & plugin management:** Refreshed the official catalog directly from the marketplace and added kind-aware official cards, filters, and installation across all supported plugin kinds.
+* **Connector route mounting & access controls:** Added hot-mounted HTTP connector routes with mount approvals, endpoint validation, wildcard route grant previews, preserved instance tags, PAT admin flag support, split look-only and act-on admin connector switches, `admin_see_all_connectors` for private connector types, `delete` support in targeted `auto_approve` rules, and clearer MCP refusal reasons and connector path hints.
+* **Provider & usage presentation:** Moved default model and effort selection into the Model selection card, widened cross-instance usage source deduplication from 5 to 15 minutes, blended usage rings yellow to red, stopped false weekly run-out alarms and early usage-pace wobble, and matched dark theme styling for chart highlight labels.
+* **Builds & deployment:** Added resource-limited source builds (`low-resource` mode) for small Linux hosts, made build cache cleanup opt-in, bumped deploy versions from the running binary, and auto-downloaded managed `gotty` on first WebTTY start.
+* **Startup & UI performance:** Removed redundant startup config, tag, and Slack token queries, indexed team agent chats once per roster response, and walked the session tree once per SCM snapshot.
+
+### Fixed
+
+* **Daemon reloads & upgrades:** Verified reload target PIDs with unique atomic PID files, recovered stale launch PIDs, read handover receipts from the actual agents state directory, preserved parent registrations until successor readiness, propagated readiness failures, and streamlined swap panel force progress.
+* **Agents, chat & schedules:** Fell back to direct streams when SharedWorker fails to answer, returned `200` for sessions with no Slack listen state, prevented empty `claude` task-notification turns from ending Wick turns, treated lost `--resume` sessions as fresh starts, fixed bypass spawn hooks across project sessions, resolved schedule by-id actions to full IDs with matching list scopes, captured `FollowDropped` hooks before starting goroutines, suppressed CLI limit notices in teammate replies and posted held in-between lines when teammates wake nobody, fixed OMP one-line JSON wrapping and skill roots, and kept signed-out providers visible in pickers so chats can refresh login.
+* **Skins, connectors & providers:** Fixed scenic skin hover/typing lag and preserved Wick text-box focus styling, isolated `systemctl` probes in the tunnel plugin from the daemon environment, recovered unavailable local Tailscale daemons, assigned single-instance custom connector seeded rows to their creator, checked real accounts before project tag shares, and restricted `interactive-widget` viewport metadata to Chromium browsers.
+
+---
+
 
 ## [v1.20.1](https://github.com/yogasw/wick/compare/v1.20.0...v1.20.1) — Build System
 
