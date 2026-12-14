@@ -44,7 +44,12 @@ func RolesDescriptors() []ToolDescriptor {
 				"the lend table per connector) with its rev and recent changes. Use it to answer \"what is my role here\" " +
 				"and before wick_roles_set.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-			Annotations: &ToolAnnotation{Title: "Read roles", ReadOnlyHint: PtrBool(true)},
+			Annotations: &ToolAnnotation{
+				Title:           "Read roles",
+				ReadOnlyHint:    PtrBool(true),
+				DestructiveHint: PtrBool(false),
+				IdempotentHint:  PtrBool(true),
+			},
 		},
 		{
 			Name: "wick_roles_set",
