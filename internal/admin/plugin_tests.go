@@ -21,6 +21,7 @@ import (
 	"github.com/yogasw/wick/internal/configs"
 	"github.com/yogasw/wick/internal/connectors"
 	connplugin "github.com/yogasw/wick/internal/connectors/plugin"
+	"github.com/yogasw/wick/internal/credentialpause"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/login"
 	"github.com/yogasw/wick/internal/mcp"
@@ -308,6 +309,9 @@ func (h *Handler) pluginTestAuth(r *http.Request) (pluginTestCaller, error) {
 		c.credential = "session:" + grant.SessionID
 	} else {
 		pat, err := h.tokens.AuthenticateToken(r.Context(), tok)
+		if errors.Is(err, credentialpause.ErrPaused) {
+			return pluginTestCaller{}, err
+		}
 		if err != nil {
 			return pluginTestCaller{}, errors.New("invalid token")
 		}
@@ -329,6 +333,10 @@ func writePluginTestJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func pluginTestErr(w http.ResponseWriter, status int, err error) {
+	if errors.Is(err, credentialpause.ErrPaused) {
+		credentialpause.WriteResponse(w, credentialpause.TokenPage, false)
+		return
+	}
 	writePluginTestJSON(w, status, map[string]string{"error": err.Error()})
 }
 

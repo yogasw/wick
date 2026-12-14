@@ -17,8 +17,8 @@ import (
 // "wick_pat_****abcd" preview without keeping the secret around.
 //
 // LastUsedAt is best-effort — written by the MCP middleware on
-// successful auth. RevokedAt nil means active; non-nil hides the row
-// from active-token queries while keeping the audit trail intact.
+// successful auth. RevokedAt hides the row from the dashboard, while
+// PausedAt keeps it visible for Resume.
 type PersonalAccessToken struct {
 	ID         string `gorm:"type:varchar(36);primaryKey"`
 	UserID     string `gorm:"type:varchar(36);not null;index"`
@@ -28,6 +28,8 @@ type PersonalAccessToken struct {
 	CreatedAt  time.Time
 	LastUsedAt *time.Time
 	RevokedAt  *time.Time `gorm:"index"`
+	PausedAt   *time.Time
+	ResumedAt  *time.Time
 }
 
 func (t *PersonalAccessToken) BeforeCreate(tx *gorm.DB) error {

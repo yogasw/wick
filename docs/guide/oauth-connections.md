@@ -116,6 +116,12 @@ Click **Disconnect** on a row to revoke every token (access + refresh) issued to
 
 This is per-grant, not per-token: disconnecting one PAT does not affect OAuth grants, and disconnecting an OAuth grant does not affect PATs.
 
+### Pause or resume an app
+
+In **Profile → Connected Apps**, select **Pause** to suspend the app's current OAuth grant. Select **Resume** to use the same grant. OAuth token expiry still applies. If the refresh token has expired, the client needs a new authorization.
+
+The inactivity policy in **Profile → Account → Automatic credential pause** applies to apps and personal access tokens. It defaults to 7 days. Successful use and refresh both count as app activity. For a valid paused credential, Wick directs the client to `/profile/connections`. The token endpoint returns `temporarily_unavailable` with code `credential_paused`, so the client can retry after the owner resumes access.
+
 ## Admin override
 
 ![Admin connections cross-user grant table](/screenshots/admin-connections.png)

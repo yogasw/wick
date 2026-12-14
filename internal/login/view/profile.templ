@@ -11,8 +11,9 @@ templ ProfilePage(user *entity.User, errMsg string, success bool, prefsSaved boo
 	@ui.ProfileLayout("Profile", ui.ProfileTabAccount, user) {
 		<main class="mx-auto w-full max-w-container px-6 py-8">
 			<h1 class="text-[1.375rem] font-semibold text-black-900 dark:text-white-100">Account</h1>
-			<p class="mt-1 text-sm text-black-800 dark:text-black-600">Your password and display preferences.</p>
+			<p class="mt-1 text-sm text-black-800 dark:text-black-600">Your password, credential settings, and display preferences.</p>
 			<div class="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
+				@credentialPauseSettings(user.EffectiveCredentialIdleDays())
 				<!-- Password section -->
 				<div class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm">
 					if user.PasswordHash != "" {
@@ -294,4 +295,30 @@ templ ProfilePage(user *entity.User, errMsg string, success bool, prefsSaved boo
 		</main>
 		<script src="/public/js/channels.js"></script>
 	}
+}
+
+templ credentialPauseSettings(days int) {
+	<section id="credential-pause" class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm lg:col-span-2">
+		<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Automatic credential pause</h2>
+		<p id="credential-idle-help" class="mt-1 text-sm text-black-800 dark:text-black-600">
+			Pause unused Connected Apps and Personal access tokens after this many days. The default is 7 days. Enter 0 to turn off automatic pause.
+		</p>
+		<form action="/profile/credential-pause" method="POST" class="mt-4 flex flex-wrap items-end gap-2">
+			<label for="credential-idle-days" class="flex flex-col gap-1 text-sm font-medium text-black-900 dark:text-white-100">
+				Days without use
+				<input
+					id="credential-idle-days"
+					name="idle_days"
+					type="number"
+					min="0"
+					max={ fmt.Sprint(entity.MaxCredentialIdleDays) }
+					value={ fmt.Sprint(days) }
+					aria-describedby="credential-idle-help"
+					required
+					class="w-24 rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2 text-black-900 dark:text-white-100"
+				/>
+			</label>
+			<button type="submit" class="rounded-lg bg-green-500 px-4 py-2 text-sm font-medium text-white-100 hover:bg-green-600">Save</button>
+		</form>
+	</section>
 }

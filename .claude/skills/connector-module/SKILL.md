@@ -591,7 +591,7 @@ The retention job [`internal/jobs/connector-runs-purge`](../../../internal/jobs/
    # then kill the port — don't leave the server running
    ```
 4. **MCP smoke (optional):**
-   - Generate a Personal Access Token at `/profile/tokens`.
+   - Generate a Personal Access Token at `/profile/tokens`. If MCP returns `credential_paused`, ask the owner to open the dashboard path in the response and select **Resume** before retrying.
    - Use cURL to hit `POST /mcp` with `Authorization: Bearer wick_pat_xxx` and `{"jsonrpc":"2.0","method":"tools/list","id":1}`. Expect the four `wick_*` tools.
    - Call `wick_list` to see the new connector's `tool_id` entries.
 

@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/yogasw/wick/internal/credentialpause"
 	"github.com/yogasw/wick/internal/entity"
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 	"github.com/yogasw/wick/pkg/plugin/host"
@@ -167,6 +168,9 @@ func (s *Server) patUser(ctx context.Context, c *call) error {
 		return noUser
 	}
 	uid, err := s.d.PATs.Authenticate(ctx, strings.TrimSpace(pat))
+	if errors.Is(err, credentialpause.ErrPaused) {
+		return status.Error(codes.FailedPrecondition, credentialpause.Message(credentialpause.TokenPage))
+	}
 	if err != nil || uid == "" {
 		return status.Error(codes.FailedPrecondition, PATConfigKey+" is not a valid personal access token (revoked or mistyped)")
 	}

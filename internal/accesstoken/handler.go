@@ -1,7 +1,10 @@
 package accesstoken
 
 import (
+	"errors"
 	"net/http"
+
+	"gorm.io/gorm"
 	"strings"
 
 	"github.com/yogasw/wick/internal/accesstoken/view"
@@ -39,6 +42,8 @@ func (h *Handler) Register(mux *http.ServeMux, midd *login.Middleware) {
 	mux.Handle("GET /profile/tokens", auth(h.tokensPage))
 	mux.Handle("POST /profile/tokens", auth(h.create))
 	mux.Handle("POST /profile/tokens/{id}/revoke", auth(h.revoke))
+	mux.Handle("POST /profile/tokens/{id}/pause", auth(h.setPaused(true)))
+	mux.Handle("POST /profile/tokens/{id}/resume", auth(h.setPaused(false)))
 	mux.Handle("GET /profile/mcp", auth(h.mcpPage))
 }
 
@@ -99,6 +104,26 @@ func (h *Handler) renderTokensWithError(w http.ResponseWriter, r *http.Request, 
 		Tokens: tokens,
 		ErrMsg: msg,
 	}).Render(r.Context(), w)
+}
+
+func (h *Handler) setPaused(paused bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := http.NewCrossOriginProtection().Check(r); err != nil {
+			http.Error(w, "cross-site request refused", http.StatusForbidden)
+			return
+		}
+		user := login.GetUser(r.Context())
+		err := h.svc.SetPaused(r.Context(), r.PathValue("id"), user.ID, paused)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, "failed to update token", http.StatusInternalServerError)
+			return
+		}
+		http.Redirect(w, r, "/profile/tokens", http.StatusSeeOther)
+	}
 }
 
 // ── /profile/mcp ─────────────────────────────────────────────────────

@@ -2,6 +2,9 @@ package view
 
 import (
 	"fmt"
+	"time"
+
+	"github.com/yogasw/wick/internal/credentialpause"
 
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/pkg/ui"
@@ -35,7 +38,7 @@ templ TokensPage(data TokensPageData) {
 			if data.JustIssued != "" {
 				@JustIssuedBanner(data.JustIssued)
 			}
-			@tokensCard(data.Tokens, data.JustIssuedID)
+			@tokensCard(data.Tokens, data.JustIssuedID, data.User.EffectiveCredentialIdleDays())
 		</main>
 		<script src="/modules/accesstoken/js/mcp.js"></script>
 	}
@@ -71,13 +74,14 @@ templ JustIssuedBanner(token string) {
 	</div>
 }
 
-templ tokensCard(tokens []entity.PersonalAccessToken, justIssuedID string) {
+templ tokensCard(tokens []entity.PersonalAccessToken, justIssuedID string, idleDays int) {
 	<div class="mt-6 rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm">
 		<div class="flex items-start justify-between gap-4">
 			<div>
 				<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Personal access tokens</h2>
 				<p class="mt-1 text-sm text-black-800 dark:text-black-600">
-					Active tokens linked to your account.
+					Pause a token to suspend its access until you resume it.
+					<a class="font-medium text-green-600 dark:text-green-400 hover:underline" href="/profile#credential-pause">Automatic pause settings</a>
 				</p>
 			</div>
 			<button
@@ -128,7 +132,7 @@ templ tokensCard(tokens []entity.PersonalAccessToken, justIssuedID string) {
 		</form>
 		if len(tokens) == 0 {
 			<div class="mt-5 rounded-lg border border-dashed border-white-400 dark:border-navy-600 px-4 py-10 text-center">
-				<p class="text-sm text-black-800 dark:text-black-600">No active tokens yet.</p>
+				<p class="text-sm text-black-800 dark:text-black-600">No tokens yet.</p>
 				<p class="mt-1 text-xs text-black-700">Click <span class="font-medium">Create token</span> to generate one.</p>
 			</div>
 		} else {
@@ -148,7 +152,7 @@ templ tokensCard(tokens []entity.PersonalAccessToken, justIssuedID string) {
 					</thead>
 					<tbody class="divide-y divide-white-300 dark:divide-navy-600">
 						for _, t := range tokens {
-							@tokenRow(t, t.ID == justIssuedID)
+							@tokenRow(t, t.ID == justIssuedID, credentialpause.Evaluate(time.Now(), t.CreatedAt, t.LastUsedAt, t.PausedAt, t.ResumedAt, idleDays))
 						}
 					</tbody>
 				</table>
@@ -157,9 +161,14 @@ templ tokensCard(tokens []entity.PersonalAccessToken, justIssuedID string) {
 	</div>
 }
 
-templ tokenRow(t entity.PersonalAccessToken, highlight bool) {
+templ tokenRow(t entity.PersonalAccessToken, highlight bool, status credentialpause.Status) {
 	<tr class={ "transition-colors", templ.KV("bg-pos-100/40", highlight) }>
-		<td class="px-4 py-3 text-black-900 dark:text-white-100">{ t.Name }</td>
+		<td class="px-4 py-3 text-black-900 dark:text-white-100">
+			<div class="flex flex-wrap items-center gap-2">
+				{ t.Name }
+				@ui.CredentialPauseBadge(string(status))
+			</div>
+		</td>
 		<td class="px-4 py-3">
 			<code class="rounded bg-white-200 dark:bg-navy-800 px-2 py-1 font-mono text-xs text-black-700 dark:text-black-600">
 				{ t.Masked() }
@@ -176,17 +185,20 @@ templ tokenRow(t entity.PersonalAccessToken, highlight bool) {
 			}
 		</td>
 		<td class="px-4 py-3 text-right">
-			<form action={ templ.URL(fmt.Sprintf("/profile/tokens/%s/revoke", t.ID)) } method="POST" onsubmit="return confirm('Revoke this token? Clients using it will stop working immediately.');">
-				<button
-					type="submit"
-					aria-label="Revoke token"
-					class="rounded-lg p-1.5 text-black-700 dark:text-black-600 transition-colors hover:bg-neg-100 hover:text-neg-400"
-				>
-					<svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0"/>
-					</svg>
-				</button>
-			</form>
+			<div class="inline-flex flex-wrap items-center justify-end gap-2">
+				@ui.CredentialPauseButton(fmt.Sprintf("/profile/tokens/%s", t.ID), status != "")
+				<form action={ templ.URL(fmt.Sprintf("/profile/tokens/%s/revoke", t.ID)) } method="POST" onsubmit="return confirm('Revoke this token? Clients using it will stop working immediately.');">
+					<button
+						type="submit"
+						aria-label="Revoke token"
+						class="rounded-lg p-1.5 text-black-700 dark:text-black-600 transition-colors hover:bg-neg-100 hover:text-neg-400"
+					>
+						<svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+							<path stroke-linecap="round" stroke-linejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0"/>
+						</svg>
+					</button>
+				</form>
+			</div>
 		</td>
 	</tr>
 }

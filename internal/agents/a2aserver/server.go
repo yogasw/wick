@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -26,6 +27,7 @@ import (
 	"github.com/yogasw/wick/internal/agents/event"
 	"github.com/yogasw/wick/internal/agents/gate"
 	"github.com/yogasw/wick/internal/agents/store"
+	"github.com/yogasw/wick/internal/credentialpause"
 	"github.com/yogasw/wick/internal/entity"
 )
 
@@ -119,7 +121,7 @@ func (s *Server) SetApproveFn(fn agentchannels.ApproveFn) { s.approveFn = fn }
 // HTTPHandlers mounts the endpoint and the agent card.
 func (s *Server) HTTPHandlers() map[string]http.Handler {
 	return map[string]http.Handler{
-		"POST /integrations/a2a/{agent_id}":                             http.HandlerFunc(s.serveRPC),
+		"POST /integrations/a2a/{agent_id}":                            http.HandlerFunc(s.serveRPC),
 		"GET /integrations/a2a/{agent_id}/.well-known/agent-card.json": http.HandlerFunc(s.serveCard),
 	}
 }
@@ -168,35 +170,38 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) (Agent, Connect
 // authenticate checks the Bearer: the connection key, else a PAT of the
 // owner or of an allowed caller. The connection test is let through by
 // its own context flag, which no network request can carry.
-func (s *Server) authenticate(r *http.Request, a Agent, c Connection) (Caller, bool) {
+func (s *Server) authenticate(r *http.Request, a Agent, c Connection) (Caller, bool, error) {
 	if isProbe(r.Context()) {
-		return Caller{ID: "a2a-test", Name: "Connection test"}, true
+		return Caller{ID: "a2a-test", Name: "Connection test"}, true, nil
 	}
 	h := r.Header.Get("Authorization")
 	if !strings.HasPrefix(h, "Bearer ") {
-		return Caller{}, false
+		return Caller{}, false, nil
 	}
 	bearer := strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
 	if bearer == "" {
-		return Caller{}, false
+		return Caller{}, false, nil
 	}
 	if VerifyKey(bearer, c.KeyHash) {
-		return Caller{ID: "a2a-key-" + c.KeyHint, Name: "A2A key …" + c.KeyHint}, true
+		return Caller{ID: "a2a-key-" + c.KeyHint, Name: "A2A key …" + c.KeyHint}, true, nil
 	}
 	if s.pat == nil || strings.HasPrefix(bearer, keyPrefix) {
-		return Caller{}, false
+		return Caller{}, false, nil
 	}
 	row, err := s.pat.AuthenticateToken(r.Context(), bearer)
+	if errors.Is(err, credentialpause.ErrPaused) {
+		return Caller{}, false, err
+	}
 	if err != nil || row == nil {
-		return Caller{}, false
+		return Caller{}, false, nil
 	}
 	if row.UserID != a.OwnerUserID && !slices.Contains(c.AllowedCallers, row.UserID) {
-		return Caller{}, false
+		return Caller{}, false, nil
 	}
 	return Caller{
 		ID: row.UserID, Name: row.Name, WickUserID: row.UserID,
 		Token: agentchannels.CallerToken{ID: row.ID, Name: row.Name},
-	}, true
+	}, true, nil
 }
 
 func (s *Server) serveRPC(w http.ResponseWriter, r *http.Request) {
@@ -204,10 +209,9 @@ func (s *Server) serveRPC(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cl, ok := s.authenticate(r, a, c)
+	cl, ok, err := s.authenticate(r, a, c)
 	if !ok {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="wick-a2a"`)
-		writeRPCError(w, http.StatusUnauthorized, "unauthorized")
+		writeCallerError(w, err)
 		return
 	}
 	s.handlerFor(a.ID).ServeHTTP(w, r.WithContext(withCaller(r.Context(), cl)))
@@ -219,14 +223,23 @@ func (s *Server) serveCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !c.PublicCard {
-		if _, ok := s.authenticate(r, a, c); !ok {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="wick-a2a"`)
-			writeRPCError(w, http.StatusUnauthorized, "unauthorized")
+		if _, ok, err := s.authenticate(r, a, c); !ok {
+			writeCallerError(w, err)
 			return
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(BuildCard(a, s.baseURL()))
+}
+
+func writeCallerError(w http.ResponseWriter, err error) {
+	if errors.Is(err, credentialpause.ErrPaused) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeRPCError(w, http.StatusForbidden, credentialpause.Message(credentialpause.TokenPage))
+		return
+	}
+	w.Header().Set("WWW-Authenticate", `Bearer realm="wick-a2a"`)
+	writeRPCError(w, http.StatusUnauthorized, "unauthorized")
 }
 
 func (s *Server) baseURL() string {
@@ -275,7 +288,9 @@ func isProbe(ctx context.Context) bool { v, _ := ctx.Value(probeKey{}).(bool); r
 // callerInterceptor hands the authenticated caller to the executor as the
 // call's user: the SDK copies it onto every ExecutorContext, whichever
 // goroutine runs the execution.
-type callerInterceptor struct{ a2asrv.PassthroughCallInterceptor }
+type callerInterceptor struct {
+	a2asrv.PassthroughCallInterceptor
+}
 
 func (callerInterceptor) Before(ctx context.Context, cc *a2asrv.CallContext, _ *a2asrv.Request) (context.Context, any, error) {
 	if c, ok := ctx.Value(callerKey{}).(Caller); ok {

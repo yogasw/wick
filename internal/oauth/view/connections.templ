@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/yogasw/wick/internal/credentialpause"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/pkg/ui"
 )
@@ -18,6 +19,7 @@ type GrantRow struct {
 	GrantedAt  time.Time
 	LastUsedAt *time.Time
 	TokenCount int
+	Status     credentialpause.Status
 }
 
 // ConnectionsPageData carries every value the page needs.
@@ -37,7 +39,7 @@ templ ConnectionsPage(data ConnectionsPageData) {
 		<main class="mx-auto w-full max-w-container px-6 py-8">
 			<h1 class="text-[1.375rem] font-semibold text-black-900 dark:text-white-100">Connected Apps</h1>
 			<p class="mt-1 text-sm text-black-800 dark:text-black-600">
-				Apps you've authorized via OAuth — Claude.ai, Claude Desktop, custom agents. Disconnect any app to revoke its access immediately.
+				Apps you've authorized via OAuth — Claude.ai, Claude Desktop, custom agents. Pause an app to suspend its access until you resume it.
 			</p>
 			if data.JustRevoked != "" {
 				<div class="mt-6 rounded-lg border border-pos-200 bg-pos-100 px-4 py-3 text-sm text-pos-400">
@@ -49,19 +51,20 @@ templ ConnectionsPage(data ConnectionsPageData) {
 				Looking for static bearer tokens you generated yourself?
 				<a href="/profile/tokens" class="font-medium text-green-600 dark:text-green-400 hover:underline">Manage Access Tokens →</a>
 			</p>
+			<p class="mt-2 text-xs text-black-700 dark:text-black-600"><a class="font-medium text-green-600 dark:text-green-400 hover:underline" href="/profile#credential-pause">Automatic pause settings</a></p>
 		</main>
 	}
 }
 
 templ grantsCard(grants []GrantRow) {
 	<div class="mt-6 rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm">
-		<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Active grants</h2>
+		<h2 class="text-base font-semibold text-black-900 dark:text-white-100">OAuth grants</h2>
 		<p class="mt-1 text-sm text-black-800 dark:text-black-600">
-			One row per app. Disconnecting revokes every access and refresh token the app currently holds.
+			OAuth tokens continue to expire while an app is paused.
 		</p>
 		if len(grants) == 0 {
 			<div class="mt-5 rounded-lg border border-dashed border-white-400 dark:border-navy-600 px-4 py-10 text-center">
-				<p class="text-sm text-black-800 dark:text-black-600">No active grants.</p>
+				<p class="text-sm text-black-800 dark:text-black-600">No connected apps.</p>
 				<p class="mt-1 text-xs text-black-700">
 					When an MCP client connects via OAuth, it'll show up here.
 				</p>
@@ -97,6 +100,7 @@ templ grantRow(g GrantRow) {
 			<div class="flex items-center gap-2">
 				<span class="flex h-7 w-7 items-center justify-center rounded-md bg-green-200 text-sm">🔌</span>
 				<span class="text-black-900 dark:text-white-100 font-medium">{ g.ClientName }</span>
+				@ui.CredentialPauseBadge(string(g.Status))
 			</div>
 		</td>
 		<td class="px-4 py-3 text-black-700 dark:text-black-600">
@@ -113,18 +117,21 @@ templ grantRow(g GrantRow) {
 			{ fmt.Sprintf("%d", g.TokenCount) }
 		</td>
 		<td class="px-4 py-3 text-right">
-			<form
-				action={ templ.URL(fmt.Sprintf("/profile/connections/%s/disconnect", g.ClientID)) }
-				method="POST"
-				onsubmit="return confirm('Disconnect this app? It will need to re-authorize before it can access your workspace again.');"
-			>
-				<button
-					type="submit"
-					class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-1.5 text-xs font-medium text-black-800 dark:text-black-600 transition-colors hover:border-neg-300 hover:text-neg-400"
+			<div class="inline-flex flex-wrap items-center justify-end gap-2">
+				@ui.CredentialPauseButton(fmt.Sprintf("/profile/connections/%s", g.ClientID), g.Status != "")
+				<form
+					action={ templ.URL(fmt.Sprintf("/profile/connections/%s/disconnect", g.ClientID)) }
+					method="POST"
+					onsubmit="return confirm('Disconnect this app? It will need to re-authorize before it can access your workspace again.');"
 				>
-					Disconnect
-				</button>
-			</form>
+					<button
+						type="submit"
+						class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-1.5 text-xs font-medium text-black-800 dark:text-black-600 transition-colors hover:border-neg-300 hover:text-neg-400"
+					>
+						Disconnect
+					</button>
+				</form>
+			</div>
 		</td>
 	</tr>
 }

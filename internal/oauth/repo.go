@@ -5,6 +5,9 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"github.com/yogasw/wick/internal/credentialpause"
 
 	"github.com/yogasw/wick/internal/entity"
 )
@@ -42,11 +45,14 @@ func (r *Repo) CreateAuthCode(ctx context.Context, c *entity.OAuthAuthorizationC
 // ConsumeAuthCode looks up an unused, unexpired code and marks it
 // used in a single transaction so a replay can't race. Returns the
 // row as it was right before flipping Used.
-func (r *Repo) ConsumeAuthCode(ctx context.Context, code string) (*entity.OAuthAuthorizationCode, error) {
+func (r *Repo) ConsumeAuthCode(ctx context.Context, code string, check func(*Repo, *entity.OAuthAuthorizationCode) error) (*entity.OAuthAuthorizationCode, error) {
 	var row entity.OAuthAuthorizationCode
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("code = ? AND used = ? AND expires_at > ?", code, false, time.Now()).
 			First(&row).Error; err != nil {
+			return err
+		}
+		if err := check(NewRepo(tx), &row); err != nil {
 			return err
 		}
 		return tx.Model(&entity.OAuthAuthorizationCode{}).
@@ -152,45 +158,21 @@ type Grant struct {
 	ClientName string
 	GrantedAt  time.Time  // earliest CreatedAt across the active tokens
 	LastUsedAt *time.Time // most recent LastUsedAt, nil if never
-	TokenCount int        // active access + refresh tokens
+	TokenCount int        // unexpired access + refresh tokens
+	PausedAt   *time.Time
+	ResumedAt  *time.Time
 }
 
-// lastUsedJoin is a LEFT JOIN onto the most recent use of a
-// (user, client) grant, computed over EVERY token row it ever had —
-// expired and revoked included.
-//
-// It has to be a join rather than MAX(t.last_used_at) over the rows
-// the grant query already selects, because those rows are filtered to
-// the *active* tokens. Only an access token is ever stamped as used,
-// it lives an hour, and it is not revoked when it is rotated — so the
-// row carrying the usage timestamp drops out of the active set 60
-// minutes after it was minted, leaving a long-lived refresh token
-// whose last_used_at is NULL. Aggregating over the active set alone
-// therefore reported "never" for every grant older than an hour, no
-// matter how heavily it was used.
-//
-// The subquery returns exactly one row per (user_id, client_id), so
-// joining it cannot fan out the grant rows and COUNT(*) stays a count
-// of active tokens.
-//
-// Note this is per (user, client), not per grant chain: if a user
-// disconnects an app and authorizes it again, the new grant inherits
-// the older one's last-use timestamp. The statement it renders — when
-// this user last used this app — stays true, and the alternative
-// (walking parent_token_id with a recursive CTE) buys nothing for how
-// the value is read.
-const lastUsedJoin = `LEFT JOIN (
-	         SELECT user_id AS lu_user_id,
-	                client_id AS lu_client_id,
-	                MAX(last_used_at) AS lu_last_used
-	           FROM oauth_tokens
-	          GROUP BY user_id, client_id
-	       ) lu ON lu.lu_user_id = t.user_id AND lu.lu_client_id = t.client_id`
+// grantLastUsed includes expired access tokens and rotated refresh tokens.
+// Either may hold the newest usage timestamp after it leaves the active set.
+const grantLastUsed = `(SELECT MAX(lu.last_used_at)
+                           FROM oauth_tokens lu
+                          WHERE lu.user_id = t.user_id AND lu.client_id = t.client_id) AS last_used_at`
 
 // ListGrantsByUser returns one Grant per app the user has currently
 // authorized. "Currently" = at least one non-revoked, non-expired
-// token row of either kind (refresh keeps the grant alive even after
-// the access expires).
+// token row of either kind. A manual pause stays visible after
+// expiry so the owner can Resume or Disconnect it.
 //
 // Ordered newest-grant first so the dashboard reads chronologically.
 //
@@ -201,25 +183,37 @@ const lastUsedJoin = `LEFT JOIN (
 // HH:MM:SS[.fff]" and Postgres's RFC3339 — the same code works on
 // either backend without runtime feature detection.
 func (r *Repo) ListGrantsByUser(ctx context.Context, userID string) ([]Grant, error) {
+	return r.listGrants(ctx, userID, "")
+}
+
+func (r *Repo) listGrants(ctx context.Context, userID, clientID string) ([]Grant, error) {
 	type row struct {
 		ClientID   string
 		ClientName string
 		GrantedAt  string  // raw timestamp string (parsed below)
 		LastUsedAt *string // null when never used
 		TokenCount int
+		PausedAt   *time.Time
+		ResumedAt  *time.Time
 	}
 	var rows []row
-	err := r.db.WithContext(ctx).
+	now := time.Now()
+	q := r.db.WithContext(ctx).
 		Table("oauth_tokens AS t").
 		Select(`t.client_id            AS client_id,
 		         c.name                AS client_name,
 		         MIN(t.created_at)     AS granted_at,
-		         MAX(lu.lu_last_used)  AS last_used_at,
-		         COUNT(*)              AS token_count`).
+		         `+grantLastUsed+`,
+		         SUM(CASE WHEN t.expires_at > ? THEN 1 ELSE 0 END) AS token_count,
+		         a.paused_at, a.resumed_at`, now).
 		Joins("JOIN oauth_clients c ON c.client_id = t.client_id").
-		Joins(lastUsedJoin).
-		Where("t.user_id = ? AND t.revoked_at IS NULL AND t.expires_at > ?", userID, time.Now()).
-		Group("t.client_id, c.name").
+		Joins("LEFT JOIN oauth_grant_access a ON a.user_id = t.user_id AND a.client_id = t.client_id").
+		Where("t.user_id = ? AND t.revoked_at IS NULL", userID).
+		Where("t.expires_at > ? OR a.paused_at IS NOT NULL", now)
+	if clientID != "" {
+		q = q.Where("t.client_id = ?", clientID)
+	}
+	err := q.Group("t.user_id, t.client_id, c.name, a.paused_at, a.resumed_at").
 		Order("MIN(t.created_at) DESC").
 		Scan(&rows).Error
 	if err != nil {
@@ -240,6 +234,8 @@ func (r *Repo) ListGrantsByUser(ctx context.Context, userID string) ([]Grant, er
 			GrantedAt:  grantedAt,
 			LastUsedAt: lastUsed,
 			TokenCount: x.TokenCount,
+			PausedAt:   x.PausedAt,
+			ResumedAt:  x.ResumedAt,
 		}
 	}
 	return out, nil
@@ -272,10 +268,72 @@ func ParseAggregateTime(s string) (time.Time, bool) {
 // "Disconnect" button — once the user clicks it, the client must
 // re-run the OAuth dance to regain access. Idempotent.
 func (r *Repo) RevokeAllForUserClient(ctx context.Context, userID, clientID string) error {
-	now := time.Now()
-	return r.db.WithContext(ctx).Model(&entity.OAuthToken{}).
-		Where("user_id = ? AND client_id = ? AND revoked_at IS NULL", userID, clientID).
-		Update("revoked_at", &now).Error
+	return r.withGrantUpdate(ctx, clientID, func(tx *gorm.DB) error {
+		now := time.Now()
+		if err := tx.Model(&entity.OAuthToken{}).
+			Where("user_id = ? AND client_id = ? AND revoked_at IS NULL", userID, clientID).
+			Update("revoked_at", &now).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&entity.OAuthGrantAccess{UserID: userID, ClientID: clientID}).Error
+	})
+}
+
+// SetGrantPaused changes only the current user's grant for the named client.
+func (r *Repo) SetGrantPaused(ctx context.Context, userID, clientID string, paused bool) error {
+	return r.withGrantUpdate(ctx, clientID, func(tx *gorm.DB) error {
+		grants, err := NewRepo(tx).listGrants(ctx, userID, clientID)
+		if err != nil {
+			return err
+		}
+		if len(grants) == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		now := time.Now()
+		state := entity.OAuthGrantAccess{UserID: userID, ClientID: clientID}
+		columns := []string{"paused_at"}
+		if paused {
+			state.PausedAt = &now
+		} else {
+			state.ResumedAt = &now
+			columns = append(columns, "resumed_at")
+		}
+		return tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "user_id"}, {Name: "client_id"}},
+			DoUpdates: clause.AssignmentColumns(columns),
+		}).Create(&state).Error
+	})
+}
+
+func (r *Repo) withGrantUpdate(ctx context.Context, clientID string, change func(*gorm.DB) error) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Serialize state changes with Disconnect. A no-op write locks the
+		// client row on Postgres and takes the writer lock on SQLite.
+		if err := tx.Model(&entity.OAuthClient{}).Where("client_id = ?", clientID).
+			UpdateColumn("client_id", gorm.Expr("client_id")).Error; err != nil {
+			return err
+		}
+		return change(tx)
+	})
+}
+
+func (r *Repo) requireGrantActive(ctx context.Context, userID, clientID string) error {
+	grants, err := r.listGrants(ctx, userID, clientID)
+	if err != nil || len(grants) == 0 {
+		return err
+	}
+	g := grants[0]
+	if g.PausedAt != nil {
+		return credentialpause.ErrPaused
+	}
+	days, err := credentialpause.IdleDays(ctx, r.db, userID)
+	if err != nil {
+		return err
+	}
+	if credentialpause.Evaluate(time.Now(), g.GrantedAt, g.LastUsedAt, g.PausedAt, g.ResumedAt, days) != "" {
+		return credentialpause.ErrPaused
+	}
+	return nil
 }
 
 // AdminGrant is the all-users variant of Grant. UserID is the row's
@@ -310,10 +368,9 @@ func (r *Repo) ListAllGrants(ctx context.Context) ([]AdminGrant, error) {
 		         t.client_id            AS client_id,
 		         c.name                 AS client_name,
 		         MIN(t.created_at)      AS granted_at,
-		         MAX(lu.lu_last_used)   AS last_used_at,
+		         `+grantLastUsed+`,
 		         COUNT(*)               AS token_count`).
 		Joins("JOIN oauth_clients c ON c.client_id = t.client_id").
-		Joins(lastUsedJoin).
 		Where("t.revoked_at IS NULL AND t.expires_at > ?", time.Now()).
 		Group("t.user_id, t.client_id, c.name").
 		Order("MIN(t.created_at) DESC").
