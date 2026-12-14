@@ -95,6 +95,12 @@ func (t topLevelConnector) descriptors(ctx context.Context, svc *connectors.Serv
 			Name:        t.prefix + op.Key,
 			Description: op.Description,
 			InputSchema: schema,
+			Annotations: &ToolAnnotation{
+				Title:           op.Name,
+				ReadOnlyHint:    PtrBool(!op.Destructive),
+				DestructiveHint: PtrBool(op.Destructive),
+				IdempotentHint:  PtrBool(!op.Destructive),
+			},
 		})
 	}
 	return out
