@@ -674,3 +674,29 @@ func TestRequestAccessToolOnlyWhereProjectTurnedItOn(t *testing.T) {
 		t.Fatal("missing for a project that is on")
 	}
 }
+
+func TestReadOnlyToolsExplicitlyNonDestructive(t *testing.T) {
+	all := append([]handlers.ToolDescriptor{}, handlers.MetaToolDescriptors()...)
+	all = append(all, handlers.RolesDescriptors()...)
+
+	byName := make(map[string]handlers.ToolDescriptor, len(all))
+	for _, d := range all {
+		byName[d.Name] = d
+		if d.Annotations != nil && d.Annotations.ReadOnlyHint != nil && *d.Annotations.ReadOnlyHint {
+			if d.Annotations.DestructiveHint == nil || *d.Annotations.DestructiveHint {
+				t.Errorf("read-only tool %q must explicitly set DestructiveHint=false (MCP default is true)", d.Name)
+			}
+		}
+	}
+
+	me, ok := byName["wick_me"]
+	if !ok {
+		t.Fatal("wick_me missing from MetaToolDescriptors")
+	}
+	if me.Annotations == nil || me.Annotations.ReadOnlyHint == nil || !*me.Annotations.ReadOnlyHint {
+		t.Errorf("wick_me must set ReadOnlyHint=true")
+	}
+	if me.Annotations == nil || me.Annotations.DestructiveHint == nil || *me.Annotations.DestructiveHint {
+		t.Errorf("wick_me must set DestructiveHint=false")
+	}
+}
