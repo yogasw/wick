@@ -92,3 +92,29 @@ func (s *Channel) allowBotTurn(sessionID string, now time.Time) bool {
 	s.botTurns[sessionID] = append(kept, now)
 	return true
 }
+
+// attachmentsText flattens legacy message attachments (pretext, title, text,
+// fallback when nothing else is set, field titles and values) into plain
+// lines, one attachment after another. "" when there is nothing to show.
+func attachmentsText(atts []slackgo.Attachment) string {
+	var lines []string
+	add := func(v string) {
+		if v = strings.TrimSpace(v); v != "" {
+			lines = append(lines, v)
+		}
+	}
+	for _, a := range atts {
+		n := len(lines)
+		add(a.Pretext)
+		add(a.Title)
+		add(a.Text)
+		for _, f := range a.Fields {
+			add(f.Title)
+			add(f.Value)
+		}
+		if len(lines) == n {
+			add(a.Fallback)
+		}
+	}
+	return strings.Join(lines, "\n")
+}

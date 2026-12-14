@@ -1926,6 +1926,14 @@ func (s *Channel) handleEventsAPI(ctx context.Context, outer slackevents.EventsA
 					"bot_id":       ev.BotID,
 					"bot_username": ev.Username,
 				}
+				// Notification bots (ticket resolved/closed, status
+				// changes) often post an empty text with the content in
+				// legacy attachments; expose it so a trigger can match it.
+				if ev.Message != nil {
+					if at := attachmentsText(ev.Message.Attachments); at != "" {
+						botPayload["attachments_text"] = at
+					}
+				}
 				s.emitWorkflow(ctx, "message", botPayload)
 				if ev.ThreadTimeStamp == "" || ev.ThreadTimeStamp == ev.TimeStamp {
 					s.emitWorkflow(ctx, "thread_started", botPayload)
