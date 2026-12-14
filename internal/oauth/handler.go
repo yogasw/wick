@@ -2,9 +2,15 @@ package oauth
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/yogasw/wick/internal/credentialpause"
 
 	"github.com/yogasw/wick/internal/login"
 	"github.com/yogasw/wick/internal/oauth/view"
@@ -50,6 +56,8 @@ func (h *Handler) Register(mux *http.ServeMux, midd *login.Middleware) {
 	auth := func(next http.HandlerFunc) http.Handler { return midd.RequireAuth(next) }
 	mux.Handle("GET /profile/connections", auth(h.connectionsPage))
 	mux.Handle("POST /profile/connections/{client_id}/disconnect", auth(h.disconnect))
+	mux.Handle("POST /profile/connections/{client_id}/pause", auth(h.setGrantPaused(true)))
+	mux.Handle("POST /profile/connections/{client_id}/resume", auth(h.setGrantPaused(false)))
 }
 
 func (h *Handler) connectionsPage(w http.ResponseWriter, r *http.Request) {
@@ -60,6 +68,7 @@ func (h *Handler) connectionsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows := make([]view.GrantRow, len(grants))
+	now := time.Now()
 	for i, g := range grants {
 		rows[i] = view.GrantRow{
 			ClientID:   g.ClientID,
@@ -67,6 +76,7 @@ func (h *Handler) connectionsPage(w http.ResponseWriter, r *http.Request) {
 			GrantedAt:  g.GrantedAt,
 			LastUsedAt: g.LastUsedAt,
 			TokenCount: g.TokenCount,
+			Status:     credentialpause.Evaluate(now, g.GrantedAt, g.LastUsedAt, g.PausedAt, g.ResumedAt, user.EffectiveCredentialIdleDays()),
 		}
 	}
 	view.ConnectionsPage(view.ConnectionsPageData{
@@ -74,6 +84,26 @@ func (h *Handler) connectionsPage(w http.ResponseWriter, r *http.Request) {
 		Grants:      rows,
 		JustRevoked: r.URL.Query().Get("revoked"),
 	}).Render(r.Context(), w)
+}
+
+func (h *Handler) setGrantPaused(paused bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := http.NewCrossOriginProtection().Check(r); err != nil {
+			http.Error(w, "cross-site request refused", http.StatusForbidden)
+			return
+		}
+		user := login.GetUser(r.Context())
+		err := h.svc.SetGrantPaused(r.Context(), user.ID, r.PathValue("client_id"), paused)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, "failed to update app", http.StatusInternalServerError)
+			return
+		}
+		http.Redirect(w, r, credentialpause.ConnectionsPage, http.StatusSeeOther)
+	}
 }
 
 func (h *Handler) disconnect(w http.ResponseWriter, r *http.Request) {
@@ -115,8 +145,8 @@ func (h *Handler) issuer(r *http.Request) string {
 // ── /.well-known/oauth-protected-resource (RFC 9728) ─────────────────
 
 type protectedResourceDoc struct {
-	Resource             string   `json:"resource"`
-	AuthorizationServers []string `json:"authorization_servers"`
+	Resource               string   `json:"resource"`
+	AuthorizationServers   []string `json:"authorization_servers"`
 	BearerMethodsSupported []string `json:"bearer_methods_supported"`
 }
 
@@ -239,9 +269,12 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 	// Render consent. POST goes to /oauth/authorize (POST handler
 	// below); on Approve it mints the code + redirects back to the
 	// client's redirect_uri.
+	// A paused grant is resumed by approving again; say so up front.
+	pauseStatus, _ := h.svc.GrantStatus(r.Context(), user.ID, clientID)
 	view.ConsentPage(view.ConsentData{
 		User:                user,
 		ClientName:          client.Name,
+		Paused:              pauseStatus != "",
 		Scope:               scope,
 		ClientID:            clientID,
 		RedirectURI:         redirectURI,
@@ -280,6 +313,10 @@ func (h *Handler) consent(w http.ResponseWriter, r *http.Request) {
 		redirectAuthError(w, r, redirectURI, state, "access_denied", "user denied")
 		return
 	}
+	if err := h.svc.ResumeForConsent(r.Context(), user.ID, clientID); err != nil {
+		redirectAuthError(w, r, redirectURI, state, "server_error", "could not resume the paused app")
+		return
+	}
 	code, err := h.svc.IssueAuthCode(r.Context(), IssueAuthCodeParams{
 		ClientID:            clientID,
 		UserID:              user.ID,
@@ -288,8 +325,12 @@ func (h *Handler) consent(w http.ResponseWriter, r *http.Request) {
 		CodeChallenge:       codeChallenge,
 		CodeChallengeMethod: codeChallengeMethod,
 	})
+	if errors.Is(err, credentialpause.ErrPaused) {
+		redirectAuthError(w, r, redirectURI, state, "temporarily_unavailable", credentialpause.Message(credentialpause.ConnectionsPage))
+		return
+	}
 	if err != nil {
-		redirectAuthError(w, r, redirectURI, state, "server_error", err.Error())
+		redirectAuthError(w, r, redirectURI, state, "server_error", "could not issue authorization code")
 		return
 	}
 	redirectAuthSuccess(w, r, redirectURI, state, code)
@@ -328,6 +369,10 @@ func (h *Handler) tokenAuthCode(w http.ResponseWriter, r *http.Request) {
 		r.FormValue("redirect_uri"),
 		r.FormValue("code_verifier"),
 	)
+	if errors.Is(err, credentialpause.ErrPaused) {
+		credentialpause.WriteResponse(w, credentialpause.ConnectionsPage, true)
+		return
+	}
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "")
 		return
@@ -341,6 +386,10 @@ func (h *Handler) tokenRefresh(w http.ResponseWriter, r *http.Request) {
 		r.FormValue("refresh_token"),
 		r.FormValue("client_id"),
 	)
+	if errors.Is(err, credentialpause.ErrPaused) {
+		credentialpause.WriteResponse(w, credentialpause.ConnectionsPage, true)
+		return
+	}
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "")
 		return
@@ -409,4 +458,3 @@ func redirectAuthSuccess(w http.ResponseWriter, r *http.Request, redirectURI, st
 	u.RawQuery = q.Encode()
 	http.Redirect(w, r, u.String(), http.StatusFound)
 }
-

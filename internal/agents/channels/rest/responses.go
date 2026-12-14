@@ -30,13 +30,13 @@ import (
 // 400 — the extras are just ignored. Input accepts either a plain string
 // or the array form ([]inputItem); see decodeInput.
 type responsesRequest struct {
-	Model              string            `json:"model"`
-	Input              json.RawMessage   `json:"input"`
-	Instructions       string            `json:"instructions"`
-	PreviousResponseID string            `json:"previous_response_id"`
-	Conversation       string            `json:"conversation"`
-	User               string            `json:"user"`
-	Stream             bool              `json:"stream"`
+	Model              string          `json:"model"`
+	Input              json.RawMessage `json:"input"`
+	Instructions       string          `json:"instructions"`
+	PreviousResponseID string          `json:"previous_response_id"`
+	Conversation       string          `json:"conversation"`
+	User               string          `json:"user"`
+	Stream             bool            `json:"stream"`
 	// Background mirrors OpenAI's Responses background param: return
 	// immediately with status "queued" instead of waiting for the agent.
 	// The output lands in the session history — chain the returned id
@@ -67,16 +67,16 @@ type contentPart struct {
 // enough for SDKs (openai-python ≥1.40, openai-node ≥4.55) to deserialise.
 // Token counts are zeroed — wick does not run a tokenizer.
 type responsesResponse struct {
-	ID                 string             `json:"id"`
-	Object             string             `json:"object"`
-	CreatedAt          int64              `json:"created_at"`
-	Status             string             `json:"status"`
-	Model              string             `json:"model"`
-	PreviousResponseID *string            `json:"previous_response_id"`
-	Output             []responsesOutput  `json:"output"`
-	OutputText         string             `json:"output_text"`
-	Usage              responsesUsage     `json:"usage"`
-	Metadata           map[string]string  `json:"metadata"`
+	ID                 string            `json:"id"`
+	Object             string            `json:"object"`
+	CreatedAt          int64             `json:"created_at"`
+	Status             string            `json:"status"`
+	Model              string            `json:"model"`
+	PreviousResponseID *string           `json:"previous_response_id"`
+	Output             []responsesOutput `json:"output"`
+	OutputText         string            `json:"output_text"`
+	Usage              responsesUsage    `json:"usage"`
+	Metadata           map[string]string `json:"metadata"`
 }
 
 type responsesOutput struct {
@@ -108,9 +108,8 @@ func (c *Channel) handleResponses(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, msg)
 		return
 	}
-	cl, status, msg := c.authBearer(r)
-	if status != 0 {
-		writeError(w, status, msg)
+	cl, ok := c.authBearer(w, r)
+	if !ok {
 		return
 	}
 

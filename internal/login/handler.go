@@ -116,6 +116,7 @@ func (h *Handler) Register(mux *http.ServeMux, sessionMidd *Middleware) {
 	mux.Handle("POST /profile/setup", sessionMidd.RequireAuth(http.HandlerFunc(h.setupSubmit)))
 	mux.Handle("POST /profile/password", sessionMidd.RequireAuth(http.HandlerFunc(h.changePassword)))
 	mux.Handle("POST /profile/preferences", sessionMidd.RequireAuth(http.HandlerFunc(h.updatePreferences)))
+	mux.Handle("POST /profile/credential-pause", sessionMidd.RequireAuth(http.HandlerFunc(h.updateCredentialIdleDays)))
 	mux.Handle("POST /profile/skin-button", sessionMidd.RequireAuth(http.HandlerFunc(h.updateSkinButton)))
 	mux.Handle("POST /theme", http.HandlerFunc(h.updateTheme))
 }
@@ -399,6 +400,24 @@ func (h *Handler) updateSkinButton(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) updateCredentialIdleDays(w http.ResponseWriter, r *http.Request) {
+	if err := http.NewCrossOriginProtection().Check(r); err != nil {
+		http.Error(w, "cross-site request refused", http.StatusForbidden)
+		return
+	}
+	days, err := strconv.Atoi(r.FormValue("idle_days"))
+	if err != nil || days < 0 || days > entity.MaxCredentialIdleDays {
+		http.Error(w, "invalid inactivity period", http.StatusBadRequest)
+		return
+	}
+	user := GetUser(r.Context())
+	if err := h.svc.SetCredentialIdleDays(r.Context(), user.ID, days); err != nil {
+		http.Error(w, "failed to save automatic pause settings", http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, "/profile?prefs=1#credential-pause", http.StatusSeeOther)
 }
 
 func (h *Handler) updatePreferences(w http.ResponseWriter, r *http.Request) {

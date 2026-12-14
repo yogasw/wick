@@ -19,6 +19,8 @@ type ConsentData struct {
 	State               string
 	CodeChallenge       string
 	CodeChallengeMethod string
+	// Paused is true when this app's existing grant is paused; approving resumes it.
+	Paused bool
 }
 
 templ ConsentPage(data ConsentData) {
@@ -45,6 +47,11 @@ templ ConsentPage(data ConsentData) {
 						is requesting access to your { ui.AppNameFromContext(ctx) } workspace as
 						<span class="font-medium text-black-900 dark:text-white-100">{ data.User.Email }</span>.
 					</p>
+					if data.Paused {
+						<p role="status" class="mt-4 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 px-3 py-2 text-sm text-amber-900 dark:text-amber-300">
+							This app is paused. Approving resumes its access.
+						</p>
+					}
 					<div class="mt-5 rounded-lg border border-white-400 dark:border-navy-600 bg-white-200 dark:bg-navy-800 p-4">
 						<p class="text-xs font-medium uppercase tracking-wide text-black-700 dark:text-black-600">This will let the app</p>
 						<ul class="mt-2 space-y-1.5 text-sm text-black-900 dark:text-white-100">

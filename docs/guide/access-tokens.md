@@ -50,6 +50,14 @@ A PAT carries the **same permissions as the user that issued it**. There is no p
 - Never commit to a repo.
 - Use a different token per device so revoking one doesn't break the others.
 
+## Pause or resume a token
+
+In **Profile → Access Tokens**, select **Pause** to block new requests with a token. Select **Resume** to allow those clients to use the same token again.
+
+Wick pauses inactive credentials after **7 days** by default. Change the period in **Profile → Account → Automatic credential pause**. Enter `0` to disable automatic pause for your profile. Changing the period updates which credentials qualify as inactive. Manual pauses require **Resume**. The time since creation starts the idle period for a new token, and a successful use or Resume starts a new idle period.
+
+A request with a valid paused token receives HTTP `403` with code `credential_paused` and guidance to open `/profile/tokens`. Ask the token owner to sign in and select **Resume**, then retry the original request.
+
 ## Revoke a token
 
 A user revokes their own tokens at `/profile/tokens`. Click the trash icon on the row — instant, no confirmation dance. The next API call using that token returns 401.

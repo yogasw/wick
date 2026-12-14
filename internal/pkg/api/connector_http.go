@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
 	connplugin "github.com/yogasw/wick/internal/connectors/plugin"
+	"github.com/yogasw/wick/internal/credentialpause"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/login"
 	"github.com/yogasw/wick/internal/services/plugin/hostapi"
@@ -85,8 +87,12 @@ func connectorHTTP(s mountedConnectors, store mountState, get connplugin.ConnGet
 				w.WriteHeader(401)
 				return
 			}
-			u, ok := tool.ResolveToken(r.Context(), token)
-			if !ok {
+			u, ok, err := tool.ResolveTokenWithError(r.Context(), token)
+			if errors.Is(err, credentialpause.ErrPaused) {
+				credentialpause.WriteResponse(w, credentialpause.TokenPage, false)
+				return
+			}
+			if err != nil || !ok {
 				w.WriteHeader(401)
 				return
 			}

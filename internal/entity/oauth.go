@@ -96,12 +96,12 @@ func (OAuthAuthorizationCode) TableName() string { return "oauth_authorization_c
 // is detectable (and the whole chain should be revoked — a sign the
 // token was leaked).
 type OAuthToken struct {
-	ID            string `gorm:"type:varchar(36);primaryKey"`
-	TokenHash     string `gorm:"type:varchar(64);uniqueIndex;not null"`
-	Kind          string `gorm:"type:varchar(10);not null"` // access | refresh
-	ClientID      string `gorm:"type:varchar(64);index;not null"`
-	UserID        string `gorm:"type:varchar(36);index;not null"`
-	Scope         string `gorm:"type:varchar(255)"`
+	ID            string  `gorm:"type:varchar(36);primaryKey"`
+	TokenHash     string  `gorm:"type:varchar(64);uniqueIndex;not null"`
+	Kind          string  `gorm:"type:varchar(10);not null"` // access | refresh
+	ClientID      string  `gorm:"type:varchar(64);index;not null"`
+	UserID        string  `gorm:"type:varchar(36);index;not null"`
+	Scope         string  `gorm:"type:varchar(255)"`
 	ParentTokenID *string `gorm:"type:varchar(36);index"` // refresh chain ancestor
 	ExpiresAt     time.Time
 	RevokedAt     *time.Time `gorm:"index"`
@@ -117,3 +117,15 @@ func (t *OAuthToken) BeforeCreate(tx *gorm.DB) error {
 }
 
 func (OAuthToken) TableName() string { return "oauth_tokens" }
+
+// OAuthGrantAccess stores pause and resume state across rotations of the
+// tokens for one user and one OAuth client.
+type OAuthGrantAccess struct {
+	UserID    string `gorm:"type:varchar(36);primaryKey"`
+	ClientID  string `gorm:"type:varchar(64);primaryKey"`
+	PausedAt  *time.Time
+	ResumedAt *time.Time
+}
+
+// TableName pins the name used by the OAuth grant queries.
+func (OAuthGrantAccess) TableName() string { return "oauth_grant_access" }

@@ -2,6 +2,8 @@ package agents
 
 import (
 	"context"
+	"errors"
+
 	"net/http"
 	"strings"
 
@@ -9,6 +11,7 @@ import (
 
 	"github.com/yogasw/wick/internal/agents/project"
 	"github.com/yogasw/wick/internal/agents/ticket"
+	"github.com/yogasw/wick/internal/credentialpause"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/login"
 	"github.com/yogasw/wick/pkg/tool"
@@ -162,6 +165,10 @@ func TicketAPIAuthMW(next http.Handler) http.Handler {
 			return
 		}
 		uid, err := ticketAPITokens.Authenticate(r.Context(), tok)
+		if errors.Is(err, credentialpause.ErrPaused) {
+			credentialpause.WriteResponse(w, credentialpause.TokenPage, false)
+			return
+		}
 		if err != nil {
 			writeTicketAuthError(w, "invalid or revoked token")
 			return

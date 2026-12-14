@@ -83,6 +83,7 @@ var migratedModels = []any{
 	&entity.OAuthClient{},
 	&entity.OAuthAuthorizationCode{},
 	&entity.OAuthToken{},
+	&entity.OAuthGrantAccess{},
 	&entity.AgentChannel{},
 	&entity.ProviderStorage{},
 	&entity.ProviderStorageSource{},

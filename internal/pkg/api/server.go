@@ -65,6 +65,7 @@ import (
 	"github.com/yogasw/wick/internal/agents/ticket"
 	"github.com/yogasw/wick/internal/agents/ticketprompt"
 	"github.com/yogasw/wick/internal/agents/todoprompt"
+	"github.com/yogasw/wick/internal/credentialpause"
 	// systemprompt "github.com/yogasw/wick/internal/agents/system-prompt" // disabled: ConnectorCatalog injection (see ConnectorCatalogLoader below)
 	"github.com/yogasw/wick/internal/agents/aigen"
 	"github.com/yogasw/wick/internal/agents/clitoken"
@@ -3129,12 +3130,16 @@ func NewServer() *Server {
 			return toolTagNames(ctx, authSvc.GetUserFilterTagIDs(ctx, uid))
 		})
 	}
-	tool.SetTokenResolver(func(ctx context.Context, plain string) (tool.User, bool) {
+	tool.SetTokenResolverWithError(func(ctx context.Context, plain string) (tool.User, bool, error) {
 		uid, err := tokensSvc.Authenticate(ctx, plain)
-		if err != nil {
-			return tool.User{}, false
+		if errors.Is(err, credentialpause.ErrPaused) {
+			return tool.User{}, false, err
 		}
-		return loadToolUser(ctx, uid)
+		if err != nil {
+			return tool.User{}, false, nil
+		}
+		u, ok := loadToolUser(ctx, uid)
+		return u, ok, nil
 	})
 	// wick's own SSO JWT (X-Wick-User), sent by a custom MCP connector whose
 	// server is a tool on this wick: recognised when it was minted for that
