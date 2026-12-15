@@ -422,7 +422,7 @@
     "key": "playwright_browser",
     "name": "Playwright Browser",
     "description": "Drive a real browser (Chromium/Firefox/WebKit, or the lightweight Moli engine) to screenshot, scrape, render PDFs, evaluate JS, and run scripted interaction flows. Runs an isolated browser per call inside the plugin process. Moli is DOM-first: best for reading pages (get_markdown, scrape, content) at low memory, its live view is low frame rate. For flows that should move and click like a person, or that someone watches live, use a chromium or cloakbrowser instance.",
-    "version": "0.14.48",
+    "version": "0.14.49",
     "default_tags": [
       {
         "Name": "Connector",
@@ -442,8 +442,8 @@
       }
     ],
     "assets": {
-      "linux/amd64": "https://github.com/yogasw/wick/releases/download/playwright_browser/v0.14.48/playwright_browser-0.14.48-linux-amd64.zip",
-      "linux/arm64": "https://github.com/yogasw/wick/releases/download/playwright_browser/v0.14.48/playwright_browser-0.14.48-linux-arm64.zip"
+      "linux/amd64": "https://github.com/yogasw/wick/releases/download/playwright_browser/v0.14.49/playwright_browser-0.14.49-linux-amd64.zip",
+      "linux/arm64": "https://github.com/yogasw/wick/releases/download/playwright_browser/v0.14.49/playwright_browser-0.14.49-linux-arm64.zip"
     }
   },
   {
