@@ -322,7 +322,7 @@ func browserInstall(c *connector.Ctx) (any, error) {
 		return map[string]any{"browser": name, "started": true}, nil
 	}
 	// Install just this engine's browser (not all of them).
-	if err := playwright.Install(&playwright.RunOptions{Browsers: []string{name}}); err != nil {
+	if err := installBrowser(name); err != nil {
 		return nil, fmt.Errorf("install %s: %w", name, err)
 	}
 	return map[string]any{"browser": name, "installed": true}, nil
@@ -371,7 +371,7 @@ func browserUpdate(c *connector.Ctx) (any, error) {
 		startCloakInstall(c)
 		return map[string]any{"browser": name, "started": true, "note": "updating to latest"}, nil
 	}
-	if err := playwright.Install(&playwright.RunOptions{Browsers: []string{name}}); err != nil {
+	if err := installBrowser(name); err != nil {
 		return nil, fmt.Errorf("update %s: %w", name, err)
 	}
 	return map[string]any{"browser": name, "updated": true}, nil
@@ -455,17 +455,11 @@ func playwrightEngineRoot(exePath string) string {
 
 // ── helpers ──────────────────────────────────────────────────────────
 
-// ensureDriverNoInstall starts a Playwright handle WITHOUT triggering the
-// browser download. browser_status must not download — it only inspects — so it
-// skips the install guard and only needs the (already-present) node driver. If
-// the driver itself is missing it falls back to the full ensureDriver so the
-// first status call still self-heals the driver (not the browsers).
+// ensureDriverNoInstall repairs only the driver, never browser binaries.
 func ensureDriverNoInstall() (*playwright.Playwright, error) {
-	if pw, err := playwright.Run(); err == nil {
-		return pw, nil
-	}
-	// Driver not present yet — install just the driver (skip browsers), then run.
-	if err := playwright.Install(&playwright.RunOptions{SkipInstallBrowsers: true}); err != nil {
+	installMu.Lock()
+	defer installMu.Unlock()
+	if err := ensureDriverBundleLocked(); err != nil {
 		return nil, fmt.Errorf("install playwright driver: %w", err)
 	}
 	pw, err := playwright.Run()
