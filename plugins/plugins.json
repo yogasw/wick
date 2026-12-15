@@ -366,7 +366,7 @@
     "key": "obsidian",
     "name": "Obsidian",
     "description": "Read, search, organize, and edit a GitHub-backed Obsidian vault directly from Wick.",
-    "version": "0.4.6",
+    "version": "0.4.7",
     "default_tags": [
       {
         "Name": "Connector",
@@ -386,8 +386,8 @@
       }
     ],
     "assets": {
-      "linux/amd64": "https://github.com/yogasw/wick/releases/download/obsidian/v0.4.6/obsidian-0.4.6-linux-amd64.zip",
-      "linux/arm64": "https://github.com/yogasw/wick/releases/download/obsidian/v0.4.6/obsidian-0.4.6-linux-arm64.zip"
+      "linux/amd64": "https://github.com/yogasw/wick/releases/download/obsidian/v0.4.7/obsidian-0.4.7-linux-amd64.zip",
+      "linux/arm64": "https://github.com/yogasw/wick/releases/download/obsidian/v0.4.7/obsidian-0.4.7-linux-arm64.zip"
     }
   },
   {
