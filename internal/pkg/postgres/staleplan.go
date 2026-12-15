@@ -148,3 +148,33 @@ func (p stalePlanPool) QueryRowContext(ctx context.Context, query string, args .
 // handed to the caller and executed later, so a retry here would return a
 // statement bound to a connection whose plan we never validated. Callers
 // that execute it go through ExecContext/QueryContext above anyway.
+
+// resetStaleBackends closes every other server connection this role holds
+// on the current database, right after a migration changed the schema.
+//
+// A cached plan goes stale for every connection open during the DDL. The
+// retry above only helps when a clean connection is free; behind a
+// pooler the stale server connections outlive both the old process and a
+// restart, so sign-ins and session lookups failed (and users were logged
+// out) until someone terminated the backends by hand. Clients reconnect
+// on their own and plan against the new schema. Postgres only; a failure
+// is logged and boot continues.
+func resetStaleBackends(db *gorm.DB) {
+	if db.Dialector.Name() != "postgres" {
+		return
+	}
+	var closed int64
+	err := db.Raw(`SELECT count(*) FROM (
+		SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+		WHERE datname = current_database()
+		  AND usename = current_user
+		  AND backend_type = 'client backend'
+		  AND pid <> pg_backend_pid()
+	) t`).Scan(&closed).Error
+	l := log.With().Str("component", "migrate").Logger()
+	if err != nil {
+		l.Warn().Err(err).Msg("schema changed; could not close stale connections, 0A000 may follow until they recycle")
+		return
+	}
+	l.Info().Int64("closed", closed).Msg("schema changed; closed connections planned against the old schema")
+}
