@@ -12,88 +12,48 @@ import (
 	"github.com/yogasw/wick/pkg/connector"
 )
 
-// ── Driver install guard ─────────────────────────────────────────────
-//
-// playwright-go ships a Node-based driver and downloads browser binaries on
-// first use. We install lazily, guarded by installMu so:
-//   - a host that has never installed gets a clear error the first time an op
-//     runs, not a crash;
-//   - concurrent calls don't race to install.
-//
-// The install is idempotent — if the driver + browsers are already present it
-// returns fast — so once it succeeds we flip installed and never pay it again.
-// A failure (e.g. no network on first use) is NOT cached: the next call retries,
-// so a transient outage doesn't brick the plugin until the process restarts.
+// All Playwright driver and browser installs share a process-wide lock.
+var installMu sync.Mutex
 
-var (
-	installMu sync.Mutex
-	installed bool
-)
-
-// fallbackDownloadHost is tried when the default CDN (playwright.azureedge.net)
-// fails to resolve/download. playwright-go only hits azureedge unless
-// PLAYWRIGHT_DOWNLOAD_HOST is set, and that CDN is blocked or DNS-broken on some
-// networks — cdn.playwright.dev is the current, reachable mirror.
 const fallbackDownloadHost = "https://cdn.playwright.dev"
 
-// driverFor returns a Playwright handle appropriate for the configured engine.
-// For either cloakbrowser variant the Chromium binary Playwright would fetch is
-// never used — Cloak ships its own patched Chromium (free: downloaded from
-// GitHub; pro: managed by the cloakbrowser CLI, see cloak.go) and is driven
-// purely through the node driver + ExecutablePath. So we only need the driver,
-// NOT the ~150MB Chromium bundle: ensureDriverNoInstall skips the browser
-// download. Every other engine still goes through the full ensureDriver, which
-// downloads that engine's browser on first use.
 func driverFor(c *connector.Ctx) (*playwright.Playwright, error) {
-	if isCloakEngine(c.Cfg("browser")) || isMoliEngine(c.Cfg("browser")) {
+	if isCloakEngine(c.Cfg("browser")) || isMoliEngine(c.Cfg("browser")) ||
+		strings.TrimSpace(c.Cfg("executable_path")) != "" || strings.TrimSpace(c.Cfg("channel")) != "" {
 		return ensureDriverNoInstall()
 	}
-	return ensureDriver()
+	name := strings.ToLower(strings.TrimSpace(c.Cfg("browser")))
+	if name == "" {
+		name = defBrowser
+	}
+	if name != "chromium" && name != "firefox" && name != "webkit" {
+		return nil, fmt.Errorf("unknown browser %q", name)
+	}
+	// The CLI is idempotent and checks all required components, including
+	// Chromium's headless shell. No stale process-wide installed flag.
+	if err := installBrowser(name); err != nil {
+		return nil, err
+	}
+	return ensureDriverNoInstall()
 }
 
-// ensureDriver runs the driver + browser install and returns a running
-// Playwright handle. The handle is created per call (cheap) but the heavy
-// download is attempted only until it succeeds once.
-func ensureDriver() (*playwright.Playwright, error) {
+func installBrowser(name string) error {
 	installMu.Lock()
-	if !installed {
-		if err := installDriver(); err != nil {
-			installMu.Unlock()
-			return nil, fmt.Errorf(
-				"could not install the Playwright driver/browsers: %w\n"+
-					"The host running this plugin needs Node.js and network access on first use. "+
-					"If the default CDN is blocked, set PLAYWRIGHT_DOWNLOAD_HOST to a reachable mirror. "+
-					"You can pre-install manually with: go run github.com/playwright-community/playwright-go/cmd/playwright@latest install --with-deps",
-				err)
-		}
-		installed = true
+	defer installMu.Unlock()
+	if err := ensureDriverBundleLocked(); err != nil {
+		return fmt.Errorf("install playwright driver: %w", err)
 	}
-	installMu.Unlock()
-
-	pw, err := playwright.Run()
-	if err != nil {
-		return nil, fmt.Errorf("could not start Playwright: %w", err)
-	}
-	return pw, nil
-}
-
-// installDriver runs playwright.Install and, if it fails while the user has NOT
-// pinned a download host, retries once against fallbackDownloadHost. A user-set
-// PLAYWRIGHT_DOWNLOAD_HOST is always honored and never overridden.
-func installDriver() error {
-	err := playwright.Install()
-	if err == nil {
-		return nil
-	}
-	if os.Getenv("PLAYWRIGHT_DOWNLOAD_HOST") != "" {
-		return err // user pinned a host; don't second-guess it.
+	opts := &playwright.RunOptions{Browsers: []string{name}}
+	err := playwright.Install(opts)
+	if err == nil || os.Getenv("PLAYWRIGHT_DOWNLOAD_HOST") != "" {
+		return err
 	}
 	if setErr := os.Setenv("PLAYWRIGHT_DOWNLOAD_HOST", fallbackDownloadHost); setErr != nil {
 		return err
 	}
 	defer os.Unsetenv("PLAYWRIGHT_DOWNLOAD_HOST")
-	if retryErr := playwright.Install(); retryErr != nil {
-		return fmt.Errorf("default CDN failed (%v); fallback %s also failed: %w", err, fallbackDownloadHost, retryErr)
+	if retryErr := playwright.Install(opts); retryErr != nil {
+		return fmt.Errorf("default browser CDN failed (%v); fallback %s also failed: %w", err, fallbackDownloadHost, retryErr)
 	}
 	return nil
 }
