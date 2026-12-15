@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/playwright-community/playwright-go"
+	"github.com/yogasw/wick/pkg/safeexec"
 )
 
 // The old upstream driver ZIP CDN was retired. Assemble the exact driver
@@ -50,7 +51,8 @@ func ensureDriverBundleLocked() error {
 func driverVersionOK(cmd *exec.Cmd, version string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	probe := exec.CommandContext(ctx, cmd.Path, cmd.Args[1:]...)
+	probe := safeexec.CommandContext(ctx, cmd.Path, cmd.Args[1:]...)
+	probe.Env = probe.Environ()
 	out, err := probe.Output()
 	return err == nil && strings.TrimSpace(string(out)) == "Version "+version
 }
@@ -82,7 +84,7 @@ func repairDriverBundle(dir, version string) error {
 	node := os.Getenv("PLAYWRIGHT_NODEJS_PATH")
 	if node == "" {
 		var err error
-		node, err = exec.LookPath(nodeName)
+		node, err = safeexec.LookPath(nodeName)
 		if err != nil {
 			node = filepath.Join(dir, nodeName)
 		}
@@ -111,12 +113,12 @@ func repairDriverBundle(dir, version string) error {
 		}
 		node = filepath.Join(stage, nodeName)
 	}
-	url := "https://registry.npmjs.org/playwright-core/-/playwright-core-"+version+".tgz"
-	client := &http.Client{Timeout: 45*time.Second}
+	url := "https://registry.npmjs.org/playwright-core/-/playwright-core-" + version + ".tgz"
+	client := &http.Client{Timeout: 45 * time.Second}
 	var downloadErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
-			time.Sleep(time.Duration(attempt)*time.Second)
+			time.Sleep(time.Duration(attempt) * time.Second)
 		}
 		// Remove only our private staging directory's package, never a live cache.
 		if err := os.RemoveAll(filepath.Join(stage, "package")); err != nil {
@@ -130,7 +132,9 @@ func repairDriverBundle(dir, version string) error {
 	if downloadErr != nil {
 		return downloadErr
 	}
-	if !driverVersionOK(exec.Command(node, filepath.Join(stage, "package", "cli.js"), "--version"), version) {
+	verify := safeexec.Command(node, filepath.Join(stage, "package", "cli.js"), "--version")
+	verify.Env = verify.Environ()
+	if !driverVersionOK(verify, version) {
 		return fmt.Errorf("npm package or Node.js failed exact driver version validation")
 	}
 
