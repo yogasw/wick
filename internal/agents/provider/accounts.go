@@ -241,7 +241,10 @@ func OwnAccountEnv(ins Instance) []string {
 		}
 	case TypeAgy:
 		if h, err := EnsureAgyHome(ins); err == nil {
-			out = append(out, AgyHomeEnvKey+"="+h)
+			// HOME too: agy reads its login through HOME, so the web
+			// terminal and `agy models` would otherwise answer for the
+			// host's own account instead of this instance's.
+			out = append(out, AgyHomeEnvKey+"="+h, "HOME="+h)
 		}
 	}
 	// The binary the probes must exec: the same one spawn resolves
