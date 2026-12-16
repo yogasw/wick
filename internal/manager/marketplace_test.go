@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	connplugin "github.com/yogasw/wick/internal/connectors/plugin"
@@ -90,11 +91,87 @@ func TestMarketplaceListUsesAllKindsAndSeparatesInstalled(t *testing.T) {
 	}
 }
 
-func TestMarketplaceInstallsPublishedConnectorOnlyOnce(t *testing.T) {
+func TestMarketplaceLifecycleWithPublishedConnector(t *testing.T) {
 	sh := newSourcesHandler(t)
+	first, next := "1.2.3", "1.2.4"
+	var advertised atomic.Int32
+	archives := [][]byte{marketplaceTestArchive(t, first), marketplaceTestArchive(t, next)}
+	versions := []string{first, next}
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	mux.HandleFunc("/plugins.json", func(w http.ResponseWriter, _ *http.Request) {
+		i := advertised.Load()
+		_ = json.NewEncoder(w).Encode([]map[string]any{{
+			"key": "slack", "kind": "connector", "version": versions[i],
+			"assets": map[string]any{source.HostOSArch(): map[string]string{
+				"url": fmt.Sprintf("%s/slack/%d", srv.URL, i), "zip_sha256": fmt.Sprintf("%x", sha256.Sum256(archives[i])),
+			}},
+		}})
+	})
+	for i, archive := range archives {
+		mux.HandleFunc(fmt.Sprintf("/slack/%d", i), func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(archive)
+		})
+	}
+	t.Setenv("WICK_PLUGIN_CATALOG", srv.URL+"/plugins.json")
+	h := NewPluginsHandler(sh.Sources.DB).SetSources(sh)
+	ctx := login.WithUser(context.Background(), &entity.User{ID: "admin", Email: "admin@example.test", Role: entity.RoleAdmin, Approved: true}, nil)
+
+	out, err := h.MarketplaceInstall(ctx, "slack", "connector", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := out.(map[string]any)
+	if got["installed"] != "slack" || got["version"] != "1.2.3" {
+		t.Fatalf("installed: %+v", got)
+	}
+	st, ok := h.store.Get("slack")
+	if !ok || st.Origin != connplugin.OriginOfficial {
+		t.Fatalf("plugin origin: %+v", st)
+	}
+	if _, err := h.MarketplaceInstall(ctx, "slack", "connector", ""); err == nil || !strings.Contains(err.Error(), "already installed") {
+		t.Fatalf("second install: %v", err)
+	}
+	if _, err := h.MarketplaceUpdate(ctx, "slack", "connector", first); err == nil || !strings.Contains(err.Error(), "no newer") {
+		t.Fatalf("updating to same version: %v", err)
+	}
+	advertised.Store(1)
+	h.registry.Invalidate()
+	out, err = h.MarketplaceCatalog(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releases := out.(marketplaceCatalog).Releases
+	if len(releases) != 1 || !releases[0].CanUpdate || releases[0].CanInstall ||
+		releases[0].InstalledVersion != first || releases[0].ReleaseVersion != next {
+		t.Fatalf("expected an update in catalog: %+v", releases)
+	}
+	out, err = h.MarketplaceUpdate(ctx, "slack", "connector", first)
+	if err != nil || out.(map[string]any)["version"] != next {
+		t.Fatalf("update: %+v %v", out, err)
+	}
+	if _, err := h.MarketplaceUninstall(ctx, "slack", "connector", first); err == nil || !strings.Contains(err.Error(), "version changed") {
+		t.Fatalf("stale uninstall: %v", err)
+	}
+	if _, err := h.MarketplaceUninstall(ctx, "slack", "connector", next); err != nil {
+		t.Fatal(err)
+	}
+	out, err = h.MarketplaceCatalog(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releases = out.(marketplaceCatalog).Releases
+	if len(releases) != 1 || !releases[0].CanInstall || releases[0].CanUpdate {
+		t.Fatalf("expected installable after uninstall: %+v", releases)
+	}
+}
+
+func marketplaceTestArchive(t *testing.T, version string) []byte {
+	t.Helper()
 	binary := []byte("test plugin fixture")
 	manifest, err := json.Marshal(map[string]any{
-		"schema_version": 1, "kind": "connector", "version": "1.2.3",
+		"schema_version": 1, "kind": "connector", "version": version,
 		"proto_version": wickplugin.ProtoVersion, "entry": "slack",
 		"os_arch": []string{source.HostOSArch()}, "sha256": fmt.Sprintf("%x", sha256.Sum256(binary)),
 		"module": map[string]any{"meta": map[string]string{"key": "slack", "name": "Slack"}},
@@ -116,37 +193,5 @@ func TestMarketplaceInstallsPublishedConnectorOnlyOnce(t *testing.T) {
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	mux := http.NewServeMux()
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	mux.HandleFunc("/plugins.json", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode([]map[string]any{{
-			"key": "slack", "kind": "connector", "version": "1.2.3",
-			"assets": map[string]any{source.HostOSArch(): map[string]string{
-				"url": srv.URL + "/slack.zip", "zip_sha256": fmt.Sprintf("%x", sha256.Sum256(archive.Bytes())),
-			}},
-		}})
-	})
-	mux.HandleFunc("/slack.zip", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(archive.Bytes())
-	})
-	t.Setenv("WICK_PLUGIN_CATALOG", srv.URL+"/plugins.json")
-	h := NewPluginsHandler(sh.Sources.DB).SetSources(sh)
-	ctx := login.WithUser(context.Background(), &entity.User{ID: "admin", Email: "admin@example.test", Role: entity.RoleAdmin, Approved: true}, nil)
-
-	out, err := h.MarketplaceInstall(ctx, "slack", "connector", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := out.(map[string]any)
-	if got["installed"] != "slack" || got["version"] != "1.2.3" {
-		t.Fatalf("installed: %+v", got)
-	}
-	st, ok := h.store.Get("slack")
-	if !ok || st.Origin != connplugin.OriginOfficial {
-		t.Fatalf("plugin origin: %+v", st)
-	}
-	if _, err := h.MarketplaceInstall(ctx, "slack", "connector", ""); err == nil || !strings.Contains(err.Error(), "already installed") {
-		t.Fatalf("second install: %v", err)
-	}
+	return archive.Bytes()
 }

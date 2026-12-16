@@ -18,6 +18,7 @@ import (
 // envelope.
 type Found struct {
 	Key        string
+	Dir        string // directory containing the manifest, independent of its entry
 	BinaryPath string
 	Manifest   wickplugin.Manifest
 }
@@ -58,6 +59,7 @@ func Scan(dir string) ([]Found, error) {
 		}
 		out = append(out, Found{
 			Key:        env.Module.Meta.Key,
+			Dir:        filepath.Join(dir, name),
 			BinaryPath: filepath.Join(dir, name, entry),
 			Manifest:   env,
 		})

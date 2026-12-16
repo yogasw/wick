@@ -62,6 +62,34 @@ type Available struct {
 	Assets map[string]string `json:"assets"`
 }
 
+// UnmarshalJSON supports both the legacy string asset and the current object
+// carrying a URL and verification metadata (consumed by the source installer).
+func (a *Available) UnmarshalJSON(raw []byte) error {
+	type fields Available
+	data := struct {
+		*fields
+		Assets map[string]json.RawMessage `json:"assets"`
+	}{fields: (*fields)(a)}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return err
+	}
+	a.Assets = make(map[string]string, len(data.Assets))
+	for platform, asset := range data.Assets {
+		var url string
+		if err := json.Unmarshal(asset, &url); err != nil {
+			var metadata struct {
+				URL string `json:"url"`
+			}
+			if err := json.Unmarshal(asset, &metadata); err != nil {
+				return fmt.Errorf("parse catalog asset %q: %w", platform, err)
+			}
+			url = metadata.URL
+		}
+		a.Assets[platform] = url
+	}
+	return nil
+}
+
 // AssetFor returns the download URL matching host (e.g. "linux/arm64"), or "".
 func (a Available) AssetFor(host string) string { return a.Assets[host] }
 
@@ -76,6 +104,13 @@ func VersionNewer(a, b string) bool {
 		return semver.Compare(na, nb) > 0
 	}
 	return a != b && a != ""
+}
+
+// VersionStrictlyNewer only permits a verified semver upgrade, not an
+// unordered version label that the UI might still show as an update hint.
+func VersionStrictlyNewer(a, b string) bool {
+	na, nb := "v"+strings.TrimPrefix(a, "v"), "v"+strings.TrimPrefix(b, "v")
+	return semver.IsValid(na) && semver.IsValid(nb) && semver.Compare(na, nb) > 0
 }
 
 const (

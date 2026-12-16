@@ -14,8 +14,9 @@ import (
 
 type marketplaceCatalog struct {
 	pluginsListResponse
-	SourceAvailable []availableView `json:"source_available"`
-	SourceError     string          `json:"source_error,omitempty"`
+	Releases        []marketplaceRelease `json:"releases"`
+	SourceAvailable []availableView      `json:"source_available"`
+	SourceError     string               `json:"source_error,omitempty"`
 }
 
 // MarketplaceCatalog returns the same all-kinds catalog and install state as Admin → Plugins.
@@ -32,6 +33,7 @@ func (h *PluginsHandler) MarketplaceCatalog(ctx context.Context) (any, error) {
 			out.SourceAvailable = available
 		}
 	}
+	out.Releases = h.marketplaceReleases(out)
 	return out, nil
 }
 

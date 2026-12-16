@@ -75,13 +75,18 @@ You can install without the catalog too:
 
 - `wick_manager_plugin_list` returns the official catalog, configured sources, installed packages,
   available releases, and host compatibility for connector, tool, job and
-  service plugins. Use `available` for official releases not installed, or `source_available` for configured sources.
+  service plugins. Check `releases` for `installed_version`, `release_version`,
+  `status`, `can_install` and `can_update`.
 - `wick_manager_plugin_install` takes the exact `key` and `kind` from the
   catalog. Pass `source_id` for a configured source. Confirm the target with the admin first: this installs native code
   for the server, not a personal tool. It rejects an already installed plugin
   instead of updating it. Check the list again after installation.
-- This is the same Marketplace installers as Admin → Plugins. It
-  does not publish a GitHub release, accept URLs or files, or configure an
+- `wick_manager_plugin_update` upgrades a package from its recorded source;
+  `wick_manager_plugin_uninstall` unloads and removes it while keeping configuration.
+  Both take exact `key`, `kind`, and `installed_version` from the list, and
+  require admin approval. Re-list after a mutation.
+- These operations use the same Marketplace installers as Admin → Plugins.
+  They do not publish a GitHub release, accept URLs or files, or configure an
   installed connector. Job plugins may require a restart to begin running.
 
 ### From an agent: the Plugins connector

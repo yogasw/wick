@@ -3,10 +3,9 @@ package manager
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -560,42 +559,20 @@ func (h *PluginsHandler) apiRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	want := r.URL.Query().Get("kind")
-	for _, kind := range wickplugin.Kinds {
-		if want != "" && wickplugin.NormalizeKind(want) != kind {
-			continue
-		}
-		dir := connplugin.KindDir(kind)
-		if kind == wickplugin.KindConnector {
-			dir = h.dir
-		}
-		found, err := connplugin.ScanKind(dir, kind)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		for _, f := range found {
-			if f.Key != key {
-				continue
-			}
-			if h.unload != nil {
-				h.unload(r.Context(), kind, key)
-			}
-			if err := os.RemoveAll(filepath.Dir(f.BinaryPath)); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			_ = h.store.ClearInstalled(key)
-			// Reconcile so a connector drops out of the lists now.
-			h.reload(r.Context())
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": key, "kind": kind})
-			return
-		}
+	if want != "" {
+		want = wickplugin.NormalizeKind(want)
 	}
-	if h.builtin != nil && h.builtin(key) {
-		http.Error(w, "built-in, not a plugin: it cannot be uninstalled", http.StatusConflict)
-		return
+	out, err := h.uninstallPlugin(r.Context(), key, want, "")
+	switch {
+	case errors.Is(err, errPluginBuiltin):
+		http.Error(w, err.Error(), http.StatusConflict)
+	case errors.Is(err, errPluginAbsent):
+		http.Error(w, err.Error(), http.StatusNotFound)
+	case err != nil:
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	default:
+		writeJSON(w, http.StatusOK, out)
 	}
-	http.Error(w, "plugin not installed", http.StatusNotFound)
 }
 
 // apiReplacePlan is the dry run of the replaces migration for plugin {key}:

@@ -24,6 +24,16 @@ func (s *marketplaceStub) MarketplaceInstall(ctx context.Context, key, kind, sou
 	return login.GetUser(ctx).ID + ":" + kind + ":" + key + ":" + sourceID, nil
 }
 
+func (s *marketplaceStub) MarketplaceUpdate(_ context.Context, key, kind, version string) (any, error) {
+	s.called++
+	return "update:" + kind + ":" + key + ":" + version, nil
+}
+
+func (s *marketplaceStub) MarketplaceUninstall(_ context.Context, key, kind, version string) (any, error) {
+	s.called++
+	return "uninstall:" + kind + ":" + key + ":" + version, nil
+}
+
 func TestMarketplaceOperations(t *testing.T) {
 	src := &marketplaceStub{}
 	ops := map[string]connector.Operation{}
@@ -38,7 +48,11 @@ func TestMarketplaceOperations(t *testing.T) {
 	user := &entity.User{ID: "user", Role: entity.RoleUser, Approved: true}
 	admin := &entity.User{ID: "admin", Role: entity.RoleAdmin, Approved: true}
 
-	for _, op := range []connector.Operation{list, install} {
+	update, uninstall := ops["plugin_update"], ops["plugin_uninstall"]
+	if !update.Destructive || !uninstall.Destructive {
+		t.Fatal("lifecycle mutations must be opt-in")
+	}
+	for _, op := range []connector.Operation{list, install, update, uninstall} {
 		if _, err := op.Execute(peopleCtx(nil, input)); !errors.Is(err, errNotAuthenticated) {
 			t.Fatalf("%s anonymous: %v", op.Key, err)
 		}
@@ -57,4 +71,11 @@ func TestMarketplaceOperations(t *testing.T) {
 			t.Fatalf("%s install: %v, %v", kind, got, err)
 		}
 	}
+	for name, op := range map[string]connector.Operation{"update": update, "uninstall": uninstall} {
+		args := map[string]string{"key": "slack", "kind": "connector", "installed_version": "1.0.0"}
+		if got, err := op.Execute(peopleCtx(admin, args)); err != nil || got != name+":connector:slack:1.0.0" {
+			t.Fatalf("%s: %v, %v", name, got, err)
+		}
+	}
+
 }
