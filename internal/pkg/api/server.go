@@ -2130,9 +2130,16 @@ func NewServer() *Server {
 	var adminUsage wickmanager.UsageSource
 	var adminPeople wickmanager.PeopleSource
 	var adminSystem *admin.Handler
+	var pluginsHandler *manager.PluginsHandler
 	connectors.Register(wickmanager.Module(wickmanager.Deps{
 		Usage:  func() wickmanager.UsageSource { return adminUsage },
 		People: func() wickmanager.PeopleSource { return adminPeople },
+		Marketplace: func() wickmanager.MarketplaceSource {
+			if pluginsHandler == nil {
+				return nil
+			}
+			return pluginsHandler
+		},
 		LiveHandover: func() map[string]any {
 			if adminSystem == nil {
 				return nil
@@ -3613,7 +3620,7 @@ func NewServer() *Server {
 	// Handler signature stays untouched. Wire the reloader so install / enable /
 	// disable / remove reconcile immediately. Guard the typed-nil: passing a nil
 	// *Reloader into the interface would make it non-nil (and panic on Reload).
-	pluginsHandler := manager.NewPluginsHandler(db).SetReplaceRefresh(configsSvc.EnsureOwned)
+	pluginsHandler = manager.NewPluginsHandler(db).SetReplaceRefresh(configsSvc.EnsureOwned)
 	// Non-admins may install catalog tool plugins for themselves only while
 	// this setting is on (off by default).
 	pluginsHandler.SetAutoInstall(func() bool { return configsSvc.Get(configs.KeyPluginAutoInstall) == "true" })

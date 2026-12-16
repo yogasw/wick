@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"gorm.io/gorm"
 
@@ -34,10 +35,11 @@ type reconciler interface {
 }
 
 type PluginsHandler struct {
-	store    *connplugin.StateStore
-	registry *connplugin.Catalog
-	dir      string
-	reloader reconciler // nil when plugins are disabled; reload() is a no-op then
+	store         *connplugin.StateStore
+	registry      *connplugin.Catalog
+	marketplaceMu sync.Mutex
+	dir           string
+	reloader      reconciler // nil when plugins are disabled; reload() is a no-op then
 	// sources updates plugins that were installed from a plugin source
 	// (url / GitHub) from that source instead of the connector catalog.
 	sources *PluginSourcesHandler
@@ -159,7 +161,7 @@ func (h *PluginsHandler) RegisterRoutes(mux *http.ServeMux, authMidd *login.Midd
 // pluginEntry is the JSON shape the SPA renders. installed=false entries come
 // from the marketplace registry (Available); installed=true from the local scan.
 type pluginEntry struct {
-	Kind string `json:"kind"`
+	Kind        string   `json:"kind"`
 	Key         string   `json:"key"`
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
@@ -194,9 +196,11 @@ type pluginsListResponse struct {
 }
 
 func (h *PluginsHandler) apiList(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	host := runtime.GOOS + "/" + runtime.GOARCH
+	writeJSON(w, http.StatusOK, h.listMarketplace(r.Context(), r.URL.Query().Get("all") == "1"))
+}
 
+func (h *PluginsHandler) listMarketplace(ctx context.Context, allKinds bool) pluginsListResponse {
+	host := runtime.GOOS + "/" + runtime.GOARCH
 	user := login.GetUser(ctx)
 	resp := pluginsListResponse{
 		Installed: []pluginEntry{},
@@ -208,7 +212,6 @@ func (h *PluginsHandler) apiList(w http.ResponseWriter, r *http.Request) {
 	// Catalog fetched once up front: used both to flag updates on installed
 	// plugins and to build the Available list. A fetch error is non-fatal —
 	// installed plugins still render, just without an update hint.
-	allKinds := r.URL.Query().Get("all") == "1"
 	var avail []connplugin.Available
 	var regErr error
 	if allKinds {
@@ -238,49 +241,51 @@ func (h *PluginsHandler) apiList(w http.ResponseWriter, r *http.Request) {
 	installedKeys := map[string]bool{}
 	for _, kind := range kinds {
 		root := connplugin.KindDir(kind)
-		if kind == wickplugin.KindConnector { root = h.dir }
+		if kind == wickplugin.KindConnector {
+			root = h.dir
+		}
 		found, _ := connplugin.ScanKind(root, kind)
-	for _, f := range found {
-		id := kind+":"+f.Key
-		enabled := true
-		if v, ok := states[id]; ok {
-			enabled = v
-		}
-		archOK := false
-		for _, a := range f.Manifest.OSArch {
-			if a == host {
-				archOK = true
+		for _, f := range found {
+			id := kind + ":" + f.Key
+			enabled := true
+			if v, ok := states[id]; ok {
+				enabled = v
 			}
-		}
-		signed := "none"
-		if f.Manifest.Signature != "" {
-			if wickplugin.VerifySHA256(wickplugin.TrustedKeys(), f.Manifest.SHA256, f.Manifest.Signature) {
-				signed = "valid"
-			} else {
-				signed = "INVALID"
+			archOK := false
+			for _, a := range f.Manifest.OSArch {
+				if a == host {
+					archOK = true
+				}
 			}
+			signed := "none"
+			if f.Manifest.Signature != "" {
+				if wickplugin.VerifySHA256(wickplugin.TrustedKeys(), f.Manifest.SHA256, f.Manifest.Signature) {
+					signed = "valid"
+				} else {
+					signed = "INVALID"
+				}
+			}
+			installedKeys[id] = true
+			cat, _, _ := connectorCategory(f.Manifest.Module.Meta.DefaultTags, false)
+			entry := pluginEntry{
+				Kind:        kind,
+				Key:         f.Key,
+				Name:        f.Manifest.Module.Meta.Name,
+				Description: f.Manifest.Module.Meta.Description,
+				Version:     f.Manifest.Version,
+				Installed:   true,
+				Enabled:     enabled,
+				ArchOK:      archOK,
+				Category:    cat,
+				Signed:      signed,
+			}
+			// Flag an update when the catalog carries a newer version than disk.
+			if c, ok := catalogByKey[id]; ok && connplugin.VersionNewer(c.Version, f.Manifest.Version) {
+				entry.UpdateAvailable = true
+				entry.LatestVersion = c.Version
+			}
+			resp.Installed = append(resp.Installed, entry)
 		}
-		installedKeys[id] = true
-		cat, _, _ := connectorCategory(f.Manifest.Module.Meta.DefaultTags, false)
-		entry := pluginEntry{
-			Kind:        kind,
-			Key:         f.Key,
-			Name:        f.Manifest.Module.Meta.Name,
-			Description: f.Manifest.Module.Meta.Description,
-			Version:     f.Manifest.Version,
-			Installed:   true,
-			Enabled:     enabled,
-			ArchOK:      archOK,
-			Category:    cat,
-			Signed:      signed,
-		}
-		// Flag an update when the catalog carries a newer version than disk.
-		if c, ok := catalogByKey[id]; ok && connplugin.VersionNewer(c.Version, f.Manifest.Version) {
-			entry.UpdateAvailable = true
-			entry.LatestVersion = c.Version
-		}
-		resp.Installed = append(resp.Installed, entry)
-	}
 	}
 
 	// Catalog: every entry; Available: the ones not already installed.
@@ -311,7 +316,7 @@ func (h *PluginsHandler) apiList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusOK, resp)
+	return resp
 }
 
 type installRequest struct {
@@ -370,7 +375,9 @@ func (h *PluginsHandler) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if st, ok := h.store.Get(k); ok {
-		if kind == "" { kind = stateKind(st) }
+		if kind == "" {
+			kind = stateKind(st)
+		}
 		if stateKind(st) != kind && st.InstalledVersion != "" {
 			http.Error(w, "plugin kind does not match installed state", http.StatusConflict)
 			return
@@ -401,30 +408,25 @@ func (h *PluginsHandler) apiUpdate(w http.ResponseWriter, r *http.Request) {
 // lifecycle hooks. The state table still has a key-only primary key, so refuse
 // conflicting installed kinds instead of overwriting another plugin's state.
 func (h *PluginsHandler) installOfficial(w http.ResponseWriter, r *http.Request, key, kind string) {
-	if st, ok := h.store.Get(key); ok && st.InstalledVersion != "" && stateKind(st) != kind {
-		http.Error(w, "another plugin kind already uses this key", http.StatusConflict)
+	h.marketplaceMu.Lock()
+	defer h.marketplaceMu.Unlock()
+	if err := h.checkMarketplaceTarget(key, kind, false); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
-	for _, other := range wickplugin.Kinds {
-		if other == kind { continue }
-		dir := connplugin.KindDir(other)
-		if other == wickplugin.KindConnector { dir = h.dir }
-		found, _ := connplugin.ScanKind(dir, other)
-		for _, f := range found {
-			if f.Key == key {
-				http.Error(w, "another plugin kind already uses this key", http.StatusConflict)
-				return
-			}
-		}
-	}
 	run := func(pf connplugin.ProgressFunc) (map[string]any, error) {
-		in, err := h.sources.Sources.InstallFromIndexProgress(r.Context(), h.registry.URL(), key, kind, actor(r), pf)
-		if err != nil { return nil, err }
-		return map[string]any{"ok": true, "installed": in.Key, "updated": in.Key, "kind": in.Kind, "version": in.Version}, nil
+		out, err := h.sources.Sources.InstallFromIndexProgress(r.Context(), h.registry.URL(), key, kind, actor(r), pf)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "installed": out.Key, "updated": out.Key, "kind": out.Kind, "version": out.Version}, nil
 	}
 	if !wantsSSE(r) {
 		out, err := run(nil)
-		if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
@@ -439,15 +441,21 @@ func (h *PluginsHandler) installOfficial(w http.ResponseWriter, r *http.Request,
 		_ = rc.Flush()
 	}
 	out, err := run(func(p connplugin.Progress) { send(p) })
-	if err != nil { send(map[string]any{"phase":"error","error":err.Error()}); return }
+	if err != nil {
+		send(map[string]any{"phase": "error", "error": err.Error()})
+		return
+	}
 	send(out)
 }
 
 func (h *PluginsHandler) apiRefreshCatalog(w http.ResponseWriter, r *http.Request) {
 	h.registry.Invalidate()
 	rows, err := h.registry.ListAll(r.Context())
-	if err != nil { http.Error(w, err.Error(), http.StatusBadGateway); return }
-	writeJSON(w, http.StatusOK, map[string]any{"ok":true,"count":len(rows)})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": len(rows)})
 }
 
 // key normalizes a marketplace name to a plugin key for progress labelling.
