@@ -347,3 +347,23 @@ func TestPruneIfIdleDoesNotWaitForBusyType(t *testing.T) {
 		t.Fatal("PruneIfIdle blocked on a busy type")
 	}
 }
+
+func TestVersionProbeStreams(t *testing.T) {
+	for _, tc := range []struct{ script, want string }{
+		{"echo '2026-12-16T13:53:47Z app init entered pid=5186' >&2; echo 1.5.32", "1.5.32"},
+		{"echo 1.5.32 >&2", "1.5.32"},
+		{"echo 1.5.32 >&2; echo 1.5.31", "1.5.31"},
+		{"echo 1.5.32; exit 1", ""},
+	} {
+		m := New()
+		root := t.TempDir()
+		m.Root = func() string { return root }
+		m.Wrap = func(string, []string) (string, []string, func()) {
+			return "/bin/sh", []string{"-c", tc.script}, func() {}
+		}
+		raw, v, err := m.runVersion(context.Background(), "fake", "fakecli")
+		if (err != nil) != (tc.want == "") || v != tc.want || (err == nil && raw != v) {
+			t.Fatalf("%s: %q %q %v", tc.script, raw, v, err)
+		}
+	}
+}
