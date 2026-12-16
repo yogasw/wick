@@ -196,6 +196,7 @@ func Operations(deps Deps) []connector.Category {
 			}),
 	),
 		connector.Cat("Usage", "Who uses wick and what it costs: the People & usage page as data.", append(usageOps(h), usageLimitOps(h)...)...),
+		connector.Cat("Sessions", "Read any conversation on the install, for debugging: find sessions, read their messages, see their todo, goal and session connectors. Read-only.", sessionOps(h)...),
 		connector.Cat("Users & access", "Approve users, set roles and tags, manage tags, Google sign-up auto-register / auto-approve domains, and where account alerts go.", peopleOps(h)...),
 	}
 }

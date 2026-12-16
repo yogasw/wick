@@ -2131,8 +2131,9 @@ func NewServer() *Server {
 	var adminPeople wickmanager.PeopleSource
 	var adminSystem *admin.Handler
 	connectors.Register(wickmanager.Module(wickmanager.Deps{
-		Usage:  func() wickmanager.UsageSource { return adminUsage },
-		People: func() wickmanager.PeopleSource { return adminPeople },
+		Usage:    func() wickmanager.UsageSource { return adminUsage },
+		Sessions: agentsLayout,
+		People:   func() wickmanager.PeopleSource { return adminPeople },
 		LiveHandover: func() map[string]any {
 			if adminSystem == nil {
 				return nil
