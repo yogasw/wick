@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	agentconfig "github.com/yogasw/wick/internal/agents/config"
 	"strings"
 	"time"
 
@@ -55,6 +56,9 @@ type Deps struct {
 	// AlertDoors lists the chat doors (instance keys) a user is linked on,
 	// shown by user_alerts_get. Optional.
 	AlertDoors func(ctx context.Context, userID string) []string
+	// Sessions is the agents layout the session_* ops read conversations
+	// from. Zero (stdio mode) = those ops answer unavailable.
+	Sessions agentconfig.Layout
 	// LiveHandover reuses the admin Software Update snapshot; nil in stdio mode.
 	LiveHandover func() map[string]any
 	ForceSwap    func(expectedVersion string) (map[string]any, error)

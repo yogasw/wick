@@ -127,6 +127,8 @@ func TestWickTodo_GoalOpenWritesLatch(t *testing.T) {
 	sid := "s1"
 	req := httptest.NewRequest("POST", "/mcp", nil)
 	req.Header.Set("X-Wick-Session-Id", sid)
+	// As the auth middleware stamps it for a credential naming the session.
+	req = req.WithContext(WithSessionID(req.Context(), sid))
 	var got ToolCallResult
 	WickTodo(httptest.NewRecorder(), req, RPCRequest{}, captureResponder(t, &got), layout, map[string]any{
 		"items": []map[string]any{{"title": "step a", "status": "in_progress"}},
@@ -154,6 +156,8 @@ func TestWickTodo_GoalOnlyCallNeedsNoItems(t *testing.T) {
 	_ = session.OpenGoal(layout, sid, "x", "")
 	req := httptest.NewRequest("POST", "/mcp", nil)
 	req.Header.Set("X-Wick-Session-Id", sid)
+	// As the auth middleware stamps it for a credential naming the session.
+	req = req.WithContext(WithSessionID(req.Context(), sid))
 	var got ToolCallResult
 	WickTodo(httptest.NewRecorder(), req, RPCRequest{}, captureResponder(t, &got), layout, map[string]any{
 		"goal_done": true,
@@ -193,6 +197,8 @@ func TestWickTodo_GoalDoneReleases(t *testing.T) {
 	_ = session.OpenGoal(layout, sid, "x", "")
 	req := httptest.NewRequest("POST", "/mcp", nil)
 	req.Header.Set("X-Wick-Session-Id", sid)
+	// As the auth middleware stamps it for a credential naming the session.
+	req = req.WithContext(WithSessionID(req.Context(), sid))
 	var got ToolCallResult
 	WickTodo(httptest.NewRecorder(), req, RPCRequest{}, captureResponder(t, &got), layout, map[string]any{
 		"items":     []map[string]any{{"title": "step a", "status": "completed"}},

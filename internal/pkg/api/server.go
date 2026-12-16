@@ -2132,8 +2132,9 @@ func NewServer() *Server {
 	var adminSystem *admin.Handler
 	var pluginsHandler *manager.PluginsHandler
 	connectors.Register(wickmanager.Module(wickmanager.Deps{
-		Usage:  func() wickmanager.UsageSource { return adminUsage },
-		People: func() wickmanager.PeopleSource { return adminPeople },
+		Usage:    func() wickmanager.UsageSource { return adminUsage },
+		Sessions: agentsLayout,
+		People:   func() wickmanager.PeopleSource { return adminPeople },
 		Marketplace: func() wickmanager.MarketplaceSource {
 			if pluginsHandler == nil {
 				return nil

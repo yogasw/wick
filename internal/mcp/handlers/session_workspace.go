@@ -73,6 +73,13 @@ func WickSessionWorkspace(
 		rsp.ToolError(w, req.ID, "session_id is required (no session on the call)", sessionWorkspaceToolName)
 		return
 	}
+	// The workspace holds that session's own credentials: only a caller
+	// who may act in the session (its credential named it, or they own it)
+	// may list, configure, test or remove them.
+	if !SessionTrusted(r.Context(), sessionID) {
+		rsp.ToolError(w, req.ID, "session "+sessionID+" is not yours: the session workspace is only reachable from your own session", sessionWorkspaceToolName)
+		return
+	}
 	// Validate the session id refers to a real session (and reject
 	// path-mangling ids — no meta.json → error).
 	if _, err := session.Load(layout, sessionID); err != nil {
