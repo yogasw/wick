@@ -294,6 +294,14 @@ func (h *Handler) sseStaticTool(sess *sseSession, run func(*bufferingWriter)) {
 func (h *Handler) sseWickExecute(sess *sseSession, r *http.Request, req rpcRequest, p toolCallParams, user *entity.User, tagIDs []string) {
 	args := p.Arguments
 
+	// Same gate dispatchTool applies on the JSON path: an agent whose
+	// feature is switched off must not reach wick_execute just by asking
+	// for an event stream.
+	if !connectors.ToolAllowed(r.Context(), "wick_execute") {
+		sseWriteToolError(sess, req, "tool wick_execute is switched off for this agent", "wick_execute")
+		return
+	}
+
 	// Batch mode is single-frame (no progress streaming): the parallel
 	// orchestration lives in handlers.WickExecute → wickExecuteBatch. Reuse
 	// it by buffering the canonical JSON response and framing it as one SSE

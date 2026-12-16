@@ -183,7 +183,10 @@ func loggerHandler(filter func(w http.ResponseWriter, r *http.Request) bool) fun
 // sanitizer.
 func isCredentialPath(p string) bool {
 	switch p {
-	case "/auth/login-password", "/profile/setup", "/profile/password":
+	case "/auth/login-password", "/profile/setup", "/profile/password",
+		// OAuth token exchange: form body with code, code_verifier and
+		// refresh_token.
+		"/oauth/token":
 		return true
 	}
 	// Prefix matches cover dynamic <key> / <id> segments where we'd
