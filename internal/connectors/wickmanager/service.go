@@ -62,6 +62,10 @@ type Deps struct {
 	// LiveHandover reuses the admin Software Update snapshot; nil in stdio mode.
 	LiveHandover func() map[string]any
 	ForceSwap    func(expectedVersion string) (map[string]any, error)
+	// DeleteOwnerTag removes the "owner:{connectorID}" tag and its
+	// associations when an instance is deleted. A func because the tags
+	// service is built after this connector registers; nil skips cleanup.
+	DeleteOwnerTag func(ctx context.Context, connectorID string) error
 }
 
 type handlers struct {
@@ -867,6 +871,119 @@ func (h *handlers) connectorClearConfig(c *connector.Ctx) (any, error) {
 		}
 	}
 	return map[string]any{"ok": true, "id": id, "config_key": configKey, "before": before, "after": after}, nil
+}
+
+// connectorUpdate changes the gear-menu settings of one instance: label,
+// per-instance description and the row-level off switch. Same gate as
+// connector_set_config.
+func (h *handlers) connectorUpdate(c *connector.Ctx) (any, error) {
+	start := time.Now()
+	ctx := c.Context()
+	id := c.Input("id")
+	args := map[string]string{"id": id, "label": c.Input("label"), "disabled": c.Input("disabled"), "clear_description": c.Input("clear_description")}
+	user, err := requireUser(ctx)
+	var before, after map[string]any
+	defer func() {
+		logOpDiff(user, "connector_update", args, before, after, err, time.Since(start))
+	}()
+	if err != nil {
+		return nil, err
+	}
+	allowed, aerr := h.deps.Connectors.IsManageableBy(ctx, id, user.ID, login.GetUserTagIDs(ctx), user.IsAdmin())
+	if aerr != nil {
+		err = aerr
+		return nil, err
+	}
+	if !allowed {
+		err = errAccessDenied
+		return nil, err
+	}
+	row, gerr := h.deps.Connectors.Get(ctx, id)
+	if gerr != nil {
+		err = gerr
+		return nil, err
+	}
+	snap := func(r *entity.Connector) map[string]any {
+		return map[string]any{"label": r.Label, "description": r.Description, "disabled": r.Disabled}
+	}
+	before = snap(row)
+	label := strings.TrimSpace(c.Input("label"))
+	disabled := strings.TrimSpace(c.Input("disabled"))
+	if disabled != "" && disabled != "true" && disabled != "false" {
+		err = fmt.Errorf("disabled must be true, false or empty")
+		return nil, err
+	}
+	if label != "" || disabled != "" {
+		newLabel := row.Label
+		if label != "" {
+			newLabel = label
+		}
+		newDisabled := row.Disabled
+		if disabled != "" {
+			newDisabled = disabled == "true"
+		}
+		stored := h.deps.Connectors.LoadConfigs(*row)
+		if err = h.deps.Connectors.Update(ctx, row.ID, newLabel, stored, newDisabled); err != nil {
+			return nil, err
+		}
+	}
+	switch {
+	case strings.TrimSpace(c.Input("clear_description")) == "true":
+		err = h.deps.Connectors.SetDescription(ctx, row.ID, "")
+	case strings.TrimSpace(c.Input("description")) != "":
+		err = h.deps.Connectors.SetDescription(ctx, row.ID, strings.TrimSpace(c.Input("description")))
+	}
+	if err != nil {
+		return nil, err
+	}
+	fresh, gerr := h.deps.Connectors.Get(ctx, id)
+	if gerr != nil {
+		err = gerr
+		return nil, err
+	}
+	after = snap(fresh)
+	return map[string]any{"ok": true, "id": id, "before": before, "after": after}, nil
+}
+
+// connectorDelete hard-deletes one instance, as the gear menu's Delete
+// does: row + configs + operation switches, then the owner tag. Run history
+// is kept. Same gate as connector_set_config.
+func (h *handlers) connectorDelete(c *connector.Ctx) (any, error) {
+	start := time.Now()
+	ctx := c.Context()
+	id := c.Input("id")
+	args := map[string]string{"id": id}
+	user, err := requireUser(ctx)
+	var before map[string]any
+	defer func() {
+		logOpDiff(user, "connector_delete", args, before, nil, err, time.Since(start))
+	}()
+	if err != nil {
+		return nil, err
+	}
+	allowed, aerr := h.deps.Connectors.IsManageableBy(ctx, id, user.ID, login.GetUserTagIDs(ctx), user.IsAdmin())
+	if aerr != nil {
+		err = aerr
+		return nil, err
+	}
+	if !allowed {
+		err = errAccessDenied
+		return nil, err
+	}
+	row, gerr := h.deps.Connectors.Get(ctx, id)
+	if gerr != nil {
+		err = gerr
+		return nil, err
+	}
+	before = map[string]any{"key": row.Key, "label": row.Label}
+	if err = h.deps.Connectors.Delete(ctx, row.ID); err != nil {
+		return nil, err
+	}
+	if h.deps.DeleteOwnerTag != nil {
+		// Best effort, like the UI: the row is already gone.
+		_ = h.deps.DeleteOwnerTag(ctx, row.ID)
+	}
+	return map[string]any{"ok": true, "id": id, "key": row.Key, "label": row.Label}, nil
 }
 
 // ── system_* ─────────────────────────────────────────────────────────

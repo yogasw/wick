@@ -2131,7 +2131,16 @@ func NewServer() *Server {
 	var adminPeople wickmanager.PeopleSource
 	var adminSystem *admin.Handler
 	var pluginsHandler *manager.PluginsHandler
+	// Set once tagsSvc exists; connector_delete reads it to drop the
+	// owner tag with the instance, like the connectors page does.
+	var ownerTagDeleter func(ctx context.Context, connectorID string) error
 	connectors.Register(wickmanager.Module(wickmanager.Deps{
+		DeleteOwnerTag: func(ctx context.Context, connectorID string) error {
+			if ownerTagDeleter == nil {
+				return nil
+			}
+			return ownerTagDeleter(ctx, connectorID)
+		},
 		Usage:    func() wickmanager.UsageSource { return adminUsage },
 		Sessions: agentsLayout,
 		People:   func() wickmanager.PeopleSource { return adminPeople },
@@ -3088,6 +3097,7 @@ func NewServer() *Server {
 	}
 
 	tagsSvc := tags.NewService(db)
+	ownerTagDeleter = tagsSvc.DeleteOwnerTag
 	// Who owns a connector instance, for who may approve a per-call
 	// config override.
 	connectorsSvc.SetOwnerCheck(func(ctx context.Context, userID, connectorID string) bool {

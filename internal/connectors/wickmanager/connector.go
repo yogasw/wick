@@ -149,6 +149,12 @@ func Operations(deps Deps) []connector.Category {
 
 				// system_* (tray-only + admin)
 				Docs{}),
+		connector.Op("connector_update", "Update Connector Settings",
+			"Change an instance's settings, the same fields as the gear menu on the connector page: label, per-instance description (empty string clears it) and the row-level off switch. Only fields you pass change. Returns {ok: true, id, before, after}. Access: per-connector-access. UI: <app_url>/manager/connectors/{key}/{id}.",
+			connectorUpdateInput{}, h.connectorUpdate, wickdocs.Docs{}),
+		connector.OpDestructive("connector_delete", "Delete Connector Instance",
+			"Delete one connector instance: the row, its stored configs, operation switches and owner tag. Run history is kept for audit. Irreversible. Also removes a stale instance whose plugin is gone (shown as Module not registered). A built-in connector that is Fixed is re-created empty at the next restart. Returns {ok: true, id, key, label}. Access: per-connector-access. UI: gear menu, Delete.",
+			connectorIDInput{}, h.connectorDelete, wickdocs.Docs{}),
 
 		connector.OpReadOnly("prompt_get", "Get Operator Prompt",
 			"Read one operator prompt every agent spawn carries: system_prompt_security (security rules, right after wick's own rules, in EVERY session including sub-agents), system_prompt (the base, every session) or system_prompt_team (addition for Team agents only). Returns {key, value, version, bytes, pending_proposals}. Access: any signed-in user. UI: <app_url>/tools/agents/settings.",
@@ -266,6 +272,14 @@ type connectorSetConfigInput struct {
 	ID        string `wick:"required;desc=Connector instance id."`
 	ConfigKey string `wick:"required;desc=Config field key declared on the connector's Configs struct."`
 	Value     string `wick:"textarea;desc=New value."`
+}
+
+type connectorUpdateInput struct {
+	ID          string `wick:"required;desc=Connector instance id."`
+	Label       string `wick:"desc=New instance label. Empty = unchanged."`
+	Description string `wick:"textarea;desc=Per-instance description shown to agents. Empty = unchanged, use clear_description to remove it."`
+	ClearDesc   string `wick:"key=clear_description;dropdown=|true;desc=Set to true to clear the per-instance description."`
+	Disabled    string `wick:"dropdown=|true|false;desc=true turns the instance off (ops refused), false turns it back on. Empty = unchanged."`
 }
 
 type connectorClearConfigInput struct {
