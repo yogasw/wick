@@ -6,12 +6,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	connplugin "github.com/yogasw/wick/internal/connectors/plugin"
 	"github.com/yogasw/wick/internal/entity"
@@ -169,9 +171,14 @@ func TestMarketplaceLifecycleWithPublishedConnector(t *testing.T) {
 
 func marketplaceTestArchive(t *testing.T, version string) []byte {
 	t.Helper()
+	return marketplaceTestArchiveKind(t, "connector", version)
+}
+
+func marketplaceTestArchiveKind(t *testing.T, kind, version string) []byte {
+	t.Helper()
 	binary := []byte("test plugin fixture")
 	manifest, err := json.Marshal(map[string]any{
-		"schema_version": 1, "kind": "connector", "version": version,
+		"schema_version": 1, "kind": kind, "version": version,
 		"proto_version": wickplugin.ProtoVersion, "entry": "slack",
 		"os_arch": []string{source.HostOSArch()}, "sha256": fmt.Sprintf("%x", sha256.Sum256(binary)),
 		"module": map[string]any{"meta": map[string]string{"key": "slack", "name": "Slack"}},
@@ -194,4 +201,83 @@ func marketplaceTestArchive(t *testing.T, version string) []byte {
 		t.Fatal(err)
 	}
 	return archive.Bytes()
+}
+
+func TestConcurrentMarketplaceAndSourceInstallCannotOverwriteKind(t *testing.T) {
+	sh := newSourcesHandler(t)
+	connectorZip := marketplaceTestArchiveKind(t, "connector", "1.0.0")
+	toolZip := marketplaceTestArchiveKind(t, "tool", "2.0.0")
+	hit, unblock := make(chan struct{}), make(chan struct{})
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	// Also release the HTTP handler on test failure.
+	defer func() {
+		select {
+		case <-unblock:
+		default:
+			close(unblock)
+		}
+	}()
+	mux.HandleFunc("/connector.zip", func(w http.ResponseWriter, _ *http.Request) {
+		close(hit)
+		<-unblock
+		_, _ = w.Write(connectorZip)
+	})
+	mux.HandleFunc("/tool.zip", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(toolZip)
+	})
+	mux.HandleFunc("/plugins.json", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]source.Entry{{
+			Key: "slack", Kind: "connector", Version: "1.0.0",
+			Assets: map[string]source.Asset{source.HostOSArch(): {URL: srv.URL + "/connector.zip"}},
+		}})
+	})
+	entry, err := json.Marshal([]source.Entry{{
+		Key: "slack", Kind: "tool", Version: "2.0.0",
+		Assets: map[string]source.Asset{source.HostOSArch(): {URL: srv.URL + "/tool.zip"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sh.Sources.DB.Create(&entity.PluginSource{
+		ID: "existing-source", Name: "Configured source", Type: source.TypeURL, URL: srv.URL,
+		Enabled: true, IndexJSON: string(entry),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WICK_PLUGIN_CATALOG", srv.URL+"/plugins.json")
+	h := NewPluginsHandler(sh.Sources.DB).SetSources(sh)
+	ctx := login.WithUser(context.Background(), &entity.User{ID: "admin", Email: "admin@example.test", Role: entity.RoleAdmin, Approved: true}, nil)
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.MarketplaceInstall(ctx, "slack", "connector", "")
+		done <- err
+	}()
+	select {
+	case <-hit:
+	case err := <-done:
+		t.Fatalf("marketplace install finished before reaching the held download: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("marketplace install did not start")
+	}
+
+	// This is the entry point used by the Admin source install route. While
+	// Marketplace owns the key it must wait, not download the competing tool.
+	wait, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	if _, err := sh.Sources.InstallFromSource(wait, "existing-source", "slack", "admin", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("concurrent source install did not wait: %v", err)
+	}
+	close(unblock)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sh.Sources.InstallFromSource(ctx, "existing-source", "slack", "admin", nil); err == nil || !strings.Contains(err.Error(), "another plugin kind") {
+		t.Fatalf("competing kind was not refused after the first install: %v", err)
+	}
+	st, ok := h.store.Get("slack")
+	if !ok || st.Kind != "connector" || st.InstalledVersion != "1.0.0" {
+		t.Fatalf("unexpected installed state: %+v", st)
+	}
 }

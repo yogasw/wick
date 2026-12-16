@@ -32,6 +32,7 @@ type Manager struct {
 	// restart a service plugin). nil is fine.
 	OnInstalled func(ctx context.Context, kind, key string)
 	now         func() time.Time
+	mutations   mutationLock
 }
 
 func (m *Manager) clock() time.Time {
@@ -244,6 +245,11 @@ type CheckResult struct {
 // AvailableVersion on installed plugins it provides. With AutoUpdate on, the
 // newer versions are installed right away.
 func (m *Manager) Check(ctx context.Context, id string) (CheckResult, error) {
+	ctx, release, err := m.LockMutation(ctx)
+	if err != nil {
+		return CheckResult{}, err
+	}
+	defer release()
 	s, err := m.Get(id)
 	if err != nil {
 		return CheckResult{}, err
@@ -267,7 +273,7 @@ func (m *Manager) Check(ctx context.Context, id string) (CheckResult, error) {
 	installed := m.installedVersions()
 	for _, e := range out.Entries {
 		cur, ok := installed[e.Key]
-		if !ok {
+		if !ok || (e.Kind != "" && wickplugin.NormalizeKind(e.Kind) != cur[0]) {
 			continue
 		}
 		avail := ""
@@ -325,6 +331,11 @@ func (m *Manager) InstallMarketplaceSource(ctx context.Context, id, key, kind, a
 }
 
 func (m *Manager) installFromSource(ctx context.Context, id, key, actor, requiredKind string, pf connplugin.ProgressFunc) (Installed, error) {
+	ctx, release, err := m.LockMutation(ctx)
+	if err != nil {
+		return Installed{}, err
+	}
+	defer release()
 	s, err := m.Get(id)
 	if err != nil {
 		return Installed{}, err
@@ -345,7 +356,10 @@ func (m *Manager) installFromSource(ctx context.Context, id, key, actor, require
 	if requiredKind != "" {
 		entry.Kind = requiredKind
 	}
-	from := m.installedVersions()[key][1]
+	from, err := m.checkInstallKind(entry)
+	if err != nil {
+		return Installed{}, err
+	}
 	opts := m.Install
 	opts.Progress = pf
 	in, err := m.Client.InstallEntry(ctx, s, *entry, opts)
@@ -373,6 +387,11 @@ func (m *Manager) InstallFromIndex(ctx context.Context, indexURL, key, wantKind,
 
 // InstallFromIndexProgress uses the same verification and lifecycle hooks with optional progress.
 func (m *Manager) InstallFromIndexProgress(ctx context.Context, indexURL, key, wantKind, actor string, pf connplugin.ProgressFunc) (Installed, error) {
+	ctx, release, err := m.LockMutation(ctx)
+	if err != nil {
+		return Installed{}, err
+	}
+	defer release()
 	res, err := m.Client.Fetch(ctx, &entity.PluginSource{Type: TypeURL, URL: indexURL}, "")
 	if err != nil {
 		return Installed{}, err
@@ -391,7 +410,10 @@ func (m *Manager) InstallFromIndexProgress(ctx context.Context, indexURL, key, w
 		// The official catalog predates "kind"; the manifest must match.
 		entry.Kind = wantKind
 	}
-	from := m.installedVersions()[key][1]
+	from, err := m.checkInstallKind(entry)
+	if err != nil {
+		return Installed{}, err
+	}
 	opts := m.Install
 	if pf != nil {
 		opts.Progress = pf
@@ -411,6 +433,11 @@ func (m *Manager) InstallFromIndexProgress(ctx context.Context, indexURL, key, w
 
 // Update reinstalls key from the source it came from.
 func (m *Manager) Update(ctx context.Context, key, actor string, pf connplugin.ProgressFunc) (Installed, error) {
+	ctx, release, err := m.LockMutation(ctx)
+	if err != nil {
+		return Installed{}, err
+	}
+	defer release()
 	var st entity.PluginState
 	if err := m.DB.Where("key = ?", key).First(&st).Error; err != nil || st.SourceID == "" {
 		return Installed{}, fmt.Errorf("%q was not installed from a source", key)
@@ -420,6 +447,11 @@ func (m *Manager) Update(ctx context.Context, key, actor string, pf connplugin.P
 
 // Upload installs an uploaded zip (admin). No source, so no updates.
 func (m *Manager) Upload(ctx context.Context, zipPath, actor string) (Installed, error) {
+	ctx, release, err := m.LockMutation(ctx)
+	if err != nil {
+		return Installed{}, err
+	}
+	defer release()
 	in, err := InstallZip(zipPath, m.Install)
 	if err != nil {
 		m.audit(entity.PluginAudit{Actor: actor, Action: "upload.fail", Detail: err.Error()})

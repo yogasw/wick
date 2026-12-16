@@ -333,6 +333,13 @@ func (h *PluginsHandler) apiInstall(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown plugin kind", http.StatusBadRequest)
 		return
 	}
+	ctx, release, err := h.lockMarketplace(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusRequestTimeout)
+		return
+	}
+	defer release()
+	r = r.WithContext(ctx)
 	kind := wickplugin.NormalizeKind(req.Kind)
 	if h.sources != nil && h.sources.Sources != nil {
 		h.installOfficial(w, r, req.Name, kind)
@@ -342,7 +349,6 @@ func (h *PluginsHandler) apiInstall(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "plugin source manager unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	ctx := r.Context()
 	avail, url, err := h.registry.Resolve(ctx, req.Name, "")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -373,6 +379,13 @@ func (h *PluginsHandler) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown plugin kind", http.StatusBadRequest)
 		return
 	}
+	ctx, release, err := h.lockMarketplace(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusRequestTimeout)
+		return
+	}
+	defer release()
+	r = r.WithContext(ctx)
 	if st, ok := h.store.Get(k); ok {
 		if kind == "" {
 			kind = stateKind(st)
@@ -394,7 +407,6 @@ func (h *PluginsHandler) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "plugin source manager unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	ctx := r.Context()
 	avail, url, err := h.registry.Resolve(ctx, k, "")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -407,8 +419,6 @@ func (h *PluginsHandler) apiUpdate(w http.ResponseWriter, r *http.Request) {
 // lifecycle hooks. The state table still has a key-only primary key, so refuse
 // conflicting installed kinds instead of overwriting another plugin's state.
 func (h *PluginsHandler) installOfficial(w http.ResponseWriter, r *http.Request, key, kind string) {
-	h.marketplaceMu.Lock()
-	defer h.marketplaceMu.Unlock()
 	if err := h.checkMarketplaceTarget(key, kind, false); err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return

@@ -41,11 +41,11 @@ func (h *PluginsHandler) MarketplaceUpdate(ctx context.Context, key, kind, versi
 	if h.sources == nil || h.sources.Sources == nil {
 		return nil, fmt.Errorf("plugin source manager unavailable")
 	}
-	h.marketplaceMu.Lock()
-	defer h.marketplaceMu.Unlock()
-	if err := ctx.Err(); err != nil {
+	ctx, release, err := h.lockMarketplace(ctx)
+	if err != nil {
 		return nil, err
 	}
+	defer release()
 	_, found, err := h.findInstalledPlugin(key, kind, version)
 	if err != nil {
 		return nil, err
@@ -100,11 +100,11 @@ func (h *PluginsHandler) findInstalledPlugin(key, want, version string) (string,
 }
 
 func (h *PluginsHandler) uninstallPlugin(ctx context.Context, key, want, version string) (any, error) {
-	h.marketplaceMu.Lock()
-	defer h.marketplaceMu.Unlock()
-	if err := ctx.Err(); err != nil {
+	ctx, release, err := h.lockMarketplace(ctx)
+	if err != nil {
 		return nil, err
 	}
+	defer release()
 	kind, found, err := h.findInstalledPlugin(key, want, version)
 	if err != nil {
 		return nil, err

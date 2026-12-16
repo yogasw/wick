@@ -54,18 +54,16 @@ func (h *PluginsHandler) MarketplaceInstall(ctx context.Context, key, kind, sour
 	if h.sources == nil || h.sources.Sources == nil {
 		return nil, fmt.Errorf("plugin source manager unavailable")
 	}
-	// Serialize this check and install with the Admin Marketplace install/update.
-	h.marketplaceMu.Lock()
-	defer h.marketplaceMu.Unlock()
-	if err := ctx.Err(); err != nil {
+	ctx, release, err := h.lockMarketplace(ctx)
+	if err != nil {
 		return nil, err
 	}
+	defer release()
 	if err := h.checkMarketplaceTarget(key, kind, true); err != nil {
 		return nil, err
 	}
 	installer := h.sources.Sources
 	var in source.Installed
-	var err error
 	if sourceID != "" && sourceID != "official" {
 		in, err = installer.InstallMarketplaceSource(ctx, sourceID, key, kind, u.Email)
 	} else {
@@ -75,6 +73,20 @@ func (h *PluginsHandler) MarketplaceInstall(ctx context.Context, key, kind, sour
 		return nil, err
 	}
 	return map[string]any{"ok": true, "installed": in.Key, "kind": in.Kind, "version": in.Version}, nil
+}
+
+// The source manager is also used by GitHub/URL endpoints and its background
+// poller. The fallback lock only serves legacy runtimes without plugin sources.
+func (h *PluginsHandler) lockMarketplace(ctx context.Context) (context.Context, func(), error) {
+	if h.sources != nil && h.sources.Sources != nil {
+		return h.sources.Sources.LockMutation(ctx)
+	}
+	h.marketplaceMu.Lock()
+	if err := ctx.Err(); err != nil {
+		h.marketplaceMu.Unlock()
+		return ctx, nil, err
+	}
+	return ctx, h.marketplaceMu.Unlock, nil
 }
 
 var errMarketplaceKindConflict = errors.New("another plugin kind already uses this key")

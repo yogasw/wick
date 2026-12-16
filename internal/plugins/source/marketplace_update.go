@@ -12,6 +12,11 @@ import (
 // UpdateMarketplace uses the recorded source and verifies the exact selected
 // archive. It never changes origin or installs a same/older release.
 func (m *Manager) UpdateMarketplace(ctx context.Context, officialURL, sourceID, key, kind, current, actor string) (Installed, error) {
+	ctx, release, err := m.LockMutation(ctx)
+	if err != nil {
+		return Installed{}, err
+	}
+	defer release()
 	entries, src, err := m.marketplaceUpdateEntries(ctx, officialURL, sourceID)
 	if err != nil {
 		return Installed{}, err
@@ -32,6 +37,9 @@ func (m *Manager) UpdateMarketplace(ctx context.Context, officialURL, sourceID, 
 		return Installed{}, fmt.Errorf("no newer compatible %s release for %q", kind, key)
 	}
 	next.Kind = kind
+	if _, err := m.checkInstallKind(&next); err != nil {
+		return Installed{}, err
+	}
 	in, err := m.Client.InstallEntry(ctx, src, next, m.Install)
 	if err != nil {
 		m.audit(entity.PluginAudit{Actor: actor, Action: "install.fail", SourceID: sourceID, Key: key, FromVersion: current, ToVersion: next.Version, Detail: err.Error()})
