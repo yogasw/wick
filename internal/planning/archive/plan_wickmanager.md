@@ -68,6 +68,13 @@ App = variable global (Owner=""). Variable lintas (encryption_key, session_secre
 
 Catatan: variable app-level **ngak** punya tag system — beda dari job/connector/tool. Admin-only buat semua op-nya ngikutin pattern UI dashboard `/admin/variables`.
 
+### wick_manager_plugin_*
+
+| MCP tool | User boleh? | Admin boleh? | Gate | Catatan |
+|----------|:-----------:|:------------:|------|---------|
+| `wick_manager_plugin_list` | ❌ | ✅ | `admin` | Official catalog, enabled Marketplace sources, installed state and host compatibility for all plugin kinds. |
+| `wick_manager_plugin_install` | ❌ | ✅ | `admin` + destructive op | Only a published, uninstalled package from the Marketplace. No URL, upload, update or GitHub publish. |
+
 ### wick_manager_job_*
 
 | MCP tool | User boleh? | Admin boleh? | Gate | Catatan |

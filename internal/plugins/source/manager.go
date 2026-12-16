@@ -315,19 +315,35 @@ func (m *Manager) claimInstalled(s *entity.PluginSource, key string, cur [2]stri
 // InstallFromSource installs (or updates) key from source id, records its
 // state and audit row, then runs OnInstalled.
 func (m *Manager) InstallFromSource(ctx context.Context, id, key, actor string, pf connplugin.ProgressFunc) (Installed, error) {
+	return m.installFromSource(ctx, id, key, actor, "", pf)
+}
+
+// InstallMarketplaceSource installs a release by the kind shown in the enabled
+// source's cached Marketplace catalog, without accepting an external URL.
+func (m *Manager) InstallMarketplaceSource(ctx context.Context, id, key, kind, actor string) (Installed, error) {
+	return m.installFromSource(ctx, id, key, actor, kind, nil)
+}
+
+func (m *Manager) installFromSource(ctx context.Context, id, key, actor, requiredKind string, pf connplugin.ProgressFunc) (Installed, error) {
 	s, err := m.Get(id)
 	if err != nil {
 		return Installed{}, err
 	}
+	if requiredKind != "" && !s.Enabled {
+		return Installed{}, fmt.Errorf("plugin source is disabled")
+	}
 	var entry *Entry
 	for _, e := range Entries(s) {
-		if e.Key == key {
+		if e.Key == key && (requiredKind == "" || wickplugin.NormalizeKind(e.Kind) == requiredKind) {
 			e := e
 			entry = &e
 		}
 	}
 	if entry == nil {
 		return Installed{}, fmt.Errorf("%q is not offered by source %s (run Check now)", key, s.Name)
+	}
+	if requiredKind != "" {
+		entry.Kind = requiredKind
 	}
 	from := m.installedVersions()[key][1]
 	opts := m.Install
