@@ -73,9 +73,9 @@ Catatan: variable app-level **ngak** punya tag system — beda dari job/connecto
 | MCP tool | User boleh? | Admin boleh? | Gate | Catatan |
 |----------|:-----------:|:------------:|------|---------|
 | `wick_manager_plugin_list` | ❌ | ✅ | `admin` | Official catalog, enabled Marketplace sources, installed state and host compatibility for all plugin kinds. |
-| `wick_manager_plugin_install` | ❌ | ✅ | `admin` + destructive op | Only a published, uninstalled package from the Marketplace. No URL, upload, update or GitHub publish. |
-| `wick_manager_plugin_update` | ❌ | ✅ | `admin` + destructive op | Newer compatible release from the installed package's recorded source; exact installed version required. |
-| `wick_manager_plugin_uninstall` | ❌ | ✅ | `admin` + destructive op | Unload and remove the exact installed version; configuration is retained. |
+| `wick_manager_plugin_install` | ❌ | ✅ | `admin` + destructive op | Only an uninstalled Marketplace package. Accepts an optional exact release version. No URL, upload or GitHub publish. |
+| `wick_manager_plugin_update` | ❌ | ✅ | `admin` + destructive op | Newer compatible release from the recorded source by default, or an explicit destination version. |
+| `wick_manager_plugin_uninstall` | ❌ | ✅ | `admin` + destructive op | Unload and remove the currently installed key and kind, retaining configuration. |
 
 ### wick_manager_job_*
 

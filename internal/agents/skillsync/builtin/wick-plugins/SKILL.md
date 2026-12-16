@@ -77,14 +77,19 @@ You can install without the catalog too:
   available releases, and host compatibility for connector, tool, job and
   service plugins. Check `releases` for `installed_version`, `release_version`,
   `status`, `can_install` and `can_update`.
-- `wick_manager_plugin_install` takes the exact `key` and `kind` from the
-  catalog. Pass `source_id` for a configured source. Confirm the target with the admin first: this installs native code
-  for the server, not a personal tool. It rejects an already installed plugin
-  instead of updating it. Check the list again after installation.
-- `wick_manager_plugin_update` upgrades a package from its recorded source;
-  `wick_manager_plugin_uninstall` unloads and removes it while keeping configuration.
-  Both take exact `key`, `kind`, and `installed_version` from the list, and
-  require admin approval. Re-list after a mutation.
+- `wick_manager_plugin_install` takes `key` and `kind` and rejects an already
+  installed package. Pass `source_id` for a configured source and optionally
+  `version` for an exact published release. Otherwise it selects the newest
+  compatible release the catalog offers.
+- `wick_manager_plugin_update` takes `key` and `kind`, and selects a newer
+  compatible release from the recorded source. Pass the exact destination
+  `version` to pin a release or intentionally roll back. Unordered version
+  labels require an explicit selection. If an exact version is unavailable,
+  nothing is changed. GitHub sources can resolve older tags; a URL index can
+  only provide versions it lists.
+- `wick_manager_plugin_uninstall` takes only `key` and `kind`. It unloads and
+  removes the package currently installed and retains its configuration.
+  Confirm the target with the admin before any mutation, then re-list.
 - These operations use the same Marketplace installers as Admin → Plugins.
   They do not publish a GitHub release, accept URLs or files, or configure an
   installed connector. Job plugins may require a restart to begin running.

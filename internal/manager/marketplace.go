@@ -8,7 +8,6 @@ import (
 
 	connplugin "github.com/yogasw/wick/internal/connectors/plugin"
 	"github.com/yogasw/wick/internal/login"
-	"github.com/yogasw/wick/internal/plugins/source"
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 )
 
@@ -40,7 +39,7 @@ func (h *PluginsHandler) MarketplaceCatalog(ctx context.Context) (any, error) {
 // MarketplaceInstall installs an uninstalled release from the official registry
 // or an enabled, admin-configured Marketplace source.
 // It never accepts an external URL and does not update or republish a plugin.
-func (h *PluginsHandler) MarketplaceInstall(ctx context.Context, key, kind, sourceID string) (any, error) {
+func (h *PluginsHandler) MarketplaceInstall(ctx context.Context, key, kind, sourceID, version string) (any, error) {
 	u := login.GetUser(ctx)
 	if u == nil || !u.IsAdmin() {
 		return nil, fmt.Errorf("marketplace administration requires an admin")
@@ -62,13 +61,10 @@ func (h *PluginsHandler) MarketplaceInstall(ctx context.Context, key, kind, sour
 	if err := h.checkMarketplaceTarget(key, kind, true); err != nil {
 		return nil, err
 	}
-	installer := h.sources.Sources
-	var in source.Installed
-	if sourceID != "" && sourceID != "official" {
-		in, err = installer.InstallMarketplaceSource(ctx, sourceID, key, kind, u.Email)
-	} else {
-		in, err = installer.InstallFromIndex(ctx, h.registry.URL(), key, kind, u.Email)
+	if sourceID == "official" {
+		sourceID = ""
 	}
+	in, err := h.sources.Sources.InstallMarketplaceRelease(ctx, h.registry.URL(), sourceID, key, kind, version, "", u.Email)
 	if err != nil {
 		return nil, err
 	}

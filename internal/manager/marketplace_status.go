@@ -52,6 +52,8 @@ func (h *PluginsHandler) marketplaceReleases(c marketplaceCatalog) []marketplace
 			r.Status = "different_source"
 		} else if r.ArchOK && connplugin.VersionStrictlyNewer(r.ReleaseVersion, p.Version) {
 			r.Status, r.CanUpdate = "update_available", true
+		} else if r.ArchOK && r.ReleaseVersion != p.Version && !connplugin.ComparableVersions(r.ReleaseVersion, p.Version) {
+			r.Status = "version_unordered"
 		}
 	}
 	return rows

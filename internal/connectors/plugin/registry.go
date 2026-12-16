@@ -63,7 +63,8 @@ type Available struct {
 }
 
 // UnmarshalJSON supports both the legacy string asset and the current object
-// carrying a URL and verification metadata (consumed by the source installer).
+// carrying a URL and verification metadata. This listing uses only the URL;
+// the installer reads the original index and verifies its asset metadata.
 func (a *Available) UnmarshalJSON(raw []byte) error {
 	type fields Available
 	data := struct {
@@ -106,6 +107,11 @@ func VersionNewer(a, b string) bool {
 	return a != b && a != ""
 }
 
+// ComparableVersions reports whether both release labels have a semver ordering.
+func ComparableVersions(a, b string) bool {
+	return semver.IsValid("v"+strings.TrimPrefix(a, "v")) && semver.IsValid("v"+strings.TrimPrefix(b, "v"))
+}
+
 // VersionStrictlyNewer only permits a verified semver upgrade, not an
 // unordered version label that the UI might still show as an update hint.
 func VersionStrictlyNewer(a, b string) bool {
@@ -114,7 +120,8 @@ func VersionStrictlyNewer(a, b string) bool {
 }
 
 const (
-	defaultCatalogURL     = "https://raw.githubusercontent.com/yogasw/wick/master/plugins/plugins.json"
+	// DefaultCatalogURL is the official Wick Marketplace index.
+	DefaultCatalogURL     = "https://raw.githubusercontent.com/yogasw/wick/master/plugins/plugins.json"
 	defaultCatalogTTL     = 15 * time.Minute
 	catalogRequestTimeout = 20 * time.Second
 )
@@ -127,7 +134,7 @@ const (
 func DefaultRegistry() *Catalog {
 	url := os.Getenv("WICK_PLUGIN_CATALOG")
 	if url == "" {
-		url = defaultCatalogURL
+		url = DefaultCatalogURL
 	}
 	return &Catalog{
 		url: url,

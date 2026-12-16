@@ -17,7 +17,7 @@ var (
 	errPluginBuiltin = errors.New("built-in, not a plugin: it cannot be uninstalled")
 )
 
-func marketplaceTarget(ctx context.Context, key, kind, version string) error {
+func marketplaceTarget(ctx context.Context, key, kind string) error {
 	if u := login.GetUser(ctx); u == nil || !u.IsAdmin() {
 		return fmt.Errorf("marketplace administration requires an admin")
 	}
@@ -27,15 +27,12 @@ func marketplaceTarget(ctx context.Context, key, kind, version string) error {
 	if !slices.Contains(wickplugin.Kinds, kind) {
 		return fmt.Errorf("unknown plugin kind %q", kind)
 	}
-	if version == "" {
-		return fmt.Errorf("installed_version is required; list plugins first")
-	}
 	return nil
 }
 
-// MarketplaceUpdate upgrades an installed plugin only from its recorded source.
+// MarketplaceUpdate selects a newer release or an explicit version from the installed plugin's recorded source.
 func (h *PluginsHandler) MarketplaceUpdate(ctx context.Context, key, kind, version string) (any, error) {
-	if err := marketplaceTarget(ctx, key, kind, version); err != nil {
+	if err := marketplaceTarget(ctx, key, kind); err != nil {
 		return nil, err
 	}
 	if h.sources == nil || h.sources.Sources == nil {
@@ -46,31 +43,34 @@ func (h *PluginsHandler) MarketplaceUpdate(ctx context.Context, key, kind, versi
 		return nil, err
 	}
 	defer release()
-	_, found, err := h.findInstalledPlugin(key, kind, version)
+	_, found, err := h.findInstalledPlugin(key, kind)
 	if err != nil {
 		return nil, err
+	}
+	if version == "" && found.Manifest.Version == "" {
+		return nil, fmt.Errorf("installed version is unknown; select an exact release")
 	}
 	st, ok := h.store.Get(key)
 	if !ok || stateKind(st) != kind || (st.SourceID == "" && st.Origin != connplugin.OriginOfficial) {
 		return nil, fmt.Errorf("plugin has no recorded Marketplace source")
 	}
-	in, err := h.sources.Sources.UpdateMarketplace(ctx, h.registry.URL(), st.SourceID, key, kind, found.Manifest.Version, login.GetUser(ctx).Email)
+	in, err := h.sources.Sources.InstallMarketplaceRelease(ctx, h.registry.URL(), st.SourceID, key, kind, version, found.Manifest.Version, login.GetUser(ctx).Email)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"ok": true, "updated": in.Key, "kind": in.Kind, "previous_version": version, "version": in.Version}, nil
+	return map[string]any{"ok": true, "updated": in.Key, "kind": in.Kind, "previous_version": found.Manifest.Version, "version": in.Version}, nil
 }
 
-// MarketplaceUninstall removes a named package with a matching installed version,
+// MarketplaceUninstall removes the currently installed package of the given key and kind,
 // stopping its runtime and retaining configuration for a reinstall.
-func (h *PluginsHandler) MarketplaceUninstall(ctx context.Context, key, kind, version string) (any, error) {
-	if err := marketplaceTarget(ctx, key, kind, version); err != nil {
+func (h *PluginsHandler) MarketplaceUninstall(ctx context.Context, key, kind string) (any, error) {
+	if err := marketplaceTarget(ctx, key, kind); err != nil {
 		return nil, err
 	}
-	return h.uninstallPlugin(ctx, key, kind, version)
+	return h.uninstallPlugin(ctx, key, kind)
 }
 
-func (h *PluginsHandler) findInstalledPlugin(key, want, version string) (string, connplugin.Found, error) {
+func (h *PluginsHandler) findInstalledPlugin(key, want string) (string, connplugin.Found, error) {
 	for _, kind := range wickplugin.Kinds {
 		if want != "" && want != kind {
 			continue
@@ -87,9 +87,6 @@ func (h *PluginsHandler) findInstalledPlugin(key, want, version string) (string,
 			if f.Key != key {
 				continue
 			}
-			if version != "" && f.Manifest.Version != version {
-				return "", connplugin.Found{}, fmt.Errorf("installed version changed to %q; list plugins again", f.Manifest.Version)
-			}
 			return kind, f, nil
 		}
 	}
@@ -99,13 +96,13 @@ func (h *PluginsHandler) findInstalledPlugin(key, want, version string) (string,
 	return "", connplugin.Found{}, errPluginAbsent
 }
 
-func (h *PluginsHandler) uninstallPlugin(ctx context.Context, key, want, version string) (any, error) {
+func (h *PluginsHandler) uninstallPlugin(ctx context.Context, key, want string) (any, error) {
 	ctx, release, err := h.lockMarketplace(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	kind, found, err := h.findInstalledPlugin(key, want, version)
+	kind, found, err := h.findInstalledPlugin(key, want)
 	if err != nil {
 		return nil, err
 	}

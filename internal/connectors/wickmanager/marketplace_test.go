@@ -19,9 +19,9 @@ func (s *marketplaceStub) MarketplaceCatalog(context.Context) (any, error) {
 	return "catalog", nil
 }
 
-func (s *marketplaceStub) MarketplaceInstall(ctx context.Context, key, kind, sourceID string) (any, error) {
+func (s *marketplaceStub) MarketplaceInstall(ctx context.Context, key, kind, sourceID, version string) (any, error) {
 	s.called++
-	return login.GetUser(ctx).ID + ":" + kind + ":" + key + ":" + sourceID, nil
+	return login.GetUser(ctx).ID + ":" + kind + ":" + key + ":" + sourceID + ":" + version, nil
 }
 
 func (s *marketplaceStub) MarketplaceUpdate(_ context.Context, key, kind, version string) (any, error) {
@@ -29,9 +29,9 @@ func (s *marketplaceStub) MarketplaceUpdate(_ context.Context, key, kind, versio
 	return "update:" + kind + ":" + key + ":" + version, nil
 }
 
-func (s *marketplaceStub) MarketplaceUninstall(_ context.Context, key, kind, version string) (any, error) {
+func (s *marketplaceStub) MarketplaceUninstall(_ context.Context, key, kind string) (any, error) {
 	s.called++
-	return "uninstall:" + kind + ":" + key + ":" + version, nil
+	return "uninstall:" + kind + ":" + key, nil
 }
 
 func TestMarketplaceOperations(t *testing.T) {
@@ -67,15 +67,14 @@ func TestMarketplaceOperations(t *testing.T) {
 		t.Fatalf("catalog: %v, %v", got, err)
 	}
 	for _, kind := range []string{"connector", "tool", "job", "service"} {
-		if got, err := install.Execute(peopleCtx(admin, map[string]string{"key": "slack", "kind": kind, "source_id": "source-1"})); err != nil || got != "admin:"+kind+":slack:source-1" {
+		if got, err := install.Execute(peopleCtx(admin, map[string]string{"key": "slack", "kind": kind, "source_id": "source-1", "version": "1.0.0"})); err != nil || got != "admin:"+kind+":slack:source-1:1.0.0" {
 			t.Fatalf("%s install: %v, %v", kind, got, err)
 		}
 	}
-	for name, op := range map[string]connector.Operation{"update": update, "uninstall": uninstall} {
-		args := map[string]string{"key": "slack", "kind": "connector", "installed_version": "1.0.0"}
-		if got, err := op.Execute(peopleCtx(admin, args)); err != nil || got != name+":connector:slack:1.0.0" {
-			t.Fatalf("%s: %v, %v", name, got, err)
-		}
+	if got, err := update.Execute(peopleCtx(admin, map[string]string{"key": "slack", "kind": "connector", "version": "1.0.0"})); err != nil || got != "update:connector:slack:1.0.0" {
+		t.Fatalf("update: %v, %v", got, err)
 	}
-
+	if got, err := uninstall.Execute(peopleCtx(admin, input)); err != nil || got != "uninstall:connector:slack" {
+		t.Fatalf("uninstall: %v, %v", got, err)
+	}
 }

@@ -38,7 +38,7 @@ func TestMarketplaceInstallRejectsInvalidOrInstalled(t *testing.T) {
 		{ctx, "slack", "connector", "already installed"},
 		{ctx, "slack", "tool", "another plugin kind"},
 	} {
-		if _, err := h.MarketplaceInstall(tc.ctx, tc.key, tc.kind, ""); err == nil || !strings.Contains(err.Error(), tc.error) {
+		if _, err := h.MarketplaceInstall(tc.ctx, tc.key, tc.kind, "", ""); err == nil || !strings.Contains(err.Error(), tc.error) {
 			t.Errorf("%s (%s): error = %v, want %q", tc.key, tc.kind, err, tc.error)
 		}
 	}
@@ -82,7 +82,7 @@ func TestMarketplaceListUsesAllKindsAndSeparatesInstalled(t *testing.T) {
 	if len(got.SourceAvailable) != 1 || got.SourceAvailable[0].SourceID != "configured" {
 		t.Fatalf("configured source entries: %+v", got.SourceAvailable)
 	}
-	if _, err := h.MarketplaceInstall(ctx, "configured-slack", "tool", "configured"); err == nil || !strings.Contains(err.Error(), "not offered") {
+	if _, err := h.MarketplaceInstall(ctx, "configured-slack", "tool", "configured", ""); err == nil || !strings.Contains(err.Error(), "not offered") {
 		t.Fatalf("wrong configured-source kind: %v", err)
 	}
 
@@ -103,13 +103,21 @@ func TestMarketplaceLifecycleWithPublishedConnector(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	mux.HandleFunc("/plugins.json", func(w http.ResponseWriter, _ *http.Request) {
-		i := advertised.Load()
-		_ = json.NewEncoder(w).Encode([]map[string]any{{
-			"key": "slack", "kind": "connector", "version": versions[i],
-			"assets": map[string]any{source.HostOSArch(): map[string]string{
-				"url": fmt.Sprintf("%s/slack/%d", srv.URL, i), "zip_sha256": fmt.Sprintf("%x", sha256.Sum256(archives[i])),
-			}},
-		}})
+		current := advertised.Load()
+		ids := []int32{current}
+		if current > 1 {
+			ids = []int32{0, 1}
+		}
+		rows := []map[string]any{}
+		for _, i := range ids {
+			rows = append(rows, map[string]any{
+				"key": "slack", "kind": "connector", "version": versions[i],
+				"assets": map[string]any{source.HostOSArch(): map[string]string{
+					"url": fmt.Sprintf("%s/slack/%d", srv.URL, i), "zip_sha256": fmt.Sprintf("%x", sha256.Sum256(archives[i])),
+				}},
+			})
+		}
+		_ = json.NewEncoder(w).Encode(rows)
 	})
 	for i, archive := range archives {
 		mux.HandleFunc(fmt.Sprintf("/slack/%d", i), func(w http.ResponseWriter, _ *http.Request) {
@@ -120,7 +128,7 @@ func TestMarketplaceLifecycleWithPublishedConnector(t *testing.T) {
 	h := NewPluginsHandler(sh.Sources.DB).SetSources(sh)
 	ctx := login.WithUser(context.Background(), &entity.User{ID: "admin", Email: "admin@example.test", Role: entity.RoleAdmin, Approved: true}, nil)
 
-	out, err := h.MarketplaceInstall(ctx, "slack", "connector", "")
+	out, err := h.MarketplaceInstall(ctx, "slack", "connector", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,10 +140,10 @@ func TestMarketplaceLifecycleWithPublishedConnector(t *testing.T) {
 	if !ok || st.Origin != connplugin.OriginOfficial {
 		t.Fatalf("plugin origin: %+v", st)
 	}
-	if _, err := h.MarketplaceInstall(ctx, "slack", "connector", ""); err == nil || !strings.Contains(err.Error(), "already installed") {
+	if _, err := h.MarketplaceInstall(ctx, "slack", "connector", "", ""); err == nil || !strings.Contains(err.Error(), "already installed") {
 		t.Fatalf("second install: %v", err)
 	}
-	if _, err := h.MarketplaceUpdate(ctx, "slack", "connector", first); err == nil || !strings.Contains(err.Error(), "no newer") {
+	if _, err := h.MarketplaceUpdate(ctx, "slack", "connector", ""); err == nil || !strings.Contains(err.Error(), "no newer") {
 		t.Fatalf("updating to same version: %v", err)
 	}
 	advertised.Store(1)
@@ -149,14 +157,14 @@ func TestMarketplaceLifecycleWithPublishedConnector(t *testing.T) {
 		releases[0].InstalledVersion != first || releases[0].ReleaseVersion != next {
 		t.Fatalf("expected an update in catalog: %+v", releases)
 	}
-	out, err = h.MarketplaceUpdate(ctx, "slack", "connector", first)
+	out, err = h.MarketplaceUpdate(ctx, "slack", "connector", "")
 	if err != nil || out.(map[string]any)["version"] != next {
 		t.Fatalf("update: %+v %v", out, err)
 	}
-	if _, err := h.MarketplaceUninstall(ctx, "slack", "connector", first); err == nil || !strings.Contains(err.Error(), "version changed") {
-		t.Fatalf("stale uninstall: %v", err)
+	if _, err := h.MarketplaceUpdate(ctx, "slack", "connector", "8.0.0"); err == nil || !strings.Contains(err.Error(), "not available") {
+		t.Fatalf("missing explicit version was not refused: %v", err)
 	}
-	if _, err := h.MarketplaceUninstall(ctx, "slack", "connector", next); err != nil {
+	if _, err := h.MarketplaceUninstall(ctx, "slack", "connector"); err != nil {
 		t.Fatal(err)
 	}
 	out, err = h.MarketplaceCatalog(ctx)
@@ -166,6 +174,19 @@ func TestMarketplaceLifecycleWithPublishedConnector(t *testing.T) {
 	releases = out.(marketplaceCatalog).Releases
 	if len(releases) != 1 || !releases[0].CanInstall || releases[0].CanUpdate {
 		t.Fatalf("expected installable after uninstall: %+v", releases)
+	}
+	advertised.Store(2)
+	out, err = h.MarketplaceInstall(ctx, "slack", "connector", "", "v"+first)
+	if err != nil || out.(map[string]any)["version"] != first {
+		t.Fatalf("pin older release at install: %+v %v", out, err)
+	}
+	out, err = h.MarketplaceUpdate(ctx, "slack", "connector", next)
+	if err != nil || out.(map[string]any)["version"] != next {
+		t.Fatalf("pin release at update: %+v %v", out, err)
+	}
+	out, err = h.MarketplaceUpdate(ctx, "slack", "connector", first)
+	if err != nil || out.(map[string]any)["version"] != first {
+		t.Fatalf("explicit rollback: %+v %v", out, err)
 	}
 }
 
@@ -251,7 +272,7 @@ func TestConcurrentMarketplaceAndSourceInstallCannotOverwriteKind(t *testing.T) 
 	ctx := login.WithUser(context.Background(), &entity.User{ID: "admin", Email: "admin@example.test", Role: entity.RoleAdmin, Approved: true}, nil)
 	done := make(chan error, 1)
 	go func() {
-		_, err := h.MarketplaceInstall(ctx, "slack", "connector", "")
+		_, err := h.MarketplaceInstall(ctx, "slack", "connector", "", "")
 		done <- err
 	}()
 	select {

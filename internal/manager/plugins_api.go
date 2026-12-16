@@ -572,7 +572,7 @@ func (h *PluginsHandler) apiRemove(w http.ResponseWriter, r *http.Request) {
 	if want != "" {
 		want = wickplugin.NormalizeKind(want)
 	}
-	out, err := h.uninstallPlugin(r.Context(), key, want, "")
+	out, err := h.uninstallPlugin(r.Context(), key, want)
 	switch {
 	case errors.Is(err, errPluginBuiltin):
 		http.Error(w, err.Error(), http.StatusConflict)
