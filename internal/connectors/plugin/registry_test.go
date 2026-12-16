@@ -123,3 +123,17 @@ func TestCatalogAllKinds(t *testing.T) {
 		t.Fatal("catalog not invalidated")
 	}
 }
+
+func TestCatalogParsesReleaseAssetObjects(t *testing.T) {
+	rows, err := parseCatalogAll([]byte(`[{"key":"slack","kind":"connector","version":"1.2.3","assets":{
+		"linux/amd64":{"url":"https://example.com/slack.zip","zip_sha256":"fixture"},
+		"linux/arm64":"https://example.com/slack-arm.zip"
+	}}]`))
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("parse: %+v, %v", rows, err)
+	}
+	if rows[0].AssetFor("linux/amd64") != "https://example.com/slack.zip" ||
+		rows[0].AssetFor("linux/arm64") != "https://example.com/slack-arm.zip" {
+		t.Fatalf("release assets: %+v", rows[0].Assets)
+	}
+}

@@ -51,6 +51,8 @@ type Deps struct {
 	// People returns the Users / Tags / sign-up manage API behind the
 	// user_*, tag_* and signup_* ops. A func for the same reason as Usage.
 	People func() PeopleSource
+	// Marketplace shares the catalog and installer used by Admin → Plugins.
+	Marketplace func() MarketplaceSource
 	// AlertDoors lists the chat doors (instance keys) a user is linked on,
 	// shown by user_alerts_get. Optional.
 	AlertDoors func(ctx context.Context, userID string) []string

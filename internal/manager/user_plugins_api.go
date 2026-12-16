@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -196,6 +195,12 @@ func (h *PluginsHandler) apiUserInstall(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "install by catalog name only (for example team_office), not a path or URL", http.StatusBadRequest)
 		return
 	}
+	ctx, release, err := h.lockMarketplace(ctx)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusRequestTimeout)
+		return
+	}
+	defer release()
 	avail, url, err := h.userResolve(ctx, name)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -207,6 +212,9 @@ func (h *PluginsHandler) apiUserInstall(w http.ResponseWriter, r *http.Request) 
 	}
 	owners := h.toolOwners()
 	check := func(kind, key string) error {
+		if err := h.checkMarketplaceTarget(key, kind, false); err != nil {
+			return &userErr{http.StatusConflict, err.Error()}
+		}
 		if !admin && kind != wickplugin.KindTool {
 			return &userErr{http.StatusForbidden, "only tool plugins can be installed without an admin"}
 		}
@@ -265,6 +273,12 @@ func (h *PluginsHandler) apiUserRemove(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "key required", http.StatusBadRequest)
 		return
 	}
+	ctx, release, err := h.lockMarketplace(ctx)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusRequestTimeout)
+		return
+	}
+	defer release()
 	owner := h.toolOwners()["/tools/"+key]
 	if !user.IsAdmin() && (owner == "" || owner != user.ID) {
 		http.Error(w, "you can remove only tool plugins you installed yourself", http.StatusForbidden)
@@ -277,7 +291,7 @@ func (h *PluginsHandler) apiUserRemove(w http.ResponseWriter, r *http.Request) {
 		if h.unload != nil {
 			h.unload(ctx, wickplugin.KindTool, key)
 		}
-		if err := os.RemoveAll(filepath.Dir(f.BinaryPath)); err != nil {
+		if err := os.RemoveAll(f.Dir); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}

@@ -71,6 +71,29 @@ You can install without the catalog too:
 <app> plugin install https://example.com/foo-0.1.0-linux-arm64.zip
 ```
 
+### From an admin agent: Wick Manager Marketplace
+
+- `wick_manager_plugin_list` returns the official catalog, configured sources, installed packages,
+  available releases, and host compatibility for connector, tool, job and
+  service plugins. Check `releases` for `installed_version`, `release_version`,
+  `status`, `can_install` and `can_update`.
+- `wick_manager_plugin_install` takes `key` and `kind` and rejects an already
+  installed package. Pass `source_id` for a configured source and optionally
+  `version` for an exact published release. Otherwise it selects the newest
+  compatible release the catalog offers.
+- `wick_manager_plugin_update` takes `key` and `kind`, and selects a newer
+  compatible release from the recorded source. Pass the exact destination
+  `version` to pin a release or intentionally roll back. Unordered version
+  labels require an explicit selection. If an exact version is unavailable,
+  nothing is changed. GitHub sources can resolve older tags; a URL index can
+  only provide versions it lists.
+- `wick_manager_plugin_uninstall` takes only `key` and `kind`. It unloads and
+  removes the package currently installed and retains its configuration.
+  Confirm the target with the admin before any mutation, then re-list.
+- These operations use the same Marketplace installers as Admin → Plugins.
+  They do not publish a GitHub release, accept URLs or files, or configure an
+  installed connector. Job plugins may require a restart to begin running.
+
 ### From an agent: the Plugins connector
 
 When someone asks you to install or remove a TOOL plugin for themselves, use the `plugin_manager` connector (named **Plugins**; one fixed instance, nothing to set up) instead of the CLI. It acts as the person you act for, so no token is needed:

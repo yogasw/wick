@@ -221,7 +221,19 @@ type availableView struct {
 }
 
 func (h *PluginSourcesHandler) apiAvailable(w http.ResponseWriter, r *http.Request) {
-	list, _ := h.Sources.List()
+	out, err := h.listAvailable()
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"available": out, "is_admin": isAdmin(r)})
+}
+
+func (h *PluginSourcesHandler) listAvailable() ([]availableView, error) {
+	list, err := h.Sources.List()
+	if err != nil {
+		return nil, err
+	}
 	installed := installedVersions()
 	out := []availableView{}
 	// Installed plugins stay listed (installed_version set) so the
@@ -241,7 +253,7 @@ func (h *PluginSourcesHandler) apiAvailable(w http.ResponseWriter, r *http.Reque
 			out = append(out, v)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"available": out, "is_admin": isAdmin(r)})
+	return out, nil
 }
 
 func (h *PluginSourcesHandler) apiAudit(w http.ResponseWriter, r *http.Request) {
