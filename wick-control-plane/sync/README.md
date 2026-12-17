@@ -47,3 +47,10 @@ because ciphertext exists in R2. Wire authentication, quota/retention and
 revocation audit before enabling any public path.
 
 API reference: [Cloudflare R2 Workers API and conditional writes](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/).
+
+`manifest-index.mjs` is the private monotonic publication primitive. Its
+SQLite transaction checks the expected previous generation and key version.
+An exact retry is idempotent and a late publisher cannot move the head back.
+The verifier callback must obtain the grant and successful immutable-object
+receipt from trusted services. No such authority or public endpoint is
+configured by this module. Tests use a local SQLite transaction.
