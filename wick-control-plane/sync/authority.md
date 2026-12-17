@@ -66,8 +66,8 @@ The issuer also checks the returned decision exactly matches its intent
 and rechecks expiry and revocation atomically in the SQLite registry.
 
 The R2 store gets an opaque random grant and the digest. Verification returns
-only the canonical workspace, dataset, producer and generation (R2's path
-contract). The consumer cannot specify a workspace or path. Each grant
+only the canonical workspace, dataset, producer, generation and key version.
+The key version is validated for manifest publication, not used in the R2 path. The consumer cannot specify a workspace or path. Each grant
 is bound to one action and immutable object. Identical retries are allowed
 until expiry, which matches the storage layer's idempotent immutable PUTs.
 The grant is no substitute for authenticating a recipient or unwrapping a key.

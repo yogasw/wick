@@ -8,6 +8,10 @@ export class CiphertextService extends WorkerEntrypoint {
     return this.#store().put(grantReference, digest, ciphertext);
   }
 
+  async verifyStoredPut(ref, digest, size) {
+    return this.#store().verifyStoredPut(ref, digest, size);
+  }
+
   async get(grantReference, digest) {
     return this.#store().get(grantReference, digest);
   }

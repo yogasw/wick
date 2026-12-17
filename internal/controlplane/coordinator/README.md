@@ -15,8 +15,8 @@ quarantine, not an installed restore or a running Wick instance.
 2. Keep the returned `Prepared` ciphertext for any exact retry. Do not
    re-encrypt the same generation after an ambiguous response. The initial
    local implementation bounds input to 32 MiB and the encrypted object to
-   33 MiB; it does not persist the prepared buffer across restart. Larger
-   objects require the separate streaming stack and a verified transport.
+   33 MiB. The optional SQLite spool retains the exact ciphertext across a
+   restart; larger objects require the separate streaming stack and a verified transport.
 3. `Publish` requests a scoped private PUT grant, sends only the encrypted
    object, validates the digest/length receipt, then asks a trusted adapter
    for a compare-and-swap publication. A matching receipt is not proof of
@@ -29,6 +29,18 @@ quarantine, not an installed restore or a running Wick instance.
    not in browser/HTTP payloads or logs. The Go interfaces here specify the
    local bridge contract; they do not wire a real Cloudflare service binding
    or implement the registry policy. There is no production publisher.
+
+## Persistent retry (optional)
+
+Use `OpenSpool` with a separate protected SQLite database on persistent disk
+and FULL synchronous writes. `Save` admits one encrypted pending generation
+per stream, rejecting replacement, gaps and key-version downgrade. `Deliver`
+obtains fresh permission through the trusted backend. If the response is lost
+it retains the same digest and bytes; on confirmed success it drops bytes but
+keeps the generation fence. No restore of the spool from an older backup, no
+automatic retry scheduler, no provisioned quota and no authorization for
+publication are provided by this table. Bound provisioned streams and disk
+space in the runner; the remote manifest authority remains authoritative.
 
 ## Receive and quarantine
 

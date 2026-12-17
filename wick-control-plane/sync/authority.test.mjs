@@ -67,7 +67,7 @@ test("exact scoped capability is hashed, persists, and denies forged requests", 
   assert.equal(expiresAt, start + 30_000);
   const registry = restart();
   assert.deepEqual(await authorize(registry, grantReference), {
-    workspace: "work", dataset: "connectors", source_node: "node-a", generation: 5,
+    workspace: "work", dataset: "connectors", source_node: "node-a", generation: 5, key_version: 2,
   });
   const rows = db.prepare("SELECT * FROM snapshot_grants").all();
   assert.equal(rows.length, 1);

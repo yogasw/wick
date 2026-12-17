@@ -14,6 +14,7 @@ const HEX = "0123456789abcdef";
  *   dataset: string,
  *   source_node: string,
  *   generation: number,
+ *   key_version: number,
  * }>} AuthorizedScope
  *
  * @typedef {Readonly<{
@@ -78,6 +79,20 @@ export function createCiphertextStore({ bucket, authorize }) {
         throw new StorageError("storage_conflict");
       }
       return { digest, size: existing.byteLength, created: false };
+    },
+
+    async verifyStoredPut(grantReference, digest, byteLength) {
+      validateRequest(grantReference, digest);
+      validateSize(byteLength);
+      const request = Object.freeze({ action: "put", grantReference, digest, byteLength });
+      const scope = await authorize(request);
+      const key = await authorizeKey(() => scope, request);
+      const existing = await readVerified(bucket, key, digest);
+      if (!existing || existing.byteLength !== byteLength) return null;
+      const latest = await authorize(request);
+      if (!latest || !Number.isInteger(scope.key_version) || scope.key_version < 1 || scope.key_version > 0xffffffff || ["workspace", "dataset", "source_node", "generation", "key_version"]
+        .some((field) => scope[field] !== latest[field])) return null;
+      return { scope, digest, size: byteLength };
     },
 
     async get(grantReference, digest) {

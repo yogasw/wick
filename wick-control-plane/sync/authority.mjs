@@ -178,6 +178,7 @@ export function createGrantRegistry(storage, { now = Date.now } = {}) {
       return {
         workspace: row.workspace, dataset: row.dataset, source_node: row.source_node,
         generation: row.generation,
+        key_version: row.key_version,
       };
     });
   }

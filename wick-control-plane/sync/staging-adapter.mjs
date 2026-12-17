@@ -1,3 +1,4 @@
+import { scopedPublication } from "./staging-manifest.mjs";
 import { bytes, encode, verifyOwner } from "../worker/src/auth.mjs";
 import { MAX_CIPHERTEXT_BYTES } from "./ciphertext-store.mjs";
 
@@ -69,7 +70,7 @@ export function createStagingAdapter(env, { now = Date.now, owner = verifyOwner 
     return null;
   }
 
-  async function run(jwt, input, action, ciphertext) {
+  async function run(jwt, input, action, ciphertext, publish = false) {
     if (typeof jwt !== "string" || jwt.length > 16384 || !jwt) throw denied();
     const scope = allow(env, input);
     if (scope.action !== action ||
@@ -84,14 +85,18 @@ export function createStagingAdapter(env, { now = Date.now, owner = verifyOwner 
     const storage = env.CIPHERTEXT;
     if (typeof issuer?.issueSnapshot !== "function" || typeof issuer?.revokeGrant !== "function" ||
         typeof storage?.[action] !== "function") throw denied();
+    if (publish && !env.STAGING_MANIFESTS) throw denied();
     const key = await macKey(env, "sign");
     const ref = encode(new Uint8Array(await crypto.subtle.sign("HMAC", key, payload(scope, Math.floor(now() / SLOT)))));
     const grant = await issuer.issueSnapshot(scope, ref);
     if (typeof grant?.grantReference !== "string" || !REF.test(grant.grantReference)) throw denied();
     try {
-      return action === "put"
-        ? await storage.put(grant.grantReference, scope.digest, ciphertext)
-        : await storage.get(grant.grantReference, scope.digest);
+      if (action === "get") return await storage.get(grant.grantReference, scope.digest);
+      const receipt = await storage.put(grant.grantReference, scope.digest, ciphertext);
+      if (!publish) return receipt;
+      if (receipt?.digest !== scope.digest || receipt.size !== scope.byteLength) throw denied();
+      return await env.STAGING_MANIFESTS.getByName("staging-snapshot-heads-v1")
+        .publish(scopedPublication(scope), grant.grantReference);
     } finally {
       // Do not obscure an ambiguous storage result if revoke is unavailable.
       // The grant and its HMAC reference share the same tiny expiry window.
@@ -106,6 +111,7 @@ export function createStagingAdapter(env, { now = Date.now, owner = verifyOwner 
   return Object.freeze({
     authorizeSnapshotIssue,
     put: (jwt, scope, ciphertext) => run(jwt, scope, "put", ciphertext),
+    putAndPublish: (jwt, scope, ciphertext) => run(jwt, scope, "put", ciphertext, true),
     get: (jwt, scope) => run(jwt, scope, "get"),
   });
 }

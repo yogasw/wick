@@ -10,7 +10,7 @@ const port = Number(process.env.WORKERD_TEST_PORT ?? "18761");
 assert.ok(Number.isInteger(port) && port > 1023 && port <= 65535, "invalid Workerd test port");
 const scope = {
   action: "put", workspace: "fixture", dataset: "connectors", source_node: "node-a",
-  actor_node: "node-a", generation: 4, key_version: 2, digest: "a".repeat(64), byteLength: 75,
+  actor_node: "node-a", generation: 1, key_version: 2, digest: Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("wick-snapshot-v1\0fixture"))).toString("hex"), byteLength: 24,
 };
 const signing = await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5",hash:"SHA-256",modulusLength:2048,publicExponent:Uint8Array.of(1,0,1)},true,["sign","verify"]);
 const jwk = {...await crypto.subtle.exportKey("jwk",signing.publicKey),kid:"fixture"};
@@ -22,11 +22,13 @@ const vars = {WORKSPACE_ID:"fixture",SYNC_STAGING_ENABLED:"true",SYNC_STAGING_IN
   SYNC_STAGING_POLICY_KEY:base64(crypto.getRandomValues(new Uint8Array(32))), ACCESS_AUDIENCE:"fixture",ACCESS_OWNER_SUB:"owner",ACCESS_TEAM_URL:claims.iss};
 const program = (fn) => fn.toString();
 const runner = async (env) => {
-  const payload = new ArrayBuffer(intent.byteLength);
-  if ((await env.COORD.put(jwt,intent,payload)).digest !== intent.digest) throw new Error("wrong result");
+  const payload = new TextEncoder().encode("wick-snapshot-v1\0fixture").buffer;
+  const first = await env.COORD.putAndPublish(jwt,intent,payload);
+  if (!first.created || first.digest !== intent.digest) throw new Error("first CAS did not publish");
+  if ((await env.COORD.putAndPublish(jwt,intent,payload)).created) throw new Error("retry advanced head");
   await env.ISSUER.revokeNode(intent.workspace,intent.actor_node);
   let denied = false;
-  try { await env.COORD.put(jwt,intent,payload); } catch { denied = true; }
+  try { await env.COORD.putAndPublish(jwt,intent,payload); } catch { denied = true; }
   if (!denied) throw new Error("revoked actor obtained storage");
   return Response.json({ passed: true });
 };
@@ -38,12 +40,30 @@ try {
   await mkdir(join(cwd, "state"));
   await mkdir(join(cwd,"worker/src"),{recursive:true});
   await copyFile(new URL("../worker/src/auth.mjs",import.meta.url),join(cwd,"worker/src/auth.mjs"));
-  for (const source of ["authority-entrypoint.mjs", "authority.mjs", "ciphertext-store.mjs", "staging-adapter.mjs", "staging-entrypoint.mjs"]) {
+  for (const source of ["authority-entrypoint.mjs", "authority.mjs", "ciphertext-store.mjs", "staging-adapter.mjs", "staging-entrypoint.mjs", "manifest-index.mjs", "staging-manifest.mjs"]) {
     await copyFile(new URL(source, import.meta.url), join(cwd, source));
   }
   await writeFile(join(cwd,"jwks.mjs"),"export default { fetch() { return Response.json("+JSON.stringify({keys:[jwk]})+"); } }");
-  await writeFile(join(cwd,"storage.mjs"),'import {WorkerEntrypoint} from "cloudflare:workers"; export class Store extends WorkerEntrypoint { async put(grantReference,digest,ciphertext) {const d=await this.env.VERIFIER.authorizeSnapshot({action:"put",grantReference,digest,byteLength:ciphertext.byteLength}); if(!d||d.generation!==4)throw Error("bad grant");return {digest};} }');
-  const stagingModules = ["staging-entrypoint.mjs","staging-adapter.mjs","ciphertext-store.mjs"].map((n) => '(name="sync/'+n+'",esModule=embed "'+n+'")');
+  await writeFile(join(cwd,"storage.mjs"),`
+import {WorkerEntrypoint} from "cloudflare:workers";
+import {createCiphertextStore} from "./ciphertext-store.mjs";
+const objects = new Map();
+const bucket = {async get(key) {
+  const row = objects.get(key);
+  return row && {...row,body:new Blob([row.bytes]).stream()};
+}, async put(key, bytes, opts) {
+  if (objects.has(key)) return null;
+  const row={bytes:bytes.slice(),size:bytes.length,customMetadata:opts.customMetadata,
+    checksums:{sha256:await crypto.subtle.digest("SHA-256",bytes)}};
+  objects.set(key,row);
+  return row;
+}};
+export class Store extends WorkerEntrypoint {
+  service() { return createCiphertextStore({bucket,authorize:req=>this.env.VERIFIER.authorizeSnapshot(req)}); }
+  async put(...args) { return this.service().put(...args); }
+  async verifyStoredPut(...args) { return this.service().verifyStoredPut(...args); }
+}`);
+  const stagingModules = ["staging-entrypoint.mjs","staging-adapter.mjs","ciphertext-store.mjs","manifest-index.mjs","staging-manifest.mjs"].map((n) => '(name="sync/'+n+'",esModule=embed "'+n+'")');
   stagingModules.push('(name="worker/src/auth.mjs",esModule=embed "worker/src/auth.mjs")');
   const bindings = Object.entries(vars).map(([k,v])=>"(name="+JSON.stringify(k)+",text="+JSON.stringify(v)+")");
   await writeFile(join(cwd, "harness.mjs"), [
@@ -68,8 +88,8 @@ try {
     'durableObjectStorage=(localDisk="disk"))),',
     '(name="policy",worker=(compatibilityDate="2025-03-01",modules=['+stagingModules.join(",")+'],bindings=['+bindings.join(",")+'])),',
     '(name="coordinator",worker=(compatibilityDate="2025-03-01",globalOutbound="jwks",modules=['+stagingModules.join(",")+'],bindings=['+bindings.join(",")+
-      ',(name="SNAPSHOT_ISSUER",service=(name="authority",entrypoint="SnapshotGrantIssuer")),(name="CIPHERTEXT",service=(name="storage",entrypoint="Store"))])),',
-    '(name="storage",worker=(compatibilityDate="2025-03-01",modules=[(name="storage.mjs",esModule=embed "storage.mjs")],bindings=[(name="VERIFIER",service=(name="authority",entrypoint="SnapshotGrantVerifier"))])),',
+      ',(name="SNAPSHOT_ISSUER",service=(name="authority",entrypoint="SnapshotGrantIssuer")),(name="CIPHERTEXT",service=(name="storage",entrypoint="Store")),(name="STAGING_MANIFESTS",durableObjectNamespace=(className="StagingManifestRegistry"))],durableObjectNamespaces=[(className="StagingManifestRegistry",uniqueKey="fixture-manifests",enableSql=true)],durableObjectStorage=(localDisk="disk"))),',
+    '(name="storage",worker=(compatibilityDate="2025-03-01",modules=[(name="storage.mjs",esModule=embed "storage.mjs"),(name="ciphertext-store.mjs",esModule=embed "ciphertext-store.mjs")],bindings=[(name="VERIFIER",service=(name="authority",entrypoint="SnapshotGrantVerifier"))])),',
     '(name="jwks",worker=(compatibilityDate="2025-03-01",modules=[(name="jwks.mjs",esModule=embed "jwks.mjs")])),',
     '(name = "disk",disk=(path="state",writable=true))],',
     'sockets=[(name="test",address="127.0.0.1:' + port + '",http=(),service="harness")]);',
@@ -100,7 +120,7 @@ try {
   const response = await fetch("http://127.0.0.1:" + port, { signal: AbortSignal.timeout(8000) });
   assert.equal(response.status, 200, output);
   assert.deepEqual(await response.json(), { passed: true });
-  console.log("PASS: private Workerd coordinator, synthetic Access/JWKS, scoped policy RPC, SQLite grant and revoke");
+  console.log("PASS: private Workerd coordinator, synthetic Access/JWKS, scoped policy RPC, SQLite grant, readback, CAS and revoke");
 } finally {
   proc?.kill();
   await stopped?.catch(() => {});

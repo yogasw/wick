@@ -10,7 +10,7 @@ lowercase SHA-256 digest, and for PUT, an ArrayBuffer. It cannot request bucket
 paths or authorize a workspace by supplying one. The authority's
 `authorizeSnapshot(request)` method must resolve an authenticated and scoped
 grant for the exact action, digest and (for PUT) byte length, or return null. Its
-canonical response is `{ workspace, dataset, source_node, generation }`; identifiers
+canonical response is `{ workspace, dataset, source_node, generation, key_version }`; identifiers
 match the Go snapshot envelope scope (1–128 ASCII letters, digits, dots,
 underscores or hyphens; never `.` or `..`). Generation is a positive JavaScript
 safe integer for this RPC. The manifest must also carry the authorized key version. Do not implement
