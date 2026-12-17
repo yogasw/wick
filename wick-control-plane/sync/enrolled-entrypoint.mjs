@@ -3,7 +3,13 @@ import { createStagingAdapter } from "./staging-adapter.mjs";
 
 function adapter(env) {
   const identity = env.SYNC_NODE_IDENTITY;
-  if (env.ENROLLED_SYNC_STAGING !== "true" || typeof identity?.authenticate !== "function" ||
+  if (env.ENROLLED_SYNC_STAGING !== "true") throw new Error("enrolled staging sync not configured");
+  if (env.ENROLLED_SYNC_DEVICE_PROOF === "true") {
+    if (typeof identity?.authenticateIntent !== "function" ||
+        typeof identity?.isProofRegisteredAndNotRevoked !== "function") throw new Error("enrolled proof sync unavailable");
+    return createStagingAdapter(env,{nodeIdentity:identity,deviceProof:true});
+  }
+  if (env.ENROLLED_SYNC_DEVICE_PROOF !== undefined || typeof identity?.authenticate !== "function" ||
       typeof identity?.isRegisteredAndNotRevoked !== "function") throw new Error("enrolled staging sync not configured");
   return createStagingAdapter(env,{nodeIdentity:identity});
 }

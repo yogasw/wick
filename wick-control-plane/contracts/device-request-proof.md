@@ -27,8 +27,7 @@ may leave gaps after failed sends/signing, never reusing a committed sequence.
 
 The existing private staged sync identity does not carry the signed HTTP
 context and rejects proof-bound nodes. Do not enable a bearer-only adapter as
-a compatibility workaround. Pair proof-mode test devices separately from
-legacy sync testing until the storage boundary carries authenticated proofs.
+a compatibility workaround. Use the separate private proof-authenticated staging path when testing sync; never share legacy bindings.
 Protected local session envelopes are mode-bound and cannot resume on a
 bearer-only client; the private signing key is not in the envelope. The API
 accepts a keystore-backed signer but has not provisioned or validated any OS
@@ -39,3 +38,19 @@ local Workerd staging with `WORKERD_TEST_DEVICE_PROOF=1` and synthetic enrolled
 devices, including body and route substitution, wrong key, replay, revoke,
 and denial of the private bearer bridge. Keep actual keystore provisioning
 and staging-to-storage proof integration as open acceptance gates.
+
+An opt-in proof-authenticated sync path is now documented at
+[Private enrolled-node staging bridge](../sync/enrolled-bridge.md#proof-bound-staging-cp-18--r-06).
+Legacy private identity remains unavailable to proof-bound nodes.
+
+## Transactional local command prototype
+
+The node client also has an explicit SQLite dispatch guard for local database
+effects only. It rechecks the pinned command signature and TTL, invokes the
+caller's local policy within the write transaction, and stores the outcome and
+highest applied connector order with the same commit as the local effect.
+A stable command ID cannot be reused for different content. A delayed older
+order cannot roll back newer state even if it appears in another poll batch.
+No runner calls this guard, and arbitrary shell, network, provider refresh or
+other external effects must not be routed through it. Retention/cleanup of
+receipts and integration with the active Wick transaction path remain gates.

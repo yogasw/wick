@@ -8,6 +8,10 @@ import { digest, encode, bytes, enrollmentInput, signingInput } from '../src/aut
 
 import { deviceProofInput } from '../src/device-proof.mjs'
 
+import { managementBindings, frontBindings, services as revokeServices, writeFixture,
+  frontRoute, exerciseFanout } from './revoke-fanout-fixture.mjs'
+
+const fanout = process.argv.includes('--revoke-fanout')
 const enc = new TextEncoder()
 const proofRequired = process.env.WORKERD_TEST_DEVICE_PROOF === '1'
 const authPair = await crypto.subtle.generateKey({
@@ -27,6 +31,7 @@ const jwt=signed+'.'+encode(new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS
 const bind={
   ...(proofRequired ? { NODE_REQUEST_AUTH: 'proof-v1' } : {}),
   ENROLLED_SYNC_STAGING:"true",
+  ...(fanout ? {REVOCATION_FANOUT_ENABLED:"true"} : {}),
   WORKSPACE_ID:'workerd-flow',ACCESS_TEAM_URL:issuer,ACCESS_AUDIENCE:'test-aud',
   ACCESS_OWNER_SUB:claims.sub,DASHBOARD_ORIGIN:origin,
   COMMAND_SIGNING_JWK:JSON.stringify(await crypto.subtle.exportKey('jwk',commander.privateKey)),
@@ -35,6 +40,7 @@ const port = Number(process.env.WORKERD_TEST_PORT ?? '18758')
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('invalid WORKERD_TEST_PORT')
 const bindings=Object.entries(bind).map(([name,value])=>'(name='+JSON.stringify(name)+',text='+JSON.stringify(value)+')')
 bindings.push('(name="REGISTRY",durableObjectNamespace=(className="Registry"))')
+if (fanout) bindings.push(...managementBindings)
 const config=[
   'using Workerd=import "/workerd/workerd.capnp";',
   'const config :Workerd.Config=(',
@@ -46,17 +52,20 @@ const config=[
   'durableObjectNamespaces=[(className="Registry",uniqueKey="ephemeral-fixture",enableSql=true)],',
   'durableObjectStorage=(localDisk="state"))),',
   '(name="fixture",worker=(compatibilityDate="2025-03-01",modules=[(name="jwks.js",esModule=embed "jwks.js")])),',
+  ...(fanout ? revokeServices.map((service) => service + ',') : []),
   '(name="state",disk=(path="flow-state",writable=true)),',
-  '(name="front",worker=(compatibilityDate="2025-03-01",modules=[(name="front.mjs",esModule=embed "front.mjs")],bindings=[(name="MGMT",service=(name="management")),(name="IDENTITY",service=(name="management",entrypoint="RegistrySyncIdentity"))]))],',
+  '(name="front",worker=(compatibilityDate="2025-03-01",modules=[(name="front.mjs",esModule=embed "front.mjs")],bindings=[(name="MGMT",service=(name="management")),(name="IDENTITY",service=(name="management",entrypoint="RegistrySyncIdentity"))' + (fanout ? ','+frontBindings.join(',') : '') + ']))],',
   'sockets=[(name="http",address="127.0.0.1:'+port+'",http=(),service="front")]);',
 ].join('\n')
 const cwd = await mkdtemp(join(tmpdir(), 'wick-worker-smoke-'))
 await mkdir(join(cwd, 'flow-state'))
+if (fanout) await writeFixture(cwd)
 for (const source of ['sync-identity.mjs','index.mjs','auth.mjs','store.mjs','device-proof.mjs']) {
   await copyFile(new URL('../src/' + source, import.meta.url), join(cwd, source))
 }
 await writeFile(join(cwd, "front.mjs"), `
 export default {async fetch(request,env) {
+  ${fanout ? frontRoute : ''}
   if (new URL(request.url).pathname !== "/fixture-identity") return env.MGMT.fetch(request);
   const {workspace,nodeId,token,sequence} = await request.json();
   return Response.json(await env.IDENTITY.authenticate(workspace,nodeId,token,sequence));
@@ -137,6 +146,10 @@ try {
   assert.equal((await authB(pathB,'heartbeat',{version:'synthetic-b'},1)).status,200)
   if (proofRequired) assert.equal((await auth('poll',{},99,{signer:keyB.privateKey})).status,401)
   assert.equal((await authB(path,'poll',{},2)).status,401)
+  if (fanout) {
+    await exerciseFanout(call,owner,bind.WORKSPACE_ID,node.id)
+    console.log("PASS: Workerd local registry, actual snapshot and KMS revocation, partial/retry and prior rights denial")
+  } else {
   const queued=await owner(path+'/commands',{kind:'connector.pause',connectorId:'obsidian'})
   assert.equal(queued.status,201,JSON.stringify(queued))
   const command=queued.body.command
@@ -158,6 +171,7 @@ try {
 
   console.log('PASS: Worker HTTP + real Workerd SQLite DO + synthetic Access JWT/JWKS + one-time enrollment + replay gate + scoped signature + idempotent ack + revoke + ' +
     (proofRequired ? 'enrolled device proof + legacy private identity denied' : 'private enrolled identity RPC'))
+  }
 } finally {
   runtime.kill()
   await exit.catch(() => {})

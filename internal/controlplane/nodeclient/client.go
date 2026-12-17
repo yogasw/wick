@@ -284,7 +284,14 @@ func (s *Session) Heartbeat(ctx context.Context, version string) (Node, error) {
 // nodePost serializes network attempts so an older sequence cannot
 // overtake a newer one when multiple session operations are in flight.
 func (s *Session) nodePost(ctx context.Context, op string, in, out any) error {
-	if s.seq == nil || s.gate == nil {
+	return s.withNodeSequence(ctx, func(number uint64) error {
+		return s.client.post(ctx, "/v1/nodes/"+s.nodeID+"/"+op, s.nodeID, s.token, number, http.StatusOK, in, out)
+	})
+}
+
+// withNodeSequence serializes authenticated management and sync transports.
+func (s *Session) withNodeSequence(ctx context.Context, submit func(uint64) error) error {
+	if s == nil || s.client == nil || s.seq == nil || s.gate == nil {
 		return errors.New("invalid management session")
 	}
 	select {
@@ -297,7 +304,7 @@ func (s *Session) nodePost(ctx context.Context, op string, in, out any) error {
 	if err != nil || number == 0 || number > maxSequence {
 		return errors.New("could not allocate a valid durable node sequence")
 	}
-	return s.client.post(ctx, "/v1/nodes/"+s.nodeID+"/"+op, s.nodeID, s.token, number, http.StatusOK, in, out)
+	return submit(number)
 }
 
 // HTTPError intentionally exposes only the status, never the response body,

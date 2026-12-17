@@ -1,6 +1,6 @@
 import { digest, isToken, sameOriginMutation, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.mjs'
 import { SQLiteStore } from './store.mjs'
-import { needsDeviceProof, proofModeValid, verifyDeviceProof } from './device-proof.mjs'
+import { MAX_SYNC_INTENT_BYTES, needsDeviceProof, proofModeValid, SYNC_PROOF_PATH, verifyDeviceProof } from './device-proof.mjs'
 
 const ID = /^[a-zA-Z0-9_-]{1,64}$/
 const nodePath = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/(heartbeat|poll|ack|commands|revoke)$/
@@ -26,13 +26,13 @@ function reply(value, status = 200) {
   return Response.json(value, { status, headers: { 'cache-control': 'no-store' } })
 }
 
-async function json(request, withBytes = false) {
+async function json(request, withBytes = false, byteLimit = expectedBody) {
   assert((request.headers.get('content-type') ?? '').split(';')[0].trim() === 'application/json', 415, 'json_required')
   assert(request.body, 400, 'invalid_json')
   // Enforce actual byte size even for chunked streams or false Content-Length.
   const reader = request.body.getReader()
   const decoder = new TextDecoder('utf-8', { fatal: true })
-  const raw = withBytes ? new Uint8Array(expectedBody) : null
+  const raw = withBytes ? new Uint8Array(byteLimit) : null
   let size = 0
   let text = ''
   try {
@@ -40,7 +40,7 @@ async function json(request, withBytes = false) {
       const { value, done } = await reader.read()
       if (done) break
       size += value.length
-      assert(size <= expectedBody, 413, 'body_too_large')
+      assert(size <= byteLimit, 413, 'body_too_large')
       if (raw) raw.set(value, size - value.length)
       text += decoder.decode(value, { stream: true })
     }
@@ -369,26 +369,36 @@ export async function handle(request, env, store, options = {}) {
 }
 
 const privateNodeAuth = "/__wick-private/enrolled-sync"
-async function syncIdentity(request, env, store, activeOnly) {
+async function syncIdentity(request, env, store, activeOnly, signed) {
   try {
     const workspace = request.headers.get("x-wick-workspace")
     const nodeId = request.headers.get("x-wick-node")
     assert(request.method === "POST" && env.ENROLLED_SYNC_STAGING === "true" &&
       proofModeValid(env) && workspace === env.WORKSPACE_ID && identifier(nodeId), 401, "invalid_node")
-    // The older private staging RPC carries no signed request context.
-    // Never allow it to bypass the proof-required management boundary.
     const enrolled = store.get("node:" + nodeId)
-    assert(enrolled && !needsDeviceProof(env, enrolled), 401, "invalid_node")
-    if (activeOnly) {
-      assert(enrolled.revokedAt == null, 401, "invalid_node")
-      return reply({workspace, nodeId})
-    }
+    // Separate private paths for legacy and proof staging. Neither is an
+    // alternative way to authorize an enrolled device after proof binding.
+    assert(enrolled && enrolled.revokedAt == null && (signed
+      ? env.ENROLLED_SYNC_DEVICE_PROOF === "true" && needsDeviceProof(env, enrolled) && enrolled.deviceKey
+      : env.ENROLLED_SYNC_DEVICE_PROOF === undefined && !needsDeviceProof(env, enrolled)), 401, "invalid_node")
+    if (activeOnly) return reply({workspace, nodeId})
     const token = (request.headers.get("authorization") ?? "").slice(7)
     assert(isToken(token) && request.headers.get("authorization") === "Bearer " + token, 401, "invalid_node")
     const hash = await digest(token)
+    if (signed) {
+      const { raw, value } = await json(request, true, MAX_SYNC_INTENT_BYTES)
+      assert(enrolled.tokenHash === hash && value.workspace === workspace && value.actor_node === nodeId &&
+        await verifyDeviceProof(enrolled, workspace, request, hash, raw), 401, "invalid_node")
+    }
     return store.atomic((tx) => {
       const node = authenticateNode(tx,nodeId,hash,request)
-      assert(!needsDeviceProof(env, node), 401, "invalid_node")
+      if (signed) {
+        assert(needsDeviceProof(env, node) && node.fingerprint === enrolled.fingerprint &&
+          node.deviceKey?.x === enrolled.deviceKey.x && node.deviceKey?.y === enrolled.deviceKey.y, 401, "invalid_node")
+        node.requiresDeviceProof = true
+      } else {
+        assert(!needsDeviceProof(env, node), 401, "invalid_node")
+      }
       tx.put("node:" + nodeId,node)
       return reply({workspace, nodeId})
     })
@@ -404,8 +414,9 @@ export class Registry {
   }
   fetch(request) {
     const pathname = new URL(request.url).pathname
-    if (pathname === privateNodeAuth || pathname === privateNodeAuth + "/live") {
-      return syncIdentity(request, this.env, this.store, pathname.endsWith("/live"))
+    const signed = pathname === SYNC_PROOF_PATH || pathname === SYNC_PROOF_PATH + "/live"
+    if (signed || pathname === privateNodeAuth || pathname === privateNodeAuth + "/live") {
+      return syncIdentity(request, this.env, this.store, pathname.endsWith("/live"), signed)
     }
     return handle(request, this.env, this.store)
   }

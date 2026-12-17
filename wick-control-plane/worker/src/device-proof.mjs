@@ -1,6 +1,8 @@
 import { bytes, encode, isToken } from './auth.mjs'
 
 const enc = new TextEncoder()
+export const SYNC_PROOF_PATH = '/__wick-private/enrolled-sync/proof'
+export const MAX_SYNC_INTENT_BYTES = 1536
 
 export function proofModeValid(env) {
   return env.NODE_REQUEST_AUTH === undefined || env.NODE_REQUEST_AUTH === 'proof-v1'

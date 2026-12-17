@@ -51,12 +51,18 @@ async function macKey(env, usage) {
 
 const payload = (scope, slot) => enc.encode(JSON.stringify(["wick-staging-sync-intent-v1", slot, scope]));
 
-export function createStagingAdapter(env, { now = Date.now, owner = verifyOwner, nodeIdentity = null } = {}) {
+export function createStagingAdapter(env, { now = Date.now, owner = verifyOwner, nodeIdentity = null, deviceProof = false } = {}) {
   async function authorizeSnapshotIssue(input, reference) {
     try {
       const scope = allow(env, input);
       if (typeof reference !== "string" || !REF.test(reference)) return null;
-      if (nodeIdentity && !await nodeIdentity.isRegisteredAndNotRevoked(scope.workspace, scope.actor_node)) return null;
+      if (deviceProof && !nodeIdentity) return null;
+      if (nodeIdentity) {
+        const active = deviceProof
+          ? await nodeIdentity.isProofRegisteredAndNotRevoked(scope.workspace, scope.actor_node)
+          : await nodeIdentity.isRegisteredAndNotRevoked(scope.workspace, scope.actor_node);
+        if (!active) return null;
+      }
       const key = await macKey(env, "verify");
       const current = now();
       const slot = Math.floor(current / SLOT);
@@ -72,6 +78,7 @@ export function createStagingAdapter(env, { now = Date.now, owner = verifyOwner,
   }
 
   async function run(jwt, input, action, ciphertext, publish = false) {
+    if (deviceProof && !nodeIdentity) throw denied();
     if (!nodeIdentity && (typeof jwt !== "string" || jwt.length > 16384 || !jwt)) throw denied();
     const scope = allow(env, input);
     if (scope.action !== action ||
@@ -82,7 +89,15 @@ export function createStagingAdapter(env, { now = Date.now, owner = verifyOwner,
     // the application and bound to configured issuer, audience and owner.
     if (nodeIdentity) {
       if (!jwt || typeof jwt !== "object" || jwt.nodeId !== scope.actor_node) throw denied();
-      const current = await nodeIdentity.authenticate(scope.workspace, jwt.nodeId, jwt.token, jwt.sequence);
+      let current;
+      if (deviceProof) {
+        if (Object.keys(jwt).length !== 4 || !["nodeId","token","sequence","proof"].every(key => Object.hasOwn(jwt,key)) ||
+            typeof jwt.proof !== "string" || jwt.proof.length !== 86) throw denied();
+        current = await nodeIdentity.authenticateIntent(scope.workspace, jwt.nodeId, jwt.token,
+          jwt.sequence, jwt.proof, JSON.stringify(scope));
+      } else {
+        current = await nodeIdentity.authenticate(scope.workspace, jwt.nodeId, jwt.token, jwt.sequence);
+      }
       if (current?.workspace !== scope.workspace || current?.nodeId !== scope.actor_node) throw denied();
     } else {
       const req = new Request("https://internal.invalid/", { headers: { "cf-access-jwt-assertion": jwt } });
