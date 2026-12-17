@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"testing"
 
 	"github.com/yogasw/wick/internal/appname"
 )
@@ -38,8 +39,21 @@ var configured = sync.OnceValues(func() (Protector, error) {
 	if private != "" || bundle != "" {
 		return FromFiles(private, bundle)
 	}
-	return Ensure(filepath.Join(appname.DataDir(), "pq"))
+	return Ensure(filepath.Join(dataDir(), "pq"))
 })
+
+// dataDir is the app data directory. A test binary without an explicit
+// WICK_DATA_DIR gets a private temp dir so tests never create keys in the
+// developer's real data directory.
+func dataDir() string {
+	if testing.Testing() && appname.DataDirOverride() == "" {
+		dir, err := os.MkdirTemp("", "wick-pq-test-")
+		if err == nil {
+			return dir
+		}
+	}
+	return appname.DataDir()
+}
 
 // FromFiles loads a private key and bundle for an isolated store such as a plugin vault.
 func FromFiles(private, bundle string) (Protector, error) {

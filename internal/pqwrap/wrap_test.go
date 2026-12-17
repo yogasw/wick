@@ -3,7 +3,9 @@ package pqwrap
 import (
 	"bytes"
 	"io"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -68,5 +70,14 @@ func TestProvisionAndOpen(t *testing.T) {
 	sealed[len(sealed)-1] ^= 1
 	if _, err := p.Open("field", sealed, true); err == nil {
 		t.Fatal("tampering accepted")
+	}
+}
+
+func TestLoadInTestsAvoidsRealDataDir(t *testing.T) {
+	if os.Getenv("WICK_DATA_DIR") != "" {
+		t.Skip("explicit data dir in use")
+	}
+	if got := dataDir(); !strings.HasPrefix(got, os.TempDir()) {
+		t.Fatalf("test data dir %q is outside the temp dir", got)
 	}
 }
