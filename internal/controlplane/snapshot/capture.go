@@ -38,7 +38,7 @@ func CaptureSealed(ctx context.Context, options CaptureOptions, key []byte, scop
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return withCapturedImage(ctx, options, func(path string) ([]byte, error) {
+	return withCapturedImage(ctx, options, maxImage, func(path string) ([]byte, error) {
 		f, err := os.Open(path)
 		if err != nil {
 			return nil, fmt.Errorf("read SQLite capture: %w", err)
@@ -64,7 +64,7 @@ func CaptureSealed(ctx context.Context, options CaptureOptions, key []byte, scop
 	})
 }
 
-func withCapturedImage(ctx context.Context, opts CaptureOptions, use func(string) ([]byte, error)) (output []byte, err error) {
+func withCapturedImage(ctx context.Context, opts CaptureOptions, limit int64, use func(string) ([]byte, error)) (output []byte, err error) {
 	if opts.Source == "" || !filepath.IsAbs(opts.Scratch) {
 		return nil, errors.New("SQLite source and absolute trusted scratch mount are required")
 	}
@@ -93,13 +93,13 @@ func withCapturedImage(ctx context.Context, opts CaptureOptions, use func(string
 	if err := f.Close(); err != nil {
 		return nil, fmt.Errorf("close SQLite staging placeholder: %w", err)
 	}
-	if err := vacuumInto(ctx, opts.Source, dst); err != nil {
+	if err := vacuumInto(ctx, opts.Source, dst, limit); err != nil {
 		return nil, err
 	}
 	return use(dst)
 }
 
-func vacuumInto(ctx context.Context, source, dst string) error {
+func vacuumInto(ctx context.Context, source, dst string, limit int64) error {
 	abs, err := filepath.Abs(source)
 	if err != nil {
 		return fmt.Errorf("resolve SQLite source: %w", err)
@@ -135,7 +135,7 @@ func vacuumInto(ctx context.Context, source, dst string) error {
 	if err := conn.QueryRowContext(ctx, "PRAGMA main.page_count").Scan(&pages); err != nil {
 		return fmt.Errorf("read SQLite page count: %w", err)
 	}
-	if pageSize <= 0 || pages <= 0 || pages > maxImage/pageSize {
+	if pageSize <= 0 || pages <= 0 || pages > limit/pageSize {
 		return errors.New("SQLite source exceeds capture limit or is empty")
 	}
 	// mode=ro protects the source. query_only would also forbid the write

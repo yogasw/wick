@@ -91,3 +91,14 @@ The synthetic two-DB acceptance test pins a committed source row in a live
 WAL, seals and signs an image for an isolated receiver, checks SQLite
 integrity, and applies the fixture row through transactional replay twice.
 It does not start a restored Wick instance or use actual account data.
+
+The opt-in local `CaptureFullStream` uses Tink Streaming AEAD to seal the
+consistent image without allocating the whole SQLite file in the Go heap.
+The integration fixture captures and verifies more than 32 MiB from a live
+WAL. This still stages a full image on trusted tmpfs and does not bypass the
+scratch resource budget. The streaming format is separate from the current
+bounded R2 format. A separate signed stream grant binds the exact ciphertext, size, generation,
+key epoch and intended receiver before returning a decrypted staging path.
+Remote transport, verified authority bindings, production scratch policy and
+durable replay integration for this format are still required. No streaming
+R2 upload or production restore is provided.
