@@ -271,18 +271,48 @@ export async function handle(request, env, store, options = {}) {
   }
 }
 
+const privateNodeAuth = "/__wick-private/enrolled-sync"
+async function syncIdentity(request, env, store, activeOnly) {
+  try {
+    const workspace = request.headers.get("x-wick-workspace")
+    const nodeId = request.headers.get("x-wick-node")
+    assert(request.method === "POST" && env.ENROLLED_SYNC_STAGING === "true" &&
+      workspace === env.WORKSPACE_ID && identifier(nodeId), 401, "invalid_node")
+    if (activeOnly) {
+      const node = store.get("node:" + nodeId)
+      assert(node && node.revokedAt == null, 401, "invalid_node")
+      return reply({workspace, nodeId})
+    }
+    const token = (request.headers.get("authorization") ?? "").slice(7)
+    assert(isToken(token) && request.headers.get("authorization") === "Bearer " + token, 401, "invalid_node")
+    const hash = await digest(token)
+    return store.atomic((tx) => {
+      const node = authenticateNode(tx,nodeId,hash,request)
+      tx.put("node:" + nodeId,node)
+      return reply({workspace, nodeId})
+    })
+  } catch {
+    return reply({error:"invalid_node"},401)
+  }
+}
+
 export class Registry {
   constructor(ctx, env) {
     this.env = env
     this.store = new SQLiteStore(ctx.storage)
   }
   fetch(request) {
+    const pathname = new URL(request.url).pathname
+    if (pathname === privateNodeAuth || pathname === privateNodeAuth + "/live") {
+      return syncIdentity(request, this.env, this.store, pathname.endsWith("/live"))
+    }
     return handle(request, this.env, this.store)
   }
 }
 
 export default {
   fetch(request, env) {
+    if (new URL(request.url).pathname.startsWith("/__wick-private/")) return reply({error:"not_found"},404)
     if (!identifier(env.WORKSPACE_ID) || !env.REGISTRY) return reply({ error: 'workspace_not_configured' }, 503)
     return env.REGISTRY.get(env.REGISTRY.idFromName(env.WORKSPACE_ID)).fetch(request)
   },

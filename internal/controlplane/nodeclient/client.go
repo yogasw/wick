@@ -253,23 +253,13 @@ func (s *Session) Heartbeat(ctx context.Context, version string) (Node, error) {
 	if s == nil || s.client == nil || !displayVersion(version) {
 		return Node{}, errors.New("invalid management heartbeat")
 	}
-	select {
-	case s.gate <- struct{}{}:
-		defer func() { <-s.gate }()
-	case <-ctx.Done():
-		return Node{}, ctx.Err()
-	}
-	number, err := s.seq.Next(ctx, s.client.workspace, s.nodeID)
-	if err != nil || number == 0 || number > maxSequence {
-		return Node{}, errors.New("could not allocate a valid durable node sequence")
-	}
 	var reply struct {
 		Node Node `json:"node"`
 	}
 	request := struct {
 		Version string `json:"version"`
 	}{Version: version}
-	if err := s.client.post(ctx, "/v1/nodes/"+s.nodeID+"/heartbeat", s.token, number, http.StatusOK, request, &reply); err != nil {
+	if err := s.nodePost(ctx, "heartbeat", request, &reply); err != nil {
 		return Node{}, err
 	}
 	node := reply.Node
@@ -278,6 +268,25 @@ func (s *Session) Heartbeat(ctx context.Context, version string) (Node, error) {
 		return Node{}, errors.New("management heartbeat response did not match the device")
 	}
 	return node, nil
+}
+
+// nodePost serializes network attempts so an older sequence cannot
+// overtake a newer one when multiple session operations are in flight.
+func (s *Session) nodePost(ctx context.Context, op string, in, out any) error {
+	if s.seq == nil || s.gate == nil {
+		return errors.New("invalid management session")
+	}
+	select {
+	case s.gate <- struct{}{}:
+		defer func() { <-s.gate }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	number, err := s.seq.Next(ctx, s.client.workspace, s.nodeID)
+	if err != nil || number == 0 || number > maxSequence {
+		return errors.New("could not allocate a valid durable node sequence")
+	}
+	return s.client.post(ctx, "/v1/nodes/"+s.nodeID+"/"+op, s.token, number, http.StatusOK, in, out)
 }
 
 // HTTPError intentionally exposes only the status, never the response body,

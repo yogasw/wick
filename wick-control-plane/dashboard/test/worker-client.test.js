@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { verifyOwner } from '../../worker/src/auth.mjs';
 import { handle } from '../../worker/src/index.mjs';
-import { loadOwnerOverview } from '../src/owner-client.js';
+import { loadOwnerOverview, revokeOwnerNode } from '../src/owner-client.js';
 
-test('dashboard reads the real management handler only with valid owner Access claims', async () => {
+test('dashboard uses the Worker handler with signed owner claims and same-origin mutations only', async () => {
   const env = {
     WORKSPACE_ID: 'fixture',
+    DASHBOARD_ORIGIN: 'https://owner.example.test',
     ACCESS_TEAM_URL: 'https://fixture.cloudflareaccess.com',
     ACCESS_OWNER_SUB: 'fixture-owner',
     ACCESS_AUDIENCE: 'fixture-audience',
@@ -28,19 +29,26 @@ test('dashboard reads the real management handler only with valid owner Access c
     return input + '.' + Buffer.from(signature).toString('base64url');
   }
 
+  const rows = new Map([
+    ['node:fixture', {
+      id: 'fixture', label: 'Test Registry', platform: 'linux', fingerprint: 'a'.repeat(43),
+      createdAt: now, lastSeen: null, revokedAt: null, version: null, sequence: 1, tokenHash: 'private-fixture',
+    }],
+    ['event:fixture', { operation: 'node.enrolled', target: 'fixture', reference: null, at: now }],
+    ['command:fixture:queued', { id: 'queued' }],
+  ]);
   const store = {
-    list(prefix) {
-      return prefix === 'node:'
-        ? [['node:fixture', {
-          id: 'fixture', label: 'Test Registry', platform: 'linux', fingerprint: 'a'.repeat(43),
-          createdAt: now, lastSeen: null, revokedAt: null, version: null, sequence: 1, tokenHash: 'private-fixture',
-        }]]
-        : [['event:fixture', { operation: 'node.enrolled', target: 'fixture', reference: null, at: now }]];
-    },
+    list(prefix) { return Array.from(rows).filter(([key]) => key.startsWith(prefix)); },
+    atomic(work) { return work(this); },
+    get(key) { return rows.get(key); },
+    put(key, value) { rows.set(key, value); },
+    remove(key) { rows.delete(key); },
   };
-  const viaIngress = (token) => (path, init) => {
+  const viaIngress = (token, origin = env.DASHBOARD_ORIGIN) => (path, init) => {
     const headers = new Headers(init.headers);
     if (token) headers.set('CF-Access-Jwt-Assertion', token);
+    // The browser adds Origin on same-origin POST; this harness simulates it.
+    if (init.method === 'POST') headers.set('Origin', origin);
     return handle(new Request('https://owner.example.test' + path, { ...init, headers }), env, store, {
       owner: (request, configuration) => verifyOwner(request, configuration, {
         fetchKeys: async () => [{ ...jwk, kid }], now: () => now,
@@ -64,4 +72,17 @@ test('dashboard reads the real management handler only with valid owner Access c
   ]) {
     await assert.rejects(loadOwnerOverview({ request: viaIngress(invalid) }), { code: 'access_required' });
   }
+  for (const request of [viaIngress(undefined), viaIngress(good, 'https://wrong.example.test')]) {
+    await assert.rejects(revokeOwnerNode('fixture', { request }), { code: 'access_required' });
+  }
+  assert.equal(rows.get('node:fixture').revokedAt, null);
+  assert.ok(rows.has('command:fixture:queued'));
+
+  const updated = await revokeOwnerNode('fixture', { request: viaIngress(good) });
+  assert.ok(Number.isSafeInteger(updated.revokedAt));
+  assert.equal(rows.get('node:fixture').tokenHash, null);
+  assert.equal(rows.has('command:fixture:queued'), false);
+  const refreshed = await loadOwnerOverview({ request: viaIngress(good) });
+  assert.equal(refreshed.nodes[0].revokedAt, updated.revokedAt);
+  assert.ok(refreshed.events.some((event) => event.operation === 'node.revoked'));
 });

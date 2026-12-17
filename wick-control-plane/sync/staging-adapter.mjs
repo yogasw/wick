@@ -51,11 +51,12 @@ async function macKey(env, usage) {
 
 const payload = (scope, slot) => enc.encode(JSON.stringify(["wick-staging-sync-intent-v1", slot, scope]));
 
-export function createStagingAdapter(env, { now = Date.now, owner = verifyOwner } = {}) {
+export function createStagingAdapter(env, { now = Date.now, owner = verifyOwner, nodeIdentity = null } = {}) {
   async function authorizeSnapshotIssue(input, reference) {
     try {
       const scope = allow(env, input);
       if (typeof reference !== "string" || !REF.test(reference)) return null;
+      if (nodeIdentity && !await nodeIdentity.isActive(scope.workspace, scope.actor_node)) return null;
       const key = await macKey(env, "verify");
       const current = now();
       const slot = Math.floor(current / SLOT);
@@ -71,7 +72,7 @@ export function createStagingAdapter(env, { now = Date.now, owner = verifyOwner 
   }
 
   async function run(jwt, input, action, ciphertext, publish = false) {
-    if (typeof jwt !== "string" || jwt.length > 16384 || !jwt) throw denied();
+    if (!nodeIdentity && (typeof jwt !== "string" || jwt.length > 16384 || !jwt)) throw denied();
     const scope = allow(env, input);
     if (scope.action !== action ||
         (action === "put" && (!(ciphertext instanceof ArrayBuffer) || ciphertext.byteLength !== scope.byteLength))) {
@@ -79,8 +80,14 @@ export function createStagingAdapter(env, { now = Date.now, owner = verifyOwner 
     }
     // This is private RPC, not a browser HTTP handler. JWT is verified at
     // the application and bound to configured issuer, audience and owner.
-    const req = new Request("https://internal.invalid/", { headers: { "cf-access-jwt-assertion": jwt } });
-    if (!await owner(req, env)) throw denied();
+    if (nodeIdentity) {
+      if (!jwt || typeof jwt !== "object" || jwt.nodeId !== scope.actor_node) throw denied();
+      const current = await nodeIdentity.authenticate(scope.workspace, jwt.nodeId, jwt.token, jwt.sequence);
+      if (current?.workspace !== scope.workspace || current?.nodeId !== scope.actor_node) throw denied();
+    } else {
+      const req = new Request("https://internal.invalid/", { headers: { "cf-access-jwt-assertion": jwt } });
+      if (!await owner(req, env)) throw denied();
+    }
     const issuer = env.SNAPSHOT_ISSUER;
     const storage = env.CIPHERTEXT;
     if (typeof issuer?.issueSnapshot !== "function" || typeof issuer?.revokeGrant !== "function" ||

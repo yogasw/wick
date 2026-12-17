@@ -16,5 +16,11 @@ export default defineConfig({
       env: { VITE_MANAGEMENT_MODE: 'owner-readonly' },
       reuseExistingServer: false,
     },
+    {
+      command: 'npm run dev -- --port 4176 --strictPort',
+      url: 'http://127.0.0.1:4176',
+      env: { VITE_MANAGEMENT_MODE: 'owner-management' },
+      reuseExistingServer: false,
+    },
   ],
 });

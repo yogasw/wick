@@ -51,3 +51,20 @@ live reachability, unlocked state, R2, or sync status. Write actions are
 deliberately absent. Tests exercise the actual Worker handler with synthetic
 RSA-signed Access assertions, plus browser tests with local API responses.
 This does not demonstrate the deployed Cloudflare ingress or MFA flow.
+
+## Opt-in owner node revocation
+
+Use `VITE_MANAGEMENT_MODE=owner-management npm run build` only when staging
+the guarded node revoke control. `owner-readonly` stays read-only. No change
+to configuration or routes is made by a build.
+
+In addition to the two GETs, this mode only permits an explicit owner action:
+`POST /v1/nodes/:id/revoke`, with a JSON empty object, on the same origin. The
+browser supplies its normal Origin and Access cookies; the Worker verifies the
+signed Access owner assertion and the configured dashboard Origin. Never use
+a service token in the browser. The confirmation requires the exact node ID
+and describes the invalidated credential and deleted queued work. The UI
+blocks another submit while pending, checks that a response acknowledges the
+same node, and reads fresh node and audit data on either outcome. If the
+outcome is unconfirmed, the dashboard does not automatically retry and does
+not show success. Pairing, other mutations and deployment are out of scope.

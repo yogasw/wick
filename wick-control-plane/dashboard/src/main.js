@@ -5,8 +5,8 @@ import './app.css';
 
 const target = document.getElementById('app');
 const mode = import.meta.env.VITE_MANAGEMENT_MODE;
-if (mode === 'owner-readonly') {
-  mount(OwnerDashboard, { target });
+if (mode === 'owner-readonly' || mode === 'owner-management') {
+  mount(OwnerDashboard, { target, props: { allowRevoke: mode === 'owner-management' } });
 } else if (!mode || mode === 'demo') {
   mount(App, { target });
 } else {

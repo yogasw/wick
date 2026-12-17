@@ -75,18 +75,21 @@ async function parseResponse(response, signal) {
   }
 }
 
-async function readList(path, key, normalize, signal, request) {
+async function requestJSON(path, signal, request, write = false) {
   let response;
   try {
     // Access is the upstream identity gate. The UI never issues, inspects,
     // synthesizes, or stores an assertion, API key, or bearer token.
     response = await request(path, {
-      method: 'GET',
+      method: write ? 'POST' : 'GET',
       mode: 'same-origin',
       credentials: 'same-origin',
       redirect: 'manual',
       cache: 'no-store',
-      headers: { Accept: 'application/json' },
+      headers: write
+        ? { Accept: 'application/json', 'Content-Type': 'application/json' }
+        : { Accept: 'application/json' },
+      ...(write ? { body: '{}' } : {}),
       signal,
     });
   } catch {
@@ -96,39 +99,56 @@ async function readList(path, key, normalize, signal, request) {
       response.status === 401 || response.status === 403) {
     throw new OwnerReadError('access_required');
   }
+  if (write && response.status === 404) throw new OwnerReadError('node_unavailable');
   if (!response.ok) throw new OwnerReadError('unavailable');
   if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new OwnerReadError('invalid_response');
   }
-  const body = await parseResponse(response, signal);
+  return parseResponse(response, signal);
+}
+
+async function readList(path, key, normalize, signal, request) {
+  const body = await requestJSON(path, signal, request);
   if (!Array.isArray(body?.[key]) || body[key].length > MAX_RECORDS) {
     throw new OwnerReadError('invalid_response');
   }
   return body[key].map(normalize);
 }
 
-export async function loadOwnerOverview({ signal, request = fetch } = {}) {
-  // Fixed relative paths keep requests inside the explicitly configured
-  // ingress origin. Do not add configurable cross-origin URL parameters.
+async function withRequestTimeout(signal, action) {
   const requestController = new AbortController();
   const relayAbort = () => requestController.abort();
   signal?.addEventListener('abort', relayAbort, { once: true });
   if (signal?.aborted) relayAbort();
   const timer = setTimeout(relayAbort, REQUEST_TIMEOUT_MS);
-  let nodes;
-  let events;
   try {
-    [nodes, events] = await Promise.all([
-      readList('/v1/nodes', 'nodes', nodeRecord, requestController.signal, request),
-      readList('/v1/audit', 'events', eventRecord, requestController.signal, request),
-    ]);
+    return await action(requestController.signal);
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', relayAbort);
     requestController.abort();
   }
+}
+
+export async function loadOwnerOverview({ signal, request = fetch } = {}) {
+  // Fixed relative paths keep requests inside the explicitly configured
+  // ingress origin. Do not add configurable cross-origin URL parameters.
+  const [nodes, events] = await withRequestTimeout(signal, (active) => Promise.all([
+    readList('/v1/nodes', 'nodes', nodeRecord, active, request),
+    readList('/v1/audit', 'events', eventRecord, active, request),
+  ]));
   if (new Set(nodes.map(({ id }) => id)).size !== nodes.length) {
     throw new OwnerReadError('invalid_response');
   }
   return { nodes, events };
+}
+
+export async function revokeOwnerNode(nodeId, { signal, request = fetch } = {}) {
+  if (!isIdentifier(nodeId)) throw new OwnerReadError('invalid_node');
+  const body = await withRequestTimeout(signal, (active) =>
+    requestJSON('/v1/nodes/' + nodeId + '/revoke', active, request, true));
+  const node = nodeRecord(body?.node);
+  // Never present an acknowledgement for a false success or different node.
+  if (node.id !== nodeId || node.revokedAt === null) throw new OwnerReadError('invalid_response');
+  return node;
 }

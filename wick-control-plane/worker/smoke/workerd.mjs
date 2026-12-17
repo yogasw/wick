@@ -22,6 +22,7 @@ const claims={iss:issuer,sub:'fixture-owner',aud:['test-aud'],type:'app',
 const signed=[{alg:'RS256',kid:authJWK.kid},claims].map(v=>encode(enc.encode(JSON.stringify(v)))).join('.')
 const jwt=signed+'.'+encode(new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',authPair.privateKey,enc.encode(signed))))
 const bind={
+  ENROLLED_SYNC_STAGING:"true",
   WORKSPACE_ID:'workerd-flow',ACCESS_TEAM_URL:issuer,ACCESS_AUDIENCE:'test-aud',
   ACCESS_OWNER_SUB:claims.sub,DASHBOARD_ORIGIN:origin,
   COMMAND_SIGNING_JWK:JSON.stringify(await crypto.subtle.exportKey('jwk',commander.privateKey)),
@@ -35,20 +36,28 @@ const config=[
   'const config :Workerd.Config=(',
   'services=[',
   '(name="management",worker=(compatibilityDate="2025-03-01",globalOutbound="fixture",',
-  'modules=[' + ['index', 'auth', 'store'].map((m) =>
+  'modules=[' + ['sync-identity', 'index', 'auth', 'store'].map((m) =>
     '(name="' + m + '.mjs",esModule=embed "' + m + '.mjs")').join(',') +
     '],bindings=['+bindings.join(',')+'],',
   'durableObjectNamespaces=[(className="Registry",uniqueKey="ephemeral-fixture",enableSql=true)],',
   'durableObjectStorage=(localDisk="state"))),',
   '(name="fixture",worker=(compatibilityDate="2025-03-01",modules=[(name="jwks.js",esModule=embed "jwks.js")])),',
-  '(name="state",disk=(path="flow-state",writable=true))],',
-  'sockets=[(name="http",address="127.0.0.1:'+port+'",http=(),service="management")]);',
+  '(name="state",disk=(path="flow-state",writable=true)),',
+  '(name="front",worker=(compatibilityDate="2025-03-01",modules=[(name="front.mjs",esModule=embed "front.mjs")],bindings=[(name="MGMT",service=(name="management")),(name="IDENTITY",service=(name="management",entrypoint="RegistrySyncIdentity"))]))],',
+  'sockets=[(name="http",address="127.0.0.1:'+port+'",http=(),service="front")]);',
 ].join('\n')
 const cwd = await mkdtemp(join(tmpdir(), 'wick-worker-smoke-'))
 await mkdir(join(cwd, 'flow-state'))
-for (const source of ['index.mjs','auth.mjs','store.mjs']) {
+for (const source of ['sync-identity.mjs','index.mjs','auth.mjs','store.mjs']) {
   await copyFile(new URL('../src/' + source, import.meta.url), join(cwd, source))
 }
+await writeFile(join(cwd, "front.mjs"), `
+export default {async fetch(request,env) {
+  if (new URL(request.url).pathname !== "/fixture-identity") return env.MGMT.fetch(request);
+  const {workspace,nodeId,token,sequence} = await request.json();
+  return Response.json(await env.IDENTITY.authenticate(workspace,nodeId,token,sequence));
+}};
+`)
 await writeFile(join(cwd, 'flow.capnp'), config)
 await writeFile(join(cwd, 'jwks.js'), 'export default {fetch(){return Response.json('+JSON.stringify({keys:[authJWK]})+')}}')
 const runtime = spawn(process.env.WORKERD_BIN ?? 'workerd', ['serve','flow.capnp','config'], { cwd })
@@ -116,8 +125,15 @@ try {
   assert.equal((await auth('ack',{commandId:command.id,result:'applied'},4)).status,200)
   assert.equal((await owner(path+'/revoke',{})).status,200)
   assert.equal((await auth('poll',{},5)).status,401)
-  assert.equal((await authB(pathB,'heartbeat',{version:'synthetic-b'},2)).status,200)
-  console.log('PASS: Worker HTTP + real Workerd SQLite DO + synthetic Access JWT/JWKS + one-time enrollment + replay gate + scoped signature + idempotent ack + revoke')
+  assert.equal((await call('/__wick-private/enrolled-sync',{})).status,404)
+  const identity = {workspace:bind.WORKSPACE_ID,nodeId:enrolledB.body.node.id,token:enrolledB.body.token,sequence:3}
+  assert.deepEqual((await call('/fixture-identity',identity)).body,{workspace:identity.workspace,nodeId:identity.nodeId})
+  assert.equal((await call('/fixture-identity',identity)).body,null)
+  assert.equal((await call('/fixture-identity',{...identity,sequence:4,nodeId:node.id})).body,null)
+  assert.equal((await owner(pathB+'/revoke',{})).status,200)
+  assert.equal((await call('/fixture-identity',{...identity,sequence:4})).body,null)
+
+  console.log('PASS: Worker HTTP + real Workerd SQLite DO + synthetic Access JWT/JWKS + one-time enrollment + replay gate + scoped signature + idempotent ack + revoke + private enrolled identity RPC')
 } finally {
   runtime.kill()
   await exit.catch(() => {})

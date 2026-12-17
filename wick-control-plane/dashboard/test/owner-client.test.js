@@ -82,3 +82,33 @@ test('cancels a stalled response body when the caller aborts', async () => {
   setTimeout(() => controller.abort(), 10);
   await assert.rejects(pending, { code: 'unavailable' });
 });
+
+test('revoke sends one exact same-origin POST and checks response identity and status', async () => {
+  const { revokeOwnerNode } = await import('../src/owner-client.js');
+  let posted = 0;
+  const revoked = await revokeOwnerNode(node.id, {
+    request: async (path, init) => {
+      posted++;
+      assert.equal(path, '/v1/nodes/node-1/revoke');
+      assert.equal(init.method, 'POST');
+      assert.equal(init.mode, 'same-origin');
+      assert.equal(init.credentials, 'same-origin');
+      assert.equal(init.redirect, 'manual');
+      assert.equal(init.body, '{}');
+      assert.equal(init.headers['Content-Type'], 'application/json');
+      assert.equal(init.headers.Origin, undefined);
+      assert.equal(init.headers.Authorization, undefined);
+      return Response.json({ node: { ...node, revokedAt: node.createdAt + 1 } });
+    },
+  });
+  assert.equal(posted, 1);
+  assert.equal(revoked.id, node.id);
+  await assert.rejects(revokeOwnerNode('../bad', { request: async () => {
+    assert.fail('no request should be sent for an invalid node ID');
+  } }), { code: 'invalid_node' });
+  for (const mismatched of [node, { ...node, id: 'other-node', revokedAt: node.createdAt + 1 }]) {
+    await assert.rejects(revokeOwnerNode(node.id, {
+      request: async () => Response.json({ node: mismatched }),
+    }), { code: 'invalid_response' });
+  }
+});

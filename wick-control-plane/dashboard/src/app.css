@@ -144,3 +144,12 @@ nav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent
 .owner-app .node-identifiers dl { margin-top: 8px; margin-bottom: 0; }
 .owner-app .card small { overflow-wrap: anywhere; }
 .owner-app .status-bar + .callout { margin-top: 8px; }
+
+.owner-app .revoke-button { border-color: var(--warn-ink); background: var(--warn-bg); color: var(--warn-ink); }
+.owner-app .node-identifiers + .revoke-button { margin-top: 16px; }
+.owner-app .revoke-dialog {
+  width: min(32rem, calc(100vw - 32px)); max-width: none; max-height: calc(100vh - 32px);
+  margin: auto; overflow: auto; background: var(--panel); color: var(--ink);
+}
+.owner-app .revoke-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.owner-app .pending-revoke { margin: 12px 0 0; }

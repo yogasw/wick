@@ -32,3 +32,10 @@ knowledge of it during resume. The Worker still validates the node bearer
 and sequence. A TLS fixture covers enrollment, protected resume, fresh
 sequence on retry, response bounds, secret-safe errors, and redirect
 refusal. It does not prove internet staging or Cloudflare Access deployment.
+
+`Session.Poll` uses the same durable sequence allocator and verifies P-256
+signatures against the owner-provisioned pinned command signing key. It rejects
+expired, unknown, cross-node, duplicate-in-batch, or otherwise invalid
+proposals. It does not apply, acknowledge, or deduplicate commands across
+polls and restarts. An eventual executor needs a durable replay fence and
+a policy/permission check immediately before applying any change.
