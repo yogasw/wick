@@ -13,6 +13,7 @@ import (
 )
 
 const maxCommands = 25
+const maxCommandOrder = int64(1<<53 - 1)
 const commandLifetimeMS = int64(120000)
 const commandClockSkewMS = int64(5000)
 
@@ -20,7 +21,7 @@ var errCommand = errors.New("invalid signed management command")
 
 // Command is a verified proposal for the enrolled node; it is not an
 // execution or acknowledgement record. Do not apply it without a durable
-// command-ID replay fence and a fresh policy check at dispatch time.
+// command-ID and highest applied connector order fence and a fresh policy check at dispatch time.
 type Command struct {
 	ID          string  `json:"id"`
 	Workspace   string  `json:"workspace"`
@@ -29,6 +30,7 @@ type Command struct {
 	ConnectorID string  `json:"connectorId"`
 	Revision    *string `json:"revision"`
 	IssuedAt    int64   `json:"issuedAt"`
+	Order       int64   `json:"order"`
 	ExpiresAt   int64   `json:"expiresAt"`
 	Signature   string  `json:"signature"`
 }
@@ -55,18 +57,20 @@ func (s *Session) Poll(ctx context.Context, signingKey *ecdsa.PublicKey) ([]Comm
 	}
 	now := time.Now().UnixMilli()
 	seen := make(map[string]bool, len(reply.Commands))
+	var priorOrder int64
 	for _, cmd := range reply.Commands {
-		if seen[cmd.ID] || !verifyCommand(key, cmd, s.client.workspace, s.nodeID, now) {
+		if cmd.Order <= priorOrder || seen[cmd.ID] || !verifyCommand(key, cmd, s.client.workspace, s.nodeID, now) {
 			return nil, errCommand
 		}
 		seen[cmd.ID] = true
+		priorOrder = cmd.Order
 	}
 	return reply.Commands, nil
 }
 
 func verifyCommand(key *ecdsa.PublicKey, c Command, workspace, node string, now int64) bool {
 	if c.Workspace != workspace || c.NodeID != node || !idPattern.MatchString(c.ID) ||
-		!idPattern.MatchString(c.ConnectorID) || c.IssuedAt <= 0 ||
+		!idPattern.MatchString(c.ConnectorID) || c.Order <= 0 || c.Order > maxCommandOrder || c.IssuedAt <= 0 ||
 		c.IssuedAt > now+commandClockSkewMS || c.ExpiresAt <= now || c.ExpiresAt <= c.IssuedAt ||
 		c.ExpiresAt-c.IssuedAt > commandLifetimeMS {
 		return false
@@ -90,8 +94,8 @@ func verifyCommand(key *ecdsa.PublicKey, c Command, workspace, node string, now 
 	if err != nil || len(raw) != 64 {
 		return false
 	}
-	body, err := json.Marshal([]any{"wick-control-plane:command:v1", c.Workspace, c.NodeID,
-		c.ID, c.Kind, c.ConnectorID, c.Revision, c.IssuedAt, c.ExpiresAt})
+	body, err := json.Marshal([]any{"wick-control-plane:command:v2", c.Workspace, c.NodeID,
+		c.ID, c.Kind, c.ConnectorID, c.Revision, c.IssuedAt, c.ExpiresAt, c.Order})
 	if err != nil {
 		return false
 	}

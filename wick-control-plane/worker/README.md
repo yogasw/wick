@@ -63,8 +63,8 @@ contain an error code; they do not echo validation input or SDK failures.
 | GET /v1/nodes | owner | nodes; public metadata only |
 | GET /v1/audit | owner | events; bounded recent history |
 | POST /v1/nodes/:id/heartbeat | device | version → node metadata |
-| POST /v1/nodes/:id/commands | owner | kind, connectorId, and revision where applicable → signed command |
-| POST /v1/nodes/:id/poll | device | {} → commands (unexpired, up to 25) |
+| POST /v1/nodes/:id/commands | owner | kind, connectorId, and revision where applicable → signed command with persisted order |
+| POST /v1/nodes/:id/poll | device | {} → commands (unexpired, ascending order, up to 25) |
 | POST /v1/nodes/:id/ack | device | commandId, result (applied, rejected, failed) → outcome |
 | POST /v1/nodes/:id/revoke | owner | {} → node metadata; future requests fail and queued work is erased |
 
@@ -84,11 +84,27 @@ strictly increasing positive safe integer. Persist the counter and increment
 it for every request including retries. The transaction rechecks the node at commit time so signing cannot race a
 revocation to reintroduce queued work.
 Commands are at-least-once until acknowledgment, never outside their TTL.
-The client must persist the processed command IDs and reject mismatched
-workspaces, destinations, expired or invalid signatures, and unauthorized
-local operations even if a request came over a trusted transport. Retrying
-an acknowledged command with a new sequence and the same result returns
-success for five minutes; conflicting results are rejected.
+Admission reserves one of 200 per-node slots across unexpired pending commands
+and receipts. Acknowledgment converts a slot into a five-minute receipt;
+the same result and a new request sequence returns success, while conflicting
+results are rejected. A full mailbox rejects admission before delivery.
+If concurrent signing repeatedly loses the order compare-and-swap, the server
+rejects that creation with a confirmed `409 command_order_busy`.
+
+The signed positive `order` is a persistent per-node commit ordinal, independent
+of UUID, clock, and request authentication sequence. Poll repeats unacknowledged
+entries in ascending order and returns the next entries once earlier ones are
+acknowledged or expire. Command signatures use the v2 domain. Pre-v2 pending
+commands are not delivered by this version; their existing acknowledgments
+remain retryable under the old rules until they expire. The Go client rejects
+v1, unsigned/altered order and nonascending batches.
+
+Poll only verifies proposals; no connector action is dispatched. Before
+adding an executor, persist outcomes keyed by command ID and the last applied
+signed order per connector in the same transaction as local effects (or use
+an explicit external idempotency contract). On retry/restart return the stored
+outcome, never apply older order after a newer one, and recheck authorization
+and expiry at dispatch. Test these against real local effects before enabling.
 
 Kinds: connector.add, connector.configure, connector.pause,
 connector.remove. The first two require an opaque revision; the other two

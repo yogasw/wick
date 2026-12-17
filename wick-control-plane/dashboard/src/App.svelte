@@ -193,11 +193,16 @@
       </fieldset>
       <section class="card section preview">
         <h2>Pratinjau pilihan</h2>
-        <dl class="facts"><div><dt>Tabel dipilih</dt><dd>{preview.included.length} / {dataset.length}</dd></div><div><dt>Baris</dt><dd>{countFormat.format(preview.rows)}</dd></div><div><dt>Perkiraan data mentah</dt><dd>{countFormat.format(Math.ceil(preview.bytes / 1024))} KiB</dd></div><div><dt>Credential connector</dt><dd>{preview.credentials ? 'Termasuk (nilai tidak ditampilkan)' : 'Tidak termasuk'}</dd></div></dl>
-        {#if preview.needsReview}<p class="warning callout">Ada tabel dalam skema yang belum diklasifikasi. Tinjau sebelum aktivasi atau pemberian akses.</p>{/if}
-        {#if preview.credentials}<p class="callout warning">Belum siap dipindah: konfigurasi connector per akun dan pemetaan izin akses masih perlu diverifikasi.</p>{/if}
+        {#if preview.valid}
+          <dl class="facts"><div><dt>Tabel dipilih</dt><dd>{preview.included.length} / {dataset.length}</dd></div><div><dt>Baris</dt><dd>{countFormat.format(preview.rows)}</dd></div><div><dt>Perkiraan data mentah</dt><dd>{countFormat.format(Math.ceil(preview.bytes / 1024))} KiB</dd></div><div><dt>Credential connector</dt><dd>{preview.potentialCredentials ? 'Berpotensi ikut; isi belum diperiksa' : preview.credentialPresence === 'unverified' ? 'Belum diketahui' : 'Tidak ada tabel credential connector yang terklasifikasi dalam pilihan'}</dd></div></dl>
+          {#if preview.needsTableClassification}<p class="warning callout">Ada tabel dalam skema yang belum diklasifikasi. Tinjau sebelum aktivasi atau pemberian akses.</p>{/if}
+          {#if preview.needsOwnerMapping}<p class="warning callout">Pemetaan pemilik akun belum diverifikasi.</p>{/if}
+          {#if preview.needsAccessPolicyMapping}<p class="warning callout">Pemetaan izin akses belum diverifikasi. Berbagi tetap terkunci.</p>{/if}
+          {#if preview.needsConfigProjection}<p class="warning callout">Konfigurasi connector perlu dibatasi ke pilihan dan akun yang diizinkan.</p>{/if}
+          {#if preview.sensitiveConfiguration}<p class="warning callout">Tabel konfigurasi bisa berisi data sensitif. Isinya tidak diperiksa di pratinjau.</p>{/if}
+        {/if}
         {#each preview.issues as issue (issue)}<p class="warning callout" role="alert">{issue}</p>{/each}
-        {#if mode === 'custom' && !preview.included.length}<p>Belum ada tabel dipilih.</p>{/if}
+        {#if mode === 'custom' && !picked.length}<p>Belum ada tabel dipilih.</p>{/if}
       </section>
       <section class="card section">
         <label>Cari tabel <input class="entry" type="search" bind:value={search} placeholder="Nama tabel atau grup"></label>
@@ -215,7 +220,7 @@
                 {@const selected = preview.included.some((entry) => entry.id === table.id)}
                 <div class="table-row">
                   <span><strong>{table.label}</strong><small><code>{table.id}</code> · {countFormat.format(table.rows)} baris</small></span>
-                  <span class="pill">{preview.required.has(table.id) ? 'Dependensi' : selected ? 'Termasuk' : 'Dikecualikan'}</span>
+                  <span class="pill">{!preview.valid ? 'Belum diverifikasi' : preview.required.has(table.id) ? 'Dependensi' : selected ? 'Termasuk' : 'Dikecualikan'}</span>
                   {#if mode === 'custom'}
                     <label class="check"><input type="checkbox" checked={picked.includes(table.id)} onchange={() => { picked = toggle(picked, table.id); }}> Pilih<span class="sr-only"> {table.label}</span></label>
                   {:else if mode === 'exclude' && group !== 'Riwayat' && group !== 'Belum ditinjau'}

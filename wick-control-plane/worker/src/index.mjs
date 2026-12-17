@@ -92,14 +92,14 @@ function audit(tx, operation, target, current, reference) {
 }
 const auditKey = (seq) => 'event:' + String(seq).padStart(16, '0')
 
-function prune(tx, prefix, current, expiryKey) {
+function pruneExpired(tx, prefix, current, expiryKey) {
   const records = tx.list(prefix, maxRecords + 1)
   let active = 0
   for (const [key, record] of records) {
     if (record[expiryKey] <= current) tx.remove(key)
     else active++
   }
-  assert(active < maxRecords, 429, 'registry_limit')
+  return active
 }
 
 async function createPairing(store, request, now) {
@@ -112,7 +112,7 @@ async function createPairing(store, request, now) {
   const current = now()
   const expiresAt = current + 5 * 60_000
   store.atomic((tx) => {
-    prune(tx, 'pairing:', current, 'expiresAt')
+    assert(pruneExpired(tx, 'pairing:', current, 'expiresAt') < maxRecords, 429, 'registry_limit')
     tx.put('pairing:' + hash, { label: body.label, fingerprint: body.fingerprint, expiresAt })
     audit(tx, 'pairing.created', null, current)
   })
@@ -154,23 +154,42 @@ async function createCommand(store, nodeId, request, env, now, sign) {
   assert(commandKinds.has(body.kind) && identifier(body.connectorId) &&
     (needsRevision ? identifier(body.revision) : !Object.hasOwn(body, 'revision')), 400, 'invalid_command')
   const current = now()
+  const prefix = 'command:' + nodeId + ':'
+  const receipts = 'receipt:' + nodeId + ':'
+  const orderKey = 'command-order:' + nodeId
   const command = {
     id: crypto.randomUUID(), workspace: env.WORKSPACE_ID, nodeId,
     kind: body.kind, connectorId: body.connectorId, revision: body.revision ?? null,
     issuedAt: current, expiresAt: current + 120_000,
   }
-  // Sign before entering the transaction and validate the node again at
-  // commit time: a revoke while signing must prevent delivery.
-  command.signature = await sign(command, env)
-  store.atomic((tx) => {
-    const node = tx.get('node:' + nodeId)
+  // Signing is async. Commit the signed ordinal only if it still follows the
+  // persisted counter. Neither a lost race nor a signer failure queues work.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const node = store.get('node:' + nodeId)
     assert(node && node.revokedAt == null, 404, 'node_unavailable')
-    assert(command.expiresAt > now(), 409, 'expired_command')
-    prune(tx, 'command:' + nodeId + ':', now(), 'expiresAt')
-    tx.put('command:' + nodeId + ':' + command.id, command)
-    audit(tx, 'command.queued', nodeId, current, command.id)
-  })
-  return reply({ command }, 201)
+    const previous = store.get(orderKey) ?? 0
+    const order = previous + 1
+    assert(Number.isSafeInteger(order) && order > 0, 503, 'registry_unavailable')
+    const proposal = { ...command, order }
+    proposal.signature = await sign(proposal, env)
+    const committed = store.atomic((tx) => {
+      const node = tx.get('node:' + nodeId)
+      assert(node && node.revokedAt == null, 404, 'node_unavailable')
+      const at = now()
+      assert(command.expiresAt > at, 409, 'expired_command')
+      const pending = pruneExpired(tx, prefix, at, 'expiresAt')
+      const recorded = pruneExpired(tx, receipts, at, 'expiresAt')
+      // Each accepted command reserves its future result slot until expiry.
+      assert(pending + recorded < maxRecords, 429, 'registry_limit')
+      if ((tx.get(orderKey) ?? 0) !== previous) return false
+      tx.put(orderKey, order)
+      tx.put(prefix + proposal.id, proposal)
+      audit(tx, 'command.queued', nodeId, at, proposal.id)
+      return true
+    })
+    if (committed) return reply({ command: proposal }, 201)
+  }
+  throw new Problem(409, 'command_order_busy')
 }
 
 function revoke(store, nodeId, current) {
@@ -200,8 +219,8 @@ function nodeWork(tx, node, operation, body, current) {
   if (operation === 'poll') {
     exact(body, [])
     return { commands: tx.list(prefix, maxRecords).map(([, command]) => command)
-      .filter((command) => command.expiresAt > current)
-      .sort((a, b) => a.issuedAt - b.issuedAt || a.id.localeCompare(b.id)).slice(0, 25) }
+      .filter((command) => command.expiresAt > current && Number.isSafeInteger(command.order) && command.order > 0)
+      .sort((a, b) => a.order - b.order).slice(0, 25) }
   }
   exact(body, ['commandId', 'result'])
   assert(identifier(body.commandId) && ['applied', 'rejected', 'failed'].includes(body.result), 400, 'invalid_ack')
@@ -214,7 +233,12 @@ function nodeWork(tx, node, operation, body, current) {
   }
   const command = tx.get(prefix + body.commandId)
   assert(command && command.expiresAt > current, 404, 'command_unavailable')
-  prune(tx, receipts, current, 'expiresAt')
+  // Acknowledging swaps a pending entry for a receipt without increasing
+  // capacity. Do not evict receipts or reject accepted v2 commands at ACK.
+  // Pre-v2 pending entries did not reserve slots; bound only those legacy ACKs.
+  if (!Number.isSafeInteger(command.order) || command.order <= 0) {
+    assert(pruneExpired(tx, receipts, current, 'expiresAt') < maxRecords, 429, 'registry_limit')
+  }
   tx.put(receiptKey, { result: body.result, expiresAt: current + 300_000 })
   tx.remove(prefix + body.commandId)
   audit(tx, 'command.' + body.result, node.id, current, command.id)

@@ -97,3 +97,20 @@ test("non-registered bundles and unbounded request windows fail closed", async (
   advance(500);
   assert.ok((await state.request(node, input)).id);
 });
+
+test("permanent revocation is idempotent and blocks both existing and future enrollments", async () => {
+  const { state } = await setup();
+  const { id } = await state.request(node, input);
+  await approve(state, id);
+  for (const candidate of [node.subject, "not-yet-enrolled"]) {
+    await assert.rejects(state.revoke(node, { node: candidate, permanent: true }), differs("forbidden"));
+    for (let i = 0; i < 2; i++) {
+      assert.deepEqual(await state.revoke(owner, { node: candidate, permanent: true }),
+        { node: candidate, revoked: true });
+    }
+    await assert.rejects(state.register(owner, { node: candidate, recipient, bundles: { core: input.bundle } }),
+      differs("node_permanently_revoked"));
+  }
+  await assert.rejects(state.consume(node, { ...input, id }), differs("node_inactive"));
+});
+

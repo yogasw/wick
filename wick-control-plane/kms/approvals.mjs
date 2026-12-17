@@ -82,6 +82,7 @@ export class Approvals {
     return this.store.transaction(async (tx) => {
       const key = `node:${node}`;
       const previous = await tx.get(key);
+      assert(!previous?.permanentlyRevoked, "node_permanently_revoked");
       assert(!previous || previous.revoked, "node_already_registered");
       const record = {
         recipient, generation: (previous?.generation ?? 0) + 1,
@@ -98,10 +99,15 @@ export class Approvals {
     return this.store.transaction(async (tx) => {
       const key = `node:${node}`;
       const record = await tx.get(key);
-      assert(record, "unknown_node");
-      if (!record.revoked) {
-        record.generation++;
+      const permanent = input.permanent === true;
+      assert(input.permanent === undefined || typeof input.permanent === "boolean", "invalid_revocation");
+      assert(record || permanent, "unknown_node");
+      if (!record) {
+        await tx.put(key, { generation: 1, revoked: true, permanentlyRevoked: true, window: [] });
+      } else if (!record.revoked || (permanent && !record.permanentlyRevoked)) {
+        if (!record.revoked) record.generation++;
         record.revoked = true;
+        if (permanent) record.permanentlyRevoked = true;
         await tx.put(key, record);
       }
       return { node, revoked: true };
@@ -191,3 +197,4 @@ export class Approvals {
     });
   }
 }
+

@@ -25,8 +25,10 @@ func Stage(key []byte, approved Scope, expectedDigest string, previous *Cursor, 
 		if prior.Generation >= approved.Generation {
 			return nil, Cursor{}, errors.New("snapshot generation has already been accepted")
 		}
-		if approved.Generation-prior.Generation != 1 || approved.KeyVersion < prior.KeyVersion {
-			return nil, Cursor{}, errors.New("snapshot gap or key rollback; bootstrap again from a trusted manifest")
+		// Every bounded snapshot is a complete image, never a delta. Offline
+		// receivers may skip generations but cannot roll back the key epoch.
+		if approved.KeyVersion < prior.KeyVersion {
+			return nil, Cursor{}, errors.New("snapshot key version has rolled back")
 		}
 	}
 	image, err := Open(key, approved, ciphertext)

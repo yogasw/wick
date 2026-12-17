@@ -2,7 +2,10 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { Approvals, ApprovalError } from "./approvals.mjs";
 
 const ownerOperations = new Set(["register", "revoke", "inspect", "decide"]);
-const nodeOperations = new Set(["request", "consume"]);
+// Consumption stays fail-closed until a private entrypoint can independently
+// resolve the enrolled signer and call consumeWithSessionProof. Neither the
+// gateway nor a direct Durable Object call may take the unproved path.
+const nodeOperations = new Set(["request"]);
 const workspaceID = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/u;
 
 // Bind the owner and node entrypoints to different trust boundaries. In
@@ -24,6 +27,15 @@ export class OwnerApprovalRPC extends WorkerEntrypoint {
 export class NodeApprovalRPC extends WorkerEntrypoint {
   async apply(operation, actor, input) {
     return forward(this.env, operation, actor, input, "node");
+  }
+}
+
+// Give management only permanent node revocation, not the owner's approval
+// and registration powers.
+export class ManagementNodeRevoker extends WorkerEntrypoint {
+  async apply(operation, actor, input) {
+    if (operation !== "revoke" || input?.permanent !== true) return { error: "invalid_request" };
+    return forward(this.env, "revoke", actor, { node: input.node, permanent: true }, "owner");
   }
 }
 
@@ -58,3 +70,4 @@ export default {
     }, { headers: { "Cache-Control": "no-store" } });
   },
 };
+

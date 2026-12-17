@@ -1,3 +1,5 @@
+import demoPlans from './demo-plan.generated.json' with { type: 'json' };
+
 export const modes = [
   { id: 'exclude', name: 'Semua kecuali…', detail: 'Lewati histori, log, run dan pekerjaan sementara.' },
   { id: 'connector', name: 'Connector saja', detail: 'Bawa konfigurasi serta credential connector.' },
@@ -7,8 +9,9 @@ export const modes = [
 
 export const dataset = [
   { id: 'connectors', label: 'Definisi connector', group: 'Connector', rows: 21, bytes: 6600 },
-  { id: 'connector_accounts', label: 'Akun connector', group: 'Connector', rows: 8, bytes: 4700, secret: true, dependency: 'connectors' },
-  { id: 'custom_connectors', label: 'Connector kustom', group: 'Connector', rows: 3, bytes: 1400, secret: true },
+  { id: 'connector_accounts', label: 'Akun connector', group: 'Connector', rows: 8, bytes: 4700 },
+  { id: 'custom_connectors', label: 'Connector kustom', group: 'Connector', rows: 3, bytes: 1400 },
+  { id: 'configs', label: 'Konfigurasi aplikasi', group: 'Aplikasi', rows: 14, bytes: 3100 },
   { id: 'workflows', label: 'Workflow', group: 'Aplikasi', rows: 12, bytes: 11200 },
   { id: 'wick_data_tables', label: 'Tabel data', group: 'Aplikasi', rows: 9, bytes: 8300 },
   { id: 'connector_runs', label: 'Histori connector', group: 'Riwayat', rows: 1692, bytes: 1326400 },
@@ -18,35 +21,50 @@ export const dataset = [
 ];
 
 export function selectionPreview(mode, picked = [], excluded = []) {
-  const omit = new Set(excluded);
-  const explicit = new Set(picked);
-  const selected = new Set();
-  const required = new Set();
-  const issues = [];
-  for (const table of dataset) {
-    if (mode === 'all' ||
-        (mode === 'exclude' && table.group !== 'Riwayat' && table.group !== 'Belum ditinjau' && !omit.has(table.id)) ||
-        (mode === 'connector' && table.group === 'Connector') ||
-        (mode === 'custom' && explicit.has(table.id))) selected.add(table.id);
+  const failed = (issues = []) => ({
+    valid: false, included: [], omitted: dataset, required: new Set(), issues, sharingEnabled: false,
+  });
+  if (demoPlans.version !== 1 || mode === 'custom' && picked.length === 0) return failed();
+  const ids = mode === 'custom' ? picked : mode === 'exclude' ? excluded : [];
+  let mask = 0;
+  for (const id of ids) {
+    const index = demoPlans.tables.indexOf(id);
+    if (index === -1) return failed(['Tabel tidak dikenali oleh pratinjau.']);
+    mask |= 1 << index;
   }
-  for (const table of dataset) {
-    if (!selected.has(table.id) || !table.dependency || selected.has(table.dependency)) continue;
-    if (mode === 'exclude' && omit.has(table.dependency)) {
-      issues.push(`${table.label} membutuhkan ${table.dependency}, yang dikecualikan.`);
-    } else {
-      selected.add(table.dependency);
-      required.add(table.dependency);
-    }
-  }
-  const included = dataset.filter((table) => selected.has(table.id));
-  const needsReview = mode === 'all' || mode === 'exclude' || included.some((table) => table.group === 'Belum ditinjau');
+
+  // Decisions are Go syncplan results for the exact demo selection. JS only
+  // renders them; it does not classify tables, credentials, or dependencies.
+  const index = Object.hasOwn(demoPlans.modes, mode) ? demoPlans.modes[mode][mask] : undefined;
+  const result = demoPlans.results[index];
+  if (!result) return failed(['Pratinjau pilihan tidak tersedia.']);
+  if (typeof result === 'string') return failed([`Pilihan tidak dapat dipratinjau: ${result}`]);
+  const [selected, dependencies, facts] = result;
+  const contains = (bits, id) => {
+    const i = demoPlans.tables.indexOf(id);
+    return i >= 0 && Boolean(bits & (1 << i));
+  };
+  const included = dataset.filter(({ id }) => contains(selected, id));
+  const potentialCredentials = Boolean(facts & 1);
+  const needsTableClassification = Boolean(facts & 2);
   return {
-    required, issues, included,
-    omitted: dataset.filter((table) => !selected.has(table.id)),
+    valid: true,
+    included,
+    required: new Set(dataset.filter(({ id }) => contains(dependencies, id)).map(({ id }) => id)),
+    omitted: dataset.filter(({ id }) => !contains(selected, id)),
+    issues: [],
     rows: included.reduce((sum, table) => sum + table.rows, 0),
     bytes: included.reduce((sum, table) => sum + table.bytes, 0),
-    credentials: included.some((table) => table.secret),
-    needsReview,
+    potentialCredentials,
+    credentialPresence: potentialCredentials || needsTableClassification ? 'unverified' : 'none-classified',
+    needsTableClassification,
+    needsReview: Boolean(facts & 4),
+    needsOwnerMapping: Boolean(facts & 8),
+    needsAccessPolicyMapping: Boolean(facts & 16),
+    needsConfigProjection: Boolean(facts & 32),
+    sensitiveConfiguration: Boolean(facts & 64),
+    // Demo receives neither account permissions nor a mapped authorization.
+    sharingEnabled: false,
   };
 }
 

@@ -20,3 +20,13 @@ Optional runtime checks:
 Record the commit SHA, tool versions, exact command, tests skipped and any
 failure with each review. A pass is not staging-account approval, R2 evidence,
 a live connector activation, or authority to sign off a production pilot.
+
+## Streaming dependency and release boundary
+
+Retain the pinned upstream Tink implementation in the main Go module while the
+capture, snapshotstream and coordinator packages share internal interfaces.
+This adds module-resolution/test cost even when the normal Wick binary does
+not import this staging path. A later module split needs its own standalone and
+integrated CI, import-boundary decision, and unchanged artifact verification.
+This is not approval to wire the streaming codec to production or to introduce
+a second long-term archive format.

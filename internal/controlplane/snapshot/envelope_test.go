@@ -105,8 +105,17 @@ func TestStageChecksManifestAndReplay(t *testing.T) {
 		t.Fatal("accepted replay")
 	}
 	last.Scope.Generation = 1
+	if _, _, err := Stage(key, scope, digest, &last, ciphertext); err != nil {
+		t.Fatalf("complete image cannot catch up: %v", err)
+	}
+	last.Scope.KeyVersion = 3
 	if _, _, err := Stage(key, scope, digest, &last, ciphertext); err == nil {
-		t.Fatal("accepted generation gap")
+		t.Fatal("accepted key version rollback")
+	}
+	last.Scope.KeyVersion = 1
+	last.Scope.SourceNode = "wrong-source"
+	if _, _, err := Stage(key, scope, digest, &last, ciphertext); err == nil {
+		t.Fatal("accepted checkpoint from another stream")
 	}
 	if _, _, err := Stage(key, scope, "wrong digest", nil, ciphertext); err == nil {
 		t.Fatal("accepted changed manifest digest")

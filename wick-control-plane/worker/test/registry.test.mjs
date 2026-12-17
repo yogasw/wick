@@ -189,3 +189,79 @@ test('Cloudflare Access verifier rejects wrong audience, issuer, subject, algori
   edited[2] = (edited[2][0] === 'x' ? 'a' : 'x') + edited[2].slice(1)
   assert.equal(await check(edited.join('.')), null)
 })
+
+async function commandFixture() {
+  const f = await testFixture()
+  const { ticket } = await f.createPair()
+  const { node, token: bearer } = await (await f.enroll(ticket)).json()
+  const path = '/v1/nodes/' + node.id
+  let seq = 0
+  const nodeCall = (op, body) => f.call(path + '/' + op, body,
+    { authorization: 'Bearer ' + bearer, 'x-wick-sequence': String(++seq) })
+  const queue = (revision) => f.owner(path + '/commands',
+    { kind: 'connector.configure', connectorId: 'test', revision })
+  const ack = (command, result = 'applied') => nodeCall('ack', {commandId: command.id, result})
+  async function poll() {
+    const res = await nodeCall('poll', {})
+    assert.equal(res.status, 200)
+    return (await res.json()).commands
+  }
+  return { ...f, queue, ack, poll }
+}
+
+test('capacity reserves ACKs for pending and received commands, even with concurrent admission', async () => {
+  const f = await commandFixture()
+  for (let i = 1; i <= 198; i++) {
+    const res = await f.queue('r' + i)
+    assert.equal(res.status, 201)
+    const { command } = await res.json()
+    assert.equal((await f.ack(command)).status, 200)
+  }
+  const results = await Promise.all([199, 200, 201, 202].map((n) => f.queue('r' + n)))
+  assert.deepEqual(results.map((r) => r.status).sort(), [201, 201, 429, 429])
+  const pending = await f.poll()
+  assert.equal(pending.length, 2)
+  assert.deepEqual(pending.map((cmd) => cmd.order), [199, 200])
+  assert.equal((await f.ack(pending[0])).status, 200)
+  f.restart()
+  assert.equal((await f.ack(pending[0])).status, 200, 'retry after lost ACK response')
+  assert.equal((await f.ack(pending[0], 'failed')).status, 409)
+  assert.equal((await f.queue('still-full')).status, 429)
+  f.advance(119_999)
+  assert.equal((await f.ack(pending[1], 'failed')).status, 200, 'last instant within TTL')
+  assert.deepEqual(await f.poll(), [])
+  f.advance(180_002)
+  assert.equal((await f.ack(pending[0])).status, 404, 'expired receipt is not resurrected')
+  assert.equal((await f.ack(pending[1], 'failed')).status, 200, 'different receipt retains its own TTL')
+  const next = await f.queue('has-room')
+  assert.equal(next.status, 201)
+  assert.equal((await next.json()).command.order, 201)
+})
+
+test('signed commit order survives equal or backward time, repeated poll, paging and restart', async () => {
+  const f = await commandFixture()
+  const accepted = []
+  for (let i = 1; i <= 32; i++) {
+    if (i === 30) f.advance(-50)
+    const res = await f.queue('rev' + i)
+    assert.equal(res.status, 201)
+    accepted.push((await res.json()).command)
+  }
+  f.restart()
+  const first = await f.poll()
+  assert.deepEqual(first, accepted.slice(0, 25))
+  assert.deepEqual(await f.poll(), first, 'unacknowledged entries repeat unchanged')
+  for (const cmd of first) assert.equal((await f.ack(cmd)).status, 200)
+  f.restart()
+  const second = await f.poll()
+  assert.deepEqual(second, accepted.slice(25))
+  for (const cmd of second) assert.equal((await f.ack(cmd)).status, 200)
+  assert.deepEqual(await f.poll(), [])
+  const last = second.at(-1)
+  assert.equal(last.revision, 'rev32')
+  assert.equal(last.order, 32)
+  const verify = (candidate) => crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' },
+    f.keys.publicKey, bytes(last.signature), signingInput(candidate))
+  assert.ok(await verify(last))
+  assert.ok(!await verify({ ...last, order: 31 }))
+})

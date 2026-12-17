@@ -39,6 +39,9 @@ const mf = new Miniflare({
     worker("owner", gateway, {
       KMS: { type: "worker", worker: "kms", exportName: "OwnerApprovalRPC" },
     }),
+    worker("management", gateway, {
+      KMS: { type: "worker", worker: "kms", exportName: "ManagementNodeRevoker" },
+    }),
     worker("node", gateway, {
       KMS: { type: "worker", worker: "kms", exportName: "NodeApprovalRPC" },
     }),
@@ -62,6 +65,7 @@ try {
   const bindings = { scope: "core", bundle, recipient, session };
   const o = await mf.getWorker("owner");
   const n = await mf.getWorker("node");
+  const management = await mf.getWorker("management");
 
   const caps = await mf.dispatchFetch("https://kms.example/v1/capabilities");
   assert.equal((await caps.json()).remote_unlock, false);
@@ -75,9 +79,18 @@ try {
   const decision = { ...exact, node: "paired", decision: "approved" };
   assert.equal((await send(n, "decide", { ...node, role: "owner" }, decision)).error, "invalid_request");
   assert.equal((await send(o, "decide", owner, decision)).result.status, "approved");
-  const output = await Promise.all(Array.from({ length: 12 }, () => send(n, "consume", node, exact)));
-  assert.equal(output.filter((x) => x.result?.status === "consumed").length, 1);
+  assert.deepEqual(await send(n, "consume", node, exact), { error: "invalid_request" });
+  const ns = await mf.getDurableObjectNamespace("APPROVAL_STATE", "kms");
+  const stub = ns.get(ns.idFromName("lab"));
+  assert.equal((await stub.apply("consume", { ...node, role: "node" }, exact)).error, "invalid_request");
+  assert.equal((await send(o, "inspect", owner, { id: exact.id })).result.status, "approved");
+  const dead = { node: "future-node", permanent: true };
+  assert.deepEqual(await send(management, "decide", owner, decision), { error: "invalid_request" });
+  assert.deepEqual(await send(management, "revoke", owner, { node: dead.node }), { error: "invalid_request" });
+  assert.deepEqual((await send(management, "revoke", owner, dead)).result, { node: dead.node, revoked: true });
+  assert.deepEqual(await send(o, "register", owner, { ...register, node: dead.node }), { error: "node_permanently_revoked" });
   console.log("Worker/SQLite Durable Object RPC smoke passed");
 } finally {
   await mf.dispose();
 }
+

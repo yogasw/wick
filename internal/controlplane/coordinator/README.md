@@ -47,8 +47,8 @@ space in the runner; the remote manifest authority remains authoritative.
 Use a dedicated SQLite archive, not any active Wick database. Provision the
 trusted pinned P-256 verification key, receiver policy, independently
 authorized dataset key, and signed receiver-specific manifest. The receiver
-validates the manifest before a storage read, rejects replay and gaps relative
-to its local cursor, and asks the adapter for a GET bounded before allocation.
+validates the manifest before a storage read, rejects replay and key rollback
+relative to its local cursor, and asks the adapter for a GET bounded before allocation.
 It validates ciphertext scope/digest, decrypts temporarily, performs SQLite
 structural quick-check on verified tmpfs, then rechecks authorization and the signed
 expiry. The isolate removes its staging files before updating the archive.
@@ -82,3 +82,11 @@ destination mismatch, revocation, ciphertext-only retention, corrupt staged
 images, and a concurrent receiver CAS. Linux tmpfs tests skip when no such
 scratch directory can be created; inspect verbose results when validating an
 environment.
+
+The receiving archive can catch up to a newer signed full image after missing
+one or more generations. Publication and sender-spool continuity do not change;
+this is not a rule for applying deltas or activating the Wick database.
+
+`Prepare` requires an explicit unfiltered `all` selection. Default, custom and
+connector-only previews do not authorize capture and never fall back to a
+full dump.

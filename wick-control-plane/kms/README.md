@@ -10,7 +10,8 @@ Fingerprints are lowercase hex SHA-256 at this boundary. Serialization and
 operational key exchange are deliberately not part of this contract.
 
 Only `GET /v1/capabilities` is implemented as HTTP. KMS state can be reached
-only through the named `OwnerApprovalRPC` and `NodeApprovalRPC` entrypoints.
+only through the named `OwnerApprovalRPC`, `NodeApprovalRPC`, and
+revocation-only `ManagementNodeRevoker` entrypoints.
 Bind them to **distinct** gateways. The owner gateway validates the owner's
 Cloudflare Access/MFA session; the node gateway validates node signatures.
 Both validate workspace membership and construct `actor` from verified
@@ -22,17 +23,21 @@ No authenticated gateway bindings are configured here.
 | Operation | Actor | Inputs |
 |---|---|---|
 | `register` | Owner | `node`, `recipient`, `bundles` (approved hash per scope) |
-| `revoke` | Owner | `node` |
+| `revoke` | Owner | `node`, optional `permanent` (management must send true) |
 | `request` | Node | `scope`, `bundle`, `recipient`, `session`, optional `ttlMs` |
 | `inspect` | Owner | `id`, to obtain exact request details before MFA |
 | `decide` | Owner | Exact request `id`, `node`, `scope`, `bundle`, `recipient`, `session`, `decision` |
-| `consume` | Node | Exact request `id`, `scope`, `bundle`, `recipient`, `session` |
+
 
 `actor` has `workspace`, `subject`, and for node requests only,
 the verified `recipient` fingerprint. Responses are `{result}` or
 `{error}`. The request window is bounded per node and holds at most 32
 unexpired requests, including decisions. Decisions expire at the original
-request deadline. Consuming records authority once; it returns no key. A
+request deadline. `consume` is not exposed through either RPC or the DO dispatcher.
+The internal state machine supports one-time consumption for proof fixtures only.
+A future private entrypoint must resolve the enrolled signing key independently,
+check the node's authoritative active state and verify its exact session proof.
+A
 future wrap/unwrap operation must be coupled to this boundary and bind
 encrypted output cryptographically to the exact approved session.
 
@@ -58,3 +63,10 @@ and rehearse rollback with the old key files on an isolated copy. Separate
 Cloudflare deploy rights and KMS credentials from the Wick node. Use
 service bindings to keep approval RPC private. Do not consider a successful
 capability probe to be approval or decryption evidence.
+
+
+Bind the management Worker only to the private `ManagementNodeRevoker`
+entrypoint. It accepts only `revoke` with `permanent: true`.
+Management-driven revocation uses permanent tombstones, including for nodes
+not yet enrolled in KMS. Retrying is safe. The revoked node ID cannot be
+enrolled again against KMS; new pairing must create a new management node ID.

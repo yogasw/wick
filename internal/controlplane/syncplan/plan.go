@@ -30,15 +30,17 @@ type Table struct {
 }
 
 type Plan struct {
-	Version                           int     `json:"version"`
-	Mode                              Mode    `json:"mode"`
-	Tables                            []Table `json:"tables"`
-	RequiresReview                    bool    `json:"requires_review"`
-	RequiresOwnerMapping              bool    `json:"requires_owner_mapping"`
-	IncludesConnectorCredentials      bool    `json:"includes_connector_credentials"`
-	IncludesSensitiveConfiguration    bool    `json:"includes_sensitive_configuration"`
-	RequiresConnectorConfigProjection bool    `json:"requires_connector_config_projection"`
-	RequiresAccessPolicyMapping       bool    `json:"requires_access_policy_mapping"`
+	Version                     int     `json:"version"`
+	Mode                        Mode    `json:"mode"`
+	Tables                      []Table `json:"tables"`
+	RequiresReview              bool    `json:"requires_review"`
+	RequiresTableClassification bool    `json:"requires_table_classification"`
+	RequiresOwnerMapping        bool    `json:"requires_owner_mapping"`
+	// IncludesConnectorCredentials classifies selected tables, not values or account permission.
+	IncludesConnectorCredentials      bool `json:"includes_connector_credentials"`
+	IncludesSensitiveConfiguration    bool `json:"includes_sensitive_configuration"`
+	RequiresConnectorConfigProjection bool `json:"requires_connector_config_projection"`
+	RequiresAccessPolicyMapping       bool `json:"requires_access_policy_mapping"`
 }
 
 type tablePolicy struct {
@@ -162,6 +164,7 @@ func resolve(names []string, selection Selection) (Plan, error) {
 			t.Selected, t.Reason = true, "selected"
 		}
 		if group == "unclassified" && (mode == All || mode == Exclude || t.Selected) {
+			p.RequiresTableClassification = true
 			p.RequiresReview = true
 		}
 		byName[name] = len(p.Tables)

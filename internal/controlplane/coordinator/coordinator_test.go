@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/yogasw/wick/internal/controlplane/snapshot"
+	"github.com/yogasw/wick/internal/controlplane/syncplan"
 )
 
 const fixtureRef = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
@@ -182,7 +183,7 @@ func prepareFixture(t *testing.T, scratch string) (*Prepared, *sql.DB) {
 		INSERT INTO fixture VALUES ('local-synthetic-WAL-commit');`); err != nil {
 		t.Fatal(err)
 	}
-	p, err := Prepare(context.Background(), snapshot.CaptureOptions{Source: path, Scratch: scratch}, testKey, fixtureScope)
+	p, err := Prepare(context.Background(), syncplan.Selection{Mode: syncplan.All}, snapshot.CaptureOptions{Source: path, Scratch: scratch}, testKey, fixtureScope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,5 +313,85 @@ func TestSignedButMalformedSQLiteDoesNotCommit(t *testing.T) {
 	var rows int
 	if err := db.QueryRow("SELECT count(*) FROM wick_cp_restore_archive").Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("invalid SQLite was quarantined as accepted: %d %v", rows, err)
+	}
+}
+
+func TestFullRestoreCatchesUpAfterMissingGeneration(t *testing.T) {
+	ctx := context.Background()
+	scratch := memoryScratch(t)
+	p, source := prepareFixture(t, scratch)
+	f := &fixtureBackend{}
+	if err := Publish(ctx, f, p, 0); err != nil {
+		t.Fatal(err)
+	}
+	a, db := fixtureArchive(t)
+	var sequence int
+	var dbName, path string
+	if err := source.QueryRow("PRAGMA database_list").Scan(&sequence, &dbName, &path); err != nil || dbName != "main" {
+		t.Fatalf("fixture source location: %v", err)
+	}
+	var gen3 RestoreInput
+	for gen := uint64(2); gen <= 5; gen++ {
+		scope := fixtureScope
+		scope.Generation = gen
+		if gen >= 4 {
+			scope.KeyVersion = 2
+		}
+		if _, err := source.Exec("UPDATE fixture SET value=?", gen); err != nil {
+			t.Fatal(err)
+		}
+		img, err := Prepare(ctx, syncplan.Selection{Mode: syncplan.All}, snapshot.CaptureOptions{Source: path, Scratch: scratch}, testKey, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = Publish(ctx, f, img, gen-1)
+		digest := img.intent.Digest
+		img.Release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gen == 3 || gen == 5 {
+			in := signedInput(t, scope, digest, scratch)
+			got, err := StageRestore(ctx, f, a, in)
+			if err != nil || got.Scope != scope {
+				t.Fatalf("full restore generation %d: %+v %v", gen, got, err)
+			}
+			if gen == 3 {
+				gen3 = in
+				// The receiver retains only the persisted archive while offline.
+				a, err = OpenArchive(ctx, db)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	reads := f.gets
+	if _, err := StageRestore(ctx, f, a, gen3); !errors.Is(err, ErrStale) {
+		t.Fatalf("accepted older image: %v", err)
+	}
+	rollback := fixtureScope
+	rollback.Generation = 6
+	if _, err := StageRestore(ctx, f, a, signedInput(t, rollback, gen3.Manifest.Digest, scratch)); !errors.Is(err, ErrStale) {
+		t.Fatalf("accepted lower key version: %v", err)
+	}
+	if f.gets != reads {
+		t.Fatal("replay or key rollback reached storage")
+	}
+	var generation, keyVersion int
+	if err := db.QueryRow("SELECT generation,key_version FROM wick_cp_restore_archive").Scan(&generation, &keyVersion); err != nil || generation != 5 || keyVersion != 2 {
+		t.Fatalf("wrong persisted cursor: %d/%d %v", generation, keyVersion, err)
+	}
+}
+
+func TestPrepareDoesNotTurnFilteredRequestIntoFullCapture(t *testing.T) {
+	for _, selection := range []syncplan.Selection{
+		{}, {Mode: syncplan.Exclude}, {Mode: syncplan.Connector}, {Mode: syncplan.Custom},
+		{Mode: syncplan.All, Exclude: []string{"table:job_runs"}},
+	} {
+		got, err := Prepare(context.Background(), selection, snapshot.CaptureOptions{}, testKey, fixtureScope)
+		if got != nil || !errors.Is(err, syncplan.ErrFilteredCaptureUnsupported) {
+			t.Fatalf("unsupported capture reached SQLite: %v", err)
+		}
 	}
 }

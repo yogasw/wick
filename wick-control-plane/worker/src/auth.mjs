@@ -89,9 +89,9 @@ export function sameOriginMutation(request, env) {
 
 export function signingInput(command) {
   return new TextEncoder().encode(JSON.stringify([
-    'wick-control-plane:command:v1', command.workspace, command.nodeId,
+    'wick-control-plane:command:v2', command.workspace, command.nodeId,
     command.id, command.kind, command.connectorId, command.revision ?? null,
-    command.issuedAt, command.expiresAt,
+    command.issuedAt, command.expiresAt, command.order,
   ]))
 }
 

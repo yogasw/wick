@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/yogasw/wick/internal/controlplane/snapshot"
+	"github.com/yogasw/wick/internal/controlplane/syncplan"
 )
 
 const (
@@ -88,7 +89,10 @@ func validID(value string) bool {
 
 // Prepare captures and seals a full logical SQLite image. It makes no grant
 // request and performs no network or application writes.
-func Prepare(ctx context.Context, options snapshot.CaptureOptions, key []byte, scope snapshot.Scope) (*Prepared, error) {
+func Prepare(ctx context.Context, selection syncplan.Selection, options snapshot.CaptureOptions, key []byte, scope snapshot.Scope) (*Prepared, error) {
+	if err := syncplan.RequireFullCapture(selection); err != nil {
+		return nil, err
+	}
 	if !validScope(scope) {
 		return nil, ErrInvalidBackup
 	}
@@ -237,7 +241,7 @@ func validateRestore(input RestoreInput) error {
 
 func checkPrevious(previous *snapshot.Cursor, incoming snapshot.Scope) error {
 	if previous != nil && (incoming.Generation <= previous.Scope.Generation ||
-		incoming.Generation-previous.Scope.Generation != 1 || incoming.KeyVersion < previous.Scope.KeyVersion) {
+		incoming.KeyVersion < previous.Scope.KeyVersion) {
 		return ErrStale
 	}
 	return nil

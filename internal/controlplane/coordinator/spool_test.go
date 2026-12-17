@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/yogasw/wick/internal/controlplane/snapshot"
+	"github.com/yogasw/wick/internal/controlplane/syncplan"
 )
 
 func TestSpoolSurvivesLostCommitAndReopening(t *testing.T) {
@@ -69,7 +70,7 @@ func TestSpoolSurvivesLostCommitAndReopening(t *testing.T) {
 		if err := sourceDB.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&sourcePath); err != nil {
 			t.Fatal(err)
 		}
-		next, err := Prepare(ctx, snapshot.CaptureOptions{Source: sourcePath, Scratch: scratch}, testKey, c)
+		next, err := Prepare(ctx, syncplan.Selection{Mode: syncplan.All}, snapshot.CaptureOptions{Source: sourcePath, Scratch: scratch}, testKey, c)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -14,10 +14,14 @@ import (
 
 	"github.com/tink-crypto/tink-go/v2/keyset"
 	"github.com/tink-crypto/tink-go/v2/streamingaead"
+	"github.com/tink-crypto/tink-go/v2/streamingaead/aesgcmhkdf"
 	"github.com/tink-crypto/tink-go/v2/tink"
 )
 
 const MaxSnapshotBytes int64 = 8 << 30
+
+// Format identifies the suite that must be recorded in a trusted manifest.
+const Format = "wick/snapshot-stream/v2-aes256-gcm-hkdf-sha256-4k"
 
 var component = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 
@@ -42,18 +46,41 @@ type Codec struct {
 // NewKeyset generates a keyset dedicated to a snapshot dataset. Callers keep it
 // separate from credential-store keys and manage wrapping and rotation.
 func NewKeyset() (*keyset.Handle, error) {
-	return keyset.NewHandle(streamingaead.AES128GCMHKDF4KBKeyTemplate())
+	return keyset.NewHandle(streamingaead.AES256GCMHKDF4KBKeyTemplate())
 }
 
 func New(handle *keyset.Handle, maxBytes int64) (*Codec, error) {
 	if handle == nil || maxBytes <= 0 || maxBytes > MaxSnapshotBytes {
 		return nil, errors.New("invalid snapshot keyset or byte limit")
 	}
+	if err := validateKeyset(handle); err != nil {
+		return nil, err
+	}
 	primitive, err := streamingaead.New(handle)
 	if err != nil {
 		return nil, fmt.Errorf("initialize snapshot Streaming AEAD: %w", err)
 	}
 	return &Codec{aead: primitive, max: maxBytes}, nil
+}
+
+// Validate every enabled key, not just the primary: Tink will try all
+// enabled keys when decrypting. Do not permit a weaker legacy fallback.
+func validateKeyset(handle *keyset.Handle) error {
+	for i := 0; i < handle.Len(); i++ {
+		entry, err := handle.Entry(i)
+		if err != nil {
+			return errors.New("invalid snapshot keyset entry")
+		}
+		if entry.KeyStatus() != keyset.Enabled {
+			continue
+		}
+		p, ok := entry.Key().Parameters().(*aesgcmhkdf.Parameters)
+		if !ok || p.KeySizeInBytes() != 32 || p.DerivedKeySizeInBytes() != 32 ||
+			p.HKDFHashType() != aesgcmhkdf.SHA256 || p.SegmentSizeInBytes() != 4096 {
+			return errors.New("snapshot keyset must use AES-256-GCM-HKDF-SHA256 with 4 KiB segments")
+		}
+	}
+	return nil
 }
 
 // MaxPlainBytes reports the configured limit for both seal and restore.
@@ -63,7 +90,7 @@ func (c *Codec) aad(scope Scope) ([]byte, error) {
 	if scope.PlainBytes <= 0 || scope.PlainBytes > c.max {
 		return nil, errors.New("snapshot size outside configured limits")
 	}
-	out := []byte("wick/snapshot-stream/v1\x00")
+	out := []byte(Format + "\x00")
 	for _, field := range []string{scope.Workspace, scope.Sender, scope.Receiver, scope.SnapshotID, scope.Dataset, scope.KeyID} {
 		if !component.MatchString(field) {
 			return nil, errors.New("invalid snapshot scope component")

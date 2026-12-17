@@ -2,7 +2,7 @@
 
 Use the scoped package with an immutable SQLite capture, not a database file
 that is being changed. It uses [Tink Streaming AEAD](https://developers.google.com/tink/streaming-aead)
-with the 4 KiB AES-GCM-HKDF template. It does not implement its own cipher,
+with the versioned `wick/snapshot-stream/v2-aes256-gcm-hkdf-sha256-4k` suite. The root and derived AES keys are both 256 bits. It does not implement its own cipher,
 compression, cloud transfer, key wrapping, or a live restore path.
 
 1. Generate a dedicated dataset keyset with NewKeyset, and wrap it using the
@@ -32,3 +32,13 @@ operations; timeouts on a blocked remote read remain the caller's responsibility
 Scope binds a copy to one receiver, not authorization to restore it multiple
 times. Manifest replay, object publish, and monotonic restore checks belong to
 the sync layer.
+
+
+The format identifier prefixes the authenticated scope. Record it in the
+trusted manifest before enabling transport. This implementation intentionally
+rejects pre-release v1/AES-128 streams and keysets; regenerate those lab
+artifacts with a new v2 keyset. The bounded non-streaming snapshot envelope is
+a separate format and remains unchanged. Its existing private R2 adapter is
+bounded to 33 MiB; this codec does not make it stream larger objects. Production
+streaming requires a separate bounded uploader/downloader and signed manifest
+binding format, scope, digest and replay generation.
