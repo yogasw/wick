@@ -7,12 +7,24 @@ are intentionally opt-in and must not be advertised as a production service.
 | Gate | Implemented here | Evidence still needed |
 |---|---|---|
 | Preview | Read-only SQLite schema, explicit scope selectors, connector config and ACL blockers | Full catalog from supported migrations and a schema drift policy |
-| Pairing / commands | Management Worker, scoped payload protocol, Go enrollment/heartbeat client against TLS fixtures | Real Access issuer/session and MFA deployment, durable enrollment/sequence state, idempotent command execution and two-device test |
-| KMS | Local compatible provider and isolated approval state | Verified binding from management identity to key RPC, session-bound HPKE unwrap, cross-runtime compatibility and isolated boot/rollback |
-| Credential transfer | Explicit owner mapping and fenced refresh policy | Export/import real row projections, authenticated envelope, database transactions, audited disabled-then-enable flow, revoke at providers |
-| Snapshot | Bounded payload encryption, signed receiver grant, replay staging and SQLite transactional outbox/checkpoint | Consistent live DB snapshot capture, filtered relational export, trusted manifest authority and runtime wiring; production import and isolated restore validation |
+| Pairing / commands | Management Worker, scoped payload protocol, Go enrollment/heartbeat client against TLS fixtures, optional SQLite request counter | Real Access issuer/session and MFA deployment, protected enrollment secrets and resumable session, idempotent command execution and two-device test |
+| KMS | Local compatible provider, isolated approval state, and exact bundle-wire interoperability demonstrated with synthetic keys in Go/local Workerd | Verified binding from management identity to key RPC, session-bound HPKE unwrap, browser/MFA and Worker resource limits, isolated boot/rollback |
+| Credential transfer | Explicit mapping and refresh fencing; named master-encrypted ordinary connector fields rewrapped between synthetic Wick vaults behind dual ACL checks | Verified production ACL and vault resolution, authenticated field/owner/epoch envelope, disabled-first transactional writes, refresh handover and provider revocation |
+| Snapshot | Bounded and streaming SQLite WAL capture, signed receiver grants, transactional outbox/checkpoint; bounded orchestration verified with mock storage and a ciphertext-only SQLite quarantine | Filtered relational export, real grant/manifest adapter, streaming transport and retention; no installed restore, application integrity or runtime wiring verified |
 | Storage | Internal R2 storage boundary when paired with a grant authority | Verified production binding, retention/retry and scoped read/restore test |
 | UI | Dashboard prototype | Connect production API with accurate pending/error states, accessibility review and no fixture success in production |
+
+## Local request-counter persistence
+
+Pairing still yields an in-memory client session. Provision a dedicated
+persistent SQLite counter DB, with FULL (or EXTRA) synchronous writes and
+persistent journaling, before enrollment. Initialize a counter only after
+verifying that a newly enrolled node ID matches the reply; the first heartbeat
+must fail if it has no local counter. Counters carry no bearer or private key.
+Commit a number before sending its request; a lost response may create a
+gap, not reuse. Do not include this DB in backup/sync or roll it back. If
+counter storage is lost after enrollment, revoke and re-enroll; this branch
+does not yet resume credentials stored in an OS-protected keystore.
 
 ## End-to-end acceptance
 

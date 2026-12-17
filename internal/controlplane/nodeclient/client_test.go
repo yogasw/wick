@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -132,10 +134,21 @@ func TestEnrollAndHeartbeatTLS(t *testing.T) {
 	}))
 	defer server.Close()
 	c := testClient(t, server)
-	seq := new(fakeSequence)
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "node-state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	seq, err := NewSQLiteSequences(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
 	session, enrolled, err := c.Enroll(context.Background(), ticket, "linux", key, seq)
 	if err != nil || enrolled.ID != node.ID || session == nil {
 		t.Fatalf("could not enroll device: %v", err)
+	}
+	if err := seq.Initialize(context.Background(), testWorkspace, enrolled.ID); err != nil {
+		t.Fatal(err)
 	}
 	if strings.Contains(fmt.Sprintf("%+v %#v", session, session), bearer) {
 		t.Fatal("session formatting leaked the bearer")

@@ -69,8 +69,42 @@ func SignManifest(authority *ecdsa.PrivateKey, manifest Manifest) ([]byte, error
 	return ecdsa.SignASN1(rand.Reader, authority, digest[:])
 }
 
-// StageApproved checks the signed destination and persistent generation floor
-// before authenticating ciphertext. No state is committed by this function.
+// ValidateApprovedManifest checks the signature, validity window and receiver
+// policy without fetching or decrypting a snapshot. It does not check live
+// revocation; the trusted caller still owns that decision.
+func ValidateApprovedManifest(
+	now time.Time,
+	authority *ecdsa.PublicKey,
+	policy ReceiverPolicy,
+	manifest Manifest,
+	signature []byte,
+) error {
+	if authority == nil || authority.Curve != elliptic.P256() || authority.X == nil || authority.Y == nil ||
+		!elliptic.P256().IsOnCurve(authority.X, authority.Y) {
+		return errors.New("snapshot verification requires a trusted P-256 key")
+	}
+	if policy.MinGeneration == 0 || policy.MinKeyVersion == 0 ||
+		manifest.Scope.Workspace != policy.Workspace ||
+		manifest.Scope.Dataset != policy.Dataset ||
+		manifest.Scope.SourceNode != policy.SourceNode ||
+		manifest.Receiver != policy.Receiver ||
+		manifest.Scope.Generation < policy.MinGeneration ||
+		manifest.Scope.KeyVersion < policy.MinKeyVersion {
+		return errors.New("snapshot grant is outside the approved receiver scope")
+	}
+	digest, err := manifestDigest(manifest)
+	if err != nil {
+		return err
+	}
+	if now.Unix() < manifest.IssuedAt || now.Unix() >= manifest.ExpiresAt ||
+		!ecdsa.VerifyASN1(authority, digest[:], signature) {
+		return errors.New("snapshot manifest signature or validity check failed")
+	}
+	return nil
+}
+
+// StageApproved verifies the grant and authenticates ciphertext without
+// changing application state or a receiver checkpoint.
 func StageApproved(
 	now time.Time,
 	authority *ecdsa.PublicKey,
@@ -81,25 +115,8 @@ func StageApproved(
 	previous *Cursor,
 	ciphertext []byte,
 ) ([]byte, Cursor, error) {
-	if authority == nil || authority.Curve != elliptic.P256() {
-		return nil, Cursor{}, errors.New("snapshot verification requires a trusted P-256 key")
-	}
-	if policy.MinGeneration == 0 || policy.MinKeyVersion == 0 ||
-		manifest.Scope.Workspace != policy.Workspace ||
-		manifest.Scope.Dataset != policy.Dataset ||
-		manifest.Scope.SourceNode != policy.SourceNode ||
-		manifest.Receiver != policy.Receiver ||
-		manifest.Scope.Generation < policy.MinGeneration ||
-		manifest.Scope.KeyVersion < policy.MinKeyVersion {
-		return nil, Cursor{}, errors.New("snapshot grant is outside the approved receiver scope")
-	}
-	digest, err := manifestDigest(manifest)
-	if err != nil {
+	if err := ValidateApprovedManifest(now, authority, policy, manifest, signature); err != nil {
 		return nil, Cursor{}, err
-	}
-	if now.Unix() < manifest.IssuedAt || now.Unix() >= manifest.ExpiresAt ||
-		!ecdsa.VerifyASN1(authority, digest[:], signature) {
-		return nil, Cursor{}, errors.New("snapshot manifest signature or validity check failed")
 	}
 	return Stage(key, manifest.Scope, manifest.Digest, previous, ciphertext)
 }
