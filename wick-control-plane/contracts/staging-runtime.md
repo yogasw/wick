@@ -44,3 +44,13 @@ the authenticated management API. Remove just the temporary schedule once
 confirmed, checking that no unrelated schedules were touched. Do not reuse any
 production bucket, route, secret, or actual dataset. This smoke does not authorize
 the control-plane build, invoke the production services, or simulate Termux.
+
+For a native device with Python and enough space, run
+`python3 wick-control-plane/tools/device_preflight.py` from a checked-out copy.
+This uses a temporary synthetic database in the app-private home, reports whether
+a candidate scratch path actually sits on tmpfs, and does not contact the
+network. `--backup` explicitly makes and verifies a private **core-only** SQLite
+backup with any supported config/key files, without stopping Wick. It is not a
+backup of workspace files, plugin payloads, external credentials or remote
+stores, so do not treat it as rollback coverage for unrelated changes.
+Run `python3 -m unittest discover -s wick-control-plane/tools -p '*_test.py'` for the synthetic helper tests.
