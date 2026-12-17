@@ -26,7 +26,7 @@ async function keys(team, refresh) {
   const cached = jwksCache.get(team)
   if (!refresh && cached && cached.until > Date.now()) return cached.keys
   const response = await fetch(team + '/cdn-cgi/access/certs', {
-    redirect: 'error',
+    redirect: 'manual',
     headers: { accept: 'application/json' },
     signal: AbortSignal.timeout(5000),
   })
