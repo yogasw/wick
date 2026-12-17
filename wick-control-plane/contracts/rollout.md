@@ -10,7 +10,7 @@ are intentionally opt-in and must not be advertised as a production service.
 | Pairing / commands | Management Worker, scoped payload protocol, Go enrollment/heartbeat client against TLS fixtures | Real Access issuer/session and MFA deployment, durable enrollment/sequence state, idempotent command execution and two-device test |
 | KMS | Local compatible provider and isolated approval state | Verified binding from management identity to key RPC, session-bound HPKE unwrap, cross-runtime compatibility and isolated boot/rollback |
 | Credential transfer | Explicit owner mapping and fenced refresh policy | Export/import real row projections, authenticated envelope, database transactions, audited disabled-then-enable flow, revoke at providers |
-| Snapshot | Bounded payload encryption, signed receiver grant and replay staging | Consistent live DB snapshot capture, filtered relational export, trusted manifest authority and receiver wiring, atomic import and checkpoint persistence |
+| Snapshot | Bounded payload encryption, signed receiver grant, replay staging and SQLite transactional outbox/checkpoint | Consistent live DB snapshot capture, filtered relational export, trusted manifest authority and runtime wiring; production import and isolated restore validation |
 | Storage | Internal R2 storage boundary when paired with a grant authority | Verified production binding, retention/retry and scoped read/restore test |
 | UI | Dashboard prototype | Connect production API with accurate pending/error states, accessibility review and no fixture success in production |
 

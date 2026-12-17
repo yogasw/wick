@@ -61,6 +61,8 @@ var catalog = map[string]tablePolicy{
 	"connector_usage_daily":         {group: "history"},
 	"agent_access_history":          {group: "history"},
 	"job_runs":                      {group: "transient_jobs"},
+	"wick_cp_outbox":                {group: "transient_jobs"},
+	"wick_cp_checkpoint":            {group: "transient_jobs"},
 	"plugin_audits":                 {group: "logs"},
 	"configs":                       {group: "configuration"},
 	"workflows":                     {group: "workflows"},
