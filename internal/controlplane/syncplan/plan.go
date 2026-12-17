@@ -3,6 +3,7 @@ package syncplan
 
 import (
 	"fmt"
+	"strings"
 )
 
 type Mode string
@@ -29,12 +30,15 @@ type Table struct {
 }
 
 type Plan struct {
-	Version                      int     `json:"version"`
-	Mode                         Mode    `json:"mode"`
-	Tables                       []Table `json:"tables"`
-	RequiresReview               bool    `json:"requires_review"`
-	RequiresOwnerMapping         bool    `json:"requires_owner_mapping"`
-	IncludesConnectorCredentials bool    `json:"includes_connector_credentials"`
+	Version                           int     `json:"version"`
+	Mode                              Mode    `json:"mode"`
+	Tables                            []Table `json:"tables"`
+	RequiresReview                    bool    `json:"requires_review"`
+	RequiresOwnerMapping              bool    `json:"requires_owner_mapping"`
+	IncludesConnectorCredentials      bool    `json:"includes_connector_credentials"`
+	IncludesSensitiveConfiguration    bool    `json:"includes_sensitive_configuration"`
+	RequiresConnectorConfigProjection bool    `json:"requires_connector_config_projection"`
+	RequiresAccessPolicyMapping       bool    `json:"requires_access_policy_mapping"`
 }
 
 type tablePolicy struct {
@@ -75,18 +79,42 @@ func groupOf(name string) string {
 	return "unclassified"
 }
 
-func filterSet(values []string, names []string) (map[string]bool, error) {
-	allowed := map[string]bool{"history": true, "logs": true, "worker_runs": true, "transient_jobs": true}
-	for _, name := range names {
-		allowed[name] = true
-		allowed[groupOf(name)] = true
+type filters struct {
+	tables map[string]bool
+	groups map[string]bool
+}
+
+func filterSet(values []string, names []string, include bool) (filters, error) {
+	knownTables := make(map[string]bool, len(names))
+	knownGroups := map[string]bool{"history": true, "logs": true, "worker_runs": true, "transient_jobs": true}
+	activeGroups := make(map[string]bool)
+	for _, policy := range catalog {
+		knownGroups[policy.group] = true
 	}
-	out := make(map[string]bool, len(values))
+	for _, name := range names {
+		knownTables[name] = true
+		activeGroups[groupOf(name)] = true
+	}
+	out := filters{tables: make(map[string]bool), groups: make(map[string]bool)}
 	for _, value := range values {
-		if !allowed[value] || value == "unclassified" {
-			return nil, fmt.Errorf("unknown table or group %q", value)
+		prefix, name, hasPrefix := strings.Cut(value, ":")
+		if !hasPrefix || (prefix != "table" && prefix != "group") {
+			prefix, name = "", value
+			if knownTables[name] && knownGroups[name] {
+				return filters{}, fmt.Errorf("ambiguous filter %q: use table: or group:", name)
+			}
 		}
-		out[value] = true
+		switch {
+		case prefix != "group" && knownTables[name]:
+			out.tables[name] = true
+		case prefix != "table" && knownGroups[name]:
+			if include && !activeGroups[name] {
+				return filters{}, fmt.Errorf("group %q matches no tables in this database", name)
+			}
+			out.groups[name] = true
+		default:
+			return filters{}, fmt.Errorf("unknown table or group %q", value)
+		}
 	}
 	return out, nil
 }
@@ -105,11 +133,11 @@ func resolve(names []string, selection Selection) (Plan, error) {
 	if len(selection.Exclude) > 0 && mode != Exclude && mode != Custom {
 		return Plan{}, fmt.Errorf("mode %q does not accept exclude", mode)
 	}
-	include, err := filterSet(selection.Include, names)
+	include, err := filterSet(selection.Include, names, true)
 	if err != nil {
 		return Plan{}, err
 	}
-	exclude, err := filterSet(selection.Exclude, names)
+	exclude, err := filterSet(selection.Exclude, names, false)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -117,18 +145,18 @@ func resolve(names []string, selection Selection) (Plan, error) {
 	byName := make(map[string]int, len(names))
 	for _, name := range names {
 		group := groupOf(name)
-		explicit := include[name]
+		explicit := include.tables[name]
 		t := Table{Name: name, Group: group, Reason: "not_selected"}
 		switch {
 		case mode == All:
 			t.Selected, t.Reason = true, "full_snapshot"
-		case exclude[name] || exclude[group]:
+		case exclude.tables[name] || exclude.groups[group]:
 			t.Reason = "explicit_exclusion"
 		case mode == Exclude && (group == "history" || group == "logs" || group == "worker_runs" || group == "transient_jobs"):
 			t.Reason = "default_exclusion"
 		case group == "unclassified" && !explicit:
 			t.Reason = "requires_classification"
-		case mode == Exclude, mode == Connector && group == "connector", mode == Custom && (explicit || include[group]):
+		case mode == Exclude, mode == Connector && group == "connector", mode == Custom && (explicit || include.groups[group]):
 			t.Selected, t.Reason = true, "selected"
 		}
 		if group == "unclassified" && (mode == All || mode == Exclude || t.Selected) {
@@ -143,9 +171,20 @@ func resolve(names []string, selection Selection) (Plan, error) {
 		}
 	}
 	for _, table := range p.Tables {
-		if table.Selected && table.Group == "connector" {
+		if !table.Selected {
+			continue
+		}
+		if table.Name == "configs" {
+			p.IncludesSensitiveConfiguration = true
+		}
+		if table.Group == "connector" {
 			p.RequiresOwnerMapping = true
+			p.RequiresAccessPolicyMapping = true
 			p.IncludesConnectorCredentials = p.IncludesConnectorCredentials || catalog[table.Name].credentials
+			if mode != All {
+				p.RequiresReview = true
+				p.RequiresConnectorConfigProjection = true
+			}
 		}
 	}
 	return p, nil

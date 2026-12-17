@@ -44,8 +44,8 @@ func TestPreviewSQLite(t *testing.T) {
 		credential bool
 	}{
 		{"default", Selection{}, map[string]bool{"connectors": true, "connector_accounts": true, "users": true}, true, true},
-		{"connectors", Selection{Mode: Connector}, map[string]bool{"connectors": true, "connector_accounts": true}, false, true},
-		{"custom_dependency", Selection{Mode: Custom, Include: []string{"connector_accounts"}}, map[string]bool{"connectors": true, "connector_accounts": true}, false, true},
+		{"connectors", Selection{Mode: Connector}, map[string]bool{"connectors": true, "connector_accounts": true}, true, true},
+		{"custom_dependency", Selection{Mode: Custom, Include: []string{"connector_accounts"}}, map[string]bool{"connectors": true, "connector_accounts": true}, true, true},
 		{"full", Selection{Mode: All}, map[string]bool{"connectors": true, "connector_accounts": true, "connector_runs": true, "odd\"table": true, "users": true}, true, true},
 		{"selected_new_table", Selection{Mode: Custom, Include: []string{"odd\"table"}}, map[string]bool{"odd\"table": true}, true, false},
 	}
@@ -57,6 +57,12 @@ func TestPreviewSQLite(t *testing.T) {
 			}
 			if len(plan.Tables) != 5 || plan.RequiresReview != tc.review || plan.IncludesConnectorCredentials != tc.credential {
 				t.Fatalf("unexpected plan: %+v", plan)
+			}
+			if tc.credential && (!plan.RequiresOwnerMapping || !plan.RequiresAccessPolicyMapping) {
+				t.Fatal("connector scope must require owner and ACL mapping")
+			}
+			if tc.credential && tc.selection.Mode != All && !plan.RequiresConnectorConfigProjection {
+				t.Fatal("filtered connector scope must require row-level config projection")
 			}
 			for _, table := range plan.Tables {
 				if tc.want[table.Name] != table.Selected || (table.Rows != nil) != table.Selected {
@@ -96,5 +102,19 @@ func TestInvalidSelections(t *testing.T) {
 		if _, err := resolve([]string{"connector_accounts", "users"}, s); err == nil {
 			t.Errorf("accepted invalid selection: %+v", s)
 		}
+	}
+}
+
+func TestScopedFiltersAndSensitiveConfiguration(t *testing.T) {
+	names := []string{"history", "connector_runs", "configs"}
+	if _, err := resolve(names, Selection{Mode: Custom, Include: []string{"history"}}); err == nil {
+		t.Fatal("ambiguous table/group filter was accepted")
+	}
+	if _, err := resolve(names, Selection{Mode: Custom, Include: []string{"group:worker_runs"}}); err == nil {
+		t.Fatal("empty include group was accepted")
+	}
+	p, err := resolve(names, Selection{Mode: Custom, Include: []string{"group:history", "table:configs"}})
+	if err != nil || !p.IncludesSensitiveConfiguration || p.Tables[0].Selected || !p.Tables[1].Selected || !p.Tables[2].Selected {
+		t.Fatalf("unexpected scoped filter result: %+v, %v", p, err)
 	}
 }

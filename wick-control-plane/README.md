@@ -28,7 +28,17 @@ default preview does not select them and reports that review is needed. With
 do not authorize sharing or restore; there is no execution path for either.
 Mode `connector` does not implicitly select the local `users` table. A later
 transfer will need explicit source-to-destination owner mapping, and must
-project out identity data that is not required.
+project out identity data that is not required. It must also project only
+the relevant connector-owned rows from the shared `configs` table and map
+destination access policy before enabling the connector. Preview reports these
+missing prerequisites and flags selections that include sensitive configuration.
+Use `group:history` or `table:history` if a group and a table share a name.
+
+A local snapshot codec now seals a consistent SQLite image using a separate
+dataset key and authenticates expected workspace, dataset, source node,
+generation, and key version. The 32 MiB plaintext limit is intentional until
+a streaming design is tested. No production key, selective exporter, remote
+manifest, or R2 integration is supplied by this codec.
 
 Only table names, policy decisions and optional counts are serialized. SQLite
 is opened in read-only, query-only mode with a single read transaction; no row
