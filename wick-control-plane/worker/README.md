@@ -1,0 +1,98 @@
+# Wick management Worker (staging foundation)
+
+Separate from the key and sync Workers. Owns one workspace's device registry,
+pairing, typed connector command mailbox and bounded audit trail. It never
+reads credentials, R2 data, cryptographic private keys for Wick, or connector
+configuration. It receives no secret selector other than a revision ID.
+
+Run Node 22.13+ (the SQLite transaction tests use Node's bundled SQLite):
+
+    npm test
+
+The tests exercise real SQLite transactions through a local adapter and check
+the handler, not the Cloudflare deployment. No route, Worker, dashboard,
+policy or node client is deployed by this package.
+
+## Bindings and trust
+
+Bind the SQLite Durable Object REGISTRY; the migration is in wrangler.toml.
+Set a stable WORKSPACE_ID (letters, digits, underscore and hyphen), a
+same-origin HTTPS DASHBOARD_ORIGIN, ACCESS_TEAM_URL (the exact
+team.cloudflareaccess.com HTTPS origin), ACCESS_AUDIENCE and ACCESS_OWNER_SUB
+(the pinned human identity for the workspace, not an email header). Clients
+use the private hostnames and never a workers.dev route. Owner UI and owner
+API must share an origin via the ingress; origin verification is on owner
+writes and no cross-origin API is granted. Configure Cloudflare Access with
+MFA on the owner UI and API paths. The machine routes are
+/v1/enroll and /v1/nodes/:id/{heartbeat,poll,ack}; they are intentionally
+authenticated by pairing or node bearer credentials rather than by the
+owner's Access login. Configure path-based ingress accordingly or use
+a separate hostname for machine routes. Rate-limit the enroll and machine
+routes at ingress before production. Access JWKS are obtained only from the
+configured team's certs endpoint; service JWTs and wrong issuers, audiences,
+subjects or algorithms are rejected. Browser-held credentials are not
+created by this package.
+
+Set COMMAND_SIGNING_JWK as a Worker secret containing an ECDSA P-256 private
+JWK, independently of Wick's PQ KMS and sync key. Pin the corresponding public
+key in node configuration through a separate trusted provisioning step.
+Do not reuse it for unlock approval or syncing data. Never log HTTP bodies,
+bearer headers, pairing codes or private key settings. Do not permit general
+shell actions in this Worker. Restrict deploy and Access administration to
+the owner. An attacker who can change this Worker or its bindings can change
+this management policy.
+
+## Version 1 HTTP contract
+
+All writes use JSON. Time values are Unix milliseconds. Error responses
+contain an error code; they do not echo validation input or SDK failures.
+
+| Method and path | Auth | Body / response |
+|---|---|---|
+| POST /v1/pairings | owner | label, fingerprint → ticket, expiresAt; expires in five minutes |
+| POST /v1/enroll | one-time code | ticket, fingerprint, platform, publicKey, proof → node, token, workspace |
+| GET /v1/nodes | owner | nodes; public metadata only |
+| GET /v1/audit | owner | events; bounded recent history |
+| POST /v1/nodes/:id/heartbeat | device | version → node metadata |
+| POST /v1/nodes/:id/commands | owner | kind, connectorId, and revision where applicable → signed command |
+| POST /v1/nodes/:id/poll | device | {} → commands (unexpired, up to 25) |
+| POST /v1/nodes/:id/ack | device | commandId, result (applied, rejected, failed) → outcome |
+| POST /v1/nodes/:id/revoke | owner | {} → node metadata; future requests fail and queued work is erased |
+
+The pairing ticket and device token are random 256-bit base64url values. Each
+is returned only once and only its SHA-256 digest is retained in registry
+state. A ticket is consumed in the same transaction as registration. Match
+the device's RFC 7638 P-256 public JWK thumbprint out of band before issuing
+the code. Enrollment proves key possession with a P1363 ECDSA P-256/SHA-256
+signature, base64url without padding, over enrollmentInput in src/auth.mjs.
+This does not attest that the device is running an unmodified binary. Revocation
+does not retrieve any command already delivered. A registry deliberately
+caps pairing, command and device stores for initial staging. Old/revoked
+device metadata is retained and still counts toward the device cap.
+
+Devices send Authorization with a Bearer token and X-Wick-Sequence with a
+strictly increasing positive safe integer. Persist the counter and increment
+it for every request including retries. The transaction rechecks the node at commit time so signing cannot race a
+revocation to reintroduce queued work.
+Commands are at-least-once until acknowledgment, never outside their TTL.
+The client must persist the processed command IDs and reject mismatched
+workspaces, destinations, expired or invalid signatures, and unauthorized
+local operations even if a request came over a trusted transport. Retrying
+an acknowledged command with a new sequence and the same result returns
+success for five minutes; conflicting results are rejected.
+
+Kinds: connector.add, connector.configure, connector.pause,
+connector.remove. The first two require an opaque revision; the other two
+do not accept it. Arbitrary configuration is never serialized. Command
+signatures are raw ECDSA P-256 (IEEE P1363 big-endian r || s) encoded
+base64url without padding. The signed bytes are UTF-8 and the compact
+JSON array in signingInput in src/auth.mjs. All its strings come from an
+ASCII allowlist. Use the exact order and integer millisecond representation.
+HTTP signatures alone do not make the eventual local application atomic.
+
+## Remaining acceptance
+
+Use the real Cloudflare Access application and Durable Object in isolated staging
+to verify routing, token validation, replay, throttling and concurrent enrollment.
+Wire the Svelte dashboard and Go node client. Full browser MFA and actual
+node tests are separate.

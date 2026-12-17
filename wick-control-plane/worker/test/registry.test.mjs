@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
+import { test } from 'node:test'
+import { bytes, digest, encode, enrollmentInput, signingInput, token, verifyOwner } from '../src/auth.mjs'
+import { handle } from '../src/index.mjs'
+import { SQLiteStore } from '../src/store.mjs'
+
+class StorageFixture {
+  constructor() {
+    this.db = new DatabaseSync(':memory:')
+    this.sql = {
+      exec: (query, ...params) => ({
+        toArray: this.db.prepare(query).columns().length > 0
+          ? () => this.db.prepare(query).all(...params)
+          : (this.db.prepare(query).run(...params), () => []),
+      }),
+    }
+  }
+
+  transactionSync(fn) {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const res = fn()
+      this.db.exec('COMMIT')
+      return res
+    } catch (err) {
+      this.db.exec('ROLLBACK')
+      throw err
+    }
+  }
+}
+
+const origin = 'https://dashboard.example.test'
+const addr = 'https://edge.example.test'
+const defaultEnv = { WORKSPACE_ID: 'test-workspace', DASHBOARD_ORIGIN: origin }
+function request(path, body, headers = {}) {
+  return new Request(addr + path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+}
+
+async function testFixture() {
+  const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
+  const env = { ...defaultEnv, COMMAND_SIGNING_JWK: JSON.stringify(await crypto.subtle.exportKey('jwk', keys.privateKey)) }
+  const storage = new StorageFixture()
+  let store = new SQLiteStore(storage)
+  let now = 1_700_000_000_000
+  const realOwner = { 'x-fixture-owner': 'owner', origin }
+  const options = { now: () => now, owner: (req) => req.headers.get('x-fixture-owner') === 'owner' ? 'owner' : null }
+  const call = (path, body, headers) => handle(request(path, body, headers), env, store, options)
+  const owner = (path, body, headers = {}) => call(path, body, { ...realOwner, ...headers })
+  const deviceKeys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
+  const publicKey = await crypto.subtle.exportKey('jwk', deviceKeys.publicKey)
+  const fingerprint = await digest(JSON.stringify({ crv: 'P-256', kty: 'EC', x: publicKey.x, y: publicKey.y }))
+  const createPair = async () => {
+    const r = await owner('/v1/pairings', { label: 'Kilo fixture', fingerprint })
+    assert.equal(r.status, 201)
+    return r.json()
+  }
+  const enroll = async (ticket, fp = fingerprint, override = {}) => {
+    const proof = encode(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' },
+      deviceKeys.privateKey, enrollmentInput(env.WORKSPACE_ID, ticket, fp, 'linux'))))
+    return call('/v1/enroll', { ticket, fingerprint: fp, platform: 'linux', publicKey, proof, ...override })
+  }
+  return { owner, call, createPair, enroll, keys, env, storage, options,
+    restart: () => { store = new SQLiteStore(storage) }, advance: (ms) => { now += ms } }
+}
+
+test('auth separation, origin guard, fingerprint binding, one-time enrollment and restart', async () => {
+  const f = await testFixture()
+  assert.equal((await f.call('/v1/nodes', undefined, { 'cf-access-authenticated-user-email': 'owner@example.test' })).status, 401)
+  assert.equal((await f.owner('/v1/pairings', { label: 'this is not safe' }, { origin: 'https://other.example' })).status, 403)
+  const { ticket } = await f.createPair()
+  assert.equal((await f.enroll(ticket, token())).status, 401)
+  assert.equal((await f.enroll(ticket, undefined, { platform: 'windows' })).status, 401)
+  const responses = await Promise.all([f.enroll(ticket), f.enroll(ticket)])
+  assert.deepEqual(responses.map((r) => r.status).sort(), [201, 401])
+  const { node, token: bearer } = await responses.find((r) => r.ok).json()
+  f.restart()
+  const listText = await (await f.owner('/v1/nodes')).text()
+  assert.ok(listText.includes(node.id))
+  assert.ok(!listText.includes('tokenHash') && !listText.includes(bearer) && !listText.includes(ticket))
+  const heartbeat = (seq) => f.call('/v1/nodes/' + node.id + '/heartbeat', { version: '1.0-fixture' },
+    { authorization: 'Bearer ' + bearer, 'x-wick-sequence': String(seq) })
+  // Two requests with the same sequence are accepted at most once.
+  assert.deepEqual((await Promise.all([heartbeat(1), heartbeat(1)])).map((r) => r.status).sort(), [200, 409])
+  f.restart()
+  assert.equal((await heartbeat(1)).status, 409)
+  assert.equal((await heartbeat(2)).status, 200)
+  assert.equal((await f.owner('/v1/nodes/' + node.id + '/revoke', {})).status, 200)
+  assert.equal((await heartbeat(3)).status, 401)
+  assert.equal((await f.owner('/v1/nodes/' + node.id + '/revoke', {})).status, 200)
+  const { events } = await (await f.owner('/v1/audit')).json()
+  assert.equal(events.filter((event) => event.operation === 'node.revoked').length, 1)
+})
+
+test('commands are scoped, signed, expiring, allowlisted and acknowledged', async () => {
+  const f = await testFixture()
+  const { ticket } = await f.createPair()
+  const a = await (await f.enroll(ticket)).json()
+  const p2 = await f.createPair()
+  const b = await (await f.enroll(p2.ticket)).json()
+  const base = '/v1/nodes/' + a.node.id
+  for (const bad of [
+    { kind: 'shell.run', connectorId: 'abc' },
+    { kind: 'connector.add', connectorId: 'abc' },
+    { kind: 'connector.pause', connectorId: 'abc', script: 'not-allowed' },
+  ]) assert.equal((await f.owner(base + '/commands', bad)).status, 400)
+  const action = { kind: 'connector.configure', connectorId: 'obsidian', revision: 'r2' }
+  const { command } = await (await f.owner(base + '/commands', action)).json()
+  const verify = (obj) => crypto.subtle.verify(
+    { name: 'ECDSA', hash: 'SHA-256' }, f.keys.publicKey, bytes(command.signature), signingInput(obj),
+  )
+  assert.ok(await verify(command))
+  assert.ok(!await verify({ ...command, nodeId: b.node.id }))
+  assert.ok(!await verify({ ...command, revision: 'other' }))
+  const requestForA = (path, seq, body = {}, bearer = a.token) => f.call(base + path, body,
+    { authorization: 'Bearer ' + bearer, 'x-wick-sequence': String(seq) })
+  assert.equal((await requestForA('/poll', 1, {}, b.token)).status, 401)
+  const { commands } = await (await requestForA('/poll', 1)).json()
+  assert.deepEqual(commands, [command])
+  assert.equal((await requestForA('/ack', 2, { commandId: command.id, result: 'applied' })).status, 200)
+  assert.deepEqual((await (await requestForA('/poll', 3)).json()).commands, [])
+  assert.equal((await requestForA('/ack', 4, { commandId: command.id, result: 'applied' })).status, 200)
+  assert.equal((await requestForA('/ack', 5, { commandId: command.id, result: 'failed' })).status, 409)
+  const { command: second } = await (await f.owner(base + '/commands', action)).json()
+  f.advance(120_001)
+  assert.deepEqual((await (await requestForA('/poll', 6)).json()).commands, [])
+  assert.equal((await requestForA('/ack', 7, { commandId: second.id, result: 'applied' })).status, 404)
+})
+
+test('expiration and actual stream length fail closed', async () => {
+  const f = await testFixture()
+  const { ticket } = await f.createPair()
+  f.advance(300_001)
+  assert.equal((await f.enroll(ticket)).status, 401)
+  const oversized = await f.owner('/v1/pairings', { label: 'x'.repeat(9000) }, { 'content-length': '16' })
+  assert.equal(oversized.status, 413)
+})
+
+test('revocation racing with signing prevents queueing and stale delivery', async () => {
+  const f = await testFixture()
+  const { ticket } = await f.createPair()
+  const a = await (await f.enroll(ticket)).json()
+  const base = '/v1/nodes/' + a.node.id
+  let release
+  const signing = new Promise((resolve) => { release = resolve })
+  let reached
+  const entered = new Promise((resolve) => { reached = resolve })
+  const headers = { 'x-fixture-owner': 'owner', origin }
+  const pending = handle(request(base + '/commands', { kind: 'connector.pause', connectorId: 'test' }, headers),
+    f.env, new SQLiteStore(f.storage), {
+      ...f.options, sign: async () => { reached(); await signing; return 'fixture-signature' },
+    })
+  await entered
+  await f.owner(base + '/revoke', {})
+  release()
+  assert.equal((await pending).status, 404)
+})
+
+test('Cloudflare Access verifier rejects wrong audience, issuer, subject, algorithm and expiry', async () => {
+  const keys = await crypto.subtle.generateKey({
+    name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: Uint8Array.from([1, 0, 1]), hash: 'SHA-256',
+  }, true, ['sign', 'verify'])
+  const team = 'https://unit-test.cloudflareaccess.com'
+  const env = { ACCESS_TEAM_URL: team, ACCESS_OWNER_SUB: 'owner', ACCESS_AUDIENCE: 'dashboard' }
+  const jwk = { ...await crypto.subtle.exportKey('jwk', keys.publicKey), kid: 'hello' }
+  const now = 1_700_000_000_000
+  const checks = { fetchKeys: async (issuer) => { assert.equal(issuer, team); return [jwk] }, now: () => now }
+  async function fixtureJwt(overrides, header = { alg: 'RS256', kid: 'hello' }) {
+    const text = new TextEncoder()
+    const claims = { iss: team, sub: 'owner', aud: ['dashboard'], email: 'owner@example.test', type: 'app',
+      exp: now / 1000 + 60, ...overrides }
+    const signed = [header, claims].map((p) => encode(text.encode(JSON.stringify(p)))).join('.')
+    const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', keys.privateKey, text.encode(signed))
+    return signed + '.' + encode(new Uint8Array(signature))
+  }
+  const check = (jwt) => verifyOwner(request('/v1/nodes', undefined, { 'cf-access-jwt-assertion': jwt }), env, checks)
+  const valid = await fixtureJwt({})
+  assert.equal(await check(valid), 'owner')
+  for (const bad of [{ aud: ['unrelated'] }, { iss: 'https://other.cloudflareaccess.com' },
+    { sub: 'someone-else' }, { exp: now / 1000 }, { nbf: now / 1000 + 30 }, { type: 'service' }]) {
+    assert.equal(await check(await fixtureJwt(bad)), null)
+  }
+  assert.equal(await check(await fixtureJwt({}, { alg: 'none', kid: 'hello' })), null)
+  const edited = valid.split('.')
+  edited[2] = (edited[2][0] === 'x' ? 'a' : 'x') + edited[2].slice(1)
+  assert.equal(await check(edited.join('.')), null)
+})
