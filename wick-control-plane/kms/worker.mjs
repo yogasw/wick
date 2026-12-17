@@ -35,7 +35,8 @@ export class NodeApprovalRPC extends WorkerEntrypoint {
 export class ManagementNodeRevoker extends WorkerEntrypoint {
   async apply(operation, actor, input) {
     if (operation !== "revoke" || input?.permanent !== true) return { error: "invalid_request" };
-    return forward(this.env, "revoke", actor, { node: input.node, permanent: true }, "owner");
+    const response = await forward(this.env, "revoke", actor, { node: input.node, permanent: true }, "owner");
+    return response.result ? { result: { ...response.result, workspace: actor.workspace } } : response;
   }
 }
 

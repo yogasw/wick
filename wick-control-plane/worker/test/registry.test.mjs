@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { bytes, digest, encode, enrollmentInput, signingInput, token, verifyOwner } from '../src/auth.mjs'
 import { handle } from '../src/index.mjs'
+import { deviceProofInput } from '../src/device-proof.mjs'
 import { SQLiteStore } from '../src/store.mjs'
 
 class StorageFixture {
@@ -41,9 +42,9 @@ function request(path, body, headers = {}) {
   })
 }
 
-async function testFixture() {
+async function testFixture(config = {NODE_REQUEST_AUTH:"legacy"}) {
   const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
-  const env = { ...defaultEnv, COMMAND_SIGNING_JWK: JSON.stringify(await crypto.subtle.exportKey('jwk', keys.privateKey)) }
+  const env = { ...defaultEnv, COMMAND_SIGNING_MODE:"legacy", ...config, COMMAND_SIGNING_JWK: JSON.stringify(await crypto.subtle.exportKey('jwk', keys.privateKey)) }
   const storage = new StorageFixture()
   let store = new SQLiteStore(storage)
   let now = 1_700_000_000_000
@@ -64,7 +65,7 @@ async function testFixture() {
       deviceKeys.privateKey, enrollmentInput(env.WORKSPACE_ID, ticket, fp, 'linux'))))
     return call('/v1/enroll', { ticket, fingerprint: fp, platform: 'linux', publicKey, proof, ...override })
   }
-  return { owner, call, createPair, enroll, keys, env, storage, options,
+  return { owner, call, createPair, enroll, keys, deviceKeys, env, storage, options,
     restart: () => { store = new SQLiteStore(storage) }, advance: (ms) => { now += ms } }
 }
 
@@ -89,9 +90,9 @@ test('auth separation, origin guard, fingerprint binding, one-time enrollment an
   f.restart()
   assert.equal((await heartbeat(1)).status, 409)
   assert.equal((await heartbeat(2)).status, 200)
-  assert.equal((await f.owner('/v1/nodes/' + node.id + '/revoke', {})).status, 200)
+  assert.equal((await f.owner('/v1/nodes/' + node.id + '/revoke', {})).status, 503)
   assert.equal((await heartbeat(3)).status, 401)
-  assert.equal((await f.owner('/v1/nodes/' + node.id + '/revoke', {})).status, 200)
+  assert.equal((await f.owner('/v1/nodes/' + node.id + '/revoke', {})).status, 503)
   const { events } = await (await f.owner('/v1/audit')).json()
   assert.equal(events.filter((event) => event.operation === 'node.revoked').length, 1)
 })
@@ -264,4 +265,83 @@ test('signed commit order survives equal or backward time, repeated poll, paging
     f.keys.publicKey, bytes(last.signature), signingInput(candidate))
   assert.ok(await verify(last))
   assert.ok(!await verify({ ...last, order: 31 }))
+})
+
+async function proofFixture(config) {
+  const f = await testFixture(config)
+  const {ticket} = await f.createPair()
+  const {node, token:bearer} = await (await f.enroll(ticket)).json()
+  const path = '/v1/nodes/' + node.id + '/heartbeat'
+  const body = {version:'fixture'}
+  async function beat(sequence, signed = false) {
+    const headers = {authorization:'Bearer ' + bearer, 'x-wick-sequence':String(sequence)}
+    if (signed) {
+      const input = await deviceProofInput(f.env.WORKSPACE_ID,node.id,'POST',path,String(sequence),
+        await digest(bearer),new TextEncoder().encode(JSON.stringify(body)))
+      headers['x-wick-device-proof'] = encode(new Uint8Array(await crypto.subtle.sign(
+        {name:'ECDSA',hash:'SHA-256'}, f.deviceKeys.privateKey, input)))
+    }
+    return f.call(path,body,headers)
+  }
+  return {...f,node,beat}
+}
+
+test('omitted management auth defaults to proof, and proof enrollment cannot downgrade to legacy', async () => {
+  const f = await proofFixture({})
+  const store = new SQLiteStore(f.storage)
+  const record = () => store.get('node:' + f.node.id)
+  assert.equal(record().requiresDeviceProof,true)
+  assert.equal(record().legacyDeviceAuthExplicit,false)
+  assert.equal((await f.beat(99)).status,401)
+  assert.equal((await f.beat(1,true)).status,200)
+  f.env.NODE_REQUEST_AUTH = 'legacy'
+  f.restart()
+  assert.equal((await f.beat(98)).status,401)
+  assert.equal((await f.beat(2,true)).status,200)
+  for (const mode of ['', 'false', 'proof-vl', null, false]) {
+    f.env.NODE_REQUEST_AUTH = mode
+    assert.equal((await f.beat(3,true)).status,503)
+    assert.equal((await f.owner('/v1/nodes')).status,503)
+  }
+})
+
+test('explicit legacy compatibility cannot downgrade an upgraded or pre-policy device', async () => {
+  const f = await proofFixture({NODE_REQUEST_AUTH:'legacy'})
+  const store = new SQLiteStore(f.storage)
+  const key = 'node:' + f.node.id
+  assert.equal((await f.beat(1)).status,200)
+  delete f.env.NODE_REQUEST_AUTH
+  assert.equal((await f.beat(97)).status,401)
+  assert.equal((await f.beat(2,true)).status,200)
+  f.env.NODE_REQUEST_AUTH = 'legacy'
+  assert.equal((await f.beat(96)).status,401)
+  const oldRow = store.get(key)
+  delete oldRow.legacyDeviceAuthExplicit
+  delete oldRow.deviceKey
+  oldRow.requiresDeviceProof = false
+  store.put(key,oldRow)
+  assert.equal((await f.beat(3)).status,401)
+})
+
+test('a legacy key alone does not enable queue admission or emit a command event', async () => {
+  const f = await testFixture()
+  const { ticket } = await f.createPair()
+  const enrolled = await f.enroll(ticket)
+  assert.equal(enrolled.status, 201)
+  const { node } = await enrolled.json()
+  const route = '/v1/nodes/' + node.id + '/commands'
+  const action = { kind: 'connector.pause', connectorId: 'fixture' }
+  delete f.env.COMMAND_SIGNING_MODE
+  assert.equal((await f.owner(route, action)).status, 503)
+  const { events } = await (await f.owner('/v1/audit')).json()
+  assert.ok(!events.some((event) => event.operation === 'command.queued'))
+  f.env.COMMAND_SIGNING_MODE = 'legacy'
+  const accepted = await f.owner(route, action)
+  assert.equal(accepted.status, 201)
+  const { command } = await accepted.json()
+  assert.equal(command.order, 1)
+  // Authenticated admission is not an independent assertion of owner intent.
+  for (const field of ['ownerIntent', 'approval', 'authorizedToExecute']) {
+    assert.ok(!Object.hasOwn(command, field))
+  }
 })

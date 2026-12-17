@@ -1,6 +1,6 @@
 name = "wick-control-plane-management"
 main = "src/index.mjs"
-compatibility_date = "2025-03-01"
+compatibility_date = "2026-12-17"
 workers_dev = false
 preview_urls = false
 
@@ -11,3 +11,10 @@ class_name = "Registry"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Registry"]
+
+[vars]
+# Without a separately provisioned signer binding, command queueing fails closed.
+COMMAND_SIGNING_MODE = "private"
+NODE_REQUEST_AUTH = "proof-v1"
+ENROLLED_SYNC_DEVICE_PROOF = "proof-v1"
+REVOCATION_FANOUT_ENABLED = "true"

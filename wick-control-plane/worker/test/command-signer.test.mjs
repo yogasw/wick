@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { bytes, encode, signingInput, signRegistryCommand } from '../src/auth.mjs'
 import { signPrivateCommand } from '../src/command-signer.mjs'
@@ -99,4 +100,37 @@ test('Registry works without a key in private mode and never falls back on bindi
   assert.equal(calls, 1)
   await assert.rejects(signRegistryCommand(command, env, new Request('https://dashboard.example/')))
   assert.equal(calls, 1)
+})
+
+test('missing or malformed config never enables a local key; legacy must be explicit and unbound', async () => {
+  const f = await fixture()
+  const key = f.env.COMMAND_SIGNING_JWK
+  const proof = await f.proof()
+  const request = new Request('https://dashboard.example/v1/nodes/node123/commands', { headers: {
+    'cf-access-jwt-assertion': proof.jwt, origin,
+  } })
+  for (const config of [
+    {}, { COMMAND_SIGNING_JWK: key }, { COMMAND_SIGNING_MODE: '', COMMAND_SIGNING_JWK: key },
+    { COMMAND_SIGNING_MODE: 'local', COMMAND_SIGNING_JWK: key },
+    { COMMAND_SIGNING_MODE: null, COMMAND_SIGNING_JWK: key },
+    { COMMAND_SIGNING_MODE: 'legacy' }, { COMMAND_SIGNING_MODE: 'legacy', COMMAND_SIGNING_JWK: '' },
+    { COMMAND_SIGNING_MODE: 'legacy', COMMAND_SIGNING_JWK: key, COMMAND_SIGNER: null },
+    { COMMAND_SIGNING_MODE: 'legacy', COMMAND_SIGNING_JWK: key, COMMAND_SIGNER: {} },
+    { COMMAND_SIGNING_MODE: 'private', COMMAND_SIGNER: {} },
+  ]) await assert.rejects(signRegistryCommand(command, config, request))
+
+  const legacy = await signRegistryCommand(command, { COMMAND_SIGNING_MODE: 'legacy', COMMAND_SIGNING_JWK: key }, request)
+  assert.equal(await f.verify(command, legacy), true)
+  const implicitPrivate = await signRegistryCommand(command, {
+    COMMAND_SIGNER: { sign: (proposal, forwarded) => signPrivateCommand(proposal, forwarded, f.env, f.options) },
+  }, request)
+  assert.equal(await f.verify(command, implicitPrivate), true)
+})
+
+test('checked-in Registry manifest selects private mode and does not provision signing trust', async () => {
+  const manifest = await readFile(new URL('../wrangler.toml', import.meta.url), 'utf8')
+  assert.match(manifest, /^COMMAND_SIGNING_MODE\s*=\s*"private"$/m)
+  assert.doesNotMatch(manifest, /COMMAND_SIGNING_JWK|^name\s*=\s*"COMMAND_SIGNER"$/m)
+  assert.match(manifest, /^workers_dev\s*=\s*false$/m)
+  assert.match(manifest, /^preview_urls\s*=\s*false$/m)
 })

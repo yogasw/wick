@@ -43,7 +43,7 @@ for (const name of ["approvals.mjs","session-proof.mjs"]) {
   modules[name] = { type:"esm", contents:readFileSync(new URL(name,import.meta.url),"utf8") };
 }
 const mf = new Miniflare({workers:[{config:{
-  name:"sessionproof",compatibilityDate:"2026-12-10",
+  name:"sessionproof",compatibilityDate:"2026-12-17",
   exports:{State:{type:"durable-object",storage:"sqlite"}},
   env:{STATE:{type:"durable-object",worker:"sessionproof",exportName:"State"}},
   manifest:{mainModule:"worker.mjs",modulesRoot:"/",modules},

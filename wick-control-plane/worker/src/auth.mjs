@@ -106,10 +106,15 @@ export async function signCommand(command, env) {
 }
 
 export async function signRegistryCommand(proposal, env, request) {
-  const mode = env.COMMAND_SIGNING_MODE
-  // Compatibility for isolated pre-existing preview installs only.
-  if (mode === undefined && !env.COMMAND_SIGNER) return signCommand(proposal, env)
-  if (mode !== 'private' || !env.COMMAND_SIGNER || env.COMMAND_SIGNING_JWK !== undefined) {
+  const mode = env.COMMAND_SIGNING_MODE === undefined ? 'private' : env.COMMAND_SIGNING_MODE
+  // A local JWK is never an implicit fallback. Legacy is an isolated
+  // preview-only compatibility choice, and may not coexist with a binding.
+  if (mode === 'legacy' && env.COMMAND_SIGNER === undefined &&
+      typeof env.COMMAND_SIGNING_JWK === 'string' && env.COMMAND_SIGNING_JWK.length > 0) {
+    return signCommand(proposal, env)
+  }
+  if (mode !== 'private' || !env.COMMAND_SIGNER || typeof env.COMMAND_SIGNER.sign !== 'function' ||
+      env.COMMAND_SIGNING_JWK !== undefined) {
     throw new Error('command signer not configured')
   }
   const jwt = request.headers.get('cf-access-jwt-assertion')

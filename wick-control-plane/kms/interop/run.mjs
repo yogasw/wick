@@ -13,7 +13,7 @@ try {
   process.env.XDG_CONFIG_HOME = config;
   mkdirSync(join(config, "cloudflare", "dev-registry"), { recursive: true });
   mf = new Miniflare({workers:[{config:{
-  name:"fixture",compatibilityDate:"2026-12-10",compatibilityFlags:["nodejs_compat","webcrypto_modern_algorithms"],
+  name:"fixture",compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat","webcrypto_modern_algorithms"],
   manifest:{mainModule:"worker.mjs",modulesRoot:working,modules:{"worker.mjs":{type:"esm",contents:built.outputFiles[0].text}}},
 }}]});
   const response = await mf.dispatchFetch("https://synthetic.local/vectors", {method:"POST",body:readFileSync(0,"utf8")});

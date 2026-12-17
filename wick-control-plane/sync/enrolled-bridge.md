@@ -2,7 +2,7 @@
 
 Use the staging-only alternate management entry module worker/src/sync-identity.mjs
 (re-exports the existing default Worker and the existing Registry class).
-Bind its RegistrySyncIdentity named service privately. It verifies the bearer and
+Bind its RegistrySyncIdentity named service privately. It verifies the enrolled device proof and bearer and
 consumes the same monotonic sequence as existing node operations. The default
 management Worker explicitly denies the internal Durable Object route prefix.
 The host must fully trust holders of the private service bindings.
@@ -14,7 +14,7 @@ intent list on the sync Workers. Bind EnrolledSnapshotPolicy as SYNC_POLICY on a
 dedicated staging authority. Never reuse its HMAC key with the owner-only
 staging policy. Bind EnrolledSnapshotCoordinator only to a trusted private
 caller; no browser or public route exists. The caller sends the node identity,
-bearer and freshly reserved sequence with an exact pinned snapshot intent.
+bearer, device proof and freshly reserved sequence with an exact pinned snapshot intent.
 The bearer is sent only to the private identity service, not the authority or R2.
 
 The actor must match the authenticated device and the exact configured dataset
@@ -29,18 +29,20 @@ Node test: node --test sync/enrolled-bridge.test.mjs.
 Workerd checks actual enrollment and identity separately:
 WORKERD_BIN=/path/to/workerd node worker/smoke/workerd.mjs.
 The exact grant bridge Node fixture uses real SQLite plus synthetic data and mock
-ciphertext. A combined Workerd grant/storage deployment is not verified.
+ciphertext. The combined Workerd fixture below uses a mock bucket, not an R2 deployment.
 
 ## Proof-bound staging (CP-18 / R-06)
 
-Set `ENROLLED_SYNC_DEVICE_PROOF=true` on management, enrolled coordinator,
-and policy, in addition to the staging bindings above. Use
-`NODE_REQUEST_AUTH=proof-v1` on management for the isolated test enrollment.
-Do not enable a legacy-binding fallback. With proof staging set on the
-registry, the legacy authentication and liveness methods refuse requests;
-proof-bound nodes also cannot fall back when that sync flag is absent. The
-proof-specific liveness method only checks enrolled/revoked metadata and
-cannot authenticate a device by itself.
+Absent `ENROLLED_SYNC_DEVICE_PROOF` selects `proof-v1` on management,
+enrolled coordinator and policy. The former explicit value `true` is a secure
+alias. Empty/invalid settings fail closed. The proof-specific liveness check
+is metadata only and does not authenticate a request.
+
+A bearer-only compatibility fixture requires both
+`ENROLLED_SYNC_DEVICE_PROOF=legacy` on all three services and
+`NODE_REQUEST_AUTH=legacy` on management, plus an enrollment explicitly created
+in legacy mode. Proof-bound and unmarked legacy-era enrollments never become
+bearer-only. The default protected path does not try legacy RPCs on an error.
 
 The coordinator normalizes the exact allowlisted intent before calling the
 private `RegistrySyncIdentity.authenticateIntent` RPC. The node signs these
@@ -51,7 +53,8 @@ generation, key_version, digest, then byteLength for PUT only. The signature
 covers the canonical body hash, actor, bearer hash, method/path and durable
 sequence. A concurrent revoke and a stale/replayed sequence are denied at
 the registry transaction. Policy independently rechecks active enrollment
-and a short-lived, exact-intent HMAC before issuance. The raw proof and
+and a short-lived, exact-intent HMAC before issuance. Proof, legacy and owner
+HMAC references use distinct domains, even if a key is reused. The raw proof and
 bearer do not go to the grant authority or storage. A proof is not itself a
 storage grant and the grant is revoked when the individual transfer exits.
 
@@ -72,5 +75,9 @@ It enrolls two synthetic devices in Workerd, restarts the same on-disk
 registry with pinned intents using their actual IDs, and passes Go-signed
 PUT and GET through the private coordinator, policy, SQLite grant DO, and
 ciphertext adapter. Replay, missing proof, changed but allowlisted generation,
-and direct public access are rejected. The bucket is an in-memory fixture;
-this does not prove R2, restore, OS key storage, or the production deployment.
+and direct public access are rejected. A real SQLite WAL image is captured
+and sealed, then placed in receiver quarantine under an independent signed
+manifest. Separate offline approval installs a fresh file. The fixture checks
+the committed row, excludes the uncommitted row, and verifies active SQLite
+did not change. The mock bucket, local proof, and isolated restore do not
+prove R2, OS key storage, Wick boot, or production deployment.

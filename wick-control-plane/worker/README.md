@@ -13,6 +13,8 @@ The unit tests exercise SQLite transactions through a local adapter and check
 the handler. With a local Workerd binary, also run the HTTP acceptance test:
 
     WORKERD_BIN=/path/to/workerd npm run test:workerd
+    WORKERD_BIN=/path/to/workerd node smoke/command-signer-workerd.mjs
+    WORKERD_BIN=/path/to/workerd node smoke/command-signer-workerd.mjs --missing-binding
 
 The acceptance fixture creates ephemeral synthetic Access RSA keys, a mock
 JWKS service, device and command signing keys, and a disk-backed SQLite
@@ -42,10 +44,12 @@ configured team's certs endpoint; service JWTs and wrong issuers, audiences,
 subjects or algorithms are rejected. Browser-held credentials are not
 created by this package.
 
-Set COMMAND_SIGNING_JWK as a Worker secret containing an ECDSA P-256 private
-JWK, independently of Wick's PQ KMS and sync key. Pin the corresponding public
-key in node configuration through a separate trusted provisioning step.
-Do not reuse it for unlock approval or syncing data. Never log HTTP bodies,
+The default is private signing. Configure the separately controlled
+[private signer](private-command-signer.md) with its P-256 JWK and provision
+its public key pin to nodes through a trusted step. Keep the command key out
+of Registry. A checked-in manifest with no signer binding cannot queue commands;
+explicit unbound legacy mode is for isolated compatibility tests only. Do not
+reuse the key for unlock approval or syncing data. Never log HTTP bodies,
 bearer headers, pairing codes or private key settings. Do not permit general
 shell actions in this Worker. Restrict deploy and Access administration to
 the owner. An attacker who can change this Worker or its bindings can change
@@ -99,9 +103,11 @@ commands are not delivered by this version; their existing acknowledgments
 remain retryable under the old rules until they expire. The Go client rejects
 v1, unsigned/altered order and nonascending batches.
 
-Poll only verifies proposals; no connector action is dispatched. Before
-adding an executor, persist outcomes keyed by command ID and the last applied
-signed order per connector in the same transaction as local effects (or use
+Poll only verifies proposals; no connector action is dispatched. A mailbox
+signature and a fresh owner login do not prove intent for an exact proposal.
+The separately verified owner-intent receipt in [N-06](private-command-signer.md#n-06--separate-owner-intent-is-a-rollout-blocker)
+is required before adding a live executor. Also persist outcomes keyed by
+command ID and the last applied signed order per connector in the same transaction as local effects (or use
 an explicit external idempotency contract). On retry/restart return the stored
 outcome, never apply older order after a newer one, and recheck authorization
 and expiry at dispatch. Test these against real local effects before enabling.

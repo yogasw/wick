@@ -1,35 +1,43 @@
-# Staged revocation fan-out
+# Durable revocation fan-out
 
-Registry revoke always commits a local device tombstone before contacting any
-other service. By default the response explicitly reports local_only. With
-REVOCATION_FANOUT_ENABLED=true, bind the snapshot Worker's private
-SnapshotNodeRevoker as SNAPSHOT_REVOKER and the KMS Worker's private
-ManagementNodeRevoker as KMS_REVOKER. Do not expose either capability to a
-browser or a node client. Workspace and node IDs must be stable across these
-services. Never point a configured binding at another workspace.
+Owner revoke immediately commits a local tombstone and durable pending work
+in the same SQLite transaction. It never reports remote success without
+scoped receipts. Configure the snapshot Worker's private SnapshotNodeRevoker
+binding as SNAPSHOT_REVOKER and KMS Worker's private ManagementNodeRevoker as
+KMS_REVOKER. Only tools inside the trusted Worker boundary may hold these
+capabilities. Workspace and node IDs must remain stable across all services.
+Fan-out is enabled by default; explicit false, an invalid value, absent
+bindings and unconfirmed or wrong-scope receipts all remain pending.
 
-An enabled revoke returns complete only after both durable services confirm
-their fences. HTTP 503 with propagation=pending lists the unfinished targets.
-The local revoke still happened; retry the same owner operation until both
-targets confirm. Persistent receipts prevent resending successful fences on
-normal retries. The sinks must remain idempotent because a response can be
-lost or two retries race. The KMS binding uses permanent:true, including for
-an unseen node, so subsequent registration of that old identity cannot undo
-the fence. Re-pair with a new node ID.
+An initial attempt may return 503 with propagation=pending and a list of
+unfinished targets. Local revoke still happened. GET /v1/nodes/:id/revocation
+reports exact status even for archived nodes. The dashboard shows a pending
+count on refresh, including after the initial browser tab is closed.
+The audit records local revoke immediately and global completion once
+scoped receipts from both targets are durably recorded.
 
-There is no distributed transaction, background retry or automatic recovery
-after a pending response. Do not treat local_only, pending, an unreachable
-binding, or an already in-flight cross-service operation as successful remote
-revocation. This does not retrieve data or keys already returned.
+A local Durable Object alarm retries due work even when no tab is open.
+A retry processes bounded batches, times out each remote RPC after 3.5s,
+and backs off between 1s and 5 minutes. A watchdog alarm is armed before
+network calls. No promise represents completion: only durable receipts count,
+and calls must be idempotent across retries, isolate restart and lost replies.
+An explicitly confirmed owner retry is optional and skips confirmed targets;
+it does not have to wait for the next automatic attempt. Backoff retries
+continue after a binding is restored. A failed alarm write is never success;
+an owner may safely retry, and the Durable Object runtime retries failed
+alarm handlers according to its own platform policy.
 
-Revoked nodes move into an archive prefix and are not returned by the active
-node list or counted in its 200-device cap. Legacy revoked rows are migrated
-on the next list or enrollment. Archive/tombstone retention is not automatic.
-The private isRegisteredAndNotRevoked lookup reports metadata only; it is
-not bearer authentication or independent authorization.
+There is no distributed transaction; no fence can recall material already
+delivered or stop a remote action that crossed its own authorization check
+before revocation. Re-pair with a fresh node ID. Revoked records do not count
+toward the active capacity. Archive retention requires a separate policy.
 
-The owner can recover an ambiguous network result without repeating a write:
-GET /v1/nodes/:id/revocation looks up the exact active or archived record
-and reports active, local_only, pending, or complete. Active list slots are
-not used for archived records. The browser only retries a pending operation
-after another explicit typed confirmation.
+Local evidence: run worker/smoke/workerd.mjs --revoke-fanout with WORKERD_BIN.
+The genuine local Workerd SQLite Durable Objects verify that a failed first
+KMS fence reports pending, then an alarm (not a second POST) confirms the
+remaining fence and denies the prior KMS approval. No cloud deployment.
+
+A tombstone recorded by an older release is not proof of two remote fences.
+Old unscoped receipts are deliberately ignored. Re-confirm any such legacy
+revocation as owner to enqueue it explicitly; the alarm does not synthesize
+an owner's authority or silently turn an old local record into completion.

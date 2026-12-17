@@ -20,11 +20,11 @@ test("enrolled node identity gates exact storage grants and rejects replay", asy
   }};
   const scope = {action:"get",workspace:"fixture",dataset:"all",source_node:"source",actor_node:"receiver",
     generation:1,key_version:1,digest:"a".repeat(64)};
-  const env = {WORKSPACE_ID:"fixture",ENROLLED_SYNC_STAGING:"true",SYNC_STAGING_ENABLED:"true",
+  const env = {WORKSPACE_ID:"fixture",NODE_REQUEST_AUTH:"legacy",ENROLLED_SYNC_DEVICE_PROOF:"legacy",ENROLLED_SYNC_STAGING:"true",SYNC_STAGING_ENABLED:"true",
     SYNC_STAGING_INTENTS:JSON.stringify([scope]),SYNC_STAGING_POLICY_KEY:token()};
   const reg = new Registry({storage:store},env);
   const secret = token();
-  const node = {id:"receiver",sequence:0,revokedAt:null,tokenHash:await digest(secret)};
+  const node = {id:"receiver",sequence:0,revokedAt:null,legacyDeviceAuthExplicit:true,tokenHash:await digest(secret)};
   reg.store.put("node:receiver",node);
   const call = (live, workspace, nodeId, value, sequence) =>
     reg.fetch(new Request("https://internal.invalid/__wick-private/enrolled-sync"+(live?"/live":""),{
@@ -54,4 +54,59 @@ test("enrolled node identity gates exact storage grants and rejects replay", asy
   reg.store.put("node:receiver",{...node,revokedAt:Date.now()});
   await assert.rejects(adapter.get({...identity,sequence:2},scope));
   assert.equal(operations,1);
+});
+
+test("missing proof config selects signed sync; malformed config never falls back", async () => {
+  const scope = {action:"get",workspace:"fixture",dataset:"all",source_node:"source",actor_node:"receiver",
+    generation:1,key_version:1,digest:"a".repeat(64)};
+  const env = {WORKSPACE_ID:"fixture",SYNC_STAGING_ENABLED:"true",
+    SYNC_STAGING_INTENTS:JSON.stringify([scope]),SYNC_STAGING_POLICY_KEY:token()};
+  let proofCalls = 0;
+  const identity = {nodeId:"receiver",token:token(),sequence:1,proof:"B".repeat(86)};
+  const nodeIdentity = {
+    async authenticate() {assert.fail("bearer-only identity was consulted");},
+    async isRegisteredAndNotRevoked() {assert.fail("bearer-only liveness was consulted");},
+    async authenticateIntent(workspace,nodeId,bearer,sequence,proof,json) {
+      assert.equal(workspace,"fixture"); assert.equal(nodeId,"receiver");
+      assert.equal(bearer,identity.token); assert.equal(sequence,1);
+      assert.equal(proof,identity.proof); assert.deepEqual(JSON.parse(json),scope);
+      proofCalls++;
+      return null;
+    },
+  };
+  for (const mode of [undefined, "proof-v1", "true", "", "false", null, true]) {
+    if (mode === undefined) delete env.ENROLLED_SYNC_DEVICE_PROOF;
+    else env.ENROLLED_SYNC_DEVICE_PROOF = mode;
+    const adapter = createStagingAdapter(env,{nodeIdentity});
+    await assert.rejects(adapter.get({nodeId:identity.nodeId,token:identity.token,sequence:1},scope));
+    await assert.rejects(adapter.get(identity,scope));
+  }
+  assert.equal(proofCalls,3);
+});
+
+test("a legacy grant reference is never accepted by the proof policy with the same key", async () => {
+  const scope = {action:"get",workspace:"fixture",dataset:"all",source_node:"source",actor_node:"receiver",
+    generation:1,key_version:1,digest:"a".repeat(64)};
+  const env = {WORKSPACE_ID:"fixture",SYNC_STAGING_ENABLED:"true",ENROLLED_SYNC_DEVICE_PROOF:"legacy",
+    SYNC_STAGING_INTENTS:JSON.stringify([scope]),SYNC_STAGING_POLICY_KEY:token()};
+  const coordinator = createStagingAdapter(env,{now:()=>10_000,nodeIdentity:{
+    async authenticate() {return {workspace:"fixture",nodeId:"receiver"};},
+    async isRegisteredAndNotRevoked() {return true;},
+  }});
+  const proofPolicy = createStagingAdapter({...env,ENROLLED_SYNC_DEVICE_PROOF:"proof-v1"},{now:()=>10_000,nodeIdentity:{
+    async isProofRegisteredAndNotRevoked() {return true;},
+  }});
+  let covered = false;
+  env.SNAPSHOT_ISSUER = {
+    async issueSnapshot(i,reference) {
+      assert.ok(await coordinator.authorizeSnapshotIssue(i,reference));
+      assert.equal(await proofPolicy.authorizeSnapshotIssue(i,reference),null);
+      covered = true;
+      return null;
+    },
+    async revokeGrant() {},
+  };
+  env.CIPHERTEXT = {async get() {assert.fail("test must not issue a grant or read storage");}};
+  await assert.rejects(coordinator.get({nodeId:"receiver",token:token(),sequence:1},scope));
+  assert.equal(covered,true);
 });

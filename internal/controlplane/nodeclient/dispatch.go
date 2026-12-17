@@ -70,7 +70,11 @@ func OpenTransactionalDispatch(ctx context.Context, db *sql.DB, pinned *ecdsa.Pu
 // the per-connector applied high-water mark after obtaining the SQLite write
 // lock. Authorize reads the authoritative local policy using tx; effect may
 // write only through tx. Neither may commit, do network I/O or cause other
-// external effects. Returns no outcome on a failed/ambiguous commit; an
+// external effects. A validated mailbox signature or fresh Access session is
+// not independently verified per-command owner intent. Production must not
+// wire this guard or pass a permissive authorize callback until the separate
+// action-bound authorization in worker/private-command-signer.md exists.
+// Returns no outcome on a failed/ambiguous commit; an
 // exact retry can discover the committed receipt without redoing the effect.
 func (d *TransactionalDispatch) Commit(ctx context.Context, cmd Command,
 	authorize, effect func(context.Context, *sql.Tx, Command) error) (DispatchResult, error) {

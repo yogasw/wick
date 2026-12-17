@@ -10,7 +10,7 @@ import (
 
 func TestProtectedSessionDoesNotCrossProvisioningScope(t *testing.T) {
 	key := bytes.Repeat([]byte{37}, 32)
-	c, err := New("https://management.invalid", "lab", nil)
+	c, err := NewLegacyStaging("https://management.invalid", "lab", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,8 +39,8 @@ func TestProtectedSessionDoesNotCrossProvisioningScope(t *testing.T) {
 			t.Fatal("mismatched protected session accepted")
 		}
 	}
-	c2, _ := New("https://other.invalid", "lab", nil)
-	c3, _ := New("https://management.invalid", "other", nil)
+	c2, _ := NewLegacyStaging("https://other.invalid", "lab", nil)
+	c3, _ := NewLegacyStaging("https://management.invalid", "other", nil)
 	fail(c2, key, blob, id)
 	fail(c3, key, blob, id)
 	wrong := id

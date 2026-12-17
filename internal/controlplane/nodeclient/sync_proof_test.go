@@ -56,7 +56,7 @@ func TestSyncProofBindsIntentAndSharesCounter(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := New("https://fixture.example", testWorkspace, nil)
+	legacy, err := NewLegacyStaging("https://fixture.example", testWorkspace, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

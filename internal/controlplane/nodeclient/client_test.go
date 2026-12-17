@@ -36,7 +36,7 @@ func testClient(t *testing.T, server *httptest.Server) *Client {
 	t.Helper()
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
-	c, err := New(server.URL, testWorkspace, roots)
+	c, err := NewLegacyStaging(server.URL, testWorkspace, roots)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,11 +232,11 @@ func TestOriginsAndWorkspace(t *testing.T) {
 		"https://example.com?q=1", "https://example.com/#section", "https://example.com:70000/",
 		"file://localhost/tmp/db", "https://[fe80::1%25eth0]",
 	} {
-		if _, err := New(origin, testWorkspace, nil); err == nil {
+		if _, err := NewLegacyStaging(origin, testWorkspace, nil); err == nil {
 			t.Errorf("unexpected accepted origin: %s", origin)
 		}
 	}
-	if _, err := New("https://example.com", "../foreign", nil); err == nil {
+	if _, err := NewLegacyStaging("https://example.com", "../foreign", nil); err == nil {
 		t.Error("invalid workspace accepted")
 	}
 }

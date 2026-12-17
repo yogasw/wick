@@ -4,12 +4,25 @@ const enc = new TextEncoder()
 export const SYNC_PROOF_PATH = '/__wick-private/enrolled-sync/proof'
 export const MAX_SYNC_INTENT_BYTES = 1536
 
+function authMode(config, previousProofAlias = false) {
+  if (config === undefined || config === 'proof-v1' || (previousProofAlias && config === 'true')) return 'proof-v1'
+  if (config === 'legacy') return 'legacy'
+  return null
+}
+
 export function proofModeValid(env) {
-  return env.NODE_REQUEST_AUTH === undefined || env.NODE_REQUEST_AUTH === 'proof-v1'
+  return authMode(env.NODE_REQUEST_AUTH) !== null
+}
+
+export function enrolledSyncAuthMode(env) {
+  // Retain the previous secure spelling as a migration alias. Only exact
+  // "legacy" opts out; empty/invalid settings never select a weaker mode.
+  return authMode(env.ENROLLED_SYNC_DEVICE_PROOF, true)
 }
 
 export function needsDeviceProof(env, node) {
-  return env.NODE_REQUEST_AUTH === 'proof-v1' || node?.requiresDeviceProof === true
+  return authMode(env.NODE_REQUEST_AUTH) !== 'legacy' || (node != null &&
+    (node.requiresDeviceProof === true || node.legacyDeviceAuthExplicit !== true))
 }
 
 export async function deviceProofInput(workspace, nodeId, method, path, sequence, tokenHash, body) {

@@ -92,7 +92,7 @@ for (const [outcome, message] of [
   });
 }
 
-test('lost response reads archived node and requires manual retry for pending fences', async ({ page }) => {
+test('lost response reads archived node and offers an optional manual retry', async ({ page }) => {
   const archived = {...originalNode, revokedAt:originalNode.createdAt + 1000};
   let posts = 0;
   await page.route('**/v1/nodes', (route) => route.fulfill({json:{nodes:posts ? [] : [originalNode]}}));

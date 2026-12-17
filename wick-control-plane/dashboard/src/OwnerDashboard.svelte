@@ -15,6 +15,7 @@
   let theme = $state('system');
   let state = $state('loading');
   let nodes = $state([]);
+  let pendingRevocations = $state(0);
   let events = $state([]);
   let controller;
   let updatedAt = $state(null);
@@ -25,6 +26,7 @@
     'pairing.created': 'Kode pairing dibuat',
     'node.enrolled': 'Node dipasangkan',
     'node.revoked': 'Akses node dicabut',
+    'node.revocation_complete': 'Pencabutan dikonfirmasi semua layanan',
     'command.queued': 'Perintah masuk antrean',
     'command.applied': 'Perintah diterapkan',
     'command.rejected': 'Perintah ditolak',
@@ -52,6 +54,7 @@
       const result = await loadOwnerOverview({ signal: active.signal });
       if (active !== controller) return;
       nodes = result.nodes;
+      pendingRevocations = result.pendingRevocations ?? 0;
       events = result.events;
       updatedAt = Date.now();
       state = 'ready';
@@ -185,6 +188,9 @@
     {/if}
     <section id="owner-nodes" class="section" aria-busy={state === 'loading'}>
       <h2 tabindex="-1" bind:this={nodeHeading}>Node</h2>
+      {#if state === 'ready' && pendingRevocations}
+        <p class="callout warning" role="status">{pendingRevocations}{pendingRevocations === 1000 ? '+' : ''} pencabutan masih menunggu konfirmasi layanan lain.</p>
+      {/if}
       {#if state === 'ready' && nodes.length}
         <div class="cards">
           {#each nodes as node (node.id)}

@@ -65,7 +65,9 @@ let stopped;
 try {
   await mkdir(join(cwd, "state"));
   await mkdir(join(cwd,"worker/src"),{recursive:true});
-  await copyFile(new URL("../worker/src/auth.mjs",import.meta.url),join(cwd,"worker/src/auth.mjs"));
+  for (const name of ["auth.mjs","device-proof.mjs","revocation.mjs"]) {
+    await copyFile(new URL("../worker/src/"+name,import.meta.url),join(cwd,"worker/src",name));
+  }
   for (const source of ["authority-entrypoint.mjs", "authority.mjs", "ciphertext-store.mjs", "staging-adapter.mjs", "staging-entrypoint.mjs", "manifest-index.mjs", "staging-manifest.mjs"]) {
     await copyFile(new URL(source, import.meta.url), join(cwd, source));
   }
@@ -91,7 +93,9 @@ export class Store extends WorkerEntrypoint {
   async verifyStoredPut(...args) { return this.service().verifyStoredPut(...args); }
 }`);
   const stagingModules = ["staging-entrypoint.mjs","staging-adapter.mjs","ciphertext-store.mjs","manifest-index.mjs","staging-manifest.mjs"].map((n) => '(name="sync/'+n+'",esModule=embed "'+n+'")');
-  stagingModules.push('(name="worker/src/auth.mjs",esModule=embed "worker/src/auth.mjs")');
+  for (const name of ["auth.mjs","device-proof.mjs","revocation.mjs"]) {
+    stagingModules.push('(name="worker/src/'+name+'",esModule=embed "worker/src/'+name+'")');
+  }
   const bindings = Object.entries(vars).map(([k,v])=>"(name="+JSON.stringify(k)+",text="+JSON.stringify(v)+")");
   await writeFile(join(cwd, "harness.mjs"), [
     "const fixture = " + JSON.stringify([...fixture]) + ";",
@@ -104,22 +108,22 @@ export class Store extends WorkerEntrypoint {
   await writeFile(join(cwd, "smoke.capnp"), [
     'using Workerd = import "/workerd/workerd.capnp";',
     "const config :Workerd.Config = (services = [",
-    '(name = "harness", worker = (compatibilityDate = "2025-03-01",',
+    '(name = "harness", worker = (compatibilityDate = "2026-12-17",',
     'modules = [(name = "harness.mjs", esModule = embed "harness.mjs")], bindings = [',
     '(name="ISSUER", service=(name="authority",entrypoint="SnapshotGrantIssuer")),',
     '(name="COORD", service=(name="coordinator",entrypoint="StagingSnapshotCoordinator"))])),',
-    '(name = "authority", worker = (compatibilityDate = "2025-03-01", modules = [',
+    '(name = "authority", worker = (compatibilityDate = "2026-12-17", modules = [',
     ...["authority-entrypoint.mjs", "authority.mjs", "ciphertext-store.mjs"].map((name) =>
       "(name=" + JSON.stringify(name) + ",esModule=embed " + JSON.stringify(name) + "),"),
     '],bindings = [(name="GRANT_REGISTRY",durableObjectNamespace=(className="SyncGrantRegistry")),',
     '(name="SYNC_POLICY",service=(name="policy",entrypoint="StagingSnapshotPolicy"))],',
     'durableObjectNamespaces=[(className="SyncGrantRegistry",uniqueKey="fixture-authority",enableSql=true)],',
     'durableObjectStorage=(localDisk="disk"))),',
-    '(name="policy",worker=(compatibilityDate="2025-03-01",modules=['+stagingModules.join(",")+'],bindings=['+bindings.join(",")+'])),',
-    '(name="coordinator",worker=(compatibilityDate="2025-03-01",globalOutbound="jwks",modules=['+stagingModules.join(",")+'],bindings=['+bindings.join(",")+
+    '(name="policy",worker=(compatibilityDate="2026-12-17",modules=['+stagingModules.join(",")+'],bindings=['+bindings.join(",")+'])),',
+    '(name="coordinator",worker=(compatibilityDate="2026-12-17",globalOutbound="jwks",modules=['+stagingModules.join(",")+'],bindings=['+bindings.join(",")+
       ',(name="SNAPSHOT_ISSUER",service=(name="authority",entrypoint="SnapshotGrantIssuer")),(name="CIPHERTEXT",service=(name="storage",entrypoint="Store")),(name="STAGING_MANIFESTS",durableObjectNamespace=(className="StagingManifestRegistry"))],durableObjectNamespaces=[(className="StagingManifestRegistry",uniqueKey="fixture-manifests",enableSql=true)],durableObjectStorage=(localDisk="disk"))),',
-    '(name="storage",worker=(compatibilityDate="2025-03-01",modules=[(name="storage.mjs",esModule=embed "storage.mjs"),(name="ciphertext-store.mjs",esModule=embed "ciphertext-store.mjs")],bindings=[(name="VERIFIER",service=(name="authority",entrypoint="SnapshotGrantVerifier"))])),',
-    '(name="jwks",worker=(compatibilityDate="2025-03-01",modules=[(name="jwks.mjs",esModule=embed "jwks.mjs")])),',
+    '(name="storage",worker=(compatibilityDate="2026-12-17",modules=[(name="storage.mjs",esModule=embed "storage.mjs"),(name="ciphertext-store.mjs",esModule=embed "ciphertext-store.mjs")],bindings=[(name="VERIFIER",service=(name="authority",entrypoint="SnapshotGrantVerifier"))])),',
+    '(name="jwks",worker=(compatibilityDate="2026-12-17",modules=[(name="jwks.mjs",esModule=embed "jwks.mjs")])),',
     '(name = "disk",disk=(path="state",writable=true))],',
     'sockets=[(name="test",address="127.0.0.1:' + port + '",http=(),service="harness")]);',
   ].join("\n"));

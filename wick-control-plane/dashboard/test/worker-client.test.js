@@ -87,7 +87,9 @@ test('dashboard uses the Worker handler with signed owner claims and same-origin
   assert.equal(refreshed.nodes.length, 0);
   const revoked = await readOwnerRevocation('fixture', {request: viaIngress(good)});
   assert.equal(revoked.revokedAt, updated.revokedAt);
-  assert.equal(revoked.propagation, 'local_only');
+  assert.equal(revoked.propagation, 'pending');
+  assert.deepEqual(revoked.pending, ['snapshot', 'kms']);
+  assert.equal(refreshed.pendingRevocations, 1);
   await assert.rejects(readOwnerRevocation('fixture', {request: viaIngress(undefined)}), {code: 'access_required'});
   assert.ok(refreshed.events.some((event) => event.operation === 'node.revoked'));
 });

@@ -30,20 +30,20 @@ const files = (directory, names) => names.map((name) => [directory+"/"+name,dire
 const service = (name, target, entrypoint) => "(name="+q(name)+",service=(name="+q(target)+(entrypoint?",entrypoint="+q(entrypoint):"")+"))";
 const ns = (name, klass) => "(name="+q(name)+",durableObjectNamespace=(className="+q(klass)+"))";
 const db = (klass,key) => 'durableObjectNamespaces=[(className='+q(klass)+',uniqueKey='+q(key)+',enableSql=true)],durableObjectStorage=(localDisk="disk")';
-const work = (name,mods,bind,extra = "") => '(name='+q(name)+',worker=(compatibilityDate="2025-03-01",modules=['+
+const work = (name,mods,bind,extra = "") => '(name='+q(name)+',worker=(compatibilityDate="2026-12-17",modules=['+
   modules(mods)+'],bindings=['+bind.join(",")+']'+(extra?","+extra:"")+'))';
-const common = {WORKSPACE_ID:w,ENROLLED_SYNC_STAGING:"true",ENROLLED_SYNC_DEVICE_PROOF:"true"};
+const common = {WORKSPACE_ID:w,ENROLLED_SYNC_STAGING:"true"};
 const stageKey = token();
 let proc, stopped;
 
 async function start(scopes = []) {
-  const managerFiles = files("worker/src",["sync-identity.mjs","index.mjs","auth.mjs","store.mjs","device-proof.mjs","command-signer.mjs"]);
+  const managerFiles = files("worker/src",["sync-identity.mjs","index.mjs","auth.mjs","store.mjs","device-proof.mjs","revocation.mjs","command-signer.mjs"]);
   const syncFiles = files("sync",["enrolled-entrypoint.mjs","staging-adapter.mjs","ciphertext-store.mjs","staging-manifest.mjs","manifest-index.mjs"])
-    .concat(files("worker/src",["auth.mjs"]));
+    .concat(files("worker/src",["auth.mjs","device-proof.mjs","revocation.mjs"]));
   const stage = vars({...common,SYNC_STAGING_ENABLED:"true",SYNC_STAGING_POLICY_KEY:stageKey,SYNC_STAGING_INTENTS:q(scopes)})
     .concat(service("SYNC_NODE_IDENTITY","management","RegistrySyncIdentity"));
   const services = [
-    work("management",managerFiles,vars({...common,NODE_REQUEST_AUTH:"proof-v1",ACCESS_TEAM_URL:issuer,
+    work("management",managerFiles,vars({...common,ACCESS_TEAM_URL:issuer,
       ACCESS_AUDIENCE:w,ACCESS_OWNER_SUB:claims.sub,DASHBOARD_ORIGIN:dashboard}).concat(ns("REGISTRY","Registry")),
     'globalOutbound="jwks",'+db("Registry","proof-fixture-management")),
     work("jwks",[["jwks.mjs","jwks.mjs"]],[]),

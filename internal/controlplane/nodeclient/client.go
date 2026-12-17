@@ -41,10 +41,15 @@ type Client struct {
 	device    *deviceSigner
 }
 
-// New requires a pinned HTTPS origin. With nil roots the system PKI is used;
-// pass additional trusted roots only as part of an explicit provisioning step.
-// Redirects, browser cookies and implicit proxy configuration are not used.
-func New(origin, workspace string, roots *x509.CertPool) (*Client, error) {
+// NewLegacyStaging is only for explicitly configured legacy staging servers.
+// It cannot resume a proof-bound session or sign sync requests. Prefer New.
+func NewLegacyStaging(origin, workspace string, roots *x509.CertPool) (*Client, error) {
+	return newClientTransport(origin, workspace, roots)
+}
+
+// Require a pinned HTTPS origin. With nil roots the system PKI is used;
+// additional roots are trusted only as an explicit provisioning step.
+func newClientTransport(origin, workspace string, roots *x509.CertPool) (*Client, error) {
 	if !idPattern.MatchString(workspace) {
 		return nil, errors.New("invalid management workspace")
 	}

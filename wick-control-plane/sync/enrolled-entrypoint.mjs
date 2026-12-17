@@ -1,15 +1,17 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { createStagingAdapter } from "./staging-adapter.mjs";
+import { enrolledSyncAuthMode } from "../worker/src/device-proof.mjs";
 
 function adapter(env) {
   const identity = env.SYNC_NODE_IDENTITY;
   if (env.ENROLLED_SYNC_STAGING !== "true") throw new Error("enrolled staging sync not configured");
-  if (env.ENROLLED_SYNC_DEVICE_PROOF === "true") {
+  const mode = enrolledSyncAuthMode(env);
+  if (mode === "proof-v1") {
     if (typeof identity?.authenticateIntent !== "function" ||
         typeof identity?.isProofRegisteredAndNotRevoked !== "function") throw new Error("enrolled proof sync unavailable");
-    return createStagingAdapter(env,{nodeIdentity:identity,deviceProof:true});
+    return createStagingAdapter(env,{nodeIdentity:identity});
   }
-  if (env.ENROLLED_SYNC_DEVICE_PROOF !== undefined || typeof identity?.authenticate !== "function" ||
+  if (mode !== "legacy" || typeof identity?.authenticate !== "function" ||
       typeof identity?.isRegisteredAndNotRevoked !== "function") throw new Error("enrolled staging sync not configured");
   return createStagingAdapter(env,{nodeIdentity:identity});
 }

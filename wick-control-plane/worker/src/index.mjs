@@ -1,6 +1,7 @@
+import { alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.mjs'
 import { digest, isToken, sameOriginMutation, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.mjs'
 import { SQLiteStore } from './store.mjs'
-import { MAX_SYNC_INTENT_BYTES, needsDeviceProof, proofModeValid, SYNC_PROOF_PATH, verifyDeviceProof } from './device-proof.mjs'
+import { enrolledSyncAuthMode, MAX_SYNC_INTENT_BYTES, needsDeviceProof, proofModeValid, SYNC_PROOF_PATH, verifyDeviceProof } from './device-proof.mjs'
 
 const ID = /^[a-zA-Z0-9_-]{1,64}$/
 const nodePath = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/(heartbeat|poll|ack|commands|revoke)$/
@@ -71,7 +72,7 @@ function displayLabel(value) {
     !/[\x00-\x1f\x7f]/.test(value)
 }
 
-function publicNode({ tokenHash, sequence, deviceKey, requiresDeviceProof, ...node }) {
+function publicNode({ tokenHash, sequence, deviceKey, requiresDeviceProof, legacyDeviceAuthExplicit, ...node }) {
   return node
 }
 
@@ -142,6 +143,7 @@ async function enroll(store, request, env, now) {
       fingerprint: body.fingerprint, tokenHash, sequence: 0, createdAt: current,
       deviceKey: { kty: 'EC', crv: 'P-256', x: body.publicKey.x, y: body.publicKey.y },
       requiresDeviceProof: needsDeviceProof(env),
+      legacyDeviceAuthExplicit: !needsDeviceProof(env),
       lastSeen: null, revokedAt: null, version: null,
     }
     tx.put('node:' + node.id, node)
@@ -210,7 +212,12 @@ function activeNodes(tx) {
   return active
 }
 
-export async function revoke(store, env, actor, nodeId, current) {
+const revokeComplete = (tx, node, now) => audit(tx, "node.revocation_complete", node, now)
+
+export async function revoke(store, env, actor, nodeId, current, schedule) {
+  // Arm before the tombstone/write and again afterwards to close the
+  // alarm-delivery window for an immediately due or pre-existing alarm.
+  if (schedule) await schedule(current + 1000)
   const node = store.atomic((tx) => {
     const key = 'node:' + nodeId
     const archived = 'revoked-node:' + nodeId
@@ -224,35 +231,16 @@ export async function revoke(store, env, actor, nodeId, current) {
     }
     tx.put(archived, node)
     tx.remove(key)
+    enqueueRevocation(tx, env.WORKSPACE_ID, actor, nodeId, current)
     return node
   })
-  if (env.REVOCATION_FANOUT_ENABLED !== "true") {
-    return reply({node:publicNode(node), propagation:"local_only"})
+  try {
+    if (schedule) await schedule(current + 1000)
+  } catch {
+    // Pending remains durable; owner readback must not report success.
   }
-  const targets = {
-    snapshot: async () => {
-      const result = await env.SNAPSHOT_REVOKER.revokeNode(env.WORKSPACE_ID,nodeId)
-      if (result?.workspace !== env.WORKSPACE_ID || result?.node !== nodeId || result?.revoked !== true) {
-        throw Error("unconfirmed snapshot revocation")
-      }
-    },
-    kms: async () => {
-      const result = await env.KMS_REVOKER.apply("revoke",{workspace:env.WORKSPACE_ID,subject:actor},{node:nodeId,permanent:true})
-      if (result?.result?.revoked !== true || result?.result?.node !== nodeId) throw Error("unconfirmed KMS revocation")
-    },
-  }
-  await Promise.all(Object.entries(targets).map(async ([name, send]) => {
-    const key = "revoke-receipt:" + nodeId + ":" + name
-    if (store.get(key)) return
-    try {
-      await send()
-      store.atomic((tx) => tx.put(key,true))
-    } catch {
-      // Local revoke already committed. Report a pending fence and allow an
-      // explicit retry of this owner operation; never report remote success.
-    }
-  }))
-  const pending = Object.keys(targets).filter((name) => !store.get("revoke-receipt:" + nodeId + ":" + name))
+  await runRevocation(store, env, nodeId, () => current, revokeComplete)
+  const pending = pendingRevocation(store, env.WORKSPACE_ID, nodeId)
   return reply({node:publicNode(node),propagation:pending.length ? "pending" : "complete",pending},pending.length ? 503 : 200)
 }
 
@@ -314,6 +302,7 @@ async function nodeRequest(store, id, op, request, env, now) {
       assert(proofRequired && node.fingerprint === enrolled?.fingerprint &&
         node.deviceKey?.x === enrolled?.deviceKey?.x && node.deviceKey?.y === enrolled?.deviceKey?.y, 401, 'invalid_node')
       node.requiresDeviceProof = true
+      delete node.legacyDeviceAuthExplicit
     }
     const result = nodeWork(tx, node, op, proofRequired ? parsed.value : parsed, current)
     tx.put('node:' + node.id, node)
@@ -336,7 +325,9 @@ export async function handle(request, env, store, options = {}) {
     const actor = await owner(request, env)
     assert(actor, 401, 'owner_required')
     if (request.method === 'GET' && path === '/v1/nodes') {
-      return reply({ nodes: store.atomic(activeNodes).map(publicNode) })
+      const nodes = store.atomic(activeNodes).map(publicNode)
+      const pendingRevocations = pendingRevocationCount(store)
+      return reply({ nodes, ...(pendingRevocations ? {pendingRevocations} : {}) })
     }
     const revocation = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/revocation$/.exec(path)
     if (request.method === 'GET' && revocation) {
@@ -344,8 +335,7 @@ export async function handle(request, env, store, options = {}) {
       const node = store.get("revoked-node:" + id) ?? store.get("node:" + id)
       assert(node, 404, "node_unavailable")
       if (node.revokedAt == null) return reply({node:publicNode(node),propagation:"active"})
-      if (env.REVOCATION_FANOUT_ENABLED !== "true") return reply({node:publicNode(node),propagation:"local_only"})
-      const pending = ["snapshot","kms"].filter((name) => !store.get("revoke-receipt:" + id + ":" + name))
+      const pending = pendingRevocation(store,env.WORKSPACE_ID,id)
       return reply({node:publicNode(node),propagation:pending.length ? "pending" : "complete",pending})
     }
     if (request.method === 'GET' && path === '/v1/audit') {
@@ -357,7 +347,7 @@ export async function handle(request, env, store, options = {}) {
       if (route?.[2] === 'commands') return await createCommand(store, route[1], request, env, now, sign)
       if (route?.[2] === 'revoke') {
         exact(await json(request), [])
-        return await revoke(store, env, actor, route[1], now())
+        return await revoke(store, env, actor, route[1], now(), options.scheduleRevocation)
       }
     }
     return reply({ error: 'not_found' }, 404)
@@ -378,9 +368,10 @@ async function syncIdentity(request, env, store, activeOnly, signed) {
     const enrolled = store.get("node:" + nodeId)
     // Separate private paths for legacy and proof staging. Neither is an
     // alternative way to authorize an enrolled device after proof binding.
+    const mode = enrolledSyncAuthMode(env)
     assert(enrolled && enrolled.revokedAt == null && (signed
-      ? env.ENROLLED_SYNC_DEVICE_PROOF === "true" && needsDeviceProof(env, enrolled) && enrolled.deviceKey
-      : env.ENROLLED_SYNC_DEVICE_PROOF === undefined && !needsDeviceProof(env, enrolled)), 401, "invalid_node")
+      ? mode === "proof-v1" && enrolled.deviceKey
+      : mode === "legacy" && !needsDeviceProof(env, enrolled)), 401, "invalid_node")
     if (activeOnly) return reply({workspace, nodeId})
     const token = (request.headers.get("authorization") ?? "").slice(7)
     assert(isToken(token) && request.headers.get("authorization") === "Bearer " + token, 401, "invalid_node")
@@ -393,9 +384,10 @@ async function syncIdentity(request, env, store, activeOnly, signed) {
     return store.atomic((tx) => {
       const node = authenticateNode(tx,nodeId,hash,request)
       if (signed) {
-        assert(needsDeviceProof(env, node) && node.fingerprint === enrolled.fingerprint &&
+        assert(node.fingerprint === enrolled.fingerprint &&
           node.deviceKey?.x === enrolled.deviceKey.x && node.deviceKey?.y === enrolled.deviceKey.y, 401, "invalid_node")
         node.requiresDeviceProof = true
+        delete node.legacyDeviceAuthExplicit
       } else {
         assert(!needsDeviceProof(env, node), 401, "invalid_node")
       }
@@ -410,6 +402,7 @@ async function syncIdentity(request, env, store, activeOnly, signed) {
 export class Registry {
   constructor(ctx, env) {
     this.env = env
+    this.storage = ctx.storage
     this.store = new SQLiteStore(ctx.storage)
   }
   fetch(request) {
@@ -418,7 +411,12 @@ export class Registry {
     if (signed || pathname === privateNodeAuth || pathname === privateNodeAuth + "/live") {
       return syncIdentity(request, this.env, this.store, pathname.endsWith("/live"), signed)
     }
-    return handle(request, this.env, this.store)
+    return handle(request, this.env, this.store, {
+      scheduleRevocation: (time) => scheduleRevocationAlarm(this.storage,time),
+    })
+  }
+  async alarm() {
+    await alarmRun(this.store,this.env,this.storage,Date.now,revokeComplete)
   }
 }
 

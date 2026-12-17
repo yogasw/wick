@@ -22,27 +22,31 @@ const common = { WORKSPACE_ID: workspace, ACCESS_TEAM_URL: team, ACCESS_AUDIENCE
 const q = JSON.stringify
 const textBindings = (values) => Object.entries(values).map(([name, value]) => `(name=${q(name)},text=${q(value)})`)
 const modules = (...names) => names.map((name) => `(name=${q(name)},esModule=embed ${q(name)})`).join(',')
-const management = [...textBindings({ ...common, COMMAND_SIGNING_MODE: 'private' }),
+const date = '2026-12-17'
+assert.match(date, /^\d{4}-\d{2}-\d{2}$/)
+const missingBinding = process.argv.includes('--missing-binding')
+const signerJWK = q(await crypto.subtle.exportKey('jwk', signer.privateKey))
+const management = [...textBindings(missingBinding ? { ...common, COMMAND_SIGNING_JWK: signerJWK } : common),
   '(name="REGISTRY",durableObjectNamespace=(className="Registry"))',
-  '(name="COMMAND_SIGNER",service=(name="signer",entrypoint="PrivateCommandSigner"))'].join(',')
+  ...(missingBinding ? [] : ['(name="COMMAND_SIGNER",service=(name="signer",entrypoint="PrivateCommandSigner"))'])].join(',')
 const isolated = textBindings({ ...common, COMMAND_SIGNER_ENABLED: 'true',
-  COMMAND_SIGNING_JWK: q(await crypto.subtle.exportKey('jwk', signer.privateKey)) }).join(',')
+  COMMAND_SIGNING_JWK: signerJWK }).join(',')
 const port = Number(process.env.WORKERD_SIGNER_TEST_PORT || 18772)
 assert.ok(Number.isInteger(port) && port > 1023 && port < 65536)
 const config = `
 using Workerd=import "/workerd/workerd.capnp";
 const config :Workerd.Config=(
   services=[
-    (name="management",worker=(compatibilityDate="2025-03-01",globalOutbound="fixture",
-      modules=[${modules('index.mjs', 'auth.mjs', 'store.mjs', 'device-proof.mjs')}],
+    (name="management",worker=(compatibilityDate=${q(date)},globalOutbound="fixture",
+      modules=[${modules('index.mjs', 'auth.mjs', 'store.mjs', 'device-proof.mjs','revocation.mjs')}],
       bindings=[${management}],durableObjectNamespaces=[(className="Registry",uniqueKey="command-signer-test",enableSql=true)],
       durableObjectStorage=(localDisk="state"))),
-    (name="signer",worker=(compatibilityDate="2025-03-01",globalOutbound="fixture",
+    (name="signer",worker=(compatibilityDate=${q(date)},globalOutbound="fixture",
       modules=[${modules('private-command-signer.mjs', 'command-signer.mjs', 'auth.mjs')}],
       bindings=[${isolated}])),
-    (name="fixture",worker=(compatibilityDate="2025-03-01",modules=[${modules('jwks.mjs')}])),
+    (name="fixture",worker=(compatibilityDate=${q(date)},modules=[${modules('jwks.mjs')}])),
     (name="state",disk=(path="state",writable=true)),
-    (name="front",worker=(compatibilityDate="2025-03-01",modules=[${modules('front.mjs')}],
+    (name="front",worker=(compatibilityDate=${q(date)},modules=[${modules('front.mjs')}],
       bindings=[(name="MGMT",service=(name="management")),(name="SIGNER_HTTP",service=(name="signer"))])),
   ], sockets=[(name="http",address="127.0.0.1:${port}",http=(),service="front")]);
 `
@@ -51,7 +55,7 @@ let child
 let exit
 try {
   await mkdir(join(dir, 'state'))
-  for (const name of ['index.mjs', 'auth.mjs', 'store.mjs', 'device-proof.mjs', 'private-command-signer.mjs', 'command-signer.mjs']) {
+  for (const name of ['index.mjs', 'auth.mjs', 'store.mjs', 'device-proof.mjs','revocation.mjs', 'private-command-signer.mjs', 'command-signer.mjs']) {
     await copyFile(new URL('../src/' + name, import.meta.url), join(dir, name))
   }
   await writeFile(join(dir, 'flow.capnp'), config)
@@ -113,15 +117,23 @@ try {
   const proposal = { kind: 'connector.pause', connectorId: 'synthetic' }
   assert.equal((await request(path, proposal, stale)).status, 503)
   const queued = await request(path, proposal, fresh)
-  assert.equal(queued.status, 201, JSON.stringify(await queued.clone().json()))
-  const { command } = await queued.json()
-  assert.equal(command.order, 1, 'signer refusal must not increment the accepted order')
-  assert.equal(command.nodeId, node.id)
-  const verify = (value) => crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' },
-    signer.publicKey, bytes(command.signature), signingInput(value))
-  assert.equal(await verify(command), true)
-  assert.equal(await verify({ ...command, order: 2 }), false)
-  console.log('PASS: Registry without a signing key, independent Workerd signer RPC, stale Access denial, signed v2 queue, no public signer route')
+  if (missingBinding) {
+    assert.equal(queued.status, 503)
+    const audit = await request('/v1/audit', undefined, fresh)
+    const { events } = await audit.json()
+    assert.ok(!events.some((event) => event.operation === 'command.queued'))
+    console.log('PASS: default Registry with a stray signing key and no binding cannot queue a command')
+  } else {
+    assert.equal(queued.status, 201, JSON.stringify(await queued.clone().json()))
+    const { command } = await queued.json()
+    assert.equal(command.order, 1, 'signer refusal must not increment the accepted order')
+    assert.equal(command.nodeId, node.id)
+    const verify = (value) => crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' },
+      signer.publicKey, bytes(command.signature), signingInput(value))
+    assert.equal(await verify(command), true)
+    assert.equal(await verify({ ...command, order: 2 }), false)
+    console.log('PASS: Registry without a signing key, independent Workerd signer RPC, stale Access denial, signed v2 queue, no public signer route')
+  }
 } finally {
   if (child) { child.kill(); await exit.catch(() => {}) }
   await rm(dir, { recursive: true, force: true })

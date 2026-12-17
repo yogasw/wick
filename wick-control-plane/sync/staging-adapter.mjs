@@ -1,5 +1,6 @@
 import { scopedPublication } from "./staging-manifest.mjs";
 import { bytes, encode, verifyOwner } from "../worker/src/auth.mjs";
+import { enrolledSyncAuthMode } from "../worker/src/device-proof.mjs";
 import { MAX_CIPHERTEXT_BYTES } from "./ciphertext-store.mjs";
 
 const ID = /^[A-Za-z0-9._-]{1,128}$/;
@@ -49,14 +50,18 @@ async function macKey(env, usage) {
   return crypto.subtle.importKey("raw", bytes(key), { name: "HMAC", hash: "SHA-256" }, false, [usage]);
 }
 
-const payload = (scope, slot) => enc.encode(JSON.stringify(["wick-staging-sync-intent-v1", slot, scope]));
-
-export function createStagingAdapter(env, { now = Date.now, owner = verifyOwner, nodeIdentity = null, deviceProof = false } = {}) {
+export function createStagingAdapter(env, { now = Date.now, owner = verifyOwner, nodeIdentity = null } = {}) {
+  const syncMode = nodeIdentity ? enrolledSyncAuthMode(env) : null;
+  const deviceProof = syncMode === "proof-v1";
+  // Keep proof-issued references separate from legacy/device and owner
+  // references, even if an operator accidentally configures the same key.
+  const domain = nodeIdentity ? "enrolled:" + syncMode : "owner";
+  const payload = (scope, slot) => enc.encode(JSON.stringify(["wick-staging-sync-intent-v2", domain, slot, scope]));
   async function authorizeSnapshotIssue(input, reference) {
     try {
       const scope = allow(env, input);
       if (typeof reference !== "string" || !REF.test(reference)) return null;
-      if (deviceProof && !nodeIdentity) return null;
+      if (nodeIdentity && !syncMode) return null;
       if (nodeIdentity) {
         const active = deviceProof
           ? await nodeIdentity.isProofRegisteredAndNotRevoked(scope.workspace, scope.actor_node)
@@ -78,7 +83,7 @@ export function createStagingAdapter(env, { now = Date.now, owner = verifyOwner,
   }
 
   async function run(jwt, input, action, ciphertext, publish = false) {
-    if (deviceProof && !nodeIdentity) throw denied();
+    if (nodeIdentity && !syncMode) throw denied();
     if (!nodeIdentity && (typeof jwt !== "string" || jwt.length > 16384 || !jwt)) throw denied();
     const scope = allow(env, input);
     if (scope.action !== action ||

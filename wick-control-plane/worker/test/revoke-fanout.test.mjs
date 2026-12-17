@@ -23,7 +23,7 @@ test("local revoke persists first and only unfinished sinks are retried", async 
       assert.deepEqual(actor,{workspace:"lab",subject:"owner"});
       assert.deepEqual(input,{node:"node-a",permanent:true});
       if (++kms <= 2) return {error:"unavailable"};
-      return {result:{node:"node-a",revoked:true}};
+      return {result:{workspace:"lab",node:"node-a",revoked:true}};
     }},
   };
   const early = await revoke(store,env,"owner","node-a",100);
@@ -53,5 +53,30 @@ test("legacy revocations are archived and no longer occupy active list slots", a
   assert.deepEqual(await response.json(),{nodes:[]});
   assert.equal(store.list("revoked-node:").length,200);
   assert.equal(store.list("node:").length,0);
-  assert.equal((await revoke(store,env,"owner","legacy-0",20)).status,200);
+  assert.equal((await revoke(store,env,"owner","legacy-0",20)).status,503);
+});
+
+test("disabled or malformed fanout configuration cannot acknowledge local success", async () => {
+  for (const configured of [undefined,"false","invalid"]) {
+    const rows = new Map([["node:node-a",{id:"node-a",tokenHash:"secret",revokedAt:null}]]);
+    const store = {get:(k)=>rows.get(k),put:(k,v)=>rows.set(k,v),remove:(k)=>rows.delete(k),
+      list:(prefix)=>[...rows].filter(([k])=>k.startsWith(prefix)),atomic(fn){return fn(this);}};
+    const env = {WORKSPACE_ID:"lab",REVOCATION_FANOUT_ENABLED:configured};
+    const response = await revoke(store,env,"owner","node-a",100);
+    assert.equal(response.status,503);
+    assert.deepEqual((await response.json()).pending,["snapshot","kms"]);
+    assert.equal(rows.get("revoked-node:node-a").tokenHash,null);
+    assert.ok(rows.has("revoke-job:node-a"));
+  }
+});
+
+test("an early alarm arms the exact due time and performs no retry", async () => {
+  const {alarmRun} = await import("../src/revocation.mjs");
+  const schedule = [];
+  const store = {list: () => [["due",{node:"node-a",due:90_000}]]};
+  await alarmRun(store,{},{
+    getAlarm:async()=>null,
+    setAlarm:async(time)=>schedule.push(time),
+  },()=>5_000,()=>assert.fail("no completion"));
+  assert.deepEqual(schedule,[90_000]);
 });

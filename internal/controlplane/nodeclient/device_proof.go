@@ -24,20 +24,25 @@ type deviceSigner struct {
 	fingerprint string
 }
 
-// NewWithDeviceProof opts into the proof-required management staging
-// protocol. A hardware or OS keystore may implement the ECDSA crypto.Signer
-// without exporting its private key; this client does not provision one.
-func NewWithDeviceProof(origin, workspace string, roots *x509.CertPool, key crypto.Signer) (*Client, error) {
+// New builds a proof-required client for the pinned HTTPS management origin.
+// A hardware or OS keystore may implement the ECDSA crypto.Signer without
+// exporting its private key; this client does not provision one.
+func New(origin, workspace string, roots *x509.CertPool, key crypto.Signer) (*Client, error) {
 	config, err := newDeviceSigner(key)
 	if err != nil {
 		return nil, err
 	}
-	c, err := New(origin, workspace, roots)
+	c, err := newClientTransport(origin, workspace, roots)
 	if err != nil {
 		return nil, err
 	}
 	c.device = config
 	return c, nil
+}
+
+// NewWithDeviceProof is the explicit name for the same secure constructor.
+func NewWithDeviceProof(origin, workspace string, roots *x509.CertPool, key crypto.Signer) (*Client, error) {
+	return New(origin, workspace, roots, key)
 }
 
 func newDeviceSigner(key crypto.Signer) (*deviceSigner, error) {

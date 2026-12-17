@@ -62,18 +62,18 @@ try {
   await writeFile(join(cwd, "smoke.capnp"), [
     'using Workerd = import "/workerd/workerd.capnp";',
     "const config :Workerd.Config = (services = [",
-    '(name = "harness", worker = (compatibilityDate = "2025-03-01",',
+    '(name = "harness", worker = (compatibilityDate = "2026-12-17",',
     'modules = [(name = "harness.mjs", esModule = embed "harness.mjs")], bindings = [',
     '(name="ISSUER", service=(name="authority",entrypoint="SnapshotGrantIssuer")),',
     '(name="VERIFIER", service=(name="authority",entrypoint="SnapshotGrantVerifier"))])),',
-    '(name = "authority", worker = (compatibilityDate = "2025-03-01", modules = [',
+    '(name = "authority", worker = (compatibilityDate = "2026-12-17", modules = [',
     ...["authority-entrypoint.mjs", "authority.mjs", "ciphertext-store.mjs"].map((name) =>
       "(name=" + JSON.stringify(name) + ",esModule=embed " + JSON.stringify(name) + "),"),
     '],bindings = [(name="GRANT_REGISTRY",durableObjectNamespace=(className="SyncGrantRegistry")),',
     '(name="SYNC_POLICY",service=(name="policy",entrypoint="TestPolicy"))],',
     'durableObjectNamespaces=[(className="SyncGrantRegistry",uniqueKey="fixture-authority",enableSql=true)],',
     'durableObjectStorage=(localDisk="disk"))),',
-    '(name = "policy",worker=(compatibilityDate="2025-03-01",modules = [(name="policy.mjs",esModule=embed "policy.mjs")])),',
+    '(name = "policy",worker=(compatibilityDate="2026-12-17",modules = [(name="policy.mjs",esModule=embed "policy.mjs")])),',
     '(name = "disk",disk=(path="state",writable=true))],',
     'sockets=[(name="test",address="127.0.0.1:' + port + '",http=(),service="harness")]);',
   ].join("\n"));

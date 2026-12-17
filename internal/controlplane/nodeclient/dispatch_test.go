@@ -105,3 +105,40 @@ func TestTransactionalDispatchRejectsOldOrderAfterRestartAndCommitsEffectOnce(t 
 		t.Fatalf("effects: %d %s %v", count, rev, err)
 	}
 }
+
+func TestSignedProposalAloneNeverDispatches(t *testing.T) {
+	ctx := context.Background()
+	k := newKey(t)
+	now := time.Now()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "deny.sqlite")+"?_pragma=synchronous(FULL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	d, err := OpenTransactionalDispatch(ctx, db, &k.PublicKey, "lab", "node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.now = func() time.Time { return now }
+	c := fixtureDispatchCommand(t, k, now, "proposal", "rev1", 1)
+	if !verifyCommand(&k.PublicKey, c, "lab", "node", now.UnixMilli()) {
+		t.Fatal("test must use a valid signed, in-scope command")
+	}
+
+	called := false
+	noEffect := func(context.Context, *sql.Tx, Command) error {
+		called = true
+		return nil
+	}
+	if _, err := d.Commit(ctx, c, nil, noEffect); !errors.Is(err, errCommand) {
+		t.Fatalf("signature substituted for the missing authorization callback: %v", err)
+	}
+	denied := errors.New("no independent authorization")
+	if _, err := d.Commit(ctx, c, func(context.Context, *sql.Tx, Command) error { return denied }, noEffect); !errors.Is(err, denied) {
+		t.Fatalf("signature substituted for denied authorization: %v", err)
+	}
+	var receipts int
+	if err := db.QueryRow("SELECT count(*) FROM wick_cp_command_receipt").Scan(&receipts); err != nil || receipts != 0 || called {
+		t.Fatalf("unauthorized proposal reached effect or created a receipt: called=%t receipts=%d err=%v", called, receipts, err)
+	}
+}

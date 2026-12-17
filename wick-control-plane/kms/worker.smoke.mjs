@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
-const compatibilityDate = "2026-12-10";
+const compatibilityDate = "2026-12-17";
 const gateway = `
   export default { async fetch(request, env) {
     const { operation, actor, input } = await request.json();

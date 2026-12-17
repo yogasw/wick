@@ -17,19 +17,19 @@ export const frontBindings = [
   '(name="KNODE",service=(name="kms",entrypoint="NodeApprovalRPC"))',
 ];
 export const services = [
-  '(name="snap",worker=(compatibilityDate="2025-03-01",modules=[' +
+  '(name="snap",worker=(compatibilityDate="2026-12-17",modules=[' +
     mods(['authority-entrypoint.mjs','authority.mjs','ciphertext-store.mjs']) + '],bindings=[' +
     '(name="GRANT_REGISTRY",durableObjectNamespace=(className="SyncGrantRegistry")),' +
     '(name="SYNC_POLICY",service=(name="policy",entrypoint="Policy"))],' +
     'durableObjectNamespaces=[(className="SyncGrantRegistry",uniqueKey="verify-grants-fixture",enableSql=true)],' +
     'durableObjectStorage=(localDisk="state")))',
-  '(name="kms",worker=(compatibilityDate="2025-03-01",modules=[' +
+  '(name="kms",worker=(compatibilityDate="2026-12-17",modules=[' +
     mods(['kms-worker.mjs','approvals.mjs']) + '],bindings=[' +
     '(name="APPROVAL_STATE",durableObjectNamespace=(className="ApprovalState"))],' +
     'durableObjectNamespaces=[(className="ApprovalState",uniqueKey="verify-kms-fixture",enableSql=true)],' +
     'durableObjectStorage=(localDisk="state")))',
-  '(name="policy",worker=(compatibilityDate="2025-03-01",modules=['+mods(['policy.mjs'])+']))',
-  '(name="fault",worker=(compatibilityDate="2025-03-01",modules=['+mods(['fault.mjs'])+'],bindings=[' +
+  '(name="policy",worker=(compatibilityDate="2026-12-17",modules=['+mods(['policy.mjs'])+']))',
+  '(name="fault",worker=(compatibilityDate="2026-12-17",modules=['+mods(['fault.mjs'])+'],bindings=[' +
     '(name="KMS",service=(name="kms",entrypoint="ManagementNodeRevoker"))]))',
 ];
 
@@ -99,7 +99,12 @@ export async function exerciseFanout(call,owner,workspace,node) {
   const status=await owner(path+'/revocation',null);
   assert.equal(status.body.propagation,'pending');
   assert.deepEqual(status.body.pending,['kms']);
-  const complete=await owner(path+'/revoke',{});
+  let complete;
+  for (let attempt=0; attempt<50; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve,100));
+    complete = await owner(path+'/revocation',null);
+    if (complete.body.propagation === 'complete') break;
+  }
   assert.equal(complete.status,200);
   assert.equal(complete.body.propagation,'complete');
   const after=await read();

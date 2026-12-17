@@ -10,7 +10,7 @@ const nullableTime = (value) => value === null || time(value);
 const isIdentifier = (value) => typeof value === 'string' && identifier.test(value);
 const platforms = new Set(['linux', 'android', 'darwin', 'windows']);
 const operations = new Set([
-  'pairing.created', 'node.enrolled', 'node.revoked', 'command.queued',
+  'pairing.created', 'node.enrolled', 'node.revoked', 'node.revocation_complete', 'command.queued',
   'command.applied', 'command.rejected', 'command.failed',
 ]);
 
@@ -135,14 +135,18 @@ async function withRequestTimeout(signal, action) {
 export async function loadOwnerOverview({ signal, request = fetch } = {}) {
   // Fixed relative paths keep requests inside the explicitly configured
   // ingress origin. Do not add configurable cross-origin URL parameters.
-  const [nodes, events] = await withRequestTimeout(signal, (active) => Promise.all([
-    readList('/v1/nodes', 'nodes', nodeRecord, active, request),
+  const [overview, events] = await withRequestTimeout(signal, (active) => Promise.all([
+    requestJSON('/v1/nodes', active, request),
     readList('/v1/audit', 'events', eventRecord, active, request),
   ]));
+  if (!Array.isArray(overview?.nodes) || overview.nodes.length > MAX_RECORDS) throw new OwnerReadError('invalid_response');
+  const nodes = overview.nodes.map(nodeRecord);
+  const pending = overview.pendingRevocations ?? 0;
+  if (!Number.isSafeInteger(pending) || pending < 0 || pending > 1000) throw new OwnerReadError('invalid_response');
   if (new Set(nodes.map(({ id }) => id)).size !== nodes.length) {
     throw new OwnerReadError('invalid_response');
   }
-  return { nodes, events };
+  return { nodes, events, ...(pending ? {pendingRevocations:pending} : {}) };
 }
 
 export async function revokeOwnerNode(nodeId, { signal, request = fetch } = {}) {

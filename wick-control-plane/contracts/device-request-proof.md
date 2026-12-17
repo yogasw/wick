@@ -1,14 +1,15 @@
 # Device proof on management requests (isolated staging)
 
 R-06 adds proof of possession of the same P-256 key verified at enrollment.
-Set `NODE_REQUEST_AUTH=proof-v1` only in an isolated registry and provision that
-registry's Go client with `nodeclient.NewWithDeviceProof` and its enrolled
-`crypto.Signer`. Plan re-enrollment for records created before key retention;
-a missing or mismatched key has no bypass. When proof is required, neither a
-bearer alone nor a failed signer falls back to legacy requests. The persisted
-node flag keeps proof required for nodes enrolled or successfully authorized
-in that mode even if the binding is removed. An unset binding still allows
-legacy staging nodes that were never proof-bound; unknown values fail closed.
+A missing `NODE_REQUEST_AUTH` selects `proof-v1`. Provision the Go client
+with `nodeclient.New` (or `NewWithDeviceProof`) and the enrolled
+`crypto.Signer`. An empty/invalid setting fails closed; a missing or mismatched
+device key has no bypass. A node enrolled in proof mode or later successfully
+authorized with proof stays proof-bound across configuration changes. Legacy
+staging intentionally requires both `NODE_REQUEST_AUTH=legacy` and explicit
+legacy enrollment; earlier unmarked records cannot use bearer-only auth and
+nodes without retained keys must re-enroll. No proof client automatically
+falls back to `NewLegacyStaging`.
 
 For heartbeat, poll, and ACK, the client sends a canonical base64url, 64-byte
 P-256 IEEE P1363 signature in `X-Wick-Device-Proof`. The signed input is the
@@ -34,12 +35,12 @@ accepts a keystore-backed signer but has not provisioned or validated any OS
 keystore. No staging account, infrastructure, or production was modified.
 
 Test separately: Go TLS signer fixture with envelope downgrade refusal; real
-local Workerd staging with `WORKERD_TEST_DEVICE_PROOF=1` and synthetic enrolled
+local Workerd staging with the secure default and synthetic enrolled
 devices, including body and route substitution, wrong key, replay, revoke,
 and denial of the private bearer bridge. Keep actual keystore provisioning
 and staging-to-storage proof integration as open acceptance gates.
 
-An opt-in proof-authenticated sync path is now documented at
+The proof-authenticated staging sync path is documented at
 [Private enrolled-node staging bridge](../sync/enrolled-bridge.md#proof-bound-staging-cp-18--r-06).
 Legacy private identity remains unavailable to proof-bound nodes.
 

@@ -81,7 +81,7 @@ func TestProofBindsRawRequestAndProtectedResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	identity := SessionIdentity{NodeID: node.ID, Platform: "linux", Device: &key.PublicKey}
-	legacy, err := New(server.URL, testWorkspace, roots)
+	legacy, err := NewLegacyStaging(server.URL, testWorkspace, roots)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,5 +94,21 @@ func TestProofBindsRawRequestAndProtectedResume(t *testing.T) {
 	}
 	if _, err := resumed.Heartbeat(ctx, version); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestClientDefaultsRequireDeviceSigner(t *testing.T) {
+	const endpoint = "https://management.invalid"
+	if c, err := New(endpoint, testWorkspace, nil, nil); c != nil || err == nil {
+		t.Fatal("default constructor fell back without a signing key")
+	}
+	key := newKey(t)
+	c, err := New(endpoint, testWorkspace, nil, key)
+	if err != nil || c.device == nil {
+		t.Fatal("default constructor did not install proof signer")
+	}
+	legacy, err := NewLegacyStaging(endpoint, testWorkspace, nil)
+	if err != nil || legacy.device != nil {
+		t.Fatal("explicit legacy fixture constructor not available")
 	}
 }
