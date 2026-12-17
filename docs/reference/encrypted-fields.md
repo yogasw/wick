@@ -233,10 +233,25 @@ combining the overrides with `WICK_ENC_DISABLE` fails initialization.
   marker and storage domain as associated data. Token prefixes stay unchanged.
   Use a separate bundle per deployment and stay below 2^32 writes per key
   across all replicas and domains. This release has no automated rekeying.
-- Old tokens, secret rows and transfer records remain readable with their
-  original credentials. Existing records are protected on new encrypted
-  writes only. Merely enabling the option does not rewrite existing rows.
-  Legacy reads still rely on the original key for authenticity.
+- The HTTP and stdio MCP servers migrate stored secrets before serving.
+  They authenticate each legacy candidate with the original key, wrap the
+  inner ciphertext and verify the wrapper before updating it. The database
+  scan covers config values, connector account tokens, plugin PATs, filled
+  credential requests, workflow environment values, agent channel config
+  and custom MCP authentication settings. Connector run requests, responses
+  and errors receive one history pass, recorded in `wick_pq_binding` (ID 2).
+- Updates commit in pages of 32. A failed page rolls back. Restart to resume.
+  Start one upgraded writer first and wait for migration to finish before
+  starting other replicas. A concurrent edit can abort migration.
+- File migration covers `config.json`, `providers/configs/*.json` and session
+  `workspace.json` files including subagents. It replaces files individually,
+  reissues verified session lock seals and runs again after provider restore.
+  The upgraded Secure Exchange plugin migrates its own envelopes on store open.
+- Check warnings for unverified candidates. Invalid examples, tokens whose
+  original key or owner is unavailable, and already wrapped values remain
+  unchanged. An unverified token in history may need manual reissue. External
+  copies, backups and conversation text are outside this migration. Keep the
+  legacy reader until all outstanding tokens have expired or been replaced.
 - After upgrade, old login cookies require a fresh sign-in. Protected cookie values over
   4,000 characters are rejected. Check accounts with large tag lists.
 - Back up both files securely **and** preserve all original Wick secrets.

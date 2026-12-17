@@ -81,6 +81,12 @@ func BuildMCPHandler(version, commit, buildTime string) (*mcp.Handler, context.C
 	if err != nil {
 		log.Fatal().Msgf("enc init: %s", err.Error())
 	}
+	if err := encSvc.MigrateStored(db); err != nil {
+		log.Fatal().Err(err).Msg("migrate encrypted records")
+	}
+	if err := encSvc.MigrateFiles(appname.DataDir()); err != nil {
+		log.Fatal().Err(err).Msg("migrate encrypted files")
+	}
 	configsSvc.SetEncryptor(encSvc)
 	if err := pwa.EnsurePushConfig(context.Background(), configsSvc); err != nil {
 		log.Warn().Err(err).Msg("notification config bootstrap failed")

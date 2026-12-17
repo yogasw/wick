@@ -146,6 +146,10 @@ separately from ordinary database backups. Preserve master.key as well.
 Never regenerate the bundle for existing protected records.
 
 New transfer key envelopes get an additional AES-256-GCM layer with a
-deployment key sealed using ML-KEM-768 + X25519. Old records remain readable.
+deployment key sealed using ML-KEM-768 + X25519. On opening the vault the updated
+plugin authenticates and wraps existing transfer key envelopes in batches
+of 32. The plugin refuses to open if a legacy envelope fails verification.
+Restore the correct keys or repair the affected record from backup and
+restart. Previously committed batches are safe to revisit.
 Payload encryption and transfer links are unchanged. The plugin can decrypt
 transfers, so this does not provide end-to-end encryption against the host.

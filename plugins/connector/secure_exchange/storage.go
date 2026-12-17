@@ -48,6 +48,26 @@ func (c *envelopeCipher) DecryptMaster(token string) (string, error) {
 	return string(p), err
 }
 
+// Only the small key envelope changes. Bulk payloads and grants stay intact.
+func (c *envelopeCipher) upgradeEnvelope(token, _ string) (string, error) {
+	raw, err := base64.RawStdEncoding.DecodeString(token)
+	if err != nil {
+		return "", err
+	}
+	if pqwrap.Wrapped(raw) {
+		return token, nil
+	}
+	plain, err := c.DecryptMaster(token)
+	if err != nil {
+		return "", errors.New("cannot authenticate legacy transfer envelope")
+	}
+	next := base64.RawStdEncoding.EncodeToString(c.pq.Seal("secure_exchange", raw))
+	if got, err := c.DecryptMaster(next); err != nil || got != plain {
+		return "", errors.New("transfer envelope migration verification failed")
+	}
+	return next, nil
+}
+
 func masterKey(dir string) (string, error) {
 	path := filepath.Join(dir, "master.key")
 	data, err := os.ReadFile(path)
@@ -126,6 +146,10 @@ func openStore(dir string) (*Service, error) {
 	if err := db.AutoMigrate(&Exchange{}); err != nil {
 		pool.Close()
 		return nil, err
+	}
+	col := pqstore.Column{Table: "exchanges", Name: "envelope"}
+	if _, err := pqstore.Rewrite(db, col, crypt.upgradeEnvelope); err != nil {
+		return nil, errors.Join(err, pool.Close())
 	}
 	s := New(db, crypt)
 	s.notifyReady = publishReady

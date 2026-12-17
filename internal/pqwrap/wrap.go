@@ -70,6 +70,9 @@ func FromFiles(private, bundle string) (Protector, error) {
 // Enabled reports whether a deployment key is configured.
 func (p Protector) Enabled() bool { return p.aead != nil }
 
+// Wrapped identifies the version prefix. Call Open to authenticate the body.
+func Wrapped(data []byte) bool { return bytes.HasPrefix(data, []byte(marker)) }
+
 // Seal binds the ciphertext to its use so it cannot cross storage domains.
 func (p Protector) Seal(domain string, data []byte) []byte {
 	if !p.Enabled() {
