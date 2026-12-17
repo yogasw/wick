@@ -3,9 +3,12 @@
 // flow between an LLM and a connector without ever appearing as
 // plaintext in the LLM's context window or in audit logs.
 //
-// The wire format is a single token with a fixed prefix:
+// The legacy wire format is a single token with a fixed prefix:
 //
 //	wick_enc_<base64url(nonce ‖ AES-256-GCM(plaintext, nonce, derived_key))>
+//
+// With PQ enabled the base64url payload wraps that same authenticated
+// ciphertext under a second deployment key. The prefix stays unchanged.
 //
 // The 32-byte derived key is per-user — HKDF(master_key, salt=user_uuid,
 // info="wick-enc") — so a token issued for user A cannot be decrypted
@@ -40,6 +43,8 @@ import (
 	"sync"
 
 	"golang.org/x/crypto/hkdf"
+
+	"github.com/yogasw/wick/internal/pqwrap"
 )
 
 // Prefix marks an encrypted token in user-visible payloads. The string
@@ -56,6 +61,7 @@ const MasterPrefix = "wick_cenc_"
 // instance is shared across the process; methods are safe to call
 // concurrently.
 type Service struct {
+	pq        pqwrap.Protector
 	masterKey []byte
 	disabled  bool
 
@@ -76,6 +82,9 @@ type Service struct {
 // circuit on that flag rather than letting empty/zero crypto run.
 func New(masterKeyHex string) (*Service, error) {
 	if disabledFromEnv() {
+		if os.Getenv("WICK_PQ_PRIVATE_FILE") != "" || os.Getenv("WICK_PQ_BUNDLE_FILE") != "" {
+			return nil, errors.New("enc: WICK_ENC_DISABLE conflicts with PQ encryption")
+		}
 		return &Service{disabled: true, keyCache: map[string][]byte{}}, nil
 	}
 	if masterKeyHex == "" {
@@ -88,7 +97,12 @@ func New(masterKeyHex string) (*Service, error) {
 	if len(key) != 32 {
 		return nil, fmt.Errorf("enc: master key must be 32 bytes, got %d", len(key))
 	}
+	pq, err := pqwrap.Load()
+	if err != nil {
+		return nil, err
+	}
 	return &Service{
+		pq:        pq,
 		masterKey: key,
 		keyCache:  map[string][]byte{},
 	}, nil
@@ -154,7 +168,7 @@ func (s *Service) EncryptValue(plain, userUUID string) (string, error) {
 	buf := make([]byte, 0, len(nonce)+len(ct))
 	buf = append(buf, nonce...)
 	buf = append(buf, ct...)
-	return Prefix + base64.RawURLEncoding.EncodeToString(buf), nil
+	return Prefix + base64.RawURLEncoding.EncodeToString(s.pq.Seal(Prefix, buf)), nil
 }
 
 // DecryptValue reverses EncryptValue. Returns ErrNotToken when the
@@ -174,6 +188,10 @@ func (s *Service) DecryptValue(token, userUUID string) (string, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(token[len(Prefix):])
 	if err != nil {
 		return "", fmt.Errorf("decode: %w", err)
+	}
+	raw, err = s.pq.Open(Prefix, raw, true)
+	if err != nil {
+		return "", fmt.Errorf("enc: unwrap: %w", err)
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -260,7 +278,7 @@ func (s *Service) EncryptMaster(plain string) (string, error) {
 	buf := make([]byte, 0, len(nonce)+len(ct))
 	buf = append(buf, nonce...)
 	buf = append(buf, ct...)
-	return MasterPrefix + base64.RawURLEncoding.EncodeToString(buf), nil
+	return MasterPrefix + base64.RawURLEncoding.EncodeToString(s.pq.Seal(MasterPrefix, buf)), nil
 }
 
 // DecryptMaster reverses EncryptMaster. Returns ErrNotToken when the
@@ -281,6 +299,10 @@ func (s *Service) DecryptMaster(token string) (string, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(token[len(MasterPrefix):])
 	if err != nil {
 		return "", fmt.Errorf("decode: %w", err)
+	}
+	raw, err = s.pq.Open(MasterPrefix, raw, true)
+	if err != nil {
+		return "", fmt.Errorf("enc: unwrap: %w", err)
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {

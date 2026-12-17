@@ -133,3 +133,42 @@ any custom password. Signed-in browser uploads still support files up to 50 MB.
   check per owner, three concurrent payload operations per web process and
   five password checks per share per minute per process. Use one web worker
   and rate-limit at the edge. Keep the data on a local filesystem.
+
+## Automatic hybrid protection for transfer keys
+
+The updated plugin provisions `vault/pq/private.key`, `vault/pq/public.key`
+and `vault/pq/bundle` on first use. Upgrade connector and web processes
+together. Both modes must use the same persistent vault. The plugin uses
+a separate key from the host and checks a sealed proof in the plugin database
+(`wick_pq_binding`). A partial directory or a mismatched key stops startup.
+Restore the original files if the directory was lost. Back up the private key and bundle securely and
+separately from ordinary database backups. Preserve master.key as well.
+Never regenerate the bundle for existing protected records.
+
+New transfer key envelopes get an additional AES-256-GCM layer with a
+deployment key sealed using ML-KEM-768 + X25519. On opening the vault the updated
+plugin authenticates and wraps existing transfer key envelopes in batches
+of 32. The plugin refuses to open if a legacy envelope fails verification.
+Restore the correct keys or repair the affected record from backup and
+restart. Previously committed batches are safe to revisit.
+Payload encryption and transfer links are unchanged. The plugin can decrypt
+transfers, so this does not provide end-to-end encryption against the host.
+
+### One PQ recipient on a trusted host
+
+With the standard local layout, upgrade all plugin processes to 0.1.6 or
+later. Back up both original key directories separately from the databases.
+Run `secure_exchange --share-pq /absolute/path/to/wick-data` as the owner.
+This offline operation requires hard-link support and creates
+`plugins/secure_exchange/vault/pq/core.bundle` exclusively. It rewraps the
+existing vault data key for the Core private key under a separate HPKE
+context. Transfer records and the database binding stay valid.
+
+Restart the plugin, verify existing transfers and move the old vault
+private.key, public.key and bundle into protected rollback storage.
+Keep Core's pq directory, vault/pq/core.bundle and vault/master.key for
+recovery. To roll back, restore the old vault pq directory without
+core.bundle and restart. Do not rotate Core independently in shared mode.
+The plugin reads Core's private key directly. Use only for a trusted plugin
+on the same host. Compromise of that key affects both stores.
+Standalone installations retain independent recipients by default.

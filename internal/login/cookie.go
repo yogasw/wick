@@ -10,6 +10,8 @@ import (
 	"errors"
 	"io"
 	"time"
+
+	"github.com/yogasw/wick/internal/pqwrap"
 )
 
 type sessionPayload struct {
@@ -28,6 +30,14 @@ func deriveKey(secret string) []byte {
 // encryptSession returns a base64url AES-256-GCM ciphertext embedding
 // the userID, filter tag IDs, and an expiry timestamp.
 func encryptSession(secret, userID string, tagIDs []string, ttl time.Duration) (string, error) {
+	pq, err := pqwrap.Load()
+	if err != nil {
+		return "", err
+	}
+	return encryptSessionWith(pq, secret, userID, tagIDs, ttl)
+}
+
+func encryptSessionWith(pq pqwrap.Protector, secret, userID string, tagIDs []string, ttl time.Duration) (string, error) {
 	if secret == "" {
 		return "", errors.New("empty session secret")
 	}
@@ -54,13 +64,26 @@ func encryptSession(secret, userID string, tagIDs []string, ttl time.Duration) (
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return "", err
 	}
-	return base64.RawURLEncoding.EncodeToString(gcm.Seal(nonce, nonce, plaintext, nil)), nil
+	data := pq.Seal("session", gcm.Seal(nonce, nonce, plaintext, nil))
+	encoded := base64.RawURLEncoding.EncodeToString(data)
+	if pq.Enabled() && len(encoded) > 4000 {
+		return "", errors.New("session exceeds cookie size budget")
+	}
+	return encoded, nil
 }
 
 // decryptSession authenticates and decrypts an encrypted session cookie.
 // Returns an error if the secret is wrong, the value was tampered with,
 // or the embedded expiry has passed.
 func decryptSession(secret, encoded string) (userID string, tagIDs []string, err error) {
+	pq, err := pqwrap.Load()
+	if err != nil {
+		return "", nil, err
+	}
+	return decryptSessionWith(pq, secret, encoded)
+}
+
+func decryptSessionWith(pq pqwrap.Protector, secret, encoded string) (userID string, tagIDs []string, err error) {
 	if secret == "" {
 		return "", nil, errors.New("empty session secret")
 	}
@@ -75,6 +98,11 @@ func decryptSession(secret, encoded string) (userID string, tagIDs []string, err
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
 		return "", nil, err
+	}
+	// Require reauthentication on enablement to prevent legacy cookie forgery.
+	data, err = pq.Open("session", data, false)
+	if err != nil {
+		return "", nil, errors.New("invalid session")
 	}
 	ns := gcm.NonceSize()
 	if len(data) < ns {

@@ -478,13 +478,19 @@ func NewServer() *Server {
 	// Disable globally with WICK_ENC_DISABLE=true. We initialise this
 	// before the connectors service so Bootstrap can wire the cipher
 	// in once and Execute is never called without it.
-	encSvc, err := enc.New(configsSvc.EncryptionKey())
+	encSvc, err := enc.NewForDB(configsSvc.EncryptionKey(), db)
 	if err != nil {
 		log.Fatal().Msgf("enc init: %s", err.Error())
 	}
 	// Wire the cipher into configs so every IsSecret row is
 	// encrypted at rest from this point on. Also migrates any
 	// pre-existing plaintext secret rows to ciphertext on next boot.
+	if err := encSvc.MigrateStored(db); err != nil {
+		log.Fatal().Err(err).Msg("migrate encrypted records")
+	}
+	if err := encSvc.MigrateFiles(appname.DataDir()); err != nil {
+		log.Fatal().Err(err).Msg("migrate encrypted files")
+	}
 	configsSvc.SetEncryptor(encSvc)
 	if err := pwa.EnsurePushConfig(context.Background(), configsSvc); err != nil {
 		log.Warn().Err(err).Msg("notification config bootstrap failed")
@@ -604,6 +610,9 @@ func NewServer() *Server {
 					log.Warn().Err(err).Msg("providersync: startup restore failed")
 				}
 
+				if err := encSvc.MigrateFiles(appname.DataDir()); err != nil {
+					log.Error().Err(err).Msg("PQ migration of restored files failed, retry on next boot")
+				}
 				// Restore wrote session/project files straight to disk, bypassing
 				// the registry mutators — rescan so the sidebar reflects them.
 				if err := agentsMgr.Registry().Reload(); err != nil {
