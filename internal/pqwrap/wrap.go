@@ -57,20 +57,13 @@ func dataDir() string {
 
 // FromFiles loads a private key and bundle for an isolated store such as a plugin vault.
 func FromFiles(private, bundle string) (Protector, error) {
-	if private == "" || bundle == "" {
-		return Protector{}, errors.New("set both WICK_PQ_PRIVATE_FILE and WICK_PQ_BUNDLE_FILE")
-	}
-	key, err := privateKey(private)
+	return fromFiles(private, bundle, info)
+}
+
+func fromFiles(private, bundle, context string) (Protector, error) {
+	secret, err := openBundle(private, bundle, context)
 	if err != nil {
 		return Protector{}, err
-	}
-	data, err := readFile(bundle, false)
-	if err != nil {
-		return Protector{}, err
-	}
-	secret, err := hpke.Open(key, hpke.HKDFSHA256(), hpke.AES256GCM(), []byte(info), data)
-	if err != nil || len(secret) != 32 {
-		return Protector{}, errors.New("cannot open Wick PQ key bundle")
 	}
 	defer clear(secret)
 	block, err := aes.NewCipher(secret)
@@ -79,6 +72,72 @@ func FromFiles(private, bundle string) (Protector, error) {
 	}
 	aead, err := cipher.NewGCMWithRandomNonce(block)
 	return Protector{aead}, err
+}
+
+func openBundle(private, bundle, context string) ([]byte, error) {
+	if private == "" || bundle == "" {
+		return nil, errors.New("set both WICK_PQ_PRIVATE_FILE and WICK_PQ_BUNDLE_FILE")
+	}
+	key, err := privateKey(private)
+	if err != nil {
+		return nil, err
+	}
+	data, err := readFile(bundle, false)
+	if err != nil {
+		return nil, err
+	}
+	secret, err := hpke.Open(key, hpke.HKDFSHA256(), hpke.AES256GCM(), []byte(context), data)
+	if err != nil || len(secret) != 32 {
+		return nil, errors.New("cannot open Wick PQ key bundle")
+	}
+	return secret, nil
+}
+
+// FromExchangeBundle opens only the vault-specific HPKE context.
+func FromExchangeBundle(private, bundle string) (Protector, error) {
+	return fromFiles(private, bundle, exchangeInfo)
+}
+
+const exchangeInfo = "wick/secure-exchange/deployment-key/v1"
+
+// ShareExchange preserves the vault data key and changes only its recipient.
+// Publish a complete bundle without replacing an existing migration.
+func ShareExchange(core, vault string) (err error) {
+	private := filepath.Join(core, "private.key")
+	if _, err := FromFiles(private, filepath.Join(core, "bundle")); err != nil {
+		return fmt.Errorf("verify core recipient: %w", err)
+	}
+	recipient, err := privateKey(private)
+	if err != nil {
+		return err
+	}
+	secret, err := openBundle(filepath.Join(vault, "private.key"), filepath.Join(vault, "bundle"), info)
+	if err != nil {
+		return err
+	}
+	defer clear(secret)
+	body, err := hpke.Seal(recipient.PublicKey(), hpke.HKDFSHA256(), hpke.AES256GCM(), []byte(exchangeInfo), secret)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(vault, ".rewrap-")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(tmp)) }()
+	path := filepath.Join(tmp, "core.bundle")
+	if err := writeNew(path, body); err != nil {
+		return err
+	}
+	check, err := openBundle(private, path, exchangeInfo)
+	if err != nil {
+		return err
+	}
+	defer clear(check)
+	if !bytes.Equal(secret, check) {
+		return errors.New("vault rewrap verification failed")
+	}
+	return os.Link(path, filepath.Join(vault, "core.bundle"))
 }
 
 // Enabled reports whether a deployment key is configured.

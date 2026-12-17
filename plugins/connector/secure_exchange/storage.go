@@ -94,10 +94,30 @@ func masterKey(dir string) (string, error) {
 	return seed, errors.Join(err, closeErr)
 }
 
-// Plugin processes have a scrubbed environment. Keep a separate key set
-// in the plugin vault so the plugin never needs the host's private key.
+// Only the standard host layout can opt into a shared recipient.
+// A broken shared bundle must never fall back to the old vault key.
 func vaultProtector(folder string) (pqwrap.Protector, error) {
-	return pqwrap.Ensure(filepath.Join(folder, "pq"))
+	dir := filepath.Join(folder, "pq")
+	bundle := filepath.Join(dir, "core.bundle")
+	st, err := os.Lstat(bundle)
+	if errors.Is(err, os.ErrNotExist) {
+		return pqwrap.Ensure(dir)
+	}
+	if err != nil {
+		return pqwrap.Protector{}, err
+	}
+	parent, err := os.Lstat(dir)
+	if err != nil {
+		return pqwrap.Protector{}, err
+	}
+	if !parent.IsDir() || (runtime.GOOS != "windows" && parent.Mode().Perm()&0077 != 0) || !st.Mode().IsRegular() {
+		return pqwrap.Protector{}, errors.New("invalid shared bundle")
+	}
+	root := filepath.Dir(filepath.Dir(filepath.Dir(folder)))
+	if filepath.Join(root, "plugins", "secure_exchange", "vault") != filepath.Clean(folder) {
+		return pqwrap.Protector{}, errors.New("shared PQ requires the standard Wick vault path")
+	}
+	return pqwrap.FromExchangeBundle(filepath.Join(root, "pq", "private.key"), bundle)
 }
 
 func openStore(dir string) (*Service, error) {
