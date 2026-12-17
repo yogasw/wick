@@ -75,7 +75,7 @@ async function parseResponse(response, signal) {
   }
 }
 
-async function requestJSON(path, signal, request, write = false) {
+export async function requestJSON(path, signal, request, write = false) {
   let response;
   try {
     // Access is the upstream identity gate. The UI never issues, inspects,
@@ -117,7 +117,7 @@ async function readList(path, key, normalize, signal, request) {
   return body[key].map(normalize);
 }
 
-async function withRequestTimeout(signal, action) {
+export async function withRequestTimeout(signal, action) {
   const requestController = new AbortController();
   const relayAbort = () => requestController.abort();
   signal?.addEventListener('abort', relayAbort, { once: true });

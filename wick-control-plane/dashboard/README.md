@@ -88,3 +88,39 @@ access policy mapping, connector-scoped projection, and sensitive configuration
 are separate indicators. Demo counts are synthetic and its backup/share controls
 remain disabled. Nothing here wires a live preview endpoint, assesses actual
 account permissions, or authorizes an export.
+
+### Backend-generated owner dataset preview (read-only, opt-in)
+
+Build with `VITE_MANAGEMENT_MODE=owner-preview`. This separate dashboard never
+loads demo results, creates actions or falls back after an error. It reads
+only same-origin `GET /v1/sync/preview`, using the existing ingress session.
+A fixed `mode` and optional repeated `include` / `exclude` table selectors are
+the only query fields; selection, version and per-table metadata must match
+the contract. Selection changes abort the previous read, invalidate results
+and clear them on any failed refresh. No rows, secrets, ACKs, backup, pairing,
+restore, sharing, upload, or activation are exposed.
+
+`internal/controlplane/syncplan.OwnerPreviewHandler` implements the route but
+is **not mounted or deployed by default**. The integrator must supply a
+trusted central owner authorization function and a fixed server-provisioned
+read-only SQLite source, behind the same HTTPS origin as the dashboard. Do not
+trust a raw identity header or assume the UI grants access. No endpoint
+parameter can select a DB path, request row counts, or provide an ACL. Exposed
+metadata includes table names and classification flags, so do not mount this
+under a public route or a broader workspace member ACL. The backend only
+inspects SQLite schema metadata; the reported possible-credential flag is
+not evidence a credential exists or that any export is authorized.
+
+The checked-in Go handler tests use an isolated SQLite database, an ephemeral
+loopback HTTP test server, and a synthetic owner verifier to prove auth
+denials, source immutability and all four selection modes. The dashboard Node
+tests separately verify exact request/response contracts and no fallback.
+Live authenticated ingress and full browser-to-deployed-service acceptance
+are separate requirements.
+
+```sh
+GOWORK=off go test -race ./internal/controlplane/syncplan
+cd wick-control-plane/dashboard
+npm test
+VITE_MANAGEMENT_MODE=owner-preview npm run build
+```

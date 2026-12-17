@@ -139,7 +139,18 @@ def core_backup(home, source):
         if p.is_symlink() or p.resolve(strict=True) != p or not stat.S_ISREG(p.lstat().st_mode):
             raise ValueError("a core file traverses a symbolic link or is not regular")
         selected.append(name)
-    estimated = 32 * 1048576 + db.stat().st_size + sum((source / x).stat().st_size for x in selected)
+    # Pin the entire config/key set before taking the SQLite snapshot so a
+    # concurrent key rotation cannot silently produce an unusable rollback.
+    def fingerprint(p):
+        info = p.lstat()
+        if not stat.S_ISREG(info.st_mode) or p.resolve(strict=True) != p:
+            raise ValueError("rollback input is no longer a regular local file")
+        if info.st_size > (32 << 20):
+            raise ValueError("rollback config/key file exceeds its backup limit")
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, sha(p))
+
+    pinned = {name: fingerprint(source / name) for name in selected}
+    estimated = 32 * 1048576 + db.stat().st_size + sum(meta[2] for meta in pinned.values())
     if shutil.disk_usage(home).free - estimated < HEADROOM:
         raise ValueError("insufficient free space for a private backup")
     backup_root = home / ".wick-controlplane-backups"
@@ -154,18 +165,20 @@ def core_backup(home, source):
         hashes = {"wick.db": sha(stage / "wick.db")}
         for name in selected:
             p, q = source / name, stage / name
-            before = p.stat()
             q.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with p.open("rb") as a, q.open("xb") as b:
                 shutil.copyfileobj(a, b, 1 << 20)
                 b.flush()
                 os.fsync(b.fileno())
-            after = p.stat()
-            if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
-                raise ValueError("a core file changed during backup")
-            if sha(p) != sha(q):
-                raise ValueError("copied file digest does not match")
-            hashes[name] = sha(q)
+            copied_hash = sha(q)
+            if copied_hash != pinned[name][-1] or fingerprint(p) != pinned[name]:
+                raise ValueError("a core file changed across the SQLite backup")
+            hashes[name] = copied_hash
+        for name in CORE:
+            if name not in pinned and ((source / name).exists() or (source / name).is_symlink()):
+                raise ValueError("a core file appeared across the SQLite backup")
+        if any(fingerprint(source / name) != meta for name, meta in pinned.items()):
+            raise ValueError("a core file changed before final verification")
         manifest = {"scope": "core-only", "sqlite_integrity": "ok", "tables": tables,
                     "files_sha256": hashes, "additional_workspace_files_backed_up": False}
         with (stage / "manifest.json").open("x") as f:

@@ -3,6 +3,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 
 import device_preflight as check
 
@@ -13,6 +14,27 @@ class DevicePreflightTest(unittest.TestCase):
             check.synthetic_check(Path(td))
             self.assertEqual(list(Path(td).iterdir()), [])
             self.assertFalse(check.tmpfs_path(Path("/proc")))
+
+    def test_key_rotation_during_live_database_copy_is_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td).resolve()
+            source = home / ".wick-agent"
+            (source / "pq").mkdir(parents=True)
+            key = source / "pq" / "private.key"
+            key.write_text("fixture-key-before")
+            with sqlite3.connect(source / "wick.db") as db:
+                db.execute("CREATE TABLE canary(v TEXT)")
+            actual = check.db_copy
+
+            def rotate_during_copy(src, dst):
+                result = actual(src, dst)
+                key.write_text("fixture-key-after")
+                return result
+
+            with mock.patch.object(check, "db_copy", side_effect=rotate_during_copy):
+                with self.assertRaisesRegex(ValueError, "changed across"):
+                    check.core_backup(home, source)
+            self.assertEqual(list((home / ".wick-controlplane-backups").iterdir()), [])
 
     def test_private_core_copy_and_symlink_denial(self):
         with tempfile.TemporaryDirectory() as td:
