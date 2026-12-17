@@ -1,7 +1,6 @@
 package pqstore
 
 import (
-	"errors"
 	"fmt"
 
 	"gorm.io/gorm"
@@ -15,36 +14,46 @@ type Column struct {
 	User        string
 }
 
+// Stats reports one Rewrite pass. Conflicts are rows another process
+// changed between read and write; they are left alone for the next boot.
+type Stats struct {
+	Updated, Conflicts int
+}
+
 // Rewrite visits one column in primary-key order without loading adjacent
 // blobs (in particular Secure Exchange payloads). Each page commits together.
 // The callback must be idempotent so an interrupted boot can repeat the scan.
-func Rewrite(db *gorm.DB, col Column, upgrade func(value, user string) (string, error)) (int, error) {
+// A row changed concurrently (server and a freshly spawned process both
+// migrating, or a live write) is skipped, never overwritten and never fatal.
+func Rewrite(db *gorm.DB, col Column, upgrade func(value, user string) (string, error)) (Stats, error) {
 	db = db.Session(&gorm.Session{Logger: logger.Discard})
+	var stats Stats
 	if !db.Migrator().HasTable(col.Table) {
-		return 0, nil
+		return stats, nil
 	}
-	count := 0
 	var after *record
 	for {
 		rows, err := page(db, col, after)
 		if err != nil || len(rows) == 0 {
-			return count, err
+			return stats, err
 		}
 		var changes []change
 		for _, row := range rows {
 			next, err := upgrade(row.Value, row.User)
 			if err != nil {
-				return count, fmt.Errorf("upgrade %s.%s: %w", col.Table, col.Name, err)
+				return stats, fmt.Errorf("upgrade %s.%s: %w", col.Table, col.Name, err)
 			}
 			if next != row.Value {
 				changes = append(changes, change{row, next})
 			}
 		}
 		if len(changes) > 0 {
-			if err := apply(db, col, changes); err != nil {
-				return count, err
+			conflicts, err := apply(db, col, changes)
+			if err != nil {
+				return stats, err
 			}
-			count += len(changes)
+			stats.Updated += len(changes) - conflicts
+			stats.Conflicts += conflicts
 		}
 		after = &rows[len(rows)-1]
 	}
@@ -90,8 +99,12 @@ func quote(db *gorm.DB, name string) string {
 	return (&gorm.Statement{DB: db}).Quote(name)
 }
 
-func apply(db *gorm.DB, col Column, changes []change) error {
-	return db.Transaction(func(tx *gorm.DB) error {
+// apply writes a page in one transaction. The compare-and-swap on the old
+// value means a row that changed since it was read is counted, not written.
+func apply(db *gorm.DB, col Column, changes []change) (int, error) {
+	conflicts := 0
+	err := db.Transaction(func(tx *gorm.DB) error {
+		conflicts = 0
 		for _, c := range changes {
 			q := tx.Table(col.Table)
 			if col.Table == "configs" {
@@ -104,9 +117,10 @@ func apply(db *gorm.DB, col Column, changes []change) error {
 				return res.Error
 			}
 			if res.RowsAffected != 1 {
-				return errors.New("PQ migration detected a concurrent update, retry startup")
+				conflicts++
 			}
 		}
 		return nil
 	})
+	return conflicts, err
 }

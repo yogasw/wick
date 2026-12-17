@@ -3,6 +3,7 @@ package enc
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -33,43 +34,88 @@ func (s *Service) MigrateStored(db *gorm.DB) error {
 		{Table: "custom_connector_mcp_servers", Name: "auth_extra"},
 		{Table: "custom_connector_mcp_servers", Name: "headers"},
 	}
+	var total migrationStats
 	for _, col := range columns {
-		n, err := s.migrateColumn(db, col)
+		st, err := s.migrateColumn(db, col)
+		total.add(st)
 		if err != nil {
 			return fmt.Errorf("PQ migration of %s.%s: %w", col.Table, col.Name, err)
 		}
-		if n > 0 {
-			log.Info().Str("table", col.Table).Str("column", col.Name).Int("updated", n).Msg("PQ migration")
-		}
 	}
-	return s.migrateHistory(db)
+	err := s.migrateHistory(db, &total)
+	total.log("PQ migration of stored records finished")
+	return err
+}
+
+// migrationStats is summed per boot so every start leaves one line that
+// says whether anything is still on the legacy format and why.
+type migrationStats struct {
+	updated, unverified, conflicts int
+}
+
+func (m *migrationStats) add(o migrationStats) {
+	m.updated += o.updated
+	m.unverified += o.unverified
+	m.conflicts += o.conflicts
+}
+
+func (m migrationStats) log(msg string) {
+	ev := log.Info()
+	if m.unverified != 0 || m.conflicts != 0 {
+		ev = log.Warn()
+	}
+	ev.Int("updated", m.updated).Int("unverified", m.unverified).
+		Int("concurrent_skipped", m.conflicts).Msg(msg)
 }
 
 // History may contain pasted examples and expired credentials. Do not turn
 // unauthenticated text into a trusted token or let it prevent startup.
-func (s *Service) migrateHistory(db *gorm.DB) error {
-	return pqstore.Once(db, s.pq, func() error {
+func (s *Service) migrateHistory(db *gorm.DB, total *migrationStats) error {
+	err := pqstore.Once(db, s.pq, func() error {
+		conflicts := 0
 		for _, name := range []string{"request_json", "response_json", "error_msg"} {
 			col := pqstore.Column{Table: "connector_runs", Name: name, User: "user_id"}
-			if _, err := s.migrateColumn(db, col); err != nil {
-				return fmt.Errorf("PQ history migration: %w", err)
+			st, err := s.migrateColumn(db, col)
+			total.add(st)
+			conflicts += st.conflicts
+			if err != nil {
+				return err
 			}
+		}
+		if conflicts != 0 {
+			// Rows written while scanning are retried on the next boot
+			// instead of being marked complete.
+			return errHistoryRetry
 		}
 		return nil
 	})
+	if errors.Is(err, errVerify) {
+		return fmt.Errorf("PQ history migration: %w", err)
+	}
+	if err != nil {
+		log.Warn().Err(err).Msg("PQ history migration incomplete, retry on next boot")
+	}
+	return nil
 }
 
-func (s *Service) migrateColumn(db *gorm.DB, col pqstore.Column) (int, error) {
+var errHistoryRetry = errors.New("history rows changed during migration")
+
+func (s *Service) migrateColumn(db *gorm.DB, col pqstore.Column) (migrationStats, error) {
 	skipped := 0
-	n, err := pqstore.Rewrite(db, col, func(value, user string) (string, error) {
+	st, err := pqstore.Rewrite(db, col, func(value, user string) (string, error) {
 		return s.upgradeText(value, user, &skipped)
 	})
-	if skipped != 0 {
-		log.Warn().Str("table", col.Table).Str("column", col.Name).
-			Int("unverified", skipped).Msg("PQ migration left unverified token candidates unchanged")
+	out := migrationStats{updated: st.Updated, unverified: skipped, conflicts: st.Conflicts}
+	if st.Updated > 0 || skipped > 0 || st.Conflicts > 0 {
+		log.Info().Str("table", col.Table).Str("column", col.Name).Int("updated", st.Updated).
+			Int("unverified", skipped).Int("concurrent_skipped", st.Conflicts).Msg("PQ migration")
 	}
-	return n, err
+	return out, err
 }
+
+// errVerify means the freshly sealed value did not open back to the same
+// bytes: the key material is broken and boot must stop.
+var errVerify = errors.New("PQ wrapper verification failed")
 
 var storedToken = regexp.MustCompile(`wick_c?enc_[A-Za-z0-9_-]+`)
 
@@ -107,7 +153,7 @@ func (s *Service) upgradeText(value, user string, skipped *int) (string, error) 
 		wrapped := s.pq.Seal(domain, raw)
 		proof, err := s.pq.Open(domain, wrapped, false)
 		if err != nil || !bytes.Equal(proof, raw) {
-			failure = fmt.Errorf("PQ wrapper verification failed")
+			failure = errVerify
 			return token
 		}
 		return domain + base64.RawURLEncoding.EncodeToString(wrapped)

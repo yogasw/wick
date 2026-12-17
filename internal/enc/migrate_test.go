@@ -185,3 +185,82 @@ func TestMigrationPreservesOnlyValidLocks(t *testing.T) {
 		t.Fatal("replayed seal changed", err)
 	}
 }
+
+// One odd file (a symlinked config, a session folder whose workspace.json is
+// not a file, unparsable JSON) must not stop boot or the rest of the scan.
+func TestBootFilesSkipsOddFilesWithoutFailing(t *testing.T) {
+	dir := t.TempDir()
+	legacy := newTestService(t)
+	legacy.pq = pqwrap.Protector{}
+	token, err := legacy.EncryptMaster("workspace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"value":"` + token + `"}`)
+	write := func(name string, data []byte) {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("real-config.json", body)
+	if err := os.Symlink(filepath.Join(dir, "real-config.json"), filepath.Join(dir, "config.json")); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "agents/sessions/odd/workspace.json"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write("agents/sessions/broken/workspace.json", []byte(`{"instances":[`+`"`+token+`"`))
+	write("agents/sessions/good/workspace.json", body)
+	write("providers/configs/p.json", body)
+
+	s := newTestService(t)
+	if err := s.MigrateFiles(dir); err != nil {
+		t.Fatal("odd files must be skipped, not fatal:", err)
+	}
+	for _, name := range []string{"agents/sessions/good/workspace.json", "providers/configs/p.json"} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), token) {
+			t.Fatal("file after an odd one was not migrated", name)
+		}
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "real-config.json")); !strings.Contains(string(data), token) {
+		t.Fatal("symlink target must never be rewritten")
+	}
+}
+
+func TestLockSealMustBeUnique(t *testing.T) {
+	legacy := newTestService(t)
+	legacy.pq = pqwrap.Protector{}
+	token, err := legacy.EncryptMaster("value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "wick-session-lock\x00sw_1\x00secret\x00"
+	seal, err := legacy.EncryptMaster(prefix + token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newTestService(t)
+	before := fmt.Sprintf(`{"instances":[{"id":"sw_1","config":{"secret":"%s"},"lock_seals":{"secret":"%s"}}]}`, token, seal)
+	var skipped int
+	next, err := s.upgradeText(before, "", &skipped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ws workspaceSecrets
+	if err := json.Unmarshal([]byte(next), &ws); err != nil {
+		t.Fatal(err)
+	}
+	// A second field carrying the exact sealed text must not be rewritten.
+	dup := strings.Replace(next, `"instances"`, `"note":"`+ws.Instances[0].Seals["secret"]+`","instances"`, 1)
+	if _, err := s.updateLockSeals([]byte(before), dup); err == nil {
+		t.Fatal("duplicate seal text must be refused, not replaced everywhere")
+	}
+}
