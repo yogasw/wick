@@ -348,6 +348,11 @@ On Termux or a Linux box without `$DISPLAY`, `service install` writes a `<app> a
 
 ---
 
+## Post-quantum key provisioning
+
+`<app> pq` provides the same offline key provisioning commands as
+[`wick pq`](./cli#wick-pq). Key generation alone does not enable encryption.
+
 ## Config
 
 Manage the app-level runtime configs that drive the manager (app URL, allowed origins, etc.). The same rows are editable from the admin UI; the CLI is here for headless setup and scripting.

@@ -12,25 +12,34 @@ import (
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+
+	"github.com/yogasw/wick/internal/pqwrap"
 )
 
-type envelopeCipher struct{ a cipher.AEAD }
+type envelopeCipher struct {
+	a  cipher.AEAD
+	pq pqwrap.Protector
+}
 
 func newCipher(master string) (*envelopeCipher, error) {
 	a, err := (keys{Read: master}).cipher()
 	if err != nil {
 		return nil, err
 	}
-	return &envelopeCipher{a}, nil
+	return &envelopeCipher{a: a}, nil
 }
 
 func (c *envelopeCipher) EncryptMaster(plain string) (string, error) {
 	b := c.a.Seal(nil, nil, []byte(plain), []byte(key))
-	return base64.RawStdEncoding.EncodeToString(b), nil
+	return base64.RawStdEncoding.EncodeToString(c.pq.Seal("secure_exchange", b)), nil
 }
 
 func (c *envelopeCipher) DecryptMaster(token string) (string, error) {
 	b, err := base64.RawStdEncoding.DecodeString(token)
+	if err != nil {
+		return "", err
+	}
+	b, err = c.pq.Open("secure_exchange", b, true)
 	if err != nil {
 		return "", err
 	}
@@ -64,6 +73,20 @@ func masterKey(dir string) (string, error) {
 	return seed, errors.Join(err, closeErr)
 }
 
+// Plugin processes have a scrubbed environment. Keep a separate key set
+// in the plugin vault so the plugin never needs the host's private key.
+func vaultProtector(folder string) (pqwrap.Protector, error) {
+	dir := filepath.Join(folder, "pq")
+	st, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return pqwrap.Protector{}, nil
+	}
+	if err != nil || !st.IsDir() || (runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0) {
+		return pqwrap.Protector{}, errors.New("unsafe PQ key directory")
+	}
+	return pqwrap.FromFiles(filepath.Join(dir, "private.key"), filepath.Join(dir, "bundle"))
+}
+
 func openStore(dir string) (*Service, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
@@ -88,6 +111,10 @@ func openStore(dir string) (*Service, error) {
 		return nil, err
 	}
 	crypt, err := newCipher(master)
+	if err != nil {
+		return nil, err
+	}
+	crypt.pq, err = vaultProtector(folder)
 	if err != nil {
 		return nil, err
 	}

@@ -133,3 +133,27 @@ any custom password. Signed-in browser uploads still support files up to 50 MB.
   check per owner, three concurrent payload operations per web process and
   five password checks per share per minute per process. Use one web worker
   and rate-limit at the edge. Keep the data on a local filesystem.
+
+## Optional hybrid protection for transfer keys
+
+Stop both connector and web processes. Use a separate key set from the host.
+From the plugin data directory, with the existing vault present, run:
+
+```sh
+umask 077
+mkdir -m 700 vault/pq
+wick pq keygen vault/pq/private.key
+wick pq public vault/pq/private.key vault/pq/public.key
+wick pq bundle vault/pq/public.key vault/pq/bundle
+```
+
+Both modes must use the same vault. Restart with the updated plugin. Absence
+of the pq directory keeps the original format. An incomplete directory
+blocks opening the store. Back up the private key and bundle securely and
+separately from ordinary database backups. Preserve master.key as well.
+Never regenerate the bundle for existing protected records.
+
+New transfer key envelopes get an additional AES-256-GCM layer with a
+deployment key sealed using ML-KEM-768 + X25519. Old records remain readable.
+Payload encryption and transfer links are unchanged. The plugin can decrypt
+transfers, so this does not provide end-to-end encryption against the host.

@@ -34,7 +34,9 @@ If the work has nothing to do with credentials or sensitive output, skip this sk
 3. The audit log stores `wick_enc_` (pre-decrypt) in `request_json` and `wick_enc_` (post-encrypt) in `response_json`. Retry from history works because Execute re-decrypts under the retrier's key.
 4. Keys are per-user — `HKDF(master_key, salt=user_uuid, info="wick-enc")`. A token issued for user A cannot be decrypted under user B's session.
 
-The token format is `wick_enc_<base64url(nonce ‖ AES-256-GCM(plaintext, nonce, derived_key))>`. AES-256-GCM, 12-byte random nonce per encrypt, 32-byte derived key.
+Optional hybrid protection uses `wick pq` and both `WICK_PQ_PRIVATE_FILE` and `WICK_PQ_BUNDLE_FILE`. It adds an authenticated wrapper inside the existing base64url payload. Keep tokens opaque. Preserve both files as well as the original keys. See `docs/reference/encrypted-fields.md` for migration and session behavior.
+
+The default token format is `wick_enc_<base64url(nonce ‖ AES-256-GCM(plaintext, nonce, derived_key))>`. AES-256-GCM, 12-byte random nonce per encrypt, 32-byte derived key.
 
 ## Recipes
 

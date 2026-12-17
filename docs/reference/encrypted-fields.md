@@ -14,6 +14,8 @@ The encrypted-fields layer wraps every sensitive value in a `wick_enc_<base64url
 
 ## Token format
 
+The default format is
+
 ```
 wick_enc_<base64url(nonce ‖ AES-256-GCM(plaintext, nonce, derived_key))>
 ```
@@ -162,6 +164,68 @@ Plaintext never lands in the audit log.
 | `WICK_ENC_DISABLE` | `true` / `1` / `yes` / `on` → disables encryption entirely (every call is a passthrough). Use only when the deployment has no LLM-facing surface. |
 
 DB-stored key lives at `configs.encryption_key` (auto-generated on first boot, regeneratable from `/admin/advanced`). Rotation invalidates every existing `wick_enc_` token — that's by design and acceptable because LLM sessions don't persist tokens long-term.
+
+## Optional post-quantum key protection
+
+Wick can add a second encryption layer to new per-user tokens, secret config
+values and session cookies. The original AES-GCM checks still run. A separate
+Secure Exchange installation can protect its transfer keys in the same way.
+This does not encrypt the entire database, logs, network traffic or chat history.
+
+### Provisioning
+
+Use a trusted machine and an empty directory with owner-only access.
+The commands refuse to overwrite existing files. Keep the unencrypted private
+key separate from database backups. On Windows, restrict access with ACLs.
+
+```sh
+umask 077
+wick pq keygen private.key
+wick pq public private.key public.key
+wick pq bundle public.key bundle
+```
+
+Only the public key is needed to create a bundle on another machine. Verify
+its fingerprint over a trusted channel first. Authenticate the bundle during
+delivery too. Anyone with the public key can create a different bundle.
+Each invocation generates a **new** deployment key. Never regenerate the
+bundle to restore access.
+
+Install the private key and original bundle at protected paths readable by
+the service account. Configure all host processes and workers consistently
+before restarting them together. For example, in a service environment:
+
+```sh
+export WICK_PQ_PRIVATE_FILE=/etc/wick/keys/private.key
+export WICK_PQ_BUNDLE_FILE=/etc/wick/keys/bundle
+```
+
+With neither variable set the host uses the original format. Setting just one,
+supplying an unreadable or mismatched pair, or enabling both PQ and
+`WICK_ENC_DISABLE` causes encryption service initialization to fail.
+Restart to reload files. Test on a copy of the database first.
+
+### Storage and migration
+
+- [Go HPKE](https://pkg.go.dev/crypto/hpke@go1.26.0) seals a random 32-byte
+  deployment key using ML-KEM-768 + X25519, HKDF-SHA256 and AES-256-GCM.
+  The process opens it at startup. The private key and bundle together
+  recover this key, so a compromised running host remains in scope for attackers.
+- Each protected binary payload adds an 11-byte version marker, a random
+  12-byte nonce and a 16-byte authentication tag. AES-256-GCM binds the
+  marker and storage domain as associated data. Token prefixes stay unchanged.
+  Use a separate bundle per deployment and stay below 2^32 writes per key
+  across all replicas and domains. This release has no automated rekeying.
+- Old tokens, secret rows and transfer records remain readable with their
+  original credentials. Existing records are protected on new encrypted
+  writes only. Merely enabling the option does not rewrite existing rows.
+  Legacy reads still rely on the original key for authenticity.
+- Old login cookies require a fresh sign-in. Protected cookie values over
+  4,000 characters are rejected. Check accounts with large tag lists.
+- Back up both files securely **and** preserve all original Wick secrets.
+  Losing either file or reverting to an older binary prevents reading
+  protected values. To roll back, restore a consistent pre-enable snapshot.
+  There is no automatic downgrade or recovery of lost keys.
 
 ## Common pitfalls
 

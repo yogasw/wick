@@ -6,10 +6,10 @@ outline: deep
 
 Wick ships two kinds of commands:
 
-- **Built-in commands** are hardcoded in the `wick` binary (`init`, `run`, `build`, `server`, `worker`, `all`, `skill`, `doctor`, `mcp`, `workflow`, `upgrade`, `version`). They work the same across every project and the behavior is fixed by the installed wick version.
+- **Built-in commands** are hardcoded in the `wick` binary (`init`, `run`, `build`, `server`, `worker`, `all`, `skill`, `doctor`, `pq`, `mcp`, `workflow`, `upgrade`, `version`). They work the same across every project and the behavior is fixed by the installed wick version.
 - **Task shortcuts** (`dev`, `setup`, `test`, `tidy`, `generate`) are thin wrappers that execute the matching task in your project's [`wick.yml`](./wick-yml). You can edit or extend those tasks per project; `wick run <task>` runs any arbitrary task defined there.
 
-Apps built by `wick build` also ship their own subcommand tree (`tray`, `server`, `worker`, `all`, `start`, `stop`, `status`, `service`, `config`, `mcp`, `uninstall`) — see the dedicated [App CLI Reference](./app-cli).
+Apps built by `wick build` also ship their own subcommand tree (`tray`, `server`, `worker`, `all`, `start`, `stop`, `status`, `service`, `config`, `pq`, `mcp`, `uninstall`) — see the dedicated [App CLI Reference](./app-cli).
 
 Run `wick --help` to print the current list.
 
@@ -189,6 +189,12 @@ wick workflow test draft-pr
 Exits non-zero if any case fails. Useful in CI to gate workflow edits.
 
 ---
+
+### `wick pq`
+
+Use `keygen PRIVATE`, `public PRIVATE PUBLIC` and `bundle PUBLIC BUNDLE`
+to provision [post-quantum key protection](./encrypted-fields#optional-post-quantum-key-protection).
+These offline commands never overwrite existing keys.
 
 ### `wick doctor [binary]`
 
