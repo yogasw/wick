@@ -29,6 +29,7 @@
   let seconds = $derived(Math.max(0, Math.ceil((request.expiresAt - now) / 1000)));
   const groups = ['Connector', 'Aplikasi', 'Riwayat', 'Belum ditinjau'];
   const navLabels = pages.slice(0, 4);
+  const mobileLabels = { persetujuan: 'Izin', sinkronisasi: 'Sync' };
   const dateFormat = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Jakarta' });
   const countFormat = new Intl.NumberFormat('id-ID');
   const statuses = {
@@ -266,7 +267,7 @@
     {/if}
   </main>
   <nav class="mobile-nav" aria-label="Navigasi HP">
-    {#each navLabels as [id, label] (id)}<a href={'#' + id} aria-current={page === id ? 'page' : undefined}>{label}</a>{/each}
+    {#each navLabels as [id, label] (id)}<a href={'#' + id} aria-label={mobileLabels[id] ? mobileLabels[id] + " · " + label : label} aria-current={page === id ? 'page' : undefined}>{mobileLabels[id] ?? label}</a>{/each}
     <details><summary>Lainnya</summary><div>
       {#each pages.slice(4) as [id, label] (id)}<a href={'#' + id} aria-current={page === id ? 'page' : undefined} onclick={(event) => { event.currentTarget.closest('details').open = false; }}>{label}</a>{/each}
     </div></details>

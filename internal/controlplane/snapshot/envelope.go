@@ -36,13 +36,8 @@ type Scope struct {
 
 func associatedData(scope Scope) ([]byte, error) {
 	for _, value := range []string{scope.Workspace, scope.Dataset, scope.SourceNode} {
-		if len(value) == 0 || len(value) > 128 || value == "." || value == ".." {
+		if !validIdentifier(value) {
 			return nil, errors.New("invalid snapshot scope")
-		}
-		for _, ch := range value {
-			if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '.' || ch == '-' || ch == '_') {
-				return nil, errors.New("invalid snapshot identifier")
-			}
 		}
 	}
 	if scope.Generation == 0 || scope.KeyVersion == 0 {
@@ -53,6 +48,18 @@ func associatedData(scope Scope) ([]byte, error) {
 		return nil, fmt.Errorf("encode snapshot scope: %w", err)
 	}
 	return append([]byte(marker), body...), nil
+}
+
+func validIdentifier(value string) bool {
+	if len(value) == 0 || len(value) > 128 || value == "." || value == ".." {
+		return false
+	}
+	for _, ch := range value {
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '.' || ch == '-' || ch == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 func cipherFor(key []byte) (cipher.AEAD, error) {
