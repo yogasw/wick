@@ -18,7 +18,8 @@ export class RegistrySyncIdentity extends WorkerEntrypoint {
   async authenticate(workspace,nodeId,token,sequence) {
     return this.#registry(workspace,nodeId,token,sequence,false);
   }
-  async isActive(workspace,nodeId) {
+  // Metadata-only liveness; not authentication or an authorization decision.
+  async isRegisteredAndNotRevoked(workspace,nodeId) {
     return !!await this.#registry(workspace,nodeId,null,null,true);
   }
 }

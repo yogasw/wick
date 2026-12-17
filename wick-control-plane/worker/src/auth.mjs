@@ -37,7 +37,7 @@ async function keys(team, refresh) {
   return doc.keys
 }
 
-export async function verifyOwner(request, env, { fetchKeys = keys, now = Date.now } = {}) {
+export async function verifyOwner(request, env, { fetchKeys = keys, now = Date.now, maxTokenAgeSeconds } = {}) {
   // Copying a JWT claim is not sufficient: all claims below are from a
   // token whose signature has been checked against the fixed Access issuer.
   try {
@@ -59,6 +59,8 @@ export async function verifyOwner(request, env, { fetchKeys = keys, now = Date.n
         !Array.isArray(payload.aud) || !payload.aud.includes(audience) ||
         !Number.isSafeInteger(payload.exp) || payload.exp <= current ||
         (payload.nbf != null && (!Number.isSafeInteger(payload.nbf) || payload.nbf > current))) return null
+    if (maxTokenAgeSeconds !== undefined && (!Number.isSafeInteger(maxTokenAgeSeconds) || maxTokenAgeSeconds <= 0 ||
+        !Number.isSafeInteger(payload.iat) || payload.iat > current || current - payload.iat >= maxTokenAgeSeconds)) return null
     const match = (key) => key.kid === header.kid && key.kty === 'RSA' &&
       (!key.alg || key.alg === 'RS256') && (!key.use || key.use === 'sig')
     let jwk = (await fetchKeys(team, false)).find(match)
@@ -101,6 +103,24 @@ export async function signCommand(command, env) {
   )
   const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, signingInput(command))
   return encode(new Uint8Array(signature))
+}
+
+export async function signRegistryCommand(proposal, env, request) {
+  const mode = env.COMMAND_SIGNING_MODE
+  // Compatibility for isolated pre-existing preview installs only.
+  if (mode === undefined && !env.COMMAND_SIGNER) return signCommand(proposal, env)
+  if (mode !== 'private' || !env.COMMAND_SIGNER || env.COMMAND_SIGNING_JWK !== undefined) {
+    throw new Error('command signer not configured')
+  }
+  const jwt = request.headers.get('cf-access-jwt-assertion')
+  const origin = request.headers.get('origin')
+  if (!jwt || jwt.length > 16_384 || !origin || origin.length > 256) throw new Error('owner proof required')
+  const signature = await env.COMMAND_SIGNER.sign(proposal, { jwt, origin })
+  if (typeof signature !== 'string' || signature.length !== 86 ||
+      bytes(signature).length !== 64 || encode(bytes(signature)) !== signature) {
+    throw new Error('command signer refused')
+  }
+  return signature
 }
 
 export function enrollmentInput(workspace, ticket, fingerprint, platform) {

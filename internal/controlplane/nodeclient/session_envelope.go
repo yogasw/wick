@@ -23,7 +23,13 @@ type SessionIdentity struct {
 }
 
 func sessionAAD(c *Client, nodeID, platform, fingerprint string) []byte {
-	b, _ := json.Marshal([]string{sessionContext, c.origin, c.workspace, nodeID, platform, fingerprint})
+	scope := []string{sessionContext, c.origin, c.workspace, nodeID, platform, fingerprint}
+	if c.device != nil {
+		// A proof-protected session must not reopen using a bearer-only
+		// client, even though the persisted ciphertext format is shared.
+		scope = append(scope, deviceProofDomain)
+	}
+	b, _ := json.Marshal(scope)
 	return b
 }
 
@@ -69,7 +75,7 @@ func (c *Client) ResumeSession(key, envelope []byte, identity SessionIdentity, s
 		return nil, errSessionEnvelope
 	}
 	fp, err := Fingerprint(identity.Device)
-	if err != nil {
+	if err != nil || c.device != nil && c.device.fingerprint != fp {
 		return nil, errSessionEnvelope
 	}
 	aead, err := sessionCipher(key)

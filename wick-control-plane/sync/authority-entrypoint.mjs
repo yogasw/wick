@@ -71,3 +71,12 @@ export class SyncGrantRegistry extends DurableObject {
     this.grants.retireDataset(workspace, dataset);
   }
 }
+
+// Management gets only the capability to permanently fence a node. It
+// cannot mint, inspect, or revoke individual grants through this binding.
+export class SnapshotNodeRevoker extends WorkerEntrypoint {
+  async revokeNode(workspace, node) {
+    await registry(this.env).revokeNode(workspace, node);
+    return {workspace, node, revoked:true};
+  }
+}

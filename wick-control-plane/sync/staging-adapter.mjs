@@ -56,7 +56,7 @@ export function createStagingAdapter(env, { now = Date.now, owner = verifyOwner,
     try {
       const scope = allow(env, input);
       if (typeof reference !== "string" || !REF.test(reference)) return null;
-      if (nodeIdentity && !await nodeIdentity.isActive(scope.workspace, scope.actor_node)) return null;
+      if (nodeIdentity && !await nodeIdentity.isRegisteredAndNotRevoked(scope.workspace, scope.actor_node)) return null;
       const key = await macKey(env, "verify");
       const current = now();
       const slot = Math.floor(current / SLOT);

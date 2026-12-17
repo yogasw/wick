@@ -34,7 +34,7 @@ test("enrolled node identity gates exact storage grants and rejects replay", asy
   let operations = 0;
   const adapter = createStagingAdapter(env,{nodeIdentity:{
     async authenticate(...args) {const result=await call(false,...args);return result.ok?result.json():null;},
-    async isActive(...args) {return (await call(true,...args)).ok;},
+    async isRegisteredAndNotRevoked(...args) {return (await call(true,...args)).ok;},
   }});
   const grants = createGrantRegistry(store);
   env.SNAPSHOT_ISSUER = {...createGrantIssuer({authorizeIssue:adapter.authorizeSnapshotIssue,issueTrusted:grants.issueTrusted}),

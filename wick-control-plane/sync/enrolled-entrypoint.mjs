@@ -4,7 +4,7 @@ import { createStagingAdapter } from "./staging-adapter.mjs";
 function adapter(env) {
   const identity = env.SYNC_NODE_IDENTITY;
   if (env.ENROLLED_SYNC_STAGING !== "true" || typeof identity?.authenticate !== "function" ||
-      typeof identity?.isActive !== "function") throw new Error("enrolled staging sync not configured");
+      typeof identity?.isRegisteredAndNotRevoked !== "function") throw new Error("enrolled staging sync not configured");
   return createStagingAdapter(env,{nodeIdentity:identity});
 }
 

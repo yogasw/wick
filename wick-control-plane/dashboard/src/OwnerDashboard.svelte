@@ -1,6 +1,6 @@
 <script>
   import { onMount, tick } from 'svelte';
-  import { loadOwnerOverview, revokeOwnerNode } from './owner-client.js';
+  import { loadOwnerOverview, revokeOwnerNode, readOwnerRevocation } from './owner-client.js';
 
   let { allowRevoke = false } = $props();
   let revokeTarget = $state(null);
@@ -60,8 +60,8 @@
     }
   }
 
-  async function openRevoke(node) {
-    if (!allowRevoke || revokePending || state !== 'ready' || node.revokedAt !== null) return;
+  async function openRevoke(node, retry = false) {
+    if (!allowRevoke || revokePending || state !== 'ready' || (!retry && node.revokedAt !== null)) return;
     revokeTarget = node;
     confirmId = '';
     actionResult = null;
@@ -75,6 +75,20 @@
     dialog?.close();
   }
 
+  function revocationResult(node) {
+    if (node.propagation === 'pending') return {
+      error: true, retryNode: node,
+      text: 'Registry lokal sudah mencabut akses ' + node.label + '. Pencabutan ke layanan lain masih tertunda.',
+    };
+    if (node.propagation === 'complete') return {
+      text: 'Registry, penyimpanan snapshot, dan KMS mengonfirmasi akses ' + node.label + ' telah dicabut.',
+    };
+    if (node.propagation === 'local_only') return {
+      text: 'Registry mengonfirmasi akses ' + node.label + ' telah dicabut. Layanan lain belum dikonfirmasi.',
+    };
+    return {error:true,text:'Registry masih menampilkan node aktif. Tidak ada pencabutan yang terkonfirmasi.'};
+  }
+
   async function submitRevoke(event) {
     event.preventDefault();
     const target = revokeTarget;
@@ -85,7 +99,7 @@
     try {
       const node = await revokeOwnerNode(target.id, { signal: active.signal });
       if (active !== mutationController) return;
-      actionResult = { text: 'Registry mengonfirmasi akses ' + node.label + ' telah dicabut.' };
+      actionResult = revocationResult(node);
     } catch (error) {
       if (active !== mutationController) return;
       actionResult = {
@@ -96,6 +110,15 @@
             ? 'Node tidak ditemukan. Periksa daftar terbaru.'
             : 'Hasil pencabutan belum terkonfirmasi. Periksa status registry sebelum mencoba lagi.',
       };
+      if (error?.code === 'unavailable' || error?.code === 'invalid_response') {
+        try {
+          const readback = await readOwnerRevocation(target.id, { signal: active.signal });
+          if (active !== mutationController) return;
+          actionResult = revocationResult(readback);
+        } catch {
+          // A lost response is not permission to retry a mutation silently.
+        }
+      }
     }
     // Refresh even if the response was lost; it is unsafe to auto-retry or
     // assume the mutation did not commit. Never retain stale node status.
@@ -156,6 +179,9 @@
     {/if}
     {#if actionResult}
       <p class="callout" class:warning={actionResult.error} role={actionResult.error ? 'alert' : 'status'}>{actionResult.text}</p>
+      {#if actionResult.retryNode}
+        <button type="button" onclick={() => openRevoke(actionResult.retryNode, true)}>Lanjutkan pencabutan</button>
+      {/if}
     {/if}
     <section id="owner-nodes" class="section" aria-busy={state === 'loading'}>
       <h2 tabindex="-1" bind:this={nodeHeading}>Node</h2>

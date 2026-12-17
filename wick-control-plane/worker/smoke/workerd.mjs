@@ -6,7 +6,10 @@ import { join } from 'node:path'
 import { once } from 'node:events'
 import { digest, encode, bytes, enrollmentInput, signingInput } from '../src/auth.mjs'
 
+import { deviceProofInput } from '../src/device-proof.mjs'
+
 const enc = new TextEncoder()
+const proofRequired = process.env.WORKERD_TEST_DEVICE_PROOF === '1'
 const authPair = await crypto.subtle.generateKey({
   name:'RSASSA-PKCS1-v1_5', modulusLength:2048,publicExponent:Uint8Array.from([1,0,1]),hash:'SHA-256'
 },true,['sign','verify'])
@@ -22,6 +25,7 @@ const claims={iss:issuer,sub:'fixture-owner',aud:['test-aud'],type:'app',
 const signed=[{alg:'RS256',kid:authJWK.kid},claims].map(v=>encode(enc.encode(JSON.stringify(v)))).join('.')
 const jwt=signed+'.'+encode(new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',authPair.privateKey,enc.encode(signed))))
 const bind={
+  ...(proofRequired ? { NODE_REQUEST_AUTH: 'proof-v1' } : {}),
   ENROLLED_SYNC_STAGING:"true",
   WORKSPACE_ID:'workerd-flow',ACCESS_TEAM_URL:issuer,ACCESS_AUDIENCE:'test-aud',
   ACCESS_OWNER_SUB:claims.sub,DASHBOARD_ORIGIN:origin,
@@ -36,7 +40,7 @@ const config=[
   'const config :Workerd.Config=(',
   'services=[',
   '(name="management",worker=(compatibilityDate="2025-03-01",globalOutbound="fixture",',
-  'modules=[' + ['sync-identity', 'index', 'auth', 'store'].map((m) =>
+  'modules=[' + ['sync-identity', 'index', 'auth', 'store', 'device-proof'].map((m) =>
     '(name="' + m + '.mjs",esModule=embed "' + m + '.mjs")').join(',') +
     '],bindings=['+bindings.join(',')+'],',
   'durableObjectNamespaces=[(className="Registry",uniqueKey="ephemeral-fixture",enableSql=true)],',
@@ -48,7 +52,7 @@ const config=[
 ].join('\n')
 const cwd = await mkdtemp(join(tmpdir(), 'wick-worker-smoke-'))
 await mkdir(join(cwd, 'flow-state'))
-for (const source of ['sync-identity.mjs','index.mjs','auth.mjs','store.mjs']) {
+for (const source of ['sync-identity.mjs','index.mjs','auth.mjs','store.mjs','device-proof.mjs']) {
   await copyFile(new URL('../src/' + source, import.meta.url), join(cwd, source))
 }
 await writeFile(join(cwd, "front.mjs"), `
@@ -98,7 +102,24 @@ try {
   assert.deepEqual(generated.map(r=>r.status).sort(),[201,401])
   const {node,token}=generated.find(r=>r.status===201).body
   const path='/v1/nodes/'+node.id
-  const auth=(op,body,seq)=>call(path+'/'+op,body,{authorization:'Bearer '+token,'x-wick-sequence':String(seq)})
+  async function authFor(deviceKey, bearer, nodeId, target, body, seq, override = {}) {
+    const sequence = String(seq)
+    const headers = { authorization: 'Bearer '+bearer, 'x-wick-sequence': sequence }
+    if (proofRequired && !override.noProof) {
+      const input = await deviceProofInput(bind.WORKSPACE_ID, nodeId, 'POST',
+        override.signedPath ?? target, sequence, await digest(bearer),
+        enc.encode(JSON.stringify(override.signedBody ?? body)))
+      headers['x-wick-device-proof'] = encode(new Uint8Array(await crypto.subtle.sign(
+        {name:'ECDSA',hash:'SHA-256'}, override.signer ?? deviceKey, input)))
+    }
+    return call(target, body, headers)
+  }
+  const auth=(op,body,seq,override)=>authFor(device.privateKey,token,node.id,path+'/'+op,body,seq,override)
+  if (proofRequired) {
+    assert.equal((await auth('heartbeat',{version:'synthetic'},99,{noProof:true})).status,401)
+    assert.equal((await auth('heartbeat',{version:'synthetic'},99,{signedBody:{version:'other'}})).status,401)
+    assert.equal((await auth('heartbeat',{version:'synthetic'},99,{signedPath:path+'/poll'})).status,401)
+  }
   const heartbeats=await Promise.all([auth('heartbeat',{version:'synthetic'},1),auth('heartbeat',{version:'synthetic'},1)])
   assert.deepEqual(heartbeats.map(r=>r.status).sort(),[200,409],JSON.stringify(heartbeats))
   const keyB = await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify'])
@@ -112,8 +133,9 @@ try {
   assert.equal(enrolledB.status,201)
   assert.notEqual(enrolledB.body.node.id,node.id)
   const pathB='/v1/nodes/'+enrolledB.body.node.id
-  const authB=(path,op,body,seq)=>call(path+'/'+op,body,{authorization:'Bearer '+enrolledB.body.token,'x-wick-sequence':String(seq)})
+  const authB=(path,op,body,seq)=>authFor(keyB.privateKey,enrolledB.body.token,enrolledB.body.node.id,path+'/'+op,body,seq)
   assert.equal((await authB(pathB,'heartbeat',{version:'synthetic-b'},1)).status,200)
+  if (proofRequired) assert.equal((await auth('poll',{},99,{signer:keyB.privateKey})).status,401)
   assert.equal((await authB(path,'poll',{},2)).status,401)
   const queued=await owner(path+'/commands',{kind:'connector.pause',connectorId:'obsidian'})
   assert.equal(queued.status,201,JSON.stringify(queued))
@@ -127,13 +149,15 @@ try {
   assert.equal((await auth('poll',{},5)).status,401)
   assert.equal((await call('/__wick-private/enrolled-sync',{})).status,404)
   const identity = {workspace:bind.WORKSPACE_ID,nodeId:enrolledB.body.node.id,token:enrolledB.body.token,sequence:3}
-  assert.deepEqual((await call('/fixture-identity',identity)).body,{workspace:identity.workspace,nodeId:identity.nodeId})
+  assert.deepEqual((await call('/fixture-identity',identity)).body,
+    proofRequired ? null : {workspace:identity.workspace,nodeId:identity.nodeId})
   assert.equal((await call('/fixture-identity',identity)).body,null)
   assert.equal((await call('/fixture-identity',{...identity,sequence:4,nodeId:node.id})).body,null)
   assert.equal((await owner(pathB+'/revoke',{})).status,200)
   assert.equal((await call('/fixture-identity',{...identity,sequence:4})).body,null)
 
-  console.log('PASS: Worker HTTP + real Workerd SQLite DO + synthetic Access JWT/JWKS + one-time enrollment + replay gate + scoped signature + idempotent ack + revoke + private enrolled identity RPC')
+  console.log('PASS: Worker HTTP + real Workerd SQLite DO + synthetic Access JWT/JWKS + one-time enrollment + replay gate + scoped signature + idempotent ack + revoke + ' +
+    (proofRequired ? 'enrolled device proof + legacy private identity denied' : 'private enrolled identity RPC'))
 } finally {
   runtime.kill()
   await exit.catch(() => {})

@@ -1,0 +1,8 @@
+name = "wick-control-plane-private-command-signer"
+main = "src/private-command-signer.mjs"
+compatibility_date = "2025-03-01"
+workers_dev = false
+preview_urls = false
+
+# No public route. Signer settings and secret belong to an independently
+# controlled deployment. See private-command-signer.md; this example is inert.

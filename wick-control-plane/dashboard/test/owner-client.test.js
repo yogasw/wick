@@ -112,3 +112,19 @@ test('revoke sends one exact same-origin POST and checks response identity and s
     }), { code: 'invalid_response' });
   }
 });
+
+test('pending fences and exact readback never imply complete revocation', async () => {
+  const { revokeOwnerNode, readOwnerRevocation } = await import('../src/owner-client.js');
+  const archived = {...node,revokedAt:node.createdAt + 1};
+  const partial = {node:archived,propagation:'pending',pending:['snapshot']};
+  const pending = await revokeOwnerNode(node.id,{request:async()=>Response.json(partial,{status:503})});
+  assert.equal(pending.propagation,'pending');
+  const status = await readOwnerRevocation(node.id,{request:async(path,init)=>{
+    assert.equal(path,'/v1/nodes/node-1/revocation');
+    assert.equal(init.method,'GET');
+    return Response.json({node:archived,propagation:'complete',pending:[]});
+  }});
+  assert.equal(status.propagation,'complete');
+  await assert.rejects(revokeOwnerNode(node.id,{request:async()=>Response.json(
+    {node:archived,propagation:'complete',pending:[]},{status:503})}),{code:'unavailable'});
+});

@@ -100,11 +100,13 @@ async function requestJSON(path, signal, request, write = false) {
     throw new OwnerReadError('access_required');
   }
   if (write && response.status === 404) throw new OwnerReadError('node_unavailable');
-  if (!response.ok) throw new OwnerReadError('unavailable');
+  if (!response.ok && !(write && response.status === 503)) throw new OwnerReadError('unavailable');
   if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new OwnerReadError('invalid_response');
   }
-  return parseResponse(response, signal);
+  const parsed = await parseResponse(response, signal);
+  if (response.status === 503 && parsed?.propagation !== 'pending') throw new OwnerReadError('unavailable');
+  return parsed;
 }
 
 async function readList(path, key, normalize, signal, request) {
@@ -147,8 +149,26 @@ export async function revokeOwnerNode(nodeId, { signal, request = fetch } = {}) 
   if (!isIdentifier(nodeId)) throw new OwnerReadError('invalid_node');
   const body = await withRequestTimeout(signal, (active) =>
     requestJSON('/v1/nodes/' + nodeId + '/revoke', active, request, true));
+  return revocationRecord(body, nodeId, false);
+}
+
+function revocationRecord(body, nodeId, allowActive) {
   const node = nodeRecord(body?.node);
-  // Never present an acknowledgement for a false success or different node.
-  if (node.id !== nodeId || node.revokedAt === null) throw new OwnerReadError('invalid_response');
-  return node;
+  const propagation = body?.propagation ?? 'local_only';
+  const pending = body?.pending ?? [];
+  if (node.id !== nodeId || !['active','local_only','pending','complete'].includes(propagation) ||
+      (propagation === 'active' ? !allowActive || node.revokedAt !== null : node.revokedAt === null) ||
+      !Array.isArray(pending) || pending.length > 2 || new Set(pending).size !== pending.length ||
+      pending.some((target) => !['snapshot','kms'].includes(target)) ||
+      ((propagation === 'pending') !== (pending.length > 0))) {
+    throw new OwnerReadError('invalid_response');
+  }
+  return {...node, propagation, pending};
+}
+
+export async function readOwnerRevocation(nodeId, {signal, request = fetch} = {}) {
+  if (!isIdentifier(nodeId)) throw new OwnerReadError('invalid_node');
+  const body = await withRequestTimeout(signal, (active) =>
+    requestJSON('/v1/nodes/' + nodeId + '/revocation', active, request));
+  return revocationRecord(body, nodeId, true);
 }

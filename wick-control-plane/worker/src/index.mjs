@@ -1,5 +1,6 @@
-import { digest, isToken, sameOriginMutation, signCommand, token, verifyEnrollment, verifyOwner } from './auth.mjs'
+import { digest, isToken, sameOriginMutation, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.mjs'
 import { SQLiteStore } from './store.mjs'
+import { needsDeviceProof, proofModeValid, verifyDeviceProof } from './device-proof.mjs'
 
 const ID = /^[a-zA-Z0-9_-]{1,64}$/
 const nodePath = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/(heartbeat|poll|ack|commands|revoke)$/
@@ -25,12 +26,13 @@ function reply(value, status = 200) {
   return Response.json(value, { status, headers: { 'cache-control': 'no-store' } })
 }
 
-async function json(request) {
+async function json(request, withBytes = false) {
   assert((request.headers.get('content-type') ?? '').split(';')[0].trim() === 'application/json', 415, 'json_required')
   assert(request.body, 400, 'invalid_json')
   // Enforce actual byte size even for chunked streams or false Content-Length.
   const reader = request.body.getReader()
   const decoder = new TextDecoder('utf-8', { fatal: true })
+  const raw = withBytes ? new Uint8Array(expectedBody) : null
   let size = 0
   let text = ''
   try {
@@ -39,12 +41,13 @@ async function json(request) {
       if (done) break
       size += value.length
       assert(size <= expectedBody, 413, 'body_too_large')
+      if (raw) raw.set(value, size - value.length)
       text += decoder.decode(value, { stream: true })
     }
     text += decoder.decode()
     const value = JSON.parse(text)
     assert(value && typeof value === 'object' && !Array.isArray(value), 400, 'invalid_json')
-    return value
+    return raw ? { value, raw: raw.subarray(0, size) } : value
   } catch (err) {
     await reader.cancel().catch(() => {})
     if (err instanceof Problem) throw err
@@ -68,7 +71,7 @@ function displayLabel(value) {
     !/[\x00-\x1f\x7f]/.test(value)
 }
 
-function publicNode({ tokenHash, sequence, ...node }) {
+function publicNode({ tokenHash, sequence, deviceKey, requiresDeviceProof, ...node }) {
   return node
 }
 
@@ -133,10 +136,12 @@ async function enroll(store, request, env, now) {
     const pairing = tx.get(ticketKey)
     assert(pairing && pairing.expiresAt > current && pairing.fingerprint === body.fingerprint,
       401, 'invalid_pairing')
-    assert(tx.list('node:', maxRecords).length < maxRecords, 429, 'registry_limit')
+    assert(activeNodes(tx).length < maxRecords, 429, 'registry_limit')
     const node = {
       id: crypto.randomUUID(), label: pairing.label, platform: body.platform,
       fingerprint: body.fingerprint, tokenHash, sequence: 0, createdAt: current,
+      deviceKey: { kty: 'EC', crv: 'P-256', x: body.publicKey.x, y: body.publicKey.y },
+      requiresDeviceProof: needsDeviceProof(env),
       lastSeen: null, revokedAt: null, version: null,
     }
     tx.put('node:' + node.id, node)
@@ -171,7 +176,7 @@ async function createCommand(store, nodeId, request, env, now, sign) {
     const order = previous + 1
     assert(Number.isSafeInteger(order) && order > 0, 503, 'registry_unavailable')
     const proposal = { ...command, order }
-    proposal.signature = await sign(proposal, env)
+    proposal.signature = await sign(proposal, env, request)
     const committed = store.atomic((tx) => {
       const node = tx.get('node:' + nodeId)
       assert(node && node.revokedAt == null, 404, 'node_unavailable')
@@ -192,19 +197,63 @@ async function createCommand(store, nodeId, request, env, now, sign) {
   throw new Problem(409, 'command_order_busy')
 }
 
-function revoke(store, nodeId, current) {
-  return store.atomic((tx) => {
-    const node = tx.get('node:' + nodeId)
+function activeNodes(tx) {
+  const active = []
+  // Legacy registries counted revoked records within the same 200-slot cap.
+  // Move legacy tombstones before applying the new active-only capacity.
+  for (const [key, node] of tx.list('node:', maxRecords)) {
+    if (node.revokedAt != null) {
+      tx.put('revoked-node:' + node.id, node)
+      tx.remove(key)
+    } else active.push(node)
+  }
+  return active
+}
+
+export async function revoke(store, env, actor, nodeId, current) {
+  const node = store.atomic((tx) => {
+    const key = 'node:' + nodeId
+    const archived = 'revoked-node:' + nodeId
+    const node = tx.get(archived) ?? tx.get(key)
     assert(node, 404, 'node_unavailable')
     if (node.revokedAt == null) {
       node.revokedAt = current
       node.tokenHash = null
-      tx.put('node:' + nodeId, node)
       for (const [key] of tx.list('command:' + nodeId + ':')) tx.remove(key)
       audit(tx, 'node.revoked', nodeId, current)
     }
-    return reply({ node: publicNode(node) })
+    tx.put(archived, node)
+    tx.remove(key)
+    return node
   })
+  if (env.REVOCATION_FANOUT_ENABLED !== "true") {
+    return reply({node:publicNode(node), propagation:"local_only"})
+  }
+  const targets = {
+    snapshot: async () => {
+      const result = await env.SNAPSHOT_REVOKER.revokeNode(env.WORKSPACE_ID,nodeId)
+      if (result?.workspace !== env.WORKSPACE_ID || result?.node !== nodeId || result?.revoked !== true) {
+        throw Error("unconfirmed snapshot revocation")
+      }
+    },
+    kms: async () => {
+      const result = await env.KMS_REVOKER.apply("revoke",{workspace:env.WORKSPACE_ID,subject:actor},{node:nodeId,permanent:true})
+      if (result?.result?.revoked !== true || result?.result?.node !== nodeId) throw Error("unconfirmed KMS revocation")
+    },
+  }
+  await Promise.all(Object.entries(targets).map(async ([name, send]) => {
+    const key = "revoke-receipt:" + nodeId + ":" + name
+    if (store.get(key)) return
+    try {
+      await send()
+      store.atomic((tx) => tx.put(key,true))
+    } catch {
+      // Local revoke already committed. Report a pending fence and allow an
+      // explicit retry of this owner operation; never report remote success.
+    }
+  }))
+  const pending = Object.keys(targets).filter((name) => !store.get("revoke-receipt:" + nodeId + ":" + name))
+  return reply({node:publicNode(node),propagation:pending.length ? "pending" : "complete",pending},pending.length ? 503 : 200)
 }
 
 function nodeWork(tx, node, operation, body, current) {
@@ -245,15 +294,28 @@ function nodeWork(tx, node, operation, body, current) {
   return { outcome: 'recorded' }
 }
 
-async function nodeRequest(store, id, op, request, now) {
+async function nodeRequest(store, id, op, request, env, now) {
   const auth = request.headers.get('authorization') ?? ''
   const secret = auth.startsWith('Bearer ') ? auth.slice(7) : null
   assert(isToken(secret), 401, 'invalid_node')
-  const [hash, body] = await Promise.all([digest(secret), json(request)])
+  const enrolled = store.get('node:' + id)
+  const proofRequired = needsDeviceProof(env, enrolled)
+  const [hash, parsed] = await Promise.all([digest(secret), json(request, proofRequired)])
+  if (proofRequired) {
+    assert(enrolled?.tokenHash === hash && enrolled.revokedAt == null &&
+      await verifyDeviceProof(enrolled, env.WORKSPACE_ID, request, hash, parsed.raw), 401, 'invalid_node')
+  }
   const current = now()
   return store.atomic((tx) => {
     const node = authenticateNode(tx, id, hash, request)
-    const result = nodeWork(tx, node, op, body, current)
+    // Verify that the proof was checked for the same registered device key.
+    // Authorization, replay update and the action are then atomic.
+    if (needsDeviceProof(env, node)) {
+      assert(proofRequired && node.fingerprint === enrolled?.fingerprint &&
+        node.deviceKey?.x === enrolled?.deviceKey?.x && node.deviceKey?.y === enrolled?.deviceKey?.y, 401, 'invalid_node')
+      node.requiresDeviceProof = true
+    }
+    const result = nodeWork(tx, node, op, proofRequired ? parsed.value : parsed, current)
     tx.put('node:' + node.id, node)
     return reply(result)
   })
@@ -262,18 +324,29 @@ async function nodeRequest(store, id, op, request, now) {
 export async function handle(request, env, store, options = {}) {
   const now = options.now ?? Date.now
   const owner = options.owner ?? verifyOwner
-  const sign = options.sign ?? signCommand
+  const sign = options.sign ?? signRegistryCommand
   try {
     const path = new URL(request.url).pathname
-    assert(identifier(env.WORKSPACE_ID), 503, 'workspace_not_configured')
+    assert(identifier(env.WORKSPACE_ID) && proofModeValid(env), 503, 'workspace_not_configured')
     const route = nodePath.exec(path)
     if (request.method === 'POST' && path === '/v1/enroll') return await enroll(store, request, env, now)
     if (request.method === 'POST' && route && nodeOperations.has(route[2])) {
-      return await nodeRequest(store, route[1], route[2], request, now)
+      return await nodeRequest(store, route[1], route[2], request, env, now)
     }
-    assert(await owner(request, env), 401, 'owner_required')
+    const actor = await owner(request, env)
+    assert(actor, 401, 'owner_required')
     if (request.method === 'GET' && path === '/v1/nodes') {
-      return reply({ nodes: store.list('node:', maxRecords).map(([, node]) => publicNode(node)) })
+      return reply({ nodes: store.atomic(activeNodes).map(publicNode) })
+    }
+    const revocation = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/revocation$/.exec(path)
+    if (request.method === 'GET' && revocation) {
+      const id = revocation[1]
+      const node = store.get("revoked-node:" + id) ?? store.get("node:" + id)
+      assert(node, 404, "node_unavailable")
+      if (node.revokedAt == null) return reply({node:publicNode(node),propagation:"active"})
+      if (env.REVOCATION_FANOUT_ENABLED !== "true") return reply({node:publicNode(node),propagation:"local_only"})
+      const pending = ["snapshot","kms"].filter((name) => !store.get("revoke-receipt:" + id + ":" + name))
+      return reply({node:publicNode(node),propagation:pending.length ? "pending" : "complete",pending})
     }
     if (request.method === 'GET' && path === '/v1/audit') {
       return reply({ events: store.list('event:', maxRecords).reverse().map(([, event]) => event) })
@@ -284,7 +357,7 @@ export async function handle(request, env, store, options = {}) {
       if (route?.[2] === 'commands') return await createCommand(store, route[1], request, env, now, sign)
       if (route?.[2] === 'revoke') {
         exact(await json(request), [])
-        return revoke(store, route[1], now())
+        return await revoke(store, env, actor, route[1], now())
       }
     }
     return reply({ error: 'not_found' }, 404)
@@ -301,10 +374,13 @@ async function syncIdentity(request, env, store, activeOnly) {
     const workspace = request.headers.get("x-wick-workspace")
     const nodeId = request.headers.get("x-wick-node")
     assert(request.method === "POST" && env.ENROLLED_SYNC_STAGING === "true" &&
-      workspace === env.WORKSPACE_ID && identifier(nodeId), 401, "invalid_node")
+      proofModeValid(env) && workspace === env.WORKSPACE_ID && identifier(nodeId), 401, "invalid_node")
+    // The older private staging RPC carries no signed request context.
+    // Never allow it to bypass the proof-required management boundary.
+    const enrolled = store.get("node:" + nodeId)
+    assert(enrolled && !needsDeviceProof(env, enrolled), 401, "invalid_node")
     if (activeOnly) {
-      const node = store.get("node:" + nodeId)
-      assert(node && node.revokedAt == null, 401, "invalid_node")
+      assert(enrolled.revokedAt == null, 401, "invalid_node")
       return reply({workspace, nodeId})
     }
     const token = (request.headers.get("authorization") ?? "").slice(7)
@@ -312,6 +388,7 @@ async function syncIdentity(request, env, store, activeOnly) {
     const hash = await digest(token)
     return store.atomic((tx) => {
       const node = authenticateNode(tx,nodeId,hash,request)
+      assert(!needsDeviceProof(env, node), 401, "invalid_node")
       tx.put("node:" + nodeId,node)
       return reply({workspace, nodeId})
     })

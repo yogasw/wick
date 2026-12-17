@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { verifyOwner } from '../../worker/src/auth.mjs';
 import { handle } from '../../worker/src/index.mjs';
-import { loadOwnerOverview, revokeOwnerNode } from '../src/owner-client.js';
+import { loadOwnerOverview, readOwnerRevocation, revokeOwnerNode } from '../src/owner-client.js';
 
 test('dashboard uses the Worker handler with signed owner claims and same-origin mutations only', async () => {
   const env = {
@@ -80,9 +80,14 @@ test('dashboard uses the Worker handler with signed owner claims and same-origin
 
   const updated = await revokeOwnerNode('fixture', { request: viaIngress(good) });
   assert.ok(Number.isSafeInteger(updated.revokedAt));
-  assert.equal(rows.get('node:fixture').tokenHash, null);
+  assert.equal(rows.has('node:fixture'), false);
+  assert.equal(rows.get('revoked-node:fixture').tokenHash, null);
   assert.equal(rows.has('command:fixture:queued'), false);
   const refreshed = await loadOwnerOverview({ request: viaIngress(good) });
-  assert.equal(refreshed.nodes[0].revokedAt, updated.revokedAt);
+  assert.equal(refreshed.nodes.length, 0);
+  const revoked = await readOwnerRevocation('fixture', {request: viaIngress(good)});
+  assert.equal(revoked.revokedAt, updated.revokedAt);
+  assert.equal(revoked.propagation, 'local_only');
+  await assert.rejects(readOwnerRevocation('fixture', {request: viaIngress(undefined)}), {code: 'access_required'});
   assert.ok(refreshed.events.some((event) => event.operation === 'node.revoked'));
 });

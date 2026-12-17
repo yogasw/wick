@@ -91,3 +91,30 @@ for (const [outcome, message] of [
     }
   });
 }
+
+test('lost response reads archived node and requires manual retry for pending fences', async ({ page }) => {
+  const archived = {...originalNode, revokedAt:originalNode.createdAt + 1000};
+  let posts = 0;
+  await page.route('**/v1/nodes', (route) => route.fulfill({json:{nodes:posts ? [] : [originalNode]}}));
+  await page.route('**/v1/audit', (route) => route.fulfill({json:{events:[]}}));
+  await page.route('**/v1/nodes/revoke-fixture/revoke', (route) => {
+    posts++;
+    return posts === 1 ? route.abort('connectionreset') :
+      route.fulfill({json:{node:archived, propagation:'complete', pending:[]}});
+  });
+  await page.route('**/v1/nodes/revoke-fixture/revocation', (route) =>
+    route.fulfill({json:{node:archived,propagation:'pending',pending:['kms']}}));
+  await page.goto('/');
+  await page.getByRole('button',{name:'Cabut akses Review Node'}).click();
+  const confirm = async () => {
+    await page.getByRole('dialog').getByRole('textbox').fill(originalNode.id);
+    await page.getByRole('button',{name:'Cabut akses sekarang'}).click();
+  };
+  await confirm();
+  await expect(page.getByRole('alert')).toContainText('masih tertunda');
+  expect(posts).toBe(1);
+  await page.getByRole('button',{name:'Lanjutkan pencabutan'}).click();
+  await confirm();
+  await expect(page.getByText('Registry, penyimpanan snapshot, dan KMS mengonfirmasi',{exact:false})).toBeVisible();
+  expect(posts).toBe(2);
+});

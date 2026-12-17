@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -39,6 +38,7 @@ type Client struct {
 	origin    string
 	workspace string
 	http      *http.Client
+	device    *deviceSigner
 }
 
 // New requires a pinned HTTPS origin. With nil roots the system PKI is used;
@@ -189,15 +189,40 @@ type enrollmentResponse struct {
 // Enroll proves possession of the paired device key. Do not automatically
 // retry: loss of a successful response can leave the one-time ticket consumed.
 func (c *Client) Enroll(ctx context.Context, ticket, platform string, key *ecdsa.PrivateKey, seq SequenceAllocator) (*Session, Node, error) {
-	if c == nil || c.http == nil || !validToken(ticket) || !validPlatform(platform) || key == nil || seq == nil {
-		return nil, Node{}, errors.New("invalid management enrollment")
-	}
-	jwk, err := publicJWK(&key.PublicKey)
+	device, err := newDeviceSigner(key)
 	if err != nil {
 		return nil, Node{}, err
 	}
-	fingerprint := thumbprint(jwk)
-	proof, err := enrollmentProof(c.workspace, ticket, fingerprint, platform, key)
+	return c.enroll(ctx, ticket, platform, device, seq)
+}
+
+// EnrollWithDeviceProof uses the signer already supplied to NewWithDeviceProof.
+func (c *Client) EnrollWithDeviceProof(ctx context.Context, ticket, platform string, seq SequenceAllocator) (*Session, Node, error) {
+	if c == nil || c.device == nil {
+		return nil, Node{}, errDeviceProof
+	}
+	return c.enroll(ctx, ticket, platform, c.device, seq)
+}
+
+func (c *Client) enroll(ctx context.Context, ticket, platform string, device *deviceSigner, seq SequenceAllocator) (*Session, Node, error) {
+	if c == nil || c.http == nil || !validToken(ticket) || !validPlatform(platform) || seq == nil {
+		return nil, Node{}, errors.New("invalid management enrollment")
+	}
+	if c.device != nil && c.device.fingerprint != device.fingerprint {
+		return nil, Node{}, errDeviceProof
+	}
+	key, ok := device.key.Public().(*ecdsa.PublicKey)
+	if !ok {
+		return nil, Node{}, errDeviceProof
+	}
+	jwk, err := publicJWK(key)
+	if err != nil || thumbprint(jwk) != device.fingerprint {
+		return nil, Node{}, errDeviceProof
+	}
+	fingerprint := device.fingerprint
+	input, _ := json.Marshal([]string{"wick-control-plane:enroll:v1", c.workspace, ticket, fingerprint, platform})
+	defer clear(input)
+	proof, err := device.signDeviceInput(input)
 	if err != nil {
 		return nil, Node{}, err
 	}
@@ -206,7 +231,7 @@ func (c *Client) Enroll(ctx context.Context, ticket, platform string, key *ecdsa
 		Ticket: ticket, Platform: platform, Fingerprint: fingerprint,
 		PublicKey: jwk, Proof: proof,
 	}
-	if err := c.post(ctx, "/v1/enroll", "", 0, http.StatusCreated, request, &reply); err != nil {
+	if err := c.post(ctx, "/v1/enroll", "", "", 0, http.StatusCreated, request, &reply); err != nil {
 		return nil, Node{}, err
 	}
 	if reply.Workspace != c.workspace || !idPattern.MatchString(reply.Node.ID) ||
@@ -219,20 +244,6 @@ func (c *Client) Enroll(ctx context.Context, ticket, platform string, key *ecdsa
 		token: reply.Token, seq: seq, gate: make(chan struct{}, 1),
 	}
 	return session, reply.Node, nil
-}
-
-func enrollmentProof(workspace, ticket, fingerprint, platform string, key *ecdsa.PrivateKey) (string, error) {
-	input, _ := json.Marshal([]string{"wick-control-plane:enroll:v1", workspace, ticket, fingerprint, platform})
-	defer clear(input)
-	hash := sha256.Sum256(input)
-	r, s, err := ecdsa.Sign(rand.Reader, key, hash[:])
-	if err != nil {
-		return "", errors.New("cannot sign device enrollment")
-	}
-	var raw [64]byte
-	r.FillBytes(raw[:32])
-	s.FillBytes(raw[32:])
-	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
 }
 
 func displayVersion(version string) bool {
@@ -286,7 +297,7 @@ func (s *Session) nodePost(ctx context.Context, op string, in, out any) error {
 	if err != nil || number == 0 || number > maxSequence {
 		return errors.New("could not allocate a valid durable node sequence")
 	}
-	return s.client.post(ctx, "/v1/nodes/"+s.nodeID+"/"+op, s.token, number, http.StatusOK, in, out)
+	return s.client.post(ctx, "/v1/nodes/"+s.nodeID+"/"+op, s.nodeID, s.token, number, http.StatusOK, in, out)
 }
 
 // HTTPError intentionally exposes only the status, never the response body,
@@ -297,7 +308,7 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("management server returned HTTP %d", e.Status)
 }
 
-func (c *Client) post(ctx context.Context, path, token string, sequence uint64, status int, in any, out any) error {
+func (c *Client) post(ctx context.Context, path, nodeID, token string, sequence uint64, status int, in any, out any) error {
 	body, err := json.Marshal(in)
 	if err != nil {
 		return errors.New("cannot encode management request")
@@ -312,6 +323,15 @@ func (c *Client) post(ctx context.Context, path, token string, sequence uint64, 
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("X-Wick-Sequence", strconv.FormatUint(sequence, 10))
+		if c.device != nil {
+			input := deviceProofInput(c.workspace, nodeID, path, token, sequence, body)
+			proof, err := c.device.signDeviceInput(input)
+			clear(input)
+			if err != nil {
+				return err
+			}
+			req.Header.Set("X-Wick-Device-Proof", proof)
+		}
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
