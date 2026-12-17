@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
 	"time"
 )
 
@@ -19,6 +18,7 @@ const streamGrantLifetime = 15 * time.Minute
 // StreamGrant signs the exact ciphertext and version of the streaming format.
 // It is intentionally incompatible with the bounded snapshot manifest.
 type StreamGrant struct {
+	Format       string `json:"format"`
 	Scope        Scope  `json:"scope"`
 	Generation   uint64 `json:"generation"`
 	KeyEpoch     uint32 `json:"key_epoch"`
@@ -47,7 +47,7 @@ func digestGrant(grant StreamGrant) ([32]byte, error) {
 			return [32]byte{}, errors.New("invalid streaming grant scope")
 		}
 	}
-	if grant.Generation == 0 || grant.KeyEpoch == 0 || s.PlainBytes <= 0 ||
+	if grant.Format != Format || grant.Generation == 0 || grant.Generation > (1<<53)-1 || grant.KeyEpoch == 0 || s.PlainBytes <= 0 ||
 		s.PlainBytes > MaxSnapshotBytes || grant.CipherBytes <= s.PlainBytes ||
 		grant.CipherBytes > s.PlainBytes+s.PlainBytes/50+1024 ||
 		grant.IssuedAt <= 0 || grant.ExpiresAt <= grant.IssuedAt ||
@@ -62,7 +62,7 @@ func digestGrant(grant StreamGrant) ([32]byte, error) {
 	if err != nil {
 		return [32]byte{}, err
 	}
-	return sha256.Sum256(append([]byte("wick/snapshot-stream-grant/v1\x00"), b...)), nil
+	return sha256.Sum256(append([]byte("wick/snapshot-stream-grant/v2\x00"), b...)), nil
 }
 
 func SignGrant(authority *ecdsa.PrivateKey, grant StreamGrant) ([]byte, error) {
@@ -78,7 +78,8 @@ func SignGrant(authority *ecdsa.PrivateKey, grant StreamGrant) ([]byte, error) {
 
 func verifyGrant(now time.Time, authority *ecdsa.PublicKey, policy DecodePolicy, grant StreamGrant, signature []byte) error {
 	s := grant.Scope
-	if authority == nil || authority.Curve != elliptic.P256() ||
+	if authority == nil || authority.Curve != elliptic.P256() || authority.X == nil || authority.Y == nil ||
+		!elliptic.P256().IsOnCurve(authority.X, authority.Y) || len(signature) == 0 || len(signature) > 80 ||
 		s.Workspace != policy.Workspace || s.Dataset != policy.Dataset || s.Sender != policy.Sender ||
 		s.Receiver != policy.Receiver || s.KeyID != policy.KeyID ||
 		policy.MinGeneration == 0 || policy.MinKeyEpoch == 0 ||
@@ -96,13 +97,6 @@ func verifyGrant(now time.Time, authority *ecdsa.PublicKey, policy DecodePolicy,
 	return nil
 }
 
-type byteCounter struct{ total int64 }
-
-func (b *byteCounter) Write(p []byte) (int, error) {
-	b.total += int64(len(p))
-	return len(p), nil
-}
-
 // DecodeApprovedToStaging verifies an exact immutable ciphertext before
 // returning the staging path. It does not advance the durable checkpoint or
 // publish a database; the restore runner must do that atomically after schema
@@ -114,16 +108,6 @@ func (c *Codec) DecodeApprovedToStaging(
 	if err := verifyGrant(now, authority, policy, grant, signature); err != nil {
 		return "", err
 	}
-	digest := sha256.New()
-	var counter byteCounter
-	limited := io.LimitReader(src, grant.CipherBytes+1)
-	input := io.TeeReader(limited, io.MultiWriter(digest, &counter))
-	path, err := c.DecodeToStaging(ctx, stagingDir, input, grant.Scope)
-	if err != nil {
-		return "", err
-	}
-	if counter.total != grant.CipherBytes || hex.EncodeToString(digest.Sum(nil)) != grant.CipherSHA256 {
-		return "", errors.Join(errors.New("staged stream does not match the signed ciphertext"), os.Remove(path))
-	}
-	return path, nil
+	m := ObjectManifest{Format: grant.Format, Scope: grant.Scope, CipherBytes: grant.CipherBytes, Digest: grant.CipherSHA256}
+	return c.RetrieveObject(ctx, stagingDir, src, grant.Scope, m)
 }

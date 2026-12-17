@@ -44,7 +44,7 @@ func TestDecodeApprovedRejectsSubstitutedCiphertextAndStaleGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := sha256.Sum256(ct.Bytes())
-	grant := StreamGrant{Scope: scope, Generation: 7, KeyEpoch: 2, CipherBytes: int64(ct.Len()), CipherSHA256: hex.EncodeToString(digest[:]), IssuedAt: now.Unix(), ExpiresAt: now.Add(time.Minute).Unix()}
+	grant := StreamGrant{Format: Format, Scope: scope, Generation: 7, KeyEpoch: 2, CipherBytes: int64(ct.Len()), CipherSHA256: hex.EncodeToString(digest[:]), IssuedAt: now.Unix(), ExpiresAt: now.Add(time.Minute).Unix()}
 	sig, err := SignGrant(authority, grant)
 	if err != nil {
 		t.Fatal(err)

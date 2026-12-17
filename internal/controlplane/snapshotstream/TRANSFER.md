@@ -24,3 +24,19 @@ multipart upload is provided. The older 33 MiB adapter remains unchanged.
 High-level retrieval requires a verified Linux tmpfs staging directory.
 Host provisioning must also protect swap and recover stale files after a crash.
 Platform support is fail-closed until a trusted memory-backed implementation exists.
+
+`StreamGrant` explicitly authenticates the v2 suite, SHA-256 ciphertext digest,
+exact byte lengths, recipient, replay generation, and key epoch. Its current
+signature domain intentionally rejects unsigned format metadata and prior lab
+grant signatures. `PublicationIndex` verifies the actual immutable bytes
+and rechecks policy/expiry before publishing only the receiver-specific SQLite
+checkpoint. The first generation is one; exact retry is idempotent, and
+gaps, rollback, or epoch downgrade fail closed. Provision this index as
+persistent and exclude it from restored data; it is not an authorization
+registry. Rollback/loss requires controlled rebootstrap. An external grant
+check and SQLite commit cannot make an atomic cross-service authorization;
+a local published checkpoint is not authorization to activate a restore.
+
+The 134 MiB synthetic test exercises the same ciphertext in a file-backed
+object fixture. It does not deploy multipart R2, enforce a real remote quota,
+or validate Cloudflare Access. Preserve the separate bounded adapter limit.

@@ -2,12 +2,18 @@ package snapshotstream
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"database/sql"
 	"errors"
+	_ "github.com/glebarez/go-sqlite"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type zeroReader struct{}
@@ -60,9 +66,59 @@ func TestIsolatedStreamingTransferAboveAdapterLimit(t *testing.T) {
 		return stage, nil
 	}
 	manifest, err := c.StageObject(ctx, begin, io.LimitReader(zeroReader{}, scope.PlainBytes), scope)
-	if err != nil || !stage.committed || manifest.CipherBytes <= 33<<20 {
+	if err != nil || !stage.committed || manifest.CipherBytes <= 130<<20 {
 		t.Fatalf("large transfer failed: %v", err)
 	}
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "pub.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	index, err := OpenPublicationIndex(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signing, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	grant := StreamGrant{Format: manifest.Format, Scope: scope, Generation: 1, KeyEpoch: 2, CipherBytes: manifest.CipherBytes,
+		CipherSHA256: manifest.Digest, IssuedAt: now.Unix(), ExpiresAt: now.Add(time.Minute).Unix()}
+	policy := DecodePolicy{Workspace: scope.Workspace, Dataset: scope.Dataset, Sender: scope.Sender, Receiver: scope.Receiver, KeyID: scope.KeyID, MinGeneration: 1, MinKeyEpoch: 1}
+	open := func(context.Context, ObjectManifest) (io.ReadCloser, error) { return os.Open(stage.Name()) }
+	authorize := func(context.Context, StreamGrant) error { return nil }
+	signature, err := SignGrant(signing, grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongPolicy := policy
+	wrongPolicy.Receiver = "not-target"
+	if _, err := index.Publish(ctx, &signing.PublicKey, wrongPolicy, grant, signature, 0, authorize, open); err == nil {
+		t.Fatal("published to unapproved receiver")
+	}
+	wrongFormat := grant
+	wrongFormat.Format = "legacy"
+	if _, err := index.Publish(ctx, &signing.PublicKey, policy, wrongFormat, signature, 0, authorize, open); err == nil {
+		t.Fatal("accepted alternate format")
+	}
+	if changed, err := index.Publish(ctx, &signing.PublicKey, policy, grant, signature, 0, authorize, open); err != nil || !changed {
+		t.Fatalf("publication failed: %v", err)
+	}
+	if changed, err := index.Publish(ctx, &signing.PublicKey, policy, grant, signature, 0, authorize, open); err != nil || changed {
+		t.Fatalf("exact retry advanced: %v", err)
+	}
+	downgrade := grant
+	downgrade.Generation++
+	downgrade.KeyEpoch--
+	lowSig, err := SignGrant(signing, downgrade)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := index.Publish(ctx, &signing.PublicKey, policy, downgrade, lowSig, 1, authorize, open); !errors.Is(err, ErrPublicationConflict) {
+		t.Fatalf("epoch rollback not fenced: %v", err)
+	}
+
 	retrieve := func(expected Scope, m ObjectManifest) (string, error) {
 		f, err := os.Open(stage.Name())
 		if err != nil {

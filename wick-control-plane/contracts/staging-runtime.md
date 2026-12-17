@@ -28,3 +28,19 @@ Before any changes to a live Termux node, verify a private local backup from tha
 device. Record evidence separately for Workerd in a test environment, Workerd on
 Kilo, Cloudflare's real runtime, R2, and native Termux. A working readback from
 the Cloudflare management API does not tick the runtime or device boxes.
+
+## Cloudflare execution smoke without an HTTP route
+
+The separately provisioned synthetic canary can exercise Cloudflare runtime
+features without enabling a public endpoint. Give its handler a fixed expiry
+and an unguessable per-run result key, bind only the canary R2 bucket and its
+own SQLite Durable Object, deploy only that throwaway Worker with public ingress
+and previews disabled, and use a handful of calendar-specific Cron runs. Arm a
+separate cleanup before adding Cron. The handler always returns 404 to HTTP,
+verifies the exact stored synthetic fixture, checks the name and a storage
+readback from its named Durable Object, and records an idempotent result marker
+in the canary bucket. Verify the result nonce, timestamp, and test checks through
+the authenticated management API. Remove just the temporary schedule once
+confirmed, checking that no unrelated schedules were touched. Do not reuse any
+production bucket, route, secret, or actual dataset. This smoke does not authorize
+the control-plane build, invoke the production services, or simulate Termux.
