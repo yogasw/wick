@@ -104,7 +104,11 @@ quota reservation/reconciliation, and operational retention before staging.
 
     node --test wick-control-plane/sync/authority.test.mjs
     node --check wick-control-plane/sync/authority-entrypoint.mjs
+    WORKERD_BIN=/path/to/workerd node wick-control-plane/sync/authority-smoke.mjs
 
 Node's bundled SQLite exercises actual transactions; the adapter test uses a
-local mock R2 binding. These checks do not deploy, verify a live Access
+local mock R2 binding. The loopback Workerd smoke tests real named RPC
+bindings, private SQLite Durable Object storage, verifier capability separation
+and immediate revocation after issuance. It uses a synthetic policy stub and
+ephemeral state. These checks do not deploy, verify a live Access
 application, configure policy issuance, or test real R2 durability or quotas.
