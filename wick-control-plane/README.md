@@ -65,3 +65,29 @@ contract; do not use the table list to construct a full restore.
 No new server routes, runtime defaults, cloud deployments or key migrations
 are included in the preview. Do not retire legacy encryption keys based on an
 inventory or a successful health response.
+
+### Bounded full SQLite capture on an isolated node
+
+`snapshot.CaptureSealed` takes a logical, read-only source capture with
+[SQLite VACUUM INTO](https://www.sqlite.org/lang_vacuum.html). It includes
+committed pages in the source WAL without manually copying or checkpointing
+sidecars. It can change implicit rowids, so it is not a forensic page copy.
+A capture may delay a concurrent checkpoint while its read is active.
+
+Use a dedicated, trusted Linux tmpfs staging root (operator must ensure swap
+is disabled or encrypted). Capture stages plaintext only inside a newly
+created private directory, fails closed on other filesystems, and removes
+staging on success or failure. It will not fall back to disk-backed scratch.
+The caller receives only an encrypted full-scope image. The full capture is
+bounded to 32 MiB at the source preflight and at encoding, and has a 30-second
+database deadline. Growth during capture may hit the staging mount limit;
+size the dedicated tmpfs accordingly. A process kill or system crash may leave
+a private staging directory behind; add validated stale-staging recovery,
+verified swap policy, and an enforced mount quota before unattended runtime
+use. No unbounded or filtered raw export is
+enabled by this path.
+
+The synthetic two-DB acceptance test pins a committed source row in a live
+WAL, seals and signs an image for an isolated receiver, checks SQLite
+integrity, and applies the fixture row through transactional replay twice.
+It does not start a restored Wick instance or use actual account data.
