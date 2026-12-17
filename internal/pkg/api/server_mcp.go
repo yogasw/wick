@@ -21,9 +21,9 @@ import (
 	"github.com/yogasw/wick/internal/connectors"
 	dtconn "github.com/yogasw/wick/internal/connectors/datatables"
 	notesconn "github.com/yogasw/wick/internal/connectors/notes"
-	sourceconn "github.com/yogasw/wick/internal/connectors/source"
 	"github.com/yogasw/wick/internal/connectors/notifications"
 	connplugin "github.com/yogasw/wick/internal/connectors/plugin"
+	sourceconn "github.com/yogasw/wick/internal/connectors/source"
 	ticketconn "github.com/yogasw/wick/internal/connectors/tickets"
 	"github.com/yogasw/wick/internal/connectors/wickmanager"
 	wfconn "github.com/yogasw/wick/internal/connectors/workflow"
@@ -77,7 +77,7 @@ func BuildMCPHandler(version, commit, buildTime string) (*mcp.Handler, context.C
 	}
 	// file_io.* admin settings, read per write so edits apply live.
 	connectors.SetFileSettingLoader(configsSvc.Get)
-	encSvc, err := enc.New(configsSvc.EncryptionKey())
+	encSvc, err := enc.NewForDB(configsSvc.EncryptionKey(), db)
 	if err != nil {
 		log.Fatal().Msgf("enc init: %s", err.Error())
 	}

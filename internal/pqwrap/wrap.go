@@ -12,8 +12,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
+
+	"github.com/yogasw/wick/internal/appname"
 )
 
 const (
@@ -31,14 +34,15 @@ type Protector struct {
 func Load() (Protector, error) { return configured() }
 
 var configured = sync.OnceValues(func() (Protector, error) {
-	return FromFiles(os.Getenv("WICK_PQ_PRIVATE_FILE"), os.Getenv("WICK_PQ_BUNDLE_FILE"))
+	private, bundle := os.Getenv("WICK_PQ_PRIVATE_FILE"), os.Getenv("WICK_PQ_BUNDLE_FILE")
+	if private != "" || bundle != "" {
+		return FromFiles(private, bundle)
+	}
+	return Ensure(filepath.Join(appname.DataDir(), "pq"))
 })
 
 // FromFiles loads a private key and bundle for an isolated store such as a plugin vault.
 func FromFiles(private, bundle string) (Protector, error) {
-	if private == "" && bundle == "" {
-		return Protector{}, nil
-	}
 	if private == "" || bundle == "" {
 		return Protector{}, errors.New("set both WICK_PQ_PRIVATE_FILE and WICK_PQ_BUNDLE_FILE")
 	}

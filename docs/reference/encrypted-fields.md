@@ -14,7 +14,7 @@ The encrypted-fields layer wraps every sensitive value in a `wick_enc_<base64url
 
 ## Token format
 
-The default format is
+Legacy values use this format
 
 ```
 wick_enc_<base64url(nonce ‖ AES-256-GCM(plaintext, nonce, derived_key))>
@@ -165,18 +165,40 @@ Plaintext never lands in the audit log.
 
 DB-stored key lives at `configs.encryption_key` (auto-generated on first boot, regeneratable from `/admin/advanced`). Rotation invalidates every existing `wick_enc_` token — that's by design and acceptable because LLM sessions don't persist tokens long-term.
 
-## Optional post-quantum key protection
+## Post-quantum key protection
 
-Wick can add a second encryption layer to new per-user tokens, secret config
-values and session cookies. The original AES-GCM checks still run. A separate
-Secure Exchange installation can protect its transfer keys in the same way.
-This does not encrypt the entire database, logs, network traffic or chat history.
+New per-user tokens, secret configuration values and session cookies use a
+second encryption layer by default. The original AES-GCM checks still run.
+Secure Exchange protects its transfer keys independently. This does not
+encrypt the whole database, logs, network traffic or chat history.
 
-### Provisioning
+### Automatic setup and upgrade
 
-Use a trusted machine and an empty directory with owner-only access.
-The commands refuse to overwrite existing files. Keep the unencrypted private
-key separate from database backups. On Windows, restrict access with ACLs.
+- On first use Wick creates `pq/private.key`, `pq/public.key` and `pq/bundle`
+  under the app data directory (`WICK_DATA_DIR` or `~/.<app>`). The private key
+  is unencrypted on disk. Keep directory permissions at 0700 and files at
+  0600. On Windows restrict access with ACLs. Keep the keys separate from
+  database backups and persist the directory across container restarts.
+- The HTTP server, stdio MCP and plugin source CLI check a sealed proof in
+  `wick_pq_binding` before using encrypted fields. The first connection needs
+  schema creation privileges. A different key fails the check. If a missing
+  directory was recreated, stop the process and restore the original key set.
+  Never replace a working bundle with a freshly generated one.
+- Upgrade all writers together. For a shared database, provision one key set
+  for every replica to share **before** first boot, or start one process
+  first and securely distribute its files before launching the others.
+  A backup of the original master key alone cannot recover new records.
+- The existing explicit `WICK_ENC_DISABLE` bypass for encrypted fields still
+  applies. It does not disable session or Secure Exchange protection.
+  The plugin uses its own `vault/pq` directory and database binding.
+- Test the upgrade on a database copy. Keep a consistent pre-upgrade snapshot.
+  Plan to retire legacy readers only after rewriting persistent legacy records
+  and expiring or reissuing outstanding tokens. This version keeps those readers.
+
+### Optional manual provisioning
+
+Use a trusted machine and a new protected directory. Skip this step for
+automatic setup. The commands refuse to overwrite existing files.
 
 ```sh
 umask 077
@@ -186,24 +208,19 @@ wick pq bundle public.key bundle
 ```
 
 Only the public key is needed to create a bundle on another machine. Verify
-its fingerprint over a trusted channel first. Authenticate the bundle during
-delivery too. Anyone with the public key can create a different bundle.
-Each invocation generates a **new** deployment key. Never regenerate the
-bundle to restore access.
+the public key and bundle over a trusted channel. Anyone with the public key
+can create a different bundle. Each invocation generates a new deployment key.
 
-Install the private key and original bundle at protected paths readable by
-the service account. Configure all host processes and workers consistently
-before restarting them together. For example, in a service environment:
+To override automatic provisioning, point all host processes at both files
+and restart them together.
 
 ```sh
 export WICK_PQ_PRIVATE_FILE=/etc/wick/keys/private.key
 export WICK_PQ_BUNDLE_FILE=/etc/wick/keys/bundle
 ```
 
-With neither variable set the host uses the original format. Setting just one,
-supplying an unreadable or mismatched pair, or enabling both PQ and
-`WICK_ENC_DISABLE` causes encryption service initialization to fail.
-Restart to reload files. Test on a copy of the database first.
+Setting just one variable, supplying an unreadable or mismatched pair, or
+combining the overrides with `WICK_ENC_DISABLE` fails initialization.
 
 ### Storage and migration
 
@@ -220,7 +237,7 @@ Restart to reload files. Test on a copy of the database first.
   original credentials. Existing records are protected on new encrypted
   writes only. Merely enabling the option does not rewrite existing rows.
   Legacy reads still rely on the original key for authenticity.
-- Old login cookies require a fresh sign-in. Protected cookie values over
+- After upgrade, old login cookies require a fresh sign-in. Protected cookie values over
   4,000 characters are rejected. Check accounts with large tag lists.
 - Back up both files securely **and** preserve all original Wick secrets.
   Losing either file or reverting to an older binary prevents reading

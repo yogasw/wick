@@ -351,7 +351,7 @@ On Termux or a Linux box without `$DISPLAY`, `service install` writes a `<app> a
 ## Post-quantum key provisioning
 
 `<app> pq` provides the same offline key provisioning commands as
-[`wick pq`](./cli#wick-pq). Key generation alone does not enable encryption.
+[`wick pq`](./cli#wick-pq). Wick creates keys automatically on first use unless both key paths are supplied.
 
 ## Config
 

@@ -81,12 +81,8 @@ type Service struct {
 // Service is valid but Disabled() returns true; callers MUST short-
 // circuit on that flag rather than letting empty/zero crypto run.
 func New(masterKeyHex string) (*Service, error) {
-	pq, err := pqwrap.Load()
-	if err != nil {
-		return nil, err
-	}
 	if disabledFromEnv() {
-		if pq.Enabled() {
+		if os.Getenv("WICK_PQ_PRIVATE_FILE") != "" || os.Getenv("WICK_PQ_BUNDLE_FILE") != "" {
 			return nil, errors.New("enc: WICK_ENC_DISABLE conflicts with PQ encryption")
 		}
 		return &Service{disabled: true, keyCache: map[string][]byte{}}, nil
@@ -100,6 +96,10 @@ func New(masterKeyHex string) (*Service, error) {
 	}
 	if len(key) != 32 {
 		return nil, fmt.Errorf("enc: master key must be 32 bytes, got %d", len(key))
+	}
+	pq, err := pqwrap.Load()
+	if err != nil {
+		return nil, err
 	}
 	return &Service{
 		pq:        pq,

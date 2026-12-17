@@ -193,7 +193,7 @@ Exits non-zero if any case fails. Useful in CI to gate workflow edits.
 ### `wick pq`
 
 Use `keygen PRIVATE`, `public PRIVATE PUBLIC` and `bundle PUBLIC BUNDLE`
-to provision [post-quantum key protection](./encrypted-fields#optional-post-quantum-key-protection).
+for manual [key provisioning](./encrypted-fields#post-quantum-key-protection). Wick provisions keys automatically by default.
 These offline commands never overwrite existing keys.
 
 ### `wick doctor [binary]`

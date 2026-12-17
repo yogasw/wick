@@ -478,7 +478,7 @@ func NewServer() *Server {
 	// Disable globally with WICK_ENC_DISABLE=true. We initialise this
 	// before the connectors service so Bootstrap can wire the cipher
 	// in once and Execute is never called without it.
-	encSvc, err := enc.New(configsSvc.EncryptionKey())
+	encSvc, err := enc.NewForDB(configsSvc.EncryptionKey(), db)
 	if err != nil {
 		log.Fatal().Msgf("enc init: %s", err.Error())
 	}

@@ -134,22 +134,14 @@ any custom password. Signed-in browser uploads still support files up to 50 MB.
   five password checks per share per minute per process. Use one web worker
   and rate-limit at the edge. Keep the data on a local filesystem.
 
-## Optional hybrid protection for transfer keys
+## Automatic hybrid protection for transfer keys
 
-Stop both connector and web processes. Use a separate key set from the host.
-From the plugin data directory, with the existing vault present, run:
-
-```sh
-umask 077
-mkdir -m 700 vault/pq
-wick pq keygen vault/pq/private.key
-wick pq public vault/pq/private.key vault/pq/public.key
-wick pq bundle vault/pq/public.key vault/pq/bundle
-```
-
-Both modes must use the same vault. Restart with the updated plugin. Absence
-of the pq directory keeps the original format. An incomplete directory
-blocks opening the store. Back up the private key and bundle securely and
+The updated plugin provisions `vault/pq/private.key`, `vault/pq/public.key`
+and `vault/pq/bundle` on first use. Upgrade connector and web processes
+together. Both modes must use the same persistent vault. The plugin uses
+a separate key from the host and checks a sealed proof in the plugin database
+(`wick_pq_binding`). A partial directory or a mismatched key stops startup.
+Restore the original files if the directory was lost. Back up the private key and bundle securely and
 separately from ordinary database backups. Preserve master.key as well.
 Never regenerate the bundle for existing protected records.
 

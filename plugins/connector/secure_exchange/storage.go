@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"github.com/yogasw/wick/internal/pqstore"
 	"github.com/yogasw/wick/internal/pqwrap"
 )
 
@@ -76,15 +77,7 @@ func masterKey(dir string) (string, error) {
 // Plugin processes have a scrubbed environment. Keep a separate key set
 // in the plugin vault so the plugin never needs the host's private key.
 func vaultProtector(folder string) (pqwrap.Protector, error) {
-	dir := filepath.Join(folder, "pq")
-	st, err := os.Lstat(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return pqwrap.Protector{}, nil
-	}
-	if err != nil || !st.IsDir() || (runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0) {
-		return pqwrap.Protector{}, errors.New("unsafe PQ key directory")
-	}
-	return pqwrap.FromFiles(filepath.Join(dir, "private.key"), filepath.Join(dir, "bundle"))
+	return pqwrap.Ensure(filepath.Join(folder, "pq"))
 }
 
 func openStore(dir string) (*Service, error) {
@@ -127,6 +120,9 @@ func openStore(dir string) (*Service, error) {
 		return nil, err
 	}
 	pool.SetMaxOpenConns(1)
+	if err := pqstore.Bind(db, crypt.pq); err != nil {
+		return nil, errors.Join(err, pool.Close())
+	}
 	if err := db.AutoMigrate(&Exchange{}); err != nil {
 		pool.Close()
 		return nil, err
