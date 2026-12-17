@@ -92,6 +92,20 @@ try {
   const auth=(op,body,seq)=>call(path+'/'+op,body,{authorization:'Bearer '+token,'x-wick-sequence':String(seq)})
   const heartbeats=await Promise.all([auth('heartbeat',{version:'synthetic'},1),auth('heartbeat',{version:'synthetic'},1)])
   assert.deepEqual(heartbeats.map(r=>r.status).sort(),[200,409],JSON.stringify(heartbeats))
+  const keyB = await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify'])
+  const pubB = await crypto.subtle.exportKey('jwk',keyB.publicKey)
+  const fingerprintB = await digest(JSON.stringify({crv:'P-256',kty:'EC',x:pubB.x,y:pubB.y}))
+  const pairB = await owner('/v1/pairings',{label:'receiver fixture',fingerprint:fingerprintB})
+  assert.equal(pairB.status,201)
+  const proofB=encode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keyB.privateKey,
+    enrollmentInput(bind.WORKSPACE_ID,pairB.body.ticket,fingerprintB,platform))))
+  const enrolledB = await call('/v1/enroll',{platform,fingerprint:fingerprintB,ticket:pairB.body.ticket,proof:proofB,publicKey:pubB})
+  assert.equal(enrolledB.status,201)
+  assert.notEqual(enrolledB.body.node.id,node.id)
+  const pathB='/v1/nodes/'+enrolledB.body.node.id
+  const authB=(path,op,body,seq)=>call(path+'/'+op,body,{authorization:'Bearer '+enrolledB.body.token,'x-wick-sequence':String(seq)})
+  assert.equal((await authB(pathB,'heartbeat',{version:'synthetic-b'},1)).status,200)
+  assert.equal((await authB(path,'poll',{},2)).status,401)
   const queued=await owner(path+'/commands',{kind:'connector.pause',connectorId:'obsidian'})
   assert.equal(queued.status,201,JSON.stringify(queued))
   const command=queued.body.command
@@ -102,6 +116,7 @@ try {
   assert.equal((await auth('ack',{commandId:command.id,result:'applied'},4)).status,200)
   assert.equal((await owner(path+'/revoke',{})).status,200)
   assert.equal((await auth('poll',{},5)).status,401)
+  assert.equal((await authB(pathB,'heartbeat',{version:'synthetic-b'},2)).status,200)
   console.log('PASS: Worker HTTP + real Workerd SQLite DO + synthetic Access JWT/JWKS + one-time enrollment + replay gate + scoped signature + idempotent ack + revoke')
 } finally {
   runtime.kill()

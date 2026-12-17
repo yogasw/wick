@@ -1,16 +1,22 @@
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { Miniflare } from "miniflare";
-const main = `
+const main = String.raw`
 import { DurableObject } from "cloudflare:workers";
 import { Approvals } from "./approvals.mjs";
-import { consumeWithSessionProof, sessionTranscript } from "./session-proof.mjs";
+import { consumeWithSessionProof, managementFingerprintToKMS, sessionTranscript } from "./session-proof.mjs";
 export class State extends DurableObject {
   async exercise() {
     const owner = {role:"owner",workspace:"lab",subject:"owner"};
-    const node = {role:"node",workspace:"lab",subject:"node",recipient:"a".repeat(64)};
+    const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true,["sign","verify"]);
+    const { x, y } = await crypto.subtle.exportKey("jwk", keys.publicKey);
+    const jwk = {kty:"EC",crv:"P-256",x,y};
+    const tmp = new Uint8Array(await crypto.subtle.digest("SHA-256",
+      new TextEncoder().encode(JSON.stringify({ crv: "P-256", kty: "EC", x, y }))));
+    const managementDigest = btoa(String.fromCharCode(...tmp)).replace(/=+$/u,"").replace(/\+/gu,"-").replace(/\//gu,"_");
+    const recipient = managementFingerprintToKMS(managementDigest);
+    const node = {role:"node",workspace:"lab",subject:"node",recipient};
     const state = new Approvals("lab",this.ctx.storage);
-    const keys = await crypto.subtle.generateKey("Ed25519",false,["sign","verify"]);
     const sessionPublicKey = crypto.getRandomValues(new Uint8Array(1216));
     const hash = new Uint8Array(await crypto.subtle.digest("SHA-256",sessionPublicKey));
     const session = Array.from(hash,v=>v.toString(16).padStart(2,"0")).join("");
@@ -19,11 +25,12 @@ export class State extends DurableObject {
     const {id} = await state.request(node,fields);
     await state.decide(owner,{...fields,id,node:node.subject,decision:"approved"});
     const binding = {...fields,id};
-    const signature = new Uint8Array(await crypto.subtle.sign("Ed25519",keys.privateKey,sessionTranscript(node,binding)));
+    const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" },keys.privateKey,sessionTranscript(node,binding)));
     const input = {...binding,signature,sessionPublicKey};
-    const bad = await Promise.allSettled([consumeWithSessionProof(state,node,{...input,signature:new Uint8Array(64)},keys.publicKey)]);
+    const bad = await Promise.allSettled([consumeWithSessionProof(state,node,{...input,signature:new Uint8Array(64)},jwk)]);
     const status = (await state.inspect(owner,{id})).status;
-    const calls = await Promise.allSettled(Array.from({length:12},()=>consumeWithSessionProof(state,node,input,keys.publicKey)));
+    const calls = await Promise.allSettled(Array.from({length:12},()=>consumeWithSessionProof(state,node,input,jwk)));
+    if (calls.every(x=>x.status==="rejected")) throw new Error(String(calls[0].reason));
     return {before:status,bad:bad[0].status,consumed:calls.filter(x=>x.status==="fulfilled").length};
   }
 }
@@ -49,3 +56,4 @@ try {
 } finally {
   await mf.dispose();
 }
+

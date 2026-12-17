@@ -1,18 +1,29 @@
-# Local pre-unlock session proof fixture
+# KMS session proof (synthetic contract)
 
-The fixture verifies a signature made by a trusted Ed25519 test key over the
-workspace, node, approval ID, scope, vault recipient, bundle digest and the
-SHA-256 of the exact X-Wing session public key. The proof is checked before
-the one-time approval is consumed. Invalid proof does not burn the approval.
-No endpoint or remote key release uses this helper.
+The proof is a raw 64-byte IEEE P1363 ECDSA P-256/SHA-256 signature
+over UTF-8 JSON array bytes from sessionTranscript. The domain label is
+wick/kms/consume-proof/p256/v2. The signed tuple binds workspace, node,
+approval ID, scope, management recipient fingerprint, bundle digest,
+and the SHA-256 digest of the exact 1216-byte X-Wing public recipient.
 
-The production management enrollment currently uses P-256. This fixture does
-not introduce another enrollment key or treat a key supplied by a request as
-trusted. Any real binding must pin a compatible enrollment key or define a
-separately authorized key rotation/enrollment, verify the current node and
-owner/MFA, and link the grant check to key release. A signed transcript and
-standalone HPKE interop test do not establish that full flow.
+Resolve the public JWK from authenticated management enrollment keyed
+by workspace and node. Never accept the verification key from the
+request. The verifier disallows private material and independently
+matches the enrollment fingerprint (SHA-256 of compact JSON
+with keys in crv, kty, x, y order) against the approved recipient.
+Management stores the RFC 7638 digest as canonical unpadded base64url.
+KMS stores lowercase hex. Convert the verified management digest using
+managementFingerprintToKMS at enrollment, then use only the resulting
+KMS pin for approvals.
+Do not enroll the node into KMS using an unrelated fingerprint.
 
-Run `node --test session-proof.test.mjs` here. With Miniflare 5.20261210.1
-installed locally, `node session-proof.smoke.mjs` also exercises the real
-SQLite Durable Object. Use synthetic keys only.
+Proof checks must succeed before transactional consumption. A returned
+X-Wing public byte array is scoped input for a future reviewed seal
+operation, not decrypted key material. Actual HPKE key import and
+bundle release are not wired here. Remote runtime remains disabled
+without authenticated enrollment lookup, owner MFA and a complete
+release path.
+
+Run node --test session-proof.test.mjs. With Miniflare 5.20261210.1
+installed locally, node session-proof.smoke.mjs exercises SQLite DO
+consumption, rejection and racing replay using synthetic inputs only.
