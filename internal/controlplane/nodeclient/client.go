@@ -103,8 +103,8 @@ type SequenceAllocator interface {
 	Next(ctx context.Context, workspace, nodeID string) (uint64, error)
 }
 
-// Session keeps the one-time-issued bearer in memory. There is deliberately no
-// credential accessor, serialization, logging or resume-from-disk API.
+// Session keeps the one-time-issued bearer in memory. There is no plaintext
+// credential accessor; persistence requires the explicit encrypted envelope.
 type Session struct {
 	client      *Client
 	nodeID      string

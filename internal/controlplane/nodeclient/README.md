@@ -15,13 +15,20 @@ commands, enable remote KMS or upload data.
    and commits it durably before returning. Bind it to the workspace and node
    ID. Keep one active process per enrollment. A failed HTTPS request can have
    reached the server; retries must allocate a fresh sequence.
-4. Call `Session.Heartbeat` using the returned in-memory session. No redirect,
-   bearer persistence or response-derived endpoint is used. Do not serialize
-   secrets or add them to diagnostics.
+4. Call `Session.Heartbeat` using the returned session; redirects and
+   response-derived endpoints are never used. Do not serialize plaintext
+   secrets or include them in diagnostics.
+5. Optional restart path: obtain a dedicated random 256-bit sealing key from
+   a trusted OS key store and use `SealSession` to produce ciphertext. If a
+   runner implements persistence, write it atomically to private local
+   storage excluded from backup/restore/sync. Restore only with an independently
+   pinned origin, workspace, node ID, platform, and device fingerprint via
+   `ResumeSession`. Reuse the original durable counter and verify online
+   before any later operation. Revoke and re-enroll if the counter is lost.
 
-Restart recovery requires an independently reviewed protected credential store
-and durable counter implementation; this package intentionally does not write
-production credentials to disk. A TLS fixture covers the Worker signing
-format, fresh sequence on retry, response bounds, secret-safe errors, and
-redirect refusal. It does not prove internet staging or Cloudflare Access
-deployment.
+The package provides the envelope codec, not a keystore, file provisioning,
+or a restart service. It does not persist the private device key, or prove
+knowledge of it during resume. The Worker still validates the node bearer
+and sequence. A TLS fixture covers enrollment, protected resume, fresh
+sequence on retry, response bounds, secret-safe errors, and redirect
+refusal. It does not prove internet staging or Cloudflare Access deployment.

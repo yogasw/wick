@@ -1,6 +1,7 @@
 package nodeclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -134,7 +135,8 @@ func TestEnrollAndHeartbeatTLS(t *testing.T) {
 	}))
 	defer server.Close()
 	c := testClient(t, server)
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "node-state.db"))
+	sequencePath := filepath.Join(t.TempDir(), "node-state.db")
+	db, err := sql.Open("sqlite", sequencePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,6 +160,28 @@ func TestEnrollAndHeartbeatTLS(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatal("client retried without reserving a new sequence")
+	}
+	wrappingKey := bytes.Repeat([]byte{42}, 32)
+	protected, err := session.SealSession(wrappingKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := SessionIdentity{NodeID: enrolled.ID, Platform: enrolled.Platform, Device: &key.PublicKey}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := sql.Open("sqlite", sequencePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reopened.Close() })
+	resumeSeq, err := NewSQLiteSequences(context.Background(), reopened)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err = c.ResumeSession(wrappingKey, protected, identity, resumeSeq)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if n, err := session.Heartbeat(context.Background(), "1.0.0"); err != nil || n.LastSeen == nil || *n.LastSeen != 2000 {
 		t.Fatalf("heartbeat failed: %v", err)

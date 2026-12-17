@@ -7,12 +7,12 @@ are intentionally opt-in and must not be advertised as a production service.
 | Gate | Implemented here | Evidence still needed |
 |---|---|---|
 | Preview | Read-only SQLite schema, explicit scope selectors, connector config and ACL blockers | Full catalog from supported migrations and a schema drift policy |
-| Pairing / commands | Management Worker, scoped payload protocol, Go enrollment/heartbeat client against TLS fixtures, optional SQLite request counter | Real Access issuer/session and MFA deployment, protected enrollment secrets and resumable session, idempotent command execution and two-device test |
+| Pairing / commands | Management Worker, scoped payload protocol, Go enrollment/heartbeat client against TLS fixtures, optional SQLite request counter | Real Access issuer/session and MFA deployment, OS keystore integration and restart on real node, idempotent command execution and two-device test |
 | KMS | Local compatible provider, isolated approval state, and exact bundle-wire interoperability demonstrated with synthetic keys in Go/local Workerd | Verified binding from management identity to key RPC, session-bound HPKE unwrap, browser/MFA and Worker resource limits, isolated boot/rollback |
-| Credential transfer | Explicit mapping and refresh fencing; named master-encrypted ordinary connector fields rewrapped between synthetic Wick vaults behind dual ACL checks | Verified production ACL and vault resolution, authenticated field/owner/epoch envelope, disabled-first transactional writes, refresh handover and provider revocation |
+| Credential transfer | Explicit mapping and refresh fencing; named master-encrypted fields rewrapped between synthetic Wick vaults, scope-bound envelope and dual ACL checks | Verified production ACL and vault resolution, transfer key distribution and transactional replay/revoke, disabled-first transactional writes, refresh handover and provider revocation |
 | Snapshot | Bounded and streaming SQLite WAL capture, signed receiver grants, transactional outbox/checkpoint; bounded orchestration verified with mock storage and a ciphertext-only SQLite quarantine | Filtered relational export, real grant/manifest adapter, streaming transport and retention; no installed restore, application integrity or runtime wiring verified |
-| Storage | Internal R2 storage boundary when paired with a grant authority | Verified production binding, retention/retry and scoped read/restore test |
-| UI | Dashboard prototype | Connect production API with accurate pending/error states, accessibility review and no fixture success in production |
+| Storage | Internal storage boundary plus a private, static exact-scope Workerd staging adapter | Real dynamic registry policy, manifest CAS binding, verified R2 binding, retention/retry and scoped read/restore test |
+| UI | Dashboard prototype plus opt-in owner read of nodes/audit via existing management API | Real staging ingress and authorization, approval/mutation API, complete UX acceptance |
 
 ## Local request-counter persistence
 
@@ -24,7 +24,11 @@ must fail if it has no local counter. Counters carry no bearer or private key.
 Commit a number before sending its request; a lost response may create a
 gap, not reuse. Do not include this DB in backup/sync or roll it back. If
 counter storage is lost after enrollment, revoke and re-enroll; this branch
-does not yet resume credentials stored in an OS-protected keystore.
+can encrypt its bearer into a caller-managed, scope-bound session envelope.
+This branch does not ship OS keystore or file provisioning. Keep the small
+local wrapping key outside the envelope and backup scope, and verify online
+via heartbeat on every resume; do not assume local decryption means live
+authorization.
 
 ## End-to-end acceptance
 

@@ -22,3 +22,32 @@ enkripsi; pratinjau belum memakai database atau kontrak API Wick.
 
 Aktivasi R2, grant node, persetujuan nyata, restore produksi, dan konfigurasi
 enkripsi belum tersedia di prototipe ini.
+
+## Registry owner read-only staging build
+
+The default is the demo. Build a separate static bundle for the owner UI:
+
+```sh
+VITE_MANAGEMENT_MODE=owner-readonly npm run build
+```
+
+Use the dashboard hostname and ingress configured in
+[the management Worker guide](../worker/README.md). Serve the bundle and route
+`GET /v1/nodes` and `GET /v1/audit` to that Worker on the **same** HTTPS
+origin. Protect the UI and both API paths with the owner Cloudflare Access
+application (MFA). The management Worker still verifies the injected signed
+Access assertion and pinned human subject; the UI does not authenticate a
+user by looking at email, JavaScript configuration, or headers it constructs.
+
+The mode is selected at build time, not by a query parameter; owner mode
+does not fall back to fixtures when denied. The client only sends those two
+same-origin GETs, never follows a background login redirect, and neither
+collects nor persists credentials. Each response is capped at 512 KiB and each
+refresh at 10 seconds. Treat an Access expiry as requiring a
+navigation through the protected dashboard URL before retrying.
+
+Owner mode displays registry metadata and the bounded audit history, not
+live reachability, unlocked state, R2, or sync status. Write actions are
+deliberately absent. Tests exercise the actual Worker handler with synthetic
+RSA-signed Access assertions, plus browser tests with local API responses.
+This does not demonstrate the deployed Cloudflare ingress or MFA flow.

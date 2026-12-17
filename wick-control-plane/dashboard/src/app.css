@@ -138,3 +138,9 @@ nav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent
   .cards, .metrics { gap: 16px; }
   .card { padding: 24px; }
 }
+
+.owner-app .status-bar p { margin-bottom: 0; }
+.owner-app .audit.card { padding-inline-start: 40px; }
+.owner-app .node-identifiers dl { margin-top: 8px; margin-bottom: 0; }
+.owner-app .card small { overflow-wrap: anywhere; }
+.owner-app .status-bar + .callout { margin-top: 8px; }
