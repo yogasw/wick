@@ -15,8 +15,8 @@ func TestSourceAndReceiverTransactions(t *testing.T) {
 	ctx := context.Background()
 	source := fixture(t, "a.db")
 	receiver := fixture(t, "b.db")
-	e := Event{Stream: "lab/all/node-a", Generation: 1, Digest: strings.Repeat("a", 64)}
-	next := Event{Stream: e.Stream, Generation: 2, Digest: strings.Repeat("b", 64)}
+	e := Event{Stream: "lab/all/node-a", Generation: 1, KeyVersion: 1, Digest: strings.Repeat("a", 64)}
+	next := Event{Stream: e.Stream, Generation: 2, KeyVersion: 2, Digest: strings.Repeat("b", 64)}
 	tx, err := source.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -57,14 +57,14 @@ func TestSourceAndReceiverTransactions(t *testing.T) {
 		t.Fatalf("unexpected pending event: %+v %v", got, err)
 	}
 	fail := errors.New("fixture application error")
-	insert := func(tx *sql.Tx) error {
+	insert := func(tx ReplayWriter) error {
 		_, err := tx.ExecContext(ctx, "INSERT INTO counter DEFAULT VALUES")
 		return err
 	}
 	if err := Apply(ctx, receiver, next, 1, insert); !errors.Is(err, ErrGap) {
 		t.Fatal("untrusted bootstrap generation accepted")
 	}
-	if err := Apply(ctx, receiver, e, 1, func(tx *sql.Tx) error {
+	if err := Apply(ctx, receiver, e, 1, func(tx ReplayWriter) error {
 		if err := insert(tx); err != nil {
 			return err
 		}
@@ -80,6 +80,22 @@ func TestSourceAndReceiverTransactions(t *testing.T) {
 	var count int
 	if err := receiver.QueryRowContext(ctx, "SELECT count(*) FROM counter").Scan(&count); err != nil || count != 2 {
 		t.Fatalf("replay or failed import wrote rows: %d %v", count, err)
+	}
+	var seq int
+	var schema, filename string
+	if err := receiver.QueryRowContext(ctx, "PRAGMA database_list").Scan(&seq, &schema, &filename); err != nil {
+		t.Fatal(err)
+	}
+	if err := receiver.Close(); err != nil {
+		t.Fatal(err)
+	}
+	receiver, err = sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer receiver.Close()
+	if err := Apply(ctx, receiver, Event{Stream: next.Stream, Generation: 3, KeyVersion: 1, Digest: next.Digest}, 1, insert); !errors.Is(err, ErrKeyRollback) {
+		t.Fatal("next generation downgraded the durable key version")
 	}
 	altered := next
 	altered.Digest = strings.Repeat("c", 64)
