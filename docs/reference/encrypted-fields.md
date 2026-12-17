@@ -191,6 +191,7 @@ encrypt the whole database, logs, network traffic or chat history.
 - The existing explicit `WICK_ENC_DISABLE` bypass for encrypted fields still
   applies. It does not disable session or Secure Exchange protection.
   The plugin uses its own `vault/pq` directory and database binding.
+  Secure Exchange 0.1.6 supports an explicit shared Core recipient through `--share-pq` in the standard local layout. See the plugin README for backup and migration.
 - Test the upgrade on a database copy. Keep a consistent pre-upgrade snapshot.
   Plan to retire legacy readers only after rewriting persistent legacy records
   and expiring or reissuing outstanding tokens. This version keeps those readers.
