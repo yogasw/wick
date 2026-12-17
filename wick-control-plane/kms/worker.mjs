@@ -1,24 +1,36 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { Approvals, ApprovalError } from "./approvals.mjs";
 
-const operations = new Set(["register", "revoke", "request", "inspect", "decide", "consume"]);
+const ownerOperations = new Set(["register", "revoke", "inspect", "decide"]);
+const nodeOperations = new Set(["request", "consume"]);
 const workspaceID = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/u;
 
-// Bind this named entrypoint only to the private, authenticated gateway.
-// The caller is trusted to construct actor from verified identity and role,
-// never from user-supplied JSON or unverified headers.
-export class ApprovalRPC extends WorkerEntrypoint {
+// Bind the owner and node entrypoints to different trust boundaries. In
+// particular, the node gateway must not be able to invoke OwnerApprovalRPC.
+async function forward(env, operation, actor, input, role) {
+  const allowed = role === "owner" ? ownerOperations : nodeOperations;
+  if (!allowed.has(operation) || typeof actor?.workspace !== "string" ||
+      !workspaceID.test(actor.workspace)) return { error: "invalid_request" };
+  const stub = env.APPROVAL_STATE.get(env.APPROVAL_STATE.idFromName(actor.workspace));
+  return stub.apply(operation, { ...actor, role }, input);
+}
+
+export class OwnerApprovalRPC extends WorkerEntrypoint {
   async apply(operation, actor, input) {
-    if (!operations.has(operation) || typeof actor?.workspace !== "string" ||
-        !workspaceID.test(actor.workspace)) return { error: "invalid_request" };
-    const stub = this.env.APPROVAL_STATE.get(this.env.APPROVAL_STATE.idFromName(actor.workspace));
-    return stub.apply(operation, actor, input);
+    return forward(this.env, operation, actor, input, "owner");
+  }
+}
+
+export class NodeApprovalRPC extends WorkerEntrypoint {
+  async apply(operation, actor, input) {
+    return forward(this.env, operation, actor, input, "node");
   }
 }
 
 export class ApprovalState extends DurableObject {
   async apply(operation, actor, input) {
-    if (!operations.has(operation) || !input || typeof input !== "object" ||
+    const allowed = actor?.role === "owner" ? ownerOperations : nodeOperations;
+    if (!allowed.has(operation) || !input || typeof input !== "object" ||
         this.ctx.id.name !== actor?.workspace) return { error: "invalid_request" };
     const state = new Approvals(this.ctx.id.name, this.ctx.storage);
     try {

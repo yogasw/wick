@@ -10,11 +10,14 @@ Fingerprints are lowercase hex SHA-256 at this boundary. Serialization and
 operational key exchange are deliberately not part of this contract.
 
 Only `GET /v1/capabilities` is implemented as HTTP. KMS state can be reached
-only through the named `ApprovalRPC` entrypoint, intended for a dedicated
-service binding. That caller **must** validate node signatures and the owner's
-Cloudflare Access/MFA session, verify workspace membership, and construct
-`actor` from verified server-side data. Never forward a user-supplied actor
-or role. No authenticated gateway binding is configured here.
+only through the named `OwnerApprovalRPC` and `NodeApprovalRPC` entrypoints.
+Bind them to **distinct** gateways. The owner gateway validates the owner's
+Cloudflare Access/MFA session; the node gateway validates node signatures.
+Both validate workspace membership and construct `actor` from verified
+server-side identities. Never forward user-supplied identities or expose the
+owner binding to the node gateway or manager Worker. RPC sets the role
+from the targeted entrypoint and restricts the operations accordingly.
+No authenticated gateway bindings are configured here.
 
 | Operation | Actor | Inputs |
 |---|---|---|
@@ -25,7 +28,7 @@ or role. No authenticated gateway binding is configured here.
 | `decide` | Owner | Exact request `id`, `node`, `scope`, `bundle`, `recipient`, `session`, `decision` |
 | `consume` | Node | Exact request `id`, `scope`, `bundle`, `recipient`, `session` |
 
-`actor` has `workspace`, `subject`, `role`, and for node requests only,
+`actor` has `workspace`, `subject`, and for node requests only,
 the verified `recipient` fingerprint. Responses are `{result}` or
 `{error}`. The request window is bounded per node and holds at most 32
 unexpired requests, including decisions. Decisions expire at the original
@@ -45,6 +48,8 @@ From the repo root:
 ```sh
 node --test wick-control-plane/kms/approvals.test.mjs
 go test -race ./internal/controlplane/keyprovider/...
+# Optional real local workerd and SQLite-backed Durable Object smoke:
+(cd wick-control-plane/kms && npm install --no-save --no-package-lock miniflare@5.20261210.1 && node worker.smoke.mjs)
 ```
 
 Before deployment: verify gateway identity and revocation end to end, run
