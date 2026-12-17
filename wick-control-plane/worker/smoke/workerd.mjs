@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { once } from 'node:events'
+import { digest, encode, bytes, enrollmentInput, signingInput } from '../src/auth.mjs'
+
+const enc = new TextEncoder()
+const authPair = await crypto.subtle.generateKey({
+  name:'RSASSA-PKCS1-v1_5', modulusLength:2048,publicExponent:Uint8Array.from([1,0,1]),hash:'SHA-256'
+},true,['sign','verify'])
+const authJWK={...await crypto.subtle.exportKey('jwk',authPair.publicKey),kid:'workerd-test'}
+const ec={name:'ECDSA',namedCurve:'P-256'}
+const commander=await crypto.subtle.generateKey(ec,true,['sign','verify'])
+const device=await crypto.subtle.generateKey(ec,true,['sign','verify'])
+const pub=await crypto.subtle.exportKey('jwk',device.publicKey)
+const fingerprint=await digest(JSON.stringify({crv:'P-256',kty:'EC',x:pub.x,y:pub.y}))
+const issuer='https://fixture.cloudflareaccess.com', origin='https://example.test'
+const claims={iss:issuer,sub:'fixture-owner',aud:['test-aud'],type:'app',
+  email:'fixture@example.test',exp:Math.floor(Date.now()/1000)+300}
+const signed=[{alg:'RS256',kid:authJWK.kid},claims].map(v=>encode(enc.encode(JSON.stringify(v)))).join('.')
+const jwt=signed+'.'+encode(new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',authPair.privateKey,enc.encode(signed))))
+const bind={
+  WORKSPACE_ID:'workerd-flow',ACCESS_TEAM_URL:issuer,ACCESS_AUDIENCE:'test-aud',
+  ACCESS_OWNER_SUB:claims.sub,DASHBOARD_ORIGIN:origin,
+  COMMAND_SIGNING_JWK:JSON.stringify(await crypto.subtle.exportKey('jwk',commander.privateKey)),
+}
+const port = Number(process.env.WORKERD_TEST_PORT ?? '18758')
+if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('invalid WORKERD_TEST_PORT')
+const bindings=Object.entries(bind).map(([name,value])=>'(name='+JSON.stringify(name)+',text='+JSON.stringify(value)+')')
+bindings.push('(name="REGISTRY",durableObjectNamespace=(className="Registry"))')
+const config=[
+  'using Workerd=import "/workerd/workerd.capnp";',
+  'const config :Workerd.Config=(',
+  'services=[',
+  '(name="management",worker=(compatibilityDate="2025-03-01",globalOutbound="fixture",',
+  'modules=[' + ['index', 'auth', 'store'].map((m) =>
+    '(name="' + m + '.mjs",esModule=embed "' + m + '.mjs")').join(',') +
+    '],bindings=['+bindings.join(',')+'],',
+  'durableObjectNamespaces=[(className="Registry",uniqueKey="ephemeral-fixture",enableSql=true)],',
+  'durableObjectStorage=(localDisk="state"))),',
+  '(name="fixture",worker=(compatibilityDate="2025-03-01",modules=[(name="jwks.js",esModule=embed "jwks.js")])),',
+  '(name="state",disk=(path="flow-state",writable=true))],',
+  'sockets=[(name="http",address="127.0.0.1:'+port+'",http=(),service="management")]);',
+].join('\n')
+const cwd = await mkdtemp(join(tmpdir(), 'wick-worker-smoke-'))
+await mkdir(join(cwd, 'flow-state'))
+for (const source of ['index.mjs','auth.mjs','store.mjs']) {
+  await copyFile(new URL('../src/' + source, import.meta.url), join(cwd, source))
+}
+await writeFile(join(cwd, 'flow.capnp'), config)
+await writeFile(join(cwd, 'jwks.js'), 'export default {fetch(){return Response.json('+JSON.stringify({keys:[authJWK]})+')}}')
+const runtime = spawn(process.env.WORKERD_BIN ?? 'workerd', ['serve','flow.capnp','config'], { cwd })
+const exit = once(runtime, 'close')
+let output = ''
+const ready = new Promise((resolve) => {
+  const onData = (chunk) => {
+    output += chunk.toString()
+    if (output.includes('Listening on')) resolve()
+  }
+  runtime.stdout.on('data', onData)
+  runtime.stderr.on('data', onData)
+})
+const url = 'http://127.0.0.1:' + port
+async function call(path,body,headers={}) {
+  const res=await fetch(url+path,{method:body===null?'GET':'POST',
+    headers:{'content-type':'application/json',...headers},
+    body:body===null?null:JSON.stringify(body),signal:AbortSignal.timeout(5000)})
+  return {status:res.status, body:await res.json()}
+}
+const owner=(path,body)=>call(path,body,{'cf-access-jwt-assertion':jwt,origin})
+try {
+  let timer
+  try {
+    await Promise.race([ready, exit.then(([code]) => { throw new Error('workerd exited: ' + code + ' ' + output) }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('workerd startup timed out: ' + output)), 5000) })])
+  } finally {
+    clearTimeout(timer)
+  }
+  assert.equal((await call('/v1/nodes', null)).status, 401)
+  const pair=await owner('/v1/pairings',{label:'workerd fixture',fingerprint})
+  assert.equal(pair.status,201)
+  const ticket=pair.body.ticket, platform='linux'
+  const proof=encode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},device.privateKey,
+    enrollmentInput(bind.WORKSPACE_ID,ticket,fingerprint,platform))))
+  const enrollment={platform,fingerprint,ticket,proof,publicKey:pub}
+  const generated = await Promise.all([call('/v1/enroll',enrollment),call('/v1/enroll',enrollment)])
+  assert.deepEqual(generated.map(r=>r.status).sort(),[201,401])
+  const {node,token}=generated.find(r=>r.status===201).body
+  const path='/v1/nodes/'+node.id
+  const auth=(op,body,seq)=>call(path+'/'+op,body,{authorization:'Bearer '+token,'x-wick-sequence':String(seq)})
+  const heartbeats=await Promise.all([auth('heartbeat',{version:'synthetic'},1),auth('heartbeat',{version:'synthetic'},1)])
+  assert.deepEqual(heartbeats.map(r=>r.status).sort(),[200,409],JSON.stringify(heartbeats))
+  const queued=await owner(path+'/commands',{kind:'connector.pause',connectorId:'obsidian'})
+  assert.equal(queued.status,201,JSON.stringify(queued))
+  const command=queued.body.command
+  assert.ok(await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},commander.publicKey,bytes(command.signature),
+    signingInput(command)))
+  assert.deepEqual((await auth('poll',{},2)).body.commands,[command])
+  assert.equal((await auth('ack',{commandId:command.id,result:'applied'},3)).status,200)
+  assert.equal((await auth('ack',{commandId:command.id,result:'applied'},4)).status,200)
+  assert.equal((await owner(path+'/revoke',{})).status,200)
+  assert.equal((await auth('poll',{},5)).status,401)
+  console.log('PASS: Worker HTTP + real Workerd SQLite DO + synthetic Access JWT/JWKS + one-time enrollment + replay gate + scoped signature + idempotent ack + revoke')
+} finally {
+  runtime.kill()
+  await exit.catch(() => {})
+  await rm(cwd, { recursive: true, force: true })
+}

@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "test:workerd": "node smoke/workerd.mjs"
   },
   "engines": {
     "node": ">=22"

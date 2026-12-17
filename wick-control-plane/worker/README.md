@@ -9,8 +9,17 @@ Run Node 22.13+ (the SQLite transaction tests use Node's bundled SQLite):
 
     npm test
 
-The tests exercise real SQLite transactions through a local adapter and check
-the handler, not the Cloudflare deployment. No route, Worker, dashboard,
+The unit tests exercise SQLite transactions through a local adapter and check
+the handler. With a local Workerd binary, also run the HTTP acceptance test:
+
+    WORKERD_BIN=/path/to/workerd npm run test:workerd
+
+The acceptance fixture creates ephemeral synthetic Access RSA keys, a mock
+JWKS service, device and command signing keys, and a disk-backed SQLite
+Durable Object. It tests concurrent pairing and heartbeat replay, signed
+command delivery, acknowledgement retry and revocation. The test only listens
+on loopback; WORKERD_TEST_PORT overrides the default 18758. It does not contact
+Cloudflare, real identity providers or production. No route, Worker, dashboard,
 policy or node client is deployed by this package.
 
 ## Bindings and trust
