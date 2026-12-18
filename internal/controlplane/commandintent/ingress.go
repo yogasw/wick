@@ -10,7 +10,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -45,11 +44,8 @@ type ApprovalIngress struct {
 // NewApprovalIngress creates an opt-in handler. It never mounts a route,
 // provisions an Access app or enrollment, or dispatches the proposal.
 func NewApprovalIngress(signer *ReceiptAuthority, trust ApprovalAccessTrust, proposals OwnerActionResolver) (*ApprovalIngress, error) {
-	u, err := url.Parse(trust.Issuer)
 	if signer == nil || signer.approval == nil || proposals == nil || trust.ResolvePinnedKey == nil ||
-		err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
-		u.Port() != "" || !strings.HasSuffix(u.Host, ".cloudflareaccess.com") || u.Host == ".cloudflareaccess.com" ||
-		u.Host != strings.ToLower(u.Host) || len(u.Host) > 253 || len(trust.Audience) < 16 || !ownerRE.MatchString(trust.Audience) ||
+		!validAccessIssuer(trust.Issuer) || len(trust.Audience) < 16 || !ownerRE.MatchString(trust.Audience) ||
 		trust.MaxAge < 15*time.Second || trust.MaxAge > 15*time.Minute {
 		return nil, ErrDenied
 	}
