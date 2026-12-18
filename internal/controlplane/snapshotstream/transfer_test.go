@@ -85,13 +85,43 @@ func TestIsolatedStreamingTransferAboveAdapterLimit(t *testing.T) {
 	now := time.Now()
 	grant := StreamGrant{Format: manifest.Format, Scope: scope, Generation: 1, KeyEpoch: 2, CipherBytes: manifest.CipherBytes,
 		CipherSHA256: manifest.Digest, IssuedAt: now.Unix(), ExpiresAt: now.Add(time.Minute).Unix()}
+	grant.StorageRef = ImmutableStorageRef(grant)
 	policy := DecodePolicy{Workspace: scope.Workspace, Dataset: scope.Dataset, Sender: scope.Sender, Receiver: scope.Receiver, KeyID: scope.KeyID, MinGeneration: 1, MinKeyEpoch: 1}
-	open := func(context.Context, ObjectManifest) (io.ReadCloser, error) { return os.Open(stage.Name()) }
+	open := func(_ context.Context, got ObjectManifest) (io.ReadCloser, error) {
+		if got.StorageRef != grant.StorageRef {
+			return nil, errors.New("untrusted immutable reference")
+		}
+		return os.Open(stage.Name())
+	}
 	authorize := func(context.Context, StreamGrant) error { return nil }
 	signature, err := SignGrant(signing, grant)
 	if err != nil {
 		t.Fatal(err)
 	}
+	stagedGrant := grant
+	stagedGrant.StorageRef = "wick-snapshot-stream-stage/v2/lab/source/target/attempt"
+	if _, err := SignGrant(signing, stagedGrant); err == nil {
+		t.Fatal("attempt reference accepted for signing")
+	}
+	mustNotOpen := func(context.Context, ObjectManifest) (io.ReadCloser, error) {
+		t.Fatal("unsafe grant reached object storage")
+		return nil, nil
+	}
+	if _, err := index.Publish(ctx, &signing.PublicKey, policy, stagedGrant, signature, 0, authorize, mustNotOpen); err == nil {
+		t.Fatal("ephemeral attempt referenced by publication")
+	}
+	wrongGeneration := grant
+	wrongGeneration.ExpectedGeneration = 2
+	if _, err := index.Publish(ctx, &signing.PublicKey, policy, wrongGeneration, signature, 2, authorize, mustNotOpen); err == nil {
+		t.Fatal("mismatched signed generation reached publication")
+	}
+	differentImmutable := grant
+	differentImmutable.CipherSHA256 = strings.Repeat("f", 64)
+	differentImmutable.StorageRef = ImmutableStorageRef(differentImmutable)
+	if _, err := index.Publish(ctx, &signing.PublicKey, policy, differentImmutable, signature, 0, authorize, mustNotOpen); err == nil {
+		t.Fatal("substituted immutable reference reached publication")
+	}
+
 	wrongPolicy := policy
 	wrongPolicy.Receiver = "not-target"
 	if _, err := index.Publish(ctx, &signing.PublicKey, wrongPolicy, grant, signature, 0, authorize, open); err == nil {
@@ -109,13 +139,21 @@ func TestIsolatedStreamingTransferAboveAdapterLimit(t *testing.T) {
 		t.Fatalf("exact retry advanced: %v", err)
 	}
 	downgrade := grant
+	downgrade.ExpectedGeneration = downgrade.Generation
 	downgrade.Generation++
 	downgrade.KeyEpoch--
+	downgrade.StorageRef = ImmutableStorageRef(downgrade)
 	lowSig, err := SignGrant(signing, downgrade)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := index.Publish(ctx, &signing.PublicKey, policy, downgrade, lowSig, 1, authorize, open); !errors.Is(err, ErrPublicationConflict) {
+	openDowngrade := func(_ context.Context, got ObjectManifest) (io.ReadCloser, error) {
+		if got.StorageRef != downgrade.StorageRef {
+			return nil, errors.New("unexpected downgrade reference")
+		}
+		return os.Open(stage.Name())
+	}
+	if _, err := index.Publish(ctx, &signing.PublicKey, policy, downgrade, lowSig, 1, authorize, openDowngrade); !errors.Is(err, ErrPublicationConflict) {
 		t.Fatalf("epoch rollback not fenced: %v", err)
 	}
 

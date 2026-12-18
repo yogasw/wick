@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -18,14 +20,16 @@ const streamGrantLifetime = 15 * time.Minute
 // StreamGrant signs the exact ciphertext and version of the streaming format.
 // It is intentionally incompatible with the bounded snapshot manifest.
 type StreamGrant struct {
-	Format       string `json:"format"`
-	Scope        Scope  `json:"scope"`
-	Generation   uint64 `json:"generation"`
-	KeyEpoch     uint32 `json:"key_epoch"`
-	CipherBytes  int64  `json:"cipher_bytes"`
-	CipherSHA256 string `json:"cipher_sha256"`
-	IssuedAt     int64  `json:"issued_at_unix"`
-	ExpiresAt    int64  `json:"expires_at_unix"`
+	Format             string `json:"format"`
+	StorageRef         string `json:"storage_ref"`
+	ExpectedGeneration uint64 `json:"expected_generation"`
+	Scope              Scope  `json:"scope"`
+	Generation         uint64 `json:"generation"`
+	KeyEpoch           uint32 `json:"key_epoch"`
+	CipherBytes        int64  `json:"cipher_bytes"`
+	CipherSHA256       string `json:"cipher_sha256"`
+	IssuedAt           int64  `json:"issued_at_unix"`
+	ExpiresAt          int64  `json:"expires_at_unix"`
 }
 
 // DecodePolicy must be obtained from trusted current authorization state, not
@@ -40,6 +44,15 @@ type DecodePolicy struct {
 	MinKeyEpoch   uint32
 }
 
+// ImmutableStorageRef is the canonical committed namespace, separate
+// from all multipart attempt keys. The trusted publisher must promote to
+// verified immutable storage; deriving a name does not promote an object.
+func ImmutableStorageRef(grant StreamGrant) string {
+	s := grant.Scope
+	return strings.Join([]string{"wick-snapshot-stream-immutable", "v2", s.Workspace, s.Dataset, s.Sender, s.Receiver,
+		strconv.FormatUint(grant.Generation, 10), strconv.FormatUint(uint64(grant.KeyEpoch), 10), grant.CipherSHA256}, "/")
+}
+
 func digestGrant(grant StreamGrant) ([32]byte, error) {
 	s := grant.Scope
 	for _, field := range []string{s.Workspace, s.Sender, s.Receiver, s.SnapshotID, s.Dataset, s.KeyID} {
@@ -47,7 +60,8 @@ func digestGrant(grant StreamGrant) ([32]byte, error) {
 			return [32]byte{}, errors.New("invalid streaming grant scope")
 		}
 	}
-	if grant.Format != Format || grant.Generation == 0 || grant.Generation > (1<<53)-1 || grant.KeyEpoch == 0 || s.PlainBytes <= 0 ||
+	if grant.Format != Format || grant.StorageRef != ImmutableStorageRef(grant) || grant.Generation == 0 ||
+		grant.ExpectedGeneration != grant.Generation-1 || grant.Generation > (1<<53)-1 || grant.KeyEpoch == 0 || s.PlainBytes <= 0 ||
 		s.PlainBytes > MaxSnapshotBytes || grant.CipherBytes <= s.PlainBytes ||
 		grant.CipherBytes > s.PlainBytes+s.PlainBytes/50+1024 ||
 		grant.IssuedAt <= 0 || grant.ExpiresAt <= grant.IssuedAt ||
@@ -62,7 +76,7 @@ func digestGrant(grant StreamGrant) ([32]byte, error) {
 	if err != nil {
 		return [32]byte{}, err
 	}
-	return sha256.Sum256(append([]byte("wick/snapshot-stream-grant/v2\x00"), b...)), nil
+	return sha256.Sum256(append([]byte("wick/snapshot-stream-grant/v3\x00"), b...)), nil
 }
 
 func SignGrant(authority *ecdsa.PrivateKey, grant StreamGrant) ([]byte, error) {
@@ -108,6 +122,6 @@ func (c *Codec) DecodeApprovedToStaging(
 	if err := verifyGrant(now, authority, policy, grant, signature); err != nil {
 		return "", err
 	}
-	m := ObjectManifest{Format: grant.Format, Scope: grant.Scope, CipherBytes: grant.CipherBytes, Digest: grant.CipherSHA256}
+	m := ObjectManifest{StorageRef: grant.StorageRef, Format: grant.Format, Scope: grant.Scope, CipherBytes: grant.CipherBytes, Digest: grant.CipherSHA256}
 	return c.RetrieveObject(ctx, stagingDir, src, grant.Scope, m)
 }

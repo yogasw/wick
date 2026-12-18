@@ -13,6 +13,8 @@ import (
 // ObjectManifest is immutable storage metadata, not a grant. A trusted layer
 // must sign it together with workspace policy and issuer/replay generation.
 type ObjectManifest struct {
+	// StorageRef is populated only by the publication grant, not staging.
+	StorageRef  string
 	Format      string
 	Scope       Scope
 	CipherBytes int64

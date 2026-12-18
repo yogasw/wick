@@ -17,7 +17,7 @@ var ErrPublicationConflict = errors.New("streaming publication checkpoint confli
 // not distributed atomic authorization: an eventual activation must recheck.
 type PublicationAuthority func(context.Context, StreamGrant) error
 
-// OpenImmutable resolves the exact digest in trusted immutable storage.
+// OpenImmutable resolves the exact signed StorageRef and digest in trusted immutable storage.
 // It must honor cancellation and enforce transport time/size limits.
 type OpenImmutable func(context.Context, ObjectManifest) (io.ReadCloser, error)
 
@@ -42,7 +42,7 @@ func OpenPublicationIndex(ctx context.Context, db *sql.DB) (*PublicationIndex, e
 func (p *PublicationIndex) Publish(ctx context.Context, signingKey *ecdsa.PublicKey, policy DecodePolicy,
 	grant StreamGrant, signature []byte, expected uint64, authorize PublicationAuthority, open OpenImmutable) (bool, error) {
 	if p == nil || p.db == nil || authorize == nil || open == nil ||
-		grant.Generation == 0 || expected != grant.Generation-1 {
+		grant.Generation == 0 || expected != grant.ExpectedGeneration {
 		return false, ErrPublicationConflict
 	}
 	if err := verifyGrant(time.Now(), signingKey, policy, grant, signature); err != nil {
@@ -51,7 +51,7 @@ func (p *PublicationIndex) Publish(ctx context.Context, signingKey *ecdsa.Public
 	if err := authorize(ctx, grant); err != nil {
 		return false, err
 	}
-	manifest := ObjectManifest{Format: grant.Format, Scope: grant.Scope, CipherBytes: grant.CipherBytes, Digest: grant.CipherSHA256}
+	manifest := ObjectManifest{StorageRef: grant.StorageRef, Format: grant.Format, Scope: grant.Scope, CipherBytes: grant.CipherBytes, Digest: grant.CipherSHA256}
 	reader, err := open(ctx, manifest)
 	if err != nil {
 		return false, err
