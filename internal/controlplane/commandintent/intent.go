@@ -128,6 +128,12 @@ func Open(ctx context.Context, db *sql.DB, cfg Config) (*Authority, error) {
 		) STRICT`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS main.wick_cp_intent_claim_once
 			ON wick_cp_intents(action_hash) WHERE claimed IS NOT NULL`,
+		`CREATE TABLE IF NOT EXISTS main.wick_cp_signed_intent_receipts (
+			id TEXT PRIMARY KEY NOT NULL,
+			action_hash TEXT NOT NULL CHECK(length(action_hash)=64),
+			claimed INTEGER NOT NULL, expires INTEGER NOT NULL CHECK(expires>claimed),
+			signature BLOB NOT NULL CHECK(length(signature)=64)
+		) STRICT`,
 	} {
 		if _, err = tx.ExecContext(ctx, ddl); err != nil {
 			return nil, err
@@ -196,11 +202,19 @@ func (a *Authority) connection(ctx context.Context) (*sql.Conn, error) {
 }
 
 func (a *Authority) digest(owner Owner, action Action, at int64) ([32]byte, error) {
+	if owner != a.cfg.Owner || action.Workspace != a.cfg.Workspace {
+		return [32]byte{}, ErrDenied
+	}
+	return digestAction(owner, action, at)
+}
+
+func digestAction(owner Owner, action Action, at int64) ([32]byte, error) {
 	invalid := !idRE.MatchString(action.Node) || !uuidRE.MatchString(action.ID) || !idRE.MatchString(action.Connector) ||
+		!idRE.MatchString(action.Workspace) || !ownerRE.MatchString(owner.Account) || !ownerRE.MatchString(owner.Subject) ||
 		action.Order < 1 || action.Order > maxOrder || action.IssuedAt < 1 || action.IssuedAt > maxTimestampMS ||
 		action.ExpiresAt < 1 || action.ExpiresAt > maxTimestampMS || action.IssuedAt > at+clockSkewMS ||
 		action.ExpiresAt <= at || action.ExpiresAt <= action.IssuedAt || action.ExpiresAt-action.IssuedAt > commandTTLMS
-	if invalid || owner != a.cfg.Owner || action.Workspace != a.cfg.Workspace {
+	if invalid {
 		return [32]byte{}, ErrDenied
 	}
 	var revision any
@@ -274,6 +288,9 @@ func (a *Authority) Issue(ctx context.Context, owner Owner, action Action) (Chal
 		(claimed IS NULL AND expires<=?) OR (claimed IS NOT NULL AND action_expires<=?)`, current, current); err != nil {
 		return Challenge{}, err
 	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM main.wick_cp_signed_intent_receipts WHERE expires<=?`, current); err != nil {
+		return Challenge{}, err
+	}
 	var count int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM main.wick_cp_intents`).Scan(&count); err != nil {
 		return Challenge{}, err
@@ -302,6 +319,12 @@ func (a *Authority) Issue(ctx context.Context, owner Owner, action Action) (Chal
 // Consume verifies the registered ES256 assertion and atomically claims the
 // matching challenge and advances the credential counter when supported.
 func (a *Authority) Consume(ctx context.Context, owner Owner, action Action, id string, assertion Assertion) (Claim, error) {
+	return a.consume(ctx, owner, action, id, assertion, nil)
+}
+
+// persist is internal only. It may add output to this transaction after all
+// approval checks, but may not perform external effects.
+func (a *Authority) consume(ctx context.Context, owner Owner, action Action, id string, assertion Assertion, persist func(context.Context, *sql.Tx, Claim) error) (Claim, error) {
 	if a == nil || !canonicalLength(id, 16) {
 		return Claim{}, ErrDenied
 	}
@@ -352,6 +375,12 @@ func (a *Authority) Consume(ctx context.Context, owner Owner, action Action, id 
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return Claim{}, ErrDenied
 	}
+	claim := Claim{ID: id, ActionDigest: hex.EncodeToString(actionHash[:]), Owner: owner, ClaimedAt: at}
+	if persist != nil {
+		if err := persist(ctx, tx, claim); err != nil {
+			return Claim{}, err
+		}
+	}
 	check := a.now().UnixMilli()
 	if check < current || check >= expires {
 		return Claim{}, ErrDenied
@@ -359,7 +388,7 @@ func (a *Authority) Consume(ctx context.Context, owner Owner, action Action, id 
 	if err = tx.Commit(); err != nil {
 		return Claim{}, err
 	}
-	return Claim{ID: id, ActionDigest: hex.EncodeToString(actionHash[:]), Owner: owner, ClaimedAt: at}, nil
+	return claim, nil
 }
 
 func canonicalLength(value string, n int) bool {

@@ -39,3 +39,22 @@ expired, unknown, cross-node, duplicate-in-batch, or otherwise invalid
 proposals. It does not apply, acknowledge, or deduplicate commands across
 polls and restarts. An eventual executor needs a durable replay fence and
 a policy/permission check immediately before applying any change.
+
+## Owner-bound dispatch (isolated SQLite only)
+
+`OpenOwnerTransactionalDispatch` pins the expected owner and independent
+receipt verification key alongside an already pinned mailbox key. Callers
+must obtain the receipt from the separately authenticated approval authority.
+The legacy opt-in guard refuses to run on an owner-pinned node database.
+The owner-bound guard verifies the exact action before accepting a receipt,
+then commits consumption, local effect, order and ACK outcome together.
+An exact retry returns its prior outcome without a second local effect.
+A failure in a local mutation rolls the receipt consumption back. Keep the
+approval and node DBs outside restore/sync, and never reuse lineage identities
+or copy a protected DB to duplicate nodes. Protect the local clock and DB.
+
+This is not connected to the Wick runner, connector side effects, or remote
+unlock. The local policy authorization callback remains mandatory. Provisioned
+owner authentication, passkey enrollment, current entitlement/revocation,
+receipt delivery over the independent trusted path, and any external effect
+still require separate integration and end-to-end tests before enabling it.

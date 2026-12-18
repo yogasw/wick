@@ -66,3 +66,21 @@ SQLite pin row also stores a last observed time for successful operations;
 an older wall-clock observation fails closed instead of reviving a previously
 expired intent. Trusted storage, clock provisioning and independent owner
 authentication remain required.
+
+## Isolated durable approval receipt
+
+The opt-in `ReceiptAuthority` signs a short-lived domain-separated receipt
+only inside the same transaction as verified WebAuthn claim and signature
+counter. No output is returned until commit; a lost response can be read
+back only for the authenticated owner, exact action and still-valid ID.
+Provision a distinct receipt signing key on the independent approval host
+and pin its public key at the receiver out of band. The signing key cannot
+be replaced through the existing authority database. Use trusted clocks and
+keep the authority database out of snapshots and rollback paths.
+
+A valid receipt is not an execution authorization on its own. There is no
+production endpoint, provisioned passkey registry, node-eligibility wiring,
+key rotation, revocation channel, or dispatcher integration here. A future
+receiver must recheck current owner/local policy and consume a pinned,
+action-matching receipt with the local effect in the same transaction. Do
+not use the public-field `Claim` or any caller-supplied key as proof.

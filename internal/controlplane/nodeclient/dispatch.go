@@ -55,6 +55,15 @@ func OpenTransactionalDispatch(ctx context.Context, db *sql.DB, pinned *ecdsa.Pu
 			digest BLOB NOT NULL CHECK(length(digest)=32),
 			outcome TEXT NOT NULL CHECK(outcome IN ('applied','rejected')),
 			PRIMARY KEY(workspace,node,command)) STRICT, WITHOUT ROWID`,
+		`CREATE TABLE IF NOT EXISTS main.wick_cp_owner_dispatch_pin (
+			workspace TEXT NOT NULL, node TEXT NOT NULL,
+			pin BLOB NOT NULL CHECK(length(pin)=32),
+			last_time INTEGER NOT NULL CHECK(last_time>=0),
+			PRIMARY KEY(workspace,node)) STRICT, WITHOUT ROWID`,
+		`CREATE TABLE IF NOT EXISTS main.wick_cp_spent_owner_receipts (
+			workspace TEXT NOT NULL, node TEXT NOT NULL, receipt TEXT NOT NULL,
+			digest BLOB NOT NULL CHECK(length(digest)=32),
+			PRIMARY KEY(workspace,node,receipt)) STRICT, WITHOUT ROWID`,
 	} {
 		if _, err = tx.ExecContext(ctx, ddl); err != nil {
 			return nil, err
@@ -78,16 +87,22 @@ func OpenTransactionalDispatch(ctx context.Context, db *sql.DB, pinned *ecdsa.Pu
 // exact retry can discover the committed receipt without redoing the effect.
 func (d *TransactionalDispatch) Commit(ctx context.Context, cmd Command,
 	authorize, effect func(context.Context, *sql.Tx, Command) error) (DispatchResult, error) {
+	return d.commit(ctx, cmd, nil, authorize, effect)
+}
+
+func (d *TransactionalDispatch) commit(ctx context.Context, cmd Command, approval *dispatchIntent,
+	authorize, effect func(context.Context, *sql.Tx, Command) error) (DispatchResult, error) {
 	if d == nil || authorize == nil || effect == nil {
 		return DispatchResult{}, errCommand
 	}
 	// Snapshot caller-owned revision; the verification, receipt and callback
 	// must agree even if the original object is subsequently reused.
-	if cmd.Revision != nil {
-		revision := *cmd.Revision
-		cmd.Revision = &revision
+	cmd = copyDispatchCommand(cmd)
+	valid := func() bool {
+		now := d.now()
+		return verifyCommand(d.key, cmd, d.workspace, d.node, now.UnixMilli()) &&
+			(approval == nil || approval.verify(now, cmd) == nil)
 	}
-	valid := func() bool { return verifyCommand(d.key, cmd, d.workspace, d.node, d.now().UnixMilli()) }
 	if !valid() {
 		return DispatchResult{}, errCommand
 	}
@@ -113,6 +128,16 @@ func (d *TransactionalDispatch) Commit(ctx context.Context, cmd Command,
 	if !valid() {
 		return DispatchResult{}, errCommand
 	}
+	var pinned []byte
+	var lastTime int64
+	pinErr := tx.QueryRowContext(ctx, `SELECT pin,last_time FROM main.wick_cp_owner_dispatch_pin WHERE workspace=? AND node=?`,
+		d.workspace, d.node).Scan(&pinned, &lastTime)
+	if pinErr != nil && !errors.Is(pinErr, sql.ErrNoRows) {
+		return DispatchResult{}, pinErr
+	}
+	if approval == nil && pinErr == nil || approval != nil && (pinErr != nil || string(pinned) != string(approval.pin[:]) || d.now().UnixMilli() < lastTime) {
+		return DispatchResult{}, errCommand
+	}
 	var existing []byte
 	var result DispatchResult
 	err = tx.QueryRowContext(ctx, `SELECT digest,outcome FROM main.wick_cp_command_receipt WHERE workspace=? AND node=? AND command=?`, d.workspace, d.node, cmd.ID).
@@ -121,6 +146,13 @@ func (d *TransactionalDispatch) Commit(ctx context.Context, cmd Command,
 		if len(existing) != len(digest) || string(existing) != string(digest[:]) {
 			return DispatchResult{}, errCommand
 		}
+		if approval != nil {
+			var spent []byte
+			if err := tx.QueryRowContext(ctx, `SELECT digest FROM main.wick_cp_spent_owner_receipts
+				WHERE workspace=? AND node=? AND receipt=?`, d.workspace, d.node, approval.receipt.ID).Scan(&spent); err != nil || string(spent) != string(digest[:]) {
+				return DispatchResult{}, errCommand
+			}
+		}
 		// No new effect or write on an exact replay.
 		result.Repeated = true
 		return result, nil
@@ -128,19 +160,25 @@ func (d *TransactionalDispatch) Commit(ctx context.Context, cmd Command,
 	if !errors.Is(err, sql.ErrNoRows) {
 		return DispatchResult{}, err
 	}
+	if approval != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO main.wick_cp_spent_owner_receipts VALUES(?,?,?,?)`,
+			d.workspace, d.node, approval.receipt.ID, digest[:]); err != nil {
+			return DispatchResult{}, errCommand
+		}
+	}
 	var high int64
 	if err = tx.QueryRowContext(ctx, `SELECT applied_order FROM main.wick_cp_command_order WHERE workspace=? AND node=? AND connector=?`, d.workspace, d.node, cmd.ConnectorID).Scan(&high); err != nil {
 		return DispatchResult{}, err
 	}
 	result.Outcome = "rejected"
 	if cmd.Order > high {
-		if err = authorize(ctx, tx, cmd); err != nil {
+		if err = authorize(ctx, tx, copyDispatchCommand(cmd)); err != nil {
 			return DispatchResult{}, err
 		}
 		if !valid() {
 			return DispatchResult{}, errCommand
 		}
-		if err = effect(ctx, tx, cmd); err != nil {
+		if err = effect(ctx, tx, copyDispatchCommand(cmd)); err != nil {
 			return DispatchResult{}, err
 		}
 		result.Outcome = "applied"
@@ -151,6 +189,16 @@ func (d *TransactionalDispatch) Commit(ctx context.Context, cmd Command,
 	if !valid() {
 		return DispatchResult{}, errCommand
 	}
+	if approval != nil {
+		at := d.now().UnixMilli()
+		if at < lastTime || at >= cmd.ExpiresAt {
+			return DispatchResult{}, errCommand
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE main.wick_cp_owner_dispatch_pin SET last_time=? WHERE workspace=? AND node=?`,
+			at, d.workspace, d.node); err != nil {
+			return DispatchResult{}, err
+		}
+	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO main.wick_cp_command_receipt VALUES(?,?,?,?,?)`, d.workspace, d.node, cmd.ID, digest[:], result.Outcome); err != nil {
 		return DispatchResult{}, err
 	}
@@ -158,4 +206,12 @@ func (d *TransactionalDispatch) Commit(ctx context.Context, cmd Command,
 		return DispatchResult{}, err
 	}
 	return result, nil
+}
+
+func copyDispatchCommand(cmd Command) Command {
+	if cmd.Revision != nil {
+		revision := *cmd.Revision
+		cmd.Revision = &revision
+	}
+	return cmd
 }
