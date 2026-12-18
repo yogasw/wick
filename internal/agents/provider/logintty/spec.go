@@ -20,14 +20,14 @@ import (
 // interactive login flow for one provider type, and whether that type
 // supports TTY login at all.
 //
-// extraArgs is the instance's configured ExtraArgs, forwarded when the
-// login runs the main REPL so the instance's flags shape the spawn.
-func LoginCommand(t provider.Type, extraArgs []string) ([]string, bool) {
+// extraArgs is kept in the API for callers, but REPL flags are not
+// forwarded to the providers' dedicated authentication subcommands.
+func LoginCommand(t provider.Type, _ []string) ([]string, bool) {
 	switch t {
 	case provider.TypeClaude:
-		return claudeLoginCommand(extraArgs), true
+		// Auth is a subcommand; REPL flags are intentionally not forwarded.
+		return claudeLoginCommand(), true
 	case provider.TypeCodex:
-		// extraArgs are deliberately dropped — see codexLoginCommand.
 		return codexLoginCommand(), true
 	case provider.TypeOMP, provider.TypeOpencode:
 		// Supported; the real argv needs the instance (profile / choice)

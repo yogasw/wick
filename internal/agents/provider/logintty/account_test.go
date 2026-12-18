@@ -33,6 +33,7 @@ func TestConfigDirEnvOverrideWins(t *testing.T) {
 }
 
 func TestConfigDirDefaultsToHome(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -47,6 +48,59 @@ func TestConfigDirDefaultsToHome(t *testing.T) {
 	}
 	if got := ConfigDir(provider.TypeWick, nil); got != "" {
 		t.Fatalf("wick dir = %q, want empty", got)
+	}
+}
+
+func TestClaudeConfigDirMatchesEffectiveEnvironment(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	inherited := filepath.Join(home, "inherited")
+	t.Setenv("CLAUDE_CONFIG_DIR", inherited)
+	a := filepath.Join(home, "profile-a")
+	b := filepath.Join(home, "profile-b")
+	for _, tc := range []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{"inherited", nil, inherited},
+		{"instance overrides daemon", []string{"CLAUDE_CONFIG_DIR=" + a}, a},
+		{"last wins", []string{"CLAUDE_CONFIG_DIR=" + a, "CLAUDE_CONFIG_DIR=" + b}, b},
+		{"explicit empty", []string{"CLAUDE_CONFIG_DIR=" + a, "CLAUDE_CONFIG_DIR="}, filepath.Join(home, ".claude")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ConfigDir(provider.TypeClaude, tc.env); got != tc.want {
+				t.Fatalf("config dir = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestClaudeAccountMetadataDoesNotFallBackForIsolatedProfiles(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	writeFile(t, filepath.Join(home, ".claude.json"),
+		`{"oauthAccount":{"emailAddress":"default@example.com","organizationName":"default org"}}`)
+	defaultDir := filepath.Join(home, ".claude")
+	profileDir := filepath.Join(home, "profile-b")
+	for _, dir := range []string{defaultDir, profileDir} {
+		writeFile(t, filepath.Join(dir, ".credentials.json"), `{"claudeAiOauth":{"accessToken":"test-token"}}`)
+	}
+	main := ReadAccount(provider.TypeClaude, nil)
+	if !main.Connected || main.Email != "default@example.com" || main.Org != "default org" {
+		t.Fatalf("default account = %+v", main)
+	}
+	for _, dir := range []string{profileDir, filepath.Join(home, "not-logged-in")} {
+		acc := ReadAccount(provider.TypeClaude, []string{"CLAUDE_CONFIG_DIR=" + dir})
+		if acc.Email != "" || acc.Org != "" || claudeAccountEmail(dir) != "" {
+			t.Fatalf("isolated profile inherited another identity: %+v", acc)
+		}
+		if acc.Connected != (dir == profileDir) {
+			t.Fatalf("incorrect credential status for %s: %+v", dir, acc)
+		}
 	}
 }
 

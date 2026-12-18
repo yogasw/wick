@@ -90,7 +90,7 @@ Expanded, it shows:
 
 ### Reconnect button
 
-**Reconnect** launches the instance's binary with its configured Extra Args plus `/login` — the same slash-command the CLI's own REPL uses — inside a wick-owned PTY, and opens a terminal modal (xterm.js over a websocket) to complete the flow:
+**Reconnect** launches the instance's binary's dedicated login command inside a wick-owned PTY and opens a terminal modal (xterm.js over a websocket) to complete the flow. Claude uses `claude auth login` instead of starting a project REPL with `/login`, so reconnect does not need to trust the shared working directory or load its project hooks just to authenticate:
 
 - The most recently detected `https://` login link in the raw output is shown as its own row with **Copy** and **Open** actions, so you don't have to find and select it inside the terminal yourself.
 - wick also watches the output for known success/failure phrases (e.g. "logged in as", "invalid authorization code") and shows a one-line **Success** / **Failed** banner with a timestamp; the raw terminal is always there too if a phrase isn't recognized.
@@ -110,18 +110,18 @@ The two wired types reach the same place by different routes, because their CLIs
 
 | | `claude` | `codex` |
 |---|---|---|
-| argv | instance ExtraArgs + `/login` | `login --device-auth` — ExtraArgs dropped |
+| argv | `auth login` — ExtraArgs dropped | `login --device-auth` — ExtraArgs dropped |
 | What you get | an OAuth link | a link (`auth.openai.com/codex/device`) **plus a one-time code**, valid 15 minutes |
 | What you do | open the link, paste the returned code into the modal's **authorization code** field | open the link, type the code shown in the terminal into the page |
 | Browser suppression | needed — `LoginEnv` spoofs `$BROWSER` + SSH markers so the CLI prints the link instead of opening a tab on the wick host | not needed — device auth never opens a browser or binds a callback |
 
 Why codex uses device auth: its default login binds a callback on `localhost:1455` and waits for the browser to hit it. On a wick host nobody is sitting at that browser, so the flow never completes. The device-code flow polls OpenAI instead, which survives the user being somewhere else entirely.
 
-Why codex drops ExtraArgs: `/login` is a prompt to the same claude REPL those flags configure, but `codex login` is a **subcommand** with its own flag set (`-c`, `--enable`/`--disable`, `--with-api-key`, `--device-auth`). Passing it a REPL flag like `--model` makes the arg parser reject the whole argv, and the spawn would die before printing anything to act on.
+Both login commands are dedicated subcommands and omit the instance's REPL ExtraArgs (for example, `--model` and `--permission-mode`). The CLI still applies its own authentication and managed settings. Claude requires a version supporting `auth login`; update an older CLI before reconnecting, and follow the CLI's instructions if a managed sign-in policy requires `/login` in a trusted project.
 
 The one-time code is shown in the live terminal, not lifted into its own row like the link — the modal's terminal is fully rendered underneath, so it is readable there.
 
-The instance's `Env` is passed into the login spawn, so an instance carrying `CODEX_HOME=/home/you/.codex_work` writes its credentials into **that** home. This is how one host holds several codex accounts at once: one instance per home, each logged in separately, each reporting its own account and usage.
+The instance's `Env` is passed into the login spawn. Use distinct absolute `CLAUDE_CONFIG_DIR` or `CODEX_HOME` paths to keep logins separate without changing the shared working directory. Claude's instance setting overrides an inherited daemon value (the last entry wins), and account and usage probes use the same selection. For a custom Claude config directory, email and organization come only from that profile's metadata; missing metadata is not filled from the primary account's `~/.claude.json`. The default `~/.claude` store retains the home-root metadata fallback.
 
 #### Creating the home
 

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"io"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -257,6 +258,60 @@ func TestExitRunsAccountProbe(t *testing.T) {
 	fr := collect(t, ch, func(f Frame) bool { return f.T == "state" && f.State == StateExited })
 	if fr.Account == nil || !fr.Account.Connected || fr.Account.Email != "dev@abc.com" {
 		t.Fatalf("exit frame account = %+v", fr.Account)
+	}
+}
+
+func TestClaudeReconnectKeepsTwoProfilesSeparate(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "daemon-profile"))
+	profiles := []struct {
+		name, email string
+	}{
+		{"profile-a", "a@example.com"},
+		{"profile-b", "b@example.com"},
+	}
+	var procs []*fakeProc
+	var dirs []string
+	m := newManagerWith(func(bin string, args, env []string, cols, rows int) (runner, error) {
+		if !slices.Equal(args, []string{"auth", "login"}) {
+			t.Fatalf("login argv = %v, want auth login without REPL flags", args)
+		}
+		dirs = append(dirs, claudeConfigDir(env))
+		proc := newFakeProc()
+		procs = append(procs, proc)
+		t.Cleanup(proc.finish)
+		return proc, nil
+	}, nil)
+	channels := make([]chan Frame, len(profiles))
+	for i, profile := range profiles {
+		dir := filepath.Join(home, profile.name)
+		writeFile(t, filepath.Join(dir, ".credentials.json"), `{"claudeAiOauth":{"accessToken":"test-token"}}`)
+		writeFile(t, filepath.Join(dir, ".claude.json"), `{"oauthAccount":{"emailAddress":"`+profile.email+`"}}`)
+		ins := provider.Instance{
+			Type:      provider.TypeClaude,
+			Name:      profile.name,
+			Env:       []string{"CLAUDE_CONFIG_DIR=" + dir},
+			ExtraArgs: []string{"--permission-mode", "plan"},
+		}
+		s, err := m.Start(ins, "claude")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dirs[i] != dir {
+			t.Fatalf("%s spawned with %q, want %q", profile.name, dirs[i], dir)
+		}
+		channels[i] = make(chan Frame, 64)
+		s.Attach(channels[i])
+		t.Cleanup(func() { s.Detach(channels[i]) })
+	}
+	for i, profile := range profiles {
+		procs[i].finish()
+		fr := collect(t, channels[i], func(f Frame) bool { return f.T == "state" && f.Account != nil })
+		if fr.Account == nil || !fr.Account.Connected || fr.Account.Email != profile.email {
+			t.Fatalf("%s account = %+v", profile.name, fr.Account)
+		}
 	}
 }
 

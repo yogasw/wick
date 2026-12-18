@@ -22,6 +22,8 @@ Four things, in order of how often you touch them:
 
 The folder is the agent's world. Whatever is in the project folder — files you put there, files the agent writes via Bash — is what it can see.
 
+Reconnect a Claude provider from **Providers → instance → Connection**. It uses `claude auth login` with the instance's environment, not a project REPL or its Extra Args. Multiple profiles can share a working directory; give each a distinct absolute `CLAUDE_CONFIG_DIR` to keep credentials and displayed account metadata separate. Update older Claude CLIs that do not support the auth subcommand. Never trust an unfamiliar project's hooks just to log in.
+
 ## Projects: managed vs custom
 
 - **Managed** — wick creates an empty folder under `~/.<app>/agents/projects/<id>/files/` and deletes it when the project is deleted.

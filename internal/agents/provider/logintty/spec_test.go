@@ -8,12 +8,12 @@ import (
 	"github.com/yogasw/wick/internal/agents/provider"
 )
 
-func TestLoginCommandClaudeAppendsSlashLoginAfterExtraArgs(t *testing.T) {
+func TestLoginCommandClaudeUsesAuthSubcommandWithoutREPLArgs(t *testing.T) {
 	args, ok := LoginCommand(provider.TypeClaude, []string{"--permission-mode", "plan"})
 	if !ok {
 		t.Fatal("claude must support tty login")
 	}
-	want := []string{"--permission-mode", "plan", "/login"}
+	want := []string{"auth", "login"}
 	if !reflect.DeepEqual(args, want) {
 		t.Fatalf("args = %v, want %v", args, want)
 	}

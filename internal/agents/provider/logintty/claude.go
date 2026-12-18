@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/yogasw/wick/internal/pkg/envscrub"
 )
 
 // anthropicAPIBase is the OAuth API host the usage probe talks to.
@@ -27,15 +29,16 @@ var anthropicAPIBase = "https://api.anthropic.com"
 // spawn `claude --version`.
 const claudeUsageUserAgent = "claude-cli/2.1.301 (external, cli)"
 
-// claudeLoginCommand builds the claude argv: instance flags first,
-// /login as the positional prompt — the REPL executes it and prints
-// the OAuth link.
-func claudeLoginCommand(extraArgs []string) []string {
-	return append(append([]string{}, extraArgs...), "/login")
+// claudeLoginCommand uses the dedicated authentication subcommand, not
+// the REPL. A REPL starts in the host's workspace and can prompt to trust
+// its project settings and hooks before /login runs. REPL ExtraArgs do
+// not belong to the auth subcommand.
+func claudeLoginCommand() []string {
+	return []string{"auth", "login"}
 }
 
 // claudeLoginEnv stops claude from opening a browser tab on the wick
-// host during /login — wick parses the link and the user opens it
+// host during login — wick parses the link and the user opens it
 // where they want.
 //
 // The CLI's open-url path is: settings.browser ?? $BROWSER, else the
@@ -54,10 +57,17 @@ func claudeLoginEnv() []string {
 	}
 }
 
-// claudeConfigDir honours the instance's CLAUDE_CONFIG_DIR, falling
-// back to ~/.claude.
+// claudeConfigDir resolves the same CLAUDE_CONFIG_DIR as the login
+// subprocess: inherited (scrubbed) environment, then instance overrides,
+// with the last entry winning. An empty final value selects ~/.claude.
 func claudeConfigDir(env []string) string {
-	if dir := envValue(env, "CLAUDE_CONFIG_DIR"); dir != "" {
+	dir := ""
+	for _, kv := range append(envscrub.ScrubOSEnv(), env...) {
+		if value, ok := strings.CutPrefix(kv, "CLAUDE_CONFIG_DIR="); ok {
+			dir = value
+		}
+	}
+	if dir != "" {
 		return dir
 	}
 	home, err := os.UserHomeDir()
@@ -187,29 +197,34 @@ func readClaudeUsage(env []string) ([]UsageWindow, error) {
 	return windows, nil
 }
 
-// claudeAccountEmail reads the logged-in email for ONE credential dir,
-// without the home-directory fallback readClaudeAccount uses.
-//
-// That fallback is right for display (the default instance keeps its
-// .claude.json at ~/.claude.json, outside the dir) but wrong for
-// identity: every dir lacking a local .claude.json would resolve to the
-// home account and two unrelated logins would be merged into one probe.
-// So the home file counts only for the dir it actually belongs to.
-func claudeAccountEmail(dir string) string {
-	var cfg struct {
-		OauthAccount struct {
-			EmailAddress string `json:"emailAddress"`
-		} `json:"oauthAccount"`
+// claudeAccountMetadata reads identity from the selected configuration
+// directory. The default store alone may keep .claude.json in the home
+// root; a separate profile with missing metadata must never show the
+// primary account's email or organization.
+func claudeAccountMetadata(dir string) (email, org string) {
+	candidates := []string{filepath.Join(dir, ".claude.json")}
+	if home, err := os.UserHomeDir(); err == nil && filepath.Clean(dir) == filepath.Join(home, ".claude") {
+		candidates = append(candidates, filepath.Join(home, ".claude.json"))
 	}
-	if readJSON(filepath.Join(dir, ".claude.json"), &cfg) && cfg.OauthAccount.EmailAddress != "" {
-		return cfg.OauthAccount.EmailAddress
-	}
-	if home, err := os.UserHomeDir(); err == nil && dir == filepath.Join(home, ".claude") {
-		if readJSON(filepath.Join(home, ".claude.json"), &cfg) {
-			return cfg.OauthAccount.EmailAddress
+	for _, path := range candidates {
+		var cfg struct {
+			OauthAccount struct {
+				EmailAddress     string `json:"emailAddress"`
+				OrganizationName string `json:"organizationName"`
+			} `json:"oauthAccount"`
+		}
+		if readJSON(path, &cfg) && cfg.OauthAccount.EmailAddress != "" {
+			return cfg.OauthAccount.EmailAddress, cfg.OauthAccount.OrganizationName
 		}
 	}
-	return ""
+	return "", ""
+}
+
+// claudeAccountEmail is also used as the account identity for deduplicating
+// usage probes, so it must obey the same profile isolation as the display.
+func claudeAccountEmail(dir string) string {
+	email, _ := claudeAccountMetadata(dir)
+	return email
 }
 
 // claudeUsageIdentity keys the usage probe on the ACCOUNT rather than
@@ -255,24 +270,6 @@ func readClaudeAccount(dir string) Account {
 			acc.ExpiresAt = time.UnixMilli(creds.ClaudeAiOauth.ExpiresAt)
 		}
 	}
-	var cfg struct {
-		OauthAccount struct {
-			EmailAddress     string `json:"emailAddress"`
-			OrganizationName string `json:"organizationName"`
-		} `json:"oauthAccount"`
-	}
-	// .claude.json sits inside CLAUDE_CONFIG_DIR when the override is
-	// set, and at ~/.claude.json (home root, NOT ~/.claude/) by default.
-	candidates := []string{filepath.Join(dir, ".claude.json")}
-	if home, err := os.UserHomeDir(); err == nil {
-		candidates = append(candidates, filepath.Join(home, ".claude.json"))
-	}
-	for _, p := range candidates {
-		if readJSON(p, &cfg) && cfg.OauthAccount.EmailAddress != "" {
-			acc.Email = cfg.OauthAccount.EmailAddress
-			acc.Org = cfg.OauthAccount.OrganizationName
-			break
-		}
-	}
+	acc.Email, acc.Org = claudeAccountMetadata(dir)
 	return acc
 }

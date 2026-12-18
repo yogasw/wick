@@ -19,9 +19,8 @@ import (
 // can relay: the parser lifts the link out of the stream, and the code
 // is read off the live terminal.
 //
-// The instance's ExtraArgs are NOT forwarded. Unlike claude, where
-// /login is a prompt to the same REPL the flags configure, `codex login`
-// is a subcommand with its own flag set (-c, --enable/--disable,
+// The instance's ExtraArgs are NOT forwarded. Like `claude auth login`,
+// `codex login` is a subcommand with its own flag set (-c, --enable/--disable,
 // --with-api-key, --with-access-token, --device-auth). A REPL flag such
 // as --model or --sandbox is rejected by the arg parser, and the spawn
 // would die before printing anything for the user to act on.
