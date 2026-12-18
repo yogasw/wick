@@ -242,6 +242,19 @@
         <article class="card"><h2>Obsidian (demo)</h2><dl class="facts"><div><dt>Aktual</dt><dd>Siap di Kilo</dd></div><div><dt>Tujuan</dt><dd>Baca saja di Termux</dd></div></dl></article>
         <article class="card"><h2>Workspace (demo)</h2><dl class="facts"><div><dt>Aktual</dt><dd>Menunggu unlock</dd></div><div><dt>Tujuan</dt><dd>Kilo saja</dd></div></dl></article>
       </section>
+      <section class="card section" aria-labelledby="demo-reauthorization">
+        <h2 id="demo-reauthorization">Perlu otorisasi ulang (demo)</h2>
+        <p>Permintaan refresh akun demo kedaluwarsa. Token lama mungkin sudah diganti oleh provider; percobaan lama tetap terkunci.</p>
+        <details>
+          <summary>Lihat langkah pemulihan untuk pemilik</summary>
+          <ol>
+            <li>Pastikan akun dan provider yang akan disambungkan ulang benar.</li>
+            <li>Hubungkan ulang akun dari pengaturan connector Wick. Jangan masukkan token di dashboard ini.</li>
+            <li>Tunggu konfirmasi provider dan Wick sebelum memakai akun lagi. Percobaan lama tidak diaktifkan kembali.</li>
+          </ol>
+          <p>Demo ini tidak menghubungi provider, mengubah credential, atau melakukan retry otomatis.</p>
+        </details>
+      </section>
 
     {:else if page === 'backup'}
       <section class="card section">
@@ -278,3 +291,4 @@
     </div></details>
   </nav>
 </div>
+
