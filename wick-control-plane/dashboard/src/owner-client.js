@@ -1,0 +1,178 @@
+const MAX_RECORDS = 200;
+const MAX_RESPONSE_BYTES = 512 * 1024;
+const REQUEST_TIMEOUT_MS = 10_000;
+const MAX_DATE = 8_640_000_000_000_000;
+const identifier = /^[a-zA-Z0-9_-]{1,64}$/;
+const fingerprint = /^[a-zA-Z0-9_-]{43}$/;
+const display = (value, size) => typeof value === 'string' && value.length <= size && Boolean(value.trim()) && !/[\x00-\x1f\x7f]/.test(value);
+const time = (value) => Number.isSafeInteger(value) && value >= 0 && value <= MAX_DATE;
+const nullableTime = (value) => value === null || time(value);
+const isIdentifier = (value) => typeof value === 'string' && identifier.test(value);
+const platforms = new Set(['linux', 'android', 'darwin', 'windows']);
+const operations = new Set([
+  'pairing.created', 'node.enrolled', 'node.revoked', 'node.revocation_complete', 'command.queued',
+  'command.applied', 'command.rejected', 'command.failed',
+]);
+
+export class OwnerReadError extends Error {
+  constructor(code) {
+    super(code);
+    this.name = 'OwnerReadError';
+    this.code = code;
+  }
+}
+
+function nodeRecord(raw) {
+  const { id, label, platform, fingerprint: fp, createdAt, lastSeen, revokedAt, version } = raw ?? {};
+  if (!isIdentifier(id) || !display(label, 80) || !platforms.has(platform) ||
+      typeof fp !== 'string' || !fingerprint.test(fp) || !time(createdAt) ||
+      !nullableTime(lastSeen) || !nullableTime(revokedAt) ||
+      (version !== null && !display(version, 80))) {
+    throw new OwnerReadError('invalid_response');
+  }
+  return { id, label, platform, fingerprint: fp, createdAt, lastSeen, revokedAt, version };
+}
+
+function eventRecord(raw) {
+  const { operation, target, reference, at } = raw ?? {};
+  if (!operations.has(operation) || (target !== null && !isIdentifier(target)) ||
+      (reference !== null && !isIdentifier(reference)) || !time(at)) {
+    throw new OwnerReadError('invalid_response');
+  }
+  return { operation, target, reference, at };
+}
+
+async function parseResponse(response, signal) {
+  const advertised = response.headers.get('content-length');
+  if ((advertised !== null && Number(advertised) > MAX_RESPONSE_BYTES) || !response.body) {
+    void response.body?.cancel().catch(() => {});
+    throw new OwnerReadError('invalid_response');
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const abort = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', abort, { once: true });
+  let bytes = 0;
+  let payload = '';
+  try {
+    for (;;) {
+      if (signal.aborted) throw new OwnerReadError('unavailable');
+      const { value, done } = await reader.read();
+      if (signal.aborted) throw new OwnerReadError('unavailable');
+      if (done) return JSON.parse(payload + decoder.decode());
+      bytes += value.byteLength;
+      if (bytes > MAX_RESPONSE_BYTES) throw new OwnerReadError('invalid_response');
+      payload += decoder.decode(value, { stream: true });
+    }
+  } catch (error) {
+    abort();
+    if (signal.aborted) throw new OwnerReadError('unavailable');
+    if (error instanceof OwnerReadError) throw error;
+    throw new OwnerReadError('invalid_response');
+  } finally {
+    signal.removeEventListener('abort', abort);
+    reader.releaseLock();
+  }
+}
+
+export async function requestJSON(path, signal, request, write = false) {
+  let response;
+  try {
+    // Access is the upstream identity gate. The UI never issues, inspects,
+    // synthesizes, or stores an assertion, API key, or bearer token.
+    response = await request(path, {
+      method: write ? 'POST' : 'GET',
+      mode: 'same-origin',
+      credentials: 'same-origin',
+      redirect: 'manual',
+      cache: 'no-store',
+      headers: write
+        ? { Accept: 'application/json', 'Content-Type': 'application/json' }
+        : { Accept: 'application/json' },
+      ...(write ? { body: '{}' } : {}),
+      signal,
+    });
+  } catch {
+    throw new OwnerReadError('unavailable');
+  }
+  if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400) ||
+      response.status === 401 || response.status === 403) {
+    throw new OwnerReadError('access_required');
+  }
+  if (write && response.status === 404) throw new OwnerReadError('node_unavailable');
+  if (!response.ok && !(write && response.status === 503)) throw new OwnerReadError('unavailable');
+  if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    throw new OwnerReadError('invalid_response');
+  }
+  const parsed = await parseResponse(response, signal);
+  if (response.status === 503 && parsed?.propagation !== 'pending') throw new OwnerReadError('unavailable');
+  return parsed;
+}
+
+async function readList(path, key, normalize, signal, request) {
+  const body = await requestJSON(path, signal, request);
+  if (!Array.isArray(body?.[key]) || body[key].length > MAX_RECORDS) {
+    throw new OwnerReadError('invalid_response');
+  }
+  return body[key].map(normalize);
+}
+
+export async function withRequestTimeout(signal, action) {
+  const requestController = new AbortController();
+  const relayAbort = () => requestController.abort();
+  signal?.addEventListener('abort', relayAbort, { once: true });
+  if (signal?.aborted) relayAbort();
+  const timer = setTimeout(relayAbort, REQUEST_TIMEOUT_MS);
+  try {
+    return await action(requestController.signal);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', relayAbort);
+    requestController.abort();
+  }
+}
+
+export async function loadOwnerOverview({ signal, request = fetch } = {}) {
+  // Fixed relative paths keep requests inside the explicitly configured
+  // ingress origin. Do not add configurable cross-origin URL parameters.
+  const [overview, events] = await withRequestTimeout(signal, (active) => Promise.all([
+    requestJSON('/v1/nodes', active, request),
+    readList('/v1/audit', 'events', eventRecord, active, request),
+  ]));
+  if (!Array.isArray(overview?.nodes) || overview.nodes.length > MAX_RECORDS) throw new OwnerReadError('invalid_response');
+  const nodes = overview.nodes.map(nodeRecord);
+  const pending = overview.pendingRevocations ?? 0;
+  if (!Number.isSafeInteger(pending) || pending < 0 || pending > 1000) throw new OwnerReadError('invalid_response');
+  if (new Set(nodes.map(({ id }) => id)).size !== nodes.length) {
+    throw new OwnerReadError('invalid_response');
+  }
+  return { nodes, events, ...(pending ? {pendingRevocations:pending} : {}) };
+}
+
+export async function revokeOwnerNode(nodeId, { signal, request = fetch } = {}) {
+  if (!isIdentifier(nodeId)) throw new OwnerReadError('invalid_node');
+  const body = await withRequestTimeout(signal, (active) =>
+    requestJSON('/v1/nodes/' + nodeId + '/revoke', active, request, true));
+  return revocationRecord(body, nodeId, false);
+}
+
+function revocationRecord(body, nodeId, allowActive) {
+  const node = nodeRecord(body?.node);
+  const propagation = body?.propagation ?? 'local_only';
+  const pending = body?.pending ?? [];
+  if (node.id !== nodeId || !['active','local_only','pending','complete'].includes(propagation) ||
+      (propagation === 'active' ? !allowActive || node.revokedAt !== null : node.revokedAt === null) ||
+      !Array.isArray(pending) || pending.length > 2 || new Set(pending).size !== pending.length ||
+      pending.some((target) => !['snapshot','kms'].includes(target)) ||
+      ((propagation === 'pending') !== (pending.length > 0))) {
+    throw new OwnerReadError('invalid_response');
+  }
+  return {...node, propagation, pending};
+}
+
+export async function readOwnerRevocation(nodeId, {signal, request = fetch} = {}) {
+  if (!isIdentifier(nodeId)) throw new OwnerReadError('invalid_node');
+  const body = await withRequestTimeout(signal, (active) =>
+    requestJSON('/v1/nodes/' + nodeId + '/revocation', active, request));
+  return revocationRecord(body, nodeId, true);
+}
