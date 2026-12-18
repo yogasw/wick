@@ -26,11 +26,20 @@ func TestDecodeApprovedRejectsSubstitutedCiphertextAndStaleGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// TMPDIR need not be a memory filesystem (for example, on Kilo).
+	// Keep the real restore precondition in this positive-path test.
 	root := t.TempDir()
-	stage, err := os.MkdirTemp(root, "private-")
+	if checkTransferScratch(root) != nil {
+		root = "/dev/shm"
+	}
+	if checkTransferScratch(root) != nil {
+		t.Skip("verified tmpfs required for approved restore")
+	}
+	stage, err := os.MkdirTemp(root, "wick-approved-restore-")
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.RemoveAll(stage) })
 	ctx := context.Background()
 	now := time.Unix(1797500000, 0)
 	data := bytes.Repeat([]byte{7}, 12000)
