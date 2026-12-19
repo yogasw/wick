@@ -31,8 +31,9 @@ on:
   repository_dispatch:
     types: [core-released]
   # Manual escape hatch: rebuild one plugin — or ALL of them (leave name empty
-  # or "all"). Combine with force=true to re-release versions whose tag already
-  # exists: the build re-runs against the current BUILD_TARGETS_PLUGINS set and
+  # or "all"). force defaults on for a named plugin; the separate force_all
+  # defaults off and is the only override for the all selection. A forced run
+  # re-releases versions whose tag already exists: the build re-runs against the current BUILD_TARGETS_PLUGINS set and
   # the zips REPLACE the assets on the existing "<name>/v<ver>" release (same
   # tag, same release — softprops overwrites same-name assets and adds new
   # ones). That's how you backfill a new os/arch across every released plugin
@@ -48,7 +49,12 @@ on:
         required: false
         default: auto
       force:
-        description: 'Re-release even if the <name>/v<version> tag exists (rebuild + replace zips on the existing release)'
+        description: 'Re-release a named plugin even if its tag already exists (ignored for all)'
+        required: false
+        type: boolean
+        default: true
+      force_all:
+        description: 'Explicitly re-release every plugin when name is all'
         required: false
         type: boolean
         default: false
@@ -95,6 +101,7 @@ jobs:
       any: ${{ steps.set.outputs.any }}
       full_test: ${{ steps.set.outputs.full_test }}
       catalog_only: ${{ steps.set.outputs.catalog_only }}
+      force: ${{ steps.set.outputs.force }}
     steps:
       - uses: actions/checkout@v4
 
@@ -106,6 +113,7 @@ jobs:
           PLUGIN_NAME: ${{ inputs.name }}
           PLUGIN_KIND: ${{ inputs.kind }}
           FORCE: ${{ inputs.force }}
+          FORCE_ALL: ${{ inputs.force_all }}
           CATALOG_ONLY: ${{ inputs.catalog_only }}
           CORE_VERSION: ${{ github.event.client_payload.version }}
         run: bash ../scripts/ci/select-release-plugins.sh
@@ -193,7 +201,7 @@ jobs:
       # build + release so re-running the PR on synchronize doesn't duplicate it.
       # Bump the plugin's VERSION to cut a new release.
       #
-      # EXCEPTION: a manual workflow_dispatch with force=true bypasses the gate.
+      # EXCEPTION: an effective manual force/force_all bypasses the gate.
       # The build then re-runs against the current BUILD_TARGETS_PLUGINS set and
       # the Release step targets the SAME existing tag — softprops replaces the
       # same-name zips and adds zips for any new os/arch. The tag keeps pointing
@@ -203,7 +211,7 @@ jobs:
         id: ver
         shell: bash
         env:
-          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
+          FORCE: ${{ needs.detect.outputs.force }}
           PLUGIN_KIND: ${{ matrix.kind }}
           PLUGIN_NAME: ${{ matrix.name }}
         run: |
@@ -217,7 +225,7 @@ jobs:
           tags=$(git ls-remote --tags origin "refs/tags/$tag")
           if [ "$FORCE" != "true" ] && [ -n "$tags" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "tag $tag already exists — skipping (re-run with force=true to re-release)"
+            echo "tag $tag already exists — skipping (enable force for one plugin or force_all for all to re-release)"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi

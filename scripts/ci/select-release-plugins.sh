@@ -11,16 +11,24 @@ fail() {
 event="${EVENT:-repository_dispatch}"
 name="${PLUGIN_NAME:-all}"
 kind="${PLUGIN_KIND:-auto}"
-force="${FORCE:-false}"
+force_single="${FORCE:-true}"
+force_all="${FORCE_ALL:-false}"
+force=false
 catalog_only="${CATALOG_ONLY:-false}"
 entries='[]'
 full_test=false
 kinds=(connector tool job service)
 tags=
 
+# Default checked force is only for named manual builds. Bulk and automatic
+# releases are never implicitly forced.
+if [[ "$event" == workflow_dispatch && "$catalog_only" != true ]]; then
+  if [[ "$name" == all ]]; then force="$force_all"; else force="$force_single"; fi
+fi
+
 if [[ "$catalog_only" == true ]]; then
-  [[ "$event" == workflow_dispatch && "$name" == all && "$force" != true ]] \
-    || fail "catalog_only cannot be combined with a named plugin or force=true."
+  [[ "$event" == workflow_dispatch && "$name" == all && "$force_all" != true ]] \
+    || fail "catalog_only cannot be combined with a named plugin or force_all=true."
 else
   add_plugin() {
     local category=$1 plugin=$2 path version tag
@@ -37,7 +45,7 @@ else
         tags_loaded=true
       fi
       if awk -v ref="$tag" '$2 == ref { found=1 } END { exit !found }' <<<"$tags"; then
-        printf 'Skip %s v%s: release tag already exists. Use force=true to refresh assets.\n' "$path" "$version"
+        printf 'Skip %s v%s: release tag already exists. Enable force for one plugin or force_all for all to refresh assets.\n' "$path" "$version"
         return 0
       fi
     fi
@@ -85,5 +93,6 @@ if [[ "$entries" != '[]' ]]; then any=true; fi
   printf 'any=%s\n' "$any"
   printf 'full_test=%s\n' "$full_test"
   printf 'catalog_only=%s\n' "$catalog_only"
+  printf 'force=%s\n' "$force"
 } >> "$GITHUB_OUTPUT"
 printf 'Selected plugin matrix: %s\n' "$entries"
