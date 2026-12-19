@@ -2,20 +2,21 @@ package main
 
 import (
 	"context"
-	"github.com/a-h/templ"
-	"github.com/yogasw/wick/pkg/safeexec"
-	"github.com/yogasw/wick/pkg/tool"
 	"html/template"
 	"io"
 	"net/http"
 	"net/url"
 	"runtime"
 	"strings"
+	"time"
+
+	"github.com/a-h/templ"
+	"github.com/yogasw/wick/pkg/safeexec"
+	"github.com/yogasw/wick/pkg/tool"
 )
 
 type dashboardConfig struct {
 	TunnelID           string `json:"tunnel_id"`
-	MCPURL             string `json:"mcp_url"`
 	AuthMode           string `json:"auth_mode"`
 	RuntimeKeySet      bool   `json:"runtime_key_set"`
 	CloudflareTokenSet bool   `json:"cloudflare_token_set"`
@@ -31,9 +32,6 @@ func publicConfig(s settings) dashboardConfig {
 	if strings.TrimSpace(s.WickToken) != "" {
 		d.AuthMode = "Wick PAT · OAuth discovery disabled"
 	}
-	if validMCPURL(s.MCPURL) {
-		d.MCPURL = normalizeMCP(s.MCPURL)
-	}
 	return d
 }
 
@@ -41,26 +39,34 @@ type dashboardData struct {
 	Host      string          `json:"host"`
 	Providers []providerState `json:"providers"`
 	Config    dashboardConfig `json:"config"`
+	CheckedAt string          `json:"checked_at"`
+	Events    []tunnelEvent   `json:"events"`
 }
 
 func dashboard(s settings) dashboardData {
-	return dashboardData{Host: runtime.GOOS + "/" + runtime.GOARCH, Providers: tunnelController.states(s), Config: publicConfig(s)}
+	return dashboardData{
+		Host: runtime.GOOS + "/" + runtime.GOARCH, Providers: tunnelController.states(s),
+		Config: publicConfig(s), CheckedAt: formatTunnelTime(time.Now()), Events: tunnelController.openAIEvents.recent(),
+	}
 }
 
 var dashboardTemplate = template.Must(template.New("tunnel").Parse(`<main id="tunnel-dashboard" class="mx-auto max-w-5xl space-y-5 p-4">
 <header class="flex flex-wrap items-center justify-between gap-3">
-<div><h1 class="text-xl font-semibold">Tunnel overview</h1><p class="text-sm opacity-70">Manage private connectivity and inspect provider readiness.</p></div>
+<div><h1 class="text-xl font-semibold">Tunnel overview</h1><p class="text-sm opacity-70">Check client health, OpenAI polling, and MCP verification.</p></div>
 <a href="/manager/tools/tunnel" class="rounded-lg border border-white-300 dark:border-navy-600 px-4 py-2 text-sm font-medium">Settings</a>
 </header>
-<div class="flex flex-wrap items-center justify-between gap-2 text-sm opacity-75"><span id="runtime">Host {{.Host}} · Wick managed clients</span><span id="refresh-state" role="status">Initial status loaded</span></div>
+<div class="flex flex-wrap items-center justify-between gap-2 text-sm opacity-75"><span id="runtime">Host {{.Host}} · Wick managed clients</span><span id="refresh-state" role="status" data-checked-at="{{.CheckedAt}}">Last checked {{.CheckedAt}}</span></div>
 <section id="providers" class="grid gap-4 lg:grid-cols-2">
 {{range .Providers}}
 <article data-card="{{.Provider}}" class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-800 p-4 space-y-4">
-<div class="flex items-start justify-between gap-3"><div><h2 class="font-semibold">{{if eq .Provider "openai-mcp"}}OpenAI Secure MCP{{else}}Cloudflare Tunnel{{end}}</h2><p data-enabled class="text-xs opacity-70">{{if .Enabled}}Enabled{{else}}Disabled{{end}}</p></div><span data-state class="rounded-full border px-3 py-1 text-xs font-medium">{{.State}}</span></div>
-<p data-detail class="text-sm opacity-80">{{.Detail}}</p>
+<div class="flex items-start justify-between gap-3"><div><h2 class="font-semibold">{{if eq .Provider "openai-mcp"}}OpenAI Secure MCP{{else}}Cloudflare Tunnel{{end}}</h2><p data-enabled class="text-xs opacity-70">{{if .Enabled}}Enabled{{else}}Disabled{{end}}</p></div><span data-state class="rounded-full border px-3 py-1 text-xs font-medium{{if eq .State "connected"}} text-green-600{{else if eq .State "attention"}} text-red-600{{end}}">{{.Label}}</span></div>
+<p data-detail class="text-sm opacity-80" {{if not .Detail}}hidden{{end}}>{{.Detail}}</p>
+<dl data-evidence class="space-y-2 text-sm">
+{{range .Evidence}}<div><dt class="text-xs opacity-60">{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}
+</dl>
+<p data-next class="text-sm opacity-80" {{if not .NextAction}}hidden{{end}}>{{.NextAction}}</p>
 <dl class="space-y-2 text-sm">
 {{if eq .Provider "openai-mcp"}}
-<div><dt class="text-xs opacity-60">MCP endpoint</dt><dd data-config="mcp_url" class="font-mono break-all">{{if $.Config.MCPURL}}{{$.Config.MCPURL}}{{else}}Not configured{{end}}</dd></div>
 <div><dt class="text-xs opacity-60">Tunnel ID</dt><dd data-config="tunnel_id" class="font-mono break-all">{{if $.Config.TunnelID}}{{$.Config.TunnelID}}{{else}}Not configured{{end}}</dd></div>
 <div><dt class="text-xs opacity-60">Authentication</dt><dd data-config="auth_mode">{{$.Config.AuthMode}}</dd></div>
 <div><dt class="text-xs opacity-60">Runtime API key</dt><dd data-config="runtime_key_set">{{if $.Config.RuntimeKeySet}}Stored{{else}}Not configured{{end}}</dd></div>
@@ -70,17 +76,24 @@ var dashboardTemplate = template.Must(template.New("tunnel").Parse(`<main id="tu
 <div><dt class="text-xs opacity-60">Client binary</dt><dd data-source>{{.Source}}</dd></div>
 </dl>
 <div class="flex flex-wrap gap-2 border-t border-white-300 dark:border-navy-600 pt-3">
-<button type="button" data-action="start" data-provider="{{.Provider}}" class="rounded-lg border px-3 py-2 text-sm" {{if or (not .Enabled) .External}}disabled{{end}}>Start</button>
-<button type="button" data-action="stop" data-provider="{{.Provider}}" class="rounded-lg border px-3 py-2 text-sm" {{if or (not .Enabled) .External}}disabled{{end}}>Stop</button>
+<button type="button" data-action="start" data-provider="{{.Provider}}" class="rounded-lg border px-3 py-2 text-sm" {{if or (not .Enabled) .External .Active}}disabled{{end}}>Start</button>
+<button type="button" data-action="stop" data-provider="{{.Provider}}" class="rounded-lg border px-3 py-2 text-sm" {{if or (not .Enabled) .External (not .Active)}}disabled{{end}}>Stop</button>
 <button type="button" data-action="install" data-provider="{{.Provider}}" class="rounded-lg border px-3 py-2 text-sm">Install / update client</button>
 </div>
 </article>
 {{end}}
 </section>
-<p class="text-xs opacity-70">Start and stop control this runtime only. To change saved configuration, use Settings. Provider readiness does not verify an end-to-end MCP tool call.</p>
+<details class="rounded-xl border border-white-300 dark:border-navy-600 p-4">
+<summary class="cursor-pointer font-medium">Recent OpenAI client events</summary>
+<p class="mt-2 text-xs opacity-70">Up to 20 events from this Wick process.</p>
+<p id="events-empty" class="mt-2 text-sm opacity-70" {{if .Events}}hidden{{end}}>No events recorded.</p>
+<ul id="events" class="mt-2 space-y-2 text-sm">
+{{range .Events}}<li><time datetime="{{.Time}}" class="text-xs opacity-60">{{.Time}}</time> · {{.Label}}{{if .HTTPStatus}} · HTTP {{.HTTPStatus}}{{end}}{{if .RetryMS}} · Retry delay {{.RetryMS}} ms{{end}}</li>{{end}}
+</ul>
+</details>
 <p id="message" role="status" class="text-sm"></p>
 <details id="catalog-panel" class="rounded-xl border border-white-300 dark:border-navy-600 p-4"><summary class="cursor-pointer font-medium">Wick connector catalog</summary><p class="mt-2 text-xs opacity-70">Connector catalog is independent of tunnel connectivity.</p><div id="catalog" class="mt-2 text-sm">Open to load connectors.</div></details>
-</main><script src="/tools/tunnel/static/tunnel.js?v=0.1.1" defer></script>`))
+</main><script src="/tools/tunnel/static/tunnel.js?v=2" defer></script>`))
 
 func page(c *tool.Ctx) {
 	u, _ := c.User()

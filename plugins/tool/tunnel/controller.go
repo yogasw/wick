@@ -3,9 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -61,13 +59,17 @@ func normalizeMCP(raw string) string {
 }
 
 type providerState struct {
-	External bool      `json:"external,omitempty"`
-	Provider string    `json:"provider"`
-	Enabled  bool      `json:"enabled"`
-	State    string    `json:"state"`
-	Detail   string    `json:"detail,omitempty"`
-	Source   string    `json:"binary_source,omitempty"`
-	Updated  time.Time `json:"updated_at,omitempty"`
+	External   bool             `json:"external,omitempty"`
+	Provider   string           `json:"provider"`
+	Enabled    bool             `json:"enabled"`
+	State      string           `json:"state"`
+	Detail     string           `json:"detail,omitempty"`
+	Source     string           `json:"binary_source,omitempty"`
+	Updated    time.Time        `json:"updated_at,omitempty"`
+	Label      string           `json:"label"`
+	Active     bool             `json:"active"`
+	Evidence   []tunnelEvidence `json:"evidence"`
+	NextAction string           `json:"next_action,omitempty"`
 }
 type child struct {
 	cmd          *exec.Cmd
@@ -90,6 +92,7 @@ type controller struct {
 	updated        map[string]time.Time
 	started        map[string]bool
 	openAIRestarts openAIRestartBackoff
+	openAIEvents   tunnelEventHistory
 }
 
 func newController(dir string) *controller {
@@ -179,7 +182,10 @@ func (c *controller) launch(p string, s settings, fp [32]byte) {
 		ready = file
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + c.dir, "CONTROL_PLANE_API_KEY=" + s.RuntimeKey, "LOG_FORMAT=json"}
 		cmd.Env = append(cmd.Env, openAIAuthEnv(s.WickToken)...)
-		clientLogs = newOpenAIClientLogs(logOpenAIClientEvent)
+		clientLogs = newOpenAIClientLogs(func(event openAIClientEvent) {
+			logOpenAIClientEvent(event)
+			c.openAIEvents.record(event)
+		})
 		cmd.Stdout, cmd.Stderr = clientLogs, clientLogs
 		cmd.WaitDelay = time.Second
 	} else {
@@ -263,62 +269,6 @@ func (c *controller) stop(p string) {
 		<-ch.done
 	}
 }
-func (c *controller) states(s settings) []providerState {
-	out := []providerState{}
-	for _, p := range []string{openAIProvider, "cloudflare"} {
-		x := providerState{Provider: p, Enabled: s.enabled(p), State: "stopped", Source: providerClientSource(c.dir, p)}
-		c.mu.Lock()
-		ch, err, upd := c.children[p], c.errors[p], c.updated[p]
-		c.mu.Unlock()
-		x.Updated = upd
-		if !s.enabled(p) {
-			x.Detail = "Enable and save this provider to start it."
-		} else if systemdUnitActive(p) {
-			x.State = "supervised"
-			x.External = true
-			x.Detail = "An external systemd provider service is active; Wick did not start a duplicate. Provider readiness is unverified."
-		} else if !s.valid(p) {
-			x.State = "attention"
-			x.Detail = "Complete the provider settings to start."
-		} else if ch != nil {
-			c.mu.Lock()
-			stopped := c.stopped[p]
-			c.mu.Unlock()
-			if stopped {
-				x.Detail = "Stopping client."
-				out = append(out, x)
-				continue
-			}
-			ok := false
-			if p == openAIProvider {
-				ok = openAIReady(ch.ready)
-			} else {
-				ok = cloudflareConnected(context.Background(), ch.ready)
-			}
-			if !ok {
-				x.State = "connecting"
-				x.Detail = "Client process is running; waiting for local readiness."
-			} else if p == openAIProvider {
-				polled, last := openAIControlPlane(ch.ready)
-				if polled && !last.IsZero() && time.Since(last) < 3*time.Minute && time.Since(last) > -15*time.Second {
-					x.State = "connected"
-					x.Detail = "Local readiness and recent authenticated OpenAI control-plane polling passed; this does not verify an MCP tool call."
-				} else {
-					x.State = "running"
-					x.Detail = "Local client readiness passed; recent authenticated control-plane polling is not verified."
-				}
-			} else {
-				x.State = "connected"
-				x.Detail = "Cloudflare local tunnel readiness passed; this does not verify an MCP tool call."
-			}
-		} else if err != "" {
-			x.State = "attention"
-			x.Detail = err
-		}
-		out = append(out, x)
-	}
-	return out
-}
 func openAIHealthURL(file string) (string, bool) {
 	b, e := os.ReadFile(file)
 	if e != nil {
@@ -328,15 +278,13 @@ func openAIHealthURL(file string) (string, bool) {
 	if e != nil || u.Scheme != "http" || u.User != nil || u.Port() == "" || u.RawQuery != "" || u.Fragment != "" {
 		return "", false
 	}
-	host := u.Hostname()
-	ip := net.ParseIP(host)
-	if !(strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback())) {
+	if !isLoopbackHost(u.Hostname()) {
 		return "", false
 	}
 	return strings.TrimRight(u.String(), "/"), true
 }
-func openAIReady(file string) bool {
-	return openAIHealthOK(file, "/readyz")
+func isLoopbackHost(host string) bool {
+	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
 }
 
 func openAIHealthOK(file, endpoint string) bool {
@@ -344,43 +292,10 @@ func openAIHealthOK(file, endpoint string) bool {
 	if !ok {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), openAIHealthTimeout)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", base+endpoint, nil)
-	resp, e := http.DefaultClient.Do(req)
-	if e != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
-}
-func openAIControlPlane(file string) (bool, time.Time) {
-	base, ok := openAIHealthURL(file)
-	if !ok {
-		return false, time.Time{}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", base+"/health/control-plane", nil)
-	resp, e := http.DefaultClient.Do(req)
-	if e != nil {
-		return false, time.Time{}
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false, time.Time{}
-	}
-	var state struct {
-		Status  string `json:"status"`
-		State   string `json:"state"`
-		Details struct {
-			LastSuccess *time.Time `json:"last_success"`
-		} `json:"details"`
-	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&state) != nil || state.Status != "ok" || state.Details.LastSuccess == nil {
-		return false, time.Time{}
-	}
-	return state.State == "polling", *state.Details.LastSuccess
+	code := inspectLocalHTTP(ctx, base+endpoint, nil)
+	return code == http.StatusOK
 }
 func freeLoopbackAddress() (string, error) {
 	l, e := net.Listen("tcp", "127.0.0.1:0")

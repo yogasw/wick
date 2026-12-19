@@ -83,6 +83,7 @@ func (c *controller) superviseOpenAI(now time.Time, externalActive func(string) 
 	}
 
 	c.openAIRestarts.restarted(now)
+	c.openAIEvents.record(openAIClientEvent{category: "liveness_restart"})
 	log.Warn().Str("provider", openAIProvider).Dur("cooldown", c.openAIRestarts.delay).
 		Msg("restarting tunnel client after repeated liveness failures")
 	c.stop(openAIProvider)

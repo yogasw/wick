@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -122,4 +123,55 @@ func logOpenAIClientEvent(event openAIClientEvent) {
 		entry.Dur("retry_after", event.retry)
 	}
 	entry.Msg("OpenAI tunnel client")
+}
+
+const tunnelEventLimit = 20
+
+type tunnelEvent struct {
+	Time       string `json:"time"`
+	Label      string `json:"label"`
+	HTTPStatus int    `json:"http_status,omitempty"`
+	RetryMS    int64  `json:"retry_ms,omitempty"`
+}
+
+type tunnelEventHistory struct {
+	mu     sync.Mutex
+	events []tunnelEvent
+}
+
+func (h *tunnelEventHistory) record(event openAIClientEvent) {
+	labels := map[string]string{
+		"poll_failed":            "OpenAI poll failed",
+		"poll_timeout":           "OpenAI poll timed out",
+		"poll_recovered":         "OpenAI polling recovered",
+		"oauth_discovery_retry":  "OAuth discovery will retry",
+		"oauth_discovery_failed": "OAuth discovery failed",
+		"process_started":        "Client process started",
+		"liveness_restart":       "Client restart after liveness failures",
+	}
+	label, ok := labels[event.category]
+	if !ok {
+		return
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.events) == tunnelEventLimit {
+		copy(h.events, h.events[1:])
+		h.events = h.events[:tunnelEventLimit-1]
+	}
+	h.events = append(h.events, tunnelEvent{
+		Time: formatTunnelTime(time.Now()), Label: label, HTTPStatus: event.statusCode, RetryMS: event.retry.Milliseconds(),
+	})
+}
+
+func (h *tunnelEventHistory) recent() []tunnelEvent {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	events := make([]tunnelEvent, len(h.events))
+	for i := range events {
+		events[i] = h.events[len(h.events)-1-i]
+	}
+	return events
 }
