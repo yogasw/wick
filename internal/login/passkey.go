@@ -249,7 +249,10 @@ func (h *Handler) finishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "SSO is required", 403)
 		return
 	}
-	h.midd.SetVerifiedSessionCookie(w, u.user.ID, h.svc.GetUserFilterTagIDs(r.Context(), u.user.ID), h.secureCookie())
+	if err := h.midd.SetVerifiedSessionCookie(w, r, u.user.ID, h.svc.GetUserFilterTagIDs(r.Context(), u.user.ID), h.secureCookie()); err != nil {
+		http.Error(w, "Could not start your session; try again", http.StatusInternalServerError)
+		return
+	}
 	h.svc.RecordLogin(r.Context(), u.user.ID)
 	h.syncThemeCookie(w, u.user)
 	writePasskeyJSON(w, map[string]string{"redirect": h.consumeAfterLogin(w, r)})
@@ -364,6 +367,7 @@ func (h *Handler) passkeyPage(w http.ResponseWriter, r *http.Request) {
 		ReverifyHours: h.passkeyReverifyHours(),
 		NeedsReauth:   len(rows) == 0 && !h.midd.recentLogin(r),
 		ConfirmRemove: r.URL.Query().Get("confirm") == "remove" && h.midd.recentPasskeyProof(r),
+		Required:      len(rows) == 0 && h.midd.passkeyRequired(),
 	}
 	view.PasskeyPage(user, rows, state).Render(r.Context(), w)
 }
@@ -423,7 +427,7 @@ func (h *Handler) passkeyVerifyPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	view.PasskeyVerifyPage(user, next, h.passkeyReverifyHours()).Render(r.Context(), w)
+	view.PasskeyVerifyPage(user, next, h.passkeyReverifyHours(), h.midd.sessionsTracked() && sessionIDFrom(r.Context()) != "").Render(r.Context(), w)
 }
 
 func (h *Handler) beginPasskeyVerify(w http.ResponseWriter, r *http.Request) {
