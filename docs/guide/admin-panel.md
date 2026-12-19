@@ -118,7 +118,7 @@ Three orthogonal flags per tag:
 ![Admin Advanced](/screenshots/admin-configs.png)
 *Advanced — runtime variables (app name, app URL, SSO providers, OAuth secrets) editable without redeploying. The DB value always wins over env-var seeds.*
 
-The **Advanced** section (previously "Configs") lives at `/admin/advanced` and groups the runtime configuration surfaces that don't fit in the main admin nav: Variables, SSO, and Software Update.
+The **Advanced** section (previously "Configs") lives at `/admin/advanced` and groups the runtime configuration surfaces that don't fit in the main admin nav: Variables, Authentication, and Software Update.
 
 Env vars seed the row on first boot only; subsequent edits via this page are durable. SSO providers (Google, etc.) are configured here — no `client_id`/`client_secret` baked into the binary.
 
@@ -202,3 +202,113 @@ Anything in this textarea runs as the wick user with full shell access. It's adm
 - Module operations: [Tool Module](./tool-module), [Background Job](./job-module), [Connector Module](./connector-module)
 - LLM auth: [Access Tokens](./access-tokens), [OAuth Connections](./oauth-connections), [MCP for LLMs](./mcp)
 - Maintenance: [Connector Runs Purge](./connector-runs-purge)
+
+### Browser sign-in: Cloudflare Access and passkeys
+
+In **Admin → Advanced → Authentication → Overview**, toggle Require SSO
+and Enable passkeys. They edit the same `sso_required` and `passkey_enabled`
+variables (both default to false). The Google and Cloudflare Access tabs
+show their configuration status; Configured is not a live sign-in test. Required SSO rejects password/passkey sign-in and browser
+sessions not established by SSO (including old cookies). It does not disable
+PAT, OAuth bearer or internal machine credentials. Admin impersonation is
+unavailable in required-SSO mode. Test the provider and a known approved
+admin before turning this on. If locked out, a host operator can restart
+with `WICK_SSO_REQUIRED=false` to restore password access, then fix settings.
+
+For an existing Cloudflare Access-protected hostname:
+
+1. Set Wick's `app_url` to the public HTTPS origin.
+2. In Cloudflare Zero Trust, keep an Access application and policy for that
+   hostname. Retrieve the team URL (`https://team.cloudflareaccess.com`)
+   and the application's unique AUD tag.
+3. Under **Admin → Advanced → Authentication → Cloudflare Access**, enter these two values
+   and enable the provider. No OAuth client secret or callback is needed.
+4. Create and approve each account in Wick before it signs in. Cloudflare
+   never creates, approves or changes the role of a Wick account. An optional
+   allowed-domain list further restricts sign-in.
+5. Open the protected hostname. Cloudflare's own login page authenticates
+   the user; Wick verifies the forwarded assertion, matches its verified
+   email to an approved database user, and skips the Wick login screen.
+
+Wick checks RS256, signing key ID, issuer, audience, time claims and human
+identity; it does not trust the plain email header. Cloudflare-issued Wick
+sessions also require the matching Access assertion and expire when it
+expires. When Access refreshes the assertion, Wick signs in again using
+the new assertion. A denied identity is shown using only its verified email.
+When SSO is optional, choose Continue to Wick login to use another method
+without removing Cloudflare Access protection. If SSO is required, only other
+enabled SSO providers are available. Logout clears the Wick cookie and redirects to
+`/cdn-cgi/access/logout` when the request comes through Cloudflare Access;
+this does not necessarily sign the browser out of the upstream Google IdP.
+
+Keep the origin private (use Cloudflare Tunnel, avoid public origin ports),
+and do not configure Access Bypass policies on browser authentication
+routes. If Cloudflare must be the *only* browser sign-in method, disable
+Google SSO and enable required SSO. Cloudflare Access policy still controls
+entry to that hostname; Wick's database is the authority for application
+permissions. Machine endpoints need their separately planned access policy.
+
+With `passkey_enabled=true`, approved users can open **Profile → Settings → Security → Manage
+passkeys** to register or remove WebAuthn credentials. HTTPS (or
+`http://localhost`) is required; the configured app origin determines
+the relying-party domain. Wick stores public credential records, not
+private keys or biometric data. Standalone passkey login is available only
+when SSO is optional. Require-SSO mode is not a passkey second-factor
+mode. Changing the hostname can require registering new credentials.
+
+**Allow sign-in with passkey** (`passkey_login_enabled`, off by default)
+adds "Sign in with passkey" to the login page, so a passkey alone signs a
+user in. With it off, passkeys still verify sessions that signed in with
+SSO or a password (enrolment and re-verification do not depend on it). It
+needs passkeys enabled and is blocked while SSO is required.
+
+**Require passkey for everyone** (`passkey_required`, off by default) sends
+every account without a passkey to Profile → Passkeys until it adds one.
+It applies only while passkeys are enabled, and Wick refuses to switch it
+on until the admin doing so owns a passkey. `WICK_PASSKEY_REQUIRED=false`
+is the host recovery override. If an admin loses every passkey and no other admin can
+use **Reset passkeys**, restart Wick with `WICK_PASSKEY_ENABLED=false`:
+passkeys switch off (no re-verification, no requirement) until the
+override is removed. Register at least two passkeys (laptop and phone) to
+avoid needing it.
+
+#### Devices and approving a new browser
+
+Every sign-in is recorded as a device. **Profile → Devices** lists the
+browsers signed in to your account (browser and OS, IP, sign-in method,
+last activity, last passkey check) with **Sign out** per device and
+**Sign out all other devices**. A sign-out takes effect within about 30
+seconds. Cookies issued before device tracking existed are not accepted,
+so everyone signs in once after the upgrade.
+
+A browser that must verify a passkey it does not hold (the passkey lives on
+your laptop, you are on a new PC) can choose **Approve from a signed-in
+device**. It shows a two-digit number; on a signed-in device open
+Profile → Devices, pick the same number and confirm with your passkey.
+A wrong number refuses the request and signs that browser out. Requests
+expire after two minutes and are used once. New sign-ins and waiting
+requests put a badge on the account menu and on Devices.
+
+Admins can **Sign out devices** or **Reset passkeys** for any user from
+Admin → Users. Reset removes every passkey and signs the user out, so a
+person who lost their passkey can sign in again and register a new one.
+
+
+### Profile and personal settings
+
+Open **Profile** to view your identity and choose **Edit email**. Email
+changes require the current Wick password and a unique new address; they
+retain the same account ID, role, approval and associated credentials.
+With Cloudflare Access enabled, the new address must also match the
+verified Access assertion and allowed email domains. To switch Access
+identities, use optional SSO and sign in to Wick with your existing
+password while authenticated to Access as the new address. Google-only
+SSO does not yet support self-service verification of a new email.
+For accounts without a Wick password, set one in Security first. In
+local-only mode, this changes the login identifier, not mailbox ownership
+verification.
+
+**Settings** separates Security (password, passkeys and automatic
+credential pause), Appearance (display and interface preferences), and
+Notifications (browser devices and channel connections). Access Tokens,
+Connected Apps, MCP and Agents remain reachable from the same navigation.

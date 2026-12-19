@@ -2,190 +2,406 @@ package view
 
 import (
 	"fmt"
+	"strconv"
 
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/pkg/ui"
 )
 
-templ ProfilePage(user *entity.User, errMsg string, success bool, prefsSaved bool, minPasswordLen int) {
-	@ui.ProfileLayout("Profile", ui.ProfileTabAccount, user) {
-		<main class="mx-auto w-full max-w-container px-6 py-8">
-			<h1 class="text-[1.375rem] font-semibold text-black-900 dark:text-white-100">Account</h1>
-			<p class="mt-1 text-sm text-black-800 dark:text-black-600">Your password, credential settings, and display preferences.</p>
-			<div class="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
-				@credentialPauseSettings(user.EffectiveCredentialIdleDays())
-				<!-- Password section -->
-				<div class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm">
-					if user.PasswordHash != "" {
-						<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Change password</h2>
-						<p class="mt-1 text-sm text-black-800 dark:text-black-600">Update your login password.</p>
-					} else {
-						<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Set a password</h2>
-						<p class="mt-1 text-sm text-black-800 dark:text-black-600">Set a password so you can sign in without Google OAuth.</p>
+// ProfileOptions describes the selected screen and the feedback for its forms.
+type ProfileOptions struct {
+	Section        ui.ProfileTabKey
+	MinPasswordLen int
+	Passkeys       bool
+	SSORequired    bool
+	EmailMode      string
+	EditEmail      bool
+	EmailSaved     bool
+	EmailError     string
+	NewEmail       string
+	PasswordSaved  bool
+	PasswordError  string
+	PrefsSaved     bool
+	// PasskeyCount is how many passkeys the viewer has registered (Security
+	// section only); ReverifyHours is the admin's re-verification interval.
+	PasskeyCount  int
+	ReverifyHours int
+}
+
+templ ProfilePage(user *entity.User, opts ProfileOptions) {
+	@ui.ProfileLayout("Profile", opts.Section, user) {
+		<main class="mx-auto w-full min-w-0 max-w-container px-4 py-6 sm:px-6 sm:py-8">
+			if opts.Section == ui.ProfileTabSecurity {
+				@profileHeading("Security", "Manage your sign-in methods and credential settings.")
+				<div class="mt-5 flex flex-col gap-4">
+					if opts.PasswordSaved {
+						<p role="status" class="rounded-lg bg-pos-100 px-4 py-3 text-sm text-pos-400">Password updated successfully.</p>
 					}
-					if success {
-						<div class="mt-4 rounded-lg border border-pos-200 bg-pos-100 px-4 py-3 text-sm text-pos-400">
-							Password updated successfully.
-						</div>
+					if opts.PrefsSaved {
+						<p role="status" class="rounded-lg bg-pos-100 px-4 py-3 text-sm text-pos-400">Credential settings saved.</p>
 					}
-					if errMsg != "" {
-						<div class="mt-4 rounded-lg border border-neg-200 bg-neg-100 px-4 py-3 text-sm text-neg-400">
-							{ errMsg }
-						</div>
-					}
-					<form action="/profile/password" method="POST" class="mt-5 flex flex-col gap-4">
-						if user.PasswordHash != "" {
-							<div class="flex flex-col gap-1.5">
-								<label for="current_password" class="text-sm font-medium text-black-900 dark:text-white-100">Current password</label>
-								<input
-									id="current_password"
-									name="current_password"
-									type="password"
-									required
-									autocomplete="current-password"
-									placeholder="••••••••"
-									class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2.5 text-sm text-black-900 dark:text-white-100 placeholder:text-black-700 outline-none transition-colors focus:border-green-500 focus:ring-2 focus:ring-green-200 dark:focus:ring-green-800"
-								/>
-							</div>
-						}
-						<div class="flex flex-col gap-1.5">
-							<label for="new_password" class="text-sm font-medium text-black-900 dark:text-white-100">New password</label>
-							<input
-								id="new_password"
-								name="new_password"
-								type="password"
-								required
-								minlength={ minPasswordLen }
-								autocomplete="new-password"
-								placeholder={ fmt.Sprintf("Min. %d characters", minPasswordLen) }
-								class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2.5 text-sm text-black-900 dark:text-white-100 placeholder:text-black-700 outline-none transition-colors focus:border-green-500 focus:ring-2 focus:ring-green-200 dark:focus:ring-green-800"
-							/>
-						</div>
-						<div class="flex flex-col gap-1.5">
-							<label for="confirm_password" class="text-sm font-medium text-black-900 dark:text-white-100">Confirm new password</label>
-							<input
-								id="confirm_password"
-								name="confirm_password"
-								type="password"
-								required
-								minlength={ minPasswordLen }
-								autocomplete="new-password"
-								placeholder="••••••••"
-								class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2.5 text-sm text-black-900 dark:text-white-100 placeholder:text-black-700 outline-none transition-colors focus:border-green-500 focus:ring-2 focus:ring-green-200 dark:focus:ring-green-800"
-							/>
-						</div>
-						<div class="flex justify-end">
-							<button
-								type="submit"
-								class="rounded-lg bg-green-500 px-5 py-2.5 text-sm font-medium text-white-100 transition-colors hover:bg-green-600 focus:outline-none focus:ring-2 focus:ring-prog-300"
-							>
-								if user.PasswordHash != "" {
-									Update password
-								} else {
-									Set password
-								}
-							</button>
-						</div>
-					</form>
+					@profilePassword(user, opts)
+					@profilePasskeys(opts)
+					@credentialPauseSettings(user.EffectiveCredentialIdleDays())
 				</div>
-				<!-- Display preferences -->
-				{{ homeView := user.Metadata.HomeViewOrDefault() }}
-				<div class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm">
-					<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Display preferences</h2>
-					<p class="mt-1 text-sm text-black-800 dark:text-black-600">Choose how the home tool grid and the conversation rail are rendered.</p>
-					if prefsSaved {
-						<div class="mt-4 rounded-lg border border-pos-200 bg-pos-100 px-4 py-3 text-sm text-pos-400">
-							Preferences saved.
-						</div>
+			} else if opts.Section == ui.ProfileTabAppearance {
+				@profileHeading("Appearance", "Personalize your Wick interface.")
+				<div class="mt-5">
+					@profileAppearance(user, opts.PrefsSaved)
+				</div>
+			} else if opts.Section == ui.ProfileTabNotifications {
+				@profileHeading("Notifications", "Manage devices and linked chat accounts.")
+				<div class="mt-5 flex flex-col gap-4">
+					@profileNotifications()
+				</div>
+			} else {
+				@profileHeading("Profile", "Your personal information and account.")
+				<div class="mt-5 flex flex-col gap-4">
+					@profileIdentity(user, opts)
+					<div class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-5 shadow-sm">
+						<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Settings</h2>
+						@profileSettingLink("/profile?section=security", "Security", "Password, passkeys and credential pause")
+						@profileSettingLink("/profile?section=appearance", "Appearance", "Interface size and display preferences")
+						@profileSettingLink("/profile?section=notifications", "Notifications", "Devices and channel connections")
+					</div>
+				</div>
+				<script>
+					// Retain the old bookmarked credential-pause fragment.
+					if (location.hash === "#credential-pause") location.replace("/profile?section=security#credential-pause");
+				</script>
+			}
+		</main>
+		if opts.Section == ui.ProfileTabNotifications {
+			<script src="/public/js/channels.js"></script>
+		}
+	}
+}
+
+templ profileHeading(title, description string) {
+	<h1 class="text-xl font-semibold text-black-900 dark:text-white-100">{ title }</h1>
+	<p class="mt-1 text-sm text-black-800 dark:text-black-600">{ description }</p>
+}
+
+templ profileIdentity(user *entity.User, opts ProfileOptions) {
+	<section class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-5 shadow-sm">
+		<div class="flex items-center gap-3">
+			<div class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white-200 dark:bg-navy-800 text-black-800 dark:text-black-600">
+				<svg class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+					<path stroke-linecap="round" stroke-linejoin="round" d="M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"></path>
+				</svg>
+			</div>
+			<div class="min-w-0 flex-1">
+				<h2 class="break-words text-lg font-semibold text-black-900 dark:text-white-100">
+					if user.Name != "" {
+						{ user.Name }
+					} else {
+						Your account
 					}
-					<form action="/profile/preferences" method="POST" class="mt-5 flex flex-col gap-3">
-						<label class="flex cursor-pointer items-start gap-3 rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 p-4 transition-colors hover:border-green-400">
-							<input
-								type="radio"
-								name="home_view"
-								value="compact"
-								checked?={ homeView == "compact" }
-								class="mt-0.5 h-4 w-4 accent-green-500"
-							/>
-							<span class="flex flex-col">
-								<span class="text-sm font-medium text-black-900 dark:text-white-100">Compact</span>
-								<span class="text-xs text-black-700 dark:text-black-600">Small icon-and-name cards — fit more tools on screen.</span>
-							</span>
-						</label>
-						<label class="flex cursor-pointer items-start gap-3 rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 p-4 transition-colors hover:border-green-400">
-							<input
-								type="radio"
-								name="home_view"
-								value="detailed"
-								checked?={ homeView == "detailed" }
-								class="mt-0.5 h-4 w-4 accent-green-500"
-							/>
-							<span class="flex flex-col">
-								<span class="text-sm font-medium text-black-900 dark:text-white-100">Detailed</span>
-								<span class="text-xs text-black-700 dark:text-black-600">Larger cards with full names and descriptions.</span>
-							</span>
-						</label>
-						<!-- Interface size: the root font-size. Dragging previews it on
+				</h2>
+			</div>
+			<span class="rounded-full bg-white-200 dark:bg-navy-800 px-3 py-1 text-xs font-medium text-black-800 dark:text-black-600">
+				if user.IsOwner {
+					Owner
+				} else if user.IsAdmin() {
+					Admin
+				} else {
+					Member
+				}
+			</span>
+		</div>
+		<div class="mt-4 border-t border-white-300 dark:border-navy-600 pt-4">
+			<div class="flex flex-wrap items-center justify-between gap-3">
+				<div class="min-w-0">
+					<p class="text-sm font-medium text-black-900 dark:text-white-100">Login email</p>
+					<p class="mt-1 break-all text-sm text-black-800 dark:text-black-600">{ user.Email }</p>
+				</div>
+				if !opts.EditEmail {
+					<a href="/profile?edit=email" class="rounded-lg border border-white-400 dark:border-navy-600 px-3 py-2 text-sm font-medium text-black-900 dark:text-white-100 hover:bg-white-200 dark:hover:bg-navy-600">Edit email</a>
+				}
+			</div>
+			if opts.EmailSaved {
+				<p role="status" class="mt-3 rounded-lg bg-pos-100 px-3 py-2 text-sm text-pos-400">Email updated successfully.</p>
+			}
+			if opts.EditEmail {
+				@profileEmailForm(user, opts)
+			}
+		</div>
+	</section>
+}
+
+templ profileEmailForm(user *entity.User, opts ProfileOptions) {
+	<div class="mt-4 border-t border-white-300 dark:border-navy-600 pt-4">
+		if opts.EmailError != "" {
+			<p role="alert" class="mb-4 rounded-lg bg-neg-100 px-3 py-2 text-sm text-neg-400">{ opts.EmailError }</p>
+		}
+		if user.PasswordHash == "" {
+			<p class="text-sm text-black-800 dark:text-black-600">Set a Wick password in Security before editing your login email.</p>
+			<a href="/profile?section=security" class="mt-3 inline-flex text-sm font-medium text-green-600 hover:underline">Go to Security</a>
+		} else if opts.EmailMode == "managed" {
+			<p class="text-sm text-black-800 dark:text-black-600">Your SSO provider requires a verified new address. Contact your administrator to arrange this change.</p>
+		} else {
+			if opts.EmailMode == "cloudflare" {
+				<p class="mb-4 text-sm text-black-800 dark:text-black-600">Sign in to Cloudflare Access with the new email. Wick will verify it before saving. Use Wick password login while changing identities.</p>
+				if opts.SSORequired {
+					<p class="mb-4 text-sm text-black-800 dark:text-black-600">SSO is required. If you need to switch Cloudflare identities, ask an administrator to temporarily allow Wick password sign-in.</p>
+				}
+			}
+			<form action="/profile/email" method="POST" class="flex flex-col gap-4">
+				<label class="flex flex-col gap-1.5 text-sm font-medium text-black-900 dark:text-white-100">
+					New email
+					<input name="email" type="email" required autocomplete="email" maxlength="254" value={ opts.NewEmail } class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2.5 text-sm text-black-900 dark:text-white-100 outline-none focus:border-green-500 focus:ring-2 focus:ring-green-200 dark:focus:ring-green-800"/>
+				</label>
+				<label class="flex flex-col gap-1.5 text-sm font-medium text-black-900 dark:text-white-100">
+					Current Wick password
+					<input name="current_password" type="password" required autocomplete="current-password" class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2.5 text-sm text-black-900 dark:text-white-100 outline-none focus:border-green-500 focus:ring-2 focus:ring-green-200 dark:focus:ring-green-800"/>
+				</label>
+				<div class="flex flex-wrap justify-end gap-2">
+					<a href="/profile" class="rounded-lg border border-white-400 dark:border-navy-600 px-4 py-2 text-sm font-medium text-black-900 dark:text-white-100">Cancel</a>
+					<button type="submit" class="rounded-lg bg-green-500 px-4 py-2 text-sm font-medium text-white-100 hover:bg-green-600">Save email</button>
+				</div>
+			</form>
+		}
+		if user.PasswordHash == "" || opts.EmailMode == "managed" {
+			<a href="/profile" class="mt-3 block text-sm text-black-800 dark:text-black-600 hover:underline">Cancel</a>
+		}
+	</div>
+}
+
+templ profileSettingLink(href, title, description string) {
+	<a href={ templ.SafeURL(href) } class="mt-3 flex items-center justify-between gap-3 rounded-lg border border-white-300 dark:border-navy-600 px-4 py-3 hover:border-green-400">
+		<div class="min-w-0">
+			<p class="text-sm font-medium text-black-900 dark:text-white-100">{ title }</p>
+			<p class="mt-1 text-xs text-black-700 dark:text-black-600">{ description }</p>
+		</div>
+		<svg class="h-4 w-4 shrink-0 text-black-700 dark:text-black-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m9 18 6-6-6-6"></path></svg>
+	</a>
+}
+
+templ profilePassword(user *entity.User, opts ProfileOptions) {
+	<style>details > summary::-webkit-details-marker { display: none; }</style>
+	<details class="group rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm" open?={ opts.PasswordError != "" }>
+		<summary class="flex cursor-pointer list-none items-center justify-between gap-4">
+			<div class="min-w-0">
+				<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Password</h2>
+				<p class="mt-1 text-sm text-black-800 dark:text-black-600">
+					if opts.SSORequired {
+						Password sign-in is turned off while SSO is required.
+					} else if user.PasswordHash != "" {
+						Sign in to Wick with your email and password.
+					} else {
+						No password set. Add one to sign in without SSO.
+					}
+				</p>
+			</div>
+			<span class="shrink-0 rounded-lg border border-white-400 dark:border-navy-600 px-4 py-2 text-sm font-medium text-black-900 dark:text-white-100">
+				if user.PasswordHash != "" {
+					Change password
+				} else {
+					Set password
+				}
+			</span>
+		</summary>
+		if opts.PasswordError != "" {
+			<div class="mt-4 rounded-lg border border-neg-200 bg-neg-100 px-4 py-3 text-sm text-neg-400">
+				{ opts.PasswordError }
+			</div>
+		}
+		<form action="/profile/password" method="POST" class="mt-5 flex flex-col gap-4">
+			if user.PasswordHash != "" {
+				<div class="flex flex-col gap-1.5">
+					<label for="current_password" class="text-sm font-medium text-black-900 dark:text-white-100">Current password</label>
+					<input
+						id="current_password"
+						name="current_password"
+						type="password"
+						required
+						autocomplete="current-password"
+						placeholder="••••••••"
+						class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2.5 text-sm text-black-900 dark:text-white-100 placeholder:text-black-700 outline-none transition-colors focus:border-green-500 focus:ring-2 focus:ring-green-200 dark:focus:ring-green-800"
+					/>
+				</div>
+			}
+			<div class="flex flex-col gap-1.5">
+				<label for="new_password" class="text-sm font-medium text-black-900 dark:text-white-100">New password</label>
+				<input
+					id="new_password"
+					name="new_password"
+					type="password"
+					required
+					minlength={ opts.MinPasswordLen }
+					autocomplete="new-password"
+					placeholder={ fmt.Sprintf("Min. %d characters", opts.MinPasswordLen) }
+					class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2.5 text-sm text-black-900 dark:text-white-100 placeholder:text-black-700 outline-none transition-colors focus:border-green-500 focus:ring-2 focus:ring-green-200 dark:focus:ring-green-800"
+				/>
+			</div>
+			<div class="flex flex-col gap-1.5">
+				<label for="confirm_password" class="text-sm font-medium text-black-900 dark:text-white-100">Confirm new password</label>
+				<input
+					id="confirm_password"
+					name="confirm_password"
+					type="password"
+					required
+					minlength={ opts.MinPasswordLen }
+					autocomplete="new-password"
+					placeholder="••••••••"
+					class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2.5 text-sm text-black-900 dark:text-white-100 placeholder:text-black-700 outline-none transition-colors focus:border-green-500 focus:ring-2 focus:ring-green-200 dark:focus:ring-green-800"
+				/>
+			</div>
+			<div class="flex justify-end">
+				<button
+					type="submit"
+					class="rounded-lg bg-green-500 px-5 py-2.5 text-sm font-medium text-white-100 transition-colors hover:bg-green-600 focus:outline-none focus:ring-2 focus:ring-prog-300"
+				>
+					if user.PasswordHash != "" {
+						Update password
+					} else {
+						Set password
+					}
+				</button>
+			</div>
+		</form>
+	</details>
+}
+
+templ profilePasskeys(opts ProfileOptions) {
+	<div class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm">
+		<div class="flex flex-wrap items-center gap-2">
+			<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Passkeys</h2>
+			if !opts.Passkeys {
+				<span class="rounded-full bg-white-200 dark:bg-navy-800 px-2 py-0.5 text-xs font-medium text-black-700 dark:text-black-600">Disabled by admin</span>
+			} else if opts.PasskeyCount == 0 {
+				<span class="rounded-full bg-white-200 dark:bg-navy-800 px-2 py-0.5 text-xs font-medium text-black-700 dark:text-black-600">Not set up</span>
+			} else if opts.PasskeyCount == 1 {
+				<span class="rounded-full bg-pos-100 px-2 py-0.5 text-xs font-medium text-pos-400">1 passkey</span>
+			} else {
+				<span class="rounded-full bg-pos-100 px-2 py-0.5 text-xs font-medium text-pos-400">{ strconv.Itoa(opts.PasskeyCount) } passkeys</span>
+			}
+		</div>
+		if opts.Passkeys {
+			<p class="mt-2 text-sm text-black-800 dark:text-black-600">
+				if opts.SSORequired {
+					Confirm it's you with your fingerprint, face or device PIN after signing in with SSO.
+				} else {
+					Sign in with your fingerprint, face or device PIN.
+				}
+				if opts.ReverifyHours > 0 {
+					Once you add one, Wick asks for it at every sign-in and again every { strconv.Itoa(opts.ReverifyHours) } hours.
+				}
+			</p>
+			if opts.PasskeyCount == 0 {
+				<p class="mt-2 text-xs text-black-700 dark:text-black-600">You have no passkey yet, so nothing is asked. Add one per device (laptop, phone, security key).</p>
+			}
+			<a href="/profile/passkeys" class="mt-4 inline-flex rounded-lg border border-white-400 dark:border-navy-600 px-4 py-2 text-sm font-medium text-black-900 dark:text-white-100">
+				if opts.PasskeyCount == 0 {
+					Add a passkey
+				} else {
+					Manage passkeys
+				}
+			</a>
+		} else {
+			<p class="mt-2 text-sm text-black-800 dark:text-black-600">Passkey sign-in and registration are not available. Existing credentials are retained.</p>
+		}
+	</div>
+}
+
+templ profileAppearance(user *entity.User, saved bool) {
+	{{ homeView := user.Metadata.HomeViewOrDefault() }}
+	<div class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm">
+		<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Display preferences</h2>
+		<p class="mt-1 text-sm text-black-800 dark:text-black-600">Choose how the home tool grid and the conversation rail are rendered.</p>
+		if saved {
+			<div class="mt-4 rounded-lg border border-pos-200 bg-pos-100 px-4 py-3 text-sm text-pos-400">
+				Preferences saved.
+			</div>
+		}
+		<form action="/profile/preferences" method="POST" class="mt-5 flex flex-col gap-3">
+			<label class="flex cursor-pointer items-start gap-3 rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 p-4 transition-colors hover:border-green-400">
+				<input
+					type="radio"
+					name="home_view"
+					value="compact"
+					checked?={ homeView == "compact" }
+					class="mt-0.5 h-4 w-4 accent-green-500"
+				/>
+				<span class="flex flex-col">
+					<span class="text-sm font-medium text-black-900 dark:text-white-100">Compact</span>
+					<span class="text-xs text-black-700 dark:text-black-600">Small icon-and-name cards — fit more tools on screen.</span>
+				</span>
+			</label>
+			<label class="flex cursor-pointer items-start gap-3 rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 p-4 transition-colors hover:border-green-400">
+				<input
+					type="radio"
+					name="home_view"
+					value="detailed"
+					checked?={ homeView == "detailed" }
+					class="mt-0.5 h-4 w-4 accent-green-500"
+				/>
+				<span class="flex flex-col">
+					<span class="text-sm font-medium text-black-900 dark:text-white-100">Detailed</span>
+					<span class="text-xs text-black-700 dark:text-black-600">Larger cards with full names and descriptions.</span>
+				</span>
+			</label>
+			<!-- Interface size: the root font-size. Dragging previews it on
 						     this page at once; Save stores it for every page. -->
-						{{ uiScale := user.Metadata.UIScaleOrDefault() }}
-						<div class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 p-4">
-							<div class="flex items-center justify-between gap-3">
-								<label for="ui-scale" class="text-sm font-medium text-black-900 dark:text-white-100">Interface size</label>
-								<span class="flex items-center gap-3">
-									<span id="ui-scale-value" class="text-sm tabular-nums text-black-800 dark:text-black-600">{ fmt.Sprintf("%d%%", uiScale) }</span>
-									<button type="button" id="ui-scale-reset" class="rounded-lg px-2 py-1 text-xs text-black-800 hover:bg-white-200 dark:text-black-600 dark:hover:bg-navy-700">Reset</button>
-								</span>
-							</div>
-							<input
-								id="ui-scale"
-								type="range"
-								name="ui_scale"
-								min={ fmt.Sprint(entity.UIScaleMin) }
-								max={ fmt.Sprint(entity.UIScaleMax) }
-								step={ fmt.Sprint(entity.UIScaleStep) }
-								value={ fmt.Sprint(uiScale) }
-								data-default={ fmt.Sprint(entity.UIScaleDefault) }
-								class="mt-3 w-full accent-green-500"
-							/>
-							<span class="mt-1 block text-xs text-black-700 dark:text-black-600">Scales text and spacing on every page. Saved with Save.</span>
-						</div>
-						<!-- Conversation rail: icons only, or icons with the tab name
+			{{ uiScale := user.Metadata.UIScaleOrDefault() }}
+			<div class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 p-4">
+				<div class="flex items-center justify-between gap-3">
+					<label for="ui-scale" class="text-sm font-medium text-black-900 dark:text-white-100">Interface size</label>
+					<span class="flex items-center gap-3">
+						<span id="ui-scale-value" class="text-sm tabular-nums text-black-800 dark:text-black-600">{ fmt.Sprintf("%d%%", uiScale) }</span>
+						<button type="button" id="ui-scale-reset" class="rounded-lg px-2 py-1 text-xs text-black-800 hover:bg-white-200 dark:text-black-600 dark:hover:bg-navy-700">Reset</button>
+					</span>
+				</div>
+				<input
+					id="ui-scale"
+					type="range"
+					name="ui_scale"
+					min={ fmt.Sprint(entity.UIScaleMin) }
+					max={ fmt.Sprint(entity.UIScaleMax) }
+					step={ fmt.Sprint(entity.UIScaleStep) }
+					value={ fmt.Sprint(uiScale) }
+					data-default={ fmt.Sprint(entity.UIScaleDefault) }
+					class="mt-3 w-full accent-green-500"
+				/>
+				<span class="mt-1 block text-xs text-black-700 dark:text-black-600">Scales text and spacing on every page. Saved with Save.</span>
+			</div>
+			<!-- Conversation rail: icons only, or icons with the tab name
 						     printed along the strip. Unset is icons. -->
-						{{ railLabels := user.Metadata.Rail.LabelsOn() }}
-						<fieldset class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 p-4">
-							<legend class="px-1 text-sm font-medium text-black-900 dark:text-white-100">Conversation rail</legend>
-							<div class="flex flex-col gap-3">
-								<label class="flex cursor-pointer items-start gap-3">
-									<input
-										type="radio"
-										name="rail_labels"
-										value={ entity.RailStyleIcons }
-										checked?={ !railLabels }
-										data-testid="rail-style-icons"
-										class="mt-0.5 h-4 w-4 accent-green-500"
-									/>
-									<span class="flex flex-col">
-										<span class="text-sm font-medium text-black-900 dark:text-white-100">Icons</span>
-										<span class="text-xs text-black-700 dark:text-black-600">Icons only — the name shows on hover or keyboard focus.</span>
-									</span>
-								</label>
-								<label class="flex cursor-pointer items-start gap-3">
-									<input
-										type="radio"
-										name="rail_labels"
-										value={ entity.RailStyleLabels }
-										checked?={ railLabels }
-										data-testid="rail-style-labels"
-										class="mt-0.5 h-4 w-4 accent-green-500"
-									/>
-									<span class="flex flex-col">
-										<span class="text-sm font-medium text-black-900 dark:text-white-100">Icons + vertical labels</span>
-										<span class="text-xs text-black-700 dark:text-black-600">Each tab's name runs along the strip.</span>
-									</span>
-								</label>
-							</div>
-						</fieldset>
-						<script>
+			{{ railLabels := user.Metadata.Rail.LabelsOn() }}
+			<fieldset class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 p-4">
+				<legend class="px-1 text-sm font-medium text-black-900 dark:text-white-100">Conversation rail</legend>
+				<div class="flex flex-col gap-3">
+					<label class="flex cursor-pointer items-start gap-3">
+						<input
+							type="radio"
+							name="rail_labels"
+							value={ entity.RailStyleIcons }
+							checked?={ !railLabels }
+							data-testid="rail-style-icons"
+							class="mt-0.5 h-4 w-4 accent-green-500"
+						/>
+						<span class="flex flex-col">
+							<span class="text-sm font-medium text-black-900 dark:text-white-100">Icons</span>
+							<span class="text-xs text-black-700 dark:text-black-600">Icons only — the name shows on hover or keyboard focus.</span>
+						</span>
+					</label>
+					<label class="flex cursor-pointer items-start gap-3">
+						<input
+							type="radio"
+							name="rail_labels"
+							value={ entity.RailStyleLabels }
+							checked?={ railLabels }
+							data-testid="rail-style-labels"
+							class="mt-0.5 h-4 w-4 accent-green-500"
+						/>
+						<span class="flex flex-col">
+							<span class="text-sm font-medium text-black-900 dark:text-white-100">Icons + vertical labels</span>
+							<span class="text-xs text-black-700 dark:text-black-600">Each tab's name runs along the strip.</span>
+						</span>
+					</label>
+				</div>
+			</fieldset>
+			<script>
 							(function () {
 								var r = document.getElementById("ui-scale");
 								var out = document.getElementById("ui-scale-value");
@@ -199,102 +415,100 @@ templ ProfilePage(user *entity.User, errMsg string, success bool, prefsSaved boo
 								reset.addEventListener("click", function () { r.value = r.dataset.default; apply(); });
 							})();
 						</script>
-						<div class="flex justify-end">
-							<button
-								type="submit"
-								class="rounded-lg bg-green-500 px-5 py-2.5 text-sm font-medium text-white-100 transition-colors hover:bg-green-600 focus:outline-none focus:ring-2 focus:ring-prog-300"
-							>
-								Save preferences
-							</button>
-						</div>
-					</form>
-					<!-- Prompts this user chose to stop seeing. Shown here so a
-					     "don't ask again" is reversible without hunting for it. -->
-					{{ autoDel := user.Metadata.AutoDeleteEmptyTickets }}
-					if autoDel != "" {
-						<div class="mt-5 border-t border-white-300 pt-5 dark:border-navy-600">
-							<h3 class="text-sm font-semibold text-black-900 dark:text-white-100">Remembered answers</h3>
-							<form action="/profile/preferences" method="POST" class="mt-3 flex items-start justify-between gap-4">
-								<input type="hidden" name="home_view" value={ homeView }/>
-								<input type="hidden" name="reset_ticket_prompts" value="1"/>
-								<p class="text-xs leading-relaxed text-black-700 dark:text-black-600">
-									if autoDel == "always" {
-										An empty ticket is deleted automatically when its last chat moves away.
-									} else {
-										An empty ticket is kept when its last chat moves away.
-									}
-									<span class="mt-0.5 block text-black-600 dark:text-black-700">
-										Reset to be asked each time.
-									</span>
-								</p>
-								<button
-									type="submit"
-									class="shrink-0 rounded-lg border border-white-400 px-3 py-1.5 text-xs font-medium text-black-800 transition-colors hover:bg-white-200 dark:border-navy-600 dark:text-black-600 dark:hover:bg-navy-800"
-								>
-									Ask me again
-								</button>
-							</form>
-						</div>
-					}
-				</div>
-				<!-- Notification devices -->
-				<div class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm lg:col-span-2">
-					<div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-						<div>
-							<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Notification devices</h2>
-							<p class="mt-1 text-sm text-black-800 dark:text-black-600">Manage browsers and installed apps that can receive notifications.</p>
-							<p id="push-current-help" class="mt-1 text-xs text-black-700 dark:text-black-600">Enable notifications to add this browser. Remove a device to stop delivery for that browser.</p>
-						</div>
-						<div id="push-current-status" class="inline-flex w-fit items-center rounded-full border border-white-400 dark:border-navy-600 bg-white-200 dark:bg-navy-800 px-3 py-1 text-xs font-medium text-black-800 dark:text-black-600">
-							Not connected
-						</div>
-					</div>
-					<div id="push-device-actions" class="mt-5 flex flex-wrap gap-2"></div>
-					<div class="mt-5 rounded-lg border border-white-300 bg-white-200 p-4 dark:border-navy-600 dark:bg-navy-800">
-						<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-							<div class="min-w-0">
-								<div class="text-xs font-medium uppercase text-black-700 dark:text-black-600">PN ID</div>
-								<div id="push-id-value" class="mt-1 truncate font-mono text-xs text-black-900 dark:text-white-100">Loading...</div>
-								<p class="mt-1 text-xs text-black-700 dark:text-black-600">Use this recipient ID with the Notifications connector.</p>
-							</div>
-							<button
-								type="button"
-								id="push-copy-id-btn"
-								class="inline-flex items-center justify-center rounded-lg border border-white-400 bg-white-100 px-3 py-2 text-sm font-medium text-black-800 transition-colors hover:border-green-400 dark:border-navy-600 dark:bg-navy-700 dark:text-black-600"
-							>
-								Copy
-							</button>
-						</div>
-					</div>
-					<div id="push-device-list" class="mt-5 overflow-hidden rounded-lg border border-white-300 dark:border-navy-600">
-						<div class="flex flex-col gap-2 bg-white-200 dark:bg-navy-800 px-4 py-5 text-sm text-black-800 dark:text-black-600">
-							<span class="font-medium text-black-900 dark:text-white-100">No notification devices yet.</span>
-							<span class="text-xs text-black-700 dark:text-black-600">Once notifications are enabled, this account page will show each subscribed browser here.</span>
-						</div>
-					</div>
-				</div>
-				<!-- Channel connections -->
-				<div class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm lg:col-span-2">
-					<div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-						<div>
-							<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Channel connections</h2>
-							<p class="mt-1 text-sm text-black-800 dark:text-black-600">Chat accounts linked to this wick account. Notifications can reach you on any of them.</p>
-							<p class="mt-1 text-xs text-black-700 dark:text-black-600">A connection is created the first time you message wick from that account. The web dashboard is always available and is not listed here. Pause a connection to stop notifications going to it.</p>
-						</div>
-						<div id="channel-conn-status" class="inline-flex w-fit items-center rounded-full border border-white-400 dark:border-navy-600 bg-white-200 dark:bg-navy-800 px-3 py-1 text-xs font-medium text-black-800 dark:text-black-600">
-							Loading...
-						</div>
-					</div>
-					<div id="channel-conn-list" class="mt-5 overflow-hidden rounded-lg border border-white-300 dark:border-navy-600">
-						<div class="flex flex-col gap-2 bg-white-200 dark:bg-navy-800 px-4 py-5 text-sm text-black-800 dark:text-black-600">
-							<span class="font-medium text-black-900 dark:text-white-100">Loading connections...</span>
-						</div>
-					</div>
-				</div>
+			<div class="flex justify-end">
+				<button
+					type="submit"
+					class="rounded-lg bg-green-500 px-5 py-2.5 text-sm font-medium text-white-100 transition-colors hover:bg-green-600 focus:outline-none focus:ring-2 focus:ring-prog-300"
+				>
+					Save preferences
+				</button>
 			</div>
-		</main>
-		<script src="/public/js/channels.js"></script>
-	}
+		</form>
+		<!-- Prompts this user chose to stop seeing. Shown here so a
+					     "don't ask again" is reversible without hunting for it. -->
+		{{ autoDel := user.Metadata.AutoDeleteEmptyTickets }}
+		if autoDel != "" {
+			<div class="mt-5 border-t border-white-300 pt-5 dark:border-navy-600">
+				<h3 class="text-sm font-semibold text-black-900 dark:text-white-100">Remembered answers</h3>
+				<form action="/profile/preferences" method="POST" class="mt-3 flex items-start justify-between gap-4">
+					<input type="hidden" name="home_view" value={ homeView }/>
+					<input type="hidden" name="reset_ticket_prompts" value="1"/>
+					<p class="text-xs leading-relaxed text-black-700 dark:text-black-600">
+						if autoDel == "always" {
+							An empty ticket is deleted automatically when its last chat moves away.
+						} else {
+							An empty ticket is kept when its last chat moves away.
+						}
+						<span class="mt-0.5 block text-black-600 dark:text-black-700">
+							Reset to be asked each time.
+						</span>
+					</p>
+					<button
+						type="submit"
+						class="shrink-0 rounded-lg border border-white-400 px-3 py-1.5 text-xs font-medium text-black-800 transition-colors hover:bg-white-200 dark:border-navy-600 dark:text-black-600 dark:hover:bg-navy-800"
+					>
+						Ask me again
+					</button>
+				</form>
+			</div>
+		}
+	</div>
+}
+
+templ profileNotifications() {
+	<div class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm lg:col-span-2">
+		<div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+			<div>
+				<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Notification devices</h2>
+				<p class="mt-1 text-sm text-black-800 dark:text-black-600">Manage browsers and installed apps that can receive notifications.</p>
+				<p id="push-current-help" class="mt-1 text-xs text-black-700 dark:text-black-600">Enable notifications to add this browser. Remove a device to stop delivery for that browser.</p>
+			</div>
+			<div id="push-current-status" class="inline-flex w-fit items-center rounded-full border border-white-400 dark:border-navy-600 bg-white-200 dark:bg-navy-800 px-3 py-1 text-xs font-medium text-black-800 dark:text-black-600">
+				Not connected
+			</div>
+		</div>
+		<div id="push-device-actions" class="mt-5 flex flex-wrap gap-2"></div>
+		<div class="mt-5 rounded-lg border border-white-300 bg-white-200 p-4 dark:border-navy-600 dark:bg-navy-800">
+			<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+				<div class="min-w-0">
+					<div class="text-xs font-medium uppercase text-black-700 dark:text-black-600">PN ID</div>
+					<div id="push-id-value" class="mt-1 truncate font-mono text-xs text-black-900 dark:text-white-100">Loading...</div>
+					<p class="mt-1 text-xs text-black-700 dark:text-black-600">Use this recipient ID with the Notifications connector.</p>
+				</div>
+				<button
+					type="button"
+					id="push-copy-id-btn"
+					class="inline-flex items-center justify-center rounded-lg border border-white-400 bg-white-100 px-3 py-2 text-sm font-medium text-black-800 transition-colors hover:border-green-400 dark:border-navy-600 dark:bg-navy-700 dark:text-black-600"
+				>
+					Copy
+				</button>
+			</div>
+		</div>
+		<div id="push-device-list" class="mt-5 overflow-hidden rounded-lg border border-white-300 dark:border-navy-600">
+			<div class="flex flex-col gap-2 bg-white-200 dark:bg-navy-800 px-4 py-5 text-sm text-black-800 dark:text-black-600">
+				<span class="font-medium text-black-900 dark:text-white-100">No notification devices yet.</span>
+				<span class="text-xs text-black-700 dark:text-black-600">Once notifications are enabled, this account page will show each subscribed browser here.</span>
+			</div>
+		</div>
+	</div>
+	<!-- Channel connections -->
+	<div class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm lg:col-span-2">
+		<div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+			<div>
+				<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Channel connections</h2>
+				<p class="mt-1 text-sm text-black-800 dark:text-black-600">Chat accounts linked to this wick account. Notifications can reach you on any of them.</p>
+				<p class="mt-1 text-xs text-black-700 dark:text-black-600">A connection is created the first time you message wick from that account. The web dashboard is always available and is not listed here. Pause a connection to stop notifications going to it.</p>
+			</div>
+			<div id="channel-conn-status" class="inline-flex w-fit items-center rounded-full border border-white-400 dark:border-navy-600 bg-white-200 dark:bg-navy-800 px-3 py-1 text-xs font-medium text-black-800 dark:text-black-600">
+				Loading...
+			</div>
+		</div>
+		<div id="channel-conn-list" class="mt-5 overflow-hidden rounded-lg border border-white-300 dark:border-navy-600">
+			<div class="flex flex-col gap-2 bg-white-200 dark:bg-navy-800 px-4 py-5 text-sm text-black-800 dark:text-black-600">
+				<span class="font-medium text-black-900 dark:text-white-100">Loading connections...</span>
+			</div>
+		</div>
+	</div>
 }
 
 templ credentialPauseSettings(days int) {

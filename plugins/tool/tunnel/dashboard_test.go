@@ -14,7 +14,7 @@ import (
 
 func TestTunnelStaticRoute(t *testing.T) {
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/tools/tunnel/static/tunnel.js?v=0.1.1", nil)
+	r := httptest.NewRequest(http.MethodGet, "/tools/tunnel/static/tunnel.js?v=5", nil)
 	tool.StaticHandler("/tools/tunnel/static/", staticFiles).ServeHTTP(w, r)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "tunnel-dashboard") {
 		t.Fatalf("dashboard script not served: %d", w.Code)
@@ -32,8 +32,11 @@ func TestOpenAIAuthEnv(t *testing.T) {
 }
 
 func TestDashboardInitialValues(t *testing.T) {
-	s := settings{Enabled: "true", TunnelID: "tunnel_example", RuntimeKey: "runtime-test-secret", WickToken: "pat-test-secret", MCPURL: "http://localhost:9425", CloudflareToken: "cloudflare-test-secret"}
-	d := dashboardData{Host: "linux/amd64", Config: publicConfig(s), Providers: []providerState{{Provider: openAIProvider, Enabled: true, State: "running"}, {Provider: "cloudflare", State: "stopped"}}}
+	s := settings{Enabled: "true", TunnelID: "tunnel_example", RuntimeKey: "runtime-test-secret", WickToken: "pat-test-secret", MCPURL: "http://127.0.0.1:9425", CloudflareToken: "cloudflare-test-secret"}
+	d := dashboardData{Host: "linux/amd64", CheckedAt: "2026-12-19T13:00:00Z", Providers: []providerState{
+		{Provider: openAIProvider, Name: providerName(openAIProvider), Enabled: true, State: "running", Label: "Running · polling unverified", Settings: providerSettings(openAIProvider, s)},
+		{Provider: "cloudflare", Name: providerName("cloudflare"), State: "stopped", Settings: providerSettings("cloudflare", s)},
+	}}
 	var b bytes.Buffer
 	if err := dashboardTemplate.Execute(&b, d); err != nil {
 		t.Fatal(err)
@@ -47,7 +50,7 @@ func TestDashboardInitialValues(t *testing.T) {
 			t.Fatal("secret leaked")
 		}
 	}
-	for _, visible := range []string{"http://localhost:9425/mcp", "tunnel_example", "running", "OAuth discovery disabled", "/manager/tools/tunnel"} {
+	for _, visible := range []string{"tunnel_example", "Running · polling unverified", "OAuth discovery disabled", "/manager/tools/tunnel", "run...ret", "pat...ret", "clo...ret", `id="tunnel-data"`} {
 		if !strings.Contains(b.String(), visible) {
 			t.Errorf("missing initial dashboard value %q", visible)
 		}
@@ -70,4 +73,3 @@ func TestProviderFingerprintsIndependent(t *testing.T) {
 		t.Error("OpenAI edit must not restart Cloudflare")
 	}
 }
-

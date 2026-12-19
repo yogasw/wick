@@ -16,6 +16,7 @@ package configs
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -33,6 +34,11 @@ const (
 	KeyAppDescription        = "app_description"
 	DefaultAppDescription    = "A lightweight internal tooling platform — build, deploy, and run custom tools for your team in minutes."
 	KeyAppURL                = "app_url"
+	KeySSORequired           = "sso_required"
+	KeyPasskeyEnabled        = "passkey_enabled"
+	KeyPasskeyReverifyHours  = "passkey_reverify_hours"
+	KeyPasskeyRequired       = "passkey_required"
+	KeyPasskeyLogin          = "passkey_login_enabled"
 	KeyAllowedOrigins        = "allowed_origins"
 	KeyDNSServers            = "dns_servers"
 	KeySessionSecret         = "session_secret"
@@ -53,8 +59,13 @@ const (
 // appValidators check an app-level value before it is stored, so a value
 // the reader would ignore is refused on the admin page instead.
 var appValidators = map[string]func(string) error{
-	KeyFileAllowedFormats: connector.ValidateFileFormats,
-	KeyFileMaxBinaryMB:    connector.ValidateMaxBinaryMB,
+	KeyFileAllowedFormats:   connector.ValidateFileFormats,
+	KeySSORequired:          validateAuthBool,
+	KeyPasskeyEnabled:       validateAuthBool,
+	KeyPasskeyReverifyHours: validateReverifyHours,
+	KeyPasskeyRequired:      validateAuthBool,
+	KeyPasskeyLogin:         validateAuthBool,
+	KeyFileMaxBinaryMB:      connector.ValidateMaxBinaryMB,
 }
 
 // generators maps app-level keys to the function that produces a fresh
@@ -73,7 +84,14 @@ var generators = map[string]func() string{
 // these rows as read-only while the env var is set so it is obvious
 // where the value is coming from.
 var envOverrides = map[string]string{
-	KeyAppURL:         "APP_URL",
+	KeyAppURL:      "APP_URL",
+	KeySSORequired: "WICK_SSO_REQUIRED",
+	// Host recovery: WICK_PASSKEY_REQUIRED=false lifts the requirement when
+	// nobody can enrol (e.g. the app URL lost HTTPS).
+	KeyPasskeyRequired: "WICK_PASSKEY_REQUIRED",
+	// Host recovery for a lost passkey: WICK_PASSKEY_ENABLED=false switches
+	// passkeys off, which lifts re-verification and the requirement.
+	KeyPasskeyEnabled: "WICK_PASSKEY_ENABLED",
 	KeyAllowedOrigins: "ALLOWED_ORIGINS",
 	KeyDNSServers:     "WICK_DNS_SERVERS",
 	KeyEncryptionKey:  "WICK_ENC_KEY",
@@ -118,6 +136,11 @@ func appDefaults() []entity.Config {
 			Value:       "http://localhost:9425",
 			Description: "Base URL where this app is reachable. Used to build the OAuth callback URL and other absolute links. Update after moving the app behind a new domain.",
 		},
+		{Key: KeySSORequired, Type: "bool", Value: "false", Description: "Require SSO for browser sessions; password and standalone passkey login are disabled and older non-SSO sessions are rejected. Configure and test an SSO provider before enabling. WICK_SSO_REQUIRED=false is the host recovery override."},
+		{Key: KeyPasskeyEnabled, Type: "bool", Value: "false", Description: "Enable WebAuthn passkeys (HTTPS or localhost): users register them in Profile and verify their session with them. Signing in with a passkey alone is the separate passkey_login_enabled switch. WICK_PASSKEY_ENABLED=false is the host recovery override (for example when the only admin lost their passkey)."},
+		{Key: KeyPasskeyLogin, Type: "bool", Value: "false", Description: "Show \"Sign in with passkey\" on the login page (passkey as the only sign-in step). Off by default: passkeys then only verify a session that signed in another way (password, Google, Cloudflare). Needs passkeys enabled; blocked while SSO is required."},
+		{Key: KeyPasskeyRequired, Type: "bool", Value: "false", Description: "Require every user to register a passkey. Users without one are sent to Profile › Passkeys until they add one. Only applies while passkeys are enabled. WICK_PASSKEY_REQUIRED=false is the host recovery override."},
+		{Key: KeyPasskeyReverifyHours, Type: "number", Value: strconv.Itoa(DefaultPasskeyReverifyHours), Description: "Ask users who have a passkey to verify it again every N hours (1 to 8760), on top of any sign-in method (password, Google, Cloudflare). Default 24. Only applies while passkeys are enabled; turn passkeys off to stop asking."},
 		{
 			Key:         KeyAllowedOrigins,
 			Type:        "kvlist",
@@ -220,4 +243,25 @@ func generateHex32() string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// MaxPasskeyReverifyHours caps the re-verification interval at one year.
+const (
+	MaxPasskeyReverifyHours     = 8760
+	DefaultPasskeyReverifyHours = 24
+)
+
+func validateReverifyHours(value string) error {
+	n, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || n < 1 || n > MaxPasskeyReverifyHours {
+		return fmt.Errorf("value must be a whole number of hours between 1 and %d; turn passkeys off to stop asking", MaxPasskeyReverifyHours)
+	}
+	return nil
+}
+
+func validateAuthBool(value string) error {
+	if value != "true" && value != "false" {
+		return fmt.Errorf("value must be true or false")
+	}
+	return nil
 }

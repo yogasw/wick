@@ -6,11 +6,13 @@ import "time"
 // callback URL is never stored — it's derived at runtime from
 // app_variables.app_url + "/auth/callback".
 type SSOProvider struct {
-	ID           uint   `gorm:"primaryKey"`
-	Provider     string `gorm:"uniqueIndex;type:varchar(32);not null"` // "google"
-	ClientID     string `gorm:"type:varchar(255)"`
-	ClientSecret string `gorm:"type:varchar(255)"`
-	Enabled      bool   `gorm:"default:false"`
+	ID                   uint   `gorm:"primaryKey"`
+	Provider             string `gorm:"uniqueIndex;type:varchar(32);not null"` // "google"
+	ClientID             string `gorm:"type:varchar(255)"`
+	ClientSecret         string `gorm:"type:varchar(255)"`
+	CloudflareTeamDomain string `gorm:"type:varchar(255)"`
+	CloudflareAudience   string `gorm:"type:varchar(255)"`
+	Enabled              bool   `gorm:"default:false"`
 	// AllowedDomains is a comma-separated list of email domains allowed
 	// to sign in through this provider (e.g. "abc.com,abc.net").
 	// Empty string means no restriction — any email from the provider is
@@ -40,3 +42,6 @@ func (SSOProvider) TableName() string { return "sso_providers" }
 
 // SSOProviderGoogle is the provider key for Google OAuth.
 const SSOProviderGoogle = "google"
+
+// SSOProviderCloudflare is the Cloudflare Access application JWT provider.
+const SSOProviderCloudflare = "cloudflare"

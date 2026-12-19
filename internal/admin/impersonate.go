@@ -3,6 +3,7 @@ package admin
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog/log"
 
@@ -41,6 +42,10 @@ const impersonateCookie = "wick_impersonator"
 
 // startImpersonation switches the caller's session to the target user.
 func (h *Handler) startImpersonation(w http.ResponseWriter, r *http.Request) {
+	if h.configs != nil && h.configs.SSORequired() {
+		http.Error(w, "Impersonation is disabled when SSO is required", http.StatusForbidden)
+		return
+	}
 	admin := login.GetUser(r.Context())
 	if admin == nil || !admin.IsAdmin() {
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -65,16 +70,27 @@ func (h *Handler) startImpersonation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	secure := h.secureCookie(r)
+	ticket, err := h.midd.ImpersonationTicket(admin.ID, target.ID, impersonateTTLSeconds*time.Second)
+	if err != nil {
+		http.Error(w, "cannot start impersonation", http.StatusInternalServerError)
+		return
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     impersonateCookie,
-		Value:    admin.ID,
+		Value:    ticket,
 		Path:     "/",
 		MaxAge:   int(impersonateTTLSeconds),
 		HttpOnly: true,
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 	})
-	h.midd.SetSessionCookie(w, target.ID, h.auth.GetUserFilterTagIDs(r.Context(), target.ID), secure)
+	// The admin passed their own passkey gate to reach this route; the
+	// switched session must not then demand the target's passkey.
+	h.midd.RevokeCurrentSession(r)
+	if err := h.midd.SetViewAsSessionCookie(w, r, target.ID, h.auth.GetUserFilterTagIDs(r.Context(), target.ID), secure); err != nil {
+		http.Error(w, "cannot start impersonation", http.StatusInternalServerError)
+		return
+	}
 
 	log.Warn().
 		Str("admin_id", admin.ID).
@@ -93,6 +109,12 @@ func (h *Handler) startImpersonation(w http.ResponseWriter, r *http.Request) {
 
 // stopImpersonation restores the original admin session.
 func (h *Handler) stopImpersonation(w http.ResponseWriter, r *http.Request) {
+	if h.configs != nil && h.configs.SSORequired() {
+		clearImpersonateCookie(w, r, h.secureCookie(r))
+		h.midd.ClearSessionCookie(w)
+		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
+		return
+	}
 	c, err := r.Cookie(impersonateCookie)
 	if err != nil || c.Value == "" {
 		// Nothing to return to. Send them home rather than erroring: the most
@@ -100,7 +122,14 @@ func (h *Handler) stopImpersonation(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
-	adminID := c.Value
+	adminID, ok := h.midd.OpenImpersonationTicket(c.Value, userIDOf(login.GetUser(r.Context())))
+	if !ok {
+		// Forged, expired, or issued for another account: never restore.
+		clearImpersonateCookie(w, r, h.secureCookie(r))
+		h.midd.ClearSessionCookie(w)
+		http.Redirect(w, r, "/auth/login", http.StatusFound)
+		return
+	}
 
 	adminUser, err := h.repo.GetUser(r.Context(), adminID)
 	if err != nil || adminUser == nil || !adminUser.IsAdmin() {
@@ -115,8 +144,12 @@ func (h *Handler) stopImpersonation(w http.ResponseWriter, r *http.Request) {
 
 	current := login.GetUser(r.Context())
 	clearImpersonateCookie(w, r, h.secureCookie(r))
-	h.midd.SetSessionCookie(w, adminUser.ID,
-		h.auth.GetUserFilterTagIDs(r.Context(), adminUser.ID), h.secureCookie(r))
+	h.midd.RevokeCurrentSession(r)
+	if err := h.midd.SetSessionCookie(w, r, adminUser.ID,
+		h.auth.GetUserFilterTagIDs(r.Context(), adminUser.ID), h.secureCookie(r)); err != nil {
+		http.Redirect(w, r, "/auth/login", http.StatusFound)
+		return
+	}
 
 	log.Warn().
 		Str("admin_id", adminUser.ID).

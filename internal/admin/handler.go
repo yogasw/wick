@@ -23,6 +23,7 @@ import (
 	"github.com/yogasw/wick/internal/updater"
 	"github.com/yogasw/wick/pkg/tool"
 
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
@@ -285,7 +286,9 @@ func (h *Handler) Register(mux *http.ServeMux, sessionMidd *login.Middleware) {
 	mux.Handle("GET /admin/advanced", admin(h.configsHubPage))
 	mux.Handle("GET /admin/advanced/network", admin(h.networkPage))
 	mux.Handle("POST /admin/advanced/network", admin(h.updateNetwork))
+	mux.Handle("GET /admin/advanced/authentication", admin(h.ssoPage))
 	mux.Handle("GET /admin/advanced/sso", admin(h.ssoPage))
+	mux.Handle("POST /admin/advanced/sso/policy", admin(h.updateSSOPolicy))
 	mux.Handle("POST /admin/advanced/sso/{provider}", admin(h.updateSSO))
 
 	// Software Update: version, self-update (SSE progress), apply+restart, auto-update toggle.
@@ -315,6 +318,8 @@ func (h *Handler) Register(mux *http.ServeMux, sessionMidd *login.Middleware) {
 	// user, so an admin-only route would trap them with no way back.
 	mux.Handle("POST /admin/impersonate/stop", sessionMidd.RequireAuth(http.HandlerFunc(h.stopImpersonation)))
 	mux.Handle("POST /admin/users/{id}/approve", admin(h.approveUser))
+	mux.Handle("POST /admin/users/{id}/sessions/revoke", admin(h.revokeUserSessions))
+	mux.Handle("POST /admin/users/{id}/passkeys/reset", admin(h.resetUserPasskeys))
 	mux.Handle("POST /admin/users/{id}/unapprove", admin(h.unapproveUser))
 	mux.Handle("POST /admin/users/{id}/role", admin(h.setRole))
 	mux.Handle("POST /admin/users/{id}/tags", admin(h.setUserTags))
@@ -537,10 +542,40 @@ func (h *Handler) variablesPage(w http.ResponseWriter, r *http.Request) {
 	view.VariablesPage(rows, editKey, user).Render(r.Context(), w)
 }
 
+// setAdminVariable applies the same policy checks from Variables and SSO.
+func (h *Handler) setAdminVariable(r *http.Request, key, value string) error {
+	if key == configs.KeySSORequired && value == "true" && (h.sso == nil || !h.sso.AnyEnabled()) {
+		return errors.New("configure and test an SSO provider before requiring SSO")
+	}
+	if key == configs.KeyPasskeyLogin && value == "true" && !h.configs.PasskeyEnabled() {
+		return errors.New("enable passkeys before allowing sign-in with a passkey")
+	}
+	if key == configs.KeyPasskeyRequired && value == "true" {
+		if !h.configs.PasskeyEnabled() {
+			return errors.New("enable passkeys before requiring them")
+		}
+		// Proof that enrolment works on this install (HTTPS app URL, a
+		// browser that supports passkeys), and that the admin turning it
+		// on is not the first one sent to the enrol page.
+		if u := login.GetUser(r.Context()); u != nil && h.midd != nil {
+			if _, pk := h.midd.SessionCounts(r.Context(), []string{u.ID}); pk[u.ID] == 0 {
+				return errors.New("register a passkey on your own account (Profile › Passkeys) before requiring them for everyone")
+			}
+		}
+	}
+	return h.configs.Set(r.Context(), key, value)
+}
+
 func (h *Handler) setVariable(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
+	if key == configs.KeySSORequired || key == configs.KeyPasskeyEnabled || key == configs.KeyPasskeyReverifyHours || key == configs.KeyPasskeyRequired || key == configs.KeyPasskeyLogin {
+		if err := http.NewCrossOriginProtection().Check(r); err != nil {
+			http.Error(w, "cross-site request refused", http.StatusForbidden)
+			return
+		}
+	}
 	value := r.FormValue("value")
-	if err := h.configs.Set(r.Context(), key, value); err != nil {
+	if err := h.setAdminVariable(r, key, value); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -653,6 +688,14 @@ func (h *Handler) renderUsers(w http.ResponseWriter, r *http.Request, created vi
 		mergeTargets = append(mergeTargets, view.MergeTarget{ID: u.ID, Label: label})
 	}
 
+	userIDs := make([]string, len(users))
+	for i, u := range users {
+		userIDs[i] = u.ID
+	}
+	var sessionCounts, passkeyCounts map[string]int
+	if h.midd != nil {
+		sessionCounts, passkeyCounts = h.midd.SessionCounts(r.Context(), userIDs)
+	}
 	items := make([]view.UserRow, len(users))
 	for i, u := range users {
 		ids, _ := h.repo.GetUserTagIDs(r.Context(), u.ID)
@@ -662,6 +705,8 @@ func (h *Handler) renderUsers(w http.ResponseWriter, r *http.Request, created vi
 			TagIDs:     ids,
 			NeedsMerge: needsMerge,
 			Self:       currentUser != nil && currentUser.ID == u.ID,
+			Sessions:   sessionCounts[u.ID],
+			Passkeys:   passkeyCounts[u.ID],
 		}
 		if needsMerge {
 			row.MergeTargets = mergeTargets
@@ -758,6 +803,40 @@ func (h *Handler) approveUser(w http.ResponseWriter, r *http.Request) {
 	if h.onUserApproved != nil {
 		h.onUserApproved(r.Context(), id)
 	}
+	redirectOrNoContent(w, r, "/admin/users")
+}
+
+// revokeUserSessions signs every browser of a user out (lost laptop, left
+// the team). Takes effect within the session cache window (~30s).
+func (h *Handler) revokeUserSessions(w http.ResponseWriter, r *http.Request) {
+	if err := http.NewCrossOriginProtection().Check(r); err != nil {
+		http.Error(w, "cross-site request refused", http.StatusForbidden)
+		return
+	}
+	id := r.PathValue("id")
+	n, err := h.midd.RevokeAllSessions(r.Context(), id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	log.Warn().Str("admin_id", userIDOf(login.GetUser(r.Context()))).Str("target_id", id).Int64("sessions", n).Msg("admin: signed a user's devices out")
+	redirectOrNoContent(w, r, "/admin/users")
+}
+
+// resetUserPasskeys removes every passkey of a user and signs them out, so a
+// person who lost their passkey can sign in again and enrol a new one.
+func (h *Handler) resetUserPasskeys(w http.ResponseWriter, r *http.Request) {
+	if err := http.NewCrossOriginProtection().Check(r); err != nil {
+		http.Error(w, "cross-site request refused", http.StatusForbidden)
+		return
+	}
+	id := r.PathValue("id")
+	n, err := h.midd.ResetPasskeys(r.Context(), id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	log.Warn().Str("admin_id", userIDOf(login.GetUser(r.Context()))).Str("target_id", id).Int64("passkeys", n).Msg("admin: reset a user's passkeys")
 	redirectOrNoContent(w, r, "/admin/users")
 }
 

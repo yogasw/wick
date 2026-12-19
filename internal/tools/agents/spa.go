@@ -5,7 +5,12 @@ import (
 	"io/fs"
 
 	"github.com/yogasw/wick/internal/pkg/spa"
+	"github.com/yogasw/wick/internal/pkg/ui"
 )
+
+// The shell island mounts the one shared account menu, on agents pages and
+// on every templ page (ui.UserMenu), so it is registered for ui here.
+func init() { ui.SetAccountMenuAsset(func() string { return spaAssetURL("shell") }) }
 
 // spaEmbedded carries the Vite-built Svelte SPA tree. The build pipeline
 // (`npm run build` from `fe/`) writes assets into `dist/<app>/`; this file is
