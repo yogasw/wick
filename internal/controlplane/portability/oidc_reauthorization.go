@@ -17,6 +17,9 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
+// oidcClockSkew is how far a provider's iat may run ahead of our clock.
+const oidcClockSkew = 30 * time.Second
+
 var ErrOIDCReauthorizationProof = errors.New("OIDC account proof not verified")
 
 // OIDCReauthorizationExpected comes from the existing account and server-side callback state.
@@ -52,7 +55,7 @@ func VerifyOIDCReauthorization(ctx context.Context, now time.Time, expected OIDC
 	}
 	claims := &oidcRecoveryClaims{}
 	parser := jwt.NewParser(jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(expected.Issuer),
-		jwt.WithAudience(expected.ClientID), jwt.WithExpirationRequired(), jwt.WithIssuedAt(),
+		jwt.WithAudience(expected.ClientID), jwt.WithExpirationRequired(),
 		jwt.WithTimeFunc(func() time.Time { return now }), jwt.WithStrictDecoding())
 	parsed, err := parser.ParseWithClaims(idToken, claims, func(token *jwt.Token) (any, error) {
 		if token.Method != jwt.SigningMethodRS256 || claims.Issuer != expected.Issuer {
@@ -77,7 +80,10 @@ func VerifyOIDCReauthorization(ctx context.Context, now time.Time, expected OIDC
 		len(claims.Audience) != 1 || claims.Audience[0] != expected.ClientID ||
 		(claims.AuthorizedParty != "" && claims.AuthorizedParty != expected.ClientID) ||
 		subtle.ConstantTimeCompare([]byte(claims.Nonce), []byte(expected.Nonce)) != 1 ||
-		claims.IssuedAt == nil || claims.IssuedAt.Time.Before(now.Add(-5*time.Minute)) {
+		claims.IssuedAt == nil || claims.IssuedAt.Time.Before(now.Add(-5*time.Minute)) ||
+		// iat is checked here rather than by the parser so a provider clock a
+		// little ahead of ours is tolerated while exp stays strict.
+		claims.IssuedAt.Time.After(now.Add(oidcClockSkew)) {
 		return denied, ErrOIDCReauthorizationProof
 	}
 	if accessToken != "" {
