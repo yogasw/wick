@@ -39,32 +39,14 @@ func (s settings) fingerprint(p string) [32]byte {
 }
 
 func (s settings) valid(p string) bool {
-	if s.unresolvedCredential(p) != "" {
-		return false
-	}
 	if p == openAIProvider {
 		return strings.TrimSpace(s.TunnelID) != "" && strings.TrimSpace(s.RuntimeKey) != "" && validMCPURL(s.MCPURL)
 	}
 	return strings.TrimSpace(s.CloudflareToken) != ""
 }
 
-// unresolvedCredential names the first credential that reached the plugin
-// still encrypted. Wick hands plugins plaintext; a wick_enc_/wick_cenc_
-// value here means it could not be decrypted, and passing it on would only
-// make the provider reject it (OpenAI answers HTTP 401).
-func (s settings) unresolvedCredential(p string) string {
-	creds := [][2]string{{"Cloudflare tunnel token", s.CloudflareToken}}
-	if p == openAIProvider {
-		creds = [][2]string{{"OpenAI runtime key", s.RuntimeKey}, {"Wick PAT", s.WickToken}}
-	}
-	for _, c := range creds {
-		if isEncryptedValue(c[1]) {
-			return c[0]
-		}
-	}
-	return ""
-}
-
+// isEncryptedValue reports a credential that reached the plugin still in
+// its encrypted form; the dashboard shows it as not readable.
 func isEncryptedValue(v string) bool {
 	v = strings.TrimSpace(v)
 	return strings.HasPrefix(v, "wick_enc_") || strings.HasPrefix(v, "wick_cenc_")

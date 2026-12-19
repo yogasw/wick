@@ -17,10 +17,8 @@ func maskCredential(raw string) string {
 	switch {
 	case v == "":
 		return "Not set"
-	case strings.HasPrefix(v, "wick_cenc_"):
-		return "Not readable (wick_cenc_ value: server key cannot decrypt it)"
-	case strings.HasPrefix(v, "wick_enc_"):
-		return "Not readable (wick_enc_ value: per-user token, tools cannot decrypt it)"
+	case isEncryptedValue(v):
+		return "Not readable"
 	case utf8.RuneCountInString(v) < 4*previewEdge:
 		return "Stored (too short to preview)"
 	}
