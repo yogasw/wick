@@ -3,7 +3,8 @@
  const button = document.getElementById("passkey-" + mode);
  const status = document.getElementById("passkey-status");
  if (!button) return;
- button.addEventListener("click", async () => {
+ const run = async (automatic) => {
+  if (button.disabled) return;
   button.disabled = true;
   status.textContent = "";
   try {
@@ -54,9 +55,25 @@
    const result = await request("finish", data);
    window.location.assign(result.redirect);
   } catch (error) {
-   status.textContent = error.message || "Passkey operation failed.";
+   // A cancelled automatic prompt is not an error worth shouting about:
+   // just offer the button to try again.
+   if (automatic && error && error.name === "NotAllowedError") {
+    status.textContent = "Passkey prompt closed. Press the button to try again.";
+   } else {
+    status.textContent = error.message || "Passkey operation failed.";
+   }
+   if (mode === "verify") button.textContent = "Try again";
   } finally {
    button.disabled = false;
   }
- });
+ };
+ button.addEventListener("click", () => run(false));
+ // The verify screen exists only to ask for a passkey, so open the prompt
+ // right away; the button stays for a retry. A hidden tab cannot show the
+ // prompt, so wait until it is visible.
+ if (mode === "verify") {
+  const start = () => { if (document.visibilityState === "visible") { document.removeEventListener("visibilitychange", start); run(true); } };
+  document.addEventListener("visibilitychange", start);
+  start();
+ }
 })();
