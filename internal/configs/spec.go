@@ -87,9 +87,12 @@ var envOverrides = map[string]string{
 	// Host recovery: WICK_PASSKEY_REQUIRED=false lifts the requirement when
 	// nobody can enrol (e.g. the app URL lost HTTPS).
 	KeyPasskeyRequired: "WICK_PASSKEY_REQUIRED",
-	KeyAllowedOrigins:  "ALLOWED_ORIGINS",
-	KeyDNSServers:      "WICK_DNS_SERVERS",
-	KeyEncryptionKey:   "WICK_ENC_KEY",
+	// Host recovery for a lost passkey: WICK_PASSKEY_ENABLED=false switches
+	// passkeys off, which lifts re-verification and the requirement.
+	KeyPasskeyEnabled: "WICK_PASSKEY_ENABLED",
+	KeyAllowedOrigins: "ALLOWED_ORIGINS",
+	KeyDNSServers:     "WICK_DNS_SERVERS",
+	KeyEncryptionKey:  "WICK_ENC_KEY",
 }
 
 // EnvOverrideFor reports the env-var override for a key, if any. Returns
@@ -132,7 +135,7 @@ func appDefaults() []entity.Config {
 			Description: "Base URL where this app is reachable. Used to build the OAuth callback URL and other absolute links. Update after moving the app behind a new domain.",
 		},
 		{Key: KeySSORequired, Type: "bool", Value: "false", Description: "Require SSO for browser sessions; password and standalone passkey login are disabled and older non-SSO sessions are rejected. Configure and test an SSO provider before enabling. WICK_SSO_REQUIRED=false is the host recovery override."},
-		{Key: KeyPasskeyEnabled, Type: "bool", Value: "false", Description: "Enable WebAuthn passkey enrollment and sign-in (HTTPS or localhost). Standalone passkey sign-in is blocked when SSO is required."},
+		{Key: KeyPasskeyEnabled, Type: "bool", Value: "false", Description: "Enable WebAuthn passkey enrollment and sign-in (HTTPS or localhost). Standalone passkey sign-in is blocked when SSO is required. WICK_PASSKEY_ENABLED=false is the host recovery override (for example when the only admin lost their passkey)."},
 		{Key: KeyPasskeyRequired, Type: "bool", Value: "false", Description: "Require every user to register a passkey. Users without one are sent to Profile › Passkeys until they add one. Only applies while passkeys are enabled. WICK_PASSKEY_REQUIRED=false is the host recovery override."},
 		{Key: KeyPasskeyReverifyHours, Type: "number", Value: strconv.Itoa(DefaultPasskeyReverifyHours), Description: "Ask users who have a passkey to verify it again every N hours (1 to 8760), on top of any sign-in method (password, Google, Cloudflare). Default 24. Only applies while passkeys are enabled; turn passkeys off to stop asking."},
 		{
