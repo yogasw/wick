@@ -58,6 +58,7 @@ func (h *Handler) ssoPage(w http.ResponseWriter, r *http.Request) {
 	view.SSOPage(rows, callbackURL, login.GetUser(r.Context()), tags, view.SSOSettings{
 		Tab: tab, Policy: policy, Ready: ready, Required: h.configs.SSORequired(),
 		CanRequire: h.sso.AnyEnabled(), Saved: r.URL.Query().Get("saved") == "1",
+		PasskeyEnabled: h.configs.PasskeyEnabled(), ReverifyHours: h.configs.PasskeyReverifyHours(),
 	}).Render(r.Context(), w)
 }
 
@@ -66,8 +67,12 @@ func (h *Handler) updateSSOPolicy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cross-site request refused", http.StatusForbidden)
 		return
 	}
-	key, value := r.FormValue("key"), r.FormValue("value")
-	if (key != configs.KeySSORequired && key != configs.KeyPasskeyEnabled) || (value != "true" && value != "false") {
+	key, value := r.FormValue("key"), strings.TrimSpace(r.FormValue("value"))
+	if key == configs.KeyPasskeyReverifyHours {
+		if value == "" {
+			value = "0"
+		}
+	} else if (key != configs.KeySSORequired && key != configs.KeyPasskeyEnabled) || (value != "true" && value != "false") {
 		http.Error(w, "invalid sign-in setting", http.StatusBadRequest)
 		return
 	}
