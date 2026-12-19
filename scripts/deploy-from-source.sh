@@ -57,8 +57,10 @@ Flags
   --dry-run        print what would run, change nothing
   --low-resource   wick: use Linux cgroup v1 memory and disk guards for the build
   --swap-mib N     with --low-resource, allocate N MiB of optional temporary swap
-  --clean-caches  clear Go build/module and npm caches after a successful build
-                  (default: keep all caches)
+  --clean-caches-before  wick: clear Go build/module and npm caches before checking
+                         build resources (does not remove app data or backups)
+  --clean-caches         clear Go build/module and npm caches after a successful build
+                         (default: keep caches, except in --low-resource mode)
 EOF
 }
 
@@ -68,7 +70,7 @@ SELF_SUM="$( [ -f "$SELF" ] && cksum <"$SELF" || true)"
 CMD=wick; case "${1:-}" in ""|-*) ;; *) CMD=$1; shift ;; esac
 DIR=""; GIT_URL=""; BRANCH=""; APP=""; WICK_DIR=""; REF=master; SRC="$HOME/wick-src"; FORCE=""; BUILT_SHA=""; RELOAD_FORCE=""
 UPGRADE=1; PULL=1; BUMP=1; TEST=1; ALL_PLUGINS=0; BUMP_PLUGINS=0; DRY=0; RESTART=0; NOINSTALL=0
-CLEAN_CACHES=0; LOW_RESOURCE=0; SWAP_MIB=0
+CLEAN_CACHES=0; CLEAN_CACHES_BEFORE=0; LOW_RESOURCE=0; SWAP_MIB=0
 BUILD_SUCCEEDED=0
 FORCE_FE=0; FORCE_FE_DEPS=0; KEYS=(); SRC_SET=0; REF_SET=0; LOCAL=0
 while [ $# -gt 0 ]; do
@@ -96,6 +98,7 @@ while [ $# -gt 0 ]; do
     --swap-mib)
       [[ ${2:-} =~ ^(0|[1-9][0-9]{0,3})$ ]] || { echo "invalid --swap-mib" >&2; exit 2; }
       SWAP_MIB=$2; shift 2 ;;
+    --clean-caches-before) CLEAN_CACHES_BEFORE=1; shift ;;
     --clean-caches) CLEAN_CACHES=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) echo "unknown flag: $1" >&2; usage >&2; exit 2 ;;
@@ -130,6 +133,9 @@ fi
 say() { printf '\n== %s\n' "$*"; }
 die() { printf '!! %s\n' "$*" >&2; exit 1; }
 run() { printf '   $ %s\n' "$*"; [ "$DRY" = 1 ] || "$@"; }
+if [ "$CLEAN_CACHES_BEFORE" = 1 ] && [ "$CMD" != wick ]; then
+  die "--clean-caches-before supports the wick build only"
+fi
 if [ "$LOW_RESOURCE" = 1 ]; then
   [ "$CMD" = wick ] || die "--low-resource supports the wick build only"
   FORCE=1; CLEAN_CACHES=1
@@ -867,12 +873,12 @@ plugins() {
   restore_gomod
 }
 
-cleanup_build_caches() {
-  [ "$BUILD_SUCCEEDED" = 1 ] || return 0
-  [ "$CLEAN_CACHES" = 1 ] || return 0
-  [ "$DRY" = 0 ] || return 0
-
+purge_build_caches() {
   say "clean Go build/module and npm caches"
+  if [ "$DRY" = 1 ]; then
+    echo "   (dry-run: no caches removed)"
+    return 0
+  fi
   if command -v go >/dev/null 2>&1; then
     if GOTOOLCHAIN=local go clean -cache -modcache; then
       echo "   Go build and module caches cleared"
@@ -889,6 +895,24 @@ cleanup_build_caches() {
   fi
 }
 
+# Keep this explicit: the host cache cleanup is different from the temporary
+# Go caches that the low-resource supervisor creates and removes itself.
+preflight_cache_cleanup() {
+  [ "$CLEAN_CACHES_BEFORE" = 1 ] || return 0
+  [ -z "${WICK_DEPLOY_PREFLIGHT_CLEANED:-}" ] || return 0
+  say "pre-build cache cleanup"
+  purge_build_caches
+  # A checkout pull can re-exec the script. Do not clean the host cache twice.
+  export WICK_DEPLOY_PREFLIGHT_CLEANED=1
+}
+
+cleanup_build_caches() {
+  [ "$BUILD_SUCCEEDED" = 1 ] || return 0
+  [ "$CLEAN_CACHES" = 1 ] || return 0
+  [ "$DRY" = 0 ] || return 0
+  purge_build_caches
+}
+
 run_limited_build() (
   state="${XDG_STATE_HOME:-$HOME/.local/state}/wick-build"
   scratch=${TMPDIR:-/tmp}
@@ -899,6 +923,8 @@ run_limited_build() (
   exec 9>"$state/limited.lock"
   flock -n 9 || { echo "A limited build is already running" >&2; exit 75; }
 
+  # Reclaim opted-in host caches before measuring disk. Never skip the guard.
+  preflight_cache_cleanup
   available_mib() { awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo; }
   source_disk=$SRC
   while [[ ! -d "$source_disk" ]]; do source_disk=$(dirname -- "$source_disk"); done
@@ -1020,7 +1046,7 @@ if [ "$LOW_RESOURCE" = 1 ] && [ "$DRY" = 0 ]; then
 fi
 
 case "$CMD" in
-  wick)    wick_self ;;
+  wick)    preflight_cache_cleanup; wick_self ;;
   setup)   resolve_dir; setup ;;
   core)    resolve_dir; core ;;
   plugins) resolve_dir; plugins ;;
