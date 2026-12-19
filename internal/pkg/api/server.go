@@ -490,6 +490,12 @@ func NewServer() *Server {
 		log.Warn().Err(err).Msg("notification config bootstrap failed")
 	}
 	pushSvc := pwa.NewPushService(db, configsSvc)
+	// New-browser approval pings the person's other devices.
+	authMidd.SetNotifier(func(ctx context.Context, userID, title, body, url string) {
+		if _, err := pushSvc.SendToUser(ctx, userID, title, body, url); err != nil {
+			log.Debug().Err(err).Msg("login: approval push not sent")
+		}
+	})
 
 	// Channel identities: which chat account belongs to which wick user, so an
 	// account notice can be delivered where that person actually is. The
