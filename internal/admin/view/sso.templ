@@ -19,6 +19,12 @@ type SSOSettings struct {
 	// PasskeyEnabled / ReverifyHours drive the passkey re-verification row.
 	PasskeyEnabled bool
 	ReverifyHours  int
+	// PasskeyRequired drives the "require a passkey for everyone" switch;
+	// PasskeyRequiredEnv names the env var pinning it, if any.
+	PasskeyRequired    bool
+	PasskeyRequiredEnv string
+	// Error is a refused policy change, shown in the policy card.
+	Error string
 }
 
 templ SSOPage(rows []entity.SSOProvider, callbackURL string, user *entity.User, tags []*entity.Tag, settings SSOSettings) {
@@ -48,6 +54,10 @@ templ SSOPage(rows []entity.SSOProvider, callbackURL string, user *entity.User, 
 							@ssoPolicyRow(policy, settings.Required, settings.CanRequire)
 						}
 						@passkeyReverifyRow(settings.PasskeyEnabled, settings.ReverifyHours)
+						@passkeyRequiredRow(settings)
+						if settings.Error != "" {
+							<p role="alert" class="mt-3 rounded-lg bg-neg-100 px-4 py-2 text-sm text-neg-400">{ settings.Error }</p>
+						}
 						<p class="mt-4 text-xs text-black-700 dark:text-black-600">These settings also appear in Variables. Test an approved admin account before requiring SSO; password and passkey sessions will be signed out.</p>
 					</section>
 					<section class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-5">
@@ -126,6 +136,49 @@ templ passkeyReverifyRow(enabled bool, hours int) {
 			<span class="text-sm text-black-700 dark:text-black-600">hours</span>
 			<button type="submit" disabled?={ !enabled } class="rounded-lg bg-green-500 px-3 py-1.5 text-sm font-medium text-white-100 disabled:opacity-50">Save</button>
 		</div>
+	</form>
+}
+
+templ passkeyRequiredRow(st SSOSettings) {
+	<form method="POST" action="/admin/advanced/sso/policy" class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white-300 dark:border-navy-600 pt-4">
+		<div class="flex-1 min-w-0">
+			<p id="policy-passkey_required" class="text-sm font-medium text-black-900 dark:text-white-100">Require passkey for everyone</p>
+			<p class="mt-1 text-xs text-black-700 dark:text-black-600">
+				if !st.PasskeyEnabled {
+					Turn on passkeys first.
+				} else if st.PasskeyRequired {
+					Every account must have a passkey. Users without one are sent to Profile › Passkeys until they add one.
+				} else {
+					Off: passkeys are optional. Turning this on sends every user without a passkey to add one. Register your own passkey first.
+				}
+			</p>
+			if st.PasskeyRequiredEnv != "" {
+				<p class="mt-1 text-xs text-black-700 dark:text-black-600">Controlled by { st.PasskeyRequiredEnv }</p>
+			}
+		</div>
+		<input type="hidden" name="key" value="passkey_required"/>
+		<button
+			type="submit"
+			role="switch"
+			aria-labelledby="policy-passkey_required"
+			aria-checked={ strconv.FormatBool(st.PasskeyRequired) }
+			name="value"
+			disabled?={ st.PasskeyRequiredEnv != "" || (!st.PasskeyEnabled && !st.PasskeyRequired) }
+			if st.PasskeyRequired {
+				value="false"
+				class="inline-flex items-center gap-2 rounded-full bg-green-500 px-3 py-1.5 text-sm font-medium text-white-100 disabled:opacity-50"
+			} else {
+				value="true"
+				onclick="return confirm('Require a passkey on every account? Users without one must add it before they can continue.')"
+				class="inline-flex items-center gap-2 rounded-full bg-white-200 dark:bg-navy-800 px-3 py-1.5 text-sm font-medium text-black-900 dark:text-white-100 disabled:opacity-50"
+			}
+		>
+			if st.PasskeyRequired {
+				<span>On</span><span class="h-4 w-4 rounded-full bg-white-100"></span>
+			} else {
+				<span class="h-4 w-4 rounded-full bg-black-600"></span><span>Off</span>
+			}
+		</button>
 	</form>
 }
 
