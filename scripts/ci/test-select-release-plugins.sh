@@ -20,7 +20,7 @@ export GITHUB_OUTPUT="$tmp/output" TAG_CALLS="$tmp/tag-calls"
 run() {
   : > "$GITHUB_OUTPUT"
   : > "$TAG_CALLS"
-  env EVENT=workflow_dispatch PLUGIN_NAME=all PLUGIN_KIND=auto FORCE=false CATALOG_ONLY=false CORE_VERSION= TAGS= \
+  env EVENT=workflow_dispatch PLUGIN_NAME=all PLUGIN_KIND=auto FORCE=true FORCE_ALL=false CATALOG_ONLY=false CORE_VERSION= TAGS= \
     "$@" bash "$selector" > "$tmp/log" 2>&1
 }
 output_has() { grep -Fxq "$1" "$GITHUB_OUTPUT"; }
@@ -40,8 +40,22 @@ test ! -s "$TAG_CALLS"
 if run PLUGIN_NAME=missing; then exit 1; fi
 test ! -s "$TAG_CALLS"
 run PLUGIN_NAME=tunnel TAGS=$'oid\trefs/tags/tunnel/v0.1.1'
+output_has 'any=true'
+output_has 'force=true'
+test ! -s "$TAG_CALLS"
+run PLUGIN_NAME=tunnel FORCE=false TAGS=$'oid\trefs/tags/tunnel/v0.1.1'
 output_has 'any=false'
-run PLUGIN_NAME=tunnel TAGS=$'oid\trefs/tags/other-tunnel/v0.1.1\noid\trefs/tags/tunnel/v0x1x1'
+output_has 'force=false'
+run TAGS=$'oid\trefs/tags/tunnel/v0.1.1'
+output_has 'any=false'
+output_has 'force=false'
+run FORCE_ALL=true TAGS=$'oid\trefs/tags/tunnel/v0.1.1'
+output_has 'any=true'
+output_has 'force=true'
+run EVENT=repository_dispatch FORCE_ALL=true TAGS=$'oid\trefs/tags/tunnel/v0.1.1'
+output_has 'any=false'
+output_has 'force=false'
+run PLUGIN_NAME=tunnel FORCE=false TAGS=$'oid\trefs/tags/other-tunnel/v0.1.1\noid\trefs/tags/tunnel/v0x1x1'
 output_has 'any=true'
 run PLUGIN_NAME=tunnel FORCE=true TAGS=$'oid\trefs/tags/tunnel/v0.1.1'
 output_has 'any=true'
@@ -50,7 +64,7 @@ run CATALOG_ONLY=true
 output_has 'catalog_only=true'
 output_has 'any=false'
 test ! -s "$TAG_CALLS"
-if run CATALOG_ONLY=true FORCE=true; then exit 1; fi
+if run CATALOG_ONLY=true FORCE_ALL=true; then exit 1; fi
 if run CATALOG_ONLY=true PLUGIN_NAME=tunnel; then exit 1; fi
 run EVENT=repository_dispatch CORE_VERSION=v1.2.3
 output_has 'full_test=true'
