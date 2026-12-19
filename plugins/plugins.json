@@ -562,11 +562,11 @@
     "key": "tunnel",
     "name": "Tunnel",
     "description": "Configure, start and monitor OpenAI and Cloudflare tunnels from Wick.",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "kind": "tool",
     "assets": {
-      "linux/amd64": "https://github.com/yogasw/wick/releases/download/tunnel/v0.1.1/tunnel-0.1.1-linux-amd64.zip",
-      "linux/arm64": "https://github.com/yogasw/wick/releases/download/tunnel/v0.1.1/tunnel-0.1.1-linux-arm64.zip"
+      "linux/amd64": "https://github.com/yogasw/wick/releases/download/tunnel/v0.1.2/tunnel-0.1.2-linux-amd64.zip",
+      "linux/arm64": "https://github.com/yogasw/wick/releases/download/tunnel/v0.1.2/tunnel-0.1.2-linux-arm64.zip"
     }
   },
   {
