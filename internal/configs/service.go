@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/rs/zerolog/log"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -745,6 +746,16 @@ func (s *Service) SSORequired() bool {
 
 // PasskeyEnabled permits WebAuthn registration and optional standalone login.
 func (s *Service) PasskeyEnabled() bool { return s.Get(KeyPasskeyEnabled) == "true" }
+
+// PasskeyReverifyHours is how often a user who owns a passkey must verify it
+// again within a browser session. 0 = never.
+func (s *Service) PasskeyReverifyHours() int {
+	n, err := strconv.Atoi(strings.TrimSpace(s.Get(KeyPasskeyReverifyHours)))
+	if err != nil || n < 0 || n > MaxPasskeyReverifyHours {
+		return 0
+	}
+	return n
+}
 
 func (s *Service) AdminPasswordChanged() bool { return s.Get(KeyAdminPasswordChanged) == "true" }
 
