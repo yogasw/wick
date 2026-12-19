@@ -207,3 +207,42 @@ func TestCloudflareDeniedLoginChoice(t *testing.T) {
 	}
 
 }
+
+func TestCloudflareSessionMismatchKeepsCookie(t *testing.T) {
+	cfg := policyConfig{}
+	m := NewMiddleware(nil, cfg)
+	auth := sessionAuth{Method: "cloudflare", AssertionHash: assertionHash("verified-token"), AssertionExpiry: time.Now().Add(time.Minute).Unix()}
+	encoded, err := encryptSession(cfg.SessionSecret(), "user", nil, time.Minute, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawUser bool
+	next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { sawUser = GetUser(r.Context()) != nil })
+	// No assertion: an Access-bypassed path or a direct-origin request.
+	req := httptest.NewRequest(http.MethodGet, "https://wick.example.com/x/public", nil)
+	req.AddCookie(&http.Cookie{Name: sessionCookieName(), Value: encoded})
+	w := httptest.NewRecorder()
+	m.Session(next).ServeHTTP(w, req)
+	if sawUser {
+		t.Fatal("unbound request authenticated")
+	}
+	for _, c := range w.Result().Cookies() {
+		if c.Name == sessionCookieName() && c.MaxAge < 0 {
+			t.Fatal("cloudflare session wiped by a request without its assertion")
+		}
+	}
+	// A tampered cookie is still wiped.
+	req = httptest.NewRequest(http.MethodGet, "https://wick.example.com/", nil)
+	req.AddCookie(&http.Cookie{Name: sessionCookieName(), Value: encoded + "x"})
+	w = httptest.NewRecorder()
+	m.Session(next).ServeHTTP(w, req)
+	wiped := false
+	for _, c := range w.Result().Cookies() {
+		if c.Name == sessionCookieName() && c.MaxAge < 0 {
+			wiped = true
+		}
+	}
+	if !wiped {
+		t.Fatal("tampered cookie kept")
+	}
+}
