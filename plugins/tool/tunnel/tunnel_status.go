@@ -171,7 +171,7 @@ func providerSettings(p string, s settings) []tunnelEvidence {
 	}
 	return []tunnelEvidence{
 		{"Tunnel ID", tunnelID},
-		{"OpenAI runtime key", maskCredential(s.RuntimeKey)},
+		{"OpenAI API key", maskCredential(s.RuntimeKey)},
 		{"Wick PAT", maskCredential(s.WickToken)},
 		{"Authentication", auth},
 		{"Wick MCP endpoint", endpoint},
@@ -217,7 +217,7 @@ func (x *providerState) applyOpenAIHealth(file string, now time.Time) {
 	switch {
 	case poll.Status == "degraded" && (poll.Details.HTTPStatus == 401 || poll.Details.HTTPStatus == 403):
 		x.State, x.Label = "attention", "OpenAI authentication error"
-		x.NextAction = "Check that the runtime key belongs to the tunnel’s OpenAI organization and has Tunnels Read and Use."
+		x.NextAction = "Check that the OpenAI API key belongs to the tunnel’s OpenAI organization and has Tunnels Read and Use."
 	case poll.Status == "degraded" && poll.Details.HTTPStatus == 429:
 		x.State, x.Label = "backoff", "OpenAI rate limited"
 		x.NextAction = "Wait for the client’s scheduled retry. If 429 repeats, review tunnel limits and request volume."

@@ -136,13 +136,6 @@
     const unusedNote = $('#unused');
     unusedNote.hidden = !unused.length;
     unusedNote.replaceChildren('Not in use: ' + unused.map(p => p.name).join(', ') + ' · ', el('a', {href: '/manager/tools/tunnel', class: 'underline', text: 'turn on in Settings'}));
-    const counts = used.reduce((acc, p) => { acc[stateTone(p.state)]++; return acc; }, {ok: 0, warn: 0, bad: 0, idle: 0});
-    const parts = [used.length + ' in use'];
-    if (counts.ok) parts.push(counts.ok + ' healthy');
-    if (counts.bad) parts.push(counts.bad + ' need attention');
-    if (counts.warn) parts.push(counts.warn + ' checking');
-    if (counts.idle) parts.push(counts.idle + ' stopped');
-    $('#summary').textContent = parts.join(' · ');
     checkedAt = data.checked_at;
     $('#refresh-state').textContent = 'Last checked ' + shortTime(checkedAt);
   }

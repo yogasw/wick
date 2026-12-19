@@ -205,7 +205,7 @@ func TestEncryptedCredentialDoesNotBlockStart(t *testing.T) {
 		t.Fatal("an unreadable credential must not block Start or Restart")
 	}
 	for _, item := range providerSettings(openAIProvider, s) {
-		if (item.Label == "OpenAI runtime key" || item.Label == "Wick PAT") && item.Value != "Not readable" {
+		if (item.Label == "OpenAI API key" || item.Label == "Wick PAT") && item.Value != "Not readable" {
 			t.Errorf("%s = %q", item.Label, item.Value)
 		}
 	}
