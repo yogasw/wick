@@ -197,6 +197,8 @@ func equalSet(got, want []string) bool {
 
 func TestBrowserAuthPoliciesDefaultAndOverride(t *testing.T) {
 	t.Setenv("WICK_SSO_REQUIRED", "")
+	t.Setenv("WICK_PASSKEY_ENABLED", "")
+	t.Setenv("WICK_PASSKEY_REQUIRED", "")
 	svc := newTestSvc(t)
 	ctx := context.Background()
 	if err := svc.Bootstrap(ctx); err != nil {
@@ -229,5 +231,20 @@ func TestBrowserAuthPoliciesDefaultAndOverride(t *testing.T) {
 	t.Setenv("WICK_SSO_REQUIRED", "false")
 	if svc.SSORequired() {
 		t.Fatal("host recovery override not applied")
+	}
+	if svc.PasskeyRequired() {
+		t.Fatal("passkey requirement on by default")
+	}
+	if err := svc.Set(ctx, KeyPasskeyRequired, "true"); err != nil || !svc.PasskeyRequired() {
+		t.Fatalf("passkey requirement not applied: %v", err)
+	}
+	// Host recovery for a lost passkey / broken enrolment.
+	t.Setenv("WICK_PASSKEY_REQUIRED", "false")
+	if svc.PasskeyRequired() {
+		t.Fatal("WICK_PASSKEY_REQUIRED=false not applied")
+	}
+	t.Setenv("WICK_PASSKEY_ENABLED", "false")
+	if svc.PasskeyEnabled() {
+		t.Fatal("WICK_PASSKEY_ENABLED=false not applied")
 	}
 }
