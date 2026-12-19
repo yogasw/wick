@@ -53,6 +53,9 @@ var migratedModels = []any{
 	&entity.SSOProvider{},
 	&entity.Passkey{},
 	&entity.PasskeyCeremony{},
+	// Signed-in browsers (Devices page) and new-browser approvals.
+	&entity.UserSession{},
+	&entity.LoginApproval{},
 	&entity.Job{},
 	&entity.JobRun{},
 	&entity.Connector{},
