@@ -256,6 +256,12 @@ private keys or biometric data. Standalone passkey login is available only
 when SSO is optional. Require-SSO mode is not a passkey second-factor
 mode. Changing the hostname can require registering new credentials.
 
+**Allow sign-in with passkey** (`passkey_login_enabled`, off by default)
+adds "Sign in with passkey" to the login page, so a passkey alone signs a
+user in. With it off, passkeys still verify sessions that signed in with
+SSO or a password (enrolment and re-verification do not depend on it). It
+needs passkeys enabled and is blocked while SSO is required.
+
 **Require passkey for everyone** (`passkey_required`, off by default) sends
 every account without a passkey to Profile → Passkeys until it adds one.
 It applies only while passkeys are enabled, and Wick refuses to switch it

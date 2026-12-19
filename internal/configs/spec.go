@@ -38,6 +38,7 @@ const (
 	KeyPasskeyEnabled        = "passkey_enabled"
 	KeyPasskeyReverifyHours  = "passkey_reverify_hours"
 	KeyPasskeyRequired       = "passkey_required"
+	KeyPasskeyLogin          = "passkey_login_enabled"
 	KeyAllowedOrigins        = "allowed_origins"
 	KeyDNSServers            = "dns_servers"
 	KeySessionSecret         = "session_secret"
@@ -63,6 +64,7 @@ var appValidators = map[string]func(string) error{
 	KeyPasskeyEnabled:       validateAuthBool,
 	KeyPasskeyReverifyHours: validateReverifyHours,
 	KeyPasskeyRequired:      validateAuthBool,
+	KeyPasskeyLogin:         validateAuthBool,
 	KeyFileMaxBinaryMB:      connector.ValidateMaxBinaryMB,
 }
 
@@ -135,7 +137,8 @@ func appDefaults() []entity.Config {
 			Description: "Base URL where this app is reachable. Used to build the OAuth callback URL and other absolute links. Update after moving the app behind a new domain.",
 		},
 		{Key: KeySSORequired, Type: "bool", Value: "false", Description: "Require SSO for browser sessions; password and standalone passkey login are disabled and older non-SSO sessions are rejected. Configure and test an SSO provider before enabling. WICK_SSO_REQUIRED=false is the host recovery override."},
-		{Key: KeyPasskeyEnabled, Type: "bool", Value: "false", Description: "Enable WebAuthn passkey enrollment and sign-in (HTTPS or localhost). Standalone passkey sign-in is blocked when SSO is required. WICK_PASSKEY_ENABLED=false is the host recovery override (for example when the only admin lost their passkey)."},
+		{Key: KeyPasskeyEnabled, Type: "bool", Value: "false", Description: "Enable WebAuthn passkeys (HTTPS or localhost): users register them in Profile and verify their session with them. Signing in with a passkey alone is the separate passkey_login_enabled switch. WICK_PASSKEY_ENABLED=false is the host recovery override (for example when the only admin lost their passkey)."},
+		{Key: KeyPasskeyLogin, Type: "bool", Value: "false", Description: "Show \"Sign in with passkey\" on the login page (passkey as the only sign-in step). Off by default: passkeys then only verify a session that signed in another way (password, Google, Cloudflare). Needs passkeys enabled; blocked while SSO is required."},
 		{Key: KeyPasskeyRequired, Type: "bool", Value: "false", Description: "Require every user to register a passkey. Users without one are sent to Profile › Passkeys until they add one. Only applies while passkeys are enabled. WICK_PASSKEY_REQUIRED=false is the host recovery override."},
 		{Key: KeyPasskeyReverifyHours, Type: "number", Value: strconv.Itoa(DefaultPasskeyReverifyHours), Description: "Ask users who have a passkey to verify it again every N hours (1 to 8760), on top of any sign-in method (password, Google, Cloudflare). Default 24. Only applies while passkeys are enabled; turn passkeys off to stop asking."},
 		{

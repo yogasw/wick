@@ -8,14 +8,28 @@
   const registration = mode === "register";
   const base = registration ? "/profile/passkeys/" : mode === "verify" ? "/auth/passkey/verify/" : "/auth/passkey/";
   const request = async (suffix, body) => {
-   const response = await fetch(base + suffix + (suffix === "finish" ? (query || "") : ""), {method:"POST", credentials:"same-origin", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+   const url = base + suffix + (suffix === "finish" ? (query || "") : "");
+   const send = () => fetch(url, {method:"POST", credentials:"same-origin", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+   let response = await send();
+   // A gateway error on "begin" (proxy hiccup, server swapping builds) is
+   // retried: begin only issues a challenge. "finish" is not repeated, its
+   // challenge may already be spent; the person presses the button again.
+   for (let i = 0; i < 2 && suffix === "begin" && [502, 503, 504].includes(response.status); i++) {
+    await new Promise(r => setTimeout(r, 1000 * (i + 1)));
+    response = await send();
+   }
    if (response.status === 428) {
     if (response.headers.get("X-Wick-Reauth")) throw new Error("For safety, sign out and sign in again, then add your first passkey within 10 minutes.");
     // Adding a passkey when you already own one needs a fresh proof.
     window.location.assign("/auth/passkey/verify?next=" + encodeURIComponent(window.location.pathname));
     throw new Error("Confirm with an existing passkey first.");
    }
-   if (!response.ok) throw new Error(await response.text());
+   if (!response.ok) {
+    // Never print a proxy's HTML error page into the form.
+    const text = await response.text();
+    if ([502, 503, 504].includes(response.status) || /^\s*</.test(text)) throw new Error("The server is not reachable right now (HTTP " + response.status + "). Please try again in a moment.");
+    throw new Error(text.trim() || "Passkey operation failed (HTTP " + response.status + ").");
+   }
    return response.json();
   };
   const {publicKey: raw} = await request("begin", {});

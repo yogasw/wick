@@ -1,0 +1,94 @@
+package ui
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strconv"
+
+	"github.com/yogasw/wick/internal/entity"
+)
+
+// One account menu everywhere. The Svelte AccountMenu (fe/common/ui) is the
+// menu of the Team and Agents sidebars AND of every templ page (Profile,
+// Admin, Mini Tools, Manager): this file renders its data container, and the
+// agents shell island mounts it. The templ menu inside the container is only
+// the fallback for a browser without the script (or a user without access to
+// the agents app, which serves the island) and is replaced on mount.
+
+var accountMenuAsset func() string
+
+// SetAccountMenuAsset registers where the island that mounts the shared
+// account menu is served. Set once at boot by the agents app.
+func SetAccountMenuAsset(fn func() string) { accountMenuAsset = fn }
+
+// AccountMenuAssetURL is the island's script URL, "" when none is registered.
+func AccountMenuAssetURL() string {
+	if accountMenuAsset == nil {
+		return ""
+	}
+	return accountMenuAsset()
+}
+
+func accountThemeCatalog(ctx context.Context) string {
+	b, _ := json.Marshal(ThemesFor(ctx))
+	return string(b)
+}
+
+func accountThemeMode(user *entity.User) string {
+	if ThemeByID(EffectiveTheme(user.Metadata.Theme)).IsDark {
+		return "dark"
+	}
+	return "light"
+}
+
+// AccountMenuOptions shapes the shared menu for where it sits.
+type AccountMenuOptions struct {
+	// SettingsHref / SettingsLabel add the space's own settings item (admins).
+	SettingsHref  string
+	SettingsLabel string
+	// Placement "down" opens below a top-bar avatar; "up" (default) opens above
+	// a sidebar account row.
+	Placement string
+	// Compact shows only the avatar (top bars); otherwise avatar + name.
+	Compact bool
+	// ShowAgents adds the Agents item (pages outside the Agents app).
+	ShowAgents bool
+}
+
+// SharedAccountMenu renders the data container the shell island mounts the
+// Svelte AccountMenu into. children is the no-script fallback.
+templ SharedAccountMenu(user *entity.User, o AccountMenuOptions) {
+	{{ v := VersionInfoFromContext(ctx) }}
+	<div
+		data-shared-account-menu
+		data-viewer-name={ user.Name }
+		data-viewer-email={ user.Email }
+		data-viewer-avatar={ user.Avatar }
+		data-viewer-admin?={ user.IsAdmin() }
+		data-viewing-as={ ImpersonationFromContext(ctx).ActingAs }
+		data-app-version={ v.AppVersion }
+		data-wick-version={ v.WickVersion }
+		data-build-commit={ v.BuildCommit }
+		data-update-available?={ v.AnyUpdate() }
+		data-official-build?={ v.IsOfficial }
+		data-serving-pid={ strconv.Itoa(os.Getpid()) }
+		data-theme-mode={ accountThemeMode(user) }
+		data-theme-light={ EffectiveLightTheme(user.Metadata.LightTheme) }
+		data-theme-dark={ EffectiveDarkTheme(user.Metadata.DarkTheme) }
+		data-account-themes={ accountThemeCatalog(ctx) }
+		data-skins-enabled?={ SkinsEnabled() }
+		data-device-alerts={ strconv.Itoa(DeviceAlertCount(ctx)) }
+		if user.IsAdmin() && o.SettingsHref != "" {
+			data-settings-href={ o.SettingsHref }
+			data-settings-label={ o.SettingsLabel }
+		}
+		if o.Placement != "" {
+			data-account-placement={ o.Placement }
+		}
+		data-account-compact?={ o.Compact }
+		data-show-agents?={ o.ShowAgents }
+	>
+		{ children... }
+	</div>
+}

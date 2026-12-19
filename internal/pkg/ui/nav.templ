@@ -132,7 +132,14 @@ templ ThemePicker(current Theme, lightPref, darkPref string) {
 // Pass false where a ThemePicker already sits next to the avatar (the home
 // navbar, manager, profile layouts) to avoid a duplicate control.
 templ UserMenu(user *entity.User, showTheme bool) {
-	@userMenu(user, showTheme, false, "")
+	if user != nil && NavParamsFor(ctx, user).CanSeeAgents && AccountMenuAssetURL() != "" {
+		@SharedAccountMenu(user, AccountMenuOptions{Placement: "down", Compact: true, ShowAgents: true}) {
+			@userMenu(user, showTheme, false, "")
+		}
+		<script type="module" src={ AccountMenuAssetURL() }></script>
+	} else {
+		@userMenu(user, showTheme, false, "")
+	}
 }
 
 // SidebarAccountMenu is the same account menu as UserMenu, mounted as the

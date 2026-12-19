@@ -15,6 +15,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/login/view"
+	"github.com/yogasw/wick/internal/pkg/ui"
 )
 
 // devices.go is the Devices page and new-browser approval.
@@ -107,6 +108,7 @@ func (m *Middleware) forgetDeviceAlert(userID string) {
 func (h *Handler) registerDeviceRoutes(mux *http.ServeMux, midd *Middleware) {
 	mux.Handle("GET /profile/devices", midd.RequireAuth(http.HandlerFunc(h.devicesPage)))
 	mux.Handle("GET /profile/devices/pending", midd.RequireAuth(http.HandlerFunc(h.devicesPending)))
+	mux.Handle("GET /profile/devices/alerts", midd.RequireAuth(http.HandlerFunc(h.devicesAlerts)))
 	mux.Handle("POST /profile/devices/revoke", midd.RequireAuth(http.HandlerFunc(h.revokeDevice)))
 	mux.Handle("POST /profile/devices/revoke-others", midd.RequireAuth(http.HandlerFunc(h.revokeOtherDevices)))
 	mux.Handle("POST /profile/devices/approve", midd.RequireAuth(http.HandlerFunc(h.approveDevice)))
@@ -202,6 +204,12 @@ func (h *Handler) devicesPending(w http.ResponseWriter, r *http.Request) {
 		ids = append(ids, a.ID)
 	}
 	writePasskeyJSON(w, map[string]any{"pending": ids})
+}
+
+// devicesAlerts is the account-menu badge for the Svelte sidebars, which do
+// not render through the templ nav: new sign-ins + waiting approvals.
+func (h *Handler) devicesAlerts(w http.ResponseWriter, r *http.Request) {
+	writePasskeyJSON(w, map[string]int{"count": ui.DeviceAlertCount(r.Context())})
 }
 
 func (h *Handler) revokeDevice(w http.ResponseWriter, r *http.Request) {

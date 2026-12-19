@@ -109,10 +109,18 @@ func (h *Handler) passkeyEnabled() bool {
 	return ok && p.PasskeyEnabled()
 }
 
+// passkeyLoginEnabled reports whether a passkey may be the only sign-in step
+// (the login page button). Separate from passkeyEnabled, which also covers
+// enrolment and re-verification of a session signed in another way.
+func (h *Handler) passkeyLoginEnabled() bool {
+	p, ok := h.cfg.(interface{ PasskeyLoginEnabled() bool })
+	return ok && p.PasskeyLoginEnabled() && h.passkeyEnabled() && !h.ssoRequired()
+}
+
 func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, message string) {
 	_, google := h.googleOAuth()
 	cloudflare := h.sso.Enabled(entity.SSOProviderCloudflare)
-	view.LoginPage(message, google, cloudflare, h.ssoRequired(), h.passkeyEnabled() && !h.ssoRequired()).Render(r.Context(), w)
+	view.LoginPage(message, google, cloudflare, h.ssoRequired(), h.passkeyLoginEnabled()).Render(r.Context(), w)
 }
 
 func (h *Handler) secureCookie() bool {

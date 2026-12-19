@@ -41,6 +41,38 @@ describe("TeamAccountMenu", () => {
     expect(screen.queryByTestId("update-status")).toBeNull();
     expect(screen.getByRole("button", { name: "Reload page" })).toBeTruthy();
   });
+  test("device alerts: red dot on the row and a Devices item with the count", async () => {
+    const { button } = mount({ deviceAlerts: 2 });
+    expect(screen.getByTestId("device-alert-dot")).toBeTruthy();
+    await fireEvent.click(button);
+    const item = screen.getByTestId("device-alert-item");
+    expect(item.getAttribute("href")).toBe("/profile/devices");
+    expect(item.textContent).toContain("2");
+  });
+
+  test("device alerts refresh from the server and clear when none are left", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ ok: true, json: async () => (String(url).includes("/profile/devices/alerts") ? { count: 0 } : {}) })));
+    mount({ deviceAlerts: 1 });
+    await vi.waitFor(() => expect(screen.queryByTestId("device-alert-dot")).toBeNull());
+  });
+
+  test("top-bar variant (templ pages): avatar only, opens downward, offers Agents", async () => {
+    const { button } = mount({ compact: true, placement: "down", showAgents: true });
+    expect(screen.queryByTestId("account-name")).toBeNull();
+    await fireEvent.click(button);
+    const menu = screen.getByRole("menu");
+    expect(menu.className).toContain("top-full");
+    expect(menu.className).not.toContain("bottom-full");
+    expect(screen.getByRole("menuitem", { name: "Agents" }).getAttribute("href")).toBe("/tools/agents");
+  });
+
+  test("sidebar variant has no Agents item (the Team | Agents switch covers it)", async () => {
+    const { button } = mount();
+    await fireEvent.click(button);
+    expect(screen.queryByRole("menuitem", { name: "Agents" })).toBeNull();
+    expect(screen.getByRole("menu").className).toContain("bottom-full");
+  });
+
   test("closed by default; the row shows initial and name and announces a menu", () => {
     const { button } = mount();
     expect(button.getAttribute("aria-haspopup")).toBe("menu");

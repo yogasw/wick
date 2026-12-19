@@ -61,7 +61,8 @@ func (h *Handler) ssoPage(w http.ResponseWriter, r *http.Request) {
 		CanRequire: h.sso.AnyEnabled(), Saved: r.URL.Query().Get("saved") == "1",
 		PasskeyEnabled: h.configs.PasskeyEnabled(), ReverifyHours: h.configs.PasskeyReverifyHours(),
 		PasskeyRequired: h.configs.PasskeyRequired(), PasskeyRequiredEnv: passkeyRequiredEnv(),
-		Error: r.URL.Query().Get("error"),
+		PasskeyLogin: h.configs.PasskeyLoginEnabled(),
+		Error:        r.URL.Query().Get("error"),
 	}).Render(r.Context(), w)
 }
 
@@ -82,12 +83,12 @@ func (h *Handler) updateSSOPolicy(w http.ResponseWriter, r *http.Request) {
 		if value == "" {
 			value = strconv.Itoa(configs.DefaultPasskeyReverifyHours)
 		}
-	} else if (key != configs.KeySSORequired && key != configs.KeyPasskeyEnabled && key != configs.KeyPasskeyRequired) || (value != "true" && value != "false") {
+	} else if (key != configs.KeySSORequired && key != configs.KeyPasskeyEnabled && key != configs.KeyPasskeyRequired && key != configs.KeyPasskeyLogin) || (value != "true" && value != "false") {
 		http.Error(w, "invalid sign-in setting", http.StatusBadRequest)
 		return
 	}
 	if err := h.setAdminVariable(r, key, value); err != nil {
-		if key == configs.KeyPasskeyRequired {
+		if key == configs.KeyPasskeyRequired || key == configs.KeyPasskeyLogin {
 			// Shown on the page next to the switch rather than as a bare 400.
 			http.Redirect(w, r, "/admin/advanced/authentication?tab=overview&error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 			return

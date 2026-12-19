@@ -752,6 +752,10 @@ func (s *Service) PasskeyEnabled() bool {
 	return s.Get(KeyPasskeyEnabled) == "true"
 }
 
+// PasskeyLoginEnabled allows a passkey as the only sign-in step on the login
+// page. Off by default; enrolment and re-verification do not depend on it.
+func (s *Service) PasskeyLoginEnabled() bool { return s.Get(KeyPasskeyLogin) == "true" }
+
 // PasskeyRequired makes a passkey mandatory for every account (only while
 // passkeys are enabled; the env override is the host's way back in).
 func (s *Service) PasskeyRequired() bool {

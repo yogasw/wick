@@ -4,6 +4,8 @@
  //    number and waits;
  //  - the Devices page of a signed-in browser picks that number and confirms
  //    it with a fresh passkey.
+ // A proxy error page is HTML; show a sentence instead of the markup.
+ const errText = async (res) => { const t = await res.text(); return /^\s*</.test(t) ? "The server is not reachable right now (HTTP " + res.status + "). Try again in a moment." : t; };
  const post = (url, body) => fetch(url, {method:"POST", credentials:"same-origin", headers:{"Content-Type":"application/x-www-form-urlencoded"}, body:new URLSearchParams(body)});
 
  // ── New browser (verify screen) ─────────────────────────────
@@ -18,7 +20,7 @@
   const poll = async (id) => {
    try {
     const res = await fetch("/auth/passkey/approval/status?id=" + encodeURIComponent(id) + "&next=" + encodeURIComponent(next), {credentials:"same-origin", cache:"no-store"});
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) throw new Error(await errText(res));
     const data = await res.json();
     if (data.status === "approved") { status.textContent = "Approved. Signing you in…"; window.location.assign(data.redirect || "/"); return; }
     if (data.status === "denied") { status.textContent = "The request was refused on your other device."; codeEl.textContent = ""; start.disabled = false; start.textContent = "Ask again"; return; }
@@ -36,7 +38,7 @@
    status.textContent = "";
    try {
     const res = await post("/auth/passkey/approval/request", {});
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) throw new Error(await errText(res));
     const data = await res.json();
     box.classList.remove("hidden");
     codeEl.textContent = String(data.code);
@@ -66,7 +68,7 @@
      if (!window.WickPasskey) throw new Error("Passkeys are unavailable on this page.");
      await window.WickPasskey.ceremony("verify", "?next=%2Fprofile%2Fdevices");
      const res = await post("/profile/devices/approve", {id, code:button.getAttribute("data-approve-code")});
-     if (!res.ok) throw new Error(await res.text());
+     if (!res.ok) throw new Error(await errText(res));
      status.textContent = "Approved. The other device is signing in now.";
      setTimeout(() => window.location.assign("/profile/devices"), 1200);
     } catch (e) {

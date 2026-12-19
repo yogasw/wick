@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/rs/zerolog/log"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/login/view"
 )
@@ -95,7 +96,7 @@ func (h *Handler) registerPasskeyRoutes(mux *http.ServeMux, midd *Middleware) {
 }
 
 func (h *Handler) passkeyAllowed(w http.ResponseWriter, r *http.Request, login bool) bool {
-	if !h.passkeyEnabled() || (login && h.ssoRequired()) {
+	if !h.passkeyEnabled() || (login && !h.passkeyLoginEnabled()) {
 		http.Error(w, "Passkey authentication unavailable", http.StatusForbidden)
 		return false
 	}
@@ -188,6 +189,8 @@ func writePasskeyJSON(w http.ResponseWriter, value any) {
 }
 
 func (h *Handler) beginPasskeyLogin(w http.ResponseWriter, r *http.Request) {
+	w, done := traceAuth(w, r, "beginPasskeyLogin")
+	defer done()
 	if !h.passkeyAllowed(w, r, true) {
 		return
 	}
@@ -205,6 +208,8 @@ func (h *Handler) beginPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) finishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
+	w, done := traceAuth(w, r, "finishPasskeyLogin")
+	defer done()
 	if !h.passkeyAllowed(w, r, true) {
 		return
 	}
@@ -245,8 +250,8 @@ func (h *Handler) finishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Passkey changed; try again", 409)
 		return
 	}
-	if h.ssoRequired() || !h.passkeyEnabled() {
-		http.Error(w, "SSO is required", 403)
+	if !h.passkeyLoginEnabled() {
+		http.Error(w, "Passkey sign-in is turned off", 403)
 		return
 	}
 	if err := h.midd.SetVerifiedSessionCookie(w, r, u.user.ID, h.svc.GetUserFilterTagIDs(r.Context(), u.user.ID), h.secureCookie()); err != nil {
@@ -431,6 +436,8 @@ func (h *Handler) passkeyVerifyPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) beginPasskeyVerify(w http.ResponseWriter, r *http.Request) {
+	w, done := traceAuth(w, r, "beginPasskeyVerify")
+	defer done()
 	user := h.verifyAllowed(w, r)
 	if user == nil {
 		return
@@ -454,6 +461,8 @@ func (h *Handler) beginPasskeyVerify(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) finishPasskeyVerify(w http.ResponseWriter, r *http.Request) {
+	w, done := traceAuth(w, r, "finishPasskeyVerify")
+	defer done()
 	user := h.verifyAllowed(w, r)
 	if user == nil {
 		return
@@ -519,3 +528,41 @@ func (h *Handler) stepUpOK(w http.ResponseWriter, r *http.Request, u *passkeyUse
 	http.Error(w, "Confirm with an existing passkey first", http.StatusPreconditionRequired)
 	return false
 }
+
+// traceAuth writes one line per passkey ceremony step with its status and
+// duration. A failing sign-in otherwise leaves nothing to read: the browser
+// only shows what a proxy in front of wick returned.
+func traceAuth(w http.ResponseWriter, r *http.Request, step string) (http.ResponseWriter, func()) {
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	start := time.Now()
+	return rec, func() {
+		ev := log.Info()
+		if rec.status >= 500 {
+			ev = log.Error()
+		} else if rec.status >= 400 {
+			ev = log.Warn()
+		}
+		ev.Str("step", step).Int("status", rec.status).Dur("took", time.Since(start)).
+			Str("request_id", r.Header.Get("X-Request-Id")).Msg("passkey: ceremony step")
+	}
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+	wrote  bool
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	if !s.wrote {
+		s.status, s.wrote = code, true
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusRecorder) Write(b []byte) (int, error) {
+	s.wrote = true
+	return s.ResponseWriter.Write(b)
+}
+
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }

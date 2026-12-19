@@ -547,6 +547,9 @@ func (h *Handler) setAdminVariable(r *http.Request, key, value string) error {
 	if key == configs.KeySSORequired && value == "true" && (h.sso == nil || !h.sso.AnyEnabled()) {
 		return errors.New("configure and test an SSO provider before requiring SSO")
 	}
+	if key == configs.KeyPasskeyLogin && value == "true" && !h.configs.PasskeyEnabled() {
+		return errors.New("enable passkeys before allowing sign-in with a passkey")
+	}
 	if key == configs.KeyPasskeyRequired && value == "true" {
 		if !h.configs.PasskeyEnabled() {
 			return errors.New("enable passkeys before requiring them")
@@ -565,7 +568,7 @@ func (h *Handler) setAdminVariable(r *http.Request, key, value string) error {
 
 func (h *Handler) setVariable(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if key == configs.KeySSORequired || key == configs.KeyPasskeyEnabled || key == configs.KeyPasskeyReverifyHours || key == configs.KeyPasskeyRequired {
+	if key == configs.KeySSORequired || key == configs.KeyPasskeyEnabled || key == configs.KeyPasskeyReverifyHours || key == configs.KeyPasskeyRequired || key == configs.KeyPasskeyLogin {
 		if err := http.NewCrossOriginProtection().Check(r); err != nil {
 			http.Error(w, "cross-site request refused", http.StatusForbidden)
 			return

@@ -18,9 +18,11 @@ type policyConfig struct {
 	passkey   bool
 	reverify  int
 	required  bool
+	login     bool
 }
 
-func (c policyConfig) PasskeyRequired() bool { return c.required }
+func (c policyConfig) PasskeyRequired() bool     { return c.required }
+func (c policyConfig) PasskeyLoginEnabled() bool { return c.login }
 
 func (c policyConfig) SSORequired() bool                         { return c.mandatory }
 func (c policyConfig) PasskeyEnabled() bool                      { return c.passkey }
@@ -174,7 +176,7 @@ func TestCloudflareDeniedLoginChoice(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mandatory := range []bool{false, true} {
-		h := &Handler{cfg: policyConfig{mandatory: mandatory, passkey: true}, sso: providers}
+		h := &Handler{cfg: policyConfig{mandatory: mandatory, passkey: true, login: true}, sso: providers}
 		req := httptest.NewRequest("GET", "https://wick.example.com/auth/login", nil)
 		w := httptest.NewRecorder()
 		h.cloudflareDenied(w, req, "person@example.com")
@@ -446,5 +448,43 @@ func TestDeletePasskeyNeedsFreshProof(t *testing.T) {
 	db.Model(&entity.Passkey{}).Where("user_id = ?", u.ID).Count(&n)
 	if n != 0 {
 		t.Fatal("passkey not removed after a fresh proof")
+	}
+}
+
+// Passkey sign-in (the login page button) has its own switch, off by default;
+// enrolment and re-verification keep working without it.
+func TestPasskeyLoginHasItsOwnSwitch(t *testing.T) {
+	page := func(cfg policyConfig) string {
+		h := &Handler{cfg: cfg, sso: sso.NewService(newLoginSQLite(t))}
+		w := httptest.NewRecorder()
+		h.loginPage(w, httptest.NewRequest("GET", "https://wick.example.com/auth/login", nil))
+		return w.Body.String()
+	}
+	if strings.Contains(page(policyConfig{passkey: true}), `id="passkey-login"`) {
+		t.Fatal("passkey sign-in shown while its switch is off")
+	}
+	if !strings.Contains(page(policyConfig{passkey: true, login: true}), `id="passkey-login"`) {
+		t.Fatal("passkey sign-in hidden while switched on")
+	}
+	if strings.Contains(page(policyConfig{passkey: true, login: true, mandatory: true}), `id="passkey-login"`) {
+		t.Fatal("passkey sign-in shown while SSO is required")
+	}
+	if strings.Contains(page(policyConfig{login: true}), `id="passkey-login"`) {
+		t.Fatal("passkey sign-in shown while passkeys are disabled")
+	}
+
+	req := func(path string) *http.Request {
+		return httptest.NewRequest(http.MethodPost, "https://wick.example.com"+path, nil)
+	}
+	off := &Handler{cfg: policyConfig{passkey: true}}
+	w := httptest.NewRecorder()
+	off.beginPasskeyLogin(w, req("/auth/passkey/begin"))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("login begin with the switch off = %d, want 403", w.Code)
+	}
+	// Enrolment is not gated by the login switch.
+	w = httptest.NewRecorder()
+	if !off.passkeyAllowed(w, req("/profile/passkeys/begin"), false) {
+		t.Fatalf("enrolment refused with the login switch off: %d", w.Code)
 	}
 }
