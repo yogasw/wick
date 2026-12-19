@@ -126,8 +126,8 @@ func TestMaskCredential(t *testing.T) {
 		{"", "Not set"},
 		{"   ", "Not set"},
 		{"short-val", "Stored (too short to preview)"},
-		{"wick_enc_abcdef0123456789", "Not readable (wick_enc_ value: per-user token, tools cannot decrypt it)"},
-		{"wick_cenc_abcdef0123456789", "Not readable (wick_cenc_ value: server key cannot decrypt it)"},
+		{"wick_enc_abcdef0123456789", "Not readable"},
+		{"wick_cenc_abcdef0123456789", "Not readable"},
 		{"sk-test-0123456789-xyz", "sk-...xyz"},
 		{"  abcdefghijklmnop  ", "abc...nop"},
 	} {
@@ -199,26 +199,14 @@ func TestTunnelEventHistoryBoundsAndRedaction(t *testing.T) {
 	}
 }
 
-func TestEncryptedCredentialBlocksLaunch(t *testing.T) {
-	s := settings{Enabled: "true", TunnelID: "tunnel_example", RuntimeKey: "wick_cenc_0123456789abcdef", MCPURL: "http://127.0.0.1:9425"}
-	if s.valid(openAIProvider) {
-		t.Fatal("an encrypted runtime key must not be launched")
-	}
-	if got := s.unresolvedCredential(openAIProvider); got != "OpenAI runtime key" {
-		t.Fatalf("unresolved = %q", got)
-	}
-	s.RuntimeKey, s.WickToken = "sk-test-0123456789-xyz", "wick_enc_0123456789abcdef"
-	if s.valid(openAIProvider) || s.unresolvedCredential(openAIProvider) != "Wick PAT" {
-		t.Fatal("an encrypted Wick PAT must block the launch")
-	}
-	s.WickToken = ""
+func TestEncryptedCredentialDoesNotBlockStart(t *testing.T) {
+	s := settings{Enabled: "true", TunnelID: "tunnel_example", RuntimeKey: "wick_cenc_0123456789abcdef", WickToken: "wick_enc_0123456789abcdef", MCPURL: "http://127.0.0.1:9425"}
 	if !s.valid(openAIProvider) {
-		t.Fatal("plaintext settings must stay valid")
+		t.Fatal("an unreadable credential must not block Start or Restart")
 	}
-	c := newController(t.TempDir())
-	s.RuntimeKey = "wick_enc_0123456789abcdef"
-	st := c.providerStatus(openAIProvider, s)
-	if st.State != "attention" || !strings.Contains(st.NextAction, "OpenAI runtime key") {
-		t.Fatalf("status = %+v", st)
+	for _, item := range providerSettings(openAIProvider, s) {
+		if (item.Label == "OpenAI runtime key" || item.Label == "Wick PAT") && item.Value != "Not readable" {
+			t.Errorf("%s = %q", item.Label, item.Value)
+		}
 	}
 }
