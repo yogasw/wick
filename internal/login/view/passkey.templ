@@ -1,43 +1,43 @@
 package view
 
 import (
- "github.com/yogasw/wick/internal/entity"
- "github.com/yogasw/wick/internal/pkg/ui"
+	"github.com/yogasw/wick/internal/entity"
+	"github.com/yogasw/wick/internal/pkg/ui"
 )
 
 templ PasskeyPage(user *entity.User, keys []entity.Passkey, ssoRequired bool) {
- @ui.ProfileLayout("Passkeys", ui.ProfileTabAccount, user) {
-  <main class="mx-auto w-full max-w-container px-6 py-8">
-   <a href="/profile" class="text-sm text-black-800 dark:text-black-600 hover:text-green-500">Back to account</a>
-   <h1 class="mt-4 text-xl font-semibold text-black-900 dark:text-white-100">Passkeys</h1>
-   <p class="mt-2 text-sm text-black-800 dark:text-black-600">Your device keeps the private key. Wick stores the public credential.</p>
-   if ssoRequired {
-    <p class="mt-2 text-sm text-black-800 dark:text-black-600">SSO is required. Standalone passkey sign-in is unavailable while this policy is active.</p>
-   }
-   <button type="button" id="passkey-register" class="mt-4 rounded-lg bg-green-500 px-4 py-2 text-sm font-medium text-white-100">Add passkey</button>
-   <p id="passkey-status" role="status" class="mt-2 text-sm text-black-800 dark:text-black-600"></p>
-   <div class="mt-6 flex flex-col gap-2">
-    if len(keys) == 0 {
-     <p class="text-sm text-black-800 dark:text-black-600">No passkeys registered.</p>
-    }
-    for _, key := range keys {
-     <div class="flex items-center justify-between gap-4 rounded-lg border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-4">
-      <div>
-       <p class="text-sm font-medium text-black-900 dark:text-white-100">Passkey { key.ID[:8] }</p>
-       <p class="text-xs text-black-800 dark:text-black-600">Added { key.CreatedAt.Format("2006-01-02 15:04") }</p>
-      </div>
-      <form method="POST" action="/profile/passkeys/delete">
-       <input type="hidden" name="id" value={ key.ID }/>
-       <button type="submit" class="rounded-lg border border-white-400 dark:border-navy-600 px-3 py-2 text-sm font-medium text-black-900 dark:text-white-100">Remove</button>
-      </form>
-     </div>
-    }
-   </div>
-  </main>
-  @passkeyScript()
- }
+	@ui.ProfileLayout("Passkeys", ui.ProfileTabSecurity, user) {
+		<main class="mx-auto w-full max-w-container px-6 py-8">
+			<a href="/profile?section=security" class="text-sm text-black-800 dark:text-black-600 hover:text-green-500">Back to security</a>
+			<h1 class="mt-4 text-xl font-semibold text-black-900 dark:text-white-100">Passkeys</h1>
+			<p class="mt-2 text-sm text-black-800 dark:text-black-600">Your device keeps the private key. Wick stores the public credential.</p>
+			if ssoRequired {
+				<p class="mt-2 text-sm text-black-800 dark:text-black-600">SSO is required. Standalone passkey sign-in is unavailable while this policy is active.</p>
+			}
+			<button type="button" id="passkey-register" class="mt-4 rounded-lg bg-green-500 px-4 py-2 text-sm font-medium text-white-100">Add passkey</button>
+			<p id="passkey-status" role="status" class="mt-2 text-sm text-black-800 dark:text-black-600"></p>
+			<div class="mt-6 flex flex-col gap-2">
+				if len(keys) == 0 {
+					<p class="text-sm text-black-800 dark:text-black-600">No passkeys registered.</p>
+				}
+				for _, key := range keys {
+					<div class="flex items-center justify-between gap-4 rounded-lg border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-4">
+						<div>
+							<p class="text-sm font-medium text-black-900 dark:text-white-100">Passkey { key.ID[:8] }</p>
+							<p class="text-xs text-black-800 dark:text-black-600">Added { key.CreatedAt.Format("2006-01-02 15:04") }</p>
+						</div>
+						<form method="POST" action="/profile/passkeys/delete">
+							<input type="hidden" name="id" value={ key.ID }/>
+							<button type="submit" class="rounded-lg border border-white-400 dark:border-navy-600 px-3 py-2 text-sm font-medium text-black-900 dark:text-white-100">Remove</button>
+						</form>
+					</div>
+				}
+			</div>
+		</main>
+		@passkeyScript()
+	}
 }
 
 templ passkeyScript() {
- <script src="/public/js/passkey.js"></script>
+	<script src="/public/js/passkey.js"></script>
 }

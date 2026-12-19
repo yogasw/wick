@@ -138,6 +138,7 @@ func (h *Handler) Register(mux *http.ServeMux, sessionMidd *Middleware) {
 	mux.Handle("GET /profile", sessionMidd.RequireAuth(http.HandlerFunc(h.profilePage)))
 	mux.Handle("GET /profile/setup", sessionMidd.RequireAuth(http.HandlerFunc(h.setupPage)))
 	mux.Handle("POST /profile/setup", sessionMidd.RequireAuth(http.HandlerFunc(h.setupSubmit)))
+	mux.Handle("POST /profile/email", sessionMidd.RequireAuth(http.HandlerFunc(h.changeProfileEmail)))
 	mux.Handle("POST /profile/password", sessionMidd.RequireAuth(http.HandlerFunc(h.changePassword)))
 	mux.Handle("POST /profile/preferences", sessionMidd.RequireAuth(http.HandlerFunc(h.updatePreferences)))
 	mux.Handle("POST /profile/credential-pause", sessionMidd.RequireAuth(http.HandlerFunc(h.updateCredentialIdleDays)))
@@ -324,11 +325,34 @@ func (h *Handler) pending(w http.ResponseWriter, r *http.Request) {
 	view.PendingPage(user).Render(r.Context(), w)
 }
 
+func (h *Handler) profileOptions(section ui.ProfileTabKey) view.ProfileOptions {
+	return view.ProfileOptions{
+		Section: section, MinPasswordLen: minPasswordLen(), Passkeys: h.passkeyEnabled(),
+		SSORequired: h.ssoRequired(), EmailMode: h.profileEmailMode(),
+	}
+}
+
 func (h *Handler) profilePage(w http.ResponseWriter, r *http.Request) {
-	user := GetUser(r.Context())
-	success := r.URL.Query().Get("success") == "1"
-	prefsSaved := r.URL.Query().Get("prefs") == "1"
-	view.ProfilePage(user, "", success, prefsSaved, minPasswordLen(), h.passkeyEnabled()).Render(r.Context(), w)
+	q := r.URL.Query()
+	section := ui.ProfileTabKey(q.Get("section"))
+	switch section {
+	case ui.ProfileTabAccount, ui.ProfileTabSecurity, ui.ProfileTabAppearance, ui.ProfileTabNotifications:
+	default:
+		// Keep old password/preference success links working.
+		section = ui.ProfileTabAccount
+		if q.Get("success") == "1" {
+			section = ui.ProfileTabSecurity
+		} else if q.Get("prefs") == "1" {
+			section = ui.ProfileTabAppearance
+		}
+	}
+	opts := h.profileOptions(section)
+	opts.EditEmail = q.Get("edit") == "email"
+	opts.EmailSaved = q.Get("email") == "1"
+	opts.PasswordSaved = q.Get("success") == "1"
+	opts.PrefsSaved = q.Get("prefs") == "1"
+	w.Header().Set("Cache-Control", "no-store")
+	view.ProfilePage(GetUser(r.Context()), opts).Render(r.Context(), w)
 }
 
 func (h *Handler) updateTheme(w http.ResponseWriter, r *http.Request) {
@@ -468,7 +492,7 @@ func (h *Handler) updateCredentialIdleDays(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "failed to save automatic pause settings", http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, "/profile?prefs=1#credential-pause", http.StatusSeeOther)
+	http.Redirect(w, r, "/profile?section=security&prefs=1#credential-pause", http.StatusSeeOther)
 }
 
 func (h *Handler) updatePreferences(w http.ResponseWriter, r *http.Request) {
@@ -501,7 +525,7 @@ func (h *Handler) updatePreferences(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	http.Redirect(w, r, "/profile?prefs=1", http.StatusFound)
+	http.Redirect(w, r, "/profile?section=appearance&prefs=1", http.StatusFound)
 }
 
 // setupPage renders the first-login setup form. Reachable for any
@@ -600,28 +624,42 @@ func clearInitialCredentials() {
 }
 
 func (h *Handler) changePassword(w http.ResponseWriter, r *http.Request) {
+	if err := http.NewCrossOriginProtection().Check(r); err != nil {
+		http.Error(w, "cross-site request refused", http.StatusForbidden)
+		return
+	}
+	if _, err := r.Cookie(impersonatorCookieName); err == nil {
+		http.Error(w, "Password changes are unavailable while impersonating.", http.StatusForbidden)
+		return
+	}
 	user := GetUser(r.Context())
 	current := r.FormValue("current_password")
 	newPw := r.FormValue("new_password")
 	confirm := r.FormValue("confirm_password")
+	showError := func(message string) {
+		opts := h.profileOptions(ui.ProfileTabSecurity)
+		opts.PasswordError = message
+		w.Header().Set("Cache-Control", "no-store")
+		view.ProfilePage(user, opts).Render(r.Context(), w)
+	}
 
 	if newPw != confirm {
-		view.ProfilePage(user, "New passwords do not match.", false, false, minPasswordLen(), h.passkeyEnabled()).Render(r.Context(), w)
+		showError("New passwords do not match.")
 		return
 	}
 	min := minPasswordLen()
 	if len(newPw) < min {
-		view.ProfilePage(user, fmt.Sprintf("Password must be at least %d characters.", min), false, false, min, h.passkeyEnabled()).Render(r.Context(), w)
+		showError(fmt.Sprintf("Password must be at least %d characters.", min))
 		return
 	}
 
 	if err := h.svc.SetPassword(r.Context(), user.ID, current, newPw); err != nil {
-		view.ProfilePage(user, err.Error(), false, false, minPasswordLen(), h.passkeyEnabled()).Render(r.Context(), w)
+		showError(err.Error())
 		return
 	}
 	_ = h.cfg.Set(r.Context(), "admin_password_changed", "true")
 	clearInitialCredentials()
-	http.Redirect(w, r, "/profile?success=1", http.StatusFound)
+	http.Redirect(w, r, "/profile?section=security&success=1", http.StatusSeeOther)
 }
 
 type googleUserInfoResponse struct {

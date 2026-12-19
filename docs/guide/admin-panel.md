@@ -248,10 +248,30 @@ Google SSO and enable required SSO. Cloudflare Access policy still controls
 entry to that hostname; Wick's database is the authority for application
 permissions. Machine endpoints need their separately planned access policy.
 
-With `passkey_enabled=true`, approved users can open **Account → Manage
+With `passkey_enabled=true`, approved users can open **Profile → Settings → Security → Manage
 passkeys** to register or remove WebAuthn credentials. HTTPS (or
 `http://localhost`) is required; the configured app origin determines
 the relying-party domain. Wick stores public credential records, not
 private keys or biometric data. Standalone passkey login is available only
 when SSO is optional. Require-SSO mode is not a passkey second-factor
 mode. Changing the hostname can require registering new credentials.
+
+
+### Profile and personal settings
+
+Open **Profile** to view your identity and choose **Edit email**. Email
+changes require the current Wick password and a unique new address; they
+retain the same account ID, role, approval and associated credentials.
+With Cloudflare Access enabled, the new address must also match the
+verified Access assertion and allowed email domains. To switch Access
+identities, use optional SSO and sign in to Wick with your existing
+password while authenticated to Access as the new address. Google-only
+SSO does not yet support self-service verification of a new email.
+For accounts without a Wick password, set one in Security first. In
+local-only mode, this changes the login identifier, not mailbox ownership
+verification.
+
+**Settings** separates Security (password, passkeys and automatic
+credential pause), Appearance (display and interface preferences), and
+Notifications (browser devices and channel connections). Access Tokens,
+Connected Apps, MCP and Agents remain reachable from the same navigation.
