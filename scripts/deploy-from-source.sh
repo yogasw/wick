@@ -62,6 +62,9 @@ Flags
                          build resources (automatic with --low-resource; no app data or backups)
   --clean-caches         clear Go build/module and npm caches after a successful build
                          (default: keep caches, except in --low-resource mode)
+  --before-build FILE    wick: run a trusted local executable before resource checks
+  --after-build FILE     wick: run a trusted local executable when the build/deploy ends
+                         (including failure; repeatable, no shell evaluation)
 EOF
 }
 
@@ -72,6 +75,7 @@ CMD=wick; case "${1:-}" in ""|-*) ;; *) CMD=$1; shift ;; esac
 DIR=""; GIT_URL=""; BRANCH=""; APP=""; WICK_DIR=""; REF=master; SRC="$HOME/wick-src"; FORCE=""; BUILT_SHA=""; RELOAD_FORCE=""
 UPGRADE=1; PULL=1; BUMP=1; TEST=1; ALL_PLUGINS=0; BUMP_PLUGINS=0; DRY=0; RESTART=0; NOINSTALL=0
 CLEAN_CACHES=0; CLEAN_CACHES_BEFORE=0; LOW_RESOURCE=0; SWAP_MIB=0
+BEFORE_BUILD_HOOKS=(); AFTER_BUILD_HOOKS=()
 BUILD_SUCCEEDED=0
 FORCE_FE=0; FORCE_FE_DEPS=0; KEYS=(); SRC_SET=0; REF_SET=0; LOCAL=0
 while [ $# -gt 0 ]; do
@@ -99,6 +103,14 @@ while [ $# -gt 0 ]; do
     --swap-mib)
       [[ ${2:-} =~ ^(0|[1-9][0-9]{0,3})$ ]] || { echo "invalid --swap-mib" >&2; exit 2; }
       SWAP_MIB=$2; shift 2 ;;
+    --before-build|--after-build)
+      [[ ${2:-} = /* && -f "$2" && -x "$2" ]] || {
+        echo "$1 requires an absolute executable file path" >&2
+        exit 2
+      }
+      if [[ $1 == --before-build ]]; then BEFORE_BUILD_HOOKS+=("$2")
+      else AFTER_BUILD_HOOKS+=("$2"); fi
+      shift 2 ;;
     --clean-caches-before) CLEAN_CACHES_BEFORE=1; shift ;;
     --clean-caches) CLEAN_CACHES=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -134,6 +146,9 @@ fi
 say() { printf '\n== %s\n' "$*"; }
 die() { printf '!! %s\n' "$*" >&2; exit 1; }
 run() { printf '   $ %s\n' "$*"; [ "$DRY" = 1 ] || "$@"; }
+if [ "$CMD" != wick ] && [[ -n "${BEFORE_BUILD_HOOKS[0]:-}${AFTER_BUILD_HOOKS[0]:-}" ]]; then
+  die "build hooks support the wick build only"
+fi
 if [ "$CLEAN_CACHES_BEFORE" = 1 ] && [ "$CMD" != wick ]; then
   die "--clean-caches-before supports the wick build only"
 fi
@@ -914,6 +929,58 @@ cleanup_build_caches() {
   purge_build_caches
 }
 
+# Only execute a local executable path; never interpret an argument as shell
+# text. Hooks have the deploy user's privileges (use trusted files only).
+run_before_build_hooks() {
+  [ -z "${WICK_DEPLOY_BEFORE_HOOKS_DONE:-}" ] || return 0
+  local hook
+  for hook in "${BEFORE_BUILD_HOOKS[@]+"${BEFORE_BUILD_HOOKS[@]}"}"; do
+    say "before-build hook: $hook"
+    if [ "$DRY" = 1 ]; then
+      echo "   (dry-run: hook not executed)"
+    else
+      WICK_BUILD_PHASE=before "$hook" || return $?
+    fi
+  done
+  # A successful checkout pull can re-exec the script: do not repeat hooks.
+  export WICK_DEPLOY_BEFORE_HOOKS_DONE=1
+}
+
+run_after_build_hooks() {
+  local build_status=$1 hook hook_status result=0
+  for hook in "${AFTER_BUILD_HOOKS[@]+"${AFTER_BUILD_HOOKS[@]}"}"; do
+    say "after-build hook: $hook (build/deploy exit $build_status)"
+    if [ "$DRY" = 1 ]; then
+      echo "   (dry-run: hook not executed)"
+    else
+      hook_status=0
+      WICK_BUILD_PHASE=after WICK_BUILD_EXIT_CODE="$build_status" "$hook" || hook_status=$?
+      if ((hook_status)); then
+        echo "   after-build hook failed (exit $hook_status)" >&2
+        ((result)) || result=$hook_status
+      fi
+    fi
+  done
+  return "$result"
+}
+
+# Finalizers must preserve the failing build status. After hooks still run
+# when a pre-hook or resource check refuses a build.
+finish_build_hooks() {
+  local result=$1 hook_result=0
+  run_after_build_hooks "$result" || hook_result=$?
+  if ((result == 0)); then result=$hook_result; fi
+  return "$result"
+}
+
+finish_standard_build() {
+  local result=$1 final_status=0
+  trap - EXIT
+  restore_gomod
+  finish_build_hooks "$result" || final_status=$?
+  exit "$final_status"
+}
+
 run_limited_build() (
   state="${XDG_STATE_HOME:-$HOME/.local/state}/wick-build"
   scratch=${TMPDIR:-/tmp}
@@ -924,6 +991,24 @@ run_limited_build() (
   exec 9>"$state/limited.lock"
   flock -n 9 || { echo "A limited build is already running" >&2; exit 75; }
 
+  # Hooks and cache cleanup run only after taking the build lock. Install
+  # the finalizer before preflight so a refused build still runs after hooks.
+  release_required=0
+  finish_limited_build() {
+    local result=$1 final_status=0
+    trap - EXIT
+    if ((release_required)) && ! release_build_resources; then
+      ((result)) || result=1
+    fi
+    if ((release_required)); then
+      # Do not let operator cleanup run against live build processes.
+      if [[ -d "${cgroup:-}" ]]; then exit "$result"; fi
+    fi
+    finish_build_hooks "$result" || final_status=$?
+    exit "$final_status"
+  }
+  trap 'finish_limited_build $?' EXIT
+  run_before_build_hooks
   # Reclaim opted-in host caches before measuring disk. Never skip the guard.
   preflight_cache_cleanup
   available_mib() { awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo; }
@@ -951,7 +1036,6 @@ run_limited_build() (
     exit 75
   }
 
-
   cgroup="$controller/wick-build-$$"
   work_dir=
   swap_file=
@@ -972,7 +1056,7 @@ run_limited_build() (
     return "$result"
   }
   mkdir "$cgroup"
-  trap release_build_resources EXIT
+  release_required=1
   trap 'exit 130' INT
   trap 'exit 143' TERM
   printf '%s\n' "$((memory_mib * 1024 * 1024))" > "$cgroup/memory.limit_in_bytes"
@@ -987,8 +1071,6 @@ run_limited_build() (
 
   work_dir=$(mktemp -d "$scratch/wick-build.XXXXXX")
   mkdir "$work_dir/mod" "$work_dir/cache" "$work_dir/go-tmp"
-  export GOMAXPROCS=1 GOMEMLIMIT=750MiB
-  export GOMODCACHE="$work_dir/mod" GOCACHE="$work_dir/cache" GOTMPDIR="$work_dir/go-tmp"
   stop_build() {
     echo "Stopping build: $1"
     local pid attempt
@@ -999,6 +1081,8 @@ run_limited_build() (
     done
   }
   (
+    export GOMAXPROCS=1 GOMEMLIMIT=750MiB
+    export GOMODCACHE="$work_dir/mod" GOCACHE="$work_dir/cache" GOTMPDIR="$work_dir/go-tmp"
     printf '%s\n' "$BASHPID" > "$cgroup/cgroup.procs"
     # A pull may update the script on disk. Keep the already parsed build
     # inside this cgroup so it cannot add a second supervisor or swap file.
@@ -1028,8 +1112,9 @@ run_limited_build() (
     mapfile -d '' -t install_record < "$work_dir/install"
     [ "${#install_record[@]}" = 5 ] || die "incomplete install record from limited build"
   fi
-  trap - EXIT INT TERM
+  trap - INT TERM
   release_build_resources || die "could not release limited build resources"
+  release_required=0
   if [ "$NOINSTALL" = 0 ]; then
     cd "${install_record[0]}"
     APP=${install_record[1]}
@@ -1047,7 +1132,11 @@ if [ "$LOW_RESOURCE" = 1 ] && [ "$DRY" = 0 ]; then
 fi
 
 case "$CMD" in
-  wick)    preflight_cache_cleanup; wick_self ;;
+  wick)
+    trap 'finish_standard_build $?' EXIT
+    run_before_build_hooks
+    preflight_cache_cleanup
+    wick_self ;;
   setup)   resolve_dir; setup ;;
   core)    resolve_dir; core ;;
   plugins) resolve_dir; plugins ;;

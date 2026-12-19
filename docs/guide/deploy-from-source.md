@@ -116,6 +116,37 @@ downloads slower on the next build.
 The disk and memory guards still stop a build if there is not enough
 headroom after cleanup. `--dry-run` previews cleanup without removing caches.
 
+## Local build hooks (Unix)
+
+For instance-specific tasks, pass executable local script paths using
+`--before-build FILE` and `--after-build FILE`. Keep those scripts and
+their server-specific paths outside the Wick source repository.
+
+```bash
+bash scripts/deploy-from-source.sh --ref develop --low-resource \
+  --before-build /usr/local/bin/my-prebuild \
+  --after-build /usr/local/bin/my-postbuild
+```
+
+Both flags are repeatable and run their respective hooks in argument order.
+The before hooks run before cache cleanup and resource checks (under the
+low-resource build lock when enabled). The after hooks run at the end of
+the deploy attempt, including a refused or failed build, after temporary
+resources are released. They receive `WICK_BUILD_PHASE=after` and
+`WICK_BUILD_EXIT_CODE` (the original status); before hooks receive
+`WICK_BUILD_PHASE=before`. A failing before hook stops the build. Failing
+after hooks are logged and return a failure when the build itself succeeded;
+they never mask a failing build's original exit code. After hooks cannot
+roll back an already-installed candidate. They are not guaranteed after
+an uncatchable kill or when build processes remain active. A dry-run
+prints the hooks but never executes them.
+
+Use absolute paths to trusted executable files, not shell command strings.
+Hooks run with the deploy user's privileges. Only trusted administrators
+should configure deploy profiles and hooks. The same arguments can be saved
+in the Deploy from Source profile (use a JSON argument array for paths with
+spaces). No hooks run by default.
+
 ## Your own app
 
 For a project made with `wick init`, in its own repo:
