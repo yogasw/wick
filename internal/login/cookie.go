@@ -29,6 +29,9 @@ type sessionAuth struct {
 	// PasskeyAt is when this browser session last proved a passkey (unix
 	// seconds). Checked against passkey_reverify_hours on every request.
 	PasskeyAt int64 `json:"passkey_at,omitempty"`
+	// LoginAt is when this browser session was created by a sign-in. Enrolling
+	// the first passkey needs a recent one.
+	LoginAt int64 `json:"login_at,omitempty"`
 }
 
 const sessionTTL = 7 * 24 * time.Hour
