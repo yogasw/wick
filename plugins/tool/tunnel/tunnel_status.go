@@ -107,7 +107,7 @@ func (c *controller) providerStatus(p string, s settings) providerState {
 	case s.unresolvedCredential(p) != "":
 		x.State, x.Label = "attention", "Credential not readable"
 		x.Detail = "The " + s.unresolvedCredential(p) + " reached the tunnel still encrypted, so the client was not started with it."
-		x.NextAction = "Paste the plain " + s.unresolvedCredential(p) + " again in Settings and save. Do not paste a wick_enc_ value."
+		x.NextAction = "Paste the plain " + s.unresolvedCredential(p) + " again in Settings and save. Configuration below shows which encrypted form it has."
 	case !s.valid(p):
 		x.State, x.Label = "attention", "Settings incomplete"
 		x.NextAction = "Complete the provider settings and save them before starting."

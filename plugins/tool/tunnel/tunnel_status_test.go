@@ -126,8 +126,8 @@ func TestMaskCredential(t *testing.T) {
 		{"", "Not set"},
 		{"   ", "Not set"},
 		{"short-val", "Stored (too short to preview)"},
-		{"wick_enc_abcdef0123456789", "Not readable (still encrypted)"},
-		{"wick_cenc_abcdef0123456789", "Not readable (still encrypted)"},
+		{"wick_enc_abcdef0123456789", "Not readable (wick_enc_ value: per-user token, tools cannot decrypt it)"},
+		{"wick_cenc_abcdef0123456789", "Not readable (wick_cenc_ value: server key cannot decrypt it)"},
 		{"sk-test-0123456789-xyz", "sk-...xyz"},
 		{"  abcdefghijklmnop  ", "abc...nop"},
 	} {
