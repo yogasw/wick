@@ -438,9 +438,21 @@ func (m *Middleware) SetSSOSessionCookie(w http.ResponseWriter, r *http.Request,
 func (m *Middleware) setSessionCookie(w http.ResponseWriter, r *http.Request, userID string, tagIDs []string, secure bool, auth sessionAuth) error {
 	auth.LoginAt = time.Now().Unix()
 	exp := time.Now().Add(sessionTTL)
-	sid, err := m.startSession(r, userID, auth, exp)
+	// Signing in again on a browser that already holds a session of the same
+	// account (a Cloudflare Access token rotation, a password re-login)
+	// replaces that session instead of adding a second "new device".
+	var replaced string
+	if p, ok := m.currentPayload(r); ok && p.UID == userID && p.Auth.SID != "" {
+		replaced = p.Auth.SID
+	}
+	sid, err := m.startSession(r, userID, auth, exp, replaced != "")
 	if err != nil {
 		return err
+	}
+	if replaced != "" && replaced != sid {
+		if _, err := m.revokeSessions(r.Context(), userID, []string{replaced}, ""); err != nil {
+			log.Debug().Err(err).Msg("login: could not retire the replaced session")
+		}
 	}
 	auth.SID = sid
 	value, err := encryptSessionUntil(m.secrets.SessionSecret(), userID, tagIDs, exp, auth)
@@ -490,7 +502,11 @@ func (m *Middleware) sessionAllowed(r *http.Request, auth sessionAuth) bool {
 		return false
 	}
 	if policy, ok := m.secrets.(interface{ SSORequired() bool }); ok && policy.SSORequired() {
-		return auth.Method == "sso"
+		// Both SSO methods count. Cloudflare sessions already returned above
+		// (they are judged by their bound assertion), so in practice only
+		// "sso" reaches this line; naming both keeps a reorder from locking
+		// Cloudflare users out under required SSO.
+		return auth.Method == "sso" || auth.Method == "cloudflare"
 	}
 	return true
 }
@@ -709,6 +725,9 @@ func (m *Middleware) currentAuth(r *http.Request) (sessionAuth, bool) {
 }
 
 func (m *Middleware) currentPayload(r *http.Request) (sessionPayload, bool) {
+	if r == nil {
+		return sessionPayload{}, false
+	}
 	c, err := r.Cookie(sessionCookieName())
 	if err != nil {
 		return sessionPayload{}, false
