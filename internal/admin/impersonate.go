@@ -41,6 +41,10 @@ const impersonateCookie = "wick_impersonator"
 
 // startImpersonation switches the caller's session to the target user.
 func (h *Handler) startImpersonation(w http.ResponseWriter, r *http.Request) {
+	if h.configs != nil && h.configs.SSORequired() {
+		http.Error(w, "Impersonation is disabled when SSO is required", http.StatusForbidden)
+		return
+	}
 	admin := login.GetUser(r.Context())
 	if admin == nil || !admin.IsAdmin() {
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -93,6 +97,12 @@ func (h *Handler) startImpersonation(w http.ResponseWriter, r *http.Request) {
 
 // stopImpersonation restores the original admin session.
 func (h *Handler) stopImpersonation(w http.ResponseWriter, r *http.Request) {
+	if h.configs != nil && h.configs.SSORequired() {
+		clearImpersonateCookie(w, r, h.secureCookie(r))
+		h.midd.ClearSessionCookie(w)
+		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
+		return
+	}
 	c, err := r.Cookie(impersonateCookie)
 	if err != nil || c.Value == "" {
 		// Nothing to return to. Send them home rather than erroring: the most

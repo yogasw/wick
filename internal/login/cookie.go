@@ -13,9 +13,19 @@ import (
 )
 
 type sessionPayload struct {
-	UID  string   `json:"uid"`
-	Tags []string `json:"tags"`
-	Exp  int64    `json:"exp"`
+	UID  string      `json:"uid"`
+	Tags []string    `json:"tags"`
+	Exp  int64       `json:"exp"`
+	Auth sessionAuth `json:"auth,omitempty"`
+}
+
+type sessionAuth struct {
+	Method          string `json:"method,omitempty"`
+	AssertionHash   string `json:"assertion_hash,omitempty"`
+	AssertionExpiry int64  `json:"assertion_expiry,omitempty"`
+	Email           string `json:"email,omitempty"`
+	Issuer          string `json:"issuer,omitempty"`
+	Audience        string `json:"audience,omitempty"`
 }
 
 const sessionTTL = 7 * 24 * time.Hour
@@ -27,18 +37,22 @@ func deriveKey(secret string) []byte {
 
 // encryptSession returns a base64url AES-256-GCM ciphertext embedding
 // the userID, filter tag IDs, and an expiry timestamp.
-func encryptSession(secret, userID string, tagIDs []string, ttl time.Duration) (string, error) {
+func encryptSession(secret, userID string, tagIDs []string, ttl time.Duration, auth ...sessionAuth) (string, error) {
 	if secret == "" {
 		return "", errors.New("empty session secret")
 	}
 	if tagIDs == nil {
 		tagIDs = []string{}
 	}
-	plaintext, err := json.Marshal(sessionPayload{
+	payload := sessionPayload{
 		UID:  userID,
 		Tags: tagIDs,
 		Exp:  time.Now().Add(ttl).Unix(),
-	})
+	}
+	if len(auth) > 0 {
+		payload.Auth = auth[0]
+	}
+	plaintext, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
 	}
@@ -61,35 +75,40 @@ func encryptSession(secret, userID string, tagIDs []string, ttl time.Duration) (
 // Returns an error if the secret is wrong, the value was tampered with,
 // or the embedded expiry has passed.
 func decryptSession(secret, encoded string) (userID string, tagIDs []string, err error) {
+	p, err := decryptSessionPayload(secret, encoded)
+	return p.UID, p.Tags, err
+}
+
+func decryptSessionPayload(secret, encoded string) (sessionPayload, error) {
 	if secret == "" {
-		return "", nil, errors.New("empty session secret")
+		return sessionPayload{}, errors.New("empty session secret")
 	}
 	data, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil {
-		return "", nil, err
+		return sessionPayload{}, err
 	}
 	block, err := aes.NewCipher(deriveKey(secret))
 	if err != nil {
-		return "", nil, err
+		return sessionPayload{}, err
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
-		return "", nil, err
+		return sessionPayload{}, err
 	}
 	ns := gcm.NonceSize()
 	if len(data) < ns {
-		return "", nil, errors.New("invalid session")
+		return sessionPayload{}, errors.New("invalid session")
 	}
 	plaintext, err := gcm.Open(nil, data[:ns], data[ns:], nil)
 	if err != nil {
-		return "", nil, errors.New("invalid session")
+		return sessionPayload{}, errors.New("invalid session")
 	}
 	var p sessionPayload
 	if err := json.Unmarshal(plaintext, &p); err != nil {
-		return "", nil, err
+		return sessionPayload{}, err
 	}
 	if time.Now().Unix() > p.Exp {
-		return "", nil, errors.New("session expired")
+		return sessionPayload{}, errors.New("session expired")
 	}
-	return p.UID, p.Tags, nil
+	return p, nil
 }

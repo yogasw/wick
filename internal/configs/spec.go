@@ -16,6 +16,7 @@ package configs
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -33,6 +34,8 @@ const (
 	KeyAppDescription        = "app_description"
 	DefaultAppDescription    = "A lightweight internal tooling platform — build, deploy, and run custom tools for your team in minutes."
 	KeyAppURL                = "app_url"
+	KeySSORequired           = "sso_required"
+	KeyPasskeyEnabled        = "passkey_enabled"
 	KeyAllowedOrigins        = "allowed_origins"
 	KeyDNSServers            = "dns_servers"
 	KeySessionSecret         = "session_secret"
@@ -54,6 +57,8 @@ const (
 // the reader would ignore is refused on the admin page instead.
 var appValidators = map[string]func(string) error{
 	KeyFileAllowedFormats: connector.ValidateFileFormats,
+	KeySSORequired:        validateAuthBool,
+	KeyPasskeyEnabled:     validateAuthBool,
 	KeyFileMaxBinaryMB:    connector.ValidateMaxBinaryMB,
 }
 
@@ -74,6 +79,7 @@ var generators = map[string]func() string{
 // where the value is coming from.
 var envOverrides = map[string]string{
 	KeyAppURL:         "APP_URL",
+	KeySSORequired:    "WICK_SSO_REQUIRED",
 	KeyAllowedOrigins: "ALLOWED_ORIGINS",
 	KeyDNSServers:     "WICK_DNS_SERVERS",
 	KeyEncryptionKey:  "WICK_ENC_KEY",
@@ -118,6 +124,8 @@ func appDefaults() []entity.Config {
 			Value:       "http://localhost:9425",
 			Description: "Base URL where this app is reachable. Used to build the OAuth callback URL and other absolute links. Update after moving the app behind a new domain.",
 		},
+		{Key: KeySSORequired, Type: "bool", Value: "false", Description: "Require SSO for browser sessions; password and standalone passkey login are disabled and older non-SSO sessions are rejected. Configure and test an SSO provider before enabling. WICK_SSO_REQUIRED=false is the host recovery override."},
+		{Key: KeyPasskeyEnabled, Type: "bool", Value: "false", Description: "Enable WebAuthn passkey enrollment and sign-in (HTTPS or localhost). Standalone passkey sign-in is blocked when SSO is required."},
 		{
 			Key:         KeyAllowedOrigins,
 			Type:        "kvlist",
@@ -220,4 +228,11 @@ func generateHex32() string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+func validateAuthBool(value string) error {
+	if value != "true" && value != "false" {
+		return fmt.Errorf("value must be true or false")
+	}
+	return nil
 }

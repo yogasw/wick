@@ -7,14 +7,21 @@ import (
 	"github.com/yogasw/wick/internal/pkg/ui"
 )
 
-templ ProfilePage(user *entity.User, errMsg string, success bool, prefsSaved bool, minPasswordLen int) {
+templ ProfilePage(user *entity.User, errMsg string, success bool, prefsSaved bool, minPasswordLen int, passkeys ...bool) {
 	@ui.ProfileLayout("Profile", ui.ProfileTabAccount, user) {
 		<main class="mx-auto w-full max-w-container px-6 py-8">
 			<h1 class="text-[1.375rem] font-semibold text-black-900 dark:text-white-100">Account</h1>
 			<p class="mt-1 text-sm text-black-800 dark:text-black-600">Your password, credential settings, and display preferences.</p>
 			<div class="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
 				@credentialPauseSettings(user.EffectiveCredentialIdleDays())
-				<!-- Password section -->
+				if len(passkeys) > 0 && passkeys[0] {
+                    <div class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm">
+                        <h2 class="text-base font-semibold text-black-900 dark:text-white-100">Passkeys</h2>
+                        <p class="mt-2 text-sm text-black-800 dark:text-black-600">Manage sign-in keys stored in your device or password manager.</p>
+                        <a href="/profile/passkeys" class="mt-4 inline-flex rounded-lg border border-white-400 dark:border-navy-600 px-4 py-2 text-sm font-medium text-black-900 dark:text-white-100">Manage passkeys</a>
+                    </div>
+                }
+                <!-- Password section -->
 				<div class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm">
 					if user.PasswordHash != "" {
 						<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Change password</h2>

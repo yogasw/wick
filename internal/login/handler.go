@@ -85,12 +85,34 @@ type Handler struct {
 // the sso.Service on every request so admin edits take effect without
 // a restart.
 func NewHandler(svc *Service, midd *Middleware, ssoSvc *sso.Service, cfg appConfig) *Handler {
+	midd.sso = ssoSvc
 	return &Handler{
 		svc:  svc,
 		midd: midd,
 		sso:  ssoSvc,
 		cfg:  cfg,
 	}
+}
+
+type loginPolicy interface {
+	SSORequired() bool
+	PasskeyEnabled() bool
+}
+
+func (h *Handler) ssoRequired() bool {
+	p, ok := h.cfg.(loginPolicy)
+	return ok && p.SSORequired()
+}
+
+func (h *Handler) passkeyEnabled() bool {
+	p, ok := h.cfg.(loginPolicy)
+	return ok && p.PasskeyEnabled()
+}
+
+func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, message string) {
+	_, google := h.googleOAuth()
+	cloudflare := h.sso.Enabled(entity.SSOProviderCloudflare)
+	view.LoginPage(message, google, cloudflare, h.ssoRequired(), h.passkeyEnabled() && !h.ssoRequired()).Render(r.Context(), w)
 }
 
 func (h *Handler) secureCookie() bool {
@@ -107,6 +129,8 @@ func (h *Handler) googleOAuth() (*oauth2.Config, bool) {
 func (h *Handler) Register(mux *http.ServeMux, sessionMidd *Middleware) {
 	mux.Handle("GET /auth/login", http.HandlerFunc(h.loginPage))
 	mux.Handle("GET /auth/login-google", http.HandlerFunc(h.loginGoogle))
+	mux.Handle("POST /auth/login-cloudflare", http.HandlerFunc(h.loginCloudflare))
+	h.registerPasskeyRoutes(mux, sessionMidd)
 	mux.Handle("GET /auth/callback", http.HandlerFunc(h.callback))
 	mux.Handle("POST /auth/login-password", http.HandlerFunc(h.loginPassword))
 	mux.Handle("POST /auth/logout", http.HandlerFunc(h.logout))
@@ -128,7 +152,11 @@ func (h *Handler) loginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	errMsg := r.URL.Query().Get("error")
-	view.LoginPage(errMsg, h.sso.AnyEnabled()).Render(r.Context(), w)
+	if errMsg == "" && h.sso.Enabled(entity.SSOProviderCloudflare) && r.Header.Get("Cf-Access-Jwt-Assertion") != "" {
+		h.loginCloudflare(w, r)
+		return
+	}
+	h.renderLogin(w, r, errMsg)
 }
 
 func (h *Handler) loginGoogle(w http.ResponseWriter, r *http.Request) {
@@ -157,16 +185,20 @@ func (h *Handler) loginGoogle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) loginPassword(w http.ResponseWriter, r *http.Request) {
+	if h.ssoRequired() {
+		http.Error(w, "SSO is required", http.StatusForbidden)
+		return
+	}
 	email := strings.TrimSpace(r.FormValue("email"))
 	password := r.FormValue("password")
 
 	user, err := h.svc.LoginWithPassword(r.Context(), email, password)
 	if err != nil {
 		if errors.Is(err, ErrInvalidCredentials) {
-			view.LoginPage("Invalid email or password.", h.sso.AnyEnabled()).Render(r.Context(), w)
+			h.renderLogin(w, r, "Invalid email or password.")
 			return
 		}
-		view.LoginPage("Something went wrong. Please try again.", h.sso.AnyEnabled()).Render(r.Context(), w)
+		h.renderLogin(w, r, "Something went wrong. Please try again.")
 		return
 	}
 
@@ -215,13 +247,21 @@ func (h *Handler) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.sso.IsEmailAllowed(entity.SSOProviderGoogle, info.Email) {
+	if !info.VerifiedEmail {
+		http.Error(w, "Google email is not verified", http.StatusForbidden)
+		return
+	}
+	h.completeSSO(w, r, entity.SSOProviderGoogle, info.Email, info.Name, info.Picture)
+}
+
+func (h *Handler) completeSSO(w http.ResponseWriter, r *http.Request, provider, email, name, picture string) {
+	if !h.sso.Enabled(provider) || !h.sso.IsEmailAllowed(provider, email) {
 		http.Redirect(w, r, "/auth/login?error=Your+email+domain+is+not+allowed.", http.StatusFound)
 		return
 	}
 
-	policy := h.sso.SignupPolicy(entity.SSOProviderGoogle, info.Email)
-	user, err := h.svc.UpsertSSOUser(r.Context(), info.Email, info.Name, info.Picture, policy.AllowCreate, policy.AutoApprove, SplitIDs(policy.Tags))
+	policy := h.sso.SignupPolicy(provider, email)
+	user, err := h.svc.UpsertSSOUser(r.Context(), email, name, picture, policy.AllowCreate, policy.AutoApprove, SplitIDs(policy.Tags))
 	if errors.Is(err, ErrRegistrationClosed) {
 		http.Redirect(w, r, "/auth/login?error=No+account+for+this+email.+Ask+an+admin+to+add+you.", http.StatusFound)
 		return
@@ -231,11 +271,14 @@ func (h *Handler) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.finishSSOLogin(w, r, user)
+}
+
+func (h *Handler) finishSSOLogin(w http.ResponseWriter, r *http.Request, user *entity.User) {
 	tagIDs := h.svc.GetUserFilterTagIDs(r.Context(), user.ID)
-	h.midd.SetSessionCookie(w, user.ID, tagIDs, h.secureCookie())
+	h.midd.SetSSOSessionCookie(w, user.ID, tagIDs, h.secureCookie())
 	h.svc.RecordLogin(r.Context(), user.ID)
 	h.syncThemeCookie(w, user)
-
 	if !user.Approved {
 		http.Redirect(w, r, "/auth/pending", http.StatusFound)
 		return
@@ -256,8 +299,16 @@ func (h *Handler) syncThemeCookie(w http.ResponseWriter, user *entity.User) {
 }
 
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
+	if err := http.NewCrossOriginProtection().Check(r); err != nil {
+		http.Error(w, "cross-site request refused", http.StatusForbidden)
+		return
+	}
 	h.midd.ClearSessionCookie(w)
-	http.Redirect(w, r, "/auth/login", http.StatusFound)
+	if r.Header.Get("Cf-Access-Jwt-Assertion") != "" {
+		http.Redirect(w, r, "/cdn-cgi/access/logout", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
 }
 
 func (h *Handler) pending(w http.ResponseWriter, r *http.Request) {
@@ -277,7 +328,7 @@ func (h *Handler) profilePage(w http.ResponseWriter, r *http.Request) {
 	user := GetUser(r.Context())
 	success := r.URL.Query().Get("success") == "1"
 	prefsSaved := r.URL.Query().Get("prefs") == "1"
-	view.ProfilePage(user, "", success, prefsSaved, minPasswordLen()).Render(r.Context(), w)
+	view.ProfilePage(user, "", success, prefsSaved, minPasswordLen(), h.passkeyEnabled()).Render(r.Context(), w)
 }
 
 func (h *Handler) updateTheme(w http.ResponseWriter, r *http.Request) {
@@ -574,9 +625,10 @@ func (h *Handler) changePassword(w http.ResponseWriter, r *http.Request) {
 }
 
 type googleUserInfoResponse struct {
-	Email   string `json:"email"`
-	Name    string `json:"name"`
-	Picture string `json:"picture"`
+	Email         string `json:"email"`
+	VerifiedEmail bool   `json:"verified_email"`
+	Name          string `json:"name"`
+	Picture       string `json:"picture"`
 }
 
 func googleUserInfo(cfg *oauth2.Config, token *oauth2.Token) (*googleUserInfoResponse, error) {

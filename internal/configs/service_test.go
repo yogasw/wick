@@ -194,3 +194,31 @@ func equalSet(got, want []string) bool {
 	}
 	return true
 }
+
+func TestBrowserAuthPoliciesDefaultAndOverride(t *testing.T) {
+	t.Setenv("WICK_SSO_REQUIRED", "")
+	svc := newTestSvc(t)
+	ctx := context.Background()
+	if err := svc.Bootstrap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if svc.SSORequired() || svc.PasskeyEnabled() {
+		t.Fatal("authentication policy changed by default")
+	}
+	if err := svc.Set(ctx, KeySSORequired, "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Set(ctx, KeyPasskeyEnabled, "true"); err != nil {
+		t.Fatal(err)
+	}
+	if !svc.SSORequired() || !svc.PasskeyEnabled() {
+		t.Fatal("auth settings not applied")
+	}
+	if err := svc.Set(ctx, KeySSORequired, "typo"); err == nil {
+		t.Fatal("invalid bool accepted")
+	}
+	t.Setenv("WICK_SSO_REQUIRED", "false")
+	if svc.SSORequired() {
+		t.Fatal("host recovery override not applied")
+	}
+}

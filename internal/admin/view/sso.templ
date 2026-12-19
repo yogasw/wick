@@ -18,7 +18,7 @@ templ SSOPage(rows []entity.SSOProvider, callbackURL string, user *entity.User, 
 				<span class="text-black-900 dark:text-white-100">SSO</span>
 			</div>
 			<h1 class="mt-2 text-[1.375rem] font-semibold text-black-900 dark:text-white-100">SSO Providers</h1>
-			<p class="mt-1 text-sm text-black-800 dark:text-black-600">Configure single sign-on. Disable a provider to hide its button on the login page. The callback URL below is what you paste into the provider's authorized redirect URIs.</p>
+			<p class="mt-1 text-sm text-black-800 dark:text-black-600">Configure single sign-on. Disable a provider to hide its button on the login page. For Google, use the callback URL. For Cloudflare Access, use its team domain and application audience tag.</p>
 			<div class="mt-6 flex flex-col gap-4">
 				for _, row := range rows {
 					@ssoCard(row, callbackURL, tags)
@@ -151,7 +151,7 @@ templ ssoCard(row entity.SSOProvider, callbackURL string, tags []*entity.Tag) {
 			<div>
 				<div class="flex items-center gap-2">
 					<h2 class="text-base font-semibold text-black-900 dark:text-white-100 capitalize">{ row.Provider }</h2>
-					if row.Enabled && row.ClientID != "" {
+					if row.Enabled && ((row.Provider == entity.SSOProviderCloudflare && row.CloudflareTeamDomain != "" && row.CloudflareAudience != "") || (row.Provider == entity.SSOProviderGoogle && row.ClientID != "" && row.ClientSecret != "")) {
 						<span class="rounded-full bg-pos-100 px-2 py-0.5 text-xs font-medium text-pos-400">Enabled</span>
 					} else {
 						<span class="rounded-full bg-white-200 dark:bg-navy-800 px-2 py-0.5 text-xs font-medium text-black-700 dark:text-black-600">Disabled</span>
@@ -164,6 +164,17 @@ templ ssoCard(row entity.SSOProvider, callbackURL string, tags []*entity.Tag) {
 				Enabled
 			</label>
 		</div>
+        if row.Provider == entity.SSOProviderCloudflare {
+            <div class="mt-5 flex flex-col gap-4">
+                <label class="flex flex-col gap-2 text-sm font-medium text-black-900 dark:text-white-100">Team domain
+                    <input name="cloudflare_team_domain" type="url" value={ row.CloudflareTeamDomain } placeholder="https://team.cloudflareaccess.com" class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2 text-black-900 dark:text-white-100"/>
+                </label>
+                <label class="flex flex-col gap-2 text-sm font-medium text-black-900 dark:text-white-100">Application AUD tag
+                    <input name="cloudflare_audience" type="text" value={ row.CloudflareAudience } class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2 font-mono text-black-900 dark:text-white-100"/>
+                </label>
+                <p class="text-sm text-black-800 dark:text-black-600">Cloudflare verifies the identity. Only existing, approved Wick accounts may sign in. Wick never creates or approves accounts from Cloudflare.</p>
+            </div>
+        } else {
 		<div class="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-2">
 			<div class="flex flex-col gap-1.5">
 				<label class="text-sm font-medium text-black-900 dark:text-white-100">Client ID</label>
@@ -186,7 +197,9 @@ templ ssoCard(row entity.SSOProvider, callbackURL string, tags []*entity.Tag) {
 				<p class="text-xs text-black-700 dark:text-black-600">Leave blank to keep the current secret.</p>
 			</div>
 		</div>
+		}
 		@domainChipsField("allowed_domains", "Allowed email domains", "Type then press space, comma, or Enter. Backspace removes the last chip. Leave empty to allow all domains.", row.AllowedDomains)
+		if row.Provider == entity.SSOProviderGoogle {
 		<div class="mt-6 border-t border-white-300 dark:border-navy-600 pt-5">
 			<h3 class="text-sm font-semibold text-black-900 dark:text-white-100">New users</h3>
 			<label class="mt-3 flex items-start gap-2 text-sm text-black-900 dark:text-white-100">
@@ -215,6 +228,7 @@ templ ssoCard(row entity.SSOProvider, callbackURL string, tags []*entity.Tag) {
 			</div>
 			<p class="text-xs text-black-700 dark:text-black-600">Paste this exact URL into the provider's authorized redirect URIs list.</p>
 		</div>
+		}
 		<div class="mt-5 flex justify-end">
 			<button type="submit" class="rounded-lg bg-green-500 px-4 py-2 text-sm font-medium text-white-100 hover:bg-green-600">Save</button>
 		</div>

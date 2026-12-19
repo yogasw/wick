@@ -202,3 +202,51 @@ Anything in this textarea runs as the wick user with full shell access. It's adm
 - Module operations: [Tool Module](./tool-module), [Background Job](./job-module), [Connector Module](./connector-module)
 - LLM auth: [Access Tokens](./access-tokens), [OAuth Connections](./oauth-connections), [MCP for LLMs](./mcp)
 - Maintenance: [Connector Runs Purge](./connector-runs-purge)
+
+### Browser sign-in: Cloudflare Access and passkeys
+
+In **Admin → Advanced → Variables**, `sso_required` and `passkey_enabled`
+default to false. Required SSO rejects password/passkey sign-in and browser
+sessions not established by SSO (including old cookies). It does not disable
+PAT, OAuth bearer or internal machine credentials. Admin impersonation is
+unavailable in required-SSO mode. Test the provider and a known approved
+admin before turning this on. If locked out, a host operator can restart
+with `WICK_SSO_REQUIRED=false` to restore password access, then fix settings.
+
+For an existing Cloudflare Access-protected hostname:
+
+1. Set Wick's `app_url` to the public HTTPS origin.
+2. In Cloudflare Zero Trust, keep an Access application and policy for that
+   hostname. Retrieve the team URL (`https://team.cloudflareaccess.com`)
+   and the application's unique AUD tag.
+3. Under **Admin → Advanced → SSO → cloudflare**, enter these two values
+   and enable the provider. No OAuth client secret or callback is needed.
+4. Create and approve each account in Wick before it signs in. Cloudflare
+   never creates, approves or changes the role of a Wick account. An optional
+   allowed-domain list further restricts sign-in.
+5. Open the protected hostname. Cloudflare's own login page authenticates
+   the user; Wick verifies the forwarded assertion, matches its verified
+   email to an approved database user, and skips the Wick login screen.
+
+Wick checks RS256, signing key ID, issuer, audience, time claims and human
+identity; it does not trust the plain email header. Cloudflare-issued Wick
+sessions also require the matching Access assertion and expire when it
+expires. When Access refreshes the assertion, Wick signs in again using
+the new assertion. Logout clears the Wick cookie and redirects to
+`/cdn-cgi/access/logout` when the request comes through Cloudflare Access;
+this does not necessarily sign the browser out of the upstream Google IdP.
+
+Keep the origin private (use Cloudflare Tunnel, avoid public origin ports),
+and do not configure Access Bypass policies on browser authentication
+routes. If Cloudflare must be the *only* browser sign-in method, disable
+Google SSO and enable required SSO. Cloudflare Access policy still controls
+entry to that hostname; Wick's database is the authority for application
+permissions. Machine endpoints need their separately planned access policy.
+
+With `passkey_enabled=true`, approved users can open **Account → Manage
+passkeys** to register or remove WebAuthn credentials. HTTPS (or
+`http://localhost`) is required; the configured app origin determines
+the relying-party domain. Wick stores public credential records, not
+private keys or biometric data. Standalone passkey login is available only
+when SSO is optional. Require-SSO mode is not a passkey second-factor
+mode. Changing the hostname can require registering new credentials.

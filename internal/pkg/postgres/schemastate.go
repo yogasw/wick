@@ -51,6 +51,8 @@ var migratedModels = []any{
 	&entity.Bookmark{},
 	&entity.Config{},
 	&entity.SSOProvider{},
+	&entity.Passkey{},
+	&entity.PasskeyCeremony{},
 	&entity.Job{},
 	&entity.JobRun{},
 	&entity.Connector{},

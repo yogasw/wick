@@ -35,6 +35,10 @@ func (h *Handler) ssoPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) updateSSO(w http.ResponseWriter, r *http.Request) {
+	if err := http.NewCrossOriginProtection().Check(r); err != nil {
+		http.Error(w, "cross-site request refused", http.StatusForbidden)
+		return
+	}
 	provider := r.PathValue("provider")
 	clientID := r.FormValue("client_id")
 	enabled := r.FormValue("enabled") == "true"
@@ -50,13 +54,15 @@ func (h *Handler) updateSSO(w http.ResponseWriter, r *http.Request) {
 	}
 
 	in := sso.UpdateInput{
-		ClientID:            clientID,
-		ClientSecret:        clientSecret,
-		Enabled:             enabled,
-		AllowedDomains:      allowedDomains,
-		AutoApproveDomains:  r.FormValue("auto_approve_domains"),
-		AutoApproveTags:     strings.Join(r.Form["auto_approve_tags"], ","),
-		DisableAutoRegister: r.FormValue("auto_register") != "true",
+		ClientID:             clientID,
+		CloudflareTeamDomain: r.FormValue("cloudflare_team_domain"),
+		CloudflareAudience:   r.FormValue("cloudflare_audience"),
+		ClientSecret:         clientSecret,
+		Enabled:              enabled,
+		AllowedDomains:       allowedDomains,
+		AutoApproveDomains:   r.FormValue("auto_approve_domains"),
+		AutoApproveTags:      strings.Join(r.Form["auto_approve_tags"], ","),
+		DisableAutoRegister:  r.FormValue("auto_register") != "true",
 	}
 	if err := h.sso.Update(r.Context(), provider, in); err != nil {
 		log.Ctx(r.Context()).Error().Msgf("update sso %s: %s", provider, err.Error())

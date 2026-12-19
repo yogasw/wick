@@ -3941,7 +3941,7 @@ func NewServer() *Server {
 	r.Handle("GET /metrics", authMidd.RequireAdmin(metricsRec.Handler()))
 
 	// Home
-	r.Handle("/", http.HandlerFunc(homeHandler.RootRedirect))
+	r.Handle("/", authHandler.WithCloudflareLogin(http.HandlerFunc(homeHandler.RootRedirect)))
 	r.Handle("/mini-tools", http.HandlerFunc(homeHandler.Launcher))
 
 	runAsUsable := func(ctx context.Context, userID string) bool {

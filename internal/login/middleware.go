@@ -2,13 +2,17 @@ package login
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/yogasw/wick/internal/appname"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/pkg/ui"
+	"github.com/yogasw/wick/internal/sso"
 )
 
 type contextKey string
@@ -95,6 +99,7 @@ type SecretProvider interface {
 type Middleware struct {
 	svc     *Service
 	secrets SecretProvider
+	sso     *sso.Service
 }
 
 func NewMiddleware(svc *Service, secrets SecretProvider) *Middleware {
@@ -147,14 +152,16 @@ func (m *Middleware) Session(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
-		userID, tagIDs, err := decryptSession(m.secrets.SessionSecret(), cookie.Value)
-		if err != nil {
+		payload, err := decryptSessionPayload(m.secrets.SessionSecret(), cookie.Value)
+		if err != nil || !m.sessionAllowed(r, payload.Auth) {
 			clearCookie(w)
 			next.ServeHTTP(w, r)
 			return
 		}
+		userID, tagIDs := payload.UID, payload.Tags
+
 		user, err := m.svc.GetUserByID(r.Context(), userID)
-		if err != nil {
+		if err != nil || (payload.Auth.Method == "cloudflare" && (!user.Approved || !strings.EqualFold(user.Email, payload.Auth.Email))) {
 			clearCookie(w)
 			next.ServeHTTP(w, r)
 			return
@@ -321,7 +328,16 @@ func (m *Middleware) RequireAdmin(next http.Handler) http.Handler {
 // the result as an HttpOnly cookie. Callers should fetch filter tag IDs via
 // svc.GetUserFilterTagIDs before calling this.
 func (m *Middleware) SetSessionCookie(w http.ResponseWriter, userID string, tagIDs []string, secure bool) {
-	value, err := encryptSession(m.secrets.SessionSecret(), userID, tagIDs, sessionTTL)
+	m.setSessionCookie(w, userID, tagIDs, secure, sessionAuth{})
+}
+
+// SetSSOSessionCookie marks a session as established by a verified SSO provider.
+func (m *Middleware) SetSSOSessionCookie(w http.ResponseWriter, userID string, tagIDs []string, secure bool) {
+	m.setSessionCookie(w, userID, tagIDs, secure, sessionAuth{Method: "sso"})
+}
+
+func (m *Middleware) setSessionCookie(w http.ResponseWriter, userID string, tagIDs []string, secure bool, auth sessionAuth) {
+	value, err := encryptSession(m.secrets.SessionSecret(), userID, tagIDs, sessionTTL, auth)
 	if err != nil {
 		return
 	}
@@ -334,6 +350,38 @@ func (m *Middleware) SetSessionCookie(w http.ResponseWriter, userID string, tagI
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 	})
+}
+
+// The assertion was verified at sign-in. Binding its hash and signed expiry
+// into the encrypted Wick session prevents the cookie alone from authenticating
+// a direct-origin request. Access token rotation requires a new sign-in.
+func (m *Middleware) setCloudflareSession(w http.ResponseWriter, userID string, tagIDs []string, secure bool, assertion string, identity sso.AccessIdentity) {
+	m.setSessionCookie(w, userID, tagIDs, secure, sessionAuth{Method: "cloudflare", AssertionHash: assertionHash(assertion), AssertionExpiry: identity.ExpiresAt.Unix(), Email: identity.Email, Issuer: identity.Issuer, Audience: identity.Audience})
+}
+
+func assertionHash(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func (m *Middleware) sessionAllowed(r *http.Request, auth sessionAuth) bool {
+	if auth.Method == "cloudflare" {
+		if m.sso != nil {
+			p, ok := m.sso.Get(entity.SSOProviderCloudflare)
+			if !ok || !m.sso.Enabled(entity.SSOProviderCloudflare) || p.CloudflareTeamDomain != auth.Issuer || p.CloudflareAudience != auth.Audience || !m.sso.IsEmailAllowed(entity.SSOProviderCloudflare, auth.Email) {
+				return false
+			}
+		}
+		raw := r.Header.Get("Cf-Access-Jwt-Assertion")
+		return raw != "" && auth.AssertionExpiry > time.Now().Unix() && assertionHash(raw) == auth.AssertionHash
+	}
+	if auth.Method == "sso" && m.sso != nil && !m.sso.Enabled(entity.SSOProviderGoogle) {
+		return false
+	}
+	if policy, ok := m.secrets.(interface{ SSORequired() bool }); ok && policy.SSORequired() {
+		return auth.Method == "sso"
+	}
+	return true
 }
 
 // ClearSessionCookie wipes the session cookie.
