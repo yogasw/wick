@@ -179,6 +179,9 @@ encrypt the whole database, logs, network traffic or chat history.
   is unencrypted on disk. Keep directory permissions at 0700 and files at
   0600. On Windows restrict access with ACLs. Keep the keys separate from
   database backups and persist the directory across container restarts.
+  Mounting an empty volume at `pq/` is fine: an existing directory with no
+  key files is provisioned in place and tightened to 0700. A directory that
+  holds only part of a key set is never repaired.
 - The HTTP server, stdio MCP and plugin source CLI check a sealed proof in
   `wick_pq_binding` before using encrypted fields. The first connection needs
   schema creation privileges. A different key fails the check. If a missing
@@ -192,6 +195,10 @@ encrypt the whole database, logs, network traffic or chat history.
   applies. It does not disable session or Secure Exchange protection.
   The plugin uses its own `vault/pq` directory and database binding.
   Secure Exchange 0.1.6 supports an explicit shared Core recipient through `--share-pq` in the standard local layout. See the plugin README for backup and migration.
+- Database snapshots and restores carry PQ-sealed values and the
+  `wick_pq_binding` proof. A restored database only opens on a host that
+  has the same `pq/private.key` and `bundle` as the source; copy the key set
+  through a separate protected channel before activating a restore.
 - Test the upgrade on a database copy. Keep a consistent pre-upgrade snapshot.
   Plan to retire legacy readers only after rewriting persistent legacy records
   and expiring or reissuing outstanding tokens. This version keeps those readers.
