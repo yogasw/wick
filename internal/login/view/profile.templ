@@ -179,7 +179,9 @@ templ profilePassword(user *entity.User, opts ProfileOptions) {
 			<div class="min-w-0">
 				<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Password</h2>
 				<p class="mt-1 text-sm text-black-800 dark:text-black-600">
-					if user.PasswordHash != "" {
+					if opts.SSORequired {
+						Password sign-in is turned off while SSO is required.
+					} else if user.PasswordHash != "" {
 						Sign in to Wick with your email and password.
 					} else {
 						No password set. Add one to sign in without SSO.
