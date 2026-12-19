@@ -445,7 +445,7 @@ func (m *Middleware) setSessionCookie(w http.ResponseWriter, r *http.Request, us
 	if p, ok := m.currentPayload(r); ok && p.UID == userID && p.Auth.SID != "" {
 		replaced = p.Auth.SID
 	}
-	sid, err := m.startSession(r, userID, auth, exp, replaced != "")
+	sid, err := m.startSession(r, userID, auth, exp, replaced != "", m.ensureDeviceID(w, r, secure))
 	if err != nil {
 		return err
 	}

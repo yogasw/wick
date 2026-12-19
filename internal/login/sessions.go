@@ -97,7 +97,11 @@ func (m *Middleware) sessionsTracked() bool {
 // caller must not issue the cookie (it would be refused on the next request).
 // sameBrowser marks a re-sign-in on a browser that already had a session of
 // this account: the row is not flagged as a new device.
-func (m *Middleware) startSession(r *http.Request, userID string, auth sessionAuth, exp time.Time, sameBrowser bool) (string, error) {
+// deviceID (the browser's _wick_device cookie) ties sessions of one browser
+// together: a device seen before for this user is not "new", and its older
+// live sessions are retired, so a sign-in whose cookie never reached the
+// browser (a proxy error) does not linger as an extra device.
+func (m *Middleware) startSession(r *http.Request, userID string, auth sessionAuth, exp time.Time, sameBrowser bool, deviceID string) (string, error) {
 	if !m.sessionsTracked() {
 		return "", nil
 	}
@@ -114,6 +118,7 @@ func (m *Middleware) startSession(r *http.Request, userID string, auth sessionAu
 		// An admin's view-as is listed for the record but never flagged as a
 		// new sign-in of the person being viewed.
 		Acknowledged: auth.ViewAs || sameBrowser,
+		DeviceID:     deviceID,
 	}
 	if auth.PasskeyAt > 0 {
 		t := time.Unix(auth.PasskeyAt, 0).UTC()
@@ -124,8 +129,26 @@ func (m *Middleware) startSession(r *http.Request, userID string, auth sessionAu
 		ctx = r.Context()
 	}
 	db := m.svc.repo.db.WithContext(ctx)
+	var older []string
+	if deviceID != "" {
+		var seen []entity.UserSession
+		if err := db.Select("id", "revoked_at", "expires_at", "acknowledged").Where("user_id = ? AND device_id = ?", userID, deviceID).Find(&seen).Error; err == nil {
+			for _, s := range seen {
+				// Still "new" until the person has looked at it once.
+				row.Acknowledged = row.Acknowledged || s.Acknowledged
+				if s.RevokedAt == nil && s.ExpiresAt.After(now) {
+					older = append(older, s.ID)
+				}
+			}
+		}
+	}
 	if err := db.Create(&row).Error; err != nil {
 		return "", err
+	}
+	if len(older) > 0 {
+		if _, err := m.revokeSessions(ctx, userID, older, row.ID); err != nil {
+			log.Debug().Err(err).Msg("login: could not retire the device's older sessions")
+		}
 	}
 	// Bounded housekeeping for this user only.
 	cutoff := now.Add(-sessionHistoryKeep)

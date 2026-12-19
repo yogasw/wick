@@ -13,7 +13,11 @@ type UserSession struct {
 	UserID string `gorm:"type:varchar(64);not null;index"`
 	// Method is how the browser signed in: password, sso, cloudflare,
 	// passkey, view-as.
-	Method    string `gorm:"type:varchar(32)"`
+	Method string `gorm:"type:varchar(32)"`
+	// DeviceID comes from a long-lived browser cookie set before sign-in
+	// (login page). A new sign-in from a known device replaces that
+	// device's older sessions and is not flagged as a new device.
+	DeviceID  string `gorm:"type:varchar(64);index"`
 	UserAgent string `gorm:"type:varchar(512)"`
 	IP        string `gorm:"type:varchar(64)"`
 	LastIP    string `gorm:"type:varchar(64)"`

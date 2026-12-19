@@ -166,6 +166,8 @@ func (h *Handler) loginPage(w http.ResponseWriter, r *http.Request) {
 		h.loginCloudflare(w, r)
 		return
 	}
+	// Name this browser before it signs in (see device.go).
+	h.midd.ensureDeviceID(w, r, h.secureCookie())
 	h.renderLogin(w, r, errMsg)
 }
 

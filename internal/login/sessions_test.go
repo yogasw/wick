@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yogasw/wick/internal/entity"
+	"github.com/yogasw/wick/internal/sso"
 	"gorm.io/gorm"
 )
 
@@ -444,5 +445,68 @@ func TestRequiredSSOKeepsCloudflareSessions(t *testing.T) {
 		if m.sessionAllowed(req, sessionAuth{Method: method}) {
 			t.Fatalf("%q session accepted under required SSO", method)
 		}
+	}
+}
+
+// A browser that signs in again without its session cookie (the response of
+// an earlier sign-in was lost, or it signed out) is still the same device:
+// its older session is retired and it is not flagged as new.
+func TestSameDeviceSignInReplacesSession(t *testing.T) {
+	f := newSessionFixture(t, policyConfig{})
+	other := f.login("curl/8", nil)
+	otherSID := f.m.currentSessionID(cookieReq(other))
+
+	dev := &http.Cookie{Name: deviceCookie, Value: strings.Repeat("ab", 16)}
+	signIn := func() *http.Cookie {
+		r := httptest.NewRequest(http.MethodPost, "https://wick.example.com/auth/passkey/finish", nil)
+		r.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0) Chrome/120.0 Safari/537.36")
+		r.AddCookie(dev)
+		w := httptest.NewRecorder()
+		if err := f.m.setSessionCookie(w, r, f.user.ID, nil, true, sessionAuth{PasskeyAt: time.Now().Unix()}); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range w.Result().Cookies() {
+			if c.Name == deviceCookie {
+				t.Fatal("a known device got a new device id")
+			}
+			if c.Name == sessionCookieName() {
+				return c
+			}
+		}
+		t.Fatal("no session cookie")
+		return nil
+	}
+	first := signIn()  // its response "lost": the browser never stores it
+	second := signIn() // same browser tries again
+	if f.signedIn(first) {
+		t.Fatal("the lost sign-in's session is still live")
+	}
+	if !f.signedIn(second) {
+		t.Fatal("the retry did not sign in")
+	}
+	var live int64
+	f.db.Model(&entity.UserSession{}).Where("user_id = ? AND revoked_at IS NULL", f.user.ID).Count(&live)
+	if live != 2 {
+		t.Fatalf("live sessions = %d, want 2 (other browser + this device once)", live)
+	}
+	f.m.forgetDeviceAlert(f.user.ID)
+	if n := f.m.deviceAlertCount(f.user.ID, otherSID); n != 1 {
+		t.Fatalf("alert = %d, want 1 (the device is new once, not per sign-in)", n)
+	}
+}
+
+func TestLoginPageNamesTheDevice(t *testing.T) {
+	f := newSessionFixture(t, policyConfig{})
+	f.h.sso = sso.NewService(f.db)
+	w := httptest.NewRecorder()
+	f.h.loginPage(w, httptest.NewRequest(http.MethodGet, "https://wick.example.com/auth/login", nil))
+	var got string
+	for _, c := range w.Result().Cookies() {
+		if c.Name == deviceCookie {
+			got = c.Value
+		}
+	}
+	if !validDeviceID(got) {
+		t.Fatalf("login page did not issue a device id: %q", got)
 	}
 }

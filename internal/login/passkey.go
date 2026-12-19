@@ -199,6 +199,7 @@ func (h *Handler) beginPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Passkeys require a valid HTTPS app URL", 400)
 		return
 	}
+	h.midd.ensureDeviceID(w, r, h.secureCookie())
 	options, data, err := rp.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		http.Error(w, "Passkey login failed", 400)
