@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
-import { bytes, encode, signingInput, signRegistryCommand } from '../src/auth.mjs'
+import { bytes, encode, SignerRefused, signingInput, signRegistryCommand } from '../src/auth.mjs'
 import { signPrivateCommand } from '../src/command-signer.mjs'
 
 const origin = 'https://dashboard.example'
@@ -98,6 +98,11 @@ test('Registry works without a key in private mode and never falls back on bindi
     { ...env, COMMAND_SIGNER: { sign: async () => { throw new Error('down') } } },
   ]) await assert.rejects(signRegistryCommand(command, config, request))
   assert.equal(calls, 1)
+  // A refusal (null) is distinguishable from a broken or unconfigured signer.
+  await assert.rejects(signRegistryCommand(command, { ...env, COMMAND_SIGNER: { sign: async () => null } }, request),
+    (err) => err instanceof SignerRefused)
+  await assert.rejects(signRegistryCommand(command, { ...env, COMMAND_SIGNER: { sign: async () => { throw new Error('down') } } }, request),
+    (err) => !(err instanceof SignerRefused))
   await assert.rejects(signRegistryCommand(command, env, new Request('https://dashboard.example/')))
   assert.equal(calls, 1)
 })
