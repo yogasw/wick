@@ -543,7 +543,18 @@ func traceAuth(w http.ResponseWriter, r *http.Request, step string) (http.Respon
 		} else if rec.status >= 400 {
 			ev = log.Warn()
 		}
+		// Header names with their sizes (never values: they carry cookies),
+		// so a proxy refusing the response can be matched to what was sent.
+		total, sizes := 0, map[string]int{}
+		for k, vs := range rec.Header() {
+			for _, v := range vs {
+				total += len(k) + len(v) + 4
+				sizes[k] += len(v)
+			}
+		}
 		ev.Str("step", step).Int("status", rec.status).Dur("took", time.Since(start)).
+			Int("header_bytes", total).Interface("header_sizes", sizes).
+			Int("set_cookies", len(rec.Header().Values("Set-Cookie"))).
 			Str("request_id", r.Header.Get("X-Request-Id")).Msg("passkey: ceremony step")
 	}
 }
