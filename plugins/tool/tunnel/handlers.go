@@ -43,8 +43,6 @@ var dashboardTemplate = template.Must(template.New("tunnel").Parse(`<main id="tu
 #tunnel-dashboard .tn-dot[data-tone=ok]{background:#22c55e}
 #tunnel-dashboard .tn-dot[data-tone=warn]{background:#f59e0b}
 #tunnel-dashboard .tn-dot[data-tone=bad]{background:#ef4444}
-#tunnel-dashboard .tn-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem}
-#tunnel-dashboard .tn-tools{display:flex;align-items:center;gap:.5rem}
 #tunnel-dashboard .tn-title{min-width:0;flex:1}
 #tunnel-dashboard .tn-title b{display:block;font-weight:600}
 #tunnel-dashboard .tn-title small{display:block;font-size:.75rem;opacity:.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -66,15 +64,12 @@ var dashboardTemplate = template.Must(template.New("tunnel").Parse(`<main id="tu
 #tunnel-dashboard .tn-mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.8rem}
 @media (max-width:640px){#tunnel-dashboard .tn-grid{grid-template-columns:1fr}#tunnel-dashboard .tn-head{flex-wrap:wrap}}
 </style>
-<header class="tn-top">
-<div><h1 class="text-xl font-semibold">Tunnels</h1><p id="summary" class="text-sm opacity-70">Loading…</p></div>
-<div class="tn-tools"><input id="filter" type="search" placeholder="Filter tunnels" class="tn-btn" hidden><a href="/manager/tools/tunnel" class="tn-btn">Settings</a></div>
-</header>
+<input id="filter" type="search" placeholder="Filter tunnels" class="tn-btn" hidden>
 <section id="providers" class="tn-list" aria-live="polite"></section>
 <p id="unused" class="text-sm opacity-70" hidden></p>
-<p class="tn-foot"><span id="runtime">Host {{.Host}}</span><span id="refresh-state" role="status" data-checked-at="{{.CheckedAt}}">Last checked {{.CheckedAt}}</span></p>
+<p class="tn-foot"><span><span id="runtime">Host {{.Host}}</span> · <a href="/manager/tools/tunnel" class="underline">Settings</a></span><span id="refresh-state" role="status" data-checked-at="{{.CheckedAt}}">Last checked {{.CheckedAt}}</span></p>
 <script id="tunnel-data" type="application/json">{{.}}</script>
-</main><script src="/tools/tunnel/static/tunnel.js?v=4" defer></script>`))
+</main><script src="/tools/tunnel/static/tunnel.js?v=5" defer></script>`))
 
 func page(c *tool.Ctx) {
 	u, _ := c.User()

@@ -52,7 +52,7 @@ func isEncryptedValue(v string) bool {
 	return strings.HasPrefix(v, "wick_enc_") || strings.HasPrefix(v, "wick_cenc_")
 }
 func cfg(c interface{ Cfg(string) string }) settings {
-	return settings{c.Cfg("openai_enabled"), c.Cfg("openai_tunnel_id"), c.Cfg("openai_runtime_key"), c.Cfg("openai_wick_token"), localMCPURL(), c.Cfg("cloudflare_enabled"), c.Cfg("cloudflare_token")}
+	return settings{c.Cfg("openai_enabled"), c.Cfg("openai_tunnel_id"), c.Cfg("openai_api_key"), c.Cfg("openai_wick_token"), localMCPURL(), c.Cfg("cloudflare_enabled"), c.Cfg("cloudflare_token")}
 }
 
 // localMCPURL is the MCP endpoint of the Wick server that runs this plugin.
@@ -430,12 +430,12 @@ func (c *controller) pullConfig() {
 		return
 	}
 	vals := map[string]string{}
-	for _, key := range []string{"openai_enabled", "openai_tunnel_id", "openai_runtime_key", "openai_wick_token", "cloudflare_enabled", "cloudflare_token"} {
+	for _, key := range []string{"openai_enabled", "openai_tunnel_id", "openai_api_key", "openai_wick_token", "cloudflare_enabled", "cloudflare_token"} {
 		r, e := h.GetConfig(ctx, &hostpb.GetConfigRequest{Owner: "", Key: key})
 		if e != nil || r == nil || r.GetWithheld() {
 			return
 		}
 		vals[key] = r.GetValue()
 	}
-	c.update(settings{vals["openai_enabled"], vals["openai_tunnel_id"], vals["openai_runtime_key"], vals["openai_wick_token"], localMCPURL(), vals["cloudflare_enabled"], vals["cloudflare_token"]})
+	c.update(settings{vals["openai_enabled"], vals["openai_tunnel_id"], vals["openai_api_key"], vals["openai_wick_token"], localMCPURL(), vals["cloudflare_enabled"], vals["cloudflare_token"]})
 }

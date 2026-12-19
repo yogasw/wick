@@ -14,7 +14,7 @@ import (
 
 func TestTunnelStaticRoute(t *testing.T) {
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/tools/tunnel/static/tunnel.js?v=4", nil)
+	r := httptest.NewRequest(http.MethodGet, "/tools/tunnel/static/tunnel.js?v=5", nil)
 	tool.StaticHandler("/tools/tunnel/static/", staticFiles).ServeHTTP(w, r)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "tunnel-dashboard") {
 		t.Fatalf("dashboard script not served: %d", w.Code)

@@ -4,11 +4,11 @@ The Tunnel tool keeps OpenAI Secure MCP Tunnel and Cloudflare Tunnel clients und
 
 Turn on the tunnels you use in Settings. The dashboard lists only tunnels in use, one row each, so it stays readable with many providers; unused providers are named in a single line. Open a row to see its checks, its configuration, the client binary and recent events.
 
-The configuration section shows the tunnel ID, the Wick MCP endpoint and a preview of each stored credential (OpenAI runtime key, Wick PAT, Cloudflare token): the first and last three characters only. Short values and values that are still encrypted are not previewed. Use the checks, not the preview, to tell whether authentication works.
+The configuration section shows the tunnel ID, the Wick MCP endpoint and a preview of each stored credential (OpenAI API key, Wick PAT, Cloudflare token): the first and last three characters only. Short values and values that are still encrypted are not previewed. Use the checks, not the preview, to tell whether authentication works.
 
 ## OpenAI Secure MCP Tunnel
 
-1. Create a tunnel in OpenAI Platform and copy its tunnel ID and Runtime API key. The key is passed only to the local `tunnel-client` process through its environment.
+1. Create a tunnel in OpenAI Platform and copy its tunnel ID, then put an OpenAI API key with Tunnels Read and Use in `openai_api_key`. The key is passed only to the local `tunnel-client` process through its environment.
 2. Nothing to set for the MCP endpoint: the tunnel always uses this Wick server's own loopback MCP endpoint (`http://127.0.0.1:<port>/mcp`, port from `WICK_PORT`, then `PORT`, else 9425).
 3. If the Wick MCP listener is protected by a personal access token, enter it in Optional Wick PAT. This is separate from the OpenAI tunnel key.
 4. Save and enable the provider. The status panel reports process liveness,

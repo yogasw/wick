@@ -10,11 +10,11 @@ const Key = "tunnel"
 // Config contains settings for the two independent provider connections.
 type Config struct {
 	OpenAIEnabled     bool   `wick:"key=openai_enabled;bool;group=OpenAI Secure MCP Tunnel|Provider connection settings.;desc=Use this tunnel. Only tunnels in use are shown on the dashboard."`
-	OpenAITunnelID    string `wick:"key=openai_tunnel_id;group=OpenAI Secure MCP Tunnel;desc=Tunnel ID from OpenAI Platform."`
-	OpenAIRuntimeKey  string `wick:"key=openai_runtime_key;group=OpenAI Secure MCP Tunnel;secret;desc=OpenAI Runtime API key with Tunnels Read and Use. Used only by tunnel-client."`
-	OpenAIWickToken   string `wick:"key=openai_wick_token;group=OpenAI Secure MCP Tunnel;secret;desc=Wick personal access token for MCP bearer authentication. When set, OAuth discovery is disabled for this tunnel."`
+	OpenAITunnelID    string `wick:"key=openai_tunnel_id;group=OpenAI Secure MCP Tunnel;desc=Tunnel ID from OpenAI Platform. Starts with tunnel_."`
+	OpenAIAPIKey      string `wick:"key=openai_api_key;group=OpenAI Secure MCP Tunnel;secret;desc=OpenAI API key from OpenAI Platform (starts with sk-) with Tunnels Read and Use permission. Only the tunnel client receives it. Not the Wick PAT."`
+	OpenAIWickToken   string `wick:"key=openai_wick_token;group=OpenAI Secure MCP Tunnel;secret;desc=Optional. A Wick personal access token from your Wick profile, not an OpenAI key. ChatGPT uses it to call this Wick MCP server. Leave empty to sign in with OAuth instead."`
 	CloudflareEnabled bool   `wick:"key=cloudflare_enabled;bool;group=Cloudflare Tunnel|Provider connection settings.;desc=Use this tunnel. Only tunnels in use are shown on the dashboard."`
-	CloudflareToken   string `wick:"key=cloudflare_token;group=Cloudflare Tunnel;secret;desc=Cloudflare named tunnel token."`
+	CloudflareToken   string `wick:"key=cloudflare_token;group=Cloudflare Tunnel;secret;desc=Cloudflare named tunnel token from Cloudflare Zero Trust (Networks › Tunnels)."`
 }
 
 func module() tool.Module {
