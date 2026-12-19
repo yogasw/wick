@@ -48,6 +48,11 @@ func TestVerifyOIDCReauthorizationTrustedSignedAccount(t *testing.T) {
 	if err != nil || proof.Subject != expected.Subject || !proof.AccessTokenBound {
 		t.Fatalf("trusted signed proof not accepted: %v", err)
 	}
+	ahead := base
+	ahead.IssuedAt = jwt.NewNumericDate(now.Add(10 * time.Second))
+	if _, err := VerifyOIDCReauthorization(ctx, now, expected, sign(ahead, "trusted-key"), access, resolve); err != nil {
+		t.Fatalf("provider clock a few seconds ahead must be tolerated: %v", err)
+	}
 	identityOnly := base
 	identityOnly.AccessTokenHash = ""
 	if got, err := VerifyOIDCReauthorization(ctx, now, expected, sign(identityOnly, "trusted-key"), "", resolve); err != nil || got.AccessTokenBound {
@@ -67,6 +72,7 @@ func TestVerifyOIDCReauthorizationTrustedSignedAccount(t *testing.T) {
 		{name: "expired", change: func(c *oidcRecoveryClaims) { c.ExpiresAt = jwt.NewNumericDate(now) }},
 		{name: "missing iat", change: func(c *oidcRecoveryClaims) { c.IssuedAt = nil }},
 		{name: "stale iat", change: func(c *oidcRecoveryClaims) { c.IssuedAt = jwt.NewNumericDate(now.Add(-6 * time.Minute)) }},
+		{name: "iat beyond clock skew", change: func(c *oidcRecoveryClaims) { c.IssuedAt = jwt.NewNumericDate(now.Add(oidcClockSkew + time.Minute)) }},
 		{name: "unknown key", kid: "unknown-key"},
 		{name: "no access binding", change: func(c *oidcRecoveryClaims) { c.AccessTokenHash = "" }},
 		{name: "different access token", access: "other-token"},
