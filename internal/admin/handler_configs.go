@@ -70,7 +70,7 @@ func (h *Handler) updateSSOPolicy(w http.ResponseWriter, r *http.Request) {
 	key, value := r.FormValue("key"), strings.TrimSpace(r.FormValue("value"))
 	if key == configs.KeyPasskeyReverifyHours {
 		if value == "" {
-			value = "0"
+			value = strconv.Itoa(configs.DefaultPasskeyReverifyHours)
 		}
 	} else if (key != configs.KeySSORequired && key != configs.KeyPasskeyEnabled) || (value != "true" && value != "false") {
 		http.Error(w, "invalid sign-in setting", http.StatusBadRequest)
