@@ -26,6 +26,9 @@ type sessionAuth struct {
 	Email           string `json:"email,omitempty"`
 	Issuer          string `json:"issuer,omitempty"`
 	Audience        string `json:"audience,omitempty"`
+	// PasskeyAt is when this browser session last proved a passkey (unix
+	// seconds). Checked against passkey_reverify_hours on every request.
+	PasskeyAt int64 `json:"passkey_at,omitempty"`
 }
 
 const sessionTTL = 7 * 24 * time.Hour
@@ -38,6 +41,12 @@ func deriveKey(secret string) []byte {
 // encryptSession returns a base64url AES-256-GCM ciphertext embedding
 // the userID, filter tag IDs, and an expiry timestamp.
 func encryptSession(secret, userID string, tagIDs []string, ttl time.Duration, auth ...sessionAuth) (string, error) {
+	return encryptSessionUntil(secret, userID, tagIDs, time.Now().Add(ttl), auth...)
+}
+
+// encryptSessionUntil is encryptSession with an absolute expiry, so a session
+// rewritten mid-life (passkey re-verification) keeps its original end.
+func encryptSessionUntil(secret, userID string, tagIDs []string, exp time.Time, auth ...sessionAuth) (string, error) {
 	if secret == "" {
 		return "", errors.New("empty session secret")
 	}
@@ -47,7 +56,7 @@ func encryptSession(secret, userID string, tagIDs []string, ttl time.Duration, a
 	payload := sessionPayload{
 		UID:  userID,
 		Tags: tagIDs,
-		Exp:  time.Now().Add(ttl).Unix(),
+		Exp:  exp.Unix(),
 	}
 	if len(auth) > 0 {
 		payload.Auth = auth[0]
