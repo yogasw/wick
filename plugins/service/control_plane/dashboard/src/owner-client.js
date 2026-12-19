@@ -75,7 +75,7 @@ async function parseResponse(response, signal) {
   }
 }
 
-export async function requestJSON(path, signal, request, write = false) {
+export async function requestJSON(path, signal, request, write = false, body = {}) {
   let response;
   try {
     // Access is the upstream identity gate. The UI never issues, inspects,
@@ -89,7 +89,7 @@ export async function requestJSON(path, signal, request, write = false) {
       headers: write
         ? { Accept: 'application/json', 'Content-Type': 'application/json' }
         : { Accept: 'application/json' },
-      ...(write ? { body: '{}' } : {}),
+      ...(write ? { body: JSON.stringify(body) } : {}),
       signal,
     });
   } catch {
@@ -100,6 +100,8 @@ export async function requestJSON(path, signal, request, write = false) {
     throw new OwnerReadError('access_required');
   }
   if (write && response.status === 404) throw new OwnerReadError('node_unavailable');
+  if (write && response.status === 429) throw new OwnerReadError('registry_limit');
+  if (write && response.status === 400) throw new OwnerReadError('invalid_request');
   if (!response.ok && !(write && response.status === 503)) throw new OwnerReadError('unavailable');
   if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new OwnerReadError('invalid_response');
@@ -175,4 +177,21 @@ export async function readOwnerRevocation(nodeId, {signal, request = fetch} = {}
   const body = await withRequestTimeout(signal, (active) =>
     requestJSON('/v1/nodes/' + nodeId + '/revocation', active, request));
   return revocationRecord(body, nodeId, true);
+}
+
+export const pairingLabel = (value) => display(value, 80);
+export const pairingFingerprint = (value) => typeof value === 'string' && fingerprint.test(value);
+
+export async function createOwnerPairing({ label, fingerprint: fp }, { signal, request = fetch, now = Date.now } = {}) {
+  // The fingerprint is read from the device that is being paired. The ticket
+  // is shown once and never stored; it expires after five minutes.
+  if (!pairingLabel(label) || !pairingFingerprint(fp)) throw new OwnerReadError('invalid_pairing');
+  const body = await withRequestTimeout(signal, (active) =>
+    requestJSON('/v1/pairings', active, request, true, { label, fingerprint: fp }));
+  const { ticket, expiresAt } = body ?? {};
+  if (typeof ticket !== 'string' || !fingerprint.test(ticket) || !time(expiresAt) ||
+      expiresAt <= now() - 60_000 || expiresAt > now() + 10 * 60_000) {
+    throw new OwnerReadError('invalid_response');
+  }
+  return { ticket, expiresAt };
 }

@@ -67,7 +67,25 @@ and describes the invalidated credential and deleted queued work. The UI
 blocks another submit while pending, checks that a response acknowledges the
 same node, and reads fresh node and audit data on either outcome. If the
 outcome is unconfirmed, the dashboard does not automatically retry and does
-not show success. Pairing, other mutations and deployment are out of scope.
+not show success. Other mutations and deployment are out of scope.
+
+### Owner pairing
+
+`owner-management` also offers **Pasangkan perangkat**: the owner types a
+label and the 43-character fingerprint the new device shows, and the browser
+sends one `POST /v1/pairings` with exactly `{label, fingerprint}` on the same
+origin. Input is checked before any request. The one-time ticket is shown with
+a five-minute countdown and a copy button; it is never stored in the browser.
+Denied (401/403), limit (429) and invalid (400) answers get their own message
+and no ticket. `owner-readonly` never shows the pairing form.
+
+### Live state
+
+Both owner modes show a summary (active, no heartbeat, quiet > 1 day,
+revoked), absolute WIB plus relative times, a stale notice once the last
+refresh is older than five minutes, an offline alert (with an automatic
+reload when the connection returns) and a bottom navigation on narrow
+screens. Animations are off under `prefers-reduced-motion`.
 
 ### Synthetic plan decisions
 

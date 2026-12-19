@@ -153,3 +153,37 @@ nav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent
 }
 .owner-app .revoke-dialog::backdrop { background: rgb(0 0 0 / 55%); }
 .owner-app .pending-revoke { margin: 12px 0 0; }
+
+/* Owner dashboard: summary, pairing, live state */
+.owner-app .owner-metrics { margin: 0 0 8px; }
+.owner-app .owner-metrics dt { color: var(--muted); }
+.owner-app .owner-metrics dd { font-size: 1.65rem; font-variant-numeric: tabular-nums; }
+.owner-app .owner-metrics .warning dt { color: inherit; }
+.owner-app .pill.muted { background: var(--accent-soft); color: var(--ink); }
+.owner-app .facts small { font-weight: 400; }
+.owner-app .empty { display: grid; gap: 8px; }
+.owner-app .empty p { margin: 0; }
+.owner-app .stale { color: var(--warn-ink); font-weight: 650; }
+.owner-app .pairing label { display: block; font-weight: 650; margin-top: 8px; }
+.owner-app .pairing .entry { width: min(100%, 32rem); margin-bottom: 4px; }
+.owner-app .mono, .owner-app .ticket-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.owner-app .entry[aria-invalid="true"] { border-color: var(--warn-ink); }
+.owner-app .steps { padding-inline-start: 20px; color: var(--muted); margin: 0 0 8px; }
+.owner-app .ticket-code { display: block; padding: 12px 16px; border-radius: 8px; background: var(--accent-soft); font-size: 1.05rem; letter-spacing: .02em; user-select: all; }
+.owner-app .ticket .hint { color: var(--muted); font-size: .875rem; margin: 8px 0 0; }
+.owner-app .countdown { font-variant-numeric: tabular-nums; }
+.owner-app .pairing .callout { margin: 12px 0 0; }
+.owner-app .signal { display: inline-block; inline-size: 8px; block-size: 8px; border-radius: 50%; background: var(--calm-ink); margin-right: 8px; }
+.owner-app .signal.off { background: var(--warn-ink); }
+.owner-app .owner-mobile-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.owner-app .owner-mobile-nav.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.owner-app .section { scroll-margin-top: 16px; }
+.owner-app .skeleton { min-height: 120px; background: linear-gradient(90deg, var(--panel), var(--accent-soft), var(--panel)); background-size: 200% 100%; animation: shimmer 1.4s ease-in-out infinite; }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+}
