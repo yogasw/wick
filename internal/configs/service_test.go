@@ -208,6 +208,12 @@ func TestBrowserAuthPoliciesDefaultAndOverride(t *testing.T) {
 	if got := svc.PasskeyReverifyHours(); got != 24 {
 		t.Fatalf("default passkey re-verification = %d hours, want 24", got)
 	}
+	if err := svc.Set(ctx, KeyPasskeyReverifyHours, "0"); err == nil {
+		t.Fatal("0 hours accepted; turning passkeys off is the way to stop asking")
+	}
+	if err := svc.Set(ctx, KeyPasskeyReverifyHours, "12"); err != nil || svc.PasskeyReverifyHours() != 12 {
+		t.Fatalf("12 hours not applied: %v", err)
+	}
 	if err := svc.Set(ctx, KeySSORequired, "true"); err != nil {
 		t.Fatal(err)
 	}
