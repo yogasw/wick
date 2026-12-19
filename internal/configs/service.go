@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/rs/zerolog/log"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -731,9 +732,48 @@ func (s *Service) Regenerate(ctx context.Context, key string) error {
 // ── typed accessors ──────────────────────────────────────────
 // Add one per app-level key so callers don't pass string keys around.
 
-func (s *Service) AppName() string            { return s.Get(KeyAppName) }
-func (s *Service) AppDescription() string     { return s.Get(KeyAppDescription) }
-func (s *Service) SessionSecret() string      { return s.Get(KeySessionSecret) }
+func (s *Service) AppName() string        { return s.Get(KeyAppName) }
+func (s *Service) AppDescription() string { return s.Get(KeyAppDescription) }
+func (s *Service) SessionSecret() string  { return s.Get(KeySessionSecret) }
+
+// SSORequired controls browser authentication independently of machine tokens.
+func (s *Service) SSORequired() bool {
+	if _, v, ok := EnvOverrideFor(KeySSORequired); ok {
+		return v != "false"
+	}
+	return s.Get(KeySSORequired) == "true"
+}
+
+// PasskeyEnabled permits WebAuthn registration and optional standalone login.
+func (s *Service) PasskeyEnabled() bool {
+	if _, v, ok := EnvOverrideFor(KeyPasskeyEnabled); ok {
+		return v == "true"
+	}
+	return s.Get(KeyPasskeyEnabled) == "true"
+}
+
+// PasskeyRequired makes a passkey mandatory for every account (only while
+// passkeys are enabled; the env override is the host's way back in).
+func (s *Service) PasskeyRequired() bool {
+	if _, v, ok := EnvOverrideFor(KeyPasskeyRequired); ok {
+		return v == "true"
+	}
+	return s.Get(KeyPasskeyRequired) == "true"
+}
+
+// PasskeyReverifyHours is how often a user who owns a passkey must verify it
+// again within a browser session. There is no "never": passkeys that are on
+// always re-verify, and turning passkeys off is how to stop asking. A stored
+// value outside 1..Max (including the 0 an earlier build seeded) reads as the
+// default.
+func (s *Service) PasskeyReverifyHours() int {
+	n, err := strconv.Atoi(strings.TrimSpace(s.Get(KeyPasskeyReverifyHours)))
+	if err != nil || n < 1 || n > MaxPasskeyReverifyHours {
+		return DefaultPasskeyReverifyHours
+	}
+	return n
+}
+
 func (s *Service) AdminPasswordChanged() bool { return s.Get(KeyAdminPasswordChanged) == "true" }
 
 // AppURL returns the public URL. APP_URL env wins when set — lets the

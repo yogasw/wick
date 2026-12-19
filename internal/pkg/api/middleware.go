@@ -194,6 +194,9 @@ func isCredentialPath(p string) bool {
 	// edit. /admin/variables/* = app-level secrets; /manager/.../configs/*
 	// = per-connector / per-tool / per-job secrets (any IsSecret row in
 	// the configs reflector).
+	if strings.HasPrefix(p, "/auth/passkey/") || strings.HasPrefix(p, "/profile/passkeys/") {
+		return true
+	}
 	if strings.HasPrefix(p, "/admin/variables/") {
 		return true
 	}
