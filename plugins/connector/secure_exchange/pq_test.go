@@ -23,6 +23,11 @@ func TestPQVault(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
+	// An empty directory is provisioned in place (pqwrap.Ensure); one that
+	// already holds something but no complete key set is never repaired.
+	if err := os.WriteFile(filepath.Join(dir, "public.key.old"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := vaultProtector(folder); err == nil {
 		t.Fatal("accepted incomplete PQ directory")
 	}
