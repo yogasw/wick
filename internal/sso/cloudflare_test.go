@@ -1,6 +1,7 @@
 package sso
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
@@ -76,5 +77,35 @@ func TestCloudflareTeamValidation(t *testing.T) {
 	}
 	if !validCloudflareTeam("https://team.cloudflareaccess.com") {
 		t.Fatal("rejected team")
+	}
+}
+
+func TestAccessKeysCachedAndRateLimited(t *testing.T) {
+	calls := 0
+	orig := fetchAccessKeys
+	fetchAccessKeys = func(context.Context, string) ([]accessKey, error) {
+		calls++
+		return []accessKey{{ID: "k1"}}, nil
+	}
+	t.Cleanup(func() {
+		fetchAccessKeys = orig
+		accessKeysMu.Lock()
+		delete(accessKeysCache, "https://team-a.cloudflareaccess.com")
+		accessKeysMu.Unlock()
+	})
+	team := "https://team-a.cloudflareaccess.com"
+	for i := 0; i < 5; i++ {
+		if _, err := accessKeys(context.Background(), team, "k1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Unknown kid right after a fetch must not trigger another fetch.
+	for i := 0; i < 5; i++ {
+		if _, err := accessKeys(context.Background(), team, "forged"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("fetched %d times, want 1", calls)
 	}
 }
