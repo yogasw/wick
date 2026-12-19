@@ -7,6 +7,8 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -17,6 +19,10 @@ import (
 
 const accessHeader = "Cf-Access-Jwt-Assertion"
 const ownerApprovalBase = "/v1/private/control-plane/approval/"
+
+// ErrReauthRequired is a correctly signed owner token outside MaxAge or past
+// its expiry. It wraps ErrDenied; the handler answers 401 instead of 403.
+var ErrReauthRequired = fmt.Errorf("%w: owner must sign in again", ErrDenied)
 
 // ApprovalAccessTrust is separate from the management/Registry app. The
 // trusted resolver may use only its deployed issuer's vetted JWKS cache. It
@@ -169,7 +175,12 @@ func (h *ApprovalIngress) authenticate(ctx context.Context, assert string) (Owne
 		}
 		return true
 	}
-	if !validTime() {
+	// Malformed time claims are refused before any key lookup. Age and
+	// expiry are judged only after the signature checks out, so the caller
+	// learns "sign in again" only for a genuine, merely stale token.
+	if issued, e := claimsTime(pm, "iat"); e != nil {
+		return bad()
+	} else if expires, e := claimsTime(pm, "exp"); e != nil || expires <= issued {
 		return bad()
 	}
 	signature, e := decodeSegment(s[2], 512)
@@ -181,8 +192,11 @@ func (h *ApprovalIngress) authenticate(ctx context.Context, assert string) (Owne
 		return bad()
 	}
 	hash := sha256.Sum256([]byte(s[0] + "." + s[1]))
-	if rsa.VerifyPKCS1v15(key, crypto.SHA256, hash[:], signature) != nil || !validTime() {
+	if rsa.VerifyPKCS1v15(key, crypto.SHA256, hash[:], signature) != nil {
 		return bad()
+	}
+	if !validTime() {
+		return Owner{}, ErrReauthRequired
 	}
 	return cfg.Owner, nil
 }
@@ -214,6 +228,12 @@ func (h *ApprovalIngress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner, e := h.authenticate(r.Context(), auth[0])
+	if errors.Is(e, ErrReauthRequired) {
+		// A valid owner token that is too old or expired: sign in to the
+		// approval Access application again. Distinct from a refusal.
+		blank(http.StatusUnauthorized)
+		return
+	}
 	if e != nil {
 		blank(http.StatusForbidden)
 		return

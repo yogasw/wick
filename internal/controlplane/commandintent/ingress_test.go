@@ -91,8 +91,12 @@ func TestIsolatedIngressRequiresIndependentAccessAndExactProposal(t *testing.T) 
 	}
 	claims["aud"] = []string{audience}
 	claims["iat"] = now - 100
-	if w := call("challenge", testAccessToken(t, access, claims), f.cfg.Origin, data); w.Code != 403 || resolveCalls != 0 {
-		t.Fatal("old session reached resolver", w.Code)
+	if w := call("challenge", testAccessToken(t, access, claims), f.cfg.Origin, data); w.Code != 401 || resolveCalls != 0 {
+		t.Fatal("old session reached resolver or was not asked to sign in again", w.Code)
+	}
+	forged := testAccessToken(t, access, claims)
+	if w := call("challenge", forged[:len(forged)-4]+"AAAA", f.cfg.Origin, data); w.Code != 403 {
+		t.Fatal("a stale token with a bad signature must stay a plain refusal", w.Code)
 	}
 	if w := call("challenge", token, f.cfg.Origin, map[string]string{"proposal_id": f.action.ID, "owner": "not-authoritative"}); w.Code != 400 || resolveCalls != 0 {
 		t.Fatal("request owner accepted", w.Code)
@@ -119,7 +123,7 @@ func TestIsolatedIngressRequiresIndependentAccessAndExactProposal(t *testing.T) 
 		t.Fatal("readback", w.Code)
 	}
 	f.at = f.at.Add(2 * time.Minute)
-	if w = call("receipt", token, f.cfg.Origin, map[string]string{"proposal_id": f.action.ID, "challenge_id": challenge.ID}); w.Code != 403 {
+	if w = call("receipt", token, f.cfg.Origin, map[string]string{"proposal_id": f.action.ID, "challenge_id": challenge.ID}); w.Code != 401 {
 		t.Fatal("stale session readback", w.Code)
 	}
 	if _, e = NewApprovalIngress(receipt, ApprovalAccessTrust{Issuer: "https://approval.example.test", Audience: audience, MaxAge: time.Minute}, nil); !errors.Is(e, ErrDenied) {

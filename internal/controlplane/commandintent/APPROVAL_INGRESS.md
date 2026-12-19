@@ -11,7 +11,9 @@ management application's Access audience as owner proof. Resolve keys only
 from the independently configured team JWKS cache, fail closed on unknown keys
 or unhealthy refresh, and provide the pinned app audience and expected subject
 through trusted deployment. The token verifier accepts only signed RS256 app
-tokens for this exact audience and issuer with a recent issued time. The fixed
+tokens for this exact audience and issuer with a recent issued time. A
+correctly signed token that is too old or expired gets `401` (sign in to the
+approval application again); every other refusal stays a bare `403`. The fixed
 owner account is provisioned separately; do not infer it from a display claim.
 Use a dedicated origin with trusted TLS/ingress and add rate limiting before
 exposing the approval endpoint to an authenticated user.
