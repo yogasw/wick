@@ -53,9 +53,19 @@ func TestProfilePasskeyAvailability(t *testing.T) {
 			t.Fatal(err)
 		}
 		body := b.String()
-		if strings.Contains(body, "Manage passkeys") != enabled || strings.Contains(body, "Disabled by admin") == enabled {
+		if strings.Contains(body, "Add a passkey") != enabled || strings.Contains(body, "Disabled by admin") == enabled {
 			t.Fatal("profile did not reflect administrator passkey policy")
 		}
+		if enabled && (strings.Contains(body, "Available") || !strings.Contains(body, "Not set up")) {
+			t.Fatal("a user without passkeys must see Not set up, not Available")
+		}
+	}
+	var b bytes.Buffer
+	if err := ProfilePage(u, ProfileOptions{Section: ui.ProfileTabSecurity, MinPasswordLen: 8, Passkeys: true, PasskeyCount: 2}).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "2 passkeys") || !strings.Contains(b.String(), "Manage passkeys") {
+		t.Fatal("registered passkeys not reflected on the Security card")
 	}
 }
 
