@@ -32,6 +32,12 @@ type sessionAuth struct {
 	// LoginAt is when this browser session was created by a sign-in. Enrolling
 	// the first passkey needs a recent one.
 	LoginAt int64 `json:"login_at,omitempty"`
+	// SID names the UserSession row this cookie belongs to. A cookie whose
+	// row is gone or revoked no longer authenticates (Devices › Sign out).
+	SID string `json:"sid,omitempty"`
+	// ViewAs marks an admin's "view as" session: it is exempt from the
+	// "passkey required" enrolment gate, since it cannot enrol anything.
+	ViewAs bool `json:"view_as,omitempty"`
 }
 
 const sessionTTL = 7 * 24 * time.Hour
