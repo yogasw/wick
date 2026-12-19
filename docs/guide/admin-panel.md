@@ -260,7 +260,11 @@ mode. Changing the hostname can require registering new credentials.
 every account without a passkey to Profile → Passkeys until it adds one.
 It applies only while passkeys are enabled, and Wick refuses to switch it
 on until the admin doing so owns a passkey. `WICK_PASSKEY_REQUIRED=false`
-is the host recovery override.
+is the host recovery override. If an admin loses every passkey and no other admin can
+use **Reset passkeys**, restart Wick with `WICK_PASSKEY_ENABLED=false`:
+passkeys switch off (no re-verification, no requirement) until the
+override is removed. Register at least two passkeys (laptop and phone) to
+avoid needing it.
 
 #### Devices and approving a new browser
 
