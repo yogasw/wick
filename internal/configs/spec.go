@@ -36,6 +36,7 @@ const (
 	KeyAppURL                = "app_url"
 	KeySSORequired           = "sso_required"
 	KeyPasskeyEnabled        = "passkey_enabled"
+	KeyPasskeyReverifyHours  = "passkey_reverify_hours"
 	KeyAllowedOrigins        = "allowed_origins"
 	KeyDNSServers            = "dns_servers"
 	KeySessionSecret         = "session_secret"
@@ -56,10 +57,11 @@ const (
 // appValidators check an app-level value before it is stored, so a value
 // the reader would ignore is refused on the admin page instead.
 var appValidators = map[string]func(string) error{
-	KeyFileAllowedFormats: connector.ValidateFileFormats,
-	KeySSORequired:        validateAuthBool,
-	KeyPasskeyEnabled:     validateAuthBool,
-	KeyFileMaxBinaryMB:    connector.ValidateMaxBinaryMB,
+	KeyFileAllowedFormats:   connector.ValidateFileFormats,
+	KeySSORequired:          validateAuthBool,
+	KeyPasskeyEnabled:       validateAuthBool,
+	KeyPasskeyReverifyHours: validateReverifyHours,
+	KeyFileMaxBinaryMB:      connector.ValidateMaxBinaryMB,
 }
 
 // generators maps app-level keys to the function that produces a fresh
@@ -126,6 +128,7 @@ func appDefaults() []entity.Config {
 		},
 		{Key: KeySSORequired, Type: "bool", Value: "false", Description: "Require SSO for browser sessions; password and standalone passkey login are disabled and older non-SSO sessions are rejected. Configure and test an SSO provider before enabling. WICK_SSO_REQUIRED=false is the host recovery override."},
 		{Key: KeyPasskeyEnabled, Type: "bool", Value: "false", Description: "Enable WebAuthn passkey enrollment and sign-in (HTTPS or localhost). Standalone passkey sign-in is blocked when SSO is required."},
+		{Key: KeyPasskeyReverifyHours, Type: "number", Value: "0", Description: "Ask users who have a passkey to verify it again every N hours, on top of any sign-in method (password, Google, Cloudflare). 0 turns it off. Only applies while passkeys are enabled."},
 		{
 			Key:         KeyAllowedOrigins,
 			Type:        "kvlist",
@@ -228,6 +231,17 @@ func generateHex32() string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// MaxPasskeyReverifyHours caps the re-verification interval at one year.
+const MaxPasskeyReverifyHours = 8760
+
+func validateReverifyHours(value string) error {
+	n, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || n < 0 || n > MaxPasskeyReverifyHours {
+		return fmt.Errorf("value must be a whole number of hours between 0 and %d", MaxPasskeyReverifyHours)
+	}
+	return nil
 }
 
 func validateAuthBool(value string) error {
