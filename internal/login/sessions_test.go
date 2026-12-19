@@ -387,3 +387,62 @@ func decodeJSON(t *testing.T, w *httptest.ResponseRecorder, out any) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// A browser that signs in again (Cloudflare token rotation, password
+// re-login) replaces its session instead of piling up "new devices".
+func TestSignInAgainReplacesSession(t *testing.T) {
+	f := newSessionFixture(t, policyConfig{})
+	other := f.login("curl/8", nil)
+	first := f.login("Mozilla/5.0 (Windows NT 10.0) Chrome/120.0 Safari/537.36", nil)
+
+	r := httptest.NewRequest(http.MethodPost, "https://wick.example.com/auth/login-cloudflare", nil)
+	r.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0) Chrome/120.0 Safari/537.36")
+	r.AddCookie(first)
+	w := httptest.NewRecorder()
+	if err := f.m.setSessionCookie(w, r, f.user.ID, nil, true, sessionAuth{Method: "sso"}); err != nil {
+		t.Fatal(err)
+	}
+	var second *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name == sessionCookieName() {
+			second = c
+		}
+	}
+	if second == nil || !f.signedIn(second) {
+		t.Fatal("re-sign-in did not produce a working session")
+	}
+	if f.signedIn(first) {
+		t.Fatal("replaced session still works")
+	}
+	var live int64
+	f.db.Model(&entity.UserSession{}).Where("user_id = ? AND revoked_at IS NULL", f.user.ID).Count(&live)
+	if live != 2 {
+		t.Fatalf("live sessions = %d, want 2 (other + replacement)", live)
+	}
+	// The first sign-in of that browser is new to the other device; the
+	// replacement is not a second one.
+	f.m.forgetDeviceAlert(f.user.ID)
+	if n := f.m.deviceAlertCount(f.user.ID, f.m.currentSessionID(cookieReq(other))); n != 0 {
+		t.Fatalf("alert = %d, want 0 (the only unacknowledged row was replaced)", n)
+	}
+}
+
+// Required SSO must keep accepting Cloudflare Access sessions (bound to
+// their assertion) as well as Google SSO ones.
+func TestRequiredSSOKeepsCloudflareSessions(t *testing.T) {
+	m := NewMiddleware(nil, policyConfig{mandatory: true})
+	req := httptest.NewRequest(http.MethodGet, "https://wick.example.com/", nil)
+	req.Header.Set("Cf-Access-Jwt-Assertion", "verified-token")
+	cf := sessionAuth{Method: "cloudflare", AssertionHash: assertionHash("verified-token"), AssertionExpiry: time.Now().Add(time.Minute).Unix()}
+	if !m.sessionAllowed(req, cf) {
+		t.Fatal("cloudflare session refused under required SSO")
+	}
+	if !m.sessionAllowed(req, sessionAuth{Method: "sso"}) {
+		t.Fatal("google SSO session refused under required SSO")
+	}
+	for _, method := range []string{"", "password", "passkey"} {
+		if m.sessionAllowed(req, sessionAuth{Method: method}) {
+			t.Fatalf("%q session accepted under required SSO", method)
+		}
+	}
+}
