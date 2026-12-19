@@ -1,6 +1,7 @@
 package view
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/yogasw/wick/internal/entity"
@@ -15,6 +16,9 @@ type SSOSettings struct {
 	Required   bool
 	CanRequire bool
 	Saved      bool
+	// PasskeyEnabled / ReverifyHours drive the passkey re-verification row.
+	PasskeyEnabled bool
+	ReverifyHours  int
 }
 
 templ SSOPage(rows []entity.SSOProvider, callbackURL string, user *entity.User, tags []*entity.Tag, settings SSOSettings) {
@@ -43,6 +47,7 @@ templ SSOPage(rows []entity.SSOProvider, callbackURL string, user *entity.User, 
 						for _, policy := range settings.Policy {
 							@ssoPolicyRow(policy, settings.Required, settings.CanRequire)
 						}
+						@passkeyReverifyRow(settings.PasskeyEnabled, settings.ReverifyHours)
 						<p class="mt-4 text-xs text-black-700 dark:text-black-600">These settings also appear in Variables. Test an approved admin account before requiring SSO; password and passkey sessions will be signed out.</p>
 					</section>
 					<section class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-5">
@@ -101,6 +106,29 @@ templ ssoStatus(enabled, ready bool) {
 	} else {
 		<span class="rounded-full bg-white-200 dark:bg-navy-800 px-2 py-0.5 text-xs font-medium text-black-700 dark:text-black-600">Disabled</span>
 	}
+}
+
+templ passkeyReverifyRow(enabled bool, hours int) {
+	<form method="POST" action="/admin/advanced/sso/policy" class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white-300 dark:border-navy-600 pt-4">
+		<div class="flex-1 min-w-0">
+			<label for="passkey-reverify-hours" class="text-sm font-medium text-black-900 dark:text-white-100">Ask for passkey again every</label>
+			<p class="mt-1 text-xs text-black-700 dark:text-black-600">
+				if !enabled {
+					Turn on passkeys first. Applies on top of any sign-in method.
+				} else if hours > 0 {
+					Users who own a passkey verify it again every { strconv.Itoa(hours) } hours, even when already signed in through SSO. Users without a passkey are not asked.
+				} else {
+					Off. Set hours (e.g. 24) to ask users who own a passkey to verify it again on that interval.
+				}
+			</p>
+		</div>
+		<input type="hidden" name="key" value="passkey_reverify_hours"/>
+		<div class="flex items-center gap-2">
+			<input id="passkey-reverify-hours" type="number" name="value" min="0" max="8760" step="1" value={ strconv.Itoa(hours) } disabled?={ !enabled } class="w-24 rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-1.5 text-sm text-black-900 dark:text-white-100 disabled:opacity-50"/>
+			<span class="text-sm text-black-700 dark:text-black-600">hours</span>
+			<button type="submit" disabled?={ !enabled } class="rounded-lg bg-green-500 px-3 py-1.5 text-sm font-medium text-white-100 disabled:opacity-50">Save</button>
+		</div>
+	</form>
 }
 
 templ ssoPolicyRow(policy entity.Config, required, canRequire bool) {
