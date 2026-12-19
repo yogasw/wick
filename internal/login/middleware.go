@@ -374,6 +374,7 @@ func (m *Middleware) SetSSOSessionCookie(w http.ResponseWriter, userID string, t
 }
 
 func (m *Middleware) setSessionCookie(w http.ResponseWriter, userID string, tagIDs []string, secure bool, auth sessionAuth) {
+	auth.LoginAt = time.Now().Unix()
 	value, err := encryptSession(m.secrets.SessionSecret(), userID, tagIDs, sessionTTL, auth)
 	if err != nil {
 		return
@@ -598,4 +599,40 @@ func (m *Middleware) OpenImpersonationTicket(ticket, currentUserID string) (stri
 		return "", false
 	}
 	return p.UID, true
+}
+
+// passkeyStepUpWindow is how recent a passkey proof must be before a user may
+// add or remove passkeys. Without it, a stolen cookie inside the
+// re-verification window could delete every passkey (and so switch the gate
+// off for good) or enrol the attacker's own.
+const passkeyStepUpWindow = 10 * time.Minute
+
+func (m *Middleware) currentAuth(r *http.Request) (sessionAuth, bool) {
+	c, err := r.Cookie(sessionCookieName())
+	if err != nil {
+		return sessionAuth{}, false
+	}
+	p, err := decryptSessionPayload(m.secrets.SessionSecret(), c.Value)
+	if err != nil {
+		return sessionAuth{}, false
+	}
+	return p.Auth, true
+}
+
+func within(unix int64, d time.Duration) bool {
+	return unix > 0 && time.Since(time.Unix(unix, 0)) < d
+}
+
+// recentPasskeyProof reports whether this browser session proved a passkey
+// within passkeyStepUpWindow.
+func (m *Middleware) recentPasskeyProof(r *http.Request) bool {
+	a, ok := m.currentAuth(r)
+	return ok && within(a.PasskeyAt, passkeyStepUpWindow)
+}
+
+// recentLogin reports whether this browser session was signed in within
+// passkeyStepUpWindow. Sessions from before LoginAt existed count as old.
+func (m *Middleware) recentLogin(r *http.Request) bool {
+	a, ok := m.currentAuth(r)
+	return ok && within(a.LoginAt, passkeyStepUpWindow)
 }
