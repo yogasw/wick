@@ -1,11 +1,13 @@
 package view
 
 import (
+	"strconv"
+
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/pkg/ui"
 )
 
-templ PasskeyPage(user *entity.User, keys []entity.Passkey, ssoRequired bool) {
+templ PasskeyPage(user *entity.User, keys []entity.Passkey, ssoRequired bool, reverifyHours int) {
 	@ui.ProfileLayout("Passkeys", ui.ProfileTabSecurity, user) {
 		<main class="mx-auto w-full max-w-container px-6 py-8">
 			<a href="/profile?section=security" class="text-sm text-black-800 dark:text-black-600 hover:text-green-500">Back to security</a>
@@ -14,7 +16,16 @@ templ PasskeyPage(user *entity.User, keys []entity.Passkey, ssoRequired bool) {
 			if ssoRequired {
 				<p class="mt-2 text-sm text-black-800 dark:text-black-600">SSO is required. Standalone passkey sign-in is unavailable while this policy is active.</p>
 			}
-			<button type="button" id="passkey-register" class="mt-4 rounded-lg bg-green-500 px-4 py-2 text-sm font-medium text-white-100">Add passkey</button>
+			if reverifyHours > 0 {
+				<p class="mt-2 text-sm text-black-800 dark:text-black-600">Once you have a passkey, Wick asks you to verify it again every { strconv.Itoa(reverifyHours) } hours. You can add several passkeys (laptop, phone, security key); any one of them works.</p>
+			} else {
+				<p class="mt-2 text-sm text-black-800 dark:text-black-600">You can add several passkeys (laptop, phone, security key); any one of them works.</p>
+			}
+			<div class="mt-4 flex flex-wrap items-center gap-2">
+				<label for="passkey-name" class="sr-only">Passkey name</label>
+				<input id="passkey-name" type="text" maxlength="40" placeholder="Name, e.g. MacBook" class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2 text-sm text-black-900 dark:text-white-100"/>
+				<button type="button" id="passkey-register" class="rounded-lg bg-green-500 px-4 py-2 text-sm font-medium text-white-100">Add passkey</button>
+			</div>
 			<p id="passkey-status" role="status" class="mt-2 text-sm text-black-800 dark:text-black-600"></p>
 			<div class="mt-6 flex flex-col gap-2">
 				if len(keys) == 0 {
@@ -23,7 +34,11 @@ templ PasskeyPage(user *entity.User, keys []entity.Passkey, ssoRequired bool) {
 				for _, key := range keys {
 					<div class="flex items-center justify-between gap-4 rounded-lg border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-4">
 						<div>
-							<p class="text-sm font-medium text-black-900 dark:text-white-100">Passkey { key.ID[:8] }</p>
+							if key.Name != "" {
+								<p class="text-sm font-medium text-black-900 dark:text-white-100">{ key.Name }</p>
+							} else {
+								<p class="text-sm font-medium text-black-900 dark:text-white-100">Passkey { key.ID[:8] }</p>
+							}
 							<p class="text-xs text-black-800 dark:text-black-600">Added { key.CreatedAt.Format("2006-01-02 15:04") }</p>
 						</div>
 						<form method="POST" action="/profile/passkeys/delete">
@@ -32,6 +47,30 @@ templ PasskeyPage(user *entity.User, keys []entity.Passkey, ssoRequired bool) {
 						</form>
 					</div>
 				}
+			</div>
+		</main>
+		@passkeyScript()
+	}
+}
+
+// PasskeyVerifyPage asks a signed-in user to prove a passkey again once the
+// passkey_reverify_hours window has passed.
+templ PasskeyVerifyPage(user *entity.User, next string, reverifyHours int) {
+	@ui.Layout("Verify passkey") {
+		<main class="flex min-h-screen items-center justify-center bg-white-200 dark:bg-navy-800 px-4">
+			<div class="w-full max-w-sm rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-8 shadow-lg">
+				<h1 class="text-xl font-semibold text-black-900 dark:text-white-100">Verify it's you</h1>
+				<p class="mt-2 text-sm text-black-800 dark:text-black-600">
+					Signed in as { user.Email }. Use one of your passkeys to continue.
+					if reverifyHours > 0 {
+						Wick asks again every { strconv.Itoa(reverifyHours) } hours.
+					}
+				</p>
+				<button type="button" id="passkey-verify" class="mt-5 w-full rounded-lg bg-green-500 px-4 py-3 text-sm font-medium text-white-100">Verify with passkey</button>
+				<p id="passkey-status" role="status" class="mt-2 text-sm text-neg-400"></p>
+				<form method="POST" action="/auth/logout" class="mt-4">
+					<button type="submit" class="w-full rounded-lg border border-white-400 dark:border-navy-600 px-4 py-2 text-sm font-medium text-black-900 dark:text-white-100">Sign out</button>
+				</form>
 			</div>
 		</main>
 		@passkeyScript()
