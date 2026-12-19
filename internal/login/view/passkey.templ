@@ -7,19 +7,42 @@ import (
 	"github.com/yogasw/wick/internal/pkg/ui"
 )
 
-templ PasskeyPage(user *entity.User, keys []entity.Passkey, ssoRequired bool, reverifyHours int) {
+// PasskeyPageState carries the policy and step-up state for the page.
+type PasskeyPageState struct {
+	SSORequired   bool
+	ReverifyHours int
+	// NeedsReauth: no passkey yet and the sign-in is older than the step-up
+	// window, so the first enrolment needs a fresh sign-in.
+	NeedsReauth bool
+	// ConfirmRemove: the user just verified to remove a passkey.
+	ConfirmRemove bool
+}
+
+templ PasskeyPage(user *entity.User, keys []entity.Passkey, st PasskeyPageState) {
 	@ui.ProfileLayout("Passkeys", ui.ProfileTabSecurity, user) {
 		<main class="mx-auto w-full max-w-container px-6 py-8">
 			<a href="/profile?section=security" class="text-sm text-black-800 dark:text-black-600 hover:text-green-500">Back to security</a>
 			<h1 class="mt-4 text-xl font-semibold text-black-900 dark:text-white-100">Passkeys</h1>
 			<p class="mt-2 text-sm text-black-800 dark:text-black-600">Your device keeps the private key. Wick stores the public credential.</p>
-			if ssoRequired {
+			if st.SSORequired {
 				<p class="mt-2 text-sm text-black-800 dark:text-black-600">SSO is required. Standalone passkey sign-in is unavailable while this policy is active.</p>
 			}
-			if reverifyHours > 0 {
-				<p class="mt-2 text-sm text-black-800 dark:text-black-600">Once you have a passkey, Wick asks you to verify it again every { strconv.Itoa(reverifyHours) } hours. You can add several passkeys (laptop, phone, security key); any one of them works.</p>
+			if st.ReverifyHours > 0 {
+				<p class="mt-2 text-sm text-black-800 dark:text-black-600">Once you have a passkey, Wick asks you to verify it again every { strconv.Itoa(st.ReverifyHours) } hours. You can add several passkeys (laptop, phone, security key); any one of them works.</p>
 			} else {
 				<p class="mt-2 text-sm text-black-800 dark:text-black-600">You can add several passkeys (laptop, phone, security key); any one of them works.</p>
+			}
+			<p class="mt-2 text-xs text-black-700 dark:text-black-600">Adding or removing a passkey asks you to confirm with an existing one first.</p>
+			if st.ConfirmRemove {
+				<p role="status" class="mt-4 rounded-lg bg-pos-100 px-4 py-3 text-sm text-pos-400">Verified. Press Remove again within 10 minutes.</p>
+			}
+			if st.NeedsReauth {
+				<div class="mt-4 rounded-lg border border-white-300 dark:border-navy-600 bg-white-200 dark:bg-navy-800 px-4 py-3 text-sm text-black-800 dark:text-black-600">
+					For safety, your first passkey must be added within 10 minutes of signing in.
+					<form method="POST" action="/auth/logout" class="mt-2">
+						<button type="submit" class="rounded-lg bg-green-500 px-4 py-2 text-sm font-medium text-white-100">Sign out and sign in again</button>
+					</form>
+				</div>
 			}
 			<div class="mt-4 flex flex-wrap items-center gap-2">
 				<label for="passkey-name" class="sr-only">Passkey name</label>
