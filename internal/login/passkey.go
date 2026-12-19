@@ -82,6 +82,12 @@ func passkeyRP(appURL string) (*webauthn.WebAuthn, error) {
 func (h *Handler) registerPasskeyRoutes(mux *http.ServeMux, midd *Middleware) {
 	mux.Handle("POST /auth/passkey/begin", http.HandlerFunc(h.beginPasskeyLogin))
 	mux.Handle("POST /auth/passkey/finish", http.HandlerFunc(h.finishPasskeyLogin))
+	// Re-verification for a signed-in session (passkey_reverify_hours).
+	// Not behind RequireAuth: the Session middleware already exempts these
+	// paths from the passkey gate and populates the user for them.
+	mux.Handle("GET /auth/passkey/verify", http.HandlerFunc(h.passkeyVerifyPage))
+	mux.Handle("POST /auth/passkey/verify/begin", http.HandlerFunc(h.beginPasskeyVerify))
+	mux.Handle("POST /auth/passkey/verify/finish", http.HandlerFunc(h.finishPasskeyVerify))
 	mux.Handle("GET /profile/passkeys", midd.RequireAuth(http.HandlerFunc(h.passkeyPage)))
 	mux.Handle("POST /profile/passkeys/begin", midd.RequireAuth(http.HandlerFunc(h.beginPasskeyRegistration)))
 	mux.Handle("POST /profile/passkeys/finish", midd.RequireAuth(http.HandlerFunc(h.finishPasskeyRegistration)))
@@ -139,7 +145,7 @@ func (h *Handler) saveCeremony(w http.ResponseWriter, r *http.Request, kind, uid
 	}
 	token := randomHex(32)
 	row := entity.PasskeyCeremony{ID: credentialID([]byte(token)), Kind: kind, UserID: uid, Data: string(encoded), ExpiresAt: time.Now().Add(ceremonyTTL)}
-	if kind == "register" {
+	if kind != "login" {
 		row.SessionBinding = sessionBinding(r)
 	}
 	if err := db.Create(&row).Error; err != nil {
@@ -162,7 +168,7 @@ func (h *Handler) consumeCeremony(w http.ResponseWriter, r *http.Request, kind, 
 	if err := db.Where("id = ? AND kind = ? AND user_id = ? AND expires_at > ?", credentialID([]byte(c.Value)), kind, uid, time.Now()).First(&row).Error; err != nil {
 		return data, err
 	}
-	if kind == "register" && (row.SessionBinding == "" || row.SessionBinding != sessionBinding(r)) {
+	if kind != "login" && (row.SessionBinding == "" || row.SessionBinding != sessionBinding(r)) {
 		return data, errors.New("session changed")
 	}
 	result := db.Where("id = ?", row.ID).Delete(&entity.PasskeyCeremony{})
@@ -243,7 +249,7 @@ func (h *Handler) finishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "SSO is required", 403)
 		return
 	}
-	h.midd.SetSessionCookie(w, u.user.ID, h.svc.GetUserFilterTagIDs(r.Context(), u.user.ID), h.secureCookie())
+	h.midd.SetVerifiedSessionCookie(w, u.user.ID, h.svc.GetUserFilterTagIDs(r.Context(), u.user.ID), h.secureCookie())
 	h.svc.RecordLogin(r.Context(), u.user.ID)
 	h.syncThemeCookie(w, u.user)
 	writePasskeyJSON(w, map[string]string{"redirect": h.consumeAfterLogin(w, r)})
@@ -301,11 +307,15 @@ func (h *Handler) finishPasskeyRegistration(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Passkey registration failed", 500)
 		return
 	}
-	row := entity.Passkey{ID: credentialID(c.ID), UserID: u.user.ID, Credential: string(encoded)}
+	row := entity.Passkey{ID: credentialID(c.ID), UserID: u.user.ID, Name: passkeyName(r.URL.Query().Get("name")), Credential: string(encoded)}
 	if err := h.svc.repo.db.WithContext(r.Context()).Create(&row).Error; err != nil {
 		http.Error(w, "Unable to save passkey", 409)
 		return
 	}
+	h.midd.forgetPasskeyOwner(u.user.ID)
+	// Registering required user verification on the new key, so this
+	// session has just proved a passkey; do not ask again right away.
+	_ = h.midd.markPasskeyVerified(w, r, h.secureCookie())
 	writePasskeyJSON(w, map[string]string{"redirect": "/profile/passkeys"})
 }
 
@@ -323,6 +333,7 @@ func (h *Handler) deletePasskey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to remove passkey", 500)
 		return
 	}
+	h.midd.forgetPasskeyOwner(user.ID)
 	http.Redirect(w, r, "/profile/passkeys", http.StatusSeeOther)
 }
 
@@ -336,5 +347,130 @@ func (h *Handler) passkeyPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load passkeys", 500)
 		return
 	}
-	view.PasskeyPage(user, rows, h.ssoRequired()).Render(r.Context(), w)
+	view.PasskeyPage(user, rows, h.ssoRequired(), h.passkeyReverifyHours()).Render(r.Context(), w)
+}
+
+// passkeyName trims a user-supplied label ("MacBook", "iPhone") to something
+// safe to store and show. Empty is fine; the page falls back to the ID.
+func passkeyName(raw string) string {
+	raw = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(raw))
+	if runes := []rune(raw); len(runes) > 40 {
+		raw = string(runes[:40])
+	}
+	return raw
+}
+
+func (h *Handler) passkeyReverifyHours() int {
+	p, ok := h.cfg.(interface{ PasskeyReverifyHours() int })
+	if !ok || !h.passkeyEnabled() {
+		return 0
+	}
+	return p.PasskeyReverifyHours()
+}
+
+// verifyAllowed gates the re-verification endpoints: passkeys on, a
+// same-origin request, and a signed-in user. Required SSO does not block it:
+// this is a second factor on top of SSO, not a way to sign in.
+func (h *Handler) verifyAllowed(w http.ResponseWriter, r *http.Request) *entity.User {
+	if !h.passkeyEnabled() {
+		http.Error(w, "Passkey verification unavailable", http.StatusForbidden)
+		return nil
+	}
+	if err := http.NewCrossOriginProtection().Check(r); err != nil {
+		http.Error(w, "Cross-site request refused", http.StatusForbidden)
+		return nil
+	}
+	user := GetUser(r.Context())
+	if user == nil || !user.Approved {
+		http.Error(w, "Sign in first", http.StatusUnauthorized)
+		return nil
+	}
+	return user
+}
+
+func (h *Handler) passkeyVerifyPage(w http.ResponseWriter, r *http.Request) {
+	user := GetUser(r.Context())
+	if user == nil {
+		http.Redirect(w, r, "/auth/login", http.StatusFound)
+		return
+	}
+	next := safeNext(r.URL.Query().Get("next"))
+	if !h.passkeyEnabled() {
+		http.Redirect(w, r, next, http.StatusFound)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	view.PasskeyVerifyPage(user, next, h.passkeyReverifyHours()).Render(r.Context(), w)
+}
+
+func (h *Handler) beginPasskeyVerify(w http.ResponseWriter, r *http.Request) {
+	user := h.verifyAllowed(w, r)
+	if user == nil {
+		return
+	}
+	rp, err := passkeyRP(h.cfg.AppURL())
+	if err != nil {
+		http.Error(w, "Passkeys require a valid HTTPS app URL", 400)
+		return
+	}
+	u, err := h.loadPasskeyUser(r.Context(), user)
+	if err != nil || len(u.creds) == 0 {
+		http.Error(w, "No passkey registered for this account", 400)
+		return
+	}
+	options, data, err := rp.BeginLogin(u, webauthn.WithUserVerification(protocol.VerificationRequired))
+	if err != nil {
+		http.Error(w, "Passkey verification failed", 400)
+		return
+	}
+	h.saveCeremony(w, r, "verify", u.user.ID, data, options)
+}
+
+func (h *Handler) finishPasskeyVerify(w http.ResponseWriter, r *http.Request) {
+	user := h.verifyAllowed(w, r)
+	if user == nil {
+		return
+	}
+	rp, err := passkeyRP(h.cfg.AppURL())
+	if err != nil {
+		http.Error(w, "Passkey verification failed", 400)
+		return
+	}
+	u, err := h.loadPasskeyUser(r.Context(), user)
+	if err != nil || len(u.creds) == 0 {
+		http.Error(w, "No passkey registered for this account", 400)
+		return
+	}
+	data, err := h.consumeCeremony(w, r, "verify", u.user.ID)
+	if err != nil {
+		http.Error(w, "Passkey challenge expired or invalid", 400)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	c, err := rp.FinishLogin(u, data, r)
+	if err != nil || c.Authenticator.CloneWarning {
+		http.Error(w, "Passkey verification failed", 401)
+		return
+	}
+	row, ok := u.rows[credentialID(c.ID)]
+	encoded, err := json.Marshal(c)
+	if !ok || err != nil {
+		http.Error(w, "Passkey verification failed", 401)
+		return
+	}
+	result := h.svc.repo.db.WithContext(r.Context()).Model(&entity.Passkey{}).Where("id = ? AND user_id = ? AND credential = ?", row.ID, u.user.ID, row.Credential).Update("credential", string(encoded))
+	if result.Error != nil || result.RowsAffected != 1 {
+		http.Error(w, "Passkey changed; try again", 409)
+		return
+	}
+	if err := h.midd.markPasskeyVerified(w, r, h.secureCookie()); err != nil {
+		http.Error(w, "Session expired; sign in again", 401)
+		return
+	}
+	writePasskeyJSON(w, map[string]string{"redirect": safeNext(r.URL.Query().Get("next"))})
 }
