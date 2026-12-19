@@ -13,7 +13,6 @@ const (
 	ProfileTabTokens        ProfileTabKey = "tokens"
 	ProfileTabConnections   ProfileTabKey = "connections"
 	ProfileTabMCP           ProfileTabKey = "mcp"
-	ProfileTabAgents        ProfileTabKey = "agents"
 )
 
 // ProfileLayout is the shared chrome for the profile and all its settings.
@@ -79,7 +78,6 @@ func profileNavItems() []profileNavItem {
 		{ProfileTabTokens, "/profile/tokens", "Access Tokens", "Access & tools"},
 		{ProfileTabConnections, "/profile/connections", "Connected Apps", "Access & tools"},
 		{ProfileTabMCP, "/profile/mcp", "MCP", "Access & tools"},
-		{ProfileTabAgents, "/tools/agents", "Agents", "Access & tools"},
 	}
 }
 
