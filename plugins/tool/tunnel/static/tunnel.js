@@ -6,6 +6,7 @@
   const base = '/tools/tunnel';
   const message = text => { $('#message').textContent = text; };
   let busy = false, refreshing = false, catalogLoaded = false;
+  let checkedAt = $('#refresh-state').dataset.checkedAt;
   async function request(path, options = {}) {
     const response = await fetch(path, {credentials: 'same-origin', ...options});
     if (!response.ok) {
@@ -22,26 +23,61 @@
       if (!card) continue;
       card.querySelector('[data-enabled]').textContent = p.enabled ? 'Enabled' : 'Disabled';
       const badge = card.querySelector('[data-state]');
-      badge.textContent = p.state;
-      badge.classList.toggle('text-green-600', p.state === 'connected' || p.state === 'running');
+      badge.textContent = p.label;
+      badge.classList.toggle('text-green-600', p.state === 'connected');
       badge.classList.toggle('text-red-600', p.state === 'attention');
-      card.querySelector('[data-detail]').textContent = p.detail || '';
+      const detail = card.querySelector('[data-detail]');
+      detail.textContent = p.detail || '';
+      detail.hidden = !p.detail;
+      const next = card.querySelector('[data-next]');
+      next.textContent = p.next_action || '';
+      next.hidden = !p.next_action;
+      card.querySelector('[data-evidence]').replaceChildren(...p.evidence.map(evidenceRow));
       card.querySelector('[data-source]').textContent = p.binary_source || 'unavailable';
-      card.querySelector('[data-action="start"]').disabled = busy || !p.enabled || !!p.external || ['running','connected','connecting'].includes(p.state);
-      card.querySelector('[data-action="stop"]').disabled = busy || !p.enabled || !!p.external || p.state === 'stopped';
+      card.querySelector('[data-action="start"]').disabled = busy || !p.enabled || !!p.external || p.active;
+      card.querySelector('[data-action="stop"]').disabled = busy || !p.enabled || !!p.external || !p.active;
       card.querySelector('[data-action="install"]').disabled = busy;
     }
     for (const field of root.querySelectorAll('[data-config]')) {
       const value = data.config?.[field.dataset.config];
       field.textContent = typeof value === 'boolean' ? (value ? 'Stored' : 'Not configured') : (value || 'Not configured');
     }
-    $('#refresh-state').textContent = 'Updated ' + new Date().toLocaleTimeString();
+    const events = data.events || [];
+    $('#events').replaceChildren(...events.map(eventRow));
+    $('#events-empty').hidden = events.length > 0;
+    checkedAt = data.checked_at;
+    $('#refresh-state').textContent = 'Last checked ' + checkedAt;
+  }
+  function evidenceRow(item) {
+    const row = document.createElement('div');
+    const label = document.createElement('dt');
+    const value = document.createElement('dd');
+    label.className = 'text-xs opacity-60';
+    label.textContent = item.label;
+    value.textContent = item.value;
+    row.append(label, value);
+    return row;
+  }
+  function eventRow(event) {
+    const row = document.createElement('li');
+    const time = document.createElement('time');
+    time.className = 'text-xs opacity-60';
+    time.dateTime = event.time;
+    time.textContent = event.time;
+    const parts = [event.label];
+    if (event.http_status) parts.push('HTTP ' + event.http_status);
+    if (event.retry_ms) parts.push('Retry delay ' + event.retry_ms + ' ms');
+    row.append(time, ' · ' + parts.join(' · '));
+    return row;
   }
   async function refresh() {
     if (refreshing || !root.isConnected) return;
     refreshing = true;
     try { render(await request(base + '/api/status', {cache:'no-store'})); }
-    catch (error) { $('#refresh-state').textContent = 'Refresh failed: ' + error.message + ' · showing last known state'; }
+    catch {
+      for (const badge of root.querySelectorAll('[data-state]')) badge.classList.remove('text-green-600');
+      $('#refresh-state').textContent = 'Refresh failed · Last checked ' + checkedAt;
+    }
     finally { refreshing = false; }
   }
   root.addEventListener('click', async event => {
