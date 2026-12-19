@@ -16,6 +16,8 @@ type PasskeyPageState struct {
 	NeedsReauth bool
 	// ConfirmRemove: the user just verified to remove a passkey.
 	ConfirmRemove bool
+	// Required: the admin requires a passkey and this account has none yet.
+	Required bool
 }
 
 templ PasskeyPage(user *entity.User, keys []entity.Passkey, st PasskeyPageState) {
@@ -33,6 +35,9 @@ templ PasskeyPage(user *entity.User, keys []entity.Passkey, st PasskeyPageState)
 				<p class="mt-2 text-sm text-black-800 dark:text-black-600">You can add several passkeys (laptop, phone, security key); any one of them works.</p>
 			}
 			<p class="mt-2 text-xs text-black-700 dark:text-black-600">Adding or removing a passkey asks you to confirm with an existing one first.</p>
+			if st.Required {
+				<p role="alert" class="mt-4 rounded-lg border-2 border-cau-400 bg-cau-100 px-4 py-3 text-sm text-cau-400">Your admin requires a passkey on every account. Add one below to continue using Wick.</p>
+			}
 			if st.ConfirmRemove {
 				<p role="status" class="mt-4 rounded-lg bg-pos-100 px-4 py-3 text-sm text-pos-400">Verified. Press Remove again within 10 minutes.</p>
 			}
@@ -78,7 +83,8 @@ templ PasskeyPage(user *entity.User, keys []entity.Passkey, st PasskeyPageState)
 
 // PasskeyVerifyPage asks a signed-in user to prove a passkey again once the
 // passkey_reverify_hours window has passed.
-templ PasskeyVerifyPage(user *entity.User, next string, reverifyHours int) {
+// approval offers "approve from a signed-in device" (sessions tracked).
+templ PasskeyVerifyPage(user *entity.User, next string, reverifyHours int, approval bool) {
 	@ui.Layout("Verify passkey") {
 		<main class="flex min-h-screen items-center justify-center bg-white-200 dark:bg-navy-800 px-4">
 			<div class="w-full max-w-sm rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-8 shadow-lg">
@@ -91,12 +97,26 @@ templ PasskeyVerifyPage(user *entity.User, next string, reverifyHours int) {
 				</p>
 				<button type="button" id="passkey-verify" class="mt-5 w-full rounded-lg bg-green-500 px-4 py-3 text-sm font-medium text-white-100">Verify with passkey</button>
 				<p id="passkey-status" role="status" class="mt-2 text-sm text-neg-400"></p>
+				if approval {
+					<div class="mt-4 border-t border-white-300 dark:border-navy-600 pt-4">
+						<p class="text-sm text-black-800 dark:text-black-600">Passkey on another device?</p>
+						<button type="button" id="approval-start" class="mt-2 w-full rounded-lg border border-white-400 dark:border-navy-600 px-4 py-2 text-sm font-medium text-black-900 dark:text-white-100">Approve from a signed-in device</button>
+						<div id="approval-box" class="mt-3 hidden text-center">
+							<p class="text-sm text-black-800 dark:text-black-600">On a device where you are signed in, open Profile › Devices and pick this number:</p>
+							<p id="approval-code" class="mt-2 text-5xl font-bold tracking-wider text-black-900 dark:text-white-100"></p>
+							<p id="approval-status" role="status" class="mt-2 text-sm text-black-800 dark:text-black-600"></p>
+						</div>
+					</div>
+				}
 				<form method="POST" action="/auth/logout" class="mt-4">
 					<button type="submit" class="w-full rounded-lg border border-white-400 dark:border-navy-600 px-4 py-2 text-sm font-medium text-black-900 dark:text-white-100">Sign out</button>
 				</form>
 			</div>
 		</main>
 		@passkeyScript()
+		if approval {
+			<script src="/public/js/devices.js"></script>
+		}
 	}
 }
 
