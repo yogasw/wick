@@ -747,6 +747,15 @@ func (s *Service) SSORequired() bool {
 // PasskeyEnabled permits WebAuthn registration and optional standalone login.
 func (s *Service) PasskeyEnabled() bool { return s.Get(KeyPasskeyEnabled) == "true" }
 
+// PasskeyRequired makes a passkey mandatory for every account (only while
+// passkeys are enabled; the env override is the host's way back in).
+func (s *Service) PasskeyRequired() bool {
+	if _, v, ok := EnvOverrideFor(KeyPasskeyRequired); ok {
+		return v == "true"
+	}
+	return s.Get(KeyPasskeyRequired) == "true"
+}
+
 // PasskeyReverifyHours is how often a user who owns a passkey must verify it
 // again within a browser session. There is no "never": passkeys that are on
 // always re-verify, and turning passkeys off is how to stop asking. A stored
