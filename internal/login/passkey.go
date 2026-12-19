@@ -269,6 +269,9 @@ func (h *Handler) beginPasskeyRegistration(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "Cannot register another passkey", 400)
 		return
 	}
+	if !h.stepUpOK(w, r, u) {
+		return
+	}
 	options, data, err := rp.BeginRegistration(u, webauthn.WithExclusions(webauthn.Credentials(u.creds).CredentialDescriptors()))
 	if err != nil {
 		http.Error(w, "Passkey registration failed", 400)
@@ -289,6 +292,9 @@ func (h *Handler) finishPasskeyRegistration(w http.ResponseWriter, r *http.Reque
 	u, err := h.loadPasskeyUser(r.Context(), GetUser(r.Context()))
 	if err != nil || len(u.creds) >= 20 {
 		http.Error(w, "Cannot register another passkey", 400)
+		return
+	}
+	if !h.stepUpOK(w, r, u) {
 		return
 	}
 	data, err := h.consumeCeremony(w, r, "register", u.user.ID)
@@ -329,6 +335,12 @@ func (h *Handler) deletePasskey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := GetUser(r.Context())
+	// Removing a passkey always needs a fresh proof (removing the last one
+	// would otherwise switch the re-verification gate off for this account).
+	if !h.midd.recentPasskeyProof(r) {
+		http.Redirect(w, r, "/auth/passkey/verify?next=%2Fprofile%2Fpasskeys%3Fconfirm%3Dremove", http.StatusSeeOther)
+		return
+	}
 	if err := h.svc.repo.db.WithContext(r.Context()).Where("id = ? AND user_id = ?", id, user.ID).Delete(&entity.Passkey{}).Error; err != nil {
 		http.Error(w, "Unable to remove passkey", 500)
 		return
@@ -347,7 +359,13 @@ func (h *Handler) passkeyPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load passkeys", 500)
 		return
 	}
-	view.PasskeyPage(user, rows, h.ssoRequired(), h.passkeyReverifyHours()).Render(r.Context(), w)
+	state := view.PasskeyPageState{
+		SSORequired:   h.ssoRequired(),
+		ReverifyHours: h.passkeyReverifyHours(),
+		NeedsReauth:   len(rows) == 0 && !h.midd.recentLogin(r),
+		ConfirmRemove: r.URL.Query().Get("confirm") == "remove" && h.midd.recentPasskeyProof(r),
+	}
+	view.PasskeyPage(user, rows, state).Render(r.Context(), w)
 }
 
 // passkeyName trims a user-supplied label ("MacBook", "iPhone") to something
@@ -473,4 +491,27 @@ func (h *Handler) finishPasskeyVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writePasskeyJSON(w, map[string]string{"redirect": safeNext(r.URL.Query().Get("next"))})
+}
+
+// stepUpOK lets a user enrol their first passkey freely, but once they own
+// one, adding another needs a passkey proof from the last few minutes. The
+// browser gets 428 and passkey.js sends the user to the verify screen.
+func (h *Handler) stepUpOK(w http.ResponseWriter, r *http.Request, u *passkeyUser) bool {
+	if len(u.creds) == 0 {
+		// First passkey: nothing to verify with, so the proof is a fresh
+		// sign-in. Stops a stolen cookie from enrolling the attacker's key
+		// on an account that has none.
+		if h.midd.recentLogin(r) {
+			return true
+		}
+		w.Header().Set("X-Wick-Reauth", "1")
+		http.Error(w, "Sign in again to add your first passkey", http.StatusPreconditionRequired)
+		return false
+	}
+	if h.midd.recentPasskeyProof(r) {
+		return true
+	}
+	w.Header().Set("X-Wick-Passkey-Required", "1")
+	http.Error(w, "Confirm with an existing passkey first", http.StatusPreconditionRequired)
+	return false
 }
