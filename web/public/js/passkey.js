@@ -1,5 +1,5 @@
 (() => {
- const mode = document.getElementById("passkey-register") ? "register" : "login";
+ const mode = document.getElementById("passkey-register") ? "register" : document.getElementById("passkey-verify") ? "verify" : "login";
  const button = document.getElementById("passkey-" + mode);
  const status = document.getElementById("passkey-status");
  if (!button) return;
@@ -9,9 +9,13 @@
   try {
    if (!window.PublicKeyCredential || !window.isSecureContext) throw new Error("Passkeys require a supported browser and secure origin.");
    const registration = mode === "register";
-   const base = registration ? "/profile/passkeys/" : "/auth/passkey/";
+   const base = registration ? "/profile/passkeys/" : mode === "verify" ? "/auth/passkey/verify/" : "/auth/passkey/";
+   // finish carries the page query: ?next= for verify, ?name= for register.
+   let query = mode === "verify" ? window.location.search : "";
+   const nameInput = document.getElementById("passkey-name");
+   if (registration && nameInput && nameInput.value.trim()) query = "?name=" + encodeURIComponent(nameInput.value.trim());
    const request = async (suffix, body) => {
-    const response = await fetch(base + suffix, {method:"POST", credentials:"same-origin", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+    const response = await fetch(base + suffix + (suffix === "finish" ? query : ""), {method:"POST", credentials:"same-origin", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
     if (!response.ok) throw new Error(await response.text());
     return response.json();
    };
