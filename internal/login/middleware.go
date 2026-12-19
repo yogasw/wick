@@ -153,8 +153,21 @@ func (m *Middleware) Session(next http.Handler) http.Handler {
 			return
 		}
 		payload, err := decryptSessionPayload(m.secrets.SessionSecret(), cookie.Value)
-		if err != nil || !m.sessionAllowed(r, payload.Auth) {
+		if err != nil {
 			clearCookie(w)
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !m.sessionAllowed(r, payload.Auth) {
+			// A Cloudflare-bound session that does not match THIS request
+			// (no assertion on an Access-bypassed path, a sibling Access
+			// application, a rotated token) is ignored, not wiped: wiping it
+			// would log the user out of every other tab. The cookie cannot
+			// authenticate without the matching assertion, and the next
+			// Access-protected login replaces it.
+			if payload.Auth.Method != "cloudflare" {
+				clearCookie(w)
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
