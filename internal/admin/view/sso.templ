@@ -115,16 +115,14 @@ templ passkeyReverifyRow(enabled bool, hours int) {
 			<p class="mt-1 text-xs text-black-700 dark:text-black-600">
 				if !enabled {
 					Turn on passkeys first. Applies on top of any sign-in method.
-				} else if hours > 0 {
-					Users who own a passkey verify it again every { strconv.Itoa(hours) } hours, even when already signed in through SSO. Users without a passkey are not asked.
 				} else {
-					Off. Set hours (e.g. 24) to ask users who own a passkey to verify it again on that interval.
+					Users who own a passkey verify it again every { strconv.Itoa(hours) } hours, even when already signed in through SSO. Users without a passkey are not asked.
 				}
 			</p>
 		</div>
 		<input type="hidden" name="key" value="passkey_reverify_hours"/>
 		<div class="flex items-center gap-2">
-			<input id="passkey-reverify-hours" type="number" name="value" min="0" max="8760" step="1" value={ strconv.Itoa(hours) } disabled?={ !enabled } class="w-24 rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-1.5 text-sm text-black-900 dark:text-white-100 disabled:opacity-50"/>
+			<input id="passkey-reverify-hours" type="number" name="value" min="1" max="8760" step="1" value={ strconv.Itoa(hours) } disabled?={ !enabled } class="w-24 rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-1.5 text-sm text-black-900 dark:text-white-100 disabled:opacity-50"/>
 			<span class="text-sm text-black-700 dark:text-black-600">hours</span>
 			<button type="submit" disabled?={ !enabled } class="rounded-lg bg-green-500 px-3 py-1.5 text-sm font-medium text-white-100 disabled:opacity-50">Save</button>
 		</div>
