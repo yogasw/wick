@@ -2,6 +2,7 @@ package admin
 
 import (
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -59,7 +60,16 @@ func (h *Handler) ssoPage(w http.ResponseWriter, r *http.Request) {
 		Tab: tab, Policy: policy, Ready: ready, Required: h.configs.SSORequired(),
 		CanRequire: h.sso.AnyEnabled(), Saved: r.URL.Query().Get("saved") == "1",
 		PasskeyEnabled: h.configs.PasskeyEnabled(), ReverifyHours: h.configs.PasskeyReverifyHours(),
+		PasskeyRequired: h.configs.PasskeyRequired(), PasskeyRequiredEnv: passkeyRequiredEnv(),
+		Error: r.URL.Query().Get("error"),
 	}).Render(r.Context(), w)
+}
+
+func passkeyRequiredEnv() string {
+	if name, _, ok := configs.EnvOverrideFor(configs.KeyPasskeyRequired); ok {
+		return name
+	}
+	return ""
 }
 
 func (h *Handler) updateSSOPolicy(w http.ResponseWriter, r *http.Request) {
@@ -72,11 +82,16 @@ func (h *Handler) updateSSOPolicy(w http.ResponseWriter, r *http.Request) {
 		if value == "" {
 			value = strconv.Itoa(configs.DefaultPasskeyReverifyHours)
 		}
-	} else if (key != configs.KeySSORequired && key != configs.KeyPasskeyEnabled) || (value != "true" && value != "false") {
+	} else if (key != configs.KeySSORequired && key != configs.KeyPasskeyEnabled && key != configs.KeyPasskeyRequired) || (value != "true" && value != "false") {
 		http.Error(w, "invalid sign-in setting", http.StatusBadRequest)
 		return
 	}
 	if err := h.setAdminVariable(r, key, value); err != nil {
+		if key == configs.KeyPasskeyRequired {
+			// Shown on the page next to the switch rather than as a bare 400.
+			http.Redirect(w, r, "/admin/advanced/authentication?tab=overview&error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
