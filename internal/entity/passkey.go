@@ -7,6 +7,7 @@ import "time"
 type Passkey struct {
 	ID         string `gorm:"primaryKey;type:varchar(2048)"`
 	UserID     string `gorm:"index;not null"`
+	Name       string `gorm:"type:varchar(64)"`
 	Credential string `gorm:"type:text;not null"`
 	CreatedAt  time.Time
 }
