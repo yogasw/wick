@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/yogasw/wick/internal/entity"
@@ -148,6 +149,7 @@ templ SidebarAccountMenu(user *entity.User, settingsHref string) {
 templ userMenu(user *entity.User, showTheme bool, sidebar bool, settingsHref string) {
 	if user != nil {
 		{{ imp := ImpersonationFromContext(ctx) }}
+		{{ alerts := DeviceAlertCount(ctx) }}
 		<div class="relative">
 			<details class="group" data-menu>
 				<summary
@@ -173,6 +175,9 @@ templ userMenu(user *entity.User, showTheme bool, sidebar bool, settingsHref str
 						}
 						if imp.Active {
 							<span class="absolute -top-1 -right-1 h-3.5 w-3.5 rounded-full bg-cau-400"></span>
+						} else if alerts > 0 {
+							<!-- A new sign-in or a browser waiting for approval. -->
+							<span data-device-alert class="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full border-2 border-white-100 dark:border-navy-700 bg-neg-400" title="New sign-in on your account"></span>
 						}
 					</span>
 					if sidebar {
@@ -240,6 +245,19 @@ templ userMenu(user *entity.User, showTheme bool, sidebar bool, settingsHref str
 							</svg>
 							Profile
 						</a>
+						if alerts > 0 {
+							<a
+								href="/profile/devices"
+								data-device-alert
+								class="flex items-center gap-2.5 px-4 py-2 text-sm font-medium text-neg-400 hover:bg-white-200 dark:hover:bg-navy-800 transition-colors"
+							>
+								<svg class="h-4 w-4 flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+									<path stroke-linecap="round" stroke-linejoin="round" d="M9 17.25v1.007a3 3 0 0 1-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0 1 15 18.257V17.25m6-12V15a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 15V5.25m18 0A2.25 2.25 0 0 0 18.75 3H5.25A2.25 2.25 0 0 0 3 5.25m18 0V12a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 12V5.25"></path>
+								</svg>
+								<span class="flex-1">Devices</span>
+								<span class="rounded-full bg-neg-400 px-1.5 text-xs font-semibold text-white-100">{ strconv.Itoa(alerts) }</span>
+							</a>
+						}
 						<a
 							href="/profile/tokens"
 							class="flex items-center gap-2.5 px-4 py-2 text-sm text-black-800 dark:text-black-600 hover:bg-white-200 dark:hover:bg-navy-800 hover:text-black-900 dark:hover:text-white-100 transition-colors"
