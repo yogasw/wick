@@ -325,11 +325,23 @@ func (h *Handler) pending(w http.ResponseWriter, r *http.Request) {
 	view.PendingPage(user).Render(r.Context(), w)
 }
 
-func (h *Handler) profileOptions(section ui.ProfileTabKey) view.ProfileOptions {
-	return view.ProfileOptions{
+func (h *Handler) profileOptions(r *http.Request, section ui.ProfileTabKey) view.ProfileOptions {
+	opts := view.ProfileOptions{
 		Section: section, MinPasswordLen: minPasswordLen(), Passkeys: h.passkeyEnabled(),
 		SSORequired: h.ssoRequired(), EmailMode: h.profileEmailMode(),
+		ReverifyHours: h.passkeyReverifyHours(),
 	}
+	// The Security card shows the viewer's own passkey state, so "Available"
+	// is never shown to someone who has not registered any.
+	if section == ui.ProfileTabSecurity && opts.Passkeys && h.svc != nil && h.svc.repo != nil {
+		if u := GetUser(r.Context()); u != nil {
+			var n int64
+			if err := h.svc.repo.db.WithContext(r.Context()).Model(&entity.Passkey{}).Where("user_id = ?", u.ID).Count(&n).Error; err == nil {
+				opts.PasskeyCount = int(n)
+			}
+		}
+	}
+	return opts
 }
 
 func (h *Handler) profilePage(w http.ResponseWriter, r *http.Request) {
@@ -346,7 +358,7 @@ func (h *Handler) profilePage(w http.ResponseWriter, r *http.Request) {
 			section = ui.ProfileTabAppearance
 		}
 	}
-	opts := h.profileOptions(section)
+	opts := h.profileOptions(r, section)
 	opts.EditEmail = q.Get("edit") == "email"
 	opts.EmailSaved = q.Get("email") == "1"
 	opts.PasswordSaved = q.Get("success") == "1"
@@ -637,7 +649,7 @@ func (h *Handler) changePassword(w http.ResponseWriter, r *http.Request) {
 	newPw := r.FormValue("new_password")
 	confirm := r.FormValue("confirm_password")
 	showError := func(message string) {
-		opts := h.profileOptions(ui.ProfileTabSecurity)
+		opts := h.profileOptions(r, ui.ProfileTabSecurity)
 		opts.PasswordError = message
 		w.Header().Set("Cache-Control", "no-store")
 		view.ProfilePage(user, opts).Render(r.Context(), w)
