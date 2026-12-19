@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yogasw/wick/internal/appname"
@@ -100,6 +101,17 @@ type Middleware struct {
 	svc     *Service
 	secrets SecretProvider
 	sso     *sso.Service
+
+	// passkeyOwners caches "does this user own a passkey" for the
+	// re-verification gate, which runs on every request. Registration and
+	// removal invalidate the entry; the TTL covers other writers.
+	passkeyMu     sync.Mutex
+	passkeyOwners map[string]passkeyOwnerEntry
+}
+
+type passkeyOwnerEntry struct {
+	has bool
+	at  time.Time
 }
 
 func NewMiddleware(svc *Service, secrets SecretProvider) *Middleware {
@@ -177,6 +189,18 @@ func (m *Middleware) Session(next http.Handler) http.Handler {
 		if err != nil || (payload.Auth.Method == "cloudflare" && (!user.Approved || !strings.EqualFold(user.Email, payload.Auth.Email))) {
 			clearCookie(w)
 			next.ServeHTTP(w, r)
+			return
+		}
+		if m.passkeyReverifyDue(r.Context(), payload.Auth, user) && !passkeyGateExempt(r.URL.Path) {
+			// The session is valid but its passkey proof is too old. Pages
+			// go to the verify screen; anything else gets a plain 401 so a
+			// fetch/htmx call does not render the verify page inside a widget.
+			if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html") {
+				http.Redirect(w, r, "/auth/passkey/verify?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
+				return
+			}
+			w.Header().Set("X-Wick-Passkey-Required", "1")
+			http.Error(w, "passkey verification required", http.StatusUnauthorized)
 			return
 		}
 		ctx := context.WithValue(r.Context(), contextKeyUser, user)
@@ -354,6 +378,10 @@ func (m *Middleware) setSessionCookie(w http.ResponseWriter, userID string, tagI
 	if err != nil {
 		return
 	}
+	m.writeSessionCookie(w, value, secure)
+}
+
+func (m *Middleware) writeSessionCookie(w http.ResponseWriter, value string, secure bool) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName(),
 		Value:    value,
@@ -447,4 +475,127 @@ func displayNameOf(u *entity.User) string {
 		return u.Name
 	}
 	return u.Email
+}
+
+const passkeyOwnerTTL = time.Minute
+
+// passkeyReverifyHours reads the policy from the config provider; 0 = off.
+// The gate is also off while passkeys are disabled, so switching passkeys
+// off can never lock anyone out.
+func (m *Middleware) passkeyReverifyHours() int {
+	p, ok := m.secrets.(interface {
+		PasskeyEnabled() bool
+		PasskeyReverifyHours() int
+	})
+	if !ok || !p.PasskeyEnabled() {
+		return 0
+	}
+	return p.PasskeyReverifyHours()
+}
+
+// passkeyReverifyDue reports whether this session must prove a passkey
+// before it may act. Only users who own at least one passkey are gated.
+func (m *Middleware) passkeyReverifyDue(ctx context.Context, auth sessionAuth, user *entity.User) bool {
+	hours := m.passkeyReverifyHours()
+	if hours <= 0 || user == nil {
+		return false
+	}
+	if auth.PasskeyAt > 0 && time.Since(time.Unix(auth.PasskeyAt, 0)) < time.Duration(hours)*time.Hour {
+		return false
+	}
+	return m.userHasPasskey(ctx, user.ID)
+}
+
+func (m *Middleware) userHasPasskey(ctx context.Context, userID string) bool {
+	m.passkeyMu.Lock()
+	if e, ok := m.passkeyOwners[userID]; ok && time.Since(e.at) < passkeyOwnerTTL {
+		m.passkeyMu.Unlock()
+		return e.has
+	}
+	m.passkeyMu.Unlock()
+	if m.svc == nil || m.svc.repo == nil {
+		return false
+	}
+	var n int64
+	if err := m.svc.repo.db.WithContext(ctx).Model(&entity.Passkey{}).Where("user_id = ?", userID).Count(&n).Error; err != nil {
+		// Fail closed: a database error must not skip the second factor.
+		return true
+	}
+	m.passkeyMu.Lock()
+	if m.passkeyOwners == nil {
+		m.passkeyOwners = map[string]passkeyOwnerEntry{}
+	}
+	m.passkeyOwners[userID] = passkeyOwnerEntry{has: n > 0, at: time.Now()}
+	m.passkeyMu.Unlock()
+	return n > 0
+}
+
+func (m *Middleware) forgetPasskeyOwner(userID string) {
+	m.passkeyMu.Lock()
+	delete(m.passkeyOwners, userID)
+	m.passkeyMu.Unlock()
+}
+
+// passkeyGateExempt lists what a session awaiting re-verification may still
+// reach: the verify flow itself, logout, and static assets.
+func passkeyGateExempt(path string) bool {
+	switch path {
+	case "/auth/passkey/verify", "/auth/passkey/verify/begin", "/auth/passkey/verify/finish", "/auth/logout":
+		return true
+	}
+	return strings.HasPrefix(path, "/public/")
+}
+
+// markPasskeyVerified rewrites the current session cookie with a fresh
+// PasskeyAt, keeping its user, tags, sign-in binding and original expiry.
+func (m *Middleware) markPasskeyVerified(w http.ResponseWriter, r *http.Request, secure bool) error {
+	c, err := r.Cookie(sessionCookieName())
+	if err != nil {
+		return err
+	}
+	p, err := decryptSessionPayload(m.secrets.SessionSecret(), c.Value)
+	if err != nil {
+		return err
+	}
+	p.Auth.PasskeyAt = time.Now().Unix()
+	value, err := encryptSessionUntil(m.secrets.SessionSecret(), p.UID, p.Tags, time.Unix(p.Exp, 0), p.Auth)
+	if err != nil {
+		return err
+	}
+	m.writeSessionCookie(w, value, secure)
+	return nil
+}
+
+// SetVerifiedSessionCookie writes a plain session that already counts as
+// passkey-verified. Used when the caller has just proved a passkey, or for an
+// admin switching into another account (the admin passed their own gate).
+func (m *Middleware) SetVerifiedSessionCookie(w http.ResponseWriter, userID string, tagIDs []string, secure bool) {
+	m.setSessionCookie(w, userID, tagIDs, secure, sessionAuth{PasskeyAt: time.Now().Unix()})
+}
+
+// safeNext keeps a post-verification redirect on this site.
+func safeNext(next string) string {
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.ContainsAny(next, "\\\r\n") {
+		return "/"
+	}
+	return next
+}
+
+// ImpersonationTicket seals "admin A is acting as user B" for the return
+// cookie. The cookie used to hold the bare admin ID, so any signed-in user
+// who learned an admin's ID could set it and call "stop" to become that
+// admin. The ticket is encrypted with the session secret, names the target
+// it was issued for, and expires with the switch.
+func (m *Middleware) ImpersonationTicket(adminID, targetID string, ttl time.Duration) (string, error) {
+	return encryptSession(m.secrets.SessionSecret(), adminID, []string{targetID}, ttl, sessionAuth{Method: "impersonation"})
+}
+
+// OpenImpersonationTicket returns the admin ID sealed in a ticket, only when
+// it is genuine, unexpired and was issued for currentUserID.
+func (m *Middleware) OpenImpersonationTicket(ticket, currentUserID string) (string, bool) {
+	p, err := decryptSessionPayload(m.secrets.SessionSecret(), ticket)
+	if err != nil || p.Auth.Method != "impersonation" || len(p.Tags) != 1 || currentUserID == "" || p.Tags[0] != currentUserID || p.UID == "" {
+		return "", false
+	}
+	return p.UID, true
 }
