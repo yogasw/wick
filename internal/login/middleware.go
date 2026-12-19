@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/rs/zerolog/log"
 	"github.com/yogasw/wick/internal/appname"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/pkg/ui"
@@ -21,6 +23,13 @@ type contextKey string
 const contextKeyUser contextKey = "login_user"
 const contextKeyUserTagIDs contextKey = "login_user_tag_ids"
 const contextKeyScoped contextKey = "login_user_scoped"
+const contextKeySessionID contextKey = "login_session_id"
+
+// sessionIDFrom is the UserSession behind this request, "" when untracked.
+func sessionIDFrom(ctx context.Context) string {
+	id, _ := ctx.Value(contextKeySessionID).(string)
+	return id
+}
 
 // GetUser retrieves the authenticated user from context. Returns nil if not logged in.
 func GetUser(ctx context.Context) *entity.User {
@@ -107,6 +116,19 @@ type Middleware struct {
 	// removal invalidate the entry; the TTL covers other writers.
 	passkeyMu     sync.Mutex
 	passkeyOwners map[string]passkeyOwnerEntry
+
+	// sessions caches UserSession rows (see sessions.go); deviceAlerts
+	// caches the account-menu badge count per user (devices.go).
+	sessions     sessionCache
+	deviceAlerts deviceAlertCache
+	// notify sends a browser push to a user (new-device approval). Optional.
+	notify func(ctx context.Context, userID, title, body, url string)
+}
+
+// SetNotifier wires the push sender used to tell a person that a new browser
+// is waiting for their approval. Called once at boot.
+func (m *Middleware) SetNotifier(fn func(ctx context.Context, userID, title, body, url string)) {
+	m.notify = fn
 }
 
 type passkeyOwnerEntry struct {
@@ -185,11 +207,34 @@ func (m *Middleware) Session(next http.Handler) http.Handler {
 		}
 		userID, tagIDs := payload.UID, payload.Tags
 
+		var live entity.UserSession
+		if m.sessionsTracked() {
+			if payload.Auth.SID == "" {
+				// A cookie from before sessions were tracked: it cannot be
+				// listed or signed out, so it has to sign in again once.
+				clearCookie(w)
+				next.ServeHTTP(w, r)
+				return
+			}
+			row, err := m.liveSession(r.Context(), payload.Auth.SID, userID)
+			if err != nil {
+				if errors.Is(err, errSessionGone) {
+					clearCookie(w)
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
+			live = row
+		}
+
 		user, err := m.svc.GetUserByID(r.Context(), userID)
 		if err != nil || (payload.Auth.Method == "cloudflare" && (!user.Approved || !strings.EqualFold(user.Email, payload.Auth.Email))) {
 			clearCookie(w)
 			next.ServeHTTP(w, r)
 			return
+		}
+		if live.ID != "" {
+			m.touchSession(live, r)
 		}
 		if m.passkeyReverifyDue(r.Context(), payload.Auth, user) && !passkeyGateExempt(r.URL.Path) {
 			// The session is valid but its passkey proof is too old. Pages
@@ -203,10 +248,25 @@ func (m *Middleware) Session(next http.Handler) http.Handler {
 			http.Error(w, "passkey verification required", http.StatusUnauthorized)
 			return
 		}
+		if m.passkeyEnrolmentDue(r.Context(), payload.Auth, user) && !passkeyEnrolExempt(r.URL.Path) {
+			// The admin requires a passkey and this account has none yet.
+			if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html") {
+				http.Redirect(w, r, "/profile/passkeys?required=1", http.StatusSeeOther)
+				return
+			}
+			w.Header().Set("X-Wick-Passkey-Enrol", "1")
+			http.Error(w, "add a passkey first", http.StatusUnauthorized)
+			return
+		}
 		ctx := context.WithValue(r.Context(), contextKeyUser, user)
 		ctx = context.WithValue(ctx, contextKeyUserTagIDs, tagIDs)
 		ctx = ui.WithTheme(ctx, ui.EffectiveTheme(user.Metadata.Theme))
 		ctx = ui.WithViewerID(ctx, user.ID)
+		if live.ID != "" {
+			ctx = context.WithValue(ctx, contextKeySessionID, live.ID)
+			uid, sid := user.ID, live.ID
+			ctx = ui.WithDeviceAlert(ctx, func() int { return m.deviceAlertCount(uid, sid) })
+		}
 		ctx = ui.WithUIScale(ctx, user.Metadata.UIScaleOrDefault())
 		if b := user.Metadata.SkinButton; b != nil {
 			ctx = ui.WithSkinButton(ctx, b.X, b.Y)
@@ -362,24 +422,33 @@ func (m *Middleware) RequireAdmin(next http.Handler) http.Handler {
 }
 
 // SetSessionCookie encrypts {userID, tagIDs} with AES-256-GCM and writes
-// the result as an HttpOnly cookie. Callers should fetch filter tag IDs via
-// svc.GetUserFilterTagIDs before calling this.
-func (m *Middleware) SetSessionCookie(w http.ResponseWriter, userID string, tagIDs []string, secure bool) {
-	m.setSessionCookie(w, userID, tagIDs, secure, sessionAuth{})
+// the result as an HttpOnly cookie, after recording the browser as a
+// UserSession (Devices page). Callers should fetch filter tag IDs via
+// svc.GetUserFilterTagIDs before calling this. An error means no cookie was
+// written; the caller should show a sign-in failure.
+func (m *Middleware) SetSessionCookie(w http.ResponseWriter, r *http.Request, userID string, tagIDs []string, secure bool) error {
+	return m.setSessionCookie(w, r, userID, tagIDs, secure, sessionAuth{})
 }
 
 // SetSSOSessionCookie marks a session as established by a verified SSO provider.
-func (m *Middleware) SetSSOSessionCookie(w http.ResponseWriter, userID string, tagIDs []string, secure bool) {
-	m.setSessionCookie(w, userID, tagIDs, secure, sessionAuth{Method: "sso"})
+func (m *Middleware) SetSSOSessionCookie(w http.ResponseWriter, r *http.Request, userID string, tagIDs []string, secure bool) error {
+	return m.setSessionCookie(w, r, userID, tagIDs, secure, sessionAuth{Method: "sso"})
 }
 
-func (m *Middleware) setSessionCookie(w http.ResponseWriter, userID string, tagIDs []string, secure bool, auth sessionAuth) {
+func (m *Middleware) setSessionCookie(w http.ResponseWriter, r *http.Request, userID string, tagIDs []string, secure bool, auth sessionAuth) error {
 	auth.LoginAt = time.Now().Unix()
-	value, err := encryptSession(m.secrets.SessionSecret(), userID, tagIDs, sessionTTL, auth)
+	exp := time.Now().Add(sessionTTL)
+	sid, err := m.startSession(r, userID, auth, exp)
 	if err != nil {
-		return
+		return err
+	}
+	auth.SID = sid
+	value, err := encryptSessionUntil(m.secrets.SessionSecret(), userID, tagIDs, exp, auth)
+	if err != nil {
+		return err
 	}
 	m.writeSessionCookie(w, value, secure)
+	return nil
 }
 
 func (m *Middleware) writeSessionCookie(w http.ResponseWriter, value string, secure bool) {
@@ -397,8 +466,8 @@ func (m *Middleware) writeSessionCookie(w http.ResponseWriter, value string, sec
 // The assertion was verified at sign-in. Binding its hash and signed expiry
 // into the encrypted Wick session prevents the cookie alone from authenticating
 // a direct-origin request. Access token rotation requires a new sign-in.
-func (m *Middleware) setCloudflareSession(w http.ResponseWriter, userID string, tagIDs []string, secure bool, assertion string, identity sso.AccessIdentity) {
-	m.setSessionCookie(w, userID, tagIDs, secure, sessionAuth{Method: "cloudflare", AssertionHash: assertionHash(assertion), AssertionExpiry: identity.ExpiresAt.Unix(), Email: identity.Email, Issuer: identity.Issuer, Audience: identity.Audience})
+func (m *Middleware) setCloudflareSession(w http.ResponseWriter, r *http.Request, userID string, tagIDs []string, secure bool, assertion string, identity sso.AccessIdentity) error {
+	return m.setSessionCookie(w, r, userID, tagIDs, secure, sessionAuth{Method: "cloudflare", AssertionHash: assertionHash(assertion), AssertionExpiry: identity.ExpiresAt.Unix(), Email: identity.Email, Issuer: identity.Issuer, Audience: identity.Audience})
 }
 
 func assertionHash(raw string) string {
@@ -428,6 +497,24 @@ func (m *Middleware) sessionAllowed(r *http.Request, auth sessionAuth) bool {
 
 // ClearSessionCookie wipes the session cookie.
 func (m *Middleware) ClearSessionCookie(w http.ResponseWriter) { clearCookie(w) }
+
+// EndSession signs this request's browser out: its row is revoked so the
+// cookie stops working even if a copy survives, then the cookie is wiped.
+func (m *Middleware) EndSession(w http.ResponseWriter, r *http.Request) {
+	m.RevokeCurrentSession(r)
+	clearCookie(w)
+}
+
+// RevokeCurrentSession retires the session row behind this request's cookie
+// without touching the cookie, for a caller about to write a new one (an
+// admin switching into or out of another account).
+func (m *Middleware) RevokeCurrentSession(r *http.Request) {
+	if p, ok := m.currentPayload(r); ok && p.Auth.SID != "" {
+		if _, err := m.revokeSessions(r.Context(), p.UID, []string{p.Auth.SID}, ""); err != nil {
+			log.Debug().Err(err).Msg("login: could not revoke the session")
+		}
+	}
+}
 
 func clearCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{Name: sessionCookieName(), MaxAge: -1, Path: "/"})
@@ -541,7 +628,8 @@ func (m *Middleware) forgetPasskeyOwner(userID string) {
 // reach: the verify flow itself, logout, and static assets.
 func passkeyGateExempt(path string) bool {
 	switch path {
-	case "/auth/passkey/verify", "/auth/passkey/verify/begin", "/auth/passkey/verify/finish", "/auth/logout":
+	case "/auth/passkey/verify", "/auth/passkey/verify/begin", "/auth/passkey/verify/finish", "/auth/logout",
+		approvalRequestPath, approvalStatusPath:
 		return true
 	}
 	return strings.HasPrefix(path, "/public/")
@@ -558,20 +646,28 @@ func (m *Middleware) markPasskeyVerified(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		return err
 	}
-	p.Auth.PasskeyAt = time.Now().Unix()
+	now := time.Now()
+	p.Auth.PasskeyAt = now.Unix()
 	value, err := encryptSessionUntil(m.secrets.SessionSecret(), p.UID, p.Tags, time.Unix(p.Exp, 0), p.Auth)
 	if err != nil {
 		return err
 	}
 	m.writeSessionCookie(w, value, secure)
+	m.recordSessionPasskey(r.Context(), p.Auth.SID, now)
 	return nil
 }
 
 // SetVerifiedSessionCookie writes a plain session that already counts as
-// passkey-verified. Used when the caller has just proved a passkey, or for an
-// admin switching into another account (the admin passed their own gate).
-func (m *Middleware) SetVerifiedSessionCookie(w http.ResponseWriter, userID string, tagIDs []string, secure bool) {
-	m.setSessionCookie(w, userID, tagIDs, secure, sessionAuth{PasskeyAt: time.Now().Unix()})
+// passkey-verified. Used when the caller has just proved a passkey.
+func (m *Middleware) SetVerifiedSessionCookie(w http.ResponseWriter, r *http.Request, userID string, tagIDs []string, secure bool) error {
+	return m.setSessionCookie(w, r, userID, tagIDs, secure, sessionAuth{PasskeyAt: time.Now().Unix()})
+}
+
+// SetViewAsSessionCookie is the session of an admin switching into another
+// account: it counts as passkey-verified (the admin passed their own gate)
+// and is exempt from the passkey enrolment requirement.
+func (m *Middleware) SetViewAsSessionCookie(w http.ResponseWriter, r *http.Request, userID string, tagIDs []string, secure bool) error {
+	return m.setSessionCookie(w, r, userID, tagIDs, secure, sessionAuth{PasskeyAt: time.Now().Unix(), ViewAs: true})
 }
 
 // safeNext keeps a post-verification redirect on this site.
@@ -608,15 +704,20 @@ func (m *Middleware) OpenImpersonationTicket(ticket, currentUserID string) (stri
 const passkeyStepUpWindow = 10 * time.Minute
 
 func (m *Middleware) currentAuth(r *http.Request) (sessionAuth, bool) {
+	p, ok := m.currentPayload(r)
+	return p.Auth, ok
+}
+
+func (m *Middleware) currentPayload(r *http.Request) (sessionPayload, bool) {
 	c, err := r.Cookie(sessionCookieName())
 	if err != nil {
-		return sessionAuth{}, false
+		return sessionPayload{}, false
 	}
 	p, err := decryptSessionPayload(m.secrets.SessionSecret(), c.Value)
 	if err != nil {
-		return sessionAuth{}, false
+		return sessionPayload{}, false
 	}
-	return p.Auth, true
+	return p, true
 }
 
 func within(unix int64, d time.Duration) bool {
@@ -635,4 +736,38 @@ func (m *Middleware) recentPasskeyProof(r *http.Request) bool {
 func (m *Middleware) recentLogin(r *http.Request) bool {
 	a, ok := m.currentAuth(r)
 	return ok && within(a.LoginAt, passkeyStepUpWindow)
+}
+
+// passkeyRequired reads the admin's "require a passkey for everyone" policy.
+// Off while passkeys are disabled, so turning passkeys off always lifts it.
+func (m *Middleware) passkeyRequired() bool {
+	p, ok := m.secrets.(interface {
+		PasskeyEnabled() bool
+		PasskeyRequired() bool
+	})
+	return ok && p.PasskeyEnabled() && p.PasskeyRequired()
+}
+
+// passkeyEnrolmentDue reports whether this account must add a passkey before
+// it may do anything else. An admin's "view as" session is never held here:
+// it cannot enrol a passkey for someone else.
+func (m *Middleware) passkeyEnrolmentDue(ctx context.Context, auth sessionAuth, user *entity.User) bool {
+	if user == nil || auth.ViewAs || !m.passkeyRequired() {
+		return false
+	}
+	return !m.userHasPasskey(ctx, user.ID)
+}
+
+// passkeyEnrolExempt lists what an account without the required passkey may
+// still reach: the passkey page and its enrolment calls, sign-out, sign-in
+// approval, and static assets.
+func passkeyEnrolExempt(path string) bool {
+	if passkeyGateExempt(path) {
+		return true
+	}
+	switch path {
+	case "/profile/passkeys", "/profile/passkeys/begin", "/profile/passkeys/finish":
+		return true
+	}
+	return false
 }
