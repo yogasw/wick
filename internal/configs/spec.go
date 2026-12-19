@@ -128,7 +128,7 @@ func appDefaults() []entity.Config {
 		},
 		{Key: KeySSORequired, Type: "bool", Value: "false", Description: "Require SSO for browser sessions; password and standalone passkey login are disabled and older non-SSO sessions are rejected. Configure and test an SSO provider before enabling. WICK_SSO_REQUIRED=false is the host recovery override."},
 		{Key: KeyPasskeyEnabled, Type: "bool", Value: "false", Description: "Enable WebAuthn passkey enrollment and sign-in (HTTPS or localhost). Standalone passkey sign-in is blocked when SSO is required."},
-		{Key: KeyPasskeyReverifyHours, Type: "number", Value: "24", Description: "Ask users who have a passkey to verify it again every N hours, on top of any sign-in method (password, Google, Cloudflare). Default 24; 0 turns it off. Only applies while passkeys are enabled."},
+		{Key: KeyPasskeyReverifyHours, Type: "number", Value: strconv.Itoa(DefaultPasskeyReverifyHours), Description: "Ask users who have a passkey to verify it again every N hours (1 to 8760), on top of any sign-in method (password, Google, Cloudflare). Default 24. Only applies while passkeys are enabled; turn passkeys off to stop asking."},
 		{
 			Key:         KeyAllowedOrigins,
 			Type:        "kvlist",
@@ -234,12 +234,15 @@ func generateHex32() string {
 }
 
 // MaxPasskeyReverifyHours caps the re-verification interval at one year.
-const MaxPasskeyReverifyHours = 8760
+const (
+	MaxPasskeyReverifyHours     = 8760
+	DefaultPasskeyReverifyHours = 24
+)
 
 func validateReverifyHours(value string) error {
 	n, err := strconv.Atoi(strings.TrimSpace(value))
-	if err != nil || n < 0 || n > MaxPasskeyReverifyHours {
-		return fmt.Errorf("value must be a whole number of hours between 0 and %d", MaxPasskeyReverifyHours)
+	if err != nil || n < 1 || n > MaxPasskeyReverifyHours {
+		return fmt.Errorf("value must be a whole number of hours between 1 and %d; turn passkeys off to stop asking", MaxPasskeyReverifyHours)
 	}
 	return nil
 }
