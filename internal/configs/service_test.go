@@ -205,6 +205,9 @@ func TestBrowserAuthPoliciesDefaultAndOverride(t *testing.T) {
 	if svc.SSORequired() || svc.PasskeyEnabled() {
 		t.Fatal("authentication policy changed by default")
 	}
+	if got := svc.PasskeyReverifyHours(); got != 24 {
+		t.Fatalf("default passkey re-verification = %d hours, want 24", got)
+	}
 	if err := svc.Set(ctx, KeySSORequired, "true"); err != nil {
 		t.Fatal(err)
 	}
