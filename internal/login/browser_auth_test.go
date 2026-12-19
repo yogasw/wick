@@ -17,7 +17,10 @@ type policyConfig struct {
 	mandatory bool
 	passkey   bool
 	reverify  int
+	required  bool
 }
+
+func (c policyConfig) PasskeyRequired() bool { return c.required }
 
 func (c policyConfig) SSORequired() bool                         { return c.mandatory }
 func (c policyConfig) PasskeyEnabled() bool                      { return c.passkey }
@@ -264,7 +267,7 @@ func TestPasskeyReverifyGate(t *testing.T) {
 	cfg := policyConfig{passkey: true, reverify: 24}
 	m := NewMiddleware(NewService(db, ""), cfg)
 	cookie := func(uid string, passkeyAt time.Time) *http.Cookie {
-		auth := sessionAuth{}
+		auth := sessionAuth{SID: testSessionRow(t, db, uid)}
 		if !passkeyAt.IsZero() {
 			auth.PasskeyAt = passkeyAt.Unix()
 		}
