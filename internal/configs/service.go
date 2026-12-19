@@ -745,7 +745,12 @@ func (s *Service) SSORequired() bool {
 }
 
 // PasskeyEnabled permits WebAuthn registration and optional standalone login.
-func (s *Service) PasskeyEnabled() bool { return s.Get(KeyPasskeyEnabled) == "true" }
+func (s *Service) PasskeyEnabled() bool {
+	if _, v, ok := EnvOverrideFor(KeyPasskeyEnabled); ok {
+		return v == "true"
+	}
+	return s.Get(KeyPasskeyEnabled) == "true"
+}
 
 // PasskeyRequired makes a passkey mandatory for every account (only while
 // passkeys are enabled; the env override is the host's way back in).
