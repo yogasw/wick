@@ -16,10 +16,12 @@ import (
 type policyConfig struct {
 	mandatory bool
 	passkey   bool
+	reverify  int
 }
 
 func (c policyConfig) SSORequired() bool                         { return c.mandatory }
 func (c policyConfig) PasskeyEnabled() bool                      { return c.passkey }
+func (c policyConfig) PasskeyReverifyHours() int                 { return c.reverify }
 func (c policyConfig) AppURL() string                            { return "https://wick.example.com" }
 func (c policyConfig) Set(context.Context, string, string) error { return nil }
 func (c policyConfig) SessionSecret() string                     { return "test-secret" }
@@ -244,5 +246,123 @@ func TestCloudflareSessionMismatchKeepsCookie(t *testing.T) {
 	}
 	if !wiped {
 		t.Fatal("tampered cookie kept")
+	}
+}
+
+func TestPasskeyReverifyGate(t *testing.T) {
+	db := newLoginSQLite(t)
+	owner := &entity.User{ID: "u-pk", Email: "pk@example.com", Name: "PK", Role: entity.RoleUser, Approved: true}
+	plain := &entity.User{ID: "u-plain", Email: "plain@example.com", Name: "Plain", Role: entity.RoleUser, Approved: true}
+	for _, u := range []*entity.User{owner, plain} {
+		if err := db.Create(u).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Create(&entity.Passkey{ID: "k1", UserID: owner.ID, Credential: "{}"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	cfg := policyConfig{passkey: true, reverify: 24}
+	m := NewMiddleware(NewService(db, ""), cfg)
+	cookie := func(uid string, passkeyAt time.Time) *http.Cookie {
+		auth := sessionAuth{}
+		if !passkeyAt.IsZero() {
+			auth.PasskeyAt = passkeyAt.Unix()
+		}
+		v, err := encryptSession(cfg.SessionSecret(), uid, nil, time.Hour, auth)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &http.Cookie{Name: sessionCookieName(), Value: v}
+	}
+	run := func(mw *Middleware, method, path, accept string, c *http.Cookie) (*httptest.ResponseRecorder, bool) {
+		var saw bool
+		req := httptest.NewRequest(method, "https://wick.example.com"+path, nil)
+		req.Header.Set("Accept", accept)
+		req.AddCookie(c)
+		w := httptest.NewRecorder()
+		mw.Session(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { saw = GetUser(r.Context()) != nil })).ServeHTTP(w, req)
+		return w, saw
+	}
+	html := "text/html,application/xhtml+xml"
+
+	// Never verified, owns a passkey: pages redirect to the verify screen.
+	w, saw := run(m, "GET", "/agents?x=1", html, cookie(owner.ID, time.Time{}))
+	if saw || w.Code != http.StatusSeeOther || !strings.HasPrefix(w.Header().Get("Location"), "/auth/passkey/verify?next=%2Fagents%3Fx%3D1") {
+		t.Fatalf("stale page: code=%d loc=%q saw=%v", w.Code, w.Header().Get("Location"), saw)
+	}
+	// API / fetch calls get a 401 instead of an HTML redirect.
+	if w, saw = run(m, "POST", "/api/x", "application/json", cookie(owner.ID, time.Time{})); saw || w.Code != http.StatusUnauthorized {
+		t.Fatalf("stale api: code=%d saw=%v", w.Code, saw)
+	}
+	// Verified 25h ago with a 24h window: asked again.
+	if w, _ = run(m, "GET", "/", html, cookie(owner.ID, time.Now().Add(-25*time.Hour))); w.Code != http.StatusSeeOther {
+		t.Fatalf("expired proof not re-asked: %d", w.Code)
+	}
+	// Verified 1h ago: through.
+	if _, saw = run(m, "GET", "/", html, cookie(owner.ID, time.Now().Add(-time.Hour))); !saw {
+		t.Fatal("fresh proof blocked")
+	}
+	// The verify flow itself stays reachable with the user populated.
+	if _, saw = run(m, "GET", "/auth/passkey/verify", html, cookie(owner.ID, time.Time{})); !saw {
+		t.Fatal("verify page gated")
+	}
+	// No passkey on the account: never asked.
+	if _, saw = run(m, "GET", "/", html, cookie(plain.ID, time.Time{})); !saw {
+		t.Fatal("user without passkey gated")
+	}
+	// Interval 0 or passkeys disabled: gate off.
+	for _, off := range []policyConfig{{passkey: true}, {reverify: 24}} {
+		if _, saw = run(NewMiddleware(NewService(db, ""), off), "GET", "/", html, cookie(owner.ID, time.Time{})); !saw {
+			t.Fatalf("gate active with %+v", off)
+		}
+	}
+	// Removing the last passkey lifts the gate once the cache is invalidated.
+	if err := db.Where("user_id = ?", owner.ID).Delete(&entity.Passkey{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	m.forgetPasskeyOwner(owner.ID)
+	if _, saw = run(m, "GET", "/", html, cookie(owner.ID, time.Time{})); !saw {
+		t.Fatal("gate kept after the passkey was removed")
+	}
+}
+
+func TestMarkPasskeyVerifiedKeepsBindingAndExpiry(t *testing.T) {
+	cfg := policyConfig{}
+	m := NewMiddleware(nil, cfg)
+	exp := time.Now().Add(3 * time.Hour).Truncate(time.Second)
+	auth := sessionAuth{Method: "cloudflare", AssertionHash: "h", Email: "a@example.com"}
+	v, err := encryptSessionUntil(cfg.SessionSecret(), "u1", []string{"t1"}, exp, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", "https://wick.example.com/auth/passkey/verify/finish", nil)
+	req.AddCookie(&http.Cookie{Name: sessionCookieName(), Value: v})
+	w := httptest.NewRecorder()
+	if err := m.markPasskeyVerified(w, req, true); err != nil {
+		t.Fatal(err)
+	}
+	var out sessionPayload
+	for _, c := range w.Result().Cookies() {
+		if c.Name == sessionCookieName() {
+			out, err = decryptSessionPayload(cfg.SessionSecret(), c.Value)
+		}
+	}
+	if err != nil || out.UID != "u1" || out.Exp != exp.Unix() || out.Auth.AssertionHash != "h" || out.Auth.Method != "cloudflare" || out.Auth.PasskeyAt == 0 {
+		t.Fatalf("rewritten session = %+v (err %v)", out, err)
+	}
+}
+
+func TestSafeNext(t *testing.T) {
+	for in, want := range map[string]string{
+		"/agents?x=1":       "/agents?x=1",
+		"":                  "/",
+		"//evil.example":    "/",
+		"/\\evil.example":   "/",
+		"https://evil.test": "/",
+		"/a\r\nSet-Cookie":  "/",
+	} {
+		if got := safeNext(in); got != want {
+			t.Errorf("safeNext(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
