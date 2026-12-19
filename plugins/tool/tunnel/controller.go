@@ -70,6 +70,7 @@ type providerState struct {
 	Active     bool             `json:"active"`
 	Evidence   []tunnelEvidence `json:"evidence"`
 	NextAction string           `json:"next_action,omitempty"`
+	Controls   providerControls `json:"controls"`
 }
 type child struct {
 	cmd          *exec.Cmd
@@ -91,16 +92,26 @@ type controller struct {
 	errors         map[string]string
 	updated        map[string]time.Time
 	started        map[string]bool
+	stopping       map[string]bool
+	operations     map[string]string
 	openAIRestarts openAIRestartBackoff
 	openAIEvents   tunnelEventHistory
 }
 
 func newController(dir string) *controller {
-	return &controller{dir: dir, children: map[string]*child{}, stopped: map[string]bool{}, errors: map[string]string{}, updated: map[string]time.Time{}, started: map[string]bool{}}
+	return &controller{
+		dir: dir, children: map[string]*child{}, stopped: map[string]bool{},
+		errors: map[string]string{}, updated: map[string]time.Time{}, started: map[string]bool{},
+		stopping: map[string]bool{}, operations: map[string]string{},
+	}
 }
 func (c *controller) update(s settings) {
 	c.mu.Lock()
 	old := c.cfg
+	if old == s {
+		c.mu.Unlock()
+		return
+	}
 	if !old.enabled(openAIProvider) && s.enabled(openAIProvider) {
 		c.stopped[openAIProvider] = false
 	}
@@ -118,7 +129,7 @@ func (c *controller) run() {
 	for range t.C {
 		c.pullConfig()
 		c.reconcile()
-		c.superviseOpenAI(time.Now(), systemdUnitActive)
+		c.superviseOpenAI(time.Now(), systemdUnitOwnsClient)
 	}
 }
 func (c *controller) reconcile() {
@@ -131,14 +142,18 @@ func (c *controller) reconcile() {
 		c.mu.Lock()
 		ch := c.children[p]
 		stopped := c.stopped[p]
+		operating := c.operations[p] != ""
 		c.mu.Unlock()
+		if operating {
+			continue
+		}
 		want := s.enabled(p) && s.valid(p) && !stopped
 		fp := s.fingerprint(p)
 		if ch != nil && (!want || ch.fingerprint != fp) {
 			c.stop(p)
 			ch = nil
 		}
-		if want && systemdUnitActive(p) {
+		if want && systemdUnitOwnsClient(p) {
 			if ch != nil {
 				c.stop(p)
 			}
@@ -146,23 +161,24 @@ func (c *controller) reconcile() {
 		}
 		if want && ch == nil {
 			c.mu.Lock()
-			busy := c.started[p] || c.children[p] != nil
+			busy := c.started[p] || c.children[p] != nil || c.operations[p] != ""
 			if !busy {
 				c.started[p] = true
 			}
 			c.mu.Unlock()
 			if !busy {
-				go c.launch(p, s, fp)
+				go c.launchAutomatically(p, s)
 			}
 		}
 	}
 }
-func (c *controller) launch(p string, s settings, fp [32]byte) {
-	defer func() { c.mu.Lock(); c.started[p] = false; c.mu.Unlock() }()
-	binary := managedBinary(c.dir, p)
-	if binary == "" {
-		binary, _ = safeexec.LookPath(clientName(p))
-	}
+func (c *controller) launchAutomatically(p string, s settings) {
+	defer func() {
+		c.mu.Lock()
+		delete(c.started, p)
+		c.mu.Unlock()
+	}()
+	binary, _ := providerClient(c.dir, p)
 	if binary == "" {
 		var err error
 		binary, err = installProviderClient(context.Background(), c.dir, p)
@@ -171,6 +187,11 @@ func (c *controller) launch(p string, s settings, fp [32]byte) {
 			return
 		}
 	}
+	c.launch(p, s, binary)
+}
+
+func (c *controller) launch(p string, s settings, binary string) bool {
+	fp := s.fingerprint(p)
 	ctx, cancel := context.WithCancel(context.Background())
 	var cmd *exec.Cmd
 	var clientLogs *openAIClientLogs
@@ -193,7 +214,7 @@ func (c *controller) launch(p string, s settings, fp [32]byte) {
 		if e != nil {
 			cancel()
 			c.fail(p, e.Error())
-			return
+			return false
 		}
 		ready = addr
 		cmd = cloudflareCmd(ctx, binary, s.CloudflareToken, addr)
@@ -203,7 +224,7 @@ func (c *controller) launch(p string, s settings, fp [32]byte) {
 	if e := cmd.Start(); e != nil {
 		cancel()
 		c.fail(p, "Could not start provider client: "+e.Error())
-		return
+		return false
 	}
 	ch := &child{
 		cmd: cmd, cancel: cancel, done: make(chan struct{}), ready: ready,
@@ -214,7 +235,7 @@ func (c *controller) launch(p string, s settings, fp [32]byte) {
 		c.mu.Unlock()
 		cancel()
 		_ = cmd.Wait()
-		return
+		return false
 	}
 	c.children[p] = ch
 	c.updated[p] = time.Now().UTC()
@@ -233,6 +254,7 @@ func (c *controller) launch(p string, s settings, fp [32]byte) {
 		close(ch.done)
 		c.mu.Unlock()
 	}()
+	return true
 }
 
 // A configured Wick PAT authenticates MCP requests without public OAuth discovery.
@@ -256,7 +278,10 @@ func (c *controller) fail(p, msg string) {
 func (c *controller) stop(p string) {
 	c.mu.Lock()
 	ch := c.children[p]
-	delete(c.children, p)
+	if ch != nil {
+		delete(c.children, p)
+		c.stopping[p] = true
+	}
 	c.mu.Unlock()
 	if ch == nil {
 		return
@@ -268,6 +293,10 @@ func (c *controller) stop(p string) {
 		_ = ch.cmd.Process.Kill()
 		<-ch.done
 	}
+	c.mu.Lock()
+	delete(c.stopping, p)
+	c.updated[p] = time.Now().UTC()
+	c.mu.Unlock()
 }
 func openAIHealthURL(file string) (string, bool) {
 	b, e := os.ReadFile(file)
@@ -338,7 +367,7 @@ func systemdAvailable() bool {
 // the plugin's own (daemon) environment, secrets included, is not handed on.
 func systemctlEnv() []string { return []string{"PATH=" + os.Getenv("PATH")} }
 
-func systemdUnitActive(provider string) bool {
+func systemdUnitOwnsClient(provider string) bool {
 	if runtime.GOOS != "linux" {
 		return false
 	}
@@ -355,7 +384,15 @@ func systemdUnitActive(provider string) bool {
 	cmd := safeexec.CommandContext(ctx, bin, "show", "--property=ActiveState", "--value", unit)
 	cmd.Env = systemctlEnv()
 	out, e := cmd.Output()
-	return e == nil && strings.TrimSpace(string(out)) == "active"
+	if e != nil {
+		return false
+	}
+	switch strings.TrimSpace(string(out)) {
+	case "active", "activating", "deactivating", "reloading", "refreshing":
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *controller) pullConfig() {

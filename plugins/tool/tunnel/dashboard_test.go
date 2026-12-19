@@ -47,7 +47,7 @@ func TestDashboardInitialValues(t *testing.T) {
 			t.Fatal("secret leaked")
 		}
 	}
-	for _, visible := range []string{"tunnel_example", "Running · polling unverified", "OAuth discovery disabled", "/manager/tools/tunnel"} {
+	for _, visible := range []string{"tunnel_example", "Running · polling unverified", "OAuth discovery disabled", "/manager/tools/tunnel", "run...ret", "pat...ret", "clo...ret"} {
 		if !strings.Contains(b.String(), visible) {
 			t.Errorf("missing initial dashboard value %q", visible)
 		}

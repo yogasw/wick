@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/a-h/templ"
+	"github.com/yogasw/wick/internal/enc"
 	"github.com/yogasw/wick/pkg/safeexec"
 	"github.com/yogasw/wick/pkg/tool"
 )
@@ -18,6 +19,9 @@ import (
 type dashboardConfig struct {
 	TunnelID           string `json:"tunnel_id"`
 	AuthMode           string `json:"auth_mode"`
+	RuntimeKey         string `json:"runtime_key"`
+	WickToken          string `json:"wick_token"`
+	CloudflareToken    string `json:"cloudflare_token"`
 	RuntimeKeySet      bool   `json:"runtime_key_set"`
 	CloudflareTokenSet bool   `json:"cloudflare_token_set"`
 }
@@ -26,6 +30,9 @@ func publicConfig(s settings) dashboardConfig {
 	d := dashboardConfig{
 		TunnelID:           strings.TrimSpace(s.TunnelID),
 		AuthMode:           "OAuth discovery",
+		RuntimeKey:         enc.PreviewCredential(s.RuntimeKey).Text(),
+		WickToken:          enc.PreviewCredential(s.WickToken).Text(),
+		CloudflareToken:    enc.PreviewCredential(s.CloudflareToken).Text(),
 		RuntimeKeySet:      strings.TrimSpace(s.RuntimeKey) != "",
 		CloudflareTokenSet: strings.TrimSpace(s.CloudflareToken) != "",
 	}
@@ -69,16 +76,24 @@ var dashboardTemplate = template.Must(template.New("tunnel").Parse(`<main id="tu
 {{if eq .Provider "openai-mcp"}}
 <div><dt class="text-xs opacity-60">Tunnel ID</dt><dd data-config="tunnel_id" class="font-mono break-all">{{if $.Config.TunnelID}}{{$.Config.TunnelID}}{{else}}Not configured{{end}}</dd></div>
 <div><dt class="text-xs opacity-60">Authentication</dt><dd data-config="auth_mode">{{$.Config.AuthMode}}</dd></div>
-<div><dt class="text-xs opacity-60">Runtime API key</dt><dd data-config="runtime_key_set">{{if $.Config.RuntimeKeySet}}Stored{{else}}Not configured{{end}}</dd></div>
+<div><dt class="text-xs opacity-60">Runtime API key</dt><dd data-config="runtime_key" class="break-all">{{$.Config.RuntimeKey}}</dd></div>
+<div><dt class="text-xs opacity-60">Wick PAT</dt><dd data-config="wick_token" class="break-all">{{$.Config.WickToken}}</dd></div>
 {{else}}
-<div><dt class="text-xs opacity-60">Tunnel token</dt><dd data-config="cloudflare_token_set">{{if $.Config.CloudflareTokenSet}}Stored{{else}}Not configured{{end}}</dd></div>
+<div><dt class="text-xs opacity-60">Tunnel token</dt><dd data-config="cloudflare_token" class="break-all">{{$.Config.CloudflareToken}}</dd></div>
 {{end}}
 <div><dt class="text-xs opacity-60">Client binary</dt><dd data-source>{{.Source}}</dd></div>
 </dl>
-<div class="flex flex-wrap gap-2 border-t border-white-300 dark:border-navy-600 pt-3">
-<button type="button" data-action="start" data-provider="{{.Provider}}" class="rounded-lg border px-3 py-2 text-sm" {{if or (not .Enabled) .External .Active}}disabled{{end}}>Start</button>
-<button type="button" data-action="stop" data-provider="{{.Provider}}" class="rounded-lg border px-3 py-2 text-sm" {{if or (not .Enabled) .External (not .Active)}}disabled{{end}}>Stop</button>
-<button type="button" data-action="install" data-provider="{{.Provider}}" class="rounded-lg border px-3 py-2 text-sm">Install / update client</button>
+<div data-controls class="space-y-2 border-t border-white-300 dark:border-navy-600 pt-3">
+<div class="flex flex-wrap items-center justify-between gap-2">
+<div class="flex flex-wrap gap-2">
+<button type="button" data-action="start" class="rounded-lg border px-3 py-2 text-sm font-medium disabled:opacity-50" {{if not .Controls.Start}}hidden disabled{{end}}>Start</button>
+<button type="button" data-action="stop" class="rounded-lg border px-3 py-2 text-sm font-medium disabled:opacity-50" {{if not .Controls.Stop}}hidden disabled{{end}}>Stop</button>
+<button type="button" data-action="restart" class="rounded-lg border px-3 py-2 text-sm font-medium disabled:opacity-50" {{if not .Controls.Restart}}hidden disabled{{end}}>Restart</button>
+</div>
+<button type="button" data-action="install" class="px-2 py-2 text-sm underline opacity-80 disabled:opacity-50" {{if not .Controls.InstallLabel}}hidden disabled{{end}}>{{.Controls.InstallLabel}}</button>
+</div>
+<p data-progress role="status" class="text-sm" {{if not .Controls.Pending}}hidden{{end}}>{{.Controls.Pending}}</p>
+<p data-feedback role="status" class="text-sm" hidden></p>
 </div>
 </article>
 {{end}}
@@ -91,9 +106,8 @@ var dashboardTemplate = template.Must(template.New("tunnel").Parse(`<main id="tu
 {{range .Events}}<li><time datetime="{{.Time}}" class="text-xs opacity-60">{{.Time}}</time> · {{.Label}}{{if .HTTPStatus}} · HTTP {{.HTTPStatus}}{{end}}{{if .RetryMS}} · Retry delay {{.RetryMS}} ms{{end}}</li>{{end}}
 </ul>
 </details>
-<p id="message" role="status" class="text-sm"></p>
 <details id="catalog-panel" class="rounded-xl border border-white-300 dark:border-navy-600 p-4"><summary class="cursor-pointer font-medium">Wick connector catalog</summary><p class="mt-2 text-xs opacity-70">Connector catalog is independent of tunnel connectivity.</p><div id="catalog" class="mt-2 text-sm">Open to load connectors.</div></details>
-</main><script src="/tools/tunnel/static/tunnel.js?v=2" defer></script>`))
+</main><script src="/tools/tunnel/static/tunnel.js?v=3" defer></script>`))
 
 func page(c *tool.Ctx) {
 	u, _ := c.User()
@@ -101,6 +115,7 @@ func page(c *tool.Ctx) {
 		c.W.WriteHeader(403)
 		return
 	}
+	c.W.Header().Set("Cache-Control", "no-store")
 	s := cfg(c)
 	tunnelController.update(s)
 	data := dashboard(s)
@@ -115,6 +130,7 @@ func status(c *tool.Ctx) {
 		c.JSON(403, map[string]string{"error": "admin access required"})
 		return
 	}
+	c.W.Header().Set("Cache-Control", "no-store")
 	s := cfg(c)
 	tunnelController.update(s)
 	c.JSON(200, dashboard(s))
@@ -126,43 +142,22 @@ func action(c *tool.Ctx) {
 		c.JSON(403, map[string]string{"error": "admin access required"})
 		return
 	}
-	s := cfg(c)
-	tunnelController.update(s)
 	p, a := c.PathValue("provider"), c.PathValue("action")
 	if p != openAIProvider && p != "cloudflare" {
 		c.JSON(404, map[string]string{"error": "unknown provider"})
 		return
 	}
-	switch a {
-	case "start":
-		if !s.enabled(p) || !s.valid(p) {
-			c.JSON(400, map[string]string{"error": "save valid settings and enable this provider first"})
-			return
-		}
-		tunnelController.mu.Lock()
-		tunnelController.stopped[p] = false
-		tunnelController.mu.Unlock()
-		tunnelController.reconcile()
-	case "stop":
-		tunnelController.reconcileMu.Lock()
-		tunnelController.mu.Lock()
-		tunnelController.stopped[p] = true
-		tunnelController.mu.Unlock()
-		tunnelController.stop(p)
-		tunnelController.reconcileMu.Unlock()
-	case "install":
-		binary, e := installProviderClient(c.R.Context(), tunnelController.dir, p)
-		if e != nil {
-			c.JSON(502, map[string]string{"error": e.Error()})
-			return
-		}
-		c.JSON(200, map[string]string{"binary": binary})
-		return
-	default:
-		c.JSON(404, map[string]string{"error": "unknown action"})
+	tunnelController.update(cfg(c))
+	binary, code, err := tunnelController.runProviderAction(c.R.Context(), p, a, systemdUnitOwnsClient)
+	if err != nil {
+		c.JSON(code, map[string]string{"error": err.Error()})
 		return
 	}
-	c.JSON(200, map[string]bool{"ok": true})
+	if binary != "" {
+		c.JSON(code, map[string]string{"binary": binary})
+		return
+	}
+	c.JSON(code, map[string]bool{"ok": true})
 }
 func sameOrigin(r *http.Request) bool {
 	o := r.Header.Get("Origin")
@@ -192,11 +187,16 @@ func urlParse(s string) (string, error) {
 	return u.Scheme + "://" + u.Host, nil
 }
 func providerClientSource(dir, p string) string {
-	if managedBinary(dir, p) != "" {
-		return "managed"
+	_, source := providerClient(dir, p)
+	return source
+}
+
+func providerClient(dir, p string) (string, string) {
+	if binary := managedBinary(dir, p); binary != "" {
+		return binary, "managed"
 	}
-	if _, e := safeexec.LookPath(clientName(p)); e == nil {
-		return "PATH"
+	if binary, e := safeexec.LookPath(clientName(p)); e == nil {
+		return binary, "PATH"
 	}
-	return "unavailable"
+	return "", "unavailable"
 }

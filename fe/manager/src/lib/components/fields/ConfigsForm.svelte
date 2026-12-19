@@ -196,7 +196,7 @@
         {:else if field.required}
           <span class="text-[10px] font-semibold text-neg-400">*</span>
         {/if}
-        {#if field.is_secret && savedHasValue[field.key]}
+        {#if field.is_secret && savedHasValue[field.key] && !field.secret_preview}
           <span class="rounded-full bg-pos-100 px-1.5 py-0.5 text-[10px] font-semibold text-pos-400">stored</span>
         {/if}
         {#if canReset(field)}
@@ -226,6 +226,12 @@
         onChange={(v) => onFieldChange(field, v)}
         onSetFields={setFields}
       />
+      {#if canConfigure && field.is_secret && field.secret_preview}
+        <p class="mt-1 break-all text-xs text-black-800 dark:text-black-600">
+          {field.secret_preview.status}
+          {#if field.secret_preview.mask} · <span class="font-mono">{field.secret_preview.mask}</span>{/if}
+        </p>
+      {/if}
       {#if confirmReset[field.key] && canReset(field)}
         <div class="mt-2 flex items-center gap-2 rounded-md border border-neg-400 bg-neg-100 px-2.5 py-2 text-xs text-black-900 dark:border-neg-400/60 dark:bg-neg-400/10 dark:text-white-100">
           <span class="flex-1">Remove the stored <b class="font-mono">{field.key}</b>? Operations that use it will fail until it is set again.</span>

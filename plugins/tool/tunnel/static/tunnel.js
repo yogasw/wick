@@ -4,8 +4,15 @@
   root.dataset.initialized = 'true';
   const $ = selector => root.querySelector(selector);
   const base = '/tools/tunnel';
-  const message = text => { $('#message').textContent = text; };
-  let busy = false, refreshing = false, catalogLoaded = false;
+  const cards = new Map([...root.querySelectorAll('[data-card]')].map(card => [card.dataset.card, card]));
+  const pending = new Map();
+  const actionMessages = {
+    start: ['Starting client…', 'Client process started.'],
+    stop: ['Stopping client…', 'Client process stopped.'],
+    restart: ['Restarting client…', 'Client process restarted.'],
+    install: ['Downloading client…', 'Client binary is ready.'],
+  };
+  let refreshing, statusUnavailable = false, catalogLoaded = false;
   let checkedAt = $('#refresh-state').dataset.checkedAt;
   async function request(path, options = {}) {
     const response = await fetch(path, {credentials: 'same-origin', ...options});
@@ -19,7 +26,7 @@
   function render(data) {
     $('#runtime').textContent = 'Host ' + data.host + ' · Wick managed clients';
     for (const p of data.providers || []) {
-      const card = [...root.querySelectorAll('[data-card]')].find(c => c.dataset.card === p.provider);
+      const card = cards.get(p.provider);
       if (!card) continue;
       card.querySelector('[data-enabled]').textContent = p.enabled ? 'Enabled' : 'Disabled';
       const badge = card.querySelector('[data-state]');
@@ -34,19 +41,37 @@
       next.hidden = !p.next_action;
       card.querySelector('[data-evidence]').replaceChildren(...p.evidence.map(evidenceRow));
       card.querySelector('[data-source]').textContent = p.binary_source || 'unavailable';
-      card.querySelector('[data-action="start"]').disabled = busy || !p.enabled || !!p.external || p.active;
-      card.querySelector('[data-action="stop"]').disabled = busy || !p.enabled || !!p.external || !p.active;
-      card.querySelector('[data-action="install"]').disabled = busy;
+      renderControls(card, p.controls);
     }
     for (const field of root.querySelectorAll('[data-config]')) {
       const value = data.config?.[field.dataset.config];
-      field.textContent = typeof value === 'boolean' ? (value ? 'Stored' : 'Not configured') : (value || 'Not configured');
+      field.textContent = value || 'Not configured';
     }
     const events = data.events || [];
     $('#events').replaceChildren(...events.map(eventRow));
     $('#events-empty').hidden = events.length > 0;
     checkedAt = data.checked_at;
     $('#refresh-state').textContent = 'Last checked ' + checkedAt;
+  }
+  function renderControls(card, controls) {
+    card.dataset.serverProgress = controls.pending || '';
+    for (const button of card.querySelectorAll('[data-action]')) {
+      const action = button.dataset.action;
+      button.hidden = action === 'install' ? !controls.install_label : !controls[action];
+      if (action === 'install') button.textContent = controls.install_label || '';
+    }
+    updateControls(card);
+  }
+  function setNote(node, text) {
+    if (node.textContent !== text) node.textContent = text;
+    node.hidden = !text;
+  }
+  function updateControls(card) {
+    const progress = pending.get(card) || card.dataset.serverProgress || '';
+    setNote(card.querySelector('[data-progress]'), progress);
+    for (const button of card.querySelectorAll('[data-action]')) {
+      button.disabled = button.hidden || !!progress || statusUnavailable;
+    }
   }
   function evidenceRow(item) {
     const row = document.createElement('div');
@@ -70,29 +95,50 @@
     row.append(time, ' · ' + parts.join(' · '));
     return row;
   }
-  async function refresh() {
-    if (refreshing || !root.isConnected) return;
-    refreshing = true;
-    try { render(await request(base + '/api/status', {cache:'no-store'})); }
+  async function refreshStatus() {
+    try {
+      const data = await request(base + '/api/status', {cache: 'no-store'});
+      statusUnavailable = false;
+      render(data);
+    }
     catch {
+      statusUnavailable = true;
+      for (const card of cards.values()) updateControls(card);
       for (const badge of root.querySelectorAll('[data-state]')) badge.classList.remove('text-green-600');
       $('#refresh-state').textContent = 'Refresh failed · Last checked ' + checkedAt;
     }
-    finally { refreshing = false; }
+  }
+  function refresh() {
+    if (!root.isConnected) return;
+    refreshing ??= refreshStatus().finally(() => { refreshing = undefined; });
+    return refreshing;
   }
   root.addEventListener('click', async event => {
     const button = event.target.closest('[data-action]');
-    if (!button || busy || button.disabled) return;
-    busy = true;
-    for (const b of root.querySelectorAll('[data-action]')) b.disabled = true;
-    message('Working…');
+    if (!button || button.disabled || button.hidden) return;
+    const card = button.closest('[data-card]');
+    const action = button.dataset.action;
+    if (!card || pending.has(card) || !actionMessages[action]) return;
+    const [progress, success] = actionMessages[action];
+    const feedback = card.querySelector('[data-feedback]');
+    pending.set(card, progress);
+    setNote(feedback, '');
+    updateControls(card);
     try {
-      await request(base + '/api/action/' + encodeURIComponent(button.dataset.provider) + '/' + encodeURIComponent(button.dataset.action), {
-        method:'POST', headers:{'X-Requested-With':'fetch'}
+      await request(base + '/api/action/' + encodeURIComponent(card.dataset.card) + '/' + encodeURIComponent(action), {
+        method: 'POST', headers: {'X-Requested-With': 'fetch'}
       });
-      message(button.dataset.action === 'install' ? 'Client installed.' : 'Action sent.');
-    } catch (error) { message(error.message); }
-    finally { busy = false; await refresh(); }
+      setNote(feedback, success);
+    } catch (error) {
+      setNote(feedback, error.message);
+    } finally {
+      // A status request that began during the operation may still show its
+      // previous state. Wait for a fresh snapshot before unlocking this card.
+      await refreshing;
+      await refresh();
+      pending.delete(card);
+      updateControls(card);
+    }
   });
   $('#catalog-panel').addEventListener('toggle', async event => {
     if (!event.target.open || catalogLoaded) return;

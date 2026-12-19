@@ -66,6 +66,16 @@ describe("ConfigsForm", () => {
     expect(screen.getByText("stored")).toBeTruthy();
   });
 
+  it("shows an authorized secret preview outside the empty edit field", () => {
+    const { container } = render(ConfigsForm, {
+      fields: [field({ key: "openai_runtime_key", is_secret: true, has_value: true, secret_preview: { status: "Stored", mask: "sk-...LgA" } })],
+      canConfigure: true,
+      save: vi.fn(),
+    });
+    expect(screen.getByText("sk-...LgA")).toBeTruthy();
+    expect(container.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("");
+  });
+
   it("hides a field whose visible_when predicate is unmet", () => {
     render(ConfigsForm, {
       connectorKey: "slack",

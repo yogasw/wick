@@ -60,9 +60,18 @@ func (c *controller) providerStatus(p string, s settings) providerState {
 	x := providerState{Provider: p, Enabled: s.enabled(p), State: "stopped", Label: "Stopped", Source: providerClientSource(c.dir, p)}
 	c.mu.Lock()
 	ch, problem, stopped, updated := c.children[p], c.errors[p], c.stopped[p], c.updated[p]
+	operation := c.operations[p]
+	if operation == "" && c.started[p] {
+		operation = "start"
+	}
+	if operation == "" && c.stopping[p] {
+		operation = "stop"
+	}
 	c.mu.Unlock()
 	x.Updated = updated
 	x.Active = ch != nil
+	x.External = systemdUnitOwnsClient(p)
+	x.Controls = controlsForProvider(s, p, x.Source, operation, x.Active, x.External)
 	if p == openAIProvider {
 		x.Evidence = []tunnelEvidence{
 			{"Client process", "Stopped"},
@@ -75,29 +84,32 @@ func (c *controller) providerStatus(p string, s settings) providerState {
 		}
 	} else {
 		x.Evidence = []tunnelEvidence{
+			{"Client process", "Stopped"},
 			{"Local readiness", "Not checked"},
 			{"Cloudflare token authentication", "Unknown"},
 		}
 	}
 
 	switch {
+	case x.External:
+		x.State, x.Label = "supervised", "Managed by systemd"
+		x.Detail = "Systemd controls this provider service."
+		x.NextAction = "Manage the client and check its logs through systemd."
+		x.setEvidence("Client process", "Managed by systemd")
+	case operation == "start" || operation == "stop" || operation == "restart":
+		x.State, x.Label = "transition", x.Controls.Pending
+		x.setEvidence("Client process", x.Controls.Pending)
 	case !x.Enabled:
 		x.Label = "Disabled"
 		x.NextAction = "Enable and save the provider in Settings to start it."
-	case systemdUnitActive(p):
-		x.State, x.Label, x.External = "supervised", "Managed by systemd", true
-		x.Detail = "The external service is active. Wick does not monitor its client health here."
-		x.NextAction = "Check liveness and logs with the external service."
-		x.setEvidence("Client process", "Systemd reports an active service")
 	case !s.valid(p):
 		x.State, x.Label = "attention", "Settings incomplete"
 		x.NextAction = "Complete the provider settings and save them before starting."
-	case stopped:
-		x.NextAction = "Select Start to resume the provider."
 	case ch != nil && p == openAIProvider:
 		x.setEvidence("Client process", "Running under Wick")
 		x.applyOpenAIHealth(ch.ready, time.Now())
 	case ch != nil:
+		x.setEvidence("Client process", "Running under Wick")
 		x.State, x.Label = "connecting", "Readiness unverified"
 		x.NextAction = "Check the Cloudflare client and its service logs."
 		ready := cloudflareReadiness(context.Background(), ch.ready)
@@ -106,12 +118,17 @@ func (c *controller) providerStatus(p string, s settings) providerState {
 			x.State, x.Label = "connected", "Cloudflare readiness passed"
 			x.NextAction = "Test the public hostname if you use the Cloudflare route."
 		}
+	case x.Source == "unavailable":
+		x.State, x.Label = "attention", "Client unavailable"
+		x.NextAction = "Install the provider client or make a compatible binary available on PATH."
+	case stopped:
+		x.NextAction = "Select Start to resume the provider."
 	case problem != "":
 		x.State, x.Label = "attention", "Client start or exit error"
 		x.Detail = "The provider did not stay running."
 		x.NextAction = "Check the installed client and its diagnostic events."
 	default:
-		x.Label = "Waiting to start"
+		x.NextAction = "Select Start to start the provider."
 	}
 	return x
 }

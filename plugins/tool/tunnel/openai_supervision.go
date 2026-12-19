@@ -57,7 +57,8 @@ func (c *controller) managedOpenAIChild() *child {
 	defer c.mu.Unlock()
 
 	ch := c.children[openAIProvider]
-	if ch == nil || c.stopped[openAIProvider] || !c.cfg.enabled(openAIProvider) || ch.fingerprint != c.cfg.fingerprint(openAIProvider) {
+	if ch == nil || c.stopped[openAIProvider] || c.operations[openAIProvider] != "" ||
+		!c.cfg.enabled(openAIProvider) || ch.fingerprint != c.cfg.fingerprint(openAIProvider) {
 		return nil
 	}
 	return ch
