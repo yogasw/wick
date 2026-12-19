@@ -256,6 +256,33 @@ private keys or biometric data. Standalone passkey login is available only
 when SSO is optional. Require-SSO mode is not a passkey second-factor
 mode. Changing the hostname can require registering new credentials.
 
+**Require passkey for everyone** (`passkey_required`, off by default) sends
+every account without a passkey to Profile → Passkeys until it adds one.
+It applies only while passkeys are enabled, and Wick refuses to switch it
+on until the admin doing so owns a passkey. `WICK_PASSKEY_REQUIRED=false`
+is the host recovery override.
+
+#### Devices and approving a new browser
+
+Every sign-in is recorded as a device. **Profile → Devices** lists the
+browsers signed in to your account (browser and OS, IP, sign-in method,
+last activity, last passkey check) with **Sign out** per device and
+**Sign out all other devices**. A sign-out takes effect within about 30
+seconds. Cookies issued before device tracking existed are not accepted,
+so everyone signs in once after the upgrade.
+
+A browser that must verify a passkey it does not hold (the passkey lives on
+your laptop, you are on a new PC) can choose **Approve from a signed-in
+device**. It shows a two-digit number; on a signed-in device open
+Profile → Devices, pick the same number and confirm with your passkey.
+A wrong number refuses the request and signs that browser out. Requests
+expire after two minutes and are used once. New sign-ins and waiting
+requests put a badge on the account menu and on Devices.
+
+Admins can **Sign out devices** or **Reset passkeys** for any user from
+Admin → Users. Reset removes every passkey and signs the user out, so a
+person who lost their passkey can sign in again and register a new one.
+
 
 ### Profile and personal settings
 
