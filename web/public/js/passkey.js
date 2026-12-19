@@ -17,6 +17,12 @@
    if (registration && nameInput && nameInput.value.trim()) query = "?name=" + encodeURIComponent(nameInput.value.trim());
    const request = async (suffix, body) => {
     const response = await fetch(base + suffix + (suffix === "finish" ? query : ""), {method:"POST", credentials:"same-origin", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+    if (response.status === 428) {
+     if (response.headers.get("X-Wick-Reauth")) throw new Error("For safety, sign out and sign in again, then add your first passkey within 10 minutes.");
+     // Adding a passkey when you already own one needs a fresh proof.
+     window.location.assign("/auth/passkey/verify?next=" + encodeURIComponent(window.location.pathname));
+     throw new Error("Confirm with an existing passkey first.");
+    }
     if (!response.ok) throw new Error(await response.text());
     return response.json();
    };
