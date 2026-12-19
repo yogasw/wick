@@ -41,17 +41,20 @@ templ ProfileLayout(title string, active ProfileTabKey, user *entity.User) {
 			</div>
 		</nav>
 		<div class="mx-auto flex w-full max-w-container flex-col lg:flex-row">
-			<aside class="hidden border-white-300 dark:border-navy-600 px-4 lg:block lg:w-56 lg:shrink-0 lg:border-r lg:py-8">
-				@profileNavigation(active)
+			<aside class="hidden px-4 py-8 lg:block lg:w-56 lg:shrink-0">
+				<div class="sticky top-16 self-start">
+					@profileNavigation(active)
+				</div>
 			</aside>
-			<div class="border-b border-white-300 dark:border-navy-600 px-4 py-3 lg:hidden">
-				<details class="rounded-lg border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700">
-					<summary class="cursor-pointer px-4 py-3 text-sm font-semibold text-black-900 dark:text-white-100">{ profileSectionLabel(active) }</summary>
-					<div class="border-t border-white-300 dark:border-navy-600 p-3">
-						@profileNavigation(active)
-					</div>
-				</details>
-			</div>
+			// Small screens: one scrollable row of pills instead of a
+			// collapsed dropdown, so the current section is always visible.
+			<nav aria-label="Profile settings" class="min-w-0 border-b border-white-300 dark:border-navy-600 px-4 py-3 lg:hidden">
+				<div class="flex gap-1 overflow-x-auto whitespace-nowrap">
+					for _, item := range profileNavItems() {
+						@profileTab(item.href, item.label, active == item.key)
+					}
+				</div>
+			</nav>
 			<div class="min-w-0 flex-1">
 				{ children... }
 			</div>
@@ -59,49 +62,56 @@ templ ProfileLayout(title string, active ProfileTabKey, user *entity.User) {
 	}
 }
 
-func profileSectionLabel(active ProfileTabKey) string {
-	switch active {
-	case ProfileTabSecurity:
-		return "Security"
-	case ProfileTabAppearance:
-		return "Appearance"
-	case ProfileTabNotifications:
-		return "Notifications"
-	case ProfileTabTokens:
-		return "Access Tokens"
-	case ProfileTabConnections:
-		return "Connected Apps"
-	case ProfileTabMCP:
-		return "MCP"
-	case ProfileTabAgents:
-		return "Agents"
-	default:
-		return "Profile"
+type profileNavItem struct {
+	key   ProfileTabKey
+	href  string
+	label string
+	group string
+}
+
+// profileNavItems is the single list both navigations render from.
+func profileNavItems() []profileNavItem {
+	return []profileNavItem{
+		{ProfileTabAccount, "/profile", "Profile", "Account"},
+		{ProfileTabSecurity, "/profile?section=security", "Security", "Account"},
+		{ProfileTabAppearance, "/profile?section=appearance", "Appearance", "Account"},
+		{ProfileTabNotifications, "/profile?section=notifications", "Notifications", "Account"},
+		{ProfileTabTokens, "/profile/tokens", "Access Tokens", "Access & tools"},
+		{ProfileTabConnections, "/profile/connections", "Connected Apps", "Access & tools"},
+		{ProfileTabMCP, "/profile/mcp", "MCP", "Access & tools"},
+		{ProfileTabAgents, "/tools/agents", "Agents", "Access & tools"},
 	}
 }
 
+type profileNavGroup struct {
+	title string
+	items []profileNavItem
+}
+
+func profileNavGroups() []profileNavGroup {
+	var out []profileNavGroup
+	for _, item := range profileNavItems() {
+		if len(out) == 0 || out[len(out)-1].title != item.group {
+			out = append(out, profileNavGroup{title: item.group})
+		}
+		out[len(out)-1].items = append(out[len(out)-1].items, item)
+	}
+	return out
+}
+
+// profileNavigation is the desktop sidebar: always a vertical list. It used
+// to switch direction with lg:flex-col, which fell back to wrapped rows
+// whenever the served stylesheet lacked that class.
 templ profileNavigation(active ProfileTabKey) {
-	<nav aria-label="Profile settings" class="flex flex-col gap-3">
-		<div class="flex flex-wrap gap-1 lg:flex-col">
-			@profileTab("/profile", "Profile", active == ProfileTabAccount)
-		</div>
-		<div>
-			<p class="px-3 pb-2 text-xs font-medium text-black-700 dark:text-black-600">Settings</p>
-			<div class="flex flex-wrap gap-1 lg:flex-col">
-				@profileTab("/profile?section=security", "Security", active == ProfileTabSecurity)
-				@profileTab("/profile?section=appearance", "Appearance", active == ProfileTabAppearance)
-				@profileTab("/profile?section=notifications", "Notifications", active == ProfileTabNotifications)
+	<nav aria-label="Profile settings" class="flex flex-col gap-5">
+		for _, group := range profileNavGroups() {
+			<div class="flex flex-col gap-0.5">
+				<p class="px-3 pb-1 text-xs font-semibold uppercase tracking-wide text-black-700 dark:text-black-600">{ group.title }</p>
+				for _, item := range group.items {
+					@profileTab(item.href, item.label, active == item.key)
+				}
 			</div>
-		</div>
-		<div class="border-t border-white-300 dark:border-navy-600 pt-3">
-			<p class="px-3 pb-2 text-xs font-medium text-black-700 dark:text-black-600">Access &amp; tools</p>
-			<div class="flex flex-wrap gap-1 lg:flex-col">
-				@profileTab("/profile/tokens", "Access Tokens", active == ProfileTabTokens)
-				@profileTab("/profile/connections", "Connected Apps", active == ProfileTabConnections)
-				@profileTab("/profile/mcp", "MCP", active == ProfileTabMCP)
-				@profileTab("/tools/agents", "Agents", active == ProfileTabAgents)
-			</div>
-		</div>
+		}
 	</nav>
 }
 
@@ -112,7 +122,7 @@ templ profileTab(href string, label string, active bool) {
 			aria-current="page"
 		}
 		class={
-			"rounded-lg px-3 py-2 text-sm font-medium transition-colors",
+			"block shrink-0 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
 			templ.KV("bg-white-300 dark:bg-navy-600 text-black-900 dark:text-white-100", active),
 			templ.KV("text-black-800 dark:text-black-600 hover:bg-white-200 dark:hover:bg-navy-700", !active),
 		}
