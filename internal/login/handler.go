@@ -131,6 +131,7 @@ func (h *Handler) Register(mux *http.ServeMux, sessionMidd *Middleware) {
 	mux.Handle("GET /auth/login-google", http.HandlerFunc(h.loginGoogle))
 	mux.Handle("POST /auth/login-cloudflare", http.HandlerFunc(h.loginCloudflare))
 	h.registerPasskeyRoutes(mux, sessionMidd)
+	h.registerDeviceRoutes(mux, sessionMidd)
 	mux.Handle("GET /auth/callback", http.HandlerFunc(h.callback))
 	mux.Handle("POST /auth/login-password", http.HandlerFunc(h.loginPassword))
 	mux.Handle("POST /auth/logout", http.HandlerFunc(h.logout))
@@ -204,7 +205,10 @@ func (h *Handler) loginPassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tagIDs := h.svc.GetUserFilterTagIDs(r.Context(), user.ID)
-	h.midd.SetSessionCookie(w, user.ID, tagIDs, h.secureCookie())
+	if err := h.midd.SetSessionCookie(w, r, user.ID, tagIDs, h.secureCookie()); err != nil {
+		h.renderLogin(w, r, "Could not start your session. Please try again.")
+		return
+	}
 	h.svc.RecordLogin(r.Context(), user.ID)
 	h.syncThemeCookie(w, user)
 
@@ -277,7 +281,10 @@ func (h *Handler) completeSSO(w http.ResponseWriter, r *http.Request, provider, 
 
 func (h *Handler) finishSSOLogin(w http.ResponseWriter, r *http.Request, user *entity.User) {
 	tagIDs := h.svc.GetUserFilterTagIDs(r.Context(), user.ID)
-	h.midd.SetSSOSessionCookie(w, user.ID, tagIDs, h.secureCookie())
+	if err := h.midd.SetSSOSessionCookie(w, r, user.ID, tagIDs, h.secureCookie()); err != nil {
+		h.renderLogin(w, r, "Could not start your session. Please try again.")
+		return
+	}
 	h.svc.RecordLogin(r.Context(), user.ID)
 	h.syncThemeCookie(w, user)
 	if !user.Approved {
@@ -304,7 +311,7 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cross-site request refused", http.StatusForbidden)
 		return
 	}
-	h.midd.ClearSessionCookie(w)
+	h.midd.EndSession(w, r)
 	if r.Header.Get("Cf-Access-Jwt-Assertion") != "" {
 		http.Redirect(w, r, "/cdn-cgi/access/logout", http.StatusSeeOther)
 		return
