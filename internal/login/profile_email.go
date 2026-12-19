@@ -86,7 +86,7 @@ func (h *Handler) changeProfileEmail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "authentication required", http.StatusForbidden)
 		return
 	}
-	opts := h.profileOptions(ui.ProfileTabAccount)
+	opts := h.profileOptions(r, ui.ProfileTabAccount)
 	opts.EditEmail = true
 	showError := func(message string) {
 		opts.EmailError = message
