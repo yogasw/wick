@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 )
@@ -57,7 +56,10 @@ func (c *controller) states(s settings) []providerState {
 }
 
 func (c *controller) providerStatus(p string, s settings) providerState {
-	x := providerState{Provider: p, Enabled: s.enabled(p), State: "stopped", Label: "Stopped", Source: providerClientSource(c.dir, p)}
+	x := providerState{
+		Provider: p, Name: providerName(p), Enabled: s.enabled(p), State: "stopped", Label: "Stopped",
+		Source: providerClientSource(c.dir, p), Settings: providerSettings(p, s),
+	}
 	c.mu.Lock()
 	ch, problem, stopped, updated := c.children[p], c.errors[p], c.stopped[p], c.updated[p]
 	operation := c.operations[p]
@@ -80,8 +82,8 @@ func (c *controller) providerStatus(p string, s settings) providerState {
 			{"OpenAI polling", "Not observed"},
 			{"OpenAI runtime authentication", "Unknown"},
 			{"ChatGPT MCP round trip", "Unverified"},
-			{"Cloudflare in this path", cloudflareRoute(s.MCPURL)},
 		}
+		x.Events = c.openAIEvents.recent()
 	} else {
 		x.Evidence = []tunnelEvidence{
 			{"Client process", "Stopped"},
@@ -102,6 +104,10 @@ func (c *controller) providerStatus(p string, s settings) providerState {
 	case !x.Enabled:
 		x.Label = "Disabled"
 		x.NextAction = "Enable and save the provider in Settings to start it."
+	case s.unresolvedCredential(p) != "":
+		x.State, x.Label = "attention", "Credential not readable"
+		x.Detail = "The " + s.unresolvedCredential(p) + " reached the tunnel still encrypted, so the client was not started with it."
+		x.NextAction = "Paste the plain " + s.unresolvedCredential(p) + " again in Settings and save. Do not paste a wick_enc_ value."
 	case !s.valid(p):
 		x.State, x.Label = "attention", "Settings incomplete"
 		x.NextAction = "Complete the provider settings and save them before starting."
@@ -142,15 +148,38 @@ func (x *providerState) setEvidence(label, value string) {
 	}
 }
 
-func cloudflareRoute(raw string) string {
-	if !validMCPURL(raw) {
-		return "Not determined"
+func providerName(p string) string {
+	if p == openAIProvider {
+		return "OpenAI Secure MCP"
 	}
-	u, _ := url.Parse(strings.TrimSpace(raw))
-	if isLoopbackHost(u.Hostname()) {
-		return "N/A · configured endpoint is loopback"
+	return "Cloudflare Tunnel"
+}
+
+// providerSettings is the saved configuration an admin needs to compare on
+// the dashboard. Credentials only appear as first/last-three previews.
+func providerSettings(p string, s settings) []tunnelEvidence {
+	if p != openAIProvider {
+		return []tunnelEvidence{{"Tunnel token", maskCredential(s.CloudflareToken)}}
 	}
-	return "Unknown · configured endpoint is not loopback"
+	auth := "OAuth discovery"
+	if strings.TrimSpace(s.WickToken) != "" {
+		auth = "Wick PAT · OAuth discovery disabled"
+	}
+	tunnelID := strings.TrimSpace(s.TunnelID)
+	if tunnelID == "" {
+		tunnelID = "Not set"
+	}
+	endpoint := "Not set"
+	if validMCPURL(s.MCPURL) {
+		endpoint = normalizeMCP(s.MCPURL)
+	}
+	return []tunnelEvidence{
+		{"Tunnel ID", tunnelID},
+		{"OpenAI runtime key", maskCredential(s.RuntimeKey)},
+		{"Wick PAT", maskCredential(s.WickToken)},
+		{"Authentication", auth},
+		{"Wick MCP endpoint", endpoint},
+	}
 }
 
 func (x *providerState) applyOpenAIHealth(file string, now time.Time) {

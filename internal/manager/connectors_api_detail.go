@@ -12,7 +12,6 @@ import (
 
 	"github.com/yogasw/wick/internal/connectors"
 	customconn "github.com/yogasw/wick/internal/connectors/custom"
-	"github.com/yogasw/wick/internal/enc"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/login"
 	"github.com/yogasw/wick/pkg/connector"
@@ -132,19 +131,18 @@ type connectorListJSON struct {
 // never disclosed — Value is blanked for secret fields, with HasValue
 // signalling whether a stored secret exists (drives the "stored" badge).
 type configFieldJSON struct {
-	Key           string                 `json:"key"`
-	Type          string                 `json:"type"`
-	Value         string                 `json:"value"`
-	Options       string                 `json:"options"`
-	Required      bool                   `json:"required"`
-	IsSecret      bool                   `json:"is_secret"`
-	HasValue      bool                   `json:"has_value"`
-	Description   string                 `json:"description"`
-	VisibleWhen   string                 `json:"visible_when"`
-	Group         string                 `json:"group,omitempty"`
-	ColOptions    map[string]string      `json:"col_options,omitempty"`
-	EnvOverride   string                 `json:"env_override"`
-	SecretPreview *enc.CredentialPreview `json:"secret_preview,omitempty"`
+	Key         string            `json:"key"`
+	Type        string            `json:"type"`
+	Value       string            `json:"value"`
+	Options     string            `json:"options"`
+	Required    bool              `json:"required"`
+	IsSecret    bool              `json:"is_secret"`
+	HasValue    bool              `json:"has_value"`
+	Description string            `json:"description"`
+	VisibleWhen string            `json:"visible_when"`
+	Group       string            `json:"group,omitempty"`
+	ColOptions  map[string]string `json:"col_options,omitempty"`
+	EnvOverride string            `json:"env_override"`
 
 	// Hidden keeps the row out of the form but still in the payload, because an
 	// html widget writes sibling config through {fields} and ConfigsForm refuses

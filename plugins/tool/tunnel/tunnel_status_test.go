@@ -121,16 +121,56 @@ func TestOpenAIHealthEvidence(t *testing.T) {
 	}
 }
 
-func TestCloudflareRouteEvidence(t *testing.T) {
-	for _, tc := range []struct{ url, want string }{
-		{"", "Not determined"},
-		{"http://127.1.0.1:9425/redacted", "N/A · configured endpoint is loopback"},
-		{"http://[::1]:9425/mcp", "N/A · configured endpoint is loopback"},
-		{"https://localhost/mcp", "N/A · configured endpoint is loopback"},
-		{"https://wick.example/private-mcp", "Unknown · configured endpoint is not loopback"},
+func TestMaskCredential(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"", "Not set"},
+		{"   ", "Not set"},
+		{"short-val", "Stored (too short to preview)"},
+		{"wick_enc_abcdef0123456789", "Not readable (still encrypted)"},
+		{"wick_cenc_abcdef0123456789", "Not readable (still encrypted)"},
+		{"sk-test-0123456789-xyz", "sk-...xyz"},
+		{"  abcdefghijklmnop  ", "abc...nop"},
 	} {
-		if got := cloudflareRoute(tc.url); got != tc.want {
-			t.Errorf("route %q = %q, want %q", tc.url, got, tc.want)
+		if got := maskCredential(tc.in); got != tc.want {
+			t.Errorf("maskCredential(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestLocalMCPURL(t *testing.T) {
+	t.Setenv("WICK_PORT", "")
+	t.Setenv("PORT", "")
+	if got := localMCPURL(); got != "http://127.0.0.1:9425" {
+		t.Errorf("default = %q", got)
+	}
+	t.Setenv("PORT", "8080")
+	if got := localMCPURL(); got != "http://127.0.0.1:8080" {
+		t.Errorf("PORT = %q", got)
+	}
+	t.Setenv("WICK_PORT", "9500")
+	if got := localMCPURL(); got != "http://127.0.0.1:9500" {
+		t.Errorf("WICK_PORT = %q", got)
+	}
+	t.Setenv("WICK_PORT", "not-a-port")
+	if got := localMCPURL(); got != "http://127.0.0.1:8080" {
+		t.Errorf("invalid WICK_PORT = %q", got)
+	}
+}
+
+func TestProviderSettingsMasksCredentials(t *testing.T) {
+	s := settings{TunnelID: "tunnel_example", RuntimeKey: "runtime-test-secret", WickToken: "pat-test-secret", MCPURL: "http://127.0.0.1:9425", CloudflareToken: "cloudflare-test-secret"}
+	out, err := json.Marshal([][]tunnelEvidence{providerSettings(openAIProvider, s), providerSettings("cloudflare", s)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{s.RuntimeKey, s.WickToken, s.CloudflareToken} {
+		if strings.Contains(string(out), secret) {
+			t.Fatal("credential leaked")
+		}
+	}
+	for _, want := range []string{"tunnel_example", "run...ret", "pat...ret", "clo...ret", "http://127.0.0.1:9425/mcp", "OAuth discovery disabled"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("settings missing %q: %s", want, out)
 		}
 	}
 }
@@ -156,5 +196,29 @@ func TestTunnelEventHistoryBoundsAndRedaction(t *testing.T) {
 	events = history.recent()
 	if len(events) != tunnelEventLimit || events[0].Label != "OpenAI poll timed out" || events[len(events)-1].HTTPStatus != 0 {
 		t.Fatalf("unexpected bounded event history: %+v", events)
+	}
+}
+
+func TestEncryptedCredentialBlocksLaunch(t *testing.T) {
+	s := settings{Enabled: "true", TunnelID: "tunnel_example", RuntimeKey: "wick_cenc_0123456789abcdef", MCPURL: "http://127.0.0.1:9425"}
+	if s.valid(openAIProvider) {
+		t.Fatal("an encrypted runtime key must not be launched")
+	}
+	if got := s.unresolvedCredential(openAIProvider); got != "OpenAI runtime key" {
+		t.Fatalf("unresolved = %q", got)
+	}
+	s.RuntimeKey, s.WickToken = "sk-test-0123456789-xyz", "wick_enc_0123456789abcdef"
+	if s.valid(openAIProvider) || s.unresolvedCredential(openAIProvider) != "Wick PAT" {
+		t.Fatal("an encrypted Wick PAT must block the launch")
+	}
+	s.WickToken = ""
+	if !s.valid(openAIProvider) {
+		t.Fatal("plaintext settings must stay valid")
+	}
+	c := newController(t.TempDir())
+	s.RuntimeKey = "wick_enc_0123456789abcdef"
+	st := c.providerStatus(openAIProvider, s)
+	if st.State != "attention" || !strings.Contains(st.NextAction, "OpenAI runtime key") {
+		t.Fatalf("status = %+v", st)
 	}
 }

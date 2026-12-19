@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/yogasw/wick/internal/enc"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/login"
 )
@@ -85,24 +84,6 @@ func ownedConfigFields(rows []entity.Config) []configFieldJSON {
 			f.Value = ""
 		}
 		fields = append(fields, f)
-	}
-	return fields
-}
-
-func toolConfigFields(key string, rows []entity.Config, isAdmin bool) []configFieldJSON {
-	fields := ownedConfigFields(rows)
-	if key != "tunnel" || !isAdmin {
-		return fields
-	}
-	for i, row := range rows {
-		if !row.IsSecret || row.Hidden {
-			continue
-		}
-		switch row.Key {
-		case "openai_runtime_key", "openai_wick_token", "cloudflare_token":
-			preview := enc.PreviewCredential(row.Value)
-			fields[i].SecretPreview = &preview
-		}
 	}
 	return fields
 }
@@ -240,18 +221,14 @@ func (h *Handler) apiToolDetail(w http.ResponseWriter, r *http.Request) {
 	if dec, ok := h.configDecorators[t.Key]; ok {
 		rows = dec(rows)
 	}
-	isAdmin := user != nil && user.IsAdmin()
-	if t.Key == "tunnel" && isAdmin {
-		w.Header().Set("Cache-Control", "no-store")
-	}
 
 	writeJSON(w, http.StatusOK, toolDetailJSON{
 		Key:          t.Key,
 		Name:         t.Name,
 		Description:  t.Description,
 		Icon:         t.Icon,
-		CanConfigure: isAdmin,
-		Fields:       toolConfigFields(t.Key, rows, isAdmin),
+		CanConfigure: user != nil && user.IsAdmin(),
+		Fields:       ownedConfigFields(rows),
 		Webhooks:     h.webhookRoutesFor(t.Key),
 	})
 }

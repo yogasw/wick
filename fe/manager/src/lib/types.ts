@@ -145,7 +145,6 @@ export interface ConfigField {
   required: boolean;
   is_secret: boolean;
   has_value: boolean;
-  secret_preview?: { status: string; mask?: string };
   description: string;
   visible_when: string;
   col_options?: Record<string, string>;

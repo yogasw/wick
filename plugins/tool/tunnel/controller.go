@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,13 +39,54 @@ func (s settings) fingerprint(p string) [32]byte {
 }
 
 func (s settings) valid(p string) bool {
+	if s.unresolvedCredential(p) != "" {
+		return false
+	}
 	if p == openAIProvider {
 		return strings.TrimSpace(s.TunnelID) != "" && strings.TrimSpace(s.RuntimeKey) != "" && validMCPURL(s.MCPURL)
 	}
 	return strings.TrimSpace(s.CloudflareToken) != ""
 }
+
+// unresolvedCredential names the first credential that reached the plugin
+// still encrypted. Wick hands plugins plaintext; a wick_enc_/wick_cenc_
+// value here means it could not be decrypted, and passing it on would only
+// make the provider reject it (OpenAI answers HTTP 401).
+func (s settings) unresolvedCredential(p string) string {
+	creds := [][2]string{{"Cloudflare tunnel token", s.CloudflareToken}}
+	if p == openAIProvider {
+		creds = [][2]string{{"OpenAI runtime key", s.RuntimeKey}, {"Wick PAT", s.WickToken}}
+	}
+	for _, c := range creds {
+		if isEncryptedValue(c[1]) {
+			return c[0]
+		}
+	}
+	return ""
+}
+
+func isEncryptedValue(v string) bool {
+	v = strings.TrimSpace(v)
+	return strings.HasPrefix(v, "wick_enc_") || strings.HasPrefix(v, "wick_cenc_")
+}
 func cfg(c interface{ Cfg(string) string }) settings {
-	return settings{c.Cfg("openai_enabled"), c.Cfg("openai_tunnel_id"), c.Cfg("openai_runtime_key"), c.Cfg("openai_wick_token"), c.Cfg("openai_mcp_url"), c.Cfg("cloudflare_enabled"), c.Cfg("cloudflare_token")}
+	return settings{c.Cfg("openai_enabled"), c.Cfg("openai_tunnel_id"), c.Cfg("openai_runtime_key"), c.Cfg("openai_wick_token"), localMCPURL(), c.Cfg("cloudflare_enabled"), c.Cfg("cloudflare_token")}
+}
+
+// localMCPURL is the MCP endpoint of the Wick server that runs this plugin.
+// Wick always serves MCP on its own loopback port, so it is not a setting.
+func localMCPURL() string {
+	for _, key := range []string{"WICK_PORT", "PORT"} {
+		if port := strings.TrimSpace(os.Getenv(key)); validPort(port) {
+			return "http://127.0.0.1:" + port
+		}
+	}
+	return "http://127.0.0.1:9425"
+}
+
+func validPort(port string) bool {
+	n, err := strconv.Atoi(port)
+	return err == nil && n > 0 && n < 65536
 }
 func validMCPURL(raw string) bool {
 	u, e := url.Parse(strings.TrimSpace(raw))
@@ -61,6 +103,7 @@ func normalizeMCP(raw string) string {
 type providerState struct {
 	External   bool             `json:"external,omitempty"`
 	Provider   string           `json:"provider"`
+	Name       string           `json:"name"`
 	Enabled    bool             `json:"enabled"`
 	State      string           `json:"state"`
 	Detail     string           `json:"detail,omitempty"`
@@ -71,6 +114,8 @@ type providerState struct {
 	Evidence   []tunnelEvidence `json:"evidence"`
 	NextAction string           `json:"next_action,omitempty"`
 	Controls   providerControls `json:"controls"`
+	Settings   []tunnelEvidence `json:"settings"`
+	Events     []tunnelEvent    `json:"events,omitempty"`
 }
 type child struct {
 	cmd          *exec.Cmd
@@ -403,12 +448,12 @@ func (c *controller) pullConfig() {
 		return
 	}
 	vals := map[string]string{}
-	for _, key := range []string{"openai_enabled", "openai_tunnel_id", "openai_runtime_key", "openai_wick_token", "openai_mcp_url", "cloudflare_enabled", "cloudflare_token"} {
+	for _, key := range []string{"openai_enabled", "openai_tunnel_id", "openai_runtime_key", "openai_wick_token", "cloudflare_enabled", "cloudflare_token"} {
 		r, e := h.GetConfig(ctx, &hostpb.GetConfigRequest{Owner: "", Key: key})
 		if e != nil || r == nil || r.GetWithheld() {
 			return
 		}
 		vals[key] = r.GetValue()
 	}
-	c.update(settings{vals["openai_enabled"], vals["openai_tunnel_id"], vals["openai_runtime_key"], vals["openai_wick_token"], vals["openai_mcp_url"], vals["cloudflare_enabled"], vals["cloudflare_token"]})
+	c.update(settings{vals["openai_enabled"], vals["openai_tunnel_id"], vals["openai_runtime_key"], vals["openai_wick_token"], localMCPURL(), vals["cloudflare_enabled"], vals["cloudflare_token"]})
 }

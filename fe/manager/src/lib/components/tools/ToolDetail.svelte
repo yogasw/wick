@@ -37,9 +37,6 @@
 
   async function saveConfig(key: string, value: string): Promise<void> {
     await setToolConfig(toolKey, key, value);
-    if (value && data?.fields.some((field) => field.key === key && field.secret_preview)) {
-      await load(true);
-    }
   }
 
   let webhooks = $derived(data?.webhooks ?? []);

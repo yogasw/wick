@@ -2,16 +2,18 @@
 
 The Tunnel tool keeps OpenAI Secure MCP Tunnel and Cloudflare Tunnel clients under Wick's keep-warm tool process. Open the tool as an admin to configure providers and install their official clients. A running Wick-managed client can be stopped or restarted. An enabled, configured provider with an installed client can be started when stopped. Restart waits for the previous process to exit before launching a replacement. An explicit Stop is remembered until Start is pressed or the provider is disabled and re-enabled.
 
-Admins can compare the masked credentials on the Tunnel dashboard and Settings page. The preview shows the first and last three characters of a stored credential and fully masks short values. The password inputs remain empty until edited. Use the separate provider evidence to determine whether authentication has been verified.
+Turn on the tunnels you use in Settings. The dashboard lists only tunnels in use, one row each, so it stays readable with many providers; unused providers are named in a single line. Open a row to see its checks, its configuration, the client binary and recent events.
+
+The configuration section shows the tunnel ID, the Wick MCP endpoint and a preview of each stored credential (OpenAI runtime key, Wick PAT, Cloudflare token): the first and last three characters only. Short values and values that are still encrypted are not previewed. Use the checks, not the preview, to tell whether authentication works.
 
 ## OpenAI Secure MCP Tunnel
 
 1. Create a tunnel in OpenAI Platform and copy its tunnel ID and Runtime API key. The key is passed only to the local `tunnel-client` process through its environment.
-2. Set the Wick MCP URL reachable from this host, such as `http://127.0.0.1:8080`. The tool appends `/mcp` automatically.
+2. Nothing to set for the MCP endpoint: the tunnel always uses this Wick server's own loopback MCP endpoint (`http://127.0.0.1:<port>/mcp`, port from `WICK_PORT`, then `PORT`, else 9425).
 3. If the Wick MCP listener is protected by a personal access token, enter it in Optional Wick PAT. This is separate from the OpenAI tunnel key.
 4. Save and enable the provider. The status panel reports process liveness,
    local readiness, and recent authenticated OpenAI polling separately. Run a
-   read-only tool in ChatGPT to verify the MCP round trip. A loopback Wick
+   read-only tool in ChatGPT to verify the MCP round trip. The loopback Wick
    endpoint does not use Cloudflare for this connection.
 5. In ChatGPT, add the custom MCP server using the tunnel connection and the same tunnel ID. OAuth and Wick PAT authentication are independent.
 
