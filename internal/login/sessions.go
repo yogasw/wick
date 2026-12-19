@@ -95,7 +95,9 @@ func (m *Middleware) sessionsTracked() bool {
 
 // startSession writes the row a new cookie will point at. An error means the
 // caller must not issue the cookie (it would be refused on the next request).
-func (m *Middleware) startSession(r *http.Request, userID string, auth sessionAuth, exp time.Time) (string, error) {
+// sameBrowser marks a re-sign-in on a browser that already had a session of
+// this account: the row is not flagged as a new device.
+func (m *Middleware) startSession(r *http.Request, userID string, auth sessionAuth, exp time.Time, sameBrowser bool) (string, error) {
 	if !m.sessionsTracked() {
 		return "", nil
 	}
@@ -111,7 +113,7 @@ func (m *Middleware) startSession(r *http.Request, userID string, auth sessionAu
 		CreatedAt: now, LastSeenAt: now, ExpiresAt: exp.UTC(),
 		// An admin's view-as is listed for the record but never flagged as a
 		// new sign-in of the person being viewed.
-		Acknowledged: auth.ViewAs,
+		Acknowledged: auth.ViewAs || sameBrowser,
 	}
 	if auth.PasskeyAt > 0 {
 		t := time.Unix(auth.PasskeyAt, 0).UTC()
