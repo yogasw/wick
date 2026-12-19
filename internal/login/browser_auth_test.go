@@ -366,3 +366,82 @@ func TestSafeNext(t *testing.T) {
 		}
 	}
 }
+
+func TestPasskeyStepUp(t *testing.T) {
+	cfg := policyConfig{passkey: true}
+	h := &Handler{cfg: cfg, midd: NewMiddleware(nil, cfg)}
+	req := func(auth sessionAuth) *http.Request {
+		v, err := encryptSession(cfg.SessionSecret(), "u1", nil, time.Hour, auth)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "https://wick.example.com/profile/passkeys/begin", nil)
+		r.AddCookie(&http.Cookie{Name: sessionCookieName(), Value: v})
+		return r
+	}
+	now, old := time.Now().Unix(), time.Now().Add(-time.Hour).Unix()
+	none := &passkeyUser{user: &entity.User{ID: "u1"}}
+	some := &passkeyUser{user: &entity.User{ID: "u1"}, creds: []webauthn.Credential{{ID: []byte("k")}}}
+	cases := []struct {
+		name   string
+		u      *passkeyUser
+		auth   sessionAuth
+		ok     bool
+		header string
+	}{
+		{"first passkey, fresh sign-in", none, sessionAuth{LoginAt: now}, true, ""},
+		{"first passkey, old sign-in", none, sessionAuth{LoginAt: old}, false, "X-Wick-Reauth"},
+		{"first passkey, pre-LoginAt session", none, sessionAuth{}, false, "X-Wick-Reauth"},
+		{"more passkeys, no proof", some, sessionAuth{LoginAt: now}, false, "X-Wick-Passkey-Required"},
+		{"more passkeys, old proof", some, sessionAuth{PasskeyAt: old}, false, "X-Wick-Passkey-Required"},
+		{"more passkeys, fresh proof", some, sessionAuth{PasskeyAt: now}, true, ""},
+	}
+	for _, c := range cases {
+		w := httptest.NewRecorder()
+		if got := h.stepUpOK(w, req(c.auth), c.u); got != c.ok {
+			t.Fatalf("%s: ok=%v want %v", c.name, got, c.ok)
+		}
+		if !c.ok && (w.Code != http.StatusPreconditionRequired || w.Header().Get(c.header) == "") {
+			t.Fatalf("%s: code=%d header %s missing", c.name, w.Code, c.header)
+		}
+	}
+}
+
+func TestDeletePasskeyNeedsFreshProof(t *testing.T) {
+	db := newLoginSQLite(t)
+	u := &entity.User{ID: "u-del", Email: "del@example.com", Name: "Del", Role: entity.RoleUser, Approved: true}
+	if err := db.Create(u).Error; err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Repeat("a", 64)
+	if err := db.Create(&entity.Passkey{ID: id, UserID: u.ID, Credential: "{}"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	cfg := policyConfig{passkey: true}
+	h := &Handler{cfg: cfg, svc: NewService(db, ""), midd: NewMiddleware(NewService(db, ""), cfg)}
+	del := func(auth sessionAuth) *httptest.ResponseRecorder {
+		v, _ := encryptSession(cfg.SessionSecret(), u.ID, nil, time.Hour, auth)
+		r := httptest.NewRequest(http.MethodPost, "https://wick.example.com/profile/passkeys/delete", strings.NewReader("id="+id))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.AddCookie(&http.Cookie{Name: sessionCookieName(), Value: v})
+		r = r.WithContext(WithUser(r.Context(), u, nil))
+		w := httptest.NewRecorder()
+		h.deletePasskey(w, r)
+		return w
+	}
+	if w := del(sessionAuth{LoginAt: time.Now().Unix()}); !strings.HasPrefix(w.Header().Get("Location"), "/auth/passkey/verify") {
+		t.Fatalf("delete without proof: Location %q", w.Header().Get("Location"))
+	}
+	var n int64
+	db.Model(&entity.Passkey{}).Where("user_id = ?", u.ID).Count(&n)
+	if n != 1 {
+		t.Fatal("passkey removed without a fresh proof")
+	}
+	if w := del(sessionAuth{PasskeyAt: time.Now().Unix()}); w.Header().Get("Location") != "/profile/passkeys" {
+		t.Fatalf("delete with proof: Location %q", w.Header().Get("Location"))
+	}
+	db.Model(&entity.Passkey{}).Where("user_id = ?", u.ID).Count(&n)
+	if n != 0 {
+		t.Fatal("passkey not removed after a fresh proof")
+	}
+}
