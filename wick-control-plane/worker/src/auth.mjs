@@ -22,9 +22,17 @@ export async function digest(value) {
 }
 
 const jwksCache = new Map()
+// A forced refresh (unknown kid) runs at most once per floor per team, so a
+// stream of tokens with random kids cannot turn every request into an
+// outbound certs fetch. A real key rotation is picked up within the floor.
+const JWKS_REFRESH_FLOOR_MS = 10_000
+const jwksRefreshedAt = new Map()
+
 async function keys(team, refresh) {
   const cached = jwksCache.get(team)
   if (!refresh && cached && cached.until > Date.now()) return cached.keys
+  if (refresh && cached && Date.now() - (jwksRefreshedAt.get(team) ?? 0) < JWKS_REFRESH_FLOOR_MS) return cached.keys
+  jwksRefreshedAt.set(team, Date.now())
   const response = await fetch(team + '/cdn-cgi/access/certs', {
     redirect: 'manual',
     headers: { accept: 'application/json' },
@@ -105,6 +113,15 @@ export async function signCommand(command, env) {
   return encode(new Uint8Array(signature))
 }
 
+// Thrown when the private signer refuses a fresh owner proof (for example an
+// Access token older than the signer's freshness window).
+export class SignerRefused extends Error {
+  constructor() {
+    super('command signer refused the owner proof')
+    this.name = 'SignerRefused'
+  }
+}
+
 export async function signRegistryCommand(proposal, env, request) {
   const mode = env.COMMAND_SIGNING_MODE === undefined ? 'private' : env.COMMAND_SIGNING_MODE
   // A local JWK is never an implicit fallback. Legacy is an isolated
@@ -121,6 +138,10 @@ export async function signRegistryCommand(proposal, env, request) {
   const origin = request.headers.get('origin')
   if (!jwt || jwt.length > 16_384 || !origin || origin.length > 256) throw new Error('owner proof required')
   const signature = await env.COMMAND_SIGNER.sign(proposal, { jwt, origin })
+  // The private signer answers null when it refuses the owner proof. Its
+  // only check the Registry has not already made is Access token freshness,
+  // so tell the caller to sign in again instead of reporting an outage.
+  if (signature === null) throw new SignerRefused()
   if (typeof signature !== 'string' || signature.length !== 86 ||
       bytes(signature).length !== 64 || encode(bytes(signature)) !== signature) {
     throw new Error('command signer refused')
