@@ -4,6 +4,7 @@ import (
 	"crypto/cipher"
 	"encoding/base64"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -49,17 +50,24 @@ func (c *envelopeCipher) DecryptMaster(token string) (string, error) {
 }
 
 // Only the small key envelope changes. Bulk payloads and grants stay intact.
-func (c *envelopeCipher) upgradeEnvelope(token, _ string) (string, error) {
+// An envelope that cannot be decoded or authenticated (corrupt row, written
+// under another key) is counted and left untouched, like the core migration
+// does, so one bad record never keeps the whole vault from opening. Only a
+// freshly sealed value that fails to open back stops the boot: that means
+// the key material itself is broken.
+func (c *envelopeCipher) upgradeEnvelope(token string, skipped *int) (string, error) {
 	raw, err := base64.RawStdEncoding.DecodeString(token)
 	if err != nil {
-		return "", err
+		(*skipped)++
+		return token, nil
 	}
 	if pqwrap.Wrapped(raw) {
 		return token, nil
 	}
 	plain, err := c.DecryptMaster(token)
 	if err != nil {
-		return "", errors.New("cannot authenticate legacy transfer envelope")
+		(*skipped)++
+		return token, nil
 	}
 	next := base64.RawStdEncoding.EncodeToString(c.pq.Seal("secure_exchange", raw))
 	if got, err := c.DecryptMaster(next); err != nil || got != plain {
@@ -168,8 +176,14 @@ func openStore(dir string) (*Service, error) {
 		return nil, err
 	}
 	col := pqstore.Column{Table: "exchanges", Name: "envelope"}
-	if _, err := pqstore.Rewrite(db, col, crypt.upgradeEnvelope); err != nil {
+	skipped := 0
+	if _, err := pqstore.Rewrite(db, col, func(token, _ string) (string, error) {
+		return crypt.upgradeEnvelope(token, &skipped)
+	}); err != nil {
 		return nil, errors.Join(err, pool.Close())
+	}
+	if skipped > 0 {
+		log.Printf("secure_exchange: %d transfer envelope(s) could not be verified and stay on the legacy format", skipped)
 	}
 	s := New(db, crypt)
 	s.notifyReady = publishReady
