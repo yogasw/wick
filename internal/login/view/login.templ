@@ -101,14 +101,28 @@ templ LoginPage(errMsg string, googleEnabled, cloudflareEnabled, ssoRequired, pa
 	}
 }
 
-templ CloudflareDeniedPage() {
+templ CloudflareDeniedPage(verifiedEmail string, localLoginAllowed, googleEnabled bool) {
 	@ui.Layout("Access denied") {
 		@ui.Navbar(nil)
 		<main class="flex min-h-[calc(100vh-4rem)] items-center justify-center bg-white-200 dark:bg-navy-800 px-4">
 			<div class="w-full max-w-sm rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-8 shadow-lg">
 				<h1 class="text-xl font-semibold text-black-900 dark:text-white-100">Access denied</h1>
-				<p class="mt-4 text-sm text-black-800 dark:text-black-600">Cloudflare authenticated you, but your account is not authorized in Wick. Ask an administrator to register and approve your account.</p>
-				<form method="POST" action="/auth/logout" class="mt-6">
+				<span class="mt-3 inline-flex rounded-full bg-pos-100 px-2 py-0.5 text-xs font-medium text-pos-400">Cloudflare verified</span>
+				<div class="mt-4 rounded-lg bg-white-200 dark:bg-navy-800 p-3">
+					<p class="text-xs text-black-700 dark:text-black-600">Authenticated as</p>
+					<p class="mt-1 break-all text-sm font-medium text-black-900 dark:text-white-100">{ verifiedEmail }</p>
+				</div>
+				<p class="mt-4 text-sm text-black-800 dark:text-black-600">This identity is not authorized in Wick. Ask an administrator to check the matching account, its approval status and allowed email domains.</p>
+				if localLoginAllowed || googleEnabled {
+					<a href="/auth/login?method=choose" class="mt-5 flex w-full items-center justify-center rounded-lg border border-white-400 dark:border-navy-600 px-4 py-3 text-sm font-medium text-black-900 dark:text-white-100 hover:bg-white-200 dark:hover:bg-navy-600">
+						if localLoginAllowed {
+							Continue to Wick login
+						} else {
+							Choose another SSO provider
+						}
+					</a>
+				}
+				<form method="POST" action="/auth/logout" class="mt-3">
 					<button type="submit" class="w-full rounded-lg bg-green-500 px-4 py-3 text-sm font-medium text-white-100">Sign out of Wick and Cloudflare</button>
 				</form>
 			</div>

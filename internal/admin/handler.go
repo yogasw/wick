@@ -285,7 +285,9 @@ func (h *Handler) Register(mux *http.ServeMux, sessionMidd *login.Middleware) {
 	mux.Handle("GET /admin/advanced", admin(h.configsHubPage))
 	mux.Handle("GET /admin/advanced/network", admin(h.networkPage))
 	mux.Handle("POST /admin/advanced/network", admin(h.updateNetwork))
+	mux.Handle("GET /admin/advanced/authentication", admin(h.ssoPage))
 	mux.Handle("GET /admin/advanced/sso", admin(h.ssoPage))
+	mux.Handle("POST /admin/advanced/sso/policy", admin(h.updateSSOPolicy))
 	mux.Handle("POST /admin/advanced/sso/{provider}", admin(h.updateSSO))
 
 	// Software Update: version, self-update (SSE progress), apply+restart, auto-update toggle.
@@ -537,10 +539,24 @@ func (h *Handler) variablesPage(w http.ResponseWriter, r *http.Request) {
 	view.VariablesPage(rows, editKey, user).Render(r.Context(), w)
 }
 
+// setAdminVariable applies the same policy checks from Variables and SSO.
+func (h *Handler) setAdminVariable(r *http.Request, key, value string) error {
+	if key == configs.KeySSORequired && value == "true" && (h.sso == nil || !h.sso.AnyEnabled()) {
+		return errors.New("configure and test an SSO provider before requiring SSO")
+	}
+	return h.configs.Set(r.Context(), key, value)
+}
+
 func (h *Handler) setVariable(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
+	if key == configs.KeySSORequired || key == configs.KeyPasskeyEnabled {
+		if err := http.NewCrossOriginProtection().Check(r); err != nil {
+			http.Error(w, "cross-site request refused", http.StatusForbidden)
+			return
+		}
+	}
 	value := r.FormValue("value")
-	if err := h.configs.Set(r.Context(), key, value); err != nil {
+	if err := h.setAdminVariable(r, key, value); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}

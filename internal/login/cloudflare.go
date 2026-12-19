@@ -37,14 +37,14 @@ func (h *Handler) loginCloudflare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.sso.Enabled(entity.SSOProviderCloudflare) || !h.sso.IsEmailAllowed(entity.SSOProviderCloudflare, identity.Email) {
-		h.cloudflareDenied(w, r)
+		h.cloudflareDenied(w, r, identity.Email)
 		return
 	}
 	// Cloudflare is an identity proof only. No signup, role change or automatic
 	// approval: Wick's existing account and approval state are authoritative.
 	user, err := h.approvedCloudflareUser(r.Context(), identity.Email)
 	if err != nil || user == nil || !user.Approved {
-		h.cloudflareDenied(w, r)
+		h.cloudflareDenied(w, r, identity.Email)
 		return
 	}
 	h.midd.setCloudflareSession(w, user.ID, h.svc.GetUserFilterTagIDs(r.Context(), user.ID), h.secureCookie(), assertion, identity)
@@ -61,8 +61,9 @@ func (h *Handler) approvedCloudflareUser(ctx context.Context, email string) (*en
 	return user, nil
 }
 
-func (h *Handler) cloudflareDenied(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) cloudflareDenied(w http.ResponseWriter, r *http.Request, verifiedEmail string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusForbidden)
-	view.CloudflareDeniedPage().Render(r.Context(), w)
+	_, googleEnabled := h.googleOAuth()
+	view.CloudflareDeniedPage(verifiedEmail, !h.ssoRequired(), googleEnabled).Render(r.Context(), w)
 }

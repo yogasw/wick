@@ -6,27 +6,156 @@ import (
 	"github.com/yogasw/wick/internal/entity"
 )
 
-// SSOPage lists every SSO provider. Each provider is a card with an
-// inline edit form — there's only Google for now, but the UI scales
-// to any providers Bootstrap registers.
-templ SSOPage(rows []entity.SSOProvider, callbackURL string, user *entity.User, tags []*entity.Tag) {
-	@AdminLayout("Admin · SSO", "advanced", user) {
+// SSOSettings contains the effective policy and configuration readiness, not
+// a live provider health check.
+type SSOSettings struct {
+	Tab        string
+	Policy     []entity.Config
+	Ready      map[string]bool
+	Required   bool
+	CanRequire bool
+	Saved      bool
+}
+
+templ SSOPage(rows []entity.SSOProvider, callbackURL string, user *entity.User, tags []*entity.Tag, settings SSOSettings) {
+	@AdminLayout("Admin · Authentication", "advanced", user) {
 		<main class="mx-auto w-full max-w-container px-6 py-8">
 			<div class="flex items-center gap-2 text-sm text-black-700 dark:text-black-600">
 				<a href="/admin/advanced" class="hover:text-green-600">Advanced</a>
 				<span>/</span>
-				<span class="text-black-900 dark:text-white-100">SSO</span>
+				<span class="text-black-900 dark:text-white-100">Authentication</span>
 			</div>
-			<h1 class="mt-2 text-[1.375rem] font-semibold text-black-900 dark:text-white-100">SSO Providers</h1>
-			<p class="mt-1 text-sm text-black-800 dark:text-black-600">Configure single sign-on. Disable a provider to hide its button on the login page. For Google, use the callback URL. For Cloudflare Access, use its team domain and application audience tag.</p>
-			<div class="mt-6 flex flex-col gap-4">
+			<h1 class="mt-2 text-[1.375rem] font-semibold text-black-900 dark:text-white-100">Authentication</h1>
+			<p class="mt-1 text-sm text-black-800 dark:text-black-600">Manage how users sign in to Wick.</p>
+			<nav aria-label="Sign-in settings" class="mt-6 flex flex-wrap gap-2 border-b border-white-300 dark:border-navy-600">
+				@ssoTab("overview", "Overview", settings.Tab)
 				for _, row := range rows {
-					@ssoCard(row, callbackURL, tags)
+					@ssoTab(row.Provider, ssoProviderName(row.Provider), settings.Tab)
+				}
+			</nav>
+			if settings.Saved {
+				<p role="status" class="mt-4 rounded-lg bg-pos-100 px-4 py-2 text-sm text-pos-400">Settings saved.</p>
+			}
+			<div class="mt-5 flex flex-col gap-4">
+				if settings.Tab == "overview" {
+					<section class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-5">
+						<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Sign-in policy</h2>
+						for _, policy := range settings.Policy {
+							@ssoPolicyRow(policy, settings.Required, settings.CanRequire)
+						}
+						<p class="mt-4 text-xs text-black-700 dark:text-black-600">These settings also appear in Variables. Test an approved admin account before requiring SSO; password and passkey sessions will be signed out.</p>
+					</section>
+					<section class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-5">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Providers</h2>
+							<a href="/admin/users" class="text-sm text-green-600 hover:underline">Manage Wick users</a>
+						</div>
+						for _, row := range rows {
+							<a href={ templ.SafeURL("/admin/advanced/authentication?tab=" + row.Provider) } class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white-300 dark:border-navy-600 px-4 py-3 hover:border-green-400">
+								<span class="text-sm font-medium text-black-900 dark:text-white-100">{ ssoProviderName(row.Provider) }</span>
+								<div class="flex items-center gap-3">
+									@ssoStatus(row.Enabled, settings.Ready[row.Provider])
+									<span class="text-sm text-green-600">Configure</span>
+								</div>
+							</a>
+						}
+						<p class="mt-3 text-xs text-black-700 dark:text-black-600">Configured means enabled with the required settings; test sign-in separately.</p>
+					</section>
+				} else {
+					for _, row := range rows {
+						if row.Provider == settings.Tab {
+							@ssoCard(row, callbackURL, tags, settings.Ready[row.Provider])
+						}
+					}
 				}
 			</div>
 		</main>
 		@domainChipsScript()
 	}
+}
+
+func ssoProviderName(provider string) string {
+	if provider == entity.SSOProviderCloudflare {
+		return "Cloudflare Access"
+	}
+	return "Google"
+}
+
+templ ssoTab(key, label, active string) {
+	<a
+		href={ templ.SafeURL("/admin/advanced/authentication?tab=" + key) }
+		if key == active {
+			aria-current="page"
+			class="border-b-2 border-green-500 px-3 py-2 text-sm font-semibold text-green-600"
+		} else {
+			class="border-b-2 border-transparent px-3 py-2 text-sm text-black-800 dark:text-black-600 hover:text-green-600"
+		}
+	>{ label }</a>
+}
+
+templ ssoStatus(enabled, ready bool) {
+	if ready {
+		<span class="rounded-full bg-pos-100 px-2 py-0.5 text-xs font-medium text-pos-400">Configured</span>
+	} else if enabled {
+		<span class="rounded-full bg-neg-100 px-2 py-0.5 text-xs font-medium text-neg-400">Incomplete</span>
+	} else {
+		<span class="rounded-full bg-white-200 dark:bg-navy-800 px-2 py-0.5 text-xs font-medium text-black-700 dark:text-black-600">Disabled</span>
+	}
+}
+
+templ ssoPolicyRow(policy entity.Config, required, canRequire bool) {
+	<form method="POST" action="/admin/advanced/sso/policy" class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white-300 dark:border-navy-600 pt-4">
+		<div class="flex-1 min-w-0">
+			<p id={ "policy-" + policy.Key } class="text-sm font-medium text-black-900 dark:text-white-100">
+				if policy.Key == "sso_required" {
+					Require SSO
+				} else {
+					Enable passkeys
+				}
+			</p>
+			<p class="mt-1 text-xs text-black-700 dark:text-black-600">
+				if policy.Key == "sso_required" {
+					if required {
+						SSO only. Password and standalone passkey sign-in are blocked.
+					} else {
+						SSO is optional. Users can also sign in with a Wick password.
+					}
+				} else if required {
+					Manage passkeys from Profile. Standalone passkey login is blocked by required SSO.
+				} else {
+					Let users register devices in Profile and sign in with passkeys.
+				}
+			</p>
+			if policy.Key == "sso_required" && !required && !canRequire {
+				<p class="mt-1 text-xs text-black-700 dark:text-black-600">Configure an SSO provider first.</p>
+			}
+			if policy.EnvOverride != "" {
+				<p class="mt-1 text-xs text-black-700 dark:text-black-600">Controlled by { policy.EnvOverride }</p>
+			}
+		</div>
+		<input type="hidden" name="key" value={ policy.Key }/>
+		<button
+			type="submit"
+			role="switch"
+			aria-labelledby={ "policy-" + policy.Key }
+			aria-checked={ policy.Value }
+			name="value"
+			disabled?={ policy.EnvOverride != "" || (policy.Key == "sso_required" && !required && !canRequire) }
+			if policy.Value == "true" {
+				value="false"
+				class="inline-flex items-center gap-2 rounded-full bg-green-500 px-3 py-1.5 text-sm font-medium text-white-100 disabled:opacity-50"
+			} else {
+				value="true"
+				class="inline-flex items-center gap-2 rounded-full bg-white-200 dark:bg-navy-800 px-3 py-1.5 text-sm font-medium text-black-900 dark:text-white-100 disabled:opacity-50"
+			}
+		>
+			if policy.Value == "true" {
+				<span>On</span><span class="h-4 w-4 rounded-full bg-white-100"></span>
+			} else {
+				<span class="h-4 w-4 rounded-full bg-black-600"></span><span>Off</span>
+			}
+		</button>
+	</form>
 }
 
 // domainChipsScript wires every [data-domain-field] on the page. The
@@ -141,7 +270,7 @@ templ domainChipsScript() {
 	</script>
 }
 
-templ ssoCard(row entity.SSOProvider, callbackURL string, tags []*entity.Tag) {
+templ ssoCard(row entity.SSOProvider, callbackURL string, tags []*entity.Tag, ready bool) {
 	<form
 		method="POST"
 		action={ templ.SafeURL("/admin/advanced/sso/" + row.Provider) }
@@ -150,84 +279,81 @@ templ ssoCard(row entity.SSOProvider, callbackURL string, tags []*entity.Tag) {
 		<div class="flex items-start justify-between gap-4">
 			<div>
 				<div class="flex items-center gap-2">
-					<h2 class="text-base font-semibold text-black-900 dark:text-white-100 capitalize">{ row.Provider }</h2>
-					if row.Enabled && ((row.Provider == entity.SSOProviderCloudflare && row.CloudflareTeamDomain != "" && row.CloudflareAudience != "") || (row.Provider == entity.SSOProviderGoogle && row.ClientID != "" && row.ClientSecret != "")) {
-						<span class="rounded-full bg-pos-100 px-2 py-0.5 text-xs font-medium text-pos-400">Enabled</span>
-					} else {
-						<span class="rounded-full bg-white-200 dark:bg-navy-800 px-2 py-0.5 text-xs font-medium text-black-700 dark:text-black-600">Disabled</span>
-					}
+					<h2 class="text-base font-semibold text-black-900 dark:text-white-100">{ ssoProviderName(row.Provider) }</h2>
+					@ssoStatus(row.Enabled, ready)
 				</div>
-				<p class="mt-1 text-xs text-black-800 dark:text-black-600">Provider key: <code class="font-mono">{ row.Provider }</code></p>
 			</div>
 			<label class="flex items-center gap-2 text-sm text-black-900 dark:text-white-100">
 				<input type="checkbox" name="enabled" value="true" checked?={ row.Enabled } class="h-4 w-4 rounded border-white-400 dark:border-navy-600 text-green-500 focus:ring-green-500"/>
 				Enabled
 			</label>
 		</div>
-        if row.Provider == entity.SSOProviderCloudflare {
-            <div class="mt-5 flex flex-col gap-4">
-                <label class="flex flex-col gap-2 text-sm font-medium text-black-900 dark:text-white-100">Team domain
-                    <input name="cloudflare_team_domain" type="url" value={ row.CloudflareTeamDomain } placeholder="https://team.cloudflareaccess.com" class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2 text-black-900 dark:text-white-100"/>
-                </label>
-                <label class="flex flex-col gap-2 text-sm font-medium text-black-900 dark:text-white-100">Application AUD tag
-                    <input name="cloudflare_audience" type="text" value={ row.CloudflareAudience } class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2 font-mono text-black-900 dark:text-white-100"/>
-                </label>
-                <p class="text-sm text-black-800 dark:text-black-600">Cloudflare verifies the identity. Only existing, approved Wick accounts may sign in. Wick never creates or approves accounts from Cloudflare.</p>
-            </div>
-        } else {
-		<div class="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-2">
-			<div class="flex flex-col gap-1.5">
-				<label class="text-sm font-medium text-black-900 dark:text-white-100">Client ID</label>
-				<input
-					name="client_id"
-					type="text"
-					value={ row.ClientID }
-					placeholder="123456789-abc.apps.googleusercontent.com"
-					class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2 text-sm font-mono text-black-900 dark:text-white-100 placeholder:text-black-700 outline-none focus:border-green-500 focus:ring-2 focus:ring-green-200 dark:focus:ring-green-800"
-				/>
+		if row.Provider == entity.SSOProviderCloudflare {
+			<div class="mt-5 flex flex-col gap-4">
+				<label class="flex flex-col gap-2 text-sm font-medium text-black-900 dark:text-white-100">
+					Team domain
+					<input name="cloudflare_team_domain" type="url" value={ row.CloudflareTeamDomain } placeholder="https://team.cloudflareaccess.com" class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2 text-black-900 dark:text-white-100"/>
+				</label>
+				<label class="flex flex-col gap-2 text-sm font-medium text-black-900 dark:text-white-100">
+					Application AUD tag
+					<input name="cloudflare_audience" type="text" value={ row.CloudflareAudience } class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2 font-mono text-black-900 dark:text-white-100"/>
+				</label>
+				<p class="text-sm text-black-800 dark:text-black-600">Cloudflare verifies the identity. Only existing, approved Wick accounts may sign in. Wick never creates or approves accounts from Cloudflare.</p>
 			</div>
-			<div class="flex flex-col gap-1.5">
-				<label class="text-sm font-medium text-black-900 dark:text-white-100">Client Secret</label>
-				<input
-					name="client_secret"
-					type="password"
-					placeholder={ secretPlaceholder(row) }
-					class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2 text-sm font-mono text-black-900 dark:text-white-100 placeholder:text-black-700 outline-none focus:border-green-500 focus:ring-2 focus:ring-green-200 dark:focus:ring-green-800"
-				/>
-				<p class="text-xs text-black-700 dark:text-black-600">Leave blank to keep the current secret.</p>
+		} else {
+			<div class="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-2">
+				<div class="flex flex-col gap-1.5">
+					<label class="text-sm font-medium text-black-900 dark:text-white-100">Client ID</label>
+					<input
+						name="client_id"
+						type="text"
+						value={ row.ClientID }
+						placeholder="123456789-abc.apps.googleusercontent.com"
+						class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2 text-sm font-mono text-black-900 dark:text-white-100 placeholder:text-black-700 outline-none focus:border-green-500 focus:ring-2 focus:ring-green-200 dark:focus:ring-green-800"
+					/>
+				</div>
+				<div class="flex flex-col gap-1.5">
+					<label class="text-sm font-medium text-black-900 dark:text-white-100">Client Secret</label>
+					<input
+						name="client_secret"
+						type="password"
+						placeholder={ secretPlaceholder(row) }
+						class="rounded-lg border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-3 py-2 text-sm font-mono text-black-900 dark:text-white-100 placeholder:text-black-700 outline-none focus:border-green-500 focus:ring-2 focus:ring-green-200 dark:focus:ring-green-800"
+					/>
+					<p class="text-xs text-black-700 dark:text-black-600">Leave blank to keep the current secret.</p>
+				</div>
 			</div>
-		</div>
 		}
 		@domainChipsField("allowed_domains", "Allowed email domains", "Type then press space, comma, or Enter. Backspace removes the last chip. Leave empty to allow all domains.", row.AllowedDomains)
 		if row.Provider == entity.SSOProviderGoogle {
-		<div class="mt-6 border-t border-white-300 dark:border-navy-600 pt-5">
-			<h3 class="text-sm font-semibold text-black-900 dark:text-white-100">New users</h3>
-			<label class="mt-3 flex items-start gap-2 text-sm text-black-900 dark:text-white-100">
-				<input type="checkbox" name="auto_register" value="true" checked?={ !row.DisableAutoRegister } class="mt-0.5 h-4 w-4 rounded border-white-400 dark:border-navy-600 text-green-500 focus:ring-green-500"/>
-				<span>
-					Auto-register new users
-					<span class="block text-xs text-black-700 dark:text-black-600">On: a first sign-in creates the account (pending unless its domain is auto-approved). Off: only existing accounts and admin emails can sign in.</span>
-				</span>
-			</label>
-			@domainChipsField("auto_approve_domains", "Auto-approve email domains", "Accounts from these domains are approved at sign-in, without an admin, as a regular user (never admin). Leave empty to approve every account by hand.", row.AutoApproveDomains)
-			@autoApproveTagsField(row.AutoApproveTags, tags)
-		</div>
-		<div class="mt-5 flex flex-col gap-1.5">
-			<label class="text-sm font-medium text-black-900 dark:text-white-100">Authorized redirect URI</label>
-			<div class="flex items-center gap-2">
-				<input
-					readonly
-					value={ callbackURL }
-					class="flex-1 rounded-lg border border-white-400 dark:border-navy-600 bg-white-200 dark:bg-navy-800 px-3 py-2 text-sm font-mono text-black-900 dark:text-white-100"
-				/>
-				<button
-					type="button"
-					onclick={ copyCallback(callbackURL) }
-					class="rounded-lg border border-white-400 dark:border-navy-600 px-3 py-2 text-xs font-medium text-black-800 dark:text-black-600 hover:border-green-400 hover:text-green-600"
-				>Copy</button>
+			<div class="mt-6 border-t border-white-300 dark:border-navy-600 pt-5">
+				<h3 class="text-sm font-semibold text-black-900 dark:text-white-100">Registration &amp; approval</h3>
+				<label class="mt-3 flex items-start gap-2 text-sm text-black-900 dark:text-white-100">
+					<input type="checkbox" name="auto_register" value="true" checked?={ !row.DisableAutoRegister } class="mt-0.5 h-4 w-4 rounded border-white-400 dark:border-navy-600 text-green-500 focus:ring-green-500"/>
+					<span>
+						Auto-register new users
+						<span class="block text-xs text-black-700 dark:text-black-600">On: a first sign-in creates the account (pending unless its domain is auto-approved). Off: only existing accounts and admin emails can sign in.</span>
+					</span>
+				</label>
+				@domainChipsField("auto_approve_domains", "Auto-approve email domains", "Accounts from these domains are approved at sign-in, without an admin, as a regular user (never admin). Leave empty to approve every account by hand.", row.AutoApproveDomains)
+				@autoApproveTagsField(row.AutoApproveTags, tags)
 			</div>
-			<p class="text-xs text-black-700 dark:text-black-600">Paste this exact URL into the provider's authorized redirect URIs list.</p>
-		</div>
+			<div class="mt-5 flex flex-col gap-1.5">
+				<label class="text-sm font-medium text-black-900 dark:text-white-100">Authorized redirect URI</label>
+				<div class="flex items-center gap-2">
+					<input
+						readonly
+						value={ callbackURL }
+						class="flex-1 rounded-lg border border-white-400 dark:border-navy-600 bg-white-200 dark:bg-navy-800 px-3 py-2 text-sm font-mono text-black-900 dark:text-white-100"
+					/>
+					<button
+						type="button"
+						onclick={ copyCallback(callbackURL) }
+						class="rounded-lg border border-white-400 dark:border-navy-600 px-3 py-2 text-xs font-medium text-black-800 dark:text-black-600 hover:border-green-400 hover:text-green-600"
+					>Copy</button>
+				</div>
+				<p class="text-xs text-black-700 dark:text-black-600">Paste this exact URL into the provider's authorized redirect URIs list.</p>
+			</div>
 		}
 		<div class="mt-5 flex justify-end">
 			<button type="submit" class="rounded-lg bg-green-500 px-4 py-2 text-sm font-medium text-white-100 hover:bg-green-600">Save</button>

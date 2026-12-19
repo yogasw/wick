@@ -4,11 +4,13 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/yogasw/wick/internal/entity"
+	"github.com/yogasw/wick/internal/sso"
 )
 
 type policyConfig struct {
@@ -152,4 +154,56 @@ func TestCloudflareLogoutClearsWickAndRedirects(t *testing.T) {
 		}
 	}
 	t.Fatal("Wick session cookie was not cleared")
+}
+
+func TestCloudflareDeniedLoginChoice(t *testing.T) {
+	db := newLoginSQLite(t)
+	providers := sso.NewService(db)
+	if err := providers.Bootstrap(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := providers.Update(context.Background(), entity.SSOProviderCloudflare, sso.UpdateInput{
+		Enabled: true, CloudflareTeamDomain: "https://team.cloudflareaccess.com",
+		CloudflareAudience: strings.Repeat("a", 64),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, mandatory := range []bool{false, true} {
+		h := &Handler{cfg: policyConfig{mandatory: mandatory, passkey: true}, sso: providers}
+		req := httptest.NewRequest("GET", "https://wick.example.com/auth/login", nil)
+		w := httptest.NewRecorder()
+		h.cloudflareDenied(w, req, "person@example.com")
+		body := w.Body.String()
+		if w.Code != http.StatusForbidden || !strings.Contains(body, "person@example.com") {
+			t.Fatal("missing verified identity or denial status")
+		}
+		if strings.Contains(body, "/auth/login?method=choose") == mandatory {
+			t.Fatal("incorrect local login choice for mandatory policy")
+		}
+		req = httptest.NewRequest("GET", "https://wick.example.com/auth/login?method=choose", nil)
+		// The explicit method selector must render the login page, without
+		// retrying Cloudflare's assertion, even when a header is present.
+		req.Header.Set("Cf-Access-Jwt-Assertion", "not-a-valid-assertion")
+		w = httptest.NewRecorder()
+		h.loginPage(w, req)
+		body = w.Body.String()
+		if w.Code != http.StatusOK {
+			t.Fatalf("method choice returned %d", w.Code)
+		}
+		if strings.Contains(body, "/auth/login-password") == mandatory || strings.Contains(body, "id=\"passkey-login\"") == mandatory {
+			t.Fatal("login methods did not respect policy")
+		}
+	}
+	if err := providers.Update(context.Background(), entity.SSOProviderGoogle, sso.UpdateInput{
+		Enabled: true, ClientID: "client", ClientSecret: "secret",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{cfg: policyConfig{mandatory: true}, sso: providers}
+	w := httptest.NewRecorder()
+	h.cloudflareDenied(w, httptest.NewRequest("GET", "/auth/login", nil), "person@example.com")
+	if !strings.Contains(w.Body.String(), "Choose another SSO provider") {
+		t.Fatal("mandatory SSO should still allow another configured provider")
+	}
+
 }

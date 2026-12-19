@@ -118,7 +118,7 @@ Three orthogonal flags per tag:
 ![Admin Advanced](/screenshots/admin-configs.png)
 *Advanced — runtime variables (app name, app URL, SSO providers, OAuth secrets) editable without redeploying. The DB value always wins over env-var seeds.*
 
-The **Advanced** section (previously "Configs") lives at `/admin/advanced` and groups the runtime configuration surfaces that don't fit in the main admin nav: Variables, SSO, and Software Update.
+The **Advanced** section (previously "Configs") lives at `/admin/advanced` and groups the runtime configuration surfaces that don't fit in the main admin nav: Variables, Authentication, and Software Update.
 
 Env vars seed the row on first boot only; subsequent edits via this page are durable. SSO providers (Google, etc.) are configured here — no `client_id`/`client_secret` baked into the binary.
 
@@ -205,8 +205,10 @@ Anything in this textarea runs as the wick user with full shell access. It's adm
 
 ### Browser sign-in: Cloudflare Access and passkeys
 
-In **Admin → Advanced → Variables**, `sso_required` and `passkey_enabled`
-default to false. Required SSO rejects password/passkey sign-in and browser
+In **Admin → Advanced → Authentication → Overview**, toggle Require SSO
+and Enable passkeys. They edit the same `sso_required` and `passkey_enabled`
+variables (both default to false). The Google and Cloudflare Access tabs
+show their configuration status; Configured is not a live sign-in test. Required SSO rejects password/passkey sign-in and browser
 sessions not established by SSO (including old cookies). It does not disable
 PAT, OAuth bearer or internal machine credentials. Admin impersonation is
 unavailable in required-SSO mode. Test the provider and a known approved
@@ -219,7 +221,7 @@ For an existing Cloudflare Access-protected hostname:
 2. In Cloudflare Zero Trust, keep an Access application and policy for that
    hostname. Retrieve the team URL (`https://team.cloudflareaccess.com`)
    and the application's unique AUD tag.
-3. Under **Admin → Advanced → SSO → cloudflare**, enter these two values
+3. Under **Admin → Advanced → Authentication → Cloudflare Access**, enter these two values
    and enable the provider. No OAuth client secret or callback is needed.
 4. Create and approve each account in Wick before it signs in. Cloudflare
    never creates, approves or changes the role of a Wick account. An optional
@@ -232,7 +234,10 @@ Wick checks RS256, signing key ID, issuer, audience, time claims and human
 identity; it does not trust the plain email header. Cloudflare-issued Wick
 sessions also require the matching Access assertion and expire when it
 expires. When Access refreshes the assertion, Wick signs in again using
-the new assertion. Logout clears the Wick cookie and redirects to
+the new assertion. A denied identity is shown using only its verified email.
+When SSO is optional, choose Continue to Wick login to use another method
+without removing Cloudflare Access protection. If SSO is required, only other
+enabled SSO providers are available. Logout clears the Wick cookie and redirects to
 `/cdn-cgi/access/logout` when the request comes through Cloudflare Access;
 this does not necessarily sign the browser out of the upstream Google IdP.
 

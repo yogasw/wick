@@ -1,12 +1,16 @@
 package admin
 
 import (
-	"github.com/yogasw/wick/internal/admin/view"
-	"github.com/yogasw/wick/internal/login"
-	"github.com/yogasw/wick/internal/sso"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+
+	"github.com/yogasw/wick/internal/admin/view"
+	"github.com/yogasw/wick/internal/configs"
+	"github.com/yogasw/wick/internal/entity"
+	"github.com/yogasw/wick/internal/login"
+	"github.com/yogasw/wick/internal/sso"
 
 	"github.com/rs/zerolog/log"
 )
@@ -31,7 +35,47 @@ func (h *Handler) ssoPage(w http.ResponseWriter, r *http.Request) {
 	rows := h.sso.List()
 	callbackURL := h.configs.AppURL() + sso.CallbackPath
 	tags, _ := h.repo.ListTags(r.Context())
-	view.SSOPage(rows, callbackURL, login.GetUser(r.Context()), tags).Render(r.Context(), w)
+	tab := r.URL.Query().Get("tab")
+	ready := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		ready[row.Provider] = h.sso.Enabled(row.Provider)
+	}
+	if _, ok := ready[tab]; !ok {
+		tab = "overview"
+	}
+	var policy []entity.Config
+	for _, row := range h.configs.List() {
+		switch row.Key {
+		case configs.KeySSORequired:
+			row.Value = strconv.FormatBool(h.configs.SSORequired())
+		case configs.KeyPasskeyEnabled:
+			row.Value = strconv.FormatBool(h.configs.PasskeyEnabled())
+		default:
+			continue
+		}
+		policy = append(policy, row)
+	}
+	view.SSOPage(rows, callbackURL, login.GetUser(r.Context()), tags, view.SSOSettings{
+		Tab: tab, Policy: policy, Ready: ready, Required: h.configs.SSORequired(),
+		CanRequire: h.sso.AnyEnabled(), Saved: r.URL.Query().Get("saved") == "1",
+	}).Render(r.Context(), w)
+}
+
+func (h *Handler) updateSSOPolicy(w http.ResponseWriter, r *http.Request) {
+	if err := http.NewCrossOriginProtection().Check(r); err != nil {
+		http.Error(w, "cross-site request refused", http.StatusForbidden)
+		return
+	}
+	key, value := r.FormValue("key"), r.FormValue("value")
+	if (key != configs.KeySSORequired && key != configs.KeyPasskeyEnabled) || (value != "true" && value != "false") {
+		http.Error(w, "invalid sign-in setting", http.StatusBadRequest)
+		return
+	}
+	if err := h.setAdminVariable(r, key, value); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/admin/advanced/authentication?tab=overview&saved=1", http.StatusSeeOther)
 }
 
 func (h *Handler) updateSSO(w http.ResponseWriter, r *http.Request) {
@@ -64,10 +108,23 @@ func (h *Handler) updateSSO(w http.ResponseWriter, r *http.Request) {
 		AutoApproveTags:      strings.Join(r.Form["auto_approve_tags"], ","),
 		DisableAutoRegister:  r.FormValue("auto_register") != "true",
 	}
+	// Do not let an administrator disable the last configured provider
+	// while the effective policy requires SSO.
+	if h.configs.SSORequired() && h.sso.Enabled(provider) {
+		other := entity.SSOProviderGoogle
+		if provider == entity.SSOProviderGoogle {
+			other = entity.SSOProviderCloudflare
+		}
+		removesProvider := !enabled || (provider == entity.SSOProviderGoogle && (clientID == "" || clientSecret == ""))
+		if removesProvider && !h.sso.Enabled(other) {
+			http.Error(w, "make SSO optional before disabling the last configured provider", http.StatusBadRequest)
+			return
+		}
+	}
 	if err := h.sso.Update(r.Context(), provider, in); err != nil {
 		log.Ctx(r.Context()).Error().Msgf("update sso %s: %s", provider, err.Error())
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	http.Redirect(w, r, "/admin/advanced/sso", http.StatusFound)
+	http.Redirect(w, r, "/admin/advanced/authentication?tab="+provider+"&saved=1", http.StatusSeeOther)
 }

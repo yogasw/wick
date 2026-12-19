@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/yogasw/wick/internal/entity"
@@ -40,5 +41,19 @@ func TestProfileRailStyleRadio(t *testing.T) {
 	u.Metadata.Rail.Labels = &on
 	if got := checked(u); got != entity.RailStyleLabels {
 		t.Fatalf("labels on: checked %q, want %q", got, entity.RailStyleLabels)
+	}
+}
+
+func TestProfilePasskeyAvailability(t *testing.T) {
+	u := &entity.User{ID: "user", Approved: true}
+	for _, enabled := range []bool{false, true} {
+		var b bytes.Buffer
+		if err := ProfilePage(u, "", false, false, 8, enabled).Render(context.Background(), &b); err != nil {
+			t.Fatal(err)
+		}
+		body := b.String()
+		if strings.Contains(body, "Manage passkeys") != enabled || strings.Contains(body, "Disabled by admin") == enabled {
+			t.Fatal("profile did not reflect administrator passkey policy")
+		}
 	}
 }

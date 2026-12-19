@@ -152,7 +152,7 @@ func (h *Handler) loginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	errMsg := r.URL.Query().Get("error")
-	if errMsg == "" && h.sso.Enabled(entity.SSOProviderCloudflare) && r.Header.Get("Cf-Access-Jwt-Assertion") != "" {
+	if errMsg == "" && r.URL.Query().Get("method") != "choose" && h.sso.Enabled(entity.SSOProviderCloudflare) && r.Header.Get("Cf-Access-Jwt-Assertion") != "" {
 		h.loginCloudflare(w, r)
 		return
 	}
@@ -606,17 +606,17 @@ func (h *Handler) changePassword(w http.ResponseWriter, r *http.Request) {
 	confirm := r.FormValue("confirm_password")
 
 	if newPw != confirm {
-		view.ProfilePage(user, "New passwords do not match.", false, false, minPasswordLen()).Render(r.Context(), w)
+		view.ProfilePage(user, "New passwords do not match.", false, false, minPasswordLen(), h.passkeyEnabled()).Render(r.Context(), w)
 		return
 	}
 	min := minPasswordLen()
 	if len(newPw) < min {
-		view.ProfilePage(user, fmt.Sprintf("Password must be at least %d characters.", min), false, false, min).Render(r.Context(), w)
+		view.ProfilePage(user, fmt.Sprintf("Password must be at least %d characters.", min), false, false, min, h.passkeyEnabled()).Render(r.Context(), w)
 		return
 	}
 
 	if err := h.svc.SetPassword(r.Context(), user.ID, current, newPw); err != nil {
-		view.ProfilePage(user, err.Error(), false, false, minPasswordLen()).Render(r.Context(), w)
+		view.ProfilePage(user, err.Error(), false, false, minPasswordLen(), h.passkeyEnabled()).Render(r.Context(), w)
 		return
 	}
 	_ = h.cfg.Set(r.Context(), "admin_password_changed", "true")

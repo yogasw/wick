@@ -14,14 +14,23 @@ templ ProfilePage(user *entity.User, errMsg string, success bool, prefsSaved boo
 			<p class="mt-1 text-sm text-black-800 dark:text-black-600">Your password, credential settings, and display preferences.</p>
 			<div class="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
 				@credentialPauseSettings(user.EffectiveCredentialIdleDays())
-				if len(passkeys) > 0 && passkeys[0] {
-                    <div class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm">
-                        <h2 class="text-base font-semibold text-black-900 dark:text-white-100">Passkeys</h2>
-                        <p class="mt-2 text-sm text-black-800 dark:text-black-600">Manage sign-in keys stored in your device or password manager.</p>
-                        <a href="/profile/passkeys" class="mt-4 inline-flex rounded-lg border border-white-400 dark:border-navy-600 px-4 py-2 text-sm font-medium text-black-900 dark:text-white-100">Manage passkeys</a>
-                    </div>
-                }
-                <!-- Password section -->
+				<div class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm">
+					<div class="flex flex-wrap items-center gap-2">
+						<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Passkeys</h2>
+						if len(passkeys) > 0 && passkeys[0] {
+							<span class="rounded-full bg-pos-100 px-2 py-0.5 text-xs font-medium text-pos-400">Available</span>
+						} else {
+							<span class="rounded-full bg-white-200 dark:bg-navy-800 px-2 py-0.5 text-xs font-medium text-black-700 dark:text-black-600">Disabled by admin</span>
+						}
+					</div>
+					if len(passkeys) > 0 && passkeys[0] {
+						<p class="mt-2 text-sm text-black-800 dark:text-black-600">Register or remove your device's sign-in keys. Your device keeps the private key.</p>
+						<a href="/profile/passkeys" class="mt-4 inline-flex rounded-lg border border-white-400 dark:border-navy-600 px-4 py-2 text-sm font-medium text-black-900 dark:text-white-100">Manage passkeys</a>
+					} else {
+						<p class="mt-2 text-sm text-black-800 dark:text-black-600">Passkey sign-in and registration are not available. Existing credentials are retained.</p>
+					}
+				</div>
+				<!-- Password section -->
 				<div class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm">
 					if user.PasswordHash != "" {
 						<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Change password</h2>
