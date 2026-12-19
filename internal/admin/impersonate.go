@@ -86,7 +86,11 @@ func (h *Handler) startImpersonation(w http.ResponseWriter, r *http.Request) {
 	})
 	// The admin passed their own passkey gate to reach this route; the
 	// switched session must not then demand the target's passkey.
-	h.midd.SetVerifiedSessionCookie(w, target.ID, h.auth.GetUserFilterTagIDs(r.Context(), target.ID), secure)
+	h.midd.RevokeCurrentSession(r)
+	if err := h.midd.SetViewAsSessionCookie(w, r, target.ID, h.auth.GetUserFilterTagIDs(r.Context(), target.ID), secure); err != nil {
+		http.Error(w, "cannot start impersonation", http.StatusInternalServerError)
+		return
+	}
 
 	log.Warn().
 		Str("admin_id", admin.ID).
@@ -140,8 +144,12 @@ func (h *Handler) stopImpersonation(w http.ResponseWriter, r *http.Request) {
 
 	current := login.GetUser(r.Context())
 	clearImpersonateCookie(w, r, h.secureCookie(r))
-	h.midd.SetSessionCookie(w, adminUser.ID,
-		h.auth.GetUserFilterTagIDs(r.Context(), adminUser.ID), h.secureCookie(r))
+	h.midd.RevokeCurrentSession(r)
+	if err := h.midd.SetSessionCookie(w, r, adminUser.ID,
+		h.auth.GetUserFilterTagIDs(r.Context(), adminUser.ID), h.secureCookie(r)); err != nil {
+		http.Redirect(w, r, "/auth/login", http.StatusFound)
+		return
+	}
 
 	log.Warn().
 		Str("admin_id", adminUser.ID).
