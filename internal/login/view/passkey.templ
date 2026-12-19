@@ -61,7 +61,7 @@ templ PasskeyVerifyPage(user *entity.User, next string, reverifyHours int) {
 			<div class="w-full max-w-sm rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-8 shadow-lg">
 				<h1 class="text-xl font-semibold text-black-900 dark:text-white-100">Verify it's you</h1>
 				<p class="mt-2 text-sm text-black-800 dark:text-black-600">
-					Signed in as { user.Email }. Use one of your passkeys to continue.
+					Signed in as { user.Email }. Confirm with your passkey in the prompt that opened.
 					if reverifyHours > 0 {
 						Wick asks again every { strconv.Itoa(reverifyHours) } hours.
 					}
