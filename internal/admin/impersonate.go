@@ -3,6 +3,7 @@ package admin
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog/log"
 
@@ -69,16 +70,23 @@ func (h *Handler) startImpersonation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	secure := h.secureCookie(r)
+	ticket, err := h.midd.ImpersonationTicket(admin.ID, target.ID, impersonateTTLSeconds*time.Second)
+	if err != nil {
+		http.Error(w, "cannot start impersonation", http.StatusInternalServerError)
+		return
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     impersonateCookie,
-		Value:    admin.ID,
+		Value:    ticket,
 		Path:     "/",
 		MaxAge:   int(impersonateTTLSeconds),
 		HttpOnly: true,
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 	})
-	h.midd.SetSessionCookie(w, target.ID, h.auth.GetUserFilterTagIDs(r.Context(), target.ID), secure)
+	// The admin passed their own passkey gate to reach this route; the
+	// switched session must not then demand the target's passkey.
+	h.midd.SetVerifiedSessionCookie(w, target.ID, h.auth.GetUserFilterTagIDs(r.Context(), target.ID), secure)
 
 	log.Warn().
 		Str("admin_id", admin.ID).
@@ -110,7 +118,14 @@ func (h *Handler) stopImpersonation(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
-	adminID := c.Value
+	adminID, ok := h.midd.OpenImpersonationTicket(c.Value, userIDOf(login.GetUser(r.Context())))
+	if !ok {
+		// Forged, expired, or issued for another account: never restore.
+		clearImpersonateCookie(w, r, h.secureCookie(r))
+		h.midd.ClearSessionCookie(w)
+		http.Redirect(w, r, "/auth/login", http.StatusFound)
+		return
+	}
 
 	adminUser, err := h.repo.GetUser(r.Context(), adminID)
 	if err != nil || adminUser == nil || !adminUser.IsAdmin() {
