@@ -42,13 +42,12 @@ run_deploy() {
   grep -q 'Not enough headroom' "$tmp/output"
 }
 args=(--src "$tmp/src" --ref develop --low-resource)
-run_deploy "${args[@]}"
-test "$(cat "$TRACE")" = df
-
-run_deploy "${args[@]}" --clean-caches
-test "$(cat "$TRACE")" = df
-
 expected=$'go clean -cache -modcache\nnpm --logs-max=0 cache clean --force\ndf'
+# Low-resource mode implies both pre- and post-clean, with no extra flags.
+run_deploy "${args[@]}"
+test "$(cat "$TRACE")" = "$expected"
+
+# Explicit legacy flags are still accepted and do not duplicate cleanup.
 run_deploy "${args[@]}" --clean-caches-before --clean-caches
 test "$(cat "$TRACE")" = "$expected"
 
@@ -72,10 +71,18 @@ test ! -s "$TRACE"
 flock -u 8
 exec 8>&-
 
-# Dry-run previews cleanup without calling the cache tools.
+# Dry-run previews implicit and explicit cleanup without cache mutations.
+for flags in --low-resource --clean-caches-before; do
+  : >"$TRACE"
+  bash "$deploy" --src "$tmp/src" --ref develop "$flags" --dry-run >"$tmp/output" 2>&1 || true
+  grep -q 'dry-run: no caches removed' "$tmp/output"
+  test ! -s "$TRACE"
+done
+
+# A standard dry-run without pre-clean does not opt in.
 : >"$TRACE"
-bash "$deploy" --src "$tmp/src" --ref develop --clean-caches-before --dry-run >"$tmp/output" 2>&1 || true
-grep -q 'dry-run: no caches removed' "$tmp/output"
+bash "$deploy" --src "$tmp/src" --ref develop --clean-caches --dry-run >"$tmp/output" 2>&1 || true
+! grep -q 'pre-build cache cleanup' "$tmp/output"
 test ! -s "$TRACE"
 
 # Unsupported commands must reject the pre-clean flag before any mutation.
@@ -86,4 +93,4 @@ test "$rc" = 1
 grep -q 'supports the wick build only' "$tmp/output"
 test ! -s "$TRACE"
 
-echo 'PASS: explicit pre-clean, low-disk guard, lock, cache errors and dry-run'
+echo 'PASS: automatic low-resource pre-clean, explicit flags, low-disk guard, lock, cache errors and dry-run'

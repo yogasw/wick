@@ -96,20 +96,23 @@ requires permission to enable swap. It is removed at normal exit along with
 the temporary Go cache. After cleanup, the script installs the result using the usual reload flow.
 Use `--no-install` to keep the candidate without installing it.
 
-When disk space is tight, opt in to cleaning the host's Go build/module
-and npm caches **before** the resource check. The existing `--clean-caches`
-option cleans those caches after a successful build (already enabled in
-low-resource mode). These flags do not delete databases, backups, service
-binaries, working trees, or application files.
+Low-resource mode automatically cleans the host's Go build/module and npm
+caches **before** the resource check, and cleans build caches after a
+successful build. It also removes the isolated temporary build directory
+on exit once build processes have stopped, including after a guarded build
+failure. No additional flags are
+required. Outside low-resource mode, opt in with `--clean-caches-before`
+and/or `--clean-caches`. These flags do not delete databases, backups,
+service binaries, working trees, or application files.
 
 ```bash
 bash scripts/deploy-from-source.sh --src "$PWD" --ref develop \
-  --low-resource --swap-mib 640 --clean-caches-before --clean-caches
+  --low-resource --swap-mib 640
 ```
 
-Save the same extra arguments in your Deploy from Source profile only when
-the selected script supports them. The pre-clean option is for the Unix
-Wick build and can make dependency downloads slower on the next build.
+Save the low-resource arguments in your Deploy from Source profile.
+Cache cleanup is for the Unix Wick build and can make dependency
+downloads slower on the next build.
 The disk and memory guards still stop a build if there is not enough
 headroom after cleanup. `--dry-run` previews cleanup without removing caches.
 

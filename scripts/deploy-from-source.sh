@@ -55,10 +55,11 @@ Flags
   --force-fe       rebuild every frontend workspace even when the FE source is unchanged
   --force-fe-deps  rerun npm ci even when package-lock.json and node_modules are unchanged
   --dry-run        print what would run, change nothing
-  --low-resource   wick: use Linux cgroup v1 memory and disk guards for the build
+  --low-resource   wick: use Linux cgroup v1 memory and disk guards; clean Go/npm
+                   caches before the resource check and after a successful build
   --swap-mib N     with --low-resource, allocate N MiB of optional temporary swap
   --clean-caches-before  wick: clear Go build/module and npm caches before checking
-                         build resources (does not remove app data or backups)
+                         build resources (automatic with --low-resource; no app data or backups)
   --clean-caches         clear Go build/module and npm caches after a successful build
                          (default: keep caches, except in --low-resource mode)
 EOF
@@ -138,7 +139,7 @@ if [ "$CLEAN_CACHES_BEFORE" = 1 ] && [ "$CMD" != wick ]; then
 fi
 if [ "$LOW_RESOURCE" = 1 ]; then
   [ "$CMD" = wick ] || die "--low-resource supports the wick build only"
-  FORCE=1; CLEAN_CACHES=1
+  FORCE=1; CLEAN_CACHES_BEFORE=1; CLEAN_CACHES=1
 elif [ "$SWAP_MIB" != 0 ]; then
   die "--swap-mib requires --low-resource"
 fi
