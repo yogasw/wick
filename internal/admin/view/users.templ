@@ -1,8 +1,10 @@
 package view
 
 import (
-	"github.com/yogasw/wick/internal/entity"
+	"strconv"
 	"strings"
+
+	"github.com/yogasw/wick/internal/entity"
 )
 
 templ UsersPage(rows []UserRow, allTags []*entity.Tag, user *entity.User, adminCount int, created UserCreateResult) {
@@ -233,6 +235,21 @@ templ UserRowFragment(row UserRow, tagsJSON string, adminCount int) {
 					deletes the source, so allowing an admin there would make this a
 					way to remove another administrator.
 				-->
+				<!--
+					Devices and passkeys: an admin can sign a person out everywhere,
+					or clear their passkeys when one was lost (they then sign in
+					and enrol a new one). Both also sign the person out.
+				-->
+				if row.Sessions > 0 {
+					<form action={ templ.SafeURL("/admin/users/" + row.User.ID + "/sessions/revoke") } method="POST" onsubmit="return confirm('Sign this user out of every device?')">
+						<button type="submit" class="text-xs font-medium text-neg-400 hover:underline transition-colors" title={ strconv.Itoa(row.Sessions) + " signed-in device(s)" }>Sign out devices ({ strconv.Itoa(row.Sessions) })</button>
+					</form>
+				}
+				if row.Passkeys > 0 {
+					<form action={ templ.SafeURL("/admin/users/" + row.User.ID + "/passkeys/reset") } method="POST" onsubmit="return confirm('Remove every passkey of this user and sign them out? They can enrol a new one after signing in.')">
+						<button type="submit" class="text-xs font-medium text-neg-400 hover:underline transition-colors">Reset passkeys ({ strconv.Itoa(row.Passkeys) })</button>
+					</form>
+				}
 				if row.NeedsMerge && !row.User.IsAdmin() {
 					<form action={ templ.SafeURL("/admin/users/" + row.User.ID + "/merge-into") } method="POST" class="flex flex-col gap-2">
 						<label class="text-xs font-medium text-cau-400">Link to existing user</label>
