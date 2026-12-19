@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"github.com/yogasw/wick/pkg/safeexec"
 	"io"
 	"net"
 	"net/http"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/yogasw/wick/pkg/plugin/proto/hostpb"
 	"github.com/yogasw/wick/pkg/plugin/toolplugin"
+	"github.com/yogasw/wick/pkg/safeexec"
 )
 
 const openAIProvider = "openai-mcp"
@@ -70,22 +70,26 @@ type providerState struct {
 	Updated  time.Time `json:"updated_at,omitempty"`
 }
 type child struct {
-	cmd         *exec.Cmd
-	cancel      context.CancelFunc
-	done        chan struct{}
-	ready       string
-	fingerprint [32]byte
+	cmd          *exec.Cmd
+	cancel       context.CancelFunc
+	done         chan struct{}
+	ready        string
+	fingerprint  [32]byte
+	launchedAt   time.Time
+	openAIHealth openAIChildHealth
+	openAILogs   *openAIClientLogs
 }
 type controller struct {
-	mu          sync.Mutex
-	reconcileMu sync.Mutex
-	dir         string
-	cfg         settings
-	children    map[string]*child
-	stopped     map[string]bool
-	errors      map[string]string
-	updated     map[string]time.Time
-	started     map[string]bool
+	mu             sync.Mutex
+	reconcileMu    sync.Mutex
+	dir            string
+	cfg            settings
+	children       map[string]*child
+	stopped        map[string]bool
+	errors         map[string]string
+	updated        map[string]time.Time
+	started        map[string]bool
+	openAIRestarts openAIRestartBackoff
 }
 
 func newController(dir string) *controller {
@@ -111,6 +115,7 @@ func (c *controller) run() {
 	for range t.C {
 		c.pullConfig()
 		c.reconcile()
+		c.superviseOpenAI(time.Now(), systemdUnitActive)
 	}
 }
 func (c *controller) reconcile() {
@@ -165,14 +170,18 @@ func (c *controller) launch(p string, s settings, fp [32]byte) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	var cmd *exec.Cmd
+	var clientLogs *openAIClientLogs
 	ready := ""
 	if p == openAIProvider {
 		file := filepath.Join(c.dir, "openai-health.url")
 		_ = os.Remove(file)
 		cmd = safeexec.CommandContext(ctx, binary, "run", "--control-plane.tunnel-id", s.TunnelID, "--mcp.server-url", normalizeMCP(s.MCPURL), "--health.listen-addr", "127.0.0.1:0", "--health.url-file", file)
 		ready = file
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + c.dir, "CONTROL_PLANE_API_KEY=" + s.RuntimeKey}
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + c.dir, "CONTROL_PLANE_API_KEY=" + s.RuntimeKey, "LOG_FORMAT=json"}
 		cmd.Env = append(cmd.Env, openAIAuthEnv(s.WickToken)...)
+		clientLogs = newOpenAIClientLogs(logOpenAIClientEvent)
+		cmd.Stdout, cmd.Stderr = clientLogs, clientLogs
+		cmd.WaitDelay = time.Second
 	} else {
 		addr, e := freeLoopbackAddress()
 		if e != nil {
@@ -190,7 +199,10 @@ func (c *controller) launch(p string, s settings, fp [32]byte) {
 		c.fail(p, "Could not start provider client: "+e.Error())
 		return
 	}
-	ch := &child{cmd: cmd, cancel: cancel, done: make(chan struct{}), ready: ready, fingerprint: fp}
+	ch := &child{
+		cmd: cmd, cancel: cancel, done: make(chan struct{}), ready: ready,
+		fingerprint: fp, launchedAt: time.Now(), openAILogs: clientLogs,
+	}
 	c.mu.Lock()
 	if !c.cfg.enabled(p) || c.stopped[p] || c.cfg.fingerprint(p) != fp || c.children[p] != nil {
 		c.mu.Unlock()
@@ -324,13 +336,17 @@ func openAIHealthURL(file string) (string, bool) {
 	return strings.TrimRight(u.String(), "/"), true
 }
 func openAIReady(file string) bool {
+	return openAIHealthOK(file, "/readyz")
+}
+
+func openAIHealthOK(file, endpoint string) bool {
 	base, ok := openAIHealthURL(file)
 	if !ok {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", base+"/readyz", nil)
+	req, _ := http.NewRequestWithContext(ctx, "GET", base+endpoint, nil)
 	resp, e := http.DefaultClient.Do(req)
 	if e != nil {
 		return false
