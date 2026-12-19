@@ -173,15 +173,27 @@ templ profileSettingLink(href, title, description string) {
 }
 
 templ profilePassword(user *entity.User, opts ProfileOptions) {
-	<details class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-5 shadow-sm" open?={ opts.PasswordError != "" }>
-		<summary class="cursor-pointer text-sm font-semibold text-black-900 dark:text-white-100">
-			if user.PasswordHash != "" {
-				Change password
-			} else {
-				Set a password
-			}
+	<style>details > summary::-webkit-details-marker { display: none; }</style>
+	<details class="group rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm" open?={ opts.PasswordError != "" }>
+		<summary class="flex cursor-pointer list-none items-center justify-between gap-4">
+			<div class="min-w-0">
+				<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Password</h2>
+				<p class="mt-1 text-sm text-black-800 dark:text-black-600">
+					if user.PasswordHash != "" {
+						Sign in to Wick with your email and password.
+					} else {
+						No password set. Add one to sign in without SSO.
+					}
+				</p>
+			</div>
+			<span class="shrink-0 rounded-lg border border-white-400 dark:border-navy-600 px-4 py-2 text-sm font-medium text-black-900 dark:text-white-100">
+				if user.PasswordHash != "" {
+					Change password
+				} else {
+					Set password
+				}
+			</span>
 		</summary>
-		<p class="mt-2 text-sm text-black-800 dark:text-black-600">Update your Wick sign-in password.</p>
 		if opts.PasswordError != "" {
 			<div class="mt-4 rounded-lg border border-neg-200 bg-neg-100 px-4 py-3 text-sm text-neg-400">
 				{ opts.PasswordError }
@@ -255,7 +267,7 @@ templ profilePasskeys(enabled, required bool) {
 			}
 		</div>
 		if enabled {
-			<p class="mt-2 text-sm text-black-800 dark:text-black-600">Manage sign-in keys stored on your device.</p>
+			<p class="mt-2 text-sm text-black-800 dark:text-black-600">Sign in with your fingerprint, face or device PIN. You can add one per device.</p>
 			if required {
 				<p class="mt-2 text-xs text-black-700 dark:text-black-600">Standalone passkey sign-in is unavailable while SSO is required.</p>
 			}
