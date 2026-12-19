@@ -47,7 +47,10 @@ func (h *Handler) loginCloudflare(w http.ResponseWriter, r *http.Request) {
 		h.cloudflareDenied(w, r, identity.Email)
 		return
 	}
-	h.midd.setCloudflareSession(w, user.ID, h.svc.GetUserFilterTagIDs(r.Context(), user.ID), h.secureCookie(), assertion, identity)
+	if err := h.midd.setCloudflareSession(w, r, user.ID, h.svc.GetUserFilterTagIDs(r.Context(), user.ID), h.secureCookie(), assertion, identity); err != nil {
+		h.renderLogin(w, r, "Could not start your session. Please try again.")
+		return
+	}
 	h.svc.RecordLogin(r.Context(), user.ID)
 	h.syncThemeCookie(w, user)
 	http.Redirect(w, r, h.consumeAfterLogin(w, r), http.StatusSeeOther)
