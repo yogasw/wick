@@ -1,5 +1,5 @@
 import { alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.mjs'
-import { digest, isToken, sameOriginMutation, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.mjs'
+import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.mjs'
 import { SQLiteStore } from './store.mjs'
 import { enrolledSyncAuthMode, MAX_SYNC_INTENT_BYTES, needsDeviceProof, proofModeValid, SYNC_PROOF_PATH, verifyDeviceProof } from './device-proof.mjs'
 
@@ -178,7 +178,14 @@ async function createCommand(store, nodeId, request, env, now, sign) {
     const order = previous + 1
     assert(Number.isSafeInteger(order) && order > 0, 503, 'registry_unavailable')
     const proposal = { ...command, order }
-    proposal.signature = await sign(proposal, env, request)
+    try {
+      proposal.signature = await sign(proposal, env, request)
+    } catch (err) {
+      // A refused owner proof is not an outage: the owner must sign in to
+      // Access again. Every other signer failure stays a generic 503.
+      if (err instanceof SignerRefused) throw new Problem(401, 'owner_reauth_required')
+      throw err
+    }
     const committed = store.atomic((tx) => {
       const node = tx.get('node:' + nodeId)
       assert(node && node.revokedAt == null, 404, 'node_unavailable')
