@@ -2,6 +2,7 @@ package view
 
 import (
 	"fmt"
+	"strconv"
 
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/pkg/ui"
@@ -21,6 +22,10 @@ type ProfileOptions struct {
 	PasswordSaved  bool
 	PasswordError  string
 	PrefsSaved     bool
+	// PasskeyCount is how many passkeys the viewer has registered (Security
+	// section only); ReverifyHours is the admin's re-verification interval.
+	PasskeyCount  int
+	ReverifyHours int
 }
 
 templ ProfilePage(user *entity.User, opts ProfileOptions) {
@@ -36,7 +41,7 @@ templ ProfilePage(user *entity.User, opts ProfileOptions) {
 						<p role="status" class="rounded-lg bg-pos-100 px-4 py-3 text-sm text-pos-400">Credential settings saved.</p>
 					}
 					@profilePassword(user, opts)
-					@profilePasskeys(opts.Passkeys, opts.SSORequired)
+					@profilePasskeys(opts)
 					@credentialPauseSettings(user.EffectiveCredentialIdleDays())
 				</div>
 			} else if opts.Section == ui.ProfileTabAppearance {
@@ -258,22 +263,41 @@ templ profilePassword(user *entity.User, opts ProfileOptions) {
 	</details>
 }
 
-templ profilePasskeys(enabled, required bool) {
+templ profilePasskeys(opts ProfileOptions) {
 	<div class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-6 shadow-sm">
 		<div class="flex flex-wrap items-center gap-2">
 			<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Passkeys</h2>
-			if enabled {
-				<span class="rounded-full bg-pos-100 px-2 py-0.5 text-xs font-medium text-pos-400">Available</span>
-			} else {
+			if !opts.Passkeys {
 				<span class="rounded-full bg-white-200 dark:bg-navy-800 px-2 py-0.5 text-xs font-medium text-black-700 dark:text-black-600">Disabled by admin</span>
+			} else if opts.PasskeyCount == 0 {
+				<span class="rounded-full bg-white-200 dark:bg-navy-800 px-2 py-0.5 text-xs font-medium text-black-700 dark:text-black-600">Not set up</span>
+			} else if opts.PasskeyCount == 1 {
+				<span class="rounded-full bg-pos-100 px-2 py-0.5 text-xs font-medium text-pos-400">1 passkey</span>
+			} else {
+				<span class="rounded-full bg-pos-100 px-2 py-0.5 text-xs font-medium text-pos-400">{ strconv.Itoa(opts.PasskeyCount) } passkeys</span>
 			}
 		</div>
-		if enabled {
-			<p class="mt-2 text-sm text-black-800 dark:text-black-600">Sign in with your fingerprint, face or device PIN. You can add one per device.</p>
-			if required {
-				<p class="mt-2 text-xs text-black-700 dark:text-black-600">Standalone passkey sign-in is unavailable while SSO is required.</p>
+		if opts.Passkeys {
+			<p class="mt-2 text-sm text-black-800 dark:text-black-600">
+				if opts.SSORequired {
+					Confirm it's you with your fingerprint, face or device PIN after signing in with SSO.
+				} else {
+					Sign in with your fingerprint, face or device PIN.
+				}
+				if opts.ReverifyHours > 0 {
+					Once you add one, Wick asks for it at every sign-in and again every { strconv.Itoa(opts.ReverifyHours) } hours.
+				}
+			</p>
+			if opts.PasskeyCount == 0 {
+				<p class="mt-2 text-xs text-black-700 dark:text-black-600">You have no passkey yet, so nothing is asked. Add one per device (laptop, phone, security key).</p>
 			}
-			<a href="/profile/passkeys" class="mt-4 inline-flex rounded-lg border border-white-400 dark:border-navy-600 px-4 py-2 text-sm font-medium text-black-900 dark:text-white-100">Manage passkeys</a>
+			<a href="/profile/passkeys" class="mt-4 inline-flex rounded-lg border border-white-400 dark:border-navy-600 px-4 py-2 text-sm font-medium text-black-900 dark:text-white-100">
+				if opts.PasskeyCount == 0 {
+					Add a passkey
+				} else {
+					Manage passkeys
+				}
+			</a>
 		} else {
 			<p class="mt-2 text-sm text-black-800 dark:text-black-600">Passkey sign-in and registration are not available. Existing credentials are retained.</p>
 		}
