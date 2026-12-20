@@ -123,9 +123,9 @@
     'command.rejected': 'Command rejected',
     'command.failed': 'Command failed',
     'sync.requested': 'Delta sync requested',
-    'sync.published': 'Delta sync published',
-    'sync.up_to_date': 'Delta sync found no changes',
-    'sync.failed': 'Delta sync failed',
+    'sync.published': 'Device reported changes published',
+    'sync.up_to_date': 'Device reported no pending changes',
+    'sync.failed': 'Device reported sync failure',
   };
   const messages = {
     access_required: 'Owner access required. Reopen the dashboard through its Cloudflare Access hostname and try again.',
@@ -227,9 +227,9 @@
   const syncStatusText = {
     ready: 'Ready to sync changes',
     pending: 'Sync requested',
-    published: 'Changes published',
-    up_to_date: 'Already up to date',
-    failed: 'Last request failed',
+    published: 'Device reported changes published',
+    up_to_date: 'Device reported no pending changes',
+    failed: 'Device reported sync failure',
   };
 
   async function submitSync(node) {

@@ -92,3 +92,11 @@ and a private authenticated R2 transport. Pairing alone is not readiness.
   conflicting duplicate. Dashboard results are device-reported.
 - The machine origin never exposes the owner endpoint. No arbitrary command,
   storage URL, snapshot selector, or credentials are accepted by this route.
+
+The Gate deployment's owner ingress wrapper must forward the exact same-origin
+`POST /v1/nodes/<id>/sync-now` path to the registry, after existing owner
+authentication. The previously deployed wrapper only allows pairing and
+revocation POSTs and otherwise returns 404. Update and test that owner-only
+allowlist separately before enabling the flag; do not add this path to the
+machine ingress allowlist. Keep the flag off until the native consumer and
+private R2 transport pass an end-to-end test.
