@@ -246,8 +246,12 @@
     } catch (error) {
       if (active !== mutationController) return;
       actionResult = { error: true, text: error?.code === 'registry_limit'
-        ? 'A sync was requested recently. Wait before trying again.'
-        : 'Delta sync request not confirmed. Check the device status before trying again.' };
+        ? 'A sync was requested recently. Wait a minute before trying again.'
+        : error?.code === 'conflict'
+          ? node.label + ' is not ready for Sync now. It must report readiness in a recent heartbeat; try again after the next one.'
+          : error?.code === 'node_unavailable'
+            ? 'Device not found. Check the latest list.'
+            : 'Delta sync request not confirmed. Check the device status before trying again.' };
     }
     // No automatic mutation retries; a lost response may have committed.
     if (active === mutationController) {

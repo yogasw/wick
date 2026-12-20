@@ -166,3 +166,11 @@ test('only recognized server-reported readiness becomes a Sync now capability', 
   assert.equal((await run({...node,syncNow:{status:'full'}})).nodes[0].syncNow,undefined);
   assert.equal((await run({...node,syncNow:{status:'ready'},revokedAt:node.createdAt})).nodes[0].syncNow,undefined);
 });
+
+test('Sync now refusals keep their meaning', async () => {
+  const { requestOwnerDeltaSync } = await import('../src/owner-client.js');
+  const send = (response) => requestOwnerDeltaSync('node-1', { request: async () => response });
+  await assert.rejects(send(Response.json({ error: 'delta_sync_not_ready' }, { status: 409 })), { code: 'conflict' });
+  await assert.rejects(send(Response.json({ error: 'delta_sync_cooldown' }, { status: 429 })), { code: 'registry_limit' });
+  await assert.rejects(send(Response.json({ error: 'node_unavailable' }, { status: 404 })), { code: 'node_unavailable' });
+});
