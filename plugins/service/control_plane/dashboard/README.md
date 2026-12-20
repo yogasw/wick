@@ -80,3 +80,9 @@ credentials or secrets in a `VITE_` value: these settings ship in the browser bu
 Set `VITE_R2_TEST_SNAPSHOT_VERIFIED=true` only in a test deployment after
 its synthetic SQLite upload and restore have passed. The message records that
 test result; it is not live telemetry or a list of objects currently stored.
+
+Optional `VITE_R2_BUCKET_USAGE` is a JSON map keyed by the configured bucket
+name; each entry has `bytes`, `count`, and an ISO `at` timestamp. Sum the sizes
+of all pages of published R2 objects when measuring. Do not put object names,
+object contents, or credentials in this setting. It is deployed as a
+point-in-time measurement, not live telemetry, multipart storage or billing.

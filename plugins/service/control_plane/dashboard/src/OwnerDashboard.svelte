@@ -4,7 +4,7 @@
     loadOwnerOverview, revokeOwnerNode, readOwnerRevocation,
     createOwnerPairing, pairingLabel, pairingFingerprint, LOGOUT_PATH,
   } from './owner-client.js';
-  import { r2BucketLinks } from './r2-links.js';
+  import { r2BucketLinks, readR2Usage, formatR2Bytes } from './r2-links.js';
   import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS } from './owner-view.js';
 
   const verifiedTestSnapshot = import.meta.env.VITE_R2_TEST_SNAPSHOT_VERIFIED === 'true';
@@ -12,7 +12,9 @@
     import.meta.env.VITE_R2_ACCOUNT_ID,
     import.meta.env.VITE_R2_STAGING_BUCKET,
     import.meta.env.VITE_R2_IMMUTABLE_BUCKET,
-  );
+  ).map(bucket => ({
+    ...bucket, usage: readR2Usage(import.meta.env.VITE_R2_BUCKET_USAGE, bucket.name),
+  }));
 
   let revokeTarget = $state(null);
   let confirmId = $state('');
@@ -345,10 +347,17 @@
             <li class="card">
               <strong>{bucket.label}</strong>
               <code>{bucket.name}</code>
+              {#if bucket.usage}
+                <span><strong title={bucket.usage.bytes + ' bytes'}>{formatR2Bytes(bucket.usage.bytes)}</strong> stored · {bucket.usage.count} {bucket.usage.count === 1 ? 'object' : 'objects'}</span>
+                <small>Usage checked: <time datetime={new Date(bucket.usage.at).toISOString()}>{localTime(bucket.usage.at)}</time></small>
+              {:else}
+                <small>No storage measurement available.</small>
+              {/if}
               <a href={bucket.href} target="_blank" rel="noopener noreferrer">Open bucket: {bucket.label.toLowerCase()} (new tab)</a>
             </li>
           {/each}
         </ul>
+        <small>Stored object sizes at the last check, not live usage or a billing estimate.</small>
       </section>
     {/if}
     <section id="owner-nodes" class="section" aria-busy={state === 'loading'}>

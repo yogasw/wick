@@ -96,6 +96,9 @@ test('shows direct private R2 console links only after authorized data loads', a
   await expect(storage).toContainText('Live sync is not enabled');
   await expect(storage).toContainText('Encrypted snapshots of synthetic SQLite data');
   await expect(storage).toContainText('No live database');
+  await expect(storage).toContainText('34 KiB stored · 16 objects');
+  await expect(storage).toContainText('0 B stored · 0 objects');
+  await expect(storage.getByText('Usage checked:', { exact: false })).toHaveCount(2);
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   for (const [label, bucket] of [['test uploads', 'fixture-stage'], ['final test snapshots', 'fixture-final']]) {
     const link = storage.getByRole('link', { name: `Open bucket: ${label} (new tab)` });
