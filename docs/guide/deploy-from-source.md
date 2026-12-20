@@ -128,6 +128,23 @@ bash scripts/deploy-from-source.sh --ref develop --low-resource \
   --after-build /usr/local/bin/my-postbuild
 ```
 
+For targeted plugin builds, the same Unix script and flags work with the
+`plugins` command. Use `--dir` for a dedicated, disposable checkout and
+`--branch` to select the repository branch. For example:
+
+```bash
+bash scripts/deploy-from-source.sh plugins --dir /path/to/disposable-checkout \
+  --git https://github.com/yogasw/wick.git --branch develop --app wick-agent \
+  --before-build /usr/local/bin/my-prebuild \
+  --after-build /usr/local/bin/my-postbuild control_plane
+```
+
+For `plugins`, the before hook runs before checkout resolution or cloning;
+the after hook runs after test/build/install and temporary `go.mod` restoration,
+including ordinary failures. The operator's hook owns any checkout cleanup:
+only remove a workspace you created for that run. `--low-resource` still applies
+only to the core `wick` command.
+
 Both flags are repeatable and run their respective hooks in argument order.
 **Before build** (`--before-build`) runs after the deploy script starts,
 before cache cleanup and resource checks (under the low-resource build
