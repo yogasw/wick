@@ -175,7 +175,12 @@ func TestNodeCredentialProtection(t *testing.T) {
 	if err := os.WriteFile(near, key, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(external, key, 0644); err != nil {
+	if err := os.WriteFile(external, key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// WriteFile applies umask. Explicitly create the insecure test case even
+	// when a service runner uses umask 077.
+	if err := os.Chmod(external, 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(external, alias); err != nil {
