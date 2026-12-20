@@ -68,7 +68,7 @@ test('readonly mode from the Worker hides pairing and revoke', async ({ page }) 
   await page.route('**/v1/audit', (route) => route.fulfill({ json: { events: [] } }));
   await page.goto('/#devices');
   await expect(page.getByRole('heading', { name: 'Registry fixture' })).toBeVisible();
-  await expect(page.locator('.profile summary').getByText('Viewer', { exact: true })).toBeVisible();
+  await expect(page.locator('.dock-profile summary')).toHaveAccessibleName('Viewer account');
   await expect(page.getByRole('button', { name: /Revoke access|Create pairing code/ })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Pair device' })).toHaveCount(0);
 });
@@ -83,7 +83,7 @@ test('Sign out ends the Access session through the logout path', async ({ page }
   });
   await page.goto('/#devices');
   await expect(page.getByRole('heading', { name: 'Registry fixture' })).toBeVisible();
-  await page.locator('.profile summary').getByText('Owner', { exact: true }).click();
+  await page.locator('.dock-profile summary').click();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page).toHaveURL(/\/cdn-cgi\/access\/logout$/);
   expect(loggedOut).toBe(true);
@@ -119,7 +119,7 @@ test('shows direct private R2 console links only after authorized data loads', a
   await expect(storage).toHaveCount(0);
 });
 
-test('security is isolated from R2 and the top-right profile holds account controls', async ({ page }) => {
+test('security is isolated from R2 and the dock profile holds account controls', async ({ page }) => {
   await page.route('**/v1/nodes', (route) => route.fulfill({ json: { nodes: [] } }));
   await page.route('**/v1/audit', (route) => route.fulfill({ json: { events: [] } }));
   await page.goto('/#security');
@@ -127,7 +127,7 @@ test('security is isolated from R2 and the top-right profile holds account contr
   await expect(page.getByRole('heading', { name: 'Hybrid post-quantum encryption' })).toBeVisible();
   await expect(page.getByRole('link', { name: /Open bucket/ })).toHaveCount(0);
   await expect(page.getByRole('main').getByRole('button', { name: 'Sign out' })).toHaveCount(0);
-  const profile = page.locator('.gate-header .profile');
+  const profile = page.locator('.dock-profile');
   const owner = profile.locator('summary');
   await owner.click();
   await expect(profile.getByRole('button', { name: 'Sign out' })).toBeVisible();
@@ -140,4 +140,51 @@ test('security is isolated from R2 and the top-right profile holds account contr
   await expect(page.locator('.gate-shell')).toHaveAttribute('data-theme', 'midnight');
   const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
   expect(violations.map(({ id }) => id)).toEqual([]);
+});
+
+
+test('Home owns the Gate mark and the account popover fits above the dock at 320px and 360px', async ({ page }) => {
+  await page.route('**/v1/nodes', route => route.fulfill({ json: { nodes: [], mode: 'manage' } }));
+  await page.route('**/v1/audit', route => route.fulfill({ json: { events: [] } }));
+  await page.goto('/#home');
+  const brand = page.getByRole('heading', { name: 'Wick Gate', exact: true });
+  await expect(brand.locator('.mark')).toBeVisible();
+  const dock = page.getByRole('navigation', { name: 'Workspace' });
+  const profile = page.locator('.dock-profile');
+  const owner = profile.locator('summary');
+  await expect(owner).toHaveAccessibleName('Owner account');
+  for (const width of [320, 360, 1280]) {
+    await page.setViewportSize({ width, height: 760 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    const hits = [...await dock.getByRole('link').all(), owner];
+    expect(hits).toHaveLength(6);
+    for (const target of hits) {
+      const box = await target.boundingBox();
+      expect(box.width).toBeGreaterThanOrEqual(44);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+    }
+    await owner.click();
+    const menu = profile.locator('.profile-menu');
+    await expect(menu.getByLabel('Theme')).toBeVisible();
+    const bounds = await menu.boundingBox();
+    const avatar = await owner.boundingBox();
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+    expect(bounds.y).toBeGreaterThanOrEqual(0);
+    expect(bounds.y + bounds.height).toBeLessThan(avatar.y);
+    await page.getByRole('heading', { name: 'Wick Gate', exact: true }).click();
+    await expect(menu).toBeHidden();
+  }
+  await owner.focus();
+  await page.keyboard.press('Enter');
+  await expect(profile.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await profile.getByLabel('Theme').press('Escape');
+  await expect(owner).toBeFocused();
+  await expect(profile.getByRole('button', { name: 'Sign out' })).toBeHidden();
+  await dock.getByRole('link', {name:'Devices'}).click();
+  await expect(page.locator('main .mark')).toHaveCount(0);
+  await expect(brand).toHaveCount(0);
+  await expect(owner).toBeVisible();
 });

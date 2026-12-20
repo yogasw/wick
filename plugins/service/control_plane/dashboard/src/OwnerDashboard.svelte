@@ -362,30 +362,7 @@
 
 <div class="app owner-app gate-shell" class:keyboard-open={keyboardOpen} data-theme={theme}>
   <a href="#main-owner" class="skip">Skip to content</a>
-  <header class="gate-header">
-    <a class="brand" href="#home" onclick={() => closeProfile()}><span class="mark" aria-hidden="true">W</span>Wick Gate</a>
-    <div class="header-actions">
-      {#if state === 'ready'}
-        <details class="profile" bind:this={profile}>
-          <summary bind:this={profileToggle}><span class="avatar" aria-hidden="true">{canWrite ? 'O' : 'V'}</span><span>{canWrite ? 'Owner' : 'Viewer'}</span></summary>
-          <div class="profile-menu">
-            <strong>{canWrite ? 'Owner profile' : 'Viewer profile'}</strong>
-            <small>Cloudflare Access · {canWrite ? 'Owner access' : 'Read-only access'}</small>
-            <label>Theme <select value={theme} onchange={(event) => setTheme(event.currentTarget.value)}>
-              {#each themes as [value, label] (value)}<option {value}>{label}</option>{/each}
-            </select></label>
-            <button type="button" class="link-button" disabled={revokePending || pairPending} onclick={logout}>Sign out</button>
-          </div>
-        </details>
-      {/if}
-    </div>
-  </header>
-
   <main id="main-owner" tabindex="-1">
-    <div class="gate-topline">
-      <span>Control Plane</span>
-      <span class="connection"><span class="signal" class:off={!online || state !== 'ready'} aria-hidden="true"></span>{!online ? 'Offline' : state === 'ready' ? 'Registry connected' : state === 'loading' ? 'Connecting' : 'Registry unavailable'}</span>
-    </div>
     {#if route === 'devices/pair'}
       <a href="#devices" class="back-link">← All devices</a>
     {:else if route !== 'overview'}
@@ -394,10 +371,15 @@
     <header class="gate-heading">
       <div>
         <p class="eyebrow">{section.eyebrow}</p>
-        <h1 bind:this={pageHeading} tabindex="-1">{route === 'devices/pair' ? 'Pair a device' : section.title}</h1>
+        <h1 bind:this={pageHeading} tabindex="-1" class:home-title={route === 'overview'}>
+          {#if route === 'overview'}<span class="mark" aria-hidden="true">W</span>{/if}
+          {route === 'devices/pair' ? 'Pair a device' : section.title}
+        </h1>
         <p>{route === 'devices/pair' ? 'A one-time code links a Wick installation to this workspace.' : section.description}</p>
       </div>
-      {#if route === 'devices' && canWrite && state === 'ready'}
+      {#if route === 'overview'}
+        <span class="connection"><span class="signal" class:off={!online || state !== 'ready'} aria-hidden="true"></span>{!online ? 'Offline' : state === 'ready' ? 'Registry connected' : state === 'loading' ? 'Connecting' : 'Registry unavailable'}</span>
+      {:else if route === 'devices' && canWrite && state === 'ready'}
         <a class="gate-button" href="#devices/pair">Pair device</a>
       {:else if route === 'storage' && state === 'ready'}
         <span class="badge caution">Live sync off</span>
@@ -620,13 +602,31 @@
   </main>
 
   <div class="dock-wrap">
-    <nav class="gate-dock" aria-label="Workspace">
-      {#each sections as item (item.id)}
-        <a href={hashFor(item.id)} aria-current={section.id === item.id ? 'page' : undefined}>
-          {@render sectionIcon(item.icon)}<span>{item.label}</span>
-        </a>
-      {/each}
-    </nav>
+    <div class="dock-bar">
+      <nav class="gate-dock" aria-label="Workspace">
+        {#each sections as item (item.id)}
+          <a href={hashFor(item.id)} aria-current={section.id === item.id ? 'page' : undefined}>
+            {@render sectionIcon(item.icon)}<span>{item.label}</span>
+          </a>
+        {/each}
+      </nav>
+      {#if state === 'ready'}
+        <details class="profile dock-profile" bind:this={profile}>
+          <summary bind:this={profileToggle} title={canWrite ? 'Owner account' : 'Viewer account'}>
+            <span class="avatar" aria-hidden="true">{canWrite ? 'O' : 'V'}</span>
+            <span class="sr-only">{canWrite ? 'Owner account' : 'Viewer account'}</span>
+          </summary>
+          <div class="profile-menu">
+            <strong>{canWrite ? 'Owner profile' : 'Viewer profile'}</strong>
+            <small>Cloudflare Access · {canWrite ? 'Owner access' : 'Read-only access'}</small>
+            <label>Theme <select value={theme} onchange={(event) => setTheme(event.currentTarget.value)}>
+              {#each themes as [value, label] (value)}<option {value}>{label}</option>{/each}
+            </select></label>
+            <button type="button" class="link-button" disabled={revokePending || pairPending} onclick={logout}>Sign out</button>
+          </div>
+        </details>
+      {/if}
+    </div>
   </div>
 
     <dialog bind:this={dialog} class="card revoke-dialog" aria-labelledby="revoke-title"
