@@ -8,6 +8,7 @@
   import { routeFromHash } from './owner-navigation.js';
   import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS } from './owner-view.js';
 
+  const enrollmentAvailable = import.meta.env.VITE_GATE_DEVICE_ENROLLMENT === 'true';
   const verifiedTestSnapshot = import.meta.env.VITE_R2_TEST_SNAPSHOT_VERIFIED === 'true';
   const r2Links = r2BucketLinks(
     import.meta.env.VITE_R2_ACCOUNT_ID,
@@ -27,10 +28,10 @@
   let mutationController;
 
   const sections = [
-    { id: 'overview', label: 'Home', eyebrow: 'Workspace overview', icon: 'M3 10l9-7 9 7v11H3zM9 21v-7h6v7', title: 'Wick Gate', description: 'Check what is connected and choose where to go next.' },
-    { id: 'devices', label: 'Devices', eyebrow: 'Registry', icon: 'M3 5h18v12H3zM8 21h8m-4-4v4', title: 'Devices', description: 'Pair and manage the Wick installations that can reach this workspace.' },
-    { id: 'storage', label: 'R2 Sync', eyebrow: 'Object storage', icon: 'M7 18H6a4 4 0 1 1 .8-7.9A6 6 0 0 1 18 9a4.5 4.5 0 0 1 .5 9H17m-5-7v10m-3-7 3-3 3 3', title: 'R2 Sync', description: 'View test data and measured usage. Live Wick data is not connected.' },
-    { id: 'security', label: 'Security', eyebrow: 'Protection', icon: 'M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Zm-3-10 2 2 4-4', title: 'Security', description: 'See what Gate verifies, what stays on Wick, and what is not connected.' },
+    { id: 'overview', label: 'Home', eyebrow: 'Workspace overview', icon: 'M3 10l9-7 9 7v11H3zM9 21v-7h6v7', title: 'Wick Gate', description: 'Devices are where Wick runs. R2 is where snapshots are stored. Manage them separately here.' },
+    { id: 'devices', label: 'Devices', eyebrow: 'Device registry', icon: 'M3 5h18v12H3zM8 21h8m-4-4v4', title: 'Devices', description: 'Pair Wick servers and devices with Gate. Check each installation’s version and last heartbeat here.' },
+    { id: 'storage', label: 'R2', eyebrow: 'Object storage', icon: 'M7 18H6a4 4 0 1 1 .8-7.9A6 6 0 0 1 18 9a4.5 4.5 0 0 1 .5 9H17m-5-7v10m-3-7 3-3 3 3', title: 'R2 Storage', description: 'Inspect private Cloudflare R2 test buckets. These measurements do not come from paired devices.' },
+    { id: 'security', label: 'Security', eyebrow: 'Protection', icon: 'M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Zm-3-10 2 2 4-4', title: 'Security', description: 'See what Gate verifies, what Wick handles locally, and which remote security features are unavailable.' },
     { id: 'audit', label: 'Audit', eyebrow: 'Evidence', icon: 'M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h4', title: 'Audit log', description: 'Confirmed registry events, separate from R2 usage and encryption status.' },
   ];
   let route = $state(typeof window === 'undefined' ? 'overview' : routeFromHash(window.location.hash));
@@ -92,14 +93,14 @@
   const shortTime = new Intl.DateTimeFormat('en-GB', { timeStyle: 'short', timeZone: 'Asia/Jakarta' });
   const shortDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' });
   const tasks = [
-    ['devices', 'Devices', 'Every Wick installation appears here after enrollment.'],
-    ['storage', 'R2 Sync', 'See transfer scope and measured storage.'],
+    ['devices', 'Devices', 'Pair a Wick installation and check its last heartbeat.'],
+    ['storage', 'R2 Storage', 'See test bucket usage. Live device sync is unavailable.'],
     ['security', 'Security', 'Review sign-in, local encryption, and remote services.'],
     ['audit', 'Audit log', 'See confirmed device registry activity.'],
   ];
   const taskStatus = (id, activeCount, eventCount) => ({
     devices: activeCount + ' paired',
-    storage: 'Live sync off',
+    storage: 'Test only',
     security: 'Access verified',
     audit: eventCount + (eventCount === 1 ? ' recent event' : ' recent events'),
   })[id];
@@ -375,22 +376,22 @@
           {#if route === 'overview'}<span class="mark" aria-hidden="true">W</span>{/if}
           {route === 'devices/pair' ? 'Pair a device' : section.title}
         </h1>
-        <p>{route === 'devices/pair' ? 'A one-time code links a Wick installation to this workspace.' : section.description}</p>
+        <p>{route === 'devices/pair' ? 'Register a Wick installation before using any live device features.' : section.description}</p>
       </div>
       {#if route === 'overview'}
         <span class="connection"><span class="signal" class:off={!online || state !== 'ready'} aria-hidden="true"></span>{!online ? 'Offline' : state === 'ready' ? 'Registry connected' : state === 'loading' ? 'Connecting' : 'Registry unavailable'}</span>
       {:else if route === 'devices' && canWrite && state === 'ready'}
-        <a class="gate-button" href="#devices/pair">Pair device</a>
+        <a class="gate-button" href="#devices/pair">{enrollmentAvailable ? 'Pair device' : 'Pairing guide'}</a>
       {:else if route === 'storage' && state === 'ready'}
-        <span class="badge caution">Live sync off</span>
+        <span class="badge caution">Test only</span>
       {/if}
     </header>
     {#if route === 'devices' || route === 'audit' || (route === 'overview' && stale)}
       <div class="status-bar gate-meta"><p role="status">
-        {#if state === 'loading'}Loading registry…
-        {:else if state === 'ready'}Last refreshed: {localTime(updatedAt)}{#if stale} · <span class="stale">Data was fetched {relativeTime(updatedAt, now)}. Refresh for the latest status.</span>{/if}
+        {#if state === 'loading'}{route === 'devices' ? 'Loading device list…' : 'Loading registry…'}
+        {:else if state === 'ready'}{route === 'devices' ? 'Device list checked' : 'Registry checked'}: {localTime(updatedAt)}{#if stale} · <span class="stale">Snapshot from {relativeTime(updatedAt, now)}.</span>{/if}
         {/if}
-      </p><button class="link-button" disabled={state === 'loading' || revokePending} onclick={reload}>Refresh</button></div>
+      </p><button class="link-button" disabled={state === 'loading' || revokePending} onclick={reload}>{route === 'devices' ? 'Refresh devices' : 'Refresh'}</button></div>
     {/if}
     {#if !online}
       <p class="callout warning" role="alert">You are offline. This data may be out of date. The dashboard will refresh when you reconnect.</p>
@@ -401,6 +402,11 @@
         <!-- A full navigation lets Cloudflare Access show its sign-in page. -->
         <button type="button" class="primary" onclick={() => window.location.assign('/')}>Sign in again</button>
       {/if}
+    {/if}
+    {#if route === 'devices' && state === 'ready'}
+      <section class="next-step" aria-labelledby="device-step">
+        <div><p class="eyebrow">Step 1 · Devices</p><h2 id="device-step">{enrollmentAvailable ? 'Pair Wick, then check its heartbeat' : 'Pairing is not available here yet'}</h2><p>{enrollmentAvailable ? 'Pairing registers Wick with Gate. It does not turn on R2 sync or remote key management.' : 'This Gate can show registered devices, but its enrollment and heartbeat endpoints are not enabled here.'}</p></div>
+      </section>
     {/if}
     {#if route === 'devices' && actionResult}
       <p class="callout" class:warning={actionResult.error} role={actionResult.error ? 'alert' : 'status'}>{actionResult.text}</p>
@@ -413,17 +419,17 @@
     {/if}
     {#if route === 'devices' && state === 'ready' && nodes.length}
       <dl class="metrics owner-metrics">
-        <div class="card metric"><dt>Active nodes</dt><dd>{summary.active}</dd></div>
+        <div class="card metric"><dt>Paired devices</dt><dd>{summary.active}</dd></div>
         <div class="card metric"><dt>No heartbeat yet</dt><dd>{summary.never}</dd></div>
         <div class="card metric" class:warning={summary.quiet > 0}><dt>Quiet for over 1 day</dt><dd>{summary.quiet}</dd></div>
         <div class="card metric"><dt>Revoked nodes</dt><dd>{summary.revoked}</dd></div>
       </dl>
     {/if}
     {#if route === 'overview' && state === 'ready'}
-      {#if canWrite && summary.active === 0}
+      {#if summary.active === 0}
         <section class="next-step" aria-labelledby="gate-next-title">
-          <div><p class="eyebrow">Next step</p><h2 id="gate-next-title">Pair your first device</h2><p>Enroll a Wick installation. Pairing does not start data sync.</p></div>
-          <a class="gate-button" href="#devices/pair">Pair device</a>
+          <div><p class="eyebrow">Next step</p><h2 id="gate-next-title">Pair your first device</h2><p>{enrollmentAvailable ? 'To connect Kilo, pair the Wick installation running on that server. Pairing does not start R2 sync.' : 'Start in Devices. This Gate does not accept device enrollment yet, so Kilo cannot finish pairing here.'}</p></div>
+          <a class="gate-button" href="#devices">Open Devices</a>
         </section>
       {/if}
       <ul class="task-list" aria-label="Workspace tasks">
@@ -442,21 +448,25 @@
     {#if route === 'storage' && state === 'ready'}
       <section aria-labelledby="owner-storage-title">
         <h2 id="owner-storage-title" class="sr-only">Cloudflare R2 storage</h2>
+        <section class="next-step" aria-labelledby="storage-live-status">
+          <div><h2 id="storage-live-status">Live sync unavailable</h2><p>Start in Devices and confirm a heartbeat before using live sync. This deployment does not upload data from Wick devices, even after pairing. The test buckets below are independent of Devices.</p></div>
+          <a class="link-button" href="#devices">View paired devices</a>
+        </section>
         {#if measurementAt !== null}
           <dl class="storage-stats" aria-label="Test storage measurement">
             <div><dt>Stored (test)</dt><dd title={storedBytes + ' bytes'}>{formatR2Bytes(storedBytes)}</dd></div>
             <div><dt>Objects</dt><dd>{storedObjects}</dd></div>
-            <div><dt>{multipleSampleTimes ? 'Oldest sample' : 'Last measured'}</dt>
+            <div><dt>{multipleSampleTimes ? 'Oldest bucket check' : 'Buckets checked'}</dt>
               <dd><time datetime={new Date(measurementAt).toISOString()} title={localTime(measurementAt)}>{shortTime.format(measurementAt)}</time></dd>
               <small>{shortDate.format(measurementAt)} · UTC+7</small></div>
           </dl>
         {/if}
         <section class="data-section" aria-labelledby="transfer-scope">
-          <h2 id="transfer-scope">Transfer scope</h2>
+          <h2 id="transfer-scope">What is stored</h2>
           <div class="data-row"><div><h3>Test snapshot</h3><span class="badge">{verifiedTestSnapshot ? 'Test only' : 'No record'}</span></div>
-            <p>{verifiedTestSnapshot ? 'Encrypted snapshots of synthetic SQLite data, used to verify upload and restore.' : 'No test transfer is recorded for this deployment.'}</p></div>
+            <p>{verifiedTestSnapshot ? 'Encrypted snapshots of synthetic SQLite data, used to verify upload and restore. They do not contain Kilo’s live data.' : 'No test transfer is recorded for this deployment.'}</p></div>
           <div class="data-row"><div><h3>Live Wick data</h3><span class="badge caution">Not sent</span></div>
-            <p>No live database, notes, data tables, workflows, or connector credentials are sent or restored. Incremental sync and PostgreSQL are not available in this deployment.</p></div>
+            <p>No live database, notes, data tables, workflows, or connector credentials are sent or restored. Pairing a device does not change this.</p></div>
         </section>
 
         <section class="band buckets" aria-labelledby="bucket-heading">
@@ -516,12 +526,18 @@
             </article>
           {/each}
         </div>
-      {:else if state === 'ready'}<div class="card empty"><h2>No devices paired</h2><p>Once paired, a device appears here with its version and last heartbeat.</p></div>
+      {:else if state === 'ready'}<div class="card empty"><h2>No devices paired</h2><p>Kilo appears here after its Wick installation completes pairing. R2 test uploads don’t register devices. After pairing, check the device’s last heartbeat to see when Wick last checked in.</p></div>
       {/if}
     </section>
     {/if}
     
-    {#if route === 'devices/pair' && state === 'ready' && canWrite}
+    {#if route === 'devices/pair' && state === 'ready' && !enrollmentAvailable}
+      <section class="next-step" aria-labelledby="pairing-guide-title">
+        <div><p class="eyebrow">Step 1 · Devices</p><h2 id="pairing-guide-title">Pairing is not available here yet</h2><p>Once enrollment is enabled, start pairing in Wick, create a code here using the device fingerprint, enter the code back in Wick, then check its heartbeat in Devices. There is no code to create in this deployment.</p></div>
+        <a class="link-button" href="#devices">Back to Devices</a>
+      </section>
+    {/if}
+    {#if route === 'devices/pair' && state === 'ready' && enrollmentAvailable && canWrite}
       <section id="owner-pairing" class="section" aria-labelledby="pairing-title">
         <h2 id="pairing-title">Device setup</h2>
         <div class="card pairing">
@@ -542,9 +558,9 @@
           {:else}
             <form onsubmit={submitPairing}>
               <ol class="steps">
-                <li>Start pairing on the new device to see its 43-character fingerprint.</li>
-                <li>Enter a label and paste the fingerprint here.</li>
-                <li>Enter the resulting code on the device within 5 minutes.</li>
+                <li><strong>On your Wick server:</strong> Start pairing and copy its 43-character device fingerprint. If Wick does not offer pairing, do not create a code yet.</li>
+                <li><strong>In Gate:</strong> Enter a label (for example, Kilo), paste the fingerprint, and create a code.</li>
+                <li><strong>Back on Wick:</strong> Enter the code within 5 minutes. Then refresh Devices and check the device’s last heartbeat.</li>
               </ol>
               <label for="pair-label">Device label</label>
               <input id="pair-label" class="entry" type="text" bind:value={pairLabel} maxlength="80"
@@ -565,7 +581,7 @@
       </section>
     {/if}
     
-    {#if route === 'devices/pair' && state === 'ready' && !canWrite}
+    {#if route === 'devices/pair' && state === 'ready' && enrollmentAvailable && !canWrite}
       <p class="callout warning">Pairing is disabled in read-only mode.</p>
     {/if}
 
@@ -573,10 +589,10 @@
       <section class="data-section" aria-label="Security features">
         <div class="data-row"><div><h2>Cloudflare Access</h2><span class="badge positive">Verified</span></div>
           <p>Gate and its registry API require Cloudflare Access. Your current session has {canWrite ? 'owner access' : 'read-only access'}.</p></div>
-        <div class="data-row"><div><h2>Hybrid post-quantum encryption</h2><span class="badge">Not reported</span></div>
-          <p>Wick can protect data locally on each node. Gate does not read private keys or report a node's live encryption state.</p></div>
-        <div class="data-row"><div><h2>Remote KMS</h2><span class="badge caution">Not connected</span></div>
-          <p>Remote unlock and command approvals are not connected to this deployment.</p></div>
+        <div class="data-row"><div><h2>Hybrid post-quantum encryption</h2><span class="badge">Check on Wick</span></div>
+          <p>Wick handles local encryption. Gate cannot tell whether it is enabled on a device and never reads private keys.</p></div>
+        <div class="data-row"><div><h2>Remote key management (KMS)</h2><span class="badge caution">Unavailable here</span></div>
+          <p>Start by pairing and checking the device in <a href="#devices">Devices</a>. Remote unlock and command approvals must then be configured separately; neither is available here.</p></div>
         <div class="data-row"><div><h2>Device access</h2><span class="badge">Registry-managed</span></div>
           <p>Owners can revoke device access from the registry. <a href="#devices">Manage devices</a></p></div>
       </section>

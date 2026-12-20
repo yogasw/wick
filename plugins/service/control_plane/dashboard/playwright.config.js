@@ -11,6 +11,7 @@ export default defineConfig({
         'fixture-stage': { bytes: 34799, count: 16, at: '2026-12-20T02:42:36Z' },
         'fixture-final': { bytes: 0, count: 0, at: '2026-12-20T02:42:38Z' },
       }),
+      VITE_GATE_DEVICE_ENROLLMENT: process.env.TEST_ENROLLMENT ?? 'true',
       VITE_R2_TEST_SNAPSHOT_VERIFIED: 'true',
       VITE_R2_ACCOUNT_ID: 'a'.repeat(32),
       VITE_R2_STAGING_BUCKET: 'fixture-stage',

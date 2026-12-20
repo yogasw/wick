@@ -18,9 +18,11 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
 
 - **Home** summarizes the current registry and links to device, storage and
   security screens. Home suggests pairing only when no active device is enrolled
-  and the authenticated owner can create a pairing code.
+  and the authenticated owner can create a pairing code when the build sets
+  `VITE_GATE_DEVICE_ENROLLMENT=true`. Set it only when the deployed machine
+  ingress supports enrollment and heartbeats and the Wick client is available.
 - **Devices** contains the registry and its separate pairing flow.
-- **R2 Sync** shows read-only staging evidence, storage and transfer scope. It
+- **R2 Storage** shows measured test-bucket usage, not data from paired devices. It
   does not run sync or upload live data.
 - **Security** distinguishes Gate's Access session from local Wick encryption
   and remote key management that is not connected here.

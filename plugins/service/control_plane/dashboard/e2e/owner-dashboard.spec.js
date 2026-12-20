@@ -39,11 +39,11 @@ test('gate owner authorization and clear old rows', async ({ page }) => {
   await page.goto('/#devices');
   await expect(page.getByRole('heading', { name: 'Registry fixture' })).toBeVisible();
   deny = true;
-  await page.getByRole('button', { name: 'Refresh' }).click();
+  await page.getByRole('button', { name: 'Refresh devices' }).click();
   await expect(page.getByRole('alert')).toContainText('Owner access required');
   await expect(page.getByRole('heading', { name: 'Registry fixture' })).toHaveCount(0);
   deny = false;
-  await page.getByRole('button', { name: 'Refresh' }).click();
+  await page.getByRole('button', { name: 'Refresh devices' }).click();
   await expect(page.getByRole('heading', { name: 'Registry fixture' })).toBeVisible();
 });
 
@@ -99,7 +99,7 @@ test('shows direct private R2 console links only after authorized data loads', a
   await page.goto('/#storage');
   const storage = page.getByRole('region', { name: 'Cloudflare R2 storage' });
   await expect(storage).toBeVisible();
-  await expect(page.getByText('Live sync off', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Live sync unavailable' })).toBeVisible();
   await expect(storage.getByRole('definition').first()).toHaveText('34 KiB');
   await expect(storage.getByRole('link', { name: /Open bucket/ })).toHaveCount(0);
   await storage.locator('details summary').first().click();
@@ -115,7 +115,14 @@ test('shows direct private R2 console links only after authorized data loads', a
     await expect(link).toHaveAttribute('href', `https://dash.cloudflare.com/${'a'.repeat(32)}/r2/default/buckets/${bucket}`);
     await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
   }
+  await expect(storage).toContainText('test buckets below are independent of Devices');
+  await storage.getByRole('link', { name: 'View paired devices' }).click();
+  await expect(page.getByRole('heading', { name: 'No devices paired' })).toBeVisible();
+  await expect(page.getByText('Device list checked:', { exact: false })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Refresh devices' })).toBeVisible();
+  await expect(page.getByText('34 KiB')).toHaveCount(0);
   deny = true;
+  await page.goto('/#storage');
   await page.reload();
   await expect(page.getByRole('alert')).toContainText('Owner access required');
   await expect(storage).toHaveCount(0);
@@ -127,6 +134,9 @@ test('security is isolated from R2 and the dock profile holds account controls',
   await page.goto('/#security');
   await expect(page.getByRole('heading', { name: 'Security', exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Hybrid post-quantum encryption' })).toBeVisible();
+  await expect(page.getByText('Check on Wick', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Remote key management (KMS)' })).toBeVisible();
+  await expect(page.getByText('Unavailable here', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: /Open bucket/ })).toHaveCount(0);
   await expect(page.getByRole('main').getByRole('button', { name: 'Sign out' })).toHaveCount(0);
   const profile = page.locator('.dock-profile');
@@ -193,4 +203,19 @@ test('Home owns the Gate mark and the account popover fits above the dock at 320
   await expect(page.locator('main .mark')).toHaveCount(0);
   await expect(brand).toHaveCount(0);
   await expect(owner).toBeVisible();
+});
+
+test('deployment without enrollment points to Devices but does not issue unusable codes', async ({ page }) => {
+  test.skip(process.env.TEST_ENROLLMENT !== 'false', 'Runs against the owner-only deployment profile');
+  await page.setViewportSize({ width: 360, height: 820 });
+  await page.route('**/v1/nodes', route => route.fulfill({ json: { nodes: [], mode: 'manage' } }));
+  await page.route('**/v1/audit', route => route.fulfill({ json: { events: [] } }));
+  await page.goto('/#storage');
+  await page.getByRole('link', { name: 'View paired devices' }).click();
+  await expect(page.getByRole('heading', { name: 'Pairing is not available here yet' })).toBeVisible();
+  await page.getByRole('link', { name: 'Pairing guide' }).click();
+  await expect(page.getByRole('heading', { name: 'Pairing is not available here yet' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Create pairing code' })).toHaveCount(0);
+  const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
+  expect(violations.map(({ id }) => id)).toEqual([]);
 });
