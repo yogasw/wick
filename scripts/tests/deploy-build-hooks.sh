@@ -96,3 +96,102 @@ test ! -s "$TRACE"
 run_deploy 1 status --after-build "$post"
 test ! -s "$TRACE"
 echo 'PASS: ordered hooks, failures, lock, dry-run, validation and standard success'
+
+# Exercise the same CLI entry point as a Deploy from Source plugin profile.
+# Build/test/install are stubbed; Git really clones an isolated local fixture.
+mkdir -p "$tmp/plugin-origin/plugins/service/control_plane"
+printf 'name: wick-agent\n' >"$tmp/plugin-origin/wick.yml"
+printf 'module fixture\n\ngo 1.26\n' >"$tmp/plugin-origin/go.mod"
+printf '0.1.0\n' >"$tmp/plugin-origin/plugins/service/control_plane/VERSION"
+git -C "$tmp/plugin-origin" init -q -b develop
+git -C "$tmp/plugin-origin" add .
+git -C "$tmp/plugin-origin" -c user.name=Test -c user.email=test@example.test commit -qm fixture
+export PLUGIN_WORK="$tmp/plugin-checkout"
+export REAL_GIT
+REAL_GIT=$(command -v git)
+cat >"$tmp/bin/git" <<'MOCK'
+#!/bin/bash
+if [[ ${1:-} == clone ]]; then
+  test -f "$PLUGIN_WORK/.owned-by-hook" || exit 96
+  echo clone >> "$TRACE"
+  # Real Git requires an empty destination.
+  rm -- "$PLUGIN_WORK/.owned-by-hook"
+elif [[ ${1:-} == -C && ${3:-} == pull ]]; then
+  exit 96
+fi
+exec "$REAL_GIT" "$@"
+MOCK
+cat >"$tmp/bin/go" <<'MOCK'
+#!/bin/bash
+case "${1:-}" in
+  test)
+    test "$2" = ./plugins/service/control_plane/... || exit 96
+    echo test >> "$TRACE"
+    exit "${TEST_EXIT:-0}" ;;
+  mod)
+    test "$2" = edit && test "$3" = -replace || exit 96
+    printf 'temporary replace\n' > go.mod ;;
+  env) echo linux ;;
+  clean) echo go >> "$TRACE" ;;
+  *) exit 96 ;;
+esac
+MOCK
+cat >"$tmp/bin/wick" <<'MOCK'
+#!/bin/bash
+set -e
+test "$1 $2 $3 $4 $5 $6" = 'plugin build --kind service control_plane --target'
+printf 'build\n' >> "$TRACE"
+mkdir -p bin
+printf 'fixture\n' >"bin/control_plane-0.1.0-${7//\//-}.zip"
+MOCK
+cat >"$tmp/bin/wick-agent" <<'MOCK'
+#!/bin/bash
+set -e
+case "$1 $2" in
+  'plugin install') test -f "$3"; echo install >> "$TRACE" ;;
+  'plugin list') echo 'control_plane service 0.1.0' ;;
+  *) exit 96 ;;
+esac
+MOCK
+cat >"$tmp/bin/plugin-pre" <<'MOCK'
+#!/bin/bash
+set -e
+test "$WICK_BUILD_PHASE" = before
+test ! -e "$PLUGIN_WORK"
+mkdir -- "$PLUGIN_WORK"
+touch -- "$PLUGIN_WORK/.owned-by-hook"
+echo before >> "$TRACE"
+exit "${PRE_EXIT:-0}"
+MOCK
+cat >"$tmp/bin/plugin-post" <<'MOCK'
+#!/bin/bash
+set -e
+test "$WICK_BUILD_PHASE" = after
+echo "after:$WICK_BUILD_EXIT_CODE" >> "$TRACE"
+if test -f "$PLUGIN_WORK/go.mod"; then
+  grep -qx 'module fixture' "$PLUGIN_WORK/go.mod"
+fi
+rm -rf -- "$PLUGIN_WORK"
+exit "${POST_EXIT:-0}"
+MOCK
+chmod +x "$tmp/bin/"*
+plugin_args=(plugins --dir "$PLUGIN_WORK" --git "$tmp/plugin-origin" --branch develop
+  --wick "$tmp/src" --app wick-agent --clean-caches
+  --before-build "$tmp/bin/plugin-pre" --after-build "$tmp/bin/plugin-post" control_plane)
+run_deploy 0 "${plugin_args[@]}"
+test "$(cat "$TRACE")" = $'before\nclone\ntest\nbuild\ninstall\ngo\nnpm\nafter:0'
+test ! -e "$PLUGIN_WORK"
+TEST_EXIT=24 POST_EXIT=31 run_deploy 24 "${plugin_args[@]}"
+test "$(cat "$TRACE")" = $'before\nclone\ntest\nafter:24'
+test ! -e "$PLUGIN_WORK"
+PRE_EXIT=23 run_deploy 23 "${plugin_args[@]}"
+test "$(cat "$TRACE")" = $'before\nafter:23'
+test ! -e "$PLUGIN_WORK"
+POST_EXIT=31 run_deploy 31 "${plugin_args[@]}"
+test "$(cat "$TRACE")" = $'before\nclone\ntest\nbuild\ninstall\ngo\nnpm\nafter:0'
+test ! -e "$PLUGIN_WORK"
+run_deploy 0 "${plugin_args[@]}" --dry-run
+test ! -s "$TRACE"
+test ! -e "$PLUGIN_WORK"
+grep -q 'dry-run: hook not executed' "$tmp/output"
+echo 'PASS: plugin profile ordering, install verification, failure cleanup, and dry-run'
