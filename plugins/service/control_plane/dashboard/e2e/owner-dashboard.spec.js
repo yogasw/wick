@@ -22,8 +22,7 @@ test('owner view shows only confirmed node and audit API data', async ({ page })
   await page.goto('/#devices');
   await expect(page.getByRole('heading', { name: 'Registry fixture' })).toBeVisible();
   await expect(page.getByText('Node paired')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Menu', exact: true }).click();
-  await page.getByRole('link', { name: 'Audit log', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Workspace' }).getByRole('link', { name: 'Audit', exact: true }).click();
   await expect(page.getByText('Node paired')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Registry fixture' })).toHaveCount(0);
   await expect(page.getByText('not-for-ui')).toHaveCount(0);
@@ -69,9 +68,9 @@ test('readonly mode from the Worker hides pairing and revoke', async ({ page }) 
   await page.route('**/v1/audit', (route) => route.fulfill({ json: { events: [] } }));
   await page.goto('/#devices');
   await expect(page.getByRole('heading', { name: 'Registry fixture' })).toBeVisible();
-  await expect(page.getByText('Viewer profile', { exact: true })).toBeVisible();
+  await expect(page.locator('.profile summary').getByText('Viewer', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /Revoke access|Create pairing code/ })).toHaveCount(0);
-  await expect(page.getByRole('link', { name: 'Pair a device' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Pair device' })).toHaveCount(0);
 });
 
 test('Sign out ends the Access session through the logout path', async ({ page }) => {
@@ -84,7 +83,7 @@ test('Sign out ends the Access session through the logout path', async ({ page }
   });
   await page.goto('/#devices');
   await expect(page.getByRole('heading', { name: 'Registry fixture' })).toBeVisible();
-  await page.getByText('Owner profile', { exact: true }).click();
+  await page.locator('.profile summary').getByText('Owner', { exact: true }).click();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page).toHaveURL(/\/cdn-cgi\/access\/logout$/);
   expect(loggedOut).toBe(true);
@@ -98,7 +97,11 @@ test('shows direct private R2 console links only after authorized data loads', a
   await page.goto('/#storage');
   const storage = page.getByRole('region', { name: 'Cloudflare R2 storage' });
   await expect(storage).toBeVisible();
-  await expect(storage).toContainText('Live sync is not enabled');
+  await expect(page.getByText('Live sync off', { exact: true })).toBeVisible();
+  await expect(storage.getByRole('definition').first()).toHaveText('34 KiB');
+  await expect(storage.getByRole('link', { name: /Open bucket/ })).toHaveCount(0);
+  await storage.locator('details summary').first().click();
+  await storage.locator('details summary').last().click();
   await expect(storage).toContainText('Encrypted snapshots of synthetic SQLite data');
   await expect(storage).toContainText('No live database');
   await expect(storage).toContainText('34 KiB stored · 16 objects');
@@ -116,7 +119,7 @@ test('shows direct private R2 console links only after authorized data loads', a
   await expect(storage).toHaveCount(0);
 });
 
-test('security is isolated from R2 and sidebar profile holds account controls', async ({ page }) => {
+test('security is isolated from R2 and the top-right profile holds account controls', async ({ page }) => {
   await page.route('**/v1/nodes', (route) => route.fulfill({ json: { nodes: [] } }));
   await page.route('**/v1/audit', (route) => route.fulfill({ json: { events: [] } }));
   await page.goto('/#security');
@@ -124,13 +127,17 @@ test('security is isolated from R2 and sidebar profile holds account controls', 
   await expect(page.getByRole('heading', { name: 'Hybrid post-quantum encryption' })).toBeVisible();
   await expect(page.getByRole('link', { name: /Open bucket/ })).toHaveCount(0);
   await expect(page.getByRole('main').getByRole('button', { name: 'Sign out' })).toHaveCount(0);
-  const sidebar = page.locator('#gate-sidebar');
-  await sidebar.getByText('Owner profile', { exact: true }).click();
-  await expect(sidebar.getByRole('button', { name: 'Sign out' })).toBeVisible();
-  await sidebar.getByLabel('Theme').selectOption('dark');
-  await expect(page.locator('.gate-shell')).toHaveAttribute('data-theme', 'dark');
+  const profile = page.locator('.gate-header .profile');
+  const owner = profile.locator('summary');
+  await owner.click();
+  await expect(profile.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await profile.getByLabel('Theme').selectOption('midnight');
+  await profile.getByLabel('Theme').press('Escape');
+  await expect(owner).toBeFocused();
+  await expect(profile.getByRole('button', { name: 'Sign out' })).toBeHidden();
+  await expect(page.locator('.gate-shell')).toHaveAttribute('data-theme', 'midnight');
   await page.reload();
-  await expect(page.locator('.gate-shell')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('.gate-shell')).toHaveAttribute('data-theme', 'midnight');
   const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
   expect(violations.map(({ id }) => id)).toEqual([]);
 });

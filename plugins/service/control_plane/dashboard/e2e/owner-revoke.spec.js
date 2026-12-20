@@ -61,7 +61,7 @@ test('requires typed confirmation, sends only one revoke, then reloads the node 
   await expect(dialog).not.toBeVisible();
   await expect(page.getByText('The registry confirmed revocation for Review Node.')).toBeVisible();
   await expect(page.getByText('Access revoked', { exact: true })).toBeVisible();
-  await page.getByRole('link', { name: 'Audit log', exact: true }).click();
+  await page.getByRole('link', { name: 'Audit', exact: true }).click();
   await expect(page.getByText('Node access revoked', { exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Devices', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Revoke access Review Node' })).toHaveCount(0);

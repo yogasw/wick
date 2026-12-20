@@ -4,6 +4,8 @@ import { routeFromHash } from '../src/owner-navigation.js';
 
 test('route only accepts bounded workspace fragments', () => {
   assert.equal(routeFromHash(''), 'overview');
+  assert.equal(routeFromHash('#home'), 'overview');
+  assert.equal(routeFromHash('#overview'), 'overview');
   assert.equal(routeFromHash('#devices'), 'devices');
   assert.equal(routeFromHash('#devices/pair'), 'devices/pair');
   assert.equal(routeFromHash('#storage'), 'storage');

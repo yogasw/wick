@@ -65,21 +65,45 @@ test('offline is announced and the registry reloads when the connection returns'
   await expect.poll(() => reads).toBe(2);
 });
 
-test('mobile menu separates workspace pages and puts pairing under Devices', async ({ page }) => {
-  await page.setViewportSize({ width: 360, height: 820 });
+test('mobile dock separates workspace pages and keeps pairing under Devices', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
   await registry(page, () => ({ status: 500 }));
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Workspace overview' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Wick Gate', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Pair your first device' })).toBeVisible();
   await expect(page.getByLabel('Device fingerprint')).toHaveCount(0);
-  const menu = page.getByRole('button', { name: 'Menu', exact: true });
-  await menu.click();
   const nav = page.getByRole('navigation', { name: 'Workspace' });
   await expect(nav).toBeVisible();
-  await nav.getByRole('link', { name: 'Devices', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Devices', exact: true })).toBeVisible();
-  await expect(nav).toBeHidden();
-  await page.getByRole('link', { name: 'Pair a device', exact: true }).click();
+  await expect(nav.getByRole('link')).toHaveCount(5);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await nav.getByRole('link', { name: 'Devices', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Devices', exact: true })).toBeFocused();
+  await expect(nav.getByRole('link', { name: 'Devices' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('main').getByRole('link', { name: 'Home' })).toBeVisible();
+  await page.getByRole('link', { name: 'Pair device', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Pair a device' })).toBeInViewport();
+  await expect(nav).toBeVisible();
   await page.getByRole('link', { name: 'All devices' }).click();
   await expect(page.getByLabel('Device fingerprint')).toHaveCount(0);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(nav).toBeVisible();
+  await expect(page.getByRole('main').getByRole('link', { name: 'Home' })).toHaveCount(0);
+});
+
+test('small-screen dock yields when the text keyboard shrinks the visual viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 820 });
+  await registry(page, () => ({ status: 500 }));
+  await page.goto('/#devices/pair');
+  const dock = page.getByRole('navigation', { name: 'Workspace' });
+  await expect(dock).toBeVisible();
+  await page.getByLabel('Device fingerprint').focus();
+  await page.evaluate(() => {
+    Object.defineProperty(window.visualViewport, 'height', { configurable: true, value: innerHeight - 260 });
+    window.visualViewport.dispatchEvent(new Event('resize'));
+  });
+  await expect(dock).toBeHidden();
+  await page.getByLabel('Device fingerprint').fill(fingerprint);
+  await page.getByLabel('Device fingerprint').blur();
+  await expect(dock).toBeVisible();
 });

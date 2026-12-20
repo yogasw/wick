@@ -27,18 +27,31 @@
   let mutationController;
 
   const sections = [
-    { id: 'overview', label: 'Overview', icon: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z', title: 'Workspace overview', description: 'See what is connected, what is protected, and what is still in preview.' },
-    { id: 'devices', label: 'Devices', icon: 'M3 5h18v12H3zM8 21h8m-4-4v4', title: 'Devices', description: 'Pair a Wick installation and manage its access. Pairing does not start data sync.' },
-    { id: 'storage', label: 'R2 Sync', icon: 'M7 18H6a4 4 0 1 1 .8-7.9A6 6 0 0 1 18 9a4.5 4.5 0 0 1 .5 9H17m-5-7v10m-3-7 3-3 3 3', title: 'R2 Sync', description: 'Inspect storage, transfer scope, and sync readiness for this environment.' },
-    { id: 'security', label: 'Security', icon: 'M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Zm-3-10 2 2 4-4', title: 'Security', description: 'Understand who can reach Gate and where encryption and key management happen.' },
-    { id: 'audit', label: 'Audit log', icon: 'M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h4', title: 'Audit log', description: 'Review the recent events confirmed by the device registry.' },
+    { id: 'overview', label: 'Home', eyebrow: 'Workspace overview', icon: 'M3 10l9-7 9 7v11H3zM9 21v-7h6v7', title: 'Wick Gate', description: 'Check what is connected and choose where to go next.' },
+    { id: 'devices', label: 'Devices', eyebrow: 'Registry', icon: 'M3 5h18v12H3zM8 21h8m-4-4v4', title: 'Devices', description: 'Pair and manage the Wick installations that can reach this workspace.' },
+    { id: 'storage', label: 'R2 Sync', eyebrow: 'Object storage', icon: 'M7 18H6a4 4 0 1 1 .8-7.9A6 6 0 0 1 18 9a4.5 4.5 0 0 1 .5 9H17m-5-7v10m-3-7 3-3 3 3', title: 'R2 Sync', description: 'View test data and measured usage. Live Wick data is not connected.' },
+    { id: 'security', label: 'Security', eyebrow: 'Protection', icon: 'M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Zm-3-10 2 2 4-4', title: 'Security', description: 'See what Gate verifies, what stays on Wick, and what is not connected.' },
+    { id: 'audit', label: 'Audit', eyebrow: 'Evidence', icon: 'M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h4', title: 'Audit log', description: 'Confirmed registry events, separate from R2 usage and encryption status.' },
   ];
   let route = $state(typeof window === 'undefined' ? 'overview' : routeFromHash(window.location.hash));
   let section = $derived(sections.find(item => item.id === route.split('/')[0]) ?? sections[0]);
   let pageHeading = $state();
-  let mobileMenu = $state(false);
-  let mobileToggle = $state();
-  let theme = $state('system');
+  const themes = [
+    ['neutral', 'Neutral'], ['midnight', 'Midnight'], ['paper', 'Warm Paper'],
+    ['violet', 'Violet'], ['ocean', 'Ocean'], ['system', 'System'],
+  ];
+  const hashFor = id => id === 'overview' ? '#home' : '#' + id;
+  let profile = $state();
+  let profileToggle = $state();
+  let keyboardOpen = $state(false);
+
+  function updateKeyboard() {
+    const viewport = window.visualViewport;
+    const fieldFocused = document.activeElement instanceof HTMLInputElement;
+    keyboardOpen = Boolean(viewport && viewport.scale === 1 && fieldFocused && window.innerWidth <= 640
+      && window.innerHeight - viewport.height > 120);
+  }
+  let theme = $state('neutral');
   function setTheme(value) {
     theme = value;
     try { localStorage.setItem('wick-gate-theme', value); } catch { /* storage is optional */ }
@@ -47,17 +60,17 @@
     if (window.location.hash === '#main-owner') return;
     const next = routeFromHash(window.location.hash);
     if (route === 'devices/pair' && next !== route && !pairPending) resetPairing();
-    mobileMenu = false;
+    closeProfile();
     if (next === route) return;
     route = next;
     await tick();
     pageHeading?.focus({preventScroll:true});
     window.scrollTo({top:0, behavior:'instant'});
   }
-  function closeMenu() {
-    if (!mobileMenu) return;
-    mobileMenu = false;
-    mobileToggle?.focus();
+  function closeProfile(restoreFocus = false) {
+    if (!profile?.open) return;
+    profile.open = false;
+    if (restoreFocus) profileToggle?.focus();
   }
   let state = $state('loading');
   let nodes = $state([]);
@@ -71,6 +84,25 @@
   let now = $state(Date.now());
   let online = $state(typeof navigator === 'undefined' ? true : navigator.onLine !== false);
   let summary = $derived(summarizeNodes(nodes, now));
+  const measuredBuckets = r2Links.flatMap(bucket => bucket.usage ? [bucket.usage] : []);
+  const storedBytes = measuredBuckets.reduce((total, value) => total + value.bytes, 0);
+  const storedObjects = measuredBuckets.reduce((total, value) => total + value.count, 0);
+  const measurementAt = measuredBuckets.length ? Math.min(...measuredBuckets.map(value => value.at)) : null;
+  const multipleSampleTimes = measuredBuckets.some(value => value.at !== measurementAt);
+  const shortTime = new Intl.DateTimeFormat('en-GB', { timeStyle: 'short', timeZone: 'Asia/Jakarta' });
+  const shortDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' });
+  const tasks = [
+    ['devices', 'Devices', 'Every Wick installation appears here after enrollment.'],
+    ['storage', 'R2 Sync', 'See transfer scope and measured storage.'],
+    ['security', 'Security', 'Review sign-in, local encryption, and remote services.'],
+    ['audit', 'Audit log', 'See confirmed device registry activity.'],
+  ];
+  const taskStatus = (id, activeCount, eventCount) => ({
+    devices: activeCount + ' paired',
+    storage: 'Live sync off',
+    security: 'Access verified',
+    audit: eventCount + (eventCount === 1 ? ' recent event' : ' recent events'),
+  })[id];
   let stale = $derived(state === 'ready' && updatedAt !== null && now - updatedAt > STALE_AFTER_MS);
 
   // Pairing: the owner copies the fingerprint the new device shows, gets a
@@ -285,9 +317,13 @@
   onMount(() => {
     try {
       const stored = localStorage.getItem('wick-gate-theme');
-      if (['system', 'light', 'dark'].includes(stored)) theme = stored;
+      const migrated = stored === 'light' ? 'neutral' : stored === 'dark' ? 'midnight' : stored;
+      if (themes.some(([value]) => value === migrated)) theme = migrated;
     } catch { /* storage is optional */ }
     window.addEventListener('hashchange', changeRoute);
+    window.visualViewport?.addEventListener('resize', updateKeyboard);
+    window.addEventListener('focusin', updateKeyboard);
+    window.addEventListener('focusout', updateKeyboard);
     void reload();
     const goOnline = () => { online = true; void reload(); };
     const goOffline = () => { online = false; };
@@ -298,6 +334,9 @@
     return () => {
       clearInterval(timer);
       window.removeEventListener('hashchange', changeRoute);
+      window.visualViewport?.removeEventListener('resize', updateKeyboard);
+      window.removeEventListener('focusin', updateKeyboard);
+      window.removeEventListener('focusout', updateKeyboard);
       window.removeEventListener('online', goOnline);
       window.removeEventListener('offline', goOffline);
       pairController?.abort();
@@ -312,54 +351,64 @@
   });
 </script>
 
-<svelte:window onkeydown={(event) => { if (event.key === 'Escape') closeMenu(); }} />
+<svelte:window
+  onkeydown={(event) => { if (event.key === 'Escape' && !dialog?.open) closeProfile(true); }}
+  onclick={(event) => { if (profile?.open && !profile.contains(event.target)) closeProfile(); }}
+/>
 
-<div class="app owner-app gate-shell" data-theme={theme}>
+{#snippet sectionIcon(path)}
+  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={path}/></svg>
+{/snippet}
+
+<div class="app owner-app gate-shell" class:keyboard-open={keyboardOpen} data-theme={theme}>
   <a href="#main-owner" class="skip">Skip to content</a>
-  <div class="gate-mobile-header">
-    <a class="brand" href="#overview"><span class="mark" aria-hidden="true">W</span><span>Wick Gate</span></a>
-    <button class="menu-toggle" type="button" bind:this={mobileToggle} aria-controls="gate-sidebar" aria-expanded={mobileMenu} onclick={() => { mobileMenu = !mobileMenu; }}>{mobileMenu ? 'Close menu' : 'Menu'}</button>
-  </div>
-  <aside id="gate-sidebar" class="sidebar gate-sidebar" class:nav-open={mobileMenu}>
-    <a class="brand gate-desktop-brand" href="#overview"><span class="mark" aria-hidden="true">W</span><span>Wick Gate <small>Control Plane</small></span></a>
-    <div>
-      <p class="nav-caption">Workspace</p>
-      <nav aria-label="Workspace">
-        {#each sections as item (item.id)}
-          <a href={'#' + item.id} aria-current={section.id === item.id ? 'page' : undefined} onclick={() => { if (route === item.id) closeMenu(); }}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={item.icon}/></svg>
-            {item.label}
-          </a>
-        {/each}
-      </nav>
-    </div>
-    <footer class="gate-account">
+  <header class="gate-header">
+    <a class="brand" href="#home" onclick={() => closeProfile()}><span class="mark" aria-hidden="true">W</span>Wick Gate</a>
+    <div class="header-actions">
       {#if state === 'ready'}
-        <details class="profile">
-          <summary><span class="avatar" aria-hidden="true">{canWrite ? 'O' : 'V'}</span><span><strong>{canWrite ? 'Owner profile' : 'Viewer profile'}</strong><small>Cloudflare Access</small></span><span class="profile-chevron" aria-hidden="true">⌄</span></summary>
+        <details class="profile" bind:this={profile}>
+          <summary bind:this={profileToggle}><span class="avatar" aria-hidden="true">{canWrite ? 'O' : 'V'}</span><span>{canWrite ? 'Owner' : 'Viewer'}</span></summary>
           <div class="profile-menu">
-            <p>Signed in via Cloudflare Access. {canWrite ? 'Owner access' : 'Read-only access'}.</p>
-            <label>Theme <select value={theme} onchange={(event) => setTheme(event.currentTarget.value)}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
-            <button type="button" class="logout" disabled={revokePending || pairPending} onclick={logout}>Sign out</button>
+            <strong>{canWrite ? 'Owner profile' : 'Viewer profile'}</strong>
+            <small>Cloudflare Access · {canWrite ? 'Owner access' : 'Read-only access'}</small>
+            <label>Theme <select value={theme} onchange={(event) => setTheme(event.currentTarget.value)}>
+              {#each themes as [value, label] (value)}<option {value}>{label}</option>{/each}
+            </select></label>
+            <button type="button" class="link-button" disabled={revokePending || pairPending} onclick={logout}>Sign out</button>
           </div>
         </details>
       {/if}
-    </footer>
-  </aside>
+    </div>
+  </header>
 
   <main id="main-owner" tabindex="-1">
-    <div class="gate-topline"><span>Control Plane <span aria-hidden="true">/</span> {section.label}</span><span class="connection"><span class="signal" class:off={!online || state !== 'ready'} aria-hidden="true"></span>{!online ? 'Offline' : state === 'ready' ? 'Registry connected' : state === 'loading' ? 'Connecting' : 'Registry unavailable'}</span></div>
-    <header class="heading gate-heading">
-      {#if route === 'devices/pair'}<a href="#devices" class="back-link">← All devices</a>{/if}
-      <h1 bind:this={pageHeading} tabindex="-1">{route === 'devices/pair' ? 'Pair a device' : section.title}</h1>
-      <p>{route === 'devices/pair' ? 'A one-time code links a Wick installation to this workspace.' : section.description}</p>
+    <div class="gate-topline">
+      <span>Control Plane</span>
+      <span class="connection"><span class="signal" class:off={!online || state !== 'ready'} aria-hidden="true"></span>{!online ? 'Offline' : state === 'ready' ? 'Registry connected' : state === 'loading' ? 'Connecting' : 'Registry unavailable'}</span>
+    </div>
+    {#if route === 'devices/pair'}
+      <a href="#devices" class="back-link">← All devices</a>
+    {:else if route !== 'overview'}
+      <a href="#home" class="back-link mobile-home-link">← Home</a>
+    {/if}
+    <header class="gate-heading">
+      <div>
+        <p class="eyebrow">{section.eyebrow}</p>
+        <h1 bind:this={pageHeading} tabindex="-1">{route === 'devices/pair' ? 'Pair a device' : section.title}</h1>
+        <p>{route === 'devices/pair' ? 'A one-time code links a Wick installation to this workspace.' : section.description}</p>
+      </div>
+      {#if route === 'devices' && canWrite && state === 'ready'}
+        <a class="gate-button" href="#devices/pair">Pair device</a>
+      {:else if route === 'storage' && state === 'ready'}
+        <span class="badge caution">Live sync off</span>
+      {/if}
     </header>
-    {#if section.id !== 'storage' && section.id !== 'security'}
+    {#if route === 'devices' || route === 'audit' || (route === 'overview' && stale)}
       <div class="status-bar gate-meta"><p role="status">
         {#if state === 'loading'}Loading registry…
         {:else if state === 'ready'}Last refreshed: {localTime(updatedAt)}{#if stale} · <span class="stale">Data was fetched {relativeTime(updatedAt, now)}. Refresh for the latest status.</span>{/if}
         {/if}
-      </p><button disabled={state === 'loading' || revokePending} onclick={reload}>Refresh</button></div>
+      </p><button class="link-button" disabled={state === 'loading' || revokePending} onclick={reload}>Refresh</button></div>
     {/if}
     {#if !online}
       <p class="callout warning" role="alert">You are offline. This data may be out of date. The dashboard will refresh when you reconnect.</p>
@@ -389,65 +438,76 @@
       </dl>
     {/if}
     {#if route === 'overview' && state === 'ready'}
-      <section class="overview-grid" aria-label="Workspace features">
-        <article class="card feature-card">
-          <span class="feature-tag">DEVICE REGISTRY</span>
-          <strong class="feature-value">{summary.active}</strong><h2>Active devices</h2>
-          <p>Enroll a Wick installation or review its last heartbeat and access.</p>
-          <a href="#devices">Manage devices <span aria-hidden="true">→</span></a>
-        </article>
-        <article class="card feature-card">
-          <span class="feature-tag">OBJECT STORAGE</span><strong class="feature-value feature-text">Preview</strong><h2>R2 Sync</h2>
-          <p>Review staging buckets, checked usage, and what has been transferred. Live sync is off.</p>
-          <a href="#storage">Open R2 Sync <span aria-hidden="true">→</span></a>
-        </article>
-        <article class="card feature-card">
-          <span class="feature-tag">ACCESS &amp; ENCRYPTION</span><strong class="feature-value feature-text">Access</strong><h2>Security</h2>
-          <p>Check Gate sign-in and see which key management features are not connected.</p>
-          <a href="#security">Review security <span aria-hidden="true">→</span></a>
-        </article>
-      </section>
+      {#if canWrite && summary.active === 0}
+        <section class="next-step" aria-labelledby="gate-next-title">
+          <div><p class="eyebrow">Next step</p><h2 id="gate-next-title">Pair your first device</h2><p>Enroll a Wick installation. Pairing does not start data sync.</p></div>
+          <a class="gate-button" href="#devices/pair">Pair device</a>
+        </section>
+      {/if}
+      <ul class="task-list" aria-label="Workspace tasks">
+        {#each tasks as [id, label, description] (id)}
+          {@const item = sections.find(entry => entry.id === id)}
+          <li><a href={hashFor(id)}>
+            {@render sectionIcon(item.icon)}
+            <span><strong>{label}</strong><small>{description}</small></span>
+            <span class="badge" class:caution={id === 'storage'} class:positive={id === 'security'}>{taskStatus(id, summary.active, events.length)}</span>
+            <span class="chevron" aria-hidden="true">›</span>
+          </a></li>
+        {/each}
+      </ul>
     {/if}
 
     {#if route === 'storage' && state === 'ready'}
-      <section class="card feature-status" aria-labelledby="sync-status">
-        <span class="pill muted">Not enabled</span>
-        <h2 id="sync-status">Live sync</h2>
-        <p>Gate does not send or restore live Kilo data. Full SQLite snapshots have been tested with synthetic data. Incremental sync and PostgreSQL are not available in this deployment.</p>
-      </section>
-      {#if !r2Links.length}<p class="card empty">No R2 buckets are configured for this environment.</p>{/if}
-    {/if}
-    {#if route === 'storage' && state === 'ready' && r2Links.length}
-      <section id="owner-storage" class="section" aria-labelledby="owner-storage-title">
-        <h2 id="owner-storage-title">Cloudflare R2 storage</h2>
-        <p>Private buckets for the test environment. Live sync is not enabled.</p>
-        <dl class="r2-transfer-info">
-          <div><dt>Test data sent</dt><dd>{verifiedTestSnapshot ? 'Encrypted snapshots of synthetic SQLite data, used to verify upload and restore.' : 'No test transfer is recorded for this deployment.'}</dd></div>
-          <div><dt>Live data not sent</dt><dd>No live database, notes, data tables, workflows, or connector credentials are sent by this deployment.</dd></div>
-        </dl>
-        <ul class="cards r2-buckets">
+      <section aria-labelledby="owner-storage-title">
+        <h2 id="owner-storage-title" class="sr-only">Cloudflare R2 storage</h2>
+        {#if measurementAt !== null}
+          <dl class="storage-stats" aria-label="Test storage measurement">
+            <div><dt>Stored (test)</dt><dd title={storedBytes + ' bytes'}>{formatR2Bytes(storedBytes)}</dd></div>
+            <div><dt>Objects</dt><dd>{storedObjects}</dd></div>
+            <div><dt>{multipleSampleTimes ? 'Oldest sample' : 'Last measured'}</dt>
+              <dd><time datetime={new Date(measurementAt).toISOString()} title={localTime(measurementAt)}>{shortTime.format(measurementAt)}</time></dd>
+              <small>{shortDate.format(measurementAt)} · UTC+7</small></div>
+          </dl>
+        {/if}
+        <section class="data-section" aria-labelledby="transfer-scope">
+          <h2 id="transfer-scope">Transfer scope</h2>
+          <div class="data-row"><div><h3>Test snapshot</h3><span class="badge">{verifiedTestSnapshot ? 'Test only' : 'No record'}</span></div>
+            <p>{verifiedTestSnapshot ? 'Encrypted snapshots of synthetic SQLite data, used to verify upload and restore.' : 'No test transfer is recorded for this deployment.'}</p></div>
+          <div class="data-row"><div><h3>Live Wick data</h3><span class="badge caution">Not sent</span></div>
+            <p>No live database, notes, data tables, workflows, or connector credentials are sent or restored. Incremental sync and PostgreSQL are not available in this deployment.</p></div>
+        </section>
+
+        <section class="band buckets" aria-labelledby="bucket-heading">
+          <h2 id="bucket-heading">Private bucket details</h2>
           {#each r2Links as bucket (bucket.key)}
-            <li class="card">
-              <strong>{bucket.label}</strong>
-              <code>{bucket.name}</code>
-              {#if bucket.usage}
-                <span><strong title={bucket.usage.bytes + ' bytes'}>{formatR2Bytes(bucket.usage.bytes)}</strong> stored · {bucket.usage.count} {bucket.usage.count === 1 ? 'object' : 'objects'}</span>
-                <small>Usage checked: <time datetime={new Date(bucket.usage.at).toISOString()}>{localTime(bucket.usage.at)}</time></small>
-              {:else}
-                <small>No storage measurement available.</small>
-              {/if}
-              <a href={bucket.href} target="_blank" rel="noopener noreferrer">Open bucket: {bucket.label.toLowerCase()} (new tab)</a>
-            </li>
+            <details>
+              <summary>
+                <span>{bucket.label}</span>
+                {#if bucket.usage}
+                  <small>{formatR2Bytes(bucket.usage.bytes)} · {bucket.usage.count} {bucket.usage.count === 1 ? 'object' : 'objects'}</small>
+                {/if}
+              </summary>
+              <div>
+                <code>{bucket.name}</code>
+                {#if bucket.usage}
+                  <small><strong title={bucket.usage.bytes + ' bytes'}>{formatR2Bytes(bucket.usage.bytes)}</strong> stored · {bucket.usage.count} {bucket.usage.count === 1 ? 'object' : 'objects'}</small>
+                  <small>Usage checked: <time datetime={new Date(bucket.usage.at).toISOString()}>{localTime(bucket.usage.at)}</time></small>
+                {:else}<small>No storage measurement available.</small>{/if}
+                <a class="link-button" href={bucket.href} target="_blank" rel="noopener noreferrer">Open bucket: {bucket.label.toLowerCase()} (new tab) <span aria-hidden="true">↗</span></a>
+              </div>
+            </details>
+          {:else}
+            <p>No R2 buckets are configured for this environment.</p>
           {/each}
-        </ul>
-        <small>Stored object sizes at the last check, not live usage or a billing estimate.</small>
+          {#if measurementAt !== null}
+            <small class="measurement-note">Includes only measured test buckets. Not live usage or a billing estimate.</small>
+          {/if}
+        </section>
       </section>
     {/if}
     {#if route === 'devices'}
     <section id="owner-nodes" class="section" aria-busy={state === 'loading'}>
-      <div class="device-heading"><h2 tabindex="-1" bind:this={nodeHeading}>Registered devices</h2>
-        {#if canWrite && state === 'ready'}<a class="gate-button" href="#devices/pair">Pair a device</a>{/if}
-      </div>
+      <h2 class="sr-only" tabindex="-1" bind:this={nodeHeading}>Registered devices</h2>
       {#if state === 'ready' && pendingRevocations}
         <p class="callout warning" role="status">{pendingRevocations}{pendingRevocations === 1000 ? '+' : ''} revocations awaiting confirmation from other services.</p>
       {/if}
@@ -474,7 +534,7 @@
             </article>
           {/each}
         </div>
-      {:else if state === 'ready'}<div class="card empty"><p>No devices enrolled yet.</p><small>Devices do not appear here until they finish pairing.</small></div>
+      {:else if state === 'ready'}<div class="card empty"><h2>No devices paired</h2><p>Once paired, a device appears here with its version and last heartbeat.</p></div>
       {/if}
     </section>
     {/if}
@@ -528,24 +588,15 @@
     {/if}
 
     {#if route === 'security' && state === 'ready'}
-      <section class="security-grid" aria-label="Security features">
-        <article class="card feature-status">
-          <span class="pill">Connected</span><h2>Cloudflare Access</h2>
-          <p>Gate and its registry API require Cloudflare Access. Your current session has {canWrite ? 'owner access' : 'read-only access'}.</p>
-        </article>
-        <article class="card feature-status">
-          <span class="pill muted">Managed on the node</span><h2>Hybrid post-quantum encryption</h2>
-          <p>Wick can protect data locally on the node. Gate does not read private keys or report a node's live encryption state.</p>
-        </article>
-        <article class="card feature-status">
-          <span class="pill muted">Not connected</span><h2>Remote key management and approvals</h2>
-          <p>This deployment does not use a remote KMS or unlock node keys. It does not send or approve commands.</p>
-        </article>
-        <article class="card feature-status">
-          <span class="pill">Available</span><h2>Device access</h2>
-          <p>Owners can revoke device access from the registry. Audit events and outstanding revocations remain visible.</p>
-          <a href="#devices">Manage device access</a>
-        </article>
+      <section class="data-section" aria-label="Security features">
+        <div class="data-row"><div><h2>Cloudflare Access</h2><span class="badge positive">Verified</span></div>
+          <p>Gate and its registry API require Cloudflare Access. Your current session has {canWrite ? 'owner access' : 'read-only access'}.</p></div>
+        <div class="data-row"><div><h2>Hybrid post-quantum encryption</h2><span class="badge">Not reported</span></div>
+          <p>Wick can protect data locally on each node. Gate does not read private keys or report a node's live encryption state.</p></div>
+        <div class="data-row"><div><h2>Remote KMS</h2><span class="badge caution">Not connected</span></div>
+          <p>Remote unlock and command approvals are not connected to this deployment.</p></div>
+        <div class="data-row"><div><h2>Device access</h2><span class="badge">Registry-managed</span></div>
+          <p>Owners can revoke device access from the registry. <a href="#devices">Manage devices</a></p></div>
       </section>
     {/if}
 
@@ -561,13 +612,23 @@
             </li>
           {/each}
         </ol>
-      {:else if state === 'ready'}<p class="card empty">No audit events yet.</p>
+      {:else if state === 'ready'}
+        <div class="card empty"><h3>No registry events yet</h3><p>Pairing and revocation appear after the registry confirms them.</p><a href="#devices">View devices</a></div>
       {/if}
     </section>
     {/if}
   </main>
 
-  
+  <div class="dock-wrap">
+    <nav class="gate-dock" aria-label="Workspace">
+      {#each sections as item (item.id)}
+        <a href={hashFor(item.id)} aria-current={section.id === item.id ? 'page' : undefined}>
+          {@render sectionIcon(item.icon)}<span>{item.label}</span>
+        </a>
+      {/each}
+    </nav>
+  </div>
+
     <dialog bind:this={dialog} class="card revoke-dialog" aria-labelledby="revoke-title"
       oncancel={(event) => { if (revokePending) event.preventDefault(); }}
       onclose={() => { revokeTarget = null; confirmId = ''; }}>

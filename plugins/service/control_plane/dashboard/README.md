@@ -16,15 +16,17 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
 
 ## Workspace navigation
 
-- **Overview** summarizes the current registry and links to device, storage and
-  security screens.
+- **Home** summarizes the current registry and links to device, storage and
+  security screens. Home suggests pairing only when no active device is enrolled
+  and the authenticated owner can create a pairing code.
 - **Devices** contains the registry and its separate pairing flow.
 - **R2 Sync** shows read-only staging evidence, storage and transfer scope. It
   does not run sync or upload live data.
 - **Security** distinguishes Gate's Access session from local Wick encryption
   and remote key management that is not connected here.
 - **Audit log** lists recent confirmed registry events. Profile, theme and sign-out
-  are grouped at the bottom of the sidebar, available on mobile from **Menu**.
+  are grouped in the **Owner** (or **Viewer**) control at the top right.
+  The five labeled workspace links stay together in a floating bottom dock.
 
 ## What the owner can do
 
@@ -77,8 +79,9 @@ routes are not affected. Any other value fails closed with 503.
 
 A stale notice appears once the last refresh is older than five minutes, an
 offline alert is shown while the browser is offline (with an automatic reload
-when the connection returns), and narrow screens use a collapsible Workspace menu.
-Animations are off under `prefers-reduced-motion`.
+when the connection returns), and narrow screens keep the workspace dock visible unless a text-entry
+keyboard obscures the viewport.
+Navigation does not animate the scroll or the dock.
 
 ## R2 bucket shortcuts
 
