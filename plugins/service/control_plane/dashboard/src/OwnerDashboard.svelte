@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import {
     loadOwnerOverview, revokeOwnerNode, readOwnerRevocation,
-    createOwnerPairing, pairingLabel, pairingFingerprint,
+    createOwnerPairing, pairingLabel, pairingFingerprint, LOGOUT_PATH,
   } from './owner-client.js';
   import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS } from './owner-view.js';
 
@@ -115,6 +115,15 @@
     pairCopied = false;
     pairLabel = '';
     pairFingerprint = '';
+  }
+
+  function logout() {
+    // A full navigation, so Access clears its cookie and the page state goes
+    // with it. Not offered while a write is in flight: its result would be lost.
+    if (revokePending || pairPending) return;
+    controller?.abort();
+    pairController?.abort();
+    window.location.assign(LOGOUT_PATH);
   }
 
   async function copyTicket() {
@@ -272,6 +281,7 @@
       <label class="inline">Tema
         <select bind:value={theme}><option value="system">Sistem</option><option value="light">Terang</option><option value="dark">Gelap</option></select>
       </label>
+      <button type="button" class="logout" disabled={revokePending || pairPending} onclick={logout}>Keluar</button>
     </div>
     <div class="banner">
       <strong>{canWrite ? 'Akses pemilik' : 'Baca saja'}</strong>
@@ -292,6 +302,10 @@
     {/if}
     {#if state !== 'ready' && state !== 'loading'}
       <p class="callout warning" role="alert">{messages[state]}</p>
+      {#if state === 'access_required'}
+        <!-- A full navigation lets Cloudflare Access show its sign-in page. -->
+        <button type="button" class="primary" onclick={() => window.location.assign('/')}>Masuk lagi</button>
+      {/if}
     {/if}
     {#if actionResult}
       <p class="callout" class:warning={actionResult.error} role={actionResult.error ? 'alert' : 'status'}>{actionResult.text}</p>

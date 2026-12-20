@@ -56,6 +56,7 @@ test('does not follow a cross-origin Access login redirect on background refresh
   await page.route('**/v1/audit', (route) => route.fulfill({ json: { events: [] } }));
   await page.goto('/');
   await expect(page.getByRole('alert')).toContainText('Akses pemilik diperlukan');
+  await expect(page.getByRole('button', { name: 'Masuk lagi' })).toBeVisible();
   expect(followed).toBe(false);
 });
 
@@ -67,4 +68,19 @@ test('readonly mode from the Worker hides pairing and revoke', async ({ page }) 
   await expect(page.getByText('Baca saja', { exact: true }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: /Cabut akses|Buat kode pairing/ })).toHaveCount(0);
   await expect(page.getByRole('link', { name: /Pasangkan/ })).toHaveCount(0);
+});
+
+test('Keluar ends the Access session through the logout path', async ({ page }) => {
+  await page.route('**/v1/nodes', (route) => route.fulfill({ json: { nodes: [node] } }));
+  await page.route('**/v1/audit', (route) => route.fulfill({ json: { events: [] } }));
+  let loggedOut = false;
+  await page.route('**/cdn-cgi/access/logout', (route) => {
+    loggedOut = true;
+    return route.fulfill({ contentType: 'text/html', body: '<p>signed out</p>' });
+  });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Registry fixture' })).toBeVisible();
+  await page.getByRole('button', { name: 'Keluar' }).click();
+  await expect(page).toHaveURL(/\/cdn-cgi\/access\/logout$/);
+  expect(loggedOut).toBe(true);
 });

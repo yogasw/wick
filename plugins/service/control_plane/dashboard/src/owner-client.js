@@ -1,3 +1,7 @@
+// Cloudflare Access ends the owner session at this fixed path on the
+// dashboard hostname, then shows its own signed-out page.
+export const LOGOUT_PATH = '/cdn-cgi/access/logout';
+
 const MAX_RECORDS = 200;
 const MAX_RESPONSE_BYTES = 512 * 1024;
 const REQUEST_TIMEOUT_MS = 10_000;

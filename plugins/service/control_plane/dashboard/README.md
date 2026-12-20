@@ -30,6 +30,12 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
   never shown as success; a pending fan-out offers a manual retry that reads
   the exact revocation status first.
 - **Audit**: the bounded audit history from `GET /v1/audit`.
+- **Sign in** is Cloudflare Access itself: opening the dashboard hostname
+  shows the Access login (with MFA). When the session expires the dashboard
+  shows "Akses pemilik diperlukan" with **Masuk lagi**, a full reload that
+  lets Access sign the owner in again.
+- **Keluar** (log out): navigates to `/cdn-cgi/access/logout`, which ends
+  the Cloudflare Access session. Disabled while a pairing or revoke is running.
 
 Command approval and backup are not connected to this UI yet.
 

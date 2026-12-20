@@ -187,3 +187,6 @@ nav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }
 }
+
+.owner-app .toolbar .logout { margin-inline-start: auto; }
+.owner-app .toolbar > strong { flex: 1 1 auto; }
