@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loadOwnerOverview } from '../src/owner-client.js';
+import { loadOwnerOverview, requestOwnerDeltaSync } from '../src/owner-client.js';
 
 const node = {
   id: 'node-1', label: 'Fixture Node', platform: 'android',
@@ -135,4 +135,34 @@ test('reads the Worker mode and refuses unknown values', async () => {
   assert.equal((await run({ nodes: [] })).mode, 'manage');
   assert.equal((await run({ nodes: [], mode: 'readonly' })).mode, 'readonly');
   await assert.rejects(run({ nodes: [], mode: 'admin' }), { code: 'invalid_response' });
+});
+
+test('Sync now sends one fixed delta-only request and validates acknowledgement', async () => {
+  const job = {id:'job-1',kind:'delta',expiresAt:node.createdAt+1000};
+  let calls = 0;
+  const result = await requestOwnerDeltaSync(node.id, { request: async (path, init) => {
+    calls++;
+    assert.equal(path,'/v1/nodes/node-1/sync-now');
+    assert.equal(init.mode,'same-origin');
+    assert.equal(init.credentials,'same-origin');
+    assert.equal(init.method,'POST');
+    assert.equal(init.body,'{}');
+    return Response.json({syncRequest:job}, {status:202});
+  } });
+  assert.deepEqual(result,job);
+  assert.equal(calls,1);
+  await assert.rejects(requestOwnerDeltaSync('../bad', {request:assert.fail}), {code:'invalid_node'});
+  await assert.rejects(requestOwnerDeltaSync(node.id, {
+    request:async () => Response.json({syncRequest:{...job,kind:'full'}}),
+  }), {code:'invalid_response'});
+});
+
+test('only recognized server-reported readiness becomes a Sync now capability', async () => {
+  const run = (raw) => loadOwnerOverview({ request: async (path) =>
+    path === '/v1/nodes' ? Response.json({nodes:[raw]}) : Response.json({events:[
+      {operation:'sync.published',target:node.id,reference:'job-1',at:node.createdAt},
+    ]}) });
+  assert.deepEqual((await run({...node,syncNow:{status:'pending'}})).nodes[0].syncNow, {status:'pending'});
+  assert.equal((await run({...node,syncNow:{status:'full'}})).nodes[0].syncNow,undefined);
+  assert.equal((await run({...node,syncNow:{status:'ready'},revokedAt:node.createdAt})).nodes[0].syncNow,undefined);
 });

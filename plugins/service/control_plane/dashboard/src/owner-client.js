@@ -13,9 +13,11 @@ const time = (value) => Number.isSafeInteger(value) && value >= 0 && value <= MA
 const nullableTime = (value) => value === null || time(value);
 const isIdentifier = (value) => typeof value === 'string' && identifier.test(value);
 const platforms = new Set(['linux', 'android', 'darwin', 'windows']);
+const syncStatuses = new Set(['ready', 'pending', 'published', 'up_to_date', 'failed']);
 const operations = new Set([
   'pairing.created', 'node.enrolled', 'node.revoked', 'node.revocation_complete', 'command.queued',
   'command.applied', 'command.rejected', 'command.failed',
+  'sync.requested', 'sync.published', 'sync.up_to_date', 'sync.failed',
 ]);
 
 export class OwnerReadError extends Error {
@@ -34,7 +36,10 @@ function nodeRecord(raw) {
       (version !== null && !display(version, 80))) {
     throw new OwnerReadError('invalid_response');
   }
-  return { id, label, platform, fingerprint: fp, createdAt, lastSeen, revokedAt, version };
+  const status = raw.syncNow?.status;
+  const syncNow = revokedAt === null && syncStatuses.has(status) ? { status } : null;
+  return { id, label, platform, fingerprint: fp, createdAt, lastSeen, revokedAt, version,
+    ...(syncNow ? { syncNow } : {}) };
 }
 
 function eventRecord(raw) {
@@ -164,6 +169,16 @@ export async function loadOwnerOverview({ signal, request = fetch } = {}) {
   const mode = overview.mode ?? 'manage';
   if (mode !== 'manage' && mode !== 'readonly') throw new OwnerReadError('invalid_response');
   return { nodes, events, mode, ...(pending ? {pendingRevocations:pending} : {}) };
+}
+
+export async function requestOwnerDeltaSync(nodeId, { signal, request = fetch } = {}) {
+  if (!isIdentifier(nodeId)) throw new OwnerReadError('invalid_node');
+  const body = await withRequestTimeout(signal, (active) =>
+    requestJSON('/v1/nodes/' + nodeId + '/sync-now', active, request, true));
+  const job = body?.syncRequest;
+  if (!isIdentifier(job?.id) || job.kind !== 'delta' || !time(job.expiresAt) ||
+      Object.keys(job).length !== 3) throw new OwnerReadError('invalid_response');
+  return { id: job.id, kind: job.kind, expiresAt: job.expiresAt };
 }
 
 export async function revokeOwnerNode(nodeId, { signal, request = fetch } = {}) {
