@@ -64,7 +64,7 @@ type baselineHTTPReceipt struct {
 // live policy before the caller can advance its checkpoint.
 //
 // POST <endpoint>/receipt looks up a signed immutable receipt. Only an
-// authenticated 404 permits PUT <endpoint>/ciphertext; otherwise the call
+// authenticated 404 with Wick-Baseline-Status: absent permits PUT <endpoint>/ciphertext; otherwise the call
 // returns without reading ciphertext. Neither request is automatically retried.
 func NewHTTPBaselineTransport(endpoint string, client *http.Client, authorize AuthorizeBaselineHTTPRequest) (BaselineTransport, error) {
 	u, err := url.Parse(endpoint)
@@ -73,12 +73,7 @@ func NewHTTPBaselineTransport(endpoint string, client *http.Client, authorize Au
 		u.Path == "/" || u.Path == "" || path.Clean(u.Path) != u.Path || authorize == nil {
 		return nil, errors.New("streaming baseline requires a fixed authenticated HTTPS endpoint")
 	}
-	c := &http.Client{}
-	if client != nil {
-		c.Transport = client.Transport
-		c.Timeout = client.Timeout
-	}
-	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	c := baselinePrivateHTTPClient(client)
 	urlFor := func(suffix string) string {
 		v := *u
 		v.Path += suffix
@@ -122,6 +117,26 @@ func NewHTTPBaselineTransport(endpoint string, client *http.Client, authorize Au
 	}, nil
 }
 
+// Do not implicitly honor HTTP_PROXY/HTTPS_PROXY for private authorities.
+// A transport provided by the trusted operator may explicitly use a proxy.
+func baselinePrivateHTTPClient(configured *http.Client) *http.Client {
+	c := &http.Client{}
+	if configured != nil {
+		c.Transport = configured.Transport
+		c.Timeout = configured.Timeout
+	}
+	if c.Transport == nil {
+		t := &http.Transport{ForceAttemptHTTP2: true}
+		if defaults, ok := http.DefaultTransport.(*http.Transport); ok {
+			t = defaults.Clone()
+		}
+		t.Proxy = nil
+		c.Transport = t
+	}
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return c
+}
+
 func makeBaselineRequest(ctx context.Context, c *http.Client, authorize AuthorizeBaselineHTTPRequest, op BaselineHTTPRequest,
 	body io.Reader, contentBytes int64) (baselineHTTPReceipt, bool, error) {
 	var receipt baselineHTTPReceipt
@@ -160,10 +175,13 @@ func makeBaselineRequest(ctx context.Context, c *http.Client, authorize Authoriz
 			}
 			resp, err := c.Do(req)
 			if err != nil {
-				return err
+				if cancelled := reqCtx.Err(); cancelled != nil {
+					return cancelled
+				}
+				return errors.New("private baseline request failed")
 			}
 			defer resp.Body.Close()
-			if body == nil && resp.StatusCode == http.StatusNotFound {
+			if body == nil && resp.StatusCode == http.StatusNotFound && resp.Header.Get("Wick-Baseline-Status") == "absent" {
 				return nil
 			}
 			if resp.StatusCode != http.StatusOK {
@@ -171,7 +189,7 @@ func makeBaselineRequest(ctx context.Context, c *http.Client, authorize Authoriz
 			}
 			raw, err := io.ReadAll(io.LimitReader(resp.Body, baselineReceiptLimit+1))
 			if err != nil {
-				return err
+				return errors.New("private baseline receipt read failed")
 			}
 			if len(raw) > baselineReceiptLimit || json.Unmarshal(raw, &receipt) != nil ||
 				len(receipt.Signature) == 0 || len(receipt.Signature) > 80 {
@@ -183,7 +201,13 @@ func makeBaselineRequest(ctx context.Context, c *http.Client, authorize Authoriz
 		return requestErr
 	})
 	if authErr != nil {
-		return baselineHTTPReceipt{}, false, authErr
+		if requestErr != nil {
+			return baselineHTTPReceipt{}, false, requestErr
+		}
+		if cancelled := ctx.Err(); cancelled != nil {
+			return baselineHTTPReceipt{}, false, cancelled
+		}
+		return baselineHTTPReceipt{}, false, errors.New("private baseline authorization failed")
 	}
 	if !submitted || requestErr != nil {
 		if requestErr == nil {

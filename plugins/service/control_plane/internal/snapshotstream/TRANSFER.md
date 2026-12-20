@@ -73,7 +73,7 @@ source/receiver, ciphertext length/digest, generation, key epoch, and live
 authorization before it serves either endpoint:
 
 - `POST <endpoint>/receipt` returns a signed immutable receipt, or
-  authenticated HTTP 404 if that exact identity has no verified publication.
+  authenticated HTTP 404 with `Wick-Baseline-Status: absent` if that exact identity has no verified publication.
   It does not receive the body. All other failures, and any wrong or expired
   receipt, stop without uploading.
 - `PUT <endpoint>/ciphertext` streams the exact spool with Content-Length
@@ -84,6 +84,9 @@ authorization before it serves either endpoint:
 Both responses carrying receipts use JSON `{"grant":...,"signature":"..."}`
 (base64-encoded signature). A later authorized lookup can return the verified
 receipt after a lost PUT response without reading or submitting the spool body.
-No redirects are followed; the request deadlines and receipt size are bounded.
+No redirects are followed, and environment proxies are disabled unless the
+operator supplies an explicitly configured trusted HTTP transport. Request
+errors omit proof values and untrusted response bodies. Request deadlines and
+receipt size are bounded.
 The source uses the standard Go TLS stack and the existing grant verification.
 Tests exercise a TLS fixture, not the real Worker, registry, or R2 authority.

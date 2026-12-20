@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -58,6 +59,7 @@ func TestBaselineHTTPRetryUsesVerifiedReceiptWithoutUploading(t *testing.T) {
 		case req.Method == http.MethodPost && req.URL.Path == "/private/baseline/receipt":
 			lookups++
 			if len(rawReceipt) == 0 {
+				w.Header().Set("Wick-Baseline-Status", "absent")
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
@@ -115,7 +117,7 @@ func TestBaselineHTTPRetryUsesVerifiedReceiptWithoutUploading(t *testing.T) {
 }
 
 func TestBaselineHTTPRejectsRedirectAndInvalidLookupWithoutUpload(t *testing.T) {
-	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusUnauthorized, http.StatusOK} {
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusUnauthorized, http.StatusNotFound, http.StatusOK} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			p, intent := prepareBaselineTest(t, 8192)
 			key := baselineTestAuthority(t)
@@ -147,5 +149,29 @@ func TestBaselineHTTPRejectsRedirectAndInvalidLookupWithoutUpload(t *testing.T) 
 				t.Fatal("accepted invalid private authority lookup")
 			}
 		})
+	}
+}
+
+type baselineTestRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f baselineTestRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestBaselineHTTPDefaultDoesNotUseEnvironmentProxyOrExposeProof(t *testing.T) {
+	c := baselinePrivateHTTPClient(nil)
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok || tr.Proxy != nil {
+		t.Fatal("private authority inherited the default environment proxy")
+	}
+	client := &http.Client{Transport: baselineTestRoundTrip(func(r *http.Request) (*http.Response, error) {
+		return nil, errors.New("test transport failure with proof: " + r.Header.Get("Wick-Baseline-Proof"))
+	})}
+	ctx := context.Background()
+	auth := func(ctx context.Context, _ BaselineHTTPRequest, submit func(context.Context, string) error) error {
+		return submit(ctx, "not-for-error-text")
+	}
+	_, _, err := makeBaselineRequest(ctx, baselinePrivateHTTPClient(client), auth,
+		BaselineHTTPRequest{Method: http.MethodPost, URL: "https://private.example/receipt", Metadata: "abc"}, nil, 0)
+	if err == nil || strings.Contains(err.Error(), "not-for-error-text") {
+		t.Fatalf("request error unexpectedly included auth material: %v", err)
 	}
 }
