@@ -225,11 +225,17 @@ test('owner delta requests are opt-in, exact, proof-bound, idempotent and consum
   const route = '/v1/nodes/' + a.id + '/sync-now'
   const listing = async () => (await ownerRequest('/v1/nodes', {method:'GET'})).json()
 
+  // Explicitly switched off: refused, and the owner sees why.
+  env.GATE_DELTA_SYNC_REQUESTS = 'false'
   assert.equal((await a.heartbeat({ deltaSyncReady: true })).status, 200)
   assert.equal((await ownerRequest(route)).status, 503)
-  assert.equal((await listing()).nodes.find(({id}) => id === a.id).syncNow, undefined)
+  assert.equal((await listing()).nodes.find(({id}) => id === a.id).syncNow.status, 'unavailable')
+  env.GATE_DELTA_SYNC_REQUESTS = 'yes'
+  assert.equal((await ownerRequest(route)).status, 503)
 
-  env.GATE_DELTA_SYNC_REQUESTS = 'true'
+  // Default (unset) is on once the machine ingress is configured.
+  delete env.GATE_DELTA_SYNC_REQUESTS
+  assert.equal((await listing()).nodes.find(({id}) => id === a.id).syncNow.status, 'not_ready')
   assert.equal((await ownerRequest(route)).status, 409)
   assert.equal((await a.heartbeat({ deltaSyncReady: true }, true)).status, 400)
   assert.equal((await ownerRequest(route)).status, 409)

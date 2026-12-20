@@ -66,10 +66,18 @@ Cloudflare references: [Workers Rate Limiting binding][rate-limit],
 
 ## Optional delta sync request
 
-`GATE_DELTA_SYNC_REQUESTS` is disabled unless explicitly set to `true` and
-the dedicated proof-v1 machine ingress is enabled. Do not enable it before
-the native service has a verified initial baseline, a durable delta cursor,
-and a private authenticated R2 transport. Pairing alone is not readiness.
+`GATE_DELTA_SYNC_REQUESTS` is on by default as soon as the dedicated
+proof-v1 machine ingress is enabled; set it to `false` to turn it off (any
+other value is treated as off). Being on does not make a device sync: a
+device must itself report `deltaSyncReady: true` in a proof-verified
+heartbeat, which the native service only does once it has a verified
+initial baseline, a durable delta cursor and a private authenticated R2
+transport. Pairing alone is not readiness.
+
+`GET /v1/nodes` always reports `syncNow.status` for active nodes in manage
+mode: `unavailable` (switched off or no machine ingress), `not_ready` (no
+recent readiness heartbeat), `ready`, `pending`, or the device-reported
+`published` / `up_to_date` / `failed`.
 
 - An authenticated manage-mode owner can send a same-origin
   `POST /v1/nodes/<id>/sync-now` with exactly `{}`. Only a proof-verified

@@ -1,7 +1,7 @@
 <script>
   import { onMount, tick } from 'svelte';
   import {
-    loadOwnerOverview, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync,
+    loadOwnerOverview, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, syncRequestable,
     createOwnerPairing, pairingLabel, pairingFingerprint, LOGOUT_PATH,
   } from './owner-client.js';
   import { routeFromHash } from './owner-navigation.js';
@@ -225,6 +225,8 @@
   }
 
   const syncStatusText = {
+    unavailable: 'Sync is not set up on this registry yet (device ingress or GATE_DELTA_SYNC_REQUESTS).',
+    not_ready: 'Waiting for the device to report it is ready to sync.',
     ready: 'Ready to sync changes',
     pending: 'Sync requested',
     published: 'Device reported changes published',
@@ -234,7 +236,7 @@
 
   async function submitSync(node) {
     if (!canWrite || state !== 'ready' || revokePending || syncPending ||
-        node.revokedAt !== null || !node.syncNow || node.syncNow.status === 'pending') return;
+        node.revokedAt !== null || !syncRequestable.has(node.syncNow?.status)) return;
     const active = new AbortController();
     mutationController = active;
     syncPending = true;
@@ -507,7 +509,7 @@
               {#if canWrite && node.revokedAt === null && node.syncNow}
                 <p>{syncStatusText[node.syncNow.status]}</p>
                 <button type="button" class="gate-button"
-                  disabled={syncPending || revokePending || node.syncNow.status === 'pending'}
+                  disabled={syncPending || revokePending || !syncRequestable.has(node.syncNow.status)}
                   onclick={() => submitSync(node)}>Sync now <span class="sr-only">{node.label}</span></button>
               {/if}
               {#if canWrite && node.revokedAt === null}

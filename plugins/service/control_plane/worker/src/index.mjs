@@ -150,8 +150,10 @@ function pruneExpired(tx, prefix, current, expiryKey) {
 
 const syncKey = (id) => 'sync-now:' + id
 
+// On by default once the proof-v1 machine ingress is configured; set
+// GATE_DELTA_SYNC_REQUESTS="false" to turn it off. Any other value is off.
 function deltaSyncEnabled(env) {
-  return env.GATE_DELTA_SYNC_REQUESTS === 'true' && gateMachineEnabled(env)
+  return [undefined, 'true'].includes(env.GATE_DELTA_SYNC_REQUESTS) && gateMachineEnabled(env)
 }
 
 function deltaSyncReady(node, current) {
@@ -472,7 +474,11 @@ export async function handle(request, env, store, options = {}) {
       const current = now()
       const nodes = store.atomic((tx) => activeNodes(tx).map((node) => {
         const safe = publicNode(node)
-        if (dashboardMode(env) !== 'manage' || !deltaSyncEnabled(env) || !deltaSyncReady(node, current)) return safe
+        if (dashboardMode(env) !== 'manage') return safe
+        // Always report a status so the owner sees why Sync now is or is
+        // not available, instead of a button that silently never appears.
+        if (!deltaSyncEnabled(env)) return { ...safe, syncNow: { status: 'unavailable' } }
+        if (!deltaSyncReady(node, current)) return { ...safe, syncNow: { status: 'not_ready' } }
         const job = tx.get(syncKey(node.id))
         const status = job?.expiresAt > current ? (job.result ?? 'pending') : 'ready'
         return { ...safe, syncNow: { status } }

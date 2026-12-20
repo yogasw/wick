@@ -174,3 +174,16 @@ test('Sync now refusals keep their meaning', async () => {
   await assert.rejects(send(Response.json({ error: 'delta_sync_cooldown' }, { status: 429 })), { code: 'registry_limit' });
   await assert.rejects(send(Response.json({ error: 'node_unavailable' }, { status: 404 })), { code: 'node_unavailable' });
 });
+
+test('every Sync now status from the Worker is kept, unknown ones are dropped', async () => {
+  const node = { id: 'n-1', label: 'N', platform: 'linux', fingerprint: 'a'.repeat(43),
+    createdAt: 1_760_000_000_000, lastSeen: null, revokedAt: null, version: null };
+  for (const status of ['unavailable', 'not_ready', 'ready', 'pending', 'published', 'up_to_date', 'failed']) {
+    const data = await loadOwnerOverview({ request: async (path) => path === '/v1/nodes'
+      ? Response.json({ nodes: [{ ...node, syncNow: { status } }] }) : Response.json({ events: [] }) });
+    assert.deepEqual(data.nodes[0].syncNow, { status });
+  }
+  const odd = await loadOwnerOverview({ request: async (path) => path === '/v1/nodes'
+    ? Response.json({ nodes: [{ ...node, syncNow: { status: 'full' } }] }) : Response.json({ events: [] }) });
+  assert.equal(odd.nodes[0].syncNow, undefined);
+});

@@ -46,3 +46,19 @@ for (const [status, error, message] of [
     expect(mock.posts.length).toBe(1);
   });
 }
+
+for (const [status, text] of [
+  ['unavailable', 'Sync is not set up on this registry yet'],
+  ['not_ready', 'Waiting for the device to report it is ready to sync'],
+]) {
+  test(`Sync now is visible but disabled while ${status}`, async ({ page }) => {
+    await page.route('**/v1/nodes', (route) => route.fulfill({ json: { nodes: [{ ...node, syncNow: { status } }] } }));
+    await page.route('**/v1/audit', (route) => route.fulfill({ json: { events: [] } }));
+    let posted = false;
+    await page.route('**/v1/nodes/sync-fixture/sync-now', (route) => { posted = true; return route.abort(); });
+    await page.goto('/#devices');
+    await expect(page.getByText(text, { exact: false })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Sync now Sync Node' })).toBeDisabled();
+    expect(posted).toBe(false);
+  });
+}

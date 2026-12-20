@@ -13,7 +13,9 @@ const time = (value) => Number.isSafeInteger(value) && value >= 0 && value <= MA
 const nullableTime = (value) => value === null || time(value);
 const isIdentifier = (value) => typeof value === 'string' && identifier.test(value);
 const platforms = new Set(['linux', 'android', 'darwin', 'windows']);
-const syncStatuses = new Set(['ready', 'pending', 'published', 'up_to_date', 'failed']);
+const syncStatuses = new Set(['unavailable', 'not_ready', 'ready', 'pending', 'published', 'up_to_date', 'failed']);
+// Statuses from which the owner may ask for a new delta sync.
+export const syncRequestable = new Set(['ready', 'published', 'up_to_date', 'failed']);
 const operations = new Set([
   'pairing.created', 'node.enrolled', 'node.revoked', 'node.revocation_complete', 'command.queued',
   'command.applied', 'command.rejected', 'command.failed',
