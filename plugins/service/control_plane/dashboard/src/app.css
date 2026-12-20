@@ -144,19 +144,8 @@ main { max-width:760px; min-width:0; margin:auto; padding:30px 20px calc(105px +
 
 .band { margin-top:18px; padding-top:13px; border-top:1px solid var(--line); }
 .band p, .data-row p { font-size:.87rem; }
-.storage-stats { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); border-block:1px solid var(--line); margin-bottom:18px; }
-.storage-stats div { min-width:0; padding:9px 10px; border-inline-end:1px solid var(--line); }
-.storage-stats div:last-child { border:0; }
-.storage-stats dt { font-size:.78rem; }
-.storage-stats dd { margin-top:3px; font-size:1.42rem; line-height:1.1; font-variant-numeric:tabular-nums; letter-spacing:-.05em; }
-.storage-stats small { margin-top:4px; }
 .data-row { display:grid; grid-template-columns:minmax(120px,1fr) minmax(0,1.75fr); gap:9px; padding:10px 0; border-bottom:1px solid var(--line); }
 .data-row h2, .data-row h3 { margin:0 0 4px; font-size:1rem; }
-.buckets details { border-bottom:1px solid var(--line); }
-.buckets summary { min-height:44px; padding:10px 0; font-weight:720; }
-.buckets summary small { display:inline; float:inline-end; font-weight:500; }
-.buckets details > div { padding:0 0 9px; }
-.measurement-note { margin-top:8px; }
 
 @media (max-width:640px) {
   main { padding:18px 12px calc(96px + env(safe-area-inset-bottom)); }
@@ -172,7 +161,5 @@ main { max-width:760px; min-width:0; margin:auto; padding:30px 20px calc(105px +
   .dock-profile { padding-inline-start:2px; }
   .mark { width:30px; height:30px; }
   .band { margin-top:13px; }
-  .storage-stats div { padding:8px 5px; }
-  .storage-stats dd { font-size:1.25rem; }
   .gate-shell.keyboard-open .dock-wrap { display:none; }
 }

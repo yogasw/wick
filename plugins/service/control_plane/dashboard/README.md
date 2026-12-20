@@ -22,8 +22,8 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
   `VITE_GATE_DEVICE_ENROLLMENT=true`. Set it only when the deployed machine
   ingress supports enrollment and heartbeats and the Wick client is available.
 - **Devices** contains the registry and its separate pairing flow.
-- **R2 Storage** shows measured test-bucket usage, not data from paired devices. It
-  does not run sync or upload live data.
+- **R2 Storage** shows that no live destination is connected. It does not
+  render preset buckets, static usage figures or sample objects.
 - **Security** distinguishes Gate's Access session from local Wick encryption
   and remote key management that is not connected here.
 - **Audit log** lists recent confirmed registry events. Profile, theme and sign-out
@@ -85,21 +85,8 @@ when the connection returns), and narrow screens keep the workspace dock visible
 keyboard obscures the viewport.
 Navigation does not animate the scroll or the dock.
 
-## R2 bucket shortcuts
+## R2 destination
 
-Set `VITE_R2_ACCOUNT_ID`, `VITE_R2_STAGING_BUCKET`, and
-`VITE_R2_IMMUTABLE_BUCKET` in `../deploy.env` (or export them before a standalone
-`npm run build`). Only configured, valid bucket links appear after the registry
-loads. These are direct Cloudflare console links, not public bucket URLs.
-The dashboard does not check R2, enable sync, or upload any data. Never put
-credentials or secrets in a `VITE_` value: these settings ship in the browser bundle.
-
-Set `VITE_R2_TEST_SNAPSHOT_VERIFIED=true` only in a test deployment after
-its synthetic SQLite upload and restore have passed. The message records that
-test result; it is not live telemetry or a list of objects currently stored.
-
-Optional `VITE_R2_BUCKET_USAGE` is a JSON map keyed by the configured bucket
-name; each entry has `bytes`, `count`, and an ISO `at` timestamp. Sum the sizes
-of all pages of published R2 objects when measuring. Do not put object names,
-object contents, or credentials in this setting. It is deployed as a
-point-in-time measurement, not live telemetry, multipart storage or billing.
+This deployment does not expose R2 metadata. Show a bucket link, usage, or
+last sync only when a live backend reports a destination for this workspace.
+Do not embed credentials or static bucket usage in browser assets.

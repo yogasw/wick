@@ -91,36 +91,26 @@ test('Sign out ends the Access session through the logout path', async ({ page }
   expect(loggedOut).toBe(true);
 });
 
-test('shows direct private R2 console links only after authorized data loads', async ({ page }) => {
+test('reports only an unconnected R2 destination and keeps it separate from Devices', async ({ page }) => {
   let deny = false;
+  let devices = [];
   await page.setViewportSize({ width: 360, height: 820 });
-  await page.route('**/v1/nodes', (route) => route.fulfill({ json: { nodes: [] } }));
-  await page.route('**/v1/audit', (route) => route.fulfill(deny ? { status: 401 } : { json: { events: [] } }));
+  await page.route('**/v1/nodes', route => route.fulfill({ json: { nodes: devices } }));
+  await page.route('**/v1/audit', route => route.fulfill(deny ? { status: 401 } : { json: { events: [] } }));
   await page.goto('/#storage');
-  const storage = page.getByRole('region', { name: 'Cloudflare R2 storage' });
+  const storage = page.getByRole('region', { name: 'No R2 destination connected' });
   await expect(storage).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Live sync unavailable' })).toBeVisible();
-  await expect(storage.getByRole('definition').first()).toHaveText('34 KiB');
+  await expect(storage).toContainText('cannot report storage usage or sync Wick data');
   await expect(storage.getByRole('link', { name: /Open bucket/ })).toHaveCount(0);
-  await storage.locator('details summary').first().click();
-  await storage.locator('details summary').last().click();
-  await expect(storage).toContainText('Encrypted snapshots of synthetic SQLite data');
-  await expect(storage).toContainText('No live database');
-  await expect(storage).toContainText('34 KiB stored · 16 objects');
-  await expect(storage).toContainText('0 B stored · 0 objects');
-  await expect(storage.getByText('Usage checked:', { exact: false })).toHaveCount(2);
-  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  for (const [label, bucket] of [['test uploads', 'fixture-stage'], ['final test snapshots', 'fixture-final']]) {
-    const link = storage.getByRole('link', { name: `Open bucket: ${label} (new tab)` });
-    await expect(link).toHaveAttribute('href', `https://dash.cloudflare.com/${'a'.repeat(32)}/r2/default/buckets/${bucket}`);
-    await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
-  }
-  await expect(storage).toContainText('test buckets below are independent of Devices');
-  await storage.getByRole('link', { name: 'View paired devices' }).click();
+  await expect(page.getByText(/test uploads|synthetic|\bKilo\b/i)).toHaveCount(0);
+  await storage.getByRole('link', { name: 'View device status' }).click();
   await expect(page.getByRole('heading', { name: 'No devices paired' })).toBeVisible();
   await expect(page.getByText('Device list checked:', { exact: false })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Refresh devices' })).toBeVisible();
-  await expect(page.getByText('34 KiB')).toHaveCount(0);
+  devices = [{ ...node, label: 'West office server' }];
+  await page.getByRole('button', { name: 'Refresh devices' }).click();
+  await expect(page.getByRole('heading', { name: 'West office server' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'No devices paired' })).toHaveCount(0);
+  await expect(page.getByText(/\bKilo\b/i)).toHaveCount(0);
   deny = true;
   await page.goto('/#storage');
   await page.reload();
@@ -211,7 +201,7 @@ test('deployment without enrollment points to Devices but does not issue unusabl
   await page.route('**/v1/nodes', route => route.fulfill({ json: { nodes: [], mode: 'manage' } }));
   await page.route('**/v1/audit', route => route.fulfill({ json: { events: [] } }));
   await page.goto('/#storage');
-  await page.getByRole('link', { name: 'View paired devices' }).click();
+  await page.getByRole('link', { name: 'View device status' }).click();
   await expect(page.getByRole('heading', { name: 'Pairing is not available here yet' })).toBeVisible();
   await page.getByRole('link', { name: 'Pairing guide' }).click();
   await expect(page.getByRole('heading', { name: 'Pairing is not available here yet' })).toBeVisible();
