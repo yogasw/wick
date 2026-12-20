@@ -5,25 +5,26 @@ export const STALE_AFTER_MS = 5 * 60_000;
 export const QUIET_AFTER_MS = 24 * 60 * 60_000;
 
 const units = [
-  [365 * 24 * 3_600_000, 'tahun'],
-  [30 * 24 * 3_600_000, 'bulan'],
-  [24 * 3_600_000, 'hari'],
-  [3_600_000, 'jam'],
-  [60_000, 'menit'],
+  [365 * 24 * 3_600_000, 'year'],
+  [30 * 24 * 3_600_000, 'month'],
+  [24 * 3_600_000, 'day'],
+  [3_600_000, 'hour'],
+  [60_000, 'minute'],
 ];
 
 export function relativeTime(time, now) {
   if (time === null || time === undefined) return '';
   const diff = now - time;
   const span = Math.abs(diff);
-  if (span < 60_000) return 'baru saja';
+  if (span < 60_000) return 'just now';
   for (const [size, name] of units) {
     if (span >= size) {
       const count = Math.floor(span / size);
-      return diff >= 0 ? count + ' ' + name + ' lalu' : 'dalam ' + count + ' ' + name;
+      const label = count + ' ' + name + (count === 1 ? '' : 's');
+      return diff >= 0 ? label + ' ago' : 'in ' + label;
     }
   }
-  return 'baru saja';
+  return 'just now';
 }
 
 // Heartbeat health for one node: revoked, never seen, quiet (no heartbeat

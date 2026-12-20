@@ -7,11 +7,11 @@ const node = (over) => ({ id: 'n', revokedAt: null, lastSeen: null, ...over });
 
 test('relative time reads naturally in both directions', () => {
   assert.equal(relativeTime(null, now), '');
-  assert.equal(relativeTime(now - 10_000, now), 'baru saja');
-  assert.equal(relativeTime(now - 5 * 60_000, now), '5 menit lalu');
-  assert.equal(relativeTime(now - 3 * 3_600_000, now), '3 jam lalu');
-  assert.equal(relativeTime(now - 2 * 86_400_000, now), '2 hari lalu');
-  assert.equal(relativeTime(now + 4 * 60_000, now), 'dalam 4 menit');
+  assert.equal(relativeTime(now - 10_000, now), 'just now');
+  assert.equal(relativeTime(now - 5 * 60_000, now), '5 minutes ago');
+  assert.equal(relativeTime(now - 3 * 3_600_000, now), '3 hours ago');
+  assert.equal(relativeTime(now - 2 * 86_400_000, now), '2 days ago');
+  assert.equal(relativeTime(now + 4 * 60_000, now), 'in 4 minutes');
 });
 
 test('node health and summary count each node once', () => {

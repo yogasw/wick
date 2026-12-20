@@ -4,7 +4,15 @@
     loadOwnerOverview, revokeOwnerNode, readOwnerRevocation,
     createOwnerPairing, pairingLabel, pairingFingerprint, LOGOUT_PATH,
   } from './owner-client.js';
+  import { r2BucketLinks } from './r2-links.js';
   import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS } from './owner-view.js';
+
+  const verifiedTestSnapshot = import.meta.env.VITE_R2_TEST_SNAPSHOT_VERIFIED === 'true';
+  const r2Links = r2BucketLinks(
+    import.meta.env.VITE_R2_ACCOUNT_ID,
+    import.meta.env.VITE_R2_STAGING_BUCKET,
+    import.meta.env.VITE_R2_IMMUTABLE_BUCKET,
+  );
 
   let revokeTarget = $state(null);
   let confirmId = $state('');
@@ -42,35 +50,35 @@
   let pairRemaining = $derived(pairResult ? Math.max(0, Math.ceil((pairResult.expiresAt - now) / 1000)) : 0);
   let pairValid = $derived(pairingLabel(pairLabel) && pairingFingerprint(pairFingerprint.trim()));
   const pairMessages = {
-    access_required: 'Pairing ditolak. Periksa sesi Cloudflare Access dan konfigurasi origin.',
-    read_only: 'Dashboard sedang mode baca saja. Pairing dinonaktifkan oleh konfigurasi.',
-    registry_limit: 'Terlalu banyak kode pairing aktif. Tunggu kode lama kedaluwarsa (5 menit), lalu coba lagi.',
-    invalid_request: 'Registry menolak label atau sidik jari. Periksa lagi nilai dari perangkat.',
-    invalid_pairing: 'Label wajib diisi (maks. 80 karakter) dan sidik jari harus 43 karakter dari perangkat.',
-    invalid_response: 'Registry mengembalikan respons pairing yang tidak cocok. Kode tidak ditampilkan.',
-    unavailable: 'Registry tidak dapat dijangkau. Kode pairing belum dibuat; coba lagi.',
+    access_required: 'Pairing was denied. Check your Cloudflare Access session and the dashboard origin.',
+    read_only: 'The dashboard is read-only. Pairing is disabled.',
+    registry_limit: 'Too many active pairing codes. Wait for an existing code to expire, then try again.',
+    invalid_request: 'The registry rejected the label or fingerprint. Check the values from the device.',
+    invalid_pairing: 'Enter a label of up to 80 characters and the 43-character device fingerprint.',
+    invalid_response: 'The registry returned an unexpected pairing response. The code is hidden.',
+    unavailable: 'The registry is unreachable. No pairing code was confirmed. Try again.',
   };
-  const dates = new Intl.DateTimeFormat('id-ID', {
+  const dates = new Intl.DateTimeFormat('en-GB', {
     dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Jakarta',
   });
   const labels = {
-    'pairing.created': 'Kode pairing dibuat',
-    'node.enrolled': 'Node dipasangkan',
-    'node.revoked': 'Akses node dicabut',
-    'node.revocation_complete': 'Pencabutan dikonfirmasi semua layanan',
-    'command.queued': 'Perintah masuk antrean',
-    'command.applied': 'Perintah diterapkan',
-    'command.rejected': 'Perintah ditolak',
-    'command.failed': 'Perintah gagal',
+    'pairing.created': 'Pairing code created',
+    'node.enrolled': 'Node paired',
+    'node.revoked': 'Node access revoked',
+    'node.revocation_complete': 'Revocation confirmed by all services',
+    'command.queued': 'Command queued',
+    'command.applied': 'Command applied',
+    'command.rejected': 'Command rejected',
+    'command.failed': 'Command failed',
   };
   const messages = {
-    access_required: 'Akses pemilik diperlukan. Buka kembali dashboard melalui hostname Cloudflare Access yang benar, lalu coba lagi.',
-    unavailable: 'API pengelolaan tidak dapat dijangkau. Periksa koneksi dan rute /v1 pada origin ini.',
-    invalid_response: 'API pengelolaan mengembalikan respons yang tidak cocok. Periksa rute /v1 dan versi kontraknya.',
+    access_required: 'Owner access required. Reopen the dashboard through its Cloudflare Access hostname and try again.',
+    unavailable: 'Could not reach the management API. Check your connection and the /v1 route on this origin.',
+    invalid_response: 'The management API returned an unexpected response. Check the /v1 route and API version.',
   };
 
   function localTime(time) {
-    return time === null ? '—' : dates.format(time) + ' WIB';
+    return time === null ? '—' : dates.format(time) + ' (UTC+7)';
   }
 
   function countdown(seconds) {
@@ -133,7 +141,7 @@
       pairCopied = true;
     } catch {
       pairCopied = false;
-      pairError = 'Salin otomatis tidak tersedia. Pilih kode lalu salin manual.';
+      pairError = 'Clipboard access is unavailable. Select and copy the code manually.';
     }
   }
 
@@ -177,15 +185,15 @@
   function revocationResult(node) {
     if (node.propagation === 'pending') return {
       error: true, retryNode: node,
-      text: 'Registry lokal sudah mencabut akses ' + node.label + '. Pencabutan ke layanan lain masih tertunda.',
+      text: 'The local registry revoked access for ' + node.label + '. Revocation is still pending in other services.',
     };
     if (node.propagation === 'complete') return {
-      text: 'Registry, penyimpanan snapshot, dan KMS mengonfirmasi akses ' + node.label + ' telah dicabut.',
+      text: 'The registry, snapshot storage, and KMS confirmed revocation for ' + node.label + '.',
     };
     if (node.propagation === 'local_only') return {
-      text: 'Registry mengonfirmasi akses ' + node.label + ' telah dicabut. Layanan lain belum dikonfirmasi.',
+      text: 'The registry confirmed revocation for ' + node.label + '. Other services have not confirmed it yet.',
     };
-    return {error:true,text:'Registry masih menampilkan node aktif. Tidak ada pencabutan yang terkonfirmasi.'};
+    return {error:true,text:'The registry still shows the node as active. Revocation is not confirmed.'};
   }
 
   async function submitRevoke(event) {
@@ -204,12 +212,12 @@
       actionResult = {
         error: true,
         text: error?.code === 'read_only'
-          ? 'Dashboard sedang mode baca saja. Pencabutan dinonaktifkan oleh konfigurasi.'
+          ? 'The dashboard is read-only. Revocation is disabled.'
           : error?.code === 'access_required'
-          ? 'Pencabutan ditolak. Periksa sesi Cloudflare Access dan konfigurasi origin.'
+          ? 'Revocation was denied. Check your Cloudflare Access session and the dashboard origin.'
           : error?.code === 'node_unavailable'
-            ? 'Node tidak ditemukan. Periksa daftar terbaru.'
-            : 'Hasil pencabutan belum terkonfirmasi. Periksa status registry sebelum mencoba lagi.',
+            ? 'Node not found. Refresh the registry and check the list.'
+            : 'Revocation is not confirmed. Check the registry before trying again.',
       };
       if (error?.code === 'unavailable' || error?.code === 'invalid_response') {
         try {
@@ -263,54 +271,54 @@
 </script>
 
 <div class="app owner-app" data-theme={theme}>
-  <a href="#main-owner" class="skip">Lewati ke konten</a>
+  <a href="#main-owner" class="skip">Skip to content</a>
   <aside class="sidebar">
     <a class="brand" href="#main-owner"><span class="mark" aria-hidden="true">W</span><span>Wick <small>Control Plane</small></span></a>
-    <nav aria-label="Navigasi registry">
-      <a href="#owner-nodes">Node</a>{#if canWrite}<a href="#owner-pairing">Pasangkan perangkat</a>{/if}<a href="#owner-audit">Audit &amp; keamanan</a>
+    <nav aria-label="Registry navigation">
+      <a href="#owner-nodes">Nodes</a>{#if canWrite}<a href="#owner-pairing">Pair a device</a>{/if}<a href="#owner-audit">Audit &amp; security</a>
     </nav>
-    <footer><span class="signal" class:off={!online} aria-hidden="true"></span>{online ? 'Terhubung' : 'Offline'} · {canWrite ? 'Akses pemilik' : 'Baca saja'}</footer>
+    <footer><span class="signal" class:off={!online} aria-hidden="true"></span>{online ? 'Online' : 'Offline'} · {canWrite ? 'Owner access' : 'Read-only'}</footer>
   </aside>
-  <nav class="mobile-nav owner-mobile-nav" class:three={canWrite} aria-label="Navigasi registry (seluler)">
-    <a href="#owner-nodes">Node</a>{#if canWrite}<a href="#owner-pairing">Pasangkan</a>{/if}<a href="#owner-audit">Audit</a>
+  <nav class="mobile-nav owner-mobile-nav" class:three={canWrite} aria-label="Registry navigation (mobile)">
+    <a href="#owner-nodes">Nodes</a>{#if canWrite}<a href="#owner-pairing">Pair device</a>{/if}<a href="#owner-audit">Audit</a>
   </nav>
 
   <main id="main-owner" tabindex="-1">
     <div class="toolbar">
-      <strong>Registry pengelolaan</strong>
-      <label class="inline">Tema
-        <select bind:value={theme}><option value="system">Sistem</option><option value="light">Terang</option><option value="dark">Gelap</option></select>
+      <strong>Management registry</strong>
+      <label class="inline">Theme
+        <select bind:value={theme}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
       </label>
-      <button type="button" class="logout" disabled={revokePending || pairPending} onclick={logout}>Keluar</button>
+      <button type="button" class="logout" disabled={revokePending || pairPending} onclick={logout}>Sign out</button>
     </div>
     <div class="banner">
-      <strong>{canWrite ? 'Akses pemilik' : 'Baca saja'}</strong>
-      <span>{canWrite ? 'Perangkat baru dapat dipasangkan dan akses node dapat dicabut setelah konfirmasi. Persetujuan perintah dan backup belum terhubung ke dashboard ini.' : 'Mode baca saja diatur di konfigurasi Worker (DASHBOARD_MODE). Pairing dan pencabutan dinonaktifkan.'}</span>
+      <strong>{canWrite ? 'Owner access' : 'Read-only'}</strong>
+      <span>{canWrite ? 'Pair devices and revoke node access here. Command approvals and backups are not connected to this dashboard.' : 'Read-only mode is set in the Worker configuration (DASHBOARD_MODE). Pairing and revocation are disabled.'}</span>
     </div>
     <div class="heading">
       <p class="eyebrow">CONTROL PLANE</p>
-      <h1>Node dan audit</h1>
-      <p>Status dikelola melalui Cloudflare Access pada origin yang sama. Tidak ada token yang perlu ditempel.</p>
+      <h1>Nodes and audit</h1>
+      <p>Cloudflare Access protects the dashboard and its API on the same origin. No token to paste.</p>
     </div>
     <div class="status-bar"><p role="status">
-      {#if state === 'loading'}Memuat registry…
-      {:else if state === 'ready'}Terakhir diambil: {localTime(updatedAt)}{#if stale} · <span class="stale">data sudah {relativeTime(updatedAt, now)}, muat ulang untuk status terbaru</span>{/if}
+      {#if state === 'loading'}Loading registry…
+      {:else if state === 'ready'}Last refreshed: {localTime(updatedAt)}{#if stale} · <span class="stale">Data was fetched {relativeTime(updatedAt, now)}. Refresh for the latest status.</span>{/if}
       {/if}
-    </p><button disabled={state === 'loading' || revokePending} onclick={reload}>Muat ulang</button></div>
+    </p><button disabled={state === 'loading' || revokePending} onclick={reload}>Refresh</button></div>
     {#if !online}
-      <p class="callout warning" role="alert">Perangkat ini sedang offline. Data di bawah bisa sudah usang; dashboard memuat ulang otomatis saat koneksi kembali.</p>
+      <p class="callout warning" role="alert">You are offline. This data may be out of date. The dashboard will refresh when you reconnect.</p>
     {/if}
     {#if state !== 'ready' && state !== 'loading'}
       <p class="callout warning" role="alert">{messages[state]}</p>
       {#if state === 'access_required'}
         <!-- A full navigation lets Cloudflare Access show its sign-in page. -->
-        <button type="button" class="primary" onclick={() => window.location.assign('/')}>Masuk lagi</button>
+        <button type="button" class="primary" onclick={() => window.location.assign('/')}>Sign in again</button>
       {/if}
     {/if}
     {#if actionResult}
       <p class="callout" class:warning={actionResult.error} role={actionResult.error ? 'alert' : 'status'}>{actionResult.text}</p>
       {#if canWrite && actionResult.retryNode}
-        <button type="button" onclick={() => openRevoke(actionResult.retryNode, true)}>Lanjutkan pencabutan</button>
+        <button type="button" onclick={() => openRevoke(actionResult.retryNode, true)}>Continue revocation</button>
       {/if}
     {/if}
     {#if state === 'loading'}
@@ -318,16 +326,35 @@
     {/if}
     {#if state === 'ready' && nodes.length}
       <dl class="metrics owner-metrics">
-        <div class="card metric"><dt>Node aktif</dt><dd>{summary.active}</dd></div>
-        <div class="card metric"><dt>Belum ada heartbeat</dt><dd>{summary.never}</dd></div>
-        <div class="card metric" class:warning={summary.quiet > 0}><dt>Diam &gt; 1 hari</dt><dd>{summary.quiet}</dd></div>
-        <div class="card metric"><dt>Node dicabut</dt><dd>{summary.revoked}</dd></div>
+        <div class="card metric"><dt>Active nodes</dt><dd>{summary.active}</dd></div>
+        <div class="card metric"><dt>No heartbeat yet</dt><dd>{summary.never}</dd></div>
+        <div class="card metric" class:warning={summary.quiet > 0}><dt>Quiet for over 1 day</dt><dd>{summary.quiet}</dd></div>
+        <div class="card metric"><dt>Revoked nodes</dt><dd>{summary.revoked}</dd></div>
       </dl>
     {/if}
+    {#if state === 'ready' && r2Links.length}
+      <section id="owner-storage" class="section" aria-labelledby="owner-storage-title">
+        <h2 id="owner-storage-title">Cloudflare R2 storage</h2>
+        <p>Private buckets for the test environment. Live sync is not enabled.</p>
+        <dl class="r2-transfer-info">
+          <div><dt>Test data sent</dt><dd>{verifiedTestSnapshot ? 'Encrypted snapshots of synthetic SQLite data, used to verify upload and restore.' : 'No test transfer is recorded for this deployment.'}</dd></div>
+          <div><dt>Live data not sent</dt><dd>No live database, notes, data tables, workflows, or connector credentials are sent by this deployment.</dd></div>
+        </dl>
+        <ul class="cards r2-buckets">
+          {#each r2Links as bucket (bucket.key)}
+            <li class="card">
+              <strong>{bucket.label}</strong>
+              <code>{bucket.name}</code>
+              <a href={bucket.href} target="_blank" rel="noopener noreferrer">Open bucket: {bucket.label.toLowerCase()} (new tab)</a>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
     <section id="owner-nodes" class="section" aria-busy={state === 'loading'}>
-      <h2 tabindex="-1" bind:this={nodeHeading}>Node</h2>
+      <h2 tabindex="-1" bind:this={nodeHeading}>Nodes</h2>
       {#if state === 'ready' && pendingRevocations}
-        <p class="callout warning" role="status">{pendingRevocations}{pendingRevocations === 1000 ? '+' : ''} pencabutan masih menunggu konfirmasi layanan lain.</p>
+        <p class="callout warning" role="status">{pendingRevocations}{pendingRevocations === 1000 ? '+' : ''} revocations awaiting confirmation from other services.</p>
       {/if}
       {#if state === 'ready' && nodes.length}
         <div class="cards">
@@ -335,63 +362,63 @@
             {@const health = nodeHealth(node, now)}
             <article class="card">
               <h3>{node.label}</h3>
-              <p><span class="pill" class:warning={health === 'revoked' || health === 'quiet'} class:muted={health === 'never'}>{health === 'revoked' ? 'Akses dicabut' : health === 'never' ? 'Belum ada heartbeat' : health === 'quiet' ? 'Tidak ada heartbeat > 1 hari' : 'Heartbeat tercatat'}</span></p>
+              <p><span class="pill" class:warning={health === 'revoked' || health === 'quiet'} class:muted={health === 'never'}>{health === 'revoked' ? 'Access revoked' : health === 'never' ? 'No heartbeat yet' : health === 'quiet' ? 'No heartbeat for over 1 day' : 'Heartbeat recorded'}</span></p>
               <dl class="facts">
                 <div><dt>Platform</dt><dd>{node.platform}</dd></div>
-                <div><dt>Versi</dt><dd>{node.version ?? '—'}</dd></div>
-                <div><dt>Terdaftar</dt><dd>{localTime(node.createdAt)}<small>{relativeTime(node.createdAt, now)}</small></dd></div>
-                <div><dt>Heartbeat terakhir</dt><dd>{localTime(node.lastSeen)}{#if node.lastSeen !== null}<small>{relativeTime(node.lastSeen, now)}</small>{/if}</dd></div>
-                {#if node.revokedAt !== null}<div><dt>Dicabut</dt><dd>{localTime(node.revokedAt)}<small>{relativeTime(node.revokedAt, now)}</small></dd></div>{/if}
+                <div><dt>Version</dt><dd>{node.version ?? '—'}</dd></div>
+                <div><dt>Enrolled</dt><dd>{localTime(node.createdAt)}<small>{relativeTime(node.createdAt, now)}</small></dd></div>
+                <div><dt>Last heartbeat</dt><dd>{localTime(node.lastSeen)}{#if node.lastSeen !== null}<small>{relativeTime(node.lastSeen, now)}</small>{/if}</dd></div>
+                {#if node.revokedAt !== null}<div><dt>Revoked</dt><dd>{localTime(node.revokedAt)}<small>{relativeTime(node.revokedAt, now)}</small></dd></div>{/if}
               </dl>
-              <details class="node-identifiers"><summary>Identitas node</summary>
-                <dl><dt>ID</dt><dd><code>{node.id}</code></dd><dt>Sidik jari terdaftar</dt><dd><code>{node.fingerprint}</code></dd></dl>
+              <details class="node-identifiers"><summary>Node identifiers</summary>
+                <dl><dt>ID</dt><dd><code>{node.id}</code></dd><dt>Registered fingerprint</dt><dd><code>{node.fingerprint}</code></dd></dl>
               </details>
               {#if canWrite && node.revokedAt === null}
-                <button class="revoke-button" disabled={revokePending} onclick={() => openRevoke(node)}>Cabut akses <span class="sr-only">{node.label}</span></button>
+                <button class="revoke-button" disabled={revokePending} onclick={() => openRevoke(node)}>Revoke access <span class="sr-only">{node.label}</span></button>
               {/if}
             </article>
           {/each}
         </div>
-      {:else if state === 'ready'}<div class="card empty"><p>Belum ada node terdaftar.</p>{#if canWrite}<a href="#owner-pairing">Pasangkan perangkat pertama</a>{/if}</div>
+      {:else if state === 'ready'}<div class="card empty"><p>No nodes enrolled yet.</p>{#if canWrite}<a href="#owner-pairing">Pair the first device</a>{/if}</div>
       {/if}
     </section>
     
     {#if canWrite}
       <section id="owner-pairing" class="section" aria-labelledby="pairing-title">
-        <h2 id="pairing-title">Pasangkan perangkat</h2>
+        <h2 id="pairing-title">Pair a device</h2>
         <div class="card pairing">
           {#if pairResult}
             <div class="ticket" role="status">
               {#if pairRemaining > 0}
-                <p>Kode pairing untuk <strong>{pairResult.label}</strong>. Masukkan di perangkat tersebut dalam <strong class="countdown">{countdown(pairRemaining)}</strong>.</p>
-                <code class="ticket-code" aria-label="Kode pairing">{pairResult.ticket}</code>
-                <p class="hint">Kode hanya ditampilkan sekali dan tidak disimpan di browser ini.</p>
+                <p>Pairing code for <strong>{pairResult.label}</strong>. Enter it on the device within <strong class="countdown">{countdown(pairRemaining)}</strong>.</p>
+                <code class="ticket-code" aria-label="Pairing code">{pairResult.ticket}</code>
+                <p class="hint">This code is shown once and is not stored in this browser.</p>
               {:else}
-                <p>Kode pairing untuk <strong>{pairResult.label}</strong> sudah kedaluwarsa. Buat kode baru bila perangkat belum terpasang.</p>
+                <p>Pairing code for <strong>{pairResult.label}</strong> has expired. Create a new code if the device is not paired.</p>
               {/if}
             </div>
             <div class="actions">
-              {#if pairRemaining > 0}<button type="button" class="primary" onclick={copyTicket}>{pairCopied ? 'Tersalin' : 'Salin kode'}</button>{/if}
-              <button type="button" onclick={resetPairing}>Buat kode baru</button>
+              {#if pairRemaining > 0}<button type="button" class="primary" onclick={copyTicket}>{pairCopied ? 'Copied' : 'Copy code'}</button>{/if}
+              <button type="button" onclick={resetPairing}>Create a new code</button>
             </div>
           {:else}
             <form onsubmit={submitPairing}>
               <ol class="steps">
-                <li>Jalankan pairing di perangkat baru; perangkat menampilkan sidik jari 43 karakter.</li>
-                <li>Isi label dan salin sidik jari tersebut di sini.</li>
-                <li>Masukkan kode yang muncul di perangkat dalam 5 menit.</li>
+                <li>Start pairing on the new device to see its 43-character fingerprint.</li>
+                <li>Enter a label and paste the fingerprint here.</li>
+                <li>Enter the resulting code on the device within 5 minutes.</li>
               </ol>
-              <label for="pair-label">Label perangkat</label>
+              <label for="pair-label">Device label</label>
               <input id="pair-label" class="entry" type="text" bind:value={pairLabel} maxlength="80"
-                autocomplete="off" placeholder="mis. Laptop kantor" disabled={pairPending} required>
-              <label for="pair-fingerprint">Sidik jari dari perangkat</label>
+                autocomplete="off" placeholder="e.g. Work laptop" disabled={pairPending} required>
+              <label for="pair-fingerprint">Device fingerprint</label>
               <input id="pair-fingerprint" class="entry mono" type="text" bind:value={pairFingerprint} maxlength="64"
                 autocomplete="off" autocapitalize="off" spellcheck="false" disabled={pairPending} required
                 aria-invalid={pairFingerprint.trim() !== '' && !pairingFingerprint(pairFingerprint.trim())}
                 aria-describedby="pair-fingerprint-hint">
-              <small id="pair-fingerprint-hint">{pairFingerprint.trim() === '' || pairingFingerprint(pairFingerprint.trim()) ? '43 karakter huruf, angka, - atau _.' : 'Panjang ' + pairFingerprint.trim().length + ' karakter; harus tepat 43.'}</small>
+              <small id="pair-fingerprint-hint">{pairFingerprint.trim() === '' || pairingFingerprint(pairFingerprint.trim()) ? '43 characters: letters, digits, - or _.' : 'Length: ' + pairFingerprint.trim().length + ' characters; must be exactly 43.'}</small>
               <div class="actions">
-                <button class="primary" disabled={!pairValid || pairPending || !online}>{pairPending ? 'Membuat kode…' : 'Buat kode pairing'}</button>
+                <button class="primary" disabled={!pairValid || pairPending || !online}>{pairPending ? 'Creating code…' : 'Create pairing code'}</button>
               </div>
             </form>
           {/if}
@@ -401,17 +428,17 @@
     {/if}
     
     <section id="owner-audit" class="section" aria-busy={state === 'loading'}>
-      <h2>Audit &amp; keamanan</h2>
+      <h2>Audit &amp; security</h2>
       {#if state === 'ready' && events.length}
         <ol class="audit card">
           {#each events as event}
             <li><strong>{labels[event.operation]}</strong>
               <small><time datetime={new Date(event.at).toISOString()} title={localTime(event.at)}>{relativeTime(event.at, now)}</time> · {localTime(event.at)}{event.target ? ' · Node ' + event.target : ''}</small>
-              {#if event.reference}<small>Referensi <code>{event.reference}</code></small>{/if}
+              {#if event.reference}<small>Reference <code>{event.reference}</code></small>{/if}
             </li>
           {/each}
         </ol>
-      {:else if state === 'ready'}<p class="card empty">Belum ada peristiwa audit.</p>
+      {:else if state === 'ready'}<p class="card empty">No audit events yet.</p>
       {/if}
     </section>
   </main>
@@ -422,18 +449,18 @@
       onclose={() => { revokeTarget = null; confirmId = ''; }}>
       {#if revokeTarget}
         <form onsubmit={submitRevoke}>
-          <h2 id="revoke-title">Cabut akses {revokeTarget.label}?</h2>
-          <p>Node tidak dapat lagi memakai kredensial ini. Perintah yang masih antre akan dihapus; perintah yang sudah diterima bisa tetap berjalan.</p>
-          <p>Untuk menghubungkan perangkat lagi, lakukan pairing baru.</p>
-          <label>Ketik ID <code>{revokeTarget.id}</code> untuk mengonfirmasi
+          <h2 id="revoke-title">Revoke access {revokeTarget.label}?</h2>
+          <p>The node cannot use this credential again. Queued commands will be removed; already accepted commands may still run.</p>
+          <p>To reconnect the device, pair it again.</p>
+          <label>Type ID <code>{revokeTarget.id}</code> to confirm
             <input class="entry" type="text" bind:value={confirmId} disabled={revokePending}
               autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" required>
           </label>
           <div class="actions">
-            <button type="button" bind:this={cancelButton} disabled={revokePending} onclick={closeRevoke}>Batal</button>
-            <button class="revoke-button" disabled={revokePending || confirmId !== revokeTarget.id}>Cabut akses sekarang</button>
+            <button type="button" bind:this={cancelButton} disabled={revokePending} onclick={closeRevoke}>Cancel</button>
+            <button class="revoke-button" disabled={revokePending || confirmId !== revokeTarget.id}>Revoke access now</button>
           </div>
-          {#if revokePending}<p class="pending-revoke" role="status">Memproses pencabutan dan memuat registry…</p>{/if}
+          {#if revokePending}<p class="pending-revoke" role="status">Revoking access and refreshing the registry…</p>{/if}
         </form>
       {/if}
     </dialog>

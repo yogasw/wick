@@ -67,3 +67,16 @@ A stale notice appears once the last refresh is older than five minutes, an
 offline alert is shown while the browser is offline (with an automatic reload
 when the connection returns), and narrow screens get a bottom navigation.
 Animations are off under `prefers-reduced-motion`.
+
+## R2 bucket shortcuts
+
+Set `VITE_R2_ACCOUNT_ID`, `VITE_R2_STAGING_BUCKET`, and
+`VITE_R2_IMMUTABLE_BUCKET` in `../deploy.env` (or export them before a standalone
+`npm run build`). Only configured, valid bucket links appear after the registry
+loads. These are direct Cloudflare console links, not public bucket URLs.
+The dashboard does not check R2, enable sync, or upload any data. Never put
+credentials or secrets in a `VITE_` value: these settings ship in the browser bundle.
+
+Set `VITE_R2_TEST_SNAPSHOT_VERIFIED=true` only in a test deployment after
+its synthetic SQLite upload and restore have passed. The message records that
+test result; it is not live telemetry or a list of objects currently stored.

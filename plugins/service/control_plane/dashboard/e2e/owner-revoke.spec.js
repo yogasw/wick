@@ -37,56 +37,56 @@ async function registry(page, outcome = 'ok') {
 test('requires typed confirmation, sends only one revoke, then reloads the node and audit', async ({ page }) => {
   const mock = await registry(page);
   await page.goto('/');
-  await page.getByRole('button', { name: 'Cabut akses Review Node' }).click();
+  await page.getByRole('button', { name: 'Revoke access Review Node' }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('Perintah yang masih antre akan dihapus');
-  await expect(dialog.getByRole('button', { name: 'Batal' })).toBeFocused();
-  const confirm = dialog.getByRole('button', { name: 'Cabut akses sekarang' });
+  await expect(dialog).toContainText('Queued commands will be removed');
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  const confirm = dialog.getByRole('button', { name: 'Revoke access now' });
   await expect(confirm).toBeDisabled();
   const input = dialog.getByRole('textbox');
   await input.fill('incorrect');
   await expect(confirm).toBeDisabled();
-  await dialog.getByRole('button', { name: 'Batal' }).click();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
   expect(mock.posts()).toBe(0);
 
-  await page.getByRole('button', { name: 'Cabut akses Review Node' }).click();
+  await page.getByRole('button', { name: 'Revoke access Review Node' }).click();
   await expect(input).toBeEmpty();
   await input.fill(originalNode.id);
   await confirm.click();
-  await expect(dialog.getByRole('status')).toContainText('Memproses pencabutan');
+  await expect(dialog.getByRole('status')).toContainText('Revoking access');
   await expect(confirm).toBeDisabled();
   await page.keyboard.press('Escape');
   await expect(dialog).toBeVisible();
   mock.finish();
   await expect(dialog).not.toBeVisible();
-  await expect(page.getByText('Registry mengonfirmasi akses Review Node telah dicabut.')).toBeVisible();
-  await expect(page.getByText('Akses dicabut', { exact: true })).toBeVisible();
-  await expect(page.getByText('Akses node dicabut', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Cabut akses Review Node' })).toHaveCount(0);
+  await expect(page.getByText('The registry confirmed revocation for Review Node.')).toBeVisible();
+  await expect(page.getByText('Access revoked', { exact: true })).toBeVisible();
+  await expect(page.getByText('Node access revoked', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Revoke access Review Node' })).toHaveCount(0);
   expect(mock.posts()).toBe(1);
   expect(mock.reads()).toBe(2);
 });
 
 for (const [outcome, message] of [
-  ['deny', 'Pencabutan ditolak'],
-  ['lost', 'Hasil pencabutan belum terkonfirmasi'],
+  ['deny', 'Revocation was denied'],
+  ['lost', 'Revocation is not confirmed'],
 ]) {
   test(`${outcome} is visible, does not auto-retry, and refreshes actual status`, async ({ page }) => {
     const mock = await registry(page, outcome);
     await page.goto('/');
-    await page.getByRole('button', { name: 'Cabut akses Review Node' }).click();
+    await page.getByRole('button', { name: 'Revoke access Review Node' }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('textbox').fill(originalNode.id);
-    await dialog.getByRole('button', { name: 'Cabut akses sekarang' }).click();
+    await dialog.getByRole('button', { name: 'Revoke access now' }).click();
     mock.finish();
     await expect(page.getByRole('alert')).toContainText(message);
     await expect(dialog).not.toBeVisible();
     expect(mock.posts()).toBe(1);
     expect(mock.reads()).toBe(2);
     if (outcome === 'lost') {
-      await expect(page.getByText('Akses dicabut', { exact: true })).toBeVisible();
+      await expect(page.getByText('Access revoked', { exact: true })).toBeVisible();
     } else {
-      await expect(page.getByRole('button', { name: 'Cabut akses Review Node' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Revoke access Review Node' })).toBeVisible();
     }
   });
 }
@@ -104,16 +104,16 @@ test('lost response reads archived node and offers an optional manual retry', as
   await page.route('**/v1/nodes/revoke-fixture/revocation', (route) =>
     route.fulfill({json:{node:archived,propagation:'pending',pending:['kms']}}));
   await page.goto('/');
-  await page.getByRole('button',{name:'Cabut akses Review Node'}).click();
+  await page.getByRole('button',{name:'Revoke access Review Node'}).click();
   const confirm = async () => {
     await page.getByRole('dialog').getByRole('textbox').fill(originalNode.id);
-    await page.getByRole('button',{name:'Cabut akses sekarang'}).click();
+    await page.getByRole('button',{name:'Revoke access now'}).click();
   };
   await confirm();
-  await expect(page.getByRole('alert')).toContainText('masih tertunda');
+  await expect(page.getByRole('alert')).toContainText('still pending');
   expect(posts).toBe(1);
-  await page.getByRole('button',{name:'Lanjutkan pencabutan'}).click();
+  await page.getByRole('button',{name:'Continue revocation'}).click();
   await confirm();
-  await expect(page.getByText('Registry, penyimpanan snapshot, dan KMS mengonfirmasi',{exact:false})).toBeVisible();
+  await expect(page.getByText('The registry, snapshot storage, and KMS confirmed revocation',{exact:false})).toBeVisible();
   expect(posts).toBe(2);
 });
