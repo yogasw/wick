@@ -4,12 +4,16 @@ import { SQLiteStore } from './store.mjs'
 import { enrolledSyncAuthMode, MAX_SYNC_INTENT_BYTES, needsDeviceProof, proofModeValid, SYNC_PROOF_PATH, verifyDeviceProof } from './device-proof.mjs'
 
 const ID = /^[a-zA-Z0-9_-]{1,64}$/
-const nodePath = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/(heartbeat|poll|ack|commands|revoke)$/
+const nodePath = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/(heartbeat|poll|ack|commands|revoke|sync-now)$/
 const nodeOperations = new Set(['heartbeat', 'poll', 'ack'])
 const commandKinds = new Set(['connector.add', 'connector.pause', 'connector.configure', 'connector.remove'])
 const requiresRevision = new Set(['connector.add', 'connector.configure'])
 const expectedBody = 8192
 const maxRecords = 200
+const syncRequestLifetime = 10 * 60_000
+const syncRequestCooldown = 60_000
+const syncReadinessWindow = 2 * 60_000
+const syncResults = new Set(['published', 'up_to_date', 'failed'])
 
 const gateHeartbeat = /^\/v1\/nodes\/[a-zA-Z0-9_-]{1,64}\/heartbeat$/
 export const GATE_MACHINE_PREFIX = '/__wick-private/gate-machine'
@@ -110,7 +114,7 @@ function displayLabel(value) {
     !/[\x00-\x1f\x7f]/.test(value)
 }
 
-function publicNode({ tokenHash, sequence, deviceKey, requiresDeviceProof, legacyDeviceAuthExplicit, ...node }) {
+function publicNode({ tokenHash, sequence, deviceKey, requiresDeviceProof, legacyDeviceAuthExplicit, deltaSyncReadyAt, ...node }) {
   return node
 }
 
@@ -142,6 +146,89 @@ function pruneExpired(tx, prefix, current, expiryKey) {
     else active++
   }
   return active
+}
+
+const syncKey = (id) => 'sync-now:' + id
+
+function deltaSyncEnabled(env) {
+  return env.GATE_DELTA_SYNC_REQUESTS === 'true' && gateMachineEnabled(env)
+}
+
+function deltaSyncReady(node, current) {
+  return node?.revokedAt === null && node.requiresDeviceProof === true &&
+    Number.isSafeInteger(node.deltaSyncReadyAt) && node.deltaSyncReadyAt <= current &&
+    current - node.deltaSyncReadyAt < syncReadinessWindow
+}
+
+function publicSyncRequest(job) {
+  return { id: job.id, kind: 'delta', expiresAt: job.expiresAt }
+}
+
+async function requestDeltaSync(store, nodeId, request, env, now) {
+  assert(deltaSyncEnabled(env), 503, 'delta_sync_unavailable')
+  exact(await json(request), [])
+  const current = now()
+  return store.atomic((tx) => {
+    const node = tx.get('node:' + nodeId)
+    assert(node && node.revokedAt == null, 404, 'node_unavailable')
+    assert(deltaSyncReady(node, current), 409, 'delta_sync_not_ready')
+    const key = syncKey(nodeId)
+    const previous = tx.get(key)
+    if (previous?.result == null && previous?.expiresAt > current) {
+      return reply({ syncRequest: publicSyncRequest(previous) }, 200)
+    }
+    assert(!previous || current - (previous.completedAt ?? previous.issuedAt) >= syncRequestCooldown,
+      429, 'delta_sync_cooldown')
+    const job = {
+      id: crypto.randomUUID(), issuedAt: current, expiresAt: current + syncRequestLifetime,
+      deliveredAt: null, completedAt: null, result: null,
+    }
+    tx.put(key, job)
+    audit(tx, 'sync.requested', nodeId, current, job.id)
+    return reply({ syncRequest: publicSyncRequest(job) }, 202)
+  })
+}
+
+function heartbeatSync(tx, node, body, current, enabled) {
+  if (Object.hasOwn(body, 'deltaSyncReady')) {
+    assert(typeof body.deltaSyncReady === 'boolean', 400, 'invalid_sync_readiness')
+  }
+  const receipt = body.syncReceipt
+  if (Object.hasOwn(body, 'syncReceipt')) {
+    assert(receipt && typeof receipt === 'object' && !Array.isArray(receipt), 400, 'invalid_sync_receipt')
+    exact(receipt, ['id', 'result'])
+    assert(identifier(receipt.id) && syncResults.has(receipt.result), 400, 'invalid_sync_receipt')
+  }
+  if (!enabled || body.deltaSyncReady !== true) delete node.deltaSyncReadyAt
+  else node.deltaSyncReadyAt = current
+  if (!enabled) return {}
+
+  const key = syncKey(node.id)
+  const job = tx.get(key)
+  let syncReceiptStatus
+  if (receipt) {
+    if (!job || job.id !== receipt.id || job.deliveredAt === null || job.expiresAt <= current) {
+      syncReceiptStatus = 'expired'
+    } else {
+      assert(job.result === null || job.result === receipt.result, 409, 'conflicting_sync_receipt')
+      if (job.result === null) {
+        job.result = receipt.result
+        job.completedAt = current
+        tx.put(key, job)
+        audit(tx, 'sync.' + receipt.result, node.id, current, job.id)
+      }
+      syncReceiptStatus = 'recorded'
+    }
+  }
+  let syncRequest
+  if (body.deltaSyncReady === true && job?.result === null && job.expiresAt > current) {
+    if (job.deliveredAt === null) {
+      job.deliveredAt = current
+      tx.put(key, job)
+    }
+    syncRequest = publicSyncRequest(job)
+  }
+  return { ...(syncRequest && { syncRequest }), ...(syncReceiptStatus && { syncReceiptStatus }) }
 }
 
 async function createPairing(store, request, now) {
@@ -271,6 +358,8 @@ export async function revoke(store, env, actor, nodeId, current, schedule) {
     if (node.revokedAt == null) {
       node.revokedAt = current
       node.tokenHash = null
+      delete node.deltaSyncReadyAt
+      tx.remove(syncKey(node.id))
       for (const [key] of tx.list('command:' + nodeId + ':')) tx.remove(key)
       audit(tx, 'node.revoked', nodeId, current)
     }
@@ -289,14 +378,15 @@ export async function revoke(store, env, actor, nodeId, current, schedule) {
   return reply({node:publicNode(node),propagation:pending.length ? "pending" : "complete",pending},pending.length ? 503 : 200)
 }
 
-function nodeWork(tx, node, operation, body, current) {
+function nodeWork(tx, node, operation, body, current, machineHeartbeat, deltaEnabled) {
   const prefix = 'command:' + node.id + ':'
   if (operation === 'heartbeat') {
-    exact(body, ['version'])
+    exact(body, ['version'], machineHeartbeat ? ['deltaSyncReady', 'syncReceipt'] : [])
     assert(displayLabel(body.version), 400, 'invalid_version')
     node.lastSeen = current
     node.version = body.version
-    return { node: publicNode(node) }
+    const sync = machineHeartbeat ? heartbeatSync(tx, node, body, current, deltaEnabled) : {}
+    return { node: publicNode(node), ...sync }
   }
   if (operation === 'poll') {
     exact(body, [])
@@ -327,7 +417,7 @@ function nodeWork(tx, node, operation, body, current) {
   return { outcome: 'recorded' }
 }
 
-async function nodeRequest(store, id, op, request, env, now) {
+async function nodeRequest(store, id, op, request, env, now, machineHeartbeat) {
   const auth = request.headers.get('authorization') ?? ''
   const secret = auth.startsWith('Bearer ') ? auth.slice(7) : null
   assert(isToken(secret), 401, 'invalid_node')
@@ -349,7 +439,8 @@ async function nodeRequest(store, id, op, request, env, now) {
       node.requiresDeviceProof = true
       delete node.legacyDeviceAuthExplicit
     }
-    const result = nodeWork(tx, node, op, proofRequired ? parsed.value : parsed, current)
+    const verifiedMachine = machineHeartbeat && gateMachineEnabled(env) && proofRequired
+    const result = nodeWork(tx, node, op, proofRequired ? parsed.value : parsed, current, verifiedMachine, deltaSyncEnabled(env))
     tx.put('node:' + node.id, node)
     return reply(result)
   })
@@ -373,12 +464,19 @@ export async function handle(request, env, store, options = {}) {
     const route = nodePath.exec(path)
     if (request.method === 'POST' && path === '/v1/enroll') return await enroll(store, request, env, now)
     if (request.method === 'POST' && route && nodeOperations.has(route[2])) {
-      return await nodeRequest(store, route[1], route[2], request, env, now)
+      return await nodeRequest(store, route[1], route[2], request, env, now, options.machineHeartbeat === true)
     }
     const actor = await owner(request, env)
     assert(actor, 401, 'owner_required')
     if (request.method === 'GET' && path === '/v1/nodes') {
-      const nodes = store.atomic(activeNodes).map(publicNode)
+      const current = now()
+      const nodes = store.atomic((tx) => activeNodes(tx).map((node) => {
+        const safe = publicNode(node)
+        if (dashboardMode(env) !== 'manage' || !deltaSyncEnabled(env) || !deltaSyncReady(node, current)) return safe
+        const job = tx.get(syncKey(node.id))
+        const status = job?.expiresAt > current ? (job.result ?? 'pending') : 'ready'
+        return { ...safe, syncNow: { status } }
+      }))
       const pendingRevocations = pendingRevocationCount(store)
       return reply({ nodes, mode: dashboardMode(env), ...(pendingRevocations ? {pendingRevocations} : {}) })
     }
@@ -398,6 +496,10 @@ export async function handle(request, env, store, options = {}) {
       assert(sameOriginMutation(request, env), 403, 'origin_required')
       assert(dashboardMode(env) === 'manage', 403, 'read_only')
       if (path === '/v1/pairings') return await createPairing(store, request, now)
+      if (route?.[2] === 'sync-now') {
+        assert(request.url === new URL(request.url).origin + path, 400, 'invalid_sync_path')
+        return await requestDeltaSync(store, route[1], request, env, now)
+      }
       if (route?.[2] === 'commands') return await createCommand(store, route[1], request, env, now, sign)
       if (route?.[2] === 'revoke') {
         exact(await json(request), [])
@@ -471,7 +573,7 @@ export class Registry {
       // proof. This dispatch never invokes an owner or command operation.
       const url = new URL(request.url)
       url.pathname = route.path
-      return handle(new Request(url, request), this.env, this.store)
+      return handle(new Request(url, request), this.env, this.store, { machineHeartbeat: route.operation === 'heartbeat' })
     }
     const signed = pathname === SYNC_PROOF_PATH || pathname === SYNC_PROOF_PATH + "/live"
     if (signed || pathname === privateNodeAuth || pathname === privateNodeAuth + "/live") {
