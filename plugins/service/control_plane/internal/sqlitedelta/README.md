@@ -11,7 +11,8 @@ JSON, arbitrary tables, or SQLite files enter its delta payloads.
 - A source adapter must check the live table owner, pinned schema, row
   permissions, and exact projection independently. The source and receiver
   must agree on the same initial baseline and an atomic baseline cursor
-  fence. Only then may the adapter register the scope. This pilot does not
+  fence. Only then may the adapter register the scope with the verified
+  baseline digest, generation, and key epoch. This pilot does not
   capture that baseline or make a larger baseline safe.
 - Call `Append` once inside the same transaction as the source mutations.
   Provide one complete projected image per changed row (collapse multiple
@@ -27,13 +28,15 @@ JSON, arbitrary tables, or SQLite files enter its delta payloads.
   Physical SQLite file space does not necessarily shrink on acknowledgment.
 - Polling and a future Gate `Sync now` use the same `RunNext` operation. It
   reads only the oldest pending batch, checks live authorization before
-  publishing, and accepts only the identical sequence/digest receipt.
+  publishing, and accepts only the identical sequence/digest receipt for the bound
+  baseline digest, generation, and key epoch.
   An empty queue sends nothing. Restart or uncertain publication replays
   the byte-identical batch, so the transport must durably deduplicate by
-  stream and sequence and reject conflicting digests. The only durable
+  stream, baseline, key epoch and sequence and reject conflicting digests. The only durable
   cursor advance occurs when an authenticated publication receipt commits.
 - The publisher contract requires an authenticated, sealed transfer and
-  a verified durable receipt bound to scope, sequence and digest; this
+  a verified durable receipt bound to scope, sequence and digest (which binds
+  the baseline identity and key epoch); this
   package does not implement that transport. The same policy must be checked
   at the receiving boundary. Do not expose the payload or digest metadata as
   authorization, and do not advertise `deltaSyncReady` before real safe wiring.

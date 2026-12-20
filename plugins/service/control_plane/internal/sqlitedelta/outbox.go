@@ -20,6 +20,7 @@ const (
 	maxBytes        = 1 << 20
 	maxPending      = 1024
 	maxPendingBytes = 16 << 20
+	maxSafeCounter  = 1<<53 - 1
 )
 
 var (
@@ -42,6 +43,8 @@ type Column struct {
 // before registration and each publish. Scope is not itself an ACL.
 type Scope struct {
 	Stream, Workspace, Source, Receiver, Slug, Owner, SchemaDigest string
+	BaselineDigest                                                 string
+	BaselineGeneration, KeyEpoch                                   uint64
 	Columns                                                        []Column
 }
 
@@ -62,8 +65,13 @@ type Batch struct {
 // Receipt is internal: callers must authenticate the exact scope, sequence
 // and digest and verify durable publication before acknowledging.
 type Receipt struct {
-	Sequence int64
-	Digest   string
+	Sequence                     int64
+	Digest, BaselineDigest       string
+	BaselineGeneration, KeyEpoch uint64
+}
+
+func (r Receipt) matches(s Scope) bool {
+	return r.BaselineDigest == s.BaselineDigest && r.BaselineGeneration == s.BaselineGeneration && r.KeyEpoch == s.KeyEpoch
 }
 
 const schema = `
@@ -100,13 +108,13 @@ func Install(ctx context.Context, tx *sql.Tx) error {
 //
 // The caller must coordinate the baseline cursor fence with source writers so
 // no user-visible changes can fall between baseline capture and enrollment.
-func Register(ctx context.Context, tx *sql.Tx, scope Scope, baselineDigest string) error {
+func Register(ctx context.Context, tx *sql.Tx, scope Scope) error {
 	body, err := scopeBytes(scope)
-	if err != nil || !digestID.MatchString(baselineDigest) {
+	if err != nil {
 		return ErrScope
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO main.wick_cp_sqlitedelta_stream(id,scope,baseline)
- VALUES(?,?,?) ON CONFLICT(id) DO NOTHING`, scope.Stream, body, baselineDigest)
+ VALUES(?,?,?) ON CONFLICT(id) DO NOTHING`, scope.Stream, body, scope.BaselineDigest)
 	if err != nil {
 		return err
 	}
@@ -122,7 +130,7 @@ func Register(ctx context.Context, tx *sql.Tx, scope Scope, baselineDigest strin
 	if err := tx.QueryRowContext(ctx, `SELECT scope,baseline FROM main.wick_cp_sqlitedelta_stream WHERE id=?`, scope.Stream).Scan(&persisted, &baseline); err != nil {
 		return err
 	}
-	if !bytes.Equal(persisted, body) || baseline != baselineDigest {
+	if !bytes.Equal(persisted, body) || baseline != scope.BaselineDigest {
 		return ErrScope
 	}
 	return nil
@@ -145,8 +153,8 @@ func Append(ctx context.Context, tx *sql.Tx, scope Scope, changes []Change) erro
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO main.wick_cp_sqlitedelta_batch(stream,seq,digest,payload)
  SELECT id,seq+1,?,? FROM main.wick_cp_sqlitedelta_stream
- WHERE id=? AND scope=? AND seq-ack_seq<?
- AND pending_bytes+?<=?`, hashPayload(s, payload), payload, scope.Stream, s, maxPending, len(payload), maxPendingBytes)
+ WHERE id=? AND scope=? AND baseline=? AND seq-ack_seq<?
+ AND pending_bytes+?<=?`, hashPayload(s, payload), payload, scope.Stream, s, scope.BaselineDigest, maxPending, len(payload), maxPendingBytes)
 	if err != nil {
 		return err
 	}
@@ -155,7 +163,7 @@ func Append(ctx context.Context, tx *sql.Tx, scope Scope, changes []Change) erro
 		return err
 	}
 	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM main.wick_cp_sqlitedelta_stream WHERE id=? AND scope=?`, scope.Stream, s).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM main.wick_cp_sqlitedelta_stream WHERE id=? AND scope=? AND baseline=?`, scope.Stream, s, scope.BaselineDigest).Scan(&exists); err != nil {
 		return err
 	}
 	if exists != 1 {
@@ -178,7 +186,7 @@ func Next(ctx context.Context, db *sql.DB, scope Scope) (*Batch, error) {
 	err = db.QueryRowContext(ctx, `SELECT s.seq,s.ack_seq,b.digest,b.payload
  FROM main.wick_cp_sqlitedelta_stream s
  LEFT JOIN main.wick_cp_sqlitedelta_batch b ON b.stream=s.id AND b.seq=s.ack_seq+1
- WHERE s.id=? AND s.scope=?`, scope.Stream, s).Scan(&posted, &ack, &digest, &next.Payload)
+ WHERE s.id=? AND s.scope=? AND s.baseline=?`, scope.Stream, s, scope.BaselineDigest).Scan(&posted, &ack, &digest, &next.Payload)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrScope
 	}
@@ -215,15 +223,15 @@ func Acknowledge(ctx context.Context, tx *sql.Tx, scope Scope, receipt Receipt) 
 	if err != nil {
 		return err
 	}
-	if receipt.Sequence <= 0 || !digestID.MatchString(receipt.Digest) {
+	if receipt.Sequence <= 0 || !digestID.MatchString(receipt.Digest) || !receipt.matches(scope) {
 		return ErrCursor
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE main.wick_cp_sqlitedelta_stream
  SET ack_seq=?,ack_digest=?
- WHERE id=? AND scope=? AND ack_seq+1=? AND EXISTS(
+ WHERE id=? AND scope=? AND baseline=? AND ack_seq+1=? AND EXISTS(
    SELECT 1 FROM main.wick_cp_sqlitedelta_batch b
    WHERE b.stream=wick_cp_sqlitedelta_stream.id AND b.seq=? AND b.digest=?
- )`, receipt.Sequence, receipt.Digest, scope.Stream, s, receipt.Sequence, receipt.Sequence, receipt.Digest)
+ )`, receipt.Sequence, receipt.Digest, scope.Stream, s, scope.BaselineDigest, receipt.Sequence, receipt.Sequence, receipt.Digest)
 	if err != nil {
 		return err
 	}
@@ -233,7 +241,7 @@ func Acknowledge(ctx context.Context, tx *sql.Tx, scope Scope, receipt Receipt) 
 	}
 	var ack int64
 	var digest string
-	err = tx.QueryRowContext(ctx, `SELECT ack_seq,ack_digest FROM main.wick_cp_sqlitedelta_stream WHERE id=? AND scope=?`, scope.Stream, s).Scan(&ack, &digest)
+	err = tx.QueryRowContext(ctx, `SELECT ack_seq,ack_digest FROM main.wick_cp_sqlitedelta_stream WHERE id=? AND scope=? AND baseline=?`, scope.Stream, s, scope.BaselineDigest).Scan(&ack, &digest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrScope
 	}
@@ -252,7 +260,9 @@ func scopeBytes(s Scope) ([]byte, error) {
 			return nil, ErrScope
 		}
 	}
-	if !digestID.MatchString(s.SchemaDigest) || len(s.Columns) == 0 || len(s.Columns) > maxColumns {
+	if !digestID.MatchString(s.SchemaDigest) || !digestID.MatchString(s.BaselineDigest) ||
+		s.BaselineGeneration == 0 || s.BaselineGeneration > maxSafeCounter || s.KeyEpoch == 0 || s.KeyEpoch > maxSafeCounter ||
+		len(s.Columns) == 0 || len(s.Columns) > maxColumns {
 		return nil, ErrScope
 	}
 	s.Columns = slices.Clone(s.Columns)
@@ -356,7 +366,7 @@ func RunNext(ctx context.Context, db *sql.DB, scope Scope, auth Authorizer, publ
 	if err != nil {
 		return false, err
 	}
-	if receipt.Sequence != batch.Sequence || receipt.Digest != batch.Digest {
+	if receipt.Sequence != batch.Sequence || receipt.Digest != batch.Digest || !receipt.matches(scope) {
 		return false, ErrCursor
 	}
 	if err := auth(ctx, clone()); err != nil {

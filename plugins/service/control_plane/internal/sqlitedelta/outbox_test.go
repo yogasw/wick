@@ -34,8 +34,7 @@ func TestSQLiteDeltaOutbox(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(1)
-	scope := Scope{Stream: "stream", Workspace: "workspace", Source: "source", Receiver: "receiver", Slug: "table", Owner: "owner", SchemaDigest: strings.Repeat("a", 64), Columns: []Column{{ID: "c2", Kind: "int"}, {ID: "c1", Kind: "bool"}}}
-	baseline := strings.Repeat("b", 64)
+	scope := Scope{Stream: "stream", Workspace: "workspace", Source: "source", Receiver: "receiver", Slug: "table", Owner: "owner", SchemaDigest: strings.Repeat("a", 64), BaselineDigest: strings.Repeat("b", 64), BaselineGeneration: 3, KeyEpoch: 7, Columns: []Column{{ID: "c2", Kind: "int"}, {ID: "c1", Kind: "bool"}}}
 	one := []Change{{RowID: 1, Values: map[string]int64{"c1": 1, "c2": 7}}}
 	two := []Change{{RowID: 1, Deleted: true}}
 	if err := transact(t, db, func(tx *sql.Tx) error {
@@ -50,7 +49,7 @@ func TestSQLiteDeltaOutbox(t *testing.T) {
 	if _, err := Next(ctx, db, scope); !errors.Is(err, ErrScope) {
 		t.Fatalf("unregistered: %v", err)
 	}
-	if err := transact(t, db, func(tx *sql.Tx) error { return Register(ctx, tx, scope, baseline) }); err != nil {
+	if err := transact(t, db, func(tx *sql.Tx) error { return Register(ctx, tx, scope) }); err != nil {
 		t.Fatal(err)
 	}
 	rollback := errors.New("simulated source rollback")
@@ -103,8 +102,8 @@ func TestSQLiteDeltaOutbox(t *testing.T) {
 	if err != nil || again == nil || again.Sequence != first.Sequence || again.Digest != first.Digest || !bytes.Equal(again.Payload, first.Payload) {
 		t.Fatalf("retry: %+v %v", again, err)
 	}
-	ack := Receipt{Sequence: 1, Digest: first.Digest}
-	bad := Receipt{Sequence: 2, Digest: first.Digest}
+	ack := receiptFor(scope, 1, first.Digest)
+	bad := receiptFor(scope, 2, first.Digest)
 	if err := transact(t, db, func(tx *sql.Tx) error { return Acknowledge(ctx, tx, scope, bad) }); !errors.Is(err, ErrCursor) {
 		t.Fatalf("future receipt: %v", err)
 	}
@@ -117,7 +116,7 @@ func TestSQLiteDeltaOutbox(t *testing.T) {
 	if err != nil || second == nil || second.Sequence != 2 || string(second.Payload) != "[{\"row_id\":1,\"deleted\":true}]" {
 		t.Fatalf("tombstone: %+v %v", second, err)
 	}
-	ack2 := Receipt{Sequence: 2, Digest: second.Digest}
+	ack2 := receiptFor(scope, 2, second.Digest)
 	if err := transact(t, db, func(tx *sql.Tx) error { return Acknowledge(ctx, tx, scope, ack2) }); err != nil {
 		t.Fatal(err)
 	}
@@ -135,8 +134,30 @@ func TestSQLiteDeltaOutbox(t *testing.T) {
 	if _, err := Next(ctx, db, wrong); !errors.Is(err, ErrScope) {
 		t.Fatalf("scope: %v", err)
 	}
-	if err := transact(t, db, func(tx *sql.Tx) error { return Register(ctx, tx, scope, strings.Repeat("c", 64)) }); !errors.Is(err, ErrScope) {
-		t.Fatalf("baseline replace: %v", err)
+	for _, mutate := range []func(*Scope){
+		func(s *Scope) { s.BaselineDigest = strings.Repeat("c", 64) },
+		func(s *Scope) { s.BaselineGeneration++ },
+		func(s *Scope) { s.KeyEpoch++ },
+	} {
+		altered := scope
+		mutate(&altered)
+		if err := transact(t, db, func(tx *sql.Tx) error { return Register(ctx, tx, altered) }); !errors.Is(err, ErrScope) {
+			t.Fatalf("baseline or epoch replace: %v", err)
+		}
+		a, _ := scopeBytes(scope)
+		b, _ := scopeBytes(altered)
+		if hashPayload(a, []byte("fixed payload")) == hashPayload(b, []byte("fixed payload")) {
+			t.Fatal("baseline or epoch not bound to digest")
+		}
+	}
+	if _, err := db.Exec("UPDATE wick_cp_sqlitedelta_stream SET baseline=? WHERE id=?", strings.Repeat("c", 64), scope.Stream); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Next(ctx, db, scope); !errors.Is(err, ErrScope) {
+		t.Fatalf("stored baseline tamper: %v", err)
+	}
+	if _, err := db.Exec("UPDATE wick_cp_sqlitedelta_stream SET baseline=? WHERE id=?", scope.BaselineDigest, scope.Stream); err != nil {
+		t.Fatal(err)
 	}
 	private := []Change{{RowID: 1, Values: map[string]int64{"c1": 1, "c2": 7, "c3": 1337}}}
 	if err := transact(t, db, func(tx *sql.Tx) error { return Append(ctx, tx, scope, private) }); !errors.Is(err, ErrBatch) {
@@ -151,12 +172,12 @@ func TestNativeRunnerKeepsPendingUntilVerified(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	s := Scope{Stream: "runner", Workspace: "workspace", Source: "source", Receiver: "receiver", Slug: "table", Owner: "owner", SchemaDigest: strings.Repeat("a", 64), Columns: []Column{{ID: "c1", Kind: "int"}}}
+	s := Scope{Stream: "runner", Workspace: "workspace", Source: "source", Receiver: "receiver", Slug: "table", Owner: "owner", SchemaDigest: strings.Repeat("a", 64), BaselineDigest: strings.Repeat("b", 64), BaselineGeneration: 3, KeyEpoch: 7, Columns: []Column{{ID: "c1", Kind: "int"}}}
 	if err = transact(t, db, func(tx *sql.Tx) error {
 		if err := Install(ctx, tx); err != nil {
 			return err
 		}
-		if err := Register(ctx, tx, s, strings.Repeat("b", 64)); err != nil {
+		if err := Register(ctx, tx, s); err != nil {
 			return err
 		}
 		return Append(ctx, tx, s, []Change{{RowID: 1, Values: map[string]int64{"c1": 9}}})
@@ -175,16 +196,31 @@ func TestNativeRunnerKeepsPendingUntilVerified(t *testing.T) {
 	if done, err := RunNext(ctx, db, s, auth, unavailable); done || !errors.Is(err, transient) || counter != 1 {
 		t.Fatalf("retry: %t %v", done, err)
 	}
-	wrong := func(_ context.Context, _ Scope, b Batch) (Receipt, error) {
+	wrong := func(_ context.Context, s Scope, b Batch) (Receipt, error) {
 		counter++
-		return Receipt{Sequence: b.Sequence, Digest: strings.Repeat("c", 64)}, nil
+		return receiptFor(s, b.Sequence, strings.Repeat("c", 64)), nil
 	}
 	if done, err := RunNext(ctx, db, s, auth, wrong); done || !errors.Is(err, ErrCursor) || counter != 2 {
 		t.Fatalf("receipt: %t %v", done, err)
 	}
-	right := func(_ context.Context, _ Scope, b Batch) (Receipt, error) {
+	for _, mutate := range []func(*Receipt){
+		func(r *Receipt) { r.BaselineDigest = strings.Repeat("c", 64) },
+		func(r *Receipt) { r.BaselineGeneration++ },
+		func(r *Receipt) { r.KeyEpoch++ },
+	} {
+		bad := func(_ context.Context, s Scope, b Batch) (Receipt, error) {
+			r := receiptFor(s, b.Sequence, b.Digest)
+			mutate(&r)
+			return r, nil
+		}
+		if done, err := RunNext(ctx, db, s, auth, bad); done || !errors.Is(err, ErrCursor) {
+			t.Fatalf("baseline receipt: %t %v", done, err)
+		}
+	}
+	// Synthetic trusted publisher stub; no R2 or network dependency.
+	right := func(_ context.Context, s Scope, b Batch) (Receipt, error) {
 		counter++
-		return Receipt{Sequence: b.Sequence, Digest: b.Digest}, nil
+		return receiptFor(s, b.Sequence, b.Digest), nil
 	}
 	if done, err := RunNext(ctx, db, s, auth, right); !done || err != nil || counter != 3 {
 		t.Fatalf("verified: %t %v", done, err)
@@ -192,4 +228,8 @@ func TestNativeRunnerKeepsPendingUntilVerified(t *testing.T) {
 	if done, err := RunNext(ctx, db, s, auth, right); done || err != nil || counter != 3 {
 		t.Fatalf("empty: %t %v", done, err)
 	}
+}
+
+func receiptFor(s Scope, seq int64, digest string) Receipt {
+	return Receipt{Sequence: seq, Digest: digest, BaselineDigest: s.BaselineDigest, BaselineGeneration: s.BaselineGeneration, KeyEpoch: s.KeyEpoch}
 }
