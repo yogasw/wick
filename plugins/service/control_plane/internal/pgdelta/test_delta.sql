@@ -75,6 +75,16 @@ BEGIN
   b := wick_cp_pgdelta.read_batch('selected',205);
   ASSERT jsonb_array_length(b->'events') = 100;
   ASSERT wick_cp_pgdelta.apply_verified('selected',b) = 305;
+  ASSERT NOT EXISTS (
+    SELECT 1 FROM
+      (SELECT id, jsonb_build_object('data',data,'created_at',created_at,'updated_at',updated_at) AS body
+       FROM public.wick_data_table_rows WHERE table_slug='selected') AS source_rows
+    FULL JOIN
+      (SELECT row_id, row_data FROM wick_cp_pgdelta.detached_row WHERE slug='selected') AS restored
+      ON source_rows.id = restored.row_id
+    WHERE source_rows.id IS NULL OR restored.row_id IS NULL OR source_rows.body <> restored.row_data
+  ), 'detached restore must exactly equal every selected row';
+
 END;
 $$;
 
