@@ -612,9 +612,9 @@
       </nav>
       {#if state === 'ready'}
         <details class="profile dock-profile" bind:this={profile}>
-          <summary bind:this={profileToggle} title={canWrite ? 'Owner account' : 'Viewer account'}>
-            <span class="avatar" aria-hidden="true">{canWrite ? 'O' : 'V'}</span>
-            <span class="sr-only">{canWrite ? 'Owner account' : 'Viewer account'}</span>
+          <summary bind:this={profileToggle}>
+            {@render sectionIcon('M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2')}
+            <span>Account</span>
           </summary>
           <div class="profile-menu">
             <strong>{canWrite ? 'Owner profile' : 'Viewer profile'}</strong>

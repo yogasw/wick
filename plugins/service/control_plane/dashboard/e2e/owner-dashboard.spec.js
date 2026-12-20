@@ -68,7 +68,9 @@ test('readonly mode from the Worker hides pairing and revoke', async ({ page }) 
   await page.route('**/v1/audit', (route) => route.fulfill({ json: { events: [] } }));
   await page.goto('/#devices');
   await expect(page.getByRole('heading', { name: 'Registry fixture' })).toBeVisible();
-  await expect(page.locator('.dock-profile summary')).toHaveAccessibleName('Viewer account');
+  await expect(page.locator('.dock-profile summary')).toHaveAccessibleName('Account');
+  await page.locator('.dock-profile summary').click();
+  await expect(page.getByText('Viewer profile', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /Revoke access|Create pairing code/ })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Pair device' })).toHaveCount(0);
 });
@@ -152,7 +154,8 @@ test('Home owns the Gate mark and the account popover fits above the dock at 320
   const dock = page.getByRole('navigation', { name: 'Workspace' });
   const profile = page.locator('.dock-profile');
   const owner = profile.locator('summary');
-  await expect(owner).toHaveAccessibleName('Owner account');
+  await expect(owner).toHaveAccessibleName('Account');
+  await expect(owner.getByText('Account', { exact: true })).toBeVisible();
   for (const width of [320, 360, 1280]) {
     await page.setViewportSize({ width, height: 760 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
@@ -165,6 +168,9 @@ test('Home owns the Gate mark and the account popover fits above the dock at 320
       expect(box.x).toBeGreaterThanOrEqual(0);
       expect(box.x + box.width).toBeLessThanOrEqual(width);
     }
+    const accountIcon = await owner.locator('svg').boundingBox();
+    const homeIcon = await dock.getByRole('link', { name: 'Home' }).locator('svg').boundingBox();
+    expect(Math.abs(accountIcon.y - homeIcon.y)).toBeLessThan(1);
     await owner.click();
     const menu = profile.locator('.profile-menu');
     await expect(menu.getByLabel('Theme')).toBeVisible();

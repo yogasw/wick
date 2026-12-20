@@ -58,10 +58,9 @@ dd { margin: 0; font-weight: 650; }
 .mark { display:grid; flex:none; place-items:center; width:36px; height:36px; border-radius:9px; background:var(--accent); color:var(--on); font-size:1rem; letter-spacing:0; }
 .connection { display:inline-flex; align-items:center; gap:6px; min-height:28px; padding:0 8px; border:1px solid var(--line); border-radius:6px; font-size:.76rem; font-weight:650; color:var(--sub); white-space:nowrap; }
 .profile { position:relative; }
-.profile summary { display:grid; place-items:center; width:44px; min-height:48px; padding:0; border-radius:8px; list-style:none; font-weight:680; }
+.profile summary { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; min-width:59px; min-height:48px; padding:5px 6px; border-radius:11px; list-style:none; color:var(--sub); font-size:.73rem; font-weight:650; text-align:center; }
 .profile summary::-webkit-details-marker { display:none; }
 .profile summary:hover, .profile[open] summary { background:var(--neutral); }
-.avatar { display:grid; place-items:center; width:24px; height:24px; border-radius:50%; background:var(--tint); color:var(--accent); font-size:.72rem; }
 .profile-menu { position:absolute; z-index:2; inset:auto 0 calc(100% + 10px) auto; width:min(220px, calc(100vw - 24px)); max-height:min(55dvh, 320px); overflow:auto; padding:12px; border:1px solid var(--line); border-radius:12px; background:var(--panel); box-shadow:var(--shadow); }
 .profile-menu label { display:block; margin-top:10px; }
 .profile-menu select { display:block; width:100%; margin-top:4px; }
@@ -169,7 +168,7 @@ main { max-width:760px; min-width:0; margin:auto; padding:30px 20px calc(105px +
   .task-list .badge { font-size:.7rem; }
   .dock-bar { padding:4px; gap:1px; }
   .gate-dock { gap:1px; }
-  .gate-dock a { min-width:47px; padding:4px 3px; font-size:.67rem; }
+  .gate-dock a, .profile summary { min-width:47px; padding:4px 3px; font-size:.67rem; }
   .dock-profile { padding-inline-start:2px; }
   .mark { width:30px; height:30px; }
   .band { margin-top:13px; }

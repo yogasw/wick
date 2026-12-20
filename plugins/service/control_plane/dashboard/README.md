@@ -25,7 +25,7 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
 - **Security** distinguishes Gate's Access session from local Wick encryption
   and remote key management that is not connected here.
 - **Audit log** lists recent confirmed registry events. Profile, theme and sign-out
-  are grouped behind the **Owner account** (or **Viewer account**) avatar at the end of the floating bottom dock.
+  are grouped behind the **Account** tab at the end of the floating bottom dock.
   The five labeled workspace links stay together and the account menu opens above them.
 
 ## What the owner can do
