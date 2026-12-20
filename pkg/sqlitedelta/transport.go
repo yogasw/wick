@@ -2,6 +2,7 @@ package sqlitedelta
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -202,15 +203,79 @@ func (c *DeltaCodec) EncryptedPublisher(receiver *ecdsa.PublicKey, prepare Prepa
 	}
 }
 
-// ApplyEncryptedDetached authenticates and applies an exact delta to an isolated
-// projection. Live policy is rechecked after the detached transaction commits,
-// before signing. No live DB, network route, or automatic activation is added.
+// DeltaSenderIntent is the exact enrolled-source authorization input. Its
+// manifest scope has sorted, validated columns; CipherDigest covers all
+// received encrypted bytes. Symmetric decryption is not sender identity.
+type DeltaSenderIntent struct {
+	Manifest     DeltaManifest
+	CipherDigest string
+}
+
+// DeltaSenderVerifier must independently authenticate a fresh enrolled-source
+// proof bound to every field of the intent. The returned lease must recheck
+// that exact authorization and current revocation/epoch policy without
+// consuming the one-use proof twice.
+type DeltaSenderVerifier func(context.Context, DeltaSenderIntent) (DeltaSenderLease, error)
+type DeltaSenderLease func(context.Context, DeltaSenderIntent) error
+
+func canonicalDeltaScope(s Scope) Scope {
+	s.Columns = slices.Clone(s.Columns)
+	slices.SortFunc(s.Columns, func(a, b Column) int { return cmp.Compare(a.ID, b.ID) })
+	return s
+}
+
+func validDeltaSigner(k *ecdsa.PrivateKey) bool {
+	curve := elliptic.P256()
+	if k == nil || k.Curve != curve || k.X == nil || k.Y == nil || k.D == nil ||
+		k.D.Sign() <= 0 || k.D.Cmp(curve.Params().N) >= 0 || !curve.IsOnCurve(k.X, k.Y) {
+		return false
+	}
+	var scalar [32]byte
+	k.D.FillBytes(scalar[:])
+	x, y := curve.ScalarBaseMult(scalar[:])
+	clear(scalar[:])
+	return x.Cmp(k.X) == 0 && y.Cmp(k.Y) == 0
+}
+
+// ApplyEncryptedDetached independently authenticates the sender before
+// decryption and applies an exact delta to an isolated projection. Current
+// policy is rechecked before replay and after the detached transaction commits,
+// before signing. It adds no live DB, network route, or automatic activation.
 func (c *DeltaCodec) ApplyEncryptedDetached(ctx context.Context, db *sql.DB, expected Scope, d EncryptedDelta,
-	authorize Authorizer, receiver *ecdsa.PrivateKey) (DeltaAcknowledgement, error) {
-	if authorize == nil || receiver == nil || receiver.Curve != elliptic.P256() || receiver.D == nil {
+	verify DeltaSenderVerifier, receiver *ecdsa.PrivateKey) (DeltaAcknowledgement, error) {
+	if verify == nil || !validDeltaSigner(receiver) || len(d.Ciphertext) <= c.aead.Overhead() ||
+		len(d.Ciphertext) > maxBytes+c.aead.Overhead() {
 		return DeltaAcknowledgement{}, ErrDeltaWire
 	}
-	if err := authorize(ctx, expected); err != nil {
+	expected = canonicalDeltaScope(expected)
+	if _, err := deltaAAD(expected, d.Manifest); err != nil {
+		return DeltaAcknowledgement{}, err
+	}
+	d.Manifest.Scope = canonicalDeltaScope(d.Manifest.Scope)
+	d.Ciphertext = bytes.Clone(d.Ciphertext)
+	digest := fmt.Sprintf("%x", sha256.Sum256(d.Ciphertext))
+	makeIntent := func() DeltaSenderIntent {
+		m := d.Manifest
+		m.Scope = canonicalDeltaScope(m.Scope)
+		return DeltaSenderIntent{Manifest: m, CipherDigest: digest}
+	}
+	if err := ctx.Err(); err != nil {
+		return DeltaAcknowledgement{}, err
+	}
+	lease, err := verify(ctx, makeIntent())
+	if err != nil {
+		return DeltaAcknowledgement{}, err
+	}
+	if lease == nil {
+		return DeltaAcknowledgement{}, ErrDeltaWire
+	}
+	current := func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return lease(ctx, makeIntent())
+	}
+	if err := current(ctx); err != nil {
 		return DeltaAcknowledgement{}, err
 	}
 	b, err := c.Open(expected, d)
@@ -218,13 +283,12 @@ func (c *DeltaCodec) ApplyEncryptedDetached(ctx context.Context, db *sql.DB, exp
 		return DeltaAcknowledgement{}, err
 	}
 	defer clear(b.Payload)
-	if _, err := ApplyDetached(ctx, db, expected, b, func(ctx context.Context, s Scope, _ Batch) error { return authorize(ctx, s) }); err != nil {
+	if _, err := ApplyDetached(ctx, db, expected, b, func(ctx context.Context, _ Scope, _ Batch) error { return current(ctx) }); err != nil {
 		return DeltaAcknowledgement{}, err
 	}
-	if err := authorize(ctx, expected); err != nil {
+	if err := current(ctx); err != nil {
 		return DeltaAcknowledgement{}, err
 	}
-	digest := fmt.Sprintf("%x", sha256.Sum256(d.Ciphertext))
 	input, err := deltaAckHash(expected, d.Manifest, digest)
 	if err != nil {
 		return DeltaAcknowledgement{}, err

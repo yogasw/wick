@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -127,7 +128,8 @@ func TestEncryptedDeltaFromOutboxToDetachedReplay(t *testing.T) {
 			}
 			return old.receipt, nil
 		}
-		ack, err := codec.ApplyEncryptedDetached(ctx, receiverDB, scope, d, auth, receiver)
+		exact := DeltaSenderIntent{Manifest: d.Manifest, CipherDigest: fmt.Sprintf("%x", sha256.Sum256(d.Ciphertext))}
+		ack, err := codec.ApplyEncryptedDetached(ctx, receiverDB, scope, d, syntheticDeltaVerifier(exact), receiver)
 		if err != nil {
 			return ack, err
 		}
@@ -219,5 +221,82 @@ func TestEncryptedDeltaRefusesTamperedBindingAndReceipt(t *testing.T) {
 	}
 	if _, err := codec.EncryptedPublisher(&receiver.PublicKey, prepare, send)(ctx, scope, b); !errors.Is(err, ErrDeltaWire) {
 		t.Fatalf("bad receipt: %v", err)
+	}
+}
+
+func syntheticDeltaVerifier(proven DeltaSenderIntent) DeltaSenderVerifier {
+	check := func(_ context.Context, given DeltaSenderIntent) error {
+		want, err := deltaAAD(proven.Manifest.Scope, proven.Manifest)
+		actual, otherErr := deltaAAD(given.Manifest.Scope, given.Manifest)
+		if err != nil || otherErr != nil || !bytes.Equal(want, actual) || given.CipherDigest != proven.CipherDigest {
+			return ErrScope
+		}
+		return nil
+	}
+	return func(ctx context.Context, given DeltaSenderIntent) (DeltaSenderLease, error) {
+		if err := check(ctx, given); err != nil {
+			return nil, err
+		}
+		return check, nil
+	}
+}
+
+func TestEncryptedDeltaRequiresExactEnrolledSenderProof(t *testing.T) {
+	ctx := context.Background()
+	scope := detachedTestScope()
+	target := detachedTestDB(t, "isolated.sqlite")
+	if err := RegisterDetachedBaseline(ctx, target, scope,
+		[]Change{{RowID: 1, Values: map[string]int64{"c1": 7}}}, func(context.Context, Scope, []byte) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	codec, err := NewDeltaCodec(bytes.Repeat([]byte{48}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("[{\"row_id\":1,\"values\":{\"c1\":8}}]")
+	digest, err := deltaPlain(scope, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := codec.Seal(scope, Batch{Sequence: 1, Digest: digest, Payload: payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proven := DeltaSenderIntent{Manifest: d.Manifest, CipherDigest: fmt.Sprintf("%x", sha256.Sum256(d.Ciphertext))}
+	wrongSource := proven
+	wrongSource.Manifest.Scope.Source = "different-enrolled-node"
+	wrongSeq := proven
+	wrongSeq.Manifest.Sequence++
+	wrongID := proven
+	wrongID.Manifest.RequestID = strings.Repeat("a", 48)
+	wrongDigest := proven
+	wrongDigest.CipherDigest = strings.Repeat("b", 64)
+	bad := []DeltaSenderVerifier{nil,
+		func(context.Context, DeltaSenderIntent) (DeltaSenderLease, error) { return nil, nil },
+		syntheticDeltaVerifier(wrongSource), syntheticDeltaVerifier(wrongSeq), syntheticDeltaVerifier(wrongID), syntheticDeltaVerifier(wrongDigest),
+		func(context.Context, DeltaSenderIntent) (DeltaSenderLease, error) {
+			return func(context.Context, DeltaSenderIntent) error { return ErrScope }, nil
+		},
+	}
+	for index, proof := range bad {
+		if _, err := codec.ApplyEncryptedDetached(ctx, target, scope, d, proof, receiver); err == nil {
+			t.Fatalf("valid AEAD accepted without exact fresh sender proof: case %d", index)
+		}
+	}
+	inconsistent := *receiver
+	inconsistent.D = new(big.Int).Add(receiver.D, big.NewInt(1))
+	if _, err := codec.ApplyEncryptedDetached(ctx, target, scope, d, syntheticDeltaVerifier(proven), &inconsistent); !errors.Is(err, ErrDeltaWire) {
+		t.Fatalf("inconsistent P-256 signer: %v", err)
+	}
+	var cursor int64
+	if err := target.QueryRow("SELECT seq FROM wick_cp_sqlitedelta_restore_stream WHERE id=?", scope.Stream).Scan(&cursor); err != nil || cursor != 0 {
+		t.Fatalf("unauthenticated sender advanced cursor: %d %v", cursor, err)
+	}
+	if _, err := codec.ApplyEncryptedDetached(ctx, target, scope, d, syntheticDeltaVerifier(proven), receiver); err != nil {
+		t.Fatalf("exact enrolled proof refused: %v", err)
 	}
 }
