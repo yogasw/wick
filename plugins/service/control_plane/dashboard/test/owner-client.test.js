@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loadOwnerOverview } from '../src/owner-client.js';
+import { loadOwnerOverview, requestOwnerDeltaSync } from '../src/owner-client.js';
 
 const node = {
   id: 'node-1', label: 'Fixture Node', platform: 'android',
@@ -135,4 +135,55 @@ test('reads the Worker mode and refuses unknown values', async () => {
   assert.equal((await run({ nodes: [] })).mode, 'manage');
   assert.equal((await run({ nodes: [], mode: 'readonly' })).mode, 'readonly');
   await assert.rejects(run({ nodes: [], mode: 'admin' }), { code: 'invalid_response' });
+});
+
+test('Sync now sends one fixed delta-only request and validates acknowledgement', async () => {
+  const job = {id:'job-1',kind:'delta',expiresAt:node.createdAt+1000};
+  let calls = 0;
+  const result = await requestOwnerDeltaSync(node.id, { request: async (path, init) => {
+    calls++;
+    assert.equal(path,'/v1/nodes/node-1/sync-now');
+    assert.equal(init.mode,'same-origin');
+    assert.equal(init.credentials,'same-origin');
+    assert.equal(init.method,'POST');
+    assert.equal(init.body,'{}');
+    return Response.json({syncRequest:job}, {status:202});
+  } });
+  assert.deepEqual(result,job);
+  assert.equal(calls,1);
+  await assert.rejects(requestOwnerDeltaSync('../bad', {request:assert.fail}), {code:'invalid_node'});
+  await assert.rejects(requestOwnerDeltaSync(node.id, {
+    request:async () => Response.json({syncRequest:{...job,kind:'full'}}),
+  }), {code:'invalid_response'});
+});
+
+test('only recognized server-reported readiness becomes a Sync now capability', async () => {
+  const run = (raw) => loadOwnerOverview({ request: async (path) =>
+    path === '/v1/nodes' ? Response.json({nodes:[raw]}) : Response.json({events:[
+      {operation:'sync.published',target:node.id,reference:'job-1',at:node.createdAt},
+    ]}) });
+  assert.deepEqual((await run({...node,syncNow:{status:'pending'}})).nodes[0].syncNow, {status:'pending'});
+  assert.equal((await run({...node,syncNow:{status:'full'}})).nodes[0].syncNow,undefined);
+  assert.equal((await run({...node,syncNow:{status:'ready'},revokedAt:node.createdAt})).nodes[0].syncNow,undefined);
+});
+
+test('Sync now refusals keep their meaning', async () => {
+  const { requestOwnerDeltaSync } = await import('../src/owner-client.js');
+  const send = (response) => requestOwnerDeltaSync('node-1', { request: async () => response });
+  await assert.rejects(send(Response.json({ error: 'delta_sync_not_ready' }, { status: 409 })), { code: 'conflict' });
+  await assert.rejects(send(Response.json({ error: 'delta_sync_cooldown' }, { status: 429 })), { code: 'registry_limit' });
+  await assert.rejects(send(Response.json({ error: 'node_unavailable' }, { status: 404 })), { code: 'node_unavailable' });
+});
+
+test('every Sync now status from the Worker is kept, unknown ones are dropped', async () => {
+  const node = { id: 'n-1', label: 'N', platform: 'linux', fingerprint: 'a'.repeat(43),
+    createdAt: 1_760_000_000_000, lastSeen: null, revokedAt: null, version: null };
+  for (const status of ['unavailable', 'not_ready', 'ready', 'pending', 'published', 'up_to_date', 'failed']) {
+    const data = await loadOwnerOverview({ request: async (path) => path === '/v1/nodes'
+      ? Response.json({ nodes: [{ ...node, syncNow: { status } }] }) : Response.json({ events: [] }) });
+    assert.deepEqual(data.nodes[0].syncNow, { status });
+  }
+  const odd = await loadOwnerOverview({ request: async (path) => path === '/v1/nodes'
+    ? Response.json({ nodes: [{ ...node, syncNow: { status: 'full' } }] }) : Response.json({ events: [] }) });
+  assert.equal(odd.nodes[0].syncNow, undefined);
 });

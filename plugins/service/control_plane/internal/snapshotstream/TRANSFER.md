@@ -40,3 +40,53 @@ a local published checkpoint is not authorization to activate a restore.
 The 134 MiB synthetic test exercises the same ciphertext in a file-backed
 object fixture. It does not deploy multipart R2, enforce a real remote quota,
 or validate Cloudflare Access. Preserve the separate bounded adapter limit.
+
+## Replayable private upload seam
+
+A private multipart adapter needs its exact ciphertext digest and length
+before reading any bytes. `PrepareBaseline` seals a known-size consistent
+plaintext stream to an atomic, ciphertext-only spool in a service-provisioned
+0700 directory. `SendBaseline` reopens those same bytes, checks integrity
+before invoking its typed private transport, and accepts only an exact
+authority-signed immutable grant with fresh policy checks before and after
+transfer. A lost response, wrong receipt, or revocation does not move a
+checkpoint. A repeated send reuses the same ciphertext and canonical object
+identity. The functions never overwrite a spool or dispose of it after success;
+consume the acknowledged grant in the durable runtime before local cleanup.
+
+This is a source-side integration seam, not a registry client, automatic
+retry scheduler, or R2 endpoint. The eventual transport must authenticate
+the enrolled node, apply current scope and stable immutable identity, reconcile
+an ambiguous provider result idempotently, and return a signed grant only after
+verified promotion. The runtime must take an authorized consistent SQLite
+image, store the trusted intent/security state, enforce spool quota and reclaim
+abandoned temporary files. No deployment, live data, secret, or provider
+operation is involved in these fixtures.
+
+## Private HTTPS receipt and upload contract
+
+`NewHTTPBaselineTransport` is a source-side client for a configured, private
+authority, not a public route or a bucket URL. The enrollment adapter supplies
+fresh authenticated proof for the exact method, URL, and base64url-encoded
+metadata in each request. The authority must verify the complete scope,
+source/receiver, ciphertext length/digest, generation, key epoch, and live
+authorization before it serves either endpoint:
+
+- `POST <endpoint>/receipt` returns a signed immutable receipt, or
+  authenticated HTTP 404 with `Wick-Baseline-Status: absent` if that exact identity has no verified publication.
+  It does not receive the body. All other failures, and any wrong or expired
+  receipt, stop without uploading.
+- `PUT <endpoint>/ciphertext` streams the exact spool with Content-Length
+  and the same metadata, using a new proof. The authority must stage,
+  promote, verify durable immutable bytes, and sign the matching immutable
+  grant before returning status 200. A mere staging result is not a receipt.
+
+Both responses carrying receipts use JSON `{"grant":...,"signature":"..."}`
+(base64-encoded signature). A later authorized lookup can return the verified
+receipt after a lost PUT response without reading or submitting the spool body.
+No redirects are followed, and environment proxies are disabled unless the
+operator supplies an explicitly configured trusted HTTP transport. Request
+errors omit proof values and untrusted response bodies. Request deadlines and
+receipt size are bounded.
+The source uses the standard Go TLS stack and the existing grant verification.
+Tests exercise a TLS fixture, not the real Worker, registry, or R2 authority.

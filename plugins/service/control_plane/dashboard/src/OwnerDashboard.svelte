@@ -1,7 +1,7 @@
 <script>
   import { onMount, tick } from 'svelte';
   import {
-    loadOwnerOverview, revokeOwnerNode, readOwnerRevocation,
+    loadOwnerOverview, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, syncRequestable,
     createOwnerPairing, pairingLabel, pairingFingerprint, LOGOUT_PATH,
   } from './owner-client.js';
   import { routeFromHash } from './owner-navigation.js';
@@ -11,6 +11,7 @@
   let revokeTarget = $state(null);
   let confirmId = $state('');
   let revokePending = $state(false);
+  let syncPending = $state(false);
   let actionResult = $state(null);
   let dialog = $state();
   let cancelButton = $state();
@@ -121,6 +122,10 @@
     'command.applied': 'Command applied',
     'command.rejected': 'Command rejected',
     'command.failed': 'Command failed',
+    'sync.requested': 'Delta sync requested',
+    'sync.published': 'Device reported changes published',
+    'sync.up_to_date': 'Device reported no pending changes',
+    'sync.failed': 'Device reported sync failure',
   };
   const messages = {
     access_required: 'Owner access required. Reopen the dashboard through its Cloudflare Access hostname and try again.',
@@ -179,7 +184,7 @@
   function logout() {
     // A full navigation, so Access clears its cookie and the page state goes
     // with it. Not offered while a write is in flight: its result would be lost.
-    if (revokePending || pairPending) return;
+    if (revokePending || pairPending || syncPending) return;
     controller?.abort();
     pairController?.abort();
     resetPairing();
@@ -219,8 +224,50 @@
     }
   }
 
+  const syncStatusText = {
+    unavailable: 'Sync is not set up on this registry yet (device ingress or GATE_DELTA_SYNC_REQUESTS).',
+    not_ready: 'Waiting for the device to report it is ready to sync.',
+    ready: 'Ready to sync changes',
+    pending: 'Sync requested',
+    published: 'Device reported changes published',
+    up_to_date: 'Device reported no pending changes',
+    failed: 'Device reported sync failure',
+  };
+
+  async function submitSync(node) {
+    if (!canWrite || state !== 'ready' || revokePending || syncPending ||
+        node.revokedAt !== null || !syncRequestable.has(node.syncNow?.status)) return;
+    const active = new AbortController();
+    mutationController = active;
+    syncPending = true;
+    try {
+      await requestOwnerDeltaSync(node.id, { signal: active.signal });
+      if (active !== mutationController) return;
+      actionResult = { error: false, text: 'Delta sync requested for ' + node.label +
+        '. Wick will upload pending changes, if any.' };
+    } catch (error) {
+      if (active !== mutationController) return;
+      actionResult = { error: true, text: error?.code === 'registry_limit'
+        ? 'A sync was requested recently. Wait a minute before trying again.'
+        : error?.code === 'conflict'
+          ? node.label + ' is not ready for Sync now. It must report readiness in a recent heartbeat; try again after the next one.'
+          : error?.code === 'node_unavailable'
+            ? 'Device not found. Check the latest list.'
+            : 'Delta sync request not confirmed. Check the device status before trying again.' };
+    }
+    // No automatic mutation retries; a lost response may have committed.
+    if (active === mutationController) {
+      await reload();
+      if (active === mutationController) {
+        mutationController = undefined;
+        syncPending = false;
+        nodeHeading?.focus();
+      }
+    }
+  }
+
   async function openRevoke(node, retry = false) {
-    if (!canWrite || revokePending || state !== 'ready' || (!retry && node.revokedAt !== null)) return;
+    if (!canWrite || revokePending || syncPending || state !== 'ready' || (!retry && node.revokedAt !== null)) return;
     revokeTarget = node;
     confirmId = '';
     actionResult = null;
@@ -459,8 +506,14 @@
               <details class="node-identifiers"><summary>Node identifiers</summary>
                 <dl><dt>ID</dt><dd><code>{node.id}</code></dd><dt>Registered fingerprint</dt><dd><code>{node.fingerprint}</code></dd></dl>
               </details>
+              {#if canWrite && node.revokedAt === null && node.syncNow}
+                <p>{syncStatusText[node.syncNow.status]}</p>
+                <button type="button" class="gate-button"
+                  disabled={syncPending || revokePending || !syncRequestable.has(node.syncNow.status)}
+                  onclick={() => submitSync(node)}>Sync now <span class="sr-only">{node.label}</span></button>
+              {/if}
               {#if canWrite && node.revokedAt === null}
-                <button class="revoke-button" disabled={revokePending} onclick={() => openRevoke(node)}>Revoke access <span class="sr-only">{node.label}</span></button>
+                <button class="revoke-button" disabled={revokePending || syncPending} onclick={() => openRevoke(node)}>Revoke access <span class="sr-only">{node.label}</span></button>
               {/if}
             </article>
           {/each}
@@ -577,7 +630,7 @@
             <label>Theme <select value={theme} onchange={(event) => setTheme(event.currentTarget.value)}>
               {#each themes as [value, label] (value)}<option {value}>{label}</option>{/each}
             </select></label>
-            <button type="button" class="link-button" disabled={revokePending || pairPending} onclick={logout}>Sign out</button>
+            <button type="button" class="link-button" disabled={revokePending || pairPending || syncPending} onclick={logout}>Sign out</button>
           </div>
         </details>
       {/if}

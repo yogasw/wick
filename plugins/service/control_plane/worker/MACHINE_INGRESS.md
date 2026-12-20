@@ -63,3 +63,48 @@ Cloudflare references: [Workers Rate Limiting binding][rate-limit],
 [rate-limit]: https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/
 [connecting-ip]: https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip
 [waf]: https://developers.cloudflare.com/waf/custom-rules/use-cases/block-worker-subrequests/
+
+## Optional delta sync request
+
+`GATE_DELTA_SYNC_REQUESTS` is on by default as soon as the dedicated
+proof-v1 machine ingress is enabled; set it to `false` to turn it off (any
+other value is treated as off). Being on does not make a device sync: a
+device must itself report `deltaSyncReady: true` in a proof-verified
+heartbeat, which the native service only does once it has a verified
+initial baseline, a durable delta cursor and a private authenticated R2
+transport. Pairing alone is not readiness.
+
+`GET /v1/nodes` always reports `syncNow.status` for active nodes in manage
+mode: `unavailable` (switched off or no machine ingress), `not_ready` (no
+recent readiness heartbeat), `ready`, `pending`, or the device-reported
+`published` / `up_to_date` / `failed`.
+
+- An authenticated manage-mode owner can send a same-origin
+  `POST /v1/nodes/<id>/sync-now` with exactly `{}`. Only a proof-verified
+  heartbeat from that paired device can advertise `deltaSyncReady: true`;
+  readiness expires after two minutes. Dashboard actions appear only when
+  Gate reports readiness. They request delta sync, not a full snapshot.
+- There is one pending request per node. Repeat POSTs return the same request
+  while pending. Requests expire after ten minutes and a recorded result
+  enforces a one-minute cooldown. Revocation removes pending work.
+- An eligible proof-verified machine heartbeat can receive
+  `syncRequest: { id, kind: "delta", expiresAt }`. Gate redelivers the same
+  ID until a signed receipt or expiry. The native service must deduplicate
+  this ID durably, respect expiry, and never fall back to a full upload.
+- Subsequent signed heartbeats may report
+  `syncReceipt: { id, result: "published" | "up_to_date" | "failed" }`.
+  Report `published` only after verified remote publication and durable
+  cursor advancement. Report `up_to_date` only after confirming there is
+  nothing new to publish. A scheduled or queued job is not a receipt.
+  Gate returns `syncReceiptStatus: "recorded" | "expired"` and rejects a
+  conflicting duplicate. Dashboard results are device-reported.
+- The machine origin never exposes the owner endpoint. No arbitrary command,
+  storage URL, snapshot selector, or credentials are accepted by this route.
+
+The Gate deployment's owner ingress wrapper must forward the exact same-origin
+`POST /v1/nodes/<id>/sync-now` path to the registry, after existing owner
+authentication. The previously deployed wrapper only allows pairing and
+revocation POSTs and otherwise returns 404. Update and test that owner-only
+allowlist separately before enabling the flag; do not add this path to the
+machine ingress allowlist. Keep the flag off until the native consumer and
+private R2 transport pass an end-to-end test.

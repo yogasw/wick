@@ -48,7 +48,7 @@ test('only the dedicated HTTPS machine origin and exact POST routes enter the re
     request('/v1/enroll', { origin: 'https://alternate.example.test' }),
     ...['/v1/enroll?', '/v1/enroll?scope=test', '/v1/enroll/', '/v1/nodes/node-a/heartbeat/extra',
       '/v1/nodes', '/v1/audit', '/v1/pairings', '/v1/nodes/node-a/poll', '/v1/nodes/node-a/ack',
-      '/v1/nodes/node-a/commands', '/v1/nodes/node-a/revoke', '/v1/key-release', '/v1/snapshot',
+      '/v1/nodes/node-a/commands', '/v1/nodes/node-a/revoke', '/v1/nodes/node-a/sync-now', '/v1/key-release', '/v1/snapshot',
       GATE_MACHINE_PREFIX + '/v1/enroll'].map(path => request(path)),
   ]
   for (const req of rejected) assert.equal((await machineFetch(req, env)).status, 404, req.url)
@@ -176,4 +176,109 @@ test('the same real registry accepts enrollment and signed heartbeat and rejects
     env.REGISTRY.get = () => target.registry
     assert.equal((await heartbeat()).status, 503)
   }
+})
+
+test('owner delta requests are opt-in, exact, proof-bound, idempotent and consumed by the same node', async t => {
+  const { env } = fixture()
+  const { db, registry } = realRegistry(env)
+  t.after(() => db.close())
+  env.REGISTRY.get = () => registry
+  const ownerRequest = (path, {
+    actor = 'fixture-owner', origin = owner, method = 'POST', payload = {}, overrides = {}, now = Date.now,
+  } = {}) => handle(request(path, {
+    origin: owner, method, body: JSON.stringify(payload), headers: { origin },
+  }), { ...env, ...overrides }, registry.store, { owner: async () => actor, now })
+
+  async function pair(label) {
+    const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
+    const publicKey = await crypto.subtle.exportKey('jwk', keys.publicKey)
+    const fingerprint = await digest(JSON.stringify({crv:'P-256', kty:'EC', x:publicKey.x, y:publicKey.y}))
+    const sign = async (input) => encode(new Uint8Array(await crypto.subtle.sign({
+      name:'ECDSA', hash:'SHA-256',
+    }, keys.privateKey, input)))
+    const pairing = await ownerRequest('/v1/pairings', { payload: { label, fingerprint } })
+    assert.equal(pairing.status, 201)
+    const { ticket } = await pairing.json()
+    const platform = 'linux'
+    const proof = await sign(enrollmentInput(workspace, ticket, fingerprint, platform))
+    const enrollment = await machineFetch(request('/v1/enroll', {
+      body: JSON.stringify({ ticket, platform, fingerprint, publicKey, proof }),
+    }), env)
+    assert.equal(enrollment.status, 201)
+    const { node, token } = await enrollment.json()
+    const nodeHash = await digest(token)
+    const path = '/v1/nodes/' + node.id + '/heartbeat'
+    let sequence = 0
+    const heartbeat = async (payload = {}, direct = false) => {
+      const body = JSON.stringify({ version: 'fixture', ...payload })
+      const headers = { authorization: 'Bearer ' + token, 'x-wick-sequence': String(++sequence) }
+      headers['x-wick-device-proof'] = await sign(await deviceProofInput(workspace, node.id, 'POST', path,
+        String(sequence), nodeHash, new TextEncoder().encode(body)))
+      const beat = request(path, {body, headers})
+      return direct ? registry.fetch(beat) : machineFetch(beat, env)
+    }
+    return { id: node.id, heartbeat }
+  }
+
+  const a = await pair('A')
+  const b = await pair('B')
+  const route = '/v1/nodes/' + a.id + '/sync-now'
+  const listing = async () => (await ownerRequest('/v1/nodes', {method:'GET'})).json()
+
+  // Explicitly switched off: refused, and the owner sees why.
+  env.GATE_DELTA_SYNC_REQUESTS = 'false'
+  assert.equal((await a.heartbeat({ deltaSyncReady: true })).status, 200)
+  assert.equal((await ownerRequest(route)).status, 503)
+  assert.equal((await listing()).nodes.find(({id}) => id === a.id).syncNow.status, 'unavailable')
+  env.GATE_DELTA_SYNC_REQUESTS = 'yes'
+  assert.equal((await ownerRequest(route)).status, 503)
+
+  // Default (unset) is on once the machine ingress is configured.
+  delete env.GATE_DELTA_SYNC_REQUESTS
+  assert.equal((await listing()).nodes.find(({id}) => id === a.id).syncNow.status, 'not_ready')
+  assert.equal((await ownerRequest(route)).status, 409)
+  assert.equal((await a.heartbeat({ deltaSyncReady: true }, true)).status, 400)
+  assert.equal((await ownerRequest(route)).status, 409)
+  assert.equal((await a.heartbeat({ deltaSyncReady: true })).status, 200)
+  assert.equal((await b.heartbeat({ deltaSyncReady: true })).status, 200)
+  assert.equal((await listing()).nodes.find(({id}) => id === a.id).syncNow.status, 'ready')
+  assert.equal((await ownerRequest(route, {actor:null})).status, 401)
+  assert.equal((await ownerRequest(route, {origin:'https://wrong.example.test'})).status, 403)
+  assert.equal((await ownerRequest(route, {overrides:{DASHBOARD_MODE:'readonly'}})).status, 403)
+  assert.equal((await ownerRequest(route, {payload:{mode:'full'}})).status, 400)
+  assert.equal((await ownerRequest(route + '?mode=full')).status, 400)
+  assert.equal((await ownerRequest(route, {now:() => Date.now() + 121_000})).status, 409)
+
+  const first = await ownerRequest(route)
+  assert.equal(first.status, 202)
+  const { syncRequest } = await first.json()
+  assert.deepEqual(Object.keys(syncRequest), ['id', 'kind', 'expiresAt'])
+  assert.equal(syncRequest.kind, 'delta')
+  const duplicate = await ownerRequest(route)
+  assert.equal(duplicate.status, 200)
+  assert.deepEqual((await duplicate.json()).syncRequest, syncRequest)
+  assert.equal((await listing()).nodes.find(({id}) => id === a.id).syncNow.status, 'pending')
+
+  const outOfScope = await b.heartbeat({deltaSyncReady:true, syncReceipt:{id: syncRequest.id,result:'published'}})
+  assert.deepEqual((await outOfScope.json()).syncReceiptStatus, 'expired')
+  const notReady = await a.heartbeat({deltaSyncReady:false})
+  assert.equal((await notReady.json()).syncRequest, undefined)
+  assert.equal((await ownerRequest(route)).status, 409)
+  for (let i = 0; i < 2; i++) {
+    const delivery = await a.heartbeat({deltaSyncReady:true})
+    assert.deepEqual((await delivery.json()).syncRequest, syncRequest)
+  }
+  assert.equal((await a.heartbeat({deltaSyncReady:true, syncReceipt:{id:syncRequest.id,result:'queued'}})).status, 400)
+  for (let i = 0; i < 2; i++) {
+    const receipt = await a.heartbeat({deltaSyncReady:true, syncReceipt:{id:syncRequest.id,result:'published'}})
+    const content = await receipt.json()
+    assert.equal(content.syncReceiptStatus, 'recorded')
+    assert.equal(content.syncRequest, undefined)
+  }
+  assert.equal((await a.heartbeat({deltaSyncReady:true, syncReceipt:{id:syncRequest.id,result:'failed'}})).status, 409)
+  assert.equal((await listing()).nodes.find(({id}) => id === a.id).syncNow.status, 'published')
+  assert.equal((await ownerRequest(route)).status, 429)
+  const history = await ownerRequest('/v1/audit', {method:'GET'})
+  assert.deepEqual((await history.json()).events.filter(x => x.operation.startsWith('sync.')).map(x => x.operation),
+    ['sync.published', 'sync.requested'])
 })

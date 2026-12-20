@@ -6,7 +6,10 @@ conditional R2 put with SHA-256. Stage and immutable bindings must be separately
 provisioned. The independently authenticated authority must verify the exact
 source and destination scope, key epoch, retention and replay state; this
 module does not authenticate an actor or choose a bucket. Distinct JS bindings
-alone do not prove distinct provider buckets or retention policy.
+alone do not prove distinct provider buckets or retention policy. The default
+ciphertext limit is 160 MiB; an isolated trial must explicitly set the same
+trusted `maxCipherBytes` budget for staging and promotion (hard limit 192 MiB).
+Neither a request nor provider object metadata may change the budget.
 
 An uncertain PUT result never produces a receipt. A later authorized attempt
 uses the same canonical key and conditional create, and independently streams

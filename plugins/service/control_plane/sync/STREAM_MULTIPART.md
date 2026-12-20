@@ -6,12 +6,18 @@ authorized source and a trusted registry callback. It takes no R2 credentials
 and does not authorize reads, signing, publishing, or restore.
 
 The adapter checks the exact v2 scope and ciphertext ceiling (160 MiB for
-initial provider staging), streams bytes into bounded 8 MiB parts, checks the
+default provider staging), streams bytes into bounded 8 MiB parts, checks the
 received SHA-256 and exact size, rechecks authorization before each part and
 completion, and returns an unpublished attempt reference. Plaintext is never
 accepted by contract: prove the source is the authorized native codec when
 integrating. Chunk reads must be bounded by the transport; the adapter rejects
 chunks larger than 8 MiB rather than buffering them further.
+
+An isolated operator trial may explicitly configure `maxCipherBytes` on both
+private staging and promotion, up to a hard total of 192 MiB. The value is a
+trusted dependency, never a request property. Leave the default unchanged
+until provider limits, quota, and full native capture are validated. The
+176 MiB streaming fixture uses mock buckets, not a real provider.
 
 R2 multipart complete has no conditional create option. Never use a digest or
 canonical/head key for multipart complete: each attempt uses a random staging
