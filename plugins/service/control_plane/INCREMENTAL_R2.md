@@ -36,8 +36,12 @@ This is the rollout contract. It does not enable sync or change a deployment.
 4. Bound transactions, queue and wire sizes; stop safely and surface backpressure
    rather than discard committed changes. The existing bounded 32 MiB full
    runner is not adequate for larger production SQLite databases. Validate
-   the native streaming baseline path before enabling them. PostgreSQL needs
-   its own validated capture/runtime adapter and is not implicitly enabled.
+   the native streaming baseline path before enabling them. Both existing
+   private multipart staging and immutable promotion enforce the same 160 MiB
+   ciphertext limit. Prove a larger bounded path through both adapters and a
+   detached restore before enabling a ~173 MiB source; changing one limit is
+   not sufficient. PostgreSQL needs its own validated capture/runtime adapter
+   and is not implicitly enabled.
 
 ## Activation criteria
 
