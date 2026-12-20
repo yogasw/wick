@@ -1,19 +1,27 @@
 // Private, unpublished v2 staging. Do not bind this module to a public route.
 export const STREAM_FORMAT = "wick/snapshot-stream/v2-aes256-gcm-hkdf-sha256-4k";
 export const PROVIDER_STAGE_LIMIT = 160 * 1024 * 1024;
+// Larger trials require trusted deployment configuration; request fields never raise this.
+export const PROVIDER_STAGE_HARD_LIMIT = 192 * 1024 * 1024;
+export function streamCipherLimit(value = PROVIDER_STAGE_LIMIT) {
+  if (!Number.isSafeInteger(value) || value <= 0 || value > PROVIDER_STAGE_HARD_LIMIT) {
+    throw new Error("stream_provider_invalid_cipher_limit");
+  }
+  return value;
+}
 const PART = 8 * 1024 * 1024;
 const component = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const digestFormat = /^[0-9a-f]{64}$/u;
 const hex = b => Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,"0")).join("");
 const denied = () => new Error("stream_stage_not_authorized");
 
-function normalize(raw) {
+function normalize(raw, limit) {
   const {format, workspace, sender, receiver, dataset, snapshotId, keyId,
     keyEpoch, generation, plainBytes, cipherBytes, cipherSHA256} = raw ?? {};
   if (format !== STREAM_FORMAT ||
       ![workspace,sender,receiver,dataset,snapshotId,keyId].every(x=>typeof x==="string" && component.test(x)) ||
       ![keyEpoch,generation,plainBytes,cipherBytes].every(x=>Number.isSafeInteger(x) && x>0) ||
-      keyEpoch>0xffffffff || cipherBytes<=plainBytes || cipherBytes>PROVIDER_STAGE_LIMIT ||
+      keyEpoch>0xffffffff || cipherBytes<=plainBytes || cipherBytes>limit ||
       cipherBytes>plainBytes+Math.floor(plainBytes/50)+1024 ||
       typeof cipherSHA256!=="string"||!digestFormat.test(cipherSHA256)) throw denied();
   return {format,workspace,sender,receiver,dataset,snapshotId,keyId,keyEpoch,generation,plainBytes,cipherBytes,cipherSHA256};
@@ -24,12 +32,13 @@ function nativeDigest() { return new crypto.DigestStream("SHA-256"); }
 // The private adapter receives a reader from the authorized source, not an
 // arbitrary remote URL. The authorizer must return the exact current scope
 // from trusted registry/policy; reflecting caller input is not authorization.
-export async function stageMultipart({bucket,authorize,digest=nativeDigest, signal}, requested, source) {
-  const requestedScope = Object.freeze(normalize(requested));
+export async function stageMultipart({bucket,authorize,digest=nativeDigest, signal, maxCipherBytes}, requested, source) {
+  const limit = streamCipherLimit(maxCipherBytes);
+  const requestedScope = Object.freeze(normalize(requested, limit));
   const expected=JSON.stringify(requestedScope);
   const requireCurrent=async()=>{
     signal?.throwIfAborted();
-    if (JSON.stringify(normalize(await authorize(requestedScope))) !== expected) throw denied();
+    if (JSON.stringify(normalize(await authorize(requestedScope), limit)) !== expected) throw denied();
   };
   if (typeof bucket?.createMultipartUpload!=="function" || typeof bucket?.head!=="function" ||
       typeof authorize!=="function" || typeof source?.getReader!=="function") throw denied();
