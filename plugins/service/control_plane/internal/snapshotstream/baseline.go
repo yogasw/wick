@@ -190,7 +190,9 @@ func SendBaseline(ctx context.Context, path string, intent BaselineIntent, autho
 	if err != nil {
 		return deny, err
 	}
-	if rd.N != 0 || gr.Scope != intent.Scope || gr.Generation != intent.Generation ||
+	// A fully verified existing immutable receipt can acknowledge this exact
+	// spool without reupload. Partial uploads never qualify.
+	if (rd.N != 0 && rd.N != m.CipherBytes) || gr.Scope != intent.Scope || gr.Generation != intent.Generation ||
 		gr.KeyEpoch != intent.KeyEpoch || gr.CipherBytes != m.CipherBytes || gr.CipherSHA256 != m.Digest {
 		return deny, errors.New("baseline acknowledgement does not match uploaded stream")
 	}

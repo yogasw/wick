@@ -62,3 +62,28 @@ verified promotion. The runtime must take an authorized consistent SQLite
 image, store the trusted intent/security state, enforce spool quota and reclaim
 abandoned temporary files. No deployment, live data, secret, or provider
 operation is involved in these fixtures.
+
+## Private HTTPS receipt and upload contract
+
+`NewHTTPBaselineTransport` is a source-side client for a configured, private
+authority, not a public route or a bucket URL. The enrollment adapter supplies
+fresh authenticated proof for the exact method, URL, and base64url-encoded
+metadata in each request. The authority must verify the complete scope,
+source/receiver, ciphertext length/digest, generation, key epoch, and live
+authorization before it serves either endpoint:
+
+- `POST <endpoint>/receipt` returns a signed immutable receipt, or
+  authenticated HTTP 404 if that exact identity has no verified publication.
+  It does not receive the body. All other failures, and any wrong or expired
+  receipt, stop without uploading.
+- `PUT <endpoint>/ciphertext` streams the exact spool with Content-Length
+  and the same metadata, using a new proof. The authority must stage,
+  promote, verify durable immutable bytes, and sign the matching immutable
+  grant before returning status 200. A mere staging result is not a receipt.
+
+Both responses carrying receipts use JSON `{"grant":...,"signature":"..."}`
+(base64-encoded signature). A later authorized lookup can return the verified
+receipt after a lost PUT response without reading or submitting the spool body.
+No redirects are followed; the request deadlines and receipt size are bounded.
+The source uses the standard Go TLS stack and the existing grant verification.
+Tests exercise a TLS fixture, not the real Worker, registry, or R2 authority.
