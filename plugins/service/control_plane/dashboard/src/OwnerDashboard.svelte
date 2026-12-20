@@ -388,7 +388,7 @@
     {/if}
     {#if route === 'devices' && state === 'ready'}
       <section class="next-step" aria-labelledby="device-step">
-        <div><p class="eyebrow">Step 1 · Devices</p><h2 id="device-step">{enrollmentAvailable ? 'Pair Wick, then check its heartbeat' : 'Pairing is not available here yet'}</h2><p>{enrollmentAvailable ? 'Pairing registers Wick with Gate. It does not turn on R2 sync or remote key management.' : 'This Gate can show registered devices, but its enrollment and heartbeat endpoints are not enabled here.'}</p></div>
+        <div><h2 id="device-step">{enrollmentAvailable ? 'Pair Wick, then check its heartbeat' : 'Pairing is not available here yet'}</h2><p>{enrollmentAvailable ? 'Pairing registers Wick with Gate. It does not turn on R2 sync or remote key management.' : 'This Gate can show registered devices, but its enrollment and heartbeat endpoints are not enabled here.'}</p></div>
       </section>
     {/if}
     {#if route === 'devices' && actionResult}
@@ -472,7 +472,7 @@
     
     {#if route === 'devices/pair' && state === 'ready' && !enrollmentAvailable}
       <section class="next-step" aria-labelledby="pairing-guide-title">
-        <div><p class="eyebrow">Step 1 · Devices</p><h2 id="pairing-guide-title">Pairing is not available here yet</h2><p>Once enrollment is enabled, start pairing in Wick, create a code here using the device fingerprint, enter the code back in Wick, then check its heartbeat in Devices. There is no code to create in this deployment.</p></div>
+        <div><h2 id="pairing-guide-title">Pairing is not available here yet</h2><p>Once enrollment is enabled, start pairing in Wick, create a code here using the device fingerprint, enter the code back in Wick, then check its heartbeat in Devices. There is no code to create in this deployment.</p></div>
         <a class="link-button" href="#devices">Back to Devices</a>
       </section>
     {/if}
