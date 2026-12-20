@@ -129,10 +129,13 @@ bash scripts/deploy-from-source.sh --ref develop --low-resource \
 ```
 
 Both flags are repeatable and run their respective hooks in argument order.
-The before hooks run before cache cleanup and resource checks (under the
-low-resource build lock when enabled). The after hooks run at the end of
-the deploy attempt, including a refused or failed build, after temporary
-resources are released. They receive `WICK_BUILD_PHASE=after` and
+**Before build** (`--before-build`) runs after the deploy script starts,
+before cache cleanup and resource checks (under the low-resource build
+lock when enabled). It does not run before Wick records a Deploy from
+Source job. If Wick cannot record the job, neither hook runs.
+
+**After build** (`--after-build`) runs at the end of the deploy attempt,
+including a refused or failed build, after temporary resources are released. They receive `WICK_BUILD_PHASE=after` and
 `WICK_BUILD_EXIT_CODE` (the original status); before hooks receive
 `WICK_BUILD_PHASE=before`. A failing before hook stops the build. Failing
 after hooks are logged and return a failure when the build itself succeeded;
