@@ -23,6 +23,8 @@ the plugin contacts Cloudflare, R2 or a KMS or writes the Wick database; the
 other pieces stay library code until their gates in `contracts/rollout.md`
 are met. The same binary runs the CLI preview: `control_plane preview -db …`.
 
+Linux devices can also use the opt-in [native pairing and heartbeat commands](NATIVE_PAIRING.md). These are standalone commands, not enabled by service startup.
+
 ## Cloudflare side: one command
 
 ```sh
@@ -51,6 +53,10 @@ The Control Plane works on SQLite Wick nodes only. Its node-side stores,
 previews, projections and snapshots use SQLite-specific SQL and file-level
 capture; a Wick instance running on PostgreSQL (`DATABASE_URL`) cannot be
 enrolled, backed up or restored through it.
+
+An isolated [PostgreSQL Data Table delta pilot](internal/pgdelta/README.md)
+records and replays scoped row changes into detached storage. It does not
+change the SQLite-only runtime, install automatically, or wire PostgreSQL to R2.
 
 ## Preview with synthetic data
 

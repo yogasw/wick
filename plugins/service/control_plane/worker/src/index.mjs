@@ -11,6 +11,44 @@ const requiresRevision = new Set(['connector.add', 'connector.configure'])
 const expectedBody = 8192
 const maxRecords = 200
 
+const gateHeartbeat = /^\/v1\/nodes\/[a-zA-Z0-9_-]{1,64}\/heartbeat$/
+export const GATE_MACHINE_PREFIX = '/__wick-private/gate-machine'
+
+export function gateSiteOrigin(value) {
+  if (typeof value !== 'string' || value.length > 261) return null
+  try {
+    const url = new URL(value)
+    const hostname = url.hostname
+    const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+    return value === url.origin && url.protocol === 'https:' && !url.port &&
+      hostname.includes('.') && /[a-z]/.test(hostname.split('.').at(-1)) &&
+      hostname.split('.').every(part => label.test(part)) ? url.origin : null
+  } catch {
+    return null
+  }
+}
+
+export function gateMachineOrigin(env) {
+  const owner = gateSiteOrigin(env.DASHBOARD_ORIGIN)
+  const machine = gateSiteOrigin(env.GATE_MACHINE_ORIGIN)
+  return owner && machine && owner !== machine ? machine : null
+}
+
+export function gateMachineEnabled(env) {
+  return env.GATE_MACHINE_INGRESS_ENABLED === 'true' && env.NODE_REQUEST_AUTH === 'proof-v1' &&
+    Boolean(gateMachineOrigin(env)) && identifier(env.WORKSPACE_ID)
+}
+
+export function gateMachineRequest(request, env, internal = false) {
+  const url = new URL(request.url)
+  const origin = gateMachineOrigin(env)
+  if (request.method !== 'POST' || !origin || request.url !== origin + url.pathname) return null
+  if (internal && !url.pathname.startsWith(GATE_MACHINE_PREFIX + '/')) return null
+  const path = internal ? url.pathname.slice(GATE_MACHINE_PREFIX.length) : url.pathname
+  if (path === '/v1/enroll') return { path, operation: 'enroll' }
+  return gateHeartbeat.test(path) ? { path, operation: 'heartbeat' } : null
+}
+
 class Problem extends Error {
   constructor(status, code) {
     super(code)
@@ -423,6 +461,18 @@ export class Registry {
   }
   fetch(request) {
     const pathname = new URL(request.url).pathname
+    if (pathname.startsWith(GATE_MACHINE_PREFIX + '/')) {
+      const route = gateMachineRequest(request, this.env, true)
+      if (!route) return reply({error:'not_found'},404)
+      if (!gateMachineEnabled(this.env) || request.headers.get('x-wick-gate-machine-workspace') !== this.env.WORKSPACE_ID) {
+        return reply({error:'machine_unavailable'},503)
+      }
+      // Restore the exact wire path that is covered by the existing device
+      // proof. This dispatch never invokes an owner or command operation.
+      const url = new URL(request.url)
+      url.pathname = route.path
+      return handle(new Request(url, request), this.env, this.store)
+    }
     const signed = pathname === SYNC_PROOF_PATH || pathname === SYNC_PROOF_PATH + "/live"
     if (signed || pathname === privateNodeAuth || pathname === privateNodeAuth + "/live") {
       return syncIdentity(request, this.env, this.store, pathname.endsWith("/live"), signed)
