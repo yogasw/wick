@@ -5,6 +5,7 @@
     createOwnerPairing, pairingLabel, pairingFingerprint, LOGOUT_PATH,
   } from './owner-client.js';
   import { r2BucketLinks, readR2Usage, formatR2Bytes } from './r2-links.js';
+  import { routeFromHash } from './owner-navigation.js';
   import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS } from './owner-view.js';
 
   const verifiedTestSnapshot = import.meta.env.VITE_R2_TEST_SNAPSHOT_VERIFIED === 'true';
@@ -25,7 +26,39 @@
   let nodeHeading = $state();
   let mutationController;
 
+  const sections = [
+    { id: 'overview', label: 'Overview', icon: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z', title: 'Workspace overview', description: 'See what is connected, what is protected, and what is still in preview.' },
+    { id: 'devices', label: 'Devices', icon: 'M3 5h18v12H3zM8 21h8m-4-4v4', title: 'Devices', description: 'Pair a Wick installation and manage its access. Pairing does not start data sync.' },
+    { id: 'storage', label: 'R2 Sync', icon: 'M7 18H6a4 4 0 1 1 .8-7.9A6 6 0 0 1 18 9a4.5 4.5 0 0 1 .5 9H17m-5-7v10m-3-7 3-3 3 3', title: 'R2 Sync', description: 'Inspect storage, transfer scope, and sync readiness for this environment.' },
+    { id: 'security', label: 'Security', icon: 'M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Zm-3-10 2 2 4-4', title: 'Security', description: 'Understand who can reach Gate and where encryption and key management happen.' },
+    { id: 'audit', label: 'Audit log', icon: 'M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h4', title: 'Audit log', description: 'Review the recent events confirmed by the device registry.' },
+  ];
+  let route = $state(typeof window === 'undefined' ? 'overview' : routeFromHash(window.location.hash));
+  let section = $derived(sections.find(item => item.id === route.split('/')[0]) ?? sections[0]);
+  let pageHeading = $state();
+  let mobileMenu = $state(false);
+  let mobileToggle = $state();
   let theme = $state('system');
+  function setTheme(value) {
+    theme = value;
+    try { localStorage.setItem('wick-gate-theme', value); } catch { /* storage is optional */ }
+  }
+  async function changeRoute() {
+    if (window.location.hash === '#main-owner') return;
+    const next = routeFromHash(window.location.hash);
+    if (route === 'devices/pair' && next !== route && !pairPending) resetPairing();
+    mobileMenu = false;
+    if (next === route) return;
+    route = next;
+    await tick();
+    pageHeading?.focus({preventScroll:true});
+    window.scrollTo({top:0, behavior:'instant'});
+  }
+  function closeMenu() {
+    if (!mobileMenu) return;
+    mobileMenu = false;
+    mobileToggle?.focus();
+  }
   let state = $state('loading');
   let nodes = $state([]);
   let pendingRevocations = $state(0);
@@ -33,7 +66,7 @@
   let controller;
   let updatedAt = $state(null);
   // Mirrors the Worker's DASHBOARD_MODE; the Worker refuses writes itself.
-  let mode = $state('manage');
+  let mode = $state('readonly');
   let canWrite = $derived(mode === 'manage');
   let now = $state(Date.now());
   let online = $state(typeof navigator === 'undefined' ? true : navigator.onLine !== false);
@@ -133,6 +166,7 @@
     if (revokePending || pairPending) return;
     controller?.abort();
     pairController?.abort();
+    resetPairing();
     window.location.assign(LOGOUT_PATH);
   }
 
@@ -249,6 +283,11 @@
   });
 
   onMount(() => {
+    try {
+      const stored = localStorage.getItem('wick-gate-theme');
+      if (['system', 'light', 'dark'].includes(stored)) theme = stored;
+    } catch { /* storage is optional */ }
+    window.addEventListener('hashchange', changeRoute);
     void reload();
     const goOnline = () => { online = true; void reload(); };
     const goOffline = () => { online = false; };
@@ -258,6 +297,7 @@
     const timer = setInterval(() => { now = Date.now(); }, 30_000);
     return () => {
       clearInterval(timer);
+      window.removeEventListener('hashchange', changeRoute);
       window.removeEventListener('online', goOnline);
       window.removeEventListener('offline', goOffline);
       pairController?.abort();
@@ -272,41 +312,55 @@
   });
 </script>
 
-<div class="app owner-app" data-theme={theme}>
+<svelte:window onkeydown={(event) => { if (event.key === 'Escape') closeMenu(); }} />
+
+<div class="app owner-app gate-shell" data-theme={theme}>
   <a href="#main-owner" class="skip">Skip to content</a>
-  <aside class="sidebar">
-    <a class="brand" href="#main-owner"><span class="mark" aria-hidden="true">W</span><span>Wick <small>Control Plane</small></span></a>
-    <nav aria-label="Registry navigation">
-      <a href="#owner-nodes">Nodes</a>{#if canWrite}<a href="#owner-pairing">Pair a device</a>{/if}<a href="#owner-audit">Audit &amp; security</a>
-    </nav>
-    <footer><span class="signal" class:off={!online} aria-hidden="true"></span>{online ? 'Online' : 'Offline'} · {canWrite ? 'Owner access' : 'Read-only'}</footer>
+  <div class="gate-mobile-header">
+    <a class="brand" href="#overview"><span class="mark" aria-hidden="true">W</span><span>Wick Gate</span></a>
+    <button class="menu-toggle" type="button" bind:this={mobileToggle} aria-controls="gate-sidebar" aria-expanded={mobileMenu} onclick={() => { mobileMenu = !mobileMenu; }}>{mobileMenu ? 'Close menu' : 'Menu'}</button>
+  </div>
+  <aside id="gate-sidebar" class="sidebar gate-sidebar" class:nav-open={mobileMenu}>
+    <a class="brand gate-desktop-brand" href="#overview"><span class="mark" aria-hidden="true">W</span><span>Wick Gate <small>Control Plane</small></span></a>
+    <div>
+      <p class="nav-caption">Workspace</p>
+      <nav aria-label="Workspace">
+        {#each sections as item (item.id)}
+          <a href={'#' + item.id} aria-current={section.id === item.id ? 'page' : undefined} onclick={() => { if (route === item.id) closeMenu(); }}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={item.icon}/></svg>
+            {item.label}
+          </a>
+        {/each}
+      </nav>
+    </div>
+    <footer class="gate-account">
+      {#if state === 'ready'}
+        <details class="profile">
+          <summary><span class="avatar" aria-hidden="true">{canWrite ? 'O' : 'V'}</span><span><strong>{canWrite ? 'Owner profile' : 'Viewer profile'}</strong><small>Cloudflare Access</small></span><span class="profile-chevron" aria-hidden="true">⌄</span></summary>
+          <div class="profile-menu">
+            <p>Signed in via Cloudflare Access. {canWrite ? 'Owner access' : 'Read-only access'}.</p>
+            <label>Theme <select value={theme} onchange={(event) => setTheme(event.currentTarget.value)}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+            <button type="button" class="logout" disabled={revokePending || pairPending} onclick={logout}>Sign out</button>
+          </div>
+        </details>
+      {/if}
+    </footer>
   </aside>
-  <nav class="mobile-nav owner-mobile-nav" class:three={canWrite} aria-label="Registry navigation (mobile)">
-    <a href="#owner-nodes">Nodes</a>{#if canWrite}<a href="#owner-pairing">Pair device</a>{/if}<a href="#owner-audit">Audit</a>
-  </nav>
 
   <main id="main-owner" tabindex="-1">
-    <div class="toolbar">
-      <strong>Management registry</strong>
-      <label class="inline">Theme
-        <select bind:value={theme}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
-      </label>
-      <button type="button" class="logout" disabled={revokePending || pairPending} onclick={logout}>Sign out</button>
-    </div>
-    <div class="banner">
-      <strong>{canWrite ? 'Owner access' : 'Read-only'}</strong>
-      <span>{canWrite ? 'Pair devices and revoke node access here. Command approvals and backups are not connected to this dashboard.' : 'Read-only mode is set in the Worker configuration (DASHBOARD_MODE). Pairing and revocation are disabled.'}</span>
-    </div>
-    <div class="heading">
-      <p class="eyebrow">CONTROL PLANE</p>
-      <h1>Nodes and audit</h1>
-      <p>Cloudflare Access protects the dashboard and its API on the same origin. No token to paste.</p>
-    </div>
-    <div class="status-bar"><p role="status">
-      {#if state === 'loading'}Loading registry…
-      {:else if state === 'ready'}Last refreshed: {localTime(updatedAt)}{#if stale} · <span class="stale">Data was fetched {relativeTime(updatedAt, now)}. Refresh for the latest status.</span>{/if}
-      {/if}
-    </p><button disabled={state === 'loading' || revokePending} onclick={reload}>Refresh</button></div>
+    <div class="gate-topline"><span>Control Plane <span aria-hidden="true">/</span> {section.label}</span><span class="connection"><span class="signal" class:off={!online || state !== 'ready'} aria-hidden="true"></span>{!online ? 'Offline' : state === 'ready' ? 'Registry connected' : state === 'loading' ? 'Connecting' : 'Registry unavailable'}</span></div>
+    <header class="heading gate-heading">
+      {#if route === 'devices/pair'}<a href="#devices" class="back-link">← All devices</a>{/if}
+      <h1 bind:this={pageHeading} tabindex="-1">{route === 'devices/pair' ? 'Pair a device' : section.title}</h1>
+      <p>{route === 'devices/pair' ? 'A one-time code links a Wick installation to this workspace.' : section.description}</p>
+    </header>
+    {#if section.id !== 'storage' && section.id !== 'security'}
+      <div class="status-bar gate-meta"><p role="status">
+        {#if state === 'loading'}Loading registry…
+        {:else if state === 'ready'}Last refreshed: {localTime(updatedAt)}{#if stale} · <span class="stale">Data was fetched {relativeTime(updatedAt, now)}. Refresh for the latest status.</span>{/if}
+        {/if}
+      </p><button disabled={state === 'loading' || revokePending} onclick={reload}>Refresh</button></div>
+    {/if}
     {#if !online}
       <p class="callout warning" role="alert">You are offline. This data may be out of date. The dashboard will refresh when you reconnect.</p>
     {/if}
@@ -317,7 +371,7 @@
         <button type="button" class="primary" onclick={() => window.location.assign('/')}>Sign in again</button>
       {/if}
     {/if}
-    {#if actionResult}
+    {#if route === 'devices' && actionResult}
       <p class="callout" class:warning={actionResult.error} role={actionResult.error ? 'alert' : 'status'}>{actionResult.text}</p>
       {#if canWrite && actionResult.retryNode}
         <button type="button" onclick={() => openRevoke(actionResult.retryNode, true)}>Continue revocation</button>
@@ -326,7 +380,7 @@
     {#if state === 'loading'}
       <div class="cards skeleton-cards" aria-hidden="true"><div class="card skeleton"></div><div class="card skeleton"></div><div class="card skeleton"></div></div>
     {/if}
-    {#if state === 'ready' && nodes.length}
+    {#if route === 'devices' && state === 'ready' && nodes.length}
       <dl class="metrics owner-metrics">
         <div class="card metric"><dt>Active nodes</dt><dd>{summary.active}</dd></div>
         <div class="card metric"><dt>No heartbeat yet</dt><dd>{summary.never}</dd></div>
@@ -334,7 +388,36 @@
         <div class="card metric"><dt>Revoked nodes</dt><dd>{summary.revoked}</dd></div>
       </dl>
     {/if}
-    {#if state === 'ready' && r2Links.length}
+    {#if route === 'overview' && state === 'ready'}
+      <section class="overview-grid" aria-label="Workspace features">
+        <article class="card feature-card">
+          <span class="feature-tag">DEVICE REGISTRY</span>
+          <strong class="feature-value">{summary.active}</strong><h2>Active devices</h2>
+          <p>Enroll a Wick installation or review its last heartbeat and access.</p>
+          <a href="#devices">Manage devices <span aria-hidden="true">→</span></a>
+        </article>
+        <article class="card feature-card">
+          <span class="feature-tag">OBJECT STORAGE</span><strong class="feature-value feature-text">Preview</strong><h2>R2 Sync</h2>
+          <p>Review staging buckets, checked usage, and what has been transferred. Live sync is off.</p>
+          <a href="#storage">Open R2 Sync <span aria-hidden="true">→</span></a>
+        </article>
+        <article class="card feature-card">
+          <span class="feature-tag">ACCESS &amp; ENCRYPTION</span><strong class="feature-value feature-text">Access</strong><h2>Security</h2>
+          <p>Check Gate sign-in and see which key management features are not connected.</p>
+          <a href="#security">Review security <span aria-hidden="true">→</span></a>
+        </article>
+      </section>
+    {/if}
+
+    {#if route === 'storage' && state === 'ready'}
+      <section class="card feature-status" aria-labelledby="sync-status">
+        <span class="pill muted">Not enabled</span>
+        <h2 id="sync-status">Live sync</h2>
+        <p>Gate does not send or restore live Kilo data. Full SQLite snapshots have been tested with synthetic data. Incremental sync and PostgreSQL are not available in this deployment.</p>
+      </section>
+      {#if !r2Links.length}<p class="card empty">No R2 buckets are configured for this environment.</p>{/if}
+    {/if}
+    {#if route === 'storage' && state === 'ready' && r2Links.length}
       <section id="owner-storage" class="section" aria-labelledby="owner-storage-title">
         <h2 id="owner-storage-title">Cloudflare R2 storage</h2>
         <p>Private buckets for the test environment. Live sync is not enabled.</p>
@@ -360,8 +443,11 @@
         <small>Stored object sizes at the last check, not live usage or a billing estimate.</small>
       </section>
     {/if}
+    {#if route === 'devices'}
     <section id="owner-nodes" class="section" aria-busy={state === 'loading'}>
-      <h2 tabindex="-1" bind:this={nodeHeading}>Nodes</h2>
+      <div class="device-heading"><h2 tabindex="-1" bind:this={nodeHeading}>Registered devices</h2>
+        {#if canWrite && state === 'ready'}<a class="gate-button" href="#devices/pair">Pair a device</a>{/if}
+      </div>
       {#if state === 'ready' && pendingRevocations}
         <p class="callout warning" role="status">{pendingRevocations}{pendingRevocations === 1000 ? '+' : ''} revocations awaiting confirmation from other services.</p>
       {/if}
@@ -388,13 +474,14 @@
             </article>
           {/each}
         </div>
-      {:else if state === 'ready'}<div class="card empty"><p>No nodes enrolled yet.</p>{#if canWrite}<a href="#owner-pairing">Pair the first device</a>{/if}</div>
+      {:else if state === 'ready'}<div class="card empty"><p>No devices enrolled yet.</p><small>Devices do not appear here until they finish pairing.</small></div>
       {/if}
     </section>
+    {/if}
     
-    {#if canWrite}
+    {#if route === 'devices/pair' && state === 'ready' && canWrite}
       <section id="owner-pairing" class="section" aria-labelledby="pairing-title">
-        <h2 id="pairing-title">Pair a device</h2>
+        <h2 id="pairing-title">Device setup</h2>
         <div class="card pairing">
           {#if pairResult}
             <div class="ticket" role="status">
@@ -436,8 +523,35 @@
       </section>
     {/if}
     
+    {#if route === 'devices/pair' && state === 'ready' && !canWrite}
+      <p class="callout warning">Pairing is disabled in read-only mode.</p>
+    {/if}
+
+    {#if route === 'security' && state === 'ready'}
+      <section class="security-grid" aria-label="Security features">
+        <article class="card feature-status">
+          <span class="pill">Connected</span><h2>Cloudflare Access</h2>
+          <p>Gate and its registry API require Cloudflare Access. Your current session has {canWrite ? 'owner access' : 'read-only access'}.</p>
+        </article>
+        <article class="card feature-status">
+          <span class="pill muted">Managed on the node</span><h2>Hybrid post-quantum encryption</h2>
+          <p>Wick can protect data locally on the node. Gate does not read private keys or report a node's live encryption state.</p>
+        </article>
+        <article class="card feature-status">
+          <span class="pill muted">Not connected</span><h2>Remote key management and approvals</h2>
+          <p>This deployment does not use a remote KMS or unlock node keys. It does not send or approve commands.</p>
+        </article>
+        <article class="card feature-status">
+          <span class="pill">Available</span><h2>Device access</h2>
+          <p>Owners can revoke device access from the registry. Audit events and outstanding revocations remain visible.</p>
+          <a href="#devices">Manage device access</a>
+        </article>
+      </section>
+    {/if}
+
+    {#if route === 'audit'}
     <section id="owner-audit" class="section" aria-busy={state === 'loading'}>
-      <h2>Audit &amp; security</h2>
+      <h2>Registry events</h2>
       {#if state === 'ready' && events.length}
         <ol class="audit card">
           {#each events as event}
@@ -450,6 +564,7 @@
       {:else if state === 'ready'}<p class="card empty">No audit events yet.</p>
       {/if}
     </section>
+    {/if}
   </main>
 
   

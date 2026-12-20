@@ -20,8 +20,8 @@ async function registry(page, pairing) {
 
 test('owner pairs a device: one POST, ticket shown once with a countdown', async ({ page }) => {
   const posts = await registry(page, () => ({ status: 201, json: { ticket, expiresAt: Date.now() + 300_000 } }));
-  await page.goto('/');
-  await expect(page.getByText('No nodes enrolled yet.')).toBeVisible();
+  await page.goto('/#devices/pair');
+  await expect(page.getByRole('heading', { name: 'Device setup' })).toBeVisible();
   const create = page.getByRole('button', { name: 'Create pairing code' });
   await expect(create).toBeDisabled();
   await page.getByLabel('Device label').fill('Laptop A');
@@ -43,7 +43,7 @@ test('owner pairs a device: one POST, ticket shown once with a countdown', async
 
 test('pairing limit is explained and no ticket is shown', async ({ page }) => {
   await registry(page, () => ({ status: 429, json: { error: 'registry_limit' } }));
-  await page.goto('/');
+  await page.goto('/#devices/pair');
   await page.getByLabel('Device label').fill('Laptop A');
   await page.getByLabel('Device fingerprint').fill(fingerprint);
   await page.getByRole('button', { name: 'Create pairing code' }).click();
@@ -55,8 +55,8 @@ test('offline is announced and the registry reloads when the connection returns'
   let reads = 0;
   await page.route('**/v1/nodes', (route) => { reads++; return route.fulfill({ json: { nodes: [] } }); });
   await page.route('**/v1/audit', (route) => route.fulfill({ json: { events: [] } }));
-  await page.goto('/');
-  await expect(page.getByText('No nodes enrolled yet.')).toBeVisible();
+  await page.goto('/#devices/pair');
+  await expect(page.getByRole('heading', { name: 'Device setup' })).toBeVisible();
   await context.setOffline(true);
   await expect(page.getByRole('alert')).toContainText('are offline');
   await expect(page.getByRole('button', { name: 'Create pairing code' })).toBeDisabled();
@@ -65,12 +65,21 @@ test('offline is announced and the registry reloads when the connection returns'
   await expect.poll(() => reads).toBe(2);
 });
 
-test('mobile shows a bottom navigation with pairing', async ({ page }) => {
+test('mobile menu separates workspace pages and puts pairing under Devices', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 820 });
   await registry(page, () => ({ status: 500 }));
-  await page.setViewportSize({ width: 360, height: 780 });
   await page.goto('/');
-  const nav = page.getByRole('navigation', { name: 'Registry navigation (mobile)' });
+  await expect(page.getByRole('heading', { name: 'Workspace overview' })).toBeVisible();
+  await expect(page.getByLabel('Device fingerprint')).toHaveCount(0);
+  const menu = page.getByRole('button', { name: 'Menu', exact: true });
+  await menu.click();
+  const nav = page.getByRole('navigation', { name: 'Workspace' });
   await expect(nav).toBeVisible();
-  await nav.getByRole('link', { name: 'Pair device' }).click();
+  await nav.getByRole('link', { name: 'Devices', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Devices', exact: true })).toBeVisible();
+  await expect(nav).toBeHidden();
+  await page.getByRole('link', { name: 'Pair a device', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Pair a device' })).toBeInViewport();
+  await page.getByRole('link', { name: 'All devices' }).click();
+  await expect(page.getByLabel('Device fingerprint')).toHaveCount(0);
 });

@@ -36,7 +36,7 @@ async function registry(page, outcome = 'ok') {
 
 test('requires typed confirmation, sends only one revoke, then reloads the node and audit', async ({ page }) => {
   const mock = await registry(page);
-  await page.goto('/');
+  await page.goto('/#devices');
   await page.getByRole('button', { name: 'Revoke access Review Node' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('Queued commands will be removed');
@@ -61,7 +61,9 @@ test('requires typed confirmation, sends only one revoke, then reloads the node 
   await expect(dialog).not.toBeVisible();
   await expect(page.getByText('The registry confirmed revocation for Review Node.')).toBeVisible();
   await expect(page.getByText('Access revoked', { exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'Audit log', exact: true }).click();
   await expect(page.getByText('Node access revoked', { exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'Devices', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Revoke access Review Node' })).toHaveCount(0);
   expect(mock.posts()).toBe(1);
   expect(mock.reads()).toBe(2);
@@ -73,7 +75,7 @@ for (const [outcome, message] of [
 ]) {
   test(`${outcome} is visible, does not auto-retry, and refreshes actual status`, async ({ page }) => {
     const mock = await registry(page, outcome);
-    await page.goto('/');
+    await page.goto('/#devices');
     await page.getByRole('button', { name: 'Revoke access Review Node' }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('textbox').fill(originalNode.id);
@@ -103,7 +105,7 @@ test('lost response reads archived node and offers an optional manual retry', as
   });
   await page.route('**/v1/nodes/revoke-fixture/revocation', (route) =>
     route.fulfill({json:{node:archived,propagation:'pending',pending:['kms']}}));
-  await page.goto('/');
+  await page.goto('/#devices');
   await page.getByRole('button',{name:'Revoke access Review Node'}).click();
   const confirm = async () => {
     await page.getByRole('dialog').getByRole('textbox').fill(originalNode.id);

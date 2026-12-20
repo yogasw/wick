@@ -19,9 +19,13 @@ test('owner view shows only confirmed node and audit API data', async ({ page })
       ? { nodes: [{ ...node, token: 'not-for-ui' }] }
       : { events: [{ operation: 'node.enrolled', target: node.id, reference: null, at: node.createdAt }] } });
   });
-  await page.goto('/');
+  await page.goto('/#devices');
   await expect(page.getByRole('heading', { name: 'Registry fixture' })).toBeVisible();
+  await expect(page.getByText('Node paired')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Menu', exact: true }).click();
+  await page.getByRole('link', { name: 'Audit log', exact: true }).click();
   await expect(page.getByText('Node paired')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Registry fixture' })).toHaveCount(0);
   await expect(page.getByText('not-for-ui')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /approve|backup/i })).toHaveCount(0);
   expect(methods).toEqual(['GET', 'GET']);
@@ -33,7 +37,7 @@ test('gate owner authorization and clear old rows', async ({ page }) => {
   let deny = false;
   await page.route('**/v1/nodes', (route) => route.fulfill({ json: { nodes: [node] } }));
   await page.route('**/v1/audit', (route) => route.fulfill(deny ? { status: 401 } : { json: { events: [] } }));
-  await page.goto('/');
+  await page.goto('/#devices');
   await expect(page.getByRole('heading', { name: 'Registry fixture' })).toBeVisible();
   deny = true;
   await page.getByRole('button', { name: 'Refresh' }).click();
@@ -63,11 +67,11 @@ test('does not follow a cross-origin Access login redirect on background refresh
 test('readonly mode from the Worker hides pairing and revoke', async ({ page }) => {
   await page.route('**/v1/nodes', (route) => route.fulfill({ json: { nodes: [node], mode: 'readonly' } }));
   await page.route('**/v1/audit', (route) => route.fulfill({ json: { events: [] } }));
-  await page.goto('/');
+  await page.goto('/#devices');
   await expect(page.getByRole('heading', { name: 'Registry fixture' })).toBeVisible();
-  await expect(page.getByText('Read-only', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('Viewer profile', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /Revoke access|Create pairing code/ })).toHaveCount(0);
-  await expect(page.getByRole('link', { name: /Pair device/ })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Pair a device' })).toHaveCount(0);
 });
 
 test('Sign out ends the Access session through the logout path', async ({ page }) => {
@@ -78,8 +82,9 @@ test('Sign out ends the Access session through the logout path', async ({ page }
     loggedOut = true;
     return route.fulfill({ contentType: 'text/html', body: '<p>signed out</p>' });
   });
-  await page.goto('/');
+  await page.goto('/#devices');
   await expect(page.getByRole('heading', { name: 'Registry fixture' })).toBeVisible();
+  await page.getByText('Owner profile', { exact: true }).click();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page).toHaveURL(/\/cdn-cgi\/access\/logout$/);
   expect(loggedOut).toBe(true);
@@ -90,7 +95,7 @@ test('shows direct private R2 console links only after authorized data loads', a
   await page.setViewportSize({ width: 360, height: 820 });
   await page.route('**/v1/nodes', (route) => route.fulfill({ json: { nodes: [] } }));
   await page.route('**/v1/audit', (route) => route.fulfill(deny ? { status: 401 } : { json: { events: [] } }));
-  await page.goto('/');
+  await page.goto('/#storage');
   const storage = page.getByRole('region', { name: 'Cloudflare R2 storage' });
   await expect(storage).toBeVisible();
   await expect(storage).toContainText('Live sync is not enabled');
@@ -106,7 +111,26 @@ test('shows direct private R2 console links only after authorized data loads', a
     await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
   }
   deny = true;
-  await page.getByRole('button', { name: 'Refresh' }).click();
+  await page.reload();
   await expect(page.getByRole('alert')).toContainText('Owner access required');
   await expect(storage).toHaveCount(0);
+});
+
+test('security is isolated from R2 and sidebar profile holds account controls', async ({ page }) => {
+  await page.route('**/v1/nodes', (route) => route.fulfill({ json: { nodes: [] } }));
+  await page.route('**/v1/audit', (route) => route.fulfill({ json: { events: [] } }));
+  await page.goto('/#security');
+  await expect(page.getByRole('heading', { name: 'Security', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Hybrid post-quantum encryption' })).toBeVisible();
+  await expect(page.getByRole('link', { name: /Open bucket/ })).toHaveCount(0);
+  await expect(page.getByRole('main').getByRole('button', { name: 'Sign out' })).toHaveCount(0);
+  const sidebar = page.locator('#gate-sidebar');
+  await sidebar.getByText('Owner profile', { exact: true }).click();
+  await expect(sidebar.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await sidebar.getByLabel('Theme').selectOption('dark');
+  await expect(page.locator('.gate-shell')).toHaveAttribute('data-theme', 'dark');
+  await page.reload();
+  await expect(page.locator('.gate-shell')).toHaveAttribute('data-theme', 'dark');
+  const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
+  expect(violations.map(({ id }) => id)).toEqual([]);
 });

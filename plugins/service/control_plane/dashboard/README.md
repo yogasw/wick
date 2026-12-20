@@ -14,6 +14,18 @@ npm run e2e        # Playwright with mocked /v1 responses
 
 Deploying is done by `../deploy.sh`, which builds this bundle first.
 
+## Workspace navigation
+
+- **Overview** summarizes the current registry and links to device, storage and
+  security screens.
+- **Devices** contains the registry and its separate pairing flow.
+- **R2 Sync** shows read-only staging evidence, storage and transfer scope. It
+  does not run sync or upload live data.
+- **Security** distinguishes Gate's Access session from local Wick encryption
+  and remote key management that is not connected here.
+- **Audit log** lists recent confirmed registry events. Profile, theme and sign-out
+  are grouped at the bottom of the sidebar, available on mobile from **Menu**.
+
 ## What the owner can do
 
 - **Nodes**: registry metadata per node (platform, version, enrolled, last
@@ -65,7 +77,7 @@ routes are not affected. Any other value fails closed with 503.
 
 A stale notice appears once the last refresh is older than five minutes, an
 offline alert is shown while the browser is offline (with an automatic reload
-when the connection returns), and narrow screens get a bottom navigation.
+when the connection returns), and narrow screens use a collapsible Workspace menu.
 Animations are off under `prefers-reduced-motion`.
 
 ## R2 bucket shortcuts
