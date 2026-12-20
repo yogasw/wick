@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { loadOwnerOverview } from '../src/owner-client.js';
+
+const node = {
+  id: 'node-1', label: 'Fixture Node', platform: 'android',
+  fingerprint: 'a'.repeat(43), createdAt: 1_760_000_000_000, lastSeen: null, revokedAt: null, version: null,
+};
+
+test('uses fixed same-origin GETs and does not expose unexpected fields', async () => {
+  const paths = [];
+  const data = await loadOwnerOverview({ request: async (path, init) => {
+    paths.push(path);
+    assert.equal(init.method, 'GET');
+    assert.equal(init.mode, 'same-origin');
+    assert.equal(init.credentials, 'same-origin');
+    assert.equal(init.redirect, 'manual');
+    assert.equal(init.cache, 'no-store');
+    assert.deepEqual(init.headers, { Accept: 'application/json' });
+    assert.equal(init.body, undefined);
+    return path === '/v1/nodes'
+      ? Response.json({ nodes: [{ ...node, token: 'unused', tokenHash: 'ignored' }] })
+      : Response.json({ events: [{ operation: 'node.enrolled', target: 'node-1', reference: null, at: node.createdAt, payload: 'ignored' }] });
+  } });
+  assert.deepEqual(paths, ['/v1/nodes', '/v1/audit']);
+  assert.deepEqual(data.nodes, [node]);
+  assert.deepEqual(Object.keys(data.events[0]), ['operation', 'target', 'reference', 'at']);
+});
+
+test('fails closed on denied owner or authentication redirects', async () => {
+  for (const blocked of [
+    new Response(null, { status: 401 }), new Response(null, { status: 403 }),
+    { type: 'opaqueredirect' }, Response.redirect('https://access.example.com/login'),
+  ]) {
+    await assert.rejects(loadOwnerOverview({
+      request: async (path) => path === '/v1/audit' ? blocked : Response.json({ nodes: [node] }),
+    }), { code: 'access_required' });
+  }
+});
+
+test('rejects unavailable, invalid, duplicate and login page responses', async () => {
+  for (const [response, code] of [
+    [new Response(null, { status: 503 }), 'unavailable'],
+    [new Response('<html>Login</html>', { headers: { 'Content-Type': 'text/html' } }), 'invalid_response'],
+    [Response.json({ nodes: [{ ...node, createdAt: 8_640_000_000_000_001 }] }), 'invalid_response'],
+    [Response.json({ nodes: [{ ...node, id: false }] }), 'invalid_response'],
+    [Response.json({ nodes: [node, node] }), 'invalid_response'],
+  ]) {
+    await assert.rejects(loadOwnerOverview({
+      request: async (path) => path === '/v1/nodes' ? response : Response.json({ events: [] }),
+    }), { code });
+  }
+});
+
+test('rejects oversized chunked or declared payloads without reading the rest', async () => {
+  const headers = { 'content-type': 'application/json' };
+  let cancelled = false;
+  const largeStream = new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(512 * 1024 + 1)); },
+    cancel() { cancelled = true; },
+  });
+  for (const response of [
+    new Response(largeStream, { headers }),
+    new Response('{}', { headers: { ...headers, 'content-length': '99999999' } }),
+  ]) {
+    await assert.rejects(loadOwnerOverview({
+      request: async (path) => path === '/v1/nodes' ? response : Response.json({ events: [] }),
+    }), { code: 'invalid_response' });
+  }
+  assert.equal(cancelled, true);
+});
+
+test('cancels a stalled response body when the caller aborts', async () => {
+  const controller = new AbortController();
+  const stalled = new ReadableStream({});
+  const pending = loadOwnerOverview({
+    signal: controller.signal,
+    request: async (path) => path === '/v1/nodes'
+      ? new Response(stalled, { headers: { 'content-type': 'application/json' } })
+      : Response.json({ events: [] }),
+  });
+  setTimeout(() => controller.abort(), 10);
+  await assert.rejects(pending, { code: 'unavailable' });
+});
+
+test('revoke sends one exact same-origin POST and checks response identity and status', async () => {
+  const { revokeOwnerNode } = await import('../src/owner-client.js');
+  let posted = 0;
+  const revoked = await revokeOwnerNode(node.id, {
+    request: async (path, init) => {
+      posted++;
+      assert.equal(path, '/v1/nodes/node-1/revoke');
+      assert.equal(init.method, 'POST');
+      assert.equal(init.mode, 'same-origin');
+      assert.equal(init.credentials, 'same-origin');
+      assert.equal(init.redirect, 'manual');
+      assert.equal(init.body, '{}');
+      assert.equal(init.headers['Content-Type'], 'application/json');
+      assert.equal(init.headers.Origin, undefined);
+      assert.equal(init.headers.Authorization, undefined);
+      return Response.json({ node: { ...node, revokedAt: node.createdAt + 1 } });
+    },
+  });
+  assert.equal(posted, 1);
+  assert.equal(revoked.id, node.id);
+  await assert.rejects(revokeOwnerNode('../bad', { request: async () => {
+    assert.fail('no request should be sent for an invalid node ID');
+  } }), { code: 'invalid_node' });
+  for (const mismatched of [node, { ...node, id: 'other-node', revokedAt: node.createdAt + 1 }]) {
+    await assert.rejects(revokeOwnerNode(node.id, {
+      request: async () => Response.json({ node: mismatched }),
+    }), { code: 'invalid_response' });
+  }
+});
+
+test('pending fences and exact readback never imply complete revocation', async () => {
+  const { revokeOwnerNode, readOwnerRevocation } = await import('../src/owner-client.js');
+  const archived = {...node,revokedAt:node.createdAt + 1};
+  const partial = {node:archived,propagation:'pending',pending:['snapshot']};
+  const pending = await revokeOwnerNode(node.id,{request:async()=>Response.json(partial,{status:503})});
+  assert.equal(pending.propagation,'pending');
+  const status = await readOwnerRevocation(node.id,{request:async(path,init)=>{
+    assert.equal(path,'/v1/nodes/node-1/revocation');
+    assert.equal(init.method,'GET');
+    return Response.json({node:archived,propagation:'complete',pending:[]});
+  }});
+  assert.equal(status.propagation,'complete');
+  await assert.rejects(revokeOwnerNode(node.id,{request:async()=>Response.json(
+    {node:archived,propagation:'complete',pending:[]},{status:503})}),{code:'unavailable'});
+});
+
+test('reads the Worker mode and refuses unknown values', async () => {
+  const run = (overview) => loadOwnerOverview({ request: async (path) =>
+    path === '/v1/nodes' ? Response.json(overview) : Response.json({ events: [] }) });
+  assert.equal((await run({ nodes: [] })).mode, 'manage');
+  assert.equal((await run({ nodes: [], mode: 'readonly' })).mode, 'readonly');
+  await assert.rejects(run({ nodes: [], mode: 'admin' }), { code: 'invalid_response' });
+});

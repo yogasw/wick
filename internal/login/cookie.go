@@ -10,6 +10,8 @@ import (
 	"errors"
 	"io"
 	"time"
+
+	"github.com/yogasw/wick/internal/pqwrap"
 )
 
 type sessionPayload struct {
@@ -56,6 +58,19 @@ func encryptSession(secret, userID string, tagIDs []string, ttl time.Duration, a
 // encryptSessionUntil is encryptSession with an absolute expiry, so a session
 // rewritten mid-life (passkey re-verification) keeps its original end.
 func encryptSessionUntil(secret, userID string, tagIDs []string, exp time.Time, auth ...sessionAuth) (string, error) {
+	pq, err := pqwrap.Load()
+	if err != nil {
+		return "", err
+	}
+	return encryptSessionUntilWith(pq, secret, userID, tagIDs, exp, auth...)
+}
+
+// encryptSessionWith seals with an explicit protector (tests, key checks).
+func encryptSessionWith(pq pqwrap.Protector, secret, userID string, tagIDs []string, ttl time.Duration, auth ...sessionAuth) (string, error) {
+	return encryptSessionUntilWith(pq, secret, userID, tagIDs, time.Now().Add(ttl), auth...)
+}
+
+func encryptSessionUntilWith(pq pqwrap.Protector, secret, userID string, tagIDs []string, exp time.Time, auth ...sessionAuth) (string, error) {
 	if secret == "" {
 		return "", errors.New("empty session secret")
 	}
@@ -86,7 +101,12 @@ func encryptSessionUntil(secret, userID string, tagIDs []string, exp time.Time, 
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return "", err
 	}
-	return base64.RawURLEncoding.EncodeToString(gcm.Seal(nonce, nonce, plaintext, nil)), nil
+	data := pq.Seal("session", gcm.Seal(nonce, nonce, plaintext, nil))
+	encoded := base64.RawURLEncoding.EncodeToString(data)
+	if pq.Enabled() && len(encoded) > 4000 {
+		return "", errors.New("session exceeds cookie size budget")
+	}
+	return encoded, nil
 }
 
 // decryptSession authenticates and decrypts an encrypted session cookie.
@@ -97,7 +117,21 @@ func decryptSession(secret, encoded string) (userID string, tagIDs []string, err
 	return p.UID, p.Tags, err
 }
 
+// decryptSessionWith opens with an explicit protector (tests, key checks).
+func decryptSessionWith(pq pqwrap.Protector, secret, encoded string) (userID string, tagIDs []string, err error) {
+	p, err := decryptSessionPayloadWith(pq, secret, encoded)
+	return p.UID, p.Tags, err
+}
+
 func decryptSessionPayload(secret, encoded string) (sessionPayload, error) {
+	pq, err := pqwrap.Load()
+	if err != nil {
+		return sessionPayload{}, err
+	}
+	return decryptSessionPayloadWith(pq, secret, encoded)
+}
+
+func decryptSessionPayloadWith(pq pqwrap.Protector, secret, encoded string) (sessionPayload, error) {
 	if secret == "" {
 		return sessionPayload{}, errors.New("empty session secret")
 	}
@@ -112,6 +146,11 @@ func decryptSessionPayload(secret, encoded string) (sessionPayload, error) {
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
 		return sessionPayload{}, err
+	}
+	// Require reauthentication on enablement to prevent legacy cookie forgery.
+	data, err = pq.Open("session", data, false)
+	if err != nil {
+		return sessionPayload{}, errors.New("invalid session")
 	}
 	ns := gcm.NonceSize()
 	if len(data) < ns {

@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
+import { test } from 'node:test'
+import registryWorker, { GATE_MACHINE_PREFIX, Registry, handle } from '../src/index.mjs'
+import { machineFetch, withMachineIngress } from '../src/machine-ingress.mjs'
+import { digest, encode, enrollmentInput } from '../src/auth.mjs'
+import { deviceProofInput } from '../src/device-proof.mjs'
+
+const machine = 'https://devices.example.test'
+const owner = 'https://gate.example.test'
+const nodePath = '/v1/nodes/node-a/heartbeat'
+const workspace = 'test-workspace'
+const defaultIP = '203.0.113.2'
+
+function request(path, { origin = machine, method = 'POST', ip = defaultIP, body = '{}', headers = {} } = {}) {
+  return new Request(origin + path, {
+    method,
+    headers: { 'content-type': 'application/json', ...(ip === null ? {} : { 'cf-connecting-ip': ip }), ...headers },
+    body: method === 'POST' ? body : undefined,
+  })
+}
+
+function fixture() {
+  const rateKeys = []
+  const forwarded = []
+  const env = {
+    GATE_MACHINE_INGRESS_ENABLED: 'true', GATE_MACHINE_ORIGIN: machine, DASHBOARD_ORIGIN: owner,
+    NODE_REQUEST_AUTH: 'proof-v1', WORKSPACE_ID: workspace,
+    GATE_MACHINE_RATE_LIMITER: { limit: ({ key }) => (rateKeys.push(key), { success: true }) },
+    REGISTRY: {
+      idFromName(id) { assert.equal(id, workspace); return 'fake-id' },
+      get(id) {
+        assert.equal(id, 'fake-id')
+        return { fetch(req) { forwarded.push(req); return Response.json({}, { status: 201 }) } }
+      },
+    },
+  }
+  return { env, rateKeys, forwarded }
+}
+
+test('only the dedicated HTTPS machine origin and exact POST routes enter the relay', async () => {
+  const { env, forwarded, rateKeys } = fixture()
+  const rejected = [
+    request('/v1/enroll', { method: 'GET' }),
+    request('/v1/enroll', { method: 'OPTIONS' }),
+    request('/v1/enroll', { origin: owner }),
+    request('/v1/enroll', { origin: 'http://devices.example.test' }),
+    request('/v1/enroll', { origin: 'https://alternate.example.test' }),
+    ...['/v1/enroll?', '/v1/enroll?scope=test', '/v1/enroll/', '/v1/nodes/node-a/heartbeat/extra',
+      '/v1/nodes', '/v1/audit', '/v1/pairings', '/v1/nodes/node-a/poll', '/v1/nodes/node-a/ack',
+      '/v1/nodes/node-a/commands', '/v1/nodes/node-a/revoke', '/v1/key-release', '/v1/snapshot',
+      GATE_MACHINE_PREFIX + '/v1/enroll'].map(path => request(path)),
+  ]
+  for (const req of rejected) assert.equal((await machineFetch(req, env)).status, 404, req.url)
+  assert.deepEqual(rateKeys, [])
+  assert.equal(forwarded.length, 0)
+
+  const payload = '{ "version": "fixture" }'
+  const req = request(nodePath, {
+    ip: '2001:0DB8:0:0::1', body: payload,
+    headers: { authorization: 'Bearer fixture', 'x-wick-device-proof': 'fixture', 'x-wick-sequence': '7',
+      'x-wick-gate-machine-workspace': 'ignored-client-value' },
+  })
+  assert.equal((await machineFetch(req, env)).status, 201)
+  const target = forwarded[0]
+  assert.equal(target.url, machine + GATE_MACHINE_PREFIX + nodePath)
+  assert.equal(target.headers.get('x-wick-gate-machine-workspace'), workspace)
+  assert.equal(target.headers.get('x-wick-device-proof'), 'fixture')
+  assert.equal(target.headers.get('x-wick-sequence'), '7')
+  assert.equal(await target.text(), payload)
+  assert.deepEqual(rateKeys, [workspace + ':heartbeat:2001:db8::1'])
+})
+
+test('activation, registry binding, client address and rate-limit configuration fail closed', async () => {
+  const { env, rateKeys, forwarded } = fixture()
+  assert.equal((await machineFetch(request('/v1/enroll'), { ...env, GATE_MACHINE_INGRESS_ENABLED: undefined })).status, 404)
+  assert.equal((await machineFetch(request('/v1/enroll'), { ...env, GATE_MACHINE_ORIGIN: owner })).status, 404)
+  assert.equal((await machineFetch(request('/v1/enroll'), { ...env, GATE_MACHINE_ORIGIN: machine + '/' })).status, 404)
+  for (const overrides of [{ NODE_REQUEST_AUTH: 'legacy' }, { NODE_REQUEST_AUTH: undefined },
+    { WORKSPACE_ID: 'not a scope' }, { REGISTRY: undefined }, { GATE_MACHINE_RATE_LIMITER: undefined }]) {
+    assert.equal((await machineFetch(request('/v1/enroll'), { ...env, ...overrides })).status, 503)
+  }
+  for (const ip of [null, '', '203.0.113.256', '203.0.113.2,203.0.113.5', '2a06:98c0:3600::103']) {
+    const req = request('/v1/enroll', { ip, headers: { 'x-forwarded-for': defaultIP } })
+    assert.equal((await machineFetch(req, env)).status, 403)
+  }
+  assert.deepEqual(rateKeys, [])
+  for (const limit of [() => null, () => { throw Error('fixture') }]) {
+    assert.equal((await machineFetch(request('/v1/enroll'), { ...env, GATE_MACHINE_RATE_LIMITER: { limit } })).status, 503)
+  }
+  const rateDenied = await machineFetch(request('/v1/enroll'), {
+    ...env, GATE_MACHINE_RATE_LIMITER: { limit: () => ({ success: false }) },
+  })
+  assert.equal(rateDenied.status, 429)
+  assert.equal(rateDenied.headers.get('retry-after'), '60')
+  assert.equal(rateDenied.headers.get('cache-control'), 'no-store')
+  assert.equal(forwarded.length, 0)
+})
+
+test('combined entrypoint never falls back from a machine request to owner Access', async () => {
+  const { env, forwarded } = fixture()
+  const calls = []
+  const ownerIngress = { fetch(req, _env, ctx) { calls.push([req.url, ctx]); return new Response(null, { status: 401 }) } }
+  const gate = withMachineIngress(ownerIngress)
+  const ctx = {}
+  assert.equal((await gate.fetch(request('/v1/nodes', { origin: owner, method: 'GET' }), env, ctx)).status, 401)
+  assert.equal((await gate.fetch(request('/v1/pairings'), env, ctx)).status, 404)
+  assert.equal((await gate.fetch(request('/v1/enroll'), { ...env, GATE_MACHINE_INGRESS_ENABLED: 'false' }, ctx)).status, 404)
+  assert.equal((await gate.fetch(request('/v1/nodes', { origin: 'https://preview.example.test' }), env, ctx)).status, 404)
+  assert.deepEqual(calls, [[owner + '/v1/nodes', ctx]])
+  assert.equal(forwarded.length, 0)
+  assert.equal((await registryWorker.fetch(request(GATE_MACHINE_PREFIX + '/v1/enroll'), env)).status, 404)
+})
+
+function realRegistry(ctxEnv) {
+  const db = new DatabaseSync(':memory:')
+  const sql = {
+    exec(query, ...params) {
+      const stmt = db.prepare(query)
+      if (stmt.columns().length) return { toArray: () => stmt.all(...params) }
+      stmt.run(...params)
+      return { toArray: () => [] }
+    },
+  }
+  const storage = {
+    sql,
+    transactionSync(fn) {
+      db.exec('BEGIN IMMEDIATE')
+      try { const out = fn(); db.exec('COMMIT'); return out }
+      catch (err) { db.exec('ROLLBACK'); throw err }
+    },
+  }
+  return { db, registry: new Registry({ storage }, ctxEnv) }
+}
+
+test('the same real registry accepts enrollment and signed heartbeat and rejects missing proof and replay', async t => {
+  const { env, rateKeys } = fixture()
+  const { db, registry } = realRegistry(env)
+  t.after(() => db.close())
+  env.REGISTRY.get = () => registry
+
+  const keys = await crypto.subtle.generateKey({ name:'ECDSA', namedCurve:'P-256' }, true, ['sign','verify'])
+  const publicKey = await crypto.subtle.exportKey('jwk', keys.publicKey)
+  const fingerprint = await digest(JSON.stringify({ crv:'P-256', kty:'EC', x:publicKey.x, y:publicKey.y }))
+  async function sign(input) {
+    return encode(new Uint8Array(await crypto.subtle.sign({ name:'ECDSA', hash:'SHA-256' }, keys.privateKey, input)))
+  }
+  const pairing = await handle(request('/v1/pairings', {
+    origin: owner, headers: { origin: owner }, body: JSON.stringify({ label:'Fixture device', fingerprint }),
+  }), env, registry.store, { owner: async () => 'fixture-owner' })
+  assert.equal(pairing.status, 201)
+  const { ticket } = await pairing.json()
+  const platform = 'linux'
+  const proof = await sign(enrollmentInput(workspace, ticket, fingerprint, platform))
+  const enrollment = { ticket, platform, fingerprint, publicKey, proof }
+  const enrolled = await machineFetch(request('/v1/enroll', { body: JSON.stringify(enrollment) }), env)
+  assert.equal(enrolled.status, 201, await enrolled.clone().text())
+  assert.equal((await machineFetch(request('/v1/enroll', { body: JSON.stringify(enrollment) }), env)).status, 401)
+  const { token, node } = await enrolled.json()
+  const path = '/v1/nodes/' + node.id + '/heartbeat'
+  const body = '{ "version": "synthetic" }'
+  const headers = { authorization:'Bearer ' + token, 'x-wick-sequence':'1' }
+  assert.equal((await machineFetch(request(path, { body, headers }), env)).status, 401)
+  headers['x-wick-device-proof'] = await sign(await deviceProofInput(workspace,node.id,'POST',path,'1',
+    await digest(token),new TextEncoder().encode(body)))
+  const heartbeat = () => machineFetch(request(path, { body, headers }), env)
+  assert.equal((await heartbeat()).status, 200)
+  assert.equal((await heartbeat()).status, 409)
+  assert.equal(registry.store.get('node:' + node.id).version, 'synthetic')
+  assert.deepEqual(new Set(rateKeys), new Set([workspace + ':enroll:' + defaultIP, workspace + ':heartbeat:' + defaultIP]))
+
+  for (const changed of [{ NODE_REQUEST_AUTH:'legacy' }, { GATE_MACHINE_INGRESS_ENABLED:'false' },
+    { WORKSPACE_ID:'other-workspace' }]) {
+    const target = realRegistry({ ...env, ...changed })
+    t.after(() => target.db.close())
+    env.REGISTRY.get = () => target.registry
+    assert.equal((await heartbeat()).status, 503)
+  }
+})
