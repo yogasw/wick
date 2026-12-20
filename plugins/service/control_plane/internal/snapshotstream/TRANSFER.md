@@ -40,3 +40,25 @@ a local published checkpoint is not authorization to activate a restore.
 The 134 MiB synthetic test exercises the same ciphertext in a file-backed
 object fixture. It does not deploy multipart R2, enforce a real remote quota,
 or validate Cloudflare Access. Preserve the separate bounded adapter limit.
+
+## Replayable private upload seam
+
+A private multipart adapter needs its exact ciphertext digest and length
+before reading any bytes. `PrepareBaseline` seals a known-size consistent
+plaintext stream to an atomic, ciphertext-only spool in a service-provisioned
+0700 directory. `SendBaseline` reopens those same bytes, checks integrity
+before invoking its typed private transport, and accepts only an exact
+authority-signed immutable grant with fresh policy checks before and after
+transfer. A lost response, wrong receipt, or revocation does not move a
+checkpoint. A repeated send reuses the same ciphertext and canonical object
+identity. The functions never overwrite a spool or dispose of it after success;
+consume the acknowledged grant in the durable runtime before local cleanup.
+
+This is a source-side integration seam, not a registry client, automatic
+retry scheduler, or R2 endpoint. The eventual transport must authenticate
+the enrolled node, apply current scope and stable immutable identity, reconcile
+an ambiguous provider result idempotently, and return a signed grant only after
+verified promotion. The runtime must take an authorized consistent SQLite
+image, store the trusted intent/security state, enforce spool quota and reclaim
+abandoned temporary files. No deployment, live data, secret, or provider
+operation is involved in these fixtures.
