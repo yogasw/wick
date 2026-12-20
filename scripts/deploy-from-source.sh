@@ -62,8 +62,8 @@ Flags
                          build resources (automatic with --low-resource; no app data or backups)
   --clean-caches         clear Go build/module and npm caches after a successful build
                          (default: keep caches, except in --low-resource mode)
-  --before-build FILE    wick: run a trusted local executable before resource checks
-  --after-build FILE     wick: run a trusted local executable when the build/deploy ends
+  --before-build FILE    wick/plugins: run a trusted local executable before checks or cloning
+  --after-build FILE     wick/plugins: run a trusted local executable when the build/deploy ends
                          (including failure; repeatable, no shell evaluation)
 EOF
 }
@@ -146,8 +146,8 @@ fi
 say() { printf '\n== %s\n' "$*"; }
 die() { printf '!! %s\n' "$*" >&2; exit 1; }
 run() { printf '   $ %s\n' "$*"; [ "$DRY" = 1 ] || "$@"; }
-if [ "$CMD" != wick ] && [[ -n "${BEFORE_BUILD_HOOKS[0]:-}${AFTER_BUILD_HOOKS[0]:-}" ]]; then
-  die "build hooks support the wick build only"
+if [ "$CMD" != wick ] && [ "$CMD" != plugins ] && [[ -n "${BEFORE_BUILD_HOOKS[0]:-}${AFTER_BUILD_HOOKS[0]:-}" ]]; then
+  die "build hooks support only the wick and plugins commands"
 fi
 if [ "$CLEAN_CACHES_BEFORE" = 1 ] && [ "$CMD" != wick ]; then
   die "--clean-caches-before supports the wick build only"
@@ -1139,7 +1139,13 @@ case "$CMD" in
     wick_self ;;
   setup)   resolve_dir; setup ;;
   core)    resolve_dir; core ;;
-  plugins) resolve_dir; plugins ;;
+  plugins)
+    # Arm cleanup before the pre-hook and checkout so clone/test/install errors
+    # can leave a disposable workspace to the operator\'s after hook.
+    trap 'finish_standard_build $?' EXIT
+    run_before_build_hooks
+    resolve_dir
+    plugins ;;
   all)     resolve_dir; setup; core; plugins ;;
   status)  resolve_dir; "$APP" version; "$APP" plugin list ;;
   -h|--help|help) usage ;;
