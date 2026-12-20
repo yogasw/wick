@@ -1,4 +1,4 @@
-import { sameOriginMutation, signCommand, verifyOwner } from './auth.mjs'
+import { fetchAccessKeys, OWNER_REAUTH, sameOriginMutation, signCommand, verifyOwner } from './auth.mjs'
 
 const id = /^[A-Za-z0-9_-]{1,64}$/
 const randomId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -25,7 +25,11 @@ function validProposal(proposal, env, current) {
     expiresAt > current && expiresAt <= current + maxLifetimeMs
 }
 
-export async function signPrivateCommand(proposal, proof, env, { now = Date.now, fetchKeys } = {}) {
+// Answers: a signature, {refused: OWNER_REAUTH} when the Access proof itself
+// is rejected (the owner must sign in again), or null for every other refusal
+// (signer disabled, malformed proof, invalid or clock-skewed proposal, origin
+// mismatch, Access keys unavailable). The Registry maps null to 503.
+export async function signPrivateCommand(proposal, proof, env, { now = Date.now, fetchKeys = fetchAccessKeys } = {}) {
   // The RPC service deploy owns this configuration independently of Registry.
   if (env.COMMAND_SIGNER_ENABLED !== 'true' || proof == null || typeof proof !== 'object' ||
       Array.isArray(proof) || !exactFields(proof, ['jwt', 'origin']) ||
@@ -35,8 +39,19 @@ export async function signPrivateCommand(proposal, proof, env, { now = Date.now,
   const request = new Request('https://signer.invalid/', { headers: {
     'cf-access-jwt-assertion': proof.jwt, origin: proof.origin,
   } })
-  if (!sameOriginMutation(request, env) ||
-      !await verifyOwner(request, env, { now, fetchKeys, maxTokenAgeSeconds }) ||
-      !validProposal(proposal, env, now())) return null
+  if (!sameOriginMutation(request, env)) return null
+  let keysUnavailable = false
+  const keys = async (team, refresh) => {
+    try {
+      return await fetchKeys(team, refresh)
+    } catch (err) {
+      keysUnavailable = true
+      throw err
+    }
+  }
+  if (!await verifyOwner(request, env, { now, fetchKeys: keys, maxTokenAgeSeconds })) {
+    return keysUnavailable ? null : { refused: OWNER_REAUTH }
+  }
+  if (!validProposal(proposal, env, now())) return null
   return signCommand(proposal, env)
 }

@@ -63,14 +63,17 @@ test('private signer independently verifies fresh Access owner and only signs th
   assert.equal(await signPrivateCommand(command, { ...proof, origin: 'https://other.example' }, f.env, f.options), null)
   assert.equal(await signPrivateCommand(command, { ...proof, passkey: true }, f.env, f.options), null)
   assert.equal(await signPrivateCommand(command, proof, { ...f.env, COMMAND_SIGNER_ENABLED: 'false' }, f.options), null)
-  assert.equal(await signPrivateCommand(command, { ...proof, jwt: proof.jwt.slice(0, proof.jwt.lastIndexOf('.') + 1) + (proof.jwt[proof.jwt.lastIndexOf('.') + 1] === 'A' ? 'B' : 'A') + proof.jwt.slice(proof.jwt.lastIndexOf('.') + 2) }, f.env, f.options), null)
+  const reauth = { refused: 'owner_reauth' }
+  assert.deepEqual(await signPrivateCommand(command, { ...proof, jwt: proof.jwt.slice(0, proof.jwt.lastIndexOf('.') + 1) + (proof.jwt[proof.jwt.lastIndexOf('.') + 1] === 'A' ? 'B' : 'A') + proof.jwt.slice(proof.jwt.lastIndexOf('.') + 2) }, f.env, f.options), reauth)
+  // An Access key outage is not a reason to send the owner to sign in again.
+  assert.equal(await signPrivateCommand(command, proof, f.env, { ...f.options, fetchKeys: async () => { throw new Error('down') } }), null)
 
   for (const claims of [
     { iat: issued - 60 }, { iat: issued + 1 }, { iat: undefined }, { iat: String(issued) },
     { sub: 'other' }, { aud: ['other'] }, { iss: 'https://another.cloudflareaccess.com' },
     { exp: issued }, { type: 'service' },
   ]) {
-    assert.equal(await signPrivateCommand(command, await f.proof(claims), f.env, f.options), null, JSON.stringify(claims))
+    assert.deepEqual(await signPrivateCommand(command, await f.proof(claims), f.env, f.options), reauth, JSON.stringify(claims))
   }
 })
 
@@ -98,9 +101,12 @@ test('Registry works without a key in private mode and never falls back on bindi
     { ...env, COMMAND_SIGNER: { sign: async () => { throw new Error('down') } } },
   ]) await assert.rejects(signRegistryCommand(command, config, request))
   assert.equal(calls, 1)
-  // A refusal (null) is distinguishable from a broken or unconfigured signer.
-  await assert.rejects(signRegistryCommand(command, { ...env, COMMAND_SIGNER: { sign: async () => null } }, request),
+  // Only an owner-proof refusal asks for a new sign-in; null (disabled,
+  // misconfigured, clock skew, key outage) stays a signer failure.
+  await assert.rejects(signRegistryCommand(command, { ...env, COMMAND_SIGNER: { sign: async () => ({ refused: 'owner_reauth' }) } }, request),
     (err) => err instanceof SignerRefused)
+  await assert.rejects(signRegistryCommand(command, { ...env, COMMAND_SIGNER: { sign: async () => null } }, request),
+    (err) => !(err instanceof SignerRefused))
   await assert.rejects(signRegistryCommand(command, { ...env, COMMAND_SIGNER: { sign: async () => { throw new Error('down') } } }, request),
     (err) => !(err instanceof SignerRefused))
   await assert.rejects(signRegistryCommand(command, env, new Request('https://dashboard.example/')))

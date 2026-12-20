@@ -21,6 +21,8 @@ export async function digest(value) {
   return encode(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(value))))
 }
 
+export const OWNER_REAUTH = 'owner_reauth'
+
 const jwksCache = new Map()
 // A forced refresh (unknown kid) runs at most once per floor per team, so a
 // stream of tokens with random kids cannot turn every request into an
@@ -28,10 +30,14 @@ const jwksCache = new Map()
 const JWKS_REFRESH_FLOOR_MS = 10_000
 const jwksRefreshedAt = new Map()
 
-async function keys(team, refresh) {
+export async function fetchAccessKeys(team, refresh) {
   const cached = jwksCache.get(team)
-  if (!refresh && cached && cached.until > Date.now()) return cached.keys
-  if (refresh && cached && Date.now() - (jwksRefreshedAt.get(team) ?? 0) < JWKS_REFRESH_FLOOR_MS) return cached.keys
+  const fresh = cached && cached.until > Date.now()
+  if (!refresh && fresh) return cached.keys
+  // The floor only holds back a forced refresh while the cache is still
+  // valid. An expired key set is never served: it is fetched again (or the
+  // fetch fails closed), whatever the floor says.
+  if (refresh && fresh && Date.now() - (jwksRefreshedAt.get(team) ?? 0) < JWKS_REFRESH_FLOOR_MS) return cached.keys
   jwksRefreshedAt.set(team, Date.now())
   const response = await fetch(team + '/cdn-cgi/access/certs', {
     redirect: 'manual',
@@ -45,7 +51,7 @@ async function keys(team, refresh) {
   return doc.keys
 }
 
-export async function verifyOwner(request, env, { fetchKeys = keys, now = Date.now, maxTokenAgeSeconds } = {}) {
+export async function verifyOwner(request, env, { fetchKeys = fetchAccessKeys, now = Date.now, maxTokenAgeSeconds } = {}) {
   // Copying a JWT claim is not sufficient: all claims below are from a
   // token whose signature has been checked against the fixed Access issuer.
   try {
@@ -113,8 +119,9 @@ export async function signCommand(command, env) {
   return encode(new Uint8Array(signature))
 }
 
-// Thrown when the private signer refuses a fresh owner proof (for example an
-// Access token older than the signer's freshness window).
+// Thrown when the private signer refuses the owner proof itself (for example
+// an Access token older than the signer's freshness window). Any other signer
+// failure (disabled, misconfigured, clock skew, key fetch) stays a 503.
 export class SignerRefused extends Error {
   constructor() {
     super('command signer refused the owner proof')
@@ -138,10 +145,10 @@ export async function signRegistryCommand(proposal, env, request) {
   const origin = request.headers.get('origin')
   if (!jwt || jwt.length > 16_384 || !origin || origin.length > 256) throw new Error('owner proof required')
   const signature = await env.COMMAND_SIGNER.sign(proposal, { jwt, origin })
-  // The private signer answers null when it refuses the owner proof. Its
-  // only check the Registry has not already made is Access token freshness,
-  // so tell the caller to sign in again instead of reporting an outage.
-  if (signature === null) throw new SignerRefused()
+  // The private signer answers {refused: 'owner_reauth'} only when the
+  // Access proof itself is rejected (stale, wrong owner, bad signature): the
+  // owner must sign in again. null or anything else is a signer failure.
+  if (signature?.refused === OWNER_REAUTH) throw new SignerRefused()
   if (typeof signature !== 'string' || signature.length !== 86 ||
       bytes(signature).length !== 64 || encode(bytes(signature)) !== signature) {
     throw new Error('command signer refused')
