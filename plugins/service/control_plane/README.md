@@ -23,6 +23,8 @@ the plugin contacts Cloudflare, R2 or a KMS or writes the Wick database; the
 other pieces stay library code until their gates in `contracts/rollout.md`
 are met. The same binary runs the CLI preview: `control_plane preview -db …`.
 
+Linux devices can also use the opt-in [native pairing and heartbeat commands](NATIVE_PAIRING.md). These are standalone commands, not enabled by service startup.
+
 ## Cloudflare side: one command
 
 ```sh

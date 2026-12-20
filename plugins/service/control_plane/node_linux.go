@@ -1,0 +1,454 @@
+//go:build linux && !android
+
+package main
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/hkdf"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "github.com/glebarez/go-sqlite"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
+	"golang.org/x/sys/unix"
+	"golang.org/x/term"
+)
+
+const (
+	deviceFile   = "identity.json"
+	sessionFile  = "enrollment.json"
+	attemptFile  = "enrollment-attempt"
+	sequenceFile = "heartbeat.sqlite"
+)
+
+type nodeOptions struct {
+	state, credential, origin, workspace, version string
+	interval                                      time.Duration
+}
+
+type nodePinned struct {
+	Origin    string `json:"origin"`
+	Workspace string `json:"workspace"`
+	Platform  string `json:"platform"`
+}
+
+type protectedDevice struct {
+	Pinned     nodePinned `json:"pinned"`
+	Ciphertext []byte     `json:"ciphertext"`
+}
+
+type protectedEnrollment struct {
+	NodeID   string `json:"node_id"`
+	Envelope []byte `json:"envelope"`
+}
+
+type nodeKeyMaterial struct {
+	device, session []byte
+}
+
+func (k nodeKeyMaterial) clear() {
+	clear(k.device)
+	clear(k.session)
+}
+
+func runNodeCLI(args []string) int {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, unix.SIGTERM)
+	defer cancel()
+	reader := func() ([]byte, error) {
+		fd := int(os.Stdin.Fd())
+		if !term.IsTerminal(fd) {
+			return nil, errors.New("enter the one-time ticket in a local terminal")
+		}
+		fmt.Fprint(os.Stderr, "One-time pairing ticket (hidden): ")
+		ticket, err := term.ReadPassword(fd)
+		fmt.Fprintln(os.Stderr)
+		return ticket, err
+	}
+	if err := runNode(ctx, args, os.Stdout, reader, nil); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func runNode(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool) error {
+	if len(args) == 0 {
+		return errors.New("usage: control_plane node prepare|fingerprint|enroll|heartbeat [options]")
+	}
+	op := args[0]
+	var o nodeOptions
+	f := flag.NewFlagSet(op, flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	f.StringVar(&o.state, "state", "", "existing private persistent state directory")
+	f.StringVar(&o.credential, "credential", "", "protected file containing a dedicated 32-byte credential")
+	switch op {
+	case "prepare":
+		f.StringVar(&o.origin, "origin", "", "trusted HTTPS device origin")
+		f.StringVar(&o.workspace, "workspace", "", "trusted workspace")
+	case "fingerprint", "enroll":
+	case "heartbeat":
+		f.StringVar(&o.version, "version", "", "actual Wick build version to report")
+		f.DurationVar(&o.interval, "interval", 0, "optional heartbeat interval (at least 30 seconds)")
+	default:
+		return errors.New("invalid device operation")
+	}
+	if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 || o.interval < 0 ||
+		o.interval > 0 && o.interval < 30*time.Second || op == "heartbeat" && strings.TrimSpace(o.version) == "" {
+		return errors.New("invalid device options")
+	}
+	dir, lock, err := nodeState(o.state)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	defer lock.Close()
+	keys, err := nodeKeys(o.credential, o.state)
+	if err != nil {
+		return err
+	}
+	defer keys.clear()
+	if op == "prepare" {
+		return prepareNode(o, keys, dir, out, roots)
+	}
+	meta, device, err := loadNode(o.state, keys)
+	if err != nil {
+		return err
+	}
+	if op == "fingerprint" {
+		return printNodeFingerprint(out, &device.PublicKey)
+	}
+	client, err := nodeclient.New(meta.Origin, meta.Workspace, roots, device)
+	if err != nil {
+		return errors.New("saved device configuration invalid")
+	}
+	if op == "enroll" {
+		return enrollNode(ctx, o, meta, client, keys, dir, out, readTicket)
+	}
+
+	var enrolled protectedEnrollment
+	if err := nodeReadJSON(filepath.Join(o.state, sessionFile), &enrolled); err != nil {
+		return errors.New("no protected enrollment; check device state or revoke and re-enroll")
+	}
+	db, seq, err := nodeSequences(ctx, o.state, false)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	session, err := client.ResumeSession(keys.session, enrolled.Envelope, nodeclient.SessionIdentity{
+		NodeID: enrolled.NodeID, Platform: meta.Platform, Device: &device.PublicKey,
+	}, seq)
+	if err != nil {
+		return errors.New("protected enrollment unavailable; revoke and re-enroll if key material was lost")
+	}
+	for {
+		node, err := session.Heartbeat(ctx, o.version)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err != nil {
+			return errors.New("heartbeat failed; verify device status before retrying")
+		}
+		if _, err = fmt.Fprintf(out, "Heartbeat verified for %s\n", node.ID); err != nil {
+			return errors.New("cannot report heartbeat")
+		}
+		if o.interval == 0 {
+			return nil
+		}
+		timer := time.NewTimer(o.interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-timer.C:
+		}
+	}
+}
+
+func canonicalNodePath(path string) bool {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" {
+		return false
+	}
+	actual, err := filepath.EvalSymlinks(path)
+	return err == nil && actual == path
+}
+
+func nodeState(path string) (*os.File, *os.File, error) {
+	unavailable := errors.New("device state requires an existing, owned 0700 persistent directory with no symlinks")
+	if !canonicalNodePath(path) {
+		return nil, nil, unavailable
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, nil, unavailable
+	}
+	dir := os.NewFile(uintptr(fd), path)
+	var st unix.Stat_t
+	var fs unix.Statfs_t
+	if unix.Fstat(fd, &st) != nil || st.Uid != uint32(os.Geteuid()) || st.Mode&0777 != 0700 ||
+		unix.Fstatfs(fd, &fs) != nil || fs.Type == unix.TMPFS_MAGIC || fs.Type == unix.RAMFS_MAGIC {
+		dir.Close()
+		return nil, nil, unavailable
+	}
+	lfd, err := unix.Openat(fd, ".lock", unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
+	if err != nil {
+		dir.Close()
+		return nil, nil, unavailable
+	}
+	lock := os.NewFile(uintptr(lfd), ".lock")
+	if unix.Fstat(lfd, &st) != nil || !nodePrivateFile(st) || unix.Flock(lfd, unix.LOCK_EX|unix.LOCK_NB) != nil {
+		lock.Close()
+		dir.Close()
+		return nil, nil, errors.New("device state is locked or invalid")
+	}
+	return dir, lock, nil
+}
+
+func nodePrivateFile(st unix.Stat_t) bool {
+	return st.Mode&unix.S_IFMT == unix.S_IFREG && st.Uid == uint32(os.Geteuid()) &&
+		st.Mode&0777&^0600 == 0 && st.Nlink == 1
+}
+
+func nodeRead(path string, limit int64) ([]byte, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || !nodePrivateFile(st) || st.Size > limit {
+		return nil, errors.New("unprotected or oversized device file")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(raw)) > limit {
+		clear(raw)
+		return nil, errors.New("cannot read protected device file")
+	}
+	return raw, nil
+}
+
+func nodeReadJSON(path string, target any) error {
+	raw, err := nodeRead(path, 4096)
+	if err != nil {
+		return err
+	}
+	defer clear(raw)
+	return json.Unmarshal(raw, target)
+}
+
+func nodeKeys(path, state string) (nodeKeyMaterial, error) {
+	required := errors.New("provision an owned 32-byte credential file with no symlinks or group/world access outside device state")
+	if !canonicalNodePath(path) || strings.HasPrefix(path, state+string(os.PathSeparator)) {
+		return nodeKeyMaterial{}, required
+	}
+	raw, err := nodeRead(path, 32)
+	defer clear(raw)
+	if err != nil || len(raw) != 32 {
+		return nodeKeyMaterial{}, required
+	}
+	id, err := hkdf.Key(sha256.New, raw, nil, "wick-control-plane:local-device-key:v1", 32)
+	if err != nil {
+		return nodeKeyMaterial{}, required
+	}
+	token, err := hkdf.Key(sha256.New, raw, nil, "wick-control-plane:local-session-key:v1", 32)
+	if err != nil {
+		clear(id)
+		return nodeKeyMaterial{}, required
+	}
+	return nodeKeyMaterial{id, token}, nil
+}
+
+func deviceCipher(key []byte) (cipher.AEAD, error) {
+	b, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCMWithRandomNonce(b)
+}
+
+func deviceAAD(m nodePinned) []byte {
+	raw, _ := json.Marshal(m)
+	return append([]byte("wick-control-plane:local-device-state:v1\x00"), raw...)
+}
+
+func prepareNode(o nodeOptions, keys nodeKeyMaterial, dir *os.File, out io.Writer, roots *x509.CertPool) error {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return errors.New("cannot generate local device key")
+	}
+	meta := nodePinned{o.origin, o.workspace, "linux"}
+	if _, err := nodeclient.New(meta.Origin, meta.Workspace, roots, key); err != nil {
+		return errors.New("configure a trusted HTTPS device origin and workspace")
+	}
+	aead, err := deviceCipher(keys.device)
+	if err != nil {
+		return errors.New("cannot protect local device key")
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	defer clear(der)
+	if err != nil {
+		return errors.New("cannot encode local device key")
+	}
+	body, _ := json.Marshal(protectedDevice{meta, aead.Seal(nil, nil, der, deviceAAD(meta))})
+	if err := nodePublish(dir, deviceFile, body); err != nil {
+		return errors.New("cannot create identity; device state may already exist")
+	}
+	return printNodeFingerprint(out, &key.PublicKey)
+}
+
+func printNodeFingerprint(out io.Writer, key *ecdsa.PublicKey) error {
+	fingerprint, err := nodeclient.Fingerprint(key)
+	if err != nil {
+		return errors.New("cannot derive device fingerprint")
+	}
+	if _, err = fmt.Fprintln(out, fingerprint); err != nil {
+		return errors.New("cannot report public fingerprint")
+	}
+	return nil
+}
+
+func loadNode(path string, keys nodeKeyMaterial) (nodePinned, *ecdsa.PrivateKey, error) {
+	unavailable := errors.New("cannot open protected device identity")
+	var saved protectedDevice
+	if nodeReadJSON(filepath.Join(path, deviceFile), &saved) != nil || saved.Pinned.Platform != "linux" {
+		return nodePinned{}, nil, unavailable
+	}
+	aead, err := deviceCipher(keys.device)
+	if err != nil {
+		return nodePinned{}, nil, unavailable
+	}
+	der, err := aead.Open(nil, nil, saved.Ciphertext, deviceAAD(saved.Pinned))
+	defer clear(der)
+	if err != nil {
+		return nodePinned{}, nil, unavailable
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(der)
+	key, ok := parsed.(*ecdsa.PrivateKey)
+	if err != nil || !ok || key.Curve != elliptic.P256() {
+		return nodePinned{}, nil, unavailable
+	}
+	return saved.Pinned, key, nil
+}
+
+func nodePublish(dir *os.File, name string, contents []byte) error {
+	f, err := os.CreateTemp(dir.Name(), ".pending-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, w := f.Write(contents)
+	s := f.Sync()
+	c := f.Close()
+	if err := errors.Join(w, s, c); err != nil {
+		return err
+	}
+	if err := os.Link(f.Name(), filepath.Join(dir.Name(), name)); err != nil {
+		return err
+	}
+	if err := os.Remove(f.Name()); err != nil {
+		return err
+	}
+	return dir.Sync()
+}
+
+func nodeSequences(ctx context.Context, path string, create bool) (*sql.DB, *nodeclient.SQLiteSequences, error) {
+	name := filepath.Join(path, sequenceFile)
+	bad := errors.New("persistent heartbeat counter unavailable; never recreate a lost counter for an existing enrollment")
+	flag := unix.O_RDONLY
+	if create {
+		flag = unix.O_WRONLY | unix.O_CREAT | unix.O_EXCL
+	}
+	fd, err := unix.Open(name, flag|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, nil, bad
+	}
+	var st unix.Stat_t
+	statErr := unix.Fstat(fd, &st)
+	closeErr := unix.Close(fd)
+	if statErr != nil || closeErr != nil || !nodePrivateFile(st) {
+		return nil, nil, bad
+	}
+	u := url.URL{Scheme: "file", Path: name, RawQuery: "mode=rw&_pragma=synchronous(FULL)&_pragma=journal_mode(DELETE)&_pragma=trusted_schema(0)"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return nil, nil, bad
+	}
+	db.SetMaxOpenConns(1)
+	if !create {
+		var n int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM main.sqlite_schema WHERE name='wick_cp_node_sequence' AND type='table'").Scan(&n); err != nil || n != 1 {
+			db.Close()
+			return nil, nil, bad
+		}
+	}
+	seq, err := nodeclient.NewSQLiteSequences(ctx, db)
+	if err != nil {
+		db.Close()
+		return nil, nil, bad
+	}
+	return db, seq, nil
+}
+
+func enrollNode(ctx context.Context, o nodeOptions, meta nodePinned, client *nodeclient.Client, keys nodeKeyMaterial,
+	dir *os.File, out io.Writer, readTicket func() ([]byte, error)) error {
+	const recovery = "verify the owner registry and revoke the device if present before preparing fresh local state"
+	if _, err := os.Lstat(filepath.Join(o.state, attemptFile)); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("enrollment was already attempted; " + recovery)
+	}
+	if _, err := os.Lstat(filepath.Join(o.state, sessionFile)); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("an enrollment already exists; " + recovery)
+	}
+	ticket, err := readTicket()
+	defer clear(ticket)
+	decoded, decodeErr := base64.RawURLEncoding.Strict().DecodeString(string(ticket))
+	defer clear(decoded)
+	if err != nil || decodeErr != nil || len(ticket) != 43 || len(decoded) != 32 {
+		return errors.New("a valid one-time ticket is required")
+	}
+	if err := nodePublish(dir, attemptFile, []byte("attempted\n")); err != nil {
+		return errors.New("cannot record enrollment attempt; " + recovery)
+	}
+	db, seq, err := nodeSequences(ctx, o.state, true)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	session, node, err := client.EnrollWithDeviceProof(ctx, string(ticket), meta.Platform, seq)
+	if err != nil {
+		return errors.New("enrollment not confirmed; " + recovery)
+	}
+	if err := seq.Initialize(ctx, meta.Workspace, node.ID); err != nil {
+		return errors.New("cannot persist enrollment counter; " + recovery)
+	}
+	blob, err := session.SealSession(keys.session)
+	if err != nil {
+		return errors.New("cannot protect enrollment; " + recovery)
+	}
+	body, _ := json.Marshal(protectedEnrollment{NodeID: node.ID, Envelope: blob})
+	if err := nodePublish(dir, sessionFile, body); err != nil {
+		return errors.New("cannot commit enrollment; " + recovery)
+	}
+	_, err = fmt.Fprintf(out, "Enrolled %s; run heartbeat to verify liveness.\n", node.ID)
+	if err != nil {
+		return errors.New("cannot report enrollment; " + recovery)
+	}
+	return nil
+}
