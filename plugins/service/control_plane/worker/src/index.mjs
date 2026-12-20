@@ -317,13 +317,21 @@ async function nodeRequest(store, id, op, request, env, now) {
   })
 }
 
+// DASHBOARD_MODE: "manage" (default) or "readonly". Readonly refuses every
+// owner write here, server-side; the dashboard only mirrors it. Any other
+// value is a configuration error and fails closed.
+export function dashboardMode(env) {
+  const mode = env.DASHBOARD_MODE ?? 'manage'
+  return mode === 'manage' || mode === 'readonly' ? mode : null
+}
+
 export async function handle(request, env, store, options = {}) {
   const now = options.now ?? Date.now
   const owner = options.owner ?? verifyOwner
   const sign = options.sign ?? signRegistryCommand
   try {
     const path = new URL(request.url).pathname
-    assert(identifier(env.WORKSPACE_ID) && proofModeValid(env), 503, 'workspace_not_configured')
+    assert(identifier(env.WORKSPACE_ID) && proofModeValid(env) && dashboardMode(env), 503, 'workspace_not_configured')
     const route = nodePath.exec(path)
     if (request.method === 'POST' && path === '/v1/enroll') return await enroll(store, request, env, now)
     if (request.method === 'POST' && route && nodeOperations.has(route[2])) {
@@ -334,7 +342,7 @@ export async function handle(request, env, store, options = {}) {
     if (request.method === 'GET' && path === '/v1/nodes') {
       const nodes = store.atomic(activeNodes).map(publicNode)
       const pendingRevocations = pendingRevocationCount(store)
-      return reply({ nodes, ...(pendingRevocations ? {pendingRevocations} : {}) })
+      return reply({ nodes, mode: dashboardMode(env), ...(pendingRevocations ? {pendingRevocations} : {}) })
     }
     const revocation = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/revocation$/.exec(path)
     if (request.method === 'GET' && revocation) {
@@ -350,6 +358,7 @@ export async function handle(request, env, store, options = {}) {
     }
     if (request.method === 'POST') {
       assert(sameOriginMutation(request, env), 403, 'origin_required')
+      assert(dashboardMode(env) === 'manage', 403, 'read_only')
       if (path === '/v1/pairings') return await createPairing(store, request, now)
       if (route?.[2] === 'commands') return await createCommand(store, route[1], request, env, now, sign)
       if (route?.[2] === 'revoke') {

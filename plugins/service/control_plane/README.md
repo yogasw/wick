@@ -37,7 +37,8 @@ command signer (holds the signing key) and the KMS. Merging the signer or KMS
 into the management Worker would put their keys in the internet-facing
 Worker. `deploy.sh` wires the service bindings, sets the variables from
 `deploy.env`, checks the signer secret before management goes out and stops
-at the first problem. Snapshot revocation (`SNAPSHOT_REVOKER`) is not wired
+at the first problem. `DASHBOARD_MODE=readonly` in `deploy.env` makes the
+owner view read-only, enforced by the Worker. Snapshot revocation (`SNAPSHOT_REVOKER`) is not wired
 yet, so a revoke shows the snapshot step as pending.
 
 ## Dataset preview

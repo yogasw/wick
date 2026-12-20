@@ -22,6 +22,9 @@
   let events = $state([]);
   let controller;
   let updatedAt = $state(null);
+  // Mirrors the Worker's DASHBOARD_MODE; the Worker refuses writes itself.
+  let mode = $state('manage');
+  let canWrite = $derived(mode === 'manage');
   let now = $state(Date.now());
   let online = $state(typeof navigator === 'undefined' ? true : navigator.onLine !== false);
   let summary = $derived(summarizeNodes(nodes, now));
@@ -40,6 +43,7 @@
   let pairValid = $derived(pairingLabel(pairLabel) && pairingFingerprint(pairFingerprint.trim()));
   const pairMessages = {
     access_required: 'Pairing ditolak. Periksa sesi Cloudflare Access dan konfigurasi origin.',
+    read_only: 'Dashboard sedang mode baca saja. Pairing dinonaktifkan oleh konfigurasi.',
     registry_limit: 'Terlalu banyak kode pairing aktif. Tunggu kode lama kedaluwarsa (5 menit), lalu coba lagi.',
     invalid_request: 'Registry menolak label atau sidik jari. Periksa lagi nilai dari perangkat.',
     invalid_pairing: 'Label wajib diisi (maks. 80 karakter) dan sidik jari harus 43 karakter dari perangkat.',
@@ -77,7 +81,7 @@
 
   async function submitPairing(event) {
     event.preventDefault();
-    if (pairPending || !online) return;
+    if (!canWrite || pairPending || !online) return;
     const label = pairLabel.trim();
     const fingerprint = pairFingerprint.trim();
     pairError = '';
@@ -138,6 +142,7 @@
       nodes = result.nodes;
       pendingRevocations = result.pendingRevocations ?? 0;
       events = result.events;
+      mode = result.mode;
       updatedAt = Date.now();
       state = 'ready';
     } catch (error) {
@@ -146,7 +151,7 @@
   }
 
   async function openRevoke(node, retry = false) {
-    if (revokePending || state !== 'ready' || (!retry && node.revokedAt !== null)) return;
+    if (!canWrite || revokePending || state !== 'ready' || (!retry && node.revokedAt !== null)) return;
     revokeTarget = node;
     confirmId = '';
     actionResult = null;
@@ -177,7 +182,7 @@
   async function submitRevoke(event) {
     event.preventDefault();
     const target = revokeTarget;
-    if (revokePending || !target || confirmId !== target.id) return;
+    if (!canWrite || revokePending || !target || confirmId !== target.id) return;
     revokePending = true;
     const active = new AbortController();
     mutationController = active;
@@ -189,7 +194,9 @@
       if (active !== mutationController) return;
       actionResult = {
         error: true,
-        text: error?.code === 'access_required'
+        text: error?.code === 'read_only'
+          ? 'Dashboard sedang mode baca saja. Pencabutan dinonaktifkan oleh konfigurasi.'
+          : error?.code === 'access_required'
           ? 'Pencabutan ditolak. Periksa sesi Cloudflare Access dan konfigurasi origin.'
           : error?.code === 'node_unavailable'
             ? 'Node tidak ditemukan. Periksa daftar terbaru.'
@@ -251,12 +258,12 @@
   <aside class="sidebar">
     <a class="brand" href="#main-owner"><span class="mark" aria-hidden="true">W</span><span>Wick <small>Control Plane</small></span></a>
     <nav aria-label="Navigasi registry">
-      <a href="#owner-nodes">Node</a><a href="#owner-pairing">Pasangkan perangkat</a><a href="#owner-audit">Audit &amp; keamanan</a>
+      <a href="#owner-nodes">Node</a>{#if canWrite}<a href="#owner-pairing">Pasangkan perangkat</a>{/if}<a href="#owner-audit">Audit &amp; keamanan</a>
     </nav>
-    <footer><span class="signal" class:off={!online} aria-hidden="true"></span>{online ? 'Terhubung' : 'Offline'} · Akses pemilik</footer>
+    <footer><span class="signal" class:off={!online} aria-hidden="true"></span>{online ? 'Terhubung' : 'Offline'} · {canWrite ? 'Akses pemilik' : 'Baca saja'}</footer>
   </aside>
-  <nav class="mobile-nav owner-mobile-nav three" aria-label="Navigasi registry (seluler)">
-    <a href="#owner-nodes">Node</a><a href="#owner-pairing">Pasangkan</a><a href="#owner-audit">Audit</a>
+  <nav class="mobile-nav owner-mobile-nav" class:three={canWrite} aria-label="Navigasi registry (seluler)">
+    <a href="#owner-nodes">Node</a>{#if canWrite}<a href="#owner-pairing">Pasangkan</a>{/if}<a href="#owner-audit">Audit</a>
   </nav>
 
   <main id="main-owner" tabindex="-1">
@@ -267,8 +274,8 @@
       </label>
     </div>
     <div class="banner">
-      <strong>Akses pemilik</strong>
-      <span>Perangkat baru dapat dipasangkan dan akses node dapat dicabut setelah konfirmasi. Persetujuan perintah dan backup belum terhubung ke dashboard ini.</span>
+      <strong>{canWrite ? 'Akses pemilik' : 'Baca saja'}</strong>
+      <span>{canWrite ? 'Perangkat baru dapat dipasangkan dan akses node dapat dicabut setelah konfirmasi. Persetujuan perintah dan backup belum terhubung ke dashboard ini.' : 'Mode baca saja diatur di konfigurasi Worker (DASHBOARD_MODE). Pairing dan pencabutan dinonaktifkan.'}</span>
     </div>
     <div class="heading">
       <p class="eyebrow">CONTROL PLANE</p>
@@ -288,7 +295,7 @@
     {/if}
     {#if actionResult}
       <p class="callout" class:warning={actionResult.error} role={actionResult.error ? 'alert' : 'status'}>{actionResult.text}</p>
-      {#if actionResult.retryNode}
+      {#if canWrite && actionResult.retryNode}
         <button type="button" onclick={() => openRevoke(actionResult.retryNode, true)}>Lanjutkan pencabutan</button>
       {/if}
     {/if}
@@ -325,16 +332,17 @@
               <details class="node-identifiers"><summary>Identitas node</summary>
                 <dl><dt>ID</dt><dd><code>{node.id}</code></dd><dt>Sidik jari terdaftar</dt><dd><code>{node.fingerprint}</code></dd></dl>
               </details>
-              {#if node.revokedAt === null}
+              {#if canWrite && node.revokedAt === null}
                 <button class="revoke-button" disabled={revokePending} onclick={() => openRevoke(node)}>Cabut akses <span class="sr-only">{node.label}</span></button>
               {/if}
             </article>
           {/each}
         </div>
-      {:else if state === 'ready'}<div class="card empty"><p>Belum ada node terdaftar.</p><a href="#owner-pairing">Pasangkan perangkat pertama</a></div>
+      {:else if state === 'ready'}<div class="card empty"><p>Belum ada node terdaftar.</p>{#if canWrite}<a href="#owner-pairing">Pasangkan perangkat pertama</a>{/if}</div>
       {/if}
     </section>
     
+    {#if canWrite}
       <section id="owner-pairing" class="section" aria-labelledby="pairing-title">
         <h2 id="pairing-title">Pasangkan perangkat</h2>
         <div class="card pairing">
@@ -376,6 +384,7 @@
           {#if pairError}<p class="callout warning" role="alert">{pairError}</p>{/if}
         </div>
       </section>
+    {/if}
     
     <section id="owner-audit" class="section" aria-busy={state === 'loading'}>
       <h2>Audit &amp; keamanan</h2>

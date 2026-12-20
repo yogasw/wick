@@ -50,7 +50,7 @@ test("legacy revocations are archived and no longer occupy active list slots", a
   const env = {WORKSPACE_ID:"lab"};
   const opts = {owner:async()=>"owner"};
   const response = await handle(new Request("https://fixture.example/v1/nodes"),env,store,opts);
-  assert.deepEqual(await response.json(),{nodes:[]});
+  assert.deepEqual(await response.json(),{nodes:[],mode:"manage"});
   assert.equal(store.list("revoked-node:").length,200);
   assert.equal(store.list("node:").length,0);
   assert.equal((await revoke(store,env,"owner","legacy-0",20)).status,503);

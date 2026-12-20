@@ -95,6 +95,14 @@ export async function requestJSON(path, signal, request, write = false, body = {
   } catch {
     throw new OwnerReadError('unavailable');
   }
+  if (write && response.status === 403 &&
+      response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json') {
+    // The Worker refuses owner writes while DASHBOARD_MODE is readonly.
+    let body = null;
+    try { body = await parseResponse(response, signal); } catch { /* fall through */ }
+    if (body?.error === 'read_only') throw new OwnerReadError('read_only');
+    throw new OwnerReadError('access_required');
+  }
   if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400) ||
       response.status === 401 || response.status === 403) {
     throw new OwnerReadError('access_required');
@@ -148,7 +156,10 @@ export async function loadOwnerOverview({ signal, request = fetch } = {}) {
   if (new Set(nodes.map(({ id }) => id)).size !== nodes.length) {
     throw new OwnerReadError('invalid_response');
   }
-  return { nodes, events, ...(pending ? {pendingRevocations:pending} : {}) };
+  // Older Workers send no mode; the Worker enforces it either way.
+  const mode = overview.mode ?? 'manage';
+  if (mode !== 'manage' && mode !== 'readonly') throw new OwnerReadError('invalid_response');
+  return { nodes, events, mode, ...(pending ? {pendingRevocations:pending} : {}) };
 }
 
 export async function revokeOwnerNode(nodeId, { signal, request = fetch } = {}) {

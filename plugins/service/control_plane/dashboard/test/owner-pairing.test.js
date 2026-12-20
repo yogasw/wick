@@ -54,3 +54,9 @@ test('pairing maps denials and limits and rejects odd tickets', async () => {
     }), { code });
   }
 });
+
+test('a readonly Worker refusal is reported as read_only, other 403s as access_required', async () => {
+  const pair = (response) => createOwnerPairing({ label: 'Laptop A', fingerprint: fp }, { now, request: async () => response });
+  await assert.rejects(pair(Response.json({ error: 'read_only' }, { status: 403 })), { code: 'read_only' });
+  await assert.rejects(pair(Response.json({ error: 'origin_required' }, { status: 403 })), { code: 'access_required' });
+});

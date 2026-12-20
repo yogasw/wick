@@ -128,3 +128,11 @@ test('pending fences and exact readback never imply complete revocation', async 
   await assert.rejects(revokeOwnerNode(node.id,{request:async()=>Response.json(
     {node:archived,propagation:'complete',pending:[]},{status:503})}),{code:'unavailable'});
 });
+
+test('reads the Worker mode and refuses unknown values', async () => {
+  const run = (overview) => loadOwnerOverview({ request: async (path) =>
+    path === '/v1/nodes' ? Response.json(overview) : Response.json({ events: [] }) });
+  assert.equal((await run({ nodes: [] })).mode, 'manage');
+  assert.equal((await run({ nodes: [], mode: 'readonly' })).mode, 'readonly');
+  await assert.rejects(run({ nodes: [], mode: 'admin' }), { code: 'invalid_response' });
+});

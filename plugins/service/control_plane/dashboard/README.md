@@ -33,6 +33,14 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
 
 Command approval and backup are not connected to this UI yet.
 
+## Read-only mode
+
+`DASHBOARD_MODE` on the management Worker (`deploy.env`, default `manage`)
+switches the owner to read-only: the Worker answers every owner write
+(pairing, revoke, commands) with `403 read_only`, and `GET /v1/nodes` reports
+the mode so the dashboard hides those controls and shows "Baca saja". Device
+routes are not affected. Any other value fails closed with 503.
+
 ## Security model
 
 - Cloudflare Access (owner application, MFA) protects the dashboard hostname.

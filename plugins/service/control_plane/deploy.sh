@@ -49,6 +49,8 @@ host_re='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$'
 [[ ${ACCESS_TEAM_URL:-} =~ ^https://[a-z0-9-]+\.cloudflareaccess\.com$ ]] || fail "ACCESS_TEAM_URL must be https://<team>.cloudflareaccess.com"
 [[ -n ${ACCESS_AUDIENCE:-} ]] || fail "ACCESS_AUDIENCE is empty (Access application AUD tag)"
 [[ -n ${ACCESS_OWNER_SUB:-} ]] || fail "ACCESS_OWNER_SUB is empty (owner identity sub, not an email)"
+DASHBOARD_MODE=${DASHBOARD_MODE:-manage}
+[[ $DASHBOARD_MODE == manage || $DASHBOARD_MODE == readonly ]] || fail "DASHBOARD_MODE must be manage or readonly"
 origin="https://$DASHBOARD_HOST"
 
 if (( ! dry )); then
@@ -120,12 +122,12 @@ entrypoint = "PrivateCommandSigner"
 binding = "KMS_REVOKER"
 service = "wick-control-plane-kms"
 entrypoint = "ManagementNodeRevoker"'
-deploy "$management" "${access_vars[@]}"
+deploy "$management" "${access_vars[@]}" "DASHBOARD_MODE:$DASHBOARD_MODE"
 
 if (( dry )); then
   step "dry run OK: nothing was uploaded (bundles in .deploy-out/)"
 else
   step "done"
-  echo "Owner dashboard: $origin (behind Cloudflare Access)"
+  echo "Owner dashboard: $origin (behind Cloudflare Access, mode: $DASHBOARD_MODE)"
   echo "Device endpoint: https://$MACHINE_HOST (no Access; pairing and node tokens)"
 fi

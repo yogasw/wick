@@ -66,6 +66,7 @@ async function testFixture(config = {NODE_REQUEST_AUTH:"legacy"}) {
     return call('/v1/enroll', { ticket, fingerprint: fp, platform: 'linux', publicKey, proof, ...override })
   }
   return { owner, call, createPair, enroll, keys, deviceKeys, env, storage, options,
+    storeRef: () => store,
     restart: () => { store = new SQLiteStore(storage) }, advance: (ms) => { now += ms } }
 }
 
@@ -344,4 +345,38 @@ test('a legacy key alone does not enable queue admission or emit a command event
   for (const field of ['ownerIntent', 'approval', 'authorizedToExecute']) {
     assert.ok(!Object.hasOwn(command, field))
   }
+})
+
+test('DASHBOARD_MODE readonly refuses every owner write but keeps reads and devices working', async () => {
+  const manage = await testFixture()
+  const { ticket } = await manage.createPair()
+  assert.equal((await manage.enroll(ticket)).status, 201)
+  const listed = await (await manage.owner('/v1/nodes')).json()
+  assert.equal(listed.mode, 'manage')
+  const node = listed.nodes[0]
+
+  // Same registry, switched to readonly by configuration only.
+  const ro = { ...manage, env: { ...manage.env, DASHBOARD_MODE: 'readonly' } }
+  const call = (path, body, headers = {}) => handle(request(path, body, { 'x-fixture-owner': 'owner', origin, ...headers }),
+    ro.env, manage.storeRef(), manage.options)
+  const read = await call('/v1/nodes')
+  assert.equal(read.status, 200)
+  assert.equal((await read.json()).mode, 'readonly')
+  assert.equal((await call('/v1/audit')).status, 200)
+  for (const [path, body] of [
+    ['/v1/pairings', { label: 'blocked', fingerprint: token() }],
+    ['/v1/nodes/' + node.id + '/revoke', {}],
+    ['/v1/nodes/' + node.id + '/commands', { kind: 'connector.pause', connectorId: 'demo', revision: null }],
+  ]) {
+    const res = await call(path, body)
+    assert.equal(res.status, 403, path)
+    assert.deepEqual(await res.json(), { error: 'read_only' }, path)
+  }
+  const after = await (await call('/v1/nodes')).json()
+  assert.equal(after.nodes[0].revokedAt, null)
+
+  // An unknown mode is a configuration error and fails closed, reads included.
+  const bad = await handle(request('/v1/nodes', undefined, { 'x-fixture-owner': 'owner', origin }),
+    { ...manage.env, DASHBOARD_MODE: 'admin' }, manage.storeRef(), manage.options)
+  assert.equal(bad.status, 503)
 })
