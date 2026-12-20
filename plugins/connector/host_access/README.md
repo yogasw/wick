@@ -65,6 +65,41 @@ mutations and terminal operations are destructive-marked so they start
 disabled; enable only the necessary operations. There is deliberately no
 MCP policy-write operation.
 
+## Local disk recovery (Linux)
+
+A Wick error such as `create run: database or disk is full (13)` can
+happen **before** Wick starts any connector operation. The error alone
+does not establish that the host filesystem is full. Use an existing
+SSH login or the VPS console to check space and inodes. This helper is
+not an MCP operation, does not use Wick or SQLite, and adds no remote
+endpoint. Stage a reviewed copy on the host before an outage.
+
+```sh
+bash plugins/connector/host_access/disk-recovery.sh status
+bash plugins/connector/host_access/disk-recovery.sh clean-go-build-cache
+```
+
+The second command only previews the target. If the default Go build
+cache is the intended target and no build is running, rerun it with
+`--apply` as the account that owns the cache. It cleans only the standard
+`~/.cache/go-build` and ignores custom cache locations. It never cleans
+module downloads, source checkouts, databases, credentials, or backups.
+Future builds may need to recompile. If space and inodes look healthy,
+diagnose SQLite separately instead of deleting files.
+
+For an explicitly started local deploy, the wrapper can print disk
+status **Before run** and **After run** (including normal deploy
+failures) without changing the exit code or cleaning anything:
+
+```sh
+bash plugins/connector/host_access/disk-recovery.sh run-deploy \
+  /path/to/executable-deploy-wrapper --ref develop --low-resource
+```
+
+Use only a trusted executable. The deploy script's own
+`--before-build` / `--after-build` hooks and resource limits are
+unchanged. **After run** is not guaranteed if the wrapper is killed.
+
 ## Development
 
 From repository root:
