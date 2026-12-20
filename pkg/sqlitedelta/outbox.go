@@ -142,7 +142,7 @@ func Register(ctx context.Context, tx *sql.Tx, scope Scope) error {
 // are complete projected row images or tombstones, never database dumps.
 // The insert and cursor allocation are atomic even if the caller handles an
 // error before rollback: SQLite executes the increment as a trigger.
-func Append(ctx context.Context, tx *sql.Tx, scope Scope, changes []Change) error {
+func Append(ctx context.Context, tx DataTableMutationTx, scope Scope, changes []Change) error {
 	s, err := scopeBytes(scope)
 	if err != nil {
 		return err

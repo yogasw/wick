@@ -24,7 +24,15 @@ type DataTableMutationTx interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-type dataTableMutationTx struct{ tx *sql.Tx }
+// DataTableSourceTx is the same transaction connection used by a co-located
+// source writer, such as GORM's transaction ConnPool. The caller owns commit
+// and MUST roll back the source transaction if capture returns an error.
+type DataTableSourceTx interface {
+	DataTableMutationTx
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+type dataTableMutationTx struct{ tx DataTableSourceTx }
 
 func (t dataTableMutationTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	return t.tx.ExecContext(ctx, query, args...)
@@ -46,7 +54,26 @@ type DataTableWriteAuthorizer func(context.Context, Scope, []int64) error
 // projection, or append rolls back the source and outbox together. It installs
 // no triggers on the Data Tables; only prior explicit outbox setup is supported.
 func CaptureDataTableTransaction(ctx context.Context, db *sql.DB, scope Scope, ids []int64, auth DataTableWriteAuthorizer, write func(context.Context, DataTableMutationTx) error) error {
-	if db == nil || auth == nil || write == nil || len(ids) == 0 || len(ids) > maxEvents {
+	if db == nil {
+		return ErrScope
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := CaptureDataTableInTransaction(ctx, tx, scope, ids, auth, write); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// CaptureDataTableInTransaction has the same scope and callback contract as
+// CaptureDataTableTransaction but never commits. The caller must execute
+// write on the very same transaction represented by tx and roll it back on
+// any error. It has no runtime activation or transport implications.
+func CaptureDataTableInTransaction(ctx context.Context, tx DataTableSourceTx, scope Scope, ids []int64, auth DataTableWriteAuthorizer, write func(context.Context, DataTableMutationTx) error) error {
+	if tx == nil || auth == nil || write == nil || len(ids) == 0 || len(ids) > maxEvents {
 		return ErrScope
 	}
 	scope.Columns = slices.Clone(scope.Columns)
@@ -69,11 +96,6 @@ func CaptureDataTableTransaction(ctx context.Context, db *sql.DB, scope Scope, i
 	if err := check(); err != nil {
 		return err
 	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	var registered int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM main.wick_cp_sqlitedelta_stream
  WHERE id=? AND scope=? AND baseline=?`, scope.Stream, s, scope.BaselineDigest).Scan(&registered); err != nil {
@@ -118,10 +140,10 @@ func CaptureDataTableTransaction(ctx context.Context, db *sql.DB, scope Scope, i
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
-func verifyDataTableSchema(ctx context.Context, tx *sql.Tx, s Scope) error {
+func verifyDataTableSchema(ctx context.Context, tx DataTableSourceTx, s Scope) error {
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_list WHERE "schema"='main' AND type='table'
  AND name COLLATE BINARY IN('wick_data_tables','wick_data_table_rows')`).Scan(&n); err != nil || n != 2 {
@@ -176,7 +198,7 @@ func verifyDataTableSchema(ctx context.Context, tx *sql.Tx, s Scope) error {
 	return nil
 }
 
-func dataTableImages(ctx context.Context, tx *sql.Tx, s Scope, ids []int64) (map[int64]map[string]int64, error) {
+func dataTableImages(ctx context.Context, tx DataTableSourceTx, s Scope, ids []int64) (map[int64]map[string]int64, error) {
 	images := make(map[int64]map[string]int64, len(ids))
 	colKinds := make(map[string]string, len(s.Columns))
 	for _, c := range s.Columns {
