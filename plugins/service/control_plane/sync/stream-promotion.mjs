@@ -1,5 +1,5 @@
 // Private v2 lab/provider seam. Returns evidence, not authority to publish.
-import {PROVIDER_STAGE_LIMIT,STREAM_FORMAT} from "./stream-multipart.mjs";
+import {streamCipherLimit,STREAM_FORMAT} from "./stream-multipart.mjs";
 
 const component=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
@@ -7,13 +7,13 @@ const digest=/^[a-f0-9]{64}$/u;
 const fail=()=>new Error("v2_promotion_not_authorized");
 const hex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,"0")).join("");
 
-function canonical(raw) {
+function canonical(raw, limit) {
   const {format,workspace,dataset,sender,receiver,snapshotId,keyId,keyEpoch,generation,expectedGeneration,plainBytes,cipherBytes,cipherSHA256,stageRef}=raw??{};
   if(format!==STREAM_FORMAT ||
     ![workspace,dataset,sender,receiver,snapshotId,keyId].every(v=>typeof v==="string"&&component.test(v)) ||
     ![keyEpoch,generation,plainBytes,cipherBytes].every(v=>Number.isSafeInteger(v)&&v>0) ||
     keyEpoch>0xffffffff || expectedGeneration!==generation-1 ||
-    cipherBytes<=plainBytes || cipherBytes>PROVIDER_STAGE_LIMIT ||
+    cipherBytes<=plainBytes || cipherBytes>limit ||
     cipherBytes>plainBytes+Math.floor(plainBytes/50)+1024 ||
     typeof cipherSHA256!=="string" || !digest.test(cipherSHA256) ||
     typeof stageRef!=="string") throw fail();
@@ -58,15 +58,16 @@ async function verifyReadback(dest, scope, newDigest, signal) {
 // destination retention; this module cannot prove actual retention or policy.
 export async function promoteV2({staging,dest,authorize,
     fixedLength = n=>new FixedLengthStream(n),
-    newDigest = ()=>new crypto.DigestStream("SHA-256"), signal}, requested) {
+    newDigest = ()=>new crypto.DigestStream("SHA-256"), signal, maxCipherBytes}, requested) {
   if(staging===dest || typeof staging?.get!=="function" || typeof dest?.get!=="function" ||
       typeof dest?.put!=="function" || typeof authorize!=="function") throw fail();
-  const s=Object.freeze(canonical(requested));
+  const limit=streamCipherLimit(maxCipherBytes);
+  const s=Object.freeze(canonical(requested,limit));
   const current=async()=>{
     signal?.throwIfAborted();
     const approved=await authorize(s);
     if(!approved || approved.immutableRef!==s.immutableRef ||
-       JSON.stringify(canonical(approved))!==JSON.stringify(s)) throw fail();
+       JSON.stringify(canonical(approved,limit))!==JSON.stringify(s)) throw fail();
   };
   await current();
   const source=await staging.get(s.stageRef);
