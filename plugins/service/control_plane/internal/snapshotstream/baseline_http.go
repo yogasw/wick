@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	baselineHTTPLimit     = 192 << 20
+	baselineHTTPLimit    = 192 << 20
 	baselineReceiptLimit = 8192
 	baselineHTTPTimeout  = 10 * time.Minute
 )
