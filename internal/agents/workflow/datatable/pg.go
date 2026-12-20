@@ -32,10 +32,7 @@ import (
 // PgService is the GORM-backed Service. Write-through, no in-memory
 // cache — every read hits Postgres so multi-instance deploys and
 // process restarts see the same state.
-type PgService struct {
-	db            *gorm.DB
-	sqliteCapture *sqliteUpdateCapturePilot
-}
+type PgService struct{ db *gorm.DB }
 
 // NewPg wires a Postgres-backed service. Caller is responsible for
 // running AutoMigrate on entity.DataTable + entity.DataTableRow.
@@ -147,9 +144,6 @@ func metaToSchema(m entity.DataTable) (Schema, error) {
 // CreateTable persists a new table's metadata. No DDL — rows live in
 // the shared wick_data_table_rows table.
 func (s *PgService) CreateTable(sc Schema) error {
-	if err := s.disallowPilotMutation(sc.Slug); err != nil {
-		return err
-	}
 	if err := parse.ValidateID(sc.Slug); err != nil {
 		return err
 	}
@@ -211,9 +205,6 @@ func (s *PgService) CreateTable(sc Schema) error {
 // DropTable removes all data rows + the metadata row + every
 // per-table index. Atomic.
 func (s *PgService) DropTable(slug string) error {
-	if err := s.disallowPilotMutation(slug); err != nil {
-		return err
-	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		m, err := s.loadMeta(tx, slug)
 		if err != nil {
@@ -256,9 +247,6 @@ func (s *PgService) LoadSchema(slug string) (Schema, error) {
 // callers should use RenameColumn for that, since SaveSchema cannot
 // tell a rename apart from a drop+add.
 func (s *PgService) SaveSchema(sc Schema) error {
-	if err := s.disallowPilotMutation(sc.Slug); err != nil {
-		return err
-	}
 	if err := parse.ValidateID(sc.Slug); err != nil {
 		return err
 	}
@@ -381,9 +369,6 @@ func (s *PgService) createInTx(tx *gorm.DB, sc Schema) error {
 // RenameColumn changes the human-facing label of a user column. The
 // storage id stays the same so no data row is touched.
 func (s *PgService) RenameColumn(slug, from, to string) error {
-	if err := s.disallowPilotMutation(slug); err != nil {
-		return err
-	}
 	from = strings.TrimSpace(from)
 	to = strings.TrimSpace(to)
 	if from == "" || to == "" {
@@ -438,9 +423,6 @@ func (s *PgService) RenameColumn(slug, from, to string) error {
 // matching JSONB key is stripped from every row in the same TX, and
 // the partial functional index (if any) is dropped.
 func (s *PgService) DropColumn(slug, name string) error {
-	if err := s.disallowPilotMutation(slug); err != nil {
-		return err
-	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return fmt.Errorf("drop column: name required")
@@ -492,9 +474,6 @@ func (s *PgService) DropColumn(slug, name string) error {
 // Insert appends a new row. id is allocated from the per-slug
 // monotonic counter inside the TX so concurrent inserts never collide.
 func (s *PgService) Insert(slug string, row map[string]any) error {
-	if err := s.disallowPilotMutation(slug); err != nil {
-		return err
-	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		m, err := s.lockMeta(tx, slug)
 		if err != nil {
@@ -544,9 +523,6 @@ func mergeExpr(d dialect, payload string) clause.Expr {
 }
 
 func (s *PgService) Upsert(slug string, row map[string]any) (string, error) {
-	if err := s.disallowPilotMutation(slug); err != nil {
-		return "", err
-	}
 	var action string
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		m, err := s.lockMeta(tx, slug)
@@ -656,30 +632,18 @@ func (s *PgService) Update(slug string, row map[string]any) (bool, error) {
 		if err != nil {
 			return err
 		}
-		apply := func() error {
-			res := tx.Model(&entity.DataTableRow{}).
-				Where("table_slug = ? AND id = ?", slug, targetID).
-				Updates(map[string]any{
-					"data":       mergeExpr(dialectOf(tx), string(data)),
-					"updated_at": time.Now().UTC(),
-				})
-			if res.Error != nil {
-				return res.Error
-			}
-			found = res.RowsAffected > 0
-			if s.sqliteCapture.matches(slug) && res.RowsAffected > 1 {
-				return errSQLitePilotUnavailable
-			}
-			return nil
+		res := tx.Model(&entity.DataTableRow{}).
+			Where("table_slug = ? AND id = ?", slug, targetID).
+			Updates(map[string]any{
+				"data":       mergeExpr(dialectOf(tx), string(data)),
+				"updated_at": time.Now().UTC(),
+			})
+		if res.Error != nil {
+			return res.Error
 		}
-		if s.sqliteCapture.matches(slug) {
-			return s.sqliteCapture.capture(tx, slug, targetID, apply)
-		}
-		return apply()
+		found = res.RowsAffected > 0
+		return nil
 	})
-	if err != nil && s.sqliteCapture.matches(slug) {
-		return false, err
-	}
 	return found, err
 }
 
@@ -980,9 +944,6 @@ func (s *PgService) countInternal(slug string, eq map[string]any, conds []Condit
 }
 
 func (s *PgService) deleteInternal(slug string, eq map[string]any, conds []Condition) (int, error) {
-	if err := s.disallowPilotMutation(slug); err != nil {
-		return 0, err
-	}
 	var n int64
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		m, err := s.loadMeta(tx, slug)

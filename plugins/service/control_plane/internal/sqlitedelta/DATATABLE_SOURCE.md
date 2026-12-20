@@ -32,18 +32,15 @@ startup are unchanged.
    are integrated and tested.
 
 Limitations: the adapter requires a bounded batch of stable row IDs and
-cannot serve an arbitrary bulk predicate or schema mutation. The implementation lives in the shared `pkg/sqlitedelta` package, with a
-Control Plane compatibility bridge. Wick core also has an **in-memory-only
-test pilot** for a reviewed single-row GORM Update. It uses the GORM writer's
-exact SQL transaction for policy hash checks, the postimage and the outbox
-record; it deliberately refuses other writes and schema mutations for the
-configured slug. A file-backed database, a default service instance or a
-different process cannot activate the pilot. It never advertises readiness.
+cannot serve an arbitrary bulk predicate or schema mutation. The whole
+implementation lives in this plugin package; Wick core does not import it
+and its Data Table writers are unchanged.
 
-Production core Insert, Upsert, Update and Delete are unchanged. File-backed
-activation needs a reviewed atomic baseline fence, complete writer and
-migration coverage, and a cutover that excludes older or concurrent writers.
-A companion plugin or post-commit hook cannot make existing writes
+Activating capture on a live Wick needs a core write hook that runs inside
+the Data Table writer's own SQL transaction, plus a reviewed atomic baseline
+fence, complete writer and migration coverage, and a cutover that excludes
+older or concurrent writers. That hook is deliberately not part of this
+change. A companion plugin or post-commit hook cannot make existing writes
 transactional. No triggers are installed on source tables.
 
 The synthetic test uses actual SQLite tables shaped like Wick's SQLite

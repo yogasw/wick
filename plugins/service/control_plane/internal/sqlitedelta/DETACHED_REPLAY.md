@@ -33,5 +33,5 @@ to active Wick data, account state, or schema.
   production readiness flag is introduced here.
 
 ```sh
-go test ./pkg/sqlitedelta -run 'TestDetachedReplay' -count=1
+cd plugins && go test ./service/control_plane/internal/sqlitedelta -run 'TestDetachedReplay' -count=1
 ```

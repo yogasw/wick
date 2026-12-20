@@ -51,5 +51,5 @@ doing a live deployment. The pilot must remain disabled by default until
 those steps are complete. Start with isolated synthetic data.
 
 ```sh
-go test ./pkg/sqlitedelta
+cd plugins && go test ./service/control_plane/internal/sqlitedelta
 ```
