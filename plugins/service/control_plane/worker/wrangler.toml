@@ -4,6 +4,12 @@ compatibility_date = "2026-12-17"
 workers_dev = false
 preview_urls = false
 
+# The owner dashboard (../dashboard, built by ../deploy.sh) is served by this
+# Worker from the same origin as /v1/*. A path that is not a built file falls
+# through to the Worker, so the API never needs a separate route.
+[assets]
+directory = "../dashboard/dist"
+
 [[durable_objects.bindings]]
 name = "REGISTRY"
 class_name = "Registry"

@@ -1,6 +1,5 @@
 import { expect, test } from '@playwright/test';
 
-test.use({ baseURL: 'http://127.0.0.1:4176' });
 
 const originalNode = {
   id: 'revoke-fixture', label: 'Review Node', platform: 'android', fingerprint: 'k'.repeat(43),
@@ -23,7 +22,7 @@ async function registry(page, outcome = 'ok') {
   await page.route('**/v1/nodes/revoke-fixture/revoke', async (route) => {
     postCount++;
     expect(route.request().method()).toBe('POST');
-    expect(route.request().headers().origin).toBe('http://127.0.0.1:4176');
+    expect(route.request().headers().origin).toBe('http://127.0.0.1:4173');
     expect(route.request().headers().authorization).toBeUndefined();
     expect(route.request().postDataJSON()).toEqual({});
     await release;

@@ -6,7 +6,6 @@
   } from './owner-client.js';
   import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS } from './owner-view.js';
 
-  let { allowRevoke = false } = $props();
   let revokeTarget = $state(null);
   let confirmId = $state('');
   let revokePending = $state(false);
@@ -78,7 +77,7 @@
 
   async function submitPairing(event) {
     event.preventDefault();
-    if (!allowRevoke || pairPending || !online) return;
+    if (pairPending || !online) return;
     const label = pairLabel.trim();
     const fingerprint = pairFingerprint.trim();
     pairError = '';
@@ -147,7 +146,7 @@
   }
 
   async function openRevoke(node, retry = false) {
-    if (!allowRevoke || revokePending || state !== 'ready' || (!retry && node.revokedAt !== null)) return;
+    if (revokePending || state !== 'ready' || (!retry && node.revokedAt !== null)) return;
     revokeTarget = node;
     confirmId = '';
     actionResult = null;
@@ -178,7 +177,7 @@
   async function submitRevoke(event) {
     event.preventDefault();
     const target = revokeTarget;
-    if (!allowRevoke || revokePending || !target || confirmId !== target.id) return;
+    if (revokePending || !target || confirmId !== target.id) return;
     revokePending = true;
     const active = new AbortController();
     mutationController = active;
@@ -252,12 +251,12 @@
   <aside class="sidebar">
     <a class="brand" href="#main-owner"><span class="mark" aria-hidden="true">W</span><span>Wick <small>Control Plane</small></span></a>
     <nav aria-label="Navigasi registry">
-      <a href="#owner-nodes">Node</a>{#if allowRevoke}<a href="#owner-pairing">Pasangkan perangkat</a>{/if}<a href="#owner-audit">Audit &amp; keamanan</a>
+      <a href="#owner-nodes">Node</a><a href="#owner-pairing">Pasangkan perangkat</a><a href="#owner-audit">Audit &amp; keamanan</a>
     </nav>
-    <footer><span class="signal" class:off={!online} aria-hidden="true"></span>{online ? 'Terhubung' : 'Offline'} · {allowRevoke ? 'Pengelolaan terbatas' : 'Baca saja'}</footer>
+    <footer><span class="signal" class:off={!online} aria-hidden="true"></span>{online ? 'Terhubung' : 'Offline'} · Akses pemilik</footer>
   </aside>
-  <nav class="mobile-nav owner-mobile-nav" class:three={allowRevoke} aria-label="Navigasi registry (seluler)">
-    <a href="#owner-nodes">Node</a>{#if allowRevoke}<a href="#owner-pairing">Pasangkan</a>{/if}<a href="#owner-audit">Audit</a>
+  <nav class="mobile-nav owner-mobile-nav three" aria-label="Navigasi registry (seluler)">
+    <a href="#owner-nodes">Node</a><a href="#owner-pairing">Pasangkan</a><a href="#owner-audit">Audit</a>
   </nav>
 
   <main id="main-owner" tabindex="-1">
@@ -268,8 +267,8 @@
       </label>
     </div>
     <div class="banner">
-      <strong>{allowRevoke ? 'Pengelolaan terbatas' : 'Baca saja'}</strong>
-      <span>{allowRevoke ? 'Perangkat baru dapat dipasangkan dan akses node dapat dicabut setelah konfirmasi. Persetujuan perintah dan backup belum terhubung ke dashboard ini.' : 'Data dari API pengelolaan. Dashboard ini tidak menerbitkan pairing, persetujuan, perintah, atau backup.'}</span>
+      <strong>Akses pemilik</strong>
+      <span>Perangkat baru dapat dipasangkan dan akses node dapat dicabut setelah konfirmasi. Persetujuan perintah dan backup belum terhubung ke dashboard ini.</span>
     </div>
     <div class="heading">
       <p class="eyebrow">CONTROL PLANE</p>
@@ -326,16 +325,16 @@
               <details class="node-identifiers"><summary>Identitas node</summary>
                 <dl><dt>ID</dt><dd><code>{node.id}</code></dd><dt>Sidik jari terdaftar</dt><dd><code>{node.fingerprint}</code></dd></dl>
               </details>
-              {#if allowRevoke && node.revokedAt === null}
+              {#if node.revokedAt === null}
                 <button class="revoke-button" disabled={revokePending} onclick={() => openRevoke(node)}>Cabut akses <span class="sr-only">{node.label}</span></button>
               {/if}
             </article>
           {/each}
         </div>
-      {:else if state === 'ready'}<div class="card empty"><p>Belum ada node terdaftar.</p>{#if allowRevoke}<a href="#owner-pairing">Pasangkan perangkat pertama</a>{:else}<small>Pairing dilakukan dari dashboard pengelolaan.</small>{/if}</div>
+      {:else if state === 'ready'}<div class="card empty"><p>Belum ada node terdaftar.</p><a href="#owner-pairing">Pasangkan perangkat pertama</a></div>
       {/if}
     </section>
-    {#if allowRevoke}
+    
       <section id="owner-pairing" class="section" aria-labelledby="pairing-title">
         <h2 id="pairing-title">Pasangkan perangkat</h2>
         <div class="card pairing">
@@ -377,7 +376,7 @@
           {#if pairError}<p class="callout warning" role="alert">{pairError}</p>{/if}
         </div>
       </section>
-    {/if}
+    
     <section id="owner-audit" class="section" aria-busy={state === 'loading'}>
       <h2>Audit &amp; keamanan</h2>
       {#if state === 'ready' && events.length}
@@ -394,7 +393,7 @@
     </section>
   </main>
 
-  {#if allowRevoke}
+  
     <dialog bind:this={dialog} class="card revoke-dialog" aria-labelledby="revoke-title"
       oncancel={(event) => { if (revokePending) event.preventDefault(); }}
       onclose={() => { revokeTarget = null; confirmId = ''; }}>
@@ -415,5 +414,5 @@
         </form>
       {/if}
     </dialog>
-  {/if}
+  
 </div>

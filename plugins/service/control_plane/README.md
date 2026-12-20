@@ -23,6 +23,23 @@ the plugin contacts Cloudflare, R2 or a KMS or writes the Wick database; the
 other pieces stay library code until their gates in `contracts/rollout.md`
 are met. The same binary runs the CLI preview: `control_plane preview -db …`.
 
+## Cloudflare side: one command
+
+```sh
+cp deploy.env.example deploy.env   # fill in once, see the comments inside
+./deploy.sh --dry-run              # build and validate, uploads nothing
+./deploy.sh                        # KMS, signer, then dashboard + management
+```
+
+Three Workers, kept apart on purpose: the management Worker (registry
+`/v1/*` and the owner dashboard, served from the same origin), the private
+command signer (holds the signing key) and the KMS. Merging the signer or KMS
+into the management Worker would put their keys in the internet-facing
+Worker. `deploy.sh` wires the service bindings, sets the variables from
+`deploy.env`, checks the signer secret before management goes out and stops
+at the first problem. Snapshot revocation (`SNAPSHOT_REVOKER`) is not wired
+yet, so a revoke shows the snapshot step as pending.
+
 ## Dataset preview
 
 This directory starts the Control Plane with a local, read-only SQLite dataset

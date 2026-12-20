@@ -1,144 +1,55 @@
-# Dashboard Wick Control Plane
+# Wick Control Plane dashboard
 
-Prototipe Svelte tanpa koneksi backend. Seluruh data adalah fixture dan semua
-tindakan hanya berlaku dalam satu sesi browser, tanpa penyimpanan atau API.
+The owner UI for the management Worker. It is a static Svelte bundle that the
+management Worker serves itself (Workers static assets), so the page and the
+`/v1/*` API always share one HTTPS origin. There is one build and one mode.
 
 ```sh
 npm ci
-npm run dev
-npm test
-npm run build
-npx playwright install chromium
-npm run e2e
+npm run dev        # local UI; API calls go to the same origin
+npm test           # node unit tests
+npm run build      # dist/, picked up by ../worker/wrangler.toml [assets]
+npm run e2e        # Playwright with mocked /v1 responses
 ```
 
-Tersedia sembilan tampilan: Ringkasan, Node, Persetujuan, Sinkronisasi, Data
-bersama, Enkripsi, Connector, Backup, dan Audit. Pada layar kecil navigasi utama
-pindah ke bawah. Pilih tema sistem, terang, atau gelap dari toolbar.
-Untuk latihan, coba pairing, persetujuan unlock, perbandingan konflik, empat
-mode pemilih dataset, dan restore. Matikan kotak **Koneksi simulasi** untuk
-menguji kondisi offline. Pengukuran ukuran adalah nilai sintetis sebelum
-enkripsi; pratinjau belum memakai database atau kontrak API Wick.
+Deploying is done by `../deploy.sh`, which builds this bundle first.
 
-Aktivasi R2, grant node, persetujuan nyata, restore produksi, dan konfigurasi
-enkripsi belum tersedia di prototipe ini.
+## What the owner can do
 
-## Registry owner read-only staging build
+- **Nodes**: registry metadata per node (platform, version, enrolled, last
+  heartbeat, revoked), a summary (active, no heartbeat, quiet > 1 day,
+  revoked), absolute WIB plus relative times.
+- **Pair a device**: type a label and the 43-character fingerprint the new
+  device shows. The browser sends one `POST /v1/pairings` with exactly
+  `{label, fingerprint}`. The one-time ticket is shown with a five-minute
+  countdown and a copy button and is never stored in the browser. 400, 401/403
+  and 429 answers each get their own message and no ticket.
+- **Revoke a node**: `POST /v1/nodes/:id/revoke` with `{}` after typing the
+  exact node ID. One submit at a time; node and audit data are read again on
+  every outcome. An unconfirmed result is never retried automatically and
+  never shown as success; a pending fan-out offers a manual retry that reads
+  the exact revocation status first.
+- **Audit**: the bounded audit history from `GET /v1/audit`.
 
-The default is the demo. Build a separate static bundle for the owner UI:
+Command approval and backup are not connected to this UI yet.
 
-```sh
-VITE_MANAGEMENT_MODE=owner-readonly npm run build
-```
+## Security model
 
-Use the dashboard hostname and ingress configured in
-[the management Worker guide](../worker/README.md). Serve the bundle and route
-`GET /v1/nodes` and `GET /v1/audit` to that Worker on the **same** HTTPS
-origin. Protect the UI and both API paths with the owner Cloudflare Access
-application (MFA). The management Worker still verifies the injected signed
-Access assertion and pinned human subject; the UI does not authenticate a
-user by looking at email, JavaScript configuration, or headers it constructs.
+- Cloudflare Access (owner application, MFA) protects the dashboard hostname.
+  The Worker verifies the signed Access assertion and the pinned owner subject
+  on every owner route; the UI never handles a token, API key or assertion.
+- Requests are fixed relative paths on the same origin, `redirect: 'manual'`
+  (an Access login redirect is never followed in the background),
+  `cache: 'no-store'`, 512 KiB response cap and a 10 second timeout.
+  Mutations also need the configured `DASHBOARD_ORIGIN`.
+- Every response is validated field by field; unexpected fields are dropped,
+  and any mismatch clears the view instead of showing stale or partial data.
+- `public/_headers` sets a strict CSP, no framing and no referrer for the
+  static files.
 
-The mode is selected at build time, not by a query parameter; owner mode
-does not fall back to fixtures when denied. The client only sends those two
-same-origin GETs, never follows a background login redirect, and neither
-collects nor persists credentials. Each response is capped at 512 KiB and each
-refresh at 10 seconds. Treat an Access expiry as requiring a
-navigation through the protected dashboard URL before retrying.
+## Live state
 
-Owner mode displays registry metadata and the bounded audit history, not
-live reachability, unlocked state, R2, or sync status. Write actions are
-deliberately absent. Tests exercise the actual Worker handler with synthetic
-RSA-signed Access assertions, plus browser tests with local API responses.
-This does not demonstrate the deployed Cloudflare ingress or MFA flow.
-
-## Opt-in owner node revocation
-
-Use `VITE_MANAGEMENT_MODE=owner-management npm run build` only when staging
-the guarded node revoke control. `owner-readonly` stays read-only. No change
-to configuration or routes is made by a build.
-
-In addition to the two GETs, this mode only permits an explicit owner action:
-`POST /v1/nodes/:id/revoke`, with a JSON empty object, on the same origin. The
-browser supplies its normal Origin and Access cookies; the Worker verifies the
-signed Access owner assertion and the configured dashboard Origin. Never use
-a service token in the browser. The confirmation requires the exact node ID
-and describes the invalidated credential and deleted queued work. The UI
-blocks another submit while pending, checks that a response acknowledges the
-same node, and reads fresh node and audit data on either outcome. If the
-outcome is unconfirmed, the dashboard does not automatically retry and does
-not show success. Other mutations and deployment are out of scope.
-
-### Owner pairing
-
-`owner-management` also offers **Pasangkan perangkat**: the owner types a
-label and the 43-character fingerprint the new device shows, and the browser
-sends one `POST /v1/pairings` with exactly `{label, fingerprint}` on the same
-origin. Input is checked before any request. The one-time ticket is shown with
-a five-minute countdown and a copy button; it is never stored in the browser.
-Denied (401/403), limit (429) and invalid (400) answers get their own message
-and no ticket. `owner-readonly` never shows the pairing form.
-
-### Live state
-
-Both owner modes show a summary (active, no heartbeat, quiet > 1 day,
-revoked), absolute WIB plus relative times, a stale notice once the last
-refresh is older than five minutes, an offline alert (with an automatic
-reload when the connection returns) and a bottom navigation on narrow
-screens. Animations are off under `prefers-reduced-motion`.
-
-### Synthetic plan decisions
-
-The demo table picker renders an exhaustive compact fixture generated by Go's
-`plugins/service/control_plane/internal/syncplan` resolver for its ten synthetic tables, not a
-second JavaScript classification policy. From the repository root, regenerate
-after changing that resolver or the fixture schema:
-
-```sh
-go test ./plugins/service/control_plane/internal/syncplan -run '^TestDashboardFixture$' -args -update-dashboard-fixture
-```
-
-The normal Go test checks that the checked-in JSON matches the preview resolver
-for the four modes and all demo subsets. The connector credential flag means
-the selected tables **may** carry credentials; preview never inspects credential
-values or confirms their presence. Schema classification, owner/account mapping,
-access policy mapping, connector-scoped projection, and sensitive configuration
-are separate indicators. Demo counts are synthetic and its backup/share controls
-remain disabled. Nothing here wires a live preview endpoint, assesses actual
-account permissions, or authorizes an export.
-
-### Backend-generated owner dataset preview (read-only, opt-in)
-
-Build with `VITE_MANAGEMENT_MODE=owner-preview`. This separate dashboard never
-loads demo results, creates actions or falls back after an error. It reads
-only same-origin `GET /v1/sync/preview`, using the existing ingress session.
-A fixed `mode` and optional repeated `include` / `exclude` table selectors are
-the only query fields; selection, version and per-table metadata must match
-the contract. Selection changes abort the previous read, invalidate results
-and clear them on any failed refresh. No rows, secrets, ACKs, backup, pairing,
-restore, sharing, upload, or activation are exposed.
-
-`plugins/service/control_plane/internal/syncplan.OwnerPreviewHandler` implements the route but
-is **not mounted or deployed by default**. The integrator must supply a
-trusted central owner authorization function and a fixed server-provisioned
-read-only SQLite source, behind the same HTTPS origin as the dashboard. Do not
-trust a raw identity header or assume the UI grants access. No endpoint
-parameter can select a DB path, request row counts, or provide an ACL. Exposed
-metadata includes table names and classification flags, so do not mount this
-under a public route or a broader workspace member ACL. The backend only
-inspects SQLite schema metadata; the reported possible-credential flag is
-not evidence a credential exists or that any export is authorized.
-
-The checked-in Go handler tests use an isolated SQLite database, an ephemeral
-loopback HTTP test server, and a synthetic owner verifier to prove auth
-denials, source immutability and all four selection modes. The dashboard Node
-tests separately verify exact request/response contracts and no fallback.
-Live authenticated ingress and full browser-to-deployed-service acceptance
-are separate requirements.
-
-```sh
-go test -race ./plugins/service/control_plane/internal/syncplan
-cd plugins/service/control_plane/dashboard
-npm test
-VITE_MANAGEMENT_MODE=owner-preview npm run build
-```
+A stale notice appears once the last refresh is older than five minutes, an
+offline alert is shown while the browser is offline (with an automatic reload
+when the connection returns), and narrow screens get a bottom navigation.
+Animations are off under `prefers-reduced-motion`.

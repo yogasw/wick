@@ -1,7 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 
-test.use({ baseURL: 'http://127.0.0.1:4176' });
 
 const fingerprint = 'p'.repeat(43);
 const ticket = 'T'.repeat(43);
