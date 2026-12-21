@@ -3,11 +3,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { writeModule } from "../tools/worker-module.ts";
 import { fileURLToPath } from "node:url";
-import { digest, encode, enrollmentInput, token } from "../worker/src/auth.mjs";
+import { digest, encode, enrollmentInput, token } from "../worker/src/auth.ts";
 
 const port = Number(process.env.WORKERD_TEST_PORT ?? "18764");
 assert.ok(Number.isInteger(port) && port > 1023 && port <= 65535);
@@ -117,11 +118,14 @@ async function enroll(label) {
 
 try {
   await mkdir(join(cwd,"sqlite"));
-  await cp(new URL("../worker/src",import.meta.url),join(cwd,"worker/src"),{recursive:true});
+  await mkdir(join(cwd,"worker/src"),{recursive:true});
+  for (const name of ["sync-identity.mjs","index.mjs","auth.mjs","store.mjs","device-proof.mjs","revocation.mjs","command-signer.mjs"]) {
+    await writeModule(new URL("../worker/src/"+name.replace(/\.mjs$/u,".ts"),import.meta.url),join(cwd,"worker/src",name));
+  }
   await mkdir(join(cwd,"sync"));
   for (const name of ["enrolled-entrypoint.mjs","staging-adapter.mjs","ciphertext-store.mjs","staging-manifest.mjs",
     "manifest-index.mjs","authority-entrypoint.mjs","authority.mjs"]) {
-    await cp(new URL(name,import.meta.url),join(cwd,"sync",name));
+    await writeModule(new URL(name.replace(/\.mjs$/u,".ts"),import.meta.url),join(cwd,"sync",name));
   }
   await writeFile(join(cwd,"jwks.mjs"),"export default {fetch(){return Response.json({keys:"+q([jwk])+"})}}");
   await writeFile(join(cwd,"front.mjs"),`

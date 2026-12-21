@@ -3,21 +3,37 @@ export const STREAM_FORMAT = "wick/snapshot-stream/v2-aes256-gcm-hkdf-sha256-4k"
 export const PROVIDER_STAGE_LIMIT = 160 * 1024 * 1024;
 // Larger trials require trusted deployment configuration; request fields never raise this.
 export const PROVIDER_STAGE_HARD_LIMIT = 192 * 1024 * 1024;
-export function streamCipherLimit(value = PROVIDER_STAGE_LIMIT) {
-  if (!Number.isSafeInteger(value) || value <= 0 || value > PROVIDER_STAGE_HARD_LIMIT) {
+export function streamCipherLimit(value: unknown = PROVIDER_STAGE_LIMIT): number {
+  if (!Number.isSafeInteger(value) || (value as number) <= 0 || (value as number) > PROVIDER_STAGE_HARD_LIMIT) {
     throw new Error("stream_provider_invalid_cipher_limit");
   }
-  return value;
+  return value as number;
 }
 const PART = 8 * 1024 * 1024;
 const component = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const digestFormat = /^[0-9a-f]{64}$/u;
-const hex = b => Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,"0")).join("");
+const hex = (b: ArrayBuffer): string => Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,"0")).join("");
 const denied = () => new Error("stream_stage_not_authorized");
 
-function normalize(raw, limit) {
+export interface StreamScope {
+  format: string, workspace: string, sender: string, receiver: string, dataset: string,
+  snapshotId: string, keyId: string, keyEpoch: number, generation: number,
+  plainBytes: number, cipherBytes: number, cipherSHA256: string,
+}
+export interface DigestAccumulator extends WritableStream<Uint8Array> { digest: Promise<ArrayBuffer> }
+export type StageBucket = Pick<R2Bucket, "createMultipartUpload" | "head">;
+export interface StageDeps {
+  bucket: StageBucket,
+  authorize: (scope: Readonly<StreamScope>) => unknown,
+  digest?: () => DigestAccumulator,
+  signal?: AbortSignal,
+  maxCipherBytes?: number,
+}
+export interface StagedUpload { key: string, scope: Readonly<StreamScope>, attemptId: string }
+
+function normalize(raw: unknown, limit: number): StreamScope {
   const {format, workspace, sender, receiver, dataset, snapshotId, keyId,
-    keyEpoch, generation, plainBytes, cipherBytes, cipherSHA256} = raw ?? {};
+    keyEpoch, generation, plainBytes, cipherBytes, cipherSHA256} = (raw ?? {}) as Record<string, any>;
   if (format !== STREAM_FORMAT ||
       ![workspace,sender,receiver,dataset,snapshotId,keyId].every(x=>typeof x==="string" && component.test(x)) ||
       ![keyEpoch,generation,plainBytes,cipherBytes].every(x=>Number.isSafeInteger(x) && x>0) ||
@@ -27,12 +43,12 @@ function normalize(raw, limit) {
   return {format,workspace,sender,receiver,dataset,snapshotId,keyId,keyEpoch,generation,plainBytes,cipherBytes,cipherSHA256};
 }
 
-function nativeDigest() { return new crypto.DigestStream("SHA-256"); }
+function nativeDigest(): DigestAccumulator { return new crypto.DigestStream("SHA-256"); }
 
 // The private adapter receives a reader from the authorized source, not an
 // arbitrary remote URL. The authorizer must return the exact current scope
 // from trusted registry/policy; reflecting caller input is not authorization.
-export async function stageMultipart({bucket,authorize,digest=nativeDigest, signal, maxCipherBytes}, requested, source) {
+export async function stageMultipart({bucket,authorize,digest=nativeDigest, signal, maxCipherBytes}: StageDeps, requested: unknown, source: ReadableStream<unknown>): Promise<StagedUpload> {
   const limit = streamCipherLimit(maxCipherBytes);
   const requestedScope = Object.freeze(normalize(requested, limit));
   const expected=JSON.stringify(requestedScope);
@@ -52,7 +68,7 @@ export async function stageMultipart({bucket,authorize,digest=nativeDigest, sign
     httpMetadata:{contentType:"application/octet-stream"},
     customMetadata:{format:STREAM_FORMAT,digest:requestedScope.cipherSHA256},
   });
-  let reader, hasher, committing=false;
+  let reader: ReadableStreamDefaultReader<unknown> | undefined, hasher: WritableStreamDefaultWriter<Uint8Array> | undefined, committing=false;
   try {
     const accumulator=digest();
     hasher=accumulator.getWriter();
@@ -60,7 +76,7 @@ export async function stageMultipart({bucket,authorize,digest=nativeDigest, sign
     // Do not create an unhandled rejection when an interrupted upload aborts.
     void finalDigest.catch(()=>{});
     reader=source.getReader();
-    const part = new Uint8Array(PART), uploaded=[];
+    const part = new Uint8Array(PART), uploaded: R2UploadedPart[]=[];
     let used=0, received=0;
     for (;;) {
       signal?.throwIfAborted();

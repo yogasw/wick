@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { createManifestIndex } from "./manifest-index.mjs";
+import { createManifestIndex } from "./manifest-index.ts";
 
 function fixture(t) {
   const sql = new DatabaseSync(":memory:");

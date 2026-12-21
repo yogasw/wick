@@ -72,7 +72,7 @@ func TestSyncProofBindsIntentAndSharesCounter(t *testing.T) {
 func TestWorkerdEnrolledProofFixture(t *testing.T) {
 	raw := os.Getenv("WICK_ENROLLED_PROOF_FIXTURE")
 	if raw == "" {
-		t.Skip("run sync/enrolled-proof-smoke.mjs for Go-to-Workerd coverage")
+		t.Skip("run sync/enrolled-proof-smoke.ts for Go-to-Workerd coverage")
 	}
 	var conf struct {
 		Origin, Workspace, Ciphertext, Directory string

@@ -1,10 +1,11 @@
-// Standalone integration smoke: WORKERD_BIN=/path/to/workerd node authority-smoke.mjs
+// Standalone integration smoke: WORKERD_BIN=/path/to/workerd node authority-smoke.ts
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { writeModule } from "../tools/worker-module.ts";
 
 const port = Number(process.env.WORKERD_TEST_PORT ?? "18761");
 assert.ok(Number.isInteger(port) && port > 1023 && port <= 65535, "invalid Workerd test port");
@@ -44,7 +45,7 @@ let stopped;
 try {
   await mkdir(join(cwd, "state"));
   for (const source of ["authority-entrypoint.mjs", "authority.mjs", "ciphertext-store.mjs"]) {
-    await copyFile(new URL(source, import.meta.url), join(cwd, source));
+    await writeModule(new URL(source.replace(/\.mjs$/u, ".ts"), import.meta.url), join(cwd, source));
   }
   await writeFile(join(cwd, "policy.mjs"), [
     'import { WorkerEntrypoint } from "cloudflare:workers";',

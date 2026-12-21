@@ -8,43 +8,53 @@ const DIGEST = /^[a-f0-9]{64}$/;
 const GRANT_REF = /^[A-Za-z0-9_-]{32,256}$/;
 const HEX = "0123456789abcdef";
 
-/**
- * @typedef {Readonly<{
- *   workspace: string,
- *   dataset: string,
- *   source_node: string,
- *   generation: number,
- *   key_version: number,
- * }>} AuthorizedScope
- *
- * @typedef {Readonly<{
- *   action: "put" | "get",
- *   grantReference: string,
- *   digest: string,
- *   byteLength?: number,
- * }>} AuthorizationRequest
- */
+export type AuthorizedScope = Readonly<{
+  workspace: string,
+  dataset: string,
+  source_node: string,
+  generation: number,
+  key_version: number,
+}>;
+
+export type AuthorizationRequest = Readonly<{
+  action: "put" | "get",
+  grantReference: string,
+  digest: string,
+  byteLength?: number,
+}>;
+
+export type Authorize = (request: AuthorizationRequest) => Promise<AuthorizedScope | null> | AuthorizedScope | null;
+
+export interface CiphertextStoreDeps {
+  bucket: Pick<R2Bucket, "get" | "put">,
+  authorize: Authorize,
+}
+
+export interface PutResult { digest: string, size: number, created: boolean }
+export interface StoredPut { scope: AuthorizedScope, digest: string, size: number }
+
+export interface CiphertextStore {
+  // Callers cross an RPC boundary, so every argument is validated at runtime too.
+  put(grantReference: string, digest: string, ciphertext: ArrayBuffer): Promise<PutResult>;
+  verifyStoredPut(grantReference: string, digest: string, byteLength: number): Promise<StoredPut | null>;
+  get(grantReference: string, digest: string): Promise<ArrayBuffer | null>;
+}
 
 export class StorageError extends Error {
-  constructor(code) {
+  code: string;
+  constructor(code: string) {
     super(code);
     this.name = "StorageError";
     this.code = code;
   }
 }
 
-/**
- * @param {{
- *   bucket: Pick<R2Bucket, "get" | "put">,
- *   authorize: (request: AuthorizationRequest) => Promise<AuthorizedScope | null>,
- * }} deps
- */
-export function createCiphertextStore({ bucket, authorize }) {
+export function createCiphertextStore({ bucket, authorize }: CiphertextStoreDeps): CiphertextStore {
   if (!bucket || typeof authorize !== "function") {
     throw new StorageError("storage_unconfigured");
   }
 
-  return Object.freeze({
+  return Object.freeze<CiphertextStore>({
     async put(grantReference, digest, ciphertext) {
       validateRequest(grantReference, digest);
       if (!(ciphertext instanceof ArrayBuffer)) {
@@ -53,7 +63,7 @@ export function createCiphertextStore({ bucket, authorize }) {
       validateSize(ciphertext.byteLength);
       const bytes = new Uint8Array(ciphertext.slice(0));
       validateMagic(bytes);
-      const options = { action: "put", grantReference, digest, byteLength: bytes.byteLength };
+      const options: AuthorizationRequest = { action: "put", grantReference, digest, byteLength: bytes.byteLength };
       const key = await authorizeKey(authorize, options);
       await verifyDigest(bytes, digest);
 
@@ -84,46 +94,46 @@ export function createCiphertextStore({ bucket, authorize }) {
     async verifyStoredPut(grantReference, digest, byteLength) {
       validateRequest(grantReference, digest);
       validateSize(byteLength);
-      const request = Object.freeze({ action: "put", grantReference, digest, byteLength });
+      const request: AuthorizationRequest = Object.freeze({ action: "put", grantReference, digest, byteLength });
       const scope = await authorize(request);
       const key = await authorizeKey(() => scope, request);
       const existing = await readVerified(bucket, key, digest);
       if (!existing || existing.byteLength !== byteLength) return null;
       const latest = await authorize(request);
-      if (!latest || !Number.isInteger(scope.key_version) || scope.key_version < 1 || scope.key_version > 0xffffffff || ["workspace", "dataset", "source_node", "generation", "key_version"]
-        .some((field) => scope[field] !== latest[field])) return null;
-      return { scope, digest, size: byteLength };
+      if (!latest || !Number.isInteger(scope!.key_version) || scope!.key_version < 1 || scope!.key_version > 0xffffffff || (["workspace", "dataset", "source_node", "generation", "key_version"] as const)
+        .some((field) => scope![field] !== latest[field])) return null;
+      return { scope: scope!, digest, size: byteLength };
     },
 
     async get(grantReference, digest) {
       validateRequest(grantReference, digest);
       const key = await authorizeKey(authorize, { action: "get", grantReference, digest });
       const existing = await readVerified(bucket, key, digest);
-      return existing?.buffer ?? null;
+      return (existing?.buffer as ArrayBuffer | undefined) ?? null;
     },
   });
 }
 
-function validateRequest(grantReference, digest) {
+function validateRequest(grantReference: unknown, digest: unknown): void {
   if (typeof grantReference !== "string" || !GRANT_REF.test(grantReference) ||
       typeof digest !== "string" || !DIGEST.test(digest)) {
     throw new StorageError("invalid_request");
   }
 }
 
-function validateSize(size) {
-  if (!Number.isSafeInteger(size) || size <= MAGIC.byteLength || size > MAX_CIPHERTEXT_BYTES) {
+function validateSize(size: unknown): void {
+  if (!Number.isSafeInteger(size) || (size as number) <= MAGIC.byteLength || (size as number) > MAX_CIPHERTEXT_BYTES) {
     throw new StorageError("invalid_size");
   }
 }
 
-function validateMagic(bytes) {
+function validateMagic(bytes: Uint8Array): void {
   if (MAGIC.some((value, i) => value !== bytes[i])) {
     throw new StorageError("invalid_ciphertext");
   }
 }
 
-async function authorizeKey(authorize, request) {
+async function authorizeKey(authorize: Authorize, request: AuthorizationRequest): Promise<string> {
   const scope = await authorize(Object.freeze(request));
   if (!scope) {
     throw new StorageError("not_authorized");
@@ -136,18 +146,18 @@ async function authorizeKey(authorize, request) {
   return ["wick-snapshots", "v1", workspace, dataset, source, String(generation), request.digest].join("/");
 }
 
-function validID(value) {
+function validID(value: unknown): boolean {
   return typeof value === "string" && ID.test(value) && value !== "." && value !== "..";
 }
 
-async function verifyDigest(bytes, digest) {
+async function verifyDigest(bytes: Uint8Array, digest: string): Promise<void> {
   const calculated = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   if (hex(calculated) !== digest) {
     throw new StorageError("integrity_mismatch");
   }
 }
 
-function hex(bytes) {
+function hex(bytes: Uint8Array): string {
   let out = "";
   for (const b of bytes) {
     out += HEX[b >>> 4] + HEX[b & 15];
@@ -155,7 +165,7 @@ function hex(bytes) {
   return out;
 }
 
-function verifyRecord(record, digest, size) {
+function verifyRecord(record: R2Object, digest: string, size: number): void {
   validateSize(record.size);
   if (record.size !== size || record.customMetadata?.format !== "wick-snapshot-v1" ||
       !(record.checksums?.sha256 instanceof ArrayBuffer) ||
@@ -164,7 +174,7 @@ function verifyRecord(record, digest, size) {
   }
 }
 
-async function readVerified(bucket, key, digest) {
+async function readVerified(bucket: Pick<R2Bucket, "get">, key: string, digest: string): Promise<Uint8Array | null> {
   const record = await bucket.get(key);
   if (!record) {
     return null;
@@ -184,7 +194,7 @@ async function readVerified(bucket, key, digest) {
   return bytes;
 }
 
-async function readExactly(body, size) {
+async function readExactly(body: ReadableStream, size: number): Promise<Uint8Array> {
   const reader = body.getReader();
   const bytes = new Uint8Array(size);
   let offset = 0;

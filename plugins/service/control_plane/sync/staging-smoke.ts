@@ -1,10 +1,11 @@
-// Standalone integration smoke: WORKERD_BIN=/path/to/workerd node staging-smoke.mjs
+// Standalone integration smoke: WORKERD_BIN=/path/to/workerd node staging-smoke.ts
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { writeModule } from "../tools/worker-module.ts";
 
 const port = Number(process.env.WORKERD_TEST_PORT ?? "18761");
 assert.ok(Number.isInteger(port) && port > 1023 && port <= 65535, "invalid Workerd test port");
@@ -66,10 +67,10 @@ try {
   await mkdir(join(cwd, "state"));
   await mkdir(join(cwd,"worker/src"),{recursive:true});
   for (const name of ["auth.mjs","device-proof.mjs","revocation.mjs"]) {
-    await copyFile(new URL("../worker/src/"+name,import.meta.url),join(cwd,"worker/src",name));
+    await writeModule(new URL("../worker/src/"+name.replace(/\.mjs$/u,".ts"),import.meta.url),join(cwd,"worker/src",name));
   }
   for (const source of ["authority-entrypoint.mjs", "authority.mjs", "ciphertext-store.mjs", "staging-adapter.mjs", "staging-entrypoint.mjs", "manifest-index.mjs", "staging-manifest.mjs"]) {
-    await copyFile(new URL(source, import.meta.url), join(cwd, source));
+    await writeModule(new URL(source.replace(/\.mjs$/u, ".ts"), import.meta.url), join(cwd, source));
   }
   await writeFile(join(cwd,"jwks.mjs"),"export default { fetch() { return Response.json("+JSON.stringify({keys:[jwk]})+"); } }");
   await writeFile(join(cwd,"storage.mjs"),`

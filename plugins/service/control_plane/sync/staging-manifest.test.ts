@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { createCiphertextStore } from "./ciphertext-store.mjs";
-import { createStagingManifestIndex } from "./staging-manifest.mjs";
+import { createCiphertextStore } from "./ciphertext-store.ts";
+import { createStagingManifestIndex } from "./staging-manifest.ts";
 
 test("verified stored bytes allow one monotonic publication and exact retry", async (t) => {
   const db = new DatabaseSync(":memory:");

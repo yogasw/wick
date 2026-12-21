@@ -1,10 +1,10 @@
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createStagingAdapter } from "./staging-adapter.mjs";
-import { createGrantRegistry, createGrantIssuer } from "./authority.mjs";
-import worker, { Registry } from "../worker/src/index.mjs";
-import { digest, token } from "../worker/src/auth.mjs";
+import { createStagingAdapter } from "./staging-adapter.ts";
+import { createGrantRegistry, createGrantIssuer } from "./authority.ts";
+import worker, { Registry } from "../worker/src/index.ts";
+import { digest, token } from "../worker/src/auth.ts";
 
 test("enrolled node identity gates exact storage grants and rejects replay", async (t) => {
   const db = new DatabaseSync(":memory:");

@@ -4,7 +4,7 @@ import {createHash, sign} from "node:crypto";
 import {createServer} from "node:https";
 import {createInterface} from "node:readline";
 import {Readable} from "node:stream";
-import {privateBaselineHandler} from "./stream-baseline-http.mjs";
+import {privateBaselineHandler} from "./stream-baseline-http.ts";
 
 const lines=createInterface({input:process.stdin,terminal:false});
 const config=JSON.parse((await lines[Symbol.asyncIterator]().next()).value);

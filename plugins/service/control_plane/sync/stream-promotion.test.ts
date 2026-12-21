@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {promoteV2} from "./stream-promotion.mjs";
-import {STREAM_FORMAT} from "./stream-multipart.mjs";
+import {promoteV2} from "./stream-promotion.ts";
+import {STREAM_FORMAT} from "./stream-multipart.ts";
 
 function mock({ambiguous=false,corrupt=false}={}){
  const bytes=new Uint8Array(4096);

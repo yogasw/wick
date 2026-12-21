@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {stageMultipart,STREAM_FORMAT,PROVIDER_STAGE_HARD_LIMIT} from "./stream-multipart.mjs";
-import {promoteV2} from "./stream-promotion.mjs";
+import {stageMultipart,STREAM_FORMAT,PROVIDER_STAGE_HARD_LIMIT} from "./stream-multipart.ts";
+import {promoteV2} from "./stream-promotion.ts";
 
 function digest() {
   const h = createHash("sha256");

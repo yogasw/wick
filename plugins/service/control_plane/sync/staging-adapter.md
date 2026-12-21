@@ -25,13 +25,13 @@ intent in that window, and is not a one-time grant. No live identity or
 epoch fencing is performed by the static allowlist. The coordinator
 attempts to revoke a reference after each storage result.
 
-Run `node --test staging-adapter.test.mjs` in this directory. The test signs
+Run `node --test staging-adapter.test.ts` in this directory. The test signs
 synthetic Access JWTs and runs the real grant registry against local SQLite;
 it supplies a fake ciphertext binding and does not configure a bucket.
 
 For the actual private binding smoke with local Workerd, run
 
-    WORKERD_BIN=/path/to/workerd node staging-smoke.mjs
+    WORKERD_BIN=/path/to/workerd node staging-smoke.ts
 
 The smoke uses a synthetic JWKS, a SQLite Durable Object and a fake ciphertext
 service. It verifies denial after source-node revocation without a real R2 bucket.

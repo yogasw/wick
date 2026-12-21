@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 
-import { createCiphertextStore, MAX_CIPHERTEXT_BYTES } from "./ciphertext-store.mjs";
+import { createCiphertextStore, MAX_CIPHERTEXT_BYTES } from "./ciphertext-store.ts";
 
 const GRANT = "a".repeat(32);
 const DIGEST_ZERO = "0".repeat(64);

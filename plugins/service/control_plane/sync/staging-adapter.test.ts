@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { createGrantIssuer, createGrantRegistry } from "./authority.mjs";
-import { createStagingAdapter } from "./staging-adapter.mjs";
-import { encode, verifyOwner } from "../worker/src/auth.mjs";
+import { createGrantIssuer, createGrantRegistry } from "./authority.ts";
+import { createStagingAdapter } from "./staging-adapter.ts";
+import { encode, verifyOwner } from "../worker/src/auth.ts";
 
 test("signed synthetic Access identity, exact scope, grant lease and revoke", async (t) => {
   const db = new DatabaseSync(":memory:");

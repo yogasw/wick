@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { createCiphertextStore, MAX_CIPHERTEXT_BYTES } from "./ciphertext-store.mjs";
-import { createGrantIssuer, createGrantRegistry, MAX_GRANT_TTL_MS } from "./authority.mjs";
+import { createCiphertextStore, MAX_CIPHERTEXT_BYTES } from "./ciphertext-store.ts";
+import { createGrantIssuer, createGrantRegistry, MAX_GRANT_TTL_MS } from "./authority.ts";
 
 function sqlite(db) {
   return {

@@ -23,6 +23,6 @@ SQLite CAS. Revocation immediately after the final authority lookup can
 race staging publication; recheck authorization independently before any
 read, key release or restore. Do not use this mode for production.
 
-Run node --test staging-manifest.test.mjs. The test uses real SQLite and a
+Run node --test staging-manifest.test.ts. The test uses real SQLite and a
 mock ciphertext bucket. Named Cloudflare binding and real R2 durability tests
 are not covered by this test.

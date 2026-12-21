@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {privateBaselineHandler} from "./stream-baseline-http.mjs";
-import {STREAM_FORMAT} from "./stream-multipart.mjs";
+import {privateBaselineHandler} from "./stream-baseline-http.ts";
+import {STREAM_FORMAT} from "./stream-multipart.ts";
 
 function digester() {
   const hash=createHash("sha256");

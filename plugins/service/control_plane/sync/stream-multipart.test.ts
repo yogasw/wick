@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {stageMultipart,STREAM_FORMAT,PROVIDER_STAGE_LIMIT} from "./stream-multipart.mjs";
+import {stageMultipart,STREAM_FORMAT,PROVIDER_STAGE_LIMIT} from "./stream-multipart.ts";
 
 const MiB=1024*1024;
 function digestStream(){

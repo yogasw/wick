@@ -51,7 +51,7 @@ func fixtureScratch(t *testing.T) string {
 func TestWorkerdPrepareSQLiteFixture(t *testing.T) {
 	root := os.Getenv("WICK_ENROLLED_SQLITE_DIR")
 	if root == "" {
-		t.Skip("run sync/enrolled-proof-smoke.mjs for Workerd SQLite transfer")
+		t.Skip("run sync/enrolled-proof-smoke.ts for Workerd SQLite transfer")
 	}
 	if !filepath.IsAbs(root) {
 		t.Fatal("expected a trusted private absolute fixture directory")
