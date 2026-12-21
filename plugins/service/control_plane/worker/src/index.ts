@@ -1,7 +1,24 @@
-import { alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.mjs'
-import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.mjs'
-import { SQLiteStore } from './store.mjs'
-import { enrolledSyncAuthMode, MAX_SYNC_INTENT_BYTES, needsDeviceProof, proofModeValid, SYNC_PROOF_PATH, verifyDeviceProof } from './device-proof.mjs'
+import { alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
+import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.ts'
+import { SQLiteStore } from './store.ts'
+import { enrolledSyncAuthMode, GATE_MACHINE_PREFIX, MAX_SYNC_INTENT_BYTES, needsDeviceProof, proofModeValid, SYNC_PROOF_PATH, verifyDeviceProof } from './device-proof.ts'
+import type { RevocationComplete } from './revocation.ts'
+import type {
+  AuditEvent, CommandKind, CommandProposal, JsonObject, NodeRecord, PairingRecord, Platform, PublicNode,
+  ReceiptRecord, Store, SyncJob, WorkerEnv,
+} from './types.ts'
+
+type Now = () => number
+type Signer = (proposal: CommandProposal, env: WorkerEnv, request: Request) => Promise<string>
+export interface HandleOptions {
+  now?: Now
+  owner?: (request: Request, env: WorkerEnv) => Promise<string | null>
+  sign?: Signer
+  machineHeartbeat?: boolean
+  scheduleRevocation?: (time: number) => Promise<void>
+}
+export interface MachineRoute { path: string, operation: 'enroll' | 'heartbeat' }
+type JsonWithBytes = { value: JsonObject, raw: Uint8Array }
 
 const ID = /^[a-zA-Z0-9_-]{1,64}$/
 const nodePath = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/(heartbeat|poll|ack|commands|revoke|sync-now)$/
@@ -16,34 +33,33 @@ const syncReadinessWindow = 2 * 60_000
 const syncResults = new Set(['published', 'up_to_date', 'failed'])
 
 const gateHeartbeat = /^\/v1\/nodes\/[a-zA-Z0-9_-]{1,64}\/heartbeat$/
-export const GATE_MACHINE_PREFIX = '/__wick-private/gate-machine'
 
-export function gateSiteOrigin(value) {
+export function gateSiteOrigin(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 261) return null
   try {
     const url = new URL(value)
     const hostname = url.hostname
     const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
     return value === url.origin && url.protocol === 'https:' && !url.port &&
-      hostname.includes('.') && /[a-z]/.test(hostname.split('.').at(-1)) &&
+      hostname.includes('.') && /[a-z]/.test(hostname.split('.').at(-1) as string) &&
       hostname.split('.').every(part => label.test(part)) ? url.origin : null
   } catch {
     return null
   }
 }
 
-export function gateMachineOrigin(env) {
+export function gateMachineOrigin(env: WorkerEnv): string | null {
   const owner = gateSiteOrigin(env.DASHBOARD_ORIGIN)
   const machine = gateSiteOrigin(env.GATE_MACHINE_ORIGIN)
   return owner && machine && owner !== machine ? machine : null
 }
 
-export function gateMachineEnabled(env) {
+export function gateMachineEnabled(env: WorkerEnv): boolean {
   return env.GATE_MACHINE_INGRESS_ENABLED === 'true' && env.NODE_REQUEST_AUTH === 'proof-v1' &&
     Boolean(gateMachineOrigin(env)) && identifier(env.WORKSPACE_ID)
 }
 
-export function gateMachineRequest(request, env, internal = false) {
+export function gateMachineRequest(request: Request, env: WorkerEnv, internal = false): MachineRoute | null {
   const url = new URL(request.url)
   const origin = gateMachineOrigin(env)
   if (request.method !== 'POST' || !origin || request.url !== origin + url.pathname) return null
@@ -54,26 +70,32 @@ export function gateMachineRequest(request, env, internal = false) {
 }
 
 class Problem extends Error {
-  constructor(status, code) {
+  status: number
+  code: string
+
+  constructor(status: number, code: string) {
     super(code)
     this.status = status
     this.code = code
   }
 }
 
-function assert(value, status, code) {
+function assert(value: unknown, status: number, code: string): asserts value {
   if (!value) throw new Problem(status, code)
 }
 
-function reply(value, status = 200) {
+function reply(value: unknown, status = 200): Response {
   return Response.json(value, { status, headers: { 'cache-control': 'no-store' } })
 }
 
-async function json(request, withBytes = false, byteLimit = expectedBody) {
+async function json(request: Request, withBytes: true, byteLimit?: number): Promise<JsonWithBytes>
+async function json(request: Request, withBytes?: false, byteLimit?: number): Promise<JsonObject>
+async function json(request: Request, withBytes: boolean, byteLimit?: number): Promise<JsonObject | JsonWithBytes>
+async function json(request: Request, withBytes = false, byteLimit = expectedBody): Promise<JsonObject | JsonWithBytes> {
   assert((request.headers.get('content-type') ?? '').split(';')[0].trim() === 'application/json', 415, 'json_required')
   assert(request.body, 400, 'invalid_json')
   // Enforce actual byte size even for chunked streams or false Content-Length.
-  const reader = request.body.getReader()
+  const reader = request.body!.getReader()
   const decoder = new TextDecoder('utf-8', { fatal: true })
   const raw = withBytes ? new Uint8Array(byteLimit) : null
   let size = 0
@@ -88,9 +110,9 @@ async function json(request, withBytes = false, byteLimit = expectedBody) {
       text += decoder.decode(value, { stream: true })
     }
     text += decoder.decode()
-    const value = JSON.parse(text)
+    const value: unknown = JSON.parse(text)
     assert(value && typeof value === 'object' && !Array.isArray(value), 400, 'invalid_json')
-    return raw ? { value, raw: raw.subarray(0, size) } : value
+    return raw ? { value: value as JsonObject, raw: raw.subarray(0, size) } : value as JsonObject
   } catch (err) {
     await reader.cancel().catch(() => {})
     if (err instanceof Problem) throw err
@@ -100,26 +122,26 @@ async function json(request, withBytes = false, byteLimit = expectedBody) {
   }
 }
 
-function exact(value, required, optional = []) {
+function exact(value: object, required: string[], optional: string[] = []): void {
   assert(required.every((key) => Object.hasOwn(value, key)), 400, 'invalid_fields')
   assert(Object.keys(value).every((key) => required.includes(key) || optional.includes(key)), 400, 'invalid_fields')
 }
 
-function identifier(value) {
+function identifier(value: unknown): value is string {
   return typeof value === 'string' && ID.test(value)
 }
 
-function displayLabel(value) {
+function displayLabel(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= 80 &&
     !/[\x00-\x1f\x7f]/.test(value)
 }
 
-function publicNode({ tokenHash, sequence, deviceKey, requiresDeviceProof, legacyDeviceAuthExplicit, deltaSyncReadyAt, ...node }) {
+function publicNode({ tokenHash, sequence, deviceKey, requiresDeviceProof, legacyDeviceAuthExplicit, deltaSyncReadyAt, ...node }: NodeRecord): PublicNode {
   return node
 }
 
-function authenticateNode(tx, nodeId, hash, request) {
-  const node = tx.get('node:' + nodeId)
+function authenticateNode(tx: Store, nodeId: string, hash: string, request: Request): NodeRecord {
+  const node = tx.get<NodeRecord>('node:' + nodeId)
   assert(node && node.tokenHash === hash && node.revokedAt == null, 401, 'invalid_node')
   const raw = request.headers.get('x-wick-sequence') ?? ''
   const seq = Number(raw)
@@ -129,17 +151,17 @@ function authenticateNode(tx, nodeId, hash, request) {
   return node
 }
 
-function audit(tx, operation, target, current, reference) {
-  const seq = (tx.get('audit:seq') ?? 0) + 1
+function audit(tx: Store, operation: string, target: string | null, current: number, reference?: string | null): void {
+  const seq = (tx.get<number>('audit:seq') ?? 0) + 1
   // Old audit rows are pruned; the sequence persists across restarts.
   if (seq > maxRecords) tx.remove(auditKey(seq - maxRecords))
   tx.put('audit:seq', seq)
-  tx.put(auditKey(seq), { operation, target, reference: reference ?? null, at: current })
+  tx.put(auditKey(seq), { operation, target, reference: reference ?? null, at: current } satisfies AuditEvent)
 }
-const auditKey = (seq) => 'event:' + String(seq).padStart(16, '0')
+const auditKey = (seq: number) => 'event:' + String(seq).padStart(16, '0')
 
-function pruneExpired(tx, prefix, current, expiryKey) {
-  const records = tx.list(prefix, maxRecords + 1)
+function pruneExpired(tx: Store, prefix: string, current: number, expiryKey: string): number {
+  const records = tx.list<Record<string, number>>(prefix, maxRecords + 1)
   let active = 0
   for (const [key, record] of records) {
     if (record[expiryKey] <= current) tx.remove(key)
@@ -148,40 +170,41 @@ function pruneExpired(tx, prefix, current, expiryKey) {
   return active
 }
 
-const syncKey = (id) => 'sync-now:' + id
+const syncKey = (id: string) => 'sync-now:' + id
 
 // On by default once the proof-v1 machine ingress is configured; set
 // GATE_DELTA_SYNC_REQUESTS="false" to turn it off. Any other value is off.
-function deltaSyncEnabled(env) {
+function deltaSyncEnabled(env: WorkerEnv): boolean {
   return [undefined, 'true'].includes(env.GATE_DELTA_SYNC_REQUESTS) && gateMachineEnabled(env)
 }
 
-function deltaSyncReady(node, current) {
+function deltaSyncReady(node: NodeRecord | undefined, current: number): boolean {
+  const readyAt = node?.deltaSyncReadyAt
   return node?.revokedAt === null && node.requiresDeviceProof === true &&
-    Number.isSafeInteger(node.deltaSyncReadyAt) && node.deltaSyncReadyAt <= current &&
-    current - node.deltaSyncReadyAt < syncReadinessWindow
+    Number.isSafeInteger(readyAt) && (readyAt as number) <= current &&
+    current - (readyAt as number) < syncReadinessWindow
 }
 
-function publicSyncRequest(job) {
-  return { id: job.id, kind: 'delta', expiresAt: job.expiresAt }
+function publicSyncRequest(job: SyncJob): { id: string, kind: 'delta', expiresAt: number } {
+  return { id: job.id, kind: 'delta' as const, expiresAt: job.expiresAt }
 }
 
-async function requestDeltaSync(store, nodeId, request, env, now) {
+async function requestDeltaSync(store: Store, nodeId: string, request: Request, env: WorkerEnv, now: Now): Promise<Response> {
   assert(deltaSyncEnabled(env), 503, 'delta_sync_unavailable')
   exact(await json(request), [])
   const current = now()
   return store.atomic((tx) => {
-    const node = tx.get('node:' + nodeId)
+    const node = tx.get<NodeRecord>('node:' + nodeId)
     assert(node && node.revokedAt == null, 404, 'node_unavailable')
     assert(deltaSyncReady(node, current), 409, 'delta_sync_not_ready')
     const key = syncKey(nodeId)
-    const previous = tx.get(key)
-    if (previous?.result == null && previous?.expiresAt > current) {
-      return reply({ syncRequest: publicSyncRequest(previous) }, 200)
+    const previous = tx.get<SyncJob>(key)
+    if (previous?.result == null && (previous?.expiresAt as number) > current) {
+      return reply({ syncRequest: publicSyncRequest(previous as SyncJob) }, 200)
     }
     assert(!previous || current - (previous.completedAt ?? previous.issuedAt) >= syncRequestCooldown,
       429, 'delta_sync_cooldown')
-    const job = {
+    const job: SyncJob = {
       id: crypto.randomUUID(), issuedAt: current, expiresAt: current + syncRequestLifetime,
       deliveredAt: null, completedAt: null, result: null,
     }
@@ -191,30 +214,31 @@ async function requestDeltaSync(store, nodeId, request, env, now) {
   })
 }
 
-function heartbeatSync(tx, node, body, current, enabled) {
+function heartbeatSync(tx: Store, node: NodeRecord, body: JsonObject, current: number, enabled: boolean):
+  { syncRequest?: ReturnType<typeof publicSyncRequest>, syncReceiptStatus?: string } {
   if (Object.hasOwn(body, 'deltaSyncReady')) {
     assert(typeof body.deltaSyncReady === 'boolean', 400, 'invalid_sync_readiness')
   }
-  const receipt = body.syncReceipt
+  const receipt = body.syncReceipt as JsonObject | undefined
   if (Object.hasOwn(body, 'syncReceipt')) {
     assert(receipt && typeof receipt === 'object' && !Array.isArray(receipt), 400, 'invalid_sync_receipt')
     exact(receipt, ['id', 'result'])
-    assert(identifier(receipt.id) && syncResults.has(receipt.result), 400, 'invalid_sync_receipt')
+    assert(identifier(receipt.id) && syncResults.has(receipt.result as string), 400, 'invalid_sync_receipt')
   }
   if (!enabled || body.deltaSyncReady !== true) delete node.deltaSyncReadyAt
   else node.deltaSyncReadyAt = current
   if (!enabled) return {}
 
   const key = syncKey(node.id)
-  const job = tx.get(key)
-  let syncReceiptStatus
+  const job = tx.get<SyncJob>(key)
+  let syncReceiptStatus: string | undefined
   if (receipt) {
     if (!job || job.id !== receipt.id || job.deliveredAt === null || job.expiresAt <= current) {
       syncReceiptStatus = 'expired'
     } else {
       assert(job.result === null || job.result === receipt.result, 409, 'conflicting_sync_receipt')
       if (job.result === null) {
-        job.result = receipt.result
+        job.result = receipt.result as string
         job.completedAt = current
         tx.put(key, job)
         audit(tx, 'sync.' + receipt.result, node.id, current, job.id)
@@ -222,7 +246,7 @@ function heartbeatSync(tx, node, body, current, enabled) {
       syncReceiptStatus = 'recorded'
     }
   }
-  let syncRequest
+  let syncRequest: ReturnType<typeof publicSyncRequest> | undefined
   if (body.deltaSyncReady === true && job?.result === null && job.expiresAt > current) {
     if (job.deliveredAt === null) {
       job.deliveredAt = current
@@ -233,7 +257,7 @@ function heartbeatSync(tx, node, body, current, enabled) {
   return { ...(syncRequest && { syncRequest }), ...(syncReceiptStatus && { syncReceiptStatus }) }
 }
 
-async function createPairing(store, request, now) {
+async function createPairing(store: Store, request: Request, now: Now): Promise<Response> {
   const body = await json(request)
   exact(body, ['label', 'fingerprint'])
   assert(displayLabel(body.label), 400, 'invalid_label')
@@ -244,16 +268,16 @@ async function createPairing(store, request, now) {
   const expiresAt = current + 5 * 60_000
   store.atomic((tx) => {
     assert(pruneExpired(tx, 'pairing:', current, 'expiresAt') < maxRecords, 429, 'registry_limit')
-    tx.put('pairing:' + hash, { label: body.label, fingerprint: body.fingerprint, expiresAt })
+    tx.put('pairing:' + hash, { label: body.label as string, fingerprint: body.fingerprint as string, expiresAt } satisfies PairingRecord)
     audit(tx, 'pairing.created', null, current)
   })
   return reply({ ticket, expiresAt }, 201)
 }
 
-async function enroll(store, request, env, now) {
+async function enroll(store: Store, request: Request, env: WorkerEnv, now: Now): Promise<Response> {
   const body = await json(request)
   exact(body, ['ticket', 'platform', 'fingerprint', 'publicKey', 'proof'])
-  assert(isToken(body.ticket) && ['linux', 'android', 'darwin', 'windows'].includes(body.platform) &&
+  assert(isToken(body.ticket) && ['linux', 'android', 'darwin', 'windows'].includes(body.platform as string) &&
     isToken(body.fingerprint), 400, 'invalid_enrollment')
   assert(await verifyEnrollment(body, env.WORKSPACE_ID), 401, 'invalid_device_proof')
   const secret = token()
@@ -261,14 +285,15 @@ async function enroll(store, request, env, now) {
   const current = now()
   const node = store.atomic((tx) => {
     const ticketKey = 'pairing:' + ticketHash
-    const pairing = tx.get(ticketKey)
+    const pairing = tx.get<PairingRecord>(ticketKey)
     assert(pairing && pairing.expiresAt > current && pairing.fingerprint === body.fingerprint,
       401, 'invalid_pairing')
     assert(activeNodes(tx).length < maxRecords, 429, 'registry_limit')
-    const node = {
-      id: crypto.randomUUID(), label: pairing.label, platform: body.platform,
+    const publicKey = body.publicKey as { x: string, y: string }
+    const node: NodeRecord = {
+      id: crypto.randomUUID(), label: pairing.label, platform: body.platform as Platform,
       fingerprint: body.fingerprint, tokenHash, sequence: 0, createdAt: current,
-      deviceKey: { kty: 'EC', crv: 'P-256', x: body.publicKey.x, y: body.publicKey.y },
+      deviceKey: { kty: 'EC', crv: 'P-256', x: publicKey.x, y: publicKey.y },
       requiresDeviceProof: needsDeviceProof(env),
       legacyDeviceAuthExplicit: !needsDeviceProof(env),
       lastSeen: null, revokedAt: null, version: null,
@@ -281,30 +306,30 @@ async function enroll(store, request, env, now) {
   return reply({ node, token: secret, workspace: env.WORKSPACE_ID }, 201)
 }
 
-async function createCommand(store, nodeId, request, env, now, sign) {
+async function createCommand(store: Store, nodeId: string, request: Request, env: WorkerEnv, now: Now, sign: Signer): Promise<Response> {
   const body = await json(request)
   exact(body, ['kind', 'connectorId'], ['revision'])
-  const needsRevision = requiresRevision.has(body.kind)
-  assert(commandKinds.has(body.kind) && identifier(body.connectorId) &&
+  const needsRevision = requiresRevision.has(body.kind as string)
+  assert(commandKinds.has(body.kind as string) && identifier(body.connectorId) &&
     (needsRevision ? identifier(body.revision) : !Object.hasOwn(body, 'revision')), 400, 'invalid_command')
   const current = now()
   const prefix = 'command:' + nodeId + ':'
   const receipts = 'receipt:' + nodeId + ':'
   const orderKey = 'command-order:' + nodeId
   const command = {
-    id: crypto.randomUUID(), workspace: env.WORKSPACE_ID, nodeId,
-    kind: body.kind, connectorId: body.connectorId, revision: body.revision ?? null,
+    id: crypto.randomUUID(), workspace: env.WORKSPACE_ID as string, nodeId,
+    kind: body.kind as CommandKind, connectorId: body.connectorId, revision: (body.revision ?? null) as string | null,
     issuedAt: current, expiresAt: current + 120_000,
   }
   // Signing is async. Commit the signed ordinal only if it still follows the
   // persisted counter. Neither a lost race nor a signer failure queues work.
   for (let attempt = 0; attempt < 8; attempt++) {
-    const node = store.get('node:' + nodeId)
+    const node = store.get<NodeRecord>('node:' + nodeId)
     assert(node && node.revokedAt == null, 404, 'node_unavailable')
-    const previous = store.get(orderKey) ?? 0
+    const previous = store.get<number>(orderKey) ?? 0
     const order = previous + 1
     assert(Number.isSafeInteger(order) && order > 0, 503, 'registry_unavailable')
-    const proposal = { ...command, order }
+    const proposal: CommandProposal = { ...command, order }
     try {
       proposal.signature = await sign(proposal, env, request)
     } catch (err) {
@@ -314,7 +339,7 @@ async function createCommand(store, nodeId, request, env, now, sign) {
       throw err
     }
     const committed = store.atomic((tx) => {
-      const node = tx.get('node:' + nodeId)
+      const node = tx.get<NodeRecord>('node:' + nodeId)
       assert(node && node.revokedAt == null, 404, 'node_unavailable')
       const at = now()
       assert(command.expiresAt > at, 409, 'expired_command')
@@ -322,7 +347,7 @@ async function createCommand(store, nodeId, request, env, now, sign) {
       const recorded = pruneExpired(tx, receipts, at, 'expiresAt')
       // Each accepted command reserves its future result slot until expiry.
       assert(pending + recorded < maxRecords, 429, 'registry_limit')
-      if ((tx.get(orderKey) ?? 0) !== previous) return false
+      if ((tx.get<number>(orderKey) ?? 0) !== previous) return false
       tx.put(orderKey, order)
       tx.put(prefix + proposal.id, proposal)
       audit(tx, 'command.queued', nodeId, at, proposal.id)
@@ -333,11 +358,11 @@ async function createCommand(store, nodeId, request, env, now, sign) {
   throw new Problem(409, 'command_order_busy')
 }
 
-function activeNodes(tx) {
-  const active = []
+function activeNodes(tx: Store): NodeRecord[] {
+  const active: NodeRecord[] = []
   // Legacy registries counted revoked records within the same 200-slot cap.
   // Move legacy tombstones before applying the new active-only capacity.
-  for (const [key, node] of tx.list('node:', maxRecords)) {
+  for (const [key, node] of tx.list<NodeRecord>('node:', maxRecords)) {
     if (node.revokedAt != null) {
       tx.put('revoked-node:' + node.id, node)
       tx.remove(key)
@@ -346,16 +371,17 @@ function activeNodes(tx) {
   return active
 }
 
-const revokeComplete = (tx, node, now) => audit(tx, "node.revocation_complete", node, now)
+const revokeComplete: RevocationComplete = (tx, node, now) => audit(tx, "node.revocation_complete", node, now)
 
-export async function revoke(store, env, actor, nodeId, current, schedule) {
+export async function revoke(store: Store, env: WorkerEnv, actor: string, nodeId: string, current: number,
+  schedule?: (time: number) => Promise<void>): Promise<Response> {
   // Arm before the tombstone/write and again afterwards to close the
   // alarm-delivery window for an immediately due or pre-existing alarm.
   if (schedule) await schedule(current + 1000)
   const node = store.atomic((tx) => {
     const key = 'node:' + nodeId
     const archived = 'revoked-node:' + nodeId
-    const node = tx.get(archived) ?? tx.get(key)
+    const node = tx.get<NodeRecord>(archived) ?? tx.get<NodeRecord>(key)
     assert(node, 404, 'node_unavailable')
     if (node.revokedAt == null) {
       node.revokedAt = current
@@ -367,7 +393,7 @@ export async function revoke(store, env, actor, nodeId, current, schedule) {
     }
     tx.put(archived, node)
     tx.remove(key)
-    enqueueRevocation(tx, env.WORKSPACE_ID, actor, nodeId, current)
+    enqueueRevocation(tx, env.WORKSPACE_ID as string, actor, nodeId, current)
     return node
   })
   try {
@@ -380,7 +406,8 @@ export async function revoke(store, env, actor, nodeId, current, schedule) {
   return reply({node:publicNode(node),propagation:pending.length ? "pending" : "complete",pending},pending.length ? 503 : 200)
 }
 
-function nodeWork(tx, node, operation, body, current, machineHeartbeat, deltaEnabled) {
+function nodeWork(tx: Store, node: NodeRecord, operation: string, body: JsonObject, current: number,
+  machineHeartbeat: boolean, deltaEnabled: boolean): object {
   const prefix = 'command:' + node.id + ':'
   if (operation === 'heartbeat') {
     exact(body, ['version'], machineHeartbeat ? ['deltaSyncReady', 'syncReceipt'] : [])
@@ -392,20 +419,20 @@ function nodeWork(tx, node, operation, body, current, machineHeartbeat, deltaEna
   }
   if (operation === 'poll') {
     exact(body, [])
-    return { commands: tx.list(prefix, maxRecords).map(([, command]) => command)
+    return { commands: tx.list<CommandProposal>(prefix, maxRecords).map(([, command]) => command)
       .filter((command) => command.expiresAt > current && Number.isSafeInteger(command.order) && command.order > 0)
       .sort((a, b) => a.order - b.order).slice(0, 25) }
   }
   exact(body, ['commandId', 'result'])
-  assert(identifier(body.commandId) && ['applied', 'rejected', 'failed'].includes(body.result), 400, 'invalid_ack')
+  assert(identifier(body.commandId) && ['applied', 'rejected', 'failed'].includes(body.result as string), 400, 'invalid_ack')
   const receipts = 'receipt:' + node.id + ':'
   const receiptKey = receipts + body.commandId
-  const previous = tx.get(receiptKey)
+  const previous = tx.get<ReceiptRecord>(receiptKey)
   if (previous && previous.expiresAt > current) {
     assert(previous.result === body.result, 409, 'conflicting_ack')
     return { outcome: 'recorded' }
   }
-  const command = tx.get(prefix + body.commandId)
+  const command = tx.get<CommandProposal>(prefix + body.commandId)
   assert(command && command.expiresAt > current, 404, 'command_unavailable')
   // Acknowledging swaps a pending entry for a receipt without increasing
   // capacity. Do not evict receipts or reject accepted v2 commands at ACK.
@@ -413,22 +440,24 @@ function nodeWork(tx, node, operation, body, current, machineHeartbeat, deltaEna
   if (!Number.isSafeInteger(command.order) || command.order <= 0) {
     assert(pruneExpired(tx, receipts, current, 'expiresAt') < maxRecords, 429, 'registry_limit')
   }
-  tx.put(receiptKey, { result: body.result, expiresAt: current + 300_000 })
+  tx.put(receiptKey, { result: body.result as string, expiresAt: current + 300_000 } satisfies ReceiptRecord)
   tx.remove(prefix + body.commandId)
   audit(tx, 'command.' + body.result, node.id, current, command.id)
   return { outcome: 'recorded' }
 }
 
-async function nodeRequest(store, id, op, request, env, now, machineHeartbeat) {
+async function nodeRequest(store: Store, id: string, op: string, request: Request, env: WorkerEnv, now: Now,
+  machineHeartbeat: boolean): Promise<Response> {
   const auth = request.headers.get('authorization') ?? ''
   const secret = auth.startsWith('Bearer ') ? auth.slice(7) : null
   assert(isToken(secret), 401, 'invalid_node')
-  const enrolled = store.get('node:' + id)
+  const enrolled = store.get<NodeRecord>('node:' + id)
   const proofRequired = needsDeviceProof(env, enrolled)
   const [hash, parsed] = await Promise.all([digest(secret), json(request, proofRequired)])
+  const withBytes = parsed as JsonWithBytes
   if (proofRequired) {
     assert(enrolled?.tokenHash === hash && enrolled.revokedAt == null &&
-      await verifyDeviceProof(enrolled, env.WORKSPACE_ID, request, hash, parsed.raw), 401, 'invalid_node')
+      await verifyDeviceProof(enrolled, env.WORKSPACE_ID, request, hash, withBytes.raw), 401, 'invalid_node')
   }
   const current = now()
   return store.atomic((tx) => {
@@ -442,7 +471,7 @@ async function nodeRequest(store, id, op, request, env, now, machineHeartbeat) {
       delete node.legacyDeviceAuthExplicit
     }
     const verifiedMachine = machineHeartbeat && gateMachineEnabled(env) && proofRequired
-    const result = nodeWork(tx, node, op, proofRequired ? parsed.value : parsed, current, verifiedMachine, deltaSyncEnabled(env))
+    const result = nodeWork(tx, node, op, proofRequired ? withBytes.value : parsed as JsonObject, current, verifiedMachine, deltaSyncEnabled(env))
     tx.put('node:' + node.id, node)
     return reply(result)
   })
@@ -451,12 +480,12 @@ async function nodeRequest(store, id, op, request, env, now, machineHeartbeat) {
 // DASHBOARD_MODE: "manage" (default) or "readonly". Readonly refuses every
 // owner write here, server-side; the dashboard only mirrors it. Any other
 // value is a configuration error and fails closed.
-export function dashboardMode(env) {
+export function dashboardMode(env: WorkerEnv): 'manage' | 'readonly' | null {
   const mode = env.DASHBOARD_MODE ?? 'manage'
   return mode === 'manage' || mode === 'readonly' ? mode : null
 }
 
-export async function handle(request, env, store, options = {}) {
+export async function handle(request: Request, env: WorkerEnv, store: Store, options: HandleOptions = {}): Promise<Response> {
   const now = options.now ?? Date.now
   const owner = options.owner ?? verifyOwner
   const sign = options.sign ?? signRegistryCommand
@@ -479,8 +508,8 @@ export async function handle(request, env, store, options = {}) {
         // not available, instead of a button that silently never appears.
         if (!deltaSyncEnabled(env)) return { ...safe, syncNow: { status: 'unavailable' } }
         if (!deltaSyncReady(node, current)) return { ...safe, syncNow: { status: 'not_ready' } }
-        const job = tx.get(syncKey(node.id))
-        const status = job?.expiresAt > current ? (job.result ?? 'pending') : 'ready'
+        const job = tx.get<SyncJob>(syncKey(node.id))
+        const status = (job?.expiresAt as number) > current ? (job!.result ?? 'pending') : 'ready'
         return { ...safe, syncNow: { status } }
       }))
       const pendingRevocations = pendingRevocationCount(store)
@@ -489,14 +518,14 @@ export async function handle(request, env, store, options = {}) {
     const revocation = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/revocation$/.exec(path)
     if (request.method === 'GET' && revocation) {
       const id = revocation[1]
-      const node = store.get("revoked-node:" + id) ?? store.get("node:" + id)
+      const node = store.get<NodeRecord>("revoked-node:" + id) ?? store.get<NodeRecord>("node:" + id)
       assert(node, 404, "node_unavailable")
       if (node.revokedAt == null) return reply({node:publicNode(node),propagation:"active"})
       const pending = pendingRevocation(store,env.WORKSPACE_ID,id)
       return reply({node:publicNode(node),propagation:pending.length ? "pending" : "complete",pending})
     }
     if (request.method === 'GET' && path === '/v1/audit') {
-      return reply({ events: store.list('event:', maxRecords).reverse().map(([, event]) => event) })
+      return reply({ events: store.list<AuditEvent>('event:', maxRecords).reverse().map(([, event]) => event) })
     }
     if (request.method === 'POST') {
       assert(sameOriginMutation(request, env), 403, 'origin_required')
@@ -521,13 +550,13 @@ export async function handle(request, env, store, options = {}) {
 }
 
 const privateNodeAuth = "/__wick-private/enrolled-sync"
-async function syncIdentity(request, env, store, activeOnly, signed) {
+async function syncIdentity(request: Request, env: WorkerEnv, store: Store, activeOnly: boolean, signed: boolean): Promise<Response> {
   try {
     const workspace = request.headers.get("x-wick-workspace")
     const nodeId = request.headers.get("x-wick-node")
     assert(request.method === "POST" && env.ENROLLED_SYNC_STAGING === "true" &&
       proofModeValid(env) && workspace === env.WORKSPACE_ID && identifier(nodeId), 401, "invalid_node")
-    const enrolled = store.get("node:" + nodeId)
+    const enrolled = store.get<NodeRecord>("node:" + nodeId)
     // Separate private paths for legacy and proof staging. Neither is an
     // alternative way to authorize an enrolled device after proof binding.
     const mode = enrolledSyncAuthMode(env)
@@ -547,7 +576,7 @@ async function syncIdentity(request, env, store, activeOnly, signed) {
       const node = authenticateNode(tx,nodeId,hash,request)
       if (signed) {
         assert(node.fingerprint === enrolled.fingerprint &&
-          node.deviceKey?.x === enrolled.deviceKey.x && node.deviceKey?.y === enrolled.deviceKey.y, 401, "invalid_node")
+          node.deviceKey?.x === enrolled.deviceKey!.x && node.deviceKey?.y === enrolled.deviceKey!.y, 401, "invalid_node")
         node.requiresDeviceProof = true
         delete node.legacyDeviceAuthExplicit
       } else {
@@ -562,12 +591,16 @@ async function syncIdentity(request, env, store, activeOnly, signed) {
 }
 
 export class Registry {
-  constructor(ctx, env) {
+  env: WorkerEnv
+  storage: DurableObjectStorage
+  store: SQLiteStore
+
+  constructor(ctx: DurableObjectState, env: WorkerEnv) {
     this.env = env
     this.storage = ctx.storage
     this.store = new SQLiteStore(ctx.storage)
   }
-  fetch(request) {
+  fetch(request: Request): Response | Promise<Response> {
     const pathname = new URL(request.url).pathname
     if (pathname.startsWith(GATE_MACHINE_PREFIX + '/')) {
       const route = gateMachineRequest(request, this.env, true)
@@ -589,13 +622,13 @@ export class Registry {
       scheduleRevocation: (time) => scheduleRevocationAlarm(this.storage,time),
     })
   }
-  async alarm() {
+  async alarm(): Promise<void> {
     await alarmRun(this.store,this.env,this.storage,Date.now,revokeComplete)
   }
 }
 
 export default {
-  fetch(request, env) {
+  fetch(request: Request, env: WorkerEnv): Response | Promise<Response> {
     if (new URL(request.url).pathname.startsWith("/__wick-private/")) return reply({error:"not_found"},404)
     if (!identifier(env.WORKSPACE_ID) || !env.REGISTRY) return reply({ error: 'workspace_not_configured' }, 503)
     return env.REGISTRY.get(env.REGISTRY.idFromName(env.WORKSPACE_ID)).fetch(request)

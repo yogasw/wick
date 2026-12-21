@@ -12,15 +12,28 @@ test('deploy manifests and actual runtime harnesses share a pinned date and no p
     assert.match(f, /^preview_urls\s*=\s*false$/m, p);
     assert.doesNotMatch(f, /^\s*(routes?\s*=|\[\[routes\]\])/m, p);
   }
-  for (const p of ['worker/smoke/workerd.mjs','worker/smoke/command-signer-workerd.mjs',
-    'worker/smoke/revoke-fanout-fixture.mjs','sync/authority-smoke.mjs','sync/staging-smoke.mjs',
-    'sync/enrolled-proof-smoke.mjs','kms/session-proof.smoke.mjs','kms/worker.smoke.mjs','kms/interop/run.mjs']) {
+  for (const p of ['worker/smoke/workerd.ts','worker/smoke/command-signer-workerd.ts',
+    'worker/smoke/revoke-fanout-fixture.ts','sync/authority-smoke.ts','sync/staging-smoke.ts',
+    'sync/enrolled-proof-smoke.ts','kms/session-proof.smoke.ts','kms/worker.smoke.ts','kms/interop/run.ts']) {
     const source = read(p);
     const dates = [...source.matchAll(/compatibilityDate\s*(?:=|:)\s*"([^"]+)"/g)].map(m => m[1]);
-    if (p.endsWith('command-signer-workerd.mjs')) {
+    if (p.endsWith('command-signer-workerd.ts')) {
       dates.push(source.match(/^const date = '([^']+)'/m)?.[1]);
     }
     assert.ok(dates.length > 0, p);
     assert.ok(dates.every(date => date === pinned), p);
+  }
+});
+
+test('worker entry modules export only handlers, as workerd requires', async () => {
+  const mod = await import('../src/index.ts');
+  for (const [name, value] of Object.entries(mod)) {
+    assert.ok(typeof value === 'function' || (name === 'default' && typeof value === 'object' && value !== null),
+      `index.ts exports ${name} (${typeof value})`);
+  }
+  // These two import cloudflare:workers, so check their source instead.
+  for (const entry of ['src/sync-identity.ts', 'src/private-command-signer.ts']) {
+    const source = readFileSync(new URL('../' + entry, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /^export\s+(const|let|var)\s/m, entry);
   }
 });

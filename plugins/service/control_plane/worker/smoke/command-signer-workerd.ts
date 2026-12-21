@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { writeModule } from '../../tools/worker-module.ts'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { bytes, digest, encode, enrollmentInput, signingInput } from '../src/auth.mjs'
+import { bytes, digest, encode, enrollmentInput, signingInput } from '../src/auth.ts'
 
 const team = 'https://fixture.cloudflareaccess.com'
 const origin = 'https://dashboard.example'
@@ -56,7 +57,7 @@ let exit
 try {
   await mkdir(join(dir, 'state'))
   for (const name of ['index.mjs', 'auth.mjs', 'store.mjs', 'device-proof.mjs','revocation.mjs', 'private-command-signer.mjs', 'command-signer.mjs']) {
-    await copyFile(new URL('../src/' + name, import.meta.url), join(dir, name))
+    await writeModule(new URL('../src/' + name.replace(/\.mjs$/u, '.ts'), import.meta.url), join(dir, name))
   }
   await writeFile(join(dir, 'flow.capnp'), config)
   await writeFile(join(dir, 'jwks.mjs'), `export default { fetch() { return Response.json(${q({ keys: [publicAccess] })}) } }`)
@@ -115,7 +116,9 @@ try {
   const { node } = await enrolled.json()
   const path = '/v1/nodes/' + node.id + '/commands'
   const proposal = { kind: 'connector.pause', connectorId: 'synthetic' }
-  assert.equal((await request(path, proposal, stale)).status, 503)
+  // The signer refuses the stale session as owner_reauth: the owner must sign
+  // in again (401). Without a signer binding there is nobody to ask (503).
+  assert.equal((await request(path, proposal, stale)).status, missingBinding ? 503 : 401)
   const queued = await request(path, proposal, fresh)
   if (missingBinding) {
     assert.equal(queued.status, 503)

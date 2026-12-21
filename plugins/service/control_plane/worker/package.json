@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
-    "test:workerd": "node smoke/workerd.mjs"
+    "test:workerd": "node smoke/workerd.ts"
   },
   "engines": {
     "node": ">=22"

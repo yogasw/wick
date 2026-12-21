@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
-import { bytes, digest, encode, enrollmentInput, signingInput, token, verifyOwner } from '../src/auth.mjs'
-import { handle } from '../src/index.mjs'
-import { deviceProofInput } from '../src/device-proof.mjs'
-import { SQLiteStore } from '../src/store.mjs'
+import { bytes, digest, encode, enrollmentInput, signingInput, token, verifyOwner } from '../src/auth.ts'
+import { handle } from '../src/index.ts'
+import { deviceProofInput } from '../src/device-proof.ts'
+import { SQLiteStore } from '../src/store.ts'
 
 class StorageFixture {
   constructor() {

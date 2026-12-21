@@ -1,0 +1,132 @@
+// Shared types for the management Worker. Request bodies stay `unknown`
+// until the handler validates them; these describe trusted stored state.
+
+export type Platform = 'linux' | 'android' | 'darwin' | 'windows'
+
+export interface DeviceKey {
+  kty: 'EC'
+  crv: 'P-256'
+  x: string
+  y: string
+}
+
+export interface NodeRecord {
+  id: string
+  label: string
+  platform: Platform
+  fingerprint: string
+  tokenHash: string | null
+  sequence: number
+  createdAt: number
+  deviceKey?: DeviceKey
+  requiresDeviceProof?: boolean
+  legacyDeviceAuthExplicit?: boolean
+  lastSeen: number | null
+  revokedAt: number | null
+  version: string | null
+  deltaSyncReadyAt?: number
+}
+
+export type PublicNode = Omit<NodeRecord,
+  'tokenHash' | 'sequence' | 'deviceKey' | 'requiresDeviceProof' | 'legacyDeviceAuthExplicit' | 'deltaSyncReadyAt'>
+
+export interface PairingRecord {
+  label: string
+  fingerprint: string
+  expiresAt: number
+}
+
+export type CommandKind = 'connector.add' | 'connector.pause' | 'connector.configure' | 'connector.remove'
+
+export interface CommandProposal {
+  id: string
+  workspace: string
+  nodeId: string
+  kind: CommandKind
+  connectorId: string
+  revision: string | null
+  issuedAt: number
+  expiresAt: number
+  order: number
+  signature?: string
+}
+
+export interface ReceiptRecord {
+  result: string
+  expiresAt: number
+}
+
+export interface SyncJob {
+  id: string
+  issuedAt: number
+  expiresAt: number
+  deliveredAt: number | null
+  completedAt: number | null
+  result: string | null
+}
+
+export interface AuditEvent {
+  operation: string
+  target: string | null
+  reference: string | null
+  at: number
+}
+
+// Synchronous transactional key/value view over the Durable Object SQLite
+// storage. No await is allowed inside atomic().
+export interface Store {
+  atomic<T>(work: (tx: Store) => T): T
+  get<T = unknown>(key: string): T | undefined
+  put(key: string, value: unknown): void
+  remove(key: string): void
+  list<T = unknown>(prefix: string, limit?: number): [string, T][]
+}
+
+export interface CommandSignerBinding {
+  sign(proposal: CommandProposal, proof: { jwt: string, origin: string }): Promise<unknown>
+}
+
+export interface RevokerResult {
+  workspace?: unknown
+  node?: unknown
+  revoked?: unknown
+}
+
+export interface SnapshotRevoker {
+  revokeNode(workspace: string, node: string): Promise<RevokerResult | null | undefined>
+}
+
+export interface KmsRevoker {
+  apply(operation: 'revoke', actor: { workspace: string, subject: string },
+    input: { node: string, permanent: true }): Promise<{ result?: RevokerResult } | null | undefined>
+}
+
+export interface RateLimiter {
+  limit(options: { key: string }): Promise<{ success: boolean }>
+}
+
+export interface WorkerEnv {
+  WORKSPACE_ID?: string
+  DASHBOARD_ORIGIN?: string
+  DASHBOARD_MODE?: string
+  ACCESS_TEAM_URL?: string
+  ACCESS_AUDIENCE?: string
+  ACCESS_OWNER_SUB?: string
+  COMMAND_SIGNING_MODE?: string | null
+  COMMAND_SIGNING_JWK?: string
+  COMMAND_SIGNER?: CommandSignerBinding | null
+  COMMAND_SIGNER_ENABLED?: string
+  NODE_REQUEST_AUTH?: string
+  ENROLLED_SYNC_DEVICE_PROOF?: string
+  ENROLLED_SYNC_STAGING?: string
+  GATE_DELTA_SYNC_REQUESTS?: string
+  GATE_MACHINE_INGRESS_ENABLED?: string
+  GATE_MACHINE_ORIGIN?: string
+  GATE_MACHINE_RATE_LIMITER?: RateLimiter
+  REVOCATION_FANOUT_ENABLED?: string
+  SNAPSHOT_REVOKER?: SnapshotRevoker
+  KMS_REVOKER?: KmsRevoker
+  REGISTRY?: DurableObjectNamespace
+}
+
+export type JsonObject = Record<string, unknown>

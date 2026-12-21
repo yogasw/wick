@@ -13,8 +13,8 @@ The unit tests exercise SQLite transactions through a local adapter and check
 the handler. With a local Workerd binary, also run the HTTP acceptance test:
 
     WORKERD_BIN=/path/to/workerd npm run test:workerd
-    WORKERD_BIN=/path/to/workerd node smoke/command-signer-workerd.mjs
-    WORKERD_BIN=/path/to/workerd node smoke/command-signer-workerd.mjs --missing-binding
+    WORKERD_BIN=/path/to/workerd node smoke/command-signer-workerd.ts
+    WORKERD_BIN=/path/to/workerd node smoke/command-signer-workerd.ts --missing-binding
 
 The acceptance fixture creates ephemeral synthetic Access RSA keys, a mock
 JWKS service, device and command signing keys, and a disk-backed SQLite
@@ -77,7 +77,7 @@ is returned only once and only its SHA-256 digest is retained in registry
 state. A ticket is consumed in the same transaction as registration. Match
 the device's RFC 7638 P-256 public JWK thumbprint out of band before issuing
 the code. Enrollment proves key possession with a P1363 ECDSA P-256/SHA-256
-signature, base64url without padding, over enrollmentInput in src/auth.mjs.
+signature, base64url without padding, over enrollmentInput in src/auth.ts.
 This does not attest that the device is running an unmodified binary. Revocation
 does not retrieve any command already delivered. A registry deliberately
 caps pairing, command and device stores for initial staging. Old/revoked
@@ -117,7 +117,7 @@ connector.remove. The first two require an opaque revision; the other two
 do not accept it. Arbitrary configuration is never serialized. Command
 signatures are raw ECDSA P-256 (IEEE P1363 big-endian r || s) encoded
 base64url without padding. The signed bytes are UTF-8 and the compact
-JSON array in signingInput in src/auth.mjs. All its strings come from an
+JSON array in signingInput in src/auth.ts. All its strings come from an
 ASCII allowlist. Use the exact order and integer millisecond representation.
 HTTP signatures alone do not make the eventual local application atomic.
 

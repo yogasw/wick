@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fetchAccessKeys } from '../src/auth.mjs'
+import { fetchAccessKeys } from '../src/auth.ts'
 
 // fetchAccessKeys keeps a module cache per team; each test uses its own team.
 function harness(t) {

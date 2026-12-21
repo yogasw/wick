@@ -15,7 +15,7 @@ manifest is changed here; the existing Worker entrypoint is unchanged.
 ## Activation prerequisites
 
 1. In the Gate Worker bundle, wrap the existing Access-protected owner ingress
-   using withMachineIngress(ownerIngress) from src/machine-ingress.mjs.
+   using withMachineIngress(ownerIngress) from src/machine-ingress.ts.
    Keep the owner ingress and its allowlist as-is. Never point the machine
    hostname at the raw registry Worker or forward misses to it. Keep
    workers.dev and preview URLs disabled. Only use a proxied Cloudflare HTTPS

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
-import { bytes, encode, SignerRefused, signingInput, signRegistryCommand } from '../src/auth.mjs'
-import { signPrivateCommand } from '../src/command-signer.mjs'
+import { bytes, encode, SignerRefused, signingInput, signRegistryCommand } from '../src/auth.ts'
+import { signPrivateCommand } from '../src/command-signer.ts'
 
 const origin = 'https://dashboard.example'
 const team = 'https://tenant.cloudflareaccess.com'

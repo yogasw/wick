@@ -1,5 +1,6 @@
 // Synthetic Workerd glue only; the three registries use the real source files.
-import { copyFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
+import { writeModule } from "../../tools/worker-module.ts";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 
@@ -35,10 +36,10 @@ export const services = [
 
 export async function writeFixture(cwd) {
   for (const name of ['authority-entrypoint.mjs','authority.mjs','ciphertext-store.mjs']) {
-    await copyFile(new URL('../../sync/'+name,import.meta.url),join(cwd,name));
+    await writeModule(new URL('../../sync/'+name.replace(/\.mjs$/u,'.ts'),import.meta.url),join(cwd,name));
   }
-  await copyFile(new URL('../../kms/worker.mjs',import.meta.url),join(cwd,'kms-worker.mjs'));
-  await copyFile(new URL('../../kms/approvals.mjs',import.meta.url),join(cwd,'approvals.mjs'));
+  await writeModule(new URL('../../kms/worker.ts',import.meta.url),join(cwd,'kms-worker.mjs'));
+  await writeModule(new URL('../../kms/approvals.ts',import.meta.url),join(cwd,'approvals.mjs'));
   await writeFile(join(cwd,'policy.mjs'),`
     import { WorkerEntrypoint } from 'cloudflare:workers';
     export class Policy extends WorkerEntrypoint {

@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { writeModule } from '../../tools/worker-module.ts'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
-import { digest, encode, bytes, enrollmentInput, signingInput } from '../src/auth.mjs'
+import { digest, encode, bytes, enrollmentInput, signingInput } from '../src/auth.ts'
 
-import { deviceProofInput } from '../src/device-proof.mjs'
+import { deviceProofInput } from '../src/device-proof.ts'
 
 import { managementBindings, frontBindings, services as revokeServices, writeFixture,
-  frontRoute, exerciseFanout } from './revoke-fanout-fixture.mjs'
+  frontRoute, exerciseFanout } from './revoke-fanout-fixture.ts'
 
 const fanout = process.argv.includes('--revoke-fanout')
 const enc = new TextEncoder()
@@ -62,7 +63,7 @@ const cwd = await mkdtemp(join(tmpdir(), 'wick-worker-smoke-'))
 await mkdir(join(cwd, 'flow-state'))
 if (fanout) await writeFixture(cwd)
 for (const source of ['sync-identity.mjs','index.mjs','auth.mjs','store.mjs','device-proof.mjs','revocation.mjs']) {
-  await copyFile(new URL('../src/' + source, import.meta.url), join(cwd, source))
+  await writeModule(new URL('../src/' + source.replace(/\.mjs$/u, '.ts'), import.meta.url), join(cwd, source))
 }
 await writeFile(join(cwd, "front.mjs"), `
 export default {async fetch(request,env) {

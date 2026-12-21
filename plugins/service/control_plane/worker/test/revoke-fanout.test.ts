@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { handle, revoke } from "../src/index.mjs";
+import { handle, revoke } from "../src/index.ts";
 
 test("local revoke persists first and only unfinished sinks are retried", async () => {
   const rows = new Map([["node:node-a",{id:"node-a",tokenHash:"secret",revokedAt:null}]]);
@@ -71,7 +71,7 @@ test("disabled or malformed fanout configuration cannot acknowledge local succes
 });
 
 test("an early alarm arms the exact due time and performs no retry", async () => {
-  const {alarmRun} = await import("../src/revocation.mjs");
+  const {alarmRun} = await import("../src/revocation.ts");
   const schedule = [];
   const store = {list: () => [["due",{node:"node-a",due:90_000}]]};
   await alarmRun(store,{},{
