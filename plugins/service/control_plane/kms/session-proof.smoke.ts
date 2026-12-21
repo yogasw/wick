@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { Miniflare } from "miniflare";
+import { workerModule } from "../tools/worker-module.ts";
 const main = String.raw`
 import { DurableObject } from "cloudflare:workers";
 import { Approvals } from "./approvals.mjs";
@@ -38,9 +38,9 @@ export default { async fetch(request,env) {
   return Response.json(await env.STATE.get(env.STATE.idFromName("lab")).exercise());
 }};
 `;
-const modules = { "worker.mjs": { type:"esm", contents: main } };
-for (const name of ["approvals.mjs","session-proof.mjs"]) {
-  modules[name] = { type:"esm", contents:readFileSync(new URL(name,import.meta.url),"utf8") };
+const modules: Record<string, { type: "esm"; contents: string }> = { "worker.mjs": { type:"esm", contents: main } };
+for (const name of ["approvals","session-proof"]) {
+  modules[name + ".mjs"] = { type:"esm", contents:workerModule(new URL(name + ".ts",import.meta.url)) };
 }
 const mf = new Miniflare({workers:[{config:{
   name:"sessionproof",compatibilityDate:"2026-12-17",

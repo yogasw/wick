@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Approvals } from "./approvals.mjs";
+import { Approvals } from "./approvals.ts";
 
 class TestStore {
   #serial = Promise.resolve();

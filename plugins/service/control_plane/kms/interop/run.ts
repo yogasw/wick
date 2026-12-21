@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Miniflare } from "miniflare";
 import { build } from "esbuild";
 const working = process.cwd();
-const built = await build({entryPoints:["worker.mjs"], bundle:true, platform:"browser", external:["node:crypto","crypto"], format:"esm", write:false});
+const built = await build({entryPoints:["worker.ts"], bundle:true, platform:"browser", external:["node:crypto","crypto"], format:"esm", write:false});
 const config = mkdtempSync(join(tmpdir(), "wick-interop-"));
 const previousConfig = process.env.XDG_CONFIG_HOME;
 let mf;

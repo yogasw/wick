@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Approvals } from "./approvals.mjs";
-import { createFixtureBridge } from "./proof-bridge.fixture.mjs";
-import { managementFingerprintToKMS, sessionTranscript } from "./session-proof.mjs";
+import { Approvals } from "./approvals.ts";
+import { createFixtureBridge } from "./proof-bridge.fixture.ts";
+import { managementFingerprintToKMS, sessionTranscript } from "./session-proof.ts";
 
 function fixtureStore() {
   const values = new Map();

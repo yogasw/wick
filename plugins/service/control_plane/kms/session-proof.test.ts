@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { consumeWithSessionProof, managementFingerprintToKMS, sessionTranscript } from "./session-proof.mjs";
+import { consumeWithSessionProof, managementFingerprintToKMS, sessionTranscript } from "./session-proof.ts";
 
 test("proof binds exact approved session; invalid proof never reaches consume", async () => {
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);

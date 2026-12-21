@@ -51,10 +51,10 @@ No production boot, plugin auth or migration path is changed.
 From the repo root:
 
 ```sh
-node --test plugins/service/control_plane/kms/approvals.test.mjs
+node --test plugins/service/control_plane/kms/approvals.test.ts
 go test -race ./plugins/service/control_plane/internal/keyprovider/...
 # Optional real local workerd and SQLite-backed Durable Object smoke:
-(cd plugins/service/control_plane/kms && npm install --no-save --no-package-lock miniflare@5.20261210.1 && node worker.smoke.mjs)
+(cd plugins/service/control_plane/kms && npm install --no-save --no-package-lock miniflare@5.20261210.1 && node worker.smoke.ts)
 ```
 
 Before deployment: verify gateway identity and revocation end to end, run

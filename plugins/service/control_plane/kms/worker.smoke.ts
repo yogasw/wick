@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
+import { workerModule } from "../tools/worker-module.ts";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const compatibilityDate = "2026-12-17";
@@ -28,7 +28,7 @@ function worker(name, content, env, modules = {}) {
 }
 
 function read(name) {
-  return readFileSync(new URL(name, import.meta.url), "utf8");
+  return workerModule(new URL(name.replace(/\.mjs$/u, ".ts"), import.meta.url));
 }
 
 const mf = new Miniflare({
@@ -87,7 +87,10 @@ try {
   const dead = { node: "future-node", permanent: true };
   assert.deepEqual(await send(management, "decide", owner, decision), { error: "invalid_request" });
   assert.deepEqual(await send(management, "revoke", owner, { node: dead.node }), { error: "invalid_request" });
-  assert.deepEqual((await send(management, "revoke", owner, dead)).result, { node: dead.node, revoked: true });
+  // Management's revoker echoes the workspace so the registry fan-out can
+  // match the acknowledgement to its own workspace before marking it done.
+  assert.deepEqual((await send(management, "revoke", owner, dead)).result,
+    { node: dead.node, revoked: true, workspace: owner.workspace });
   assert.deepEqual(await send(o, "register", owner, { ...register, node: dead.node }), { error: "node_permanently_revoked" });
   console.log("Worker/SQLite Durable Object RPC smoke passed");
 } finally {

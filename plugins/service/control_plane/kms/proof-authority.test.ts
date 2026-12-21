@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createProofAuthority } from "./proof-authority.mjs";
-import { sessionTranscript } from "./session-proof.mjs";
+import { createProofAuthority } from "./proof-authority.ts";
+import { sessionTranscript } from "./session-proof.ts";
 
 test("only a signed exact exchange can reach atomic consumption", async () => {
   const algorithm = { name: "ECDSA", namedCurve: "P-256" };
