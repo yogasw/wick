@@ -156,3 +156,20 @@ key epoch and intended receiver before returning a decrypted staging path.
 Remote transport, verified authority bindings, production scratch policy and
 durable replay integration for this format are still required. No streaming
 R2 upload or production restore is provided.
+
+## TypeScript
+
+The Workers (`worker/`, `kms/`, `sync/`) are written in TypeScript using only
+erasable syntax, so Node 24+ runs the `.ts` files directly (tests and smoke
+scripts need no build step) and Wrangler bundles them for deploy.
+
+```sh
+bun install        # TypeScript + Workers types, dev only
+bun run typecheck  # tsc --strict over the Worker sources
+bun run test       # node --test over worker, kms and sync
+```
+
+Sources are strict-typechecked; tests and smoke scripts are TypeScript too
+but are not typechecked (they feed deliberately malformed input). Workerd smoke
+scripts embed the sources through `tools/worker-module.ts`, which strips the
+types and serves each file under its `.mjs` module name.
