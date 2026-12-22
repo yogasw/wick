@@ -3676,6 +3676,7 @@ func NewServer() *Server {
 	// (public / admin-issued token / wick session). Admin API under
 	// /manager/api/service-plugins; plugin callbacks under /x/-/api/.
 	servicePlugins := serviceplugin.NewHost(serviceplugin.NewTokens(filepath.Join(connplugin.RootDir(), "service-tokens.json")), "")
+	servicePlugins.RequireAdminStepUp = authMidd.RequireSensitivePasskey
 	servicePlugins.BaseURL = func() string { return strings.TrimRight(configsSvc.AppURL(), "/") }
 	servicePlugins.SessionUser = func(req *http.Request) *serviceplugin.User {
 		u := login.GetUser(req.Context())

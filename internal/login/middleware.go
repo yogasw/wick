@@ -114,8 +114,11 @@ type Middleware struct {
 	// passkeyOwners caches "does this user own a passkey" for the
 	// re-verification gate, which runs on every request. Registration and
 	// removal invalidate the entry; the TTL covers other writers.
-	passkeyMu     sync.Mutex
-	passkeyOwners map[string]passkeyOwnerEntry
+	passkeyMu       sync.Mutex
+	passkeyOwners   map[string]passkeyOwnerEntry
+	sensitiveMu     sync.Mutex
+	sensitiveGates  map[string]bool
+	sensitiveGrants map[string]time.Time
 
 	// sessions caches UserSession rows (see sessions.go); deviceAlerts
 	// caches the account-menu badge count per user (devices.go).
@@ -280,7 +283,14 @@ func (m *Middleware) Session(next http.Handler) http.Handler {
 				ActingAs: displayNameOf(user),
 			})
 		}
-		next.ServeHTTP(w, r.WithContext(ctx))
+		r = r.WithContext(ctx)
+		if gate := sensitiveRouteGate(r); gate != "" {
+			if !m.RequireSensitivePasskey(w, r, gate) {
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), sensitiveCheckedKey{}, gate))
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 

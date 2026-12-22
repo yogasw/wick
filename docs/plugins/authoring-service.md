@@ -108,6 +108,21 @@ the plugin, so every handler you register needs a route that covers it.
 | `service.Public` | `public` | anyone — webhooks, A2A agent cards |
 | `service.Token` | `token` | `Authorization: Bearer <token>` with an access token created on the plugin's admin page. wick checks it and removes the header, so the plugin never sees it. A missing or wrong token gets 401. |
 | `service.Session` | `wick-session` | a signed-in wick user; anyone else gets 401 |
+| `service.Admin` | `wick-admin` | a signed-in Wick administrator; anonymous 401, non-admin 403 |
+
+For an administration extension, set `Module.AdminPage: "/settings"` and
+declare `Route{Prefix: "/settings", Auth: service.Admin}`. The host validates
+the relative path and its longest matching route at packing and loading.
+The Admin → Advanced hub discovers currently enabled, loaded services
+from the runtime manifest. No core rebuild is needed for later service
+install/update/disable. The link opens the plugin's own HTML at
+`/x/{key}/settings`; the host enforces the administrator session on every
+admin-route request, sends no-store and disallows framing. Use a normal
+same-origin page instead of an iframe that grants plugin scripts access to
+the parent. The generic service cards omit the dedicated admin extension,
+but installed-plugin inventory and lifecycle management remain available.
+Use `service.Admin` for every privileged endpoint and implement CSRF
+protection on mutations in the service itself.
 
 ```go
 Routes: []service.Route{

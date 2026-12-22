@@ -8,7 +8,7 @@
   const registration = mode === "register";
   const base = registration ? "/profile/passkeys/" : mode === "verify" ? "/auth/passkey/verify/" : "/auth/passkey/";
   const request = async (suffix, body) => {
-   const url = base + suffix + (suffix === "finish" ? (query || "") : "");
+   const url = base + suffix + (suffix === "finish" || mode === "verify" ? (query || "") : "");
    const send = () => fetch(url, {method:"POST", credentials:"same-origin", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
    let response = await send();
    // A gateway error on "begin" (proxy hiccup, server swapping builds) is

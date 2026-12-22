@@ -405,7 +405,7 @@ func (h *Handler) passkeyReverifyHours() int {
 // same-origin request, and a signed-in user. Required SSO does not block it:
 // this is a second factor on top of SSO, not a way to sign in.
 func (h *Handler) verifyAllowed(w http.ResponseWriter, r *http.Request) *entity.User {
-	if !h.passkeyEnabled() {
+	if !h.passkeyEnabled() && r.URL.Query().Get("gate") == "" {
 		http.Error(w, "Passkey verification unavailable", http.StatusForbidden)
 		return nil
 	}
@@ -428,12 +428,12 @@ func (h *Handler) passkeyVerifyPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := safeNext(r.URL.Query().Get("next"))
-	if !h.passkeyEnabled() {
+	if !h.passkeyEnabled() && r.URL.Query().Get("gate") == "" {
 		http.Redirect(w, r, next, http.StatusFound)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	view.PasskeyVerifyPage(user, next, h.passkeyReverifyHours(), h.midd.sessionsTracked() && sessionIDFrom(r.Context()) != "").Render(r.Context(), w)
+	view.PasskeyVerifyPage(user, next, h.passkeyReverifyHours(), r.URL.Query().Get("gate") == "" && h.midd.sessionsTracked() && sessionIDFrom(r.Context()) != "").Render(r.Context(), w)
 }
 
 func (h *Handler) beginPasskeyVerify(w http.ResponseWriter, r *http.Request) {
@@ -458,7 +458,12 @@ func (h *Handler) beginPasskeyVerify(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Passkey verification failed", 400)
 		return
 	}
-	h.saveCeremony(w, r, "verify", u.user.ID, data, options)
+	kind, ok := h.sensitiveVerifyKind(r)
+	if !ok {
+		http.Error(w, "Invalid sensitive gate", 400)
+		return
+	}
+	h.saveCeremony(w, r, kind, u.user.ID, data, options)
 }
 
 func (h *Handler) finishPasskeyVerify(w http.ResponseWriter, r *http.Request) {
@@ -478,7 +483,12 @@ func (h *Handler) finishPasskeyVerify(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "No passkey registered for this account", 400)
 		return
 	}
-	data, err := h.consumeCeremony(w, r, "verify", u.user.ID)
+	kind, valid := h.sensitiveVerifyKind(r)
+	if !valid {
+		http.Error(w, "Invalid sensitive gate", 400)
+		return
+	}
+	data, err := h.consumeCeremony(w, r, kind, u.user.ID)
 	if err != nil {
 		http.Error(w, "Passkey challenge expired or invalid", 400)
 		return
@@ -500,7 +510,12 @@ func (h *Handler) finishPasskeyVerify(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Passkey changed; try again", 409)
 		return
 	}
-	if err := h.midd.markPasskeyVerified(w, r, h.secureCookie()); err != nil {
+	if strings.HasPrefix(kind, "stepup:") {
+		if !h.midd.markSensitiveGrant(r, u.user.ID, strings.TrimPrefix(kind, "stepup:")) {
+			http.Error(w, "Unable to grant sensitive access", 503)
+			return
+		}
+	} else if err := h.midd.markPasskeyVerified(w, r, h.secureCookie()); err != nil {
 		http.Error(w, "Session expired; sign in again", 401)
 		return
 	}
@@ -578,3 +593,17 @@ func (s *statusRecorder) Write(b []byte) (int, error) {
 }
 
 func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+func (h *Handler) sensitiveVerifyKind(r *http.Request) (string, bool) {
+	gate := r.URL.Query().Get("gate")
+	if gate == "" {
+		return "verify", true
+	}
+	if !h.midd.registeredSensitiveGate(gate) || sessionBinding(r) == "" {
+		return "", false
+	}
+	if _, err := r.Cookie(impersonatorCookieName); err == nil {
+		return "", false
+	}
+	return "stepup:" + gate, true
+}

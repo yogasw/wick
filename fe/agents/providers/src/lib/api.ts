@@ -264,6 +264,10 @@ export async function get<T>(path: string): Promise<T> {
     headers: { "Accept": "application/json" },
   });
   if (!resp.ok) {
+    if (resp.status === 428 && resp.headers.get("X-Wick-Sensitive-Passkey")) {
+      const gate = resp.headers.get("X-Wick-Sensitive-Passkey");
+      window.location.assign("/auth/passkey/verify?gate=" + encodeURIComponent(gate!) + "&next=" + encodeURIComponent(window.location.pathname + window.location.search));
+    }
     const body = await resp.text().catch(() => "");
     throw new ApiError(resp.status, body || `HTTP ${resp.status}`);
   }
@@ -281,6 +285,10 @@ export async function post<T>(path: string, body?: unknown): Promise<T> {
   const resp = await fetch(path, init);
   if (resp.type === "opaqueredirect" || resp.status === 303) return undefined as unknown as T;
   if (!resp.ok) {
+    if (resp.status === 428 && resp.headers.get("X-Wick-Sensitive-Passkey")) {
+      const gate = resp.headers.get("X-Wick-Sensitive-Passkey");
+      window.location.assign("/auth/passkey/verify?gate=" + encodeURIComponent(gate!) + "&next=" + encodeURIComponent(window.location.pathname + window.location.search));
+    }
     const text = await resp.text().catch(() => "");
     throw new ApiError(resp.status, text || `HTTP ${resp.status}`);
   }

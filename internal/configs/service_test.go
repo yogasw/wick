@@ -247,4 +247,11 @@ func TestBrowserAuthPoliciesDefaultAndOverride(t *testing.T) {
 	if svc.PasskeyEnabled() {
 		t.Fatal("WICK_PASSKEY_ENABLED=false not applied")
 	}
+	if !svc.SensitivePasskeyRecoveryOverride() {
+		t.Fatal("host recovery did not suspend sensitive gates")
+	}
+	t.Setenv("WICK_PASSKEY_ENABLED", "")
+	if svc.SensitivePasskeyRecoveryOverride() {
+		t.Fatal("normal configuration became a host recovery override")
+	}
 }

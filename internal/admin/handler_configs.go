@@ -11,6 +11,7 @@ import (
 	"github.com/yogasw/wick/internal/configs"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/login"
+	serviceplugin "github.com/yogasw/wick/internal/services/plugin"
 	"github.com/yogasw/wick/internal/sso"
 
 	"github.com/rs/zerolog/log"
@@ -19,7 +20,7 @@ import (
 // ── Configs hub ──────────────────────────────────────────────
 
 func (h *Handler) configsHubPage(w http.ResponseWriter, r *http.Request) {
-	view.ConfigsHubPage(login.GetUser(r.Context()), isTermuxHost()).Render(r.Context(), w)
+	view.ConfigsHubPage(login.GetUser(r.Context()), isTermuxHost(), serviceplugin.Default().AdminPages()).Render(r.Context(), w)
 }
 
 func isTermuxHost() bool {

@@ -1,11 +1,14 @@
 package view
 
-import "github.com/yogasw/wick/internal/entity"
+import (
+	"github.com/yogasw/wick/internal/entity"
+	serviceplugin "github.com/yogasw/wick/internal/services/plugin"
+)
 
 // ConfigsHubPage is the landing page for /admin/advanced. It's a card
 // grid that points to each subsection (Variables, SSO, …). Add a new
 // card when adding a new config category.
-templ ConfigsHubPage(user *entity.User, termux bool) {
+templ ConfigsHubPage(user *entity.User, termux bool, pages []serviceplugin.AdminPageLink) {
 	@AdminLayout("Admin · Advanced", "advanced", user) {
 		<main class="mx-auto w-full max-w-container px-6 py-8">
 			<h1 class="text-[1.375rem] font-semibold text-black-900 dark:text-white-100">Advanced</h1>
@@ -37,6 +40,9 @@ templ ConfigsHubPage(user *entity.User, termux bool) {
 					"Check for updates, watch the download progress, and restart the service to apply. Toggle automatic update checks.",
 					"🔄",
 				)
+				for _, page := range pages {
+					@configCard(page.Href, page.Name, page.Description, "⚙️")
+				}
 			</div>
 		</main>
 	}

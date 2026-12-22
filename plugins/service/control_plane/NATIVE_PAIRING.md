@@ -1,5 +1,32 @@
 # Native device pairing (Linux, opt-in; not Android)
 
+## In Wick Admin
+
+Install the service and use **Admin → Advanced → Wick Control Plane**.
+The page uses the same protected device files and proof-bound protocol as the
+standalone CLI below. It requires an authenticated Wick admin, HTTPS and an
+exact same-origin POST. Tickets are never accepted in URLs or saved in settings.
+
+- On a new installation, leave both storage overrides empty to prepare the
+  default private state under `~/.local/state/wick-control-plane/device` and
+  separate credential file under `~/.config/wick-control-plane/device-key`.
+  Verify both locations are excluded from backups/restores before confirming
+  Prepare. Provisioning requires owned canonical non-writable-by-others parents
+  on persistent storage, and never overwrites existing material.
+- For an already prepared device, configure both service settings
+  `pairing_state_dir` and `pairing_credential_file` with the existing paths
+  (not the credential contents). Do not regenerate, copy, or restore them.
+- Configure `pairing_wick_version` to the actual Wick build version, then
+  prepare/fingerprint, generate a ticket at the trusted Gate, pair, verify
+  heartbeat. `pairing_heartbeat=true` enables one heartbeat per minute from
+  the service; leave off if another supervisor owns the same identity.
+  The service process retries only heartbeat, never enrollment, and reports
+  the last heartbeat verified during its current process. If state, counter
+  or enrollment is damaged, revoke/recover rather than automatically reset.
+- R2 sync, KMS and data sharing remain inactive.
+
+## Standalone CLI
+
 Run the installed control_plane binary from a trusted local shell on the
 target Wick host. This is separate from plugin startup. It contacts only the
 provisioned device endpoint for proof-bound enrollment and heartbeat. It

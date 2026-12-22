@@ -18,12 +18,9 @@ wick plugin build --kind service control_plane --target linux/amd64
 Under wick it serves one read-only route for signed-in **admins**:
 `GET /x/control_plane/v1/sync/preview?mode=connector` (same query format as
 `syncplan.OwnerPreviewHandler`). Set the `sqlite_path` config on the plugin
-page to this node's Wick SQLite file; empty keeps the preview off. Nothing in
-the plugin contacts Cloudflare, R2 or a KMS or writes the Wick database; the
-other pieces stay library code until their gates in `contracts/rollout.md`
-are met. The same binary runs the CLI preview: `control_plane preview -db …`.
+page to this node's Wick SQLite file; empty keeps the preview off. The admin pairing page contacts only the explicitly pinned Gate device origin for identity enrollment and heartbeat. The plugin does not contact R2 or a KMS or write the Wick application database; the other pieces stay library code until their gates in `contracts/rollout.md` are met. The same binary runs the CLI preview: `control_plane preview -db …`.
 
-Linux devices can also use the opt-in [native pairing and heartbeat commands](NATIVE_PAIRING.md). These are standalone commands, not enabled by service startup.
+Linux devices can use **Admin → Advanced → Wick Control Plane** to prepare an identity, enter a one-time pairing ticket and verify a proof-bound heartbeat. The standalone [native pairing and heartbeat commands](NATIVE_PAIRING.md) remain an alternative for operators. Opt-in automatic heartbeat from the plugin must not run concurrently with a CLI supervisor. Device pairing does not enable R2 sync.
 
 ## Cloudflare side: one command
 

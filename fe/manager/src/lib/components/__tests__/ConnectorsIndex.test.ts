@@ -210,10 +210,13 @@ describe("ConnectorsIndex", () => {
     vi.mocked(api.listServicePlugins).mockResolvedValueOnce([
       { key: "example_a2a_repeater", name: "A2A repeater", version: "0.1.0", path: "/x/example_a2a_repeater/",
         status: { state: "running", restarts: 0 }, routes: [], callback_revoked: false },
+      { key: "admin_only", name: "Dedicated admin page", version: "0.1.0", path: "/x/admin_only/", admin_page: "/pairing",
+        status: { state: "running", restarts: 0 }, routes: [], callback_revoked: false },
     ]);
     render(ConnectorsIndex);
     const card = await screen.findByText("A2A repeater");
     expect(card.closest("a")?.getAttribute("href")).toContain("/services/example_a2a_repeater");
+    expect(screen.queryByText("Dedicated admin page")).toBeNull();
     await fireEvent.click(card);
     expect(router.push).toHaveBeenCalledWith("/services/example_a2a_repeater");
   });

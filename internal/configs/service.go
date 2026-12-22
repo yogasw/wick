@@ -878,3 +878,22 @@ func (s *Service) DecryptSecret(token string) (string, error) {
 	}
 	return e.DecryptMaster(token)
 }
+
+// SensitivePasskeyRecoveryOverride honors the existing host-only break-glass
+// setting, not a mutable dashboard setting. Normal route authorization remains.
+func (s *Service) SensitivePasskeyRecoveryOverride() bool {
+	_, v, ok := EnvOverrideFor(KeyPasskeyEnabled)
+	return ok && v == "false"
+}
+
+func (s *Service) SensitivePasskeyRequired(gate string) bool {
+	if strings.HasPrefix(gate, "plugin:") {
+		gate = "plugins"
+	}
+	for _, v := range strings.Split(s.Get(KeyPasskeySensitiveRequired), ",") {
+		if strings.TrimSpace(v) == gate {
+			return true
+		}
+	}
+	return false
+}
