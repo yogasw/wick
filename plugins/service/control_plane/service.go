@@ -25,7 +25,7 @@ func Module() service.Module {
 			Icon:        "🛰️",
 		},
 		AdminPage: "/pairing",
-		Routes:    []service.Route{{Prefix: "/pairing", Auth: service.Admin}, {Prefix: "/", Auth: service.Session}},
+		Routes:    []service.Route{{Prefix: "/pairing", Auth: service.Admin}, {Prefix: "/", Auth: service.Admin}},
 		Configs: []entity.Config{{
 			Key:         cfgSQLitePath,
 			Description: "Absolute path of this node's Wick SQLite database to preview (opened read-only). Empty = preview disabled. Not available for PostgreSQL deployments.",
@@ -68,8 +68,8 @@ func previewHandler(cfg func(string) string) http.Handler {
 	})
 }
 
-// isAdmin trusts X-Wick-User-Role only because wick sets it on Session
-// routes and strips any client-sent X-Wick-* header before forwarding.
+// isAdmin trusts X-Wick-User-Role only because wick sets it on authenticated
+// admin routes and strips any client-sent X-Wick-* header before forwarding.
 func isAdmin(r *http.Request) bool {
 	return r.Header.Get("X-Wick-User-Role") == "admin"
 }
