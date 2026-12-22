@@ -14,26 +14,31 @@ const cfgSQLitePath = "sqlite_path"
 
 // Module describes the service. Paths are relative to /x/control_plane.
 //
-// Only the read-only dataset preview is served. Enrollment, approvals,
-// snapshot publication and restore stay library code until their rollout
-// gates are met (see contracts/rollout.md); nothing here reaches Cloudflare,
-// R2 or a KMS, and nothing writes to the Wick database.
+// Pairing and heartbeat use the protected native device runtime. Dataset
+// preview is read-only; approvals, R2/KMS and restore remain disabled.
 func Module() service.Module {
 	return service.Module{
 		Meta: service.Meta{
 			Key:         "control_plane",
-			Name:        "Control Plane",
-			Description: "Node side of the Wick Control Plane (sync to R2, owner approval, snapshots). Serves a read-only dataset preview for admins; SQLite nodes only.",
+			Name:        "Wick Control Plane",
+			Description: "Admin-only pairing, device heartbeat and read-only SQLite dataset preview. Live R2 sync is not enabled.",
 			Icon:        "🛰️",
 		},
-		Routes: []service.Route{{Prefix: "/", Auth: service.Session}},
+		AdminPage: "/pairing",
+		Routes:    []service.Route{{Prefix: "/pairing", Auth: service.Admin}, {Prefix: "/", Auth: service.Session}},
 		Configs: []entity.Config{{
 			Key:         cfgSQLitePath,
 			Description: "Absolute path of this node's Wick SQLite database to preview (opened read-only). Empty = preview disabled. Not available for PostgreSQL deployments.",
-		}},
-		AutoOff: service.AutoOff{Supported: true},
+		},
+			{Key: cfgPairState, Description: "Existing protected local device state directory, excluded from backup/restore. Leave both storage overrides empty to prepare default paths."},
+			{Key: cfgPairCredential, Description: "Existing separate protected credential file path (not its contents). Leave both storage overrides empty to prepare default paths."},
+			{Key: cfgPairVersion, Description: "Actual Wick build version reported by device heartbeat."},
+			{Key: cfgPairHeartbeat, Type: "checkbox", Value: "false", Description: "Send a proof-bound heartbeat every minute after enrollment. Disable any other heartbeat supervisor first."},
+		},
+		AutoOff: service.AutoOff{Reason: "Keeps an explicitly enabled device heartbeat running."},
 		Register: func(mux *http.ServeMux, env *service.Env) {
 			mux.Handle(syncplan.OwnerPreviewPath, previewHandler(env.Cfg))
+			registerPairing(mux, env.Cfg)
 		},
 	}
 }
@@ -42,6 +47,10 @@ func Module() service.Module {
 // apply without a restart) and admits only signed-in wick admins.
 func previewHandler(cfg func(string) string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isAdmin(r) {
+			http.Error(w, "Admin access required.", http.StatusForbidden)
+			return
+		}
 		path := strings.TrimSpace(cfg(cfgSQLitePath))
 		if path == "" || !filepath.IsAbs(path) {
 			w.Header().Set("Content-Type", "application/json")

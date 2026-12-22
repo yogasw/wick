@@ -86,7 +86,7 @@ func TestPreviewCommand(t *testing.T) {
 
 func TestManifest(t *testing.T) {
 	m := Module()
-	if m.Meta.Key != "control_plane" || len(m.Routes) != 1 {
+	if m.Meta.Key != "control_plane" || len(m.Routes) != 2 || m.Meta.Name != "Wick Control Plane" || m.AdminPage != "/pairing" || m.Routes[0].Auth != "wick-admin" {
 		t.Fatalf("unexpected manifest: %+v", m.Meta)
 	}
 }

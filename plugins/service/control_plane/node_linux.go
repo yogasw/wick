@@ -290,6 +290,13 @@ func deviceAAD(m nodePinned) []byte {
 }
 
 func prepareNode(o nodeOptions, keys nodeKeyMaterial, dir *os.File, out io.Writer, roots *x509.CertPool) error {
+	// An absent identity alongside enrollment artifacts is damage, not a fresh
+	// installation. Never mint a replacement under the old device state.
+	for _, name := range []string{deviceFile, sessionFile, attemptFile, sequenceFile} {
+		if _, err := os.Lstat(filepath.Join(o.state, name)); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("cannot create identity; existing device state requires recovery")
+		}
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return errors.New("cannot generate local device key")
