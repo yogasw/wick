@@ -47,4 +47,14 @@ func TestPortableGithubOrdinaryFieldsAndEndpointFence(t *testing.T) {
 	require.NoError(t, s.repo.db.Model(&entity.Connector{}).Where("id=?", id).Update("enable_sso", true).Error)
 	_, e = s.CaptureReplicaConnector(ctx, i, allow)
 	require.Error(t, e)
+	// A legacy OAuth account may exist even while the connector's SSO flag
+	// is off. Neither account credentials nor ordinary instance credentials
+	// are portable on a row with any connected account.
+	require.NoError(t, s.repo.db.Model(&entity.Connector{}).Where("id=?", id).Update("enable_sso", false).Error)
+	require.NoError(t, s.repo.db.Create(&entity.ConnectorAccount{ConnectorID: id, WickUserID: owner, ExternalUserID: "synthetic-account", DisplayName: "Synthetic OAuth", AccessToken: "synthetic-access", RefreshToken: "synthetic-refresh"}).Error)
+	_, e = s.CaptureReplicaConnector(ctx, i, allow)
+	require.Error(t, e)
+	_, e = s.ApplyReplicaConnector(ctx, i, strings.Repeat("e", 64), want, func(replica.ConnectorSettings) bool { return true }, allow)
+	require.Error(t, e)
+	require.Equal(t, "synthetic-pat", s.GetOwned(scope, "token"))
 }

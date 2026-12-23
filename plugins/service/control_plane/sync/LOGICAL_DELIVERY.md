@@ -426,3 +426,50 @@ core-to-core tests cover a new disabled Cloudflare-shaped HTTP definition,
 its independent local instance, encrypted token and zone setting, waiting for
 the definition, endpoint mismatch and a conflicting definition. No real
 Cloudflare credentials or calls are involved.
+
+### OAuth account safety boundary
+
+Current ConnectorAccount rows carry an external ID, display label and tokens,
+but do not retain a verified issuer/client/granted-scope tuple. Custom MCP
+OAuth can also use a local Wick label as its external ID. Requested scopes are
+not proof of granted scopes. Therefore no generic OAuth account identity or
+credential import is enabled: neither instance settings for a connected
+account nor access/refresh tokens, account ACLs or sessions are replicated.
+A fresh local provider sign-in per account is required. The existing provider
+login flow is separate; it is not an automatically matched account or a
+claim that account scopes were synchronized. A future provider-specific
+reauthorization adapter must independently verify issuer, audience/client,
+subject and exact granted scopes and link these only to the approved local
+owner and connector, never match labels or replay a refresh token.
+
+The private join source policy adapter binds JoinOwnerPolicy and
+JoinSourceCustody to the exact workspace and independent chunk authority
+JoinBaselineEvidence, scoped proof-v1 identity, and fresh Access owner proof.
+It enables only logical merge (not empty bootstrap/physical restore) and
+returns only current receipt identity/generation/key epoch. This adapter
+does not issue a grant. The existing independently signed mapping and
+possession checks are still mandatory. The R2 adapter additionally requires
+an explicit exact graph ID pin; an object from another graph is rejected
+before a lease check or R2 request.
+
+The offline provider configuration generator is
+`tools/logical-provider-plan.ts`. It creates ten separate private Wrangler
+JSON manifests and a REVIEW.json inventory (no secret values or deploy
+command). For example, from the control-plane source root:
+
+```sh
+node tools/logical-provider-plan.ts "$(openssl rand -hex 32)" /tmp/wick-logical-provider-review
+```
+
+All services are named `wick-cp-logical-lab-*`; only
+`wick-cp-logical-lab-storage` has the approved development immutable bucket
+binding. Every request uses a graph-pinned logical object prefix. The manifest
+lists the independent Gate Registry/Access app, signed synthetic baseline
+authority/owner and passkey step-up namespace as **unresolved prerequisites**.
+Do not deploy a partial graph or replace the prerequisites with allow-all
+fixture services. The fresh graph ID must match the isolated baseline
+registry and all public pins, and the isolated baseline owner must retain its
+own source recovery key. Local tests for the new source policy verify actual
+RSA Access proof validation, exact retained evidence, changed receipt,
+revocation, expiry, disabled state, and empty-bootstrap rejection. They are
+not provider-backed evidence.
