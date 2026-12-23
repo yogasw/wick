@@ -2,6 +2,7 @@
 // No public route or implicit join grant: authenticated membership and exact
 // per-record portability grants are checked by a separate policy authority.
 import type {Store} from '../worker/src/types.ts';
+import type {MappingAttestation} from './logical-mapping-registry.ts';
 import type {SignedApplyPermit} from './logical-apply-permit.ts';
 const id=/^[A-Za-z0-9._-]{1,128}$/u,hash=/^[a-f0-9]{64}$/u;
 const deny=()=>Error('logical_sync_not_authorized');
@@ -28,7 +29,7 @@ export interface LogicalDeps {
  sign:(body:string)=>Promise<string>;
  verifySignature:(body:string,signature:string)=>Promise<boolean>;
  // Optional private issuer; cannot be called from machine/owner HTTP.
- remoteApplyPermit?:(workspace:string,node:string,cursor:number)=>Promise<SignedApplyPermit>;
+ remoteApplyPermit?:(workspace:string,node:string,cursor:number,attestation?:MappingAttestation)=>Promise<SignedApplyPermit>;
  now?:()=>number;
 }
 type RecordRow={manifestSHA256:string,publication:LogicalPublication,deliveries?:Delivery[]};
@@ -114,12 +115,14 @@ export function createLogicalSync(d:LogicalDeps){
   return d.store.atomic(tx=>{const row=tx.get<RecordRow>(eventKey(p.revisionId));if(!row||row.manifestSHA256!==m)throw deny();for(const r of p.recipients)active(tx,p,r);if(row.deliveries)return row.deliveries;for(const e of result){if(!validCursor(e.cursor)||(tx.get<number>(cursorKey(e.recipient.node))??0)+1!==e.cursor)throw deny();}const h=heads(tx,p.revision);const next=[...h.filter(x=>!(p.revision.parents??[]).includes(x)),p.revisionId].sort();if(next.length>maxEvents)throw deny();tx.put(headsKey(p.revision),next);for(const e of result){tx.put(cursorKey(e.recipient.node),e.cursor);tx.put(inboxKey(e.recipient.node,e.cursor),e);}tx.put(eventKey(p.revisionId),{...row,deliveries:result});return result;});
  }
  async function pull(actor:string,after:number,credential:unknown):Promise<DeliveryView|null>{if(!validCursor(after))throw deny();await auth(actor,'logical_pull',String(after),credential);const e=d.store.get<Delivery>(inboxKey(actor,after+1));if(!e){const last=d.store.get<number>(cursorKey(actor))??0;if(after!==last)throw deny();return null;}await authorized(e.publication,e.recipient,'read');const p=e.publication;return {cursor:e.cursor,graphId:p.graphId,revision:p.revision,revisionId:p.revisionId,manifestSHA256:await sha(enc.encode(JSON.stringify(p))),cipherBytes:p.cipherBytes,recipient:e.recipient,receipt:e.receipt};}
- async function download(actor:string,cursor:number,credential:unknown,requestPermit=false){if(!validCursor(cursor)||cursor===0)throw deny();await auth(actor,'logical_download',String(cursor)+(requestPermit?':apply':''),credential);const e=d.store.get<Delivery>(inboxKey(actor,cursor));if(!e||e.recipient.node!==actor)throw deny();const p=e.publication,r=e.recipient;await authorized(p,r,'read');if(p.revision.deleted)return {content:new Uint8Array(),envelope:new Uint8Array()};const m=await sha(enc.encode(JSON.stringify(p)));const read=async(b:Blob)=>{const l=await makeLease(p,m,r,b,'read',actor);try{const data=await d.readBlob(b,l);if(!(data instanceof Uint8Array)||data.length!==b.bytes||await sha(data)!==b.sha256)throw deny();await authorizeLease(l,b,'read',p.revisionId);return data;}finally{d.store.remove(leaseKey(l));}};const [c,w]=await Promise.all([read(content(p)),read(envelope(p,r))]);await authorized(p,r,'read');let remotePermit:SignedApplyPermit|undefined;
+ async function download(actor:string,cursor:number,credential:unknown,requestPermit=false,attestationRaw?:string){if(!validCursor(cursor)||cursor===0)throw deny();let attestation:MappingAttestation|undefined;
+  if(attestationRaw!==undefined){if(!requestPermit||typeof attestationRaw!=='string'||enc.encode(attestationRaw).length>8192)throw deny();attestation=JSON.parse(attestationRaw);}
+  await auth(actor,'logical_download',String(cursor)+(requestPermit?':apply':'')+(attestationRaw!==undefined?':'+await sha(enc.encode(attestationRaw)):''),credential);const e=d.store.get<Delivery>(inboxKey(actor,cursor));if(!e||e.recipient.node!==actor)throw deny();const p=e.publication,r=e.recipient;await authorized(p,r,'read');if(p.revision.deleted)return {content:new Uint8Array(),envelope:new Uint8Array()};const m=await sha(enc.encode(JSON.stringify(p)));const read=async(b:Blob)=>{const l=await makeLease(p,m,r,b,'read',actor);try{const data=await d.readBlob(b,l);if(!(data instanceof Uint8Array)||data.length!==b.bytes||await sha(data)!==b.sha256)throw deny();await authorizeLease(l,b,'read',p.revisionId);return data;}finally{d.store.remove(leaseKey(l));}};const [c,w]=await Promise.all([read(content(p)),read(envelope(p,r))]);await authorized(p,r,'read');let remotePermit:SignedApplyPermit|undefined;
   // Only the already proof-authenticated recipient requesting this exact
   // committed cursor may receive a current-head assertion. Historical or
   // conflicted events remain downloadable for detached replay, without a permit.
   if(requestPermit&&d.remoteApplyPermit&&d.store.atomic(tx=>isSoleHead(tx,e))){
-   try{const permit=await d.remoteApplyPermit(d.workspace,actor,cursor);if(permit?.permit?.node===actor&&permit.permit.revisionId===p.revisionId&&d.store.atomic(tx=>isSoleHead(tx,e)))remotePermit=permit;}catch{/* unavailable mapping/permit: detached replay only */}
+   try{const permit=await d.remoteApplyPermit(d.workspace,actor,cursor,attestation);if(permit?.permit?.node===actor&&permit.permit.revisionId===p.revisionId&&d.store.atomic(tx=>isSoleHead(tx,e)))remotePermit=permit;}catch{/* unavailable mapping/permit: detached replay only */}
   }
   await authorized(p,r,'read');return remotePermit?{content:c,envelope:w,remotePermit}:{content:c,envelope:w};}
  // Private permit authority only. This is neither an owner-browser route nor

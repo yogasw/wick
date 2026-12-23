@@ -96,3 +96,17 @@ func (h ReplicaHost) CaptureAndEnqueue(ctx context.Context, j *logicalmerge.Logi
 	}
 	return j.Enqueue(ctx, out)
 }
+
+// PrepareCommitment requests only an opaque signed commitment from the
+// independently owner-provisioned core authority. No expected local value
+// or local identity is supplied by the plugin or returned from core.
+func (h ReplicaHost) PrepareCommitment(ctx context.Context, d replica.LogicalDelivery) (replica.MappingAttestation, error) {
+	var result replica.MappingAttestation
+	if err := h.call(ctx, "replica.metadata.prepare", d, &result); err != nil {
+		return replica.MappingAttestation{}, err
+	}
+	if result.Claims.RevisionID != d.RevisionID || result.Claims.Node != d.Recipient.Node || result.Claims.Graph != d.GraphID || result.Claims.Key != d.Revision.Key || !replica.Digest(result.Claims.MappingDigest) || len(result.Signature) != 86 {
+		return replica.MappingAttestation{}, errLogicalSync
+	}
+	return result, nil
+}

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/yogasw/wick/pkg/replica"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/logicalmerge"
 	"io"
 	"net/http"
@@ -119,13 +120,13 @@ func (s *Session) PullLogical(ctx context.Context, after uint64, graph string, p
 	return &d, nil
 }
 func (s *Session) DownloadLogical(ctx context.Context, d logicalmerge.LogicalDelivery, graph string, pin *ecdsa.PublicKey, policy LogicalRecipientPolicy) ([]byte, []byte, error) {
-	c, w, _, err := s.downloadLogical(ctx, d, graph, pin, policy, false)
+	c, w, _, err := s.downloadLogical(ctx, d, graph, pin, policy, false, nil)
 	return c, w, err
 }
 func (s *Session) DownloadLogicalWithPermit(ctx context.Context, d logicalmerge.LogicalDelivery, graph string, pin *ecdsa.PublicKey, policy LogicalRecipientPolicy) ([]byte, []byte, json.RawMessage, error) {
-	return s.downloadLogical(ctx, d, graph, pin, policy, true)
+	return s.downloadLogical(ctx, d, graph, pin, policy, true, nil)
 }
-func (s *Session) downloadLogical(ctx context.Context, d logicalmerge.LogicalDelivery, graph string, pin *ecdsa.PublicKey, policy LogicalRecipientPolicy, wantPermit bool) ([]byte, []byte, json.RawMessage, error) {
+func (s *Session) downloadLogical(ctx context.Context, d logicalmerge.LogicalDelivery, graph string, pin *ecdsa.PublicKey, policy LogicalRecipientPolicy, wantPermit bool, attestation *replica.MappingAttestation) ([]byte, []byte, json.RawMessage, error) {
 	if policy == nil || s == nil || s.client == nil || d.Recipient.Node != s.nodeID {
 		return nil, nil, nil, errLogicalSync
 	}
@@ -139,10 +140,18 @@ func (s *Session) downloadLogical(ctx context.Context, d logicalmerge.LogicalDel
 		RemotePermit json.RawMessage `json:"remotePermit,omitempty"`
 	}
 	ref := strconv.FormatUint(d.Cursor, 10)
+	var body []byte
 	if wantPermit {
 		ref += ":apply"
+		if attestation != nil {
+			body, err = json.Marshal(attestation)
+			if err != nil || len(body) > 8192 {
+				return nil, nil, nil, errLogicalSync
+			}
+			ref += ":" + logicalHash(string(body))
+		}
 	}
-	if err = s.logicalCall(ctx, "download", ref, nil, &reply); err != nil {
+	if err = s.logicalCall(ctx, "download", ref, body, &reply); err != nil {
 		return nil, nil, nil, err
 	}
 	c, err := base64.RawURLEncoding.Strict().DecodeString(reply.Content)
@@ -226,4 +235,13 @@ func (s *Session) logicalCall(ctx context.Context, action, reference string, bod
 		}
 		return nil
 	})
+}
+
+// DownloadLogicalWithCommitment carries a core-signed opaque mapping
+// attestation; proof-v1 binds the exact canonical body digest.
+func (s *Session) DownloadLogicalWithCommitment(ctx context.Context, d logicalmerge.LogicalDelivery, graph string, pin *ecdsa.PublicKey, policy LogicalRecipientPolicy, a replica.MappingAttestation) ([]byte, []byte, json.RawMessage, error) {
+	if a.Claims.RevisionID != d.RevisionID || a.Claims.Node != d.Recipient.Node || a.Claims.Graph != graph || len(a.Signature) != 86 {
+		return nil, nil, nil, errLogicalSync
+	}
+	return s.downloadLogical(ctx, d, graph, pin, policy, true, &a)
 }

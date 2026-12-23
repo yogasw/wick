@@ -126,7 +126,16 @@ func TestLogicalSyncProofHTTPAndRecipientReceipt(t *testing.T) {
 			}
 			json.NewEncoder(w).Encode(map[string]any{"delivery": actual})
 		case "logical_download":
-			if (i.Reference != "1" && i.Reference != "1:apply") || req.ContentLength != 0 {
+			attested := strings.HasPrefix(i.Reference, "1:apply:")
+			if attested {
+				body, _ := io.ReadAll(req.Body)
+				var att replica.MappingAttestation
+				if i.Reference != "1:apply:"+logicalHash(string(body)) || json.Unmarshal(body, &att) != nil || att.Claims.RevisionID != d.RevisionID || att.Claims.Node != "node" || att.Signature != strings.Repeat("A", 86) {
+					t.Error("invalid exact commitment proof")
+					w.WriteHeader(403)
+					return
+				}
+			} else if (i.Reference != "1" && i.Reference != "1:apply") || req.ContentLength != 0 {
 				t.Error("wrong cursor")
 				w.WriteHeader(403)
 				return
@@ -136,7 +145,7 @@ func TestLogicalSyncProofHTTPAndRecipientReceipt(t *testing.T) {
 				blob = bytes.Repeat([]byte{7}, len(blob))
 			}
 			reply := map[string]any{"content": base64.RawURLEncoding.EncodeToString(blob), "envelope": base64.RawURLEncoding.EncodeToString(out.Envelopes[0])}
-			if mode == "remote-authorized" && i.Reference == "1:apply" {
+			if mode == "remote-authorized" && attested {
 				reply["remotePermit"] = map[string]any{"permit": "exact-test-proof", "signature": "synthetic"}
 			}
 			json.NewEncoder(w).Encode(reply)
@@ -261,6 +270,9 @@ func TestLogicalSyncProofHTTPAndRecipientReceipt(t *testing.T) {
 		t.Fatal(e)
 	}
 	remoteRunner := &LogicalRunner{Session: session, Journal: remoteJournal, Ledger: remoteLedger, Graph: graph, AuthorityPin: &authority.PublicKey, Policy: policy, Recovery: recovery, AuthorizeEnvelope: approve, RemoteApply: true}
+	remoteRunner.CorePrepare = func(_ context.Context, delivery replica.LogicalDelivery) (replica.MappingAttestation, error) {
+		return replica.MappingAttestation{Claims: replica.MappingCommitmentClaims{RevisionID: delivery.RevisionID, Node: delivery.Recipient.Node, Graph: graph}, Signature: strings.Repeat("A", 86)}, nil
+	}
 	remoteCalls := 0
 	remoteRunner.CoreApply = func(_ context.Context, p replica.ApplyRequest) (replica.ApplyResult, error) {
 		remoteCalls++

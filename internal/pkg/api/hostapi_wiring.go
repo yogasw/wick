@@ -92,7 +92,7 @@ func startHostAPI(ctx context.Context, d hostAPIDeps) *hostAPI {
 	// Do not auto-generate this trust or infer it from a paired device/backup.
 	if d.replica == nil {
 		if trustPath := os.Getenv("WICK_REPLICA_TRUST_FILE"); trustPath != "" {
-			resolver, err := replication.LoadProvisionedResolver(trustPath)
+			resolver, err := replication.LoadCoreResolver(trustPath)
 			cfg, ok := d.configs.(*configs.Service)
 			if err != nil || !ok || cfg == nil || d.connectors == nil {
 				log.Warn().Msg("replica metadata: protected trust unavailable; core sync remains disabled")

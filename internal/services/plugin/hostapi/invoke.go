@@ -56,7 +56,7 @@ func RegisterMethod(name, scope string, destructive bool, h InvokeHandler) {
 	if name == "" || h == nil || !ok || sc.Declarative || sc.Resource != "" || scope == wickplugin.ScopeHostWhoami {
 		panic(fmt.Sprintf("hostapi: RegisterMethod(%q, %q): bad name, scope or handler", name, scope))
 	}
-	if _, taken := builtinInvoke[name]; taken || name == replicaCaptureMethod || name == replicaApplyMethod {
+	if _, taken := builtinInvoke[name]; taken || name == replicaCaptureMethod || name == replicaApplyMethod || name == replicaPrepareMethod {
 		panic("hostapi: RegisterMethod: " + name + " is a built-in method")
 	}
 	methodsMu.Lock()
@@ -126,9 +126,10 @@ var builtinInvoke = map[string]builtinAlias{
 // name.
 const replicaCaptureMethod = "replica.metadata.capture"
 const replicaApplyMethod = "replica.metadata.apply"
+const replicaPrepareMethod = "replica.metadata.prepare"
 
 func invokeMethods() []*hostpb.MethodInfo {
-	out := []*hostpb.MethodInfo{{Name: replicaCaptureMethod, Scope: wickplugin.ScopeHostReplicaMetadataRead, Summary: "Capture explicitly approved logical metadata."}, {Name: replicaApplyMethod, Scope: wickplugin.ScopeHostReplicaMetadataApply, Summary: "Apply independently verified encrypted logical metadata.", Destructive: true}}
+	out := []*hostpb.MethodInfo{{Name: replicaCaptureMethod, Scope: wickplugin.ScopeHostReplicaMetadataRead, Summary: "Capture explicitly approved logical metadata."}, {Name: replicaApplyMethod, Scope: wickplugin.ScopeHostReplicaMetadataApply, Summary: "Apply independently verified encrypted logical metadata.", Destructive: true}, {Name: replicaPrepareMethod, Scope: wickplugin.ScopeHostReplicaMetadataApply, Summary: "Prepare opaque signed local CAS commitment."}}
 	for name, a := range builtinInvoke {
 		m, _ := wickplugin.LookupHostMethod(a.rpc)
 		out = append(out, &hostpb.MethodInfo{Name: name, Scope: m.Scope, Summary: "Invoke alias of " + a.rpc + ".", Destructive: m.Destructive})
@@ -148,7 +149,7 @@ func invokeMethods() []*hostpb.MethodInfo {
 func (s *Server) Invoke(ctx context.Context, in *hostpb.InvokeRequest) (*hostpb.InvokeResponse, error) {
 	name := in.GetMethod()
 	args := in.GetArgsJson()
-	if name == replicaCaptureMethod || name == replicaApplyMethod {
+	if name == replicaCaptureMethod || name == replicaApplyMethod || name == replicaPrepareMethod {
 		return s.invokeReplica(ctx, name, args)
 	}
 	if a, ok := builtinInvoke[name]; ok {
@@ -202,7 +203,7 @@ func (s *Server) Invoke(ctx context.Context, in *hostpb.InvokeRequest) (*hostpb.
 // accepted at the apply boundary. Nil core provisioning stays unavailable.
 func (s *Server) invokeReplica(ctx context.Context, name string, args []byte) (*hostpb.InvokeResponse, error) {
 	scope := wickplugin.ScopeHostReplicaMetadataRead
-	if name == replicaApplyMethod {
+	if name == replicaApplyMethod || name == replicaPrepareMethod {
 		scope = wickplugin.ScopeHostReplicaMetadataApply
 	}
 	var out *hostpb.InvokeResponse
@@ -228,6 +229,22 @@ func (s *Server) invokeReplica(ctx context.Context, name string, args []byte) (*
 			v, e := s.d.Replica.Capture(ctx, q)
 			if e != nil {
 				return status.Error(codes.FailedPrecondition, "replica capture denied or unavailable")
+			}
+			result = v
+		} else if name == replicaPrepareMethod {
+			var q replica.LogicalDelivery
+			if dec.Decode(&q) != nil || dec.Decode(&extra) != io.EOF {
+				return status.Error(codes.InvalidArgument, "invalid replica commitment request")
+			}
+			authority, ok := s.d.Replica.(interface {
+				PrepareCommitment(context.Context, replica.LogicalDelivery) (replica.MappingAttestation, error)
+			})
+			if !ok {
+				return status.Error(codes.FailedPrecondition, "connected replica authority unavailable")
+			}
+			v, e := authority.PrepareCommitment(ctx, q)
+			if e != nil {
+				return status.Error(codes.FailedPrecondition, "replica commitment unavailable")
 			}
 			result = v
 		} else {

@@ -175,3 +175,29 @@ with synthetic proof-v1 HTTP, lost acknowledgement and Workerd signatures.
 The reviewed Gate-first trust provisioning, owner-approved local mapping and
 local permit issuer and service supervisor still have to install and enable
 the connected profile. No production configuration is changed.
+
+### Private owner mapping registry and actual local issuer
+
+`LogicalMappingRegistry` is a separate private SQLite DO. The owner approval
+covers graph/workspace/node/recovery fingerprint, epoch, local policy hash,
+record keys and exact three public-key fingerprints. Registration verifies
+the owner P-256 signature and enrolled live identity; replacement is denied
+without an explicit future rotation protocol. Its verifier is bound as
+`LOGICAL_MAPPING_AUTHORITY` for join grants and `LOGICAL_LOCAL_MAPPING` for
+remote authorization. It accepts only the exact receipt-specific, short-lived
+core-signed mapping attestation under that node's approved public pin, not
+a raw caller-chosen digest. Existing `cursor:apply:<sha256(attestation)>`
+download intent protects the exact body with the enrolled proof-v1 sequence.
+Ordinary or unattested downloads cannot receive a connected permit. The
+native runner's `CorePrepare` is the real scoped Host API before requesting
+the remote proof. The reviewed graph requires the private mapping revocation
+binding before acknowledging revocation. Real Workerd smoke now registers
+independently signed synthetic mappings and verifies signed core
+attestations using actual private policy/mapping/delivery DOs, plus the
+remote signature consumed by Go. No public grant route or real R2 bucket.
+
+Remaining connected installation work is to wire the real owner passkey
+approval/token transport into this signed provisioning contract, invoke the
+one-time core installer automatically, and start the native supervisor
+against approved records and private custody. The local issuer/registry
+are implemented and tested, not manually activated in production.

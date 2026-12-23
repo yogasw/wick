@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"sync"
 	"time"
 
 	"github.com/yogasw/wick/internal/configs"
@@ -70,6 +71,7 @@ type MetadataService struct {
 	Configs    *configs.Service
 	Resolve    Resolver
 	Now        func() time.Time
+	applyMu    sync.Mutex
 }
 
 func (s *MetadataService) now() time.Time {
@@ -159,6 +161,8 @@ func (s *MetadataService) Apply(ctx context.Context, req replica.ApplyRequest) (
 	if s == nil || s.Resolve == nil || ctx.Err() != nil {
 		return replica.ApplyResult{}, ErrDenied
 	}
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
 	d := req.Delivery
 	if !replica.MetadataKey(d.Revision.Key) {
 		return replica.ApplyResult{}, ErrDenied
@@ -205,7 +209,16 @@ func (s *MetadataService) Apply(ctx context.Context, req replica.ApplyRequest) (
 		if s.Connectors == nil || g.Local.Workspace != g.Workspace || g.Local.StableID != d.Revision.Key.ID || g.Local.Kind != m.Kind {
 			return replica.ApplyResult{}, ErrDenied
 		}
-		request := connectors.ConnectorJoinApplyRequest{Identity: g.Local, ExpectedLabel: g.ExpectedLabel, Label: m.Label, Receipt: receiptID}
+		expected := g.ExpectedLabel
+		// Self-delivery acknowledges a locally captured change, not a remote
+		// edit. It can only CAS an already equal current value and therefore
+		// never overwrites a newer local edit. The trust commitment still
+		// binds the previous acknowledged expectation.
+		if d.Revision.Actor == g.Recipient.Node {
+			label := m.Label
+			expected = &label
+		}
+		request := connectors.ConnectorJoinApplyRequest{Identity: g.Local, ExpectedLabel: expected, Label: m.Label, Receipt: receiptID}
 		ack, e := s.Connectors.ApplyJoinMetadata(ctx, request, func(c context.Context, q connectors.ConnectorJoinApplyRequest) error {
 			if !reflect.DeepEqual(q, request) {
 				return ErrDenied
@@ -225,7 +238,11 @@ func (s *MetadataService) Apply(ctx context.Context, req replica.ApplyRequest) (
 		if s.Configs == nil || d.Revision.Key.ID != replica.ConfigGroupsCollapsed || m.ConfigGroupsCollapsed == nil {
 			return replica.ApplyResult{}, ErrDenied
 		}
-		request := configs.ReplicaUIRequest{Workspace: g.Workspace, SourceNode: d.Revision.Actor, Revision: d.RevisionID, PreviousRevision: g.PreviousRevision, Expected: g.ExpectedUI, Desired: *m.ConfigGroupsCollapsed}
+		expected := g.ExpectedUI
+		if d.Revision.Actor == g.Recipient.Node {
+			expected = *m.ConfigGroupsCollapsed
+		}
+		request := configs.ReplicaUIRequest{Workspace: g.Workspace, SourceNode: d.Revision.Actor, Revision: d.RevisionID, PreviousRevision: g.PreviousRevision, Expected: expected, Desired: *m.ConfigGroupsCollapsed}
 		if e := s.Configs.ApplyReplicaUI(ctx, request, func(c context.Context, q configs.ReplicaUIRequest) error {
 			if q != request {
 				return ErrDenied
@@ -237,5 +254,29 @@ func (s *MetadataService) Apply(ctx context.Context, req replica.ApplyRequest) (
 	default:
 		return replica.ApplyResult{}, ErrDenied
 	}
+	if completion, ok := s.Resolve.(interface {
+		Complete(context.Context, replica.LogicalDelivery, replica.Metadata) error
+	}); ok {
+		if e := completion.Complete(ctx, d, m); e != nil {
+			return replica.ApplyResult{}, e
+		}
+	}
 	return result, nil
+}
+
+// PrepareCommitment is restricted to the actual connected authority; the
+// legacy offline permit resolver cannot mint attestations.
+func (s *MetadataService) PrepareCommitment(ctx context.Context, d replica.LogicalDelivery) (replica.MappingAttestation, error) {
+	if s == nil || s.Resolve == nil {
+		return replica.MappingAttestation{}, ErrDenied
+	}
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	a, ok := s.Resolve.(interface {
+		PrepareCommitment(context.Context, replica.LogicalDelivery) (replica.MappingAttestation, error)
+	})
+	if !ok {
+		return replica.MappingAttestation{}, ErrDenied
+	}
+	return a.PrepareCommitment(ctx, d)
 }

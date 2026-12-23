@@ -273,6 +273,10 @@ type TrustFile struct {
 	RemoteApplyPublicPath string `json:"remoteApplyPublicPath,omitempty"`
 	RecoveryPrivatePath   string `json:"recoveryPrivatePath"`
 	PermitDirectory       string `json:"permitDirectory"`
+	LocalPolicyPath       string `json:"localPolicyPath,omitempty"`
+	OwnerPolicyPublicPath string `json:"ownerPolicyPublicPath,omitempty"`
+	LocalGrantPrivatePath string `json:"localGrantPrivatePath,omitempty"`
+	AuthorityStatePath    string `json:"authorityStatePath,omitempty"`
 }
 
 func LoadProvisionedResolver(path string) (*ProvisionedResolver, error) {

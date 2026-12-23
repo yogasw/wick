@@ -23,10 +23,14 @@ export function privateLogicalHTTP(endpoint:string,coordinator:LogicalDeliveryRP
     const result=await coordinator.publish(p.manifest,decode(p.content,8192),p.envelopes.map((x:unknown)=>decode(x,4096)),cred);
     return json({receipts:result.map(x=>({node:x.recipient.node,cursor:x.cursor,receipt:x.receipt}))});
    }
-   const wantPermit=op==='download'&&i.reference.endsWith(':apply');const exact=wantPermit?i.reference.slice(0,-6):i.reference;
-   if(!/^(0|[1-9][0-9]{0,3})$/u.test(exact)||Number(exact)>4096)throw deny();await requireEmptyBody(req);const cursor=Number(exact);
+   const match=op==='download'?/^(0|[1-9][0-9]{0,3}):apply(?::([a-f0-9]{64}))?$/u.exec(i.reference):null;
+   const wantPermit=!!match,exact=match?match[1]:i.reference;
+   if(!/^(0|[1-9][0-9]{0,3})$/u.test(exact)||Number(exact)>4096)throw deny();
+   let attestationRaw:string|undefined;
+   if(match?.[2]){if(req.headers.get('content-type')!=='application/json')throw deny();const raw=await readBoundedBody(req,8192);if(await sha(raw)!==match[2])throw deny();attestationRaw=new TextDecoder('utf-8',{fatal:true}).decode(raw);JSON.parse(attestationRaw);}else await requireEmptyBody(req);
+   const cursor=Number(exact);
    if(op==='pull'){const v=await coordinator.pull(i.actor_node,cursor,cred);return json({delivery:v});}
-   if(cursor===0)throw deny();const v=await coordinator.download(i.actor_node,cursor,cred,wantPermit);return json({content:b64(v.content),envelope:b64(v.envelope),...('remotePermit' in v&&v.remotePermit?{remotePermit:v.remotePermit}:{})});
+   if(cursor===0)throw deny();const v=await coordinator.download(i.actor_node,cursor,cred,wantPermit,attestationRaw);return json({content:b64(v.content),envelope:b64(v.envelope),...('remotePermit' in v&&v.remotePermit?{remotePermit:v.remotePermit}:{})});
   }catch{return json({error:'logical_operation_unavailable'},403);}
  };
 }

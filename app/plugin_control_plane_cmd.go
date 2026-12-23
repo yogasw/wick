@@ -20,6 +20,7 @@ import (
 	connplugin "github.com/yogasw/wick/internal/connectors/plugin"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/pkg/envscrub"
+	"github.com/yogasw/wick/internal/replication"
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 )
 
@@ -181,5 +182,23 @@ func pluginControlPlanePairCmd() *cobra.Command {
 		return errors.New("invalid pairing option; enter the Gate token only at the hidden prompt")
 	})
 	cmd.Flags().BoolVar(&confirm, "confirm-exclusions", false, "confirm protected device state and credential are excluded from backup and restore")
+	return cmd
+}
+
+// Internal install hook: initialize only protected, already signed connected
+// provisioning. It never mints an approval or changes existing local state.
+func pluginControlPlaneProvisionCmd() *cobra.Command {
+	var path string
+	cmd := &cobra.Command{Use: "control-plane-provision-replica", Short: "Initialize approved local replica authority", Hidden: true, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if path == "" {
+			return errors.New("protected replica trust file required")
+		}
+		if err := replication.InitializeCoreAuthority(path); err != nil {
+			return errors.New("approved replica provisioning failed or already initialized")
+		}
+		fmt.Fprintln(cmd.OutOrStdout(), "Approved replica authority initialized. Core trust remains opt-in.")
+		return nil
+	}}
+	cmd.Flags().StringVar(&path, "trust-file", "", "protected, signed connected-profile trust manifest")
 	return cmd
 }

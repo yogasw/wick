@@ -94,3 +94,37 @@ provisioner must install and enforce remote trust; missing remote pin is
 supported only by the explicit offline development profile. The machine
 transport, private mapping implementation, and automatic trust setup remain
 development gates; do not activate join on the basis of this verifier alone.
+
+## Connected core-owned local policy
+
+The connected profile adds protected `localPolicyPath`,
+`ownerPolicyPublicPath`, `localGrantPrivatePath` (PKCS8 P-256, matching the
+local grant public DER), and `authorityStatePath` to the reviewed trust
+file. Partial configuration fails closed. Local policy contains explicit
+stable key/local identity and initial CAS expectations; only its SHA-256,
+record keys, and three exact public-key fingerprints are owner-signed using
+`wick/replica-owner-policy/v1\0`. The owner approval key is separate from
+the local grant, remote apply and receipt keys. The trust file pins each.
+The hidden `wick plugin control-plane-provision-replica --trust-file ...`
+is a one-time internal installer hook, not a generic grant generator. It
+accepts only signed policy and protected custody, creates an exclusive
+initialization marker and authenticated journal, and cannot reset an existing
+or deleted journal. Boot with the explicit trust file loads the connected
+authority; no per-delivery signed permit files are needed in this profile.
+Do not treat ordinary pairing or an operator-created arbitrary JSON as
+approved trust. Backup/restore of local signer, recovery private key and
+authority state requires protected custody; compromise of the local operator
+account is outside the remote trust boundary.
+
+The core-only `replica.metadata.prepare` method requires the existing
+default-off apply scope and exact Control Plane service identity. It verifies
+the signed receipt and approved record and signs an opaque mapping commitment
+under the enrolled local grant key. Local expectations derive from the
+last acknowledged core mutation (or the owner-approved initial value), never
+from a fresh read of an unreplicated local change. Every delivery's original
+expectation persists for idempotent crash recovery; an older receipt cannot
+move that state backward. Self-delivery can acknowledge only an already
+equal local value, so it cannot overwrite a later local edit. Local policy,
+key or journal removal denies new operations. Gate checks the enrolled
+public pin, signed commitment, exact current head and current membership.
+No private mapping values appear in Gate or R2.

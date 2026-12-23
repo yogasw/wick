@@ -277,4 +277,164 @@ func TestProvisionedCoreTwoDatabaseCaptureEncryptedApply(t *testing.T) {
 	if _, err = ts.Apply(ctx, req); err == nil {
 		t.Fatal("expired grant accepted")
 	}
+	// Actual connected-profile core authority: one owner-approved private
+	// stable mapping, no per-delivery permit files or plugin-selected CAS.
+	t.Run("automatic local authority", func(t *testing.T) {
+		connected, cfg, _, ownerID := coreFixture(t)
+		localRow, e := connected.Create(ctx, "fixture", "Approved label", nil, ownerID)
+		require.NoError(t, e)
+		folder := t.TempDir()
+		require.NoError(t, os.Chmod(folder, 0700))
+		path := filepath.Join(folder, "trust.json")
+		f := remoteTrust
+		for _, pair := range []struct {
+			source string
+			dst    *string
+		}{{f.GrantPublicPath, &f.GrantPublicPath}, {f.ReceiptPublicPath, &f.ReceiptPublicPath}, {f.RecoveryPrivatePath, &f.RecoveryPrivatePath}} {
+			b, er := os.ReadFile(pair.source)
+			require.NoError(t, er)
+			*pair.dst = filepath.Join(folder, filepath.Base(pair.source))
+			writePrivate(t, *pair.dst, b)
+			clear(b)
+		}
+		f.PermitDirectory = folder
+		var raw []byte
+		ownerKey, e := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, e)
+		f.RemoteApplyPublicPath = filepath.Join(folder, "remote.der")
+		f.OwnerPolicyPublicPath = filepath.Join(folder, "owner.der")
+		f.LocalGrantPrivatePath = filepath.Join(folder, "local-grant.key")
+		f.LocalPolicyPath = filepath.Join(folder, "local-policy.json")
+		f.AuthorityStatePath = filepath.Join(folder, "authority-state.json")
+		writePrivate(t, f.RemoteApplyPublicPath, remoteDER)
+		ownerDER, e := x509.MarshalPKIXPublicKey(&ownerKey.PublicKey)
+		require.NoError(t, e)
+		writePrivate(t, f.OwnerPolicyPublicPath, ownerDER)
+		grantDER, e := x509.MarshalPKCS8PrivateKey(grant)
+		require.NoError(t, e)
+		writePrivate(t, f.LocalGrantPrivatePath, grantDER)
+		clear(grantDER)
+		initial := "Approved label"
+		policy := LocalPolicy{Workspace: workspace, Graph: graph, Node: "termux", RecoveryFingerprint: f.RecoveryFingerprint, Epoch: 1, Records: []LocalRecordPolicy{{Key: stable, Local: connectors.JoinConnectorIdentity{Workspace: workspace, StableID: stable.ID, LocalID: localRow.ID, Kind: "fixture", Owner: ownerID}, InitialLabel: &initial, Capture: true, Apply: true}}}
+		approval := LocalPolicyApproval{Workspace: workspace, Graph: graph, Node: "termux", RecoveryFingerprint: f.RecoveryFingerprint, Epoch: 1, PolicySHA256: hashJSON(policy), GrantFingerprint: pinFingerprint(&grant.PublicKey), ReceiptFingerprint: pinFingerprint(&receipt.PublicKey), RemoteFingerprint: pinFingerprint(&remoteKey.PublicKey), RecordKeys: []replica.Key{stable}}
+		sig, e := signObject(ownerKey, localPolicyDomain, approval)
+		require.NoError(t, e)
+		policyRaw, e := json.Marshal(SignedLocalPolicy{Policy: policy, Approval: approval, Signature: sig})
+		require.NoError(t, e)
+		writePrivate(t, f.LocalPolicyPath, policyRaw)
+		raw, e = json.Marshal(f)
+		require.NoError(t, e)
+		writePrivate(t, path, raw)
+		_, e = LoadCoreResolver(path)
+		require.Error(t, e) // no silent bootstrap/reset
+		require.NoError(t, InitializeCoreAuthority(path))
+		require.Error(t, InitializeCoreAuthority(path))
+		res, e := LoadCoreResolver(path)
+		require.NoError(t, e)
+		service := &MetadataService{Connectors: connected, Configs: cfg, Resolve: res}
+		host := scopedHost(t, service)
+		var att replica.MappingAttestation
+		require.NoError(t, hostCall(ctx, host, "replica.metadata.prepare", d, &att))
+		require.True(t, verifyObject(&grant.PublicKey, replica.MappingAttestationDomain, att.Claims, att.Signature))
+		require.Equal(t, d.RevisionID, att.Claims.RevisionID)
+		require.NotContains(t, string(mustJSON(t, att)), "Approved label")
+		require.NotContains(t, string(mustJSON(t, att)), localRow.ID)
+		proof := remote
+		proof.MappingDigest = att.Claims.MappingDigest
+		proof.IssuedAt = att.Claims.IssuedAt
+		proof.ExpiresAt = att.Claims.ExpiresAt
+		req.RemotePermit = signRemote(proof, remoteKey)
+		// After approval, a direct local edit may not become the expected
+		// value automatically: it must remain intact on a remote attempt.
+		require.NoError(t, connected.Update(ctx, localRow.ID, "Local edit", nil, false))
+		_, e = service.Apply(ctx, req)
+		require.Error(t, e)
+		actual, e := connected.Get(ctx, localRow.ID)
+		require.NoError(t, e)
+		require.Equal(t, "Local edit", actual.Label)
+		require.NoError(t, connected.Update(ctx, localRow.ID, initial, nil, false))
+		result, e := service.Apply(ctx, req)
+		require.NoError(t, e)
+		require.Equal(t, "applied", result.Status)
+		// Restart must retain approved prior state and the original receipt
+		// expectation, so a duplicate cannot undo a subsequent edit.
+		res, e = LoadCoreResolver(path)
+		require.NoError(t, e)
+		service.Resolve = res
+		require.NoError(t, connected.Update(ctx, localRow.ID, "New local edit", nil, false))
+		result, e = service.Apply(ctx, req)
+		require.NoError(t, e)
+		require.Equal(t, "duplicate", result.Status)
+		actual, e = connected.Get(ctx, localRow.ID)
+		require.NoError(t, e)
+		require.Equal(t, "New local edit", actual.Label)
+		// A second revision uses the last applied label, never that current
+		// unreplicated local edit. Its signed commitment is based on history.
+		nextSealed, e := replica.SealMetadataRevision(ctx, replica.Revision{Workspace: workspace, Key: stable, Actor: "kilo", Seq: 2, Epoch: 1, Parents: []string{d.RevisionID}}, replica.Metadata{Kind: "fixture", Label: "Next remote"}, []replica.RecipientPublic{{Grant: rec, Public: rk.PublicKey().Bytes()}}, approve)
+		require.NoError(t, e)
+		nextOut, e := replica.PrepareLogicalPublication(graph, nextSealed)
+		require.NoError(t, e)
+		nextPub, e := replica.ValidateOutgoingLogical(nextOut, graph, workspace, "kilo")
+		require.NoError(t, e)
+		nr := nextPub.Recipients[0]
+		next := replica.LogicalDelivery{Cursor: 2, GraphID: graph, Revision: nextPub.Revision, RevisionID: nextPub.RevisionID, ManifestSHA256: replica.Fingerprint([]byte(nextOut.Manifest)), CipherBytes: nextPub.CipherBytes, Recipient: nr}
+		nextBody, _ := json.Marshal([]any{"wick-logical-delivery-v1", next.ManifestSHA256, next.RevisionID, graph, workspace, "kilo", nr.Node, nr.RecoveryFingerprint, nr.GrantEpoch, nr.EnvelopeSHA256, next.Revision.BlobSHA, next.CipherBytes, nr.EnvelopeBytes, next.Cursor})
+		next.Receipt = replica.LogicalReceipt{Body: string(nextBody), Signature: signBytes(t, receipt, append([]byte("wick/logical-delivery-receipt/v1\x00"), nextBody...))}
+		authority := res.(*LocalAuthority)
+		authority.mu.Lock()
+		nextPermit, e := authority.prepare(ctx, next)
+		authority.mu.Unlock()
+		require.NoError(t, e)
+		require.Equal(t, "Source label", *nextPermit.ExpectedLabel)
+		require.Equal(t, d.RevisionID, nextPermit.PreviousRevision)
+		// A self receipt acknowledges an already captured local edit without
+		// overwriting it, advancing durable expectation for future arrivals.
+		selfSealed, e := replica.SealMetadataRevision(ctx, replica.Revision{Workspace: workspace, Key: stable, Actor: "termux", Seq: 1, Epoch: 1, Parents: []string{d.RevisionID}}, replica.Metadata{Kind: "fixture", Label: "New local edit"}, []replica.RecipientPublic{{Grant: rec, Public: rk.PublicKey().Bytes()}}, approve)
+		require.NoError(t, e)
+		selfOut, e := replica.PrepareLogicalPublication(graph, selfSealed)
+		require.NoError(t, e)
+		selfPub, e := replica.ValidateOutgoingLogical(selfOut, graph, workspace, "termux")
+		require.NoError(t, e)
+		sr := selfPub.Recipients[0]
+		self := replica.LogicalDelivery{Cursor: 2, GraphID: graph, Revision: selfPub.Revision, RevisionID: selfPub.RevisionID, ManifestSHA256: replica.Fingerprint([]byte(selfOut.Manifest)), CipherBytes: selfPub.CipherBytes, Recipient: sr}
+		selfBody, _ := json.Marshal([]any{"wick-logical-delivery-v1", self.ManifestSHA256, self.RevisionID, graph, workspace, "termux", sr.Node, sr.RecoveryFingerprint, sr.GrantEpoch, sr.EnvelopeSHA256, self.Revision.BlobSHA, self.CipherBytes, sr.EnvelopeBytes, self.Cursor})
+		self.Receipt = replica.LogicalReceipt{Body: string(selfBody), Signature: signBytes(t, receipt, append([]byte("wick/logical-delivery-receipt/v1\x00"), selfBody...))}
+		selfAtt, e := service.PrepareCommitment(ctx, self)
+		require.NoError(t, e)
+		selfProof := RemoteApplyPermit{Action: "apply", Workspace: workspace, Graph: graph, Node: "termux", RecipientFingerprint: sr.RecoveryFingerprint, Epoch: 1, Key: stable, SourceNode: "termux", RevisionID: self.RevisionID, ReceiptSHA256: receiptFingerprint(self), MappingDigest: selfAtt.Claims.MappingDigest, IssuedAt: selfAtt.Claims.IssuedAt, ExpiresAt: selfAtt.Claims.ExpiresAt}
+		selfReq := replica.ApplyRequest{Delivery: self, Content: selfOut.Content, Envelope: selfOut.Envelopes[0], RemotePermit: signRemote(selfProof, remoteKey)}
+		require.NoError(t, connected.Update(ctx, localRow.ID, "Later local edit", nil, false))
+		_, e = service.Apply(ctx, selfReq)
+		require.Error(t, e)
+		require.NoError(t, connected.Update(ctx, localRow.ID, "New local edit", nil, false))
+		selfResult, e := service.Apply(ctx, selfReq)
+		require.NoError(t, e)
+		require.Equal(t, "applied", selfResult.Status)
+		authority.mu.Lock()
+		_, e = authority.prepare(ctx, next)
+		authority.mu.Unlock()
+		require.Error(t, e)
+
+		stateRaw, e := os.ReadFile(f.AuthorityStatePath)
+		require.NoError(t, e)
+		require.NoError(t, os.Remove(f.AuthorityStatePath))
+		require.Error(t, InitializeCoreAuthority(path))
+		_, e = LoadCoreResolver(path)
+		require.Error(t, e)
+		writePrivate(t, f.AuthorityStatePath, stateRaw)
+		// Policy removal revokes both capture and commitment without restart.
+		require.NoError(t, os.Remove(f.LocalPolicyPath))
+		_, e = service.PrepareCommitment(ctx, next)
+		require.Error(t, e)
+		_, e = service.Capture(ctx, replica.CaptureRequest{Key: stable})
+		require.Error(t, e)
+	})
+
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, e := json.Marshal(v)
+	require.NoError(t, e)
+	return b
 }

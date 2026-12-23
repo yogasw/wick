@@ -30,6 +30,7 @@ type LogicalRunner struct {
 	// RemoteApply drains detached history first, then fetches a fresh private
 	// authority proof for the sole current head. Core progress is separate.
 	RemoteApply  bool
+	CorePrepare  func(context.Context, replica.LogicalDelivery) (replica.MappingAttestation, error)
 	nextCoreHead int
 	mu           sync.Mutex
 }
@@ -151,7 +152,19 @@ func (r *LogicalRunner) Tick(ctx context.Context) (LogicalTick, error) {
 				continue
 			}
 			r.nextCoreHead = (idx + 1) % len(heads)
-			c, w, permit, e := r.Session.DownloadLogicalWithPermit(ctx, a.Delivery, r.Graph, r.AuthorityPin, r.Policy)
+			var c, w []byte
+			var permit []byte
+			if r.CorePrepare != nil {
+				attestation, err := r.CorePrepare(ctx, a.Delivery)
+				if err != nil {
+					return result, err
+				}
+				c, w, permit, e = r.Session.DownloadLogicalWithCommitment(ctx, a.Delivery, r.Graph, r.AuthorityPin, r.Policy, attestation)
+			} else {
+				// Explicit offline fixture only. Connected supervisor must
+				// bind CorePrepare so Gate can verify the actual local signer.
+				c, w, permit, e = r.Session.DownloadLogicalWithPermit(ctx, a.Delivery, r.Graph, r.AuthorityPin, r.Policy)
+			}
 			if e != nil {
 				return result, e
 			}
