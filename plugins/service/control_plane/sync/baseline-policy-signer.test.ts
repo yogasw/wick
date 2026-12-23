@@ -57,3 +57,13 @@ test("same-node local recovery requires exact explicit loss acceptance in both s
  assert.equal(JSON.parse(signed!.trust).trust.local_loss_accepted,true);
  assert.equal(JSON.parse(signed!.policy).policy.custody_mode,"same-node-local");
 });
+test("setup can take longer than ten minutes but signed proposal expiry and one-hour review window remain enforced",async()=>{
+ const f=fixture();
+ f.proposal.trust.issued_at=sec-15*60;f.proposal.policy.issued_at=sec-15*60;
+ assert.ok(canonicalBaselineProposal(f.proposal,workspace,sec));
+ const expired=structuredClone(f.proposal);expired.policy.expires_at=sec;
+ assert.throws(()=>canonicalBaselineProposal(expired,workspace,sec));
+ const stale=structuredClone(f.proposal);stale.trust.issued_at=sec-3601;stale.policy.issued_at=sec-3601;
+ assert.throws(()=>canonicalBaselineProposal(stale,workspace,sec));
+ assert.ok(await signBaselinePolicy(f.proposal,f.proof,f.nonce,f.env,f.options));
+});
