@@ -32,7 +32,10 @@ import (
 // PgService is the GORM-backed Service. Write-through, no in-memory
 // cache — every read hits Postgres so multi-instance deploys and
 // process restarts see the same state.
-type PgService struct{ db *gorm.DB }
+type PgService struct {
+	db      *gorm.DB
+	capture SQLiteWriteCapture
+}
 
 // NewPg wires a Postgres-backed service. Caller is responsible for
 // running AutoMigrate on entity.DataTable + entity.DataTableRow.
@@ -168,6 +171,10 @@ func (s *PgService) CreateTable(sc Schema) error {
 	sc.PrimaryKey = []string{ColID}
 
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := s.guardUnsupportedCapture(tx, sc.Slug); err != nil {
+			return err
+		}
+
 		var existing entity.DataTable
 		if err := tx.Where("slug = ?", sc.Slug).First(&existing).Error; err == nil {
 			return fmt.Errorf("data table %q already exists", sc.Slug)
@@ -206,6 +213,10 @@ func (s *PgService) CreateTable(sc Schema) error {
 // per-table index. Atomic.
 func (s *PgService) DropTable(slug string) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := s.guardUnsupportedCapture(tx, slug); err != nil {
+			return err
+		}
+
 		m, err := s.loadMeta(tx, slug)
 		if err != nil {
 			return err
@@ -257,6 +268,10 @@ func (s *PgService) SaveSchema(sc Schema) error {
 		sc.Name = sc.Slug
 	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := s.guardUnsupportedCapture(tx, sc.Slug); err != nil {
+			return err
+		}
+
 		m, err := s.loadMeta(tx, sc.Slug)
 		if errors.Is(err, gorm.ErrRecordNotFound) || (err != nil && strings.Contains(err.Error(), "not registered")) {
 			// Promote to create when slug is new.
@@ -384,6 +399,10 @@ func (s *PgService) RenameColumn(slug, from, to string) error {
 		return fmt.Errorf("cannot use reserved name %q", to)
 	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := s.guardUnsupportedCapture(tx, slug); err != nil {
+			return err
+		}
+
 		m, err := s.loadMeta(tx, slug)
 		if err != nil {
 			return err
@@ -431,6 +450,10 @@ func (s *PgService) DropColumn(slug, name string) error {
 		return fmt.Errorf("cannot drop system column %q", name)
 	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := s.guardUnsupportedCapture(tx, slug); err != nil {
+			return err
+		}
+
 		m, err := s.loadMeta(tx, slug)
 		if err != nil {
 			return err
@@ -475,6 +498,10 @@ func (s *PgService) DropColumn(slug, name string) error {
 // monotonic counter inside the TX so concurrent inserts never collide.
 func (s *PgService) Insert(slug string, row map[string]any) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := s.guardUnsupportedCapture(tx, slug); err != nil {
+			return err
+		}
+
 		m, err := s.lockMeta(tx, slug)
 		if err != nil {
 			return err
@@ -525,6 +552,10 @@ func mergeExpr(d dialect, payload string) clause.Expr {
 func (s *PgService) Upsert(slug string, row map[string]any) (string, error) {
 	var action string
 	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := s.guardUnsupportedCapture(tx, slug); err != nil {
+			return err
+		}
+
 		m, err := s.lockMeta(tx, slug)
 		if err != nil {
 			return err
@@ -605,6 +636,11 @@ func (s *PgService) Upsert(slug string, row map[string]any) (string, error) {
 func (s *PgService) Update(slug string, row map[string]any) (bool, error) {
 	var found bool
 	err := s.db.Transaction(func(tx *gorm.DB) error {
+		pool, selected, err := s.captureSelection(tx, slug)
+		if err != nil {
+			return err
+		}
+
 		m, err := s.lockMeta(tx, slug)
 		if err != nil {
 			return err
@@ -632,18 +668,27 @@ func (s *PgService) Update(slug string, row map[string]any) (bool, error) {
 		if err != nil {
 			return err
 		}
-		res := tx.Model(&entity.DataTableRow{}).
-			Where("table_slug = ? AND id = ?", slug, targetID).
-			Updates(map[string]any{
-				"data":       mergeExpr(dialectOf(tx), string(data)),
-				"updated_at": time.Now().UTC(),
-			})
-		if res.Error != nil {
-			return res.Error
+		write := func() error {
+			res := tx.Model(&entity.DataTableRow{}).
+				Where("table_slug = ? AND id = ?", slug, targetID).
+				Updates(map[string]any{
+					"data":       mergeExpr(dialectOf(tx), string(data)),
+					"updated_at": time.Now().UTC(),
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			found = res.RowsAffected > 0
+			return nil
 		}
-		found = res.RowsAffected > 0
-		return nil
+		if selected {
+			return s.withCapture(tx, pool, slug, []int64{targetID}, write)
+		}
+		return write()
 	})
+	if s.capture != nil && err != nil {
+		return false, err
+	}
 	return found, err
 }
 
@@ -946,6 +991,11 @@ func (s *PgService) countInternal(slug string, eq map[string]any, conds []Condit
 func (s *PgService) deleteInternal(slug string, eq map[string]any, conds []Condition) (int, error) {
 	var n int64
 	err := s.db.Transaction(func(tx *gorm.DB) error {
+		pool, selected, err := s.captureSelection(tx, slug)
+		if err != nil {
+			return err
+		}
+
 		m, err := s.loadMeta(tx, slug)
 		if err != nil {
 			return err
@@ -965,13 +1015,39 @@ func (s *PgService) deleteInternal(slug string, eq map[string]any, conds []Condi
 			clause += " AND " + w.clause
 			args = append(args, w.args...)
 		}
-		res := tx.Exec("DELETE FROM wick_data_table_rows WHERE "+clause, args...)
-		if res.Error != nil {
-			return res.Error
+		write := func() error {
+			res := tx.Exec("DELETE FROM wick_data_table_rows WHERE "+clause, args...)
+			if res.Error != nil {
+				return res.Error
+			}
+			n = res.RowsAffected
+			return nil
 		}
-		n = res.RowsAffected
-		return nil
+		if !selected {
+			return write()
+		}
+		var ids []int64
+		if err := tx.Raw("SELECT id FROM wick_data_table_rows WHERE "+clause+" ORDER BY id LIMIT ?", append(args, maxCaptureRows+1)...).Scan(&ids).Error; err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		return s.withCapture(tx, pool, slug, ids, func() error {
+			res := tx.Where("table_slug = ? AND id IN ?", slug, ids).Delete(&entity.DataTableRow{})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != int64(len(ids)) {
+				return errCaptureUnavailable
+			}
+			n = res.RowsAffected
+			return nil
+		})
 	})
+	if s.capture != nil && err != nil {
+		return 0, err
+	}
 	return int(n), err
 }
 
