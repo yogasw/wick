@@ -208,3 +208,17 @@ test('Home infrastructure uses allowlisted topology, not unrelated account inven
   assert.equal((await load({...infrastructure,deviceOrigin:'https://wrong.example.test'})).infrastructure,undefined);
   assert.equal((await load({...infrastructure,workerName:'<script>bad</script>'})).infrastructure,undefined);
 });
+
+test('R2 status client reads only verified aggregate usage and rejects extra data', async () => {
+  const {readOwnerStorageStatus}=await import('../src/owner-client.js');
+  const fixture={status:'configured',bucketName:'fixture-bucket',bytes:1024,objects:2,complete:false,checkedAt:Date.now()};
+  const read=(data)=>readOwnerStorageStatus({request:async(path,init)=>{
+    assert.equal(path,'/v1/storage/status');assert.equal(init.method,'GET');
+    return Response.json(data);
+  }});
+  assert.deepEqual(await read(fixture),fixture);
+  assert.deepEqual(await read({status:'unconfigured'}),{status:'unconfigured'});
+  assert.deepEqual(await read({status:'unavailable'}),{status:'unavailable'});
+  await assert.rejects(read({...fixture,objectNames:['private']}),{code:'invalid_response'});
+  await assert.rejects(read({...fixture,bytes:-1}),{code:'invalid_response'});
+});

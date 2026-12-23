@@ -458,10 +458,30 @@ test('owner infrastructure reports current Gate endpoints and binding presence w
   const f = await testFixture({ NODE_REQUEST_AUTH: 'proof-v1', GATE_MACHINE_INGRESS_ENABLED: 'true', GATE_MACHINE_ORIGIN: addr, GATE_WORKER_NAME: 'my-gate-worker', COMMAND_SIGNER: {}, GATE_DELTA_SYNC_REQUESTS: 'false' });
   assert.equal((await f.call('/v1/nodes')).status,401);
   const data=await (await f.owner('/v1/nodes')).json();
-  assert.deepEqual(data.infrastructure,{workerName:'my-gate-worker',dashboardOrigin:origin,deviceOrigin:addr,workspaceId:f.env.WORKSPACE_ID,registry:'responding',commandSigner:true,kmsRevoker:false,snapshotRevoker:false,syncRequests:false});
+  assert.deepEqual(data.infrastructure,{workerName:'my-gate-worker',dashboardOrigin:origin,deviceOrigin:addr,workspaceId:f.env.WORKSPACE_ID,registry:'responding',commandSigner:true,kmsRevoker:false,snapshotRevoker:false,syncRequests:false,storageMetadata:false});
   assert.ok(!JSON.stringify(data.infrastructure).includes('COMMAND_SIGNING_JWK'));
   const old=await testFixture();
   const meta=(await (await old.owner('/v1/nodes')).json()).infrastructure;
   assert.equal(meta.workerName,null);
   assert.equal(meta.deviceOrigin,null);
 });
+
+test('R2 usage uses only the owner-authorized private metadata capability', async () => {
+  const checkedAt = 1_700_000_000_000
+  let reads=0
+  const f = await testFixture({NODE_REQUEST_AUTH:'proof-v1', STORAGE_METADATA:{async usage(){reads++;return {bucketName:'fixture-bucket',bytes:185,objects:2,complete:true,checkedAt}}}})
+  assert.equal((await f.call('/v1/storage/status')).status,401)
+  assert.equal(reads,0)
+  assert.equal((await f.owner('/v1/storage/status?path=arbitrary')).status,400)
+  assert.equal(reads,0)
+  assert.deepEqual(await (await f.owner('/v1/storage/status')).json(),{status:'configured',bucketName:'fixture-bucket',bytes:185,objects:2,complete:true,checkedAt})
+  const overview=await (await f.owner('/v1/nodes')).json()
+  assert.equal(overview.infrastructure.storageMetadata,true)
+  assert.equal(reads,1)
+  const noBinding=await testFixture()
+  assert.deepEqual(await (await noBinding.owner('/v1/storage/status')).json(),{status:'unconfigured'})
+  const malformed=await testFixture({STORAGE_METADATA:{usage:async()=>({bucketName:'fixture-bucket',bytes:0,objects:0,complete:true,checkedAt,privateNames:['leak']})}})
+  assert.deepEqual(await (await malformed.owner('/v1/storage/status')).json(),{status:'unavailable'})
+  const broken=await testFixture({STORAGE_METADATA:{usage:async()=>{throw Error('private provider error')}}})
+  assert.deepEqual(await (await broken.owner('/v1/storage/status')).json(),{status:'unavailable'})
+})

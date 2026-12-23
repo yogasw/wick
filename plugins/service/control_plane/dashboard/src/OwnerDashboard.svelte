@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import {
     loadOwnerOverview, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, syncRequestable,
-    createOwnerInvitation, readOwnerPairingStatus, pairingLabel, LOGOUT_PATH,
+    createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, pairingLabel, LOGOUT_PATH,
   } from './owner-client.js';
   import { routeFromHash } from './owner-navigation.js';
   import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.js';
@@ -11,6 +11,9 @@
 
   let pairingSetup = $state(null);
   let infrastructure = $state(null);
+  let storageUsage = $state(null);
+  let storageState = $state('unconfigured');
+  let storageController;
   let enrollmentAvailable = $derived(Boolean(pairingSetup));
   let revokeTarget = $state(null);
   let confirmId = $state('');
@@ -84,6 +87,40 @@
   let workerRoles = $derived(infrastructure ? 1 + Number(infrastructure.commandSigner) + Number(infrastructure.kmsRevoker) : null);
   let workerBrief = $derived(deploymentBrief(infrastructure));
   let storageBrief = $derived(storageSetupBrief(infrastructure, summary.active));
+  let storageConnected = $derived(storageState === 'configured' && storageUsage !== null);
+  let storageLabel = $derived(storageConnected ? 'Metadata connected' : storageState === 'loading' ? 'Checking…' : storageState === 'unavailable' ? 'Metadata unavailable' : 'Not connected');
+  function storageBytes(value) {
+    const units = ['B','KiB','MiB','GiB','TiB'];
+    let size = value, u = 0;
+    while (size >= 1024 && u < units.length - 1) { size /= 1024; u++; }
+    return new Intl.NumberFormat('en',{maximumFractionDigits:u ? 2 : 0}).format(size) + ' ' + units[u];
+  }
+  function observedBytes(usage) { return (usage.complete ? '' : '≥ ') + storageBytes(usage.bytes); }
+  async function refreshStorage() {
+    storageController?.abort();
+    const active = new AbortController();
+    storageController = active;
+    storageState = 'loading';
+    storageUsage = null;
+    try {
+      const result = await readOwnerStorageStatus({signal:active.signal});
+      if (active !== storageController || active.signal.aborted) return;
+      storageState = result.status;
+      storageUsage = result.status === 'configured' ? result : null;
+    } catch {
+      if (active === storageController && !active.signal.aborted) storageState = 'unavailable';
+    }
+  }
+  $effect(() => {
+    if (state !== 'ready' || !infrastructure?.storageMetadata || !['overview','storage'].includes(route)) {
+      storageController?.abort();
+      storageUsage = null;
+      storageState = 'unconfigured';
+      return;
+    }
+    void refreshStorage();
+    return () => storageController?.abort();
+  });
   let storageCopied = $state(false);
   let storageCopyError = $state(false);
   async function copyStorageBrief() {
@@ -464,7 +501,7 @@
       {:else if route === 'devices' && canWrite && state === 'ready'}
         <a class="gate-button" href="#devices/pair">{enrollmentAvailable ? 'Pair device' : 'Pairing guide'}</a>
       {:else if route === 'storage' && state === 'ready'}
-        <span class="badge caution">Not connected</span>
+        <span class="badge" class:positive={storageConnected} class:caution={!storageConnected}>{storageLabel}</span>
       {/if}
     </header>
     {#if ['devices','audit','overview','workers','storage','security'].includes(route)}
@@ -516,7 +553,7 @@
       <div class="home-summary" aria-label="Workspace summary">
         <a class="card home-metric" href="#devices"><span>Wick devices</span><strong>{summary.active} paired</strong><small>{heartbeatRecent} seen in the last day · {summary.never} awaiting heartbeat</small><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="card home-metric" href="#workers"><span>Cloudflare Workers</span><strong>{workerRoles === null ? 'Unknown' : workerRoles + ' of 3 configured'}</strong><small>View roles &amp; installation guide</small><span class="home-chevron" aria-hidden="true">›</span></a>
-        <a class="card home-metric" href="#storage"><span>R2 Storage</span><strong>Not connected</strong><small>Storage destination not configured</small><span class="home-chevron" aria-hidden="true">›</span></a>
+        <a class="card home-metric" href="#storage"><span>R2 Storage</span><strong>{storageLabel}</strong><small>{storageConnected ? observedBytes(storageUsage) + " · " + storageUsage.bucketName : "No verified destination metadata"}</small><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="card home-metric" href="#security"><span>Security</span><strong>Access verified</strong><small>{infrastructure ? (infrastructure.kmsRevoker ? 'KMS binding configured' : 'Remote KMS not linked') : 'Remote KMS status unavailable'}</small><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="card home-metric" href="#audit"><span>Audit log</span><strong>{events.length} events</strong><small>Recent registry activity</small><span class="home-chevron" aria-hidden="true">›</span></a>
       </div>
@@ -584,30 +621,39 @@
 
     {#if route === 'storage' && state === 'ready'}
       <section class="card worker-overview" aria-labelledby="storage-live-status">
-        <div><p class="eyebrow">Destination</p><h2 id="storage-live-status">No R2 destination connected</h2><p>Storage usage is unavailable until a private destination and its authorized metadata service are connected. Device pairing and R2 configuration are separate steps.</p></div>
-        <span class="badge caution">Setup required</span>
+        <div><p class="eyebrow">Destination</p><h2 id="storage-live-status">{storageConnected ? storageUsage.bucketName : storageState === 'unavailable' ? 'R2 metadata unavailable' : 'No R2 destination connected'}</h2><p>{storageConnected ? 'Read-only bucket metadata is verified. This is not evidence that native sync or restore is enabled.' : 'Storage usage is unavailable until a private destination and its authorized metadata service are connected. Device pairing and R2 configuration are separate steps.'}</p></div>
+        <span class="badge" class:positive={storageConnected} class:caution={!storageConnected}>{storageConnected ? 'Metadata only' : storageState === 'loading' ? 'Checking…' : 'Setup required'}</span>
       </section>
+      {#if storageConnected}
+        <section class="section card worker-guide" aria-label="Observed R2 usage">
+          <div class="infrastructure-heading"><h2>Observed usage</h2><button type="button" onclick={refreshStorage}>Refresh usage</button></div>
+          <dl class="infrastructure-details"><div><dt>Bucket</dt><dd>{storageUsage.bucketName}</dd></div><div><dt>Object bytes</dt><dd>{observedBytes(storageUsage)}</dd></div><div><dt>Objects</dt><dd>{storageUsage.complete ? '' : '≥ '}{storageUsage.objects}</dd></div><div><dt>Checked</dt><dd>{localTime(storageUsage.checkedAt)}</dd></div></dl>
+          <p class="hint">{storageUsage.complete ? 'Observed object-list total; not a billing figure.' : 'Bounded scan reached its page limit; actual usage may be higher.'} No object names or contents are returned.</p>
+        </section>
+      {:else if infrastructure?.storageMetadata && storageState === 'unavailable'}
+        <button type="button" onclick={refreshStorage}>Retry usage check</button>
+      {/if}
       <section class="section card worker-guide" aria-labelledby="storage-readiness">
         <h2 id="storage-readiness">Setup status</h2>
         <div class="linked-services">
           <div><span>Wick devices</span><span class="badge" class:positive={summary.active > 0}>{summary.active} paired</span></div>
           <div><span>Recent heartbeat</span><span class="badge" class:positive={heartbeatRecent > 0}>{heartbeatRecent} seen in last day</span></div>
-          <div><span>Private R2 destination</span><span class="badge caution">Not configured</span></div>
-          <div><span>Storage / authority integration</span><span class="badge caution">Not wired</span></div>
+          <div><span>Private R2 destination</span><span class="badge" class:positive={storageConnected} class:caution={!storageConnected}>{storageLabel}</span></div>
+          <div><span>Storage / authority integration</span><span class="badge caution">{storageConnected ? 'Not verified' : 'Not wired'}</span></div>
           <div><span>Sync requests</span><span class="badge" class:caution={infrastructure?.syncRequests !== true}>{infrastructure ? (infrastructure.syncRequests ? 'Enabled; readiness unverified' : 'Disabled') : 'Unknown'}</span></div>
-          <div><span>Storage usage</span><span class="badge">Unavailable</span></div>
+          <div><span>Storage usage</span><span class="badge">{storageConnected ? observedBytes(storageUsage) : "Unavailable"}</span></div>
         </div>
         {#if summary.active === 0}<p>Pair at least one Wick installation before enabling device sync. <a href="#devices">Set up a device</a>.</p>{/if}
         <p class="hint">A bucket must be connected separately even when every Wick device is paired.</p>
       </section>
       <section class="section card worker-guide" aria-labelledby="storage-setup-guide">
-        <h2 id="storage-setup-guide">Connect R2 — setup guide</h2>
+        <h2 id="storage-setup-guide">{storageConnected ? 'Complete native sync setup' : 'Connect R2 — setup guide'}</h2>
         <ol class="steps">
-          <li><strong>Choose a private destination.</strong> In <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener noreferrer">Cloudflare R2 Object Storage</a>, select or create a dedicated approved bucket. Keep access private and separate staging from production.</li>
+          <li><strong>{storageConnected ? 'Keep the verified private destination.' : 'Choose a private destination.'}</strong> {storageConnected ? 'Do not create a duplicate bucket. Production sync and authorization remain separate.' : 'Select or create a dedicated approved bucket in Cloudflare; keep access private and separate staging from production.'} <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener noreferrer">Cloudflare dashboard</a>.</li>
           <li><strong>Prepare private storage and authority services.</strong> Bind <code>SNAPSHOT_BUCKET</code> to the reviewed ciphertext Worker and <code>SYNC_AUTHORITY</code> to the grant verifier. The trusted policy resolver, storage metadata and production coordinator must be integrated first. Streaming baseline may require separate staging and immutable buckets.</li>
           <li><strong>Test Wick sync and recovery.</strong> Validate the native baseline, incremental changes, deletes, receipts, retries and restore in isolation. Only enable live sync after review and explicit approval.</li>
         </ol>
-        <p class="hint">This Gate does not yet offer a live Connect bucket action. A Cloudflare binding or enabled flag alone does not make Wick sync safe or ready.</p>
+        <p class="hint">Configure the private storage and metadata bindings through a reviewed deployment. A Cloudflare binding or enabled flag alone does not make Wick sync safe or ready.</p>
         <p>Repository: <a href={sourceRepository} target="_blank" rel="noopener noreferrer">yogasw/wick</a></p>
         <dl class="infrastructure-details">
           {#each storageSources as item (item.path)}

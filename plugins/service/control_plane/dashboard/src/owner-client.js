@@ -175,7 +175,8 @@ function pairingSetupRecord(raw) {
 // Read only the owner's deployment topology. No secret values, account
 // inventory or claimed service health are accepted from this response.
 function infrastructureRecord(raw, setup) {
-  if (!raw || Object.keys(raw).length !== 9 ||
+  if (!raw || ![9,10].includes(Object.keys(raw).length) ||
+      (Object.keys(raw).length === 10 && typeof raw.storageMetadata !== 'boolean') ||
       !isIdentifier(raw.workspaceId) || raw.registry !== 'responding' ||
       !(raw.workerName === null || (typeof raw.workerName === 'string' && /^[a-z0-9][a-z0-9_-]{0,62}$/.test(raw.workerName))) ||
       !['commandSigner','kmsRevoker','snapshotRevoker','syncRequests'].every(k => typeof raw[k] === 'boolean')) return null;
@@ -189,7 +190,8 @@ function infrastructureRecord(raw, setup) {
       (raw.deviceOrigin !== null && (!setup || setup.deviceOrigin !== raw.deviceOrigin || setup.workspaceId !== raw.workspaceId ||
         raw.deviceOrigin === raw.dashboardOrigin))) return null;
   return {workerName:raw.workerName,dashboardOrigin:raw.dashboardOrigin,deviceOrigin:raw.deviceOrigin,workspaceId:raw.workspaceId,
-    registry:'responding',commandSigner:raw.commandSigner,kmsRevoker:raw.kmsRevoker,snapshotRevoker:raw.snapshotRevoker,syncRequests:raw.syncRequests};
+    registry:'responding',commandSigner:raw.commandSigner,kmsRevoker:raw.kmsRevoker,snapshotRevoker:raw.snapshotRevoker,syncRequests:raw.syncRequests,
+    ...(typeof raw.storageMetadata === 'boolean' ? {storageMetadata:raw.storageMetadata} : {})};
 }
 
 export async function loadOwnerOverview({ signal, request = fetch } = {}) {
@@ -309,4 +311,20 @@ export async function readOwnerPairingStatus(pairingId, {signal, request = fetch
     throw new OwnerReadError('invalid_response');
   }
   return { pairingId, expiresAt: data.expiresAt, status: data.status, node };
+}
+
+// This endpoint has no bucket name, object key or request-supplied prefix.
+// The owner-authenticated Gate reads one explicitly configured private binding.
+export async function readOwnerStorageStatus({signal, request = fetch} = {}) {
+  const body = await withRequestTimeout(signal, active => requestJSON('/v1/storage/status', active, request));
+  if (body?.status === 'unconfigured' || body?.status === 'unavailable') {
+    if (Object.keys(body).length !== 1) throw new OwnerReadError('invalid_response');
+    return {status:body.status};
+  }
+  const {status,bucketName,bytes,objects,complete,checkedAt} = body ?? {};
+  if (status !== 'configured' || Object.keys(body).length !== 6 ||
+      typeof bucketName !== 'string' || !/^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/.test(bucketName) ||
+      !Number.isSafeInteger(bytes) || bytes < 0 || !Number.isSafeInteger(objects) || objects < 0 || objects > 5000 ||
+      typeof complete !== 'boolean' || !time(checkedAt)) throw new OwnerReadError('invalid_response');
+  return {status,bucketName,bytes,objects,complete,checkedAt};
 }
