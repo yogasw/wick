@@ -1,0 +1,426 @@
+//go:build linux && !android
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/chunkwire"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshot"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshotstream"
+	"golang.org/x/sys/unix"
+)
+
+func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
+	ctx := t.Context()
+	const workspace = "fixture-workspace"
+	const nodeID = "fixture-kilo"
+	root := t.TempDir()
+	private := func(name string) string {
+		d := filepath.Join(root, name)
+		if err := os.Mkdir(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	state, sourceDir, spoolDir, cipherDir, recoveryRoot := private("state"), private("source"), private("spool"), private("cipher"), private("recovery")
+	credential := filepath.Join(root, "credential")
+	if err := os.WriteFile(credential, bytes.Repeat([]byte{29}, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var scratch string
+	var scratchQuota int64
+	for _, base := range []string{"/tmp", "/dev/shm"} {
+		var fs unix.Statfs_t
+		if unix.Statfs(base, &fs) == nil && fs.Type == unix.TMPFS_MAGIC {
+			dir, err := os.MkdirTemp(base, "wick-baseline-node-test-")
+			if err == nil {
+				scratch = dir
+				scratchQuota = int64(fs.Blocks) * int64(fs.Bsize)
+				break
+			}
+		}
+	}
+	if scratch == "" {
+		t.Skip("verified tmpfs scratch unavailable")
+	}
+	defer os.RemoveAll(scratch)
+	sourcePath := filepath.Join(sourceDir, "synthetic.sqlite")
+	db, err := sql.Open("sqlite", sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE fixture(id INTEGER PRIMARY KEY, data BLOB); INSERT INTO fixture VALUES(1,zeroblob(2097152))"); err != nil {
+		t.Fatal(err)
+	}
+	schema, err := snapshot.OfflineSchemaDigest(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyset, err := snapshotstream.NewKeyset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	codec, err := snapshotstream.New(keyset, 8<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiptKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiptFP, err := nodeclient.Fingerprint(&receiptKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := base64.RawURLEncoding.EncodeToString
+	ticket, bearer := encoded(bytes.Repeat([]byte{45}, 32)), encoded(bytes.Repeat([]byte{51}, 32))
+	var mu sync.Mutex
+	var device *ecdsa.PublicKey
+	var sequence uint64
+	var manifest snapshotstream.ChunkManifest
+	var manifestRaw []byte
+	var manifestDigest string
+	var receipt *snapshotstream.ChunkReceipt
+	immutable := map[int][]byte{}
+	phases := map[int]int{}
+	uploads, restored, renewed := 0, 0, 0
+	lost := false
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		fail := func() { t.Error("invalid exact synthetic authority operation"); w.WriteHeader(403) }
+		raw, err := io.ReadAll(io.LimitReader(r.Body, snapshotstream.ChunkBytes+1))
+		if err != nil || len(raw) > snapshotstream.ChunkBytes {
+			fail()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/enroll" {
+			var req struct {
+				Ticket, Platform, Fingerprint, Proof string
+				PublicKey                            struct{ Crv, Kty, X, Y string }
+			}
+			if json.Unmarshal(raw, &req) != nil || req.Ticket != ticket || req.Platform != "linux" || r.Method != "POST" || device != nil {
+				fail()
+				return
+			}
+			x, e1 := base64.RawURLEncoding.DecodeString(req.PublicKey.X)
+			y, e2 := base64.RawURLEncoding.DecodeString(req.PublicKey.Y)
+			k := &ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}
+			fp, e3 := nodeclient.Fingerprint(k)
+			proof, _ := json.Marshal([]string{"wick-control-plane:enroll:v1", workspace, ticket, fp, "linux"})
+			if e1 != nil || e2 != nil || e3 != nil || fp != req.Fingerprint || !verifyNodeFixtureProof(k, proof, req.Proof) {
+				fail()
+				return
+			}
+			device = k
+			w.WriteHeader(201)
+			_ = json.NewEncoder(w).Encode(map[string]any{"node": nodeclient.Node{ID: nodeID, Label: "Fixture", Platform: "linux", Fingerprint: fp, CreatedAt: 100}, "token": bearer, "workspace": workspace})
+			return
+		}
+		rawIntent, err := base64.RawURLEncoding.DecodeString(r.Header.Get("Wick-Chunk-Intent"))
+		rawCred, e2 := base64.RawURLEncoding.DecodeString(r.Header.Get("Wick-Chunk-Credential"))
+		var i chunkwire.Intent
+		var cred struct {
+			NodeID   string `json:"nodeId"`
+			Token    string `json:"token"`
+			Sequence uint64 `json:"sequence"`
+			Proof    string `json:"proof"`
+		}
+		if err != nil || e2 != nil || json.Unmarshal(rawIntent, &i) != nil || json.Unmarshal(rawCred, &cred) != nil || device == nil ||
+			!i.Valid() || i.Workspace != workspace || i.ActorNode != nodeID || cred.NodeID != nodeID || cred.Token != bearer || cred.Sequence != sequence+1 ||
+			r.URL.Path != "/private/chunks/"+i.Action || (i.Action == "stage" && r.Method != "PUT") || (i.Action != "stage" && r.Method != "POST") {
+			fail()
+			return
+		}
+		bodyHash, tokenHash := sha256.Sum256(rawIntent), sha256.Sum256([]byte(bearer))
+		proof, _ := json.Marshal([]string{"wick-control-plane:node-request:v1", workspace, nodeID, "POST", "/__wick-private/enrolled-sync/proof", strconv.FormatUint(cred.Sequence, 10), encoded(tokenHash[:]), encoded(bodyHash[:])})
+		if !verifyNodeFixtureProof(device, proof, cred.Proof) {
+			fail()
+			return
+		}
+		sequence = cred.Sequence
+		if i.Action == "receipt" || i.Action == "begin" || i.Action == "renew_receipt" {
+			h := sha256.Sum256(raw)
+			if hex.EncodeToString(h[:]) != i.ManifestSHA256 {
+				fail()
+				return
+			}
+			if i.Action == "receipt" {
+				if receipt == nil {
+					w.Header().Set("Wick-Chunk-Status", "absent")
+					w.WriteHeader(404)
+					return
+				}
+				if i.ManifestSHA256 != manifestDigest || !bytes.Equal(raw, manifestRaw) {
+					fail()
+					return
+				}
+				_ = json.NewEncoder(w).Encode(receipt)
+				return
+			}
+			if i.Action == "renew_receipt" {
+				if receipt == nil || i.ManifestSHA256 != manifestDigest || !bytes.Equal(raw, manifestRaw) {
+					fail()
+					return
+				}
+				renewed++
+				_ = json.NewEncoder(w).Encode(receipt)
+				return
+			}
+			if manifestDigest != "" || json.Unmarshal(raw, &manifest) != nil || manifest.Workspace != workspace || manifest.Sender != nodeID || manifest.Receiver != nodeID || manifest.Dataset != "all" {
+				fail()
+				return
+			}
+			manifestRaw = bytes.Clone(raw)
+			manifestDigest = i.ManifestSHA256
+			w.WriteHeader(204)
+			return
+		}
+		if i.ManifestSHA256 != manifestDigest || manifestDigest == "" {
+			fail()
+			return
+		}
+		if i.Action == "commit" {
+			if len(immutable) != len(manifest.ChunkSHA256s) {
+				fail()
+				return
+			}
+			h := sha256.New()
+			for n := range manifest.ChunkSHA256s {
+				if phases[n] != 3 {
+					fail()
+					return
+				}
+				h.Write(immutable[n])
+			}
+			if hex.EncodeToString(h.Sum(nil)) != manifest.CipherSHA256 {
+				fail()
+				return
+			}
+			m := manifest
+			now := time.Now().Unix()
+			claims, _ := json.Marshal([]any{"wick-chunk-receipt-v1", manifestDigest, m.Workspace, m.Dataset, m.Sender, m.Receiver, m.SnapshotID, m.KeyID, m.KeyEpoch, m.Generation, m.Generation - 1, m.PlainBytes, m.CipherBytes, m.CipherSHA256, now, now + 900})
+			sum := sha256.Sum256(append([]byte("wick/snapshot-chunk-receipt/v1\x00"), claims...))
+			sig, err := ecdsa.SignASN1(rand.Reader, receiptKey, sum[:])
+			if err != nil {
+				fail()
+				return
+			}
+			receipt = &snapshotstream.ChunkReceipt{Signature: sig}
+			if json.Unmarshal(claims, &receipt.Claims) != nil {
+				fail()
+				return
+			}
+			if !lost {
+				lost = true
+				panic(http.ErrAbortHandler)
+			}
+			_ = json.NewEncoder(w).Encode(receipt)
+			return
+		}
+		if i.Index == nil || *i.Index < 0 || *i.Index >= len(manifest.ChunkSHA256s) || i.ChunkSHA256 != manifest.ChunkSHA256s[*i.Index] {
+			fail()
+			return
+		}
+		index := *i.Index
+		switch i.Action {
+		case "status":
+			_ = json.NewEncoder(w).Encode(map[string]int{"phase": phases[index]})
+		case "stage":
+			h := sha256.Sum256(raw)
+			if phases[index] != 0 || hex.EncodeToString(h[:]) != i.ChunkSHA256 {
+				fail()
+				return
+			}
+			immutable[index] = bytes.Clone(raw)
+			phases[index] = 1
+			uploads++
+			w.WriteHeader(204)
+		case "promote":
+			if phases[index] != 1 {
+				fail()
+				return
+			}
+			phases[index] = 2
+			w.WriteHeader(204)
+		case "verify":
+			if phases[index] != 2 {
+				fail()
+				return
+			}
+			phases[index] = 3
+			w.WriteHeader(204)
+		case "read_chunk":
+			if receipt == nil || phases[index] != 3 {
+				fail()
+				return
+			}
+			b := immutable[index]
+			restored++
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+			_, _ = w.Write(b)
+		default:
+			fail()
+		}
+	}))
+	defer server.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	var out bytes.Buffer
+	run := func(op string, b *nodeBaselineBindings, extra ...string) error {
+		args := append([]string{op, "-state", state, "-credential", credential}, extra...)
+		return runNodeWithNativeBindings(ctx, args, &out, func() ([]byte, error) { return []byte(ticket), nil }, roots, nil, b)
+	}
+	if err := run("prepare", nil, "-origin", server.URL, "-workspace", workspace); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("enroll", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("backup-baseline", nil); !errors.Is(err, errBaselineBindings) {
+		t.Fatal("default baseline command unexpectedly enabled")
+	}
+	now := time.Now().Unix()
+	policy := nodeBaselinePolicy{Format: nodeBaselinePolicyVersion, Workspace: workspace, NodeID: nodeID, Revision: "owner-approved-fixture",
+		IssuedAt: now - 1, ExpiresAt: now + 600, AllowBackup: true, AllowRestore: true,
+		Capture: snapshot.FullBaselineRequest{Source: sourcePath, Scratch: scratch, SpoolPath: filepath.Join(spoolDir, "encrypted.spool"),
+			Scope:      snapshotstream.Scope{Workspace: workspace, Sender: nodeID, Receiver: nodeID, SnapshotID: "fixture-baseline", Dataset: "all", KeyID: "synthetic-dataset-key"},
+			Generation: 1, KeyEpoch: 1, ExpectedSchema: schema, MaxPlainBytes: 8 << 20, SpoolQuotaBytes: 10 << 20, ScratchQuotaBytes: scratchQuota},
+		WrappedKeyRef: "synthetic-wrapped-key", RecoveryFingerprint: strings.Repeat("a", 64), ReceiptFingerprint: receiptFP,
+		TransportEndpoint: server.URL + "/private/chunks", RestoreCipherDir: cipherDir, RecoveryTarget: filepath.Join(recoveryRoot, "detached")}
+	raw, err := json.Marshal(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(append([]byte(nodeBaselinePolicyDomain), raw...))
+	sig, err := ecdsa.SignASN1(rand.Reader, ownerKey, sum[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := json.Marshal(signedNodeBaselinePolicy{Policy: raw, Signature: sig})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, nodeBaselinePolicyFile), file, 0600); err != nil {
+		t.Fatal(err)
+	}
+	captures := 0
+	revoked := false
+	b := &nodeBaselineBindings{
+		PolicyAuthority: func(context.Context, *nodeclient.Session) (*ecdsa.PublicKey, error) { return &ownerKey.PublicKey, nil },
+		VerifyCurrent: func(_ context.Context, _ *nodeclient.Session, p nodeBaselinePolicy) error {
+			if p != policy || revoked {
+				return errBaselinePolicy
+			}
+			return nil
+		},
+		WithSourceFence: func(ctx context.Context, _ *nodeclient.Session, p nodeBaselinePolicy, run func(context.Context, func(context.Context) error) error) error {
+			if p != policy {
+				return errBaselinePolicy
+			}
+			captures++
+			return run(ctx, func(context.Context) error { return nil })
+		},
+		ResolveCodec: func(_ context.Context, _ *nodeclient.Session, p nodeBaselinePolicy) (unwrappedNodeBaselineCodec, error) {
+			return unwrappedNodeBaselineCodec{Codec: codec, Scope: p.Capture.Scope, Generation: p.Capture.Generation, KeyEpoch: p.Capture.KeyEpoch, WrappedKeyRef: p.WrappedKeyRef, RecoveryFingerprint: p.RecoveryFingerprint}, nil
+		},
+		ReceiptAuthority: func(context.Context, *nodeclient.Session, nodeBaselinePolicy) (*ecdsa.PublicKey, error) {
+			return &receiptKey.PublicKey, nil
+		},
+		PrivateHTTPClient: func(context.Context, *nodeclient.Session, nodeBaselinePolicy) (*http.Client, error) {
+			return server.Client(), nil
+		},
+	}
+	if err := run("backup-baseline", b); err == nil {
+		t.Fatal("lost receipt falsely acknowledged")
+	}
+	if captures != 1 || !lost || uploads < 2 {
+		t.Fatalf("unexpected initial capture: %d %v %d", captures, lost, uploads)
+	}
+	before := uploads
+	if err := run("backup-baseline", b); err != nil {
+		t.Fatal(err)
+	}
+	if captures != 1 || uploads != before {
+		t.Fatal("retry recaptured or uploaded again")
+	}
+	seq := sequence
+	if err := run("backup-baseline", b); err != nil || sequence != seq {
+		t.Fatal("durable ACK retried network")
+	}
+	if err := run("restore-baseline", b); err != nil {
+		t.Fatal(err)
+	}
+	if renewed != 1 || restored != uploads {
+		t.Fatalf("recipient renew/read: %d/%d/%d", renewed, restored, uploads)
+	}
+	dstPath := filepath.Join(policy.RecoveryTarget, "snapshot.sqlite")
+	u := url.URL{Scheme: "file", Path: dstPath, RawQuery: "mode=ro&immutable=1"}
+	dst, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	var n int64
+	if err := dst.QueryRow("SELECT length(data) FROM fixture WHERE id=1").Scan(&n); err != nil || n != 2097152 {
+		t.Fatal("detached recovered data differs")
+	}
+	if err := db.QueryRow("SELECT length(data) FROM fixture WHERE id=1").Scan(&n); err != nil || n != 2097152 {
+		t.Fatal("live source changed")
+	}
+	seq = sequence
+	if err := run("restore-baseline", b); err != nil || sequence != seq {
+		t.Fatal("verified independent recovery checkpoint retried network")
+	}
+	revoked = true
+	if err := run("restore-baseline", b); err == nil || sequence != seq {
+		t.Fatal("revoked policy accepted")
+	}
+	revoked = false
+	bad := policy
+	bad.Revision = "changed-without-signature"
+	raw, _ = json.Marshal(bad)
+	file, _ = json.Marshal(signedNodeBaselinePolicy{Policy: raw, Signature: sig})
+	if err := os.WriteFile(filepath.Join(state, nodeBaselinePolicyFile), file, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("backup-baseline", b); err == nil || sequence != seq {
+		t.Fatal("tampered owner policy accepted")
+	}
+	if strings.Contains(out.String(), ticket) || strings.Contains(out.String(), bearer) || strings.Contains(out.String(), sourcePath) {
+		t.Fatal("secret or local data path reported")
+	}
+	t.Logf("actual enrolled proof sequences=%d; capture=%d uploads=%d restore reads=%d", sequence, captures, uploads, restored)
+}

@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
 	"time"
 )
 
@@ -127,9 +126,6 @@ func SendChunkedBaseline(ctx context.Context, path string, intent BaselineIntent
 	if !validBaseline(intent) || authorize == nil || transport == nil || key == nil || now == nil {
 		return nil, errors.New("invalid chunk delivery dependencies")
 	}
-	if _, err := baselineDir(path); err != nil {
-		return nil, err
-	}
 	check := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -139,40 +135,12 @@ func SendChunkedBaseline(ctx context.Context, path string, intent BaselineIntent
 	if err := check(); err != nil {
 		return nil, err
 	}
-	st, err := os.Lstat(path)
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 {
-		return nil, errors.New("invalid chunk spool")
-	}
-	f, err := os.Open(path)
+	spool, err := openVerifiedChunkSpool(ctx, path, intent)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	fst, err := f.Stat()
-	if err != nil || !os.SameFile(st, fst) {
-		return nil, errors.New("spool changed during open")
-	}
-	header := make([]byte, baselineHeaderBytes)
-	if _, err := io.ReadFull(f, header); err != nil {
-		return nil, err
-	}
-	var saved baselineHeader
-	if err := json.Unmarshal(bytes.TrimRight(header, "\x00"), &saved); err != nil {
-		return nil, err
-	}
-	om := saved.Manifest
-	if saved.Intent != intent || om.Scope != intent.Scope || om.Format != Format || om.StorageRef != "" || om.CipherBytes <= intent.Scope.PlainBytes || om.CipherBytes > ciphertextBudget(intent.Scope.PlainBytes) || fst.Size() != baselineHeaderBytes+om.CipherBytes {
-		return nil, errors.New("invalid chunk spool manifest")
-	}
-	src := io.NewSectionReader(f, baselineHeaderBytes, om.CipherBytes)
-	m, err := buildChunkManifest(ctx, intent, src, om.CipherBytes, om.Digest)
-	if err != nil {
-		return nil, err
-	}
-	digest, err := chunkManifestDigest(m)
-	if err != nil {
-		return nil, err
-	}
+	defer spool.file.Close()
+	src, m, digest := spool.source, spool.manifest, spool.digest
 	if err := check(); err != nil {
 		return nil, err
 	}

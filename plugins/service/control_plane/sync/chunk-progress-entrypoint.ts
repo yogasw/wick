@@ -2,6 +2,7 @@
 import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
 import {SQLiteStore} from "../worker/src/store.ts";
 import {createChunkProgress} from "./chunk-progress.ts";
+import type {EnvelopeScope} from "./key-envelope-registry.ts";
 type Phase="stage"|"promote"|"verify";
 interface Env {
   WORKSPACE_ID:string;
@@ -11,6 +12,7 @@ interface Env {
     isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>;
   };
   CHUNK_STORAGE?:{transfer(phase:Phase,entry:unknown,lease:string,body?:Uint8Array):Promise<unknown>};
+  KEY_ENVELOPE_READINESS?:{resolveCommitted(scope:Omit<EnvelopeScope,"recoveryFingerprint"|"envelopeSHA256">):Promise<EnvelopeScope|null>};
   CHUNK_READER?:{read(entry:unknown,lease:string):Promise<Uint8Array>};
   CHUNK_RECEIPT_SIGNER?:{signClaims(claims:readonly (string|number)[]):Promise<string>};
 }
@@ -27,6 +29,7 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
       },
       live:async(workspace,node)=>workspace===env.WORKSPACE_ID&&await env.SYNC_NODE_IDENTITY?.isProofRegisteredAndNotRevoked(workspace,node)===true,
       transfer:async(...args)=>{if(!env.CHUNK_STORAGE)throw Error("chunk_storage_unconfigured");return env.CHUNK_STORAGE.transfer(...args);},
+      resolveEnvelope:async(scope)=>{if(!env.KEY_ENVELOPE_READINESS)throw Error("key_envelope_unconfigured");return env.KEY_ENVELOPE_READINESS.resolveCommitted(scope);},
       read:async(...args)=>{if(!env.CHUNK_READER)throw Error("chunk_reader_unconfigured");return env.CHUNK_READER.read(...args);},
       sign:async(claims)=>{if(!env.CHUNK_RECEIPT_SIGNER)throw Error("chunk_signer_unconfigured");return env.CHUNK_RECEIPT_SIGNER.signClaims(claims);},
     });

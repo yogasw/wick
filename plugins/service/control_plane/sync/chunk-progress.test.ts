@@ -19,19 +19,28 @@ test("private authority fences exact digest, requires all per-index evidence, CA
  put(k,v){db.prepare("INSERT INTO state VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k,JSON.stringify(v));},
  remove(k){db.prepare("DELETE FROM state WHERE k=?").run(k)},
  list(prefix,limit){return db.prepare("SELECT k,v FROM state WHERE k LIKE ? LIMIT ?").all(prefix+"%",limit).map(r=>[r.k,JSON.parse(r.v)])}};
- let active=true,signs=0,verified=0,wrongEvidence=false,millis=1000000,reads=0;
+ let active=true,signs=0,verified=0,wrongEvidence=false,millis=1000000,reads=0,envelopeReady=false,envelopeDigest="d".repeat(64),recoveryFingerprint="e".repeat(64);
  const keys=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
  const publicKey=createPublicKey({key:await crypto.subtle.exportKey("jwk",keys.publicKey),format:"jwk"});
  let authority:any;
  authority=createChunkProgress({store,authenticate:async(w,s,intent,credential)=>credential===intent&&w==="lab"&&["s","r"].includes(s),
+ resolveEnvelope:async(scope)=>envelopeReady?{...scope,recoveryFingerprint,envelopeSHA256:envelopeDigest}:null,
  live:async()=>active,transfer:async(phase,entry,lease)=>{await authority.authorizeLease(lease,entry,phase);if(phase==="verify")verified++;return {scope:wrongEvidence?{...entry,index:99}:entry,verified:phase==="verify"}},
  read:async(entry,lease)=>{await authority.authorizeLease(lease,entry,"read");reads++;return new Uint8Array(entry.index===0?CHUNK_BYTES:1);},
  sign:async(claims)=>{signs++;return signChunkClaims(claims,keys.privateKey,Math.floor(millis/1000))},now:()=>millis});
  const proof=(action:string,index?:number,actor="s",manifestSHA256=digest)=>JSON.stringify({action,workspace:"lab",actor_node:actor,manifestSHA256,...(index===undefined?{}:{index,chunkSHA256:m.chunkSHA256s[index]})});
  await assert.rejects(authority.begin(raw,digest,proof("begin")));
  authority.setRule(p,true,0);
+ await assert.rejects(authority.receipt(raw,digest,proof("receipt")));
+ await assert.rejects(authority.begin(raw,digest,proof("begin")));
+ envelopeReady=true;
  assert.equal(await authority.receipt(raw,digest,proof("receipt")),null);
  await authority.begin(raw,digest,proof("begin"));
+ envelopeDigest="f".repeat(64);await assert.rejects(authority.begin(raw,digest,proof("begin")));
+ await assert.rejects(authority.operation("stage",digest,0,m.chunkSHA256s[0],proof("stage",0)));
+ envelopeDigest="d".repeat(64);recoveryFingerprint="c".repeat(64);
+ await assert.rejects(authority.status(digest,0,m.chunkSHA256s[0],proof("status",0)));
+ recoveryFingerprint="e".repeat(64);
  await assert.rejects(authority.status(digest,0,m.chunkSHA256s[0],"invalid-proof"));
  const other=raw.replace('"snapshotId":"snap"','"snapshotId":"other"');
  await assert.rejects(authority.begin(other,hash(other),JSON.stringify({action:"begin",workspace:"lab",actor_node:"s",manifestSHA256:hash(other)})));
@@ -45,6 +54,7 @@ test("private authority fences exact digest, requires all per-index evidence, CA
  await assert.rejects(authority.readChunk(digest,0,m.chunkSHA256s[0],proof("read_chunk",0,"r")));
  for(const i of [0,1])for(const phase of ["stage","promote","verify"])await authority.operation(phase,digest,i,m.chunkSHA256s[i],proof(phase,i));
  assert.equal(verified,2);
+ envelopeReady=false;await assert.rejects(authority.commit(digest,proof("commit")));envelopeReady=true;
  const receipt=await authority.commit(digest,proof("commit"));
  assert.deepEqual(await authority.receipt(raw,digest,proof("receipt")),receipt);
  assert.deepEqual(await authority.commit(digest,proof("commit")),receipt);
@@ -55,6 +65,11 @@ test("private authority fences exact digest, requires all per-index evidence, CA
  assert.deepEqual(await authority.renewReceipt(raw,digest,proof("renew_receipt",undefined,"r")),receipt);
  assert.equal((await authority.readChunk(digest,1,m.chunkSHA256s[1],proof("read_chunk",1,"r"))).length,1);
  assert.equal(reads,1);
+ envelopeReady=false;
+ await assert.rejects(authority.readChunk(digest,0,m.chunkSHA256s[0],proof("read_chunk",0,"r")));
+ await assert.rejects(authority.renewReceipt(raw,digest,proof("renew_receipt",undefined,"r")));
+ await assert.rejects(authority.receipt(raw,digest,proof("receipt")));
+ envelopeReady=true;
  await assert.rejects(authority.readChunk(digest,0,m.chunkSHA256s[1],proof("read_chunk",0,"r")));
  millis=1900000;
  await assert.rejects(authority.readChunk(digest,0,m.chunkSHA256s[0],proof("read_chunk",0,"r")));

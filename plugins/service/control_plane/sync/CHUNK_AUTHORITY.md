@@ -17,6 +17,8 @@ domains and paired devices unchanged. No real bucket is attached or used.
   Binds `SYNC_NODE_IDENTITY` to the production-default-off proof-only
   `RegistryChunkIdentity` (separate from legacy/staging identity paths),
   configured workspace, live actor and receiver, and
+  KEY_ENVELOPE_READINESS -> private KeyEnvelopeReadiness (separate opaque
+  encrypted recovery envelope registry; no raw keys or ciphertext capability).
   `CHUNK_STORAGE` to PrivateChunkStorage, `CHUNK_READER` to PrivateChunkReader.
   Bind `CHUNK_RECEIPT_SIGNER` to
   isolated ChunkReceiptSigner. No public fetch.
@@ -60,6 +62,11 @@ JSON binds complete scope, generation, key epoch, full sizes/digest, ordered
 chunk hashes; SHA-256 digest of exact bytes binds all calls. Policy requires
 live enrolled sender AND recipient, explicit exact scope, and current policy
 epoch. The generation CAS is authority-local, separate from Gate counters.
+Before receipt absence lookup/begin, owner-pinned committed snapshot recovery
+envelope metadata must resolve for exact scope/key epoch. Begin persists the
+exact fingerprint and envelope digest; all operations, lease checks, status,
+commit, renewal/read recheck it, deny missing/changed/retired metadata, and
+old progress without pin fails closed. No fallback or legacy exception.
 Only one current manifest reserved per scope/epoch; no commit with missing or
 mixed chunks. Private short leases are phase- and entry-bound and checked at
 each existing bounded storage adapter authorization hook. A policy or device

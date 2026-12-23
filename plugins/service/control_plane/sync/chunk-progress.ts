@@ -4,6 +4,8 @@
 import {CHUNK_BYTES,CHUNK_AGGREGATE_LIMIT,CHUNK_MANIFEST_LIMIT} from "./bounded-chunk.ts";
 import {STREAM_FORMAT} from "./stream-multipart.ts";
 import type {Store} from "../worker/src/types.ts";
+import {parseEnvelopeScope} from "./key-envelope-registry.ts";
+import type {EnvelopeScope} from "./key-envelope-registry.ts";
 
 const id=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const hash=/^[0-9a-f]{64}$/u;
@@ -15,7 +17,8 @@ type Policy={workspace:string,sender:string,receiver:string,dataset:string,keyId
 type Phase="stage"|"promote"|"verify";
 type LeasePhase=Phase|"read";
 type Lease={digest:string,index:number,phase:LeasePhase,expires:number};
-type Row={manifest:Manifest,epoch:number,progress:number[],receipt?:Receipt};
+type EnvelopeQuery=Omit<EnvelopeScope,"recoveryFingerprint"|"envelopeSHA256">;
+type Row={manifest:Manifest,epoch:number,envelope:EnvelopeScope,progress:number[],receipt?:Receipt};
 type Rule={policy:Policy,epoch:number,enabled:boolean};
 type Receipt={claims:(string|number)[],signature:string};
 const key=(p:Policy)=>JSON.stringify([p.workspace,p.dataset,p.sender,p.receiver]);
@@ -51,11 +54,12 @@ export interface ProgressDeps {
   // Storage worker alone holds buckets and independently checks this
   // coordinator's lease before and after each storage operation.
   transfer:(phase:Phase,entry:Readonly<Record<string,unknown>>,lease:string,body?:Uint8Array)=>Promise<unknown>;
+  resolveEnvelope:(scope:EnvelopeQuery)=>Promise<EnvelopeScope|null>;
   read?:(entry:Readonly<Record<string,unknown>>,lease:string)=>Promise<Uint8Array>;
   sign:(claims:readonly (string|number)[])=>Promise<string>;
   now?:()=>number;
 }
-export function createChunkProgress({store,authenticate,live,transfer,read,sign,now=Date.now}:ProgressDeps) {
+export function createChunkProgress({store,authenticate,live,transfer,resolveEnvelope,read,sign,now=Date.now}:ProgressDeps) {
   function requireRule(tx:Store,m:Manifest,epoch?:number) {
     const p=policyOf(m),r=tx.get<Rule>(ruleKey(p));
     if(!r?.enabled||JSON.stringify(r.policy)!==JSON.stringify(p)||(epoch!==undefined&&r.epoch!==epoch))throw deny();
@@ -75,6 +79,25 @@ export function createChunkProgress({store,authenticate,live,transfer,read,sign,
       return epoch;
     });
   }
+  function sameEnvelope(a:EnvelopeScope|undefined,b:EnvelopeScope|undefined) {
+    return !!a&&!!b&&JSON.stringify(a)===JSON.stringify(b);
+  }
+  async function envelopeFor(m:Manifest,pinned?:EnvelopeScope) {
+    const query:EnvelopeQuery={purpose:"snapshot",...policyOf(m)};
+    // Fail closed: no old v3 or implicit same-device backup without an
+    // independently owner-pinned, committed encrypted recovery envelope.
+    if(typeof resolveEnvelope!=="function")throw deny();
+    const resolved=await resolveEnvelope(query);
+    if(!resolved)throw deny();
+    const exact=parseEnvelopeScope(resolved);
+    if(!Object.entries(query).every(([k,v])=>exact[k as keyof EnvelopeScope]===v)||
+      (pinned!==undefined&&!sameEnvelope(exact,pinned)))throw deny();
+    return exact;
+  }
+  async function pinnedEnvelope(r:Row) {
+    if(!r.envelope)throw deny();
+    return envelopeFor(r.manifest,r.envelope);
+  }
   async function checkLive(m:Manifest) {
     if(await live(m.workspace,m.sender)!==true||await live(m.workspace,m.receiver)!==true)throw deny();
   }
@@ -92,16 +115,17 @@ export function createChunkProgress({store,authenticate,live,transfer,read,sign,
     const m=parseManifest(raw);
     if(await sha(raw)!==digest)throw deny();
     await proof(m,{action:"begin",manifestSHA256:digest},credential);
+    const envelope=await envelopeFor(m);
     return store.atomic(tx=>{
       const r=requireRule(tx,m);
       const prior=tx.get<Row>(manifestKey(digest));
-      if(prior){if(prior.epoch!==r.epoch)throw deny();return {manifestSHA256:digest};}
+      if(prior){if(prior.epoch!==r.epoch||!sameEnvelope(prior.envelope,envelope))throw deny();return {manifestSHA256:digest};}
       const generation=tx.get<number>(headKey(m))??0;
       if(m.generation!==generation+1)throw deny();
       const pending=tx.get<{digest:string,epoch:number}>(pendingKey(m));
       if(pending?.epoch===r.epoch&&pending.digest!==digest)throw deny();
       tx.put(pendingKey(m),{digest,epoch:r.epoch});
-      tx.put(manifestKey(digest),{manifest:m,epoch:r.epoch,progress:m.chunkSHA256s.map(()=>0)});
+      tx.put(manifestKey(digest),{manifest:m,epoch:r.epoch,envelope,progress:m.chunkSHA256s.map(()=>0)});
       return {manifestSHA256:digest};
     });
   }
@@ -132,6 +156,7 @@ export function createChunkProgress({store,authenticate,live,transfer,read,sign,
     const l=store.get<Lease>("chunk:lease:"+lease);
     if(!l||l.expires<=now()||l.phase!==phase)throw deny();
     const r=row(l.digest);
+    if(!r.envelope)throw deny();
     if(phase==="read")requireCommitted(store,r,l.digest,true);
     else {
       requireRule(store,r.manifest,r.epoch);
@@ -143,7 +168,9 @@ export function createChunkProgress({store,authenticate,live,transfer,read,sign,
   async function authorizeLease(lease:string,submitted:any,phase:LeasePhase) {
     const {r}=checkLease(lease,phase);
     await checkLive(r.manifest);
+    await pinnedEnvelope(r);
     const current=checkLease(lease,phase);
+    if(!sameEnvelope(r.envelope,current.r.envelope))throw deny();
     const trusted=entry(current.r.manifest,current.l.digest,current.l.index);
     if(!Object.entries(trusted).every(([k,v])=>submitted?.[k]===v))throw deny();
     return trusted;
@@ -153,10 +180,12 @@ export function createChunkProgress({store,authenticate,live,transfer,read,sign,
     const r=row(digest),e=entry(r.manifest,digest,index);
     if(e.chunkSHA256!==chunkSHA256)throw deny();
     await proof(r.manifest,{action:phase,manifestSHA256:digest,index,chunkSHA256},credential);
+    await pinnedEnvelope(r);
     const rank=ranks[phase],lease=crypto.randomUUID();
     const skip=store.atomic(tx=>{
       const current=tx.get<Row>(manifestKey(digest))!;
       requireRule(tx,current.manifest,current.epoch);
+      if(!sameEnvelope(current.envelope,r.envelope))throw deny();
       if(current.progress[index]>=rank)return true;
       if(current.progress[index]!==rank-1||current.receipt||(tx.get<number>(headKey(current.manifest))??0)!==current.manifest.generation-1)throw deny();
       reserveLease(tx,lease,digest,index,phase);
@@ -170,6 +199,7 @@ export function createChunkProgress({store,authenticate,live,transfer,read,sign,
       await authorizeLease(lease,e,phase);
       return store.atomic(tx=>{
         const current=tx.get<Row>(manifestKey(digest))!;requireRule(tx,current.manifest,current.epoch);
+        if(!sameEnvelope(current.envelope,r.envelope))throw deny();
         if(current.receipt||(tx.get<number>(headKey(current.manifest))??0)!==current.manifest.generation-1)throw deny();
         current.progress[index]=Math.max(current.progress[index],rank);
         tx.put(manifestKey(digest),current);return {manifestSHA256:digest,index,phase,completed:true};
@@ -180,12 +210,15 @@ export function createChunkProgress({store,authenticate,live,transfer,read,sign,
     const r=row(digest),e=entry(r.manifest,digest,index);
     if(e.chunkSHA256!==chunkSHA256)throw deny();
     await proof(r.manifest,{action:"status",manifestSHA256:digest,index,chunkSHA256},credential);
+    await pinnedEnvelope(r);
     const current=row(digest);requireRule(store,current.manifest,current.epoch);
+    if(!sameEnvelope(current.envelope,r.envelope))throw deny();
     return {phase:current.progress[index]};
   }
   async function commit(digest:string,credential:unknown) {
     const r=row(digest),m=r.manifest;
     await proof(m,{action:"commit",manifestSHA256:digest},credential);
+    await pinnedEnvelope(r);
     requireRule(store,m,r.epoch);
     if(r.receipt){if(Number(r.receipt.claims[15])<=Math.floor(now()/1000))throw deny();return r.receipt;}
     if(r.progress.some(x=>x!==3)||(store.get<number>(headKey(m))??0)!==m.generation-1)throw deny();
@@ -193,8 +226,10 @@ export function createChunkProgress({store,authenticate,live,transfer,read,sign,
     const signature=await sign(claims);
     if(typeof signature!=="string"||!/^[A-Za-z0-9+/]{80,112}={0,2}$/u.test(signature))throw deny();
     await checkLive(m);
+    await pinnedEnvelope(r);
     return store.atomic(tx=>{
       const current=tx.get<Row>(manifestKey(digest))!;requireRule(tx,m,r.epoch);
+      if(!sameEnvelope(current.envelope,r.envelope))throw deny();
       if(current.receipt){if(Number(current.receipt.claims[15])<=Math.floor(now()/1000))throw deny();return current.receipt;}
       if(current.progress.some(x=>x!==3)||(tx.get<number>(headKey(m))??0)!==m.generation-1)throw deny();
       const receipt={claims,signature};current.receipt=receipt;tx.put(manifestKey(digest),current);tx.put(headKey(m),m.generation);tx.remove(pendingKey(m));return receipt;
@@ -204,15 +239,19 @@ export function createChunkProgress({store,authenticate,live,transfer,read,sign,
     const m=parseManifest(raw);if(await sha(raw)!==digest)throw deny();
     await proof(m,{action:"receipt",manifestSHA256:digest},credential);
     const r=store.get<Row>(manifestKey(digest));requireRule(store,m,r?.epoch);
-    if(r?.receipt&&Number(r.receipt.claims[15])<=Math.floor(now()/1000))throw deny();
-    if(!r&&(store.get<number>(headKey(m))??0)!==m.generation-1)throw deny();
-    return r?.receipt??null;
+    const envelope=r?await pinnedEnvelope(r):await envelopeFor(m);
+    const current=store.get<Row>(manifestKey(digest));requireRule(store,m,current?.epoch);
+    if(current&&!sameEnvelope(current.envelope,envelope))throw deny();
+    if(current?.receipt&&Number(current.receipt.claims[15])<=Math.floor(now()/1000))throw deny();
+    if(!current&&(store.get<number>(headKey(m))??0)!==m.generation-1)throw deny();
+    return current?.receipt??null;
   }
   async function renewReceipt(raw:string,digest:string,credential:unknown) {
     const m=parseManifest(raw);
     if(await sha(raw)!==digest)throw deny();
     await proof(m,{action:"renew_receipt",manifestSHA256:digest},credential,m.receiver);
     const r=row(digest);
+    await pinnedEnvelope(r);
     const prior=requireCommitted(store,r,digest,false);
     if(JSON.stringify(r.manifest)!==raw)throw deny();
     if(Number(prior.claims[15])>Math.floor(now()/1000))return prior;
@@ -222,8 +261,10 @@ export function createChunkProgress({store,authenticate,live,transfer,read,sign,
     const signature=await sign(claims);
     if(typeof signature!=="string"||!/^[A-Za-z0-9+/]{80,112}={0,2}$/u.test(signature))throw deny();
     await checkLive(m);
+    await pinnedEnvelope(r);
     return store.atomic(tx=>{
       const current=tx.get<Row>(manifestKey(digest))!;
+      if(!sameEnvelope(current.envelope,r.envelope))throw deny();
       const receipt=requireCommitted(tx,current,digest,false);
       if(Number(receipt.claims[15])>Math.floor(now()/1000))return receipt;
       if(JSON.stringify(receipt)!==JSON.stringify(prior)||Number(receipt.claims[14])>=issued)throw deny();
@@ -236,10 +277,12 @@ export function createChunkProgress({store,authenticate,live,transfer,read,sign,
     const r=row(digest),e=entry(r.manifest,digest,index);
     if(e.chunkSHA256!==chunkSHA256)throw deny();
     await proof(r.manifest,{action:"read_chunk",manifestSHA256:digest,index,chunkSHA256},credential,r.manifest.receiver);
+    await pinnedEnvelope(r);
     const lease=crypto.randomUUID();
     store.atomic(tx=>{
       const current=tx.get<Row>(manifestKey(digest))!;
       requireCommitted(tx,current,digest,true);
+      if(!sameEnvelope(current.envelope,r.envelope))throw deny();
       reserveLease(tx,lease,digest,index,"read");
     });
     try{

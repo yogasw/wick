@@ -1,3 +1,4 @@
+import type {ChunkCoordinatorRPC,ChunkRecipientRPC} from "../../sync/chunk-private-http.ts"
 // Shared types for the management Worker. Request bodies stay `unknown`
 // until the handler validates them; these describe trusted stored state.
 
@@ -133,6 +134,9 @@ export interface WorkerEnv {
   GATE_WORKER_NAME?: string
   GATE_MACHINE_ORIGIN?: string
   GATE_MACHINE_RATE_LIMITER?: RateLimiter
+  GATE_CHUNK_INGRESS_ENABLED?: string
+  CHUNK_COORDINATOR?: ChunkCoordinatorRPC
+  CHUNK_RECIPIENT_COORDINATOR?: ChunkRecipientRPC
   REVOCATION_FANOUT_ENABLED?: string
   STORAGE_METADATA?: {usage(): Promise<unknown>; temporaryUsage?(): Promise<unknown>}
   SNAPSHOT_REVOKER?: SnapshotRevoker
@@ -141,3 +145,4 @@ export interface WorkerEnv {
 }
 
 export type JsonObject = Record<string, unknown>
+

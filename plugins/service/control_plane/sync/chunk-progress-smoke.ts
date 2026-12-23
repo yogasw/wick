@@ -12,7 +12,7 @@ const port=Number(process.env.WORKERD_TEST_PORT??"19861");
 let proc,closed;
 try{
  await mkdir(join(cwd,"sync"));await mkdir(join(cwd,"worker/src"),{recursive:true});await mkdir(join(cwd,"state"));
- const names=["sync/chunk-progress-entrypoint","sync/chunk-progress","sync/chunk-private-http","sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart","worker/src/store"];
+ const names=["sync/chunk-progress-entrypoint","sync/chunk-progress","sync/key-envelope-registry","sync/chunk-private-http","sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart","worker/src/store"];
  for(const n of names)await writeModule(new URL("../"+n+".ts",import.meta.url),join(cwd,n+".mjs"));
  const key=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
  const jwk=JSON.stringify(await crypto.subtle.exportKey("jwk",key.privateKey));
@@ -21,6 +21,11 @@ try{
  export class Identity extends WorkerEntrypoint {
  async authenticateIntent(w,n,t,s,p,i){return w==="lab"&&t==="fixture"&&p==="A".repeat(86)&&JSON.parse(i).workspace===w&&JSON.parse(i).actor_node===n?{workspace:w,nodeId:n}:null;}
  async isProofRegisteredAndNotRevoked(w,n){return w==="lab"&&["s","r"].includes(n);}
+ }
+ // Explicit synthetic key-envelope readiness fixture ONLY. Production uses
+ // the separate private KeyEnvelopeReadiness named RPC.
+ export class EnvelopeReadiness extends WorkerEntrypoint {
+ async resolveCommitted(scope){return {...scope,recoveryFingerprint:"a".repeat(64),envelopeSHA256:"b".repeat(64)};}
  }`);
  await writeFile(join(cwd,"storage.mjs"),`
  import {WorkerEntrypoint} from "cloudflare:workers";
@@ -89,7 +94,7 @@ try{
  const name=(n:string,s:string,e:string)=>`(name="${n}",service=(name="${s}",entrypoint="${e}"))`;
  const worker=(n:string,list:string[],bindings:string,extra="")=>`(name="${n}",worker=(compatibilityDate="2026-12-17",modules=[${mods(list)}], bindings=[${bindings}]${extra}))`;
  const authority=worker("authority",[...names.filter(n=>!n.includes("receipt")&&!n.includes("private-http"))],
- [`(name="WORKSPACE_ID",text="lab")`,`(name="CHUNK_PROGRESS",durableObjectNamespace=(className="ChunkProgressRegistry"))`,name("SYNC_NODE_IDENTITY","identity","Identity"),name("CHUNK_STORAGE","storage","Storage"),name("CHUNK_READER","storage","Reader"),name("CHUNK_RECEIPT_SIGNER","signer","ChunkReceiptSigner")].join(","),
+ [`(name="WORKSPACE_ID",text="lab")`,`(name="CHUNK_PROGRESS",durableObjectNamespace=(className="ChunkProgressRegistry"))`,name("SYNC_NODE_IDENTITY","identity","Identity"),name("KEY_ENVELOPE_READINESS","identity","EnvelopeReadiness"),name("CHUNK_STORAGE","storage","Storage"),name("CHUNK_READER","storage","Reader"),name("CHUNK_RECEIPT_SIGNER","signer","ChunkReceiptSigner")].join(","),
  ',durableObjectNamespaces=[(className="ChunkProgressRegistry",uniqueKey="fixture-chunk-progress",enableSql=true)],durableObjectStorage=(localDisk="disk")');
  const services=[authority,worker("identity",["identity"],""),worker("storage",["storage","sync/bounded-chunk","sync/stream-multipart"],[name("LEASE","authority","ChunkLeaseVerifier"),name("READ_LEASE","authority","ChunkReadLeaseVerifier")].join(",")),
  worker("signer",["sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart"],`(name="CHUNK_RECEIPT_PRIVATE_JWK",text=${JSON.stringify(jwk)})`),

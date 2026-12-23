@@ -82,3 +82,25 @@ The receiver must reconstruct the exact ordered ciphertext and check its full
 SHA-256 and authenticated stream before restore. The chunk receipt attests the
 manifest and verified individual entries, not a separate provider-side
 concatenated-object digest.
+
+### Recovery key wrapping
+
+The dedicated streaming keyset and the independent 32-byte delta key have
+separate purpose-bound envelope APIs in `chunk_keywrap.go`. Local source
+wrapping requires an explicitly unlocked existing Wick PQ protector; an
+unconfigured protector cannot write or open an envelope and legacy plaintext
+is rejected. Recipient wrapping uses the Go standard hybrid ML-KEM-768/X25519
+HPKE suite (HKDF-SHA256, AES-256-GCM), with a separately approved recovery
+public key's exact lowercase SHA-256 fingerprint pinned in the owner policy.
+Workspace, dataset, sender, recipient, KeyID and epoch are all bound. The
+recipient's P-256 enrollment/receipt proof key is not its recovery wrapping
+key. The source never needs the recipient's private recovery key.
+
+The helpers do not provision keys or change existing Wick PQ material. The
+caller must independently authorize the scope, verify the recovery public key,
+secure the private recovery key separately from the source database, and
+authenticate delivery/persistence of the encrypted envelope. A source-local
+wrapped key alone is not disaster recovery if the source's PQ private key is
+lost. Do not enable live backup without an independently recoverable key path.
+Tests use synthetic keys and prove wrong scope/epoch/key, tampered envelope,
+classical-only recipient and cross-purpose unwrap are rejected.

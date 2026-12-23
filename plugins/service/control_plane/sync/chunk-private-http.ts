@@ -30,6 +30,18 @@ async function read(req:Request,max:number){
   catch(e){await r.cancel().catch(()=>{});throw e;}finally{r.releaseLock();}
   if(n!==bytes.length)throw deny();return bytes;
 }
+async function requireEmptyBody(req:Request){
+  if((req.headers.get("content-length")??"0")!=="0")throw deny();
+  // Network-created Requests can expose an empty ReadableStream rather than
+  // null even when Content-Length is zero. Confirm EOF instead of treating
+  // that transport representation as data. Any yielded chunk is denied.
+  if(req.body===null)return;
+  const reader=req.body.getReader();
+  try{
+    const first=await reader.read();
+    if(!first.done){await reader.cancel().catch(()=>{});throw deny();}
+  }finally{reader.releaseLock();}
+}
 export function privateChunkHTTP(endpoint:string,coordinator:ChunkCoordinatorRPC,recipient?:ChunkRecipientRPC){
   const base=new URL(endpoint);
   if(base.protocol!=="https:"||base.username||base.password||base.search||base.hash||base.pathname==="/"||base.pathname.endsWith("/"))throw deny();
@@ -69,7 +81,7 @@ export function privateChunkHTTP(endpoint:string,coordinator:ChunkCoordinatorRPC
         if(req.headers.get("content-type")!=="application/octet-stream")throw deny();
         await coordinator.operation(action,manifestSHA256,index,chunkSHA256,credential,await read(req,CHUNK_BYTES));
       }else{
-        if(req.body!==null||(req.headers.get("content-length")??"0")!=="0")throw deny();
+        await requireEmptyBody(req);
         if(action==="read_chunk"){
           if(!recipient)throw deny();
           const bytes=await recipient.readChunk(manifestSHA256,index,chunkSHA256,credential);
@@ -84,3 +96,4 @@ export function privateChunkHTTP(endpoint:string,coordinator:ChunkCoordinatorRPC
     }catch{return json({error:"chunk_operation_unavailable"},403);}
   };
 }
+

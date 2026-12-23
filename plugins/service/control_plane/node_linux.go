@@ -90,8 +90,16 @@ func runNodeCLI(args []string) int {
 }
 
 func runNode(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool) error {
+	return runNodeWithSyncBindings(ctx, args, out, readTicket, roots, nil)
+}
+
+func runNodeWithSyncBindings(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings) error {
+	return runNodeWithNativeBindings(ctx, args, out, readTicket, roots, bindings, nil)
+}
+
+func runNodeWithNativeBindings(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings) error {
 	if len(args) == 0 {
-		return errors.New("usage: control_plane node prepare|fingerprint|enroll|heartbeat [options]")
+		return errors.New("usage: control_plane node prepare|fingerprint|enroll|heartbeat|sync-status|sync-supervisor|backup-baseline|restore-baseline [options]")
 	}
 	op := args[0]
 	var o nodeOptions
@@ -103,16 +111,24 @@ func runNode(ctx context.Context, args []string, out io.Writer, readTicket func(
 	case "prepare":
 		f.StringVar(&o.origin, "origin", "", "trusted HTTPS device origin")
 		f.StringVar(&o.workspace, "workspace", "", "trusted workspace")
-	case "fingerprint", "enroll":
-	case "heartbeat":
+	case "fingerprint", "enroll", "backup-baseline", "restore-baseline":
+	case "sync-status":
+		f.StringVar(&o.version, "version", "", "actual Wick build version to report")
+	case "heartbeat", "sync-supervisor":
 		f.StringVar(&o.version, "version", "", "actual Wick build version to report")
 		f.DurationVar(&o.interval, "interval", 0, "optional heartbeat interval (at least 30 seconds)")
 	default:
 		return errors.New("invalid device operation")
 	}
 	if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 || o.interval < 0 ||
-		o.interval > 0 && o.interval < 30*time.Second || op == "heartbeat" && strings.TrimSpace(o.version) == "" {
+		o.interval > 0 && o.interval < 30*time.Second || (op == "heartbeat" || op == "sync-status" || op == "sync-supervisor") && strings.TrimSpace(o.version) == "" || op == "sync-supervisor" && o.interval > 2*time.Minute {
 		return errors.New("invalid device options")
+	}
+	if (op == "sync-status" || op == "sync-supervisor") && !bindings.complete() {
+		return errSyncBindings
+	}
+	if (op == "backup-baseline" || op == "restore-baseline") && !baseline.complete() {
+		return errBaselineBindings
 	}
 	dir, lock, err := nodeState(o.state)
 	if err != nil {
@@ -157,6 +173,12 @@ func runNode(ctx context.Context, args []string, out io.Writer, readTicket func(
 	}, seq)
 	if err != nil {
 		return errors.New("protected enrollment unavailable; revoke and re-enroll if key material was lost")
+	}
+	if op == "sync-status" || op == "sync-supervisor" {
+		return runSyncNode(ctx, op, o, meta.Workspace, enrolled.NodeID, session, db, out, bindings)
+	}
+	if op == "backup-baseline" || op == "restore-baseline" {
+		return runBaselineNode(ctx, op, o, meta.Workspace, enrolled.NodeID, session, dir, out, baseline)
 	}
 	for {
 		node, err := session.Heartbeat(ctx, o.version)

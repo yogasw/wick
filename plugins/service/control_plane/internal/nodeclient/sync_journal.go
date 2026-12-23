@@ -141,3 +141,22 @@ func (j *SyncJournal) claim(ctx context.Context, req SyncRequest, now int64) (Sy
 	}
 	return SyncReceipt{}, true, nil
 }
+
+// ExistingSyncJournal checks an already provisioned durable journal without
+// creating one. Administrative preflight must not mutate missing state.
+func ExistingSyncJournal(ctx context.Context, db *sql.DB, workspace, nodeID string) (*SyncJournal, error) {
+	if !idPattern.MatchString(workspace) || !idPattern.MatchString(nodeID) || db == nil {
+		return nil, errors.New("invalid sync journal scope")
+	}
+	st := &SQLiteSequences{db: db}
+	conn, err := st.durableConn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	var n int
+	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM main.sqlite_schema WHERE name='wick_cp_sync_jobs' AND type='table'").Scan(&n); err != nil || n != 1 {
+		return nil, errors.New("persistent sync journal unavailable")
+	}
+	return &SyncJournal{store: st, workspace: workspace, nodeID: nodeID}, nil
+}
