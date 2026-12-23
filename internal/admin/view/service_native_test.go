@@ -26,3 +26,18 @@ func TestNativeServicePageUsesAdminChromeAndEscapesData(t *testing.T) {
 		t.Fatal("plugin data injected script")
 	}
 }
+
+func TestNativeProgressCardRendersEscapedMetrics(t *testing.T) {
+	user := &entity.User{ID: "u", Role: entity.RoleAdmin, Approved: true}
+	doc := wickplugin.AdminPageView{Sections: []wickplugin.AdminPageSection{{Title: "Transfer", Progress: &wickplugin.AdminPageProgress{Label: "Encrypted backup", Known: true, Active: true, Value: 50, Total: 100, Summary: "50 / 100 MiB", Rate: "250.0 Kbps", ETA: "~3 min", Updated: "<script>not executable</script>"}}}}
+	var b bytes.Buffer
+	if err := NativeServicePage(user, "control_plane", "Wick Control Plane", doc).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	s := b.String()
+	for _, want := range []string{"50.0%", "250.0 Kbps", "~3 min", "<progress", "value=\"50\"", "max=\"100\"", "data-wick-native-live-progress=\"true\"", "&lt;script&gt;not executable&lt;/script&gt;", "Auto-refreshes every 15 seconds"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
+}

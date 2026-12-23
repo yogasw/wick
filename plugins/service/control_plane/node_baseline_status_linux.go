@@ -69,16 +69,19 @@ func observeLocalBaseline(o nodeOptions, dir *os.File, busy bool) localBaselineS
 		s.Description = "Signed remote receipt verified locally for this exact encrypted snapshot. This does not verify current storage availability or a restore."
 		s.ProgressKnown = true
 		s.VerifiedChunks = s.TotalChunks
+		s.VerifiedBytes = s.CipherBytes
 		return s
 	}
 	var pr baselineTransferProgress
 	if ok, err := j.read("progress", &pr); err == nil && ok && pr.ManifestSHA256 == prepared.ManifestSHA256 && pr.Verified >= 0 && pr.Verified <= s.TotalChunks && pr.StartedAt > 0 && pr.UpdatedAt >= pr.StartedAt && pr.UpdatedAt <= time.Now().Unix() {
 		s.ProgressKnown = true
 		s.VerifiedChunks = pr.Verified
+		s.VerifiedBytes = min(int64(pr.Verified)*snapshotstream.ChunkBytes, s.CipherBytes)
 		s.Updated = time.Unix(pr.UpdatedAt, 0).UTC().Format(time.RFC3339)
-		if busy && pr.Verified > 0 && pr.Verified < s.TotalChunks && pr.UpdatedAt-pr.StartedAt > 0 && time.Now().Unix()-pr.UpdatedAt < 120 {
-			secs := (pr.UpdatedAt - pr.StartedAt) * int64(s.TotalChunks-pr.Verified) / int64(pr.Verified)
-			s.Estimate = fmt.Sprintf("~%d min (observed rate)", (secs+59)/60)
+		if busy && pr.Verified < s.TotalChunks && time.Now().Unix()-pr.UpdatedAt < 120 && pr.BitsPerSecond > 0 && pr.BitsPerSecond <= 100_000_000_000 {
+			s.Speed = formatBackupSpeed(pr.BitsPerSecond)
+			seconds := (s.CipherBytes - s.VerifiedBytes) * 8 / pr.BitsPerSecond
+			s.Estimate = fmt.Sprintf("~%d min", max(1, (seconds+59)/60))
 		}
 	}
 	return s
@@ -89,6 +92,7 @@ type baselineTransferProgress struct {
 	Verified       int    `json:"verified"`
 	StartedAt      int64  `json:"started_at"`
 	UpdatedAt      int64  `json:"updated_at"`
+	BitsPerSecond  int64  `json:"bits_per_second,omitempty"`
 }
 
 // Only the lock holder writes this best-effort, advisory status. It is
@@ -113,4 +117,14 @@ func (j nodeBaselineJournal) publishProgress(pr baselineTransferProgress) {
 		return
 	}
 	_ = os.Rename(name, filepath.Join(j.dir.Name(), j.name("progress")))
+}
+
+func formatBackupSpeed(bits int64) string {
+	if bits <= 0 {
+		return ""
+	}
+	if bits >= 1_000_000 {
+		return fmt.Sprintf("%.2f Mbps", float64(bits)/1_000_000)
+	}
+	return fmt.Sprintf("%.1f Kbps", float64(bits)/1_000)
 }

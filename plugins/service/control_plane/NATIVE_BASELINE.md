@@ -169,3 +169,19 @@ leases. Store/restore and receipt semantics are unchanged. Only advertise the
 new protocol after the reviewed authority and Gate are deployed together.
 Stage a provider-backed synthetic rollout before activating a new native
 uploader; never interrupt an existing upload to resize its manifest.
+
+### Observed backup progress in Wick and Gate
+
+The owner dashboard displays verified bytes, percentage, decimal Mbps/Kbps,
+ETA, current phase and receipt status. Observed speed includes provider
+verification and pacing; it is not an Internet bandwidth test. The native
+uploader writes advisory progress/rate samples to the existing private
+journal only after confirmed chunks. Resuming from a verified prefix resets
+the rate sample, so already stored bytes do not inflate throughput.
+
+Host capability `X-Wick-Admin-Page-Progress` opts into the structured native
+progress panel with safe read-only auto-refresh. Older hosts receive the
+same metrics as ordinary text details; older detached uploaders that did
+not record local progress show an explicit "See Gate" state, never invented
+values. A completed signed receipt is not evidence of restore or incremental
+sync readiness.

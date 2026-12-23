@@ -4,8 +4,9 @@ package plugin
 // declarative admin view. A response bearing AdminPageContentType is data,
 // not executable HTML. Older hosts may continue to receive legacy pages.
 const (
-	HeaderAdminPageView  = "X-Wick-Admin-Page-View"
-	AdminPageContentType = "application/vnd.wick.admin-page+json"
+	HeaderAdminPageView     = "X-Wick-Admin-Page-View"
+	HeaderAdminPageProgress = "X-Wick-Admin-Page-Progress"
+	AdminPageContentType    = "application/vnd.wick.admin-page+json"
 )
 
 type AdminPageView struct {
@@ -14,13 +15,29 @@ type AdminPageView struct {
 	Sections    []AdminPageSection `json:"sections"`
 }
 type AdminPageSection struct {
-	Title       string            `json:"title"`
-	Status      string            `json:"status,omitempty"`
-	Description string            `json:"description,omitempty"`
-	Details     []AdminPageDetail `json:"details,omitempty"`
-	Form        *AdminPageForm    `json:"form,omitempty"`
-	Note        string            `json:"note,omitempty"`
+	Title       string             `json:"title"`
+	Status      string             `json:"status,omitempty"`
+	Description string             `json:"description,omitempty"`
+	Details     []AdminPageDetail  `json:"details,omitempty"`
+	Progress    *AdminPageProgress `json:"progress,omitempty"`
+	Form        *AdminPageForm     `json:"form,omitempty"`
+	Note        string             `json:"note,omitempty"`
 }
+
+// Optional host-owned numeric progress card, negotiated separately so older
+// services and hosts retain the existing declarative view.
+type AdminPageProgress struct {
+	Label   string `json:"label"`
+	Value   int64  `json:"value"`
+	Total   int64  `json:"total"`
+	Known   bool   `json:"known"`
+	Active  bool   `json:"active"`
+	Summary string `json:"summary,omitempty"`
+	Rate    string `json:"rate,omitempty"`
+	ETA     string `json:"eta,omitempty"`
+	Updated string `json:"updated,omitempty"`
+}
+
 type AdminPageDetail struct {
 	Label string `json:"label"`
 	Value string `json:"value"`

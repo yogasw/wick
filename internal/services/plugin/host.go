@@ -408,6 +408,7 @@ func (h *Host) proxy(w http.ResponseWriter, r *http.Request, s *Service, sub str
 			injectHeaders(pr.Out.Header, base, u)
 			if nativeView {
 				pr.Out.Header.Set(wickplugin.HeaderAdminPageView, "1")
+				pr.Out.Header.Set(wickplugin.HeaderAdminPageProgress, "1")
 			}
 			if owner != "" {
 				pr.Out.Header.Set(HeaderTokenOwnerID, owner)

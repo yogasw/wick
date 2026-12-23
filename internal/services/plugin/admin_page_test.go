@@ -46,12 +46,12 @@ func TestNativeAdminViewHost(t *testing.T) {
 		served++
 		headers := make(http.Header)
 		if r.URL.Path == "/settings/public" {
-			if got := r.Header.Get(wickplugin.HeaderAdminPageView); got != "" {
+			if got := r.Header.Get(wickplugin.HeaderAdminPageView); got != "" || r.Header.Get(wickplugin.HeaderAdminPageProgress) != "" {
 				t.Fatalf("public spoof passed: %q", got)
 			}
 			return &http.Response{StatusCode: 200, Header: headers, Body: io.NopCloser(strings.NewReader("public"))}, nil
 		}
-		if r.Header.Get(wickplugin.HeaderAdminPageView) != "1" {
+		if r.Header.Get(wickplugin.HeaderAdminPageView) != "1" || r.Header.Get(wickplugin.HeaderAdminPageProgress) != "1" {
 			t.Fatal("missing native capability")
 		}
 		headers.Set("Content-Type", wickplugin.AdminPageContentType)
@@ -69,6 +69,7 @@ func TestNativeAdminViewHost(t *testing.T) {
 		r := httptest.NewRequest(method, path, nil)
 		r.Header.Set("Cookie", cookie)
 		r.Header.Set(wickplugin.HeaderAdminPageView, "spoof")
+		r.Header.Set(wickplugin.HeaderAdminPageProgress, "spoof")
 		if unlocked {
 			r.Header.Set("X-Test-Unlocked", "yes")
 		}
@@ -110,5 +111,22 @@ func TestNativeAdminViewHost(t *testing.T) {
 	doc.Sections[0].Form.Fields[0].Value = "secret"
 	if validNativePage(svc, doc) {
 		t.Fatal("secret prefill allowed")
+	}
+}
+
+func TestNativeProgressRejectsInvalidBounds(t *testing.T) {
+	s := &Service{}
+	doc := wickplugin.AdminPageView{Sections: []wickplugin.AdminPageSection{{Title: "Backup", Progress: &wickplugin.AdminPageProgress{Label: "Backup", Known: true, Value: 1, Total: 3}}}}
+	if !validNativePage(s, doc) {
+		t.Fatal("valid native progress rejected")
+	}
+	doc.Sections[0].Progress.Value = 4
+	if validNativePage(s, doc) {
+		t.Fatal("overrun progress accepted")
+	}
+	doc.Sections[0].Progress.Value = 1
+	doc.Sections[0].Progress.Known = false
+	if validNativePage(s, doc) {
+		t.Fatal("unknown progress claimed bytes")
 	}
 }

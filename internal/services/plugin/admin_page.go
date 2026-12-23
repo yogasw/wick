@@ -34,6 +34,11 @@ func validNativePage(s *Service, doc wickplugin.AdminPageView) bool {
 		if sec.Title == "" || len(sec.Details) > 48 {
 			return false
 		}
+		if p := sec.Progress; p != nil {
+			if p.Label == "" || len(p.Label) > 120 || p.Total <= 0 || p.Total > 1<<53-1 || p.Value < 0 || p.Value > p.Total || (!p.Known && p.Value != 0) || len(p.Summary) > 256 || len(p.Rate) > 128 || len(p.ETA) > 128 || len(p.Updated) > 128 {
+				return false
+			}
+		}
 		if sec.Form == nil {
 			continue
 		}

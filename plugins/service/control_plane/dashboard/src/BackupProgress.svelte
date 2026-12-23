@@ -1,6 +1,7 @@
 <script>
   import {onMount} from 'svelte';
   import {readOwnerBackupProgress} from './owner-client.js';
+  import {formatVerifiedRate,formatRemaining} from './backup-rate.js';
   let {nodes=[]}=$props();
   let status=$state('loading');
   let rows=$state([]);
@@ -60,27 +61,50 @@
     <p>No current authorized backup transfer has been recorded by the private authority. A device may still be preparing its SQLite snapshot.</p>
   {/if}
   {#each rows as r (id(r))}
-    {@const estimate=estimates[id(r)]}
+    {@const estimate=status==='configured'&&!r.receiptCommitted&&r.verifiedChunks<r.totalChunks?estimates[id(r)]:undefined}
+    {@const percent=100*r.verifiedBytes/r.cipherBytes}
     <article class="backup-transfer">
       <div class="infrastructure-heading"><h3>{nodes.find(n=>n.id===r.nodeId)?.label??r.nodeId} · Backup {r.generation}</h3><span class="badge" class:positive={r.receiptCommitted}>{label(r,checkedAt)}</span></div>
-      <progress value={r.verifiedChunks} max={r.totalChunks} aria-label="Verified encrypted chunks"></progress>
-      <p><strong>{(100*r.verifiedChunks/r.totalChunks).toFixed(1)}%</strong> · {r.verifiedChunks}/{r.totalChunks} chunks verified · {mib(r.verifiedBytes)} / {mib(r.cipherBytes)}</p>
-      <dl class="infrastructure-details">
-        <div><dt>Uploaded to temporary storage</dt><dd>{r.stagedChunks}/{r.totalChunks} chunks</dd></div>
-        <div><dt>Promoted to destination</dt><dd>{r.promotedChunks}/{r.totalChunks} chunks</dd></div>
-        <div><dt>Signed receipt</dt><dd>{r.receiptCommitted?'Committed':'Pending'}</dd></div>
-        <div><dt>Started</dt><dd>{clock(r.startedAt)}</dd></div>
-        <div><dt>Last recorded progress</dt><dd>{clock(r.updatedAt)}</dd></div>
-        {#if !r.receiptCommitted&&r.verifiedChunks<r.totalChunks}
-          <div><dt>Estimated time remaining</dt><dd>{estimate?`~${Math.max(1,Math.ceil(estimate.eta/60))} min · ${(estimate.rate/1024).toFixed(1)} KiB/s verified`:'Measuring observed transfer rate…'}</dd></div>
-        {/if}
-      </dl>
+      <div class="transfer-hero">
+        <div class="transfer-amount"><strong>{percent.toFixed(1)}%</strong><span>{mib(r.verifiedBytes)} of {mib(r.cipherBytes)}</span></div>
+        <progress value={r.verifiedBytes} max={r.cipherBytes} aria-label="Verified encrypted bytes"></progress>
+        <div class="transfer-caption"><span>{r.verifiedChunks} of {r.totalChunks} chunks verified</span><span>{r.receiptCommitted?'Receipt committed':'Receipt pending'}</span></div>
+      </div>
+      <div class="transfer-stats">
+        <div><span class="metric-label">Verified speed</span><strong>{r.receiptCommitted?'Complete':r.verifiedChunks===r.totalChunks?'Finalizing':estimate?formatVerifiedRate(estimate.rate):'Measuring…'}</strong><small>{estimate?'Observed · '+clock(estimate.at):'Encrypted data'}</small></div>
+        <div><span class="metric-label">Time remaining</span><strong>{r.receiptCommitted?'Done':r.verifiedChunks===r.totalChunks?'Finalizing':estimate?formatRemaining(estimate.eta):'Measuring…'}</strong><small>{r.receiptCommitted?'Signed receipt verified':'Based on verified speed'}</small></div>
+        <div><span class="metric-label">Last activity</span><strong class="metric-time">{clock(r.updatedAt)}</strong><small>{r.startedAt===null?'Start time not reported': 'Started '+clock(r.startedAt)}</small></div>
+      </div>
+      <details class="transfer-details">
+        <summary>Transfer stages</summary>
+        <dl class="infrastructure-details">
+          <div><dt>Temporary storage</dt><dd>{r.stagedChunks}/{r.totalChunks} chunks</dd></div>
+          <div><dt>Destination storage</dt><dd>{r.promotedChunks}/{r.totalChunks} chunks</dd></div>
+          <div><dt>Verified chunks</dt><dd>{r.verifiedChunks}/{r.totalChunks} chunks</dd></div>
+          <div><dt>Signed receipt</dt><dd>{r.receiptCommitted?'Committed':'Pending'}</dd></div>
+        </dl>
+      </details>
     </article>
   {/each}
   {#if checkedAt!==null}<p class="hint">Checked {clock(checkedAt)} · updates every 15 seconds. Estimated time uses observed verified bytes, not network speed. A committed receipt is not a restore test or incremental sync.</p>{/if}
 </section>
 <style>
-.backup-transfer { margin-top:1rem; border-top:1px solid currentColor; padding-top:1rem; }
+.backup-transfer { margin-top:1rem; border-top:1px solid var(--line); padding-top:1rem; }
 .backup-transfer h3 {font-size:1rem;margin:0;}
-progress {width:100%;height:1rem;accent-color:#70b8aa;}
+.transfer-hero {margin:1.25rem 0 1rem;}
+.transfer-amount,.transfer-caption {display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:.5rem;}
+.transfer-amount strong {font-size:2rem; font-weight:650; letter-spacing:-.04em; font-variant-numeric:tabular-nums;}
+.transfer-amount span,.transfer-caption {color:var(--sub); font-size:.82rem;}
+progress {display:block;width:100%;height:.75rem; margin:.5rem 0; accent-color:var(--accent);border:0;border-radius:1rem;overflow:hidden;}
+progress::-webkit-progress-bar {background:var(--neutral);border-radius:1rem;}
+progress::-webkit-progress-value {background:var(--accent);border-radius:1rem;}
+progress::-moz-progress-bar {background:var(--accent);border-radius:1rem;}
+.transfer-stats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:1rem 0;}
+.transfer-stats>div {display:flex;flex-direction:column;gap:.25rem;min-width:0;}
+.metric-label,.transfer-stats small {font-size:.75rem;color:var(--sub);}
+.transfer-stats strong {font-size:1.2rem;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}
+.transfer-stats strong.metric-time {font-size:.9rem;}
+.transfer-details {margin-top:1rem;}
+.transfer-details summary {cursor:pointer;color:var(--sub);font-size:.82rem;font-weight:600;}
+@media(max-width:560px){.transfer-stats{grid-template-columns:repeat(2,minmax(0,1fr));}.transfer-stats>div:last-child{grid-column:1/-1;}}
 </style>

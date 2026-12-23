@@ -89,10 +89,10 @@ type pairingStatus struct {
 // Local observations are advisory; only an independently verified remote
 // receipt may indicate an acknowledged backup. Never authorize from this view.
 type localBaselineStatus struct {
-	Status, Description, Updated, Estimate string
-	TotalChunks, VerifiedChunks            int
-	CipherBytes                            int64
-	ProgressKnown                          bool
+	Status, Description, Updated, Estimate, Speed string
+	TotalChunks, VerifiedChunks                   int
+	CipherBytes, VerifiedBytes                    int64
+	ProgressKnown                                 bool
 }
 
 type pairingController struct {
@@ -355,7 +355,24 @@ func (c *pairingController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get(wickplugin.HeaderAdminPageView) == "1" {
 		w.Header().Set("Content-Type", wickplugin.AdminPageContentType)
 		w.WriteHeader(code)
-		_ = json.NewEncoder(w).Encode(nativePairingPage(status, notice, c.cfg(cfgPairHeartbeat) == "true"))
+		doc := nativePairingPage(status, notice, c.cfg(cfgPairHeartbeat) == "true")
+		for i := range doc.Sections {
+			sec := &doc.Sections[i]
+			if r.Header.Get(wickplugin.HeaderAdminPageProgress) != "1" {
+				sec.Progress = nil
+				continue
+			}
+			if sec.Progress != nil {
+				var details []wickplugin.AdminPageDetail
+				for _, d := range sec.Details {
+					if d.Label == "Incremental sync" {
+						details = append(details, d)
+					}
+				}
+				sec.Details = details
+			}
+		}
+		_ = json.NewEncoder(w).Encode(doc)
 		return
 	}
 	w.WriteHeader(code)
@@ -449,19 +466,64 @@ func r2PairingSection(s pairingStatus) wickplugin.AdminPageSection {
 		if b.TotalChunks > 0 {
 			details = append(details, wickplugin.AdminPageDetail{Label: "Prepared ciphertext", Value: fmt.Sprintf("%.1f MiB · %d chunks", float64(b.CipherBytes)/(1<<20), b.TotalChunks)})
 			if b.ProgressKnown {
-				details = append(details, wickplugin.AdminPageDetail{Label: "Verified chunks", Value: fmt.Sprintf("%d/%d (%.1f%%)", b.VerifiedChunks, b.TotalChunks, 100*float64(b.VerifiedChunks)/float64(b.TotalChunks))})
+				verified := min(int64(b.VerifiedChunks)*(1<<20), b.CipherBytes)
+				percent := 100 * float64(verified) / float64(b.CipherBytes)
+				details = append(details, wickplugin.AdminPageDetail{Label: "Verified chunks", Value: fmt.Sprintf("%d/%d (%.1f%%) · %.1f / %.1f MiB", b.VerifiedChunks, b.TotalChunks, percent, float64(verified)/(1<<20), float64(b.CipherBytes)/(1<<20))})
 			} else {
 				details = append(details, wickplugin.AdminPageDetail{Label: "Verified chunks", Value: "Not reported locally; see Gate progress"})
+			}
+		}
+		if b.TotalChunks > 0 && b.Status != "Backup acknowledged" {
+			speed := b.Speed
+			if speed == "" {
+				if b.ProgressKnown {
+					speed = "Measuring…"
+				} else {
+					speed = "Not reported by current uploader"
+				}
+			}
+			details = append(details, wickplugin.AdminPageDetail{Label: "Verified speed", Value: speed})
+			if b.Estimate == "" {
+				details = append(details, wickplugin.AdminPageDetail{Label: "Time remaining", Value: "Waiting for verified progress"})
 			}
 		}
 		if b.Updated != "" {
 			details = append(details, wickplugin.AdminPageDetail{Label: "Last progress", Value: b.Updated})
 		}
 		if b.Estimate != "" {
-			details = append(details, wickplugin.AdminPageDetail{Label: "Estimated remaining", Value: b.Estimate})
+			details = append(details, wickplugin.AdminPageDetail{Label: "Time remaining", Value: b.Estimate})
 		}
 		details = append(details, wickplugin.AdminPageDetail{Label: "Incremental sync", Value: "Native change capture not active"})
-		return wickplugin.AdminPageSection{Title: "R2 sync", Status: b.Status, Description: b.Description, Details: details, Note: "A verified initial backup is separate from incremental sync and restore verification. Refresh this page to check progress."}
+		sec := wickplugin.AdminPageSection{Title: "R2 sync", Status: b.Status, Description: b.Description, Details: details, Note: "An acknowledged backup is separate from incremental sync and restore verification."}
+		if b.TotalChunks > 0 && b.CipherBytes > 0 {
+			verified := int64(0)
+			summary := fmt.Sprintf("%.1f MiB · %d chunks prepared · View live progress in Gate", float64(b.CipherBytes)/(1<<20), b.TotalChunks)
+			if b.ProgressKnown {
+				verified = min(int64(b.VerifiedChunks)*(1<<20), b.CipherBytes)
+				summary = fmt.Sprintf("%.1f / %.1f MiB · %d/%d chunks verified", float64(verified)/(1<<20), float64(b.CipherBytes)/(1<<20), b.VerifiedChunks, b.TotalChunks)
+			}
+			rate, eta := b.Speed, b.Estimate
+			if b.Status == "Backup acknowledged" {
+				rate, eta = "Complete", "Done"
+			} else {
+				if rate == "" {
+					if b.ProgressKnown {
+						rate = "Measuring…"
+					} else {
+						rate = "See Gate"
+					}
+				}
+				if eta == "" {
+					if b.ProgressKnown && b.VerifiedChunks == b.TotalChunks {
+						eta = "Finalizing receipt"
+					} else {
+						eta = "Waiting for progress"
+					}
+				}
+			}
+			sec.Progress = &wickplugin.AdminPageProgress{Label: "Encrypted backup", Value: verified, Total: b.CipherBytes, Known: b.ProgressKnown, Active: s.Busy && b.Status != "Backup acknowledged", Summary: summary, Rate: rate, ETA: eta, Updated: b.Updated}
+		}
+		return sec
 	}
 	if s.Busy {
 		return wickplugin.AdminPageSection{Title: "R2 sync", Status: "Protected operation in progress", Description: "Another operation holds the device lock; backup readiness cannot be checked yet. No setup or reset is needed.", Note: "Refresh after the protected operation completes."}

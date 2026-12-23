@@ -529,17 +529,34 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 			return errBaselinePolicy
 		}
 		deliveryStage := "local ciphertext verification"
-		started := time.Now().Unix()
+		startAt := time.Now()
+		started := startAt.Unix()
+		lastAt, lastVerified := startAt, 0
 		j.publishProgress(baselineTransferProgress{ManifestSHA256: prepared.ManifestSHA256, StartedAt: started, UpdatedAt: started})
+		reportResume := func(n int) {
+			lastAt, lastVerified = time.Now(), n
+			j.publishProgress(baselineTransferProgress{ManifestSHA256: prepared.ManifestSHA256, Verified: n, StartedAt: started, UpdatedAt: lastAt.Unix()})
+		}
 		reportProgress := func(n int) {
-			j.publishProgress(baselineTransferProgress{ManifestSHA256: prepared.ManifestSHA256, Verified: n, StartedAt: started, UpdatedAt: time.Now().Unix()})
+			if n <= lastVerified {
+				return
+			}
+			now := time.Now()
+			before := min(int64(lastVerified)*snapshotstream.ChunkBytes, prepared.Manifest.CipherBytes)
+			after := min(int64(n)*snapshotstream.ChunkBytes, prepared.Manifest.CipherBytes)
+			var bits int64
+			if seconds := now.Sub(lastAt).Seconds(); seconds > 0 {
+				bits = int64(float64((after-before)*8) / seconds)
+			}
+			lastAt, lastVerified = now, n
+			j.publishProgress(baselineTransferProgress{ManifestSHA256: prepared.ManifestSHA256, Verified: n, StartedAt: started, UpdatedAt: now.Unix(), BitsPerSecond: bits})
 		}
 		receipt, err := snapshotstream.SendChunkedBaselineWithRetry(ctx, p.Capture.SpoolPath, intent, func(ctx context.Context, i snapshotstream.BaselineIntent) error {
 			if i != intent {
 				return errBaselineJournal
 			}
 			return current(ctx)
-		}, boundBaselineTransport{prepared: prepared, delegate: transport, progress: out, stage: &deliveryStage, report: reportProgress}, authority, time.Now)
+		}, boundBaselineTransport{prepared: prepared, delegate: transport, progress: out, stage: &deliveryStage, report: reportProgress, reportResume: reportResume}, authority, time.Now)
 		if err != nil {
 			return fmt.Errorf("full baseline delivery unacknowledged at %s; exact ciphertext retained for authorized retry", deliveryStage)
 		}
@@ -625,11 +642,12 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 // no manifest differing from the durable prepared record reaches private
 // storage or the authority. SendChunkedBaseline itself rehashes each body.
 type boundBaselineTransport struct {
-	prepared snapshot.PreparedFullBaseline
-	delegate snapshotstream.ChunkTransport
-	progress io.Writer
-	stage    *string
-	report   func(int)
+	prepared     snapshot.PreparedFullBaseline
+	delegate     snapshotstream.ChunkTransport
+	progress     io.Writer
+	stage        *string
+	report       func(int)
+	reportResume func(int)
 }
 
 // Only fixed stage labels and chunk counts are exposed. Progress output is
@@ -669,8 +687,8 @@ func (t boundBaselineTransport) ResumeVerifiedPrefix(m snapshotstream.ChunkManif
 		ResumeVerifiedPrefix(snapshotstream.ChunkManifest, string) int
 	}); ok {
 		n := resumed.ResumeVerifiedPrefix(m, d)
-		if n > 0 && n <= len(m.ChunkSHA256s) {
-			t.reportVerified(n, len(m.ChunkSHA256s))
+		if n >= 0 && n <= len(m.ChunkSHA256s) && t.reportResume != nil {
+			t.reportResume(n)
 		}
 		return n
 	}

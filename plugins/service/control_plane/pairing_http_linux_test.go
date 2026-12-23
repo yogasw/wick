@@ -345,3 +345,20 @@ func TestPreparedBaselineStatusDoesNotClaimReceipt(t *testing.T) {
 		t.Fatal(section)
 	}
 }
+
+func TestBackupSpeedUsesDecimalNetworkUnits(t *testing.T) {
+	if formatBackupSpeed(256000) != "256.0 Kbps" || formatBackupSpeed(1250000) != "1.25 Mbps" {
+		t.Fatal("incorrect rate conversion")
+	}
+	s := pairingStatus{Busy: true, Baseline: localBaselineStatus{Status: "Backup in progress", CipherBytes: 3 << 20, TotalChunks: 3, VerifiedChunks: 2, ProgressKnown: true, Speed: "256.0 Kbps", Estimate: "~1 min"}}
+	sec := r2PairingSection(s)
+	if sec.Progress == nil || sec.Progress.Value != 2<<20 || sec.Progress.Total != 3<<20 || sec.Progress.Rate != "256.0 Kbps" || !sec.Progress.Active {
+		t.Fatal(sec)
+	}
+	s.Baseline.ProgressKnown = false
+	s.Baseline.Speed = ""
+	sec = r2PairingSection(s)
+	if sec.Progress.Known || sec.Progress.Value != 0 || sec.Progress.Rate != "See Gate" {
+		t.Fatal(sec)
+	}
+}
