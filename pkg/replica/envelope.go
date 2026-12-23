@@ -109,7 +109,12 @@ func SealMetadataRevision(ctx context.Context, draft Revision, m Metadata, recip
 	return sealLogicalPayload(ctx, draft, plain, recipients, authorize)
 }
 func sealLogicalPayload(ctx context.Context, draft Revision, plain []byte, recipients []RecipientPublic, authorize AuthorizeEnvelope) (ProtectedMetadata, error) {
-	if ctx.Err() != nil || draft.BlobSHA != "" || draft.Deleted || len(plain) == 0 || len(plain) > 4096 || len(recipients) < 1 || len(recipients) > 64 || authorize == nil {
+	if ctx.Err() != nil || draft.BlobSHA != "" || draft.Deleted || len(plain) == 0 || len(plain) > func() int {
+		if ConnectorDefinitionKey(draft.Key) {
+			return MaxDefinitionCipher - 28
+		}
+		return 4096
+	}() || len(recipients) < 1 || len(recipients) > 64 || authorize == nil {
 		return ProtectedMetadata{}, ErrEnvelope
 	}
 	draft.Parents = append([]string(nil), draft.Parents...)
@@ -189,13 +194,13 @@ func OpenMetadataRevision(ctx context.Context, event Event, blob []byte, envelop
 	return m, nil
 }
 func openLogicalPayload(ctx context.Context, event Event, blob []byte, envelope RecipientEnvelope, expected Recipient, private hpke.PrivateKey, authorize AuthorizeEnvelope) ([]byte, error) {
-	if len(blob) > maxMetadataCipher || len(envelope.Wrapped) > 4096 {
+	if len(blob) > LogicalCipherLimit(event.Revision.Key) || len(envelope.Wrapped) > 4096 {
 		return nil, ErrEnvelope
 	}
 	blob = bytes.Clone(blob)
 	envelope.Wrapped = bytes.Clone(envelope.Wrapped)
 	event = copyEvent(event)
-	if ctx.Err() != nil || authorize == nil || envelope.Grant != expected || !recipientValid(expected) || private == nil || private.KEM().ID() != hpke.MLKEM768X25519().ID() || fingerprint(private.PublicKey().Bytes()) != expected.RecoveryFingerprint || len(blob) < 28 || len(blob) > maxMetadataCipher || fingerprint(blob) != event.Revision.BlobSHA || len(envelope.Wrapped) < 1 || len(envelope.Wrapped) > 4096 || authorize(ctx, copyEvent(event), expected) != nil {
+	if ctx.Err() != nil || authorize == nil || envelope.Grant != expected || !recipientValid(expected) || private == nil || private.KEM().ID() != hpke.MLKEM768X25519().ID() || fingerprint(private.PublicKey().Bytes()) != expected.RecoveryFingerprint || len(blob) < 28 || len(blob) > LogicalCipherLimit(event.Revision.Key) || fingerprint(blob) != event.Revision.BlobSHA || len(envelope.Wrapped) < 1 || len(envelope.Wrapped) > 4096 || authorize(ctx, copyEvent(event), expected) != nil {
 		return nil, ErrEnvelope
 	}
 	wa, err := wrapAAD(event, expected)

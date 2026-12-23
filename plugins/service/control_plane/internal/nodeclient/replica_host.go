@@ -63,7 +63,7 @@ func (h ReplicaHost) Apply(ctx context.Context, req replica.ApplyRequest) (repli
 	if err := h.call(ctx, "replica.metadata.apply", req, &result); err != nil {
 		return result, err
 	}
-	if result.RevisionID != req.Delivery.RevisionID || (result.Status != "applied" && result.Status != "duplicate" && result.Status != "quarantined") {
+	if result.RevisionID != req.Delivery.RevisionID || (result.Status != "applied" && result.Status != "duplicate" && result.Status != "quarantined" && result.Status != "waiting") {
 		return replica.ApplyResult{}, errLogicalSync
 	}
 	return result, nil

@@ -20,7 +20,7 @@ export function privateLogicalHTTP(endpoint:string,coordinator:LogicalDeliveryRP
    if(op==='publish'){
     if(!hash.test(i.reference)||req.headers.get('content-type')!=='application/json')throw deny();const p=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await readBoundedBody(req,256<<10)));
     if(!p||Object.keys(p).length!==3||typeof p.manifest!=='string'||enc.encode(p.manifest).length>32768||await sha(enc.encode(p.manifest))!==i.reference||!Array.isArray(p.envelopes)||p.envelopes.length>32)throw deny();
-    const result=await coordinator.publish(p.manifest,decode(p.content,8192),p.envelopes.map((x:unknown)=>decode(x,4096)),cred);
+    const result=await coordinator.publish(p.manifest,decode(p.content,32768),p.envelopes.map((x:unknown)=>decode(x,4096)),cred);
     return json({receipts:result.map(x=>({node:x.recipient.node,cursor:x.cursor,receipt:x.receipt}))});
    }
    const match=op==='download'?/^(0|[1-9][0-9]{0,3}):apply(?::([a-f0-9]{64}))?$/u.exec(i.reference):null;

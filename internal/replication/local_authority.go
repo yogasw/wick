@@ -26,12 +26,14 @@ import (
 )
 
 type LocalRecordPolicy struct {
-	Key          replica.Key                      `json:"key"`
-	Local        connectors.JoinConnectorIdentity `json:"local"`
-	InitialLabel *string                          `json:"initialLabel"`
-	InitialUI    bool                             `json:"initialUI"`
-	Capture      bool                             `json:"capture"`
-	Apply        bool                             `json:"apply"`
+	Key                      replica.Key                      `json:"key"`
+	Local                    connectors.JoinConnectorIdentity `json:"local"`
+	InitialLabel             *string                          `json:"initialLabel"`
+	InitialUI                bool                             `json:"initialUI"`
+	Capture                  bool                             `json:"capture"`
+	Apply                    bool                             `json:"apply"`
+	PortableDefinitionSHA256 string                           `json:"portableDefinitionSHA256,omitempty"`
+	PortableEndpoint         string                           `json:"portableEndpoint,omitempty"`
 }
 type LocalPolicy struct {
 	Workspace           string              `json:"workspace"`
@@ -52,12 +54,15 @@ const localPolicyDomain = "wick/replica-owner-policy/v1\x00"
 const authorityStateDomain = "wick/replica-local-authority-state/v1\x00"
 
 type localRecordState struct {
-	Key            replica.Key `json:"key"`
-	Label          *string     `json:"label"`
-	UI             bool        `json:"ui"`
-	Revision       string      `json:"revision"`
-	Kind           string      `json:"kind,omitempty"`
-	SettingsDigest string      `json:"settingsDigest,omitempty"`
+	Key                      replica.Key `json:"key"`
+	Label                    *string     `json:"label"`
+	UI                       bool        `json:"ui"`
+	Revision                 string      `json:"revision"`
+	Kind                     string      `json:"kind,omitempty"`
+	SettingsDigest           string      `json:"settingsDigest,omitempty"`
+	PortableDefinitionSHA256 string      `json:"portableDefinitionSHA256,omitempty"`
+	PortableEndpoint         string      `json:"portableEndpoint,omitempty"`
+	ImportedDefinitionKind   string      `json:"importedDefinitionKind,omitempty"`
 }
 type localAuthorityState struct {
 	PolicySHA256 string             `json:"policySHA256"`
@@ -167,6 +172,9 @@ func verifyLocalPolicy(t Trust, p SignedLocalPolicy, owner *ecdsa.PublicKey) err
 			return ErrDenied
 		}
 		seen[r.Key] = true
+		if !validPortablePins(r.Key, r.PortableDefinitionSHA256, r.PortableEndpoint) {
+			return ErrDenied
+		}
 		if r.Key.Dataset == "connector" {
 			if r.Local.Workspace != s.Workspace || r.Local.StableID != r.Key.ID || r.Local.LocalID == "" || r.Local.Owner == "" || (r.Local.Kind == "" && (r.InitialLabel != nil || !r.Apply)) || (r.Local.Kind != "" && !replica.ValidID(r.Local.Kind)) || localIDs[r.Local.LocalID] || r.InitialUI {
 				return ErrDenied
@@ -175,12 +183,12 @@ func verifyLocalPolicy(t Trust, p SignedLocalPolicy, owner *ecdsa.PublicKey) err
 				return ErrDenied
 			}
 			localIDs[r.Local.LocalID] = true
-		} else if r.Local != (connectors.JoinConnectorIdentity{}) || r.InitialLabel != nil || (replica.ConnectorSettingKey(r.Key) && r.InitialUI) {
+		} else if r.Local != (connectors.JoinConnectorIdentity{}) || r.InitialLabel != nil || (replica.OpaqueLogicalKey(r.Key) && r.InitialUI) {
 			return ErrDenied
 		}
 	}
 	for _, r := range s.Records {
-		if replica.ConnectorSettingKey(r.Key) && !seen[replica.Key{Dataset: "connector", ID: r.Key.ID}] {
+		if replica.OpaqueLogicalKey(r.Key) && !seen[replica.Key{Dataset: "connector", ID: r.Key.ID}] {
 			return ErrDenied
 		}
 	}
@@ -203,7 +211,7 @@ func (a *LocalAuthority) record(k replica.Key) (LocalRecordPolicy, bool) {
 func (a *LocalAuthority) initialState() localAuthorityState {
 	s := localAuthorityState{PolicySHA256: a.policy.Approval.PolicySHA256, Records: []localRecordState{}, Issued: []LocalPermit{}}
 	for _, r := range a.policy.Policy.Records {
-		s.Records = append(s.Records, localRecordState{Key: r.Key, Label: r.InitialLabel, UI: r.InitialUI})
+		s.Records = append(s.Records, localRecordState{Key: r.Key, Label: r.InitialLabel, UI: r.InitialUI, PortableDefinitionSHA256: r.PortableDefinitionSHA256, PortableEndpoint: r.PortableEndpoint})
 	}
 	return s
 }
@@ -219,7 +227,7 @@ func (a *LocalAuthority) loadState() (localAuthorityState, error) {
 	}
 	for i, r := range signed.State.Records {
 		policy := a.policy.Policy.Records[i]
-		if r.Key != policy.Key || (r.Revision != "" && !replica.Digest(r.Revision)) ||
+		if (r.ImportedDefinitionKind != "" && (!replica.ConnectorDefinitionKey(r.Key) || r.Revision == "" || !replica.ValidID(r.ImportedDefinitionKind))) || !validPortablePins(r.Key, r.PortableDefinitionSHA256, r.PortableEndpoint) || (policy.PortableDefinitionSHA256 != "" && (policy.PortableDefinitionSHA256 != r.PortableDefinitionSHA256 || policy.PortableEndpoint != r.PortableEndpoint)) || r.Key != policy.Key || (r.Revision != "" && !replica.Digest(r.Revision)) ||
 			(r.Kind != "" && (policy.Key.Dataset != "connector" || policy.Local.Kind != "" || !replica.ValidID(r.Kind) || r.Label == nil || r.Revision == "")) ||
 			(policy.Key.Dataset == "connector" && policy.Local.Kind == "" && ((r.Kind == "") != (r.Label == nil))) || (r.SettingsDigest != "" && (!replica.ConnectorSettingKey(r.Key) || !replica.Digest(r.SettingsDigest) || r.Revision == "")) || (replica.ConnectorSettingKey(r.Key) && r.Revision != "" && r.SettingsDigest == "") {
 			return localAuthorityState{}, ErrDenied
@@ -348,6 +356,13 @@ func (a *LocalAuthority) prepare(ctx context.Context, d replica.LogicalDelivery)
 	s, e := a.loadState()
 	if e != nil {
 		return LocalPermit{}, e
+	}
+	if replica.ConnectorDefinitionKey(r.Key) {
+		local, _, _, err := a.definitionIdentity(s, r.Key)
+		if err != nil {
+			return LocalPermit{}, err
+		}
+		r.Local = local
 	}
 	if replica.ConnectorSettingKey(r.Key) {
 		local, _, _, err := a.settingIdentity(s, r.Key)

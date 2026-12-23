@@ -316,9 +316,7 @@ Portable connector settings are a separate explicitly approved
 allowlist is GitHub public PAT/default repository, GitLab public PAT/default
 project, Bitbucket Cloud API token/email/default workspace, and Notion internal
 integration token. Public provider endpoints must match their exact reviewed
-URL or default. Custom connectors, enterprise/local endpoints, browser
-sessions, OAuth accounts/refresh tokens, access rules, and host-local settings
-are excluded. The exact field policy is enforced independently by both cores;
+URL or default. Custom HTTP definitions use the separate reviewed path below. Enterprise/local endpoints, browser sessions, OAuth accounts/refresh tokens, access rules, and host-local settings are excluded. The exact field policy is enforced independently by both cores;
 a remote list cannot widen it. Gate displays the separate credential scope.
 
 The core-only `replica.metadata.seal_settings` method reads approved fields
@@ -355,8 +353,7 @@ the Gate token public pins, BASELINE_JOIN_TRUST_SIGNER_ENABLED and
 GATE_LOGICAL_JOIN_AUTO_SOURCE_ENABLED. The existing private source proof
 poll carries the signed delegation only to that exact enrolled source.
 The flags default off. No new public signing route, no permission widening.
-Explicit scoped Host permissions and runtime opt-in are still required. Custom connector field policies, OAuth account reauthorization,
-additional settings and datasets still require scoped adapters. Actual
+Explicit scoped Host permissions and runtime opt-in are still required. OAuth account reauthorization, additional settings and datasets still require scoped adapters. Actual
 provider-backed two-device R2 recovery and incremental tests remain required
 before live activation. Android remains unsupported by the Linux native
 service.
@@ -396,3 +393,36 @@ Keep the reviewed production flags off until actual provider tests and
 supported credential/account adapters are verified. Deployment requires
 authorization for the dedicated development graph; do not alter the existing
 physical-backup test workers to simulate logical success.
+
+
+### Custom HTTP definitions and ordinary credentials
+
+A separately approved connector-definition record carries the exact encrypted
+HTTP-only declaration, up to 32 KiB ciphertext, never local definition IDs,
+MCP server authentication, ACL, or enabled state. The originating core pins
+the exact definition digest in its private signed mapping. It validates
+the actual registered module and the stored declaration; fixed, MCP/OAuth,
+session-clone, hidden and local multipart definitions, literal credential
+defaults/headers, dynamic URL authorities and unsafe body templates are
+excluded. Imported definitions are created disabled, with zero operations and
+no automatically seeded instance. Source and recipient keep independent UUIDs.
+A conflicting existing definition is never overwritten; the owner must review
+and authorize changes. Connector metadata waits without an error backoff until
+its required definition has been applied, then creates the disabled instance.
+
+Custom connector-setting records include only explicitly reviewed ordinary
+token/key fields and selected non-security identifiers (such as account or
+zone ID). Their local signed mappings bind the exact definition digest and
+public HTTPS endpoint. Both installed definitions and exact endpoint must
+match; credential import never changes the base URL or copies an OAuth/session
+token. A DB definition edited without a matching loaded module is refused.
+The normal core field CAS, local vault re-encryption and signed receipt
+pipeline is unchanged. Unsupported fields remain local. Existing incompatible
+same-key definitions, edited definitions, local/internal endpoints, OAuth and
+MCP server registrations require separate reconciliation.
+
+Provider-backed two-device testing remains outstanding. Local synthetic
+core-to-core tests cover a new disabled Cloudflare-shaped HTTP definition,
+its independent local instance, encrypted token and zone setting, waiting for
+the definition, endpoint mismatch and a conflicting definition. No real
+Cloudflare credentials or calls are involved.

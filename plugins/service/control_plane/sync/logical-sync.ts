@@ -46,7 +46,7 @@ function digest(v:unknown):v is string{return typeof v==='string'&&hash.test(v)}
 function positive(v:unknown):v is number{return typeof v==='number'&&Number.isSafeInteger(v)&&v>0}
 function fields(v:unknown,keys:string[]):v is Record<string,unknown>{return !!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k))}
 function parseRevision(v:unknown):Revision{
- if(!fields(v,['workspace','key','actor','seq','epoch','parents','deleted','blob_sha'])||!fields(v.key,['dataset','id'])||!identifier(v.workspace)||!identifier(v.key.id)||!identifier(v.actor)||!positive(v.seq)||!positive(v.epoch)||typeof v.deleted!=='boolean'||!['connector','connector-account','connector-setting','shared-setting'].includes(String(v.key.dataset)))throw deny();
+ if(!fields(v,['workspace','key','actor','seq','epoch','parents','deleted','blob_sha'])||!fields(v.key,['dataset','id'])||!identifier(v.workspace)||!identifier(v.key.id)||!identifier(v.actor)||!positive(v.seq)||!positive(v.epoch)||typeof v.deleted!=='boolean'||!['connector','connector-account','connector-setting','connector-definition','shared-setting'].includes(String(v.key.dataset)))throw deny();
  const p=v.parents;if(p!==null&&(!Array.isArray(p)||p.length<1||p.length>64||!p.every((x,i)=>digest(x)&&(i===0||p[i-1]<x))))throw deny();
  if(v.deleted?v.blob_sha!=='':!digest(v.blob_sha))throw deny();
  return {workspace:v.workspace,key:{dataset:String(v.key.dataset),id:v.key.id},actor:v.actor,seq:v.seq,epoch:v.epoch,parents:p as string[]|null,deleted:v.deleted,blob_sha:v.blob_sha as string};
@@ -58,7 +58,7 @@ function parseRecipient(v:unknown,deleted:boolean):Recipient{
 export async function parsePublication(raw:string,workspace:string,graphId:string):Promise<LogicalPublication>{
  if(typeof raw!=='string'||enc.encode(raw).length>32768)throw deny();const v=JSON.parse(raw);
  if(!fields(v,['graphId','revision','revisionId','cipherBytes','recipients'])||v.graphId!==graphId||!digest(graphId)||!digest(v.revisionId)||!Array.isArray(v.recipients)||!v.recipients.length||v.recipients.length>maxRecipients)throw deny();
- const r=parseRevision(v.revision);if(r.workspace!==workspace||v.revisionId!==await sha(enc.encode('wick/logical-revision/v1\0'+JSON.stringify(r)))||(r.deleted?v.cipherBytes!==0:(!positive(v.cipherBytes)||Number(v.cipherBytes)>maxBody)))throw deny();
+ const r=parseRevision(v.revision);if(r.workspace!==workspace||v.revisionId!==await sha(enc.encode('wick/logical-revision/v1\0'+JSON.stringify(r)))||(r.deleted?v.cipherBytes!==0:(!positive(v.cipherBytes)||Number(v.cipherBytes)>(r.key.dataset==="connector-definition"?32768:maxBody))))throw deny();
  const recipients=v.recipients.map(x=>parseRecipient(x,r.deleted));if(recipients.some((x,i)=>i>0&&recipients[i-1].node>=x.node))throw deny();
  const p={graphId,revision:r,revisionId:v.revisionId,cipherBytes:Number(v.cipherBytes),recipients};if(JSON.stringify(p)!==raw)throw deny();return p;
 }

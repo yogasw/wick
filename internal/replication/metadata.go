@@ -18,6 +18,7 @@ import (
 
 	"github.com/yogasw/wick/internal/configs"
 	"github.com/yogasw/wick/internal/connectors"
+	"github.com/yogasw/wick/internal/connectors/custom"
 	"github.com/yogasw/wick/pkg/replica"
 )
 
@@ -72,6 +73,7 @@ type Resolver interface {
 // resolver, services, current scope or recovery key fails closed.
 type MetadataService struct {
 	Connectors *connectors.Service
+	Custom     *custom.Service
 	Configs    *configs.Service
 	Resolve    Resolver
 	Now        func() time.Time
@@ -201,6 +203,9 @@ func (s *MetadataService) Apply(ctx context.Context, req replica.ApplyRequest) (
 	if replica.ConnectorSettingKey(d.Revision.Key) {
 		return s.applySettings(ctx, req, g, check)
 	}
+	if replica.ConnectorDefinitionKey(d.Revision.Key) {
+		return s.applyDefinition(ctx, req, g, check)
+	}
 	m, err := replica.OpenMetadataRevision(ctx, event, req.Content, replica.RecipientEnvelope{Grant: g.Recipient, Wrapped: req.Envelope}, g.Recipient, g.Recovery, func(c context.Context, e replica.Event, r replica.Recipient) error {
 		if e.ID != event.ID || r != g.Recipient {
 			return ErrDenied
@@ -216,6 +221,15 @@ func (s *MetadataService) Apply(ctx context.Context, req replica.ApplyRequest) (
 	result := replica.ApplyResult{RevisionID: d.RevisionID, Status: "applied"}
 	switch d.Revision.Key.Dataset {
 	case "connector":
+		if a, ok := s.Resolve.(*LocalAuthority); ok {
+			ready, e := a.definitionReady(ctx, d.Revision.Key, m.Kind)
+			if e != nil {
+				return replica.ApplyResult{}, e
+			}
+			if !ready {
+				return replica.ApplyResult{RevisionID: d.RevisionID, Status: "waiting"}, nil
+			}
+		}
 		if s.Connectors == nil || g.Local.Workspace != g.Workspace || g.Local.StableID != d.Revision.Key.ID {
 			return replica.ApplyResult{}, ErrDenied
 		}

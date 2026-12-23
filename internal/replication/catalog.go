@@ -6,7 +6,6 @@ import (
 	"sort"
 
 	"github.com/google/uuid"
-	"github.com/yogasw/wick/internal/configs"
 	"github.com/yogasw/wick/internal/connectors"
 	"github.com/yogasw/wick/pkg/replica"
 )
@@ -15,9 +14,10 @@ import (
 // leaves core; neither UUIDs, owner IDs, labels nor module names are wire data.
 type ConnectorCatalog = replica.ConnectorCatalog
 type privateConnectorCatalog struct {
-	Public ConnectorCatalog
-	Owner  string
-	Rows   []connectors.JoinCatalogRow
+	Public      ConnectorCatalog
+	Owner       string
+	Rows        []connectors.JoinCatalogRow
+	SettingPins map[replica.Key]struct{ Definition, Endpoint string }
 }
 
 func (s *MetadataService) privateCatalog(ctx context.Context, f TrustFile, authorize func(context.Context) error) (privateConnectorCatalog, error) {
@@ -28,7 +28,7 @@ func (s *MetadataService) privateCatalog(ctx context.Context, f TrustFile, autho
 	if err != nil {
 		return privateConnectorCatalog{}, ErrDenied
 	}
-	c := privateConnectorCatalog{Owner: owner, Rows: rows, Public: ConnectorCatalog{Workspace: f.Workspace, Graph: f.Graph, Node: f.Node, Epoch: f.Epoch, Keys: []replica.Key{}}}
+	c := privateConnectorCatalog{Owner: owner, Rows: rows, SettingPins: map[replica.Key]struct{ Definition, Endpoint string }{}, Public: ConnectorCatalog{Workspace: f.Workspace, Graph: f.Graph, Node: f.Node, Epoch: f.Epoch, Keys: []replica.Key{}}}
 	if len(c.Rows) > 256 {
 		return privateConnectorCatalog{}, ErrDenied
 	}
@@ -46,9 +46,20 @@ func (s *MetadataService) privateCatalog(ctx context.Context, f TrustFile, autho
 		}
 		seen[k] = true
 		c.Public.Keys = append(c.Public.Keys, k)
-		if s.Configs != nil && configs.SupportsReplicaConnector(r.Identity.Kind) {
-			if _, err := s.Configs.CaptureReplicaConnector(ctx, coreConfigIdentity(r.Identity), authorize); err == nil {
-				c.Public.Keys = append(c.Public.Keys, replica.Key{Dataset: "connector-setting", ID: k.ID})
+		var defDigest string
+		if s.Custom != nil {
+			if def, err := s.Custom.CaptureReplicaDefinition(ctx, r.Identity.Kind, r.Identity.LocalID, r.Identity.Owner); err == nil {
+				defDigest = replica.DefinitionDigest(def)
+				key := replica.Key{Dataset: "connector-definition", ID: k.ID}
+				c.Public.Keys = append(c.Public.Keys, key)
+				c.SettingPins[key] = struct{ Definition, Endpoint string }{defDigest, ""}
+			}
+		}
+		if s.Configs != nil {
+			if v, err := s.Configs.CaptureReplicaConnector(ctx, coreConfigIdentity(r.Identity), authorize); err == nil && (v.DefinitionSHA256 == "" || v.DefinitionSHA256 == defDigest) {
+				key := replica.Key{Dataset: "connector-setting", ID: k.ID}
+				c.Public.Keys = append(c.Public.Keys, key)
+				c.SettingPins[key] = struct{ Definition, Endpoint string }{v.DefinitionSHA256, v.Endpoint}
 			}
 		}
 	}
@@ -79,15 +90,16 @@ func (s *MetadataService) buildConnectorDraft(ctx context.Context, f TrustFile, 
 	seen := map[replica.Key]bool{}
 	p := LocalPolicy{Workspace: f.Workspace, Graph: f.Graph, Node: f.Node, RecoveryFingerprint: f.RecoveryFingerprint, Epoch: f.Epoch}
 	for i, k := range union {
-		if !replica.LogicalMetadataKey(k) || (k.Dataset != "connector" && !replica.ConnectorSettingKey(k)) || seen[k] || (i > 0 && (union[i-1].Dataset > k.Dataset || union[i-1].Dataset == k.Dataset && union[i-1].ID >= k.ID)) {
+		if !replica.LogicalMetadataKey(k) || (k.Dataset != "connector" && !replica.OpaqueLogicalKey(k)) || seen[k] || (i > 0 && (union[i-1].Dataset > k.Dataset || union[i-1].Dataset == k.Dataset && union[i-1].ID >= k.ID)) {
 			return LocalPolicy{}, ErrDenied
 		}
 		seen[k] = true
-		if replica.ConnectorSettingKey(k) {
+		if replica.OpaqueLogicalKey(k) {
 			if !seen[replica.Key{Dataset: "connector", ID: k.ID}] {
 				return LocalPolicy{}, ErrDenied
 			}
-			p.Records = append(p.Records, LocalRecordPolicy{Key: k, Capture: true, Apply: true})
+			pin := c.SettingPins[k]
+			p.Records = append(p.Records, LocalRecordPolicy{Key: k, Capture: true, Apply: true, PortableDefinitionSHA256: pin.Definition, PortableEndpoint: pin.Endpoint})
 			continue
 		}
 		if r, ok := local[k]; ok {

@@ -280,7 +280,11 @@ func (c *pairingController) sourceJoinTick(ctx context.Context, s pairingStatus,
 		if e = sourceJoinEvidence(nodeOptions{state: s.State, credential: s.Credential}, dir, challenge.Decision); e != nil {
 			return "Source receipt unavailable", e
 		}
-		if e = installSourceJoinTrust(anchor, provision, challenge.SourceTrust.Claims); e != nil {
+		current, e := (&baselineProvisionedSource{o: nodeOptions{state: s.State, credential: s.Credential}, anchor: anchor}).read()
+		if e != nil || !reflect.DeepEqual(current.bundle, provision.bundle) {
+			return "Source trust changed during join", errLogicalRuntime
+		}
+		if e = installSourceJoinTrust(anchor, current, challenge.SourceTrust.Claims); e != nil {
 			return "Source trust setup unavailable", e
 		}
 	}

@@ -224,7 +224,7 @@ func (s *Server) invokeReplica(ctx context.Context, name string, args []byte) (*
 			return status.Error(codes.FailedPrecondition, "replica core policy not provisioned")
 		}
 		limit := 32768
-		if name == replicaDraftMethod || name == replicaFinishMethod || name == replicaSealSettingsMethod {
+		if name == replicaDraftMethod || name == replicaFinishMethod || name == replicaSealSettingsMethod || name == replicaApplyMethod {
 			limit = 131072
 		}
 		if len(args) == 0 || len(args) > limit {

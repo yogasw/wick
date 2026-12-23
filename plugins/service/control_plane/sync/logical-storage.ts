@@ -9,7 +9,7 @@ export interface LogicalBucket {
 const denied=()=>Error('logical_storage_not_authorized');
 const sha=async(b:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
 function scope(blob:Blob):string{
- if(!blob||!['content','envelope'].includes(blob.kind)||!Number.isSafeInteger(blob.bytes)||blob.bytes<1||blob.bytes>(blob.kind==='content'?8192:4096)||!/^[0-9a-f]{64}$/u.test(blob.sha256))throw denied();
+ if(!blob||!['content','envelope'].includes(blob.kind)||!Number.isSafeInteger(blob.bytes)||blob.bytes<1||blob.bytes>(blob.kind==='content'?32768:4096)||!/^[0-9a-f]{64}$/u.test(blob.sha256))throw denied();
  const m=/^logical\/v1\/([0-9a-f]{64})\/([0-9a-f]{64})\/(content|recipient\/[A-Za-z0-9._-]{1,128})$/u.exec(blob.object);
  if(!m||((m[3]==='content')!==(blob.kind==='content')))throw denied();return m[2];
 }

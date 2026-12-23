@@ -6,7 +6,7 @@ import type {DatabaseJoinDecision,JoinRecipient} from '../worker/src/database-jo
 import type {LogicalPublication,Recipient} from './logical-sync.ts';
 const id=/^[A-Za-z0-9._-]{1,128}$/u,hash=/^[a-f0-9]{64}$/u,deny=()=>Error('logical_policy_denied');
 const maxRules=4096;
-export type LogicalRecordKey={dataset:'connector'|'connector-account'|'connector-setting'|'shared-setting',id:string};
+export type LogicalRecordKey={dataset:'connector'|'connector-account'|'connector-setting'|'connector-definition'|'shared-setting',id:string};
 export type JoinSourceEvidence={workspace:string,sourceNode:string,dataset:string,graphId:string,manifestDigest:string,receiptDigest:string,generation:number,keyEpoch:number,recoveryFingerprint:string,policyEpoch:number};
 export type LogicalJoinGrant={decision:DatabaseJoinDecision,recipient:JoinRecipient,sourceRecoveryFingerprint:string,epoch:number,records:LogicalRecordKey[]};
 export interface LogicalPolicyDeps{
@@ -25,7 +25,7 @@ const grantKey=(ticket:string)=>'logical-policy:grant:'+ticket;
 const nodeGrant=(node:string)=>'logical-policy:node-grant:'+node;
 const ruleKey=(actor:string,recipient:string,k:LogicalRecordKey)=>'logical-policy:rule:'+JSON.stringify([actor,recipient,k.dataset,k.id]);
 const revokeKey=(node:string)=>'logical-policy:revoked:'+node;
-function canonKey(k:LogicalRecordKey){if(!k||!['connector','connector-account','connector-setting','shared-setting'].includes(k.dataset)||!id.test(k.id)||Object.keys(k).length!==2)throw deny();return {dataset:k.dataset,id:k.id};}
+function canonKey(k:LogicalRecordKey){if(!k||!['connector','connector-account','connector-setting','connector-definition','shared-setting'].includes(k.dataset)||!id.test(k.id)||Object.keys(k).length!==2)throw deny();return {dataset:k.dataset,id:k.id};}
 function normalize(g:LogicalJoinGrant,d:LogicalPolicyDeps):LogicalJoinGrant{
  if(!g||Object.keys(g).length!==5||!g.decision||!g.recipient||g.decision.workspace!==d.workspace||g.decision.graphId!==d.graphId||g.decision.strategy!=='logical-merge'||!id.test(g.decision.sourceNode)||!id.test(g.recipient.nodeId)||g.decision.sourceNode===g.recipient.nodeId||!hash.test(g.sourceRecoveryFingerprint)||!hash.test(g.recipient.recoveryFingerprint)||g.epoch!==1||!Array.isArray(g.records)||!g.records.length||g.records.length>maxRules/4)throw deny();
  const records=g.records.map(canonKey).sort((a,b)=>a.dataset===b.dataset?a.id<b.id?-1:a.id>b.id?1:0:a.dataset<b.dataset?-1:1);if(records.some((k,i)=>i>0&&eq(k,records[i-1])))throw deny();return {...g,records};

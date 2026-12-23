@@ -42,6 +42,7 @@ type Service struct {
 	// with ordinary local writes so DB compare-and-set and cache agree.
 	replicaUIWrite        sync.Mutex
 	replicaConnectorWrite sync.Mutex
+	replicaCustomLoaded   func(string, string, bool) bool
 	cache                 map[ownerKey]entity.Config
 	// meta tracks every declared row — app-level + module-declared —
 	// keyed by (owner, key). It lets Missing() answer without re-

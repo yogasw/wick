@@ -10,6 +10,7 @@ import (
 
 	"github.com/yogasw/wick/internal/configs"
 	"github.com/yogasw/wick/internal/connectors"
+	"github.com/yogasw/wick/internal/connectors/custom"
 	"github.com/yogasw/wick/pkg/replica"
 )
 
@@ -20,6 +21,7 @@ import (
 type DeferredMetadataService struct {
 	TrustPath  string
 	Connectors *connectors.Service
+	Custom     *custom.Service
 	Configs    *configs.Service
 	mu         sync.Mutex
 	service    *MetadataService
@@ -51,7 +53,7 @@ func (d *DeferredMetadataService) get(ctx context.Context) (*MetadataService, er
 			}
 		}
 	}
-	d.service = &MetadataService{Connectors: d.Connectors, Configs: d.Configs, Resolve: r}
+	d.service = &MetadataService{Connectors: d.Connectors, Custom: d.Custom, Configs: d.Configs, Resolve: r}
 	return d.service, nil
 }
 func (d *DeferredMetadataService) Capture(ctx context.Context, q replica.CaptureRequest) (replica.CaptureResult, error) {
@@ -99,7 +101,7 @@ func (d *DeferredMetadataService) ConnectorCatalog(ctx context.Context) (replica
 	if e != nil {
 		return replica.ConnectorCatalog{}, e
 	}
-	s := MetadataService{Connectors: d.Connectors, Configs: d.Configs}
+	s := MetadataService{Connectors: d.Connectors, Custom: d.Custom, Configs: d.Configs}
 	c, e := s.privateCatalog(ctx, f, func(c context.Context) error { return c.Err() })
 	return c.Public, e
 }
@@ -119,7 +121,7 @@ func (d *DeferredMetadataService) PrepareConnectorDraft(ctx context.Context, q r
 		}
 		return p, nil
 	}
-	s := MetadataService{Connectors: d.Connectors, Configs: d.Configs}
+	s := MetadataService{Connectors: d.Connectors, Custom: d.Custom, Configs: d.Configs}
 	p, e := s.buildConnectorDraft(ctx, f, q.Union, q.Catalog, func(c context.Context) error { return c.Err() })
 	if e != nil {
 		return replica.MappingOwnerProposal{}, e

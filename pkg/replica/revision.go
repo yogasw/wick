@@ -64,7 +64,7 @@ func digest(s string) bool {
 }
 func keyValid(k Key) bool {
 	switch k.Dataset {
-	case "connector", "connector-account", "connector-setting", "shared-setting":
+	case "connector", "connector-account", "connector-setting", "connector-definition", "shared-setting":
 		return validID(k.ID)
 	default:
 		return false

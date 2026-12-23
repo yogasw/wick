@@ -115,7 +115,7 @@ func (r *LogicalRunner) Tick(ctx context.Context) (LogicalTick, error) {
 		if err != nil {
 			return logicalmerge.ResolvedMetadata{}, err
 		}
-		if replica.ConnectorSettingKey(e.Revision.Key) {
+		if replica.OpaqueLogicalKey(e.Revision.Key) {
 			if !r.RemoteApply || r.CorePrepare == nil {
 				return logicalmerge.ResolvedMetadata{}, errLogicalSync
 			}
@@ -189,6 +189,10 @@ func (r *LogicalRunner) Tick(ctx context.Context) (LogicalTick, error) {
 			applied, e := r.CoreApply(ctx, replica.ApplyRequest{Delivery: a.Delivery, Content: c, Envelope: w, RemotePermit: permit})
 			if e != nil {
 				return result, e
+			}
+			if applied.RevisionID == head.RevisionID && applied.Status == "waiting" {
+				result.CoreStatus = "awaiting_definition"
+				break
 			}
 			if applied.RevisionID != head.RevisionID || (applied.Status != "applied" && applied.Status != "duplicate") {
 				return result, errLogicalSync

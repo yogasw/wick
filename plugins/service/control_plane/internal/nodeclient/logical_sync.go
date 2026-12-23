@@ -51,7 +51,7 @@ func (s *Session) PublishLogical(ctx context.Context, p logicalmerge.OutgoingLog
 	if err != nil {
 		return nil, errLogicalSync
 	}
-	if len(p.Manifest) < 1 || len(p.Manifest) > 32768 || len(p.Content) > 8192 || len(p.Envelopes) < 1 || len(p.Envelopes) > 32 {
+	if len(p.Manifest) < 1 || len(p.Manifest) > 32768 || len(p.Content) > replica.LogicalCipherLimit(manifest.Revision.Key) || len(p.Envelopes) < 1 || len(p.Envelopes) > 32 {
 		return nil, errLogicalSync
 	}
 	envelopes := make([]string, len(p.Envelopes))
@@ -341,7 +341,7 @@ func (s *Session) ReadConnectorUnion(ctx context.Context, c replica.ConnectorCat
 		return nil, false, errLogicalSync
 	}
 	for i, k := range result.Keys {
-		if (k.Dataset != "connector" && !replica.ConnectorSettingKey(k)) || !replica.Digest(k.ID) || (i > 0 && (result.Keys[i-1].Dataset > k.Dataset || result.Keys[i-1].Dataset == k.Dataset && result.Keys[i-1].ID >= k.ID)) {
+		if (k.Dataset != "connector" && !replica.OpaqueLogicalKey(k)) || !replica.Digest(k.ID) || (i > 0 && (result.Keys[i-1].Dataset > k.Dataset || result.Keys[i-1].Dataset == k.Dataset && result.Keys[i-1].ID >= k.ID)) {
 			return nil, false, errLogicalSync
 		}
 	}

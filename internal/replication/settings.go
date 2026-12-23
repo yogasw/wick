@@ -51,7 +51,7 @@ func (a *LocalAuthority) settingIdentity(s localAuthorityState, k replica.Key) (
 			state = r
 		}
 	}
-	if state.Key != k || !configs.SupportsReplicaConnector(local.Kind) {
+	if state.Key != k || !replica.ValidID(local.Kind) {
 		return local, false, state, errAwaitingInitial
 	}
 	return local, parent.InitialLabel != nil, state, nil
@@ -79,7 +79,16 @@ func (a *LocalAuthority) settingsProposal() (replica.MappingOwnerProposal, error
 	}
 	return replica.MappingOwnerProposal{Approval: a.policy.Approval, GrantPublicDER: base64.RawURLEncoding.EncodeToString(der), RecoveryPublic: base64.RawURLEncoding.EncodeToString(t.Recovery.PublicKey().Bytes())}, nil
 }
-func (a *LocalAuthority) completeSettings(ctx context.Context, d replica.LogicalDelivery, digest string) error {
+func validPortablePins(k replica.Key, digest, endpoint string) bool {
+	if digest == "" && endpoint == "" {
+		return true
+	}
+	if replica.ConnectorDefinitionKey(k) {
+		return replica.Digest(digest) && endpoint == ""
+	}
+	return replica.ConnectorSettingKey(k) && replica.Digest(digest) && endpoint != "" && len(endpoint) <= 512
+}
+func (a *LocalAuthority) completeSettings(ctx context.Context, d replica.LogicalDelivery, digest string, v replica.ConnectorSettings) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if ctx.Err() != nil || a.current() != nil || !replica.Digest(digest) {
@@ -104,6 +113,8 @@ func (a *LocalAuthority) completeSettings(ctx context.Context, d replica.Logical
 					}
 					r.Revision = d.RevisionID
 					r.SettingsDigest = digest
+					r.PortableDefinitionSHA256 = v.DefinitionSHA256
+					r.PortableEndpoint = v.Endpoint
 					s.Records[j] = r
 					return a.saveState(s, false)
 				}
@@ -116,6 +127,9 @@ func (a *LocalAuthority) completeSettings(ctx context.Context, d replica.Logical
 // SealSettings captures only exact owner-approved core config and returns
 // ciphertext. A fresh signed cohort must authorize both recipients.
 func (s *MetadataService) SealSettings(ctx context.Context, q replica.SealSettingsRequest) (replica.SealSettingsResult, error) {
+	if replica.ConnectorDefinitionKey(q.Draft.Key) {
+		return s.sealDefinition(ctx, q)
+	}
 	a, ok := s.Resolve.(*LocalAuthority)
 	if !ok || s.Configs == nil || s.Connectors == nil || !replica.ConnectorSettingKey(q.Draft.Key) || q.Draft.Deleted || q.Draft.BlobSHA != "" {
 		return replica.SealSettingsResult{}, ErrDenied
@@ -159,6 +173,9 @@ func (s *MetadataService) SealSettings(ctx context.Context, q replica.SealSettin
 	if e != nil {
 		return replica.SealSettingsResult{}, e
 	}
+	if v.DefinitionSHA256 != state.PortableDefinitionSHA256 || v.Endpoint != state.PortableEndpoint {
+		return replica.SealSettingsResult{}, ErrConflict
+	}
 	if state.Revision != "" && a.settingsDigest(q.Draft.Key, v) == state.SettingsDigest {
 		return replica.SealSettingsResult{Status: "unchanged"}, nil
 	}
@@ -178,7 +195,7 @@ func (s *MetadataService) applySettings(ctx context.Context, req replica.ApplyRe
 		return replica.ApplyResult{}, ErrDenied
 	}
 	d := req.Delivery
-	local, origin, _, e := a.settingsContext(ctx, d.Revision.Key)
+	local, origin, state, e := a.settingsContext(ctx, d.Revision.Key)
 	if e != nil || local != g.Local {
 		return replica.ApplyResult{}, ErrDenied
 	}
@@ -186,6 +203,9 @@ func (s *MetadataService) applySettings(ctx context.Context, req replica.ApplyRe
 	v, e := replica.OpenConnectorSettings(ctx, event, req.Content, replica.RecipientEnvelope{Grant: g.Recipient, Wrapped: req.Envelope}, g.Recipient, g.Recovery, func(c context.Context, _ replica.Event, _ replica.Recipient) error { return check(c) })
 	if e != nil || v.Kind != local.Kind {
 		return replica.ApplyResult{}, ErrDenied
+	}
+	if (origin || state.Revision != "") && (v.DefinitionSHA256 != state.PortableDefinitionSHA256 || v.Endpoint != state.PortableEndpoint) {
+		return replica.ApplyResult{}, ErrConflict
 	}
 	digest := a.settingsDigest(d.Revision.Key, v)
 	if !origin {
@@ -209,7 +229,7 @@ func (s *MetadataService) applySettings(ctx context.Context, req replica.ApplyRe
 	if e != nil {
 		return replica.ApplyResult{}, ErrConflict
 	}
-	if e = a.completeSettings(ctx, d, digest); e != nil {
+	if e = a.completeSettings(ctx, d, digest, v); e != nil {
 		return replica.ApplyResult{}, e
 	}
 	status := "applied"

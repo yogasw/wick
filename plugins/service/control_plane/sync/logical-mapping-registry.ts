@@ -24,7 +24,7 @@ export interface MappingRegistryDeps{
 const pending=(node:string)=>'mapping:candidate:'+node;
 const record=(node:string)=>'mapping:approved:'+node,revoke=(node:string)=>'mapping:revoked:'+node;
 const fields=(x:unknown,ks:string[])=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===ks.length&&ks.every(k=>Object.hasOwn(x,k));
-const validKey=(k:Key)=>fields(k,['dataset','id'])&&id.test(k.id)&&((k.dataset==='connector'||k.dataset==='connector-setting'&&hash.test(k.id))||k.dataset==='shared-setting'&&k.id==='config_groups_collapsed');
+const validKey=(k:Key)=>fields(k,['dataset','id'])&&id.test(k.id)&&((k.dataset==='connector'||(k.dataset==='connector-setting'||k.dataset==='connector-definition')&&hash.test(k.id))||k.dataset==='shared-setting'&&k.id==='config_groups_collapsed');
 function decode(v:string,max:number){if(typeof v!=='string'||!(/^[A-Za-z0-9_-]+$/u.test(v))||v.length>Math.ceil(max*4/3))throw deny();const raw=Uint8Array.from(atob(v.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));if(raw.length>max||btoa(String.fromCharCode(...raw)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')!==v)throw deny();return raw;}
 export function normalizeApproval(a:OwnerMappingApproval):OwnerMappingApproval{
  if(!fields(a,['workspace','graph','node','recoveryFingerprint','epoch','policySHA256','grantFingerprint','receiptFingerprint','remoteFingerprint','recordKeys'])||![a.workspace,a.node].every(v=>typeof v==='string'&&id.test(v))||![a.graph,a.recoveryFingerprint,a.policySHA256,a.grantFingerprint,a.receiptFingerprint,a.remoteFingerprint].every(v=>typeof v==='string'&&hash.test(v))||!Number.isSafeInteger(a.epoch)||a.epoch<1||!Array.isArray(a.recordKeys)||!a.recordKeys.length||a.recordKeys.length>1024||!a.recordKeys.every(validKey)||new Set(a.recordKeys.map(k=>JSON.stringify([k.dataset,k.id]))).size!==a.recordKeys.length)throw deny();
@@ -34,8 +34,8 @@ export function normalizeApproval(a:OwnerMappingApproval):OwnerMappingApproval{
 export type ConnectorCatalog={workspace:string,graph:string,node:string,epoch:number,keys:Key[]};
 export function canonicalConnectorCatalog(raw:unknown,workspace:string):ConnectorCatalog{
  if(!fields(raw,['workspace','graph','node','epoch','keys']))throw deny();const c=raw as ConnectorCatalog;
- if(c.workspace!==workspace||!hash.test(c.graph)||!id.test(c.node)||!Number.isSafeInteger(c.epoch)||c.epoch<1||!Array.isArray(c.keys)||c.keys.length>256||!c.keys.every((k,i)=>validKey(k)&&(k.dataset==='connector'||k.dataset==='connector-setting')&&hash.test(k.id)&&(i===0||c.keys[i-1].dataset<k.dataset||c.keys[i-1].dataset===k.dataset&&c.keys[i-1].id<k.id)))throw deny();
- if(c.keys.some(k=>k.dataset==='connector-setting'&&!c.keys.some(p=>p.dataset==='connector'&&p.id===k.id)))throw deny();
+ if(c.workspace!==workspace||!hash.test(c.graph)||!id.test(c.node)||!Number.isSafeInteger(c.epoch)||c.epoch<1||!Array.isArray(c.keys)||c.keys.length>256||!c.keys.every((k,i)=>validKey(k)&&(k.dataset==='connector'||k.dataset==='connector-setting'||k.dataset==='connector-definition')&&hash.test(k.id)&&(i===0||c.keys[i-1].dataset<k.dataset||c.keys[i-1].dataset===k.dataset&&c.keys[i-1].id<k.id)))throw deny();
+ if(c.keys.some(k=>(k.dataset==='connector-setting'||k.dataset==='connector-definition')&&!c.keys.some(p=>p.dataset==='connector'&&p.id===k.id)))throw deny();
  return {workspace:c.workspace,graph:c.graph,node:c.node,epoch:c.epoch,keys:c.keys.map(k=>({dataset:k.dataset,id:k.id}))};
 }
 type CatalogPair={decision:DatabaseJoinDecision,recipient:JoinRecipient};

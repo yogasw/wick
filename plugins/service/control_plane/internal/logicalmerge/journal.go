@@ -369,7 +369,7 @@ func (j *LogicalJournal) Inbox(ctx context.Context, id string) (InboxArtifact, e
 		return InboxArtifact{}, ErrLogicalJournal
 	}
 	var raw, b, w []byte
-	if err := j.db.QueryRowContext(ctx, `SELECT delivery,content,envelope FROM main.logical_journal_inbox WHERE id=?`, id).Scan(&raw, &b, &w); err != nil || len(raw) > 8192 || len(b) > 8192 || len(w) > 4096 {
+	if err := j.db.QueryRowContext(ctx, `SELECT delivery,content,envelope FROM main.logical_journal_inbox WHERE id=?`, id).Scan(&raw, &b, &w); err != nil || len(raw) > 8192 || len(b) > replica.MaxDefinitionCipher || len(w) > 4096 {
 		return InboxArtifact{}, ErrLogicalJournal
 	}
 	var d LogicalDelivery

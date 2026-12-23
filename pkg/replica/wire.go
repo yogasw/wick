@@ -71,7 +71,7 @@ func validWireRevision(r Revision) bool { return r.Seq <= 1<<53-1 && r.Epoch <= 
 // per-recipient envelopes. Tombstones are prepared separately with grants;
 // caller must persist exact outgoing bytes in its durable outbox before send.
 func PrepareLogicalPublication(graph string, p ProtectedMetadata) (OutgoingLogical, error) {
-	if p.Event.Revision.Deleted || len(p.Ciphertext) < 28 || len(p.Ciphertext) > maxMetadataCipher || fingerprint(p.Ciphertext) != p.Event.Revision.BlobSHA {
+	if p.Event.Revision.Deleted || len(p.Ciphertext) < 28 || len(p.Ciphertext) > LogicalCipherLimit(p.Event.Revision.Key) || fingerprint(p.Ciphertext) != p.Event.Revision.BlobSHA {
 		return OutgoingLogical{}, ErrEnvelope
 	}
 	return packPublication(graph, p.Event, p.Ciphertext, p.Envelopes)
@@ -127,7 +127,7 @@ func VerifyLogicalDelivery(d LogicalDelivery, graph, workspace string, expected 
 		if d.CipherBytes != 0 {
 			return ErrEnvelope
 		}
-	} else if d.CipherBytes < 1 || d.CipherBytes > maxMetadataCipher {
+	} else if d.CipherBytes < 1 || d.CipherBytes > LogicalCipherLimit(d.Revision.Key) {
 		return ErrEnvelope
 	}
 	body, err := json.Marshal([]any{"wick-logical-delivery-v1", d.ManifestSHA256, d.RevisionID, d.GraphID, workspace, d.Revision.Actor, d.Recipient.Node, d.Recipient.RecoveryFingerprint, d.Recipient.GrantEpoch, d.Recipient.EnvelopeSHA256, d.Revision.BlobSHA, d.CipherBytes, d.Recipient.EnvelopeBytes, d.Cursor})
@@ -145,7 +145,7 @@ func VerifyLogicalDelivery(d LogicalDelivery, graph, workspace string, expected 
 	return nil
 }
 func VerifyLogicalDownload(d LogicalDelivery, body, wrapped []byte) error {
-	if len(body) != d.CipherBytes || len(wrapped) != d.Recipient.EnvelopeBytes {
+	if len(body) != d.CipherBytes || len(body) > LogicalCipherLimit(d.Revision.Key) || len(wrapped) != d.Recipient.EnvelopeBytes {
 		return ErrEnvelope
 	}
 	if d.Revision.Deleted {
@@ -162,7 +162,7 @@ func VerifyLogicalDownload(d LogicalDelivery, body, wrapped []byte) error {
 
 // ValidateOutgoingLogical checks exact persisted wire data before network I/O.
 func ValidateOutgoingLogical(out OutgoingLogical, graph, workspace, actor string) (LogicalPublication, error) {
-	if len(out.Manifest) < 1 || len(out.Manifest) > 32768 || len(out.Content) > maxMetadataCipher || len(out.Envelopes) < 1 || len(out.Envelopes) > 32 {
+	if len(out.Manifest) < 1 || len(out.Manifest) > 32768 || len(out.Content) > MaxDefinitionCipher || len(out.Envelopes) < 1 || len(out.Envelopes) > 32 {
 		return LogicalPublication{}, ErrEnvelope
 	}
 	var p LogicalPublication
@@ -178,7 +178,7 @@ func ValidateOutgoingLogical(out OutgoingLogical, graph, workspace, actor string
 		if len(out.Content) != 0 {
 			return LogicalPublication{}, ErrEnvelope
 		}
-	} else if len(out.Content) < 28 || fingerprint(out.Content) != p.Revision.BlobSHA {
+	} else if len(out.Content) < 28 || len(out.Content) > LogicalCipherLimit(p.Revision.Key) || fingerprint(out.Content) != p.Revision.BlobSHA {
 		return LogicalPublication{}, ErrEnvelope
 	}
 	for i, r := range p.Recipients {

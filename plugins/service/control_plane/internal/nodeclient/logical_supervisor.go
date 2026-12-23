@@ -84,7 +84,7 @@ func (s *LogicalSupervisor) Tick(ctx context.Context) (LogicalSupervisorTick, er
 			}
 		}
 		s.next = (idx + 1) % len(s.Keys)
-		if replica.ConnectorSettingKey(k) {
+		if replica.OpaqueLogicalKey(k) {
 			if s.SealSettings == nil {
 				return result, errLogicalSync
 			}

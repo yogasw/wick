@@ -16,14 +16,16 @@ type ConnectorSettingField struct {
 	Value  string `json:"value"`
 }
 type ConnectorSettings struct {
-	Kind   string                  `json:"kind"`
-	Fields []ConnectorSettingField `json:"fields"`
+	Kind             string                  `json:"kind"`
+	DefinitionSHA256 string                  `json:"definitionSHA256,omitempty"`
+	Endpoint         string                  `json:"endpoint,omitempty"`
+	Fields           []ConnectorSettingField `json:"fields"`
 }
 
 func ConnectorSettingKey(k Key) bool { return k.Dataset == "connector-setting" && Digest(k.ID) }
-func LogicalMetadataKey(k Key) bool  { return MetadataKey(k) || ConnectorSettingKey(k) }
+func LogicalMetadataKey(k Key) bool  { return MetadataKey(k) || OpaqueLogicalKey(k) }
 func ValidConnectorSettings(k Key, p ConnectorSettings) bool {
-	if !ConnectorSettingKey(k) || !ValidID(p.Kind) || len(p.Kind) > 100 || len(p.Fields) == 0 || len(p.Fields) > 32 {
+	if !ConnectorSettingKey(k) || !ValidID(p.Kind) || len(p.Kind) > 100 || len(p.Fields) == 0 || len(p.Fields) > 32 || ((p.DefinitionSHA256 != "") != (p.Endpoint != "")) || (p.DefinitionSHA256 != "" && (!Digest(p.DefinitionSHA256) || len(p.Endpoint) > 512 || !utf8.ValidString(p.Endpoint))) {
 		return false
 	}
 	for i, f := range p.Fields {

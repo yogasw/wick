@@ -13,6 +13,7 @@ import (
 	"github.com/yogasw/wick/internal/appname"
 	"github.com/yogasw/wick/internal/configs"
 	"github.com/yogasw/wick/internal/connectors"
+	"github.com/yogasw/wick/internal/connectors/custom"
 	connplugin "github.com/yogasw/wick/internal/connectors/plugin"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/login"
@@ -40,6 +41,7 @@ type hostAPIDeps struct {
 	pats       hostapi.TokenAuthenticator
 	configs    configLookup
 	connectors *connectors.Service
+	custom     *custom.Service
 	replica    hostapi.ReplicaMetadata // nil until reviewed local policy/key provisioning
 	layout     agentconfig.Layout
 	service    *serviceplugin.Host
@@ -104,7 +106,7 @@ func startHostAPI(ctx context.Context, d hostAPIDeps) *hostAPI {
 			if !ok || cfg == nil || d.connectors == nil {
 				log.Warn().Msg("replica metadata: core services unavailable; sync remains disabled")
 			} else {
-				d.replica = &replication.DeferredMetadataService{TrustPath: trustPath, Connectors: d.connectors, Configs: cfg}
+				d.replica = &replication.DeferredMetadataService{TrustPath: trustPath, Connectors: d.connectors, Custom: d.custom, Configs: cfg}
 			}
 		}
 	}

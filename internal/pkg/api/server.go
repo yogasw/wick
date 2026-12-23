@@ -2354,6 +2354,7 @@ func NewServer() *Server {
 	})
 	// Type-level sharing: a custom connector's creator always sees its type.
 	connectorsSvc.SetTypeOwnerResolver(customConnSvc.OwnerOfKey)
+	configsSvc.SetReplicaCustomLoaded(customConnSvc.ReplicaDefinitionLoaded)
 	// Paste-page AI tab: the provider list resolves live per render /
 	// per parse, so adding or disabling a provider instance shows up
 	// without a restart. Only structured-output-capable providers
@@ -3703,7 +3704,7 @@ func NewServer() *Server {
 	// the inner mux r, not the outer middleware chain.
 	hostAPISvc := startHostAPI(context.Background(), hostAPIDeps{
 		db: db, router: r, auth: authSvc, pats: tokensSvc, configs: configsSvc,
-		connectors: connectorsSvc, layout: agentsLayout, service: servicePlugins,
+		connectors: connectorsSvc, custom: customConnSvc, layout: agentsLayout, service: servicePlugins,
 		send: func(ctx context.Context, _, sessionID, text string) (bool, error) {
 			if agentsPool == nil {
 				return false, errors.New("agent pool is not running")

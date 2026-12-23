@@ -55,26 +55,38 @@ func (s *Service) PrepareReplicaConnector(ctx context.Context, authorize func(co
 func validPortableIdentity(i ReplicaConnectorIdentity) bool {
 	a, e := uuid.Parse(i.LocalID)
 	b, f := uuid.Parse(i.Owner)
-	return e == nil && f == nil && a != uuid.Nil && b != uuid.Nil && a.String() == i.LocalID && b.String() == i.Owner && replica.Digest(i.StableID) && SupportsReplicaConnector(i.Kind)
+	return e == nil && f == nil && a != uuid.Nil && b != uuid.Nil && a.String() == i.LocalID && b.String() == i.Owner && replica.Digest(i.StableID) && replica.ValidID(i.Kind) && len(i.Kind) <= 100
 }
-func (s *Service) portableIdentity(tx *gorm.DB, i ReplicaConnectorIdentity) error {
+func (s *Service) portableIdentity(tx *gorm.DB, i ReplicaConnectorIdentity) (portableConnectorSpec, error) {
+	var bad portableConnectorSpec
 	var c entity.Connector
 	if tx.Select("id", "key", "created_by", "enable_sso", "multi_account", "disabled").Where("id=?", i.LocalID).Take(&c).Error != nil || c.Key != i.Kind || c.CreatedBy != i.Owner || c.EnableSSO || c.MultiAccount || (i.RequireDisabled && !c.Disabled) {
-		return ErrReplicaConnector
+		return bad, ErrReplicaConnector
 	}
 	var u entity.User
 	if tx.Select("id", "approved", "is_owner").Where("id=?", i.Owner).Take(&u).Error != nil || !u.Approved || !u.IsOwner {
-		return ErrReplicaConnector
+		return bad, ErrReplicaConnector
 	}
 	for _, probe := range []struct {
 		m     any
 		where string
 		arg   string
-	}{{&entity.CustomConnector{}, "key=?", i.Kind}, {&entity.ConnectorAccount{}, "connector_id=?", i.LocalID}} {
+	}{{&entity.ConnectorAccount{}, "connector_id=?", i.LocalID}} {
 		var n int64
 		if tx.Model(probe.m).Where(probe.where, probe.arg).Count(&n).Error != nil || n != 0 {
-			return ErrReplicaConnector
+			return bad, ErrReplicaConnector
 		}
+	}
+	custom, found, e := s.customPortableSpec(tx, i)
+	if e != nil {
+		return bad, e
+	}
+	if found {
+		return custom, nil
+	}
+	fields := portableFields(i.Kind)
+	if len(fields) == 0 {
+		return bad, ErrReplicaConnector
 	}
 	// Do not allow a public GitHub token to be transferred to an arbitrary
 	// enterprise/local endpoint or an enterprise token to github.com.
@@ -82,14 +94,15 @@ func (s *Service) portableIdentity(tx *gorm.DB, i ReplicaConnectorIdentity) erro
 		official := map[string]string{"github": "https://api.github.com", "gitlab": "https://gitlab.com", "bitbucket": "https://api.bitbucket.org/2.0"}[i.Kind]
 		var endpoint entity.Config
 		if tx.Where("owner=? AND key=?", "connector:"+i.LocalID, "base_url").Take(&endpoint).Error != nil || endpoint.IsSecret || (endpoint.Value != "" && endpoint.Value != official) {
-			return ErrReplicaConnector
+			return bad, ErrReplicaConnector
 		}
 	}
-	return nil
+	return portableConnectorSpec{fields: fields}, nil
 }
 func (s *Service) readPortable(tx *gorm.DB, i ReplicaConnectorIdentity) (replica.ConnectorSettings, []entity.Config, error) {
 	var out replica.ConnectorSettings
-	if s.portableIdentity(tx, i) != nil {
+	spec, e := s.portableIdentity(tx, i)
+	if e != nil {
 		return out, nil, ErrReplicaConnector
 	}
 	owner := "connector:" + i.LocalID
@@ -100,8 +113,10 @@ func (s *Service) readPortable(tx *gorm.DB, i ReplicaConnectorIdentity) (replica
 		return out, nil, ErrReplicaConnector
 	}
 	out.Kind = i.Kind
+	out.DefinitionSHA256 = spec.definition
+	out.Endpoint = spec.endpoint
 	rows := []entity.Config{}
-	for _, f := range portableFields(i.Kind) {
+	for _, f := range spec.fields {
 		s.mu.RLock()
 		m, ok := s.meta[ownerKey{Owner: owner, Key: f.Key}]
 		s.mu.RUnlock()
@@ -160,13 +175,8 @@ func (s *Service) ApplyReplicaConnector(ctx context.Context, i ReplicaConnectorI
 	if s == nil || !validPortableIdentity(i) || !replica.Digest(revision) || expect == nil || authorize == nil || authorize(ctx) != nil || desired.Kind != i.Kind || !replica.ValidConnectorSettings(replica.Key{Dataset: "connector-setting", ID: i.StableID}, desired) {
 		return false, ErrReplicaConnector
 	}
-	fields := portableFields(i.Kind)
-	if len(fields) != len(desired.Fields) {
-		return false, ErrReplicaConnector
-	}
-	for n, f := range fields {
-		v := desired.Fields[n]
-		if v.Key != f.Key || v.Secret != f.Secret || isAnyToken(v.Value) || s.validate("connector:"+i.LocalID, f.Key, v.Value) != nil {
+	for _, v := range desired.Fields {
+		if isAnyToken(v.Value) || s.validate("connector:"+i.LocalID, v.Key, v.Value) != nil {
 			return false, ErrReplicaConnector
 		}
 	}
@@ -176,8 +186,15 @@ func (s *Service) ApplyReplicaConnector(ctx context.Context, i ReplicaConnectorI
 	var prior replica.ConnectorSettings
 	duplicate := false
 	e := s.repo.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if authorize(ctx) != nil || s.portableIdentity(tx, i) != nil {
+		spec, e := s.portableIdentity(tx, i)
+		if authorize(ctx) != nil || e != nil || spec.definition != desired.DefinitionSHA256 || spec.endpoint != desired.Endpoint || len(spec.fields) != len(desired.Fields) {
 			return ErrReplicaConnector
+		}
+		for n, f := range spec.fields {
+			v := desired.Fields[n]
+			if v.Key != f.Key || v.Secret != f.Secret {
+				return ErrReplicaConnector
+			}
 		}
 		var receipt replicaConnectorReceipt
 		if e := tx.Where("revision=?", revision).Take(&receipt).Error; e == nil {
@@ -219,6 +236,10 @@ func (s *Service) ApplyReplicaConnector(ctx context.Context, i ReplicaConnectorI
 			updated = append(updated, row)
 		}
 		if authorize(ctx) != nil {
+			return ErrReplicaConnector
+		}
+		again, e := s.portableIdentity(tx, i)
+		if e != nil || again.definition != spec.definition || again.endpoint != spec.endpoint {
 			return ErrReplicaConnector
 		}
 		return tx.Create(&replicaConnectorReceipt{Revision: revision, LocalID: i.LocalID}).Error
