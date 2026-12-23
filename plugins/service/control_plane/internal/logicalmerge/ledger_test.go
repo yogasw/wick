@@ -207,7 +207,7 @@ func TestDetachedLedgerTwoIndependentWickSchemasMergeAndRestart(t *testing.T) {
 			labels[h.Metadata.Label] = true
 		}
 	}
-	if len(conflicts[Key{"connector", "shared"}]) != 2 || len(conflicts[Key{"shared-setting", ConfigGroupsCollapsed}]) != 2 ||
+	if len(conflicts[Key{Dataset: "connector", ID: "shared"}]) != 2 || len(conflicts[Key{Dataset: "shared-setting", ID: ConfigGroupsCollapsed}]) != 2 ||
 		!labels["Shared Kilo"] || !labels["Shared Termux"] || !labels["Kilo only"] || !labels["Termux only"] {
 		t.Fatal("conflicting siblings or unique metadata lost")
 	}
@@ -245,7 +245,7 @@ func TestDetachedLedgerTwoIndependentWickSchemasMergeAndRestart(t *testing.T) {
 		t.Fatal("replay duplicated or changed stage", err)
 	}
 	// Resolve the shared presentation setting against the exact conflict heads.
-	key := Key{"shared-setting", ConfigGroupsCollapsed}
+	key := Key{Dataset: "shared-setting", ID: ConfigGroupsCollapsed}
 	yes := true
 	resolution := f.event(t, MetadataProjection{key, Metadata{ConfigGroupsCollapsed: &yes}}, "kilo", 2, conflicts[key])
 	if _, err = ledgerA.ApplyResolution(ctx, resolution, []string{conflicts[key][0]}, f.verify, f.resolve); !errors.Is(err, ErrStale) {
@@ -295,9 +295,9 @@ func TestDetachedLedgerAtomicDenialTamperAndTombstones(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := newTransport(t)
-	key := Key{"connector", "a"}
+	key := Key{Dataset: "connector", ID: "a"}
 	a := f.event(t, MetadataProjection{key, Metadata{Kind: "github", Label: "A"}}, "kilo", 1, nil)
-	b := f.event(t, MetadataProjection{Key{"connector", "b"}, Metadata{Kind: "github", Label: "B"}}, "termux", 1, nil)
+	b := f.event(t, MetadataProjection{Key{Dataset: "connector", ID: "b"}, Metadata{Kind: "github", Label: "B"}}, "termux", 1, nil)
 	if _, err = ledger.Apply(ctx, []Event{a}, f.verify, f.resolve); err != nil {
 		t.Fatal(err)
 	}
@@ -319,13 +319,13 @@ func TestDetachedLedgerAtomicDenialTamperAndTombstones(t *testing.T) {
 		t.Fatal("revoked persisted history applied", err)
 	}
 	// Unknown datasets are not accepted even for tombstones (no resolver).
-	bad := Revision{Workspace: "workspace", Key: Key{"connector-account", "credential"}, Actor: "kilo", Seq: 1, Epoch: 1, Deleted: true}
+	bad := Revision{Workspace: "workspace", Key: Key{Dataset: "connector-account", ID: "credential"}, Actor: "kilo", Seq: 1, Epoch: 1, Deleted: true}
 	id, err := RevisionID(bad)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.signatures[id] = ed25519.Sign(f.private["kilo"], []byte(id))
-	if _, err = ledger.Apply(ctx, []Event{{id, bad}}, f.verify, f.resolve); !errors.Is(err, ErrDenied) {
+	if _, err = ledger.Apply(ctx, []Event{{ID: id, Revision: bad}}, f.verify, f.resolve); !errors.Is(err, ErrDenied) {
 		t.Fatal("credential tombstone accepted", err)
 	}
 	// Edit and deletion from different devices stay staged as both siblings.
@@ -336,7 +336,7 @@ func TestDetachedLedgerAtomicDenialTamperAndTombstones(t *testing.T) {
 	}
 	f.signatures[id] = ed25519.Sign(f.private["kilo"], []byte(id))
 	edit := f.event(t, MetadataProjection{key, Metadata{Kind: "github", Label: "Changed"}}, "termux", 1, []string{a.ID})
-	got, err := ledger.Apply(ctx, []Event{{id, deletion}, edit}, f.verify, f.resolve)
+	got, err := ledger.Apply(ctx, []Event{{ID: id, Revision: deletion}, edit}, f.verify, f.resolve)
 	if err != nil || len(got) != 2 {
 		t.Fatal("delete edit not preserved", err)
 	}
@@ -400,7 +400,7 @@ CASE WHEN owner='' AND key='config_groups_collapsed' THEN value ELSE json_extrac
 }
 
 func TestMetadataDecodeRejectsUnexpectedFields(t *testing.T) {
-	key := Key{"connector", "stable"}
+	key := Key{Dataset: "connector", ID: "stable"}
 	for _, raw := range []string{
 		`{"kind":"github","label":"ok","credential":"fixture"}`,
 		`{"kind":"github","label":"first","label":"second"}`,

@@ -1,0 +1,98 @@
+package nodeclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+
+	"github.com/yogasw/wick/pkg/plugin/host"
+	"github.com/yogasw/wick/pkg/plugin/proto/hostpb"
+	"github.com/yogasw/wick/pkg/replica"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/logicalmerge"
+)
+
+// ReplicaHost invokes only two narrow, default-off core methods. No SQL,
+// connector execution, secret reads, arbitrary settings or local paths.
+type ReplicaHost struct{ Host host.Host }
+
+func (h ReplicaHost) call(ctx context.Context, name string, request, response any) error {
+	if h.Host == nil {
+		return errLogicalSync
+	}
+	raw, err := json.Marshal(request)
+	if err != nil || len(raw) > 32768 {
+		return errLogicalSync
+	}
+	r, err := h.Host.Invoke(ctx, &hostpb.InvokeRequest{Method: name, ArgsJson: raw})
+	if err != nil {
+		return err
+	}
+	if r == nil || len(r.ResultJson) > 32768 {
+		return errLogicalSync
+	}
+	dec := json.NewDecoder(bytes.NewReader(r.ResultJson))
+	dec.DisallowUnknownFields()
+	if dec.Decode(response) != nil {
+		return errLogicalSync
+	}
+	var extra any
+	if dec.Decode(&extra) != io.EOF {
+		return errLogicalSync
+	}
+	return nil
+}
+func (h ReplicaHost) Capture(ctx context.Context, k replica.Key) (replica.CaptureResult, error) {
+	var result replica.CaptureResult
+	if !replica.MetadataKey(k) {
+		return result, errLogicalSync
+	}
+	if err := h.call(ctx, "replica.metadata.capture", replica.CaptureRequest{Key: k}, &result); err != nil {
+		return replica.CaptureResult{}, err
+	}
+	if result.Key != k || !replica.ValidMetadata(k, result.Metadata) {
+		return replica.CaptureResult{}, errLogicalSync
+	}
+	return result, nil
+}
+func (h ReplicaHost) Apply(ctx context.Context, req replica.ApplyRequest) (replica.ApplyResult, error) {
+	var result replica.ApplyResult
+	if err := h.call(ctx, "replica.metadata.apply", req, &result); err != nil {
+		return result, err
+	}
+	if result.RevisionID != req.Delivery.RevisionID || (result.Status != "applied" && result.Status != "duplicate" && result.Status != "quarantined") {
+		return replica.ApplyResult{}, errLogicalSync
+	}
+	return result, nil
+}
+
+// CaptureAndEnqueue reads actual core metadata using the independently
+// authorized stable record mapping, seals for each approved recipient and
+// durably enqueues exact bytes. The supervisor supplies the trusted draft
+// revision/parents and recipient grants; this method allocates no sequence
+// and does not publish automatically. It fails closed if core scope is off.
+func (h ReplicaHost) CaptureAndEnqueue(ctx context.Context, j *logicalmerge.LogicalJournal, graph string, draft replica.Revision, recipients []replica.RecipientPublic, authorize replica.AuthorizeEnvelope) (string, error) {
+	if j == nil || authorize == nil || draft.Deleted || draft.BlobSHA != "" {
+		return "", errLogicalSync
+	}
+	prior, err := j.FindCapture(ctx, draft)
+	if err != nil {
+		return "", err
+	}
+	if prior != nil {
+		return prior.ID, nil
+	}
+	result, err := h.Capture(ctx, draft.Key)
+	if err != nil {
+		return "", err
+	}
+	sealed, err := replica.SealMetadataRevision(ctx, draft, result.Metadata, recipients, authorize)
+	if err != nil {
+		return "", err
+	}
+	out, err := replica.PrepareLogicalPublication(graph, sealed)
+	if err != nil {
+		return "", err
+	}
+	return j.Enqueue(ctx, out)
+}

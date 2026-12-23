@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	_ "github.com/glebarez/go-sqlite"
+	"github.com/yogasw/wick/pkg/replica"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/logicalmerge"
 	"io"
 	"math/big"
@@ -218,8 +219,22 @@ func TestLogicalSyncProofHTTPAndRecipientReceipt(t *testing.T) {
 	}
 	runner.Journal = journal
 	mode = "ok"
+	coreCalls := 0
+	runner.CoreApply = func(_ context.Context, p replica.ApplyRequest) (replica.ApplyResult, error) {
+		coreCalls++
+		if p.Delivery.RevisionID != d.RevisionID || !bytes.Equal(p.Content, out.Content) || !bytes.Equal(p.Envelope, out.Envelopes[0]) {
+			t.Fatal("core did not receive exact signed ciphertext")
+		}
+		if coreCalls == 1 {
+			return replica.ApplyResult{}, errLogicalSync
+		}
+		return replica.ApplyResult{RevisionID: d.RevisionID, Status: "applied"}, nil
+	}
+	if first, err := runner.Tick(t.Context()); err == nil || !first.Published || first.Received || first.Cursor != 0 {
+		t.Fatal("failed core apply advanced cursor", err)
+	}
 	tick, err := runner.Tick(t.Context())
-	if err != nil || !tick.Published || !tick.Received || tick.Cursor != 1 || len(tick.Heads) != 1 || tick.Heads[0].Metadata.Label != meta.Label {
+	if err != nil || tick.Published || !tick.Received || tick.Cursor != 1 || tick.CoreStatus != "applied" || coreCalls != 2 || len(tick.Heads) != 1 || tick.Heads[0].Metadata.Label != meta.Label {
 		t.Fatalf("native durable tick failed: %+v %v", tick, err)
 	}
 	again, err := runner.Tick(t.Context())

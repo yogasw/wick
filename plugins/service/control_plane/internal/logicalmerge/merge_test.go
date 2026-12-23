@@ -40,9 +40,9 @@ func empty(t *testing.T) State {
 func sha(c string) string { return strings.Repeat(c, 64) }
 
 func TestTwoExistingNodesUnionAndConvergence(t *testing.T) {
-	k := Key{"connector", "kilo-connector"}
-	m := Key{"connector", "termux-connector"}
-	settings := Key{"shared-setting", "display-theme"}
+	k := Key{Dataset: "connector", ID: "kilo-connector"}
+	m := Key{Dataset: "connector", ID: "termux-connector"}
+	settings := Key{Dataset: "shared-setting", ID: "display-theme"}
 	a := makeEv(t, k, "kilo", 1, false, sha("a"))
 	b := makeEv(t, m, "termux", 1, false, sha("b"))
 	c := makeEv(t, settings, "kilo", 1, false, sha("c"))
@@ -77,7 +77,7 @@ func TestTwoExistingNodesUnionAndConvergence(t *testing.T) {
 	}
 }
 func TestConcurrentDeleteAndEditPreservesBoth(t *testing.T) {
-	k := Key{"connector-account", "portable-credential-lineage"}
+	k := Key{Dataset: "connector-account", ID: "portable-credential-lineage"}
 	a := makeEv(t, k, "kilo", 1, false, sha("a"))
 	b := makeEv(t, k, "kilo", 2, true, "", a.ID)
 	c := makeEv(t, k, "termux", 1, false, sha("c"), a.ID)
@@ -100,7 +100,7 @@ func TestConcurrentDeleteAndEditPreservesBoth(t *testing.T) {
 	}
 }
 func TestRejectInvalidCausalAndUnauthorizedBatchAtomically(t *testing.T) {
-	k := Key{"connector", "same-id"}
+	k := Key{Dataset: "connector", ID: "same-id"}
 	a := makeEv(t, k, "kilo", 1, false, sha("a"))
 	r := run(t, empty(t), a)
 	valid := makeEv(t, k, "kilo", 2, false, sha("b"), a.ID)
@@ -108,7 +108,7 @@ func TestRejectInvalidCausalAndUnauthorizedBatchAtomically(t *testing.T) {
 	missing := makeEv(t, k, "termux", 1, false, sha("f"), sha("0"))
 	skip := makeEv(t, k, "kilo", 3, false, sha("f"), a.ID)
 	noAncestor := makeEv(t, k, "kilo", 2, false, sha("f"))
-	other := makeEv(t, Key{"connector", "different-id"}, "termux", 1, false, sha("f"), a.ID)
+	other := makeEv(t, Key{Dataset: "connector", ID: "different-id"}, "termux", 1, false, sha("f"), a.ID)
 	tampered := valid
 	tampered.Revision.BlobSHA = sha("c")
 	tests := []struct {
@@ -136,7 +136,7 @@ func TestRejectInvalidCausalAndUnauthorizedBatchAtomically(t *testing.T) {
 	}
 }
 func TestStateCannotBeMutatedViaReturnedEventsOrVerifier(t *testing.T) {
-	k := Key{"connector", "example"}
+	k := Key{Dataset: "connector", ID: "example"}
 	a := makeEv(t, k, "kilo", 1, false, sha("a"))
 	b := makeEv(t, k, "kilo", 2, false, sha("b"), a.ID)
 	r, err := Merge(empty(t), []Event{a, b}, func(e Event) bool {

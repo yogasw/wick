@@ -1,9 +1,11 @@
 package hostapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"sort"
 	"sync"
 
@@ -14,6 +16,7 @@ import (
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 	"github.com/yogasw/wick/pkg/plugin/host"
 	"github.com/yogasw/wick/pkg/plugin/proto/hostpb"
+	"github.com/yogasw/wick/pkg/replica"
 )
 
 // InvokeCall is what an Invoke method handler runs with.
@@ -53,7 +56,7 @@ func RegisterMethod(name, scope string, destructive bool, h InvokeHandler) {
 	if name == "" || h == nil || !ok || sc.Declarative || sc.Resource != "" || scope == wickplugin.ScopeHostWhoami {
 		panic(fmt.Sprintf("hostapi: RegisterMethod(%q, %q): bad name, scope or handler", name, scope))
 	}
-	if _, taken := builtinInvoke[name]; taken {
+	if _, taken := builtinInvoke[name]; taken || name == replicaCaptureMethod || name == replicaApplyMethod {
 		panic("hostapi: RegisterMethod: " + name + " is a built-in method")
 	}
 	methodsMu.Lock()
@@ -121,8 +124,11 @@ var builtinInvoke = map[string]builtinAlias{
 
 // invokeMethods lists the built-in aliases and the registered methods, by
 // name.
+const replicaCaptureMethod = "replica.metadata.capture"
+const replicaApplyMethod = "replica.metadata.apply"
+
 func invokeMethods() []*hostpb.MethodInfo {
-	var out []*hostpb.MethodInfo
+	out := []*hostpb.MethodInfo{{Name: replicaCaptureMethod, Scope: wickplugin.ScopeHostReplicaMetadataRead, Summary: "Capture explicitly approved logical metadata."}, {Name: replicaApplyMethod, Scope: wickplugin.ScopeHostReplicaMetadataApply, Summary: "Apply independently verified encrypted logical metadata.", Destructive: true}}
 	for name, a := range builtinInvoke {
 		m, _ := wickplugin.LookupHostMethod(a.rpc)
 		out = append(out, &hostpb.MethodInfo{Name: name, Scope: m.Scope, Summary: "Invoke alias of " + a.rpc + ".", Destructive: m.Destructive})
@@ -142,6 +148,9 @@ func invokeMethods() []*hostpb.MethodInfo {
 func (s *Server) Invoke(ctx context.Context, in *hostpb.InvokeRequest) (*hostpb.InvokeResponse, error) {
 	name := in.GetMethod()
 	args := in.GetArgsJson()
+	if name == replicaCaptureMethod || name == replicaApplyMethod {
+		return s.invokeReplica(ctx, name, args)
+	}
 	if a, ok := builtinInvoke[name]; ok {
 		req := a.in()
 		if len(args) > 0 {
@@ -182,6 +191,61 @@ func (s *Server) Invoke(ctx context.Context, in *hostpb.InvokeRequest) (*hostpb.
 			return status.Errorf(codes.Internal, "method %s returned invalid JSON", name)
 		}
 		out = &hostpb.InvokeResponse{ResultJson: res}
+		return nil
+	})
+	return out, err
+}
+
+// invokeReplica uses the normal host permission/audit gate plus an exact
+// service-plugin identity and independent core grant/receipt verification.
+// No plugin-provided local UUID, SQL, plaintext metadata or private key is
+// accepted at the apply boundary. Nil core provisioning stays unavailable.
+func (s *Server) invokeReplica(ctx context.Context, name string, args []byte) (*hostpb.InvokeResponse, error) {
+	scope := wickplugin.ScopeHostReplicaMetadataRead
+	if name == replicaApplyMethod {
+		scope = wickplugin.ScopeHostReplicaMetadataApply
+	}
+	var out *hostpb.InvokeResponse
+	err := s.runGate(ctx, gate{rpc: "Invoke", scope: scope, item: name}, func(c *call) error {
+		if c.plugin.Key != "control_plane" || c.plugin.Kind != wickplugin.KindService {
+			return status.Error(codes.PermissionDenied, "replica metadata is restricted to Control Plane service")
+		}
+		if s.d.Replica == nil {
+			return status.Error(codes.FailedPrecondition, "replica core policy not provisioned")
+		}
+		if len(args) == 0 || len(args) > 32768 {
+			return status.Error(codes.InvalidArgument, "invalid replica request")
+		}
+		dec := json.NewDecoder(bytes.NewReader(args))
+		dec.DisallowUnknownFields()
+		var result any
+		var extra any
+		if name == replicaCaptureMethod {
+			var q replica.CaptureRequest
+			if dec.Decode(&q) != nil || dec.Decode(&extra) != io.EOF {
+				return status.Error(codes.InvalidArgument, "invalid replica capture")
+			}
+			v, e := s.d.Replica.Capture(ctx, q)
+			if e != nil {
+				return status.Error(codes.FailedPrecondition, "replica capture denied or unavailable")
+			}
+			result = v
+		} else {
+			var q replica.ApplyRequest
+			if dec.Decode(&q) != nil || dec.Decode(&extra) != io.EOF {
+				return status.Error(codes.InvalidArgument, "invalid replica delivery")
+			}
+			v, e := s.d.Replica.Apply(ctx, q)
+			if e != nil {
+				return status.Error(codes.FailedPrecondition, "replica apply denied or conflicted")
+			}
+			result = v
+		}
+		raw, e := json.Marshal(result)
+		if e != nil {
+			return status.Error(codes.Internal, "replica response unavailable")
+		}
+		out = &hostpb.InvokeResponse{ResultJson: raw}
 		return nil
 	})
 	return out, err

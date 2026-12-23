@@ -5,16 +5,13 @@
 package logicalmerge
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
+	"github.com/yogasw/wick/pkg/replica"
 	"sort"
-	"strings"
 )
 
 var (
-	ErrInvalid = errors.New("invalid logical revision")
+	ErrInvalid = replica.ErrInvalid
 	ErrDenied  = errors.New("logical revision not authorized")
 	ErrParent  = errors.New("missing or invalid causal parent")
 	ErrFork    = errors.New("actor revision fork")
@@ -25,35 +22,9 @@ var (
 const maxEvents = 4096
 const maxParents = 64
 
-// Key is a stable workspace-scoped ID assigned by a reviewed dataset adapter.
-// IDs must not be inferred from local SQL primary keys or display names.
-type Key struct {
-	Dataset string `json:"dataset"`
-	ID      string `json:"id"`
-}
-
-// Revision is an immutable signed-message body. BlobSHA identifies one
-// canonical encrypted content object shared by authorized replicas. A delete
-// has no blob. Each recipient gets a separately authorized key envelope;
-// recipient-specific ciphertext must not change the common revision ID.
-// An import adapter must verify this exact blob, grant and recipient envelope.
-// Actor is an enrolled device identity; Seq is per (record, actor), persisted
-// with the local change. Parents are exact earlier revision IDs, sorted.
-type Revision struct {
-	Workspace string   `json:"workspace"`
-	Key       Key      `json:"key"`
-	Actor     string   `json:"actor"`
-	Seq       uint64   `json:"seq"`
-	Epoch     uint64   `json:"epoch"`
-	Parents   []string `json:"parents"`
-	Deleted   bool     `json:"deleted"`
-	BlobSHA   string   `json:"blob_sha"`
-}
-
-type Event struct {
-	ID       string
-	Revision Revision
-}
+type Key = replica.Key
+type Revision = replica.Revision
+type Event = replica.Event
 
 // Verify must authenticate the exact event digest, sender, workspace, current
 // policy/epoch, and dataset/record authority. It must reject unauthorized
@@ -77,52 +48,10 @@ type Result struct {
 	Records []Record
 }
 
-func validID(s string) bool {
-	if len(s) < 1 || len(s) > 128 {
-		return false
-	}
-	for _, c := range s {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
-			return false
-		}
-	}
-	return true
-}
-func digest(s string) bool {
-	if len(s) != 64 || strings.ToLower(s) != s {
-		return false
-	}
-	_, err := hex.DecodeString(s)
-	return err == nil
-}
-func keyValid(k Key) bool {
-	switch k.Dataset {
-	case "connector", "connector-account", "connector-setting", "shared-setting":
-		return validID(k.ID)
-	default:
-		return false
-	}
-}
-func RevisionID(r Revision) (string, error) {
-	if !validID(r.Workspace) || !keyValid(r.Key) || !validID(r.Actor) || r.Seq == 0 || r.Epoch == 0 || len(r.Parents) > maxParents || (r.Deleted && r.BlobSHA != "") || (!r.Deleted && !digest(r.BlobSHA)) {
-		return "", ErrInvalid
-	}
-	for i, p := range r.Parents {
-		if !digest(p) || (i > 0 && r.Parents[i-1] >= p) {
-			return "", ErrInvalid
-		}
-	}
-	// Normalize empty parent lists to prevent multiple IDs for the same event.
-	if len(r.Parents) == 0 {
-		r.Parents = nil
-	}
-	raw, err := json.Marshal(r)
-	if err != nil {
-		return "", ErrInvalid
-	}
-	d := sha256.Sum256(append([]byte("wick/logical-revision/v1\x00"), raw...))
-	return hex.EncodeToString(d[:]), nil
-}
+func validID(s string) bool                 { return replica.ValidID(s) }
+func digest(s string) bool                  { return replica.Digest(s) }
+func keyValid(k Key) bool                   { return replica.ValidKey(k) }
+func RevisionID(r Revision) (string, error) { return replica.RevisionID(r) }
 func New(workspace string) (State, error) {
 	if !validID(workspace) {
 		return State{}, ErrInvalid

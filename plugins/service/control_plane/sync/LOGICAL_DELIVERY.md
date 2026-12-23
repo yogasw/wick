@@ -108,3 +108,17 @@ local mapping; an arbitrary list supplied by a device is not authority. The
 policy/transport Workerd test uses actual separate SQLite DOs and the real
 receipt signer; owner/source/mapping identity and storage remain local isolated
 fixtures. No current live Gate or bucket configuration is changed.
+
+### Native core bridge
+
+The shared `pkg/replica` wire code and scoped Host API now support
+`replica.metadata.capture` and `replica.metadata.apply`. The core independently
+verifies the signed receipt, short-lived signed local permit, recipient pin
+and ciphertext, opens it under its own recovery key, and calls the narrow
+connector/UI CAS service. A native runner may call this only for a sole
+unconflicted non-deleted head; a failed core apply retains the durable inbox
+cursor for retry. Source capture reserves a durable exact actor/record/sequence
+slot, preventing a regenerated ciphertext fork after a crash. See
+`internal/replication/README.md` for the opt-in core policy/permit contract.
+The automatic Gate-first trust/permit provisioner and live supervisor wiring
+are still required; keep the production flag disabled.

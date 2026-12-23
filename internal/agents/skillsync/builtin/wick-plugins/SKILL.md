@@ -219,6 +219,8 @@ Scopes, with their default (OFF ones need an admin to allow them):
 | `rest.write` | **OFF** | declared write paths — destructive |
 | `db.read` | **OFF** | read-only SQL on declared tables |
 | `db.write` | **OFF** | SQL that changes declared tables — destructive |
+| `replica.metadata.read` | **OFF** | Capture independently approved logical metadata |
+| `replica.metadata.apply` | **OFF** | Apply verified logical metadata — destructive |
 | `events.publish` | allow | wake the watches subscribed to its events (`wake_on`); they run as their owners |
 | `datadir` | allow | declarative only, nothing to toggle |
 | `http.mount` | **OFF** | Serve fixed connector pages and scripts on the Wick origin with session or token authentication — sensitive |

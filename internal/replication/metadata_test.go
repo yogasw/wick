@@ -1,0 +1,237 @@
+package replication
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/hpke"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/glebarez/sqlite"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"github.com/yogasw/wick/internal/configs"
+	"github.com/yogasw/wick/internal/connectors"
+	"github.com/yogasw/wick/internal/entity"
+	"github.com/yogasw/wick/internal/pkg/postgres"
+	"github.com/yogasw/wick/internal/services/plugin/hostapi"
+	"github.com/yogasw/wick/pkg/connector"
+	wickplugin "github.com/yogasw/wick/pkg/plugin"
+	"github.com/yogasw/wick/pkg/plugin/proto/hostpb"
+	"github.com/yogasw/wick/pkg/replica"
+	"gorm.io/gorm"
+)
+
+func coreFixture(t *testing.T) (*connectors.Service, *configs.Service, *gorm.DB, string) {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: postgres.NewLogLevel("silent")})
+	require.NoError(t, err)
+	raw, _ := db.DB()
+	raw.SetMaxOpenConns(1)
+	t.Cleanup(func() { raw.Close() })
+	postgres.Migrate(db)
+	c := configs.NewService(db)
+	require.NoError(t, c.Bootstrap(t.Context()))
+	s := connectors.NewServiceFromDB(db)
+	s.SetConfigs(c)
+	mod := connector.Module{Meta: connector.Meta{Key: "fixture", Name: "Fixture"}, Configs: []entity.Config{{Key: "token", Type: "text", IsSecret: true}}}
+	require.NoError(t, s.Bootstrap(t.Context(), []connector.Module{mod}))
+	u := entity.User{ID: uuid.NewString(), Email: uuid.NewString() + "@example.invalid", Name: "Fixture admin", Role: entity.RoleAdmin, Approved: true}
+	require.NoError(t, db.Create(&u).Error)
+	return s, c, db, u.ID
+}
+func signBytes(t *testing.T, key *ecdsa.PrivateKey, b []byte) string {
+	t.Helper()
+	h := sha256.Sum256(b)
+	r, s, e := ecdsa.Sign(rand.Reader, key, h[:])
+	require.NoError(t, e)
+	raw := make([]byte, 64)
+	r.FillBytes(raw[:32])
+	s.FillBytes(raw[32:])
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+func signPermit(t *testing.T, key *ecdsa.PrivateKey, p LocalPermit) SignedLocalPermit {
+	t.Helper()
+	raw, e := permitInput(p)
+	require.NoError(t, e)
+	return SignedLocalPermit{p, signBytes(t, key, raw)}
+}
+func writePrivate(t *testing.T, path string, value []byte) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, value, 0600))
+}
+func writePermit(t *testing.T, dir string, p SignedLocalPermit) {
+	t.Helper()
+	raw, e := json.Marshal(p)
+	require.NoError(t, e)
+	name := "apply-" + p.Permit.RevisionID + ".json"
+	if p.Permit.Action == "capture" {
+		k, _ := json.Marshal(p.Permit.Key)
+		h := sha256.Sum256(k)
+		name = "capture-" + hex.EncodeToString(h[:]) + ".json"
+	}
+	writePrivate(t, filepath.Join(dir, name), raw)
+}
+func trustFixture(t *testing.T, workspace, graph, node string, grant, receipt *ecdsa.PrivateKey, recovery hpke.PrivateKey) (*ProvisionedResolver, string) {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
+	g, _ := x509.MarshalPKIXPublicKey(&grant.PublicKey)
+	p, _ := x509.MarshalPKIXPublicKey(&receipt.PublicKey)
+	gp, rp, kp := filepath.Join(dir, "grant.der"), filepath.Join(dir, "receipt.der"), filepath.Join(dir, "recovery.bin")
+	writePrivate(t, gp, g)
+	writePrivate(t, rp, p)
+	privateRaw, e := recovery.Bytes()
+	require.NoError(t, e)
+	defer clear(privateRaw)
+	writePrivate(t, kp, privateRaw)
+	f := TrustFile{Workspace: workspace, Graph: graph, Node: node, RecoveryFingerprint: replica.Fingerprint(recovery.PublicKey().Bytes()), Epoch: 1, GrantPublicPath: gp, ReceiptPublicPath: rp, RecoveryPrivatePath: kp, PermitDirectory: dir}
+	b, _ := json.Marshal(f)
+	path := filepath.Join(dir, "trust.json")
+	writePrivate(t, path, b)
+	resolver, e := LoadProvisionedResolver(path)
+	require.NoError(t, e)
+	return resolver, dir
+}
+
+type testReplicaPlugins struct{}
+
+func (testReplicaPlugins) Plugin(k string) (hostapi.PluginInfo, bool) {
+	if k != "control_plane" {
+		return hostapi.PluginInfo{}, false
+	}
+	return hostapi.PluginInfo{Key: k, Kind: wickplugin.KindService, Scopes: []string{wickplugin.ScopeHostReplicaMetadataRead, wickplugin.ScopeHostReplicaMetadataApply}}, true
+}
+func scopedHost(t *testing.T, service *MetadataService) *hostapi.Server {
+	p := hostapi.NewPermissions(hostapi.NewMemoryPermissionStore())
+	for _, scope := range []string{wickplugin.ScopeHostReplicaMetadataRead, wickplugin.ScopeHostReplicaMetadataApply} {
+		require.NoError(t, p.Set(t.Context(), "control_plane", scope, "", true, "fixture-admin"))
+	}
+	return hostapi.NewServer(hostapi.Deps{Plugins: testReplicaPlugins{}, Perms: p, Replica: service})
+}
+func hostCall(ctx context.Context, s *hostapi.Server, method string, req, out any) error {
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	response, err := s.Invoke(hostapi.WithCaller(ctx, hostapi.Caller{PluginKey: "control_plane", Kind: wickplugin.KindService}), &hostpb.InvokeRequest{Method: method, ArgsJson: raw})
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(response.ResultJson, out)
+}
+func TestProvisionedCoreTwoDatabaseCaptureEncryptedApply(t *testing.T) {
+	ctx := t.Context()
+	source, sourceCfg, _, sourceOwner := coreFixture(t)
+	target, targetCfg, targetDB, targetOwner := coreFixture(t)
+	srow, err := source.Create(ctx, "fixture", "Source label", nil, sourceOwner)
+	require.NoError(t, err)
+	trow, err := target.Create(ctx, "fixture", "Local label", nil, targetOwner)
+	require.NoError(t, err)
+	require.NoError(t, targetCfg.SetOwned(ctx, "connector:"+trow.ID, "token", "synthetic-local-secret"))
+	require.NoError(t, targetDB.Model(&entity.Connector{}).Where("id=?", trow.ID).Update("allow_others_configure", true).Error)
+	grant, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	receipt, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	sk, _ := hpke.MLKEM768X25519().GenerateKey()
+	rk, _ := hpke.MLKEM768X25519().GenerateKey()
+	workspace, graph := "lab", strings.Repeat("a", 64)
+	sr, sd := trustFixture(t, workspace, graph, "kilo", grant, receipt, sk)
+	tr, td := trustFixture(t, workspace, graph, "termux", grant, receipt, rk)
+	ss := &MetadataService{Connectors: source, Configs: sourceCfg, Resolve: sr}
+	ts := &MetadataService{Connectors: target, Configs: targetCfg, Resolve: tr}
+	require.NoError(t, targetCfg.PrepareReplicaUI(ctx, func(context.Context) error { return nil }))
+	now := time.Now()
+	stable := replica.Key{Dataset: "connector", ID: "stable-fixture"}
+	srcID := connectors.JoinConnectorIdentity{Workspace: workspace, StableID: stable.ID, LocalID: srow.ID, Kind: "fixture", Owner: sourceOwner}
+	dstID := connectors.JoinConnectorIdentity{Workspace: workspace, StableID: stable.ID, LocalID: trow.ID, Kind: "fixture", Owner: targetOwner}
+	capture := LocalPermit{Action: "capture", Workspace: workspace, Graph: graph, Node: "kilo", RecipientFingerprint: sr.Trust.RecoveryFingerprint, Epoch: 1, Key: stable, SourceNode: "kilo", Local: srcID, IssuedAt: now.Add(-time.Second).UnixMilli(), ExpiresAt: now.Add(time.Minute).UnixMilli()}
+	writePermit(t, sd, signPermit(t, grant, capture))
+	sourceHost, targetHost := scopedHost(t, ss), scopedHost(t, ts)
+	var m replica.CaptureResult
+	err = hostCall(ctx, sourceHost, "replica.metadata.capture", replica.CaptureRequest{Key: stable}, &m)
+	require.NoError(t, err)
+	require.Equal(t, "Source label", m.Metadata.Label)
+	// Actual shared plugin/core wire contract, recipient-bound hybrid encryption
+	// and P-256 authority receipt. The grant authority is independently pinned.
+	rec := replica.Recipient{Node: "termux", RecoveryFingerprint: tr.Trust.RecoveryFingerprint, GrantEpoch: 1}
+	approve := func(context.Context, replica.Event, replica.Recipient) error { return nil }
+	sealed, err := replica.SealMetadataRevision(ctx, replica.Revision{Workspace: workspace, Key: stable, Actor: "kilo", Seq: 1, Epoch: 1}, m.Metadata, []replica.RecipientPublic{{Grant: rec, Public: rk.PublicKey().Bytes()}}, approve)
+	require.NoError(t, err)
+	out, err := replica.PrepareLogicalPublication(graph, sealed)
+	require.NoError(t, err)
+	p, err := replica.ValidateOutgoingLogical(out, graph, workspace, "kilo")
+	require.NoError(t, err)
+	wireRecipient := p.Recipients[0]
+	d := replica.LogicalDelivery{Cursor: 1, GraphID: graph, Revision: p.Revision, RevisionID: p.RevisionID, ManifestSHA256: replica.Fingerprint([]byte(out.Manifest)), CipherBytes: p.CipherBytes, Recipient: wireRecipient}
+	body, _ := json.Marshal([]any{"wick-logical-delivery-v1", d.ManifestSHA256, d.RevisionID, graph, workspace, "kilo", wireRecipient.Node, wireRecipient.RecoveryFingerprint, wireRecipient.GrantEpoch, wireRecipient.EnvelopeSHA256, d.Revision.BlobSHA, d.CipherBytes, wireRecipient.EnvelopeBytes, d.Cursor})
+	d.Receipt = replica.LogicalReceipt{Body: string(body), Signature: signBytes(t, receipt, append([]byte("wick/logical-delivery-receipt/v1\x00"), body...))}
+	req := replica.ApplyRequest{Delivery: d, Content: out.Content, Envelope: out.Envelopes[0]}
+	if _, err = ts.Apply(ctx, req); err == nil {
+		t.Fatal("no local permit accepted")
+	}
+	expected := "Local label"
+	permit := LocalPermit{Action: "apply", Workspace: workspace, Graph: graph, Node: "termux", RecipientFingerprint: tr.Trust.RecoveryFingerprint, Epoch: 1, Key: stable, SourceNode: "kilo", RevisionID: d.RevisionID, ReceiptSHA256: receiptFingerprint(d), Local: dstID, ExpectedLabel: &expected, IssuedAt: now.Add(-time.Second).UnixMilli(), ExpiresAt: now.Add(25 * time.Second).UnixMilli()}
+	writePermit(t, td, signPermit(t, receipt, permit))
+	if _, err = ts.Apply(ctx, req); err == nil {
+		t.Fatal("receipt key used as grant signer accepted")
+	}
+	writePermit(t, td, signPermit(t, grant, permit))
+	tampered := req
+	tampered.Content = append([]byte(nil), req.Content...)
+	tampered.Content[0] ^= 1
+	if _, err = ts.Apply(ctx, tampered); err == nil {
+		t.Fatal("altered ciphertext accepted")
+	}
+	var result replica.ApplyResult
+	err = hostCall(ctx, targetHost, "replica.metadata.apply", req, &result)
+	require.NoError(t, err)
+	require.Equal(t, "applied", result.Status)
+	row, err := target.Get(ctx, trow.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Source label", row.Label)
+	require.True(t, row.AllowOthersConfigure)
+	require.Equal(t, "synthetic-local-secret", targetCfg.GetOwned("connector:"+trow.ID, "token"))
+	result, err = ts.Apply(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, "duplicate", result.Status)
+	require.NoError(t, target.Update(ctx, trow.ID, "Subsequent local label", nil, false))
+	result, err = ts.Apply(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, "duplicate", result.Status)
+	row, _ = target.Get(ctx, trow.ID)
+	require.Equal(t, "Subsequent local label", row.Label)
+	// Removing or rotating local trust must invalidate cached credentials
+	// even if the signed permit is still within its time window.
+	trustPath := filepath.Join(td, "trust.json")
+	originalTrust, err := os.ReadFile(trustPath)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(trustPath))
+	if _, err = ts.Apply(ctx, req); err == nil {
+		t.Fatal("cached trust accepted after removal")
+	}
+	var rotated TrustFile
+	require.NoError(t, json.Unmarshal(originalTrust, &rotated))
+	rotated.Epoch++
+	rotatedBytes, err := json.Marshal(rotated)
+	require.NoError(t, err)
+	writePrivate(t, trustPath, rotatedBytes)
+	if _, err = ts.Apply(ctx, req); err == nil {
+		t.Fatal("cached trust accepted after epoch rotation")
+	}
+	writePrivate(t, trustPath, originalTrust)
+	permit.ExpiresAt = now.Add(-time.Millisecond).UnixMilli()
+	writePermit(t, td, signPermit(t, grant, permit))
+	if _, err = ts.Apply(ctx, req); err == nil {
+		t.Fatal("expired grant accepted")
+	}
+}

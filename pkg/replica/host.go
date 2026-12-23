@@ -1,0 +1,26 @@
+package replica
+
+// CaptureRequest identifies an owner-mapped stable logical record only. The
+// core resolves local identity, owner, kind and current policy. No DB path,
+// SQL, local credentials, or arbitrary setting keys are accepted from plugin.
+type CaptureRequest struct {
+	Key Key `json:"key"`
+}
+type CaptureResult struct {
+	Key      Key      `json:"key"`
+	Metadata Metadata `json:"metadata"`
+}
+
+// ApplyRequest contains only the exact authority-signed delivery and its
+// opaque ciphertext. The core must verify the receipt, current recipient
+// permission, durable local mapping, causal eligibility, and decrypt itself.
+// Expected local values/UUIDs/owners MUST come from the trusted core resolver.
+type ApplyRequest struct {
+	Delivery LogicalDelivery `json:"delivery"`
+	Content  []byte          `json:"content"`
+	Envelope []byte          `json:"envelope"`
+}
+type ApplyResult struct {
+	RevisionID string `json:"revisionId"`
+	Status     string `json:"status"`
+}

@@ -58,6 +58,8 @@ decision when no admin has touched the scope; *declaration* is the
 | `rest.write` | `Rest` with POST/PUT/PATCH/DELETE | **OFF** | destructive | `rest` |
 | `db.read` | `Query` (`POST /api/query`, `write=false`) | **OFF** | – | `db` |
 | `db.write` | `Query` with `write=true` | **OFF** | destructive | `db` |
+| `replica.metadata.read` | `Invoke` method `replica.metadata.capture` for exact approved metadata | **OFF** | – | – |
+| `replica.metadata.apply` | `Invoke` method `replica.metadata.apply` with exact signed ciphertext receipt | **OFF** | destructive | – |
 | `events.publish` | `Invoke` method `events.publish` (`POST /api/invoke`): wakes the watches whose `wake_on` matches `<plugin key>:<topic>`; plugin-level, no acting user | allow | – | – |
 | `datadir` | none — declarative: keeps a persistent data folder | allow | – | – |
 | `http.mount` | Serve fixed connector pages and scripts on the Wick origin with session or token authentication | **OFF** | sensitive | `http_routes` |

@@ -7,14 +7,15 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/yogasw/wick/pkg/replica"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/logicalmerge"
 )
 
 // LogicalRunner is a native bounded delivery/replay loop. It consumes a
 // previously authorized stable-record outbox and applies only to an independent
-// detached ledger; it must never be pointed at the live Wick DB. A real core
-// adapter must commit reviewed changes through core services under its own
-// authorization and conflict policy. No background loop is enabled here.
+// detached ledger; it must never be pointed at the live Wick DB. Optional
+// reviewed CoreApply binding applies only unconflicted, non-deleted heads
+// through the independently authorized core boundary. No loop is enabled.
 type LogicalRunner struct {
 	Session           *Session
 	Journal           *logicalmerge.LogicalJournal
@@ -24,13 +25,15 @@ type LogicalRunner struct {
 	Policy            LogicalRecipientPolicy
 	Recovery          hpke.PrivateKey
 	AuthorizeEnvelope logicalmerge.AuthorizeEnvelope
+	CoreApply         func(context.Context, replica.ApplyRequest) (replica.ApplyResult, error)
 	mu                sync.Mutex
 }
 type LogicalTick struct {
-	Published bool
-	Received  bool
-	Cursor    uint64
-	Heads     []logicalmerge.StagedHead
+	Published  bool
+	Received   bool
+	Cursor     uint64
+	Heads      []logicalmerge.StagedHead
+	CoreStatus string
 }
 
 func (r *LogicalRunner) Tick(ctx context.Context) (LogicalTick, error) {
@@ -108,6 +111,29 @@ func (r *LogicalRunner) Tick(ctx context.Context) (LogicalTick, error) {
 	heads, err := r.Ledger.Apply(ctx, []logicalmerge.Event{event}, verify, resolve)
 	if err != nil {
 		return result, err
+	}
+	// A detached conflict or tombstone is retained for explicit resolution;
+	// never forward it as a core mutation. If a provisioned core apply fails,
+	// leave the cursor unchanged so the exact delivery is durably retried.
+	if r.CoreApply != nil {
+		for _, head := range heads {
+			if head.RevisionID != event.ID {
+				continue
+			}
+			if head.Conflict || head.Deleted {
+				result.CoreStatus = "quarantined"
+				break
+			}
+			applied, e := r.CoreApply(ctx, replica.ApplyRequest{Delivery: *d, Content: content, Envelope: wrapped})
+			if e != nil {
+				return result, e
+			}
+			if applied.RevisionID != event.ID || (applied.Status != "applied" && applied.Status != "duplicate" && applied.Status != "quarantined") {
+				return result, errLogicalSync
+			}
+			result.CoreStatus = applied.Status
+			break
+		}
 	}
 	if err = r.Journal.Advance(ctx, cursor, *d, grant, r.AuthorityPin, func(_ context.Context, e logicalmerge.Event) error {
 		if e.ID != event.ID {

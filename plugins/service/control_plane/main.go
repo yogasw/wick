@@ -17,10 +17,12 @@ package main
 import (
 	"os"
 
+	wickplugin "github.com/yogasw/wick/pkg/plugin"
 	"github.com/yogasw/wick/pkg/service"
 )
 
 func main() {
+	wickplugin.DeclareHostAccess([]string{wickplugin.ScopeHostReplicaMetadataRead, wickplugin.ScopeHostReplicaMetadataApply}, nil)
 	if len(os.Args) > 1 && os.Args[1] == "node" {
 		os.Exit(runNodeCLI(os.Args[2:]))
 	}

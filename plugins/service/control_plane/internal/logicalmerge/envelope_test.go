@@ -18,14 +18,14 @@ func recipient(t *testing.T, node string) (RecipientPublic, hpke.PrivateKey) {
 		t.Fatal(err)
 	}
 	pub := key.PublicKey().Bytes()
-	return RecipientPublic{Recipient{Node: node, RecoveryFingerprint: fingerprint(pub), GrantEpoch: 1}, pub}, key
+	return RecipientPublic{Grant: Recipient{Node: node, RecoveryFingerprint: fingerprint(pub), GrantEpoch: 1}, Public: pub}, key
 }
 func TestCommonLogicalCiphertextIsReadableOnlyByExactRecipients(t *testing.T) {
 	ctx := context.Background()
 	k, kkey := recipient(t, "kilo")
 	u, ukey := recipient(t, "termux")
 	_, other := recipient(t, "stranger")
-	draft := Revision{Workspace: "test-workspace", Key: Key{"connector", "fixture-connector"}, Actor: "kilo", Seq: 1, Epoch: 1}
+	draft := Revision{Workspace: "test-workspace", Key: Key{Dataset: "connector", ID: "fixture-connector"}, Actor: "kilo", Seq: 1, Epoch: 1}
 	m := Metadata{Kind: "fixture", Label: "Portable fixture connector"}
 	permit := func(_ context.Context, e Event, r Recipient) error {
 		if e.Revision.Workspace != draft.Workspace || e.Revision.Key != draft.Key || (r != k.Grant && r != u.Grant) {

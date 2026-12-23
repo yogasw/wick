@@ -33,7 +33,8 @@ var ErrLogicalJournal = errors.New("logical journal requires reconciliation")
 
 const logicalJournalSchema = `CREATE TABLE IF NOT EXISTS main.logical_journal_scope (singleton INTEGER PRIMARY KEY CHECK(singleton=1),graph TEXT NOT NULL,workspace TEXT NOT NULL,actor TEXT NOT NULL,cursor INTEGER NOT NULL CHECK(cursor>=0));
 CREATE TABLE IF NOT EXISTS main.logical_journal_outbox (ordinal INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, outgoing BLOB NOT NULL, receipts BLOB);
-CREATE TABLE IF NOT EXISTS main.logical_journal_inbox (cursor INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, delivery BLOB NOT NULL, content BLOB NOT NULL, envelope BLOB NOT NULL);`
+CREATE TABLE IF NOT EXISTS main.logical_journal_inbox (cursor INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, delivery BLOB NOT NULL, content BLOB NOT NULL, envelope BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS main.logical_journal_slots (slot TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL);`
 
 func OpenLogicalJournal(ctx context.Context, db *sql.DB, graph, workspace, actor string) (*LogicalJournal, error) {
 	if db == nil || !digest(graph) || !validID(workspace) || !validID(actor) {
@@ -51,7 +52,7 @@ func OpenLogicalJournal(ctx context.Context, db *sql.DB, graph, workspace, actor
 	seen := map[string]bool{}
 	for rows.Next() {
 		var kind, name string
-		if err = rows.Scan(&kind, &name); err != nil || kind != "table" || (name != "logical_journal_scope" && name != "logical_journal_outbox" && name != "logical_journal_inbox") {
+		if err = rows.Scan(&kind, &name); err != nil || kind != "table" || (name != "logical_journal_scope" && name != "logical_journal_outbox" && name != "logical_journal_inbox" && name != "logical_journal_slots") {
 			rows.Close()
 			return nil, ErrLogicalJournal
 		}
@@ -64,7 +65,7 @@ func OpenLogicalJournal(ctx context.Context, db *sql.DB, graph, workspace, actor
 	if err = rows.Close(); err != nil {
 		return nil, err
 	}
-	if len(seen) != 0 && len(seen) != 3 {
+	if len(seen) != 0 && !(seen["logical_journal_scope"] && seen["logical_journal_outbox"] && seen["logical_journal_inbox"] && (len(seen) == 3 || len(seen) == 4)) {
 		return nil, ErrLogicalJournal
 	}
 	if _, err = tx.ExecContext(ctx, logicalJournalSchema); err != nil {
@@ -79,6 +80,57 @@ func OpenLogicalJournal(ctx context.Context, db *sql.DB, graph, workspace, actor
 	}
 	if err != nil {
 		return nil, err
+	}
+	// Upgrade the old isolated three-table journal in-place without discarding
+	// any ciphertext. A previously forked slot aborts the entire migration.
+	if len(seen) == 3 && !seen["logical_journal_slots"] {
+		r, e := tx.QueryContext(ctx, `SELECT id,outgoing FROM main.logical_journal_outbox`)
+		if e != nil {
+			return nil, e
+		}
+		type pair struct{ id, slot string }
+		var pairs []pair
+		for r.Next() {
+			var id string
+			var raw []byte
+			if e = r.Scan(&id, &raw); e != nil || len(raw) > 256<<10 || len(pairs) >= maxEvents {
+				r.Close()
+				return nil, ErrLogicalJournal
+			}
+			var o OutgoingLogical
+			if json.Unmarshal(raw, &o) != nil {
+				r.Close()
+				return nil, ErrLogicalJournal
+			}
+			m, e := ValidateOutgoingLogical(o, graph, workspace, actor)
+			if e != nil || m.RevisionID != id {
+				r.Close()
+				return nil, ErrLogicalJournal
+			}
+			pairs = append(pairs, pair{id, revisionSlot(m.Revision)})
+		}
+		if e = r.Err(); e != nil {
+			r.Close()
+			return nil, e
+		}
+		if e = r.Close(); e != nil {
+			return nil, e
+		}
+		for _, p := range pairs {
+			if _, e = tx.ExecContext(ctx, `INSERT INTO main.logical_journal_slots VALUES(?,?)`, p.slot, p.id); e != nil {
+				return nil, ErrLogicalJournal
+			}
+		}
+	}
+	var records, slots, links int
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM main.logical_journal_outbox`).Scan(&records); err != nil {
+		return nil, err
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM main.logical_journal_slots`).Scan(&slots); err != nil {
+		return nil, err
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM main.logical_journal_slots s JOIN main.logical_journal_outbox o ON o.id=s.id`).Scan(&links); err != nil || records != slots || slots != links || records > maxEvents {
+		return nil, ErrLogicalJournal
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
@@ -111,10 +163,18 @@ func (j *LogicalJournal) Enqueue(ctx context.Context, o OutgoingLogical) (string
 		if !bytes.Equal(old, raw) {
 			return "", ErrLogicalJournal
 		}
+		var reserved string
+		if e := tx.QueryRowContext(ctx, `SELECT id FROM main.logical_journal_slots WHERE slot=?`, revisionSlot(p.Revision)).Scan(&reserved); e != nil || reserved != id {
+			return "", ErrLogicalJournal
+		}
 		return id, tx.Commit()
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", err
+	}
+	var other string
+	if e := tx.QueryRowContext(ctx, `SELECT id FROM main.logical_journal_slots WHERE slot=?`, revisionSlot(p.Revision)).Scan(&other); e == nil || !errors.Is(e, sql.ErrNoRows) {
+		return "", ErrLogicalJournal
 	}
 	var n int
 	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM main.logical_journal_outbox`).Scan(&n); err != nil || n >= maxEvents {
@@ -122,6 +182,9 @@ func (j *LogicalJournal) Enqueue(ctx context.Context, o OutgoingLogical) (string
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO main.logical_journal_outbox(id,outgoing) VALUES(?,?)`, id, raw); err != nil {
 		return "", err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO main.logical_journal_slots VALUES(?,?)`, revisionSlot(p.Revision), id); err != nil {
+		return "", ErrLogicalJournal
 	}
 	return id, tx.Commit()
 }
@@ -309,4 +372,49 @@ func (j *LogicalJournal) Inbox(ctx context.Context, id string) (InboxArtifact, e
 		return InboxArtifact{}, ErrLogicalJournal
 	}
 	return InboxArtifact{d, b, w}, nil
+}
+
+func revisionSlot(r Revision) string {
+	raw, _ := json.Marshal([]any{r.Workspace, r.Actor, r.Key.Dataset, r.Key.ID, r.Seq})
+	return fingerprint(raw)
+}
+
+// FindCapture returns the original exact sealed publication for a previously
+// reserved local actor/record/sequence. A changed draft on the same slot is
+// rejected; a retry never re-encrypts the logical revision or creates a fork.
+func (j *LogicalJournal) FindCapture(ctx context.Context, draft Revision) (*PendingLogical, error) {
+	if j == nil || draft.Workspace != j.workspace || draft.Actor != j.actor || draft.BlobSHA != "" || draft.Deleted || !keyValid(draft.Key) || draft.Seq == 0 {
+		return nil, ErrLogicalJournal
+	}
+	var id string
+	var raw []byte
+	e := j.db.QueryRowContext(ctx, `SELECT o.id,o.outgoing FROM main.logical_journal_slots s JOIN main.logical_journal_outbox o ON o.id=s.id WHERE s.slot=?`, revisionSlot(draft)).Scan(&id, &raw)
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if e != nil || len(raw) > 256<<10 {
+		return nil, ErrLogicalJournal
+	}
+	var o OutgoingLogical
+	if json.Unmarshal(raw, &o) != nil {
+		return nil, ErrLogicalJournal
+	}
+	p, e := ValidateOutgoingLogical(o, j.graph, j.workspace, j.actor)
+	if e != nil || p.RevisionID != id {
+		return nil, ErrLogicalJournal
+	}
+	r := p.Revision
+	r.BlobSHA = ""
+	if len(r.Parents) == 0 {
+		r.Parents = nil
+	}
+	if len(draft.Parents) == 0 {
+		draft.Parents = nil
+	}
+	a, _ := json.Marshal(r)
+	b, _ := json.Marshal(draft)
+	if !bytes.Equal(a, b) {
+		return nil, ErrLogicalJournal
+	}
+	return &PendingLogical{id, o}, nil
 }
