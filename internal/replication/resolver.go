@@ -60,7 +60,7 @@ type PermitDirectory interface {
 type Trust struct {
 	Workspace, Graph, Node, RecoveryFingerprint string
 	Epoch                                       uint64
-	GrantPin, ReceiptPin                        *ecdsa.PublicKey
+	GrantPin, ReceiptPin, RemotePin             *ecdsa.PublicKey
 	Recovery                                    hpke.PrivateKey
 }
 type ProvisionedResolver struct {
@@ -151,7 +151,7 @@ func (r *ProvisionedResolver) ResolveCapture(ctx context.Context, key replica.Ke
 	p := signed.Permit
 	return CaptureGrant{Workspace: p.Workspace, Node: p.Node, Key: p.Key, Local: p.Local}, nil
 }
-func (r *ProvisionedResolver) ResolveApply(ctx context.Context, d replica.LogicalDelivery) (ApplyGrant, error) {
+func (r *ProvisionedResolver) ResolveApply(ctx context.Context, d replica.LogicalDelivery, remote []byte) (ApplyGrant, error) {
 	if r == nil || r.Directory == nil || !replica.Digest(d.RevisionID) {
 		return ApplyGrant{}, ErrDenied
 	}
@@ -161,6 +161,9 @@ func (r *ProvisionedResolver) ResolveApply(ctx context.Context, d replica.Logica
 	}
 	p := signed.Permit
 	t := r.Trust
+	if r.verifyRemoteApply(remote, p) != nil {
+		return ApplyGrant{}, ErrDenied
+	}
 	if p.RevisionID != d.RevisionID || p.ReceiptSHA256 != receiptFingerprint(d) || p.SourceNode != d.Revision.Actor || p.Key != d.Revision.Key || t.Recovery == nil || t.Recovery.KEM().ID() != hpke.MLKEM768X25519().ID() || replica.Fingerprint(t.Recovery.PublicKey().Bytes()) != t.RecoveryFingerprint {
 		return ApplyGrant{}, ErrDenied
 	}
@@ -260,15 +263,16 @@ func protectedFile(path string, max int64) ([]byte, error) {
 // core bootstrap does not create or discover these paths automatically. A
 // future Gate-first signed provisioning flow installs them after join approval.
 type TrustFile struct {
-	Workspace           string `json:"workspace"`
-	Graph               string `json:"graph"`
-	Node                string `json:"node"`
-	RecoveryFingerprint string `json:"recoveryFingerprint"`
-	Epoch               uint64 `json:"epoch"`
-	GrantPublicPath     string `json:"grantPublicPath"`
-	ReceiptPublicPath   string `json:"receiptPublicPath"`
-	RecoveryPrivatePath string `json:"recoveryPrivatePath"`
-	PermitDirectory     string `json:"permitDirectory"`
+	Workspace             string `json:"workspace"`
+	Graph                 string `json:"graph"`
+	Node                  string `json:"node"`
+	RecoveryFingerprint   string `json:"recoveryFingerprint"`
+	Epoch                 uint64 `json:"epoch"`
+	GrantPublicPath       string `json:"grantPublicPath"`
+	ReceiptPublicPath     string `json:"receiptPublicPath"`
+	RemoteApplyPublicPath string `json:"remoteApplyPublicPath,omitempty"`
+	RecoveryPrivatePath   string `json:"recoveryPrivatePath"`
+	PermitDirectory       string `json:"permitDirectory"`
 }
 
 func LoadProvisionedResolver(path string) (*ProvisionedResolver, error) {
@@ -316,6 +320,13 @@ func LoadProvisionedResolver(path string) (*ProvisionedResolver, error) {
 	if err != nil || gp.X.Cmp(rp.X) == 0 && gp.Y.Cmp(rp.Y) == 0 {
 		return nil, ErrDenied
 	}
+	var remotePin *ecdsa.PublicKey
+	if f.RemoteApplyPublicPath != "" {
+		remotePin, err = loadPin(f.RemoteApplyPublicPath)
+		if err != nil || samePin(remotePin, gp) || samePin(remotePin, rp) {
+			return nil, ErrDenied
+		}
+	}
 	b, err := protectedFile(f.RecoveryPrivatePath, 4096)
 	if err != nil {
 		return nil, err
@@ -346,5 +357,5 @@ func LoadProvisionedResolver(path string) (*ProvisionedResolver, error) {
 		}
 		return nil
 	}
-	return &ProvisionedResolver{checkTrust: checkTrust, Trust: Trust{Workspace: f.Workspace, Graph: f.Graph, Node: f.Node, RecoveryFingerprint: f.RecoveryFingerprint, Epoch: f.Epoch, GrantPin: gp, ReceiptPin: rp, Recovery: private}, Directory: dir}, nil
+	return &ProvisionedResolver{checkTrust: checkTrust, Trust: Trust{Workspace: f.Workspace, Graph: f.Graph, Node: f.Node, RecoveryFingerprint: f.RecoveryFingerprint, Epoch: f.Epoch, GrantPin: gp, ReceiptPin: rp, RemotePin: remotePin, Recovery: private}, Directory: dir}, nil
 }

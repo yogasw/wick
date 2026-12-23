@@ -70,3 +70,27 @@ runtime support, portable connector configuration/account adapters (including
 OAuth refresh fencing), and provider R2 end-to-end tests are also separate
 required gates. No live source database or provider bucket was used for the
 synthetic tests.
+
+## Remote current-head attestation (independent of local owner grant)
+
+For a reviewed connected profile, explicitly provision
+`remoteApplyPublicPath` alongside the local grant and delivery receipt pins.
+It must be a third distinct P-256 public DER key, protected by the same
+file/epoch checks. Core then requires the `remotePermit` field on the apply
+request and checks the signed exact source, recipient, grant epoch, record,
+revision, and delivery receipt plus a commitment to the **local** grant's
+mapping/CAS. The remote authority sees only the commitment, never the
+plaintext connector label, owner UUID, local row UUID, or expected setting.
+The commitment is SHA-256 of `wick/local-replica-expectation/v1\0` and the
+canonical Go JSON object (local, expectedLabel, previousRevision, expectedUI
+in that order). The private approved mapping authority must independently
+derive/approve the commitment, never accept a caller's arbitrary digest.
+The remote signature domain is `wick/remote-replica-apply/v1\0`. The
+remote and local authorities both have to authorize; the receipt signer
+alone is not sufficient. Each proof expires within 30 seconds. A remote-only
+revocation may leave an already-issued proof usable until expiry; local
+revocation immediately invalidates future checks. A live connected
+provisioner must install and enforce remote trust; missing remote pin is
+supported only by the explicit offline development profile. The machine
+transport, private mapping implementation, and automatic trust setup remain
+development gates; do not activate join on the basis of this verifier alone.

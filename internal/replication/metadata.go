@@ -60,7 +60,7 @@ type ApplyGrant struct {
 // called inside the core CAS boundary and must not perform network I/O.
 type Resolver interface {
 	ResolveCapture(context.Context, replica.Key) (CaptureGrant, error)
-	ResolveApply(context.Context, replica.LogicalDelivery) (ApplyGrant, error)
+	ResolveApply(context.Context, replica.LogicalDelivery, []byte) (ApplyGrant, error)
 }
 
 // MetadataService is installed only by reviewed core provisioning. Missing
@@ -163,7 +163,7 @@ func (s *MetadataService) Apply(ctx context.Context, req replica.ApplyRequest) (
 	if !replica.MetadataKey(d.Revision.Key) {
 		return replica.ApplyResult{}, ErrDenied
 	}
-	g, err := s.Resolve.ResolveApply(ctx, d)
+	g, err := s.Resolve.ResolveApply(ctx, d, req.RemotePermit)
 	if err != nil {
 		return replica.ApplyResult{}, ErrDenied
 	}
@@ -180,7 +180,7 @@ func (s *MetadataService) Apply(ctx context.Context, req replica.ApplyRequest) (
 	// Resolve immediately before mutation and at each trusted CAS check. The
 	// grant must remain byte-for-byte equivalent, unexpired and not revoked.
 	check := func(c context.Context) error {
-		again, e := s.Resolve.ResolveApply(c, d)
+		again, e := s.Resolve.ResolveApply(c, d, req.RemotePermit)
 		if e != nil || !s.valid(again, d) || !sameGrant(g, again) {
 			return ErrDenied
 		}

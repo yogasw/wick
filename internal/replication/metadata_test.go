@@ -147,6 +147,22 @@ func TestProvisionedCoreTwoDatabaseCaptureEncryptedApply(t *testing.T) {
 	workspace, graph := "lab", strings.Repeat("a", 64)
 	sr, sd := trustFixture(t, workspace, graph, "kilo", grant, receipt, sk)
 	tr, td := trustFixture(t, workspace, graph, "termux", grant, receipt, rk)
+	remoteKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	trustPath := filepath.Join(td, "trust.json")
+	rawTrust, err := os.ReadFile(trustPath)
+	require.NoError(t, err)
+	var remoteTrust TrustFile
+	require.NoError(t, json.Unmarshal(rawTrust, &remoteTrust))
+	remoteTrust.RemoteApplyPublicPath = filepath.Join(td, "remote.der")
+	remoteDER, err := x509.MarshalPKIXPublicKey(&remoteKey.PublicKey)
+	require.NoError(t, err)
+	writePrivate(t, remoteTrust.RemoteApplyPublicPath, remoteDER)
+	rawTrust, err = json.Marshal(remoteTrust)
+	require.NoError(t, err)
+	writePrivate(t, trustPath, rawTrust)
+	tr, err = LoadProvisionedResolver(trustPath)
+	require.NoError(t, err)
 	ss := &MetadataService{Connectors: source, Configs: sourceCfg, Resolve: sr}
 	ts := &MetadataService{Connectors: target, Configs: targetCfg, Resolve: tr}
 	require.NoError(t, targetCfg.PrepareReplicaUI(ctx, func(context.Context) error { return nil }))
@@ -186,6 +202,34 @@ func TestProvisionedCoreTwoDatabaseCaptureEncryptedApply(t *testing.T) {
 		t.Fatal("receipt key used as grant signer accepted")
 	}
 	writePermit(t, td, signPermit(t, grant, permit))
+	if _, err = ts.Apply(ctx, req); err == nil {
+		t.Fatal("missing remote current-head authorization accepted")
+	}
+	remote := RemoteApplyPermit{Action: "apply", Workspace: workspace, Graph: graph, Node: "termux", RecipientFingerprint: permit.RecipientFingerprint, Epoch: permit.Epoch, Key: stable, SourceNode: "kilo", RevisionID: d.RevisionID, ReceiptSHA256: permit.ReceiptSHA256, MappingDigest: MappingCommitment(permit), IssuedAt: now.Add(-time.Second).UnixMilli(), ExpiresAt: now.Add(25 * time.Second).UnixMilli()}
+	signRemote := func(p RemoteApplyPermit, key *ecdsa.PrivateKey) []byte {
+		body, e := json.Marshal(p)
+		require.NoError(t, e)
+		raw, e := json.Marshal(SignedRemoteApplyPermit{Permit: p, Signature: signBytes(t, key, append([]byte(remoteApplyDomain), body...))})
+		require.NoError(t, e)
+		return raw
+	}
+	req.RemotePermit = signRemote(remote, grant)
+	if _, err = ts.Apply(ctx, req); err == nil {
+		t.Fatal("local grant signer used as remote head authority")
+	}
+	wrongMapping := remote
+	wrongMapping.MappingDigest = strings.Repeat("f", 64)
+	req.RemotePermit = signRemote(wrongMapping, remoteKey)
+	if _, err = ts.Apply(ctx, req); err == nil {
+		t.Fatal("mismatched private CAS commitment accepted")
+	}
+	expiredRemote := remote
+	expiredRemote.ExpiresAt = now.Add(-time.Millisecond).UnixMilli()
+	req.RemotePermit = signRemote(expiredRemote, remoteKey)
+	if _, err = ts.Apply(ctx, req); err == nil {
+		t.Fatal("expired remote head permit accepted")
+	}
+	req.RemotePermit = signRemote(remote, remoteKey)
 	tampered := req
 	tampered.Content = append([]byte(nil), req.Content...)
 	tampered.Content[0] ^= 1
@@ -212,7 +256,6 @@ func TestProvisionedCoreTwoDatabaseCaptureEncryptedApply(t *testing.T) {
 	require.Equal(t, "Subsequent local label", row.Label)
 	// Removing or rotating local trust must invalidate cached credentials
 	// even if the signed permit is still within its time window.
-	trustPath := filepath.Join(td, "trust.json")
 	originalTrust, err := os.ReadFile(trustPath)
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(trustPath))

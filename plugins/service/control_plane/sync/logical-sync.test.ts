@@ -36,3 +36,34 @@ test('Gate machine route is opt-in, exact origin only, rate-limited and proof-bo
  assert.equal((await gate.fetch(pub(),{...env,GATE_LOGICAL_SYNC_INGRESS_ENABLED:undefined},{} as any)).status,404);assert.equal((await gate.fetch(request('publish','kilo',sha(a.raw),pubBody,owner),env,{} as any)).status,404);assert.equal((await gate.fetch(request('publish','kilo',sha(a.raw),pubBody,machine,{origin:owner}),env,{} as any)).status,403);assert.equal(rate,0);
  const first=await gate.fetch(pub(),env,{} as any);assert.equal(first.status,200);assert.equal((await first.json() as any).receipts.length,2);const p=await gate.fetch(request('pull','termux','0'),env,{} as any);assert.equal(p.status,200);assert.equal((await p.json() as any).delivery.recipient.node,'termux');const d=await gate.fetch(request('download','termux','1'),env,{} as any);assert.deepEqual(await d.json(),{content:Buffer.from(a.body).toString('base64url'),envelope:Buffer.from(a.wraps[1]).toString('base64url')});assert.equal(rate,3);f.db.close();
 });
+
+test('private exact apply permits require sole committed global head, independent mapping and current authorization',async()=>{
+ const {createApplyPermitIssuer,goJSON}=await import('./logical-apply-permit.ts');
+ const f=await fixture(),a=publication('kilo',1,null,bytes(1),[bytes(4),bytes(7)]),b=publication('termux',1,null,bytes(10),[bytes(13),bytes(16)]);let api=f.api;
+ const signing=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+ let expectation=sha('private-mapping-fixture');
+ let move:()=>Promise<unknown>=async()=>{};
+ const msg=(x:string)=>new TextEncoder().encode('wick/remote-replica-apply/v1\0'+x);
+ const issuer=createApplyPermitIssuer({workspace,graph:graphId,currentApply:(...args)=>api.currentApply(...args),expectation:async()=>expectation,sign:async canonical=>{const s=Buffer.from(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},signing.privateKey,msg(canonical))).toString('base64url');await move();return s;},verify:async(c,s)=>crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},signing.publicKey,Buffer.from(s,'base64url'),msg(c))});
+ await assert.rejects(issuer.issue(workspace,'termux',1));await send(api,a);
+ const p=await issuer.issue(workspace,'termux',1);assert.equal(p.permit.node,'termux');assert.equal(p.permit.sourceNode,'kilo');assert.equal(p.permit.revisionId,a.p.revisionId);
+ assert.equal(p.permit.receiptSHA256,sha(goJSON((await pull(api,'termux',0))!.receipt)));
+ assert.equal(p.permit.expiresAt-p.permit.issuedAt,30_000);assert.equal(p.permit.mappingDigest,expectation);assert.equal(Object.hasOwn(p.permit,'local'),false);assert.equal(Object.hasOwn(p.permit,'expectedLabel'),false);
+ assert.equal(await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},signing.publicKey,Buffer.from(p.signature,'base64url'),msg(goJSON(p.permit))),true);
+ await assert.rejects(issuer.issue('different','termux',1));await assert.rejects(issuer.issue(workspace,'stranger',1));
+ // A lost storage acknowledgement is a reservation only. It cannot make
+ // the committed head disappear or permit its uncommitted successor.
+ f.lose();await assert.rejects(send(api,b));assert.equal((await issuer.issue(workspace,'termux',1)).permit.revisionId,a.p.revisionId);
+ // Simulate an upgrade on a persisted graph with no head index.
+ f.d.store.remove('logical:heads:'+JSON.stringify([key.dataset,key.id]));api=f.restart();
+ assert.equal((await issuer.issue(workspace,'termux',1)).permit.revisionId,a.p.revisionId);
+ // Commit a concurrent head while the signer awaits: signed but never returned.
+ move=()=>send(api,b);await assert.rejects(issuer.issue(workspace,'termux',1));move=async()=>{};
+ assert.equal(await api.currentApply(workspace,'termux',1),null);assert.equal(await api.currentApply(workspace,'termux',2),null);
+ const resolution=publication('kilo',2,[a.p.revisionId,b.p.revisionId],bytes(20),[bytes(23),bytes(26)]);await send(api,resolution);
+ assert.equal((await issuer.issue(workspace,'termux',3)).permit.revisionId,resolution.p.revisionId);await assert.rejects(issuer.issue(workspace,'termux',1));
+ move=async()=>{expectation=sha('local changed');};await assert.rejects(issuer.issue(workspace,'termux',3));move=async()=>{};
+ f.setActive(false);await assert.rejects(issuer.issue(workspace,'termux',3));f.setActive(true);
+ const tomb=publication('termux',2,[resolution.p.revisionId],new Uint8Array(),[new Uint8Array(),new Uint8Array()],true);await send(api,tomb);await assert.rejects(issuer.issue(workspace,'termux',4));await assert.rejects(issuer.issue(workspace,'termux',3));
+ api.revoke('termux');await assert.rejects(issuer.issue(workspace,'termux',3));f.db.close();
+});

@@ -1,5 +1,7 @@
 package replica
 
+import "encoding/json"
+
 // CaptureRequest identifies an owner-mapped stable logical record only. The
 // core resolves local identity, owner, kind and current policy. No DB path,
 // SQL, local credentials, or arbitrary setting keys are accepted from plugin.
@@ -19,6 +21,9 @@ type ApplyRequest struct {
 	Delivery LogicalDelivery `json:"delivery"`
 	Content  []byte          `json:"content"`
 	Envelope []byte          `json:"envelope"`
+	// Optional only for the local-only development trust profile. Remote
+	// provisioned trust requires an independent signed current-head assertion.
+	RemotePermit json.RawMessage `json:"remotePermit,omitempty"`
 }
 type ApplyResult struct {
 	RevisionID string `json:"revisionId"`

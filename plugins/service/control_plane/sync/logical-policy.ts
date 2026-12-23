@@ -44,8 +44,15 @@ export function createLogicalPolicy(d:LogicalPolicyDeps){
  }
  async function authorize(p:LogicalPublication,r:Recipient,operation:'publish'|'read'){
   try{
-   if(!['publish','read'].includes(operation)||p.graphId!==d.graphId||p.revision.workspace!==d.workspace||!id.test(p.revision.actor)||!id.test(r.node)||!hash.test(r.recoveryFingerprint))return false;const key=canonKey(p.revision.key as LogicalRecordKey),actor=p.revision.actor,k=ruleKey(actor,r.node,key),rule=d.store.get<Rule>(k);if(!rule||rule.actor!==actor||rule.recipient!==r.node||rule.recoveryFingerprint!==r.recoveryFingerprint||rule.epoch!==p.revision.epoch||r.grantEpoch!==rule.epoch||!d.store.get(grantKey(rule.ticketHash))||await d.live(d.workspace,actor)!==true||await d.live(d.workspace,r.node)!==true)return false;
-   return d.store.atomic(tx=>active(tx,actor,r.node)&&eq(rule,tx.get(k))&&!!tx.get(grantKey(rule.ticketHash)));
+   if(!['publish','read'].includes(operation)||p.graphId!==d.graphId||p.revision.workspace!==d.workspace||!id.test(p.revision.actor)||!id.test(r.node)||!hash.test(r.recoveryFingerprint))return false;const key=canonKey(p.revision.key as LogicalRecordKey),actor=p.revision.actor,k=ruleKey(actor,r.node,key),rule=d.store.get<Rule>(k);if(!rule||rule.actor!==actor||rule.recipient!==r.node||rule.recoveryFingerprint!==r.recoveryFingerprint||rule.epoch!==p.revision.epoch||r.grantEpoch!==rule.epoch)return false;
+   const grant=d.store.get<LogicalJoinGrant>(grantKey(rule.ticketHash));if(!grant)return false;
+   // All members of the approved pair must see the same causal history.
+   // A malicious enrolled writer may not hide a competing head by omitting
+   // the other recipient, or change a recipient fingerprint/epoch.
+   const members=[{node:grant.decision.sourceNode,recoveryFingerprint:grant.sourceRecoveryFingerprint,grantEpoch:grant.epoch},{node:grant.recipient.nodeId,recoveryFingerprint:grant.recipient.recoveryFingerprint,grantEpoch:grant.epoch}];
+   if(!Array.isArray(p.recipients)||p.recipients.length!==members.length||!members.some(m=>m.node===actor)||!p.recipients.some(x=>eq(x,r)))return false;
+   for(const m of members){const target=p.recipients.find(x=>x.node===m.node);if(!target||target.recoveryFingerprint!==m.recoveryFingerprint||target.grantEpoch!==m.grantEpoch||await d.live(d.workspace,m.node)!==true)return false;}
+   return d.store.atomic(tx=>members.every(m=>active(tx,actor,m.node))&&eq(rule,tx.get(k))&&eq(grant,tx.get(grantKey(rule.ticketHash))));
   }catch{return false;}
  }
  function revokeNode(workspace:string,node:string){if(workspace!==d.workspace||!id.test(node))throw deny();d.store.atomic(tx=>tx.put(revokeKey(node),true));return {workspace,node,revoked:true};}

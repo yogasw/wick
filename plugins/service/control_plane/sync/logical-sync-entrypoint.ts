@@ -22,6 +22,7 @@ export class LogicalSyncRegistry extends DurableObject<Env>{
  pull(...a:Parameters<ReturnType<typeof createLogicalSync>['pull']>){return this.#sync.pull(...a);}
  download(...a:Parameters<ReturnType<typeof createLogicalSync>['download']>){return this.#sync.download(...a);}
  authorizeLease(...a:Parameters<ReturnType<typeof createLogicalSync>['authorizeLease']>){return this.#sync.authorizeLease(...a);}
+ currentApply(...a:Parameters<ReturnType<typeof createLogicalSync>['currentApply']>){return this.#sync.currentApply(...a);}
  revoke(node:string){return this.#sync.revoke(node);}
 }
 function registry(env:Env){graph(env);if(!env.LOGICAL_SYNC)throw Error('logical_sync_unconfigured');return env.LOGICAL_SYNC.getByName(env.WORKSPACE_ID);}
@@ -31,3 +32,6 @@ export class LogicalDelivery extends WorkerEntrypoint<Env>{publish(...a:Paramete
 export class LogicalLeaseVerifier extends WorkerEntrypoint<Env>{authorizeLease(...a:Parameters<LogicalSyncRegistry['authorizeLease']>){return registry(this.env).authorizeLease(...a);}}
 // Trusted private revocation fanout, never Gate browser or machine ingress.
 export class LogicalRevoker extends WorkerEntrypoint<Env>{async revokeNode(workspace:string,node:string){if(workspace!==this.env.WORKSPACE_ID)throw Error("logical_revoke_denied");await registry(this.env).revoke(node);const result=await this.env.LOGICAL_POLICY_REVOKER!.revokeNode(workspace,node);if(result?.workspace!==workspace||result?.node!==node||result?.revoked!==true)throw Error("logical_policy_revocation_pending");return {workspace,node,revoked:true};}}
+
+// Private local-permit issuer only. No publish/download or public HTTP capability.
+export class LogicalApplyEvidence extends WorkerEntrypoint<Env>{currentApply(...a:Parameters<LogicalSyncRegistry['currentApply']>){return registry(this.env).currentApply(...a);}}

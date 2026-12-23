@@ -122,3 +122,33 @@ slot, preventing a regenerated ciphertext fork after a crash. See
 `internal/replication/README.md` for the opt-in core policy/permit contract.
 The automatic Gate-first trust/permit provisioner and live supervisor wiring
 are still required; keep the production flag disabled.
+
+### Current-head authorization and private apply proofs
+
+Every admitted publication must include the exact approved recipient pair,
+including self; omitting the other device or changing any recovery fingerprint
+or epoch is denied. The delivery coordinator maintains a committed-only
+global head index per stable record, rebuilding bounded legacy rows when
+needed. Partial uploads/reservations do not become heads; conflicting,
+superseded, revoked or deleted heads cannot receive a current-head proof.
+
+Only the private `LogicalRemoteApplyPermitIssuer` named entrypoint can request
+exact receipt/current-head evidence from `LogicalApplyEvidence`; no machine
+or owner HTTP route is added. Bind its separate
+`LOGICAL_REMOTE_APPLY_SIGNING_JWK`, public receipt pin
+`LOGICAL_RECEIPT_PUBLIC_JWK`, `LOGICAL_APPLY_EVIDENCE`, and an independently
+trusted `LOGICAL_LOCAL_MAPPING` commitment authority. The latter sees only
+approved commitments, not plaintext local CAS values. Recheck the mapping
+and committed head/revocation after async signing before returning the
+30-second exact signature. The core verifies this third distinct pinned
+signature against the receipt and independently signed local grant. Existing
+offline local-only fixtures are not connected-profile authorization.
+
+Local Workerd smoke uses real SQLite D/O and private remote signer, denies
+conflict/revocation, and can emit a synthetic public-key interop fixture:
+`WICK_REMOTE_PERMIT_VECTOR=/tmp/vector.json WORKERD_BIN=... node sync/logical-runtime-smoke.ts`;
+then from the repository root
+`WICK_REMOTE_PERMIT_VECTOR=/tmp/vector.json go test -run TestWorkerdRemotePermitInterop ./internal/replication`.
+This tests the exact Workerd signature and private mapping digest against Go.
+Connected trust installation, real local mapping/grant issuer and native
+runtime delivery of assertions still must be wired before production.

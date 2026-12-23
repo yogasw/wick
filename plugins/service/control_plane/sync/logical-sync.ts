@@ -33,6 +33,7 @@ type Lease={manifestSHA256:string,actor:string,recipient:Recipient,blob:Blob,ope
 const eventKey=(r:string)=>'logical:event:'+r;
 const actorKey=(r:Revision)=>'logical:actor:'+JSON.stringify([r.key.dataset,r.key.id,r.actor,r.seq]);
 const cursorKey=(r:string)=>'logical:cursor:'+r;
+const headsKey=(r:Revision)=>'logical:heads:'+JSON.stringify([r.key.dataset,r.key.id]);
 const inboxKey=(r:string,c:number)=>'logical:inbox:'+r+':'+String(c).padStart(12,'0');
 const leaseKey=(l:string)=>'logical:lease:'+l;
 const disabledKey=(node:string)=>'logical:revoked:'+node;
@@ -70,6 +71,23 @@ export function createLogicalSync(d:LogicalDeps){
  // revocation is acknowledged. Not exposed to Gate browser or device RPC.
  function revoke(node:string){if(!identifier(node))throw deny();d.store.atomic(tx=>tx.put(disabledKey(node),true));}
  function ancestry(tx:Store,roots:string[],target:string){const todo=[...roots],seen=new Set<string>();while(todo.length){const i=todo.pop()!;if(i===target)return true;if(seen.has(i))continue;seen.add(i);const row=tx.get<RecordRow>(eventKey(i));if(!row?.deliveries)throw deny();todo.push(...(row.publication.revision.parents??[]));}return false;}
+ // Store only committed global causal heads, not a recipient's local inbox
+ // view. Historical committed rows from pre-index versions are reconstructed
+ // once per stable record within the bounded transaction. Reservations,
+ // partial R2 uploads and lost signatures cannot change the head.
+ function heads(tx:Store,r:Revision):string[]{
+  const k=headsKey(r),stored=tx.get<string[]>(k);
+  if(stored!==undefined){if(!Array.isArray(stored)||stored.length>maxEvents||!stored.every(digest)||new Set(stored).size!==stored.length)throw deny();return stored;}
+  const all=tx.list<RecordRow>('logical:event:',maxEvents+1);if(all.length>maxEvents)throw deny();
+  const current=new Set<string>(),parents=new Set<string>();
+  for(const [,row] of all){if(!row.deliveries||!eq(row.publication.revision.key,r.key))continue;current.add(row.publication.revisionId);for(const p of row.publication.revision.parents??[])parents.add(p);}
+  const result=[...current].filter(x=>!parents.has(x)).sort();tx.put(k,result);return result;
+ }
+ function isSoleHead(tx:Store,e:Delivery){
+  active(tx,e.publication,e.recipient);
+  const row=tx.get<RecordRow>(eventKey(e.publication.revisionId)),h=heads(tx,e.publication.revision);
+  return !e.publication.revision.deleted&&h.length===1&&h[0]===e.publication.revisionId&&!!row?.deliveries?.some(x=>eq(x,e));
+ }
  function reserve(p:LogicalPublication,m:string){return d.store.atomic(tx=>{
   p.recipients.forEach(r=>active(tx,p,r));const prior=tx.get<RecordRow>(eventKey(p.revisionId));if(prior){if(prior.manifestSHA256!==m||!eq(prior.publication,p))throw deny();return prior.deliveries??null;}
   const r=p.revision,seq=tx.get<string>(actorKey(r));if(seq&&seq!==p.revisionId)throw deny();if((tx.get<number>('logical:count')??0)>=maxEvents)throw deny();
@@ -90,9 +108,21 @@ export function createLogicalSync(d:LogicalDeps){
   const candidate=d.store.atomic(tx=>p.recipients.map(r=>{active(tx,p,r);return (tx.get<number>(cursorKey(r.node))??0)+1}));
   const result:Delivery[]=[];for(let i=0;i<p.recipients.length;i++){const r=p.recipients[i];await authorized(p,r,'publish');const receiptBody=JSON.stringify(['wick-logical-delivery-v1',m,p.revisionId,p.graphId,p.revision.workspace,p.revision.actor,r.node,r.recoveryFingerprint,r.grantEpoch,r.envelopeSHA256,p.revision.blob_sha,p.cipherBytes,r.envelopeBytes,candidate[i]]);const signature=await d.sign(receiptBody);if(typeof signature!=='string'||signature.length>1024||!signature||await d.verifySignature(receiptBody,signature)!==true)throw deny();result.push({cursor:candidate[i],publication:p,recipient:r,receipt:{body:receiptBody,signature}});}
   for(const r of p.recipients)await authorized(p,r,'publish');
-  return d.store.atomic(tx=>{const row=tx.get<RecordRow>(eventKey(p.revisionId));if(!row||row.manifestSHA256!==m)throw deny();for(const r of p.recipients)active(tx,p,r);if(row.deliveries)return row.deliveries;for(const e of result){if(!validCursor(e.cursor)||(tx.get<number>(cursorKey(e.recipient.node))??0)+1!==e.cursor)throw deny();}for(const e of result){tx.put(cursorKey(e.recipient.node),e.cursor);tx.put(inboxKey(e.recipient.node,e.cursor),e);}tx.put(eventKey(p.revisionId),{...row,deliveries:result});return result;});
+  return d.store.atomic(tx=>{const row=tx.get<RecordRow>(eventKey(p.revisionId));if(!row||row.manifestSHA256!==m)throw deny();for(const r of p.recipients)active(tx,p,r);if(row.deliveries)return row.deliveries;for(const e of result){if(!validCursor(e.cursor)||(tx.get<number>(cursorKey(e.recipient.node))??0)+1!==e.cursor)throw deny();}const h=heads(tx,p.revision);const next=[...h.filter(x=>!(p.revision.parents??[]).includes(x)),p.revisionId].sort();if(next.length>maxEvents)throw deny();tx.put(headsKey(p.revision),next);for(const e of result){tx.put(cursorKey(e.recipient.node),e.cursor);tx.put(inboxKey(e.recipient.node,e.cursor),e);}tx.put(eventKey(p.revisionId),{...row,deliveries:result});return result;});
  }
  async function pull(actor:string,after:number,credential:unknown):Promise<DeliveryView|null>{if(!validCursor(after))throw deny();await auth(actor,'logical_pull',String(after),credential);const e=d.store.get<Delivery>(inboxKey(actor,after+1));if(!e){const last=d.store.get<number>(cursorKey(actor))??0;if(after!==last)throw deny();return null;}await authorized(e.publication,e.recipient,'read');const p=e.publication;return {cursor:e.cursor,graphId:p.graphId,revision:p.revision,revisionId:p.revisionId,manifestSHA256:await sha(enc.encode(JSON.stringify(p))),cipherBytes:p.cipherBytes,recipient:e.recipient,receipt:e.receipt};}
  async function download(actor:string,cursor:number,credential:unknown){if(!validCursor(cursor)||cursor===0)throw deny();await auth(actor,'logical_download',String(cursor),credential);const e=d.store.get<Delivery>(inboxKey(actor,cursor));if(!e||e.recipient.node!==actor)throw deny();const p=e.publication,r=e.recipient;await authorized(p,r,'read');if(p.revision.deleted)return {content:new Uint8Array(),envelope:new Uint8Array()};const m=await sha(enc.encode(JSON.stringify(p)));const read=async(b:Blob)=>{const l=await makeLease(p,m,r,b,'read',actor);try{const data=await d.readBlob(b,l);if(!(data instanceof Uint8Array)||data.length!==b.bytes||await sha(data)!==b.sha256)throw deny();await authorizeLease(l,b,'read',p.revisionId);return data;}finally{d.store.remove(leaseKey(l));}};const [c,w]=await Promise.all([read(content(p)),read(envelope(p,r))]);await authorized(p,r,'read');return {content:c,envelope:w};}
- return {publish,pull,download,revoke,authorizeLease};
+ // Private permit authority only. This is neither an owner-browser route nor
+ // a machine endpoint. It never accepts a plugin's assertion of causality.
+ async function currentApply(workspace:string,node:string,cursor:number):Promise<DeliveryView|null>{
+  if(workspace!==d.workspace||!identifier(node)||!validCursor(cursor)||cursor===0)throw deny();
+  const e=d.store.get<Delivery>(inboxKey(node,cursor));if(!e||e.recipient.node!==node)throw deny();
+  const p=e.publication;await authorized(p,e.recipient,'read');
+  if(!d.store.atomic(tx=>isSoleHead(tx,e)))return null;
+  if(await d.verifySignature(e.receipt.body,e.receipt.signature)!==true)throw deny();
+  const m=await sha(enc.encode(JSON.stringify(p)));
+  await authorized(p,e.recipient,'read');
+  return d.store.atomic(tx=>isSoleHead(tx,e)?{cursor:e.cursor,graphId:p.graphId,revision:p.revision,revisionId:p.revisionId,manifestSHA256:m,cipherBytes:p.cipherBytes,recipient:e.recipient,receipt:e.receipt}:null);
+ }
+ return {publish,pull,download,revoke,authorizeLease,currentApply};
 }
