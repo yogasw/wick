@@ -515,3 +515,28 @@ Provider references: [multipart upload metadata](https://developers.cloudflare.c
 [Worker subdomain settings](https://developers.cloudflare.com/api/workers/legacy/scripts/subdomain/methods/create/),
 [cron update](https://developers.cloudflare.com/api/workers/scripts/schedules/methods/update/),
 [R2 object metadata listing](https://developers.cloudflare.com/api/r2/objects/methods/list/).
+
+### Compact deployment option: one additional Worker
+
+For smaller installations, use `tools/logical-compact-provider-plan.ts`.
+The three logical trust domains remain separate, but only *one* Worker is
+new. The compact logical authority exports the named Join, mapping, policy
+and delivery services and keeps four independent SQLite DO namespaces.
+It never receives an R2 binding or the content receipt/remote-apply keys.
+The existing private chunk signer is upgraded with dedicated logical signing
+entrypoints and distinct purpose keys (the narrow Join invitation key remains
+on the Join authority); the existing private ciphertext storage is upgraded
+with the exact graph-pinned logical storage entrypoint. Keep every original
+physical binding, key and DO namespace. Grant no generic signing RPC,
+no public route, and no preview URL. The Gate receives only the same narrow
+named RPC capabilities as in the larger graph. This intentionally shares
+a signer failure domain for physical and logical signatures in exchange for
+fewer Workers; named entrypoints and distinct keys/domains still prevent
+cross-purpose use by ordinary callers. The storage worker holds no signing
+key and the signer has no R2 binding.
+
+Run `WICK_COMPACT_LOGICAL_TEST=true node sync/logical-runtime-smoke.ts`
+for an actual Workerd combined authority/signer runtime test (synthetic
+identity/evidence/storage). Cloudflare provider deployment and real paired
+device Join are still separate gates. All Gate flags remain off until
+the reviewed graph and peer verification are ready.
