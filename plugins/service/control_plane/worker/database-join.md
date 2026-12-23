@@ -53,7 +53,7 @@ copying another device's vault keys. Settings need explicit syncable fields;
 operations remain disabled until deterministic conflict and two-way delta
 replay tests pass. The private authority must deny an unsupported strategy.
 
-See [logical merge pilot](../internal/logicalmerge/README.md) for the causal reconciliation semantics.
+See [logical merge pilot](../internal/logicalmerge/README.md) for the causal reconciliation semantics and detached durable SQLite ledger with narrow Wick metadata projection. Live application writes and credential transfer remain disabled.
 
 The current branch provides the registry contract and tests with an isolated
 private-authority fixture. The private authority, native recovery-private-key

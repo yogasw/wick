@@ -17,7 +17,7 @@ compare the current full sibling set. Signed resolution and actual application
 must use a transaction/CAS. Duplicate deliveries are idempotent, missing
 history fails atomically and future unseen edits may re-open a conflict.
 Tombstones remain in the ledger, preventing old replicas resurrecting deleted
-records. The bounded in-memory pilot has no history compaction or live storage.
+records. The bounded planner has no history compaction or live application writes.
 
 ## Required adapters and runtime gates
 
@@ -48,3 +48,48 @@ Synthetic tests model two pre-existing installations, union, bidirectional
 convergence, simultaneous edits, conflict resolution, delete/edit conflicts,
 replay/restart, unseen edits, tamper, actor fork/sequence gap, cross-record parent,
 revocation and invalid dataset exclusion. No real device or bucket is used.
+
+## Detached SQLite staging ledger
+
+`OpenDetachedLedger` accepts only a dedicated SQLite database containing
+the exact ledger tables (or a fresh empty database); an ordinary Wick
+application database is refused. `Apply` obtains the SQLite writer lock,
+re-authenticates persisted and incoming revisions, verifies the causal
+history and encrypted blob digest, and atomically commits new event rows
+and a detached head projection. A missing/denied blob, corrupted event,
+revoked authorization or conflicting actor sequence aborts the whole batch.
+`ApplyResolution` compares the complete current sibling set within that
+same transaction before adding the signed resolution. Replaying a batch
+does not duplicate rows. The resolver must independently authenticate and
+decrypt the exact recipient envelope; the ledger recomputes the canonical
+encrypted blob hash before staging its typed metadata. This ledger persists
+no credential ciphertext or private keys, only revision digests and
+reviewable staged metadata.
+
+The first read-only adapter `ProjectMetadata` reads the real Wick schema:
+`main.connectors(id,key,label)` using explicitly authorized stable workspace
+ID → exact local ID and exact connector kind mappings, and the one
+allowlisted `main.configs` row for the app-wide UI-only
+`config_groups_collapsed` boolean (owner empty, type bool, secret/locked/
+regenerate/required flags all false). It never reads connector descriptions,
+permission fields, runtime state, host paths, credential values, arbitrary
+settings or device identity. It refuses ambiguous stable/local mappings,
+case aliases, protected config rows, and unknown projection fields/datasets.
+
+The detached stage does not modify the source or destination Wick DB,
+activate a connector, or apply even the UI preference. Credential integration
+remains behind the existing portability package's exact field transfer and
+authenticated destination envelope; no raw config ciphertext copying.
+A real adapter must validate mappings and displayed values under current
+ACL/policy, obtain the local runtime's supported service APIs, guard local
+changes with a transaction/CAS, use durable outbox and receipt/replay
+integration, and prevent imported writes being recaptured as local events.
+
+The integration tests use two independent synthetic Wick-schema SQLite
+files and two detached ledgers, with real Ed25519 signatures and AES-GCM
+fixture blobs, explicit nonmatching local IDs, duplicate local IDs
+representing different records, conflict preservation, exact CAS resolution
+and bidirectional replay across database close/reopen. They also exercise
+rollback on a tampered blob, denial after authorization revocation,
+delete/edit conflicts, and poisoned forbidden config values. The fixture
+cipher is not the production PQ credential transfer protocol.
