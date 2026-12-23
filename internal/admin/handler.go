@@ -587,7 +587,7 @@ func (h *Handler) setAdminVariable(r *http.Request, key, value string) error {
 
 func (h *Handler) setVariable(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if key == configs.KeySSORequired || key == configs.KeyPasskeyEnabled || key == configs.KeyPasskeyReverifyHours || key == configs.KeyPasskeyRequired || key == configs.KeyPasskeyLogin || key == configs.KeyPasskeySensitiveRequired {
+	if key == configs.KeySSORequired || key == configs.KeyPasskeyEnabled || key == configs.KeyPasskeyReverifyHours || key == configs.KeyPasskeyRequired || key == configs.KeyPasskeyLogin || key == configs.KeyPasskeySensitiveRequired || key == configs.KeyPasskeyPeriodicReverify {
 		if err := http.NewCrossOriginProtection().Check(r); err != nil {
 			http.Error(w, "cross-site request refused", http.StatusForbidden)
 			return

@@ -99,7 +99,7 @@
  // The verify screen exists only to ask for a passkey, so open the prompt
  // right away; the button stays for a retry. A hidden tab cannot show the
  // prompt, so wait until it is visible.
- if (mode === "verify") {
+ if (mode === "verify" && !button.hasAttribute("data-explicit")) {
   const start = () => { if (document.visibilityState === "visible") { document.removeEventListener("visibilitychange", start); run(true); } };
   document.addEventListener("visibilitychange", start);
   start();

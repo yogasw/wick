@@ -12,7 +12,10 @@ import (
 	"github.com/yogasw/wick/internal/entity"
 )
 
-const sensitiveTTL = 5 * time.Minute
+const (
+	sensitiveTTL     = 5 * time.Minute
+	advancedGrantTTL = 24 * time.Hour
+)
 
 var pluginGate = regexp.MustCompile("^plugin:[a-z0-9][a-z0-9_-]{0,63}$")
 
@@ -52,8 +55,16 @@ func sensitiveRouteGate(r *http.Request) string {
 	return ""
 }
 
+// Each Advanced tab (including policy and admin plugin pages) shares a
+// session-bound proof. Terminal scopes remain distinct and short-lived.
+func sensitiveGrantScope(gate string) string {
+	if gate == "admin-policy" || pluginGate.MatchString(gate) {
+		return "admin-advanced"
+	}
+	return gate
+}
 func sensitiveGrantKey(r *http.Request, uid, gate string) string {
-	return uid + "\x00" + sessionBinding(r) + "\x00" + gate
+	return uid + "\x00" + sessionBinding(r) + "\x00" + sensitiveGrantScope(gate)
 }
 func (m *Middleware) sensitiveGrant(r *http.Request, uid, gate string) bool {
 	if sessionBinding(r) == "" {
@@ -82,7 +93,11 @@ func (m *Middleware) markSensitiveGrant(r *http.Request, uid, gate string) bool 
 	if len(m.sensitiveGrants) >= 10000 {
 		return false
 	}
-	m.sensitiveGrants[sensitiveGrantKey(r, uid, gate)] = now.Add(sensitiveTTL)
+	ttl := sensitiveTTL
+	if sensitiveGrantScope(gate) == "admin-advanced" {
+		ttl = advancedGrantTTL
+	}
+	m.sensitiveGrants[sensitiveGrantKey(r, uid, gate)] = now.Add(ttl)
 	return true
 }
 

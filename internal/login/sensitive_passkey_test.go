@@ -57,6 +57,30 @@ func TestSensitivePasskeyScope(t *testing.T) {
 	if got := run("POST", "/tools/agents/api/providers/claude/default/terminal", c); got != 428 {
 		t.Fatal("grant crossed purposes", got)
 	}
+	if !m.markSensitiveGrant(req("GET", "/", c), "enrolled", "admin-advanced") {
+		t.Fatal("advanced grant failed")
+	}
+	for _, p := range []string{"/admin/advanced", "/admin/advanced/authentication", "/admin/advanced/sso/policy", "/admin/variables/passkey_enabled"} {
+		if got := run("POST", p, c); got != 204 {
+			t.Fatalf("shared advanced %s: %d", p, got)
+		}
+	}
+	if got := run("POST", "/admin/advanced/sso/policy", cookie("enrolled")); got != 428 {
+		t.Fatal("advanced grant crossed sessions", got)
+	}
+	if got := run("POST", "/tools/agents/api/providers/claude/default/terminal", c); got != 428 {
+		t.Fatal("advanced grant crossed terminal purposes", got)
+	}
+	if !m.sensitiveGrant(req("GET", "/", c), "enrolled", "plugin:control_plane") {
+		t.Fatal("advanced grant not shared with admin plugin")
+	}
+	if m.sensitiveGrant(req("GET", "/", c), "other-user", "plugin:control_plane") {
+		t.Fatal("advanced grant crossed users")
+	}
+	m.sensitiveGrants[sensitiveGrantKey(req("GET", "/", c), "enrolled", "admin-advanced")] = time.Now().Add(-time.Second)
+	if got := run("POST", "/admin/advanced/sso/policy", c); got != 428 {
+		t.Fatal("expired advanced grant accepted", got)
+	}
 	if got := run("POST", "/tools/webtty/tty/start", cookie("plain")); got != 204 {
 		t.Fatal("non enrolled blocked", got)
 	}
@@ -132,5 +156,58 @@ func TestSensitiveGateMutationAndUpgradeDoNotRedirect(t *testing.T) {
 		if m.RequireSensitivePasskey(w, r, "webtty") || w.Code != 428 || w.Header().Get("Location") != "" {
 			t.Fatal(method, w.Code, w.Header())
 		}
+	}
+}
+
+type featureOnlyPolicyConfig struct{ policyConfig }
+
+func (featureOnlyPolicyConfig) PasskeyPeriodicReverify() bool { return false }
+
+func TestFeatureOnlyPasskeyStillProtectsAdvanced(t *testing.T) {
+	db := newLoginSQLite(t)
+	u := &entity.User{ID: "admin", Email: "admin@example.com", Name: "Admin", Role: entity.RoleAdmin, Approved: true}
+	if err := db.Create(u).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.Passkey{ID: "key", UserID: u.ID, Credential: "{}"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	cfg := featureOnlyPolicyConfig{policyConfig{passkey: true, reverify: 24}}
+	m := NewMiddleware(NewService(db, ""), cfg)
+	value, err := encryptSession(cfg.SessionSecret(), u.ID, nil, time.Hour, sessionAuth{SID: testSessionRow(t, db, u.ID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := func(path string) *http.Request {
+		r := httptest.NewRequest("GET", "https://wick.example.com"+path, nil)
+		r.AddCookie(&http.Cookie{Name: sessionCookieName(), Value: value})
+		r.Header.Set("Accept", "text/html")
+		return r
+	}
+	handler := m.Session(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	for _, path := range []string{"/", "/admin"} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req(path))
+		if w.Code != 204 {
+			t.Fatalf("%s blocked %d", path, w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req("/admin/advanced"))
+	if w.Code != 303 || w.Header().Get("X-Wick-Sensitive-Passkey") != "admin-advanced" {
+		t.Fatal(w.Code, w.Header())
+	}
+	if !m.markSensitiveGrant(req("/"), u.ID, "admin-advanced") {
+		t.Fatal("missing grant")
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req("/admin/advanced/authentication"))
+	if w.Code != 204 {
+		t.Fatal(w.Code, w.Header())
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req("/tools/webtty/"))
+	if w.Code != 303 || w.Header().Get("X-Wick-Sensitive-Passkey") != "webtty" {
+		t.Fatal(w.Code, w.Header())
 	}
 }

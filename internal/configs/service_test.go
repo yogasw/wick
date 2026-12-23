@@ -207,11 +207,20 @@ func TestBrowserAuthPoliciesDefaultAndOverride(t *testing.T) {
 	if svc.SSORequired() || svc.PasskeyEnabled() {
 		t.Fatal("authentication policy changed by default")
 	}
+	if !svc.PasskeyPeriodicReverify() {
+		t.Fatal("existing periodic policy default changed")
+	}
+	if err := svc.Set(ctx, KeyPasskeyPeriodicReverify, "false"); err != nil || svc.PasskeyPeriodicReverify() {
+		t.Fatalf("feature-only policy not applied: %v", err)
+	}
+	if err := svc.Set(ctx, KeyPasskeyPeriodicReverify, "true"); err != nil || !svc.PasskeyPeriodicReverify() {
+		t.Fatalf("periodic policy not restored: %v", err)
+	}
 	if got := svc.PasskeyReverifyHours(); got != 24 {
 		t.Fatalf("default passkey re-verification = %d hours, want 24", got)
 	}
 	if err := svc.Set(ctx, KeyPasskeyReverifyHours, "0"); err == nil {
-		t.Fatal("0 hours accepted; turning passkeys off is the way to stop asking")
+		t.Fatal("0 hours accepted; use the independent periodic verification setting instead")
 	}
 	if err := svc.Set(ctx, KeyPasskeyReverifyHours, "12"); err != nil || svc.PasskeyReverifyHours() != 12 {
 		t.Fatalf("12 hours not applied: %v", err)

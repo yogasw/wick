@@ -398,6 +398,9 @@ func (h *Handler) passkeyReverifyHours() int {
 	if !ok || !h.passkeyEnabled() {
 		return 0
 	}
+	if policy, ok := h.cfg.(interface{ PasskeyPeriodicReverify() bool }); ok && !policy.PasskeyPeriodicReverify() {
+		return 0
+	}
 	return p.PasskeyReverifyHours()
 }
 
@@ -433,7 +436,12 @@ func (h *Handler) passkeyVerifyPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	view.PasskeyVerifyPage(user, next, h.passkeyReverifyHours(), r.URL.Query().Get("gate") == "" && h.midd.sessionsTracked() && sessionIDFrom(r.Context()) != "").Render(r.Context(), w)
+	gate := r.URL.Query().Get("gate")
+	if gate != "" && !h.midd.registeredSensitiveGate(gate) {
+		http.Error(w, "Invalid sensitive gate", http.StatusBadRequest)
+		return
+	}
+	view.PasskeyVerifyPage(user, next, h.passkeyReverifyHours(), gate, sensitiveGrantScope(gate) == "admin-advanced", gate == "" && h.midd.sessionsTracked() && sessionIDFrom(r.Context()) != "").Render(r.Context(), w)
 }
 
 func (h *Handler) beginPasskeyVerify(w http.ResponseWriter, r *http.Request) {

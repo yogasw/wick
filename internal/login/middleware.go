@@ -604,6 +604,9 @@ func (m *Middleware) passkeyReverifyHours() int {
 	if !ok || !p.PasskeyEnabled() {
 		return 0
 	}
+	if policy, ok := m.secrets.(interface{ PasskeyPeriodicReverify() bool }); ok && !policy.PasskeyPeriodicReverify() {
+		return 0
+	}
 	return p.PasskeyReverifyHours()
 }
 

@@ -37,6 +37,7 @@ const (
 	KeySSORequired              = "sso_required"
 	KeyPasskeyEnabled           = "passkey_enabled"
 	KeyPasskeyReverifyHours     = "passkey_reverify_hours"
+	KeyPasskeyPeriodicReverify  = "passkey_periodic_reverify"
 	KeyPasskeyRequired          = "passkey_required"
 	KeyPasskeyLogin             = "passkey_login_enabled"
 	KeyPasskeySensitiveRequired = "passkey_sensitive_required"
@@ -64,6 +65,7 @@ var appValidators = map[string]func(string) error{
 	KeySSORequired:              validateAuthBool,
 	KeyPasskeyEnabled:           validateAuthBool,
 	KeyPasskeyReverifyHours:     validateReverifyHours,
+	KeyPasskeyPeriodicReverify:  validateAuthBool,
 	KeyPasskeyRequired:          validateAuthBool,
 	KeyPasskeyLogin:             validateAuthBool,
 	KeyPasskeySensitiveRequired: validateSensitiveRequired,
@@ -143,7 +145,8 @@ func appDefaults() []entity.Config {
 		{Key: KeyPasskeyLogin, Type: "bool", Value: "false", Description: "Show \"Sign in with passkey\" on the login page (passkey as the only sign-in step). Off by default: passkeys then only verify a session that signed in another way (password, Google, Cloudflare). Needs passkeys enabled; blocked while SSO is required."},
 		{Key: KeyPasskeyRequired, Type: "bool", Value: "false", Description: "Require every user to register a passkey. Users without one are sent to Profile › Passkeys until they add one. Only applies while passkeys are enabled. WICK_PASSKEY_REQUIRED=false is the host recovery override."},
 		{Key: KeyPasskeySensitiveRequired, Type: "text", Value: "", Description: "Comma-separated sensitive gates requiring a passkey even for accounts without one: webtty, provider-terminal, admin-advanced, admin-policy, plugins. Other gates still require verification for enrolled accounts."},
-		{Key: KeyPasskeyReverifyHours, Type: "number", Value: strconv.Itoa(DefaultPasskeyReverifyHours), Description: "Ask users who have a passkey to verify it again every N hours (1 to 8760), on top of any sign-in method (password, Google, Cloudflare). Default 24. Only applies while passkeys are enabled; turn passkeys off to stop asking."},
+		{Key: KeyPasskeyPeriodicReverify, Type: "bool", Value: "true", Description: "Require periodic passkey verification across the entire signed-in session. Turn off to ask only when accessing protected features; passkey enrollment, login and sensitive access checks remain available."},
+		{Key: KeyPasskeyReverifyHours, Type: "number", Value: strconv.Itoa(DefaultPasskeyReverifyHours), Description: "Interval for periodic passkey verification (1 to 8760 hours). Default 24. Applies only when periodic verification and passkeys are enabled."},
 		{
 			Key:         KeyAllowedOrigins,
 			Type:        "kvlist",
@@ -257,7 +260,7 @@ const (
 func validateReverifyHours(value string) error {
 	n, err := strconv.Atoi(strings.TrimSpace(value))
 	if err != nil || n < 1 || n > MaxPasskeyReverifyHours {
-		return fmt.Errorf("value must be a whole number of hours between 1 and %d; turn passkeys off to stop asking", MaxPasskeyReverifyHours)
+		return fmt.Errorf("value must be a whole number of hours between 1 and %d; turn periodic verification off to stop session-wide prompts", MaxPasskeyReverifyHours)
 	}
 	return nil
 }
