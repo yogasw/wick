@@ -65,7 +65,7 @@ contain an error code; they do not echo validation input or SDK failures.
 | POST /v1/pairings | owner | label, mode: "invite" → pairingToken, pairingId, expiresAt (proof-v1 machine ingress only); or label, fingerprint → legacy ticket, expiresAt; five minutes |
 | GET /v1/pairings/:id | owner | exact invitation status: waiting, paired, connected, expired, revoked; enrolled public node metadata only |
 | POST /v1/enroll | one-time code | ticket, fingerprint, platform, publicKey, proof → node, token, workspace |
-| GET /v1/nodes | owner | nodes; public metadata only |
+| GET /v1/nodes | owner | nodes, pairing setup and infrastructure summary; allowlisted metadata only |
 | GET /v1/audit | owner | events; bounded recent history |
 | POST /v1/nodes/:id/heartbeat | device | version → node metadata |
 | POST /v1/nodes/:id/commands | owner | kind, connectorId, and revision where applicable → signed command with persisted order |
@@ -131,3 +131,5 @@ Use the real Cloudflare Access application and Durable Object in isolated stagin
 to verify routing, token validation, replay, throttling and concurrent enrollment.
 Wire the Svelte dashboard and Go node client. Full browser MFA and actual
 node tests are separate.
+
+The optional `GATE_WORKER_NAME` plain-text deployment setting names the Gate Worker in the Home summary. Keep it aligned with the deployed script name. The owner dashboard and device ingress share this Worker; the registry is a Durable Object. Other listed service links are binding-presence indicators, not health probes. No Cloudflare account token or broad Worker inventory is required.

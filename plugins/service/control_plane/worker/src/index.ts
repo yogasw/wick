@@ -561,7 +561,21 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
       // Access settings, registry internals or tokens. This path has passed owner auth.
       const deviceOrigin = gateMachineEnabled(env) ? gateMachineOrigin(env) : null
       const pairingSetup = deviceOrigin ? { deviceOrigin, workspaceId: env.WORKSPACE_ID } : null
-      return reply({ nodes, mode: dashboardMode(env), ...(pendingRevocations ? {pendingRevocations} : {}), ...(pairingSetup ? {pairingSetup} : {}) })
+      // The responding registry is a Durable Object in the Gate Worker, not
+      // another Worker. Report only deployment metadata and actual bindings,
+      // never Cloudflare account inventory, secret values or credentials.
+      const dashboardOrigin = gateSiteOrigin(env.DASHBOARD_ORIGIN)
+      const workerName = typeof env.GATE_WORKER_NAME === 'string' && /^[a-z0-9][a-z0-9_-]{0,62}$/.test(env.GATE_WORKER_NAME)
+        ? env.GATE_WORKER_NAME : null
+      const infrastructure = dashboardOrigin ? {
+        workerName, dashboardOrigin, deviceOrigin, workspaceId: env.WORKSPACE_ID,
+        registry: 'responding',
+        commandSigner: Boolean(env.COMMAND_SIGNER),
+        kmsRevoker: Boolean(env.KMS_REVOKER),
+        snapshotRevoker: Boolean(env.SNAPSHOT_REVOKER),
+        syncRequests: deltaSyncEnabled(env),
+      } : null
+      return reply({ nodes, mode: dashboardMode(env), ...(pendingRevocations ? {pendingRevocations} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) })
     }
     const revocation = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/revocation$/.exec(path)
     if (request.method === 'GET' && revocation) {

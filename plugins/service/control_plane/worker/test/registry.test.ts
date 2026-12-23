@@ -453,3 +453,15 @@ test('Gate-first invitation is owner-only, expires, and binds the first verified
   const legacy = await testFixture()
   assert.equal((await legacy.owner('/v1/pairings', input)).status, 503)
 })
+
+test('owner infrastructure reports current Gate endpoints and binding presence without secrets', async () => {
+  const f = await testFixture({ NODE_REQUEST_AUTH: 'proof-v1', GATE_MACHINE_INGRESS_ENABLED: 'true', GATE_MACHINE_ORIGIN: addr, GATE_WORKER_NAME: 'my-gate-worker', COMMAND_SIGNER: {}, GATE_DELTA_SYNC_REQUESTS: 'false' });
+  assert.equal((await f.call('/v1/nodes')).status,401);
+  const data=await (await f.owner('/v1/nodes')).json();
+  assert.deepEqual(data.infrastructure,{workerName:'my-gate-worker',dashboardOrigin:origin,deviceOrigin:addr,workspaceId:f.env.WORKSPACE_ID,registry:'responding',commandSigner:true,kmsRevoker:false,snapshotRevoker:false,syncRequests:false});
+  assert.ok(!JSON.stringify(data.infrastructure).includes('COMMAND_SIGNING_JWK'));
+  const old=await testFixture();
+  const meta=(await (await old.owner('/v1/nodes')).json()).infrastructure;
+  assert.equal(meta.workerName,null);
+  assert.equal(meta.deviceOrigin,null);
+});

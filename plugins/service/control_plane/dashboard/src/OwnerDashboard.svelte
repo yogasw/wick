@@ -8,6 +8,7 @@
   import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS } from './owner-view.js';
 
   let pairingSetup = $state(null);
+  let infrastructure = $state(null);
   let enrollmentAvailable = $derived(Boolean(pairingSetup));
   let revokeTarget = $state(null);
   let confirmId = $state('');
@@ -77,18 +78,8 @@
   let now = $state(Date.now());
   let online = $state(typeof navigator === 'undefined' ? true : navigator.onLine !== false);
   let summary = $derived(summarizeNodes(nodes, now));
-  const tasks = [
-    ['devices', 'Devices', 'Pair a Wick installation and check its last heartbeat.'],
-    ['storage', 'R2 Storage', 'See whether an R2 destination is connected.'],
-    ['security', 'Security', 'Review sign-in, local encryption, and remote services.'],
-    ['audit', 'Audit log', 'See confirmed device registry activity.'],
-  ];
-  const taskStatus = (id, activeCount, eventCount) => ({
-    devices: activeCount + ' paired',
-    storage: 'Not connected',
-    security: 'Access verified',
-    audit: eventCount + (eventCount === 1 ? ' recent event' : ' recent events'),
-  })[id];
+  let workerRoles = $derived(infrastructure ? 1 + Number(infrastructure.commandSigner) + Number(infrastructure.kmsRevoker) : null);
+  let heartbeatRecent = $derived(summary.active - summary.never - summary.quiet);
   let stale = $derived(state === 'ready' && updatedAt !== null && now - updatedAt > STALE_AFTER_MS);
 
   // A Gate-first invitation contains the endpoint, workspace, and one-time ticket.
@@ -210,6 +201,7 @@
     controller = active;
     state = 'loading';
     pairingSetup = null;
+    infrastructure = null;
     nodes = [];
     events = [];
     updatedAt = null;
@@ -221,6 +213,7 @@
       events = result.events;
       mode = result.mode;
       pairingSetup = result.pairingSetup ?? null;
+      infrastructure = result.infrastructure ?? null;
       updatedAt = Date.now();
       state = 'ready';
     } catch (error) {
@@ -475,15 +468,6 @@
         <div><h2 id="device-step">{enrollmentAvailable ? 'Pair Wick, then check its heartbeat' : 'Pairing is not available here yet'}</h2><p>{enrollmentAvailable ? 'Pairing registers Wick with Gate. It does not turn on R2 sync or remote key management.' : 'This Gate can show registered devices, but its enrollment and heartbeat endpoints are not enabled here.'}</p></div>
       </section>
     {/if}
-    {#if route === 'devices' && state === 'ready' && enrollmentAvailable}
-      <section class="section" aria-labelledby="pairing-connection-heading">
-        <h2 id="pairing-connection-heading">Gate connection</h2>
-        <div class="card data-row connection-summary">
-          <div><span class="badge positive">Configured</span><p>Included in pairing tokens</p></div>
-          <div><p><strong>Device endpoint:</strong> {pairingSetup.deviceOrigin}</p><p><strong>Workspace:</strong> {pairingSetup.workspaceId}</p></div>
-        </div>
-      </section>
-    {/if}
     {#if route === 'devices' && actionResult}
       <p class="callout" class:warning={actionResult.error} role={actionResult.error ? 'alert' : 'status'}>{actionResult.text}</p>
       {#if canWrite && actionResult.retryNode}
@@ -508,17 +492,42 @@
           <a class="gate-button" href="#devices">Open Devices</a>
         </section>
       {/if}
-      <ul class="task-list" aria-label="Workspace tasks">
-        {#each tasks as [id, label, description] (id)}
-          {@const item = sections.find(entry => entry.id === id)}
-          <li><a href={hashFor(id)}>
-            {@render sectionIcon(item.icon)}
-            <span><strong>{label}</strong><small>{description}</small></span>
-            <span class="badge" class:caution={id === 'storage'} class:positive={id === 'security'}>{taskStatus(id, summary.active, events.length)}</span>
-            <span class="chevron" aria-hidden="true">›</span>
-          </a></li>
-        {/each}
-      </ul>
+      <div class="home-summary" aria-label="Workspace summary">
+        <a class="card home-metric" href="#devices"><span>Wick devices</span><strong>{summary.active} paired</strong><small>{heartbeatRecent} seen in the last day · {summary.never} awaiting heartbeat</small><span class="home-chevron" aria-hidden="true">›</span></a>
+        <button type="button" class="card home-metric" onclick={() => document.getElementById('gate-infrastructure-heading')?.scrollIntoView({block:'start',behavior:'smooth'})}><span>Cloudflare Workers</span><strong>{workerRoles === null ? 'Unknown' : workerRoles + ' / 3 roles'}</strong><small>Gate, private signer &amp; KMS</small><span class="home-chevron" aria-hidden="true">›</span></button>
+        <a class="card home-metric" href="#storage"><span>R2 Storage</span><strong>Not connected</strong><small>Storage destination not configured</small><span class="home-chevron" aria-hidden="true">›</span></a>
+        <a class="card home-metric" href="#security"><span>Security</span><strong>Access verified</strong><small>{infrastructure?.kmsRevoker ? 'KMS binding configured' : 'Remote KMS not linked'}</small><span class="home-chevron" aria-hidden="true">›</span></a>
+        <a class="card home-metric" href="#audit"><span>Audit log</span><strong>{events.length} events</strong><small>Recent registry activity</small><span class="home-chevron" aria-hidden="true">›</span></a>
+      </div>
+      <section class="section gate-infrastructure" aria-labelledby="gate-infrastructure-heading">
+        <h2 id="gate-infrastructure-heading">Gate connection</h2>
+        {#if infrastructure}
+          <div class="card infrastructure-card">
+            <div class="infrastructure-heading">
+              <div><h3>{infrastructure.workerName ?? 'Gate Worker'}</h3><p>One Gate Worker serves the dashboard and device API. Full management deploys three separate Workers: Gate, private command signer and KMS.</p></div>
+              <span class="badge positive">Registry online</span>
+            </div>
+            <dl class="infrastructure-details">
+              <div><dt>Owner dashboard</dt><dd>{infrastructure.dashboardOrigin}</dd></div>
+              <div><dt>Device API</dt><dd>{infrastructure.deviceOrigin ?? 'Not configured'}</dd></div>
+              <div><dt>Workspace</dt><dd>{infrastructure.workspaceId}</dd></div>
+              <div><dt>Registry</dt><dd>Durable Object · responding</dd></div>
+            </dl>
+            <h3 class="connection-subheading">Worker roles and linked services</h3>
+            <div class="linked-services">
+              {#each [['Command signer',infrastructure.commandSigner],['KMS revoker',infrastructure.kmsRevoker],['Snapshot revoker',infrastructure.snapshotRevoker]] as [label,configured] (label)}
+                <div><span>{label}</span><span class="badge" class:positive={configured}>{configured ? 'Binding configured' : 'Not linked'}</span></div>
+              {/each}
+              <div><span>Delta sync requests</span><span class="badge" class:positive={infrastructure.syncRequests}>{infrastructure.syncRequests ? 'Enabled' : 'Disabled'}</span></div>
+            </div>
+            <p class="hint">R2 sync may require additional private storage/authority services; that rollout is not configured. Only this Gate's bindings are shown, not staging Workers or unrelated account services. A binding indicates configuration, not verified health.</p>
+          </div>
+        {:else if pairingSetup}
+          <div class="card connection-summary"><p><strong>Device API:</strong> {pairingSetup.deviceOrigin}</p><p><strong>Workspace:</strong> {pairingSetup.workspaceId}</p><p class="hint">Worker topology is not advertised by this Gate version.</p></div>
+        {:else}
+          <p class="callout">Connection metadata is not available in this deployment.</p>
+        {/if}
+      </section>
     {/if}
 
     {#if route === 'storage' && state === 'ready'}

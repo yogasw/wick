@@ -209,3 +209,24 @@ test('deployment without enrollment points to Devices but does not issue unusabl
   const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
   expect(violations.map(({ id }) => id)).toEqual([]);
 });
+
+test('Home summarizes actual Gate worker roles and links to detail pages', async ({page}) => {
+  const setup={deviceOrigin:'https://devices.example.test',workspaceId:'real-workspace'};
+  const infrastructure={workerName:'real-gate-worker',dashboardOrigin:'https://gate.example.test',deviceOrigin:setup.deviceOrigin,workspaceId:setup.workspaceId,registry:'responding',commandSigner:false,kmsRevoker:false,snapshotRevoker:false,syncRequests:false};
+  await page.route('**/v1/nodes', route=>route.fulfill({json:{nodes:[{...node,lastSeen:Date.now(),version:'real-build'}],pairingSetup:setup,infrastructure}}));
+  await page.route('**/v1/audit', route=>route.fulfill({json:{events:[]}}));
+  await page.setViewportSize({width:360,height:820});
+  await page.goto('/');
+  const overview=page.getByLabel('Workspace summary');
+  await expect(overview.getByText('1 paired',{exact:true})).toBeVisible();
+  await expect(overview.getByText('1 / 3 roles')).toBeVisible();
+  await expect(page.getByRole('heading',{name:'real-gate-worker'})).toBeVisible();
+  await expect(page.getByText(setup.deviceOrigin,{exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(360);
+  await overview.getByRole('link',{name:/R2 Storage/}).click();
+  await expect(page.getByRole('heading',{name:'R2 Storage',exact:true})).toBeVisible();
+  await page.getByRole('navigation',{name:'Workspace'}).getByRole('link',{name:'Home',exact:true}).click();
+  await overview.getByRole('link',{name:/Wick devices/}).click();
+  await expect(page.getByRole('heading',{name:'Devices',exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Gate connection',exact:true})).toHaveCount(0);
+});

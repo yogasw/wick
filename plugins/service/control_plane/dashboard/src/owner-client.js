@@ -172,6 +172,26 @@ function pairingSetupRecord(raw) {
   } catch { return null; }
 }
 
+// Read only the owner's deployment topology. No secret values, account
+// inventory or claimed service health are accepted from this response.
+function infrastructureRecord(raw, setup) {
+  if (!raw || Object.keys(raw).length !== 9 ||
+      !isIdentifier(raw.workspaceId) || raw.registry !== 'responding' ||
+      !(raw.workerName === null || (typeof raw.workerName === 'string' && /^[a-z0-9][a-z0-9_-]{0,62}$/.test(raw.workerName))) ||
+      !['commandSigner','kmsRevoker','snapshotRevoker','syncRequests'].every(k => typeof raw[k] === 'boolean')) return null;
+  function origin(value) {
+    try {
+      const u = new URL(value);
+      return u.protocol === 'https:' && u.origin === value && !u.port && u.hostname.includes('.') && value.length <= 261;
+    } catch { return false; }
+  }
+  if (!origin(raw.dashboardOrigin) || (raw.deviceOrigin === null && setup !== null) ||
+      (raw.deviceOrigin !== null && (!setup || setup.deviceOrigin !== raw.deviceOrigin || setup.workspaceId !== raw.workspaceId ||
+        raw.deviceOrigin === raw.dashboardOrigin))) return null;
+  return {workerName:raw.workerName,dashboardOrigin:raw.dashboardOrigin,deviceOrigin:raw.deviceOrigin,workspaceId:raw.workspaceId,
+    registry:'responding',commandSigner:raw.commandSigner,kmsRevoker:raw.kmsRevoker,snapshotRevoker:raw.snapshotRevoker,syncRequests:raw.syncRequests};
+}
+
 export async function loadOwnerOverview({ signal, request = fetch } = {}) {
   // Fixed relative paths keep requests inside the explicitly configured
   // ingress origin. Do not add configurable cross-origin URL parameters.
@@ -190,7 +210,8 @@ export async function loadOwnerOverview({ signal, request = fetch } = {}) {
   const mode = overview.mode ?? 'manage';
   if (mode !== 'manage' && mode !== 'readonly') throw new OwnerReadError('invalid_response');
   const pairingSetup = pairingSetupRecord(overview.pairingSetup);
-  return { nodes, events, mode, ...(pending ? {pendingRevocations:pending} : {}), ...(pairingSetup ? {pairingSetup} : {}) };
+  const infrastructure = infrastructureRecord(overview.infrastructure, pairingSetup);
+  return { nodes, events, mode, ...(pending ? {pendingRevocations:pending} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) };
 }
 
 export async function requestOwnerDeltaSync(nodeId, { signal, request = fetch } = {}) {
