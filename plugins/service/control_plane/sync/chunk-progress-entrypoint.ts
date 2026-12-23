@@ -3,6 +3,7 @@ import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
 import {SQLiteStore} from "../worker/src/store.ts";
 import {createChunkProgress,productionGraphId} from "./chunk-progress.ts";
 import type {EnvelopeScope} from "./key-envelope-registry.ts";
+import {parseChunkPolicyProbe} from "./chunk-policy-probe.ts";
 type Phase="stage"|"promote"|"verify";
 interface Env {
   WORKSPACE_ID:string;
@@ -52,6 +53,7 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
   commit(...args:Parameters<typeof this.progress.commit>){return this.progress.commit(...args);}
   renewReceipt(...args:Parameters<typeof this.progress.renewReceipt>){return this.progress.renewReceipt(...args);}
   readChunk(...args:Parameters<typeof this.progress.readChunk>){return this.progress.readChunk(...args);}
+  verifyPolicy(...args:Parameters<typeof this.progress.verifyPolicy>){return this.progress.verifyPolicy(...args);}
   authorizeLease(lease:string,entry:unknown,phase:Phase){
     if(!["stage","promote","verify"].includes(phase))throw Error("chunk_write_lease_invalid");
     return this.progress.authorizeLease(lease,entry,phase);
@@ -73,6 +75,7 @@ export class ChunkCoordinator extends WorkerEntrypoint<Env>{
   operation(...args:Parameters<ChunkProgressRegistry["operation"]>){return registry(this.env).operation(...args);}
   status(...args:Parameters<ChunkProgressRegistry["status"]>){return registry(this.env).status(...args);}
   commit(...args:Parameters<ChunkProgressRegistry["commit"]>){return registry(this.env).commit(...args);}
+  verifyPolicy(raw:unknown,credential:unknown){const probe=parseChunkPolicyProbe(raw);if(probe.mode!=="backup")throw Error("chunk_policy_probe_invalid");return registry(this.env).verifyPolicy(probe,credential);}
 }
 export class ChunkLeaseVerifier extends WorkerEntrypoint<Env>{
   authorizeLease(...args:Parameters<ChunkProgressRegistry["authorizeLease"]>){return registry(this.env).authorizeLease(...args);}
@@ -82,6 +85,7 @@ export class ChunkLeaseVerifier extends WorkerEntrypoint<Env>{
 export class ChunkRecipientCoordinator extends WorkerEntrypoint<Env>{
   renewReceipt(...args:Parameters<ChunkProgressRegistry["renewReceipt"]>){return registry(this.env).renewReceipt(...args);}
   readChunk(...args:Parameters<ChunkProgressRegistry["readChunk"]>){return registry(this.env).readChunk(...args);}
+  verifyPolicy(raw:unknown,credential:unknown){const probe=parseChunkPolicyProbe(raw);if(probe.mode!=="restore")throw Error("chunk_policy_probe_invalid");return registry(this.env).verifyPolicy(probe,credential);}
 }
 export class ChunkReadLeaseVerifier extends WorkerEntrypoint<Env>{
   authorizeReadLease(...args:Parameters<ChunkProgressRegistry["authorizeReadLease"]>){return registry(this.env).authorizeReadLease(...args);}
@@ -92,3 +96,4 @@ export class ChunkReadLeaseVerifier extends WorkerEntrypoint<Env>{
 export class ChunkAuthorityStatus extends WorkerEntrypoint<Env>{
   readiness(){return registry(this.env).readiness();}
 }
+

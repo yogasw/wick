@@ -32,6 +32,8 @@ type ChunkManifest struct {
 	CipherBytes  int64    `json:"cipherBytes"`
 	CipherSHA256 string   `json:"cipherSHA256"`
 	ChunkSHA256s []string `json:"chunkSHA256s"`
+	GraphID      string   `json:"graphId,omitempty"`
+	PolicyEpoch  uint64   `json:"policyEpoch,omitempty"`
 }
 
 // ChunkReceipt is deliberately not a StreamGrant: the chunk destination
@@ -53,7 +55,7 @@ type ChunkTransport interface {
 
 func buildChunkManifest(ctx context.Context, intent BaselineIntent, src io.Reader, size int64, digest string) (ChunkManifest, error) {
 	s := intent.Scope
-	m := ChunkManifest{Format: Format, Workspace: s.Workspace, Sender: s.Sender, Receiver: s.Receiver, Dataset: s.Dataset, SnapshotID: s.SnapshotID, KeyID: s.KeyID, KeyEpoch: intent.KeyEpoch, Generation: intent.Generation, PlainBytes: s.PlainBytes, CipherBytes: size, CipherSHA256: digest}
+	m := ChunkManifest{Format: Format, Workspace: s.Workspace, Sender: s.Sender, Receiver: s.Receiver, Dataset: s.Dataset, SnapshotID: s.SnapshotID, KeyID: s.KeyID, KeyEpoch: intent.KeyEpoch, Generation: intent.Generation, PlainBytes: s.PlainBytes, CipherBytes: size, CipherSHA256: digest, GraphID: intent.GraphID, PolicyEpoch: intent.PolicyEpoch}
 	if !validBaseline(intent) || size <= s.PlainBytes || size > ciphertextBudget(s.PlainBytes) || size > chunkProviderHardLimit {
 		return ChunkManifest{}, errors.New("invalid chunk manifest")
 	}

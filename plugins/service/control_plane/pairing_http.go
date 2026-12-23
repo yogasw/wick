@@ -152,7 +152,7 @@ func (c *pairingController) supervise() {
 	}
 }
 
-var pairingPage = template.Must(template.New("pairing").Parse(`<!doctype html>
+var pairingPage = template.Must(template.New("pairing").Funcs(template.FuncMap{"r2Section": r2PairingSection}).Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Wick Control Plane</title>
 <style>
@@ -171,7 +171,7 @@ var pairingPage = template.Must(template.New("pairing").Parse(`<!doctype html>
 {{if and .Status.Prepared .Status.Available (not .Status.Enrolled)}}<details><summary>Legacy pairing ticket</summary><form method="post" action="/x/control_plane/pairing/enroll" autocomplete="off"><label for="legacy-ticket">One-time pairing ticket</label><input id="legacy-ticket" type="password" name="ticket" required minlength="43" maxlength="43" autocomplete="off" spellcheck="false"><button>Pair device</button></form></details>{{end}}</section>
 {{if .Status.Enrolled}}<section><h2>Device heartbeat</h2>{{if .Status.LastHeartbeat}}<p class="good">Last verified by this service: {{.Status.LastHeartbeat}}</p>{{else}}<p>No heartbeat verified by this service in its current process. Enrollment alone is not proof of connectivity.</p>{{end}}
 {{if .Status.HeartbeatReady}}<form method="post" action="/x/control_plane/pairing/heartbeat"><button>Verify heartbeat</button></form>{{else}}<p>The host version is unavailable. Configure the actual Wick build version in service settings to send a heartbeat.</p>{{end}}<p class="muted">Automatic heartbeat is {{if .Auto}}enabled{{else}}disabled{{end}}. Stop any other heartbeat supervisor before enabling it in the service settings.</p></section>{{end}}
-<section><h2>R2 sync</h2><span class="badge">Not available</span><p>Device pairing and heartbeat are separate from encrypted backup and incremental sync. No database or credentials have been uploaded by this page.</p></section></div></main></body></html>`))
+{{with r2Section .Status}}<section><h2>{{.Title}}</h2><span class="badge">{{.Status}}</span><p>{{.Description}}</p><dl>{{range .Details}}<dt>{{.Label}}</dt><dd>{{.Value}}</dd>{{end}}</dl><p class="muted">{{.Note}}</p></section>{{end}}</div></main></body></html>`))
 
 func pairingHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -422,6 +422,27 @@ func nativePairingPage(s pairingStatus, notice string, auto bool) wickplugin.Adm
 		}
 		doc.Sections = append(doc.Sections, section)
 	}
-	doc.Sections = append(doc.Sections, wickplugin.AdminPageSection{Title: "R2 sync", Status: "Not available", Description: "Device pairing and heartbeat are separate from encrypted backup and incremental sync. No database or credentials have been uploaded by this page."})
+	doc.Sections = append(doc.Sections, r2PairingSection(s))
 	return doc
+}
+
+// r2PairingSection does not infer backup readiness from enrollment or
+// heartbeat. The default native runtime still lacks production provisioning;
+// switch these facts only when verified runtime bindings/status are available.
+func r2PairingSection(s pairingStatus) wickplugin.AdminPageSection {
+	description := "Pair this device with Gate and verify its heartbeat first."
+	if s.Enrolled {
+		description = "Enrollment is stored. Verify the Gate heartbeat before configuring backup."
+		if s.LastHeartbeat != "" {
+			description = "A Gate heartbeat was verified. Encrypted backup and incremental sync need separate setup."
+		}
+	}
+	return wickplugin.AdminPageSection{
+		Title: "R2 sync", Status: "Setup required", Description: description,
+		Details: []wickplugin.AdminPageDetail{
+			{Label: "Encrypted backup", Value: "Owner policy, trusted storage and recovery key required"},
+			{Label: "Incremental sync", Value: "Native change capture not active"},
+		},
+		Note: "Pairing alone does not upload your database or credentials.",
+	}
 }

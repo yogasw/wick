@@ -1,0 +1,35 @@
+// Reusable UI helper; intentionally unmounted. The page must first show the
+// exact policy and ask the owner to approve it. No enrollment or silent retry.
+const decode=(s)=>{
+  if(typeof s!=='string'||!/^[A-Za-z0-9_-]+$/.test(s))throw new Error('invalid_challenge')
+  const bytes=Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0))
+  if(encode(bytes)!==s)throw new Error('invalid_challenge')
+  return bytes
+}
+const encode=(input)=>btoa(String.fromCharCode(...new Uint8Array(input instanceof Uint8Array?input:input))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')
+const exact=(x,keys)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k))
+export async function approveOwnerPolicy(kind,proposal,{signal,request=fetch,getCredential=opts=>navigator.credentials.get(opts),hostname=globalThis.location?.hostname}={}){
+  if(!['chunk','envelope'].includes(kind)||!hostname)throw new Error('invalid_policy')
+  // Keep the exact proposal across the asynchronous native prompt.
+  const frozen=JSON.parse(JSON.stringify(proposal))
+  async function post(path,body){
+    const r=await request(path,{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'content-type':'application/json'},body:JSON.stringify(body),signal})
+    if(!r.ok)throw new Error(r.status===403?'owner_stepup_denied':'owner_stepup_unavailable')
+    return r.json()
+  }
+  const options=await post('/v1/owner/policy/challenge',{kind,proposal:frozen})
+  if(!exact(options,['challenge','rpId','allowCredentials','userVerification','timeout'])||
+    !/^[A-Za-z0-9_-]{43}$/.test(options.challenge)||options.rpId!==hostname||options.userVerification!=='required'||options.timeout!==45000||
+    !Array.isArray(options.allowCredentials)||options.allowCredentials.length!==1||
+    !exact(options.allowCredentials[0],['type','id'])||options.allowCredentials[0].type!=='public-key')throw new Error('invalid_challenge')
+  const challenge=decode(options.challenge),id=decode(options.allowCredentials[0].id)
+  if(challenge.length!==32||id.length<1||id.length>1024)throw new Error('invalid_challenge')
+  const credential=await getCredential({publicKey:{challenge,rpId:hostname,allowCredentials:[{type:'public-key',id}],userVerification:'required',timeout:options.timeout},signal})
+  if(signal?.aborted||credential?.type!=='public-key'||encode(credential.rawId)!==options.allowCredentials[0].id||!credential.response)throw new Error('owner_stepup_cancelled')
+  const {clientDataJSON,authenticatorData,signature,userHandle}=credential.response
+  const assertion={credentialId:encode(credential.rawId),clientDataJSON:encode(clientDataJSON),authenticatorData:encode(authenticatorData),signature:encode(signature),userHandle:userHandle===null?null:encode(userHandle)}
+  const result=await post('/v1/owner/policy/commit',{kind,proposal:frozen,assertion})
+  const field=kind==='chunk'?'epoch':'revision',expected=kind==='chunk'?frozen.expectedEpoch:frozen.expectedRevision
+  if(!exact(result,[field])||!Number.isSafeInteger(expected)||result[field]!==expected+1)throw new Error('invalid_receipt')
+  return result
+}

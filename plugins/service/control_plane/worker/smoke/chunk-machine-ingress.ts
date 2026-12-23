@@ -31,7 +31,7 @@ let proc,closed;
 try{
  await mkdir(join(cwd,"sync"));await mkdir(join(cwd,"worker/src"),{recursive:true});await mkdir(join(cwd,"state"));
  const group=["worker/src/index","worker/src/store","worker/src/auth","worker/src/device-proof","worker/src/revocation","worker/src/sync-identity","worker/src/machine-ingress","sync/storage-metadata"];
- const chunk=["sync/chunk-progress-entrypoint","sync/chunk-progress","sync/key-envelope-registry","sync/key-envelope-entrypoint","sync/key-envelope-private-http","sync/chunk-private-http","sync/private-device-http","sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart"];
+ const chunk=["sync/chunk-progress-entrypoint","sync/chunk-progress","sync/key-envelope-registry","sync/key-envelope-entrypoint","sync/key-envelope-private-http","sync/chunk-private-http","sync/private-device-http","sync/chunk-policy-probe","sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart"];
  for(const n of [...group,...chunk])await writeModule(new URL("../../"+n+".ts",import.meta.url),join(cwd,n+".mjs"));
  await writeFile(join(cwd,"jwks.mjs"),"export default {fetch(){return Response.json("+JSON.stringify({keys:[jwk]})+");}}");
  await writeFile(join(cwd,"storage.mjs"),`
@@ -83,7 +83,7 @@ try{
  const services=[authority,management,envelopes,worker("jwks",["jwks"],[]),
  worker("storage",["storage","sync/bounded-chunk","sync/stream-multipart"],[binding("LEASE","authority","ChunkLeaseVerifier"),binding("READ_LEASE","authority","ChunkReadLeaseVerifier")]),
  worker("signer",["sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart"],vars({CHUNK_RECEIPT_PRIVATE_JWK:receiptJWK})),
- worker("front",["front",...group.filter(n=>!n.includes("sync-identity")),"sync/chunk-private-http","sync/private-device-http","sync/key-envelope-private-http","sync/key-envelope-registry","sync/bounded-chunk","sync/stream-multipart"],
+ worker("front",["front",...group.filter(n=>!n.includes("sync-identity")),"sync/chunk-private-http","sync/private-device-http","sync/chunk-policy-probe","sync/key-envelope-private-http","sync/key-envelope-registry","sync/bounded-chunk","sync/stream-multipart"],
  [binding("MGMT","management"),binding("MANAGER","authority","ChunkPolicyManager"),binding("COORD","authority","ChunkCoordinator"),binding("RECIPIENT","authority","ChunkRecipientCoordinator"),binding("ENVELOPE_POLICY","envelopes","KeyEnvelopePolicyManager"),binding("ENVELOPE_PUBLISH","envelopes","KeyEnvelopePublisher"),binding("ENVELOPE_READ","envelopes","KeyEnvelopeRecipient")]),
  '(name="disk",disk=(path="state",writable=true))'];
  await writeFile(join(cwd,"config.capnp"),'using Workerd=import "/workerd/workerd.capnp";\nconst config:Workerd.Config=(services=['+services.join(",")+'],sockets=[(name="test",address="127.0.0.1:'+port+'",http=(),service="front")]);');
@@ -158,6 +158,13 @@ try{
  assert.deepEqual(await repeated.json(),{envelopeSHA256:envelopeScope.envelopeSHA256,stored:true,created:false});
  const recovered=await envelopeAuth("read_key_envelope");assert.equal(recovered.status,200);
  assert.equal(recovered.headers.get("content-length"),String(envelope.length));assert.deepEqual(new Uint8Array(await recovered.arrayBuffer()),envelope);
+ // A real test graph with genuine enrollment and committed envelope must
+ // never satisfy a production native current-policy preflight.
+ const preflight={action:"verify_policy",workspace,actor_node:sender.nodeId,dataset:policy.dataset,sender:policy.sender,receiver:policy.receiver,keyId:policy.keyId,keyEpoch:policy.keyEpoch,generation:1,recoveryFingerprint:envelopeScope.recoveryFingerprint,envelopeSHA256:envelopeScope.envelopeSHA256,mode:"backup",graphId:"1".repeat(64),policyEpoch:1};
+ const preflightRaw=JSON.stringify(preflight),preSeq=++sender.seq;
+ const preProof=encode(new Uint8Array(await crypto.subtle.sign(sig,sender.key,await deviceProofInput(workspace,sender.nodeId,"POST",SYNC_PROOF_PATH,String(preSeq),await digest(sender.token),enc.encode(preflightRaw)))));
+ const probeResponse=await fetch(local+base+"/verify_policy",{method:"POST",headers:{"cf-connecting-ip":"203.0.113.2","Wick-Chunk-Intent":Buffer.from(preflightRaw).toString("base64url"),"Wick-Chunk-Credential":Buffer.from(JSON.stringify({nodeId:sender.nodeId,token:sender.token,sequence:preSeq,proof:preProof})).toString("base64url")}});
+ assert.equal(probeResponse.status,403);
  const absent=await auth("receipt");
  assert.equal(absent.status,404);assert.equal(absent.headers.get("Wick-Chunk-Status"),"absent");
  assert.equal((await auth("receipt",sender,{replay:true})).status,403);
@@ -177,3 +184,4 @@ try{
  assert.equal((await envelopeAuth("read_key_envelope",receiver)).status,403);
  console.log("PASS: actual Workerd machine ingress, proof-only real enrolled Registry RPC + machine envelope publish/read + separate committed envelope/progress DOs, single-device signed receipt and immutable read, envelope revoke fence (synthetic storage)");
 }finally{proc?.kill();await closed?.catch(()=>{});await rm(cwd,{recursive:true,force:true});}
+

@@ -55,6 +55,12 @@ type nodeBaselinePolicy struct {
 	TransportEndpoint   string                       `json:"transport_endpoint"`
 	RestoreCipherDir    string                       `json:"restore_cipher_dir"`
 	RecoveryTarget      string                       `json:"recovery_target"`
+	GraphID             string                       `json:"graph_id,omitempty"`
+	RemotePolicyEpoch   uint64                       `json:"remote_policy_epoch,omitempty"`
+	EnvelopeSHA256      string                       `json:"envelope_sha256,omitempty"`
+	SourceDevice        uint64                       `json:"source_device,omitempty"`
+	SourceInode         uint64                       `json:"source_inode,omitempty"`
+	SourceUID           uint32                       `json:"source_uid,omitempty"`
 }
 type signedNodeBaselinePolicy struct {
 	Policy    json.RawMessage `json:"policy"`
@@ -71,6 +77,9 @@ type nodeBaselineBindings struct {
 	ResolveCodec      func(context.Context, *nodeclient.Session, nodeBaselinePolicy) (unwrappedNodeBaselineCodec, error)
 	ReceiptAuthority  func(context.Context, *nodeclient.Session, nodeBaselinePolicy) (*ecdsa.PublicKey, error)
 	PrivateHTTPClient func(context.Context, *nodeclient.Session, nodeBaselinePolicy) (*http.Client, error)
+	// BeforePrivateRequest is optional for synthetic fixtures; production
+	// pacing happens here before the enrolled sequence/proof lock.
+	BeforePrivateRequest func(context.Context, *nodeclient.Session, nodeBaselinePolicy) error
 }
 type unwrappedNodeBaselineCodec struct {
 	Codec                              *snapshotstream.Codec
@@ -111,7 +120,7 @@ func readNodeBaselinePolicy(ctx context.Context, o nodeOptions, workspace, nodeI
 	if !decodeCanonicalBaseline(e.Policy, &p) || p.Format != nodeBaselinePolicyVersion || p.Workspace != workspace || p.NodeID != nodeID ||
 		!syncReference.MatchString(p.Revision) || !p.validTime() || (!p.AllowBackup && !p.AllowRestore) ||
 		p.Capture.Scope.Workspace != workspace || p.Capture.Scope.Sender != nodeID || p.Capture.Scope.Receiver != nodeID ||
-		p.Capture.Scope.Dataset != "all" || p.Capture.Scope.PlainBytes != 0 || p.Capture.Generation == 0 ||
+		p.Capture.Scope.Dataset != "all" || p.Capture.Scope.PlainBytes != 0 || p.Capture.GraphID != p.GraphID || p.Capture.PolicyEpoch != p.RemotePolicyEpoch || p.Capture.Generation == 0 ||
 		p.Capture.Generation > (1<<53)-1 || p.Capture.KeyEpoch == 0 || !syncReference.MatchString(p.Capture.Scope.SnapshotID) ||
 		!syncReference.MatchString(p.Capture.Scope.KeyID) || !syncReference.MatchString(p.WrappedKeyRef) ||
 		!recoveryFingerprint.MatchString(p.RecoveryFingerprint) || !recoveryFingerprint.MatchString(p.Capture.ExpectedSchema) ||
@@ -187,7 +196,13 @@ func baselineJournal(dir *os.File, p nodeBaselinePolicy) (nodeBaselineJournal, e
 		Workspace, NodeID                                                         string
 		Capture                                                                   snapshot.FullBaselineRequest
 		WrappedKeyRef, RecoveryFingerprint, ReceiptFingerprint, TransportEndpoint string
-	}{p.Workspace, p.NodeID, p.Capture, p.WrappedKeyRef, p.RecoveryFingerprint, p.ReceiptFingerprint, p.TransportEndpoint}
+		GraphID                                                                   string `json:"GraphID,omitempty"`
+		RemotePolicyEpoch                                                         uint64 `json:"RemotePolicyEpoch,omitempty"`
+		EnvelopeSHA256                                                            string `json:"EnvelopeSHA256,omitempty"`
+		SourceDevice                                                              uint64 `json:"SourceDevice,omitempty"`
+		SourceInode                                                               uint64 `json:"SourceInode,omitempty"`
+		SourceUID                                                                 uint32 `json:"SourceUID,omitempty"`
+	}{p.Workspace, p.NodeID, p.Capture, p.WrappedKeyRef, p.RecoveryFingerprint, p.ReceiptFingerprint, p.TransportEndpoint, p.GraphID, p.RemotePolicyEpoch, p.EnvelopeSHA256, p.SourceDevice, p.SourceInode, p.SourceUID}
 	raw, err := json.Marshal(identity)
 	if err != nil {
 		return nodeBaselineJournal{}, errBaselineJournal
@@ -229,7 +244,7 @@ func (j nodeBaselineJournal) record(kind string, value any) error {
 func baselineIntentAllowed(p nodeBaselinePolicy, intent snapshotstream.BaselineIntent) bool {
 	s := p.Capture.Scope
 	s.PlainBytes = intent.Scope.PlainBytes
-	return intent.Scope == s && intent.Generation == p.Capture.Generation && intent.KeyEpoch == p.Capture.KeyEpoch &&
+	return intent.Scope == s && intent.Generation == p.Capture.Generation && intent.KeyEpoch == p.Capture.KeyEpoch && intent.GraphID == p.GraphID && intent.PolicyEpoch == p.RemotePolicyEpoch &&
 		s.PlainBytes > 0 && s.PlainBytes <= p.Capture.MaxPlainBytes
 }
 func preparedBaselineAllowed(p nodeBaselinePolicy, intent snapshotstream.BaselineIntent, prepared snapshot.PreparedFullBaseline) bool {
@@ -319,6 +334,11 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 		// The session holds its durable sequence lock inside submit.
 		// Never re-enter it through VerifyCurrent here. The private
 		// authority independently checks the live enrolled proof.
+		if b.BeforePrivateRequest != nil {
+			if err := b.BeforePrivateRequest(ctx, session, p); err != nil {
+				return err
+			}
+		}
 		return proof(ctx, workspace, actor, i, func(proofCtx context.Context, credential []byte) error {
 			if !p.validTime() {
 				return errBaselinePolicy

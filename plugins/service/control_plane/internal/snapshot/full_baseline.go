@@ -32,6 +32,8 @@ type FullBaselineRequest struct {
 	Scope             snapshotstream.Scope
 	Generation        uint64
 	KeyEpoch          uint32
+	GraphID           string `json:"GraphID,omitempty"`
+	PolicyEpoch       uint64 `json:"PolicyEpoch,omitempty"`
 	ExpectedSchema    string
 	MaxPlainBytes     int64
 	SpoolQuotaBytes   int64
@@ -76,7 +78,7 @@ func baselinePathSyntax(path string) bool {
 func baselineRequestValid(req FullBaselineRequest) bool {
 	if !baselinePathSyntax(req.Source) || !baselinePathSyntax(req.Scratch) || !baselinePathSyntax(req.SpoolPath) ||
 		req.Source == req.SpoolPath || filepath.Dir(req.SpoolPath) == req.Scratch || req.Scope.Dataset != "all" || req.Scope.PlainBytes != 0 ||
-		req.Generation == 0 || req.Generation > (1<<53)-1 || req.KeyEpoch == 0 || !offlineDigestValid(req.ExpectedSchema) ||
+		((req.GraphID != "" || req.PolicyEpoch != 0) && (!offlineDigestValid(req.GraphID) || req.PolicyEpoch == 0 || req.PolicyEpoch > (1<<53)-1)) || req.Generation == 0 || req.Generation > (1<<53)-1 || req.KeyEpoch == 0 || !offlineDigestValid(req.ExpectedSchema) ||
 		req.SpoolQuotaBytes <= 0 || req.ScratchQuotaBytes <= 0 {
 		return false
 	}
@@ -247,7 +249,7 @@ func PrepareAuthorizedFullSQLiteBaseline(ctx context.Context, req FullBaselineRe
 				}
 				scope := req.Scope
 				scope.PlainBytes = size
-				intent := snapshotstream.BaselineIntent{Scope: scope, Generation: req.Generation, KeyEpoch: req.KeyEpoch}
+				intent := snapshotstream.BaselineIntent{Scope: scope, Generation: req.Generation, KeyEpoch: req.KeyEpoch, GraphID: req.GraphID, PolicyEpoch: req.PolicyEpoch}
 				if err := check(); err != nil {
 					return nil, err
 				}

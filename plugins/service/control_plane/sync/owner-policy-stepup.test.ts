@@ -1,0 +1,102 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {generateKeyPairSync,sign,createHash} from "node:crypto";
+import {DatabaseSync} from "node:sqlite";
+import {createOwnerPolicyStepUp} from "./owner-policy-stepup.ts";
+import {ownerPolicyStepUpHTTP} from "../worker/src/owner-policy-stepup-http.ts";
+const origin="https://gate.example.test",team="https://team.cloudflareaccess.com",owner="owner-fixture",workspace="lab";
+const encode=(b:Buffer|string)=>Buffer.from(b).toString("base64url");
+const chunk={policy:{workspace,sender:"a",receiver:"b",dataset:"db",keyId:"key",keyEpoch:1},enabled:true,expectedEpoch:0};
+const envelope={scope:{purpose:"snapshot",workspace,dataset:"db",sender:"a",receiver:"b",keyId:"key",keyEpoch:1,recoveryFingerprint:"a".repeat(64),envelopeSHA256:"b".repeat(64)},enabled:true,expectedRevision:0};
+function fixture(){
+ const db=new DatabaseSync(":memory:");db.exec("CREATE TABLE records(k TEXT PRIMARY KEY,v TEXT)");
+ const store:any={atomic(fn){db.exec("BEGIN IMMEDIATE");try{const value=fn(store);db.exec("COMMIT");return value;}catch(e){db.exec("ROLLBACK");throw e;}},
+ get(k){const r=db.prepare("SELECT v FROM records WHERE k=?").get(k);return r?JSON.parse(r.v):undefined;},
+ put(k,v){db.prepare("INSERT INTO records VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k,JSON.stringify(v));},
+ remove(k){db.prepare("DELETE FROM records WHERE k=?").run(k)},list(){return []}};
+ const access=generateKeyPairSync("rsa",{modulusLength:2048});
+ const passkey=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+ const other=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+ const credentialId=encode("owner passkey fixture"),userHandle=encode("owner fixture");
+ let clock=1700000000000,mutations=0,failManager=false;
+ const publicJwk=passkey.publicKey.export({format:"jwk"});
+ const env:any={OWNER_POLICY_STEPUP_ENABLED:"true",OWNER_POLICY_PASSKEY_MODE:"pinned-independent",OWNER_PASSKEY_PIN:JSON.stringify({credentialId,userHandle,publicJwk,signCount:0}),WORKSPACE_ID:workspace,DASHBOARD_ORIGIN:origin,ACCESS_OWNER_SUB:owner,ACCESS_TEAM_URL:team,ACCESS_AUDIENCE:"fixture-aud",
+ CHUNK_OWNER_POLICY:{async mutate(p){mutations++;return failManager?null:{epoch:p.expectedEpoch+1}}},
+ KEY_ENVELOPE_OWNER_POLICY:{async mutate(p){mutations++;return failManager?null:{revision:p.expectedRevision+1}}}};
+ const options={now:()=>clock,fetchKeys:async()=>[{...access.publicKey.export({format:"jwk"}),kid:"fixture"}]};
+ let service=createOwnerPolicyStepUp(store,env,options);
+ function proof(over={}){
+  const header=encode(JSON.stringify({alg:"RS256",kid:"fixture"}));
+  const claims=encode(JSON.stringify({iss:team,sub:owner,email:"owner@example.test",type:"app",aud:["fixture-aud"],iat:Math.floor(clock/1000),exp:Math.floor(clock/1000)+900,...over}));
+  const token=header+"."+claims;
+  return {jwt:token+"."+encode(sign("RSA-SHA256",Buffer.from(token),access.privateKey)),origin};
+ }
+ function assertion(challenge,count=0,opts:any={}){
+  const client=Buffer.from(opts.client??JSON.stringify({type:"webauthn.get",challenge,origin,crossOrigin:false,...opts.clientOverrides}));
+  const auth=Buffer.alloc(37);createHash("sha256").update(opts.rpId??"gate.example.test").digest().copy(auth);auth[32]=opts.flags??5;auth.writeUInt32BE(count,33);
+  const signed=Buffer.concat([auth,createHash("sha256").update(client).digest()]);
+  return {credentialId:opts.credentialId??credentialId,userHandle:opts.userHandle===undefined?userHandle:opts.userHandle,clientDataJSON:encode(client),authenticatorData:encode(auth),
+   signature:encode(sign("sha256",signed,opts.wrongKey?other.privateKey:passkey.privateKey))};
+ }
+ return {env,store,proof,assertion,service:()=>service,restart(){service=createOwnerPolicyStepUp(store,env,options);},advance(ms){clock+=ms},clock:()=>clock,mutations:()=>mutations,fail(){failManager=true},close(){db.close();}};
+}
+test("fresh Access, exact challenge, actual WebAuthn ES256 signature, durable one-use proof and CAS result",async()=>{
+ const f=fixture(),proof=f.proof();
+ assert.equal(await f.service().begin("chunk",chunk,{...proof,origin:"https://bad.example.test"}),null);
+ assert.equal(await f.service().begin("chunk",chunk,f.proof({sub:"another-owner"})),null);
+ assert.equal(await f.service().begin("chunk",chunk,f.proof({iat:Math.floor(f.clock()/1000)-60})),null);
+ const challenge=await f.service().begin("chunk",chunk,proof);
+ assert.equal(challenge?.userVerification,"required");assert.equal(challenge?.rpId,"gate.example.test");
+ const assertion=f.assertion(challenge!.challenge,1);
+ assert.equal(await f.service().finish("chunk",{...chunk,enabled:false},proof,assertion),null);
+ assert.equal(await f.service().finish("envelope",envelope,proof,assertion),null);
+ assert.equal(f.mutations(),0);
+ f.restart();
+ const results=await Promise.all([f.service().finish("chunk",chunk,proof,assertion),f.service().finish("chunk",chunk,proof,assertion)]);
+ assert.deepEqual(results.filter(Boolean),[{epoch:1}]);assert.equal(f.mutations(),1);
+ f.restart();assert.equal(await f.service().finish("chunk",chunk,proof,assertion),null);
+ const next=await f.service().begin("envelope",envelope,proof);
+ assert.equal(await f.service().finish("envelope",envelope,proof,f.assertion(next!.challenge,1)),null);
+ assert.deepEqual(await f.service().finish("envelope",envelope,proof,f.assertion(next!.challenge,2)),{revision:1});
+ assert.equal(f.mutations(),2);f.close();
+});
+test("rejects wrong scope, credential, RP, origin, duplicate JSON, missing UV, cross-origin, wrong key and expiry",async()=>{
+ const f=fixture(),proof=f.proof(),challenge=(await f.service().begin("chunk",chunk,proof))!.challenge;
+ const failures=[
+   {wrongKey:true},{credentialId:encode("foreign")},{userHandle:encode("different")},{rpId:"wrong.example.test"},
+   {flags:1},{flags:0x45},{flags:0x15},{clientOverrides:{crossOrigin:true}},
+   {clientOverrides:{origin:"https://bad.example.test"}},{clientOverrides:{type:"webauthn.create"}},{clientOverrides:{challenge:encode("wrong")}},
+   {client:`{"type":"webauthn.get","challenge":"${challenge}","origin":"${origin}","crossOrigin":false,"origin":"${origin}"}`},
+   {clientOverrides:{topOrigin:origin}}
+ ];
+ for(const option of failures)assert.equal(await f.service().finish("chunk",chunk,proof,f.assertion(challenge,0,option)),null,JSON.stringify(option));
+ assert.equal(f.mutations(),0);
+ f.advance(45000);
+ assert.equal(await f.service().finish("chunk",chunk,f.proof(),f.assertion(challenge)),null);
+ const newChallenge=(await f.service().begin("chunk",chunk,f.proof()))!.challenge;
+ assert.equal(await f.service().finish("chunk",chunk,f.proof(),f.assertion(challenge)),null);
+ // Zero counter is allowed for synced passkeys with valid BE/BS flags.
+ assert.deepEqual(await f.service().finish("chunk",chunk,f.proof(),f.assertion(newChallenge,0,{flags:0x1d,userHandle:null})),{epoch:1});
+ f.close();
+});
+test("unconfigured pin, untrusted credential replacement, expired freshness and ambiguous manager failure fail closed",async()=>{
+ const f=fixture(),proof=f.proof();
+ f.env.OWNER_POLICY_STEPUP_ENABLED="false";assert.equal(await f.service().begin("chunk",chunk,proof),null);
+ f.env.OWNER_POLICY_STEPUP_ENABLED="true";const pin=f.env.OWNER_PASSKEY_PIN;
+ f.env.OWNER_PASSKEY_PIN=JSON.stringify({...JSON.parse(pin),publicJwk:{...JSON.parse(pin).publicJwk,d:"secret"}});assert.equal(await f.service().begin("chunk",chunk,proof),null);
+ f.env.OWNER_PASSKEY_PIN=pin;
+ const challenge=(await f.service().begin("chunk",chunk,proof))!.challenge;
+ f.fail();const assertion=f.assertion(challenge,1);
+ assert.equal(await f.service().finish("chunk",chunk,proof,assertion),null);assert.equal(f.mutations(),1);
+ assert.equal(await f.service().finish("chunk",chunk,proof,assertion),null);assert.equal(f.mutations(),1);
+ const next=(await f.service().begin("chunk",chunk,proof))!.challenge;
+ f.advance(60000);assert.equal(await f.service().finish("chunk",chunk,proof,f.assertion(next,2)),null);assert.equal(f.mutations(),1);f.close();
+});
+test("optional Gate helper declines unrelated paths and fails closed without real fresh owner authorization",async()=>{
+ let called=0;
+ const env:any={DASHBOARD_ORIGIN:origin,GATE_OWNER_POLICY_STEPUP_ENABLED:"true",OWNER_POLICY_STEPUP:{async begin(){called++;return {};}}};
+ assert.equal(await ownerPolicyStepUpHTTP(new Request(origin+"/v1/nodes"),env),null);
+ for(const url of [origin+"/v1/owner/policy/challenge?x=1","https://machine.example.test/v1/owner/policy/challenge"])assert.equal((await ownerPolicyStepUpHTTP(new Request(url,{method:"POST"}),env))?.status,404);
+ assert.equal((await ownerPolicyStepUpHTTP(new Request(origin+"/v1/owner/policy/challenge",{method:"POST",headers:{origin,"content-type":"application/json"},body:"{}"}),env))?.status,403);
+ assert.equal(called,0);
+});

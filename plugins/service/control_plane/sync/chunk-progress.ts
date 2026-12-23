@@ -6,13 +6,14 @@ import {STREAM_FORMAT} from "./stream-multipart.ts";
 import type {Store} from "../worker/src/types.ts";
 import {parseEnvelopeScope} from "./key-envelope-registry.ts";
 import type {EnvelopeScope} from "./key-envelope-registry.ts";
+import {parseChunkPolicyProbe} from "./chunk-policy-probe.ts";
 
 const id=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const hash=/^[0-9a-f]{64}$/u;
 const deny=()=>Error("chunk_progress_not_authorized");
 const enc=new TextEncoder();
 const sha=async (text:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",enc.encode(text))),b=>b.toString(16).padStart(2,"0")).join("");
-type Manifest={format:string,workspace:string,sender:string,receiver:string,dataset:string,snapshotId:string,keyId:string,keyEpoch:number,generation:number,plainBytes:number,cipherBytes:number,cipherSHA256:string,chunkSHA256s:string[]};
+type Manifest={format:string,workspace:string,sender:string,receiver:string,dataset:string,snapshotId:string,keyId:string,keyEpoch:number,generation:number,plainBytes:number,cipherBytes:number,cipherSHA256:string,chunkSHA256s:string[],graphId?:string,policyEpoch?:number};
 type Policy={workspace:string,sender:string,receiver:string,dataset:string,keyId:string,keyEpoch:number};
 type Phase="stage"|"promote"|"verify";
 type LeasePhase=Phase|"read";
@@ -33,7 +34,7 @@ type VerifiedHead={digest:string,graphId:string};
 export function productionGraphId(mode:unknown,value:unknown):string|null {
   return mode==="production"&&typeof value==="string"&&/^[0-9a-f]{64}$/u.test(value)?value:null;
 }
-function policyOf(m:Manifest):Policy {
+function policyOf(m:Policy):Policy {
   const {workspace,sender,receiver,dataset,keyId,keyEpoch}=m;
   return {workspace,sender,receiver,dataset,keyId,keyEpoch};
 }
@@ -43,8 +44,10 @@ function validPolicy(p:Policy){
 export function parseManifest(raw:string):Manifest {
   if(typeof raw!=="string"||raw.length>CHUNK_MANIFEST_LIMIT||enc.encode(raw).byteLength>CHUNK_MANIFEST_LIMIT) throw deny();
   const m=JSON.parse(raw);
-  const {format,workspace,sender,receiver,dataset,snapshotId,keyId,keyEpoch,generation,plainBytes,cipherBytes,cipherSHA256,chunkSHA256s}=m;
-  const canonical={format,workspace,sender,receiver,dataset,snapshotId,keyId,keyEpoch,generation,plainBytes,cipherBytes,cipherSHA256,chunkSHA256s};
+  const {format,workspace,sender,receiver,dataset,snapshotId,keyId,keyEpoch,generation,plainBytes,cipherBytes,cipherSHA256,chunkSHA256s,graphId,policyEpoch}=m;
+  const pinned=graphId!==undefined||policyEpoch!==undefined;
+  if(pinned&&(typeof graphId!=="string"||!hash.test(graphId)||!Number.isSafeInteger(policyEpoch)||policyEpoch<1))throw deny();
+  const canonical={format,workspace,sender,receiver,dataset,snapshotId,keyId,keyEpoch,generation,plainBytes,cipherBytes,cipherSHA256,chunkSHA256s,...(pinned?{graphId,policyEpoch}:{})};
   if(JSON.stringify(canonical)!==raw||format!==STREAM_FORMAT||!validPolicy(canonical)||typeof snapshotId!=="string"||!id.test(snapshotId)||
      ![generation,plainBytes,cipherBytes].every(x=>Number.isSafeInteger(x)&&x>0)||cipherBytes<=plainBytes||
      cipherBytes>CHUNK_AGGREGATE_LIMIT||cipherBytes>plainBytes+Math.floor(plainBytes/50)+1024||
@@ -68,9 +71,9 @@ export interface ProgressDeps {
   productionGraphId?:string|null;
 }
 export function createChunkProgress({store,authenticate,live,transfer,resolveEnvelope,read,sign,now=Date.now,productionGraphId:graphId=null}:ProgressDeps) {
-  function requireRule(tx:Store,m:Manifest,epoch?:number) {
+  function requireRule(tx:Store,m:Policy & {policyEpoch?:number},epoch?:number) {
     const p=policyOf(m),r=tx.get<Rule>(ruleKey(p));
-    if(!r?.enabled||JSON.stringify(r.policy)!==JSON.stringify(p)||(epoch!==undefined&&r.epoch!==epoch))throw deny();
+    if(!r?.enabled||JSON.stringify(r.policy)!==JSON.stringify(p)||(epoch!==undefined&&r.epoch!==epoch)||(m.policyEpoch!==undefined&&r.epoch!==m.policyEpoch))throw deny();
     return r;
   }
   function setRule(p:Policy,enabled:boolean,expectedEpoch:number) {
@@ -90,7 +93,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
   function sameEnvelope(a:EnvelopeScope|undefined,b:EnvelopeScope|undefined) {
     return !!a&&!!b&&JSON.stringify(a)===JSON.stringify(b);
   }
-  async function envelopeFor(m:Manifest,pinned?:EnvelopeScope) {
+  async function envelopeFor(m:Policy,pinned?:EnvelopeScope) {
     const query:EnvelopeQuery={purpose:"snapshot",...policyOf(m)};
     // Fail closed: no old v3 or implicit same-device backup without an
     // independently owner-pinned, committed encrypted recovery envelope.
@@ -106,7 +109,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     if(!r.envelope)throw deny();
     return envelopeFor(r.manifest,r.envelope);
   }
-  async function checkLive(m:Manifest) {
+  async function checkLive(m:Policy) {
     if(await live(m.workspace,m.sender)!==true||await live(m.workspace,m.receiver)!==true)throw deny();
   }
   async function proof(m:Manifest,intent:{action:string,manifestSHA256:string,index?:number,chunkSHA256?:string},credential:unknown,actor=m.sender) {
@@ -115,12 +118,17 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     if(await authenticate(m.workspace,actor,JSON.stringify(canonical),credential)!==true)throw deny();
     await checkLive(m);
   }
+  function requireManifestGraph(m:Manifest){
+    if(graphId!==null){if(m.graphId!==graphId||!Number.isSafeInteger(m.policyEpoch)||Number(m.policyEpoch)<1)throw deny();}
+    else if(m.graphId!==undefined||m.policyEpoch!==undefined)throw deny();
+    return m;
+  }
   function row(digest:string) {
     if(typeof digest!=="string"||!hash.test(digest))throw deny();
-    const r=store.get<Row>(manifestKey(digest));if(!r)throw deny();return r;
+    const r=store.get<Row>(manifestKey(digest));if(!r)throw deny();requireManifestGraph(r.manifest);if(r.manifest.policyEpoch!==undefined&&r.epoch!==r.manifest.policyEpoch)throw deny();return r;
   }
   async function begin(raw:string,digest:string,credential:unknown) {
-    const m=parseManifest(raw);
+    const m=requireManifestGraph(parseManifest(raw));
     if(await sha(raw)!==digest)throw deny();
     await proof(m,{action:"begin",manifestSHA256:digest},credential);
     const envelope=await envelopeFor(m);
@@ -139,7 +147,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
   }
   const ranks={stage:1,promote:2,verify:3};
   function entry(m:Manifest,digest:string,index:number) {
-    const {chunkSHA256s,...scope}=m;
+    const {chunkSHA256s,graphId: _graphId,policyEpoch: _policyEpoch,...scope}=m;
     if(!Number.isInteger(index)||index<0||index>=chunkSHA256s.length)throw deny();
     return {...scope,manifestSHA256:digest,index,chunkSHA256:chunkSHA256s[index]};
   }
@@ -249,7 +257,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     });
   }
   async function receipt(raw:string,digest:string,credential:unknown){
-    const m=parseManifest(raw);if(await sha(raw)!==digest)throw deny();
+    const m=requireManifestGraph(parseManifest(raw));if(await sha(raw)!==digest)throw deny();
     await proof(m,{action:"receipt",manifestSHA256:digest},credential);
     const r=store.get<Row>(manifestKey(digest));requireRule(store,m,r?.epoch);
     const envelope=r?await pinnedEnvelope(r):await envelopeFor(m);
@@ -260,7 +268,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     return current?.receipt??null;
   }
   async function renewReceipt(raw:string,digest:string,credential:unknown) {
-    const m=parseManifest(raw);
+    const m=requireManifestGraph(parseManifest(raw));
     if(await sha(raw)!==digest)throw deny();
     await proof(m,{action:"renew_receipt",manifestSHA256:digest},credential,m.receiver);
     const r=row(digest);
@@ -309,6 +317,35 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
   // no storage read, proof consumption, receipt renewal, grant or raw data.
   // A bounded scan may conservatively report linked when evidence is absent,
   // stale, outside the approved graph, or beyond this inspection window.
+  // Production runtime preflight only. A test graph or graph without an
+  // independently configured matching identity cannot satisfy a live policy.
+  async function verifyPolicy(raw:unknown,credential:unknown){
+    const probe=parseChunkPolicyProbe(raw);
+    if(!graphId||probe.graphId!==graphId)throw deny();
+    if(await authenticate(probe.workspace,probe.actor_node,JSON.stringify(probe),credential)!==true)throw deny();
+    await checkLive(probe);
+    const rule=requireRule(store,probe,probe.policyEpoch);
+    const envelope=await envelopeFor(probe);
+    if(envelope.recoveryFingerprint!==probe.recoveryFingerprint||envelope.envelopeSHA256!==probe.envelopeSHA256)throw deny();
+    await checkLive(probe);
+    const current=requireRule(store,probe,rule.epoch),head=store.get<number>(headKey(probe))??0;
+    if(probe.mode==="backup"?(head!==probe.generation-1&&head!==probe.generation):head!==probe.generation)throw deny();
+    if(head>0){
+      // Do not bless an existing head produced under another (e.g. synthetic)
+      // graph just because the current deployment has production vars.
+      const verified=store.get<VerifiedHead>(verifiedHeadKey(probe));
+      if(verified?.graphId!==graphId||!hash.test(verified.digest))throw deny();
+      const committed=row(verified.digest);
+      if(committed.manifest.generation!==head||key(committed.manifest)!==key(probe)||!committed.receipt)throw deny();
+      if(head===probe.generation){
+        requireCommitted(store,committed,verified.digest,false);
+        if(!sameEnvelope(committed.envelope,envelope))throw deny();
+      }
+    }
+    return {current:true,workspace:probe.workspace,dataset:probe.dataset,sender:probe.sender,receiver:probe.receiver,
+      keyId:probe.keyId,keyEpoch:probe.keyEpoch,generation:probe.generation,recoveryFingerprint:probe.recoveryFingerprint,
+      envelopeSHA256:probe.envelopeSHA256,mode:probe.mode,graphId:probe.graphId,headGeneration:head,policyEpoch:current.epoch};
+  }
   async function hasVerifiedBaseline(workspace:string):Promise<boolean>{
     if(!graphId||!id.test(workspace))return false;
     const heads=store.list<VerifiedHead>("chunk:verified-head:",16);
@@ -330,5 +367,6 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     }
     return false;
   }
-  return {setRule,begin,status,operation,authorizeLease,commit,receipt,renewReceipt,readChunk,hasVerifiedBaseline};
+  return {setRule,begin,status,operation,authorizeLease,commit,receipt,renewReceipt,readChunk,verifyPolicy,hasVerifiedBaseline};
 }
+

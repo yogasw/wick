@@ -59,7 +59,7 @@ func restoreManifestMatches(m ChunkManifest, i BaselineIntent) bool {
 		SnapshotID: m.SnapshotID, Dataset: m.Dataset, KeyID: m.KeyID, PlainBytes: m.PlainBytes,
 	}
 	if !validBaseline(i) || m.Format != Format || scope != i.Scope ||
-		m.Generation != i.Generation || m.KeyEpoch != i.KeyEpoch ||
+		m.Generation != i.Generation || m.KeyEpoch != i.KeyEpoch || m.GraphID != i.GraphID || m.PolicyEpoch != i.PolicyEpoch ||
 		m.CipherBytes <= m.PlainBytes || m.CipherBytes > ciphertextBudget(m.PlainBytes) ||
 		m.CipherBytes > chunkProviderHardLimit || !validChunkDigest(m.CipherSHA256) ||
 		int64(len(m.ChunkSHA256s)) != (m.CipherBytes+ChunkBytes-1)/ChunkBytes {

@@ -8,7 +8,7 @@ import { privateKeyEnvelopeHTTP } from '../../sync/key-envelope-private-http.ts'
 
 export const CHUNK_MACHINE_PATH = '/v1/chunks'
 export const KEY_ENVELOPE_MACHINE_PATH = '/v1/key-envelopes'
-const chunkPost = new Set(['receipt','begin','status','promote','verify','commit','renew_receipt','read_chunk'])
+const chunkPost = new Set(['receipt','begin','status','promote','verify','commit','renew_receipt','read_chunk','verify_policy'])
 function isChunkPath(path:string):boolean {
   return path === CHUNK_MACHINE_PATH || path.startsWith(CHUNK_MACHINE_PATH + '/')
 }
@@ -144,4 +144,5 @@ export function withMachineIngress(ownerIngress: OwnerIngress) {
     },
   }
 }
+
 

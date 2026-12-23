@@ -1,12 +1,15 @@
 package postgres
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yogasw/wick/internal/pkg/config"
 	"github.com/yogasw/wick/internal/pkg/netboot"
+	"github.com/yogasw/wick/pkg/sqlitelifecycle"
 
 	"github.com/glebarez/sqlite"
 	"github.com/rs/zerolog/log"
@@ -15,18 +18,45 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+// Retain identity/presence until process exit, conservatively outliving SQL pools.
+var sourceLifetimes = struct {
+	sync.Mutex
+	leases map[string]*sqlitelifecycle.Lease
+}{leases: make(map[string]*sqlitelifecycle.Lease)}
+
+func retainSourceLifetime(l *sqlitelifecycle.Lease) {
+	if l == nil {
+		return
+	}
+	sourceLifetimes.Lock()
+	defer sourceLifetimes.Unlock()
+	if sourceLifetimes.leases[l.Path()] != nil {
+		l.Close()
+		return
+	}
+	sourceLifetimes.leases[l.Path()] = l
+}
+
 func NewGORM(c config.Database) *gorm.DB {
 	// Universal chokepoint before the first DNS lookup (DB connect): every
 	// entry point and distribution reaches NewGORM, even paths that bypass main.
 	netboot.Setup()
 
 	var dialector gorm.Dialector
+	var sourceLease *sqlitelifecycle.Lease
 
 	if strings.HasPrefix(c.URL, "postgres://") || strings.HasPrefix(c.URL, "postgresql://") {
 		dialector = postgres.Open(c.URL)
 	} else {
 		absPath, _ := filepath.Abs(c.URL)
 		log.Info().Str("path", absPath).Msg("db: sqlite")
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		var err error
+		sourceLease, err = sqlitelifecycle.AcquireCoreIfProvisioned(ctx, c.URL)
+		cancel()
+		if err != nil {
+			log.Fatal().Msg("SQLite source lifecycle unavailable")
+		}
 		dialector = sqlite.Open(c.URL)
 	}
 
@@ -60,5 +90,11 @@ func NewGORM(c config.Database) *gorm.DB {
 		sqlDB.SetMaxOpenConns(1)
 	}
 
+	if sourceLease != nil {
+		if err := sourceLease.Recheck(context.Background()); err != nil {
+			log.Fatal().Msg("SQLite source identity changed during open")
+		}
+		retainSourceLifetime(sourceLease)
+	}
 	return db
 }

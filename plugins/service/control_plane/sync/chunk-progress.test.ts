@@ -10,7 +10,7 @@ const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
 const p={workspace:"lab",sender:"s",receiver:"r",dataset:"db",keyId:"key",keyEpoch:1};
 const m={format:STREAM_FORMAT,...p,snapshotId:"snap",generation:1,plainBytes:1048576,cipherBytes:1048577,cipherSHA256:"a".repeat(64),chunkSHA256s:["b".repeat(64),"c".repeat(64)]};
 // Explicit canonical field order agreed with native sender.
-const raw=JSON.stringify({format:m.format,workspace:m.workspace,sender:m.sender,receiver:m.receiver,dataset:m.dataset,snapshotId:m.snapshotId,keyId:m.keyId,keyEpoch:m.keyEpoch,generation:m.generation,plainBytes:m.plainBytes,cipherBytes:m.cipherBytes,cipherSHA256:m.cipherSHA256,chunkSHA256s:m.chunkSHA256s});
+const raw=JSON.stringify({format:m.format,workspace:m.workspace,sender:m.sender,receiver:m.receiver,dataset:m.dataset,snapshotId:m.snapshotId,keyId:m.keyId,keyEpoch:m.keyEpoch,generation:m.generation,plainBytes:m.plainBytes,cipherBytes:m.cipherBytes,cipherSHA256:m.cipherSHA256,chunkSHA256s:m.chunkSHA256s,graphId:"1".repeat(64),policyEpoch:1});
 const digest=hash(raw);
 test("private authority fences exact digest, requires all per-index evidence, CAS and durable retry",async()=>{
  const db=new DatabaseSync(":memory:");db.exec("CREATE TABLE state(k TEXT PRIMARY KEY,v TEXT)");
@@ -29,12 +29,28 @@ test("private authority fences exact digest, requires all per-index evidence, CA
  live:async()=>active,transfer:async(phase,entry,lease)=>{await authority.authorizeLease(lease,entry,phase);if(phase==="verify")verified++;return {scope:wrongEvidence?{...entry,index:99}:entry,verified:phase==="verify"}},
  read:async(entry,lease)=>{await authority.authorizeLease(lease,entry,"read");reads++;return new Uint8Array(entry.index===0?CHUNK_BYTES:1);},
  sign:async(claims)=>{signs++;return signChunkClaims(claims,keys.privateKey,Math.floor(millis/1000))},now:()=>millis});
+ const probe=(mode:"backup"|"restore",generation=1)=>({action:"verify_policy",workspace:"lab",actor_node:mode==="backup"?"s":"r",dataset:"db",sender:"s",receiver:"r",keyId:"key",keyEpoch:1,generation,recoveryFingerprint:"e".repeat(64),envelopeSHA256:"d".repeat(64),mode,graphId:graph,policyEpoch:1});
+ const check=(v:any)=>authority.verifyPolicy(v,JSON.stringify(v));
  const proof=(action:string,index?:number,actor="s",manifestSHA256=digest)=>JSON.stringify({action,workspace:"lab",actor_node:actor,manifestSHA256,...(index===undefined?{}:{index,chunkSHA256:m.chunkSHA256s[index]})});
  await assert.rejects(authority.begin(raw,digest,proof("begin")));
  authority.setRule(p,true,0);
+ await assert.rejects(check(probe("backup")));
  await assert.rejects(authority.receipt(raw,digest,proof("receipt")));
  await assert.rejects(authority.begin(raw,digest,proof("begin")));
  envelopeReady=true;
+ const pre=await check(probe("backup"));
+ assert.equal(pre.current,true);assert.equal(pre.headGeneration,0);assert.equal(pre.policyEpoch,1);assert.equal(pre.graphId,graph);
+ await assert.rejects(check(probe("restore")));
+ await assert.rejects(check({...probe("backup"),graphId:"2".repeat(64)}));
+ await assert.rejects(check({...probe("backup"),actor_node:"r"}));
+ await assert.rejects(check({...probe("backup"),policyEpoch:2}));
+ await assert.rejects(check({...probe("backup"),policyEpoch:0}));
+ await assert.rejects(check({...probe("backup"),envelopeSHA256:"f".repeat(64)}));
+ await assert.rejects(check({...probe("backup"),recoveryFingerprint:"f".repeat(64)}));
+ await assert.rejects(check(probe("backup",2)));
+ await assert.rejects(authority.verifyPolicy(probe("backup"),"wrong-proof"));
+ const {graphId: _g,policyEpoch: _e,...legacy}=JSON.parse(raw); const legacyRaw=JSON.stringify(legacy);
+ await assert.rejects(authority.begin(legacyRaw,hash(legacyRaw),proof("begin",undefined,"s",hash(legacyRaw))));
  assert.equal(await authority.receipt(raw,digest,proof("receipt")),null);
  await authority.begin(raw,digest,proof("begin"));
  assert.equal(await authority.hasVerifiedBaseline("lab"),false);
@@ -59,9 +75,12 @@ test("private authority fences exact digest, requires all per-index evidence, CA
  envelopeReady=false;await assert.rejects(authority.commit(digest,proof("commit")));envelopeReady=true;
  const receipt=await authority.commit(digest,proof("commit"));
  assert.equal(await authority.hasVerifiedBaseline("lab"),true);
+ assert.equal((await check(probe("restore"))).headGeneration,1);
+ assert.equal((await check(probe("backup",2))).headGeneration,1);
  assert.equal(await authority.hasVerifiedBaseline("wrong"),false);
  const head=store.list("chunk:verified-head:",16)[0];
  store.put(head[0],{...head[1],graphId:"2".repeat(64)});
+ await assert.rejects(check(probe("restore")));await assert.rejects(check(probe("backup",2)));
  assert.equal(await authority.hasVerifiedBaseline("lab"),false);
  store.put(head[0],head[1]);
  assert.deepEqual(await authority.receipt(raw,digest,proof("receipt")),receipt);
@@ -74,6 +93,7 @@ test("private authority fences exact digest, requires all per-index evidence, CA
  assert.equal((await authority.readChunk(digest,1,m.chunkSHA256s[1],proof("read_chunk",1,"r"))).length,1);
  assert.equal(reads,1);
  envelopeReady=false;
+ await assert.rejects(check(probe("restore")));
  assert.equal(await authority.hasVerifiedBaseline("lab"),false);
  await assert.rejects(authority.readChunk(digest,0,m.chunkSHA256s[0],proof("read_chunk",0,"r")));
  await assert.rejects(authority.renewReceipt(raw,digest,proof("renew_receipt",undefined,"r")));
@@ -94,10 +114,14 @@ test("private authority fences exact digest, requires all per-index evidence, CA
  await authority.begin(next,nextDigest,proof("begin",undefined,"s",nextDigest));
  for(const i of [0,1])for(const phase of ["stage","promote","verify"])await authority.operation(phase,nextDigest,i,m.chunkSHA256s[i],proof(phase,i,"s",nextDigest));
  await authority.commit(nextDigest,proof("commit",undefined,"s",nextDigest));
+ await assert.rejects(check(probe("restore")));
+ assert.equal((await check(probe("restore",2))).headGeneration,2);
  await assert.rejects(authority.renewReceipt(raw,digest,proof("renew_receipt",undefined,"r")));
  await assert.rejects(authority.readChunk(digest,0,m.chunkSHA256s[0],proof("read_chunk",0,"r")));
- active=false;assert.equal(await authority.hasVerifiedBaseline("lab"),false);await assert.rejects(authority.receipt(raw,digest,proof("receipt")));await assert.rejects(authority.renewReceipt(next,nextDigest,proof("renew_receipt",undefined,"r",nextDigest)));active=true;
- authority.setRule(p,false,1);assert.equal(await authority.hasVerifiedBaseline("lab"),false);authority.setRule(p,true,2);assert.equal(await authority.hasVerifiedBaseline("lab"),false);await assert.rejects(authority.receipt(raw,digest,proof("receipt")));
+ active=false;await assert.rejects(check(probe("restore",2)));assert.equal(await authority.hasVerifiedBaseline("lab"),false);await assert.rejects(authority.receipt(raw,digest,proof("receipt")));await assert.rejects(authority.renewReceipt(next,nextDigest,proof("renew_receipt",undefined,"r",nextDigest)));active=true;
+ authority.setRule(p,false,1);assert.equal(await authority.hasVerifiedBaseline("lab"),false);authority.setRule(p,true,2);assert.equal(await authority.hasVerifiedBaseline("lab"),false);await assert.rejects(check(probe("backup",3)));
+ const stale=JSON.stringify({...JSON.parse(raw),snapshotId:"stale-epoch",generation:3});
+ await assert.rejects(authority.begin(stale,hash(stale),proof("begin",undefined,"s",hash(stale))));await assert.rejects(authority.receipt(raw,digest,proof("receipt")));
  db.close();
 });
 
@@ -117,3 +141,4 @@ test("readiness graph is explicitly approved production only",()=>{
  assert.equal(productionGraphId("production","fixture"),null);
  assert.equal(productionGraphId("production","1".repeat(64)),"1".repeat(64));
 });
+

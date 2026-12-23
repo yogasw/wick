@@ -1,0 +1,80 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {generateKeyPairSync,randomBytes,sign,verify,createHash} from "node:crypto";
+import {createLegacyGatePasskeyPolicy} from "./legacy-gate-passkey-policy.ts";
+import {createLegacyOwnerPolicyStepUp} from "./owner-policy-legacy-stepup.ts";
+const origin="https://gate.example.test",team="https://fixture.cloudflareaccess.com",owner="fixture-owner",email="owner@example.test",workspace="lab";
+const enc=(b:Buffer|string)=>Buffer.from(b).toString("base64url");
+const proposal={policy:{workspace,sender:"s",receiver:"r",dataset:"db",keyId:"key",keyEpoch:1},enabled:true,expectedEpoch:0};
+function fixture(){
+ let now=1700000000000,counter=7,mutation=0,record:any=null,requests:any[]=[];
+ const access=generateKeyPairSync("rsa",{modulusLength:2048}),passkey=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+ const credentialId=enc("existing legacy credential");
+ const common={WORKSPACE_ID:workspace,DASHBOARD_ORIGIN:origin,ACCESS_TEAM_URL:team,ACCESS_AUDIENCE:"app",ACCESS_OWNER_SUB:owner,LEGACY_GATE_OWNER_EMAIL:email};
+ const options={now:()=>now,fetchKeys:async()=>[{...access.publicKey.export({format:"jwk"}),kid:"fixture"}]};
+ // Source-contract double: the legacy DO retains the only credential and
+ // counter, supports auth-options / auth-verify, consumes pending session and
+ // verifies the real synthetic passkey signature. No export or registration.
+ const legacyStore={idFromName(value){assert.equal(value,email);return "existing-id"},get(value){assert.equal(value,"existing-id");return {async fetch(req:Request){
+   const path=new URL(req.url).pathname,input=await req.json();requests.push({path,session:input.session});
+   assert.equal(new URL(req.url).origin,"https://internal.invalid");assert.equal(req.method,"POST");assert.equal(input.email,email);assert.match(input.session,/^[0-9a-f]{64}$/);
+   if(path==="/auth-options"){
+     const challenge=enc(randomBytes(32));record={session:input.session,challenge,expires:now+90000};
+     return Response.json({options:{challenge,rpId:"gate.example.test",allowCredentials:[{id:credentialId,type:"public-key",transports:["internal"]}],userVerification:"required",timeout:90000}});
+   }
+   assert.equal(path,"/auth-verify");
+   if(record?.session!==input.session||record.expires<=now)return Response.json({error:"denied"},{status:409});
+   const expected=record.challenge;record=null;const {response,id,type}=input.data;
+   if(id!==credentialId||input.data.rawId!==id||type!=="public-key")return Response.json({error:"denied"},{status:403});
+   const raw=Buffer.from(response.clientDataJSON,"base64url"),client=JSON.parse(raw.toString()),auth=Buffer.from(response.authenticatorData,"base64url");
+   const signed=Buffer.concat([auth,createHash("sha256").update(raw).digest()]);
+   if(client.challenge!==expected||client.origin!==origin||client.type!=="webauthn.get"||auth[32]!==5||
+      auth.readUInt32BE(33)<=counter||!auth.subarray(0,32).equals(createHash("sha256").update("gate.example.test").digest())||
+      !verify("sha256",signed,passkey.publicKey,Buffer.from(response.signature,"base64url")))return Response.json({error:"denied"},{status:403});
+   counter=auth.readUInt32BE(33);return Response.json({verified:true});
+ }}}};
+ const legacy=createLegacyGatePasskeyPolicy({...common,LEGACY_GATE_PASSKEY_POLICY_ENABLED:"true",PASSKEY_STORE:legacyStore as any},options);
+ const records=new Map();const store:any={get:k=>records.get(k),put(k,v){records.set(k,v)},remove(k){records.delete(k)},list(){return []},atomic(fn){return fn(store)}};
+ const env:any={...common,OWNER_POLICY_STEPUP_ENABLED:"true",OWNER_POLICY_PASSKEY_MODE:"legacy-gate",LEGACY_GATE_PASSKEY_POLICY:legacy,CHUNK_OWNER_POLICY:{async mutate(p){mutation++;return {epoch:p.expectedEpoch+1}}}};
+ const adapter=createLegacyOwnerPolicyStepUp(store,env,options);
+ function proof(over={}){
+   const header=enc(JSON.stringify({alg:"RS256",kid:"fixture"})),payload=enc(JSON.stringify({iss:team,sub:owner,email,type:"app",aud:["app"],iat:Math.floor(now/1000),exp:Math.floor(now/1000)+120,...over}));
+   const first=header+"."+payload;return {jwt:first+"."+enc(sign("RSA-SHA256",Buffer.from(first),access.privateKey)),origin};
+ }
+ function assertion(challenge,count){
+  const client=Buffer.from(JSON.stringify({type:"webauthn.get",origin,challenge,crossOrigin:false})),auth=Buffer.alloc(37);
+  createHash("sha256").update("gate.example.test").digest().copy(auth);auth[32]=5;auth.writeUInt32BE(count,33);
+  return {credentialId,userHandle:null,clientDataJSON:enc(client),authenticatorData:enc(auth),signature:enc(sign("sha256",Buffer.concat([auth,createHash("sha256").update(client).digest()]),passkey.privateKey))};
+ }
+ return {env,legacy,adapter,proof,assertion,requests,counter:()=>counter,mutation:()=>mutation,advance(ms){now+=ms}};
+}
+test("legacy Gate reuse preserves existing credential counter and binds exact proposal, nonce, Access JWT and owner email",async()=>{
+ const f=fixture(),proof=f.proof();
+ assert.equal(await f.adapter.begin("chunk",proposal,f.proof({email:"other@example.test"})),null);
+ assert.equal(await f.adapter.begin("chunk",proposal,f.proof({sub:"other"})),null);
+ assert.equal(f.requests.length,0);
+ const options=await f.adapter.begin("chunk",proposal,proof);
+ assert.equal(options?.userVerification,"required");assert.equal(options?.timeout,45000);
+ const signed=f.assertion(options!.challenge,8);
+ assert.equal(await f.adapter.finish("chunk",{...proposal,enabled:false},proof,signed),null);
+ assert.equal(await f.adapter.finish("chunk",proposal,f.proof({jti:"new-token"}),signed),null);
+ assert.equal(f.requests.length,1);
+ const result=await Promise.all([f.adapter.finish("chunk",proposal,proof,signed),f.adapter.finish("chunk",proposal,proof,signed)]);
+ assert.deepEqual(result.filter(Boolean),[{epoch:1}]);assert.equal(f.mutation(),1);assert.equal(f.counter(),8);
+ assert.equal(f.requests[0].session,f.requests[1].session);
+ assert.equal(await f.adapter.finish("chunk",proposal,proof,signed),null);
+ const next=await f.adapter.begin("chunk",proposal,proof);assert.notEqual(f.requests[0].session,f.requests.at(-1).session);
+ assert.equal(await f.adapter.finish("chunk",proposal,proof,f.assertion(next!.challenge,8)),null);
+ assert.equal(f.counter(),8);assert.equal(f.mutation(),1);
+});
+test("legacy private service refuses wrong nonce, scope and caller proof; no registration/status or raw counter access",async()=>{
+ const f=fixture(),proof=f.proof(),intent=enc(randomBytes(32)),nonce=enc(randomBytes(32));
+ const options=await f.legacy.begin(intent,nonce,proof);
+ assert.equal(await f.legacy.finish(intent,enc(randomBytes(32)),proof,f.assertion(options!.challenge,8)),false);
+ assert.equal(await f.legacy.finish(enc(randomBytes(32)),nonce,proof,f.assertion(options!.challenge,8)),false);
+ assert.equal(await f.legacy.finish(intent,nonce,f.proof({email:"wrong@example.test"}),f.assertion(options!.challenge,8)),false);
+ assert.equal(await f.legacy.finish(intent,nonce,proof,f.assertion(options!.challenge,8)),true);
+ assert.equal(f.counter(),8);assert.ok(f.requests.every(r=>["/auth-options","/auth-verify"].includes(r.path)));
+ assert.equal(await f.legacy.finish(intent,nonce,proof,f.assertion(options!.challenge,9)),false);
+ f.env.OWNER_PASSKEY_PIN="untrusted pin";assert.equal(await f.adapter.begin("chunk",proposal,proof),null);
+});

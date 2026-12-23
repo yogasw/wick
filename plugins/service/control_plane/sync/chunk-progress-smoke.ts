@@ -12,7 +12,7 @@ const port=Number(process.env.WORKERD_TEST_PORT??"19861");
 let proc,closed;
 try{
  await mkdir(join(cwd,"sync"));await mkdir(join(cwd,"worker/src"),{recursive:true});await mkdir(join(cwd,"state"));
- const names=["sync/chunk-progress-entrypoint","sync/chunk-progress","sync/key-envelope-registry","sync/chunk-private-http","sync/private-device-http","sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart","worker/src/store"];
+ const names=["sync/chunk-progress-entrypoint","sync/chunk-progress","sync/key-envelope-registry","sync/chunk-private-http","sync/private-device-http","sync/chunk-policy-probe","sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart","worker/src/store"];
  for(const n of names)await writeModule(new URL("../"+n+".ts",import.meta.url),join(cwd,n+".mjs"));
  const key=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
  const jwk=JSON.stringify(await crypto.subtle.exportKey("jwk",key.privateKey));
@@ -50,7 +50,7 @@ try{
  const sha=async b=>hex(await crypto.subtle.digest("SHA-256",b));
  const b64=s=>btoa(s).replaceAll("+","-").replaceAll("/","_").replace(/=+$/u,"");
  const payload=new Uint8Array(100).fill(72),digest=await sha(payload);
- const m={format:STREAM_FORMAT,workspace:"lab",sender:"s",receiver:"r",dataset:"db",snapshotId:"snap",keyId:"key",keyEpoch:1,generation:1,plainBytes:99,cipherBytes:100,cipherSHA256:digest,chunkSHA256s:[digest]};
+ const m={format:STREAM_FORMAT,workspace:"lab",sender:"s",receiver:"r",dataset:"db",snapshotId:"snap",keyId:"key",keyEpoch:1,generation:1,plainBytes:99,cipherBytes:100,cipherSHA256:digest,chunkSHA256s:[digest],graphId:"1".repeat(64),policyEpoch:1};
  const raw=JSON.stringify(m),manifestSHA256=await sha(enc.encode(raw)),base="https://private.test/chunks";
  const handle=privateChunkHTTP(base,env.COORD,env.RECIPIENT);
  let seq=0;
@@ -64,10 +64,16 @@ try{
  const response=await handle(new Request(base+"/"+action,{method:action==="stage"?"PUT":"POST",headers,body}));
  return response;
  }
+ async function probe(mode,actor=mode==="backup"?"s":"r",graphId="1".repeat(64),policyEpoch=1){
+   const intent={action:"verify_policy",workspace:"lab",actor_node:actor,dataset:"db",sender:"s",receiver:"r",keyId:"key",keyEpoch:1,generation:1,recoveryFingerprint:"a".repeat(64),envelopeSHA256:"b".repeat(64),mode,graphId,policyEpoch};
+   return handle(new Request(base+"/verify_policy",{method:"POST",headers:{"Wick-Chunk-Intent":b64(JSON.stringify(intent)),"Wick-Chunk-Credential":b64(JSON.stringify({nodeId:actor,token:"fixture",sequence:++seq,proof:"A".repeat(86)}))}}));
+ }
  function expect(r,n){if(r.status!==n)throw Error("expected "+n+" got "+r.status);}
  const readiness=async expected=>{const value=await env.STATUS.readiness();if(value.status!==expected||value.graphId!=="1".repeat(64)||Object.keys(value).length!==5)throw Error("wrong authority readiness");};
  await readiness("linked");
  await env.MANAGER.setRule({workspace:"lab",sender:"s",receiver:"r",dataset:"db",keyId:"key",keyEpoch:1},true,0);
+ const pre=await probe("backup");expect(pre,200);if((await pre.json()).headGeneration!==0)throw Error("wrong preflight head");
+ expect(await probe("restore"),403);expect(await probe("backup","s","1".repeat(64),2),403);expect(await probe("backup","r"),403);expect(await probe("backup","s","2".repeat(64)),403);
  expect(await call("receipt",{bad:true}),403);
  expect(await call("receipt"),404);
  expect(await call("begin"),204);
@@ -81,6 +87,7 @@ try{
  const progress=await call("status");expect(progress,200);if((await progress.json()).phase!==3)throw Error("missing progress");
  const first=await call("commit");expect(first,200);const receipt=await first.json();
  await readiness("verified");
+ const current=await probe("restore");expect(current,200);if((await current.json()).headGeneration!==1)throw Error("wrong restore preflight");
  const retry=await call("receipt");expect(retry,200);if(JSON.stringify(await retry.json())!==JSON.stringify(receipt))throw Error("retry receipt changed");
  expect(await call("renew_receipt",{actor:"s"}),403);
  expect(await call("read_chunk",{actor:"s"}),403);
@@ -91,6 +98,7 @@ try{
  if(restored.headers.get("content-length")!=="100"||restored.headers.get("content-type")!=="application/octet-stream"||actual.some((b,i)=>b!==payload[i])||actual.length!==payload.length)throw Error("wrong readback");
  await env.MANAGER.setRule({workspace:"lab",sender:"s",receiver:"r",dataset:"db",keyId:"key",keyEpoch:1},false,1);
  await readiness("linked");
+ expect(await probe("restore"),403);
  expect(await call("renew_receipt"),403);expect(await call("read_chunk"),403);
  return Response.json({passed:true,receipt});
  }};`);
@@ -102,7 +110,7 @@ try{
  ',durableObjectNamespaces=[(className="ChunkProgressRegistry",uniqueKey="fixture-chunk-progress",enableSql=true)],durableObjectStorage=(localDisk="disk")');
  const services=[authority,worker("identity",["identity"],""),worker("storage",["storage","sync/bounded-chunk","sync/stream-multipart"],[name("LEASE","authority","ChunkLeaseVerifier"),name("READ_LEASE","authority","ChunkReadLeaseVerifier")].join(",")),
  worker("signer",["sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart"],`(name="CHUNK_RECEIPT_PRIVATE_JWK",text=${JSON.stringify(jwk)})`),
- worker("front",["front","sync/chunk-private-http","sync/private-device-http","sync/bounded-chunk","sync/stream-multipart"],[name("MANAGER","authority","ChunkPolicyManager"),name("COORD","authority","ChunkCoordinator"),name("RECIPIENT","authority","ChunkRecipientCoordinator"),name("STATUS","authority","ChunkAuthorityStatus")].join(",")),
+ worker("front",["front","sync/chunk-private-http","sync/private-device-http","sync/chunk-policy-probe","sync/bounded-chunk","sync/stream-multipart"],[name("MANAGER","authority","ChunkPolicyManager"),name("COORD","authority","ChunkCoordinator"),name("RECIPIENT","authority","ChunkRecipientCoordinator"),name("STATUS","authority","ChunkAuthorityStatus")].join(",")),
  '(name="disk",disk=(path="state",writable=true))'];
  await writeFile(join(cwd,"config.capnp"),'using Workerd=import "/workerd/workerd.capnp";\nconst config:Workerd.Config=(services=['+services.join(",")+'],sockets=[(name="test",address="127.0.0.1:'+port+'",http=(),service="front")]);');
  proc=spawn(process.env.WORKERD_BIN??"workerd",["serve","config.capnp","config"],{cwd});closed=once(proc,"close");let output="",timer;
@@ -113,3 +121,4 @@ try{
  const result=await r.json();assert.equal(result.passed,true);
  console.log("PASS: actual Workerd private RPC/SQLite DO reentrant storage/read leases + recipient HTTP receipt; synthetic identity/storage and signer key");
 }finally{proc?.kill();await closed?.catch(()=>{});await rm(cwd,{recursive:true,force:true});}
+

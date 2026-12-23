@@ -2,6 +2,8 @@
 // independently configure private ingress, not attach to public Gate.
 import {CHUNK_BYTES,CHUNK_MANIFEST_LIMIT} from "./bounded-chunk.ts";
 import {unbase64,json,readBoundedBody,requireEmptyBody} from "./private-device-http.ts";
+import {parseChunkPolicyProbe} from "./chunk-policy-probe.ts";
+import type {ChunkPolicyProbe} from "./chunk-policy-probe.ts";
 type Phase="stage"|"promote"|"verify";
 export interface ChunkCoordinatorRPC {
   receipt(raw:string,digest:string,credential:unknown):Promise<unknown>;
@@ -9,10 +11,12 @@ export interface ChunkCoordinatorRPC {
   status(digest:string,index:number,chunkHash:string,credential:unknown):Promise<unknown>;
   operation(phase:Phase,digest:string,index:number,chunkHash:string,credential:unknown,body?:Uint8Array):Promise<unknown>;
   commit(digest:string,credential:unknown):Promise<unknown>;
+  verifyPolicy?(probe:ChunkPolicyProbe,credential:unknown):Promise<unknown>;
 }
 export interface ChunkRecipientRPC {
   renewReceipt(raw:string,digest:string,credential:unknown):Promise<unknown>;
   readChunk(digest:string,index:number,chunkHash:string,credential:unknown):Promise<Uint8Array>;
+  verifyPolicy?(probe:ChunkPolicyProbe,credential:unknown):Promise<unknown>;
 }
 const deny=()=>Error("chunk_http_not_authorized");
 const hash=/^[a-f0-9]{64}$/u;
@@ -22,10 +26,29 @@ export function privateChunkHTTP(endpoint:string,coordinator:ChunkCoordinatorRPC
   return async(req:Request)=>{
     try{
       const action=req.url.startsWith(base.href+"/")?req.url.slice(base.href.length+1):"";
-      if(!["receipt","begin","status","stage","promote","verify","commit","renew_receipt","read_chunk"].includes(action)||
+      if(!["receipt","begin","status","stage","promote","verify","commit","renew_receipt","read_chunk","verify_policy"].includes(action)||
         req.url!==base.href+"/"+action||req.method!==(action==="stage"?"PUT":"POST"))return json({error:"not_found"},404);
       const rawIntent=unbase64(req.headers.get("Wick-Chunk-Intent")??"",2048),rawCredential=unbase64(req.headers.get("Wick-Chunk-Credential")??"",4096);
-      const {workspace,actor_node,manifestSHA256,index,chunkSHA256}=JSON.parse(rawIntent),credential=JSON.parse(rawCredential);
+      const credential=JSON.parse(rawCredential);
+      if(action==="verify_policy"){
+        const probe=parseChunkPolicyProbe(JSON.parse(rawIntent));
+        if(rawIntent!==JSON.stringify(probe)||!credential||typeof credential!=="object"||Object.keys(credential).length!==4||
+          !["nodeId","token","sequence","proof"].every(k=>Object.hasOwn(credential,k))||credential.nodeId!==probe.actor_node||
+          typeof credential.token!=="string"||!Number.isSafeInteger(credential.sequence)||credential.sequence<1||
+          typeof credential.proof!=="string"||credential.proof.length!==86)throw deny();
+        await requireEmptyBody(req);
+        const capability=probe.mode==="backup"?coordinator:recipient;
+        if(typeof capability?.verifyPolicy!=="function")throw deny();
+        const result=await capability.verifyPolicy(probe,credential) as Record<string,unknown>|null;
+        const {action,actor_node,policyEpoch,...expected}=probe;
+        if(!result||result.current!==true||
+          !Object.entries(expected).every(([k,v])=>result[k]===v)||
+          !Number.isSafeInteger(result.headGeneration)||!Number.isSafeInteger(result.policyEpoch)||
+          result.policyEpoch!==policyEpoch||
+          (probe.mode==="backup"?(result.headGeneration!==probe.generation-1&&result.headGeneration!==probe.generation):result.headGeneration!==probe.generation))throw deny();
+        return json({current:true,...expected,headGeneration:result.headGeneration,policyEpoch:result.policyEpoch});
+      }
+      const {workspace,actor_node,manifestSHA256,index,chunkSHA256}=JSON.parse(rawIntent);
       const indexed=["status","stage","promote","verify","read_chunk"].includes(action);
       const canonical=indexed?{action,workspace,actor_node,manifestSHA256,index,chunkSHA256}:{action,workspace,actor_node,manifestSHA256};
       if(rawIntent!==JSON.stringify(canonical)||typeof workspace!=="string"||typeof actor_node!=="string"||!workspace||!actor_node||typeof manifestSHA256!=="string"||!hash.test(manifestSHA256)||
@@ -70,4 +93,5 @@ export function privateChunkHTTP(endpoint:string,coordinator:ChunkCoordinatorRPC
     }catch{return json({error:"chunk_operation_unavailable"},403);}
   };
 }
+
 
