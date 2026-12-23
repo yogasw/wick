@@ -126,3 +126,22 @@ test('new invitation polls exact status, hides token when claimed, previews conn
   await expect(page.getByText('actual-build',{exact:true})).toBeVisible();
   await expect(page.getByRole('link',{name:'Back to Devices'})).toBeVisible();
 });
+
+test('join choice never generates an ordinary token, and install commands contain no token', async ({ page }) => {
+  const posts = await registry(page, () => ({ status: 500 }));
+  await page.goto('/#devices/pair');
+  await page.getByLabel('Device label').fill('Fresh device');
+  const create = page.getByRole('button', {name:'Generate pairing token'});
+  await expect(create).toBeEnabled();
+  await page.getByLabel('Database', {exact:true}).selectOption('join');
+  await expect(page.getByText('Joining is not available yet.', {exact:false})).toBeVisible();
+  await expect(create).toBeDisabled();
+  expect(posts).toEqual([]);
+  await expect(page.getByText('curl -fsSL https://yogasw.github.io/wick/install.sh | sh', {exact:true})).toHaveCount(0);
+  await page.getByLabel('Wick installation').selectOption('new');
+  await expect(page.getByText('curl -fsSL https://yogasw.github.io/wick/install.sh | sh', {exact:true})).toBeVisible();
+  await expect(page.getByText('curl -fsSL https://yogasw.github.io/wick/deploy-from-source.sh | bash', {exact:true})).toBeVisible();
+  await expect(page.getByLabel('Pairing token')).toHaveCount(0);
+  await page.getByLabel('Database', {exact:true}).selectOption('new');
+  await expect(create).toBeEnabled();
+});

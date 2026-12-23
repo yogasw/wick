@@ -283,7 +283,14 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
   const invite = body.mode === 'invite'
   const origin = invite && gateMachineEnabled(env) ? gateMachineOrigin(env) : null
   if (invite) {
-    exact(body, ['label', 'mode'])
+    // A join request must never silently degrade to ordinary pairing.
+    // Existing snapshots may be restricted to the source node's recovery key.
+    if (body.database === 'join') {
+      exact(body, ['label', 'mode', 'database'])
+      assert(false, 409, 'database_join_unavailable')
+    }
+    if (body.database === 'new') exact(body, ['label', 'mode', 'database'])
+    else exact(body, ['label', 'mode'])
     assert(origin, 503, 'pairing_unavailable')
   } else {
     exact(body, ['label', 'fingerprint'])

@@ -537,3 +537,14 @@ test('backup progress is owner-only, validates graph and filters non-enrolled de
   value=invalid;assert.deepEqual(await (await f.owner('/v1/storage/progress')).json(),{status:"unavailable"});
  }
 });
+
+test('database join cannot silently issue an independent pairing invitation', async () => {
+  const f = await testFixture({NODE_REQUEST_AUTH:"proof-v1",GATE_MACHINE_INGRESS_ENABLED:"true",GATE_MACHINE_ORIGIN:addr})
+  const input = {label:'Fresh device',mode:'invite',database:'join'}
+  assert.equal((await f.call('/v1/pairings',input)).status,401)
+  const denied = await f.owner('/v1/pairings',input)
+  assert.equal(denied.status,409)
+  assert.equal((await denied.json()).error,'database_join_unavailable')
+  assert.equal((await f.owner('/v1/pairings',{...input,database:'unknown'})).status,400)
+  assert.equal((await f.owner('/v1/pairings',{...input,database:'new'})).status,201)
+})

@@ -2,6 +2,8 @@
 
 ## In Wick Admin
 
+See the [public Control Plane setup guide](https://yogasw.github.io/wick/guide/control-plane.html) for Gate-first pairing and installation choices.
+
 Install the service and use **Admin → Advanced → Wick Control Plane**.
 The page uses the same protected device files and proof-bound protocol as the
 standalone CLI below. It requires an authenticated Wick admin, HTTPS and an

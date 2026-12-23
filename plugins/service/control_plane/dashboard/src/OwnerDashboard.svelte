@@ -151,6 +151,8 @@
 
   // A Gate-first invitation contains the endpoint, workspace, and one-time ticket.
   let pairLabel = $state('');
+  let pairDatabase = $state('new');
+  let pairInstallation = $state('existing');
   let pairPending = $state(false);
   let pairResult = $state(null);
   let pairError = $state('');
@@ -159,7 +161,7 @@
   let pairPollError = $state('');
   let pairController;
   let pairRemaining = $derived(pairResult ? Math.min(300, Math.max(0, Math.ceil((pairResult.expiresAt - now) / 1000))) : 0);
-  let pairValid = $derived(pairingLabel(pairLabel) && enrollmentAvailable);
+  let pairValid = $derived(pairingLabel(pairLabel) && enrollmentAvailable && pairDatabase === 'new');
   const pairMessages = {
     access_required: 'Pairing was denied. Check your Cloudflare Access session and the dashboard origin.',
     read_only: 'The dashboard is read-only. Pairing is disabled.',
@@ -204,7 +206,7 @@
 
   async function submitPairing(event) {
     event.preventDefault();
-    if (!canWrite || !enrollmentAvailable || pairPending || !online) return;
+    if (!canWrite || !enrollmentAvailable || pairPending || !online || pairDatabase !== 'new') return;
     const label = pairLabel.trim();
     pairError = '';
     pairResult = null;
@@ -239,6 +241,8 @@
     pairError = '';
     pairCopied = false;
     pairLabel = '';
+    pairDatabase = 'new';
+    pairInstallation = 'existing';
   }
 
   function logout() {
@@ -800,6 +804,32 @@
               <label for="pair-label">Device label</label>
               <input id="pair-label" class="entry" type="text" bind:value={pairLabel} maxlength="80"
                 autocomplete="off" placeholder="e.g. Work laptop" disabled={pairPending} required>
+              <label for="pair-database">Database</label>
+              <select class="entry" id="pair-database" bind:value={pairDatabase} disabled={pairPending}>
+                <option value="new">New independent database</option>
+                <option value="join">Join existing database</option>
+              </select>
+              {#if pairDatabase === 'join'}
+                <p class="callout warning" role="status">Joining is not available yet. A verified backup alone does not grant a new device its recovery key. An authorized cross-device recovery envelope is required.</p>
+              {:else}
+                <p class="hint">Pairs the device without restoring another device's database.</p>
+              {/if}
+              <label for="pair-installation">Wick installation</label>
+              <select class="entry" id="pair-installation" bind:value={pairInstallation} disabled={pairPending}>
+                <option value="existing">Existing installation</option>
+                <option value="new">New installation</option>
+              </select>
+              {#if pairInstallation === 'new'}
+                <p>Choose one installation method, then paste the pairing token in Wick's Control Plane. Never add the token to a shell command.</p>
+                <h3>Install prebuilt release (Linux / macOS)</h3>
+                <code class="ticket-code">curl -fsSL https://yogasw.github.io/wick/install.sh | sh</code>
+                <h3>Build from source (Linux / macOS)</h3>
+                <code class="ticket-code">curl -fsSL https://yogasw.github.io/wick/deploy-from-source.sh | bash</code>
+                <p class="hint">Install a release or build that includes the Control Plane plugin. Installation alone does not enroll the device.</p>
+              {:else}
+                <p class="hint">Already installed? Skip installation and paste the token in Wick.</p>
+              {/if}
+              <p><a href="https://yogasw.github.io/wick/guide/control-plane.html">Control Plane setup guide</a></p>
               <div class="actions">
                 <button class="primary" disabled={!enrollmentAvailable || !pairValid || pairPending || !online}>{pairPending ? 'Generating token…' : 'Generate pairing token'}</button>
               </div>
