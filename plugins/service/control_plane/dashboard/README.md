@@ -24,7 +24,9 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
 - **Workers** is a secondary page linked from the Home card, with the current deployment roles, repository source paths, safe install guidance, and a copyable agent brief. The bottom dock remains five workspace tabs.
 - **Devices** contains the registry and its separate pairing flow.
 - **R2 Storage** shows that no live destination is connected. It does not
-  render preset buckets, static usage figures or sample objects.
+  render preset buckets, static usage figures or sample objects. Its setup guide
+  explains the private storage and authority contract, actual prerequisites, and
+  provides a copyable R2 implementation brief.
 - **Security** distinguishes Gate's Access session from local Wick encryption
   and remote key management that is not connected here.
 - **Audit log** lists recent confirmed registry events. Profile, theme and sign-out
@@ -35,7 +37,7 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
 
 - **Nodes**: registry metadata per node (platform, version, enrolled, last
   heartbeat, revoked), a summary (active, no heartbeat, quiet > 1 day,
-  revoked), absolute WIB plus relative times.
+  revoked), browser-local absolute times with timezone offset plus relative times.
 - **Pair a device**: type a device label. The browser sends one
   `POST /v1/pairings` with exactly `{label, mode: "invite"}`. The token
   includes the validated Gate device origin, exact workspace ID and one-time

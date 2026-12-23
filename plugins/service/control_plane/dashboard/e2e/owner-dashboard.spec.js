@@ -100,10 +100,10 @@ test('reports only an unconnected R2 destination and keeps it separate from Devi
   await page.goto('/#storage');
   const storage = page.getByRole('region', { name: 'No R2 destination connected' });
   await expect(storage).toBeVisible();
-  await expect(storage).toContainText('cannot report storage usage or sync Wick data');
+  await expect(storage).toContainText('Storage usage is unavailable');
   await expect(storage.getByRole('link', { name: /Open bucket/ })).toHaveCount(0);
-  await expect(page.getByText(/test uploads|synthetic|\bKilo\b/i)).toHaveCount(0);
-  await storage.getByRole('link', { name: 'View device status' }).click();
+  await expect(page.getByText(/test uploads|wick-controlplane-staging-20261218|\bKilo\b/i)).toHaveCount(0);
+  await page.getByRole('link', { name: 'Set up a device' }).click();
   await expect(page.getByRole('heading', { name: 'No devices paired' })).toBeVisible();
   await expect(page.getByText('Device list checked:', { exact: false })).toBeVisible();
   devices = [{ ...node, label: 'West office server' }];
@@ -201,7 +201,7 @@ test('deployment without enrollment points to Devices but does not issue unusabl
   await page.route('**/v1/nodes', route => route.fulfill({ json: { nodes: [], mode: 'manage' } }));
   await page.route('**/v1/audit', route => route.fulfill({ json: { events: [] } }));
   await page.goto('/#storage');
-  await page.getByRole('link', { name: 'View device status' }).click();
+  await page.getByRole('link', { name: 'Set up a device' }).click();
   await expect(page.getByRole('heading', { name: 'Pairing is not available here yet' })).toBeVisible();
   await page.getByRole('link', { name: 'Pairing guide' }).click();
   await expect(page.getByRole('heading', { name: 'Pairing is not available here yet' })).toBeVisible();
@@ -249,4 +249,17 @@ test('Workers card opens a dedicated guide with live status and copyable agent c
   await expect(page.getByRole('navigation',{name:'Workspace'}).getByRole('link')).toHaveCount(5);
   await page.getByRole('link',{name:'← Home'}).click();
   await expect(page.getByRole('heading',{name:'Wick Gate',exact:true})).toBeVisible();
+});
+
+test('R2 page offers actual setup guidance even when a device is already paired',async({page})=>{
+  await page.route('**/v1/nodes', route=>route.fulfill({json:{nodes:[{...node,lastSeen:Date.now(),version:'actual'}]}}));
+  await page.route('**/v1/audit', route=>route.fulfill({json:{events:[]}}));
+  await page.goto('/#storage');
+  await expect(page.getByRole('heading',{name:'No R2 destination connected'})).toBeVisible();
+  await expect(page.getByText('1 paired',{exact:true})).toBeVisible();
+  await expect(page.getByRole('link',{name:'Set up a device'})).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'Connect R2 — setup guide'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Copy R2 setup brief'})).toBeVisible();
+  await page.getByText('Preview agent instructions',{exact:true}).click();
+  await expect(page.locator('.agent-brief')).toContainText('SYNC_AUTHORITY');
 });

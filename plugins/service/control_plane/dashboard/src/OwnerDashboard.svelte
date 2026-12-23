@@ -6,6 +6,7 @@
   } from './owner-client.js';
   import { routeFromHash } from './owner-navigation.js';
   import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.js';
+  import { storageSources, storageSetupBrief } from './storage-setup.js';
   import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS } from './owner-view.js';
 
   let pairingSetup = $state(null);
@@ -82,6 +83,14 @@
   let summary = $derived(summarizeNodes(nodes, now));
   let workerRoles = $derived(infrastructure ? 1 + Number(infrastructure.commandSigner) + Number(infrastructure.kmsRevoker) : null);
   let workerBrief = $derived(deploymentBrief(infrastructure));
+  let storageBrief = $derived(storageSetupBrief(infrastructure, summary.active));
+  let storageCopied = $state(false);
+  let storageCopyError = $state(false);
+  async function copyStorageBrief() {
+    storageCopyError = false;
+    try { await navigator.clipboard.writeText(storageBrief); storageCopied = true; }
+    catch { storageCopied = false; storageCopyError = true; }
+  }
   let briefCopied = $state(false);
   let briefCopyError = $state(false);
   async function copyWorkerBrief() {
@@ -113,7 +122,7 @@
     unavailable: 'The registry is unreachable. No pairing code was confirmed. Try again.',
   };
   const dates = new Intl.DateTimeFormat('en-GB', {
-    dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Jakarta',
+    year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'shortOffset',
   });
   const labels = {
     'pairing.created': 'Pairing code created',
@@ -136,7 +145,7 @@
   };
 
   function localTime(time) {
-    return time === null ? '—' : dates.format(time) + ' (UTC+7)';
+    return time === null ? '—' : dates.format(time);
   }
 
   function countdown(seconds) {
@@ -232,8 +241,8 @@
   }
 
   const syncStatusText = {
-    unavailable: 'Sync is not set up on this registry yet (device ingress or GATE_DELTA_SYNC_REQUESTS).',
-    not_ready: 'Waiting for the device to report it is ready to sync.',
+    unavailable: 'Sync is unavailable in this deployment. Complete the R2 and native sync setup first.',
+    not_ready: 'Waiting for the device to report sync readiness in a verified heartbeat.',
     ready: 'Ready to sync changes',
     pending: 'Sync requested',
     published: 'Device reported changes published',
@@ -255,7 +264,7 @@
     } catch (error) {
       if (active !== mutationController) return;
       actionResult = { error: true, text: error?.code === 'registry_limit'
-        ? 'A sync was requested recently. Wait a minute before trying again.'
+        ? 'A sync was requested recently. Check the current request before trying again.'
         : error?.code === 'conflict'
           ? node.label + ' is not ready for Sync now. It must report readiness in a recent heartbeat; try again after the next one.'
           : error?.code === 'node_unavailable'
@@ -458,7 +467,7 @@
         <span class="badge caution">Not connected</span>
       {/if}
     </header>
-    {#if route === 'devices' || route === 'audit' || (route === 'overview' && stale)}
+    {#if ['devices','audit','overview','workers','storage','security'].includes(route)}
       <div class="status-bar gate-meta"><p role="status">
         {#if state === 'loading'}{route === 'devices' ? 'Loading device list…' : 'Loading registry…'}
         {:else if state === 'ready'}{route === 'devices' ? 'Device list checked' : 'Registry checked'}: {localTime(updatedAt)}{#if stale} · <span class="stale">Snapshot from {relativeTime(updatedAt, now)}.</span>{/if}
@@ -477,7 +486,7 @@
     {/if}
     {#if route === 'devices' && state === 'ready'}
       <section class="next-step" aria-labelledby="device-step">
-        <div><h2 id="device-step">{enrollmentAvailable ? 'Pair Wick, then check its heartbeat' : 'Pairing is not available here yet'}</h2><p>{enrollmentAvailable ? 'Pairing registers Wick with Gate. It does not turn on R2 sync or remote key management.' : 'This Gate can show registered devices, but its enrollment and heartbeat endpoints are not enabled here.'}</p></div>
+        <div><h2 id="device-step">{enrollmentAvailable ? (summary.active ? 'Manage paired Wick devices' : 'Pair Wick, then check its heartbeat') : (summary.active ? 'Manage paired Wick devices' : 'Pairing is not available here yet')}</h2><p>{enrollmentAvailable ? (summary.active ? 'Check each device’s last verified heartbeat or pair another installation. Storage and remote key management are configured separately.' : 'Pairing registers Wick with Gate. It does not turn on R2 sync or remote key management.') : 'This Gate can show registered devices, but device enrollment is not enabled here.'}</p></div>
       </section>
     {/if}
     {#if route === 'devices' && actionResult}
@@ -508,7 +517,7 @@
         <a class="card home-metric" href="#devices"><span>Wick devices</span><strong>{summary.active} paired</strong><small>{heartbeatRecent} seen in the last day · {summary.never} awaiting heartbeat</small><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="card home-metric" href="#workers"><span>Cloudflare Workers</span><strong>{workerRoles === null ? 'Unknown' : workerRoles + ' of 3 configured'}</strong><small>View roles &amp; installation guide</small><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="card home-metric" href="#storage"><span>R2 Storage</span><strong>Not connected</strong><small>Storage destination not configured</small><span class="home-chevron" aria-hidden="true">›</span></a>
-        <a class="card home-metric" href="#security"><span>Security</span><strong>Access verified</strong><small>{infrastructure?.kmsRevoker ? 'KMS binding configured' : 'Remote KMS not linked'}</small><span class="home-chevron" aria-hidden="true">›</span></a>
+        <a class="card home-metric" href="#security"><span>Security</span><strong>Access verified</strong><small>{infrastructure ? (infrastructure.kmsRevoker ? 'KMS binding configured' : 'Remote KMS not linked') : 'Remote KMS status unavailable'}</small><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="card home-metric" href="#audit"><span>Audit log</span><strong>{events.length} events</strong><small>Recent registry activity</small><span class="home-chevron" aria-hidden="true">›</span></a>
       </div>
       <section class="section gate-infrastructure" aria-labelledby="gate-infrastructure-heading">
@@ -539,7 +548,7 @@
     {#if route === 'workers' && state === 'ready'}
       <section class="card worker-overview" aria-labelledby="worker-summary-heading">
         <div><p class="eyebrow">Full management deployment</p><h2 id="worker-summary-heading">{workerRoles === null ? 'Configuration unknown' : workerRoles + ' of 3 roles configured'}</h2><p>Pairing needs Gate only. The private signer and KMS are separate Workers for their own features. R2 sync requires additional reviewed storage and authority services.</p></div>
-        <span class="badge" class:positive={workerRoles === 3} class:caution={workerRoles !== 3}>{workerRoles === 3 ? 'All core roles linked' : 'Additional roles not linked'}</span>
+        <span class="badge" class:positive={workerRoles === 3} class:caution={workerRoles !== 3}>{workerRoles === null ? 'Configuration unknown' : workerRoles === 3 ? 'All core roles linked' : 'Additional roles not linked'}</span>
       </section>
       <section class="section worker-role-list" aria-label="Worker role details">
         {#each setupRoles as role (role.id)}
@@ -574,11 +583,43 @@
     {/if}
 
     {#if route === 'storage' && state === 'ready'}
-      <section class="card empty" aria-labelledby="storage-live-status">
-        <h2 id="storage-live-status">No R2 destination connected</h2>
-        <p>Gate has no connected bucket, so it cannot report storage usage or sync Wick data.</p>
-        <p>To sync through Gate, a Wick installation must be paired and an R2 destination must be connected. Pairing is not needed to use R2 directly in Cloudflare.</p>
-        <p><a class="link-button" href="#devices">View device status</a></p>
+      <section class="card worker-overview" aria-labelledby="storage-live-status">
+        <div><p class="eyebrow">Destination</p><h2 id="storage-live-status">No R2 destination connected</h2><p>Storage usage is unavailable until a private destination and its authorized metadata service are connected. Device pairing and R2 configuration are separate steps.</p></div>
+        <span class="badge caution">Setup required</span>
+      </section>
+      <section class="section card worker-guide" aria-labelledby="storage-readiness">
+        <h2 id="storage-readiness">Setup status</h2>
+        <div class="linked-services">
+          <div><span>Wick devices</span><span class="badge" class:positive={summary.active > 0}>{summary.active} paired</span></div>
+          <div><span>Recent heartbeat</span><span class="badge" class:positive={heartbeatRecent > 0}>{heartbeatRecent} seen in last day</span></div>
+          <div><span>Private R2 destination</span><span class="badge caution">Not configured</span></div>
+          <div><span>Storage / authority integration</span><span class="badge caution">Not wired</span></div>
+          <div><span>Sync requests</span><span class="badge" class:caution={infrastructure?.syncRequests !== true}>{infrastructure ? (infrastructure.syncRequests ? 'Enabled; readiness unverified' : 'Disabled') : 'Unknown'}</span></div>
+          <div><span>Storage usage</span><span class="badge">Unavailable</span></div>
+        </div>
+        {#if summary.active === 0}<p>Pair at least one Wick installation before enabling device sync. <a href="#devices">Set up a device</a>.</p>{/if}
+        <p class="hint">A bucket must be connected separately even when every Wick device is paired.</p>
+      </section>
+      <section class="section card worker-guide" aria-labelledby="storage-setup-guide">
+        <h2 id="storage-setup-guide">Connect R2 — setup guide</h2>
+        <ol class="steps">
+          <li><strong>Choose a private destination.</strong> In <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener noreferrer">Cloudflare R2 Object Storage</a>, select or create a dedicated approved bucket. Keep access private and separate staging from production.</li>
+          <li><strong>Prepare private storage and authority services.</strong> Bind <code>SNAPSHOT_BUCKET</code> to the reviewed ciphertext Worker and <code>SYNC_AUTHORITY</code> to the grant verifier. The trusted policy resolver, storage metadata and production coordinator must be integrated first. Streaming baseline may require separate staging and immutable buckets.</li>
+          <li><strong>Test Wick sync and recovery.</strong> Validate the native baseline, incremental changes, deletes, receipts, retries and restore in isolation. Only enable live sync after review and explicit approval.</li>
+        </ol>
+        <p class="hint">This Gate does not yet offer a live Connect bucket action. A Cloudflare binding or enabled flag alone does not make Wick sync safe or ready.</p>
+        <p>Repository: <a href={sourceRepository} target="_blank" rel="noopener noreferrer">yogasw/wick</a></p>
+        <dl class="infrastructure-details">
+          {#each storageSources as item (item.path)}
+            <div><dt>{item.label}</dt><dd><code>{sourceRoot}/{item.path}</code></dd></div>
+          {/each}
+        </dl>
+      </section>
+      <section class="section card worker-guide" aria-labelledby="storage-agent-brief">
+        <div class="infrastructure-heading"><h2 id="storage-agent-brief">Hand off to an agent</h2><button type="button" class="primary" onclick={copyStorageBrief}>{storageCopied ? 'Copied' : 'Copy R2 setup brief'}</button></div>
+        <p>Includes current setup status, source paths and a safe implementation checklist. It does not include secrets or perform any deployment.</p>
+        <details><summary>Preview agent instructions</summary><pre class="install-code agent-brief">{storageBrief}</pre></details>
+        {#if storageCopyError}<p class="callout warning" role="status">Clipboard unavailable. Open the preview and copy the text manually.</p>{/if}
       </section>
     {/if}
     {#if route === 'devices'}
@@ -606,9 +647,13 @@
               </details>
               {#if canWrite && node.revokedAt === null && node.syncNow}
                 <p>{syncStatusText[node.syncNow.status]}</p>
-                <button type="button" class="gate-button"
-                  disabled={syncPending || revokePending || !syncRequestable.has(node.syncNow.status)}
-                  onclick={() => submitSync(node)}>Sync now <span class="sr-only">{node.label}</span></button>
+                {#if node.syncNow.status === 'unavailable'}
+                  <a class="gate-button" href="#storage">R2 setup guide</a>
+                {:else}
+                  <button type="button" class="gate-button"
+                    disabled={syncPending || revokePending || !syncRequestable.has(node.syncNow.status)}
+                    onclick={() => submitSync(node)}>Sync now <span class="sr-only">{node.label}</span></button>
+                {/if}
               {/if}
               {#if canWrite && node.revokedAt === null}
                 <button class="revoke-button" disabled={revokePending || syncPending} onclick={() => openRevoke(node)}>Revoke access <span class="sr-only">{node.label}</span></button>
@@ -696,7 +741,7 @@
         <div class="data-row"><div><h2>Hybrid post-quantum encryption</h2><span class="badge">Check on Wick</span></div>
           <p>Wick handles local encryption. Gate cannot tell whether it is enabled on a device and never reads private keys.</p></div>
         <div class="data-row"><div><h2>Remote key management (KMS)</h2><span class="badge caution">Unavailable here</span></div>
-          <p>Start by pairing and checking the device in <a href="#devices">Devices</a>. Remote unlock and command approvals must then be configured separately; neither is available here.</p></div>
+          <p>{infrastructure?.kmsRevoker ? 'A KMS revocation binding is configured, but remote unlock is not enabled.' : 'KMS is not linked to this Gate. Device pairing does not configure remote key management.'} <a href="#workers">View Worker setup guide</a>.</p></div>
         <div class="data-row"><div><h2>Device access</h2><span class="badge">Registry-managed</span></div>
           <p>Owners can revoke device access from the registry. <a href="#devices">Manage devices</a></p></div>
       </section>

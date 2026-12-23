@@ -48,17 +48,22 @@ for (const [status, error, message] of [
 }
 
 for (const [status, text] of [
-  ['unavailable', 'Sync is not set up on this registry yet'],
-  ['not_ready', 'Waiting for the device to report it is ready to sync'],
+  ['unavailable', 'Sync is unavailable in this deployment'],
+  ['not_ready', 'Waiting for the device to report sync readiness'],
 ]) {
-  test(`Sync now is visible but disabled while ${status}`, async ({ page }) => {
+  test(`Sync now is unavailable while ${status}`, async ({ page }) => {
     await page.route('**/v1/nodes', (route) => route.fulfill({ json: { nodes: [{ ...node, syncNow: { status } }] } }));
     await page.route('**/v1/audit', (route) => route.fulfill({ json: { events: [] } }));
     let posted = false;
     await page.route('**/v1/nodes/sync-fixture/sync-now', (route) => { posted = true; return route.abort(); });
     await page.goto('/#devices');
     await expect(page.getByText(text, { exact: false })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Sync now Sync Node' })).toBeDisabled();
+    if (status === 'unavailable') {
+      await expect(page.getByRole('button', { name: 'Sync now Sync Node' })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'R2 setup guide' })).toBeVisible();
+    } else {
+      await expect(page.getByRole('button', { name: 'Sync now Sync Node' })).toBeDisabled();
+    }
     expect(posted).toBe(false);
   });
 }
