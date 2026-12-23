@@ -11,6 +11,7 @@ type CaptureRequest struct {
 type CaptureResult struct {
 	Key      Key      `json:"key"`
 	Metadata Metadata `json:"metadata"`
+	Status   string   `json:"status,omitempty"`
 }
 
 // ApplyRequest contains only the exact authority-signed delivery and its
@@ -28,4 +29,17 @@ type ApplyRequest struct {
 type ApplyResult struct {
 	RevisionID string `json:"revisionId"`
 	Status     string `json:"status"`
+}
+
+// ConnectorCatalog contains only public opaque record IDs; no local metadata.
+type ConnectorCatalog struct {
+	Workspace string `json:"workspace"`
+	Graph     string `json:"graph"`
+	Node      string `json:"node"`
+	Epoch     uint64 `json:"epoch"`
+	Keys      []Key  `json:"keys"`
+}
+type ConnectorDraftRequest struct {
+	Catalog ConnectorCatalog `json:"catalog"`
+	Union   []Key            `json:"union"`
 }

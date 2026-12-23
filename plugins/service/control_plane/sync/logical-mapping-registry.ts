@@ -30,6 +30,16 @@ export function normalizeApproval(a:OwnerMappingApproval):OwnerMappingApproval{
  if(!fields(a,['workspace','graph','node','recoveryFingerprint','epoch','policySHA256','grantFingerprint','receiptFingerprint','remoteFingerprint','recordKeys'])||![a.workspace,a.node].every(v=>typeof v==='string'&&id.test(v))||![a.graph,a.recoveryFingerprint,a.policySHA256,a.grantFingerprint,a.receiptFingerprint,a.remoteFingerprint].every(v=>typeof v==='string'&&hash.test(v))||!Number.isSafeInteger(a.epoch)||a.epoch<1||!Array.isArray(a.recordKeys)||!a.recordKeys.length||a.recordKeys.length>1024||!a.recordKeys.every(validKey)||new Set(a.recordKeys.map(k=>JSON.stringify([k.dataset,k.id]))).size!==a.recordKeys.length)throw deny();
  return {workspace:a.workspace,graph:a.graph,node:a.node,recoveryFingerprint:a.recoveryFingerprint,epoch:a.epoch,policySHA256:a.policySHA256,grantFingerprint:a.grantFingerprint,receiptFingerprint:a.receiptFingerprint,remoteFingerprint:a.remoteFingerprint,recordKeys:a.recordKeys.map(k=>({dataset:k.dataset,id:k.id}))};
 }
+
+export type ConnectorCatalog={workspace:string,graph:string,node:string,epoch:number,keys:Key[]};
+export function canonicalConnectorCatalog(raw:unknown,workspace:string):ConnectorCatalog{
+ if(!fields(raw,['workspace','graph','node','epoch','keys']))throw deny();const c=raw as ConnectorCatalog;
+ if(c.workspace!==workspace||!hash.test(c.graph)||!id.test(c.node)||!Number.isSafeInteger(c.epoch)||c.epoch<1||!Array.isArray(c.keys)||c.keys.length>256||!c.keys.every((k,i)=>validKey(k)&&k.dataset==='connector'&&hash.test(k.id)&&(i===0||c.keys[i-1].id<k.id)))throw deny();
+ return {workspace:c.workspace,graph:c.graph,node:c.node,epoch:c.epoch,keys:c.keys.map(k=>({dataset:k.dataset,id:k.id}))};
+}
+type CatalogPair={decision:DatabaseJoinDecision,recipient:JoinRecipient};
+type CatalogEntry={pairDigest:string,catalog:ConnectorCatalog};
+
 export type MappingOwnerProposal={approval:OwnerMappingApproval,grantPublicDER:string,recoveryPublic:string};
 export function canonicalMappingProposal(raw:unknown,workspace:string):MappingOwnerProposal{
  if(!fields(raw,['approval','grantPublicDER','recoveryPublic']))throw deny();
@@ -47,6 +57,37 @@ export function createLogicalMappingRegistry(d:MappingRegistryDeps){
  const now=d.now??Date.now;
  function active(tx:Store,n:string){return !tx.get(revoke(n));}
  function get(n:string){return d.store.get<SignedMappingApproval>(record(n));}
+ const catalogKey=(n:string)=>'mapping:catalog:'+n;
+ async function pairScope(pair:CatalogPair,node:string){
+  const q=pair.decision,r=pair.recipient;
+  if(q.workspace!==d.workspace||q.graphId!==d.graph||q.strategy!=='logical-merge'||q.sourceNode===r.nodeId||![q.sourceNode,r.nodeId].includes(node)||await d.live(d.workspace,q.sourceNode)!==true||await d.live(d.workspace,r.nodeId)!==true)throw deny();
+  return {digest:await sha(enc.encode(goJSON(pair))),nodes:[q.sourceNode,r.nodeId],epoch:1};
+ }
+ function unionIn(tx:Store,n:string,other:string,digest:string,epoch:number){
+  const a=tx.get<CatalogEntry>(catalogKey(n)),b=tx.get<CatalogEntry>(catalogKey(other));
+  if(!active(tx,n)||!active(tx,other))throw deny();
+  if(!a||!b)return null;
+  if(a.pairDigest!==digest||b.pairDigest!==digest||a.catalog.epoch!==epoch||b.catalog.epoch!==epoch)throw deny();
+  const keys=Array.from(new Map([...a.catalog.keys,...b.catalog.keys].map(k=>[k.id,k])).values()).sort((l,r)=>l.id<r.id?-1:l.id>r.id?1:0);
+  if(keys.length<1||keys.length>256)throw deny();return keys;
+ }
+ async function catalog(pair:CatalogPair,node:string,raw:unknown){
+  const c=canonicalConnectorCatalog(raw,d.workspace),p=await pairScope(pair,node);
+  if(c.node!==node||c.graph!==d.graph||c.epoch!==p.epoch)throw deny();
+  return d.store.atomic(tx=>{if(!active(tx,node)||tx.get(record(node)))throw deny();const entry={pairDigest:p.digest,catalog:c},old=tx.get<CatalogEntry>(catalogKey(node));
+   if(old&&!eq(old,entry))throw deny();tx.put(catalogKey(node),entry);return {status:'accepted'};});
+ }
+ async function catalogUnion(pair:CatalogPair,node:string){
+  const p=await pairScope(pair,node),other=p.nodes.find(n=>n!==node)!;
+  return d.store.atomic(tx=>{const keys=unionIn(tx,node,other,p.digest,p.epoch);return keys?{status:'ready',keys}:{status:'waiting',keys:[]};});
+ }
+ function checkCatalogScope(tx:Store,node:string,keys:Key[]){
+  const own=tx.get<CatalogEntry>(catalogKey(node));if(!own)return; // legacy reviewed manual mappings
+  const matches=tx.list<CatalogEntry>('mapping:catalog:',65).filter(([,v])=>v.pairDigest===own.pairDigest&&v.catalog.node!==node);
+  if(matches.length!==1)throw deny();
+  const expected=unionIn(tx,node,matches[0][1].catalog.node,own.pairDigest,own.catalog.epoch);
+  if(!expected||!eq(keys,expected))throw deny();
+ }
  type Candidate={proposal:MappingOwnerProposal,expiresAt:number};
  async function propose(workspace:string,node:string,raw:unknown){
   const p=canonicalMappingProposal(raw,workspace),a=p.approval;
@@ -54,7 +95,7 @@ export function createLogicalMappingRegistry(d:MappingRegistryDeps){
   const recovery=await parseRecoveryPublic(p.recoveryPublic);if(recovery?.recoveryFingerprint!==a.recoveryFingerprint)throw deny();
   const rawDER=decode(p.grantPublicDER,4096);if(await sha(rawDER)!==a.grantFingerprint)throw deny();
   await crypto.subtle.importKey('spki',rawDER,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
-  return d.store.atomic(tx=>{if(!active(tx,node))throw deny();const approved=tx.get<SignedMappingApproval>(record(node));
+  return d.store.atomic(tx=>{if(!active(tx,node))throw deny();checkCatalogScope(tx,node,a.recordKeys);const approved=tx.get<SignedMappingApproval>(record(node));
    if(approved){if(!eq({approval:approved.approval,grantPublicDER:approved.grantPublicDER,recoveryPublic:approved.recoveryPublic},p))throw deny();return {status:'approved',policySHA256:a.policySHA256};}
    const old=tx.get<Candidate>(pending(node));if(old&&old.expiresAt>now()&&!eq(old.proposal,p))throw deny();
    const list=tx.list<Candidate>('mapping:candidate:',65);for(const [k,v] of list)if(v.expiresAt<=now())tx.remove(k);
@@ -75,7 +116,7 @@ export function createLogicalMappingRegistry(d:MappingRegistryDeps){
   await crypto.subtle.importKey('spki',bytes,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
   if(await verify(d.ownerPin,'wick/replica-owner-policy/v1\0',a,raw.signature)!==true)throw deny();
   const entry={approval:a,signature:raw.signature,grantPublicDER:raw.grantPublicDER,recoveryPublic:raw.recoveryPublic};
-  return d.store.atomic(tx=>{if(!active(tx,a.node))throw deny();const old=tx.get<SignedMappingApproval>(record(a.node));
+  return d.store.atomic(tx=>{if(!active(tx,a.node))throw deny();checkCatalogScope(tx,a.node,a.recordKeys);const old=tx.get<SignedMappingApproval>(record(a.node));
    if(old){if(!eq(old.approval,entry.approval)||old.grantPublicDER!==entry.grantPublicDER||old.recoveryPublic!==entry.recoveryPublic)throw deny();return {node:a.node,status:'already_registered'};}
    const candidate=tx.get<Candidate>(pending(a.node));if(d.requireCandidate&&(!candidate||candidate.expiresAt<=now()||!eq(candidate.proposal,{approval:a,grantPublicDER:entry.grantPublicDER,recoveryPublic:entry.recoveryPublic})))throw deny();tx.put(record(a.node),entry);tx.remove(pending(a.node));return {node:a.node,status:'registered'};});
  }
@@ -96,7 +137,10 @@ export function createLogicalMappingRegistry(d:MappingRegistryDeps){
   if(!records.every(k=>b.approval.recordKeys.some(r=>eq(k,r))))throw deny();
   const grant:LogicalJoinGrant={decision,recipient,sourceRecoveryFingerprint:a.approval.recoveryFingerprint,epoch:a.approval.epoch,records:records as LogicalJoinGrant['records']};
   if(await authorizeMappings(grant)!==true)throw deny();
-  return d.store.atomic(tx=>{if(!active(tx,a.approval.node)||!active(tx,b.approval.node)||!eq(a,tx.get(record(a.approval.node)))||!eq(b,tx.get(record(b.approval.node))))throw deny();return {grant,members:[a,b].sort((x,y)=>x.approval.node<y.approval.node?-1:1).map(x=>({node:x.approval.node,recoveryFingerprint:x.approval.recoveryFingerprint,grantEpoch:x.approval.epoch,recoveryPublic:x.recoveryPublic,policySHA256:x.approval.policySHA256}))};});
+  const pairDigest=await sha(enc.encode(goJSON({decision,recipient})));
+  return d.store.atomic(tx=>{if(!active(tx,a.approval.node)||!active(tx,b.approval.node)||!eq(a,tx.get(record(a.approval.node)))||!eq(b,tx.get(record(b.approval.node))))throw deny();
+   if(tx.get(catalogKey(a.approval.node))||tx.get(catalogKey(b.approval.node))){const keys=unionIn(tx,a.approval.node,b.approval.node,pairDigest,a.approval.epoch);if(!keys||!eq(keys,records))throw deny();}
+   return {grant,members:[a,b].sort((x,y)=>x.approval.node<y.approval.node?-1:1).map(x=>({node:x.approval.node,recoveryFingerprint:x.approval.recoveryFingerprint,grantEpoch:x.approval.epoch,recoveryPublic:x.recoveryPublic,policySHA256:x.approval.policySHA256}))};});
  }
  async function expectation(v:DeliveryView,raw?:MappingAttestation){
   try{if(!raw||!fields(raw,['claims','signature']))return null;const c=normalizeClaims(raw.claims),a=get(c.node);
@@ -113,5 +157,5 @@ export function createLogicalMappingRegistry(d:MappingRegistryDeps){
   return d.store.atomic(tx=>{if(!active(tx,node)||!eq(a,tx.get(record(node))))throw deny();return a;});
  }
  function revokeNode(workspace:string,node:string){if(workspace!==d.workspace||!id.test(node))throw deny();d.store.atomic(tx=>tx.put(revoke(node),true));return {workspace,node,revoked:true};}
- return {register,authorizeMappings,expectation,revokeNode,approved,propose,candidates,joinPlan};
+ return {register,authorizeMappings,expectation,revokeNode,approved,propose,candidates,joinPlan,catalog,catalogUnion};
 }

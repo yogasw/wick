@@ -23,6 +23,7 @@ import (
 
 var ErrDenied = errors.New("replica metadata not authorized")
 var ErrConflict = errors.New("replica metadata requires conflict reconciliation")
+var errAwaitingInitial = errors.New("approved foreign record awaits initial delivery")
 
 // CaptureGrant is resolved from local approved mappings, never from plugin.
 type CaptureGrant struct {
@@ -52,7 +53,9 @@ type ApplyGrant struct {
 	// CausalReady is only true when current trusted causal state has no
 	// unresolved conflict for this revision; a remote boolean is not proof.
 	CausalReady bool
-	ExpiresAt   time.Time
+	// Only connected owner-signed fresh foreign mappings may bind their kind once.
+	AllowInitialKind bool
+	ExpiresAt        time.Time
 }
 
 // Resolver is an independently provisioned, core-owned local authority. It
@@ -85,6 +88,9 @@ func (s *MetadataService) Capture(ctx context.Context, req replica.CaptureReques
 		return replica.CaptureResult{}, ErrDenied
 	}
 	g, err := s.Resolve.ResolveCapture(ctx, req.Key)
+	if errors.Is(err, errAwaitingInitial) {
+		return replica.CaptureResult{Key: req.Key, Status: "awaiting-initial"}, nil
+	}
 	if err != nil || g.Key != req.Key || !replica.ValidID(g.Workspace) || !replica.ValidID(g.Node) {
 		return replica.CaptureResult{}, ErrDenied
 	}
@@ -206,8 +212,15 @@ func (s *MetadataService) Apply(ctx context.Context, req replica.ApplyRequest) (
 	result := replica.ApplyResult{RevisionID: d.RevisionID, Status: "applied"}
 	switch d.Revision.Key.Dataset {
 	case "connector":
-		if s.Connectors == nil || g.Local.Workspace != g.Workspace || g.Local.StableID != d.Revision.Key.ID || g.Local.Kind != m.Kind {
+		if s.Connectors == nil || g.Local.Workspace != g.Workspace || g.Local.StableID != d.Revision.Key.ID {
 			return replica.ApplyResult{}, ErrDenied
+		}
+		identity := g.Local
+		if identity.Kind != m.Kind {
+			if !g.AllowInitialKind || identity.Kind != "" || g.ExpectedLabel != nil || d.Revision.Actor == g.Recipient.Node {
+				return replica.ApplyResult{}, ErrDenied
+			}
+			identity.Kind = m.Kind
 		}
 		expected := g.ExpectedLabel
 		// Self-delivery acknowledges a locally captured change, not a remote
@@ -218,7 +231,7 @@ func (s *MetadataService) Apply(ctx context.Context, req replica.ApplyRequest) (
 			label := m.Label
 			expected = &label
 		}
-		request := connectors.ConnectorJoinApplyRequest{Identity: g.Local, ExpectedLabel: expected, Label: m.Label, Receipt: receiptID}
+		request := connectors.ConnectorJoinApplyRequest{Identity: identity, ExpectedLabel: expected, Label: m.Label, Receipt: receiptID}
 		ack, e := s.Connectors.ApplyJoinMetadata(ctx, request, func(c context.Context, q connectors.ConnectorJoinApplyRequest) error {
 			if !reflect.DeepEqual(q, request) {
 				return ErrDenied

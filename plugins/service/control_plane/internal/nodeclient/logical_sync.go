@@ -302,3 +302,48 @@ func (s *Session) ReadCohort(ctx context.Context, p replica.MappingOwnerProposal
 	}
 	return v, members, nil
 }
+
+func (s *Session) SubmitConnectorCatalog(ctx context.Context, c replica.ConnectorCatalog) error {
+	if s == nil || s.client == nil || c.Workspace != s.client.workspace || c.Node != s.nodeID || !replica.Digest(c.Graph) || len(c.Keys) > 256 {
+		return errLogicalSync
+	}
+	raw, e := json.Marshal(c)
+	if e != nil {
+		return e
+	}
+	var result struct {
+		Status string `json:"status"`
+	}
+	if e = s.logicalCall(ctx, "mapping_catalog", logicalHash(string(raw)), raw, &result); e != nil {
+		return e
+	}
+	if result.Status != "accepted" {
+		return errLogicalSync
+	}
+	return nil
+}
+func (s *Session) ReadConnectorUnion(ctx context.Context, c replica.ConnectorCatalog) ([]replica.Key, bool, error) {
+	raw, e := json.Marshal(c)
+	if e != nil {
+		return nil, false, e
+	}
+	var result struct {
+		Status string        `json:"status"`
+		Keys   []replica.Key `json:"keys"`
+	}
+	if e = s.logicalCall(ctx, "mapping_union", logicalHash(string(raw)), nil, &result); e != nil {
+		return nil, false, e
+	}
+	if result.Status == "waiting" && len(result.Keys) == 0 {
+		return nil, false, nil
+	}
+	if result.Status != "ready" || len(result.Keys) == 0 || len(result.Keys) > 256 {
+		return nil, false, errLogicalSync
+	}
+	for i, k := range result.Keys {
+		if k.Dataset != "connector" || !replica.Digest(k.ID) || (i > 0 && result.Keys[i-1].ID >= k.ID) {
+			return nil, false, errLogicalSync
+		}
+	}
+	return result.Keys, true, nil
+}

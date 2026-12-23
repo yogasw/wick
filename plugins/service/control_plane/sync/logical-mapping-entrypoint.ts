@@ -1,16 +1,18 @@
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {SQLiteStore} from '../worker/src/store.ts';
-import {createLogicalMappingRegistry,canonicalMappingProposal} from './logical-mapping-registry.ts';
+import {createLogicalMappingRegistry,canonicalMappingProposal,canonicalConnectorCatalog} from './logical-mapping-registry.ts';
 import type {SignedMappingApproval,MappingAttestation} from './logical-mapping-registry.ts';
 import type {DatabaseJoinDecision,JoinRecipient} from '../worker/src/database-join.ts';
 import type {SignedCohort} from './logical-cohort.ts';
 import type {LogicalJoinGrant} from './logical-policy.ts';
 import type {DeliveryView} from './logical-sync.ts';
-interface Env{WORKSPACE_ID:string;LOGICAL_COHORT_ISSUER?:{issue(workspace:string,node:string):Promise<SignedCohort>};LOGICAL_SYNC_MODE?:string;LOGICAL_SYNC_GRAPH_ID?:string;LOGICAL_MAPPING_REGISTRY?:DurableObjectNamespace<LogicalMappingRegistry>;LOGICAL_OWNER_POLICY_PUBLIC_JWK?:string;LOGICAL_RECEIPT_PUBLIC_JWK?:string;LOGICAL_REMOTE_APPLY_PUBLIC_JWK?:string;SYNC_NODE_IDENTITY?:{authenticateIntent?(workspace:string,node:string,token:unknown,sequence:unknown,proof:unknown,intent:string):Promise<{workspace:string,nodeId:string}|null>;isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>}}
+interface Env{WORKSPACE_ID:string;LOGICAL_JOIN_EVIDENCE?:{readyLogical(workspace:string,node:string):Promise<{decision:DatabaseJoinDecision,recipient:JoinRecipient}>};LOGICAL_COHORT_ISSUER?:{issue(workspace:string,node:string):Promise<SignedCohort>};LOGICAL_SYNC_MODE?:string;LOGICAL_SYNC_GRAPH_ID?:string;LOGICAL_MAPPING_REGISTRY?:DurableObjectNamespace<LogicalMappingRegistry>;LOGICAL_OWNER_POLICY_PUBLIC_JWK?:string;LOGICAL_RECEIPT_PUBLIC_JWK?:string;LOGICAL_REMOTE_APPLY_PUBLIC_JWK?:string;SYNC_NODE_IDENTITY?:{authenticateIntent?(workspace:string,node:string,token:unknown,sequence:unknown,proof:unknown,intent:string):Promise<{workspace:string,nodeId:string}|null>;isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>}}
 async function pinned(raw:string|undefined){if(!raw)throw Error('mapping_unconfigured');const jwk=JSON.parse(raw) as JsonWebKey;if(jwk.kty!=='EC'||jwk.crv!=='P-256'||jwk.d||!jwk.x||!jwk.y)throw Error('mapping_unconfigured');const pin=await crypto.subtle.importKey('jwk',jwk,{name:'ECDSA',namedCurve:'P-256'},true,['verify']);const pub=await crypto.subtle.exportKey('spki',pin) as ArrayBuffer;const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',pub)),x=>x.toString(16).padStart(2,'0')).join('');return {pin,fingerprint};}
 export class LogicalMappingRegistry extends DurableObject<Env>{
  async #registry(){const e=this.env,g=e.LOGICAL_SYNC_GRAPH_ID;if(e.LOGICAL_SYNC_MODE!=='reviewed'||!g||!e.WORKSPACE_ID||!e.SYNC_NODE_IDENTITY)throw Error('mapping_unconfigured');const [o,r,p]=await Promise.all([pinned(e.LOGICAL_OWNER_POLICY_PUBLIC_JWK),pinned(e.LOGICAL_RECEIPT_PUBLIC_JWK),pinned(e.LOGICAL_REMOTE_APPLY_PUBLIC_JWK)]);if(new Set([o.fingerprint,r.fingerprint,p.fingerprint]).size!==3)throw Error('mapping_unconfigured');return createLogicalMappingRegistry({store:new SQLiteStore(this.ctx.storage),workspace:e.WORKSPACE_ID,graph:g,ownerPin:o.pin,ownerFingerprint:o.fingerprint,receiptFingerprint:r.fingerprint,remoteFingerprint:p.fingerprint,requireCandidate:true,live:(...a)=>e.SYNC_NODE_IDENTITY!.isProofRegisteredAndNotRevoked(...a)});}
  async propose(w:string,n:string,p:unknown){return (await this.#registry()).propose(w,n,p);}
+ async catalog(w:string,n:string,p:unknown){if(!this.env.LOGICAL_JOIN_EVIDENCE)throw Error('catalog_unavailable');const pair=await this.env.LOGICAL_JOIN_EVIDENCE.readyLogical(w,n);return (await this.#registry()).catalog(pair,n,p);}
+ async catalogUnion(w:string,n:string){if(!this.env.LOGICAL_JOIN_EVIDENCE)throw Error('catalog_unavailable');const pair=await this.env.LOGICAL_JOIN_EVIDENCE.readyLogical(w,n);return (await this.#registry()).catalogUnion(pair,n);}
  async candidates(w:string){return (await this.#registry()).candidates(w);}
  async register(a:SignedMappingApproval){return (await this.#registry()).register(a);}
  async authorizeMappings(g:LogicalJoinGrant){return (await this.#registry()).authorizeMappings(g);}
@@ -53,6 +55,13 @@ export class LogicalMappingSetupDelivery extends WorkerEntrypoint<Env>{
   if(h!==a.reference)throw Error('mapping_setup_denied');const p=canonicalMappingProposal(JSON.parse(raw),a.workspace);
   return registry(this.env).propose(a.workspace,a.actor_node,p);
  }
+ async catalog(i:unknown,c:unknown,raw:string){
+  const a=await this.#access(i,c,'logical_mapping_catalog');
+  if(typeof raw!=='string'||new TextEncoder().encode(raw).length>131072)throw Error('mapping_setup_denied');
+  const h=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(raw))),x=>x.toString(16).padStart(2,'0')).join('');
+  if(h!==a.reference)throw Error('mapping_setup_denied');return registry(this.env).catalog(a.workspace,a.actor_node,canonicalConnectorCatalog(JSON.parse(raw),a.workspace));
+ }
+ async union(i:unknown,c:unknown){const a=await this.#access(i,c,'logical_mapping_union');return registry(this.env).catalogUnion(a.workspace,a.actor_node);}
  async read(i:unknown,c:unknown){const a=await this.#access(i,c,'logical_mapping_read');return registry(this.env).approved(a.workspace,a.actor_node,a.reference);}
  async cohort(i:unknown,c:unknown){
   const a=await this.#access(i,c,'logical_mapping_cohort');

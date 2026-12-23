@@ -21,14 +21,14 @@ func (h ReplicaHost) call(ctx context.Context, name string, request, response an
 		return errLogicalSync
 	}
 	raw, err := json.Marshal(request)
-	if err != nil || len(raw) > 32768 {
+	if err != nil || len(raw) > 131072 {
 		return errLogicalSync
 	}
 	r, err := h.Host.Invoke(ctx, &hostpb.InvokeRequest{Method: name, ArgsJson: raw})
 	if err != nil {
 		return err
 	}
-	if r == nil || len(r.ResultJson) > 32768 {
+	if r == nil || len(r.ResultJson) > 131072 {
 		return errLogicalSync
 	}
 	dec := json.NewDecoder(bytes.NewReader(r.ResultJson))
@@ -50,7 +50,10 @@ func (h ReplicaHost) Capture(ctx context.Context, k replica.Key) (replica.Captur
 	if err := h.call(ctx, "replica.metadata.capture", replica.CaptureRequest{Key: k}, &result); err != nil {
 		return replica.CaptureResult{}, err
 	}
-	if result.Key != k || !replica.ValidMetadata(k, result.Metadata) {
+	if result.Key == k && result.Status == "awaiting-initial" && result.Metadata == (replica.Metadata{}) {
+		return result, nil
+	}
+	if result.Status != "" || result.Key != k || !replica.ValidMetadata(k, result.Metadata) {
 		return replica.CaptureResult{}, errLogicalSync
 	}
 	return result, nil
@@ -109,4 +112,27 @@ func (h ReplicaHost) PrepareCommitment(ctx context.Context, d replica.LogicalDel
 		return replica.MappingAttestation{}, errLogicalSync
 	}
 	return result, nil
+}
+
+func (h ReplicaHost) ConnectorCatalog(ctx context.Context) (replica.ConnectorCatalog, error) {
+	var result replica.ConnectorCatalog
+	e := h.call(ctx, "replica.metadata.catalog", struct{}{}, &result)
+	return result, e
+}
+func (h ReplicaHost) ConnectorDraft(ctx context.Context, q replica.ConnectorDraftRequest) (replica.MappingOwnerProposal, error) {
+	var result replica.MappingOwnerProposal
+	e := h.call(ctx, "replica.metadata.draft", q, &result)
+	return result, e
+}
+func (h ReplicaHost) FinishConnectorDraft(ctx context.Context, q replica.SignedMappingApproval) error {
+	var result struct {
+		Status string `json:"status"`
+	}
+	if e := h.call(ctx, "replica.metadata.finish", q, &result); e != nil {
+		return e
+	}
+	if result.Status != "installed" {
+		return errLogicalSync
+	}
+	return nil
 }

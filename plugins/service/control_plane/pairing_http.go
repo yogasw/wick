@@ -177,6 +177,9 @@ func (c *pairingController) supervise() {
 	defer t.Stop()
 	for range t.C {
 		profile := strings.TrimSpace(c.cfg(cfgMappingSetup))
+		if profile == "" && (c.cfg(cfgLogicalRuntime) == "true" || c.joinBootstrapAvailable()) {
+			profile = automaticProfile()
+		}
 		sourcePin := strings.TrimSpace(c.cfg(cfgJoinSourcePin))
 		if c.cfg(cfgPairHeartbeat) != "true" && profile == "" && sourcePin == "" && !c.joinBootstrapAvailable() {
 			continue
@@ -208,6 +211,9 @@ func (c *pairingController) supervise() {
 			if err != nil {
 				c.mappingFailures = min(c.mappingFailures+1, 5)
 				delay := time.Minute * time.Duration(1<<c.mappingFailures)
+				if profile == automaticMappingProfile {
+					delay = 2 * time.Minute
+				}
 				var limited *nodeclient.LogicalRateLimit
 				if errors.As(err, &limited) && limited.RetryAfter > delay {
 					delay = limited.RetryAfter

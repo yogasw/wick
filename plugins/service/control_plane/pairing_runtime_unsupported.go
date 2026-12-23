@@ -45,3 +45,7 @@ const cfgJoinSourcePin = "logical_join_source_public_pin"
 func (c *pairingController) sourceJoinTick(ctx context.Context, s pairingStatus, pinPath string) (string, error) {
 	return "Source join unsupported", errors.New("unsupported platform")
 }
+
+const automaticMappingProfile = "automatic-core-catalog"
+
+func automaticProfile() string { return "" }

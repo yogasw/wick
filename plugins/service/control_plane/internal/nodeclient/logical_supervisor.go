@@ -88,7 +88,10 @@ func (s *LogicalSupervisor) Tick(ctx context.Context) (LogicalSupervisorTick, er
 		if e != nil {
 			return result, e
 		}
-		if value.Key != k || !replica.ValidMetadata(k, value.Metadata) || s.VerifyProfile(ctx) != nil {
+		if value.Key == k && value.Status == "awaiting-initial" && value.Metadata == (replica.Metadata{}) {
+			return result, nil
+		}
+		if value.Status != "" || value.Key != k || !replica.ValidMetadata(k, value.Metadata) || s.VerifyProfile(ctx) != nil {
 			return result, errLogicalSync
 		}
 		if head != nil && head.Metadata != nil && reflect.DeepEqual(*head.Metadata, value.Metadata) {

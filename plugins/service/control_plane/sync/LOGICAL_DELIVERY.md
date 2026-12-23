@@ -288,12 +288,32 @@ Database files are separate from Wick's live DB, have a nonreset
 initialization marker, and missing journals fail closed. All Gate data
 operations still separately check live policy and revocation.
 
-Remaining: automatic generation of the exact private local mapping drafts
-from owner-approved source/target record catalogs, including fresh remote
-connector identities (no guessing by label or kind). The target token now
-creates the recovery custody and trust skeleton, but the mapping setup
-profile and authorized draft must still be provisioned. Source join
-public pin must already be independently provisioned. No live flag should
-be enabled until these are connected and portable configs/credentials and
-two-device provider recovery/incremental tests pass. Android remains
-unsupported by this Linux native service.
+Automatic connector catalog setup now uses three narrow, scoped core Host
+methods. On an independently provisioned installation, core finds the unique
+approved local owner and enumerates that owner's supported non-fixed connector
+metadata. Gate receives only stable opaque record IDs. The private mapping
+registry verifies the exact enrolled Join pair and recovery possession before
+accepting an immutable catalog, derives a deterministic union (up to 256
+connector records), and requires exact union coverage for both approved
+mappings. The new private mapping registry binding is
+`LOGICAL_JOIN_EVIDENCE -> PrivateJoinCohortEvidence`. No public RPC route
+or grant authority is added.
+
+Each core derives its private local draft from that exact union: existing
+records keep their local UUID and label; foreign entries get a distinct,
+deterministic local UUID and are initially uncapturable. First authenticated
+encrypted delivery binds the connector kind and creates a disabled connector;
+future updates require that same kind and durable CAS. Same-label records from
+different devices are preserved, never guessed to be the same connector.
+Core writes the protected automatic draft/proposal, then validates the exact
+owner-signed approval before activating it. No binary rebuild per approval or
+manual draft paths; the native controller locates the default protected trust
+file and uses the scoped core Host bridge. Missing/changed catalog or local
+state fails closed. Fixed/system and other owners' connectors are not copied.
+
+Remaining: source trust and Join signer pins must already be independently
+provisioned, and explicit Host permissions and runtime scope are still
+required. Portable connector configs/account credentials and shared settings,
+updates/deletes may need dataset-specific adapters and policies. Two-device
+provider-backed R2 recovery and incremental tests remain required before live
+activation. Android remains unsupported by the Linux native service.

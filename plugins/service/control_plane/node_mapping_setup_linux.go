@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	wickhost "github.com/yogasw/wick/pkg/plugin/host"
 	"github.com/yogasw/wick/pkg/replica"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"golang.org/x/sys/unix"
@@ -33,8 +34,41 @@ type mappingSetupProfile struct {
 
 var errMappingSetup = errors.New("logical mapping setup unavailable")
 
+const automaticMappingProfile = "automatic-core-catalog"
+
+func automaticProfile() string {
+	home, e := os.UserHomeDir()
+	if e != nil {
+		return ""
+	}
+	if _, e = os.Lstat(filepath.Join(home, ".config", "wick-control-plane", "replica-trust.json")); e == nil {
+		return automaticMappingProfile
+	}
+	return ""
+}
 func readMappingSetup(path string) (mappingSetupProfile, error) {
 	var p mappingSetupProfile
+	if path == automaticMappingProfile {
+		home, e := os.UserHomeDir()
+		if e != nil {
+			return p, errMappingSetup
+		}
+		p.Trust = filepath.Join(home, ".config", "wick-control-plane", "replica-trust.json")
+		raw, e := nodeRead(p.Trust, 16384)
+		if e != nil {
+			return p, errMappingSetup
+		}
+		var f struct {
+			PermitDirectory string `json:"permitDirectory"`
+		}
+		if json.Unmarshal(raw, &f) != nil || !canonicalNodePath(f.PermitDirectory) {
+			return p, errMappingSetup
+		}
+		p.Draft = filepath.Join(f.PermitDirectory, "automatic-draft.json")
+		p.Proposal = filepath.Join(f.PermitDirectory, "automatic-proposal.json")
+		p.Approval = filepath.Join(f.PermitDirectory, "automatic-approval.json")
+		return p, nil
+	}
 	if !canonicalNodePath(path) {
 		return p, errMappingSetup
 	}
@@ -178,17 +212,15 @@ func (c *pairingController) mappingSetupTick(ctx context.Context, profile string
 	if e != nil {
 		return "Setup profile unavailable", e
 	}
-	if _, e = readPublicMappingProposal(p.Proposal); e != nil {
-		if !errors.Is(e, os.ErrNotExist) {
-			return "Public commitment unavailable", errMappingSetup
+	if profile != automaticMappingProfile {
+		if _, e = readPublicMappingProposal(p.Proposal); e != nil {
+			if !errors.Is(e, os.ErrNotExist) {
+				return "Public commitment unavailable", errMappingSetup
+			}
+			if e = verifiedCoreHook(ctx, p, false); e != nil {
+				return "Core setup unavailable", e
+			}
 		}
-		if e = verifiedCoreHook(ctx, p, false); e != nil {
-			return "Core setup unavailable", e
-		}
-	}
-	proposal, e := readPublicMappingProposal(p.Proposal)
-	if e != nil {
-		return "Public commitment unavailable", e
 	}
 	state, credential, _ := c.pairPaths()
 	dir, lock, e := nodeState(state)
@@ -223,6 +255,32 @@ func (c *pairingController) mappingSetupTick(ctx context.Context, profile string
 	if e != nil {
 		return "Device enrollment unavailable", e
 	}
+	proposal, e := readPublicMappingProposal(p.Proposal)
+	if profile == automaticMappingProfile && errors.Is(e, os.ErrNotExist) {
+		host, err := wickhost.FromEnv()
+		if err != nil {
+			return "Core setup permission unavailable", err
+		}
+		bridge := nodeclient.ReplicaHost{Host: host}
+		catalog, err := bridge.ConnectorCatalog(ctx)
+		if err != nil {
+			return "Owner connector catalog unavailable", err
+		}
+		if err = session.SubmitConnectorCatalog(ctx, catalog); err != nil {
+			return "Waiting for verified join pair", err
+		}
+		union, ready, err := session.ReadConnectorUnion(ctx, catalog)
+		if err != nil {
+			return "Waiting for connector catalog", err
+		}
+		if !ready {
+			return "Waiting for other device catalog", nil
+		}
+		proposal, e = bridge.ConnectorDraft(ctx, replica.ConnectorDraftRequest{Catalog: catalog, Union: union})
+	}
+	if e != nil {
+		return "Core mapping commitment unavailable", e
+	}
 	status, e := session.ProposeMapping(ctx, proposal)
 	if e != nil {
 		return "Waiting for Gate setup", e
@@ -235,6 +293,16 @@ func (c *pairingController) mappingSetupTick(ctx context.Context, profile string
 	approval, e := session.ReadMappingApproval(ctx, proposal)
 	if e != nil {
 		return "Waiting for signed approval", e
+	}
+	if profile == automaticMappingProfile {
+		host, err := wickhost.FromEnv()
+		if err != nil {
+			return "Core setup permission unavailable", err
+		}
+		if err = (nodeclient.ReplicaHost{Host: host}).FinishConnectorDraft(ctx, approval); err != nil {
+			return "Core approval verification unavailable", err
+		}
+		return "Owner mapping installed", nil
 	}
 	if e = writeApprovedMapping(p.Approval, approval); e != nil {
 		return "Approval differs from local setup", e
