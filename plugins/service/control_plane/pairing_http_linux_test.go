@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	wickplugin "github.com/yogasw/wick/pkg/plugin"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 )
 
@@ -186,5 +187,37 @@ func TestPairingDefaultProvisionRejectsSymlinkAndPartialState(t *testing.T) {
 	}
 	if !absent(s.State) {
 		t.Fatal("created state despite existing credential")
+	}
+}
+
+func TestNativePairingPageDataAndFormPolicy(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	c := newPairingController(func(string) string { return "" }, nil)
+	r := httptest.NewRequest("GET", "https://wick.example.com/pairing", nil)
+	r.Header.Set(wickplugin.HeaderUserRole, "admin")
+	r.Header.Set(wickplugin.HeaderAdminPageView, "1")
+	w := httptest.NewRecorder()
+	c.ServeHTTP(w, r)
+	if w.Code != 200 || w.Header().Get("Content-Type") != wickplugin.AdminPageContentType || w.Header().Get("Referrer-Policy") != "same-origin" {
+		t.Fatal(w.Code, w.Header(), w.Body.String())
+	}
+	var doc wickplugin.AdminPageView
+	if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Sections) != 2 || doc.Sections[0].Form == nil || doc.Sections[0].Form.Action != "/pairing/prepare" || doc.Sections[0].Form.Fields[1].Name != "workspace" {
+		t.Fatalf("unexpected doc: %+v", doc)
+	}
+	if strings.Contains(w.Body.String(), "<html") {
+		t.Fatal("standalone HTML in native response")
+	}
+	r = httptest.NewRequest("POST", "https://wick.example.com/pairing/prepare", strings.NewReader(""))
+	r.Header.Set(wickplugin.HeaderUserRole, "admin")
+	r.Header.Set(wickplugin.HeaderAdminPageView, "1")
+	r.Header.Set("Origin", "null")
+	w = httptest.NewRecorder()
+	c.ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatal("null-origin request allowed", w.Code)
 	}
 }

@@ -42,6 +42,8 @@ type Host struct {
 	// routes. If wired, false means the check has already sent a response.
 	// Stable policy key: plugin:<service key>.
 	RequireAdminStepUp func(http.ResponseWriter, *http.Request, string) bool
+	// RenderAdminPage renders validated data using native Wick admin chrome.
+	RenderAdminPage func(*http.Request, *Service, wickplugin.AdminPageView) ([]byte, error)
 	// BaseURL is wick's public base URL handed to plugins as WICK_BASE_URL.
 	BaseURL func() string
 	// Configs stores each service's manifest config rows (owner
@@ -388,6 +390,7 @@ func (h *Host) proxy(w http.ResponseWriter, r *http.Request, s *Service, sub str
 		}
 		defer end()
 	}
+	nativeView := h.RenderAdminPage != nil && nativeAdminRequest(s, sub, r, adminPage)
 	rp := &httputil.ReverseProxy{
 		Transport:     rt,
 		FlushInterval: -1,
@@ -396,13 +399,16 @@ func (h *Host) proxy(w http.ResponseWriter, r *http.Request, s *Service, sub str
 				resp.Header.Set("Cache-Control", "no-store")
 				resp.Header.Set("X-Frame-Options", "DENY")
 			}
-			return nil
+			return h.renderNativeAdminResponse(resp, r, s, nativeView)
 		},
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			setForwarded(pr, h.baseURL())
 			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.Host = "http", "plugin", "plugin"
 			pr.Out.URL.Path, pr.Out.URL.RawPath = sub, ""
 			injectHeaders(pr.Out.Header, base, u)
+			if nativeView {
+				pr.Out.Header.Set(wickplugin.HeaderAdminPageView, "1")
+			}
 			if owner != "" {
 				pr.Out.Header.Set(HeaderTokenOwnerID, owner)
 			}

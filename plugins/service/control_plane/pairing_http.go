@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"html/template"
 	"io"
 	"mime"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	wickplugin "github.com/yogasw/wick/pkg/plugin"
 	"github.com/yogasw/wick/pkg/service"
 )
 
@@ -83,7 +85,7 @@ var pairingPage = template.Must(template.New("pairing").Parse(`<!doctype html>
 {{if .Status.Prepared}}<dl><dt>Gate device origin</dt><dd>{{.Status.Origin}}</dd><dt>Workspace</dt><dd>{{.Status.Workspace}}</dd><dt>Fingerprint</dt><dd><code>{{.Status.Fingerprint}}</code></dd>{{if .Status.Enrolled}}<dt>Device ID</dt><dd><code>{{.Status.NodeID}}</code></dd>{{end}}</dl>{{end}}
 {{if .Status.Fresh}}<form method="post" action="/x/control_plane/pairing/prepare" autocomplete="off">
 <label for="origin">Gate device origin (HTTPS)</label><input id="origin" name="origin" type="url" placeholder="https://devices.example.com" required maxlength="256">
-<label for="workspace">Gate workspace ID</label><input id="workspace" name="workspace" required maxlength="64" pattern="[A-Za-z0-9_-]+">
+<label for="workspace">Gate workspace ID</label><input id="workspace" name="workspace" required maxlength="64" pattern="[A-Za-z0-9_\-]+">
 <p class="muted">Use the independently provisioned device origin, not the owner dashboard URL. Verify both values with your Gate administrator.</p>
 {{if .Status.Provision}}<p class="muted">The protected device identity and credential will be created at these separate local locations:</p>{{end}}<dl><dt>Device state</dt><dd><code>{{.Status.State}}</code></dd><dt>Credential file</dt><dd><code>{{.Status.Credential}}</code></dd></dl><label class="check"><input type="checkbox" name="exclude" value="yes" required> I verified both paths are excluded from backups and restores.</label>
 <button>Prepare device</button></form>{{end}}</section>
@@ -95,7 +97,9 @@ var pairingPage = template.Must(template.New("pairing").Parse(`<!doctype html>
 func pairingHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
+	// Same-origin form submits must retain a real Origin; no-referrer can
+	// cause browsers to serialize it as null. Cross-origin referrers are still suppressed.
+	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -212,10 +216,84 @@ func (c *pairingController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		status = c.inspect(ctx)
 	}
+	if r.Header.Get(wickplugin.HeaderAdminPageView) == "1" {
+		w.Header().Set("Content-Type", wickplugin.AdminPageContentType)
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(nativePairingPage(status, notice, c.cfg(cfgPairHeartbeat) == "true"))
+		return
+	}
 	w.WriteHeader(code)
 	_ = pairingPage.Execute(w, struct {
 		Status pairingStatus
 		Notice string
 		Auto   bool
 	}{status, notice, c.cfg(cfgPairHeartbeat) == "true"})
+}
+
+// nativePairingPage is a data-only view. The Wick host renders the same
+// pairing state using its own admin navigation, components, and theme.
+func nativePairingPage(s pairingStatus, notice string, auto bool) wickplugin.AdminPageView {
+	doc := wickplugin.AdminPageView{
+		Description: "Connect this Wick installation to a trusted Gate. Pairing registers this device and verifies its heartbeat, without uploading application data.",
+		Notice:      notice,
+	}
+	identity := wickplugin.AdminPageSection{Title: "Device identity", Description: s.Detail, Status: "Setup required"}
+	switch {
+	case s.Enrolled:
+		identity.Status = "Enrollment stored"
+	case s.Prepared:
+		identity.Status = "Ready to pair"
+	case s.Fresh:
+		identity.Status = "Not prepared"
+	}
+	if s.Prepared {
+		identity.Details = []wickplugin.AdminPageDetail{
+			{Label: "Gate device origin", Value: s.Origin},
+			{Label: "Workspace", Value: s.Workspace},
+			{Label: "Fingerprint", Value: s.Fingerprint, Code: true},
+		}
+		if s.Enrolled {
+			identity.Details = append(identity.Details, wickplugin.AdminPageDetail{Label: "Device ID", Value: s.NodeID, Code: true})
+		}
+	}
+	if s.Fresh {
+		identity.Details = []wickplugin.AdminPageDetail{
+			{Label: "Device state", Value: s.State, Code: true},
+			{Label: "Credential file", Value: s.Credential, Code: true},
+		}
+		identity.Form = &wickplugin.AdminPageForm{
+			Action: "/pairing/prepare", Submit: "Prepare device",
+			Help: "Use the independently provisioned device origin, not the owner dashboard URL. Verify both values with your Gate administrator. Keep the protected state and credential separate from backups and restores.",
+			Fields: []wickplugin.AdminPageField{
+				{Name: "origin", Label: "Gate device origin (HTTPS)", Type: "url", Placeholder: "https://devices.example.com", Required: true, MaxLength: 256},
+				{Name: "workspace", Label: "Gate workspace ID", Type: "text", Required: true, MaxLength: 64, Pattern: "[A-Za-z0-9_\\-]+"},
+				{Name: "exclude", Label: "I verified both paths are excluded from backups and restores.", Type: "checkbox", Value: "yes", Required: true},
+			},
+		}
+	}
+	doc.Sections = append(doc.Sections, identity)
+	if s.Prepared && s.Available && !s.Enrolled {
+		doc.Sections = append(doc.Sections, wickplugin.AdminPageSection{
+			Title: "Pair with Gate", Description: "Verify the fingerprint in Gate's Devices page, generate a one-time ticket, then enter it here. Never share the ticket in chat or command history.",
+			Form: &wickplugin.AdminPageForm{Action: "/pairing/enroll", Submit: "Pair device", Fields: []wickplugin.AdminPageField{{Name: "ticket", Label: "One-time pairing ticket", Type: "password", Required: true, MinLength: 43, MaxLength: 43}}},
+		})
+	}
+	if s.Enrolled {
+		section := wickplugin.AdminPageSection{Title: "Device heartbeat", Description: "No heartbeat verified by this service in its current process. Enrollment alone is not proof of connectivity.", Note: "Automatic heartbeat is disabled. Stop any other heartbeat supervisor before enabling it in the service settings."}
+		if auto {
+			section.Note = "Automatic heartbeat is enabled. Do not run another heartbeat supervisor."
+		}
+		if s.LastHeartbeat != "" {
+			section.Description = "Last verified by this service: " + s.LastHeartbeat
+			section.Status = "Verified"
+		}
+		if s.HeartbeatReady {
+			section.Form = &wickplugin.AdminPageForm{Action: "/pairing/heartbeat", Submit: "Verify heartbeat"}
+		} else {
+			section.Description += " Configure the actual Wick build version in the service settings to send a heartbeat."
+		}
+		doc.Sections = append(doc.Sections, section)
+	}
+	doc.Sections = append(doc.Sections, wickplugin.AdminPageSection{Title: "R2 sync", Status: "Not available", Description: "Device pairing and heartbeat are separate from encrypted backup and incremental sync. No database or credentials have been uploaded by this page."})
+	return doc
 }

@@ -1,0 +1,153 @@
+package view
+
+import (
+	"fmt"
+	"github.com/yogasw/wick/internal/entity"
+	wickplugin "github.com/yogasw/wick/pkg/plugin"
+	"strconv"
+)
+
+templ NativeServicePage(user *entity.User, key, title string, doc wickplugin.AdminPageView) {
+	@AdminLayout("Admin · "+title, "advanced", user) {
+		<main id="wick-native-service-content" data-service-key={ key } class="mx-auto w-full max-w-container px-6 py-8">
+			<div class="flex items-center gap-2 text-sm text-black-700 dark:text-black-600">
+				<a href="/admin/advanced" class="hover:text-green-600">Advanced</a>
+				<span>/</span>
+				<span class="text-black-900 dark:text-white-100">{ title }</span>
+			</div>
+			<h1 class="mt-2 text-[1.375rem] font-semibold text-black-900 dark:text-white-100">{ title }</h1>
+			<p class="mt-1 text-sm text-black-800 dark:text-black-600">{ doc.Description }</p>
+			if doc.Notice != "" {
+				<p role="status" class="mt-5 rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-4 text-sm text-black-900 dark:text-white-100">{ doc.Notice }</p>
+			}
+			<div class="mt-5 grid grid-cols-1 gap-4">
+				for i, section := range doc.Sections {
+					<section class="rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700">
+						<div class="flex flex-wrap items-center justify-between gap-2 border-b border-white-300 dark:border-navy-600 px-4 py-3">
+							<h2 class="text-sm font-semibold text-black-900 dark:text-white-100">{ section.Title }</h2>
+							if section.Status != "" {
+								<span class="rounded-full bg-white-200 dark:bg-navy-800 px-3 py-1 text-xs font-medium text-black-800 dark:text-black-600">{ section.Status }</span>
+							}
+						</div>
+						<div class="p-4 sm:p-6">
+							if section.Description != "" {
+								<p class="text-sm text-black-800 dark:text-black-600">{ section.Description }</p>
+							}
+							if len(section.Details) > 0 {
+								<dl class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+									for _, item := range section.Details {
+										<div class="min-w-0 rounded-lg border border-white-300 dark:border-navy-600 p-3">
+											<dt class="text-xs font-semibold text-black-700 dark:text-black-600">{ item.Label }</dt>
+											<dd class="mt-1 break-all text-sm text-black-900 dark:text-white-100">
+												if item.Code {
+													<code>{ item.Value }</code>
+												} else {
+													{ item.Value }
+												}
+											</dd>
+										</div>
+									}
+								</dl>
+							}
+							if section.Form != nil {
+								<form data-wick-native-admin-form method="POST" action={ templ.SafeURL("/x/" + key + section.Form.Action) } class="mt-4" autocomplete="off">
+									if section.Form.Help != "" {
+										<p class="mb-3 text-xs text-black-700 dark:text-black-600">{ section.Form.Help }</p>
+									}
+									<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+										for j, field := range section.Form.Fields {
+											{{ id := fmt.Sprintf("wick-native-field-%d-%d", i, j) }}
+											if field.Type == "checkbox" {
+												<label class="flex items-start gap-2 text-sm text-black-800 dark:text-black-600 md:col-span-2">
+													<input type="checkbox" name={ field.Name } value={ field.Value } required?={ field.Required }/>
+													{ field.Label }
+												</label>
+											} else {
+												<div class="min-w-0">
+													<label for={ id } class="text-xs font-semibold text-black-900 dark:text-white-100">{ field.Label }</label>
+													<input
+														id={ id }
+														name={ field.Name }
+														type={ field.Type }
+														placeholder={ field.Placeholder }
+														required?={ field.Required }
+														autocomplete="off"
+														spellcheck="false"
+														if field.Pattern != "" {
+															pattern={ field.Pattern }
+														}
+														if field.MinLength > 0 {
+															minlength={ strconv.Itoa(field.MinLength) }
+														}
+														if field.MaxLength > 0 {
+															maxlength={ strconv.Itoa(field.MaxLength) }
+														}
+														class="mt-2 w-full rounded-lg border border-white-400 dark:border-navy-600 bg-white-200 dark:bg-navy-800 px-3 py-2 text-sm text-black-900 dark:text-white-100"
+													/>
+												</div>
+											}
+										}
+									</div>
+									<button type="submit" class="mt-4 rounded-lg bg-green-500 px-4 py-2 text-sm font-medium text-white-100 hover:bg-green-600 disabled:opacity-50">{ section.Form.Submit }</button>
+									<p data-wick-native-form-error role="status" aria-live="polite" class="mt-2 hidden text-sm text-neg-400"></p>
+								</form>
+							}
+							if section.Note != "" {
+								<p class="mt-3 text-xs text-black-700 dark:text-black-600">{ section.Note }</p>
+							}
+						</div>
+					</section>
+				}
+			</div>
+		</main>
+		<script>
+  (function(){
+   document.addEventListener('submit', async function(event){
+    const form=event.target.closest('form[data-wick-native-admin-form]');
+    if(!form) return;
+    const page=document.getElementById('wick-native-service-content');
+    if(!page || !page.contains(form)) return;
+    event.preventDefault();
+    if(form.dataset.pending==='1') return;
+    const button=form.querySelector('button[type=submit]');
+    const error=form.querySelector('[data-wick-native-form-error]');
+    const fail=function(message){ error.textContent=message; error.classList.remove('hidden'); };
+    form.dataset.pending='1';
+    button.disabled=true;
+    error.textContent='';
+    error.classList.add('hidden');
+    try{
+     const action=new URL(form.action,location.href);
+     if(action.origin!==location.origin || !action.pathname.startsWith('/x/'+page.dataset.serviceKey+'/')) throw new Error('Invalid service form destination.');
+     const payload=new URLSearchParams(new FormData(form));
+     const response=await fetch(action.href,{
+      method:'POST',credentials:'same-origin',redirect:'error',referrerPolicy:'same-origin',
+      headers:{'Accept':'text/html'},body:payload
+     });
+     if(response.status===428 && response.headers.get('X-Wick-Sensitive-Passkey')){
+      fail('Advanced is locked again. Open Advanced and verify your passkey, then retry.'); return;
+     }
+     const type=response.headers.get('Content-Type')||'';
+     const body=await response.text();
+     if(type.startsWith('text/html')){
+      const doc=new DOMParser().parseFromString(body,'text/html');
+      const next=doc.getElementById('wick-native-service-content');
+      if(next && next.dataset.serviceKey===page.dataset.serviceKey){
+       page.replaceWith(next);
+       const notice=next.querySelector('[role="status"]:not([data-wick-native-form-error])');
+       if(notice) notice.scrollIntoView({block:'nearest'});
+       return;
+      }
+     }
+     fail(type.startsWith('text/plain') && body.trim().length<300 ? body.trim() : 'Request could not be confirmed (HTTP '+response.status+'). Try again.');
+    }catch(e){fail('Request could not be confirmed. Check the device status before retrying.');}
+    finally{
+     for(const input of form.querySelectorAll('input[type=password]')) input.value='';
+     delete form.dataset.pending;
+     button.disabled=false;
+    }
+   });
+  })();
+  </script>
+	}
+}
