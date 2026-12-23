@@ -473,3 +473,45 @@ own source recovery key. Local tests for the new source policy verify actual
 RSA Access proof validation, exact retained evidence, changed receipt,
 revocation, expiry, disabled state, and empty-bootstrap rejection. They are
 not provider-backed evidence.
+
+### Bounded real R2 adapter smoke (separate from the full graph)
+
+For the smallest provider check, `tools/logical-r2-smoke-bundle.ts` generates
+a single scheduled-only Worker named `wick-cp-logical-lab-r2-smoke` and its
+complete reviewed multipart upload (only the development immutable bucket
+binding). It imports the actual production immutable storage adapter rather
+than a second implementation. Its test-only lease authorizes only the exact
+synthetic content, recipient envelope, deliberate collision, and success
+marker; it has no public RPC, no production authority role and no data
+privileges outside its three fixed synthetic object paths.
+
+Generate the bundle immediately before an approved run, because its fresh
+45-minute window expires. Example:
+
+```sh
+node tools/logical-r2-smoke-bundle.ts /tmp/wick-logical-r2-test-fresh
+```
+
+Review metadata, module SHA and object prefix in `review.json`. Read-only
+preflight: ensure the reserved Worker name is unused, public bucket access
+and custom domains disabled, and the fresh object prefix empty. Only after
+owner approval, upload the bundle using the full Worker Script API with no
+routes, disable workers.dev and preview URLs and verify that readback, then
+enable the one-minute cron on **that Worker only**. Remove that cron as soon
+as the aggregate result appears or the expiry is reached. A stale cron is
+inert. The Worker writes at most three objects and under 17 KiB of synthetic
+encrypted bytes for the entire run, even on repeated invocation. No object
+deletion, live backup, registry change, or real credentials.
+
+The success marker is written only after actual R2 conditional immutable
+put/retry/read, deliberate conflicting-write rejection, digest mismatch,
+invalid/revoked lease and graph-scope rejection. Afterward compare the
+three exact object metadata entries (key, size, single-part ETag) under the
+fresh prefix with the review file; do not retrieve object bodies. The test
+worker doesn't substitute for independent source/owner/recipient authority.
+It is a provider storage smoke, not evidence of full Gate/Kilo Join E2E.
+
+Provider references: [multipart upload metadata](https://developers.cloudflare.com/workers/configuration/multipart-upload-metadata/),
+[Worker subdomain settings](https://developers.cloudflare.com/api/workers/legacy/scripts/subdomain/methods/create/),
+[cron update](https://developers.cloudflare.com/api/workers/scripts/schedules/methods/update/),
+[R2 object metadata listing](https://developers.cloudflare.com/api/r2/objects/methods/list/).
