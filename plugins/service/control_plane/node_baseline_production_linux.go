@@ -21,6 +21,7 @@ import (
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/chunkwire"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshot"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshotstream"
 	"golang.org/x/sys/unix"
 )
@@ -181,15 +182,26 @@ func exactProductionSource(p nodeBaselinePolicy) error {
 	}
 	return nil
 }
-func productionScratch(p nodeBaselinePolicy) error {
+func productionScratch(p nodeBaselinePolicy, requireFree bool) error {
 	d := p.Capture.Scratch
 	var st unix.Stat_t
 	var fs unix.Statfs_t
 	var parent unix.Stat_t
 	if !canonicalNodePath(d) || unix.Lstat(d, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != uint32(os.Geteuid()) || st.Mode&0777 != 0700 ||
-		unix.Stat(filepath.Dir(d), &parent) != nil || parent.Dev == st.Dev || unix.Statfs(d, &fs) != nil || fs.Type != unix.TMPFS_MAGIC || fs.Flags&(unix.ST_NOSUID|unix.ST_NODEV|unix.ST_NOEXEC) != (unix.ST_NOSUID|unix.ST_NODEV|unix.ST_NOEXEC) || fs.Bsize <= 0 || p.Capture.ScratchQuotaBytes <= 0 ||
-		uint64(fs.Blocks) > uint64(p.Capture.ScratchQuotaBytes)/uint64(fs.Bsize) ||
-		p.Capture.MaxPlainBytes <= 0 || uint64(fs.Bavail) < (uint64(p.Capture.MaxPlainBytes)+uint64(fs.Bsize)-1)/uint64(fs.Bsize) {
+		unix.Stat(filepath.Dir(d), &parent) != nil || parent.Dev == st.Dev || unix.Statfs(d, &fs) != nil || fs.Type != unix.TMPFS_MAGIC || fs.Flags&(unix.ST_NOSUID|unix.ST_NODEV|unix.ST_NOEXEC) != (unix.ST_NOSUID|unix.ST_NODEV|unix.ST_NOEXEC) {
+		return errProductionBaseline
+	}
+	return productionScratchBudget(p.Capture, fs, requireFree)
+}
+
+// Repeated source-fence checks must still enforce the mount capacity, not
+// reserve another full image while the first plaintext image occupies tmpfs.
+// The independent capture budget also checks available space before VACUUM.
+func productionScratchBudget(capture snapshot.FullBaselineRequest, fs unix.Statfs_t, requireFree bool) error {
+	if fs.Bsize <= 0 || capture.ScratchQuotaBytes <= 0 || capture.MaxPlainBytes <= 0 ||
+		uint64(fs.Blocks) > uint64(capture.ScratchQuotaBytes)/uint64(fs.Bsize) ||
+		uint64(fs.Blocks) < (uint64(capture.MaxPlainBytes)+uint64(fs.Bsize)-1)/uint64(fs.Bsize) ||
+		(requireFree && uint64(fs.Bavail) < (uint64(capture.MaxPlainBytes)+uint64(fs.Bsize)-1)/uint64(fs.Bsize)) {
 		return errProductionBaseline
 	}
 	return nil
@@ -303,13 +315,16 @@ func newProductionBaselineBindings(o nodeOptions, op string, deps baselineProduc
 					if err := ctx.Err(); err != nil {
 						return err
 					}
-					if recheck(ctx) != nil || exactProductionSource(p) != nil || productionScratch(p) != nil || (p.CustodyMode == baselineLocalMode && (deps.Provisioned == nil || verifyLocalCorePins(deps.Provisioned.anchor) != nil)) {
+					if recheck(ctx) != nil || exactProductionSource(p) != nil || productionScratch(p, false) != nil || (p.CustodyMode == baselineLocalMode && (deps.Provisioned == nil || verifyLocalCorePins(deps.Provisioned.anchor) != nil)) {
 						return errProductionBaseline
 					}
 					return nil
 				}
 				if err := check(leaseCtx); err != nil {
 					return err
+				}
+				if err := productionScratch(p, true); err != nil {
+					return snapshot.ErrBaselineQuota
 				}
 				if err := run(leaseCtx, check); err != nil {
 					return err
@@ -328,7 +343,7 @@ func newProductionBaselineBindings(o nodeOptions, op string, deps baselineProduc
 			}
 			private, err := productionRecoveryKey(ctx, tr, p, deps)
 			if err != nil {
-				return bad, err
+				return bad, errors.New("protected recovery key or custody check failed")
 			}
 			k := p.Capture.Scope
 			scope := snapshotstream.KeyEnvelopeScope{Purpose: "snapshot", KeyScope: snapshotstream.ChunkKeyScope{Workspace: p.Workspace, Dataset: k.Dataset, Sender: k.Sender, Receiver: k.Receiver, KeyID: k.KeyID, KeyEpoch: p.Capture.KeyEpoch, RecoveryFingerprint: p.RecoveryFingerprint}, EnvelopeSHA256: p.EnvelopeSHA256}
@@ -344,12 +359,12 @@ func newProductionBaselineBindings(o nodeOptions, op string, deps baselineProduc
 			}
 			wrapped, err := transport.Read(ctx, scope)
 			if err != nil {
-				return bad, err
+				return bad, errors.New("approved remote recovery envelope read not confirmed")
 			}
 			defer clear(wrapped)
 			handle, err := snapshotstream.OpenSnapshotRecoveryEnvelope(scope, wrapped, private)
 			if err != nil {
-				return bad, err
+				return bad, errors.New("approved recovery envelope authentication failed")
 			}
 			codec, err := snapshotstream.New(handle, p.Capture.MaxPlainBytes)
 			if err != nil {

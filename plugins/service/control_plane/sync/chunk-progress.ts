@@ -91,6 +91,11 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       return epoch;
     });
   }
+  function initialApproved(p:Policy){
+    if(!validPolicy(p))return false;
+    const prior=store.get<Rule>(ruleKey(p));
+    return prior?.enabled===true&&prior.epoch===1&&JSON.stringify(prior.policy)===JSON.stringify(policyOf(p));
+  }
   function sameEnvelope(a:EnvelopeScope|undefined,b:EnvelopeScope|undefined) {
     return !!a&&!!b&&JSON.stringify(a)===JSON.stringify(b);
   }
@@ -376,6 +381,6 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     }
     return false;
   }
-  return {setRule,begin,status,operation,authorizeLease,commit,receipt,renewReceipt,readChunk,verifyPolicy,eligible,hasVerifiedBaseline};
+  return {setRule,initialApproved,begin,status,operation,authorizeLease,commit,receipt,renewReceipt,readChunk,verifyPolicy,eligible,hasVerifiedBaseline};
 }
 

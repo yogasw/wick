@@ -9,12 +9,12 @@ const decode=(s)=>{
 const encode=(input)=>btoa(String.fromCharCode(...new Uint8Array(input instanceof Uint8Array?input:input))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')
 const exact=(x,keys)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k))
 export async function approveOwnerPolicy(kind,proposal,{signal,request=fetch,getCredential=opts=>navigator.credentials.get(opts),hostname=globalThis.location?.hostname}={}){
-  if(!['chunk','envelope','baseline'].includes(kind)||!hostname)throw new Error('invalid_policy')
+  if(!['chunk','envelope','baseline','setup'].includes(kind)||!hostname)throw new Error('invalid_policy')
   // Keep the exact proposal across the asynchronous native prompt.
   const frozen=JSON.parse(JSON.stringify(proposal))
   async function post(path,body){
     const r=await request(path,{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'content-type':'application/json'},body:JSON.stringify(body),signal})
-    if(!r.ok)throw new Error(r.status===403?'owner_stepup_denied':'owner_stepup_unavailable')
+    if(!r.ok){let code='';try{code=(await r.json()).error}catch{};throw new Error(code==='owner_reauth'?'owner_reauth':r.status===403?'owner_stepup_denied':'owner_stepup_unavailable')}
     return r.json()
   }
   const options=await post('/v1/owner/policy/challenge',{kind,proposal:frozen})
@@ -29,6 +29,10 @@ export async function approveOwnerPolicy(kind,proposal,{signal,request=fetch,get
   const {clientDataJSON,authenticatorData,signature,userHandle}=credential.response
   const assertion={credentialId:encode(credential.rawId),clientDataJSON:encode(clientDataJSON),authenticatorData:encode(authenticatorData),signature:encode(signature),userHandle:userHandle===null?null:encode(userHandle)}
   const result=await post('/v1/owner/policy/commit',{kind,proposal:frozen,assertion})
+  if(kind==='setup'){
+    if(!exact(result,['envelopeApproved','scopeApproved','signed','blocked','approval'])||typeof result.envelopeApproved!=='boolean'||typeof result.scopeApproved!=='boolean'||typeof result.blocked!=='boolean'||!['none','active','expired'].includes(result.approval)||(result.scopeApproved&&!result.envelopeApproved)||(result.signed!==null&&!result.scopeApproved))throw new Error('invalid_receipt');
+    return result;
+  }
   if(kind==='baseline'){
     if(!exact(result,['trust','policy','owner_public_der'])||typeof result.trust!=='string'||result.trust.length>8192||typeof result.policy!=='string'||result.policy.length>8192||typeof result.owner_public_der!=='string'||result.owner_public_der.length>1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(result.owner_public_der))throw new Error('invalid_receipt')
     const t=JSON.parse(result.trust),p=JSON.parse(result.policy)

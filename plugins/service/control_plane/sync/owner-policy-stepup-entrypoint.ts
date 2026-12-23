@@ -3,12 +3,18 @@ import {SQLiteStore} from "../worker/src/store.ts";
 import {createOwnerPolicyStepUp} from "./owner-policy-stepup.ts";
 import {createLegacyOwnerPolicyStepUp} from "./owner-policy-legacy-stepup.ts";
 import type {LegacyOwnerStepUpEnv} from "./owner-policy-legacy-stepup.ts";
-interface Env extends LegacyOwnerStepUpEnv { OWNER_POLICY_STEPUP_STATE?:DurableObjectNamespace<OwnerPolicyStepUpState> }
+interface Env extends LegacyOwnerStepUpEnv {
+ OWNER_POLICY_STEPUP_STATE?:DurableObjectNamespace<OwnerPolicyStepUpState>;
+ SYNC_NODE_IDENTITY?:{authenticateIntent(workspace:string,node:string,token:unknown,sequence:unknown,proof:unknown,intent:string):Promise<{workspace:string,nodeId:string}|null>;isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>};
+}
 export class OwnerPolicyStepUpState extends DurableObject<Env>{
   private stepup:ReturnType<typeof createOwnerPolicyStepUp>|ReturnType<typeof createLegacyOwnerPolicyStepUp>;
   constructor(ctx:DurableObjectState,env:Env){super(ctx,env);this.stepup=env.OWNER_POLICY_PASSKEY_MODE==="legacy-gate"?createLegacyOwnerPolicyStepUp(new SQLiteStore(ctx.storage),env):createOwnerPolicyStepUp(new SQLiteStore(ctx.storage),env);}
   begin(kind:unknown,proposal:unknown,proof:unknown){return this.stepup.begin(kind,proposal,proof);}
   finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown){return this.stepup.finish(kind,proposal,proof,assertion);}
+  status(kind:unknown,proposal:unknown,proof:unknown){return "status" in this.stepup?this.stepup.status(kind,proposal,proof):null;}
+  resume(kind:unknown,proposal:unknown,proof:unknown){return "resume" in this.stepup?this.stepup.resume(kind,proposal,proof):null;}
+  readSignedSetup(workspace:unknown,node:unknown,digest:unknown){return "readSignedSetup" in this.stepup?this.stepup.readSignedSetup(workspace,node,digest):null;}
   consumeBaselineApproval(nonce:unknown,pd:unknown,jd:unknown){return "consumeBaselineApproval" in this.stepup?this.stepup.consumeBaselineApproval(nonce,pd,jd):false;}
 }
 function state(env:Env){
@@ -19,7 +25,28 @@ function state(env:Env){
 export class OwnerPolicyStepUp extends WorkerEntrypoint<Env>{
   begin(...args:Parameters<OwnerPolicyStepUpState["begin"]>){return state(this.env).begin(...args);}
   finish(...args:Parameters<OwnerPolicyStepUpState["finish"]>){return state(this.env).finish(...args);}
+  status(...args:Parameters<OwnerPolicyStepUpState["status"]>){return state(this.env).status(...args);}
+  resume(...args:Parameters<OwnerPolicyStepUpState["resume"]>){return state(this.env).resume(...args);}
 }
 
 // Bind only to the dedicated native policy signer; never Gate or browser.
 export class BaselinePolicyAuthorization extends WorkerEntrypoint<Env>{consume(nonce:unknown,pd:unknown,jd:unknown){return state(this.env).consumeBaselineApproval(nonce,pd,jd);}}
+
+
+// Bound only to reviewed native machine ingress. Exact enrolled proof consumes
+// a fresh sequence; only the approved device can retrieve the signed public pair.
+export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
+ async read(raw:unknown,credential:unknown){
+  const fail=()=>Error("baseline_setup_unavailable");
+  if(!raw||typeof raw!=="object"||Array.isArray(raw)||Object.keys(raw).length!==4||!credential||typeof credential!=="object"||Array.isArray(credential)||Object.keys(credential).length!==4)throw fail();
+  const {action,workspace,actor_node,envelopeSHA256}=raw as Record<string,unknown>;
+  const {nodeId,token,sequence,proof}=credential as Record<string,unknown>;
+  if(action!=="read_baseline_setup"||typeof workspace!=="string"||workspace!==this.env.WORKSPACE_ID||typeof actor_node!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(actor_node)||nodeId!==actor_node||typeof envelopeSHA256!=="string"||!/^[a-f0-9]{64}$/.test(envelopeSHA256)||typeof token!=="string"||!Number.isSafeInteger(sequence)||Number(sequence)<1||typeof proof!=="string"||proof.length!==86||!this.env.SYNC_NODE_IDENTITY)throw fail();
+  const intent={action,workspace,actor_node,envelopeSHA256};
+  const identity=await this.env.SYNC_NODE_IDENTITY.authenticateIntent(workspace,actor_node,token,sequence,proof,JSON.stringify(intent));
+  if(identity?.workspace!==workspace||identity.nodeId!==actor_node||await this.env.SYNC_NODE_IDENTITY.isProofRegisteredAndNotRevoked(workspace,actor_node)!==true)throw fail();
+  const result=await state(this.env).readSignedSetup(workspace,actor_node,envelopeSHA256);
+  if(!result||await this.env.SYNC_NODE_IDENTITY.isProofRegisteredAndNotRevoked(workspace,actor_node)!==true)throw fail();
+  return result;
+ }
+}

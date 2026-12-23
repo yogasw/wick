@@ -29,6 +29,7 @@ export class KeyEnvelopeRegistry extends DurableObject<Env>{
   private check(scope:unknown){
     if(this.env.KEY_ENVELOPE_ENABLED!=="true"||!scope||typeof scope!=="object"||(scope as {workspace?:unknown}).workspace!==this.env.WORKSPACE_ID)throw Error("key_envelope_unavailable");
   }
+  initialApproved(scope:unknown){this.check(scope);return this.records.initialApproved(scope);}
   setPolicy(...args:Parameters<typeof this.records.setPolicy>){this.check(args[0]);return this.records.setPolicy(...args);}
   publish(...args:Parameters<typeof this.records.publish>){this.check(args[0]);return this.records.publish(...args);}
   read(...args:Parameters<typeof this.records.read>){this.check(args[0]);return this.records.read(...args);}
@@ -41,6 +42,7 @@ function registry(env:Env){
 }
 export class KeyEnvelopePolicyManager extends WorkerEntrypoint<Env>{
   setPolicy(...args:Parameters<KeyEnvelopeRegistry["setPolicy"]>){return registry(this.env).setPolicy(...args);}
+  initialApproved(scope:unknown){return registry(this.env).initialApproved(scope);}
 }
 export class KeyEnvelopePublisher extends WorkerEntrypoint<Env>{
   publish(...args:Parameters<KeyEnvelopeRegistry["publish"]>){return registry(this.env).publish(...args);}

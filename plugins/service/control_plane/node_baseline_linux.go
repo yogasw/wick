@@ -118,24 +118,27 @@ func readNodeBaselinePolicy(ctx context.Context, o nodeOptions, workspace, nodeI
 		raw, err = nodeRead(filepath.Join(o.state, nodeBaselinePolicyFile), nodeBaselineJournalLimit)
 	}
 	if err != nil {
-		return bad, errBaselinePolicy
+		return bad, fmt.Errorf("%w: read protected policy", errBaselinePolicy)
 	}
 	defer clear(raw)
 	var e signedNodeBaselinePolicy
 	if !decodeCanonicalBaseline(raw, &e) || len(e.Signature) == 0 || len(e.Signature) > 80 {
-		return bad, errBaselinePolicy
+		return bad, fmt.Errorf("%w: signed policy envelope", errBaselinePolicy)
 	}
 	var p nodeBaselinePolicy
 	if !decodeCanonicalBaseline(e.Policy, &p) || validateLocalBaselinePolicy(o, workspace, nodeID, p) != nil {
-		return bad, errBaselinePolicy
+		return bad, fmt.Errorf("%w: local policy scope or validity", errBaselinePolicy)
 	}
 	key, err := b.PolicyAuthority(ctx, session)
 	if err != nil || key == nil || key.Curve != elliptic.P256() || key.X == nil || key.Y == nil || !elliptic.P256().IsOnCurve(key.X, key.Y) {
-		return bad, errBaselinePolicy
+		return bad, fmt.Errorf("%w: pinned owner authority", errBaselinePolicy)
 	}
 	d := sha256.Sum256(append([]byte(nodeBaselinePolicyDomain), e.Policy...))
-	if !ecdsa.VerifyASN1(key, d[:], e.Signature) || b.VerifyCurrent(ctx, session, p) != nil {
-		return bad, errBaselinePolicy
+	if !ecdsa.VerifyASN1(key, d[:], e.Signature) {
+		return bad, fmt.Errorf("%w: owner signature", errBaselinePolicy)
+	}
+	if err := b.VerifyCurrent(ctx, session, p); err != nil {
+		return bad, fmt.Errorf("%w: current policy check: %w", errBaselinePolicy, err)
 	}
 	return p, nil
 }
@@ -279,6 +282,31 @@ func validBaselineAck(prepared snapshot.PreparedFullBaseline, key *ecdsa.PublicK
 	return a.ManifestSHA256 == prepared.ManifestSHA256 && snapshotstream.VerifyHistoricalChunkReceipt(key, prepared.Intent, prepared.Manifest, prepared.ManifestSHA256, &a.Receipt) == nil
 }
 
+// baselineCaptureFailure preserves a bounded diagnostic without printing raw
+// SQLite errors, source contents, filesystem paths or provider responses.
+func baselineCaptureFailure(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "capture deadline exceeded"
+	case errors.Is(err, context.Canceled):
+		return "capture cancelled"
+	case errors.Is(err, snapshot.ErrBaselineQuota):
+		return "scratch or ciphertext spool quota"
+	case errors.Is(err, snapshot.ErrBaselineFence):
+		return "source lifecycle lease"
+	case errors.Is(err, snapshot.ErrOfflineRestoreStructure):
+		return "SQLite image integrity or schema"
+	case errors.Is(err, snapshot.ErrBaselineDenied):
+		return "capture authorization or codec"
+	case errors.Is(err, snapshot.ErrBaselineExists):
+		return "prior ciphertext spool requires reconciliation"
+	case errors.Is(err, errProductionBaseline):
+		return "production source lease or scratch preflight"
+	default:
+		return "snapshot or spool preparation"
+	}
+}
+
 func runBaselineNode(ctx context.Context, op string, o nodeOptions, workspace, nodeID string, session *nodeclient.Session, dir *os.File, out io.Writer, b *nodeBaselineBindings) error {
 	if !b.complete() {
 		return errBaselineBindings
@@ -306,8 +334,11 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !p.validTime() || b.VerifyCurrent(ctx, session, p) != nil {
-			return errBaselinePolicy
+		if !p.validTime() {
+			return fmt.Errorf("%w: policy validity expired", errBaselinePolicy)
+		}
+		if err := b.VerifyCurrent(ctx, session, p); err != nil {
+			return fmt.Errorf("%w: current policy check: %w", errBaselinePolicy, err)
 		}
 		return nil
 	}
@@ -335,7 +366,10 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 			return nil, err
 		}
 		k, err := b.ResolveCodec(ctx, session, p)
-		if err != nil || k.Codec == nil || k.Scope != p.Capture.Scope || k.Generation != p.Capture.Generation || k.KeyEpoch != p.Capture.KeyEpoch ||
+		if err != nil {
+			return nil, fmt.Errorf("%w: resolve snapshot codec: %w", errBaselinePolicy, err)
+		}
+		if k.Codec == nil || k.Scope != p.Capture.Scope || k.Generation != p.Capture.Generation || k.KeyEpoch != p.Capture.KeyEpoch ||
 			k.WrappedKeyRef != p.WrappedKeyRef || k.RecoveryFingerprint != p.RecoveryFingerprint {
 			return nil, errBaselinePolicy
 		}
@@ -395,12 +429,14 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 			if havePrepared || !errors.Is(spoolErr, os.ErrNotExist) {
 				return errBaselineJournal
 			}
+			var captureDiagnostic error
 			fresh, err := snapshot.PrepareAuthorizedFullSQLiteBaseline(ctx, p.Capture, snapshot.FullBaselineDependencies{
 				Authorize: func(ctx context.Context, r snapshot.FullBaselineRequest) error {
 					if r != p.Capture {
 						return errBaselinePolicy
 					}
-					return current(ctx)
+					captureDiagnostic = current(ctx)
+					return captureDiagnostic
 				},
 				WithSourceFence: func(ctx context.Context, r snapshot.FullBaselineRequest, run func(context.Context, func(context.Context) error) error) error {
 					if r != p.Capture {
@@ -412,7 +448,9 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 					if r != p.Capture {
 						return nil, errBaselinePolicy
 					}
-					return readCodec(ctx)
+					codec, err := readCodec(ctx)
+					captureDiagnostic = err
+					return codec, err
 				},
 				RecordIntent: func(ctx context.Context, _ snapshot.FullBaselineRequest, i snapshotstream.BaselineIntent) error {
 					if !baselineIntentAllowed(p, i) || current(ctx) != nil {
@@ -428,7 +466,10 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 				},
 			})
 			if err != nil {
-				return errBaselineJournal
+				if captureDiagnostic != nil {
+					return fmt.Errorf("%w: capture authorization: %w", errBaselineJournal, captureDiagnostic)
+				}
+				return fmt.Errorf("%w: capture failed: %s", errBaselineJournal, baselineCaptureFailure(err))
 			}
 			intent, prepared = fresh.Intent, fresh
 		} else {

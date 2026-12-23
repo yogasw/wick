@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -21,16 +22,22 @@ const privateChunkPath = "/v1/chunks"
 // revision or source content is submitted. It never caches authorization.
 func (s *Session) VerifyBaselinePolicy(ctx context.Context, i chunkwire.BaselinePolicyIntent) error {
 	bad := errors.New("independent baseline authority policy unavailable")
+	// Only fixed stage labels and an HTTP status are exposed. Never return
+	// a server body, proof header, URL, token, or transport error string.
+	stage := "invalid session or intent"
 	if s == nil || s.client == nil || s.client.device == nil || s.client.device.fingerprint != s.fingerprint || !validToken(s.token) || !i.Valid() || i.Workspace != s.client.workspace || i.ActorNode != s.nodeID {
-		return bad
+		return fmt.Errorf("%w: %s", bad, stage)
 	}
+	stage = "durable sequence"
 	ctx, cancel := context.WithTimeout(ctx, requestLimit)
 	defer cancel()
 	err := s.withNodeSequence(ctx, func(sequence uint64) error {
+		stage = "encode intent"
 		body, err := json.Marshal(i)
 		if err != nil || len(body) > 1536 {
 			return bad
 		}
+		stage = "sign device proof"
 		input := deviceProofInput(i.Workspace, i.ActorNode, syncProofPath, s.token, sequence, body)
 		proof, err := s.client.device.signDeviceInput(input)
 		clear(input)
@@ -42,6 +49,7 @@ func (s *Session) VerifyBaselinePolicy(ctx context.Context, i chunkwire.Baseline
 			return bad
 		}
 		defer clear(raw)
+		stage = "create authenticated request"
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.client.origin+privateChunkPath+"/verify_policy", nil)
 		if err != nil {
 			return bad
@@ -50,34 +58,45 @@ func (s *Session) VerifyBaselinePolicy(ctx context.Context, i chunkwire.Baseline
 		req.Header.Set("Wick-Chunk-Credential", base64.RawURLEncoding.EncodeToString(raw))
 		req.Header.Set("Accept-Encoding", "identity")
 		req.Header.Set("Accept", "application/json")
+		stage = "transport"
 		resp, err := s.client.http.Do(req)
 		if err != nil {
 			return bad
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK || resp.Uncompressed || resp.Header.Get("Content-Encoding") != "" {
+		if resp.StatusCode != http.StatusOK {
+			stage = fmt.Sprintf("HTTP %d", resp.StatusCode)
 			return bad
 		}
+		stage = "unexpected response encoding"
+		if resp.Uncompressed || resp.Header.Get("Content-Encoding") != "" {
+			return bad
+		}
+		stage = "unexpected response media type"
 		typ, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 		if err != nil || typ != "application/json" {
 			return bad
 		}
+		stage = "bounded response read"
 		data, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
 		if err != nil || len(data) > 4096 {
 			return bad
 		}
+		stage = "response scope or policy epoch mismatch"
 		var response chunkwire.BaselinePolicyResponse
 		decoder := json.NewDecoder(bytes.NewReader(data))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&response) != nil || decoder.Decode(new(any)) != io.EOF || !response.Matches(i) {
 			return bad
 		}
+		stage = "noncanonical response"
 		canonical, err := json.Marshal(response)
 		if err != nil || !bytes.Equal(canonical, data) {
 			return bad
 		}
 		// Head zero is legitimate only for initial backup; require it to be
 		// present explicitly rather than accepting a missing numeric field.
+		stage = "missing response fields"
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(data, &fields) != nil || len(fields) != 14 || fields["headGeneration"] == nil || fields["policyEpoch"] == nil {
 			return bad
@@ -88,7 +107,7 @@ func (s *Session) VerifyBaselinePolicy(ctx context.Context, i chunkwire.Baseline
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return bad
+		return fmt.Errorf("%w: %s", bad, stage)
 	}
 	return nil
 }

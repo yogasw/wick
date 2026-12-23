@@ -17,14 +17,14 @@ function canonical(v:unknown,min:number,max:number){
   if(typeof v!=="string"||v.length>Math.ceil(max*4/3))throw deny();
   const data=bytes(v);if(data.length<min||data.length>max||encode(data)!==v)throw deny();return v;
 }
-export async function verifyLegacyGateOwner(env:LegacyGateOwnerEnv,rawProof:unknown,{now=Date.now,fetchKeys=fetchAccessKeys}:{now?:()=>number,fetchKeys?:FetchKeys}={}){
+export async function verifyLegacyGateOwner(env:LegacyGateOwnerEnv,rawProof:unknown,{now=Date.now,fetchKeys=fetchAccessKeys,readOnly=false}:{now?:()=>number,fetchKeys?:FetchKeys,readOnly?:boolean}={}){
   if(!exact(rawProof,["jwt","origin"])||!env.LEGACY_GATE_OWNER_EMAIL||env.LEGACY_GATE_OWNER_EMAIL.length>254||
     !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(env.LEGACY_GATE_OWNER_EMAIL)||env.LEGACY_GATE_OWNER_EMAIL!==env.LEGACY_GATE_OWNER_EMAIL.toLowerCase()||!env.WORKSPACE_ID)throw deny();
   const {jwt,origin}=rawProof as Proof;
   const site=new URL(env.DASHBOARD_ORIGIN??"");
   if(site.origin!==env.DASHBOARD_ORIGIN||site.protocol!=="https:"||site.port||site.origin!==origin||typeof jwt!=="string"||jwt.length>16384)throw deny();
   const request=new Request(site.origin,{headers:{"cf-access-jwt-assertion":jwt,origin}});
-  const actor=await verifyOwner(request,env,{now,fetchKeys,maxTokenAgeSeconds:60});
+  const actor=await verifyOwner(request,env,{now,fetchKeys,...(readOnly?{}:{maxTokenAgeSeconds:60})});
   if(!actor||actor!==env.ACCESS_OWNER_SUB||!sameOriginMutation(request,env))throw deny();
   // Read email only AFTER full RSA signature/issuer/audience/subject checks.
   // Pin the exact lowercase owner email used by legacy idFromName(email).

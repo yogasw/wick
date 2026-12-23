@@ -5,6 +5,7 @@ import { GATE_MACHINE_PREFIX } from './device-proof.ts'
 import type { WorkerEnv } from './types.ts'
 import { privateChunkHTTP } from '../../sync/chunk-private-http.ts'
 import { privateKeyEnvelopeHTTP } from '../../sync/key-envelope-private-http.ts'
+import {unbase64,requireEmptyBody} from '../../sync/private-device-http.ts'
 
 export const CHUNK_MACHINE_PATH = '/v1/chunks'
 export const KEY_ENVELOPE_MACHINE_PATH = '/v1/key-envelopes'
@@ -101,7 +102,22 @@ export async function keyEnvelopeMachineFetch(request:Request,env:WorkerEnv):Pro
   catch{return error('machine_unavailable',503)}
 }
 
+async function backupSetupMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
+ const origin=gateMachineOrigin(env);
+ if(!origin||request.method!=="POST"||request.url!==origin+"/v1/backup-setup/read"||env.GATE_OWNER_POLICY_STEPUP_ENABLED!=="true"||!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=="true"||typeof env.BASELINE_POLICY_DELIVERY?.read!=="function")return error("not_found",404);
+ const denied=await backupMachineAdmission(request,env);if(denied)return denied;
+ try{
+  const intentRaw=unbase64(request.headers.get("Wick-Chunk-Intent")??"",1536),credentialRaw=unbase64(request.headers.get("Wick-Chunk-Credential")??"",4096);
+  const i=JSON.parse(intentRaw),c=JSON.parse(credentialRaw);const canonical={action:i.action,workspace:i.workspace,actor_node:i.actor_node,envelopeSHA256:i.envelopeSHA256};
+  if(intentRaw!==JSON.stringify(canonical)||canonical.action!=="read_baseline_setup")throw Error("invalid_setup");
+  await requireEmptyBody(request);
+  const result=await env.BASELINE_POLICY_DELIVERY.read(canonical,c) as Record<string,unknown>;
+  if(!result||Object.keys(result).length!==6||result.envelopeSHA256!==canonical.envelopeSHA256||result.workspace!==canonical.workspace||result.actor_node!==canonical.actor_node||!["trust","policy","owner_public_der"].every(k=>typeof result[k]==="string"&&(result[k] as string).length<=16384))throw Error("invalid_setup");
+  return Response.json({envelopeSHA256:result.envelopeSHA256,workspace:result.workspace,actor_node:result.actor_node,trust:result.trust,policy:result.policy,owner_public_der:result.owner_public_der},{headers:{"cache-control":"no-store"}});
+ }catch{return error("baseline_setup_unavailable",403);}
+}
 export async function machineFetch(request: Request, env: WorkerEnv): Promise<Response> {
+  if(new URL(request.url).pathname==="/v1/backup-setup/read")return backupSetupMachineFetch(request,env);
   if (isChunkPath(new URL(request.url).pathname)) return chunkMachineFetch(request,env)
   if (isKeyEnvelopePath(new URL(request.url).pathname)) return keyEnvelopeMachineFetch(request,env)
   const route = gateMachineRequest(request, env)
@@ -138,7 +154,7 @@ export function withMachineIngress(ownerIngress: OwnerIngress) {
     fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Response | Promise<Response> {
       const origin = new URL(request.url).origin
       if (origin === gateMachineOrigin(env)) return machineFetch(request, env)
-      if (isChunkPath(new URL(request.url).pathname)||isKeyEnvelopePath(new URL(request.url).pathname)) return error('not_found', 404)
+      if (isChunkPath(new URL(request.url).pathname)||isKeyEnvelopePath(new URL(request.url).pathname)||new URL(request.url).pathname==="/v1/backup-setup/read") return error('not_found', 404)
       if (origin === gateSiteOrigin(env.DASHBOARD_ORIGIN)) return ownerIngress.fetch(request, env, ctx)
       return error('not_found', 404)
     },

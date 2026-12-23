@@ -16,18 +16,91 @@ type Approval={nonce:string,proposalDigest:string,jwtDigest:string,expiresAt:num
 const approvalKey="owner-policy:baseline-approval";
 const key="owner-policy:legacy-challenge",deny=()=>Error("owner_policy_stepup_denied");
 export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,fetchKeys=fetchAccessKeys}:{now?:()=>number,fetchKeys?:FetchKeys}={}){
-  async function auth(kind:unknown,proposal:unknown,proof:unknown){
+  async function auth(kind:unknown,proposal:unknown,proof:unknown,readOnly=false){
     if(env.OWNER_POLICY_STEPUP_ENABLED!=="true"||env.OWNER_POLICY_PASSKEY_MODE!=="legacy-gate"||
        env.OWNER_PASSKEY_PIN!==undefined||!env.LEGACY_GATE_PASSKEY_POLICY||!env.WORKSPACE_ID)throw deny();
-    const a=await verifyLegacyGateOwner(env,proof,{now,fetchKeys});
-    const canonical=kind==="baseline"?canonicalBaselineProposal(proposal,env.WORKSPACE_ID,Math.floor(now()/1000)):canonicalOwnerPolicyProposal(kind,proposal,env.WORKSPACE_ID);
+    const a=await verifyLegacyGateOwner(env,proof,{now,fetchKeys,readOnly});
+    const canonical=(kind==="baseline"||kind==="setup")?canonicalBaselineProposal(proposal,env.WORKSPACE_ID,Math.floor(now()/1000)):canonicalOwnerPolicyProposal(kind,proposal,env.WORKSPACE_ID);
+    if(kind==="setup"){const q=canonicalBaselineProposal(canonical,env.WORKSPACE_ID,Math.floor(now()/1000)).policy;if(!env.CHUNK_OWNER_POLICY||!env.KEY_ENVELOPE_OWNER_POLICY||!env.BASELINE_POLICY_SIGNER||q.allow_backup!==true||q.capture.Generation!==1||q.capture.KeyEpoch!==1||q.remote_policy_epoch!==1)throw deny();}
     if((kind==="chunk"&&!env.CHUNK_OWNER_POLICY)||(kind==="envelope"&&!env.KEY_ENVELOPE_OWNER_POLICY)||(kind==="baseline"&&!env.BASELINE_POLICY_SIGNER))throw deny();
     const intent=await digest(JSON.stringify(["wick:legacy-owner-policy-stepup:v1",env.WORKSPACE_ID,a.actor,a.email,a.proof.origin,kind,canonical]));
     return {...a,canonical,intent,kind};
   }
+  type Signed={trust:string;policy:string;owner_public_der:string};
+  type Setup={intent:string;actor:string;email:string;workspace:string;node:string;envelopeSHA256:string;expiresAt:number;policyExpiresAt:number;envelopeApproved:boolean;scopeApproved:boolean;signed:Signed|null;blocked:boolean;signingNonce?:string};
+  const setupKey=(node:string)=>"owner-policy:initial-setup:"+node;
+  let setupBusy=false;
+  const setupView=(s:Setup)=>({
+    envelopeApproved:s.envelopeApproved,scopeApproved:s.scopeApproved,signed:s.signed,blocked:s.blocked,
+    approval:s.expiresAt>now()?"active":"expired"
+  });
+  const emptyView=()=>({envelopeApproved:false,scopeApproved:false,signed:null,blocked:false,approval:"none"});
+  const signedResult=(v:unknown):v is Signed=>!!v&&typeof v==="object"&&Object.keys(v).length===3&&["trust","policy","owner_public_der"].every(k=>Object.hasOwn(v,k)&&typeof (v as Record<string,unknown>)[k]==="string"&&(v as Record<string,string>)[k].length<=65536);
+  type Auth=Awaited<ReturnType<typeof auth>>;
+  function rowKey(a:Auth){const p=canonicalBaselineProposal(a.canonical,env.WORKSPACE_ID!,Math.floor(now()/1000)).policy;return setupKey(p.node_id);}
+  function setupFor(a:Auth){const s=store.get<Setup>(rowKey(a));if(!s||s.intent!==a.intent||s.actor!==a.actor||s.email!==a.email)throw deny();return s;}
+  function updateSetup(a:Auth,patch:Partial<Setup>){return store.atomic(tx=>{const k=rowKey(a),s=tx.get<Setup>(k);if(!s||s.intent!==a.intent||s.actor!==a.actor||s.email!==a.email)throw deny();const next={...s,...patch};tx.put(k,next);return next;});}
+  async function advance(a:Auth,attempts=1){
+    if(setupBusy)return setupView(setupFor(a));
+    setupBusy=true;
+    try{
+      let s=setupFor(a);const k=rowKey(a);
+      if(s.blocked||s.signed||s.expiresAt<=now())return setupView(s);
+      // A crash after consumption but before signed result persistence is ambiguous.
+      if(s.signingNonce){
+        s=store.atomic(tx=>{const current=tx.get<Setup>(k)!;const old=tx.get<Approval>(approvalKey);if(old?.nonce===current.signingNonce){tx.remove(approvalKey);delete current.signingNonce;}else current.blocked=true;tx.put(k,current);return current;});
+        if(s.blocked)return setupView(s);
+      }
+      const canonical=canonicalBaselineProposal(a.canonical,env.WORKSPACE_ID!,Math.floor(now()/1000));const p=canonical.policy,c=p.capture;
+      const policy={workspace:p.workspace,sender:p.node_id,receiver:p.node_id,dataset:"all",keyId:c.Scope.KeyID,keyEpoch:c.KeyEpoch};
+      const scope={purpose:"snapshot",...policy,recoveryFingerprint:p.recovery_fingerprint,envelopeSHA256:p.envelope_sha256};
+      const ep={scope,enabled:true,expectedRevision:0},cp={policy,enabled:true,expectedEpoch:0};
+      if(!s.envelopeApproved){
+        const manager=env.KEY_ENVELOPE_OWNER_POLICY!;
+        let r=await manager.initialApproved?.(ep,a.proof);
+        if(!r)r=await manager.mutate(ep,a.proof);
+        if(!r)r=await manager.initialApproved?.(ep,a.proof);
+        // A missing response is not proof of a conflicting CAS. Retrying CAS-0
+        // or exact CAS-1 readback cannot overwrite a changed/revoked rule.
+        if(!r)return setupView(s);
+        if(typeof r!=="object"||Object.keys(r).length!==1||(r as {revision?:unknown}).revision!==1)return setupView(updateSetup(a,{blocked:true}));
+        s=updateSetup(a,{envelopeApproved:true});
+      }
+      if(!s.scopeApproved){
+        await auth("setup",canonical,a.proof);if(s.expiresAt<=now())return setupView(s);
+        const manager=env.CHUNK_OWNER_POLICY!;
+        let r=await manager.initialApproved?.(cp,a.proof);
+        if(!r)r=await manager.mutate(cp,a.proof);
+        if(!r)r=await manager.initialApproved?.(cp,a.proof);
+        if(!r)return setupView(s);
+        if(typeof r!=="object"||Object.keys(r).length!==1||(r as {epoch?:unknown}).epoch!==1)return setupView(updateSetup(a,{blocked:true}));
+        s=updateSetup(a,{scopeApproved:true});
+      }
+      for(let i=0;i<attempts;i++){
+        await auth("setup",canonical,a.proof);if(s.expiresAt<=now())break;
+        const approval:Approval={nonce:token(),proposalDigest:await baselineProposalDigest(canonical),jwtDigest:await digest(a.proof.jwt),expiresAt:Math.min(s.expiresAt,now()+15000)};
+        const accepted=store.atomic(tx=>{const prior=tx.get<Approval>(approvalKey);if(prior&&prior.expiresAt>now())return false;const row=tx.get<Setup>(k);if(!row||row.intent!==a.intent||row.signingNonce||row.signed||row.blocked)return false;tx.put(approvalKey,approval);tx.put(k,{...row,signingNonce:approval.nonce});return true;});
+        if(!accepted)break;
+        let result:unknown=null;try{result=await env.BASELINE_POLICY_SIGNER!.sign(canonical,a.proof,approval.nonce);}catch{}
+        s=store.atomic(tx=>{const row=tx.get<Setup>(k);if(!row||row.signingNonce!==approval.nonce)throw deny();const current=tx.get<Approval>(approvalKey);if(current?.nonce===approval.nonce){tx.remove(approvalKey);if(result!==null&&result!==undefined)row.blocked=true;}else if(signedResult(result))row.signed=result;else row.blocked=true;delete row.signingNonce;tx.put(k,row);return row;});
+        if(s.signed||s.blocked)return setupView(s);
+        if(i+1<attempts)await new Promise(resolve=>setTimeout(resolve,2500));
+      }
+      return setupView(setupFor(a));
+    }catch{return setupView(setupFor(a));}finally{setupBusy=false;}
+  }
+  async function status(kind:unknown,proposal:unknown,proof:unknown){try{if(kind!=="setup")throw deny();const a=await auth(kind,proposal,proof,true);if(!store.get<Setup>(rowKey(a)))return emptyView();return setupView(setupFor(a));}catch{return null;}}
+  async function resume(kind:unknown,proposal:unknown,proof:unknown){try{if(kind!=="setup")throw deny();return await advance(await auth(kind,proposal,proof),4);}catch{return null;}}
+  function readSignedSetup(workspace:unknown,node:unknown,hash:unknown){if(typeof node!=="string"||!node)return null;const s=store.get<Setup>(setupKey(node));if(!s||s.workspace!==workspace||s.node!==node||s.envelopeSHA256!==hash||s.blocked||!s.signed||s.policyExpiresAt<=now())return null;return {envelopeSHA256:s.envelopeSHA256,workspace:s.workspace,actor_node:s.node,...s.signed};}
   async function begin(kind:unknown,proposal:unknown,proof:unknown){
     try{
       const a=await auth(kind,proposal,proof);
+      if(kind==="setup"){
+        const prior=store.get<Setup>(rowKey(a));
+        if(prior&&(prior.intent!==a.intent||prior.actor!==a.actor||prior.email!==a.email||
+          prior.signed||prior.blocked||prior.expiresAt>now()))throw deny();
+      }
+      if(setupBusy)throw deny();
       const r:Pending={nonce:token(),intent:a.intent,jwtDigest:a.jwtDigest,expiresAt:now()+45000};
       store.atomic(tx=>tx.put(key,r));
       const raw=await env.LEGACY_GATE_PASSKEY_POLICY!.begin(r.intent,r.nonce,a.proof);
@@ -42,6 +115,7 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
   }
   async function finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown){
     try{
+      if(setupBusy)throw deny();
       const a=await auth(kind,proposal,proof),converted=legacyAssertion(assertion);
       const r=store.get<Pending>(key);
       if(!r||r.intent!==a.intent||r.jwtDigest!==a.jwtDigest||r.expiresAt<=now()||r.credentialId!==converted.id)throw deny();
@@ -50,6 +124,23 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
       if(await env.LEGACY_GATE_PASSKEY_POLICY!.finish(r.intent,r.nonce,a.proof,assertion)!==true)throw deny();
       const checked=await auth(kind,proposal,proof);
       if(checked.intent!==r.intent||checked.jwtDigest!==r.jwtDigest)throw deny();
+      if(kind==="setup"){
+        const canonical=canonicalBaselineProposal(a.canonical,env.WORKSPACE_ID!,Math.floor(now()/1000));const p=canonical.policy,k=setupKey(p.node_id);
+        store.atomic(tx=>{
+          const current=tx.get<Pending>(key),prior=tx.get<Setup>(k);
+          if(!current||current.nonce!==r.nonce||current.intent!==r.intent||current.expiresAt<=now())throw deny();
+          const expiresAt=Math.min(now()+8*60000,p.expires_at*1000);
+          // Renew only the identical, unfinished proposal with a fresh owner
+          // passkey. Never erase approvals, change scope, or repeat a signature.
+          if(prior&&(prior.intent!==a.intent||prior.actor!==a.actor||prior.email!==a.email||
+            prior.signed||prior.blocked||prior.expiresAt>now()))throw deny();
+          tx.remove(key);
+          tx.put(k,prior?{...prior,expiresAt}:{intent:a.intent,actor:a.actor,email:a.email,
+            workspace:p.workspace,node:p.node_id,envelopeSHA256:p.envelope_sha256,expiresAt,
+            policyExpiresAt:p.expires_at*1000,envelopeApproved:false,scopeApproved:false,signed:null,blocked:false} satisfies Setup);
+        });
+        return advance(a,4);
+      }
       const approval:Approval|null=kind==="baseline"?{nonce:token(),proposalDigest:await baselineProposalDigest(a.canonical),jwtDigest:await digest(a.proof.jwt),expiresAt:Math.min(r.expiresAt,now()+30000)}:null;
       store.atomic(tx=>{
         const current=tx.get<Pending>(key);
@@ -65,6 +156,6 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
     }catch{return null;}
   }
   function consumeBaselineApproval(nonce:unknown,pd:unknown,jd:unknown){try{return store.atomic(tx=>{const a=tx.get<Approval>(approvalKey);if(!a||a.expiresAt<=now()||a.nonce!==nonce||a.proposalDigest!==pd||a.jwtDigest!==jd)return false;tx.remove(approvalKey);return true;});}catch{return false;}}
-  return {begin,finish,consumeBaselineApproval};
+  return {begin,finish,consumeBaselineApproval,status,resume,readSignedSetup};
 }
 export type LegacyOwnerStepUpEnv=Env;
