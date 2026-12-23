@@ -165,6 +165,7 @@ Gate *additions* only, never replace existing manifest wholesale:
 ```toml
 # Existing [vars] entries, not a new table in an existing manifest:
 GATE_CHUNK_INGRESS_ENABLED = "false"
+GATE_KEY_ENVELOPE_INGRESS_ENABLED = "false"
 ENROLLED_SYNC_CHUNK_IDENTITY = "false"
 # Keep existing NODE_REQUEST_AUTH=proof-v1, existing
 # GATE_MACHINE_INGRESS_ENABLED and distinct HTTPS machine/owner origins.
@@ -176,6 +177,14 @@ entrypoint = "ChunkCoordinator"
 binding = "CHUNK_RECIPIENT_COORDINATOR"
 service = "<authority-worker>"
 entrypoint = "ChunkRecipientCoordinator"
+[[services]]
+binding = "KEY_ENVELOPE_PUBLISHER"
+service = "<private-envelope-registry-worker>"
+entrypoint = "KeyEnvelopePublisher"
+[[services]]
+binding = "KEY_ENVELOPE_RECIPIENT"
+service = "<private-envelope-registry-worker>"
+entrypoint = "KeyEnvelopeRecipient"
 # Add owner manager service only when its existing upstream passkey/owner
 # integration is reviewed. No raw policy manager or storage binding to Gate.
 ```
@@ -219,4 +228,5 @@ reviewed/provisioned privately as described in KEY_ENVELOPE_REGISTRY.md,
 with explicit owner-approved recovery key fingerprint and ciphertext digest.
 Never enable real live sync only from chunk ingress or a non-empty bucket.
 
+See CHUNK_PROVIDER_E2E_STAGING.md for isolated synthetic native provider rehearsal.
 No provider or Cloudflare changes are performed by this plan.

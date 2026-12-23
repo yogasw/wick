@@ -31,7 +31,7 @@ let proc,closed;
 try{
  await mkdir(join(cwd,"sync"));await mkdir(join(cwd,"worker/src"),{recursive:true});await mkdir(join(cwd,"state"));
  const group=["worker/src/index","worker/src/store","worker/src/auth","worker/src/device-proof","worker/src/revocation","worker/src/sync-identity","worker/src/machine-ingress","sync/storage-metadata"];
- const chunk=["sync/chunk-progress-entrypoint","sync/chunk-progress","sync/key-envelope-registry","sync/key-envelope-entrypoint","sync/chunk-private-http","sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart"];
+ const chunk=["sync/chunk-progress-entrypoint","sync/chunk-progress","sync/key-envelope-registry","sync/key-envelope-entrypoint","sync/key-envelope-private-http","sync/chunk-private-http","sync/private-device-http","sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart"];
  for(const n of [...group,...chunk])await writeModule(new URL("../../"+n+".ts",import.meta.url),join(cwd,n+".mjs"));
  await writeFile(join(cwd,"jwks.mjs"),"export default {fetch(){return Response.json("+JSON.stringify({keys:[jwk]})+");}}");
  await writeFile(join(cwd,"storage.mjs"),`
@@ -54,14 +54,14 @@ try{
    if(incoming.pathname.startsWith("/fixture/manage/"))return env.MGMT.fetch(new Request("https://gate.example.test"+incoming.pathname.slice("/fixture/manage".length),req));
    if(incoming.pathname==="/fixture/policy"){const p=await req.json();return Response.json(await env.MANAGER.setRule(p,true,0));}
    if(incoming.pathname==="/fixture/envelope-policy"){const {scope,enabled,expectedRevision}=await req.json();return Response.json(await env.ENVELOPE_POLICY.setPolicy(scope,enabled,expectedRevision));}
-   if(incoming.pathname==="/fixture/envelope-publish"){const {scope,opaque,credential}=await req.json();const data=Uint8Array.from(atob(opaque),v=>v.charCodeAt(0));return Response.json(await env.ENVELOPE_PUBLISH.publish(scope,data,credential));}
    const mode=req.headers.get("x-fixture-mode"), origin=req.headers.get("x-fixture-origin")??"https://devices.example.test";
    const target=new Request(origin+incoming.pathname+incoming.search,req);
    target.headers.delete("x-fixture-mode");target.headers.delete("x-fixture-origin");
    const config={...env,WORKSPACE_ID:"fixture",DASHBOARD_ORIGIN:"https://gate.example.test",GATE_MACHINE_ORIGIN:"https://devices.example.test",
     NODE_REQUEST_AUTH:mode==="legacy"?"legacy":"proof-v1",GATE_MACHINE_INGRESS_ENABLED:"true",
     GATE_CHUNK_INGRESS_ENABLED:mode==="disabled"?"false":"true",ENROLLED_SYNC_CHUNK_IDENTITY:"true",CHUNK_COORDINATOR:mode==="missing"?undefined:env.COORD,
-    CHUNK_RECIPIENT_COORDINATOR:env.RECIPIENT,GATE_MACHINE_RATE_LIMITER:mode==="missing-limit"?undefined:{limit:async()=>({success:mode!=="limited"})}};
+    CHUNK_RECIPIENT_COORDINATOR:env.RECIPIENT,GATE_KEY_ENVELOPE_INGRESS_ENABLED:mode==="key-disabled"?"false":"true",
+    KEY_ENVELOPE_PUBLISHER:mode==="key-missing"?undefined:env.ENVELOPE_PUBLISH,KEY_ENVELOPE_RECIPIENT:env.ENVELOPE_READ,GATE_MACHINE_RATE_LIMITER:mode==="missing-limit"?undefined:{limit:async()=>({success:mode!=="limited"})}};
    return withMachineIngress({fetch(){return new Response(null,{status:418})}}).fetch(target,config,ctx);
  }};
  `);
@@ -83,13 +83,13 @@ try{
  const services=[authority,management,envelopes,worker("jwks",["jwks"],[]),
  worker("storage",["storage","sync/bounded-chunk","sync/stream-multipart"],[binding("LEASE","authority","ChunkLeaseVerifier"),binding("READ_LEASE","authority","ChunkReadLeaseVerifier")]),
  worker("signer",["sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart"],vars({CHUNK_RECEIPT_PRIVATE_JWK:receiptJWK})),
- worker("front",["front",...group.filter(n=>!n.includes("sync-identity")),"sync/chunk-private-http","sync/bounded-chunk","sync/stream-multipart"],
- [binding("MGMT","management"),binding("MANAGER","authority","ChunkPolicyManager"),binding("COORD","authority","ChunkCoordinator"),binding("RECIPIENT","authority","ChunkRecipientCoordinator"),binding("ENVELOPE_POLICY","envelopes","KeyEnvelopePolicyManager"),binding("ENVELOPE_PUBLISH","envelopes","KeyEnvelopePublisher")]),
+ worker("front",["front",...group.filter(n=>!n.includes("sync-identity")),"sync/chunk-private-http","sync/private-device-http","sync/key-envelope-private-http","sync/key-envelope-registry","sync/bounded-chunk","sync/stream-multipart"],
+ [binding("MGMT","management"),binding("MANAGER","authority","ChunkPolicyManager"),binding("COORD","authority","ChunkCoordinator"),binding("RECIPIENT","authority","ChunkRecipientCoordinator"),binding("ENVELOPE_POLICY","envelopes","KeyEnvelopePolicyManager"),binding("ENVELOPE_PUBLISH","envelopes","KeyEnvelopePublisher"),binding("ENVELOPE_READ","envelopes","KeyEnvelopeRecipient")]),
  '(name="disk",disk=(path="state",writable=true))'];
  await writeFile(join(cwd,"config.capnp"),'using Workerd=import "/workerd/workerd.capnp";\nconst config:Workerd.Config=(services=['+services.join(",")+'],sockets=[(name="test",address="127.0.0.1:'+port+'",http=(),service="front")]);');
  proc=spawn(process.env.WORKERD_BIN??"workerd",["serve","config.capnp","config"],{cwd});closed=once(proc,"close");let output="",timer;
  const ready=new Promise(resolve=>{const f=buf=>{output+=buf;if(output.includes("Listening on"))resolve();};proc.stdout.on("data",f);proc.stderr.on("data",f);});
- try{await Promise.race([ready,closed.then(()=>{throw Error(output)}),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(output)),10000)})]);}finally{clearTimeout(timer);}
+ try{await Promise.race([ready,closed.then(()=>{throw Error(output)}),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("Workerd startup timeout "+output)),30000)})]);}finally{clearTimeout(timer);}
  const local="http://127.0.0.1:"+port;
  async function fixture(path:string,body:unknown,headers:Record<string,string>={}){
   const r=await fetch(local+path,{method:"POST",headers:{"content-type":"application/json",...headers},body:JSON.stringify(body)});
@@ -133,9 +133,31 @@ try{
  const envelope=crypto.getRandomValues(new Uint8Array(1300));
  const envelopeScope={purpose:"snapshot",...policy,recoveryFingerprint:"a".repeat(64),envelopeSHA256:await hex(envelope)};
  assert.deepEqual(await fixture("/fixture/envelope-policy",{scope:envelopeScope,enabled:true,expectedRevision:0}),{revision:1});
- const intent=JSON.stringify({action:"store_key_envelope",workspace,actor_node:sender.nodeId,purpose:envelopeScope.purpose,dataset:envelopeScope.dataset,sender:envelopeScope.sender,receiver:envelopeScope.receiver,keyId:envelopeScope.keyId,keyEpoch:envelopeScope.keyEpoch,recoveryFingerprint:envelopeScope.recoveryFingerprint,envelopeSHA256:envelopeScope.envelopeSHA256});
- const seq=++sender.seq,ep=encode(new Uint8Array(await crypto.subtle.sign(sig,sender.key,await deviceProofInput(workspace,sender.nodeId,"POST",SYNC_PROOF_PATH,String(seq),await digest(sender.token),enc.encode(intent)))));
- assert.equal((await fixture("/fixture/envelope-publish",{scope:envelopeScope,opaque:Buffer.from(envelope).toString("base64"),credential:{nodeId:sender.nodeId,token:sender.token,sequence:seq,proof:ep}})).stored,true);
+ async function envelopeAuth(action:string,device=sender,opts:{mode?:string,origin?:string,path?:string,method?:string,wrongProof?:boolean,replay?:boolean}={}){
+  const intent=JSON.stringify({action,workspace,actor_node:device.nodeId,purpose:envelopeScope.purpose,dataset:envelopeScope.dataset,sender:envelopeScope.sender,receiver:envelopeScope.receiver,keyId:envelopeScope.keyId,keyEpoch:envelopeScope.keyEpoch,recoveryFingerprint:envelopeScope.recoveryFingerprint,envelopeSHA256:envelopeScope.envelopeSHA256});
+  if(!opts.replay)device.seq++;
+  const proof=encode(new Uint8Array(await crypto.subtle.sign(sig,opts.wrongProof?other.key:device.key,await deviceProofInput(workspace,device.nodeId,"POST",SYNC_PROOF_PATH,String(device.seq),await digest(device.token),enc.encode(intent)))));
+  const credential={nodeId:device.nodeId,token:device.token,sequence:device.seq,proof};
+  const headers:Record<string,string>={"cf-connecting-ip":"203.0.113.2","Wick-Key-Intent":Buffer.from(intent).toString("base64url"),"Wick-Key-Credential":Buffer.from(JSON.stringify(credential)).toString("base64url")};
+  if(action==="store_key_envelope")headers["content-type"]="application/octet-stream";
+  if(opts.mode)headers["x-fixture-mode"]=opts.mode;if(opts.origin)headers["x-fixture-origin"]=opts.origin;
+  return fetch(local+(opts.path??"/v1/key-envelopes/"+action),{method:opts.method??(action==="store_key_envelope"?"PUT":"POST"),headers,body:action==="store_key_envelope"?envelope:undefined});
+ }
+ for(const [opts,status] of [[{mode:"key-disabled"},404],[{mode:"key-missing"},503],[{mode:"legacy"},503],[{mode:"limited"},429],[{origin:owner},404],[{path:"/v1/key-envelopes/read_key_envelope?x=1"},404]] as const){
+   assert.equal((await envelopeAuth("read_key_envelope",sender,opts)).status,status);
+ }
+ const missing=await envelopeAuth("read_key_envelope");
+ assert.equal(missing.status,404);assert.equal(missing.headers.get("Wick-Key-Status"),"absent");
+ const wrong=await envelopeAuth("read_key_envelope",sender,{wrongProof:true});
+ assert.equal(wrong.status,403);assert.equal(wrong.headers.get("Wick-Key-Status"),null);
+ assert.equal((await envelopeAuth("read_key_envelope",other)).status,403);
+ const published=await envelopeAuth("store_key_envelope");assert.equal(published.status,200);
+ assert.deepEqual(await published.json(),{envelopeSHA256:envelopeScope.envelopeSHA256,stored:true,created:true});
+ assert.equal((await envelopeAuth("store_key_envelope",sender,{replay:true})).status,403);
+ const repeated=await envelopeAuth("store_key_envelope");assert.equal(repeated.status,200);
+ assert.deepEqual(await repeated.json(),{envelopeSHA256:envelopeScope.envelopeSHA256,stored:true,created:false});
+ const recovered=await envelopeAuth("read_key_envelope");assert.equal(recovered.status,200);
+ assert.equal(recovered.headers.get("content-length"),String(envelope.length));assert.deepEqual(new Uint8Array(await recovered.arrayBuffer()),envelope);
  const absent=await auth("receipt");
  assert.equal(absent.status,404);assert.equal(absent.headers.get("Wick-Chunk-Status"),"absent");
  assert.equal((await auth("receipt",sender,{replay:true})).status,403);
@@ -152,5 +174,6 @@ try{
  assert.deepEqual(await fixture("/fixture/envelope-policy",{scope:envelopeScope,enabled:false,expectedRevision:1}),{revision:2});
  assert.equal((await auth("renew_receipt",receiver)).status,403);
  assert.equal((await auth("read_chunk",receiver)).status,403);
- console.log("PASS: actual Workerd machine ingress, proof-only real enrolled Registry RPC + separate committed envelope/progress DOs, single-device signed receipt and immutable read, envelope revoke fence (synthetic storage)");
+ assert.equal((await envelopeAuth("read_key_envelope",receiver)).status,403);
+ console.log("PASS: actual Workerd machine ingress, proof-only real enrolled Registry RPC + machine envelope publish/read + separate committed envelope/progress DOs, single-device signed receipt and immutable read, envelope revoke fence (synthetic storage)");
 }finally{proc?.kill();await closed?.catch(()=>{});await rm(cwd,{recursive:true,force:true});}

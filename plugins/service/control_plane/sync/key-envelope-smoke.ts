@@ -31,7 +31,7 @@ try{
  await expectReject(()=>env.PUBLISH.publish(scope,raw,credential));
  await env.POLICY.setPolicy(scope,true,0);
  if(await env.READY.resolveCommitted(query)!==null)throw Error("premature ready");
- await expectReject(()=>env.READ.read(scope,credential));
+ if(await env.READ.read(scope,credential)!==null)throw Error("authorized absent not null");
  await expectReject(()=>env.PUBLISH.publish(scope,raw,{...credential,nodeId:"other"}));
  if(!(await env.PUBLISH.publish(scope,raw,credential)).created)throw Error("missing create");
  if((await env.PUBLISH.publish(scope,raw,credential)).created)throw Error("duplicate create");

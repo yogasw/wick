@@ -83,7 +83,25 @@ reviewed owner/passkey adapter can bind this named service.
 Trusted private native producer transport binds KeyEnvelopePublisher;
 trusted private recipient transport binds KeyEnvelopeRecipient;
 trusted snapshot and delta authorities bind only KeyEnvelopeReadiness.
-Do not expose grant/envelope/storage RPC methods as public HTTP.
+Do not expose raw grant/envelope/storage RPC methods as public HTTP.
+
+Reviewed native machine adapter `privateKeyEnvelopeHTTP` accepts only
+dedicated machine origin `/v1/key-envelopes/store_key_envelope` PUT and
+`/v1/key-envelopes/read_key_envelope` POST with no body. Independent
+`GATE_KEY_ENVELOPE_INGRESS_ENABLED=true` required alongside existing
+machine/proof-only flags. Gate holds only publisher and recipient named
+bindings; owner-origin routes and raw policy/readiness methods are denied.
+Same existing machine rate-limit budget `workspace:chunks:IP` across
+chunk and envelope operations; no new limiter or bypass.
+Headers `Wick-Key-Intent` and `Wick-Key-Credential` carry canonical
+base64url JSON, credential exact {nodeId,token,sequence,proof}.
+PUT body exact application/octet-stream + length [1024,16384], ACK
+200 JSON {envelopeSHA256,stored:true,created:boolean}; recipient read
+200 binary exact Content-Length and hash. 404 with Wick-Key-Status: absent
+only after authenticated recipient, exact active approved policy, current
+live identities and durable absence; other errors omit marker. No automatic
+regenerate/upload on absence. Retry only exact envelope bytes with fresh proof.
+See CHUNK_PROVIDER_E2E_STAGING.md for isolated native provider trial plan.
 
 ## Required integration before real backup readiness
 

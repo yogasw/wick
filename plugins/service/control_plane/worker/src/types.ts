@@ -1,3 +1,4 @@
+import type {KeyEnvelopePublisherRPC,KeyEnvelopeRecipientRPC} from "../../sync/key-envelope-private-http.ts"
 import type {ChunkCoordinatorRPC,ChunkRecipientRPC} from "../../sync/chunk-private-http.ts"
 // Shared types for the management Worker. Request bodies stay `unknown`
 // until the handler validates them; these describe trusted stored state.
@@ -137,6 +138,9 @@ export interface WorkerEnv {
   GATE_CHUNK_INGRESS_ENABLED?: string
   CHUNK_COORDINATOR?: ChunkCoordinatorRPC
   CHUNK_RECIPIENT_COORDINATOR?: ChunkRecipientRPC
+  GATE_KEY_ENVELOPE_INGRESS_ENABLED?: string
+  KEY_ENVELOPE_PUBLISHER?: KeyEnvelopePublisherRPC
+  KEY_ENVELOPE_RECIPIENT?: KeyEnvelopeRecipientRPC
   REVOCATION_FANOUT_ENABLED?: string
   STORAGE_METADATA?: {usage(): Promise<unknown>; temporaryUsage?(): Promise<unknown>}
   SNAPSHOT_REVOKER?: SnapshotRevoker

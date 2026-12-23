@@ -254,6 +254,18 @@ func runBaselineNode(ctx context.Context, op string, o nodeOptions, workspace, n
 	if err != nil {
 		return err
 	}
+	return runAuthorizedBaselineNode(ctx, op, session, dir, out, b, p)
+}
+
+// runAuthorizedBaselineNode is the shared operation body. The production
+// entrypoint above must first load its protected, independently verified
+// signed policy. An isolated test may independently authenticate the
+// synthetic fixture policy and use a separate durable fixture journal;
+// it must not replace the enrolled node's production policy or journal.
+func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclient.Session, dir *os.File, out io.Writer, b *nodeBaselineBindings, p nodeBaselinePolicy) error {
+	if !b.complete() || session == nil || dir == nil || !p.validTime() {
+		return errBaselineBindings
+	}
 	if (op == "backup-baseline" && !p.AllowBackup) || (op == "restore-baseline" && !p.AllowRestore) {
 		return errBaselinePolicy
 	}

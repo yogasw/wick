@@ -20,7 +20,7 @@ test("exact opaque envelope policy, recipient proof, separate purpose and single
  assert.equal(await reg.committed(scope),false);
  const {recoveryFingerprint,envelopeSHA256,...query}=scope;
  assert.equal(await reg.resolveCommitted(query),null);
- await assert.rejects(reg.read(scope,proof("read_key_envelope")));
+ assert.equal(await reg.read(scope,proof("read_key_envelope")),null);
  await assert.rejects(reg.publish(scope,new Uint8Array(32),proof("store_key_envelope")));
  await assert.rejects(reg.publish(scope,new Uint8Array(KEY_ENVELOPE_LIMIT+1),proof("store_key_envelope")));
  await assert.rejects(reg.publish(scope,bytes,proof("read_key_envelope")));

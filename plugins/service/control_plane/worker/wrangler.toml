@@ -29,5 +29,6 @@ ENROLLED_SYNC_DEVICE_PROOF = "proof-v1"
 # reviewed authority and provider/restore rollout is approved.
 ENROLLED_SYNC_CHUNK_IDENTITY = "false"
 GATE_CHUNK_INGRESS_ENABLED = "false"
+GATE_KEY_ENVELOPE_INGRESS_ENABLED = "false"
 GATE_DELTA_SYNC_REQUESTS = "false"
 REVOCATION_FANOUT_ENABLED = "true"

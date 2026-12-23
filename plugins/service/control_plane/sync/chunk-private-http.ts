@@ -1,6 +1,7 @@
 // Private endpoint factory. No exported fetch/routes. The operator must
 // independently configure private ingress, not attach to public Gate.
 import {CHUNK_BYTES,CHUNK_MANIFEST_LIMIT} from "./bounded-chunk.ts";
+import {unbase64,json,readBoundedBody,requireEmptyBody} from "./private-device-http.ts";
 type Phase="stage"|"promote"|"verify";
 export interface ChunkCoordinatorRPC {
   receipt(raw:string,digest:string,credential:unknown):Promise<unknown>;
@@ -15,33 +16,6 @@ export interface ChunkRecipientRPC {
 }
 const deny=()=>Error("chunk_http_not_authorized");
 const hash=/^[a-f0-9]{64}$/u;
-const unbase64=(s:string,max:number)=>{
-  if(s.length<1||s.length>max||!/^[A-Za-z0-9_-]+$/u.test(s))throw deny();
-  const decoded=atob(s.replaceAll("-","+").replaceAll("_","/"));
-  if(btoa(decoded).replaceAll("+","-").replaceAll("/","_").replace(/=+$/u,"")!==s)throw deny();
-  return new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(decoded,c=>c.charCodeAt(0)));
-};
-const json=(obj:unknown,status=200,headers:Record<string,string>={})=>new Response(JSON.stringify(obj),{status,headers:{"content-type":"application/json","cache-control":"no-store",...headers}});
-async function read(req:Request,max:number){
-  const length=req.headers.get("content-length");
-  if(!length||!/^[1-9][0-9]*$/u.test(length)||Number(length)>max||!req.body)throw deny();
-  const bytes=new Uint8Array(Number(length)),r=req.body.getReader();let n=0;
-  try{for(;;){const next=await r.read();if(next.done)break;if(n+next.value.length>bytes.length)throw deny();bytes.set(next.value,n);n+=next.value.length;}}
-  catch(e){await r.cancel().catch(()=>{});throw e;}finally{r.releaseLock();}
-  if(n!==bytes.length)throw deny();return bytes;
-}
-async function requireEmptyBody(req:Request){
-  if((req.headers.get("content-length")??"0")!=="0")throw deny();
-  // Network-created Requests can expose an empty ReadableStream rather than
-  // null even when Content-Length is zero. Confirm EOF instead of treating
-  // that transport representation as data. Any yielded chunk is denied.
-  if(req.body===null)return;
-  const reader=req.body.getReader();
-  try{
-    const first=await reader.read();
-    if(!first.done){await reader.cancel().catch(()=>{});throw deny();}
-  }finally{reader.releaseLock();}
-}
 export function privateChunkHTTP(endpoint:string,coordinator:ChunkCoordinatorRPC,recipient?:ChunkRecipientRPC){
   const base=new URL(endpoint);
   if(base.protocol!=="https:"||base.username||base.password||base.search||base.hash||base.pathname==="/"||base.pathname.endsWith("/"))throw deny();
@@ -63,7 +37,7 @@ export function privateChunkHTTP(endpoint:string,coordinator:ChunkCoordinatorRPC
         typeof credential.proof!=="string"||credential.proof.length!==86)throw deny();
       if(action==="receipt"||action==="begin"||action==="renew_receipt"){
         if(req.headers.get("content-type")!=="application/json")throw deny();
-        const manifest=new TextDecoder("utf-8",{fatal:true}).decode(await read(req,CHUNK_MANIFEST_LIMIT));
+        const manifest=new TextDecoder("utf-8",{fatal:true}).decode(await readBoundedBody(req,CHUNK_MANIFEST_LIMIT));
         if(action==="renew_receipt"){
           if(!recipient)throw deny();
           const renewed=await recipient.renewReceipt(manifest,manifestSHA256,credential);
@@ -79,7 +53,7 @@ export function privateChunkHTTP(endpoint:string,coordinator:ChunkCoordinatorRPC
       }
       if(action==="stage"){
         if(req.headers.get("content-type")!=="application/octet-stream")throw deny();
-        await coordinator.operation(action,manifestSHA256,index,chunkSHA256,credential,await read(req,CHUNK_BYTES));
+        await coordinator.operation(action,manifestSHA256,index,chunkSHA256,credential,await readBoundedBody(req,CHUNK_BYTES));
       }else{
         await requireEmptyBody(req);
         if(action==="read_chunk"){

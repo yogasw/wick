@@ -108,8 +108,15 @@ export function createKeyEnvelopeRegistry({store,authenticate,live}:EnvelopeDeps
     const scope=parseEnvelopeScope(raw);
     await proof(scope,scope.receiver,"read_key_envelope",credential);
     const p=requirePolicy(store,scope);
-    const existing=store.get<RecordValue>(objectKey(scope));
-    if(!existing||!equal(existing.scope,scope))throw deny();
+    let existing=store.get<RecordValue>(objectKey(scope));
+    if(!existing){
+      // Only an authenticated exact recipient with current approved scope can
+      // observe durable absence. Transport/provider errors always throw.
+      await checkLive(scope);requirePolicy(store,scope,p.revision);
+      existing=store.get<RecordValue>(objectKey(scope));
+      if(!existing)return null;
+    }
+    if(!equal(existing.scope,scope))throw deny();
     const bytes=opaqueDecode(existing);
     if(await sha(bytes)!==scope.envelopeSHA256)throw deny();
     await checkLive(scope);
