@@ -648,12 +648,22 @@
       </section>
       <section class="section card worker-guide" aria-labelledby="storage-setup-guide">
         <h2 id="storage-setup-guide">{storageConnected ? 'Complete native sync setup' : 'Connect R2 — setup guide'}</h2>
+        <p class="callout warning" role="status">{#if storageConnected}<strong>Storage metadata connected.</strong> Database backup requires separate native sync and authorization setup.{:else}<strong>Not ready for manual activation.</strong> This Gate has no connected storage integration. Creating a bucket or pairing Wick does not activate database backup.{/if}</p>
         <ol class="steps">
-          <li><strong>{storageConnected ? 'Keep the verified private destination.' : 'Choose a private destination.'}</strong> {storageConnected ? 'Do not create a duplicate bucket. Production sync and authorization remain separate.' : 'Select or create a dedicated approved bucket in Cloudflare; keep access private and separate staging from production.'} <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener noreferrer">Cloudflare dashboard</a>.</li>
-          <li><strong>Prepare private storage and authority services.</strong> Bind <code>SNAPSHOT_BUCKET</code> to the reviewed ciphertext Worker and <code>SYNC_AUTHORITY</code> to the grant verifier. The trusted policy resolver, storage metadata and production coordinator must be integrated first. Streaming baseline may require separate staging and immutable buckets.</li>
-          <li><strong>Test Wick sync and recovery.</strong> Validate the native baseline, incremental changes, deletes, receipts, retries and restore in isolation. Only enable live sync after review and explicit approval.</li>
+          <li><strong>{storageConnected ? "Owner — private backup bucket verified." : "Owner — choose a private backup bucket."}</strong> In <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener noreferrer">Cloudflare Dashboard</a>, open R2 Object Storage, then choose Create bucket or select an existing dedicated bucket. Leave public access disabled. If you already have a dedicated private bucket, your part of this step is complete. R2 does not have a staging or production setting.</li>
+          <li><strong>Operator — install and connect the private Wick services.</strong> Give your agent the bucket name and the setup brief below. The operator must deploy the reviewed storage metadata, storage, authority and policy integration before adding the bindings. These services cannot be created through this Gate yet; do not add a bucket directly to Gate.</li>
+          <li><strong>Operator — verify backup and restore.</strong> Test encrypted upload, incremental changes, deletes, retry and detached restore with synthetic data in separate development buckets. If the streaming transport needs temporary upload storage, the operator configures it; this is not a Cloudflare staging environment.</li>
+          <li><strong>Owner — approve database backup.</strong> Once the tested private connection is ready, the operator can enable sync for your paired Wick installation. Verify the first backup and restore before scheduling change-only sync.</li>
         </ol>
-        <p class="hint">Configure the private storage and metadata bindings through a reviewed deployment. A Cloudflare binding or enabled flag alone does not make Wick sync safe or ready.</p>
+        <details><summary>Manual binding reference (after the services are installed)</summary>
+          <p>Open Workers &amp; Pages → select the deployed private Worker → Bindings → Add binding. Names below are interface names, not pre-existing Worker names.</p>
+          <dl class="infrastructure-details">
+            <div><dt>Storage Worker</dt><dd><code>SNAPSHOT_BUCKET</code> → approved private backup bucket (bounded legacy adapter); <code>SYNC_AUTHORITY</code> → authority Worker, entrypoint <code>SnapshotGrantVerifier</code>.</dd></div>
+            <div><dt>Authority Worker</dt><dd><code>GRANT_REGISTRY</code> → <code>SyncGrantRegistry</code> Durable Object; <code>SYNC_POLICY</code> → trusted private policy resolver.</dd></div>
+            <div><dt>Storage metadata</dt><dd><code>METADATA_BUCKET</code> → approved bucket; <code>METADATA_BUCKET_NAME</code> → its name. Gate binds only <code>STORAGE_METADATA</code> to the private <code>StorageMetadata</code> entrypoint.</dd></div>
+          </dl>
+          <p class="hint">Do not use the legacy 33 MiB adapter for a larger database. The streaming transport requires separate reviewed bindings. Never enable sync just by changing a flag.</p>
+        </details>
         <p>Repository: <a href={sourceRepository} target="_blank" rel="noopener noreferrer">yogasw/wick</a></p>
         <dl class="infrastructure-details">
           {#each storageSources as item (item.path)}

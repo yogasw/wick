@@ -259,6 +259,11 @@ test('R2 page offers actual setup guidance even when a device is already paired'
   await expect(page.getByText('1 paired',{exact:true})).toBeVisible();
   await expect(page.getByRole('link',{name:'Set up a device'})).toHaveCount(0);
   await expect(page.getByRole('heading',{name:'Connect R2 — setup guide'})).toBeVisible();
+  await expect(page.getByText('Not ready for manual activation.')).toBeVisible();
+  await expect(page.getByText(/R2 does not have a staging or production setting/)).toBeVisible();
+  await expect(page.getByText('Owner — choose a private backup bucket.')).toBeVisible();
+  await page.getByText('Manual binding reference (after the services are installed)').click();
+  await expect(page.getByText('SnapshotGrantVerifier',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Copy R2 setup brief'})).toBeVisible();
   await page.getByText('Preview agent instructions',{exact:true}).click();
   await expect(page.locator('.agent-brief')).toContainText('SYNC_AUTHORITY');
