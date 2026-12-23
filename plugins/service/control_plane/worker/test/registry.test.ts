@@ -5,6 +5,8 @@ import { bytes, digest, encode, enrollmentInput, signingInput, token, verifyOwne
 import { handle } from '../src/index.ts'
 import { deviceProofInput } from '../src/device-proof.ts'
 import { SQLiteStore } from '../src/store.ts'
+import {createPrivateDatabaseJoinAuthority} from '../../sync/database-join-authority.ts'
+import {readJoin} from '../src/database-join.ts'
 
 class StorageFixture {
   constructor() {
@@ -547,4 +549,95 @@ test('database join cannot silently issue an independent pairing invitation', as
   assert.equal((await denied.json()).error,'database_join_unavailable')
   assert.equal((await f.owner('/v1/pairings',{...input,database:'unknown'})).status,400)
   assert.equal((await f.owner('/v1/pairings',{...input,database:'new'})).status,201)
+})
+
+test('one-token database join durably binds verified recovery key and queues only exact private authorization', async () => {
+  const f=await testFixture({NODE_REQUEST_AUTH:'proof-v1',GATE_MACHINE_INGRESS_ENABLED:'true',GATE_MACHINE_ORIGIN:addr,
+    GATE_DATABASE_JOIN_ENABLED:'true',SYNC_AUTHORITY_STATUS_MODE:'production',SYNC_AUTHORITY_GRAPH_ID:'a'.repeat(64),
+    GATE_CHUNK_INGRESS_ENABLED:'true',GATE_KEY_ENVELOPE_INGRESS_ENABLED:'true',
+    CHUNK_COORDINATOR:{},CHUNK_RECIPIENT_COORDINATOR:{},KEY_ENVELOPE_PUBLISHER:{},KEY_ENVELOPE_RECIPIENT:{}})
+  f.options.machineHeartbeat=true
+  const sourceTicket=await f.createPair()
+  const source=await (await f.enroll(sourceTicket.ticket)).json()
+  const beat=async (node,bearer,keys,seq,body)=>{
+    const path='/v1/nodes/'+node.id+'/heartbeat'
+    const input=await deviceProofInput(f.env.WORKSPACE_ID,node.id,'POST',path,String(seq),await digest(bearer),new TextEncoder().encode(JSON.stringify(body)))
+    const proof=encode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keys.privateKey,input)))
+    return f.call(path,body,{authorization:'Bearer '+bearer,'x-wick-sequence':String(seq),'x-wick-device-proof':proof})
+  }
+  assert.equal((await beat(source.node,source.token,f.deviceKeys,1,{version:'source'})).status,200)
+  const signedKeys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify'])
+  let issues=0,queues=0,failQueue=true
+  let mergeReady=false
+  const authority=createPrivateDatabaseJoinAuthority({
+    store:new SQLiteStore(new StorageFixture()),graphId:'a'.repeat(64),
+    signingKey:signedKeys.privateKey,verificationKey:signedKeys.publicKey,now:f.options.now,
+    strategyReady:async strategy=>strategy==='empty-bootstrap'||mergeReady,
+    verifyOwner:async(intent,proof)=>{
+      assert.equal(intent.sourceNode,source.node.id)
+      return proof.jwt==='fixture-verified-owner'&&proof.origin===origin
+    },
+    verifiedSource:async intent=>intent.sourceNode===source.node.id ?
+      {manifestDigest:'b'.repeat(64),receiptDigest:'c'.repeat(64),generation:7,keyEpoch:2}:null,
+    verifyRecipient:async(decision,recipient)=>{
+      const pending=readJoin(f.storeRef(),recipient.nodeId)
+      return pending?.decision.signature===decision.signature&&JSON.stringify(pending.recipient)===JSON.stringify(recipient)
+    }
+  })
+  f.env.DATABASE_JOIN_AUTHORITY={
+    readiness:()=>authority.readiness(),
+    async issue(intent,proof){issues++;return authority.issue(intent,proof)},
+    async queue(decision,recipient){
+      queues++
+      if(failQueue)throw Error('transient private authority outage')
+      return authority.queue(decision,recipient)
+    }
+  }
+  const invite={label:'new recipient',mode:'invite',database:'join',sourceNode:source.node.id,dataset:'database',strategy:'logical-merge'}
+  assert.equal((await f.owner('/v1/pairings',invite)).status,401)
+  assert.equal((await f.owner('/v1/pairings',{...invite,strategy:'overwrite'}, {'cf-access-jwt-assertion':'fixture-verified-owner'})).status,400)
+  assert.equal((await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})).status,409)
+  assert.equal(issues,0)
+  mergeReady=true
+  let issued=await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})
+  assert.equal(issued.status,201)
+  const pack=await issued.json()
+  const payload=JSON.parse(Buffer.from(pack.pairingToken.slice('wickpair1.'.length),'base64url').toString())
+  assert.deepEqual(Object.keys(payload),['origin','workspace','ticket','expiresAt'])
+  assert.equal(issues,1)
+  assert.equal((await f.enroll(payload.ticket)).status,409) // source fingerprint cannot claim own join
+  const keys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify'])
+  const publicKey=await crypto.subtle.exportKey('jwk',keys.publicKey)
+  const fingerprint=await digest(JSON.stringify({crv:'P-256',kty:'EC',x:publicKey.x,y:publicKey.y}))
+  const proof=encode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keys.privateKey,enrollmentInput(f.env.WORKSPACE_ID,payload.ticket,fingerprint,'linux'))))
+  const enroll=()=>f.call('/v1/enroll',{ticket:payload.ticket,platform:'linux',fingerprint,publicKey,proof})
+  const enrolled=await enroll()
+  assert.equal(enrolled.status,201)
+  const recipient=await enrolled.json()
+  assert.equal((await enroll()).status,401)
+  f.restart()
+  const publicRecovery=encode(crypto.getRandomValues(new Uint8Array(1216)))
+  const body={version:'recipient',joinRecoveryPublic:publicRecovery}
+  assert.equal((await beat(recipient.node,recipient.token,f.deviceKeys,1,body)).status,401)
+  const first=await beat(recipient.node,recipient.token,keys,1,body)
+  assert.equal(first.status,200)
+  assert.deepEqual((await first.json()).databaseJoin,{state:'awaiting-authority'})
+  assert.equal(queues,1)
+  f.restart()
+  assert.equal((await beat(recipient.node,recipient.token,keys,1,body)).status,409)
+  const wrong={...body,joinRecoveryPublic:encode(crypto.getRandomValues(new Uint8Array(1216)))}
+  assert.equal((await beat(recipient.node,recipient.token,keys,2,wrong)).status,409)
+  failQueue=false
+  const retry=await beat(recipient.node,recipient.token,keys,3,body)
+  assert.equal(retry.status,200)
+  assert.deepEqual((await retry.json()).databaseJoin,{state:'awaiting-artifact'})
+  assert.equal(queues,2)
+  const again=await beat(recipient.node,recipient.token,keys,4,body)
+  assert.equal(again.status,200)
+  assert.deepEqual((await again.json()).databaseJoin,{state:'awaiting-artifact'})
+  assert.equal(queues,2)
+  assert.equal((await f.owner('/v1/nodes')).status,200)
+  assert.ok(!(await (await f.owner('/v1/nodes')).text()).includes(publicRecovery))
+  await f.owner('/v1/nodes/'+source.node.id+'/revoke',{})
+  assert.equal((await beat(recipient.node,recipient.token,keys,5,body)).status,409)
 })

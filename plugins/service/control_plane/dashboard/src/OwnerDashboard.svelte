@@ -807,10 +807,13 @@
               <label for="pair-database">Database</label>
               <select class="entry" id="pair-database" bind:value={pairDatabase} disabled={pairPending}>
                 <option value="new">New independent database</option>
-                <option value="join">Join existing database</option>
+                <option value="join">Join existing database (empty device)</option>
+                <option value="merge">Merge existing databases</option>
               </select>
               {#if pairDatabase === 'join'}
                 <p class="callout warning" role="status">Joining is not available yet. A verified backup alone does not grant a new device its recovery key. An authorized cross-device recovery envelope is required.</p>
+              {:else if pairDatabase === 'merge'}
+                <p class="callout warning" role="status">Merging is not available yet. Both databases must be preserved and reconciled by dataset, with conflicts reviewed before data is applied.</p>
               {:else}
                 <p class="hint">Pairs the device without restoring another device's database.</p>
               {/if}

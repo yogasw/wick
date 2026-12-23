@@ -12,7 +12,7 @@ access to another device's database.
    already available. Select **New installation** to see the official install
    commands below.
 3. Select **New independent database** to pair without restoring another
-   device's data. **Join existing database** is not available in this version.
+   device's data. **Join existing database (empty device)** and **Merge existing databases** are not available in this version.
 4. Name the device and generate a short-lived pairing token. Copy it only
    to the intended device.
 5. In Wick, open **Admin → Advanced → Wick Control Plane**, paste the token,
@@ -60,7 +60,14 @@ flow will carry a signed, short-lived join authorization, not a raw recovery
 key. After enrollment, authorized custody must verify the exact new device's
 proof and recovery public key, prepare a recipient-bound artifact and receipt
 from the approved baseline, and restore to an eligible detached destination.
-The existing database must not be silently overwritten, and pairing alone
+An empty installation may bootstrap from the approved baseline. If both
+installations already have data, merging is a distinct operation: stage
+logical changes for both, preserve originals, detect conflicting edits and
+reconcile only syncable datasets and settings. Device-local pairing identity,
+private keys, paths and counters do not migrate. Credential material needs
+recipient-specific key protection. Neither installation is overwritten by
+another installation's SQLite snapshot. The existing database must not be
+silently overwritten, and pairing alone
 must not enable joining or multiwriter synchronization.
 
 See the [Control Plane plugin source](https://github.com/yogasw/wick/tree/develop/plugins/service/control_plane)

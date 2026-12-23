@@ -1,3 +1,4 @@
+import type {DatabaseJoinAuthority,DatabaseJoinDecision} from "./database-join.ts"
 import type {KeyEnvelopePublisherRPC,KeyEnvelopeRecipientRPC} from "../../sync/key-envelope-private-http.ts"
 import type {ChunkCoordinatorRPC,ChunkRecipientRPC} from "../../sync/chunk-private-http.ts"
 // Shared types for the management Worker. Request bodies stay `unknown`
@@ -38,6 +39,7 @@ export interface PairingRecord {
   fingerprint: string | null
   expiresAt: number
   statusId?: string
+  databaseJoin?: DatabaseJoinDecision
 }
 
 export interface PairingStatusRecord {
@@ -134,6 +136,8 @@ export interface WorkerEnv {
   GATE_MACHINE_INGRESS_ENABLED?: string
   GATE_WORKER_NAME?: string
   GATE_MACHINE_ORIGIN?: string
+  GATE_DATABASE_JOIN_ENABLED?: string
+  DATABASE_JOIN_AUTHORITY?: DatabaseJoinAuthority
   GATE_MACHINE_RATE_LIMITER?: RateLimiter
   GATE_CHUNK_INGRESS_ENABLED?: string
   CHUNK_COORDINATOR?: ChunkCoordinatorRPC

@@ -137,6 +137,10 @@ test('join choice never generates an ordinary token, and install commands contai
   await expect(page.getByText('Joining is not available yet.', {exact:false})).toBeVisible();
   await expect(create).toBeDisabled();
   expect(posts).toEqual([]);
+  await page.getByLabel('Database', {exact:true}).selectOption('merge');
+  await expect(page.getByText('Merging is not available yet.', {exact:false})).toBeVisible();
+  await expect(create).toBeDisabled();
+  expect(posts).toEqual([]);
   await expect(page.getByText('curl -fsSL https://yogasw.github.io/wick/install.sh | sh', {exact:true})).toHaveCount(0);
   await page.getByLabel('Wick installation').selectOption('new');
   await expect(page.getByText('curl -fsSL https://yogasw.github.io/wick/install.sh | sh', {exact:true})).toBeVisible();

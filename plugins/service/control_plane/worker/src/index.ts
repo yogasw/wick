@@ -1,3 +1,5 @@
+import {acknowledgeJoin,claimJoin,joinAuthority,joinSourceLive,joinStrategyReady,parseJoinDecision,parseRecoveryPublic,readJoin,recordJoin,revokeJoin} from "./database-join.ts"
+import type {DatabaseJoinDecision,DatabaseJoinStrategy,PendingDatabaseJoin} from "./database-join.ts"
 import { alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
 import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.ts'
 import { SQLiteStore } from './store.ts'
@@ -283,13 +285,13 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
   const invite = body.mode === 'invite'
   const origin = invite && gateMachineEnabled(env) ? gateMachineOrigin(env) : null
   if (invite) {
-    // A join request must never silently degrade to ordinary pairing.
-    // Existing snapshots may be restricted to the source node's recovery key.
+    // Join cannot silently degrade to independent pairing.
     if (body.database === 'join') {
-      exact(body, ['label', 'mode', 'database'])
-      assert(false, 409, 'database_join_unavailable')
-    }
-    if (body.database === 'new') exact(body, ['label', 'mode', 'database'])
+      assert(joinAuthority(env),409,'database_join_unavailable')
+      exact(body,['label','mode','database','sourceNode','dataset','strategy'])
+      assert(identifier(body.sourceNode) && identifier(body.dataset) &&
+        ['empty-bootstrap','logical-merge'].includes(body.strategy as string),400,'invalid_join_source')
+    } else if (body.database === 'new') exact(body, ['label', 'mode', 'database'])
     else exact(body, ['label', 'mode'])
     assert(origin, 503, 'pairing_unavailable')
   } else {
@@ -302,13 +304,32 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
   const current = now()
   const expiresAt = current + 5 * 60_000
   const statusId = invite ? crypto.randomUUID() : null
+  let decision:DatabaseJoinDecision|null=null
+  if (invite && body.database==='join') {
+    const authority=joinAuthority(env)
+    assert(authority && joinSourceLive(store,body.sourceNode as string),409,'database_join_unavailable')
+    const intent={workspace:env.WORKSPACE_ID as string,sourceNode:body.sourceNode as string,dataset:body.dataset as string,strategy:body.strategy as DatabaseJoinStrategy,
+      graphId:env.SYNC_AUTHORITY_GRAPH_ID as string,ticketHash:hash,expiresAt}
+    const jwt=request.headers.get('cf-access-jwt-assertion')
+    const origin=request.headers.get('origin')
+    assert(jwt && origin,401,'owner_reauth_required')
+    let signed:unknown
+    try {
+      assert(joinStrategyReady(await authority.readiness(),intent.graphId,intent.strategy),409,'database_join_unavailable')
+      signed=await authority.issue(intent,{jwt,origin})
+    }
+    catch (error) {if(error instanceof Problem)throw error;throw new Problem(503,'database_join_unavailable')}
+    decision=parseJoinDecision(signed,intent)
+    assert(decision && now()<expiresAt,409,'database_join_unavailable')
+  }
   store.atomic((tx) => {
     assert(pruneExpired(tx, 'pairing:', current, 'expiresAt') < maxRecords, 429, 'registry_limit')
     if (statusId) {
       assert(pruneExpired(tx, 'pairing-status:', current, 'retainUntil') < maxRecords, 429, 'registry_limit')
       tx.put('pairing-status:' + statusId, {expiresAt, retainUntil: expiresAt + 5 * 60_000, nodeId: null} satisfies PairingStatusRecord)
     }
-    tx.put('pairing:' + hash, { label: body.label as string, fingerprint: invite ? null : body.fingerprint as string, expiresAt, ...(statusId && {statusId}) } satisfies PairingRecord)
+    if (decision) assert(joinSourceLive(tx,decision.sourceNode),409,'database_join_unavailable')
+    tx.put('pairing:' + hash, { label: body.label as string, fingerprint: invite ? null : body.fingerprint as string, expiresAt, ...(statusId && {statusId}), ...(decision && {databaseJoin:decision}) } satisfies PairingRecord)
     audit(tx, 'pairing.created', null, current)
   })
   if (invite) {
@@ -347,6 +368,10 @@ async function enroll(store: Store, request: Request, env: WorkerEnv, now: Now):
       legacyDeviceAuthExplicit: !needsDeviceProof(env),
       lastSeen: null, revokedAt: null, version: null,
     }
+    if (pairing.databaseJoin) {
+      assert(joinAuthority(env) && pairing.databaseJoin.ticketHash===ticketHash &&
+        pairing.databaseJoin.expiresAt>current && pairing.databaseJoin.graphId===env.SYNC_AUTHORITY_GRAPH_ID && recordJoin(tx,node,pairing.databaseJoin),409,'database_join_unavailable')
+    }
     tx.put('node:' + node.id, node)
     tx.remove(ticketKey)
     if (pairing.statusId) {
@@ -373,7 +398,9 @@ function readPairingStatus(store: Store, id: string, current: number): Response 
     const status = node
       ? node.revokedAt !== null ? 'revoked' : node.lastSeen === null ? 'paired' : 'connected'
       : record.expiresAt <= current ? 'expired' : 'waiting'
-    return reply({pairingId: id, expiresAt: record.expiresAt, status, ...(node && {node: publicNode(node)})})
+    const join=node && readJoin(tx,node.id)
+    return reply({pairingId:id,expiresAt:record.expiresAt,status,...(node && {node:publicNode(node)}),
+      ...(join && {databaseJoin:{state:join.state,strategy:join.decision.strategy}})})
   })
 }
 
@@ -459,6 +486,7 @@ export async function revoke(store: Store, env: WorkerEnv, actor: string, nodeId
       node.tokenHash = null
       delete node.deltaSyncReadyAt
       tx.remove(syncKey(node.id))
+      revokeJoin(tx,nodeId)
       for (const [key] of tx.list('command:' + nodeId + ':')) tx.remove(key)
       audit(tx, 'node.revoked', nodeId, current)
     }
@@ -481,7 +509,7 @@ function nodeWork(tx: Store, node: NodeRecord, operation: string, body: JsonObje
   machineHeartbeat: boolean, deltaEnabled: boolean): object {
   const prefix = 'command:' + node.id + ':'
   if (operation === 'heartbeat') {
-    exact(body, ['version'], machineHeartbeat ? ['deltaSyncReady', 'syncReceipt'] : [])
+    exact(body, ['version'], machineHeartbeat ? ['deltaSyncReady', 'syncReceipt', 'joinRecoveryPublic'] : [])
     assert(displayLabel(body.version), 400, 'invalid_version')
     node.lastSeen = current
     node.version = body.version
@@ -531,7 +559,14 @@ async function nodeRequest(store: Store, id: string, op: string, request: Reques
       await verifyDeviceProof(enrolled, env.WORKSPACE_ID, request, hash, withBytes.raw), 401, 'invalid_node')
   }
   const current = now()
-  return store.atomic((tx) => {
+  const body=proofRequired ? withBytes.value : parsed as JsonObject
+  const authority=joinAuthority(env)
+  const wantsJoin=Object.hasOwn(body,'joinRecoveryPublic')
+  const verifiedMachine=machineHeartbeat && gateMachineEnabled(env) && proofRequired
+  const recovery=wantsJoin ? await parseRecoveryPublic(body.joinRecoveryPublic) : null
+  if (wantsJoin) assert(op==='heartbeat' && verifiedMachine && authority && recovery,400,'database_join_unavailable')
+  const {result,pending}=store.atomic((tx) => {
+    let pending:PendingDatabaseJoin|undefined
     const node = authenticateNode(tx, id, hash, request)
     // Verify that the proof was checked for the same registered device key.
     // Authorization, replay update and the action are then atomic.
@@ -541,11 +576,24 @@ async function nodeRequest(store: Store, id: string, op: string, request: Reques
       node.requiresDeviceProof = true
       delete node.legacyDeviceAuthExplicit
     }
-    const verifiedMachine = machineHeartbeat && gateMachineEnabled(env) && proofRequired
-    const result = nodeWork(tx, node, op, proofRequired ? withBytes.value : parsed as JsonObject, current, verifiedMachine, deltaSyncEnabled(env))
+    if (wantsJoin && recovery) {
+      const claim=claimJoin(tx,node,recovery,now())
+      assert(claim && claim.decision.graphId===env.SYNC_AUTHORITY_GRAPH_ID,409,'database_join_unavailable')
+      pending=claim
+    }
+    const result = nodeWork(tx,node,op,body,current,verifiedMachine,deltaSyncEnabled(env))
     tx.put('node:' + node.id, node)
-    return reply(result)
+    return {result,pending}
   })
+  if (pending?.recipient && pending.state==='awaiting-authority' && authority) {
+    try {
+      const queued=await authority.queue(pending.decision,pending.recipient)
+      store.atomic(tx=>acknowledgeJoin(tx,id,pending!,queued))
+    } catch {/* Retain the durable exact pending claim for retry. */}
+  }
+  // Read back only a state label, never a capability, public key or receipt.
+  const join=verifiedMachine && authority ? readJoin(store,id) : undefined
+  return reply({...result,...(join && {databaseJoin:{state:join.state}})})
 }
 
 // DASHBOARD_MODE: "manage" (default) or "readonly". Readonly refuses every
