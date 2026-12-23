@@ -53,3 +53,25 @@ detached replica, with a synthetic signing authority and key-provider fixture.
 It is not production provisioning, a provider test or a proof of all Wick
 source writer coverage. No production bindings, flags, routes, dataset
 policy or credentials are shipped by this candidate.
+
+## Physical full-database incremental pilot
+
+The logical projection supervisor above remains blocked. A separate
+physical page delta pipeline now lives in `internal/sqlitepages`: guarded
+SQLite online backup, receipt-bound page index, encrypted page records and
+index, exact durable journal, and a runner that reconciles ambiguous
+publication outcomes before recapture. It preserves opaque encrypted
+credential blobs and coalesces committed changes at a capture boundary.
+Synthetic WAL concurrency, no-change, changed-byte budget, lost receipt,
+revocation and detached replay tests are independent of production.
+
+Before enabling the Gate flag, integrate a dedicated physical delta policy,
+purpose-bound wrapped key, authenticated private ciphertext transport and
+signed immutable delta-chain receipts. Seed generation one only by verifying
+the existing baseline receipt and authenticated detached image; the existing
+VACUUM-based baseline may differ in page layout. If the approved delta
+budget is exceeded, stop and obtain review for a page-preserving bootstrap,
+never silently upload a full replacement. Bind the runner to a coordinated
+source lease, bounded scratch and the existing exclusive native device
+supervisor. Test real provider-backed staging and restore before enabling
+`GATE_DELTA_SYNC_REQUESTS` or advertising `deltaSyncReady`.

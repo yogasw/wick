@@ -18,10 +18,10 @@ native WAL/checkpoint ownership mechanism, not external WAL tailing.
 The current normal capture uses VACUUM INTO, which may reorder pages on
 each capture. Do not use it to claim efficient page deltas. A production
 physical chain needs a reviewed page-preserving SQLite online backup
-implementation for generation one and subsequent capture. The currently
-pinned SQLite wrapper does not expose a supported online-backup method;
-a safe typed native adapter or dependency update and file-backed WAL
-concurrency tests are prerequisites. Use a dedicated bounded RAM scratch,
+implementation for generation one and subsequent capture. The pinned SQLite wrapper does not expose its online-backup method; the
+isolated Linux adapter below calls the same pinned SQLite library and
+passes file-backed WAL concurrency tests. Production integration and
+resource-bound tests on the actual source lifecycle remain prerequisites. Use a dedicated bounded RAM scratch,
 verify the source lifecycle lease, cache only an encrypted/authenticated
 previous page-hash index and target digest after durable receipt, retain
 the exact encrypted delta for retry, and atomically advance the local
@@ -38,3 +38,40 @@ missing, extra, wrong-base/target and generation replay/gap were denied.
 No live data or R2 was accessed. Local full capture/read I/O still costs
 resources; choose a conservative configurable interval based on Kilo
 load rather than a default repeating full network upload.
+
+## Page-preserving capture and indexed encrypted delta pilot
+
+Linux capture now has an isolated adapter for the **pinned** SQLite library's
+online backup API. It opens the approved source read-only, requires an
+independently verified lifecycle/resource guard and an empty owner-private
+scratch target, checks source/destination identities, and uses cancellable
+32-page steps with a finite deadline. This is not a raw WAL copy or VACUUM.
+The adapter is not yet called by the production backup supervisor.
+
+The in-memory page hash index binds an exact receipt-verified base image and
+generation. It determines the complete changed-byte budget before emitting
+any page; an over-budget difference or missing index pauses sync and never
+falls back to a full image. The next index remains provisional until a
+verified receipt. The current VACUUM-based first baseline may need an
+explicitly reviewed page-preserving bootstrap if its layout differs too much;
+do not silently replace that baseline or upload the full database.
+
+The isolated encrypted page-delta codec uses a dedicated delta key and
+scope-derived AES-GCM subkey, with a fresh random nonce per header/page and
+scope/generation/receipt-bound authentication. Exact ciphertext is retained
+for retries by the caller. Replay requires a verified receipt identity and
+an authorization callback, reconstructs into a detached file, and checks
+exact base and target digests. Neither the production wrapped delta key,
+private authority/receipt chain, durable encrypted index, scheduler nor
+provider-backed end-to-end delivery is wired by these helpers. Keep Gate
+sync requests disabled until those pieces pass isolated and provider tests.
+
+The isolated owner-private journal now retains exactly one pending
+physical delta ciphertext and its provisional sealed index. A fresh receipt
+verification atomically advances the committed encrypted index; duplicate
+acknowledgements, lost responses, and crashes after checkpoint replacement
+reconcile without re-encrypting or advancing on an unsigned receipt. The
+runner exercises capture, exact retry, revocation, no-change detection and
+detached replay via a synthetic receipt authority. It accepts only injected
+trusted capture/key/authorization/transport capabilities and is not registered
+at startup. No production Worker binding or Gate request flag is changed.
