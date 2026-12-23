@@ -339,3 +339,29 @@ func (s *Session) RunJoinProofTick(ctx context.Context, pin *ecdsa.PublicKey, pr
 	}
 	return result, nil
 }
+
+// VerifyJoinInvitationDecision validates the exact owner-authorized decision
+// inside the one-token envelope against its public authority pin and inner
+// ticket. No private recovery or storage capability is contained in it.
+func VerifyJoinInvitationDecision(d JoinDecision, pin *ecdsa.PublicKey, workspace, ticket string, expires int64, now time.Time) error {
+	if d.Workspace != workspace || d.ExpiresAt != expires || d.ExpiresAt <= now.UnixMilli() || d.ExpiresAt > now.Add(5*time.Minute+10*time.Second).UnixMilli() || !idPattern.MatchString(d.SourceNode) || !idPattern.MatchString(d.Dataset) || d.Strategy != "logical-merge" || !joinHash.MatchString(d.GraphID) || !joinHash.MatchString(d.ManifestDigest) || !joinHash.MatchString(d.ReceiptDigest) || d.Generation < 1 || d.Generation > 1<<53-1 || d.KeyEpoch < 1 || !validToken(ticket) || pin == nil || pin.Curve != elliptic.P256() || pin.X == nil || pin.Y == nil || !pin.Curve.IsOnCurve(pin.X, pin.Y) {
+		return errJoinProof
+	}
+	h := sha256.Sum256([]byte(ticket))
+	if d.TicketHash != base64.RawURLEncoding.EncodeToString(h[:]) {
+		return errJoinProof
+	}
+	raw, e := json.Marshal([]any{"wick-database-join-v1", d.Workspace, d.SourceNode, d.Dataset, d.Strategy, d.GraphID, d.TicketHash, d.ExpiresAt, d.ManifestDigest, d.ReceiptDigest, d.Generation, d.KeyEpoch})
+	if e != nil {
+		return errJoinProof
+	}
+	sig, e := base64.RawURLEncoding.Strict().DecodeString(d.Signature)
+	if e != nil || len(sig) != 64 || base64.RawURLEncoding.EncodeToString(sig) != d.Signature {
+		return errJoinProof
+	}
+	sum := sha256.Sum256(raw)
+	if !ecdsa.Verify(pin, sum[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
+		return errJoinProof
+	}
+	return nil
+}

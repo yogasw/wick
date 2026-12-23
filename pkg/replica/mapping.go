@@ -41,9 +41,11 @@ type MappingOwnerApproval struct {
 type MappingOwnerProposal struct {
 	Approval       MappingOwnerApproval `json:"approval"`
 	GrantPublicDER string               `json:"grantPublicDER"`
+	RecoveryPublic string               `json:"recoveryPublic"`
 }
 type SignedMappingApproval struct {
 	Approval       MappingOwnerApproval `json:"approval"`
 	Signature      string               `json:"signature"`
 	GrantPublicDER string               `json:"grantPublicDER"`
+	RecoveryPublic string               `json:"recoveryPublic"`
 }

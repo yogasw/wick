@@ -132,7 +132,7 @@ export async function joinChallengeMachineFetch(request:Request,env:WorkerEnv):P
 
 export async function logicalMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
  const origin=gateMachineOrigin(env),action=new URL(request.url).pathname.slice(LOGICAL_MACHINE_PATH.length+1);
- if(['mapping_propose','mapping_read'].includes(action)){
+ if(['mapping_propose','mapping_read','mapping_cohort'].includes(action)){
   if(!origin||request.method!=='POST'||request.url!==origin+LOGICAL_MACHINE_PATH+'/'+action||env.GATE_LOGICAL_MAPPING_SETUP_ENABLED!=='true'||!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=='true'||!env.WORKSPACE_ID||!env.LOGICAL_MAPPING_SETUP)return error('not_found',404);
   const denied=await backupMachineAdmission(request,env);if(denied)return denied;
   try{return await privateLogicalMappingSetupHTTP(origin+LOGICAL_MACHINE_PATH,env.LOGICAL_MAPPING_SETUP,env.WORKSPACE_ID)(request)}catch{return error('machine_unavailable',503)}

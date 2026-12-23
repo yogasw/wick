@@ -1,7 +1,9 @@
 // Private owner-approved mapping authority. It stores only stable record IDs,
 // a local policy commitment and the enrolled core signing public key. Local
 // IDs, owner UUIDs, expected labels and config values never leave the device.
+import {parseRecoveryPublic} from '../worker/src/database-join.ts';
 import type {Store} from '../worker/src/types.ts';
+import type {DatabaseJoinDecision,JoinRecipient} from '../worker/src/database-join.ts';
 import type {LogicalJoinGrant} from './logical-policy.ts';
 import type {DeliveryView} from './logical-sync.ts';
 import {goJSON} from './logical-apply-permit.ts';
@@ -10,7 +12,7 @@ const sha=async(b:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.dig
 const eq=(a:unknown,b:unknown)=>goJSON(a)===goJSON(b);
 type Key={dataset:string,id:string};
 export type OwnerMappingApproval={workspace:string,graph:string,node:string,recoveryFingerprint:string,epoch:number,policySHA256:string,grantFingerprint:string,receiptFingerprint:string,remoteFingerprint:string,recordKeys:Key[]};
-export type SignedMappingApproval={approval:OwnerMappingApproval,signature:string,grantPublicDER:string};
+export type SignedMappingApproval={approval:OwnerMappingApproval,signature:string,grantPublicDER:string,recoveryPublic:string};
 export type MappingClaims={workspace:string,graph:string,node:string,recipientFingerprint:string,epoch:number,key:Key,sourceNode:string,revisionId:string,receiptSHA256:string,mappingDigest:string,issuedAt:number,expiresAt:number};
 export type MappingAttestation={claims:MappingClaims,signature:string};
 export interface MappingRegistryDeps{
@@ -28,12 +30,12 @@ export function normalizeApproval(a:OwnerMappingApproval):OwnerMappingApproval{
  if(!fields(a,['workspace','graph','node','recoveryFingerprint','epoch','policySHA256','grantFingerprint','receiptFingerprint','remoteFingerprint','recordKeys'])||![a.workspace,a.node].every(v=>typeof v==='string'&&id.test(v))||![a.graph,a.recoveryFingerprint,a.policySHA256,a.grantFingerprint,a.receiptFingerprint,a.remoteFingerprint].every(v=>typeof v==='string'&&hash.test(v))||!Number.isSafeInteger(a.epoch)||a.epoch<1||!Array.isArray(a.recordKeys)||!a.recordKeys.length||a.recordKeys.length>1024||!a.recordKeys.every(validKey)||new Set(a.recordKeys.map(k=>JSON.stringify([k.dataset,k.id]))).size!==a.recordKeys.length)throw deny();
  return {workspace:a.workspace,graph:a.graph,node:a.node,recoveryFingerprint:a.recoveryFingerprint,epoch:a.epoch,policySHA256:a.policySHA256,grantFingerprint:a.grantFingerprint,receiptFingerprint:a.receiptFingerprint,remoteFingerprint:a.remoteFingerprint,recordKeys:a.recordKeys.map(k=>({dataset:k.dataset,id:k.id}))};
 }
-export type MappingOwnerProposal={approval:OwnerMappingApproval,grantPublicDER:string};
+export type MappingOwnerProposal={approval:OwnerMappingApproval,grantPublicDER:string,recoveryPublic:string};
 export function canonicalMappingProposal(raw:unknown,workspace:string):MappingOwnerProposal{
- if(!fields(raw,['approval','grantPublicDER']))throw deny();
+ if(!fields(raw,['approval','grantPublicDER','recoveryPublic']))throw deny();
  const v=raw as MappingOwnerProposal,a=normalizeApproval(v.approval);
- if(a.workspace!==workspace)throw deny();decode(v.grantPublicDER,4096);
- return {approval:a,grantPublicDER:v.grantPublicDER};
+ if(a.workspace!==workspace)throw deny();decode(v.grantPublicDER,4096);if(decode(v.recoveryPublic,1216).length!==1216)throw deny();
+ return {approval:a,grantPublicDER:v.grantPublicDER,recoveryPublic:v.recoveryPublic};
 }
 export async function mappingProposalDigest(p:MappingOwnerProposal){return sha(enc.encode('wick/replica-mapping-proposal/v1\0'+goJSON(p)));}
 function normalizeClaims(a:MappingClaims):MappingClaims{
@@ -49,10 +51,11 @@ export function createLogicalMappingRegistry(d:MappingRegistryDeps){
  async function propose(workspace:string,node:string,raw:unknown){
   const p=canonicalMappingProposal(raw,workspace),a=p.approval;
   if(workspace!==d.workspace||node!==a.node||a.graph!==d.graph||a.receiptFingerprint!==d.receiptFingerprint||a.remoteFingerprint!==d.remoteFingerprint||new Set([a.grantFingerprint,a.receiptFingerprint,a.remoteFingerprint,d.ownerFingerprint]).size!==4||await d.live(workspace,node)!==true)throw deny();
+  const recovery=await parseRecoveryPublic(p.recoveryPublic);if(recovery?.recoveryFingerprint!==a.recoveryFingerprint)throw deny();
   const rawDER=decode(p.grantPublicDER,4096);if(await sha(rawDER)!==a.grantFingerprint)throw deny();
   await crypto.subtle.importKey('spki',rawDER,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
   return d.store.atomic(tx=>{if(!active(tx,node))throw deny();const approved=tx.get<SignedMappingApproval>(record(node));
-   if(approved){if(!eq({approval:approved.approval,grantPublicDER:approved.grantPublicDER},p))throw deny();return {status:'approved',policySHA256:a.policySHA256};}
+   if(approved){if(!eq({approval:approved.approval,grantPublicDER:approved.grantPublicDER,recoveryPublic:approved.recoveryPublic},p))throw deny();return {status:'approved',policySHA256:a.policySHA256};}
    const old=tx.get<Candidate>(pending(node));if(old&&old.expiresAt>now()&&!eq(old.proposal,p))throw deny();
    const list=tx.list<Candidate>('mapping:candidate:',65);for(const [k,v] of list)if(v.expiresAt<=now())tx.remove(k);
    if(!old&&tx.list('mapping:candidate:',65).length>=64)throw deny();
@@ -65,22 +68,35 @@ export function createLogicalMappingRegistry(d:MappingRegistryDeps){
   return result;
  }
  async function register(raw:SignedMappingApproval){
-  if(!fields(raw,['approval','signature','grantPublicDER']))throw deny();const a=normalizeApproval(raw.approval);
+  if(!fields(raw,['approval','signature','grantPublicDER','recoveryPublic']))throw deny();const a=normalizeApproval(raw.approval);
   if(a.workspace!==d.workspace||a.graph!==d.graph||a.receiptFingerprint!==d.receiptFingerprint||a.remoteFingerprint!==d.remoteFingerprint||new Set([a.grantFingerprint,a.receiptFingerprint,a.remoteFingerprint,d.ownerFingerprint]).size!==4||await d.live(d.workspace,a.node)!==true)throw deny();
+  const recovery=await parseRecoveryPublic(raw.recoveryPublic);if(recovery?.recoveryFingerprint!==a.recoveryFingerprint)throw deny();
   const bytes=decode(raw.grantPublicDER,4096);if(await sha(bytes)!==a.grantFingerprint)throw deny();
   await crypto.subtle.importKey('spki',bytes,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
   if(await verify(d.ownerPin,'wick/replica-owner-policy/v1\0',a,raw.signature)!==true)throw deny();
-  const entry={approval:a,signature:raw.signature,grantPublicDER:raw.grantPublicDER};
+  const entry={approval:a,signature:raw.signature,grantPublicDER:raw.grantPublicDER,recoveryPublic:raw.recoveryPublic};
   return d.store.atomic(tx=>{if(!active(tx,a.node))throw deny();const old=tx.get<SignedMappingApproval>(record(a.node));
-   if(old){if(!eq(old.approval,entry.approval)||old.grantPublicDER!==entry.grantPublicDER)throw deny();return {node:a.node,status:'already_registered'};}
-   const candidate=tx.get<Candidate>(pending(a.node));if(d.requireCandidate&&(!candidate||candidate.expiresAt<=now()||!eq(candidate.proposal,{approval:a,grantPublicDER:entry.grantPublicDER})))throw deny();tx.put(record(a.node),entry);tx.remove(pending(a.node));return {node:a.node,status:'registered'};});
+   if(old){if(!eq(old.approval,entry.approval)||old.grantPublicDER!==entry.grantPublicDER||old.recoveryPublic!==entry.recoveryPublic)throw deny();return {node:a.node,status:'already_registered'};}
+   const candidate=tx.get<Candidate>(pending(a.node));if(d.requireCandidate&&(!candidate||candidate.expiresAt<=now()||!eq(candidate.proposal,{approval:a,grantPublicDER:entry.grantPublicDER,recoveryPublic:entry.recoveryPublic})))throw deny();tx.put(record(a.node),entry);tx.remove(pending(a.node));return {node:a.node,status:'registered'};});
  }
  async function authorizeMappings(g:LogicalJoinGrant){
   try{const a=get(g.decision.sourceNode),b=get(g.recipient.nodeId);if(!a||!b||g.decision.workspace!==d.workspace||g.decision.graphId!==d.graph||a.approval.recoveryFingerprint!==g.sourceRecoveryFingerprint||b.approval.recoveryFingerprint!==g.recipient.recoveryFingerprint||a.approval.epoch!==g.epoch||b.approval.epoch!==g.epoch)return false;
-   const covers=(x:SignedMappingApproval)=>g.records.every(k=>x.approval.recordKeys.some(r=>eq(r,k)));
+   const covers=(x:SignedMappingApproval)=>g.records.length===x.approval.recordKeys.length&&g.records.every(k=>x.approval.recordKeys.some(r=>eq(r,k)));
    if(!covers(a)||!covers(b)||await d.live(d.workspace,a.approval.node)!==true||await d.live(d.workspace,b.approval.node)!==true)return false;
    return d.store.atomic(tx=>active(tx,a.approval.node)&&active(tx,b.approval.node)&&eq(a,tx.get(record(a.approval.node)))&&eq(b,tx.get(record(b.approval.node))));
   }catch{return false;}
+ }
+ // Derive a complete pair plan only after both independent owner mappings
+ // exist and cover the same exact record set. The policy authority still
+ // verifies original invitation, source baseline and hybrid possession.
+ async function joinPlan(decision:DatabaseJoinDecision,recipient:JoinRecipient){
+  const a=get(decision.sourceNode),b=get(recipient.nodeId);
+  if(!a||!b||decision.workspace!==d.workspace||decision.graphId!==d.graph||decision.strategy!=='logical-merge'||b.recoveryPublic!==recipient.recoveryPublic||b.approval.recoveryFingerprint!==recipient.recoveryFingerprint||a.approval.epoch!==b.approval.epoch||a.approval.recordKeys.length!==b.approval.recordKeys.length)throw deny();
+  const records=a.approval.recordKeys.slice().sort((x,y)=>x.dataset<y.dataset?-1:x.dataset>y.dataset?1:x.id<y.id?-1:x.id>y.id?1:0);
+  if(!records.every(k=>b.approval.recordKeys.some(r=>eq(k,r))))throw deny();
+  const grant:LogicalJoinGrant={decision,recipient,sourceRecoveryFingerprint:a.approval.recoveryFingerprint,epoch:a.approval.epoch,records:records as LogicalJoinGrant['records']};
+  if(await authorizeMappings(grant)!==true)throw deny();
+  return d.store.atomic(tx=>{if(!active(tx,a.approval.node)||!active(tx,b.approval.node)||!eq(a,tx.get(record(a.approval.node)))||!eq(b,tx.get(record(b.approval.node))))throw deny();return {grant,members:[a,b].sort((x,y)=>x.approval.node<y.approval.node?-1:1).map(x=>({node:x.approval.node,recoveryFingerprint:x.approval.recoveryFingerprint,grantEpoch:x.approval.epoch,recoveryPublic:x.recoveryPublic,policySHA256:x.approval.policySHA256}))};});
  }
  async function expectation(v:DeliveryView,raw?:MappingAttestation){
   try{if(!raw||!fields(raw,['claims','signature']))return null;const c=normalizeClaims(raw.claims),a=get(c.node);
@@ -97,5 +113,5 @@ export function createLogicalMappingRegistry(d:MappingRegistryDeps){
   return d.store.atomic(tx=>{if(!active(tx,node)||!eq(a,tx.get(record(node))))throw deny();return a;});
  }
  function revokeNode(workspace:string,node:string){if(workspace!==d.workspace||!id.test(node))throw deny();d.store.atomic(tx=>tx.put(revoke(node),true));return {workspace,node,revoked:true};}
- return {register,authorizeMappings,expectation,revokeNode,approved,propose,candidates};
+ return {register,authorizeMappings,expectation,revokeNode,approved,propose,candidates,joinPlan};
 }

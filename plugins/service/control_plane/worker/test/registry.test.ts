@@ -642,6 +642,16 @@ test('one-token database join durably binds verified recovery key and queues onl
   assert.equal((await registryWorker.fetch(new Request('https://internal.invalid/__wick-private/database-join/verify-recipient',{method:'POST',body:JSON.stringify({decision:p.decision,recipient:p.recipient})}),f.env as any)).status,404)
   assert.equal((await f.owner('/v1/nodes')).status,200)
   assert.ok(!(await (await f.owner('/v1/nodes')).text()).includes(publicRecovery))
+  const der=async(k:CryptoKey)=>encode(new Uint8Array(await crypto.subtle.exportKey('spki',k)));
+  const pubs=await Promise.all([0,1,2].map(async()=>der((await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify'])).publicKey)));
+  f.env.GATE_LOGICAL_JOIN_TOKEN_ENABLED='true';f.env.GATE_LOGICAL_MAPPING_SETUP_ENABLED='true';f.env.GATE_OWNER_POLICY_STEPUP_ENABLED='true';f.env.LOGICAL_MAPPING_SETUP={};f.env.LOGICAL_MAPPING_CANDIDATES={};
+  const pinBundle={joinPublicDER:await der(signedKeys.publicKey),ownerPublicDER:pubs[0],receiptPublicDER:pubs[1],remotePublicDER:pubs[2]};
+  f.env.GATE_JOIN_BOOTSTRAP_PINS=JSON.stringify(pinBundle);
+  const joinToken=await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'});
+  assert.equal(joinToken.status,201);const result=await joinToken.json();assert.match(result.pairingToken,/^wickpair2\./);
+  const tokenData=JSON.parse(Buffer.from(result.pairingToken.slice('wickpair2.'.length),'base64url').toString());
+  assert.deepEqual(Object.keys(tokenData),['origin','workspace','ticket','expiresAt','join']);assert.equal(tokenData.join.decision.ticketHash,await digest(tokenData.ticket));assert.equal(tokenData.join.decision.sourceNode,source.node.id);assert.deepEqual(tokenData.join.pins,pinBundle);
+  f.env.GATE_JOIN_BOOTSTRAP_PINS=JSON.stringify({...pinBundle,joinPublicDER:pubs[0]});assert.equal((await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})).status,409);
   await f.owner('/v1/nodes/'+source.node.id+'/revoke',{})
   assert.equal((await beat(recipient.node,recipient.token,keys,5,body)).status,409)
 })

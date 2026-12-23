@@ -177,9 +177,10 @@ function pairingSetupRecord(raw) {
 // inventory or claimed service health are accepted from this response.
 function infrastructureRecord(raw, setup) {
   const required=['workerName','dashboardOrigin','deviceOrigin','workspaceId','registry','commandSigner','kmsRevoker','snapshotRevoker','syncRequests'];
-  const allowed=new Set([...required,'storageMetadata','authorityIntegration','syncReadyDevices','ownerPolicyStepUp','logicalMappingSetup']);
+  const allowed=new Set([...required,'storageMetadata','authorityIntegration','syncReadyDevices','ownerPolicyStepUp','logicalMappingSetup','logicalJoinToken']);
   if (!raw || required.some(k=>!Object.hasOwn(raw,k)) || Object.keys(raw).some(k=>!allowed.has(k)) ||
       (Object.hasOwn(raw,'storageMetadata') && typeof raw.storageMetadata !== 'boolean') ||
+      (Object.hasOwn(raw,'logicalJoinToken') && typeof raw.logicalJoinToken !== 'boolean') ||
       (Object.hasOwn(raw,'logicalMappingSetup') && typeof raw.logicalMappingSetup !== 'boolean') ||
       (Object.hasOwn(raw,'ownerPolicyStepUp') && typeof raw.ownerPolicyStepUp !== 'boolean') ||
       (Object.hasOwn(raw,'authorityIntegration') && !['not_linked','not_verified','linked','verified'].includes(raw.authorityIntegration)) ||
@@ -202,7 +203,8 @@ function infrastructureRecord(raw, setup) {
     ...(typeof raw.authorityIntegration === 'string' ? {authorityIntegration:raw.authorityIntegration} : {}),
     ...(Number.isSafeInteger(raw.syncReadyDevices) ? {syncReadyDevices:raw.syncReadyDevices} : {}),
     ...(typeof raw.ownerPolicyStepUp === 'boolean' ? {ownerPolicyStepUp:raw.ownerPolicyStepUp} : {}),
-    ...(typeof raw.logicalMappingSetup === 'boolean' ? {logicalMappingSetup:raw.logicalMappingSetup} : {})};
+    ...(typeof raw.logicalMappingSetup === 'boolean' ? {logicalMappingSetup:raw.logicalMappingSetup} : {}),
+    ...(typeof raw.logicalJoinToken==='boolean'?{logicalJoinToken:raw.logicalJoinToken}:{})};
 }
 
 export async function loadOwnerOverview({ signal, request = fetch } = {}) {
@@ -284,22 +286,23 @@ export async function createOwnerPairing({ label, fingerprint: fp }, { signal, r
 
 // Server-generated invitation includes the canonical connection settings. We
 // verify the envelope against the authenticated overview before showing it.
-export async function createOwnerInvitation({ label, setup }, { signal, request = fetch, now = Date.now } = {}) {
+export async function createOwnerInvitation({ label, setup, sourceNode=null }, { signal, request = fetch, now = Date.now } = {}) {
   const expected = pairingSetupRecord(setup);
-  if (!pairingLabel(label) || !expected) throw new OwnerReadError('invalid_pairing');
+  if (!pairingLabel(label) || !expected || (sourceNode!==null&&!isIdentifier(sourceNode))) throw new OwnerReadError('invalid_pairing');
   const body = await withRequestTimeout(signal, (active) =>
-    requestJSON('/v1/pairings', active, request, true, { label, mode: 'invite' }));
+    requestJSON('/v1/pairings', active, request, true, sourceNode?{label,mode:'invite',database:'join',sourceNode,dataset:'all',strategy:'logical-merge'}:{ label, mode: 'invite' }));
   const { pairingToken, expiresAt, pairingId } = body ?? {};
-  if (!isIdentifier(pairingId) || typeof pairingToken !== 'string' || !/^wickpair1\.[A-Za-z0-9_-]{1,758}$/.test(pairingToken) ||
+  if (!isIdentifier(pairingId) || typeof pairingToken !== 'string' || !(sourceNode?/^wickpair2\.[A-Za-z0-9_-]{1,4086}$/:/^wickpair1\.[A-Za-z0-9_-]{1,758}$/).test(pairingToken) ||
       !time(expiresAt) || expiresAt <= now() || expiresAt > now() + 10 * 60_000) {
     throw new OwnerReadError('invalid_response');
   }
   try {
     const payload = pairingToken.slice('wickpair1.'.length);
     const data = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
-    if (Object.keys(data).length !== 4 || data.origin !== expected.deviceOrigin ||
+    if (Object.keys(data).length !== (sourceNode?5:4) || data.origin !== expected.deviceOrigin ||
         data.workspace !== expected.workspaceId || data.expiresAt !== expiresAt ||
         !pairingFingerprint(data.ticket)) throw new Error();
+    if(sourceNode){const j=data.join,d=j?.decision,p=j?.pins;if(!d||d.workspace!==expected.workspaceId||d.sourceNode!==sourceNode||d.strategy!=='logical-merge'||d.dataset!=='all'||d.expiresAt!==expiresAt||!p||Object.keys(p).length!==4||!['joinPublicDER','ownerPublicDER','receiptPublicDER','remotePublicDER'].every(k=>typeof p[k]==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(p[k])))throw new Error();}
   } catch {
     throw new OwnerReadError('invalid_response');
   }

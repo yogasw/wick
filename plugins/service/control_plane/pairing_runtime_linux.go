@@ -127,7 +127,7 @@ func provisionPairPaths(state, credential string) error {
 
 func (c *pairingController) inspect(ctx context.Context) pairingStatus {
 	state, cred, defaults := c.pairPaths()
-	s := pairingStatus{State: state, Credential: cred, MappingStatus: c.mappingStatus, Detail: "Configure an existing protected device state and credential in the service settings, or clear both overrides to use the default paths."}
+	s := pairingStatus{State: state, Credential: cred, MappingStatus: c.mappingStatus, LogicalStatus: c.logicalStatus, LogicalCursor: c.logicalCursor, JoinStatus: c.joinStatus, Detail: "Configure an existing protected device state and credential in the service settings, or clear both overrides to use the default paths."}
 	if defaults && absent(state) && absent(cred) {
 		s.Fresh = true
 		s.Provision = true

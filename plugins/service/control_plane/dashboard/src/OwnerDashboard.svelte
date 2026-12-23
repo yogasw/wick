@@ -153,6 +153,7 @@
   // A Gate-first invitation contains the endpoint, workspace, and one-time ticket.
   let pairLabel = $state('');
   let pairDatabase = $state('new');
+  let pairSource = $state('');
   let pairInstallation = $state('existing');
   let pairPending = $state(false);
   let pairResult = $state(null);
@@ -162,7 +163,7 @@
   let pairPollError = $state('');
   let pairController;
   let pairRemaining = $derived(pairResult ? Math.min(300, Math.max(0, Math.ceil((pairResult.expiresAt - now) / 1000))) : 0);
-  let pairValid = $derived(pairingLabel(pairLabel) && enrollmentAvailable && pairDatabase === 'new');
+  let pairValid = $derived(pairingLabel(pairLabel) && enrollmentAvailable && (pairDatabase === 'new'||(pairDatabase==='merge'&&infrastructure?.logicalJoinToken===true&&nodes.some(n=>n.id===pairSource&&n.revokedAt===null&&n.lastSeen!==null))));
   const pairMessages = {
     access_required: 'Pairing was denied. Check your Cloudflare Access session and the dashboard origin.',
     read_only: 'The dashboard is read-only. Pairing is disabled.',
@@ -207,7 +208,7 @@
 
   async function submitPairing(event) {
     event.preventDefault();
-    if (!canWrite || !enrollmentAvailable || pairPending || !online || pairDatabase !== 'new') return;
+    if (!canWrite || !enrollmentAvailable || pairPending || !online || !pairValid) return;
     const label = pairLabel.trim();
     pairError = '';
     pairResult = null;
@@ -218,7 +219,7 @@
     const active = new AbortController();
     pairController = active;
     try {
-      const result = await createOwnerInvitation({ label, setup: pairingSetup }, { signal: active.signal });
+      const result = await createOwnerInvitation({ label, setup: pairingSetup,sourceNode:pairDatabase==='merge'?pairSource:null }, { signal: active.signal });
       if (active !== pairController) return;
       pairResult = { ...result, label };
       pairStatus = {status:'waiting', node:null};
@@ -242,7 +243,7 @@
     pairError = '';
     pairCopied = false;
     pairLabel = '';
-    pairDatabase = 'new';
+    pairDatabase = 'new';pairSource='';
     pairInstallation = 'existing';
   }
 
@@ -814,7 +815,7 @@
               {#if pairDatabase === 'join'}
                 <p class="callout warning" role="status">Joining is not available yet. A verified backup alone does not grant a new device its recovery key. An authorized cross-device recovery envelope is required.</p>
               {:else if pairDatabase === 'merge'}
-                <p class="callout warning" role="status">Merging is not available yet. Both databases must be preserved and reconciled by dataset, with conflicts reviewed before data is applied.</p>
+                {#if infrastructure?.logicalJoinToken===true}<label for="join-source">Existing Wick source</label><select id="join-source" class="entry" bind:value={pairSource} disabled={pairPending}><option value="">Choose source</option>{#each nodes.filter(n=>n.revokedAt===null&&n.lastSeen!==null) as n}<option value={n.id}>{n.label}</option>{/each}</select><p class="hint">The one-time token binds this source and the approved recovery pins. Both existing databases are preserved. Gate still verifies possession and owner-approved record mappings before any sync.</p>{:else}<p class="callout warning" role="status">Merging is not available yet. Both databases must be preserved and reconciled by dataset, with conflicts reviewed before data is applied.</p>{/if}
               {:else}
                 <p class="hint">Pairs the device without restoring another device's database.</p>
               {/if}

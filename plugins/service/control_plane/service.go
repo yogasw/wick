@@ -33,6 +33,8 @@ func Module() service.Module {
 			{Key: cfgPairState, Description: "Existing protected local device state directory, excluded from backup/restore. Leave both storage overrides empty to prepare default paths."},
 			{Key: cfgPairCredential, Description: "Existing separate protected credential file path (not its contents). Leave both storage overrides empty to prepare default paths."},
 			{Key: cfgPairVersion, Description: "Optional Wick build version override; defaults to the version reported by the local Wick Host API."},
+			{Key: cfgJoinSourcePin, Description: "Protected independently reviewed Gate join authority public DER for the existing source; enables receipt-verified possession challenge only."},
+			{Key: cfgLogicalRuntime, Type: "checkbox", Value: "false", Description: "Enable change-only metadata sync only after reviewed owner setup and verified cohort. Disabled by default."},
 			{Key: cfgMappingSetup, Description: "Protected connected join setup profile path. Empty disables automatic setup. Only signed owner-approved public commitments are sent."},
 			{Key: cfgPairHeartbeat, Type: "checkbox", Value: "false", Description: "Send a proof-bound heartbeat every minute after enrollment. Disable any other heartbeat supervisor first."},
 		},

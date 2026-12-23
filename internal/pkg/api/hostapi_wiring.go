@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"path/filepath"
 
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
@@ -91,7 +92,14 @@ func startHostAPI(ctx context.Context, d hostAPIDeps) *hostAPI {
 	// keeps both metadata methods unavailable even if a manifest declares them.
 	// Do not auto-generate this trust or infer it from a paired device/backup.
 	if d.replica == nil {
-		if trustPath := os.Getenv("WICK_REPLICA_TRUST_FILE"); trustPath != "" {
+		trustPath := os.Getenv("WICK_REPLICA_TRUST_FILE")
+		if trustPath == "" {
+			if home, e := os.UserHomeDir(); e == nil {
+				candidate := filepath.Join(home, ".config", "wick-control-plane", "replica-trust.json")
+				trustPath = candidate
+			}
+		}
+		if trustPath != "" {
 			cfg, ok := d.configs.(*configs.Service)
 			if !ok || cfg == nil || d.connectors == nil {
 				log.Warn().Msg("replica metadata: core services unavailable; sync remains disabled")

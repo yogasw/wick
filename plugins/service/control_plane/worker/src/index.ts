@@ -1,3 +1,5 @@
+import {joinBootstrapToken} from "./join-token.ts"
+import type {JoinBootstrapToken} from "./join-token.ts"
 import {acknowledgeJoin,claimJoin,joinAuthority,joinSourceLive,joinStrategyReady,parseJoinDecision,parseRecoveryPublic,readJoin,recordJoin,revokeJoin} from "./database-join.ts"
 import type {DatabaseJoinDecision,DatabaseJoinStrategy,PendingDatabaseJoin,JoinRecipient} from "./database-join.ts"
 import { additionalRevocations, alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
@@ -305,6 +307,7 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
   const expiresAt = current + 5 * 60_000
   const statusId = invite ? crypto.randomUUID() : null
   let decision:DatabaseJoinDecision|null=null
+  let bootstrap:JoinBootstrapToken|null=null
   if (invite && body.database==='join') {
     const authority=joinAuthority(env)
     assert(authority && joinSourceLive(store,body.sourceNode as string),409,'database_join_unavailable')
@@ -322,6 +325,11 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
     catch (error) {if(error instanceof Problem)throw error;throw new Problem(503,'database_join_unavailable')}
     decision=parseJoinDecision(signed,intent)
     assert(decision && now()<expiresAt,409,'database_join_unavailable')
+    if(env.GATE_LOGICAL_JOIN_TOKEN_ENABLED==='true'&&decision.strategy==='logical-merge'){
+      assert(env.GATE_LOGICAL_MAPPING_SETUP_ENABLED==='true'&&env.LOGICAL_MAPPING_SETUP&&env.LOGICAL_MAPPING_CANDIDATES&&env.GATE_OWNER_POLICY_STEPUP_ENABLED==='true',409,'database_join_unavailable')
+      bootstrap=await joinBootstrapToken(env.GATE_JOIN_BOOTSTRAP_PINS,decision);
+      assert(bootstrap,409,'database_join_unavailable')
+    }
   }
   store.atomic((tx) => {
     assert(pruneExpired(tx, 'pairing:', current, 'expiresAt') < maxRecords, 429, 'registry_limit')
@@ -336,8 +344,8 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
   if (invite) {
     // The payload is a transport envelope, not a JWT or a signature. The
     // high-entropy ticket is hashed in the registry and consumed atomically.
-    const payload = JSON.stringify({ origin, workspace: env.WORKSPACE_ID, ticket, expiresAt })
-    const pairingToken = 'wickpair1.' + btoa(payload).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const payload = JSON.stringify({ origin, workspace: env.WORKSPACE_ID, ticket, expiresAt, ...(bootstrap?{join:bootstrap}:{}) })
+    const pairingToken = (bootstrap?'wickpair2.':'wickpair1.') + btoa(payload).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
     return reply({ pairingToken, expiresAt, pairingId: statusId }, 201)
   }
   return reply({ ticket, expiresAt }, 201)
@@ -706,6 +714,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
             env.ENROLLED_SYNC_CHUNK_IDENTITY==="true"&&Boolean(deviceOrigin)&&Boolean(env.GATE_BACKUP_SETUP_PROPOSALS)
         } : {}),
         ...(env.GATE_LOGICAL_MAPPING_SETUP_ENABLED!==undefined?{logicalMappingSetup:env.GATE_LOGICAL_MAPPING_SETUP_ENABLED==="true"&&env.GATE_OWNER_POLICY_STEPUP_ENABLED==="true"&&!!env.LOGICAL_MAPPING_SETUP&&!!env.LOGICAL_MAPPING_CANDIDATES&&!!env.OWNER_POLICY_STEPUP}:{}),
+        ...(env.GATE_LOGICAL_JOIN_TOKEN_ENABLED!==undefined?{logicalJoinToken:env.GATE_LOGICAL_JOIN_TOKEN_ENABLED==='true'&&!!env.GATE_JOIN_BOOTSTRAP_PINS&&!!joinAuthority(env)&&env.GATE_LOGICAL_MAPPING_SETUP_ENABLED==='true'}:{}),
         storageMetadata: typeof env.STORAGE_METADATA?.usage === 'function',
       } : null
       return reply({ nodes, mode: dashboardMode(env), ...(pendingRevocations ? {pendingRevocations} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) })

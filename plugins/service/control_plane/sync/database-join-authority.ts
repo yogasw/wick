@@ -134,5 +134,19 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
       })
     },
   }
-  return {...authority,challengeSource:(workspace:string,actor:string,credential:unknown)=>possession.poll(workspace,actor,"source",credential),challengeRecipient:(workspace:string,actor:string,credential:unknown)=>possession.poll(workspace,actor,"recipient",credential),offerChallenge:possession.offer,answerChallenge:possession.answer,verifiedPossession:possession.verified,revokePossession:possession.revoke}
+  // Private cohort issuer only: derive an exact pair from the retained
+  // owner-signed invitation, enrolled claim and verified recovery possession.
+  // No caller-selected source, recipient, ticket or record list.
+  async function readyLogical(workspace:string,node:string){
+    if(!ID.test(workspace)||!ID.test(node))throw DENY();
+    const rows=d.store.list<Row>(prefix,MAX_RECORDS+1);if(rows.length>MAX_RECORDS)throw DENY();
+    const matches:Row[]=[];
+    for(const [,row] of rows){
+      if(!row.recipient||row.decision.workspace!==workspace||row.decision.strategy!=="logical-merge"||(row.decision.sourceNode!==node&&row.recipient.nodeId!==node))continue;
+      if(await possession.verified(row.decision,row.recipient)===true)matches.push(row);
+    }
+    if(matches.length!==1)throw DENY();
+    const row=matches[0];return {decision:row.decision,recipient:row.recipient!};
+  }
+  return {...authority,readyLogical,challengeSource:(workspace:string,actor:string,credential:unknown)=>possession.poll(workspace,actor,"source",credential),challengeRecipient:(workspace:string,actor:string,credential:unknown)=>possession.poll(workspace,actor,"recipient",credential),offerChallenge:possession.offer,answerChallenge:possession.answer,verifiedPossession:possession.verified,revokePossession:possession.revoke}
 }

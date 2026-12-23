@@ -151,3 +151,14 @@ alone is not that trust profile; automatic derivation from the final Join
 token and actual approved cohort is still required. The setup supervisor
 does not start the logical replication worker until a reviewed runtime
 cohort and native capture supervisor have been connected.
+
+Gate's signed `wickpair2` token can now derive the recipient's protected
+X-Wing custody and default public trust skeleton at
+`~/.config/wick-control-plane/replica-trust.json`; core checks this default
+only through the deferred signed-policy resolver. It cannot replace a
+different existing trust, grant a Host scope, or recreate a missing
+initialized runtime journal. The local mapping draft and exact owner
+approval are still needed. The actual logical service uses the short
+signed exact cohort and approved local proposal, and consumes only
+scope-specific core APIs; it never opens the Wick application DB from
+the plugin.

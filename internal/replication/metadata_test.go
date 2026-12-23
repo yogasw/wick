@@ -341,7 +341,7 @@ func TestProvisionedCoreTwoDatabaseCaptureEncryptedApply(t *testing.T) {
 		require.Equal(t, approval, proposal.Approval)
 		require.NotContains(t, string(proposalRaw), initial)
 		require.NotContains(t, string(proposalRaw), localRow.ID)
-		approved := replica.SignedMappingApproval{Approval: approval, Signature: sig, GrantPublicDER: proposal.GrantPublicDER}
+		approved := replica.SignedMappingApproval{Approval: approval, Signature: sig, GrantPublicDER: proposal.GrantPublicDER, RecoveryPublic: proposal.RecoveryPublic}
 		tamperedApproval := approved
 		tamperedApproval.Approval.Epoch++
 		writePrivate(t, approvalPath, mustJSON(t, tamperedApproval))

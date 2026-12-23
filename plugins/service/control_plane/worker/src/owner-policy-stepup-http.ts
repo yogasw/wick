@@ -53,10 +53,10 @@ async function mappingCandidates(env:Env){
  return raw.map(r=>{if(!exact(r,["proposal","expiresAt"])||!Number.isSafeInteger(r.expiresAt))throw Error("invalid_mapping_candidate");return {proposal:canonicalMappingProposal(r.proposal,env.WORKSPACE_ID!),expiresAt:r.expiresAt};});
 }
 function mappingSignedResult(raw:unknown,proposal:MappingOwnerProposal){
- if(!exact(raw,["approval","signature","grantPublicDER"]))throw Error("invalid_mapping_receipt");
- const r=raw as {approval:unknown,signature:unknown,grantPublicDER:unknown};
- if(typeof r.signature!=="string"||!/^[A-Za-z0-9_-]{86}$/u.test(r.signature)||JSON.stringify(canonicalMappingProposal({approval:r.approval,grantPublicDER:r.grantPublicDER},proposal.approval.workspace))!==JSON.stringify(proposal))throw Error("invalid_mapping_receipt");
- return {approval:proposal.approval,signature:r.signature,grantPublicDER:proposal.grantPublicDER};
+ if(!exact(raw,["approval","signature","grantPublicDER","recoveryPublic"]))throw Error("invalid_mapping_receipt");
+ const r=raw as {approval:unknown,signature:unknown,grantPublicDER:unknown,recoveryPublic:unknown};
+ if(typeof r.signature!=="string"||!/^[A-Za-z0-9_-]{86}$/u.test(r.signature)||JSON.stringify(canonicalMappingProposal({approval:r.approval,grantPublicDER:r.grantPublicDER,recoveryPublic:r.recoveryPublic},proposal.approval.workspace))!==JSON.stringify(proposal))throw Error("invalid_mapping_receipt");
+ return {approval:proposal.approval,signature:r.signature,grantPublicDER:proposal.grantPublicDER,recoveryPublic:proposal.recoveryPublic};
 }
 export async function ownerPolicyStepUpHTTP(request:Request,env:Env):Promise<Response|null>{
   const url=new URL(request.url);

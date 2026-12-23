@@ -22,6 +22,7 @@ export interface LogicalPolicyDeps{
 type Rule={ticketHash:string,epoch:number,actor:string,recipient:string,recoveryFingerprint:string,key:LogicalRecordKey};
 const eq=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 const grantKey=(ticket:string)=>'logical-policy:grant:'+ticket;
+const nodeGrant=(node:string)=>'logical-policy:node-grant:'+node;
 const ruleKey=(actor:string,recipient:string,k:LogicalRecordKey)=>'logical-policy:rule:'+JSON.stringify([actor,recipient,k.dataset,k.id]);
 const revokeKey=(node:string)=>'logical-policy:revoked:'+node;
 function canonKey(k:LogicalRecordKey){if(!k||!['connector','connector-account','connector-setting','shared-setting'].includes(k.dataset)||!id.test(k.id)||Object.keys(k).length!==2)throw deny();return {dataset:k.dataset,id:k.id};}
@@ -36,10 +37,14 @@ export function createLogicalPolicy(d:LogicalPolicyDeps){
   // and independent recipient hybrid key proof precede mapping authorization.
   if(await d.verifiedPossession(decision,recipient)!==true||await d.authorizeMappings(g)!==true||await d.live(d.workspace,source)!==true||await d.live(d.workspace,target)!==true)throw deny();
   const e=await d.sourceEvidence(d.workspace,source,decision.dataset,d.graphId);if(!e||e.workspace!==d.workspace||e.graphId!==d.graphId||e.sourceNode!==source||e.dataset!==decision.dataset||e.manifestDigest!==decision.manifestDigest||e.receiptDigest!==decision.receiptDigest||e.generation!==decision.generation||e.keyEpoch!==decision.keyEpoch||e.recoveryFingerprint!==g.sourceRecoveryFingerprint)throw deny();
-  return d.store.atomic(tx=>{if(!active(tx,source,target))throw deny();const prior=tx.get<LogicalJoinGrant>(grantKey(decision.ticketHash));if(prior){if(!eq(prior,g))throw deny();return {status:'already_granted',epoch:g.epoch};}
+  return d.store.atomic(tx=>{if(!active(tx,source,target))throw deny();const prior=tx.get<LogicalJoinGrant>(grantKey(decision.ticketHash));
+   // Upgrade-safe one-cohort fence: legacy grants may predate the node index.
+   const old=tx.list<LogicalJoinGrant>('logical-policy:grant:',maxRules+1);if(old.length>maxRules)throw deny();
+   for(const n of [source,target]){const other=tx.get<string>(nodeGrant(n));if(other&&other!==decision.ticketHash||old.some(([,x])=>x.decision.ticketHash!==decision.ticketHash&&(x.decision.sourceNode===n||x.recipient.nodeId===n)))throw deny();}
+   if(prior){if(!eq(prior,g))throw deny();tx.put(nodeGrant(source),decision.ticketHash);tx.put(nodeGrant(target),decision.ticketHash);return {status:'already_granted',epoch:g.epoch};}
    const rules:Rule[]=[];for(const key of g.records)for(const actor of [source,target])for(const dst of [source,target])rules.push({ticketHash:decision.ticketHash,epoch:g.epoch,actor,recipient:dst,recoveryFingerprint:dst===source?g.sourceRecoveryFingerprint:recipient.recoveryFingerprint,key});
    if((tx.get<number>('logical-policy:count')??0)+rules.length>maxRules||rules.some(r=>tx.get(ruleKey(r.actor,r.recipient,r.key))))throw deny();
-   for(const rule of rules)tx.put(ruleKey(rule.actor,rule.recipient,rule.key),rule);tx.put(grantKey(decision.ticketHash),g);tx.put('logical-policy:count',(tx.get<number>('logical-policy:count')??0)+rules.length);return {status:'granted',epoch:g.epoch};
+   for(const rule of rules)tx.put(ruleKey(rule.actor,rule.recipient,rule.key),rule);tx.put(grantKey(decision.ticketHash),g);tx.put(nodeGrant(source),decision.ticketHash);tx.put(nodeGrant(target),decision.ticketHash);tx.put('logical-policy:count',(tx.get<number>('logical-policy:count')??0)+rules.length);return {status:'granted',epoch:g.epoch};
   });
  }
  async function authorize(p:LogicalPublication,r:Recipient,operation:'publish'|'read'){

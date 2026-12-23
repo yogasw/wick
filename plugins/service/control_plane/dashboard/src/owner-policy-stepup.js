@@ -34,7 +34,7 @@ export async function approveOwnerPolicy(kind,proposal,{signal,request=fetch,get
     return result;
   }
   if(kind==='logical-mapping'){
-    if(!exact(result,['approval','signature','grantPublicDER'])||JSON.stringify(result.approval)!==JSON.stringify(frozen.approval)||result.grantPublicDER!==frozen.grantPublicDER||typeof result.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(result.signature))throw new Error('invalid_receipt');return result;
+    if(!exact(result,['approval','signature','grantPublicDER','recoveryPublic'])||JSON.stringify(result.approval)!==JSON.stringify(frozen.approval)||result.grantPublicDER!==frozen.grantPublicDER||result.recoveryPublic!==frozen.recoveryPublic||typeof result.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(result.signature))throw new Error('invalid_receipt');return result;
   }
   if(kind==='baseline'){
     if(!exact(result,['trust','policy','owner_public_der'])||typeof result.trust!=='string'||result.trust.length>8192||typeof result.policy!=='string'||result.policy.length>8192||typeof result.owner_public_der!=='string'||result.owner_public_der.length>1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(result.owner_public_der))throw new Error('invalid_receipt')

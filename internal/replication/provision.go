@@ -139,7 +139,7 @@ func localProposal(f TrustFile, base *ProvisionedResolver, draftPath string) (Lo
 	if e != nil {
 		return policy, replica.MappingOwnerProposal{}, e
 	}
-	return policy, replica.MappingOwnerProposal{Approval: a, GrantPublicDER: base64.RawURLEncoding.EncodeToString(pub)}, nil
+	return policy, replica.MappingOwnerProposal{Approval: a, GrantPublicDER: base64.RawURLEncoding.EncodeToString(pub), RecoveryPublic: base64.RawURLEncoding.EncodeToString(t.Recovery.PublicKey().Bytes())}, nil
 }
 func distinctSetupPaths(paths ...string) bool {
 	seen := map[string]bool{}
@@ -205,7 +205,7 @@ func CompleteCoreProposal(trustPath, draftPath, approvalPath string) error {
 		return e
 	}
 	var approved replica.SignedMappingApproval
-	if strictCanonical(raw, &approved) != nil || hashJSON(approved.Approval) != hashJSON(expected.Approval) || approved.GrantPublicDER != expected.GrantPublicDER {
+	if strictCanonical(raw, &approved) != nil || hashJSON(approved.Approval) != hashJSON(expected.Approval) || approved.GrantPublicDER != expected.GrantPublicDER || approved.RecoveryPublic != expected.RecoveryPublic {
 		return ErrDenied
 	}
 	raw, e = protectedFile(f.OwnerPolicyPublicPath, 4096)

@@ -244,3 +244,56 @@ The final one-token implementation must construct the local setup/capture
 profile and approved peer recovery key cohort without manual operator
 paths; this code is still default-off. Portable connector settings and
 credential adapters and provider two-device recovery tests remain gates.
+
+### Signed Join token, recovery proof, and live cohort lease
+
+The reviewed `GATE_LOGICAL_JOIN_TOKEN_ENABLED` mode additionally requires
+`GATE_JOIN_BOOTSTRAP_PINS` (canonical base64url P-256 public DER for join,
+owner mapping, logical receipt and remote apply). All four are independent.
+An explicit logical-merge invitation can then emit `wickpair2` containing
+the original one-use ticket, signed exact owner decision, and public pins.
+Wick validates signed graph/source, original ticket hash and expiry prior
+to enrollment. Ordinary pairing still uses the unchanged `wickpair1`.
+The device creates separate protected X-Wing recovery custody once,
+persists only public bootstrap metadata (never the inner ticket), derives
+its protected trust skeleton, and automatically claims the recovery public
+key and answers the exact invitation's proof-v1 hybrid challenge. On the
+existing source, an independently reviewed join public pin enables the
+source proof tick. It verifies the local protected signed baseline policy,
+manifest, exact same-node retained receipt, and generation/epoch/source
+before offering opaque challenge ciphertext. Ambiguous offer retries use
+the same stored offer. No actual snapshot or credential is transmitted
+during this step.
+
+Once both record mapping approvals and recovery possession are verified,
+`PrivateJoinCohortEvidence` resolves the exact retained pair;
+`LogicalMappingJoinPlan` requires identical approved record sets, verifies
+both public X-Wing fingerprints, and derives the policy grant. The private
+cohort issuer calls the existing independent verified policy manager,
+rechecks exact pair/membership afterward, and signs a two-minute
+`wick/logical-cohort/v1\0` lease under the pinned remote public key. The
+existing proof-v1 mapping setup route retrieves only the exact enrolled
+device's approved cohort (policy commitment bound). Neither a bare token
+nor a public key alone authorizes an upload. The current design intentionally
+refuses multiple independent cohorts or ambiguous record overlap; changing
+the pair requires a reviewed expansion/rotation protocol.
+
+The opt-in `logical_sync_runtime` service switch now wires the actual
+logical supervisor to that proof-bound lease, protected local recovery
+custody, scoped core Host API, immutable journal and detached ledger.
+It releases the shared enrollment lock between bounded service ticks,
+preserves rotation fairness, observes Retry-After, and requests a fresh
+cohort each tick. No plaintext mapping or private key is received from Gate.
+Database files are separate from Wick's live DB, have a nonreset
+initialization marker, and missing journals fail closed. All Gate data
+operations still separately check live policy and revocation.
+
+Remaining: automatic generation of the exact private local mapping drafts
+from owner-approved source/target record catalogs, including fresh remote
+connector identities (no guessing by label or kind). The target token now
+creates the recovery custody and trust skeleton, but the mapping setup
+profile and authorized draft must still be provisioned. Source join
+public pin must already be independently provisioned. No live flag should
+be enabled until these are connected and portable configs/credentials and
+two-device provider recovery/incremental tests pass. Android remains
+unsupported by this Linux native service.

@@ -40,7 +40,7 @@ export async function signMappingApproval(proposal:unknown,proof:unknown,nonce:u
   const key=await crypto.subtle.importKey('jwk',j,{name:'ECDSA',namedCurve:'P-256'},false,['sign']);
   const raw=new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},key,enc.encode('wick/replica-owner-policy/v1\0'+goJSON(a))));
   if(raw.length!==64)return null;
-  const signed={approval:a,signature:btoa(String.fromCharCode(...raw)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''),grantPublicDER:p.grantPublicDER};
+  const signed={approval:a,signature:btoa(String.fromCharCode(...raw)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''),grantPublicDER:p.grantPublicDER,recoveryPublic:p.recoveryPublic};
   const saved=await env.LOGICAL_MAPPING_MANAGER.register(signed);
   if(saved?.node!==a.node||!['registered','already_registered'].includes(saved.status)||!await access())return null;
   return signed;

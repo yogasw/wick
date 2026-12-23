@@ -232,3 +232,12 @@ func (r *LogicalRunner) Tick(ctx context.Context) (LogicalTick, error) {
 	result.Heads = heads
 	return result, nil
 }
+
+// SetRotation/Rotation preserve fair bounded attempts across service ticks
+// that reopen protected node state to release the shared device lock.
+func (r *LogicalRunner) SetRotation(n int) {
+	if n >= 0 {
+		r.nextCoreHead = n
+	}
+}
+func (r *LogicalRunner) Rotation() int { return r.nextCoreHead }

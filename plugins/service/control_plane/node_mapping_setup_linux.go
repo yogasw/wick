@@ -53,7 +53,11 @@ func readMappingSetup(path string) (mappingSetupProfile, error) {
 	}
 	seen := map[string]bool{path: true}
 	for _, x := range []string{p.Trust, p.Draft, p.Proposal, p.Approval, p.CoreBinary} {
-		if !canonicalNodePath(x) || seen[x] {
+		valid := canonicalNodePath(x)
+		if x == p.Proposal || x == p.Approval {
+			valid = valid || absent(x) && filepath.IsAbs(x) && filepath.Clean(x) == x && canonicalNodePath(filepath.Dir(x))
+		}
+		if !valid || seen[x] {
 			return p, errMappingSetup
 		}
 		seen[x] = true

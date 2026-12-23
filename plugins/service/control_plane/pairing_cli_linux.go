@@ -71,6 +71,11 @@ func runGatePairingCLI(ctx context.Context, args []string, out io.Writer, readTo
 	if !status.Prepared || !status.Available || status.Enrolled || status.Origin != invite.Origin || status.Workspace != invite.Workspace {
 		return errors.New("device identity unavailable; inspect protected state before continuing")
 	}
+	if invite.Join != nil {
+		if err = c.prepareJoinBootstrap(ctx, status, invite); err != nil {
+			return errors.New("join custody preparation failed; no enrollment was consumed")
+		}
+	}
 	ticket := []byte(invite.Ticket)
 	defer clear(ticket)
 	if err = c.enroll(ctx, status, ticket); err != nil {

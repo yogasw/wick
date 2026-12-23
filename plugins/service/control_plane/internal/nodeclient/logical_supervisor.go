@@ -164,3 +164,10 @@ func (s *LogicalSupervisor) Serve(ctx context.Context, interval time.Duration, r
 	}
 	return nil
 }
+
+func (s *LogicalSupervisor) SetRotation(n int) {
+	if n >= 0 {
+		s.next = n
+	}
+}
+func (s *LogicalSupervisor) Rotation() int { return s.next }
