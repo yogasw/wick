@@ -126,7 +126,7 @@ func TestLogicalSyncProofHTTPAndRecipientReceipt(t *testing.T) {
 			}
 			json.NewEncoder(w).Encode(map[string]any{"delivery": actual})
 		case "logical_download":
-			if i.Reference != "1" || req.ContentLength != 0 {
+			if (i.Reference != "1" && i.Reference != "1:apply") || req.ContentLength != 0 {
 				t.Error("wrong cursor")
 				w.WriteHeader(403)
 				return
@@ -135,7 +135,11 @@ func TestLogicalSyncProofHTTPAndRecipientReceipt(t *testing.T) {
 			if mode == "tamper" {
 				blob = bytes.Repeat([]byte{7}, len(blob))
 			}
-			json.NewEncoder(w).Encode(map[string]string{"content": base64.RawURLEncoding.EncodeToString(blob), "envelope": base64.RawURLEncoding.EncodeToString(out.Envelopes[0])})
+			reply := map[string]any{"content": base64.RawURLEncoding.EncodeToString(blob), "envelope": base64.RawURLEncoding.EncodeToString(out.Envelopes[0])}
+			if mode == "remote-authorized" && i.Reference == "1:apply" {
+				reply["remotePermit"] = map[string]any{"permit": "exact-test-proof", "signature": "synthetic"}
+			}
+			json.NewEncoder(w).Encode(reply)
 		default:
 			w.WriteHeader(403)
 		}
@@ -243,6 +247,63 @@ func TestLogicalSyncProofHTTPAndRecipientReceipt(t *testing.T) {
 	}
 	if pending, err := journal.Pending(t.Context()); err != nil || pending != nil {
 		t.Fatal("receipt not committed")
+	}
+
+	// Remote profile drains and persists detached receipt history even if the
+	// mapping authority is not ready; it does not silently mark core applied.
+	remoteJDB, remoteLDB := open("remote-journal.db"), open("remote-ledger.db")
+	remoteJournal, e := logicalmerge.OpenLogicalJournal(t.Context(), remoteJDB, graph, testWorkspace, "node")
+	if e != nil {
+		t.Fatal(e)
+	}
+	remoteLedger, e := logicalmerge.OpenDetachedLedger(t.Context(), remoteLDB, testWorkspace)
+	if e != nil {
+		t.Fatal(e)
+	}
+	remoteRunner := &LogicalRunner{Session: session, Journal: remoteJournal, Ledger: remoteLedger, Graph: graph, AuthorityPin: &authority.PublicKey, Policy: policy, Recovery: recovery, AuthorizeEnvelope: approve, RemoteApply: true}
+	remoteCalls := 0
+	remoteRunner.CoreApply = func(_ context.Context, p replica.ApplyRequest) (replica.ApplyResult, error) {
+		remoteCalls++
+		if p.Delivery.RevisionID != d.RevisionID || !bytes.Equal(p.Content, out.Content) || !bytes.Equal(p.Envelope, out.Envelopes[0]) || !bytes.Contains(p.RemotePermit, []byte("exact-test-proof")) {
+			t.Fatal("missing exact gate assertion")
+		}
+		if remoteCalls == 1 {
+			return replica.ApplyResult{}, errLogicalSync
+		}
+		return replica.ApplyResult{RevisionID: d.RevisionID, Status: "applied"}, nil
+	}
+	mode = "ok"
+	staged, e := remoteRunner.Tick(t.Context())
+	if e != nil || !staged.Received || staged.Cursor != 1 || staged.CoreStatus != "staged" || remoteCalls != 0 {
+		t.Fatalf("detached stage: %+v %v", staged, e)
+	}
+	wait, e := remoteRunner.Tick(t.Context())
+	if e != nil || wait.CoreStatus != "awaiting_authority" || remoteCalls != 0 {
+		t.Fatalf("missing permit applied: %+v %v", wait, e)
+	}
+	mode = "remote-authorized"
+	if _, e = remoteRunner.Tick(t.Context()); e == nil || remoteCalls != 1 {
+		t.Fatal("failed core apply was accepted")
+	}
+	// Crash/restart after failure: exact staged state still resumes.
+	remoteJDB.Close()
+	remoteJDB = open("remote-journal.db")
+	remoteRunner.Journal, e = logicalmerge.OpenLogicalJournal(t.Context(), remoteJDB, graph, testWorkspace, "node")
+	if e != nil {
+		t.Fatal(e)
+	}
+	applied, e := remoteRunner.Tick(t.Context())
+	if e != nil || applied.CoreStatus != "applied" || remoteCalls != 2 {
+		t.Fatalf("apply retry: %+v %v", applied, e)
+	}
+	remoteJDB.Close()
+	remoteJDB = open("remote-journal.db")
+	remoteRunner.Journal, e = logicalmerge.OpenLogicalJournal(t.Context(), remoteJDB, graph, testWorkspace, "node")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = remoteRunner.Tick(t.Context()); e != nil || remoteCalls != 2 {
+		t.Fatal("acknowledged core mutation retried after restart", e)
 	}
 
 }

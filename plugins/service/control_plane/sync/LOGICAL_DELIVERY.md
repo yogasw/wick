@@ -152,3 +152,26 @@ then from the repository root
 This tests the exact Workerd signature and private mapping digest against Go.
 Connected trust installation, real local mapping/grant issuer and native
 runtime delivery of assertions still must be wired before production.
+
+### Connected native proof delivery and detached progress
+
+The existing proof-v1 download operation accepts a separately signed exact
+`<cursor>:apply` reference only when the optional reviewed remote-apply
+binding is present. Ordinary downloads neither request nor mint a permit.
+Only the already authenticated recipient can request its committed delivery's
+fresh proof; the private issuer independently rechecks current global head
+and mapping. No new public grant route exists. Historical/conflicted
+deliveries are still fetched into the detached ledger without a permit.
+The connected native runner drains this journal first, then requests a fresh
+permit for a sole local head and passes opaque signed proof/ciphertext to
+core. Core progress is stored separately in exact receipt acknowledgements.
+Missing permit, expired proof, failure or restart does not mark a core
+mutation complete or stall receipt of newer history. Each tick attempts
+at most one core proof/download, with round-robin fairness. The existing
+offline-only pilot does not use this enabled mode.
+
+This path is wired across the private named RPC and native runner and tested
+with synthetic proof-v1 HTTP, lost acknowledgement and Workerd signatures.
+The reviewed Gate-first trust provisioning, owner-approved local mapping and
+local permit issuer and service supervisor still have to install and enable
+the connected profile. No production configuration is changed.

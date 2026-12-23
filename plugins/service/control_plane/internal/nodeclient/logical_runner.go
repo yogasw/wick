@@ -1,6 +1,7 @@
 package nodeclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/hpke"
@@ -26,7 +27,11 @@ type LogicalRunner struct {
 	Recovery          hpke.PrivateKey
 	AuthorizeEnvelope logicalmerge.AuthorizeEnvelope
 	CoreApply         func(context.Context, replica.ApplyRequest) (replica.ApplyResult, error)
-	mu                sync.Mutex
+	// RemoteApply drains detached history first, then fetches a fresh private
+	// authority proof for the sole current head. Core progress is separate.
+	RemoteApply  bool
+	nextCoreHead int
+	mu           sync.Mutex
 }
 type LogicalTick struct {
 	Published  bool
@@ -37,7 +42,7 @@ type LogicalTick struct {
 }
 
 func (r *LogicalRunner) Tick(ctx context.Context) (LogicalTick, error) {
-	if r == nil || r.Session == nil || r.Session.client == nil || r.Journal == nil || r.Ledger == nil || r.AuthorityPin == nil || r.Policy == nil || r.Recovery == nil || r.AuthorizeEnvelope == nil {
+	if r == nil || r.Session == nil || r.Session.client == nil || r.Journal == nil || r.Ledger == nil || r.AuthorityPin == nil || r.Policy == nil || r.Recovery == nil || r.AuthorizeEnvelope == nil || (r.RemoteApply && r.CoreApply == nil) {
 		return LogicalTick{}, errLogicalSync
 	}
 	r.mu.Lock()
@@ -63,19 +68,26 @@ func (r *LogicalRunner) Tick(ctx context.Context) (LogicalTick, error) {
 	}
 	result.Cursor = cursor
 	d, err := r.Session.PullLogical(ctx, cursor, r.Graph, r.AuthorityPin, r.Policy)
-	if err != nil || d == nil {
-		return result, err
-	}
-	grant, err := r.Policy(ctx, *d)
 	if err != nil {
 		return result, err
 	}
-	content, wrapped, err := r.Session.DownloadLogical(ctx, *d, r.Graph, r.AuthorityPin, r.Policy)
-	if err != nil {
-		return result, err
+	if d == nil && !r.RemoteApply {
+		return result, nil
 	}
-	if err = r.Journal.StageReceived(ctx, *d, grant, r.AuthorityPin, content, wrapped); err != nil {
-		return result, err
+	var grant logicalmerge.Recipient
+	var content, wrapped []byte
+	if d != nil {
+		grant, err = r.Policy(ctx, *d)
+		if err != nil {
+			return result, err
+		}
+		content, wrapped, err = r.Session.DownloadLogical(ctx, *d, r.Graph, r.AuthorityPin, r.Policy)
+		if err != nil {
+			return result, err
+		}
+		if err = r.Journal.StageReceived(ctx, *d, grant, r.AuthorityPin, content, wrapped); err != nil {
+			return result, err
+		}
 	}
 	// Reconstruct exact prior receipts from the journal, independently authorize
 	// each record and open only under the local recipient recovery private key.
@@ -107,15 +119,69 @@ func (r *LogicalRunner) Tick(ctx context.Context) (LogicalTick, error) {
 		}
 		return logicalmerge.ResolvedMetadata{Ciphertext: a.Content, Metadata: m}, nil
 	}
-	event := logicalmerge.Event{ID: d.RevisionID, Revision: d.Revision}
-	heads, err := r.Ledger.Apply(ctx, []logicalmerge.Event{event}, verify, resolve)
+	var incoming []logicalmerge.Event
+	if d != nil {
+		incoming = []logicalmerge.Event{{ID: d.RevisionID, Revision: d.Revision}}
+	}
+	heads, err := r.Ledger.Apply(ctx, incoming, verify, resolve)
 	if err != nil {
 		return result, err
 	}
 	// A detached conflict or tombstone is retained for explicit resolution;
 	// never forward it as a core mutation. If a provisioned core apply fails,
 	// leave the cursor unchanged so the exact delivery is durably retried.
-	if r.CoreApply != nil {
+	if d == nil {
+		result.Heads = heads
+		for i := 0; i < len(heads); i++ {
+			idx := (r.nextCoreHead + i) % len(heads)
+			head := heads[idx]
+			if head.Conflict || head.Deleted {
+				result.CoreStatus = "quarantined"
+				continue
+			}
+			a, e := r.Journal.Inbox(ctx, head.RevisionID)
+			if e != nil {
+				return result, e
+			}
+			acked, e := r.Journal.CoreAcknowledged(ctx, a.Delivery)
+			if e != nil {
+				return result, e
+			}
+			if acked {
+				continue
+			}
+			r.nextCoreHead = (idx + 1) % len(heads)
+			c, w, permit, e := r.Session.DownloadLogicalWithPermit(ctx, a.Delivery, r.Graph, r.AuthorityPin, r.Policy)
+			if e != nil {
+				return result, e
+			}
+			if !bytes.Equal(c, a.Content) || !bytes.Equal(w, a.Envelope) {
+				return result, errLogicalSync
+			}
+			// A conflict after detached catchup, missing trusted mapping, or
+			// unavailable signer cannot block receipt of newer history. No
+			// ack or live mutation until a fresh signed proof is available.
+			if len(permit) == 0 {
+				result.CoreStatus = "awaiting_authority"
+				break
+			}
+			applied, e := r.CoreApply(ctx, replica.ApplyRequest{Delivery: a.Delivery, Content: c, Envelope: w, RemotePermit: permit})
+			if e != nil {
+				return result, e
+			}
+			if applied.RevisionID != head.RevisionID || (applied.Status != "applied" && applied.Status != "duplicate") {
+				return result, errLogicalSync
+			}
+			if e = r.Journal.AcknowledgeCore(ctx, a.Delivery, applied.Status); e != nil {
+				return result, e
+			}
+			result.CoreStatus = applied.Status
+			break // bounded one core apply per tick
+		}
+		return result, nil
+	}
+	event := incoming[0]
+	if r.CoreApply != nil && !r.RemoteApply {
 		for _, head := range heads {
 			if head.RevisionID != event.ID {
 				continue
@@ -142,6 +208,9 @@ func (r *LogicalRunner) Tick(ctx context.Context) (LogicalTick, error) {
 		return nil
 	}); err != nil {
 		return result, err
+	}
+	if r.RemoteApply {
+		result.CoreStatus = "staged"
 	}
 	result.Received = true
 	result.Cursor = d.Cursor

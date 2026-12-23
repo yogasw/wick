@@ -50,6 +50,12 @@ test('private exact apply permits require sole committed global head, independen
  assert.equal(p.permit.receiptSHA256,sha(goJSON((await pull(api,'termux',0))!.receipt)));
  assert.equal(p.permit.expiresAt-p.permit.issuedAt,30_000);assert.equal(p.permit.mappingDigest,expectation);assert.equal(Object.hasOwn(p.permit,'local'),false);assert.equal(Object.hasOwn(p.permit,'expectedLabel'),false);
  assert.equal(await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},signing.publicKey,Buffer.from(p.signature,'base64url'),msg(goJSON(p.permit))),true);
+ f.d.remoteApplyPermit=(...a)=>issuer.issue(...a);
+ const ordinary=await dl(api,'termux',1);assert.equal(Object.hasOwn(ordinary,'remotePermit'),false);
+ await assert.rejects(api.download('termux',1,proof('termux','logical_download','1'),true));
+ const authorized=await api.download('termux',1,proof('termux','logical_download','1:apply'),true);assert.equal(authorized.remotePermit?.permit.node,'termux');
+ await assert.rejects(api.download('stranger',1,proof('stranger','logical_download','1:apply'),true));
+
  await assert.rejects(issuer.issue('different','termux',1));await assert.rejects(issuer.issue(workspace,'stranger',1));
  // A lost storage acknowledgement is a reservation only. It cannot make
  // the committed head disappear or permit its uncommitted successor.
@@ -59,7 +65,7 @@ test('private exact apply permits require sole committed global head, independen
  assert.equal((await issuer.issue(workspace,'termux',1)).permit.revisionId,a.p.revisionId);
  // Commit a concurrent head while the signer awaits: signed but never returned.
  move=()=>send(api,b);await assert.rejects(issuer.issue(workspace,'termux',1));move=async()=>{};
- assert.equal(await api.currentApply(workspace,'termux',1),null);assert.equal(await api.currentApply(workspace,'termux',2),null);
+ assert.equal(await api.currentApply(workspace,'termux',1),null);assert.equal(await api.currentApply(workspace,'termux',2),null);const historical=await api.download('termux',1,proof('termux','logical_download','1:apply'),true);assert.equal(Object.hasOwn(historical,'remotePermit'),false);assert.deepEqual(historical.content,a.body);
  const resolution=publication('kilo',2,[a.p.revisionId,b.p.revisionId],bytes(20),[bytes(23),bytes(26)]);await send(api,resolution);
  assert.equal((await issuer.issue(workspace,'termux',3)).permit.revisionId,resolution.p.revisionId);await assert.rejects(issuer.issue(workspace,'termux',1));
  move=async()=>{expectation=sha('local changed');};await assert.rejects(issuer.issue(workspace,'termux',3));move=async()=>{};

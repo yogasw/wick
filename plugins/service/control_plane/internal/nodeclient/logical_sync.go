@@ -119,33 +119,48 @@ func (s *Session) PullLogical(ctx context.Context, after uint64, graph string, p
 	return &d, nil
 }
 func (s *Session) DownloadLogical(ctx context.Context, d logicalmerge.LogicalDelivery, graph string, pin *ecdsa.PublicKey, policy LogicalRecipientPolicy) ([]byte, []byte, error) {
+	c, w, _, err := s.downloadLogical(ctx, d, graph, pin, policy, false)
+	return c, w, err
+}
+func (s *Session) DownloadLogicalWithPermit(ctx context.Context, d logicalmerge.LogicalDelivery, graph string, pin *ecdsa.PublicKey, policy LogicalRecipientPolicy) ([]byte, []byte, json.RawMessage, error) {
+	return s.downloadLogical(ctx, d, graph, pin, policy, true)
+}
+func (s *Session) downloadLogical(ctx context.Context, d logicalmerge.LogicalDelivery, graph string, pin *ecdsa.PublicKey, policy LogicalRecipientPolicy, wantPermit bool) ([]byte, []byte, json.RawMessage, error) {
 	if policy == nil || s == nil || s.client == nil || d.Recipient.Node != s.nodeID {
-		return nil, nil, errLogicalSync
+		return nil, nil, nil, errLogicalSync
 	}
 	grant, err := policy(ctx, d)
 	if err != nil || grant.Node != s.nodeID || logicalmerge.VerifyLogicalDelivery(d, graph, s.client.workspace, grant, pin) != nil {
-		return nil, nil, errLogicalSync
+		return nil, nil, nil, errLogicalSync
 	}
 	var reply struct {
-		Content  string `json:"content"`
-		Envelope string `json:"envelope"`
+		Content      string          `json:"content"`
+		Envelope     string          `json:"envelope"`
+		RemotePermit json.RawMessage `json:"remotePermit,omitempty"`
 	}
-	if err = s.logicalCall(ctx, "download", strconv.FormatUint(d.Cursor, 10), nil, &reply); err != nil {
-		return nil, nil, err
+	ref := strconv.FormatUint(d.Cursor, 10)
+	if wantPermit {
+		ref += ":apply"
+	}
+	if err = s.logicalCall(ctx, "download", ref, nil, &reply); err != nil {
+		return nil, nil, nil, err
 	}
 	c, err := base64.RawURLEncoding.Strict().DecodeString(reply.Content)
 	if err != nil || base64.RawURLEncoding.EncodeToString(c) != reply.Content {
-		return nil, nil, errLogicalSync
+		return nil, nil, nil, errLogicalSync
 	}
 	w, err := base64.RawURLEncoding.Strict().DecodeString(reply.Envelope)
 	if err != nil || base64.RawURLEncoding.EncodeToString(w) != reply.Envelope || logicalmerge.VerifyLogicalDownload(d, c, w) != nil {
-		return nil, nil, errLogicalSync
+		return nil, nil, nil, errLogicalSync
 	}
 	again, err := policy(ctx, d)
 	if err != nil || again != grant {
-		return nil, nil, errLogicalSync
+		return nil, nil, nil, errLogicalSync
 	}
-	return c, w, nil
+	if len(reply.RemotePermit) > 8192 || (!wantPermit && len(reply.RemotePermit) > 0) {
+		return nil, nil, nil, errLogicalSync
+	}
+	return c, w, reply.RemotePermit, nil
 }
 func (s *Session) logicalCall(ctx context.Context, action, reference string, body []byte, out any) error {
 	if s == nil || s.client == nil || s.client.device == nil || s.client.device.fingerprint != s.fingerprint || !validToken(s.token) || out == nil {

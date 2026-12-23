@@ -4,6 +4,7 @@
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {SQLiteStore} from '../worker/src/store.ts';
 import {createLogicalSync} from './logical-sync.ts';
+import type {SignedApplyPermit} from './logical-apply-permit.ts';
 import type {Blob,LogicalPublication,Recipient,StorageProof} from './logical-sync.ts';
 interface Env {
  WORKSPACE_ID:string; LOGICAL_SYNC_GRAPH_ID?:string; LOGICAL_SYNC_MODE?:string;
@@ -12,12 +13,14 @@ interface Env {
  LOGICAL_POLICY?:{authorize(publication:LogicalPublication,recipient:Recipient,operation:'publish'|'read'):Promise<boolean>};
  LOGICAL_STORAGE?:{put(blob:Blob,lease:string,body:Uint8Array):Promise<StorageProof>;read(blob:Blob,lease:string):Promise<Uint8Array>};
  LOGICAL_POLICY_REVOKER?:{revokeNode(workspace:string,node:string):Promise<{workspace:string,node:string,revoked:boolean}>};
+ LOGICAL_REMOTE_APPLY_MODE?:string;
+ LOGICAL_REMOTE_APPLY_ISSUER?:{issue(workspace:string,node:string,cursor:number):Promise<SignedApplyPermit>};
  LOGICAL_SIGNER?:{sign(body:string):Promise<string>;verify(body:string,signature:string):Promise<boolean>};
 }
 function graph(env:Env){const g=env.LOGICAL_SYNC_GRAPH_ID;if(env.LOGICAL_SYNC_MODE!=='reviewed' || typeof g!=='string'||!/^[a-f0-9]{64}$/u.test(g)||!env.WORKSPACE_ID||!env.SYNC_NODE_IDENTITY||!env.LOGICAL_POLICY||!env.LOGICAL_POLICY_REVOKER||!env.LOGICAL_STORAGE||!env.LOGICAL_SIGNER)throw Error('logical_sync_unconfigured');return g;}
 export class LogicalSyncRegistry extends DurableObject<Env>{
  #sync:ReturnType<typeof createLogicalSync>;
- constructor(ctx:DurableObjectState,env:Env){super(ctx,env);const g=graph(env);this.#sync=createLogicalSync({store:new SQLiteStore(ctx.storage),workspace:env.WORKSPACE_ID,graphId:g,authenticate:async(actor,intent,credential)=>{if(!credential||typeof credential!=='object')return false;const c=credential as Record<string,unknown>;if(c.nodeId!==actor)return false;const r=await env.SYNC_NODE_IDENTITY!.authenticateIntent(env.WORKSPACE_ID,actor,c.token,c.sequence,c.proof,intent);return r?.workspace===env.WORKSPACE_ID&&r.nodeId===actor;},authorize:(...args)=>env.LOGICAL_POLICY!.authorize(...args),storeBlob:(...args)=>env.LOGICAL_STORAGE!.put(...args),readBlob:(...args)=>env.LOGICAL_STORAGE!.read(...args),sign:(...args)=>env.LOGICAL_SIGNER!.sign(...args),verifySignature:(...args)=>env.LOGICAL_SIGNER!.verify(...args)});}
+ constructor(ctx:DurableObjectState,env:Env){super(ctx,env);const g=graph(env);this.#sync=createLogicalSync({store:new SQLiteStore(ctx.storage),workspace:env.WORKSPACE_ID,graphId:g,authenticate:async(actor,intent,credential)=>{if(!credential||typeof credential!=='object')return false;const c=credential as Record<string,unknown>;if(c.nodeId!==actor)return false;const r=await env.SYNC_NODE_IDENTITY!.authenticateIntent(env.WORKSPACE_ID,actor,c.token,c.sequence,c.proof,intent);return r?.workspace===env.WORKSPACE_ID&&r.nodeId===actor;},authorize:(...args)=>env.LOGICAL_POLICY!.authorize(...args),storeBlob:(...args)=>env.LOGICAL_STORAGE!.put(...args),readBlob:(...args)=>env.LOGICAL_STORAGE!.read(...args),sign:(...args)=>env.LOGICAL_SIGNER!.sign(...args),verifySignature:(...args)=>env.LOGICAL_SIGNER!.verify(...args),remoteApplyPermit:env.LOGICAL_REMOTE_APPLY_MODE==='reviewed'&&env.LOGICAL_REMOTE_APPLY_ISSUER?(...a)=>env.LOGICAL_REMOTE_APPLY_ISSUER!.issue(...a):undefined});}
  publish(...a:Parameters<ReturnType<typeof createLogicalSync>['publish']>){return this.#sync.publish(...a);}
  pull(...a:Parameters<ReturnType<typeof createLogicalSync>['pull']>){return this.#sync.pull(...a);}
  download(...a:Parameters<ReturnType<typeof createLogicalSync>['download']>){return this.#sync.download(...a);}
