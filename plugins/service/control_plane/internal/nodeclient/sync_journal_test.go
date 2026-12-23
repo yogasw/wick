@@ -65,3 +65,42 @@ func TestSyncJournalReplayAfterRestart(t *testing.T) {
 		t.Fatal("expired request ran")
 	}
 }
+
+func TestSyncJournalReleasesClaimConnectionBeforeCallback(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "sync.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.ExecContext(ctx, "PRAGMA synchronous=FULL"); err != nil {
+		t.Fatal(err)
+	}
+	j, err := NewSyncJournal(ctx, db, "workspace", "node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := SyncRequest{ID: "one-connection", Kind: "delta", ExpiresAt: time.Now().Add(time.Minute).UnixMilli()}
+	runs := 0
+	run := func(ctx context.Context) (SyncResult, error) {
+		runs++
+		var state string
+		if err := db.QueryRowContext(ctx, "SELECT result FROM wick_cp_sync_jobs WHERE id=?", req.ID).Scan(&state); err != nil {
+			return SyncFailed, err
+		}
+		if state != "running" {
+			return SyncFailed, errors.New("running fence was not committed before callback")
+		}
+		return SyncPublished, nil
+	}
+	first, err := j.Handle(ctx, req, run)
+	if err != nil || first.Result != SyncPublished || runs != 1 {
+		t.Fatalf("first run: receipt=%+v runs=%d err=%v", first, runs, err)
+	}
+	second, err := j.Handle(ctx, req, run)
+	if err != nil || second != first || runs != 1 {
+		t.Fatalf("replay: receipt=%+v runs=%d err=%v", second, runs, err)
+	}
+}

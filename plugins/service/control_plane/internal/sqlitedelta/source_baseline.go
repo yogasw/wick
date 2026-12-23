@@ -57,9 +57,9 @@ func RegisterSourceBaseline(ctx context.Context, db *sql.DB, scope Scope, verify
 	check := func() error {
 		verifiedScope := scope
 		verifiedScope.Columns = slices.Clone(scope.Columns)
-		copy := bytes.Clone(payload)
-		defer clear(copy)
-		return verify(ctx, verifiedScope, copy)
+		clone := bytes.Clone(payload)
+		defer clear(clone)
+		return verify(ctx, verifiedScope, clone)
 	}
 	if err := check(); err != nil {
 		return err
