@@ -30,22 +30,53 @@ or [build from source](/guide/deploy-from-source).
 
 ::: code-group
 
-```bash [Prebuilt (Linux / macOS)]
-curl -fsSL https://yogasw.github.io/wick/install.sh | sh
+```bash [Prebuilt (Linux)]
+curl -fsSL https://yogasw.github.io/wick/install.sh | sh -s -- --control-plane
 ```
 
-```bash [Source (Linux / macOS)]
-curl -fsSL https://yogasw.github.io/wick/deploy-from-source.sh | bash
+```bash [Source (Linux)]
+curl -fsSL https://yogasw.github.io/wick/deploy-from-source.sh | bash -s -- --control-plane
 ```
 
 :::
 
-For other installation platforms, see the linked installer documentation.
-These commands install Wick itself. The installed build must include
-support for the Control Plane service plugin and the plugin must be
-installed and enabled. Native Control Plane pairing is currently supported
-on Linux; the generic installer supports other platforms, but their
-Control Plane pairing support is not implied.
+The opt-in flag checks the installed Wick build and Control Plane **service**
+version/capability. If the service is missing, the release installer resolves it
+from the official marketplace; the source installer builds it from the same
+checkout. Existing service installs are **not** replaced or enabled silently.
+If a package or capability is unavailable, use the matching newer source/release
+or explicitly update the service, then check again:
+
+```bash
+wick-agent plugin control-plane-status
+```
+
+Use only a release/source ref that contains this new handoff. For low-resource
+builds, first build Wick as usual and explicitly build/install the service
+from the matching checkout using the separate `plugins` command in the
+[deploy-from-source guide](/guide/deploy-from-source). The flag deliberately
+does not expand the low-resource core build.
+
+Installation never takes a Gate token or performs enrollment. After it
+finishes, generate a **fresh** token, and use the admin page above. Alternatively,
+from the same local OS user and Wick installation/data directory (never an
+agent session or an installer pipeline), use the hidden terminal prompt:
+
+```bash
+wick-agent plugin control-plane-pair --confirm-exclusions
+```
+
+Only pass `--confirm-exclusions` if local device state and credential storage
+are deliberately excluded from backup/restore. Paste the single token at the
+prompt (not into argv, an environment variable, a shell history or a file).
+The command reads Wick’s configured pairing paths, refuses an existing or
+unconfirmed enrollment, and verifies a heartbeat. If enrollment succeeded but
+heartbeat failed, inspect the Admin page instead of generating another token.
+A successful pairing is not proof of recovery or logical sync readiness.
+
+The generic installers also support other platforms, but the pairing handoff
+fails closed on Termux/Android and macOS. Do not infer native pairing support
+from an installed Linux-target binary on Android.
 
 ## Database recovery and joining
 

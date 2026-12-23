@@ -81,16 +81,43 @@ func runNodeCLI(args []string) int {
 		if !term.IsTerminal(fd) {
 			return nil, errors.New("enter the one-time ticket in a local terminal")
 		}
-		fmt.Fprint(os.Stderr, "One-time pairing ticket (hidden): ")
+		fmt.Fprint(os.Stderr, "One-time pairing token or ticket (hidden): ")
 		ticket, err := term.ReadPassword(fd)
 		fmt.Fprintln(os.Stderr)
 		return ticket, err
+	}
+	// A capability probe is intentionally side-effect free, even when the
+	// host calls it before letting the operator enter a one-time token.
+	if len(args) == 1 && args[0] == "pairing-capabilities" {
+		if unsupportedPairingShell() {
+			fmt.Fprintln(os.Stderr, "Native device pairing is not verified on Termux/Android.")
+			return 2
+		}
+		fmt.Fprintln(os.Stdout, "wick-control-plane-pair-token-v1")
+		return 0
+	}
+	if len(args) > 0 && args[0] == "pair-token" {
+		if unsupportedPairingShell() {
+			fmt.Fprintln(os.Stderr, "Native device pairing is not verified on Termux/Android.")
+			return 2
+		}
+		if err := runGatePairingCLI(ctx, args[1:], os.Stdout, reader, nil); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
 	}
 	if err := runNodeWithNativeBindingsMode(ctx, args, os.Stdout, reader, nil, nil, nil, true); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	return 0
+}
+
+// A Linux-target binary can run in Termux; GOOS alone cannot establish
+// support. The marker can only disable the handoff, never enable Android.
+func unsupportedPairingShell() bool {
+	return os.Getenv("TERMUX_VERSION") != "" || strings.Contains(os.Getenv("PREFIX"), "com.termux")
 }
 
 func runNode(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool) error {

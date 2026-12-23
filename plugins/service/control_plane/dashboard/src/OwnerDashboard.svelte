@@ -823,14 +823,14 @@
                 <option value="new">New installation</option>
               </select>
               {#if pairInstallation === 'new'}
-                <p>Choose one installation method, then paste the pairing token in Wick's Control Plane. Never add the token to a shell command.</p>
-                <h3>Install prebuilt release (Linux / macOS)</h3>
-                <code class="ticket-code">curl -fsSL https://yogasw.github.io/wick/install.sh | sh</code>
-                <h3>Build from source (Linux / macOS)</h3>
-                <code class="ticket-code">curl -fsSL https://yogasw.github.io/wick/deploy-from-source.sh | bash</code>
-                <p class="hint">Install a release or build that includes the Control Plane plugin. Installation alone does not enroll the device.</p>
+                <p>Install first, then generate a fresh token (it expires in five minutes). Enter it only in Wick’s Control Plane or its hidden terminal prompt. Never add the token to a shell command.</p>
+                <h3>Install prebuilt release (Linux)</h3>
+                <code class="ticket-code">curl -fsSL https://yogasw.github.io/wick/install.sh | sh -s -- --control-plane</code>
+                <h3>Build from source (Linux)</h3>
+                <code class="ticket-code">curl -fsSL https://yogasw.github.io/wick/deploy-from-source.sh | bash -s -- --control-plane</code>
+                <p class="hint">Use a release or source ref that includes this handoff. Native pairing on Termux/Android and macOS is not yet verified. Installation alone does not enroll or join the device.</p>
               {:else}
-                <p class="hint">Already installed? Skip installation and paste the token in Wick.</p>
+                <p class="hint">Already installed? Skip installation; run wick-agent plugin control-plane-status to check support, or open Admin → Advanced → Wick Control Plane.</p>
               {/if}
               <p><a href="https://yogasw.github.io/wick/plugins/control-plane.html">Control Plane setup guide</a></p>
               <div class="actions">

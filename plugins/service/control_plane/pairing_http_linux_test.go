@@ -28,11 +28,13 @@ import (
 )
 
 func TestPairingHTTPProofAndRestart(t *testing.T) {
-	t.Run("legacy fingerprint-bound", func(t *testing.T) { testPairingHTTPProofAndRestart(t, false) })
-	t.Run("Gate-first invitation", func(t *testing.T) { testPairingHTTPProofAndRestart(t, true) })
+	t.Run("legacy fingerprint-bound", func(t *testing.T) { testPairingHTTPProofAndRestart(t, false, false) })
+	t.Run("Gate-first invitation", func(t *testing.T) { testPairingHTTPProofAndRestart(t, true, false) })
 }
 
-func testPairingHTTPProofAndRestart(t *testing.T, invitation bool) {
+func TestPairingCLIHiddenTokenAndRestart(t *testing.T) { testPairingHTTPProofAndRestart(t, true, true) }
+
+func testPairingHTTPProofAndRestart(t *testing.T, invitation, terminal bool) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	encode := base64.RawURLEncoding.EncodeToString
@@ -129,7 +131,33 @@ func testPairingHTTPProofAndRestart(t *testing.T, invitation bool) {
 	check(request("POST", "/pairing/prepare", "user", origin, prepare), 403, "Admin")
 	check(request("POST", "/pairing/prepare", "admin", "https://evil.example", prepare), 403, "same-origin")
 	check(request("GET", "/pairing", "admin", "", nil), 200, "Pairing token")
-	if invitation {
+	if terminal {
+		raw, _ := json.Marshal(gatePairingToken{Origin: srv.URL, Workspace: workspace, Ticket: ticket, ExpiresAt: time.Now().Add(5 * time.Minute).UnixMilli()})
+		invite := pairingTokenPrefix + encode(raw)
+		var output bytes.Buffer
+		reads := 0
+		read := func() ([]byte, error) { reads++; return []byte(invite), nil }
+		ctx := context.Background()
+		args := []string{"-version", version}
+		if err := runGatePairingCLI(ctx, args, &output, read, roots); err == nil || reads != 0 || enrolls != 0 || !c.inspect(ctx).Fresh {
+			t.Fatal("fresh state prepared without explicit exclusions")
+		}
+		if err := runGatePairingCLI(ctx, append(args, "-confirm-exclusions", invite), &output, read, roots); err == nil || reads != 0 {
+			t.Fatal("token accepted in argv")
+		}
+		if err := runGatePairingCLI(ctx, append(args, "-confirm-exclusions"), &output, func() ([]byte, error) { return []byte("expired or invalid"), nil }, roots); err == nil || !c.inspect(ctx).Fresh {
+			t.Fatal("invalid token prepared identity")
+		}
+		if err := runGatePairingCLI(ctx, append(args, "-confirm-exclusions"), &output, read, roots); err != nil {
+			t.Fatal(err)
+		}
+		if reads != 1 || enrolls != 1 || beats != 1 || !strings.Contains(output.String(), "Pairing and heartbeat verified") || strings.Contains(output.String(), invite) || strings.Contains(output.String(), ticket) || strings.Contains(output.String(), bearer) {
+			t.Fatal("pairing token leaked or heartbeat not verified")
+		}
+		if err := runGatePairingCLI(ctx, append(args, "-confirm-exclusions"), &output, read, roots); err == nil || reads != 1 || enrolls != 1 {
+			t.Fatal("re-pair accepted")
+		}
+	} else if invitation {
 		raw, _ := json.Marshal(gatePairingToken{Origin: srv.URL, Workspace: workspace, Ticket: ticket, ExpiresAt: time.Now().Add(5 * time.Minute).UnixMilli()})
 		invite := pairingTokenPrefix + encode(raw)
 		check(request("POST", "/pairing/connect", "admin", "https://evil.example", url.Values{"ticket": {invite}, "exclude": {"yes"}}), 403, "same-origin")
