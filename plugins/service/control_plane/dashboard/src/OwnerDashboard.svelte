@@ -12,6 +12,8 @@
   let pairingSetup = $state(null);
   let infrastructure = $state(null);
   let storageUsage = $state(null);
+  let temporaryStorage = $state(null);
+  let temporaryConnected = $derived(temporaryStorage?.status === 'configured');
   let storageState = $state('unconfigured');
   let storageController;
   let enrollmentAvailable = $derived(Boolean(pairingSetup));
@@ -88,7 +90,7 @@
   let workerBrief = $derived(deploymentBrief(infrastructure));
   let storageBrief = $derived(storageSetupBrief(infrastructure, summary.active));
   let storageConnected = $derived(storageState === 'configured' && storageUsage !== null);
-  let storageLabel = $derived(storageConnected ? 'Metadata connected' : storageState === 'loading' ? 'Checking…' : storageState === 'unavailable' ? 'Metadata unavailable' : 'Not connected');
+  let storageLabel = $derived(storageConnected && temporaryConnected ? '2 buckets connected' : storageConnected ? 'Metadata connected' : storageState === 'loading' ? 'Checking…' : storageState === 'unavailable' ? 'Metadata unavailable' : 'Not connected');
   function storageBytes(value) {
     const units = ['B','KiB','MiB','GiB','TiB'];
     let size = value, u = 0;
@@ -102,11 +104,13 @@
     storageController = active;
     storageState = 'loading';
     storageUsage = null;
+    temporaryStorage = null;
     try {
       const result = await readOwnerStorageStatus({signal:active.signal});
       if (active !== storageController || active.signal.aborted) return;
       storageState = result.status;
       storageUsage = result.status === 'configured' ? result : null;
+      temporaryStorage = result.temporary ?? null;
     } catch {
       if (active === storageController && !active.signal.aborted) storageState = 'unavailable';
     }
@@ -115,6 +119,7 @@
     if (state !== 'ready' || !infrastructure?.storageMetadata || !['overview','storage'].includes(route)) {
       storageController?.abort();
       storageUsage = null;
+      temporaryStorage = null;
       storageState = 'unconfigured';
       return;
     }
@@ -553,7 +558,7 @@
       <div class="home-summary" aria-label="Workspace summary">
         <a class="card home-metric" href="#devices"><span>Wick devices</span><strong>{summary.active} paired</strong><small>{heartbeatRecent} seen in the last day · {summary.never} awaiting heartbeat</small><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="card home-metric" href="#workers"><span>Cloudflare Workers</span><strong>{workerRoles === null ? 'Unknown' : workerRoles + ' of 3 configured'}</strong><small>View roles &amp; installation guide</small><span class="home-chevron" aria-hidden="true">›</span></a>
-        <a class="card home-metric" href="#storage"><span>R2 Storage</span><strong>{storageLabel}</strong><small>{storageConnected ? observedBytes(storageUsage) + " · " + storageUsage.bucketName : "No verified destination metadata"}</small><span class="home-chevron" aria-hidden="true">›</span></a>
+        <a class="card home-metric" href="#storage"><span>R2 Storage</span><strong>{storageLabel}</strong><small>{storageConnected ? observedBytes(storageUsage) + " · " + storageUsage.bucketName : "No verified destination metadata"}{temporaryConnected ? " · " + temporaryStorage.bucketName : ""}</small><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="card home-metric" href="#security"><span>Security</span><strong>Access verified</strong><small>{infrastructure ? (infrastructure.kmsRevoker ? 'KMS binding configured' : 'Remote KMS not linked') : 'Remote KMS status unavailable'}</small><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="card home-metric" href="#audit"><span>Audit log</span><strong>{events.length} events</strong><small>Recent registry activity</small><span class="home-chevron" aria-hidden="true">›</span></a>
       </div>
@@ -626,19 +631,28 @@
       </section>
       {#if storageConnected}
         <section class="section card worker-guide" aria-label="Observed R2 usage">
-          <div class="infrastructure-heading"><h2>Observed usage</h2><button type="button" onclick={refreshStorage}>Refresh usage</button></div>
+          <div class="infrastructure-heading"><h2>Backup destination</h2><button type="button" onclick={refreshStorage}>Refresh usage</button></div>
           <dl class="infrastructure-details"><div><dt>Bucket</dt><dd>{storageUsage.bucketName}</dd></div><div><dt>Object bytes</dt><dd>{observedBytes(storageUsage)}</dd></div><div><dt>Objects</dt><dd>{storageUsage.complete ? '' : '≥ '}{storageUsage.objects}</dd></div><div><dt>Checked</dt><dd>{localTime(storageUsage.checkedAt)}</dd></div></dl>
           <p class="hint">{storageUsage.complete ? 'Observed object-list total; not a billing figure.' : 'Bounded scan reached its page limit; actual usage may be higher.'} No object names or contents are returned.</p>
         </section>
       {:else if infrastructure?.storageMetadata && storageState === 'unavailable'}
         <button type="button" onclick={refreshStorage}>Retry usage check</button>
       {/if}
+      <section class="section card worker-guide" aria-label="Temporary upload storage">
+        <div class="infrastructure-heading"><h2>Temporary upload storage</h2><span class="badge" class:positive={temporaryConnected} class:caution={!temporaryConnected}>{temporaryConnected ? 'Metadata verified' : temporaryStorage?.status === 'unavailable' ? 'Unavailable' : storageState === 'loading' ? 'Checking…' : 'Not configured'}</span></div>
+        <p>Private encrypted chunks wait here for validation and promotion to the backup destination. This is not a development environment.</p>
+        {#if temporaryConnected}
+          <dl class="infrastructure-details"><div><dt>Bucket</dt><dd>{temporaryStorage.bucketName}</dd></div><div><dt>Object bytes</dt><dd>{observedBytes(temporaryStorage)}</dd></div><div><dt>Objects</dt><dd>{temporaryStorage.complete ? '' : '≥ '}{temporaryStorage.objects}</dd></div><div><dt>Checked</dt><dd>{localTime(temporaryStorage.checkedAt)}</dd></div></dl>
+          <p class="hint">{temporaryStorage.complete ? 'Observed object-list total; not a billing figure.' : 'Bounded scan reached its page limit; actual usage may be higher.'} No object names or contents are returned.</p>
+        {/if}
+      </section>
       <section class="section card worker-guide" aria-labelledby="storage-readiness">
         <h2 id="storage-readiness">Setup status</h2>
         <div class="linked-services">
           <div><span>Wick devices</span><span class="badge" class:positive={summary.active > 0}>{summary.active} paired</span></div>
           <div><span>Recent heartbeat</span><span class="badge" class:positive={heartbeatRecent > 0}>{heartbeatRecent} seen in last day</span></div>
           <div><span>Private R2 destination</span><span class="badge" class:positive={storageConnected} class:caution={!storageConnected}>{storageLabel}</span></div>
+          <div><span>Temporary upload storage</span><span class="badge" class:positive={temporaryConnected} class:caution={!temporaryConnected}>{temporaryConnected ? 'Metadata connected' : 'Not verified'}</span></div>
           <div><span>Storage / authority integration</span><span class="badge caution">{storageConnected ? 'Not verified' : 'Not wired'}</span></div>
           <div><span>Sync requests</span><span class="badge" class:caution={infrastructure?.syncRequests !== true}>{infrastructure ? (infrastructure.syncRequests ? 'Enabled; readiness unverified' : 'Disabled') : 'Unknown'}</span></div>
           <div><span>Storage usage</span><span class="badge">{storageConnected ? observedBytes(storageUsage) : "Unavailable"}</span></div>
@@ -660,7 +674,7 @@
           <dl class="infrastructure-details">
             <div><dt>Storage Worker</dt><dd><code>SNAPSHOT_BUCKET</code> → approved private backup bucket (bounded legacy adapter); <code>SYNC_AUTHORITY</code> → authority Worker, entrypoint <code>SnapshotGrantVerifier</code>.</dd></div>
             <div><dt>Authority Worker</dt><dd><code>GRANT_REGISTRY</code> → <code>SyncGrantRegistry</code> Durable Object; <code>SYNC_POLICY</code> → trusted private policy resolver.</dd></div>
-            <div><dt>Storage metadata</dt><dd><code>METADATA_BUCKET</code> → approved bucket; <code>METADATA_BUCKET_NAME</code> → its name. Gate binds only <code>STORAGE_METADATA</code> to the private <code>StorageMetadata</code> entrypoint.</dd></div>
+            <div><dt>Storage metadata</dt><dd><code>METADATA_BUCKET</code> → approved bucket; <code>METADATA_BUCKET_NAME</code> → its name; <code>TEMPORARY_METADATA_BUCKET</code> and <code>TEMPORARY_METADATA_BUCKET_NAME</code> → distinct private temporary upload bucket. Gate binds only <code>STORAGE_METADATA</code> to the private <code>StorageMetadata</code> entrypoint.</dd></div>
           </dl>
           <p class="hint">Do not use the legacy 33 MiB adapter for a larger database. The streaming transport requires separate reviewed bindings. Never enable sync just by changing a flag.</p>
         </details>

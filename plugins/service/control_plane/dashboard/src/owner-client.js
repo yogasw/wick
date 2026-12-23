@@ -314,9 +314,8 @@ export async function readOwnerPairingStatus(pairingId, {signal, request = fetch
 }
 
 // This endpoint has no bucket name, object key or request-supplied prefix.
-// The owner-authenticated Gate reads one explicitly configured private binding.
-export async function readOwnerStorageStatus({signal, request = fetch} = {}) {
-  const body = await withRequestTimeout(signal, active => requestJSON('/v1/storage/status', active, request));
+// The owner-authenticated Gate reads only explicitly configured private bindings.
+function parseUsage(body) {
   if (body?.status === 'unconfigured' || body?.status === 'unavailable') {
     if (Object.keys(body).length !== 1) throw new OwnerReadError('invalid_response');
     return {status:body.status};
@@ -327,4 +326,14 @@ export async function readOwnerStorageStatus({signal, request = fetch} = {}) {
       !Number.isSafeInteger(bytes) || bytes < 0 || !Number.isSafeInteger(objects) || objects < 0 || objects > 5000 ||
       typeof complete !== 'boolean' || !time(checkedAt)) throw new OwnerReadError('invalid_response');
   return {status,bucketName,bytes,objects,complete,checkedAt};
+}
+export async function readOwnerStorageStatus({signal, request = fetch} = {}) {
+  const body = await withRequestTimeout(signal, active => requestJSON('/v1/storage/status', active, request));
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new OwnerReadError('invalid_response');
+  const {temporary, ...primary} = body;
+  const result = parseUsage(primary);
+  if (temporary === undefined) return result;
+  const second = parseUsage(temporary);
+  if (result.status === 'configured' && second.status === 'configured' && result.bucketName === second.bucketName) throw new OwnerReadError('invalid_response');
+  return {...result, temporary:second};
 }

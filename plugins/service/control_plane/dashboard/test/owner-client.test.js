@@ -221,4 +221,9 @@ test('R2 status client reads only verified aggregate usage and rejects extra dat
   assert.deepEqual(await read({status:'unavailable'}),{status:'unavailable'});
   await assert.rejects(read({...fixture,objectNames:['private']}),{code:'invalid_response'});
   await assert.rejects(read({...fixture,bytes:-1}),{code:'invalid_response'});
+  const temporary={...fixture,bucketName:'fixture-temporary'};
+  assert.deepEqual(await read({...fixture,temporary}),{...fixture,temporary});
+  assert.deepEqual(await read({status:'unavailable',temporary}),{status:'unavailable',temporary});
+  await assert.rejects(read({...fixture,temporary:fixture}),{code:'invalid_response'});
+  await assert.rejects(read({...fixture,temporary:{...temporary,objectNames:['secret']}}),{code:'invalid_response'});
 });

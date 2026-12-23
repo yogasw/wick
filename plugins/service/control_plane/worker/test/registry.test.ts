@@ -485,3 +485,22 @@ test('R2 usage uses only the owner-authorized private metadata capability', asyn
   const broken=await testFixture({STORAGE_METADATA:{usage:async()=>{throw Error('private provider error')}}})
   assert.deepEqual(await (await broken.owner('/v1/storage/status')).json(),{status:'unavailable'})
 })
+
+test('R2 temporary metadata is independent, owner-only and cannot alias destination', async () => {
+  const checkedAt = 1_700_000_000_000
+  const primary = {bucketName:'fixture-primary',bytes:20,objects:2,complete:true,checkedAt}
+  const temporary = {bucketName:'fixture-temporary',bytes:5,objects:1,complete:true,checkedAt}
+  let tempReads=0
+  const f=await testFixture({STORAGE_METADATA:{usage:async()=>primary,temporaryUsage:async()=>{tempReads++;return temporary}}})
+  assert.equal((await f.call('/v1/storage/status')).status,401)
+  assert.equal(tempReads,0)
+  assert.deepEqual(await (await f.owner('/v1/storage/status')).json(),{status:'configured',...primary,temporary:{status:'configured',...temporary}})
+  const broken=await testFixture({STORAGE_METADATA:{usage:async()=>{throw Error('provider failed')},temporaryUsage:async()=>temporary}})
+  assert.deepEqual(await (await broken.owner('/v1/storage/status')).json(),{status:'unavailable',temporary:{status:'configured',...temporary}})
+  const absent=await testFixture({STORAGE_METADATA:{usage:async()=>primary,temporaryUsage:async()=>null}})
+  assert.deepEqual(await (await absent.owner('/v1/storage/status')).json(),{status:'configured',...primary,temporary:{status:'unconfigured'}})
+  const alias=await testFixture({STORAGE_METADATA:{usage:async()=>primary,temporaryUsage:async()=>primary}})
+  assert.deepEqual(await (await alias.owner('/v1/storage/status')).json(),{status:'configured',...primary,temporary:{status:'unavailable'}})
+  const bad=await testFixture({STORAGE_METADATA:{usage:async()=>primary,temporaryUsage:async()=>({...temporary,keys:['secret']})}})
+  assert.deepEqual(await (await bad.owner('/v1/storage/status')).json(),{status:'configured',...primary,temporary:{status:'unavailable'}})
+})

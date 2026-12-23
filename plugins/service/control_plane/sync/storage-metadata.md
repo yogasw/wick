@@ -1,7 +1,7 @@
 # Private R2 usage metadata
 
 The protocol-neutral module `storage-metadata-entrypoint.ts` exposes a **named private RPC**
-entrypoint, `StorageMetadata`, for the reviewed private storage Worker to re-export. It has only one method, `usage()`. The
+entrypoint, `StorageMetadata`, for the reviewed private storage Worker to re-export. It exposes `usage()` for the immutable backup destination and `temporaryUsage()` for the optional, separate private temporary upload bucket. The
 management Gate must bind that entrypoint as `STORAGE_METADATA`, never bind
 the ciphertext read/write entrypoint to its metadata page. There is no public
 URL, no account-wide Cloudflare token, and the browser never receives object
@@ -11,7 +11,7 @@ The metadata entrypoint uses the deployment's dedicated private
 `METADATA_BUCKET` binding, targeting the approved immutable destination. This does not enable the legacy bounded ciphertext path or provision its `SNAPSHOT_BUCKET` binding. An operator must verify that the non-secret
 `METADATA_BUCKET_NAME` variable matches the actual R2 binding in the deployed
 version before connecting Gate. Use a dedicated bucket for one deployment;
-the aggregate covers the bucket, not a tenant-filtered shared bucket.
+the aggregate covers the bucket, not a tenant-filtered shared bucket. When temporary storage is used, configure the distinct `TEMPORARY_METADATA_BUCKET` binding and `TEMPORARY_METADATA_BUCKET_NAME` verified label. It is not a development environment; this is the temporary encrypted upload area.
 
 Illustrative deployment configuration (not an install command or a provisioned
 bucket):
@@ -25,7 +25,13 @@ preview_urls = false
 binding = "METADATA_BUCKET"
 bucket_name = "<owner-approved-private-bucket>"
 
+# Optional private temporary upload area (distinct from destination)
+[[r2_buckets]]
+binding = "TEMPORARY_METADATA_BUCKET"
+bucket_name = "<owner-approved-private-temporary-bucket>"
+
 [vars]
+TEMPORARY_METADATA_BUCKET_NAME = "<same-verified-temporary-bucket-name>"
 METADATA_BUCKET_NAME = "<same-verified-bucket-name>"
 ```
 
@@ -39,7 +45,7 @@ entrypoint = "StorageMetadata"
 ```
 
 The authenticated owner route `GET /v1/storage/status` exposes either
-unconfigured, unavailable, or validated bucket metadata. If the deployment
+unconfigured, unavailable, or validated bucket metadata. If the private RPC supports temporary usage, it includes a separate `temporary` status object using the same schema. Read and provider failures are independent; a duplicate destination label is rejected for the temporary role. If the deployment
 has a separate owner-ingress allowlist, add the exact GET route to that
 allowlist only (do not expose it on the device hostname). No new grants or
 uploads are made. Existing pairing, registry and sync flags are unchanged.

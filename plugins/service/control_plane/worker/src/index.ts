@@ -547,15 +547,25 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
     if (request.method === 'GET' && path === '/v1/storage/status') {
       assert(new URL(request.url).search === '', 400, 'invalid_storage_query')
       if (typeof env.STORAGE_METADATA?.usage !== 'function') return reply({status:'unconfigured'})
-      try {
-        const usage = await env.STORAGE_METADATA.usage()
-        if (!validStorageUsage(usage, now())) return reply({status:'unavailable'})
-        // Copy only the validated fields, never a provider response or keys.
-        const {bucketName, bytes, objects, complete, checkedAt} = usage
-        return reply({status:'configured', bucketName, bytes, objects, complete, checkedAt})
-      } catch {
-        return reply({status:'unavailable'})
+      const readUsage = async (read: () => Promise<unknown>, optional = false) => {
+        try {
+          const usage = await read()
+          if (optional && usage === null) return {status:'unconfigured' as const}
+          if (!validStorageUsage(usage, now())) return {status:'unavailable' as const}
+          // Copy only the validated fields, never a provider response or keys.
+          const {bucketName, bytes, objects, complete, checkedAt} = usage
+          return {status:'configured' as const, bucketName, bytes, objects, complete, checkedAt}
+        } catch {
+          return {status:'unavailable' as const}
+        }
       }
+      const primary = await readUsage(() => env.STORAGE_METADATA!.usage())
+      if (typeof env.STORAGE_METADATA.temporaryUsage !== 'function') return reply(primary)
+      const temporary = await readUsage(() => env.STORAGE_METADATA!.temporaryUsage!(), true)
+      if (primary.status === 'configured' && temporary.status === 'configured' && primary.bucketName === temporary.bucketName) {
+        return reply({...primary, temporary:{status:'unavailable'}})
+      }
+      return reply({...primary, temporary})
     }
 
     if (request.method === 'GET' && path === '/v1/nodes') {
