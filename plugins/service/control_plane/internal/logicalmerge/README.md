@@ -93,3 +93,18 @@ and bidirectional replay across database close/reopen. They also exercise
 rollback on a tampered blob, denial after authorization revocation,
 delete/edit conflicts, and poisoned forbidden config values. The fixture
 cipher is not the production PQ credential transfer protocol.
+
+### Common ciphertext / separate recipient envelopes
+
+`envelope.go` implements the narrow metadata content codec: a fresh AES-256
+GCM content key per logical revision and distinct X-Wing (ML-KEM-768/X25519)
+HPKE key envelopes for the exact approved recovery public fingerprints. The
+common ciphertext digest stays the same at both replicas; each envelope binds
+the full revision ID, workspace, recipient and grant epoch. The caller must
+sign and authorize the exact event, enforce membership/revocation and publish
+atomically. This is not a credential exporter or a live transport.
+
+The two-detached-replica test now uses these real hybrid envelopes with two
+independent recovery keys, signed synthetic events and actual Wick-shaped
+SQLite source projections. Wrong recipient, tamper and revoked grant fail;
+both detached ledgers converge without modifying either source.
