@@ -79,3 +79,32 @@ a Cloudflare provider-backed R2 test.
 actual TLS client proof, signed receipt verification and hybrid recipient
 open, durable outbox/inbox lost ACK and restart, detached replay, tamper and
 wrong receipt denial. No live DB writes.
+
+## Exact private join policy
+
+`LogicalPolicyRegistry` is a separate private SQLite authority, with named
+`LogicalPolicyManager`, `LogicalPolicyVerifier`, and `LogicalPolicyRevoker`
+capabilities. A manager grant is accepted only for a signed logical-merge
+claim with verified recovery-key possession, exact same-node baseline receipt
+and recovery fingerprint, two live enrolled device identities, and a separate
+trusted mapping authority's approval of explicitly enumerated stable records.
+An owner token, recovery key, or backup receipt alone never grants data access.
+The initial exact record set permits both directions (and local self receipts
+for causal replay) only for the two enrolled nodes, their pinned recovery
+public fingerprints and the grant epoch. Grant replay is exact and idempotent;
+conflicting grants, unmapped rows, wrong fingerprints, stale epochs and
+revocation fail closed. This first version supports epoch 1 only, not rotation
+or adding a third device to an existing causal history. New mappings or
+rotated keys need a reviewed reauthorization/bootstrap contract, not an
+unbounded wildcard. `LOGICAL_POLICY_REVOKER` is required by the private logical
+revocation coordinator: Gate cannot acknowledge revocation before both policy
+and delivery have been durably fenced.
+
+Bind the policy registry privately to `JOIN_POSSESSION`,
+`JOIN_BASELINE_EVIDENCE`, `SYNC_NODE_IDENTITY`, and the real owner-approved
+`LOGICAL_MAPPING_AUTHORITY`. The latter must independently authorize stable
+record IDs, owners, provider-specific field portability and both installations'
+local mapping; an arbitrary list supplied by a device is not authority. The
+policy/transport Workerd test uses actual separate SQLite DOs and the real
+receipt signer; owner/source/mapping identity and storage remain local isolated
+fixtures. No current live Gate or bucket configuration is changed.
