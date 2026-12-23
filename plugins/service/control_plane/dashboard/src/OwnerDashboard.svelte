@@ -5,6 +5,7 @@
     createOwnerInvitation, readOwnerPairingStatus, pairingLabel, LOGOUT_PATH,
   } from './owner-client.js';
   import { routeFromHash } from './owner-navigation.js';
+  import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.js';
   import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS } from './owner-view.js';
 
   let pairingSetup = $state(null);
@@ -28,7 +29,8 @@
     { id: 'audit', label: 'Audit', eyebrow: 'Evidence', icon: 'M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h4', title: 'Audit log', description: 'Confirmed registry events, separate from R2 usage and encryption status.' },
   ];
   let route = $state(typeof window === 'undefined' ? 'overview' : routeFromHash(window.location.hash));
-  let section = $derived(sections.find(item => item.id === route.split('/')[0]) ?? sections[0]);
+  const workerSection = { id: 'workers', eyebrow: 'Deployment guide', title: 'Cloudflare Workers', description: 'See the configured roles, what is still missing, and how to prepare a deployment.' };
+  let section = $derived(route === 'workers' ? workerSection : sections.find(item => item.id === route.split('/')[0]) ?? sections[0]);
   let pageHeading = $state();
   const themes = [
     ['neutral', 'Neutral'], ['midnight', 'Midnight'], ['paper', 'Warm Paper'],
@@ -79,6 +81,14 @@
   let online = $state(typeof navigator === 'undefined' ? true : navigator.onLine !== false);
   let summary = $derived(summarizeNodes(nodes, now));
   let workerRoles = $derived(infrastructure ? 1 + Number(infrastructure.commandSigner) + Number(infrastructure.kmsRevoker) : null);
+  let workerBrief = $derived(deploymentBrief(infrastructure));
+  let briefCopied = $state(false);
+  let briefCopyError = $state(false);
+  async function copyWorkerBrief() {
+    briefCopyError = false;
+    try { await navigator.clipboard.writeText(workerBrief); briefCopied = true; }
+    catch { briefCopied = false; briefCopyError = true; }
+  }
   let heartbeatRecent = $derived(summary.active - summary.never - summary.quiet);
   let stale = $derived(state === 'ready' && updatedAt !== null && now - updatedAt > STALE_AFTER_MS);
 
@@ -426,6 +436,8 @@
   <main id="main-owner" tabindex="-1">
     {#if route === 'devices/pair'}
       <a href="#devices" class="back-link">← All devices</a>
+    {:else if route === 'workers'}
+      <a href="#home" class="back-link">← Home</a>
     {:else if route !== 'overview'}
       <a href="#home" class="back-link mobile-home-link">← Home</a>
     {/if}
@@ -494,7 +506,7 @@
       {/if}
       <div class="home-summary" aria-label="Workspace summary">
         <a class="card home-metric" href="#devices"><span>Wick devices</span><strong>{summary.active} paired</strong><small>{heartbeatRecent} seen in the last day · {summary.never} awaiting heartbeat</small><span class="home-chevron" aria-hidden="true">›</span></a>
-        <button type="button" class="card home-metric" onclick={() => document.getElementById('gate-infrastructure-heading')?.scrollIntoView({block:'start',behavior:'smooth'})}><span>Cloudflare Workers</span><strong>{workerRoles === null ? 'Unknown' : workerRoles + ' / 3 roles'}</strong><small>Gate, private signer &amp; KMS</small><span class="home-chevron" aria-hidden="true">›</span></button>
+        <a class="card home-metric" href="#workers"><span>Cloudflare Workers</span><strong>{workerRoles === null ? 'Unknown' : workerRoles + ' of 3 configured'}</strong><small>View roles &amp; installation guide</small><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="card home-metric" href="#storage"><span>R2 Storage</span><strong>Not connected</strong><small>Storage destination not configured</small><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="card home-metric" href="#security"><span>Security</span><strong>Access verified</strong><small>{infrastructure?.kmsRevoker ? 'KMS binding configured' : 'Remote KMS not linked'}</small><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="card home-metric" href="#audit"><span>Audit log</span><strong>{events.length} events</strong><small>Recent registry activity</small><span class="home-chevron" aria-hidden="true">›</span></a>
@@ -513,20 +525,51 @@
               <div><dt>Workspace</dt><dd>{infrastructure.workspaceId}</dd></div>
               <div><dt>Registry</dt><dd>Durable Object · responding</dd></div>
             </dl>
-            <h3 class="connection-subheading">Worker roles and linked services</h3>
-            <div class="linked-services">
-              {#each [['Command signer',infrastructure.commandSigner],['KMS revoker',infrastructure.kmsRevoker],['Snapshot revoker',infrastructure.snapshotRevoker]] as [label,configured] (label)}
-                <div><span>{label}</span><span class="badge" class:positive={configured}>{configured ? 'Binding configured' : 'Not linked'}</span></div>
-              {/each}
-              <div><span>Delta sync requests</span><span class="badge" class:positive={infrastructure.syncRequests}>{infrastructure.syncRequests ? 'Enabled' : 'Disabled'}</span></div>
-            </div>
-            <p class="hint">R2 sync may require additional private storage/authority services; that rollout is not configured. Only this Gate's bindings are shown, not staging Workers or unrelated account services. A binding indicates configuration, not verified health.</p>
+            <p class="hint">The remaining private Workers are optional for pairing and necessary for their respective management features.</p>
+            <a class="link-button" href="#workers">View Worker roles and installation guide</a>
           </div>
         {:else if pairingSetup}
           <div class="card connection-summary"><p><strong>Device API:</strong> {pairingSetup.deviceOrigin}</p><p><strong>Workspace:</strong> {pairingSetup.workspaceId}</p><p class="hint">Worker topology is not advertised by this Gate version.</p></div>
         {:else}
           <p class="callout">Connection metadata is not available in this deployment.</p>
         {/if}
+      </section>
+    {/if}
+
+    {#if route === 'workers' && state === 'ready'}
+      <section class="card worker-overview" aria-labelledby="worker-summary-heading">
+        <div><p class="eyebrow">Full management deployment</p><h2 id="worker-summary-heading">{workerRoles === null ? 'Configuration unknown' : workerRoles + ' of 3 roles configured'}</h2><p>Pairing needs Gate only. The private signer and KMS are separate Workers for their own features. R2 sync requires additional reviewed storage and authority services.</p></div>
+        <span class="badge" class:positive={workerRoles === 3} class:caution={workerRoles !== 3}>{workerRoles === 3 ? 'All core roles linked' : 'Additional roles not linked'}</span>
+      </section>
+      <section class="section worker-role-list" aria-label="Worker role details">
+        {#each setupRoles as role (role.id)}
+          {@const configured = roleConfigured(role.id, infrastructure)}
+          <article class="card worker-role">
+            <div class="infrastructure-heading"><h2>{role.label}</h2><span class="badge" class:positive={configured === true} class:caution={configured === false}>{configured === true ? (role.id === 'gate' ? 'Registry responding' : 'Binding configured') : configured === false ? 'Not linked' : 'Unknown'}</span></div>
+            <p>{role.purpose}</p>
+            <dl class="infrastructure-details">
+              <div><dt>{role.id === 'gate' && infrastructure?.workerName ? 'Deployed name' : 'Default Worker name'}</dt><dd><code>{role.id === 'gate' ? infrastructure?.workerName ?? role.defaultName : role.defaultName}</code></dd></div>
+              <div><dt>Config</dt><dd><code>{sourceRoot}/{role.config}</code></dd></div>
+              <div><dt>Source</dt><dd><code>{sourceRoot}/{role.source}</code></dd></div>
+              <div><dt>Guide</dt><dd><code>{sourceRoot}/{role.docs}</code></dd></div>
+            </dl>
+            <p class="hint"><strong>Install:</strong> {role.install}</p>
+          </article>
+        {/each}
+      </section>
+      <section class="section card worker-guide" aria-labelledby="install-guide">
+        <h2 id="install-guide">Deployment guide</h2>
+        <p>Repository: <a href={sourceRepository} target="_blank" rel="noopener noreferrer">yogasw/wick</a></p>
+        <p>Read the repository setup and rollout docs first. For a <strong>new isolated deployment</strong>, prepare <code>deploy.env</code> from <code>deploy.env.example</code>, configure Access and the private signer secret, then validate:</p>
+        <pre class="install-code">cd {sourceRoot}{'\n'}./deploy.sh --dry-run</pre>
+        <p>The full <code>./deploy.sh</code> deploys KMS, signer, then Gate and its dashboard. If Gate already exists, do not run it blindly: inspect the deployed script names, existing registry and bindings, and prepare only missing roles. Review changes before applying them.</p>
+        <p class="hint">No automatic deployment, secret generation, remote commands, key unlock or R2 sync is performed from this page.</p>
+      </section>
+      <section class="section card worker-guide" aria-labelledby="agent-brief-heading">
+        <div class="infrastructure-heading"><h2 id="agent-brief-heading">Hand off to an agent</h2><button type="button" class="primary" onclick={copyWorkerBrief}>{briefCopied ? 'Copied' : 'Copy agent brief'}</button></div>
+        <p>A ready-to-share installation checklist with the repository paths and current binding status. It includes no keys or tokens.</p>
+        <details><summary>Preview agent instructions</summary><pre class="install-code agent-brief">{workerBrief}</pre></details>
+        {#if briefCopyError}<p class="callout warning" role="status">Clipboard unavailable. Open the preview and copy the text manually.</p>{/if}
       </section>
     {/if}
 
@@ -682,7 +725,7 @@
     <div class="dock-bar">
       <nav class="gate-dock" aria-label="Workspace">
         {#each sections as item (item.id)}
-          <a href={hashFor(item.id)} aria-current={section.id === item.id ? 'page' : undefined}>
+          <a href={hashFor(item.id)} aria-current={section.id === item.id || route === 'workers' && item.id === 'overview' ? 'page' : undefined}>
             {@render sectionIcon(item.icon)}<span>{item.label}</span>
           </a>
         {/each}

@@ -202,3 +202,13 @@ main { max-width:760px; min-width:0; margin:auto; padding:30px 20px calc(105px +
 .home-metric strong { font-size:1.1rem; }
 .home-metric small { font-size:.82rem; line-height:1.4; }
 .home-chevron { position:absolute; right:10px; top:50%; transform:translateY(-50%); color:var(--accent); font-size:1.4rem; }
+
+.worker-overview { display:flex; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+.worker-role-list { display:grid; gap:12px; }
+.worker-role, .worker-guide { display:grid; gap:12px; }
+.worker-role h2, .worker-guide h2, .worker-overview h2 { margin:0; font-size:1.1rem; }
+.worker-role p, .worker-guide p { margin:0; }
+.worker-role code, .worker-guide code { overflow-wrap:anywhere; }
+.install-code { margin:0; padding:12px; background:var(--tint); border-radius:8px; overflow-wrap:anywhere; white-space:pre-wrap; user-select:text; }
+.agent-brief { max-height:22rem; overflow:auto; }
+.worker-guide details summary { cursor:pointer; color:var(--accent); margin-bottom:8px; }

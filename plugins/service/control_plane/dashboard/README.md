@@ -21,6 +21,7 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
   and the authenticated owner can create a pairing code when the build sets
   `VITE_GATE_DEVICE_ENROLLMENT=true`. Set it only when the deployed machine
   ingress supports enrollment and heartbeats and the Wick client is available.
+- **Workers** is a secondary page linked from the Home card, with the current deployment roles, repository source paths, safe install guidance, and a copyable agent brief. The bottom dock remains five workspace tabs.
 - **Devices** contains the registry and its separate pairing flow.
 - **R2 Storage** shows that no live destination is connected. It does not
   render preset buckets, static usage figures or sample objects.

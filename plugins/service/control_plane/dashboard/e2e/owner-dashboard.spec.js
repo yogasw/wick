@@ -230,3 +230,23 @@ test('Home summarizes actual Gate worker roles and links to detail pages', async
   await expect(page.getByRole('heading',{name:'Devices',exact:true})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Gate connection',exact:true})).toHaveCount(0);
 });
+
+test('Workers card opens a dedicated guide with live status and copyable agent checklist',async({page})=>{
+  const setup={deviceOrigin:'https://devices.example.test',workspaceId:'real-workspace'};
+  const infrastructure={workerName:'real-gate-worker',dashboardOrigin:'https://gate.example.test',deviceOrigin:setup.deviceOrigin,workspaceId:setup.workspaceId,registry:'responding',commandSigner:false,kmsRevoker:false,snapshotRevoker:false,syncRequests:false};
+  await page.route('**/v1/nodes',route=>route.fulfill({json:{nodes:[node],pairingSetup:setup,infrastructure}}));
+  await page.route('**/v1/audit',route=>route.fulfill({json:{events:[]}}));
+  await page.goto('/#home');
+  await page.getByRole('link',{name:/Cloudflare Workers/}).click();
+  await expect(page).toHaveURL(/#workers$/);
+  await expect(page.getByRole('heading',{name:'Cloudflare Workers',exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Private command signer',exact:true})).toBeVisible();
+  await expect(page.getByText('Not linked',{exact:true})).toHaveCount(2);
+  await expect(page.getByText('real-gate-worker',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Copy agent brief'})).toBeVisible();
+  await page.getByText('Preview agent instructions',{exact:true}).click();
+  await expect(page.locator('.agent-brief')).toContainText('Private command signer: Not linked');
+  await expect(page.getByRole('navigation',{name:'Workspace'}).getByRole('link')).toHaveCount(5);
+  await page.getByRole('link',{name:'← Home'}).click();
+  await expect(page.getByRole('heading',{name:'Wick Gate',exact:true})).toBeVisible();
+});
