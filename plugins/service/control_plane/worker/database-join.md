@@ -106,3 +106,13 @@ and named RPC tests use isolated authorization fixtures; Go TLS tests use real
 X-Wing challenge/response with separate device signing and recovery keys.
 
 Revocation now durably records required `join` and `logical` fences whenever their graph or bindings are configured. Later disabling flags cannot clear outstanding revocations. Gate reports propagation complete only after every required private service acknowledges the exact workspace and node.
+
+`JoinBaselineEvidence` is now a private metadata-only capability on the
+existing chunk authority. It returns the exact committed same-node source
+baseline's manifest/receipt digest, generation, epoch and recovery
+fingerprint only for the approved production graph and exact dataset. It
+rechecks live node, owner rule, pinned envelope and unchanged current head
+before responding. It does not read R2 bytes, renew a receipt or grant
+recovery access. The trusted source-custody service must combine this evidence
+with independently verified local custody and owner-approved join scope; a
+backup receipt by itself does not prove the source can decrypt or share it.

@@ -425,6 +425,20 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     }
     return false;
   }
+  // Private metadata-only evidence for a reviewed join custody verifier.
+  // Exact current committed SAME-NODE baseline, no object reads, grants,
+  // recovery key or receipt renewal. A retained historical receipt may be
+  // expired for transport, but its exact signed identity remains evidence.
+  async function joinSourceEvidence(workspace:string,sourceNode:string,dataset:string,expectedGraph:string){
+    if(!graphId||expectedGraph!==graphId||![workspace,sourceNode,dataset].every(v=>typeof v==='string'&&id.test(v)))throw deny();
+    const scope={workspace,dataset,sender:sourceNode,receiver:sourceNode};const k="chunk:verified-head:"+JSON.stringify([workspace,dataset,sourceNode,sourceNode]);const head=store.get<VerifiedHead>(k);
+    if(!head||head.graphId!==graphId||!hash.test(head.digest))throw deny();
+    const prior=row(head.digest),m=prior.manifest;if(!Object.entries(scope).every(([field,value])=>m[field as keyof Manifest]===value))throw deny();
+    const receipt=requireCommitted(store,prior,head.digest,false);await checkLive(m);const envelope=await pinnedEnvelope(prior);
+    const receiptDigest=await sha(JSON.stringify(receipt));
+    const current=store.get<VerifiedHead>(k),latest=row(head.digest);if(current?.digest!==head.digest||current.graphId!==graphId||!sameEnvelope(prior.envelope,latest.envelope)||JSON.stringify(requireCommitted(store,latest,head.digest,false))!==JSON.stringify(receipt))throw deny();
+    return {workspace,sourceNode,dataset,graphId,manifestDigest:head.digest,receiptDigest,generation:m.generation,keyEpoch:m.keyEpoch,recoveryFingerprint:envelope.recoveryFingerprint,policyEpoch:latest.epoch};
+  }
   // Owner-only, read-only inspection through the named authority status
   // binding. Progress is durable protocol evidence, not bucket inventory.
   // Existing rows without timestamps remain readable after a rolling update.
@@ -455,6 +469,6 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       return results;
     });
   }
-  return {setRule,initialApproved,begin,status,operation,ensure,ensureRange,authorizeLease,commit,receipt,renewReceipt,readChunk,verifyPolicy,eligible,hasVerifiedBaseline,backupProgress};
+  return {setRule,initialApproved,begin,status,operation,ensure,ensureRange,authorizeLease,commit,receipt,renewReceipt,readChunk,verifyPolicy,eligible,hasVerifiedBaseline,joinSourceEvidence,backupProgress};
 }
 
