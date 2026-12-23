@@ -1,0 +1,81 @@
+# Private logical delivery and native durable runner
+
+This transport is distinct from physical SQLite backup. It carries explicitly
+classified logical revisions with immutable common encrypted content and a
+private X-Wing envelope for each authorized recipient. Neither Kilo nor Termux
+copies another installation's database, paths, ACLs or local keys.
+
+## Runtime entry points
+
+- Gate machine origin only: `POST /v1/logical-sync/publish`, `pull`, `download`.
+  The independent `GATE_LOGICAL_SYNC_INGRESS_ENABLED` flag defaults off. Exact
+  proof-v1 request bodies/intent and durable sequence are verified by the
+  existing private enrolled identity service. Owner browser origin denied;
+  the same machine admission limiter is enforced, no throughput bypass.
+- `LogicalDelivery` / `LogicalSyncRegistry` private named Worker/SQLite DO:
+  exact revision/digest validation, per-actor revision sequence and verified
+  ancestry, immutable reservation, current policy for every recipient,
+  per-recipient cursor and signed receipt committed together. Other recipients'
+  recovery fingerprints/envelope details are not returned in a pull. A retry
+  after an ambiguous storage/receipt outcome keeps identical ciphertext and
+  receipt. Concurrent unrelated publishers can receive a CAS retry. No delete
+  of retained history or silent full snapshot fallback.
+- `PrivateLogicalStorage`: private `LOGICAL_IMMUTABLE` R2 binding with scoped
+  leases, conditional create + exact readback, only `logical/v1/<graph>/<revision>`
+  prefix and recipient envelope keys. It has no listing, deletion or broad grant
+  API. Use the reviewed existing private backup destination rather than public
+  access or a new bucket. Do not bind R2 to internet-facing Gate.
+- `LogicalReceiptSigner`: private dedicated P-256 key; only canonical bounded
+  delivery receipts are signed. The key must be distinct from the backup and
+  command signer keys; the recipient verifies the pinned public key.
+- `LogicalRevoker`: trusted private revocation fanout only; permanent local
+  fence before an owner/device revocation is acknowledged. No public RPC.
+
+The native `Session` uses the same proof sequence as pairing/heartbeat, pins
+HTTPS origin, refuses redirects, verifies each sender/receiver receipt against
+an independently provisioned public pin and exact graph and scope; the runner
+uses durable SQLite outbox/inbox with exact ciphertext, and advances the
+recipient cursor only after detached logical ledger application. A loss between
+apply and cursor commit replays idempotently. A 429 returns a bounded delay;
+run again later, do not reuse proof sequences or spin. A missing ancestor,
+revoked or unavailable historical grant, or cap overflow fails closed and
+requires independently reviewed reconciliation. New recipients must bootstrap
+or receive an authorized historical rewrap before incremental descendants.
+
+## Deployment gates, currently disabled
+
+Deploy only after the production private owner-policy resolver can authenticate
+signed join decisions, verify recovery-key possession, exact stable record
+mapping and portable dataset fields, protect device-local identity and
+settings, and authorize both active source and exact recipient on each request.
+Bind `SYNC_NODE_IDENTITY`, `LOGICAL_POLICY`, `LOGICAL_STORAGE`, `LOGICAL_SIGNER`
+privately to authority. Storage gets `LOGICAL_IMMUTABLE` +
+`LOGICAL_LEASE_VERIFIER`, signer gets its own `LOGICAL_RECEIPT_SIGNING_JWK` only.
+The reviewed graph ID must be unique; authority requires `LOGICAL_SYNC_MODE=reviewed`
+and a separate SQLite DO namespace. Owner revocation fanout must fence logical
+registry; do not turn on its machine flag merely because bindings exist.
+Add only exact `/v1/logical-sync/{publish,pull,download}` POST paths to the
+existing device-origin WAF, never to the owner dashboard origin.
+
+The current native loop targets a **detached** ledger; real Wick core import
+through authorized connector/config APIs, stable-ID mapping and source-write
+capture, per-provider credential portability/reauthentication and OAuth refresh
+fencing, and Termux platform integration remain required. The existing Gate
+join option stays unavailable until the full graph, actual provider R2 tests
+and dual-device recovery are verified. No real bucket or device was used by
+these tests.
+
+## Local tests
+
+`node --test sync/logical-sync.test.ts`: durable coordinator, synthetic
+conditional storage, two-way delivery, lost ACK, cursor, conflicts, tombstone,
+exact origin, rate limit, wrong proof/digest/parent and revocation.
+
+`WORKERD_BIN=... node sync/logical-runtime-smoke.ts`: real Workerd SQLite DO,
+private named RPC and P-256 signer using isolated storage fixture. This is not
+a Cloudflare provider-backed R2 test.
+
+`go test ./service/control_plane/internal/nodeclient ./service/control_plane/internal/logicalmerge`:
+actual TLS client proof, signed receipt verification and hybrid recipient
+open, durable outbox/inbox lost ACK and restart, detached replay, tamper and
+wrong receipt denial. No live DB writes.

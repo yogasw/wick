@@ -4,11 +4,14 @@ import {
 import { GATE_MACHINE_PREFIX } from './device-proof.ts'
 import type { WorkerEnv } from './types.ts'
 import { privateChunkHTTP } from '../../sync/chunk-private-http.ts'
+import { privateLogicalHTTP } from '../../sync/logical-private-http.ts'
 import { privateKeyEnvelopeHTTP } from '../../sync/key-envelope-private-http.ts'
 import {unbase64,requireEmptyBody} from '../../sync/private-device-http.ts'
 
 export const CHUNK_MACHINE_PATH = '/v1/chunks'
 export const KEY_ENVELOPE_MACHINE_PATH = '/v1/key-envelopes'
+export const LOGICAL_MACHINE_PATH = '/v1/logical-sync'
+const logicalPath=(path:string)=>path===LOGICAL_MACHINE_PATH||path.startsWith(LOGICAL_MACHINE_PATH+'/')
 const chunkPost = new Set(['receipt','begin','status','promote','verify','commit','renew_receipt','read_chunk','verify_policy'])
 function isChunkPath(path:string):boolean {
   return path === CHUNK_MACHINE_PATH || path.startsWith(CHUNK_MACHINE_PATH + '/')
@@ -114,6 +117,14 @@ export async function keyEnvelopeMachineFetch(request:Request,env:WorkerEnv):Pro
   catch{return error('machine_unavailable',503)}
 }
 
+export async function logicalMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
+ const origin=gateMachineOrigin(env),action=new URL(request.url).pathname.slice(LOGICAL_MACHINE_PATH.length+1);
+ if(!origin||request.method!=="POST"||!['publish','pull','download'].includes(action)||request.url!==origin+LOGICAL_MACHINE_PATH+"/"+action||env.GATE_LOGICAL_SYNC_INGRESS_ENABLED!=="true")return error("not_found",404);
+ if(!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=="true"||!env.WORKSPACE_ID||!env.LOGICAL_DELIVERY||!["publish","pull","download"].every(k=>typeof (env.LOGICAL_DELIVERY as any)[k]==="function"))return error("machine_unavailable",503);
+ const denied=await backupMachineAdmission(request,env);if(denied)return denied;
+ try{return await privateLogicalHTTP(origin+LOGICAL_MACHINE_PATH,env.LOGICAL_DELIVERY,env.WORKSPACE_ID)(request)}catch{return error("machine_unavailable",503)}
+}
+
 async function backupSetupMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
  const origin=gateMachineOrigin(env);
  if(!origin||request.method!=="POST"||request.url!==origin+"/v1/backup-setup/read"||env.GATE_OWNER_POLICY_STEPUP_ENABLED!=="true"||!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=="true"||typeof env.BASELINE_POLICY_DELIVERY?.read!=="function")return error("not_found",404);
@@ -130,6 +141,7 @@ async function backupSetupMachineFetch(request:Request,env:WorkerEnv):Promise<Re
 }
 export async function machineFetch(request: Request, env: WorkerEnv): Promise<Response> {
   if(new URL(request.url).pathname==="/v1/backup-setup/read")return backupSetupMachineFetch(request,env);
+  if(logicalPath(new URL(request.url).pathname))return logicalMachineFetch(request,env);
   if (isChunkPath(new URL(request.url).pathname)) return chunkMachineFetch(request,env)
   if (isKeyEnvelopePath(new URL(request.url).pathname)) return keyEnvelopeMachineFetch(request,env)
   const route = gateMachineRequest(request, env)
@@ -166,7 +178,7 @@ export function withMachineIngress(ownerIngress: OwnerIngress) {
     fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Response | Promise<Response> {
       const origin = new URL(request.url).origin
       if (origin === gateMachineOrigin(env)) return machineFetch(request, env)
-      if (isChunkPath(new URL(request.url).pathname)||isKeyEnvelopePath(new URL(request.url).pathname)||new URL(request.url).pathname==="/v1/backup-setup/read") return error('not_found', 404)
+      if (logicalPath(new URL(request.url).pathname)||isChunkPath(new URL(request.url).pathname)||isKeyEnvelopePath(new URL(request.url).pathname)||new URL(request.url).pathname==="/v1/backup-setup/read") return error('not_found', 404)
       if (origin === gateSiteOrigin(env.DASHBOARD_ORIGIN)) return ownerIngress.fetch(request, env, ctx)
       return error('not_found', 404)
     },

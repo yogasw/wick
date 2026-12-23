@@ -1,0 +1,12 @@
+// Private receipt signer; never bind to browser, device or storage. Dedicated
+// P-256 key distinct from snapshot signer/owner key. Receipt has no plaintext.
+import {WorkerEntrypoint} from 'cloudflare:workers';
+const prefix='wick/logical-delivery-receipt/v1\0',enc=new TextEncoder();
+const hash=/^[a-f0-9]{64}$/u,id=/^[A-Za-z0-9._-]{1,128}$/u;
+function validate(body:string){if(typeof body!=='string'||body.length>4096)throw Error('logical_receipt_refused');const a=JSON.parse(body);if(!Array.isArray(a)||a.length!==14||JSON.stringify(a)!==body||a[0]!=='wick-logical-delivery-v1'||![a[1],a[2],a[3],a[7]].every(x=>typeof x==='string'&&hash.test(x))||![a[4],a[5],a[6]].every(x=>typeof x==='string'&&id.test(x))||!Number.isSafeInteger(a[8])||a[8]<1||!Number.isSafeInteger(a[11])||!Number.isSafeInteger(a[12])||!Number.isSafeInteger(a[13])||a[13]<1||a[13]>4096||a[11]<0||a[11]>8192||a[12]<0||a[12]>4096||((a[11]===0&&a[12]===0)?(a[9]!==''||a[10]!==''):(a[11]===0||a[12]===0||typeof a[9]!=='string'||!hash.test(a[9])||typeof a[10]!=='string'||!hash.test(a[10]))))throw Error('logical_receipt_refused');}
+interface Env {LOGICAL_RECEIPT_SIGNING_JWK?:string}
+export class LogicalReceiptSigner extends WorkerEntrypoint<Env>{
+ #jwk(){if(!this.env.LOGICAL_RECEIPT_SIGNING_JWK)throw Error('logical_receipt_unconfigured');const jwk=JSON.parse(this.env.LOGICAL_RECEIPT_SIGNING_JWK) as JsonWebKey;if(jwk.kty!=='EC'||jwk.crv!=='P-256'||!jwk.d||!jwk.x||!jwk.y)throw Error('logical_receipt_unconfigured');return jwk;}
+ async sign(body:string){validate(body);const key=await crypto.subtle.importKey('jwk',this.#jwk(),{name:'ECDSA',namedCurve:'P-256'},false,['sign']);const b=new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},key,enc.encode(prefix+body)));if(b.length!==64)throw Error('logical_receipt_refused');return btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
+ async verify(body:string,signature:string){validate(body);if(typeof signature!=='string'||!(/^[A-Za-z0-9_-]{86}$/u.test(signature)))return false;const {kty,crv,x,y}=this.#jwk();const key=await crypto.subtle.importKey('jwk',{kty,crv,x,y},{name:'ECDSA',namedCurve:'P-256'},false,['verify']);const raw=Uint8Array.from(atob(signature.replace(/-/g,'+').replace(/_/g,'/')+'=='),c=>c.charCodeAt(0));return raw.length===64&&await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,raw,enc.encode(prefix+body));}
+}

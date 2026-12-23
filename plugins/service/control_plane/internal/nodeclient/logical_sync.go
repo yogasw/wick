@@ -1,0 +1,214 @@
+package nodeclient
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/logicalmerge"
+	"io"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+var errLogicalSync = errors.New("logical sync unavailable or not authorized")
+
+const logicalMaxReply = 128 << 10
+
+// LogicalRateLimit carries a bounded retry delay; callers persist the outbox
+// and wait rather than reusing a proof or polling in a busy loop.
+type LogicalRateLimit struct{ RetryAfter time.Duration }
+
+func (e *LogicalRateLimit) Error() string { return "logical sync rate limited" }
+
+type logicalIntent struct {
+	Action    string `json:"action"`
+	Workspace string `json:"workspace"`
+	ActorNode string `json:"actor_node"`
+	Reference string `json:"reference"`
+}
+
+// LogicalPublishReceipt is only the server response to the authenticated
+// publication. Sender and each recipient verify pinned receipts before accepting.
+type LogicalPublishReceipt = logicalmerge.LogicalPublicationReceipt
+type LogicalRecipientPolicy func(context.Context, logicalmerge.LogicalDelivery) (logicalmerge.Recipient, error)
+
+func logicalHash(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+
+// PublishLogical sends exact persisted outbound ciphertext; the caller must
+// retain the outbox on ambiguous errors and re-use identical bytes later.
+func (s *Session) PublishLogical(ctx context.Context, p logicalmerge.OutgoingLogical, graph string, pin *ecdsa.PublicKey) ([]LogicalPublishReceipt, error) {
+	if s == nil || s.client == nil || pin == nil {
+		return nil, errLogicalSync
+	}
+	manifest, err := logicalmerge.ValidateOutgoingLogical(p, graph, s.client.workspace, s.nodeID)
+	if err != nil {
+		return nil, errLogicalSync
+	}
+	if len(p.Manifest) < 1 || len(p.Manifest) > 32768 || len(p.Content) > 8192 || len(p.Envelopes) < 1 || len(p.Envelopes) > 32 {
+		return nil, errLogicalSync
+	}
+	envelopes := make([]string, len(p.Envelopes))
+	for i, e := range p.Envelopes {
+		if len(e) > 4096 {
+			return nil, errLogicalSync
+		}
+		envelopes[i] = base64.RawURLEncoding.EncodeToString(e)
+	}
+	request, err := json.Marshal(struct {
+		Manifest  string   `json:"manifest"`
+		Content   string   `json:"content"`
+		Envelopes []string `json:"envelopes"`
+	}{p.Manifest, base64.RawURLEncoding.EncodeToString(p.Content), envelopes})
+	if err != nil || len(request) > 256<<10 {
+		return nil, errLogicalSync
+	}
+	defer clear(request)
+	var reply struct {
+		Receipts []LogicalPublishReceipt `json:"receipts"`
+	}
+	if err = s.logicalCall(ctx, "publish", logicalHash(p.Manifest), request, &reply); err != nil {
+		return nil, err
+	}
+	if len(reply.Receipts) != len(envelopes) {
+		return nil, errLogicalSync
+	}
+	for n, r := range reply.Receipts {
+		rec := manifest.Recipients[n]
+		if r.Node != rec.Node {
+			return nil, errLogicalSync
+		}
+		d := logicalmerge.LogicalDelivery{Cursor: r.Cursor, GraphID: graph, Revision: manifest.Revision, RevisionID: manifest.RevisionID, ManifestSHA256: logicalHash(p.Manifest), CipherBytes: manifest.CipherBytes, Recipient: rec, Receipt: r.Receipt}
+		grant := logicalmerge.Recipient{Node: rec.Node, RecoveryFingerprint: rec.RecoveryFingerprint, GrantEpoch: rec.GrantEpoch}
+		if logicalmerge.VerifyLogicalDelivery(d, graph, s.client.workspace, grant, pin) != nil {
+			return nil, errLogicalSync
+		}
+	}
+	return reply.Receipts, nil
+}
+
+// PullLogical verifies the next exact cursor receipt under the configured
+// authority pin before returning. The caller's grant resolver is mandatory.
+// Empty inbox is not a durable checkpoint; commit only after detached replay.
+func (s *Session) PullLogical(ctx context.Context, after uint64, graph string, pin *ecdsa.PublicKey, policy LogicalRecipientPolicy) (*logicalmerge.LogicalDelivery, error) {
+	if after > 4096 || policy == nil || s == nil {
+		return nil, errLogicalSync
+	}
+	var reply struct {
+		Delivery *logicalmerge.LogicalDelivery `json:"delivery"`
+	}
+	if err := s.logicalCall(ctx, "pull", strconv.FormatUint(after, 10), nil, &reply); err != nil {
+		return nil, err
+	}
+	if reply.Delivery == nil {
+		return nil, nil
+	}
+	d := *reply.Delivery
+	if d.Cursor != after+1 || d.Recipient.Node != s.nodeID {
+		return nil, errLogicalSync
+	}
+	grant, err := policy(ctx, d)
+	if err != nil || grant.Node != s.nodeID || logicalmerge.VerifyLogicalDelivery(d, graph, s.client.workspace, grant, pin) != nil {
+		return nil, errLogicalSync
+	}
+	return &d, nil
+}
+func (s *Session) DownloadLogical(ctx context.Context, d logicalmerge.LogicalDelivery, graph string, pin *ecdsa.PublicKey, policy LogicalRecipientPolicy) ([]byte, []byte, error) {
+	if policy == nil || s == nil || s.client == nil || d.Recipient.Node != s.nodeID {
+		return nil, nil, errLogicalSync
+	}
+	grant, err := policy(ctx, d)
+	if err != nil || grant.Node != s.nodeID || logicalmerge.VerifyLogicalDelivery(d, graph, s.client.workspace, grant, pin) != nil {
+		return nil, nil, errLogicalSync
+	}
+	var reply struct {
+		Content  string `json:"content"`
+		Envelope string `json:"envelope"`
+	}
+	if err = s.logicalCall(ctx, "download", strconv.FormatUint(d.Cursor, 10), nil, &reply); err != nil {
+		return nil, nil, err
+	}
+	c, err := base64.RawURLEncoding.Strict().DecodeString(reply.Content)
+	if err != nil || base64.RawURLEncoding.EncodeToString(c) != reply.Content {
+		return nil, nil, errLogicalSync
+	}
+	w, err := base64.RawURLEncoding.Strict().DecodeString(reply.Envelope)
+	if err != nil || base64.RawURLEncoding.EncodeToString(w) != reply.Envelope || logicalmerge.VerifyLogicalDownload(d, c, w) != nil {
+		return nil, nil, errLogicalSync
+	}
+	again, err := policy(ctx, d)
+	if err != nil || again != grant {
+		return nil, nil, errLogicalSync
+	}
+	return c, w, nil
+}
+func (s *Session) logicalCall(ctx context.Context, action, reference string, body []byte, out any) error {
+	if s == nil || s.client == nil || s.client.device == nil || s.client.device.fingerprint != s.fingerprint || !validToken(s.token) || out == nil {
+		return errLogicalSync
+	}
+	i := logicalIntent{"logical_" + action, s.client.workspace, s.nodeID, reference}
+	raw, err := json.Marshal(i)
+	if err != nil {
+		return errLogicalSync
+	}
+	ctx, cancel := context.WithTimeout(ctx, requestLimit)
+	defer cancel()
+	return s.withNodeSequence(ctx, func(sequence uint64) error {
+		input := deviceProofInput(s.client.workspace, s.nodeID, syncProofPath, s.token, sequence, raw)
+		proof, err := s.client.device.signDeviceInput(input)
+		clear(input)
+		if err != nil {
+			return errLogicalSync
+		}
+		a, err := json.Marshal(SyncAuthorization{s.nodeID, s.token, sequence, proof})
+		if err != nil {
+			return errLogicalSync
+		}
+		defer clear(a)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.client.origin+"/v1/logical-sync/"+action, bytes.NewReader(body))
+		if err != nil {
+			return errLogicalSync
+		}
+		req.Header.Set("Accept-Encoding", "identity")
+		req.Header.Set("Wick-Logical-Intent", base64.RawURLEncoding.EncodeToString(raw))
+		req.Header.Set("Wick-Logical-Credential", base64.RawURLEncoding.EncodeToString(a))
+		if len(body) > 0 {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		r, err := s.client.http.Do(req)
+		if err != nil {
+			return errLogicalSync
+		}
+		defer r.Body.Close()
+		if r.StatusCode == http.StatusTooManyRequests {
+			seconds, err := strconv.Atoi(r.Header.Get("Retry-After"))
+			if err != nil || seconds < 1 || seconds > 3600 {
+				seconds = 60
+			}
+			return &LogicalRateLimit{RetryAfter: time.Duration(seconds) * time.Second}
+		}
+		if r.StatusCode != http.StatusOK || r.Header.Get("Content-Type") != "application/json" {
+			return errLogicalSync
+		}
+		b, err := io.ReadAll(io.LimitReader(r.Body, logicalMaxReply+1))
+		if err != nil || len(b) > logicalMaxReply {
+			return errLogicalSync
+		}
+		defer clear(b)
+		dec := json.NewDecoder(bytes.NewReader(b))
+		dec.DisallowUnknownFields()
+		if dec.Decode(out) != nil {
+			return errLogicalSync
+		}
+		var extra any
+		if dec.Decode(&extra) != io.EOF {
+			return errLogicalSync
+		}
+		return nil
+	})
+}

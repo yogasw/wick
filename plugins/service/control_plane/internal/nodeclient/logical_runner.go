@@ -1,0 +1,124 @@
+package nodeclient
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/hpke"
+	"errors"
+	"sync"
+
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/logicalmerge"
+)
+
+// LogicalRunner is a native bounded delivery/replay loop. It consumes a
+// previously authorized stable-record outbox and applies only to an independent
+// detached ledger; it must never be pointed at the live Wick DB. A real core
+// adapter must commit reviewed changes through core services under its own
+// authorization and conflict policy. No background loop is enabled here.
+type LogicalRunner struct {
+	Session           *Session
+	Journal           *logicalmerge.LogicalJournal
+	Ledger            *logicalmerge.DetachedLedger
+	Graph             string
+	AuthorityPin      *ecdsa.PublicKey
+	Policy            LogicalRecipientPolicy
+	Recovery          hpke.PrivateKey
+	AuthorizeEnvelope logicalmerge.AuthorizeEnvelope
+	mu                sync.Mutex
+}
+type LogicalTick struct {
+	Published bool
+	Received  bool
+	Cursor    uint64
+	Heads     []logicalmerge.StagedHead
+}
+
+func (r *LogicalRunner) Tick(ctx context.Context) (LogicalTick, error) {
+	if r == nil || r.Session == nil || r.Session.client == nil || r.Journal == nil || r.Ledger == nil || r.AuthorityPin == nil || r.Policy == nil || r.Recovery == nil || r.AuthorizeEnvelope == nil {
+		return LogicalTick{}, errLogicalSync
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var result LogicalTick
+	pending, err := r.Journal.Pending(ctx)
+	if err != nil {
+		return result, err
+	}
+	if pending != nil {
+		receipts, err := r.Session.PublishLogical(ctx, pending.Data, r.Graph, r.AuthorityPin)
+		if err != nil {
+			return result, err
+		}
+		if err = r.Journal.Acknowledge(ctx, *pending, receipts, r.AuthorityPin); err != nil {
+			return result, err
+		}
+		result.Published = true
+	}
+	cursor, err := r.Journal.Cursor(ctx)
+	if err != nil {
+		return result, err
+	}
+	result.Cursor = cursor
+	d, err := r.Session.PullLogical(ctx, cursor, r.Graph, r.AuthorityPin, r.Policy)
+	if err != nil || d == nil {
+		return result, err
+	}
+	grant, err := r.Policy(ctx, *d)
+	if err != nil {
+		return result, err
+	}
+	content, wrapped, err := r.Session.DownloadLogical(ctx, *d, r.Graph, r.AuthorityPin, r.Policy)
+	if err != nil {
+		return result, err
+	}
+	if err = r.Journal.StageReceived(ctx, *d, grant, r.AuthorityPin, content, wrapped); err != nil {
+		return result, err
+	}
+	// Reconstruct exact prior receipts from the journal, independently authorize
+	// each record and open only under the local recipient recovery private key.
+	// Network calls must not be made from the detached ledger's SQL transaction;
+	// policy adapters used here are local current grant lookups.
+	load := func(e logicalmerge.Event) (logicalmerge.InboxArtifact, logicalmerge.Recipient, error) {
+		a, err := r.Journal.Inbox(ctx, e.ID)
+		if err != nil {
+			return a, logicalmerge.Recipient{}, err
+		}
+		g, err := r.Policy(ctx, a.Delivery)
+		if err != nil || logicalmerge.VerifyLogicalDelivery(a.Delivery, r.Graph, r.Session.client.workspace, g, r.AuthorityPin) != nil || a.Delivery.RevisionID != e.ID {
+			return a, g, errLogicalSync
+		}
+		if err = r.AuthorizeEnvelope(ctx, e, g); err != nil {
+			return a, g, err
+		}
+		return a, g, nil
+	}
+	verify := func(e logicalmerge.Event) bool { _, _, err := load(e); return err == nil }
+	resolve := func(c context.Context, e logicalmerge.Event) (logicalmerge.ResolvedMetadata, error) {
+		a, g, err := load(e)
+		if err != nil {
+			return logicalmerge.ResolvedMetadata{}, err
+		}
+		m, err := logicalmerge.OpenMetadataRevision(c, e, a.Content, logicalmerge.RecipientEnvelope{Grant: g, Wrapped: a.Envelope}, g, r.Recovery, r.AuthorizeEnvelope)
+		if err != nil {
+			return logicalmerge.ResolvedMetadata{}, err
+		}
+		return logicalmerge.ResolvedMetadata{Ciphertext: a.Content, Metadata: m}, nil
+	}
+	event := logicalmerge.Event{ID: d.RevisionID, Revision: d.Revision}
+	heads, err := r.Ledger.Apply(ctx, []logicalmerge.Event{event}, verify, resolve)
+	if err != nil {
+		return result, err
+	}
+	if err = r.Journal.Advance(ctx, cursor, *d, grant, r.AuthorityPin, func(_ context.Context, e logicalmerge.Event) error {
+		if e.ID != event.ID {
+			return errors.New("wrong logical replay")
+		}
+		return nil
+	}); err != nil {
+		return result, err
+	}
+	result.Received = true
+	result.Cursor = d.Cursor
+	result.Heads = heads
+	return result, nil
+}

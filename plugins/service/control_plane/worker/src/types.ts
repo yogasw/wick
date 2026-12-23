@@ -1,3 +1,4 @@
+import type {LogicalDeliveryRPC} from "../../sync/logical-private-http.ts"
 import type {DatabaseJoinAuthority,DatabaseJoinDecision} from "./database-join.ts"
 import type {KeyEnvelopePublisherRPC,KeyEnvelopeRecipientRPC} from "../../sync/key-envelope-private-http.ts"
 import type {ChunkCoordinatorRPC,ChunkRecipientRPC} from "../../sync/chunk-private-http.ts"
@@ -142,6 +143,8 @@ export interface WorkerEnv {
   GATE_CHUNK_INGRESS_ENABLED?: string
   CHUNK_COORDINATOR?: ChunkCoordinatorRPC
   CHUNK_RECIPIENT_COORDINATOR?: ChunkRecipientRPC
+  GATE_LOGICAL_SYNC_INGRESS_ENABLED?: string
+  LOGICAL_DELIVERY?: LogicalDeliveryRPC
   GATE_KEY_ENVELOPE_INGRESS_ENABLED?: string
   KEY_ENVELOPE_PUBLISHER?: KeyEnvelopePublisherRPC
   KEY_ENVELOPE_RECIPIENT?: KeyEnvelopeRecipientRPC

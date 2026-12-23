@@ -108,3 +108,7 @@ The two-detached-replica test now uses these real hybrid envelopes with two
 independent recovery keys, signed synthetic events and actual Wick-shaped
 SQLite source projections. Wrong recipient, tamper and revoked grant fail;
 both detached ledgers converge without modifying either source.
+
+The native durable delivery loop and private Worker graph are described in
+[`LOGICAL_DELIVERY.md`](../../sync/LOGICAL_DELIVERY.md). The runner imports only
+into the detached ledger, not the live Wick connector/settings store.
