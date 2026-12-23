@@ -829,7 +829,7 @@
               {:else}
                 <p class="hint">Already installed? Skip installation and paste the token in Wick.</p>
               {/if}
-              <p><a href="https://yogasw.github.io/wick/guide/control-plane.html">Control Plane setup guide</a></p>
+              <p><a href="https://yogasw.github.io/wick/plugins/control-plane.html">Control Plane setup guide</a></p>
               <div class="actions">
                 <button class="primary" disabled={!enrollmentAvailable || !pairValid || pairPending || !online}>{pairPending ? 'Generating token…' : 'Generate pairing token'}</button>
               </div>
