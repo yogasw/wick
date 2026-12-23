@@ -3,6 +3,7 @@ import { sourceRepository, sourceRoot } from './worker-setup.js';
 export const storageSources = [
   { label: 'Private R2 ciphertext storage', path: 'sync/README.md' },
   { label: 'Storage Worker entrypoint', path: 'sync/entrypoint.ts' },
+  { label: 'Read-only usage metadata contract', path: 'sync/storage-metadata.md' },
   { label: 'Snapshot grant authority', path: 'sync/authority.md' },
   { label: 'Authority Worker entrypoint', path: 'sync/authority-entrypoint.ts' },
   { label: 'Private streaming baseline transport', path: 'sync/STREAM_BASELINE_HTTP.md' },
@@ -19,7 +20,7 @@ export function storageSetupBrief(infrastructure, activeDevices) {
     'Paired Wick installations reported by the registry: ' + activeDevices,
     'Sync requests: ' + (infrastructure ? (infrastructure.syncRequests ? 'enabled; actual readiness still requires verification' : 'disabled') : 'unknown'),
     '',
-    'Current blocker: this Gate has no live R2 destination integration. Pairing a device alone cannot connect storage.',
+    infrastructure?.storageMetadata ? 'A read-only R2 metadata service is linked; verify its reported destination separately. This is not live sync readiness.' : 'Current blocker: this Gate has no live R2 destination integration. Pairing a device alone cannot connect storage.',
     'Review these repository files:',
     ...storageSources.map(item => '  ' + sourceRoot + '/' + item.path),
     '',

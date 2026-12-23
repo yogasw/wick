@@ -133,6 +133,7 @@ export interface WorkerEnv {
   GATE_MACHINE_ORIGIN?: string
   GATE_MACHINE_RATE_LIMITER?: RateLimiter
   REVOCATION_FANOUT_ENABLED?: string
+  STORAGE_METADATA?: {usage(): Promise<unknown>}
   SNAPSHOT_REVOKER?: SnapshotRevoker
   KMS_REVOKER?: KmsRevoker
   REGISTRY?: DurableObjectNamespace

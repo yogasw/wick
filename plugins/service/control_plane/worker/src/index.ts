@@ -1,6 +1,7 @@
 import { alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
 import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.ts'
 import { SQLiteStore } from './store.ts'
+import { validStorageUsage } from '../../sync/storage-metadata.ts'
 import { enrolledSyncAuthMode, GATE_MACHINE_PREFIX, MAX_SYNC_INTENT_BYTES, needsDeviceProof, proofModeValid, SYNC_PROOF_PATH, verifyDeviceProof } from './device-proof.ts'
 import type { RevocationComplete } from './revocation.ts'
 import type {
@@ -543,6 +544,20 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
     assert(actor, 401, 'owner_required')
     const pairingStatus = /^\/v1\/pairings\/([a-zA-Z0-9_-]{1,64})$/.exec(path)
     if (request.method === 'GET' && pairingStatus) return readPairingStatus(store, pairingStatus[1], now())
+    if (request.method === 'GET' && path === '/v1/storage/status') {
+      assert(new URL(request.url).search === '', 400, 'invalid_storage_query')
+      if (typeof env.STORAGE_METADATA?.usage !== 'function') return reply({status:'unconfigured'})
+      try {
+        const usage = await env.STORAGE_METADATA.usage()
+        if (!validStorageUsage(usage, now())) return reply({status:'unavailable'})
+        // Copy only the validated fields, never a provider response or keys.
+        const {bucketName, bytes, objects, complete, checkedAt} = usage
+        return reply({status:'configured', bucketName, bytes, objects, complete, checkedAt})
+      } catch {
+        return reply({status:'unavailable'})
+      }
+    }
+
     if (request.method === 'GET' && path === '/v1/nodes') {
       const current = now()
       const nodes = store.atomic((tx) => activeNodes(tx).map((node) => {
@@ -574,6 +589,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
         kmsRevoker: Boolean(env.KMS_REVOKER),
         snapshotRevoker: Boolean(env.SNAPSHOT_REVOKER),
         syncRequests: deltaSyncEnabled(env),
+        storageMetadata: typeof env.STORAGE_METADATA?.usage === 'function',
       } : null
       return reply({ nodes, mode: dashboardMode(env), ...(pendingRevocations ? {pendingRevocations} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) })
     }
