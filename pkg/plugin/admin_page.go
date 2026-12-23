@@ -40,6 +40,7 @@ type AdminPageField struct {
 	Placeholder string `json:"placeholder,omitempty"`
 	Value       string `json:"value,omitempty"` // checkbox value only; no secret prefill
 	Pattern     string `json:"pattern,omitempty"`
+	Normalize   string `json:"normalize,omitempty"` // supported: workspace-slug (typed text only)
 	MinLength   int    `json:"min_length,omitempty"`
 	MaxLength   int    `json:"max_length,omitempty"`
 	Required    bool   `json:"required,omitempty"`

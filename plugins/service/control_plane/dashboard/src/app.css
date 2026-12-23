@@ -163,3 +163,12 @@ main { max-width:760px; min-width:0; margin:auto; padding:30px 20px calc(105px +
   .band { margin-top:13px; }
   .gate-shell.keyboard-open .dock-wrap { display:none; }
 }
+
+/* Runtime connection details: copy each exact value on narrow or wide screens. */
+.pairing-connection { display:grid; gap:12px; }
+.pairing-connection p { margin:0; }
+.connection-field { display:grid; gap:5px; min-width:0; }
+.connection-field > span { font-size:.9rem; font-weight:650; }
+.connection-value { display:flex; flex-wrap:wrap; gap:8px; align-items:center; min-width:0; }
+.connection-value code { flex:1 1 12rem; min-width:0; overflow-wrap:anywhere; user-select:all; padding:10px 12px; border-radius:8px; background:var(--tint); }
+.connection-value button { flex:0 0 auto; }

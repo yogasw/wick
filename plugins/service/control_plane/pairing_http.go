@@ -263,10 +263,10 @@ func nativePairingPage(s pairingStatus, notice string, auto bool) wickplugin.Adm
 		}
 		identity.Form = &wickplugin.AdminPageForm{
 			Action: "/pairing/prepare", Submit: "Prepare device",
-			Help: "Use the independently provisioned device origin, not the owner dashboard URL. Verify both values with your Gate administrator. Keep the protected state and credential separate from backups and restores.",
+			Help: "Use the independently provisioned device origin, not the owner dashboard URL. Verify both values with your Gate administrator. The workspace ID is not the device label. Paste the exact ID from Gate. Keep the protected state and credential separate from backups and restores.",
 			Fields: []wickplugin.AdminPageField{
 				{Name: "origin", Label: "Gate device origin (HTTPS)", Type: "url", Placeholder: "https://devices.example.com", Required: true, MaxLength: 256},
-				{Name: "workspace", Label: "Gate workspace ID", Type: "text", Required: true, MaxLength: 64, Pattern: "[A-Za-z0-9_\\-]+"},
+				{Name: "workspace", Label: "Gate workspace ID", Type: "text", Required: true, MaxLength: 64, Pattern: "[A-Za-z0-9_\\-]+", Normalize: "workspace-slug", Placeholder: "Copy workspace ID from Gate"},
 				{Name: "exclude", Label: "I verified both paths are excluded from backups and restores.", Type: "checkbox", Value: "yes", Required: true},
 			},
 		}

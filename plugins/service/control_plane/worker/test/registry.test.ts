@@ -380,3 +380,19 @@ test('DASHBOARD_MODE readonly refuses every owner write but keeps reads and devi
     { ...manage.env, DASHBOARD_MODE: 'admin' }, manage.storeRef(), manage.options)
   assert.equal(bad.status, 503)
 })
+
+test('owner receives only verified live pairing settings before a device exists', async () => {
+  const machine = 'https://devices.example.test'
+  const configured = { NODE_REQUEST_AUTH: 'proof-v1', GATE_MACHINE_INGRESS_ENABLED: 'true', GATE_MACHINE_ORIGIN: machine, WORKSPACE_ID: 'actual-workspace' }
+  const f = await testFixture(configured)
+  const response = await f.owner('/v1/nodes')
+  assert.equal(response.status, 200)
+  assert.deepEqual((await response.json()).pairingSetup, { deviceOrigin: machine, workspaceId: 'actual-workspace' })
+  const denied = await f.call('/v1/nodes')
+  assert.equal(denied.status, 401)
+  assert.ok(!(await denied.text()).includes('actual-workspace'))
+  for (const overrides of [{ GATE_MACHINE_INGRESS_ENABLED: 'false' }, { GATE_MACHINE_ORIGIN: origin }, { GATE_MACHINE_ORIGIN: 'http://devices.example.test' }]) {
+    const other = await testFixture({ ...configured, ...overrides })
+    assert.equal((await (await other.owner('/v1/nodes')).json()).pairingSetup, undefined)
+  }
+})

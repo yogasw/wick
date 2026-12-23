@@ -4,10 +4,11 @@ import { expect, test } from '@playwright/test';
 
 const fingerprint = 'p'.repeat(43);
 const ticket = 'T'.repeat(43);
+const pairingSetup = {deviceOrigin:'https://devices.example.test',workspaceId:'exact-workspace'};
 
 async function registry(page, pairing) {
   const posts = [];
-  await page.route('**/v1/nodes', (route) => route.fulfill({ json: { nodes: [] } }));
+  await page.route('**/v1/nodes', (route) => route.fulfill({ json: { nodes: [], pairingSetup } }));
   await page.route('**/v1/audit', (route) => route.fulfill({ json: { events: [] } }));
   await page.route('**/v1/pairings', async (route) => {
     expect(route.request().method()).toBe('POST');
@@ -22,6 +23,10 @@ test('owner pairs a device: one POST, ticket shown once with a countdown', async
   const posts = await registry(page, () => ({ status: 201, json: { ticket, expiresAt: Date.now() + 300_000 } }));
   await page.goto('/#devices/pair');
   await expect(page.getByRole('heading', { name: 'Device setup' })).toBeVisible();
+  await expect(page.getByText(pairingSetup.deviceOrigin, {exact:true})).toBeVisible();
+  await expect(page.getByText(pairingSetup.workspaceId, {exact:true})).toBeVisible();
+  await expect(page.getByRole('button', {name:'Copy Gate device origin'})).toBeVisible();
+  await expect(page.getByRole('button', {name:'Copy Gate workspace ID'})).toBeVisible();
   const create = page.getByRole('button', { name: 'Create pairing code' });
   await expect(create).toBeDisabled();
   await page.getByLabel('Device label').fill('Laptop A');
@@ -53,7 +58,7 @@ test('pairing limit is explained and no ticket is shown', async ({ page }) => {
 
 test('offline is announced and the registry reloads when the connection returns', async ({ page, context }) => {
   let reads = 0;
-  await page.route('**/v1/nodes', (route) => { reads++; return route.fulfill({ json: { nodes: [] } }); });
+  await page.route('**/v1/nodes', (route) => { reads++; return route.fulfill({ json: { nodes: [], pairingSetup } }); });
   await page.route('**/v1/audit', (route) => route.fulfill({ json: { events: [] } }));
   await page.goto('/#devices/pair');
   await expect(page.getByRole('heading', { name: 'Device setup' })).toBeVisible();

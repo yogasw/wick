@@ -73,6 +73,9 @@ templ NativeServicePage(user *entity.User, key, title string, doc wickplugin.Adm
 														required?={ field.Required }
 														autocomplete="off"
 														spellcheck="false"
+														if field.Normalize != "" {
+															data-wick-normalize={ field.Normalize }
+														}
 														if field.Pattern != "" {
 															pattern={ field.Pattern }
 														}
@@ -102,6 +105,15 @@ templ NativeServicePage(user *entity.User, key, title string, doc wickplugin.Adm
 		</main>
 		<script>
   (function(){
+   document.addEventListener('input', function(event){
+    const input=event.target;
+    if(!input.matches?.('input[data-wick-normalize="workspace-slug"]')) return;
+    // Preserve an exact Gate-supplied ID on paste; manual input is slugged
+    // immediately. Whitespace in pasted informal names is normalized too.
+    if(event.inputType==='insertFromPaste' && /^[A-Za-z0-9_-]+$/.test(input.value)) return;
+    const normalized=input.value.toLowerCase().replace(/\s+/g,'-');
+    if(normalized!==input.value) input.value=normalized;
+   });
    document.addEventListener('submit', async function(event){
     const form=event.target.closest('form[data-wick-native-admin-form]');
     if(!form) return;

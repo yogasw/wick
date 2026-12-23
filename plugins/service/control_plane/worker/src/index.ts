@@ -513,7 +513,11 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
         return { ...safe, syncNow: { status } }
       }))
       const pendingRevocations = pendingRevocationCount(store)
-      return reply({ nodes, mode: dashboardMode(env), ...(pendingRevocations ? {pendingRevocations} : {}) })
+      // Publish only the actual validated machine endpoint and workspace, never
+      // Access settings, registry internals or tokens. This path has passed owner auth.
+      const deviceOrigin = gateMachineEnabled(env) ? gateMachineOrigin(env) : null
+      const pairingSetup = deviceOrigin ? { deviceOrigin, workspaceId: env.WORKSPACE_ID } : null
+      return reply({ nodes, mode: dashboardMode(env), ...(pendingRevocations ? {pendingRevocations} : {}), ...(pairingSetup ? {pairingSetup} : {}) })
     }
     const revocation = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/revocation$/.exec(path)
     if (request.method === 'GET' && revocation) {

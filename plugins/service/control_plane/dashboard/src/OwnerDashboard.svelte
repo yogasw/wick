@@ -7,7 +7,10 @@
   import { routeFromHash } from './owner-navigation.js';
   import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS } from './owner-view.js';
 
-  const enrollmentAvailable = import.meta.env.VITE_GATE_DEVICE_ENROLLMENT === 'true';
+  let pairingSetup = $state(null);
+  let setupCopied = $state('');
+  let setupCopyError = $state(false);
+  let enrollmentAvailable = $derived(Boolean(pairingSetup));
   let revokeTarget = $state(null);
   let confirmId = $state('');
   let revokePending = $state(false);
@@ -145,7 +148,7 @@
 
   async function submitPairing(event) {
     event.preventDefault();
-    if (!canWrite || pairPending || !online) return;
+    if (!canWrite || !enrollmentAvailable || pairPending || !online) return;
     const label = pairLabel.trim();
     const fingerprint = pairFingerprint.trim();
     pairError = '';
@@ -202,11 +205,26 @@
     }
   }
 
+  async function copySetup(field) {
+    if (!pairingSetup || !['deviceOrigin','workspaceId'].includes(field)) return;
+    setupCopyError = false;
+    try {
+      await navigator.clipboard.writeText(pairingSetup[field]);
+      setupCopied = field;
+    } catch {
+      setupCopied = '';
+      setupCopyError = true;
+    }
+  }
+
   async function reload() {
     controller?.abort();
     const active = new AbortController();
     controller = active;
     state = 'loading';
+    pairingSetup = null;
+    setupCopied = '';
+    setupCopyError = false;
     nodes = [];
     events = [];
     updatedAt = null;
@@ -217,6 +235,7 @@
       pendingRevocations = result.pendingRevocations ?? 0;
       events = result.events;
       mode = result.mode;
+      pairingSetup = result.pairingSetup ?? null;
       updatedAt = Date.now();
       state = 'ready';
     } catch (error) {
@@ -438,6 +457,24 @@
         <div><h2 id="device-step">{enrollmentAvailable ? 'Pair Wick, then check its heartbeat' : 'Pairing is not available here yet'}</h2><p>{enrollmentAvailable ? 'Pairing registers Wick with Gate. It does not turn on R2 sync or remote key management.' : 'This Gate can show registered devices, but its enrollment and heartbeat endpoints are not enabled here.'}</p></div>
       </section>
     {/if}
+    {#if (route === 'devices' || route === 'devices/pair') && state === 'ready' && enrollmentAvailable}
+      <section class="section" aria-labelledby="pairing-connection-heading">
+        <h2 id="pairing-connection-heading">Gate connection details</h2>
+        <div class="card pairing-connection">
+          <p>Copy these values into <strong>Admin → Advanced → Wick Control Plane</strong> on the Wick installation. The device endpoint is not this owner dashboard URL.</p>
+          <div class="connection-field">
+            <span>Gate device origin (HTTPS)</span>
+            <div class="connection-value"><code>{pairingSetup.deviceOrigin}</code><button type="button" class="gate-button" aria-label="Copy Gate device origin" onclick={() => copySetup('deviceOrigin')}>{setupCopied === 'deviceOrigin' ? 'Copied' : 'Copy'}</button></div>
+          </div>
+          <div class="connection-field">
+            <span>Gate workspace ID</span>
+            <div class="connection-value"><code>{pairingSetup.workspaceId}</code><button type="button" class="gate-button" aria-label="Copy Gate workspace ID" onclick={() => copySetup('workspaceId')}>{setupCopied === 'workspaceId' ? 'Copied' : 'Copy'}</button></div>
+          </div>
+          {#if setupCopyError}<p class="hint" role="status">Clipboard unavailable. Select and copy the value manually.</p>{/if}
+          <p class="hint">These values come from the live Gate configuration. The workspace ID is not the device label.</p>
+        </div>
+      </section>
+    {/if}
     {#if route === 'devices' && actionResult}
       <p class="callout" class:warning={actionResult.error} role={actionResult.error ? 'alert' : 'status'}>{actionResult.text}</p>
       {#if canWrite && actionResult.retryNode}
@@ -550,8 +587,8 @@
           {:else}
             <form onsubmit={submitPairing}>
               <ol class="steps">
-                <li><strong>On your Wick server:</strong> Start pairing and copy its 43-character device fingerprint. If Wick does not offer pairing, do not create a code yet.</li>
-                <li><strong>In Gate:</strong> Enter a label, paste the fingerprint, and create a code.</li>
+                <li><strong>On your Wick server:</strong> Open Admin → Advanced → Wick Control Plane. Paste the Gate device origin and workspace ID shown above, verify the storage exclusions, choose Prepare device, then copy its 43-character fingerprint.</li>
+                <li><strong>In Gate:</strong> Enter a friendly device label (for example, Work laptop), paste the fingerprint from Wick, and create a code.</li>
                 <li><strong>Back on Wick:</strong> Enter the code within 5 minutes. Then refresh Devices and check the device’s last heartbeat.</li>
               </ol>
               <label for="pair-label">Device label</label>
@@ -564,7 +601,7 @@
                 aria-describedby="pair-fingerprint-hint">
               <small id="pair-fingerprint-hint">{pairFingerprint.trim() === '' || pairingFingerprint(pairFingerprint.trim()) ? '43 characters: letters, digits, - or _.' : 'Length: ' + pairFingerprint.trim().length + ' characters; must be exactly 43.'}</small>
               <div class="actions">
-                <button class="primary" disabled={!pairValid || pairPending || !online}>{pairPending ? 'Creating code…' : 'Create pairing code'}</button>
+                <button class="primary" disabled={!enrollmentAvailable || !pairValid || pairPending || !online}>{pairPending ? 'Creating code…' : 'Create pairing code'}</button>
               </div>
             </form>
           {/if}

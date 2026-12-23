@@ -156,6 +156,22 @@ export async function withRequestTimeout(signal, action) {
   }
 }
 
+// Pairing configuration is authoritative only when the authenticated Worker
+// advertises both a valid HTTPS device origin and exact workspace identifier.
+function pairingSetupRecord(raw) {
+  if (raw == null || !isIdentifier(raw.workspaceId) || typeof raw.deviceOrigin !== 'string' ||
+      Object.keys(raw).length !== 2 || raw.deviceOrigin.length > 261) return null;
+  try {
+    const url = new URL(raw.deviceOrigin);
+    const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+    if (url.protocol !== 'https:' || url.port || url.origin !== raw.deviceOrigin ||
+        !url.hostname.includes('.') || !/[a-z]/.test(url.hostname.split('.').at(-1)) ||
+        !url.hostname.split('.').every(part => label.test(part))) return null;
+    if (typeof window !== 'undefined' && window.location.origin === url.origin) return null;
+    return { deviceOrigin: url.origin, workspaceId: raw.workspaceId };
+  } catch { return null; }
+}
+
 export async function loadOwnerOverview({ signal, request = fetch } = {}) {
   // Fixed relative paths keep requests inside the explicitly configured
   // ingress origin. Do not add configurable cross-origin URL parameters.
@@ -173,7 +189,8 @@ export async function loadOwnerOverview({ signal, request = fetch } = {}) {
   // Older Workers send no mode; the Worker enforces it either way.
   const mode = overview.mode ?? 'manage';
   if (mode !== 'manage' && mode !== 'readonly') throw new OwnerReadError('invalid_response');
-  return { nodes, events, mode, ...(pending ? {pendingRevocations:pending} : {}) };
+  const pairingSetup = pairingSetupRecord(overview.pairingSetup);
+  return { nodes, events, mode, ...(pending ? {pendingRevocations:pending} : {}), ...(pairingSetup ? {pairingSetup} : {}) };
 }
 
 export async function requestOwnerDeltaSync(nodeId, { signal, request = fetch } = {}) {

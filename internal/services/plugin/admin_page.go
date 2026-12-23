@@ -52,6 +52,9 @@ func validNativePage(s *Service, doc wickplugin.AdminPageView) bool {
 				return false
 			}
 			names[field.Name] = true
+			if field.Normalize != "" && (field.Normalize != "workspace-slug" || field.Type != "text") {
+				return false
+			}
 			switch field.Type {
 			case "checkbox":
 				if field.Value == "" {

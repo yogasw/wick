@@ -187,3 +187,14 @@ test('every Sync now status from the Worker is kept, unknown ones are dropped', 
     ? Response.json({ nodes: [{ ...node, syncNow: { status: 'full' } }] }) : Response.json({ events: [] }) });
   assert.equal(odd.nodes[0].syncNow, undefined);
 });
+
+test('pairing details come from the authenticated Worker, not a display name or guessed origin', async () => {
+ const run = (pairingSetup) => loadOwnerOverview({request: async path => path==='/v1/nodes'
+   ? Response.json({nodes:[],pairingSetup}) : Response.json({events:[]})});
+ const valid={deviceOrigin:'https://devices.example.test',workspaceId:'Exact-Workspace_ID'};
+ assert.deepEqual((await run(valid)).pairingSetup,valid);
+ for (const bad of [null, {deviceOrigin:'http://devices.example.test',workspaceId:'test'},
+   {deviceOrigin:'https://devices.example.test/path',workspaceId:'test'},
+   {deviceOrigin:'https://devices.example.test',workspaceId:'display name'},
+   {...valid,token:'never-display'}]) assert.equal((await run(bad)).pairingSetup,undefined);
+});
