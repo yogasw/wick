@@ -130,6 +130,19 @@ func (t *httpChunkTransport) Ensure(ctx context.Context, m ChunkManifest, d stri
 	return nil
 }
 
+// ResumeVerifiedPrefix reflects only the authenticated Begin for this
+// exact manifest. The final signed receipt independently checks all chunks.
+func (t *httpChunkTransport) ResumeVerifiedPrefix(m ChunkManifest, digest string) int {
+	if t.ensureDigest != digest || len(t.ensureProgress) != len(m.ChunkSHA256s) {
+		return 0
+	}
+	n := 0
+	for n < len(t.ensureProgress) && t.ensureProgress[n] == '3' {
+		n++
+	}
+	return n
+}
+
 // PreferredBatch groups unchanged ciphertext chunks, never reseals a spool.
 // Restrict to contiguous unverified indices based on authenticated Begin.
 func (t *httpChunkTransport) PreferredBatch(m ChunkManifest, digest string, index int) int {
@@ -180,6 +193,10 @@ func (t *httpChunkTransport) EnsureBatch(ctx context.Context, m ChunkManifest, d
 	}
 	return nil
 }
+
+// A request outcome is unknown after a network failure or transient
+// upstream status. Only the whole exact-spool reconciliation may retry it.
+var errChunkDeliveryUncertain = errors.New("private chunk delivery temporarily unconfirmed")
 
 type chunkRateLimited struct{ delay time.Duration }
 
@@ -290,7 +307,10 @@ func (t *httpChunkTransport) requestWithHeaders(ctx context.Context, m ChunkMani
 				t.lastCompactLatency = time.Since(started)
 			}
 			if err != nil {
-				return errors.New("private chunk request failed")
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return errChunkDeliveryUncertain
 			}
 			defer resp.Body.Close()
 			if i.Action == "receipt" && resp.StatusCode == http.StatusNotFound && resp.Header.Get("Wick-Chunk-Status") == "absent" {
@@ -302,6 +322,10 @@ func (t *httpChunkTransport) requestWithHeaders(ctx context.Context, m ChunkMani
 					if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds >= 1 && seconds <= 60 {
 						return &chunkRateLimited{delay: time.Duration(seconds) * time.Second}
 					}
+				}
+				switch resp.StatusCode {
+				case http.StatusRequestTimeout, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+					return fmt.Errorf("%w: HTTP %d", errChunkDeliveryUncertain, resp.StatusCode)
 				}
 				return fmt.Errorf("private chunk authority returned HTTP %d", resp.StatusCode)
 			}

@@ -163,14 +163,26 @@ func SendChunkedBaseline(ctx context.Context, path string, intent BaselineIntent
 		if err := transport.Begin(ctx, m, digest); err != nil {
 			return nil, err
 		}
-		if _, err := src.Seek(0, io.SeekStart); err != nil {
+		prefix := 0
+		if resumed, ok := transport.(interface {
+			ResumeVerifiedPrefix(ChunkManifest, string) int
+		}); ok {
+			prefix = resumed.ResumeVerifiedPrefix(m, digest)
+			if prefix < 0 || prefix > len(m.ChunkSHA256s) {
+				return nil, errors.New("invalid authenticated chunk prefix")
+			}
+		}
+		// The exact local spool was fully rehashed before Begin. Skip only
+		// the independently authenticated monotonic verified prefix.
+		offset := min(int64(prefix)*ChunkBytes, m.CipherBytes)
+		if _, err := src.Seek(offset, io.SeekStart); err != nil {
 			return nil, err
 		}
 		batch, _ := transport.(chunkBatchTransport)
 		buf := make([]byte, ChunkBytes)
 		defer func() { clear(buf) }()
-		left := m.CipherBytes
-		for i := 0; i < len(m.ChunkSHA256s); {
+		left := m.CipherBytes - offset
+		for i := prefix; i < len(m.ChunkSHA256s); {
 			if err := check(); err != nil {
 				return nil, err
 			}
@@ -228,4 +240,24 @@ func SendChunkedBaseline(ctx context.Context, path string, intent BaselineIntent
 		return nil, err
 	}
 	return receipt, nil
+}
+
+// SendChunkedBaselineWithRetry retries only an uncertain network outcome,
+// never authorization, manifest, filesystem, integrity or receipt errors.
+// Each attempt reopens the identical durable spool, checks the current
+// owner policy, and begins with authenticated receipt/progress reconciliation.
+func SendChunkedBaselineWithRetry(ctx context.Context, path string, intent BaselineIntent, authorize func(context.Context, BaselineIntent) error, transport ChunkTransport, key *ecdsa.PublicKey, now func() time.Time) (*ChunkReceipt, error) {
+	for attempt := 0; ; attempt++ {
+		receipt, err := SendChunkedBaseline(ctx, path, intent, authorize, transport, key, now)
+		if err == nil || !errors.Is(err, errChunkDeliveryUncertain) || attempt >= 2 {
+			return receipt, err
+		}
+		timer := time.NewTimer(time.Duration(2<<attempt) * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
 }

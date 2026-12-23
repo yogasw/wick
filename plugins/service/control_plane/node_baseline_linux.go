@@ -534,7 +534,7 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 		reportProgress := func(n int) {
 			j.publishProgress(baselineTransferProgress{ManifestSHA256: prepared.ManifestSHA256, Verified: n, StartedAt: started, UpdatedAt: time.Now().Unix()})
 		}
-		receipt, err := snapshotstream.SendChunkedBaseline(ctx, p.Capture.SpoolPath, intent, func(ctx context.Context, i snapshotstream.BaselineIntent) error {
+		receipt, err := snapshotstream.SendChunkedBaselineWithRetry(ctx, p.Capture.SpoolPath, intent, func(ctx context.Context, i snapshotstream.BaselineIntent) error {
 			if i != intent {
 				return errBaselineJournal
 			}
@@ -660,6 +660,61 @@ func (t boundBaselineTransport) Begin(ctx context.Context, m snapshotstream.Chun
 	}
 	return t.delegate.Begin(ctx, m, d)
 }
+
+func (t boundBaselineTransport) ResumeVerifiedPrefix(m snapshotstream.ChunkManifest, d string) int {
+	if t.match(m, d) != nil {
+		return -1
+	}
+	if resumed, ok := t.delegate.(interface {
+		ResumeVerifiedPrefix(snapshotstream.ChunkManifest, string) int
+	}); ok {
+		n := resumed.ResumeVerifiedPrefix(m, d)
+		if n > 0 && n <= len(m.ChunkSHA256s) {
+			t.reportVerified(n, len(m.ChunkSHA256s))
+		}
+		return n
+	}
+	return 0
+}
+
+// Forward the optional compact capability through the production manifest
+// guard; otherwise the native entry point silently falls back to single chunks.
+func (t boundBaselineTransport) PreferredBatch(m snapshotstream.ChunkManifest, d string, i int) int {
+	if t.match(m, d) != nil {
+		return 0
+	}
+	if batched, ok := t.delegate.(interface {
+		PreferredBatch(snapshotstream.ChunkManifest, string, int) int
+	}); ok {
+		return batched.PreferredBatch(m, d, i)
+	}
+	return 1
+}
+func (t boundBaselineTransport) EnsureBatch(ctx context.Context, m snapshotstream.ChunkManifest, d string, i, n int, body []byte) error {
+	if t.match(m, d) != nil || n < 2 || n > 4 || i < 0 || i+n > len(m.ChunkSHA256s) {
+		return errBaselineJournal
+	}
+	batched, ok := t.delegate.(interface {
+		EnsureBatch(context.Context, snapshotstream.ChunkManifest, string, int, int, []byte) error
+	})
+	if !ok {
+		return errBaselineJournal
+	}
+	t.mark(fmt.Sprintf("chunks %d–%d/%d", i+1, i+n, len(m.ChunkSHA256s)))
+	if err := batched.EnsureBatch(ctx, m, d, i, n, body); err != nil {
+		return err
+	}
+	t.reportVerified(i+n, len(m.ChunkSHA256s))
+	return nil
+}
+func (t boundBaselineTransport) reportVerified(n, total int) {
+	if t.report != nil {
+		t.report(n)
+	}
+	if t.progress != nil {
+		_, _ = fmt.Fprintf(t.progress, "R2 chunks verified: %d/%d (receipt pending)\n", n, total)
+	}
+}
 func (t boundBaselineTransport) Ensure(ctx context.Context, m snapshotstream.ChunkManifest, d string, i int, body []byte) error {
 	if err := t.match(m, d); err != nil {
 		return err
@@ -668,12 +723,7 @@ func (t boundBaselineTransport) Ensure(ctx context.Context, m snapshotstream.Chu
 	if err := t.delegate.Ensure(ctx, m, d, i, body); err != nil {
 		return err
 	}
-	if t.report != nil {
-		t.report(i + 1)
-	}
-	if t.progress != nil {
-		_, _ = fmt.Fprintf(t.progress, "R2 chunks verified: %d/%d (receipt pending)\n", i+1, len(m.ChunkSHA256s))
-	}
+	t.reportVerified(i+1, len(m.ChunkSHA256s))
 	return nil
 }
 func (t boundBaselineTransport) Commit(ctx context.Context, m snapshotstream.ChunkManifest, d string) (*snapshotstream.ChunkReceipt, error) {

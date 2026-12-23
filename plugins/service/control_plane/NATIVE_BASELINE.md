@@ -150,8 +150,13 @@ reduces the group size. The sender retains the owner-signed minimum request
 interval per shared limiter debit, and measures response time excluding that
 intentional pacing. On an explicit HTTP 429 with bounded Retry-After it reduces the
 group size, waits and retries the exact idempotent request once with a fresh
-proof. Other errors stop and retain the sealed spool; a fresh authorized
-begin reconciles durable progress. Verified chunks are not resent.
+proof. Transient connection/502/503/504/408 failures cause at most two bounded
+automatic reconciliation attempts (2 and 4 seconds backoff) against the
+same sealed spool, starting with a fresh authoritative receipt lookup and
+verified begin. Verification, policy, authorization, and integrity failures
+stop immediately; no silent fallback or resealing. Process loss still
+requires an authorized restart of the same native backup command. Verified
+chunks are not resent.
 No independent Internet speed test, concurrent proof allocation, manifest
 rechunking, or unsigned policy override is needed.
 

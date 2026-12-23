@@ -113,14 +113,15 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 	var receipt *snapshotstream.ChunkReceipt
 	immutable := map[int][]byte{}
 	phases := map[int]int{}
-	uploads, restored, renewed := 0, 0, 0
+	uploads, restored, renewed, batches := 0, 0, 0, 0
 	lost := false
+	lostRange := false
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		fail := func() { t.Error("invalid exact synthetic authority operation"); w.WriteHeader(403) }
-		raw, err := io.ReadAll(io.LimitReader(r.Body, snapshotstream.ChunkBytes+1))
-		if err != nil || len(raw) > snapshotstream.ChunkBytes {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 4*snapshotstream.ChunkBytes+1))
+		if err != nil || len(raw) > 4*snapshotstream.ChunkBytes {
 			fail()
 			return
 		}
@@ -159,7 +160,7 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 		}
 		if err != nil || e2 != nil || json.Unmarshal(rawIntent, &i) != nil || json.Unmarshal(rawCred, &cred) != nil || device == nil ||
 			!i.Valid() || i.Workspace != workspace || i.ActorNode != nodeID || cred.NodeID != nodeID || cred.Token != bearer || cred.Sequence != sequence+1 ||
-			r.URL.Path != "/private/chunks/"+i.Action || (i.Action == "stage" && r.Method != "PUT") || (i.Action != "stage" && r.Method != "POST") {
+			r.URL.Path != "/private/chunks/"+i.Action || ((i.Action == "stage" || i.Action == "ensure" || i.Action == "ensure_range") && r.Method != "PUT") || ((i.Action != "stage" && i.Action != "ensure" && i.Action != "ensure_range") && r.Method != "POST") {
 			fail()
 			return
 		}
@@ -198,12 +199,18 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(receipt)
 				return
 			}
-			if manifestDigest != "" || json.Unmarshal(raw, &manifest) != nil || manifest.Workspace != workspace || manifest.Sender != nodeID || manifest.Receiver != nodeID || manifest.Dataset != "all" {
+			if (manifestDigest != "" && (manifestDigest != i.ManifestSHA256 || !bytes.Equal(raw, manifestRaw))) || json.Unmarshal(raw, &manifest) != nil || manifest.Workspace != workspace || manifest.Sender != nodeID || manifest.Receiver != nodeID || manifest.Dataset != "all" {
 				fail()
 				return
 			}
 			manifestRaw = bytes.Clone(raw)
 			manifestDigest = i.ManifestSHA256
+			var progress strings.Builder
+			for idx := range manifest.ChunkSHA256s {
+				progress.WriteByte(byte('0' + phases[idx]))
+			}
+			w.Header().Set("Wick-Chunk-Ensure", "v2")
+			w.Header().Set("Wick-Chunk-Progress", progress.String())
 			w.WriteHeader(204)
 			return
 		}
@@ -247,6 +254,55 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 				panic(http.ErrAbortHandler)
 			}
 			_ = json.NewEncoder(w).Encode(receipt)
+			return
+		}
+		if i.Action == "ensure_range" || i.Action == "ensure" {
+			if i.Index == nil || *i.Index < 0 {
+				fail()
+				return
+			}
+			start, n := *i.Index, 1
+			if i.Action == "ensure_range" {
+				n = i.Count
+				batches++
+			}
+			if start+n > len(manifest.ChunkSHA256s) {
+				fail()
+				return
+			}
+			hashes := manifest.ChunkSHA256s[start : start+n]
+			if n > 1 {
+				h := sha256.Sum256([]byte(strings.Join(hashes, "")))
+				if hex.EncodeToString(h[:]) != i.ChunkSHA256 {
+					fail()
+					return
+				}
+			} else if i.ChunkSHA256 != hashes[0] {
+				fail()
+				return
+			}
+			if len(raw) != int(min(int64(n*snapshotstream.ChunkBytes), manifest.CipherBytes-int64(start*snapshotstream.ChunkBytes))) {
+				fail()
+				return
+			}
+			for j := 0; j < n; j++ {
+				body := raw[j*snapshotstream.ChunkBytes : min((j+1)*snapshotstream.ChunkBytes, len(raw))]
+				h := sha256.Sum256(body)
+				if hex.EncodeToString(h[:]) != hashes[j] {
+					fail()
+					return
+				}
+				if phases[start+j] < 3 {
+					immutable[start+j] = bytes.Clone(body)
+					phases[start+j] = 3
+					uploads++
+				}
+				if i.Action == "ensure_range" && !lostRange {
+					lostRange = true
+					panic(http.ErrAbortHandler)
+				}
+			}
+			w.WriteHeader(204)
 			return
 		}
 		if i.Index == nil || *i.Index < 0 || *i.Index >= len(manifest.ChunkSHA256s) || i.ChunkSHA256 != manifest.ChunkSHA256s[*i.Index] {
@@ -363,13 +419,13 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 			return server.Client(), nil
 		},
 	}
-	if err := run("backup-baseline", b); err == nil || !strings.Contains(err.Error(), "receipt verification") {
-		t.Fatal("lost receipt falsely acknowledged or missing stage diagnostic")
+	if err := run("backup-baseline", b); err != nil {
+		t.Fatalf("native compact resume failed: %v", err)
 	}
 	if !strings.Contains(out.String(), "R2 chunks verified:") || !strings.Contains(out.String(), "(receipt pending)") {
 		t.Fatal("missing verified chunk progress")
 	}
-	if captures != 1 || !lost || uploads < 2 {
+	if captures != 1 || !lost || !lostRange || uploads != len(manifest.ChunkSHA256s) || batches < 1 {
 		t.Fatalf("unexpected initial capture: %d %v %d", captures, lost, uploads)
 	}
 	before := uploads
