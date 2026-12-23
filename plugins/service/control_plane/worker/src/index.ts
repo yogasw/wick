@@ -2,7 +2,7 @@ import { alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount,
 import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.ts'
 import { SQLiteStore } from './store.ts'
 import { validStorageUsage } from '../../sync/storage-metadata.ts'
-import { enrolledSyncAuthMode, GATE_MACHINE_PREFIX, MAX_SYNC_INTENT_BYTES, needsDeviceProof, proofModeValid, SYNC_PROOF_PATH, verifyDeviceProof } from './device-proof.ts'
+import { chunkIdentityEnabled, enrolledSyncAuthMode, GATE_MACHINE_PREFIX, MAX_SYNC_INTENT_BYTES, needsDeviceProof, proofModeValid, SYNC_PROOF_PATH, verifyDeviceProof } from './device-proof.ts'
 import type { RevocationComplete } from './revocation.ts'
 import type {
   AuditEvent, CommandKind, CommandProposal, JsonObject, NodeRecord, PairingRecord, PairingStatusRecord, Platform, PublicNode,
@@ -299,6 +299,7 @@ async function enroll(store: Store, request: Request, env: WorkerEnv, now: Now):
   exact(body, ['ticket', 'platform', 'fingerprint', 'publicKey', 'proof'])
   assert(isToken(body.ticket) && ['linux', 'android', 'darwin', 'windows'].includes(body.platform as string) &&
     isToken(body.fingerprint), 400, 'invalid_enrollment')
+  const fingerprint = body.fingerprint
   assert(await verifyEnrollment(body, env.WORKSPACE_ID), 401, 'invalid_device_proof')
   const secret = token()
   const [ticketHash, tokenHash] = await Promise.all([digest(body.ticket), digest(secret)])
@@ -307,13 +308,13 @@ async function enroll(store: Store, request: Request, env: WorkerEnv, now: Now):
     const ticketKey = 'pairing:' + ticketHash
     const pairing = tx.get<PairingRecord>(ticketKey)
     assert(pairing && pairing.expiresAt > current &&
-      (pairing.fingerprint === body.fingerprint || (pairing.fingerprint === null && gateMachineEnabled(env))),
+      (pairing.fingerprint === fingerprint || (pairing.fingerprint === null && gateMachineEnabled(env))),
       401, 'invalid_pairing')
     assert(activeNodes(tx).length < maxRecords, 429, 'registry_limit')
     const publicKey = body.publicKey as { x: string, y: string }
     const node: NodeRecord = {
       id: crypto.randomUUID(), label: pairing.label, platform: body.platform as Platform,
-      fingerprint: body.fingerprint, tokenHash, sequence: 0, createdAt: current,
+      fingerprint, tokenHash, sequence: 0, createdAt: current,
       deviceKey: { kty: 'EC', crv: 'P-256', x: publicKey.x, y: publicKey.y },
       requiresDeviceProof: needsDeviceProof(env),
       legacyDeviceAuthExplicit: !needsDeviceProof(env),
@@ -642,7 +643,7 @@ async function syncIdentity(request: Request, env: WorkerEnv, store: Store, acti
   try {
     const workspace = request.headers.get("x-wick-workspace")
     const nodeId = request.headers.get("x-wick-node")
-    assert(request.method === "POST" && env.ENROLLED_SYNC_STAGING === "true" &&
+    assert(request.method === "POST" && (env.ENROLLED_SYNC_STAGING === "true" || (signed && chunkIdentityEnabled(env))) &&
       proofModeValid(env) && workspace === env.WORKSPACE_ID && identifier(nodeId), 401, "invalid_node")
     const enrolled = store.get<NodeRecord>("node:" + nodeId)
     // Separate private paths for legacy and proof staging. Neither is an

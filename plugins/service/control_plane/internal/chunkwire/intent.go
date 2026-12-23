@@ -21,9 +21,9 @@ func (i Intent) Valid() bool {
 		return false
 	}
 	switch i.Action {
-	case "receipt", "begin", "commit":
+	case "receipt", "begin", "commit", "renew_receipt":
 		return i.Index == nil && i.ChunkSHA256 == ""
-	case "status", "stage", "promote", "verify":
+	case "status", "stage", "promote", "verify", "read_chunk":
 		return i.Index != nil && *i.Index >= 0 && *i.Index < 10000 && digest.MatchString(i.ChunkSHA256)
 	default:
 		return false

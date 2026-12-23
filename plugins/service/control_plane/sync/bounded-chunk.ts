@@ -137,3 +137,23 @@ export async function verifyChunk(deps: ChunkDeps, raw: unknown) {
   return {scope:s,verified:true as const};
 }
 
+
+// A distinct read-only capability. It cannot see staging or write either
+// bucket. The trusted recipient lease is validated before and after reading
+// the exact committed chunk, including independent byte digest verification.
+export async function readImmutableChunk({immutable,authorize,signal}:{
+  immutable:Pick<R2Bucket,"get">,
+  authorize:(entry:Readonly<ChunkIdentity>)=>unknown,
+  signal?:AbortSignal,
+}, raw:unknown):Promise<Uint8Array> {
+  const limit=CHUNK_AGGREGATE_LIMIT,s=Object.freeze(canonical(raw,limit));
+  const current=async()=>{
+    signal?.throwIfAborted();
+    if(JSON.stringify(canonical(await authorize(s),limit))!==JSON.stringify(s))throw reject();
+  };
+  if(!immutable||typeof immutable.get!=="function"||typeof authorize!=="function")throw reject();
+  await current();
+  const bytes=await checkedBytes(await immutable.get(s.immutableRef),s.immutableRef,s,signal);
+  await current();
+  return bytes;
+}

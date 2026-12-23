@@ -19,6 +19,11 @@ const coordinator={
  const claims=["wick-chunk-receipt-v1",d,m.workspace,m.dataset,m.sender,m.receiver,m.snapshotId,m.keyId,m.keyEpoch,m.generation,m.generation-1,m.plainBytes,m.cipherBytes,m.cipherSHA256,now,now+120];
  receipt={claims,signature:sign("sha256",Buffer.from("wick/snapshot-chunk-receipt/v1\0"+JSON.stringify(claims)),config.authorityKey).toString("base64")};return receipt;}
 };
+const recipient={
+ validate(cred){if(!manifest||!receipt||cred.nodeId!==manifest.receiver||cred.token!=="fixture"||cred.proof!=="A".repeat(86))throw Error("fixture receiver proof");},
+ async renewReceipt(raw,d,cred){this.validate(cred);if(d!==manifestSHA||digest(raw)!==d)throw Error("manifest");return receipt;},
+ async readChunk(d,i,h,cred){this.validate(cred);if(d!==manifestSHA||phases.get(i)!==3||manifest.chunkSHA256s[i]!==h)throw Error("scope");return Uint8Array.from(stored.get(i));}
+};
 let endpoint,handler;
 const server=createServer({key:config.tlsKey,cert:config.cert},async(req,res)=>{
  try{
@@ -30,6 +35,6 @@ const server=createServer({key:config.tlsKey,cert:config.cert},async(req,res)=>{
  }catch{res.writeHead(500);res.end();}
 });
 server.listen(0,"127.0.0.1");await once(server,"listening");endpoint="https://127.0.0.1:"+server.address().port+"/chunks";
-handler=privateChunkHTTP(endpoint,coordinator);
+handler=privateChunkHTTP(endpoint,coordinator,recipient);
 console.log(endpoint);
 

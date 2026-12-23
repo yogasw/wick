@@ -1,5 +1,5 @@
 name = "wick-control-plane-management"
-main = "src/index.ts"
+main = "src/sync-identity.ts"
 compatibility_date = "2026-12-17"
 workers_dev = false
 preview_urls = false
@@ -25,4 +25,7 @@ GATE_WORKER_NAME = "wick-control-plane-management"
 COMMAND_SIGNING_MODE = "private"
 NODE_REQUEST_AUTH = "proof-v1"
 ENROLLED_SYNC_DEVICE_PROOF = "proof-v1"
+# Private production chunk identity is intentionally disabled until the
+# reviewed authority and provider/restore rollout is approved.
+ENROLLED_SYNC_CHUNK_IDENTITY = "false"
 REVOCATION_FANOUT_ENABLED = "true"

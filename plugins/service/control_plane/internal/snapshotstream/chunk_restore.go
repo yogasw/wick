@@ -103,7 +103,22 @@ func immutableChunkRequest(m ChunkManifest, digest string, i int) (ImmutableChun
 // perform the atomic receiver checkpoint/installation.
 func (c *Codec) CheckChunkedRestore(ctx context.Context, req ChunkRestoreRequest, m ChunkManifest, receipt *ChunkReceipt,
 	key *ecdsa.PublicKey, now func() time.Time, authorize ChunkRestoreAuthority, open OpenImmutableChunk,
-	validate func(context.Context, string) error) (retErr error) {
+	validate func(context.Context, string) error) error {
+	return c.WithVerifiedChunkedRestore(ctx, req, m, receipt, key, now, authorize, open, validate, nil)
+}
+
+// WithVerifiedChunkedRestore exposes the authenticated and verified staging
+// file only inside a trusted detached consumer callback. The callback may
+// copy to an independently approved new recovery destination, never replace
+// the live database. It must invoke reauthorize immediately before any
+// publication, undo its own partial publication on error, and not retain
+// the tmpfs staging path. reauthorize is scoped to this exact manifest and
+// receipt and is valid only during the synchronous callback.
+// The plain and cipher staging artifacts are still always removed.
+func (c *Codec) WithVerifiedChunkedRestore(ctx context.Context, req ChunkRestoreRequest, m ChunkManifest, receipt *ChunkReceipt,
+	key *ecdsa.PublicKey, now func() time.Time, authorize ChunkRestoreAuthority, open OpenImmutableChunk,
+	validate func(context.Context, string) error,
+	use func(context.Context, string, string, func() error) error) (retErr error) {
 	if c == nil || now == nil || authorize == nil || open == nil || validate == nil ||
 		!restoreManifestMatches(m, req.Intent) || receipt == nil || len(receipt.Claims) != 16 ||
 		len(receipt.Signature) == 0 || len(receipt.Signature) > 80 {
@@ -237,5 +252,11 @@ func (c *Codec) CheckChunkedRestore(ctx context.Context, req ChunkRestoreRequest
 	if err := validate(ctx, path); err != nil {
 		return err
 	}
-	return check()
+	if err := check(); err != nil {
+		return err
+	}
+	if use == nil {
+		return nil
+	}
+	return use(ctx, path, digest, check)
 }

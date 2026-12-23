@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/chunkwire"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -106,5 +107,59 @@ func TestChunkCrossLanguageHTTPS(t *testing.T) {
 	}
 	if requests != before+1 {
 		t.Fatalf("expected only a receipt lookup, got %d new requests", requests-before)
+	}
+	// Reopen the exact committed source spool only in the synthetic
+	// fixture; the recipient derives its immutable manifest from trusted
+	// separately authorized metadata in a real restore.
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	header := make([]byte, baselineHeaderBytes)
+	if _, err := io.ReadFull(f, header); err != nil {
+		t.Fatal(err)
+	}
+	var saved baselineHeader
+	if err := json.Unmarshal(bytes.TrimRight(header, "\x00"), &saved); err != nil {
+		t.Fatal(err)
+	}
+	m, err := buildChunkManifest(ctx, intent, io.NewSectionReader(f, baselineHeaderBytes, saved.Manifest.CipherBytes), saved.Manifest.CipherBytes, saved.Manifest.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := chunkManifestDigest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, open, err := RenewHTTPChunkRestore(ctx, s.Text(), client, intent, m, &authority.PublicKey, time.Now, requestProof)
+	if err != nil || receipt == nil || open == nil {
+		t.Fatalf("recipient renewal: %v", err)
+	}
+	for i := range m.ChunkSHA256s {
+		e, err := immutableChunkRequest(m, digest, i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rd, err := open(ctx, e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(rd)
+		rd.Close()
+		expected := make([]byte, e.Bytes)
+		if _, readErr := f.ReadAt(expected, baselineHeaderBytes+int64(i)*ChunkBytes); readErr != nil || err != nil || !bytes.Equal(got, expected) {
+			t.Fatal("recipient bytes differ from committed source")
+		}
+	}
+	wrongSourceProof := func(ctx context.Context, _ string, _ string, _ chunkwire.Intent, submit func(context.Context, []byte) error) error {
+		raw, err := json.Marshal(map[string]any{"nodeId": intent.Scope.Sender, "token": "fixture", "sequence": requests + 1, "proof": strings.Repeat("A", 86)})
+		if err != nil {
+			return err
+		}
+		return submit(ctx, raw)
+	}
+	if _, _, err := RenewHTTPChunkRestore(ctx, s.Text(), client, intent, m, &authority.PublicKey, time.Now, wrongSourceProof); err == nil {
+		t.Fatal("source identity accepted as recipient")
 	}
 }

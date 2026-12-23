@@ -1,5 +1,5 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { MAX_SYNC_INTENT_BYTES, SYNC_PROOF_PATH } from "./device-proof.ts";
+import { chunkIdentityEnabled, MAX_SYNC_INTENT_BYTES, SYNC_PROOF_PATH } from "./device-proof.ts";
 import type { WorkerEnv } from "./types.ts";
 
 export interface SyncIdentity { workspace: string; nodeId: string }
@@ -40,6 +40,38 @@ export class RegistrySyncIdentity extends WorkerEntrypoint<WorkerEnv> {
   // Metadata-only liveness; not authentication or an authorization decision.
   async isRegisteredAndNotRevoked(workspace: unknown,nodeId: unknown): Promise<boolean> {
     return !!await this.#registry(workspace,nodeId,null,null,true);
+  }
+}
+
+// Production scoped identity: no legacy bearer-only authenticate method.
+// Bind this named RPC only to a reviewed chunk authority, never public HTTP.
+export class RegistryChunkIdentity extends WorkerEntrypoint<WorkerEnv> {
+  async #registry(workspace: unknown, nodeId: unknown, credential: {token:unknown;sequence:unknown;proof:unknown;intent:unknown} | null): Promise<SyncIdentity | null> {
+    if (!chunkIdentityEnabled(this.env) || typeof workspace !== "string" || !workspace || workspace !== this.env.WORKSPACE_ID ||
+        typeof nodeId !== "string" || !this.env.REGISTRY) return null;
+    const headers: Record<string,string> = {"x-wick-workspace":workspace as string,"x-wick-node":nodeId};
+    let body: string | undefined;
+    if (credential) {
+      const {token,sequence,proof,intent}=credential;
+      if (typeof token !== "string" || !Number.isSafeInteger(sequence) || (sequence as number)<=0 ||
+          typeof proof !== "string" || proof.length!==86 || typeof intent !== "string" ||
+          intent.length>MAX_SYNC_INTENT_BYTES || new TextEncoder().encode(intent).byteLength>MAX_SYNC_INTENT_BYTES) return null;
+      headers.authorization="Bearer "+token;
+      headers["x-wick-sequence"]=String(sequence);
+      headers["x-wick-device-proof"]=proof;
+      headers["content-type"]="application/json";
+      body=intent;
+    }
+    const path=SYNC_PROOF_PATH+(credential?"":"/live");
+    const stub=this.env.REGISTRY.get(this.env.REGISTRY.idFromName(workspace as string));
+    const response=await stub.fetch(new Request("https://internal.invalid"+path,{method:"POST",headers,body}));
+    return response.ok ? response.json<SyncIdentity>() : null;
+  }
+  authenticateIntent(workspace:unknown,nodeId:unknown,token:unknown,sequence:unknown,proof:unknown,intent:unknown):Promise<SyncIdentity|null> {
+    return this.#registry(workspace,nodeId,{token,sequence,proof,intent});
+  }
+  async isProofRegisteredAndNotRevoked(workspace:unknown,nodeId:unknown):Promise<boolean> {
+    return !!await this.#registry(workspace,nodeId,null);
   }
 }
 

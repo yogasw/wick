@@ -13,6 +13,8 @@ const sha=async (text:string)=>Array.from(new Uint8Array(await crypto.subtle.dig
 type Manifest={format:string,workspace:string,sender:string,receiver:string,dataset:string,snapshotId:string,keyId:string,keyEpoch:number,generation:number,plainBytes:number,cipherBytes:number,cipherSHA256:string,chunkSHA256s:string[]};
 type Policy={workspace:string,sender:string,receiver:string,dataset:string,keyId:string,keyEpoch:number};
 type Phase="stage"|"promote"|"verify";
+type LeasePhase=Phase|"read";
+type Lease={digest:string,index:number,phase:LeasePhase,expires:number};
 type Row={manifest:Manifest,epoch:number,progress:number[],receipt?:Receipt};
 type Rule={policy:Policy,epoch:number,enabled:boolean};
 type Receipt={claims:(string|number)[],signature:string};
@@ -49,16 +51,17 @@ export interface ProgressDeps {
   // Storage worker alone holds buckets and independently checks this
   // coordinator's lease before and after each storage operation.
   transfer:(phase:Phase,entry:Readonly<Record<string,unknown>>,lease:string,body?:Uint8Array)=>Promise<unknown>;
+  read?:(entry:Readonly<Record<string,unknown>>,lease:string)=>Promise<Uint8Array>;
   sign:(claims:readonly (string|number)[])=>Promise<string>;
   now?:()=>number;
 }
-export function createChunkProgress({store,authenticate,live,transfer,sign,now=Date.now}:ProgressDeps) {
+export function createChunkProgress({store,authenticate,live,transfer,read,sign,now=Date.now}:ProgressDeps) {
   function requireRule(tx:Store,m:Manifest,epoch?:number) {
     const p=policyOf(m),r=tx.get<Rule>(ruleKey(p));
     if(!r?.enabled||JSON.stringify(r.policy)!==JSON.stringify(p)||(epoch!==undefined&&r.epoch!==epoch))throw deny();
     return r;
   }
-  function setRule(p:Policy,enabled:boolean) {
+  function setRule(p:Policy,enabled:boolean,expectedEpoch:number) {
     if(!validPolicy(p)||typeof enabled!=="boolean")throw deny();
     // Separate trusted management capability. A policy change permanently
     // fences any previously reserved manifest, including after reenabling.
@@ -66,6 +69,7 @@ export function createChunkProgress({store,authenticate,live,transfer,sign,now=D
     return store.atomic(tx=>{
       const prior=tx.get<Rule>(ruleKey(canonical));
       if(prior&&canonical.keyEpoch<prior.policy.keyEpoch)throw deny();
+      if(!Number.isSafeInteger(expectedEpoch)||expectedEpoch<0||expectedEpoch>=Number.MAX_SAFE_INTEGER||(prior?.epoch??0)!==expectedEpoch)throw deny();
       const epoch=(prior?.epoch??0)+1;
       tx.put(ruleKey(canonical),{policy:canonical,enabled,epoch});
       return epoch;
@@ -74,10 +78,10 @@ export function createChunkProgress({store,authenticate,live,transfer,sign,now=D
   async function checkLive(m:Manifest) {
     if(await live(m.workspace,m.sender)!==true||await live(m.workspace,m.receiver)!==true)throw deny();
   }
-  async function proof(m:Manifest,intent:{action:string,manifestSHA256:string,index?:number,chunkSHA256?:string},credential:unknown) {
-    const canonical={action:intent.action,workspace:m.workspace,actor_node:m.sender,manifestSHA256:intent.manifestSHA256,
+  async function proof(m:Manifest,intent:{action:string,manifestSHA256:string,index?:number,chunkSHA256?:string},credential:unknown,actor=m.sender) {
+    const canonical={action:intent.action,workspace:m.workspace,actor_node:actor,manifestSHA256:intent.manifestSHA256,
       ...(intent.index===undefined?{}:{index:intent.index,chunkSHA256:intent.chunkSHA256})};
-    if(await authenticate(m.workspace,m.sender,JSON.stringify(canonical),credential)!==true)throw deny();
+    if(await authenticate(m.workspace,actor,JSON.stringify(canonical),credential)!==true)throw deny();
     await checkLive(m);
   }
   function row(digest:string) {
@@ -107,19 +111,40 @@ export function createChunkProgress({store,authenticate,live,transfer,sign,now=D
     if(!Number.isInteger(index)||index<0||index>=chunkSHA256s.length)throw deny();
     return {...scope,manifestSHA256:digest,index,chunkSHA256:chunkSHA256s[index]};
   }
-  async function authorizeLease(lease:string,submitted:any,phase:Phase) {
-    const l=store.get<{digest:string,index:number,phase:Phase,expires:number}>("chunk:lease:"+lease);
+  function requireCommitted(tx:Store,r:Row,digest:string,unexpired:boolean) {
+    requireRule(tx,r.manifest,r.epoch);
+    if(!r.receipt||r.receipt.claims[1]!==digest||r.progress.some(x=>x!==3)||
+        (tx.get<number>(headKey(r.manifest))??0)!==r.manifest.generation||
+        Number(r.receipt.claims[14])>Math.floor(now()/1000)||
+        (unexpired&&Number(r.receipt.claims[15])<=Math.floor(now()/1000)))throw deny();
+    return r.receipt;
+  }
+  function reserveLease(tx:Store,lease:string,digest:string,index:number,phase:LeasePhase){
+    const leases=tx.list<{expires:number}>("chunk:lease:",1024);
+    let active=0;
+    for(const [key,record] of leases){
+      if(record.expires<=now())tx.remove(key);else active++;
+    }
+    if(active>=128||leases.length>=1024)throw deny();
+    tx.put("chunk:lease:"+lease,{digest,index,phase,expires:now()+30000});
+  }
+  function checkLease(lease:string,phase:LeasePhase) {
+    const l=store.get<Lease>("chunk:lease:"+lease);
     if(!l||l.expires<=now()||l.phase!==phase)throw deny();
     const r=row(l.digest);
-    requireRule(store,r.manifest,r.epoch);
-    if(r.receipt||r.progress[l.index]<ranks[l.phase]-1||
+    if(phase==="read")requireCommitted(store,r,l.digest,true);
+    else {
+      requireRule(store,r.manifest,r.epoch);
+      if(r.receipt||r.progress[l.index]<ranks[phase]-1||
         (store.get<number>(headKey(r.manifest))??0)!==r.manifest.generation-1)throw deny();
+    }
+    return {l,r};
+  }
+  async function authorizeLease(lease:string,submitted:any,phase:LeasePhase) {
+    const {r}=checkLease(lease,phase);
     await checkLive(r.manifest);
-    const current=row(l.digest);
-    requireRule(store,current.manifest,current.epoch);
-    if(l.expires<=now()||!store.get("chunk:lease:"+lease)||current.receipt||
-      (store.get<number>(headKey(current.manifest))??0)!==current.manifest.generation-1)throw deny();
-    const trusted=entry(r.manifest,l.digest,l.index);
+    const current=checkLease(lease,phase);
+    const trusted=entry(current.r.manifest,current.l.digest,current.l.index);
     if(!Object.entries(trusted).every(([k,v])=>submitted?.[k]===v))throw deny();
     return trusted;
   }
@@ -134,14 +159,7 @@ export function createChunkProgress({store,authenticate,live,transfer,sign,now=D
       requireRule(tx,current.manifest,current.epoch);
       if(current.progress[index]>=rank)return true;
       if(current.progress[index]!==rank-1||current.receipt||(tx.get<number>(headKey(current.manifest))??0)!==current.manifest.generation-1)throw deny();
-      const leases=tx.list<{expires:number}>("chunk:lease:",1024);
-      let active=0;
-      for(const [key,record] of leases){
-        if(record.expires<=now())tx.remove(key);else active++;
-      }
-      // Keep retry storms bounded; no provider access before this transaction.
-      if(active>=128||leases.length>=1024)throw deny();
-      tx.put("chunk:lease:"+lease,{digest,index,phase,expires:now()+30000});
+      reserveLease(tx,lease,digest,index,phase);
       return false;
     });
     if(skip)return {manifestSHA256:digest,index,phase,completed:true};
@@ -190,5 +208,46 @@ export function createChunkProgress({store,authenticate,live,transfer,sign,now=D
     if(!r&&(store.get<number>(headKey(m))??0)!==m.generation-1)throw deny();
     return r?.receipt??null;
   }
-  return {setRule,begin,status,operation,authorizeLease,commit,receipt};
+  async function renewReceipt(raw:string,digest:string,credential:unknown) {
+    const m=parseManifest(raw);
+    if(await sha(raw)!==digest)throw deny();
+    await proof(m,{action:"renew_receipt",manifestSHA256:digest},credential,m.receiver);
+    const r=row(digest);
+    const prior=requireCommitted(store,r,digest,false);
+    if(JSON.stringify(r.manifest)!==raw)throw deny();
+    if(Number(prior.claims[15])>Math.floor(now()/1000))return prior;
+    const issued=Math.floor(now()/1000);
+    // Sign exactly the already committed claims, changing times only.
+    const claims=[...prior.claims.slice(0,14),issued,issued+900];
+    const signature=await sign(claims);
+    if(typeof signature!=="string"||!/^[A-Za-z0-9+/]{80,112}={0,2}$/u.test(signature))throw deny();
+    await checkLive(m);
+    return store.atomic(tx=>{
+      const current=tx.get<Row>(manifestKey(digest))!;
+      const receipt=requireCommitted(tx,current,digest,false);
+      if(Number(receipt.claims[15])>Math.floor(now()/1000))return receipt;
+      if(JSON.stringify(receipt)!==JSON.stringify(prior)||Number(receipt.claims[14])>=issued)throw deny();
+      const renewed={claims,signature};current.receipt=renewed;tx.put(manifestKey(digest),current);
+      return renewed;
+    });
+  }
+  async function readChunk(digest:string,index:number,chunkSHA256:string,credential:unknown) {
+    if(typeof read!=="function")throw deny();
+    const r=row(digest),e=entry(r.manifest,digest,index);
+    if(e.chunkSHA256!==chunkSHA256)throw deny();
+    await proof(r.manifest,{action:"read_chunk",manifestSHA256:digest,index,chunkSHA256},credential,r.manifest.receiver);
+    const lease=crypto.randomUUID();
+    store.atomic(tx=>{
+      const current=tx.get<Row>(manifestKey(digest))!;
+      requireCommitted(tx,current,digest,true);
+      reserveLease(tx,lease,digest,index,"read");
+    });
+    try{
+      const bytes=await read(e,lease);
+      if(!(bytes instanceof Uint8Array)||bytes.byteLength!==Math.min(CHUNK_BYTES,r.manifest.cipherBytes-index*CHUNK_BYTES))throw deny();
+      await authorizeLease(lease,e,"read");
+      return bytes;
+    }finally{store.remove("chunk:lease:"+lease);}
+  }
+  return {setRule,begin,status,operation,authorizeLease,commit,receipt,renewReceipt,readChunk};
 }

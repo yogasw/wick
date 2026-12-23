@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {CHUNK_BYTES,CHUNK_AGGREGATE_LIMIT,chunkCipherLimit,stageChunk,promoteChunk,verifyChunk} from "./bounded-chunk.ts";
+import {CHUNK_BYTES,CHUNK_AGGREGATE_LIMIT,chunkCipherLimit,readImmutableChunk,stageChunk,promoteChunk,verifyChunk} from "./bounded-chunk.ts";
 import {STREAM_FORMAT} from "./stream-multipart.ts";
 const sha=(data:Uint8Array)=>createHash("sha256").update(data).digest("hex");
 function fixture(){
@@ -103,4 +103,12 @@ test("chunk aggregate hard ceiling is independent of legacy multipart limit",asy
  assert.throws(()=>chunkCipherLimit(CHUNK_AGGREGATE_LIMIT+1),/invalid_cipher_limit/);
  await assert.rejects(stageChunk(f.deps,{...f.scope,cipherBytes:CHUNK_AGGREGATE_LIMIT+1,plainBytes:CHUNK_AGGREGATE_LIMIT},f.first),/not_authorized/);
  assert.equal(f.stage.counts.put,0);
+});
+
+test("recipient read helper verifies immutable bytes and rejects corrupt or revoked leases",async()=>{
+ const f=fixture();await stageChunk(f.deps,f.scope,f.first);await promoteChunk(f.deps,f.scope);
+ const deps={immutable:f.deps.immutable,authorize:f.deps.authorize};
+ assert.deepEqual(await readImmutableChunk(deps,f.scope),f.first);
+ f.dest.setCorrupt();await assert.rejects(readImmutableChunk(deps,f.scope),/digest_mismatch/);
+ f.revoke();await assert.rejects(readImmutableChunk(deps,f.scope),/not_authorized/);
 });

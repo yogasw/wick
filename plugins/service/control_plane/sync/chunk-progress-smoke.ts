@@ -24,7 +24,7 @@ try{
  }`);
  await writeFile(join(cwd,"storage.mjs"),`
  import {WorkerEntrypoint} from "cloudflare:workers";
- import {stageChunk,promoteChunk,verifyChunk} from "./sync/bounded-chunk.mjs";
+ import {stageChunk,promoteChunk,verifyChunk,readImmutableChunk} from "./sync/bounded-chunk.mjs";
  const bucket=()=>{const records=new Map();return {
  async head(k){return records.get(k)||null;},
  async get(k){const v=records.get(k);return v?{...v,body:new Blob([v.data]).stream()}:null;},
@@ -33,6 +33,9 @@ try{
  const staging=bucket(),immutable=bucket();
  export class Storage extends WorkerEntrypoint {
  async transfer(phase,entry,lease,body){const deps={staging,immutable,authorize:s=>this.env.LEASE.authorizeLease(lease,s,phase)};if(phase==="stage")return stageChunk(deps,entry,body);if(phase==="promote")return promoteChunk(deps,entry);return verifyChunk(deps,entry);}
+ }
+ export class Reader extends WorkerEntrypoint {
+ async read(entry,lease){return readImmutableChunk({immutable,authorize:s=>this.env.READ_LEASE.authorizeReadLease(lease,s)},entry);}
  }`);
  await writeFile(join(cwd,"front.mjs"),`
  import {privateChunkHTTP} from "./sync/chunk-private-http.mjs";
@@ -44,23 +47,26 @@ try{
  const payload=new Uint8Array(100).fill(72),digest=await sha(payload);
  const m={format:STREAM_FORMAT,workspace:"lab",sender:"s",receiver:"r",dataset:"db",snapshotId:"snap",keyId:"key",keyEpoch:1,generation:1,plainBytes:99,cipherBytes:100,cipherSHA256:digest,chunkSHA256s:[digest]};
  const raw=JSON.stringify(m),manifestSHA256=await sha(enc.encode(raw)),base="https://private.test/chunks";
- const handle=privateChunkHTTP(base,env.COORD);
+ const handle=privateChunkHTTP(base,env.COORD,env.RECIPIENT);
  let seq=0;
  async function call(action,opts={}){
- let indexed=["status","stage","promote","verify"].includes(action);
- const intent={action,workspace:"lab",actor_node:"s",manifestSHA256,...(indexed?{index:0,chunkSHA256:digest}:{}),...opts.intent};
- const headers={"Wick-Chunk-Intent":b64(JSON.stringify(intent)),"Wick-Chunk-Credential":b64(JSON.stringify({nodeId:"s",token:opts.bad?"wrong":"fixture",sequence:++seq,proof:"A".repeat(86)}))};
- const body=["receipt","begin"].includes(action)?enc.encode(raw):action==="stage"?payload:null;
+ let indexed=["status","stage","promote","verify","read_chunk"].includes(action);
+ const actor=opts.actor??(["renew_receipt","read_chunk"].includes(action)?"r":"s");
+ const intent={action,workspace:"lab",actor_node:actor,manifestSHA256,...(indexed?{index:0,chunkSHA256:digest}:{}),...opts.intent};
+ const headers={"Wick-Chunk-Intent":b64(JSON.stringify(intent)),"Wick-Chunk-Credential":b64(JSON.stringify({nodeId:actor,token:opts.bad?"wrong":"fixture",sequence:++seq,proof:"A".repeat(86)}))};
+ const body=["receipt","begin","renew_receipt"].includes(action)?enc.encode(raw):action==="stage"?payload:null;
  if(body){headers["content-length"]=String(body.length);headers["content-type"]=action==="stage"?"application/octet-stream":"application/json";}
  const response=await handle(new Request(base+"/"+action,{method:action==="stage"?"PUT":"POST",headers,body}));
  return response;
  }
  function expect(r,n){if(r.status!==n)throw Error("expected "+n+" got "+r.status);}
- await env.MANAGER.setRule({workspace:"lab",sender:"s",receiver:"r",dataset:"db",keyId:"key",keyEpoch:1},true);
+ await env.MANAGER.setRule({workspace:"lab",sender:"s",receiver:"r",dataset:"db",keyId:"key",keyEpoch:1},true,0);
  expect(await call("receipt",{bad:true}),403);
  expect(await call("receipt"),404);
  expect(await call("begin"),204);
  expect(await call("verify"),403);
+ expect(await call("renew_receipt"),403);
+ expect(await call("read_chunk"),403);
  expect(await call("stage"),204);
  expect(await call("stage"),204);
  expect(await call("promote"),204);
@@ -68,17 +74,26 @@ try{
  const progress=await call("status");expect(progress,200);if((await progress.json()).phase!==3)throw Error("missing progress");
  const first=await call("commit");expect(first,200);const receipt=await first.json();
  const retry=await call("receipt");expect(retry,200);if(JSON.stringify(await retry.json())!==JSON.stringify(receipt))throw Error("retry receipt changed");
+ expect(await call("renew_receipt",{actor:"s"}),403);
+ expect(await call("read_chunk",{actor:"s"}),403);
+ const renewed=await call("renew_receipt");expect(renewed,200);
+ if(JSON.stringify(await renewed.json())!==JSON.stringify(receipt))throw Error("unexpired receipt retry changed");
+ const restored=await call("read_chunk");expect(restored,200);
+ const actual=new Uint8Array(await restored.arrayBuffer());
+ if(restored.headers.get("content-length")!=="100"||restored.headers.get("content-type")!=="application/octet-stream"||actual.some((b,i)=>b!==payload[i])||actual.length!==payload.length)throw Error("wrong readback");
+ await env.MANAGER.setRule({workspace:"lab",sender:"s",receiver:"r",dataset:"db",keyId:"key",keyEpoch:1},false,1);
+ expect(await call("renew_receipt"),403);expect(await call("read_chunk"),403);
  return Response.json({passed:true,receipt});
  }};`);
  const mods=(list:string[])=>list.map(n=>`(name="${n}.mjs",esModule=embed "${n}.mjs")`).join(",");
  const name=(n:string,s:string,e:string)=>`(name="${n}",service=(name="${s}",entrypoint="${e}"))`;
  const worker=(n:string,list:string[],bindings:string,extra="")=>`(name="${n}",worker=(compatibilityDate="2026-12-17",modules=[${mods(list)}], bindings=[${bindings}]${extra}))`;
  const authority=worker("authority",[...names.filter(n=>!n.includes("receipt")&&!n.includes("private-http"))],
- [`(name="WORKSPACE_ID",text="lab")`,`(name="CHUNK_PROGRESS",durableObjectNamespace=(className="ChunkProgressRegistry"))`,name("SYNC_NODE_IDENTITY","identity","Identity"),name("CHUNK_STORAGE","storage","Storage"),name("CHUNK_RECEIPT_SIGNER","signer","ChunkReceiptSigner")].join(","),
+ [`(name="WORKSPACE_ID",text="lab")`,`(name="CHUNK_PROGRESS",durableObjectNamespace=(className="ChunkProgressRegistry"))`,name("SYNC_NODE_IDENTITY","identity","Identity"),name("CHUNK_STORAGE","storage","Storage"),name("CHUNK_READER","storage","Reader"),name("CHUNK_RECEIPT_SIGNER","signer","ChunkReceiptSigner")].join(","),
  ',durableObjectNamespaces=[(className="ChunkProgressRegistry",uniqueKey="fixture-chunk-progress",enableSql=true)],durableObjectStorage=(localDisk="disk")');
- const services=[authority,worker("identity",["identity"],""),worker("storage",["storage","sync/bounded-chunk","sync/stream-multipart"],name("LEASE","authority","ChunkLeaseVerifier")),
+ const services=[authority,worker("identity",["identity"],""),worker("storage",["storage","sync/bounded-chunk","sync/stream-multipart"],[name("LEASE","authority","ChunkLeaseVerifier"),name("READ_LEASE","authority","ChunkReadLeaseVerifier")].join(",")),
  worker("signer",["sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart"],`(name="CHUNK_RECEIPT_PRIVATE_JWK",text=${JSON.stringify(jwk)})`),
- worker("front",["front","sync/chunk-private-http","sync/bounded-chunk","sync/stream-multipart"],[name("MANAGER","authority","ChunkPolicyManager"),name("COORD","authority","ChunkCoordinator")].join(",")),
+ worker("front",["front","sync/chunk-private-http","sync/bounded-chunk","sync/stream-multipart"],[name("MANAGER","authority","ChunkPolicyManager"),name("COORD","authority","ChunkCoordinator"),name("RECIPIENT","authority","ChunkRecipientCoordinator")].join(",")),
  '(name="disk",disk=(path="state",writable=true))'];
  await writeFile(join(cwd,"config.capnp"),'using Workerd=import "/workerd/workerd.capnp";\nconst config:Workerd.Config=(services=['+services.join(",")+'],sockets=[(name="test",address="127.0.0.1:'+port+'",http=(),service="front")]);');
  proc=spawn(process.env.WORKERD_BIN??"workerd",["serve","config.capnp","config"],{cwd});closed=once(proc,"close");let output="",timer;
@@ -87,5 +102,5 @@ try{
  const r=await fetch("http://127.0.0.1:"+port,{signal:AbortSignal.timeout(30000)});
  assert.equal(r.status,200,output+"\n"+await r.clone().text());
  const result=await r.json();assert.equal(result.passed,true);
- console.log("PASS: actual Workerd private RPC/SQLite DO reentrant storage lease + HTTP receipt; synthetic identity/storage and signer key");
+ console.log("PASS: actual Workerd private RPC/SQLite DO reentrant storage/read leases + recipient HTTP receipt; synthetic identity/storage and signer key");
 }finally{proc?.kill();await closed?.catch(()=>{});await rm(cwd,{recursive:true,force:true});}

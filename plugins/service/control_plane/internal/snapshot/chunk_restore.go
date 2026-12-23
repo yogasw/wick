@@ -23,30 +23,34 @@ func CheckChunkedSQLiteRestore(ctx context.Context, codec *snapshotstream.Codec,
 		return ErrOfflineRestoreDenied
 	}
 	return codec.CheckChunkedRestore(ctx, req, manifest, receipt, key, now, authorize, open, func(ctx context.Context, path string) error {
-		// SQLite's immutable read can ignore trailing bytes; explicitly
-		// require an entire consistent file image from the captured DB.
-		f, err := os.Open(path)
-		if err != nil {
-			return ErrOfflineRestoreStructure
-		}
-		var header [100]byte
-		_, err = io.ReadFull(f, header[:])
-		st, statErr := f.Stat()
-		closeErr := f.Close()
-		if err != nil || statErr != nil || closeErr != nil || !bytes.HasPrefix(header[:], sqliteHeader) ||
-			!st.Mode().IsRegular() || st.Size() != req.Intent.Scope.PlainBytes {
-			return ErrOfflineRestoreStructure
-		}
-		size := int64(binary.BigEndian.Uint16(header[16:18]))
-		if size == 1 {
-			size = 65536
-		}
-		pages := int64(binary.BigEndian.Uint32(header[28:32]))
-		if size < 512 || size > 65536 || size&(size-1) != 0 || pages <= 0 ||
-			st.Size()%size != 0 || pages != st.Size()/size ||
-			!bytes.Equal(header[24:28], header[92:96]) {
-			return ErrOfflineRestoreStructure
-		}
-		return verifyOfflineSQLite(ctx, path, expectedSchema)
+		return verifyChunkedSQLite(ctx, path, req.Intent.Scope.PlainBytes, expectedSchema)
 	})
+}
+
+func verifyChunkedSQLite(ctx context.Context, path string, plainBytes int64, expectedSchema string) error {
+	// SQLite's immutable read can ignore trailing bytes; explicitly
+	// require an entire consistent file image from the captured DB.
+	f, err := os.Open(path)
+	if err != nil {
+		return ErrOfflineRestoreStructure
+	}
+	var header [100]byte
+	_, err = io.ReadFull(f, header[:])
+	st, statErr := f.Stat()
+	closeErr := f.Close()
+	if err != nil || statErr != nil || closeErr != nil || !bytes.HasPrefix(header[:], sqliteHeader) ||
+		!st.Mode().IsRegular() || st.Size() != plainBytes {
+		return ErrOfflineRestoreStructure
+	}
+	size := int64(binary.BigEndian.Uint16(header[16:18]))
+	if size == 1 {
+		size = 65536
+	}
+	pages := int64(binary.BigEndian.Uint32(header[28:32]))
+	if size < 512 || size > 65536 || size&(size-1) != 0 || pages <= 0 ||
+		st.Size()%size != 0 || pages != st.Size()/size ||
+		!bytes.Equal(header[24:28], header[92:96]) {
+		return ErrOfflineRestoreStructure
+	}
+	return verifyOfflineSQLite(ctx, path, expectedSchema)
 }

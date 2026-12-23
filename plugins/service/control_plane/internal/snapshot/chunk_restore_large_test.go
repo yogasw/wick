@@ -153,4 +153,27 @@ func TestCheckChunkedSQLiteRestoreRepresentative400MiB(t *testing.T) {
 		}
 	}
 	t.Logf("validated %d-byte synthetic SQLite via %d exact bounded chunks (%d cipher bytes)", m.PlainBytes, reads, m.CipherBytes)
+	if os.Getenv("WICK_CHUNK_LARGE_INSTALL_TEST") == "1" {
+		// Extra opt-in cost: a second 400 MiB transfer and a persistent
+		// detached 400 MiB artifact inside a synthetic temporary root.
+		root := t.TempDir()
+		if err := os.Chmod(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(root, "isolated-recovery")
+		reads = 0
+		cp, err := InstallDetachedChunkedSQLite(ctx, codec, DetachedChunkRecoveryRequest{
+			Restore: req, TargetDirectory: target, ExpectedSchema: schema,
+		}, m, r, &authority.PublicKey, time.Now, func(context.Context, DetachedChunkRecoveryRequest, string) error { return nil }, open)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reads != len(m.ChunkSHA256s) {
+			t.Fatal("incomplete detached install")
+		}
+		if err := VerifyDetachedChunkRecovery(ctx, target, cp); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("atomically published and independently revalidated %d-byte detached recovery with checkpoint", m.PlainBytes)
+	}
 }

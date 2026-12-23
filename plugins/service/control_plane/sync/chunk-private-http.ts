@@ -9,6 +9,10 @@ export interface ChunkCoordinatorRPC {
   operation(phase:Phase,digest:string,index:number,chunkHash:string,credential:unknown,body?:Uint8Array):Promise<unknown>;
   commit(digest:string,credential:unknown):Promise<unknown>;
 }
+export interface ChunkRecipientRPC {
+  renewReceipt(raw:string,digest:string,credential:unknown):Promise<unknown>;
+  readChunk(digest:string,index:number,chunkHash:string,credential:unknown):Promise<Uint8Array>;
+}
 const deny=()=>Error("chunk_http_not_authorized");
 const hash=/^[a-f0-9]{64}$/u;
 const unbase64=(s:string,max:number)=>{
@@ -26,17 +30,17 @@ async function read(req:Request,max:number){
   catch(e){await r.cancel().catch(()=>{});throw e;}finally{r.releaseLock();}
   if(n!==bytes.length)throw deny();return bytes;
 }
-export function privateChunkHTTP(endpoint:string,coordinator:ChunkCoordinatorRPC){
+export function privateChunkHTTP(endpoint:string,coordinator:ChunkCoordinatorRPC,recipient?:ChunkRecipientRPC){
   const base=new URL(endpoint);
   if(base.protocol!=="https:"||base.username||base.password||base.search||base.hash||base.pathname==="/"||base.pathname.endsWith("/"))throw deny();
   return async(req:Request)=>{
     try{
       const action=req.url.startsWith(base.href+"/")?req.url.slice(base.href.length+1):"";
-      if(!["receipt","begin","status","stage","promote","verify","commit"].includes(action)||
+      if(!["receipt","begin","status","stage","promote","verify","commit","renew_receipt","read_chunk"].includes(action)||
         req.url!==base.href+"/"+action||req.method!==(action==="stage"?"PUT":"POST"))return json({error:"not_found"},404);
       const rawIntent=unbase64(req.headers.get("Wick-Chunk-Intent")??"",2048),rawCredential=unbase64(req.headers.get("Wick-Chunk-Credential")??"",4096);
       const {workspace,actor_node,manifestSHA256,index,chunkSHA256}=JSON.parse(rawIntent),credential=JSON.parse(rawCredential);
-      const indexed=["status","stage","promote","verify"].includes(action);
+      const indexed=["status","stage","promote","verify","read_chunk"].includes(action);
       const canonical=indexed?{action,workspace,actor_node,manifestSHA256,index,chunkSHA256}:{action,workspace,actor_node,manifestSHA256};
       if(rawIntent!==JSON.stringify(canonical)||typeof workspace!=="string"||typeof actor_node!=="string"||!workspace||!actor_node||typeof manifestSHA256!=="string"||!hash.test(manifestSHA256)||
         (indexed&&(!Number.isSafeInteger(index)||index<0||typeof chunkSHA256!=="string"||!hash.test(chunkSHA256)))||
@@ -45,9 +49,15 @@ export function privateChunkHTTP(endpoint:string,coordinator:ChunkCoordinatorRPC
         credential.nodeId!==actor_node||typeof credential.token!=="string"||
         !Number.isSafeInteger(credential.sequence)||credential.sequence<1||
         typeof credential.proof!=="string"||credential.proof.length!==86)throw deny();
-      if(action==="receipt"||action==="begin"){
+      if(action==="receipt"||action==="begin"||action==="renew_receipt"){
         if(req.headers.get("content-type")!=="application/json")throw deny();
         const manifest=new TextDecoder("utf-8",{fatal:true}).decode(await read(req,CHUNK_MANIFEST_LIMIT));
+        if(action==="renew_receipt"){
+          if(!recipient)throw deny();
+          const renewed=await recipient.renewReceipt(manifest,manifestSHA256,credential);
+          if(!renewed)throw deny();
+          return json(renewed);
+        }
         if(action==="receipt"){
           const receipt=await coordinator.receipt(manifest,manifestSHA256,credential);
           if(receipt===null)return json({status:"absent"},404,{"Wick-Chunk-Status":"absent"});
@@ -60,6 +70,12 @@ export function privateChunkHTTP(endpoint:string,coordinator:ChunkCoordinatorRPC
         await coordinator.operation(action,manifestSHA256,index,chunkSHA256,credential,await read(req,CHUNK_BYTES));
       }else{
         if(req.body!==null||(req.headers.get("content-length")??"0")!=="0")throw deny();
+        if(action==="read_chunk"){
+          if(!recipient)throw deny();
+          const bytes=await recipient.readChunk(manifestSHA256,index,chunkSHA256,credential);
+          if(!(bytes instanceof Uint8Array)||bytes.byteLength<1||bytes.byteLength>CHUNK_BYTES)throw deny();
+          return new Response(Uint8Array.from(bytes),{status:200,headers:{"content-type":"application/octet-stream","content-length":String(bytes.byteLength),"cache-control":"no-store"}});
+        }
         if(action==="status")return json(await coordinator.status(manifestSHA256,index,chunkSHA256,credential));
         if(action==="commit")return json(await coordinator.commit(manifestSHA256,credential));
         await coordinator.operation(action as Phase,manifestSHA256,index,chunkSHA256,credential);

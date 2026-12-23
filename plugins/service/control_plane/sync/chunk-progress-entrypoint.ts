@@ -11,6 +11,7 @@ interface Env {
     isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>;
   };
   CHUNK_STORAGE?:{transfer(phase:Phase,entry:unknown,lease:string,body?:Uint8Array):Promise<unknown>};
+  CHUNK_READER?:{read(entry:unknown,lease:string):Promise<Uint8Array>};
   CHUNK_RECEIPT_SIGNER?:{signClaims(claims:readonly (string|number)[]):Promise<string>};
 }
 export class ChunkProgressRegistry extends DurableObject<Env> {
@@ -26,16 +27,23 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
       },
       live:async(workspace,node)=>workspace===env.WORKSPACE_ID&&await env.SYNC_NODE_IDENTITY?.isProofRegisteredAndNotRevoked(workspace,node)===true,
       transfer:async(...args)=>{if(!env.CHUNK_STORAGE)throw Error("chunk_storage_unconfigured");return env.CHUNK_STORAGE.transfer(...args);},
+      read:async(...args)=>{if(!env.CHUNK_READER)throw Error("chunk_reader_unconfigured");return env.CHUNK_READER.read(...args);},
       sign:async(claims)=>{if(!env.CHUNK_RECEIPT_SIGNER)throw Error("chunk_signer_unconfigured");return env.CHUNK_RECEIPT_SIGNER.signClaims(claims);},
     });
   }
-  setRule(p:any,enabled:boolean){if(p?.workspace!==this.env.WORKSPACE_ID)throw Error("chunk_scope_invalid");return this.progress.setRule(p,enabled);}
+  setRule(p:any,enabled:boolean,expectedEpoch:number){if(p?.workspace!==this.env.WORKSPACE_ID)throw Error("chunk_scope_invalid");return this.progress.setRule(p,enabled,expectedEpoch);}
   begin(...args:Parameters<typeof this.progress.begin>){return this.progress.begin(...args);}
   receipt(...args:Parameters<typeof this.progress.receipt>){return this.progress.receipt(...args);}
   operation(...args:Parameters<typeof this.progress.operation>){return this.progress.operation(...args);}
   status(...args:Parameters<typeof this.progress.status>){return this.progress.status(...args);}
   commit(...args:Parameters<typeof this.progress.commit>){return this.progress.commit(...args);}
-  authorizeLease(...args:Parameters<typeof this.progress.authorizeLease>){return this.progress.authorizeLease(...args);}
+  renewReceipt(...args:Parameters<typeof this.progress.renewReceipt>){return this.progress.renewReceipt(...args);}
+  readChunk(...args:Parameters<typeof this.progress.readChunk>){return this.progress.readChunk(...args);}
+  authorizeLease(lease:string,entry:unknown,phase:Phase){
+    if(!["stage","promote","verify"].includes(phase))throw Error("chunk_write_lease_invalid");
+    return this.progress.authorizeLease(lease,entry,phase);
+  }
+  authorizeReadLease(lease:string,entry:unknown){return this.progress.authorizeLease(lease,entry,"read");}
 }
 function registry(env:Env){
   if(!env.CHUNK_PROGRESS||!env.WORKSPACE_ID)throw Error("chunk_authority_unconfigured");
@@ -55,4 +63,13 @@ export class ChunkCoordinator extends WorkerEntrypoint<Env>{
 }
 export class ChunkLeaseVerifier extends WorkerEntrypoint<Env>{
   authorizeLease(...args:Parameters<ChunkProgressRegistry["authorizeLease"]>){return registry(this.env).authorizeLease(...args);}
+}
+
+// Bind only to the approved recipient ingress, never storage or policy manager.
+export class ChunkRecipientCoordinator extends WorkerEntrypoint<Env>{
+  renewReceipt(...args:Parameters<ChunkProgressRegistry["renewReceipt"]>){return registry(this.env).renewReceipt(...args);}
+  readChunk(...args:Parameters<ChunkProgressRegistry["readChunk"]>){return registry(this.env).readChunk(...args);}
+}
+export class ChunkReadLeaseVerifier extends WorkerEntrypoint<Env>{
+  authorizeReadLease(...args:Parameters<ChunkProgressRegistry["authorizeReadLease"]>){return registry(this.env).authorizeReadLease(...args);}
 }

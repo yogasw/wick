@@ -133,3 +133,24 @@ Wire the Svelte dashboard and Go node client. Full browser MFA and actual
 node tests are separate.
 
 The optional `GATE_WORKER_NAME` plain-text deployment setting names the Gate Worker in the Home summary. Keep it aligned with the deployed script name. The owner dashboard and device ingress share this Worker; the registry is a Durable Object. Other listed service links are binding-presence indicators, not health probes. No Cloudflare account token or broad Worker inventory is required.
+
+
+### Private production chunk identity
+
+For the bounded chunk authority, the management entry module is
+`src/sync-identity.ts`. Custom owner/machine ingress wrappers must re-export
+`RegistryChunkIdentity` alongside `Registry`. The authority's
+`SYNC_NODE_IDENTITY` service binding must target that **named** entrypoint,
+never the public default handler or the legacy `RegistrySyncIdentity`.
+The production capability stays disabled (`ENROLLED_SYNC_CHUNK_IDENTITY=false`)
+until the reviewed policy/transport/provider/restore rollout is approved.
+Enabling it requires proof-v1 enrollment and rejects staging-mode overlap;
+it never enables the legacy bearer-only identity path, and the private
+Registry HTTP paths remain unavailable on public ingress. The existing
+development staging setting is not a production sync setting.
+
+Local actual Workerd regression: run
+`WORKERD_BIN=... node worker/smoke/chunk-identity-workerd.ts` (also
+`--disabled` and `--staging-conflict`). All inputs are synthetic. The
+capability consumes exact signed enrolled-device sequences and refuses replay
+or revoked actors; liveness is metadata, not device authentication.
