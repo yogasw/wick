@@ -54,3 +54,38 @@ legacy and eligibility services, Go importer independent pins and custody,
 and browser proposal validation. Actual owner passkey and independent
 custody ceremonies, exact signed-policy provider integration and
 production restore remain to be tested.
+
+### Native envelope preparation
+
+After independently authenticating the hybrid recovery **public** key and its
+SHA-256 fingerprint, the root operator on the enrolled Linux device runs:
+
+```sh
+control_plane node prepare-baseline-envelope --state <private-state> \
+  --credential <existing-device-credential-file> \
+  --recovery-public <protected-public-key-file> \
+  --recovery-fingerprint <verified-sha256> --key-id <dedicated-key-id> --key-epoch 1
+```
+
+The command returns only the exact public owner policy intent (including the
+ciphertext digest). It durably retains one opaque wrapped dataset key in the
+existing private device state. Identical retries return the same intent;
+different epoch, key, recipient, fingerprint, invalid files or existing
+corruption stop without replacing the original envelope. No raw dataset key,
+recovery private key, live source database or network request is involved.
+
+After the actual owner approves that exact scope/digest in Gate, the same
+device may publish the retained ciphertext:
+
+```sh
+control_plane node publish-baseline-envelope --state <private-state> \
+  --credential <existing-device-credential-file> \
+  --approved-envelope-sha256 <exact-owner-approved-digest>
+```
+
+The server verifies current enrolled proof and authorized exact digest; a
+matching CLI flag alone grants no authority. Acknowledgement is not backup
+readiness. Independent offline recovery and core PQ custody, actual owner
+passkey, the signed local policy, and source-fence checks are still required.
+The command does not generate the recovery private key, transfer databases,
+replace previous keys, or enable incremental sync.

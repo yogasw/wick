@@ -40,9 +40,11 @@ const (
 )
 
 type nodeOptions struct {
-	state, credential, origin, workspace, version string
-	interval                                      time.Duration
-	provisioningPackage                           string
+	state, credential, origin, workspace, version                           string
+	interval                                                                time.Duration
+	provisioningPackage                                                     string
+	recoveryPublic, recoveryFingerprint, envelopeKeyID, approvedEnvelopeSHA string
+	envelopeEpoch                                                           uint
 }
 
 type nodePinned struct {
@@ -103,7 +105,7 @@ func runNodeWithNativeBindings(ctx context.Context, args []string, out io.Writer
 }
 func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings, allowProduction bool) error {
 	if len(args) == 0 {
-		return errors.New("usage: control_plane node prepare|fingerprint|enroll|heartbeat|sync-status|sync-supervisor|import-baseline|backup-baseline|restore-baseline [options]")
+		return errors.New("usage: control_plane node prepare|fingerprint|enroll|heartbeat|sync-status|sync-supervisor|prepare-baseline-envelope|publish-baseline-envelope|import-baseline|backup-baseline|restore-baseline [options]")
 	}
 	op := args[0]
 	var o nodeOptions
@@ -116,6 +118,13 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 		f.StringVar(&o.origin, "origin", "", "trusted HTTPS device origin")
 		f.StringVar(&o.workspace, "workspace", "", "trusted workspace")
 	case "fingerprint", "enroll", "backup-baseline", "restore-baseline":
+	case "prepare-baseline-envelope":
+		f.StringVar(&o.recoveryPublic, "recovery-public", "", "protected file containing independently approved hybrid recovery public bytes")
+		f.StringVar(&o.recoveryFingerprint, "recovery-fingerprint", "", "independently verified SHA-256 fingerprint")
+		f.StringVar(&o.envelopeKeyID, "key-id", "", "exact dedicated snapshot key ID")
+		f.UintVar(&o.envelopeEpoch, "key-epoch", 0, "exact snapshot key epoch")
+	case "publish-baseline-envelope":
+		f.StringVar(&o.approvedEnvelopeSHA, "approved-envelope-sha256", "", "exact owner-approved retained ciphertext SHA-256")
 	case "import-baseline":
 		f.StringVar(&o.provisioningPackage, "package", "", "existing protected owner- and custody-signed package")
 	case "sync-status":
@@ -132,6 +141,9 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 	}
 	if (op == "sync-status" || op == "sync-supervisor") && !bindings.complete() {
 		return errSyncBindings
+	}
+	if (op == "prepare-baseline-envelope" || op == "publish-baseline-envelope") && (!allowProduction || os.Geteuid() != 0) {
+		return errPreparedEnvelope
 	}
 	if op == "import-baseline" {
 		if !allowProduction || os.Geteuid() != 0 || !canonicalNodePath(o.provisioningPackage) {
@@ -194,6 +206,12 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 	}, seq)
 	if err != nil {
 		return errors.New("protected enrollment unavailable; revoke and re-enroll if key material was lost")
+	}
+	if op == "prepare-baseline-envelope" {
+		return prepareNativeBaselineEnvelope(o, dir, meta.Workspace, enrolled.NodeID, out)
+	}
+	if op == "publish-baseline-envelope" {
+		return publishNativeBaselineEnvelope(ctx, o, meta.Workspace, enrolled.NodeID, session, out)
 	}
 	if op == "import-baseline" {
 		if err := importBaselineProvisioning(o, dir, meta, enrolled.NodeID, o.provisioningPackage); err != nil {
