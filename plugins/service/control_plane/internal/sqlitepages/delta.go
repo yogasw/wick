@@ -1,7 +1,8 @@
 // Package sqlitepages is a detached, physical SQLite delta candidate. It
-// never opens a live database or sends data. A future reviewed integration
-// must provide page-preserving online captures, signed scope and generations,
-// encrypted pages, immutable receipts and atomic persistent checkpoints.
+// The detached diff/replay logic never opens a live database or sends data.
+// An isolated Linux adapter performs guarded page-preserving capture and
+// the package contains encrypted delta/journal pilots. Production policy,
+// private authority transport and signed receipts still require integration.
 package sqlitepages
 
 import (
