@@ -42,3 +42,38 @@ a separate format and remains unchanged. Its existing private R2 adapter is
 bounded to 33 MiB; this codec does not make it stream larger objects. Production
 streaming requires a separate bounded uploader/downloader and signed manifest
 binding format, scope, digest and replay generation.
+
+### Bounded private chunk delivery
+
+`SendChunkedBaseline` reopens the same sealed private spool, checks its full
+SHA-256 and length, builds an ordered manifest of 1 MiB ciphertext chunk hashes
+and rechecks each exact chunk on the delivery pass. It never reseals, creates
+another whole ciphertext spool, or silently falls back to a full snapshot
+upload. The transport looks up the authenticated durable chunk receipt first;
+only authoritative absence permits publication to proceed. Its Begin/Ensure/
+Commit operations require independently authorized durable provider evidence.
+The callback must not report success based on a stage acknowledgement.
+The distinct P-256 chunk receipt binds the manifest and scope exactly; a
+single-object StreamGrant is not valid for chunk storage.
+
+This is an internal native orchestration interface, not production ingress,
+provider integration, scheduler, restore runner or ready flag. The trusted local
+policy must be rechecked between chunks; the sender must serialize and durably
+checkpoint the signed receipt before spool cleanup. Tests use only synthetic
+data and a fixture transport.
+
+The private HTTP transport uses the compact `chunkwire.Intent` signed by
+the enrolled node's existing sequence via `nodeclient.SessionChunkAuthorizer`.
+The configured private HTTPS endpoint must implement receipt/begin/status/
+stage/promote/verify/commit; only authenticated authoritative receipt absence
+can start delivery. Status rank reconciles durable verified progress without
+uploading staged/published chunks again. Credentials and intents are ephemeral
+request headers; no redirects or implicit proxies. The current reviewed
+provider hard ceiling is 192 MiB ciphertext and 16 KiB manifest; a larger
+database fails closed rather than being silently split into new baselines.
+
+The opt-in Go/Node HTTPS test takes `WICK_CHUNK_HANDLER` as an absolute path
+to the companion private Worker handler (on the corresponding Worker source
+branch). It exercises the actual HTTP handler with a synthetic coordinator,
+test-only signing key and memory-backed storage on loopback. It is not a
+provider or production proof test.
