@@ -13,6 +13,13 @@
 #
 # See https://yogasw.github.io/wick/guide/deploy-from-source for the full guide.
 set -euo pipefail
+# Gate tokens are never GitHub tokens or build arguments. Refuse a misplaced
+# token without including its value in usage, logs or build hook arguments.
+case "${TOKEN:-}" in wickpair1.*) echo "Enter the Gate pairing token only in Wick, not as a GitHub token." >&2; exit 2;; esac
+for _argument in "$@"; do
+  case "$_argument" in *wickpair1.*) echo "Enter the Gate pairing token only in Wick, not as a build argument." >&2; exit 2;; esac
+done
+unset _argument
 
 usage() { cat <<'EOF'
 Usage: deploy-from-source.sh [command] [flags] [plugin-key...]
@@ -51,6 +58,7 @@ Flags
   --restart        update with stop / swap / start even when a zero-downtime reload is
                    possible (picked automatically when the daemon cannot reload)
   --no-install     build only: leave the result in bin/ and install nothing
+  --control-plane  wick: also build the matching Control Plane service on Linux if absent; pair separately
   --force          wick: rebuild even when the installed build is already from the newest commit
   --force-fe       rebuild every frontend workspace even when the FE source is unchanged
   --force-fe-deps  rerun npm ci even when package-lock.json and node_modules are unchanged
@@ -76,7 +84,7 @@ DIR=""; GIT_URL=""; BRANCH=""; APP=""; WICK_DIR=""; REF=master; SRC="$HOME/wick-
 UPGRADE=1; PULL=1; BUMP=1; TEST=1; ALL_PLUGINS=0; BUMP_PLUGINS=0; DRY=0; RESTART=0; NOINSTALL=0
 CLEAN_CACHES=0; CLEAN_CACHES_BEFORE=0; LOW_RESOURCE=0; SWAP_MIB=0
 BEFORE_BUILD_HOOKS=(); AFTER_BUILD_HOOKS=()
-BUILD_SUCCEEDED=0
+BUILD_SUCCEEDED=0; CONTROL_PLANE=0
 FORCE_FE=0; FORCE_FE_DEPS=0; KEYS=(); SRC_SET=0; REF_SET=0; LOCAL=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -89,6 +97,7 @@ while [ $# -gt 0 ]; do
     --wick) WICK_DIR="$(cd "$2" && pwd)"; shift 2 ;;
     --restart) RESTART=1; shift ;;
     --no-install) NOINSTALL=1; shift ;;
+    --control-plane) CONTROL_PLANE=1; shift ;;
     --force) FORCE=1; shift ;;
     --force-fe) FORCE_FE=1; shift ;;
     --force-fe-deps) FORCE_FE_DEPS=1; shift ;;
@@ -151,6 +160,13 @@ if [ "$CMD" != wick ] && [ "$CMD" != plugins ] && [[ -n "${BEFORE_BUILD_HOOKS[0]
 fi
 if [ "$CLEAN_CACHES_BEFORE" = 1 ] && [ "$CMD" != wick ]; then
   die "--clean-caches-before supports the wick build only"
+fi
+if [ "$CONTROL_PLANE" = 1 ]; then
+  [ "$CMD" = wick ] || die "--control-plane is available for the wick command only"
+  [ "${#KEYS[@]}" = 0 ] || die "--control-plane does not accept positional arguments"
+  [ "$LOW_RESOURCE" = 0 ] || die "--control-plane does not add an unbounded service build to --low-resource; build Wick first, then use the separate plugins command"
+  [ "$NOINSTALL" = 0 ] || die "--control-plane requires installation"
+  [[ "$(uname -s)" = Linux && -z "${TERMUX_VERSION:-}" && "${PREFIX:-}" != *com.termux* ]] || die "Control Plane pairing handoff is not verified on this platform"
 fi
 if [ "$LOW_RESOURCE" = 1 ]; then
   [ "$CMD" = wick ] || die "--low-resource supports the wick build only"
@@ -429,6 +445,41 @@ done_note() {
    foreground  $APP all   (bare '$APP' is the desktop tray app, not the server)
    note      'wick' is the dev CLI (build/init); the server is '$APP'
 EOF
+}
+
+# Optional matching-source handoff. The explicit flag adds only a missing
+# Control Plane service. An existing deployment is never reinstalled,
+# re-enabled, re-paired or used as proof of ready backup/join.
+control_plane_source_handoff() {
+  [ "$CONTROL_PLANE" = 1 ] || return 0
+  if [ "$DRY" = 1 ]; then
+    echo "   (dry-run: check Control Plane and build only if absent; pairing is a separate operator action)"
+    return 0
+  fi
+  local cp_help cp_list cp_count cp_ver cp_zip
+  cp_help=$("$APP" plugin --help </dev/null 2>/dev/null) || die "Cannot inspect installed Wick plugin commands"
+  printf '%s\n' "$cp_help" | grep -q 'control-plane-status' || die "Installed Wick has no Control Plane pairing handoff; use the matching newer source"
+  cp_list=$("$APP" plugin list </dev/null 2>/dev/null) || die "Cannot inspect installed plugin state"
+  cp_count=$(printf '%s\n' "$cp_list" | awk '$1=="control_plane" {n++} END {print n+0}')
+  if [ "$cp_count" = 0 ]; then
+    [ -f "$SRC/plugins/service/control_plane/VERSION" ] || die "Selected source does not include Control Plane"
+    cp_ver=$(tr -d '[:space:]' <"$SRC/plugins/service/control_plane/VERSION")
+    [[ "$cp_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Unexpected Control Plane plugin version"
+    cp_zip="$SRC/plugins/bin/control_plane-$cp_ver-$OS-$ARCH.zip"
+    say "Control Plane service from the same Wick checkout"
+    setup_go "$SRC/go.mod"
+    command -v wick >/dev/null 2>&1 || die "Missing wick build CLI; rebuild Wick with --force or install the matching CLI"
+    (cd "$SRC/plugins" && heavy control-plane-test env GOWORK=off GOFLAGS= go test ./service/control_plane/... &&
+      heavy control-plane-build env CGO_ENABLED=0 GOWORK=off GOFLAGS= wick plugin build --kind service control_plane --target "$TARGET")
+    [ -f "$cp_zip" ] || die "Expected Control Plane service bundle was not built"
+    run "$APP" plugin install "$cp_zip"
+    rm -f "$cp_zip"
+  fi
+  "$APP" plugin control-plane-status </dev/null || die "Control Plane needs explicit update/enable before pairing; inspect Wick Admin"
+  printf '%s\n' \
+    'Next: open Admin → Advanced → Wick Control Plane, then generate and paste one fresh Gate token.' \
+    "Or from this installation's local operator terminal: $APP plugin control-plane-pair --confirm-exclusions" \
+    'Never put a Gate token into the install script, shell history, environment or URL. Pairing does not authorize database join/sync.'
 }
 
 # mark_built records the source commit the installed binary was built from (wick mode),
@@ -1136,7 +1187,8 @@ case "$CMD" in
     trap 'finish_standard_build $?' EXIT
     run_before_build_hooks
     preflight_cache_cleanup
-    wick_self ;;
+    wick_self
+    control_plane_source_handoff ;;
   setup)   resolve_dir; setup ;;
   core)    resolve_dir; core ;;
   plugins)

@@ -19,3 +19,35 @@ func (c *pairingController) enroll(context.Context, pairingStatus, []byte) error
 func (c *pairingController) heartbeat(context.Context, pairingStatus) error {
 	return errors.New("unsupported platform")
 }
+
+const cfgMappingSetup = "logical_mapping_setup_profile"
+
+func (c *pairingController) mappingSetupTick(ctx context.Context, profile string) (string, error) {
+	return "Native mapping setup unsupported on this platform", errors.New("unsupported platform")
+}
+
+const cfgLogicalRuntime = "logical_sync_runtime"
+
+func (c *pairingController) logicalServiceTick(ctx context.Context, profile string) (string, error) {
+	return "Logical runtime unsupported on this platform", errors.New("unsupported platform")
+}
+
+func (c *pairingController) joinBootstrapAvailable() bool { return false }
+func (c *pairingController) prepareJoinBootstrap(ctx context.Context, s pairingStatus, t gatePairingToken) error {
+	return errors.New("unsupported platform")
+}
+func (c *pairingController) joinBootstrapTick(ctx context.Context, s pairingStatus) (string, error) {
+	return "Join unsupported", errors.New("unsupported platform")
+}
+
+const cfgJoinSourcePin = "logical_join_source_public_pin"
+
+func (c *pairingController) sourceJoinTick(ctx context.Context, s pairingStatus, pinPath string) (string, error) {
+	return "Source join unsupported", errors.New("unsupported platform")
+}
+
+const automaticMappingProfile = "automatic-core-catalog"
+
+func automaticProfile() string { return "" }
+
+func (c *pairingController) sourceJoinAvailable() bool { return false }

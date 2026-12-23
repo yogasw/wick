@@ -80,3 +80,10 @@ test("an early alarm arms the exact due time and performs no retry", async () =>
   },()=>5_000,()=>assert.fail("no completion"));
   assert.deepEqual(schedule,[90_000]);
 });
+
+test('join and logical fences remain durable after graph flags are removed',async()=>{
+ const rows=new Map([["node:node-a",{id:"node-a",tokenHash:"fixture",revokedAt:null}]]);const store={get:k=>rows.get(k),put:(k,v)=>rows.set(k,v),remove:k=>rows.delete(k),list:p=>[...rows].filter(([k])=>k.startsWith(p)),atomic(fn){return fn(this)}};
+ const ack=(workspace,node)=>({workspace,node,revoked:true});const env:any={WORKSPACE_ID:'lab',GATE_DATABASE_JOIN_ENABLED:'true',GATE_LOGICAL_SYNC_INGRESS_ENABLED:'true',SNAPSHOT_REVOKER:{revokeNode:async(w,n)=>ack(w,n)},KMS_REVOKER:{apply:async(_op,a,i)=>({result:ack(a.workspace,i.node)})}};
+ const first=await revoke(store,env,'owner','node-a',100);assert.equal(first.status,503);assert.deepEqual((await first.json()).pending,['join','logical']);assert.equal(rows.has('node:node-a'),false);
+ delete env.GATE_DATABASE_JOIN_ENABLED;delete env.GATE_LOGICAL_SYNC_INGRESS_ENABLED;let joins=0,logical=0;env.JOIN_REVOKER={revokeNode:async(w,n)=>{joins++;return ack(w,n)}};const second=await revoke(store,env,'owner','node-a',101);assert.equal(second.status,503);assert.deepEqual((await second.json()).pending,['logical']);env.LOGICAL_REVOKER={revokeNode:async(w,n)=>{logical++;return ack(w,n)}};const third=await revoke(store,env,'owner','node-a',102);assert.equal(third.status,200);assert.equal(joins,1);assert.equal(logical,1);
+});

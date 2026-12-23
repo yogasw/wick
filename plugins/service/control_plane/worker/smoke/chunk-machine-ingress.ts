@@ -30,7 +30,7 @@ const chunkSHA256=await hex(payload);
 let proc,closed;
 try{
  await mkdir(join(cwd,"sync"));await mkdir(join(cwd,"worker/src"),{recursive:true});await mkdir(join(cwd,"state"));
- const group=["worker/src/index","worker/src/store","worker/src/auth","worker/src/device-proof","worker/src/revocation","worker/src/sync-identity","worker/src/machine-ingress","sync/storage-metadata"];
+ const group=["worker/src/index","worker/src/store","worker/src/auth","worker/src/device-proof","worker/src/revocation","worker/src/sync-identity","worker/src/machine-ingress","worker/src/database-join","worker/src/join-token","worker/src/owner-policy-stepup-http","sync/storage-metadata","sync/backup-progress","sync/baseline-policy-contract","sync/logical-mapping-registry","sync/logical-apply-permit","sync/logical-mapping-setup-http","sync/join-challenge-http","sync/logical-private-http"];
  const chunk=["sync/chunk-progress-entrypoint","sync/chunk-progress","sync/key-envelope-registry","sync/key-envelope-entrypoint","sync/key-envelope-private-http","sync/chunk-private-http","sync/private-device-http","sync/chunk-policy-probe","sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart"];
  for(const n of [...group,...chunk])await writeModule(new URL("../../"+n+".ts",import.meta.url),join(cwd,n+".mjs"));
  await writeFile(join(cwd,"jwks.mjs"),"export default {fetch(){return Response.json("+JSON.stringify({keys:[jwk]})+");}}");
@@ -73,7 +73,7 @@ try{
  [...vars({WORKSPACE_ID:workspace}),'(name="CHUNK_PROGRESS",durableObjectNamespace=(className="ChunkProgressRegistry"))',binding("SYNC_NODE_IDENTITY","management","RegistryChunkIdentity"),binding("KEY_ENVELOPE_READINESS","envelopes","KeyEnvelopeReadiness"),
  binding("CHUNK_STORAGE","storage","Storage"),binding("CHUNK_READER","storage","Reader"),binding("CHUNK_RECEIPT_SIGNER","signer","ChunkReceiptSigner")],
  ',durableObjectNamespaces=[(className="ChunkProgressRegistry",uniqueKey="fixture-chunk-progress",enableSql=true)],durableObjectStorage=(localDisk="disk")');
- const management=worker("management",["worker/src/sync-identity",...group.filter(n=>!n.includes("machine-ingress")&&!n.includes("sync-identity"))],
+ const management=worker("management",["worker/src/sync-identity",...group.filter(n=>["worker/src/index","worker/src/store","worker/src/auth","worker/src/device-proof","worker/src/revocation","worker/src/database-join","worker/src/join-token","sync/storage-metadata","sync/backup-progress"].includes(n))],
  [...vars({WORKSPACE_ID:workspace,DASHBOARD_ORIGIN:owner,ACCESS_TEAM_URL:issuer,ACCESS_AUDIENCE:"fixture-aud",ACCESS_OWNER_SUB:"fixture-owner",NODE_REQUEST_AUTH:"proof-v1",ENROLLED_SYNC_CHUNK_IDENTITY:"true"}),
  '(name="REGISTRY",durableObjectNamespace=(className="Registry"))'],
  ',globalOutbound="jwks",durableObjectNamespaces=[(className="Registry",uniqueKey="fixture-machine-enrollment",enableSql=true)],durableObjectStorage=(localDisk="disk")');

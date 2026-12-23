@@ -98,3 +98,4 @@ at 108 bytes.
   [release](./release.md)
 - [Host API](./host-api.md) · [Security](./security.md) ·
   [A2A repeater walkthrough](./service-a2a.md)
+- [Wick Control Plane setup](./control-plane.md) — pair existing or new Wick installations with Gate and understand database recovery.

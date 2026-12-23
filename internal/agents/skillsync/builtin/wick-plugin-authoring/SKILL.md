@@ -141,6 +141,8 @@ Any kind can call wick: users, sessions, tickets, config, another connector's op
 | `rest.write` | `Rest` POST/PUT/PATCH/DELETE (destructive) | **OFF** | `rest` |
 | `db.read` | `Query` | **OFF** | `db` |
 | `db.write` | `Query` with `write=true` (destructive) | **OFF** | `db` |
+| `replica.metadata.read` | `Invoke` method `replica.metadata.capture` | **OFF** | – |
+| `replica.metadata.apply` | `Invoke` method `replica.metadata.apply` (destructive) | **OFF** | – |
 | `events.publish` | `Invoke` method `events.publish` (wakes `wake_on` watches) | allow | – |
 | `datadir` | none (declarative) | allow | – |
 | `http.mount` | Serve fixed connector pages and scripts on the Wick origin with session or token authentication (sensitive) | **OFF** | `http_routes` |

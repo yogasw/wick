@@ -1,8 +1,14 @@
 import {verifyOwner,sameOriginMutation,fetchAccessKeys,digest,bytes,encode} from '../worker/src/auth.ts';
 import type {WorkerEnv} from '../worker/src/types.ts';
 import type {FetchKeys} from '../worker/src/auth.ts';
+import {joinBootstrapToken} from '../worker/src/join-token.ts';
+import type {SignedSourceJoinTrust} from '../worker/src/join-token.ts';
+import {parseJoinDecision} from '../worker/src/database-join.ts';
+import type {DatabaseJoinDecision} from '../worker/src/database-join.ts';
+import type {JoinSourceEvidence} from './logical-policy.ts';
 import {canonicalBaselineProposal,baselineProposalDigest} from './baseline-policy-contract.ts';
 export interface BaselineSignerEnv extends WorkerEnv {
+ BASELINE_JOIN_TRUST_SIGNER_ENABLED?:string; JOIN_SOURCE_BOOTSTRAP_PINS?:string; JOIN_SOURCE_BASELINE_EVIDENCE?:{evidence(workspace:string,node:string,dataset:string,graph:string):Promise<JoinSourceEvidence|null>};
  BASELINE_POLICY_SIGNER_ENABLED?:string; BASELINE_POLICY_SIGNING_PRIVATE_JWK?:string;
  BASELINE_POLICY_OWNER_FINGERPRINT?:string; BASELINE_POLICY_COMMAND_SIGNER_FINGERPRINT?:string;
  SYNC_AUTHORITY_STATUS_MODE?:string; SYNC_AUTHORITY_GRAPH_ID?:string;
@@ -46,5 +52,37 @@ export async function signBaselinePolicy(proposal:unknown,proof:unknown,nonce:un
  const der=await crypto.subtle.exportKey('spki',pub);if(!(der instanceof ArrayBuffer))return null;
  const owner_public_der=base64(new Uint8Array(der));
  return {trust,policy,owner_public_der};
+ }catch{return null;}
+}
+
+// Only independently reviewed public pins and exact source baseline evidence.
+// This cannot sign a backup policy, record mapping or data grant. The later
+// exact mapping still requires the existing passkey ceremony.
+export async function signSourceJoinTrust(decision:DatabaseJoinDecision,proof:unknown,env:BaselineSignerEnv,{now=Date.now,fetchKeys=fetchAccessKeys}:{now?:()=>number,fetchKeys?:FetchKeys}={}):Promise<SignedSourceJoinTrust|null>{
+ try{
+  if(env.BASELINE_JOIN_TRUST_SIGNER_ENABLED!=='true'||env.BASELINE_POLICY_SIGNER_ENABLED!=='true'||env.SYNC_AUTHORITY_STATUS_MODE!=='production'||!env.BASELINE_POLICY_SIGNING_PRIVATE_JWK||!env.BASELINE_POLICY_DEVICE_PIN||!env.JOIN_SOURCE_BOOTSTRAP_PINS||!env.JOIN_SOURCE_BASELINE_EVIDENCE||!exact(proof,['jwt','origin']))return null;
+  const {jwt,origin}=proof as {jwt:string,origin:string};if(typeof jwt!=='string'||jwt.length>16384||origin!==env.DASHBOARD_ORIGIN||!origin)return null;
+  const request=new Request(origin,{headers:{'cf-access-jwt-assertion':jwt,origin}}),access=async()=>sameOriginMutation(request,env)&&await verifyOwner(request,env,{now,fetchKeys,maxTokenAgeSeconds:60})===env.ACCESS_OWNER_SUB;
+  if(!await access()||decision.workspace!==env.WORKSPACE_ID||decision.graphId!==env.SYNC_AUTHORITY_GRAPH_ID||decision.expiresAt<=now()||decision.expiresAt>now()+300000)return null;
+  const intent={workspace:decision.workspace,sourceNode:decision.sourceNode,dataset:decision.dataset,strategy:decision.strategy,graphId:decision.graphId,ticketHash:decision.ticketHash,expiresAt:decision.expiresAt};
+  if(!parseJoinDecision(decision,intent))return null;
+  const bundle=await joinBootstrapToken(env.JOIN_SOURCE_BOOTSTRAP_PINS,decision);if(!bundle)return null;
+  const p=JSON.parse(env.BASELINE_POLICY_DEVICE_PIN),evidence=async()=>{const e=await env.JOIN_SOURCE_BASELINE_EVIDENCE!.evidence(decision.workspace,decision.sourceNode,decision.dataset,decision.graphId);return e&&e.workspace===decision.workspace&&e.sourceNode===decision.sourceNode&&e.graphId===decision.graphId&&e.dataset===decision.dataset&&e.manifestDigest===decision.manifestDigest&&e.receiptDigest===decision.receiptDigest&&e.generation===decision.generation&&e.keyEpoch===decision.keyEpoch&&e.recoveryFingerprint===p.recovery_fingerprint?e:null;};
+  if(p.node_id!==decision.sourceNode||p.graph_id!==decision.graphId||!(/^[a-f0-9]{64}$/u.test(p.recovery_fingerprint))||typeof p.transport_endpoint!=='string')return null;
+  const machine=new URL(p.transport_endpoint);if(machine.protocol!=='https:'||machine.pathname!=='/v1/chunks'||machine.username||machine.password||machine.search||machine.hash)return null;
+  const first=await evidence();if(!first)return null;
+  const jwk=JSON.parse(env.BASELINE_POLICY_SIGNING_PRIVATE_JWK);if(!exact(jwk,['kty','crv','x','y','d'])||jwk.kty!=='EC'||jwk.crv!=='P-256'||![jwk.x,jwk.y,jwk.d].every(canonical32))return null;
+  const publicJwk={crv:'P-256',kty:'EC',x:jwk.x,y:jwk.y},ownerFingerprint=await digest(JSON.stringify(publicJwk));
+  if(ownerFingerprint!==env.BASELINE_POLICY_OWNER_FINGERPRINT||!canonical32(env.BASELINE_POLICY_COMMAND_SIGNER_FINGERPRINT)||env.BASELINE_POLICY_COMMAND_SIGNER_FINGERPRINT===ownerFingerprint)return null;
+  const owner=await crypto.subtle.importKey('jwk',publicJwk,{name:'ECDSA',namedCurve:'P-256'},true,['verify']),der=await crypto.subtle.exportKey('spki',owner);if(!(der instanceof ArrayBuffer))return null;const ownerDER=encode(new Uint8Array(der));
+  if(Object.values(bundle.pins).includes(ownerDER))return null;
+  for(const pin of Object.values(bundle.pins)){
+   const imported=await crypto.subtle.importKey('spki',bytes(pin),{name:'ECDSA',namedCurve:'P-256'},true,['verify']),jwk=await crypto.subtle.exportKey('jwk',imported) as JsonWebKey,fp=await digest(JSON.stringify({crv:jwk.crv,kty:jwk.kty,x:jwk.x,y:jwk.y}));
+   if([ownerFingerprint,env.BASELINE_POLICY_COMMAND_SIGNER_FINGERPRINT,p.receipt_fingerprint].includes(fp))return null;
+  }
+  const key=await crypto.subtle.importKey('jwk',jwk,{name:'ECDSA',namedCurve:'P-256'},false,['sign']);
+  if(!await access()||!await evidence()||decision.expiresAt<=now())return null;
+  const claims={decision:bundle.decision,pins:bundle.pins,sourceRecoveryFingerprint:first.recoveryFingerprint,origin:machine.origin,issuedAt:now(),expiresAt:decision.expiresAt+300000};
+  return {claims,signature:await signed(key,'wick/control-plane/source-join-trust/v1\0',claims)};
  }catch{return null;}
 }

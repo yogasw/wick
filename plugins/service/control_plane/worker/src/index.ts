@@ -1,4 +1,8 @@
-import { alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
+import {joinBootstrapToken} from "./join-token.ts"
+import type {JoinBootstrapToken} from "./join-token.ts"
+import {acknowledgeJoin,claimJoin,joinAuthority,joinSourceLive,joinStrategyReady,parseJoinDecision,parseRecoveryPublic,readJoin,recordJoin,revokeJoin} from "./database-join.ts"
+import type {DatabaseJoinDecision,DatabaseJoinStrategy,PendingDatabaseJoin,JoinRecipient} from "./database-join.ts"
+import { additionalRevocations, alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
 import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.ts'
 import { SQLiteStore } from './store.ts'
 import { parseBackupProgress } from '../../sync/backup-progress.ts'
@@ -283,7 +287,14 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
   const invite = body.mode === 'invite'
   const origin = invite && gateMachineEnabled(env) ? gateMachineOrigin(env) : null
   if (invite) {
-    exact(body, ['label', 'mode'])
+    // Join cannot silently degrade to independent pairing.
+    if (body.database === 'join') {
+      assert(joinAuthority(env),409,'database_join_unavailable')
+      exact(body,['label','mode','database','sourceNode','dataset','strategy'])
+      assert(identifier(body.sourceNode) && identifier(body.dataset) &&
+        ['empty-bootstrap','logical-merge'].includes(body.strategy as string),400,'invalid_join_source')
+    } else if (body.database === 'new') exact(body, ['label', 'mode', 'database'])
+    else exact(body, ['label', 'mode'])
     assert(origin, 503, 'pairing_unavailable')
   } else {
     exact(body, ['label', 'fingerprint'])
@@ -295,20 +306,50 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
   const current = now()
   const expiresAt = current + 5 * 60_000
   const statusId = invite ? crypto.randomUUID() : null
+  let decision:DatabaseJoinDecision|null=null
+  let bootstrap:JoinBootstrapToken|null=null
+  if (invite && body.database==='join') {
+    const authority=joinAuthority(env)
+    assert(authority && joinSourceLive(store,body.sourceNode as string),409,'database_join_unavailable')
+    const intent={workspace:env.WORKSPACE_ID as string,sourceNode:body.sourceNode as string,dataset:body.dataset as string,strategy:body.strategy as DatabaseJoinStrategy,
+      graphId:env.SYNC_AUTHORITY_GRAPH_ID as string,ticketHash:hash,expiresAt}
+    const jwt=request.headers.get('cf-access-jwt-assertion')
+    const origin=request.headers.get('origin')
+    assert(jwt && origin,401,'owner_reauth_required')
+    let signed:unknown
+    try {
+      assert(intent.strategy!=='logical-merge'||(env.GATE_LOGICAL_SYNC_INGRESS_ENABLED==='true'&&typeof env.LOGICAL_REVOKER?.revokeNode==='function'&&env.LOGICAL_DELIVERY&&['publish','pull','download'].every(k=>typeof (env.LOGICAL_DELIVERY as any)[k]==='function')),409,'database_join_unavailable')
+      assert(joinStrategyReady(await authority.readiness(),intent.graphId,intent.strategy),409,'database_join_unavailable')
+      signed=await authority.issue(intent,{jwt,origin})
+    }
+    catch (error) {if(error instanceof Problem)throw error;throw new Problem(503,'database_join_unavailable')}
+    decision=parseJoinDecision(signed,intent)
+    assert(decision && now()<expiresAt,409,'database_join_unavailable')
+    if(env.GATE_LOGICAL_JOIN_TOKEN_ENABLED==='true'&&decision.strategy==='logical-merge'){
+      assert(env.GATE_LOGICAL_MAPPING_SETUP_ENABLED==='true'&&env.LOGICAL_MAPPING_SETUP&&env.LOGICAL_MAPPING_CANDIDATES&&env.GATE_OWNER_POLICY_STEPUP_ENABLED==='true',409,'database_join_unavailable')
+      bootstrap=await joinBootstrapToken(env.GATE_JOIN_BOOTSTRAP_PINS,decision);
+      assert(bootstrap,409,'database_join_unavailable')
+      if(env.GATE_LOGICAL_JOIN_AUTO_SOURCE_ENABLED==='true'){
+        assert(authority.sourceTrustFor,409,'database_join_unavailable');let signed;try{signed=await authority.sourceTrustFor(decision)}catch{throw new Problem(409,'database_join_unavailable')}
+        assert(signed?.claims?.decision?.signature===decision.signature&&JSON.stringify(signed.claims.pins)===JSON.stringify(bootstrap.pins)&&signed.claims.origin===gateMachineOrigin(env)&&signed.claims.expiresAt>now(),409,'database_join_unavailable')
+      }
+    }
+  }
   store.atomic((tx) => {
     assert(pruneExpired(tx, 'pairing:', current, 'expiresAt') < maxRecords, 429, 'registry_limit')
     if (statusId) {
       assert(pruneExpired(tx, 'pairing-status:', current, 'retainUntil') < maxRecords, 429, 'registry_limit')
       tx.put('pairing-status:' + statusId, {expiresAt, retainUntil: expiresAt + 5 * 60_000, nodeId: null} satisfies PairingStatusRecord)
     }
-    tx.put('pairing:' + hash, { label: body.label as string, fingerprint: invite ? null : body.fingerprint as string, expiresAt, ...(statusId && {statusId}) } satisfies PairingRecord)
+    if (decision) assert(joinSourceLive(tx,decision.sourceNode),409,'database_join_unavailable')
+    tx.put('pairing:' + hash, { label: body.label as string, fingerprint: invite ? null : body.fingerprint as string, expiresAt, ...(statusId && {statusId}), ...(decision && {databaseJoin:decision}) } satisfies PairingRecord)
     audit(tx, 'pairing.created', null, current)
   })
   if (invite) {
     // The payload is a transport envelope, not a JWT or a signature. The
     // high-entropy ticket is hashed in the registry and consumed atomically.
-    const payload = JSON.stringify({ origin, workspace: env.WORKSPACE_ID, ticket, expiresAt })
-    const pairingToken = 'wickpair1.' + btoa(payload).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const payload = JSON.stringify({ origin, workspace: env.WORKSPACE_ID, ticket, expiresAt, ...(bootstrap?{join:bootstrap}:{}) })
+    const pairingToken = (bootstrap?'wickpair2.':'wickpair1.') + btoa(payload).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
     return reply({ pairingToken, expiresAt, pairingId: statusId }, 201)
   }
   return reply({ ticket, expiresAt }, 201)
@@ -340,6 +381,10 @@ async function enroll(store: Store, request: Request, env: WorkerEnv, now: Now):
       legacyDeviceAuthExplicit: !needsDeviceProof(env),
       lastSeen: null, revokedAt: null, version: null,
     }
+    if (pairing.databaseJoin) {
+      assert(joinAuthority(env) && pairing.databaseJoin.ticketHash===ticketHash &&
+        pairing.databaseJoin.expiresAt>current && pairing.databaseJoin.graphId===env.SYNC_AUTHORITY_GRAPH_ID && recordJoin(tx,node,pairing.databaseJoin),409,'database_join_unavailable')
+    }
     tx.put('node:' + node.id, node)
     tx.remove(ticketKey)
     if (pairing.statusId) {
@@ -366,7 +411,9 @@ function readPairingStatus(store: Store, id: string, current: number): Response 
     const status = node
       ? node.revokedAt !== null ? 'revoked' : node.lastSeen === null ? 'paired' : 'connected'
       : record.expiresAt <= current ? 'expired' : 'waiting'
-    return reply({pairingId: id, expiresAt: record.expiresAt, status, ...(node && {node: publicNode(node)})})
+    const join=node && readJoin(tx,node.id)
+    return reply({pairingId:id,expiresAt:record.expiresAt,status,...(node && {node:publicNode(node)}),
+      ...(join && {databaseJoin:{state:join.state,strategy:join.decision.strategy}})})
   })
 }
 
@@ -452,12 +499,13 @@ export async function revoke(store: Store, env: WorkerEnv, actor: string, nodeId
       node.tokenHash = null
       delete node.deltaSyncReadyAt
       tx.remove(syncKey(node.id))
+      revokeJoin(tx,nodeId)
       for (const [key] of tx.list('command:' + nodeId + ':')) tx.remove(key)
       audit(tx, 'node.revoked', nodeId, current)
     }
     tx.put(archived, node)
     tx.remove(key)
-    enqueueRevocation(tx, env.WORKSPACE_ID as string, actor, nodeId, current)
+    enqueueRevocation(tx, env.WORKSPACE_ID as string, actor, nodeId, current, additionalRevocations(env))
     return node
   })
   try {
@@ -474,7 +522,7 @@ function nodeWork(tx: Store, node: NodeRecord, operation: string, body: JsonObje
   machineHeartbeat: boolean, deltaEnabled: boolean): object {
   const prefix = 'command:' + node.id + ':'
   if (operation === 'heartbeat') {
-    exact(body, ['version'], machineHeartbeat ? ['deltaSyncReady', 'syncReceipt'] : [])
+    exact(body, ['version'], machineHeartbeat ? ['deltaSyncReady', 'syncReceipt', 'joinRecoveryPublic'] : [])
     assert(displayLabel(body.version), 400, 'invalid_version')
     node.lastSeen = current
     node.version = body.version
@@ -524,7 +572,14 @@ async function nodeRequest(store: Store, id: string, op: string, request: Reques
       await verifyDeviceProof(enrolled, env.WORKSPACE_ID, request, hash, withBytes.raw), 401, 'invalid_node')
   }
   const current = now()
-  return store.atomic((tx) => {
+  const body=proofRequired ? withBytes.value : parsed as JsonObject
+  const authority=joinAuthority(env)
+  const wantsJoin=Object.hasOwn(body,'joinRecoveryPublic')
+  const verifiedMachine=machineHeartbeat && gateMachineEnabled(env) && proofRequired
+  const recovery=wantsJoin ? await parseRecoveryPublic(body.joinRecoveryPublic) : null
+  if (wantsJoin) assert(op==='heartbeat' && verifiedMachine && authority && recovery,400,'database_join_unavailable')
+  const {result,pending}=store.atomic((tx) => {
+    let pending:PendingDatabaseJoin|undefined
     const node = authenticateNode(tx, id, hash, request)
     // Verify that the proof was checked for the same registered device key.
     // Authorization, replay update and the action are then atomic.
@@ -534,11 +589,24 @@ async function nodeRequest(store: Store, id: string, op: string, request: Reques
       node.requiresDeviceProof = true
       delete node.legacyDeviceAuthExplicit
     }
-    const verifiedMachine = machineHeartbeat && gateMachineEnabled(env) && proofRequired
-    const result = nodeWork(tx, node, op, proofRequired ? withBytes.value : parsed as JsonObject, current, verifiedMachine, deltaSyncEnabled(env))
+    if (wantsJoin && recovery) {
+      const claim=claimJoin(tx,node,recovery,now())
+      assert(claim && claim.decision.graphId===env.SYNC_AUTHORITY_GRAPH_ID,409,'database_join_unavailable')
+      pending=claim
+    }
+    const result = nodeWork(tx,node,op,body,current,verifiedMachine,deltaSyncEnabled(env))
     tx.put('node:' + node.id, node)
-    return reply(result)
+    return {result,pending}
   })
+  if (pending?.recipient && (pending.state==='awaiting-authority'||pending.state==='awaiting-recovery-proof') && authority) {
+    try {
+      const queued=await authority.queueJoin(pending.decision,pending.recipient)
+      store.atomic(tx=>acknowledgeJoin(tx,id,pending!,queued))
+    } catch {/* Retain the durable exact pending claim for retry. */}
+  }
+  // Read back only a state label, never a capability, public key or receipt.
+  const join=verifiedMachine && authority ? readJoin(store,id) : undefined
+  return reply({...result,...(join && {databaseJoin:{state:join.state}})})
 }
 
 // DASHBOARD_MODE: "manage" (default) or "readonly". Readonly refuses every
@@ -649,6 +717,8 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
             typeof env.BASELINE_POLICY_DELIVERY?.read==="function"&&
             env.ENROLLED_SYNC_CHUNK_IDENTITY==="true"&&Boolean(deviceOrigin)&&Boolean(env.GATE_BACKUP_SETUP_PROPOSALS)
         } : {}),
+        ...(env.GATE_LOGICAL_MAPPING_SETUP_ENABLED!==undefined?{logicalMappingSetup:env.GATE_LOGICAL_MAPPING_SETUP_ENABLED==="true"&&env.GATE_OWNER_POLICY_STEPUP_ENABLED==="true"&&!!env.LOGICAL_MAPPING_SETUP&&!!env.LOGICAL_MAPPING_CANDIDATES&&!!env.OWNER_POLICY_STEPUP}:{}),
+        ...(env.GATE_LOGICAL_JOIN_TOKEN_ENABLED!==undefined?{logicalJoinToken:env.GATE_LOGICAL_JOIN_TOKEN_ENABLED==='true'&&!!env.GATE_JOIN_BOOTSTRAP_PINS&&!!joinAuthority(env)&&env.GATE_LOGICAL_MAPPING_SETUP_ENABLED==='true'}:{}),
         storageMetadata: typeof env.STORAGE_METADATA?.usage === 'function',
       } : null
       return reply({ nodes, mode: dashboardMode(env), ...(pendingRevocations ? {pendingRevocations} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) })
@@ -752,6 +822,19 @@ export class Registry {
       url.pathname = route.path
       return handle(new Request(url, request), this.env, this.store, { machineHeartbeat: route.operation === 'heartbeat' })
     }
+    // Reachable only via private service/DO binding (default fetch rejects
+    // private paths). Validate exact current enrollment and claim, not an
+    // arbitrary request body presented as an owner grant.
+    if(pathname==='/__wick-private/database-join/verify-recipient')return (async()=>{
+      try{
+        assert(request.method==='POST'&&joinAuthority(this.env)&&chunkIdentityEnabled(this.env),403,'database_join_unavailable');
+        const body=await json(request,false,8192);exact(body,['decision','recipient']);const decision=body.decision as unknown as DatabaseJoinDecision,recipient=body.recipient as unknown as JoinRecipient;
+        assert(decision&&recipient&&identifier(recipient.nodeId)&&decision.workspace===this.env.WORKSPACE_ID&&decision.graphId===this.env.SYNC_AUTHORITY_GRAPH_ID,403,'database_join_unavailable');
+        const pending=readJoin(this.store,recipient.nodeId),node=this.store.get<NodeRecord>('node:'+recipient.nodeId);
+        assert(pending?.recipient&&node&&node.revokedAt===null&&node.requiresDeviceProof===true&&node.fingerprint===recipient.fingerprint&&joinSourceLive(this.store,decision.sourceNode)&&JSON.stringify(pending.decision)===JSON.stringify(decision)&&JSON.stringify(pending.recipient)===JSON.stringify(recipient),403,'database_join_unavailable');
+        return reply({verified:true});
+      }catch{return reply({error:'database_join_unavailable'},403)}
+    })();
     const signed = pathname === SYNC_PROOF_PATH || pathname === SYNC_PROOF_PATH + "/live"
     if (signed || pathname === privateNodeAuth || pathname === privateNodeAuth + "/live") {
       return syncIdentity(request, this.env, this.store, pathname.endsWith("/live"), signed)

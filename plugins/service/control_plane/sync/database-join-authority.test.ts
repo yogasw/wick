@@ -1,0 +1,92 @@
+import {test} from "node:test"
+import assert from "node:assert/strict"
+import {createPrivateDatabaseJoinAuthority} from "./database-join-authority.ts"
+import type {Store} from "../worker/src/types.ts"
+import {encode,token} from "../worker/src/auth.ts"
+import {parseRecoveryPublic} from "../worker/src/database-join.ts"
+
+async function fixture(){
+  const map=new Map()
+  const store={atomic:fn=>fn(store),get:k=>map.get(k),put:(k,v)=>map.set(k,v),
+    remove:k=>map.delete(k),list:(prefix,limit=1000)=>[...map].filter(([k])=>k.startsWith(prefix)).slice(0,limit)} as Store
+  const keys=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"])
+  let now=100_000,owner=true,live=true,recipientLive=true,merge=true
+  const intent={workspace:"workspace",sourceNode:"source",dataset:"database",strategy:"logical-merge" as const,
+    graphId:"a".repeat(64),ticketHash:token(),expiresAt:now+300_000}
+  const publicKey=await parseRecoveryPublic(encode(crypto.getRandomValues(new Uint8Array(1216))))
+  assert.ok(publicKey)
+  const recipient={nodeId:"receiver",fingerprint:token(),...publicKey}
+  const deps={store,graphId:intent.graphId,signingKey:keys.privateKey,verificationKey:keys.publicKey,now:()=>now,
+    strategyReady:async()=>merge,verifyOwner:async()=>owner,verifiedSource:async()=>live ?
+      {manifestDigest:"b".repeat(64),receiptDigest:"c".repeat(64),generation:1,keyEpoch:1}:null,
+    verifyRecipient:async()=>recipientLive,authenticateChallenge:async(_w,_a,i,c)=>i===c}
+  const authority=createPrivateDatabaseJoinAuthority(deps)
+  return {authority,intent,recipient,proof:{jwt:"fixture",origin:"fixture"},deps,
+    setOwner:v=>owner=v,setLive:v=>live=v,setRecipient:v=>recipientLive=v,setMerge:v=>merge=v,expire:()=>now+=300_001}
+}
+test("private join authority binds strategy and exact receipt with durable single recipient queue",async()=>{
+  const f=await fixture()
+  const d=await f.authority.issue(f.intent,f.proof)
+  await assert.rejects(f.authority.queueJoin({...d,strategy:"empty-bootstrap"},f.recipient),/not_authorized/)
+  await assert.rejects(f.authority.queueJoin({...d,receiptDigest:"d".repeat(64)},f.recipient),/not_authorized/)
+  const recreated=createPrivateDatabaseJoinAuthority(f.deps)
+  const result=await recreated.queueJoin(d,f.recipient)
+  assert.deepEqual(result,await recreated.queueJoin(d,f.recipient))
+  await assert.rejects(recreated.queueJoin(d,{...f.recipient,nodeId:"other"}),/not_authorized/)
+  f.expire()
+  // Only the exact previously queued decision can reconcile an ambiguous ACK.
+  assert.deepEqual(result,await recreated.queueJoin(d,f.recipient))
+  f.setLive(false)
+  await assert.rejects(recreated.queueJoin(d,f.recipient),/not_authorized/)
+})
+test("private join rejects unsupported strategy, unapproved owner/custody, revoked recipient and expired new claims",async()=>{
+  const f=await fixture()
+  f.setOwner(false)
+  await assert.rejects(f.authority.issue(f.intent,f.proof),/not_authorized/)
+  f.setOwner(true)
+  f.setMerge(false)
+  await assert.rejects(f.authority.issue(f.intent,f.proof),/not_authorized/)
+  f.setMerge(true)
+  f.setLive(false)
+  await assert.rejects(f.authority.issue(f.intent,f.proof),/not_authorized/)
+  f.setLive(true)
+  const d=await f.authority.issue(f.intent,f.proof)
+  f.setRecipient(false)
+  await assert.rejects(f.authority.queueJoin(d,f.recipient),/not_authorized/)
+  f.setRecipient(true)
+  await assert.rejects(f.authority.queueJoin(d,{...f.recipient,recoveryFingerprint:"d".repeat(64)}),/not_authorized/)
+  f.expire()
+  await assert.rejects(f.authority.queueJoin(d,f.recipient),/not_authorized/)
+})
+
+test('recovery possession challenge is exact, restart-safe, proof-bound, verified before queued artifact',async()=>{
+ const f=await fixture(),decision=await f.authority.issue(f.intent,f.proof);const queued=await f.authority.queueJoin(decision,f.recipient) as any;assert.equal(queued.status,'challenged');assert.equal(await f.authority.verifiedPossession(decision,f.recipient),false);
+ const enc=new TextEncoder(),sha=async(b:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');const proof=(action:string,actor:string,reference:string)=>JSON.stringify({action,workspace:f.intent.workspace,actor_node:actor,reference});const source=decision.sourceNode,recipient=f.recipient.nodeId;
+ assert.equal(await f.authority.challengeRecipient(decision.workspace,recipient,proof('join_challenge_recipient',recipient,'next')),null);
+ const job=await f.authority.challengeSource(decision.workspace,source,proof('join_challenge_source',source,'next')) as any;assert.ok(job);assert.equal(job.recipientPublic,f.recipient.recoveryPublic);assert.equal(job.scope.recipientNode,recipient);
+ const answerBytes=crypto.getRandomValues(new Uint8Array(32)),response=encode(answerBytes);const offer={scope:job.scope,ciphertext:encode(crypto.getRandomValues(new Uint8Array(1200))),responseSHA256:await sha(answerBytes)};const rawOffer=JSON.stringify(offer);
+ await assert.rejects(f.authority.offerChallenge(decision.workspace,recipient,rawOffer,proof('join_challenge_offer',recipient,await sha(enc.encode(rawOffer)))));await assert.rejects(f.authority.offerChallenge(decision.workspace,source,rawOffer,'bad-proof'));
+ assert.equal(await f.authority.offerChallenge(decision.workspace,source,rawOffer,proof('join_challenge_offer',source,await sha(enc.encode(rawOffer)))),true);
+ const recreated=createPrivateDatabaseJoinAuthority(f.deps);assert.equal(await recreated.offerChallenge(decision.workspace,source,rawOffer,proof('join_challenge_offer',source,await sha(enc.encode(rawOffer)))),true);
+ const wrongOffer=JSON.stringify({...offer,responseSHA256:'d'.repeat(64)});await assert.rejects(recreated.offerChallenge(decision.workspace,source,wrongOffer,proof('join_challenge_offer',source,await sha(enc.encode(wrongOffer)))));
+ const delivery=await recreated.challengeRecipient(decision.workspace,recipient,proof('join_challenge_recipient',recipient,'next')) as any;assert.equal(delivery.ciphertext,offer.ciphertext);assert.equal(Object.hasOwn(delivery,'responseSHA256'),false);assert.equal(Object.hasOwn(delivery,'recipientPublic'),false);
+ const wrong=JSON.stringify({scope:job.scope,response:encode(crypto.getRandomValues(new Uint8Array(32)))});await assert.rejects(recreated.answerChallenge(decision.workspace,recipient,wrong,proof('join_challenge_answer',recipient,await sha(enc.encode(wrong)))));
+ const raw=JSON.stringify({scope:job.scope,response});await assert.rejects(recreated.answerChallenge(decision.workspace,source,raw,proof('join_challenge_answer',source,await sha(enc.encode(raw)))));assert.equal(await recreated.verifiedPossession(decision,f.recipient),false);
+ assert.equal(await recreated.answerChallenge(decision.workspace,recipient,raw,proof('join_challenge_answer',recipient,await sha(enc.encode(raw)))),true);assert.equal(await recreated.answerChallenge(decision.workspace,recipient,raw,proof('join_challenge_answer',recipient,await sha(enc.encode(raw)))),true);assert.equal(await recreated.verifiedPossession(decision,f.recipient),true);assert.equal((await recreated.queueJoin(decision,f.recipient) as any).status,'queued');
+ recreated.revokePossession(source);assert.equal(await recreated.verifiedPossession(decision,f.recipient),false);await assert.rejects(recreated.queueJoin(decision,f.recipient));
+});
+
+test('baseline source delegation retained and delivered only to exact authenticated source',async()=>{
+ const f=await fixture(),pins={joinPublicDER:'public-join',ownerPublicDER:'public-map',receiptPublicDER:'public-receipt',remotePublicDER:'public-remote'};
+ const deps={...f.deps,signSourceTrust:async(decision:any)=>({claims:{decision,pins,sourceRecoveryFingerprint:'b'.repeat(64),origin:'https://device.example.test',issuedAt:f.deps.now(),expiresAt:decision.expiresAt+300000},signature:'synthetic-signed'})};
+ const a=createPrivateDatabaseJoinAuthority(deps),d=await a.issue(f.intent,f.proof);
+ assert.equal(a.sourceTrustFor(d).claims.decision.signature,d.signature);
+ await a.queueJoin(d,f.recipient);
+ const proof=JSON.stringify({action:'join_challenge_source',workspace:d.workspace,actor_node:d.sourceNode,reference:'next'});
+ const challenge=await createPrivateDatabaseJoinAuthority(deps).challengeSource(d.workspace,d.sourceNode,proof);
+ assert.ok(challenge?.sourceTrust);assert.deepEqual(challenge!.sourceTrust,a.sourceTrustFor(d));
+ await assert.rejects(a.challengeSource(d.workspace,d.sourceNode,'wrong-proof'));
+ assert.throws(()=>a.sourceTrustFor({...d,receiptDigest:'0'.repeat(64)}));
+ const fail=await fixture(),blocked=createPrivateDatabaseJoinAuthority({...fail.deps,signSourceTrust:async()=>null});
+ await assert.rejects(blocked.issue(fail.intent,fail.proof));
+});

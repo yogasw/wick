@@ -1,5 +1,6 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { chunkIdentityEnabled, MAX_SYNC_INTENT_BYTES, SYNC_PROOF_PATH } from "./device-proof.ts";
+import type {DatabaseJoinDecision,JoinRecipient} from "./database-join.ts"
 import type { WorkerEnv } from "./types.ts";
 
 export interface SyncIdentity { workspace: string; nodeId: string }
@@ -75,4 +76,12 @@ export class RegistryChunkIdentity extends WorkerEntrypoint<WorkerEnv> {
   }
 }
 
+// Private verifier for only the exact pending join claim; no list or mutate.
+export class RegistryJoinIdentity extends WorkerEntrypoint<WorkerEnv> {
+  async verifyRecipient(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<boolean>{
+    if(!this.env.REGISTRY||!chunkIdentityEnabled(this.env)||decision?.workspace!==this.env.WORKSPACE_ID||decision.graphId!==this.env.SYNC_AUTHORITY_GRAPH_ID)return false;
+    const stub=this.env.REGISTRY.get(this.env.REGISTRY.idFromName(decision.workspace));const response=await stub.fetch(new Request('https://internal.invalid/__wick-private/database-join/verify-recipient',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({decision,recipient})}));
+    return response.ok&&(await response.json<{verified?:boolean}>()).verified===true;
+  }
+}
 export { Registry, default } from "./index.ts";

@@ -166,12 +166,14 @@ test("owner progress reports exact durable stages and bytes without manifest dat
  assert.equal(progress.updatedAt,t);assert.ok(!JSON.stringify(progress).includes(digest));
  for(const phase of ["stage","promote","verify"]) {t+=1000;await core.operation(phase,digest,1,manifest.chunkSHA256s[1],{});}
  assert.equal(core.backupProgress(workspace)[0].receiptCommitted,false);
- await core.commit(digest,{});
+ const signedReceipt=await core.commit(digest,{});
+ const source=await core.joinSourceEvidence(workspace,node,"all",graph);assert.deepEqual(source,{workspace,sourceNode:node,dataset:"all",graphId:graph,manifestDigest:digest,receiptDigest:hash(JSON.stringify(signedReceipt)),generation:1,keyEpoch:1,recoveryFingerprint:"d".repeat(64),policyEpoch:1});
+ await assert.rejects(core.joinSourceEvidence(workspace,node,"database",graph));await assert.rejects(core.joinSourceEvidence(workspace,"other","all",graph));await assert.rejects(core.joinSourceEvidence(workspace,node,"all","2".repeat(64)));
  [progress]=core.backupProgress(workspace);
  assert.equal(progress.verifiedBytes,CHUNK_BYTES+1);assert.equal(progress.receiptCommitted,true);
  assert.deepEqual(core.backupProgress("other"),[]);
  core.setRule(policy,false,1);
- assert.deepEqual(core.backupProgress(workspace),[]);
+ assert.deepEqual(core.backupProgress(workspace),[]);await assert.rejects(core.joinSourceEvidence(workspace,node,"all",graph));
 });
 
 test("compact exact chunk resumes durable phases without storage replay and rechecks revocation",async()=>{

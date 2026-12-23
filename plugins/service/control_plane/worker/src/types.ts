@@ -1,3 +1,7 @@
+import type {MappingSetupRPC} from '../../sync/logical-mapping-setup-http.ts'
+import type {JoinChallengeRPC} from "../../sync/join-challenge-http.ts"
+import type {LogicalDeliveryRPC} from "../../sync/logical-private-http.ts"
+import type {DatabaseJoinAuthority,DatabaseJoinDecision} from "./database-join.ts"
 import type {KeyEnvelopePublisherRPC,KeyEnvelopeRecipientRPC} from "../../sync/key-envelope-private-http.ts"
 import type {ChunkCoordinatorRPC,ChunkRecipientRPC} from "../../sync/chunk-private-http.ts"
 // Shared types for the management Worker. Request bodies stay `unknown`
@@ -38,6 +42,7 @@ export interface PairingRecord {
   fingerprint: string | null
   expiresAt: number
   statusId?: string
+  databaseJoin?: DatabaseJoinDecision
 }
 
 export interface PairingStatusRecord {
@@ -134,10 +139,22 @@ export interface WorkerEnv {
   GATE_MACHINE_INGRESS_ENABLED?: string
   GATE_WORKER_NAME?: string
   GATE_MACHINE_ORIGIN?: string
+  GATE_DATABASE_JOIN_ENABLED?: string
+  GATE_LOGICAL_JOIN_TOKEN_ENABLED?:string
+  GATE_LOGICAL_JOIN_AUTO_SOURCE_ENABLED?:string
+  GATE_JOIN_BOOTSTRAP_PINS?:string
+  DATABASE_JOIN_AUTHORITY?: DatabaseJoinAuthority
+  GATE_JOIN_CHALLENGE_INGRESS_ENABLED?: string
+  DATABASE_JOIN_CHALLENGE?: JoinChallengeRPC
   GATE_MACHINE_RATE_LIMITER?: RateLimiter
   GATE_CHUNK_INGRESS_ENABLED?: string
   CHUNK_COORDINATOR?: ChunkCoordinatorRPC
   CHUNK_RECIPIENT_COORDINATOR?: ChunkRecipientRPC
+  GATE_LOGICAL_SYNC_INGRESS_ENABLED?: string
+  LOGICAL_DELIVERY?: LogicalDeliveryRPC
+  GATE_LOGICAL_MAPPING_SETUP_ENABLED?: string
+  LOGICAL_MAPPING_SETUP?: MappingSetupRPC
+  LOGICAL_MAPPING_CANDIDATES?: {candidates(workspace:string):Promise<unknown>}
   GATE_KEY_ENVELOPE_INGRESS_ENABLED?: string
   KEY_ENVELOPE_PUBLISHER?: KeyEnvelopePublisherRPC
   KEY_ENVELOPE_RECIPIENT?: KeyEnvelopeRecipientRPC
@@ -150,6 +167,8 @@ export interface WorkerEnv {
   BASELINE_POLICY_DELIVERY?:{read(intent:unknown,credential:unknown):Promise<unknown>}
   OWNER_POLICY_STEPUP?:{begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>}
   STORAGE_METADATA?: {usage(): Promise<unknown>; temporaryUsage?(): Promise<unknown>}
+  JOIN_REVOKER?: {revokeNode(workspace:string,node:string):Promise<{workspace:string,node:string,revoked:boolean}>}
+  LOGICAL_REVOKER?: {revokeNode(workspace:string,node:string):Promise<{workspace:string,node:string,revoked:boolean}>}
   SNAPSHOT_REVOKER?: SnapshotRevoker
   KMS_REVOKER?: KmsRevoker
   REGISTRY?: DurableObjectNamespace

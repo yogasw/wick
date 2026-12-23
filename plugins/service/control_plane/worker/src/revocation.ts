@@ -1,12 +1,16 @@
 import type { Store, WorkerEnv } from "./types.ts"
 
-export type RevocationTarget = "snapshot" | "kms"
+export type RevocationTarget = "snapshot" | "kms" | "join" | "logical"
 export interface RevocationJob { workspace: string, actor: string, node: string, due: number, attempt: number }
 interface RevocationReceipt { workspace: string, node: string, target: RevocationTarget }
 export type RevocationComplete = (tx: Store, node: string, now: number) => void
 export interface AlarmStorage { getAlarm(): Promise<number | null>, setAlarm(time: number): Promise<void> }
 
 const names: RevocationTarget[] = ["snapshot", "kms"]
+const requiredKey=(node:string)=>"revoke-required:"+node
+// Persist extra targets when any reviewed join/logical graph is configured.
+// Disabling its flag/binding later cannot erase an unacknowledged fence.
+export function additionalRevocations(env:WorkerEnv):RevocationTarget[]{const out:RevocationTarget[]=[];if(env.GATE_DATABASE_JOIN_ENABLED==="true"||env.DATABASE_JOIN_AUTHORITY||env.JOIN_REVOKER)out.push("join");if(env.GATE_LOGICAL_SYNC_INGRESS_ENABLED==="true"||env.LOGICAL_DELIVERY||env.LOGICAL_REVOKER)out.push("logical");return out;}
 const base = 1000
 const cap = 5 * 60 * 1000
 const timeout = 3500
@@ -17,13 +21,14 @@ const wakeKey = (due: number, node: string) => wakePrefix + String(due).padStart
 const receiptKey = (node: string, target: RevocationTarget) => "revoke-receipt:" + node + ":" + target
 
 export function pendingRevocation(store: Store, workspace: string | undefined, node: string): RevocationTarget[] {
-  return names.filter((target) => {
+  return [...new Set([...names,...(store.get<RevocationTarget[]>(requiredKey(node))??[])])].filter((target) => {
     const receipt = store.get<RevocationReceipt>(receiptKey(node, target))
     return receipt?.workspace !== workspace || receipt?.node !== node || receipt?.target !== target
   })
 }
 
-export function enqueueRevocation(tx: Store, workspace: string, actor: string, node: string, now: number): void {
+export function enqueueRevocation(tx: Store, workspace: string, actor: string, node: string, now: number,extra:RevocationTarget[]=[]): void {
+  if(extra.length)tx.put(requiredKey(node),[...new Set([...(tx.get<RevocationTarget[]>(requiredKey(node))??[]),...extra])]);
   if (!pendingRevocation(tx, workspace, node).length || tx.get(key(node))) return
   const job: RevocationJob = {workspace, actor, node, due: now, attempt: 0}
   tx.put(key(node), job)
@@ -50,7 +55,8 @@ async function fence(env: WorkerEnv, job: RevocationJob, target: RevocationTarge
   try {
     const result = await bounded(async () => target === "snapshot"
       ? env.SNAPSHOT_REVOKER!.revokeNode(workspace,node)
-      : (await env.KMS_REVOKER!.apply("revoke",{workspace,subject:actor},{node,permanent:true}))?.result)
+      : target === "kms" ? (await env.KMS_REVOKER!.apply("revoke",{workspace,subject:actor},{node,permanent:true}))?.result
+      : target === "join" ? env.JOIN_REVOKER!.revokeNode(workspace,node) : env.LOGICAL_REVOKER!.revokeNode(workspace,node))
     return result?.workspace === workspace && result?.node === node && result?.revoked === true
   } catch {
     return false

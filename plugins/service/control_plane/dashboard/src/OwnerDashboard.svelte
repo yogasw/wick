@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import BackupOwnerSetup from './BackupOwnerSetup.svelte';
   import BackupProgress from './BackupProgress.svelte';
+  import LogicalMappingSetup from './LogicalMappingSetup.svelte';
   import {
     loadOwnerOverview, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, syncRequestable,
     createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, pairingLabel, LOGOUT_PATH,
@@ -151,6 +152,9 @@
 
   // A Gate-first invitation contains the endpoint, workspace, and one-time ticket.
   let pairLabel = $state('');
+  let pairDatabase = $state('new');
+  let pairSource = $state('');
+  let pairInstallation = $state('existing');
   let pairPending = $state(false);
   let pairResult = $state(null);
   let pairError = $state('');
@@ -159,7 +163,7 @@
   let pairPollError = $state('');
   let pairController;
   let pairRemaining = $derived(pairResult ? Math.min(300, Math.max(0, Math.ceil((pairResult.expiresAt - now) / 1000))) : 0);
-  let pairValid = $derived(pairingLabel(pairLabel) && enrollmentAvailable);
+  let pairValid = $derived(pairingLabel(pairLabel) && enrollmentAvailable && (pairDatabase === 'new'||(pairDatabase==='merge'&&infrastructure?.logicalJoinToken===true&&nodes.some(n=>n.id===pairSource&&n.revokedAt===null&&n.lastSeen!==null))));
   const pairMessages = {
     access_required: 'Pairing was denied. Check your Cloudflare Access session and the dashboard origin.',
     read_only: 'The dashboard is read-only. Pairing is disabled.',
@@ -204,7 +208,7 @@
 
   async function submitPairing(event) {
     event.preventDefault();
-    if (!canWrite || !enrollmentAvailable || pairPending || !online) return;
+    if (!canWrite || !enrollmentAvailable || pairPending || !online || !pairValid) return;
     const label = pairLabel.trim();
     pairError = '';
     pairResult = null;
@@ -215,7 +219,7 @@
     const active = new AbortController();
     pairController = active;
     try {
-      const result = await createOwnerInvitation({ label, setup: pairingSetup }, { signal: active.signal });
+      const result = await createOwnerInvitation({ label, setup: pairingSetup,sourceNode:pairDatabase==='merge'?pairSource:null }, { signal: active.signal });
       if (active !== pairController) return;
       pairResult = { ...result, label };
       pairStatus = {status:'waiting', node:null};
@@ -239,6 +243,8 @@
     pairError = '';
     pairCopied = false;
     pairLabel = '';
+    pairDatabase = 'new';pairSource='';
+    pairInstallation = 'existing';
   }
 
   function logout() {
@@ -800,6 +806,35 @@
               <label for="pair-label">Device label</label>
               <input id="pair-label" class="entry" type="text" bind:value={pairLabel} maxlength="80"
                 autocomplete="off" placeholder="e.g. Work laptop" disabled={pairPending} required>
+              <label for="pair-database">Database</label>
+              <select class="entry" id="pair-database" bind:value={pairDatabase} disabled={pairPending}>
+                <option value="new">New independent database</option>
+                <option value="join">Join existing database (empty device)</option>
+                <option value="merge">Merge existing databases</option>
+              </select>
+              {#if pairDatabase === 'join'}
+                <p class="callout warning" role="status">Joining is not available yet. A verified backup alone does not grant a new device its recovery key. An authorized cross-device recovery envelope is required.</p>
+              {:else if pairDatabase === 'merge'}
+                {#if infrastructure?.logicalJoinToken===true}<label for="join-source">Existing Wick source</label><select id="join-source" class="entry" bind:value={pairSource} disabled={pairPending}><option value="">Choose source</option>{#each nodes.filter(n=>n.revokedAt===null&&n.lastSeen!==null) as n}<option value={n.id}>{n.label}</option>{/each}</select><p class="hint">The one-time token binds this source and the approved recovery pins. Both existing databases are preserved. Gate still verifies possession and owner-approved record mappings before any sync.</p>{:else}<p class="callout warning" role="status">Merging is not available yet. Both databases must be preserved and reconciled by dataset, with conflicts reviewed before data is applied.</p>{/if}
+              {:else}
+                <p class="hint">Pairs the device without restoring another device's database.</p>
+              {/if}
+              <label for="pair-installation">Wick installation</label>
+              <select class="entry" id="pair-installation" bind:value={pairInstallation} disabled={pairPending}>
+                <option value="existing">Existing installation</option>
+                <option value="new">New installation</option>
+              </select>
+              {#if pairInstallation === 'new'}
+                <p>Install first, then generate a fresh token (it expires in five minutes). Enter it only in Wick’s Control Plane or its hidden terminal prompt. Never add the token to a shell command.</p>
+                <h3>Install prebuilt release (Linux)</h3>
+                <code class="ticket-code">curl -fsSL https://yogasw.github.io/wick/install.sh | sh -s -- --control-plane</code>
+                <h3>Build from source (Linux)</h3>
+                <code class="ticket-code">curl -fsSL https://yogasw.github.io/wick/deploy-from-source.sh | bash -s -- --control-plane</code>
+                <p class="hint">Use a release or source ref that includes this handoff. Native pairing on Termux/Android and macOS is not yet verified. Installation alone does not enroll or join the device.</p>
+              {:else}
+                <p class="hint">Already installed? Skip installation; run wick-agent plugin control-plane-status to check support, or open Admin → Advanced → Wick Control Plane.</p>
+              {/if}
+              <p><a href="https://yogasw.github.io/wick/plugins/control-plane.html">Control Plane setup guide</a></p>
               <div class="actions">
                 <button class="primary" disabled={!enrollmentAvailable || !pairValid || pairPending || !online}>{pairPending ? 'Generating token…' : 'Generate pairing token'}</button>
               </div>
@@ -810,6 +845,9 @@
       </section>
     {/if}
     
+    {#if route === 'devices/pair' && state === 'ready' && canWrite && infrastructure?.logicalMappingSetup===true}
+      <LogicalMappingSetup {nodes} workspaceId={infrastructure.workspaceId}/>
+    {/if}
     {#if route === 'devices/pair' && state === 'ready' && enrollmentAvailable && !canWrite}
       <p class="callout warning">Pairing is disabled in read-only mode.</p>
     {/if}

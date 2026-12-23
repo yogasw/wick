@@ -45,6 +45,7 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
     return {version:1,workspaceId:this.env.WORKSPACE_ID,graphId,mode:"production",
       status:await this.progress.hasVerifiedBaseline(this.env.WORKSPACE_ID)?"verified":"linked"};
   }
+  joinSourceEvidence(workspace:string,sourceNode:string,dataset:string,graph:string){if(workspace!==this.env.WORKSPACE_ID)throw Error("join_source_evidence_denied");return this.progress.joinSourceEvidence(workspace,sourceNode,dataset,graph);}
   backupProgress(){
     const graphId=productionGraphId(this.env.SYNC_AUTHORITY_STATUS_MODE,this.env.SYNC_AUTHORITY_GRAPH_ID);
     if(!graphId)throw Error("sync_authority_status_unavailable");
@@ -113,3 +114,6 @@ export class ChunkAuthorityStatus extends WorkerEntrypoint<Env>{
 
 // Bind only to the independently approved baseline policy signer.
 export class BaselinePolicyEligibility extends WorkerEntrypoint<Env>{eligible(raw:unknown){return registry(this.env).eligible(raw);}}
+
+// Private custody verifier only. Never expose through public Gate or device HTTP.
+export class JoinBaselineEvidence extends WorkerEntrypoint<Env>{evidence(workspace:string,node:string,dataset:string,graph:string){return registry(this.env).joinSourceEvidence(workspace,node,dataset,graph);}}

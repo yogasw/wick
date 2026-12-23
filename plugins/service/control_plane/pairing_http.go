@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"html/template"
 	"io"
 	"mime"
@@ -24,13 +25,15 @@ import (
 )
 
 const pairingTokenPrefix = "wickpair1."
-const pairingTokenMaxLength = 768
+const pairingJoinTokenPrefix = "wickpair2."
+const pairingTokenMaxLength = 4096
 
 type gatePairingToken struct {
-	Origin    string `json:"origin"`
-	Workspace string `json:"workspace"`
-	Ticket    string `json:"ticket"`
-	ExpiresAt int64  `json:"expiresAt"`
+	Origin    string              `json:"origin"`
+	Workspace string              `json:"workspace"`
+	Ticket    string              `json:"ticket"`
+	ExpiresAt int64               `json:"expiresAt"`
+	Join      *joinBootstrapToken `json:"join,omitempty"`
 }
 
 var tokenWorkspace = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -40,10 +43,14 @@ var tokenWorkspace = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 func parseGatePairingToken(value string, now time.Time) (gatePairingToken, error) {
 	var out gatePairingToken
 	invalid := errors.New("invalid or expired pairing token")
-	if len(value) > pairingTokenMaxLength || !strings.HasPrefix(value, pairingTokenPrefix) {
+	prefix := pairingTokenPrefix
+	if strings.HasPrefix(value, pairingJoinTokenPrefix) {
+		prefix = pairingJoinTokenPrefix
+	}
+	if len(value) > pairingTokenMaxLength || !strings.HasPrefix(value, prefix) || (prefix == pairingTokenPrefix && len(value) > 768) {
 		return out, invalid
 	}
-	raw, err := base64.RawURLEncoding.Strict().DecodeString(strings.TrimPrefix(value, pairingTokenPrefix))
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(strings.TrimPrefix(value, prefix))
 	if err != nil {
 		return out, invalid
 	}
@@ -67,6 +74,13 @@ func parseGatePairingToken(value string, now time.Time) (gatePairingToken, error
 	if err != nil || len(decoded) != 32 || out.ExpiresAt <= now.UnixMilli() || out.ExpiresAt > now.Add(10*time.Minute).UnixMilli() {
 		return gatePairingToken{}, invalid
 	}
+	if prefix == pairingJoinTokenPrefix {
+		if out.Join == nil || verifyJoinBootstrap(out, now) != nil {
+			return gatePairingToken{}, invalid
+		}
+	} else if out.Join != nil {
+		return gatePairingToken{}, invalid
+	}
 	return out, nil
 }
 
@@ -84,6 +98,10 @@ type pairingStatus struct {
 	LastHeartbeat, Version                                            string
 	Busy                                                              bool
 	Baseline                                                          localBaselineStatus
+	MappingStatus                                                     string
+	LogicalStatus                                                     string
+	LogicalCursor                                                     uint64
+	JoinStatus                                                        string
 }
 
 // Local observations are advisory; only an independently verified remote
@@ -96,11 +114,22 @@ type localBaselineStatus struct {
 }
 
 type pairingController struct {
-	cfg                      func(string) string
-	roots                    *x509.CertPool
-	hostVersion              func(context.Context) string
-	mu                       sync.Mutex
-	lastScope, lastHeartbeat string
+	cfg                                          func(string) string
+	roots                                        *x509.CertPool
+	hostVersion                                  func(context.Context) string
+	mu                                           sync.Mutex
+	lastScope, lastHeartbeat                     string
+	mappingStatus                                string
+	mappingProfile                               string
+	mappingNext                                  time.Time
+	mappingFailures                              int
+	logicalStatus                                string
+	logicalCursor                                uint64
+	logicalCaptureRotation, logicalApplyRotation int
+	logicalNext                                  time.Time
+	logicalFailures                              int
+	joinStatus                                   string
+	joinNext                                     time.Time
 }
 
 func newPairingController(cfg func(string) string, roots *x509.CertPool) *pairingController {
@@ -147,17 +176,89 @@ func (c *pairingController) supervise() {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for range t.C {
-		if c.cfg(cfgPairHeartbeat) != "true" {
+		profile := strings.TrimSpace(c.cfg(cfgMappingSetup))
+		if profile == "" && (c.cfg(cfgLogicalRuntime) == "true" || c.joinBootstrapAvailable() || c.sourceJoinAvailable()) {
+			profile = automaticProfile()
+		}
+		sourcePin := strings.TrimSpace(c.cfg(cfgJoinSourcePin))
+		sourceAvailable := sourcePin != "" || ((c.cfg(cfgPairHeartbeat) == "true" || c.cfg(cfgLogicalRuntime) == "true") && c.sourceJoinAvailable())
+		if c.cfg(cfgPairHeartbeat) != "true" && profile == "" && !sourceAvailable && !c.joinBootstrapAvailable() {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		c.mu.Lock()
 		s := c.inspect(ctx)
-		if s.Enrolled && s.HeartbeatReady {
+		if c.cfg(cfgPairHeartbeat) == "true" && s.Enrolled && s.HeartbeatReady {
 			if err := c.heartbeat(ctx, s); err != nil {
 				c.lastScope = ""
 				c.lastHeartbeat = ""
 			}
+		}
+		if profile != c.mappingProfile {
+			c.mappingProfile = profile
+			c.mappingStatus = ""
+			c.mappingNext = time.Time{}
+			c.mappingFailures = 0
+			c.logicalStatus = ""
+			c.logicalCursor = 0
+			c.logicalCaptureRotation = 0
+			c.logicalApplyRotation = 0
+			c.logicalNext = time.Time{}
+			c.logicalFailures = 0
+		}
+		if profile != "" && s.Enrolled && c.mappingStatus != "Owner mapping installed" && !time.Now().Before(c.mappingNext) {
+			var err error
+			c.mappingStatus, err = c.mappingSetupTick(ctx, profile)
+			if err != nil {
+				c.mappingFailures = min(c.mappingFailures+1, 5)
+				delay := time.Minute * time.Duration(1<<c.mappingFailures)
+				if profile == automaticMappingProfile {
+					delay = 2 * time.Minute
+				}
+				var limited *nodeclient.LogicalRateLimit
+				if errors.As(err, &limited) && limited.RetryAfter > delay {
+					delay = limited.RetryAfter
+				}
+				c.mappingNext = time.Now().Add(delay)
+			} else {
+				c.mappingFailures = 0
+				c.mappingNext = time.Now().Add(time.Minute)
+			}
+		}
+		if profile != "" && s.Enrolled && c.mappingStatus == "Owner mapping installed" && c.cfg(cfgLogicalRuntime) == "true" && !time.Now().Before(c.logicalNext) {
+			var err error
+			c.logicalStatus, err = c.logicalServiceTick(ctx, profile)
+			if err != nil {
+				c.logicalFailures = min(c.logicalFailures+1, 5)
+				delay := time.Minute * time.Duration(1<<c.logicalFailures)
+				var limited *nodeclient.LogicalRateLimit
+				if errors.As(err, &limited) && limited.RetryAfter > delay {
+					delay = limited.RetryAfter
+				}
+				c.logicalNext = time.Now().Add(delay)
+			} else {
+				c.logicalFailures = 0
+				c.logicalNext = time.Now().Add(time.Minute)
+			}
+		}
+		if s.Enrolled && sourceAvailable && !c.joinBootstrapAvailable() && !time.Now().Before(c.joinNext) {
+			var err error
+			c.joinStatus, err = c.sourceJoinTick(ctx, s, sourcePin)
+			c.joinNext = time.Now().Add(time.Minute)
+			if err != nil {
+				c.joinNext = time.Now().Add(2 * time.Minute)
+			}
+		}
+		if s.Enrolled && c.joinBootstrapAvailable() && !time.Now().Before(c.joinNext) {
+			var err error
+			c.joinStatus, err = c.joinBootstrapTick(ctx, s)
+			c.joinNext = time.Now().Add(time.Minute)
+			if err != nil {
+				c.joinNext = time.Now().Add(2 * time.Minute)
+			}
+		}
+		if c.cfg(cfgLogicalRuntime) != "true" {
+			c.logicalStatus = ""
 		}
 		c.mu.Unlock()
 		cancel()
@@ -177,12 +278,14 @@ var pairingPage = template.Must(template.New("pairing").Funcs(template.FuncMap{"
 {{if .Status.Prepared}}<dl><dt>Gate device origin</dt><dd>{{.Status.Origin}}</dd><dt>Workspace</dt><dd>{{.Status.Workspace}}</dd><dt>Fingerprint</dt><dd><code>{{.Status.Fingerprint}}</code></dd>{{if .Status.Enrolled}}<dt>Device ID</dt><dd><code>{{.Status.NodeID}}</code></dd>{{end}}</dl>{{end}}
 {{if or .Status.Fresh (and .Status.Prepared .Status.Available (not .Status.Enrolled))}}<form method="post" action="/x/control_plane/pairing/connect" autocomplete="off">
 <p>In your Gate dashboard, open Devices → Pair device, enter a device label, and generate a pairing token. Paste it here. Wick reads the Gate origin and workspace from the token and creates its device proof automatically.</p>
-<label for="ticket">Pairing token</label><input id="ticket" name="ticket" type="password" required maxlength="768" autocomplete="off" spellcheck="false">
+<label for="ticket">Pairing token</label><input id="ticket" name="ticket" type="password" required maxlength="4096" autocomplete="off" spellcheck="false">
 {{if .Status.Fresh}}<dl><dt>Device state</dt><dd><code>{{.Status.State}}</code></dd><dt>Credential file</dt><dd><code>{{.Status.Credential}}</code></dd></dl><label class="check"><input type="checkbox" name="exclude" value="yes" required> I verified both paths are excluded from backups and restores.</label>{{end}}
 <p class="muted">Only paste a token generated by a Gate you trust. It expires in five minutes and can be used once. Never share it in chat or command history.</p><button>Pair device</button></form>{{end}}
 {{if and .Status.Prepared .Status.Available (not .Status.Enrolled)}}<details><summary>Legacy pairing ticket</summary><form method="post" action="/x/control_plane/pairing/enroll" autocomplete="off"><label for="legacy-ticket">One-time pairing ticket</label><input id="legacy-ticket" type="password" name="ticket" required minlength="43" maxlength="43" autocomplete="off" spellcheck="false"><button>Pair device</button></form></details>{{end}}</section>
 {{if .Status.Enrolled}}<section><h2>Device heartbeat</h2>{{if .Status.LastHeartbeat}}<p class="good">Last verified by this service: {{.Status.LastHeartbeat}}</p>{{else}}<p>No heartbeat verified by this service in its current process. Enrollment alone is not proof of connectivity.</p>{{end}}
 {{if .Status.HeartbeatReady}}<form method="post" action="/x/control_plane/pairing/heartbeat"><button>Verify heartbeat</button></form>{{else}}<p>The host version is unavailable. Configure the actual Wick build version in service settings to send a heartbeat.</p>{{end}}<p class="muted">Automatic heartbeat is {{if .Auto}}enabled{{else}}disabled{{end}}. Stop any other heartbeat supervisor before enabling it in the service settings.</p></section>{{end}}
+{{if .Status.MappingStatus}}<section><h2>Join / combine</h2><span class="badge">{{.Status.MappingStatus}}</span><p>Setup status only. It does not mean data has synced.</p></section>{{end}}
+{{if .Status.LogicalStatus}}<section><h2>Logical sync</h2><span class="badge">{{.Status.LogicalStatus}}</span><p>Verified detached cursor: {{.Status.LogicalCursor}}</p></section>{{end}}
 {{with r2Section .Status}}<section><h2>{{.Title}}</h2><span class="badge">{{.Status}}</span><p>{{.Description}}</p><dl>{{range .Details}}<dt>{{.Label}}</dt><dd>{{.Value}}</dd>{{end}}</dl><p class="muted">{{.Note}}</p></section>{{end}}</div></main></body></html>`))
 
 func pairingHeaders(w http.ResponseWriter) {
@@ -239,9 +342,9 @@ func (c *pairingController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Form content required.", http.StatusUnsupportedMediaType)
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, 1025))
+		body, err := io.ReadAll(io.LimitReader(r.Body, pairingTokenMaxLength+1025))
 		defer clear(body)
-		if err != nil || len(body) > 1024 {
+		if err != nil || len(body) > pairingTokenMaxLength+1024 {
 			http.Error(w, "Invalid form.", http.StatusBadRequest)
 			return
 		}
@@ -295,6 +398,13 @@ func (c *pairingController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				notice = "Device identity is unavailable. Verify protected local storage."
 				break
 			}
+			if invite.Join != nil {
+				if c.prepareJoinBootstrap(ctx, status, invite) != nil {
+					code = http.StatusConflict
+					notice = "Protected join preparation failed. Do not replace existing keys or enroll again."
+					break
+				}
+			}
 			ticket := []byte(invite.Ticket)
 			err = c.enroll(ctx, status, ticket)
 			clear(ticket)
@@ -307,6 +417,9 @@ func (c *pairingController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			notice = "Enrollment stored. Verify a heartbeat to confirm connectivity."
 			if status.Enrolled && status.HeartbeatReady && c.heartbeat(ctx, status) == nil {
 				notice = "Device paired and heartbeat verified."
+				if invite.Join != nil {
+					notice = "Device paired. Join recovery proof will continue automatically."
+				}
 			}
 		case "/pairing/prepare":
 			if !status.Fresh || !only("origin", "workspace", "exclude") || v.Get("exclude") != "yes" {
@@ -452,6 +565,15 @@ func nativePairingPage(s pairingStatus, notice string, auto bool) wickplugin.Adm
 			section.Description += " The host version is unavailable. Configure the actual Wick build version in service settings to send a heartbeat."
 		}
 		doc.Sections = append(doc.Sections, section)
+	}
+	if s.JoinStatus != "" {
+		doc.Sections = append(doc.Sections, wickplugin.AdminPageSection{Title: "Join enrollment", Status: s.JoinStatus, Description: "Protected recovery proof only; data synchronization requires approved record scope."})
+	}
+	if s.MappingStatus != "" {
+		doc.Sections = append(doc.Sections, wickplugin.AdminPageSection{Title: "Join / combine", Status: s.MappingStatus, Description: "Wick automatically checks for the exact Gate owner approval. This status reports setup only, not actual data sync."})
+	}
+	if s.LogicalStatus != "" {
+		doc.Sections = append(doc.Sections, wickplugin.AdminPageSection{Title: "Logical sync", Status: s.LogicalStatus, Description: fmt.Sprintf("Verified detached cursor: %d. Current data is applied only with a signed Gate permit.", s.LogicalCursor)})
 	}
 	doc.Sections = append(doc.Sections, r2PairingSection(s))
 	return doc
