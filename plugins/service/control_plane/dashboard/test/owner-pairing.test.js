@@ -69,8 +69,23 @@ test('Gate-first invitation sends label only and validates the actual token scop
   const request = async (path, init) => {
     assert.equal(path, '/v1/pairings');
     assert.deepEqual(JSON.parse(init.body), {label:'Laptop A',mode:'invite'});
-    return Response.json({pairingToken:pack(setup.workspaceId),expiresAt}, {status:201});
+    return Response.json({pairingToken:pack(setup.workspaceId),expiresAt,pairingId:'pair-id'}, {status:201});
   };
-  assert.deepEqual(await createOwnerInvitation({label:'Laptop A',setup}, {request,now}), {ticket:pack(setup.workspaceId),expiresAt});
-  await assert.rejects(createOwnerInvitation({label:'Laptop A',setup}, {now,request:async()=>Response.json({pairingToken:pack('wrong'),expiresAt},{status:201})}), {code:'invalid_response'});
+  assert.deepEqual(await createOwnerInvitation({label:'Laptop A',setup}, {request,now}), {ticket:pack(setup.workspaceId),expiresAt,pairingId:'pair-id'});
+  await assert.rejects(createOwnerInvitation({label:'Laptop A',setup}, {now,request:async()=>Response.json({pairingToken:pack('wrong'),expiresAt,pairingId:'pair-id'},{status:201})}), {code:'invalid_response'});
+});
+
+test('pairing status is matched by invitation id and verified heartbeat, not a label', async () => {
+  const {readOwnerPairingStatus} = await import('../src/owner-client.js');
+  const node={id:'new-node',label:'Same label',platform:'linux',fingerprint:fp,createdAt:now(),lastSeen:null,revokedAt:null,version:null};
+  const expiresAt=now()+300_000;
+  const read = (data)=>readOwnerPairingStatus('pair-id',{request:async(path,init)=>{
+    assert.equal(path,'/v1/pairings/pair-id'); assert.equal(init.method,'GET');
+    return Response.json({pairingId:'pair-id',expiresAt,...data});
+  }});
+  assert.equal((await read({status:'waiting'})).status,'waiting');
+  assert.equal((await read({status:'paired',node})).node.id,'new-node');
+  await assert.rejects(read({status:'connected',node}),{code:'invalid_response'});
+  assert.equal((await read({status:'connected',node:{...node,lastSeen:now(),version:'actual-build'}})).status,'connected');
+  await assert.rejects(read({status:'waiting',pairingId:'other'}),{code:'invalid_response'});
 });

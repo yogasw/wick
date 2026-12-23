@@ -39,7 +39,9 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
   `POST /v1/pairings` with exactly `{label, mode: "invite"}`. The token
   includes the validated Gate device origin, exact workspace ID and one-time
   ticket. The token is shown with a five-minute
-  countdown and a copy button, never persisted in the browser. Paste it
+  countdown and a copy button, never persisted in the browser. Gate polls the
+  owner-only invitation status by its unique ID until a verified heartbeat or
+  expiration, and shows the actual enrolled device. No name-based matching. Paste it
   only into the intended Wick installation; possession permits first claim. 400, 401/403
   and 429 answers each get their own message and no ticket.
 - **Revoke a node**: `POST /v1/nodes/:id/revoke` with `{}` after typing the

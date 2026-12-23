@@ -2,14 +2,12 @@
   import { onMount, tick } from 'svelte';
   import {
     loadOwnerOverview, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, syncRequestable,
-    createOwnerInvitation, pairingLabel, LOGOUT_PATH,
+    createOwnerInvitation, readOwnerPairingStatus, pairingLabel, LOGOUT_PATH,
   } from './owner-client.js';
   import { routeFromHash } from './owner-navigation.js';
   import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS } from './owner-view.js';
 
   let pairingSetup = $state(null);
-  let setupCopied = $state('');
-  let setupCopyError = $state(false);
   let enrollmentAvailable = $derived(Boolean(pairingSetup));
   let revokeTarget = $state(null);
   let confirmId = $state('');
@@ -54,7 +52,7 @@
   async function changeRoute() {
     if (window.location.hash === '#main-owner') return;
     const next = routeFromHash(window.location.hash);
-    if (route === 'devices/pair' && next !== route && !pairPending) resetPairing();
+    if (route === 'devices/pair' && next !== route && !pairPending) { resetPairing(); void reload(); }
     closeProfile();
     if (next === route) return;
     route = next;
@@ -99,8 +97,10 @@
   let pairResult = $state(null);
   let pairError = $state('');
   let pairCopied = $state(false);
+  let pairStatus = $state(null);
+  let pairPollError = $state('');
   let pairController;
-  let pairRemaining = $derived(pairResult ? Math.max(0, Math.ceil((pairResult.expiresAt - now) / 1000)) : 0);
+  let pairRemaining = $derived(pairResult ? Math.min(300, Math.max(0, Math.ceil((pairResult.expiresAt - now) / 1000))) : 0);
   let pairValid = $derived(pairingLabel(pairLabel) && enrollmentAvailable);
   const pairMessages = {
     access_required: 'Pairing was denied. Check your Cloudflare Access session and the dashboard origin.',
@@ -150,6 +150,8 @@
     const label = pairLabel.trim();
     pairError = '';
     pairResult = null;
+    pairStatus = null;
+    pairPollError = '';
     pairCopied = false;
     pairPending = true;
     const active = new AbortController();
@@ -158,6 +160,7 @@
       const result = await createOwnerInvitation({ label, setup: pairingSetup }, { signal: active.signal });
       if (active !== pairController) return;
       pairResult = { ...result, label };
+      pairStatus = {status:'waiting', node:null};
       now = Date.now();
     } catch (error) {
       if (active !== pairController) return;
@@ -168,13 +171,13 @@
         pairController = undefined;
       }
     }
-    // A new enrollment shows up in the audit list as soon as the device uses
-    // the ticket; refresh now so the pairing.created entry is visible.
-    if (pairResult) void reload();
+
   }
 
   function resetPairing() {
     pairResult = null;
+    pairStatus = null;
+    pairPollError = '';
     pairError = '';
     pairCopied = false;
     pairLabel = '';
@@ -191,7 +194,7 @@
   }
 
   async function copyTicket() {
-    if (!pairResult) return;
+    if (!pairResult?.ticket || pairRemaining <= 0 || pairStatus?.status !== 'waiting') return;
     try {
       await navigator.clipboard.writeText(pairResult.ticket);
       pairCopied = true;
@@ -201,26 +204,12 @@
     }
   }
 
-  async function copySetup(field) {
-    if (!pairingSetup || !['deviceOrigin','workspaceId'].includes(field)) return;
-    setupCopyError = false;
-    try {
-      await navigator.clipboard.writeText(pairingSetup[field]);
-      setupCopied = field;
-    } catch {
-      setupCopied = '';
-      setupCopyError = true;
-    }
-  }
-
   async function reload() {
     controller?.abort();
     const active = new AbortController();
     controller = active;
     state = 'loading';
     pairingSetup = null;
-    setupCopied = '';
-    setupCopyError = false;
     nodes = [];
     events = [];
     updatedAt = null;
@@ -353,6 +342,39 @@
     nodeHeading?.focus();
   }
 
+  // The owner-authenticated status endpoint correlates exactly this invitation
+  // with its enrolled node. Never infer a match from a friendly device label.
+  $effect(() => {
+    const id = pairResult?.pairingId;
+    const expiresAt = pairResult?.expiresAt;
+    if (!id || route !== 'devices/pair') return;
+    const active = new AbortController();
+    let timer;
+    const poll = async () => {
+      let terminal = false;
+      try {
+        const result = await readOwnerPairingStatus(id, {signal:active.signal});
+        if (active.signal.aborted || pairResult?.pairingId !== id) return;
+        pairStatus = result;
+        pairPollError = '';
+        if (result.status !== 'waiting') pairResult.ticket = '';
+        terminal = ['connected','expired','revoked'].includes(result.status);
+      } catch (error) {
+        if (active.signal.aborted || pairResult?.pairingId !== id) return;
+        pairPollError = 'Could not check the registry. Retrying…';
+      }
+      if (Date.now() >= expiresAt) {
+        pairResult.ticket = '';
+        if (!terminal && pairStatus?.status === 'waiting') pairStatus = {status:'unconfirmed',node:null};
+        if (pairPollError) pairPollError = 'Registry status could not be confirmed before the timeout. Check Devices.';
+        return;
+      }
+      if (!terminal && !active.signal.aborted) timer = setTimeout(poll, 2000);
+    };
+    void poll();
+    return () => {active.abort();clearTimeout(timer);};
+  });
+
   // Count the ticket down once per second, only while one is on screen.
   $effect(() => {
     if (!pairResult) return;
@@ -455,19 +477,10 @@
     {/if}
     {#if route === 'devices' && state === 'ready' && enrollmentAvailable}
       <section class="section" aria-labelledby="pairing-connection-heading">
-        <h2 id="pairing-connection-heading">Gate connection details</h2>
-        <div class="card pairing-connection">
-          <p>These settings are included automatically in the pairing token. Open <strong>Pair device</strong> to generate one.</p>
-          <div class="connection-field">
-            <span>Gate device origin (HTTPS)</span>
-            <div class="connection-value"><code>{pairingSetup.deviceOrigin}</code><button type="button" class="gate-button" aria-label="Copy Gate device origin" onclick={() => copySetup('deviceOrigin')}>{setupCopied === 'deviceOrigin' ? 'Copied' : 'Copy'}</button></div>
-          </div>
-          <div class="connection-field">
-            <span>Gate workspace ID</span>
-            <div class="connection-value"><code>{pairingSetup.workspaceId}</code><button type="button" class="gate-button" aria-label="Copy Gate workspace ID" onclick={() => copySetup('workspaceId')}>{setupCopied === 'workspaceId' ? 'Copied' : 'Copy'}</button></div>
-          </div>
-          {#if setupCopyError}<p class="hint" role="status">Clipboard unavailable. Select and copy the value manually.</p>{/if}
-          <p class="hint">These values come from the live Gate configuration. The workspace ID is not the device label.</p>
+        <h2 id="pairing-connection-heading">Gate connection</h2>
+        <div class="card data-row connection-summary">
+          <div><span class="badge positive">Configured</span><p>Included in pairing tokens</p></div>
+          <div><p><strong>Device endpoint:</strong> {pairingSetup.deviceOrigin}</p><p><strong>Workspace:</strong> {pairingSetup.workspaceId}</p></div>
         </div>
       </section>
     {/if}
@@ -567,25 +580,45 @@
         <h2 id="pairing-title">Device setup</h2>
         <div class="card pairing">
           {#if pairResult}
-            <div class="ticket" role="status">
-              {#if pairRemaining > 0}
-                <p>Pairing token for <strong>{pairResult.label}</strong>. Paste it into <strong>Admin → Advanced → Wick Control Plane</strong> on that device within <strong class="countdown">{countdown(pairRemaining)}</strong>.</p>
-                <code class="ticket-code" aria-label="Pairing token">{pairResult.ticket}</code>
-                <p class="hint">The first device that uses this token can enroll. Copy it only to the intended device; it expires after one use.</p>
+            <div class="ticket" role="status" aria-live="polite">
+              {#if pairStatus?.status === 'connected' || pairStatus?.status === 'paired'}
+                <h3>{pairStatus.status === 'connected' ? 'Device connected' : 'Device paired'}</h3>
+                <span class="badge" class:positive={pairStatus.status === 'connected'}>{pairStatus.status === 'connected' ? 'Heartbeat verified' : 'Waiting for heartbeat'}</span>
+                {#if pairStatus.node}
+                  <dl class="node-detail">
+                    <dt>Device</dt><dd>{pairStatus.node.label}</dd>
+                    <dt>Platform</dt><dd>{pairStatus.node.platform}</dd>
+                    <dt>Version</dt><dd>{pairStatus.node.version ?? 'Not reported yet'}</dd>
+                    <dt>Heartbeat</dt><dd>{pairStatus.node.lastSeen === null ? 'Not verified yet' : dates.format(pairStatus.node.lastSeen)}</dd>
+                  </dl>
+                {/if}
+                {#if pairStatus.status === 'paired'}
+                  <p>{pairRemaining > 0 ? 'Checking for the first heartbeat…' : 'Enrollment succeeded, but no heartbeat was verified before timeout. Check Wick to verify connectivity.'}</p>
+                {/if}
+              {:else if pairStatus?.status === 'revoked'}
+                <h3>Device access revoked</h3><p>Pairing was completed, but this device no longer has access.</p>
+              {:else if pairStatus?.status === 'expired' || pairStatus?.status === 'unconfirmed' || pairRemaining <= 0}
+                <h3>{pairStatus?.status === 'expired' ? 'Pairing token expired' : 'Pairing not confirmed'}</h3>
+                <p>Check Devices before generating another token.</p>
               {:else}
-                <p>Pairing token for <strong>{pairResult.label}</strong> has expired. Generate a new token if the device is not paired.</p>
+                <h3 class="pair-wait"><span class="pair-spinner" aria-hidden="true"></span> Waiting for device <strong class="countdown">{countdown(pairRemaining)}</strong></h3>
+                <p>Paste this token in <strong>Admin → Advanced → Wick Control Plane</strong> on {pairResult.label}. Gate checks automatically until it connects or the token expires.</p>
+                <code class="ticket-code" aria-label="Pairing token">{pairResult.ticket}</code>
+                <p class="hint">Use only on the intended Wick device. The token can be used once.</p>
               {/if}
+              {#if pairPollError}<p class="hint" role="status">{pairPollError}</p>{/if}
             </div>
             <div class="actions">
-              {#if pairRemaining > 0}<button type="button" class="primary" onclick={copyTicket}>{pairCopied ? 'Copied' : 'Copy token'}</button>{/if}
-              <button type="button" onclick={resetPairing}>Generate a new token</button>
+              {#if pairStatus?.status === 'waiting' && pairRemaining > 0}<button type="button" class="primary" onclick={copyTicket}>{pairCopied ? 'Copied' : 'Copy token'}</button>{/if}
+              <a class="gate-button" href="#devices">Back to Devices</a>
+              {#if !['connected','paired'].includes(pairStatus?.status)}<button type="button" onclick={resetPairing}>Generate a new token</button>{/if}
             </div>
           {:else}
             <form onsubmit={submitPairing}>
               <ol class="steps">
                 <li><strong>Here in Gate:</strong> Enter a device label and generate a pairing token. The URL and workspace are included automatically.</li>
                 <li><strong>In Wick:</strong> Open Admin → Advanced → Wick Control Plane. Paste the token, confirm storage exclusions if prompted, and select Pair device.</li>
-                <li><strong>Check Devices:</strong> The device will appear here after enrollment. Verify its heartbeat.</li>
+                <li><strong>Check Devices:</strong> Gate automatically detects enrollment and waits for the first heartbeat.</li>
               </ol>
               <label for="pair-label">Device label</label>
               <input id="pair-label" class="entry" type="text" bind:value={pairLabel} maxlength="80"

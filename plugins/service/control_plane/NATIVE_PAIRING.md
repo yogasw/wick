@@ -11,14 +11,14 @@ exact same-origin POST. Tickets are never accepted in URLs or saved in settings.
   default private state under `~/.local/state/wick-control-plane/device` and
   separate credential file under `~/.config/wick-control-plane/device-key`.
   Verify both locations are excluded from backups/restores before confirming
-  Prepare. Provisioning requires owned canonical non-writable-by-others parents
+  Pair device. Provisioning requires owned canonical non-writable-by-others parents
   on persistent storage, and never overwrites existing material.
 - For an already prepared device, configure both service settings
   `pairing_state_dir` and `pairing_credential_file` with the existing paths
   (not the credential contents). Do not regenerate, copy, or restore them.
-- Configure `pairing_wick_version` to the actual Wick build version, then
-  prepare/fingerprint, generate a ticket at the trusted Gate, pair, verify
-  heartbeat. `pairing_heartbeat=true` enables one heartbeat per minute from
+- Generate a one-time token at the trusted Gate and paste it into Wick.
+  Enrollment automatically verifies the first heartbeat using the local Wick
+  Host API version; `pairing_wick_version` is an optional override. `pairing_heartbeat=true` enables one heartbeat per minute from
   the service; leave off if another supervisor owns the same identity.
   The service process retries only heartbeat, never enrollment, and reports
   the last heartbeat verified during its current process. If state, counter

@@ -35,6 +35,13 @@ export interface PairingRecord {
   // null is an explicit proof-v1, first-claim invitation.
   fingerprint: string | null
   expiresAt: number
+  statusId?: string
+}
+
+export interface PairingStatusRecord {
+  expiresAt: number
+  retainUntil: number
+  nodeId: string | null
 }
 
 export type CommandKind = 'connector.add' | 'connector.pause' | 'connector.configure' | 'connector.remove'

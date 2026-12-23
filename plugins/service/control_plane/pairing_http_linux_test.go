@@ -95,6 +95,10 @@ func testPairingHTTPProofAndRestart(t *testing.T, invitation bool) {
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
 	c := newPairingController(func(k string) string { return cfg[k] }, roots)
+	if invitation {
+		delete(cfg, cfgPairVersion)
+		c.hostVersion = func(context.Context) string { return version }
+	}
 	request := func(method, path, role, origin string, form url.Values) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(form.Encode()))
 		r.Header.Set("X-Wick-User-Role", role)
@@ -157,6 +161,9 @@ func testPairingHTTPProofAndRestart(t *testing.T, invitation bool) {
 	}
 	// Reload service/controller, not the protected files; replay counter remains durable.
 	c = newPairingController(func(k string) string { return cfg[k] }, roots)
+	if invitation {
+		c.hostVersion = func(context.Context) string { return version }
+	}
 	check(request("GET", "/pairing", "admin", "", nil), 200, "No heartbeat verified")
 	check(request("POST", "/pairing/heartbeat", "admin", origin, nil), 200, "Heartbeat verified")
 	if beats != 2 || enrolls != 1 {

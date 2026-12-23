@@ -32,7 +32,7 @@ func Module() service.Module {
 		},
 			{Key: cfgPairState, Description: "Existing protected local device state directory, excluded from backup/restore. Leave both storage overrides empty to prepare default paths."},
 			{Key: cfgPairCredential, Description: "Existing separate protected credential file path (not its contents). Leave both storage overrides empty to prepare default paths."},
-			{Key: cfgPairVersion, Description: "Actual Wick build version reported by device heartbeat."},
+			{Key: cfgPairVersion, Description: "Optional Wick build version override; defaults to the version reported by the local Wick Host API."},
 			{Key: cfgPairHeartbeat, Type: "checkbox", Value: "false", Description: "Send a proof-bound heartbeat every minute after enrollment. Disable any other heartbeat supervisor first."},
 		},
 		AutoOff: service.AutoOff{Reason: "Keeps an explicitly enabled device heartbeat running."},

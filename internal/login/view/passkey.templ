@@ -108,8 +108,19 @@ templ PasskeyVerifyPage(user *entity.User, next string, reverifyHours int, gate 
       }
      }
 				</p>
-				<button type="button" id="passkey-verify" data-explicit?={ gate != "" } class="mt-5 w-full rounded-lg bg-green-500 px-4 py-3 text-sm font-medium text-white-100">Verify with passkey</button>
-				<p id="passkey-status" role="status" class="mt-2 text-sm text-neg-400"></p>
+				<button type="button" id="passkey-verify" data-explicit?={ gate != "" && !advanced } class="mt-5 w-full rounded-lg bg-green-500 px-4 py-3 text-sm font-medium text-white-100">Verify with passkey</button>
+				<div id="passkey-progress" class="mt-3 hidden items-center gap-2 text-sm text-black-800 dark:text-black-600" aria-hidden="true">
+     <span class="inline-block size-4 shrink-0 animate-spin rounded-full border-2 border-green-500 border-t-transparent"></span>
+     <span>Verification in progress</span>
+    </div>
+    <p id="passkey-status" role="status" aria-live="polite" class="mt-2 text-sm text-black-800 dark:text-black-600"></p>
+    if advanced {
+     <div class="mt-3 flex flex-wrap gap-2">
+      <button type="button" id="passkey-cancel" disabled class="flex-1 rounded-lg border border-white-400 dark:border-navy-600 px-4 py-2 text-sm font-medium text-black-900 dark:text-white-100 disabled:opacity-50">Cancel</button>
+      <button type="button" id="passkey-recheck" class="flex-1 rounded-lg border border-white-400 dark:border-navy-600 px-4 py-2 text-sm font-medium text-black-900 dark:text-white-100 disabled:opacity-50">Recheck access</button>
+     </div>
+     <a href="/admin" class="mt-3 block text-center text-sm text-black-800 dark:text-black-600 hover:text-green-500">Back to dashboard</a>
+    }
 				if approval {
 					<div class="mt-4 border-t border-white-300 dark:border-navy-600 pt-4">
 						<p class="text-sm text-black-800 dark:text-black-600">Passkey on another device?</p>

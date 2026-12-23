@@ -441,7 +441,25 @@ func (h *Handler) passkeyVerifyPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid sensitive gate", http.StatusBadRequest)
 		return
 	}
-	view.PasskeyVerifyPage(user, next, h.passkeyReverifyHours(), gate, sensitiveGrantScope(gate) == "admin-advanced", gate == "" && h.midd.sessionsTracked() && sessionIDFrom(r.Context()) != "").Render(r.Context(), w)
+	advanced := sensitiveGrantScope(gate) == "admin-advanced"
+	if advanced {
+		// Recheck only an already granted browser-session proof. No grant is
+		// created here; the destination still enforces its own authorization.
+		granted := user.Approved && h.midd.sensitiveGrant(r, user.ID, gate)
+		if r.URL.Query().Get("recheck") == "1" {
+			if !granted {
+				http.Error(w, "Advanced is still locked", http.StatusPreconditionRequired)
+				return
+			}
+			writePasskeyJSON(w, map[string]string{"redirect": next})
+			return
+		}
+		if granted {
+			http.Redirect(w, r, next, http.StatusSeeOther)
+			return
+		}
+	}
+	view.PasskeyVerifyPage(user, next, h.passkeyReverifyHours(), gate, advanced, gate == "" && h.midd.sessionsTracked() && sessionIDFrom(r.Context()) != "").Render(r.Context(), w)
 }
 
 func (h *Handler) beginPasskeyVerify(w http.ResponseWriter, r *http.Request) {

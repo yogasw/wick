@@ -255,8 +255,8 @@ export async function createOwnerInvitation({ label, setup }, { signal, request 
   if (!pairingLabel(label) || !expected) throw new OwnerReadError('invalid_pairing');
   const body = await withRequestTimeout(signal, (active) =>
     requestJSON('/v1/pairings', active, request, true, { label, mode: 'invite' }));
-  const { pairingToken, expiresAt } = body ?? {};
-  if (typeof pairingToken !== 'string' || !/^wickpair1\.[A-Za-z0-9_-]{1,758}$/.test(pairingToken) ||
+  const { pairingToken, expiresAt, pairingId } = body ?? {};
+  if (!isIdentifier(pairingId) || typeof pairingToken !== 'string' || !/^wickpair1\.[A-Za-z0-9_-]{1,758}$/.test(pairingToken) ||
       !time(expiresAt) || expiresAt <= now() || expiresAt > now() + 10 * 60_000) {
     throw new OwnerReadError('invalid_response');
   }
@@ -269,5 +269,23 @@ export async function createOwnerInvitation({ label, setup }, { signal, request 
   } catch {
     throw new OwnerReadError('invalid_response');
   }
-  return { ticket: pairingToken, expiresAt };
+  return { ticket: pairingToken, expiresAt, pairingId };
+}
+
+export async function readOwnerPairingStatus(pairingId, {signal, request = fetch} = {}) {
+  if (!isIdentifier(pairingId)) throw new OwnerReadError('invalid_pairing');
+  const data = await withRequestTimeout(signal, active =>
+    requestJSON('/v1/pairings/' + pairingId, active, request));
+  if (data?.pairingId !== pairingId || !time(data.expiresAt) ||
+      !['waiting','paired','connected','expired','revoked'].includes(data.status)) {
+    throw new OwnerReadError('invalid_response');
+  }
+  const needsNode = ['paired','connected','revoked'].includes(data.status);
+  const node = needsNode ? nodeRecord(data.node) : null;
+  if ((node && (data.status === 'connected' && (node.lastSeen === null || node.revokedAt !== null) ||
+      data.status === 'paired' && (node.lastSeen !== null || node.revokedAt !== null) ||
+      data.status === 'revoked' && node.revokedAt === null)) || (!needsNode && data.node !== undefined)) {
+    throw new OwnerReadError('invalid_response');
+  }
+  return { pairingId, expiresAt: data.expiresAt, status: data.status, node };
 }

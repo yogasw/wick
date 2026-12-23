@@ -201,7 +201,8 @@ func (c *pairingController) inspect(ctx context.Context) pairingStatus {
 	s.Enrolled = true
 	s.NodeID = enrolled.NodeID
 	s.Detail = "Enrollment is stored and protected locally. Verify a heartbeat to confirm the live registry connection."
-	s.HeartbeatReady = strings.TrimSpace(c.cfg(cfgPairVersion)) != ""
+	s.Version = c.version(ctx)
+	s.HeartbeatReady = s.Version != ""
 	if c.lastScope == pairScope(s) {
 		s.LastHeartbeat = c.lastHeartbeat
 	}
@@ -231,7 +232,7 @@ func (c *pairingController) heartbeat(ctx context.Context, s pairingStatus) erro
 	// runNode treats a cancelled CLI heartbeat as success when exiting the
 	// command; require confirmed nonempty output and a still-live request.
 	var out bytes.Buffer
-	err := runNode(ctx, []string{"heartbeat", "-state", s.State, "-credential", s.Credential, "-version", c.cfg(cfgPairVersion)}, &out, nil, c.roots)
+	err := runNode(ctx, []string{"heartbeat", "-state", s.State, "-credential", s.Credential, "-version", s.Version}, &out, nil, c.roots)
 	if err != nil || ctx.Err() != nil || strings.TrimSpace(out.String()) != "Heartbeat verified for "+s.NodeID {
 		return errors.New("heartbeat not confirmed")
 	}

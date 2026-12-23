@@ -4,7 +4,7 @@ import { SQLiteStore } from './store.ts'
 import { enrolledSyncAuthMode, GATE_MACHINE_PREFIX, MAX_SYNC_INTENT_BYTES, needsDeviceProof, proofModeValid, SYNC_PROOF_PATH, verifyDeviceProof } from './device-proof.ts'
 import type { RevocationComplete } from './revocation.ts'
 import type {
-  AuditEvent, CommandKind, CommandProposal, JsonObject, NodeRecord, PairingRecord, Platform, PublicNode,
+  AuditEvent, CommandKind, CommandProposal, JsonObject, NodeRecord, PairingRecord, PairingStatusRecord, Platform, PublicNode,
   ReceiptRecord, Store, SyncJob, WorkerEnv,
 } from './types.ts'
 
@@ -273,9 +273,14 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
   const hash = await digest(ticket)
   const current = now()
   const expiresAt = current + 5 * 60_000
+  const statusId = invite ? crypto.randomUUID() : null
   store.atomic((tx) => {
     assert(pruneExpired(tx, 'pairing:', current, 'expiresAt') < maxRecords, 429, 'registry_limit')
-    tx.put('pairing:' + hash, { label: body.label as string, fingerprint: invite ? null : body.fingerprint as string, expiresAt } satisfies PairingRecord)
+    if (statusId) {
+      assert(pruneExpired(tx, 'pairing-status:', current, 'retainUntil') < maxRecords, 429, 'registry_limit')
+      tx.put('pairing-status:' + statusId, {expiresAt, retainUntil: expiresAt + 5 * 60_000, nodeId: null} satisfies PairingStatusRecord)
+    }
+    tx.put('pairing:' + hash, { label: body.label as string, fingerprint: invite ? null : body.fingerprint as string, expiresAt, ...(statusId && {statusId}) } satisfies PairingRecord)
     audit(tx, 'pairing.created', null, current)
   })
   if (invite) {
@@ -283,7 +288,7 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
     // high-entropy ticket is hashed in the registry and consumed atomically.
     const payload = JSON.stringify({ origin, workspace: env.WORKSPACE_ID, ticket, expiresAt })
     const pairingToken = 'wickpair1.' + btoa(payload).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-    return reply({ pairingToken, expiresAt }, 201)
+    return reply({ pairingToken, expiresAt, pairingId: statusId }, 201)
   }
   return reply({ ticket, expiresAt }, 201)
 }
@@ -315,10 +320,32 @@ async function enroll(store: Store, request: Request, env: WorkerEnv, now: Now):
     }
     tx.put('node:' + node.id, node)
     tx.remove(ticketKey)
+    if (pairing.statusId) {
+      const statusKey = 'pairing-status:' + pairing.statusId
+      const status = tx.get<PairingStatusRecord>(statusKey)
+      assert(status && status.nodeId === null, 409, 'pairing_status_unavailable')
+      tx.put(statusKey, {...status, nodeId: node.id})
+    }
     audit(tx, 'node.enrolled', node.id, current)
     return publicNode(node)
   })
   return reply({ node, token: secret, workspace: env.WORKSPACE_ID }, 201)
+}
+
+function readPairingStatus(store: Store, id: string, current: number): Response {
+  return store.atomic(tx => {
+    const record = tx.get<PairingStatusRecord>('pairing-status:' + id)
+    assert(record && record.retainUntil > current, 404, 'pairing_unavailable')
+    let node: NodeRecord | undefined
+    if (record.nodeId) {
+      node = tx.get<NodeRecord>('node:' + record.nodeId) ?? tx.get<NodeRecord>('revoked-node:' + record.nodeId)
+      assert(node, 404, 'pairing_unavailable')
+    }
+    const status = node
+      ? node.revokedAt !== null ? 'revoked' : node.lastSeen === null ? 'paired' : 'connected'
+      : record.expiresAt <= current ? 'expired' : 'waiting'
+    return reply({pairingId: id, expiresAt: record.expiresAt, status, ...(node && {node: publicNode(node)})})
+  })
 }
 
 async function createCommand(store: Store, nodeId: string, request: Request, env: WorkerEnv, now: Now, sign: Signer): Promise<Response> {
@@ -514,6 +541,8 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
     }
     const actor = await owner(request, env)
     assert(actor, 401, 'owner_required')
+    const pairingStatus = /^\/v1\/pairings\/([a-zA-Z0-9_-]{1,64})$/.exec(path)
+    if (request.method === 'GET' && pairingStatus) return readPairingStatus(store, pairingStatus[1], now())
     if (request.method === 'GET' && path === '/v1/nodes') {
       const current = now()
       const nodes = store.atomic((tx) => activeNodes(tx).map((node) => {

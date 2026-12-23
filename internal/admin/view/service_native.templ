@@ -54,12 +54,12 @@ templ NativeServicePage(user *entity.User, key, title string, doc wickplugin.Adm
 									if section.Form.Help != "" {
 										<p class="mb-3 text-xs text-black-700 dark:text-black-600">{ section.Form.Help }</p>
 									}
-									<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+									<div class="flex flex-col gap-4">
 										for j, field := range section.Form.Fields {
 											{{ id := fmt.Sprintf("wick-native-field-%d-%d", i, j) }}
 											if field.Type == "checkbox" {
-												<label class="flex items-start gap-2 text-sm text-black-800 dark:text-black-600 md:col-span-2">
-													<input type="checkbox" name={ field.Name } value={ field.Value } required?={ field.Required }/>
+												<label class="flex items-start gap-3 rounded-lg border border-white-300 dark:border-navy-600 p-3 text-sm text-black-800 dark:text-black-600">
+													<input class="mt-1 shrink-0" type="checkbox" name={ field.Name } value={ field.Value } required?={ field.Required }/>
 													{ field.Label }
 												</label>
 											} else {
@@ -92,6 +92,7 @@ templ NativeServicePage(user *entity.User, key, title string, doc wickplugin.Adm
 										}
 									</div>
 									<button type="submit" class="mt-4 rounded-lg bg-green-500 px-4 py-2 text-sm font-medium text-white-100 hover:bg-green-600 disabled:opacity-50">{ section.Form.Submit }</button>
+									<p data-wick-native-form-progress role="status" aria-live="polite" class="mt-2 hidden text-sm text-black-800 dark:text-black-600"></p>
 									<p data-wick-native-form-error role="status" aria-live="polite" class="mt-2 hidden text-sm text-neg-400"></p>
 								</form>
 							}
@@ -123,9 +124,15 @@ templ NativeServicePage(user *entity.User, key, title string, doc wickplugin.Adm
     if(form.dataset.pending==='1') return;
     const button=form.querySelector('button[type=submit]');
     const error=form.querySelector('[data-wick-native-form-error]');
+    const progress=form.querySelector('[data-wick-native-form-progress]');
+    const label=button.textContent;
     const fail=function(message){ error.textContent=message; error.classList.remove('hidden'); };
     form.dataset.pending='1';
     button.disabled=true;
+    button.textContent='Working…';
+    form.setAttribute('aria-busy','true');
+    progress.textContent='Checking request. Please wait for confirmation.';
+    progress.classList.remove('hidden');
     error.textContent='';
     error.classList.add('hidden');
     try{
@@ -156,6 +163,10 @@ templ NativeServicePage(user *entity.User, key, title string, doc wickplugin.Adm
     finally{
      for(const input of form.querySelectorAll('input[type=password]')) input.value='';
      delete form.dataset.pending;
+     form.removeAttribute('aria-busy');
+     progress.classList.add('hidden');
+     progress.textContent='';
+     button.textContent=label;
      button.disabled=false;
     }
    });

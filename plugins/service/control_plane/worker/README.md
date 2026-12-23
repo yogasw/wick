@@ -62,7 +62,8 @@ contain an error code; they do not echo validation input or SDK failures.
 
 | Method and path | Auth | Body / response |
 |---|---|---|
-| POST /v1/pairings | owner | label, mode: "invite" → pairingToken, expiresAt (proof-v1 machine ingress only); or label, fingerprint → legacy ticket, expiresAt; five minutes |
+| POST /v1/pairings | owner | label, mode: "invite" → pairingToken, pairingId, expiresAt (proof-v1 machine ingress only); or label, fingerprint → legacy ticket, expiresAt; five minutes |
+| GET /v1/pairings/:id | owner | exact invitation status: waiting, paired, connected, expired, revoked; enrolled public node metadata only |
 | POST /v1/enroll | one-time code | ticket, fingerprint, platform, publicKey, proof → node, token, workspace |
 | GET /v1/nodes | owner | nodes; public metadata only |
 | GET /v1/audit | owner | events; bounded recent history |

@@ -3,6 +3,7 @@ package login
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -209,5 +210,52 @@ func TestFeatureOnlyPasskeyStillProtectsAdvanced(t *testing.T) {
 	handler.ServeHTTP(w, req("/tools/webtty/"))
 	if w.Code != 303 || w.Header().Get("X-Wick-Sensitive-Passkey") != "webtty" {
 		t.Fatal(w.Code, w.Header())
+	}
+}
+
+func TestAdvancedRecheckOnlyReturnsExistingSessionGrant(t *testing.T) {
+	cfg := policyConfig{passkey: true}
+	m := NewMiddleware(nil, cfg)
+	h := &Handler{cfg: cfg, midd: m}
+	u := &entity.User{ID: "admin", Email: "admin@example.com", Role: entity.RoleAdmin, Approved: true}
+	req := func(path, cookie string) *http.Request {
+		r := httptest.NewRequest("GET", "https://wick.example.com"+path, nil)
+		r = r.WithContext(WithUser(r.Context(), u, nil))
+		r.AddCookie(&http.Cookie{Name: sessionCookieName(), Value: cookie})
+		return r
+	}
+	const verify = "/auth/passkey/verify?gate=admin-advanced&next=%2Fadmin%2Fadvanced"
+	check := func(path, cookie string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.passkeyVerifyPage(w, req(path, cookie))
+		return w
+	}
+	if w := check(verify+"&recheck=1", "a"); w.Code != http.StatusPreconditionRequired {
+		t.Fatal("locked recheck granted access", w.Code)
+	}
+	if m.sensitiveGrant(req(verify, "a"), u.ID, "admin-advanced") {
+		t.Fatal("recheck created a grant")
+	}
+	if w := check(verify, "a"); w.Code != 200 || strings.Contains(w.Body.String(), "data-explicit") || !strings.Contains(w.Body.String(), "passkey-cancel") || !strings.Contains(w.Body.String(), "passkey-recheck") {
+		t.Fatal("advanced unlock does not auto-prompt or allow cancellation")
+	}
+	if w := check("/auth/passkey/verify?gate=webtty", "a"); !strings.Contains(w.Body.String(), "data-explicit") {
+		t.Fatal("terminal gate unexpectedly auto-prompts")
+	}
+	if !m.markSensitiveGrant(req(verify, "a"), u.ID, "admin-advanced") {
+		t.Fatal("could not set test grant")
+	}
+	if w := check(verify+"&recheck=1", "a"); w.Code != 200 || !strings.Contains(w.Body.String(), "/admin/advanced") {
+		t.Fatal("existing grant not found", w.Code)
+	}
+	if w := check(verify, "a"); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin/advanced" {
+		t.Fatal("already unlocked page prompts again", w.Code)
+	}
+	if w := check(verify+"&recheck=1", "b"); w.Code != http.StatusPreconditionRequired {
+		t.Fatal("recheck crossed session", w.Code)
+	}
+	m.sensitiveGrants[sensitiveGrantKey(req(verify, "a"), u.ID, "admin-advanced")] = time.Now().Add(-time.Second)
+	if w := check(verify+"&recheck=1", "a"); w.Code != http.StatusPreconditionRequired {
+		t.Fatal("expired grant accepted", w.Code)
 	}
 }

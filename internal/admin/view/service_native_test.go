@@ -17,7 +17,7 @@ func TestNativeServicePageUsesAdminChromeAndEscapesData(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := b.String()
-	for _, want := range []string{"Dashboard", "People &amp; usage", "/admin/advanced", "/public/css/app.css", "Wick Control Plane", "&lt;script&gt;bad()&lt;/script&gt;", "/x/control_plane/pairing/prepare", "data-wick-native-admin-form", "event.preventDefault()", "page.replaceWith(next)"} {
+	for _, want := range []string{"Dashboard", "People &amp; usage", "/admin/advanced", "/public/css/app.css", "Wick Control Plane", "&lt;script&gt;bad()&lt;/script&gt;", "/x/control_plane/pairing/prepare", "data-wick-native-admin-form", "event.preventDefault()", "page.replaceWith(next)", "data-wick-native-form-progress", "Checking request. Please wait for confirmation."} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("missing %q", want)
 		}
