@@ -26,12 +26,20 @@ export class FixtureBucket extends WorkerEntrypoint {
       {objects:[{key:"private-fixture-a",size:63}],truncated:true,cursor:"next-page"};
   }
 }
+export class TemporaryFixtureBucket extends WorkerEntrypoint {
+  async list(options) {
+    if (options.limit !== 1000 || options.include.length !== 0) throw new Error("unbounded list");
+    return {objects:[{key:"private-temporary",size:42}],truncated:false};
+  }
+}
 `);
   await writeFile(join(dir,"harness.mjs"),`
 export default { async fetch(_request,env) {
   const result=await env.STORAGE_METADATA.usage();
   if (result.bucketName!=="fixture-bucket" || result.bytes!==100 || result.objects!==2 || !result.complete ||
       JSON.stringify(result).includes("private-fixture")) throw new Error("invalid aggregate");
+  const temporary=await env.STORAGE_METADATA.temporaryUsage();
+  if (temporary.bucketName!=="fixture-temporary" || temporary.bytes!==42 || temporary.objects!==1 || !temporary.complete || JSON.stringify(temporary).includes("private-temporary")) throw new Error("invalid temporary aggregate");
   for (const method of ["get","put","list","delete"]) {
     let denied=false;
     try { await env.STORAGE_METADATA[method]("fixture"); } catch { denied=true; }
@@ -44,7 +52,7 @@ export default { async fetch(_request,env) {
     'using Workerd = import "/workerd/workerd.capnp";',
     'const config :Workerd.Config = (services = [',
     '(name="harness",worker=(compatibilityDate="2026-12-17",modules=[(name="harness.mjs",esModule=embed "harness.mjs")],bindings=[(name="STORAGE_METADATA",service=(name="storage",entrypoint="StorageMetadata"))])),',
-    '(name="storage",worker=(compatibilityDate="2026-12-17",modules=[(name="storage-metadata-entrypoint.mjs",esModule=embed "storage-metadata-entrypoint.mjs"),(name="storage-metadata.mjs",esModule=embed "storage-metadata.mjs")],bindings=[(name="METADATA_BUCKET",service=(name="bucket",entrypoint="FixtureBucket")),(name="METADATA_BUCKET_NAME",text="fixture-bucket")])),',
+    '(name="storage",worker=(compatibilityDate="2026-12-17",modules=[(name="storage-metadata-entrypoint.mjs",esModule=embed "storage-metadata-entrypoint.mjs"),(name="storage-metadata.mjs",esModule=embed "storage-metadata.mjs")],bindings=[(name="METADATA_BUCKET",service=(name="bucket",entrypoint="FixtureBucket")),(name="METADATA_BUCKET_NAME",text="fixture-bucket"),(name="TEMPORARY_METADATA_BUCKET",service=(name="bucket",entrypoint="TemporaryFixtureBucket")),(name="TEMPORARY_METADATA_BUCKET_NAME",text="fixture-temporary")])),',
     '(name="bucket",worker=(compatibilityDate="2026-12-17",modules=[(name="bucket.mjs",esModule=embed "bucket.mjs")]))],',
     'sockets=[(name="fixture",address="127.0.0.1:'+port+'",http=(),service="harness")]);',
   ].join("\n"));
