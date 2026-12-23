@@ -7,6 +7,7 @@ import type {Store} from "../worker/src/types.ts";
 import {parseEnvelopeScope} from "./key-envelope-registry.ts";
 import type {EnvelopeScope} from "./key-envelope-registry.ts";
 import {parseChunkPolicyProbe} from "./chunk-policy-probe.ts";
+import type {ChunkPolicyProbe} from "./chunk-policy-probe.ts";
 
 const id=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const hash=/^[0-9a-f]{64}$/u;
@@ -323,6 +324,14 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     const probe=parseChunkPolicyProbe(raw);
     if(!graphId||probe.graphId!==graphId)throw deny();
     if(await authenticate(probe.workspace,probe.actor_node,JSON.stringify(probe),credential)!==true)throw deny();
+    return checkPolicyCurrent(probe);
+  }
+  // Named private signer-only capability. Never mount this on Gate.
+  async function eligible(raw:unknown){
+    try{await checkPolicyCurrent(parseChunkPolicyProbe(raw));return true;}catch{return false;}
+  }
+  async function checkPolicyCurrent(probe:ChunkPolicyProbe){
+    if(!graphId||probe.graphId!==graphId)throw deny();
     await checkLive(probe);
     const rule=requireRule(store,probe,probe.policyEpoch);
     const envelope=await envelopeFor(probe);
@@ -367,6 +376,6 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     }
     return false;
   }
-  return {setRule,begin,status,operation,authorizeLease,commit,receipt,renewReceipt,readChunk,verifyPolicy,hasVerifiedBaseline};
+  return {setRule,begin,status,operation,authorizeLease,commit,receipt,renewReceipt,readChunk,verifyPolicy,eligible,hasVerifiedBaseline};
 }
 

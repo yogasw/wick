@@ -1,5 +1,6 @@
 <script>
   import { onMount, tick } from 'svelte';
+  import BackupOwnerSetup from './BackupOwnerSetup.svelte';
   import {
     loadOwnerOverview, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, syncRequestable,
     createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, pairingLabel, LOGOUT_PATH,
@@ -664,6 +665,7 @@
         {#if summary.active === 0}<p>Pair at least one Wick installation before enabling device sync. <a href="#devices">Set up a device</a>.</p>{/if}
         <p class="hint">{authorityStatus === 'verified' ? "A current authorized baseline was committed with verified encrypted chunks and a matching recovery envelope. This does not attest current object availability, restore, or incremental sync." : authorityStatus === 'linked' ? "The private authority is linked; no current authorized baseline evidence has been verified." : storageConnected ? "Metadata is connected; backup and restore are not verified." : "A bucket must be connected separately even when every Wick device is paired."}</p>
       </section>
+      <BackupOwnerSetup {nodes} workspaceId={infrastructure?.workspaceId} deviceOrigin={infrastructure?.deviceOrigin} available={canWrite && infrastructure?.ownerPolicyStepUp===true && (authorityStatus==='linked'||authorityStatus==='verified') && storageConnected && temporaryConnected}/>
       <div id="storage-help" hidden={!storageHelpOpen}>
       <section class="section card worker-guide" aria-labelledby="storage-setup-guide">
         <h2 id="storage-setup-guide">{storageConnected ? 'Complete native sync setup' : 'Connect R2 — setup guide'}</h2>

@@ -54,6 +54,7 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
   renewReceipt(...args:Parameters<typeof this.progress.renewReceipt>){return this.progress.renewReceipt(...args);}
   readChunk(...args:Parameters<typeof this.progress.readChunk>){return this.progress.readChunk(...args);}
   verifyPolicy(...args:Parameters<typeof this.progress.verifyPolicy>){return this.progress.verifyPolicy(...args);}
+  eligible(raw:unknown){const probe=parseChunkPolicyProbe(raw);if(probe.workspace!==this.env.WORKSPACE_ID)return false;return this.progress.eligible(probe);}
   authorizeLease(lease:string,entry:unknown,phase:Phase){
     if(!["stage","promote","verify"].includes(phase))throw Error("chunk_write_lease_invalid");
     return this.progress.authorizeLease(lease,entry,phase);
@@ -97,3 +98,6 @@ export class ChunkAuthorityStatus extends WorkerEntrypoint<Env>{
   readiness(){return registry(this.env).readiness();}
 }
 
+
+// Bind only to the independently approved baseline policy signer.
+export class BaselinePolicyEligibility extends WorkerEntrypoint<Env>{eligible(raw:unknown){return registry(this.env).eligible(raw);}}

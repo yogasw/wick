@@ -145,6 +145,8 @@ export interface WorkerEnv {
   SYNC_AUTHORITY_STATUS_MODE?:string
   SYNC_AUTHORITY_GRAPH_ID?:string
   SYNC_AUTHORITY_STATUS?:{readiness():Promise<unknown>}
+  GATE_OWNER_POLICY_STEPUP_ENABLED?:string
+  OWNER_POLICY_STEPUP?:{begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>}
   STORAGE_METADATA?: {usage(): Promise<unknown>; temporaryUsage?(): Promise<unknown>}
   SNAPSHOT_REVOKER?: SnapshotRevoker
   KMS_REVOKER?: KmsRevoker

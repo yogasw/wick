@@ -623,6 +623,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
         snapshotRevoker: Boolean(env.SNAPSHOT_REVOKER),
         syncRequests: deltaSyncEnabled(env),
         syncReadyDevices, authorityIntegration,
+        ...(env.GATE_OWNER_POLICY_STEPUP_ENABLED!==undefined||env.OWNER_POLICY_STEPUP ? {ownerPolicyStepUp:env.GATE_OWNER_POLICY_STEPUP_ENABLED==="true"&&typeof env.OWNER_POLICY_STEPUP?.begin==="function"&&typeof env.OWNER_POLICY_STEPUP?.finish==="function"} : {}),
         storageMetadata: typeof env.STORAGE_METADATA?.usage === 'function',
       } : null
       return reply({ nodes, mode: dashboardMode(env), ...(pendingRevocations ? {pendingRevocations} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) })

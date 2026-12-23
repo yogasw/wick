@@ -9,7 +9,7 @@ const decode=(s)=>{
 const encode=(input)=>btoa(String.fromCharCode(...new Uint8Array(input instanceof Uint8Array?input:input))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')
 const exact=(x,keys)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k))
 export async function approveOwnerPolicy(kind,proposal,{signal,request=fetch,getCredential=opts=>navigator.credentials.get(opts),hostname=globalThis.location?.hostname}={}){
-  if(!['chunk','envelope'].includes(kind)||!hostname)throw new Error('invalid_policy')
+  if(!['chunk','envelope','baseline'].includes(kind)||!hostname)throw new Error('invalid_policy')
   // Keep the exact proposal across the asynchronous native prompt.
   const frozen=JSON.parse(JSON.stringify(proposal))
   async function post(path,body){
@@ -29,6 +29,12 @@ export async function approveOwnerPolicy(kind,proposal,{signal,request=fetch,get
   const {clientDataJSON,authenticatorData,signature,userHandle}=credential.response
   const assertion={credentialId:encode(credential.rawId),clientDataJSON:encode(clientDataJSON),authenticatorData:encode(authenticatorData),signature:encode(signature),userHandle:userHandle===null?null:encode(userHandle)}
   const result=await post('/v1/owner/policy/commit',{kind,proposal:frozen,assertion})
+  if(kind==='baseline'){
+    if(!exact(result,['trust','policy','owner_public_der'])||typeof result.trust!=='string'||result.trust.length>8192||typeof result.policy!=='string'||result.policy.length>8192||typeof result.owner_public_der!=='string'||result.owner_public_der.length>1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(result.owner_public_der))throw new Error('invalid_receipt')
+    const t=JSON.parse(result.trust),p=JSON.parse(result.policy)
+    if(!exact(t,['trust','signature'])||!exact(p,['policy','signature'])||typeof t.signature!=='string'||typeof p.signature!=='string')throw new Error('invalid_receipt')
+    return result
+  }
   const field=kind==='chunk'?'epoch':'revision',expected=kind==='chunk'?frozen.expectedEpoch:frozen.expectedRevision
   if(!exact(result,[field])||!Number.isSafeInteger(expected)||result[field]!==expected+1)throw new Error('invalid_receipt')
   return result

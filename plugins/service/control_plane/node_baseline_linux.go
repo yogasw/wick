@@ -71,6 +71,7 @@ type signedNodeBaselinePolicy struct {
 // remotely supplied function selection. The standalone default supplies
 // none. No key bytes or reusable enrollment secret cross these callbacks.
 type nodeBaselineBindings struct {
+	ReadSignedPolicy  func(context.Context, *nodeclient.Session) ([]byte, error)
 	PolicyAuthority   func(context.Context, *nodeclient.Session) (*ecdsa.PublicKey, error)
 	VerifyCurrent     func(context.Context, *nodeclient.Session, nodeBaselinePolicy) error
 	WithSourceFence   func(context.Context, *nodeclient.Session, nodeBaselinePolicy, func(context.Context, func(context.Context) error) error) error
@@ -107,7 +108,13 @@ func nodePathsDisjoint(a, b string) bool { return !nodePathWithin(a, b) && !node
 
 func readNodeBaselinePolicy(ctx context.Context, o nodeOptions, workspace, nodeID string, session *nodeclient.Session, b *nodeBaselineBindings) (nodeBaselinePolicy, error) {
 	var bad nodeBaselinePolicy
-	raw, err := nodeRead(filepath.Join(o.state, nodeBaselinePolicyFile), nodeBaselineJournalLimit)
+	var raw []byte
+	var err error
+	if b.ReadSignedPolicy != nil {
+		raw, err = b.ReadSignedPolicy(ctx, session)
+	} else {
+		raw, err = nodeRead(filepath.Join(o.state, nodeBaselinePolicyFile), nodeBaselineJournalLimit)
+	}
 	if err != nil {
 		return bad, errBaselinePolicy
 	}
@@ -117,7 +124,22 @@ func readNodeBaselinePolicy(ctx context.Context, o nodeOptions, workspace, nodeI
 		return bad, errBaselinePolicy
 	}
 	var p nodeBaselinePolicy
-	if !decodeCanonicalBaseline(e.Policy, &p) || p.Format != nodeBaselinePolicyVersion || p.Workspace != workspace || p.NodeID != nodeID ||
+	if !decodeCanonicalBaseline(e.Policy, &p) || validateLocalBaselinePolicy(o, workspace, nodeID, p) != nil {
+		return bad, errBaselinePolicy
+	}
+	key, err := b.PolicyAuthority(ctx, session)
+	if err != nil || key == nil || key.Curve != elliptic.P256() || key.X == nil || key.Y == nil || !elliptic.P256().IsOnCurve(key.X, key.Y) {
+		return bad, errBaselinePolicy
+	}
+	d := sha256.Sum256(append([]byte(nodeBaselinePolicyDomain), e.Policy...))
+	if !ecdsa.VerifyASN1(key, d[:], e.Signature) || b.VerifyCurrent(ctx, session, p) != nil {
+		return bad, errBaselinePolicy
+	}
+	return p, nil
+}
+
+func validateLocalBaselinePolicy(o nodeOptions, workspace, nodeID string, p nodeBaselinePolicy) error {
+	if p.Format != nodeBaselinePolicyVersion || p.Workspace != workspace || p.NodeID != nodeID ||
 		!syncReference.MatchString(p.Revision) || !p.validTime() || (!p.AllowBackup && !p.AllowRestore) ||
 		p.Capture.Scope.Workspace != workspace || p.Capture.Scope.Sender != nodeID || p.Capture.Scope.Receiver != nodeID ||
 		p.Capture.Scope.Dataset != "all" || p.Capture.Scope.PlainBytes != 0 || p.Capture.GraphID != p.GraphID || p.Capture.PolicyEpoch != p.RemotePolicyEpoch || p.Capture.Generation == 0 ||
@@ -125,15 +147,15 @@ func readNodeBaselinePolicy(ctx context.Context, o nodeOptions, workspace, nodeI
 		!syncReference.MatchString(p.Capture.Scope.KeyID) || !syncReference.MatchString(p.WrappedKeyRef) ||
 		!recoveryFingerprint.MatchString(p.RecoveryFingerprint) || !recoveryFingerprint.MatchString(p.Capture.ExpectedSchema) ||
 		!validReceiverFingerprint(p.ReceiptFingerprint) {
-		return bad, errBaselinePolicy
+		return errBaselinePolicy
 	}
 	if _, err := snapshotstream.ChunkedBaselineSpoolBudget(p.Capture.MaxPlainBytes); err != nil || p.Capture.SpoolQuotaBytes <= 0 || p.Capture.ScratchQuotaBytes <= 0 {
-		return bad, errBaselinePolicy
+		return errBaselinePolicy
 	}
 	u, err := url.Parse(p.TransportEndpoint)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
 		u.RawPath != "" || u.Opaque != "" || u.Path == "" || u.Path == "/" || path.Clean(u.Path) != u.Path {
-		return bad, errBaselinePolicy
+		return errBaselinePolicy
 	}
 	names := []string{p.Capture.Source, p.Capture.Scratch, p.Capture.SpoolPath}
 	dirs := []string{filepath.Dir(p.Capture.Source), filepath.Dir(p.Capture.SpoolPath), p.Capture.Scratch}
@@ -146,7 +168,7 @@ func readNodeBaselinePolicy(ctx context.Context, o nodeOptions, workspace, nodeI
 	}
 	for _, name := range names {
 		if !nodeBaselinePath(name) || !nodePathsDisjoint(name, o.state) || !nodePathsDisjoint(name, o.credential) {
-			return bad, errBaselinePolicy
+			return errBaselinePolicy
 		}
 	}
 	// Separate live-source neighborhood and every privileged recovery
@@ -154,23 +176,15 @@ func readNodeBaselinePolicy(ctx context.Context, o nodeOptions, workspace, nodeI
 	// node state/credential; its parent may legitimately contain them.
 	for i, dir := range dirs {
 		if !nodeBaselinePath(dir) || (i != 0 && (!nodePathsDisjoint(dir, o.state) || !nodePathsDisjoint(dir, o.credential))) {
-			return bad, errBaselinePolicy
+			return errBaselinePolicy
 		}
 		for j := 0; j < i; j++ {
 			if !nodePathsDisjoint(dir, dirs[j]) {
-				return bad, errBaselinePolicy
+				return errBaselinePolicy
 			}
 		}
 	}
-	key, err := b.PolicyAuthority(ctx, session)
-	if err != nil || key == nil || key.Curve != elliptic.P256() || key.X == nil || key.Y == nil || !elliptic.P256().IsOnCurve(key.X, key.Y) {
-		return bad, errBaselinePolicy
-	}
-	d := sha256.Sum256(append([]byte(nodeBaselinePolicyDomain), e.Policy...))
-	if !ecdsa.VerifyASN1(key, d[:], e.Signature) || b.VerifyCurrent(ctx, session, p) != nil {
-		return bad, errBaselinePolicy
-	}
-	return p, nil
+	return nil
 }
 
 func decodeCanonicalBaseline(raw []byte, out any) bool {
@@ -461,6 +475,9 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 		})
 		if err != nil || d != prepared.ManifestSHA256 || snapshotstream.VerifyPreparedChunkManifest(intent, m, d) != nil {
 			return errBaselineJournal
+		}
+		if _, err := fmt.Fprintf(out, "Encrypted baseline prepared and verified (%d chunks); plaintext scratch cleaned. Temporary recovery custody may now be unmounted. Remote receipt pending.\n", len(m.ChunkSHA256s)); err != nil {
+			return err
 		}
 		transport, err := snapshotstream.NewHTTPChunkTransport(p.TransportEndpoint, client, prove)
 		if err != nil {

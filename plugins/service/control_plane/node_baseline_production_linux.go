@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -59,6 +60,7 @@ type signedBaselineProductionTrust struct {
 type baselineProductionDependencies struct {
 	OwnerFingerprint string
 	GraphID          string
+	Provisioned      *baselineProvisionedSource
 	// VerifyRecoveryStorage must independently verify recovery storage is
 	// separately protected and recoverable from source storage loss.
 	VerifyRecoveryStorage func(context.Context, nodeBaselinePolicy, string) error
@@ -87,6 +89,10 @@ func readPinnedBaselinePublic(file, pin string) (*ecdsa.PublicKey, error) {
 
 func loadBaselineTrust(o nodeOptions, deps baselineProductionDependencies) (baselineProductionTrust, *ecdsa.PublicKey, error) {
 	bad := baselineProductionTrust{}
+	if deps.Provisioned != nil {
+		cfg, err := deps.Provisioned.read()
+		return cfg.trust, cfg.owner, err
+	}
 	if !canonicalNodePath(o.state) || !validReceiverFingerprint(deps.OwnerFingerprint) || !recoveryFingerprint.MatchString(deps.GraphID) {
 		return bad, nil, errProductionBaseline
 	}
@@ -218,7 +224,7 @@ func newProductionBaselineBindings(o nodeOptions, op string, deps baselineProduc
 	pacer := &productionRequestPacer{}
 	load := func(ctx context.Context, session *nodeclient.Session, p nodeBaselinePolicy) (baselineProductionTrust, error) {
 		tr, owner, err := loadBaselineTrust(o, deps)
-		if err != nil || !productionPolicyTrustMatches(o, tr, p, mode) || readCurrentProductionPolicy(o, owner, p) != nil {
+		if err != nil || !productionPolicyTrustMatches(o, tr, p, mode) || readProvisionedProductionPolicy(o, owner, p, deps) != nil {
 			return baselineProductionTrust{}, errProductionBaseline
 		}
 		if _, err := session.SessionBaselineHTTPClient(p.TransportEndpoint); err != nil {
@@ -241,7 +247,7 @@ func newProductionBaselineBindings(o nodeOptions, op string, deps baselineProduc
 		i := chunkwire.BaselinePolicyIntent{Action: chunkwire.VerifyBaselinePolicy, Workspace: p.Workspace, ActorNode: p.NodeID, Dataset: k.Dataset, Sender: k.Sender, Receiver: k.Receiver, KeyID: k.KeyID, KeyEpoch: p.Capture.KeyEpoch, Generation: p.Capture.Generation, RecoveryFingerprint: p.RecoveryFingerprint, EnvelopeSHA256: p.EnvelopeSHA256, Mode: mode, GraphID: p.GraphID, PolicyEpoch: p.RemotePolicyEpoch}
 		return session.VerifyBaselinePolicy(ctx, i)
 	}
-	return &nodeBaselineBindings{
+	b := &nodeBaselineBindings{
 		PolicyAuthority: func(context.Context, *nodeclient.Session) (*ecdsa.PublicKey, error) {
 			_, owner, err := loadBaselineTrust(o, deps)
 			return owner, err
@@ -337,7 +343,17 @@ func newProductionBaselineBindings(o nodeOptions, op string, deps baselineProduc
 			}
 			return unwrappedNodeBaselineCodec{Codec: codec, Scope: p.Capture.Scope, Generation: p.Capture.Generation, KeyEpoch: p.Capture.KeyEpoch, WrappedKeyRef: p.WrappedKeyRef, RecoveryFingerprint: p.RecoveryFingerprint}, nil
 		},
-	}, nil
+	}
+	if deps.Provisioned != nil {
+		b.ReadSignedPolicy = func(context.Context, *nodeclient.Session) ([]byte, error) {
+			cfg, err := deps.Provisioned.read()
+			if err != nil {
+				return nil, err
+			}
+			return bytes.Clone(cfg.bundle.Policy), nil
+		}
+	}
+	return b, nil
 }
 
 // Wait is always invoked before proof allocation, never while the enrolled
@@ -371,4 +387,15 @@ func (p *productionRequestPacer) wait(ctx context.Context, interval time.Duratio
 	}
 	p.last = time.Now()
 	return nil
+}
+
+func readProvisionedProductionPolicy(o nodeOptions, owner *ecdsa.PublicKey, p nodeBaselinePolicy, deps baselineProductionDependencies) error {
+	if deps.Provisioned != nil {
+		cfg, err := deps.Provisioned.read()
+		if err != nil || cfg.policy != p {
+			return errProductionBaseline
+		}
+		return nil
+	}
+	return readCurrentProductionPolicy(o, owner, p)
 }

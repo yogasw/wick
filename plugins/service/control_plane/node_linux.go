@@ -42,6 +42,7 @@ const (
 type nodeOptions struct {
 	state, credential, origin, workspace, version string
 	interval                                      time.Duration
+	provisioningPackage                           string
 }
 
 type nodePinned struct {
@@ -82,7 +83,7 @@ func runNodeCLI(args []string) int {
 		fmt.Fprintln(os.Stderr)
 		return ticket, err
 	}
-	if err := runNode(ctx, args, os.Stdout, reader, nil); err != nil {
+	if err := runNodeWithNativeBindingsMode(ctx, args, os.Stdout, reader, nil, nil, nil, true); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -98,8 +99,11 @@ func runNodeWithSyncBindings(ctx context.Context, args []string, out io.Writer, 
 }
 
 func runNodeWithNativeBindings(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings) error {
+	return runNodeWithNativeBindingsMode(ctx, args, out, readTicket, roots, bindings, baseline, false)
+}
+func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings, allowProduction bool) error {
 	if len(args) == 0 {
-		return errors.New("usage: control_plane node prepare|fingerprint|enroll|heartbeat|sync-status|sync-supervisor|backup-baseline|restore-baseline [options]")
+		return errors.New("usage: control_plane node prepare|fingerprint|enroll|heartbeat|sync-status|sync-supervisor|import-baseline|backup-baseline|restore-baseline [options]")
 	}
 	op := args[0]
 	var o nodeOptions
@@ -112,6 +116,8 @@ func runNodeWithNativeBindings(ctx context.Context, args []string, out io.Writer
 		f.StringVar(&o.origin, "origin", "", "trusted HTTPS device origin")
 		f.StringVar(&o.workspace, "workspace", "", "trusted workspace")
 	case "fingerprint", "enroll", "backup-baseline", "restore-baseline":
+	case "import-baseline":
+		f.StringVar(&o.provisioningPackage, "package", "", "existing protected owner- and custody-signed package")
 	case "sync-status":
 		f.StringVar(&o.version, "version", "", "actual Wick build version to report")
 	case "heartbeat", "sync-supervisor":
@@ -126,6 +132,21 @@ func runNodeWithNativeBindings(ctx context.Context, args []string, out io.Writer
 	}
 	if (op == "sync-status" || op == "sync-supervisor") && !bindings.complete() {
 		return errSyncBindings
+	}
+	if op == "import-baseline" {
+		if !allowProduction || os.Geteuid() != 0 || !canonicalNodePath(o.provisioningPackage) {
+			return errProductionProvisioning
+		}
+		if _, err := readBaselineRootAnchor(o); err != nil {
+			return err
+		}
+	}
+	if (op == "backup-baseline" || op == "restore-baseline") && baseline == nil && allowProduction {
+		var err error
+		baseline, err = nodeCLIProductionBindings(o, op)
+		if err != nil {
+			return err
+		}
 	}
 	if (op == "backup-baseline" || op == "restore-baseline") && !baseline.complete() {
 		return errBaselineBindings
@@ -173,6 +194,13 @@ func runNodeWithNativeBindings(ctx context.Context, args []string, out io.Writer
 	}, seq)
 	if err != nil {
 		return errors.New("protected enrollment unavailable; revoke and re-enroll if key material was lost")
+	}
+	if op == "import-baseline" {
+		if err := importBaselineProvisioning(o, dir, meta, enrolled.NodeID, o.provisioningPackage); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintln(out, "Signed native baseline provisioning installed. Setup verification still required before backup.")
+		return err
 	}
 	if op == "sync-status" || op == "sync-supervisor" {
 		return runSyncNode(ctx, op, o, meta.Workspace, enrolled.NodeID, session, db, out, bindings)

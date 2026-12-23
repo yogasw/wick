@@ -1,9 +1,10 @@
 # Explicit production baseline binding candidate (activation blocked)
 
 This candidate adds a reviewable production-facing binding constructor, not
-an enabled runtime. The existing Linux `node backup-baseline` and
-`node restore-baseline` entrypoints still receive nil bindings in the default
-build and return **Setup required**. Neither pairing, envelope readiness nor
+an enabled runtime. The Linux explicit CLI remains **Setup required** unless the fixed root-owned
+independent owner/graph/custody anchor and verified signed atomic bundle exist.
+The injected test entrypoints remain default-off. No runtime is enabled simply
+by installing an unsigned local file. Neither pairing, envelope readiness nor
 R2 bucket metadata implies backup or incremental-sync readiness.
 
 Trusted provisioning must independently pin the owner P-256 fingerprint and
@@ -104,3 +105,30 @@ storage, with a separately approved synthetic end-to-end recovered-core
 decrypt test. No raw core, recovery, snapshot or delta key is uploaded by
 this binding, and no live key generation or data transfer is authorized
 by this candidate.
+
+
+## Initial production provisioning candidate
+
+The reviewed owner passkey signer supplies canonical signed trust and policy
+documents with a dedicated signing key, separate from command and receipt
+signers. Independent recovery custody evidence must be signed by a separate,
+independently pinned custody authority; a policy signer cannot attest its own
+custody. Verify an actual synthetic hybrid backup recovery and separately the
+Wick core PQ-key recovery (including a synthetic decrypted credential) before
+issuing that evidence. The fixed root-owned 0600 anchor pins the exact enrolled
+node/workspace/origin, state and credential paths, owner signer fingerprint,
+graph ID and independent custody signer fingerprint; no CLI/env pin override.
+
+`control_plane node import-baseline --state <existing> --credential <existing>
+--package <protected-signed-bundle>` validates the existing enrolled session
+under its lock, signed exact bundle, source identity metadata and receipt public
+pin. It installs one immutable atomic no-replace protected file. It neither
+generates recovery keys nor uploads the database. The private recovery file may
+be absent during import; runtime needs verified temporary independent custody
+only for explicit initial capture/restore. Once verified ciphertext is prepared
+and scratch cleaned, recovery custody may be unmounted during remote delivery.
+
+A separately reviewed renewal CAS retaining prior signed evidence, with strict
+exact scope/graph/epoch/key identity and updated validity, is required before
+real host-loss recovery can be claimed. No policy or trust signature alone
+proves offline custody, actual native source configuration or committed backup.
