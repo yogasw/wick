@@ -765,11 +765,15 @@ func (s *Service) PasskeyRequired() bool {
 	return s.Get(KeyPasskeyRequired) == "true"
 }
 
-// PasskeyReverifyHours is how often a user who owns a passkey must verify it
-// again within a browser session. There is no "never": passkeys that are on
-// always re-verify, and turning passkeys off is how to stop asking. A stored
-// value outside 1..Max (including the 0 an earlier build seeded) reads as the
-// default.
+// PasskeyPeriodicReverify controls the full-session gate independently of
+// passkey enrollment, login, and all sensitive feature checks. A missing row
+// preserves the previous secure default for existing installations.
+func (s *Service) PasskeyPeriodicReverify() bool {
+	return s.Get(KeyPasskeyPeriodicReverify) != "false"
+}
+
+// PasskeyReverifyHours is the configured interval for the periodic gate.
+// A stored value outside 1..Max (including legacy 0) reads as the default.
 func (s *Service) PasskeyReverifyHours() int {
 	n, err := strconv.Atoi(strings.TrimSpace(s.Get(KeyPasskeyReverifyHours)))
 	if err != nil || n < 1 || n > MaxPasskeyReverifyHours {
@@ -877,4 +881,23 @@ func (s *Service) DecryptSecret(token string) (string, error) {
 		return token, nil
 	}
 	return e.DecryptMaster(token)
+}
+
+// SensitivePasskeyRecoveryOverride honors the existing host-only break-glass
+// setting, not a mutable dashboard setting. Normal route authorization remains.
+func (s *Service) SensitivePasskeyRecoveryOverride() bool {
+	_, v, ok := EnvOverrideFor(KeyPasskeyEnabled)
+	return ok && v == "false"
+}
+
+func (s *Service) SensitivePasskeyRequired(gate string) bool {
+	if strings.HasPrefix(gate, "plugin:") {
+		gate = "plugins"
+	}
+	for _, v := range strings.Split(s.Get(KeyPasskeySensitiveRequired), ",") {
+		if strings.TrimSpace(v) == gate {
+			return true
+		}
+	}
+	return false
 }

@@ -32,7 +32,7 @@ delivered or stop a remote action that crossed its own authorization check
 before revocation. Re-pair with a fresh node ID. Revoked records do not count
 toward the active capacity. Archive retention requires a separate policy.
 
-Local evidence: run worker/smoke/workerd.mjs --revoke-fanout with WORKERD_BIN.
+Local evidence: run worker/smoke/workerd.ts --revoke-fanout with WORKERD_BIN.
 The genuine local Workerd SQLite Durable Objects verify that a failed first
 KMS fence reports pending, then an alarm (not a second POST) confirms the
 remaining fence and denies the prior KMS approval. No cloud deployment.

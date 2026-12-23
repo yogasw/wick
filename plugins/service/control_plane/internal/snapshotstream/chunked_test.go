@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -130,5 +131,29 @@ func TestChunkBaselineDeliveryAndLostReceipt(t *testing.T) {
 	}
 	if f.writes != n {
 		t.Fatal("invalid receipt triggered fallback")
+	}
+}
+
+func TestChunkManifestRepresentative400MiB(t *testing.T) {
+	ctx := context.Background()
+	const plain = 400 * ChunkBytes
+	const cipher = plain + 2*ChunkBytes
+	intent := BaselineIntent{Scope: Scope{Workspace: "lab", Sender: "node", Receiver: "restore", SnapshotID: "large", Dataset: "db", KeyID: "key", PlainBytes: plain}, Generation: 1, KeyEpoch: 1}
+	h := sha256.New()
+	if n, err := io.Copy(h, io.LimitReader(baselineZeros{}, cipher)); err != nil || n != cipher {
+		t.Fatalf("fixture digest: %d %v", n, err)
+	}
+	d := hex.EncodeToString(h.Sum(nil))
+	m, err := buildChunkManifest(ctx, intent, io.LimitReader(baselineZeros{}, cipher), cipher, d)
+	if err != nil || len(m.ChunkSHA256s) != cipher/ChunkBytes {
+		t.Fatalf("representative manifest: %d %v", len(m.ChunkSHA256s), err)
+	}
+	if _, err := chunkManifestDigest(m); err != nil {
+		t.Fatal(err)
+	}
+	oversize := int64(chunkProviderHardLimit) + 1
+	intent.Scope.PlainBytes = oversize - ChunkBytes
+	if _, err := buildChunkManifest(ctx, intent, bytes.NewReader(nil), oversize, d); err == nil {
+		t.Fatal("oversized chunk aggregate accepted")
 	}
 }

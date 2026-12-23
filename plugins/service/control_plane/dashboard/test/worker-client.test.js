@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { verifyOwner } from '../../worker/src/auth.mjs';
-import { handle } from '../../worker/src/index.mjs';
+import { verifyOwner } from '../../worker/src/auth.ts';
+import { handle } from '../../worker/src/index.ts';
 import { loadOwnerOverview, readOwnerRevocation, revokeOwnerNode } from '../src/owner-client.js';
 
 test('dashboard uses the Worker handler with signed owner claims and same-origin mutations only', async () => {

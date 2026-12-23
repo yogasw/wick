@@ -686,7 +686,7 @@ export function listInstalledPlugins(): Promise<{ plugins: InstalledPlugin[]; of
 
 /* ── Service plugins (always-on, /x/{key}) ── */
 
-export type ServiceRoute = { prefix: string; auth: "public" | "token" | "wick-session" };
+export type ServiceRoute = { prefix: string; auth: "public" | "token" | "wick-session" | "wick-admin" };
 export type ServiceStatus = {
   state: "stopped" | "starting" | "running" | "backoff" | "sleeping";
   restarts: number;
@@ -719,6 +719,7 @@ export type ServicePlugin = {
   path: string;
   status: ServiceStatus;
   routes: ServiceRoute[];
+  admin_page?: string;
   capabilities?: string[];
   callback_scopes?: string[];
   callback_revoked: boolean;

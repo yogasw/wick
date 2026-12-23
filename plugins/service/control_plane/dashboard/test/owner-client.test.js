@@ -187,3 +187,43 @@ test('every Sync now status from the Worker is kept, unknown ones are dropped', 
     ? Response.json({ nodes: [{ ...node, syncNow: { status: 'full' } }] }) : Response.json({ events: [] }) });
   assert.equal(odd.nodes[0].syncNow, undefined);
 });
+
+test('pairing details come from the authenticated Worker, not a display name or guessed origin', async () => {
+ const run = (pairingSetup) => loadOwnerOverview({request: async path => path==='/v1/nodes'
+   ? Response.json({nodes:[],pairingSetup}) : Response.json({events:[]})});
+ const valid={deviceOrigin:'https://devices.example.test',workspaceId:'Exact-Workspace_ID'};
+ assert.deepEqual((await run(valid)).pairingSetup,valid);
+ for (const bad of [null, {deviceOrigin:'http://devices.example.test',workspaceId:'test'},
+   {deviceOrigin:'https://devices.example.test/path',workspaceId:'test'},
+   {deviceOrigin:'https://devices.example.test',workspaceId:'display name'},
+   {...valid,token:'never-display'}]) assert.equal((await run(bad)).pairingSetup,undefined);
+});
+
+test('Home infrastructure uses allowlisted topology, not unrelated account inventory',async()=>{
+  const setup={deviceOrigin:'https://device.example.test',workspaceId:'actual-workspace'};
+  const infrastructure={workerName:'real-gate',dashboardOrigin:'https://gate.example.test',deviceOrigin:setup.deviceOrigin,workspaceId:setup.workspaceId,registry:'responding',commandSigner:false,kmsRevoker:true,snapshotRevoker:false,syncRequests:false};
+  const load=(meta)=>loadOwnerOverview({request:async path=>path==='/v1/nodes'?Response.json({nodes:[],pairingSetup:setup,infrastructure:meta}):Response.json({events:[]})});
+  assert.deepEqual((await load(infrastructure)).infrastructure,infrastructure);
+  assert.equal((await load({...infrastructure,extraSecret:'not allowed'})).infrastructure,undefined);
+  assert.equal((await load({...infrastructure,deviceOrigin:'https://wrong.example.test'})).infrastructure,undefined);
+  assert.equal((await load({...infrastructure,workerName:'<script>bad</script>'})).infrastructure,undefined);
+});
+
+test('R2 status client reads only verified aggregate usage and rejects extra data', async () => {
+  const {readOwnerStorageStatus}=await import('../src/owner-client.js');
+  const fixture={status:'configured',bucketName:'fixture-bucket',bytes:1024,objects:2,complete:false,checkedAt:Date.now()};
+  const read=(data)=>readOwnerStorageStatus({request:async(path,init)=>{
+    assert.equal(path,'/v1/storage/status');assert.equal(init.method,'GET');
+    return Response.json(data);
+  }});
+  assert.deepEqual(await read(fixture),fixture);
+  assert.deepEqual(await read({status:'unconfigured'}),{status:'unconfigured'});
+  assert.deepEqual(await read({status:'unavailable'}),{status:'unavailable'});
+  await assert.rejects(read({...fixture,objectNames:['private']}),{code:'invalid_response'});
+  await assert.rejects(read({...fixture,bytes:-1}),{code:'invalid_response'});
+  const temporary={...fixture,bucketName:'fixture-temporary'};
+  assert.deepEqual(await read({...fixture,temporary}),{...fixture,temporary});
+  assert.deepEqual(await read({status:'unavailable',temporary}),{status:'unavailable',temporary});
+  await assert.rejects(read({...fixture,temporary:fixture}),{code:'invalid_response'});
+  await assert.rejects(read({...fixture,temporary:{...temporary,objectNames:['secret']}}),{code:'invalid_response'});
+});

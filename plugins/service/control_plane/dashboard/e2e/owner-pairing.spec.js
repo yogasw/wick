@@ -2,13 +2,14 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 
 
-const fingerprint = 'p'.repeat(43);
 const ticket = 'T'.repeat(43);
+const pairingSetup = {deviceOrigin:'https://devices.example.test',workspaceId:'exact-workspace'};
 
 async function registry(page, pairing) {
   const posts = [];
-  await page.route('**/v1/nodes', (route) => route.fulfill({ json: { nodes: [] } }));
+  await page.route('**/v1/nodes', (route) => route.fulfill({ json: { nodes: [], pairingSetup } }));
   await page.route('**/v1/audit', (route) => route.fulfill({ json: { events: [] } }));
+  await page.route('**/v1/pairings/pair-id', route => route.fulfill({json:{pairingId:'pair-id',expiresAt:Date.now()+300_000,status:'waiting'}}));
   await page.route('**/v1/pairings', async (route) => {
     expect(route.request().method()).toBe('POST');
     expect(route.request().headers().authorization).toBeUndefined();
@@ -19,25 +20,24 @@ async function registry(page, pairing) {
 }
 
 test('owner pairs a device: one POST, ticket shown once with a countdown', async ({ page }) => {
-  const posts = await registry(page, () => ({ status: 201, json: { ticket, expiresAt: Date.now() + 300_000 } }));
+  const expiresAt = Date.now() + 300_000;
+  const pairingToken = 'wickpair1.' + Buffer.from(JSON.stringify({origin:pairingSetup.deviceOrigin,workspace:pairingSetup.workspaceId,ticket,expiresAt})).toString('base64url');
+  const posts = await registry(page, () => ({ status: 201, json: { pairingToken, expiresAt, pairingId:"pair-id" } }));
   await page.goto('/#devices/pair');
   await expect(page.getByRole('heading', { name: 'Device setup' })).toBeVisible();
-  const create = page.getByRole('button', { name: 'Create pairing code' });
+  const create = page.getByRole('button', { name: 'Generate pairing token' });
   await expect(create).toBeDisabled();
   await page.getByLabel('Device label').fill('Laptop A');
-  await page.getByLabel('Device fingerprint').fill('short');
-  await expect(page.getByText('must be exactly 43')).toBeVisible();
-  await expect(create).toBeDisabled();
-  await page.getByLabel('Device fingerprint').fill(' ' + fingerprint + ' ');
+  await expect(page.getByLabel('Device fingerprint')).toHaveCount(0);
   await expect(create).toBeEnabled();
   await create.click();
-  await expect(page.getByLabel('Pairing code')).toHaveText(ticket);
+  await expect(page.getByLabel('Pairing token')).toHaveText(pairingToken);
   await expect(page.locator('.countdown')).toHaveText(/^[45]:\d\d$/);
-  expect(posts).toEqual([{ label: 'Laptop A', fingerprint }]);
+  expect(posts).toEqual([{ label: 'Laptop A', mode: 'invite' }]);
   const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
   expect(violations.map(({ id }) => id)).toEqual([]);
-  await page.getByRole('button', { name: 'Create a new code' }).click();
-  await expect(page.getByLabel('Pairing code')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Generate a new token' }).click();
+  await expect(page.getByLabel('Pairing token')).toHaveCount(0);
   await expect(page.getByLabel('Device label')).toHaveValue('');
 });
 
@@ -45,21 +45,20 @@ test('pairing limit is explained and no ticket is shown', async ({ page }) => {
   await registry(page, () => ({ status: 429, json: { error: 'registry_limit' } }));
   await page.goto('/#devices/pair');
   await page.getByLabel('Device label').fill('Laptop A');
-  await page.getByLabel('Device fingerprint').fill(fingerprint);
-  await page.getByRole('button', { name: 'Create pairing code' }).click();
+  await page.getByRole('button', { name: 'Generate pairing token' }).click();
   await expect(page.getByRole('alert')).toContainText('Too many active pairing codes');
-  await expect(page.getByLabel('Pairing code')).toHaveCount(0);
+  await expect(page.getByLabel('Pairing token')).toHaveCount(0);
 });
 
 test('offline is announced and the registry reloads when the connection returns', async ({ page, context }) => {
   let reads = 0;
-  await page.route('**/v1/nodes', (route) => { reads++; return route.fulfill({ json: { nodes: [] } }); });
+  await page.route('**/v1/nodes', (route) => { reads++; return route.fulfill({ json: { nodes: [], pairingSetup } }); });
   await page.route('**/v1/audit', (route) => route.fulfill({ json: { events: [] } }));
   await page.goto('/#devices/pair');
   await expect(page.getByRole('heading', { name: 'Device setup' })).toBeVisible();
   await context.setOffline(true);
   await expect(page.getByRole('alert')).toContainText('are offline');
-  await expect(page.getByRole('button', { name: 'Create pairing code' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Generate pairing token' })).toBeDisabled();
   await context.setOffline(false);
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect.poll(() => reads).toBe(2);
@@ -103,7 +102,27 @@ test('small-screen dock yields when the text keyboard shrinks the visual viewpor
     window.visualViewport.dispatchEvent(new Event('resize'));
   });
   await expect(dock).toBeHidden();
-  await page.getByLabel('Device fingerprint').fill(fingerprint);
   await page.getByLabel('Device fingerprint').blur();
   await expect(dock).toBeVisible();
+});
+
+test('new invitation polls exact status, hides token when claimed, previews connected device', async ({page}) => {
+  const expiresAt = Date.now()+300_000;
+  const pairingToken = 'wickpair1.' + Buffer.from(JSON.stringify({origin:pairingSetup.deviceOrigin,workspace:pairingSetup.workspaceId,ticket,expiresAt})).toString('base64url');
+  await registry(page, () => ({status:201,json:{pairingToken,pairingId:'pair-id',expiresAt}}));
+  let checks = 0;
+  await page.route('**/v1/pairings/pair-id', route => {
+    checks++;
+    const node={id:'node-actual',label:'Laptop A',platform:'linux',fingerprint:'f'.repeat(43),createdAt:Date.now(),lastSeen:checks>2?Date.now():null,revokedAt:null,version:checks>2?'actual-build':null};
+    return route.fulfill({json:{pairingId:'pair-id',expiresAt,status:checks===1?'waiting':checks===2?'paired':'connected',...(checks>1?{node}:{})}});
+  });
+  await page.goto('/#devices/pair');
+  await page.getByLabel('Device label').fill('Laptop A');
+  await page.getByRole('button',{name:'Generate pairing token'}).click();
+  await expect(page.getByText('Waiting for device')).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Device paired'})).toBeVisible();
+  await expect(page.getByLabel('Pairing token')).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'Device connected'})).toBeVisible();
+  await expect(page.getByText('actual-build',{exact:true})).toBeVisible();
+  await expect(page.getByRole('link',{name:'Back to Devices'})).toBeVisible();
 });

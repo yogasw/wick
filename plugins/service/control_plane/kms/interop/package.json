@@ -7,6 +7,6 @@
   },
   "private": true,
   "scripts": {
-    "test": "bash -o pipefail -c 'go run fixture.go | node run.mjs | go run fixture.go verify'"
+    "test": "bash -o pipefail -c 'go run fixture.go | node run.ts | go run fixture.go verify'"
   }
 }

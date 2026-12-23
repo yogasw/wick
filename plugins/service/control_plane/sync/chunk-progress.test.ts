@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {createHash,verify,createPublicKey} from "node:crypto";
+import {signChunkClaims} from "./chunk-receipt-signer.ts";
+import {DatabaseSync} from "node:sqlite";
+import {createChunkProgress,parseManifest} from "./chunk-progress.ts";
+import {CHUNK_BYTES,CHUNK_AGGREGATE_LIMIT,CHUNK_MANIFEST_LIMIT} from "./bounded-chunk.ts";
+import {STREAM_FORMAT,PROVIDER_STAGE_HARD_LIMIT} from "./stream-multipart.ts";
+const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
+const p={workspace:"lab",sender:"s",receiver:"r",dataset:"db",keyId:"key",keyEpoch:1};
+const m={format:STREAM_FORMAT,...p,snapshotId:"snap",generation:1,plainBytes:1048576,cipherBytes:1048577,cipherSHA256:"a".repeat(64),chunkSHA256s:["b".repeat(64),"c".repeat(64)]};
+// Explicit canonical field order agreed with native sender.
+const raw=JSON.stringify({format:m.format,workspace:m.workspace,sender:m.sender,receiver:m.receiver,dataset:m.dataset,snapshotId:m.snapshotId,keyId:m.keyId,keyEpoch:m.keyEpoch,generation:m.generation,plainBytes:m.plainBytes,cipherBytes:m.cipherBytes,cipherSHA256:m.cipherSHA256,chunkSHA256s:m.chunkSHA256s});
+const digest=hash(raw);
+test("private authority fences exact digest, requires all per-index evidence, CAS and durable retry",async()=>{
+ const db=new DatabaseSync(":memory:");db.exec("CREATE TABLE state(k TEXT PRIMARY KEY,v TEXT)");
+ const store:any={atomic(fn){db.exec("BEGIN IMMEDIATE");try{const result=fn(store);db.exec("COMMIT");return result;}catch(e){db.exec("ROLLBACK");throw e;}},
+ get(k){const r=db.prepare("SELECT v FROM state WHERE k=?").get(k);return r?JSON.parse(r.v):undefined;},
+ put(k,v){db.prepare("INSERT INTO state VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k,JSON.stringify(v));},
+ remove(k){db.prepare("DELETE FROM state WHERE k=?").run(k)},
+ list(prefix,limit){return db.prepare("SELECT k,v FROM state WHERE k LIKE ? LIMIT ?").all(prefix+"%",limit).map(r=>[r.k,JSON.parse(r.v)])}};
+ let active=true,signs=0,verified=0,wrongEvidence=false;
+ const keys=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
+ const publicKey=createPublicKey({key:await crypto.subtle.exportKey("jwk",keys.publicKey),format:"jwk"});
+ let authority:any;
+ authority=createChunkProgress({store,authenticate:async(w,s,intent,credential)=>credential===intent&&w==="lab"&&s==="s",
+ live:async()=>active,transfer:async(phase,entry,lease)=>{await authority.authorizeLease(lease,entry,phase);if(phase==="verify")verified++;return {scope:wrongEvidence?{...entry,index:99}:entry,verified:phase==="verify"}},
+ sign:async(claims)=>{signs++;return signChunkClaims(claims,keys.privateKey,1000)},now:()=>1000000});
+ const proof=(action:string,index?:number)=>JSON.stringify({action,workspace:"lab",actor_node:"s",manifestSHA256:digest,...(index===undefined?{}:{index,chunkSHA256:m.chunkSHA256s[index]})});
+ await assert.rejects(authority.begin(raw,digest,proof("begin")));
+ authority.setRule(p,true);
+ assert.equal(await authority.receipt(raw,digest,proof("receipt")),null);
+ await authority.begin(raw,digest,proof("begin"));
+ await assert.rejects(authority.status(digest,0,m.chunkSHA256s[0],"invalid-proof"));
+ const other=raw.replace('"snapshotId":"snap"','"snapshotId":"other"');
+ await assert.rejects(authority.begin(other,hash(other),JSON.stringify({action:"begin",workspace:"lab",actor_node:"s",manifestSHA256:hash(other)})));
+ wrongEvidence=true;
+ await assert.rejects(authority.operation("stage",digest,0,m.chunkSHA256s[0],proof("stage",0)));
+ wrongEvidence=false;
+ assert.deepEqual(await authority.status(digest,0,m.chunkSHA256s[0],proof("status",0)),{phase:0});
+ await assert.rejects(authority.operation("verify",digest,0,m.chunkSHA256s[0],proof("verify",0)));
+ await assert.rejects(authority.commit(digest,proof("commit")));
+ for(const i of [0,1])for(const phase of ["stage","promote","verify"])await authority.operation(phase,digest,i,m.chunkSHA256s[i],proof(phase,i));
+ assert.equal(verified,2);
+ const receipt=await authority.commit(digest,proof("commit"));
+ assert.deepEqual(await authority.receipt(raw,digest,proof("receipt")),receipt);
+ assert.deepEqual(await authority.commit(digest,proof("commit")),receipt);
+ assert.equal(signs,1);
+ assert.equal(verify("sha256",Buffer.from("wick/snapshot-chunk-receipt/v1\0"+JSON.stringify(receipt.claims)),publicKey,Buffer.from(receipt.signature,"base64")),true);
+ active=false;await assert.rejects(authority.receipt(raw,digest,proof("receipt")));active=true;
+ authority.setRule(p,false);authority.setRule(p,true);await assert.rejects(authority.receipt(raw,digest,proof("receipt")));
+ db.close();
+});
+
+test("maximum bounded chunk manifest fits 40 KiB; 513 chunks and over-limit bodies denied",async()=>{
+  assert.equal(PROVIDER_STAGE_HARD_LIMIT,192*CHUNK_BYTES);
+  const manifest={...JSON.parse(raw),plainBytes:CHUNK_AGGREGATE_LIMIT-CHUNK_BYTES,cipherBytes:CHUNK_AGGREGATE_LIMIT,chunkSHA256s:Array(512).fill("a".repeat(64))};
+  const canonical=JSON.stringify(manifest);
+  assert.ok(Buffer.byteLength(canonical)<CHUNK_MANIFEST_LIMIT);
+  assert.equal(parseManifest(canonical).chunkSHA256s.length,512);
+  assert.throws(()=>parseManifest(JSON.stringify({...manifest,cipherBytes:CHUNK_AGGREGATE_LIMIT+1,chunkSHA256s:Array(513).fill("a".repeat(64))})));
+  assert.throws(()=>parseManifest(" ".repeat(CHUNK_MANIFEST_LIMIT+1)));
+});

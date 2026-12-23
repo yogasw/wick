@@ -1,0 +1,46 @@
+import { WorkerEntrypoint } from "cloudflare:workers";
+import { MAX_SYNC_INTENT_BYTES, SYNC_PROOF_PATH } from "./device-proof.ts";
+import type { WorkerEnv } from "./types.ts";
+
+export interface SyncIdentity { workspace: string; nodeId: string }
+
+export class RegistrySyncIdentity extends WorkerEntrypoint<WorkerEnv> {
+  async #registry(workspace: unknown, nodeId: unknown, token: unknown, sequence: unknown, live: boolean,
+    proof: unknown = null, intent: unknown = null, signed = false): Promise<SyncIdentity | null> {
+    if (this.env.ENROLLED_SYNC_STAGING !== "true" || workspace !== this.env.WORKSPACE_ID ||
+        typeof nodeId !== "string" || !this.env.REGISTRY) return null;
+    if (!live && (typeof token !== "string" || !Number.isSafeInteger(sequence) || (sequence as number) <= 0)) return null;
+    if (signed && !live && (typeof proof !== "string" || proof.length !== 86 ||
+        typeof intent !== "string" || intent.length > MAX_SYNC_INTENT_BYTES ||
+        new TextEncoder().encode(intent).byteLength > MAX_SYNC_INTENT_BYTES)) return null;
+    const headers: Record<string, string> = {"x-wick-workspace":workspace as string,"x-wick-node":nodeId};
+    if (!live) {
+      headers.authorization = "Bearer " + token;
+      headers["x-wick-sequence"] = String(sequence);
+    }
+    if (signed && !live) {
+      headers["content-type"] = "application/json";
+      headers["x-wick-device-proof"] = proof as string;
+    }
+    const path = (signed ? SYNC_PROOF_PATH : "/__wick-private/enrolled-sync") + (live ? "/live" : "");
+    const stub = this.env.REGISTRY.get(this.env.REGISTRY.idFromName(workspace as string));
+    const response = await stub.fetch(new Request("https://internal.invalid" + path,{method:"POST",headers,body:signed && !live ? intent as string : undefined}));
+    return response.ok ? response.json<SyncIdentity>() : null;
+  }
+  async authenticate(workspace: unknown,nodeId: unknown,token: unknown,sequence: unknown): Promise<SyncIdentity | null> {
+    return this.#registry(workspace,nodeId,token,sequence,false);
+  }
+  async authenticateIntent(workspace: unknown,nodeId: unknown,token: unknown,sequence: unknown,proof: unknown,intent: unknown): Promise<SyncIdentity | null> {
+    return this.#registry(workspace,nodeId,token,sequence,false,proof,intent,true);
+  }
+  // Metadata-only liveness; must never act as authentication.
+  async isProofRegisteredAndNotRevoked(workspace: unknown,nodeId: unknown): Promise<boolean> {
+    return !!await this.#registry(workspace,nodeId,null,null,true,null,null,true);
+  }
+  // Metadata-only liveness; not authentication or an authorization decision.
+  async isRegisteredAndNotRevoked(workspace: unknown,nodeId: unknown): Promise<boolean> {
+    return !!await this.#registry(workspace,nodeId,null,null,true);
+  }
+}
+
+export { Registry, default } from "./index.ts";

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/yogasw/wick/internal/accesstoken"
 	"github.com/yogasw/wick/internal/admin"
+	adminview "github.com/yogasw/wick/internal/admin/view"
 	"github.com/yogasw/wick/internal/agents/a2aserver"
 	"github.com/yogasw/wick/internal/agents/agentctl"
 	"github.com/yogasw/wick/internal/agents/airouter"
@@ -3676,6 +3678,17 @@ func NewServer() *Server {
 	// (public / admin-issued token / wick session). Admin API under
 	// /manager/api/service-plugins; plugin callbacks under /x/-/api/.
 	servicePlugins := serviceplugin.NewHost(serviceplugin.NewTokens(filepath.Join(connplugin.RootDir(), "service-tokens.json")), "")
+	servicePlugins.RequireAdminStepUp = authMidd.RequireSensitivePasskey
+	servicePlugins.RenderAdminPage = func(req *http.Request, svc *serviceplugin.Service, doc wickplugin.AdminPageView) ([]byte, error) {
+		user := login.GetUser(req.Context())
+		if user == nil || !user.IsAdmin() {
+			return nil, errors.New("administrator required")
+		}
+		var out bytes.Buffer
+		err := adminview.NativeServicePage(user, svc.Key, svc.Manifest.Meta.Name, doc).Render(req.Context(), &out)
+		return out.Bytes(), err
+	}
+
 	servicePlugins.BaseURL = func() string { return strings.TrimRight(configsSvc.AppURL(), "/") }
 	servicePlugins.SessionUser = func(req *http.Request) *serviceplugin.User {
 		u := login.GetUser(req.Context())

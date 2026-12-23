@@ -28,6 +28,7 @@ const (
 	Public  = wickplugin.AuthPublic
 	Token   = wickplugin.AuthToken
 	Session = wickplugin.AuthSession
+	Admin   = wickplugin.AuthAdmin
 )
 
 // Route is one path prefix under /x/{key} and who may reach it.
@@ -43,9 +44,12 @@ type Meta struct {
 
 // Module is one service plugin.
 type Module struct {
-	Meta    Meta
-	Routes  []Route
-	Configs []entity.Config
+	Meta   Meta
+	Routes []Route
+	// AdminPage is an optional plugin-owned page under /x/{key} shown in
+	// Admin > Advanced. Declare an Admin route for this path.
+	AdminPage string
+	Configs   []entity.Config
 	// RemoteConfigs are per-agent fields of a RemoteSource (e.g.
 	// entity.StructToConfigs(RemoteConfig{})): filled per remote agent in
 	// the wizard and handed to Send as RemoteTurn.Config. The plugin decides

@@ -1,6 +1,6 @@
 # Internal R2 ciphertext storage
 
-The named Cloudflare Worker RPC entrypoint in `entrypoint.mjs` has no public
+The named Cloudflare Worker RPC entrypoint in `entrypoint.ts` has no public
 `fetch` handler. Bind `CiphertextService` privately; do not publish a route or
 R2 public URL. The service needs a private `SNAPSHOT_BUCKET` R2 binding and a
 private `SYNC_AUTHORITY` service binding. No real bucket is configured or used.
@@ -34,8 +34,8 @@ before enabling this adapter. The test suite uses a mock atomic R2 binding and
 does not prove behavior of a deployed binding.
 
 ```sh
-node --test plugins/service/control_plane/sync/ciphertext-store.test.mjs
-node --check plugins/service/control_plane/sync/entrypoint.mjs
+node --test plugins/service/control_plane/sync/ciphertext-store.test.ts
+node --check plugins/service/control_plane/sync/entrypoint.ts
 ```
 
 Follow-up: implement an authenticated trusted authority and public coordinator;
@@ -48,7 +48,7 @@ revocation audit before enabling any public path.
 
 API reference: [Cloudflare R2 Workers API and conditional writes](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/).
 
-`manifest-index.mjs` is the private monotonic publication primitive. Its
+`manifest-index.ts` is the private monotonic publication primitive. Its
 SQLite transaction checks the expected previous generation and key version.
 An exact retry is idempotent and a late publisher cannot move the head back.
 The verifier callback must obtain the grant and successful immutable-object

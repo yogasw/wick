@@ -69,7 +69,7 @@ stage/promote/verify/commit; only authenticated authoritative receipt absence
 can start delivery. Status rank reconciles durable verified progress without
 uploading staged/published chunks again. Credentials and intents are ephemeral
 request headers; no redirects or implicit proxies. The current reviewed
-provider hard ceiling is 192 MiB ciphertext and 16 KiB manifest; a larger
+provider hard ceiling is 512 MiB ciphertext and 40 KiB manifest (chunk-only; legacy limits unchanged); a larger
 database fails closed rather than being silently split into new baselines.
 
 The opt-in Go/Node HTTPS test takes `WICK_CHUNK_HANDLER` as an absolute path
@@ -77,3 +77,8 @@ to the companion private Worker handler (on the corresponding Worker source
 branch). It exercises the actual HTTP handler with a synthetic coordinator,
 test-only signing key and memory-backed storage on loopback. It is not a
 provider or production proof test.
+
+The receiver must reconstruct the exact ordered ciphertext and check its full
+SHA-256 and authenticated stream before restore. The chunk receipt attests the
+manifest and verified individual entries, not a separate provider-side
+concatenated-object digest.

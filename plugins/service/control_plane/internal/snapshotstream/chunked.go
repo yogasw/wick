@@ -15,8 +15,8 @@ import (
 )
 
 const ChunkBytes = 1024 * 1024
-const chunkProviderHardLimit = 192 * ChunkBytes
-const chunkManifestLimit = 16384
+const chunkProviderHardLimit = 512 * ChunkBytes
+const chunkManifestLimit = 40 * 1024
 const chunkReceiptDomain = "wick/snapshot-chunk-receipt/v1\x00"
 
 type ChunkManifest struct {

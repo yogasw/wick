@@ -11,5 +11,6 @@ test('route only accepts bounded workspace fragments', () => {
   assert.equal(routeFromHash('#storage'), 'storage');
   assert.equal(routeFromHash('#security'), 'security');
   assert.equal(routeFromHash('#audit'), 'audit');
+  assert.equal(routeFromHash('#workers'), 'workers');
   assert.equal(routeFromHash('#//example.invalid'), 'overview');
 });

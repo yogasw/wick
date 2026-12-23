@@ -17,8 +17,9 @@ type SSOSettings struct {
 	CanRequire bool
 	Saved      bool
 	// PasskeyEnabled / ReverifyHours drive the passkey re-verification row.
-	PasskeyEnabled bool
-	ReverifyHours  int
+	PasskeyEnabled   bool
+	ReverifyHours    int
+	PeriodicReverify bool
 	// PasskeyRequired drives the "require a passkey for everyone" switch;
 	// PasskeyRequiredEnv names the env var pinning it, if any.
 	PasskeyRequired    bool
@@ -55,7 +56,8 @@ templ SSOPage(rows []entity.SSOProvider, callbackURL string, user *entity.User, 
 						for _, policy := range settings.Policy {
 							@ssoPolicyRow(policy, settings.Required, settings.CanRequire)
 						}
-						@passkeyReverifyRow(settings.PasskeyEnabled, settings.ReverifyHours)
+						@passkeyPeriodicRow(settings.PasskeyEnabled, settings.PeriodicReverify)
+						@passkeyReverifyRow(settings.PasskeyEnabled && settings.PeriodicReverify, settings.ReverifyHours)
 						@passkeyLoginRow(settings)
 						@passkeyRequiredRow(settings)
 						if settings.Error != "" {
@@ -121,13 +123,30 @@ templ ssoStatus(enabled, ready bool) {
 	}
 }
 
+templ passkeyPeriodicRow(enabled, periodic bool) {
+	<form method="POST" action="/admin/advanced/sso/policy" class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white-300 dark:border-navy-600 pt-4">
+		<div class="flex-1 min-w-0">
+			<p id="policy-passkey_periodic_reverify" class="text-sm font-medium text-black-900 dark:text-white-100">Periodic session verification</p>
+			<p class="mt-1 text-xs text-black-700 dark:text-black-600">When off, passkeys are still used for protected features. One verification unlocks all Advanced tabs for this signed-in session for up to 24 hours. Terminal checks remain separate.</p>
+		</div>
+		<input type="hidden" name="key" value="passkey_periodic_reverify"/>
+		<button type="submit" role="switch" aria-labelledby="policy-passkey_periodic_reverify" aria-checked={ strconv.FormatBool(periodic) } name="value" value={ strconv.FormatBool(!periodic) } disabled?={ !enabled } class="rounded-full border border-white-400 dark:border-navy-600 px-4 py-2 text-sm font-medium text-black-900 dark:text-white-100 disabled:opacity-50">
+			if periodic {
+				On
+			} else {
+				Off
+			}
+		</button>
+	</form>
+}
+
 templ passkeyReverifyRow(enabled bool, hours int) {
 	<form method="POST" action="/admin/advanced/sso/policy" class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white-300 dark:border-navy-600 pt-4">
 		<div class="flex-1 min-w-0">
 			<label for="passkey-reverify-hours" class="text-sm font-medium text-black-900 dark:text-white-100">Ask for passkey again every</label>
 			<p class="mt-1 text-xs text-black-700 dark:text-black-600">
 				if !enabled {
-					Turn on passkeys first. Applies on top of any sign-in method.
+					Enable periodic session verification to change this interval.
 				} else {
 					Users who own a passkey verify it again every { strconv.Itoa(hours) } hours, even when already signed in through SSO. Users without a passkey are not asked.
 				}

@@ -24,6 +24,6 @@ bundle release are not wired here. Remote runtime remains disabled
 without authenticated enrollment lookup, owner MFA and a complete
 release path.
 
-Run node --test session-proof.test.mjs. With Miniflare 5.20261210.1
-installed locally, node session-proof.smoke.mjs exercises SQLite DO
+Run node --test session-proof.test.ts. With Miniflare 5.20261210.1
+installed locally, node session-proof.smoke.ts exercises SQLite DO
 consumption, rejection and racing replay using synthetic inputs only.

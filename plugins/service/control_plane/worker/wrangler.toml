@@ -1,5 +1,5 @@
 name = "wick-control-plane-management"
-main = "src/index.mjs"
+main = "src/index.ts"
 compatibility_date = "2026-12-17"
 workers_dev = false
 preview_urls = false
@@ -19,6 +19,8 @@ tag = "v1"
 new_sqlite_classes = ["Registry"]
 
 [vars]
+# Public-to-owner display metadata; keep aligned with this Worker's deployment name.
+GATE_WORKER_NAME = "wick-control-plane-management"
 # Without a separately provisioned signer binding, command queueing fails closed.
 COMMAND_SIGNING_MODE = "private"
 NODE_REQUEST_AUTH = "proof-v1"

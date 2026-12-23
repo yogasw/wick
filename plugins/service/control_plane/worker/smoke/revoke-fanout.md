@@ -2,7 +2,7 @@
 
 Run from the Wick repository:
 
-    WORKERD_BIN=/path/to/workerd node plugins/service/control_plane/worker/smoke/workerd.mjs --revoke-fanout
+    WORKERD_BIN=/path/to/workerd node plugins/service/control_plane/worker/smoke/workerd.ts --revoke-fanout
 
 Use WORKERD_TEST_PORT to override the default loopback port 18758. This
 fixture uses fresh synthetic Access, P-256 device identities, a scoped

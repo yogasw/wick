@@ -18,12 +18,9 @@ wick plugin build --kind service control_plane --target linux/amd64
 Under wick it serves one read-only route for signed-in **admins**:
 `GET /x/control_plane/v1/sync/preview?mode=connector` (same query format as
 `syncplan.OwnerPreviewHandler`). Set the `sqlite_path` config on the plugin
-page to this node's Wick SQLite file; empty keeps the preview off. Nothing in
-the plugin contacts Cloudflare, R2 or a KMS or writes the Wick database; the
-other pieces stay library code until their gates in `contracts/rollout.md`
-are met. The same binary runs the CLI preview: `control_plane preview -db …`.
+page to this node's Wick SQLite file; empty keeps the preview off. The admin pairing page contacts only the explicitly pinned Gate device origin for identity enrollment and heartbeat. The plugin does not contact R2 or a KMS or write the Wick application database; the other pieces stay library code until their gates in `contracts/rollout.md` are met. The same binary runs the CLI preview: `control_plane preview -db …`.
 
-Linux devices can also use the opt-in [native pairing and heartbeat commands](NATIVE_PAIRING.md). These are standalone commands, not enabled by service startup.
+In Gate, open **Devices → Pair device**, enter a device label and generate a one-time pairing token. On Linux Wick, open **Admin → Advanced → Wick Control Plane**, paste the token and confirm the protected storage exclusions if prompted. Wick reads the HTTPS origin and exact workspace, creates its local identity if needed, and enrolls with proof of key possession. The first device with the token can claim it; it expires after five minutes. Copy it only to the intended device. If a build version is configured, Wick also verifies a heartbeat automatically. The standalone [native pairing and heartbeat commands](NATIVE_PAIRING.md) remain an alternative for operators. Opt-in automatic heartbeat from the plugin must not run concurrently with a CLI supervisor. Device pairing does not enable R2 sync.
 
 ## Cloudflare side: one command
 
@@ -156,3 +153,20 @@ key epoch and intended receiver before returning a decrypted staging path.
 Remote transport, verified authority bindings, production scratch policy and
 durable replay integration for this format are still required. No streaming
 R2 upload or production restore is provided.
+
+## TypeScript
+
+The Workers (`worker/`, `kms/`, `sync/`) are written in TypeScript using only
+erasable syntax, so Node 24+ runs the `.ts` files directly (tests and smoke
+scripts need no build step) and Wrangler bundles them for deploy.
+
+```sh
+bun install        # TypeScript + Workers types, dev only
+bun run typecheck  # tsc --strict over the Worker sources
+bun run test       # node --test over worker, kms and sync
+```
+
+Sources are strict-typechecked; tests and smoke scripts are TypeScript too
+but are not typechecked (they feed deliberately malformed input). Workerd smoke
+scripts embed the sources through `tools/worker-module.ts`, which strips the
+types and serves each file under its `.mjs` module name.

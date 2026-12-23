@@ -49,6 +49,7 @@
     setStatus('starting', 'Starting…');
     fetch(base + '/tty/start', { method: 'POST' })
       .then(function (r) {
+        if (r.status === 428 && r.headers.get("X-Wick-Verify-URL")) { window.location.assign(r.headers.get("X-Wick-Verify-URL")); throw new Error("Verify with your passkey, then start again."); }
         if (!r.ok) {
           return r.text().then(function (t) {
             throw new Error('start failed (' + r.status + '): ' + (t || '').trim());

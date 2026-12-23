@@ -24,6 +24,7 @@ func Manifest(mod Module) wickplugin.ServiceModule {
 			Key: mod.Meta.Key, Name: mod.Meta.Name, Description: mod.Meta.Description, Icon: mod.Meta.Icon,
 		},
 		Routes:         mod.Routes,
+		AdminPage:      mod.AdminPage,
 		Configs:        mod.Configs,
 		CallbackScopes: mod.CallbackScopes,
 	}

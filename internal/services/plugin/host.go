@@ -38,6 +38,12 @@ type Host struct {
 	Tokens *Tokens
 	// SessionUser resolves the wick session of a request (nil = none).
 	SessionUser func(*http.Request) *User
+	// RequireAdminStepUp is the host passkey policy check for admin plugin
+	// routes. If wired, false means the check has already sent a response.
+	// Stable policy key: plugin:<service key>.
+	RequireAdminStepUp func(http.ResponseWriter, *http.Request, string) bool
+	// RenderAdminPage renders validated data using native Wick admin chrome.
+	RenderAdminPage func(*http.Request, *Service, wickplugin.AdminPageView) ([]byte, error)
 	// BaseURL is wick's public base URL handed to plugins as WICK_BASE_URL.
 	BaseURL func() string
 	// Configs stores each service's manifest config rows (owner
@@ -327,7 +333,7 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		r.Header.Del("Authorization") // the plugin never sees wick tokens
-	case wickplugin.AuthSession:
+	case wickplugin.AuthSession, wickplugin.AuthAdmin:
 		if h.SessionUser != nil {
 			user = h.SessionUser(r)
 		}
@@ -335,11 +341,20 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "sign in to wick first", http.StatusUnauthorized)
 			return
 		}
+		if route.Auth == wickplugin.AuthAdmin {
+			if !user.Admin {
+				http.Error(w, "wick administrator required", http.StatusForbidden)
+				return
+			}
+			if h.RequireAdminStepUp != nil && !h.RequireAdminStepUp(w, r, "plugin:"+key) {
+				return
+			}
+		}
 	default:
 		http.NotFound(w, r)
 		return
 	}
-	h.proxy(w, r, s, sub, user, owner)
+	h.proxy(w, r, s, sub, user, owner, route.Auth == wickplugin.AuthAdmin)
 }
 
 func bearer(r *http.Request) string {
@@ -353,7 +368,7 @@ func bearer(r *http.Request) string {
 // proxy forwards r (path sub) to s, flushing every write (SSE). u is the
 // session user (Session routes), owner the access token's creator (Token
 // routes); the Host API runs the request's calls as that person.
-func (h *Host) proxy(w http.ResponseWriter, r *http.Request, s *Service, sub string, u *User, owner string) {
+func (h *Host) proxy(w http.ResponseWriter, r *http.Request, s *Service, sub string, u *User, owner string, adminPage bool) {
 	rt, err := s.Sup.Transport()
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Service %q is not running (%s).", s.Key, s.Sup.Status().State), http.StatusServiceUnavailable)
@@ -375,14 +390,25 @@ func (h *Host) proxy(w http.ResponseWriter, r *http.Request, s *Service, sub str
 		}
 		defer end()
 	}
+	nativeView := h.RenderAdminPage != nil && nativeAdminRequest(s, sub, r, adminPage)
 	rp := &httputil.ReverseProxy{
 		Transport:     rt,
 		FlushInterval: -1,
+		ModifyResponse: func(resp *http.Response) error {
+			if adminPage {
+				resp.Header.Set("Cache-Control", "no-store")
+				resp.Header.Set("X-Frame-Options", "DENY")
+			}
+			return h.renderNativeAdminResponse(resp, r, s, nativeView)
+		},
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			setForwarded(pr, h.baseURL())
 			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.Host = "http", "plugin", "plugin"
 			pr.Out.URL.Path, pr.Out.URL.RawPath = sub, ""
 			injectHeaders(pr.Out.Header, base, u)
+			if nativeView {
+				pr.Out.Header.Set(wickplugin.HeaderAdminPageView, "1")
+			}
 			if owner != "" {
 				pr.Out.Header.Set(HeaderTokenOwnerID, owner)
 			}

@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/yogasw/wick/pkg/connector"
@@ -26,10 +27,13 @@ const (
 	AuthPublic  = "public"       // anyone
 	AuthToken   = "token"        // Authorization: Bearer <admin-generated token>
 	AuthSession = "wick-session" // a signed-in wick user
+	AuthAdmin   = "wick-admin"   // a signed-in wick administrator
 )
 
 // ValidAuth reports whether a is a known route auth mode.
-func ValidAuth(a string) bool { return a == AuthPublic || a == AuthToken || a == AuthSession }
+func ValidAuth(a string) bool {
+	return a == AuthPublic || a == AuthToken || a == AuthSession || a == AuthAdmin
+}
 
 // ServiceRoute is one path prefix (relative to /x/{key}) and its auth mode.
 // The longest matching prefix wins; a path no route matches answers 404.
@@ -54,9 +58,12 @@ const (
 
 // ServiceModule is the service half of a kind=service manifest.
 type ServiceModule struct {
-	Meta    ToolMeta        `json:"meta"`
-	Routes  []ServiceRoute  `json:"routes"`
-	Configs []entity.Config `json:"configs,omitempty"`
+	Meta   ToolMeta       `json:"meta"`
+	Routes []ServiceRoute `json:"routes"`
+	// AdminPage is an optional relative URL path shown in Admin > Advanced.
+	// It must match a wick-admin route. The plugin owns its HTML.
+	AdminPage string          `json:"admin_page,omitempty"`
+	Configs   []entity.Config `json:"configs,omitempty"`
 	// RemoteConfigs are the per-agent fields of a remote_source plugin:
 	// filled when a remote agent is created or edited, stored per agent and
 	// sent on every RemoteTurn.Config.
@@ -70,6 +77,32 @@ type ServiceModule struct {
 	// AutoOff is the plugin's own say on being stopped while idle; nil is
 	// the same as Supported=false with no reason.
 	AutoOff *ServiceAutoOff `json:"auto_off,omitempty"`
+}
+
+// ValidateAdminPage rejects links that could escape the service's own path,
+// and requires the exact path to be served by an admin-only route.
+func (m ServiceModule) ValidateAdminPage() error {
+	p := m.AdminPage
+	if p == "" {
+		return nil
+	}
+	if len(p) > 512 || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, RemotePrefix) || p == strings.TrimSuffix(RemotePrefix, "/") {
+		return fmt.Errorf("invalid service admin page path")
+	}
+	for _, segment := range strings.Split(strings.TrimPrefix(p, "/"), "/") {
+		if segment == "" {
+			return fmt.Errorf("invalid service admin page segment")
+		}
+		for _, c := range segment {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+				return fmt.Errorf("invalid service admin page segment")
+			}
+		}
+	}
+	if r, ok := m.MatchRoute(p); !ok || r.Auth != AuthAdmin {
+		return fmt.Errorf("service admin page requires a wick-admin route")
+	}
+	return nil
 }
 
 // DefaultAutoOffIdleSeconds is the idle limit of an auto-off service whose plugin
@@ -206,6 +239,9 @@ const RemoteEventSchema = 1
 
 // BuildSelfServiceManifest is BuildSelfManifest for a service binary.
 func BuildSelfServiceManifest(sm ServiceModule, signKeyPath string) (Manifest, error) {
+	if err := sm.ValidateAdminPage(); err != nil {
+		return Manifest{}, err
+	}
 	m, err := BuildSelfManifest(connector.Module{Meta: serviceConnectorMeta(sm.Meta)}, signKeyPath)
 	if err != nil {
 		return Manifest{}, err

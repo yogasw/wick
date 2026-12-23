@@ -273,3 +273,10 @@ func TestManifestCarriesAutoOff(t *testing.T) {
 		t.Fatalf("AutoOff = %+v", m.AutoOff)
 	}
 }
+
+func TestManifestAdminPage(t *testing.T) {
+	m := Manifest(Module{AdminPage: "/pairing", Routes: []Route{{Prefix: "/pairing", Auth: Admin}}})
+	if m.AdminPage != "/pairing" || m.ValidateAdminPage() != nil {
+		t.Fatalf("manifest: %+v", m)
+	}
+}

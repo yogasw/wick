@@ -25,6 +25,7 @@ type ServiceView struct {
 	Name            string                    `json:"name"`
 	Description     string                    `json:"description,omitempty"`
 	Version         string                    `json:"version"`
+	AdminPage       string                    `json:"admin_page,omitempty"`
 	Path            string                    `json:"path"`
 	Status          Status                    `json:"status"`
 	Routes          []wickplugin.ServiceRoute `json:"routes"`
@@ -45,6 +46,9 @@ func (h *Host) View(s *Service, full bool) ServiceView {
 		Capabilities: s.Manifest.Capabilities, CallbackScopes: s.Manifest.CallbackScopes,
 		AutoOff: h.autoOffOf(s),
 	}
+	if s.Manifest.AdminPage != "" && s.Manifest.ValidateAdminPage() == nil {
+		v.AdminPage = s.Manifest.AdminPage
+	}
 	if h.Tokens != nil {
 		v.CallbackRevoked = h.Tokens.CallbackRevoked(s.Key)
 	}
@@ -58,6 +62,31 @@ func (h *Host) View(s *Service, full bool) ServiceView {
 		v.Logs = s.Sup.Logs.Lines()
 	}
 	return v
+}
+
+// AdminPageLink is a validated plugin-owned administration page.
+type AdminPageLink struct {
+	Name, Description, Href string
+}
+
+// AdminPages reads the currently loaded (enabled) services each time.
+// The link is never the security boundary: ServeHTTP checks the admin role.
+func (h *Host) AdminPages() []AdminPageLink {
+	var out []AdminPageLink
+	if h == nil {
+		return out
+	}
+	for _, s := range h.List() {
+		m := s.Manifest
+		if m.AdminPage == "" || m.ValidateAdminPage() != nil || wickplugin.ValidateKey(s.Key) != nil {
+			continue
+		}
+		if s.Sup.Status().State == StateStopped {
+			continue
+		}
+		out = append(out, AdminPageLink{Name: m.Meta.Name, Description: m.Meta.Description, Href: "/x/" + s.Key + m.AdminPage})
+	}
+	return out
 }
 
 // RemoteSources lists the services that declare remote_source (the
@@ -155,6 +184,11 @@ func (h *Host) withService(fn func(http.ResponseWriter, *http.Request, *Service)
 		s, ok := h.Get(r.PathValue("key"))
 		if !ok {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such service plugin"})
+			return
+		}
+		// Manager access to sensitive admin-page services must use the same
+		// purpose-bound grant as their plugin page (including config edits).
+		if s.Manifest.AdminPage != "" && h.RequireAdminStepUp != nil && !h.RequireAdminStepUp(w, r, "plugin:"+s.Key) {
 			return
 		}
 		fn(w, r, s)

@@ -190,6 +190,7 @@ back to `wick_pat`.
 | Route `Auth` | Identity |
 |---|---|
 | `wick-session` (`service.Session`) | the signed-in user opening the route |
+| `wick-admin` (`service.Admin`) | the signed-in administrator opening the route; non-admins are rejected at the host |
 | `token` (`service.Token`) | the owner of the access token: the admin who generated or last rotated it (`X-Wick-Token-Owner-Id`); a token with no recorded owner falls back to `wick_pat` |
 | `public` (`service.Public`), and background work outside any request | `wick_pat`; empty → refused |
 

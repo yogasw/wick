@@ -156,6 +156,44 @@ export async function withRequestTimeout(signal, action) {
   }
 }
 
+// Pairing configuration is authoritative only when the authenticated Worker
+// advertises both a valid HTTPS device origin and exact workspace identifier.
+function pairingSetupRecord(raw) {
+  if (raw == null || !isIdentifier(raw.workspaceId) || typeof raw.deviceOrigin !== 'string' ||
+      Object.keys(raw).length !== 2 || raw.deviceOrigin.length > 261) return null;
+  try {
+    const url = new URL(raw.deviceOrigin);
+    const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+    if (url.protocol !== 'https:' || url.port || url.origin !== raw.deviceOrigin ||
+        !url.hostname.includes('.') || !/[a-z]/.test(url.hostname.split('.').at(-1)) ||
+        !url.hostname.split('.').every(part => label.test(part))) return null;
+    if (typeof window !== 'undefined' && window.location.origin === url.origin) return null;
+    return { deviceOrigin: url.origin, workspaceId: raw.workspaceId };
+  } catch { return null; }
+}
+
+// Read only the owner's deployment topology. No secret values, account
+// inventory or claimed service health are accepted from this response.
+function infrastructureRecord(raw, setup) {
+  if (!raw || ![9,10].includes(Object.keys(raw).length) ||
+      (Object.keys(raw).length === 10 && typeof raw.storageMetadata !== 'boolean') ||
+      !isIdentifier(raw.workspaceId) || raw.registry !== 'responding' ||
+      !(raw.workerName === null || (typeof raw.workerName === 'string' && /^[a-z0-9][a-z0-9_-]{0,62}$/.test(raw.workerName))) ||
+      !['commandSigner','kmsRevoker','snapshotRevoker','syncRequests'].every(k => typeof raw[k] === 'boolean')) return null;
+  function origin(value) {
+    try {
+      const u = new URL(value);
+      return u.protocol === 'https:' && u.origin === value && !u.port && u.hostname.includes('.') && value.length <= 261;
+    } catch { return false; }
+  }
+  if (!origin(raw.dashboardOrigin) || (raw.deviceOrigin === null && setup !== null) ||
+      (raw.deviceOrigin !== null && (!setup || setup.deviceOrigin !== raw.deviceOrigin || setup.workspaceId !== raw.workspaceId ||
+        raw.deviceOrigin === raw.dashboardOrigin))) return null;
+  return {workerName:raw.workerName,dashboardOrigin:raw.dashboardOrigin,deviceOrigin:raw.deviceOrigin,workspaceId:raw.workspaceId,
+    registry:'responding',commandSigner:raw.commandSigner,kmsRevoker:raw.kmsRevoker,snapshotRevoker:raw.snapshotRevoker,syncRequests:raw.syncRequests,
+    ...(typeof raw.storageMetadata === 'boolean' ? {storageMetadata:raw.storageMetadata} : {})};
+}
+
 export async function loadOwnerOverview({ signal, request = fetch } = {}) {
   // Fixed relative paths keep requests inside the explicitly configured
   // ingress origin. Do not add configurable cross-origin URL parameters.
@@ -173,7 +211,9 @@ export async function loadOwnerOverview({ signal, request = fetch } = {}) {
   // Older Workers send no mode; the Worker enforces it either way.
   const mode = overview.mode ?? 'manage';
   if (mode !== 'manage' && mode !== 'readonly') throw new OwnerReadError('invalid_response');
-  return { nodes, events, mode, ...(pending ? {pendingRevocations:pending} : {}) };
+  const pairingSetup = pairingSetupRecord(overview.pairingSetup);
+  const infrastructure = infrastructureRecord(overview.infrastructure, pairingSetup);
+  return { nodes, events, mode, ...(pending ? {pendingRevocations:pending} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) };
 }
 
 export async function requestOwnerDeltaSync(nodeId, { signal, request = fetch } = {}) {
@@ -229,4 +269,71 @@ export async function createOwnerPairing({ label, fingerprint: fp }, { signal, r
     throw new OwnerReadError('invalid_response');
   }
   return { ticket, expiresAt };
+}
+
+// Server-generated invitation includes the canonical connection settings. We
+// verify the envelope against the authenticated overview before showing it.
+export async function createOwnerInvitation({ label, setup }, { signal, request = fetch, now = Date.now } = {}) {
+  const expected = pairingSetupRecord(setup);
+  if (!pairingLabel(label) || !expected) throw new OwnerReadError('invalid_pairing');
+  const body = await withRequestTimeout(signal, (active) =>
+    requestJSON('/v1/pairings', active, request, true, { label, mode: 'invite' }));
+  const { pairingToken, expiresAt, pairingId } = body ?? {};
+  if (!isIdentifier(pairingId) || typeof pairingToken !== 'string' || !/^wickpair1\.[A-Za-z0-9_-]{1,758}$/.test(pairingToken) ||
+      !time(expiresAt) || expiresAt <= now() || expiresAt > now() + 10 * 60_000) {
+    throw new OwnerReadError('invalid_response');
+  }
+  try {
+    const payload = pairingToken.slice('wickpair1.'.length);
+    const data = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+    if (Object.keys(data).length !== 4 || data.origin !== expected.deviceOrigin ||
+        data.workspace !== expected.workspaceId || data.expiresAt !== expiresAt ||
+        !pairingFingerprint(data.ticket)) throw new Error();
+  } catch {
+    throw new OwnerReadError('invalid_response');
+  }
+  return { ticket: pairingToken, expiresAt, pairingId };
+}
+
+export async function readOwnerPairingStatus(pairingId, {signal, request = fetch} = {}) {
+  if (!isIdentifier(pairingId)) throw new OwnerReadError('invalid_pairing');
+  const data = await withRequestTimeout(signal, active =>
+    requestJSON('/v1/pairings/' + pairingId, active, request));
+  if (data?.pairingId !== pairingId || !time(data.expiresAt) ||
+      !['waiting','paired','connected','expired','revoked'].includes(data.status)) {
+    throw new OwnerReadError('invalid_response');
+  }
+  const needsNode = ['paired','connected','revoked'].includes(data.status);
+  const node = needsNode ? nodeRecord(data.node) : null;
+  if ((node && (data.status === 'connected' && (node.lastSeen === null || node.revokedAt !== null) ||
+      data.status === 'paired' && (node.lastSeen !== null || node.revokedAt !== null) ||
+      data.status === 'revoked' && node.revokedAt === null)) || (!needsNode && data.node !== undefined)) {
+    throw new OwnerReadError('invalid_response');
+  }
+  return { pairingId, expiresAt: data.expiresAt, status: data.status, node };
+}
+
+// This endpoint has no bucket name, object key or request-supplied prefix.
+// The owner-authenticated Gate reads only explicitly configured private bindings.
+function parseUsage(body) {
+  if (body?.status === 'unconfigured' || body?.status === 'unavailable') {
+    if (Object.keys(body).length !== 1) throw new OwnerReadError('invalid_response');
+    return {status:body.status};
+  }
+  const {status,bucketName,bytes,objects,complete,checkedAt} = body ?? {};
+  if (status !== 'configured' || Object.keys(body).length !== 6 ||
+      typeof bucketName !== 'string' || !/^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/.test(bucketName) ||
+      !Number.isSafeInteger(bytes) || bytes < 0 || !Number.isSafeInteger(objects) || objects < 0 || objects > 5000 ||
+      typeof complete !== 'boolean' || !time(checkedAt)) throw new OwnerReadError('invalid_response');
+  return {status,bucketName,bytes,objects,complete,checkedAt};
+}
+export async function readOwnerStorageStatus({signal, request = fetch} = {}) {
+  const body = await withRequestTimeout(signal, active => requestJSON('/v1/storage/status', active, request));
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new OwnerReadError('invalid_response');
+  const {temporary, ...primary} = body;
+  const result = parseUsage(primary);
+  if (temporary === undefined) return result;
+  const second = parseUsage(temporary);
+  if (result.status === 'configured' && second.status === 'configured' && result.bucketName === second.bucketName) throw new OwnerReadError('invalid_response');
+  return {...result, temporary:second};
 }

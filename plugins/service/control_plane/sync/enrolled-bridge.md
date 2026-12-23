@@ -1,6 +1,6 @@
 # Private enrolled-node staging bridge
 
-Use the staging-only alternate management entry module worker/src/sync-identity.mjs
+Use the staging-only alternate management entry module worker/src/sync-identity.ts
 (re-exports the existing default Worker and the existing Registry class).
 Bind its RegistrySyncIdentity named service privately. It verifies the enrolled device proof and bearer and
 consumes the same monotonic sequence as existing node operations. The default
@@ -25,9 +25,9 @@ does not invalidate it: an in-flight request can finish during its short lease
 (maximum 10 seconds), unless also fenced at the SnapshotGrantIssuer. Submitting
 a new request after revocation is denied. No production access is enabled.
 
-Node test: node --test sync/enrolled-bridge.test.mjs.
+Node test: node --test sync/enrolled-bridge.test.ts.
 Workerd checks actual enrollment and identity separately:
-WORKERD_BIN=/path/to/workerd node worker/smoke/workerd.mjs.
+WORKERD_BIN=/path/to/workerd node worker/smoke/workerd.ts.
 The exact grant bridge Node fixture uses real SQLite plus synthetic data and mock
 ciphertext. The combined Workerd fixture below uses a mock bucket, not an R2 deployment.
 
@@ -69,7 +69,7 @@ whole transport. Abort and retry with a newly allocated sequence on errors.
 
 Run the combined acceptance from repository root:
 
-    WORKERD_BIN=/path/to/workerd WICK_GO_BIN=/path/to/go node plugins/service/control_plane/sync/enrolled-proof-smoke.mjs
+    WORKERD_BIN=/path/to/workerd WICK_GO_BIN=/path/to/go node plugins/service/control_plane/sync/enrolled-proof-smoke.ts
 
 It enrolls two synthetic devices in Workerd, restarts the same on-disk
 registry with pinned intents using their actual IDs, and passes Go-signed

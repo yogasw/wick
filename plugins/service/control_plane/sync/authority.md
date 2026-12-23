@@ -24,7 +24,7 @@ Object storage. No default fetch handler is exported.
 
 Illustrative bindings only; no deployment configuration or live credentials:
 
-    authority entrypoint: authority-entrypoint.mjs
+    authority entrypoint: authority-entrypoint.ts
     GRANT_REGISTRY -> SQLite Durable Object class SyncGrantRegistry
     SYNC_POLICY -> trusted management policy resolver (private RPC)
     coordinator.ISSUER -> authority SnapshotGrantIssuer (private RPC)
@@ -102,9 +102,9 @@ quota reservation/reconciliation, and operational retention before staging.
 
 ## Local verification
 
-    node --test plugins/service/control_plane/sync/authority.test.mjs
-    node --check plugins/service/control_plane/sync/authority-entrypoint.mjs
-    WORKERD_BIN=/path/to/workerd node plugins/service/control_plane/sync/authority-smoke.mjs
+    node --test plugins/service/control_plane/sync/authority.test.ts
+    node --check plugins/service/control_plane/sync/authority-entrypoint.ts
+    WORKERD_BIN=/path/to/workerd node plugins/service/control_plane/sync/authority-smoke.ts
 
 Node's bundled SQLite exercises actual transactions; the adapter test uses a
 local mock R2 binding. The loopback Workerd smoke tests real named RPC

@@ -29,43 +29,47 @@ import (
 // than the string literal — renaming then becomes a one-line change
 // the compiler catches everywhere.
 const (
-	KeyAppName               = "app_name"
-	DefaultAppName           = "Wick Mini Tools"
-	KeyAppDescription        = "app_description"
-	DefaultAppDescription    = "A lightweight internal tooling platform — build, deploy, and run custom tools for your team in minutes."
-	KeyAppURL                = "app_url"
-	KeySSORequired           = "sso_required"
-	KeyPasskeyEnabled        = "passkey_enabled"
-	KeyPasskeyReverifyHours  = "passkey_reverify_hours"
-	KeyPasskeyRequired       = "passkey_required"
-	KeyPasskeyLogin          = "passkey_login_enabled"
-	KeyAllowedOrigins        = "allowed_origins"
-	KeyDNSServers            = "dns_servers"
-	KeySessionSecret         = "session_secret"
-	KeyAdminPasswordChanged  = "admin_password_changed"
-	KeyEncryptionKey         = "encryption_key"
-	KeyStartupScript         = "startup_script"
-	KeyStartupScriptEnabled  = "startup_script_enabled"
-	KeyProfile               = "profile"
-	KeyPluginTestEnabled     = "plugin_test_enabled"
-	KeyUISkinsEnabled        = "ui_skins_enabled"
-	KeyPluginAutoInstall     = "plugin_auto_install"
-	KeyConfigGroupsCollapsed = "config_groups_collapsed"
-	DefaultProfile           = "full"
-	KeyFileAllowedFormats    = "file_io.allowed_formats"
-	KeyFileMaxBinaryMB       = "file_io.max_binary_mb"
+	KeyAppName                  = "app_name"
+	DefaultAppName              = "Wick Mini Tools"
+	KeyAppDescription           = "app_description"
+	DefaultAppDescription       = "A lightweight internal tooling platform — build, deploy, and run custom tools for your team in minutes."
+	KeyAppURL                   = "app_url"
+	KeySSORequired              = "sso_required"
+	KeyPasskeyEnabled           = "passkey_enabled"
+	KeyPasskeyReverifyHours     = "passkey_reverify_hours"
+	KeyPasskeyPeriodicReverify  = "passkey_periodic_reverify"
+	KeyPasskeyRequired          = "passkey_required"
+	KeyPasskeyLogin             = "passkey_login_enabled"
+	KeyPasskeySensitiveRequired = "passkey_sensitive_required"
+	KeyAllowedOrigins           = "allowed_origins"
+	KeyDNSServers               = "dns_servers"
+	KeySessionSecret            = "session_secret"
+	KeyAdminPasswordChanged     = "admin_password_changed"
+	KeyEncryptionKey            = "encryption_key"
+	KeyStartupScript            = "startup_script"
+	KeyStartupScriptEnabled     = "startup_script_enabled"
+	KeyProfile                  = "profile"
+	KeyPluginTestEnabled        = "plugin_test_enabled"
+	KeyUISkinsEnabled           = "ui_skins_enabled"
+	KeyPluginAutoInstall        = "plugin_auto_install"
+	KeyConfigGroupsCollapsed    = "config_groups_collapsed"
+	DefaultProfile              = "full"
+	KeyFileAllowedFormats       = "file_io.allowed_formats"
+	KeyFileMaxBinaryMB          = "file_io.max_binary_mb"
 )
 
 // appValidators check an app-level value before it is stored, so a value
 // the reader would ignore is refused on the admin page instead.
 var appValidators = map[string]func(string) error{
-	KeyFileAllowedFormats:   connector.ValidateFileFormats,
-	KeySSORequired:          validateAuthBool,
-	KeyPasskeyEnabled:       validateAuthBool,
-	KeyPasskeyReverifyHours: validateReverifyHours,
-	KeyPasskeyRequired:      validateAuthBool,
-	KeyPasskeyLogin:         validateAuthBool,
-	KeyFileMaxBinaryMB:      connector.ValidateMaxBinaryMB,
+	KeyFileAllowedFormats:       connector.ValidateFileFormats,
+	KeySSORequired:              validateAuthBool,
+	KeyPasskeyEnabled:           validateAuthBool,
+	KeyPasskeyReverifyHours:     validateReverifyHours,
+	KeyPasskeyPeriodicReverify:  validateAuthBool,
+	KeyPasskeyRequired:          validateAuthBool,
+	KeyPasskeyLogin:             validateAuthBool,
+	KeyPasskeySensitiveRequired: validateSensitiveRequired,
+	KeyFileMaxBinaryMB:          connector.ValidateMaxBinaryMB,
 }
 
 // generators maps app-level keys to the function that produces a fresh
@@ -140,7 +144,9 @@ func appDefaults() []entity.Config {
 		{Key: KeyPasskeyEnabled, Type: "bool", Value: "false", Description: "Enable WebAuthn passkeys (HTTPS or localhost): users register them in Profile and verify their session with them. Signing in with a passkey alone is the separate passkey_login_enabled switch. WICK_PASSKEY_ENABLED=false is the host recovery override (for example when the only admin lost their passkey)."},
 		{Key: KeyPasskeyLogin, Type: "bool", Value: "false", Description: "Show \"Sign in with passkey\" on the login page (passkey as the only sign-in step). Off by default: passkeys then only verify a session that signed in another way (password, Google, Cloudflare). Needs passkeys enabled; blocked while SSO is required."},
 		{Key: KeyPasskeyRequired, Type: "bool", Value: "false", Description: "Require every user to register a passkey. Users without one are sent to Profile › Passkeys until they add one. Only applies while passkeys are enabled. WICK_PASSKEY_REQUIRED=false is the host recovery override."},
-		{Key: KeyPasskeyReverifyHours, Type: "number", Value: strconv.Itoa(DefaultPasskeyReverifyHours), Description: "Ask users who have a passkey to verify it again every N hours (1 to 8760), on top of any sign-in method (password, Google, Cloudflare). Default 24. Only applies while passkeys are enabled; turn passkeys off to stop asking."},
+		{Key: KeyPasskeySensitiveRequired, Type: "text", Value: "", Description: "Comma-separated sensitive gates requiring a passkey even for accounts without one: webtty, provider-terminal, admin-advanced, admin-policy, plugins. Other gates still require verification for enrolled accounts."},
+		{Key: KeyPasskeyPeriodicReverify, Type: "bool", Value: "true", Description: "Require periodic passkey verification across the entire signed-in session. Turn off to ask only when accessing protected features; passkey enrollment, login and sensitive access checks remain available."},
+		{Key: KeyPasskeyReverifyHours, Type: "number", Value: strconv.Itoa(DefaultPasskeyReverifyHours), Description: "Interval for periodic passkey verification (1 to 8760 hours). Default 24. Applies only when periodic verification and passkeys are enabled."},
 		{
 			Key:         KeyAllowedOrigins,
 			Type:        "kvlist",
@@ -254,7 +260,7 @@ const (
 func validateReverifyHours(value string) error {
 	n, err := strconv.Atoi(strings.TrimSpace(value))
 	if err != nil || n < 1 || n > MaxPasskeyReverifyHours {
-		return fmt.Errorf("value must be a whole number of hours between 1 and %d; turn passkeys off to stop asking", MaxPasskeyReverifyHours)
+		return fmt.Errorf("value must be a whole number of hours between 1 and %d; turn periodic verification off to stop session-wide prompts", MaxPasskeyReverifyHours)
 	}
 	return nil
 }
@@ -262,6 +268,20 @@ func validateReverifyHours(value string) error {
 func validateAuthBool(value string) error {
 	if value != "true" && value != "false" {
 		return fmt.Errorf("value must be true or false")
+	}
+	return nil
+}
+
+func validateSensitiveRequired(raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	for _, v := range strings.Split(raw, ",") {
+		switch strings.TrimSpace(v) {
+		case "webtty", "provider-terminal", "admin-advanced", "admin-policy", "plugins":
+		default:
+			return fmt.Errorf("unknown sensitive gate %q", v)
+		}
 	}
 	return nil
 }

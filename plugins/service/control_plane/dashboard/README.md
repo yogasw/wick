@@ -21,9 +21,12 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
   and the authenticated owner can create a pairing code when the build sets
   `VITE_GATE_DEVICE_ENROLLMENT=true`. Set it only when the deployed machine
   ingress supports enrollment and heartbeats and the Wick client is available.
+- **Workers** is a secondary page linked from the Home card, with the current deployment roles, repository source paths, safe install guidance, and a copyable agent brief. The bottom dock remains five workspace tabs.
 - **Devices** contains the registry and its separate pairing flow.
 - **R2 Storage** shows that no live destination is connected. It does not
-  render preset buckets, static usage figures or sample objects.
+  render preset buckets, static usage figures or sample objects. Its setup guide
+  explains the private storage and authority contract, actual prerequisites, and
+  provides a copyable R2 implementation brief.
 - **Security** distinguishes Gate's Access session from local Wick encryption
   and remote key management that is not connected here.
 - **Audit log** lists recent confirmed registry events. Profile, theme and sign-out
@@ -34,11 +37,15 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
 
 - **Nodes**: registry metadata per node (platform, version, enrolled, last
   heartbeat, revoked), a summary (active, no heartbeat, quiet > 1 day,
-  revoked), absolute WIB plus relative times.
-- **Pair a device**: type a label and the 43-character fingerprint the new
-  device shows. The browser sends one `POST /v1/pairings` with exactly
-  `{label, fingerprint}`. The one-time ticket is shown with a five-minute
-  countdown and a copy button and is never stored in the browser. 400, 401/403
+  revoked), browser-local absolute times with timezone offset plus relative times.
+- **Pair a device**: type a device label. The browser sends one
+  `POST /v1/pairings` with exactly `{label, mode: "invite"}`. The token
+  includes the validated Gate device origin, exact workspace ID and one-time
+  ticket. The token is shown with a five-minute
+  countdown and a copy button, never persisted in the browser. Gate polls the
+  owner-only invitation status by its unique ID until a verified heartbeat or
+  expiration, and shows the actual enrolled device. No name-based matching. Paste it
+  only into the intended Wick installation; possession permits first claim. 400, 401/403
   and 429 answers each get their own message and no ticket.
 - **Revoke a node**: `POST /v1/nodes/:id/revoke` with `{}` after typing the
   exact node ID. One submit at a time; node and audit data are read again on
