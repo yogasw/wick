@@ -111,7 +111,7 @@ export async function runProviderCanary(env: CanaryEnv, runId: string,
         if (key !== immutableRef) throw Error("unexpected_get_key");
         return env.IMMUTABLE.get(key);
       },
-      async put(key: string, body: ReadableStream, options: R2PutOptions) {
+      async put(key: string, body: ReadableStream, options: R2PutOptions & {onlyIf:Headers|R2Conditional}) {
         if (key !== immutableRef || ++writes > 2) throw Error("unexpected_put_key");
         const result = await env.IMMUTABLE.put(key, body, options);
         if (writes === 1) {
