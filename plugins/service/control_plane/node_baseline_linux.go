@@ -61,6 +61,8 @@ type nodeBaselinePolicy struct {
 	SourceDevice        uint64                       `json:"source_device,omitempty"`
 	SourceInode         uint64                       `json:"source_inode,omitempty"`
 	SourceUID           uint32                       `json:"source_uid,omitempty"`
+	CustodyMode         string                       `json:"custody_mode,omitempty"`
+	LocalLossAccepted   bool                         `json:"local_loss_accepted,omitempty"`
 }
 type signedNodeBaselinePolicy struct {
 	Policy    json.RawMessage `json:"policy"`
@@ -216,7 +218,9 @@ func baselineJournal(dir *os.File, p nodeBaselinePolicy) (nodeBaselineJournal, e
 		SourceDevice                                                              uint64 `json:"SourceDevice,omitempty"`
 		SourceInode                                                               uint64 `json:"SourceInode,omitempty"`
 		SourceUID                                                                 uint32 `json:"SourceUID,omitempty"`
-	}{p.Workspace, p.NodeID, p.Capture, p.WrappedKeyRef, p.RecoveryFingerprint, p.ReceiptFingerprint, p.TransportEndpoint, p.GraphID, p.RemotePolicyEpoch, p.EnvelopeSHA256, p.SourceDevice, p.SourceInode, p.SourceUID}
+		CustodyMode                                                               string `json:"CustodyMode,omitempty"`
+		LocalLossAccepted                                                         bool   `json:"LocalLossAccepted,omitempty"`
+	}{p.Workspace, p.NodeID, p.Capture, p.WrappedKeyRef, p.RecoveryFingerprint, p.ReceiptFingerprint, p.TransportEndpoint, p.GraphID, p.RemotePolicyEpoch, p.EnvelopeSHA256, p.SourceDevice, p.SourceInode, p.SourceUID, p.CustodyMode, p.LocalLossAccepted}
 	raw, err := json.Marshal(identity)
 	if err != nil {
 		return nodeBaselineJournal{}, errBaselineJournal

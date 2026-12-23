@@ -41,3 +41,19 @@ test("revocation race consumes approval but signs nothing",async()=>{
  assert.equal(f.used(),true);
  assert.equal(await signBaselinePolicy(f.proposal,f.proof,f.nonce,f.env,f.options),null);
 });
+test("same-node local recovery requires exact explicit loss acceptance in both signed docs and independent device pin",async()=>{
+ const f=fixture();
+ Object.assign(f.proposal.trust,{custody_mode:"same-node-local",local_loss_accepted:true});
+ Object.assign(f.proposal.policy,{custody_mode:"same-node-local",local_loss_accepted:true});
+ assert.equal(await signBaselinePolicy(f.proposal,f.proof,f.nonce,f.env,f.options),null);
+ assert.equal(f.used(),false);
+ const invalid=structuredClone(f.proposal);Object.assign(invalid.policy,{local_loss_accepted:false});
+ assert.throws(()=>canonicalBaselineProposal(invalid,workspace,sec));
+ const pin=JSON.parse(f.env.BASELINE_POLICY_DEVICE_PIN);
+ Object.assign(pin,{custody_mode:"same-node-local",local_loss_accepted:true});
+ f.env.BASELINE_POLICY_DEVICE_PIN=JSON.stringify(pin);
+ const signed=await signBaselinePolicy(f.proposal,f.proof,f.nonce,f.env,f.options);
+ assert.ok(signed);
+ assert.equal(JSON.parse(signed!.trust).trust.local_loss_accepted,true);
+ assert.equal(JSON.parse(signed!.policy).policy.custody_mode,"same-node-local");
+});

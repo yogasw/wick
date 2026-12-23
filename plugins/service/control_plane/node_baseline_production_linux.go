@@ -48,6 +48,8 @@ type baselineProductionTrust struct {
 	IssuedAt              int64  `json:"issued_at"`
 	ExpiresAt             int64  `json:"expires_at"`
 	RequestIntervalMillis int64  `json:"request_interval_millis"`
+	CustodyMode           string `json:"custody_mode,omitempty"`
+	LocalLossAccepted     bool   `json:"local_loss_accepted,omitempty"`
 }
 type signedBaselineProductionTrust struct {
 	Trust     json.RawMessage `json:"trust"`
@@ -139,8 +141,20 @@ func readCurrentProductionPolicy(o nodeOptions, owner *ecdsa.PublicKey, p nodeBa
 	return nil
 }
 
+const baselineLocalMode = "same-node-local"
+const baselineOfflineMode = "temporary-offline-custody"
+
+func localCustodyApproved(p nodeBaselinePolicy, tr baselineProductionTrust) bool {
+	return p.CustodyMode == baselineLocalMode && tr.CustodyMode == baselineLocalMode && p.LocalLossAccepted && tr.LocalLossAccepted
+}
+func offlineCustodyMode(mode string, loss bool) bool {
+	return !loss && (mode == "" || mode == baselineOfflineMode)
+}
+func custodyModeMatches(p nodeBaselinePolicy, tr baselineProductionTrust) bool {
+	return localCustodyApproved(p, tr) || (offlineCustodyMode(p.CustodyMode, p.LocalLossAccepted) && offlineCustodyMode(tr.CustodyMode, tr.LocalLossAccepted))
+}
 func productionPolicyTrustMatches(o nodeOptions, tr baselineProductionTrust, p nodeBaselinePolicy, mode string) bool {
-	if p.Workspace != tr.Workspace || p.NodeID != tr.NodeID || p.GraphID != tr.GraphID || p.RemotePolicyEpoch == 0 || p.RemotePolicyEpoch > (1<<53)-1 || p.Capture.GraphID != p.GraphID || p.Capture.PolicyEpoch != p.RemotePolicyEpoch || p.RecoveryFingerprint != tr.RecoveryFingerprint || p.ReceiptFingerprint != tr.ReceiptFingerprint ||
+	if !custodyModeMatches(p, tr) || p.Workspace != tr.Workspace || p.NodeID != tr.NodeID || p.GraphID != tr.GraphID || p.RemotePolicyEpoch == 0 || p.RemotePolicyEpoch > (1<<53)-1 || p.Capture.GraphID != p.GraphID || p.Capture.PolicyEpoch != p.RemotePolicyEpoch || p.RecoveryFingerprint != tr.RecoveryFingerprint || p.ReceiptFingerprint != tr.ReceiptFingerprint ||
 		!recoveryFingerprint.MatchString(p.EnvelopeSHA256) || p.SourceDevice == 0 || p.SourceInode == 0 ||
 		!p.validTime() || p.Capture.Scope.Workspace != p.Workspace || p.Capture.Scope.Sender != p.NodeID || p.Capture.Scope.Receiver != p.NodeID || p.Capture.Scope.Dataset != "all" ||
 		((mode == "backup") && !p.AllowBackup) || ((mode == "restore") && !p.AllowRestore) {
@@ -185,7 +199,7 @@ func productionRecoveryKey(ctx context.Context, tr baselineProductionTrust, p no
 	var st unix.Stat_t
 	var fs unix.Statfs_t
 	file := tr.RecoveryPrivatePath
-	if !canonicalNodePath(file) || unix.Lstat(file, &st) != nil || !nodePrivateFile(st) || st.Dev == p.SourceDevice ||
+	if !canonicalNodePath(file) || unix.Lstat(file, &st) != nil || !nodePrivateFile(st) || (st.Dev == p.SourceDevice && !(deps.Provisioned != nil && localCustodyApproved(p, tr))) ||
 		unix.Statfs(file, &fs) != nil || fs.Type == unix.TMPFS_MAGIC || fs.Type == unix.RAMFS_MAGIC ||
 		deps.VerifyRecoveryStorage(ctx, p, file) != nil {
 		return nil, errProductionBaseline
@@ -289,7 +303,7 @@ func newProductionBaselineBindings(o nodeOptions, op string, deps baselineProduc
 					if err := ctx.Err(); err != nil {
 						return err
 					}
-					if recheck(ctx) != nil || exactProductionSource(p) != nil || productionScratch(p) != nil {
+					if recheck(ctx) != nil || exactProductionSource(p) != nil || productionScratch(p) != nil || (p.CustodyMode == baselineLocalMode && (deps.Provisioned == nil || verifyLocalCorePins(deps.Provisioned.anchor) != nil)) {
 						return errProductionBaseline
 					}
 					return nil

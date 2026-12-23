@@ -13,3 +13,11 @@ test('rejects hidden secret fields, cross scope, wrong origin, stale policy or m
  const variants=[{trust:{...trust,raw_key:'unsafe'},policy},{trust,policy:{...policy,remote_policy_epoch:2}},{trust,policy:{...policy,node_id:'other'}},{trust,policy:{...policy,transport_endpoint:'https://foreign.example/v1/chunks'}},{trust:{...trust,recovery_private_path:'secret bytes'},policy},{trust,policy:{...policy,source_uid:0}},{trust,policy:{...policy,graph_id:'f'.repeat(64)}},{trust,policy:{...policy,capture:{...policy.capture,Scope:{...policy.capture.Scope,raw_secret:'no'}}}}];
  for(const v of variants)assert.throws(()=>run(v));
 });
+test('same-node-only recovery has explicit matching local loss consent',()=>{
+ const t={...trust,custody_mode:'same-node-local',local_loss_accepted:true};
+ const p={...policy,custody_mode:'same-node-local',local_loss_accepted:true};
+ assert.deepEqual(run({trust:t,policy:p}).baseline,{trust:t,policy:p});
+ assert.throws(()=>run({trust:t,policy}));
+ assert.throws(()=>run({trust:t,policy:{...p,local_loss_accepted:false}}));
+ assert.throws(()=>run({trust,policy:p}));
+});

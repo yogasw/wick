@@ -89,3 +89,29 @@ readiness. Independent offline recovery and core PQ custody, actual owner
 passkey, the signed local policy, and source-fence checks are still required.
 The command does not generate the recovery private key, transfer databases,
 replace previous keys, or enable incremental sync.
+
+### Same-node local recovery (explicit limited protection)
+
+The separate opt-in `same-node-local` mode is for an encrypted R2 backup
+recoverable while the enrolled device's private keys survive. It is **not**
+disaster recovery: losing the VPS together with its keys makes the R2
+ciphertext unrecoverable. The existing stricter offline-custody mode and
+separate-filesystem requirement remain unchanged. Both exact owner-signed
+documents and the independent root anchor must explicitly carry
+`custody_mode: "same-node-local"` and `local_loss_accepted: true`.
+
+The root operator prepares a new local-only hybrid recovery key and separate
+local proof signer with `node prepare-local-baseline-custody`. The native
+envelope command accepts its independently verified public fingerprint.
+The Gate passkey signs exact trust and policy; the owner downloads one signed
+policy bundle. After publishing the approved opaque envelope, the native
+`node attest-local-baseline-custody` checks both owner signatures, exact
+retained envelope, synthetic snapshot roundtrip, and a synthetic roundtrip
+using the existing independently pinned Wick core PQ pair (never creates or
+rotates the core key). The root-only local proof is not an independent offsite
+attestation. Core public fingerprint and wrapped bundle digest are rechecked
+on capture. The signed package is imported using the existing immutable
+import workflow. Source lifecycle provisioning requires an explicit
+maintenance window with all old/unintegrated source clients stopped, then
+the integrated core using its canonical database path. No live restore
+overwrites the source.

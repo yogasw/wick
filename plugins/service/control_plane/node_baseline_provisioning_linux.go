@@ -40,6 +40,13 @@ type baselineRootAnchor struct {
 	OwnerFingerprint         string `json:"owner_fingerprint"`
 	GraphID                  string `json:"graph_id"`
 	CustodySignerFingerprint string `json:"custody_signer_fingerprint"`
+	CustodyMode              string `json:"custody_mode,omitempty"`
+	LocalLossAccepted        bool   `json:"local_loss_accepted,omitempty"`
+	LocalCustodyDir          string `json:"local_custody_dir,omitempty"`
+	CorePQPrivatePath        string `json:"core_pq_private_path,omitempty"`
+	CorePQBundlePath         string `json:"core_pq_bundle_path,omitempty"`
+	CorePQPublicFingerprint  string `json:"core_pq_public_fingerprint,omitempty"`
+	CorePQBundleSHA256       string `json:"core_pq_bundle_sha256,omitempty"`
 }
 type baselineProvisioningBundle struct {
 	Format           string          `json:"format"`
@@ -65,6 +72,10 @@ type baselineRecoveryCustody struct {
 	PolicySHA256                 string `json:"policy_sha256"`
 	IssuedAt                     int64  `json:"issued_at"`
 	ExpiresAt                    int64  `json:"expires_at"`
+	LocalLossAccepted            bool   `json:"local_loss_accepted,omitempty"`
+	LocalCustodyRef              string `json:"local_custody_ref,omitempty"`
+	CorePQPublicFingerprint      string `json:"core_pq_public_fingerprint,omitempty"`
+	CorePQBundleSHA256           string `json:"core_pq_bundle_sha256,omitempty"`
 }
 type signedBaselineRecoveryCustody struct {
 	Custody   json.RawMessage `json:"custody"`
@@ -112,7 +123,19 @@ func readBaselineRootAnchor(o nodeOptions) (baselineRootAnchor, error) {
 }
 func validBaselineAnchor(a baselineRootAnchor, o nodeOptions) bool {
 	u, err := url.Parse(a.MachineOrigin)
-	return a.Format == productionAnchorFormat && syncReference.MatchString(a.Workspace) && syncReference.MatchString(a.NodeID) && a.State == o.state && a.Credential == o.credential && nodeBaselinePath(a.State) && nodeBaselinePath(a.Credential) && nodePathsDisjoint(a.State, a.Credential) && validReceiverFingerprint(a.OwnerFingerprint) && validReceiverFingerprint(a.CustodySignerFingerprint) && a.CustodySignerFingerprint != a.OwnerFingerprint && recoveryFingerprint.MatchString(a.GraphID) && err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Path == "" && u.RawPath == "" && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && u.Opaque == ""
+	return validAnchorCustodyMode(a) && a.Format == productionAnchorFormat && syncReference.MatchString(a.Workspace) && syncReference.MatchString(a.NodeID) && a.State == o.state && a.Credential == o.credential && nodeBaselinePath(a.State) && nodeBaselinePath(a.Credential) && nodePathsDisjoint(a.State, a.Credential) && validReceiverFingerprint(a.OwnerFingerprint) && validReceiverFingerprint(a.CustodySignerFingerprint) && a.CustodySignerFingerprint != a.OwnerFingerprint && recoveryFingerprint.MatchString(a.GraphID) && err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Path == "" && u.RawPath == "" && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && u.Opaque == ""
+}
+func validAnchorCustodyMode(a baselineRootAnchor) bool {
+	if a.CustodyMode == baselineLocalMode {
+		return a.LocalLossAccepted && nodeBaselinePath(a.LocalCustodyDir) && nodeBaselinePath(a.CorePQPrivatePath) && nodeBaselinePath(a.CorePQBundlePath) && a.CorePQPrivatePath != a.CorePQBundlePath && nodePathsDisjoint(a.LocalCustodyDir, a.State) && nodePathsDisjoint(a.LocalCustodyDir, a.Credential) && recoveryFingerprint.MatchString(a.CorePQPublicFingerprint) && recoveryFingerprint.MatchString(a.CorePQBundleSHA256)
+	}
+	return offlineCustodyMode(a.CustodyMode, a.LocalLossAccepted) && a.LocalCustodyDir == "" && a.CorePQPrivatePath == "" && a.CorePQBundlePath == "" && a.CorePQPublicFingerprint == "" && a.CorePQBundleSHA256 == ""
+}
+func custodyEvidenceMatches(a baselineRootAnchor, tr baselineProductionTrust, p nodeBaselinePolicy, cu baselineRecoveryCustody) bool {
+	if a.CustodyMode == baselineLocalMode {
+		return localCustodyApproved(p, tr) && a.LocalLossAccepted && cu.Mode == baselineLocalMode && cu.LocalLossAccepted && cu.OfflineCustodyRef == "" && cu.LocalCustodyRef == provisioningHash([]byte(a.LocalCustodyDir)) && tr.RecoveryPrivatePath == filepath.Join(a.LocalCustodyDir, "recovery-private.bin") && cu.CorePQPublicFingerprint == a.CorePQPublicFingerprint && cu.CorePQBundleSHA256 == a.CorePQBundleSHA256 && cu.CoreCustodyRef == "same-node-local-core"
+	}
+	return offlineCustodyMode(a.CustodyMode, a.LocalLossAccepted) && offlineCustodyMode(p.CustodyMode, p.LocalLossAccepted) && offlineCustodyMode(tr.CustodyMode, tr.LocalLossAccepted) && cu.Mode == baselineOfflineMode && syncReference.MatchString(cu.OfflineCustodyRef) && !cu.LocalLossAccepted && cu.LocalCustodyRef == "" && cu.CorePQPublicFingerprint == "" && cu.CorePQBundleSHA256 == ""
 }
 func pinnedProvisioningPublic(raw []byte, pin string) (*ecdsa.PublicKey, error) {
 	if len(raw) == 0 || len(raw) > 4096 || !validReceiverFingerprint(pin) {
@@ -140,6 +163,35 @@ func provisioningHash(raw []byte) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
+func verifyBaselineOwnerPair(o nodeOptions, a baselineRootAnchor, ownerDER, trustRaw, policyRaw []byte) (tr baselineProductionTrust, q nodeBaselinePolicy, owner *ecdsa.PublicKey, trustPayload, policyPayload []byte, err error) {
+	if !validBaselineAnchor(a, o) {
+		return tr, q, nil, nil, nil, errProductionProvisioning
+	}
+	owner, err = pinnedProvisioningPublic(ownerDER, a.OwnerFingerprint)
+	if err != nil {
+		return tr, q, nil, nil, nil, err
+	}
+	var t signedBaselineProductionTrust
+	var p signedNodeBaselinePolicy
+	if !decodeCanonicalBaseline(trustRaw, &t) || !decodeCanonicalBaseline(t.Trust, &tr) || !verifyProvisioningSignature(owner, baselineTrustDomain, t.Trust, t.Signature) || !decodeCanonicalBaseline(policyRaw, &p) || !decodeCanonicalBaseline(p.Policy, &q) || !verifyProvisioningSignature(owner, nodeBaselinePolicyDomain, p.Policy, p.Signature) {
+		return tr, q, nil, nil, nil, errProductionProvisioning
+	}
+	now := time.Now().Unix()
+	if tr.Format != baselineTrustFormat || tr.Workspace != a.Workspace || tr.NodeID != a.NodeID || tr.OwnerFingerprint != a.OwnerFingerprint || tr.GraphID != a.GraphID || !validReceiverFingerprint(tr.ReceiptFingerprint) || tr.ReceiptFingerprint == a.OwnerFingerprint || tr.ReceiptFingerprint == a.CustodySignerFingerprint || !recoveryFingerprint.MatchString(tr.RecoveryFingerprint) || !nodeBaselinePath(tr.RecoveryPrivatePath) || !nodeBaselinePath(tr.ReceiptPublicPath) || tr.RecoveryPrivatePath == tr.ReceiptPublicPath || tr.IssuedAt <= 0 || tr.IssuedAt > now || tr.ExpiresAt <= now || tr.ExpiresAt-tr.IssuedAt > 30*24*60*60 || tr.RequestIntervalMillis < 4000 || tr.RequestIntervalMillis > 60000 {
+		return tr, q, nil, nil, nil, errProductionProvisioning
+	}
+	if validateLocalBaselinePolicy(o, a.Workspace, a.NodeID, q) != nil || q.TransportEndpoint != a.MachineOrigin+"/v1/chunks" || q.GraphID != a.GraphID || q.ExpiresAt > tr.ExpiresAt {
+		return tr, q, nil, nil, nil, errProductionProvisioning
+	}
+	mode := "restore"
+	if q.AllowBackup {
+		mode = "backup"
+	}
+	if !productionPolicyTrustMatches(o, tr, q, mode) {
+		return tr, q, nil, nil, nil, errProductionProvisioning
+	}
+	return tr, q, owner, t.Trust, p.Policy, nil
+}
 func verifyBaselineProvisioning(o nodeOptions, a baselineRootAnchor, raw []byte) (verifiedBaselineProvisioning, error) {
 	bad := verifiedBaselineProvisioning{}
 	if !validBaselineAnchor(a, o) || len(raw) == 0 || len(raw) > productionBundleLimit {
@@ -150,7 +202,7 @@ func verifyBaselineProvisioning(o nodeOptions, a baselineRootAnchor, raw []byte)
 	if !decodeCanonicalBaseline(raw, b) || b.Format != productionBundleFormat {
 		return bad, errProductionProvisioning
 	}
-	owner, err := pinnedProvisioningPublic(b.OwnerPublicDER, a.OwnerFingerprint)
+	tr, q, owner, trustPayload, policyPayload, err := verifyBaselineOwnerPair(o, a, b.OwnerPublicDER, b.Trust, b.Policy)
 	if err != nil {
 		return bad, err
 	}
@@ -158,31 +210,18 @@ func verifyBaselineProvisioning(o nodeOptions, a baselineRootAnchor, raw []byte)
 	if err != nil {
 		return bad, err
 	}
-	var t signedBaselineProductionTrust
-	var p signedNodeBaselinePolicy
 	var c signedBaselineRecoveryCustody
-	if !decodeCanonicalBaseline(b.Trust, &t) || !decodeCanonicalBaseline(t.Trust, &cfg.trust) || !verifyProvisioningSignature(owner, baselineTrustDomain, t.Trust, t.Signature) || !decodeCanonicalBaseline(b.Policy, &p) || !decodeCanonicalBaseline(p.Policy, &cfg.policy) || !verifyProvisioningSignature(owner, nodeBaselinePolicyDomain, p.Policy, p.Signature) || !decodeCanonicalBaseline(b.Custody, &c) || !decodeCanonicalBaseline(c.Custody, &cfg.custody) || !verifyProvisioningSignature(custodySigner, productionCustodyDomain, c.Custody, c.Signature) {
+	if !decodeCanonicalBaseline(b.Custody, &c) || !decodeCanonicalBaseline(c.Custody, &cfg.custody) || !verifyProvisioningSignature(custodySigner, productionCustodyDomain, c.Custody, c.Signature) {
 		return bad, errProductionProvisioning
 	}
-	tr, q, cu := cfg.trust, cfg.policy, cfg.custody
+	cu := cfg.custody
 	now := time.Now().Unix()
-	if tr.Format != baselineTrustFormat || tr.Workspace != a.Workspace || tr.NodeID != a.NodeID || tr.OwnerFingerprint != a.OwnerFingerprint || tr.GraphID != a.GraphID || !validReceiverFingerprint(tr.ReceiptFingerprint) || tr.ReceiptFingerprint == a.OwnerFingerprint || tr.ReceiptFingerprint == a.CustodySignerFingerprint || !recoveryFingerprint.MatchString(tr.RecoveryFingerprint) || !nodeBaselinePath(tr.RecoveryPrivatePath) || !nodeBaselinePath(tr.ReceiptPublicPath) || tr.RecoveryPrivatePath == tr.ReceiptPublicPath || tr.IssuedAt <= 0 || tr.IssuedAt > now || tr.ExpiresAt <= now || tr.ExpiresAt-tr.IssuedAt > 30*24*60*60 || tr.RequestIntervalMillis < 4000 || tr.RequestIntervalMillis > 60000 {
-		return bad, errProductionProvisioning
-	}
-	if validateLocalBaselinePolicy(o, a.Workspace, a.NodeID, q) != nil || q.TransportEndpoint != a.MachineOrigin+"/v1/chunks" || q.GraphID != a.GraphID || q.ExpiresAt > tr.ExpiresAt {
-		return bad, errProductionProvisioning
-	}
-	mode := "restore"
-	if q.AllowBackup {
-		mode = "backup"
-	}
-	if !productionPolicyTrustMatches(o, tr, q, mode) {
-		return bad, errProductionProvisioning
-	}
-	if cu.Format != productionCustodyFormat || cu.Workspace != a.Workspace || cu.NodeID != a.NodeID || cu.GraphID != a.GraphID || cu.RecoveryFingerprint != q.RecoveryFingerprint || cu.RecoveryPrivatePath != tr.RecoveryPrivatePath || cu.Mode != "temporary-offline-custody" || !syncReference.MatchString(cu.OfflineCustodyRef) || !syncReference.MatchString(cu.CoreCustodyRef) || !recoveryFingerprint.MatchString(cu.SyntheticRecoveryProofSHA256) || !recoveryFingerprint.MatchString(cu.CoreRecoveryProofSHA256) || cu.TrustSHA256 != provisioningHash(t.Trust) || cu.PolicySHA256 != provisioningHash(p.Policy) || cu.IssuedAt <= 0 || cu.IssuedAt > now || cu.ExpiresAt <= now || cu.ExpiresAt > q.ExpiresAt {
+	if cu.Format != productionCustodyFormat || cu.Workspace != a.Workspace || cu.NodeID != a.NodeID || cu.GraphID != a.GraphID || cu.RecoveryFingerprint != q.RecoveryFingerprint || cu.RecoveryPrivatePath != tr.RecoveryPrivatePath || !custodyEvidenceMatches(a, tr, q, cu) || !syncReference.MatchString(cu.CoreCustodyRef) || !recoveryFingerprint.MatchString(cu.SyntheticRecoveryProofSHA256) || !recoveryFingerprint.MatchString(cu.CoreRecoveryProofSHA256) || cu.TrustSHA256 != provisioningHash(trustPayload) || cu.PolicySHA256 != provisioningHash(policyPayload) || cu.IssuedAt <= 0 || cu.IssuedAt > now || cu.ExpiresAt <= now || cu.ExpiresAt > q.ExpiresAt {
 		return bad, errProductionProvisioning
 	}
 	cfg.owner = owner
+	cfg.trust = tr
+	cfg.policy = q
 	return cfg, nil
 }
 
@@ -218,6 +257,9 @@ func nodeCLIProductionBindings(o nodeOptions, op string) (*nodeBaselineBindings,
 		}
 		cfg, err := src.read()
 		if err != nil || cfg.policy != p || cfg.custody.RecoveryPrivatePath != file {
+			return errProductionProvisioning
+		}
+		if cfg.custody.Mode == baselineLocalMode && (!localCustodyDirValid(a.LocalCustodyDir) || verifyLocalCorePins(a) != nil) {
 			return errProductionProvisioning
 		}
 		return nil
