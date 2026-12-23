@@ -20,3 +20,7 @@ export async function joinBootstrapToken(raw:string|undefined,decision:DatabaseJ
   return {decision:canonical,pins:{joinPublicDER:p.joinPublicDER,ownerPublicDER:p.ownerPublicDER,receiptPublicDER:p.receiptPublicDER,remotePublicDER:p.remotePublicDER}};
  }catch{return null;}
 }
+
+// Baseline-owner signed public delegation for an already trusted source.
+export type SourceJoinTrustClaims={decision:DatabaseJoinDecision,pins:JoinBootstrapPins,sourceRecoveryFingerprint:string,origin:string,issuedAt:number,expiresAt:number};
+export type SignedSourceJoinTrust={claims:SourceJoinTrustClaims,signature:string};

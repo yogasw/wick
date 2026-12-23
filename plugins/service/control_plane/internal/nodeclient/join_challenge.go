@@ -51,10 +51,29 @@ type JoinChallengeScope struct {
 	ChallengeID         string `json:"challengeId"`
 	ExpiresAt           int64  `json:"expiresAt"`
 }
+type JoinBootstrapPins struct {
+	JoinPublicDER    string `json:"joinPublicDER"`
+	OwnerPublicDER   string `json:"ownerPublicDER"`
+	ReceiptPublicDER string `json:"receiptPublicDER"`
+	RemotePublicDER  string `json:"remotePublicDER"`
+}
+type SourceJoinTrustClaims struct {
+	Decision                  JoinDecision      `json:"decision"`
+	Pins                      JoinBootstrapPins `json:"pins"`
+	SourceRecoveryFingerprint string            `json:"sourceRecoveryFingerprint"`
+	Origin                    string            `json:"origin"`
+	IssuedAt                  int64             `json:"issuedAt"`
+	ExpiresAt                 int64             `json:"expiresAt"`
+}
+type SignedSourceJoinTrust struct {
+	Claims    SourceJoinTrustClaims `json:"claims"`
+	Signature []byte                `json:"signature"`
+}
 type JoinSourceChallenge struct {
-	Scope           JoinChallengeScope `json:"scope"`
-	Decision        JoinDecision       `json:"decision"`
-	RecipientPublic string             `json:"recipientPublic"`
+	Scope           JoinChallengeScope     `json:"scope"`
+	Decision        JoinDecision           `json:"decision"`
+	RecipientPublic string                 `json:"recipientPublic"`
+	SourceTrust     *SignedSourceJoinTrust `json:"sourceTrust,omitempty"`
 }
 type JoinRecipientChallenge struct {
 	Scope      JoinChallengeScope `json:"scope"`

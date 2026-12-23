@@ -329,6 +329,10 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
       assert(env.GATE_LOGICAL_MAPPING_SETUP_ENABLED==='true'&&env.LOGICAL_MAPPING_SETUP&&env.LOGICAL_MAPPING_CANDIDATES&&env.GATE_OWNER_POLICY_STEPUP_ENABLED==='true',409,'database_join_unavailable')
       bootstrap=await joinBootstrapToken(env.GATE_JOIN_BOOTSTRAP_PINS,decision);
       assert(bootstrap,409,'database_join_unavailable')
+      if(env.GATE_LOGICAL_JOIN_AUTO_SOURCE_ENABLED==='true'){
+        assert(authority.sourceTrustFor,409,'database_join_unavailable');let signed;try{signed=await authority.sourceTrustFor(decision)}catch{throw new Problem(409,'database_join_unavailable')}
+        assert(signed?.claims?.decision?.signature===decision.signature&&JSON.stringify(signed.claims.pins)===JSON.stringify(bootstrap.pins)&&signed.claims.origin===gateMachineOrigin(env)&&signed.claims.expiresAt>now(),409,'database_join_unavailable')
+      }
     }
   }
   store.atomic((tx) => {

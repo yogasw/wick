@@ -205,7 +205,12 @@ func installJoinTrustSkeleton(b localJoinBootstrap, node string, recovery hpke.P
 	if e != nil {
 		return errMappingSetup
 	}
-	custody := filepath.Dir(b.RecoveryPrivatePath)
+	return installJoinTrustSkeletonAt(b, node, recovery, home, filepath.Dir(b.RecoveryPrivatePath))
+}
+func installJoinTrustSkeletonAt(b localJoinBootstrap, node string, recovery hpke.PrivateKey, home, custody string) error {
+	if recovery == nil || node == "" || !canonicalNodePath(b.RecoveryPrivatePath) || !canonicalNodePath(custody) {
+		return errMappingSetup
+	}
 	dir, e := openNodeStateDirectory(custody)
 	if e != nil {
 		return e

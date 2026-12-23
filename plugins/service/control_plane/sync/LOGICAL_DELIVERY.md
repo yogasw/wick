@@ -334,10 +334,65 @@ edits/clears and duplicates use durable core receipts and locally keyed HMAC
 expectations (no plaintext secret fingerprint is sent to Gate). Conflicts
 preserve local edits. Ordinary config writes share the core CAS lock.
 
-Remaining: source trust and Join signer pins must already be independently
-provisioned, and explicit Host permissions and runtime scope are still
-required. Custom connector field policies, OAuth account reauthorization,
+For an already-enrolled backed-up source, the private
+BaselineJoinTrustSigner now signs only a narrowly scoped public authority
+delegation. It independently verifies the original owner Access ceremony,
+the exact current committed baseline evidence, source recovery fingerprint,
+machine origin, and fixed reviewed Join/mapping/receipt/current-head pins.
+The source verifies that delegation using its pre-existing root-pinned
+baseline owner public key and exact retained signed baseline receipt, checks
+the signed invitation and challenge, and installs a non-replacing protected
+local trust skeleton. Its original recovery private key is reused by path,
+never copied or regenerated. An unavailable/expired source baseline or
+changed pin fails closed. This delegation is not a backup/record grant;
+both exact mapping passkey approvals still precede any data sync.
+
+Enable the reviewed source delegation path only by binding
+JOIN_SOURCE_TRUST_SIGNER -> BaselineJoinTrustSigner on the private Join
+authority, JOIN_SOURCE_BASELINE_EVIDENCE -> JoinBaselineEvidence on the
+existing baseline signer, configured JOIN_SOURCE_BOOTSTRAP_PINS matching
+the Gate token public pins, BASELINE_JOIN_TRUST_SIGNER_ENABLED and
+GATE_LOGICAL_JOIN_AUTO_SOURCE_ENABLED. The existing private source proof
+poll carries the signed delegation only to that exact enrolled source.
+The flags default off. No new public signing route, no permission widening.
+Explicit scoped Host permissions and runtime opt-in are still required. Custom connector field policies, OAuth account reauthorization,
 additional settings and datasets still require scoped adapters. Actual
 provider-backed two-device R2 recovery and incremental tests remain required
 before live activation. Android remains unsupported by the Linux native
 service.
+
+### Isolated provider acceptance graph (not deployed)
+
+The old physical-baseline E2E workers and their R2 bucket bindings are not
+logical replication authorities and must not be reused as production. For the
+provider test, deploy a separately named, private logical graph with a new
+SQLite namespace per authority, two synthetic enrolled nodes, distinct test
+signing and recovery keys, and the existing approved **development** immutable
+R2 bucket. Restrict all object access to the logical test graph prefix;
+the storage worker alone holds the bucket binding. Do not give a logical
+test worker either production bucket.
+
+Required named service capabilities:
+
+| Private role | Entrypoint and essential bindings |
+|---|---|
+| Join challenge + evidence | PrivateJoinAuthority / PrivateJoinChallenge / PrivateJoinPossession / PrivateJoinCohortEvidence; exact test owner, source baseline evidence, recipient and proof identities; source trust signer |
+| Source trust signer | BaselineJoinTrustSigner; independent test baseline-owner key and fixed public pins, JoinBaselineEvidence |
+| Mapping | LogicalMappingRegistry, LogicalMappingSetupDelivery, LogicalMappingJoinPlan; independent test owner/receipt/current-head public pins, Join cohort evidence and proof identity |
+| Mapping owner approval | LogicalMappingOwnerSigner; owner step-up and mapping manager only |
+| Logical grant | LogicalPolicyManager / LogicalPolicyVerifier; possession, source evidence, mapping verifier and enrolled identity |
+| Logical delivery | LogicalDelivery / LogicalSyncRegistry; logical policy, lease storage, receipt signer, remote permit issuer, revocation fanout |
+| Immutable R2 | PrivateLogicalStorage; approved dev immutable R2 and private lease verifier |
+| Receipt | LogicalReceiptSigner; distinct test receipt key |
+| Current-head | LogicalRemoteApplyPermitIssuer; signed receipt pin, current-head evidence and local mapping verifier |
+| Cohort | LogicalCohortIssuer; Join cohort evidence, mapping plan, logical policy manager; dedicated signed short-lived lease |
+
+Do not upload production device data. The isolated test must prove both
+directions of actual core-sealed settings, explicit clears, restart/duplicate
+receipts, concurrent edits, wrong ticket/key, revoked peer, immutable R2
+readback, and no plaintext in Gate, R2 or plugin projections. A local Workerd
+fixture with an in-memory R2 adapter is not evidence of a provider binding.
+Keep the reviewed production flags off until actual provider tests and
+supported credential/account adapters are verified. Deployment requires
+authorization for the dedicated development graph; do not alter the existing
+physical-backup test workers to simulate logical success.

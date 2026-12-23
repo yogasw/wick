@@ -9,12 +9,7 @@ import (
 	"time"
 )
 
-type joinBootstrapPins struct {
-	JoinPublicDER    string `json:"joinPublicDER"`
-	OwnerPublicDER   string `json:"ownerPublicDER"`
-	ReceiptPublicDER string `json:"receiptPublicDER"`
-	RemotePublicDER  string `json:"remotePublicDER"`
-}
+type joinBootstrapPins = nodeclient.JoinBootstrapPins
 type joinBootstrapToken struct {
 	Decision nodeclient.JoinDecision `json:"decision"`
 	Pins     joinBootstrapPins       `json:"pins"`

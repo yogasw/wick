@@ -4,6 +4,7 @@
 import type {DatabaseJoinAuthority,DatabaseJoinDecision,JoinIssueIntent,JoinRecipient} from "../worker/src/database-join.ts"
 import {parseJoinDecision,parseRecoveryPublic} from "../worker/src/database-join.ts"
 import {createJoinPossession} from "./recovery-possession.ts"
+import type {SignedSourceJoinTrust} from '../worker/src/join-token.ts';
 import type {ChallengeAuth} from "./recovery-possession.ts"
 import type {Store} from "../worker/src/types.ts"
 import {bytes,encode,isToken} from "../worker/src/auth.ts"
@@ -24,7 +25,7 @@ interface VerifiedSource {
   keyEpoch:number
 }
 type UnsignedDecision=Omit<DatabaseJoinDecision,"signature">
-type Row={decision:DatabaseJoinDecision,recipient?:JoinRecipient,queuedAt?:number}
+type Row={decision:DatabaseJoinDecision,recipient?:JoinRecipient,queuedAt?:number,sourceTrust?:SignedSourceJoinTrust}
 
 function signingInput(c:UnsignedDecision):Uint8Array {
   return enc.encode(JSON.stringify(["wick-database-join-v1",c.workspace,c.sourceNode,c.dataset,c.strategy,
@@ -68,6 +69,7 @@ export interface PrivateJoinDeps {
   verifiedSource:(intent:Readonly<JoinIssueIntent>,expected?:Readonly<VerifiedSource>)=>Promise<VerifiedSource|null>
   verifyRecipient:(decision:Readonly<DatabaseJoinDecision>,recipient:Readonly<JoinRecipient>)=>Promise<boolean>
   authenticateChallenge:ChallengeAuth
+  signSourceTrust?:(decision:DatabaseJoinDecision,proof:{jwt:string,origin:string})=>Promise<SignedSourceJoinTrust|null>
 }
 
 // Creates signed, durable authority records and an idempotent pending job.
@@ -94,6 +96,8 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
       const signature=encode(new Uint8Array(await crypto.subtle.sign(alg,d.signingKey,signingInput(unsigned))))
       const decision=parseJoinDecision({...unsigned,signature},i)
       if (!decision) throw DENY()
+      const sourceTrust=decision.strategy==='logical-merge'&&d.signSourceTrust?await d.signSourceTrust(decision,proof):null;
+      if(decision.strategy==='logical-merge'&&d.signSourceTrust&&(!sourceTrust||!sameDecision(sourceTrust.claims.decision,decision)||sourceTrust.claims.expiresAt<=d.now()))throw DENY()
       return d.store.atomic(tx=>{
         if (!validIntent(i,d.graphId,d.now()) || tx.get(key(i.ticketHash))) throw DENY()
         let active=0
@@ -102,7 +106,7 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
           else active++
         }
         if (active>=MAX_RECORDS)throw DENY()
-        tx.put(key(i.ticketHash),{decision} satisfies Row)
+        tx.put(key(i.ticketHash),{decision,...(sourceTrust?{sourceTrust}:{})} satisfies Row)
         return decision
       })
     },
@@ -148,5 +152,14 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
     if(matches.length!==1)throw DENY();
     const row=matches[0];return {decision:row.decision,recipient:row.recipient!};
   }
-  return {...authority,readyLogical,challengeSource:(workspace:string,actor:string,credential:unknown)=>possession.poll(workspace,actor,"source",credential),challengeRecipient:(workspace:string,actor:string,credential:unknown)=>possession.poll(workspace,actor,"recipient",credential),offerChallenge:possession.offer,answerChallenge:possession.answer,verifiedPossession:possession.verified,revokePossession:possession.revoke}
+  async function challengeSource(workspace:string,actor:string,credential:unknown){
+    const challenge=await possession.poll(workspace,actor,"source",credential);
+    if(!challenge)return null;
+    const row=d.store.get<Row>(key(challenge.decision.ticketHash));
+    if(!row||!sameDecision(row.decision,challenge.decision)||row.decision.sourceNode!==actor)throw DENY();
+    if(d.signSourceTrust&&row.decision.strategy==='logical-merge'&&(!row.sourceTrust||row.sourceTrust.claims.expiresAt<=d.now()))throw DENY();
+    return {...challenge,...(row.sourceTrust?{sourceTrust:row.sourceTrust}:{})};
+  }
+  function sourceTrustFor(decision:DatabaseJoinDecision){const row=d.store.get<Row>(key(decision.ticketHash));if(!row?.sourceTrust||!sameDecision(row.decision,decision)||row.sourceTrust.claims.expiresAt<=d.now())throw DENY();return row.sourceTrust;}
+  return {...authority,readyLogical,sourceTrustFor,challengeSource,challengeRecipient:(workspace:string,actor:string,credential:unknown)=>possession.poll(workspace,actor,"recipient",credential),offerChallenge:possession.offer,answerChallenge:possession.answer,verifiedPossession:possession.verified,revokePossession:possession.revoke}
 }

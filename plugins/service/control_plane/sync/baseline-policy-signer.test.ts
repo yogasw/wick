@@ -67,3 +67,25 @@ test("setup can take longer than ten minutes but signed proposal expiry and one-
  assert.throws(()=>canonicalBaselineProposal(stale,workspace,sec));
  assert.ok(await signBaselinePolicy(f.proposal,f.proof,f.nonce,f.env,f.options));
 });
+
+test("source Join trust delegates only fixed public pins and exact committed baseline to existing owner",async()=>{
+ const {signSourceJoinTrust}=await import('./baseline-policy-signer.ts');
+ const f=fixture(),make=()=>generateKeyPairSync('ec',{namedCurve:'prime256v1'}),join=make(),map=make(),rs=make(),remote=make();
+ const der=(k:any)=>encode(k.publicKey.export({type:'spki',format:'der'}));
+ const pins={joinPublicDER:der(join),ownerPublicDER:der(map),receiptPublicDER:der(rs),remotePublicDER:der(remote)};
+ const d={workspace,sourceNode:node,dataset:'all',strategy:'logical-merge' as const,manifestDigest:'e'.repeat(64),receiptDigest:'f'.repeat(64),generation:1,keyEpoch:1,graphId:graph,ticketHash:encode(Buffer.alloc(32,9)),expiresAt:clock+300000,signature:''};
+ d.signature=encode(sign('sha256',Buffer.from(JSON.stringify(['wick-database-join-v1',d.workspace,d.sourceNode,d.dataset,d.strategy,d.graphId,d.ticketHash,d.expiresAt,d.manifestDigest,d.receiptDigest,d.generation,d.keyEpoch])),{key:join.privateKey,dsaEncoding:'ieee-p1363'}));
+ let live=true;
+ f.env.BASELINE_JOIN_TRUST_SIGNER_ENABLED='true';f.env.JOIN_SOURCE_BOOTSTRAP_PINS=JSON.stringify(pins);f.env.JOIN_SOURCE_BASELINE_EVIDENCE={evidence:async()=>live?{workspace,sourceNode:node,dataset:'all',graphId:graph,manifestDigest:d.manifestDigest,receiptDigest:d.receiptDigest,generation:1,keyEpoch:1,recoveryFingerprint:recovery,policyEpoch:1}:null};
+ const result=await signSourceJoinTrust(d,f.proof,f.env,f.options);assert.ok(result);
+ assert.deepEqual(result.claims.pins,pins);assert.equal(result.claims.origin,'https://device.example.test');
+ assert.equal(result.claims.sourceRecoveryFingerprint,recovery);assert.equal(result.claims.expiresAt,d.expiresAt+300000);
+ const ownerKey=createPublicKey({key:JSON.parse(f.env.BASELINE_POLICY_SIGNING_PRIVATE_JWK),format:'jwk'});
+ assert.ok(verify('sha256',Buffer.from('wick/control-plane/source-join-trust/v1\0'+JSON.stringify(result.claims)),ownerKey,Buffer.from(result.signature,'base64')));
+ assert.equal(f.used(),false); // this is public trust only, not backup/policy approval
+ assert.equal(await signSourceJoinTrust({...d,receiptDigest:'0'.repeat(64)},f.proof,f.env,f.options),null);
+ assert.equal(await signSourceJoinTrust(d,{...f.proof,origin:'https://other.example.test'},f.env,f.options),null);
+ live=false;assert.equal(await signSourceJoinTrust(d,f.proof,f.env,f.options),null);
+ live=true;f.env.JOIN_SOURCE_BOOTSTRAP_PINS=JSON.stringify({...pins,joinPublicDER:der(remote)});
+ assert.equal(await signSourceJoinTrust(d,f.proof,f.env,f.options),null);
+});

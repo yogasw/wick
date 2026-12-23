@@ -75,3 +75,18 @@ test('recovery possession challenge is exact, restart-safe, proof-bound, verifie
  assert.equal(await recreated.answerChallenge(decision.workspace,recipient,raw,proof('join_challenge_answer',recipient,await sha(enc.encode(raw)))),true);assert.equal(await recreated.answerChallenge(decision.workspace,recipient,raw,proof('join_challenge_answer',recipient,await sha(enc.encode(raw)))),true);assert.equal(await recreated.verifiedPossession(decision,f.recipient),true);assert.equal((await recreated.queueJoin(decision,f.recipient) as any).status,'queued');
  recreated.revokePossession(source);assert.equal(await recreated.verifiedPossession(decision,f.recipient),false);await assert.rejects(recreated.queueJoin(decision,f.recipient));
 });
+
+test('baseline source delegation retained and delivered only to exact authenticated source',async()=>{
+ const f=await fixture(),pins={joinPublicDER:'public-join',ownerPublicDER:'public-map',receiptPublicDER:'public-receipt',remotePublicDER:'public-remote'};
+ const deps={...f.deps,signSourceTrust:async(decision:any)=>({claims:{decision,pins,sourceRecoveryFingerprint:'b'.repeat(64),origin:'https://device.example.test',issuedAt:f.deps.now(),expiresAt:decision.expiresAt+300000},signature:'synthetic-signed'})};
+ const a=createPrivateDatabaseJoinAuthority(deps),d=await a.issue(f.intent,f.proof);
+ assert.equal(a.sourceTrustFor(d).claims.decision.signature,d.signature);
+ await a.queueJoin(d,f.recipient);
+ const proof=JSON.stringify({action:'join_challenge_source',workspace:d.workspace,actor_node:d.sourceNode,reference:'next'});
+ const challenge=await createPrivateDatabaseJoinAuthority(deps).challengeSource(d.workspace,d.sourceNode,proof);
+ assert.ok(challenge?.sourceTrust);assert.deepEqual(challenge!.sourceTrust,a.sourceTrustFor(d));
+ await assert.rejects(a.challengeSource(d.workspace,d.sourceNode,'wrong-proof'));
+ assert.throws(()=>a.sourceTrustFor({...d,receiptDigest:'0'.repeat(64)}));
+ const fail=await fixture(),blocked=createPrivateDatabaseJoinAuthority({...fail.deps,signSourceTrust:async()=>null});
+ await assert.rejects(blocked.issue(fail.intent,fail.proof));
+});

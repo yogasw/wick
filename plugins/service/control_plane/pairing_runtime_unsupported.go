@@ -49,3 +49,5 @@ func (c *pairingController) sourceJoinTick(ctx context.Context, s pairingStatus,
 const automaticMappingProfile = "automatic-core-catalog"
 
 func automaticProfile() string { return "" }
+
+func (c *pairingController) sourceJoinAvailable() bool { return false }

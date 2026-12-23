@@ -46,6 +46,7 @@ export interface JoinRecipient {
 
 export interface DatabaseJoinAuthority {
   readiness(): Promise<unknown>
+  sourceTrustFor?(decision:DatabaseJoinDecision):Promise<import("./join-token.ts").SignedSourceJoinTrust>
   // The service independently verifies the original owner ceremony and
   // current source custody/committed receipt before signing this decision.
   issue(intent: JoinIssueIntent, ownerProof: {jwt:string,origin:string}): Promise<unknown>

@@ -48,7 +48,7 @@ func TestJoinRecoveryPossessionProofAcrossSeparateDevices(t *testing.T) {
 	wrong, _ := hpke.MLKEM768X25519().GenerateKey()
 	decision := signJoinFixture(t, JoinDecision{Workspace: testWorkspace, SourceNode: "kilo", Dataset: "database", Strategy: "logical-merge", GraphID: strings.Repeat("a", 64), TicketHash: tokenOfByte(8), ManifestDigest: strings.Repeat("b", 64), ReceiptDigest: strings.Repeat("c", 64), Generation: 1, KeyEpoch: 1, ExpiresAt: now.Add(-time.Minute).UnixMilli()}, authority)
 	scope := JoinChallengeScope{Workspace: testWorkspace, GraphID: decision.GraphID, TicketHash: decision.TicketHash, SourceNode: "kilo", RecipientNode: "termux", RecoveryFingerprint: joinDigest(recovery.PublicKey().Bytes()), ReceiptDigest: decision.ReceiptDigest, ChallengeID: "12345678-1234-4321-8234-123456789abc", ExpiresAt: now.Add(4 * time.Minute).UnixMilli()}
-	challenge := JoinSourceChallenge{scope, decision, base64.RawURLEncoding.EncodeToString(recovery.PublicKey().Bytes())}
+	challenge := JoinSourceChallenge{Scope: scope, Decision: decision, RecipientPublic: base64.RawURLEncoding.EncodeToString(recovery.PublicKey().Bytes())}
 	policy := func(_ context.Context, d JoinDecision, s JoinChallengeScope) error {
 		if d != decision || s != scope {
 			return errJoinProof

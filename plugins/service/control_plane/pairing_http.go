@@ -177,11 +177,12 @@ func (c *pairingController) supervise() {
 	defer t.Stop()
 	for range t.C {
 		profile := strings.TrimSpace(c.cfg(cfgMappingSetup))
-		if profile == "" && (c.cfg(cfgLogicalRuntime) == "true" || c.joinBootstrapAvailable()) {
+		if profile == "" && (c.cfg(cfgLogicalRuntime) == "true" || c.joinBootstrapAvailable() || c.sourceJoinAvailable()) {
 			profile = automaticProfile()
 		}
 		sourcePin := strings.TrimSpace(c.cfg(cfgJoinSourcePin))
-		if c.cfg(cfgPairHeartbeat) != "true" && profile == "" && sourcePin == "" && !c.joinBootstrapAvailable() {
+		sourceAvailable := sourcePin != "" || ((c.cfg(cfgPairHeartbeat) == "true" || c.cfg(cfgLogicalRuntime) == "true") && c.sourceJoinAvailable())
+		if c.cfg(cfgPairHeartbeat) != "true" && profile == "" && !sourceAvailable && !c.joinBootstrapAvailable() {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -240,7 +241,7 @@ func (c *pairingController) supervise() {
 				c.logicalNext = time.Now().Add(time.Minute)
 			}
 		}
-		if s.Enrolled && sourcePin != "" && !c.joinBootstrapAvailable() && !time.Now().Before(c.joinNext) {
+		if s.Enrolled && sourceAvailable && !c.joinBootstrapAvailable() && !time.Now().Before(c.joinNext) {
 			var err error
 			c.joinStatus, err = c.sourceJoinTick(ctx, s, sourcePin)
 			c.joinNext = time.Now().Add(time.Minute)
