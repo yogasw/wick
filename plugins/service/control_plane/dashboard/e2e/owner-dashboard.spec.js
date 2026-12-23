@@ -258,6 +258,11 @@ test('R2 page offers actual setup guidance even when a device is already paired'
   await expect(page.getByRole('heading',{name:'No R2 destination connected'})).toBeVisible();
   await expect(page.getByText('1 paired',{exact:true})).toBeVisible();
   await expect(page.getByRole('link',{name:'Set up a device'})).toHaveCount(0);
+  const help=page.getByRole('button',{name:'R2 setup help'});
+  await expect(help).toHaveAttribute('aria-expanded','false');
+  await expect(page.getByRole('heading',{name:'Connect R2 — setup guide'})).toBeHidden();
+  await help.click();
+  await expect(help).toHaveAttribute('aria-expanded','true');
   await expect(page.getByRole('heading',{name:'Connect R2 — setup guide'})).toBeVisible();
   await expect(page.getByText('Not ready for manual activation.')).toBeVisible();
   await expect(page.getByText(/R2 does not have a staging or production setting/)).toBeVisible();
@@ -267,4 +272,7 @@ test('R2 page offers actual setup guidance even when a device is already paired'
   await expect(page.getByRole('button',{name:'Copy R2 setup brief'})).toBeVisible();
   await page.getByText('Preview agent instructions',{exact:true}).click();
   await expect(page.locator('.agent-brief')).toContainText('SYNC_AUTHORITY');
+  await help.click();
+  await expect(help).toHaveAttribute('aria-expanded','false');
+  await expect(page.getByRole('button',{name:'Copy R2 setup brief'})).toBeHidden();
 });

@@ -187,6 +187,10 @@ main { max-width:760px; min-width:0; margin:auto; padding:30px 20px calc(105px +
 .infrastructure-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:8px; flex-wrap:wrap; }
 .infrastructure-heading h3 { overflow-wrap:anywhere; }
 .infrastructure-heading p { margin:4px 0 0; font-size:.87rem; }
+.setup-status-heading { align-items:center; }
+.help-icon { flex:0 0 auto; width:44px; height:44px; padding:0; border-radius:50%; color:var(--accent); font-size:1.05rem; background:var(--panel); }
+.help-icon[aria-expanded="true"] { background:var(--tint); border-color:var(--accent); }
+#storage-help[hidden] { display:none; }
 .infrastructure-details { margin:0; display:grid; gap:8px; }
 .infrastructure-details div { display:grid; grid-template-columns:minmax(96px,1fr) minmax(0,2fr); gap:8px; }
 .infrastructure-details dt { color:var(--sub); }

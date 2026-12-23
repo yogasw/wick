@@ -126,6 +126,7 @@
     void refreshStorage();
     return () => storageController?.abort();
   });
+  let storageHelpOpen = $state(false);
   let storageCopied = $state(false);
   let storageCopyError = $state(false);
   async function copyStorageBrief() {
@@ -647,7 +648,7 @@
         {/if}
       </section>
       <section class="section card worker-guide" aria-labelledby="storage-readiness">
-        <h2 id="storage-readiness">Setup status</h2>
+        <div class="infrastructure-heading setup-status-heading"><h2 id="storage-readiness">Setup status</h2><button class="help-icon" type="button" aria-label="R2 setup help" title="R2 setup guide" aria-expanded={storageHelpOpen} aria-controls="storage-help" onclick={() => storageHelpOpen = !storageHelpOpen}>?</button></div>
         <div class="linked-services">
           <div><span>Wick devices</span><span class="badge" class:positive={summary.active > 0}>{summary.active} paired</span></div>
           <div><span>Recent heartbeat</span><span class="badge" class:positive={heartbeatRecent > 0}>{heartbeatRecent} seen in last day</span></div>
@@ -658,8 +659,9 @@
           <div><span>Storage usage</span><span class="badge">{storageConnected ? observedBytes(storageUsage) : "Unavailable"}</span></div>
         </div>
         {#if summary.active === 0}<p>Pair at least one Wick installation before enabling device sync. <a href="#devices">Set up a device</a>.</p>{/if}
-        <p class="hint">A bucket must be connected separately even when every Wick device is paired.</p>
+        <p class="hint">{storageConnected ? "Metadata is connected; backup and restore are not verified." : "A bucket must be connected separately even when every Wick device is paired."}</p>
       </section>
+      <div id="storage-help" hidden={!storageHelpOpen}>
       <section class="section card worker-guide" aria-labelledby="storage-setup-guide">
         <h2 id="storage-setup-guide">{storageConnected ? 'Complete native sync setup' : 'Connect R2 — setup guide'}</h2>
         <p class="callout warning" role="status">{#if storageConnected}<strong>Storage metadata connected.</strong> Database backup requires separate native sync and authorization setup.{:else}<strong>Not ready for manual activation.</strong> This Gate has no connected storage integration. Creating a bucket or pairing Wick does not activate database backup.{/if}</p>
@@ -691,6 +693,7 @@
         <details><summary>Preview agent instructions</summary><pre class="install-code agent-brief">{storageBrief}</pre></details>
         {#if storageCopyError}<p class="callout warning" role="status">Clipboard unavailable. Open the preview and copy the text manually.</p>{/if}
       </section>
+      </div>
     {/if}
     {#if route === 'devices'}
     <section id="owner-nodes" class="section" aria-busy={state === 'loading'}>
@@ -718,7 +721,7 @@
               {#if canWrite && node.revokedAt === null && node.syncNow}
                 <p>{syncStatusText[node.syncNow.status]}</p>
                 {#if node.syncNow.status === 'unavailable'}
-                  <a class="gate-button" href="#storage">R2 setup guide</a>
+                  <a class="gate-button" href="#storage" onclick={() => storageHelpOpen = true}>R2 setup guide</a>
                 {:else}
                   <button type="button" class="gate-button"
                     disabled={syncPending || revokePending || !syncRequestable.has(node.syncNow.status)}
