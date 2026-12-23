@@ -138,3 +138,49 @@ PQ pins before saving a protected content-addressed proposal. This does
 not grant access to database data or keys. Actual backup continues to
 require the committed envelope, approved policy, local custody verification,
 cooperating source lease, and verified authority. Incremental sync is separate.
+
+### Complete and verify the initial Kilo baseline
+
+The approved same-node-local setup still needs a root-operated native
+runner. Gate cannot execute a local command and the heartbeat is not the
+backup runner. After the exact owner approval, use the existing built
+control_plane executable and the same protected enrollment/anchor/custody
+paths:
+
+```sh
+sudo bash tools/complete-local-baseline.sh /absolute/control_plane \
+  /private/state /private/device-credential /private/local-custody \
+  <exact-approved-envelope-sha256>
+```
+
+This makes one explicit attempt: publish the already retained opaque
+envelope; fetch and verify the signed policy; attest local recovery custody;
+import the immutable package; then invoke the existing backup pipeline.
+The browser resumes only a previously recorded, unexpired approval; keep
+the owner page open until policy signing completes. If the runner exits 75
+at the policy-fetch stage, verify Gate status and retry the identical
+command. It neither creates a new key nor repeats the owner's passkey.
+A failed/ambiguous upload is not automatically retried; the next explicit
+attempt reconciles the existing journal and spool. An expired unfinished
+authorization can be renewed only for the **identical** proposal with a
+fresh passkey; prior exact CAS approvals are retained. A blocked/consumed
+signing outcome or different proposal still needs reviewed recovery.
+
+Use `--prepare-only` to stop after importing the policy without capturing
+or uploading the database. Before the backup stage, explicitly provision
+the integrated source lifecycle marker during the required maintenance
+window, start the integrated core against the pinned SQLite source, and
+verify the dedicated scratch mount and sufficient signed quota. The runner
+will not stop Wick, create the lifecycle marker, mount scratch, generate
+keys, restore over the source, or enable continuous incremental sync. Keep
+the enrolled heartbeat from holding the node-state lock indefinitely; use
+the existing one-shot service heartbeat instead. The full native backup
+holds the protected lock during delivery.
+
+Deployment must include Gate's private `BASELINE_POLICY_DELIVERY ->
+owner-stepup/BaselinePolicyDelivery` binding, and that entrypoint's
+`SYNC_NODE_IDENTITY -> Gate/RegistryChunkIdentity` binding, along with the
+existing owner step-up status/resume RPCs. A configured public proposal and
+heartbeat alone do not make the setup ready. Do not call this backup
+complete until the native receipt is verified and the production R2
+authority confirms a committed baseline. Test detached restore separately.

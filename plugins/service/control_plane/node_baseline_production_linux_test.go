@@ -173,7 +173,7 @@ func TestProductionBaselineProtectedTrustAndSourceIdentity(t *testing.T) {
 	if err := exactProductionSource(p); err == nil {
 		t.Fatal("replaced inode accepted")
 	}
-	if err := productionScratch(p); err == nil {
+	if err := productionScratch(p, true); err == nil {
 		t.Fatal("non-dedicated tmpfs accepted")
 	}
 	if _, err := productionRecoveryKey(t.Context(), tr, p, deps); err == nil {
@@ -204,5 +204,30 @@ func TestProductionRequestPacerCancellation(t *testing.T) {
 	defer cancel()
 	if err := p.wait(ctx, 4*time.Second); err == nil || !p.last.Equal(last) {
 		t.Fatal("cancelled pace allocated request")
+	}
+}
+
+func TestProductionScratchBudgetDoesNotReserveTwice(t *testing.T) {
+	const block = 4096
+	capture := snapshot.FullBaselineRequest{MaxPlainBytes: 256 << 20, ScratchQuotaBytes: 320 << 20}
+	fs := unix.Statfs_t{Bsize: block, Blocks: (320 << 20) / block, Bavail: (320 << 20) / block}
+	if err := productionScratchBudget(capture, fs, true); err != nil {
+		t.Fatal("empty dedicated mount rejected", err)
+	}
+	// The 159 MiB snapshot must not invalidate its own lifecycle fence.
+	fs.Bavail -= (159 << 20) / block
+	if err := productionScratchBudget(capture, fs, false); err != nil {
+		t.Fatal("capture invalidated its own fence", err)
+	}
+	if err := productionScratchBudget(capture, fs, true); err == nil {
+		t.Fatal("insufficient space accepted for a new capture")
+	}
+	fs.Blocks++
+	if err := productionScratchBudget(capture, fs, false); err == nil {
+		t.Fatal("oversized mount accepted during capture")
+	}
+	fs.Blocks = (200 << 20) / block
+	if err := productionScratchBudget(capture, fs, false); err == nil {
+		t.Fatal("undersized mount accepted during capture")
 	}
 }

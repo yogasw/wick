@@ -30,8 +30,11 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
   type Setup={intent:string;actor:string;email:string;workspace:string;node:string;envelopeSHA256:string;expiresAt:number;policyExpiresAt:number;envelopeApproved:boolean;scopeApproved:boolean;signed:Signed|null;blocked:boolean;signingNonce?:string};
   const setupKey=(node:string)=>"owner-policy:initial-setup:"+node;
   let setupBusy=false;
-  const setupView=(s:Setup)=>({envelopeApproved:s.envelopeApproved,scopeApproved:s.scopeApproved,signed:s.signed,blocked:s.blocked});
-  const emptyView=()=>({envelopeApproved:false,scopeApproved:false,signed:null,blocked:false});
+  const setupView=(s:Setup)=>({
+    envelopeApproved:s.envelopeApproved,scopeApproved:s.scopeApproved,signed:s.signed,blocked:s.blocked,
+    approval:s.expiresAt>now()?"active":"expired"
+  });
+  const emptyView=()=>({envelopeApproved:false,scopeApproved:false,signed:null,blocked:false,approval:"none"});
   const signedResult=(v:unknown):v is Signed=>!!v&&typeof v==="object"&&Object.keys(v).length===3&&["trust","policy","owner_public_der"].every(k=>Object.hasOwn(v,k)&&typeof (v as Record<string,unknown>)[k]==="string"&&(v as Record<string,string>)[k].length<=65536);
   type Auth=Awaited<ReturnType<typeof auth>>;
   function rowKey(a:Auth){const p=canonicalBaselineProposal(a.canonical,env.WORKSPACE_ID!,Math.floor(now()/1000)).policy;return setupKey(p.node_id);}
@@ -57,7 +60,10 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
         let r=await manager.initialApproved?.(ep,a.proof);
         if(!r)r=await manager.mutate(ep,a.proof);
         if(!r)r=await manager.initialApproved?.(ep,a.proof);
-        if(!r||typeof r!=="object"||Object.keys(r).length!==1||(r as {revision?:unknown}).revision!==1)return setupView(updateSetup(a,{blocked:true}));
+        // A missing response is not proof of a conflicting CAS. Retrying CAS-0
+        // or exact CAS-1 readback cannot overwrite a changed/revoked rule.
+        if(!r)return setupView(s);
+        if(typeof r!=="object"||Object.keys(r).length!==1||(r as {revision?:unknown}).revision!==1)return setupView(updateSetup(a,{blocked:true}));
         s=updateSetup(a,{envelopeApproved:true});
       }
       if(!s.scopeApproved){
@@ -66,7 +72,8 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
         let r=await manager.initialApproved?.(cp,a.proof);
         if(!r)r=await manager.mutate(cp,a.proof);
         if(!r)r=await manager.initialApproved?.(cp,a.proof);
-        if(!r||typeof r!=="object"||Object.keys(r).length!==1||(r as {epoch?:unknown}).epoch!==1)return setupView(updateSetup(a,{blocked:true}));
+        if(!r)return setupView(s);
+        if(typeof r!=="object"||Object.keys(r).length!==1||(r as {epoch?:unknown}).epoch!==1)return setupView(updateSetup(a,{blocked:true}));
         s=updateSetup(a,{scopeApproved:true});
       }
       for(let i=0;i<attempts;i++){
@@ -88,7 +95,11 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
   async function begin(kind:unknown,proposal:unknown,proof:unknown){
     try{
       const a=await auth(kind,proposal,proof);
-      if(kind==="setup"&&store.get(setupKey(canonicalBaselineProposal(a.canonical,env.WORKSPACE_ID!,Math.floor(now()/1000)).policy.node_id)))throw deny();
+      if(kind==="setup"){
+        const prior=store.get<Setup>(rowKey(a));
+        if(prior&&(prior.intent!==a.intent||prior.actor!==a.actor||prior.email!==a.email||
+          prior.signed||prior.blocked||prior.expiresAt>now()))throw deny();
+      }
       if(setupBusy)throw deny();
       const r:Pending={nonce:token(),intent:a.intent,jwtDigest:a.jwtDigest,expiresAt:now()+45000};
       store.atomic(tx=>tx.put(key,r));
@@ -115,7 +126,19 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
       if(checked.intent!==r.intent||checked.jwtDigest!==r.jwtDigest)throw deny();
       if(kind==="setup"){
         const canonical=canonicalBaselineProposal(a.canonical,env.WORKSPACE_ID!,Math.floor(now()/1000));const p=canonical.policy,k=setupKey(p.node_id);
-        store.atomic(tx=>{const current=tx.get<Pending>(key);if(!current||current.nonce!==r.nonce||current.intent!==r.intent||current.expiresAt<=now()||tx.get(k))throw deny();tx.remove(key);tx.put(k,{intent:a.intent,actor:a.actor,email:a.email,workspace:p.workspace,node:p.node_id,envelopeSHA256:p.envelope_sha256,expiresAt:Math.min(now()+8*60000,p.expires_at*1000),policyExpiresAt:p.expires_at*1000,envelopeApproved:false,scopeApproved:false,signed:null,blocked:false} satisfies Setup);});
+        store.atomic(tx=>{
+          const current=tx.get<Pending>(key),prior=tx.get<Setup>(k);
+          if(!current||current.nonce!==r.nonce||current.intent!==r.intent||current.expiresAt<=now())throw deny();
+          const expiresAt=Math.min(now()+8*60000,p.expires_at*1000);
+          // Renew only the identical, unfinished proposal with a fresh owner
+          // passkey. Never erase approvals, change scope, or repeat a signature.
+          if(prior&&(prior.intent!==a.intent||prior.actor!==a.actor||prior.email!==a.email||
+            prior.signed||prior.blocked||prior.expiresAt>now()))throw deny();
+          tx.remove(key);
+          tx.put(k,prior?{...prior,expiresAt}:{intent:a.intent,actor:a.actor,email:a.email,
+            workspace:p.workspace,node:p.node_id,envelopeSHA256:p.envelope_sha256,expiresAt,
+            policyExpiresAt:p.expires_at*1000,envelopeApproved:false,scopeApproved:false,signed:null,blocked:false} satisfies Setup);
+        });
         return advance(a,4);
       }
       const approval:Approval|null=kind==="baseline"?{nonce:token(),proposalDigest:await baselineProposalDigest(a.canonical),jwtDigest:await digest(a.proof.jwt),expiresAt:Math.min(r.expiresAt,now()+30000)}:null;

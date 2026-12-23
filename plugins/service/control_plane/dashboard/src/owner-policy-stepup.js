@@ -30,7 +30,7 @@ export async function approveOwnerPolicy(kind,proposal,{signal,request=fetch,get
   const assertion={credentialId:encode(credential.rawId),clientDataJSON:encode(clientDataJSON),authenticatorData:encode(authenticatorData),signature:encode(signature),userHandle:userHandle===null?null:encode(userHandle)}
   const result=await post('/v1/owner/policy/commit',{kind,proposal:frozen,assertion})
   if(kind==='setup'){
-    if(!exact(result,['envelopeApproved','scopeApproved','signed','blocked'])||typeof result.envelopeApproved!=='boolean'||typeof result.scopeApproved!=='boolean'||typeof result.blocked!=='boolean'||(result.scopeApproved&&!result.envelopeApproved)||(result.signed!==null&&!result.scopeApproved))throw new Error('invalid_receipt');
+    if(!exact(result,['envelopeApproved','scopeApproved','signed','blocked','approval'])||typeof result.envelopeApproved!=='boolean'||typeof result.scopeApproved!=='boolean'||typeof result.blocked!=='boolean'||!['none','active','expired'].includes(result.approval)||(result.scopeApproved&&!result.envelopeApproved)||(result.signed!==null&&!result.scopeApproved))throw new Error('invalid_receipt');
     return result;
   }
   if(kind==='baseline'){

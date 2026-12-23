@@ -117,8 +117,8 @@ func TestBaselinePolicyExactProofAndGraph(t *testing.T) {
 		t.Fatal("unbound policy epoch accepted")
 	}
 	denied = true
-	if err := session.VerifyBaselinePolicy(t.Context(), i); err == nil {
-		t.Fatal("revocation accepted")
+	if err := session.VerifyBaselinePolicy(t.Context(), i); err == nil || !strings.Contains(err.Error(), "HTTP 403") {
+		t.Fatalf("revocation denial not diagnosed safely: %v", err)
 	}
 	if _, err := session.SessionBaselineHTTPClient(server.URL + "/other"); err == nil {
 		t.Fatal("unpinned path admitted")

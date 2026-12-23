@@ -40,10 +40,10 @@ function signedResult(result:unknown,proposal:any){
  return {trust:r.trust,policy:r.policy,owner_public_der:r.owner_public_der};
 }
 function setupStatus(raw:unknown,proposal:unknown){
- if(!exact(raw,["envelopeApproved","scopeApproved","signed","blocked"]))throw Error("invalid_status");
- const s=raw as {envelopeApproved:unknown,scopeApproved:unknown,signed:unknown,blocked:unknown};
- if(typeof s.envelopeApproved!=="boolean"||typeof s.scopeApproved!=="boolean"||typeof s.blocked!=="boolean"||(s.scopeApproved&&!s.envelopeApproved)||(s.signed!==null&&!s.scopeApproved))throw Error("invalid_status");
- return {envelopeApproved:s.envelopeApproved,scopeApproved:s.scopeApproved,blocked:s.blocked,signed:s.signed===null?null:signedResult(s.signed,proposal)};
+ if(!exact(raw,["envelopeApproved","scopeApproved","signed","blocked","approval"]))throw Error("invalid_status");
+ const s=raw as {envelopeApproved:unknown,scopeApproved:unknown,signed:unknown,blocked:unknown,approval:unknown};
+ if(typeof s.envelopeApproved!=="boolean"||typeof s.scopeApproved!=="boolean"||typeof s.blocked!=="boolean"||!["none","active","expired"].includes(s.approval as string)||(s.scopeApproved&&!s.envelopeApproved)||(s.signed!==null&&!s.scopeApproved))throw Error("invalid_status");
+ return {envelopeApproved:s.envelopeApproved,scopeApproved:s.scopeApproved,blocked:s.blocked,approval:s.approval,signed:s.signed===null?null:signedResult(s.signed,proposal)};
 }
 export async function ownerPolicyStepUpHTTP(request:Request,env:Env):Promise<Response|null>{
   const url=new URL(request.url);
@@ -64,6 +64,7 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env):Promise<Res
     const input=await read(request);
     const commit=url.pathname.endsWith("/commit"),resume=url.pathname.endsWith("/resume");
     if(!exact(input,commit?["kind","proposal","assertion"]:["kind","proposal"])||!["chunk","envelope","baseline","setup"].includes(input.kind))return reply(400,{error:"invalid_request"});
+    if(resume&&input.kind!=="setup")return reply(400,{error:"invalid_request"});
     if(input.kind==="setup"){
       const p=canonicalBaselineProposal(input.proposal,env.WORKSPACE_ID!);
       if(!configuredProposals(env).some(x=>JSON.stringify(x)===JSON.stringify(p)))return reply(403,{error:"setup_not_configured"});

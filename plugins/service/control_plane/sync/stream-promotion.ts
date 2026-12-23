@@ -9,7 +9,11 @@ export interface PromotionScope {
 }
 export interface PromotionDeps {
   staging: Pick<R2Bucket, "get">,
-  dest: Pick<R2Bucket, "get" | "put">,
+  // Promotion always uses a streaming conditional create. Model exactly
+  // that capability, including a null result for a rejected condition.
+  dest: Pick<R2Bucket, "get"> & {
+    put(key:string, body:ReadableStream, options:R2PutOptions & {onlyIf:Headers|R2Conditional}):Promise<R2Object|null>
+  },
   authorize: (scope: Readonly<PromotionScope>) => unknown,
   fixedLength?: (n: number) => { readable: ReadableStream, writable: WritableStream },
   newDigest?: () => DigestAccumulator,
