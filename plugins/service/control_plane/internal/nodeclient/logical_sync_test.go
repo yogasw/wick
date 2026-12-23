@@ -112,7 +112,7 @@ func TestLogicalSyncProofHTTPAndRecipientReceipt(t *testing.T) {
 				w.WriteHeader(503)
 				return
 			}
-			json.NewEncoder(w).Encode(map[string]any{"receipts": []LogicalPublishReceipt{{"node", 1, actual.Receipt}}})
+			json.NewEncoder(w).Encode(map[string]any{"receipts": []LogicalPublishReceipt{{Node: "node", Cursor: 1, Receipt: actual.Receipt}}})
 		case "logical_pull":
 			if i.Reference == "1" && req.ContentLength == 0 {
 				json.NewEncoder(w).Encode(map[string]any{"delivery": nil})
