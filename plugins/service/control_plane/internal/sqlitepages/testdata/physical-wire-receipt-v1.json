@@ -1,0 +1,6 @@
+{
+  "manifest": "{\"workspace\":\"lab\",\"sender\":\"kilo\",\"receiver\":\"kilo\",\"dataset\":\"sqlite-db\",\"keyId\":\"distinct-delta-key\",\"keyEpoch\":1,\"graphId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"rootReceiptSHA256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"policyEpoch\":1,\"generation\":2,\"previousReceiptSHA256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"cipherBytes\":3,\"cipherSHA256\":\"039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81\"}",
+  "receipt": "{\"body\":\"[\\\"wick-physical-delta-receipt-v1\\\",\\\"32e9bd91203cf1e462f49213ebac173c88c8d2fa008e868f1ec8650af2c39e12\\\",\\\"lab\\\",\\\"kilo\\\",\\\"kilo\\\",\\\"sqlite-db\\\",\\\"distinct-delta-key\\\",1,\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\",1,\\\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\\",\\\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\\",2,3,\\\"039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81\\\"]\",\"signature\":\"z26qX9m7T8bL8VSvNBd5t32gj1lApLCzy7a9nxKNHIsG8mx16NzBgfBQyNPkcIJtYWy79edmkzp8ZnYDNb-sFg\"}",
+  "publicX": "11xV60fdFhcz-qTcUdlqFn103qgVHMfkVUZDMrI1h3w",
+  "publicY": "eMrzoqTv4aQ1EtqvZwanl-u2IMsvpZlSOro7YexN62g"
+}

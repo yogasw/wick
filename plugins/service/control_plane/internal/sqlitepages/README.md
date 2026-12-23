@@ -75,3 +75,28 @@ runner exercises capture, exact retry, revocation, no-change detection and
 detached replay via a synthetic receipt authority. It accepts only injected
 trusted capture/key/authorization/transport capabilities and is not registered
 at startup. No production Worker binding or Gate request flag is changed.
+
+### Private physical authority pilot
+
+`sync/physical-delta-authority.ts` reserves one exact next manifest for a
+single writer/receiver chain rooted in an independently approved baseline
+receipt. The storage capability is private and must independently prove
+conditional immutable object creation plus exact ciphertext readback. The
+coordinator commits a signed receipt and next head in one durable CAS. Lost
+ACK retry uses the same digest and storage object; conflicting reservations,
+wrong receipt, graph, key, proof, storage evidence and local revocation fail
+closed. The pilot caps ciphertext at 8 MiB per request; larger changes need
+reviewed bounded transport and may not silently fall back to a full backup.
+`physical_wire_linux.go` serializes the exact metadata and verifies P-256
+receipts against a pinned key. Generation-one baseline uses the existing
+original snapshot receipt verifier separately. The static fixture is an actual
+WebCrypto authority receipt with only the ephemeral public coordinates saved.
+
+This is not a deployed Worker or a complete production transport. The owner
+approval/root receipt verifier, independent proof-v1 authentication, actual
+R2 private storage adapter, authoritative delta-purpose envelope, revocation
+fanout to fence the local coordinator, signer provisioning, native journal
+transport and device lifecycle integration are required. The production owner
+policy must limit the actual change/image budgets. Provider-backed staging,
+crash/restart and detached recovery, and a solution for the pinned SQLite
+library's race/checkptr instrumentation failure are required before activation.
