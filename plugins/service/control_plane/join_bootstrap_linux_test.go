@@ -50,7 +50,7 @@ func TestJoinTokenExactSignedDecisionAndRecoveryCustody(t *testing.T) {
 	a.FillBytes(sig[:32])
 	b.FillBytes(sig[32:])
 	d.Signature = base64.RawURLEncoding.EncodeToString(sig)
-	token := gatePairingToken{Origin: "https://devices.example.test", Workspace: "lab", Ticket: ticket, ExpiresAt: d.ExpiresAt, Join: &joinBootstrapToken{Decision: d, Pins: joinBootstrapPins{j, o, r, remote}}}
+	token := gatePairingToken{Origin: "https://devices.example.test", Workspace: "lab", Ticket: ticket, ExpiresAt: d.ExpiresAt, Join: &joinBootstrapToken{Decision: d, Pins: joinBootstrapPins{JoinPublicDER: j, OwnerPublicDER: o, ReceiptPublicDER: r, RemotePublicDER: remote}}}
 	raw, _ = json.Marshal(token)
 	value := pairingJoinTokenPrefix + base64.RawURLEncoding.EncodeToString(raw)
 	parsed, e := parseGatePairingToken(value, now)
