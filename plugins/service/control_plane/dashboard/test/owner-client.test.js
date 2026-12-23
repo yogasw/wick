@@ -116,9 +116,10 @@ test('revoke sends one exact same-origin POST and checks response identity and s
 test('pending fences and exact readback never imply complete revocation', async () => {
   const { revokeOwnerNode, readOwnerRevocation } = await import('../src/owner-client.js');
   const archived = {...node,revokedAt:node.createdAt + 1};
-  const partial = {node:archived,propagation:'pending',pending:['snapshot']};
+  const partial = {node:archived,propagation:'pending',pending:['snapshot','kms','join','logical']};
   const pending = await revokeOwnerNode(node.id,{request:async()=>Response.json(partial,{status:503})});
   assert.equal(pending.propagation,'pending');
+  assert.deepEqual(pending.pending,['snapshot','kms','join','logical']);
   const status = await readOwnerRevocation(node.id,{request:async(path,init)=>{
     assert.equal(path,'/v1/nodes/node-1/revocation');
     assert.equal(init.method,'GET');

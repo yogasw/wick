@@ -3,6 +3,8 @@
 // and an owner ceremony, never from a browser-provided receipt.
 import type {DatabaseJoinAuthority,DatabaseJoinDecision,JoinIssueIntent,JoinRecipient} from "../worker/src/database-join.ts"
 import {parseJoinDecision,parseRecoveryPublic} from "../worker/src/database-join.ts"
+import {createJoinPossession} from "./recovery-possession.ts"
+import type {ChallengeAuth} from "./recovery-possession.ts"
 import type {Store} from "../worker/src/types.ts"
 import {bytes,encode,isToken} from "../worker/src/auth.ts"
 
@@ -65,14 +67,19 @@ export interface PrivateJoinDeps {
   verifyOwner:(intent:Readonly<JoinIssueIntent>,proof:{jwt:string,origin:string})=>Promise<boolean>
   verifiedSource:(intent:Readonly<JoinIssueIntent>,expected?:Readonly<VerifiedSource>)=>Promise<VerifiedSource|null>
   verifyRecipient:(decision:Readonly<DatabaseJoinDecision>,recipient:Readonly<JoinRecipient>)=>Promise<boolean>
+  authenticateChallenge:ChallengeAuth
 }
 
 // Creates signed, durable authority records and an idempotent pending job.
 // Queue does not create a grant; the private artifact runner must perform
 // recovery-key possession and recheck live source, policy and recipient
 // before accessing any ciphertext or performing a scoped restore.
-export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps):DatabaseJoinAuthority {
-  return {
+export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
+  if(typeof d.authenticateChallenge!=="function")throw DENY()
+  const possession=createJoinPossession({store:d.store,now:d.now,authenticate:d.authenticateChallenge,authorize:async(decision,recipient)=>{
+    const row=d.store.get<Row>(key(decision.ticketHash));return !!row?.recipient&&sameDecision(row.decision,decision)&&JSON.stringify(row.recipient)===JSON.stringify(recipient)&&await d.strategyReady(decision.strategy)===true&&await d.verifyRecipient(decision,recipient)===true&&sameSource(decision,await d.verifiedSource(intentOf(decision),decision))
+  }})
+  const authority:DatabaseJoinAuthority={
     async readiness(){
       return {graphId:d.graphId,emptyBootstrap:await d.strategyReady("empty-bootstrap")===true,
         logicalMerge:await d.strategyReady("logical-merge")===true}
@@ -99,7 +106,7 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps):DatabaseJo
         return decision
       })
     },
-    async queue(raw,rawRecipient){
+    async queueJoin(raw,rawRecipient){
       const i=intentOf(raw)
       const checked=parseJoinDecision(raw,i)
       if (!checked)throw DENY()
@@ -121,9 +128,11 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps):DatabaseJo
           if (!validIntent(i,d.graphId,d.now()))throw DENY()
           tx.put(key(decision.ticketHash),{...prior,recipient,queuedAt:d.now()} satisfies Row)
         }
-        return {status:"queued",ticketHash:decision.ticketHash,nodeId:recipient.nodeId,
+        const challenge=possession.register(tx,decision,recipient)
+        return {status:possession.state(challenge),ticketHash:decision.ticketHash,nodeId:recipient.nodeId,
           recoveryFingerprint:recipient.recoveryFingerprint,receiptDigest:decision.receiptDigest}
       })
     },
   }
+  return {...authority,challengeSource:(workspace:string,actor:string,credential:unknown)=>possession.poll(workspace,actor,"source",credential),challengeRecipient:(workspace:string,actor:string,credential:unknown)=>possession.poll(workspace,actor,"recipient",credential),offerChallenge:possession.offer,answerChallenge:possession.answer,verifiedPossession:possession.verified,revokePossession:possession.revoke}
 }

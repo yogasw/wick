@@ -1,3 +1,4 @@
+import type {JoinChallengeRPC} from "../../sync/join-challenge-http.ts"
 import type {LogicalDeliveryRPC} from "../../sync/logical-private-http.ts"
 import type {DatabaseJoinAuthority,DatabaseJoinDecision} from "./database-join.ts"
 import type {KeyEnvelopePublisherRPC,KeyEnvelopeRecipientRPC} from "../../sync/key-envelope-private-http.ts"
@@ -139,6 +140,8 @@ export interface WorkerEnv {
   GATE_MACHINE_ORIGIN?: string
   GATE_DATABASE_JOIN_ENABLED?: string
   DATABASE_JOIN_AUTHORITY?: DatabaseJoinAuthority
+  GATE_JOIN_CHALLENGE_INGRESS_ENABLED?: string
+  DATABASE_JOIN_CHALLENGE?: JoinChallengeRPC
   GATE_MACHINE_RATE_LIMITER?: RateLimiter
   GATE_CHUNK_INGRESS_ENABLED?: string
   CHUNK_COORDINATOR?: ChunkCoordinatorRPC
@@ -157,6 +160,8 @@ export interface WorkerEnv {
   BASELINE_POLICY_DELIVERY?:{read(intent:unknown,credential:unknown):Promise<unknown>}
   OWNER_POLICY_STEPUP?:{begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>}
   STORAGE_METADATA?: {usage(): Promise<unknown>; temporaryUsage?(): Promise<unknown>}
+  JOIN_REVOKER?: {revokeNode(workspace:string,node:string):Promise<{workspace:string,node:string,revoked:boolean}>}
+  LOGICAL_REVOKER?: {revokeNode(workspace:string,node:string):Promise<{workspace:string,node:string,revoked:boolean}>}
   SNAPSHOT_REVOKER?: SnapshotRevoker
   KMS_REVOKER?: KmsRevoker
   REGISTRY?: DurableObjectNamespace

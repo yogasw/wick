@@ -248,8 +248,8 @@ function revocationRecord(body, nodeId, allowActive) {
   const pending = body?.pending ?? [];
   if (node.id !== nodeId || !['active','local_only','pending','complete'].includes(propagation) ||
       (propagation === 'active' ? !allowActive || node.revokedAt !== null : node.revokedAt === null) ||
-      !Array.isArray(pending) || pending.length > 2 || new Set(pending).size !== pending.length ||
-      pending.some((target) => !['snapshot','kms'].includes(target)) ||
+      !Array.isArray(pending) || pending.length > 4 || new Set(pending).size !== pending.length ||
+      pending.some((target) => !['snapshot','kms','join','logical'].includes(target)) ||
       ((propagation === 'pending') !== (pending.length > 0))) {
     throw new OwnerReadError('invalid_response');
   }

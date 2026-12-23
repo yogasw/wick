@@ -19,7 +19,7 @@ async function fixture(){
   const deps={store,graphId:intent.graphId,signingKey:keys.privateKey,verificationKey:keys.publicKey,now:()=>now,
     strategyReady:async()=>merge,verifyOwner:async()=>owner,verifiedSource:async()=>live ?
       {manifestDigest:"b".repeat(64),receiptDigest:"c".repeat(64),generation:1,keyEpoch:1}:null,
-    verifyRecipient:async()=>recipientLive}
+    verifyRecipient:async()=>recipientLive,authenticateChallenge:async(_w,_a,i,c)=>i===c}
   const authority=createPrivateDatabaseJoinAuthority(deps)
   return {authority,intent,recipient,proof:{jwt:"fixture",origin:"fixture"},deps,
     setOwner:v=>owner=v,setLive:v=>live=v,setRecipient:v=>recipientLive=v,setMerge:v=>merge=v,expire:()=>now+=300_001}
@@ -27,17 +27,17 @@ async function fixture(){
 test("private join authority binds strategy and exact receipt with durable single recipient queue",async()=>{
   const f=await fixture()
   const d=await f.authority.issue(f.intent,f.proof)
-  await assert.rejects(f.authority.queue({...d,strategy:"empty-bootstrap"},f.recipient),/not_authorized/)
-  await assert.rejects(f.authority.queue({...d,receiptDigest:"d".repeat(64)},f.recipient),/not_authorized/)
+  await assert.rejects(f.authority.queueJoin({...d,strategy:"empty-bootstrap"},f.recipient),/not_authorized/)
+  await assert.rejects(f.authority.queueJoin({...d,receiptDigest:"d".repeat(64)},f.recipient),/not_authorized/)
   const recreated=createPrivateDatabaseJoinAuthority(f.deps)
-  const result=await recreated.queue(d,f.recipient)
-  assert.deepEqual(result,await recreated.queue(d,f.recipient))
-  await assert.rejects(recreated.queue(d,{...f.recipient,nodeId:"other"}),/not_authorized/)
+  const result=await recreated.queueJoin(d,f.recipient)
+  assert.deepEqual(result,await recreated.queueJoin(d,f.recipient))
+  await assert.rejects(recreated.queueJoin(d,{...f.recipient,nodeId:"other"}),/not_authorized/)
   f.expire()
   // Only the exact previously queued decision can reconcile an ambiguous ACK.
-  assert.deepEqual(result,await recreated.queue(d,f.recipient))
+  assert.deepEqual(result,await recreated.queueJoin(d,f.recipient))
   f.setLive(false)
-  await assert.rejects(recreated.queue(d,f.recipient),/not_authorized/)
+  await assert.rejects(recreated.queueJoin(d,f.recipient),/not_authorized/)
 })
 test("private join rejects unsupported strategy, unapproved owner/custody, revoked recipient and expired new claims",async()=>{
   const f=await fixture()
@@ -52,9 +52,26 @@ test("private join rejects unsupported strategy, unapproved owner/custody, revok
   f.setLive(true)
   const d=await f.authority.issue(f.intent,f.proof)
   f.setRecipient(false)
-  await assert.rejects(f.authority.queue(d,f.recipient),/not_authorized/)
+  await assert.rejects(f.authority.queueJoin(d,f.recipient),/not_authorized/)
   f.setRecipient(true)
-  await assert.rejects(f.authority.queue(d,{...f.recipient,recoveryFingerprint:"d".repeat(64)}),/not_authorized/)
+  await assert.rejects(f.authority.queueJoin(d,{...f.recipient,recoveryFingerprint:"d".repeat(64)}),/not_authorized/)
   f.expire()
-  await assert.rejects(f.authority.queue(d,f.recipient),/not_authorized/)
+  await assert.rejects(f.authority.queueJoin(d,f.recipient),/not_authorized/)
 })
+
+test('recovery possession challenge is exact, restart-safe, proof-bound, verified before queued artifact',async()=>{
+ const f=await fixture(),decision=await f.authority.issue(f.intent,f.proof);const queued=await f.authority.queueJoin(decision,f.recipient) as any;assert.equal(queued.status,'challenged');assert.equal(await f.authority.verifiedPossession(decision,f.recipient),false);
+ const enc=new TextEncoder(),sha=async(b:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');const proof=(action:string,actor:string,reference:string)=>JSON.stringify({action,workspace:f.intent.workspace,actor_node:actor,reference});const source=decision.sourceNode,recipient=f.recipient.nodeId;
+ assert.equal(await f.authority.challengeRecipient(decision.workspace,recipient,proof('join_challenge_recipient',recipient,'next')),null);
+ const job=await f.authority.challengeSource(decision.workspace,source,proof('join_challenge_source',source,'next')) as any;assert.ok(job);assert.equal(job.recipientPublic,f.recipient.recoveryPublic);assert.equal(job.scope.recipientNode,recipient);
+ const answerBytes=crypto.getRandomValues(new Uint8Array(32)),response=encode(answerBytes);const offer={scope:job.scope,ciphertext:encode(crypto.getRandomValues(new Uint8Array(1200))),responseSHA256:await sha(answerBytes)};const rawOffer=JSON.stringify(offer);
+ await assert.rejects(f.authority.offerChallenge(decision.workspace,recipient,rawOffer,proof('join_challenge_offer',recipient,await sha(enc.encode(rawOffer)))));await assert.rejects(f.authority.offerChallenge(decision.workspace,source,rawOffer,'bad-proof'));
+ assert.equal(await f.authority.offerChallenge(decision.workspace,source,rawOffer,proof('join_challenge_offer',source,await sha(enc.encode(rawOffer)))),true);
+ const recreated=createPrivateDatabaseJoinAuthority(f.deps);assert.equal(await recreated.offerChallenge(decision.workspace,source,rawOffer,proof('join_challenge_offer',source,await sha(enc.encode(rawOffer)))),true);
+ const wrongOffer=JSON.stringify({...offer,responseSHA256:'d'.repeat(64)});await assert.rejects(recreated.offerChallenge(decision.workspace,source,wrongOffer,proof('join_challenge_offer',source,await sha(enc.encode(wrongOffer)))));
+ const delivery=await recreated.challengeRecipient(decision.workspace,recipient,proof('join_challenge_recipient',recipient,'next')) as any;assert.equal(delivery.ciphertext,offer.ciphertext);assert.equal(Object.hasOwn(delivery,'responseSHA256'),false);assert.equal(Object.hasOwn(delivery,'recipientPublic'),false);
+ const wrong=JSON.stringify({scope:job.scope,response:encode(crypto.getRandomValues(new Uint8Array(32)))});await assert.rejects(recreated.answerChallenge(decision.workspace,recipient,wrong,proof('join_challenge_answer',recipient,await sha(enc.encode(wrong)))));
+ const raw=JSON.stringify({scope:job.scope,response});await assert.rejects(recreated.answerChallenge(decision.workspace,source,raw,proof('join_challenge_answer',source,await sha(enc.encode(raw)))));assert.equal(await recreated.verifiedPossession(decision,f.recipient),false);
+ assert.equal(await recreated.answerChallenge(decision.workspace,recipient,raw,proof('join_challenge_answer',recipient,await sha(enc.encode(raw)))),true);assert.equal(await recreated.answerChallenge(decision.workspace,recipient,raw,proof('join_challenge_answer',recipient,await sha(enc.encode(raw)))),true);assert.equal(await recreated.verifiedPossession(decision,f.recipient),true);assert.equal((await recreated.queueJoin(decision,f.recipient) as any).status,'queued');
+ recreated.revokePossession(source);assert.equal(await recreated.verifiedPossession(decision,f.recipient),false);await assert.rejects(recreated.queueJoin(decision,f.recipient));
+});

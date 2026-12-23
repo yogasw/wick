@@ -52,7 +52,7 @@ func (s *Session) joinHeartbeat(ctx context.Context, version string, recoveryPub
 		return DatabaseJoinProgress{}, errors.New("database join heartbeat response did not match the device")
 	}
 	switch reply.DatabaseJoin.State {
-	case "awaiting-authority", "awaiting-artifact", "awaiting-recovery-key":
+	case "awaiting-authority", "awaiting-recovery-proof", "awaiting-artifact", "awaiting-recovery-key", "expired":
 		if len(recoveryPublic) > 0 && reply.DatabaseJoin.State == "awaiting-recovery-key" {
 			return DatabaseJoinProgress{}, errors.New("database join key was not accepted")
 		}

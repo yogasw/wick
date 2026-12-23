@@ -25,14 +25,14 @@ action. It does not implement source custody or artifact recovery by itself.
   computes the recovery fingerprint and records it exactly once. Changed
   keys, stale proof sequences, expired unclaimed authorizations, revocations
   and changed graph identity fail closed.
-* Only then can the registry request private authority `queue`, passing the
+* Only then can the registry request private authority `queueJoin`, passing the
   signed decision and durable exact enrolled recipient. The private authority
   independently verifies signature, current custody and source/recipient
-  eligibility, performs a recovery-private-key possession challenge, and
-  durably/idempotently schedules recipient-specific artifact generation.
-  A provider acknowledgement must echo the exact ticket hash, receipt
-  digest, recipient and recovery fingerprint. Registry reports
-  `awaiting-artifact`, not restore or sync success.
+  eligibility, durably reserves a recovery-private-key possession challenge,
+  and only after verified response may acknowledge artifact preparation.
+  An authority acknowledgement must echo exact ticket hash, receipt digest,
+  recipient and recovery fingerprint. Registry reports `awaiting-recovery-proof`
+  before possession and `awaiting-artifact` afterward, not restore or sync success.
 * No new storage grant, public key-envelope write route, raw key or
   ciphertext reuse is authorized by this registry implementation. Completed
   artifact/receipt delivery and detached restore are separate capabilities.
@@ -55,9 +55,54 @@ replay tests pass. The private authority must deny an unsupported strategy.
 
 See [logical merge pilot](../internal/logicalmerge/README.md) for the causal reconciliation semantics and detached durable SQLite ledger with narrow Wick metadata projection. Live application writes and credential transfer remain disabled.
 
-The current branch provides the registry contract and tests with an isolated
-private-authority fixture. The private authority, native recovery-private-key
-challenge, source artifact producer and detached recipient runner remain to
-be integrated. Do not configure `GATE_DATABASE_JOIN_ENABLED=true` in a live
+The current branch provides the private registry, recovery-possession
+challenge and native delivery runner. Actual owner/source custody services,
+source artifact producer, production supervisor and live core import remain
+to be integrated. Do not configure `GATE_DATABASE_JOIN_ENABLED=true` in a live
 deployment until that graph exists and has passed real synthetic end-to-end
 tests. The dashboard intentionally does not offer an enabled Join action.
+
+## Recovery private-key possession (default off)
+
+The private `JoinAuthorityRegistry` now durably reserves a short exact
+challenge when the verified recipient claim is queued. Gate reports
+`awaiting-recovery-proof`, not `awaiting-artifact`, until possession succeeds.
+An enrolled source polls a proof-bound job and uses the exact recipient X-Wing
+public key to encrypt a fresh random 32-byte challenge. The private authority
+stores only opaque ciphertext and SHA-256 of the expected derived answer. The
+recipient independently verifies the signed join decision against a pinned
+public authority key, decapsulates with its own recovery private key, and
+answers via its own proof-v1 device identity. Wrong recipient, substituted
+scope, expired challenge, reused/changed offer, revocation or missing current
+owner/source custody fails closed. The approved source is trusted not to leak
+its synthetic challenge/answer; no credential or DB bytes are included. The
+private `verifiedPossession` capability is only evidence for the separately
+reviewed artifact/policy runner; it issues no storage grant. Proof remains valid
+only while exact enrollment and owner/source authorization remain current.
+
+Gate machine endpoints are exact POST `/v1/database-join/{source,recipient,offer,answer}`,
+sharing the existing machine rate limiter. They require both join and
+`GATE_JOIN_CHALLENGE_INGRESS_ENABLED=true`, proof-v1 and private named challenge
+binding; owner origin is denied. `RegistryJoinIdentity` checks the exact
+pending recipient record at the Gate registry using a private-only DO path.
+A logical-merge invitation additionally requires the logical machine transport
+binding and explicit flag. Missing challenge/transport graph cannot offer a
+working join. Unverified challenges retry automatically on the same claimed
+invitation (bounded to three trials and 30 minutes); expiration is a distinct
+state, not pairing or restore success. Never silently re-pair an existing node.
+
+`database-join-entrypoint.ts` defines separate named private authority,
+challenge, possession verifier and revocation capabilities. Its graph must
+bind a real independently authenticated owner policy, verified source custody,
+`RegistryJoinIdentity`, and the existing proof-v1 identity verifier; use a
+unique private authority signing key. No public routes or preview URLs. The
+native `RunJoinProofTick` services pending source/recipient tasks with exact
+HTTPS proof, pinned key and independently resolved owner policy. Production
+supervisor provisioning (authority pin and recipient recovery identity),
+actual source receipt/custody verifier and logical policy/import adapters,
+revocation fanout bindings, and provider-backed two-device tests remain to be connected.
+No production flag is changed by the implementation. Local Workerd SQLite DO
+and named RPC tests use isolated authorization fixtures; Go TLS tests use real
+X-Wing challenge/response with separate device signing and recovery keys.
+
+Revocation now durably records required `join` and `logical` fences whenever their graph or bindings are configured. Later disabling flags cannot clear outstanding revocations. Gate reports propagation complete only after every required private service acknowledges the exact workspace and node.

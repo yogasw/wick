@@ -52,21 +52,22 @@ export interface DatabaseJoinAuthority {
   // Independently verify the decision's signature, live policy, exact
   // enrolled recipient proof and idempotently queue new artifact creation.
   // Never return a storage grant, plaintext or recovery private key here.
-  queue(decision: DatabaseJoinDecision, recipient: JoinRecipient): Promise<unknown>
+  queueJoin(decision: DatabaseJoinDecision, recipient: JoinRecipient): Promise<unknown>
 }
 export interface PendingDatabaseJoin {
   decision: DatabaseJoinDecision
   enrolledNodeId: string
   enrolledFingerprint: string
   recipient?: JoinRecipient
-  state: 'awaiting-recovery-key' | 'awaiting-authority' | 'awaiting-artifact'
+  state: 'awaiting-recovery-key' | 'awaiting-authority' | 'awaiting-recovery-proof' | 'awaiting-artifact' | 'expired'
 }
 const key = (nodeId:string) => 'database-join:' + nodeId
 
 export function joinAuthority(env:WorkerEnv): DatabaseJoinAuthority|null {
   const binding=env.DATABASE_JOIN_AUTHORITY
   // Deliberately not implied by ordinary sync, pairing or metadata bindings.
-  if (env.GATE_DATABASE_JOIN_ENABLED !== 'true' ||
+  if (env.GATE_DATABASE_JOIN_ENABLED !== 'true' || typeof env.JOIN_REVOKER?.revokeNode!=='function' || env.GATE_JOIN_CHALLENGE_INGRESS_ENABLED !== 'true' || env.ENROLLED_SYNC_CHUNK_IDENTITY !== 'true' ||
+      !env.DATABASE_JOIN_CHALLENGE || !['challengeSource','challengeRecipient','offerChallenge','answerChallenge'].every(k=>typeof (env.DATABASE_JOIN_CHALLENGE as any)[k]==='function') ||
       env.NODE_REQUEST_AUTH !== 'proof-v1' ||
       typeof env.SYNC_AUTHORITY_GRAPH_ID !== 'string' ||
       !graph.test(env.SYNC_AUTHORITY_GRAPH_ID) ||
@@ -75,7 +76,7 @@ export function joinAuthority(env:WorkerEnv): DatabaseJoinAuthority|null {
       env.GATE_KEY_ENVELOPE_INGRESS_ENABLED !== 'true' ||
       !env.CHUNK_COORDINATOR || !env.CHUNK_RECIPIENT_COORDINATOR ||
       !env.KEY_ENVELOPE_PUBLISHER || !env.KEY_ENVELOPE_RECIPIENT ||
-      typeof binding?.readiness !== 'function' || typeof binding?.issue !== 'function' || typeof binding?.queue !== 'function') return null
+      typeof binding?.readiness !== 'function' || typeof binding?.issue !== 'function' || typeof binding?.queueJoin !== 'function') return null
   return binding
 }
 
@@ -170,8 +171,8 @@ export function acknowledgeJoin(tx:Store,nodeId:string,pending:PendingDatabaseJo
   const r=result as Record<string,unknown>
   const fields=['status','ticketHash','nodeId','recoveryFingerprint','receiptDigest']
   if (Object.keys(r).length!==fields.length || !fields.every(k=>Object.hasOwn(r,k)) ||
-      r.status!=='queued' || r.ticketHash!==pending.decision.ticketHash || r.nodeId!==nodeId ||
+      !['queued','challenged','expired'].includes(String(r.status)) || r.ticketHash!==pending.decision.ticketHash || r.nodeId!==nodeId ||
       r.recoveryFingerprint!==pending.recipient.recoveryFingerprint || r.receiptDigest!==pending.decision.receiptDigest) return false
-  tx.put(key(nodeId),{...pending,state:'awaiting-artifact'} satisfies PendingDatabaseJoin)
+  tx.put(key(nodeId),{...pending,state:r.status==='queued'?'awaiting-artifact':r.status==='expired'?'expired':'awaiting-recovery-proof'} satisfies PendingDatabaseJoin)
   return true
 }

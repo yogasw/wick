@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { bytes, digest, encode, enrollmentInput, signingInput, token, verifyOwner } from '../src/auth.ts'
-import { handle } from '../src/index.ts'
+import registryWorker,{handle,Registry} from '../src/index.ts'
 import { deviceProofInput } from '../src/device-proof.ts'
 import { SQLiteStore } from '../src/store.ts'
 import {createPrivateDatabaseJoinAuthority} from '../../sync/database-join-authority.ts'
@@ -553,7 +553,7 @@ test('database join cannot silently issue an independent pairing invitation', as
 
 test('one-token database join durably binds verified recovery key and queues only exact private authorization', async () => {
   const f=await testFixture({NODE_REQUEST_AUTH:'proof-v1',GATE_MACHINE_INGRESS_ENABLED:'true',GATE_MACHINE_ORIGIN:addr,
-    GATE_DATABASE_JOIN_ENABLED:'true',SYNC_AUTHORITY_STATUS_MODE:'production',SYNC_AUTHORITY_GRAPH_ID:'a'.repeat(64),
+    GATE_DATABASE_JOIN_ENABLED:'true',GATE_JOIN_CHALLENGE_INGRESS_ENABLED:'true',JOIN_REVOKER:{revokeNode(){}},LOGICAL_REVOKER:{revokeNode(){}},ENROLLED_SYNC_CHUNK_IDENTITY:'true',GATE_LOGICAL_SYNC_INGRESS_ENABLED:'true',LOGICAL_DELIVERY:{publish(){},pull(){},download(){}},DATABASE_JOIN_CHALLENGE:{challengeSource(){},challengeRecipient(){},offerChallenge(){},answerChallenge(){}},SYNC_AUTHORITY_STATUS_MODE:'production',SYNC_AUTHORITY_GRAPH_ID:'a'.repeat(64),
     GATE_CHUNK_INGRESS_ENABLED:'true',GATE_KEY_ENVELOPE_INGRESS_ENABLED:'true',
     CHUNK_COORDINATOR:{},CHUNK_RECIPIENT_COORDINATOR:{},KEY_ENVELOPE_PUBLISHER:{},KEY_ENVELOPE_RECIPIENT:{}})
   f.options.machineHeartbeat=true
@@ -579,18 +579,20 @@ test('one-token database join durably binds verified recovery key and queues onl
     },
     verifiedSource:async intent=>intent.sourceNode===source.node.id ?
       {manifestDigest:'b'.repeat(64),receiptDigest:'c'.repeat(64),generation:7,keyEpoch:2}:null,
+    authenticateChallenge:async()=>false,
     verifyRecipient:async(decision,recipient)=>{
-      const pending=readJoin(f.storeRef(),recipient.nodeId)
-      return pending?.decision.signature===decision.signature&&JSON.stringify(pending.recipient)===JSON.stringify(recipient)
+      const registry=new Registry({storage:f.storage} as any,f.env as any)
+      const response=await registry.fetch(new Request('https://internal.invalid/__wick-private/database-join/verify-recipient',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({decision,recipient})}))
+      return response.ok&&(await response.json() as any).verified===true
     }
   })
   f.env.DATABASE_JOIN_AUTHORITY={
     readiness:()=>authority.readiness(),
     async issue(intent,proof){issues++;return authority.issue(intent,proof)},
-    async queue(decision,recipient){
+    async queueJoin(decision,recipient){
       queues++
       if(failQueue)throw Error('transient private authority outage')
-      return authority.queue(decision,recipient)
+      return authority.queueJoin(decision,recipient)
     }
   }
   const invite={label:'new recipient',mode:'invite',database:'join',sourceNode:source.node.id,dataset:'database',strategy:'logical-merge'}
@@ -630,12 +632,14 @@ test('one-token database join durably binds verified recovery key and queues onl
   failQueue=false
   const retry=await beat(recipient.node,recipient.token,keys,3,body)
   assert.equal(retry.status,200)
-  assert.deepEqual((await retry.json()).databaseJoin,{state:'awaiting-artifact'})
+  assert.deepEqual((await retry.json()).databaseJoin,{state:'awaiting-recovery-proof'})
   assert.equal(queues,2)
   const again=await beat(recipient.node,recipient.token,keys,4,body)
   assert.equal(again.status,200)
-  assert.deepEqual((await again.json()).databaseJoin,{state:'awaiting-artifact'})
-  assert.equal(queues,2)
+  assert.deepEqual((await again.json()).databaseJoin,{state:'awaiting-recovery-proof'})
+  assert.equal(queues,3)
+  const p=readJoin(f.storeRef(),recipient.node.id)!
+  assert.equal((await registryWorker.fetch(new Request('https://internal.invalid/__wick-private/database-join/verify-recipient',{method:'POST',body:JSON.stringify({decision:p.decision,recipient:p.recipient})}),f.env as any)).status,404)
   assert.equal((await f.owner('/v1/nodes')).status,200)
   assert.ok(!(await (await f.owner('/v1/nodes')).text()).includes(publicRecovery))
   await f.owner('/v1/nodes/'+source.node.id+'/revoke',{})

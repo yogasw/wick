@@ -29,4 +29,4 @@ export class LogicalDelivery extends WorkerEntrypoint<Env>{publish(...a:Paramete
 // Only the private storage worker, no data read/mutation API.
 export class LogicalLeaseVerifier extends WorkerEntrypoint<Env>{authorizeLease(...a:Parameters<LogicalSyncRegistry['authorizeLease']>){return registry(this.env).authorizeLease(...a);}}
 // Trusted private revocation fanout, never Gate browser or machine ingress.
-export class LogicalRevoker extends WorkerEntrypoint<Env>{revoke(node:string){return registry(this.env).revoke(node);}}
+export class LogicalRevoker extends WorkerEntrypoint<Env>{async revokeNode(workspace:string,node:string){if(workspace!==this.env.WORKSPACE_ID)throw Error("logical_revoke_denied");await registry(this.env).revoke(node);return {workspace,node,revoked:true};}}

@@ -1,6 +1,6 @@
 import {acknowledgeJoin,claimJoin,joinAuthority,joinSourceLive,joinStrategyReady,parseJoinDecision,parseRecoveryPublic,readJoin,recordJoin,revokeJoin} from "./database-join.ts"
-import type {DatabaseJoinDecision,DatabaseJoinStrategy,PendingDatabaseJoin} from "./database-join.ts"
-import { alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
+import type {DatabaseJoinDecision,DatabaseJoinStrategy,PendingDatabaseJoin,JoinRecipient} from "./database-join.ts"
+import { additionalRevocations, alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
 import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.ts'
 import { SQLiteStore } from './store.ts'
 import { parseBackupProgress } from '../../sync/backup-progress.ts'
@@ -315,6 +315,7 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
     assert(jwt && origin,401,'owner_reauth_required')
     let signed:unknown
     try {
+      assert(intent.strategy!=='logical-merge'||(env.GATE_LOGICAL_SYNC_INGRESS_ENABLED==='true'&&typeof env.LOGICAL_REVOKER?.revokeNode==='function'&&env.LOGICAL_DELIVERY&&['publish','pull','download'].every(k=>typeof (env.LOGICAL_DELIVERY as any)[k]==='function')),409,'database_join_unavailable')
       assert(joinStrategyReady(await authority.readiness(),intent.graphId,intent.strategy),409,'database_join_unavailable')
       signed=await authority.issue(intent,{jwt,origin})
     }
@@ -492,7 +493,7 @@ export async function revoke(store: Store, env: WorkerEnv, actor: string, nodeId
     }
     tx.put(archived, node)
     tx.remove(key)
-    enqueueRevocation(tx, env.WORKSPACE_ID as string, actor, nodeId, current)
+    enqueueRevocation(tx, env.WORKSPACE_ID as string, actor, nodeId, current, additionalRevocations(env))
     return node
   })
   try {
@@ -585,9 +586,9 @@ async function nodeRequest(store: Store, id: string, op: string, request: Reques
     tx.put('node:' + node.id, node)
     return {result,pending}
   })
-  if (pending?.recipient && pending.state==='awaiting-authority' && authority) {
+  if (pending?.recipient && (pending.state==='awaiting-authority'||pending.state==='awaiting-recovery-proof') && authority) {
     try {
-      const queued=await authority.queue(pending.decision,pending.recipient)
+      const queued=await authority.queueJoin(pending.decision,pending.recipient)
       store.atomic(tx=>acknowledgeJoin(tx,id,pending!,queued))
     } catch {/* Retain the durable exact pending claim for retry. */}
   }
@@ -807,6 +808,19 @@ export class Registry {
       url.pathname = route.path
       return handle(new Request(url, request), this.env, this.store, { machineHeartbeat: route.operation === 'heartbeat' })
     }
+    // Reachable only via private service/DO binding (default fetch rejects
+    // private paths). Validate exact current enrollment and claim, not an
+    // arbitrary request body presented as an owner grant.
+    if(pathname==='/__wick-private/database-join/verify-recipient')return (async()=>{
+      try{
+        assert(request.method==='POST'&&joinAuthority(this.env)&&chunkIdentityEnabled(this.env),403,'database_join_unavailable');
+        const body=await json(request,false,8192);exact(body,['decision','recipient']);const decision=body.decision as unknown as DatabaseJoinDecision,recipient=body.recipient as unknown as JoinRecipient;
+        assert(decision&&recipient&&identifier(recipient.nodeId)&&decision.workspace===this.env.WORKSPACE_ID&&decision.graphId===this.env.SYNC_AUTHORITY_GRAPH_ID,403,'database_join_unavailable');
+        const pending=readJoin(this.store,recipient.nodeId),node=this.store.get<NodeRecord>('node:'+recipient.nodeId);
+        assert(pending?.recipient&&node&&node.revokedAt===null&&node.requiresDeviceProof===true&&node.fingerprint===recipient.fingerprint&&joinSourceLive(this.store,decision.sourceNode)&&JSON.stringify(pending.decision)===JSON.stringify(decision)&&JSON.stringify(pending.recipient)===JSON.stringify(recipient),403,'database_join_unavailable');
+        return reply({verified:true});
+      }catch{return reply({error:'database_join_unavailable'},403)}
+    })();
     const signed = pathname === SYNC_PROOF_PATH || pathname === SYNC_PROOF_PATH + "/live"
     if (signed || pathname === privateNodeAuth || pathname === privateNodeAuth + "/live") {
       return syncIdentity(request, this.env, this.store, pathname.endsWith("/live"), signed)
