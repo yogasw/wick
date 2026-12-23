@@ -7,13 +7,13 @@ import type {WorkerEnv} from "../worker/src/types.ts";
 type Policy={workspace:string,sender:string,receiver:string,dataset:string,keyId:string,keyEpoch:number};
 interface Env extends WorkerEnv {
   CHUNK_OWNER_POLICY_ENABLED?:string;
-  CHUNK_POLICY_MANAGER?:{setRule(policy:Policy,enabled:boolean,expectedEpoch:number):Promise<number>};
+  CHUNK_POLICY_MANAGER?:{setRule(policy:Policy,enabled:boolean,expectedEpoch:number):Promise<number>;initialApproved?(policy:Policy):Promise<boolean>};
   SYNC_NODE_IDENTITY?:{isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>};
 }
 const id=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const exact=(value:unknown,keys:string[])=>value!==null&&typeof value==="object"&&!Array.isArray(value)&&Object.keys(value).length===keys.length&&keys.every(k=>Object.hasOwn(value,k));
 export async function mutateChunkOwnerPolicy(proposal:unknown,proof:unknown,env:Env,
-  {now=Date.now,fetchKeys=fetchAccessKeys}:{now?:()=>number,fetchKeys?:FetchKeys}={}):Promise<{epoch:number}|null>{
+  {now=Date.now,fetchKeys=fetchAccessKeys,initialReadback=false}:{now?:()=>number,fetchKeys?:FetchKeys,initialReadback?:boolean}={}):Promise<{epoch:number}|null>{
   try{
     if(env.CHUNK_OWNER_POLICY_ENABLED!=="true"||!env.CHUNK_POLICY_MANAGER||!env.SYNC_NODE_IDENTITY||
       !exact(proposal,["policy","enabled","expectedEpoch"])||!exact(proof,["jwt","origin"]))return null;
@@ -32,6 +32,7 @@ export async function mutateChunkOwnerPolicy(proposal:unknown,proof:unknown,env:
     // Enabling always requires both enrolled identities currently active.
     if(enabled&&(await env.SYNC_NODE_IDENTITY.isProofRegisteredAndNotRevoked(canonical.workspace,canonical.sender)!==true||
       await env.SYNC_NODE_IDENTITY.isProofRegisteredAndNotRevoked(canonical.workspace,canonical.receiver)!==true))return null;
+    if(initialReadback)return enabled&&expectedEpoch===0&&await env.CHUNK_POLICY_MANAGER.initialApproved?.(canonical)===true?{epoch:1}:null;
     const epoch=await env.CHUNK_POLICY_MANAGER.setRule(canonical,enabled,expectedEpoch);
     return epoch===expectedEpoch+1?{epoch}:null;
   }catch{return null;}

@@ -46,6 +46,7 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
       status:await this.progress.hasVerifiedBaseline(this.env.WORKSPACE_ID)?"verified":"linked"};
   }
   setRule(p:any,enabled:boolean,expectedEpoch:number){if(p?.workspace!==this.env.WORKSPACE_ID)throw Error("chunk_scope_invalid");return this.progress.setRule(p,enabled,expectedEpoch);}
+  initialApproved(p:any){return p?.workspace===this.env.WORKSPACE_ID&&this.progress.initialApproved(p);}
   begin(...args:Parameters<typeof this.progress.begin>){return this.progress.begin(...args);}
   receipt(...args:Parameters<typeof this.progress.receipt>){return this.progress.receipt(...args);}
   operation(...args:Parameters<typeof this.progress.operation>){return this.progress.operation(...args);}
@@ -68,6 +69,7 @@ function registry(env:Env){
 // Bind only to trusted owner policy manager, never storage or browser.
 export class ChunkPolicyManager extends WorkerEntrypoint<Env>{
   setRule(...args:Parameters<ChunkProgressRegistry["setRule"]>){return registry(this.env).setRule(...args);}
+  initialApproved(p:unknown){return registry(this.env).initialApproved(p);}
 }
 // Bind to authenticated private transport only. No storage keys or grants.
 export class ChunkCoordinator extends WorkerEntrypoint<Env>{

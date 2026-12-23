@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {generateKeyPairSync,randomBytes,sign,verify,createHash} from "node:crypto";
 import {createLegacyGatePasskeyPolicy} from "./legacy-gate-passkey-policy.ts";
 import {createLegacyOwnerPolicyStepUp} from "./owner-policy-legacy-stepup.ts";
+import {baselineProposalDigest,canonicalBaselineProposal} from "./baseline-policy-contract.ts";
+import {digest} from "../worker/src/auth.ts";
 const origin="https://gate.example.test",team="https://fixture.cloudflareaccess.com",owner="fixture-owner",email="owner@example.test",workspace="lab";
 const enc=(b:Buffer|string)=>Buffer.from(b).toString("base64url");
 const proposal={policy:{workspace,sender:"s",receiver:"r",dataset:"db",keyId:"key",keyEpoch:1},enabled:true,expectedEpoch:0};
@@ -46,7 +48,7 @@ function fixture(){
   createHash("sha256").update("gate.example.test").digest().copy(auth);auth[32]=5;auth.writeUInt32BE(count,33);
   return {credentialId,userHandle:null,clientDataJSON:enc(client),authenticatorData:enc(auth),signature:enc(sign("sha256",Buffer.concat([auth,createHash("sha256").update(client).digest()]),passkey.privateKey))};
  }
- return {env,legacy,adapter,proof,assertion,requests,counter:()=>counter,mutation:()=>mutation,advance(ms){now+=ms}};
+ return {env,legacy,adapter,store,options,proof,assertion,requests,counter:()=>counter,mutation:()=>mutation,advance(ms){now+=ms}};
 }
 test("legacy Gate reuse preserves existing credential counter and binds exact proposal, nonce, Access JWT and owner email",async()=>{
  const f=fixture(),proof=f.proof();
@@ -77,4 +79,27 @@ test("legacy private service refuses wrong nonce, scope and caller proof; no reg
  assert.equal(f.counter(),8);assert.ok(f.requests.every(r=>["/auth-options","/auth-verify"].includes(r.path)));
  assert.equal(await f.legacy.finish(intent,nonce,proof,f.assertion(options!.challenge,9)),false);
  f.env.OWNER_PASSKEY_PIN="untrusted pin";assert.equal(await f.adapter.begin("chunk",proposal,proof),null);
+});
+
+test("one owner passkey records exact setup, restores status after refresh and delivers only exact signed pair",async()=>{
+ const f=fixture(),proof=f.proof(),sec=Math.floor(f.options.now()/1000),node="node",graph="a".repeat(64),recovery="b".repeat(64),hash="d".repeat(64),ownerFP=enc(Buffer.alloc(32,1)),receipt=enc(Buffer.alloc(32,2));
+ const trust={format:"wick-control-plane-baseline-trust-v1",workspace,node_id:node,owner_fingerprint:ownerFP,graph_id:graph,receipt_fingerprint:receipt,receipt_public_path:"/state/receipt.der",recovery_fingerprint:recovery,recovery_private_path:"/local/recovery.key",issued_at:sec-1,expires_at:sec+1000,request_interval_millis:4000,custody_mode:"same-node-local",local_loss_accepted:true};
+ const policy={format:"wick-control-plane-local-baseline-policy-v1",workspace,node_id:node,revision:"first",issued_at:sec-1,expires_at:sec+900,allow_backup:true,allow_restore:true,capture:{Source:"/source/wick.sqlite",Scratch:"/scratch/backup",SpoolPath:"/spool/backup.bin",Scope:{Workspace:workspace,Sender:node,Receiver:node,SnapshotID:"first",Dataset:"all",KeyID:"key",PlainBytes:0},Generation:1,KeyEpoch:1,GraphID:graph,PolicyEpoch:1,ExpectedSchema:"c".repeat(64),MaxPlainBytes:8<<20,SpoolQuotaBytes:10<<20,ScratchQuotaBytes:16<<20},wrapped_key_ref:"key",recovery_fingerprint:recovery,receipt_fingerprint:receipt,transport_endpoint:"https://device.example.test/v1/chunks",restore_cipher_dir:"/restore/bytes",recovery_target:"/recovery/target",graph_id:graph,remote_policy_epoch:1,envelope_sha256:hash,source_device:1,source_inode:2,custody_mode:"same-node-local",local_loss_accepted:true};
+ const setup={trust,policy};let envelope=0,chunk=0,signs=0;
+ f.env.KEY_ENVELOPE_OWNER_POLICY={async mutate(p:any){envelope++;assert.equal(p.scope.envelopeSHA256,hash);return {revision:1}}};
+ f.env.CHUNK_OWNER_POLICY={async mutate(p:any){chunk++;assert.equal(p.policy.sender,node);return {epoch:1}}};
+ const signed={trust:JSON.stringify({trust,signature:"AA=="}),policy:JSON.stringify({policy,signature:"AA=="}),owner_public_der:"AA=="};
+ f.env.BASELINE_POLICY_SIGNER={async sign(p:any,proof:any,nonce:string){signs++;assert.equal(f.adapter.consumeBaselineApproval(nonce,await baselineProposalDigest(canonicalBaselineProposal(p,workspace,sec)),await digest(proof.jwt)),true);return signed;}};
+ assert.deepEqual(await f.adapter.status("setup",setup,proof),{envelopeApproved:false,scopeApproved:false,signed:null,blocked:false});
+ const options=await f.adapter.begin("setup",setup,proof);assert.ok(options);
+ const result=await f.adapter.finish("setup",setup,proof,f.assertion(options!.challenge,8));
+ assert.deepEqual(result,{envelopeApproved:true,scopeApproved:true,signed,blocked:false});
+ const after=createLegacyOwnerPolicyStepUp(f.store,f.env,f.options);
+ assert.deepEqual(await after.status("setup",setup,proof),result);
+ assert.equal(await after.begin("setup",setup,proof),null);
+ assert.deepEqual(await after.resume("setup",setup,proof),result);
+ assert.deepEqual(after.readSignedSetup(workspace,node,hash),{envelopeSHA256:hash,workspace,actor_node:node,...signed});
+ assert.equal(after.readSignedSetup(workspace,"wrong",hash),null);assert.equal(after.readSignedSetup(workspace,node,"e".repeat(64)),null);
+ assert.equal(await after.status("setup",{...setup,policy:{...policy,envelope_sha256:"e".repeat(64)}},proof),null);
+ assert.equal(envelope,1);assert.equal(chunk,1);assert.equal(signs,1);assert.equal(f.counter(),8);
 });

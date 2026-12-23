@@ -115,3 +115,26 @@ import workflow. Source lifecycle provisioning requires an explicit
 maintenance window with all old/unintegrated source clients stopped, then
 the integrated core using its canonical database path. No live restore
 overwrites the source.
+
+### Resumable owner setup
+
+The owner Gate may provide a bounded list of exact **public** native proposals
+in `GATE_BACKUP_SETUP_PROPOSALS`. The owner sees one Enable backup control; no
+file upload is needed. One verified existing owner passkey binds the canonical
+initial policy (generation, key epoch, and remote policy epoch 1), initial
+envelope and chunk approval. The private coordinator durably records exact
+initial approvals and recovers only exact current CAS-1 state. It polls the
+existing signer briefly; if the opaque recovery envelope is not committed
+yet, the owner can resume the same approved proposal within its bounded
+authorization window. Status reads do not mutate policy or sign. A lost
+consumed signing nonce without a durable result blocks rather than repeating
+the signature.
+
+The native device retrieves only the exact signed public policy documents
+bound to its retained envelope digest via enrolled proof-v1 at
+`POST /v1/backup-setup/read`. The native fetch verifies independent root
+anchors, canonical owner signatures, exact scope, source and existing core
+PQ pins before saving a protected content-addressed proposal. This does
+not grant access to database data or keys. Actual backup continues to
+require the committed envelope, approved policy, local custody verification,
+cooperating source lease, and verified authority. Incremental sync is separate.

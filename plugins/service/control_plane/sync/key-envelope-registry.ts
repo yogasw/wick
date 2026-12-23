@@ -75,6 +75,9 @@ export function createKeyEnvelopeRegistry({store,authenticate,live}:EnvelopeDeps
       return {revision:expectedRevision+1};
     });
   }
+  function initialApproved(raw:unknown){
+    try{const scope=parseEnvelopeScope(raw),prior=store.get<Policy>(policyKey(scope));return prior?.enabled===true&&prior.revision===1&&equal(prior.scope,scope);}catch{return false;}
+  }
   async function checkLive(scope:EnvelopeScope){
     if(await live(scope.workspace,scope.sender)!==true||await live(scope.workspace,scope.receiver)!==true)throw deny();
   }
@@ -146,5 +149,5 @@ export function createKeyEnvelopeRegistry({store,authenticate,live}:EnvelopeDeps
     if(!p?.enabled||p.scope.keyId!==query.keyId||p.scope.keyEpoch!==query.keyEpoch)throw deny();
     return await committed(p.scope)?p.scope:null;
   }
-  return {setPolicy,publish,read,committed,resolveCommitted};
+  return {initialApproved,setPolicy,publish,read,committed,resolveCommitted};
 }

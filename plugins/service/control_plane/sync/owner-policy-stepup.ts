@@ -41,8 +41,8 @@ export interface StepUpEnv extends WorkerEnv{
   OWNER_POLICY_PASSKEY_MODE?:string;
   // Approved *existing* credential only, from independent trusted enrollment.
   OWNER_PASSKEY_PIN?:string;
-  CHUNK_OWNER_POLICY?:{mutate(proposal:unknown,proof:Proof):Promise<unknown>};
-  KEY_ENVELOPE_OWNER_POLICY?:{mutate(proposal:unknown,proof:Proof):Promise<unknown>};
+  CHUNK_OWNER_POLICY?:{mutate(proposal:unknown,proof:Proof):Promise<unknown>;initialApproved?(proposal:unknown,proof:Proof):Promise<unknown>};
+  KEY_ENVELOPE_OWNER_POLICY?:{mutate(proposal:unknown,proof:Proof):Promise<unknown>;initialApproved?(proposal:unknown,proof:Proof):Promise<unknown>};
 }
 function pin(env:StepUpEnv){
   if(env.OWNER_POLICY_STEPUP_ENABLED!=="true"||env.OWNER_POLICY_PASSKEY_MODE!=="pinned-independent"||!env.OWNER_PASSKEY_PIN||env.OWNER_PASSKEY_PIN.length>4096||

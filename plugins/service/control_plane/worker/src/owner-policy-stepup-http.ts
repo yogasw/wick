@@ -2,11 +2,13 @@
 // mounted by default and cannot be reached through machine ingress.
 import {verifyOwner,sameOriginMutation} from "./auth.ts";
 import type {WorkerEnv} from "./types.ts";
+import {canonicalBaselineProposal} from "../../sync/baseline-policy-contract.ts";
 interface Env extends WorkerEnv{
   GATE_OWNER_POLICY_STEPUP_ENABLED?:string;
-  OWNER_POLICY_STEPUP?:{begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>};
+  GATE_BACKUP_SETUP_PROPOSALS?:string;
+  OWNER_POLICY_STEPUP?:{begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>};
 }
-const paths=new Set(["/v1/owner/policy/challenge","/v1/owner/policy/commit"]);
+const paths=new Set(["/v1/owner/policy/challenge","/v1/owner/policy/commit","/v1/owner/policy/setup","/v1/owner/policy/resume"]);
 const headers={"content-type":"application/json","cache-control":"private, no-store","x-content-type-options":"nosniff"};
 const reply=(status:number,result:unknown)=>Response.json(result,{status,headers});
 const exact=(v:unknown,keys:string[])=>v!==null&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
@@ -18,33 +20,63 @@ async function read(request:Request){
   finally{reader.releaseLock();}
   return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(buffer.subarray(0,length)));
 }
+// Only exact bounded public proposals supplied by trusted deployment configuration.
+function configuredProposals(env:Env){
+ if(!env.GATE_BACKUP_SETUP_PROPOSALS)return [];
+ if(env.GATE_BACKUP_SETUP_PROPOSALS.length>65536||!env.WORKSPACE_ID)throw Error("invalid_proposal_config");
+ const raw=JSON.parse(env.GATE_BACKUP_SETUP_PROPOSALS);
+ if(!Array.isArray(raw)||raw.length>16)throw Error("invalid_proposal_config");
+ return raw.map(p=>canonicalBaselineProposal(p,env.WORKSPACE_ID!));
+}
+function signedResult(result:unknown,proposal:any){
+ if(!exact(result,["trust","policy","owner_public_der"]))throw Error("invalid_response");
+ const r=result as {trust:unknown,policy:unknown,owner_public_der:unknown};
+ const b64=(v:unknown,max:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=max&&/^[A-Za-z0-9+/]+={0,2}$/u.test(v)&&v.length%4===0;
+ if(typeof r.trust!=="string"||r.trust.length>8192||typeof r.policy!=="string"||r.policy.length>8192||!b64(r.owner_public_der,1024))throw Error("invalid_response");
+ const t=JSON.parse(r.trust),p=JSON.parse(r.policy);
+ const sorted=(v:unknown):unknown=>Array.isArray(v)?v.map(sorted):v&&typeof v==="object"?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,x])=>[k,sorted(x)])):v;
+ const same=(a:unknown,b:unknown)=>JSON.stringify(sorted(a))===JSON.stringify(sorted(b));
+ if(!exact(t,["trust","signature"])||!exact(p,["policy","signature"])||!b64(t.signature,128)||!b64(p.signature,128)||!same(t.trust,proposal?.trust)||!same(p.policy,proposal?.policy))throw Error("invalid_response");
+ return {trust:r.trust,policy:r.policy,owner_public_der:r.owner_public_der};
+}
+function setupStatus(raw:unknown,proposal:unknown){
+ if(!exact(raw,["envelopeApproved","scopeApproved","signed","blocked"]))throw Error("invalid_status");
+ const s=raw as {envelopeApproved:unknown,scopeApproved:unknown,signed:unknown,blocked:unknown};
+ if(typeof s.envelopeApproved!=="boolean"||typeof s.scopeApproved!=="boolean"||typeof s.blocked!=="boolean"||(s.scopeApproved&&!s.envelopeApproved)||(s.signed!==null&&!s.scopeApproved))throw Error("invalid_status");
+ return {envelopeApproved:s.envelopeApproved,scopeApproved:s.scopeApproved,blocked:s.blocked,signed:s.signed===null?null:signedResult(s.signed,proposal)};
+}
 export async function ownerPolicyStepUpHTTP(request:Request,env:Env):Promise<Response|null>{
   const url=new URL(request.url);
   if(!paths.has(url.pathname))return null;
-  if(env.GATE_OWNER_POLICY_STEPUP_ENABLED!=="true"||!env.OWNER_POLICY_STEPUP||url.origin!==env.DASHBOARD_ORIGIN||url.search||request.method!=="POST")return reply(404,{error:"not_found"});
+  if(env.GATE_OWNER_POLICY_STEPUP_ENABLED!=="true"||!env.OWNER_POLICY_STEPUP||url.origin!==env.DASHBOARD_ORIGIN||url.search)return reply(404,{error:"not_found"});
+ if(url.pathname==="/v1/owner/policy/setup"){
+   if(request.method!=="GET"||!await verifyOwner(request,env)||!env.OWNER_POLICY_STEPUP.status)return reply(403,{error:"owner_reauth"});
+   try{
+    const proof={jwt:request.headers.get("cf-access-jwt-assertion"),origin:env.DASHBOARD_ORIGIN};
+    const proposals=await Promise.all(configuredProposals(env).map(async proposal=>({proposal,status:setupStatus(await env.OWNER_POLICY_STEPUP!.status!("setup",proposal,proof),proposal)})));
+    return reply(200,{proposals});
+   }catch{return reply(503,{error:"setup_unavailable"});}
+ }
+ if(request.method!=="POST")return reply(404,{error:"not_found"});
   if(!sameOriginMutation(request,env)||!await verifyOwner(request,env,{maxTokenAgeSeconds:60}))return reply(403,{error:"owner_reauth"});
   try{
     if(request.headers.get("content-type")!=="application/json")return reply(400,{error:"invalid_request"});
     const input=await read(request);
-    const commit=url.pathname.endsWith("/commit");
-    if(!exact(input,commit?["kind","proposal","assertion"]:["kind","proposal"])||!["chunk","envelope","baseline"].includes(input.kind))return reply(400,{error:"invalid_request"});
+    const commit=url.pathname.endsWith("/commit"),resume=url.pathname.endsWith("/resume");
+    if(!exact(input,commit?["kind","proposal","assertion"]:["kind","proposal"])||!["chunk","envelope","baseline","setup"].includes(input.kind))return reply(400,{error:"invalid_request"});
+    if(input.kind==="setup"){
+      const p=canonicalBaselineProposal(input.proposal,env.WORKSPACE_ID!);
+      if(!configuredProposals(env).some(x=>JSON.stringify(x)===JSON.stringify(p)))return reply(403,{error:"setup_not_configured"});
+    }
     const proof={jwt:request.headers.get("cf-access-jwt-assertion"),origin:request.headers.get("origin")};
-    const result=commit?await env.OWNER_POLICY_STEPUP.finish(input.kind,input.proposal,proof,input.assertion):await env.OWNER_POLICY_STEPUP.begin(input.kind,input.proposal,proof);
+    const result=resume?await env.OWNER_POLICY_STEPUP.resume?.(input.kind,input.proposal,proof):commit?await env.OWNER_POLICY_STEPUP.finish(input.kind,input.proposal,proof,input.assertion):await env.OWNER_POLICY_STEPUP.begin(input.kind,input.proposal,proof);
     if(!result)return reply(403,{error:"stepup_denied"});
     // Allowlist all returned fields instead of forwarding private provider
     // diagnostics, Access proof, keys or policy records.
+    if(resume){if(input.kind!=="setup")return reply(400,{error:"invalid_request"});return reply(200,setupStatus(result,input.proposal));}
     if(commit){
-      if(input.kind==="baseline"){
-        if(!exact(result,["trust","policy","owner_public_der"]))throw Error("invalid_response");
-        const r=result as {trust:unknown,policy:unknown,owner_public_der:unknown};
-        const b64=(v:unknown,max:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=max&&/^[A-Za-z0-9+/]+={0,2}$/u.test(v)&&v.length%4===0;
-        if(typeof r.trust!=="string"||r.trust.length>8192||typeof r.policy!=="string"||r.policy.length>8192||!b64(r.owner_public_der,1024))throw Error("invalid_response");
-        const t=JSON.parse(r.trust),p=JSON.parse(r.policy);
-        const sorted=(v:unknown):unknown=>Array.isArray(v)?v.map(sorted):v&&typeof v==="object"?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,x])=>[k,sorted(x)])):v;
-        const same=(a:unknown,b:unknown)=>JSON.stringify(sorted(a))===JSON.stringify(sorted(b));
-        if(!exact(t,["trust","signature"])||!exact(p,["policy","signature"])||!b64(t.signature,128)||!b64(p.signature,128)||!same(t.trust,input.proposal?.trust)||!same(p.policy,input.proposal?.policy))throw Error("invalid_response");
-        return reply(200,{trust:r.trust,policy:r.policy,owner_public_der:r.owner_public_der});
-      }
+      if(input.kind==="setup")return reply(200,setupStatus(result,input.proposal));
+      if(input.kind==="baseline")return reply(200,signedResult(result,input.proposal));
       const field=input.kind==="chunk"?"epoch":"revision";
       if(!exact(result,[field])||!Number.isSafeInteger((result as Record<string,unknown>)[field]))throw Error("invalid_response");
       return reply(200,{[field]:(result as Record<string,unknown>)[field]});

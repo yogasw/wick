@@ -7,12 +7,12 @@ import {parseEnvelopeScope} from "./key-envelope-registry.ts";
 import type {EnvelopeScope} from "./key-envelope-registry.ts";
 export interface KeyEnvelopeOwnerEnv extends WorkerEnv{
   KEY_ENVELOPE_OWNER_POLICY_ENABLED?:string;
-  KEY_ENVELOPE_POLICY_MANAGER?:{setPolicy(scope:EnvelopeScope,enabled:boolean,expectedRevision:number):Promise<{revision:number}>};
+  KEY_ENVELOPE_POLICY_MANAGER?:{setPolicy(scope:EnvelopeScope,enabled:boolean,expectedRevision:number):Promise<{revision:number}>;initialApproved?(scope:EnvelopeScope):Promise<boolean>};
   SYNC_NODE_IDENTITY?:{isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>};
 }
 const exact=(value:unknown,keys:string[])=>value!==null&&typeof value==="object"&&!Array.isArray(value)&&Object.keys(value).length===keys.length&&keys.every(k=>Object.hasOwn(value,k));
 export async function mutateKeyEnvelopePolicy(proposal:unknown,proof:unknown,env:KeyEnvelopeOwnerEnv,
-  {now=Date.now,fetchKeys=fetchAccessKeys}:{now?:()=>number,fetchKeys?:FetchKeys}={}){
+  {now=Date.now,fetchKeys=fetchAccessKeys,initialReadback=false}:{now?:()=>number,fetchKeys?:FetchKeys,initialReadback?:boolean}={}){
   try{
     if(env.KEY_ENVELOPE_OWNER_POLICY_ENABLED!=="true"||!env.KEY_ENVELOPE_POLICY_MANAGER||!env.SYNC_NODE_IDENTITY||
       !exact(proposal,["scope","enabled","expectedRevision"])||!exact(proof,["jwt","origin"]))return null;
@@ -25,6 +25,7 @@ export async function mutateKeyEnvelopePolicy(proposal:unknown,proof:unknown,env
     if(!sameOriginMutation(req,env)||!await verifyOwner(req,env,{now,fetchKeys,maxTokenAgeSeconds:60}))return null;
     if(enabled&&(await env.SYNC_NODE_IDENTITY.isProofRegisteredAndNotRevoked(scope.workspace,scope.sender)!==true||
       await env.SYNC_NODE_IDENTITY.isProofRegisteredAndNotRevoked(scope.workspace,scope.receiver)!==true))return null;
+    if(initialReadback)return enabled&&expectedRevision===0&&await env.KEY_ENVELOPE_POLICY_MANAGER.initialApproved?.(scope)===true?{revision:1}:null;
     const result=await env.KEY_ENVELOPE_POLICY_MANAGER.setPolicy(scope,enabled,expectedRevision);
     return result?.revision===expectedRevision+1?{revision:result.revision}:null;
   }catch{return null;}
