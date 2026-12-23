@@ -396,3 +396,37 @@ test('owner receives only verified live pairing settings before a device exists'
     assert.equal((await (await other.owner('/v1/nodes')).json()).pairingSetup, undefined)
   }
 })
+
+test('Gate-first invitation is owner-only, expires, and binds the first verified device exactly once', async () => {
+  const f = await testFixture({ NODE_REQUEST_AUTH: "proof-v1", GATE_MACHINE_INGRESS_ENABLED: "true", GATE_MACHINE_ORIGIN: addr })
+  const input = {label: 'New device', mode: 'invite'}
+  assert.equal((await f.call('/v1/pairings', input)).status, 401)
+  assert.equal((await f.owner('/v1/pairings', input, {origin: 'https://evil.example'})).status, 403)
+  assert.equal((await f.owner('/v1/pairings', {...input, fingerprint: token()})).status, 400)
+  assert.equal((await f.owner('/v1/pairings', {label: 'New device'})).status, 400)
+  const create = async () => {
+    const response = await f.owner('/v1/pairings', input)
+    assert.equal(response.status, 201)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    const { pairingToken, expiresAt } = await response.json()
+    assert.ok(pairingToken.startsWith('wickpair1.'))
+    const payload = JSON.parse(Buffer.from(pairingToken.slice('wickpair1.'.length), 'base64url').toString())
+    assert.deepEqual(payload, {origin: addr, workspace: f.env.WORKSPACE_ID, ticket: payload.ticket, expiresAt})
+    assert.equal(payload.ticket.length, 43)
+    return payload.ticket
+  }
+  const expired = await create()
+  f.advance(300_001)
+  assert.equal((await f.enroll(expired)).status, 401)
+  const ticket = await create()
+  assert.equal((await f.enroll(ticket, undefined, {proof: token()})).status, 401)
+  const results = await Promise.all([f.enroll(ticket), f.enroll(ticket)])
+  assert.deepEqual(results.map(r => r.status).sort(), [201, 401])
+  const node = (await results.find(r => r.ok).json()).node
+  assert.equal(node.label, input.label)
+  assert.equal(f.storeRef().get('node:' + node.id).requiresDeviceProof, true)
+  const nodes = await (await f.owner('/v1/nodes')).text()
+  assert.ok(!nodes.includes(ticket))
+  const legacy = await testFixture()
+  assert.equal((await legacy.owner('/v1/pairings', input)).status, 503)
+})

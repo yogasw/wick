@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import {
     loadOwnerOverview, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, syncRequestable,
-    createOwnerPairing, pairingLabel, pairingFingerprint, LOGOUT_PATH,
+    createOwnerInvitation, pairingLabel, LOGOUT_PATH,
   } from './owner-client.js';
   import { routeFromHash } from './owner-navigation.js';
   import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS } from './owner-view.js';
@@ -93,23 +93,21 @@
   })[id];
   let stale = $derived(state === 'ready' && updatedAt !== null && now - updatedAt > STALE_AFTER_MS);
 
-  // Pairing: the owner copies the fingerprint the new device shows, gets a
-  // one-time ticket back and types it on that device within five minutes.
+  // A Gate-first invitation contains the endpoint, workspace, and one-time ticket.
   let pairLabel = $state('');
-  let pairFingerprint = $state('');
   let pairPending = $state(false);
   let pairResult = $state(null);
   let pairError = $state('');
   let pairCopied = $state(false);
   let pairController;
   let pairRemaining = $derived(pairResult ? Math.max(0, Math.ceil((pairResult.expiresAt - now) / 1000)) : 0);
-  let pairValid = $derived(pairingLabel(pairLabel) && pairingFingerprint(pairFingerprint.trim()));
+  let pairValid = $derived(pairingLabel(pairLabel) && enrollmentAvailable);
   const pairMessages = {
     access_required: 'Pairing was denied. Check your Cloudflare Access session and the dashboard origin.',
     read_only: 'The dashboard is read-only. Pairing is disabled.',
     registry_limit: 'Too many active pairing codes. Wait for an existing code to expire, then try again.',
-    invalid_request: 'The registry rejected the label or fingerprint. Check the values from the device.',
-    invalid_pairing: 'Enter a label of up to 80 characters and the 43-character device fingerprint.',
+    invalid_request: 'The registry rejected the request. Check the device label.',
+    invalid_pairing: 'Enter a label of up to 80 characters.',
     invalid_response: 'The registry returned an unexpected pairing response. The code is hidden.',
     unavailable: 'The registry is unreachable. No pairing code was confirmed. Try again.',
   };
@@ -150,7 +148,6 @@
     event.preventDefault();
     if (!canWrite || !enrollmentAvailable || pairPending || !online) return;
     const label = pairLabel.trim();
-    const fingerprint = pairFingerprint.trim();
     pairError = '';
     pairResult = null;
     pairCopied = false;
@@ -158,7 +155,7 @@
     const active = new AbortController();
     pairController = active;
     try {
-      const result = await createOwnerPairing({ label, fingerprint }, { signal: active.signal });
+      const result = await createOwnerInvitation({ label, setup: pairingSetup }, { signal: active.signal });
       if (active !== pairController) return;
       pairResult = { ...result, label };
       now = Date.now();
@@ -181,7 +178,6 @@
     pairError = '';
     pairCopied = false;
     pairLabel = '';
-    pairFingerprint = '';
   }
 
   function logout() {
@@ -457,11 +453,11 @@
         <div><h2 id="device-step">{enrollmentAvailable ? 'Pair Wick, then check its heartbeat' : 'Pairing is not available here yet'}</h2><p>{enrollmentAvailable ? 'Pairing registers Wick with Gate. It does not turn on R2 sync or remote key management.' : 'This Gate can show registered devices, but its enrollment and heartbeat endpoints are not enabled here.'}</p></div>
       </section>
     {/if}
-    {#if (route === 'devices' || route === 'devices/pair') && state === 'ready' && enrollmentAvailable}
+    {#if route === 'devices' && state === 'ready' && enrollmentAvailable}
       <section class="section" aria-labelledby="pairing-connection-heading">
         <h2 id="pairing-connection-heading">Gate connection details</h2>
         <div class="card pairing-connection">
-          <p>Copy these values into <strong>Admin → Advanced → Wick Control Plane</strong> on the Wick installation. The device endpoint is not this owner dashboard URL.</p>
+          <p>These settings are included automatically in the pairing token. Open <strong>Pair device</strong> to generate one.</p>
           <div class="connection-field">
             <span>Gate device origin (HTTPS)</span>
             <div class="connection-value"><code>{pairingSetup.deviceOrigin}</code><button type="button" class="gate-button" aria-label="Copy Gate device origin" onclick={() => copySetup('deviceOrigin')}>{setupCopied === 'deviceOrigin' ? 'Copied' : 'Copy'}</button></div>
@@ -562,7 +558,7 @@
     
     {#if route === 'devices/pair' && state === 'ready' && !enrollmentAvailable}
       <section class="next-step" aria-labelledby="pairing-guide-title">
-        <div><h2 id="pairing-guide-title">Pairing is not available here yet</h2><p>Once enrollment is enabled, start pairing in Wick, create a code here using the device fingerprint, enter the code back in Wick, then check its heartbeat in Devices. There is no code to create in this deployment.</p></div>
+        <div><h2 id="pairing-guide-title">Pairing is not available here yet</h2><p>Once enrollment is enabled, generate a token here, paste it in Wick, then check its heartbeat in Devices. There is no code to create in this deployment.</p></div>
         <a class="link-button" href="#devices">Back to Devices</a>
       </section>
     {/if}
@@ -573,35 +569,29 @@
           {#if pairResult}
             <div class="ticket" role="status">
               {#if pairRemaining > 0}
-                <p>Pairing code for <strong>{pairResult.label}</strong>. Enter it on the device within <strong class="countdown">{countdown(pairRemaining)}</strong>.</p>
-                <code class="ticket-code" aria-label="Pairing code">{pairResult.ticket}</code>
-                <p class="hint">This code is shown once and is not stored in this browser.</p>
+                <p>Pairing token for <strong>{pairResult.label}</strong>. Paste it into <strong>Admin → Advanced → Wick Control Plane</strong> on that device within <strong class="countdown">{countdown(pairRemaining)}</strong>.</p>
+                <code class="ticket-code" aria-label="Pairing token">{pairResult.ticket}</code>
+                <p class="hint">The first device that uses this token can enroll. Copy it only to the intended device; it expires after one use.</p>
               {:else}
-                <p>Pairing code for <strong>{pairResult.label}</strong> has expired. Create a new code if the device is not paired.</p>
+                <p>Pairing token for <strong>{pairResult.label}</strong> has expired. Generate a new token if the device is not paired.</p>
               {/if}
             </div>
             <div class="actions">
-              {#if pairRemaining > 0}<button type="button" class="primary" onclick={copyTicket}>{pairCopied ? 'Copied' : 'Copy code'}</button>{/if}
-              <button type="button" onclick={resetPairing}>Create a new code</button>
+              {#if pairRemaining > 0}<button type="button" class="primary" onclick={copyTicket}>{pairCopied ? 'Copied' : 'Copy token'}</button>{/if}
+              <button type="button" onclick={resetPairing}>Generate a new token</button>
             </div>
           {:else}
             <form onsubmit={submitPairing}>
               <ol class="steps">
-                <li><strong>On your Wick server:</strong> Open Admin → Advanced → Wick Control Plane. Paste the Gate device origin and workspace ID shown above, verify the storage exclusions, choose Prepare device, then copy its 43-character fingerprint.</li>
-                <li><strong>In Gate:</strong> Enter a friendly device label (for example, Work laptop), paste the fingerprint from Wick, and create a code.</li>
-                <li><strong>Back on Wick:</strong> Enter the code within 5 minutes. Then refresh Devices and check the device’s last heartbeat.</li>
+                <li><strong>Here in Gate:</strong> Enter a device label and generate a pairing token. The URL and workspace are included automatically.</li>
+                <li><strong>In Wick:</strong> Open Admin → Advanced → Wick Control Plane. Paste the token, confirm storage exclusions if prompted, and select Pair device.</li>
+                <li><strong>Check Devices:</strong> The device will appear here after enrollment. Verify its heartbeat.</li>
               </ol>
               <label for="pair-label">Device label</label>
               <input id="pair-label" class="entry" type="text" bind:value={pairLabel} maxlength="80"
                 autocomplete="off" placeholder="e.g. Work laptop" disabled={pairPending} required>
-              <label for="pair-fingerprint">Device fingerprint</label>
-              <input id="pair-fingerprint" class="entry mono" type="text" bind:value={pairFingerprint} maxlength="64"
-                autocomplete="off" autocapitalize="off" spellcheck="false" disabled={pairPending} required
-                aria-invalid={pairFingerprint.trim() !== '' && !pairingFingerprint(pairFingerprint.trim())}
-                aria-describedby="pair-fingerprint-hint">
-              <small id="pair-fingerprint-hint">{pairFingerprint.trim() === '' || pairingFingerprint(pairFingerprint.trim()) ? '43 characters: letters, digits, - or _.' : 'Length: ' + pairFingerprint.trim().length + ' characters; must be exactly 43.'}</small>
               <div class="actions">
-                <button class="primary" disabled={!enrollmentAvailable || !pairValid || pairPending || !online}>{pairPending ? 'Creating code…' : 'Create pairing code'}</button>
+                <button class="primary" disabled={!enrollmentAvailable || !pairValid || pairPending || !online}>{pairPending ? 'Generating token…' : 'Generate pairing token'}</button>
               </div>
             </form>
           {/if}

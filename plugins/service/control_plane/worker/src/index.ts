@@ -257,20 +257,34 @@ function heartbeatSync(tx: Store, node: NodeRecord, body: JsonObject, current: n
   return { ...(syncRequest && { syncRequest }), ...(syncReceiptStatus && { syncReceiptStatus }) }
 }
 
-async function createPairing(store: Store, request: Request, now: Now): Promise<Response> {
+async function createPairing(store: Store, request: Request, env: WorkerEnv, now: Now): Promise<Response> {
   const body = await json(request)
-  exact(body, ['label', 'fingerprint'])
+  const invite = body.mode === 'invite'
+  const origin = invite && gateMachineEnabled(env) ? gateMachineOrigin(env) : null
+  if (invite) {
+    exact(body, ['label', 'mode'])
+    assert(origin, 503, 'pairing_unavailable')
+  } else {
+    exact(body, ['label', 'fingerprint'])
+    assert(isToken(body.fingerprint), 400, 'invalid_fingerprint')
+  }
   assert(displayLabel(body.label), 400, 'invalid_label')
-  assert(isToken(body.fingerprint), 400, 'invalid_fingerprint')
   const ticket = token()
   const hash = await digest(ticket)
   const current = now()
   const expiresAt = current + 5 * 60_000
   store.atomic((tx) => {
     assert(pruneExpired(tx, 'pairing:', current, 'expiresAt') < maxRecords, 429, 'registry_limit')
-    tx.put('pairing:' + hash, { label: body.label as string, fingerprint: body.fingerprint as string, expiresAt } satisfies PairingRecord)
+    tx.put('pairing:' + hash, { label: body.label as string, fingerprint: invite ? null : body.fingerprint as string, expiresAt } satisfies PairingRecord)
     audit(tx, 'pairing.created', null, current)
   })
+  if (invite) {
+    // The payload is a transport envelope, not a JWT or a signature. The
+    // high-entropy ticket is hashed in the registry and consumed atomically.
+    const payload = JSON.stringify({ origin, workspace: env.WORKSPACE_ID, ticket, expiresAt })
+    const pairingToken = 'wickpair1.' + btoa(payload).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    return reply({ pairingToken, expiresAt }, 201)
+  }
   return reply({ ticket, expiresAt }, 201)
 }
 
@@ -286,7 +300,8 @@ async function enroll(store: Store, request: Request, env: WorkerEnv, now: Now):
   const node = store.atomic((tx) => {
     const ticketKey = 'pairing:' + ticketHash
     const pairing = tx.get<PairingRecord>(ticketKey)
-    assert(pairing && pairing.expiresAt > current && pairing.fingerprint === body.fingerprint,
+    assert(pairing && pairing.expiresAt > current &&
+      (pairing.fingerprint === body.fingerprint || (pairing.fingerprint === null && gateMachineEnabled(env))),
       401, 'invalid_pairing')
     assert(activeNodes(tx).length < maxRecords, 429, 'registry_limit')
     const publicKey = body.publicKey as { x: string, y: string }
@@ -534,7 +549,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
     if (request.method === 'POST') {
       assert(sameOriginMutation(request, env), 403, 'origin_required')
       assert(dashboardMode(env) === 'manage', 403, 'read_only')
-      if (path === '/v1/pairings') return await createPairing(store, request, now)
+      if (path === '/v1/pairings') return await createPairing(store, request, env, now)
       if (route?.[2] === 'sync-now') {
         assert(request.url === new URL(request.url).origin + path, 400, 'invalid_sync_path')
         return await requestDeltaSync(store, route[1], request, env, now)

@@ -35,10 +35,12 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
 - **Nodes**: registry metadata per node (platform, version, enrolled, last
   heartbeat, revoked), a summary (active, no heartbeat, quiet > 1 day,
   revoked), absolute WIB plus relative times.
-- **Pair a device**: type a label and the 43-character fingerprint the new
-  device shows. The browser sends one `POST /v1/pairings` with exactly
-  `{label, fingerprint}`. The one-time ticket is shown with a five-minute
-  countdown and a copy button and is never stored in the browser. 400, 401/403
+- **Pair a device**: type a device label. The browser sends one
+  `POST /v1/pairings` with exactly `{label, mode: "invite"}`. The token
+  includes the validated Gate device origin, exact workspace ID and one-time
+  ticket. The token is shown with a five-minute
+  countdown and a copy button, never persisted in the browser. Paste it
+  only into the intended Wick installation; possession permits first claim. 400, 401/403
   and 429 answers each get their own message and no ticket.
 - **Revoke a node**: `POST /v1/nodes/:id/revoke` with `{}` after typing the
   exact node ID. One submit at a time; node and audit data are read again on

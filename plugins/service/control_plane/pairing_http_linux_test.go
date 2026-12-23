@@ -21,12 +21,18 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 )
 
 func TestPairingHTTPProofAndRestart(t *testing.T) {
+	t.Run("legacy fingerprint-bound", func(t *testing.T) { testPairingHTTPProofAndRestart(t, false) })
+	t.Run("Gate-first invitation", func(t *testing.T) { testPairingHTTPProofAndRestart(t, true) })
+}
+
+func testPairingHTTPProofAndRestart(t *testing.T, invitation bool) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	encode := base64.RawURLEncoding.EncodeToString
@@ -118,20 +124,37 @@ func TestPairingHTTPProofAndRestart(t *testing.T) {
 	check(request("GET", "/pairing", "user", "", nil), 403, "Admin")
 	check(request("POST", "/pairing/prepare", "user", origin, prepare), 403, "Admin")
 	check(request("POST", "/pairing/prepare", "admin", "https://evil.example", prepare), 403, "same-origin")
-	check(request("GET", "/pairing", "admin", "", nil), 200, "Prepare device")
-	check(request("POST", "/pairing/prepare", "admin", origin, prepare), 200, "Device prepared")
-	s := c.inspect(context.Background())
-	if !s.Prepared || s.Enrolled || s.Fingerprint == "" {
-		t.Fatal("missing prepared identity")
+	check(request("GET", "/pairing", "admin", "", nil), 200, "Pairing token")
+	if invitation {
+		raw, _ := json.Marshal(gatePairingToken{Origin: srv.URL, Workspace: workspace, Ticket: ticket, ExpiresAt: time.Now().Add(5 * time.Minute).UnixMilli()})
+		invite := pairingTokenPrefix + encode(raw)
+		check(request("POST", "/pairing/connect", "admin", "https://evil.example", url.Values{"ticket": {invite}, "exclude": {"yes"}}), 403, "same-origin")
+		check(request("POST", "/pairing/connect", "admin", origin, url.Values{"ticket": {"invalid"}, "exclude": {"yes"}}), 400, "Invalid or expired")
+		check(request("POST", "/pairing/connect", "admin", origin, url.Values{"ticket": {invite}}), 409, "storage exclusions")
+		if !c.inspect(context.Background()).Fresh || enrolls != 0 {
+			t.Fatal("invalid invitation mutated local state")
+		}
+		w := request("POST", "/pairing/connect", "admin", origin, url.Values{"ticket": {invite}, "exclude": {"yes"}})
+		check(w, 200, "Device paired and heartbeat verified")
+		if strings.Contains(w.Body.String(), invite) || enrolls != 1 || beats != 1 {
+			t.Fatal("invitation was exposed or heartbeat missing")
+		}
+		check(request("POST", "/pairing/connect", "admin", origin, url.Values{"ticket": {invite}}), 409, "unavailable")
+	} else {
+		check(request("POST", "/pairing/prepare", "admin", origin, prepare), 200, "Device prepared")
+		s := c.inspect(context.Background())
+		if !s.Prepared || s.Enrolled || s.Fingerprint == "" {
+			t.Fatal("missing prepared identity")
+		}
+		check(request("POST", "/pairing/prepare", "admin", origin, prepare), 409, "cannot be prepared")
+		check(request("POST", "/pairing/enroll", "admin", "https://evil.example", url.Values{"ticket": {ticket}}), 403, "same-origin")
+		check(request("POST", "/pairing/enroll", "admin", origin, url.Values{"ticket": {ticket}}), 200, "Enrollment stored")
+		if enrolls != 1 || fp != s.Fingerprint {
+			t.Fatal("wrong enrollment")
+		}
+		check(request("POST", "/pairing/enroll", "admin", origin, url.Values{"ticket": {ticket}}), 409, "unavailable")
+		check(request("POST", "/pairing/heartbeat", "admin", origin, nil), 200, "Heartbeat verified")
 	}
-	check(request("POST", "/pairing/prepare", "admin", origin, prepare), 409, "cannot be prepared")
-	check(request("POST", "/pairing/enroll", "admin", "https://evil.example", url.Values{"ticket": {ticket}}), 403, "same-origin")
-	check(request("POST", "/pairing/enroll", "admin", origin, url.Values{"ticket": {ticket}}), 200, "Enrollment stored")
-	if enrolls != 1 || fp != s.Fingerprint {
-		t.Fatal("wrong enrollment")
-	}
-	check(request("POST", "/pairing/enroll", "admin", origin, url.Values{"ticket": {ticket}}), 409, "unavailable")
-	check(request("POST", "/pairing/heartbeat", "admin", origin, nil), 200, "Heartbeat verified")
 	// Reload service/controller, not the protected files; replay counter remains durable.
 	c = newPairingController(func(k string) string { return cfg[k] }, roots)
 	check(request("GET", "/pairing", "admin", "", nil), 200, "No heartbeat verified")
@@ -139,7 +162,7 @@ func TestPairingHTTPProofAndRestart(t *testing.T) {
 	if beats != 2 || enrolls != 1 {
 		t.Fatal("unexpected remote requests")
 	}
-	s = c.inspect(context.Background())
+	s := c.inspect(context.Background())
 	if !s.Enrolled || s.NodeID != id || s.Fingerprint != fp {
 		t.Fatal("restart changed identity")
 	}
@@ -205,7 +228,7 @@ func TestNativePairingPageDataAndFormPolicy(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if len(doc.Sections) != 2 || doc.Sections[0].Form == nil || doc.Sections[0].Form.Action != "/pairing/prepare" || doc.Sections[0].Form.Fields[1].Name != "workspace" {
+	if len(doc.Sections) != 2 || doc.Sections[0].Form == nil || doc.Sections[0].Form.Action != "/pairing/connect" || doc.Sections[0].Form.Fields[0].Name != "ticket" || doc.Sections[0].Form.Fields[1].Name != "exclude" {
 		t.Fatalf("unexpected doc: %+v", doc)
 	}
 	if strings.Contains(w.Body.String(), "<html") {
@@ -219,5 +242,32 @@ func TestNativePairingPageDataAndFormPolicy(t *testing.T) {
 	c.ServeHTTP(w, r)
 	if w.Code != 403 {
 		t.Fatal("null-origin request allowed", w.Code)
+	}
+}
+
+func TestGatePairingTokenValidation(t *testing.T) {
+	now := time.Now()
+	good := gatePairingToken{Origin: "https://devices.example.test", Workspace: "exact-Workspace", Ticket: base64.RawURLEncoding.EncodeToString(make([]byte, 32)), ExpiresAt: now.Add(5 * time.Minute).UnixMilli()}
+	makeToken := func(v gatePairingToken) string {
+		raw, _ := json.Marshal(v)
+		return pairingTokenPrefix + base64.RawURLEncoding.EncodeToString(raw)
+	}
+	actual, err := parseGatePairingToken(makeToken(good), now)
+	if err != nil || actual != good {
+		t.Fatal("valid invitation rejected", err)
+	}
+	for _, origin := range []string{"http://devices.example.test", "https://user@devices.example.test", "https://devices.example.test/path", "https://devices.example.test?x=y", "https://devices.example.test#x"} {
+		bad := good
+		bad.Origin = origin
+		if _, err := parseGatePairingToken(makeToken(bad), now); err == nil {
+			t.Fatal("accepted invalid origin")
+		}
+	}
+	for _, expires := range []int64{now.UnixMilli(), now.Add(time.Hour).UnixMilli()} {
+		bad := good
+		bad.ExpiresAt = expires
+		if _, err := parseGatePairingToken(makeToken(bad), now); err == nil {
+			t.Fatal("accepted invalid expiry")
+		}
 	}
 }

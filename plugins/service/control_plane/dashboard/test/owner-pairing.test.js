@@ -60,3 +60,17 @@ test('a readonly Worker refusal is reported as read_only, other 403s as access_r
   await assert.rejects(pair(Response.json({ error: 'read_only' }, { status: 403 })), { code: 'read_only' });
   await assert.rejects(pair(Response.json({ error: 'origin_required' }, { status: 403 })), { code: 'access_required' });
 });
+
+test('Gate-first invitation sends label only and validates the actual token scope', async () => {
+  const {createOwnerInvitation} = await import('../src/owner-client.js');
+  const setup = {deviceOrigin:'https://devices.example.test',workspaceId:'exact-Workspace'};
+  const expiresAt = now()+300_000;
+  const pack = (workspace) => 'wickpair1.' + Buffer.from(JSON.stringify({origin:setup.deviceOrigin,workspace,ticket,expiresAt})).toString('base64url');
+  const request = async (path, init) => {
+    assert.equal(path, '/v1/pairings');
+    assert.deepEqual(JSON.parse(init.body), {label:'Laptop A',mode:'invite'});
+    return Response.json({pairingToken:pack(setup.workspaceId),expiresAt}, {status:201});
+  };
+  assert.deepEqual(await createOwnerInvitation({label:'Laptop A',setup}, {request,now}), {ticket:pack(setup.workspaceId),expiresAt});
+  await assert.rejects(createOwnerInvitation({label:'Laptop A',setup}, {now,request:async()=>Response.json({pairingToken:pack('wrong'),expiresAt},{status:201})}), {code:'invalid_response'});
+});

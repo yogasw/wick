@@ -127,7 +127,7 @@ main { max-width:760px; min-width:0; margin:auto; padding:30px 20px calc(105px +
 .pairing label { display:block; margin-top:8px; font-weight:650; }
 .steps { padding-inline-start:20px; color:var(--sub); margin:0 0 8px; }
 .mono, .ticket-code { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; }
-.ticket-code { display:block; margin:8px 0; padding:10px 12px; border-radius:8px; background:var(--tint); font-size:1.05rem; user-select:all; }
+.ticket-code { display:block; margin:8px 0; padding:10px 12px; border-radius:8px; background:var(--tint); font-size:1.05rem; user-select:all; overflow-wrap:anywhere; }
 .hint { margin:8px 0 0; font-size:.87rem; }
 .countdown { font-variant-numeric:tabular-nums; }
 .pairing .callout { margin:12px 0 0; }

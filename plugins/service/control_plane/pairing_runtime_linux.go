@@ -153,7 +153,7 @@ func (c *pairingController) inspect(ctx context.Context) pairingStatus {
 			return s
 		}
 		s.Fresh = true
-		s.Detail = "Protected local storage is ready. Prepare the identity using the trusted Gate device endpoint."
+		s.Detail = "Protected local storage is ready. Generate a pairing token in your trusted Gate."
 		return s
 	}
 	meta, key, err := loadNode(state, keys)
@@ -180,7 +180,7 @@ func (c *pairingController) inspect(ctx context.Context) pairingStatus {
 			return s
 		}
 		s.Available = true
-		s.Detail = "Identity prepared. Verify this fingerprint in Gate before creating a one-time ticket."
+		s.Detail = "Identity prepared. Use a pairing token from the same Gate origin and workspace."
 		return s
 	}
 	var enrolled protectedEnrollment
@@ -212,7 +212,7 @@ func pairScope(s pairingStatus) string { return s.State + "\x00" + s.Fingerprint
 
 func (c *pairingController) prepare(ctx context.Context, s pairingStatus, origin, workspace string) error {
 	u, err := url.Parse(origin)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || (u.Path != "" && u.Path != "/") || !pairWorkspace.MatchString(workspace) || len(origin) > 256 {
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || (u.Path != "" && u.Path != "/") || !pairWorkspace.MatchString(workspace) || len(origin) > 261 {
 		return errors.New("invalid Gate configuration")
 	}
 	if s.Provision {

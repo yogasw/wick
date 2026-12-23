@@ -247,3 +247,27 @@ export async function createOwnerPairing({ label, fingerprint: fp }, { signal, r
   }
   return { ticket, expiresAt };
 }
+
+// Server-generated invitation includes the canonical connection settings. We
+// verify the envelope against the authenticated overview before showing it.
+export async function createOwnerInvitation({ label, setup }, { signal, request = fetch, now = Date.now } = {}) {
+  const expected = pairingSetupRecord(setup);
+  if (!pairingLabel(label) || !expected) throw new OwnerReadError('invalid_pairing');
+  const body = await withRequestTimeout(signal, (active) =>
+    requestJSON('/v1/pairings', active, request, true, { label, mode: 'invite' }));
+  const { pairingToken, expiresAt } = body ?? {};
+  if (typeof pairingToken !== 'string' || !/^wickpair1\.[A-Za-z0-9_-]{1,758}$/.test(pairingToken) ||
+      !time(expiresAt) || expiresAt <= now() || expiresAt > now() + 10 * 60_000) {
+    throw new OwnerReadError('invalid_response');
+  }
+  try {
+    const payload = pairingToken.slice('wickpair1.'.length);
+    const data = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+    if (Object.keys(data).length !== 4 || data.origin !== expected.deviceOrigin ||
+        data.workspace !== expected.workspaceId || data.expiresAt !== expiresAt ||
+        !pairingFingerprint(data.ticket)) throw new Error();
+  } catch {
+    throw new OwnerReadError('invalid_response');
+  }
+  return { ticket: pairingToken, expiresAt };
+}

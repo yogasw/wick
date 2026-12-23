@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +20,53 @@ import (
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 	"github.com/yogasw/wick/pkg/service"
 )
+
+const pairingTokenPrefix = "wickpair1."
+const pairingTokenMaxLength = 768
+
+type gatePairingToken struct {
+	Origin    string `json:"origin"`
+	Workspace string `json:"workspace"`
+	Ticket    string `json:"ticket"`
+	ExpiresAt int64  `json:"expiresAt"`
+}
+
+var tokenWorkspace = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// This is a transport envelope, not a signed JWT. The Gate consumes its
+// high-entropy inner ticket exactly once after verifying the device proof.
+func parseGatePairingToken(value string, now time.Time) (gatePairingToken, error) {
+	var out gatePairingToken
+	invalid := errors.New("invalid or expired pairing token")
+	if len(value) > pairingTokenMaxLength || !strings.HasPrefix(value, pairingTokenPrefix) {
+		return out, invalid
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(strings.TrimPrefix(value, pairingTokenPrefix))
+	if err != nil {
+		return out, invalid
+	}
+	defer clear(raw)
+	if json.Unmarshal(raw, &out) != nil {
+		return gatePairingToken{}, invalid
+	}
+	canonical, err := json.Marshal(out)
+	defer clear(canonical)
+	if err != nil || !bytes.Equal(raw, canonical) {
+		return gatePairingToken{}, invalid
+	}
+	u, err := url.Parse(out.Origin)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Opaque != "" ||
+		u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		u.String() != out.Origin || len(out.Origin) > 261 || !tokenWorkspace.MatchString(out.Workspace) {
+		return gatePairingToken{}, invalid
+	}
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(out.Ticket)
+	defer clear(decoded)
+	if err != nil || len(decoded) != 32 || out.ExpiresAt <= now.UnixMilli() || out.ExpiresAt > now.Add(10*time.Minute).UnixMilli() {
+		return gatePairingToken{}, invalid
+	}
+	return out, nil
+}
 
 const (
 	cfgPairState      = "pairing_state_dir"
@@ -83,13 +134,12 @@ var pairingPage = template.Must(template.New("pairing").Parse(`<!doctype html>
 <div class="stack"><section><h2>Device identity</h2><span class="badge">{{if .Status.Enrolled}}Enrollment stored{{else if .Status.Prepared}}Ready to pair{{else if .Status.Fresh}}Not prepared{{else}}Setup required{{end}}</span>
 <p>{{.Status.Detail}}</p>
 {{if .Status.Prepared}}<dl><dt>Gate device origin</dt><dd>{{.Status.Origin}}</dd><dt>Workspace</dt><dd>{{.Status.Workspace}}</dd><dt>Fingerprint</dt><dd><code>{{.Status.Fingerprint}}</code></dd>{{if .Status.Enrolled}}<dt>Device ID</dt><dd><code>{{.Status.NodeID}}</code></dd>{{end}}</dl>{{end}}
-{{if .Status.Fresh}}<form method="post" action="/x/control_plane/pairing/prepare" autocomplete="off">
-<label for="origin">Gate device origin (HTTPS)</label><input id="origin" name="origin" type="url" placeholder="https://devices.example.com" required maxlength="256">
-<label for="workspace">Gate workspace ID</label><input id="workspace" name="workspace" required maxlength="64" pattern="[A-Za-z0-9_\-]+">
-<p class="muted">Use the independently provisioned device origin, not the owner dashboard URL. Verify both values with your Gate administrator.</p>
-{{if .Status.Provision}}<p class="muted">The protected device identity and credential will be created at these separate local locations:</p>{{end}}<dl><dt>Device state</dt><dd><code>{{.Status.State}}</code></dd><dt>Credential file</dt><dd><code>{{.Status.Credential}}</code></dd></dl><label class="check"><input type="checkbox" name="exclude" value="yes" required> I verified both paths are excluded from backups and restores.</label>
-<button>Prepare device</button></form>{{end}}</section>
-{{if and .Status.Prepared .Status.Available (not .Status.Enrolled)}}<section><h2>Pair with Gate</h2><p>Verify the fingerprint above in Gate's Devices page, generate a one-time ticket, then enter it here. Never share the ticket in chat or command history.</p><form method="post" action="/x/control_plane/pairing/enroll" autocomplete="off"><label for="ticket">One-time pairing ticket</label><input id="ticket" type="password" name="ticket" required minlength="43" maxlength="43" autocomplete="off" spellcheck="false"><button>Pair device</button></form></section>{{end}}
+{{if or .Status.Fresh (and .Status.Prepared .Status.Available (not .Status.Enrolled))}}<form method="post" action="/x/control_plane/pairing/connect" autocomplete="off">
+<p>In your Gate dashboard, open Devices → Pair device, enter a device label, and generate a pairing token. Paste it here. Wick reads the Gate origin and workspace from the token and creates its device proof automatically.</p>
+<label for="ticket">Pairing token</label><input id="ticket" name="ticket" type="password" required maxlength="768" autocomplete="off" spellcheck="false">
+{{if .Status.Fresh}}<dl><dt>Device state</dt><dd><code>{{.Status.State}}</code></dd><dt>Credential file</dt><dd><code>{{.Status.Credential}}</code></dd></dl><label class="check"><input type="checkbox" name="exclude" value="yes" required> I verified both paths are excluded from backups and restores.</label>{{end}}
+<p class="muted">Only paste a token generated by a Gate you trust. It expires in five minutes and can be used once. Never share it in chat or command history.</p><button>Pair device</button></form>{{end}}
+{{if and .Status.Prepared .Status.Available (not .Status.Enrolled)}}<details><summary>Legacy pairing ticket</summary><form method="post" action="/x/control_plane/pairing/enroll" autocomplete="off"><label for="legacy-ticket">One-time pairing ticket</label><input id="legacy-ticket" type="password" name="ticket" required minlength="43" maxlength="43" autocomplete="off" spellcheck="false"><button>Pair device</button></form></details>{{end}}</section>
 {{if .Status.Enrolled}}<section><h2>Device heartbeat</h2>{{if .Status.LastHeartbeat}}<p class="good">Last verified by this service: {{.Status.LastHeartbeat}}</p>{{else}}<p>No heartbeat verified by this service in its current process. Enrollment alone is not proof of connectivity.</p>{{end}}
 {{if .Status.HeartbeatReady}}<form method="post" action="/x/control_plane/pairing/heartbeat"><button>Verify heartbeat</button></form>{{else}}<p>Configure the actual Wick build version in the service settings to send a heartbeat.</p>{{end}}<p class="muted">Automatic heartbeat is {{if .Auto}}enabled{{else}}disabled{{end}}. Stop any other heartbeat supervisor before enabling it in the service settings.</p></section>{{end}}
 <section><h2>R2 sync</h2><span class="badge">Not available</span><p>Device pairing and heartbeat are separate from encrypted backup and incremental sync. No database or credentials have been uploaded by this page.</p></section></div></main></body></html>`))
@@ -172,6 +222,51 @@ func (c *pairingController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return true
 		}
 		switch r.URL.Path {
+		case "/pairing/connect":
+			if !(status.Fresh && only("ticket", "exclude") && v.Get("exclude") == "yes" ||
+				status.Prepared && status.Available && !status.Enrolled && only("ticket")) {
+				code = http.StatusConflict
+				notice = "Pairing is unavailable for this device or storage exclusions were not confirmed."
+				break
+			}
+			invite, err := parseGatePairingToken(strings.TrimSpace(v.Get("ticket")), time.Now())
+			v.Del("ticket")
+			if err != nil {
+				code = http.StatusBadRequest
+				notice = "Invalid or expired pairing token. Generate a new token in your trusted Gate."
+				break
+			}
+			if status.Prepared && (status.Origin != invite.Origin || status.Workspace != invite.Workspace) {
+				code = http.StatusConflict
+				notice = "This identity belongs to a different Gate origin or workspace. Do not replace it."
+				break
+			}
+			if status.Fresh {
+				if c.prepare(ctx, status, invite.Origin, invite.Workspace) != nil {
+					code = http.StatusConflict
+					notice = "Device preparation failed. Verify protected local storage and the Gate origin."
+					break
+				}
+				status = c.inspect(ctx)
+			}
+			if !status.Prepared || !status.Available || status.Enrolled || status.Origin != invite.Origin || status.Workspace != invite.Workspace {
+				code = http.StatusConflict
+				notice = "Device identity is unavailable. Verify protected local storage."
+				break
+			}
+			ticket := []byte(invite.Ticket)
+			err = c.enroll(ctx, status, ticket)
+			clear(ticket)
+			if err != nil {
+				code = http.StatusConflict
+				notice = "Pairing was not confirmed. Verify the Gate registry before any retry."
+				break
+			}
+			status = c.inspect(ctx)
+			notice = "Enrollment stored. Verify a heartbeat to confirm connectivity."
+			if status.Enrolled && status.HeartbeatReady && c.heartbeat(ctx, status) == nil {
+				notice = "Device paired and heartbeat verified."
+			}
 		case "/pairing/prepare":
 			if !status.Fresh || !only("origin", "workspace", "exclude") || v.Get("exclude") != "yes" {
 				code = http.StatusConflict
@@ -261,20 +356,24 @@ func nativePairingPage(s pairingStatus, notice string, auto bool) wickplugin.Adm
 			{Label: "Device state", Value: s.State, Code: true},
 			{Label: "Credential file", Value: s.Credential, Code: true},
 		}
+	}
+	if s.Fresh || s.Prepared && s.Available && !s.Enrolled {
+		fields := []wickplugin.AdminPageField{
+			{Name: "ticket", Label: "Pairing token", Type: "password", Required: true, MaxLength: pairingTokenMaxLength, Placeholder: "wickpair1.…"},
+		}
+		if s.Fresh {
+			fields = append(fields, wickplugin.AdminPageField{Name: "exclude", Label: "I verified both paths are excluded from backups and restores.", Type: "checkbox", Value: "yes", Required: true})
+		}
 		identity.Form = &wickplugin.AdminPageForm{
-			Action: "/pairing/prepare", Submit: "Prepare device",
-			Help: "Use the independently provisioned device origin, not the owner dashboard URL. Verify both values with your Gate administrator. The workspace ID is not the device label. Paste the exact ID from Gate. Keep the protected state and credential separate from backups and restores.",
-			Fields: []wickplugin.AdminPageField{
-				{Name: "origin", Label: "Gate device origin (HTTPS)", Type: "url", Placeholder: "https://devices.example.com", Required: true, MaxLength: 256},
-				{Name: "workspace", Label: "Gate workspace ID", Type: "text", Required: true, MaxLength: 64, Pattern: "[A-Za-z0-9_\\-]+", Normalize: "workspace-slug", Placeholder: "Copy workspace ID from Gate"},
-				{Name: "exclude", Label: "I verified both paths are excluded from backups and restores.", Type: "checkbox", Value: "yes", Required: true},
-			},
+			Action: "/pairing/connect", Submit: "Pair device",
+			Help:   "In your trusted Gate dashboard, open Devices → Pair device, enter a device label, and generate a token. Paste it here. Wick reads the Gate origin and workspace automatically. Only share the token with the intended Wick device; it is valid once for five minutes.",
+			Fields: fields,
 		}
 	}
 	doc.Sections = append(doc.Sections, identity)
 	if s.Prepared && s.Available && !s.Enrolled {
 		doc.Sections = append(doc.Sections, wickplugin.AdminPageSection{
-			Title: "Pair with Gate", Description: "Verify the fingerprint in Gate's Devices page, generate a one-time ticket, then enter it here. Never share the ticket in chat or command history.",
+			Title: "Legacy pairing ticket", Description: "For previously generated fingerprint-bound tickets only.",
 			Form: &wickplugin.AdminPageForm{Action: "/pairing/enroll", Submit: "Pair device", Fields: []wickplugin.AdminPageField{{Name: "ticket", Label: "One-time pairing ticket", Type: "password", Required: true, MinLength: 43, MaxLength: 43}}},
 		})
 	}

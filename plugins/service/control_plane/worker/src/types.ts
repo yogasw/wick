@@ -32,7 +32,8 @@ export type PublicNode = Omit<NodeRecord,
 
 export interface PairingRecord {
   label: string
-  fingerprint: string
+  // null is an explicit proof-v1, first-claim invitation.
+  fingerprint: string | null
   expiresAt: number
 }
 

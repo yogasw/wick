@@ -62,7 +62,7 @@ contain an error code; they do not echo validation input or SDK failures.
 
 | Method and path | Auth | Body / response |
 |---|---|---|
-| POST /v1/pairings | owner | label, fingerprint → ticket, expiresAt; expires in five minutes |
+| POST /v1/pairings | owner | label, mode: "invite" → pairingToken, expiresAt (proof-v1 machine ingress only); or label, fingerprint → legacy ticket, expiresAt; five minutes |
 | POST /v1/enroll | one-time code | ticket, fingerprint, platform, publicKey, proof → node, token, workspace |
 | GET /v1/nodes | owner | nodes; public metadata only |
 | GET /v1/audit | owner | events; bounded recent history |
@@ -74,9 +74,12 @@ contain an error code; they do not echo validation input or SDK failures.
 
 The pairing ticket and device token are random 256-bit base64url values. Each
 is returned only once and only its SHA-256 digest is retained in registry
-state. A ticket is consumed in the same transaction as registration. Match
-the device's RFC 7638 P-256 public JWK thumbprint out of band before issuing
-the code. Enrollment proves key possession with a P1363 ECDSA P-256/SHA-256
+state. A ticket is consumed in the same transaction as registration. The
+Gate-first invitation is a `wickpair1.` base64url JSON transport envelope,
+not a JWT; it includes the actual machine origin, workspace, ticket and expiry.
+Its first valid proof-bearing claimant enrolls, so share it only with the
+intended device. Legacy fingerprint-bound tickets still match the device's
+RFC 7638 P-256 public JWK thumbprint out of band. Enrollment proves key possession with a P1363 ECDSA P-256/SHA-256
 signature, base64url without padding, over enrollmentInput in src/auth.ts.
 This does not attest that the device is running an unmodified binary. Revocation
 does not retrieve any command already delivered. A registry deliberately
