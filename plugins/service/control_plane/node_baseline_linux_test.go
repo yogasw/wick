@@ -363,8 +363,11 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 			return server.Client(), nil
 		},
 	}
-	if err := run("backup-baseline", b); err == nil {
-		t.Fatal("lost receipt falsely acknowledged")
+	if err := run("backup-baseline", b); err == nil || !strings.Contains(err.Error(), "receipt verification") {
+		t.Fatal("lost receipt falsely acknowledged or missing stage diagnostic")
+	}
+	if !strings.Contains(out.String(), "R2 chunks verified:") || !strings.Contains(out.String(), "(receipt pending)") {
+		t.Fatal("missing verified chunk progress")
 	}
 	if captures != 1 || !lost || uploads < 2 {
 		t.Fatalf("unexpected initial capture: %d %v %d", captures, lost, uploads)

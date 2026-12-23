@@ -528,14 +528,15 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 		if err != nil {
 			return errBaselinePolicy
 		}
+		deliveryStage := "local ciphertext verification"
 		receipt, err := snapshotstream.SendChunkedBaseline(ctx, p.Capture.SpoolPath, intent, func(ctx context.Context, i snapshotstream.BaselineIntent) error {
 			if i != intent {
 				return errBaselineJournal
 			}
 			return current(ctx)
-		}, boundBaselineTransport{prepared: prepared, delegate: transport}, authority, time.Now)
+		}, boundBaselineTransport{prepared: prepared, delegate: transport, progress: out, stage: &deliveryStage}, authority, time.Now)
 		if err != nil {
-			return errors.New("full baseline delivery unacknowledged; exact ciphertext retained for authorized retry")
+			return fmt.Errorf("full baseline delivery unacknowledged at %s; exact ciphertext retained for authorized retry", deliveryStage)
 		}
 		ack = nodeBaselineAck{ManifestSHA256: prepared.ManifestSHA256, Receipt: *receipt}
 		if !validBaselineAck(prepared, authority, ack) || j.record("receipt", ack) != nil {
@@ -621,6 +622,16 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 type boundBaselineTransport struct {
 	prepared snapshot.PreparedFullBaseline
 	delegate snapshotstream.ChunkTransport
+	progress io.Writer
+	stage    *string
+}
+
+// Only fixed stage labels and chunk counts are exposed. Progress output is
+// best effort and may not interrupt or authorize any storage operation.
+func (t boundBaselineTransport) mark(stage string) {
+	if t.stage != nil {
+		*t.stage = stage
+	}
 }
 
 func (t boundBaselineTransport) match(m snapshotstream.ChunkManifest, d string) error {
@@ -630,12 +641,14 @@ func (t boundBaselineTransport) match(m snapshotstream.ChunkManifest, d string) 
 	return nil
 }
 func (t boundBaselineTransport) Lookup(ctx context.Context, m snapshotstream.ChunkManifest, d string) (*snapshotstream.ChunkReceipt, error) {
+	t.mark("receipt lookup")
 	if err := t.match(m, d); err != nil {
 		return nil, err
 	}
 	return t.delegate.Lookup(ctx, m, d)
 }
 func (t boundBaselineTransport) Begin(ctx context.Context, m snapshotstream.ChunkManifest, d string) error {
+	t.mark("manifest registration")
 	if err := t.match(m, d); err != nil {
 		return err
 	}
@@ -645,9 +658,17 @@ func (t boundBaselineTransport) Ensure(ctx context.Context, m snapshotstream.Chu
 	if err := t.match(m, d); err != nil {
 		return err
 	}
-	return t.delegate.Ensure(ctx, m, d, i, body)
+	t.mark(fmt.Sprintf("chunk %d/%d", i+1, len(m.ChunkSHA256s)))
+	if err := t.delegate.Ensure(ctx, m, d, i, body); err != nil {
+		return err
+	}
+	if t.progress != nil {
+		_, _ = fmt.Fprintf(t.progress, "R2 chunks verified: %d/%d (receipt pending)\n", i+1, len(m.ChunkSHA256s))
+	}
+	return nil
 }
 func (t boundBaselineTransport) Commit(ctx context.Context, m snapshotstream.ChunkManifest, d string) (*snapshotstream.ChunkReceipt, error) {
+	t.mark("receipt verification")
 	if err := t.match(m, d); err != nil {
 		return nil, err
 	}

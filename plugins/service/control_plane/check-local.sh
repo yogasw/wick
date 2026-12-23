@@ -48,6 +48,9 @@ bash plugins/service/control_plane/tools/complete-local-baseline-test.sh
 
 if (( workerd )); then
   node plugins/service/control_plane/sync/staging-smoke.ts
+  node plugins/service/control_plane/sync/key-envelope-smoke.ts
+  node plugins/service/control_plane/sync/chunk-progress-smoke.ts
+  node plugins/service/control_plane/worker/smoke/baseline-policy-workerd.ts
   node plugins/service/control_plane/worker/smoke/workerd.ts
 fi
 if (( browser )); then

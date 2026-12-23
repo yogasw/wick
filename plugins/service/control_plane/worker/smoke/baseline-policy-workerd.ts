@@ -29,10 +29,10 @@ try{
  const shared=['worker/src/auth','worker/src/store'];
  const n1=['sync/owner-policy-stepup-entrypoint','sync/owner-policy-stepup','sync/owner-policy-legacy-stepup','sync/legacy-gate-passkey-policy','sync/key-envelope-registry','sync/baseline-policy-contract',...shared];
  const n2=['sync/baseline-policy-signer-entrypoint','sync/baseline-policy-signer','sync/baseline-policy-contract','worker/src/auth'];
- const n3=['worker/src/owner-policy-stepup-http','worker/src/auth'];
+ const n3=['worker/src/owner-policy-stepup-http','worker/src/auth','sync/baseline-policy-contract'];
  for(const n of new Set([...n1,...n2,...n3]))await writeModule(new URL('../../'+n+'.ts',import.meta.url),join(cwd,n+'.mjs'));
  await writeFile(join(cwd,'jwks.mjs'),`export default {fetch(){return Response.json(${q({keys:[{...access.publicKey.export({format:'jwk'}),kid:'fixture'}]})})}};`);
- await writeFile(join(cwd,'legacy.mjs'),`import{WorkerEntrypoint}from'cloudflare:workers';export class Legacy extends WorkerEntrypoint{begin(intent,nonce,proof){return proof.jwt&&intent&&nonce?{challenge:${q(challenge)},rpId:'gate.example.test',allowCredentials:[{type:'public-key',id:${q(cred)}}],userVerification:'required',timeout:90000}:null}finish(intent,nonce,proof,assertion){return !!(intent&&nonce&&proof.jwt&&assertion.credentialId===${q(cred)})}}`);
+ await writeFile(join(cwd,'legacy.mjs'),`import{WorkerEntrypoint}from'cloudflare:workers';export class Legacy extends WorkerEntrypoint{begin(intent,nonce,proof){return proof.jwt&&intent&&nonce?{challenge:${q(challenge)},rpId:'gate.example.test',allowCredentials:[{type:'public-key',id:${q(cred)}}],userVerification:'required',timeout:45000}:null}finish(intent,nonce,proof,assertion){return !!(intent&&nonce&&proof.jwt&&assertion.credentialId===${q(cred)})}}`);
  await writeFile(join(cwd,'eligibility.mjs'),`import{WorkerEntrypoint}from'cloudflare:workers';export class Eligibility extends WorkerEntrypoint{eligible(p){return p.workspace===${q(workspace)}&&p.graphId===${q(graph)}&&p.policyEpoch===1}}`);
  await writeFile(join(cwd,'gate.mjs'),`import{ownerPolicyStepUpHTTP}from'./worker/src/owner-policy-stepup-http.mjs';export default{async fetch(req,env){const u=new URL(req.url);const routed=new Request(${q(origin)}+u.pathname,{method:req.method,headers:req.headers,body:req.body});return await ownerPolicyStepUpHTTP(routed,env)||new Response(null,{status:404})}}`);
  const services=[

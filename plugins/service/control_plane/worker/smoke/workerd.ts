@@ -43,12 +43,14 @@ if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('inv
 const bindings=Object.entries(bind).map(([name,value])=>'(name='+JSON.stringify(name)+',text='+JSON.stringify(value)+')')
 bindings.push('(name="REGISTRY",durableObjectNamespace=(className="Registry"))')
 if (fanout) bindings.push(...managementBindings)
+const managementModules = ['sync-identity', 'index', 'auth', 'store', 'device-proof', 'revocation']
+  .map(name => 'worker/src/' + name).concat('sync/storage-metadata')
 const config=[
   'using Workerd=import "/workerd/workerd.capnp";',
   'const config :Workerd.Config=(',
   'services=[',
   '(name="management",worker=(compatibilityDate="2026-12-17",globalOutbound="fixture",',
-  'modules=[' + ['sync-identity', 'index', 'auth', 'store', 'device-proof', 'revocation'].map((m) =>
+  'modules=[' + managementModules.map((m) =>
     '(name="' + m + '.mjs",esModule=embed "' + m + '.mjs")').join(',') +
     '],bindings=['+bindings.join(',')+'],',
   'durableObjectNamespaces=[(className="Registry",uniqueKey="ephemeral-fixture",enableSql=true)],',
@@ -62,8 +64,10 @@ const config=[
 const cwd = await mkdtemp(join(tmpdir(), 'wick-worker-smoke-'))
 await mkdir(join(cwd, 'flow-state'))
 if (fanout) await writeFixture(cwd)
-for (const source of ['sync-identity.mjs','index.mjs','auth.mjs','store.mjs','device-proof.mjs','revocation.mjs']) {
-  await writeModule(new URL('../src/' + source.replace(/\.mjs$/u, '.ts'), import.meta.url), join(cwd, source))
+await mkdir(join(cwd, 'worker/src'), { recursive: true })
+await mkdir(join(cwd, 'sync'), { recursive: true })
+for (const source of managementModules) {
+  await writeModule(new URL('../../' + source + '.ts', import.meta.url), join(cwd, source + '.mjs'))
 }
 await writeFile(join(cwd, "front.mjs"), `
 export default {async fetch(request,env) {
