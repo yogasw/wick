@@ -14,6 +14,7 @@ type Intent struct {
 	ManifestSHA256 string `json:"manifestSHA256"`
 	Index          *int   `json:"index,omitempty"`
 	ChunkSHA256    string `json:"chunkSHA256,omitempty"`
+	Count          int    `json:"count,omitempty"`
 }
 
 func (i Intent) Valid() bool {
@@ -22,9 +23,11 @@ func (i Intent) Valid() bool {
 	}
 	switch i.Action {
 	case "receipt", "begin", "commit", "renew_receipt":
-		return i.Index == nil && i.ChunkSHA256 == ""
-	case "status", "stage", "promote", "verify", "read_chunk":
-		return i.Index != nil && *i.Index >= 0 && *i.Index < 10000 && digest.MatchString(i.ChunkSHA256)
+		return i.Index == nil && i.ChunkSHA256 == "" && i.Count == 0
+	case "status", "stage", "promote", "verify", "ensure", "read_chunk":
+		return i.Index != nil && *i.Index >= 0 && *i.Index < 10000 && digest.MatchString(i.ChunkSHA256) && i.Count == 0
+	case "ensure_range":
+		return i.Index != nil && *i.Index >= 0 && *i.Index < 512 && i.Count >= 2 && i.Count <= 4 && *i.Index+i.Count <= 512 && digest.MatchString(i.ChunkSHA256)
 	default:
 		return false
 	}

@@ -51,7 +51,7 @@ export async function chunkMachineFetch(request: Request, env: WorkerEnv): Promi
   const origin = gateMachineOrigin(env)
   const action = url.pathname.startsWith(CHUNK_MACHINE_PATH + '/') ? url.pathname.slice(CHUNK_MACHINE_PATH.length + 1) : ''
   if (!origin || request.url !== origin + CHUNK_MACHINE_PATH + '/' + action ||
-      !((action === 'stage' && request.method === 'PUT') || (chunkPost.has(action) && request.method === 'POST')) ||
+      !(((action === 'stage' || action === 'ensure' || action === 'ensure_range') && request.method === 'PUT') || (chunkPost.has(action) && request.method === 'POST')) ||
       env.GATE_MACHINE_INGRESS_ENABLED !== 'true' || env.GATE_CHUNK_INGRESS_ENABLED !== 'true') {
     return error('not_found', 404)
   }
@@ -62,7 +62,17 @@ export async function chunkMachineFetch(request: Request, env: WorkerEnv): Promi
       !['renewReceipt','readChunk'].every(k => typeof (env.CHUNK_RECIPIENT_COORDINATOR as any)[k] === 'function')) {
     return error('machine_unavailable', 503)
   }
-  const denied=await backupMachineAdmission(request,env)
+  // A compact range is bounded to four existing chunks. Debit the shared
+  // rate limiter once per chunk rather than bypassing its admission budget.
+  let weight=1
+  if(action==='ensure_range'){
+    try{
+      const intent=JSON.parse(unbase64(request.headers.get("Wick-Chunk-Intent")??"",2048));
+      if(!Number.isSafeInteger(intent?.count)||intent.count<2||intent.count>4)return error('machine_request_denied',403);
+      weight=intent.count;
+    }catch{return error('machine_request_denied',403);}
+  }
+  const denied=await backupMachineAdmission(request,env,weight)
   if(denied)return denied
   try {
     return await privateChunkHTTP(origin + CHUNK_MACHINE_PATH,env.CHUNK_COORDINATOR,env.CHUNK_RECIPIENT_COORDINATOR)(request)
@@ -73,14 +83,16 @@ export async function chunkMachineFetch(request: Request, env: WorkerEnv): Promi
 
 // The envelope endpoint and chunk endpoint share the already configured
 // machine limiter budget. No new namespace or throughput bypass.
-async function backupMachineAdmission(request:Request,env:WorkerEnv):Promise<Response|null>{
+async function backupMachineAdmission(request:Request,env:WorkerEnv,weight=1):Promise<Response|null>{
   const ip=edgeIP(request)
   if(!ip||request.headers.has('origin'))return error('machine_request_denied',403)
   if(typeof env.GATE_MACHINE_RATE_LIMITER?.limit!=='function')return error('machine_unavailable',503)
   try{
-    const limited=await env.GATE_MACHINE_RATE_LIMITER.limit({key:env.WORKSPACE_ID+':chunks:'+ip})
-    if(limited?.success===false)return error('rate_limited',429,{'retry-after':'60'})
-    if(limited?.success!==true)return error('machine_unavailable',503)
+    for(let n=0;n<weight;n++){
+      const limited=await env.GATE_MACHINE_RATE_LIMITER.limit({key:env.WORKSPACE_ID+':chunks:'+ip})
+      if(limited?.success===false)return error('rate_limited',429,{'retry-after':'60'})
+      if(limited?.success!==true)return error('machine_unavailable',503)
+    }
     return null
   }catch{return error('machine_unavailable',503)}
 }

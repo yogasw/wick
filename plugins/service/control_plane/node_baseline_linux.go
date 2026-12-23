@@ -82,7 +82,7 @@ type nodeBaselineBindings struct {
 	PrivateHTTPClient func(context.Context, *nodeclient.Session, nodeBaselinePolicy) (*http.Client, error)
 	// BeforePrivateRequest is optional for synthetic fixtures; production
 	// pacing happens here before the enrolled sequence/proof lock.
-	BeforePrivateRequest func(context.Context, *nodeclient.Session, nodeBaselinePolicy) error
+	BeforePrivateRequest func(context.Context, *nodeclient.Session, nodeBaselinePolicy, chunkwire.Intent) error
 }
 type unwrappedNodeBaselineCodec struct {
 	Codec                              *snapshotstream.Codec
@@ -387,7 +387,7 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 		// Never re-enter it through VerifyCurrent here. The private
 		// authority independently checks the live enrolled proof.
 		if b.BeforePrivateRequest != nil {
-			if err := b.BeforePrivateRequest(ctx, session, p); err != nil {
+			if err := b.BeforePrivateRequest(ctx, session, p, i); err != nil {
 				return err
 			}
 		}

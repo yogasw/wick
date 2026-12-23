@@ -134,3 +134,33 @@ ciphertext chunks, lost commit response/restart with no reupload, current
 receipt renewal, per-index recovery reads, separate SQLite installation and
 checkpoint revalidation, and denial of revoked or tampered policy. No
 Cloudflare or live Kilo data is involved.
+
+### Adaptive compact chunk delivery
+
+The immutable manifest, 1 MiB ciphertext chunk layout, aggregate cap, and
+signed receipt do not change. A successful authenticated `begin` can return
+a bounded progress vector and advertise compact transport v2. Old Gate or
+authority deployments omit the advertisement; the native sender then uses
+the existing status/stage/promote/verify protocol.
+
+With v2 the sender groups 2 contiguous unverified chunks initially (up to
+4 MiB of ciphertext per request). It grows toward 4 chunks after two measured
+successful network/provider responses under 6 seconds; a response taking over 15 seconds
+reduces the group size. The sender retains the owner-signed minimum request
+interval per shared limiter debit, and measures response time excluding that
+intentional pacing. On an explicit HTTP 429 with bounded Retry-After it reduces the
+group size, waits and retries the exact idempotent request once with a fresh
+proof. Other errors stop and retain the sealed spool; a fresh authorized
+begin reconciles durable progress. Verified chunks are not resent.
+No independent Internet speed test, concurrent proof allocation, manifest
+rechunking, or unsigned policy override is needed.
+
+The private machine ingress charges the shared limiter for each range member.
+The range proof binds the manifest digest, contiguous starting index, count,
+and SHA-256 of the ordered chunk-hash vector. The authority checks the complete
+body against those hashes before storage I/O, then independently enforces
+the live rule, enrolled identities, pinned envelope, and per-phase storage
+leases. Store/restore and receipt semantics are unchanged. Only advertise the
+new protocol after the reviewed authority and Gate are deployed together.
+Stage a provider-backed synthetic rollout before activating a new native
+uploader; never interrupt an existing upload to resize its manifest.

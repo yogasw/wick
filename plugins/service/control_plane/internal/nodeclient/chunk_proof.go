@@ -19,7 +19,11 @@ func (s *Session) UseChunkAuthorization(ctx context.Context, workspace, node str
 		index := *i.Index
 		i.Index = &index
 	}
-	ctx, cancel := context.WithTimeout(ctx, requestLimit)
+	limit := requestLimit
+	if i.Action == "ensure" || i.Action == "ensure_range" {
+		limit = compactChunkRequestLimit
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	return s.withNodeSequence(ctx, func(sequence uint64) error {
 		body, err := json.Marshal(i)

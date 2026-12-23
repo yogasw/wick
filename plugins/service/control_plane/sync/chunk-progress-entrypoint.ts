@@ -55,6 +55,8 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
   begin(...args:Parameters<typeof this.progress.begin>){return this.progress.begin(...args);}
   receipt(...args:Parameters<typeof this.progress.receipt>){return this.progress.receipt(...args);}
   operation(...args:Parameters<typeof this.progress.operation>){return this.progress.operation(...args);}
+  ensure(...args:Parameters<typeof this.progress.ensure>){return this.progress.ensure(...args);}
+  ensureRange(...args:Parameters<typeof this.progress.ensureRange>){return this.progress.ensureRange(...args);}
   status(...args:Parameters<typeof this.progress.status>){return this.progress.status(...args);}
   commit(...args:Parameters<typeof this.progress.commit>){return this.progress.commit(...args);}
   renewReceipt(...args:Parameters<typeof this.progress.renewReceipt>){return this.progress.renewReceipt(...args);}
@@ -81,6 +83,8 @@ export class ChunkCoordinator extends WorkerEntrypoint<Env>{
   begin(...args:Parameters<ChunkProgressRegistry["begin"]>){return registry(this.env).begin(...args);}
   receipt(...args:Parameters<ChunkProgressRegistry["receipt"]>){return registry(this.env).receipt(...args);}
   operation(...args:Parameters<ChunkProgressRegistry["operation"]>){return registry(this.env).operation(...args);}
+  ensure(...args:Parameters<ChunkProgressRegistry["ensure"]>){return registry(this.env).ensure(...args);}
+  ensureRange(...args:Parameters<ChunkProgressRegistry["ensureRange"]>){return registry(this.env).ensureRange(...args);}
   status(...args:Parameters<ChunkProgressRegistry["status"]>){return registry(this.env).status(...args);}
   commit(...args:Parameters<ChunkProgressRegistry["commit"]>){return registry(this.env).commit(...args);}
   verifyPolicy(raw:unknown,credential:unknown){const probe=parseChunkPolicyProbe(raw);if(probe.mode!=="backup")throw Error("chunk_policy_probe_invalid");return registry(this.env).verifyPolicy(probe,credential);}

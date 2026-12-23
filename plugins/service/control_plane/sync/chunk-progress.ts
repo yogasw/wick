@@ -119,9 +119,9 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
   async function checkLive(m:Policy) {
     if(await live(m.workspace,m.sender)!==true||await live(m.workspace,m.receiver)!==true)throw deny();
   }
-  async function proof(m:Manifest,intent:{action:string,manifestSHA256:string,index?:number,chunkSHA256?:string},credential:unknown,actor=m.sender) {
+  async function proof(m:Manifest,intent:{action:string,manifestSHA256:string,index?:number,chunkSHA256?:string,count?:number},credential:unknown,actor=m.sender) {
     const canonical={action:intent.action,workspace:m.workspace,actor_node:actor,manifestSHA256:intent.manifestSHA256,
-      ...(intent.index===undefined?{}:{index:intent.index,chunkSHA256:intent.chunkSHA256})};
+      ...(intent.index===undefined?{}:{index:intent.index,chunkSHA256:intent.chunkSHA256}),...(intent.count===undefined?{}:{count:intent.count})};
     if(await authenticate(m.workspace,actor,JSON.stringify(canonical),credential)!==true)throw deny();
     await checkLive(m);
   }
@@ -142,14 +142,14 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     return store.atomic(tx=>{
       const r=requireRule(tx,m);
       const prior=tx.get<Row>(manifestKey(digest));
-      if(prior){if(prior.epoch!==r.epoch||!sameEnvelope(prior.envelope,envelope))throw deny();return {manifestSHA256:digest};}
+      if(prior){if(prior.epoch!==r.epoch||!sameEnvelope(prior.envelope,envelope))throw deny();return {manifestSHA256:digest,ensureProtocol:2,progress:prior.progress.join("")};}
       const generation=tx.get<number>(headKey(m))??0;
       if(m.generation!==generation+1)throw deny();
       const pending=tx.get<{digest:string,epoch:number}>(pendingKey(m));
       if(pending?.epoch===r.epoch&&pending.digest!==digest)throw deny();
       tx.put(pendingKey(m),{digest,epoch:r.epoch});
       tx.put(manifestKey(digest),{manifest:m,epoch:r.epoch,envelope,progress:m.chunkSHA256s.map(()=>0),startedAt:now(),updatedAt:now()});
-      return {manifestSHA256:digest};
+      return {manifestSHA256:digest,ensureProtocol:2,progress:m.chunkSHA256s.map(()=>0).join("")};
     });
   }
   const ranks={stage:1,promote:2,verify:3};
@@ -203,6 +203,48 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     const r=row(digest),e=entry(r.manifest,digest,index);
     if(e.chunkSHA256!==chunkSHA256)throw deny();
     await proof(r.manifest,{action:phase,manifestSHA256:digest,index,chunkSHA256},credential);
+    return applyPhase(phase,digest,index,chunkSHA256,r,e,body);
+  }
+  // An ensure proof authorizes only the exact immutable chunk, not arbitrary
+  // storage or policy operations. Retain each phase's independent lease and
+  // current policy/envelope/liveness checks, including after provider I/O.
+  async function ensure(digest:string,index:number,chunkSHA256:string,credential:unknown,body:Uint8Array) {
+    const r=row(digest),e=entry(r.manifest,digest,index);
+    if(e.chunkSHA256!==chunkSHA256||!(body instanceof Uint8Array)||
+      body.byteLength!==Math.min(CHUNK_BYTES,r.manifest.cipherBytes-index*CHUNK_BYTES))throw deny();
+    await proof(r.manifest,{action:"ensure",manifestSHA256:digest,index,chunkSHA256},credential);
+    await verifyBodyHash(body,chunkSHA256);
+    await ensurePhases(digest,index,chunkSHA256,r,e,body);
+    return {manifestSHA256:digest,index,phase:"verify",completed:true};
+  }
+  async function verifyBodyHash(body:Uint8Array,expected:string){
+    const digestBytes=await crypto.subtle.digest("SHA-256",Uint8Array.from(body));
+    if(Array.from(new Uint8Array(digestBytes),b=>b.toString(16).padStart(2,"0")).join("")!==expected)throw deny();
+  }
+  // The range proof binds the exact ordered hash vector of 2–4 existing
+  // manifest chunks. Verify every byte before any storage side effect.
+  async function ensureRange(digest:string,index:number,rangeHash:string,count:number,credential:unknown,body:Uint8Array){
+    const r=row(digest);
+    if(!Number.isSafeInteger(index)||index<0||!Number.isSafeInteger(count)||count<2||count>4||index+count>r.manifest.chunkSHA256s.length||!(body instanceof Uint8Array))throw deny();
+    const hashes=r.manifest.chunkSHA256s.slice(index,index+count);
+    if(await sha(hashes.join(""))!==rangeHash)throw deny();
+    const expected=Math.min(count*CHUNK_BYTES,r.manifest.cipherBytes-index*CHUNK_BYTES);
+    if(body.byteLength!==expected)throw deny();
+    await proof(r.manifest,{action:"ensure_range",manifestSHA256:digest,index,chunkSHA256:rangeHash,count},credential);
+    for(let offset=0;offset<count;offset++)await verifyBodyHash(body.subarray(offset*CHUNK_BYTES,Math.min((offset+1)*CHUNK_BYTES,expected)),hashes[offset]);
+    for(let offset=0;offset<count;offset++){
+      const at=index+offset;
+      await ensurePhases(digest,at,hashes[offset],r,entry(r.manifest,digest,at),body.subarray(offset*CHUNK_BYTES,Math.min((offset+1)*CHUNK_BYTES,expected)));
+    }
+    return {manifestSHA256:digest,index,count,phase:"verify",completed:true};
+  }
+  async function ensurePhases(digest:string,index:number,chunkSHA256:string,r:Row,e:ReturnType<typeof entry>,body:Uint8Array){
+    for(const phase of ["stage","promote","verify"] as const){
+      await checkLive(r.manifest);
+      await applyPhase(phase,digest,index,chunkSHA256,r,e,phase==="stage"?body:undefined);
+    }
+  }
+  async function applyPhase(phase:Phase,digest:string,index:number,chunkSHA256:string,r:Row,e:ReturnType<typeof entry>,body?:Uint8Array) {
     await pinnedEnvelope(r);
     const rank=ranks[phase],lease=crypto.randomUUID();
     const skip=store.atomic(tx=>{
@@ -413,6 +455,6 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       return results;
     });
   }
-  return {setRule,initialApproved,begin,status,operation,authorizeLease,commit,receipt,renewReceipt,readChunk,verifyPolicy,eligible,hasVerifiedBaseline,backupProgress};
+  return {setRule,initialApproved,begin,status,operation,ensure,ensureRange,authorizeLease,commit,receipt,renewReceipt,readChunk,verifyPolicy,eligible,hasVerifiedBaseline,backupProgress};
 }
 

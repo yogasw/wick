@@ -70,3 +70,31 @@ test("network empty-body stream is accepted only at EOF; injected body denied",a
  assert.equal((await chunkMachineFetch(bad,env)).status,403);
  assert.deepEqual(calls,["status"]);
 });
+
+test("compact range admits only bounded machine requests and charges shared limiter per chunk",async()=>{
+ const {env,calls,rateKeys}=fixture();
+ const d="a".repeat(64);
+ const coordinator={...env.CHUNK_COORDINATOR,
+  async begin(){calls.push("begin");return {manifestSHA256:d,ensureProtocol:2,progress:"0000"};},
+  async ensure(){calls.push("ensure");},
+  async ensureRange(digest:string,index:number,rangeHash:string,count:number,credential:unknown,body:Uint8Array){
+   assert.equal(digest,d);assert.equal(index,0);assert.equal(rangeHash,d);
+   assert.equal(count,2);assert.equal(body.length,2);calls.push("ensure_range");
+  }};
+ const configured={...env,CHUNK_COORDINATOR:coordinator};
+ function range(count:number,origin=machine,extra:Record<string,string>={}){
+  const intent={action:"ensure_range",workspace:"lab",actor_node:"node",manifestSHA256:d,index:0,chunkSHA256:d,count};
+  const credential={nodeId:"node",token:"fixture",sequence:1,proof:"A".repeat(86)};
+  return new Request(origin+base+"/ensure_range",{method:"PUT",headers:{"cf-connecting-ip":"203.0.113.2","Wick-Chunk-Intent":b64(intent),"Wick-Chunk-Credential":b64(credential),"content-type":"application/octet-stream","content-length":"2",...extra},body:new Uint8Array([1,2])});
+ }
+ assert.equal((await chunkMachineFetch(range(5),configured)).status,403);
+ assert.equal((await chunkMachineFetch(range(2,owner),configured)).status,404);
+ assert.equal((await chunkMachineFetch(range(2,machine,{origin:owner}),configured)).status,403);
+ let attempts=0;
+ const budget={...configured,GATE_MACHINE_RATE_LIMITER:{limit:async()=>({success:++attempts<2})}};
+ assert.equal((await chunkMachineFetch(range(2),budget)).status,429);
+ assert.deepEqual(calls,[]);
+ assert.equal((await chunkMachineFetch(range(2),configured)).status,204);
+ assert.deepEqual(rateKeys,["lab:chunks:203.0.113.2","lab:chunks:203.0.113.2"]);
+ assert.deepEqual(calls,["ensure_range"]);
+});

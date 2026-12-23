@@ -53,6 +53,12 @@ type ChunkTransport interface {
 	Commit(context.Context, ChunkManifest, string) (*ChunkReceipt, error)
 }
 
+// Optional negotiated batching never changes the durable chunk layout.
+type chunkBatchTransport interface {
+	PreferredBatch(ChunkManifest, string, int) int
+	EnsureBatch(context.Context, ChunkManifest, string, int, int, []byte) error
+}
+
 func buildChunkManifest(ctx context.Context, intent BaselineIntent, src io.Reader, size int64, digest string) (ChunkManifest, error) {
 	s := intent.Scope
 	m := ChunkManifest{Format: Format, Workspace: s.Workspace, Sender: s.Sender, Receiver: s.Receiver, Dataset: s.Dataset, SnapshotID: s.SnapshotID, KeyID: s.KeyID, KeyEpoch: intent.KeyEpoch, Generation: intent.Generation, PlainBytes: s.PlainBytes, CipherBytes: size, CipherSHA256: digest, GraphID: intent.GraphID, PolicyEpoch: intent.PolicyEpoch}
@@ -160,26 +166,52 @@ func SendChunkedBaseline(ctx context.Context, path string, intent BaselineIntent
 		if _, err := src.Seek(0, io.SeekStart); err != nil {
 			return nil, err
 		}
+		batch, _ := transport.(chunkBatchTransport)
 		buf := make([]byte, ChunkBytes)
-		defer clear(buf)
+		defer func() { clear(buf) }()
 		left := m.CipherBytes
-		for i, expected := range m.ChunkSHA256s {
+		for i := 0; i < len(m.ChunkSHA256s); {
 			if err := check(); err != nil {
 				return nil, err
 			}
-			count := min(int64(len(buf)), left)
+			n := 1
+			if batch != nil {
+				n = batch.PreferredBatch(m, digest, i)
+			}
+			if n < 1 || n > 4 || i+n > len(m.ChunkSHA256s) {
+				return nil, errors.New("invalid negotiated chunk batch")
+			}
+			required := n * ChunkBytes
+			if len(buf) < required {
+				clear(buf)
+				buf = make([]byte, required)
+			}
+			count := min(int64(required), left)
 			body := buf[:count]
 			if _, err := io.ReadFull(cancelReader{ctx, src}, body); err != nil {
 				return nil, err
 			}
-			sum := sha256.Sum256(body)
-			if hex.EncodeToString(sum[:]) != expected {
-				return nil, errors.New("chunk changed after manifest creation")
+			for j := 0; j < n; j++ {
+				from, to := j*ChunkBytes, min((j+1)*ChunkBytes, len(body))
+				if from >= to {
+					return nil, errors.New("invalid chunk batch length")
+				}
+				sum := sha256.Sum256(body[from:to])
+				if hex.EncodeToString(sum[:]) != m.ChunkSHA256s[i+j] {
+					return nil, errors.New("chunk changed after manifest creation")
+				}
 			}
-			if err := transport.Ensure(ctx, m, digest, i, body); err != nil {
-				return nil, err
+			if n == 1 {
+				if err := transport.Ensure(ctx, m, digest, i, body); err != nil {
+					return nil, err
+				}
+			} else {
+				if err := batch.EnsureBatch(ctx, m, digest, i, n, body); err != nil {
+					return nil, err
+				}
 			}
 			left -= count
+			i += n
 		}
 		if err := check(); err != nil {
 			return nil, err

@@ -205,10 +205,14 @@ entrypoint = "KeyEnvelopeRecipient"
    all chunk operations, separate from pairing and heartbeat keys.
    Configure a 60s budget appropriate for verified resource use and shared
    NAT. A 400 MiB baseline has at least 1200 upload phases plus status, receipt
-   and restore reads, so throttle deliberately and measure real retries.
+   and restore reads on the legacy protocol. Compact v2 negotiates bounded
+   ranges of up to four existing chunks, charges each range member against
+   the same limiter, and retains the signed per-debit pacing floor. Measure
+   actual provider latency, throttling, and durable retry before rollout.
    Approximate per-location rate limiting does not replace proof, durable
    scope, global quota or retention policy.
-4. Stage 512 MiB limit and 1 MiB per-op resource behavior are local evidence
+4. Stage 512 MiB limit, 1 MiB per-storage-operation resource behavior, and
+   compact 4 MiB maximum machine request are local evidence
    only until actual provider trials. Validate private binding graph,
    signer key custody, owner policy and recipient restore, revocation,
    dropped response, exact retry and no incorrect marker. No real Wick data.

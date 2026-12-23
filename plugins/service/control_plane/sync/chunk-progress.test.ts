@@ -173,3 +173,58 @@ test("owner progress reports exact durable stages and bytes without manifest dat
  core.setRule(policy,false,1);
  assert.deepEqual(core.backupProgress(workspace),[]);
 });
+
+test("compact exact chunk resumes durable phases without storage replay and rechecks revocation",async()=>{
+ const data=new Map<string,any>();
+ const store:any={get:(k:string)=>data.get(k),put:(k:string,v:any)=>data.set(k,v),remove:(k:string)=>data.delete(k),atomic:(f:any)=>f(store),list:(p:string,max:number)=>[...data].filter(([k])=>k.startsWith(p)).slice(0,max)};
+ const graph="1".repeat(64), bytes=new Uint8Array(CHUNK_BYTES).fill(17), tail=new Uint8Array([23]);
+ const digestBytes=(b:Uint8Array)=>createHash("sha256").update(b).digest("hex");
+ const manifest={...JSON.parse(raw),chunkSHA256s:[digestBytes(bytes),digestBytes(tail)]};
+ const canonical=JSON.stringify(manifest),d=hash(canonical);
+ const phases:string[]=[];let failVerify=true,active=true,revokeAfterStage=false;
+ let core:any;
+ core=createChunkProgress({store,productionGraphId:graph,
+ authenticate:async(w,s,intent,c)=>w===p.workspace&&s===p.sender&&intent===c,live:async()=>active,
+ resolveEnvelope:async(scope)=>({...scope,recoveryFingerprint:"d".repeat(64),envelopeSHA256:"e".repeat(64)}),
+ transfer:async(phase,entry,lease,body)=>{
+  await core.authorizeLease(lease,entry,phase);
+  phases.push(phase+":"+entry.index);
+  if(phase==="stage")assert.equal(digestBytes(body!),entry.chunkSHA256);
+  if(phase==="verify"&&failVerify)throw Error("lost verification");
+  if(phase==="stage"&&revokeAfterStage)active=false;
+  return {scope:entry,verified:phase==="verify"};
+ },
+ sign:async()=>{throw Error("receipt must not be signed by ensure");}});
+ const proof=(action:string,index?:number)=>JSON.stringify({action,workspace:p.workspace,actor_node:p.sender,manifestSHA256:d,...(index===undefined?{}:{index,chunkSHA256:manifest.chunkSHA256s[index]})});
+ core.setRule(p,true,0);
+ assert.equal((await core.begin(canonical,d,proof("begin"))).progress,"00");
+ await assert.rejects(core.ensure(d,0,manifest.chunkSHA256s[0],proof("stage",0),bytes));
+ await assert.rejects(core.ensure(d,0,manifest.chunkSHA256s[0],proof("ensure",0),new Uint8Array(CHUNK_BYTES)));
+ assert.deepEqual(phases,[]);
+ await assert.rejects(core.ensure(d,0,manifest.chunkSHA256s[0],proof("ensure",0),bytes));
+ assert.equal((await core.begin(canonical,d,proof("begin"))).progress,"20");
+ assert.deepEqual(phases,["stage:0","promote:0","verify:0"]);
+ failVerify=false;
+ await core.ensure(d,0,manifest.chunkSHA256s[0],proof("ensure",0),bytes);
+ assert.equal((await core.begin(canonical,d,proof("begin"))).progress,"30");
+ await core.ensure(d,0,manifest.chunkSHA256s[0],proof("ensure",0),bytes);
+ assert.deepEqual(phases,["stage:0","promote:0","verify:0","verify:0"]);
+ revokeAfterStage=true;
+ await assert.rejects(core.ensure(d,1,manifest.chunkSHA256s[1],proof("ensure",1),tail));
+ assert.equal(phases.at(-1),"stage:1");
+ assert.ok(!phases.includes("promote:1"));
+ active=true;revokeAfterStage=false;
+ assert.equal((await core.begin(canonical,d,proof("begin"))).progress,"30");
+ const rangeHash=hash(manifest.chunkSHA256s.join(""));
+ const rangeProof=JSON.stringify({action:"ensure_range",workspace:p.workspace,actor_node:p.sender,manifestSHA256:d,index:0,chunkSHA256:rangeHash,count:2});
+ const joined=new Uint8Array(CHUNK_BYTES+1);joined.set(bytes);joined.set(tail,CHUNK_BYTES);
+ await assert.rejects(core.ensureRange(d,0,rangeHash,2,proof("ensure",0),joined));
+ await assert.rejects(core.ensureRange(d,0,rangeHash,5,rangeProof,joined));
+ joined[CHUNK_BYTES]=0;
+ await assert.rejects(core.ensureRange(d,0,rangeHash,2,rangeProof,joined));
+ joined[CHUNK_BYTES]=tail[0];
+ const before=phases.length;
+ await core.ensureRange(d,0,rangeHash,2,rangeProof,joined);
+ assert.deepEqual(phases.slice(before),["stage:1","promote:1","verify:1"]);
+ assert.equal((await core.begin(canonical,d,proof("begin"))).progress,"33");
+});

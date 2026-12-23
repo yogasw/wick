@@ -279,12 +279,16 @@ func newProductionBaselineBindings(o nodeOptions, op string, deps baselineProduc
 			return owner, err
 		},
 		VerifyCurrent: current,
-		BeforePrivateRequest: func(ctx context.Context, session *nodeclient.Session, p nodeBaselinePolicy) error {
+		BeforePrivateRequest: func(ctx context.Context, session *nodeclient.Session, p nodeBaselinePolicy, i chunkwire.Intent) error {
 			tr, err := load(ctx, session, p)
 			if err != nil {
 				return err
 			}
-			if err := pacer.wait(ctx, time.Duration(tr.RequestIntervalMillis)*time.Millisecond); err != nil {
+			weight := 1
+			if i.Action == "ensure_range" {
+				weight = i.Count
+			}
+			if err := pacer.waitWeighted(ctx, time.Duration(tr.RequestIntervalMillis)*time.Millisecond, weight); err != nil {
 				return err
 			}
 			_, err = load(ctx, session, p)
@@ -394,7 +398,13 @@ type productionRequestPacer struct {
 }
 
 func (p *productionRequestPacer) wait(ctx context.Context, interval time.Duration) error {
-	if interval < 4*time.Second || interval > time.Minute {
+	return p.waitWeighted(ctx, interval, 1)
+}
+
+// A compact range debits the same shared admission budget once per member.
+// Respect the signed minimum interval per debit, not just per HTTP request.
+func (p *productionRequestPacer) waitWeighted(ctx context.Context, interval time.Duration, weight int) error {
+	if interval < 4*time.Second || interval > time.Minute || weight < 1 || weight > 4 {
 		return errProductionBaseline
 	}
 	p.mu.Lock()
@@ -402,7 +412,7 @@ func (p *productionRequestPacer) wait(ctx context.Context, interval time.Duratio
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if delay := time.Until(p.last.Add(interval)); delay > 0 {
+	if delay := time.Until(p.last.Add(interval * time.Duration(weight))); delay > 0 {
 		timer := time.NewTimer(delay)
 		defer timer.Stop()
 		select {

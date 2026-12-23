@@ -49,6 +49,7 @@ func TestChunkCrossLanguageHTTPS(t *testing.T) {
 	}
 	config, err := json.Marshal(map[string]string{
 		"handler":      os.Getenv("WICK_CHUNK_HANDLER"),
+		"compact":      os.Getenv("WICK_CHUNK_COMPACT"),
 		"cert":         string(cert),
 		"tlsKey":       string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: tlsDER})),
 		"authorityKey": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: authDER})),
@@ -102,6 +103,9 @@ func TestChunkCrossLanguageHTTPS(t *testing.T) {
 		t.Fatal("lost receipt acknowledged")
 	}
 	before := requests
+	if os.Getenv("WICK_CHUNK_COMPACT") == "true" && before != 5 {
+		t.Fatalf("expected 5 compact requests for 3 chunks, got %d", before)
+	}
 	if _, err := SendChunkedBaseline(ctx, p, intent, authorize, transport, &authority.PublicKey, time.Now); err != nil {
 		t.Fatal(err)
 	}

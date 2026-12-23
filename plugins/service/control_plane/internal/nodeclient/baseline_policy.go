@@ -11,11 +11,13 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/chunkwire"
 )
 
 const privateChunkPath = "/v1/chunks"
+const compactChunkRequestLimit = 45 * time.Second
 
 // VerifyBaselinePolicy obtains one current exact remote metadata check with
 // the enrolled proof and sequence. No key material, local path, policy
@@ -121,12 +123,23 @@ func (s *Session) SessionBaselineHTTPClient(endpoint string) (*http.Client, erro
 	if s == nil || s.client == nil || s.client.device == nil || s.client.device.fingerprint != s.fingerprint || !validToken(s.token) || s.client.http == nil || s.client.http.Transport == nil || endpoint != s.client.origin+privateChunkPath {
 		return nil, bad
 	}
-	return &http.Client{Transport: &baselineOriginTransport{origin: s.client.origin, base: s.client.http.Transport}, Timeout: s.client.http.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
+	base := s.client.http.Transport
+	compact := base
+	if transport, ok := base.(*http.Transport); ok {
+		cloned := transport.Clone()
+		cloned.ResponseHeaderTimeout = compactChunkRequestLimit
+		compact = cloned
+	}
+	// Ordinary operations remain constrained by their existing 10s proof
+	// context. The compact operation spans multiple independently checked
+	// provider leases, so bind its own finite, longer deadline.
+	return &http.Client{Transport: &baselineOriginTransport{origin: s.client.origin, base: base, compact: compact}, Timeout: compactChunkRequestLimit, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
 }
 
 type baselineOriginTransport struct {
-	origin string
-	base   http.RoundTripper
+	origin  string
+	base    http.RoundTripper
+	compact http.RoundTripper
 }
 
 func (t *baselineOriginTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -147,7 +160,7 @@ func (t *baselineOriginTransport) RoundTrip(req *http.Request) (*http.Response, 
 		return nil, bad
 	}
 	switch action {
-	case "stage":
+	case "stage", "ensure", "ensure_range":
 		if req.Method != http.MethodPut {
 			return nil, bad
 		}
@@ -157,6 +170,9 @@ func (t *baselineOriginTransport) RoundTrip(req *http.Request) (*http.Response, 
 		}
 	default:
 		return nil, bad
+	}
+	if (action == "ensure" || action == "ensure_range") && t.compact != nil {
+		return t.compact.RoundTrip(req)
 	}
 	return t.base.RoundTrip(req)
 }

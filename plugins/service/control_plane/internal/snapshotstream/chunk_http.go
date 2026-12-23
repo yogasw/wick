@@ -3,7 +3,9 @@ package snapshotstream
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,8 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/chunkwire"
@@ -22,6 +26,15 @@ type httpChunkTransport struct {
 	endpoint  *url.URL
 	client    *http.Client
 	authorize AuthorizeChunkRequest
+	// Only an authenticated successful Begin for this exact manifest can
+	// enable the compact protocol or prove existing verified progress.
+	ensureDigest       string
+	ensureProgress     string
+	batchSize          int
+	batchSupported     bool
+	fastBatches        int
+	lastCompactLatency time.Duration
+	backedOff          bool
 }
 
 func NewHTTPChunkTransport(endpoint string, client *http.Client, authorize AuthorizeChunkRequest) (ChunkTransport, error) {
@@ -48,12 +61,49 @@ func (t *httpChunkTransport) Begin(ctx context.Context, m ChunkManifest, d strin
 	if err != nil {
 		return err
 	}
-	_, _, err = t.request(ctx, m, chunkwire.Intent{Action: "begin", ManifestSHA256: d}, raw, http.StatusNoContent)
-	return err
+	t.ensureDigest, t.ensureProgress = "", ""
+	t.batchSize, t.fastBatches, t.batchSupported = 1, 0, false
+	var protocol, progress string
+	_, _, err = t.requestWithHeaders(ctx, m, chunkwire.Intent{Action: "begin", ManifestSHA256: d}, raw, http.StatusNoContent, func(h http.Header) {
+		protocol, progress = h.Get("Wick-Chunk-Ensure"), h.Get("Wick-Chunk-Progress")
+	})
+	if err != nil {
+		return err
+	}
+	if protocol == "v1" || protocol == "v2" {
+		if len(progress) != len(m.ChunkSHA256s) || len(progress) == 0 {
+			return errors.New("invalid compact chunk progress")
+		}
+		for _, phase := range progress {
+			if phase < '0' || phase > '3' {
+				return errors.New("invalid compact chunk phase")
+			}
+		}
+		t.ensureDigest, t.ensureProgress = d, progress
+		if protocol == "v2" {
+			t.batchSize, t.batchSupported = 2, true
+		}
+	}
+	return nil
 }
 func (t *httpChunkTransport) Ensure(ctx context.Context, m ChunkManifest, d string, index int, chunk []byte) error {
 	if index < 0 || index >= len(m.ChunkSHA256s) || len(chunk) == 0 || len(chunk) > ChunkBytes {
 		return errors.New("invalid chunk operation")
+	}
+	if t.ensureDigest == d && len(t.ensureProgress) == len(m.ChunkSHA256s) {
+		// An authenticated begin is a snapshot of monotonic durable progress.
+		// Commit still requires every exact chunk to be verified independently.
+		if t.ensureProgress[index] == '3' {
+			return nil
+		}
+		// No fallback after ambiguous errors. The same sealed spool and a new
+		// authenticated begin reconcile completed chunks on a later retry.
+		i := chunkwire.Intent{Action: "ensure", ManifestSHA256: d, Index: &index, ChunkSHA256: m.ChunkSHA256s[index]}
+		err := t.compactRequest(ctx, m, i, chunk)
+		if err == nil && t.batchSupported && t.batchSize == 1 && !t.backedOff {
+			t.observeBatch(t.lastCompactLatency)
+		}
+		return err
 	}
 	i := chunkwire.Intent{Action: "status", ManifestSHA256: d, Index: &index, ChunkSHA256: m.ChunkSHA256s[index]}
 	raw, _, err := t.request(ctx, m, i, nil, http.StatusOK)
@@ -79,6 +129,85 @@ func (t *httpChunkTransport) Ensure(ctx context.Context, m ChunkManifest, d stri
 	}
 	return nil
 }
+
+// PreferredBatch groups unchanged ciphertext chunks, never reseals a spool.
+// Restrict to contiguous unverified indices based on authenticated Begin.
+func (t *httpChunkTransport) PreferredBatch(m ChunkManifest, digest string, index int) int {
+	if t.ensureDigest != digest || t.batchSize < 2 || index < 0 ||
+		index >= len(t.ensureProgress) || t.ensureProgress[index] == '3' {
+		return 1
+	}
+	n := 1
+	for n < t.batchSize && index+n < len(t.ensureProgress) && t.ensureProgress[index+n] != '3' {
+		n++
+	}
+	return n
+}
+
+// Adjust only the bounded batch size, not the owner-signed request pace or
+// proof sequence. A slow batch reduces memory/latency on the next request.
+func (t *httpChunkTransport) observeBatch(elapsed time.Duration) {
+	if elapsed > 15*time.Second {
+		t.batchSize = max(1, t.batchSize/2)
+		t.fastBatches = 0
+	} else if elapsed < 6*time.Second {
+		t.fastBatches++
+		if t.fastBatches >= 2 {
+			t.batchSize = min(4, t.batchSize+1)
+			t.fastBatches = 0
+		}
+	} else {
+		t.fastBatches = 0
+	}
+}
+
+func (t *httpChunkTransport) EnsureBatch(ctx context.Context, m ChunkManifest, digest string, index, count int, body []byte) error {
+	if count < 2 || count > 4 || count > t.PreferredBatch(m, digest, index) ||
+		index < 0 || index+count > len(m.ChunkSHA256s) ||
+		int64(len(body)) != min(int64(count*ChunkBytes), m.CipherBytes-int64(index*ChunkBytes)) {
+		return errors.New("invalid compact chunk range")
+	}
+	h := sha256.Sum256([]byte(strings.Join(m.ChunkSHA256s[index:index+count], "")))
+	i := chunkwire.Intent{Action: "ensure_range", ManifestSHA256: digest, Index: &index, ChunkSHA256: hex.EncodeToString(h[:]), Count: count}
+	err := t.compactRequest(ctx, m, i, body)
+	if err != nil {
+		// An ambiguous result must be reconciled through a fresh Begin, not
+		// by changing the manifest, protocol or silently repeating writes.
+		return err
+	}
+	if !t.backedOff {
+		t.observeBatch(t.lastCompactLatency)
+	}
+	return nil
+}
+
+type chunkRateLimited struct{ delay time.Duration }
+
+func (e *chunkRateLimited) Error() string { return "private chunk authority returned HTTP 429" }
+
+func (t *httpChunkTransport) compactRequest(ctx context.Context, m ChunkManifest, i chunkwire.Intent, body []byte) error {
+	t.backedOff = false
+	_, _, err := t.request(ctx, m, i, body, http.StatusNoContent)
+	var limited *chunkRateLimited
+	if !errors.As(err, &limited) {
+		return err
+	}
+	// A reviewed admission 429 carries a bounded Retry-After. Back off and
+	// obtain a fresh exact proof for the same idempotent request once.
+	t.backedOff = true
+	t.batchSize = max(1, t.batchSize/2)
+	t.fastBatches = 0
+	timer := time.NewTimer(limited.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+	}
+	_, _, err = t.request(ctx, m, i, body, http.StatusNoContent)
+	return err
+}
+
 func (t *httpChunkTransport) Commit(ctx context.Context, m ChunkManifest, d string) (*ChunkReceipt, error) {
 	raw, _, err := t.request(ctx, m, chunkwire.Intent{Action: "commit", ManifestSHA256: d}, nil, http.StatusOK)
 	if err != nil {
@@ -93,7 +222,11 @@ func decodeChunkHTTPReceipt(raw []byte) (*ChunkReceipt, error) {
 	}
 	return &r, nil
 }
-func (t *httpChunkTransport) request(ctx context.Context, m ChunkManifest, i chunkwire.Intent, body []byte, expected int) (response []byte, absent bool, err error) {
+func (t *httpChunkTransport) request(ctx context.Context, m ChunkManifest, i chunkwire.Intent, body []byte, expected int) ([]byte, bool, error) {
+	return t.requestWithHeaders(ctx, m, i, body, expected, nil)
+}
+
+func (t *httpChunkTransport) requestWithHeaders(ctx context.Context, m ChunkManifest, i chunkwire.Intent, body []byte, expected int, captureHeaders func(http.Header)) (response []byte, absent bool, err error) {
 	// The intent proof uses the same canonical string as the private receiver.
 	i.Workspace = m.Workspace
 	i.ActorNode = m.Sender
@@ -107,7 +240,7 @@ func (t *httpChunkTransport) request(ctx context.Context, m ChunkManifest, i chu
 	u := *t.endpoint
 	u.Path += "/" + i.Action
 	method := http.MethodPost
-	if i.Action == "stage" {
+	if i.Action == "stage" || i.Action == "ensure" || i.Action == "ensure_range" {
 		method = http.MethodPut
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -146,12 +279,16 @@ func (t *httpChunkTransport) request(ctx context.Context, m ChunkManifest, i chu
 				req.ContentLength = int64(len(body))
 				req.GetBody = nil
 				typ := "application/json"
-				if i.Action == "stage" {
+				if i.Action == "stage" || i.Action == "ensure" || i.Action == "ensure_range" {
 					typ = "application/octet-stream"
 				}
 				req.Header.Set("Content-Type", typ)
 			}
+			started := time.Now()
 			resp, err := t.client.Do(req)
+			if i.Action == "ensure" || i.Action == "ensure_range" {
+				t.lastCompactLatency = time.Since(started)
+			}
 			if err != nil {
 				return errors.New("private chunk request failed")
 			}
@@ -161,7 +298,15 @@ func (t *httpChunkTransport) request(ctx context.Context, m ChunkManifest, i chu
 				return nil
 			}
 			if resp.StatusCode != expected {
+				if resp.StatusCode == http.StatusTooManyRequests && (i.Action == "ensure" || i.Action == "ensure_range") {
+					if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds >= 1 && seconds <= 60 {
+						return &chunkRateLimited{delay: time.Duration(seconds) * time.Second}
+					}
+				}
 				return fmt.Errorf("private chunk authority returned HTTP %d", resp.StatusCode)
+			}
+			if captureHeaders != nil {
+				captureHeaders(resp.Header)
 			}
 			if expected == http.StatusNoContent {
 				return nil

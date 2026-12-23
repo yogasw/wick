@@ -231,3 +231,16 @@ func TestProductionScratchBudgetDoesNotReserveTwice(t *testing.T) {
 		t.Fatal("undersized mount accepted during capture")
 	}
 }
+
+func TestProductionRequestPacerChargesRangeMembers(t *testing.T) {
+	p := &productionRequestPacer{last: time.Now().Add(-8 * time.Second)}
+	last := p.last
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if err := p.waitWeighted(ctx, 4*time.Second, 4); err == nil || !p.last.Equal(last) {
+		t.Fatal("range bypassed per-member pacing")
+	}
+	if err := p.waitWeighted(t.Context(), 4*time.Second, 5); err == nil {
+		t.Fatal("oversized pacing weight accepted")
+	}
+}

@@ -10,6 +10,8 @@ export interface ChunkCoordinatorRPC {
   begin(raw:string,digest:string,credential:unknown):Promise<unknown>;
   status(digest:string,index:number,chunkHash:string,credential:unknown):Promise<unknown>;
   operation(phase:Phase,digest:string,index:number,chunkHash:string,credential:unknown,body?:Uint8Array):Promise<unknown>;
+  ensure?(digest:string,index:number,chunkHash:string,credential:unknown,body:Uint8Array):Promise<unknown>;
+  ensureRange?(digest:string,index:number,rangeHash:string,count:number,credential:unknown,body:Uint8Array):Promise<unknown>;
   commit(digest:string,credential:unknown):Promise<unknown>;
   verifyPolicy?(probe:ChunkPolicyProbe,credential:unknown):Promise<unknown>;
 }
@@ -26,8 +28,8 @@ export function privateChunkHTTP(endpoint:string,coordinator:ChunkCoordinatorRPC
   return async(req:Request)=>{
     try{
       const action=req.url.startsWith(base.href+"/")?req.url.slice(base.href.length+1):"";
-      if(!["receipt","begin","status","stage","promote","verify","commit","renew_receipt","read_chunk","verify_policy"].includes(action)||
-        req.url!==base.href+"/"+action||req.method!==(action==="stage"?"PUT":"POST"))return json({error:"not_found"},404);
+      if(!["receipt","begin","status","stage","promote","verify","ensure","ensure_range","commit","renew_receipt","read_chunk","verify_policy"].includes(action)||
+        req.url!==base.href+"/"+action||req.method!==((action==="stage"||action==="ensure"||action==="ensure_range")?"PUT":"POST"))return json({error:"not_found"},404);
       const rawIntent=unbase64(req.headers.get("Wick-Chunk-Intent")??"",2048),rawCredential=unbase64(req.headers.get("Wick-Chunk-Credential")??"",4096);
       const credential=JSON.parse(rawCredential);
       if(action==="verify_policy"){
@@ -48,11 +50,12 @@ export function privateChunkHTTP(endpoint:string,coordinator:ChunkCoordinatorRPC
           (probe.mode==="backup"?(result.headGeneration!==probe.generation-1&&result.headGeneration!==probe.generation):result.headGeneration!==probe.generation))throw deny();
         return json({current:true,...expected,headGeneration:result.headGeneration,policyEpoch:result.policyEpoch});
       }
-      const {workspace,actor_node,manifestSHA256,index,chunkSHA256}=JSON.parse(rawIntent);
-      const indexed=["status","stage","promote","verify","read_chunk"].includes(action);
-      const canonical=indexed?{action,workspace,actor_node,manifestSHA256,index,chunkSHA256}:{action,workspace,actor_node,manifestSHA256};
+      const {workspace,actor_node,manifestSHA256,index,chunkSHA256,count}=JSON.parse(rawIntent);
+      const indexed=["status","stage","promote","verify","ensure","ensure_range","read_chunk"].includes(action);
+      const canonical=indexed?{action,workspace,actor_node,manifestSHA256,index,chunkSHA256,...(action==="ensure_range"?{count}:{})}:{action,workspace,actor_node,manifestSHA256};
       if(rawIntent!==JSON.stringify(canonical)||typeof workspace!=="string"||typeof actor_node!=="string"||!workspace||!actor_node||typeof manifestSHA256!=="string"||!hash.test(manifestSHA256)||
         (indexed&&(!Number.isSafeInteger(index)||index<0||typeof chunkSHA256!=="string"||!hash.test(chunkSHA256)))||
+        (action==="ensure_range"&&(!Number.isSafeInteger(count)||count<2||count>4||index+count>512))||
         !credential||typeof credential!=="object"||Object.keys(credential).length!==4||
         !["nodeId","token","sequence","proof"].every(k=>Object.hasOwn(credential,k))||
         credential.nodeId!==actor_node||typeof credential.token!=="string"||
@@ -72,11 +75,26 @@ export function privateChunkHTTP(endpoint:string,coordinator:ChunkCoordinatorRPC
           if(receipt===null)return json({status:"absent"},404,{"Wick-Chunk-Status":"absent"});
           if(!receipt)throw deny();return json(receipt);
         }
-        await coordinator.begin(manifest,manifestSHA256,credential);return new Response(null,{status:204});
+        const started=await coordinator.begin(manifest,manifestSHA256,credential) as {manifestSHA256?:string,ensureProtocol?:number,progress?:string}|null;
+        // Advertise only from an authenticated begin and the actual authority
+        // capability. Old Gate/authority deployments retain the legacy flow.
+        const headers:Record<string,string>={"cache-control":"no-store"};
+        if(started?.manifestSHA256===manifestSHA256&&(started.ensureProtocol===1||started.ensureProtocol===2)&&typeof started.progress==="string"&&/^[0-3]{1,512}$/u.test(started.progress)&&typeof coordinator.ensure==="function"){
+          headers["Wick-Chunk-Ensure"]=started.ensureProtocol===2&&typeof coordinator.ensureRange==="function"?"v2":"v1";
+          headers["Wick-Chunk-Progress"]=started.progress;
+        }
+        return new Response(null,{status:204,headers});
       }
-      if(action==="stage"){
+      if(action==="stage"||action==="ensure"||action==="ensure_range"){
         if(req.headers.get("content-type")!=="application/octet-stream")throw deny();
-        await coordinator.operation(action,manifestSHA256,index,chunkSHA256,credential,await readBoundedBody(req,CHUNK_BYTES));
+        const body=await readBoundedBody(req,CHUNK_BYTES*(action==="ensure_range"?count:1));
+        if(action==="ensure_range"){
+          if(typeof coordinator.ensureRange!=="function")throw deny();
+          await coordinator.ensureRange(manifestSHA256,index,chunkSHA256,count,credential,body);
+        }else if(action==="ensure"){
+          if(typeof coordinator.ensure!=="function")throw deny();
+          await coordinator.ensure(manifestSHA256,index,chunkSHA256,credential,body);
+        }else await coordinator.operation(action,manifestSHA256,index,chunkSHA256,credential,body);
       }else{
         await requireEmptyBody(req);
         if(action==="read_chunk"){

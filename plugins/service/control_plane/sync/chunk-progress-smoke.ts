@@ -49,19 +49,20 @@ try{
  const enc=new TextEncoder(),hex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,"0")).join("");
  const sha=async b=>hex(await crypto.subtle.digest("SHA-256",b));
  const b64=s=>btoa(s).replaceAll("+","-").replaceAll("/","_").replace(/=+$/u,"");
- const payload=new Uint8Array(100).fill(72),digest=await sha(payload);
- const m={format:STREAM_FORMAT,workspace:"lab",sender:"s",receiver:"r",dataset:"db",snapshotId:"snap",keyId:"key",keyEpoch:1,generation:1,plainBytes:99,cipherBytes:100,cipherSHA256:digest,chunkSHA256s:[digest],graphId:"1".repeat(64),policyEpoch:1};
+ const firstChunk=new Uint8Array(1024*1024).fill(72),tail=new Uint8Array(100).fill(23),payload=new Uint8Array(firstChunk.length+tail.length);payload.set(firstChunk);payload.set(tail,firstChunk.length);
+ const digest=await sha(firstChunk),tailDigest=await sha(tail),rangeDigest=await sha(enc.encode(digest+tailDigest));
+ const m={format:STREAM_FORMAT,workspace:"lab",sender:"s",receiver:"r",dataset:"db",snapshotId:"snap",keyId:"key",keyEpoch:1,generation:1,plainBytes:payload.length-1,cipherBytes:payload.length,cipherSHA256:await sha(payload),chunkSHA256s:[digest,tailDigest],graphId:"1".repeat(64),policyEpoch:1};
  const raw=JSON.stringify(m),manifestSHA256=await sha(enc.encode(raw)),base="https://private.test/chunks";
  const handle=privateChunkHTTP(base,env.COORD,env.RECIPIENT);
  let seq=0;
  async function call(action,opts={}){
- let indexed=["status","stage","promote","verify","read_chunk"].includes(action);
+ let indexed=["status","stage","promote","verify","ensure_range","read_chunk"].includes(action);
  const actor=opts.actor??(["renew_receipt","read_chunk"].includes(action)?"r":"s");
- const intent={action,workspace:"lab",actor_node:actor,manifestSHA256,...(indexed?{index:0,chunkSHA256:digest}:{}),...opts.intent};
+ const intent={action,workspace:"lab",actor_node:actor,manifestSHA256,...(indexed?{index:0,chunkSHA256:action==="ensure_range"?rangeDigest:digest}:{}),...(action==="ensure_range"?{count:2}:{}),...opts.intent};
  const headers={"Wick-Chunk-Intent":b64(JSON.stringify(intent)),"Wick-Chunk-Credential":b64(JSON.stringify({nodeId:actor,token:opts.bad?"wrong":"fixture",sequence:++seq,proof:"A".repeat(86)}))};
- const body=["receipt","begin","renew_receipt"].includes(action)?enc.encode(raw):action==="stage"?payload:null;
- if(body){headers["content-length"]=String(body.length);headers["content-type"]=action==="stage"?"application/octet-stream":"application/json";}
- const response=await handle(new Request(base+"/"+action,{method:action==="stage"?"PUT":"POST",headers,body}));
+ const body=["receipt","begin","renew_receipt"].includes(action)?enc.encode(raw):action==="stage"?firstChunk:action==="ensure_range"?payload:null;
+ if(body){headers["content-length"]=String(body.length);headers["content-type"]=(action==="stage"||action==="ensure_range")?"application/octet-stream":"application/json";}
+ const response=await handle(new Request(base+"/"+action,{method:(action==="stage"||action==="ensure_range")?"PUT":"POST",headers,body}));
  return response;
  }
  async function probe(mode,actor=mode==="backup"?"s":"r",graphId="1".repeat(64),policyEpoch=1){
@@ -76,14 +77,16 @@ try{
  expect(await probe("restore"),403);expect(await probe("backup","s","1".repeat(64),2),403);expect(await probe("backup","r"),403);expect(await probe("backup","s","2".repeat(64)),403);
  expect(await call("receipt",{bad:true}),403);
  expect(await call("receipt"),404);
- expect(await call("begin"),204);
+ const begun=await call("begin");expect(begun,204);if(begun.headers.get("Wick-Chunk-Ensure")!=="v2"||begun.headers.get("Wick-Chunk-Progress")!=="00")throw Error("compact negotiation missing");
  expect(await call("verify"),403);
  expect(await call("renew_receipt"),403);
  expect(await call("read_chunk"),403);
  expect(await call("stage"),204);
  expect(await call("stage"),204);
  expect(await call("promote"),204);
- expect(await call("verify"),204);
+ expect(await call("ensure_range",{bad:true}),403);
+ expect(await call("ensure_range"),204);
+ const resumed=await call("begin");expect(resumed,204);if(resumed.headers.get("Wick-Chunk-Progress")!=="33")throw Error("range progress missing");
  const progress=await call("status");expect(progress,200);if((await progress.json()).phase!==3)throw Error("missing progress");
  const first=await call("commit");expect(first,200);const receipt=await first.json();
  await readiness("verified");
@@ -95,7 +98,7 @@ try{
  if(JSON.stringify(await renewed.json())!==JSON.stringify(receipt))throw Error("unexpired receipt retry changed");
  const restored=await call("read_chunk");expect(restored,200);
  const actual=new Uint8Array(await restored.arrayBuffer());
- if(restored.headers.get("content-length")!=="100"||restored.headers.get("content-type")!=="application/octet-stream"||actual.some((b,i)=>b!==payload[i])||actual.length!==payload.length)throw Error("wrong readback");
+ if(restored.headers.get("content-length")!==String(firstChunk.length)||restored.headers.get("content-type")!=="application/octet-stream"||actual.some((b,i)=>b!==firstChunk[i])||actual.length!==firstChunk.length)throw Error("wrong readback");
  await env.MANAGER.setRule({workspace:"lab",sender:"s",receiver:"r",dataset:"db",keyId:"key",keyEpoch:1},false,1);
  await readiness("linked");
  expect(await probe("restore"),403);
