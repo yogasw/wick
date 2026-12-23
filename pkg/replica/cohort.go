@@ -48,7 +48,7 @@ func VerifyCohort(v SignedCohort, p MappingOwnerProposal, pin *ecdsa.PublicKey, 
 	}
 	seen := map[Key]bool{}
 	for _, k := range a.RecordKeys {
-		if !MetadataKey(k) || seen[k] {
+		if !LogicalMetadataKey(k) || seen[k] {
 			return nil, ErrInvalid
 		}
 		seen[k] = true

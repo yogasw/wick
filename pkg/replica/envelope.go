@@ -98,7 +98,18 @@ func metaAEAD(key []byte) (cipher.AEAD, error) {
 // Only the narrow typed detached metadata adapter is admitted here. Credential
 // portability requires separate reviewed projection and import contracts.
 func SealMetadataRevision(ctx context.Context, draft Revision, m Metadata, recipients []RecipientPublic, authorize AuthorizeEnvelope) (ProtectedMetadata, error) {
-	if ctx.Err() != nil || draft.BlobSHA != "" || draft.Deleted || !validMetadata(draft.Key, m) || len(recipients) < 1 || len(recipients) > 64 || authorize == nil {
+	if !validMetadata(draft.Key, m) {
+		return ProtectedMetadata{}, ErrEnvelope
+	}
+	plain, err := json.Marshal(m)
+	if err != nil {
+		return ProtectedMetadata{}, ErrEnvelope
+	}
+	defer clear(plain)
+	return sealLogicalPayload(ctx, draft, plain, recipients, authorize)
+}
+func sealLogicalPayload(ctx context.Context, draft Revision, plain []byte, recipients []RecipientPublic, authorize AuthorizeEnvelope) (ProtectedMetadata, error) {
+	if ctx.Err() != nil || draft.BlobSHA != "" || draft.Deleted || len(plain) == 0 || len(plain) > 4096 || len(recipients) < 1 || len(recipients) > 64 || authorize == nil {
 		return ProtectedMetadata{}, ErrEnvelope
 	}
 	draft.Parents = append([]string(nil), draft.Parents...)
@@ -113,11 +124,6 @@ func SealMetadataRevision(ctx context.Context, draft Revision, m Metadata, recip
 	if err != nil {
 		return ProtectedMetadata{}, err
 	}
-	plain, err := json.Marshal(m)
-	if err != nil || len(plain) > 4096 {
-		return ProtectedMetadata{}, ErrEnvelope
-	}
-	defer clear(plain)
 	key := make([]byte, 32)
 	defer clear(key)
 	if _, err = rand.Read(key); err != nil {
@@ -168,42 +174,56 @@ func SealMetadataRevision(ctx context.Context, draft Revision, m Metadata, recip
 // OpenMetadataRevision requires a separately signature-verified event and
 // authoritative exact recipient grant; a valid envelope is not permission.
 func OpenMetadataRevision(ctx context.Context, event Event, blob []byte, envelope RecipientEnvelope, expected Recipient, private hpke.PrivateKey, authorize AuthorizeEnvelope) (Metadata, error) {
-	if len(blob) > maxMetadataCipher || len(envelope.Wrapped) > 4096 {
+	if !metadataKey(event.Revision.Key) {
 		return Metadata{}, ErrEnvelope
+	}
+	plain, err := openLogicalPayload(ctx, event, blob, envelope, expected, private, authorize)
+	if err != nil {
+		return Metadata{}, err
+	}
+	defer clear(plain)
+	m, err := DecodeMetadata(event.Revision.Key, plain)
+	if err != nil {
+		return Metadata{}, ErrEnvelope
+	}
+	return m, nil
+}
+func openLogicalPayload(ctx context.Context, event Event, blob []byte, envelope RecipientEnvelope, expected Recipient, private hpke.PrivateKey, authorize AuthorizeEnvelope) ([]byte, error) {
+	if len(blob) > maxMetadataCipher || len(envelope.Wrapped) > 4096 {
+		return nil, ErrEnvelope
 	}
 	blob = bytes.Clone(blob)
 	envelope.Wrapped = bytes.Clone(envelope.Wrapped)
 	event = copyEvent(event)
 	if ctx.Err() != nil || authorize == nil || envelope.Grant != expected || !recipientValid(expected) || private == nil || private.KEM().ID() != hpke.MLKEM768X25519().ID() || fingerprint(private.PublicKey().Bytes()) != expected.RecoveryFingerprint || len(blob) < 28 || len(blob) > maxMetadataCipher || fingerprint(blob) != event.Revision.BlobSHA || len(envelope.Wrapped) < 1 || len(envelope.Wrapped) > 4096 || authorize(ctx, copyEvent(event), expected) != nil {
-		return Metadata{}, ErrEnvelope
+		return nil, ErrEnvelope
 	}
 	wa, err := wrapAAD(event, expected)
 	if err != nil {
-		return Metadata{}, err
+		return nil, err
 	}
 	key, err := hpke.Open(private, hpke.HKDFSHA256(), hpke.AES256GCM(), wa, envelope.Wrapped)
 	if err != nil {
-		return Metadata{}, ErrEnvelope
+		return nil, ErrEnvelope
 	}
 	defer clear(key)
 	a, err := metaAEAD(key)
 	if err != nil {
-		return Metadata{}, err
+		return nil, err
 	}
 	aad, err := contentAAD(event.Revision)
 	if err != nil {
-		return Metadata{}, err
+		return nil, err
 	}
 	plain, err := a.Open(nil, nil, blob, aad)
 	if err != nil {
-		return Metadata{}, ErrEnvelope
+		return nil, ErrEnvelope
 	}
-	defer clear(plain)
-	m, err := DecodeMetadata(event.Revision.Key, plain)
-	if err != nil || ctx.Err() != nil || authorize(ctx, copyEvent(event), expected) != nil {
-		return Metadata{}, ErrEnvelope
+	if ctx.Err() != nil || authorize(ctx, copyEvent(event), expected) != nil {
+		clear(plain)
+		return nil, ErrEnvelope
 	}
-	return m, nil
+	return plain, nil
 }
 
 func Fingerprint(b []byte) string { return fingerprint(b) }

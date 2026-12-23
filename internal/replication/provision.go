@@ -128,7 +128,7 @@ func localProposal(f TrustFile, base *ProvisionedResolver, draftPath string) (Lo
 	keys := make([]replica.Key, 0, len(policy.Records))
 	seen := map[replica.Key]bool{}
 	for _, r := range policy.Records {
-		if !replica.MetadataKey(r.Key) || seen[r.Key] || (!r.Capture && !r.Apply) {
+		if !replica.LogicalMetadataKey(r.Key) || seen[r.Key] || (!r.Capture && !r.Apply) {
 			return policy, replica.MappingOwnerProposal{}, ErrDenied
 		}
 		seen[r.Key] = true

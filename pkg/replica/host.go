@@ -43,3 +43,14 @@ type ConnectorDraftRequest struct {
 	Catalog ConnectorCatalog `json:"catalog"`
 	Union   []Key            `json:"union"`
 }
+
+// SealSettingsRequest supplies only a signed current cohort and proposed
+// causal revision. Core reads and encrypts the actual approved field values.
+type SealSettingsRequest struct {
+	Draft  Revision     `json:"draft"`
+	Cohort SignedCohort `json:"cohort"`
+}
+type SealSettingsResult struct {
+	Status      string           `json:"status"`
+	Publication *OutgoingLogical `json:"publication,omitempty"`
+}

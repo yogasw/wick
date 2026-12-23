@@ -311,9 +311,33 @@ manual draft paths; the native controller locates the default protected trust
 file and uses the scoped core Host bridge. Missing/changed catalog or local
 state fails closed. Fixed/system and other owners' connectors are not copied.
 
+Portable connector settings are a separate explicitly approved
+`connector-setting` record for each reviewed connector. The initial built-in
+allowlist is GitHub public PAT/default repository, GitLab public PAT/default
+project, Bitbucket Cloud API token/email/default workspace, and Notion internal
+integration token. Public provider endpoints must match their exact reviewed
+URL or default. Custom connectors, enterprise/local endpoints, browser
+sessions, OAuth accounts/refresh tokens, access rules, and host-local settings
+are excluded. The exact field policy is enforced independently by both cores;
+a remote list cannot widen it. Gate displays the separate credential scope.
+
+The core-only `replica.metadata.seal_settings` method reads approved fields
+and uses the independently verified short signed cohort to encrypt a logical
+revision for the two approved X-Wing keys before returning ciphertext to the
+native service. The runner persists opaque setting receipts and ciphertext,
+never decrypted setting values. The receiving core verifies receipt, remote
+current-head proof, local signed mapping and grant, independently opens the
+payload, checks exact field descriptors and authenticated local CAS, then
+rewraps secrets using its own enabled master vault. First foreign import
+requires a disabled mapped connector with empty initial values; subsequent
+edits/clears and duplicates use durable core receipts and locally keyed HMAC
+expectations (no plaintext secret fingerprint is sent to Gate). Conflicts
+preserve local edits. Ordinary config writes share the core CAS lock.
+
 Remaining: source trust and Join signer pins must already be independently
 provisioned, and explicit Host permissions and runtime scope are still
-required. Portable connector configs/account credentials and shared settings,
-updates/deletes may need dataset-specific adapters and policies. Two-device
-provider-backed R2 recovery and incremental tests remain required before live
-activation. Android remains unsupported by the Linux native service.
+required. Custom connector field policies, OAuth account reauthorization,
+additional settings and datasets still require scoped adapters. Actual
+provider-backed two-device R2 recovery and incremental tests remain required
+before live activation. Android remains unsupported by the Linux native
+service.

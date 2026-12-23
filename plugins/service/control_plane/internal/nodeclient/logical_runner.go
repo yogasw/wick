@@ -115,6 +115,12 @@ func (r *LogicalRunner) Tick(ctx context.Context) (LogicalTick, error) {
 		if err != nil {
 			return logicalmerge.ResolvedMetadata{}, err
 		}
+		if replica.ConnectorSettingKey(e.Revision.Key) {
+			if !r.RemoteApply || r.CorePrepare == nil {
+				return logicalmerge.ResolvedMetadata{}, errLogicalSync
+			}
+			return logicalmerge.ResolvedMetadata{Ciphertext: a.Content, Opaque: true}, nil
+		}
 		m, err := logicalmerge.OpenMetadataRevision(c, e, a.Content, logicalmerge.RecipientEnvelope{Grant: g, Wrapped: a.Envelope}, g, r.Recovery, r.AuthorizeEnvelope)
 		if err != nil {
 			return logicalmerge.ResolvedMetadata{}, err

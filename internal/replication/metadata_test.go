@@ -45,7 +45,7 @@ func coreFixture(t *testing.T) (*connectors.Service, *configs.Service, *gorm.DB,
 	s := connectors.NewServiceFromDB(db)
 	s.SetConfigs(c)
 	mod := connector.Module{Meta: connector.Meta{Key: "fixture", Name: "Fixture"}, Configs: []entity.Config{{Key: "token", Type: "text", IsSecret: true}}}
-	require.NoError(t, s.Bootstrap(t.Context(), []connector.Module{mod}))
+	require.NoError(t, s.Bootstrap(t.Context(), []connector.Module{mod, {Meta: connector.Meta{Key: "notion", Name: "Notion fixture"}, Configs: []entity.Config{{Key: "token", Type: "text", IsSecret: true}}}}))
 	u := entity.User{ID: uuid.NewString(), Email: uuid.NewString() + "@example.invalid", Name: "Fixture admin", Role: entity.RoleAdmin, Approved: true}
 	require.NoError(t, db.Create(&u).Error)
 	return s, c, db, u.ID
@@ -112,7 +112,7 @@ func (testReplicaPlugins) Plugin(k string) (hostapi.PluginInfo, bool) {
 	}
 	return hostapi.PluginInfo{Key: k, Kind: wickplugin.KindService, Scopes: []string{wickplugin.ScopeHostReplicaMetadataRead, wickplugin.ScopeHostReplicaMetadataApply}}, true
 }
-func scopedHost(t *testing.T, service *MetadataService) *hostapi.Server {
+func scopedHost(t *testing.T, service hostapi.ReplicaMetadata) *hostapi.Server {
 	p := hostapi.NewPermissions(hostapi.NewMemoryPermissionStore())
 	for _, scope := range []string{wickplugin.ScopeHostReplicaMetadataRead, wickplugin.ScopeHostReplicaMetadataApply} {
 		require.NoError(t, p.Set(t.Context(), "control_plane", scope, "", true, "fixture-admin"))

@@ -28,22 +28,23 @@ import (
 // essential: the issuing service must check current owner grant/revocation and
 // causal eligibility before signing. This is not a permanent blanket grant.
 type LocalPermit struct {
-	Action               string                           `json:"action"`
-	Workspace            string                           `json:"workspace"`
-	Graph                string                           `json:"graph"`
-	Node                 string                           `json:"node"`
-	RecipientFingerprint string                           `json:"recipientFingerprint"`
-	Epoch                uint64                           `json:"epoch"`
-	Key                  replica.Key                      `json:"key"`
-	SourceNode           string                           `json:"sourceNode"`
-	RevisionID           string                           `json:"revisionId"`
-	ReceiptSHA256        string                           `json:"receiptSHA256"`
-	Local                connectors.JoinConnectorIdentity `json:"local"`
-	ExpectedLabel        *string                          `json:"expectedLabel"`
-	PreviousRevision     string                           `json:"previousRevision"`
-	ExpectedUI           bool                             `json:"expectedUI"`
-	IssuedAt             int64                            `json:"issuedAt"`
-	ExpiresAt            int64                            `json:"expiresAt"`
+	Action                 string                           `json:"action"`
+	Workspace              string                           `json:"workspace"`
+	Graph                  string                           `json:"graph"`
+	Node                   string                           `json:"node"`
+	RecipientFingerprint   string                           `json:"recipientFingerprint"`
+	Epoch                  uint64                           `json:"epoch"`
+	Key                    replica.Key                      `json:"key"`
+	SourceNode             string                           `json:"sourceNode"`
+	RevisionID             string                           `json:"revisionId"`
+	ReceiptSHA256          string                           `json:"receiptSHA256"`
+	Local                  connectors.JoinConnectorIdentity `json:"local"`
+	ExpectedLabel          *string                          `json:"expectedLabel"`
+	PreviousRevision       string                           `json:"previousRevision"`
+	ExpectedSettingsDigest string                           `json:"expectedSettingsDigest,omitempty"`
+	ExpectedUI             bool                             `json:"expectedUI"`
+	IssuedAt               int64                            `json:"issuedAt"`
+	ExpiresAt              int64                            `json:"expiresAt"`
 }
 type SignedLocalPermit struct {
 	Permit    LocalPermit `json:"permit"`

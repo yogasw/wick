@@ -56,7 +56,7 @@ func RegisterMethod(name, scope string, destructive bool, h InvokeHandler) {
 	if name == "" || h == nil || !ok || sc.Declarative || sc.Resource != "" || scope == wickplugin.ScopeHostWhoami {
 		panic(fmt.Sprintf("hostapi: RegisterMethod(%q, %q): bad name, scope or handler", name, scope))
 	}
-	if _, taken := builtinInvoke[name]; taken || name == replicaCaptureMethod || name == replicaApplyMethod || name == replicaPrepareMethod || name == replicaDraftMethod || name == replicaFinishMethod {
+	if _, taken := builtinInvoke[name]; taken || name == replicaCaptureMethod || name == replicaApplyMethod || name == replicaPrepareMethod || name == replicaCatalogMethod || name == replicaDraftMethod || name == replicaFinishMethod || name == replicaSealSettingsMethod {
 		panic("hostapi: RegisterMethod: " + name + " is a built-in method")
 	}
 	methodsMu.Lock()
@@ -130,13 +130,15 @@ const replicaPrepareMethod = "replica.metadata.prepare"
 const replicaCatalogMethod = "replica.metadata.catalog"
 const replicaDraftMethod = "replica.metadata.draft"
 const replicaFinishMethod = "replica.metadata.finish"
+const replicaSealSettingsMethod = "replica.metadata.seal_settings"
 
 func invokeMethods() []*hostpb.MethodInfo {
 	out := []*hostpb.MethodInfo{{Name: replicaCaptureMethod, Scope: wickplugin.ScopeHostReplicaMetadataRead, Summary: "Capture explicitly approved logical metadata."}, {Name: replicaApplyMethod, Scope: wickplugin.ScopeHostReplicaMetadataApply, Summary: "Apply independently verified encrypted logical metadata.", Destructive: true}, {Name: replicaPrepareMethod, Scope: wickplugin.ScopeHostReplicaMetadataApply, Summary: "Prepare opaque signed local CAS commitment."}}
 	out = append(out,
 		&hostpb.MethodInfo{Name: replicaCatalogMethod, Scope: wickplugin.ScopeHostReplicaMetadataRead, Summary: "List opaque owner connector keys."},
 		&hostpb.MethodInfo{Name: replicaDraftMethod, Scope: wickplugin.ScopeHostReplicaMetadataApply, Summary: "Prepare exact local connector mapping."},
-		&hostpb.MethodInfo{Name: replicaFinishMethod, Scope: wickplugin.ScopeHostReplicaMetadataApply, Summary: "Verify owner signature and install mapping."})
+		&hostpb.MethodInfo{Name: replicaFinishMethod, Scope: wickplugin.ScopeHostReplicaMetadataApply, Summary: "Verify owner signature and install mapping."},
+		&hostpb.MethodInfo{Name: replicaSealSettingsMethod, Scope: wickplugin.ScopeHostReplicaMetadataRead, Summary: "Seal approved portable connector settings for signed cohort."})
 	for name, a := range builtinInvoke {
 		m, _ := wickplugin.LookupHostMethod(a.rpc)
 		out = append(out, &hostpb.MethodInfo{Name: name, Scope: m.Scope, Summary: "Invoke alias of " + a.rpc + ".", Destructive: m.Destructive})
@@ -156,7 +158,7 @@ func invokeMethods() []*hostpb.MethodInfo {
 func (s *Server) Invoke(ctx context.Context, in *hostpb.InvokeRequest) (*hostpb.InvokeResponse, error) {
 	name := in.GetMethod()
 	args := in.GetArgsJson()
-	if name == replicaCaptureMethod || name == replicaApplyMethod || name == replicaPrepareMethod || name == replicaCatalogMethod || name == replicaDraftMethod || name == replicaFinishMethod {
+	if name == replicaCaptureMethod || name == replicaApplyMethod || name == replicaPrepareMethod || name == replicaCatalogMethod || name == replicaDraftMethod || name == replicaFinishMethod || name == replicaSealSettingsMethod {
 		return s.invokeReplica(ctx, name, args)
 	}
 	if a, ok := builtinInvoke[name]; ok {
@@ -222,7 +224,7 @@ func (s *Server) invokeReplica(ctx context.Context, name string, args []byte) (*
 			return status.Error(codes.FailedPrecondition, "replica core policy not provisioned")
 		}
 		limit := 32768
-		if name == replicaDraftMethod || name == replicaFinishMethod {
+		if name == replicaDraftMethod || name == replicaFinishMethod || name == replicaSealSettingsMethod {
 			limit = 131072
 		}
 		if len(args) == 0 || len(args) > limit {
@@ -232,7 +234,23 @@ func (s *Server) invokeReplica(ctx context.Context, name string, args []byte) (*
 		dec.DisallowUnknownFields()
 		var result any
 		var extra any
-		if name == replicaCatalogMethod || name == replicaDraftMethod || name == replicaFinishMethod {
+		if name == replicaSealSettingsMethod {
+			a, ok := s.d.Replica.(interface {
+				SealSettings(context.Context, replica.SealSettingsRequest) (replica.SealSettingsResult, error)
+			})
+			if !ok {
+				return status.Error(codes.FailedPrecondition, "portable settings unavailable")
+			}
+			var q replica.SealSettingsRequest
+			if dec.Decode(&q) != nil || dec.Decode(&extra) != io.EOF {
+				return status.Error(codes.InvalidArgument, "invalid sealed settings request")
+			}
+			v, e := a.SealSettings(ctx, q)
+			if e != nil {
+				return status.Error(codes.FailedPrecondition, "portable settings denied")
+			}
+			result = v
+		} else if name == replicaCatalogMethod || name == replicaDraftMethod || name == replicaFinishMethod {
 			a, ok := s.d.Replica.(interface {
 				ConnectorCatalog(context.Context) (replica.ConnectorCatalog, error)
 				PrepareConnectorDraft(context.Context, replica.ConnectorDraftRequest) (replica.MappingOwnerProposal, error)

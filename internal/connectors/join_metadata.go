@@ -253,3 +253,28 @@ func (r *Repo) applyJoinMetadata(ctx context.Context, req ConnectorJoinApplyRequ
 	}
 	return ack, nil
 }
+
+// EnsureJoinPortableConfigs seeds declared defaults on an authenticated
+// imported disabled connector, and never copies remote schema or ACLs.
+func (s *Service) EnsureJoinPortableConfigs(ctx context.Context, i JoinConnectorIdentity) error {
+	if !joinIdentityValid(i) || s.cfgs == nil {
+		return ErrJoinDenied
+	}
+	c, e := s.repo.Get(ctx, i.LocalID)
+	if e != nil || c.Key != i.Kind || c.CreatedBy != i.Owner {
+		return ErrJoinDenied
+	}
+	mod, ok := s.Module(i.Kind)
+	if !ok || mod.Meta.Fixed || mod.OAuth != nil {
+		return ErrJoinDenied
+	}
+	if !c.Disabled {
+		for _, field := range mod.Configs {
+			if _, ok = s.cfgs.Lookup(ownerForConnector(i.LocalID), field.Key); !ok {
+				return ErrJoinDenied
+			}
+		}
+		return nil
+	}
+	return s.cfgs.EnsureOwned(ctx, ownerForConnector(i.LocalID), mod.Configs...)
+}

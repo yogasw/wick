@@ -341,7 +341,7 @@ func (s *Session) ReadConnectorUnion(ctx context.Context, c replica.ConnectorCat
 		return nil, false, errLogicalSync
 	}
 	for i, k := range result.Keys {
-		if k.Dataset != "connector" || !replica.Digest(k.ID) || (i > 0 && result.Keys[i-1].ID >= k.ID) {
+		if (k.Dataset != "connector" && !replica.ConnectorSettingKey(k)) || !replica.Digest(k.ID) || (i > 0 && (result.Keys[i-1].Dataset > k.Dataset || result.Keys[i-1].Dataset == k.Dataset && result.Keys[i-1].ID >= k.ID)) {
 			return nil, false, errLogicalSync
 		}
 	}

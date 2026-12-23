@@ -46,11 +46,12 @@ const expectationDomain = "wick/local-replica-expectation/v1\x00"
 // authority may store the commitment but never raw local state in Gate/R2.
 func MappingCommitment(p LocalPermit) string {
 	v := struct {
-		Local            connectors.JoinConnectorIdentity `json:"local"`
-		ExpectedLabel    *string                          `json:"expectedLabel"`
-		PreviousRevision string                           `json:"previousRevision"`
-		ExpectedUI       bool                             `json:"expectedUI"`
-	}{p.Local, p.ExpectedLabel, p.PreviousRevision, p.ExpectedUI}
+		Local                  connectors.JoinConnectorIdentity `json:"local"`
+		ExpectedLabel          *string                          `json:"expectedLabel"`
+		PreviousRevision       string                           `json:"previousRevision"`
+		ExpectedUI             bool                             `json:"expectedUI"`
+		ExpectedSettingsDigest string                           `json:"expectedSettingsDigest,omitempty"`
+	}{p.Local, p.ExpectedLabel, p.PreviousRevision, p.ExpectedUI, p.ExpectedSettingsDigest}
 	raw, _ := json.Marshal(v)
 	h := sha256.Sum256(append([]byte(expectationDomain), raw...))
 	return hex.EncodeToString(h[:])

@@ -41,6 +41,16 @@ func (d *DeferredMetadataService) get(ctx context.Context) (*MetadataService, er
 	if e = d.Configs.PrepareReplicaUI(ctx, func(context.Context) error { return nil }); e != nil {
 		return nil, ErrDenied
 	}
+	if a, ok := r.(*LocalAuthority); ok {
+		for _, record := range a.policy.Policy.Records {
+			if replica.ConnectorSettingKey(record.Key) {
+				if e = d.Configs.PrepareReplicaConnector(ctx, func(context.Context) error { return a.current() }); e != nil {
+					return nil, e
+				}
+				break
+			}
+		}
+	}
 	d.service = &MetadataService{Connectors: d.Connectors, Configs: d.Configs, Resolve: r}
 	return d.service, nil
 }
@@ -89,7 +99,7 @@ func (d *DeferredMetadataService) ConnectorCatalog(ctx context.Context) (replica
 	if e != nil {
 		return replica.ConnectorCatalog{}, e
 	}
-	s := MetadataService{Connectors: d.Connectors}
+	s := MetadataService{Connectors: d.Connectors, Configs: d.Configs}
 	c, e := s.privateCatalog(ctx, f, func(c context.Context) error { return c.Err() })
 	return c.Public, e
 }
@@ -109,7 +119,7 @@ func (d *DeferredMetadataService) PrepareConnectorDraft(ctx context.Context, q r
 		}
 		return p, nil
 	}
-	s := MetadataService{Connectors: d.Connectors}
+	s := MetadataService{Connectors: d.Connectors, Configs: d.Configs}
 	p, e := s.buildConnectorDraft(ctx, f, q.Union, q.Catalog, func(c context.Context) error { return c.Err() })
 	if e != nil {
 		return replica.MappingOwnerProposal{}, e
@@ -163,4 +173,12 @@ func (d *DeferredMetadataService) CompleteConnectorDraft(ctx context.Context, a 
 		return ErrDenied
 	}
 	return CompleteCoreProposal(d.TrustPath, draft, approval)
+}
+
+func (d *DeferredMetadataService) SealSettings(ctx context.Context, q replica.SealSettingsRequest) (replica.SealSettingsResult, error) {
+	s, e := d.get(ctx)
+	if e != nil {
+		return replica.SealSettingsResult{}, e
+	}
+	return s.SealSettings(ctx, q)
 }

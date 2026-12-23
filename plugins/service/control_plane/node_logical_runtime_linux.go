@@ -340,7 +340,9 @@ func (c *pairingController) logicalServiceTick(ctx context.Context, profile stri
 	}
 	runner := &nodeclient.LogicalRunner{Session: session, Journal: journal, Ledger: ledger, Graph: claims.Graph, AuthorityPin: trust.receipt, Policy: policy, Recovery: trust.recovery, AuthorizeEnvelope: permit, CoreApply: bridge.Apply, CorePrepare: bridge.PrepareCommitment, RemoteApply: true}
 	runner.SetRotation(c.logicalApplyRotation)
-	supervisor := &nodeclient.LogicalSupervisor{Runner: runner, Keys: claims.Records, Recipients: recipients, Authorize: permit, VerifyProfile: profileCurrent, Capture: bridge.Capture}
+	supervisor := &nodeclient.LogicalSupervisor{Runner: runner, Keys: claims.Records, Recipients: recipients, Authorize: permit, VerifyProfile: profileCurrent, Capture: bridge.Capture, SealSettings: func(c context.Context, d replica.Revision) (replica.SealSettingsResult, error) {
+		return bridge.SealSettings(c, replica.SealSettingsRequest{Draft: d, Cohort: cohort})
+	}}
 	supervisor.SetRotation(c.logicalCaptureRotation)
 	tick, e := supervisor.Tick(ctx)
 	c.logicalCaptureRotation = supervisor.Rotation()

@@ -52,11 +52,12 @@ const localPolicyDomain = "wick/replica-owner-policy/v1\x00"
 const authorityStateDomain = "wick/replica-local-authority-state/v1\x00"
 
 type localRecordState struct {
-	Key      replica.Key `json:"key"`
-	Label    *string     `json:"label"`
-	UI       bool        `json:"ui"`
-	Revision string      `json:"revision"`
-	Kind     string      `json:"kind,omitempty"`
+	Key            replica.Key `json:"key"`
+	Label          *string     `json:"label"`
+	UI             bool        `json:"ui"`
+	Revision       string      `json:"revision"`
+	Kind           string      `json:"kind,omitempty"`
+	SettingsDigest string      `json:"settingsDigest,omitempty"`
 }
 type localAuthorityState struct {
 	PolicySHA256 string             `json:"policySHA256"`
@@ -162,7 +163,7 @@ func verifyLocalPolicy(t Trust, p SignedLocalPolicy, owner *ecdsa.PublicKey) err
 	seen := map[replica.Key]bool{}
 	localIDs := map[string]bool{}
 	for i, r := range s.Records {
-		if a.RecordKeys[i] != r.Key || !replica.MetadataKey(r.Key) || seen[r.Key] || (!r.Capture && !r.Apply) {
+		if a.RecordKeys[i] != r.Key || !replica.LogicalMetadataKey(r.Key) || seen[r.Key] || (!r.Capture && !r.Apply) {
 			return ErrDenied
 		}
 		seen[r.Key] = true
@@ -174,7 +175,12 @@ func verifyLocalPolicy(t Trust, p SignedLocalPolicy, owner *ecdsa.PublicKey) err
 				return ErrDenied
 			}
 			localIDs[r.Local.LocalID] = true
-		} else if r.Local != (connectors.JoinConnectorIdentity{}) || r.InitialLabel != nil {
+		} else if r.Local != (connectors.JoinConnectorIdentity{}) || r.InitialLabel != nil || (replica.ConnectorSettingKey(r.Key) && r.InitialUI) {
+			return ErrDenied
+		}
+	}
+	for _, r := range s.Records {
+		if replica.ConnectorSettingKey(r.Key) && !seen[replica.Key{Dataset: "connector", ID: r.Key.ID}] {
 			return ErrDenied
 		}
 	}
@@ -215,7 +221,7 @@ func (a *LocalAuthority) loadState() (localAuthorityState, error) {
 		policy := a.policy.Policy.Records[i]
 		if r.Key != policy.Key || (r.Revision != "" && !replica.Digest(r.Revision)) ||
 			(r.Kind != "" && (policy.Key.Dataset != "connector" || policy.Local.Kind != "" || !replica.ValidID(r.Kind) || r.Label == nil || r.Revision == "")) ||
-			(policy.Key.Dataset == "connector" && policy.Local.Kind == "" && ((r.Kind == "") != (r.Label == nil))) {
+			(policy.Key.Dataset == "connector" && policy.Local.Kind == "" && ((r.Kind == "") != (r.Label == nil))) || (r.SettingsDigest != "" && (!replica.ConnectorSettingKey(r.Key) || !replica.Digest(r.SettingsDigest) || r.Revision == "")) || (replica.ConnectorSettingKey(r.Key) && r.Revision != "" && r.SettingsDigest == "") {
 			return localAuthorityState{}, ErrDenied
 		}
 	}
@@ -343,6 +349,13 @@ func (a *LocalAuthority) prepare(ctx context.Context, d replica.LogicalDelivery)
 	if e != nil {
 		return LocalPermit{}, e
 	}
+	if replica.ConnectorSettingKey(r.Key) {
+		local, _, _, err := a.settingIdentity(s, r.Key)
+		if err != nil {
+			return LocalPermit{}, err
+		}
+		r.Local = local
+	}
 	now := a.base.now().UnixMilli()
 	for i, p := range s.Issued {
 		if p.RevisionID != d.RevisionID {
@@ -387,7 +400,7 @@ func (a *LocalAuthority) prepare(ctx context.Context, d replica.LogicalDelivery)
 				return LocalPermit{}, ErrDenied
 			}
 		}
-		p := LocalPermit{Action: "apply", Workspace: t.Workspace, Graph: t.Graph, Node: t.Node, RecipientFingerprint: t.RecoveryFingerprint, Epoch: t.Epoch, Key: r.Key, SourceNode: d.Revision.Actor, RevisionID: d.RevisionID, ReceiptSHA256: receiptFingerprint(d), Local: r.Local, ExpectedLabel: state.Label, ExpectedUI: state.UI, PreviousRevision: state.Revision, IssuedAt: now, ExpiresAt: now + 30_000}
+		p := LocalPermit{Action: "apply", Workspace: t.Workspace, Graph: t.Graph, Node: t.Node, RecipientFingerprint: t.RecoveryFingerprint, Epoch: t.Epoch, Key: r.Key, SourceNode: d.Revision.Actor, RevisionID: d.RevisionID, ReceiptSHA256: receiptFingerprint(d), Local: r.Local, ExpectedLabel: state.Label, ExpectedUI: state.UI, ExpectedSettingsDigest: state.SettingsDigest, PreviousRevision: state.Revision, IssuedAt: now, ExpiresAt: now + 30_000}
 		if len(s.Issued) >= 4096 {
 			return LocalPermit{}, ErrDenied
 		}
@@ -410,7 +423,7 @@ func (a *LocalAuthority) ResolveApply(ctx context.Context, d replica.LogicalDeli
 		return ApplyGrant{}, ErrDenied
 	}
 	t := a.base.Trust
-	return ApplyGrant{Workspace: t.Workspace, Graph: t.Graph, Recipient: replica.Recipient{Node: t.Node, RecoveryFingerprint: t.RecoveryFingerprint, GrantEpoch: t.Epoch}, Local: p.Local, Key: p.Key, RevisionID: p.RevisionID, ReceiptPin: t.ReceiptPin, Recovery: t.Recovery, ExpectedLabel: p.ExpectedLabel, PreviousRevision: p.PreviousRevision, ExpectedUI: p.ExpectedUI, CausalReady: true, AllowInitialKind: p.Key.Dataset == "connector" && p.Local.Kind == "" && p.ExpectedLabel == nil, ExpiresAt: time.UnixMilli(p.ExpiresAt)}, nil
+	return ApplyGrant{Workspace: t.Workspace, Graph: t.Graph, Recipient: replica.Recipient{Node: t.Node, RecoveryFingerprint: t.RecoveryFingerprint, GrantEpoch: t.Epoch}, Local: p.Local, Key: p.Key, RevisionID: p.RevisionID, ReceiptPin: t.ReceiptPin, Recovery: t.Recovery, ExpectedLabel: p.ExpectedLabel, PreviousRevision: p.PreviousRevision, ExpectedUI: p.ExpectedUI, ExpectedSettingsDigest: p.ExpectedSettingsDigest, CausalReady: true, AllowInitialKind: p.Key.Dataset == "connector" && p.Local.Kind == "" && p.ExpectedLabel == nil, ExpiresAt: time.UnixMilli(p.ExpiresAt)}, nil
 }
 
 // Complete is invoked only after the core adapter has atomically acknowledged

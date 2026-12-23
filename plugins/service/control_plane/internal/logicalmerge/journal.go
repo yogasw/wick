@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/yogasw/wick/pkg/replica"
 	"sync"
 )
 
@@ -484,7 +485,7 @@ func (j *LogicalJournal) AcknowledgeCore(ctx context.Context, d LogicalDelivery,
 // stable record before allocating a new exact capture slot. Call only after
 // detached catch-up; no gap, unacknowledged outbox or history reset is allowed.
 func (j *LogicalJournal) NextActorSequence(ctx context.Context, k Key, pin *ecdsa.PublicKey, policy func(context.Context, LogicalDelivery) (Recipient, error)) (uint64, error) {
-	if j == nil || !metadataKey(k) || pin == nil || policy == nil {
+	if j == nil || !replica.LogicalMetadataKey(k) || pin == nil || policy == nil {
 		return 0, ErrLogicalJournal
 	}
 	if p, e := j.Pending(ctx); e != nil || p != nil {

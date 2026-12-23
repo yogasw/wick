@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/yogasw/wick/pkg/replica"
 	"sync"
 )
 
@@ -106,6 +107,7 @@ func OpenDetachedLedger(ctx context.Context, db *sql.DB, workspace string) (*Det
 type ResolvedMetadata struct {
 	Ciphertext []byte
 	Metadata   Metadata
+	Opaque     bool
 }
 
 type MetadataResolver func(context.Context, Event) (ResolvedMetadata, error)
@@ -210,7 +212,7 @@ func (l *DetachedLedger) apply(ctx context.Context, incoming []Event, verify Ver
 	}
 	heads := make([]StagedHead, 0)
 	for _, record := range next.Records {
-		if !metadataKey(record.Key) {
+		if !replica.LogicalMetadataKey(record.Key) {
 			return nil, ErrDenied
 		}
 		for _, event := range record.Heads {
@@ -224,11 +226,13 @@ func (l *DetachedLedger) apply(ctx context.Context, incoming []Event, verify Ver
 					return nil, ErrDenied
 				}
 				digest := sha256.Sum256(resolved.Ciphertext)
-				if hex.EncodeToString(digest[:]) != event.Revision.BlobSHA || !validMetadata(record.Key, resolved.Metadata) {
+				if hex.EncodeToString(digest[:]) != event.Revision.BlobSHA || (replica.ConnectorSettingKey(record.Key) && (!resolved.Opaque || resolved.Metadata != (Metadata{}))) || (!replica.ConnectorSettingKey(record.Key) && (resolved.Opaque || !validMetadata(record.Key, resolved.Metadata))) {
 					return nil, ErrDenied
 				}
-				m := resolved.Metadata
-				head.Metadata = &m
+				if !resolved.Opaque {
+					m := resolved.Metadata
+					head.Metadata = &m
+				}
 			}
 			heads = append(heads, head)
 		}

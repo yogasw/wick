@@ -16,6 +16,7 @@ import (
 type LogicalSupervisor struct {
 	Runner        *LogicalRunner
 	Capture       func(context.Context, replica.Key) (replica.CaptureResult, error)
+	SealSettings  func(context.Context, replica.Revision) (replica.SealSettingsResult, error)
 	Keys          []replica.Key
 	Recipients    []replica.RecipientPublic
 	Authorize     replica.AuthorizeEnvelope
@@ -50,7 +51,7 @@ func (s *LogicalSupervisor) Tick(ctx context.Context) (LogicalSupervisorTick, er
 	for i := 0; i < len(s.Keys); i++ {
 		idx := (s.next + i) % len(s.Keys)
 		k := s.Keys[idx]
-		if !replica.MetadataKey(k) {
+		if !replica.LogicalMetadataKey(k) {
 			return result, errLogicalSync
 		}
 		var head *logicalmerge.StagedHead
@@ -83,6 +84,43 @@ func (s *LogicalSupervisor) Tick(ctx context.Context) (LogicalSupervisorTick, er
 			}
 		}
 		s.next = (idx + 1) % len(s.Keys)
+		if replica.ConnectorSettingKey(k) {
+			if s.SealSettings == nil {
+				return result, errLogicalSync
+			}
+			next, e := r.Journal.NextActorSequence(ctx, k, r.AuthorityPin, r.Policy)
+			if e != nil {
+				return result, e
+			}
+			draft := replica.Revision{Workspace: r.Session.client.workspace, Actor: r.Session.nodeID, Key: k, Seq: next, Epoch: s.Recipients[0].Grant.GrantEpoch}
+			if head != nil {
+				draft.Parents = []string{head.RevisionID}
+			} else if next != 1 {
+				return result, errLogicalSync
+			}
+			value, e := s.SealSettings(ctx, draft)
+			if e != nil {
+				return result, e
+			}
+			if value.Status == "waiting" || value.Status == "unchanged" {
+				if value.Publication != nil {
+					return result, errLogicalSync
+				}
+				return result, nil
+			}
+			if value.Status != "sealed" || value.Publication == nil || s.VerifyProfile(ctx) != nil {
+				return result, errLogicalSync
+			}
+			pub, e := replica.ValidateOutgoingLogical(*value.Publication, r.Graph, draft.Workspace, draft.Actor)
+			if e != nil || pub.Revision.Key != k || pub.Revision.Seq != draft.Seq || pub.Revision.Epoch != draft.Epoch || !reflect.DeepEqual(pub.Revision.Parents, draft.Parents) {
+				return result, errLogicalSync
+			}
+			if _, e = r.Journal.Enqueue(ctx, *value.Publication); e != nil {
+				return result, e
+			}
+			result.Captured = true
+			return result, nil
+		}
 		// One capture per tick. Unavailable local row or policy is not an auto-delete.
 		value, e := s.Capture(ctx, k)
 		if e != nil {

@@ -136,3 +136,9 @@ func (h ReplicaHost) FinishConnectorDraft(ctx context.Context, q replica.SignedM
 	}
 	return nil
 }
+
+func (h ReplicaHost) SealSettings(ctx context.Context, q replica.SealSettingsRequest) (replica.SealSettingsResult, error) {
+	var r replica.SealSettingsResult
+	e := h.call(ctx, "replica.metadata.seal_settings", q, &r)
+	return r, e
+}

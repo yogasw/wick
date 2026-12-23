@@ -40,8 +40,9 @@ type Service struct {
 	mu   sync.RWMutex
 	// replicaUIWrite serializes the single explicitly replicated UI preference
 	// with ordinary local writes so DB compare-and-set and cache agree.
-	replicaUIWrite sync.Mutex
-	cache          map[ownerKey]entity.Config
+	replicaUIWrite        sync.Mutex
+	replicaConnectorWrite sync.Mutex
+	cache                 map[ownerKey]entity.Config
 	// meta tracks every declared row — app-level + module-declared —
 	// keyed by (owner, key). It lets Missing() answer without re-
 	// walking the registries.

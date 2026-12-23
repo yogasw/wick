@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/google/uuid"
+	"github.com/yogasw/wick/internal/configs"
 	"github.com/yogasw/wick/internal/connectors"
 	"github.com/yogasw/wick/pkg/replica"
 )
@@ -45,8 +46,19 @@ func (s *MetadataService) privateCatalog(ctx context.Context, f TrustFile, autho
 		}
 		seen[k] = true
 		c.Public.Keys = append(c.Public.Keys, k)
+		if s.Configs != nil && configs.SupportsReplicaConnector(r.Identity.Kind) {
+			if _, err := s.Configs.CaptureReplicaConnector(ctx, coreConfigIdentity(r.Identity), authorize); err == nil {
+				c.Public.Keys = append(c.Public.Keys, replica.Key{Dataset: "connector-setting", ID: k.ID})
+			}
+		}
 	}
-	sort.Slice(c.Public.Keys, func(i, j int) bool { return c.Public.Keys[i].ID < c.Public.Keys[j].ID })
+	if len(c.Public.Keys) > 256 {
+		return privateConnectorCatalog{}, ErrDenied
+	}
+	sort.Slice(c.Public.Keys, func(i, j int) bool {
+		a, b := c.Public.Keys[i], c.Public.Keys[j]
+		return a.Dataset < b.Dataset || a.Dataset == b.Dataset && a.ID < b.ID
+	})
 	return c, nil
 }
 
@@ -67,10 +79,17 @@ func (s *MetadataService) buildConnectorDraft(ctx context.Context, f TrustFile, 
 	seen := map[replica.Key]bool{}
 	p := LocalPolicy{Workspace: f.Workspace, Graph: f.Graph, Node: f.Node, RecoveryFingerprint: f.RecoveryFingerprint, Epoch: f.Epoch}
 	for i, k := range union {
-		if k.Dataset != "connector" || !replica.MetadataKey(k) || seen[k] || (i > 0 && union[i-1].ID >= k.ID) {
+		if !replica.LogicalMetadataKey(k) || (k.Dataset != "connector" && !replica.ConnectorSettingKey(k)) || seen[k] || (i > 0 && (union[i-1].Dataset > k.Dataset || union[i-1].Dataset == k.Dataset && union[i-1].ID >= k.ID)) {
 			return LocalPolicy{}, ErrDenied
 		}
 		seen[k] = true
+		if replica.ConnectorSettingKey(k) {
+			if !seen[replica.Key{Dataset: "connector", ID: k.ID}] {
+				return LocalPolicy{}, ErrDenied
+			}
+			p.Records = append(p.Records, LocalRecordPolicy{Key: k, Capture: true, Apply: true})
+			continue
+		}
 		if r, ok := local[k]; ok {
 			label := r.Label
 			p.Records = append(p.Records, LocalRecordPolicy{Key: k, Local: r.Identity, InitialLabel: &label, Capture: true, Apply: true})
@@ -79,6 +98,11 @@ func (s *MetadataService) buildConnectorDraft(ctx context.Context, f TrustFile, 
 			raw, _ := json.Marshal([]string{"wick/connector-local/v1", f.Workspace, f.Graph, f.Node, k.ID})
 			id := uuid.NewSHA1(uuid.NameSpaceOID, raw).String()
 			p.Records = append(p.Records, LocalRecordPolicy{Key: k, Local: connectors.JoinConnectorIdentity{Workspace: f.Workspace, StableID: k.ID, LocalID: id, Owner: c.Owner}, Capture: true, Apply: true})
+		}
+	}
+	for _, k := range catalog.Keys {
+		if !seen[k] {
+			return LocalPolicy{}, ErrDenied
 		}
 	}
 	if len(local) != 0 || authorize(ctx) != nil {

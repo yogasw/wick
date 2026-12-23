@@ -40,16 +40,17 @@ type CaptureGrant struct {
 // For existing settings PreviousRevision/ExpectedUI come from current durable
 // mapping and local change history, never from the incoming plugin payload.
 type ApplyGrant struct {
-	Workspace, Graph string
-	Recipient        replica.Recipient
-	Local            connectors.JoinConnectorIdentity
-	Key              replica.Key
-	RevisionID       string
-	ReceiptPin       *ecdsa.PublicKey
-	Recovery         hpke.PrivateKey
-	ExpectedLabel    *string
-	PreviousRevision string
-	ExpectedUI       bool
+	Workspace, Graph       string
+	Recipient              replica.Recipient
+	Local                  connectors.JoinConnectorIdentity
+	Key                    replica.Key
+	RevisionID             string
+	ReceiptPin             *ecdsa.PublicKey
+	Recovery               hpke.PrivateKey
+	ExpectedLabel          *string
+	PreviousRevision       string
+	ExpectedUI             bool
+	ExpectedSettingsDigest string
 	// CausalReady is only true when current trusted causal state has no
 	// unresolved conflict for this revision; a remote boolean is not proof.
 	CausalReady bool
@@ -170,7 +171,7 @@ func (s *MetadataService) Apply(ctx context.Context, req replica.ApplyRequest) (
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
 	d := req.Delivery
-	if !replica.MetadataKey(d.Revision.Key) {
+	if !replica.LogicalMetadataKey(d.Revision.Key) {
 		return replica.ApplyResult{}, ErrDenied
 	}
 	g, err := s.Resolve.ResolveApply(ctx, d, req.RemotePermit)
@@ -197,6 +198,9 @@ func (s *MetadataService) Apply(ctx context.Context, req replica.ApplyRequest) (
 		return nil
 	}
 	event := replica.Event{ID: d.RevisionID, Revision: d.Revision}
+	if replica.ConnectorSettingKey(d.Revision.Key) {
+		return s.applySettings(ctx, req, g, check)
+	}
 	m, err := replica.OpenMetadataRevision(ctx, event, req.Content, replica.RecipientEnvelope{Grant: g.Recipient, Wrapped: req.Envelope}, g.Recipient, g.Recovery, func(c context.Context, e replica.Event, r replica.Recipient) error {
 		if e.ID != event.ID || r != g.Recipient {
 			return ErrDenied

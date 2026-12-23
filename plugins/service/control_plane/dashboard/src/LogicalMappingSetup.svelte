@@ -34,7 +34,7 @@
  {#if review}
   <div class="callout">
    <h3>Approve {label(review.proposal.approval.node)}</h3>
-   <p>Workspace: {review.proposal.approval.workspace}. This grants the listed stable metadata records only; not credentials or a full database restore.</p>
+   <p>Workspace: {review.proposal.approval.workspace}. This grants the listed records only. Connector-setting records include reviewed ordinary connector credentials and settings, encrypted for the approved devices. OAuth accounts, local security settings and full database restore are not included.</p>
    <ul>{#each review.proposal.approval.recordKeys as key}<li>{key.dataset}: <code>{key.id}</code></li>{/each}</ul>
    <label><input type="checkbox" bind:checked disabled={busy}> I approve this exact device and record scope.</label>
    <div class="actions"><button type="button" class="primary" disabled={!checked||busy} onclick={approve}>{busy?'Waiting for passkey…':'Approve setup'}</button><button type="button" onclick={()=>{if(busy)controller?.abort();else review=null;}}>Cancel</button></div>

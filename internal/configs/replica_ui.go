@@ -7,6 +7,8 @@ import (
 	"gorm.io/gorm"
 	"regexp"
 	"strconv"
+	"strings"
+	"sync"
 )
 
 var ErrReplicaUI = errors.New("shared UI setting replica application denied or conflicted")
@@ -41,15 +43,20 @@ type replicaUIReceipt struct {
 func (replicaUIReceipt) TableName() string { return "wick_replica_ui_receipts" }
 
 func (s *Service) lockReplicaUI(owner, key string) func() {
-	if owner != "" || key != KeyConfigGroupsCollapsed {
+	var lock *sync.Mutex
+	if strings.HasPrefix(owner, "connector:") {
+		lock = &s.replicaConnectorWrite
+	} else if owner == "" && key == KeyConfigGroupsCollapsed {
+		lock = &s.replicaUIWrite
+	} else {
 		return func() {}
 	}
-	s.replicaUIWrite.Lock()
+	lock.Lock()
 	done := false
 	return func() {
 		if !done {
 			done = true
-			s.replicaUIWrite.Unlock()
+			lock.Unlock()
 		}
 	}
 }
