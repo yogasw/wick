@@ -142,3 +142,34 @@ test("readiness graph is explicitly approved production only",()=>{
  assert.equal(productionGraphId("production","1".repeat(64)),"1".repeat(64));
 });
 
+
+test("owner progress reports exact durable stages and bytes without manifest data",async()=>{
+ const data=new Map<string,any>();
+ const store:any={get:(k:string)=>data.get(k),put:(k:string,v:any)=>data.set(k,v),remove:(k:string)=>data.delete(k),atomic:(f:any)=>f(store),list:(p:string,max:number)=>[...data].filter(([k])=>k.startsWith(p)).slice(0,max)};
+ const graph="1".repeat(64),workspace="lab",node="kilo";
+ const manifest={format:STREAM_FORMAT,workspace,sender:node,receiver:node,dataset:"all",snapshotId:"snap",keyId:"key",keyEpoch:1,generation:1,plainBytes:CHUNK_BYTES,cipherBytes:CHUNK_BYTES+1,cipherSHA256:"a".repeat(64),chunkSHA256s:["b".repeat(64),"c".repeat(64)],graphId:graph,policyEpoch:1};
+ const raw=JSON.stringify(manifest),digest=hash(raw);
+ let core:any;
+ const keys=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},false,["sign","verify"]);
+ let t=1000000;
+ core=createChunkProgress({store,productionGraphId:graph,authenticate:async()=>true,live:async()=>true,
+ resolveEnvelope:async(scope)=>({...scope,recoveryFingerprint:"d".repeat(64),envelopeSHA256:"e".repeat(64)}),
+ transfer:async(phase,entry,lease)=>{await core.authorizeLease(lease,entry,phase);return {scope:entry,verified:phase==="verify"}},
+ sign:async(claims)=>signChunkClaims(claims,keys.privateKey,Math.floor(t/1000)),now:()=>t});
+ const policy={workspace,sender:node,receiver:node,dataset:"all",keyId:"key",keyEpoch:1};
+ core.setRule(policy,true,0);
+ await core.begin(raw,digest,{});
+ assert.deepEqual(core.backupProgress(workspace),[{nodeId:node,generation:1,totalChunks:2,stagedChunks:0,promotedChunks:0,verifiedChunks:0,cipherBytes:CHUNK_BYTES+1,verifiedBytes:0,startedAt:t,updatedAt:t,receiptCommitted:false}]);
+ for(const phase of ["stage","promote","verify"]) {t+=1000;await core.operation(phase,digest,0,manifest.chunkSHA256s[0],{});}
+ let [progress]=core.backupProgress(workspace);
+ assert.equal(progress.verifiedChunks,1);assert.equal(progress.verifiedBytes,CHUNK_BYTES);assert.equal(progress.receiptCommitted,false);
+ assert.equal(progress.updatedAt,t);assert.ok(!JSON.stringify(progress).includes(digest));
+ for(const phase of ["stage","promote","verify"]) {t+=1000;await core.operation(phase,digest,1,manifest.chunkSHA256s[1],{});}
+ assert.equal(core.backupProgress(workspace)[0].receiptCommitted,false);
+ await core.commit(digest,{});
+ [progress]=core.backupProgress(workspace);
+ assert.equal(progress.verifiedBytes,CHUNK_BYTES+1);assert.equal(progress.receiptCommitted,true);
+ assert.deepEqual(core.backupProgress("other"),[]);
+ core.setRule(policy,false,1);
+ assert.deepEqual(core.backupProgress(workspace),[]);
+});

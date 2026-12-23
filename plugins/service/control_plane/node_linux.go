@@ -278,14 +278,16 @@ func canonicalNodePath(path string) bool {
 	return err == nil && actual == path
 }
 
-func nodeState(path string) (*os.File, *os.File, error) {
+var errNodeStateBusy = errors.New("protected device operation in progress")
+
+func openNodeStateDirectory(path string) (*os.File, error) {
 	unavailable := errors.New("device state requires an existing, owned 0700 persistent directory with no symlinks")
 	if !canonicalNodePath(path) {
-		return nil, nil, unavailable
+		return nil, unavailable
 	}
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if err != nil {
-		return nil, nil, unavailable
+		return nil, unavailable
 	}
 	dir := os.NewFile(uintptr(fd), path)
 	var st unix.Stat_t
@@ -293,18 +295,36 @@ func nodeState(path string) (*os.File, *os.File, error) {
 	if unix.Fstat(fd, &st) != nil || st.Uid != uint32(os.Geteuid()) || st.Mode&0777 != 0700 ||
 		unix.Fstatfs(fd, &fs) != nil || fs.Type == unix.TMPFS_MAGIC || fs.Type == unix.RAMFS_MAGIC {
 		dir.Close()
-		return nil, nil, unavailable
+		return nil, unavailable
 	}
+	return dir, nil
+}
+
+func nodeState(path string) (*os.File, *os.File, error) {
+	dir, err := openNodeStateDirectory(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	fd := int(dir.Fd())
+	var st unix.Stat_t
 	lfd, err := unix.Openat(fd, ".lock", unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
 	if err != nil {
 		dir.Close()
-		return nil, nil, unavailable
+		return nil, nil, errors.New("device lock unavailable")
 	}
 	lock := os.NewFile(uintptr(lfd), ".lock")
-	if unix.Fstat(lfd, &st) != nil || !nodePrivateFile(st) || unix.Flock(lfd, unix.LOCK_EX|unix.LOCK_NB) != nil {
+	if unix.Fstat(lfd, &st) != nil || !nodePrivateFile(st) {
 		lock.Close()
 		dir.Close()
-		return nil, nil, errors.New("device state is locked or invalid")
+		return nil, nil, errors.New("device lock invalid")
+	}
+	if err := unix.Flock(lfd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		lock.Close()
+		dir.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, nil, errNodeStateBusy
+		}
+		return nil, nil, errors.New("device lock unavailable")
 	}
 	return dir, lock, nil
 }

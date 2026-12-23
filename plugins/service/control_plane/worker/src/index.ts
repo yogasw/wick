@@ -1,6 +1,7 @@
 import { alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
 import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.ts'
 import { SQLiteStore } from './store.ts'
+import { parseBackupProgress } from '../../sync/backup-progress.ts'
 import { validStorageUsage } from '../../sync/storage-metadata.ts'
 import { chunkIdentityEnabled, enrolledSyncAuthMode, GATE_MACHINE_PREFIX, MAX_SYNC_INTENT_BYTES, needsDeviceProof, proofModeValid, SYNC_PROOF_PATH, verifyDeviceProof } from './device-proof.ts'
 import type { RevocationComplete } from './revocation.ts'
@@ -564,6 +565,24 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
     assert(actor, 401, 'owner_required')
     const pairingStatus = /^\/v1\/pairings\/([a-zA-Z0-9_-]{1,64})$/.exec(path)
     if (request.method === 'GET' && pairingStatus) return readPairingStatus(store, pairingStatus[1], now())
+    if (request.method === 'GET' && path === '/v1/storage/progress') {
+      assert(new URL(request.url).search === '', 400, 'invalid_storage_query')
+      const status=env.SYNC_AUTHORITY_STATUS
+      const graphId=env.SYNC_AUTHORITY_GRAPH_ID
+      if(env.SYNC_AUTHORITY_STATUS_MODE!=='production'||typeof graphId!=='string'||!/^[0-9a-f]{64}$/u.test(graphId)||typeof status?.backupProgress!=='function')
+        return reply({status:'unavailable'})
+      let timer:ReturnType<typeof setTimeout>|undefined
+      try {
+        const data=await Promise.race([status.backupProgress(),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),2000)})]) as Record<string,unknown>|null
+        if(!data||Object.keys(data).length!==5||data.version!==1||data.mode!=='production'||data.workspaceId!==env.WORKSPACE_ID||data.graphId!==graphId)
+          return reply({status:'unavailable'})
+        const rows=parseBackupProgress(data.rows)
+        if(!rows)return reply({status:'unavailable'})
+        const active=new Set(store.atomic(tx=>activeNodes(tx)).map(n=>n.id))
+        return reply({status:'configured',rows:rows.filter(r=>active.has(r.nodeId)),checkedAt:now()})
+      } catch { return reply({status:'unavailable'}) }
+      finally {if(timer!==undefined)clearTimeout(timer)}
+    }
     if (request.method === 'GET' && path === '/v1/storage/status') {
       assert(new URL(request.url).search === '', 400, 'invalid_storage_query')
       if (typeof env.STORAGE_METADATA?.usage !== 'function') return reply({status:'unconfigured'})

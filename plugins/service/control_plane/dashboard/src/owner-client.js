@@ -1,3 +1,4 @@
+import { parseBackupProgress } from '../../sync/backup-progress.ts';
 // Cloudflare Access ends the owner session at this fixed path on the
 // dashboard hostname, then shows its own signed-out page.
 export const LOGOUT_PATH = '/cdn-cgi/access/logout';
@@ -344,4 +345,13 @@ export async function readOwnerStorageStatus({signal, request = fetch} = {}) {
   const second = parseUsage(temporary);
   if (result.status === 'configured' && second.status === 'configured' && result.bucketName === second.bucketName) throw new OwnerReadError('invalid_response');
   return {...result, temporary:second};
+}
+
+export async function readOwnerBackupProgress({signal,request=fetch}={}){
+ const body=await withRequestTimeout(signal,active=>requestJSON('/v1/storage/progress',active,request));
+ if(body?.status==='unavailable'&&Object.keys(body).length===1)return {status:'unavailable'};
+ const rows=parseBackupProgress(body?.rows);
+ if(body?.status!=='configured'||Object.keys(body).length!==3||!rows||!time(body.checkedAt))
+   throw new OwnerReadError('invalid_response');
+ return {status:'configured',rows,checkedAt:body.checkedAt};
 }

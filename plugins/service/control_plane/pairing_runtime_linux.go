@@ -136,11 +136,21 @@ func (c *pairingController) inspect(ctx context.Context) pairingStatus {
 	}
 	dir, lock, err := nodeState(state)
 	if err != nil {
-		s.Detail = "Protected local state is unavailable, incomplete or locked. Verify provisioning; never recreate a lost identity."
+		if errors.Is(err, errNodeStateBusy) {
+			s.Busy = true
+			s.Detail = "A protected device operation holds the state lock. Pairing verification is temporarily paused; do not pair again or replace keys."
+			if readonly, openErr := openNodeStateDirectory(state); openErr == nil {
+				defer readonly.Close()
+				s.Baseline = observeLocalBaseline(nodeOptions{state: state, credential: cred}, readonly, true)
+			}
+		} else {
+			s.Detail = "Protected local state is unavailable or incomplete. Verify provisioning; never recreate a lost identity."
+		}
 		return s
 	}
 	defer dir.Close()
 	defer lock.Close()
+	s.Baseline = observeLocalBaseline(nodeOptions{state: state, credential: cred}, dir, false)
 	keys, err := nodeKeys(cred, state)
 	if err != nil {
 		s.Detail = "Protected credential unavailable. Never replace a credential for an existing identity."

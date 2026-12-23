@@ -291,3 +291,57 @@ func TestR2PairingStatusNeverInfersBackupReadiness(t *testing.T) {
 		}
 	}
 }
+
+func TestPairingBusyDoesNotOfferSetup(t *testing.T) {
+	state := t.TempDir()
+	if err := os.Chmod(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir, lock, err := nodeState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	defer lock.Close()
+	c := newPairingController(func(k string) string {
+		if k == cfgPairState {
+			return state
+		}
+		if k == cfgPairCredential {
+			return filepath.Join(t.TempDir(), "key")
+		}
+		return ""
+	}, nil)
+	s := c.inspect(context.Background())
+	if !s.Busy || s.Fresh || s.Available || s.HeartbeatReady || s.Enrolled {
+		t.Fatalf("invalid busy status: %+v", s)
+	}
+	view := nativePairingPage(s, "", false)
+	for _, section := range view.Sections {
+		if section.Status == "Setup required" || section.Form != nil {
+			t.Fatalf("busy operation offered setup: %+v", section)
+		}
+	}
+	var html bytes.Buffer
+	if err := pairingPage.Execute(&html, struct {
+		Status pairingStatus
+		Notice string
+		Auto   bool
+	}{s, "", false}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(html.String(), "Setup required") || strings.Contains(html.String(), "Pair device") {
+		t.Fatal("busy operation offered setup in HTML")
+	}
+}
+
+func TestPreparedBaselineStatusDoesNotClaimReceipt(t *testing.T) {
+	s := pairingStatus{Busy: true, Baseline: localBaselineStatus{Status: "Backup in progress", TotalChunks: 154, VerifiedChunks: 31, ProgressKnown: true, CipherBytes: 154 << 20}}
+	section := r2PairingSection(s)
+	if section.Status != "Backup in progress" || section.Form != nil {
+		t.Fatal(section)
+	}
+	if !strings.Contains(section.Details[2].Value, "31/154") {
+		t.Fatal(section)
+	}
+}

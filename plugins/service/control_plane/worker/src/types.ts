@@ -144,7 +144,7 @@ export interface WorkerEnv {
   REVOCATION_FANOUT_ENABLED?: string
   SYNC_AUTHORITY_STATUS_MODE?:string
   SYNC_AUTHORITY_GRAPH_ID?:string
-  SYNC_AUTHORITY_STATUS?:{readiness():Promise<unknown>}
+  SYNC_AUTHORITY_STATUS?:{readiness():Promise<unknown>;backupProgress?():Promise<unknown>}
   GATE_OWNER_POLICY_STEPUP_ENABLED?:string
   GATE_BACKUP_SETUP_PROPOSALS?:string
   BASELINE_POLICY_DELIVERY?:{read(intent:unknown,credential:unknown):Promise<unknown>}

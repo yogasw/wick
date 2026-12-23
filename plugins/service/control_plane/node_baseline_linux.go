@@ -529,12 +529,17 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 			return errBaselinePolicy
 		}
 		deliveryStage := "local ciphertext verification"
+		started := time.Now().Unix()
+		j.publishProgress(baselineTransferProgress{ManifestSHA256: prepared.ManifestSHA256, StartedAt: started, UpdatedAt: started})
+		reportProgress := func(n int) {
+			j.publishProgress(baselineTransferProgress{ManifestSHA256: prepared.ManifestSHA256, Verified: n, StartedAt: started, UpdatedAt: time.Now().Unix()})
+		}
 		receipt, err := snapshotstream.SendChunkedBaseline(ctx, p.Capture.SpoolPath, intent, func(ctx context.Context, i snapshotstream.BaselineIntent) error {
 			if i != intent {
 				return errBaselineJournal
 			}
 			return current(ctx)
-		}, boundBaselineTransport{prepared: prepared, delegate: transport, progress: out, stage: &deliveryStage}, authority, time.Now)
+		}, boundBaselineTransport{prepared: prepared, delegate: transport, progress: out, stage: &deliveryStage, report: reportProgress}, authority, time.Now)
 		if err != nil {
 			return fmt.Errorf("full baseline delivery unacknowledged at %s; exact ciphertext retained for authorized retry", deliveryStage)
 		}
@@ -624,6 +629,7 @@ type boundBaselineTransport struct {
 	delegate snapshotstream.ChunkTransport
 	progress io.Writer
 	stage    *string
+	report   func(int)
 }
 
 // Only fixed stage labels and chunk counts are exposed. Progress output is
@@ -661,6 +667,9 @@ func (t boundBaselineTransport) Ensure(ctx context.Context, m snapshotstream.Chu
 	t.mark(fmt.Sprintf("chunk %d/%d", i+1, len(m.ChunkSHA256s)))
 	if err := t.delegate.Ensure(ctx, m, d, i, body); err != nil {
 		return err
+	}
+	if t.report != nil {
+		t.report(i + 1)
 	}
 	if t.progress != nil {
 		_, _ = fmt.Fprintf(t.progress, "R2 chunks verified: %d/%d (receipt pending)\n", i+1, len(m.ChunkSHA256s))

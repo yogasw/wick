@@ -1,6 +1,7 @@
 // Private coordinator state machine. The only caller is trusted Worker RPC;
 // authentication, policy administration, storage evidence and signing are
 // separate capabilities. No public routes or fallback to v3 receipts.
+import type {BackupProgress} from "./backup-progress.ts";
 import {CHUNK_BYTES,CHUNK_AGGREGATE_LIMIT,CHUNK_MANIFEST_LIMIT} from "./bounded-chunk.ts";
 import {STREAM_FORMAT} from "./stream-multipart.ts";
 import type {Store} from "../worker/src/types.ts";
@@ -20,7 +21,7 @@ type Phase="stage"|"promote"|"verify";
 type LeasePhase=Phase|"read";
 type Lease={digest:string,index:number,phase:LeasePhase,expires:number};
 type EnvelopeQuery=Omit<EnvelopeScope,"recoveryFingerprint"|"envelopeSHA256">;
-type Row={manifest:Manifest,epoch:number,envelope:EnvelopeScope,progress:number[],receipt?:Receipt};
+type Row={manifest:Manifest,epoch:number,envelope:EnvelopeScope,progress:number[],receipt?:Receipt,startedAt?:number,updatedAt?:number};
 type Rule={policy:Policy,epoch:number,enabled:boolean};
 type Receipt={claims:(string|number)[],signature:string};
 const key=(p:Policy)=>JSON.stringify([p.workspace,p.dataset,p.sender,p.receiver]);
@@ -147,7 +148,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       const pending=tx.get<{digest:string,epoch:number}>(pendingKey(m));
       if(pending?.epoch===r.epoch&&pending.digest!==digest)throw deny();
       tx.put(pendingKey(m),{digest,epoch:r.epoch});
-      tx.put(manifestKey(digest),{manifest:m,epoch:r.epoch,envelope,progress:m.chunkSHA256s.map(()=>0)});
+      tx.put(manifestKey(digest),{manifest:m,epoch:r.epoch,envelope,progress:m.chunkSHA256s.map(()=>0),startedAt:now(),updatedAt:now()});
       return {manifestSHA256:digest};
     });
   }
@@ -224,6 +225,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
         if(!sameEnvelope(current.envelope,r.envelope))throw deny();
         if(current.receipt||(tx.get<number>(headKey(current.manifest))??0)!==current.manifest.generation-1)throw deny();
         current.progress[index]=Math.max(current.progress[index],rank);
+        current.updatedAt=now();
         tx.put(manifestKey(digest),current);return {manifestSHA256:digest,index,phase,completed:true};
       });
     }finally{store.remove("chunk:lease:"+lease);}
@@ -254,7 +256,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       if(!sameEnvelope(current.envelope,r.envelope))throw deny();
       if(current.receipt){if(Number(current.receipt.claims[15])<=Math.floor(now()/1000))throw deny();return current.receipt;}
       if(current.progress.some(x=>x!==3)||(tx.get<number>(headKey(m))??0)!==m.generation-1)throw deny();
-      const receipt={claims,signature};current.receipt=receipt;tx.put(manifestKey(digest),current);tx.put(headKey(m),m.generation);
+      const receipt={claims,signature};current.receipt=receipt;current.updatedAt=now();tx.put(manifestKey(digest),current);tx.put(headKey(m),m.generation);
       // Mark only an authenticated new commit made in this approved graph.
       // Do not retrofit historical, synthetic, or foreign-graph receipts.
       if(graphId&&/^[0-9a-f]{64}$/u.test(graphId))tx.put(verifiedHeadKey(m),{digest,graphId});
@@ -381,6 +383,36 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     }
     return false;
   }
-  return {setRule,initialApproved,begin,status,operation,authorizeLease,commit,receipt,renewReceipt,readChunk,verifyPolicy,eligible,hasVerifiedBaseline};
+  // Owner-only, read-only inspection through the named authority status
+  // binding. Progress is durable protocol evidence, not bucket inventory.
+  // Existing rows without timestamps remain readable after a rolling update.
+  function backupProgress(workspace:string):BackupProgress[] {
+    if(!graphId||!id.test(workspace))return [];
+    return store.atomic(tx=>{
+      const results:BackupProgress[]=[];
+      const seen=new Set<string>();
+      for(const prefix of ["chunk:pending:","chunk:verified-head:"]){
+        for(const [k,ref] of tx.list<{digest:string}>(prefix,16)){
+          if(results.length>=16||!hash.test(ref?.digest)||seen.has(ref.digest))continue;
+          try {
+            const r=row(ref.digest),m=r.manifest;
+            if(m.workspace!==workspace||m.graphId!==graphId||m.dataset!=="all"||m.sender!==m.receiver||
+            (prefix==="chunk:pending:"?k!==pendingKey(m):k!==verifiedHeadKey(m)))continue;
+            requireRule(tx,m,r.epoch);
+            if(r.receipt)requireCommitted(tx,r,ref.digest,false);
+            else if(prefix!=="chunk:pending:"||(tx.get<number>(headKey(m))??0)!==m.generation-1)continue;
+            const stagedChunks=r.progress.filter(x=>x>=1).length;
+            const promotedChunks=r.progress.filter(x=>x>=2).length;
+            const verifiedChunks=r.progress.filter(x=>x===3).length;
+            const verifiedBytes=r.progress.reduce((sum,x,i)=>sum+(x===3?Math.min(CHUNK_BYTES,m.cipherBytes-i*CHUNK_BYTES):0),0);
+            results.push({nodeId:m.sender,generation:m.generation,totalChunks:m.chunkSHA256s.length,stagedChunks,promotedChunks,verifiedChunks,cipherBytes:m.cipherBytes,verifiedBytes,startedAt:r.startedAt??null,updatedAt:r.updatedAt??null,receiptCommitted:!!r.receipt});
+            seen.add(ref.digest);
+          }catch{/* Invalid/stale/fenced evidence never becomes progress. */}
+        }
+      }
+      return results;
+    });
+  }
+  return {setRule,initialApproved,begin,status,operation,authorizeLease,commit,receipt,renewReceipt,readChunk,verifyPolicy,eligible,hasVerifiedBaseline,backupProgress};
 }
 

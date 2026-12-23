@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"io"
 	"mime"
@@ -81,6 +82,17 @@ type pairingStatus struct {
 	State, Credential, Origin, Workspace, Fingerprint, NodeID, Detail string
 	Fresh, Prepared, Enrolled, Available, Provision, HeartbeatReady   bool
 	LastHeartbeat, Version                                            string
+	Busy                                                              bool
+	Baseline                                                          localBaselineStatus
+}
+
+// Local observations are advisory; only an independently verified remote
+// receipt may indicate an acknowledged backup. Never authorize from this view.
+type localBaselineStatus struct {
+	Status, Description, Updated, Estimate string
+	TotalChunks, VerifiedChunks            int
+	CipherBytes                            int64
+	ProgressKnown                          bool
 }
 
 type pairingController struct {
@@ -160,7 +172,7 @@ var pairingPage = template.Must(template.New("pairing").Funcs(template.FuncMap{"
 </style></head><body><main>
 <a href="/admin/advanced">← Advanced</a><h1>Wick Control Plane</h1><p class="muted">Connect this Wick installation to a trusted Gate. Pairing only registers this device and verifies its heartbeat; it does not send your application data.</p>
 {{if .Notice}}<p class="alert" role="status">{{.Notice}}</p>{{end}}
-<div class="stack"><section><h2>Device identity</h2><span class="badge">{{if .Status.Enrolled}}Enrollment stored{{else if .Status.Prepared}}Ready to pair{{else if .Status.Fresh}}Not prepared{{else}}Setup required{{end}}</span>
+<div class="stack"><section><h2>Device identity</h2><span class="badge">{{if .Status.Busy}}Protected operation in progress{{else if .Status.Enrolled}}Enrollment stored{{else if .Status.Prepared}}Ready to pair{{else if .Status.Fresh}}Not prepared{{else}}Setup required{{end}}</span>
 <p>{{.Status.Detail}}</p>
 {{if .Status.Prepared}}<dl><dt>Gate device origin</dt><dd>{{.Status.Origin}}</dd><dt>Workspace</dt><dd>{{.Status.Workspace}}</dd><dt>Fingerprint</dt><dd><code>{{.Status.Fingerprint}}</code></dd>{{if .Status.Enrolled}}<dt>Device ID</dt><dd><code>{{.Status.NodeID}}</code></dd>{{end}}</dl>{{end}}
 {{if or .Status.Fresh (and .Status.Prepared .Status.Available (not .Status.Enrolled))}}<form method="post" action="/x/control_plane/pairing/connect" autocomplete="off">
@@ -363,6 +375,8 @@ func nativePairingPage(s pairingStatus, notice string, auto bool) wickplugin.Adm
 	}
 	identity := wickplugin.AdminPageSection{Title: "Device identity", Description: s.Detail, Status: "Setup required"}
 	switch {
+	case s.Busy:
+		identity.Status = "Protected operation in progress"
 	case s.Enrolled:
 		identity.Status = "Enrollment stored"
 	case s.Prepared:
@@ -430,6 +444,28 @@ func nativePairingPage(s pairingStatus, notice string, auto bool) wickplugin.Adm
 // heartbeat. The default native runtime still lacks production provisioning;
 // switch these facts only when verified runtime bindings/status are available.
 func r2PairingSection(s pairingStatus) wickplugin.AdminPageSection {
+	if b := s.Baseline; b.Status != "" {
+		details := []wickplugin.AdminPageDetail{{Label: "Encrypted backup", Value: b.Status}}
+		if b.TotalChunks > 0 {
+			details = append(details, wickplugin.AdminPageDetail{Label: "Prepared ciphertext", Value: fmt.Sprintf("%.1f MiB · %d chunks", float64(b.CipherBytes)/(1<<20), b.TotalChunks)})
+			if b.ProgressKnown {
+				details = append(details, wickplugin.AdminPageDetail{Label: "Verified chunks", Value: fmt.Sprintf("%d/%d (%.1f%%)", b.VerifiedChunks, b.TotalChunks, 100*float64(b.VerifiedChunks)/float64(b.TotalChunks))})
+			} else {
+				details = append(details, wickplugin.AdminPageDetail{Label: "Verified chunks", Value: "Not reported locally; see Gate progress"})
+			}
+		}
+		if b.Updated != "" {
+			details = append(details, wickplugin.AdminPageDetail{Label: "Last progress", Value: b.Updated})
+		}
+		if b.Estimate != "" {
+			details = append(details, wickplugin.AdminPageDetail{Label: "Estimated remaining", Value: b.Estimate})
+		}
+		details = append(details, wickplugin.AdminPageDetail{Label: "Incremental sync", Value: "Native change capture not active"})
+		return wickplugin.AdminPageSection{Title: "R2 sync", Status: b.Status, Description: b.Description, Details: details, Note: "A verified initial backup is separate from incremental sync and restore verification. Refresh this page to check progress."}
+	}
+	if s.Busy {
+		return wickplugin.AdminPageSection{Title: "R2 sync", Status: "Protected operation in progress", Description: "Another operation holds the device lock; backup readiness cannot be checked yet. No setup or reset is needed.", Note: "Refresh after the protected operation completes."}
+	}
 	description := "Pair this device with Gate and verify its heartbeat first."
 	if s.Enrolled {
 		description = "Enrollment is stored. Verify the Gate heartbeat before configuring backup."

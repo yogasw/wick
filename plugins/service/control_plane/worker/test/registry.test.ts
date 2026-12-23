@@ -523,3 +523,17 @@ test('owner authority status allows exact production graph evidence, never raw p
   const noMode=await testFixture({SYNC_AUTHORITY_GRAPH_ID:graphId,SYNC_AUTHORITY_STATUS:{async readiness(){throw Error("must not call")}}})
   assert.equal((await (await noMode.owner('/v1/nodes')).json()).infrastructure.authorityIntegration,"not_verified")
 })
+
+test('backup progress is owner-only, validates graph and filters non-enrolled devices', async()=>{
+ const graphId="a".repeat(64),row={nodeId:"unknown",generation:1,totalChunks:2,stagedChunks:2,promotedChunks:1,verifiedChunks:1,cipherBytes:1048577,verifiedBytes:1048576,startedAt:1000,updatedAt:2000,receiptCommitted:false};
+ let reads=0,value:any={version:1,workspaceId:defaultEnv.WORKSPACE_ID,graphId,mode:"production",rows:[row]};
+ const f=await testFixture({SYNC_AUTHORITY_STATUS_MODE:"production",SYNC_AUTHORITY_GRAPH_ID:graphId,SYNC_AUTHORITY_STATUS:{async readiness(){return null},async backupProgress(){reads++;return value}}});
+ assert.equal((await f.call('/v1/storage/progress')).status,401);
+ assert.equal((await f.owner('/v1/storage/progress?scope=foreign')).status,400);
+ assert.equal(reads,0);
+ let body=await (await f.owner('/v1/storage/progress')).json();
+ assert.equal(body.status,"configured");assert.deepEqual(body.rows,[]);
+ for(const invalid of [{...value,graphId:"b".repeat(64)},{...value,rows:[{...row,verifiedChunks:3}]},{...value,rows:[{...row,privateObjectKey:"secret"}]}]){
+  value=invalid;assert.deepEqual(await (await f.owner('/v1/storage/progress')).json(),{status:"unavailable"});
+ }
+});

@@ -45,6 +45,11 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
     return {version:1,workspaceId:this.env.WORKSPACE_ID,graphId,mode:"production",
       status:await this.progress.hasVerifiedBaseline(this.env.WORKSPACE_ID)?"verified":"linked"};
   }
+  backupProgress(){
+    const graphId=productionGraphId(this.env.SYNC_AUTHORITY_STATUS_MODE,this.env.SYNC_AUTHORITY_GRAPH_ID);
+    if(!graphId)throw Error("sync_authority_status_unavailable");
+    return {version:1,workspaceId:this.env.WORKSPACE_ID,graphId,mode:"production",rows:this.progress.backupProgress(this.env.WORKSPACE_ID)};
+  }
   setRule(p:any,enabled:boolean,expectedEpoch:number){if(p?.workspace!==this.env.WORKSPACE_ID)throw Error("chunk_scope_invalid");return this.progress.setRule(p,enabled,expectedEpoch);}
   initialApproved(p:any){return p?.workspace===this.env.WORKSPACE_ID&&this.progress.initialApproved(p);}
   begin(...args:Parameters<typeof this.progress.begin>){return this.progress.begin(...args);}
@@ -98,6 +103,7 @@ export class ChunkReadLeaseVerifier extends WorkerEntrypoint<Env>{
  // object names, manifest data, caller scope or grant methods.
 export class ChunkAuthorityStatus extends WorkerEntrypoint<Env>{
   readiness(){return registry(this.env).readiness();}
+  backupProgress(){return registry(this.env).backupProgress();}
 }
 
 
