@@ -1,0 +1,11 @@
+// Integrate this named export into the *original* legacy worker, preserving
+// its existing GatePasskeys DO class, migration and namespace. No routes,
+// raw credential access or alternate counter.
+import {WorkerEntrypoint} from "cloudflare:workers";
+import {createLegacyGatePasskeyPolicy} from "./legacy-gate-passkey-policy.ts";
+import type {LegacyGateOwnerEnv} from "./legacy-gate-passkey-policy.ts";
+interface Env extends LegacyGateOwnerEnv { PASSKEY_STORE?:DurableObjectNamespace }
+export class LegacyGatePasskeyPolicyVerifier extends WorkerEntrypoint<Env>{
+  begin(...args:Parameters<ReturnType<typeof createLegacyGatePasskeyPolicy>["begin"]>){return createLegacyGatePasskeyPolicy(this.env).begin(...args);}
+  finish(...args:Parameters<ReturnType<typeof createLegacyGatePasskeyPolicy>["finish"]>){return createLegacyGatePasskeyPolicy(this.env).finish(...args);}
+}

@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {createHash,verify,createPublicKey} from "node:crypto";
+import {signChunkClaims} from "./chunk-receipt-signer.ts";
+import {DatabaseSync} from "node:sqlite";
+import {createChunkProgress,parseManifest,productionGraphId} from "./chunk-progress.ts";
+import {CHUNK_BYTES,CHUNK_AGGREGATE_LIMIT,CHUNK_MANIFEST_LIMIT} from "./bounded-chunk.ts";
+import {STREAM_FORMAT,PROVIDER_STAGE_HARD_LIMIT} from "./stream-multipart.ts";
+const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
+const p={workspace:"lab",sender:"s",receiver:"r",dataset:"db",keyId:"key",keyEpoch:1};
+const m={format:STREAM_FORMAT,...p,snapshotId:"snap",generation:1,plainBytes:1048576,cipherBytes:1048577,cipherSHA256:"a".repeat(64),chunkSHA256s:["b".repeat(64),"c".repeat(64)]};
+// Explicit canonical field order agreed with native sender.
+const raw=JSON.stringify({format:m.format,workspace:m.workspace,sender:m.sender,receiver:m.receiver,dataset:m.dataset,snapshotId:m.snapshotId,keyId:m.keyId,keyEpoch:m.keyEpoch,generation:m.generation,plainBytes:m.plainBytes,cipherBytes:m.cipherBytes,cipherSHA256:m.cipherSHA256,chunkSHA256s:m.chunkSHA256s,graphId:"1".repeat(64),policyEpoch:1});
+const digest=hash(raw);
+test("private authority fences exact digest, requires all per-index evidence, CAS and durable retry",async()=>{
+ const db=new DatabaseSync(":memory:");db.exec("CREATE TABLE state(k TEXT PRIMARY KEY,v TEXT)");
+ const store:any={atomic(fn){db.exec("BEGIN IMMEDIATE");try{const result=fn(store);db.exec("COMMIT");return result;}catch(e){db.exec("ROLLBACK");throw e;}},
+ get(k){const r=db.prepare("SELECT v FROM state WHERE k=?").get(k);return r?JSON.parse(r.v):undefined;},
+ put(k,v){db.prepare("INSERT INTO state VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k,JSON.stringify(v));},
+ remove(k){db.prepare("DELETE FROM state WHERE k=?").run(k)},
+ list(prefix,limit){return db.prepare("SELECT k,v FROM state WHERE k LIKE ? LIMIT ?").all(prefix+"%",limit).map(r=>[r.k,JSON.parse(r.v)])}};
+ let active=true,signs=0,verified=0,wrongEvidence=false,millis=1000000,reads=0,envelopeReady=false,envelopeDigest="d".repeat(64),recoveryFingerprint="e".repeat(64);
+ const keys=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
+ const publicKey=createPublicKey({key:await crypto.subtle.exportKey("jwk",keys.publicKey),format:"jwk"});
+ const graph="1".repeat(64);
+ let authority:any;
+ authority=createChunkProgress({store,productionGraphId:productionGraphId("production",graph),authenticate:async(w,s,intent,credential)=>credential===intent&&w==="lab"&&["s","r"].includes(s),
+ resolveEnvelope:async(scope)=>envelopeReady?{...scope,recoveryFingerprint,envelopeSHA256:envelopeDigest}:null,
+ live:async()=>active,transfer:async(phase,entry,lease)=>{await authority.authorizeLease(lease,entry,phase);if(phase==="verify")verified++;return {scope:wrongEvidence?{...entry,index:99}:entry,verified:phase==="verify"}},
+ read:async(entry,lease)=>{await authority.authorizeLease(lease,entry,"read");reads++;return new Uint8Array(entry.index===0?CHUNK_BYTES:1);},
+ sign:async(claims)=>{signs++;return signChunkClaims(claims,keys.privateKey,Math.floor(millis/1000))},now:()=>millis});
+ const probe=(mode:"backup"|"restore",generation=1)=>({action:"verify_policy",workspace:"lab",actor_node:mode==="backup"?"s":"r",dataset:"db",sender:"s",receiver:"r",keyId:"key",keyEpoch:1,generation,recoveryFingerprint:"e".repeat(64),envelopeSHA256:"d".repeat(64),mode,graphId:graph,policyEpoch:1});
+ const check=(v:any)=>authority.verifyPolicy(v,JSON.stringify(v));
+ const proof=(action:string,index?:number,actor="s",manifestSHA256=digest)=>JSON.stringify({action,workspace:"lab",actor_node:actor,manifestSHA256,...(index===undefined?{}:{index,chunkSHA256:m.chunkSHA256s[index]})});
+ await assert.rejects(authority.begin(raw,digest,proof("begin")));
+ authority.setRule(p,true,0);
+ await assert.rejects(check(probe("backup")));
+ await assert.rejects(authority.receipt(raw,digest,proof("receipt")));
+ await assert.rejects(authority.begin(raw,digest,proof("begin")));
+ envelopeReady=true;
+ const pre=await check(probe("backup"));
+ assert.equal(pre.current,true);assert.equal(pre.headGeneration,0);assert.equal(pre.policyEpoch,1);assert.equal(pre.graphId,graph);
+ await assert.rejects(check(probe("restore")));
+ await assert.rejects(check({...probe("backup"),graphId:"2".repeat(64)}));
+ await assert.rejects(check({...probe("backup"),actor_node:"r"}));
+ await assert.rejects(check({...probe("backup"),policyEpoch:2}));
+ await assert.rejects(check({...probe("backup"),policyEpoch:0}));
+ await assert.rejects(check({...probe("backup"),envelopeSHA256:"f".repeat(64)}));
+ await assert.rejects(check({...probe("backup"),recoveryFingerprint:"f".repeat(64)}));
+ await assert.rejects(check(probe("backup",2)));
+ await assert.rejects(authority.verifyPolicy(probe("backup"),"wrong-proof"));
+ const {graphId: _g,policyEpoch: _e,...legacy}=JSON.parse(raw); const legacyRaw=JSON.stringify(legacy);
+ await assert.rejects(authority.begin(legacyRaw,hash(legacyRaw),proof("begin",undefined,"s",hash(legacyRaw))));
+ assert.equal(await authority.receipt(raw,digest,proof("receipt")),null);
+ await authority.begin(raw,digest,proof("begin"));
+ assert.equal(await authority.hasVerifiedBaseline("lab"),false);
+ envelopeDigest="f".repeat(64);await assert.rejects(authority.begin(raw,digest,proof("begin")));
+ await assert.rejects(authority.operation("stage",digest,0,m.chunkSHA256s[0],proof("stage",0)));
+ envelopeDigest="d".repeat(64);recoveryFingerprint="c".repeat(64);
+ await assert.rejects(authority.status(digest,0,m.chunkSHA256s[0],proof("status",0)));
+ recoveryFingerprint="e".repeat(64);
+ await assert.rejects(authority.status(digest,0,m.chunkSHA256s[0],"invalid-proof"));
+ const other=raw.replace('"snapshotId":"snap"','"snapshotId":"other"');
+ await assert.rejects(authority.begin(other,hash(other),JSON.stringify({action:"begin",workspace:"lab",actor_node:"s",manifestSHA256:hash(other)})));
+ wrongEvidence=true;
+ await assert.rejects(authority.operation("stage",digest,0,m.chunkSHA256s[0],proof("stage",0)));
+ wrongEvidence=false;
+ assert.deepEqual(await authority.status(digest,0,m.chunkSHA256s[0],proof("status",0)),{phase:0});
+ await assert.rejects(authority.operation("verify",digest,0,m.chunkSHA256s[0],proof("verify",0)));
+ await assert.rejects(authority.commit(digest,proof("commit")));
+ await assert.rejects(authority.renewReceipt(raw,digest,proof("renew_receipt",undefined,"r")));
+ await assert.rejects(authority.readChunk(digest,0,m.chunkSHA256s[0],proof("read_chunk",0,"r")));
+ for(const i of [0,1])for(const phase of ["stage","promote","verify"])await authority.operation(phase,digest,i,m.chunkSHA256s[i],proof(phase,i));
+ assert.equal(verified,2);
+ envelopeReady=false;await assert.rejects(authority.commit(digest,proof("commit")));envelopeReady=true;
+ const receipt=await authority.commit(digest,proof("commit"));
+ assert.equal(await authority.hasVerifiedBaseline("lab"),true);
+ assert.equal((await check(probe("restore"))).headGeneration,1);
+ assert.equal((await check(probe("backup",2))).headGeneration,1);
+ assert.equal(await authority.hasVerifiedBaseline("wrong"),false);
+ const head=store.list("chunk:verified-head:",16)[0];
+ store.put(head[0],{...head[1],graphId:"2".repeat(64)});
+ await assert.rejects(check(probe("restore")));await assert.rejects(check(probe("backup",2)));
+ assert.equal(await authority.hasVerifiedBaseline("lab"),false);
+ store.put(head[0],head[1]);
+ assert.deepEqual(await authority.receipt(raw,digest,proof("receipt")),receipt);
+ assert.deepEqual(await authority.commit(digest,proof("commit")),receipt);
+ assert.equal(signs,1);
+ assert.equal(verify("sha256",Buffer.from("wick/snapshot-chunk-receipt/v1\0"+JSON.stringify(receipt.claims)),publicKey,Buffer.from(receipt.signature,"base64")),true);
+ await assert.rejects(authority.renewReceipt(raw,digest,proof("renew_receipt")));
+ await assert.rejects(authority.readChunk(digest,0,m.chunkSHA256s[0],proof("read_chunk",0)));
+ assert.deepEqual(await authority.renewReceipt(raw,digest,proof("renew_receipt",undefined,"r")),receipt);
+ assert.equal((await authority.readChunk(digest,1,m.chunkSHA256s[1],proof("read_chunk",1,"r"))).length,1);
+ assert.equal(reads,1);
+ envelopeReady=false;
+ await assert.rejects(check(probe("restore")));
+ assert.equal(await authority.hasVerifiedBaseline("lab"),false);
+ await assert.rejects(authority.readChunk(digest,0,m.chunkSHA256s[0],proof("read_chunk",0,"r")));
+ await assert.rejects(authority.renewReceipt(raw,digest,proof("renew_receipt",undefined,"r")));
+ await assert.rejects(authority.receipt(raw,digest,proof("receipt")));
+ envelopeReady=true;
+ await assert.rejects(authority.readChunk(digest,0,m.chunkSHA256s[1],proof("read_chunk",0,"r")));
+ millis=1900000;
+ await assert.rejects(authority.readChunk(digest,0,m.chunkSHA256s[0],proof("read_chunk",0,"r")));
+ const renewed=await authority.renewReceipt(raw,digest,proof("renew_receipt",undefined,"r"));
+ assert.deepEqual(renewed.claims.slice(0,14),receipt.claims.slice(0,14));
+ assert.equal(renewed.claims[14],1900);assert.equal(renewed.claims[15],2800);
+ assert.equal(signs,2);
+ assert.deepEqual(await authority.renewReceipt(raw,digest,proof("renew_receipt",undefined,"r")),renewed);
+ assert.equal(signs,2);
+ assert.equal((await authority.readChunk(digest,0,m.chunkSHA256s[0],proof("read_chunk",0,"r"))).length,CHUNK_BYTES);
+ // A later generation commits; recipient cannot renew or read older one.
+ const next=JSON.stringify({...JSON.parse(raw),snapshotId:"next",generation:2}),nextDigest=hash(next);
+ await authority.begin(next,nextDigest,proof("begin",undefined,"s",nextDigest));
+ for(const i of [0,1])for(const phase of ["stage","promote","verify"])await authority.operation(phase,nextDigest,i,m.chunkSHA256s[i],proof(phase,i,"s",nextDigest));
+ await authority.commit(nextDigest,proof("commit",undefined,"s",nextDigest));
+ await assert.rejects(check(probe("restore")));
+ assert.equal((await check(probe("restore",2))).headGeneration,2);
+ await assert.rejects(authority.renewReceipt(raw,digest,proof("renew_receipt",undefined,"r")));
+ await assert.rejects(authority.readChunk(digest,0,m.chunkSHA256s[0],proof("read_chunk",0,"r")));
+ active=false;await assert.rejects(check(probe("restore",2)));assert.equal(await authority.hasVerifiedBaseline("lab"),false);await assert.rejects(authority.receipt(raw,digest,proof("receipt")));await assert.rejects(authority.renewReceipt(next,nextDigest,proof("renew_receipt",undefined,"r",nextDigest)));active=true;
+ authority.setRule(p,false,1);assert.equal(await authority.hasVerifiedBaseline("lab"),false);authority.setRule(p,true,2);assert.equal(await authority.hasVerifiedBaseline("lab"),false);await assert.rejects(check(probe("backup",3)));
+ const stale=JSON.stringify({...JSON.parse(raw),snapshotId:"stale-epoch",generation:3});
+ await assert.rejects(authority.begin(stale,hash(stale),proof("begin",undefined,"s",hash(stale))));await assert.rejects(authority.receipt(raw,digest,proof("receipt")));
+ db.close();
+});
+
+test("maximum bounded chunk manifest fits 40 KiB; 513 chunks and over-limit bodies denied",async()=>{
+  assert.equal(PROVIDER_STAGE_HARD_LIMIT,192*CHUNK_BYTES);
+  const manifest={...JSON.parse(raw),plainBytes:CHUNK_AGGREGATE_LIMIT-CHUNK_BYTES,cipherBytes:CHUNK_AGGREGATE_LIMIT,chunkSHA256s:Array(512).fill("a".repeat(64))};
+  const canonical=JSON.stringify(manifest);
+  assert.ok(Buffer.byteLength(canonical)<CHUNK_MANIFEST_LIMIT);
+  assert.equal(parseManifest(canonical).chunkSHA256s.length,512);
+  assert.throws(()=>parseManifest(JSON.stringify({...manifest,cipherBytes:CHUNK_AGGREGATE_LIMIT+1,chunkSHA256s:Array(513).fill("a".repeat(64))})));
+  assert.throws(()=>parseManifest(" ".repeat(CHUNK_MANIFEST_LIMIT+1)));
+});
+
+test("readiness graph is explicitly approved production only",()=>{
+ assert.equal(productionGraphId(undefined,"1".repeat(64)),null);
+ assert.equal(productionGraphId("development","1".repeat(64)),null);
+ assert.equal(productionGraphId("production","fixture"),null);
+ assert.equal(productionGraphId("production","1".repeat(64)),"1".repeat(64));
+});
+

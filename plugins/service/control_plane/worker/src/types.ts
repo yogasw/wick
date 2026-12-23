@@ -1,3 +1,5 @@
+import type {KeyEnvelopePublisherRPC,KeyEnvelopeRecipientRPC} from "../../sync/key-envelope-private-http.ts"
+import type {ChunkCoordinatorRPC,ChunkRecipientRPC} from "../../sync/chunk-private-http.ts"
 // Shared types for the management Worker. Request bodies stay `unknown`
 // until the handler validates them; these describe trusted stored state.
 
@@ -127,12 +129,24 @@ export interface WorkerEnv {
   NODE_REQUEST_AUTH?: string
   ENROLLED_SYNC_DEVICE_PROOF?: string
   ENROLLED_SYNC_STAGING?: string
+  ENROLLED_SYNC_CHUNK_IDENTITY?: string
   GATE_DELTA_SYNC_REQUESTS?: string
   GATE_MACHINE_INGRESS_ENABLED?: string
   GATE_WORKER_NAME?: string
   GATE_MACHINE_ORIGIN?: string
   GATE_MACHINE_RATE_LIMITER?: RateLimiter
+  GATE_CHUNK_INGRESS_ENABLED?: string
+  CHUNK_COORDINATOR?: ChunkCoordinatorRPC
+  CHUNK_RECIPIENT_COORDINATOR?: ChunkRecipientRPC
+  GATE_KEY_ENVELOPE_INGRESS_ENABLED?: string
+  KEY_ENVELOPE_PUBLISHER?: KeyEnvelopePublisherRPC
+  KEY_ENVELOPE_RECIPIENT?: KeyEnvelopeRecipientRPC
   REVOCATION_FANOUT_ENABLED?: string
+  SYNC_AUTHORITY_STATUS_MODE?:string
+  SYNC_AUTHORITY_GRAPH_ID?:string
+  SYNC_AUTHORITY_STATUS?:{readiness():Promise<unknown>}
+  GATE_OWNER_POLICY_STEPUP_ENABLED?:string
+  OWNER_POLICY_STEPUP?:{begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>}
   STORAGE_METADATA?: {usage(): Promise<unknown>; temporaryUsage?(): Promise<unknown>}
   SNAPSHOT_REVOKER?: SnapshotRevoker
   KMS_REVOKER?: KmsRevoker
@@ -140,3 +154,4 @@ export interface WorkerEnv {
 }
 
 export type JsonObject = Record<string, unknown>
+

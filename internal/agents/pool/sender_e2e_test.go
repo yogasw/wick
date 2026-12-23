@@ -164,3 +164,31 @@ func TestSendSystemTurnCarriesNoSender(t *testing.T) {
 		t.Errorf("system turn text was rewritten: %q", sys.Text)
 	}
 }
+
+// A delegation result is sent as a "user" turn on the ctx of the call that
+// delegated, so that ctx still names the person who asked. Stamping it made
+// the leader read the result as that person's new message.
+func TestSendSubAgentResultCarriesNoSender(t *testing.T) {
+	sp := scriptedOK()
+	p, layout := newPool(t, 2, sp)
+	setupSession(t, layout, "S1")
+
+	p.cfg.SenderFrom = func(context.Context) *store.Sender {
+		return &store.Sender{ID: "U01TEST", Name: "Person A", Channel: "slack"}
+	}
+
+	if err := p.Send(context.Background(), "S1", "default", SourceSubAgent, "user", "@worker finished (done)\n\nok"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return p.Active() == 0 }, 2*time.Second)
+
+	sp.mu.Lock()
+	last := sp.Last
+	sp.mu.Unlock()
+	if strings.Contains(last.recordedStdin(), "[from:") {
+		t.Errorf("sub-agent result got a sender line, stdin: %s", last.recordedStdin())
+	}
+	if got := firstUserTurn(t, layout.SessionDir("S1")); got.Sender != nil {
+		t.Errorf("sub-agent result stored with sender %+v", *got.Sender)
+	}
+}

@@ -2,9 +2,11 @@ package postgres
 
 import (
 	"context"
+	"github.com/yogasw/wick/pkg/sqlitelifecycle"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/yogasw/wick/internal/entity"
 
@@ -119,6 +121,16 @@ func dsnKey(db *gorm.DB) string {
 }
 
 func migrate(db *gorm.DB) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	lease, err := sqlitelifecycle.AcquireGORMMigrationIfProvisioned(ctx, db)
+	cancel()
+	if err != nil {
+		log.Fatal().Msg("SQLite migration lifecycle unavailable")
+	}
+	if lease != nil {
+		defer lease.Close()
+	}
+
 	// Run the DDL on a connection of its own and hand it back closed, so
 	// no pooled connection outlives the schema it was planned against.
 	// SetMaxIdleConns(0) would only evict connections that are idle at

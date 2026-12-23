@@ -1,0 +1,103 @@
+// Local integration candidate. Named private RPC capabilities only.
+import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
+import {SQLiteStore} from "../worker/src/store.ts";
+import {createChunkProgress,productionGraphId} from "./chunk-progress.ts";
+import type {EnvelopeScope} from "./key-envelope-registry.ts";
+import {parseChunkPolicyProbe} from "./chunk-policy-probe.ts";
+type Phase="stage"|"promote"|"verify";
+interface Env {
+  WORKSPACE_ID:string;
+  SYNC_AUTHORITY_STATUS_MODE?:string;
+  SYNC_AUTHORITY_GRAPH_ID?:string;
+  CHUNK_PROGRESS?:DurableObjectNamespace<ChunkProgressRegistry>;
+  SYNC_NODE_IDENTITY?:{
+    authenticateIntent(workspace:string,node:string,token:unknown,sequence:unknown,proof:unknown,intent:string):Promise<{workspace:string,nodeId:string}|null>;
+    isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>;
+  };
+  CHUNK_STORAGE?:{transfer(phase:Phase,entry:unknown,lease:string,body?:Uint8Array):Promise<unknown>};
+  KEY_ENVELOPE_READINESS?:{resolveCommitted(scope:Omit<EnvelopeScope,"recoveryFingerprint"|"envelopeSHA256">):Promise<EnvelopeScope|null>};
+  CHUNK_READER?:{read(entry:unknown,lease:string):Promise<Uint8Array>};
+  CHUNK_RECEIPT_SIGNER?:{signClaims(claims:readonly (string|number)[]):Promise<string>};
+}
+export class ChunkProgressRegistry extends DurableObject<Env> {
+  progress:ReturnType<typeof createChunkProgress>;
+  constructor(ctx:DurableObjectState,env:Env){
+    super(ctx,env);
+    this.progress=createChunkProgress({
+      store:new SQLiteStore(ctx.storage),
+      productionGraphId:productionGraphId(env.SYNC_AUTHORITY_STATUS_MODE,env.SYNC_AUTHORITY_GRAPH_ID),
+      authenticate:async(workspace,sender,intent,cred:any)=>{
+        if(workspace!==env.WORKSPACE_ID||!env.SYNC_NODE_IDENTITY||!cred||cred.nodeId!==sender)return false;
+        const identity=await env.SYNC_NODE_IDENTITY.authenticateIntent(workspace,sender,cred.token,cred.sequence,cred.proof,intent);
+        return identity?.workspace===workspace&&identity?.nodeId===sender;
+      },
+      live:async(workspace,node)=>workspace===env.WORKSPACE_ID&&await env.SYNC_NODE_IDENTITY?.isProofRegisteredAndNotRevoked(workspace,node)===true,
+      transfer:async(...args)=>{if(!env.CHUNK_STORAGE)throw Error("chunk_storage_unconfigured");return env.CHUNK_STORAGE.transfer(...args);},
+      resolveEnvelope:async(scope)=>{if(!env.KEY_ENVELOPE_READINESS)throw Error("key_envelope_unconfigured");return env.KEY_ENVELOPE_READINESS.resolveCommitted(scope);},
+      read:async(...args)=>{if(!env.CHUNK_READER)throw Error("chunk_reader_unconfigured");return env.CHUNK_READER.read(...args);},
+      sign:async(claims)=>{if(!env.CHUNK_RECEIPT_SIGNER)throw Error("chunk_signer_unconfigured");return env.CHUNK_RECEIPT_SIGNER.signClaims(claims);},
+    });
+  }
+  async readiness(){
+    const graphId=productionGraphId(this.env.SYNC_AUTHORITY_STATUS_MODE,this.env.SYNC_AUTHORITY_GRAPH_ID);
+    if(!graphId||!this.env.SYNC_NODE_IDENTITY||!this.env.CHUNK_STORAGE||!this.env.KEY_ENVELOPE_READINESS||!this.env.CHUNK_READER||!this.env.CHUNK_RECEIPT_SIGNER)
+      throw Error("sync_authority_status_unavailable");
+    return {version:1,workspaceId:this.env.WORKSPACE_ID,graphId,mode:"production",
+      status:await this.progress.hasVerifiedBaseline(this.env.WORKSPACE_ID)?"verified":"linked"};
+  }
+  setRule(p:any,enabled:boolean,expectedEpoch:number){if(p?.workspace!==this.env.WORKSPACE_ID)throw Error("chunk_scope_invalid");return this.progress.setRule(p,enabled,expectedEpoch);}
+  begin(...args:Parameters<typeof this.progress.begin>){return this.progress.begin(...args);}
+  receipt(...args:Parameters<typeof this.progress.receipt>){return this.progress.receipt(...args);}
+  operation(...args:Parameters<typeof this.progress.operation>){return this.progress.operation(...args);}
+  status(...args:Parameters<typeof this.progress.status>){return this.progress.status(...args);}
+  commit(...args:Parameters<typeof this.progress.commit>){return this.progress.commit(...args);}
+  renewReceipt(...args:Parameters<typeof this.progress.renewReceipt>){return this.progress.renewReceipt(...args);}
+  readChunk(...args:Parameters<typeof this.progress.readChunk>){return this.progress.readChunk(...args);}
+  verifyPolicy(...args:Parameters<typeof this.progress.verifyPolicy>){return this.progress.verifyPolicy(...args);}
+  eligible(raw:unknown){const probe=parseChunkPolicyProbe(raw);if(probe.workspace!==this.env.WORKSPACE_ID)return false;return this.progress.eligible(probe);}
+  authorizeLease(lease:string,entry:unknown,phase:Phase){
+    if(!["stage","promote","verify"].includes(phase))throw Error("chunk_write_lease_invalid");
+    return this.progress.authorizeLease(lease,entry,phase);
+  }
+  authorizeReadLease(lease:string,entry:unknown){return this.progress.authorizeLease(lease,entry,"read");}
+}
+function registry(env:Env){
+  if(!env.CHUNK_PROGRESS||!env.WORKSPACE_ID)throw Error("chunk_authority_unconfigured");
+  return env.CHUNK_PROGRESS.getByName(env.WORKSPACE_ID);
+}
+// Bind only to trusted owner policy manager, never storage or browser.
+export class ChunkPolicyManager extends WorkerEntrypoint<Env>{
+  setRule(...args:Parameters<ChunkProgressRegistry["setRule"]>){return registry(this.env).setRule(...args);}
+}
+// Bind to authenticated private transport only. No storage keys or grants.
+export class ChunkCoordinator extends WorkerEntrypoint<Env>{
+  begin(...args:Parameters<ChunkProgressRegistry["begin"]>){return registry(this.env).begin(...args);}
+  receipt(...args:Parameters<ChunkProgressRegistry["receipt"]>){return registry(this.env).receipt(...args);}
+  operation(...args:Parameters<ChunkProgressRegistry["operation"]>){return registry(this.env).operation(...args);}
+  status(...args:Parameters<ChunkProgressRegistry["status"]>){return registry(this.env).status(...args);}
+  commit(...args:Parameters<ChunkProgressRegistry["commit"]>){return registry(this.env).commit(...args);}
+  verifyPolicy(raw:unknown,credential:unknown){const probe=parseChunkPolicyProbe(raw);if(probe.mode!=="backup")throw Error("chunk_policy_probe_invalid");return registry(this.env).verifyPolicy(probe,credential);}
+}
+export class ChunkLeaseVerifier extends WorkerEntrypoint<Env>{
+  authorizeLease(...args:Parameters<ChunkProgressRegistry["authorizeLease"]>){return registry(this.env).authorizeLease(...args);}
+}
+
+// Bind only to the approved recipient ingress, never storage or policy manager.
+export class ChunkRecipientCoordinator extends WorkerEntrypoint<Env>{
+  renewReceipt(...args:Parameters<ChunkProgressRegistry["renewReceipt"]>){return registry(this.env).renewReceipt(...args);}
+  readChunk(...args:Parameters<ChunkProgressRegistry["readChunk"]>){return registry(this.env).readChunk(...args);}
+  verifyPolicy(raw:unknown,credential:unknown){const probe=parseChunkPolicyProbe(raw);if(probe.mode!=="restore")throw Error("chunk_policy_probe_invalid");return registry(this.env).verifyPolicy(probe,credential);}
+}
+export class ChunkReadLeaseVerifier extends WorkerEntrypoint<Env>{
+  authorizeReadLease(...args:Parameters<ChunkProgressRegistry["authorizeReadLease"]>){return registry(this.env).authorizeReadLease(...args);}
+}
+
+// Bind only to Gate's existing owner-authenticated overview. No mutation,
+ // object names, manifest data, caller scope or grant methods.
+export class ChunkAuthorityStatus extends WorkerEntrypoint<Env>{
+  readiness(){return registry(this.env).readiness();}
+}
+
+
+// Bind only to the independently approved baseline policy signer.
+export class BaselinePolicyEligibility extends WorkerEntrypoint<Env>{eligible(raw:unknown){return registry(this.env).eligible(raw);}}

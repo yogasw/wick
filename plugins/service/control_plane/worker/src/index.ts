@@ -2,7 +2,7 @@ import { alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount,
 import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.ts'
 import { SQLiteStore } from './store.ts'
 import { validStorageUsage } from '../../sync/storage-metadata.ts'
-import { enrolledSyncAuthMode, GATE_MACHINE_PREFIX, MAX_SYNC_INTENT_BYTES, needsDeviceProof, proofModeValid, SYNC_PROOF_PATH, verifyDeviceProof } from './device-proof.ts'
+import { chunkIdentityEnabled, enrolledSyncAuthMode, GATE_MACHINE_PREFIX, MAX_SYNC_INTENT_BYTES, needsDeviceProof, proofModeValid, SYNC_PROOF_PATH, verifyDeviceProof } from './device-proof.ts'
 import type { RevocationComplete } from './revocation.ts'
 import type {
   AuditEvent, CommandKind, CommandProposal, JsonObject, NodeRecord, PairingRecord, PairingStatusRecord, Platform, PublicNode,
@@ -175,6 +175,25 @@ const syncKey = (id: string) => 'sync-now:' + id
 
 // On by default once the proof-v1 machine ingress is configured; set
 // GATE_DELTA_SYNC_REQUESTS="false" to turn it off. Any other value is off.
+// Service binding is a distinct private metadata capability; a binding or
+// storage usage alone is not evidence. Reject cross-workspace/graph replies
+// and any extra fields instead of carrying provider internals to the browser.
+async function readAuthorityStatus(env:WorkerEnv):Promise<'not_linked'|'not_verified'|'linked'|'verified'> {
+  if(!env.SYNC_AUTHORITY_STATUS)return 'not_linked'
+  const graphId=env.SYNC_AUTHORITY_GRAPH_ID
+  if(env.SYNC_AUTHORITY_STATUS_MODE!=='production'||typeof graphId!=='string'||!/^[0-9a-f]{64}$/u.test(graphId))return 'not_verified'
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try{
+    // A slow private service must not block the rest of the owner overview.
+    const result=await Promise.race([env.SYNC_AUTHORITY_STATUS.readiness(),
+      new Promise<null>(resolve => { timer=setTimeout(()=>resolve(null),2000) })])
+    const r=result as Record<string,unknown>
+    if(!r||Object.keys(r).length!==5||r.version!==1||r.mode!=='production'||r.workspaceId!==env.WORKSPACE_ID||
+      r.graphId!==graphId||(r.status!=='linked'&&r.status!=='verified'))return 'not_verified'
+    return r.status
+  }catch{return 'not_verified'}finally{if(timer!==undefined)clearTimeout(timer)}
+}
+
 function deltaSyncEnabled(env: WorkerEnv): boolean {
   return [undefined, 'true'].includes(env.GATE_DELTA_SYNC_REQUESTS) && gateMachineEnabled(env)
 }
@@ -299,6 +318,7 @@ async function enroll(store: Store, request: Request, env: WorkerEnv, now: Now):
   exact(body, ['ticket', 'platform', 'fingerprint', 'publicKey', 'proof'])
   assert(isToken(body.ticket) && ['linux', 'android', 'darwin', 'windows'].includes(body.platform as string) &&
     isToken(body.fingerprint), 400, 'invalid_enrollment')
+  const fingerprint = body.fingerprint
   assert(await verifyEnrollment(body, env.WORKSPACE_ID), 401, 'invalid_device_proof')
   const secret = token()
   const [ticketHash, tokenHash] = await Promise.all([digest(body.ticket), digest(secret)])
@@ -307,13 +327,13 @@ async function enroll(store: Store, request: Request, env: WorkerEnv, now: Now):
     const ticketKey = 'pairing:' + ticketHash
     const pairing = tx.get<PairingRecord>(ticketKey)
     assert(pairing && pairing.expiresAt > current &&
-      (pairing.fingerprint === body.fingerprint || (pairing.fingerprint === null && gateMachineEnabled(env))),
+      (pairing.fingerprint === fingerprint || (pairing.fingerprint === null && gateMachineEnabled(env))),
       401, 'invalid_pairing')
     assert(activeNodes(tx).length < maxRecords, 429, 'registry_limit')
     const publicKey = body.publicKey as { x: string, y: string }
     const node: NodeRecord = {
       id: crypto.randomUUID(), label: pairing.label, platform: body.platform as Platform,
-      fingerprint: body.fingerprint, tokenHash, sequence: 0, createdAt: current,
+      fingerprint, tokenHash, sequence: 0, createdAt: current,
       deviceKey: { kty: 'EC', crv: 'P-256', x: publicKey.x, y: publicKey.y },
       requiresDeviceProof: needsDeviceProof(env),
       legacyDeviceAuthExplicit: !needsDeviceProof(env),
@@ -569,7 +589,10 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
     }
 
     if (request.method === 'GET' && path === '/v1/nodes') {
+      const authorityIntegration = await readAuthorityStatus(env)
       const current = now()
+      const active = store.atomic(tx => activeNodes(tx))
+      const syncReadyDevices = deltaSyncEnabled(env) ? active.filter(node => deltaSyncReady(node,current)).length : 0
       const nodes = store.atomic((tx) => activeNodes(tx).map((node) => {
         const safe = publicNode(node)
         if (dashboardMode(env) !== 'manage') return safe
@@ -599,6 +622,8 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
         kmsRevoker: Boolean(env.KMS_REVOKER),
         snapshotRevoker: Boolean(env.SNAPSHOT_REVOKER),
         syncRequests: deltaSyncEnabled(env),
+        syncReadyDevices, authorityIntegration,
+        ...(env.GATE_OWNER_POLICY_STEPUP_ENABLED!==undefined||env.OWNER_POLICY_STEPUP ? {ownerPolicyStepUp:env.GATE_OWNER_POLICY_STEPUP_ENABLED==="true"&&typeof env.OWNER_POLICY_STEPUP?.begin==="function"&&typeof env.OWNER_POLICY_STEPUP?.finish==="function"} : {}),
         storageMetadata: typeof env.STORAGE_METADATA?.usage === 'function',
       } : null
       return reply({ nodes, mode: dashboardMode(env), ...(pendingRevocations ? {pendingRevocations} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) })
@@ -642,7 +667,7 @@ async function syncIdentity(request: Request, env: WorkerEnv, store: Store, acti
   try {
     const workspace = request.headers.get("x-wick-workspace")
     const nodeId = request.headers.get("x-wick-node")
-    assert(request.method === "POST" && env.ENROLLED_SYNC_STAGING === "true" &&
+    assert(request.method === "POST" && (env.ENROLLED_SYNC_STAGING === "true" || (signed && chunkIdentityEnabled(env))) &&
       proofModeValid(env) && workspace === env.WORKSPACE_ID && identifier(nodeId), 401, "invalid_node")
     const enrolled = store.get<NodeRecord>("node:" + nodeId)
     // Separate private paths for legacy and proof staging. Neither is an

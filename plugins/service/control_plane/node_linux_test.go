@@ -7,22 +7,29 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/sqlitedelta"
 )
 
 func TestNativeNodeEnrollmentAndRestart(t *testing.T) {
@@ -131,6 +138,7 @@ func TestNativeNodeEnrollmentAndRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	testNodeSyncCLI(t, ctx, root, state, credential, workspace, nodeID, version, roots, &out, server.URL)
 	if err := os.Remove(filepath.Join(state, sequenceFile)); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +150,7 @@ func TestNativeNodeEnrollmentAndRestart(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if enrolls != 1 || beats != 2 || shown != fingerprint {
+	if enrolls != 1 || beats != 3 || shown != fingerprint {
 		t.Fatal("unexpected enrollment identity or count")
 	}
 	for _, filename := range []string{deviceFile, sessionFile, attemptFile} {
@@ -201,5 +209,231 @@ func TestNodeCredentialProtection(t *testing.T) {
 	defer keys.clear()
 	if bytes.Equal(keys.device, keys.session) {
 		t.Fatal("device and session keys not separated")
+	}
+}
+
+// testNodeSyncCLI resumes the actual protected node enrollment and durable
+// sequence rather than creating a synthetic Session outside the entrypoint.
+func testNodeSyncCLI(t *testing.T, ctx context.Context, root, state, credential, workspace, nodeID, version string, roots *x509.CertPool, out *bytes.Buffer, endpoint string) {
+	t.Helper()
+	args := []string{"sync-supervisor", "-state", state, "-credential", credential, "-version", version}
+	if err := runNode(ctx, args, out, nil, roots); !errors.Is(err, errSyncBindings) {
+		t.Fatalf("default CLI enabled: %v", err)
+	}
+	sourcePath := filepath.Join(root, "synthetic-source.sqlite")
+	source, err := sql.Open("sqlite", sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	source.SetMaxOpenConns(1)
+	detached, err := sql.Open("sqlite", filepath.Join(root, "synthetic-replica.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer detached.Close()
+	schema := `{"mode":"strict","access":{"row_filter":"none"},"columns":[{"id":"c1","type":"int"}]}`
+	digest := sha256.Sum256([]byte(schema))
+	scope := sqlitedelta.Scope{Stream: "selected", Workspace: workspace, Source: nodeID, Receiver: "receiver", Slug: "fixture", Owner: "owner", SchemaDigest: hex.EncodeToString(digest[:]), BaselineDigest: strings.Repeat("a", 64), BaselineGeneration: 1, KeyEpoch: 1, Columns: []sqlitedelta.Column{{ID: "c1", Kind: "int"}}}
+	if _, err := source.Exec(`CREATE TABLE wick_data_tables(slug TEXT PRIMARY KEY,created_by TEXT,mode TEXT,schema_json TEXT);
+ CREATE TABLE wick_data_table_rows(table_slug TEXT,id INTEGER,data TEXT,PRIMARY KEY(table_slug,id));
+ INSERT INTO wick_data_tables VALUES('fixture','owner','strict',?);
+ INSERT INTO wick_data_table_rows VALUES('fixture',1,'{"c1":7}');`, schema); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := source.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlitedelta.Install(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlitedelta.InstallDeltaSpool(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	verify := func(_ context.Context, s sqlitedelta.Scope, b []byte) error {
+		if s.BaselineDigest != scope.BaselineDigest || string(b) != `[{"row_id":1,"values":{"c1":7}}]` {
+			return errSyncPolicy
+		}
+		return nil
+	}
+	if err := sqlitedelta.RegisterSourceBaseline(ctx, source, scope, verify); err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlitedelta.RegisterDetachedBaseline(ctx, detached, scope, []sqlitedelta.Change{{RowID: 1, Values: map[string]int64{"c1": 7}}}, verify); err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlitedelta.CaptureDataTableTransaction(ctx, source, scope, []int64{1}, func(context.Context, sqlitedelta.Scope, []int64) error { return nil }, func(ctx context.Context, tx sqlitedelta.DataTableMutationTx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE wick_data_table_rows SET data='{\"c1\":8}' WHERE id=1")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	authority, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipient, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deltaKey := bytes.Repeat([]byte{7}, 32)
+	codec, err := sqlitedelta.NewDeltaCodec(deltaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipientFP, err := nodeclient.Fingerprint(&recipient.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection := nodeSyncSelection{SourcePath: sourcePath, Scope: scope, WrappedKeyRef: "fixture-wrapped", ReceiverKeyRef: "fixture-receiver", ReceiverFingerprint: recipientFP, RecoveryFingerprint: strings.Repeat("b", 64), DeltaKeyID: "fixture-delta-key", TransportEndpoint: endpoint + "/private-delta"}
+	now := time.Now().Unix()
+	policy := nodeSyncPolicy{Format: nodeSyncPolicyVersion, Workspace: workspace, NodeID: nodeID, Revision: "fixture-revision", IssuedAt: now - 1, ExpiresAt: now + 600, Streams: []nodeSyncSelection{selection}}
+	raw, err := json.Marshal(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256(append([]byte(nodeSyncPolicyDomain), raw...))
+	sig, err := ecdsa.SignASN1(rand.Reader, authority, hash[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := json.Marshal(signedNodeSyncPolicy{Policy: raw, Signature: sig})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policyPath := filepath.Join(state, nodeSyncPolicyFile)
+	if err := os.WriteFile(policyPath, envelope, 0600); err != nil {
+		t.Fatal(err)
+	}
+	recipientOK := true
+	recoveryOK := true
+	authorized := true
+	fenced := true
+	healthy := true
+	opens := 0
+	unwraps := 0
+	sends := 0
+	checkSelected := func(s nodeSyncSelection) error {
+		if s.SourcePath != sourcePath || s.Scope.Stream != scope.Stream || s.WrappedKeyRef != selection.WrappedKeyRef || s.Scope.BaselineDigest != scope.BaselineDigest {
+			return errSyncPolicy
+		}
+		return nil
+	}
+	bindings := &nodeSyncBindings{
+		PolicyAuthority: func(context.Context, *nodeclient.Session) (*ecdsa.PublicKey, error) { return &authority.PublicKey, nil },
+		VerifyCurrent: func(_ context.Context, _ *nodeclient.Session, p nodeSyncPolicy) error {
+			if !authorized || p.Revision != policy.Revision {
+				return errSyncPolicy
+			}
+			return nil
+		},
+		VerifyFence: func(_ context.Context, _ *nodeclient.Session, s nodeSyncSelection) error {
+			if !fenced {
+				return errSyncPolicy
+			}
+			return checkSelected(s)
+		},
+		VerifyTransport: func(_ context.Context, _ *nodeclient.Session, s nodeSyncSelection) error {
+			if !healthy {
+				return errSyncPolicy
+			}
+			return checkSelected(s)
+		},
+		OpenVerifiedSource: func(_ context.Context, s nodeSyncSelection) (*sql.DB, error) {
+			if err := checkSelected(s); err != nil {
+				return nil, err
+			}
+			opens++
+			db, err := sql.Open("sqlite", sourcePath)
+			if err == nil {
+				db.SetMaxOpenConns(1)
+			}
+			return db, err
+		},
+		UnwrapDeltaKey: func(_ context.Context, _ *nodeclient.Session, s nodeSyncSelection) (unwrappedNodeDeltaKey, error) {
+			if err := checkSelected(s); err != nil {
+				return unwrappedNodeDeltaKey{}, err
+			}
+			unwraps++
+			fp := selection.RecoveryFingerprint
+			if !recoveryOK {
+				fp = strings.Repeat("c", 64)
+			}
+			return unwrappedNodeDeltaKey{Material: bytes.Clone(deltaKey), Scope: scope, WrappedKeyRef: selection.WrappedKeyRef, DeltaKeyID: selection.DeltaKeyID, RecoveryFingerprint: fp}, nil
+		},
+		ReceiverKey: func(_ context.Context, _ *nodeclient.Session, s nodeSyncSelection) (*ecdsa.PublicKey, error) {
+			if !recipientOK {
+				return &authority.PublicKey, nil
+			}
+			return &recipient.PublicKey, checkSelected(s)
+		},
+		Send: func(ctx context.Context, _ *nodeclient.Session, s nodeSyncSelection, d sqlitedelta.EncryptedDelta) (sqlitedelta.DeltaAcknowledgement, error) {
+			sends++
+			if err := checkSelected(s); err != nil {
+				return sqlitedelta.DeltaAcknowledgement{}, err
+			}
+			return codec.ApplyEncryptedDetached(ctx, detached, scope, d, func(context.Context, sqlitedelta.DeltaSenderIntent) (sqlitedelta.DeltaSenderLease, error) {
+				return func(context.Context, sqlitedelta.DeltaSenderIntent) error {
+					if !authorized {
+						return errSyncPolicy
+					}
+					return nil
+				}, nil
+			}, recipient)
+		},
+	}
+	run := func(op string) error {
+		a := slices.Clone(args)
+		a[0] = op
+		return runNodeWithSyncBindings(ctx, a, out, nil, roots, bindings)
+	}
+	if err := run("sync-status"); err == nil || opens != 0 || unwraps != 0 || sends != 0 {
+		t.Fatalf("missing durable journal created by status: %v", err)
+	}
+	fenced = false
+	if err := run("sync-supervisor"); err == nil || opens != 0 || unwraps != 0 || sends != 0 {
+		t.Fatalf("unfenced opened: %v", err)
+	}
+	fenced = true
+	healthy = false
+	if err := run("sync-supervisor"); err == nil || opens != 0 || unwraps != 0 || sends != 0 {
+		t.Fatalf("unhealthy opened: %v", err)
+	}
+	healthy = true
+	recipientOK = false
+	if err := run("sync-supervisor"); err == nil || opens != 0 || unwraps != 0 || sends != 0 {
+		t.Fatalf("wrong recipient opened source: %v", err)
+	}
+	recipientOK = true
+	if err := run("sync-supervisor"); err != nil || opens != 1 || unwraps != 1 || sends != 1 {
+		t.Fatalf("native command: %v, opens=%d unwraps=%d sends=%d", err, opens, unwraps, sends)
+	}
+	var n int
+	if err := detached.QueryRow("SELECT json_extract(values_json,'$.c1') FROM wick_cp_sqlitedelta_restore_row").Scan(&n); err != nil || n != 8 {
+		t.Fatalf("restored value: %d %v", n, err)
+	}
+	if err := run("sync-status"); err != nil || sends != 1 {
+		t.Fatalf("status published: %v", err)
+	}
+	recoveryOK = false
+	if err := run("sync-supervisor"); err == nil || opens != 3 || unwraps != 3 || sends != 1 {
+		t.Fatalf("wrong recovery key used: %v", err)
+	}
+	recoveryOK = true
+	authorized = false
+	if err := run("sync-supervisor"); err == nil || opens != 3 || unwraps != 3 || sends != 1 {
+		t.Fatalf("revocation reached source: %v", err)
+	}
+	authorized = true
+	envelope[len(envelope)-5] ^= 1
+	if err := os.WriteFile(policyPath, envelope, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("sync-supervisor"); err == nil || opens != 3 || unwraps != 3 || sends != 1 {
+		t.Fatalf("tampered policy reached source: %v", err)
 	}
 }

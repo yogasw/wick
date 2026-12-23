@@ -27,6 +27,15 @@ export function enrolledSyncAuthMode(env: WorkerEnv): AuthMode | null {
   return authMode(env.ENROLLED_SYNC_DEVICE_PROOF, true)
 }
 
+// The production chunk capability requires proof-v1 and is independent of
+// the development staging/legacy compatibility switch. Fail closed on typos.
+export function chunkIdentityEnabled(env: WorkerEnv): boolean {
+  return env.ENROLLED_SYNC_CHUNK_IDENTITY === "true" &&
+    env.ENROLLED_SYNC_STAGING !== "true" &&
+    proofModeValid(env) && env.NODE_REQUEST_AUTH !== "legacy" &&
+    enrolledSyncAuthMode(env) === "proof-v1"
+}
+
 export function needsDeviceProof(env: WorkerEnv, node?: Pick<NodeRecord, 'requiresDeviceProof' | 'legacyDeviceAuthExplicit'> | null): boolean {
   return authMode(env.NODE_REQUEST_AUTH) !== 'legacy' || (node != null &&
     (node.requiresDeviceProof === true || node.legacyDeviceAuthExplicit !== true))

@@ -278,3 +278,16 @@ func TestGatePairingTokenValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestR2PairingStatusNeverInfersBackupReadiness(t *testing.T) {
+	for _, state := range []pairingStatus{{Fresh: true}, {Enrolled: true}, {Enrolled: true, HeartbeatReady: true, LastHeartbeat: "verified"}} {
+		section := r2PairingSection(state)
+		if section.Status != "Setup required" || len(section.Details) != 2 || section.Form != nil {
+			t.Fatal("pairing must not imply R2 backup or incremental readiness")
+		}
+		doc := nativePairingPage(state, "", false)
+		if doc.Sections[len(doc.Sections)-1].Status != section.Status {
+			t.Fatal("native R2 status inconsistent")
+		}
+	}
+}

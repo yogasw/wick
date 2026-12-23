@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {CHUNK_BYTES,stageChunk,promoteChunk,verifyChunk} from "./bounded-chunk.ts";
+import {CHUNK_BYTES,CHUNK_AGGREGATE_LIMIT,chunkCipherLimit,readImmutableChunk,stageChunk,promoteChunk,verifyChunk} from "./bounded-chunk.ts";
 import {STREAM_FORMAT} from "./stream-multipart.ts";
 const sha=(data:Uint8Array)=>createHash("sha256").update(data).digest("hex");
 function fixture(){
@@ -66,10 +66,10 @@ test("policy rechecked after provider read and before write",async()=>{
  await assert.rejects(promoteChunk(f.deps,f.scope),/not_authorized/);
  assert.equal(f.dest.counts.put,0);
 });
-test("185 MiB synthetic stream covered by independent 1 MiB operations",async()=>{
+test("400 MiB synthetic stream covered by independent 1 MiB operations; fixture retains one chunk at a time",async()=>{
  const f=fixture();
- const count=185, full=createHash("sha256");
- const deps={...f.deps,maxCipherBytes:192*CHUNK_BYTES};
+ const count=400, full=createHash("sha256");
+ const deps={...f.deps,maxCipherBytes:CHUNK_AGGREGATE_LIMIT};
  for(let i=0;i<count;i++)full.update(f.first);
  const cipherBytes=count*CHUNK_BYTES;
  const base={...f.scope,cipherBytes,plainBytes:cipherBytes-CHUNK_BYTES,cipherSHA256:full.digest("hex")};
@@ -87,10 +87,28 @@ test("185 MiB synthetic stream covered by independent 1 MiB operations",async()=
   // Mock fixture discards this exact test data to hold its memory bounded.
   // The production authority must retain immutable objects until retention
   // policy explicitly allows deletion.
+  assert.equal(f.stage.objects.size,1);assert.equal(f.dest.objects.size,1);
   f.stage.objects.delete(stage.scope.stageRef);
   f.dest.objects.delete(promoted.scope.immutableRef);
  }
+ assert.equal(f.stage.objects.size,0);assert.equal(f.dest.objects.size,0);
  assert.equal(verified.size,count);
  assert.equal(f.stage.counts.put,count);assert.equal(f.dest.counts.put,count);
  assert.equal(f.dest.counts.get,count);
+});
+
+test("chunk aggregate hard ceiling is independent of legacy multipart limit",async()=>{
+ const f=fixture();
+ assert.equal(chunkCipherLimit(),512*CHUNK_BYTES);
+ assert.throws(()=>chunkCipherLimit(CHUNK_AGGREGATE_LIMIT+1),/invalid_cipher_limit/);
+ await assert.rejects(stageChunk(f.deps,{...f.scope,cipherBytes:CHUNK_AGGREGATE_LIMIT+1,plainBytes:CHUNK_AGGREGATE_LIMIT},f.first),/not_authorized/);
+ assert.equal(f.stage.counts.put,0);
+});
+
+test("recipient read helper verifies immutable bytes and rejects corrupt or revoked leases",async()=>{
+ const f=fixture();await stageChunk(f.deps,f.scope,f.first);await promoteChunk(f.deps,f.scope);
+ const deps={immutable:f.deps.immutable,authorize:f.deps.authorize};
+ assert.deepEqual(await readImmutableChunk(deps,f.scope),f.first);
+ f.dest.setCorrupt();await assert.rejects(readImmutableChunk(deps,f.scope),/digest_mismatch/);
+ f.revoke();await assert.rejects(readImmutableChunk(deps,f.scope),/not_authorized/);
 });

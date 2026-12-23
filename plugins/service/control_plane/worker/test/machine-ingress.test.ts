@@ -231,6 +231,7 @@ test('owner delta requests are opt-in, exact, proof-bound, idempotent and consum
   assert.equal((await a.heartbeat({ deltaSyncReady: true })).status, 200)
   assert.equal((await ownerRequest(route)).status, 503)
   assert.equal((await listing()).nodes.find(({id}) => id === a.id).syncNow.status, 'unavailable')
+  assert.equal((await listing()).infrastructure.syncReadyDevices,0)
   env.GATE_DELTA_SYNC_REQUESTS = 'yes'
   assert.equal((await ownerRequest(route)).status, 503)
 
@@ -243,6 +244,9 @@ test('owner delta requests are opt-in, exact, proof-bound, idempotent and consum
   assert.equal((await a.heartbeat({ deltaSyncReady: true })).status, 200)
   assert.equal((await b.heartbeat({ deltaSyncReady: true })).status, 200)
   assert.equal((await listing()).nodes.find(({id}) => id === a.id).syncNow.status, 'ready')
+  assert.equal((await listing()).infrastructure.syncReadyDevices,2)
+  const expiredOverview=await (await ownerRequest('/v1/nodes',{method:'GET',now:()=>Date.now()+121000})).json()
+  assert.equal(expiredOverview.infrastructure.syncReadyDevices,0)
   assert.equal((await ownerRequest(route, {actor:null})).status, 401)
   assert.equal((await ownerRequest(route, {origin:'https://wrong.example.test'})).status, 403)
   assert.equal((await ownerRequest(route, {overrides:{DASHBOARD_MODE:'readonly'}})).status, 403)
@@ -263,6 +267,7 @@ test('owner delta requests are opt-in, exact, proof-bound, idempotent and consum
   const outOfScope = await b.heartbeat({deltaSyncReady:true, syncReceipt:{id: syncRequest.id,result:'published'}})
   assert.deepEqual((await outOfScope.json()).syncReceiptStatus, 'expired')
   const notReady = await a.heartbeat({deltaSyncReady:false})
+  assert.equal((await listing()).infrastructure.syncReadyDevices,1)
   assert.equal((await notReady.json()).syncRequest, undefined)
   assert.equal((await ownerRequest(route)).status, 409)
   for (let i = 0; i < 2; i++) {

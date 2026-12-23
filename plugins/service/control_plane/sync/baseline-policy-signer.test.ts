@@ -1,0 +1,69 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {generateKeyPairSync,sign,verify,createHash,createPublicKey} from "node:crypto";
+import {canonicalBaselineProposal,baselineProposalDigest} from "./baseline-policy-contract.ts";
+import {signBaselinePolicy} from "./baseline-policy-signer.ts";
+import {digest} from "../worker/src/auth.ts";
+const encode=(b:Buffer|string)=>Buffer.from(b).toString("base64url");
+const clock=1700000000000,now=()=>clock,sec=clock/1000,origin="https://gate.example.test",team="https://team.cloudflareaccess.com",workspace="lab",node="node",owner="owner-fixture",graph="a".repeat(64),recovery="b".repeat(64),receipt=encode(Buffer.alloc(32,3));
+function fixture(){
+ const access=generateKeyPairSync("rsa",{modulusLength:2048});const key=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+ const jwk=key.privateKey.export({format:"jwk"}),priv={kty:jwk.kty,crv:jwk.crv,x:jwk.x,y:jwk.y,d:jwk.d};
+ const ownerFP=createHash("sha256").update(JSON.stringify({crv:jwk.crv,kty:jwk.kty,x:jwk.x,y:jwk.y})).digest("base64url");
+ const trust={format:"wick-control-plane-baseline-trust-v1",workspace,node_id:node,owner_fingerprint:ownerFP,graph_id:graph,receipt_fingerprint:receipt,receipt_public_path:"/state/receipt.der",recovery_fingerprint:recovery,recovery_private_path:"/offline/recovery.key",issued_at:sec-1,expires_at:sec+1000,request_interval_millis:4000};
+ const policy={format:"wick-control-plane-local-baseline-policy-v1",workspace,node_id:node,revision:"first",issued_at:sec-1,expires_at:sec+900,allow_backup:true,allow_restore:true,capture:{Source:"/source/wick.sqlite",Scratch:"/scratch/backup",SpoolPath:"/spool/backup.bin",Scope:{Workspace:workspace,Sender:node,Receiver:node,SnapshotID:"first",Dataset:"all",KeyID:"key",PlainBytes:0},Generation:1,KeyEpoch:1,GraphID:graph,PolicyEpoch:1,ExpectedSchema:"c".repeat(64),MaxPlainBytes:8<<20,SpoolQuotaBytes:10<<20,ScratchQuotaBytes:16<<20},wrapped_key_ref:"key-ref",recovery_fingerprint:recovery,receipt_fingerprint:receipt,transport_endpoint:"https://device.example.test/v1/chunks",restore_cipher_dir:"/restore/bytes",recovery_target:"/recovery/target",graph_id:graph,remote_policy_epoch:1,envelope_sha256:"d".repeat(64),source_device:1,source_inode:2};
+ const proposal={trust,policy},nonce=encode(Buffer.alloc(32,1));
+ const header=encode(JSON.stringify({alg:"RS256",kid:"fixture"})),claims=encode(JSON.stringify({iss:team,sub:owner,email:"owner@example.test",type:"app",aud:["fixture"],iat:sec,exp:sec+900})),payload=header+"."+claims,proof={jwt:payload+"."+encode(sign("RSA-SHA256",Buffer.from(payload),access.privateKey)),origin};
+ let used=false,eligible=true,checks=0,changeAfterConsume=false;
+ const pin={node_id:node,graph_id:graph,receipt_fingerprint:receipt,recovery_fingerprint:recovery,receipt_public_path:trust.receipt_public_path,recovery_private_path:trust.recovery_private_path,transport_endpoint:policy.transport_endpoint,source_device:1,source_inode:2,source_uid:0,source:policy.capture.Source,scratch:policy.capture.Scratch,spool_path:policy.capture.SpoolPath,expected_schema:policy.capture.ExpectedSchema,key_id:"key",wrapped_key_ref:"key-ref",restore_cipher_dir:policy.restore_cipher_dir,recovery_target:policy.recovery_target,max_plain_bytes:8<<20,max_spool_quota_bytes:10<<20,max_scratch_quota_bytes:16<<20};
+ const env:any={BASELINE_POLICY_SIGNER_ENABLED:"true",SYNC_AUTHORITY_STATUS_MODE:"production",SYNC_AUTHORITY_GRAPH_ID:graph,BASELINE_POLICY_SIGNING_PRIVATE_JWK:JSON.stringify(priv),BASELINE_POLICY_DEVICE_PIN:JSON.stringify(pin),BASELINE_POLICY_OWNER_FINGERPRINT:ownerFP,BASELINE_POLICY_COMMAND_SIGNER_FINGERPRINT:encode(Buffer.alloc(32,2)),WORKSPACE_ID:workspace,DASHBOARD_ORIGIN:origin,ACCESS_OWNER_SUB:owner,ACCESS_TEAM_URL:team,ACCESS_AUDIENCE:"fixture",BASELINE_POLICY_ELIGIBILITY:{async eligible(probe:any){checks++;return eligible&&probe.policyEpoch===1&&probe.mode==="backup"&&probe.graphId===graph&&probe.actor_node===node}},BASELINE_POLICY_AUTHORIZATION:{async consume(n:string,pd:string,jd:string){if(used||n!==nonce||pd!==await baselineProposalDigest(canonicalBaselineProposal(proposal,workspace,sec))||jd!==await digest(proof.jwt))return false;used=true;if(changeAfterConsume)eligible=false;return true}}};
+ const options={now,fetchKeys:async()=>[{...access.publicKey.export({format:"jwk"}),kid:"fixture"}]};
+ return {proposal,nonce,proof,env,options,used:()=>used,checks:()=>checks,changeAfter(){changeAfterConsume=true}};
+}
+test("dedicated signer exact canonical DER policy, one-use owner proof, scope and graph",async()=>{
+ const f=fixture();
+ const bad=structuredClone(f.proposal);bad.policy.capture.PolicyEpoch=2;
+ assert.equal(await signBaselinePolicy(bad,f.proof,f.nonce,f.env,f.options),null);
+ assert.equal(await signBaselinePolicy(f.proposal,f.proof,encode(Buffer.alloc(32,9)),f.env,f.options),null);
+ assert.equal(f.used(),false);
+ const result=await signBaselinePolicy(f.proposal,f.proof,f.nonce,f.env,f.options);assert.ok(result);assert.ok(f.used());assert.ok(f.checks()>=2);
+ const trust=JSON.parse(result!.trust),policy=JSON.parse(result!.policy);
+ assert.equal(JSON.stringify(trust.trust),JSON.stringify(f.proposal.trust));assert.equal(JSON.stringify(policy.policy),JSON.stringify(f.proposal.policy));
+ const pub=createPublicKey({key:Buffer.from(result!.owner_public_der,"base64"),format:"der",type:"spki"});
+ assert.ok(verify("sha256",Buffer.from("wick/control-plane/baseline-trust/v1\0"+JSON.stringify(trust.trust)),pub,Buffer.from(trust.signature,"base64")));
+ assert.ok(verify("sha256",Buffer.from("wick/control-plane-local-baseline-policy/v1\0"+JSON.stringify(policy.policy)),pub,Buffer.from(policy.signature,"base64")));
+ assert.equal(verify("sha256",Buffer.from("wrong-purpose\0"+JSON.stringify(policy.policy)),pub,Buffer.from(policy.signature,"base64")),false);
+ assert.equal(await signBaselinePolicy(f.proposal,f.proof,f.nonce,f.env,f.options),null);
+});
+test("revocation race consumes approval but signs nothing",async()=>{
+ const f=fixture();f.changeAfter();
+ assert.equal(await signBaselinePolicy(f.proposal,f.proof,f.nonce,f.env,f.options),null);
+ assert.equal(f.used(),true);
+ assert.equal(await signBaselinePolicy(f.proposal,f.proof,f.nonce,f.env,f.options),null);
+});
+test("same-node local recovery requires exact explicit loss acceptance in both signed docs and independent device pin",async()=>{
+ const f=fixture();
+ Object.assign(f.proposal.trust,{custody_mode:"same-node-local",local_loss_accepted:true});
+ Object.assign(f.proposal.policy,{custody_mode:"same-node-local",local_loss_accepted:true});
+ assert.equal(await signBaselinePolicy(f.proposal,f.proof,f.nonce,f.env,f.options),null);
+ assert.equal(f.used(),false);
+ const invalid=structuredClone(f.proposal);Object.assign(invalid.policy,{local_loss_accepted:false});
+ assert.throws(()=>canonicalBaselineProposal(invalid,workspace,sec));
+ const pin=JSON.parse(f.env.BASELINE_POLICY_DEVICE_PIN);
+ Object.assign(pin,{custody_mode:"same-node-local",local_loss_accepted:true});
+ f.env.BASELINE_POLICY_DEVICE_PIN=JSON.stringify(pin);
+ const signed=await signBaselinePolicy(f.proposal,f.proof,f.nonce,f.env,f.options);
+ assert.ok(signed);
+ assert.equal(JSON.parse(signed!.trust).trust.local_loss_accepted,true);
+ assert.equal(JSON.parse(signed!.policy).policy.custody_mode,"same-node-local");
+});
+test("setup can take longer than ten minutes but signed proposal expiry and one-hour review window remain enforced",async()=>{
+ const f=fixture();
+ f.proposal.trust.issued_at=sec-15*60;f.proposal.policy.issued_at=sec-15*60;
+ assert.ok(canonicalBaselineProposal(f.proposal,workspace,sec));
+ const expired=structuredClone(f.proposal);expired.policy.expires_at=sec;
+ assert.throws(()=>canonicalBaselineProposal(expired,workspace,sec));
+ const stale=structuredClone(f.proposal);stale.trust.issued_at=sec-3601;stale.policy.issued_at=sec-3601;
+ assert.throws(()=>canonicalBaselineProposal(stale,workspace,sec));
+ assert.ok(await signBaselinePolicy(f.proposal,f.proof,f.nonce,f.env,f.options));
+});

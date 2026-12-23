@@ -204,6 +204,11 @@ test('Home infrastructure uses allowlisted topology, not unrelated account inven
   const infrastructure={workerName:'real-gate',dashboardOrigin:'https://gate.example.test',deviceOrigin:setup.deviceOrigin,workspaceId:setup.workspaceId,registry:'responding',commandSigner:false,kmsRevoker:true,snapshotRevoker:false,syncRequests:false};
   const load=(meta)=>loadOwnerOverview({request:async path=>path==='/v1/nodes'?Response.json({nodes:[],pairingSetup:setup,infrastructure:meta}):Response.json({events:[]})});
   assert.deepEqual((await load(infrastructure)).infrastructure,infrastructure);
+  const verified={...infrastructure,authorityIntegration:'verified',syncReadyDevices:0};
+  assert.deepEqual((await load(verified)).infrastructure,verified);
+  assert.equal((await load({...verified,authorityIntegration:'fixture'})).infrastructure,undefined);
+  assert.equal((await load({...verified,syncReadyDevices:1})).infrastructure,undefined);
+  assert.equal((await load({...verified,graphId:'private'})).infrastructure,undefined);
   assert.equal((await load({...infrastructure,extraSecret:'not allowed'})).infrastructure,undefined);
   assert.equal((await load({...infrastructure,deviceOrigin:'https://wrong.example.test'})).infrastructure,undefined);
   assert.equal((await load({...infrastructure,workerName:'<script>bad</script>'})).infrastructure,undefined);

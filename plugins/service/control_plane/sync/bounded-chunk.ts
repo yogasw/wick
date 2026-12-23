@@ -2,9 +2,19 @@
 // integration. One operation per invocation, one bounded ciphertext chunk.
 // The authorizer must retrieve immutable, independently authenticated manifest
 // entries from trusted durable policy, never echo the caller's input.
-import {STREAM_FORMAT, streamCipherLimit, type StreamScope} from "./stream-multipart.ts";
+import {STREAM_FORMAT, type StreamScope} from "./stream-multipart.ts";
 
 export const CHUNK_BYTES = 1024 * 1024;
+// Aggregate bound for this independent chunk protocol only. No invocation
+// accepts more than one chunk; the legacy multipart cap is untouched.
+export const CHUNK_AGGREGATE_LIMIT = 512 * CHUNK_BYTES;
+export const CHUNK_MANIFEST_LIMIT = 40 * 1024;
+export function chunkCipherLimit(value: unknown = CHUNK_AGGREGATE_LIMIT): number {
+  if (!Number.isSafeInteger(value) || (value as number)<=0 || (value as number)>CHUNK_AGGREGATE_LIMIT) {
+    throw Error("bounded_chunk_invalid_cipher_limit");
+  }
+  return value as number;
+}
 const component = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const digest = /^[0-9a-f]{64}$/u;
 const hex = (value: ArrayBuffer) => [...new Uint8Array(value)].map(v=>v.toString(16).padStart(2,"0")).join("");
@@ -51,7 +61,7 @@ function evidence(record: R2Object|null, key: string, s: ChunkIdentity) {
 async function context(deps: ChunkDeps, raw: unknown) {
   const {staging,immutable,authorize,signal,maxCipherBytes}=deps;
   if(!staging||!immutable||staging===immutable||typeof authorize!=="function")throw reject();
-  const limit=streamCipherLimit(maxCipherBytes), s=Object.freeze(canonical(raw,limit));
+  const limit=chunkCipherLimit(maxCipherBytes), s=Object.freeze(canonical(raw,limit));
   const current=async()=>{
     signal?.throwIfAborted();
     if(JSON.stringify(canonical(await authorize(s),limit))!==JSON.stringify(s))throw reject();
@@ -125,4 +135,25 @@ export async function verifyChunk(deps: ChunkDeps, raw: unknown) {
   await checkedBytes(await deps.immutable.get(s.immutableRef),s.immutableRef,s,deps.signal);
   await current();
   return {scope:s,verified:true as const};
+}
+
+
+// A distinct read-only capability. It cannot see staging or write either
+// bucket. The trusted recipient lease is validated before and after reading
+// the exact committed chunk, including independent byte digest verification.
+export async function readImmutableChunk({immutable,authorize,signal}:{
+  immutable:Pick<R2Bucket,"get">,
+  authorize:(entry:Readonly<ChunkIdentity>)=>unknown,
+  signal?:AbortSignal,
+}, raw:unknown):Promise<Uint8Array> {
+  const limit=CHUNK_AGGREGATE_LIMIT,s=Object.freeze(canonical(raw,limit));
+  const current=async()=>{
+    signal?.throwIfAborted();
+    if(JSON.stringify(canonical(await authorize(s),limit))!==JSON.stringify(s))throw reject();
+  };
+  if(!immutable||typeof immutable.get!=="function"||typeof authorize!=="function")throw reject();
+  await current();
+  const bytes=await checkedBytes(await immutable.get(s.immutableRef),s.immutableRef,s,signal);
+  await current();
+  return bytes;
 }

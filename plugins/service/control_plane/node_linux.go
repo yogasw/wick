@@ -40,8 +40,12 @@ const (
 )
 
 type nodeOptions struct {
-	state, credential, origin, workspace, version string
-	interval                                      time.Duration
+	state, credential, origin, workspace, version                           string
+	interval                                                                time.Duration
+	provisioningPackage                                                     string
+	recoveryPublic, recoveryFingerprint, envelopeKeyID, approvedEnvelopeSHA string
+	envelopeEpoch                                                           uint
+	localCustodyDir, localCustodyProposal, localCustodyOutput               string
 }
 
 type nodePinned struct {
@@ -82,7 +86,7 @@ func runNodeCLI(args []string) int {
 		fmt.Fprintln(os.Stderr)
 		return ticket, err
 	}
-	if err := runNode(ctx, args, os.Stdout, reader, nil); err != nil {
+	if err := runNodeWithNativeBindingsMode(ctx, args, os.Stdout, reader, nil, nil, nil, true); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -90,8 +94,19 @@ func runNodeCLI(args []string) int {
 }
 
 func runNode(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool) error {
+	return runNodeWithSyncBindings(ctx, args, out, readTicket, roots, nil)
+}
+
+func runNodeWithSyncBindings(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings) error {
+	return runNodeWithNativeBindings(ctx, args, out, readTicket, roots, bindings, nil)
+}
+
+func runNodeWithNativeBindings(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings) error {
+	return runNodeWithNativeBindingsMode(ctx, args, out, readTicket, roots, bindings, baseline, false)
+}
+func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings, allowProduction bool) error {
 	if len(args) == 0 {
-		return errors.New("usage: control_plane node prepare|fingerprint|enroll|heartbeat [options]")
+		return errors.New("usage: control_plane node prepare|fingerprint|enroll|heartbeat|sync-status|sync-supervisor|prepare-local-baseline-custody|attest-local-baseline-custody|provision-local-baseline-source|prepare-baseline-envelope|publish-baseline-envelope|import-baseline|backup-baseline|restore-baseline [options]")
 	}
 	op := args[0]
 	var o nodeOptions
@@ -103,16 +118,58 @@ func runNode(ctx context.Context, args []string, out io.Writer, readTicket func(
 	case "prepare":
 		f.StringVar(&o.origin, "origin", "", "trusted HTTPS device origin")
 		f.StringVar(&o.workspace, "workspace", "", "trusted workspace")
-	case "fingerprint", "enroll":
-	case "heartbeat":
+	case "fingerprint", "enroll", "backup-baseline", "restore-baseline":
+	case "prepare-local-baseline-custody":
+		f.StringVar(&o.localCustodyDir, "custody-dir", "", "new protected local custody directory")
+	case "provision-local-baseline-source":
+		f.StringVar(&o.localCustodyProposal, "proposal", "", "protected owner-signed exact policy; core and other clients must be stopped")
+	case "attest-local-baseline-custody":
+		f.StringVar(&o.localCustodyProposal, "proposal", "", "protected owner-signed policy output")
+		f.StringVar(&o.localCustodyOutput, "package-out", "", "new protected bundle output")
+	case "prepare-baseline-envelope":
+		f.StringVar(&o.recoveryPublic, "recovery-public", "", "protected file containing independently approved hybrid recovery public bytes")
+		f.StringVar(&o.recoveryFingerprint, "recovery-fingerprint", "", "independently verified SHA-256 fingerprint")
+		f.StringVar(&o.envelopeKeyID, "key-id", "", "exact dedicated snapshot key ID")
+		f.UintVar(&o.envelopeEpoch, "key-epoch", 0, "exact snapshot key epoch")
+	case "publish-baseline-envelope":
+		f.StringVar(&o.approvedEnvelopeSHA, "approved-envelope-sha256", "", "exact owner-approved retained ciphertext SHA-256")
+	case "import-baseline":
+		f.StringVar(&o.provisioningPackage, "package", "", "existing protected owner- and custody-signed package")
+	case "sync-status":
+		f.StringVar(&o.version, "version", "", "actual Wick build version to report")
+	case "heartbeat", "sync-supervisor":
 		f.StringVar(&o.version, "version", "", "actual Wick build version to report")
 		f.DurationVar(&o.interval, "interval", 0, "optional heartbeat interval (at least 30 seconds)")
 	default:
 		return errors.New("invalid device operation")
 	}
 	if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 || o.interval < 0 ||
-		o.interval > 0 && o.interval < 30*time.Second || op == "heartbeat" && strings.TrimSpace(o.version) == "" {
+		o.interval > 0 && o.interval < 30*time.Second || (op == "heartbeat" || op == "sync-status" || op == "sync-supervisor") && strings.TrimSpace(o.version) == "" || op == "sync-supervisor" && o.interval > 2*time.Minute {
 		return errors.New("invalid device options")
+	}
+	if (op == "sync-status" || op == "sync-supervisor") && !bindings.complete() {
+		return errSyncBindings
+	}
+	if (op == "prepare-baseline-envelope" || op == "publish-baseline-envelope" || op == "prepare-local-baseline-custody" || op == "attest-local-baseline-custody" || op == "provision-local-baseline-source") && (!allowProduction || os.Geteuid() != 0) {
+		return errPreparedEnvelope
+	}
+	if op == "import-baseline" {
+		if !allowProduction || os.Geteuid() != 0 || !canonicalNodePath(o.provisioningPackage) {
+			return errProductionProvisioning
+		}
+		if _, err := readBaselineRootAnchor(o); err != nil {
+			return err
+		}
+	}
+	if (op == "backup-baseline" || op == "restore-baseline") && baseline == nil && allowProduction {
+		var err error
+		baseline, err = nodeCLIProductionBindings(o, op)
+		if err != nil {
+			return err
+		}
+	}
+	if (op == "backup-baseline" || op == "restore-baseline") && !baseline.complete() {
+		return errBaselineBindings
 	}
 	dir, lock, err := nodeState(o.state)
 	if err != nil {
@@ -157,6 +214,34 @@ func runNode(ctx context.Context, args []string, out io.Writer, readTicket func(
 	}, seq)
 	if err != nil {
 		return errors.New("protected enrollment unavailable; revoke and re-enroll if key material was lost")
+	}
+	if op == "prepare-local-baseline-custody" {
+		return prepareLocalBaselineCustody(o, meta.Workspace, enrolled.NodeID, o.localCustodyDir, out)
+	}
+	if op == "provision-local-baseline-source" {
+		return provisionLocalBaselineSource(o, meta, enrolled.NodeID, o.localCustodyProposal, out)
+	}
+	if op == "attest-local-baseline-custody" {
+		return attestLocalBaselineCustody(ctx, o, meta, enrolled.NodeID, o.localCustodyProposal, o.localCustodyOutput, out)
+	}
+	if op == "prepare-baseline-envelope" {
+		return prepareNativeBaselineEnvelope(o, dir, meta.Workspace, enrolled.NodeID, out)
+	}
+	if op == "publish-baseline-envelope" {
+		return publishNativeBaselineEnvelope(ctx, o, meta.Workspace, enrolled.NodeID, session, out)
+	}
+	if op == "import-baseline" {
+		if err := importBaselineProvisioning(o, dir, meta, enrolled.NodeID, o.provisioningPackage); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintln(out, "Signed native baseline provisioning installed. Setup verification still required before backup.")
+		return err
+	}
+	if op == "sync-status" || op == "sync-supervisor" {
+		return runSyncNode(ctx, op, o, meta.Workspace, enrolled.NodeID, session, db, out, bindings)
+	}
+	if op == "backup-baseline" || op == "restore-baseline" {
+		return runBaselineNode(ctx, op, o, meta.Workspace, enrolled.NodeID, session, dir, out, baseline)
 	}
 	for {
 		node, err := session.Heartbeat(ctx, o.version)

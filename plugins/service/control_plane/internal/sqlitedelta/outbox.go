@@ -385,3 +385,17 @@ func RunNext(ctx context.Context, db *sql.DB, scope Scope, auth Authorizer, publ
 	}
 	return true, nil
 }
+
+// ValidateScope checks the exact canonical source scope without opening a
+// database or granting policy. Used before resolving an authorized source.
+func ValidateScope(scope Scope) error {
+	_, err := scopeBytes(scope)
+	return err
+}
+
+// EqualScope compares exact canonical scope identity, not caller claims.
+func EqualScope(a, b Scope) bool {
+	x, e := scopeBytes(a)
+	y, f := scopeBytes(b)
+	return e == nil && f == nil && bytes.Equal(x, y)
+}
