@@ -3,7 +3,7 @@ import test from "node:test";
 import {createHash,verify,createPublicKey} from "node:crypto";
 import {signChunkClaims} from "./chunk-receipt-signer.ts";
 import {DatabaseSync} from "node:sqlite";
-import {createChunkProgress,parseManifest} from "./chunk-progress.ts";
+import {createChunkProgress,parseManifest,productionGraphId} from "./chunk-progress.ts";
 import {CHUNK_BYTES,CHUNK_AGGREGATE_LIMIT,CHUNK_MANIFEST_LIMIT} from "./bounded-chunk.ts";
 import {STREAM_FORMAT,PROVIDER_STAGE_HARD_LIMIT} from "./stream-multipart.ts";
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
@@ -22,8 +22,9 @@ test("private authority fences exact digest, requires all per-index evidence, CA
  let active=true,signs=0,verified=0,wrongEvidence=false,millis=1000000,reads=0,envelopeReady=false,envelopeDigest="d".repeat(64),recoveryFingerprint="e".repeat(64);
  const keys=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
  const publicKey=createPublicKey({key:await crypto.subtle.exportKey("jwk",keys.publicKey),format:"jwk"});
+ const graph="1".repeat(64);
  let authority:any;
- authority=createChunkProgress({store,authenticate:async(w,s,intent,credential)=>credential===intent&&w==="lab"&&["s","r"].includes(s),
+ authority=createChunkProgress({store,productionGraphId:productionGraphId("production",graph),authenticate:async(w,s,intent,credential)=>credential===intent&&w==="lab"&&["s","r"].includes(s),
  resolveEnvelope:async(scope)=>envelopeReady?{...scope,recoveryFingerprint,envelopeSHA256:envelopeDigest}:null,
  live:async()=>active,transfer:async(phase,entry,lease)=>{await authority.authorizeLease(lease,entry,phase);if(phase==="verify")verified++;return {scope:wrongEvidence?{...entry,index:99}:entry,verified:phase==="verify"}},
  read:async(entry,lease)=>{await authority.authorizeLease(lease,entry,"read");reads++;return new Uint8Array(entry.index===0?CHUNK_BYTES:1);},
@@ -36,6 +37,7 @@ test("private authority fences exact digest, requires all per-index evidence, CA
  envelopeReady=true;
  assert.equal(await authority.receipt(raw,digest,proof("receipt")),null);
  await authority.begin(raw,digest,proof("begin"));
+ assert.equal(await authority.hasVerifiedBaseline("lab"),false);
  envelopeDigest="f".repeat(64);await assert.rejects(authority.begin(raw,digest,proof("begin")));
  await assert.rejects(authority.operation("stage",digest,0,m.chunkSHA256s[0],proof("stage",0)));
  envelopeDigest="d".repeat(64);recoveryFingerprint="c".repeat(64);
@@ -56,6 +58,12 @@ test("private authority fences exact digest, requires all per-index evidence, CA
  assert.equal(verified,2);
  envelopeReady=false;await assert.rejects(authority.commit(digest,proof("commit")));envelopeReady=true;
  const receipt=await authority.commit(digest,proof("commit"));
+ assert.equal(await authority.hasVerifiedBaseline("lab"),true);
+ assert.equal(await authority.hasVerifiedBaseline("wrong"),false);
+ const head=store.list("chunk:verified-head:",16)[0];
+ store.put(head[0],{...head[1],graphId:"2".repeat(64)});
+ assert.equal(await authority.hasVerifiedBaseline("lab"),false);
+ store.put(head[0],head[1]);
  assert.deepEqual(await authority.receipt(raw,digest,proof("receipt")),receipt);
  assert.deepEqual(await authority.commit(digest,proof("commit")),receipt);
  assert.equal(signs,1);
@@ -66,6 +74,7 @@ test("private authority fences exact digest, requires all per-index evidence, CA
  assert.equal((await authority.readChunk(digest,1,m.chunkSHA256s[1],proof("read_chunk",1,"r"))).length,1);
  assert.equal(reads,1);
  envelopeReady=false;
+ assert.equal(await authority.hasVerifiedBaseline("lab"),false);
  await assert.rejects(authority.readChunk(digest,0,m.chunkSHA256s[0],proof("read_chunk",0,"r")));
  await assert.rejects(authority.renewReceipt(raw,digest,proof("renew_receipt",undefined,"r")));
  await assert.rejects(authority.receipt(raw,digest,proof("receipt")));
@@ -87,8 +96,8 @@ test("private authority fences exact digest, requires all per-index evidence, CA
  await authority.commit(nextDigest,proof("commit",undefined,"s",nextDigest));
  await assert.rejects(authority.renewReceipt(raw,digest,proof("renew_receipt",undefined,"r")));
  await assert.rejects(authority.readChunk(digest,0,m.chunkSHA256s[0],proof("read_chunk",0,"r")));
- active=false;await assert.rejects(authority.receipt(raw,digest,proof("receipt")));await assert.rejects(authority.renewReceipt(next,nextDigest,proof("renew_receipt",undefined,"r",nextDigest)));active=true;
- authority.setRule(p,false,1);authority.setRule(p,true,2);await assert.rejects(authority.receipt(raw,digest,proof("receipt")));
+ active=false;assert.equal(await authority.hasVerifiedBaseline("lab"),false);await assert.rejects(authority.receipt(raw,digest,proof("receipt")));await assert.rejects(authority.renewReceipt(next,nextDigest,proof("renew_receipt",undefined,"r",nextDigest)));active=true;
+ authority.setRule(p,false,1);assert.equal(await authority.hasVerifiedBaseline("lab"),false);authority.setRule(p,true,2);assert.equal(await authority.hasVerifiedBaseline("lab"),false);await assert.rejects(authority.receipt(raw,digest,proof("receipt")));
  db.close();
 });
 
@@ -100,4 +109,11 @@ test("maximum bounded chunk manifest fits 40 KiB; 513 chunks and over-limit bodi
   assert.equal(parseManifest(canonical).chunkSHA256s.length,512);
   assert.throws(()=>parseManifest(JSON.stringify({...manifest,cipherBytes:CHUNK_AGGREGATE_LIMIT+1,chunkSHA256s:Array(513).fill("a".repeat(64))})));
   assert.throws(()=>parseManifest(" ".repeat(CHUNK_MANIFEST_LIMIT+1)));
+});
+
+test("readiness graph is explicitly approved production only",()=>{
+ assert.equal(productionGraphId(undefined,"1".repeat(64)),null);
+ assert.equal(productionGraphId("development","1".repeat(64)),null);
+ assert.equal(productionGraphId("production","fixture"),null);
+ assert.equal(productionGraphId("production","1".repeat(64)),"1".repeat(64));
 });

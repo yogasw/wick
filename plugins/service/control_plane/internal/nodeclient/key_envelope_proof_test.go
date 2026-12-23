@@ -52,11 +52,17 @@ func TestRecoveryEnvelopePrivateHTTPS(t *testing.T) {
 	stores := 0
 	lost := true
 	badRead := false
+	codedRead := false
+	unknownLength := false
+	badReceipt := false
 	redirect := false
 	objects := map[string][]byte{}
 	approved := map[string]string{"delta": delta.EnvelopeSHA256, "snapshot": snap.EnvelopeSHA256}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
+		if r.Header.Get("Accept-Encoding") != "identity" {
+			t.Error("missing identity negotiation")
+		}
 		if r.URL.Path == "/leak" {
 			t.Error("credential followed redirect")
 			return
@@ -111,7 +117,14 @@ func TestRecoveryEnvelopePrivateHTTPS(t *testing.T) {
 				object[0] ^= 1
 			}
 			w.Header().Set("Content-Type", "application/octet-stream")
-			w.Header().Set("Content-Length", fmt.Sprint(len(object)))
+			if codedRead {
+				w.Header().Set("Content-Encoding", "gzip")
+			}
+			if unknownLength {
+				w.(http.Flusher).Flush()
+			} else {
+				w.Header().Set("Content-Length", fmt.Sprint(len(object)))
+			}
 			w.Write(object)
 			return
 		}
@@ -143,6 +156,10 @@ func TestRecoveryEnvelopePrivateHTTPS(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if badReceipt {
+			json.NewEncoder(w).Encode(map[string]any{"envelopeSHA256": i.EnvelopeSHA256})
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]any{"envelopeSHA256": i.EnvelopeSHA256, "stored": true, "created": !exists})
 	}))
 	defer server.Close()
@@ -218,8 +235,31 @@ func TestRecoveryEnvelopePrivateHTTPS(t *testing.T) {
 	badRead = true
 	if _, err := transport.Read(ctx, delta); err == nil {
 		t.Fatal("tampered response accepted")
+	} else if status, class := snapshotstream.KeyEnvelopeDiagnostic(err); status != 200 || class != "digest_mismatch" {
+		t.Fatalf("incorrect digest diagnostic: %d %s", status, class)
 	}
 	badRead = false
+	codedRead = true
+	if _, err := transport.Read(ctx, delta); err == nil {
+		t.Fatal("encoded response accepted")
+	} else if status, class := snapshotstream.KeyEnvelopeDiagnostic(err); status != 200 || class != "response_encoding" {
+		t.Fatalf("incorrect encoding diagnostic: %d %s", status, class)
+	}
+	codedRead = false
+	unknownLength = true
+	if _, err := transport.Read(ctx, delta); err == nil {
+		t.Fatal("unknown length accepted")
+	} else if status, class := snapshotstream.KeyEnvelopeDiagnostic(err); status != 200 || class != "response_length" {
+		t.Fatalf("incorrect length diagnostic: %d %s", status, class)
+	}
+	unknownLength = false
+	badReceipt = true
+	if _, err := transport.Publish(ctx, delta, wrapped); err == nil {
+		t.Fatal("incomplete receipt accepted")
+	} else if status, class := snapshotstream.KeyEnvelopeDiagnostic(err); status != 200 || class != "receipt_mismatch" {
+		t.Fatalf("incorrect receipt diagnostic: %d %s", status, class)
+	}
+	badReceipt = false
 	redirect = true
 	before = requests
 	if _, err := transport.Read(ctx, delta); err == nil || requests != before+1 {

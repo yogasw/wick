@@ -26,6 +26,13 @@ const ruleKey=(p:Policy)=>"chunk:rule:"+key(p);
 const headKey=(p:Policy)=>"chunk:head:"+key(p);
 const pendingKey=(p:Policy)=>"chunk:pending:"+key(p);
 const manifestKey=(digest:string)=>"chunk:manifest:"+digest;
+const verifiedHeadKey=(p:Policy)=>"chunk:verified-head:"+key(p);
+type VerifiedHead={digest:string,graphId:string};
+// Unique operator-provisioned identity for a single approved production graph.
+// Never reuse on an isolated/dev graph; no default or name heuristic.
+export function productionGraphId(mode:unknown,value:unknown):string|null {
+  return mode==="production"&&typeof value==="string"&&/^[0-9a-f]{64}$/u.test(value)?value:null;
+}
 function policyOf(m:Manifest):Policy {
   const {workspace,sender,receiver,dataset,keyId,keyEpoch}=m;
   return {workspace,sender,receiver,dataset,keyId,keyEpoch};
@@ -58,8 +65,9 @@ export interface ProgressDeps {
   read?:(entry:Readonly<Record<string,unknown>>,lease:string)=>Promise<Uint8Array>;
   sign:(claims:readonly (string|number)[])=>Promise<string>;
   now?:()=>number;
+  productionGraphId?:string|null;
 }
-export function createChunkProgress({store,authenticate,live,transfer,resolveEnvelope,read,sign,now=Date.now}:ProgressDeps) {
+export function createChunkProgress({store,authenticate,live,transfer,resolveEnvelope,read,sign,now=Date.now,productionGraphId:graphId=null}:ProgressDeps) {
   function requireRule(tx:Store,m:Manifest,epoch?:number) {
     const p=policyOf(m),r=tx.get<Rule>(ruleKey(p));
     if(!r?.enabled||JSON.stringify(r.policy)!==JSON.stringify(p)||(epoch!==undefined&&r.epoch!==epoch))throw deny();
@@ -232,7 +240,12 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       if(!sameEnvelope(current.envelope,r.envelope))throw deny();
       if(current.receipt){if(Number(current.receipt.claims[15])<=Math.floor(now()/1000))throw deny();return current.receipt;}
       if(current.progress.some(x=>x!==3)||(tx.get<number>(headKey(m))??0)!==m.generation-1)throw deny();
-      const receipt={claims,signature};current.receipt=receipt;tx.put(manifestKey(digest),current);tx.put(headKey(m),m.generation);tx.remove(pendingKey(m));return receipt;
+      const receipt={claims,signature};current.receipt=receipt;tx.put(manifestKey(digest),current);tx.put(headKey(m),m.generation);
+      // Mark only an authenticated new commit made in this approved graph.
+      // Do not retrofit historical, synthetic, or foreign-graph receipts.
+      if(graphId&&/^[0-9a-f]{64}$/u.test(graphId))tx.put(verifiedHeadKey(m),{digest,graphId});
+      else tx.remove(verifiedHeadKey(m));
+      tx.remove(pendingKey(m));return receipt;
     });
   }
   async function receipt(raw:string,digest:string,credential:unknown){
@@ -292,5 +305,30 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       return bytes;
     }finally{store.remove("chunk:lease:"+lease);}
   }
-  return {setRule,begin,status,operation,authorizeLease,commit,receipt,renewReceipt,readChunk};
+  // Internal owner-dashboard status only. No caller-chosen scope or digest,
+  // no storage read, proof consumption, receipt renewal, grant or raw data.
+  // A bounded scan may conservatively report linked when evidence is absent,
+  // stale, outside the approved graph, or beyond this inspection window.
+  async function hasVerifiedBaseline(workspace:string):Promise<boolean>{
+    if(!graphId||!id.test(workspace))return false;
+    const heads=store.list<VerifiedHead>("chunk:verified-head:",16);
+    for(const [k,head] of heads){
+      if(head?.graphId!==graphId||!hash.test(head.digest))continue;
+      try{
+        const prior=row(head.digest);
+        if(prior.manifest.workspace!==workspace||k!==verifiedHeadKey(prior.manifest))continue;
+        requireCommitted(store,prior,head.digest,false);
+        await checkLive(prior.manifest);
+        await pinnedEnvelope(prior);
+        // After async external checks, reread current head/rule and envelope
+        // to reject replacement/revocation that occurred during inspection.
+        const current=store.get<VerifiedHead>(k),latest=row(head.digest);
+        if(current?.digest!==head.digest||current.graphId!==graphId||!sameEnvelope(prior.envelope,latest.envelope))continue;
+        requireCommitted(store,latest,head.digest,false);
+        return true;
+      }catch{ /* fail closed; no provider errors or evidence details returned */ }
+    }
+    return false;
+  }
+  return {setRule,begin,status,operation,authorizeLease,commit,receipt,renewReceipt,readChunk,hasVerifiedBaseline};
 }

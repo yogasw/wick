@@ -1,11 +1,13 @@
 // Local integration candidate. Named private RPC capabilities only.
 import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
 import {SQLiteStore} from "../worker/src/store.ts";
-import {createChunkProgress} from "./chunk-progress.ts";
+import {createChunkProgress,productionGraphId} from "./chunk-progress.ts";
 import type {EnvelopeScope} from "./key-envelope-registry.ts";
 type Phase="stage"|"promote"|"verify";
 interface Env {
   WORKSPACE_ID:string;
+  SYNC_AUTHORITY_STATUS_MODE?:string;
+  SYNC_AUTHORITY_GRAPH_ID?:string;
   CHUNK_PROGRESS?:DurableObjectNamespace<ChunkProgressRegistry>;
   SYNC_NODE_IDENTITY?:{
     authenticateIntent(workspace:string,node:string,token:unknown,sequence:unknown,proof:unknown,intent:string):Promise<{workspace:string,nodeId:string}|null>;
@@ -22,6 +24,7 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
     super(ctx,env);
     this.progress=createChunkProgress({
       store:new SQLiteStore(ctx.storage),
+      productionGraphId:productionGraphId(env.SYNC_AUTHORITY_STATUS_MODE,env.SYNC_AUTHORITY_GRAPH_ID),
       authenticate:async(workspace,sender,intent,cred:any)=>{
         if(workspace!==env.WORKSPACE_ID||!env.SYNC_NODE_IDENTITY||!cred||cred.nodeId!==sender)return false;
         const identity=await env.SYNC_NODE_IDENTITY.authenticateIntent(workspace,sender,cred.token,cred.sequence,cred.proof,intent);
@@ -33,6 +36,13 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
       read:async(...args)=>{if(!env.CHUNK_READER)throw Error("chunk_reader_unconfigured");return env.CHUNK_READER.read(...args);},
       sign:async(claims)=>{if(!env.CHUNK_RECEIPT_SIGNER)throw Error("chunk_signer_unconfigured");return env.CHUNK_RECEIPT_SIGNER.signClaims(claims);},
     });
+  }
+  async readiness(){
+    const graphId=productionGraphId(this.env.SYNC_AUTHORITY_STATUS_MODE,this.env.SYNC_AUTHORITY_GRAPH_ID);
+    if(!graphId||!this.env.SYNC_NODE_IDENTITY||!this.env.CHUNK_STORAGE||!this.env.KEY_ENVELOPE_READINESS||!this.env.CHUNK_READER||!this.env.CHUNK_RECEIPT_SIGNER)
+      throw Error("sync_authority_status_unavailable");
+    return {version:1,workspaceId:this.env.WORKSPACE_ID,graphId,mode:"production",
+      status:await this.progress.hasVerifiedBaseline(this.env.WORKSPACE_ID)?"verified":"linked"};
   }
   setRule(p:any,enabled:boolean,expectedEpoch:number){if(p?.workspace!==this.env.WORKSPACE_ID)throw Error("chunk_scope_invalid");return this.progress.setRule(p,enabled,expectedEpoch);}
   begin(...args:Parameters<typeof this.progress.begin>){return this.progress.begin(...args);}
@@ -75,4 +85,10 @@ export class ChunkRecipientCoordinator extends WorkerEntrypoint<Env>{
 }
 export class ChunkReadLeaseVerifier extends WorkerEntrypoint<Env>{
   authorizeReadLease(...args:Parameters<ChunkProgressRegistry["authorizeReadLease"]>){return registry(this.env).authorizeReadLease(...args);}
+}
+
+// Bind only to Gate's existing owner-authenticated overview. No mutation,
+ // object names, manifest data, caller scope or grant methods.
+export class ChunkAuthorityStatus extends WorkerEntrypoint<Env>{
+  readiness(){return registry(this.env).readiness();}
 }

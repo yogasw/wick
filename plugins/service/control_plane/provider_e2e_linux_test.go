@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -361,13 +362,13 @@ func TestSignIsolatedKiloProviderFixture(t *testing.T) {
 	}
 }
 
-func readProviderFixtureApproval() (providerFixtureApproval, *ecdsa.PublicKey, *ecdsa.PublicKey, error) {
+func readProviderFixtureApprovalFile(name string, requireCurrent bool) (providerFixtureApproval, *ecdsa.PublicKey, *ecdsa.PublicKey, error) {
 	var bad providerFixtureApproval
 	root, _, err := providerExpectedRoot()
 	if err != nil {
 		return bad, nil, nil, err
 	}
-	raw, err := providerRead(root, "fixture-approval.json", 16<<10)
+	raw, err := providerRead(root, name, 16<<10)
 	if err != nil {
 		return bad, nil, nil, err
 	}
@@ -378,7 +379,7 @@ func readProviderFixtureApproval() (providerFixtureApproval, *ecdsa.PublicKey, *
 		return bad, nil, nil, errors.New("invalid isolated fixture approval")
 	}
 	now := time.Now().Unix()
-	if p.IssuedAt <= 0 || p.IssuedAt > now || p.ExpiresAt <= now || p.ExpiresAt-p.IssuedAt > 15*60 {
+	if p.IssuedAt <= 0 || p.IssuedAt > now || p.ExpiresAt <= p.IssuedAt || p.ExpiresAt-p.IssuedAt > 15*60 || (requireCurrent && p.ExpiresAt <= now) {
 		return bad, nil, nil, errors.New("isolated fixture approval expired")
 	}
 	owner, err := providerPublic(root, "fixture-owner-public.der", p.OwnerFingerprint)
@@ -394,6 +395,90 @@ func readProviderFixtureApproval() (providerFixtureApproval, *ecdsa.PublicKey, *
 		return bad, nil, nil, err
 	}
 	return p, owner, receipt, nil
+}
+
+const providerFixtureRenewMode = "renew-exact-prebaseline-fixture-approval-v1"
+const providerFixtureUseRenewedMode = "use-exact-renewed-fixture-approval-v1"
+
+func providerSameRenewedScope(prior, next providerFixtureApproval) bool {
+	if next.IssuedAt <= prior.IssuedAt || next.ExpiresAt <= prior.ExpiresAt {
+		return false
+	}
+	next.IssuedAt = prior.IssuedAt
+	next.ExpiresAt = prior.ExpiresAt
+	return next == prior
+}
+
+func readProviderFixtureApproval() (providerFixtureApproval, *ecdsa.PublicKey, *ecdsa.PublicKey, error) {
+	if providerEnv("USE_RENEWED_APPROVAL") == "" {
+		return readProviderFixtureApprovalFile("fixture-approval.json", true)
+	}
+	var bad providerFixtureApproval
+	if providerEnv("USE_RENEWED_APPROVAL") != providerFixtureUseRenewedMode || providerEnv("RESUME") != providerFixtureResumeMode {
+		return bad, nil, nil, errors.New("renewed isolated approval requires exact explicit resume")
+	}
+	prior, owner, receipt, err := readProviderFixtureApprovalFile("fixture-approval.json", false)
+	if err != nil {
+		return bad, nil, nil, err
+	}
+	next, owner2, receipt2, err := readProviderFixtureApprovalFile("fixture-resume-approval.json", true)
+	if err != nil || !providerSameRenewedScope(prior, next) || !owner.Equal(owner2) || !receipt.Equal(receipt2) {
+		return bad, nil, nil, errors.New("renewed approval changed independently pinned fixture scope")
+	}
+	return next, owner, receipt, nil
+}
+
+// Optional reviewed local renewal for an expired pre-baseline fixture.
+// Retain the original signed approval; issue a single separately named
+// renewed file with exactly the same scope/pins and new validity times.
+// This never reconfigures the isolated provider or grants production access.
+func TestRenewIsolatedKiloProviderFixtureApproval(t *testing.T) {
+	if providerEnv("RENEW_APPROVAL") != providerFixtureRenewMode {
+		t.Skip("explicit isolated fixture approval renewal required")
+	}
+	if providerEnv("RESUME") != providerFixtureResumeMode || providerEnv("USE_RENEWED_APPROVAL") != "" {
+		t.Fatal("exact pre-baseline resume required before local approval renewal")
+	}
+	p, owner, _, err := readProviderFixtureApprovalFile("fixture-approval.json", false)
+	if err != nil {
+		t.Fatal("prior independently pinned fixture approval signature invalid")
+	}
+	if _, _, _, err := providerOpaqueArtifacts(p); err != nil {
+		t.Fatal("unchanged synthetic opaque envelope required")
+	}
+	if _, _, err := resumeProviderFixtureDatabase(t.Context(), p); err != nil {
+		t.Fatal("fixture not at exact pre-baseline state; no renewal")
+	}
+	raw, err := providerRead(p.Root, "fixture-owner-private.der", 4096)
+	if err != nil {
+		t.Fatal("cannot open same synthetic fixture owner signer")
+	}
+	defer clear(raw)
+	parsed, err := x509.ParsePKCS8PrivateKey(raw)
+	private, ok := parsed.(*ecdsa.PrivateKey)
+	if err != nil || !ok || !private.PublicKey.Equal(owner) {
+		t.Fatal("same synthetic fixture owner signer required")
+	}
+	next := p
+	next.IssuedAt = time.Now().Unix()
+	next.ExpiresAt = next.IssuedAt + 15*60
+	if !providerSameRenewedScope(p, next) {
+		t.Fatal("renewal must extend exact previously signed validity only")
+	}
+	body, err := json.Marshal(next)
+	if err != nil {
+		t.Fatal("cannot encode exact renewed fixture approval")
+	}
+	sum := sha256.Sum256(append([]byte(providerFixtureDomain), body...))
+	sig, err := ecdsa.SignASN1(rand.Reader, private, sum[:])
+	if err != nil {
+		t.Fatal("cannot sign exact renewed fixture approval")
+	}
+	signed, err := json.Marshal(signedProviderFixture{Approval: body, Signature: sig})
+	if err != nil || providerWrite(p.Root, "fixture-resume-approval.json", signed) != nil {
+		t.Fatal("cannot publish separate one-time renewed approval")
+	}
+	t.Log("Original signed approval retained; exact synthetic fixture validity renewed only.")
 }
 
 // Test-only existing runtime entry. Never create identity or enrollment,
@@ -450,49 +535,271 @@ func providerFixtureDatabase(ctx context.Context, p providerFixtureApproval) (st
 		return "", "", errors.New("fixture scratch is not empty")
 	}
 	source := filepath.Join(p.Root, "source", "synthetic.sqlite")
-	f, err := os.OpenFile(source, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	schema, err := createProviderSyntheticDatabase(ctx, source)
 	if err != nil {
 		return "", "", err
 	}
+	return source, schema, nil
+}
+
+func expectedProviderFixtureSchema(ctx context.Context) (string, error) {
+	// Independent expected catalog derives only from the fixed trusted DDL.
+	trusted, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return "", err
+	}
+	defer trusted.Close()
+	if _, err := trusted.ExecContext(ctx, providerFixtureDDL); err != nil {
+		return "", err
+	}
+	return snapshot.OfflineSchemaDigest(ctx, trusted)
+}
+
+// Exclusively create the exact deterministic synthetic file. Used for
+// first-run fixture and private temporary resume-reference only.
+func createProviderSyntheticDatabase(ctx context.Context, source string) (schema string, retErr error) {
+	f, err := os.OpenFile(source, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return "", err
+	}
 	if err := f.Close(); err != nil {
-		return "", "", err
+		return "", err
 	}
 	u := url.URL{Scheme: "file", Path: source, RawQuery: "mode=rw"}
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	defer db.Close()
+	defer func() { retErr = errors.Join(retErr, db.Close()) }()
 	if _, err := db.ExecContext(ctx, providerFixtureDDL); err != nil {
-		return "", "", err
+		return "", err
 	}
 	if _, err := db.ExecContext(ctx, "INSERT INTO fixture VALUES(1,?,zeroblob(?))", providerFixtureMarker, providerFixturePayload); err != nil {
-		return "", "", err
+		return "", err
 	}
 	actual, err := snapshot.OfflineSchemaDigest(ctx, db)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	// The expected schema comes independently from the fixed trusted
-	// DDL, never from the fixture source or runtime provider metadata.
-	trusted, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		return "", "", err
-	}
-	defer trusted.Close()
-	if _, err := trusted.ExecContext(ctx, providerFixtureDDL); err != nil {
-		return "", "", err
-	}
-	schema, err := snapshot.OfflineSchemaDigest(ctx, trusted)
+	schema, err = expectedProviderFixtureSchema(ctx)
 	if err != nil || schema != actual {
-		return "", "", errors.New("synthetic schema mismatch")
+		return "", errors.New("synthetic schema mismatch")
 	}
 	var pageSize, pages int64
 	if db.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize) != nil || db.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages) != nil ||
 		pageSize <= 0 || pages <= 0 || pages > providerFixturePlainLimit/pageSize {
-		return "", "", errors.New("synthetic source exceeded hard byte bound")
+		return "", errors.New("synthetic source exceeded hard byte bound")
+	}
+	return schema, nil
+}
+
+const providerFixtureResumeMode = "resume-exact-prebaseline-envelope-fixture-v1"
+
+func providerResumeEmpty(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	return err == nil && len(entries) == 0
+}
+
+func providerResumePrivateFile(path string) (os.FileInfo, error) {
+	if !canonicalNodePath(path) {
+		return nil, errors.New("noncanonical recovered fixture file")
+	}
+	var st unix.Stat_t
+	if unix.Lstat(path, &st) != nil || !nodePrivateFile(st) || st.Mode&0777 != 0600 {
+		return nil, errors.New("unprotected recovered fixture file")
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("invalid recovered fixture file")
+	}
+	return info, nil
+}
+
+// Reconcile only the precise pre-baseline phase: all local generated
+// directories exist, no capture/prepared/receipt/temp/spool/restore state
+// whatsoever, and the exact synthetic fixture file is independently known.
+// The signed fixture approval and remote pins are checked before invoking
+// this helper. The operator must independently confirm the isolated remote
+// baseline namespace is still empty; envelope Publish/Read can be retried
+// idempotently because its exact opaque digest was independently approved.
+func resumeProviderFixtureDatabase(ctx context.Context, p providerFixtureApproval) (source, schema string, retErr error) {
+	bad := errors.New("resume refused: fixture is not the exact empty pre-baseline state")
+	root, id, err := providerExpectedRoot()
+	if err != nil || root != p.Root || id != p.FixtureID || !providerPrivatePersistentDir(root) {
+		return "", "", bad
+	}
+	allowedFiles := map[string]bool{"fixture-recovery-private.bin": true, "fixture-key.envelope": true, "fixture-owner-private.der": true,
+		"fixture-owner-public.der": true, "fixture-approval-request.json": true, "fixture-receipt-public.der": true, "fixture-approval.json": true}
+	if providerEnv("USE_RENEWED_APPROVAL") == providerFixtureUseRenewedMode {
+		allowedFiles["fixture-resume-approval.json"] = true
+	}
+	dirs := map[string]bool{"source": true, "spool": true, "restore-cipher": true, "recovery": true, "journal": true}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return "", "", bad
+	}
+	found := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		path := filepath.Join(root, name)
+		if dirs[name] {
+			if !providerPrivatePersistentDir(path) {
+				return "", "", bad
+			}
+			found++
+			if name != "source" && !providerResumeEmpty(path) {
+				return "", "", bad
+			}
+		} else if allowedFiles[name] {
+			if _, err := providerResumePrivateFile(path); err != nil {
+				return "", "", bad
+			}
+		} else {
+			return "", "", bad
+		}
+	}
+	if found != len(dirs) {
+		return "", "", bad
+	}
+	// Critical approval and envelope artifacts must still exist; optional
+	// synthetic owner private key and unsigned template need not remain.
+	for _, name := range []string{"fixture-recovery-private.bin", "fixture-key.envelope", "fixture-owner-public.der", "fixture-receipt-public.der", "fixture-approval.json"} {
+		if _, err := providerResumePrivateFile(filepath.Join(root, name)); err != nil {
+			return "", "", bad
+		}
+	}
+	if !canonicalNodePath(p.Scratch) || filepath.Base(p.Scratch) != p.FixtureID+"-scratch" || !nodePathsDisjoint(p.Scratch, root) {
+		return "", "", bad
+	}
+	var scratchInfo unix.Stat_t
+	var fs unix.Statfs_t
+	if unix.Lstat(p.Scratch, &scratchInfo) != nil || scratchInfo.Mode&unix.S_IFMT != unix.S_IFDIR || scratchInfo.Mode&0777 != 0700 ||
+		scratchInfo.Uid != uint32(os.Geteuid()) || unix.Statfs(p.Scratch, &fs) != nil || fs.Type != unix.TMPFS_MAGIC || !providerResumeEmpty(p.Scratch) {
+		return "", "", bad
+	}
+	sourceDir := filepath.Join(root, "source")
+	files, err := os.ReadDir(sourceDir)
+	if err != nil || len(files) != 1 || files[0].Name() != "synthetic.sqlite" {
+		return "", "", bad
+	}
+	source = filepath.Join(sourceDir, "synthetic.sqlite")
+	before, err := providerResumePrivateFile(source)
+	if err != nil || before.Size() < 100 || before.Size() > providerFixturePlainLimit {
+		return "", "", bad
+	}
+	schema, err = expectedProviderFixtureSchema(ctx)
+	if err != nil {
+		return "", "", bad
+	}
+	if err := checkProviderResumeDatabase(ctx, source, schema, before.Size()); err != nil {
+		return "", "", bad
+	}
+	// Require the complete physical source image to be reproducible from
+	// the exact known synthetic fixture SQL, not merely valid rows. This
+	// also excludes hidden bytes in unused SQLite pages. Never rewrite the
+	// source or use its contents as the reference. The reference is private
+	// approved tmpfs only and removed on every outcome.
+	refDir, err := os.MkdirTemp(p.Scratch, ".fixture-resume-reference-")
+	if err != nil {
+		return "", "", bad
+	}
+	defer func() {
+		if err := os.RemoveAll(refDir); err != nil {
+			source, schema = "", ""
+			retErr = errors.Join(retErr, bad)
+		}
+		if !providerResumeEmpty(p.Scratch) {
+			source, schema = "", ""
+			retErr = errors.Join(retErr, bad)
+		}
+	}()
+	ref := filepath.Join(refDir, "synthetic.sqlite")
+	if expected, err := createProviderSyntheticDatabase(ctx, ref); err != nil || expected != schema {
+		return "", "", bad
+	}
+	want, err := providerResumeFileDigest(ctx, ref)
+	if err != nil {
+		return "", "", bad
+	}
+	got, err := providerResumeFileDigest(ctx, source)
+	if err != nil || got != want {
+		return "", "", bad
+	}
+	after, err := providerResumePrivateFile(source)
+	if err != nil || !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+		return "", "", bad
 	}
 	return source, schema, nil
+}
+
+func checkProviderResumeDatabase(ctx context.Context, source, schema string, physicalSize int64) error {
+	bad := errors.New("invalid exact synthetic resume source")
+	u := url.URL{Scheme: "file", Path: source, RawQuery: "mode=ro&immutable=1&_pragma=trusted_schema(0)&_pragma=query_only(1)&_pragma=temp_store(2)"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return bad
+	}
+	defer db.Close()
+	actual, err := snapshot.OfflineSchemaDigest(ctx, db)
+	if err != nil || actual != schema {
+		return bad
+	}
+	var pageSize, pages int64
+	if db.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize) != nil || db.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages) != nil ||
+		pageSize <= 0 || pages <= 0 || pages > providerFixturePlainLimit/pageSize || pageSize*pages != physicalSize {
+		return bad
+	}
+	rows, err := db.QueryContext(ctx, "PRAGMA integrity_check")
+	if err != nil {
+		return bad
+	}
+	var result string
+	ok := rows.Next() && rows.Scan(&result) == nil && result == "ok" && !rows.Next() && rows.Err() == nil
+	rows.Close()
+	if !ok {
+		return bad
+	}
+	rows, err = db.QueryContext(ctx, "SELECT id,marker,typeof(payload),length(payload),payload=zeroblob(?) FROM fixture", providerFixturePayload)
+	if err != nil {
+		return bad
+	}
+	defer rows.Close()
+	var id, size int
+	var marker, kind string
+	var zero bool
+	if !rows.Next() || rows.Scan(&id, &marker, &kind, &size, &zero) != nil || id != 1 || marker != providerFixtureMarker || kind != "blob" || size != providerFixturePayload || !zero || rows.Next() || rows.Err() != nil {
+		return bad
+	}
+	return nil
+}
+
+func providerResumeFileDigest(ctx context.Context, path string) ([sha256.Size]byte, error) {
+	var out [sha256.Size]byte
+	before, err := providerResumePrivateFile(path)
+	if err != nil || before.Size() < 100 || before.Size() > providerFixturePlainLimit {
+		return out, errors.New("invalid bounded resume image")
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return out, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	actual, err := f.Stat()
+	if err != nil || !os.SameFile(before, actual) || actual.Size() != before.Size() {
+		return out, errors.New("resume source changed during open")
+	}
+	h := sha256.New()
+	if err := ctx.Err(); err != nil {
+		return out, err
+	}
+	n, err := io.Copy(h, io.LimitReader(f, providerFixturePlainLimit+1))
+	after, statErr := f.Stat()
+	if err != nil || statErr != nil || n != actual.Size() || after.Size() != actual.Size() || !after.ModTime().Equal(actual.ModTime()) || ctx.Err() != nil {
+		return out, errors.New("resume source changed during read")
+	}
+	copy(out[:], h.Sum(nil))
+	return out, nil
 }
 
 // RoundTripper permits exactly signed isolated machine chunk endpoint.
@@ -581,11 +888,20 @@ func TestIsolatedKiloProviderBaselineE2E(t *testing.T) {
 		t.Fatal("protected synthetic recovery envelope required")
 	}
 	envelopeScope := snapshotstream.KeyEnvelopeScope{Purpose: "snapshot", KeyScope: scope, EnvelopeSHA256: p.EnvelopeSHA256}
-	// Every local destination is tied to a newly-created fixture before
-	// any provider mutation. Existing runtime artifacts refuse execution.
-	source, schema, err := providerFixtureDatabase(ctx, p)
+	// Every local destination is tied to an approved synthetic fixture
+	// before any provider mutation. Existing artifacts are denied by
+	// default; only an explicit exact pre-baseline resume is accepted.
+	var source, schema string
+	switch providerEnv("RESUME") {
+	case "":
+		source, schema, err = providerFixtureDatabase(ctx, p)
+	case providerFixtureResumeMode:
+		source, schema, err = resumeProviderFixtureDatabase(ctx, p)
+	default:
+		t.Fatal("unknown isolated fixture resume opt-in")
+	}
 	if err != nil {
-		t.Fatal("unable to create new bounded synthetic SQLite fixture")
+		t.Fatal("unable to prepare or strictly reconcile exact synthetic pre-baseline fixture")
 	}
 	// Verify existing enrollment only, then publish exact previously
 	// approved opaque envelope to the isolated namespace. No new key or
@@ -595,17 +911,28 @@ func TestIsolatedKiloProviderBaselineE2E(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if _, err := keyTransport.Publish(ctx, envelopeScope, wrapped); err != nil {
-			return err
+		created, err := keyTransport.Publish(ctx, envelopeScope, wrapped)
+		if err != nil {
+			// Native envelope transport returns only bounded sanitized
+			// operation/status errors, never headers, body or credential.
+			return fmt.Errorf("opaque fixture envelope publish: %w", err)
 		}
+		t.Logf("Opaque synthetic fixture envelope Publish verified (created=%t).", created)
 		got, err := keyTransport.Read(ctx, envelopeScope)
-		if err != nil || !bytes.Equal(got, wrapped) {
-			return errors.New("opaque synthetic envelope readback failed")
+		if err != nil {
+			return fmt.Errorf("opaque fixture envelope read: %w", err)
+		}
+		if !bytes.Equal(got, wrapped) {
+			return errors.New("opaque synthetic envelope exact readback failed")
 		}
 		_, err = snapshotstream.OpenSnapshotRecoveryEnvelope(envelopeScope, got, recovery)
-		return err
+		if err != nil {
+			return errors.New("opaque synthetic fixture hybrid open failed")
+		}
+		t.Log("Opaque synthetic fixture envelope authenticated Read verified.")
+		return nil
 	}); err != nil {
-		t.Fatal("existing session or isolated synthetic envelope provider test failed")
+		t.Fatalf("existing session or isolated synthetic envelope provider test failed: %v", err)
 	}
 	policy := nodeBaselinePolicy{Format: nodeBaselinePolicyVersion, Workspace: p.Workspace, NodeID: p.NodeID, Revision: p.FixtureID,
 		IssuedAt: p.IssuedAt, ExpiresAt: p.ExpiresAt, AllowBackup: true, AllowRestore: true,

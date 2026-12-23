@@ -142,6 +142,9 @@ export interface WorkerEnv {
   KEY_ENVELOPE_PUBLISHER?: KeyEnvelopePublisherRPC
   KEY_ENVELOPE_RECIPIENT?: KeyEnvelopeRecipientRPC
   REVOCATION_FANOUT_ENABLED?: string
+  SYNC_AUTHORITY_STATUS_MODE?:string
+  SYNC_AUTHORITY_GRAPH_ID?:string
+  SYNC_AUTHORITY_STATUS?:{readiness():Promise<unknown>}
   STORAGE_METADATA?: {usage(): Promise<unknown>; temporaryUsage?(): Promise<unknown>}
   SNAPSHOT_REVOKER?: SnapshotRevoker
   KMS_REVOKER?: KmsRevoker

@@ -458,7 +458,7 @@ test('owner infrastructure reports current Gate endpoints and binding presence w
   const f = await testFixture({ NODE_REQUEST_AUTH: 'proof-v1', GATE_MACHINE_INGRESS_ENABLED: 'true', GATE_MACHINE_ORIGIN: addr, GATE_WORKER_NAME: 'my-gate-worker', COMMAND_SIGNER: {}, GATE_DELTA_SYNC_REQUESTS: 'false' });
   assert.equal((await f.call('/v1/nodes')).status,401);
   const data=await (await f.owner('/v1/nodes')).json();
-  assert.deepEqual(data.infrastructure,{workerName:'my-gate-worker',dashboardOrigin:origin,deviceOrigin:addr,workspaceId:f.env.WORKSPACE_ID,registry:'responding',commandSigner:true,kmsRevoker:false,snapshotRevoker:false,syncRequests:false,storageMetadata:false});
+  assert.deepEqual(data.infrastructure,{workerName:'my-gate-worker',dashboardOrigin:origin,deviceOrigin:addr,workspaceId:f.env.WORKSPACE_ID,registry:'responding',commandSigner:true,kmsRevoker:false,snapshotRevoker:false,syncRequests:false,syncReadyDevices:0,authorityIntegration:"not_linked",storageMetadata:false});
   assert.ok(!JSON.stringify(data.infrastructure).includes('COMMAND_SIGNING_JWK'));
   const old=await testFixture();
   const meta=(await (await old.owner('/v1/nodes')).json()).infrastructure;
@@ -503,4 +503,23 @@ test('R2 temporary metadata is independent, owner-only and cannot alias destinat
   assert.deepEqual(await (await alias.owner('/v1/storage/status')).json(),{status:'configured',...primary,temporary:{status:'unavailable'}})
   const bad=await testFixture({STORAGE_METADATA:{usage:async()=>primary,temporaryUsage:async()=>({...temporary,keys:['secret']})}})
   assert.deepEqual(await (await bad.owner('/v1/storage/status')).json(),{status:'configured',...primary,temporary:{status:'unavailable'}})
+})
+
+test('owner authority status allows exact production graph evidence, never raw provider records', async () => {
+  let reads=0
+  const graphId="a".repeat(64)
+  let value:any={version:1,workspaceId:defaultEnv.WORKSPACE_ID,graphId,mode:"production",status:"linked"}
+  const f=await testFixture({SYNC_AUTHORITY_STATUS_MODE:"production",SYNC_AUTHORITY_GRAPH_ID:graphId,SYNC_AUTHORITY_STATUS:{async readiness(){reads++;return value}}})
+  assert.equal((await f.call('/v1/nodes')).status,401)
+  assert.equal(reads,0)
+  const read=async()=> (await (await f.owner('/v1/nodes')).json()).infrastructure
+  assert.equal((await read()).authorityIntegration,"linked")
+  value={...value,status:"verified"}
+  const verified=await read();assert.equal(verified.authorityIntegration,"verified")
+  assert.ok(!JSON.stringify(verified).includes(graphId))
+  for(const bad of [{...value,workspaceId:"foreign"},{...value,graphId:"b".repeat(64)},{...value,mode:"development"},{...value,objects:["private"]}]){
+    value=bad;assert.equal((await read()).authorityIntegration,"not_verified")
+  }
+  const noMode=await testFixture({SYNC_AUTHORITY_GRAPH_ID:graphId,SYNC_AUTHORITY_STATUS:{async readiness(){throw Error("must not call")}}})
+  assert.equal((await (await noMode.owner('/v1/nodes')).json()).infrastructure.authorityIntegration,"not_verified")
 })

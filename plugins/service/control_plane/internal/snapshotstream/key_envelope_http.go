@@ -32,6 +32,39 @@ const KeyEnvelopePath = "/v1/key-envelopes"
 var ErrKeyEnvelopeAbsent = errors.New("approved recovery envelope absent")
 var errKeyEnvelope = errors.New("invalid private recovery envelope")
 
+// keyEnvelopeFailure intentionally retains only fixed operation/class and
+// numeric HTTP status; never response bodies, request proofs, URLs or keys.
+type keyEnvelopeFailure struct {
+	action, class string
+	status        int
+}
+
+func (e *keyEnvelopeFailure) Error() string {
+	return fmt.Sprintf("private recovery envelope %s failed (%s, HTTP %d)", e.action, e.class, e.status)
+}
+func keyEnvelopeFail(action, class string, status int) error {
+	return &keyEnvelopeFailure{action: action, class: class, status: status}
+}
+
+// KeyEnvelopeDiagnostic exposes only safe fixed classes and HTTP status for
+// test/operational diagnostics. status=0 means no observed HTTP response.
+func KeyEnvelopeDiagnostic(err error) (int, string) {
+	if err == nil {
+		return http.StatusOK, "ok"
+	}
+	if errors.Is(err, ErrKeyEnvelopeAbsent) {
+		return http.StatusNotFound, "authenticated_absence"
+	}
+	var failure *keyEnvelopeFailure
+	if errors.As(err, &failure) {
+		return failure.status, failure.class
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return 0, "cancelled"
+	}
+	return 0, "local_preflight"
+}
+
 // KeyEnvelopeScope is pinned by independently verified owner policy before
 // network submission. The exact ciphertext SHA-256 is approved, not merely
 // the key ID or recovery public fingerprint.
@@ -128,12 +161,12 @@ func NewHTTPKeyEnvelopeTransport(origin string, client *http.Client, authorize A
 func (t *HTTPKeyEnvelopeTransport) Publish(ctx context.Context, s KeyEnvelopeScope, wrapped []byte) (bool, error) {
 	i := s.intent(chunkwire.StoreKeyEnvelope)
 	if !i.Valid() || !s.matches(wrapped) {
-		return false, errKeyEnvelope
+		return false, keyEnvelopeFail(i.Action, "invalid_approved_envelope", 0)
 	}
 	stable := bytes.Clone(wrapped)
 	defer clear(stable)
 	if !s.matches(stable) {
-		return false, errKeyEnvelope
+		return false, keyEnvelopeFail(i.Action, "invalid_approved_envelope", 0)
 	}
 	raw, err := t.request(ctx, i, stable)
 	if err != nil {
@@ -143,7 +176,7 @@ func (t *HTTPKeyEnvelopeTransport) Publish(ctx context.Context, s KeyEnvelopeSco
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	if d.Decode(&receipt) != nil || d.Decode(new(any)) != io.EOF || receipt.SHA256 != s.EnvelopeSHA256 || receipt.Stored == nil || !*receipt.Stored || receipt.Created == nil {
-		return false, errKeyEnvelope
+		return false, keyEnvelopeFail(i.Action, "receipt_mismatch", http.StatusOK)
 	}
 	return *receipt.Created, nil
 }
@@ -153,7 +186,7 @@ func (t *HTTPKeyEnvelopeTransport) Publish(ctx context.Context, s KeyEnvelopeSco
 func (t *HTTPKeyEnvelopeTransport) Read(ctx context.Context, s KeyEnvelopeScope) ([]byte, error) {
 	i := s.intent(chunkwire.ReadKeyEnvelope)
 	if !i.Valid() {
-		return nil, errKeyEnvelope
+		return nil, keyEnvelopeFail(i.Action, "invalid_scope", 0)
 	}
 	raw, err := t.request(ctx, i, nil)
 	if err != nil {
@@ -161,17 +194,17 @@ func (t *HTTPKeyEnvelopeTransport) Read(ctx context.Context, s KeyEnvelopeScope)
 	}
 	if !s.matches(raw) {
 		clear(raw)
-		return nil, errKeyEnvelope
+		return nil, keyEnvelopeFail(i.Action, "digest_mismatch", http.StatusOK)
 	}
 	return raw, nil
 }
 func (t *HTTPKeyEnvelopeTransport) request(ctx context.Context, i chunkwire.KeyEnvelopeIntent, body []byte) ([]byte, error) {
 	if t == nil || t.origin == nil || t.client == nil || t.authorize == nil || !i.Valid() {
-		return nil, errKeyEnvelope
+		return nil, keyEnvelopeFail(i.Action, "invalid_scope", 0)
 	}
 	intent, err := json.Marshal(i)
 	if err != nil || len(intent) > 1536 {
-		return nil, errKeyEnvelope
+		return nil, keyEnvelopeFail(i.Action, "invalid_intent", 0)
 	}
 	u := *t.origin
 	u.Path = KeyEnvelopePath + "/" + i.Action
@@ -186,13 +219,13 @@ func (t *HTTPKeyEnvelopeTransport) request(ctx context.Context, i chunkwire.KeyE
 	var requestErr error
 	authErr := t.authorize(ctx, i, func(proofCtx context.Context, credential []byte) error {
 		if submitted {
-			requestErr = errors.New("key envelope proof submitted twice")
+			requestErr = keyEnvelopeFail(i.Action, "proof_reuse", 0)
 			return requestErr
 		}
 		submitted = true
 		requestErr = func() error {
 			if proofCtx == nil || len(credential) == 0 || len(credential) > 2048 {
-				return errKeyEnvelope
+				return keyEnvelopeFail(i.Action, "invalid_credential", 0)
 			}
 			reqCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
@@ -207,8 +240,9 @@ func (t *HTTPKeyEnvelopeTransport) request(ctx context.Context, i chunkwire.KeyE
 			}
 			req, err := http.NewRequestWithContext(reqCtx, method, u.String(), rd)
 			if err != nil {
-				return errKeyEnvelope
+				return keyEnvelopeFail(i.Action, "request_construction", 0)
 			}
+			req.Header.Set("Accept-Encoding", "identity")
 			req.Header.Set("Wick-Key-Intent", base64.RawURLEncoding.EncodeToString(intent))
 			req.Header.Set("Wick-Key-Credential", base64.RawURLEncoding.EncodeToString(credential))
 			if body != nil {
@@ -221,7 +255,7 @@ func (t *HTTPKeyEnvelopeTransport) request(ctx context.Context, i chunkwire.KeyE
 			}
 			resp, err := t.client.Do(req)
 			if err != nil {
-				return errors.New("private recovery envelope request failed")
+				return keyEnvelopeFail(i.Action, "network_or_tls", 0)
 			}
 			defer resp.Body.Close()
 			if i.Action == chunkwire.ReadKeyEnvelope && resp.StatusCode == http.StatusNotFound {
@@ -231,25 +265,31 @@ func (t *HTTPKeyEnvelopeTransport) request(ctx context.Context, i chunkwire.KeyE
 				}
 			}
 			if resp.StatusCode != http.StatusOK {
-				return fmt.Errorf("private recovery envelope authority returned HTTP %d", resp.StatusCode)
+				return keyEnvelopeFail(i.Action, "http_status", resp.StatusCode)
 			}
 			typ, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-			if err != nil || resp.Uncompressed || strings.TrimSpace(resp.Header.Get("Content-Encoding")) != "" {
-				return errKeyEnvelope
+			if resp.Uncompressed || strings.TrimSpace(resp.Header.Get("Content-Encoding")) != "" {
+				return keyEnvelopeFail(i.Action, "response_encoding", resp.StatusCode)
+			}
+			if err != nil {
+				return keyEnvelopeFail(i.Action, "response_media_type", resp.StatusCode)
 			}
 			limit := int64(keyEnvelopeResponseLimit)
 			if i.Action == chunkwire.ReadKeyEnvelope {
-				if typ != "application/octet-stream" || resp.ContentLength < keyEnvelopeMinBytes || resp.ContentLength > maxChunkKeyEnvelope {
-					return errKeyEnvelope
+				if typ != "application/octet-stream" {
+					return keyEnvelopeFail(i.Action, "response_media_type", resp.StatusCode)
+				}
+				if resp.ContentLength < keyEnvelopeMinBytes || resp.ContentLength > maxChunkKeyEnvelope {
+					return keyEnvelopeFail(i.Action, "response_length", resp.StatusCode)
 				}
 				limit = resp.ContentLength
 			} else if typ != "application/json" {
-				return errKeyEnvelope
+				return keyEnvelopeFail(i.Action, "response_media_type", resp.StatusCode)
 			}
 			raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 			if err != nil || int64(len(raw)) > limit || (i.Action == chunkwire.ReadKeyEnvelope && int64(len(raw)) != resp.ContentLength) {
 				clear(raw)
-				return errKeyEnvelope
+				return keyEnvelopeFail(i.Action, "response_body", resp.StatusCode)
 			}
 			response = raw
 			return nil
@@ -264,7 +304,7 @@ func (t *HTTPKeyEnvelopeTransport) request(ctx context.Context, i chunkwire.KeyE
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("private recovery envelope authorization failed")
+		return nil, keyEnvelopeFail(i.Action, "authorization", 0)
 	}
 	return response, nil
 }

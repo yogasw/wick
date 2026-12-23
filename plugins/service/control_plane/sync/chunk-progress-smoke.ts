@@ -65,6 +65,8 @@ try{
  return response;
  }
  function expect(r,n){if(r.status!==n)throw Error("expected "+n+" got "+r.status);}
+ const readiness=async expected=>{const value=await env.STATUS.readiness();if(value.status!==expected||value.graphId!=="1".repeat(64)||Object.keys(value).length!==5)throw Error("wrong authority readiness");};
+ await readiness("linked");
  await env.MANAGER.setRule({workspace:"lab",sender:"s",receiver:"r",dataset:"db",keyId:"key",keyEpoch:1},true,0);
  expect(await call("receipt",{bad:true}),403);
  expect(await call("receipt"),404);
@@ -78,6 +80,7 @@ try{
  expect(await call("verify"),204);
  const progress=await call("status");expect(progress,200);if((await progress.json()).phase!==3)throw Error("missing progress");
  const first=await call("commit");expect(first,200);const receipt=await first.json();
+ await readiness("verified");
  const retry=await call("receipt");expect(retry,200);if(JSON.stringify(await retry.json())!==JSON.stringify(receipt))throw Error("retry receipt changed");
  expect(await call("renew_receipt",{actor:"s"}),403);
  expect(await call("read_chunk",{actor:"s"}),403);
@@ -87,6 +90,7 @@ try{
  const actual=new Uint8Array(await restored.arrayBuffer());
  if(restored.headers.get("content-length")!=="100"||restored.headers.get("content-type")!=="application/octet-stream"||actual.some((b,i)=>b!==payload[i])||actual.length!==payload.length)throw Error("wrong readback");
  await env.MANAGER.setRule({workspace:"lab",sender:"s",receiver:"r",dataset:"db",keyId:"key",keyEpoch:1},false,1);
+ await readiness("linked");
  expect(await call("renew_receipt"),403);expect(await call("read_chunk"),403);
  return Response.json({passed:true,receipt});
  }};`);
@@ -94,11 +98,11 @@ try{
  const name=(n:string,s:string,e:string)=>`(name="${n}",service=(name="${s}",entrypoint="${e}"))`;
  const worker=(n:string,list:string[],bindings:string,extra="")=>`(name="${n}",worker=(compatibilityDate="2026-12-17",modules=[${mods(list)}], bindings=[${bindings}]${extra}))`;
  const authority=worker("authority",[...names.filter(n=>!n.includes("receipt")&&!n.includes("private-http"))],
- [`(name="WORKSPACE_ID",text="lab")`,`(name="CHUNK_PROGRESS",durableObjectNamespace=(className="ChunkProgressRegistry"))`,name("SYNC_NODE_IDENTITY","identity","Identity"),name("KEY_ENVELOPE_READINESS","identity","EnvelopeReadiness"),name("CHUNK_STORAGE","storage","Storage"),name("CHUNK_READER","storage","Reader"),name("CHUNK_RECEIPT_SIGNER","signer","ChunkReceiptSigner")].join(","),
+ [`(name="WORKSPACE_ID",text="lab")`,`(name="SYNC_AUTHORITY_STATUS_MODE",text="production")`,`(name="SYNC_AUTHORITY_GRAPH_ID",text="${"1".repeat(64)}")`,`(name="CHUNK_PROGRESS",durableObjectNamespace=(className="ChunkProgressRegistry"))`,name("SYNC_NODE_IDENTITY","identity","Identity"),name("KEY_ENVELOPE_READINESS","identity","EnvelopeReadiness"),name("CHUNK_STORAGE","storage","Storage"),name("CHUNK_READER","storage","Reader"),name("CHUNK_RECEIPT_SIGNER","signer","ChunkReceiptSigner")].join(","),
  ',durableObjectNamespaces=[(className="ChunkProgressRegistry",uniqueKey="fixture-chunk-progress",enableSql=true)],durableObjectStorage=(localDisk="disk")');
  const services=[authority,worker("identity",["identity"],""),worker("storage",["storage","sync/bounded-chunk","sync/stream-multipart"],[name("LEASE","authority","ChunkLeaseVerifier"),name("READ_LEASE","authority","ChunkReadLeaseVerifier")].join(",")),
  worker("signer",["sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart"],`(name="CHUNK_RECEIPT_PRIVATE_JWK",text=${JSON.stringify(jwk)})`),
- worker("front",["front","sync/chunk-private-http","sync/private-device-http","sync/bounded-chunk","sync/stream-multipart"],[name("MANAGER","authority","ChunkPolicyManager"),name("COORD","authority","ChunkCoordinator"),name("RECIPIENT","authority","ChunkRecipientCoordinator")].join(",")),
+ worker("front",["front","sync/chunk-private-http","sync/private-device-http","sync/bounded-chunk","sync/stream-multipart"],[name("MANAGER","authority","ChunkPolicyManager"),name("COORD","authority","ChunkCoordinator"),name("RECIPIENT","authority","ChunkRecipientCoordinator"),name("STATUS","authority","ChunkAuthorityStatus")].join(",")),
  '(name="disk",disk=(path="state",writable=true))'];
  await writeFile(join(cwd,"config.capnp"),'using Workerd=import "/workerd/workerd.capnp";\nconst config:Workerd.Config=(services=['+services.join(",")+'],sockets=[(name="test",address="127.0.0.1:'+port+'",http=(),service="front")]);');
  proc=spawn(process.env.WORKERD_BIN??"workerd",["serve","config.capnp","config"],{cwd});closed=once(proc,"close");let output="",timer;

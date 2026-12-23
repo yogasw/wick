@@ -175,6 +175,25 @@ const syncKey = (id: string) => 'sync-now:' + id
 
 // On by default once the proof-v1 machine ingress is configured; set
 // GATE_DELTA_SYNC_REQUESTS="false" to turn it off. Any other value is off.
+// Service binding is a distinct private metadata capability; a binding or
+// storage usage alone is not evidence. Reject cross-workspace/graph replies
+// and any extra fields instead of carrying provider internals to the browser.
+async function readAuthorityStatus(env:WorkerEnv):Promise<'not_linked'|'not_verified'|'linked'|'verified'> {
+  if(!env.SYNC_AUTHORITY_STATUS)return 'not_linked'
+  const graphId=env.SYNC_AUTHORITY_GRAPH_ID
+  if(env.SYNC_AUTHORITY_STATUS_MODE!=='production'||typeof graphId!=='string'||!/^[0-9a-f]{64}$/u.test(graphId))return 'not_verified'
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try{
+    // A slow private service must not block the rest of the owner overview.
+    const result=await Promise.race([env.SYNC_AUTHORITY_STATUS.readiness(),
+      new Promise<null>(resolve => { timer=setTimeout(()=>resolve(null),2000) })])
+    const r=result as Record<string,unknown>
+    if(!r||Object.keys(r).length!==5||r.version!==1||r.mode!=='production'||r.workspaceId!==env.WORKSPACE_ID||
+      r.graphId!==graphId||(r.status!=='linked'&&r.status!=='verified'))return 'not_verified'
+    return r.status
+  }catch{return 'not_verified'}finally{if(timer!==undefined)clearTimeout(timer)}
+}
+
 function deltaSyncEnabled(env: WorkerEnv): boolean {
   return [undefined, 'true'].includes(env.GATE_DELTA_SYNC_REQUESTS) && gateMachineEnabled(env)
 }
@@ -570,7 +589,10 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
     }
 
     if (request.method === 'GET' && path === '/v1/nodes') {
+      const authorityIntegration = await readAuthorityStatus(env)
       const current = now()
+      const active = store.atomic(tx => activeNodes(tx))
+      const syncReadyDevices = deltaSyncEnabled(env) ? active.filter(node => deltaSyncReady(node,current)).length : 0
       const nodes = store.atomic((tx) => activeNodes(tx).map((node) => {
         const safe = publicNode(node)
         if (dashboardMode(env) !== 'manage') return safe
@@ -600,6 +622,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
         kmsRevoker: Boolean(env.KMS_REVOKER),
         snapshotRevoker: Boolean(env.SNAPSHOT_REVOKER),
         syncRequests: deltaSyncEnabled(env),
+        syncReadyDevices, authorityIntegration,
         storageMetadata: typeof env.STORAGE_METADATA?.usage === 'function',
       } : null
       return reply({ nodes, mode: dashboardMode(env), ...(pendingRevocations ? {pendingRevocations} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) })

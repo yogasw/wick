@@ -28,8 +28,8 @@ keys and counters. Do not create a replacement Gate registry.
 
 | Worker | Main module | Named RPC exports | Private bindings |
 | --- | --- | --- | --- |
-| Existing Gate | Existing owner wrapper composed with `withMachineIngress`; re-export existing `Registry` and proof-only `RegistryChunkIdentity` | RegistryChunkIdentity (private identity only) | existing REGISTRY, existing GATE_MACHINE_RATE_LIMITER; CHUNK_COORDINATOR -> authority/ChunkCoordinator; CHUNK_RECIPIENT_COORDINATOR -> authority/ChunkRecipientCoordinator |
-| Authority | sync/chunk-progress-entrypoint.ts | ChunkCoordinator, ChunkRecipientCoordinator, ChunkPolicyManager, ChunkLeaseVerifier, ChunkReadLeaseVerifier | CHUNK_PROGRESS -> private SQLite DO ChunkProgressRegistry; SYNC_NODE_IDENTITY -> Gate/RegistryChunkIdentity; CHUNK_STORAGE -> storage/PrivateChunkStorage; CHUNK_READER -> reader/PrivateChunkReader; KEY_ENVELOPE_READINESS -> envelope registry/KeyEnvelopeReadiness; CHUNK_RECEIPT_SIGNER -> signer/ChunkReceiptSigner |
+| Existing Gate | Existing owner wrapper composed with `withMachineIngress`; re-export existing `Registry` and proof-only `RegistryChunkIdentity` | RegistryChunkIdentity (private identity only) | existing REGISTRY, existing GATE_MACHINE_RATE_LIMITER; CHUNK_COORDINATOR -> authority/ChunkCoordinator; CHUNK_RECIPIENT_COORDINATOR -> authority/ChunkRecipientCoordinator; optional SYNC_AUTHORITY_STATUS -> authority/ChunkAuthorityStatus (approved production graph only) |
+| Authority | sync/chunk-progress-entrypoint.ts | ChunkCoordinator, ChunkRecipientCoordinator, ChunkPolicyManager, ChunkLeaseVerifier, ChunkReadLeaseVerifier, ChunkAuthorityStatus | CHUNK_PROGRESS -> private SQLite DO ChunkProgressRegistry; SYNC_NODE_IDENTITY -> Gate/RegistryChunkIdentity; CHUNK_STORAGE -> storage/PrivateChunkStorage; CHUNK_READER -> reader/PrivateChunkReader; KEY_ENVELOPE_READINESS -> envelope registry/KeyEnvelopeReadiness; CHUNK_RECEIPT_SIGNER -> signer/ChunkReceiptSigner |
 | Storage | sync/chunk-storage-entrypoint.ts | PrivateChunkStorage | STAGING and IMMUTABLE -> separately approved distinct private R2 buckets; CHUNK_LEASE_VERIFIER -> authority/ChunkLeaseVerifier only |
 | Reader | sync/chunk-reader-entrypoint.ts | PrivateChunkReader | IMMUTABLE -> the same approved immutable R2 bucket (the implementation is read-only); CHUNK_READ_LEASE_VERIFIER -> authority/ChunkReadLeaseVerifier only |
 | Envelope registry | sync/key-envelope-entrypoint.ts | KeyEnvelopePolicyManager, KeyEnvelopePublisher, KeyEnvelopeRecipient, KeyEnvelopeReadiness | KEY_ENVELOPE_REGISTRY -> separate SQLite DO; SYNC_NODE_IDENTITY -> Gate/RegistryChunkIdentity; KEY_ENVELOPE_ENABLED default off (see KEY_ENVELOPE_REGISTRY.md) |
@@ -230,3 +230,33 @@ Never enable real live sync only from chunk ingress or a non-empty bucket.
 
 See CHUNK_PROVIDER_E2E_STAGING.md for isolated synthetic native provider rehearsal.
 No provider or Cloudflare changes are performed by this plan.
+
+## Read-only owner authority readiness
+
+The private authority additionally exports `ChunkAuthorityStatus`. Bind it
+only to Gate as `SYNC_AUTHORITY_STATUS`; its zero-argument `readiness()`
+returns the workspace and graph identity, version, production mode, and
+linked/verified status. Gate authenticates its existing owner overview before
+calling it, validates exact matching identity and returns only the status.
+It never exposes graph identity, grant, manifest, scope, object name or key.
+
+For an independently reviewed and approved production graph only, both Gate
+and authority require `SYNC_AUTHORITY_STATUS_MODE=production` and identical
+`SYNC_AUTHORITY_GRAPH_ID` (fresh random 32-byte lowercase hex, unique to that
+production graph). Development/provider-test graphs must leave these unset
+or use a distinct identity and non-production mode. Never promote those
+graphs, identities or their state into production. A changed graph identity
+cannot inherit evidence, and old commits made before production identity was
+configured do not count. These are operator deployment controls, not a
+cryptographic attestation against a malicious operator able to deploy arbitrary
+code or migrate the private database.
+
+Authority records graph identity atomically with a new authenticated commit
+only after all chunk verification steps, signed receipt and matched envelope.
+It inspects a bounded set of current heads, requiring active policy, unchanged
+envelope, current head, and live proof-enrolled source and recipient. No
+current valid evidence returns linked, not verified; mismatched/missing
+configuration or RPC failure returns not verified. Verification means committed
+baseline evidence, not a fresh R2 readback, restore proof or incremental
+readiness. Sync-request flag and fresh authenticated native node readiness
+remain separate. No public route or storage access is added.

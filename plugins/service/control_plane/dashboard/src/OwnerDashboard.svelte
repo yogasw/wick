@@ -90,6 +90,9 @@
   let workerBrief = $derived(deploymentBrief(infrastructure));
   let storageBrief = $derived(storageSetupBrief(infrastructure, summary.active));
   let storageConnected = $derived(storageState === 'configured' && storageUsage !== null);
+  let authorityStatus = $derived(infrastructure?.authorityIntegration ?? (storageConnected ? 'not_verified' : 'not_linked'));
+  let authorityLabel = $derived(({not_linked:'Not linked',not_verified:'Not verified',linked:'Linked',verified:'Verified'})[authorityStatus]);
+  let nativeSyncLabel = $derived(!infrastructure ? 'Unknown' : !infrastructure.syncRequests ? 'Disabled' : infrastructure.syncReadyDevices > 0 ? `Enabled · ${infrastructure.syncReadyDevices} ready` : 'Enabled; no verified native readiness');
   let storageLabel = $derived(storageConnected && temporaryConnected ? '2 buckets connected' : storageConnected ? 'Metadata connected' : storageState === 'loading' ? 'Checking…' : storageState === 'unavailable' ? 'Metadata unavailable' : 'Not connected');
   function storageBytes(value) {
     const units = ['B','KiB','MiB','GiB','TiB'];
@@ -654,12 +657,12 @@
           <div><span>Recent heartbeat</span><span class="badge" class:positive={heartbeatRecent > 0}>{heartbeatRecent} seen in last day</span></div>
           <div><span>Private R2 destination</span><span class="badge" class:positive={storageConnected} class:caution={!storageConnected}>{storageLabel}</span></div>
           <div><span>Temporary upload storage</span><span class="badge" class:positive={temporaryConnected} class:caution={!temporaryConnected}>{temporaryConnected ? 'Metadata connected' : 'Not verified'}</span></div>
-          <div><span>Storage / authority integration</span><span class="badge caution">{storageConnected ? 'Not verified' : 'Not wired'}</span></div>
-          <div><span>Sync requests</span><span class="badge" class:caution={infrastructure?.syncRequests !== true}>{infrastructure ? (infrastructure.syncRequests ? 'Enabled; readiness unverified' : 'Disabled') : 'Unknown'}</span></div>
+          <div><span>Storage / authority integration</span><span class="badge" class:positive={authorityStatus === 'verified'} class:caution={authorityStatus !== 'verified'}>{authorityLabel}</span></div>
+          <div><span>Sync requests</span><span class="badge" class:positive={infrastructure?.syncRequests === true && infrastructure?.syncReadyDevices > 0} class:caution={infrastructure?.syncRequests !== true || !(infrastructure?.syncReadyDevices > 0)}>{nativeSyncLabel}</span></div>
           <div><span>Storage usage</span><span class="badge">{storageConnected ? observedBytes(storageUsage) : "Unavailable"}</span></div>
         </div>
         {#if summary.active === 0}<p>Pair at least one Wick installation before enabling device sync. <a href="#devices">Set up a device</a>.</p>{/if}
-        <p class="hint">{storageConnected ? "Metadata is connected; backup and restore are not verified." : "A bucket must be connected separately even when every Wick device is paired."}</p>
+        <p class="hint">{authorityStatus === 'verified' ? "A current authorized baseline was committed with verified encrypted chunks and a matching recovery envelope. This does not attest current object availability, restore, or incremental sync." : authorityStatus === 'linked' ? "The private authority is linked; no current authorized baseline evidence has been verified." : storageConnected ? "Metadata is connected; backup and restore are not verified." : "A bucket must be connected separately even when every Wick device is paired."}</p>
       </section>
       <div id="storage-help" hidden={!storageHelpOpen}>
       <section class="section card worker-guide" aria-labelledby="storage-setup-guide">

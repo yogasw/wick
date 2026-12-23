@@ -175,8 +175,12 @@ function pairingSetupRecord(raw) {
 // Read only the owner's deployment topology. No secret values, account
 // inventory or claimed service health are accepted from this response.
 function infrastructureRecord(raw, setup) {
-  if (!raw || ![9,10].includes(Object.keys(raw).length) ||
-      (Object.keys(raw).length === 10 && typeof raw.storageMetadata !== 'boolean') ||
+  const required=['workerName','dashboardOrigin','deviceOrigin','workspaceId','registry','commandSigner','kmsRevoker','snapshotRevoker','syncRequests'];
+  const allowed=new Set([...required,'storageMetadata','authorityIntegration','syncReadyDevices']);
+  if (!raw || required.some(k=>!Object.hasOwn(raw,k)) || Object.keys(raw).some(k=>!allowed.has(k)) ||
+      (Object.hasOwn(raw,'storageMetadata') && typeof raw.storageMetadata !== 'boolean') ||
+      (Object.hasOwn(raw,'authorityIntegration') && !['not_linked','not_verified','linked','verified'].includes(raw.authorityIntegration)) ||
+      (Object.hasOwn(raw,'syncReadyDevices') && (!Number.isSafeInteger(raw.syncReadyDevices)||raw.syncReadyDevices<0||raw.syncReadyDevices>MAX_RECORDS||(!raw.syncRequests&&raw.syncReadyDevices!==0))) ||
       !isIdentifier(raw.workspaceId) || raw.registry !== 'responding' ||
       !(raw.workerName === null || (typeof raw.workerName === 'string' && /^[a-z0-9][a-z0-9_-]{0,62}$/.test(raw.workerName))) ||
       !['commandSigner','kmsRevoker','snapshotRevoker','syncRequests'].every(k => typeof raw[k] === 'boolean')) return null;
@@ -191,7 +195,9 @@ function infrastructureRecord(raw, setup) {
         raw.deviceOrigin === raw.dashboardOrigin))) return null;
   return {workerName:raw.workerName,dashboardOrigin:raw.dashboardOrigin,deviceOrigin:raw.deviceOrigin,workspaceId:raw.workspaceId,
     registry:'responding',commandSigner:raw.commandSigner,kmsRevoker:raw.kmsRevoker,snapshotRevoker:raw.snapshotRevoker,syncRequests:raw.syncRequests,
-    ...(typeof raw.storageMetadata === 'boolean' ? {storageMetadata:raw.storageMetadata} : {})};
+    ...(typeof raw.storageMetadata === 'boolean' ? {storageMetadata:raw.storageMetadata} : {}),
+    ...(typeof raw.authorityIntegration === 'string' ? {authorityIntegration:raw.authorityIntegration} : {}),
+    ...(Number.isSafeInteger(raw.syncReadyDevices) ? {syncReadyDevices:raw.syncReadyDevices} : {})};
 }
 
 export async function loadOwnerOverview({ signal, request = fetch } = {}) {

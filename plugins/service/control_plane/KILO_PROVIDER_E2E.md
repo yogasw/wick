@@ -115,7 +115,8 @@ WICK_KILO_PROVIDER_RUN=run-isolated-synthetic-provider-e2e-v1 \
 Before any provider mutation, the signed fixture and all independent pins
 must match, the private fixture root must be isolated, and fixed new
 runtime directories and bounded synthetic SQLite DB must be created with
-exclusive paths. Existing runtime paths fail closed instead of overwriting.
+exclusive paths. Existing runtime paths fail closed instead of overwriting,
+except the separately explicit, strictly guarded pre-baseline resume below.
 The saved enrolled machine origin, workspace, node ID and protected
 session must match. The harness authenticates and publishes/readbacks the
 exact preapproved opaque recovery envelope at the enrolled private key
@@ -141,9 +142,9 @@ payload are checked only in synthetic detached target.
 Output contains only counts and generic success/failure. No credentials,
 key bytes, database paths or object contents are printed. The fixture
 artifacts are retained for explicit reviewed inspection/cleanup. Do not
-rerun against a previously partially used fixture unless reviewed and
-reconciled; this harness intentionally refuses to replace any fixture
-runtime directory.
+rerun against a previously partially used fixture except the following
+explicit pristine pre-baseline reconciliation. This harness never replaces
+any fixture runtime directory.
 
 Provider acceptance still does not authorize production bucket attachment,
 live source capture, normal delta sync, production Kilo key provisioning or
@@ -153,3 +154,68 @@ identity/counters or production data. No real run is attempted by ordinary
 Go tests. The local no-network guard test is
 `TestProviderFixtureGuardRejectsUnsafeInputs`; ordinary loopback native
 same-node test remains `TestNativeExplicitBaselineBackupRestoreLoopback`.
+
+## Optional one-time resume after envelope phase only
+
+An envelope Publish or Read failure can leave exactly the new synthetic
+SQLite source and five empty runtime destinations; normal enrolled proof
+sequences may already have advanced. **First independently confirm the
+isolated remote baseline-progress namespace is empty and the temporary
+test-only route/bindings remain the reviewed graph.** This is not a
+general retry of partially captured or uploaded backup data.
+
+Keep the original fixture approval, private synthetic envelope/key, exact
+independent pins and existing enrolled identity. Use:
+
+```sh
+export WICK_KILO_PROVIDER_RESUME=resume-exact-prebaseline-envelope-fixture-v1
+WICK_KILO_PROVIDER_RUN=run-isolated-synthetic-provider-e2e-v1   go test ./service/control_plane -run '^TestIsolatedKiloProviderBaselineE2E$' -count=1 -v
+```
+
+The explicit resume checks the exact unchanged signed approval and existing
+fixture root. All five runtime directories must exist, privately owned;
+spool, journal, restore-cipher, recovery, and approved memory scratch must
+be empty. Any source sidecar, unknown root artifact, prior baseline intent,
+lock/spool, prepared/receipt or restore state refuses resume. The sole
+source file must be the expected privately owned `synthetic.sqlite`, not a
+symlink or hardlink. It opens read-only immutable SQLite, validates exact
+known catalog, physical page count/size, full integrity and exactly the
+fixed marker and 2 MiB zero-blob single row. It independently regenerates
+the exact known synthetic file in private approved tmpfs scratch, compares
+the entire bounded source SHA-256 (including unused page bytes), and cleans
+up only that new reference. It checks unchanged source inode/size/mtime
+before/after. No existing file is modified or replaced. Envelope Publish
+and Read then reconcile only the original approved opaque digest. It never
+reuses a production dataset or resets device proof counters.
+
+### Optional explicit time-only renewal
+
+If the original fixture approval is stale, the operator may sign a separate
+renewed approval only after independently confirming the same isolated
+binding graph and empty pre-baseline local/remote state. Retain every
+original artifact and use the same independently pinned environment.
+This local action is not a Cloudflare configuration or owner access bypass.
+
+```sh
+export WICK_KILO_PROVIDER_RESUME=resume-exact-prebaseline-envelope-fixture-v1
+WICK_KILO_PROVIDER_RENEW_APPROVAL=renew-exact-prebaseline-fixture-approval-v1   go test ./service/control_plane -run '^TestRenewIsolatedKiloProviderFixtureApproval$' -count=1 -v
+# Explicitly select the separate signed renewal for the subsequent run:
+export WICK_KILO_PROVIDER_USE_RENEWED_APPROVAL=use-exact-renewed-fixture-approval-v1
+WICK_KILO_PROVIDER_RUN=run-isolated-synthetic-provider-e2e-v1   go test ./service/control_plane -run '^TestIsolatedKiloProviderBaselineE2E$' -count=1 -v
+```
+
+During renewal leave USE_RENEWED_APPROVAL unset. The helper verifies the
+original owner signature even if expired, the exact original independent
+pins, synthetic envelope, same synthetic owner signer, and the strict
+pristine pre-baseline guard. It exclusively publishes a separate
+`fixture-resume-approval.json` with only later issue/expiry times
+(15 minutes). The original approval is retained; no overwrite, automatic
+renewal, or repeated renewal. Subsequent use explicitly requires both
+signatures and exact scope equality except the later validity interval.
+Unknown/mixed approval files and any baseline state refuse renewal or
+resume.
+
+Local no-network tests:
+```sh
+go test ./service/control_plane -run 'TestProviderFixturePrebaselineResumeGuard|TestProviderFixtureRenewedScopeOnlyChangesValidity|TestProviderFixtureGuardRejectsUnsafeInputs' -count=1 -v
+```
