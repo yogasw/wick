@@ -134,3 +134,36 @@ test("transient initial policy failure preserves the passkey and expired approva
  assert.equal(chunk,2);
  assert.equal(f.counter(),9);
 });
+
+test("mapping passkey approval signs and registers only the exact pending device commitment, separate nonce from backup",async()=>{
+ const {createLogicalMappingRegistry,canonicalMappingProposal,mappingProposalDigest}=await import('./logical-mapping-registry.ts');
+ const {signMappingApproval}=await import('./logical-mapping-owner-signer.ts');
+ const f=fixture(),proof=f.proof(),graph='a'.repeat(64),node='node';
+ const keys=()=>generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+ const ownerKey=keys(),receipt=keys(),remote=keys(),grant=keys();
+ const fp=(k:any)=>createHash('sha256').update(k.publicKey.export({format:'der',type:'spki'})).digest('hex');
+ const pin=await crypto.subtle.importKey('jwk',ownerKey.publicKey.export({format:'jwk'}),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+ const records=new Map(),store:any={get:k=>records.get(k),put(k,v){records.set(k,v)},remove(k){records.delete(k)},list(prefix,limit=65){return [...records].filter(([k])=>k.startsWith(prefix)).slice(0,limit)},atomic(fn){return fn(store)}};
+ let live=true;
+ const registry=createLogicalMappingRegistry({store,workspace,graph,receiptFingerprint:fp(receipt),remoteFingerprint:fp(remote),ownerPin:pin,ownerFingerprint:fp(ownerKey),requireCandidate:true,live:async(w,n)=>live&&w===workspace&&n===node,now:f.options.now});
+ const p=canonicalMappingProposal({approval:{workspace,graph,node,recoveryFingerprint:'b'.repeat(64),epoch:1,policySHA256:'c'.repeat(64),grantFingerprint:fp(grant),receiptFingerprint:fp(receipt),remoteFingerprint:fp(remote),recordKeys:[{dataset:'connector',id:'stable'}]},grantPublicDER:enc(grant.publicKey.export({format:'der',type:'spki'}))},workspace);
+ const signerEnv={...f.env,LOGICAL_MAPPING_OWNER_SIGNER_ENABLED:'true',LOGICAL_SYNC_GRAPH_ID:graph,LOGICAL_OWNER_POLICY_SIGNING_JWK:JSON.stringify(ownerKey.privateKey.export({format:'jwk'})),LOGICAL_RECEIPT_PUBLIC_JWK:JSON.stringify(receipt.publicKey.export({format:'jwk'})),LOGICAL_REMOTE_APPLY_PUBLIC_JWK:JSON.stringify(remote.publicKey.export({format:'jwk'})),LOGICAL_MAPPING_MANAGER:{register:(a:any)=>registry.register(a)},SYNC_NODE_IDENTITY:{isProofRegisteredAndNotRevoked:async(w,n)=>live&&w===workspace&&n===node},LOGICAL_MAPPING_AUTHORIZATION:{consume:(n:string,pd:string,jd:string)=>f.adapter.consumeMappingApproval(n,pd,jd)}};
+ await registry.propose(workspace,node,p);
+ assert.equal((await registry.candidates(workspace)).length,1);
+ assert.equal(await signMappingApproval(p,proof,enc(randomBytes(32)),signerEnv,f.options),null);
+ await assert.rejects(registry.approved(workspace,node,p.approval.policySHA256));
+ let usedNonce='';
+ f.env.LOGICAL_MAPPING_OWNER_SIGNER={async sign(raw:any,pf:any,nonce:string){usedNonce=nonce;assert.equal(f.adapter.consumeBaselineApproval(nonce,await mappingProposalDigest(p),await digest(pf.jwt)),false);return signMappingApproval(raw,pf,nonce,signerEnv,f.options);}};
+ const opts=await f.adapter.begin('logical-mapping',p,proof);assert.ok(opts);
+ const assertion=f.assertion(opts.challenge,8);
+ assert.equal(await f.adapter.finish('logical-mapping',{...p,approval:{...p.approval,policySHA256:'d'.repeat(64)}},proof,assertion),null);
+ const approval=await f.adapter.finish('logical-mapping',p,proof,assertion) as any;
+ assert.equal(approval.approval.policySHA256,p.approval.policySHA256);assert.match(approval.signature,/^[A-Za-z0-9_-]{86}$/);
+ assert.equal(f.counter(),8);assert.deepEqual(await registry.approved(workspace,node,p.approval.policySHA256),approval);
+ assert.equal((await registry.candidates(workspace)).length,0);
+ assert.equal(await signMappingApproval(p,proof,usedNonce,signerEnv,f.options),null);
+ assert.equal(await f.adapter.finish('logical-mapping',p,proof,assertion),null);
+ await assert.rejects(registry.approved(workspace,'wrong',p.approval.policySHA256));
+ await assert.rejects(registry.approved(workspace,node,'f'.repeat(64)));
+ live=false;await assert.rejects(registry.approved(workspace,node,p.approval.policySHA256));
+});

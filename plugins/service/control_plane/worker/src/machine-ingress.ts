@@ -5,6 +5,8 @@ import { GATE_MACHINE_PREFIX } from './device-proof.ts'
 import type { WorkerEnv } from './types.ts'
 import { privateChunkHTTP } from '../../sync/chunk-private-http.ts'
 import { privateJoinChallengeHTTP } from '../../sync/join-challenge-http.ts'
+import {privateLogicalMappingSetupHTTP} from "../../sync/logical-mapping-setup-http.ts"
+import {ownerPolicyStepUpHTTP} from "./owner-policy-stepup-http.ts"
 import { privateLogicalHTTP } from '../../sync/logical-private-http.ts'
 import { privateKeyEnvelopeHTTP } from '../../sync/key-envelope-private-http.ts'
 import {unbase64,requireEmptyBody} from '../../sync/private-device-http.ts'
@@ -130,6 +132,11 @@ export async function joinChallengeMachineFetch(request:Request,env:WorkerEnv):P
 
 export async function logicalMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
  const origin=gateMachineOrigin(env),action=new URL(request.url).pathname.slice(LOGICAL_MACHINE_PATH.length+1);
+ if(['mapping_propose','mapping_read'].includes(action)){
+  if(!origin||request.method!=='POST'||request.url!==origin+LOGICAL_MACHINE_PATH+'/'+action||env.GATE_LOGICAL_MAPPING_SETUP_ENABLED!=='true'||!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=='true'||!env.WORKSPACE_ID||!env.LOGICAL_MAPPING_SETUP)return error('not_found',404);
+  const denied=await backupMachineAdmission(request,env);if(denied)return denied;
+  try{return await privateLogicalMappingSetupHTTP(origin+LOGICAL_MACHINE_PATH,env.LOGICAL_MAPPING_SETUP,env.WORKSPACE_ID)(request)}catch{return error('machine_unavailable',503)}
+ }
  if(!origin||request.method!=="POST"||!['publish','pull','download'].includes(action)||request.url!==origin+LOGICAL_MACHINE_PATH+"/"+action||env.GATE_LOGICAL_SYNC_INGRESS_ENABLED!=="true")return error("not_found",404);
  if(!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=="true"||!env.WORKSPACE_ID||typeof env.LOGICAL_REVOKER?.revokeNode!=='function'||!env.LOGICAL_DELIVERY||!["publish","pull","download"].every(k=>typeof (env.LOGICAL_DELIVERY as any)[k]==="function"))return error("machine_unavailable",503);
  const denied=await backupMachineAdmission(request,env);if(denied)return denied;
@@ -187,11 +194,11 @@ export async function machineFetch(request: Request, env: WorkerEnv): Promise<Re
 // Worker as ownerIngress; keep its existing Access and owner allowlist intact.
 export function withMachineIngress(ownerIngress: OwnerIngress) {
   return {
-    fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Response | Promise<Response> {
+    async fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
       const origin = new URL(request.url).origin
       if (origin === gateMachineOrigin(env)) return machineFetch(request, env)
       if (joinPath(new URL(request.url).pathname)||logicalPath(new URL(request.url).pathname)||isChunkPath(new URL(request.url).pathname)||isKeyEnvelopePath(new URL(request.url).pathname)||new URL(request.url).pathname==="/v1/backup-setup/read") return error('not_found', 404)
-      if (origin === gateSiteOrigin(env.DASHBOARD_ORIGIN)) return ownerIngress.fetch(request, env, ctx)
+      if (origin === gateSiteOrigin(env.DASHBOARD_ORIGIN)) {const policy=await ownerPolicyStepUpHTTP(request,env);return policy??await ownerIngress.fetch(request,env,ctx)}
       return error('not_found', 404)
     },
   }

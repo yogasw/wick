@@ -17,16 +17,25 @@ export interface MappingRegistryDeps{
  store:Store;workspace:string;graph:string;receiptFingerprint:string;remoteFingerprint:string;
  ownerPin:CryptoKey;ownerFingerprint:string;
  live:(workspace:string,node:string)=>Promise<boolean>;
- now?:()=>number;
+ now?:()=>number;requireCandidate?:boolean;
 }
+const pending=(node:string)=>'mapping:candidate:'+node;
 const record=(node:string)=>'mapping:approved:'+node,revoke=(node:string)=>'mapping:revoked:'+node;
 const fields=(x:unknown,ks:string[])=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===ks.length&&ks.every(k=>Object.hasOwn(x,k));
 const validKey=(k:Key)=>fields(k,['dataset','id'])&&id.test(k.id)&&(k.dataset==='connector'||k.dataset==='shared-setting'&&k.id==='config_groups_collapsed');
 function decode(v:string,max:number){if(typeof v!=='string'||!(/^[A-Za-z0-9_-]+$/u.test(v))||v.length>Math.ceil(max*4/3))throw deny();const raw=Uint8Array.from(atob(v.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));if(raw.length>max||btoa(String.fromCharCode(...raw)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')!==v)throw deny();return raw;}
-function normalizeApproval(a:OwnerMappingApproval):OwnerMappingApproval{
+export function normalizeApproval(a:OwnerMappingApproval):OwnerMappingApproval{
  if(!fields(a,['workspace','graph','node','recoveryFingerprint','epoch','policySHA256','grantFingerprint','receiptFingerprint','remoteFingerprint','recordKeys'])||![a.workspace,a.node].every(v=>typeof v==='string'&&id.test(v))||![a.graph,a.recoveryFingerprint,a.policySHA256,a.grantFingerprint,a.receiptFingerprint,a.remoteFingerprint].every(v=>typeof v==='string'&&hash.test(v))||!Number.isSafeInteger(a.epoch)||a.epoch<1||!Array.isArray(a.recordKeys)||!a.recordKeys.length||a.recordKeys.length>1024||!a.recordKeys.every(validKey)||new Set(a.recordKeys.map(k=>JSON.stringify([k.dataset,k.id]))).size!==a.recordKeys.length)throw deny();
  return {workspace:a.workspace,graph:a.graph,node:a.node,recoveryFingerprint:a.recoveryFingerprint,epoch:a.epoch,policySHA256:a.policySHA256,grantFingerprint:a.grantFingerprint,receiptFingerprint:a.receiptFingerprint,remoteFingerprint:a.remoteFingerprint,recordKeys:a.recordKeys.map(k=>({dataset:k.dataset,id:k.id}))};
 }
+export type MappingOwnerProposal={approval:OwnerMappingApproval,grantPublicDER:string};
+export function canonicalMappingProposal(raw:unknown,workspace:string):MappingOwnerProposal{
+ if(!fields(raw,['approval','grantPublicDER']))throw deny();
+ const v=raw as MappingOwnerProposal,a=normalizeApproval(v.approval);
+ if(a.workspace!==workspace)throw deny();decode(v.grantPublicDER,4096);
+ return {approval:a,grantPublicDER:v.grantPublicDER};
+}
+export async function mappingProposalDigest(p:MappingOwnerProposal){return sha(enc.encode('wick/replica-mapping-proposal/v1\0'+goJSON(p)));}
 function normalizeClaims(a:MappingClaims):MappingClaims{
  if(!fields(a,['workspace','graph','node','recipientFingerprint','epoch','key','sourceNode','revisionId','receiptSHA256','mappingDigest','issuedAt','expiresAt'])||![a.workspace,a.node,a.sourceNode].every(x=>typeof x==='string'&&id.test(x))||![a.graph,a.recipientFingerprint,a.revisionId,a.receiptSHA256,a.mappingDigest].every(x=>typeof x==='string'&&hash.test(x))||!validKey(a.key)||!Number.isSafeInteger(a.epoch)||a.epoch<1||!Number.isSafeInteger(a.issuedAt)||!Number.isSafeInteger(a.expiresAt))throw deny();
  return {workspace:a.workspace,graph:a.graph,node:a.node,recipientFingerprint:a.recipientFingerprint,epoch:a.epoch,key:{dataset:a.key.dataset,id:a.key.id},sourceNode:a.sourceNode,revisionId:a.revisionId,receiptSHA256:a.receiptSHA256,mappingDigest:a.mappingDigest,issuedAt:a.issuedAt,expiresAt:a.expiresAt};
@@ -36,6 +45,25 @@ export function createLogicalMappingRegistry(d:MappingRegistryDeps){
  const now=d.now??Date.now;
  function active(tx:Store,n:string){return !tx.get(revoke(n));}
  function get(n:string){return d.store.get<SignedMappingApproval>(record(n));}
+ type Candidate={proposal:MappingOwnerProposal,expiresAt:number};
+ async function propose(workspace:string,node:string,raw:unknown){
+  const p=canonicalMappingProposal(raw,workspace),a=p.approval;
+  if(workspace!==d.workspace||node!==a.node||a.graph!==d.graph||a.receiptFingerprint!==d.receiptFingerprint||a.remoteFingerprint!==d.remoteFingerprint||new Set([a.grantFingerprint,a.receiptFingerprint,a.remoteFingerprint,d.ownerFingerprint]).size!==4||await d.live(workspace,node)!==true)throw deny();
+  const rawDER=decode(p.grantPublicDER,4096);if(await sha(rawDER)!==a.grantFingerprint)throw deny();
+  await crypto.subtle.importKey('spki',rawDER,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+  return d.store.atomic(tx=>{if(!active(tx,node))throw deny();const approved=tx.get<SignedMappingApproval>(record(node));
+   if(approved){if(!eq({approval:approved.approval,grantPublicDER:approved.grantPublicDER},p))throw deny();return {status:'approved',policySHA256:a.policySHA256};}
+   const old=tx.get<Candidate>(pending(node));if(old&&old.expiresAt>now()&&!eq(old.proposal,p))throw deny();
+   const list=tx.list<Candidate>('mapping:candidate:',65);for(const [k,v] of list)if(v.expiresAt<=now())tx.remove(k);
+   if(!old&&tx.list('mapping:candidate:',65).length>=64)throw deny();
+   tx.put(pending(node),{proposal:p,expiresAt:now()+15*60_000});return {status:'awaiting-owner',policySHA256:a.policySHA256};});
+ }
+ // Private owner wrapper only; no credentials or private mapping state.
+ async function candidates(workspace:string){
+  if(workspace!==d.workspace)throw deny();const rows=d.store.list<Candidate>('mapping:candidate:',65);if(rows.length>64)throw deny();const result:Candidate[]=[];
+  for(const [,c] of rows)if(c.expiresAt>now()&&active(d.store,c.proposal.approval.node)&&await d.live(workspace,c.proposal.approval.node)===true)result.push(c);
+  return result;
+ }
  async function register(raw:SignedMappingApproval){
   if(!fields(raw,['approval','signature','grantPublicDER']))throw deny();const a=normalizeApproval(raw.approval);
   if(a.workspace!==d.workspace||a.graph!==d.graph||a.receiptFingerprint!==d.receiptFingerprint||a.remoteFingerprint!==d.remoteFingerprint||new Set([a.grantFingerprint,a.receiptFingerprint,a.remoteFingerprint,d.ownerFingerprint]).size!==4||await d.live(d.workspace,a.node)!==true)throw deny();
@@ -43,7 +71,9 @@ export function createLogicalMappingRegistry(d:MappingRegistryDeps){
   await crypto.subtle.importKey('spki',bytes,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
   if(await verify(d.ownerPin,'wick/replica-owner-policy/v1\0',a,raw.signature)!==true)throw deny();
   const entry={approval:a,signature:raw.signature,grantPublicDER:raw.grantPublicDER};
-  return d.store.atomic(tx=>{if(!active(tx,a.node))throw deny();const old=tx.get<SignedMappingApproval>(record(a.node));if(old&&!eq(old,entry))throw deny();if(!old)tx.put(record(a.node),entry);return {node:a.node,status:old?'already_registered':'registered'};});
+  return d.store.atomic(tx=>{if(!active(tx,a.node))throw deny();const old=tx.get<SignedMappingApproval>(record(a.node));
+   if(old){if(!eq(old.approval,entry.approval)||old.grantPublicDER!==entry.grantPublicDER)throw deny();return {node:a.node,status:'already_registered'};}
+   const candidate=tx.get<Candidate>(pending(a.node));if(d.requireCandidate&&(!candidate||candidate.expiresAt<=now()||!eq(candidate.proposal,{approval:a,grantPublicDER:entry.grantPublicDER})))throw deny();tx.put(record(a.node),entry);tx.remove(pending(a.node));return {node:a.node,status:'registered'};});
  }
  async function authorizeMappings(g:LogicalJoinGrant){
   try{const a=get(g.decision.sourceNode),b=get(g.recipient.nodeId);if(!a||!b||g.decision.workspace!==d.workspace||g.decision.graphId!==d.graph||a.approval.recoveryFingerprint!==g.sourceRecoveryFingerprint||b.approval.recoveryFingerprint!==g.recipient.recoveryFingerprint||a.approval.epoch!==g.epoch||b.approval.epoch!==g.epoch)return false;
@@ -60,6 +90,12 @@ export function createLogicalMappingRegistry(d:MappingRegistryDeps){
    return d.store.atomic(tx=>active(tx,c.node)&&active(tx,c.sourceNode)&&eq(a,tx.get(record(c.node)))&&c.expiresAt>now()?c.mappingDigest:null);
   }catch{return null;}
  }
+ // A device can retrieve only its exact previously approved public policy.
+ async function approved(workspace:string,node:string,policySHA256:string){
+  if(workspace!==d.workspace||!id.test(node)||!hash.test(policySHA256))throw deny();const a=get(node);
+  if(!a||a.approval.policySHA256!==policySHA256||await d.live(workspace,node)!==true)throw deny();
+  return d.store.atomic(tx=>{if(!active(tx,node)||!eq(a,tx.get(record(node))))throw deny();return a;});
+ }
  function revokeNode(workspace:string,node:string){if(workspace!==d.workspace||!id.test(node))throw deny();d.store.atomic(tx=>tx.put(revoke(node),true));return {workspace,node,revoked:true};}
- return {register,authorizeMappings,expectation,revokeNode};
+ return {register,authorizeMappings,expectation,revokeNode,approved,propose,candidates};
 }

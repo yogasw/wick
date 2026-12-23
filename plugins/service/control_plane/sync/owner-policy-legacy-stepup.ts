@@ -2,27 +2,31 @@ import {token,digest,fetchAccessKeys} from "../worker/src/auth.ts";
 import type {FetchKeys} from "../worker/src/auth.ts";
 import type {Store} from "../worker/src/types.ts";
 import {canonicalBaselineProposal,baselineProposalDigest} from "./baseline-policy-contract.ts";
+import {canonicalMappingProposal,mappingProposalDigest} from "./logical-mapping-registry.ts";
+import type {SignedMappingApproval} from "./logical-mapping-registry.ts";
 import {canonicalOwnerPolicyProposal} from "./owner-policy-stepup.ts";
 import type {StepUpEnv} from "./owner-policy-stepup.ts";
 import {verifyLegacyGateOwner,legacyClientOptions,legacyAssertion} from "./legacy-gate-passkey-policy.ts";
 import type {LegacyGateOwnerEnv} from "./legacy-gate-passkey-policy.ts";
 interface Env extends StepUpEnv,LegacyGateOwnerEnv{
   OWNER_POLICY_PASSKEY_MODE?:string;
+  LOGICAL_MAPPING_OWNER_SIGNER?:{sign(proposal:unknown,proof:unknown,nonce:string):Promise<SignedMappingApproval|null>};
   BASELINE_POLICY_SIGNER?:{sign(proposal:unknown,proof:unknown,nonce:string):Promise<unknown>};
   LEGACY_GATE_PASSKEY_POLICY?:{begin(intent:string,nonce:string,proof:unknown):Promise<unknown>;finish(intent:string,nonce:string,proof:unknown,assertion:unknown):Promise<boolean>};
 }
 type Pending={nonce:string,intent:string,jwtDigest:string,expiresAt:number,credentialId?:string};
 type Approval={nonce:string,proposalDigest:string,jwtDigest:string,expiresAt:number};
 const approvalKey="owner-policy:baseline-approval";
+const mappingApprovalKey="owner-policy:logical-mapping-approval";
 const key="owner-policy:legacy-challenge",deny=()=>Error("owner_policy_stepup_denied");
 export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,fetchKeys=fetchAccessKeys}:{now?:()=>number,fetchKeys?:FetchKeys}={}){
   async function auth(kind:unknown,proposal:unknown,proof:unknown,readOnly=false){
     if(env.OWNER_POLICY_STEPUP_ENABLED!=="true"||env.OWNER_POLICY_PASSKEY_MODE!=="legacy-gate"||
        env.OWNER_PASSKEY_PIN!==undefined||!env.LEGACY_GATE_PASSKEY_POLICY||!env.WORKSPACE_ID)throw deny();
     const a=await verifyLegacyGateOwner(env,proof,{now,fetchKeys,readOnly});
-    const canonical=(kind==="baseline"||kind==="setup")?canonicalBaselineProposal(proposal,env.WORKSPACE_ID,Math.floor(now()/1000)):canonicalOwnerPolicyProposal(kind,proposal,env.WORKSPACE_ID);
+    const canonical=kind==="logical-mapping"?canonicalMappingProposal(proposal,env.WORKSPACE_ID):(kind==="baseline"||kind==="setup")?canonicalBaselineProposal(proposal,env.WORKSPACE_ID,Math.floor(now()/1000)):canonicalOwnerPolicyProposal(kind,proposal,env.WORKSPACE_ID);
     if(kind==="setup"){const q=canonicalBaselineProposal(canonical,env.WORKSPACE_ID,Math.floor(now()/1000)).policy;if(!env.CHUNK_OWNER_POLICY||!env.KEY_ENVELOPE_OWNER_POLICY||!env.BASELINE_POLICY_SIGNER||q.allow_backup!==true||q.capture.Generation!==1||q.capture.KeyEpoch!==1||q.remote_policy_epoch!==1)throw deny();}
-    if((kind==="chunk"&&!env.CHUNK_OWNER_POLICY)||(kind==="envelope"&&!env.KEY_ENVELOPE_OWNER_POLICY)||(kind==="baseline"&&!env.BASELINE_POLICY_SIGNER))throw deny();
+    if((kind==="logical-mapping"&&!env.LOGICAL_MAPPING_OWNER_SIGNER)||(kind==="chunk"&&!env.CHUNK_OWNER_POLICY)||(kind==="envelope"&&!env.KEY_ENVELOPE_OWNER_POLICY)||(kind==="baseline"&&!env.BASELINE_POLICY_SIGNER))throw deny();
     const intent=await digest(JSON.stringify(["wick:legacy-owner-policy-stepup:v1",env.WORKSPACE_ID,a.actor,a.email,a.proof.origin,kind,canonical]));
     return {...a,canonical,intent,kind};
   }
@@ -141,12 +145,14 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
         });
         return advance(a,4);
       }
-      const approval:Approval|null=kind==="baseline"?{nonce:token(),proposalDigest:await baselineProposalDigest(a.canonical),jwtDigest:await digest(a.proof.jwt),expiresAt:Math.min(r.expiresAt,now()+30000)}:null;
+      const approval:Approval|null=kind==="baseline"?{nonce:token(),proposalDigest:await baselineProposalDigest(a.canonical),jwtDigest:await digest(a.proof.jwt),expiresAt:Math.min(r.expiresAt,now()+30000)}:kind==="logical-mapping"?{nonce:token(),proposalDigest:await mappingProposalDigest(canonicalMappingProposal(a.canonical,env.WORKSPACE_ID!)),jwtDigest:await digest(a.proof.jwt),expiresAt:Math.min(r.expiresAt,now()+30000)}:null;
+      const exactApprovalKey=kind==="logical-mapping"?mappingApprovalKey:approvalKey;
       store.atomic(tx=>{
         const current=tx.get<Pending>(key);
         if(!current||current.nonce!==r.nonce||current.intent!==r.intent||current.expiresAt<=now())throw deny();
-        tx.remove(key);if(approval){if(approval.expiresAt<=now())throw deny();tx.put(approvalKey,approval);}
+        tx.remove(key);if(approval){const prior=tx.get<Approval>(exactApprovalKey);if(approval.expiresAt<=now()||prior&&prior.expiresAt>now())throw deny();tx.put(exactApprovalKey,approval);}
       });
+      if(approval&&kind==="logical-mapping"){const result=await env.LOGICAL_MAPPING_OWNER_SIGNER!.sign(a.canonical,a.proof,approval.nonce);if(!result)return null;return result;}
       if(approval){const result=await env.BASELINE_POLICY_SIGNER!.sign(a.canonical,a.proof,approval.nonce);if(!result||typeof result!=="object"||Object.keys(result).length!==3||!["trust","policy","owner_public_der"].every(k=>Object.hasOwn(result,k)&&typeof (result as Record<string,unknown>)[k]==="string"&&((result as Record<string,string>)[k]).length<=65536))return null;return result;}
       const result=await (kind==="chunk"?env.CHUNK_OWNER_POLICY!.mutate(a.canonical,a.proof):env.KEY_ENVELOPE_OWNER_POLICY!.mutate(a.canonical,a.proof));
       const field=kind==="chunk"?"epoch":"revision";
@@ -156,6 +162,7 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
     }catch{return null;}
   }
   function consumeBaselineApproval(nonce:unknown,pd:unknown,jd:unknown){try{return store.atomic(tx=>{const a=tx.get<Approval>(approvalKey);if(!a||a.expiresAt<=now()||a.nonce!==nonce||a.proposalDigest!==pd||a.jwtDigest!==jd)return false;tx.remove(approvalKey);return true;});}catch{return false;}}
-  return {begin,finish,consumeBaselineApproval,status,resume,readSignedSetup};
+  function consumeMappingApproval(nonce:unknown,pd:unknown,jd:unknown){try{return store.atomic(tx=>{const a=tx.get<Approval>(mappingApprovalKey);if(!a||a.expiresAt<=now()||a.nonce!==nonce||a.proposalDigest!==pd||a.jwtDigest!==jd)return false;tx.remove(mappingApprovalKey);return true;});}catch{return false;}}
+  return {begin,finish,consumeBaselineApproval,consumeMappingApproval,status,resume,readSignedSetup};
 }
 export type LegacyOwnerStepUpEnv=Env;

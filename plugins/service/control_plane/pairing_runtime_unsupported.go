@@ -19,3 +19,9 @@ func (c *pairingController) enroll(context.Context, pairingStatus, []byte) error
 func (c *pairingController) heartbeat(context.Context, pairingStatus) error {
 	return errors.New("unsupported platform")
 }
+
+const cfgMappingSetup = "logical_mapping_setup_profile"
+
+func (c *pairingController) mappingSetupTick(ctx context.Context, profile string) (string, error) {
+	return "Native mapping setup unsupported on this platform", errors.New("unsupported platform")
+}

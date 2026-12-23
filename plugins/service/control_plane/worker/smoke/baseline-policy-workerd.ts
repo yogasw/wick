@@ -27,9 +27,9 @@ let child:any,closed:any;
 try{
  await mkdir(join(cwd,'sync'));await mkdir(join(cwd,'worker/src'),{recursive:true});await mkdir(join(cwd,'state'));
  const shared=['worker/src/auth','worker/src/store'];
- const n1=['sync/owner-policy-stepup-entrypoint','sync/owner-policy-stepup','sync/owner-policy-legacy-stepup','sync/legacy-gate-passkey-policy','sync/key-envelope-registry','sync/baseline-policy-contract',...shared];
+ const n1=['sync/owner-policy-stepup-entrypoint','sync/owner-policy-stepup','sync/owner-policy-legacy-stepup','sync/legacy-gate-passkey-policy','sync/key-envelope-registry','sync/baseline-policy-contract','sync/logical-mapping-registry','sync/logical-apply-permit',...shared];
  const n2=['sync/baseline-policy-signer-entrypoint','sync/baseline-policy-signer','sync/baseline-policy-contract','worker/src/auth'];
- const n3=['worker/src/owner-policy-stepup-http','worker/src/auth','sync/baseline-policy-contract'];
+ const n3=['worker/src/owner-policy-stepup-http','worker/src/auth','sync/baseline-policy-contract','sync/logical-mapping-registry','sync/logical-apply-permit'];
  for(const n of new Set([...n1,...n2,...n3]))await writeModule(new URL('../../'+n+'.ts',import.meta.url),join(cwd,n+'.mjs'));
  await writeFile(join(cwd,'jwks.mjs'),`export default {fetch(){return Response.json(${q({keys:[{...access.publicKey.export({format:'jwk'}),kid:'fixture'}]})})}};`);
  await writeFile(join(cwd,'legacy.mjs'),`import{WorkerEntrypoint}from'cloudflare:workers';export class Legacy extends WorkerEntrypoint{begin(intent,nonce,proof){return proof.jwt&&intent&&nonce?{challenge:${q(challenge)},rpId:'gate.example.test',allowCredentials:[{type:'public-key',id:${q(cred)}}],userVerification:'required',timeout:45000}:null}finish(intent,nonce,proof,assertion){return !!(intent&&nonce&&proof.jwt&&assertion.credentialId===${q(cred)})}}`);

@@ -1,0 +1,45 @@
+<script>
+ import {onMount} from 'svelte';
+ import {approveOwnerPolicy} from './owner-policy-stepup.js';
+ let {nodes=[],workspaceId}=$props();
+ let candidates=$state([]),loading=$state(false),busy=$state(false),notice=$state(''),review=$state(null),checked=$state(false);
+ let controller,timer;
+ const label=id=>nodes.find(n=>n.id===id)?.label??id;
+ async function refresh(quiet=false){
+  if(loading||busy)return;loading=true;
+  try{const r=await fetch('/v1/owner/policy/mappings',{credentials:'same-origin',redirect:'error',cache:'no-store'});if(!r.ok)throw Error('unavailable');const x=await r.json();
+   if(!Array.isArray(x.candidates)||x.candidates.length>64||x.candidates.some(c=>c.proposal?.approval?.workspace!==workspaceId||!Array.isArray(c.proposal.approval.recordKeys)))throw Error('invalid_mapping_candidates');
+   candidates=x.candidates;if(!quiet)notice='';
+  }catch{if(!quiet)notice='Unable to check pending setup. Try refreshing.';}finally{loading=false;}
+ }
+ async function approve(){
+  if(!review||!checked||busy)return;busy=true;notice='';controller=new AbortController();
+  try{await approveOwnerPolicy('logical-mapping',review.proposal,{signal:controller.signal});notice='Mapping approved. Wick will retrieve its signed setup automatically. This does not mean sync has completed.';review=null;checked=false;}
+  catch(e){notice=e?.message==='owner_reauth'?'Sign out of Gate and sign in again to refresh your owner session.':controller.signal.aborted?'Approval cancelled. You can retry.':'Approval unavailable or cancelled. Refresh status before retrying.';}
+  finally{busy=false;controller=null;await refresh(true);}
+ }
+ onMount(()=>{void refresh();timer=setInterval(()=>void refresh(true),5000);return()=>{clearInterval(timer);controller?.abort();};});
+</script>
+<section class="card" aria-label="Join sync approval" aria-busy={loading||busy}>
+ <h2>Join / combine setup</h2>
+ <p>Wick prepares its private mapping locally. Gate receives only public key pins and approved record IDs. Approve each exact device mapping once with your existing passkey.</p>
+ {#if loading&&!candidates.length}<p role="status">Checking connected devices…</p>{:else if !candidates.length}<p role="status">No pending device mapping. Waiting for Wick to prepare its setup.</p>{/if}
+ {#each candidates as item (item.proposal.approval.node)}
+  <div class="data-row">
+   <strong>{label(item.proposal.approval.node)}</strong>
+   <p>{item.proposal.approval.recordKeys.length} records · Waiting for approval</p>
+   <button type="button" disabled={busy} onclick={()=>{review=item;checked=false}}>Review scope</button>
+  </div>
+ {/each}
+ {#if review}
+  <div class="callout">
+   <h3>Approve {label(review.proposal.approval.node)}</h3>
+   <p>Workspace: {review.proposal.approval.workspace}. This grants the listed stable metadata records only; not credentials or a full database restore.</p>
+   <ul>{#each review.proposal.approval.recordKeys as key}<li>{key.dataset}: <code>{key.id}</code></li>{/each}</ul>
+   <label><input type="checkbox" bind:checked disabled={busy}> I approve this exact device and record scope.</label>
+   <div class="actions"><button type="button" class="primary" disabled={!checked||busy} onclick={approve}>{busy?'Waiting for passkey…':'Approve setup'}</button><button type="button" onclick={()=>{if(busy)controller?.abort();else review=null;}}>Cancel</button></div>
+  </div>
+ {/if}
+ <button type="button" disabled={loading||busy} onclick={()=>void refresh()}>Refresh status</button>
+ {#if notice}<p role="status">{notice}</p>{/if}
+</section>

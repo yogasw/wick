@@ -92,14 +92,11 @@ func startHostAPI(ctx context.Context, d hostAPIDeps) *hostAPI {
 	// Do not auto-generate this trust or infer it from a paired device/backup.
 	if d.replica == nil {
 		if trustPath := os.Getenv("WICK_REPLICA_TRUST_FILE"); trustPath != "" {
-			resolver, err := replication.LoadCoreResolver(trustPath)
 			cfg, ok := d.configs.(*configs.Service)
-			if err != nil || !ok || cfg == nil || d.connectors == nil {
-				log.Warn().Msg("replica metadata: protected trust unavailable; core sync remains disabled")
-			} else if err = cfg.PrepareReplicaUI(ctx, func(context.Context) error { return nil }); err != nil {
-				log.Warn().Msg("replica metadata: local journal unavailable; core sync remains disabled")
+			if !ok || cfg == nil || d.connectors == nil {
+				log.Warn().Msg("replica metadata: core services unavailable; sync remains disabled")
 			} else {
-				d.replica = &replication.MetadataService{Connectors: d.connectors, Configs: cfg, Resolve: resolver}
+				d.replica = &replication.DeferredMetadataService{TrustPath: trustPath, Connectors: d.connectors, Configs: cfg}
 			}
 		}
 	}

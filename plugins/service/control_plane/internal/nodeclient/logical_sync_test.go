@@ -318,4 +318,49 @@ func TestLogicalSyncProofHTTPAndRecipientReceipt(t *testing.T) {
 		t.Fatal("acknowledged core mutation retried after restart", e)
 	}
 
+	// Actual supervisor captures only approved changed metadata after the
+	// detached inbox and core ack are caught up. Identical values are no-op.
+	peerKey, e := hpke.MLKEM768X25519().GenerateKey()
+	if e != nil {
+		t.Fatal(e)
+	}
+	peer := replica.Recipient{Node: "peer", RecoveryFingerprint: replica.Fingerprint(peerKey.PublicKey().Bytes()), GrantEpoch: 1}
+	localMeta := meta
+	profileOK := true
+	sup := &LogicalSupervisor{Runner: remoteRunner, Keys: []replica.Key{draft.Key}, Recipients: []replica.RecipientPublic{{Grant: grant, Public: recovery.PublicKey().Bytes()}, {Grant: peer, Public: peerKey.PublicKey().Bytes()}}, Capture: func(ctx context.Context, k replica.Key) (replica.CaptureResult, error) {
+		return replica.CaptureResult{Key: k, Metadata: localMeta}, nil
+	}, Authorize: func(_ context.Context, e replica.Event, r replica.Recipient) error {
+		if r != grant && r != peer {
+			return errLogicalSync
+		}
+		return nil
+	}, VerifyProfile: func(context.Context) error {
+		if !profileOK {
+			return errLogicalSync
+		}
+		return nil
+	}}
+	unchanged, e := sup.Tick(t.Context())
+	if e != nil || unchanged.Captured {
+		t.Fatal("unchanged metadata recaptured", e)
+	}
+	localMeta.Label = "Changed locally"
+	profileOK = false
+	if _, e = sup.Tick(t.Context()); e == nil {
+		t.Fatal("revoked profile captured")
+	}
+	profileOK = true
+	captured, e := sup.Tick(t.Context())
+	if e != nil || !captured.Captured {
+		t.Fatal("local edit not queued", e)
+	}
+	pending, e = remoteRunner.Journal.Pending(t.Context())
+	if e != nil || pending == nil {
+		t.Fatal("no durable source capture")
+	}
+	pub, e := logicalmerge.ValidateOutgoingLogical(pending.Data, graph, testWorkspace, "node")
+	if e != nil || pub.Revision.Seq != 2 || len(pub.Revision.Parents) != 1 || pub.Revision.Parents[0] != d.RevisionID || len(pub.Recipients) != 2 {
+		t.Fatal("wrong exact next causal capture", e)
+	}
+
 }

@@ -310,32 +310,59 @@ func TestProvisionedCoreTwoDatabaseCaptureEncryptedApply(t *testing.T) {
 		ownerDER, e := x509.MarshalPKIXPublicKey(&ownerKey.PublicKey)
 		require.NoError(t, e)
 		writePrivate(t, f.OwnerPolicyPublicPath, ownerDER)
-		grantDER, e := x509.MarshalPKCS8PrivateKey(grant)
-		require.NoError(t, e)
-		writePrivate(t, f.LocalGrantPrivatePath, grantDER)
-		clear(grantDER)
+		// Fresh installer generates a dedicated local grant keypair.
+		require.NoError(t, os.Remove(f.GrantPublicPath))
 		initial := "Approved label"
 		policy := LocalPolicy{Workspace: workspace, Graph: graph, Node: "termux", RecoveryFingerprint: f.RecoveryFingerprint, Epoch: 1, Records: []LocalRecordPolicy{{Key: stable, Local: connectors.JoinConnectorIdentity{Workspace: workspace, StableID: stable.ID, LocalID: localRow.ID, Kind: "fixture", Owner: ownerID}, InitialLabel: &initial, Capture: true, Apply: true}}}
-		approval := LocalPolicyApproval{Workspace: workspace, Graph: graph, Node: "termux", RecoveryFingerprint: f.RecoveryFingerprint, Epoch: 1, PolicySHA256: hashJSON(policy), GrantFingerprint: pinFingerprint(&grant.PublicKey), ReceiptFingerprint: pinFingerprint(&receipt.PublicKey), RemoteFingerprint: pinFingerprint(&remoteKey.PublicKey), RecordKeys: []replica.Key{stable}}
-		sig, e := signObject(ownerKey, localPolicyDomain, approval)
-		require.NoError(t, e)
-		policyRaw, e := json.Marshal(SignedLocalPolicy{Policy: policy, Approval: approval, Signature: sig})
-		require.NoError(t, e)
-		writePrivate(t, f.LocalPolicyPath, policyRaw)
+
+		draftPath, proposalPath, approvalPath := filepath.Join(folder, "draft.json"), filepath.Join(folder, "proposal.json"), filepath.Join(folder, "approval.json")
+		writePrivate(t, draftPath, mustJSON(t, policy))
 		raw, e = json.Marshal(f)
 		require.NoError(t, e)
 		writePrivate(t, path, raw)
-		_, e = LoadCoreResolver(path)
-		require.Error(t, e) // no silent bootstrap/reset
-		require.NoError(t, InitializeCoreAuthority(path))
+		deferred := &DeferredMetadataService{TrustPath: path, Connectors: connected, Configs: cfg}
+		_, e = deferred.Capture(ctx, replica.CaptureRequest{Key: stable})
+		require.Error(t, e)
+		require.NoError(t, PrepareCoreProposal(path, draftPath, proposalPath))
+		require.NoError(t, PrepareCoreProposal(path, draftPath, proposalPath))
+		proposalRaw, e := os.ReadFile(proposalPath)
+		require.NoError(t, e)
+		var proposal replica.MappingOwnerProposal
+		require.NoError(t, json.Unmarshal(proposalRaw, &proposal))
+		grantRaw, e := os.ReadFile(f.LocalGrantPrivatePath)
+		require.NoError(t, e)
+		parsed, e := x509.ParsePKCS8PrivateKey(grantRaw)
+		clear(grantRaw)
+		require.NoError(t, e)
+		localGrant := parsed.(*ecdsa.PrivateKey)
+		approval := LocalPolicyApproval{Workspace: workspace, Graph: graph, Node: "termux", RecoveryFingerprint: f.RecoveryFingerprint, Epoch: 1, PolicySHA256: hashJSON(policy), GrantFingerprint: pinFingerprint(&localGrant.PublicKey), ReceiptFingerprint: pinFingerprint(&receipt.PublicKey), RemoteFingerprint: pinFingerprint(&remoteKey.PublicKey), RecordKeys: []replica.Key{stable}}
+		sig, e := signObject(ownerKey, localPolicyDomain, approval)
+		require.NoError(t, e)
+		require.Equal(t, approval, proposal.Approval)
+		require.NotContains(t, string(proposalRaw), initial)
+		require.NotContains(t, string(proposalRaw), localRow.ID)
+		approved := replica.SignedMappingApproval{Approval: approval, Signature: sig, GrantPublicDER: proposal.GrantPublicDER}
+		tamperedApproval := approved
+		tamperedApproval.Approval.Epoch++
+		writePrivate(t, approvalPath, mustJSON(t, tamperedApproval))
+		require.Error(t, CompleteCoreProposal(path, draftPath, approvalPath))
+		require.NoError(t, os.Remove(approvalPath))
+		writePrivate(t, approvalPath, mustJSON(t, approved))
+		require.NoError(t, CompleteCoreProposal(path, draftPath, approvalPath))
+		require.NoError(t, CompleteCoreProposal(path, draftPath, approvalPath))
 		require.Error(t, InitializeCoreAuthority(path))
+		// Same service instance can access connected policy after approval,
+		// no core restart and no default Host scope change.
+		_, e = deferred.Capture(ctx, replica.CaptureRequest{Key: stable})
+		require.NoError(t, e)
+
 		res, e := LoadCoreResolver(path)
 		require.NoError(t, e)
 		service := &MetadataService{Connectors: connected, Configs: cfg, Resolve: res}
 		host := scopedHost(t, service)
 		var att replica.MappingAttestation
 		require.NoError(t, hostCall(ctx, host, "replica.metadata.prepare", d, &att))
-		require.True(t, verifyObject(&grant.PublicKey, replica.MappingAttestationDomain, att.Claims, att.Signature))
+		require.True(t, verifyObject(&localGrant.PublicKey, replica.MappingAttestationDomain, att.Claims, att.Signature))
 		require.Equal(t, d.RevisionID, att.Claims.RevisionID)
 		require.NotContains(t, string(mustJSON(t, att)), "Approved label")
 		require.NotContains(t, string(mustJSON(t, att)), localRow.ID)

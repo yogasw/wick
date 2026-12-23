@@ -705,6 +705,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
             typeof env.BASELINE_POLICY_DELIVERY?.read==="function"&&
             env.ENROLLED_SYNC_CHUNK_IDENTITY==="true"&&Boolean(deviceOrigin)&&Boolean(env.GATE_BACKUP_SETUP_PROPOSALS)
         } : {}),
+        ...(env.GATE_LOGICAL_MAPPING_SETUP_ENABLED!==undefined?{logicalMappingSetup:env.GATE_LOGICAL_MAPPING_SETUP_ENABLED==="true"&&env.GATE_OWNER_POLICY_STEPUP_ENABLED==="true"&&!!env.LOGICAL_MAPPING_SETUP&&!!env.LOGICAL_MAPPING_CANDIDATES&&!!env.OWNER_POLICY_STEPUP}:{}),
         storageMetadata: typeof env.STORAGE_METADATA?.usage === 'function',
       } : null
       return reply({ nodes, mode: dashboardMode(env), ...(pendingRevocations ? {pendingRevocations} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) })

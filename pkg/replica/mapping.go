@@ -23,3 +23,27 @@ type MappingAttestation struct {
 	Claims    MappingCommitmentClaims `json:"claims"`
 	Signature string                  `json:"signature"`
 }
+
+// MappingOwnerApproval is public: it commits to private local mappings
+// and binds all three pinned authorities to one enrolled device.
+type MappingOwnerApproval struct {
+	Workspace           string `json:"workspace"`
+	Graph               string `json:"graph"`
+	Node                string `json:"node"`
+	RecoveryFingerprint string `json:"recoveryFingerprint"`
+	Epoch               uint64 `json:"epoch"`
+	PolicySHA256        string `json:"policySHA256"`
+	GrantFingerprint    string `json:"grantFingerprint"`
+	ReceiptFingerprint  string `json:"receiptFingerprint"`
+	RemoteFingerprint   string `json:"remoteFingerprint"`
+	RecordKeys          []Key  `json:"recordKeys"`
+}
+type MappingOwnerProposal struct {
+	Approval       MappingOwnerApproval `json:"approval"`
+	GrantPublicDER string               `json:"grantPublicDER"`
+}
+type SignedMappingApproval struct {
+	Approval       MappingOwnerApproval `json:"approval"`
+	Signature      string               `json:"signature"`
+	GrantPublicDER string               `json:"grantPublicDER"`
+}

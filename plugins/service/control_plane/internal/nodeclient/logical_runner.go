@@ -36,6 +36,7 @@ type LogicalRunner struct {
 }
 type LogicalTick struct {
 	Published  bool
+	CaughtUp   bool
 	Received   bool
 	Cursor     uint64
 	Heads      []logicalmerge.StagedHead
@@ -132,6 +133,7 @@ func (r *LogicalRunner) Tick(ctx context.Context) (LogicalTick, error) {
 	// never forward it as a core mutation. If a provisioned core apply fails,
 	// leave the cursor unchanged so the exact delivery is durably retried.
 	if d == nil {
+		result.CaughtUp = true
 		result.Heads = heads
 		for i := 0; i < len(heads); i++ {
 			idx := (r.nextCoreHead + i) % len(heads)

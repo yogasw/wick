@@ -41,18 +41,7 @@ type LocalPolicy struct {
 	Epoch               uint64              `json:"epoch"`
 	Records             []LocalRecordPolicy `json:"records"`
 }
-type LocalPolicyApproval struct {
-	Workspace           string        `json:"workspace"`
-	Graph               string        `json:"graph"`
-	Node                string        `json:"node"`
-	RecoveryFingerprint string        `json:"recoveryFingerprint"`
-	Epoch               uint64        `json:"epoch"`
-	PolicySHA256        string        `json:"policySHA256"`
-	GrantFingerprint    string        `json:"grantFingerprint"`
-	ReceiptFingerprint  string        `json:"receiptFingerprint"`
-	RemoteFingerprint   string        `json:"remoteFingerprint"`
-	RecordKeys          []replica.Key `json:"recordKeys"`
-}
+type LocalPolicyApproval = replica.MappingOwnerApproval
 type SignedLocalPolicy struct {
 	Policy    LocalPolicy         `json:"policy"`
 	Approval  LocalPolicyApproval `json:"approval"`

@@ -201,3 +201,46 @@ approval/token transport into this signed provisioning contract, invoke the
 one-time core installer automatically, and start the native supervisor
 against approved records and private custody. The local issuer/registry
 are implemented and tested, not manually activated in production.
+
+### Owner approval through the existing Gate + native installer
+
+When explicitly enabled, the existing proof-v1 logical ingress additionally
+accepts `mapping_propose` (exact public proposal digest) and `mapping_read`
+(exact already-approved policy hash). The separately bound private mapping
+setup entrypoint authenticates the enrolled sequence again. Pending
+commitments expire after fifteen minutes; only the exact candidate can
+be approved, and already registered policy cannot be replaced. No public
+mapping-grant or storage endpoint is exposed. The existing owner policy
+challenge/commit routes reuse the original Gate passkey credential and
+counter with a distinct mapping nonce/digest. A baseline nonce cannot
+authorize a mapping. The separate mapping owner signer independently
+checks fresh Access, exact consumed passkey approval, the current enrolled
+node and pinned keys before registering a signed policy. Owner UI is a
+compact section within Devices → Pair device, lists pending public scope
+and asks for the existing passkey once for the exact mapping. Native device
+fetches the exact signed approval automatically.
+
+The opt-in service setting `logical_mapping_setup_profile` points at a
+protected local profile (trust/draft/proposal/approval paths, reviewed
+core executable path and SHA-256); no credential values are present in the
+profile. The existing service supervisor uses the protected enrollment
+lock and sequence, checks the exact core executable descriptor, prepares
+the public commitment, waits for owner, reads the signed approval and
+invokes the trusted core installer. It backs off on failure and respects
+Retry-After. It does not run a second daemon or modify any current backup.
+The public proposal and approval files must be protected, and all trust,
+draft, credential, recovery and state files are excluded from data sync
+and ordinary database backups. The UI describes this as setup, never
+as completed synchronization.
+
+`LogicalSupervisor` now joins actual connected runner and scoped metadata
+capture: after detached catch-up and durable core ack it compares the
+current approved metadata, does not enqueue unchanged values or silently
+delete missing records, skips conflicting/tombstoned heads, allocates
+the next authenticated actor sequence, and persists exact encrypted
+publication. One capture per tick, bounded interval and backoff. Verified
+cohort/profile and actual native service activation remain required.
+The final one-token implementation must construct the local setup/capture
+profile and approved peer recovery key cohort without manual operator
+paths; this code is still default-off. Portable connector settings and
+credential adapters and provider two-device recovery tests remain gates.

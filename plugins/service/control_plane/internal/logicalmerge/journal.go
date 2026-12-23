@@ -479,3 +479,52 @@ func (j *LogicalJournal) AcknowledgeCore(ctx context.Context, d LogicalDelivery,
 	}
 	return nil
 }
+
+// NextActorSequence authenticates all retained self deliveries for this
+// stable record before allocating a new exact capture slot. Call only after
+// detached catch-up; no gap, unacknowledged outbox or history reset is allowed.
+func (j *LogicalJournal) NextActorSequence(ctx context.Context, k Key, pin *ecdsa.PublicKey, policy func(context.Context, LogicalDelivery) (Recipient, error)) (uint64, error) {
+	if j == nil || !metadataKey(k) || pin == nil || policy == nil {
+		return 0, ErrLogicalJournal
+	}
+	if p, e := j.Pending(ctx); e != nil || p != nil {
+		return 0, ErrLogicalJournal
+	}
+	rows, e := j.db.QueryContext(ctx, `SELECT delivery FROM main.logical_journal_inbox ORDER BY cursor LIMIT ?`, maxEvents+1)
+	if e != nil {
+		return 0, e
+	}
+	defer rows.Close()
+	var seq uint64
+	seen := 0
+	for rows.Next() {
+		var raw []byte
+		if e = rows.Scan(&raw); e != nil || len(raw) > 8192 {
+			return 0, ErrLogicalJournal
+		}
+		seen++
+		if seen > maxEvents {
+			return 0, ErrLogicalJournal
+		}
+		var d LogicalDelivery
+		if json.Unmarshal(raw, &d) != nil {
+			return 0, ErrLogicalJournal
+		}
+		canon, e := json.Marshal(d)
+		if e != nil || !bytes.Equal(raw, canon) {
+			return 0, ErrLogicalJournal
+		}
+		if d.Revision.Key != k || d.Revision.Actor != j.actor {
+			continue
+		}
+		grant, e := policy(ctx, d)
+		if e != nil || grant.Node != j.actor || VerifyLogicalDelivery(d, j.graph, j.workspace, grant, pin) != nil || d.Revision.Seq != seq+1 {
+			return 0, ErrLogicalJournal
+		}
+		seq = d.Revision.Seq
+	}
+	if e = rows.Err(); e != nil || seq >= maxEvents {
+		return 0, ErrLogicalJournal
+	}
+	return seq + 1, nil
+}

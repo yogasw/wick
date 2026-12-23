@@ -15,6 +15,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
   status(kind:unknown,proposal:unknown,proof:unknown){return "status" in this.stepup?this.stepup.status(kind,proposal,proof):null;}
   resume(kind:unknown,proposal:unknown,proof:unknown){return "resume" in this.stepup?this.stepup.resume(kind,proposal,proof):null;}
   readSignedSetup(workspace:unknown,node:unknown,digest:unknown){return "readSignedSetup" in this.stepup?this.stepup.readSignedSetup(workspace,node,digest):null;}
+  consumeMappingApproval(nonce:unknown,pd:unknown,jd:unknown){return "consumeMappingApproval" in this.stepup?this.stepup.consumeMappingApproval(nonce,pd,jd):false;}
   consumeBaselineApproval(nonce:unknown,pd:unknown,jd:unknown){return "consumeBaselineApproval" in this.stepup?this.stepup.consumeBaselineApproval(nonce,pd,jd):false;}
 }
 function state(env:Env){
@@ -50,3 +51,8 @@ export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
   return result;
  }
 }
+
+
+// Different nonce namespace and exact digest: baseline passkey approvals
+// cannot authorize mapping registration.
+export class LogicalMappingAuthorization extends WorkerEntrypoint<Env>{consume(nonce:unknown,pd:unknown,jd:unknown){return state(this.env).consumeMappingApproval(nonce,pd,jd);}}

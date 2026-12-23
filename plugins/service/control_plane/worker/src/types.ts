@@ -1,3 +1,4 @@
+import type {MappingSetupRPC} from '../../sync/logical-mapping-setup-http.ts'
 import type {JoinChallengeRPC} from "../../sync/join-challenge-http.ts"
 import type {LogicalDeliveryRPC} from "../../sync/logical-private-http.ts"
 import type {DatabaseJoinAuthority,DatabaseJoinDecision} from "./database-join.ts"
@@ -148,6 +149,9 @@ export interface WorkerEnv {
   CHUNK_RECIPIENT_COORDINATOR?: ChunkRecipientRPC
   GATE_LOGICAL_SYNC_INGRESS_ENABLED?: string
   LOGICAL_DELIVERY?: LogicalDeliveryRPC
+  GATE_LOGICAL_MAPPING_SETUP_ENABLED?: string
+  LOGICAL_MAPPING_SETUP?: MappingSetupRPC
+  LOGICAL_MAPPING_CANDIDATES?: {candidates(workspace:string):Promise<unknown>}
   GATE_KEY_ENVELOPE_INGRESS_ENABLED?: string
   KEY_ENVELOPE_PUBLISHER?: KeyEnvelopePublisherRPC
   KEY_ENVELOPE_RECIPIENT?: KeyEnvelopeRecipientRPC

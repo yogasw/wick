@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"html/template"
 	"io"
 	"mime"
@@ -84,6 +85,7 @@ type pairingStatus struct {
 	LastHeartbeat, Version                                            string
 	Busy                                                              bool
 	Baseline                                                          localBaselineStatus
+	MappingStatus                                                     string
 }
 
 // Local observations are advisory; only an independently verified remote
@@ -101,6 +103,10 @@ type pairingController struct {
 	hostVersion              func(context.Context) string
 	mu                       sync.Mutex
 	lastScope, lastHeartbeat string
+	mappingStatus            string
+	mappingProfile           string
+	mappingNext              time.Time
+	mappingFailures          int
 }
 
 func newPairingController(cfg func(string) string, roots *x509.CertPool) *pairingController {
@@ -147,16 +153,39 @@ func (c *pairingController) supervise() {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for range t.C {
-		if c.cfg(cfgPairHeartbeat) != "true" {
+		profile := strings.TrimSpace(c.cfg(cfgMappingSetup))
+		if c.cfg(cfgPairHeartbeat) != "true" && profile == "" {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		c.mu.Lock()
 		s := c.inspect(ctx)
-		if s.Enrolled && s.HeartbeatReady {
+		if c.cfg(cfgPairHeartbeat) == "true" && s.Enrolled && s.HeartbeatReady {
 			if err := c.heartbeat(ctx, s); err != nil {
 				c.lastScope = ""
 				c.lastHeartbeat = ""
+			}
+		}
+		if profile != c.mappingProfile {
+			c.mappingProfile = profile
+			c.mappingStatus = ""
+			c.mappingNext = time.Time{}
+			c.mappingFailures = 0
+		}
+		if profile != "" && s.Enrolled && c.mappingStatus != "Owner mapping installed" && !time.Now().Before(c.mappingNext) {
+			var err error
+			c.mappingStatus, err = c.mappingSetupTick(ctx, profile)
+			if err != nil {
+				c.mappingFailures = min(c.mappingFailures+1, 5)
+				delay := time.Minute * time.Duration(1<<c.mappingFailures)
+				var limited *nodeclient.LogicalRateLimit
+				if errors.As(err, &limited) && limited.RetryAfter > delay {
+					delay = limited.RetryAfter
+				}
+				c.mappingNext = time.Now().Add(delay)
+			} else {
+				c.mappingFailures = 0
+				c.mappingNext = time.Now().Add(time.Minute)
 			}
 		}
 		c.mu.Unlock()
@@ -183,6 +212,7 @@ var pairingPage = template.Must(template.New("pairing").Funcs(template.FuncMap{"
 {{if and .Status.Prepared .Status.Available (not .Status.Enrolled)}}<details><summary>Legacy pairing ticket</summary><form method="post" action="/x/control_plane/pairing/enroll" autocomplete="off"><label for="legacy-ticket">One-time pairing ticket</label><input id="legacy-ticket" type="password" name="ticket" required minlength="43" maxlength="43" autocomplete="off" spellcheck="false"><button>Pair device</button></form></details>{{end}}</section>
 {{if .Status.Enrolled}}<section><h2>Device heartbeat</h2>{{if .Status.LastHeartbeat}}<p class="good">Last verified by this service: {{.Status.LastHeartbeat}}</p>{{else}}<p>No heartbeat verified by this service in its current process. Enrollment alone is not proof of connectivity.</p>{{end}}
 {{if .Status.HeartbeatReady}}<form method="post" action="/x/control_plane/pairing/heartbeat"><button>Verify heartbeat</button></form>{{else}}<p>The host version is unavailable. Configure the actual Wick build version in service settings to send a heartbeat.</p>{{end}}<p class="muted">Automatic heartbeat is {{if .Auto}}enabled{{else}}disabled{{end}}. Stop any other heartbeat supervisor before enabling it in the service settings.</p></section>{{end}}
+{{if .Status.MappingStatus}}<section><h2>Join / combine</h2><span class="badge">{{.Status.MappingStatus}}</span><p>Setup status only. It does not mean data has synced.</p></section>{{end}}
 {{with r2Section .Status}}<section><h2>{{.Title}}</h2><span class="badge">{{.Status}}</span><p>{{.Description}}</p><dl>{{range .Details}}<dt>{{.Label}}</dt><dd>{{.Value}}</dd>{{end}}</dl><p class="muted">{{.Note}}</p></section>{{end}}</div></main></body></html>`))
 
 func pairingHeaders(w http.ResponseWriter) {
@@ -452,6 +482,9 @@ func nativePairingPage(s pairingStatus, notice string, auto bool) wickplugin.Adm
 			section.Description += " The host version is unavailable. Configure the actual Wick build version in service settings to send a heartbeat."
 		}
 		doc.Sections = append(doc.Sections, section)
+	}
+	if s.MappingStatus != "" {
+		doc.Sections = append(doc.Sections, wickplugin.AdminPageSection{Title: "Join / combine", Status: s.MappingStatus, Description: "Wick automatically checks for the exact Gate owner approval. This status reports setup only, not actual data sync."})
 	}
 	doc.Sections = append(doc.Sections, r2PairingSection(s))
 	return doc

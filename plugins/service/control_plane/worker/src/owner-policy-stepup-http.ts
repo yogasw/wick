@@ -2,18 +2,20 @@
 // mounted by default and cannot be reached through machine ingress.
 import {verifyOwner,sameOriginMutation} from "./auth.ts";
 import type {WorkerEnv} from "./types.ts";
+import {canonicalMappingProposal} from "../../sync/logical-mapping-registry.ts";
+import type {MappingOwnerProposal} from "../../sync/logical-mapping-registry.ts";
 import {canonicalBaselineProposal} from "../../sync/baseline-policy-contract.ts";
 interface Env extends WorkerEnv{
   GATE_OWNER_POLICY_STEPUP_ENABLED?:string;
   GATE_BACKUP_SETUP_PROPOSALS?:string;
   OWNER_POLICY_STEPUP?:{begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>};
 }
-const paths=new Set(["/v1/owner/policy/challenge","/v1/owner/policy/commit","/v1/owner/policy/setup","/v1/owner/policy/resume"]);
+const paths=new Set(["/v1/owner/policy/challenge","/v1/owner/policy/commit","/v1/owner/policy/setup","/v1/owner/policy/resume","/v1/owner/policy/mappings"]);
 const headers={"content-type":"application/json","cache-control":"private, no-store","x-content-type-options":"nosniff"};
 const reply=(status:number,result:unknown)=>Response.json(result,{status,headers});
 const exact=(v:unknown,keys:string[])=>v!==null&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 async function read(request:Request){
-  const limit=16384,reader=request.body?.getReader();
+  const limit=65536,reader=request.body?.getReader();
   if(!reader)throw Error("invalid_body");
   const buffer=new Uint8Array(limit);let length=0;
   try{while(true){const part=await reader.read();if(part.done)break;if(length+part.value.length>limit){await reader.cancel();throw Error("too_large");}buffer.set(part.value,length);length+=part.value.length;}}
@@ -45,10 +47,25 @@ function setupStatus(raw:unknown,proposal:unknown){
  if(typeof s.envelopeApproved!=="boolean"||typeof s.scopeApproved!=="boolean"||typeof s.blocked!=="boolean"||!["none","active","expired"].includes(s.approval as string)||(s.scopeApproved&&!s.envelopeApproved)||(s.signed!==null&&!s.scopeApproved))throw Error("invalid_status");
  return {envelopeApproved:s.envelopeApproved,scopeApproved:s.scopeApproved,blocked:s.blocked,approval:s.approval,signed:s.signed===null?null:signedResult(s.signed,proposal)};
 }
+async function mappingCandidates(env:Env){
+ if(env.GATE_LOGICAL_MAPPING_SETUP_ENABLED!=="true"||!env.WORKSPACE_ID||!env.LOGICAL_MAPPING_CANDIDATES)throw Error("mapping_setup_unavailable");
+ const raw=await env.LOGICAL_MAPPING_CANDIDATES.candidates(env.WORKSPACE_ID);if(!Array.isArray(raw)||raw.length>64)throw Error("invalid_mapping_candidates");
+ return raw.map(r=>{if(!exact(r,["proposal","expiresAt"])||!Number.isSafeInteger(r.expiresAt))throw Error("invalid_mapping_candidate");return {proposal:canonicalMappingProposal(r.proposal,env.WORKSPACE_ID!),expiresAt:r.expiresAt};});
+}
+function mappingSignedResult(raw:unknown,proposal:MappingOwnerProposal){
+ if(!exact(raw,["approval","signature","grantPublicDER"]))throw Error("invalid_mapping_receipt");
+ const r=raw as {approval:unknown,signature:unknown,grantPublicDER:unknown};
+ if(typeof r.signature!=="string"||!/^[A-Za-z0-9_-]{86}$/u.test(r.signature)||JSON.stringify(canonicalMappingProposal({approval:r.approval,grantPublicDER:r.grantPublicDER},proposal.approval.workspace))!==JSON.stringify(proposal))throw Error("invalid_mapping_receipt");
+ return {approval:proposal.approval,signature:r.signature,grantPublicDER:proposal.grantPublicDER};
+}
 export async function ownerPolicyStepUpHTTP(request:Request,env:Env):Promise<Response|null>{
   const url=new URL(request.url);
   if(!paths.has(url.pathname))return null;
   if(env.GATE_OWNER_POLICY_STEPUP_ENABLED!=="true"||!env.OWNER_POLICY_STEPUP||url.origin!==env.DASHBOARD_ORIGIN||url.search)return reply(404,{error:"not_found"});
+ if(url.pathname==="/v1/owner/policy/mappings"){
+   if(request.method!=="GET"||!await verifyOwner(request,env))return reply(403,{error:"owner_reauth"});
+   try{return reply(200,{candidates:await mappingCandidates(env)});}catch{return reply(503,{error:"mapping_setup_unavailable"});}
+ }
  if(url.pathname==="/v1/owner/policy/setup"){
    if(request.method!=="GET"||!await verifyOwner(request,env)||!env.OWNER_POLICY_STEPUP.status)return reply(403,{error:"owner_reauth"});
    try{
@@ -63,8 +80,12 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env):Promise<Res
     if(request.headers.get("content-type")!=="application/json")return reply(400,{error:"invalid_request"});
     const input=await read(request);
     const commit=url.pathname.endsWith("/commit"),resume=url.pathname.endsWith("/resume");
-    if(!exact(input,commit?["kind","proposal","assertion"]:["kind","proposal"])||!["chunk","envelope","baseline","setup"].includes(input.kind))return reply(400,{error:"invalid_request"});
+    if(!exact(input,commit?["kind","proposal","assertion"]:["kind","proposal"])||!["chunk","envelope","baseline","setup","logical-mapping"].includes(input.kind))return reply(400,{error:"invalid_request"});
     if(resume&&input.kind!=="setup")return reply(400,{error:"invalid_request"});
+    if(input.kind==="logical-mapping"){
+      const p=canonicalMappingProposal(input.proposal,env.WORKSPACE_ID!);
+      if(!(await mappingCandidates(env)).some(x=>JSON.stringify(x.proposal)===JSON.stringify(p)))return reply(403,{error:"mapping_not_pending"});
+    }
     if(input.kind==="setup"){
       const p=canonicalBaselineProposal(input.proposal,env.WORKSPACE_ID!);
       if(!configuredProposals(env).some(x=>JSON.stringify(x)===JSON.stringify(p)))return reply(403,{error:"setup_not_configured"});
@@ -78,6 +99,7 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env):Promise<Res
     if(commit){
       if(input.kind==="setup")return reply(200,setupStatus(result,input.proposal));
       if(input.kind==="baseline")return reply(200,signedResult(result,input.proposal));
+      if(input.kind==="logical-mapping")return reply(200,mappingSignedResult(result,canonicalMappingProposal(input.proposal,env.WORKSPACE_ID!)));
       const field=input.kind==="chunk"?"epoch":"revision";
       if(!exact(result,[field])||!Number.isSafeInteger((result as Record<string,unknown>)[field]))throw Error("invalid_response");
       return reply(200,{[field]:(result as Record<string,unknown>)[field]});

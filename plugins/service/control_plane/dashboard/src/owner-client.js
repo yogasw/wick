@@ -177,9 +177,10 @@ function pairingSetupRecord(raw) {
 // inventory or claimed service health are accepted from this response.
 function infrastructureRecord(raw, setup) {
   const required=['workerName','dashboardOrigin','deviceOrigin','workspaceId','registry','commandSigner','kmsRevoker','snapshotRevoker','syncRequests'];
-  const allowed=new Set([...required,'storageMetadata','authorityIntegration','syncReadyDevices','ownerPolicyStepUp']);
+  const allowed=new Set([...required,'storageMetadata','authorityIntegration','syncReadyDevices','ownerPolicyStepUp','logicalMappingSetup']);
   if (!raw || required.some(k=>!Object.hasOwn(raw,k)) || Object.keys(raw).some(k=>!allowed.has(k)) ||
       (Object.hasOwn(raw,'storageMetadata') && typeof raw.storageMetadata !== 'boolean') ||
+      (Object.hasOwn(raw,'logicalMappingSetup') && typeof raw.logicalMappingSetup !== 'boolean') ||
       (Object.hasOwn(raw,'ownerPolicyStepUp') && typeof raw.ownerPolicyStepUp !== 'boolean') ||
       (Object.hasOwn(raw,'authorityIntegration') && !['not_linked','not_verified','linked','verified'].includes(raw.authorityIntegration)) ||
       (Object.hasOwn(raw,'syncReadyDevices') && (!Number.isSafeInteger(raw.syncReadyDevices)||raw.syncReadyDevices<0||raw.syncReadyDevices>MAX_RECORDS||(!raw.syncRequests&&raw.syncReadyDevices!==0))) ||
@@ -200,7 +201,8 @@ function infrastructureRecord(raw, setup) {
     ...(typeof raw.storageMetadata === 'boolean' ? {storageMetadata:raw.storageMetadata} : {}),
     ...(typeof raw.authorityIntegration === 'string' ? {authorityIntegration:raw.authorityIntegration} : {}),
     ...(Number.isSafeInteger(raw.syncReadyDevices) ? {syncReadyDevices:raw.syncReadyDevices} : {}),
-    ...(typeof raw.ownerPolicyStepUp === 'boolean' ? {ownerPolicyStepUp:raw.ownerPolicyStepUp} : {})};
+    ...(typeof raw.ownerPolicyStepUp === 'boolean' ? {ownerPolicyStepUp:raw.ownerPolicyStepUp} : {}),
+    ...(typeof raw.logicalMappingSetup === 'boolean' ? {logicalMappingSetup:raw.logicalMappingSetup} : {})};
 }
 
 export async function loadOwnerOverview({ signal, request = fetch } = {}) {

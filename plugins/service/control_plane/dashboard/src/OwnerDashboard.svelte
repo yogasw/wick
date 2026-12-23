@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import BackupOwnerSetup from './BackupOwnerSetup.svelte';
   import BackupProgress from './BackupProgress.svelte';
+  import LogicalMappingSetup from './LogicalMappingSetup.svelte';
   import {
     loadOwnerOverview, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, syncRequestable,
     createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, pairingLabel, LOGOUT_PATH,
@@ -843,6 +844,9 @@
       </section>
     {/if}
     
+    {#if route === 'devices/pair' && state === 'ready' && canWrite && infrastructure?.logicalMappingSetup===true}
+      <LogicalMappingSetup {nodes} workspaceId={infrastructure.workspaceId}/>
+    {/if}
     {#if route === 'devices/pair' && state === 'ready' && enrollmentAvailable && !canWrite}
       <p class="callout warning">Pairing is disabled in read-only mode.</p>
     {/if}
