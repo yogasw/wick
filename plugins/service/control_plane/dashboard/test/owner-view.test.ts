@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary } from '../src/owner-view.ts';
+import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction } from '../src/owner-view.ts';
 
 const now = 1_760_000_000_000;
 const node = (over) => ({ id: 'n', revokedAt: null, lastSeen: null, ...over });
@@ -37,4 +37,30 @@ test('mapping scope counts distinct proposed records by component without claimi
     {dataset:'connector-settings',records:2},
   ]);
   assert.deepEqual(mappingRecordSummary(null), []);
+});
+
+test('join action follows R2 recovery then exact mapping then automatic match',()=>{
+  const base={role:'recipient',state:'awaiting-artifact',mapping:{source:'awaiting-owner',recipient:'awaiting-owner'},r2Restore:'not-started'};
+  assert.equal(joinNextAction(base,true,true),'restore');
+  assert.equal(joinNextAction({...base,r2Restore:'awaiting-envelope'},true,true),'wait-r2');
+  assert.equal(joinNextAction({...base,r2Restore:'envelope-ready'},true,true),'wait-r2');
+  assert.equal(joinNextAction({...base,r2Restore:'snapshot-validated'},true,true),'mapping');
+  const approved={...base,r2Restore:'snapshot-validated',mapping:{source:'approved',recipient:'approved'}};
+  assert.equal(joinNextAction(approved,true,true),'verify');
+  assert.equal(joinNextAction({...approved,r2Restore:'resume-required'},true,true),'restore');
+  assert.equal(joinNextAction({...approved,r2Restore:'expired-or-revoked'},true,true),'verify');
+  assert.equal(joinNextAction(approved,true,false),'sync');
+  assert.equal(joinNextAction({...approved,match:'not-verified'},false,true),'request-match');
+  assert.equal(joinNextAction({...approved,match:'not-verified',matchRecheck:{status:'pending'}},false,true),'verify');
+  assert.equal(joinNextAction({...approved,match:'match'},false,true),'verify');
+  assert.equal(joinNextAction({...approved,match:'not-verified'},false,false),'sync');
+  assert.equal(joinNextAction({...approved,role:'source',match:'not-verified'},false,true),'source');
+  assert.equal(joinNextAction({...approved,matchRecheck:{status:'timeout'}},true,true),'retry-match');
+  assert.equal(joinNextAction({...base,role:'source'},true,true),'source');
+  assert.equal(joinNextAction({...base,state:'awaiting-recovery-proof',resumeAvailable:true},true,true),'wait');
+  assert.equal(joinNextAction({...base,state:'resume-required',resumeAvailable:true},true,true),'resume');
+  assert.equal(joinNextAction({...base,state:'expired',resumeAvailable:true},true,true),'resume');
+  assert.equal(joinNextAction({...base,state:'expired',resumeAvailable:false},true,true),'wait');
+  assert.equal(joinNextAction({...base,r2Restore:undefined},true,true),'mapping');
+  assert.equal(joinNextAction({...base,mapping:{source:'waiting-catalog',recipient:'awaiting-owner'},r2Restore:'snapshot-validated'},true,true),'mapping');
 });

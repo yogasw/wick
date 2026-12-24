@@ -390,3 +390,24 @@ owner-approved independent recovery custody; rehearse restoration/unlock
 with the same scope on a detached installation and verify rollback. Do not
 delete or overwrite the original local material, and do not flip remote
 mode in production merely because this workflow reports "registered".
+
+### Detached native migration acceptance test
+
+From the Control Plane source root, install the locked Worker dependencies,
+then run the existing interoperability fixture and the native restart test:
+
+```sh
+npm ci --no-audit --no-fund
+cd kms/interop
+npm ci --no-audit --no-fund
+npm test
+npm run test:native-migration
+```
+
+The native test creates synthetic encrypted Core and Secure Exchange records,
+opens both through signed Workerd release receipts in separate restart processes,
+checks that revocation prevents further boot without local-key fallback, and
+compares original and rollback-copy hashes. Its loopback proof adapter is a
+test fixture, not a production proof or Cloudflare R2 deployment. The ordinary
+interop test separately checks the workspace backup/recovery transport. Never
+run the migration fixture against a real database or key directory.

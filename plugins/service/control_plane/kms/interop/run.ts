@@ -9,6 +9,7 @@ import {XWing} from "@hpke/hybridkem-x-wing";
 import {CipherSuite,HkdfSha256,Aes256Gcm} from "@hpke/core";
 import {sessionTranscript,coreBundleInfo,coreReleaseInfo,coreReleaseReceiptInput} from "../session-proof.ts";
 import {manualUnlockDigest,unlockPolicyDigest,registrationDigest} from "../approvals.ts";
+import {prepareNativeMigration} from "./native-migration.ts";
 // Reuse the real private registry + Storage entrypoints against actual local
 // Workerd SQLite and R2. No production routes, keys or bucket are involved.
 async function verifyEnvelopeReplica() {
@@ -154,7 +155,7 @@ async function verifyWorkspaceRelease(vector:any){
 }
 // Genuine private ApprovalState release using an encrypted synthetic core
 // bundle, actual P-256 session signature and ephemeral X-Wing receiver.
-async function verifyCoreRelease() {
+async function verifyCoreRelease(nativeMode=false) {
  const kem=new XWing(),suite=new CipherSuite({kem,kdf:new HkdfSha256(),aead:new Aes256Gcm()});
  const hash=(v:Uint8Array)=>createHash("sha256").update(v).digest("hex"),b64=(v:Uint8Array)=>Buffer.from(v).toString("base64url");
  const seed=crypto.getRandomValues(new Uint8Array(32)),kms=await kem.generateKeyPairDerand(seed),pub=new Uint8Array(await kem.serializePublicKey(kms.publicKey)),keyId=hash(pub),keyEpoch=1;
@@ -165,7 +166,8 @@ async function verifyCoreRelease() {
  const scope="core" as const,info={workspace:"lab",node:"paired",scope,keyId,keyEpoch};
  const material=crypto.getRandomValues(new Uint8Array(64)),encrypted=await suite.seal({recipientPublicKey:kms.publicKey,info:coreBundleInfo(info)},material);
  const cipher=new Uint8Array(encrypted.enc.byteLength+encrypted.ct.byteLength);cipher.set(new Uint8Array(encrypted.enc));cipher.set(new Uint8Array(encrypted.ct),encrypted.enc.byteLength);
- const bundle=hash(cipher),register={node:"paired",recipient:node.recipient,bundles:{core:bundle},keyPins:{core:{keyId,keyEpoch}},encryptedBundles:{core:b64(cipher)}};
+ const native=nativeMode?await prepareNativeMigration(pub,node.recipient,keyId,keyEpoch,receiptSigner.publicKey):null;
+ const bundle=native?.registration.intent.proposal.bundles.core??hash(cipher),register={node:"paired",recipient:node.recipient,bundles:native?.registration.intent.proposal.bundles??{core:bundle},keyPins:native?{core:{keyId,keyEpoch},secure_exchange:{keyId,keyEpoch}}:{core:{keyId,keyEpoch}},encryptedBundles:native?.registration.encryptedBundles??{core:b64(cipher)}};
  const source=await build({entryPoints:["../worker.ts"],bundle:true,platform:"browser",external:["cloudflare:workers","node:crypto","crypto"],format:"esm",write:false});
  const code=source.outputFiles[0].text+`
  import {DurableObject as WitnessDO} from "cloudflare:workers";
@@ -196,7 +198,7 @@ async function verifyCoreRelease() {
  let sequence=0;const cred=()=>({nodeId:"paired",token:"fixture",sequence:++sequence,proof:"A".repeat(86)}),send=async(q:any)=>(await mf.dispatchFetch("https://synthetic.local/",{method:"POST",body:JSON.stringify(q)})).json() as Promise<any>;
  try{
   assert.ok((await send({op:"register",actor:owner,input:register})).error);
-  const proposal={workspace:"lab",node:"paired",recipient:node.recipient,keyId,keyEpoch,expectedGeneration:0,bundles:{core:bundle}};
+  const proposal={workspace:"lab",node:"paired",recipient:node.recipient,keyId,keyEpoch,expectedGeneration:0,bundles:register.bundles};
   const intent={action:"stage_kms_registration",workspace:"lab",actor_node:"paired",proposal};
   const stage=async(bundles:any)=>send({op:"stage",input:intent,cred:cred(),bundles});
   assert.ok((await stage({core:b64(new Uint8Array(1200))})).error);
@@ -214,6 +216,33 @@ async function verifyCoreRelease() {
   const registered=(await send({op:"candidate",actor:owner,node:"paired"})).result;
   assert.equal(registered.candidate,null);assert.equal(registered.registration.generation,1);assert.equal(registered.registration.scopes[0].keyId,keyId);
   console.error("PASS: proof-bound encrypted registration, no generic owner bypass or self-approval, exact one-use owner witness.");
+  if(native){
+    const scope="secure_exchange",bundle=register.bundles[scope];
+    const policy={workspace:"lab",node:"paired",scope,recipient:node.recipient,bundle,generation:1,keyId,keyEpoch,mode:"auto",expiresAt:Date.now()+120000,expectedRevision:0};
+    assert.deepEqual((await send({op:"policy",actor:owner,input:policy,nonce:"P".repeat(43),digest:await unlockPolicyDigest(policy,"lab")})).result,{revision:1});
+    await native.serve(async(scope,sp)=>{
+      const bundle=register.bundles[scope],session=hash(sp);
+      const request={action:"request_routine_unlock",workspace:"lab",actor_node:"paired",scope,bundle,recipient:node.recipient,session,keyId,keyEpoch,ttlMs:120000};
+      const requested=await send({op:"routine",input:request,cred:cred()});assert.ok(requested.result,requested.error);
+      const record=requested.result;
+      const binding={id:record.id,scope,bundle,recipient:node.recipient,session};
+      if(scope==="core"){
+        assert.equal(record.status,"pending");
+        const manual={workspace:"lab",node:"paired",id:record.id,generation:1,scope,bundle,recipient:node.recipient,session,keyId,keyEpoch,decision:"approved"};
+        assert.deepEqual((await send({op:"manual",actor:owner,input:manual,nonce:"M".repeat(43),digest:await manualUnlockDigest(manual,"lab")})).result,{approved:true});
+      }else assert.equal(record.status,"approved");
+      const signature=b64(new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},signing.privateKey,sessionTranscript({...node,role:"node"},binding))));
+      const release=()=>send({op:"release",input:{action:"consume_routine_unlock",workspace:"lab",actor_node:"paired",...binding,keyId,keyEpoch},cred:cred(),public:b64(sp),signature});
+      const result=await release();assert.equal(result.result?.status,"released",result.error);
+      assert.ok((await release()).error);
+      return {...result.result,workspace:"lab",node:"paired",recipient:node.recipient,session,bundle};
+    });
+    await native.reopen();
+    await native.reopen();
+    assert.ok((await send({op:"revoke",actor:owner,input:{node:"paired",permanent:true}})).result);
+    await native.revoked();
+    return;
+  }
   async function session(){
     const pair=await kem.generateKeyPair(),sp=new Uint8Array(await kem.serializePublicKey(pair.publicKey)),s=hash(sp);
     const request={action:"request_routine_unlock",workspace:"lab",actor_node:"paired",scope,bundle,recipient:node.recipient,session:s,keyId,keyEpoch,ttlMs:120000};
@@ -248,7 +277,7 @@ async function verifyCoreRelease() {
   await send({op:"revoke",actor:owner,input:{node:"paired",permanent:true}});
   assert.ok((await release(c)).error);
   console.error("PASS: private Workerd core bundle release, manual passkey witness and bounded auto policy, actual P256/XWing, exact 64-byte scoped material, no replay/revoked release.");
- }finally{material.fill(0);await mf.dispose();}
+ }finally{material.fill(0);await native?.close();await mf.dispose();}
 }
 const working = process.cwd();
 const built = await build({entryPoints:["worker.ts"], bundle:true, platform:"browser", external:["cloudflare:workers","node:crypto","crypto"], format:"esm", write:false});
@@ -261,6 +290,7 @@ try {
   const input=process.argv.includes("--replica-only")?null:readFileSync(0,"utf8");
   await verifyEnvelopeReplica();
   await verifyCoreRelease();
+  if(process.argv.includes("--native-migration")) await verifyCoreRelease(true);
   if(!input) process.exitCode=0;
   else {
   const releaseWire=await verifyWorkspaceRelease(JSON.parse(input));

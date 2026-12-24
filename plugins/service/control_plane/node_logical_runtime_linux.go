@@ -345,7 +345,17 @@ func (c *pairingController) logicalServiceTick(ctx context.Context, profile stri
 		return bridge.SealSettings(c, replica.SealSettingsRequest{Draft: d, Cohort: cohort})
 	}}
 	supervisor.SetRotation(c.logicalCaptureRotation)
-	// Current-match reporting is independent of sync publication. A
+	tick, e := supervisor.Tick(ctx)
+	c.logicalCaptureRotation = supervisor.Rotation()
+	c.logicalApplyRotation = runner.Rotation()
+	if e != nil {
+		if c.cfg(cfgLogicalMatch) == "true" || c.r2ImportReady() {
+			c.logicalMatchStatus = "Current match check deferred; sync retry pending"
+		}
+		return "Sync paused; authorized retry pending", e
+	}
+	// Attest only after the successful sync cycle so the evidence reflects
+	// the newly applied or captured heads. Reporting is read-only. A
 	// disabled/older Gate or an incomplete core approval must not stop delivery.
 	if (c.cfg(cfgLogicalMatch) == "true" || c.r2ImportReady()) && !time.Now().Before(c.logicalMatchNext) {
 		c.logicalMatchNext = time.Now().Add(time.Minute)
@@ -358,12 +368,6 @@ func (c *pairingController) logicalServiceTick(ctx context.Context, profile stri
 		} else {
 			c.logicalMatchStatus = "Waiting for core current-head verification"
 		}
-	}
-	tick, e := supervisor.Tick(ctx)
-	c.logicalCaptureRotation = supervisor.Rotation()
-	c.logicalApplyRotation = runner.Rotation()
-	if e != nil {
-		return "Sync paused; authorized retry pending", e
 	}
 	c.logicalCursor = tick.Delivery.Cursor
 	if tick.Captured {

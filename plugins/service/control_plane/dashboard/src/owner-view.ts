@@ -77,3 +77,29 @@ export function mappingRecordSummary(recordKeys: unknown) {
   return [...counts.entries()].sort(([a], [b]) => a.localeCompare(b))
     .map(([dataset, ids]) => ({ dataset, records: ids.size }));
 }
+
+
+// Only one owner action belongs on the receiving device. Recovery and R2
+// scope are independent of mapping consent: never skip a required approval.
+export function joinNextAction(join: {
+  role:string; state:string; resumeAvailable?:boolean; r2Restore?:string;
+  mapping?:{source:string;recipient:string}|null; match?:string; matchRecheck?:{status:string}|null
+}, r2Enabled:boolean, matchEnabled:boolean) {
+  if (join.role!=='recipient') return 'source';
+  if (['resume-required','expired'].includes(join.state) && join.resumeAvailable) return 'resume';
+  if (join.state!=='awaiting-artifact') return 'wait';
+  if (r2Enabled) {
+    if (join.r2Restore==='not-started' || join.r2Restore==='resume-required') return 'restore';
+    if (join.r2Restore==='awaiting-envelope' || join.r2Restore==='envelope-ready') return 'wait-r2';
+    // No verified R2 plan is not a reason to block an independently
+    // authorized existing-device logical merge.
+  }
+  const mapping=join.mapping;
+  if (!mapping) return 'wait-mapping';
+  if (mapping.source==='awaiting-owner' || mapping.recipient==='awaiting-owner') return 'mapping';
+  if (mapping.source!=='approved' || mapping.recipient!=='approved') return 'wait-mapping';
+  if (!matchEnabled) return 'sync';
+  if (join.matchRecheck?.status==='timeout') return 'retry-match';
+  if (join.match==='not-verified' && join.matchRecheck?.status!=='pending') return 'request-match';
+  return 'verify';
+}

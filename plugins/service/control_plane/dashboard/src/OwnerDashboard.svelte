@@ -13,7 +13,7 @@
   import { routeFromHash } from './owner-navigation.ts';
   import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.ts';
   import { storageSources, storageSetupBrief } from './storage-setup.ts';
-  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent } from './owner-view.ts';
+  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent, joinNextAction } from './owner-view.ts';
 
   let pairingSetup = $state<PairingSetup|null>(null);
   let infrastructure = $state<OwnerInfrastructure|null>(null);
@@ -795,8 +795,11 @@
               </details>
               {#if node.logicalJoins?.length}
                 {#each node.logicalJoins as join (join.peerId)}
+                  {@const action=joinNextAction(join,infrastructure?.r2JoinRestore===true,infrastructure?.logicalMatchEnabled===true)}
+                  {@const peerLabel=nodes.find(n=>n.id===join.peerId)?.label ?? 'Peer device'}
                   <div class="callout">
-                    <strong>Join: {nodes.find(n=>n.id===join.peerId)?.label ?? 'Peer device'}</strong>
+                    <strong>Join: {join.role==='recipient'?peerLabel+' → '+node.label:node.label+' → '+peerLabel}</strong>
+                    <p>{join.role==='source'?'Source · data remains here':'Recipient · reads verified backup from private R2'}</p>
                     <p><span class="pill" class:warning={['resume-required','expired','status-unavailable'].includes(join.state)}>{joinStatusText[join.state] ?? 'Status unavailable'}</span></p>
                     {#if join.recoveryIdentity}
                       <p><strong>Backup recovery keys</strong> · epoch {join.recoveryIdentity.keyEpoch}</p>
@@ -812,8 +815,8 @@
                       <small>Device-specific backup recovery · Workspace RKMS use is not established by this restore.</small>
                     {/if}
                     {#if join.mapping}
-                      <p>Mapping: {mappingStatusText[join.role==='source'?join.mapping.source:join.mapping.recipient]}</p>
-                      {#if join.mapping.matchedRecords!==null}<p>Initial catalog: {join.mapping.matchedRecords} common · {join.mapping.sourceRecords} source / {join.mapping.recipientRecords} recipient records</p>{/if}
+                      <p>Mapping: Source {mappingStatusText[join.mapping.source]} · Recipient {mappingStatusText[join.mapping.recipient]}</p>
+                      {#if join.mapping.matchedRecords!==null}<p>Catalog discovery (not data match): {join.mapping.matchedRecords} common · {join.mapping.sourceRecords} source / {join.mapping.recipientRecords} recipient records</p>{/if}
                     {:else}<p>Mapping: waiting for verified recovery</p>{/if}
                     <p><strong>Data match:</strong> {join.match==='match'?'Match (approved scope)':join.match==='different'?'Different / conflict':join.match==='matching'?'Sync verification pending':'Not verified'}</p>
                     {#if join.dataMatch}
@@ -824,10 +827,16 @@
                         {/each}
                       </dl>
                     {/if}
-                    {#if infrastructure?.logicalMatchEnabled && canWrite && join.state==='awaiting-artifact'}
+                    {#if action==='verify' || action==='retry-match' || action==='request-match'}
                       {#if join.mapping?.source==='approved' && join.mapping.recipient==='approved'}
-                        <button type="button" onclick={()=>void recheckMatch(node,join)} disabled={matchPending!==null||join.matchRecheck?.status==='pending'}>{join.matchRecheck?.status==='pending'?'Rechecking match…':'Recheck match'}</button>
-                        {#if join.matchRecheck?.status==='pending'}<p role="status">Waiting for fresh signed evidence from both devices. Automatic check runs on the next device sync cycle.</p>
+                        <p role="status">Devices configured for match verification report current signed evidence after sync.</p>
+                        {#if action==='retry-match' && canWrite}
+                          <button type="button" onclick={()=>void recheckMatch(node,join)} disabled={matchPending!==null}>Retry match check</button>
+                        {:else if action==='request-match' && canWrite}
+                          <button type="button" onclick={()=>void recheckMatch(node,join)} disabled={matchPending!==null}>Request fresh match check</button>
+                          <small>If evidence does not arrive, verify match reporting is enabled on both devices.</small>
+                        {/if}
+                        {#if join.matchRecheck?.status==='pending'}<p role="status">Waiting for fresh signed evidence from both devices. Enabled device runtimes check after the next successful sync cycle.</p>
                         {:else if join.matchRecheck?.status==='timeout'}<p role="status">Fresh proof did not arrive. Check device connectivity and retry.</p>
                         {:else if matchNotice?.recipient===(join.role==='recipient'?node.id:join.peerId) && join.matchRecheck?.status!=='complete'}<p role="status">{matchNotice.text}</p>{/if}
                       {:else}<p>Match recheck becomes available after the mapping is approved.</p>{/if}
@@ -842,7 +851,7 @@
                       <small>Match covers only owner-approved portable connector records. Excluded data is not counted as matched.</small>
                     </details>
                     {#if join.role==='recipient' && join.state==='awaiting-artifact' && infrastructure?.r2JoinRestore && canWrite}
-                      {#if ['not-started','resume-required'].includes(join.r2Restore)}
+                      {#if action==='restore'}
                         {#if restoreReview===node.id}
                           <div class="callout" role="group" aria-label="Authorize R2 restore">
                             <strong>Restore from {nodes.find(n=>n.id===join.peerId)?.label??'source'}</strong>
@@ -856,17 +865,18 @@
                       {:else if join.r2Restore==='snapshot-validated' && join.r2Preview}<p role="status">R2 snapshot validation reported · {join.r2Preview.connectorCount} connectors · {join.r2Preview.customDefinitionCount} custom definitions. Live import and Data match are separate.</p>
                       {:else if join.r2Restore==='expired-or-revoked'}<p>Restore authorization expired or revoked. Existing pairing is unchanged.</p>{/if}
                     {/if}
-                    {#if join.resumeAvailable && canWrite}
+                    {#if action==='resume' && canWrite}
                       <button type="button" class="primary" disabled={resumePending!==null||syncPending||revokePending} onclick={()=>void submitResume(node)}>{resumePending===node.id?'Waiting for passkey…':'Resume Join'}</button>
                       <small>Keep the existing pairing and recovery keys.</small>
                     {/if}
                     {#if join.state==='awaiting-artifact' && join.mapping}
-                      {@const stage=join.role==='source'?join.mapping.source:join.mapping.recipient}
-                      {#if stage==='awaiting-owner' && canWrite}
-                        <a class="gate-button" href="#devices/mapping">Review mapping</a>
-                      {:else if stage==='waiting-catalog'}
+                      {#if action==='mapping' && canWrite}
+                        <a class="primary gate-button" href="#devices/mapping">Review required mapping approvals</a>
+                      {:else if action==='wait-mapping'}
                         <p role="status">Waiting for device catalogs. Status refreshes automatically.</p>
-                      {:else if stage==='approved'}
+                      {:else if action==='sync'}
+                        <p role="status">Scope approved. Data match verification is unavailable in this deployment.</p>
+                      {:else if action==='verify' || action==='request-match'}
                         <p role="status">Scope approved. Waiting for verified sync.</p>
                       {/if}
                     {/if}

@@ -183,7 +183,7 @@ test('paired Join waits for catalogs and reviews prepared mapping without reopen
   const node={id:'source-kilo',label:'Source',platform:'linux',fingerprint:'f'.repeat(43),createdAt:Date.now()-1000,lastSeen:Date.now(),revokedAt:null,version:'test-build'};
   const recipient={...node,id:'target-wick',label:'Target'};
   await page.route('**/v1/nodes',route=>route.fulfill({json:{
-    nodes:[{...node,logicalJoins:[{peerId:recipient.id,role:'source',state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,match:'not-verified',mapping:{source:stage,recipient:'waiting-catalog',catalogMatch:'waiting',sourceRecords:null,recipientRecords:11,matchedRecords:null}}]},recipient],
+    nodes:[{...node,logicalJoins:[{peerId:recipient.id,role:'source',state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,match:'not-verified',mapping:{source:stage,recipient:'waiting-catalog',catalogMatch:'waiting',sourceRecords:null,recipientRecords:11,matchedRecords:null}}]},{...recipient,logicalJoins:[{peerId:node.id,role:'recipient',state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,match:'not-verified',mapping:{source:stage,recipient:'waiting-catalog',catalogMatch:'waiting',sourceRecords:null,recipientRecords:11,matchedRecords:null}}]}],
     pairingSetup,infrastructure:{
       workerName:'gate-test',dashboardOrigin:'https://gate.example.test',deviceOrigin:pairingSetup.deviceOrigin,workspaceId:pairingSetup.workspaceId,
       registry:'responding',commandSigner:true,kmsRevoker:true,snapshotRevoker:false,syncRequests:false,logicalMappingSetup:true,ownerPolicyStepUp:true,logicalJoinToken:true
@@ -192,12 +192,13 @@ test('paired Join waits for catalogs and reviews prepared mapping without reopen
   await page.route('**/v1/audit',route=>route.fulfill({json:{events:[]}}));
   await page.route('**/v1/owner/policy/mappings',route=>route.fulfill({json:{candidates:[]}}));
   await page.goto('/#devices');
-  await expect(page.getByText('Mapping: Preparing catalog')).toBeVisible();
-  await expect(page.getByRole('link',{name:'Review mapping'})).toHaveCount(0);
+  await expect(page.getByText('Mapping: Source Preparing catalog · Recipient Preparing catalog').first()).toBeVisible();
+  await expect(page.getByRole('link',{name:'Review required mapping approvals'})).toHaveCount(0);
   await expect(page.getByText('Waiting for device catalogs.')).toBeVisible();
   stage='awaiting-owner';
   await page.getByRole('button',{name:'Refresh devices'}).click();
-  await page.getByRole('link',{name:'Review mapping'}).click();
+  await expect(page.getByRole('link',{name:'Review required mapping approvals'})).toHaveCount(1);
+  await page.getByRole('link',{name:'Review required mapping approvals'}).click();
   await expect(page.getByRole('heading',{name:'Review sync scope'})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Join / combine setup'})).toBeVisible();
   await expect(page.getByRole('button',{name:'Generate pairing token'})).toHaveCount(0);
@@ -243,8 +244,16 @@ test('existing device continues R2 Join and shows independently verified compone
  await page.getByText('Excluded & local-only data',{exact:true}).click();
  await expect(page.getByLabel('Join scope exclusions')).toContainText('Local only — sign in on this device');
  await expect(page.getByLabel('Join scope exclusions')).toContainText('not copied between devices');
- await page.getByRole('button',{name:'Recheck match',exact:true}).click();
- await expect(page.getByRole('button',{name:'Rechecking match…'})).toBeDisabled();
+ await expect(page.getByText('Devices configured for match verification report current signed evidence after sync.')).toBeVisible();
+ await expect(page.getByRole('button',{name:'Retry match check'})).toHaveCount(0);
+ join.match='not-verified';delete join.dataMatch;delete join.matchRecheck;
+ await page.getByRole('button',{name:'Refresh devices'}).click();
+ await expect(page.getByRole('button',{name:'Request fresh match check'})).toBeVisible();
+ await expect(page.getByText('If evidence does not arrive, verify match reporting is enabled on both devices.')).toBeVisible();
+ join.matchRecheck={status:'timeout',requestedAt:Date.now()-181_000};
+ await page.getByRole('button',{name:'Refresh devices'}).click();
+ await page.getByRole('button',{name:'Retry match check'}).click();
+ await expect(page.getByRole('button',{name:'Retry match check'})).toHaveCount(0);
  await expect(page.getByText('Waiting for fresh signed evidence from both devices.',{exact:false})).toBeVisible();
  expect(rechecks).toBe(1);
  join.matchRecheck.status='complete';
