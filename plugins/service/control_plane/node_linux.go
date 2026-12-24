@@ -27,6 +27,7 @@ import (
 	"time"
 
 	_ "github.com/glebarez/go-sqlite"
+	"github.com/yogasw/wick/internal/pqwrap"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
@@ -49,6 +50,7 @@ type nodeOptions struct {
 	sourceRecoveryPrivate                                                   string
 	kmsScope, kmsKeyID, kmsBundleSHA, kmsSessionPublic                      string
 	kmsKeyEpoch                                                             uint
+	kmsRegistrationFile                                                     string
 	localCustodyDir, localCustodyProposal, localCustodyOutput               string
 }
 
@@ -137,7 +139,7 @@ func runNodeWithNativeBindings(ctx context.Context, args []string, out io.Writer
 }
 func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings, allowProduction bool) error {
 	if len(args) == 0 {
-		return errors.New("usage: control_plane node kms-unlock|prepare|fingerprint|enroll|heartbeat|sync-status|sync-supervisor|fetch-baseline-setup|prepare-local-baseline-custody|attest-local-baseline-custody|provision-local-baseline-source|prepare-baseline-envelope|publish-baseline-envelope|import-baseline|backup-baseline|restore-baseline [options]")
+		return errors.New("usage: control_plane node kms-register|kms-unlock|prepare|fingerprint|enroll|heartbeat|sync-status|sync-supervisor|fetch-baseline-setup|prepare-local-baseline-custody|attest-local-baseline-custody|provision-local-baseline-source|prepare-baseline-envelope|publish-baseline-envelope|import-baseline|backup-baseline|restore-baseline [options]")
 	}
 	op := args[0]
 	var o nodeOptions
@@ -150,6 +152,8 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 		f.StringVar(&o.origin, "origin", "", "trusted HTTPS device origin")
 		f.StringVar(&o.workspace, "workspace", "", "trusted workspace")
 	case "fingerprint", "enroll", "backup-baseline", "restore-baseline", "fetch-baseline-setup":
+	case "kms-register":
+		f.StringVar(&o.kmsRegistrationFile, "registration-file", "", "owner-only encrypted registration package")
 	case "kms-unlock":
 		f.StringVar(&o.kmsScope, "scope", "", "core or secure_exchange")
 		f.StringVar(&o.kmsKeyID, "key-id", "", "workspace KMS SHA-256")
@@ -190,7 +194,7 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 	if (op == "sync-status" || op == "sync-supervisor") && !bindings.complete() {
 		return errSyncBindings
 	}
-	if (op == "kms-unlock" || op == "prepare-baseline-envelope" || op == "publish-baseline-envelope" || op == "prepare-local-baseline-custody" || op == "attest-local-baseline-custody" || op == "provision-local-baseline-source" || op == "fetch-baseline-setup") && (!allowProduction || os.Geteuid() != 0) {
+	if (op == "kms-register" || op == "kms-unlock" || op == "prepare-baseline-envelope" || op == "publish-baseline-envelope" || op == "prepare-local-baseline-custody" || op == "attest-local-baseline-custody" || op == "provision-local-baseline-source" || op == "fetch-baseline-setup") && (!allowProduction || os.Geteuid() != 0) {
 		return errPreparedEnvelope
 	}
 	if op == "import-baseline" {
@@ -254,6 +258,17 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 	}, seq)
 	if err != nil {
 		return errors.New("protected enrollment unavailable; revoke and re-enroll if key material was lost")
+	}
+	if op == "kms-register" {
+		var registration pqwrap.RegistrationPackage
+		if !canonicalNodePath(o.kmsRegistrationFile) || nodeReadJSON(o.kmsRegistrationFile, &registration) != nil {
+			return errors.New("invalid protected workspace registration package")
+		}
+		candidate, err := session.StageKMSRegistration(ctx, registration)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(candidate)
 	}
 	if op == "kms-unlock" {
 		public, e := base64.RawURLEncoding.Strict().DecodeString(o.kmsSessionPublic)

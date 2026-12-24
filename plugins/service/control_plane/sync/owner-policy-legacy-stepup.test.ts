@@ -272,7 +272,7 @@ test('R2 restore passkey authorizes exact existing backup and recipient once, no
 });
 
 test("legacy owner passkey authorizes exact KMS policy once without changing original passkey counter path",async()=>{
- const f=fixture(),proof=f.proof(),p={workspace,node:"paired",scope:"core",recipient:"a".repeat(64),bundle:"b".repeat(64),generation:3,keyId:"c".repeat(64),keyEpoch:2,mode:"auto",expiresAt:f.options.now()+5000,expectedRevision:0};
+ const f=fixture(),proof=f.proof({iat:Math.floor(f.options.now()/1000)-120}),p={workspace,node:"paired",scope:"core",recipient:"a".repeat(64),bundle:"b".repeat(64),generation:3,keyId:"c".repeat(64),keyEpoch:2,mode:"auto",expiresAt:f.options.now()+5000,expectedRevision:0};
  let called=0;
  f.env.KMS_UNLOCK_POLICY={async mutate(proposal,subject,nonce){called++;assert.equal(subject,owner);assert.deepEqual(proposal,p);
   const pd=await unlockPolicyDigest(proposal,workspace);

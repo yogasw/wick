@@ -59,3 +59,15 @@ test('Resume uses one real prompt and never creates a fresh pairing ticket',asyn
  assert.deepEqual(calls[0],['/v1/pairings/challenge',{resumeNode:'light'}]);assert.equal(calls[1][1].mode,'resume');assert.equal(calls[1][1].resumeNode,'light');assert.equal(calls[1][1].ticket,undefined);
  calls=[];await assert.rejects(resumeOwnerJoin('light',{hostname,request,getCredential:async()=>null}),/owner_stepup_cancelled/);assert.equal(calls.length,1);
 });
+
+test('workspace KMS registration uses one passkey and confirms exact next generation',async()=>{
+ const p={workspace:'lab',node:'node',recipient:'a'.repeat(64),keyId:'b'.repeat(64),keyEpoch:1,expectedGeneration:0,bundles:{core:'c'.repeat(64)}};
+ let prompts=0;const calls=[];
+ const credential={type:'public-key',rawId:Buffer.from('credential'),response:{clientDataJSON:Buffer.from('data'),authenticatorData:Buffer.from('auth'),signature:Buffer.from('sig'),userHandle:null}};
+ const getCredential=async()=>{prompts++;return credential};
+ const request=async(path,init)=>{calls.push(JSON.parse(init.body));return Response.json(path.endsWith('challenge')?options:{generation:1});};
+ assert.deepEqual(await approveOwnerPolicy('kms-register',p,{hostname,request,getCredential}),{generation:1});
+ assert.equal(prompts,1);assert.equal(calls.length,2);
+ assert.deepEqual(calls[0].proposal,p);assert.deepEqual(calls[1].proposal,p);
+ await assert.rejects(approveOwnerPolicy('kms-register',p,{hostname,request:async(path)=>Response.json(path.endsWith('challenge')?options:{generation:2}),getCredential}),/invalid_receipt/);
+});

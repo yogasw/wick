@@ -156,7 +156,9 @@ export interface WorkerEnv {
   GATE_JOIN_R2_RESTORE_ENABLED?:string
   GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED?:string
   GATE_KMS_CORE_RELEASE_ENABLED?:string
-  KMS_NODE_APPROVAL?:{requestRoutine(intent:unknown,credential:unknown):Promise<unknown>;releaseRoutine(intent:unknown,credential:unknown,sessionPublic:string,sessionSignature:string):Promise<unknown>}
+  GATE_KMS_REGISTRATION_ENABLED?:string
+  GATE_KMS_UNLOCK_POLICY_ENABLED?:string
+  KMS_NODE_APPROVAL?:{stageRegistration?(intent:unknown,credential:unknown,encryptedBundles:unknown):Promise<unknown>;requestRoutine(intent:unknown,credential:unknown):Promise<unknown>;releaseRoutine(intent:unknown,credential:unknown,sessionPublic:string,sessionSignature:string):Promise<unknown>}
   JOIN_R2_ENVELOPE?:JoinR2EnvelopeRPC
   JOIN_R2_CHUNK_READER?:JoinR2ChunkRPC
   JOIN_R2_RESTORE_OWNER?:{approve(intent:JoinRestoreIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof):Promise<unknown>;status?(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<{state:string;recoveryIdentity?:JoinRecoveryIdentity;preview?:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}}>}
@@ -181,7 +183,7 @@ export interface WorkerEnv {
   GATE_OWNER_POLICY_STEPUP_ENABLED?:string
   GATE_BACKUP_SETUP_PROPOSALS?:string
   BASELINE_POLICY_DELIVERY?:{read(intent:unknown,credential:unknown):Promise<unknown>}
-  OWNER_POLICY_STEPUP?:{begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>}
+  OWNER_POLICY_STEPUP?:{registrationCandidate?(node:unknown,proof:unknown):Promise<unknown>;begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>}
   STORAGE_METADATA?: {usage(): Promise<unknown>; temporaryUsage?(): Promise<unknown>}
   JOIN_REVOKER?: {revokeNode(workspace:string,node:string):Promise<{workspace:string,node:string,revoked:boolean}>}
   LOGICAL_REVOKER?: {revokeNode(workspace:string,node:string):Promise<{workspace:string,node:string,revoked:boolean}>}

@@ -1,4 +1,5 @@
 import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
+import {verifyOwner} from "../worker/src/auth.ts";
 import {SQLiteStore} from "../worker/src/store.ts";
 import {createOwnerPolicyStepUp,consumeUnlockPolicyApproval} from "./owner-policy-stepup.ts";
 import {createLegacyOwnerPolicyStepUp} from "./owner-policy-legacy-stepup.ts";
@@ -30,8 +31,25 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
         const workspace=env.WORKSPACE_ID!,stub=env.APPROVAL_STATE!.get(env.APPROVAL_STATE!.idFromName(workspace));
         const out=await stub.decideManual({role:"owner",workspace,subject:owner},proposal,nonce);
         return "result" in out?out.result:null;
+      }}:undefined,
+      KMS_REGISTRATION:env.KMS_REGISTRATION_ENABLED==="true"&&env.KMS_UNLOCK_POLICY_ENABLED==="true"&&env.WORKSPACE_ID&&ctx.id.name===env.WORKSPACE_ID&&env.APPROVAL_STATE?
+      {mutate:async(proposal:unknown,owner:string,nonce:string)=>{
+        const workspace=env.WORKSPACE_ID!,stub=env.APPROVAL_STATE!.getByName(workspace);
+        const out=await stub.approveRegistration({role:"owner",workspace,subject:owner},proposal,nonce);
+        return "result" in out?out.result:null;
       }}:undefined};
     this.stepup=env.OWNER_POLICY_PASSKEY_MODE==="legacy-gate"?createLegacyOwnerPolicyStepUp(new SQLiteStore(ctx.storage),policyEnv):createOwnerPolicyStepUp(new SQLiteStore(ctx.storage),policyEnv);
+  }
+  async registrationCandidate(node:unknown,proof:unknown){
+    const env=this.env,workspace=env.WORKSPACE_ID;
+    if(env.KMS_REGISTRATION_ENABLED!=="true"||!workspace||this.ctx.id.name!==workspace||!env.APPROVAL_STATE||
+      typeof node!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(node)||!proof||typeof proof!=="object")return null;
+    const p=proof as {jwt?:unknown,origin?:unknown};
+    if(typeof p.jwt!=="string"||p.jwt.length>16384||p.origin!==env.DASHBOARD_ORIGIN)return null;
+    const owner=await verifyOwner(new Request(env.DASHBOARD_ORIGIN!,{headers:{"cf-access-jwt-assertion":p.jwt}}),env);
+    if(!owner||owner!==env.ACCESS_OWNER_SUB)return null;
+    const result=await env.APPROVAL_STATE.getByName(workspace).registrationCandidate({role:"owner",workspace,subject:owner},node);
+    return "result" in result?result.result:null;
   }
   begin(kind:unknown,proposal:unknown,proof:unknown){return this.stepup.begin(kind,proposal,proof);}
   finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown){return this.stepup.finish(kind,proposal,proof,assertion);}
@@ -58,6 +76,7 @@ function state(env:Env){
 export class OwnerPolicyStepUp extends WorkerEntrypoint<Env>{
   begin(...args:Parameters<OwnerPolicyStepUpState["begin"]>){return state(this.env).begin(...args);}
   finish(...args:Parameters<OwnerPolicyStepUpState["finish"]>){return state(this.env).finish(...args);}
+  registrationCandidate(...args:Parameters<OwnerPolicyStepUpState["registrationCandidate"]>){return state(this.env).registrationCandidate(...args);}
   status(...args:Parameters<OwnerPolicyStepUpState["status"]>){return state(this.env).status(...args);}
   resume(...args:Parameters<OwnerPolicyStepUpState["resume"]>){return state(this.env).resume(...args);}
 }

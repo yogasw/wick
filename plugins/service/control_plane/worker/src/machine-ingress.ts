@@ -10,7 +10,8 @@ import {privateLogicalMappingSetupHTTP} from "../../sync/logical-mapping-setup-h
 import {ownerPolicyStepUpHTTP} from "./owner-policy-stepup-http.ts"
 import { privateLogicalHTTP } from '../../sync/logical-private-http.ts'
 import { privateKeyEnvelopeHTTP } from '../../sync/key-envelope-private-http.ts'
-import {unbase64,requireEmptyBody} from '../../sync/private-device-http.ts'
+import {canonicalRegistrationIntent,canonicalRegistrationProposal} from "../../kms/approvals.ts"
+import {unbase64,requireEmptyBody,readBoundedBody} from '../../sync/private-device-http.ts'
 
 export const CHUNK_MACHINE_PATH = '/v1/chunks'
 export const KEY_ENVELOPE_MACHINE_PATH = '/v1/key-envelopes'
@@ -173,15 +174,15 @@ async function backupSetupMachineFetch(request:Request,env:WorkerEnv):Promise<Re
 async function kmsMachineFetch(request: Request, env: WorkerEnv): Promise<Response> {
   const origin = gateMachineOrigin(env);
   const action = new URL(request.url).pathname.slice(KMS_MACHINE_PATH.length + 1);
-  if (!origin || request.method !== "POST" || !["request", "release"].includes(action) ||
+  if (!origin || request.method !== "POST" || !["request", "release", "register"].includes(action) ||
       request.url !== origin + KMS_MACHINE_PATH + "/" + action ||
-      env.GATE_KMS_CORE_RELEASE_ENABLED !== "true") {
+      (action==="register"?env.GATE_KMS_REGISTRATION_ENABLED!=="true":env.GATE_KMS_CORE_RELEASE_ENABLED!=="true")) {
     return error("not_found", 404);
   }
 
   const authority = env.KMS_NODE_APPROVAL;
   if (!gateMachineEnabled(env) || env.ENROLLED_SYNC_CHUNK_IDENTITY !== "true" ||
-      typeof authority?.requestRoutine !== "function" || typeof authority?.releaseRoutine !== "function") {
+      (action==="register"?typeof authority?.stageRegistration!=="function":typeof authority?.requestRoutine !== "function" || typeof authority?.releaseRoutine !== "function")) {
     return error("machine_unavailable", 503);
   }
   const denied = await backupMachineAdmission(request, env);
@@ -190,10 +191,21 @@ async function kmsMachineFetch(request: Request, env: WorkerEnv): Promise<Respon
   try {
     const intent = JSON.parse(unbase64(request.headers.get("Wick-KMS-Intent") ?? "", 2048));
     const credential = JSON.parse(unbase64(request.headers.get("Wick-KMS-Credential") ?? "", 4096));
-    const expectedAction = action === "request" ? "request_routine_unlock" : "consume_routine_unlock";
+    const expectedAction = action==="register"?"stage_kms_registration":action === "request" ? "request_routine_unlock" : "consume_routine_unlock";
     if (!intent || intent.workspace !== env.WORKSPACE_ID ||
         intent.action !== expectedAction || !credential || credential.nodeId !== intent.actor_node) {
       throw Error("kms_denied");
+    }
+    if(action==="register"){
+      if(request.headers.has("Wick-KMS-Session-Public")||request.headers.has("Wick-KMS-Session-Signature")||
+        request.headers.get("content-type")!=="application/json")throw Error("kms_denied");
+      const canonical=canonicalRegistrationIntent(intent,env.WORKSPACE_ID!);
+      const encryptedBundles=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(await readBoundedBody(request,4096)));
+      const response=await authority!.stageRegistration!(canonical,credential,encryptedBundles) as
+        {result?:{proposal?:unknown;expiresAt?:unknown}};
+      const proposal=canonicalRegistrationProposal(response.result?.proposal,env.WORKSPACE_ID!);
+      if(JSON.stringify(proposal)!==JSON.stringify(canonical.proposal)||!Number.isSafeInteger(response.result?.expiresAt))throw Error("kms_denied");
+      return Response.json({proposal,expiresAt:response.result!.expiresAt},{headers:{"cache-control":"no-store"}});
     }
     await requireEmptyBody(request);
 
@@ -201,7 +213,7 @@ async function kmsMachineFetch(request: Request, env: WorkerEnv): Promise<Respon
       if (request.headers.has("Wick-KMS-Session-Public") || request.headers.has("Wick-KMS-Session-Signature")) {
         throw Error("kms_denied");
       }
-      const reply = await authority.requestRoutine(intent, credential) as { result?: Record<string, unknown> };
+      const reply = await authority!.requestRoutine(intent, credential) as { result?: Record<string, unknown> };
       return approvedKMSRequest(reply?.result);
     }
 
@@ -210,7 +222,7 @@ async function kmsMachineFetch(request: Request, env: WorkerEnv): Promise<Respon
     if (!/^[A-Za-z0-9_-]{1622}$/.test(publicKey) || !/^[A-Za-z0-9_-]{86}$/.test(signature)) {
       throw Error("kms_denied");
     }
-    const reply = await authority.releaseRoutine(intent, credential, publicKey, signature) as
+    const reply = await authority!.releaseRoutine(intent, credential, publicKey, signature) as
       { result?: Record<string, unknown> };
     return releasedKMSRequest(intent, reply?.result);
   } catch {

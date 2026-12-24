@@ -49,6 +49,10 @@ export interface NodeRecord {
 }
 
 export type UnlockScope = "core" | "secure_exchange";
+export type KMSKind="kms-unlock"|"kms-manual"|"kms-register";
+export function kmsPolicyKind(kind:unknown):kind is KMSKind{
+  return kind==="kms-unlock"||kind==="kms-manual"||kind==="kms-register";
+}
 export interface UnlockKeyPin { keyId:string; keyEpoch:number }
 export interface UnlockPolicyProposal extends UnlockKeyPin {
   workspace:string; node:string; scope:UnlockScope; recipient:string; bundle:string;
@@ -170,6 +174,117 @@ async function enrolledSigner(raw:unknown,recipient:string):Promise<{fingerprint
  assert(await shaHex(new TextEncoder().encode(JSON.stringify({crv,kty,x,y})))===recipient,"invalid_signer");
  return {fingerprint:raw.fingerprint as string,jwk:{kty,crv,x,y}};
 }
+// A proof-bound candidate is encrypted, temporary, and not a registered key.
+export interface RegistrationProposal extends UnlockKeyPin {
+  workspace:string;
+  node:string;
+  recipient:string;
+  expectedGeneration:number;
+  bundles:Partial<Record<UnlockScope,string>>;
+}
+export interface RegistrationView {
+  candidate:{proposal:RegistrationProposal;expiresAt:number}|null;
+  registration:{
+    generation:number;
+    recipient:string;
+    scopes:Array<{
+      scope:UnlockScope;keyId:string;keyEpoch:number;bundle:string;
+      mode:"manual"|"auto";expiresAt:number|null;revision:number;remainingUses:number;
+    }>;
+    pending:Array<{proposal:ManualUnlockDecision;expiresAt:number}>;
+  }|null;
+}
+interface RegistrationCandidate {
+  proposal:RegistrationProposal;
+  encryptedBundles:Partial<Record<UnlockScope,string>>;
+  expiresAt:number;
+}
+const REGISTRATION_TTL=15*60_000;
+
+export function canonicalRegistrationProposal(raw:unknown,workspace:string):RegistrationProposal {
+  assert(exact(raw,["workspace","node","recipient","keyId","keyEpoch","expectedGeneration","bundles"])&&
+    raw.workspace===workspace,"invalid_registration");
+  assert(typeof raw.expectedGeneration==="number"&&Number.isSafeInteger(raw.expectedGeneration)&&
+    raw.expectedGeneration>=0&&raw.expectedGeneration<0xffffffff,"invalid_generation");
+  const bundles=raw.bundles;
+  assert(bundles&&typeof bundles==="object"&&!Array.isArray(bundles),"invalid_registration");
+  const entries=Object.entries(bundles);
+  assert(entries.length>0&&entries.length<=2&&entries.every(([scope])=>isUnlockScope(scope)),"invalid_bundle_set");
+  const canonical:Partial<Record<UnlockScope,string>>={};
+  for(const scope of ["core","secure_exchange"] as const){
+    if(Object.hasOwn(bundles,scope))canonical[scope]=digest((bundles as Record<string,unknown>)[scope]);
+  }
+  return {
+    workspace:id(workspace),node:id(raw.node),recipient:digest(raw.recipient),
+    keyId:digest(raw.keyId),keyEpoch:positive(raw.keyEpoch,"invalid_key_epoch"),
+    expectedGeneration:raw.expectedGeneration,bundles:canonical,
+  };
+}
+export function canonicalRegistrationIntent(raw:unknown,workspace:string){
+  assert(exact(raw,["action","workspace","actor_node","proposal"])&&raw.action==="stage_kms_registration"&&
+    raw.workspace===workspace,"invalid_registration");
+  const proposal=canonicalRegistrationProposal(raw.proposal,workspace);
+  assert(raw.actor_node===proposal.node,"binding_mismatch");
+  return {action:"stage_kms_registration",workspace,actor_node:proposal.node,proposal};
+}
+// Strict public readback contract shared by private state, Gate and dashboard.
+// Accept metadata only; ciphertext, proof keys and tokens never leave Security.
+export function canonicalRegistrationView(raw:unknown,workspace:string,node:string):RegistrationView{
+  assert(exact(raw,["candidate","registration"]),"invalid_registration_view");
+  let candidate:RegistrationView["candidate"]=null;
+  if(raw.candidate!==null){
+    assert(exact(raw.candidate,["proposal","expiresAt"])&&Number.isSafeInteger(raw.candidate.expiresAt),"invalid_registration_view");
+    const proposal=canonicalRegistrationProposal(raw.candidate.proposal,workspace);
+    assert(proposal.node===node,"binding_mismatch");
+    candidate={proposal,expiresAt:raw.candidate.expiresAt as number};
+  }
+  let registration:RegistrationView["registration"]=null;
+  if(raw.registration!==null){
+    const r=raw.registration;
+    assert(exact(r,["generation","recipient","scopes","pending"])&&Array.isArray(r.scopes)&&r.scopes.length>0&&r.scopes.length<=2&&
+      Array.isArray(r.pending)&&r.pending.length<=MAX_WINDOW,"invalid_registration_view");
+    const generation=positive(r.generation,"invalid_generation"),recipient=digest(r.recipient);
+    const scopes:NonNullable<RegistrationView["registration"]>["scopes"]=r.scopes.map(v=>{
+      assert(exact(v,["scope","keyId","keyEpoch","bundle","mode","expiresAt","revision","remainingUses"])&&
+        isUnlockScope(v.scope)&&(v.mode==="manual"||v.mode==="auto")&&
+        (v.expiresAt===null||Number.isSafeInteger(v.expiresAt))&&Number.isSafeInteger(v.revision)&&Number(v.revision)>=0&&
+        Number.isSafeInteger(v.remainingUses)&&Number(v.remainingUses)>=0&&Number(v.remainingUses)<=MAX_POLICY_SESSIONS,"invalid_registration_view");
+      return {scope:v.scope,keyId:digest(v.keyId),keyEpoch:positive(v.keyEpoch,"invalid_key_epoch"),bundle:digest(v.bundle),
+        mode:v.mode,expiresAt:v.expiresAt as number|null,revision:Number(v.revision),remainingUses:Number(v.remainingUses)};
+    });
+    assert(new Set(scopes.map(s=>s.scope)).size===scopes.length,"invalid_registration_view");
+    const pending=r.pending.map(v=>{
+      assert(exact(v,["proposal","expiresAt"])&&Number.isSafeInteger(v.expiresAt),"invalid_registration_view");
+      const proposal=canonicalManualUnlock(v.proposal,workspace);
+      assert(proposal.node===node&&proposal.recipient===recipient&&proposal.generation===generation&&
+        proposal.decision==="approved"&&scopes.some(s=>s.scope===proposal.scope&&s.bundle===proposal.bundle&&
+          s.keyId===proposal.keyId&&s.keyEpoch===proposal.keyEpoch),"binding_mismatch");
+      return {proposal,expiresAt:v.expiresAt as number};
+    });
+    registration={generation,recipient,scopes,pending};
+  }
+  return {candidate,registration};
+}
+
+export async function registrationDigest(raw:unknown,workspace:string):Promise<string>{
+  return shaHex(new TextEncoder().encode(JSON.stringify([
+    "wick:kms-registration:v1",canonicalRegistrationProposal(raw,workspace),
+  ])));
+}
+// Candidate ciphertext is verified before persistence and never shown to Gate.
+async function encryptedRegistrationBundles(proposal:RegistrationProposal,raw:unknown){
+  assert(raw&&typeof raw==="object"&&!Array.isArray(raw),"invalid_encrypted_bundle");
+  const entries=Object.entries(raw);
+  assert(entries.length===Object.keys(proposal.bundles).length,"invalid_encrypted_bundle");
+  const result:Partial<Record<UnlockScope,string>>={};
+  for(const [scope,value] of entries){
+    assert(isUnlockScope(scope)&&proposal.bundles[scope]&&
+      await shaHex(decodeBundle(value))===proposal.bundles[scope],"invalid_encrypted_bundle");
+    result[scope]=value as string;
+  }
+  return result;
+}
+
 export interface RoutineUnlockIntent extends Binding, UnlockKeyPin {
   action:"request_routine_unlock"; workspace:string; actor_node:string; scope:UnlockScope; ttlMs:number;
 }
@@ -209,6 +324,18 @@ function pending(record: RequestRecord | undefined, now: number): RequestRecord 
 function sameBinding(a: Binding, b: Binding): boolean {
   return a.scope === b.scope && a.bundle === b.bundle &&
     a.recipient === b.recipient && a.session === b.session;
+}
+
+function registrationCompatible(node:NodeRecord|undefined,proposal:RegistrationProposal){
+  assert(!node?.permanentlyRevoked&&(!node||!node.recipient||node.recipient===proposal.recipient)&&
+    (node?.generation??0)===proposal.expectedGeneration,"stale_registration");
+  for(const scope of ["core","secure_exchange"] as const){
+    const prior=node?.keyPins?.[scope];
+    if(node?.encryptedBundles?.[scope]&&prior&&
+       (prior.keyId!==proposal.keyId||prior.keyEpoch!==proposal.keyEpoch)){
+      assert(proposal.bundles[scope],"incomplete_key_rotation");
+    }
+  }
 }
 
 export class Approvals {
@@ -270,6 +397,90 @@ export class Approvals {
     });
   }
 
+  // Existing node generation fences both first registration and key changes.
+  // The pending proposal never changes the active KMS record.
+  async stageRegistration(actor:Actor,raw:unknown,encrypted:unknown,signer:unknown){
+    this.require(actor,"node");
+    const proposal=canonicalRegistrationProposal(raw,this.workspace);
+    assert(actor.subject===proposal.node&&actor.recipient===proposal.recipient,"binding_mismatch");
+    await enrolledSigner(signer,proposal.recipient);
+    const encryptedBundles=await encryptedRegistrationBundles(proposal,encrypted);
+    return this.store.transaction(async tx=>{
+      const key="registration:"+proposal.node;
+      const node=await tx.get<NodeRecord>("node:"+proposal.node);
+      registrationCompatible(node,proposal);
+      const prior=await tx.get<RegistrationCandidate>(key),now=this.now();
+      if(prior&&prior.expiresAt>now){
+        assert(JSON.stringify(prior.proposal)===JSON.stringify(proposal),"registration_pending");
+        return {proposal:prior.proposal,expiresAt:prior.expiresAt};
+      }
+      const candidate={proposal,encryptedBundles,expiresAt:now+REGISTRATION_TTL};
+      await tx.put(key,candidate);
+      return {proposal,expiresAt:candidate.expiresAt};
+    });
+  }
+  async registrationCandidate(actor:Actor,nodeId:string):Promise<RegistrationView>{
+    this.require(actor,"owner");
+    return this.store.transaction(async tx=>{
+      const staged=await tx.get<RegistrationCandidate>("registration:"+id(nodeId));
+      const node=await tx.get<NodeRecord>("node:"+nodeId),now=this.now();
+      const candidate=staged&&staged.expiresAt>now&&!node?.permanentlyRevoked&&
+        (node?.generation??0)===staged.proposal.expectedGeneration?{proposal:staged.proposal,expiresAt:staged.expiresAt}:null;
+      if(!node||node.revoked||!node.recipient)return {candidate,registration:null};
+      const scopes:NonNullable<RegistrationView["registration"]>["scopes"]=[];
+      for(const scope of ["core","secure_exchange"] as const){
+        const pin=node.keyPins?.[scope],bundle=node.bundles?.[scope],policy=node.unlockPolicies?.[scope];
+        if(!pin||!bundle||!node.encryptedBundles?.[scope])continue;
+        const active=policy?.mode==="auto"&&policy.expiresAt!==null&&policy.expiresAt>now&&policy.sessions.length<MAX_POLICY_SESSIONS;
+        scopes.push({scope,...pin,bundle,mode:active?"auto":"manual",expiresAt:active?policy.expiresAt:null,
+          revision:policy?.revision??0,remainingUses:active?MAX_POLICY_SESSIONS-policy.sessions.length:0});
+      }
+      if(!scopes.length)return {candidate,registration:null};
+      const pending:NonNullable<RegistrationView["registration"]>["pending"]=[];
+      for(const entry of node.window){
+        if(entry.expiresAt<=now)continue;
+        const request=await tx.get<RequestRecord>("request:"+entry.id),pin=request?.routineKeyPin;
+        if(!request||request.status!=="pending"||!pin||!request.signer||request.generation!==node.generation||
+          !isUnlockScope(request.binding.scope)||!scopes.some(s=>s.scope===request.binding.scope&&s.bundle===request.binding.bundle&&
+            s.keyId===pin.keyId&&s.keyEpoch===pin.keyEpoch))continue;
+        const proposal:ManualUnlockDecision={workspace:this.workspace,node:nodeId,id:request.id,generation:node.generation,
+          scope:request.binding.scope,bundle:request.binding.bundle,recipient:node.recipient,session:request.binding.session,
+          ...pin,decision:"approved"};
+        pending.push({proposal,expiresAt:request.expiresAt});
+      }
+      return {candidate,registration:{generation:node.generation,recipient:node.recipient,scopes,pending}};
+    });
+  }
+  // Only the private owner passkey witness can call this method in production.
+  // Generation changes invalidate all previous routine approvals and policies.
+  async approveRegistration(actor:Actor,raw:unknown){
+    this.require(actor,"owner");
+    const proposal=canonicalRegistrationProposal(raw,this.workspace);
+    return this.store.transaction(async tx=>{
+      const nodeKey="node:"+proposal.node,candidateKey="registration:"+proposal.node;
+      const node=await tx.get<NodeRecord>(nodeKey);
+      const candidate=await tx.get<RegistrationCandidate>(candidateKey);
+      registrationCompatible(node,proposal);
+      assert(candidate&&candidate.expiresAt>this.now()&&JSON.stringify(candidate.proposal)===JSON.stringify(proposal),
+        "registration_not_pending");
+      const keyPins={...node?.keyPins};
+      for(const scope of Object.keys(proposal.bundles) as UnlockScope[]){
+        keyPins[scope]={keyId:proposal.keyId,keyEpoch:proposal.keyEpoch};
+      }
+      const generation=proposal.expectedGeneration+1;
+      const record:NodeRecord={
+        generation,recipient:proposal.recipient,revoked:false,
+        bundles:{...node?.bundles,...proposal.bundles},
+        keyPins,
+        encryptedBundles:{...node?.encryptedBundles,...candidate.encryptedBundles},
+        window:node?.window??[],
+      };
+      await tx.put(nodeKey,record);
+      await tx.delete(candidateKey);
+      return {generation};
+    });
+  }
+
   async revoke(actor: Actor, input: ApprovalInput): Promise<{ node: string; revoked: true }> {
     this.require(actor, "owner");
     const node = id(input.node);
@@ -289,6 +500,7 @@ export class Approvals {
         if (permanent) record.permanentlyRevoked = true;
         await tx.put(key, record);
       }
+      await tx.delete("registration:"+node);
       return { node, revoked: true as const };
     });
   }

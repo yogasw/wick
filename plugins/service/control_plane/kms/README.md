@@ -290,10 +290,103 @@ unverified response. The core verifies the signature, exact ciphertext
 and runtime scope before decrypting in memory; it denies fallback to
 local persisted material or generation of a replacement key.
 
-Do not turn on this mode against a live database yet. Registering the
-existing real core/Exchange encrypted bundles through an exact owner
-passkey-approved migration, validating the original data on an isolated
-copy, and proving recoverable rollback are still required. Keep the
+Do not turn on this mode against a live database yet. The native encrypted
+registration and owner passkey flow below is implemented, but validating
+the original data on an isolated copy and proving recoverable production
+migration/rollback are still required. Keep the
 existing local material and production flags unchanged until that
 procedure is complete. The synthetic tests must not be interpreted as
 evidence that any production key has been migrated or any devices match.
+
+### Register existing local bundles (private, default-off)
+
+The existing Control & Security Worker owns registration. No new Worker,
+database, R2 key format, or public raw-key operation is introduced.
+
+1. In a private owner-only directory on the original Linux node, prepare
+   a consistent detached SQLite image and retain the current local PQ
+   private/bundle files. Use the independently approved workspace X-Wing
+   public file and SHA-256, current enrolled device ID/fingerprint (hex),
+   and generation from the owner status view (zero for first registration).
+   Do not use a live SQLite pathname with WAL files or create replacement
+   keys. The source configuration has this shape:
+
+   ```json
+   {
+     "workspace": "example-workspace",
+     "node": "example-paired-node",
+     "recipient": "<64 lowercase hex enrolled device fingerprint>",
+     "keyId": "<64 lowercase hex workspace public key SHA-256>",
+     "keyEpoch": 1,
+     "expectedGeneration": 0,
+     "publicFile": "/private/registration/workspace.public",
+     "coreDatabase": "/private/registration/detached.sqlite",
+     "corePrivate": "/private/registration/core-private.key",
+     "coreBundle": "/private/registration/core.bundle",
+     "exchangeMaster": "/private/registration/exchange-master.key",
+     "exchangePrivate": "/private/registration/core-private.key",
+     "exchangeBundle": "/private/registration/exchange-core.bundle",
+     "exchangeShared": true
+   }
+   ```
+
+   The exchange fields are optional. For an independent Exchange PQ
+   recipient, supply its original private/bundle path with
+   `exchangeShared: false`. The preparation process refuses remote mode
+   and key environment overrides, opens existing material only, authenticates
+   the original PQ contexts, and seals the exact 64-byte scoped master/PQ
+   payload to the pinned workspace public key. The output is exclusively
+   created (0600); neither original file nor database is modified.
+
+   ```sh
+   wick pq prepare-workspace-registration /private/registration/config.json /private/registration/encrypted.json
+   control_plane node kms-register --state /private/enrolled-state --credential /private/node-credential --registration-file /private/registration/encrypted.json
+   ```
+
+   These are controlled migration/rehearsal commands, not a request for an
+   owner to send a local key or database to Gate. The native preparation
+   stage does not print any raw key, and the existing native identity
+   sends only ciphertext, exact scope digests and a fresh signed sequence
+   to the dedicated machine origin. An interrupted stage with the same
+   retained exact digest returns the same unexpired candidate; no fallback
+   or automatic registration. Never pass secret bytes through argv or
+   log the package.
+
+2. On Gate Security, choose the paired device. The existing private
+   ApprovalState provides a candidate with public fingerprint, key ID,
+   epoch, generation and encrypted scope digests only. Gate polls this
+   metadata, not the ciphertext. Approve the exact registration with the
+   existing enrolled owner passkey. A device cannot approve itself; a
+   generic owner RPC cannot install encrypted release bundles either.
+   The dedicated request uses exact recipient proof, expected generation,
+   independently pinned workspace key/epoch, bounded ciphertext, and a
+   one-use KMS owner witness. The registration readback, manual unlock
+   requests and trusted device policy status come from the same approval
+   store. A generation change invalidates previous unlock approvals.
+   Scope changes or key rotation require a fresh owner approval. An existing
+   encrypted scope cannot be left on a different workspace key epoch.
+
+3. The default manual restart policy uses fresh passkey approval. An owner
+   may explicitly select trusted-device auto-approval (the dashboard uses
+   24 hours; private policy allows at most 7 days and 128 uses). The KMS
+   passkey is purpose-bound to the exact owner, Access session, workspace,
+   scope/epoch and policy or release. An otherwise valid Access session
+   need not be logged out just to perform the fresh WebAuthn ceremony.
+   The existing Join freshness behavior is unchanged.
+
+Required flags (all absent/false in existing production): private Security
+`KMS_REGISTRATION_ENABLED` and `KMS_UNLOCK_POLICY_ENABLED`; Gate
+`GATE_KMS_REGISTRATION_ENABLED`, `GATE_KMS_UNLOCK_POLICY_ENABLED` and
+`GATE_OWNER_POLICY_STEPUP_ENABLED`, existing proof-v1 machine ingress,
+`ENROLLED_SYNC_CHUNK_IDENTITY`, private `KMS_NODE_APPROVAL` and
+`OWNER_POLICY_STEPUP` service bindings. Remote boot additionally requires
+the independent release flags listed above. Private KMS never allows a
+public storage or raw signing route. Owner readback is bounded, same-origin
+and Access authenticated; it does not return ciphertext or private keys.
+
+A successful registration is not proof of boot or matched data. Before any
+actual local key retirement, retain original DB, key and binaries in verified
+owner-approved independent recovery custody; rehearse restoration/unlock
+with the same scope on a detached installation and verify rollback. Do not
+delete or overwrite the original local material, and do not flip remote
+mode in production merely because this workflow reports "registered".

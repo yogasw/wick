@@ -1,8 +1,8 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { Approvals, ApprovalError, canonicalRoutineUnlockIntent, canonicalUnlockPolicy, unlockPolicyDigest, canonicalManualUnlock, manualUnlockDigest } from "./approvals.ts";
+import { Approvals, ApprovalError, canonicalRoutineUnlockIntent, canonicalUnlockPolicy, unlockPolicyDigest, canonicalManualUnlock, manualUnlockDigest, canonicalRegistrationIntent, canonicalRegistrationProposal, registrationDigest } from "./approvals.ts";
 import type {OwnerPolicyStepUpState} from "../sync/owner-policy-stepup-entrypoint.ts";
 import {createProofAuthority} from "./proof-authority.ts";
-import {rewrapCoreUnlockBundle} from "./workspace-recovery-rewrap.ts";
+import {rewrapCoreUnlockBundle,verifyCoreUnlockBundle} from "./workspace-recovery-rewrap.ts";
 import {coreReleaseReceiptInput} from "./session-proof.ts";
 import type {CoreReleaseContext,CoreReleaseReceipt} from "./session-proof.ts";
 import {bytes,encode} from "../worker/src/auth.ts";
@@ -16,6 +16,7 @@ export interface KmsEnv {
   OWNER_POLICY_STEPUP_STATE?:DurableObjectNamespace<OwnerPolicyStepUpState>;
   KMS_UNLOCK_POLICY_ENABLED?:string;
   KMS_CORE_RELEASE_ENABLED?:string;
+  KMS_REGISTRATION_ENABLED?:string;
   WORKSPACE_RECOVERY_PRIVATE?:string;
   WORKSPACE_RECOVERY_PUBLIC?:string;
   WORKSPACE_RECOVERY_FINGERPRINT?:string;
@@ -96,6 +97,11 @@ export class NodeApprovalRPC extends WorkerEntrypoint<KmsEnv> {
     if(this.env.KMS_UNLOCK_POLICY_ENABLED!=="true"||!workspace||!workspaceID.test(workspace))return {error:"invalid_request"};
     return this.env.APPROVAL_STATE.get(this.env.APPROVAL_STATE.idFromName(workspace)).requestRoutine(raw,credential);
   }
+  async stageRegistration(raw:unknown,credential:unknown,encryptedBundles:unknown):Promise<ApprovalResponse>{
+    const workspace=this.env.WORKSPACE_ID;
+    if(this.env.KMS_REGISTRATION_ENABLED!=="true"||!workspace||!workspaceID.test(workspace))return {error:"invalid_request"};
+    return this.env.APPROVAL_STATE.getByName(workspace).stageRegistration(raw,credential,encryptedBundles);
+  }
   async releaseRoutine(raw:unknown,credential:unknown,sessionPublic:string,sessionSignature:string):Promise<ApprovalResponse>{
     const workspace=this.env.WORKSPACE_ID;if(this.env.KMS_CORE_RELEASE_ENABLED!=="true"||!workspace||!workspaceID.test(workspace))return {error:"invalid_request"};
     return this.env.APPROVAL_STATE.get(this.env.APPROVAL_STATE.idFromName(workspace)).releaseRoutine(raw,credential,sessionPublic,sessionSignature);
@@ -143,6 +149,64 @@ export class ApprovalState extends DurableObject<KmsEnv> {
       const witness=env.OWNER_POLICY_STEPUP_STATE.get(env.OWNER_POLICY_STEPUP_STATE.idFromName(workspace));
       if(await witness.consumeUnlockPolicyApproval(nonce,await manualUnlockDigest(exact,workspace),actor.subject)!==true)return {error:"invalid_request"};
       return {result:await new Approvals(workspace,this.ctx.storage).decideManual(actor,exact)};
+    }catch(error){return {error:error instanceof ApprovalError?error.code:"invalid_request"};}
+  }
+  // Node proof alone can only stage an opaque candidate. Validate the
+  // independently configured workspace key and ciphertext before retaining it.
+  async stageRegistration(raw:unknown,credential:unknown,encryptedBundles:unknown):Promise<ApprovalResponse>{
+    const env=this.env,workspace=env.WORKSPACE_ID,identity=env.SYNC_NODE_IDENTITY;
+    if(env.KMS_REGISTRATION_ENABLED!=="true"||env.KMS_UNLOCK_POLICY_ENABLED!=="true"||
+      !workspace||this.ctx.id.name!==workspace||!identity)return {error:"invalid_request"};
+    try{
+      const intent=canonicalRegistrationIntent(raw,workspace),proposal=intent.proposal;
+      const verified=await authenticateRoutine(identity,workspace,intent.actor_node,credential,intent);
+      if(!verified.signer)return {error:"invalid_request"};
+      const pin=await parseRecoveryPublic(env.WORKSPACE_RECOVERY_PUBLIC);
+      if(!pin||pin.recoveryFingerprint!==env.WORKSPACE_RECOVERY_FINGERPRINT||
+        pin.recoveryFingerprint!==proposal.keyId||String(proposal.keyEpoch)!==env.WORKSPACE_RECOVERY_KEY_EPOCH||
+        typeof env.WORKSPACE_RECOVERY_PRIVATE!=="string")return {error:"invalid_request"};
+      if(!encryptedBundles||typeof encryptedBundles!=="object"||Array.isArray(encryptedBundles)||
+        Object.keys(encryptedBundles).length!==Object.keys(proposal.bundles).length)return {error:"invalid_request"};
+      const seed=bytes(env.WORKSPACE_RECOVERY_PRIVATE);
+      try{
+        if(seed.length!==32||encode(seed)!==env.WORKSPACE_RECOVERY_PRIVATE)return {error:"invalid_request"};
+        for(const scope of Object.keys(proposal.bundles) as ("core"|"secure_exchange")[]){
+          const ciphertext=(encryptedBundles as Record<string,unknown>)[scope];
+          if(typeof ciphertext!=="string"||ciphertext.length!==1600)return {error:"invalid_request"};
+          const raw=bytes(ciphertext);
+          if(encode(raw)!==ciphertext)return {error:"invalid_request"};
+          await verifyCoreUnlockBundle({workspace,node:proposal.node,scope,keyId:proposal.keyId,keyEpoch:proposal.keyEpoch},
+            raw,seed,bytes(pin.recoveryPublic));
+        }
+        if(await identity.isProofRegisteredAndNotRevoked(workspace,proposal.node)!==true)return {error:"invalid_request"};
+        const state=new Approvals(workspace,this.ctx.storage);
+        return {result:await state.stageRegistration({role:"node",workspace,subject:proposal.node,recipient:proposal.recipient},
+          proposal,encryptedBundles,verified.signer)};
+      }finally{seed.fill(0);}
+    }catch(error){return {error:error instanceof ApprovalError?error.code:"invalid_request"};}
+  }
+  // Only the existing owner step-up DO can call these private methods.
+  async registrationCandidate(actor:Actor,node:string):Promise<ApprovalResponse>{
+    const env=this.env,workspace=env.WORKSPACE_ID;
+    if(env.KMS_REGISTRATION_ENABLED!=="true"||!workspace||this.ctx.id.name!==workspace||
+      actor?.workspace!==workspace||actor.subject!==env.ACCESS_OWNER_SUB||
+      await env.SYNC_NODE_IDENTITY?.isProofRegisteredAndNotRevoked(workspace,node)!==true)return {error:"invalid_request"};
+    try{return {result:await new Approvals(workspace,this.ctx.storage).registrationCandidate(actor,node)};}
+    catch{return {error:"invalid_request"};}
+  }
+  async approveRegistration(actor:Actor,raw:unknown,nonce:unknown):Promise<ApprovalResponse>{
+    const env=this.env,workspace=env.WORKSPACE_ID;
+    if(env.KMS_REGISTRATION_ENABLED!=="true"||env.KMS_UNLOCK_POLICY_ENABLED!=="true"||!workspace||
+      this.ctx.id.name!==workspace||actor?.workspace!==workspace||actor.subject!==env.ACCESS_OWNER_SUB||
+      !env.OWNER_POLICY_STEPUP_STATE||typeof nonce!=="string")return {error:"invalid_request"};
+    try{
+      const proposal=canonicalRegistrationProposal(raw,workspace);
+      if(proposal.keyId!==env.WORKSPACE_RECOVERY_FINGERPRINT||String(proposal.keyEpoch)!==env.WORKSPACE_RECOVERY_KEY_EPOCH||
+        await env.SYNC_NODE_IDENTITY?.isProofRegisteredAndNotRevoked(workspace,proposal.node)!==true)return {error:"invalid_request"};
+      const witness=env.OWNER_POLICY_STEPUP_STATE.getByName(workspace);
+      if(await witness.consumeUnlockPolicyApproval(nonce,await registrationDigest(proposal,workspace),actor.subject)!==true)return {error:"invalid_request"};
+      if(await env.SYNC_NODE_IDENTITY?.isProofRegisteredAndNotRevoked(workspace,proposal.node)!==true)return {error:"invalid_request"};
+      return {result:await new Approvals(workspace,this.ctx.storage).approveRegistration(actor,proposal)};
     }catch(error){return {error:error instanceof ApprovalError?error.code:"invalid_request"};}
   }
   async requestRoutine(raw:unknown,credential:unknown):Promise<ApprovalResponse>{
@@ -218,6 +282,7 @@ export class ApprovalState extends DurableObject<KmsEnv> {
     const allowed = actor?.role === "owner" ? ownerOperations : nodeOperations;
     if (!allowed.has(operation) || !input || typeof input !== "object" ||
         this.ctx.id.name !== actor?.workspace) return { error: "invalid_request" };
+    if(operation==="register"&&Object.hasOwn(input,"encryptedBundles"))return {error:"invalid_request"};
     const state = new Approvals(this.ctx.id.name, this.ctx.storage);
     try {
       return { result: await state[operation as ApprovalOperation](actor, input as ApprovalInput) };

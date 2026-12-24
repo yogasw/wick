@@ -4,11 +4,12 @@ import {bytes,encode,token,digest,verifyOwner,sameOriginMutation,fetchAccessKeys
 import type {FetchKeys} from "../worker/src/auth.ts";
 import type {WorkerEnv,Store} from "../worker/src/types.ts";
 import {parseEnvelopeScope} from "./key-envelope-registry.ts";
-import {canonicalUnlockPolicy,unlockPolicyDigest,canonicalManualUnlock,manualUnlockDigest} from "../kms/approvals.ts";
+import {canonicalUnlockPolicy,unlockPolicyDigest,canonicalManualUnlock,manualUnlockDigest,canonicalRegistrationProposal,registrationDigest,kmsPolicyKind} from "../kms/approvals.ts";
 const enc=new TextEncoder(),dec=new TextDecoder("utf-8",{fatal:true});
 const id=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const exact=(v:unknown,keys:string[])=>v!==null&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
-type Kind="chunk"|"envelope"|"kms-unlock"|"kms-manual";
+import type {KMSKind} from "../kms/approvals.ts";
+type Kind="chunk"|"envelope"|KMSKind;
 type Proof={jwt:string,origin:string};
 type Pin={credentialId:string,userHandle:string,publicJwk:{kty:"EC",crv:"P-256",x:string,y:string},signCount:number};
 type Challenge={challenge:string,intent:string,pin:string,expiresAt:number};
@@ -37,12 +38,15 @@ export function canonicalOwnerPolicyProposal(kind:unknown,raw:unknown,workspace:
   }
   if(kind==="kms-unlock")return canonicalUnlockPolicy(raw,workspace);
   if(kind==="kms-manual")return canonicalManualUnlock(raw,workspace);
+  if(kind==="kms-register")return canonicalRegistrationProposal(raw,workspace);
   throw denial();
 }
 export interface StepUpEnv extends WorkerEnv{
   OWNER_POLICY_STEPUP_ENABLED?:string;
   OWNER_POLICY_PASSKEY_MODE?:string;
   KMS_UNLOCK_POLICY_ENABLED?:string;
+  KMS_REGISTRATION_ENABLED?:string;
+  KMS_REGISTRATION?:{mutate(proposal:unknown,owner:string,nonce:string):Promise<unknown>};
   // In-process adapter only, constructed by the private step-up DO; not a
   // service binding that Gate or a node can invoke.
   KMS_UNLOCK_POLICY?:{mutate(proposal:unknown,owner:string,nonce:string):Promise<unknown>};
@@ -120,8 +124,8 @@ async function assertion(raw:unknown,challenge:string,config:ReturnType<typeof p
 // witness before changing policy, even on a direct private DO invocation.
 const unlockApprovalKey="owner-policy:kms-unlock-approval";
 export type UnlockPolicyApproval={nonce:string;proposalDigest:string;owner:string;expiresAt:number};
-export async function createUnlockPolicyApproval(proposal:unknown,workspace:string,owner:string,expiresAt:number,now:number,kind:"kms-unlock"|"kms-manual"="kms-unlock"):Promise<UnlockPolicyApproval>{
- return {nonce:token(),proposalDigest:await (kind==="kms-manual"?manualUnlockDigest(proposal,workspace):unlockPolicyDigest(proposal,workspace)),owner,expiresAt:Math.min(expiresAt,now+15000)};
+export async function createUnlockPolicyApproval(proposal:unknown,workspace:string,owner:string,expiresAt:number,now:number,kind:KMSKind="kms-unlock"):Promise<UnlockPolicyApproval>{
+ return {nonce:token(),proposalDigest:await (kind==="kms-register"?registrationDigest(proposal,workspace):kind==="kms-manual"?manualUnlockDigest(proposal,workspace):unlockPolicyDigest(proposal,workspace)),owner,expiresAt:Math.min(expiresAt,now+15000)};
 }
 export function retainUnlockPolicyApproval(tx:Store,approval:UnlockPolicyApproval,now:number){
  const prior=tx.get<UnlockPolicyApproval>(unlockApprovalKey);
@@ -144,10 +148,10 @@ export function createOwnerPolicyStepUp(store:Store,env:StepUpEnv,{now=Date.now,
     const {jwt,origin}=rawProof as Proof;
     if(typeof jwt!=="string"||!jwt||jwt.length>16384||origin!==config.origin)throw denial();
     const req=new Request(config.origin,{headers:{"cf-access-jwt-assertion":jwt,origin}});
-    if(!sameOriginMutation(req,env)||await verifyOwner(req,env,{now,fetchKeys,maxTokenAgeSeconds:60})!==config.owner)throw denial();
+    if(!sameOriginMutation(req,env)||await verifyOwner(req,env,{now,fetchKeys,...(kmsPolicyKind(kind)?{}:{maxTokenAgeSeconds:60})})!==config.owner)throw denial();
     if(!env.WORKSPACE_ID)throw denial();
     const canonical=canonicalOwnerPolicyProposal(kind,input,env.WORKSPACE_ID);
-    if((kind==="chunk"&&!env.CHUNK_OWNER_POLICY)||(kind==="envelope"&&!env.KEY_ENVELOPE_OWNER_POLICY)||(kind==="kms-unlock"&&(env.KMS_UNLOCK_POLICY_ENABLED!=="true"||!env.KMS_UNLOCK_POLICY))||(kind==="kms-manual"&&(env.KMS_UNLOCK_POLICY_ENABLED!=="true"||!env.KMS_MANUAL_DECISION)))throw denial();
+    if((kind==="chunk"&&!env.CHUNK_OWNER_POLICY)||(kind==="envelope"&&!env.KEY_ENVELOPE_OWNER_POLICY)||(kind==="kms-unlock"&&(env.KMS_UNLOCK_POLICY_ENABLED!=="true"||!env.KMS_UNLOCK_POLICY))||(kind==="kms-manual"&&(env.KMS_UNLOCK_POLICY_ENABLED!=="true"||!env.KMS_MANUAL_DECISION))||(kind==="kms-register"&&(env.KMS_UNLOCK_POLICY_ENABLED!=="true"||env.KMS_REGISTRATION_ENABLED!=="true"||!env.KMS_REGISTRATION)))throw denial();
     const counterId=await digest(JSON.stringify([config.owner,config.origin,env.WORKSPACE_ID,config.p.credentialId,config.p.publicJwk]));
     const pinId=await digest(JSON.stringify([counterId,config.p.userHandle]));
     const intent=await digest(JSON.stringify(["wick:owner-policy-stepup:v1",config.owner,config.origin,env.WORKSPACE_ID,kind,canonical]));
@@ -173,7 +177,7 @@ export function createOwnerPolicyStepUp(store:Store,env:StepUpEnv,{now=Date.now,
       // proof in one DO and hand an approval token to another caller.
       const fresh=await authorize(kind,input,proof);
       if(fresh.intent!==a.intent||fresh.pinId!==a.pinId)throw denial();
-      const unlockApproval=a.kind==="kms-unlock"||a.kind==="kms-manual"?await createUnlockPolicyApproval(a.canonical,env.WORKSPACE_ID!,a.config.owner,r.expiresAt,now(),a.kind):null;
+      const unlockApproval=kmsPolicyKind(a.kind)?await createUnlockPolicyApproval(a.canonical,env.WORKSPACE_ID!,a.config.owner,r.expiresAt,now(),a.kind):null;
       store.atomic(tx=>{
         const current=tx.get<Challenge>(challengeKey);
         if(!current||current.challenge!==r.challenge||current.intent!==a.intent||current.pin!==a.pinId||current.expiresAt<=now())throw denial();
@@ -184,7 +188,11 @@ export function createOwnerPolicyStepUp(store:Store,env:StepUpEnv,{now=Date.now,
       });
       // At-most-once authorization: even ambiguous manager failures consume
       // the proof. The owner must check policy state and request a fresh proof.
-      const result=await (a.kind==="chunk"?env.CHUNK_OWNER_POLICY!.mutate(a.canonical,a.proof):a.kind==="kms-unlock"?env.KMS_UNLOCK_POLICY!.mutate(a.canonical,a.config.owner,unlockApproval!.nonce):a.kind==="kms-manual"?env.KMS_MANUAL_DECISION!.mutate(a.canonical,a.config.owner,unlockApproval!.nonce):env.KEY_ENVELOPE_OWNER_POLICY!.mutate(a.canonical,a.proof));
+      const result=await (a.kind==="chunk"?env.CHUNK_OWNER_POLICY!.mutate(a.canonical,a.proof):a.kind==="kms-unlock"?env.KMS_UNLOCK_POLICY!.mutate(a.canonical,a.config.owner,unlockApproval!.nonce):a.kind==="kms-manual"?env.KMS_MANUAL_DECISION!.mutate(a.canonical,a.config.owner,unlockApproval!.nonce):a.kind==="kms-register"?env.KMS_REGISTRATION!.mutate(a.canonical,a.config.owner,unlockApproval!.nonce):env.KEY_ENVELOPE_OWNER_POLICY!.mutate(a.canonical,a.proof));
+      if(a.kind==="kms-register"){
+        const expected=canonicalRegistrationProposal(a.canonical,env.WORKSPACE_ID!).expectedGeneration+1;
+        return exact(result,["generation"])&&(result as Record<string,unknown>).generation===expected?{generation:expected}:null;
+      }
       if(a.kind==="kms-manual")return exact(result,["approved"])&&typeof (result as Record<string,unknown>).approved==="boolean"?result:null;
       const field=a.kind==="chunk"?"epoch":"revision";
       if(!exact(result,[field]))return null;

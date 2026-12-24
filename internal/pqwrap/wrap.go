@@ -100,6 +100,10 @@ func openBundle(private, bundle, context string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return openBundleData(key, data, context)
+}
+
+func openBundleData(key hpke.PrivateKey, data []byte, context string) ([]byte, error) {
 	secret, err := hpke.Open(key, hpke.HKDFSHA256(), hpke.AES256GCM(), []byte(context), data)
 	if err != nil || len(secret) != 32 {
 		return nil, errors.New("cannot open Wick PQ key bundle")

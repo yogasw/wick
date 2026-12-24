@@ -46,7 +46,7 @@ export function managementFingerprintToKMS(value: unknown): string {
 }
 
 export function sessionTranscript(actor: Partial<Actor> | undefined,
-  binding: Partial<ExchangeBinding> | undefined): Uint8Array {
+  binding: Partial<ExchangeBinding> | undefined): Uint8Array<ArrayBuffer> {
   if (actor?.role !== "node" || typeof binding?.scope !== "string" || !scopes.has(binding.scope) ||
       actor.recipient !== binding.recipient) throw new Error("invalid_session_proof");
   for (const field of [actor.workspace, actor.subject, binding.id]) expect(field, id);
@@ -76,7 +76,7 @@ export async function consumeWithSessionProof<T>(state: ConsumeState<T>, actor: 
   expect(x, coordinate);
   expect(y, coordinate);
   const digest = async (data: Uint8Array): Promise<string> =>
-    toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", data)));
+    toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", Uint8Array.from(data))));
   // Match management enrollment's exact canonical public JWK fingerprint.
   if (await digest(enc.encode(JSON.stringify({ crv: "P-256", kty: "EC", x, y }))) !== recipient ||
       await digest(hpkeRecipient) !== session) throw new Error("invalid_session_proof");

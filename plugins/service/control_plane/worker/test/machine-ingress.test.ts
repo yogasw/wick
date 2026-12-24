@@ -305,3 +305,27 @@ test("KMS unlock machine route is exact default-off and owner origin denied; res
  const r=await machineFetch(req("request"),scoped);assert.equal(r.status,200);const v=await r.json();assert.deepEqual(Object.keys(v),["id","status","expiresAt"]);
  const released=await machineFetch(req("release"),scoped);assert.equal(released.status,200);const b=await released.json();assert.ok(b.ciphertext);assert.ok(b.receiptSignature);assert.equal(Object.hasOwn(b,"extra"),false);assert.equal(calls.length,2);
 });
+
+test("KMS registration stages exact opaque ciphertext only on the enabled device route",async()=>{
+ const {env}=fixture(),calls=[];
+ const proposal={workspace,node:"node-a",recipient:"a".repeat(64),keyId:"b".repeat(64),keyEpoch:1,expectedGeneration:0,bundles:{core:"c".repeat(64)}};
+ const intent={action:"stage_kms_registration",workspace,actor_node:"node-a",proposal};
+ const body=JSON.stringify({core:"A".repeat(1600)});
+ const scoped={...env,GATE_KMS_REGISTRATION_ENABLED:"true",ENROLLED_SYNC_CHUNK_IDENTITY:"true",KMS_NODE_APPROVAL:{
+  stageRegistration(i,c,b){calls.push([i,c,b]);return {result:{proposal,expiresAt:Date.now()+1000,ciphertext:"never returned"}}},
+ }};
+ const req=(over={},route="/v1/kms-unlock/register")=>new Request(machine+route,{method:"POST",body,headers:{
+  "cf-connecting-ip":defaultIP,"content-type":"application/json","content-length":String(body.length),
+  "Wick-KMS-Intent":encode(new TextEncoder().encode(JSON.stringify(intent))),
+  "Wick-KMS-Credential":encode(new TextEncoder().encode(JSON.stringify({nodeId:"node-a"}))),...over,
+ }});
+ assert.equal((await machineFetch(req(),env)).status,404);
+ assert.equal((await machineFetch(req(),{...scoped,ENROLLED_SYNC_CHUNK_IDENTITY:"false"})).status,503);
+ assert.equal((await machineFetch(req({origin:owner}),scoped)).status,403);
+ assert.equal((await machineFetch(req({"content-length":"9999"}),scoped)).status,403);
+ assert.equal(calls.length,0);
+ const res=await machineFetch(req(),scoped);assert.equal(res.status,200);
+ const result=await res.json();assert.deepEqual(result.proposal,proposal);
+ assert.equal(Object.hasOwn(result,"ciphertext"),false);
+ assert.deepEqual(calls[0][2],{core:"A".repeat(1600)});
+});

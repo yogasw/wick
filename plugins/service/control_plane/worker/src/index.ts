@@ -887,6 +887,16 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
             typeof env.BASELINE_POLICY_DELIVERY?.read==="function"&&
             env.ENROLLED_SYNC_CHUNK_IDENTITY==="true"&&Boolean(deviceOrigin)&&Boolean(env.GATE_BACKUP_SETUP_PROPOSALS)
         } : {}),
+        ...(env.GATE_KMS_CORE_RELEASE_ENABLED!==undefined?{
+          kmsRemoteRelease:env.GATE_KMS_CORE_RELEASE_ENABLED==="true"&&env.ENROLLED_SYNC_CHUNK_IDENTITY==="true"&&
+            typeof env.KMS_NODE_APPROVAL?.requestRoutine==="function"&&typeof env.KMS_NODE_APPROVAL?.releaseRoutine==="function",
+        }:{}),
+        ...(env.GATE_KMS_REGISTRATION_ENABLED!==undefined?{
+          kmsRegistration:env.GATE_KMS_REGISTRATION_ENABLED==="true"&&env.GATE_KMS_UNLOCK_POLICY_ENABLED==="true"&&env.GATE_OWNER_POLICY_STEPUP_ENABLED==="true"&&
+            typeof env.OWNER_POLICY_STEPUP?.begin==="function"&&typeof env.OWNER_POLICY_STEPUP?.finish==="function"&&
+            env.ENROLLED_SYNC_CHUNK_IDENTITY==="true"&&typeof env.KMS_NODE_APPROVAL?.stageRegistration==="function"&&
+            typeof env.OWNER_POLICY_STEPUP?.registrationCandidate==="function",
+        }:{}),
         ...(env.GATE_LOGICAL_MAPPING_SETUP_ENABLED!==undefined?{logicalMappingSetup:env.GATE_LOGICAL_MAPPING_SETUP_ENABLED==="true"&&env.GATE_OWNER_POLICY_STEPUP_ENABLED==="true"&&!!env.LOGICAL_MAPPING_SETUP&&!!env.LOGICAL_MAPPING_CANDIDATES&&!!env.OWNER_POLICY_STEPUP}:{}),
         ...(env.GATE_LOGICAL_JOIN_TOKEN_ENABLED!==undefined?{logicalJoinToken:env.GATE_LOGICAL_JOIN_TOKEN_ENABLED==='true'&&!!env.GATE_JOIN_BOOTSTRAP_PINS&&!!joinAuthority(env)&&env.GATE_LOGICAL_MAPPING_SETUP_ENABLED==='true'&&(env.GATE_JOIN_PASSKEY_REQUIRED!=='true'||!!env.JOIN_INVITATION_APPROVAL)}:{}),
         ...(env.GATE_JOIN_R2_RESTORE_ENABLED!==undefined?{r2JoinRestore:r2JoinReady(env)}:{}),
@@ -957,7 +967,9 @@ async function syncIdentity(request: Request, env: WorkerEnv, store: Store, acti
       const { raw, value } = await json(request, true, MAX_SYNC_INTENT_BYTES)
       assert(enrolled.tokenHash === hash && value.workspace === workspace && value.actor_node === nodeId &&
         await verifyDeviceProof(enrolled, workspace, request, hash, raw), 401, "invalid_node")
-      kmsSigner=env.GATE_KMS_CORE_RELEASE_ENABLED==="true"&&chunkIdentityEnabled(env)&&(value.action==="request_routine_unlock"||value.action==="consume_routine_unlock");
+      kmsSigner=chunkIdentityEnabled(env)&&(
+        (env.GATE_KMS_CORE_RELEASE_ENABLED==="true"&&(value.action==="request_routine_unlock"||value.action==="consume_routine_unlock"))||
+        (env.GATE_KMS_REGISTRATION_ENABLED==="true"&&value.action==="stage_kms_registration"));
     }
     return store.atomic((tx) => {
       const node = authenticateNode(tx,nodeId,hash,request)

@@ -30,5 +30,6 @@ func Command() *cobra.Command {
 			return createBundle(args[0], args[1])
 		},
 	})
+	cmd.AddCommand(workspaceRegistrationCommand())
 	return cmd
 }

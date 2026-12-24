@@ -90,6 +90,8 @@ export interface OwnerInfrastructure {
     authorityIntegration?: 'not_linked' | 'not_verified' | 'linked' | 'verified';
     syncReadyDevices?: number;
     ownerPolicyStepUp?: boolean;
+    kmsRegistration?: boolean;
+    kmsRemoteRelease?: boolean;
     logicalMappingSetup?: boolean;
     logicalJoinToken?: boolean;
     logicalJoinPasskey?: boolean;

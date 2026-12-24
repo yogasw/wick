@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {generateKeyPairSync,sign,createHash} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 import {createOwnerPolicyStepUp,consumeUnlockPolicyApproval} from "./owner-policy-stepup.ts";
-import {manualUnlockDigest,unlockPolicyDigest} from "../kms/approvals.ts";
+import {manualUnlockDigest,unlockPolicyDigest,registrationDigest} from "../kms/approvals.ts";
 import {ownerPolicyStepUpHTTP} from "../worker/src/owner-policy-stepup-http.ts";
 const origin="https://gate.example.test",team="https://team.cloudflareaccess.com",owner="owner-fixture",workspace="lab";
 const encode=(b:Buffer|string)=>Buffer.from(b).toString("base64url");
@@ -159,4 +159,32 @@ test("Manual KMS release consumes only the exact owner passkey witness", async (
   } finally {
     f.close();
   }
+});
+
+test("KMS registration requires a fresh, exact owner passkey approval",async()=>{
+  const f=fixture(),proof=f.proof();
+  const proposal={workspace,node:"paired",recipient:"a".repeat(64),keyId:"b".repeat(64),
+    keyEpoch:1,expectedGeneration:0,bundles:{core:"c".repeat(64)}};
+  let calls=0;
+  try{
+    f.env.KMS_UNLOCK_POLICY_ENABLED="true";
+    f.env.KMS_REGISTRATION={async mutate(p,subject,nonce){
+      calls++;
+      assert.deepEqual(p,proposal);
+      assert.equal(subject,owner);
+      const pd=await registrationDigest(p,workspace);
+      assert.equal(consumeUnlockPolicyApproval(f.store,nonce,pd,owner,f.clock()),true);
+      assert.equal(consumeUnlockPolicyApproval(f.store,nonce,pd,owner,f.clock()),false);
+      return {generation:1};
+    }};
+    assert.equal(await f.service().begin("kms-register",proposal,proof),null);
+    f.env.KMS_REGISTRATION_ENABLED="true";
+    const opt=await f.service().begin("kms-register",proposal,proof);
+    assert.ok(opt);
+    const assertion=f.assertion(opt.challenge,1);
+    assert.equal(await f.service().finish("kms-register",{...proposal,bundles:{core:"d".repeat(64)}},proof,assertion),null);
+    assert.deepEqual(await f.service().finish("kms-register",proposal,proof,assertion),{generation:1});
+    assert.equal(await f.service().finish("kms-register",proposal,proof,assertion),null);
+    assert.equal(calls,1);
+  }finally{f.close();}
 });

@@ -246,3 +246,19 @@ test('device cards only accept typed backup recovery fingerprints and epoch for 
   assert.equal((await load(join)).nodes[0].logicalJoins[0].recoveryIdentity,undefined);
  }
 });
+
+test('KMS candidate exposes only a bound public proposal',async()=>{
+ const {readOwnerKMSRegistration}=await import('../src/owner-client.ts');
+ const proposal={workspace:'lab',node:'node-1',recipient:'a'.repeat(64),keyId:'b'.repeat(64),keyEpoch:1,expectedGeneration:0,bundles:{core:'c'.repeat(64)}};
+ const candidate={proposal,expiresAt:Date.now()+60000};
+ const request=async(path,init)=>{
+  assert.equal(path,'/v1/owner/policy/kms-registration?node=node-1');
+  assert.equal(init.method,'GET');
+  return Response.json({candidate,registration:null});
+ };
+ assert.deepEqual(await readOwnerKMSRegistration('node-1','lab',{request}),{candidate,registration:null});
+ for(const rejected of [{...candidate,proposal:{...proposal,node:'other'}},{...candidate,ciphertext:'not allowed'},{...candidate,proposal:{...proposal,bundles:{unknown:'c'.repeat(64)}}}]){
+  await assert.rejects(readOwnerKMSRegistration('node-1','lab',{request:async()=>Response.json({candidate:rejected,registration:null})}));
+ }
+ assert.deepEqual(await readOwnerKMSRegistration('node-1','lab',{request:async()=>Response.json({candidate:null,registration:null})}),{candidate:null,registration:null});
+});

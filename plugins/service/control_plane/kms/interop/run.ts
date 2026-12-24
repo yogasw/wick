@@ -8,7 +8,7 @@ import {createHash} from "node:crypto";
 import {XWing} from "@hpke/hybridkem-x-wing";
 import {CipherSuite,HkdfSha256,Aes256Gcm} from "@hpke/core";
 import {sessionTranscript,coreBundleInfo,coreReleaseInfo,coreReleaseReceiptInput} from "../session-proof.ts";
-import {manualUnlockDigest,unlockPolicyDigest} from "../approvals.ts";
+import {manualUnlockDigest,unlockPolicyDigest,registrationDigest} from "../approvals.ts";
 // Reuse the real private registry + Storage entrypoints against actual local
 // Workerd SQLite and R2. No production routes, keys or bucket are involved.
 async function verifyEnvelopeReplica() {
@@ -175,24 +175,45 @@ async function verifyCoreRelease() {
  }`;
  const identity=`import {WorkerEntrypoint} from "cloudflare:workers";const used=new Set();
  export class Identity extends WorkerEntrypoint{
-  authenticateIntent(w,n,t,s,p,i){const v=JSON.parse(i);if(w!=="lab"||n!=="paired"||t!=="fixture"||p!=="A".repeat(86)||used.has(s)||v.workspace!==w||v.actor_node!==n||!["request_routine_unlock","consume_routine_unlock"].includes(v.action))return null;used.add(s);return {workspace:w,nodeId:n,signer:JSON.parse(this.env.SIGNER)};}
+  authenticateIntent(w,n,t,s,p,i){const v=JSON.parse(i);if(w!=="lab"||n!=="paired"||t!=="fixture"||p!=="A".repeat(86)||used.has(s)||v.workspace!==w||v.actor_node!==n||!["request_routine_unlock","consume_routine_unlock","stage_kms_registration"].includes(v.action))return null;used.add(s);return {workspace:w,nodeId:n,signer:JSON.parse(this.env.SIGNER)};}
   isProofRegisteredAndNotRevoked(w,n){return w==="lab"&&n==="paired";}
  }`;
  const front=`export default {async fetch(req,env){const q=await req.json();if(q.op==="register")return Response.json(await env.OWNER.apply("register",q.actor,q.input));
+ if(q.op==="stage")return Response.json(await env.NODE.stageRegistration(q.input,q.cred,q.bundles));
+ if(q.op==="candidate")return Response.json(await env.APPROVAL.getByName("lab").registrationCandidate({...q.actor,role:"owner"},q.node));
  if(q.op==="routine")return Response.json(await env.NODE.requestRoutine(q.input,q.cred));if(q.op==="release")return Response.json(await env.NODE.releaseRoutine(q.input,q.cred,q.public,q.signature));
+ if(q.op==="approve-registration"){if(q.witness)await env.WITNESS.getByName("lab").seed(q.nonce,q.digest,q.actor.subject);return Response.json(await env.APPROVAL.getByName("lab").approveRegistration({...q.actor,role:"owner"},q.input,q.nonce));}
  if(q.op==="manual"||q.op==="policy"){await env.WITNESS.getByName("lab").seed(q.nonce,q.digest,q.actor.subject);const s=env.APPROVAL.getByName("lab");return Response.json(q.op==="manual"?await s.decideManual({...q.actor,role:"owner"},q.input,q.nonce):await s.setUnlockPolicy({...q.actor,role:"owner"},q.input,q.nonce));}
  if(q.op==="revoke")return Response.json(await env.OWNER.apply("revoke",q.actor,q.input));return new Response(null,{status:404})}};`;
  const bind=(worker:string,exportName:string)=>({type:"worker",worker,exportName}),txt=(value:string)=>({type:"text",value}),ns=(exportName:string)=>({type:"durable-object",worker:"security",exportName});
  const worker=(name:string,contents:string,env:any,exports?:any,flags?:string[])=>({config:{name,compatibilityDate:"2026-12-17",compatibilityFlags:flags,env,exports,manifest:{mainModule:"worker.mjs",modulesRoot:process.cwd(),modules:{"worker.mjs":{type:"esm",contents}}}}});
  const mf=new Miniflare({workers:[
   worker("front",front,{OWNER:bind("security","OwnerApprovalRPC"),NODE:bind("security","NodeApprovalRPC"),APPROVAL:ns("ApprovalState"),WITNESS:ns("Witness")}),
-  worker("security",code,{APPROVAL_STATE:ns("ApprovalState"),OWNER_POLICY_STEPUP_STATE:ns("Witness"),WORKSPACE_ID:txt("lab"),ACCESS_OWNER_SUB:txt("owner"),KMS_UNLOCK_POLICY_ENABLED:txt("true"),KMS_CORE_RELEASE_ENABLED:txt("true"),WORKSPACE_RECOVERY_PRIVATE:txt(b64(seed)),WORKSPACE_RECOVERY_PUBLIC:txt(b64(pub)),WORKSPACE_RECOVERY_FINGERPRINT:txt(keyId),WORKSPACE_RECOVERY_KEY_EPOCH:txt(String(keyEpoch)),JOIN_SIGNING_JWK:txt(JSON.stringify(receiptPrivate)),SYNC_NODE_IDENTITY:bind("identity","Identity")},{ApprovalState:{type:"durable-object",storage:"sqlite"},Witness:{type:"durable-object",storage:"sqlite"}},["nodejs_compat","webcrypto_modern_algorithms"]),
+  worker("security",code,{APPROVAL_STATE:ns("ApprovalState"),OWNER_POLICY_STEPUP_STATE:ns("Witness"),WORKSPACE_ID:txt("lab"),ACCESS_OWNER_SUB:txt("owner"),KMS_UNLOCK_POLICY_ENABLED:txt("true"),KMS_CORE_RELEASE_ENABLED:txt("true"),KMS_REGISTRATION_ENABLED:txt("true"),WORKSPACE_RECOVERY_PRIVATE:txt(b64(seed)),WORKSPACE_RECOVERY_PUBLIC:txt(b64(pub)),WORKSPACE_RECOVERY_FINGERPRINT:txt(keyId),WORKSPACE_RECOVERY_KEY_EPOCH:txt(String(keyEpoch)),JOIN_SIGNING_JWK:txt(JSON.stringify(receiptPrivate)),SYNC_NODE_IDENTITY:bind("identity","Identity")},{ApprovalState:{type:"durable-object",storage:"sqlite"},Witness:{type:"durable-object",storage:"sqlite"}},["nodejs_compat","webcrypto_modern_algorithms"]),
   worker("identity",identity,{SIGNER:txt(JSON.stringify(signer))})
  ] as any});
  seed.fill(0);
  let sequence=0;const cred=()=>({nodeId:"paired",token:"fixture",sequence:++sequence,proof:"A".repeat(86)}),send=async(q:any)=>(await mf.dispatchFetch("https://synthetic.local/",{method:"POST",body:JSON.stringify(q)})).json() as Promise<any>;
  try{
-  assert.deepEqual((await send({op:"register",actor:owner,input:register})).result,{node:"paired",generation:1});
+  assert.ok((await send({op:"register",actor:owner,input:register})).error);
+  const proposal={workspace:"lab",node:"paired",recipient:node.recipient,keyId,keyEpoch,expectedGeneration:0,bundles:{core:bundle}};
+  const intent={action:"stage_kms_registration",workspace:"lab",actor_node:"paired",proposal};
+  const stage=async(bundles:any)=>send({op:"stage",input:intent,cred:cred(),bundles});
+  assert.ok((await stage({core:b64(new Uint8Array(1200))})).error);
+  const staged=await stage(register.encryptedBundles);
+  assert.deepEqual(staged.result?.proposal,proposal);
+  assert.deepEqual((await send({op:"candidate",actor:owner,node:"paired"})).result,{candidate:staged.result,registration:null});
+  assert.equal(JSON.stringify(staged.result).includes(register.encryptedBundles.core),false);
+  const approveRegistration=async(p:any,witness:boolean,digestValue:string)=>send({
+    op:"approve-registration",actor:owner,input:p,nonce:"R".repeat(43),digest:digestValue,witness,
+  });
+  assert.ok((await approveRegistration(proposal,false,"")).error);
+  assert.ok((await approveRegistration({...proposal,keyEpoch:2},true,await registrationDigest(proposal,"lab"))).error);
+  assert.deepEqual((await approveRegistration(proposal,true,await registrationDigest(proposal,"lab"))).result,{generation:1});
+  assert.ok((await approveRegistration(proposal,true,await registrationDigest(proposal,"lab"))).error);
+  const registered=(await send({op:"candidate",actor:owner,node:"paired"})).result;
+  assert.equal(registered.candidate,null);assert.equal(registered.registration.generation,1);assert.equal(registered.registration.scopes[0].keyId,keyId);
+  console.error("PASS: proof-bound encrypted registration, no generic owner bypass or self-approval, exact one-use owner witness.");
   async function session(){
     const pair=await kem.generateKeyPair(),sp=new Uint8Array(await kem.serializePublicKey(pair.publicKey)),s=hash(sp);
     const request={action:"request_routine_unlock",workspace:"lab",actor_node:"paired",scope,bundle,recipient:node.recipient,session:s,keyId,keyEpoch,ttlMs:120000};
@@ -202,6 +223,9 @@ async function verifyCoreRelease() {
     return {record,pair,sp,sig,release};
   }
   const a=await session();assert.equal(a.record.status,"pending");
+  const pending=(await send({op:"candidate",actor:owner,node:"paired"})).result.registration.pending;
+  assert.equal(pending.length,1);assert.equal(pending[0].proposal.id,a.record.id);
+  assert.equal(JSON.stringify(pending).includes(register.encryptedBundles.core),false);
   const release=(s:any,signature=s.sig)=>send({op:"release",input:s.release,cred:cred(),public:b64(s.sp),signature});
   assert.ok((await release(a)).error);
   const manual={workspace:"lab",node:"paired",id:a.record.id,generation:1,scope,bundle,recipient:node.recipient,session:a.record.binding.session,keyId,keyEpoch,decision:"approved"};
@@ -217,6 +241,9 @@ async function verifyCoreRelease() {
   const policy={workspace:"lab",node:"paired",scope,recipient:node.recipient,bundle,generation:1,keyId,keyEpoch,mode:"auto",expiresAt:Date.now()+60000,expectedRevision:0};
   assert.deepEqual((await send({op:"policy",actor:owner,input:policy,nonce:"P".repeat(43),digest:await unlockPolicyDigest(policy,"lab")})).result,{revision:1});
   const b=await session();assert.equal(b.record.status,"approved");await open(b);
+  const autoView=(await send({op:"candidate",actor:owner,node:"paired"})).result.registration;
+  assert.equal(autoView.scopes[0].mode,"auto");assert.equal(autoView.pending.length,0);
+  assert.ok(autoView.scopes[0].remainingUses<128);
   const c=await session();assert.equal(c.record.status,"approved");
   await send({op:"revoke",actor:owner,input:{node:"paired",permanent:true}});
   assert.ok((await release(c)).error);

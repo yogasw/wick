@@ -5,6 +5,7 @@ import {canonicalBaselineProposal,baselineProposalDigest} from "./baseline-polic
 import {canonicalMappingProposal,mappingProposalDigest} from "./logical-mapping-registry.ts";
 import type {SignedMappingApproval} from "./logical-mapping-registry.ts";
 import {canonicalOwnerPolicyProposal,createUnlockPolicyApproval,retainUnlockPolicyApproval} from "./owner-policy-stepup.ts";
+import {canonicalRegistrationProposal,kmsPolicyKind} from "../kms/approvals.ts";
 import type {StepUpEnv} from "./owner-policy-stepup.ts";
 import {verifyLegacyGateOwner,legacyClientOptions,legacyAssertion} from "./legacy-gate-passkey-policy.ts";
 import type {LegacyGateOwnerEnv} from "./legacy-gate-passkey-policy.ts";
@@ -13,7 +14,7 @@ interface Env extends StepUpEnv,LegacyGateOwnerEnv{
   JOIN_PASSKEY_REQUIRED?:string;
   LOGICAL_MAPPING_OWNER_SIGNER?:{sign(proposal:unknown,proof:unknown,nonce:string):Promise<SignedMappingApproval|null>};
   BASELINE_POLICY_SIGNER?:{sign(proposal:unknown,proof:unknown,nonce:string):Promise<unknown>};
-  LEGACY_GATE_PASSKEY_POLICY?:{begin(intent:string,nonce:string,proof:unknown):Promise<unknown>;finish(intent:string,nonce:string,proof:unknown,assertion:unknown):Promise<boolean>;beginMapping?(intent:string,nonce:string,proof:unknown):Promise<unknown>;finishMapping?(intent:string,nonce:string,proof:unknown,assertion:unknown):Promise<boolean>};
+  LEGACY_GATE_PASSKEY_POLICY?:{begin(intent:string,nonce:string,proof:unknown):Promise<unknown>;finish(intent:string,nonce:string,proof:unknown,assertion:unknown):Promise<boolean>;beginMapping?(intent:string,nonce:string,proof:unknown):Promise<unknown>;finishMapping?(intent:string,nonce:string,proof:unknown,assertion:unknown):Promise<boolean>;beginKMS?(intent:string,nonce:string,proof:unknown):Promise<unknown>;finishKMS?(intent:string,nonce:string,proof:unknown,assertion:unknown):Promise<boolean>};
 }
 type Pending={nonce:string,intent:string,jwtDigest:string,expiresAt:number,credentialId?:string};
 type Approval={nonce:string,proposalDigest:string,jwtDigest:string,expiresAt:number};
@@ -22,15 +23,18 @@ const mappingApprovalKey="owner-policy:logical-mapping-approval";
 const key="owner-policy:legacy-challenge",mappingKey="owner-policy:legacy-mapping-challenge",deny=()=>Error("owner_policy_stepup_denied");
 export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,fetchKeys=fetchAccessKeys}:{now?:()=>number,fetchKeys?:FetchKeys}={}){
   const mappingPasskey=(kind:unknown)=>kind==="logical-mapping"&&env.JOIN_PASSKEY_REQUIRED==="true";
-  const pendingKey=(kind:unknown)=>mappingPasskey(kind)?mappingKey:key;
+  const pendingKey=(kind:unknown)=>kmsPolicyKind(kind)?"owner-policy:legacy-kms-challenge":mappingPasskey(kind)?mappingKey:key;
   async function auth(kind:unknown,proposal:unknown,proof:unknown,readOnly=false){
     if(env.OWNER_POLICY_STEPUP_ENABLED!=="true"||env.OWNER_POLICY_PASSKEY_MODE!=="legacy-gate"||
        env.OWNER_PASSKEY_PIN!==undefined||!env.LEGACY_GATE_PASSKEY_POLICY||!env.WORKSPACE_ID)throw deny();
     if(mappingPasskey(kind)&&(typeof env.LEGACY_GATE_PASSKEY_POLICY.beginMapping!=="function"||typeof env.LEGACY_GATE_PASSKEY_POLICY.finishMapping!=="function"))throw deny();
-    const a=await verifyLegacyGateOwner(env,proof,{now,fetchKeys,readOnly:readOnly||mappingPasskey(kind)});
+    if(kmsPolicyKind(kind)&&(typeof env.LEGACY_GATE_PASSKEY_POLICY.beginKMS!=="function"||typeof env.LEGACY_GATE_PASSKEY_POLICY.finishKMS!=="function"))throw deny();
+    // Exact KMS owner passkey is the freshness proof; the Access token must
+    // still be valid for the same pinned owner, origin and session.
+    const a=await verifyLegacyGateOwner(env,proof,{now,fetchKeys,readOnly:readOnly||mappingPasskey(kind)||kmsPolicyKind(kind)});
     const canonical=kind==="logical-mapping"?canonicalMappingProposal(proposal,env.WORKSPACE_ID):(kind==="baseline"||kind==="setup")?canonicalBaselineProposal(proposal,env.WORKSPACE_ID,Math.floor(now()/1000)):canonicalOwnerPolicyProposal(kind,proposal,env.WORKSPACE_ID);
     if(kind==="setup"){const q=canonicalBaselineProposal(canonical,env.WORKSPACE_ID,Math.floor(now()/1000)).policy;if(!env.CHUNK_OWNER_POLICY||!env.KEY_ENVELOPE_OWNER_POLICY||!env.BASELINE_POLICY_SIGNER||q.allow_backup!==true||q.capture.Generation!==1||q.capture.KeyEpoch!==1||q.remote_policy_epoch!==1)throw deny();}
-    if((kind==="logical-mapping"&&!env.LOGICAL_MAPPING_OWNER_SIGNER)||(kind==="chunk"&&!env.CHUNK_OWNER_POLICY)||(kind==="envelope"&&!env.KEY_ENVELOPE_OWNER_POLICY)||(kind==="baseline"&&!env.BASELINE_POLICY_SIGNER)||(kind==="kms-unlock"&&(env.KMS_UNLOCK_POLICY_ENABLED!=="true"||!env.KMS_UNLOCK_POLICY))||(kind==="kms-manual"&&(env.KMS_UNLOCK_POLICY_ENABLED!=="true"||!env.KMS_MANUAL_DECISION)))throw deny();
+    if((kind==="logical-mapping"&&!env.LOGICAL_MAPPING_OWNER_SIGNER)||(kind==="chunk"&&!env.CHUNK_OWNER_POLICY)||(kind==="envelope"&&!env.KEY_ENVELOPE_OWNER_POLICY)||(kind==="baseline"&&!env.BASELINE_POLICY_SIGNER)||(kind==="kms-unlock"&&(env.KMS_UNLOCK_POLICY_ENABLED!=="true"||!env.KMS_UNLOCK_POLICY))||(kind==="kms-manual"&&(env.KMS_UNLOCK_POLICY_ENABLED!=="true"||!env.KMS_MANUAL_DECISION))||(kind==="kms-register"&&(env.KMS_UNLOCK_POLICY_ENABLED!=="true"||env.KMS_REGISTRATION_ENABLED!=="true"||!env.KMS_REGISTRATION)))throw deny();
     const intent=await digest(JSON.stringify(["wick:legacy-owner-policy-stepup:v1",env.WORKSPACE_ID,a.actor,a.email,a.proof.origin,kind,canonical]));
     return {...a,canonical,intent,kind};
   }
@@ -111,7 +115,7 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
       if(setupBusy)throw deny();
       const r:Pending={nonce:token(),intent:a.intent,jwtDigest:a.jwtDigest,expiresAt:now()+45000};
       const k=pendingKey(kind);store.atomic(tx=>tx.put(k,r));
-      const raw=await (mappingPasskey(kind)?env.LEGACY_GATE_PASSKEY_POLICY!.beginMapping!(r.intent,r.nonce,a.proof):env.LEGACY_GATE_PASSKEY_POLICY!.begin(r.intent,r.nonce,a.proof));
+      const raw=await (kmsPolicyKind(kind)?env.LEGACY_GATE_PASSKEY_POLICY!.beginKMS!(r.intent,r.nonce,a.proof):mappingPasskey(kind)?env.LEGACY_GATE_PASSKEY_POLICY!.beginMapping!(r.intent,r.nonce,a.proof):env.LEGACY_GATE_PASSKEY_POLICY!.begin(r.intent,r.nonce,a.proof));
       const options=legacyClientOptions(raw,a.rpId);
       store.atomic(tx=>{
         const current=tx.get<Pending>(k);
@@ -129,7 +133,7 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
       if(!r||r.intent!==a.intent||r.jwtDigest!==a.jwtDigest||r.expiresAt<=now()||r.credentialId!==converted.id)throw deny();
       // The original legacy DO owns all credential and authenticator counter
       // verification and atomically consumes its original pending ceremony.
-      if(await (mappingPasskey(kind)?env.LEGACY_GATE_PASSKEY_POLICY!.finishMapping!(r.intent,r.nonce,a.proof,assertion):env.LEGACY_GATE_PASSKEY_POLICY!.finish(r.intent,r.nonce,a.proof,assertion))!==true)throw deny();
+      if(await (kmsPolicyKind(kind)?env.LEGACY_GATE_PASSKEY_POLICY!.finishKMS!(r.intent,r.nonce,a.proof,assertion):mappingPasskey(kind)?env.LEGACY_GATE_PASSKEY_POLICY!.finishMapping!(r.intent,r.nonce,a.proof,assertion):env.LEGACY_GATE_PASSKEY_POLICY!.finish(r.intent,r.nonce,a.proof,assertion))!==true)throw deny();
       const checked=await auth(kind,proposal,proof);
       if(checked.intent!==r.intent||checked.jwtDigest!==r.jwtDigest)throw deny();
       if(kind==="setup"){
@@ -150,7 +154,7 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
         return advance(a,4);
       }
       const approval:Approval|null=kind==="baseline"?{nonce:token(),proposalDigest:await baselineProposalDigest(a.canonical),jwtDigest:await digest(a.proof.jwt),expiresAt:Math.min(r.expiresAt,now()+30000)}:kind==="logical-mapping"?{nonce:token(),proposalDigest:await mappingProposalDigest(canonicalMappingProposal(a.canonical,env.WORKSPACE_ID!)),jwtDigest:await digest(a.proof.jwt),expiresAt:Math.min(r.expiresAt,now()+30000)}:null;
-      const unlockApproval=kind==="kms-unlock"||kind==="kms-manual"?await createUnlockPolicyApproval(a.canonical,env.WORKSPACE_ID!,a.actor,r.expiresAt,now(),kind):null;
+      const unlockApproval=kmsPolicyKind(kind)?await createUnlockPolicyApproval(a.canonical,env.WORKSPACE_ID!,a.actor,r.expiresAt,now(),kind):null;
       const exactApprovalKey=kind==="logical-mapping"?mappingApprovalKey:approvalKey;
       store.atomic(tx=>{
         const current=tx.get<Pending>(challengeKey);
@@ -159,7 +163,11 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
       });
       if(approval&&kind==="logical-mapping"){const result=await env.LOGICAL_MAPPING_OWNER_SIGNER!.sign(a.canonical,a.proof,approval.nonce);if(!result)return null;return result;}
       if(approval){const result=await env.BASELINE_POLICY_SIGNER!.sign(a.canonical,a.proof,approval.nonce);if(!result||typeof result!=="object"||Object.keys(result).length!==3||!["trust","policy","owner_public_der"].every(k=>Object.hasOwn(result,k)&&typeof (result as Record<string,unknown>)[k]==="string"&&((result as Record<string,string>)[k]).length<=65536))return null;return result;}
-      const result=await (kind==="chunk"?env.CHUNK_OWNER_POLICY!.mutate(a.canonical,a.proof):kind==="kms-unlock"?env.KMS_UNLOCK_POLICY!.mutate(a.canonical,a.actor,unlockApproval!.nonce):kind==="kms-manual"?env.KMS_MANUAL_DECISION!.mutate(a.canonical,a.actor,unlockApproval!.nonce):env.KEY_ENVELOPE_OWNER_POLICY!.mutate(a.canonical,a.proof));
+      const result=await (kind==="chunk"?env.CHUNK_OWNER_POLICY!.mutate(a.canonical,a.proof):kind==="kms-unlock"?env.KMS_UNLOCK_POLICY!.mutate(a.canonical,a.actor,unlockApproval!.nonce):kind==="kms-manual"?env.KMS_MANUAL_DECISION!.mutate(a.canonical,a.actor,unlockApproval!.nonce):kind==="kms-register"?env.KMS_REGISTRATION!.mutate(a.canonical,a.actor,unlockApproval!.nonce):env.KEY_ENVELOPE_OWNER_POLICY!.mutate(a.canonical,a.proof));
+      if(kind==="kms-register"){
+        const expected=canonicalRegistrationProposal(a.canonical,env.WORKSPACE_ID!).expectedGeneration+1;
+        return result&&typeof result==="object"&&Object.keys(result).length===1&&(result as Record<string,unknown>).generation===expected?{generation:expected}:null;
+      }
       if(kind==="kms-manual")return result&&typeof result==="object"&&Object.keys(result).length===1&&typeof (result as Record<string,unknown>).approved==="boolean"?result:null;
       const field=kind==="chunk"?"epoch":"revision";
       const expected=kind==="chunk"?(a.canonical as {expectedEpoch:number}).expectedEpoch:(a.canonical as {expectedRevision:number}).expectedRevision;

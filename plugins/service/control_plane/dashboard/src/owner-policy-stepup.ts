@@ -1,5 +1,5 @@
 import type { OwnerRequestOptions, JoinPasskey } from './owner-client.ts';
-type PolicyKind = 'chunk'|'envelope'|'baseline'|'setup'|'logical-mapping';
+type PolicyKind = 'chunk'|'envelope'|'baseline'|'setup'|'logical-mapping'|'kms-register'|'kms-unlock'|'kms-manual';
 type AuthenticatorCredential = PublicKeyCredential & {response:AuthenticatorAssertionResponse};
 interface PasskeyOptions extends OwnerRequestOptions {
  getCredential?: (options: CredentialRequestOptions)=>Promise<Credential|null>;
@@ -19,7 +19,7 @@ const decode=(s:unknown)=>{
 const encode=(input: BufferSource)=>btoa(String.fromCharCode(...(input instanceof ArrayBuffer ? new Uint8Array(input) : new Uint8Array(input.buffer,input.byteOffset,input.byteLength)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')
 const exact=(x:unknown,keys:readonly string[])=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k))
 export async function approveOwnerPolicy(kind:PolicyKind,proposal:unknown,{signal,request=fetch,getCredential=nativeCredential,hostname=globalThis.location?.hostname}:PasskeyOptions={}){
-  if(!['chunk','envelope','baseline','setup','logical-mapping'].includes(kind)||!hostname)throw new Error('invalid_policy')
+  if(!['chunk','envelope','baseline','setup','logical-mapping','kms-register','kms-unlock','kms-manual'].includes(kind)||!hostname)throw new Error('invalid_policy')
   // Keep the exact proposal across the asynchronous native prompt.
   const frozen=JSON.parse(JSON.stringify(proposal))
   async function post(path:string,body:unknown){
@@ -52,7 +52,12 @@ export async function approveOwnerPolicy(kind:PolicyKind,proposal:unknown,{signa
     if(!exact(t,['trust','signature'])||!exact(p,['policy','signature'])||typeof t.signature!=='string'||typeof p.signature!=='string')throw new Error('invalid_receipt')
     return result
   }
-  const field=kind==='chunk'?'epoch':'revision',expected=kind==='chunk'?frozen.expectedEpoch:frozen.expectedRevision
+  if(kind==='kms-manual'){
+    if(!exact(result,['approved'])||typeof result.approved!=='boolean')throw new Error('invalid_receipt');
+    return result;
+  }
+  const field=kind==='kms-register'?'generation':kind==='chunk'?'epoch':'revision';
+  const expected=kind==='kms-register'?frozen.expectedGeneration:kind==='chunk'?frozen.expectedEpoch:frozen.expectedRevision
   if(!exact(result,[field])||!Number.isSafeInteger(expected)||result[field]!==expected+1)throw new Error('invalid_receipt')
   return result
 }

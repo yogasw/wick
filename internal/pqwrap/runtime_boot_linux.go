@@ -77,7 +77,7 @@ func bootOpen(path string, private bool) (*os.File, error) {
 	if !bootPath(path) {
 		return nil, ErrRemoteLocked
 	}
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, ErrRemoteLocked
 	}

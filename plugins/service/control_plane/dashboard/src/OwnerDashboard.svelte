@@ -4,6 +4,7 @@
   import BackupOwnerSetup from './BackupOwnerSetup.svelte';
   import BackupProgress from './BackupProgress.svelte';
   import LogicalMappingSetup from './LogicalMappingSetup.svelte';
+  import WorkspaceKMSSetup from './WorkspaceKMSSetup.svelte';
   import {
     loadOwnerOverview, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, requestOwnerMatchRecheck, syncRequestable,
     createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, pairingLabel, LOGOUT_PATH,
@@ -1010,8 +1011,9 @@
           <p>Gate and its registry API require Cloudflare Access. Your current session has {canWrite ? 'owner access' : 'read-only access'}.</p></div>
         <div class="data-row"><div><h2>Hybrid post-quantum encryption</h2><span class="badge">Check on Wick</span></div>
           <p>Wick handles local encryption. Gate cannot tell whether it is enabled on a device and never reads private keys.</p></div>
-        <div class="data-row"><div><h2>Remote key management (KMS)</h2><span class="badge caution">Remote unlock not enabled</span></div>
-          <p>{infrastructure?.kmsRevoker ? 'A KMS revocation binding is configured. Join recovery is separate and uses a recipient-specific approved recovery envelope.' : 'KMS is not linked to this Gate. Device pairing does not configure remote key management.'} <a href="#workers">View Worker setup guide</a>.</p></div>
+        <div class="data-row"><div><h2>Remote key management (KMS)</h2><span class="badge caution">{infrastructure?.kmsRemoteRelease?'Release route configured · boot not verified':'Remote unlock not enabled'}</span></div>
+          <p>{infrastructure?.kmsRevoker ? 'A KMS revocation binding is configured. Join recovery is separate and uses a recipient-specific approved recovery envelope.' : 'KMS is not linked to this Gate. Device pairing does not configure remote key management.'} <a href="#workers">View Worker setup guide</a>.</p>
+          {#if infrastructure?.kmsRegistration}<WorkspaceKMSSetup {nodes} workspace={infrastructure.workspaceId} {canWrite}/>{/if}</div>
         <div class="data-row"><div><h2>Device access</h2><span class="badge">Registry-managed</span></div>
           <p>Owners can revoke device access from the registry. <a href="#devices">Manage devices</a></p></div>
       </section>

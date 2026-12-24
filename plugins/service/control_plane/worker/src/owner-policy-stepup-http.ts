@@ -5,14 +5,15 @@ import type {VerifyOwnerOptions} from "./auth.ts";
 import type {WorkerEnv} from "./types.ts";
 import {canonicalMappingProposal} from "../../sync/logical-mapping-registry.ts";
 import type {MappingOwnerProposal} from "../../sync/logical-mapping-registry.ts";
+import {canonicalRegistrationProposal,canonicalRegistrationView,kmsPolicyKind} from "../../kms/approvals.ts";
 import {canonicalBaselineProposal} from "../../sync/baseline-policy-contract.ts";
 interface Env extends WorkerEnv{
   GATE_OWNER_POLICY_STEPUP_ENABLED?:string;
   GATE_KMS_UNLOCK_POLICY_ENABLED?:string;
   GATE_BACKUP_SETUP_PROPOSALS?:string;
-  OWNER_POLICY_STEPUP?:{begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>};
+  OWNER_POLICY_STEPUP?:{registrationCandidate?(node:unknown,proof:unknown):Promise<unknown>;begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>};
 }
-const paths=new Set(["/v1/owner/policy/challenge","/v1/owner/policy/commit","/v1/owner/policy/setup","/v1/owner/policy/resume","/v1/owner/policy/mappings"]);
+const paths=new Set(["/v1/owner/policy/challenge","/v1/owner/policy/commit","/v1/owner/policy/setup","/v1/owner/policy/resume","/v1/owner/policy/mappings","/v1/owner/policy/kms-registration"]);
 const headers={"content-type":"application/json","cache-control":"private, no-store","x-content-type-options":"nosniff"};
 const reply=(status:number,result:unknown)=>Response.json(result,{status,headers});
 const exact=(v:unknown,keys:string[])=>v!==null&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
@@ -63,7 +64,19 @@ function mappingSignedResult(raw:unknown,proposal:MappingOwnerProposal){
 export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOptions:VerifyOwnerOptions={}):Promise<Response|null>{
   const url=new URL(request.url);
   if(!paths.has(url.pathname))return null;
-  if(env.GATE_OWNER_POLICY_STEPUP_ENABLED!=="true"||!env.OWNER_POLICY_STEPUP||url.origin!==env.DASHBOARD_ORIGIN||url.search)return reply(404,{error:"not_found"});
+  if(env.GATE_OWNER_POLICY_STEPUP_ENABLED!=="true"||!env.OWNER_POLICY_STEPUP||url.origin!==env.DASHBOARD_ORIGIN||(url.search&&url.pathname!=="/v1/owner/policy/kms-registration"))return reply(404,{error:"not_found"});
+ if(url.pathname==="/v1/owner/policy/kms-registration"){
+   if(request.method!=="GET"||env.GATE_KMS_REGISTRATION_ENABLED!=="true"||
+     !env.OWNER_POLICY_STEPUP.registrationCandidate)return reply(404,{error:"not_found"});
+   if(!await verifyOwner(request,env,verifyOptions))return reply(403,{error:"owner_reauth"});
+   const node=url.searchParams.get("node");
+   if(!node||!/^[A-Za-z0-9_-]{1,64}$/.test(node)||url.search!==("?node="+node))return reply(400,{error:"invalid_request"});
+   try{
+     const proof={jwt:request.headers.get("cf-access-jwt-assertion"),origin:env.DASHBOARD_ORIGIN};
+     const result=await env.OWNER_POLICY_STEPUP.registrationCandidate(node,proof);
+     return reply(200,canonicalRegistrationView(result,env.WORKSPACE_ID!,node));
+   }catch{return reply(503,{error:"registration_unavailable"});}
+ }
  if(url.pathname==="/v1/owner/policy/mappings"){
    if(request.method!=="GET"||!await verifyOwner(request,env,verifyOptions))return reply(403,{error:"owner_reauth"});
    try{return reply(200,{candidates:await mappingCandidates(env)});}catch{return reply(503,{error:"mapping_setup_unavailable"});}
@@ -77,17 +90,19 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
    }catch{return reply(503,{error:"setup_unavailable"});}
  }
  if(request.method!=="POST")return reply(404,{error:"not_found"});
+ if(env.DASHBOARD_MODE!==undefined&&env.DASHBOARD_MODE!=="manage")return reply(403,{error:"read_only"});
   if(!sameOriginMutation(request,env)||!await verifyOwner(request,env,verifyOptions))return reply(403,{error:"owner_reauth"});
   try{
     if(request.headers.get("content-type")!=="application/json")return reply(400,{error:"invalid_request"});
     const input=await read(request);
     const commit=url.pathname.endsWith("/commit"),resume=url.pathname.endsWith("/resume");
-    if(!exact(input,commit?["kind","proposal","assertion"]:["kind","proposal"])||!["chunk","envelope","baseline","setup","logical-mapping","kms-unlock","kms-manual"].includes(input.kind))return reply(400,{error:"invalid_request"});
+    if(!exact(input,commit?["kind","proposal","assertion"]:["kind","proposal"])||!["chunk","envelope","baseline","setup","logical-mapping","kms-unlock","kms-manual","kms-register"].includes(input.kind))return reply(400,{error:"invalid_request"});
     if((input.kind==="kms-unlock"||input.kind==="kms-manual")&&env.GATE_KMS_UNLOCK_POLICY_ENABLED!=="true")return reply(404,{error:"not_found"});
+    if(input.kind==="kms-register"&&(env.GATE_KMS_REGISTRATION_ENABLED!=="true"||env.GATE_KMS_UNLOCK_POLICY_ENABLED!=="true"))return reply(404,{error:"not_found"});
     if(resume&&input.kind!=="setup")return reply(400,{error:"invalid_request"});
     // Mapping is a separate exact owner passkey ceremony in Join mode; all
     // other policy writes retain their original fresh Access requirement.
-    if(!(input.kind==="logical-mapping"&&env.GATE_JOIN_PASSKEY_REQUIRED==="true")&&!await verifyOwner(request,env,{...verifyOptions,maxTokenAgeSeconds:60}))return reply(403,{error:"owner_reauth"});
+    if(!kmsPolicyKind(input.kind)&&!(input.kind==="logical-mapping"&&env.GATE_JOIN_PASSKEY_REQUIRED==="true")&&!await verifyOwner(request,env,{...verifyOptions,maxTokenAgeSeconds:60}))return reply(403,{error:"owner_reauth"});
     if(input.kind==="logical-mapping"){
       const p=canonicalMappingProposal(input.proposal,env.WORKSPACE_ID!);
       if(!(await mappingCandidates(env)).some(x=>JSON.stringify(x.proposal)===JSON.stringify(p)))return reply(403,{error:"mapping_not_pending"});
@@ -106,6 +121,11 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
       if(input.kind==="setup")return reply(200,setupStatus(result,input.proposal));
       if(input.kind==="baseline")return reply(200,signedResult(result,input.proposal));
       if(input.kind==="logical-mapping")return reply(200,mappingSignedResult(result,canonicalMappingProposal(input.proposal,env.WORKSPACE_ID!)));
+      if(input.kind==="kms-register"){
+        const expected=canonicalRegistrationProposal(input.proposal,env.WORKSPACE_ID!).expectedGeneration+1;
+        if(!exact(result,["generation"])||(result as Record<string,unknown>).generation!==expected)throw Error("invalid_response");
+        return reply(200,{generation:expected});
+      }
       if(input.kind==="kms-manual"){if(!exact(result,["approved"])||typeof (result as Record<string,unknown>).approved!=="boolean")throw Error("invalid_response");return reply(200,{approved:(result as Record<string,unknown>).approved});}
       const field=input.kind==="chunk"?"epoch":"revision";
       if(!exact(result,[field])||!Number.isSafeInteger((result as Record<string,unknown>)[field]))throw Error("invalid_response");

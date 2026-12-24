@@ -9,6 +9,8 @@ export class LegacyGatePasskeyPolicyVerifier extends WorkerEntrypoint<Env>{
   begin(...args:Parameters<ReturnType<typeof createLegacyGatePasskeyPolicy>["begin"]>){return createLegacyGatePasskeyPolicy(this.env).begin(...args);}
   finish(...args:Parameters<ReturnType<typeof createLegacyGatePasskeyPolicy>["finish"]>){return createLegacyGatePasskeyPolicy(this.env).finish(...args);}
   beginJoin(...args:Parameters<ReturnType<typeof createLegacyGatePasskeyPolicy>["beginJoin"]>){return createLegacyGatePasskeyPolicy(this.env).beginJoin(...args);}
+  beginKMS(...args:Parameters<ReturnType<typeof createLegacyGatePasskeyPolicy>["beginKMS"]>){return createLegacyGatePasskeyPolicy(this.env).beginKMS(...args);}
+  finishKMS(...args:Parameters<ReturnType<typeof createLegacyGatePasskeyPolicy>["finishKMS"]>){return createLegacyGatePasskeyPolicy(this.env).finishKMS(...args);}
   beginMapping(...args:Parameters<ReturnType<typeof createLegacyGatePasskeyPolicy>["beginMapping"]>){return createLegacyGatePasskeyPolicy(this.env).beginMapping(...args);}
   finishMapping(...args:Parameters<ReturnType<typeof createLegacyGatePasskeyPolicy>["finishMapping"]>){return createLegacyGatePasskeyPolicy(this.env).finishMapping(...args);}
   finishJoin(...args:Parameters<ReturnType<typeof createLegacyGatePasskeyPolicy>["finishJoin"]>){return createLegacyGatePasskeyPolicy(this.env).finishJoin(...args);}

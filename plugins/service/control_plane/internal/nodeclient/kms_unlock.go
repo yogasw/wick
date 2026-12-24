@@ -1,6 +1,7 @@
 package nodeclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -69,7 +70,7 @@ func kmsDigest(raw []byte) string {
 	h := sha256.Sum256(raw)
 	return hex.EncodeToString(h[:])
 }
-func (s *Session) kmsRequest(ctx context.Context, action string, intent any, public, signature string) ([]byte, error) {
+func (s *Session) kmsRequest(ctx context.Context, action string, intent any, public, signature string, payload []byte) ([]byte, error) {
 	if s == nil || s.client == nil || s.client.device == nil || s.client.device.fingerprint != s.fingerprint || !validToken(s.token) {
 		return nil, errDeviceProof
 	}
@@ -92,9 +93,16 @@ func (s *Session) kmsRequest(ctx context.Context, action string, intent any, pub
 			return e
 		}
 		defer clear(cred)
-		req, e := http.NewRequestWithContext(ctx, http.MethodPost, s.client.origin+"/v1/kms-unlock/"+action, nil)
+		var reader io.Reader
+		if payload != nil {
+			reader = bytes.NewReader(payload)
+		}
+		req, e := http.NewRequestWithContext(ctx, http.MethodPost, s.client.origin+"/v1/kms-unlock/"+action, reader)
 		if e != nil {
 			return e
+		}
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
 		}
 		req.Header.Set("Wick-KMS-Intent", base64.RawURLEncoding.EncodeToString(body))
 		req.Header.Set("Wick-KMS-Credential", base64.RawURLEncoding.EncodeToString(cred))
@@ -143,7 +151,7 @@ func (s *Session) UnlockKMS(ctx context.Context, spec KMSUnlockSpec) (KMSUnlockR
 		KeyEpoch:  spec.KeyEpoch,
 		TTLMS:     (2 * time.Minute).Milliseconds(),
 	}
-	raw, e := s.kmsRequest(ctx, "request", i, "", "")
+	raw, e := s.kmsRequest(ctx, "request", i, "", "", nil)
 	if e != nil {
 		return KMSUnlockResult{}, e
 	}
@@ -177,7 +185,7 @@ func (s *Session) UnlockKMS(ctx context.Context, spec KMSUnlockSpec) (KMSUnlockR
 		return KMSUnlockResult{}, e
 	}
 	for time.Now().UnixMilli() < request.ExpiresAt {
-		raw, e = s.kmsRequest(ctx, "release", intent, base64.RawURLEncoding.EncodeToString(pub), sig)
+		raw, e = s.kmsRequest(ctx, "release", intent, base64.RawURLEncoding.EncodeToString(pub), sig, nil)
 		if e == nil {
 			var v KMSUnlockResult
 			if json.Unmarshal(raw, &v) != nil || v.Status != "released" || v.ID != request.ID || v.Scope != i.Scope || v.KeyID != i.KeyID || v.KeyEpoch != i.KeyEpoch || len(v.ReceiptSignature) != 86 || v.ExpiresAt <= time.Now().UnixMilli() {
