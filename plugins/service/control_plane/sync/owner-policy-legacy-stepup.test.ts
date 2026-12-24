@@ -204,3 +204,20 @@ test("Join passkey denies expired challenge, revoked Access identity and flag-of
  assert.equal(await approval.consume(i,full),false);
  assert.equal(f.counter(),7);
 });
+
+test("Join challenge reports bounded failure reasons and never issues a ticket on denial",async()=>{
+ const f=fixture(),{createJoinPasskeyApproval}=await import('./join-passkey-approval.ts');
+ f.env.JOIN_PASSKEY_REQUIRED='true';f.env.JOIN_GRAPH_ID='a'.repeat(64);
+ const a=createJoinPasskeyApproval(f.store,f.env,f.options),p=f.proof();
+ const i={workspace:'lab',sourceNode:'kilo',dataset:'all',strategy:'logical-merge',graphId:f.env.JOIN_GRAPH_ID,ticketHash:enc(randomBytes(32)),expiresAt:f.options.now()+301000};
+ assert.deepEqual(await a.beginDetailed({...i,graphId:'b'.repeat(64)},'Fresh Wick',p),{error:'join_passkey_intent'});
+ assert.deepEqual(await a.beginDetailed(i,'Fresh Wick',f.proof({email:'intruder@example.test'})),{error:'join_passkey_access'});
+ for(const code of ['join_passkey_busy','join_passkey_not_enrolled']){
+  f.env.LEGACY_GATE_PASSKEY_POLICY={...f.legacy,beginJoin:async()=>({error:code})};
+  assert.deepEqual(await a.beginDetailed(i,'Fresh Wick',p),{error:code});
+ }
+ f.env.LEGACY_GATE_PASSKEY_POLICY={...f.legacy,beginJoin:async()=>({error:'untrusted internal error'})};
+ assert.deepEqual(await a.beginDetailed(i,'Fresh Wick',p),{error:'join_passkey_legacy_unavailable'});
+ f.env.LEGACY_GATE_PASSKEY_POLICY=f.legacy;
+ assert.ok((await a.beginDetailed(i,'Fresh Wick',p))?.options);
+});

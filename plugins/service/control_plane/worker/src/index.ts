@@ -296,7 +296,9 @@ async function beginJoinPairing(store:Store, request:Request, env:WorkerEnv, now
   const intent={workspace:env.WORKSPACE_ID as string,sourceNode:body.sourceNode as string,dataset:'all',strategy:'logical-merge' as const,graphId:env.SYNC_AUTHORITY_GRAPH_ID as string,ticketHash:await digest(ticket),expiresAt}
   let approval:unknown
   try{approval=await env.JOIN_INVITATION_APPROVAL.begin(intent,label,{jwt,origin})}catch{throw new Problem(503,'join_passkey_unavailable')}
-  const a=approval as {nonce?:unknown,options?:unknown}|null
+  const a=approval as {nonce?:unknown,options?:unknown,error?:unknown}|null
+  const diagnostic=['join_passkey_configuration','join_passkey_intent','join_passkey_access','join_passkey_state','join_passkey_busy','join_passkey_not_enrolled','join_passkey_legacy_unavailable','join_passkey_options']
+  if(a&&typeof a.error==='string'&&diagnostic.includes(a.error))throw new Problem(409,a.error)
   assert(a&&isToken(a.nonce)&&a.options,409,'join_passkey_unavailable')
   // A pending ticket is not registered or usable. The private approval binds
   // its hash, exact label, source and expiry before the browser can commit.

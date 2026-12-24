@@ -21,7 +21,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
   resume(kind:unknown,proposal:unknown,proof:unknown){return "resume" in this.stepup?this.stepup.resume(kind,proposal,proof):null;}
   readSignedSetup(workspace:unknown,node:unknown,digest:unknown){return "readSignedSetup" in this.stepup?this.stepup.readSignedSetup(workspace,node,digest):null;}
   consumeMappingApproval(nonce:unknown,pd:unknown,jd:unknown){return "consumeMappingApproval" in this.stepup?this.stepup.consumeMappingApproval(nonce,pd,jd):false;}
-  beginJoin(i:unknown,label:unknown,p:unknown){return this.joinApproval.begin(i,label,p);}
+  beginJoin(i:unknown,label:unknown,p:unknown){return this.joinApproval.beginDetailed(i,label,p);}
   consumeJoin(i:unknown,p:unknown){return this.joinApproval.consume(i,p);}
   consumeJoinSigner(i:unknown,p:unknown){return this.joinApproval.consumeSigner(i,p);}
   consumeBaselineApproval(nonce:unknown,pd:unknown,jd:unknown){return "consumeBaselineApproval" in this.stepup?this.stepup.consumeBaselineApproval(nonce,pd,jd):false;}

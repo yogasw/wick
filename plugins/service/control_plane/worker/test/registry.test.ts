@@ -662,6 +662,12 @@ test('one-token database join durably binds verified recovery key and queues onl
   // an independent pairing token when the assertion is missing.
   f.env.GATE_JOIN_PASSKEY_REQUIRED='true';
   const nonce='N'.repeat(43);let challengeIntent:any;let challengeLabel:unknown;
+  f.env.JOIN_INVITATION_APPROVAL={async begin(){return {error:'join_passkey_not_enrolled'}}};
+  const missing=await f.owner('/v1/pairings/challenge',{label:'new recipient',sourceNode:source.node.id},{'cf-access-jwt-assertion':'fixture-verified-owner'});
+  assert.equal(missing.status,409);assert.deepEqual(await missing.json(),{error:'join_passkey_not_enrolled'});
+  f.env.JOIN_INVITATION_APPROVAL={async begin(){return {error:'private internal detail'}}};
+  const hidden=await f.owner('/v1/pairings/challenge',{label:'new recipient',sourceNode:source.node.id},{'cf-access-jwt-assertion':'fixture-verified-owner'});
+  assert.equal(hidden.status,409);assert.deepEqual(await hidden.json(),{error:'join_passkey_unavailable'});
   f.env.JOIN_INVITATION_APPROVAL={async begin(i,label,proof){challengeIntent=i;challengeLabel=label;assert.deepEqual(proof,{jwt:'fixture-verified-owner',origin:defaultEnv.DASHBOARD_ORIGIN});return {nonce,options:{challenge:'C'.repeat(43)}}}};
   f.options.freshOwner=async()=>null;
   assert.ok((await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})).status>=400);

@@ -60,7 +60,11 @@ export function createLegacyGatePasskeyPolicy(env:LegacyEnv,{now=Date.now,fetchK
     const session=await sha(JSON.stringify([join?"wick:legacy-gate-join-auth:v1":"wick:legacy-gate-policy-auth:v1",env.WORKSPACE_ID,a.actor,a.email,a.proof.origin,intent,nonce,a.jwtDigest]));
     const stub=env.PASSKEY_STORE.get(env.PASSKEY_STORE.idFromName(a.email));
     const response=await stub.fetch(new Request("https://internal.invalid/"+path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({email:a.email,session,data})}));
-    if(!response.ok)throw deny();const value=await response.json();
+    if(!response.ok){
+      if(join&&path==="auth-options"&&response.status===409)throw Error("join_passkey_not_enrolled");
+      if(join&&path==="auth-options"&&response.status===429)throw Error("join_passkey_busy");
+      throw deny();
+    }const value=await response.json();
     return {value,rpId:a.rpId};
   }
   async function begin(intent:unknown,nonce:unknown,proof:unknown){
@@ -70,7 +74,8 @@ export function createLegacyGatePasskeyPolicy(env:LegacyEnv,{now=Date.now,fetchK
     try{const {value}=await call("auth-verify",intent,nonce,proof,legacyAssertion(assertion));return exact(value,["verified"])&&(value as {verified:unknown}).verified===true;}catch{return false;}
   }
   async function beginJoin(intent:unknown,nonce:unknown,proof:unknown){
-    try{const {value,rpId}=await call("auth-options",intent,nonce,proof,{},true);if(!exact(value,["options"]))throw deny();return legacyClientOptions((value as {options:unknown}).options,rpId);}catch{return null;}
+    try{const {value,rpId}=await call("auth-options",intent,nonce,proof,{},true);if(!exact(value,["options"]))throw deny();return legacyClientOptions((value as {options:unknown}).options,rpId);}
+    catch(e){const code=e instanceof Error?e.message:"";return {error:code==="join_passkey_not_enrolled"||code==="join_passkey_busy"?code:"join_passkey_legacy_unavailable"};}
   }
   async function finishJoin(intent:unknown,nonce:unknown,proof:unknown,assertion:unknown){
     try{const {value}=await call("auth-verify",intent,nonce,proof,legacyAssertion(assertion),true);return exact(value,["verified"])&&(value as {verified:unknown}).verified===true;}catch{return false;}
