@@ -9,6 +9,8 @@ import {matchesSource,verifyWorkspaceRestoreSignature} from "../sync/join-r2-res
 import type {JoinRestoreIntent} from "../sync/join-r2-restore-policy.ts";
 import type {JoinSourceEvidence} from "../sync/logical-policy.ts";
 import type {KeyEnvelopeRegistry} from "../sync/key-envelope-entrypoint.ts";
+import {coreBundleInfo,coreReleaseInfo} from "./session-proof.ts";
+import type {CoreReleaseContext} from "./session-proof.ts";
 import {parseEnvelopeScope,validEnvelopeBytes,KEY_ENVELOPE_LIMIT,KEY_ENVELOPE_MIN,WORKSPACE_RECOVERY_RECIPIENT} from "../sync/key-envelope-registry.ts";
 import type {EnvelopeScope} from "../sync/key-envelope-registry.ts";
 const deny=()=>Error("workspace_recovery_release_denied");
@@ -57,6 +59,29 @@ export async function rewrapWorkspaceCiphertext(scope:EnvelopeScope,raw:Uint8Arr
   const enc=new Uint8Array(sealed.enc),ct=new Uint8Array(sealed.ct),out=new Uint8Array(enc.length+ct.length);out.set(enc);out.set(ct,enc.length);
   return pack(out,metadata);
  }finally{plain?.fill(0);exactSeed.fill(0);}
+}
+// Separate core/exchange payload, never the SQLite/Tink backup keyset.
+// Existing X-Wing HPKE suite; authenticated scope + key ID/epoch + exact
+// request/session fingerprint. The 64-byte native payload contains the
+// scoped master and PQ deployment key; never emit either as plaintext.
+// Shared proof/context codec lives in the existing session-proof module.
+export async function rewrapCoreUnlockBundle(s:CoreReleaseContext,cipher:Uint8Array,seed:Uint8Array,pin:Uint8Array,sessionPublic:Uint8Array){
+  if(cipher.length!==kem.encSize+64+16||seed.length!==32||pin.length!==1216||sessionPublic.length!==1216||
+    (s.scope!=="core"&&s.scope!=="secure_exchange")||
+    hex(await crypto.subtle.digest("SHA-256",Uint8Array.from(cipher)))!==s.bundle||
+    hex(await crypto.subtle.digest("SHA-256",Uint8Array.from(pin)))!==s.keyId||
+    hex(await crypto.subtle.digest("SHA-256",Uint8Array.from(sessionPublic)))!==s.session)throw deny();
+  const exactSeed=Uint8Array.from(seed);let plain:Uint8Array|undefined;
+  try{
+    const pair=await kem.generateKeyPairDerand(exactSeed),derived=new Uint8Array(await kem.serializePublicKey(pair.publicKey));
+    if(!derived.every((b,i)=>b===pin[i]))throw deny();
+    const recipient=await kem.deserializePublicKey(sessionPublic);
+    plain=new Uint8Array(await suite.open({recipientKey:pair.privateKey,info:coreBundleInfo(s),enc:cipher.slice(0,kem.encSize)},cipher.slice(kem.encSize)));
+    if(plain.length!==64)throw deny();
+    const sealed=await suite.seal({recipientPublicKey:recipient,info:coreReleaseInfo(s)},plain);
+    const enc=new Uint8Array(sealed.enc),ct=new Uint8Array(sealed.ct),out=new Uint8Array(enc.length+ct.length);out.set(enc);out.set(ct,enc.length);
+    return out;
+  }finally{plain?.fill(0);exactSeed.fill(0);}
 }
 interface Env{
  WORKSPACE_ID:string; JOIN_GRAPH_ID?:string; JOIN_SIGNING_JWK?:string;

@@ -92,3 +92,14 @@ export async function consumeWithSessionProof<T>(state: ConsumeState<T>, actor: 
   const approval = await state.consume(identity, binding);
   return { approval, hpkeRecipient };
 }
+
+export type CoreBundleContext={workspace:string;node:string;scope:"core"|"secure_exchange";keyId:string;keyEpoch:number};
+export type CoreReleaseContext=CoreBundleContext&{id:string;bundle:string;recipient:string;session:string};
+export const coreBundleInfo=(s:CoreBundleContext)=>new TextEncoder().encode(JSON.stringify(["wick/kms/workspace-bundle/v1",s.workspace,s.node,s.scope,s.keyId,s.keyEpoch]));
+export const coreReleaseInfo=(s:CoreReleaseContext)=>new TextEncoder().encode(JSON.stringify(["wick/kms/workspace-release/v1",s.workspace,s.node,s.scope,s.keyId,s.keyEpoch,s.id,s.bundle,s.recipient,s.session]));
+
+// Independent Security signer attests the exact ciphertext handed to the
+// ephemeral boot session. HPKE base encryption alone does not authenticate
+// the sender; the core verifies this receipt against its pinned signer.
+export type CoreReleaseReceipt=CoreReleaseContext&{cipherSHA256:string;expiresAt:number};
+export const coreReleaseReceiptInput=(s:CoreReleaseReceipt)=>new TextEncoder().encode(JSON.stringify(["wick/kms/release-receipt/v1",s.workspace,s.node,s.scope,s.keyId,s.keyEpoch,s.id,s.bundle,s.recipient,s.session,s.cipherSHA256,s.expiresAt]));

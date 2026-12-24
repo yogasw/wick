@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/SherClockHolmes/webpush-go"
 	"github.com/yogasw/wick/internal/entity"
+	"github.com/yogasw/wick/internal/pqwrap"
 	"gorm.io/gorm"
 )
 
@@ -50,7 +52,20 @@ func (s *PushService) PublicKey() string {
 }
 
 func (s *PushService) UserPushID(userID string) string {
-	mac := hmac.New(sha256.New, []byte(s.cfg.EncryptionKey()))
+	var hmacKey []byte
+	if pqwrap.RemoteRequired() {
+		master, _, err := pqwrap.CoreRemoteMaterial()
+		if err != nil {
+			return ""
+		}
+		hmacKey = make([]byte, hex.EncodedLen(len(master)))
+		hex.Encode(hmacKey, master)
+		clear(master)
+		defer clear(hmacKey)
+	} else {
+		hmacKey = []byte(s.cfg.EncryptionKey())
+	}
+	mac := hmac.New(sha256.New, hmacKey)
 	_, _ = mac.Write([]byte(userID))
 	return "pn_" + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }

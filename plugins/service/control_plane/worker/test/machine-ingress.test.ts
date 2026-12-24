@@ -288,3 +288,20 @@ test('owner delta requests are opt-in, exact, proof-bound, idempotent and consum
   assert.deepEqual((await history.json()).events.filter(x => x.operation.startsWith('sync.')).map(x => x.operation),
     ['sync.published', 'sync.requested'])
 })
+
+test("KMS unlock machine route is exact default-off and owner origin denied; response contains only encrypted scope",async()=>{
+ const {env}=fixture(),calls=[];
+ const scoped={...env,GATE_KMS_CORE_RELEASE_ENABLED:"true",ENROLLED_SYNC_CHUNK_IDENTITY:"true",KMS_NODE_APPROVAL:{
+  requestRoutine(i,c){calls.push([i,c]);return {result:{id:"fixture",status:"pending",expiresAt:Date.now()+1000,signer:{raw:"not forwarded"}}}},
+  releaseRoutine(i,c,p,s){calls.push([i,c,p,s]);return {result:{status:"released",id:i.id,scope:i.scope,keyId:i.keyId,keyEpoch:i.keyEpoch,ciphertext:"A".repeat(1600),receiptSignature:"B".repeat(86),expiresAt:Date.now()+1000,extra:"not forwarded"}}}
+ }};
+ const req=(action,over={})=>new Request(machine+"/v1/kms-unlock/"+action,{method:"POST",headers:{"cf-connecting-ip":defaultIP,"Wick-KMS-Intent":encode(new TextEncoder().encode(JSON.stringify({workspace,actor_node:"node-a",action:action==="request"?"request_routine_unlock":"consume_routine_unlock",id:"fixture",scope:"core",keyId:"a".repeat(64),keyEpoch:1}))),"Wick-KMS-Credential":encode(new TextEncoder().encode(JSON.stringify({nodeId:"node-a"}))),...(action==="release"?{"Wick-KMS-Session-Public":"A".repeat(1622),"Wick-KMS-Session-Signature":"B".repeat(86)}:{}),...over}});
+ assert.equal((await machineFetch(req("request"),env)).status,404);
+ assert.equal((await machineFetch(req("request"),{...scoped,ENROLLED_SYNC_CHUNK_IDENTITY:"false"})).status,503);
+ assert.equal((await machineFetch(req("request",{origin:owner}),scoped)).status,403);
+ const gate=withMachineIngress({fetch:()=>new Response("owner", {status:200})});
+ assert.equal((await gate.fetch(new Request(owner+"/v1/kms-unlock/request",{method:"POST"}),scoped,{})).status,404);
+ assert.equal(calls.length,0);
+ const r=await machineFetch(req("request"),scoped);assert.equal(r.status,200);const v=await r.json();assert.deepEqual(Object.keys(v),["id","status","expiresAt"]);
+ const released=await machineFetch(req("release"),scoped);assert.equal(released.status,200);const b=await released.json();assert.ok(b.ciphertext);assert.ok(b.receiptSignature);assert.equal(Object.hasOwn(b,"extra"),false);assert.equal(calls.length,2);
+});

@@ -17,6 +17,7 @@ import (
 	"github.com/yogasw/wick/internal/pkg/config"
 	"github.com/yogasw/wick/internal/pkg/lan"
 	"github.com/yogasw/wick/internal/pkg/postgres"
+	"github.com/yogasw/wick/internal/pqwrap"
 	"github.com/yogasw/wick/internal/userconfig"
 	"github.com/yogasw/wick/pkg/entity"
 )
@@ -28,6 +29,11 @@ import (
 // overlap; postgres is naturally concurrent.
 func withConfigsService(fn func(ctx context.Context, svc *configs.Service) error) error {
 	userconfig.ResolveDBPath(BuildAppName, "")
+	if pqwrap.RemoteRequired() {
+		if _, err := pqwrap.Load(); err != nil {
+			return err
+		}
+	}
 	db := postgres.NewGORM(config.Load().Database)
 	defer func() {
 		if sqlDB, err := db.DB(); err == nil {

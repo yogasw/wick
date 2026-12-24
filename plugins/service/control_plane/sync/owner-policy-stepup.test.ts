@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {generateKeyPairSync,sign,createHash} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 import {createOwnerPolicyStepUp,consumeUnlockPolicyApproval} from "./owner-policy-stepup.ts";
-import {unlockPolicyDigest} from "../kms/approvals.ts";
+import {manualUnlockDigest,unlockPolicyDigest} from "../kms/approvals.ts";
 import {ownerPolicyStepUpHTTP} from "../worker/src/owner-policy-stepup-http.ts";
 const origin="https://gate.example.test",team="https://team.cloudflareaccess.com",owner="owner-fixture",workspace="lab";
 const encode=(b:Buffer|string)=>Buffer.from(b).toString("base64url");
@@ -121,4 +121,42 @@ test("KMS policy mutation is separately gated and exact owner passkey step-up",a
  assert.deepEqual(await f.service().finish("kms-unlock",p,proof,f.assertion(options.challenge,1)),{revision:1});
  assert.equal(await f.service().finish("kms-unlock",p,proof,f.assertion(options.challenge,1)),null);
  assert.equal(called,1);f.close();
+});
+
+test("Manual KMS release consumes only the exact owner passkey witness", async () => {
+  const f = fixture();
+  const proof = f.proof();
+  const proposal = {
+    workspace, node: "paired", id: "request-1", generation: 3, scope: "core",
+    bundle: "b".repeat(64), recipient: "a".repeat(64), session: "d".repeat(64),
+    keyId: "c".repeat(64), keyEpoch: 2, decision: "approved",
+  };
+  let calls = 0;
+  try {
+    f.env.KMS_MANUAL_DECISION = {
+      async mutate(exact, subject, nonce) {
+        calls++;
+        assert.equal(subject, owner);
+        assert.deepEqual(exact, proposal);
+        const digest = await manualUnlockDigest(exact, workspace);
+        assert.equal(consumeUnlockPolicyApproval(f.store, nonce,
+          await manualUnlockDigest({...exact, recipient: "e".repeat(64)}, workspace), owner, f.clock()), false);
+        assert.equal(consumeUnlockPolicyApproval(f.store, nonce, digest, owner, f.clock()), true);
+        assert.equal(consumeUnlockPolicyApproval(f.store, nonce, digest, owner, f.clock()), false);
+        return {approved: true};
+      },
+    };
+    assert.equal(await f.service().begin("kms-manual", proposal, proof), null);
+    f.env.KMS_UNLOCK_POLICY_ENABLED = "true";
+    const options = await f.service().begin("kms-manual", proposal, proof);
+    assert.ok(options);
+    const assertion = f.assertion(options.challenge, 1);
+    assert.equal(await f.service().finish("kms-manual",
+      {...proposal, session: "e".repeat(64)}, proof, assertion), null);
+    assert.deepEqual(await f.service().finish("kms-manual", proposal, proof, assertion), {approved: true});
+    assert.equal(await f.service().finish("kms-manual", proposal, proof, assertion), null);
+    assert.equal(calls, 1);
+  } finally {
+    f.close();
+  }
 });

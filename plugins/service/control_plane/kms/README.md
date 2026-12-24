@@ -6,8 +6,7 @@ bundle hash, node recipient fingerprint and ephemeral session fingerprint
 must be presented unchanged when the owner decides and the node consumes.
 Grant consumption is transactional, rejects replay and checks node generation
 so revocation still applies after enrollment with the same fingerprint.
-Fingerprints are lowercase hex SHA-256 at this boundary. Serialization and
-operational key exchange are deliberately not part of this contract.
+Fingerprints are lowercase hex SHA-256 at this boundary. The scope and approval rules below remain authoritative for encrypted release.
 
 Only `GET /v1/capabilities` is implemented as HTTP. KMS state can be reached
 only through the named `OwnerApprovalRPC`, `NodeApprovalRPC`, and
@@ -46,7 +45,7 @@ changing it. It distinguishes the Core and shared Secure Exchange bundle
 contexts; local protection continues to use the existing pqwrap bytes and
 AAD. The Go remote adapter currently reads versioned metadata via HTTPS with
 redirects disabled. It refuses unlock even when the server claims support.
-No production boot, plugin auth or migration path is changed.
+The optional Linux bootstrap described below is separate from the legacy metadata adapter; production initialization and migration remain disabled.
 
 From the repo root:
 
@@ -253,6 +252,48 @@ Do not claim a device is using RKMS solely because a backup was rewrapped.
 The existing KMS ApprovalState now supports independently passkey-approved
 manual/auto policy metadata and fresh independently verified routine node
 requests, bound to actual workspace key ID/epoch, bundle, generation,
-revision and expiry. No live consume route has been added. Core bootstrap,
-remote unlock and the real policy-aware atomic consumption authority remain
-required before an auto-approved policy can open a running core.
+revision and expiry. The optional private release implementation and Linux
+bootstrap are tested with synthetic material. They remain disabled in the
+production graph pending owner-approved enrollment of the real encrypted
+bundles, migration rehearsal, and rollback.
+
+### Linux RKMS bootstrap (disabled by default)
+
+The existing native Control Plane identity requests a short-lived unlock
+using proof-v1 and an ephemeral X-Wing public key generated inside the
+starting core. The independent private Security worker verifies the enrolled
+P-256 device, current owner manual approval or explicit bounded trusted-device
+policy, exact bundle digest, scope, workspace key ID/epoch and revocation
+state. A one-use decision is consumed atomically. The existing workspace
+custodian rewraps the exact 64-byte opaque core or Secure Exchange bundle to
+the ephemeral recipient, signs its receipt, and returns ciphertext only.
+No new Worker or public key-management route is required.
+
+The private machine route is disabled unless all existing proof ingress
+requirements, `ENROLLED_SYNC_CHUNK_IDENTITY=true`,
+`GATE_KMS_CORE_RELEASE_ENABLED=true`, the private `KMS_NODE_APPROVAL`
+binding, `KMS_UNLOCK_POLICY_ENABLED=true` and `KMS_CORE_RELEASE_ENABLED=true`
+are configured and verified. The private Security Worker must hold the
+independently pinned workspace public key, key epoch, secret seed, and
+existing receipt signing key. Neither Gate nor R2 stores plaintext core keys.
+
+Core opt-in is `WICK_KMS_MODE=workspace-rkms` with
+`WICK_KMS_BOOTSTRAP_FILE` pointing to a Linux owner-only JSON file.
+The file has format `wick-workspace-rkms-bootstrap-v1`, the expected
+workspace and node, recipient fingerprint, key ID and epoch, trusted
+receipt signer public DER, absolute Control Plane executable path and
+SHA-256, existing node state and credential paths, and exact encrypted
+bundle digests per `core` and optionally `secure_exchange` scope.
+A separate Secure Exchange child additionally requires its executable
+SHA-256. These pins are owner-provisioned, not downloaded from a mutable
+unverified response. The core verifies the signature, exact ciphertext
+and runtime scope before decrypting in memory; it denies fallback to
+local persisted material or generation of a replacement key.
+
+Do not turn on this mode against a live database yet. Registering the
+existing real core/Exchange encrypted bundles through an exact owner
+passkey-approved migration, validating the original data on an isolated
+copy, and proving recoverable rollback are still required. Keep the
+existing local material and production flags unchanged until that
+procedure is complete. The synthetic tests must not be interpreted as
+evidence that any production key has been migrated or any devices match.

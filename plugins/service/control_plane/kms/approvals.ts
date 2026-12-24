@@ -1,4 +1,6 @@
-// Authorization state only. This module does not hold or unwrap key material.
+// Authorization state and bounded opaque encrypted bundles only; no raw key material.
+import {managementFingerprintToKMS} from "./session-proof.ts";
+import type {ExchangeBinding,PublicP256JWK} from "./session-proof.ts";
 const RESOURCE_ID = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 const MAX_TTL = 2 * 60_000;
@@ -41,6 +43,7 @@ export interface NodeRecord {
   // Optional exact workspace key identity pin from the owner's enrollment.
   // Legacy registrations remain manual-only.
   keyPins?: Partial<Record<Scope, UnlockKeyPin>>;
+  encryptedBundles?:Partial<Record<UnlockScope,string>>;
   unlockPolicies?: Partial<Record<UnlockScope, UnlockPolicyRecord>>;
   window: WindowEntry[];
 }
@@ -70,6 +73,9 @@ export interface RequestRecord {
   // An auto-approved record remains fenced by the exact owner grant through
   // consume; switching to manual or renewing invalidates stale approvals.
   autoApproval?: AutoApproval;
+  routineKeyPin?:UnlockKeyPin;
+  signer?:{fingerprint:string;jwk:PublicP256JWK};
+  manualApproval?:{owner:string;keyId:string;keyEpoch:number};
   consumedAt?: number;
 }
 
@@ -141,6 +147,28 @@ export async function unlockPolicyDigest(raw:unknown,workspace:string):Promise<s
   const proposal=canonicalUnlockPolicy(raw,workspace);
   const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(["wick:kms-unlock-policy:v1",proposal]))));
   return Array.from(digest,v=>v.toString(16).padStart(2,"0")).join("");
+}
+export interface ManualUnlockDecision extends Binding,UnlockKeyPin {workspace:string;node:string;id:string;generation:number;scope:UnlockScope;decision:"approved"|"denied"}
+export function canonicalManualUnlock(raw:unknown,workspace:string):ManualUnlockDecision{
+  assert(exact(raw,["workspace","node","id","generation","scope","bundle","recipient","session","keyId","keyEpoch","decision"])&&raw.workspace===workspace&&isUnlockScope(raw.scope)&&(raw.decision==="approved"||raw.decision==="denied"),"invalid_unlock_decision");
+  return {workspace:id(workspace),node:id(raw.node),id:id(raw.id),generation:positive(raw.generation,"invalid_generation"),scope:raw.scope,bundle:digest(raw.bundle),recipient:digest(raw.recipient),session:digest(raw.session),keyId:digest(raw.keyId),keyEpoch:positive(raw.keyEpoch,"invalid_key_epoch"),decision:raw.decision};
+}
+export async function manualUnlockDigest(raw:unknown,workspace:string):Promise<string>{
+  return shaHex(new TextEncoder().encode(JSON.stringify(["wick:kms-manual-decision:v1",canonicalManualUnlock(raw,workspace)])));
+}
+const shaHex=async(data:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",Uint8Array.from(data))),x=>x.toString(16).padStart(2,"0")).join("");
+function decodeBundle(raw:unknown):Uint8Array{
+  assert(typeof raw==="string"&&raw.length>=1515&&raw.length<=5462&&/^[A-Za-z0-9_-]+$/.test(raw),"invalid_encrypted_bundle");
+  const b=Uint8Array.from(atob(raw.replace(/-/g,"+").replace(/_/g,"/")+"=".repeat((4-raw.length%4)%4)),x=>x.charCodeAt(0));
+  assert(b.length===1200&&btoa(String.fromCharCode(...b)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")===raw,"invalid_encrypted_bundle");
+  return b;
+}
+async function enrolledSigner(raw:unknown,recipient:string):Promise<{fingerprint:string;jwk:PublicP256JWK}>{
+ assert(exact(raw,["fingerprint","jwk"])&&managementFingerprintToKMS(raw.fingerprint)===recipient&&exact(raw.jwk,["kty","crv","x","y"]),"invalid_signer");
+ const {kty,crv,x,y}=raw.jwk;
+ assert(kty==="EC"&&crv==="P-256"&&typeof x==="string"&&typeof y==="string"&&/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(x)&&/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(y),"invalid_signer");
+ assert(await shaHex(new TextEncoder().encode(JSON.stringify({crv,kty,x,y})))===recipient,"invalid_signer");
+ return {fingerprint:raw.fingerprint as string,jwk:{kty,crv,x,y}};
 }
 export interface RoutineUnlockIntent extends Binding, UnlockKeyPin {
   action:"request_routine_unlock"; workspace:string; actor_node:string; scope:UnlockScope; ttlMs:number;
@@ -220,6 +248,14 @@ export class Approvals {
       assert(pinned.every(([scope])=>isUnlockScope(scope)&&Object.hasOwn(bundles,scope)),"invalid_unlock_key");
       for(const [scope,value] of pinned)keyPins[scope as UnlockScope]=pin(value);
     }
+    const encryptedBundles:Partial<Record<UnlockScope,string>>={};
+    if(input.encryptedBundles!==undefined){
+      assert(input.encryptedBundles&&typeof input.encryptedBundles==="object"&&!Array.isArray(input.encryptedBundles),"invalid_encrypted_bundle");
+      for(const [scope,raw] of Object.entries(input.encryptedBundles)){
+        assert(isUnlockScope(scope)&&!!keyPins[scope]&&!!bundles[scope]&&await shaHex(decodeBundle(raw))===bundles[scope],"invalid_encrypted_bundle");
+        encryptedBundles[scope]=raw as string;
+      }
+    }
     return this.store.transaction(async (tx) => {
       const key = `node:${node}`;
       const previous = await tx.get<NodeRecord>(key);
@@ -227,7 +263,7 @@ export class Approvals {
       assert(!previous || previous.revoked, "node_already_registered");
       const record: NodeRecord = {
         recipient, generation: (previous?.generation ?? 0) + 1,
-        revoked: false, bundles, ...(Object.keys(keyPins).length?{keyPins}:{}), window: previous?.window ?? [],
+        revoked: false, bundles, ...(Object.keys(keyPins).length?{keyPins}:{}), ...(Object.keys(encryptedBundles).length?{encryptedBundles}:{}), window: previous?.window ?? [],
       };
       await tx.put(key, record);
       return { node, generation: record.generation };
@@ -283,12 +319,13 @@ export class Approvals {
   }
   // The DO's dedicated entrypoint authenticates a fresh exact enrolled proof
   // before calling this. Normal requests cannot use a caller-provided flag.
-  async requestRoutine(actor:Actor,raw:unknown):Promise<RequestRecord> {
+  async requestRoutine(actor:Actor,raw:unknown,signerRaw?:unknown):Promise<RequestRecord> {
     const routine=canonicalRoutineUnlockIntent(raw,this.workspace);
     assert(routine.actor_node===actor.subject&&routine.recipient===actor.recipient,"binding_mismatch");
-    return this.createRequest(actor,{...routine},routine);
+    const signer=signerRaw===undefined?undefined:await enrolledSigner(signerRaw,routine.recipient);
+    return this.createRequest(actor,{...routine},routine,signer);
   }
-  private async createRequest(actor: Actor,input:ApprovalInput,routine?:RoutineUnlockIntent):Promise<RequestRecord>{
+  private async createRequest(actor: Actor,input:ApprovalInput,routine?:RoutineUnlockIntent,signer?:RequestRecord["signer"]):Promise<RequestRecord>{
     this.require(actor, "node");
     const proposed = binding(input);
     assert(proposed.recipient === actor.recipient, "binding_mismatch");
@@ -313,6 +350,7 @@ export class Approvals {
       if(routine){
         const keyPin=node.keyPins?.[routine.scope];
         assert(keyPin?.keyId===routine.keyId&&keyPin.keyEpoch===routine.keyEpoch,"key_not_registered");
+        record.routineKeyPin={keyId:routine.keyId,keyEpoch:routine.keyEpoch};if(signer)record.signer=signer;
         const policy=node.unlockPolicies?.[routine.scope];
         if(policy?.mode==="auto"&&policy.generation===node.generation&&policy.recipient===proposed.recipient&&
           policy.bundle===proposed.bundle&&policy.keyId===routine.keyId&&policy.keyEpoch===routine.keyEpoch&&
@@ -367,6 +405,67 @@ export class Approvals {
     });
   }
 
+  // Only the private step-up DO invokes this after its one-use exact owner
+  // passkey witness is consumed. Generic legacy decide is not a release grant.
+  async decideManual(actor:Actor,raw:unknown):Promise<{approved:boolean}>{
+    this.require(actor,"owner");const p=canonicalManualUnlock(raw,this.workspace);
+    return this.store.transaction(async tx=>{
+      const record=pending(await tx.get<RequestRecord>(`request:${p.id}`),this.now());
+      const node=await tx.get<NodeRecord>(`node:${p.node}`);
+      assert(record.status==="pending"&&record.node===p.node&&record.generation===p.generation&&sameBinding(record.binding,p)&&record.signer&&record.routineKeyPin?.keyId===p.keyId&&record.routineKeyPin.keyEpoch===p.keyEpoch,"binding_mismatch");
+      assert(node&&!node.revoked&&node.generation===p.generation&&node.bundles?.[p.scope]===p.bundle&&node.keyPins?.[p.scope]?.keyId===p.keyId&&node.keyPins[p.scope]?.keyEpoch===p.keyEpoch,"node_inactive");
+      record.status=p.decision;record.decidedAt=this.now();
+      if(p.decision==="approved")record.manualApproval={owner:actor.subject,keyId:p.keyId,keyEpoch:p.keyEpoch};
+      await tx.put(`request:${p.id}`,record);return {approved:p.decision==="approved"};
+    });
+  }
+  private authorizedRelease(record:RequestRecord,node:NodeRecord,now:number,consumed=false){
+    const binding=record.binding,scope=binding.scope;
+    assert(isUnlockScope(scope)&&record.status===(consumed?"consumed":"approved")&&record.signer&&record.routineKeyPin&&node.generation===record.generation,"proof_authority_denied");
+    const p=node.keyPins?.[scope],cipher=node.encryptedBundles?.[scope];
+    assert(p?.keyId===record.routineKeyPin.keyId&&p.keyEpoch===record.routineKeyPin.keyEpoch&&node.bundles?.[scope]===binding.bundle&&typeof cipher==="string","proof_authority_denied");
+    let kind:"trusted-device-policy"|"manual-passkey",owner:string,revision:number;
+    if(record.autoApproval){
+      const a=record.autoApproval,policy=node.unlockPolicies?.[scope];
+      assert(policy?.mode==="auto"&&policy.revision===a.policyRevision&&policy.generation===node.generation&&policy.recipient===binding.recipient&&policy.bundle===binding.bundle&&policy.keyId===a.keyId&&policy.keyEpoch===a.keyEpoch&&p.keyId===policy.keyId&&p.keyEpoch===policy.keyEpoch&&policy.expiresAt!==null&&policy.expiresAt>now&&policy.sessions.includes(binding.session),"unlock_policy_inactive");
+      kind="trusted-device-policy";owner=policy.approvedBy;revision=policy.revision;
+    }else{
+      assert(record.manualApproval&&record.manualApproval.keyId===p.keyId&&record.manualApproval.keyEpoch===p.keyEpoch,"manual_owner_witness_required");
+      kind="manual-passkey";owner=record.manualApproval.owner;revision=0;
+    }
+    // The authoritative witness contains only immutable metadata. All state
+    // fields, registered epoch and owner grant are recomputed in consume.
+    const witness=JSON.stringify([record.id,record.node,record.generation,record.createdAt,record.decidedAt,record.expiresAt,binding.scope,binding.bundle,binding.recipient,binding.session,p.keyId,p.keyEpoch,kind,owner,revision]);
+    return {kind,witness,p,cipher};
+  }
+  async inspectRelease(actor:Actor,exchange:ExchangeBinding){
+    this.require(actor,"node");
+    return this.store.transaction(async tx=>{
+      const record=pending(await tx.get<RequestRecord>(`request:${id(exchange.id)}`),this.now()),node=nodeAuth(await tx.get<NodeRecord>(`node:${actor.subject}`),actor);
+      assert(record.node===actor.subject&&sameBinding(record.binding,exchange),"binding_mismatch");
+      const a=this.authorizedRelease(record,node,this.now());
+      return {nodeActive:true,ownerSessionActive:false,ownerMFA:true,authorizationKind:a.kind,authorizationActive:true,status:record.status,epoch:node.generation,witness:a.witness,workspace:this.workspace,node:actor.subject,enrolledJWK:record.signer!.jwk,fingerprint:record.signer!.fingerprint,keyId:a.p.keyId,keyEpoch:a.p.keyEpoch,exchange:{id:record.id,...record.binding}};
+    });
+  }
+  async consumeRelease(actor:Actor,exchange:ExchangeBinding,epoch:number,witness:string){
+    this.require(actor,"node");
+    return this.store.transaction(async tx=>{
+      const key=`request:${id(exchange.id)}`,record=pending(await tx.get<RequestRecord>(key),this.now()),node=nodeAuth(await tx.get<NodeRecord>(`node:${actor.subject}`),actor);
+      assert(record.node===actor.subject&&node.generation===epoch&&sameBinding(record.binding,exchange),"binding_mismatch");
+      const a=this.authorizedRelease(record,node,this.now());assert(a.witness===witness,"stale_release_witness");
+      // Exact ciphertext hash is already pinned at owner registration.
+      record.status="consumed";record.consumedAt=this.now();await tx.put(key,record);
+      return {id:record.id,status:record.status,keyId:a.p.keyId,keyEpoch:a.p.keyEpoch,ciphertext:a.cipher};
+    });
+  }
+  async releaseStillCurrent(actor:Actor,exchange:ExchangeBinding,epoch:number,witness:string){
+    this.require(actor,"node");
+    return this.store.transaction(async tx=>{
+      const record=pending(await tx.get<RequestRecord>(`request:${id(exchange.id)}`),this.now()),node=nodeAuth(await tx.get<NodeRecord>(`node:${actor.subject}`),actor);
+      assert(record.node===actor.subject&&node.generation===epoch&&sameBinding(record.binding,exchange),"binding_mismatch");
+      return this.authorizedRelease(record,node,this.now(),true).witness===witness;
+    });
+  }
   async consume(actor: Actor, input: ApprovalInput): Promise<RequestRecord> {
     this.require(actor, "node");
     const requestID = id(input.id);

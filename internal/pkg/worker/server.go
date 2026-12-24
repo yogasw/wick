@@ -20,6 +20,7 @@ import (
 	"github.com/yogasw/wick/internal/pkg/config"
 	"github.com/yogasw/wick/internal/pkg/postgres"
 	pluginreplace "github.com/yogasw/wick/internal/plugins/replace"
+	"github.com/yogasw/wick/internal/pqwrap"
 	"github.com/yogasw/wick/internal/tools"
 	"github.com/yogasw/wick/pkg/job"
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
@@ -30,6 +31,11 @@ import (
 
 func NewServer() *Server {
 	cfg := config.Load()
+	if pqwrap.RemoteRequired() {
+		if _, err := pqwrap.Load(); err != nil {
+			log.Fatal().Err(err).Msg("workspace RKMS boot locked")
+		}
+	}
 	db := postgres.NewGORM(cfg.Database)
 	postgres.Migrate(db)
 

@@ -25,6 +25,11 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
         const workspace=env.WORKSPACE_ID!,stub=env.APPROVAL_STATE!.get(env.APPROVAL_STATE!.idFromName(workspace));
         const out=await stub.setUnlockPolicy({role:"owner",workspace,subject:owner},proposal,nonce);
         return "result" in out?out.result:null;
+      }}:undefined,KMS_MANUAL_DECISION:env.KMS_UNLOCK_POLICY_ENABLED==="true"&&env.WORKSPACE_ID&&ctx.id.name===env.WORKSPACE_ID&&env.APPROVAL_STATE?
+      {mutate:async(proposal:unknown,owner:string,nonce:string)=>{
+        const workspace=env.WORKSPACE_ID!,stub=env.APPROVAL_STATE!.get(env.APPROVAL_STATE!.idFromName(workspace));
+        const out=await stub.decideManual({role:"owner",workspace,subject:owner},proposal,nonce);
+        return "result" in out?out.result:null;
       }}:undefined};
     this.stepup=env.OWNER_POLICY_PASSKEY_MODE==="legacy-gate"?createLegacyOwnerPolicyStepUp(new SQLiteStore(ctx.storage),policyEnv):createOwnerPolicyStepUp(new SQLiteStore(ctx.storage),policyEnv);
   }

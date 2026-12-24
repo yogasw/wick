@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
 import {unlockPolicyDigest} from "./approvals.ts";
-import { workerModule } from "../tools/worker-module.ts";
+import { build } from "esbuild";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const compatibilityDate = "2026-12-17";
@@ -20,7 +20,7 @@ function worker(name, content, env, modules = {}) {
     : undefined;
   return {
     config: {
-      name, compatibilityDate, env, exports,
+      name, compatibilityDate, compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms"], env, exports,
       manifest: {
         mainModule: "worker.mjs", modulesRoot: root,
         modules: { "worker.mjs": { type: "esm", contents: content }, ...modules },
@@ -29,9 +29,16 @@ function worker(name, content, env, modules = {}) {
   };
 }
 
-function read(name) {
-  return workerModule(new URL(name.replace(/\.mjs$/u, ".ts"), import.meta.url));
-}
+// Use the same package-pinned HPKE implementation as the integrated
+// private Workerd fixture, rather than maintaining a parallel import graph.
+const bundledWorker = (await build({
+  entryPoints: [fileURLToPath(new URL("worker.ts", import.meta.url))],
+  bundle: true,
+  platform: "browser",
+  external: ["cloudflare:workers", "node:crypto", "crypto"],
+  format: "esm",
+  write: false,
+})).outputFiles[0].text;
 
 // Synthetic trusted proof provider. The real enrolled P-256 sequence
 // verifier is tested in worker/test/registry.test.ts; this isolates the KMS
@@ -53,7 +60,8 @@ const identityFixture = `
 // requires one exact, one-use nonce; step-up tests verify real passkey and
 // witness generation independently.
 const witnessFixture=`
-  export class OwnerWitnessFixture extends DurableObject {
+  import {DurableObject as WitnessDO} from "cloudflare:workers";
+  export class OwnerWitnessFixture extends WitnessDO {
     seed(nonce,pd,owner){return this.ctx.storage.put("fixture",{nonce,pd,owner});}
     consumeUnlockPolicyApproval(nonce,pd,owner){
       return this.ctx.storage.transaction(async tx=>{
@@ -66,13 +74,13 @@ const witnessFixture=`
 `;
 const mf = new Miniflare({
   workers: [
-    worker("kms", read("worker.mjs")+witnessFixture, {
+    worker("kms", bundledWorker+witnessFixture, {
       APPROVAL_STATE: { type: "durable-object", worker: "kms", exportName: "ApprovalState" },
       WORKSPACE_ID:{type:"text",value:"lab"},ACCESS_OWNER_SUB:{type:"text",value:"owner"},
       OWNER_POLICY_STEPUP_STATE:{type:"durable-object",worker:"kms",exportName:"OwnerWitnessFixture"},
       KMS_UNLOCK_POLICY_ENABLED:{type:"text",value:"true"},
       SYNC_NODE_IDENTITY:{type:"worker",worker:"identity",exportName:"Identity"},
-    }, { "approvals.mjs": { type: "esm", contents: read("approvals.mjs") } }),
+    }),
     worker("identity",identityFixture,{}),
     worker("owner", gateway, {
       KMS: { type: "worker", worker: "kms", exportName: "OwnerApprovalRPC" },

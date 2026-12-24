@@ -155,6 +155,8 @@ export interface WorkerEnv {
   DATABASE_JOIN_CHALLENGE?: JoinChallengeRPC
   GATE_JOIN_R2_RESTORE_ENABLED?:string
   GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED?:string
+  GATE_KMS_CORE_RELEASE_ENABLED?:string
+  KMS_NODE_APPROVAL?:{requestRoutine(intent:unknown,credential:unknown):Promise<unknown>;releaseRoutine(intent:unknown,credential:unknown,sessionPublic:string,sessionSignature:string):Promise<unknown>}
   JOIN_R2_ENVELOPE?:JoinR2EnvelopeRPC
   JOIN_R2_CHUNK_READER?:JoinR2ChunkRPC
   JOIN_R2_RESTORE_OWNER?:{approve(intent:JoinRestoreIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof):Promise<unknown>;status?(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<{state:string;recoveryIdentity?:JoinRecoveryIdentity;preview?:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}}>}

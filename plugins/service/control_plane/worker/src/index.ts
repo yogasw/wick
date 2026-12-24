@@ -951,10 +951,12 @@ async function syncIdentity(request: Request, env: WorkerEnv, store: Store, acti
     const token = (request.headers.get("authorization") ?? "").slice(7)
     assert(isToken(token) && request.headers.get("authorization") === "Bearer " + token, 401, "invalid_node")
     const hash = await digest(token)
+    let kmsSigner=false;
     if (signed) {
       const { raw, value } = await json(request, true, MAX_SYNC_INTENT_BYTES)
       assert(enrolled.tokenHash === hash && value.workspace === workspace && value.actor_node === nodeId &&
         await verifyDeviceProof(enrolled, workspace, request, hash, raw), 401, "invalid_node")
+      kmsSigner=env.GATE_KMS_CORE_RELEASE_ENABLED==="true"&&chunkIdentityEnabled(env)&&(value.action==="request_routine_unlock"||value.action==="consume_routine_unlock");
     }
     return store.atomic((tx) => {
       const node = authenticateNode(tx,nodeId,hash,request)
@@ -967,7 +969,7 @@ async function syncIdentity(request: Request, env: WorkerEnv, store: Store, acti
         assert(!needsDeviceProof(env, node), 401, "invalid_node")
       }
       tx.put("node:" + nodeId,node)
-      return reply({workspace, nodeId})
+      return reply({workspace, nodeId,...(kmsSigner?{signer:{fingerprint:node.fingerprint,jwk:node.deviceKey}}:{})})
     })
   } catch {
     return reply({error:"invalid_node"},401)

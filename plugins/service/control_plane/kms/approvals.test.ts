@@ -179,3 +179,38 @@ test("legacy registrations cannot silently become auto-approved",async()=>{
  await approve(state,r.id);
  assert.equal((await state.consume(node,{...input,id:r.id})).status,"consumed");
 });
+
+test("atomic RKMS release witnesses bind an actual signer, encrypted bundle, owner decision, and policy epoch",async()=>{
+ const pair=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]),{x,y}=await crypto.subtle.exportKey("jwk",pair.publicKey);
+ const jwk={kty:"EC",crv:"P-256",x,y},pinDigest=Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify({crv:"P-256",kty:"EC",x,y}))));
+ const signer={fingerprint:pinDigest.toString("base64url"),jwk};
+ const recipient=pinDigest.toString("hex"),scope="core",keyId="9".repeat(64),keyEpoch=4;
+ const ciphertext=crypto.getRandomValues(new Uint8Array(1200)),bundle=Buffer.from(await crypto.subtle.digest("SHA-256",ciphertext)).toString("hex");
+ let now=1000,n=0;
+ const state=new Approvals("testing",new TestStore(),()=>now,()=>`release-${++n}`);
+ const o={role:"owner",workspace:"testing",subject:"owner"},a={role:"node",workspace:"testing",subject:"node",recipient};
+ await state.register(o,{node:"node",recipient,bundles:{core:bundle},keyPins:{core:{keyId,keyEpoch}},encryptedBundles:{core:Buffer.from(ciphertext).toString("base64url")}});
+ const sessionPublicKey=crypto.getRandomValues(new Uint8Array(1216)),session=Buffer.from(await crypto.subtle.digest("SHA-256",sessionPublicKey)).toString("hex");
+ const raw={action:"request_routine_unlock",workspace:"testing",actor_node:"node",scope,bundle,recipient,session,keyId,keyEpoch,ttlMs:500};
+ await assert.rejects(state.requestRoutine(a,raw,{...signer,fingerprint:"A".repeat(43)}));
+ const old=await state.requestRoutine(a,raw,signer);
+ await state.decide(o,{...old.binding,id:old.id,node:"node",decision:"approved"});
+ await assert.rejects(state.inspectRelease(a,{...old.binding,id:old.id}),differs("manual_owner_witness_required"));
+ const req=await state.requestRoutine(a,raw,signer);
+ const proposal={...req.binding,workspace:"testing",node:"node",id:req.id,generation:1,keyId,keyEpoch,decision:"approved"};
+ await assert.rejects(state.decideManual(a,proposal),differs("forbidden"));
+ await assert.rejects(state.decideManual(o,{...proposal,session:"1".repeat(64)}));
+ await state.decideManual(o,proposal);
+ const exch={id:req.id,...req.binding};
+ const {sessionTranscript}=await import("./session-proof.ts");
+ const signature=new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},pair.privateKey,sessionTranscript(a,exch)));
+ const {createProofAuthority}=await import("./proof-authority.ts");
+ let resolved;const consume=createProofAuthority({inspectExchange:async(_,e)=>resolved=await state.inspectRelease(a,e),consumeIfCurrent:async(_,w)=>state.consumeRelease(a,w.exchange,w.epoch,w.witness)});
+ await assert.rejects(consume("node",{...exch,sessionPublicKey,signature:new Uint8Array(64)}));
+ const result=await consume("node",{...exch,sessionPublicKey,signature});
+ assert.equal(result.approval.status,"consumed");assert.equal(result.approval.ciphertext,Buffer.from(ciphertext).toString("base64url"));
+ await assert.rejects(consume("node",{...exch,sessionPublicKey,signature}));
+ assert.equal(await state.releaseStillCurrent(a,exch,resolved.epoch,resolved.witness),true);
+ await state.revoke(o,{node:"node"});
+ await assert.rejects(state.releaseStillCurrent(a,exch,resolved.epoch,resolved.witness));
+});

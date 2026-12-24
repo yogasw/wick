@@ -32,7 +32,14 @@ type Protector struct {
 }
 
 // Load returns the process-wide protector. Restart after changing key files.
-func Load() (Protector, error) { return configured() }
+func Load() (Protector, error) {
+	if RemoteRequired() {
+		master, protector, err := CoreRemoteMaterial()
+		clear(master)
+		return protector, err
+	}
+	return configured()
+}
 
 var configured = sync.OnceValues(func() (Protector, error) {
 	private, bundle := os.Getenv("WICK_PQ_PRIVATE_FILE"), os.Getenv("WICK_PQ_BUNDLE_FILE")
@@ -61,11 +68,18 @@ func FromFiles(private, bundle string) (Protector, error) {
 }
 
 func fromFiles(private, bundle, context string) (Protector, error) {
+	if RemoteRequired() {
+		return Protector{}, ErrRemoteLocked
+	}
 	secret, err := openBundle(private, bundle, context)
 	if err != nil {
 		return Protector{}, err
 	}
 	defer clear(secret)
+	return protectorFromSecret(secret)
+}
+
+func protectorFromSecret(secret []byte) (Protector, error) {
 	block, err := aes.NewCipher(secret)
 	if err != nil {
 		return Protector{}, err

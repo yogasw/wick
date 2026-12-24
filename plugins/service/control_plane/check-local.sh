@@ -43,7 +43,17 @@ else
   echo "skip typecheck: run 'bun install' in plugins/service/control_plane first" >&2
 fi
 node --test plugins/service/control_plane/worker/test/*.test.ts plugins/service/control_plane/{kms,sync}/*.test.ts
-node --test plugins/service/control_plane/dashboard/test/*.test.ts
+dashboard=plugins/service/control_plane/dashboard
+if find "$dashboard/src" "$dashboard/test" "$dashboard/e2e" -type f -name '*.js' -print -quit | grep -q .; then
+  echo "Dashboard source and tests must use TypeScript, not JavaScript." >&2
+  exit 1
+fi
+if [[ -x "$dashboard/node_modules/.bin/tsc" ]]; then
+  (cd "$dashboard" && npm run typecheck && npm run build)
+else
+  echo "skip dashboard typecheck/build: run npm ci in $dashboard first" >&2
+fi
+node --test "$dashboard"/test/*.test.ts
 bash plugins/service/control_plane/tools/complete-local-baseline-test.sh
 
 if (( workerd )); then

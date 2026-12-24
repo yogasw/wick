@@ -16,6 +16,8 @@ export const CHUNK_MACHINE_PATH = '/v1/chunks'
 export const KEY_ENVELOPE_MACHINE_PATH = '/v1/key-envelopes'
 export const LOGICAL_MACHINE_PATH = '/v1/logical-sync'
 const JOIN_MACHINE_PATH='/v1/database-join'
+const KMS_MACHINE_PATH='/v1/kms-unlock'
+const kmsPath=(path:string)=>path===KMS_MACHINE_PATH||path.startsWith(KMS_MACHINE_PATH+'/')
 const joinPath=(path:string)=>path===JOIN_MACHINE_PATH||path.startsWith(JOIN_MACHINE_PATH+'/')
 const logicalPath=(path:string)=>path===LOGICAL_MACHINE_PATH||path.startsWith(LOGICAL_MACHINE_PATH+'/')
 const chunkPost = new Set(['receipt','begin','status','promote','verify','commit','renew_receipt','read_chunk','verify_policy'])
@@ -166,7 +168,89 @@ async function backupSetupMachineFetch(request:Request,env:WorkerEnv):Promise<Re
   return Response.json({envelopeSHA256:result.envelopeSHA256,workspace:result.workspace,actor_node:result.actor_node,trust:result.trust,policy:result.policy,owner_public_der:result.owner_public_der},{headers:{"cache-control":"no-store"}});
  }catch{return error("baseline_setup_unavailable",403);}
 }
+// Gate forwards only exact device proof credentials to the private Security
+// authority. The owner dashboard never exposes a raw key or release RPC.
+async function kmsMachineFetch(request: Request, env: WorkerEnv): Promise<Response> {
+  const origin = gateMachineOrigin(env);
+  const action = new URL(request.url).pathname.slice(KMS_MACHINE_PATH.length + 1);
+  if (!origin || request.method !== "POST" || !["request", "release"].includes(action) ||
+      request.url !== origin + KMS_MACHINE_PATH + "/" + action ||
+      env.GATE_KMS_CORE_RELEASE_ENABLED !== "true") {
+    return error("not_found", 404);
+  }
+
+  const authority = env.KMS_NODE_APPROVAL;
+  if (!gateMachineEnabled(env) || env.ENROLLED_SYNC_CHUNK_IDENTITY !== "true" ||
+      typeof authority?.requestRoutine !== "function" || typeof authority?.releaseRoutine !== "function") {
+    return error("machine_unavailable", 503);
+  }
+  const denied = await backupMachineAdmission(request, env);
+  if (denied) return denied;
+
+  try {
+    const intent = JSON.parse(unbase64(request.headers.get("Wick-KMS-Intent") ?? "", 2048));
+    const credential = JSON.parse(unbase64(request.headers.get("Wick-KMS-Credential") ?? "", 4096));
+    const expectedAction = action === "request" ? "request_routine_unlock" : "consume_routine_unlock";
+    if (!intent || intent.workspace !== env.WORKSPACE_ID ||
+        intent.action !== expectedAction || !credential || credential.nodeId !== intent.actor_node) {
+      throw Error("kms_denied");
+    }
+    await requireEmptyBody(request);
+
+    if (action === "request") {
+      if (request.headers.has("Wick-KMS-Session-Public") || request.headers.has("Wick-KMS-Session-Signature")) {
+        throw Error("kms_denied");
+      }
+      const reply = await authority.requestRoutine(intent, credential) as { result?: Record<string, unknown> };
+      return approvedKMSRequest(reply?.result);
+    }
+
+    const publicKey = request.headers.get("Wick-KMS-Session-Public") ?? "";
+    const signature = request.headers.get("Wick-KMS-Session-Signature") ?? "";
+    if (!/^[A-Za-z0-9_-]{1622}$/.test(publicKey) || !/^[A-Za-z0-9_-]{86}$/.test(signature)) {
+      throw Error("kms_denied");
+    }
+    const reply = await authority.releaseRoutine(intent, credential, publicKey, signature) as
+      { result?: Record<string, unknown> };
+    return releasedKMSRequest(intent, reply?.result);
+  } catch {
+    return error("kms_unlock_unavailable", 403);
+  }
+}
+
+// Allowlist response metadata rather than forwarding the private authority
+// object, which may contain the persisted signer or internal approval state.
+function approvedKMSRequest(result: Record<string, unknown> | undefined): Response {
+  if (!result || typeof result.id !== "string" || result.id.length > 128 ||
+      !["pending", "approved"].includes(result.status as string) || !Number.isSafeInteger(result.expiresAt)) {
+    throw Error("kms_denied");
+  }
+  return Response.json({ id: result.id, status: result.status, expiresAt: result.expiresAt },
+    { headers: { "cache-control": "no-store" } });
+}
+
+function releasedKMSRequest(intent: Record<string, unknown>, result: Record<string, unknown> | undefined): Response {
+  if (!result || result.status !== "released" || result.id !== intent.id || result.scope !== intent.scope ||
+      result.keyId !== intent.keyId || result.keyEpoch !== intent.keyEpoch ||
+      typeof result.ciphertext !== "string" || !/^[A-Za-z0-9_-]{1600}$/.test(result.ciphertext) ||
+      typeof result.receiptSignature !== "string" || !/^[A-Za-z0-9_-]{86}$/.test(result.receiptSignature) ||
+      !Number.isSafeInteger(result.expiresAt)) {
+    throw Error("kms_denied");
+  }
+  return Response.json({
+    status: "released",
+    id: result.id,
+    scope: result.scope,
+    keyId: result.keyId,
+    keyEpoch: result.keyEpoch,
+    ciphertext: result.ciphertext,
+    receiptSignature: result.receiptSignature,
+    expiresAt: result.expiresAt,
+  }, { headers: { "cache-control": "no-store" } });
+}
+
 export async function machineFetch(request: Request, env: WorkerEnv): Promise<Response> {
+  if(kmsPath(new URL(request.url).pathname))return kmsMachineFetch(request,env);
   if(new URL(request.url).pathname==="/v1/backup-setup/read")return backupSetupMachineFetch(request,env);
   if(new URL(request.url).pathname.startsWith(JOIN_MACHINE_PATH+'/r2/'))return joinR2MachineFetch(request,env);
   if(joinPath(new URL(request.url).pathname))return joinChallengeMachineFetch(request,env);
@@ -207,7 +291,7 @@ export function withMachineIngress(ownerIngress: OwnerIngress) {
     async fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
       const origin = new URL(request.url).origin
       if (origin === gateMachineOrigin(env)) return machineFetch(request, env)
-      if (joinPath(new URL(request.url).pathname)||logicalPath(new URL(request.url).pathname)||isChunkPath(new URL(request.url).pathname)||isKeyEnvelopePath(new URL(request.url).pathname)||new URL(request.url).pathname==="/v1/backup-setup/read") return error('not_found', 404)
+      if (kmsPath(new URL(request.url).pathname)||joinPath(new URL(request.url).pathname)||logicalPath(new URL(request.url).pathname)||isChunkPath(new URL(request.url).pathname)||isKeyEnvelopePath(new URL(request.url).pathname)||new URL(request.url).pathname==="/v1/backup-setup/read") return error('not_found', 404)
       if (origin === gateSiteOrigin(env.DASHBOARD_ORIGIN)) {const policy=await ownerPolicyStepUpHTTP(request,env);return policy??await ownerIngress.fetch(request,env,ctx)}
       return error('not_found', 404)
     },

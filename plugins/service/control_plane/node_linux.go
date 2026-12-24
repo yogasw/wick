@@ -47,6 +47,8 @@ type nodeOptions struct {
 	envelopeEpoch                                                           uint
 	workspaceRecovery                                                       bool
 	sourceRecoveryPrivate                                                   string
+	kmsScope, kmsKeyID, kmsBundleSHA, kmsSessionPublic                      string
+	kmsKeyEpoch                                                             uint
 	localCustodyDir, localCustodyProposal, localCustodyOutput               string
 }
 
@@ -135,7 +137,7 @@ func runNodeWithNativeBindings(ctx context.Context, args []string, out io.Writer
 }
 func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings, allowProduction bool) error {
 	if len(args) == 0 {
-		return errors.New("usage: control_plane node prepare|fingerprint|enroll|heartbeat|sync-status|sync-supervisor|fetch-baseline-setup|prepare-local-baseline-custody|attest-local-baseline-custody|provision-local-baseline-source|prepare-baseline-envelope|publish-baseline-envelope|import-baseline|backup-baseline|restore-baseline [options]")
+		return errors.New("usage: control_plane node kms-unlock|prepare|fingerprint|enroll|heartbeat|sync-status|sync-supervisor|fetch-baseline-setup|prepare-local-baseline-custody|attest-local-baseline-custody|provision-local-baseline-source|prepare-baseline-envelope|publish-baseline-envelope|import-baseline|backup-baseline|restore-baseline [options]")
 	}
 	op := args[0]
 	var o nodeOptions
@@ -148,6 +150,12 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 		f.StringVar(&o.origin, "origin", "", "trusted HTTPS device origin")
 		f.StringVar(&o.workspace, "workspace", "", "trusted workspace")
 	case "fingerprint", "enroll", "backup-baseline", "restore-baseline", "fetch-baseline-setup":
+	case "kms-unlock":
+		f.StringVar(&o.kmsScope, "scope", "", "core or secure_exchange")
+		f.StringVar(&o.kmsKeyID, "key-id", "", "workspace KMS SHA-256")
+		f.UintVar(&o.kmsKeyEpoch, "key-epoch", 0, "workspace KMS key epoch")
+		f.StringVar(&o.kmsBundleSHA, "bundle-sha256", "", "approved ciphertext bundle SHA-256")
+		f.StringVar(&o.kmsSessionPublic, "session-public", "", "ephemeral core public key (base64url; never private key)")
 	case "prepare-local-baseline-custody":
 		f.StringVar(&o.localCustodyDir, "custody-dir", "", "new protected local custody directory")
 	case "provision-local-baseline-source":
@@ -182,7 +190,7 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 	if (op == "sync-status" || op == "sync-supervisor") && !bindings.complete() {
 		return errSyncBindings
 	}
-	if (op == "prepare-baseline-envelope" || op == "publish-baseline-envelope" || op == "prepare-local-baseline-custody" || op == "attest-local-baseline-custody" || op == "provision-local-baseline-source" || op == "fetch-baseline-setup") && (!allowProduction || os.Geteuid() != 0) {
+	if (op == "kms-unlock" || op == "prepare-baseline-envelope" || op == "publish-baseline-envelope" || op == "prepare-local-baseline-custody" || op == "attest-local-baseline-custody" || op == "provision-local-baseline-source" || op == "fetch-baseline-setup") && (!allowProduction || os.Geteuid() != 0) {
 		return errPreparedEnvelope
 	}
 	if op == "import-baseline" {
@@ -246,6 +254,17 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 	}, seq)
 	if err != nil {
 		return errors.New("protected enrollment unavailable; revoke and re-enroll if key material was lost")
+	}
+	if op == "kms-unlock" {
+		public, e := base64.RawURLEncoding.Strict().DecodeString(o.kmsSessionPublic)
+		if e != nil || len(public) != 1216 || o.kmsKeyEpoch == 0 || uint64(o.kmsKeyEpoch) > uint64(^uint32(0)) {
+			return errors.New("invalid workspace KMS request")
+		}
+		result, e := session.UnlockKMS(ctx, nodeclient.KMSUnlockSpec{Scope: o.kmsScope, KeyID: o.kmsKeyID, KeyEpoch: uint32(o.kmsKeyEpoch), Bundle: o.kmsBundleSHA, SessionPublic: public})
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(out).Encode(result)
 	}
 	if op == "fetch-baseline-setup" {
 		return readNativeBaselineSetup(ctx, o, dir, meta, enrolled.NodeID, session, out)

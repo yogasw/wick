@@ -82,8 +82,8 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
     if(request.headers.get("content-type")!=="application/json")return reply(400,{error:"invalid_request"});
     const input=await read(request);
     const commit=url.pathname.endsWith("/commit"),resume=url.pathname.endsWith("/resume");
-    if(!exact(input,commit?["kind","proposal","assertion"]:["kind","proposal"])||!["chunk","envelope","baseline","setup","logical-mapping","kms-unlock"].includes(input.kind))return reply(400,{error:"invalid_request"});
-    if(input.kind==="kms-unlock"&&env.GATE_KMS_UNLOCK_POLICY_ENABLED!=="true")return reply(404,{error:"not_found"});
+    if(!exact(input,commit?["kind","proposal","assertion"]:["kind","proposal"])||!["chunk","envelope","baseline","setup","logical-mapping","kms-unlock","kms-manual"].includes(input.kind))return reply(400,{error:"invalid_request"});
+    if((input.kind==="kms-unlock"||input.kind==="kms-manual")&&env.GATE_KMS_UNLOCK_POLICY_ENABLED!=="true")return reply(404,{error:"not_found"});
     if(resume&&input.kind!=="setup")return reply(400,{error:"invalid_request"});
     // Mapping is a separate exact owner passkey ceremony in Join mode; all
     // other policy writes retain their original fresh Access requirement.
@@ -106,6 +106,7 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
       if(input.kind==="setup")return reply(200,setupStatus(result,input.proposal));
       if(input.kind==="baseline")return reply(200,signedResult(result,input.proposal));
       if(input.kind==="logical-mapping")return reply(200,mappingSignedResult(result,canonicalMappingProposal(input.proposal,env.WORKSPACE_ID!)));
+      if(input.kind==="kms-manual"){if(!exact(result,["approved"])||typeof (result as Record<string,unknown>).approved!=="boolean")throw Error("invalid_response");return reply(200,{approved:(result as Record<string,unknown>).approved});}
       const field=input.kind==="chunk"?"epoch":"revision";
       if(!exact(result,[field])||!Number.isSafeInteger((result as Record<string,unknown>)[field]))throw Error("invalid_response");
       return reply(200,{[field]:(result as Record<string,unknown>)[field]});
