@@ -3,10 +3,11 @@
 import {isToken,sameOriginMutation,verifyOwner} from '../worker/src/auth.ts';
 import type {VerifyOwnerOptions} from '../worker/src/auth.ts';
 import type {WorkerEnv} from '../worker/src/types.ts';
-import type {JoinIssueIntent} from '../worker/src/database-join.ts';
+import type {JoinIssueIntent,JoinOwnerProof} from '../worker/src/database-join.ts';
 import type {JoinSourceEvidence} from './logical-policy.ts';
 
 export interface JoinSourcePolicyEnv extends WorkerEnv {
+ JOIN_PASSKEY_REQUIRED?:string; JOIN_INVITATION_AUTHORIZATION?:{consume(i:unknown,p:unknown):Promise<boolean>};
  JOIN_SOURCE_POLICY_ENABLED?:string;
  JOIN_GRAPH_ID?:string;
  JOIN_SOURCE_BASELINE_EVIDENCE?:{evidence(workspace:string,node:string,dataset:string,graph:string):Promise<JoinSourceEvidence|null>};
@@ -20,9 +21,14 @@ export function createJoinSourcePolicy(env:JoinSourcePolicyEnv,options:VerifyOwn
  const ready=()=>env.JOIN_SOURCE_POLICY_ENABLED==='true'&&id.test(env.WORKSPACE_ID??'')&&hash.test(env.JOIN_GRAPH_ID??'')&&!!env.JOIN_SOURCE_BASELINE_EVIDENCE&&!!env.SYNC_NODE_IDENTITY;
  const valid=(i:JoinIssueIntent)=>fields(i,['workspace','sourceNode','dataset','strategy','graphId','ticketHash','expiresAt'])&&i.workspace===env.WORKSPACE_ID&&i.graphId===env.JOIN_GRAPH_ID&&i.dataset==='all'&&id.test(i.sourceNode)&&i.strategy==='logical-merge'&&isToken(i.ticketHash)&&positive(i.expiresAt);
  async function strategyReady(strategy:JoinIssueIntent['strategy']){return !!ready()&&strategy==='logical-merge';}
- async function owner(i:JoinIssueIntent,proof:{jwt:string,origin:string}){
+ async function owner(i:JoinIssueIntent,proof:JoinOwnerProof){
   try{
-   if(!ready()||!valid(i)||i.expiresAt<=now()||i.expiresAt>now()+300000||!fields(proof,['jwt','origin'])||typeof proof.jwt!=='string'||proof.jwt.length>16384||proof.origin!==env.DASHBOARD_ORIGIN)return false;
+   if(!ready()||!valid(i)||i.expiresAt<=now()||i.expiresAt>now()+300000||typeof proof?.jwt!=='string'||proof.jwt.length>16384||proof.origin!==env.DASHBOARD_ORIGIN)return false;
+   if(env.JOIN_PASSKEY_REQUIRED==='true'){
+    if(!fields(proof,['jwt','origin','joinPasskey'])||!env.JOIN_INVITATION_AUTHORIZATION)return false;
+    return await env.JOIN_INVITATION_AUTHORIZATION.consume(i,proof)===true;
+   }
+   if(!fields(proof,['jwt','origin']))return false;
    const req=new Request(proof.origin,{headers:{'cf-access-jwt-assertion':proof.jwt,origin:proof.origin}});
    return sameOriginMutation(req,env)&&await verifyOwner(req,env,{...options,maxTokenAgeSeconds:60})===env.ACCESS_OWNER_SUB&&!!env.ACCESS_OWNER_SUB;
   }catch{return false;}

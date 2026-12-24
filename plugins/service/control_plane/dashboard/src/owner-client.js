@@ -126,7 +126,7 @@ export async function requestJSON(path, signal, request, write = false, body = {
   if (write && path === '/v1/pairings' && [409,503].includes(response.status)) {
     let error = null;
     try { error = (await parseResponse(response, signal))?.error; } catch { /* generic fallback */ }
-    if (error === 'owner_reauth_required' || error === 'database_join_unavailable') throw new OwnerReadError(error);
+    if (['owner_reauth_required','database_join_unavailable','join_passkey_required','join_passkey_unavailable'].includes(error)) throw new OwnerReadError(error);
     throw new OwnerReadError(response.status === 409 ? 'conflict' : 'unavailable');
   }
   if (write && response.status === 409) throw new OwnerReadError('conflict');
@@ -183,10 +183,11 @@ function pairingSetupRecord(raw) {
 // inventory or claimed service health are accepted from this response.
 function infrastructureRecord(raw, setup) {
   const required=['workerName','dashboardOrigin','deviceOrigin','workspaceId','registry','commandSigner','kmsRevoker','snapshotRevoker','syncRequests'];
-  const allowed=new Set([...required,'storageMetadata','authorityIntegration','syncReadyDevices','ownerPolicyStepUp','logicalMappingSetup','logicalJoinToken']);
+  const allowed=new Set([...required,'storageMetadata','authorityIntegration','syncReadyDevices','ownerPolicyStepUp','logicalMappingSetup','logicalJoinToken','logicalJoinPasskey']);
   if (!raw || required.some(k=>!Object.hasOwn(raw,k)) || Object.keys(raw).some(k=>!allowed.has(k)) ||
       (Object.hasOwn(raw,'storageMetadata') && typeof raw.storageMetadata !== 'boolean') ||
       (Object.hasOwn(raw,'logicalJoinToken') && typeof raw.logicalJoinToken !== 'boolean') ||
+      (Object.hasOwn(raw,'logicalJoinPasskey') && typeof raw.logicalJoinPasskey !== 'boolean') ||
       (Object.hasOwn(raw,'logicalMappingSetup') && typeof raw.logicalMappingSetup !== 'boolean') ||
       (Object.hasOwn(raw,'ownerPolicyStepUp') && typeof raw.ownerPolicyStepUp !== 'boolean') ||
       (Object.hasOwn(raw,'authorityIntegration') && !['not_linked','not_verified','linked','verified'].includes(raw.authorityIntegration)) ||
@@ -210,7 +211,8 @@ function infrastructureRecord(raw, setup) {
     ...(Number.isSafeInteger(raw.syncReadyDevices) ? {syncReadyDevices:raw.syncReadyDevices} : {}),
     ...(typeof raw.ownerPolicyStepUp === 'boolean' ? {ownerPolicyStepUp:raw.ownerPolicyStepUp} : {}),
     ...(typeof raw.logicalMappingSetup === 'boolean' ? {logicalMappingSetup:raw.logicalMappingSetup} : {}),
-    ...(typeof raw.logicalJoinToken==='boolean'?{logicalJoinToken:raw.logicalJoinToken}:{})};
+    ...(typeof raw.logicalJoinToken==='boolean'?{logicalJoinToken:raw.logicalJoinToken}:{}),
+    ...(typeof raw.logicalJoinPasskey==='boolean'?{logicalJoinPasskey:raw.logicalJoinPasskey}:{})};
 }
 
 export async function loadOwnerOverview({ signal, request = fetch } = {}) {
@@ -292,11 +294,11 @@ export async function createOwnerPairing({ label, fingerprint: fp }, { signal, r
 
 // Server-generated invitation includes the canonical connection settings. We
 // verify the envelope against the authenticated overview before showing it.
-export async function createOwnerInvitation({ label, setup, sourceNode=null }, { signal, request = fetch, now = Date.now } = {}) {
+export async function createOwnerInvitation({ label, setup, sourceNode=null, passkey=null }, { signal, request = fetch, now = Date.now } = {}) {
   const expected = pairingSetupRecord(setup);
-  if (!pairingLabel(label) || !expected || (sourceNode!==null&&!isIdentifier(sourceNode))) throw new OwnerReadError('invalid_pairing');
+  if (!pairingLabel(label) || !expected || (sourceNode!==null&&!isIdentifier(sourceNode))||(passkey!==null&&(!sourceNode||typeof passkey!=='object'))) throw new OwnerReadError('invalid_pairing');
   const body = await withRequestTimeout(signal, (active) =>
-    requestJSON('/v1/pairings', active, request, true, sourceNode?{label,mode:'invite',database:'join',sourceNode,dataset:'all',strategy:'logical-merge'}:{ label, mode: 'invite' }));
+    requestJSON('/v1/pairings', active, request, true, sourceNode?{label,mode:'invite',database:'join',sourceNode,dataset:'all',strategy:'logical-merge',...(passkey?{passkey}:{})}:{ label, mode: 'invite' }));
   const { pairingToken, expiresAt, pairingId } = body ?? {};
   if (!isIdentifier(pairingId) || typeof pairingToken !== 'string' || !(sourceNode?/^wickpair2\.[A-Za-z0-9_-]{1,4086}$/:/^wickpair1\.[A-Za-z0-9_-]{1,758}$/).test(pairingToken) ||
       !time(expiresAt) || expiresAt <= now() || expiresAt > now() + 10 * 60_000) {

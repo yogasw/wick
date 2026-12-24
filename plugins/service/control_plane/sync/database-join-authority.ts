@@ -1,7 +1,7 @@
 // Private authority foundation: no public routes, no storage grant methods.
 // Signed decisions are derived from independently verified source receipts
 // and an owner ceremony, never from a browser-provided receipt.
-import type {DatabaseJoinAuthority,DatabaseJoinDecision,JoinIssueIntent,JoinRecipient} from "../worker/src/database-join.ts"
+import type {DatabaseJoinAuthority,DatabaseJoinDecision,JoinIssueIntent,JoinRecipient,JoinOwnerProof} from "../worker/src/database-join.ts"
 import {parseJoinDecision,parseRecoveryPublic} from "../worker/src/database-join.ts"
 import {createJoinPossession} from "./recovery-possession.ts"
 import type {SignedSourceJoinTrust} from '../worker/src/join-token.ts';
@@ -65,11 +65,11 @@ export interface PrivateJoinDeps {
   // verified source includes the exact retained receipt and custody's
   // ability/permission to derive a recipient-specific copy.
   strategyReady:(strategy:JoinIssueIntent["strategy"])=>Promise<boolean>
-  verifyOwner:(intent:Readonly<JoinIssueIntent>,proof:{jwt:string,origin:string})=>Promise<boolean>
+  verifyOwner:(intent:Readonly<JoinIssueIntent>,proof:JoinOwnerProof)=>Promise<boolean>
   verifiedSource:(intent:Readonly<JoinIssueIntent>,expected?:Readonly<VerifiedSource>)=>Promise<VerifiedSource|null>
   verifyRecipient:(decision:Readonly<DatabaseJoinDecision>,recipient:Readonly<JoinRecipient>)=>Promise<boolean>
   authenticateChallenge:ChallengeAuth
-  signSourceTrust?:(decision:DatabaseJoinDecision,proof:{jwt:string,origin:string})=>Promise<SignedSourceJoinTrust|null>
+  signSourceTrust?:(decision:DatabaseJoinDecision,proof:JoinOwnerProof)=>Promise<SignedSourceJoinTrust|null>
 }
 
 // Creates signed, durable authority records and an idempotent pending job.

@@ -14,6 +14,14 @@ test('real Access signature and exact live retained evidence, logical only',asyn
  const p=createJoinSourcePolicy(env,{now:()=>now,fetchKeys:async()=>[{...keys.publicKey.export({format:'jwk'}),kid:'fixture'}]});
  assert.equal(await p.strategyReady('empty-bootstrap'),false);assert.equal(await p.strategyReady(strategy),true);
  assert.equal(await p.verifyOwner(intent,{jwt:jwt(),origin}),true);
+ env.JOIN_PASSKEY_REQUIRED='true';
+ assert.equal(await p.verifyOwner(intent,{jwt:jwt(),origin}),false);
+ let used=0; const stale={jwt:jwt({iat:t/1000-120}),origin,joinPasskey:{label:'Fresh Wick',nonce:'A'.repeat(43),assertion:{fixture:true}}};
+ env.JOIN_INVITATION_AUTHORIZATION={async consume(i,p){assert.deepEqual(i,intent);assert.deepEqual(p,stale);return ++used===1}};
+ assert.equal(await p.verifyOwner(intent,stale),true);
+ assert.equal(await p.verifyOwner(intent,stale),false);
+ assert.equal(await p.verifyOwner(intent,{jwt:jwt(),origin}),false);
+ delete env.JOIN_PASSKEY_REQUIRED;
  for(const [i,proof] of [[{...intent,workspace:'other'},{jwt:jwt(),origin}],[intent,{jwt:jwt({sub:'other'}),origin}],[intent,{jwt:jwt({aud:['other']}),origin}],[intent,{jwt:jwt({iat:t/1000-60}),origin}],[intent,{jwt:jwt(),origin:'https://other.example.test'}]] as const)assert.equal(await p.verifyOwner(i,proof),false);
  const result=await p.verifiedSource(intent);assert.deepEqual(result,{manifestDigest:evidence.manifestDigest,receiptDigest:evidence.receiptDigest,generation:1,keyEpoch:1});
  assert.equal(Object.hasOwn(result!,'recoveryFingerprint'),false);

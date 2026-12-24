@@ -167,3 +167,40 @@ test("mapping passkey approval signs and registers only the exact pending device
  await assert.rejects(registry.approved(workspace,node,'f'.repeat(64)));
  live=false;await assert.rejects(registry.approved(workspace,node,p.approval.policySHA256));
 });
+
+test("Join passkey authorizes an exact invitation once even with valid older Access session",async()=>{
+ const f=fixture(),{createJoinPasskeyApproval}=await import('./join-passkey-approval.ts');
+ f.env.JOIN_PASSKEY_REQUIRED='true';f.env.JOIN_GRAPH_ID='a'.repeat(64);
+ const approval=createJoinPasskeyApproval(f.store,f.env,f.options);
+ const proof=f.proof({iat:Math.floor(f.options.now()/1000)-120});
+ const i={workspace:'lab',sourceNode:'kilo',dataset:'all',strategy:'logical-merge',graphId:f.env.JOIN_GRAPH_ID,ticketHash:enc(randomBytes(32)),expiresAt:f.options.now()+300000};
+ assert.equal(await f.legacy.begin(enc(randomBytes(32)),enc(randomBytes(32)),proof),null);
+ const c=await approval.begin(i,'New Wick',proof);assert.ok(c);assert.equal(c.options.userVerification,'required');
+ const assertion=f.assertion(c.options.challenge,8),full={...proof,joinPasskey:{label:'New Wick',nonce:c.nonce,assertion}};
+ assert.equal(await approval.consumeSigner(i,full),false);
+ assert.equal(await approval.consume({...i,ticketHash:enc(randomBytes(32))},full),false);
+ assert.equal(await approval.consume({...i,sourceNode:'other'},full),false);
+ assert.equal(await approval.consume(i,{...full,joinPasskey:{...full.joinPasskey,label:'Other Wick'}}),false);
+ assert.equal(await approval.consume(i,{...full,jwt:f.proof({jti:'different'}).jwt}),false);
+ const got=await Promise.all([approval.consume(i,full),approval.consume(i,full)]);
+ assert.equal(got.filter(Boolean).length,1);assert.equal(f.counter(),8);
+ assert.equal(await approval.consume(i,full),false);
+ assert.equal(await approval.consumeSigner({...i,sourceNode:'another'},full),false);
+ assert.equal(await approval.consumeSigner(i,full),true);
+ assert.equal(await approval.consumeSigner(i,full),false);
+ assert.equal(f.requests.filter(r=>r.path==='/auth-verify').length,1);
+});
+test("Join passkey denies expired challenge, revoked Access identity and flag-off flow",async()=>{
+ const f=fixture(),{createJoinPasskeyApproval}=await import('./join-passkey-approval.ts');
+ f.env.JOIN_GRAPH_ID='a'.repeat(64);
+ const approval=createJoinPasskeyApproval(f.store,f.env,f.options),proof=f.proof({iat:Math.floor(f.options.now()/1000)-120});
+ const i={workspace:'lab',sourceNode:'kilo',dataset:'all',strategy:'logical-merge',graphId:f.env.JOIN_GRAPH_ID,ticketHash:enc(randomBytes(32)),expiresAt:f.options.now()+300000};
+ assert.equal(await approval.begin(i,'Fresh Wick',proof),null);
+ f.env.JOIN_PASSKEY_REQUIRED='true';
+ assert.equal(await approval.begin(i,'Fresh Wick',f.proof({email:'intruder@example.test'})),null);
+ const c=await approval.begin(i,'Fresh Wick',proof);assert.ok(c);
+ f.advance(61000);
+ const full={...proof,joinPasskey:{label:'Fresh Wick',nonce:c.nonce,assertion:f.assertion(c.options.challenge,8)}};
+ assert.equal(await approval.consume(i,full),false);
+ assert.equal(f.counter(),7);
+});

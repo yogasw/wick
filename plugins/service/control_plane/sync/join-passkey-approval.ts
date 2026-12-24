@@ -1,0 +1,62 @@
+// Purpose-specific, one-use owner WebAuthn approval for an exact logical
+// invitation. The prior Access session remains authenticated; only Join
+// freshness is replaced by a verified passkey, never by an unbound flag.
+import {digest,token,isToken,fetchAccessKeys} from '../worker/src/auth.ts';
+import type {FetchKeys} from '../worker/src/auth.ts';
+import type {JoinIssueIntent,JoinOwnerProof} from '../worker/src/database-join.ts';
+import type {Store} from '../worker/src/types.ts';
+import {verifyLegacyGateOwner,legacyClientOptions} from './legacy-gate-passkey-policy.ts';
+import type {LegacyGateOwnerEnv} from './legacy-gate-passkey-policy.ts';
+export interface JoinPasskeyEnv extends LegacyGateOwnerEnv {
+ JOIN_PASSKEY_REQUIRED?:string; JOIN_GRAPH_ID?:string; OWNER_POLICY_STEPUP_ENABLED?:string; OWNER_POLICY_PASSKEY_MODE?:string;
+ LEGACY_GATE_PASSKEY_POLICY?:{beginJoin?(intent:string,nonce:string,proof:unknown):Promise<unknown>;finishJoin?(intent:string,nonce:string,proof:unknown,assertion:unknown):Promise<boolean>};
+}
+const exact=(v:unknown,keys:string[])=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+const id=/^[A-Za-z0-9_-]{1,64}$/u,graph=/^[a-f0-9]{64}$/u;
+const prefix='owner-policy:join-passkey:',challengeTTL=60_000,commitTTL=60_000,limit=24;
+type Row={intent:string,jwtDigest:string,actor:string,expiresAt:number,state:'pending'|'approved'};
+function validated(i:unknown,env:JoinPasskeyEnv,now:number):i is JoinIssueIntent{
+ if(!exact(i,['workspace','sourceNode','dataset','strategy','graphId','ticketHash','expiresAt']))return false;
+ const v=i as JoinIssueIntent;
+ return v.workspace===env.WORKSPACE_ID&&id.test(v.workspace)&&id.test(v.sourceNode)&&v.dataset==='all'&&v.strategy==='logical-merge'&&v.graphId===env.JOIN_GRAPH_ID&&graph.test(v.graphId)&&isToken(v.ticketHash)&&Number.isSafeInteger(v.expiresAt)&&v.expiresAt>now&&v.expiresAt<=now+300_000;
+}
+const labelOK=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=80&&v.trim()===v&&!/[\u0000-\u001f\u007f]/u.test(v);
+export function createJoinPasskeyApproval(store:Store,env:JoinPasskeyEnv,{now=Date.now,fetchKeys=fetchAccessKeys}:{now?:()=>number,fetchKeys?:FetchKeys}={}){
+ const enabled=()=>env.JOIN_PASSKEY_REQUIRED==='true'&&env.OWNER_POLICY_STEPUP_ENABLED==='true'&&env.OWNER_POLICY_PASSKEY_MODE==='legacy-gate'&&typeof env.LEGACY_GATE_PASSKEY_POLICY?.beginJoin==='function'&&typeof env.LEGACY_GATE_PASSKEY_POLICY?.finishJoin==='function';
+ const intentDigest=(i:JoinIssueIntent,label:string)=>digest(JSON.stringify(['wick:join-invitation-passkey:v1',i.workspace,i.sourceNode,i.dataset,i.strategy,i.graphId,i.ticketHash,i.expiresAt,label]));
+ async function owner(raw:unknown){return verifyLegacyGateOwner(env,raw,{now,fetchKeys,readOnly:true})}
+ const key=(n:string)=>prefix+n;
+ async function begin(raw:unknown,label:unknown,proof:unknown){
+  try{
+   if(!enabled()||!labelOK(label)||!validated(raw,env,now()))return null;
+   const a=await owner(proof),intent=await intentDigest(raw,label),nonce=token(),expiresAt=Math.min(raw.expiresAt,now()+challengeTTL);
+   const accepted=store.atomic(tx=>{let n=0;for(const [k,r] of tx.list<Row>(prefix,limit+1)){if(r.expiresAt<=now())tx.remove(k);else n++}if(n>=limit)return false;tx.put(key(nonce),{intent,jwtDigest:a.jwtDigest,actor:a.actor,expiresAt,state:'pending'} satisfies Row);return true});
+   if(!accepted)return null;
+   const options=await env.LEGACY_GATE_PASSKEY_POLICY!.beginJoin!(intent,nonce,a.proof);
+   if(!options){store.atomic(tx=>tx.remove(key(nonce)));return null;}
+   return {nonce,options:legacyClientOptions(options,a.rpId)};
+  }catch{return null;}
+ }
+ async function shared(raw:unknown,proof:unknown){
+  if(!enabled()||!validated(raw,env,now())||!exact(proof,['jwt','origin','joinPasskey']))return null;
+  const p=proof as JoinOwnerProof,pass=p.joinPasskey;
+  if(!exact(pass,['label','nonce','assertion'])||!pass||!labelOK(pass.label)||!isToken(pass.nonce))return null;
+  const a=await owner({jwt:p.jwt,origin:p.origin});
+  return {a,pass,intent:await intentDigest(raw,pass.label),raw};
+ }
+ async function consume(raw:unknown,proof:unknown){
+  try{
+   const s=await shared(raw,proof);if(!s)return false;
+   // Reserve the one-use challenge before awaiting hardware verification.
+   const pending=store.atomic(tx=>{const r=tx.get<Row>(key(s.pass.nonce));if(!r||r.state!=='pending'||r.expiresAt<=now()||r.actor!==s.a.actor||r.jwtDigest!==s.a.jwtDigest||r.intent!==s.intent)return false;tx.remove(key(s.pass.nonce));return true;});
+   if(!pending||await env.LEGACY_GATE_PASSKEY_POLICY!.finishJoin!(s.intent,s.pass.nonce,s.a.proof,s.pass.assertion)!==true)return false;
+   const current=await owner(s.a.proof);if(current.jwtDigest!==s.a.jwtDigest||!validated(s.raw,env,now()))return false;
+   store.atomic(tx=>tx.put(key(s.pass.nonce),{intent:s.intent,jwtDigest:s.a.jwtDigest,actor:s.a.actor,expiresAt:Math.min(s.raw.expiresAt,now()+commitTTL),state:'approved'} satisfies Row));
+   return true;
+  }catch{return false;}
+ }
+ async function consumeSigner(raw:unknown,proof:unknown){
+  try{const s=await shared(raw,proof);if(!s)return false;return store.atomic(tx=>{const r=tx.get<Row>(key(s.pass.nonce));if(!r||r.state!=='approved'||r.expiresAt<=now()||r.actor!==s.a.actor||r.jwtDigest!==s.a.jwtDigest||r.intent!==s.intent)return false;tx.remove(key(s.pass.nonce));return true;});}catch{return false;}
+ }
+ return {begin,consume,consumeSigner};
+}

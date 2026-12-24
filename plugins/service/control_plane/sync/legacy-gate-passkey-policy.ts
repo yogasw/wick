@@ -51,13 +51,13 @@ export function legacyAssertion(raw:unknown){
   return {id,rawId:id,type:"public-key",response,clientExtensionResults:{}};
 }
 export function createLegacyGatePasskeyPolicy(env:LegacyEnv,{now=Date.now,fetchKeys=fetchAccessKeys}:{now?:()=>number,fetchKeys?:FetchKeys}={}){
-  async function call(path:"auth-options"|"auth-verify",intent:unknown,nonce:unknown,proof:unknown,data:unknown){
+  async function call(path:"auth-options"|"auth-verify",intent:unknown,nonce:unknown,proof:unknown,data:unknown,join=false){
     if(env.LEGACY_GATE_PASSKEY_POLICY_ENABLED!=="true"||!env.PASSKEY_STORE)throw deny();
     canonical(intent,32,32);canonical(nonce,32,32);
-    const a=await verifyLegacyGateOwner(env,proof,{now,fetchKeys});
+    const a=await verifyLegacyGateOwner(env,proof,{now,fetchKeys,readOnly:join});
     // Exact JWT digest is part of this session. Access token replacement,
     // other proposal, other owner, nonce or origin cannot consume it.
-    const session=await sha(JSON.stringify(["wick:legacy-gate-policy-auth:v1",env.WORKSPACE_ID,a.actor,a.email,a.proof.origin,intent,nonce,a.jwtDigest]));
+    const session=await sha(JSON.stringify([join?"wick:legacy-gate-join-auth:v1":"wick:legacy-gate-policy-auth:v1",env.WORKSPACE_ID,a.actor,a.email,a.proof.origin,intent,nonce,a.jwtDigest]));
     const stub=env.PASSKEY_STORE.get(env.PASSKEY_STORE.idFromName(a.email));
     const response=await stub.fetch(new Request("https://internal.invalid/"+path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({email:a.email,session,data})}));
     if(!response.ok)throw deny();const value=await response.json();
@@ -69,5 +69,11 @@ export function createLegacyGatePasskeyPolicy(env:LegacyEnv,{now=Date.now,fetchK
   async function finish(intent:unknown,nonce:unknown,proof:unknown,assertion:unknown){
     try{const {value}=await call("auth-verify",intent,nonce,proof,legacyAssertion(assertion));return exact(value,["verified"])&&(value as {verified:unknown}).verified===true;}catch{return false;}
   }
-  return {begin,finish};
+  async function beginJoin(intent:unknown,nonce:unknown,proof:unknown){
+    try{const {value,rpId}=await call("auth-options",intent,nonce,proof,{},true);if(!exact(value,["options"]))throw deny();return legacyClientOptions((value as {options:unknown}).options,rpId);}catch{return null;}
+  }
+  async function finishJoin(intent:unknown,nonce:unknown,proof:unknown,assertion:unknown){
+    try{const {value}=await call("auth-verify",intent,nonce,proof,legacyAssertion(assertion),true);return exact(value,["verified"])&&(value as {verified:unknown}).verified===true;}catch{return false;}
+  }
+  return {begin,finish,beginJoin,finishJoin};
 }

@@ -7,6 +7,7 @@
     loadOwnerOverview, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, syncRequestable,
     createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, pairingLabel, LOGOUT_PATH,
   } from './owner-client.js';
+  import { authorizeJoinPasskey } from './owner-policy-stepup.js';
   import { routeFromHash } from './owner-navigation.js';
   import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.js';
   import { storageSources, storageSetupBrief } from './storage-setup.js';
@@ -173,6 +174,10 @@
     owner_reauth_required: 'Join requires fresh owner authentication. Sign out of Gate only, sign in again, and generate within 60 seconds.',
     database_join_unavailable: 'The source device or private Join authority could not authorize this invitation. Check the source has a verified backup and heartbeat, then try again.',
     conflict: 'Pairing could not be confirmed because the registry state changed. Reload and try again.',
+    join_passkey_required: 'Confirm the exact Join invitation with your passkey before generating a token.',
+    join_passkey_unavailable: 'The Join passkey challenge could not be prepared. Check that your existing Gate passkey is enrolled.',
+    owner_stepup_cancelled: 'Passkey approval cancelled. No pairing token was generated.',
+    invalid_challenge: 'Gate returned an invalid passkey challenge. No pairing token was generated.',
     read_only: 'The dashboard is read-only. Pairing is disabled.',
     registry_limit: 'Too many active pairing codes. Wait for an existing code to expire, then try again.',
     invalid_request: 'The registry rejected the request. Check the device label.',
@@ -226,14 +231,17 @@
     const active = new AbortController();
     pairController = active;
     try {
-      const result = await createOwnerInvitation({ label, setup: pairingSetup,sourceNode:pairIntent.sourceNode }, { signal: active.signal });
+      const sourceNode=pairIntent.sourceNode, setup=pairingSetup;
+      const passkey=sourceNode&&infrastructure?.logicalJoinPasskey===true?await authorizeJoinPasskey(label,sourceNode,{signal:active.signal}):null;
+      if(active!==pairController)return;
+      const result = await createOwnerInvitation({ label, setup,sourceNode,passkey }, { signal: active.signal });
       if (active !== pairController) return;
       pairResult = { ...result, label };
       pairStatus = {status:'waiting', node:null};
       now = Date.now();
     } catch (error) {
       if (active !== pairController) return;
-      pairError = pairMessages[error?.code] ?? pairMessages.unavailable;
+      pairError = error?.name==='NotAllowedError'?pairMessages.owner_stepup_cancelled:pairMessages[error?.code??error?.message] ?? pairMessages.unavailable;
     } finally {
       if (active === pairController) {
         pairPending = false;
@@ -828,6 +836,7 @@
                   </select>
                   <p class="hint">{pairDatabase === 'join' ? 'Join the source workspace by syncing supported datasets into this Wick installation.' : 'Reconcile supported datasets while preserving records on both installations.'} Gate verifies device possession and owner-approved record mappings before any data sync.</p>
                   <p class="hint">This is logical sync, not a full database restore. Device identity and protected recovery keys are not copied.</p>
+                  {#if infrastructure?.logicalJoinPasskey===true}<p class="hint">Confirm this invitation with your Gate passkey. No sign-out is required.</p>{/if}
                 {:else}
                   <p class="callout warning" role="status">{pairDatabase === 'join' ? 'Joining' : 'Merging'} is not available yet. The logical sync authority and owner approval must be ready.</p>
                 {/if}

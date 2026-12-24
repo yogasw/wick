@@ -44,12 +44,14 @@ export interface JoinRecipient {
   recoveryFingerprint: string
 }
 
+export interface JoinOwnerProof {jwt:string;origin:string;joinPasskey?:{label:string;nonce:string;assertion:unknown}}
+
 export interface DatabaseJoinAuthority {
   readiness(): Promise<unknown>
   sourceTrustFor?(decision:DatabaseJoinDecision):Promise<import("./join-token.ts").SignedSourceJoinTrust>
   // The service independently verifies the original owner ceremony and
   // current source custody/committed receipt before signing this decision.
-  issue(intent: JoinIssueIntent, ownerProof: {jwt:string,origin:string}): Promise<unknown>
+  issue(intent: JoinIssueIntent, ownerProof: JoinOwnerProof): Promise<unknown>
   // Independently verify the decision's signature, live policy, exact
   // enrolled recipient proof and idempotently queue new artifact creation.
   // Never return a storage grant, plaintext or recovery private key here.

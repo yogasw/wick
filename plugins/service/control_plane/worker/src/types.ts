@@ -140,6 +140,8 @@ export interface WorkerEnv {
   GATE_WORKER_NAME?: string
   GATE_MACHINE_ORIGIN?: string
   GATE_DATABASE_JOIN_ENABLED?: string
+  GATE_JOIN_PASSKEY_REQUIRED?:string
+  JOIN_INVITATION_APPROVAL?:{begin(intent:unknown,label:unknown,proof:unknown):Promise<unknown>}
   GATE_LOGICAL_JOIN_TOKEN_ENABLED?:string
   GATE_LOGICAL_JOIN_AUTO_SOURCE_ENABLED?:string
   GATE_JOIN_BOOTSTRAP_PINS?:string

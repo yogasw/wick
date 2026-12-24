@@ -46,3 +46,21 @@ export async function approveOwnerPolicy(kind,proposal,{signal,request=fetch,get
   if(!exact(result,[field])||!Number.isSafeInteger(expected)||result[field]!==expected+1)throw new Error('invalid_receipt')
   return result
 }
+
+// Join challenge is intentionally separate from mapping/setup approvals.
+// The source and label are fixed before prompting; the pending ticket is
+// not accepted by Gate until the private owner approval is consumed.
+export async function authorizeJoinPasskey(label,sourceNode,{signal,request=fetch,getCredential=opts=>navigator.credentials.get(opts),hostname=globalThis.location?.hostname,now=Date.now}={}){
+  if(!hostname||typeof label!=='string'||typeof sourceNode!=='string')throw new Error('invalid_policy');
+  const r=await request('/v1/pairings/challenge',{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'content-type':'application/json'},body:JSON.stringify({label,sourceNode}),signal});
+  if(!r.ok){let code='';try{code=(await r.json()).error}catch{};throw Object.assign(new Error(code||'join_passkey_unavailable'),{code:code||'join_passkey_unavailable'});}
+  const challenge=await r.json(),options=challenge?.options;
+  if(!exact(challenge,['ticket','expiresAt','nonce','options'])||!/^[-_A-Za-z0-9]{43}$/.test(challenge.ticket)||!/^[-_A-Za-z0-9]{43}$/.test(challenge.nonce)||!Number.isSafeInteger(challenge.expiresAt)||challenge.expiresAt<=now()||challenge.expiresAt>now()+300000||
+    !exact(options,['challenge','rpId','allowCredentials','userVerification','timeout'])||options.rpId!==hostname||options.userVerification!=='required'||options.timeout!==45000||!Array.isArray(options.allowCredentials)||options.allowCredentials.length!==1||!exact(options.allowCredentials[0],['type','id'])||options.allowCredentials[0].type!=='public-key')throw new Error('invalid_challenge');
+  const bytes=decode(options.challenge),id=decode(options.allowCredentials[0].id);
+  if(bytes.length!==32||id.length<1||id.length>1024)throw new Error('invalid_challenge');
+  const credential=await getCredential({publicKey:{challenge:bytes,rpId:hostname,allowCredentials:[{type:'public-key',id}],userVerification:'required',timeout:options.timeout},signal});
+  if(signal?.aborted||credential?.type!=='public-key'||encode(credential.rawId)!==options.allowCredentials[0].id||!credential.response)throw new Error('owner_stepup_cancelled');
+  const {clientDataJSON,authenticatorData,signature,userHandle}=credential.response;
+  return {ticket:challenge.ticket,expiresAt:challenge.expiresAt,nonce:challenge.nonce,assertion:{credentialId:encode(credential.rawId),clientDataJSON:encode(clientDataJSON),authenticatorData:encode(authenticatorData),signature:encode(signature),userHandle:userHandle===null?null:encode(userHandle)}};
+}

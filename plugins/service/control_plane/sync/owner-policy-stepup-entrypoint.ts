@@ -2,20 +2,28 @@ import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
 import {SQLiteStore} from "../worker/src/store.ts";
 import {createOwnerPolicyStepUp} from "./owner-policy-stepup.ts";
 import {createLegacyOwnerPolicyStepUp} from "./owner-policy-legacy-stepup.ts";
+import {createJoinPasskeyApproval} from "./join-passkey-approval.ts";
+import type {JoinPasskeyEnv} from "./join-passkey-approval.ts";
 import type {LegacyOwnerStepUpEnv} from "./owner-policy-legacy-stepup.ts";
 interface Env extends LegacyOwnerStepUpEnv {
+ JOIN_PASSKEY_REQUIRED?:string; JOIN_GRAPH_ID?:string;
+ LEGACY_GATE_PASSKEY_POLICY?:NonNullable<LegacyOwnerStepUpEnv["LEGACY_GATE_PASSKEY_POLICY"]>&NonNullable<JoinPasskeyEnv["LEGACY_GATE_PASSKEY_POLICY"]>;
  OWNER_POLICY_STEPUP_STATE?:DurableObjectNamespace<OwnerPolicyStepUpState>;
  SYNC_NODE_IDENTITY?:{authenticateIntent(workspace:string,node:string,token:unknown,sequence:unknown,proof:unknown,intent:string):Promise<{workspace:string,nodeId:string}|null>;isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>};
 }
 export class OwnerPolicyStepUpState extends DurableObject<Env>{
   private stepup:ReturnType<typeof createOwnerPolicyStepUp>|ReturnType<typeof createLegacyOwnerPolicyStepUp>;
-  constructor(ctx:DurableObjectState,env:Env){super(ctx,env);this.stepup=env.OWNER_POLICY_PASSKEY_MODE==="legacy-gate"?createLegacyOwnerPolicyStepUp(new SQLiteStore(ctx.storage),env):createOwnerPolicyStepUp(new SQLiteStore(ctx.storage),env);}
+  private joinApproval:ReturnType<typeof createJoinPasskeyApproval>;
+  constructor(ctx:DurableObjectState,env:Env){super(ctx,env);this.joinApproval=createJoinPasskeyApproval(new SQLiteStore(ctx.storage),env);this.stepup=env.OWNER_POLICY_PASSKEY_MODE==="legacy-gate"?createLegacyOwnerPolicyStepUp(new SQLiteStore(ctx.storage),env):createOwnerPolicyStepUp(new SQLiteStore(ctx.storage),env);}
   begin(kind:unknown,proposal:unknown,proof:unknown){return this.stepup.begin(kind,proposal,proof);}
   finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown){return this.stepup.finish(kind,proposal,proof,assertion);}
   status(kind:unknown,proposal:unknown,proof:unknown){return "status" in this.stepup?this.stepup.status(kind,proposal,proof):null;}
   resume(kind:unknown,proposal:unknown,proof:unknown){return "resume" in this.stepup?this.stepup.resume(kind,proposal,proof):null;}
   readSignedSetup(workspace:unknown,node:unknown,digest:unknown){return "readSignedSetup" in this.stepup?this.stepup.readSignedSetup(workspace,node,digest):null;}
   consumeMappingApproval(nonce:unknown,pd:unknown,jd:unknown){return "consumeMappingApproval" in this.stepup?this.stepup.consumeMappingApproval(nonce,pd,jd):false;}
+  beginJoin(i:unknown,label:unknown,p:unknown){return this.joinApproval.begin(i,label,p);}
+  consumeJoin(i:unknown,p:unknown){return this.joinApproval.consume(i,p);}
+  consumeJoinSigner(i:unknown,p:unknown){return this.joinApproval.consumeSigner(i,p);}
   consumeBaselineApproval(nonce:unknown,pd:unknown,jd:unknown){return "consumeBaselineApproval" in this.stepup?this.stepup.consumeBaselineApproval(nonce,pd,jd):false;}
 }
 function state(env:Env){
@@ -56,3 +64,8 @@ export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
 // Different nonce namespace and exact digest: baseline passkey approvals
 // cannot authorize mapping registration.
 export class LogicalMappingAuthorization extends WorkerEntrypoint<Env>{consume(nonce:unknown,pd:unknown,jd:unknown){return state(this.env).consumeMappingApproval(nonce,pd,jd);}}
+
+// Separate issuance and verification capabilities. Gate gets challenge only;
+// private Join and source-trust signers consume exact one-use approval.
+export class JoinInvitationApproval extends WorkerEntrypoint<Env>{begin(i:unknown,label:unknown,p:unknown){return state(this.env).beginJoin(i,label,p);}}
+export class JoinInvitationAuthorization extends WorkerEntrypoint<Env>{consume(i:unknown,p:unknown){return state(this.env).consumeJoin(i,p);}consumeSigner(i:unknown,p:unknown){return state(this.env).consumeJoinSigner(i,p);}}

@@ -83,6 +83,17 @@ test("source Join trust delegates only fixed public pins and exact committed bas
  const ownerKey=createPublicKey({key:JSON.parse(f.env.BASELINE_POLICY_SIGNING_PRIVATE_JWK),format:'jwk'});
  assert.ok(verify('sha256',Buffer.from('wick/control-plane/source-join-trust/v1\0'+JSON.stringify(result.claims)),ownerKey,Buffer.from(result.signature,'base64')));
  assert.equal(f.used(),false); // this is public trust only, not backup/policy approval
+ f.env.JOIN_PASSKEY_REQUIRED='true';
+ assert.equal(await signSourceJoinTrust(d,f.proof,f.env,f.options),null);
+ let signerApproval=0;
+ const stepup={...f.proof,joinPasskey:{label:'Fresh Wick',nonce:encode(Buffer.alloc(32,7)),assertion:{fixture:true}}};
+ f.env.JOIN_INVITATION_AUTHORIZATION={async consumeSigner(intent,proof){assert.equal(intent.ticketHash,d.ticketHash);assert.deepEqual(proof,stepup);return ++signerApproval===1}};
+ assert.equal(await signSourceJoinTrust(d,f.proof,f.env,f.options),null);
+ assert.ok(await signSourceJoinTrust(d,stepup,f.env,f.options));
+ assert.equal(await signSourceJoinTrust(d,stepup,f.env,f.options),null);
+ assert.equal(signerApproval,2);
+ delete f.env.JOIN_PASSKEY_REQUIRED;
+
  assert.equal(await signSourceJoinTrust({...d,receiptDigest:'0'.repeat(64)},f.proof,f.env,f.options),null);
  assert.equal(await signSourceJoinTrust(d,{...f.proof,origin:'https://other.example.test'},f.env,f.options),null);
  live=false;assert.equal(await signSourceJoinTrust(d,f.proof,f.env,f.options),null);

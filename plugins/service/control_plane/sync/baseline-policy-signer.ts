@@ -8,6 +8,7 @@ import type {DatabaseJoinDecision} from '../worker/src/database-join.ts';
 import type {JoinSourceEvidence} from './logical-policy.ts';
 import {canonicalBaselineProposal,baselineProposalDigest} from './baseline-policy-contract.ts';
 export interface BaselineSignerEnv extends WorkerEnv {
+ JOIN_PASSKEY_REQUIRED?:string; JOIN_INVITATION_AUTHORIZATION?:{consumeSigner(i:unknown,p:unknown):Promise<boolean>};
  BASELINE_JOIN_TRUST_SIGNER_ENABLED?:string; JOIN_SOURCE_BOOTSTRAP_PINS?:string; JOIN_SOURCE_BASELINE_EVIDENCE?:{evidence(workspace:string,node:string,dataset:string,graph:string):Promise<JoinSourceEvidence|null>};
  BASELINE_POLICY_SIGNER_ENABLED?:string; BASELINE_POLICY_SIGNING_PRIVATE_JWK?:string;
  BASELINE_POLICY_OWNER_FINGERPRINT?:string; BASELINE_POLICY_COMMAND_SIGNER_FINGERPRINT?:string;
@@ -60,9 +61,11 @@ export async function signBaselinePolicy(proposal:unknown,proof:unknown,nonce:un
 // exact mapping still requires the existing passkey ceremony.
 export async function signSourceJoinTrust(decision:DatabaseJoinDecision,proof:unknown,env:BaselineSignerEnv,{now=Date.now,fetchKeys=fetchAccessKeys}:{now?:()=>number,fetchKeys?:FetchKeys}={}):Promise<SignedSourceJoinTrust|null>{
  try{
-  if(env.BASELINE_JOIN_TRUST_SIGNER_ENABLED!=='true'||env.BASELINE_POLICY_SIGNER_ENABLED!=='true'||env.SYNC_AUTHORITY_STATUS_MODE!=='production'||!env.BASELINE_POLICY_SIGNING_PRIVATE_JWK||!env.BASELINE_POLICY_DEVICE_PIN||!env.JOIN_SOURCE_BOOTSTRAP_PINS||!env.JOIN_SOURCE_BASELINE_EVIDENCE||!exact(proof,['jwt','origin']))return null;
+  if(env.BASELINE_JOIN_TRUST_SIGNER_ENABLED!=='true'||env.BASELINE_POLICY_SIGNER_ENABLED!=='true'||env.SYNC_AUTHORITY_STATUS_MODE!=='production'||!env.BASELINE_POLICY_SIGNING_PRIVATE_JWK||!env.BASELINE_POLICY_DEVICE_PIN||!env.JOIN_SOURCE_BOOTSTRAP_PINS||!env.JOIN_SOURCE_BASELINE_EVIDENCE)return null;
+  const passkeyRequired=env.JOIN_PASSKEY_REQUIRED==='true';
+  if(!(passkeyRequired?exact(proof,['jwt','origin','joinPasskey'])&&!!env.JOIN_INVITATION_AUTHORIZATION:exact(proof,['jwt','origin'])))return null;
   const {jwt,origin}=proof as {jwt:string,origin:string};if(typeof jwt!=='string'||jwt.length>16384||origin!==env.DASHBOARD_ORIGIN||!origin)return null;
-  const request=new Request(origin,{headers:{'cf-access-jwt-assertion':jwt,origin}}),access=async()=>sameOriginMutation(request,env)&&await verifyOwner(request,env,{now,fetchKeys,maxTokenAgeSeconds:60})===env.ACCESS_OWNER_SUB;
+  const request=new Request(origin,{headers:{'cf-access-jwt-assertion':jwt,origin}}),access=async()=>sameOriginMutation(request,env)&&await verifyOwner(request,env,{now,fetchKeys,...(passkeyRequired?{}:{maxTokenAgeSeconds:60})})===env.ACCESS_OWNER_SUB;
   if(!await access()||decision.workspace!==env.WORKSPACE_ID||decision.graphId!==env.SYNC_AUTHORITY_GRAPH_ID||decision.expiresAt<=now()||decision.expiresAt>now()+300000)return null;
   const intent={workspace:decision.workspace,sourceNode:decision.sourceNode,dataset:decision.dataset,strategy:decision.strategy,graphId:decision.graphId,ticketHash:decision.ticketHash,expiresAt:decision.expiresAt};
   if(!parseJoinDecision(decision,intent))return null;
@@ -82,6 +85,7 @@ export async function signSourceJoinTrust(decision:DatabaseJoinDecision,proof:un
   }
   const key=await crypto.subtle.importKey('jwk',jwk,{name:'ECDSA',namedCurve:'P-256'},false,['sign']);
   if(!await access()||!await evidence()||decision.expiresAt<=now())return null;
+  if(passkeyRequired&&await env.JOIN_INVITATION_AUTHORIZATION!.consumeSigner(intent,proof)!==true)return null;
   const claims={decision:bundle.decision,pins:bundle.pins,sourceRecoveryFingerprint:first.recoveryFingerprint,origin:machine.origin,issuedAt:now(),expiresAt:decision.expiresAt+300000};
   return {claims,signature:await signed(key,'wick/control-plane/source-join-trust/v1\0',claims)};
  }catch{return null;}

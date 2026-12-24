@@ -1,7 +1,7 @@
 import {joinBootstrapToken} from "./join-token.ts"
 import type {JoinBootstrapToken} from "./join-token.ts"
 import {acknowledgeJoin,claimJoin,joinAuthority,joinSourceLive,joinStrategyReady,parseJoinDecision,parseRecoveryPublic,readJoin,recordJoin,revokeJoin} from "./database-join.ts"
-import type {DatabaseJoinDecision,DatabaseJoinStrategy,PendingDatabaseJoin,JoinRecipient} from "./database-join.ts"
+import type {DatabaseJoinDecision,DatabaseJoinStrategy,PendingDatabaseJoin,JoinRecipient,JoinOwnerProof} from "./database-join.ts"
 import { additionalRevocations, alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
 import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.ts'
 import { SQLiteStore } from './store.ts'
@@ -283,6 +283,26 @@ function heartbeatSync(tx: Store, node: NodeRecord, body: JsonObject, current: n
   return { ...(syncRequest && { syncRequest }), ...(syncReceiptStatus && { syncReceiptStatus }) }
 }
 
+async function beginJoinPairing(store:Store, request:Request, env:WorkerEnv, now:Now):Promise<Response>{
+  assert(env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&env.JOIN_INVITATION_APPROVAL&&joinAuthority(env),409,'database_join_unavailable')
+  const body=await json(request)
+  exact(body,['label','sourceNode'])
+  assert(displayLabel(body.label)&&identifier(body.sourceNode)&&joinSourceLive(store,body.sourceNode as string),409,'database_join_unavailable')
+  const label=body.label as string
+  assert(label.trim()===label,400,'invalid_label')
+  const jwt=request.headers.get('cf-access-jwt-assertion'),origin=request.headers.get('origin')
+  assert(jwt&&origin,401,'owner_reauth_required')
+  const ticket=token(),expiresAt=now()+5*60_000
+  const intent={workspace:env.WORKSPACE_ID as string,sourceNode:body.sourceNode as string,dataset:'all',strategy:'logical-merge' as const,graphId:env.SYNC_AUTHORITY_GRAPH_ID as string,ticketHash:await digest(ticket),expiresAt}
+  let approval:unknown
+  try{approval=await env.JOIN_INVITATION_APPROVAL.begin(intent,label,{jwt,origin})}catch{throw new Problem(503,'join_passkey_unavailable')}
+  const a=approval as {nonce?:unknown,options?:unknown}|null
+  assert(a&&isToken(a.nonce)&&a.options,409,'join_passkey_unavailable')
+  // A pending ticket is not registered or usable. The private approval binds
+  // its hash, exact label, source and expiry before the browser can commit.
+  return reply({ticket,expiresAt,nonce:a.nonce,options:a.options})
+}
+
 async function createPairing(store: Store, request: Request, env: WorkerEnv, now: Now, freshOwner: NonNullable<HandleOptions["freshOwner"]>): Promise<Response> {
   const body = await json(request)
   const invite = body.mode === 'invite'
@@ -291,7 +311,7 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
     // Join cannot silently degrade to independent pairing.
     if (body.database === 'join') {
       assert(joinAuthority(env),409,'database_join_unavailable')
-      exact(body,['label','mode','database','sourceNode','dataset','strategy'])
+      exact(body,['label','mode','database','sourceNode','dataset','strategy',...(env.GATE_JOIN_PASSKEY_REQUIRED==='true'?['passkey']:[])])
       assert(identifier(body.sourceNode) && identifier(body.dataset) &&
         ['empty-bootstrap','logical-merge'].includes(body.strategy as string),400,'invalid_join_source')
     } else if (body.database === 'new') exact(body, ['label', 'mode', 'database'])
@@ -302,10 +322,20 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
     assert(isToken(body.fingerprint), 400, 'invalid_fingerprint')
   }
   assert(displayLabel(body.label), 400, 'invalid_label')
-  const ticket = token()
-  const hash = await digest(ticket)
   const current = now()
-  const expiresAt = current + 5 * 60_000
+  const needsPasskey=invite&&body.database==='join'&&env.GATE_JOIN_PASSKEY_REQUIRED==='true'
+  let pending:{ticket:string,expiresAt:number,nonce:string,assertion:unknown}|null=null
+  if(needsPasskey){
+    const p=body.passkey
+    assert(p&&typeof p==='object'&&!Array.isArray(p),409,'join_passkey_required')
+    exact(p as JsonObject,['ticket','expiresAt','nonce','assertion'])
+    const v=p as Record<string,unknown>
+    assert(body.strategy==='logical-merge'&&body.dataset==='all'&&isToken(v.ticket)&&isToken(v.nonce)&&Number.isSafeInteger(v.expiresAt)&&Number(v.expiresAt)>current&&Number(v.expiresAt)<=current+300_000&&v.assertion&&typeof v.assertion==='object',409,'join_passkey_required')
+    pending=v as {ticket:string,expiresAt:number,nonce:string,assertion:unknown}
+  }
+  const ticket = pending?.ticket ?? token()
+  const hash = await digest(ticket)
+  const expiresAt = pending?.expiresAt ?? current + 5 * 60_000
   const statusId = invite ? crypto.randomUUID() : null
   let decision:DatabaseJoinDecision|null=null
   let bootstrap:JoinBootstrapToken|null=null
@@ -319,12 +349,13 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
     assert(jwt && origin,401,'owner_reauth_required')
     // The private authority also checks freshness. Report a stale Access
     // proof as an actionable owner error before invoking that authority.
-    assert(await freshOwner(request,env),409,'owner_reauth_required')
+    if(!needsPasskey)assert(await freshOwner(request,env),409,'owner_reauth_required')
+    const proof:JoinOwnerProof=pending?{jwt,origin,joinPasskey:{label:body.label as string,nonce:pending.nonce,assertion:pending.assertion}}:{jwt,origin}
     let signed:unknown
     try {
       assert(intent.strategy!=='logical-merge'||(env.GATE_LOGICAL_SYNC_INGRESS_ENABLED==='true'&&typeof env.LOGICAL_REVOKER?.revokeNode==='function'&&env.LOGICAL_DELIVERY&&['publish','pull','download'].every(k=>typeof (env.LOGICAL_DELIVERY as any)[k]==='function')),409,'database_join_unavailable')
       assert(joinStrategyReady(await authority.readiness(),intent.graphId,intent.strategy),409,'database_join_unavailable')
-      signed=await authority.issue(intent,{jwt,origin})
+      signed=await authority.issue(intent,proof)
     }
     catch (error) {if(error instanceof Problem)throw error;throw new Problem(503,'database_join_unavailable')}
     decision=parseJoinDecision(signed,intent)
@@ -723,7 +754,8 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
             env.ENROLLED_SYNC_CHUNK_IDENTITY==="true"&&Boolean(deviceOrigin)&&Boolean(env.GATE_BACKUP_SETUP_PROPOSALS)
         } : {}),
         ...(env.GATE_LOGICAL_MAPPING_SETUP_ENABLED!==undefined?{logicalMappingSetup:env.GATE_LOGICAL_MAPPING_SETUP_ENABLED==="true"&&env.GATE_OWNER_POLICY_STEPUP_ENABLED==="true"&&!!env.LOGICAL_MAPPING_SETUP&&!!env.LOGICAL_MAPPING_CANDIDATES&&!!env.OWNER_POLICY_STEPUP}:{}),
-        ...(env.GATE_LOGICAL_JOIN_TOKEN_ENABLED!==undefined?{logicalJoinToken:env.GATE_LOGICAL_JOIN_TOKEN_ENABLED==='true'&&!!env.GATE_JOIN_BOOTSTRAP_PINS&&!!joinAuthority(env)&&env.GATE_LOGICAL_MAPPING_SETUP_ENABLED==='true'}:{}),
+        ...(env.GATE_LOGICAL_JOIN_TOKEN_ENABLED!==undefined?{logicalJoinToken:env.GATE_LOGICAL_JOIN_TOKEN_ENABLED==='true'&&!!env.GATE_JOIN_BOOTSTRAP_PINS&&!!joinAuthority(env)&&env.GATE_LOGICAL_MAPPING_SETUP_ENABLED==='true'&&(env.GATE_JOIN_PASSKEY_REQUIRED!=='true'||!!env.JOIN_INVITATION_APPROVAL)}:{}),
+        ...(env.GATE_JOIN_PASSKEY_REQUIRED!==undefined?{logicalJoinPasskey:env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&!!env.JOIN_INVITATION_APPROVAL}:{}),
         storageMetadata: typeof env.STORAGE_METADATA?.usage === 'function',
       } : null
       return reply({ nodes, mode: dashboardMode(env), ...(pendingRevocations ? {pendingRevocations} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) })
@@ -743,6 +775,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
     if (request.method === 'POST') {
       assert(sameOriginMutation(request, env), 403, 'origin_required')
       assert(dashboardMode(env) === 'manage', 403, 'read_only')
+      if(path === '/v1/pairings/challenge') return await beginJoinPairing(store,request,env,now)
       if (path === '/v1/pairings') return await createPairing(store, request, env, now, freshOwner)
       if (route?.[2] === 'sync-now') {
         assert(request.url === new URL(request.url).origin + path, 400, 'invalid_sync_path')
