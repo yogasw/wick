@@ -9,6 +9,7 @@ import {goJSON} from './logical-apply-permit.ts';
 const enc=new TextEncoder();
 interface Env extends WorkerEnv{
  LOGICAL_MAPPING_OWNER_SIGNER_ENABLED?:string;
+ JOIN_PASSKEY_REQUIRED?:string;
  LOGICAL_SYNC_GRAPH_ID?:string;
  LOGICAL_OWNER_POLICY_SIGNING_JWK?:string;
  LOGICAL_RECEIPT_PUBLIC_JWK?:string;
@@ -26,7 +27,9 @@ export async function signMappingApproval(proposal:unknown,proof:unknown,nonce:u
   const {jwt,origin}=proof as {jwt:string,origin:string};
   if(typeof jwt!=='string'||jwt.length>16384||origin!==env.DASHBOARD_ORIGIN)return null;
   const req=new Request(origin,{headers:{'cf-access-jwt-assertion':jwt,origin}});
-  const access=async()=>sameOriginMutation(req,env)&&await verifyOwner(req,env,{now,fetchKeys,maxTokenAgeSeconds:60})===env.ACCESS_OWNER_SUB;
+  // In passkey Join mode, exact one-use mapping authorization below provides
+  // freshness; valid Access signature, actor and expiry remain mandatory.
+  const access=async()=>sameOriginMutation(req,env)&&await verifyOwner(req,env,{now,fetchKeys,...(env.JOIN_PASSKEY_REQUIRED==="true"?{}:{maxTokenAgeSeconds:60})})===env.ACCESS_OWNER_SUB;
   if(!await access())return null;
   const p=canonicalMappingProposal(proposal,env.WORKSPACE_ID),a=p.approval;
   if(a.graph!==env.LOGICAL_SYNC_GRAPH_ID||await env.SYNC_NODE_IDENTITY.isProofRegisteredAndNotRevoked(a.workspace,a.node)!==true)return null;

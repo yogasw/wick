@@ -10,20 +10,24 @@ import {verifyLegacyGateOwner,legacyClientOptions,legacyAssertion} from "./legac
 import type {LegacyGateOwnerEnv} from "./legacy-gate-passkey-policy.ts";
 interface Env extends StepUpEnv,LegacyGateOwnerEnv{
   OWNER_POLICY_PASSKEY_MODE?:string;
+  JOIN_PASSKEY_REQUIRED?:string;
   LOGICAL_MAPPING_OWNER_SIGNER?:{sign(proposal:unknown,proof:unknown,nonce:string):Promise<SignedMappingApproval|null>};
   BASELINE_POLICY_SIGNER?:{sign(proposal:unknown,proof:unknown,nonce:string):Promise<unknown>};
-  LEGACY_GATE_PASSKEY_POLICY?:{begin(intent:string,nonce:string,proof:unknown):Promise<unknown>;finish(intent:string,nonce:string,proof:unknown,assertion:unknown):Promise<boolean>};
+  LEGACY_GATE_PASSKEY_POLICY?:{begin(intent:string,nonce:string,proof:unknown):Promise<unknown>;finish(intent:string,nonce:string,proof:unknown,assertion:unknown):Promise<boolean>;beginMapping?(intent:string,nonce:string,proof:unknown):Promise<unknown>;finishMapping?(intent:string,nonce:string,proof:unknown,assertion:unknown):Promise<boolean>};
 }
 type Pending={nonce:string,intent:string,jwtDigest:string,expiresAt:number,credentialId?:string};
 type Approval={nonce:string,proposalDigest:string,jwtDigest:string,expiresAt:number};
 const approvalKey="owner-policy:baseline-approval";
 const mappingApprovalKey="owner-policy:logical-mapping-approval";
-const key="owner-policy:legacy-challenge",deny=()=>Error("owner_policy_stepup_denied");
+const key="owner-policy:legacy-challenge",mappingKey="owner-policy:legacy-mapping-challenge",deny=()=>Error("owner_policy_stepup_denied");
 export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,fetchKeys=fetchAccessKeys}:{now?:()=>number,fetchKeys?:FetchKeys}={}){
+  const mappingPasskey=(kind:unknown)=>kind==="logical-mapping"&&env.JOIN_PASSKEY_REQUIRED==="true";
+  const pendingKey=(kind:unknown)=>mappingPasskey(kind)?mappingKey:key;
   async function auth(kind:unknown,proposal:unknown,proof:unknown,readOnly=false){
     if(env.OWNER_POLICY_STEPUP_ENABLED!=="true"||env.OWNER_POLICY_PASSKEY_MODE!=="legacy-gate"||
        env.OWNER_PASSKEY_PIN!==undefined||!env.LEGACY_GATE_PASSKEY_POLICY||!env.WORKSPACE_ID)throw deny();
-    const a=await verifyLegacyGateOwner(env,proof,{now,fetchKeys,readOnly});
+    if(mappingPasskey(kind)&&(typeof env.LEGACY_GATE_PASSKEY_POLICY.beginMapping!=="function"||typeof env.LEGACY_GATE_PASSKEY_POLICY.finishMapping!=="function"))throw deny();
+    const a=await verifyLegacyGateOwner(env,proof,{now,fetchKeys,readOnly:readOnly||mappingPasskey(kind)});
     const canonical=kind==="logical-mapping"?canonicalMappingProposal(proposal,env.WORKSPACE_ID):(kind==="baseline"||kind==="setup")?canonicalBaselineProposal(proposal,env.WORKSPACE_ID,Math.floor(now()/1000)):canonicalOwnerPolicyProposal(kind,proposal,env.WORKSPACE_ID);
     if(kind==="setup"){const q=canonicalBaselineProposal(canonical,env.WORKSPACE_ID,Math.floor(now()/1000)).policy;if(!env.CHUNK_OWNER_POLICY||!env.KEY_ENVELOPE_OWNER_POLICY||!env.BASELINE_POLICY_SIGNER||q.allow_backup!==true||q.capture.Generation!==1||q.capture.KeyEpoch!==1||q.remote_policy_epoch!==1)throw deny();}
     if((kind==="logical-mapping"&&!env.LOGICAL_MAPPING_OWNER_SIGNER)||(kind==="chunk"&&!env.CHUNK_OWNER_POLICY)||(kind==="envelope"&&!env.KEY_ENVELOPE_OWNER_POLICY)||(kind==="baseline"&&!env.BASELINE_POLICY_SIGNER))throw deny();
@@ -106,13 +110,13 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
       }
       if(setupBusy)throw deny();
       const r:Pending={nonce:token(),intent:a.intent,jwtDigest:a.jwtDigest,expiresAt:now()+45000};
-      store.atomic(tx=>tx.put(key,r));
-      const raw=await env.LEGACY_GATE_PASSKEY_POLICY!.begin(r.intent,r.nonce,a.proof);
+      const k=pendingKey(kind);store.atomic(tx=>tx.put(k,r));
+      const raw=await (mappingPasskey(kind)?env.LEGACY_GATE_PASSKEY_POLICY!.beginMapping!(r.intent,r.nonce,a.proof):env.LEGACY_GATE_PASSKEY_POLICY!.begin(r.intent,r.nonce,a.proof));
       const options=legacyClientOptions(raw,a.rpId);
       store.atomic(tx=>{
-        const current=tx.get<Pending>(key);
+        const current=tx.get<Pending>(k);
         if(!current||current.nonce!==r.nonce||current.expiresAt<=now())throw deny();
-        tx.put(key,{...r,credentialId:options.allowCredentials[0].id});
+        tx.put(k,{...r,credentialId:options.allowCredentials[0].id});
       });
       return options;
     }catch{return null;}
@@ -121,11 +125,11 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
     try{
       if(setupBusy)throw deny();
       const a=await auth(kind,proposal,proof),converted=legacyAssertion(assertion);
-      const r=store.get<Pending>(key);
+      const challengeKey=pendingKey(kind),r=store.get<Pending>(challengeKey);
       if(!r||r.intent!==a.intent||r.jwtDigest!==a.jwtDigest||r.expiresAt<=now()||r.credentialId!==converted.id)throw deny();
       // The original legacy DO owns all credential and authenticator counter
       // verification and atomically consumes its original pending ceremony.
-      if(await env.LEGACY_GATE_PASSKEY_POLICY!.finish(r.intent,r.nonce,a.proof,assertion)!==true)throw deny();
+      if(await (mappingPasskey(kind)?env.LEGACY_GATE_PASSKEY_POLICY!.finishMapping!(r.intent,r.nonce,a.proof,assertion):env.LEGACY_GATE_PASSKEY_POLICY!.finish(r.intent,r.nonce,a.proof,assertion))!==true)throw deny();
       const checked=await auth(kind,proposal,proof);
       if(checked.intent!==r.intent||checked.jwtDigest!==r.jwtDigest)throw deny();
       if(kind==="setup"){
@@ -148,9 +152,9 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
       const approval:Approval|null=kind==="baseline"?{nonce:token(),proposalDigest:await baselineProposalDigest(a.canonical),jwtDigest:await digest(a.proof.jwt),expiresAt:Math.min(r.expiresAt,now()+30000)}:kind==="logical-mapping"?{nonce:token(),proposalDigest:await mappingProposalDigest(canonicalMappingProposal(a.canonical,env.WORKSPACE_ID!)),jwtDigest:await digest(a.proof.jwt),expiresAt:Math.min(r.expiresAt,now()+30000)}:null;
       const exactApprovalKey=kind==="logical-mapping"?mappingApprovalKey:approvalKey;
       store.atomic(tx=>{
-        const current=tx.get<Pending>(key);
+        const current=tx.get<Pending>(challengeKey);
         if(!current||current.nonce!==r.nonce||current.intent!==r.intent||current.expiresAt<=now())throw deny();
-        tx.remove(key);if(approval){const prior=tx.get<Approval>(exactApprovalKey);if(approval.expiresAt<=now()||prior&&prior.expiresAt>now())throw deny();tx.put(exactApprovalKey,approval);}
+        tx.remove(challengeKey);if(approval){const prior=tx.get<Approval>(exactApprovalKey);if(approval.expiresAt<=now()||prior&&prior.expiresAt>now())throw deny();tx.put(exactApprovalKey,approval);}
       });
       if(approval&&kind==="logical-mapping"){const result=await env.LOGICAL_MAPPING_OWNER_SIGNER!.sign(a.canonical,a.proof,approval.nonce);if(!result)return null;return result;}
       if(approval){const result=await env.BASELINE_POLICY_SIGNER!.sign(a.canonical,a.proof,approval.nonce);if(!result||typeof result!=="object"||Object.keys(result).length!==3||!["trust","policy","owner_public_der"].every(k=>Object.hasOwn(result,k)&&typeof (result as Record<string,unknown>)[k]==="string"&&((result as Record<string,string>)[k]).length<=65536))return null;return result;}

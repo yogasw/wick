@@ -15,7 +15,7 @@
  async function approve(){
   if(!review||!checked||busy)return;busy=true;notice='';controller=new AbortController();
   try{await approveOwnerPolicy('logical-mapping',review.proposal,{signal:controller.signal});notice='Mapping approved. Wick will retrieve its signed setup automatically. This does not mean sync has completed.';review=null;checked=false;}
-  catch(e){notice=e?.message==='owner_reauth'?'Sign out of Gate and sign in again to refresh your owner session.':controller.signal.aborted?'Approval cancelled. You can retry.':'Approval unavailable or cancelled. Refresh status before retrying.';}
+  catch(e){notice=e?.message==='owner_reauth'?'Your Gate owner session could not be verified. Reopen Gate and retry.':controller.signal.aborted?'Approval cancelled. You can retry.':'Approval unavailable or cancelled. Refresh status before retrying.';}
   finally{busy=false;controller=null;await refresh(true);}
  }
  onMount(()=>{void refresh();timer=setInterval(()=>void refresh(true),5000);return()=>{clearInterval(timer);controller?.abort();};});

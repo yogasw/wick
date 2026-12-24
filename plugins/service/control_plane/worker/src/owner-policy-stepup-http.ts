@@ -1,6 +1,7 @@
 // Optional integration seam for the existing Gate owner wrapper. It is NOT
 // mounted by default and cannot be reached through machine ingress.
 import {verifyOwner,sameOriginMutation} from "./auth.ts";
+import type {VerifyOwnerOptions} from "./auth.ts";
 import type {WorkerEnv} from "./types.ts";
 import {canonicalMappingProposal} from "../../sync/logical-mapping-registry.ts";
 import type {MappingOwnerProposal} from "../../sync/logical-mapping-registry.ts";
@@ -58,16 +59,16 @@ function mappingSignedResult(raw:unknown,proposal:MappingOwnerProposal){
  if(typeof r.signature!=="string"||!/^[A-Za-z0-9_-]{86}$/u.test(r.signature)||JSON.stringify(canonicalMappingProposal({approval:r.approval,grantPublicDER:r.grantPublicDER,recoveryPublic:r.recoveryPublic},proposal.approval.workspace))!==JSON.stringify(proposal))throw Error("invalid_mapping_receipt");
  return {approval:proposal.approval,signature:r.signature,grantPublicDER:proposal.grantPublicDER,recoveryPublic:proposal.recoveryPublic};
 }
-export async function ownerPolicyStepUpHTTP(request:Request,env:Env):Promise<Response|null>{
+export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOptions:VerifyOwnerOptions={}):Promise<Response|null>{
   const url=new URL(request.url);
   if(!paths.has(url.pathname))return null;
   if(env.GATE_OWNER_POLICY_STEPUP_ENABLED!=="true"||!env.OWNER_POLICY_STEPUP||url.origin!==env.DASHBOARD_ORIGIN||url.search)return reply(404,{error:"not_found"});
  if(url.pathname==="/v1/owner/policy/mappings"){
-   if(request.method!=="GET"||!await verifyOwner(request,env))return reply(403,{error:"owner_reauth"});
+   if(request.method!=="GET"||!await verifyOwner(request,env,verifyOptions))return reply(403,{error:"owner_reauth"});
    try{return reply(200,{candidates:await mappingCandidates(env)});}catch{return reply(503,{error:"mapping_setup_unavailable"});}
  }
  if(url.pathname==="/v1/owner/policy/setup"){
-   if(request.method!=="GET"||!await verifyOwner(request,env)||!env.OWNER_POLICY_STEPUP.status)return reply(403,{error:"owner_reauth"});
+   if(request.method!=="GET"||!await verifyOwner(request,env,verifyOptions)||!env.OWNER_POLICY_STEPUP.status)return reply(403,{error:"owner_reauth"});
    try{
     const proof={jwt:request.headers.get("cf-access-jwt-assertion"),origin:env.DASHBOARD_ORIGIN};
     const proposals=await Promise.all(configuredProposals(env).map(async proposal=>({proposal,status:setupStatus(await env.OWNER_POLICY_STEPUP!.status!("setup",proposal,proof),proposal)})));
@@ -75,13 +76,16 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env):Promise<Res
    }catch{return reply(503,{error:"setup_unavailable"});}
  }
  if(request.method!=="POST")return reply(404,{error:"not_found"});
-  if(!sameOriginMutation(request,env)||!await verifyOwner(request,env,{maxTokenAgeSeconds:60}))return reply(403,{error:"owner_reauth"});
+  if(!sameOriginMutation(request,env)||!await verifyOwner(request,env,verifyOptions))return reply(403,{error:"owner_reauth"});
   try{
     if(request.headers.get("content-type")!=="application/json")return reply(400,{error:"invalid_request"});
     const input=await read(request);
     const commit=url.pathname.endsWith("/commit"),resume=url.pathname.endsWith("/resume");
     if(!exact(input,commit?["kind","proposal","assertion"]:["kind","proposal"])||!["chunk","envelope","baseline","setup","logical-mapping"].includes(input.kind))return reply(400,{error:"invalid_request"});
     if(resume&&input.kind!=="setup")return reply(400,{error:"invalid_request"});
+    // Mapping is a separate exact owner passkey ceremony in Join mode; all
+    // other policy writes retain their original fresh Access requirement.
+    if(!(input.kind==="logical-mapping"&&env.GATE_JOIN_PASSKEY_REQUIRED==="true")&&!await verifyOwner(request,env,{...verifyOptions,maxTokenAgeSeconds:60}))return reply(403,{error:"owner_reauth"});
     if(input.kind==="logical-mapping"){
       const p=canonicalMappingProposal(input.proposal,env.WORKSPACE_ID!);
       if(!(await mappingCandidates(env)).some(x=>JSON.stringify(x.proposal)===JSON.stringify(p)))return reply(403,{error:"mapping_not_pending"});

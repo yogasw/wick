@@ -135,10 +135,11 @@ test("transient initial policy failure preserves the passkey and expired approva
  assert.equal(f.counter(),9);
 });
 
-test("mapping passkey approval signs and registers only the exact pending device commitment, separate nonce from backup",async()=>{
+for(const relaxed of [false,true])test("mapping passkey approval signs/registers exact pending scope, separate nonce; passkey Join mode="+relaxed,async()=>{
  const {createLogicalMappingRegistry,canonicalMappingProposal,mappingProposalDigest}=await import('./logical-mapping-registry.ts');
  const {signMappingApproval}=await import('./logical-mapping-owner-signer.ts');
- const f=fixture(),proof=f.proof(),graph='a'.repeat(64),node='node';
+ const f=fixture(),proof=f.proof(relaxed?{iat:Math.floor(f.options.now()/1000)-120}:{}),graph='a'.repeat(64),node='node';
+ if(relaxed)f.env.JOIN_PASSKEY_REQUIRED='true';
  const keys=()=>generateKeyPairSync('ec',{namedCurve:'prime256v1'});
  const ownerKey=keys(),receipt=keys(),remote=keys(),grant=keys();
  const fp=(k:any)=>createHash('sha256').update(k.publicKey.export({format:'der',type:'spki'})).digest('hex');
@@ -154,6 +155,17 @@ test("mapping passkey approval signs and registers only the exact pending device
  await assert.rejects(registry.approved(workspace,node,p.approval.policySHA256));
  let usedNonce='';
  f.env.LOGICAL_MAPPING_OWNER_SIGNER={async sign(raw:any,pf:any,nonce:string){usedNonce=nonce;assert.equal(f.adapter.consumeBaselineApproval(nonce,await mappingProposalDigest(p),await digest(pf.jwt)),false);return signMappingApproval(raw,pf,nonce,signerEnv,f.options);}};
+ if(relaxed){
+  assert.equal(await f.adapter.begin('chunk',proposal,proof),null);
+  assert.equal(await f.legacy.begin(enc(randomBytes(32)),enc(randomBytes(32)),proof),null);
+  const {ownerPolicyStepUpHTTP}=await import('../worker/src/owner-policy-stepup-http.ts');
+  const env={...f.env,GATE_OWNER_POLICY_STEPUP_ENABLED:"true",GATE_JOIN_PASSKEY_REQUIRED:"true",GATE_LOGICAL_MAPPING_SETUP_ENABLED:"true",LOGICAL_MAPPING_CANDIDATES:{candidates:()=>registry.candidates(workspace)},OWNER_POLICY_STEPUP:{begin:()=>({challenge:enc(Buffer.alloc(32,9)),rpId:"gate.example.test",allowCredentials:[{type:"public-key",id:"YQ"}],userVerification:"required",timeout:45000})}};
+  const req=(kind:string,body:any,jwt=proof.jwt)=>new Request(origin+"/v1/owner/policy/challenge",{method:"POST",headers:{origin,"content-type":"application/json","cf-access-jwt-assertion":jwt},body:JSON.stringify({kind,proposal:body})});
+  assert.equal((await ownerPolicyStepUpHTTP(req("logical-mapping",p),env,f.options))?.status,200);
+  assert.equal((await ownerPolicyStepUpHTTP(req("chunk",proposal),env,f.options))?.status,403);
+  assert.equal((await ownerPolicyStepUpHTTP(req("logical-mapping",p,f.proof({exp:Math.floor(f.options.now()/1000)-1}).jwt),env,f.options))?.status,403);
+  assert.equal((await ownerPolicyStepUpHTTP(req("logical-mapping",{...p,approval:{...p.approval,policySHA256:"d".repeat(64)}}),env,f.options))?.status,403);
+ }
  const opts=await f.adapter.begin('logical-mapping',p,proof);assert.ok(opts);
  const assertion=f.assertion(opts.challenge,8);
  assert.equal(await f.adapter.finish('logical-mapping',{...p,approval:{...p.approval,policySHA256:'d'.repeat(64)}},proof,assertion),null);
