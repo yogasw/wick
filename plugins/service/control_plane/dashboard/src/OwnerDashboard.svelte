@@ -800,6 +800,15 @@
                         {/each}
                       </dl>
                     {/if}
+                    <details class="compact-details">
+                      <summary>Excluded &amp; local-only data</summary>
+                      <dl class="facts" aria-label="Join scope exclusions">
+                        <div><dt>OAuth connector accounts</dt><dd>Local only — sign in on this device</dd></div>
+                        <div><dt>Passkeys, tokens, device identity and master keys</dt><dd>Local only — not copied between devices</dd></div>
+                        <div><dt>Notes, workflows and data tables</dt><dd>Outside this Join's verified connector scope</dd></div>
+                      </dl>
+                      <small>Match covers only owner-approved portable connector records. Excluded data is not counted as matched.</small>
+                    </details>
                     {#if join.role==='recipient' && join.state==='awaiting-artifact' && infrastructure?.r2JoinRestore && canWrite}
                       {#if ['not-started','resume-required'].includes(join.r2Restore)}
                         {#if restoreReview===node.id}
@@ -970,8 +979,8 @@
           <p>Gate and its registry API require Cloudflare Access. Your current session has {canWrite ? 'owner access' : 'read-only access'}.</p></div>
         <div class="data-row"><div><h2>Hybrid post-quantum encryption</h2><span class="badge">Check on Wick</span></div>
           <p>Wick handles local encryption. Gate cannot tell whether it is enabled on a device and never reads private keys.</p></div>
-        <div class="data-row"><div><h2>Remote key management (KMS)</h2><span class="badge caution">Unavailable here</span></div>
-          <p>{infrastructure?.kmsRevoker ? 'A KMS revocation binding is configured, but remote unlock is not enabled.' : 'KMS is not linked to this Gate. Device pairing does not configure remote key management.'} <a href="#workers">View Worker setup guide</a>.</p></div>
+        <div class="data-row"><div><h2>Remote key management (KMS)</h2><span class="badge caution">Remote unlock not enabled</span></div>
+          <p>{infrastructure?.kmsRevoker ? 'A KMS revocation binding is configured. Join recovery is separate and uses a recipient-specific approved recovery envelope.' : 'KMS is not linked to this Gate. Device pairing does not configure remote key management.'} <a href="#workers">View Worker setup guide</a>.</p></div>
         <div class="data-row"><div><h2>Device access</h2><span class="badge">Registry-managed</span></div>
           <p>Owners can revoke device access from the registry. <a href="#devices">Manage devices</a></p></div>
       </section>

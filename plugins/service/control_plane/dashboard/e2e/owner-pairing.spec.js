@@ -227,6 +227,9 @@ test('existing device continues R2 Join and shows independently verified compone
  await expect(page.getByText('R2 snapshot validation reported', {exact:false})).toBeVisible();
  await expect(page.getByText('Different / conflict',{exact:false})).toBeVisible();
  await expect(page.getByLabel('Verified component matches')).toContainText('0/1 verified · 1 different');
+ await page.getByText('Excluded & local-only data',{exact:true}).click();
+ await expect(page.getByLabel('Join scope exclusions')).toContainText('Local only — sign in on this device');
+ await expect(page.getByLabel('Join scope exclusions')).toContainText('not copied between devices');
  // Never report Match merely because the UI receives a contradictory claimed
  // state or initial catalog overlap.
  join.match='match';join.dataMatch.state='match';
