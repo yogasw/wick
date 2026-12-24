@@ -601,6 +601,12 @@ test('one-token database join durably binds verified recovery key and queues onl
   assert.equal((await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})).status,409)
   assert.equal(issues,0)
   mergeReady=true
+  f.options.freshOwner=async()=>null
+  const stale=await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})
+  assert.equal(stale.status,409)
+  assert.equal((await stale.json()).error,'owner_reauth_required')
+  assert.equal(issues,0)
+  delete f.options.freshOwner
   let issued=await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})
   assert.equal(issued.status,201)
   const pack=await issued.json()

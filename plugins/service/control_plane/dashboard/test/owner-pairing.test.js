@@ -116,3 +116,12 @@ test('logical join uses one exact source-bound wickpair2 invitation',async()=>{
   assert.deepEqual(await createOwnerInvitation({label:'Fresh Wick',setup,sourceNode},{request,now}),{ticket:token(sourceNode),expiresAt,pairingId:'pair-id'});
   await assert.rejects(createOwnerInvitation({label:'Fresh Wick',setup,sourceNode},{now,request:async()=>Response.json({pairingToken:token('wrong-source'),expiresAt,pairingId:'pair-id'},{status:201})}),{code:'invalid_response'});
 });
+
+test('source-bound invitations distinguish stale Access from private authority refusal',async()=>{
+ const {createOwnerInvitation}=await import('../src/owner-client.js');
+ const setup={deviceOrigin:'https://devices.example.test',workspaceId:'exact-workspace'};
+ const data={label:'Fresh Wick',setup,sourceNode:'source-kilo'};
+ for(const [status,error] of [[409,'owner_reauth_required'],[409,'database_join_unavailable'],[503,'database_join_unavailable'],[503,'registry_unavailable']]){
+  await assert.rejects(createOwnerInvitation(data,{now,request:async()=>Response.json({error},{status})}),{code:error==='registry_unavailable'?'unavailable':error});
+ }
+});

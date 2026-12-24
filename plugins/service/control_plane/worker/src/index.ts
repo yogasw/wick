@@ -19,6 +19,7 @@ type Signer = (proposal: CommandProposal, env: WorkerEnv, request: Request) => P
 export interface HandleOptions {
   now?: Now
   owner?: (request: Request, env: WorkerEnv) => Promise<string | null>
+  freshOwner?: (request: Request, env: WorkerEnv) => Promise<string | null>
   sign?: Signer
   machineHeartbeat?: boolean
   scheduleRevocation?: (time: number) => Promise<void>
@@ -282,7 +283,7 @@ function heartbeatSync(tx: Store, node: NodeRecord, body: JsonObject, current: n
   return { ...(syncRequest && { syncRequest }), ...(syncReceiptStatus && { syncReceiptStatus }) }
 }
 
-async function createPairing(store: Store, request: Request, env: WorkerEnv, now: Now): Promise<Response> {
+async function createPairing(store: Store, request: Request, env: WorkerEnv, now: Now, freshOwner: NonNullable<HandleOptions["freshOwner"]>): Promise<Response> {
   const body = await json(request)
   const invite = body.mode === 'invite'
   const origin = invite && gateMachineEnabled(env) ? gateMachineOrigin(env) : null
@@ -316,6 +317,9 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
     const jwt=request.headers.get('cf-access-jwt-assertion')
     const origin=request.headers.get('origin')
     assert(jwt && origin,401,'owner_reauth_required')
+    // The private authority also checks freshness. Report a stale Access
+    // proof as an actionable owner error before invoking that authority.
+    assert(await freshOwner(request,env),409,'owner_reauth_required')
     let signed:unknown
     try {
       assert(intent.strategy!=='logical-merge'||(env.GATE_LOGICAL_SYNC_INGRESS_ENABLED==='true'&&typeof env.LOGICAL_REVOKER?.revokeNode==='function'&&env.LOGICAL_DELIVERY&&['publish','pull','download'].every(k=>typeof (env.LOGICAL_DELIVERY as any)[k]==='function')),409,'database_join_unavailable')
@@ -620,6 +624,7 @@ export function dashboardMode(env: WorkerEnv): 'manage' | 'readonly' | null {
 export async function handle(request: Request, env: WorkerEnv, store: Store, options: HandleOptions = {}): Promise<Response> {
   const now = options.now ?? Date.now
   const owner = options.owner ?? verifyOwner
+  const freshOwner = options.freshOwner ?? options.owner ?? ((r: Request,e: WorkerEnv)=>verifyOwner(r,e,{now,maxTokenAgeSeconds:60}))
   const sign = options.sign ?? signRegistryCommand
   try {
     const path = new URL(request.url).pathname
@@ -738,7 +743,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
     if (request.method === 'POST') {
       assert(sameOriginMutation(request, env), 403, 'origin_required')
       assert(dashboardMode(env) === 'manage', 403, 'read_only')
-      if (path === '/v1/pairings') return await createPairing(store, request, env, now)
+      if (path === '/v1/pairings') return await createPairing(store, request, env, now, freshOwner)
       if (route?.[2] === 'sync-now') {
         assert(request.url === new URL(request.url).origin + path, 400, 'invalid_sync_path')
         return await requestDeltaSync(store, route[1], request, env, now)

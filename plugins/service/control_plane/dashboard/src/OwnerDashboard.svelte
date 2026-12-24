@@ -170,6 +170,9 @@
   let pairValid = $derived(pairingLabel(pairLabel) && enrollmentAvailable && pairIntent.available);
   const pairMessages = {
     access_required: 'Pairing was denied. Check your Cloudflare Access session and the dashboard origin.',
+    owner_reauth_required: 'Join requires fresh owner authentication. Sign out of Gate only, sign in again, and generate within 60 seconds.',
+    database_join_unavailable: 'The source device or private Join authority could not authorize this invitation. Check the source has a verified backup and heartbeat, then try again.',
+    conflict: 'Pairing could not be confirmed because the registry state changed. Reload and try again.',
     read_only: 'The dashboard is read-only. Pairing is disabled.',
     registry_limit: 'Too many active pairing codes. Wait for an existing code to expire, then try again.',
     invalid_request: 'The registry rejected the request. Check the device label.',

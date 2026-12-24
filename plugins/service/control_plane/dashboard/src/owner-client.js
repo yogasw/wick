@@ -123,6 +123,12 @@ export async function requestJSON(path, signal, request, write = false, body = {
   if (write && response.status === 429) throw new OwnerReadError('registry_limit');
   // An explicit refusal of the current state (for example a device that is
   // not ready for Sync now). The write did not happen; it is not a lost reply.
+  if (write && path === '/v1/pairings' && [409,503].includes(response.status)) {
+    let error = null;
+    try { error = (await parseResponse(response, signal))?.error; } catch { /* generic fallback */ }
+    if (error === 'owner_reauth_required' || error === 'database_join_unavailable') throw new OwnerReadError(error);
+    throw new OwnerReadError(response.status === 409 ? 'conflict' : 'unavailable');
+  }
   if (write && response.status === 409) throw new OwnerReadError('conflict');
   if (write && response.status === 400) throw new OwnerReadError('invalid_request');
   if (!response.ok && !(write && response.status === 503)) throw new OwnerReadError('unavailable');
