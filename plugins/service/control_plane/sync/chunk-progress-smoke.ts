@@ -5,7 +5,7 @@ import {spawn} from "node:child_process";
 import {once} from "node:events";
 import {mkdtemp,mkdir,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {join,posix} from "node:path";
 import {writeModule} from "../tools/worker-module.ts";
 const cwd=await mkdtemp(join(tmpdir(),"wick-chunk-progress-"));
 const port=Number(process.env.WORKERD_TEST_PORT??"19861");
@@ -108,11 +108,20 @@ try{
  const mods=(list:string[])=>list.map(n=>`(name="${n}.mjs",esModule=embed "${n}.mjs")`).join(",");
  const name=(n:string,s:string,e:string)=>`(name="${n}",service=(name="${s}",entrypoint="${e}"))`;
  const worker=(n:string,list:string[],bindings:string,extra="")=>`(name="${n}",worker=(compatibilityDate="2026-12-17",modules=[${mods(list)}], bindings=[${bindings}]${extra}))`;
- const authority=worker("authority",[...names.filter(n=>!n.includes("receipt")&&!n.includes("private-http"))],
+
+ const consolidate=process.env.WICK_CONSOLIDATED_CONTROL_TEST==="true";
+ async function bundle(entry:string){
+  const seen=new Set<string>();const {workerModule}=await import("../tools/worker-module.ts");async function walk(p:string){if(seen.has(p))return;seen.add(p);const n=p.replace(/\.ts$/,".mjs");await mkdir(join(cwd,posix.dirname(n)),{recursive:true});const b=workerModule(new URL("../"+p,import.meta.url));await writeFile(join(cwd,n),b);for(const m of b.matchAll(/(?:from\s*|import\s*)["'](\.{1,2}\/[^"']+\.mjs)["']/g))await walk(posix.normalize(posix.join(posix.dirname(p),m[1])).replace(/\.mjs$/,".ts"));}
+  await walk(entry);return [...seen].map(p=>p.replace(/\.ts$/,""));
+ }
+ const authorityModules=consolidate?await bundle("sync/consolidated-control-entrypoint.ts"):names.filter(n=>!n.includes("receipt")&&!n.includes("private-http"));
+ const signerModules=consolidate?await bundle("sync/compact-signing-entrypoint.ts"):["sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart"];
+ const extraNamespaces=consolidate?[ "JoinAuthorityRegistry","LogicalMappingRegistry","LogicalPolicyRegistry","LogicalSyncRegistry"].map(c=>',(className="'+c+'",uniqueKey="physical-smoke-'+c+'",enableSql=true)').join(""):"";
+ const authority=worker("authority",authorityModules,
  [`(name="WORKSPACE_ID",text="lab")`,`(name="SYNC_AUTHORITY_STATUS_MODE",text="production")`,`(name="SYNC_AUTHORITY_GRAPH_ID",text="${"1".repeat(64)}")`,`(name="CHUNK_PROGRESS",durableObjectNamespace=(className="ChunkProgressRegistry"))`,name("SYNC_NODE_IDENTITY","identity","Identity"),name("KEY_ENVELOPE_READINESS","identity","EnvelopeReadiness"),name("CHUNK_STORAGE","storage","Storage"),name("CHUNK_READER","storage","Reader"),name("CHUNK_RECEIPT_SIGNER","signer","ChunkReceiptSigner")].join(","),
- ',durableObjectNamespaces=[(className="ChunkProgressRegistry",uniqueKey="fixture-chunk-progress",enableSql=true)],durableObjectStorage=(localDisk="disk")');
+ ',durableObjectNamespaces=[(className="ChunkProgressRegistry",uniqueKey="fixture-chunk-progress",enableSql=true)'+extraNamespaces+'],durableObjectStorage=(localDisk="disk")');
  const services=[authority,worker("identity",["identity"],""),worker("storage",["storage","sync/bounded-chunk","sync/stream-multipart"],[name("LEASE","authority","ChunkLeaseVerifier"),name("READ_LEASE","authority","ChunkReadLeaseVerifier")].join(",")),
- worker("signer",["sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart"],`(name="CHUNK_RECEIPT_PRIVATE_JWK",text=${JSON.stringify(jwk)})`),
+ worker("signer",signerModules,`(name="CHUNK_RECEIPT_PRIVATE_JWK",text=${JSON.stringify(jwk)})`),
  worker("front",["front","sync/chunk-private-http","sync/private-device-http","sync/chunk-policy-probe","sync/bounded-chunk","sync/stream-multipart"],[name("MANAGER","authority","ChunkPolicyManager"),name("COORD","authority","ChunkCoordinator"),name("RECIPIENT","authority","ChunkRecipientCoordinator"),name("STATUS","authority","ChunkAuthorityStatus")].join(",")),
  '(name="disk",disk=(path="state",writable=true))'];
  await writeFile(join(cwd,"config.capnp"),'using Workerd=import "/workerd/workerd.capnp";\nconst config:Workerd.Config=(services=['+services.join(",")+'],sockets=[(name="test",address="127.0.0.1:'+port+'",http=(),service="front")]);');
@@ -122,6 +131,6 @@ try{
  const r=await fetch("http://127.0.0.1:"+port,{signal:AbortSignal.timeout(30000)});
  assert.equal(r.status,200,output+"\n"+await r.clone().text());
  const result=await r.json();assert.equal(result.passed,true);
- console.log("PASS: actual Workerd private RPC/SQLite DO reentrant storage/read leases + recipient HTTP receipt; synthetic identity/storage and signer key");
+ console.log("PASS: actual Workerd "+(consolidate?"consolidated physical/logical authority and signer, ":"")+"private RPC/SQLite DO reentrant storage/read leases + recipient HTTP receipt; synthetic identity/storage and signer key");
 }finally{proc?.kill();await closed?.catch(()=>{});await rm(cwd,{recursive:true,force:true});}
 
