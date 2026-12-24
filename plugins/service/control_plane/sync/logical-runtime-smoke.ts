@@ -47,6 +47,16 @@ try{
  }
  const partial=await env.MAPPING_SUMMARY.matchSummary('lab','kilo','termux');
  if(partial.state!=='matching'||partial.components.find(c=>c.dataset==='connector')?.matched!==1)throw Error('partial data match incorrect');
+ await new Promise(resolve=>setTimeout(resolve,10));const recheckAt=Date.now();
+ if((await env.MAPPING_SUMMARY.matchSummary('lab','kilo','termux',recheckAt)).state!=='not-verified')throw Error('recheck accepted old proof');
+ for(let j=0;j<2;j++){
+  const node=j===0?'kilo':'termux',e={workspace:'lab',graphId,epoch:1,mappingDigest:matchDigest,node,at:Date.now(),heads:[{key:key1,revision:delivery.revisionId,deleted:false,commitment:await sha(enc.encode('wick/verified-record-revision/v1\\0'+delivery.revisionId))}]};
+  const raw=JSON.stringify({...e,signature:await sign(localKeys[j].private,'wick/replica-match/v1\\0',e)});
+  if((await call('mapping_match',node,await sha(enc.encode(raw)),raw)).status!==200)throw Error('fresh proof rejected');
+  const result=await env.MAPPING_SUMMARY.matchSummary('lab','kilo','termux',recheckAt);
+  if(result.state!==(j===0?'not-verified':'matching'))throw Error('recheck did not require both fresh proofs');
+ }
+
 
  const expected={local:{Workspace:'lab',StableID:'1'.repeat(64),LocalID:'11111111-1111-4111-8111-111111111111',Kind:'fixture',Owner:'22222222-2222-4222-8222-222222222222'},expectedLabel:'Local label',previousRevision:'',expectedUI:false};
  const now=Date.now(),claims={workspace:'lab',graph:graphId,node:'termux',recipientFingerprint:delivery.recipient.recoveryFingerprint,epoch:1,key:delivery.revision.key,sourceNode:'kilo',revisionId:delivery.revisionId,receiptSHA256:await sha(enc.encode(JSON.stringify(delivery.receipt))),mappingDigest:await sha(enc.encode('wick/local-replica-expectation/v1\\0'+JSON.stringify(expected))),issuedAt:now,expiresAt:now+30000};

@@ -17,7 +17,7 @@ export class LogicalMappingRegistry extends DurableObject<Env>{
  async candidates(w:string){return (await this.#registry()).candidates(w);}
  async summary(w:string,source:string,recipient:string){if(!this.env.LOGICAL_JOIN_EVIDENCE)throw Error("mapping_unavailable");const pair=await this.env.LOGICAL_JOIN_EVIDENCE.readyLogical(w,source);if(pair.decision.workspace!==w||pair.decision.sourceNode!==source||pair.recipient.nodeId!==recipient)throw Error("mapping_denied");return (await this.#registry()).summary(pair);}
  async attestMatch(w:string,n:string,e:MatchEvidence){if(this.env.LOGICAL_MATCH_ENABLED!=='true'||!this.env.LOGICAL_JOIN_EVIDENCE)throw Error('match_unavailable');const pair=await this.env.LOGICAL_JOIN_EVIDENCE.readyLogical(w,n);return (await this.#registry()).attestMatch(pair,n,e);}
- async matchSummary(w:string,source:string,recipient:string){if(this.env.LOGICAL_MATCH_ENABLED!=='true'||!this.env.LOGICAL_JOIN_EVIDENCE)throw Error('match_unavailable');const pair=await this.env.LOGICAL_JOIN_EVIDENCE.readyLogical(w,source);if(pair.decision.sourceNode!==source||pair.recipient.nodeId!==recipient)throw Error('match_denied');return (await this.#registry()).matchSummary(pair);}
+ async matchSummary(w:string,source:string,recipient:string,freshAfter?:number){if(this.env.LOGICAL_MATCH_ENABLED!=='true'||!this.env.LOGICAL_JOIN_EVIDENCE)throw Error('match_unavailable');const pair=await this.env.LOGICAL_JOIN_EVIDENCE.readyLogical(w,source);if(pair.decision.sourceNode!==source||pair.recipient.nodeId!==recipient)throw Error('match_denied');return (await this.#registry()).matchSummary(pair,freshAfter);}
  async register(a:SignedMappingApproval){return (await this.#registry()).register(a);}
  async authorizeMappings(g:LogicalJoinGrant){return (await this.#registry()).authorizeMappings(g);}
  async joinPlan(d:DatabaseJoinDecision,r:JoinRecipient){return (await this.#registry()).joinPlan(d,r);}
@@ -38,7 +38,7 @@ export class LogicalMappingApprovedReader extends WorkerEntrypoint<Env>{approved
 // The candidate ingress independently authenticates native proof-v1 and
 // binds the exact public proposal hash; no owner signature may be minted here.
 export class LogicalMappingCandidateWriter extends WorkerEntrypoint<Env>{propose(w:string,n:string,p:unknown){return registry(this.env).propose(w,n,p);}}
-export class LogicalMappingCandidateReader extends WorkerEntrypoint<Env>{candidates(w:string){return registry(this.env).candidates(w);}summary(w:string,source:string,recipient:string){return registry(this.env).summary(w,source,recipient);}matchSummary(w:string,source:string,recipient:string){return registry(this.env).matchSummary(w,source,recipient);}}
+export class LogicalMappingCandidateReader extends WorkerEntrypoint<Env>{candidates(w:string){return registry(this.env).candidates(w);}summary(w:string,source:string,recipient:string){return registry(this.env).summary(w,source,recipient);}matchSummary(w:string,source:string,recipient:string,freshAfter?:number){return registry(this.env).matchSummary(w,source,recipient,freshAfter);}}
 
 
 // Private device-read/proposal capability. Always verify exact enrolled

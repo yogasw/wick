@@ -158,7 +158,7 @@ export function recordJoin(tx:Store, node:NodeRecord, decision:DatabaseJoinDecis
 // independently enforces the same revocations on any queued artifact.
 export function revokeJoin(tx:Store,nodeId:string):void {
   for (const [recordKey,record] of tx.list<PendingDatabaseJoin>('database-join:',201)) {
-    if (record.enrolledNodeId===nodeId || record.decision.sourceNode===nodeId) tx.remove(recordKey)
+    if (record.enrolledNodeId===nodeId || record.decision.sourceNode===nodeId) {tx.remove(recordKey);tx.remove('join-match-recheck:'+record.enrolledNodeId)}
   }
 }
 

@@ -50,7 +50,8 @@ function nodeRecord(raw) {
     const valid=dm&&dm.state===j.match&&Number.isSafeInteger(dm.checkedAt)&&Array.isArray(components)&&components.length>0&&components.length<=5&&new Set(components.map(x=>x.dataset)).size===components.length&&components.every(c=>types.includes(c.dataset)&&[c.expected,c.matched,c.pending,c.conflicts,c.different].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=1024)&&c.expected>0&&c.matched+c.pending+c.conflicts+c.different===c.expected);
     const actual=valid?(components.some(c=>c.conflicts||c.different)?'different':components.some(c=>c.pending)?'matching':'match'):'not-verified';
     const dataMatch=valid&&actual===j.match&&mapping?.source==='approved'&&mapping.recipient==='approved'?{state:actual,checkedAt:dm.checkedAt,components:components.map(({dataset,expected,matched,pending,conflicts,different})=>({dataset,expected,matched,pending,conflicts,different}))}:null;
-    return [{peerId:j.peerId,role:j.role,state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.role==='recipient'&&j.resumeAvailable,mapping,match:dataMatch?.state??'not-verified',...(dataMatch?{dataMatch}:{}),...(j.r2Restore==='snapshot-validated'&&j.r2Preview&&[j.r2Preview.connectorCount,j.r2Preview.customDefinitionCount].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100000)&&Number.isSafeInteger(j.r2Preview.verifiedAt)?{r2Preview:{connectorCount:j.r2Preview.connectorCount,customDefinitionCount:j.r2Preview.customDefinitionCount,verifiedAt:j.r2Preview.verifiedAt}}:{}),...(['not-started','awaiting-envelope','envelope-ready','expired-or-revoked','snapshot-validated','resume-required'].includes(j.r2Restore)?{r2Restore:j.r2Restore}:{})}]
+    const recheck=j.matchRecheck&&time(j.matchRecheck.requestedAt)&&['pending','timeout','complete'].includes(j.matchRecheck.status)?{requestedAt:j.matchRecheck.requestedAt,status:j.matchRecheck.status}:null;
+    return [{peerId:j.peerId,role:j.role,state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.role==='recipient'&&j.resumeAvailable,mapping,match:dataMatch?.state??'not-verified',...(dataMatch?{dataMatch}:{}),...(recheck?{matchRecheck:recheck}:{}),...(j.r2Restore==='snapshot-validated'&&j.r2Preview&&[j.r2Preview.connectorCount,j.r2Preview.customDefinitionCount].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100000)&&Number.isSafeInteger(j.r2Preview.verifiedAt)?{r2Preview:{connectorCount:j.r2Preview.connectorCount,customDefinitionCount:j.r2Preview.customDefinitionCount,verifiedAt:j.r2Preview.verifiedAt}}:{}),...(['not-started','awaiting-envelope','envelope-ready','expired-or-revoked','snapshot-validated','resume-required'].includes(j.r2Restore)?{r2Restore:j.r2Restore}:{})}]
   }):[];
   return { id, label, platform, fingerprint: fp, createdAt, lastSeen, revokedAt, version,
     ...(syncNow ? { syncNow } : {}),...(heartbeatStatus?{heartbeatStatus}:{}),...(logicalJoins.length?{logicalJoins}:{}) };
@@ -194,10 +195,11 @@ function pairingSetupRecord(raw) {
 // inventory or claimed service health are accepted from this response.
 function infrastructureRecord(raw, setup) {
   const required=['workerName','dashboardOrigin','deviceOrigin','workspaceId','registry','commandSigner','kmsRevoker','snapshotRevoker','syncRequests'];
-  const allowed=new Set([...required,'storageMetadata','authorityIntegration','syncReadyDevices','ownerPolicyStepUp','logicalMappingSetup','logicalJoinToken','logicalJoinPasskey','r2JoinRestore']);
+  const allowed=new Set([...required,'storageMetadata','authorityIntegration','syncReadyDevices','ownerPolicyStepUp','logicalMappingSetup','logicalJoinToken','logicalJoinPasskey','r2JoinRestore','logicalMatchEnabled']);
   if (!raw || required.some(k=>!Object.hasOwn(raw,k)) || Object.keys(raw).some(k=>!allowed.has(k)) ||
       (Object.hasOwn(raw,'storageMetadata') && typeof raw.storageMetadata !== 'boolean') ||
       (Object.hasOwn(raw,'r2JoinRestore') && typeof raw.r2JoinRestore !== 'boolean') ||
+      (Object.hasOwn(raw,'logicalMatchEnabled') && typeof raw.logicalMatchEnabled !== 'boolean') ||
       (Object.hasOwn(raw,'logicalJoinToken') && typeof raw.logicalJoinToken !== 'boolean') ||
       (Object.hasOwn(raw,'logicalJoinPasskey') && typeof raw.logicalJoinPasskey !== 'boolean') ||
       (Object.hasOwn(raw,'logicalMappingSetup') && typeof raw.logicalMappingSetup !== 'boolean') ||
@@ -225,6 +227,7 @@ function infrastructureRecord(raw, setup) {
     ...(typeof raw.logicalMappingSetup === 'boolean' ? {logicalMappingSetup:raw.logicalMappingSetup} : {}),
     ...(typeof raw.logicalJoinToken==='boolean'?{logicalJoinToken:raw.logicalJoinToken}:{}),
     ...(typeof raw.r2JoinRestore==='boolean'?{r2JoinRestore:raw.r2JoinRestore}:{}),
+    ...(typeof raw.logicalMatchEnabled==='boolean'?{logicalMatchEnabled:raw.logicalMatchEnabled}:{}),
     ...(typeof raw.logicalJoinPasskey==='boolean'?{logicalJoinPasskey:raw.logicalJoinPasskey}:{})};
 }
 
@@ -248,6 +251,13 @@ export async function loadOwnerOverview({ signal, request = fetch } = {}) {
   const pairingSetup = pairingSetupRecord(overview.pairingSetup);
   const infrastructure = infrastructureRecord(overview.infrastructure, pairingSetup);
   return { nodes, events, mode, ...(pending ? {pendingRevocations:pending} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) };
+}
+
+export async function requestOwnerMatchRecheck(recipientNode,sourceNode,{signal,request=fetch}={}){
+  if(!isIdentifier(recipientNode)||!isIdentifier(sourceNode)||recipientNode===sourceNode)throw new OwnerReadError('invalid_node');
+  const result=await withRequestTimeout(signal,active=>requestJSON('/v1/join-match/recheck',active,request,true,{recipientNode,sourceNode}));
+  if(result?.status!=='waiting-for-fresh-evidence'||!time(result.requestedAt))throw new OwnerReadError('invalid_response');
+  return result;
 }
 
 export async function requestOwnerDeltaSync(nodeId, { signal, request = fetch } = {}) {

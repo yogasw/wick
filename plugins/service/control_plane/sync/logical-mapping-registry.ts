@@ -194,13 +194,13 @@ export function createLogicalMappingRegistry(d:MappingRegistryDeps){
    return {status:'accepted'};
   });
  }
- async function matchSummary(pair:CatalogPair):Promise<MatchResult>{
+ async function matchSummary(pair:CatalogPair,freshAfter?:number):Promise<MatchResult>{
   const unavailable:MatchResult={state:'not-verified',components:[],checkedAt:now()};
-  if(!d.currentMatchHeads)return unavailable;
+  if(!d.currentMatchHeads||freshAfter!==undefined&&(!Number.isSafeInteger(freshAfter)||freshAfter<0||freshAfter>now()))return unavailable;
   try{
    const scope=await matchScope(pair);
    const a=d.store.get<MatchEvidence>(matchKey(scope.source)),b=d.store.get<MatchEvidence>(matchKey(scope.recipient));
-   if(!a||!b)return unavailable;
+   if(!a||!b||freshAfter!==undefined&&(a.at<freshAfter||b.at<freshAfter))return unavailable;
    const result=await compareVerifiedReplicaHeads({scope,now,verify:e=>verifyMatch(scope,e),current:()=>d.currentMatchHeads!(scope)},a,b);
    if(!eq(scope,await matchScope(pair)))return unavailable;
    return result;

@@ -209,11 +209,18 @@ test('existing device continues R2 Join and shows independently verified compone
  const recipient={...source,id:'light-node',label:'Light node'};
  const fixtures={
   nodes:[source,{...recipient,logicalJoins:[{peerId:source.id,role:'recipient',state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,match:'not-verified',r2Restore:'not-started',mapping:{source:'waiting-catalog',recipient:'waiting-catalog',catalogMatch:'waiting',sourceRecords:null,recipientRecords:null,matchedRecords:null}}]}],
-  pairingSetup,infrastructure:{workerName:'gate-test',dashboardOrigin:'https://gate.example.test',deviceOrigin:pairingSetup.deviceOrigin,workspaceId:pairingSetup.workspaceId,registry:'responding',commandSigner:true,kmsRevoker:true,snapshotRevoker:false,syncRequests:false,logicalMappingSetup:true,ownerPolicyStepUp:true,logicalJoinToken:true,r2JoinRestore:true}
+  pairingSetup,infrastructure:{workerName:'gate-test',dashboardOrigin:'https://gate.example.test',deviceOrigin:pairingSetup.deviceOrigin,workspaceId:pairingSetup.workspaceId,registry:'responding',commandSigner:true,kmsRevoker:true,snapshotRevoker:false,syncRequests:false,logicalMappingSetup:true,ownerPolicyStepUp:true,logicalJoinToken:true,r2JoinRestore:true,logicalMatchEnabled:true}
  };
  await page.route('**/v1/nodes',r=>r.fulfill({json:fixtures}));
  await page.route('**/v1/audit',r=>r.fulfill({json:{events:[]}}));
+ let rechecks=0;await page.route('**/v1/join-match/recheck',r=>{
+  expect(r.request().postDataJSON()).toEqual({recipientNode:recipient.id,sourceNode:source.id});rechecks++;
+  const join=fixtures.nodes[1].logicalJoins[0];
+  join.matchRecheck={requestedAt:Date.now(),status:'pending'};join.match='not-verified';delete join.dataMatch;
+  return r.fulfill({status:202,json:{status:'waiting-for-fresh-evidence',requestedAt:join.matchRecheck.requestedAt}});
+ });
  await page.goto('/#devices');
+ await expect(page.getByText('Match recheck becomes available after the mapping is approved.')).toBeVisible();
  await page.getByRole('button',{name:'Continue Join from R2'}).click();
  await expect(page.getByRole('group',{name:'Authorize R2 restore'})).toContainText('Restore from Kilo');
  await expect(page.getByRole('button',{name:'Approve with passkey'})).toBeVisible();
@@ -230,6 +237,15 @@ test('existing device continues R2 Join and shows independently verified compone
  await page.getByText('Excluded & local-only data',{exact:true}).click();
  await expect(page.getByLabel('Join scope exclusions')).toContainText('Local only — sign in on this device');
  await expect(page.getByLabel('Join scope exclusions')).toContainText('not copied between devices');
+ await page.getByRole('button',{name:'Recheck match',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Rechecking match…'})).toBeDisabled();
+ await expect(page.getByText('Waiting for fresh signed evidence from both devices.',{exact:false})).toBeVisible();
+ expect(rechecks).toBe(1);
+ join.matchRecheck.status='complete';
+ join.dataMatch={state:'different',checkedAt:Date.now(),components:[{dataset:'connector',expected:1,matched:1,pending:0,conflicts:0,different:0},{dataset:'connector-setting',expected:1,matched:0,pending:0,conflicts:0,different:1}]};
+ join.match='different';await page.getByRole('button',{name:'Refresh devices'}).click();
+ await expect(page.getByText('Different / conflict',{exact:false})).toBeVisible();
+
  // Never report Match merely because the UI receives a contradictory claimed
  // state or initial catalog overlap.
  join.match='match';join.dataMatch.state='match';

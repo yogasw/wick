@@ -706,3 +706,25 @@ test('one-token database join durably binds verified recovery key and queues onl
   await f.owner('/v1/nodes/'+source.node.id+'/revoke',{})
   assert.equal((await beat(recipient.node,recipient.token,keys,7,body)).status,409)
 })
+
+test('owner match recheck is exact, durable, idempotent and requires approved live pair',async()=>{
+ const f=await testFixture(),store=f.storeRef();
+ const source='source-r2',recipient='recipient-r2',ticketHash='T'.repeat(43);
+ const live=(id)=>({id,revokedAt:null,requiresDeviceProof:true,lastSeen:f.options.now()});
+ store.put('node:'+source,live(source));store.put('node:'+recipient,live(recipient));
+ store.put('database-join:'+recipient,{decision:{workspace:f.env.WORKSPACE_ID,sourceNode:source,ticketHash},enrolledNodeId:recipient,enrolledFingerprint:'r'.repeat(43),recipient:{nodeId:recipient},state:'awaiting-artifact'});
+ f.env.GATE_LOGICAL_MATCH_ENABLED='true';
+ let approved=false;
+ f.env.LOGICAL_MAPPING_CANDIDATES={summary:async()=>({source:approved?'approved':'waiting-catalog',recipient:'approved'}),matchSummary:async()=>({state:'not-verified',components:[],checkedAt:f.options.now()})};
+ const body={sourceNode:source,recipientNode:recipient};
+ assert.equal((await f.call('/v1/join-match/recheck',body,{origin})).status,401);
+ assert.equal((await f.owner('/v1/join-match/recheck',{...body,sourceNode:'wrong'})).status,409);
+ assert.equal((await f.owner('/v1/join-match/recheck',body)).status,409);
+ approved=true;const a=await f.owner('/v1/join-match/recheck',body);assert.equal(a.status,202);
+ const j=await a.json();assert.deepEqual(j,{status:'waiting-for-fresh-evidence',requestedAt:f.options.now()});
+ f.advance(1000);assert.deepEqual(await (await f.owner('/v1/join-match/recheck',body)).json(),j);
+ assert.equal(f.storeRef().get('join-match-recheck:'+recipient).ticketHash,ticketHash);
+ f.advance(31_000);const b=await (await f.owner('/v1/join-match/recheck',body)).json();assert.ok(b.requestedAt>j.requestedAt);
+ store.put('node:'+source,{...live(source),revokedAt:f.options.now()});
+ assert.equal((await f.owner('/v1/join-match/recheck',body)).status,409);
+});

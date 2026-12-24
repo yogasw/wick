@@ -4,7 +4,7 @@
   import BackupProgress from './BackupProgress.svelte';
   import LogicalMappingSetup from './LogicalMappingSetup.svelte';
   import {
-    loadOwnerOverview, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, syncRequestable,
+    loadOwnerOverview, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, requestOwnerMatchRecheck, syncRequestable,
     createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, pairingLabel, LOGOUT_PATH,
   } from './owner-client.js';
   import { authorizeJoinPasskey, resumeOwnerJoin, approveJoinR2Restore } from './owner-policy-stepup.js';
@@ -27,6 +27,7 @@
   let syncPending = $state(false);
   let resumePending = $state(null),resumeNotice = $state(null),quietRefreshing = false;
  let restoreReview=$state(null);
+  let matchPending=$state(null),matchNotice=$state(null);
   let actionResult = $state(null);
   let dialog = $state();
   let cancelButton = $state();
@@ -297,7 +298,7 @@
 
   async function reload(quiet=false) {
     quiet=quiet===true;
-    if(quiet&&(quietRefreshing||state!=="ready"||resumePending||syncPending||revokePending||pairPending))return;
+    if(quiet&&(quietRefreshing||state!=="ready"||resumePending||syncPending||revokePending||pairPending||matchPending))return;
     if(quiet)quietRefreshing=true;
     controller?.abort();
     const active = new AbortController();
@@ -344,6 +345,14 @@
     try{await approveJoinR2Restore(node.id,join.peerId,{signal:active.signal});resumeNotice={nodeId:node.id,text:'R2 restore approved. Wick will prepare the encrypted recovery envelope and verify the original backup. Data match is not yet verified.'};}
     catch(e){resumeNotice={nodeId:node.id,text:e?.message==='owner_stepup_cancelled'||e?.name==='NotAllowedError'?'Passkey cancelled. Existing pairing is unchanged.':'R2 continuation unavailable. Refresh and retry.'};}
     finally{resumePending=null;mutationController=undefined;await reload(true);}
+  }
+  async function recheckMatch(node,join){
+    if(!canWrite||matchPending||!infrastructure?.logicalMatchEnabled||join.mapping?.source!=='approved'||join.mapping.recipient!=='approved')return;
+    const recipient=join.role==='recipient'?node.id:join.peerId,source=join.role==='source'?node.id:join.peerId;
+    matchPending=recipient;matchNotice=null;
+    try{await requestOwnerMatchRecheck(recipient,source);matchNotice={recipient,text:'Waiting for fresh signed evidence from both devices.'};}
+    catch{matchNotice={recipient,text:'Recheck unavailable. Confirm both devices and the approved mapping, then try again.'};}
+    finally{matchPending=null;await reload(true);}
   }
   const syncStatusText = {
     unavailable: 'Sync is unavailable in this deployment. Complete the R2 and native sync setup first.',
@@ -799,6 +808,14 @@
                           <div><dt>{component.dataset}</dt><dd>{component.matched}/{component.expected} verified{#if component.pending}{' · '}{component.pending} pending{/if}{#if component.different}{' · '}{component.different} different{/if}{#if component.conflicts}{' · '}{component.conflicts} conflicts{/if}</dd></div>
                         {/each}
                       </dl>
+                    {/if}
+                    {#if infrastructure?.logicalMatchEnabled && canWrite && join.state==='awaiting-artifact'}
+                      {#if join.mapping?.source==='approved' && join.mapping.recipient==='approved'}
+                        <button type="button" onclick={()=>void recheckMatch(node,join)} disabled={matchPending!==null||join.matchRecheck?.status==='pending'}>{join.matchRecheck?.status==='pending'?'Rechecking match…':'Recheck match'}</button>
+                        {#if join.matchRecheck?.status==='pending'}<p role="status">Waiting for fresh signed evidence from both devices. Automatic check runs on the next device sync cycle.</p>
+                        {:else if join.matchRecheck?.status==='timeout'}<p role="status">Fresh proof did not arrive. Check device connectivity and retry.</p>
+                        {:else if matchNotice?.recipient===(join.role==='recipient'?node.id:join.peerId) && join.matchRecheck?.status!=='complete'}<p role="status">{matchNotice.text}</p>{/if}
+                      {:else}<p>Match recheck becomes available after the mapping is approved.</p>{/if}
                     {/if}
                     <details class="compact-details">
                       <summary>Excluded &amp; local-only data</summary>

@@ -315,6 +315,31 @@ async function finishResumeJoin(store:Store,body:JsonObject,request:Request,env:
  assert(ok,409,'join_resume_unavailable')
  return reply({status:'awaiting-recovery-proof',nodeId:p.enrolledNodeId},200)
 }
+type MatchRecheck={ticketHash:string,requestedAt:number}
+const matchRecheckKey=(recipient:string)=>'join-match-recheck:'+recipient
+function matchRecheck(store:Store,p:PendingDatabaseJoin):MatchRecheck|undefined {
+ const r=store.get<MatchRecheck>(matchRecheckKey(p.enrolledNodeId))
+ return r?.ticketHash===p.decision.ticketHash&&Number.isSafeInteger(r.requestedAt)&&r.requestedAt>0?r:undefined
+}
+async function requestJoinMatchRecheck(store:Store,request:Request,env:WorkerEnv,now:Now){
+ assert(env.GATE_LOGICAL_MATCH_ENABLED==='true'&&typeof env.LOGICAL_MAPPING_CANDIDATES?.summary==='function'&&typeof env.LOGICAL_MAPPING_CANDIDATES.matchSummary==='function',409,'match_unavailable')
+ const body=await json(request);exact(body,['recipientNode','sourceNode'])
+ assert(identifier(body.recipientNode)&&identifier(body.sourceNode),400,'invalid_match_pair')
+ const p=readJoin(store,body.recipientNode)
+ assert(p?.recipient&&p.state==='awaiting-artifact'&&p.decision.sourceNode===body.sourceNode&&p.enrolledNodeId===body.recipientNode&&joinSourceLive(store,p.decision.sourceNode)&&joinSourceLive(store,p.enrolledNodeId),409,'match_unavailable')
+ const m=await env.LOGICAL_MAPPING_CANDIDATES.summary(p.decision.workspace,p.decision.sourceNode,p.enrolledNodeId)
+ assert(m?.source==='approved'&&m.recipient==='approved',409,'mapping_not_approved')
+ const requestedAt=store.atomic(tx=>{
+  const live=readJoin(tx,p.enrolledNodeId)
+  assert(live?.state==='awaiting-artifact'&&live.decision.ticketHash===p.decision.ticketHash&&joinSourceLive(tx,p.decision.sourceNode)&&joinSourceLive(tx,p.enrolledNodeId),409,'match_unavailable')
+  const t=now(),old=matchRecheck(tx,p)
+  // Double click/reload does not keep invalidating ongoing verification.
+  if(old&&t-old.requestedAt>=0&&t-old.requestedAt<30_000)return old.requestedAt
+  tx.put(matchRecheckKey(p.enrolledNodeId),{ticketHash:p.decision.ticketHash,requestedAt:t})
+  return t
+ })
+ return reply({status:'waiting-for-fresh-evidence',requestedAt},202)
+}
 function r2JoinReady(env:WorkerEnv){
  return env.GATE_JOIN_R2_RESTORE_ENABLED==='true'&&env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&!!env.JOIN_INVITATION_APPROVAL&&!!env.JOIN_R2_RESTORE_OWNER&&!!env.JOIN_R2_SOURCE_EVIDENCE&&!!env.JOIN_R2_ENVELOPE&&!!env.JOIN_R2_CHUNK_READER&&!!joinAuthority(env);
 }
@@ -799,6 +824,8 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
       const joinStatus=await Promise.all(joinRows.slice(0,200).map(async p=>{
         let state:string=p.state,sourceTrustExpiresAt:number|null=null,resumeAvailable=false
         let dataMatch:MatchResult|null=null
+        const refresh=matchRecheck(store,p)
+        let recheck:{requestedAt:number,status:string}|null=null
         let r2Restore:string|null=null
         let r2Preview:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}|null=null
         let mapping:{source:string;recipient:string;catalogMatch:string;sourceRecords:number|null;recipientRecords:number|null;matchedRecords:number|null}|null=null
@@ -816,14 +843,15 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
           }catch{/* do not infer matching data */}
         }
         if(state==='awaiting-artifact'&&mapping?.source==='approved'&&mapping.recipient==='approved'&&env.GATE_LOGICAL_MATCH_ENABLED==='true'&&typeof env.LOGICAL_MAPPING_CANDIDATES?.matchSummary==='function'){
-          try{const v=await env.LOGICAL_MAPPING_CANDIDATES.matchSummary(p.decision.workspace,p.decision.sourceNode,p.enrolledNodeId);if(validMatchResult(v,now()))dataMatch=v}catch{/* never infer data equality */}
+          try{const v=await env.LOGICAL_MAPPING_CANDIDATES.matchSummary(p.decision.workspace,p.decision.sourceNode,p.enrolledNodeId,refresh?.requestedAt);if(validMatchResult(v,now()))dataMatch=v}catch{/* never infer data equality */}
         }
         if(state==='awaiting-artifact'&&p.recipient&&r2JoinReady(env)&&typeof env.JOIN_R2_RESTORE_OWNER?.status==='function'){
           try{const status=await env.JOIN_R2_RESTORE_OWNER.status(p.decision,p.recipient);if(['not-started','awaiting-envelope','envelope-ready','expired-or-revoked','snapshot-validated','resume-required'].includes(status.state))r2Restore=status.state;const v=status.preview;if(r2Restore==='snapshot-validated'&&v&&[v.connectorCount,v.customDefinitionCount].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100000)&&Number.isSafeInteger(v.verifiedAt)&&v.verifiedAt>0&&v.verifiedAt<=now())r2Preview={connectorCount:v.connectorCount,customDefinitionCount:v.customDefinitionCount,verifiedAt:v.verifiedAt};if(r2Restore==='snapshot-validated'&&!r2Preview)r2Restore=null}catch{/* unverified */}
         }
-        return {source:p.decision.sourceNode,recipient:p.enrolledNodeId,state,sourceTrustExpiresAt,resumeAvailable,mapping,dataMatch,r2Restore,r2Preview}
+        if(refresh&&env.GATE_LOGICAL_MATCH_ENABLED==='true')recheck={requestedAt:refresh.requestedAt,status:dataMatch&&dataMatch.state!=='not-verified'?'complete':now()-refresh.requestedAt>180_000?'timeout':'pending'}
+        return {source:p.decision.sourceNode,recipient:p.enrolledNodeId,state,sourceTrustExpiresAt,resumeAvailable,mapping,dataMatch,recheck,r2Restore,r2Preview}
       }))
-      const nodes=nodeRows.map(node=>{const logicalJoins=joinStatus.filter(j=>j.source===node.id||j.recipient===node.id).map(j=>({peerId:j.source===node.id?j.recipient:j.source,role:j.source===node.id?'source':'recipient',state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&j.resumeAvailable,mapping:j.mapping,match:j.dataMatch?.state??'not-verified',...(j.dataMatch?{dataMatch:j.dataMatch}:{}),...(j.r2Restore?{r2Restore:j.r2Restore}:{}),...(j.r2Preview?{r2Preview:j.r2Preview}:{})}));const heartbeatStatus=node.revokedAt!==null?"revoked":node.lastSeen===null?"never":current-node.lastSeen>5*60_000?"stale":"current";return {...node,heartbeatStatus,...(logicalJoins.length?{logicalJoins}:{})}})
+      const nodes=nodeRows.map(node=>{const logicalJoins=joinStatus.filter(j=>j.source===node.id||j.recipient===node.id).map(j=>({peerId:j.source===node.id?j.recipient:j.source,role:j.source===node.id?'source':'recipient',state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&j.resumeAvailable,mapping:j.mapping,match:j.dataMatch?.state??'not-verified',...(j.dataMatch?{dataMatch:j.dataMatch}:{}),...(j.recheck?{matchRecheck:j.recheck}:{}),...(j.r2Restore?{r2Restore:j.r2Restore}:{}),...(j.r2Preview?{r2Preview:j.r2Preview}:{})}));const heartbeatStatus=node.revokedAt!==null?"revoked":node.lastSeen===null?"never":current-node.lastSeen>5*60_000?"stale":"current";return {...node,heartbeatStatus,...(logicalJoins.length?{logicalJoins}:{})}})
       const pendingRevocations = pendingRevocationCount(store)
       // Publish only the actual validated machine endpoint and workspace, never
       // Access settings, registry internals or tokens. This path has passed owner auth.
@@ -853,6 +881,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
         ...(env.GATE_LOGICAL_MAPPING_SETUP_ENABLED!==undefined?{logicalMappingSetup:env.GATE_LOGICAL_MAPPING_SETUP_ENABLED==="true"&&env.GATE_OWNER_POLICY_STEPUP_ENABLED==="true"&&!!env.LOGICAL_MAPPING_SETUP&&!!env.LOGICAL_MAPPING_CANDIDATES&&!!env.OWNER_POLICY_STEPUP}:{}),
         ...(env.GATE_LOGICAL_JOIN_TOKEN_ENABLED!==undefined?{logicalJoinToken:env.GATE_LOGICAL_JOIN_TOKEN_ENABLED==='true'&&!!env.GATE_JOIN_BOOTSTRAP_PINS&&!!joinAuthority(env)&&env.GATE_LOGICAL_MAPPING_SETUP_ENABLED==='true'&&(env.GATE_JOIN_PASSKEY_REQUIRED!=='true'||!!env.JOIN_INVITATION_APPROVAL)}:{}),
         ...(env.GATE_JOIN_R2_RESTORE_ENABLED!==undefined?{r2JoinRestore:r2JoinReady(env)}:{}),
+        ...(env.GATE_LOGICAL_MATCH_ENABLED!==undefined?{logicalMatchEnabled:env.GATE_LOGICAL_MATCH_ENABLED==='true'&&typeof env.LOGICAL_MAPPING_CANDIDATES?.matchSummary==='function'}:{}),
         ...(env.GATE_JOIN_PASSKEY_REQUIRED!==undefined?{logicalJoinPasskey:env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&!!env.JOIN_INVITATION_APPROVAL}:{}),
         storageMetadata: typeof env.STORAGE_METADATA?.usage === 'function',
       } : null
@@ -874,6 +903,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
       assert(sameOriginMutation(request, env), 403, 'origin_required')
       assert(dashboardMode(env) === 'manage', 403, 'read_only')
       if(path === '/v1/pairings/challenge') return await beginJoinPairing(store,request,env,now)
+      if(path === '/v1/join-match/recheck') return await requestJoinMatchRecheck(store,request,env,now)
       if(path === '/v1/join-r2/challenge') return await beginR2JoinRestore(store,request,env,now)
       if(path === '/v1/join-r2/approve') return await approveR2JoinRestore(store,request,env,now)
       if (path === '/v1/pairings') return await createPairing(store, request, env, now, freshOwner)
