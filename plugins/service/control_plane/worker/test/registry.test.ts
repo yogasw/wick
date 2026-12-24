@@ -51,7 +51,8 @@ async function testFixture(config = {NODE_REQUEST_AUTH:"legacy"}) {
   let store = new SQLiteStore(storage)
   let now = 1_700_000_000_000
   const realOwner = { 'x-fixture-owner': 'owner', origin }
-  const options = { now: () => now, owner: (req) => req.headers.get('x-fixture-owner') === 'owner' ? 'owner' : null }
+  const fixtureOwner=async(req:Request)=>req.headers.get('x-fixture-owner') === 'owner' ? 'owner' : null
+  const options:import('../src/index.ts').HandleOptions = { now: () => now, owner: fixtureOwner, freshOwner:fixtureOwner }
   const call = (path, body, headers) => handle(request(path, body, headers), env, store, options)
   const owner = (path, body, headers = {}) => call(path, body, { ...realOwner, ...headers })
   const deviceKeys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
@@ -601,12 +602,33 @@ test('one-token database join durably binds verified recovery key and queues onl
   assert.equal((await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})).status,409)
   assert.equal(issues,0)
   mergeReady=true
+  // A signed, otherwise valid Access token older than 60 seconds cannot
+  // inherit freshness from a custom owner authenticator. This exercises
+  // the default freshness verifier, not a mocked rejection.
+  const accessTeam='https://join-freshness-fixture.cloudflareaccess.com'
+  const accessKeys=await crypto.subtle.generateKey({
+    name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:Uint8Array.from([1,0,1]),hash:'SHA-256',
+  },true,['sign','verify'])
+  Object.assign(f.env,{ACCESS_TEAM_URL:accessTeam,ACCESS_OWNER_SUB:'owner',ACCESS_AUDIENCE:'dashboard'})
+  const seconds=Math.floor(f.options.now()/1000)
+  const claims={iss:accessTeam,sub:'owner',aud:['dashboard'],email:'owner@example.test',type:'app',iat:seconds-60,exp:seconds+600}
+  const encoder=new TextEncoder()
+  const signed=[{alg:'RS256',kid:'fixture'},claims].map(x=>encode(encoder.encode(JSON.stringify(x)))).join('.')
+  const jwt=signed+'.'+encode(new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',accessKeys.privateKey,encoder.encode(signed))))
+  const authRequest=request('/v1/pairings',invite,{'cf-access-jwt-assertion':jwt,origin})
+  const jwk={...await crypto.subtle.exportKey('jwk',accessKeys.publicKey),kid:'fixture'}
+  assert.equal(await verifyOwner(authRequest,f.env,{now:f.options.now,fetchKeys:async()=>[jwk]}),'owner')
+  delete f.options.freshOwner
+  const defaultStale=await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':jwt})
+  assert.equal(defaultStale.status,409)
+  assert.equal((await defaultStale.json()).error,'owner_reauth_required')
+  assert.equal(issues,0)
   f.options.freshOwner=async()=>null
   const stale=await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})
   assert.equal(stale.status,409)
   assert.equal((await stale.json()).error,'owner_reauth_required')
   assert.equal(issues,0)
-  delete f.options.freshOwner
+  f.options.freshOwner=f.options.owner
   let issued=await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})
   assert.equal(issued.status,201)
   const pack=await issued.json()
@@ -682,7 +704,7 @@ test('one-token database join durably binds verified recovery key and queues onl
   const completed=await f.owner('/v1/pairings',scoped,{'cf-access-jwt-assertion':'fixture-verified-owner'});
   assert.equal(completed.status,201);const paired=await completed.json();assert.match(paired.pairingToken,/^wickpair2\./);assert.ok(paired.expiresAt>paired.serverTime&&paired.expiresAt-paired.serverTime<=300000);
   f.env.DATABASE_JOIN_AUTHORITY.issue=issueBefore;
-  delete f.options.freshOwner;delete f.env.GATE_JOIN_PASSKEY_REQUIRED;
+  f.options.freshOwner=f.options.owner;delete f.env.GATE_JOIN_PASSKEY_REQUIRED;
   f.env.GATE_JOIN_BOOTSTRAP_PINS=JSON.stringify({...pinBundle,joinPublicDER:pubs[0]});assert.equal((await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})).status,409);
   // Existing enrolled peer can Resume with one exact owner passkey, never another ticket.
   f.env.GATE_JOIN_PASSKEY_REQUIRED='true';

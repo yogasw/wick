@@ -747,7 +747,8 @@ export function dashboardMode(env: WorkerEnv): 'manage' | 'readonly' | null {
 export async function handle(request: Request, env: WorkerEnv, store: Store, options: HandleOptions = {}): Promise<Response> {
   const now = options.now ?? Date.now
   const owner = options.owner ?? verifyOwner
-  const freshOwner = options.freshOwner ?? options.owner ?? ((r: Request,e: WorkerEnv)=>verifyOwner(r,e,{now,maxTokenAgeSeconds:60}))
+  // General owner authentication never substitutes the explicit recent-Access check.
+  const freshOwner = options.freshOwner ?? ((r: Request,e: WorkerEnv)=>verifyOwner(r,e,{now,maxTokenAgeSeconds:60}))
   const sign = options.sign ?? signRegistryCommand
   try {
     const path = new URL(request.url).pathname

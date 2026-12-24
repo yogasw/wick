@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test worker/test/*.test.ts kms/*.test.ts sync/*.test.ts"
+    "test": "node --test worker/test/*.test.ts kms/*.test.ts sync/*.test.ts tools/*.test.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261217.1",

@@ -547,7 +547,12 @@ For an installation that already has the physical chunk authority, signer,
 and storage Workers, `tools/logical-no-new-worker-plan.ts` is an offline
 phase-one plan. Reuse the physical authority with an **additive** migration
 of four new logical DO classes; retain the old ChunkProgressRegistry class,
-namespace and migration tag precondition. Reuse its existing private signer
+namespace and migration tag precondition. The emitted plan explicitly retains
+the physical CHUNK_PROGRESS namespace binding, storage/reader/receipt/readiness
+RPCs, STAGING and IMMUTABLE buckets, both physical lease-verifier bindings,
+and the original receipt signing secret name. Existing live namespace IDs,
+physical graph ID and other current bindings still require exact readback;
+the offline plan alone is never a replacement deployment. Reuse its existing private signer
 and storage. The storage module also exports the old immutable reader and
 aggregate metadata capability; the authority exports the old stateless
 chunk/envelope owner policy capabilities. Rebind these four exact named RPCs
