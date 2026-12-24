@@ -70,3 +70,73 @@ entrypoint. It accepts only `revoke` with `permanent: true`.
 Management-driven revocation uses permanent tombstones, including for nodes
 not yet enrolled in KMS. Retrying is safe. The revoked node ID cannot be
 enrolled again against KMS; new pairing must create a new management node ID.
+
+## Workspace RKMS: reuse and implementation review
+
+The deployed three-role graph uses the existing private Control & Security
+Worker for KMS approval/revocation, and the existing private R2 Storage Worker
+for ciphertext. Do not create another KMS Worker just to activate remote key
+recovery. The current `remote_unlock: false` is intentional: `Remote.Unlock`
+refuses by design until the authenticated release and native boot integration
+exist. Changing the capability document or a dashboard label is not an
+implementation.
+
+### Reuse existing contracts rather than add parallel services
+
+| Existing code | Reuse / minimal change required |
+|---|---|
+| `kms/approvals.ts`, `kms/worker.ts` | Keep ApprovalState, exact scoped request/decision/consume, generation and permanent revocation. Add workspace custody policy and bind a real owner MFA/device-proof boundary before any key release. |
+| `kms/session-proof.ts`, `kms/proof-authority.ts` | Reuse the exact session-bound proof transcript and independently resolved enrollment; do not let a device sign its own owner approval. Complete the authoritative joint-consumption provider. |
+| `sync/owner-policy-stepup-entrypoint.ts`, `sync/join-passkey-approval.ts` | Reuse existing owner Access and enrolled passkey. One purpose-bound approval to enable workspace custody for an exact source/dataset/KMS fingerprint, then proof-bound automatic backup envelopes. Separate exact recipient release approval. |
+| `sync/key-envelope-registry.ts`, `sync/key-envelope-entrypoint.ts` | Keep immutable opaque key-envelope digest, current policy and authenticated publish/read boundaries. Extend policy to authorize the workspace recovery recipient, with a separate protected custody envelope alongside the original device envelope. Never alias the KMS to a device identity. |
+| `internal/snapshotstream/chunk_keywrap.go` | Reuse the existing Tink Streaming AEAD keyset and hybrid HPKE contexts. Rewrap that same keyset to the approved workspace recovery public key. Preserve the original immutable ciphertext and manifest; do not invent a new backup format. |
+| `sync/chunk-progress.ts`, `sync/compact-storage-entrypoint.ts` | Keep existing immutable chunk receipt, private Storage Worker and bucket. Add an envelope artifact scoped by the signed manifest/receipt, using existing conditional-write, digest verification and lease principles. A verified ciphertext alone is not a recovery-protected backup. |
+| `sync/join-r2-restore-policy.ts`, `join_r2_native_linux.go` | Keep exact existing recipient approval and artifact/receipt verification; add the workspace-custodian path so recipient recovery can run when the original source is offline. New-device offline enrollment requires explicit owner approval and recipient proof independent of source availability. |
+| `internal/keyprovider/remote.go`, core `internal/pqwrap`, `internal/enc` | Wire the current provider interface to a real release path; the core must bootstrap with an authorized remote session before loading encrypted config. Do not add another local key store or silently fall back. Existing credentials require both the inner master encryption and PQ layer (or independently portable encrypted records). |
+
+### Modes and recovery behavior
+
+- **Local KMS (full local)**: existing local key files and boot behavior.
+  Optional explicitly approved *backup recovery envelope* for a workspace
+  custodian; selecting backup escrow does not make the local core a remote
+  KMS client.
+- **Workspace RKMS**: one workspace custodian in private Control & Security;
+  per-device signing and recovery identities remain different. Backup data
+  keys are scoped to the dataset/epoch, with separate HPKE envelopes to the
+  custodian and authorized recipients. Upon initial owner approval, routine
+  R2 backup envelopes are automatic under that exact policy. Only grant
+  recovery after independently authenticated recipient proof and separate
+  owner authorization. Revocation invalidates future access; it cannot erase
+  plaintext previously imported on a compromised unlocked device.
+- **RKMS-only boot** (requires complete implementation and explicit rollout):
+  no persistent local copy of the managed encryption/recovery key. Ephemeral
+  authorized key material exists in process memory only; no local fallback if
+  unavailable. Device identity credentials still need their own protection.
+  Removing old key files is a separate irreversible migration step, forbidden
+  until isolated recovery and rollback have been verified.
+
+R2 stores ciphertext and encrypted recovery envelopes, never a raw KMS
+private key. For an existing backup, create a second workspace custody
+envelope for the *existing* keyset while the source is available; keep the
+original before validating independent recovery. For future backups, only
+report **recovery protected** when the exact immutable ciphertext and its
+workspace recovery envelope are both durable and verified. The KMS custodian
+must have separately protected recovery/rotation; loss of both its keys and
+all independent recovery copies is unrecoverable. A compromised active device
+still has access to data it legitimately decrypted; scope and short-lived
+grants limit, not eliminate, that risk.
+
+### Acceptance and no zombie runtime
+
+The existing `kms/interop` test now rewraps the original Go core/exchange
+bundle contexts to a different synthetic device, and uses the CURRENT
+`snapshotstream.WrapChunkKeyForRecipient`/ `OpenChunkKeyForRecipient` path
+with an actual synthetic SQLite backup. Local Workerd R2 emulation stores
+unchanged ciphertext and encrypted envelope; target Go restore verifies the
+same SQLite row and integrity without the source private key. Wrong context,
+recipient, epoch, tampering and rewritten manifest are denied. This proves
+wire interoperability, not provider-backed production custody or native
+remote unlock. It does not introduce any live duplicate runtime, new Worker,
+or new encryption format. Production activation stays disabled until all
+private bindings, real owner policy, native mode selection, revocation,
+offline restore, and rollback are verified end to end.
