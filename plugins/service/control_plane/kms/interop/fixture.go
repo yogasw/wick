@@ -38,16 +38,17 @@ type fixture struct {
 // Synthetic ciphertext-only KMS migration of the CURRENT production Tink
 // snapshot key format. The original source private key is never in this vector.
 type r2Vector struct {
-	KMScope          snapshotstream.ChunkKeyScope
-	TargetScope      snapshotstream.ChunkKeyScope
-	Original         snapshotstream.Scope
-	KMSPayload       string
-	KMSInfo          string
-	TargetInfo       string
-	KeysetWire       string
-	RecipientPayload string
-	Ciphertext       string
-	PlainDigest      string
+	KMScope       snapshotstream.ChunkKeyScope
+	TargetScope   snapshotstream.ChunkKeyScope
+	Original      snapshotstream.Scope
+	SourceWire    string
+	KMSInfo       string
+	TargetInfo    string
+	KeysetWire    string
+	SourceScope   snapshotstream.ChunkKeyScope
+	RecipientWire string
+	Ciphertext    string
+	PlainDigest   string
 }
 
 func fingerprint(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
@@ -76,6 +77,7 @@ func createR2Vector(kms, target hpke.PublicKey) *r2Vector {
 	same, err := snapshotstream.OpenChunkKeyForRecipient(sourceScope, envelope, source)
 	check(err)
 	kmsScope := sourceScope
+	kmsScope.Receiver = "workspace-recovery"
 	kmsScope.RecoveryFingerprint = fingerprint(kms.Bytes())
 	escrow, err := snapshotstream.WrapChunkKeyForRecipient(kmsScope, kms.Bytes(), same)
 	check(err)
@@ -93,17 +95,19 @@ func createR2Vector(kms, target hpke.PublicKey) *r2Vector {
 	check(err)
 	targetInfo, err := snapshotstream.RecoveryEnvelopeHPKEInfo(targetScope)
 	check(err)
-	return &r2Vector{KMSInfo: encode(kmsInfo), TargetInfo: encode(targetInfo), KMScope: kmsScope, TargetScope: targetScope, Original: original, KMSPayload: encode(encrypted.EncryptedKeyset), KeysetWire: encode(escrow), Ciphertext: encode(cipher.Bytes()), PlainDigest: fingerprint(plain)}
+	return &r2Vector{KMSInfo: encode(kmsInfo), TargetInfo: encode(targetInfo), KMScope: kmsScope, TargetScope: targetScope, Original: original, SourceScope: sourceScope, SourceWire: encode(envelope), KeysetWire: encode(escrow), Ciphertext: encode(cipher.Bytes()), PlainDigest: fingerprint(plain)}
 }
 func verifyR2(v *r2Vector, kms, target hpke.PrivateKey) {
 	if v == nil {
 		panic("missing R2 fixture")
 	}
-	var encrypted tinkpb.EncryptedKeyset
-	check(proto.Unmarshal(decode(v.KeysetWire), &encrypted))
-	encrypted.EncryptedKeyset = decode(v.RecipientPayload)
-	raw, err := proto.Marshal(&encrypted)
-	check(err)
+	raw := decode(v.RecipientWire)
+	var encrypted, original tinkpb.EncryptedKeyset
+	check(proto.Unmarshal(raw, &encrypted))
+	check(proto.Unmarshal(decode(v.KeysetWire), &original))
+	if !proto.Equal(encrypted.KeysetInfo, original.KeysetInfo) {
+		panic("public Tink metadata changed")
+	}
 	handle, err := snapshotstream.OpenChunkKeyForRecipient(v.TargetScope, raw, target)
 	check(err)
 	if _, err = snapshotstream.OpenChunkKeyForRecipient(v.TargetScope, raw, kms); err == nil {

@@ -106,6 +106,9 @@ func prepareR2JoinSourceEnvelope(ctx context.Context, s pairingStatus, stateDir 
 	if e != nil {
 		return "Restore approval not verified", e
 	}
+	if i.WorkspaceRecoveryFingerprint != "" {
+		return "Workspace custodian prepares recipient recovery; source not needed", nil
+	}
 	o := nodeOptions{state: s.State, credential: s.Credential}
 	a, e := readBaselineRootAnchor(o)
 	if e != nil {

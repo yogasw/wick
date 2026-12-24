@@ -25,5 +25,13 @@ export function moduleName(file: string): string {
 
 // Writes a TypeScript source as a plain JavaScript module file for workerd.
 export async function writeModule(file: string | { href: string }, dest: string): Promise<void> {
+  const path=typeof file==="string"?file:fileURLToPath(file.href);
+  if(path.endsWith("/kms/workspace-recovery-rewrap.ts")){
+    // Existing private Security composition uses this single bundle for the
+    // reviewed pinned HPKE library, not a runtime bare package import.
+    const {build}=await import("esbuild");
+    const b=await build({entryPoints:[path],bundle:true,platform:"browser",external:["cloudflare:workers","node:crypto","crypto"],format:"esm",write:false});
+    await writeFile(dest,b.outputFiles[0].text);return;
+  }
   await writeFile(dest, workerModule(file));
 }

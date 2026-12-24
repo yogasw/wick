@@ -163,6 +163,17 @@ export function createKeyEnvelopeRegistry({store,authenticate,live,workspaceReco
   // exact policy, recipient public hash, purpose, key epoch, opaque digest and
   // liveness; it returns no ciphertext or key material. Each use rechecks
   // current state; do not cache readiness across revocation/policy changes.
+  // Internal ciphertext-only read after the private DO has independently
+  // verified an exact signed workspace restore permit. No device or named
+  // public-facing publisher/recipient RPC has access to this method.
+  async function readWorkspaceCustody(raw:unknown){
+    const scope=parseEnvelopeScope(raw);if(scope.purpose!=="workspace-recovery")throw deny();
+    const p=requirePolicy(store,scope);
+    const existing=store.get<RecordValue>(objectKey(scope));if(!existing||!equal(existing.scope,scope))throw deny();
+    const bytes=opaqueDecode(existing);if(await sha(bytes)!==scope.envelopeSHA256)throw deny();
+    await checkLive(scope);requirePolicy(store,scope,p.revision);
+    return bytes;
+  }
   async function committed(raw:unknown) {
     const scope=parseEnvelopeScope(raw);
     const p=requirePolicy(store,scope);
@@ -182,5 +193,5 @@ export function createKeyEnvelopeRegistry({store,authenticate,live,workspaceReco
     if(!p?.enabled||p.scope.keyId!==query.keyId||p.scope.keyEpoch!==query.keyEpoch)throw deny();
     return await committed(p.scope)?p.scope:null;
   }
-  return {initialApproved,setPolicy,publish,read,committed,resolveCommitted};
+  return {initialApproved,setPolicy,publish,read,committed,resolveCommitted,readWorkspaceCustody};
 }

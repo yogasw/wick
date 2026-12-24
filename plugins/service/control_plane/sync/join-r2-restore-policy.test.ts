@@ -126,3 +126,44 @@ test('expired unfinished restore can renew only its exact prior scope and envelo
  const poll=await api.poll('recipient',{});assert.equal(poll?.envelopeDigest,digest);assert.equal(poll?.envelopeCommitted,true);
  f.db.close();
 });
+
+test('workspace release consumes no source machine proof; exact owner permit and fresh recipient proof, immutable retry and revocation',async()=>{
+ const f=fixture(),i={...f.intent,workspaceRecoveryFingerprint:hash('7'),workspaceRecoveryEnvelopeSHA256:hash('8'),workspaceRecoveryKeyId:'snapshot-key'};
+ const pair=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+ const jwk=JSON.stringify(await crypto.subtle.exportKey('jwk',pair.publicKey));
+ const signed=async(body:string)=>Buffer.from(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},pair.privateKey,new TextEncoder().encode(body))).toString('base64url');
+ const {verifyWorkspaceRestoreSignature,joinRestoreSigningInput}=await import('./join-r2-restore-policy.ts');
+ let invocations=0,matching=true,revokeDuring=false;
+ const resultBytes=crypto.getRandomValues(new Uint8Array(1400));
+ const api=createJoinR2RestorePolicy({...f.deps,committedEnvelope:undefined,workspaceRecoveryEnabled:true,signPermit:signed,
+  sourceEvidence:async()=>{const e=await f.deps.sourceEvidence();return e&&{...e,workspaceRecoveryFingerprint:i.workspaceRecoveryFingerprint,workspaceRecoveryEnvelopeSHA256:matching?i.workspaceRecoveryEnvelopeSHA256:hash('9'),workspaceRecoveryKeyId:i.workspaceRecoveryKeyId};},
+  rewrapWorkspace:async(intent,sig,pub)=>{invocations++;assert.deepEqual(intent,i);assert.equal(pub,f.recipient.recoveryPublic);assert.equal(await verifyWorkspaceRestoreSignature(intent,sig,i.workspace,i.graphId,jwk,f.deps.now()),true);
+   assert.equal(await verifyWorkspaceRestoreSignature({...intent,workspaceRecoveryEnvelopeSHA256:hash('0')},sig,i.workspace,i.graphId,jwk,f.deps.now()),false);
+   if(revokeDuring)api.revokeNode(i.workspace,i.recipientNode);
+   return {body:resultBytes,schemaDigest:hash('6')};
+  }});
+ f.owner(false);await assert.rejects(api.approve(i,f.decision,f.recipient,{}));f.owner(true);
+ matching=false;await assert.rejects(api.approve(i,f.decision,f.recipient,{}));matching=true;
+ assert.equal((await api.approve(i,f.decision,f.recipient,{})).status,'approved');
+ const source=await api.poll('source',{});assert.ok(source);assert.equal(source.envelopeCommitted,false);assert.equal(invocations,0);
+ assert.equal(await verifyWorkspaceRestoreSignature(i,source.signature,i.workspace,i.graphId,jwk,f.deps.now()),true);
+ assert.equal(await verifyWorkspaceRestoreSignature(i,await signed(joinRestoreSigningInput(f.intent)),i.workspace,i.graphId,jwk,f.deps.now()),false);
+ await assert.rejects(api.authorize(f.publish,{}));
+ f.proof(false);await assert.rejects(api.poll('recipient',{}));f.proof(true);
+ assert.equal(await api.poll('outsider',{}),null);assert.equal(invocations,0);
+ const r=await api.poll('recipient',{});assert.ok(r?.envelopeCommitted);assert.equal(r?.schemaDigest,hash('6'));assert.equal(invocations,1);
+ assert.deepEqual(await api.poll('recipient',{}),r);assert.equal(invocations,1);
+ const {index,chunkDigest,...base}=f.read;assert.deepEqual(await api.readEnvelope({...base,action:'read-envelope',envelopeDigest:r!.envelopeDigest!},{}),resultBytes);
+ matching=false;assert.equal(await api.poll('recipient',{}),null);matching=true;
+ api.revokeNode(i.workspace,i.recipientNode);assert.equal(await api.poll('recipient',{}),null);
+ f.db.close();
+});
+
+test('workspace rewrap racing revocation cannot commit an artifact',async()=>{
+ const f=fixture(),i={...f.intent,workspaceRecoveryFingerprint:hash('7'),workspaceRecoveryEnvelopeSHA256:hash('8'),workspaceRecoveryKeyId:'snapshot-key'};
+ const api=createJoinR2RestorePolicy({...f.deps,committedEnvelope:undefined,
+  sourceEvidence:async()=>{const e=await f.deps.sourceEvidence();return e&&{...e,workspaceRecoveryFingerprint:i.workspaceRecoveryFingerprint,workspaceRecoveryEnvelopeSHA256:i.workspaceRecoveryEnvelopeSHA256,workspaceRecoveryKeyId:i.workspaceRecoveryKeyId};},
+  rewrapWorkspace:async()=>{api.revokeNode(i.workspace,i.recipientNode);return {body:new Uint8Array(1300),schemaDigest:hash('6')};}});
+ await api.approve(i,f.decision,f.recipient,{});await assert.rejects(api.poll('recipient',{}));
+ assert.equal(f.deps.store.list('join-restore:opaque-envelope:',10).length,0);f.db.close();
+});

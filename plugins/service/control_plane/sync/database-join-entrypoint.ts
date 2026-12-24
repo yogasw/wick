@@ -15,6 +15,8 @@ interface Env {
  JOIN_SOURCE_CUSTODY?:{strategyReady:PrivateJoinDeps['strategyReady'];verifiedSource:PrivateJoinDeps['verifiedSource']};
  JOIN_R2_RESTORE_ENABLED?:string;
  WORKSPACE_RECOVERY_DEPOSIT_ENABLED?:string;
+ WORKSPACE_RECOVERY_RELEASE_ENABLED?:string;
+ WORKSPACE_RECOVERY_REWRAPPER?:{rewrap(intent:JoinRestoreIntent,signature:string,recipientPublic:string):Promise<{body:Uint8Array;schemaDigest:string}>};
  JOIN_SOURCE_BASELINE_EVIDENCE?:{evidence(workspace:string,source:string,dataset:string,graph:string):Promise<JoinSourceEvidence|null>};
  JOIN_R2_CHUNK_EVIDENCE?:{committedChunk(intent:JoinRestoreIntent,index:number,digest:string):Promise<boolean>};
  JOIN_RECIPIENT_IDENTITY?:{verifyRecipient:PrivateJoinDeps['verifyRecipient']};
@@ -31,6 +33,7 @@ export class JoinAuthorityRegistry extends DurableObject<Env>{
   this.#restore=createJoinR2RestorePolicy({
    store:new SQLiteStore(ctx.storage),workspace:env.WORKSPACE_ID,graphId,now:Date.now,workspaceRecoveryEnabled:env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED==="true",
    verifyOwner:(i,p)=>env.JOIN_INVITATION_AUTHORIZATION!.consume(i,p as JoinOwnerProof),
+   rewrapWorkspace:env.WORKSPACE_RECOVERY_RELEASE_ENABLED==="true"&&env.WORKSPACE_RECOVERY_REWRAPPER?(i,s,p)=>env.WORKSPACE_RECOVERY_REWRAPPER!.rewrap(i,s,p):undefined,
    signPermit:async body=>{const signed=await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},await this.#restoreSigning!,new TextEncoder().encode(body));return btoa(String.fromCharCode(...new Uint8Array(signed))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');},
    authenticatePoll:async(w,n,c)=>{
     if(!c||typeof c!=='object'||Array.isArray(c)||Object.keys(c).length!==4)return false;

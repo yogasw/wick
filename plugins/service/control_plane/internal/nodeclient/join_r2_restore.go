@@ -13,31 +13,37 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"regexp"
 	"strconv"
 	"time"
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshotstream"
 )
 
+var workspaceRecoveryKeyID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+
 var errJoinR2 = errors.New("authorized R2 Join restore unavailable")
 
 type JoinRestoreIntent struct {
-	Kind                         string `json:"kind"`
-	Workspace                    string `json:"workspace"`
-	GraphID                      string `json:"graphId"`
-	TicketHash                   string `json:"ticketHash"`
-	SourceNode                   string `json:"sourceNode"`
-	RecipientNode                string `json:"recipientNode"`
-	SourceRecoveryFingerprint    string `json:"sourceRecoveryFingerprint"`
-	RecipientFingerprint         string `json:"recipientFingerprint"`
-	RecipientRecoveryFingerprint string `json:"recipientRecoveryFingerprint"`
-	Dataset                      string `json:"dataset"`
-	ManifestDigest               string `json:"manifestDigest"`
-	ReceiptDigest                string `json:"receiptDigest"`
-	Generation                   uint64 `json:"generation"`
-	KeyEpoch                     uint32 `json:"keyEpoch"`
-	PolicyEpoch                  uint64 `json:"policyEpoch"`
-	ExpiresAt                    int64  `json:"expiresAt"`
+	Kind                            string `json:"kind"`
+	Workspace                       string `json:"workspace"`
+	GraphID                         string `json:"graphId"`
+	TicketHash                      string `json:"ticketHash"`
+	SourceNode                      string `json:"sourceNode"`
+	RecipientNode                   string `json:"recipientNode"`
+	SourceRecoveryFingerprint       string `json:"sourceRecoveryFingerprint"`
+	RecipientFingerprint            string `json:"recipientFingerprint"`
+	RecipientRecoveryFingerprint    string `json:"recipientRecoveryFingerprint"`
+	Dataset                         string `json:"dataset"`
+	ManifestDigest                  string `json:"manifestDigest"`
+	ReceiptDigest                   string `json:"receiptDigest"`
+	Generation                      uint64 `json:"generation"`
+	KeyEpoch                        uint32 `json:"keyEpoch"`
+	PolicyEpoch                     uint64 `json:"policyEpoch"`
+	ExpiresAt                       int64  `json:"expiresAt"`
+	WorkspaceRecoveryFingerprint    string `json:"workspaceRecoveryFingerprint,omitempty"`
+	WorkspaceRecoveryEnvelopeSHA256 string `json:"workspaceRecoveryEnvelopeSHA256,omitempty"`
+	WorkspaceRecoveryKeyID          string `json:"workspaceRecoveryKeyId,omitempty"`
 }
 
 type JoinRestorePreview struct {
@@ -95,7 +101,14 @@ func VerifyJoinRestorePermit(p SignedJoinRestorePermit, pin *ecdsa.PublicKey, d 
 	if _, e = hpke.MLKEM768X25519().NewPublicKey(pubBytes); e != nil {
 		return VerifiedJoinRestorePermit{}, errJoinR2
 	}
-	raw, e := json.Marshal([]any{"wick-join-r2-restore-v1", i.Workspace, i.GraphID, i.TicketHash, i.SourceNode, i.RecipientNode, i.SourceRecoveryFingerprint, i.RecipientFingerprint, i.RecipientRecoveryFingerprint, i.Dataset, i.ManifestDigest, i.ReceiptDigest, i.Generation, i.KeyEpoch, i.PolicyEpoch, i.ExpiresAt})
+	claims := []any{"wick-join-r2-restore-v1", i.Workspace, i.GraphID, i.TicketHash, i.SourceNode, i.RecipientNode, i.SourceRecoveryFingerprint, i.RecipientFingerprint, i.RecipientRecoveryFingerprint, i.Dataset, i.ManifestDigest, i.ReceiptDigest, i.Generation, i.KeyEpoch, i.PolicyEpoch, i.ExpiresAt}
+	if i.WorkspaceRecoveryFingerprint != "" || i.WorkspaceRecoveryEnvelopeSHA256 != "" || i.WorkspaceRecoveryKeyID != "" {
+		if !joinHash.MatchString(i.WorkspaceRecoveryFingerprint) || !joinHash.MatchString(i.WorkspaceRecoveryEnvelopeSHA256) || !workspaceRecoveryKeyID.MatchString(i.WorkspaceRecoveryKeyID) || i.WorkspaceRecoveryFingerprint == i.SourceRecoveryFingerprint || i.WorkspaceRecoveryFingerprint == i.RecipientRecoveryFingerprint {
+			return VerifiedJoinRestorePermit{}, errJoinR2
+		}
+		claims = append(claims, "workspace-recovery", i.WorkspaceRecoveryFingerprint, i.WorkspaceRecoveryEnvelopeSHA256, i.WorkspaceRecoveryKeyID)
+	}
+	raw, e := json.Marshal(claims)
 	if e != nil {
 		return VerifiedJoinRestorePermit{}, errJoinR2
 	}

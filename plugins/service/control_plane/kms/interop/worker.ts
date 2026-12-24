@@ -1,5 +1,6 @@
 import { CipherSuite, HkdfSha256, Aes256Gcm } from "@hpke/core";
 import { XWing } from "@hpke/hybridkem-x-wing";
+import {rewrapWorkspaceCiphertext} from "../workspace-recovery-rewrap.ts";
 
 const decode = (value) => Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
 const encode = (value) => btoa(String.fromCharCode(...new Uint8Array(value)));
@@ -43,20 +44,25 @@ export default {
     const domain="wick/control-plane/chunk-keyset-wrap/v1\u0000";
     const context=s=>domain+"recipient\u0000"+JSON.stringify([domain,s.Workspace,s.Dataset,s.Sender,s.Receiver,s.KeyID,s.KeyEpoch,s.RecoveryFingerprint]);
     const r=vector.R2;
-    const backup=decode(r.Ciphertext),envelope=decode(r.KMSPayload);
+    const backup=decode(r.Ciphertext),envelope=decode(r.KeysetWire);
     if(encode(utf8(context(r.KMScope)))!==r.KMSInfo||encode(utf8(context(r.TargetScope)))!==r.TargetInfo)throw Error("R2 context mismatch between Go and Worker");
     await env.FIXTURE_R2.put('snapshot',backup,{onlyIf:new Headers({'If-None-Match':'*'})});
     await env.FIXTURE_R2.put('escrow',envelope,{onlyIf:new Headers({'If-None-Match':'*'})});
     const retained=new Uint8Array(await (await env.FIXTURE_R2.get('escrow')).arrayBuffer());
-    await rejected(()=>open(wrongKey,context(r.KMScope),retained));
-    await rejected(()=>open(privateKey,context({...r.KMScope,KeyEpoch:r.KMScope.KeyEpoch+1}),retained));
-    const plain=new Uint8Array(await open(privateKey,context(r.KMScope),retained));
-    try {
-      const {enc,ct}=await suite.seal({recipientPublicKey:publicKey,info:utf8(context(r.TargetScope))},plain);
-      const joined=new Uint8Array(enc.byteLength+ct.byteLength);joined.set(new Uint8Array(enc));joined.set(new Uint8Array(ct),enc.byteLength);
-      r.RecipientPayload=encode(joined);
-      await rejected(()=>open(privateKey,context(r.TargetScope),joined));
-    } finally {plain.fill(0);}
+    const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",retained)),v=>v.toString(16).padStart(2,"0")).join("");
+    const nativeScope=(s,purpose)=>({purpose,workspace:s.Workspace,dataset:s.Dataset,sender:s.Sender,receiver:s.Receiver,keyId:s.KeyID,keyEpoch:s.KeyEpoch,recoveryFingerprint:s.RecoveryFingerprint,envelopeSHA256:digest});
+    const ws=nativeScope(r.KMScope,"workspace-recovery"),target=nativeScope(r.TargetScope,"snapshot");
+    const seed=decode(vector.Secret),other=decode(vector.OtherSecret);
+    const keyPair=await kem.generateKeyPairDerand(seed);
+    const publicPin=new Uint8Array(await kem.serializePublicKey(keyPair.publicKey));
+    try{
+      await rejected(()=>rewrapWorkspaceCiphertext(ws,retained,other,publicPin,target,decode(vector.OtherPublic)));
+      await rejected(()=>rewrapWorkspaceCiphertext({...ws,keyEpoch:ws.keyEpoch+1},retained,seed,publicPin,target,decode(vector.OtherPublic)));
+      const tampered=retained.slice();tampered[tampered.length-1]^=1;
+      await rejected(()=>rewrapWorkspaceCiphertext(ws,tampered,seed,publicPin,target,decode(vector.OtherPublic)));
+      const result=await rewrapWorkspaceCiphertext(ws,retained,seed,publicPin,target,decode(vector.OtherPublic));
+      r.RecipientWire=encode(result);
+    }finally{seed.fill(0);other.fill(0);}
     const original=new Uint8Array(await (await env.FIXTURE_R2.get('snapshot')).arrayBuffer());
     if(encode(original)!==r.Ciphertext)throw Error('immutable snapshot changed');
     r.Ciphertext=encode(original);

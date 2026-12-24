@@ -2,6 +2,8 @@
 // presigned URL, or grant signer. Never bind the policy manager to a node.
 import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
 import {parseRecoveryPublic} from "../worker/src/database-join.ts";
+import {verifyWorkspaceRestoreSignature} from "./join-r2-restore-policy.ts";
+import type {JoinRestoreIntent} from "./join-r2-restore-policy.ts";
 import {SQLiteStore} from "../worker/src/store.ts";
 import {createKeyEnvelopeRegistry,parseEnvelopeScope,KEY_ENVELOPE_LIMIT,KEY_ENVELOPE_MIN} from "./key-envelope-registry.ts";
 interface Env {
@@ -10,6 +12,9 @@ interface Env {
   WORKSPACE_RECOVERY_DEPOSIT_ENABLED?:string;
   WORKSPACE_RECOVERY_PUBLIC?:string;
   WORKSPACE_RECOVERY_FINGERPRINT?:string;
+  WORKSPACE_RECOVERY_RELEASE_ENABLED?:string;
+  JOIN_GRAPH_ID?:string;
+  JOIN_SIGNING_JWK?:string;
   // Optional only until all existing approved envelopes are backfilled.
   KEY_ENVELOPE_R2_MIRROR?:{mirror(scope:unknown,bytes:Uint8Array):Promise<{verified:boolean}>;verify(scope:unknown):Promise<boolean>};
   KEY_ENVELOPE_R2_REQUIRED?:string;
@@ -52,6 +57,19 @@ export class KeyEnvelopeRegistry extends DurableObject<Env>{
   }
   async publish(...args:Parameters<typeof this.records.publish>){this.check(args[0]);await this.requireCustodian(args[0]);return this.records.publish(...args);}
   read(...args:Parameters<typeof this.records.read>){this.check(args[0]);return this.records.read(...args);}
+  // Private DO only, no entrypoint/HTTP exposure. Independent signature,
+  // epoch, digest and recipient liveness before returning opaque ciphertext.
+  async readWorkspaceRestore(i:JoinRestoreIntent,signature:string){
+    if(this.env.WORKSPACE_RECOVERY_RELEASE_ENABLED!=="true"||!this.env.JOIN_GRAPH_ID||
+      !await verifyWorkspaceRestoreSignature(i,signature,this.env.WORKSPACE_ID,this.env.JOIN_GRAPH_ID,this.env.JOIN_SIGNING_JWK)||
+      await this.env.SYNC_NODE_IDENTITY?.isProofRegisteredAndNotRevoked(i.workspace,i.recipientNode)!==true)throw Error("workspace_recovery_unavailable");
+    const scope={purpose:"workspace-recovery",workspace:i.workspace,dataset:i.dataset,sender:i.sourceNode,receiver:"workspace-recovery",keyId:i.workspaceRecoveryKeyId,keyEpoch:i.keyEpoch,recoveryFingerprint:i.workspaceRecoveryFingerprint,envelopeSHA256:i.workspaceRecoveryEnvelopeSHA256};
+    this.check(scope);await this.requireCustodian(scope);
+    const bytes=await this.records.readWorkspaceCustody(scope);
+    if(!await verifyWorkspaceRestoreSignature(i,signature,this.env.WORKSPACE_ID,this.env.JOIN_GRAPH_ID,this.env.JOIN_SIGNING_JWK)||
+      await this.env.SYNC_NODE_IDENTITY?.isProofRegisteredAndNotRevoked(i.workspace,i.recipientNode)!==true)throw Error("workspace_recovery_unavailable");
+    return bytes;
+  }
   async committed(...args:Parameters<typeof this.records.committed>){this.check(args[0]);await this.requireCustodian(args[0]);return this.records.committed(...args);}
   async resolveCommitted(...args:Parameters<typeof this.records.resolveCommitted>){this.check(args[0]);await this.requireCustodian(args[0]);return this.records.resolveCommitted(...args);}
 }

@@ -30,9 +30,9 @@ const modules=(names:string[])=>names.map(n=>`(name="${n}.mjs",esModule=embed "$
 const worker=(name:string,names:string[],bindings:string[],extra='')=>`(name=${q(name)},worker=(compatibilityDate="2026-12-17",globalOutbound="jwks",modules=[${modules(names)}],bindings=[${bindings.join(',')}]${extra}))`;
 let child:any,closed:any;
 try{
- await mkdir(join(cwd,'sync'));await mkdir(join(cwd,'worker/src'),{recursive:true});await mkdir(join(cwd,'state'));
+ await mkdir(join(cwd,'sync'));await mkdir(join(cwd,'kms'));await mkdir(join(cwd,'worker/src'),{recursive:true});await mkdir(join(cwd,'state'));
  const shared=['worker/src/auth','worker/src/store'];
- const n1=['sync/owner-policy-stepup-entrypoint','sync/owner-policy-stepup','sync/owner-policy-legacy-stepup','sync/legacy-gate-passkey-policy','sync/key-envelope-registry','sync/baseline-policy-contract','sync/logical-mapping-registry','sync/logical-data-match','sync/join-r2-restore-policy','sync/logical-apply-permit','worker/src/database-join',...shared];
+ const n1=['sync/owner-policy-stepup-entrypoint','kms/approvals','sync/join-passkey-approval','sync/owner-policy-stepup','sync/owner-policy-legacy-stepup','sync/legacy-gate-passkey-policy','sync/key-envelope-registry','sync/baseline-policy-contract','sync/logical-mapping-registry','sync/logical-data-match','sync/join-r2-restore-policy','sync/logical-apply-permit','worker/src/database-join',...shared];
  const n2=['sync/baseline-policy-signer-entrypoint','sync/baseline-policy-signer','sync/baseline-policy-contract','worker/src/join-token','worker/src/database-join','worker/src/auth'];
  const n3=['worker/src/owner-policy-stepup-http','worker/src/auth','sync/baseline-policy-contract','sync/logical-mapping-registry','sync/logical-data-match','sync/join-r2-restore-policy','sync/key-envelope-registry','sync/logical-apply-permit','worker/src/database-join'];
  for(const n of new Set([...n1,...n2,...n3]))await writeModule(new URL('../../'+n+'.ts',import.meta.url),join(cwd,n+'.mjs'));

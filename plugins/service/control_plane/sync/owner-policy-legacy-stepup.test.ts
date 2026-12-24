@@ -2,6 +2,8 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {generateKeyPairSync,randomBytes,sign,verify,createHash} from "node:crypto";
 import {createLegacyGatePasskeyPolicy} from "./legacy-gate-passkey-policy.ts";
+import {consumeUnlockPolicyApproval} from "./owner-policy-stepup.ts";
+import {unlockPolicyDigest} from "../kms/approvals.ts";
 import {createLegacyOwnerPolicyStepUp} from "./owner-policy-legacy-stepup.ts";
 import {baselineProposalDigest,canonicalBaselineProposal} from "./baseline-policy-contract.ts";
 import {digest} from "../worker/src/auth.ts";
@@ -267,4 +269,21 @@ test('R2 restore passkey authorizes exact existing backup and recipient once, no
  assert.equal(await a.consume(i,proof),true);
  assert.equal(await a.consume(i,proof),false);
  assert.equal(await a.consumeSigner(i,proof),false);
+});
+
+test("legacy owner passkey authorizes exact KMS policy once without changing original passkey counter path",async()=>{
+ const f=fixture(),proof=f.proof(),p={workspace,node:"paired",scope:"core",recipient:"a".repeat(64),bundle:"b".repeat(64),generation:3,keyId:"c".repeat(64),keyEpoch:2,mode:"auto",expiresAt:f.options.now()+5000,expectedRevision:0};
+ let called=0;
+ f.env.KMS_UNLOCK_POLICY={async mutate(proposal,subject,nonce){called++;assert.equal(subject,owner);assert.deepEqual(proposal,p);
+  const pd=await unlockPolicyDigest(proposal,workspace);
+  assert.equal(consumeUnlockPolicyApproval(f.store,nonce,pd,owner,f.options.now()),true);
+  assert.equal(consumeUnlockPolicyApproval(f.store,nonce,pd,owner,f.options.now()),false);
+  return {revision:1};}};
+ assert.equal(await f.adapter.begin("kms-unlock",p,proof),null);
+ f.env.KMS_UNLOCK_POLICY_ENABLED="true";
+ const options=await f.adapter.begin("kms-unlock",p,proof);assert.ok(options);
+ assert.equal(await f.adapter.finish("kms-unlock",{...p,recipient:"c".repeat(64)},proof,f.assertion(options.challenge,8)),null);
+ assert.deepEqual(await f.adapter.finish("kms-unlock",p,proof,f.assertion(options.challenge,8)),{revision:1});
+ assert.equal(await f.adapter.finish("kms-unlock",p,proof,f.assertion(options.challenge,9)),null);
+ assert.equal(called,1);assert.equal(f.counter(),8);
 });

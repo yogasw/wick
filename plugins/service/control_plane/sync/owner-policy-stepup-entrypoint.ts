@@ -1,20 +1,33 @@
 import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
 import {SQLiteStore} from "../worker/src/store.ts";
-import {createOwnerPolicyStepUp} from "./owner-policy-stepup.ts";
+import {createOwnerPolicyStepUp,consumeUnlockPolicyApproval} from "./owner-policy-stepup.ts";
 import {createLegacyOwnerPolicyStepUp} from "./owner-policy-legacy-stepup.ts";
 import {createJoinPasskeyApproval} from "./join-passkey-approval.ts";
 import type {JoinPasskeyEnv} from "./join-passkey-approval.ts";
 import type {LegacyOwnerStepUpEnv} from "./owner-policy-legacy-stepup.ts";
+import type {ApprovalState} from "../kms/worker.ts";
 interface Env extends LegacyOwnerStepUpEnv {
  JOIN_PASSKEY_REQUIRED?:string; JOIN_GRAPH_ID?:string;
  LEGACY_GATE_PASSKEY_POLICY?:NonNullable<LegacyOwnerStepUpEnv["LEGACY_GATE_PASSKEY_POLICY"]>&NonNullable<JoinPasskeyEnv["LEGACY_GATE_PASSKEY_POLICY"]>;
  OWNER_POLICY_STEPUP_STATE?:DurableObjectNamespace<OwnerPolicyStepUpState>;
+ APPROVAL_STATE?:DurableObjectNamespace<ApprovalState>;
  SYNC_NODE_IDENTITY?:{authenticateIntent(workspace:string,node:string,token:unknown,sequence:unknown,proof:unknown,intent:string):Promise<{workspace:string,nodeId:string}|null>;isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>};
 }
 export class OwnerPolicyStepUpState extends DurableObject<Env>{
   private stepup:ReturnType<typeof createOwnerPolicyStepUp>|ReturnType<typeof createLegacyOwnerPolicyStepUp>;
   private joinApproval:ReturnType<typeof createJoinPasskeyApproval>;
-  constructor(ctx:DurableObjectState,env:Env){super(ctx,env);this.joinApproval=createJoinPasskeyApproval(new SQLiteStore(ctx.storage),env);this.stepup=env.OWNER_POLICY_PASSKEY_MODE==="legacy-gate"?createLegacyOwnerPolicyStepUp(new SQLiteStore(ctx.storage),env):createOwnerPolicyStepUp(new SQLiteStore(ctx.storage),env);}
+  constructor(ctx:DurableObjectState,env:Env){
+    super(ctx,env);this.joinApproval=createJoinPasskeyApproval(new SQLiteStore(ctx.storage),env);
+    // The adapter is constructed inside Security. Never trust an environment
+    // RPC named KMS_UNLOCK_POLICY or expose policy mutation to a caller.
+    const policyEnv={...env,KMS_UNLOCK_POLICY:env.KMS_UNLOCK_POLICY_ENABLED==="true"&&env.WORKSPACE_ID&&ctx.id.name===env.WORKSPACE_ID&&env.APPROVAL_STATE?
+      {mutate:async(proposal:unknown,owner:string,nonce:string)=>{
+        const workspace=env.WORKSPACE_ID!,stub=env.APPROVAL_STATE!.get(env.APPROVAL_STATE!.idFromName(workspace));
+        const out=await stub.setUnlockPolicy({role:"owner",workspace,subject:owner},proposal,nonce);
+        return "result" in out?out.result:null;
+      }}:undefined};
+    this.stepup=env.OWNER_POLICY_PASSKEY_MODE==="legacy-gate"?createLegacyOwnerPolicyStepUp(new SQLiteStore(ctx.storage),policyEnv):createOwnerPolicyStepUp(new SQLiteStore(ctx.storage),policyEnv);
+  }
   begin(kind:unknown,proposal:unknown,proof:unknown){return this.stepup.begin(kind,proposal,proof);}
   finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown){return this.stepup.finish(kind,proposal,proof,assertion);}
   status(kind:unknown,proposal:unknown,proof:unknown){return "status" in this.stepup?this.stepup.status(kind,proposal,proof):null;}
@@ -24,6 +37,12 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
   beginJoin(i:unknown,label:unknown,p:unknown){return this.joinApproval.beginDetailed(i,label,p);}
   consumeJoin(i:unknown,p:unknown){return this.joinApproval.consume(i,p);}
   consumeJoinSigner(i:unknown,p:unknown){return this.joinApproval.consumeSigner(i,p);}
+  // Only ApprovalState uses this DO method; neither the Gate entrypoint
+  // nor a device can obtain a reusable authorization token.
+  consumeUnlockPolicyApproval(nonce:unknown,pd:unknown,owner:unknown){
+    if(this.env.KMS_UNLOCK_POLICY_ENABLED!=="true"||this.ctx.id.name!==this.env.WORKSPACE_ID||owner!==this.env.ACCESS_OWNER_SUB)return false;
+    return consumeUnlockPolicyApproval(new SQLiteStore(this.ctx.storage),nonce,pd,owner,Date.now());
+  }
   consumeBaselineApproval(nonce:unknown,pd:unknown,jd:unknown){return "consumeBaselineApproval" in this.stepup?this.stepup.consumeBaselineApproval(nonce,pd,jd):false;}
 }
 function state(env:Env){

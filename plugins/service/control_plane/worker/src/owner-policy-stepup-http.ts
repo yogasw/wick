@@ -8,6 +8,7 @@ import type {MappingOwnerProposal} from "../../sync/logical-mapping-registry.ts"
 import {canonicalBaselineProposal} from "../../sync/baseline-policy-contract.ts";
 interface Env extends WorkerEnv{
   GATE_OWNER_POLICY_STEPUP_ENABLED?:string;
+  GATE_KMS_UNLOCK_POLICY_ENABLED?:string;
   GATE_BACKUP_SETUP_PROPOSALS?:string;
   OWNER_POLICY_STEPUP?:{begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>};
 }
@@ -81,7 +82,8 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
     if(request.headers.get("content-type")!=="application/json")return reply(400,{error:"invalid_request"});
     const input=await read(request);
     const commit=url.pathname.endsWith("/commit"),resume=url.pathname.endsWith("/resume");
-    if(!exact(input,commit?["kind","proposal","assertion"]:["kind","proposal"])||!["chunk","envelope","baseline","setup","logical-mapping"].includes(input.kind))return reply(400,{error:"invalid_request"});
+    if(!exact(input,commit?["kind","proposal","assertion"]:["kind","proposal"])||!["chunk","envelope","baseline","setup","logical-mapping","kms-unlock"].includes(input.kind))return reply(400,{error:"invalid_request"});
+    if(input.kind==="kms-unlock"&&env.GATE_KMS_UNLOCK_POLICY_ENABLED!=="true")return reply(404,{error:"not_found"});
     if(resume&&input.kind!=="setup")return reply(400,{error:"invalid_request"});
     // Mapping is a separate exact owner passkey ceremony in Join mode; all
     // other policy writes retain their original fresh Access requirement.

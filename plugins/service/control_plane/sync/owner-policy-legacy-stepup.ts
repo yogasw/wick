@@ -4,7 +4,7 @@ import type {Store} from "../worker/src/types.ts";
 import {canonicalBaselineProposal,baselineProposalDigest} from "./baseline-policy-contract.ts";
 import {canonicalMappingProposal,mappingProposalDigest} from "./logical-mapping-registry.ts";
 import type {SignedMappingApproval} from "./logical-mapping-registry.ts";
-import {canonicalOwnerPolicyProposal} from "./owner-policy-stepup.ts";
+import {canonicalOwnerPolicyProposal,createUnlockPolicyApproval,retainUnlockPolicyApproval} from "./owner-policy-stepup.ts";
 import type {StepUpEnv} from "./owner-policy-stepup.ts";
 import {verifyLegacyGateOwner,legacyClientOptions,legacyAssertion} from "./legacy-gate-passkey-policy.ts";
 import type {LegacyGateOwnerEnv} from "./legacy-gate-passkey-policy.ts";
@@ -30,7 +30,7 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
     const a=await verifyLegacyGateOwner(env,proof,{now,fetchKeys,readOnly:readOnly||mappingPasskey(kind)});
     const canonical=kind==="logical-mapping"?canonicalMappingProposal(proposal,env.WORKSPACE_ID):(kind==="baseline"||kind==="setup")?canonicalBaselineProposal(proposal,env.WORKSPACE_ID,Math.floor(now()/1000)):canonicalOwnerPolicyProposal(kind,proposal,env.WORKSPACE_ID);
     if(kind==="setup"){const q=canonicalBaselineProposal(canonical,env.WORKSPACE_ID,Math.floor(now()/1000)).policy;if(!env.CHUNK_OWNER_POLICY||!env.KEY_ENVELOPE_OWNER_POLICY||!env.BASELINE_POLICY_SIGNER||q.allow_backup!==true||q.capture.Generation!==1||q.capture.KeyEpoch!==1||q.remote_policy_epoch!==1)throw deny();}
-    if((kind==="logical-mapping"&&!env.LOGICAL_MAPPING_OWNER_SIGNER)||(kind==="chunk"&&!env.CHUNK_OWNER_POLICY)||(kind==="envelope"&&!env.KEY_ENVELOPE_OWNER_POLICY)||(kind==="baseline"&&!env.BASELINE_POLICY_SIGNER))throw deny();
+    if((kind==="logical-mapping"&&!env.LOGICAL_MAPPING_OWNER_SIGNER)||(kind==="chunk"&&!env.CHUNK_OWNER_POLICY)||(kind==="envelope"&&!env.KEY_ENVELOPE_OWNER_POLICY)||(kind==="baseline"&&!env.BASELINE_POLICY_SIGNER)||(kind==="kms-unlock"&&(env.KMS_UNLOCK_POLICY_ENABLED!=="true"||!env.KMS_UNLOCK_POLICY)))throw deny();
     const intent=await digest(JSON.stringify(["wick:legacy-owner-policy-stepup:v1",env.WORKSPACE_ID,a.actor,a.email,a.proof.origin,kind,canonical]));
     return {...a,canonical,intent,kind};
   }
@@ -150,15 +150,16 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
         return advance(a,4);
       }
       const approval:Approval|null=kind==="baseline"?{nonce:token(),proposalDigest:await baselineProposalDigest(a.canonical),jwtDigest:await digest(a.proof.jwt),expiresAt:Math.min(r.expiresAt,now()+30000)}:kind==="logical-mapping"?{nonce:token(),proposalDigest:await mappingProposalDigest(canonicalMappingProposal(a.canonical,env.WORKSPACE_ID!)),jwtDigest:await digest(a.proof.jwt),expiresAt:Math.min(r.expiresAt,now()+30000)}:null;
+      const unlockApproval=kind==="kms-unlock"?await createUnlockPolicyApproval(a.canonical,env.WORKSPACE_ID!,a.actor,r.expiresAt,now()):null;
       const exactApprovalKey=kind==="logical-mapping"?mappingApprovalKey:approvalKey;
       store.atomic(tx=>{
         const current=tx.get<Pending>(challengeKey);
         if(!current||current.nonce!==r.nonce||current.intent!==r.intent||current.expiresAt<=now())throw deny();
-        tx.remove(challengeKey);if(approval){const prior=tx.get<Approval>(exactApprovalKey);if(approval.expiresAt<=now()||prior&&prior.expiresAt>now())throw deny();tx.put(exactApprovalKey,approval);}
+        tx.remove(challengeKey);if(unlockApproval)retainUnlockPolicyApproval(tx,unlockApproval,now());if(approval){const prior=tx.get<Approval>(exactApprovalKey);if(approval.expiresAt<=now()||prior&&prior.expiresAt>now())throw deny();tx.put(exactApprovalKey,approval);}
       });
       if(approval&&kind==="logical-mapping"){const result=await env.LOGICAL_MAPPING_OWNER_SIGNER!.sign(a.canonical,a.proof,approval.nonce);if(!result)return null;return result;}
       if(approval){const result=await env.BASELINE_POLICY_SIGNER!.sign(a.canonical,a.proof,approval.nonce);if(!result||typeof result!=="object"||Object.keys(result).length!==3||!["trust","policy","owner_public_der"].every(k=>Object.hasOwn(result,k)&&typeof (result as Record<string,unknown>)[k]==="string"&&((result as Record<string,string>)[k]).length<=65536))return null;return result;}
-      const result=await (kind==="chunk"?env.CHUNK_OWNER_POLICY!.mutate(a.canonical,a.proof):env.KEY_ENVELOPE_OWNER_POLICY!.mutate(a.canonical,a.proof));
+      const result=await (kind==="chunk"?env.CHUNK_OWNER_POLICY!.mutate(a.canonical,a.proof):kind==="kms-unlock"?env.KMS_UNLOCK_POLICY!.mutate(a.canonical,a.actor,unlockApproval!.nonce):env.KEY_ENVELOPE_OWNER_POLICY!.mutate(a.canonical,a.proof));
       const field=kind==="chunk"?"epoch":"revision";
       const expected=kind==="chunk"?(a.canonical as {expectedEpoch:number}).expectedEpoch:(a.canonical as {expectedRevision:number}).expectedRevision;
       if(!result||typeof result!=="object"||Object.keys(result).length!==1||(result as Record<string,unknown>)[field]!==expected+1)return null;

@@ -51,6 +51,35 @@ func TestR2JoinSignedPermitBindsExactRecipientAndHistoricalManifest(t *testing.T
 			t.Fatal("exact restore approval rejected", e)
 		}
 	}
+	// Workspace custodian is an exact additional owner-signed scope, not a
+	// local device identity and not an inferred fallback.
+	ws := p
+	ws.Intent.WorkspaceRecoveryFingerprint = strings.Repeat("f", 64)
+	ws.Intent.WorkspaceRecoveryEnvelopeSHA256 = strings.Repeat("7", 64)
+	ws.Intent.WorkspaceRecoveryKeyID = "snapshot-key"
+	if _, e = VerifyJoinRestorePermit(ws, &pin.PublicKey, d, "light", i.RecipientRecoveryFingerprint, now); e == nil {
+		t.Fatal("unsigned workspace scope accepted")
+	}
+	claims := []any{"wick-join-r2-restore-v1", i.Workspace, i.GraphID, i.TicketHash, i.SourceNode, i.RecipientNode, i.SourceRecoveryFingerprint, i.RecipientFingerprint, i.RecipientRecoveryFingerprint, i.Dataset, i.ManifestDigest, i.ReceiptDigest, i.Generation, i.KeyEpoch, i.PolicyEpoch, i.ExpiresAt, "workspace-recovery", ws.Intent.WorkspaceRecoveryFingerprint, ws.Intent.WorkspaceRecoveryEnvelopeSHA256, ws.Intent.WorkspaceRecoveryKeyID}
+	wsRaw, e := json.Marshal(claims)
+	if e != nil {
+		t.Fatal(e)
+	}
+	wsDigest := sha256.Sum256(wsRaw)
+	wr, ww, e := ecdsa.Sign(rand.Reader, pin, wsDigest[:])
+	if e != nil {
+		t.Fatal(e)
+	}
+	wr.FillBytes(sig[:32])
+	ww.FillBytes(sig[32:])
+	ws.Signature = base64.RawURLEncoding.EncodeToString(sig)
+	if _, e = VerifyJoinRestorePermit(ws, &pin.PublicKey, d, "light", i.RecipientRecoveryFingerprint, now); e != nil {
+		t.Fatal("exact workspace permit denied", e)
+	}
+	ws.Intent.WorkspaceRecoveryEnvelopeSHA256 = strings.Repeat("8", 64)
+	if _, e = VerifyJoinRestorePermit(ws, &pin.PublicKey, d, "light", i.RecipientRecoveryFingerprint, now); e == nil {
+		t.Fatal("workspace envelope substitution accepted")
+	}
 	bad := p
 	bad.Intent.ReceiptDigest = strings.Repeat("e", 64)
 	if _, e = VerifyJoinRestorePermit(bad, &pin.PublicKey, d, "light", i.RecipientRecoveryFingerprint, now); e == nil {

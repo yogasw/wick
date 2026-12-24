@@ -215,3 +215,44 @@ Enrollment, new recovery target, changed key epoch or revocation require an
 independent fresh owner approval. Auto-approval is not operational until the
 existing KMS session-proof/atomic-consume path and core bootstrap are wired.
 No automatic copying of device private keys or silent local-mode fallback.
+
+### Recipient release and unlock policy status
+
+The existing Join passkey permit can now explicitly bind the Workspace
+KMS fingerprint, exact encrypted envelope SHA-256 and key ID. A fresh
+authenticated **recipient** poll, after existing possession verification,
+requests the private `WorkspaceRecoveryRewrapper` binding on Control &
+Security. The rewrapper independently verifies the signed permit, current
+source receipt/escrow evidence, enrolled recipient and original operator
+schema pin. It opens the existing Tink envelope using the configured
+workspace hybrid private seed, then rewraps only the keyset to the exact
+recipient public key. It returns only encrypted Tink bytes; the source
+private key and database plaintext are never available to this Worker.
+The Join authority fences and persists the first signed artifact atomically;
+retry cannot replace it. Source-side publication is refused in this mode.
+Existing non-RKMS Join permits and signatures retain their original format.
+
+The tested graph requires the existing private Security Worker (no new
+deployment), the `WORKSPACE_RECOVERY_REWRAPPER` named service binding to
+`WorkspaceRecoveryRewrapper`, the existing `KEY_ENVELOPE_REGISTRY` and
+`JOIN_SOURCE_BASELINE_EVIDENCE` bindings, and independently pinned
+`WORKSPACE_RECOVERY_PRIVATE` (secret), public key and fingerprint. Runtime
+must use the reviewed bundled HPKE implementation with the tested
+`nodejs_compat` and `webcrypto_modern_algorithms` compatibility flags. The
+existing `BASELINE_POLICY_DEVICE_PIN` must match the backed-up source and
+schema. This first release works for an already paired, possession-verified
+recipient and a registered but offline source; recovery after source
+revocation or enrollment of a new device while the source is unavailable
+requires a separately reviewed historical/new-recipient grant flow.
+
+`WORKSPACE_RECOVERY_RELEASE_ENABLED` and
+`GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED` stay off until real key custody
+configuration, private R2 mirror, owner approval and rollout validation.
+Do not claim a device is using RKMS solely because a backup was rewrapped.
+
+The existing KMS ApprovalState now supports independently passkey-approved
+manual/auto policy metadata and fresh independently verified routine node
+requests, bound to actual workspace key ID/epoch, bundle, generation,
+revision and expiry. No live consume route has been added. Core bootstrap,
+remote unlock and the real policy-aware atomic consumption authority remain
+required before an auto-approved policy can open a running core.

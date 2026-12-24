@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {once} from "node:events";
-import {mkdtemp,mkdir,rm,writeFile} from "node:fs/promises";
+import {mkdtemp,mkdir,rm,writeFile,readFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join,posix} from "node:path";
 import {writeModule} from "../tools/worker-module.ts";
@@ -130,12 +130,12 @@ try{
  }};`);
  const mods=(list:string[])=>list.map(n=>`(name="${n}.mjs",esModule=embed "${n}.mjs")`).join(",");
  const name=(n:string,s:string,e:string)=>`(name="${n}",service=(name="${s}",entrypoint="${e}"))`;
- const worker=(n:string,list:string[],bindings:string,extra="")=>`(name="${n}",worker=(compatibilityDate="2026-12-17",modules=[${mods(list)}], bindings=[${bindings}]${extra}))`;
+ const worker=(n:string,list:string[],bindings:string,extra="")=>`(name="${n}",worker=(compatibilityDate="2026-12-17"${n==="authority"&&mergeSigner?',compatibilityFlags=["nodejs_compat","webcrypto_modern_algorithms"]':""},modules=[${mods(list)}], bindings=[${bindings}]${extra}))`;
 
  const mergeSigner=process.env.WICK_THREE_WORKER_SECURITY_TEST==="true";
  const consolidate=mergeSigner||process.env.WICK_CONSOLIDATED_CONTROL_TEST==="true";
  async function bundle(entry:string){
-  const seen=new Set<string>();const {workerModule}=await import("../tools/worker-module.ts");async function walk(p:string){if(seen.has(p))return;seen.add(p);const n=p.replace(/\.ts$/,".mjs");await mkdir(join(cwd,posix.dirname(n)),{recursive:true});const b=workerModule(new URL("../"+p,import.meta.url));await writeFile(join(cwd,n),b);for(const m of b.matchAll(/(?:from\s*|import\s*)["'](\.{1,2}\/[^"']+\.mjs)["']/g))await walk(posix.normalize(posix.join(posix.dirname(p),m[1])).replace(/\.mjs$/,".ts"));}
+  const seen=new Set<string>();async function walk(p:string){if(seen.has(p))return;seen.add(p);const n=p.replace(/\.ts$/,".mjs");await mkdir(join(cwd,posix.dirname(n)),{recursive:true});await writeModule(new URL("../"+p,import.meta.url),join(cwd,n));const b=await readFile(join(cwd,n),"utf8");for(const m of b.matchAll(/(?:from\s*|import\s*)["'](\.{1,2}\/[^"']+\.mjs)["']/g))await walk(posix.normalize(posix.join(posix.dirname(p),m[1])).replace(/\.mjs$/,".ts"));}
   await walk(entry);return [...seen].map(p=>p.replace(/\.ts$/,""));
  }
  const authorityModules=consolidate?await bundle(mergeSigner?"sync/three-worker-security-entrypoint.ts":"sync/consolidated-control-entrypoint.ts"):names.filter(n=>!n.includes("receipt")&&!n.includes("private-http"));

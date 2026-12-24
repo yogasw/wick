@@ -154,6 +154,7 @@ export interface WorkerEnv {
   GATE_JOIN_CHALLENGE_INGRESS_ENABLED?: string
   DATABASE_JOIN_CHALLENGE?: JoinChallengeRPC
   GATE_JOIN_R2_RESTORE_ENABLED?:string
+  GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED?:string
   JOIN_R2_ENVELOPE?:JoinR2EnvelopeRPC
   JOIN_R2_CHUNK_READER?:JoinR2ChunkRPC
   JOIN_R2_RESTORE_OWNER?:{approve(intent:JoinRestoreIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof):Promise<unknown>;status?(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<{state:string;recoveryIdentity?:JoinRecoveryIdentity;preview?:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}}>}

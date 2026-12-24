@@ -3,6 +3,9 @@ const RESOURCE_ID = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 const MAX_TTL = 2 * 60_000;
 const MAX_WINDOW = 32;
+// Standing authorization is bounded independently from the short exchange.
+export const MAX_UNLOCK_POLICY_TTL = 7 * 86400_000;
+const MAX_POLICY_SESSIONS = 128;
 const SCOPES = new Set(["core", "secure_exchange", "sync"]);
 
 export type Scope = "core" | "secure_exchange" | "sync";
@@ -35,8 +38,23 @@ export interface NodeRecord {
   revoked: boolean;
   permanentlyRevoked?: boolean;
   bundles?: Partial<Record<Scope, string>>;
+  // Optional exact workspace key identity pin from the owner's enrollment.
+  // Legacy registrations remain manual-only.
+  keyPins?: Partial<Record<Scope, UnlockKeyPin>>;
+  unlockPolicies?: Partial<Record<UnlockScope, UnlockPolicyRecord>>;
   window: WindowEntry[];
 }
+
+export type UnlockScope = "core" | "secure_exchange";
+export interface UnlockKeyPin { keyId:string; keyEpoch:number }
+export interface UnlockPolicyProposal extends UnlockKeyPin {
+  workspace:string; node:string; scope:UnlockScope; recipient:string; bundle:string;
+  generation:number; mode:"manual"|"auto"; expiresAt:number|null; expectedRevision:number;
+}
+interface UnlockPolicyRecord extends Omit<UnlockPolicyProposal,"expectedRevision"> {
+  revision:number; approvedBy:string; sessions:string[];
+}
+interface AutoApproval extends UnlockKeyPin { policyRevision:number }
 
 export type RequestStatus = "pending" | "approved" | "denied" | "consumed";
 
@@ -49,6 +67,9 @@ export interface RequestRecord {
   expiresAt: number;
   status: RequestStatus;
   decidedAt?: number;
+  // An auto-approved record remains fenced by the exact owner grant through
+  // consume; switching to manual or renewing invalidates stale approvals.
+  autoApproval?: AutoApproval;
   consumedAt?: number;
 }
 
@@ -92,6 +113,44 @@ function isScope(value: unknown): value is Scope {
   return typeof value === "string" && SCOPES.has(value);
 }
 
+function exact(raw:unknown,keys:string[]): raw is Record<string,unknown> {
+  return !!raw && typeof raw==="object"&&!Array.isArray(raw)&&
+    Object.keys(raw).length===keys.length&&keys.every(k=>Object.hasOwn(raw,k));
+}
+function positive(value:unknown,code:string):number {
+  assert(typeof value==="number"&&Number.isSafeInteger(value)&&value>0&&value<=0xffffffff,code);
+  return value;
+}
+function pin(raw:unknown):UnlockKeyPin {
+  assert(exact(raw,["keyId","keyEpoch"]),"invalid_unlock_key");
+  return {keyId:digest(raw.keyId),keyEpoch:positive(raw.keyEpoch,"invalid_key_epoch")};
+}
+function isUnlockScope(value:unknown):value is UnlockScope {
+  return value==="core"||value==="secure_exchange";
+}
+// Shared canonical proposal for the existing owner passkey ceremony and DO.
+export function canonicalUnlockPolicy(raw:unknown,workspace:string):UnlockPolicyProposal {
+  assert(exact(raw,["workspace","node","scope","recipient","bundle","generation","keyId","keyEpoch","mode","expiresAt","expectedRevision"]),"invalid_unlock_policy");
+  assert(raw.workspace===workspace&&isUnlockScope(raw.scope),"invalid_unlock_policy");
+  assert(raw.mode==="manual"||raw.mode==="auto","invalid_unlock_policy");
+  assert((raw.mode==="manual"&&raw.expiresAt===null)||(raw.mode==="auto"&&typeof raw.expiresAt==="number"&&Number.isSafeInteger(raw.expiresAt)&&raw.expiresAt>0),"invalid_unlock_policy");
+  assert(typeof raw.expectedRevision==="number"&&Number.isSafeInteger(raw.expectedRevision)&&raw.expectedRevision>=0&&raw.expectedRevision<Number.MAX_SAFE_INTEGER,"invalid_policy_revision");
+  return {workspace:id(workspace),node:id(raw.node),scope:raw.scope,recipient:digest(raw.recipient),bundle:digest(raw.bundle),generation:positive(raw.generation,"invalid_generation"),keyId:digest(raw.keyId),keyEpoch:positive(raw.keyEpoch,"invalid_key_epoch"),mode:raw.mode,expiresAt:raw.expiresAt as number|null,expectedRevision:raw.expectedRevision};
+}
+export async function unlockPolicyDigest(raw:unknown,workspace:string):Promise<string>{
+  const proposal=canonicalUnlockPolicy(raw,workspace);
+  const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(["wick:kms-unlock-policy:v1",proposal]))));
+  return Array.from(digest,v=>v.toString(16).padStart(2,"0")).join("");
+}
+export interface RoutineUnlockIntent extends Binding, UnlockKeyPin {
+  action:"request_routine_unlock"; workspace:string; actor_node:string; scope:UnlockScope; ttlMs:number;
+}
+export function canonicalRoutineUnlockIntent(raw:unknown,workspace:string):RoutineUnlockIntent {
+  assert(exact(raw,["action","workspace","actor_node","scope","bundle","recipient","session","keyId","keyEpoch","ttlMs"]),"invalid_unlock_request");
+  assert(raw.action==="request_routine_unlock"&&raw.workspace===workspace&&isUnlockScope(raw.scope),"invalid_unlock_request");
+  assert(typeof raw.ttlMs==="number"&&Number.isSafeInteger(raw.ttlMs)&&raw.ttlMs>0&&raw.ttlMs<=MAX_TTL,"invalid_ttl");
+  return {action:"request_routine_unlock",workspace:id(workspace),actor_node:id(raw.actor_node),scope:raw.scope,bundle:digest(raw.bundle),recipient:digest(raw.recipient),session:digest(raw.session),keyId:digest(raw.keyId),keyEpoch:positive(raw.keyEpoch,"invalid_key_epoch"),ttlMs:raw.ttlMs};
+}
 function actorFor(actor: Actor | undefined, role: Role): Actor {
   assert(actor?.role === role, "forbidden");
   id(actor.workspace);
@@ -153,6 +212,14 @@ export class Approvals {
     assert(entries.length > 0 && entries.every(([scope]) => SCOPES.has(scope)), "invalid_bundle_set");
     const bundles: Partial<Record<Scope, string>> =
       Object.fromEntries(entries.map(([scope, value]) => [scope, digest(value)]));
+    const keyPins: Partial<Record<Scope, UnlockKeyPin>> = {};
+    if(input.keyPins!==undefined){
+      const raw=input.keyPins;
+      assert(raw&&typeof raw==="object"&&!Array.isArray(raw),"invalid_unlock_key");
+      const pinned=Object.entries(raw);
+      assert(pinned.every(([scope])=>isUnlockScope(scope)&&Object.hasOwn(bundles,scope)),"invalid_unlock_key");
+      for(const [scope,value] of pinned)keyPins[scope as UnlockScope]=pin(value);
+    }
     return this.store.transaction(async (tx) => {
       const key = `node:${node}`;
       const previous = await tx.get<NodeRecord>(key);
@@ -160,7 +227,7 @@ export class Approvals {
       assert(!previous || previous.revoked, "node_already_registered");
       const record: NodeRecord = {
         recipient, generation: (previous?.generation ?? 0) + 1,
-        revoked: false, bundles, window: previous?.window ?? [],
+        revoked: false, bundles, ...(Object.keys(keyPins).length?{keyPins}:{}), window: previous?.window ?? [],
       };
       await tx.put(key, record);
       return { node, generation: record.generation };
@@ -182,6 +249,7 @@ export class Approvals {
       } else if (!record.revoked || (permanent && !record.permanentlyRevoked)) {
         if (!record.revoked) record.generation++;
         record.revoked = true;
+        delete record.unlockPolicies;
         if (permanent) record.permanentlyRevoked = true;
         await tx.put(key, record);
       }
@@ -189,7 +257,38 @@ export class Approvals {
     });
   }
 
+  // Called only by the existing private owner step-up after its passkey
+  // proof has been consumed. There is no generic node/owner apply operation
+  // for changing this setting.
+  async setUnlockPolicy(actor:Actor,raw:unknown):Promise<{revision:number}> {
+    this.require(actor,"owner");
+    const proposal=canonicalUnlockPolicy(raw,this.workspace);
+    return this.store.transaction(async tx=>{
+      const nodeKey=`node:${proposal.node}`,node=await tx.get<NodeRecord>(nodeKey),now=this.now();
+      assert(node&&!node.revoked&&node.generation===proposal.generation&&node.recipient===proposal.recipient,"node_inactive");
+      const keyPin=node.keyPins?.[proposal.scope];
+      assert(node.bundles?.[proposal.scope]===proposal.bundle&&keyPin?.keyId===proposal.keyId&&keyPin.keyEpoch===proposal.keyEpoch,"key_not_registered");
+      const prior=node.unlockPolicies?.[proposal.scope];
+      assert((prior?.revision??0)===proposal.expectedRevision,"stale_policy_revision");
+      assert(proposal.mode==="manual"||(proposal.expiresAt!==null&&proposal.expiresAt>now&&proposal.expiresAt-now<=MAX_UNLOCK_POLICY_TTL),"invalid_policy_expiry");
+      const {expectedRevision,...policy}=proposal;
+      const revision=expectedRevision+1;
+      node.unlockPolicies={...node.unlockPolicies,[proposal.scope]:{...policy,revision,approvedBy:actor.subject,sessions:[]}};
+      await tx.put(nodeKey,node);
+      return {revision};
+    });
+  }
   async request(actor: Actor, input: ApprovalInput): Promise<RequestRecord> {
+    return this.createRequest(actor,input);
+  }
+  // The DO's dedicated entrypoint authenticates a fresh exact enrolled proof
+  // before calling this. Normal requests cannot use a caller-provided flag.
+  async requestRoutine(actor:Actor,raw:unknown):Promise<RequestRecord> {
+    const routine=canonicalRoutineUnlockIntent(raw,this.workspace);
+    assert(routine.actor_node===actor.subject&&routine.recipient===actor.recipient,"binding_mismatch");
+    return this.createRequest(actor,{...routine},routine);
+  }
+  private async createRequest(actor: Actor,input:ApprovalInput,routine?:RoutineUnlockIntent):Promise<RequestRecord>{
     this.require(actor, "node");
     const proposed = binding(input);
     assert(proposed.recipient === actor.recipient, "binding_mismatch");
@@ -211,6 +310,21 @@ export class Approvals {
         id: requestID, node: actor.subject, generation: node.generation,
         binding: proposed, createdAt: now, expiresAt: now + ttl, status: "pending",
       };
+      if(routine){
+        const keyPin=node.keyPins?.[routine.scope];
+        assert(keyPin?.keyId===routine.keyId&&keyPin.keyEpoch===routine.keyEpoch,"key_not_registered");
+        const policy=node.unlockPolicies?.[routine.scope];
+        if(policy?.mode==="auto"&&policy.generation===node.generation&&policy.recipient===proposed.recipient&&
+          policy.bundle===proposed.bundle&&policy.keyId===routine.keyId&&policy.keyEpoch===routine.keyEpoch&&
+          policy.expiresAt!==null&&policy.expiresAt>now){
+          assert(!policy.sessions.includes(proposed.session),"unlock_session_replayed");
+          assert(policy.sessions.length<MAX_POLICY_SESSIONS,"unlock_policy_exhausted");
+          policy.sessions.push(proposed.session);
+          record.status="approved";record.decidedAt=now;
+          record.expiresAt=Math.min(record.expiresAt,policy.expiresAt);
+          record.autoApproval={policyRevision:policy.revision,keyId:policy.keyId,keyEpoch:policy.keyEpoch};
+        }
+      }
       const recordKey = `request:${requestID}`;
       assert(!await tx.get(recordKey), "duplicate_id");
       await tx.put(recordKey, record);
@@ -266,6 +380,12 @@ export class Approvals {
       assert(expected.recipient === actor.recipient, "binding_mismatch");
       const node = nodeAuth(await tx.get<NodeRecord>(`node:${actor.subject}`), actor);
       assert(node.generation === record.generation, "node_inactive");
+      if(record.autoApproval){
+        const pin=node.keyPins?.[expected.scope],policy=isUnlockScope(expected.scope)?node.unlockPolicies?.[expected.scope]:undefined;
+        assert(policy?.mode==="auto"&&policy.revision===record.autoApproval.policyRevision&&policy.generation===node.generation&&
+          policy.recipient===expected.recipient&&policy.bundle===expected.bundle&&policy.keyId===record.autoApproval.keyId&&policy.keyEpoch===record.autoApproval.keyEpoch&&
+          pin?.keyId===policy.keyId&&pin.keyEpoch===policy.keyEpoch&&policy.expiresAt!==null&&policy.expiresAt>now&&policy.sessions.includes(expected.session),"unlock_policy_inactive");
+      }
       record.status = "consumed";
       record.consumedAt = now;
       await tx.put(key, record);
