@@ -48,3 +48,16 @@ export function summarizeNodes(nodes, now) {
   }
   return out;
 }
+
+
+// A fresh device joins through the same reviewed logical invitation as an
+// existing-device merge. Never fall back to an independent token if a source
+// is missing, revoked, or the authority cannot issue logical invitations.
+export function pairingIntent(mode, source, infrastructure, nodes) {
+  if (mode === 'new') return {available:true, usesSource:false, sourceNode:null};
+  const usesSource = mode === 'join' || mode === 'merge';
+  const eligible = usesSource && infrastructure?.logicalJoinToken === true &&
+    typeof source === 'string' && source.length > 0 &&
+    nodes.some(n=>n.id===source && n.revokedAt===null && n.lastSeen!==null);
+  return {available:Boolean(eligible), usesSource, sourceNode:eligible?source:null};
+}

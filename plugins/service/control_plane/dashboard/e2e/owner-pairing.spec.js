@@ -149,3 +149,31 @@ test('join choice never generates an ordinary token, and install commands contai
   await page.getByLabel('Database', {exact:true}).selectOption('new');
   await expect(create).toBeEnabled();
 });
+
+for (const mode of ['join', 'merge']) {
+  test(mode + ' logical source uses scoped invitation and never ordinary pairing', async ({ page }) => {
+    const expiresAt=Date.now()+300_000;
+    const sourceNode={id:'source-kilo',label:'Kilo',platform:'linux',fingerprint:'f'.repeat(43),createdAt:Date.now()-1000,lastSeen:Date.now(),revokedAt:null,version:'test-build'};
+    const pins={joinPublicDER:'a',ownerPublicDER:'b',receiptPublicDER:'c',remotePublicDER:'d'};
+    const join={decision:{workspace:pairingSetup.workspaceId,sourceNode:sourceNode.id,strategy:'logical-merge',dataset:'all',expiresAt},pins};
+    const pairingToken='wickpair2.'+Buffer.from(JSON.stringify({origin:pairingSetup.deviceOrigin,workspace:pairingSetup.workspaceId,ticket,expiresAt,join})).toString('base64url');
+    const posts=await registry(page,()=>({status:201,json:{pairingToken,expiresAt,pairingId:'pair-id'}}));
+    await page.route('**/v1/nodes',route=>route.fulfill({json:{
+      nodes:[sourceNode],pairingSetup,infrastructure:{
+        workerName:'gate-test',dashboardOrigin:'https://gate.example.test',deviceOrigin:pairingSetup.deviceOrigin,workspaceId:pairingSetup.workspaceId,
+        registry:'responding',commandSigner:true,kmsRevoker:true,snapshotRevoker:false,syncRequests:false,logicalMappingSetup:true,ownerPolicyStepUp:true,logicalJoinToken:true
+      }
+    }}));
+    await page.goto('/#devices/pair');
+    await page.getByLabel('Device label').fill('Fresh Wick');
+    await page.getByLabel('Database',{exact:true}).selectOption(mode);
+    const create=page.getByRole('button',{name:'Generate pairing token'});
+    await expect(create).toBeDisabled();
+    await expect(page.getByText('This is logical sync, not a full database restore.',{exact:false})).toBeVisible();
+    await page.getByLabel('Existing Wick source').selectOption(sourceNode.id);
+    await expect(create).toBeEnabled();
+    await create.click();
+    await expect(page.getByLabel('Pairing token')).toHaveText(pairingToken);
+    expect(posts).toEqual([{label:'Fresh Wick',mode:'invite',database:'join',sourceNode:'source-kilo',dataset:'all',strategy:'logical-merge'}]);
+  });
+}

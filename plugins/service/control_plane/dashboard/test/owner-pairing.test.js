@@ -89,3 +89,30 @@ test('pairing status is matched by invitation id and verified heartbeat, not a l
   assert.equal((await read({status:'connected',node:{...node,lastSeen:now(),version:'actual-build'}})).status,'connected');
   await assert.rejects(read({status:'waiting',pairingId:'other'}),{code:'invalid_response'});
 });
+
+test('fresh Join and existing Merge both require a live eligible source and never fall back', async () => {
+  const {pairingIntent}=await import('../src/owner-view.js');
+  const source={id:'source-kilo',revokedAt:null,lastSeen:now()};
+  const infra={logicalJoinToken:true};
+  for(const mode of ['join','merge']){
+    assert.deepEqual(pairingIntent(mode,'source-kilo',infra,[source]),{available:true,usesSource:true,sourceNode:'source-kilo'});
+    assert.deepEqual(pairingIntent(mode,'source-kilo',null,[source]),{available:false,usesSource:true,sourceNode:null});
+    assert.equal(pairingIntent(mode,'',infra,[source]).available,false);
+    assert.equal(pairingIntent(mode,'wrong',infra,[source]).available,false);
+    assert.equal(pairingIntent(mode,'source-kilo',infra,[{...source,revokedAt:now()}]).available,false);
+    assert.equal(pairingIntent(mode,'source-kilo',infra,[{...source,lastSeen:null}]).available,false);
+  }
+  assert.deepEqual(pairingIntent('new','source-kilo',infra,[source]),{available:true,usesSource:false,sourceNode:null});
+  assert.equal(pairingIntent('unknown','source-kilo',infra,[source]).available,false);
+});
+
+test('logical join uses one exact source-bound wickpair2 invitation',async()=>{
+  const {createOwnerInvitation}=await import('../src/owner-client.js');
+  const setup={deviceOrigin:'https://devices.example.test',workspaceId:'exact-workspace'},sourceNode='source-kilo',expiresAt=now()+300_000;
+  const pins={joinPublicDER:'a',ownerPublicDER:'b',receiptPublicDER:'c',remotePublicDER:'d'};
+  const decision={workspace:setup.workspaceId,sourceNode,strategy:'logical-merge',dataset:'all',expiresAt};
+  const token=(source)=>'wickpair2.'+Buffer.from(JSON.stringify({origin:setup.deviceOrigin,workspace:setup.workspaceId,ticket,expiresAt,join:{decision:{...decision,sourceNode:source},pins}})).toString('base64url');
+  const request=async(path,init)=>{assert.equal(path,'/v1/pairings');assert.deepEqual(JSON.parse(init.body),{label:'Fresh Wick',mode:'invite',database:'join',sourceNode,dataset:'all',strategy:'logical-merge'});return Response.json({pairingToken:token(sourceNode),expiresAt,pairingId:'pair-id'},{status:201})};
+  assert.deepEqual(await createOwnerInvitation({label:'Fresh Wick',setup,sourceNode},{request,now}),{ticket:token(sourceNode),expiresAt,pairingId:'pair-id'});
+  await assert.rejects(createOwnerInvitation({label:'Fresh Wick',setup,sourceNode},{now,request:async()=>Response.json({pairingToken:token('wrong-source'),expiresAt,pairingId:'pair-id'},{status:201})}),{code:'invalid_response'});
+});
