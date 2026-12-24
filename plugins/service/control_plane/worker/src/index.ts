@@ -665,7 +665,7 @@ async function nodeRequest(store: Store, id: string, op: string, request: Reques
     tx.put('node:' + node.id, node)
     return {result,pending}
   })
-  if (pending?.recipient && (pending.state==='awaiting-authority'||pending.state==='awaiting-recovery-proof') && authority) {
+  if (pending?.recipient && (pending.state==='awaiting-authority'||pending.state==='awaiting-recovery-proof'||pending.state==='expired'&&env.GATE_JOIN_PASSKEY_REQUIRED==='true') && authority) {
     try {
       const queued=await authority.queueJoin(pending.decision,pending.recipient)
       store.atomic(tx=>acknowledgeJoin(tx,id,pending!,queued))

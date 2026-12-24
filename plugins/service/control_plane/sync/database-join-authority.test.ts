@@ -127,3 +127,26 @@ test('Resume restores an exact expired claimed Join without new enrollment or re
  await assert.rejects(restored.resume(another,d,f.recipient,f.proof)); // verified proof remains
  restored.revokePossession(f.recipient.nodeId);await assert.rejects(restored.resume(another,d,f.recipient,f.proof));
 });
+
+test('already approved Resume retries within its original signed deadline, including prior persisted rows',async()=>{
+ const {resumeJoinIntent}=await import('../worker/src/database-join.ts');
+ const f=await fixture(),pins={joinPublicDER:'j',ownerPublicDER:'o',receiptPublicDER:'r',remotePublicDER:'m'};let approvals=0;
+ const deps={...f.deps,signSourceTrust:async(decision:any)=>({claims:{decision,pins,sourceRecoveryFingerprint:'b'.repeat(64),origin:'https://device.example.test',issuedAt:f.deps.now(),expiresAt:decision.expiresAt+300000},signature:'original'}),verifyResumeOwner:async()=>++approvals===1,signResumeSourceTrust:async(decision:any,recipient:any)=>({claims:{decision,pins,sourceRecoveryFingerprint:'b'.repeat(64),origin:'https://device.example.test',issuedAt:f.deps.now(),expiresAt:f.deps.now()+1800000,resume:{recipientNode:recipient.nodeId,recipientFingerprint:recipient.fingerprint,recoveryFingerprint:recipient.recoveryFingerprint}},signature:'resumed'})};
+ const a=createPrivateDatabaseJoinAuthority(deps),d=await a.issue(f.intent,f.proof);await a.queueJoin(d,f.recipient);
+ f.expire();f.expire();const i=resumeJoinIntent(d,f.recipient,f.deps.now()+300000);
+ await a.resume(i,d,f.recipient,f.proof);const until=a.sourceTrustFor(d).claims.expiresAt;
+ // Simulate the earlier deployed version which spent three attempts before
+ // the native source fix and did not persist the signed retry deadline.
+ f.expire();f.expire();f.expire();
+ const key='join-possession:'+d.ticketHash,old=f.deps.store.get<any>(key);
+ const prior={...old,attempt:3,scope:{...old.scope,expiresAt:f.deps.now()-1}};delete prior.resumeUntil;f.deps.store.put(key,prior);
+ const before=await a.resumeStatus(d,f.recipient);assert.equal(before.state,'awaiting-recovery-proof');assert.equal(before.resumeAvailable,false);
+ assert.equal((await a.queueJoin(d,f.recipient) as any).status,'challenged');
+ const fourth=f.deps.store.get<any>(key);assert.equal(fourth.attempt,4);assert.equal(fourth.resumeUntil,until);assert.notEqual(fourth.scope.challengeId,prior.scope.challengeId);
+ assert.equal(approvals,1);assert.equal(a.sourceTrustFor(d).claims.expiresAt,until);
+ f.expire();assert.equal((await a.queueJoin(d,f.recipient) as any).status,'challenged');
+ f.expire();assert.equal((await a.queueJoin(d,f.recipient) as any).status,'challenged');
+ assert.equal(f.deps.store.get<any>(key).scope.expiresAt,until);
+ f.expire();assert.equal((await a.queueJoin(d,f.recipient) as any).status,'expired');assert.equal(f.deps.store.get<any>(key).attempt,6);
+ assert.equal(approvals,1);assert.equal((await a.resumeStatus(d,f.recipient)).resumeAvailable,true);
+});

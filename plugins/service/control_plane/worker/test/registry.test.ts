@@ -699,6 +699,10 @@ test('one-token database join durably binds verified recovery key and queues onl
   const resumed=await f.owner('/v1/pairings',{mode:'resume',resumeNode:recipient.node.id,expiresAt:rc.expiresAt,nonce:rc.nonce,assertion:{fixture:true}},{'cf-access-jwt-assertion':'fixture-verified-owner'});
   assert.equal(resumed.status,200);assert.deepEqual(await resumed.json(),{status:'awaiting-recovery-proof',nodeId:recipient.node.id});
   assert.equal(readJoin(f.storeRef(),recipient.node.id)?.decision.signature,p.decision.signature);
+  f.env.DATABASE_JOIN_AUTHORITY.queueJoin=async(dec,rec)=>({status:'expired',ticketHash:dec.ticketHash,nodeId:rec.nodeId,recoveryFingerprint:rec.recoveryFingerprint,receiptDigest:dec.receiptDigest});
+  const expired=await beat(recipient.node,recipient.token,keys,5,body);assert.equal((await expired.json()).databaseJoin.state,'expired');
+  f.env.DATABASE_JOIN_AUTHORITY.queueJoin=async(dec,rec)=>({status:'challenged',ticketHash:dec.ticketHash,nodeId:rec.nodeId,recoveryFingerprint:rec.recoveryFingerprint,receiptDigest:dec.receiptDigest});
+  const retried=await beat(recipient.node,recipient.token,keys,6,body);assert.equal((await retried.json()).databaseJoin.state,'awaiting-recovery-proof');
   await f.owner('/v1/nodes/'+source.node.id+'/revoke',{})
-  assert.equal((await beat(recipient.node,recipient.token,keys,5,body)).status,409)
+  assert.equal((await beat(recipient.node,recipient.token,keys,7,body)).status,409)
 })

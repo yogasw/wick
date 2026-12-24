@@ -134,7 +134,9 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
           if (!validIntent(i,d.graphId,d.now()))throw DENY()
           tx.put(key(decision.ticketHash),{...prior,recipient,queuedAt:d.now()} satisfies Row)
         }
-        const challenge=possession.register(tx,decision,recipient)
+        const rt=prior.sourceTrust?.claims;
+        const until=rt?.resume?.recipientNode===recipient.nodeId&&rt.resume.recipientFingerprint===recipient.fingerprint&&rt.resume.recoveryFingerprint===recipient.recoveryFingerprint?rt.expiresAt:undefined;
+        const challenge=possession.register(tx,decision,recipient,until)
         return {status:possession.state(challenge),ticketHash:decision.ticketHash,nodeId:recipient.nodeId,
           recoveryFingerprint:recipient.recoveryFingerprint,receiptDigest:decision.receiptDigest}
       })
@@ -151,14 +153,14 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
     return row
   }
   function resumable(row:Row,status:'queued'|'challenged'|'expired'|null){
-    return status!=='queued'&&(!row.sourceTrust||row.sourceTrust.claims.expiresAt<=d.now()||status==='expired')
+    return status!=='queued'&&!(row.sourceTrust?.claims.resume&&row.sourceTrust.claims.expiresAt>d.now())&&(!row.sourceTrust||row.sourceTrust.claims.expiresAt<=d.now()||status==='expired')
   }
   async function resumeStatus(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<JoinResumeStatus>{
     const row=await confirmedResumeClaim(decision,recipient)
     return d.store.atomic(tx=>{
       const current=tx.get<Row>(key(decision.ticketHash));if(!current||JSON.stringify(current)!==JSON.stringify(row))throw DENY()
       const state=possession.status(tx,decision,recipient),available=resumable(row,state)&&!!d.verifyResumeOwner&&!!d.signResumeSourceTrust;
-      return {state:state==='queued'?'awaiting-artifact':available?'resume-required':state==='challenged'?'awaiting-recovery-proof':'awaiting-authority',sourceTrustExpiresAt:row.sourceTrust?.claims.expiresAt??null,resumeAvailable:available}
+      return {state:state==='queued'?'awaiting-artifact':available?'resume-required':state==='challenged'||state==='expired'&&!!row.sourceTrust?.claims.resume&&row.sourceTrust.claims.expiresAt>d.now()?'awaiting-recovery-proof':'awaiting-authority',sourceTrustExpiresAt:row.sourceTrust?.claims.expiresAt??null,resumeAvailable:available}
     })
   }
   async function resumeJoin(intent:JoinResumeIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof){
@@ -173,7 +175,7 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
       const current=tx.get<Row>(key(decision.ticketHash));
       if(!current||JSON.stringify(current)!==JSON.stringify(row)||!resumable(current,possession.status(tx,decision,recipient)))throw DENY()
       tx.put(key(decision.ticketHash),{...current,recipient,queuedAt:current.queuedAt??d.now(),sourceTrust:trust} satisfies Row)
-      const challenge=possession.resume(tx,decision,recipient)
+      const challenge=possession.resume(tx,decision,recipient,trust.claims.expiresAt)
       return {status:possession.state(challenge),ticketHash:decision.ticketHash,nodeId:recipient.nodeId,recoveryFingerprint:recipient.recoveryFingerprint,receiptDigest:decision.receiptDigest}
     })
   }
