@@ -28,7 +28,8 @@
   let revokePending = $state(false);
   let syncPending = $state(false);
   let resumePending = $state(null),resumeNotice = $state(null),quietRefreshing = false;
- let restoreReview=$state(null);
+  let restoreReview=$state(null);
+  let expandedKmsNode = $state<string | null>(null);
   let matchPending=$state(null),matchNotice=$state(null);
   let actionResult = $state(null);
   let dialog = $state();
@@ -38,7 +39,7 @@
 
   const sections = [
     { id: 'overview', label: 'Home', eyebrow: 'Workspace overview', icon: 'M3 10l9-7 9 7v11H3zM9 21v-7h6v7', title: 'Wick Gate', description: 'Devices are where Wick runs. R2 is where snapshots are stored. Manage them separately here.' },
-    { id: 'devices', label: 'Devices', eyebrow: 'Device registry', icon: 'M3 5h18v12H3zM8 21h8m-4-4v4', title: 'Devices', description: 'Pair Wick servers and devices with Gate. Check each installation’s version and last heartbeat here.' },
+    { id: 'devices', label: 'Devices', eyebrow: 'Device registry', icon: 'M3 5h18v12H3zM8 21h8m-4-4v4', title: 'Devices', description: 'Manage Wick devices, registration and unlock approvals, and verified sync status.' },
     { id: 'storage', label: 'R2', eyebrow: 'Object storage', icon: 'M7 18H6a4 4 0 1 1 .8-7.9A6 6 0 0 1 18 9a4.5 4.5 0 0 1 .5 9H17m-5-7v10m-3-7 3-3 3 3', title: 'R2 Storage', description: 'See the R2 destination for Wick snapshots. Pair devices separately in Devices.' },
     { id: 'security', label: 'Security', eyebrow: 'Protection', icon: 'M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Zm-3-10 2 2 4-4', title: 'Security', description: 'See what Gate verifies, what Wick handles locally, and which remote security features are unavailable.' },
     { id: 'audit', label: 'Audit', eyebrow: 'Evidence', icon: 'M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h4', title: 'Audit log', description: 'Confirmed registry events, separate from R2 usage and encryption status.' },
@@ -73,6 +74,7 @@
     if (route === 'devices/pair' && next !== route && !pairPending) { resetPairing(); void reload(); }
     closeProfile();
     if (next === route) return;
+    expandedKmsNode = null;
     route = next;
     await tick();
     pageHeading?.focus({preventScroll:true});
@@ -793,6 +795,24 @@
               <details class="node-identifiers"><summary>Node identifiers</summary>
                 <dl><dt>ID</dt><dd><code>{node.id}</code></dd><dt>Registered fingerprint</dt><dd><code>{node.fingerprint}</code></dd></dl>
               </details>
+              {#if node.revokedAt === null && infrastructure?.kmsRegistration}
+                <div class="callout">
+                  <strong>Workspace RKMS</strong>
+                  <button type="button" aria-expanded={expandedKmsNode === node.id}
+                    aria-controls={'kms:' + node.id}
+                    onclick={() => expandedKmsNode = expandedKmsNode === node.id ? null : node.id}>
+                    {expandedKmsNode === node.id ? 'Hide' : 'Manage'} RKMS approvals <span class="sr-only">for {node.label}</span>
+                  </button>
+                  <div id={'kms:' + node.id} hidden={expandedKmsNode !== node.id}>
+                    {#if expandedKmsNode === node.id}
+                      {#key infrastructure.workspaceId}
+                        <WorkspaceKMSSetup {node} workspace={infrastructure.workspaceId}
+                          {canWrite} remoteRelease={infrastructure.kmsRemoteRelease === true}/>
+                      {/key}
+                    {/if}
+                  </div>
+                </div>
+              {/if}
               {#if node.logicalJoins?.length}
                 {#each node.logicalJoins as join (join.peerId)}
                   {@const action=joinNextAction(join,infrastructure?.r2JoinRestore===true,infrastructure?.logicalMatchEnabled===true)}
@@ -1036,7 +1056,9 @@
           <p>Wick handles local encryption. Gate cannot tell whether it is enabled on a device and never reads private keys.</p></div>
         <div class="data-row"><div><h2>Remote key management (KMS)</h2><span class="badge caution">{infrastructure?.kmsRemoteRelease?'Release route configured · boot not verified':'Remote unlock not enabled'}</span></div>
           <p>{infrastructure?.kmsRevoker ? 'A KMS revocation binding is configured. Join recovery is separate and uses a recipient-specific approved recovery envelope.' : 'KMS is not linked to this Gate. Device pairing does not configure remote key management.'} <a href="#workers">View Worker setup guide</a>.</p>
-          {#if infrastructure?.kmsRegistration}<WorkspaceKMSSetup {nodes} workspace={infrastructure.workspaceId} {canWrite}/>{/if}</div>
+          {#if infrastructure?.kmsRegistration}
+            <p>Workspace registration is available. <a href="#devices">Manage device approvals and key fingerprints</a>.</p>
+          {/if}</div>
         <div class="data-row"><div><h2>Device access</h2><span class="badge">Registry-managed</span></div>
           <p>Owners can revoke device access from the registry. <a href="#devices">Manage devices</a></p></div>
       </section>

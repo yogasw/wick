@@ -352,7 +352,8 @@ database, R2 key format, or public raw-key operation is introduced.
    or automatic registration. Never pass secret bytes through argv or
    log the package.
 
-2. On Gate Security, choose the paired device. The existing private
+2. On Gate Devices, open the paired device’s **Manage RKMS approvals** panel.
+   Security shows workspace-level readiness only. The existing private
    ApprovalState provides a candidate with public fingerprint, key ID,
    epoch, generation and encrypted scope digests only. Gate polls this
    metadata, not the ciphertext. Approve the exact registration with the
