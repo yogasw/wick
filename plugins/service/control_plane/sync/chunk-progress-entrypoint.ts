@@ -16,7 +16,8 @@ interface Env {
     isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>;
   };
   CHUNK_STORAGE?:{transfer(phase:Phase,entry:unknown,lease:string,body?:Uint8Array):Promise<unknown>};
-  KEY_ENVELOPE_READINESS?:{resolveCommitted(scope:Omit<EnvelopeScope,"recoveryFingerprint"|"envelopeSHA256">):Promise<EnvelopeScope|null>};
+  KEY_ENVELOPE_R2_REQUIRED?:string;
+  KEY_ENVELOPE_READINESS?:{resolveCommitted(scope:Omit<EnvelopeScope,"recoveryFingerprint"|"envelopeSHA256">):Promise<EnvelopeScope|null>;verifyReplica?(scope:EnvelopeScope):Promise<boolean>};
   CHUNK_READER?:{read(entry:unknown,lease:string):Promise<Uint8Array>};
   JOIN_R2_RESTORE_ENABLED?:string;
   JOIN_R2_RESTORE_ACCESS?:{authorize(proof:JoinRestoreProof,credential:unknown):Promise<JoinRestoreAccess>;revalidate(access:JoinRestoreAccess):Promise<boolean>};
@@ -37,6 +38,7 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
       live:async(workspace,node)=>workspace===env.WORKSPACE_ID&&await env.SYNC_NODE_IDENTITY?.isProofRegisteredAndNotRevoked(workspace,node)===true,
       transfer:async(...args)=>{if(!env.CHUNK_STORAGE)throw Error("chunk_storage_unconfigured");return env.CHUNK_STORAGE.transfer(...args);},
       resolveEnvelope:async(scope)=>{if(!env.KEY_ENVELOPE_READINESS)throw Error("key_envelope_unconfigured");return env.KEY_ENVELOPE_READINESS.resolveCommitted(scope);},
+      verifyEnvelopeReplica:env.KEY_ENVELOPE_R2_REQUIRED==="true"?async(scope)=>await env.KEY_ENVELOPE_READINESS?.verifyReplica?.(scope)===true:undefined,
       read:async(...args)=>{if(!env.CHUNK_READER)throw Error("chunk_reader_unconfigured");return env.CHUNK_READER.read(...args);},
       joinRestore:env.JOIN_R2_RESTORE_ENABLED==="true"&&env.JOIN_R2_RESTORE_ACCESS?{
         authorize:(proof,credential)=>env.JOIN_R2_RESTORE_ACCESS!.authorize(proof,credential),

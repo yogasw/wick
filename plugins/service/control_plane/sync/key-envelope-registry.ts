@@ -31,6 +31,15 @@ export function parseEnvelopeScope(raw:unknown):EnvelopeScope {
     typeof envelopeSHA256!=="string"||!hash.test(envelopeSHA256))throw deny();
   return s;
 }
+// Deterministic, immutable replica identity. Do not expose workspace/node
+// names in the R2 object key. The scope is authenticated by the existing
+// registry before the private Storage Worker may act on this object.
+export async function envelopeReplicaRef(raw:unknown):Promise<string>{
+  const scope=parseEnvelopeScope(raw);
+  return "wick-key-envelope/v1/"+await sha(new TextEncoder().encode(JSON.stringify(scope)));
+}
+export const validEnvelopeBytes=async(scope:EnvelopeScope,bytes:unknown):Promise<boolean>=>
+  bytes instanceof Uint8Array&&bytes.byteLength>=KEY_ENVELOPE_MIN&&bytes.byteLength<=KEY_ENVELOPE_LIMIT&&await sha(bytes)===scope.envelopeSHA256;
 const equal=(a:EnvelopeScope,b:EnvelopeScope)=>JSON.stringify(a)===JSON.stringify(b);
 const scopeKey=(s:EnvelopeScope)=>JSON.stringify([s.purpose,s.workspace,s.dataset,s.sender,s.receiver]);
 const policyKey=(s:EnvelopeScope)=>"key-envelope:policy:"+scopeKey(s);

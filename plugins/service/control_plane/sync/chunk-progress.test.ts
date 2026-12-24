@@ -19,13 +19,14 @@ test("private authority fences exact digest, requires all per-index evidence, CA
  put(k,v){db.prepare("INSERT INTO state VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k,JSON.stringify(v));},
  remove(k){db.prepare("DELETE FROM state WHERE k=?").run(k)},
  list(prefix,limit){return db.prepare("SELECT k,v FROM state WHERE k LIKE ? LIMIT ?").all(prefix+"%",limit).map(r=>[r.k,JSON.parse(r.v)])}};
- let active=true,signs=0,verified=0,wrongEvidence=false,millis=1000000,reads=0,envelopeReady=false,envelopeDigest="d".repeat(64),recoveryFingerprint="e".repeat(64);
+ let replicaReady=true,replicaChecks=0,active=true,signs=0,verified=0,wrongEvidence=false,millis=1000000,reads=0,envelopeReady=false,envelopeDigest="d".repeat(64),recoveryFingerprint="e".repeat(64);
  const keys=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
  const publicKey=createPublicKey({key:await crypto.subtle.exportKey("jwk",keys.publicKey),format:"jwk"});
  const graph="1".repeat(64);
  let authority:any;
  authority=createChunkProgress({store,productionGraphId:productionGraphId("production",graph),authenticate:async(w,s,intent,credential)=>credential===intent&&w==="lab"&&["s","r"].includes(s),
  resolveEnvelope:async(scope)=>envelopeReady?{...scope,recoveryFingerprint,envelopeSHA256:envelopeDigest}:null,
+ verifyEnvelopeReplica:async(scope)=>{replicaChecks++;return replicaReady&&scope.envelopeSHA256===envelopeDigest;},
  live:async()=>active,transfer:async(phase,entry,lease)=>{await authority.authorizeLease(lease,entry,phase);if(phase==="verify")verified++;return {scope:wrongEvidence?{...entry,index:99}:entry,verified:phase==="verify"}},
  read:async(entry,lease)=>{await authority.authorizeLease(lease,entry,"read");reads++;return new Uint8Array(entry.index===0?CHUNK_BYTES:1);},
  sign:async(claims)=>{signs++;return signChunkClaims(claims,keys.privateKey,Math.floor(millis/1000))},now:()=>millis});
@@ -52,6 +53,7 @@ test("private authority fences exact digest, requires all per-index evidence, CA
  const {graphId: _g,policyEpoch: _e,...legacy}=JSON.parse(raw); const legacyRaw=JSON.stringify(legacy);
  await assert.rejects(authority.begin(legacyRaw,hash(legacyRaw),proof("begin",undefined,"s",hash(legacyRaw))));
  assert.equal(await authority.receipt(raw,digest,proof("receipt")),null);
+ replicaReady=false;await assert.rejects(authority.begin(raw,digest,proof("begin")));replicaReady=true;
  await authority.begin(raw,digest,proof("begin"));
  assert.equal(await authority.hasVerifiedBaseline("lab"),false);
  envelopeDigest="f".repeat(64);await assert.rejects(authority.begin(raw,digest,proof("begin")));
@@ -70,8 +72,11 @@ test("private authority fences exact digest, requires all per-index evidence, CA
  await assert.rejects(authority.commit(digest,proof("commit")));
  await assert.rejects(authority.renewReceipt(raw,digest,proof("renew_receipt",undefined,"r")));
  await assert.rejects(authority.readChunk(digest,0,m.chunkSHA256s[0],proof("read_chunk",0,"r")));
+ const preChunkReplicaChecks=replicaChecks;
  for(const i of [0,1])for(const phase of ["stage","promote","verify"])await authority.operation(phase,digest,i,m.chunkSHA256s[i],proof(phase,i));
+ assert.equal(replicaChecks,preChunkReplicaChecks); // no per-chunk R2 readback
  assert.equal(verified,2);
+ replicaReady=false;await assert.rejects(authority.commit(digest,proof("commit")));assert.equal(signs,0);replicaReady=true;
  envelopeReady=false;await assert.rejects(authority.commit(digest,proof("commit")));envelopeReady=true;
  const receipt=await authority.commit(digest,proof("commit"));
  assert.equal(await authority.hasVerifiedBaseline("lab"),true);

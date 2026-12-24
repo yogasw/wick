@@ -2,10 +2,13 @@
 // presigned URL, or grant signer. Never bind the policy manager to a node.
 import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
 import {SQLiteStore} from "../worker/src/store.ts";
-import {createKeyEnvelopeRegistry} from "./key-envelope-registry.ts";
+import {createKeyEnvelopeRegistry,parseEnvelopeScope,KEY_ENVELOPE_LIMIT,KEY_ENVELOPE_MIN} from "./key-envelope-registry.ts";
 interface Env {
   WORKSPACE_ID:string;
   KEY_ENVELOPE_ENABLED?:string;
+  // Optional only until all existing approved envelopes are backfilled.
+  KEY_ENVELOPE_R2_MIRROR?:{mirror(scope:unknown,bytes:Uint8Array):Promise<{verified:boolean}>;verify(scope:unknown):Promise<boolean>};
+  KEY_ENVELOPE_R2_REQUIRED?:string;
   KEY_ENVELOPE_REGISTRY?:DurableObjectNamespace<KeyEnvelopeRegistry>;
   SYNC_NODE_IDENTITY?:{
     authenticateIntent(workspace:string,node:string,token:unknown,sequence:unknown,proof:unknown,intent:string):Promise<{workspace:string,nodeId:string}|null>;
@@ -45,12 +48,38 @@ export class KeyEnvelopePolicyManager extends WorkerEntrypoint<Env>{
   initialApproved(scope:unknown){return registry(this.env).initialApproved(scope);}
 }
 export class KeyEnvelopePublisher extends WorkerEntrypoint<Env>{
-  publish(...args:Parameters<KeyEnvelopeRegistry["publish"]>){return registry(this.env).publish(...args);}
+  async publish(...args:Parameters<KeyEnvelopeRegistry["publish"]>){
+    // Snapshot the exact bounded bytes before awaiting the DO. The existing
+    // policy/proof/digest checks remain authoritative.
+    const [raw,body,credential]=args;
+    const scope=parseEnvelopeScope(raw);
+    if(!(body instanceof Uint8Array)||body.byteLength<KEY_ENVELOPE_MIN||body.byteLength>KEY_ENVELOPE_LIMIT)throw Error("key_envelope_unavailable");
+    const bytes=Uint8Array.from(body);
+    if(this.env.KEY_ENVELOPE_R2_REQUIRED==="true"&&!this.env.KEY_ENVELOPE_R2_MIRROR)throw Error("key_envelope_replica_unconfigured");
+    const result=await registry(this.env).publish(scope,bytes,credential);
+    if(this.env.KEY_ENVELOPE_R2_MIRROR&&
+      (await this.env.KEY_ENVELOPE_R2_MIRROR.mirror(scope,bytes)).verified!==true)throw Error("key_envelope_replica_missing");
+    return result;
+  }
 }
 export class KeyEnvelopeRecipient extends WorkerEntrypoint<Env>{
   read(...args:Parameters<KeyEnvelopeRegistry["read"]>){return registry(this.env).read(...args);}
 }
+// Private Storage-side check: validates the original DO record only. Bind
+// this capability exclusively to ciphertext Storage, not the public Gate.
+export class KeyEnvelopeReplicaAuthority extends WorkerEntrypoint<Env>{
+  committed(scope:unknown){return registry(this.env).committed(scope);}
+}
 export class KeyEnvelopeReadiness extends WorkerEntrypoint<Env>{
+  // Keep per-chunk policy/liveness checks lightweight. R2 verification is
+  // performed at baseline begin/commit, not on each 1 MiB chunk phase.
   committed(...args:Parameters<KeyEnvelopeRegistry["committed"]>){return registry(this.env).committed(...args);}
   resolveCommitted(...args:Parameters<KeyEnvelopeRegistry["resolveCommitted"]>){return registry(this.env).resolveCommitted(...args);}
+  async verifyReplica(raw:unknown){
+    const scope=parseEnvelopeScope(raw);
+    if(!this.env.KEY_ENVELOPE_R2_MIRROR)throw Error("key_envelope_replica_unconfigured");
+    return await registry(this.env).committed(scope)===true&&
+      await this.env.KEY_ENVELOPE_R2_MIRROR.verify(scope)===true&&
+      await registry(this.env).committed(scope)===true;
+  }
 }

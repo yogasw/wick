@@ -140,3 +140,35 @@ remote unlock. It does not introduce any live duplicate runtime, new Worker,
 or new encryption format. Production activation stays disabled until all
 private bindings, real owner policy, native mode selection, revocation,
 offline restore, and rollback are verified end to end.
+
+### Encrypted envelope replica in existing R2 storage
+
+Optional, additive wiring for the existing three-role graph:
+
+- Security: `KEY_ENVELOPE_R2_MIRROR` resolves to Storage's private
+  `PrivateKeyEnvelopeStorage` entrypoint.
+- Storage: `KEY_ENVELOPE_REPLICA_AUTHORITY` resolves to Security's private
+  `KeyEnvelopeReplicaAuthority` entrypoint; `IMMUTABLE` remains the existing
+  private backup destination. Neither binding is exposed to public Gate.
+- Set `KEY_ENVELOPE_R2_REQUIRED=true` only after the binding and migration
+  have been verified. If required but unavailable, new envelope publication
+  and backup readiness fail closed. Existing ciphertext and registry rows
+  are not overwritten or deleted.
+
+The original proof-v1 publisher commits the exact approved opaque envelope
+in the existing registry, then mirrors those same bytes to an immutable
+scope-hashed R2 object. When the required flag is enabled, baseline reservation and signed receipt
+require fresh verified R2 envelope bytes. The existing per-chunk policy and
+liveness checks do not add R2 reads. Provider metadata or a claimed write
+alone is not sufficient.
+An interrupted publish retries using the original approved bytes without
+creating a second object. An existing corrupt object is never overwritten.
+The Storage Worker checks registry authorization before and after access,
+and returns verification status, not key material or object contents.
+
+This is **encrypted envelope durability**, not Workspace RKMS custody.
+Existing local-recovery envelopes still depend on their original recovery
+key. Do not enable the required flag on a live graph with older envelopes
+until they have been copied and verified; no production migration is
+performed by the smoke test. The Workspace recovery recipient and its
+independent owner-approved release remain separate implementation gates.

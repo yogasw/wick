@@ -68,6 +68,9 @@ export interface ProgressDeps {
   // coordinator's lease before and after each storage operation.
   transfer:(phase:Phase,entry:Readonly<Record<string,unknown>>,lease:string,body?:Uint8Array)=>Promise<unknown>;
   resolveEnvelope:(scope:EnvelopeQuery)=>Promise<EnvelopeScope|null>;
+  // Optional required R2 envelope check in the reviewed graph. Deliberately
+  // at baseline reservation and receipt only, never at each chunk phase.
+  verifyEnvelopeReplica?:(scope:EnvelopeScope)=>Promise<boolean>;
   read?:(entry:Readonly<Record<string,unknown>>,lease:string)=>Promise<Uint8Array>;
   sign:(claims:readonly (string|number)[])=>Promise<string>;
   now?:()=>number;
@@ -79,7 +82,7 @@ export interface ProgressDeps {
     revalidate:(access:JoinRestoreAccess)=>Promise<boolean>;
   };
 }
-export function createChunkProgress({store,authenticate,live,transfer,resolveEnvelope,read,sign,now=Date.now,productionGraphId:graphId=null,joinRestore}:ProgressDeps) {
+export function createChunkProgress({store,authenticate,live,transfer,resolveEnvelope,verifyEnvelopeReplica,read,sign,now=Date.now,productionGraphId:graphId=null,joinRestore}:ProgressDeps) {
   function requireRule(tx:Store,m:Policy & {policyEpoch?:number},epoch?:number) {
     const p=policyOf(m),r=tx.get<Rule>(ruleKey(p));
     if(!r?.enabled||JSON.stringify(r.policy)!==JSON.stringify(p)||(epoch!==undefined&&r.epoch!==epoch)||(m.policyEpoch!==undefined&&r.epoch!==m.policyEpoch))throw deny();
@@ -146,6 +149,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     if(await sha(raw)!==digest)throw deny();
     await proof(m,{action:"begin",manifestSHA256:digest},credential);
     const envelope=await envelopeFor(m);
+    if(verifyEnvelopeReplica&&await verifyEnvelopeReplica(envelope)!==true)throw deny();
     return store.atomic(tx=>{
       const r=requireRule(tx,m);
       const prior=tx.get<Row>(manifestKey(digest));
@@ -293,7 +297,8 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
   async function commit(digest:string,credential:unknown) {
     const r=row(digest),m=r.manifest;
     await proof(m,{action:"commit",manifestSHA256:digest},credential);
-    await pinnedEnvelope(r);
+    const envelope=await pinnedEnvelope(r);
+    if(verifyEnvelopeReplica&&await verifyEnvelopeReplica(envelope)!==true)throw deny();
     requireRule(store,m,r.epoch);
     if(r.receipt){if(Number(r.receipt.claims[15])<=Math.floor(now()/1000))throw deny();return r.receipt;}
     if(r.progress.some(x=>x!==3)||(store.get<number>(headKey(m))??0)!==m.generation-1)throw deny();
@@ -302,6 +307,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     if(typeof signature!=="string"||!/^[A-Za-z0-9+/]{80,112}={0,2}$/u.test(signature))throw deny();
     await checkLive(m);
     await pinnedEnvelope(r);
+    if(verifyEnvelopeReplica&&await verifyEnvelopeReplica(envelope)!==true)throw deny();
     return store.atomic(tx=>{
       const current=tx.get<Row>(manifestKey(digest))!;requireRule(tx,m,r.epoch);
       if(!sameEnvelope(current.envelope,r.envelope))throw deny();
