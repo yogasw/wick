@@ -1,0 +1,122 @@
+# R2-first Join (implementation contract)
+
+Status: **not yet available**. Logical Join currently prepares a catalog on
+both machines; the existing baseline restore is same-node detached recovery
+only. Successful pairing, recovery possession, and a historical backup receipt
+must not be advertised as successful R2 restore or data match.
+
+There are three distinct enrollment intents:
+
+- Independent: keep a separate database and backup lineage.
+- Join: a fresh device seeds its approved portable datasets from one verified
+  existing R2 backup, then catches up with ordered incremental changes.
+- Merge: two existing databases retain their identities and resolve conflicts
+  per logical record; no physical overwrite.
+
+A previously paired device with a verified Join must continue in place. Do not
+re-enroll, reset its proof sequence, replace local keys, or upload a new full
+source snapshot solely to join. A former logical-only invitation is not
+automatic authorization to disclose an entire physical snapshot; upgrading the
+intent requires a purpose-bound owner step-up for the exact source backup,
+recipient and portable data scope.
+
+## Private graph, no additional Worker
+
+Keep the current Gate, private Control & Security and private R2 Storage roles.
+Reuse their original namespaces and routes. The owner decision is signed by
+Control & Security; storage is ciphertext-only. No new public storage RPC, no
+bucket credentials in devices or dashboard, and no arbitrary object URL.
+
+1. Select an immutable, receipt-verified source head (workspace, source node,
+   snapshot ID, dataset, graph, policy epoch, generation, manifest and receipt
+   digests). Retain the original manifest and source sender/receiver in its AEAD
+   scope; do not rewrite the manifest to name the new recipient.
+2. Gate signs a separate short-lived, revocable restore permit bound to the
+   existing paired recipient, its verified hybrid recovery fingerprint, exact
+   receipt, approved dataset/record scope and the immutable manifest. A
+   historical receipt alone is not a live access grant. Authenticate fresh
+   recipient proofs for each manifest/chunk read, including revocation and
+   original source policy checks. Never alias the recipient to the source node
+   or consume source proof counters.
+3. Reuse the existing snapshot key envelope helpers to deliver the exact
+   dataset keyset under the recipient's approved ML-KEM-768/X25519 public key;
+   the source or explicitly provisioned recovery custodian performs unwrap and
+   rewrap locally. The existing keyset may cover its original epoch: the read
+   permit must therefore restrict ciphertext access to that exact manifest.
+   Gate and R2 must not receive source/core private keys or plaintext keysets.
+   With current same-node recovery custody, the source must be reachable once
+   for this small cryptographic exchange. It does not resend the database.
+   Offline source recovery requires an independently authorized recovery
+   custodian, not bypassing the source key.
+4. Recipient downloads only the existing immutable chunks, resumably with a
+   private bounded spool. Verify each chunk, exact ciphertext hash, historical
+   signed receipt, fresh restore permit, AEAD original scope, expected schema,
+   SQLite integrity and foreign keys. Use the detached restore installer; do
+   not replace the running database, auth/session tables, device identity,
+   local key files, or trust/counter state.
+5. Use a native, transactional, idempotent import of explicitly permitted
+   portable datasets from the verified detached database. Connector secrets
+   additionally encrypted by the source Wick core's own key cannot be
+   recovered by a snapshot key alone; reuse only the existing reviewed
+   portable-settings envelope and re-encrypt under the recipient core key.
+   OAuth sessions, passkeys, machine credentials, PATs, node IDs, and local
+   security configuration remain local. For custom connectors import reviewed
+   definitions disabled, preserving existing safeguards. A populated target
+   with conflicts must switch to Merge review, never silently overwrite.
+6. Record an independent signed import receipt including source snapshot
+   identity, exact imported record heads/cursors, omissions, and destination
+   checkpoint. Reconcile retried requests; no silent full-snapshot fallback.
+   Catch up on authorized changes from the snapshot cursor, then verify both
+   current logical heads. Show Match only for the approved datasets and
+   verified checkpoint; distinguish stale head, pending delta and conflict.
+
+## Automatic component validation
+
+Catalog overlap is discovery, not equality. A successful download, pending
+mapping, or provider delivery receipt does not prove the running target applied
+the data. Each node must generate a current bounded attestation over the exact
+owner-approved mapping revision and canonical portable record heads. Keep
+local-only IDs out of canonical comparison, and verify the applied receipt and
+cursor against the authoritative current head. Compare only approved scope.
+For credentials/secrets use an independently authorized cohort-keyed commitment
+(not unsalted hashes of values, which leak low-entropy secrets); Gate receives
+only verified component aggregates, never raw settings or secret material.
+Missing, unsupported, locally retained, conflicting, unapplied, and stale
+records must be distinguishable from verified equality.
+
+Display per component: expected, verified matched, pending, conflicting, omitted
+with reason, and last verified timestamp. Mark the overall state **Match**
+only when all approved components have current equal verified heads and no
+pending/conflicting records. Revalidate on each new change and after recovery,
+reconnection, or restart; invalidate old match evidence on policy/epoch change,
+revocation, or new head. Show a limited scope clearly rather than claiming
+the entire raw database or device identity matches. Preserve per-component
+fixtures testing changed records, deletions, excluded local-only records,
+incompatible connector definitions, stale attestations, failed apply and
+receipt replay.
+
+## Gate UX
+
+On existing paired device cards show the actual available next action. No
+Review mapping until an exact scope is awaiting owner approval; review opens a
+dedicated screen, not the new device form. An R2 Join shows download/verified
+bytes, throughput, ETA, restore/validation, catch-up, and data match.
+Automatically refresh after each step; one passkey approval per exact decision,
+no logout, no new pairing token. Use explicit unavailable status until the
+cross-device read and import contracts are implemented and tested.
+
+## Rollout acceptance
+
+- Two synthetic Linux nodes with different identities and unrelated core key
+  material; backup once on source, R2 read on recipient, never upload the same
+  source data again. Test physical corruption, wrong manifest/recipient,
+  expired/revoked read permit, replay, wrong key, source unavailable before
+  envelope, interrupted download/resume, crash during detached import and
+  destination verification. Confirm source remains unchanged.
+- Compare exact eligible connector definitions/settings and logical current
+  heads; prove bidirectional insert/update/delete and conflict handling.
+  Confirm real connector secret values are never returned to Gate.
+- Verify owner passkey, R2 privacy, original three Workers and namespace
+  bindings, current backup content and both paired device identities remain
+  unchanged. Do not deploy or activate real sync until synthetic end-to-end
+  acceptance passes and the owner approves the exact real restore scope.

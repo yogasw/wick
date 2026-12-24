@@ -61,3 +61,18 @@ export function pairingIntent(mode, source, infrastructure, nodes) {
     nodes.some(n=>n.id===source && n.revokedAt===null && n.lastSeen!==null);
   return {available:Boolean(eligible), usesSource, sourceNode:eligible?source:null};
 }
+
+// A prepared scope is not an applied receipt. Summarize only the exact
+// proposed record keys; never use these counts as a data-match assertion.
+export function mappingRecordSummary(recordKeys) {
+  const counts = new Map();
+  if (!Array.isArray(recordKeys)) return [];
+  for (const key of recordKeys) {
+    if (!key || typeof key.dataset !== 'string' || typeof key.id !== 'string') continue;
+    const ids = counts.get(key.dataset) ?? new Set();
+    ids.add(key.id);
+    counts.set(key.dataset, ids);
+  }
+  return [...counts.entries()].sort(([a], [b]) => a.localeCompare(b))
+    .map(([dataset, ids]) => ({ dataset, records: ids.size }));
+}

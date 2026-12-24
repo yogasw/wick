@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 17343)
+Total output lines: 1016
+
 <script>
   import { onMount, tick } from 'svelte';
   import BackupOwnerSetup from './BackupOwnerSetup.svelte';
@@ -506,7 +509,7 @@
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
     // Every 30 seconds is enough for relative times and the stale notice.
-    const timer = setInterval(() => { now = Date.now(); if(route==='devices')void reload(true); }, 15_000);
+    const timer = setInterval(() => { now = Date.now(); if(['devices','devices/mapping'].includes(route))void reload(true); }, 15_000);
     return () => {
       clearInterval(timer);
       window.removeEventListener('hashchange', changeRoute);
@@ -539,7 +542,7 @@
 <div class="app owner-app gate-shell" class:keyboard-open={keyboardOpen} data-theme={theme}>
   <a href="#main-owner" class="skip">Skip to content</a>
   <main id="main-owner" tabindex="-1">
-    {#if route === 'devices/pair'}
+    {#if ['devices/pair','devices/mapping'].includes(route)}
       <a href="#devices" class="back-link">← All devices</a>
     {:else if route === 'workers'}
       <a href="#home" class="back-link">← Home</a>
@@ -551,9 +554,9 @@
         <p class="eyebrow">{section.eyebrow}</p>
         <h1 bind:this={pageHeading} tabindex="-1" class:home-title={route === 'overview'}>
           {#if route === 'overview'}<span class="mark" aria-hidden="true">W</span>{/if}
-          {route === 'devices/pair' ? (enrollmentAvailable ? 'Pair a device' : 'Device setup') : section.title}
+          {route === 'devices/pair' ? (enrollmentAvailable ? 'Pair a device' : 'Device setup') : route === 'devices/mapping' ? 'Review sync scope' : section.title}
         </h1>
-        <p>{route === 'devices/pair' ? 'Pair a Wick installation before using features that manage it remotely.' : section.description}</p>
+        <p>{route === 'devices/pair' ? 'Pair a Wick installation before using features that manage it remotely.' : route === 'devices/mapping' ? 'Review prepared record scopes for existing paired devices. No new pairing is needed.' : section.description}</p>
       </div>
       {#if route === 'overview'}
         <span class="connection"><span class="signal" class:off={!online || state !== 'ready'} aria-hidden="true"></span>{!online ? 'Offline' : state === 'ready' ? 'Registry connected' : state === 'loading' ? 'Connecting' : 'Registry unavailable'}</span>
@@ -604,56 +607,7 @@
     {/if}
     {#if route === 'overview' && state === 'ready'}
       {#if summary.active === 0}
-        <section class="next-step" aria-labelledby="gate-next-title">
-          <div><p class="eyebrow">{enrollmentAvailable ? 'Next step' : 'Device setup'}</p><h2 id="gate-next-title">{enrollmentAvailable ? 'Pair your first device' : 'Device enrollment is unavailable'}</h2><p>{enrollmentAvailable ? 'Pair Wick, then check its heartbeat. Pairing does not start R2 sync.' : 'This workspace cannot register a Wick installation yet. There is nothing to pair from this dashboard.'}</p></div>
-          <a class="gate-button" href="#devices">Open Devices</a>
-        </section>
-      {/if}
-      <div class="home-summary" aria-label="Workspace summary">
-        <a class="card home-metric" href="#devices"><span>Wick devices</span><strong>{summary.active} paired</strong><small>{heartbeatRecent} seen in the last day · {summary.never} awaiting heartbeat</small><span class="home-chevron" aria-hidden="true">›</span></a>
-        <a class="card home-metric" href="#workers"><span>Cloudflare Workers</span><strong>{workerRoles === null ? 'Unknown' : workerRoles + ' of 3 configured'}</strong><small>View roles &amp; installation guide</small><span class="home-chevron" aria-hidden="true">›</span></a>
-        <a class="card home-metric" href="#storage"><span>R2 Storage</span><strong>{storageLabel}</strong><small>{storageConnected ? observedBytes(storageUsage) + " · " + storageUsage.bucketName : "No verified destination metadata"}{temporaryConnected ? " · " + temporaryStorage.bucketName : ""}</small><span class="home-chevron" aria-hidden="true">›</span></a>
-        <a class="card home-metric" href="#security"><span>Security</span><strong>Access verified</strong><small>{infrastructure ? (infrastructure.kmsRevoker ? 'KMS binding configured' : 'Remote KMS not linked') : 'Remote KMS status unavailable'}</small><span class="home-chevron" aria-hidden="true">›</span></a>
-        <a class="card home-metric" href="#audit"><span>Audit log</span><strong>{events.length} events</strong><small>Recent registry activity</small><span class="home-chevron" aria-hidden="true">›</span></a>
-      </div>
-      <section class="section gate-infrastructure" aria-labelledby="gate-infrastructure-heading">
-        <h2 id="gate-infrastructure-heading">Gate connection</h2>
-        {#if infrastructure}
-          <div class="card infrastructure-card">
-            <div class="infrastructure-heading">
-              <div><h3>{infrastructure.workerName ?? 'Gate Worker'}</h3><p>One Gate Worker serves the dashboard and device API. Full management deploys three separate Workers: Gate, private command signer and KMS.</p></div>
-              <span class="badge positive">Registry online</span>
-            </div>
-            <dl class="infrastructure-details">
-              <div><dt>Owner dashboard</dt><dd>{infrastructure.dashboardOrigin}</dd></div>
-              <div><dt>Device API</dt><dd>{infrastructure.deviceOrigin ?? 'Not configured'}</dd></div>
-              <div><dt>Workspace</dt><dd>{infrastructure.workspaceId}</dd></div>
-              <div><dt>Registry</dt><dd>Durable Object · responding</dd></div>
-            </dl>
-            <p class="hint">The remaining private Workers are optional for pairing and necessary for their respective management features.</p>
-            <a class="link-button" href="#workers">View Worker roles and installation guide</a>
-          </div>
-        {:else if pairingSetup}
-          <div class="card connection-summary"><p><strong>Device API:</strong> {pairingSetup.deviceOrigin}</p><p><strong>Workspace:</strong> {pairingSetup.workspaceId}</p><p class="hint">Worker topology is not advertised by this Gate version.</p></div>
-        {:else}
-          <p class="callout">Connection metadata is not available in this deployment.</p>
-        {/if}
-      </section>
-    {/if}
-
-    {#if route === 'workers' && state === 'ready'}
-      <section class="card worker-overview" aria-labelledby="worker-summary-heading">
-        <div><p class="eyebrow">Full management deployment</p><h2 id="worker-summary-heading">{workerRoles === null ? 'Configuration unknown' : workerRoles + ' of 3 roles configured'}</h2><p>Pairing needs Gate only. The private signer and KMS are separate Workers for their own features. R2 sync requires additional reviewed storage and authority services.</p></div>
-        <span class="badge" class:positive={workerRoles === 3} class:caution={workerRoles !== 3}>{workerRoles === null ? 'Configuration unknown' : workerRoles === 3 ? 'All core roles linked' : 'Additional roles not linked'}</span>
-      </section>
-      <section class="section worker-role-list" aria-label="Worker role details">
-        {#each setupRoles as role (role.id)}
-          {@const configured = roleConfigured(role.id, infrastructure)}
-          <article class="card worker-role">
-            <div class="infrastructure-heading"><h2>{role.label}</h2><span class="badge" class:positive={configured === true} class:caution={configured === false}>{configured === true ? (role.id === 'gate' ? 'Registry responding' : 'Binding configured') : configured === false ? 'Not linked' : 'Unknown'}</span></div>
-            <p>{role.purpose}</p>
-            <dl class="infrastructure-details">
-              <div><dt>{role.id === 'gate' && infrastructure?.workerName ? 'Deployed name' : 'Default Worker name'}</dt><dd><code>{role.id === 'gate' ? infrastructure?.workerName ?? role.defaultName : role.defaultName}</code></dd></div>
+        <section clas…1343 tokens truncated…? role.defaultName : role.defaultName}</code></dd></div>
               <div><dt>Config</dt><dd><code>{sourceRoot}/{role.config}</code></dd></div>
               <div><dt>Source</dt><dd><code>{sourceRoot}/{role.source}</code></dd></div>
               <div><dt>Guide</dt><dd><code>{sourceRoot}/{role.docs}</code></dd></div>
@@ -787,7 +741,16 @@
                       <button type="button" class="primary" disabled={resumePending!==null||syncPending||revokePending} onclick={()=>void submitResume(node)}>{resumePending===node.id?'Waiting for passkey…':'Resume Join'}</button>
                       <small>Keep the existing pairing and recovery keys.</small>
                     {/if}
-                    {#if join.state==='awaiting-artifact'}<a class="gate-button" href="#devices/pair">Review mapping</a>{/if}
+                    {#if join.state==='awaiting-artifact' && join.mapping}
+                      {@const stage=join.role==='source'?join.mapping.source:join.mapping.recipient}
+                      {#if stage==='awaiting-owner' && canWrite}
+                        <a class="gate-button" href="#devices/mapping">Review mapping</a>
+                      {:else if stage==='waiting-catalog'}
+                        <p role="status">Waiting for device catalogs. Status refreshes automatically.</p>
+                      {:else if stage==='approved'}
+                        <p role="status">Scope approved. Waiting for verified sync.</p>
+                      {/if}
+                    {/if}
                   </div>
                 {/each}
                 {#if resumeNotice?.nodeId===node.id}<p role="status">{resumeNotice.text}</p>{/if}
@@ -914,8 +877,10 @@
       </section>
     {/if}
     
-    {#if route === 'devices/pair' && state === 'ready' && canWrite && infrastructure?.logicalMappingSetup===true}
+    {#if route === 'devices/mapping' && state === 'ready' && canWrite && infrastructure?.logicalMappingSetup===true}
       <LogicalMappingSetup {nodes} workspaceId={infrastructure.workspaceId}/>
+    {:else if route === 'devices/mapping' && state === 'ready'}
+      <p role="status" class="callout">Mapping review is unavailable in this session or deployment. Existing pairing is unchanged.</p>
     {/if}
     {#if route === 'devices/pair' && state === 'ready' && enrollmentAvailable && !canWrite}
       <p class="callout warning">Pairing is disabled in read-only mode.</p>

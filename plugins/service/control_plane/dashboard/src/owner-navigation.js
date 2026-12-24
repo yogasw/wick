@@ -1,4 +1,4 @@
-const routes = new Set(['overview', 'devices', 'devices/pair', 'storage', 'security', 'audit', 'workers']);
+const routes = new Set(['overview', 'devices', 'devices/pair', 'devices/mapping', 'storage', 'security', 'audit', 'workers']);
 
 export function routeFromHash(hash) {
   const path = typeof hash === 'string' && hash.startsWith('#') ? hash.slice(1) : '';

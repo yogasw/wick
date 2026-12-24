@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { relativeTime, nodeHealth, summarizeNodes } from '../src/owner-view.js';
+import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary } from '../src/owner-view.js';
 
 const now = 1_760_000_000_000;
 const node = (over) => ({ id: 'n', revokedAt: null, lastSeen: null, ...over });
@@ -23,4 +23,18 @@ test('node health and summary count each node once', () => {
   ];
   assert.deepEqual(nodes.map((n) => nodeHealth(n, now)), ['revoked', 'never', 'recent', 'quiet']);
   assert.deepEqual(summarizeNodes(nodes, now), { total: 4, active: 3, revoked: 1, never: 1, quiet: 1 });
+});
+
+test('mapping scope counts distinct proposed records by component without claiming equality', () => {
+  const keys = [
+    {dataset:'connector-settings', id:'a'},
+    {dataset:'connector-definitions', id:'a'},
+    {dataset:'connector-settings', id:'b'},
+    {dataset:'connector-settings', id:'b'},
+  ];
+  assert.deepEqual(mappingRecordSummary(keys), [
+    {dataset:'connector-definitions',records:1},
+    {dataset:'connector-settings',records:2},
+  ]);
+  assert.deepEqual(mappingRecordSummary(null), []);
 });

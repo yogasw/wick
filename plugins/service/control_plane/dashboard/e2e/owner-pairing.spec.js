@@ -177,3 +177,29 @@ for (const mode of ['join', 'merge']) {
     expect(posts).toEqual([{label:'Fresh Wick',mode:'invite',database:'join',sourceNode:'source-kilo',dataset:'all',strategy:'logical-merge'}]);
   });
 }
+
+test('paired Join waits for catalogs and reviews prepared mapping without reopening pairing', async ({page}) => {
+  let stage='waiting-catalog';
+  const node={id:'source-kilo',label:'Source',platform:'linux',fingerprint:'f'.repeat(43),createdAt:Date.now()-1000,lastSeen:Date.now(),revokedAt:null,version:'test-build'};
+  const recipient={...node,id:'target-wick',label:'Target'};
+  await page.route('**/v1/nodes',route=>route.fulfill({json:{
+    nodes:[{...node,logicalJoins:[{peerId:recipient.id,role:'source',state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,match:'not-verified',mapping:{source:stage,recipient:'waiting-catalog',catalogMatch:'waiting',sourceRecords:null,recipientRecords:11,matchedRecords:null}}]},recipient],
+    pairingSetup,infrastructure:{
+      workerName:'gate-test',dashboardOrigin:'https://gate.example.test',deviceOrigin:pairingSetup.deviceOrigin,workspaceId:pairingSetup.workspaceId,
+      registry:'responding',commandSigner:true,kmsRevoker:true,snapshotRevoker:false,syncRequests:false,logicalMappingSetup:true,ownerPolicyStepUp:true,logicalJoinToken:true
+    }
+  }}));
+  await page.route('**/v1/audit',route=>route.fulfill({json:{events:[]}}));
+  await page.route('**/v1/owner/policy/mappings',route=>route.fulfill({json:{candidates:[]}}));
+  await page.goto('/#devices');
+  await expect(page.getByText('Mapping: Preparing catalog')).toBeVisible();
+  await expect(page.getByRole('link',{name:'Review mapping'})).toHaveCount(0);
+  await expect(page.getByText('Waiting for device catalogs.')).toBeVisible();
+  stage='awaiting-owner';
+  await page.getByRole('button',{name:'Refresh devices'}).click();
+  await page.getByRole('link',{name:'Review mapping'}).click();
+  await expect(page.getByRole('heading',{name:'Review sync scope'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Join / combine setup'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Generate pairing token'})).toHaveCount(0);
+  await expect(page.getByRole('link',{name:'All devices'})).toBeVisible();
+});

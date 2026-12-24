@@ -1,5 +1,6 @@
 <script>
  import {onMount} from 'svelte';
+ import {mappingRecordSummary} from './owner-view.js';
  import {approveOwnerPolicy} from './owner-policy-stepup.js';
  let {nodes=[],workspaceId}=$props();
  let candidates=$state([]),loading=$state(false),busy=$state(false),notice=$state(''),review=$state(null),checked=$state(false);
@@ -28,6 +29,12 @@
   <div class="data-row">
    <strong>{label(item.proposal.approval.node)}</strong>
    <p>{item.proposal.approval.recordKeys.length} records · Waiting for approval</p>
+   <dl class="facts" aria-label="Proposed dataset scope">
+    {#each mappingRecordSummary(item.proposal.approval.recordKeys) as scope (scope.dataset)}
+     <div><dt>{scope.dataset}</dt><dd>{scope.records} proposed</dd></div>
+    {/each}
+   </dl>
+   <p class="muted">Data match: Not verified. These are proposed records, not transferred records.</p>
    <button type="button" disabled={busy} onclick={()=>{review=item;checked=false}}>Review scope</button>
   </div>
  {/each}
