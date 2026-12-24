@@ -673,14 +673,14 @@ test('one-token database join durably binds verified recovery key and queues onl
   assert.ok((await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})).status>=400);
   const challengeResponse=await f.owner('/v1/pairings/challenge',{label:'new recipient',sourceNode:source.node.id},{'cf-access-jwt-assertion':'fixture-verified-owner'});
   assert.equal(challengeResponse.status,200);const challenge=await challengeResponse.json();
-  assert.equal(challenge.nonce,nonce);assert.equal(challengeIntent.ticketHash,await digest(challenge.ticket));assert.equal(challengeLabel,'new recipient');assert.equal(challengeIntent.expiresAt,challenge.expiresAt);
+  assert.equal(challenge.nonce,nonce);assert.equal(challengeIntent.ticketHash,await digest(challenge.ticket));assert.equal(challengeLabel,'new recipient');assert.equal(challengeIntent.expiresAt,challenge.expiresAt);assert.equal(challenge.expiresAt-challenge.issuedAt,300000);
   // The authority double already verifies the owner proof; explicitly check
   // the exact challenge is forwarded, independent of old Access freshness.
   const issueBefore=f.env.DATABASE_JOIN_AUTHORITY.issue;
   f.env.DATABASE_JOIN_AUTHORITY.issue=async(i,p)=>{assert.equal(i.ticketHash,challengeIntent.ticketHash);assert.equal(i.expiresAt,challengeIntent.expiresAt);assert.deepEqual(p.joinPasskey,{label:'new recipient',nonce,assertion:{fixture:true}});return issueBefore(i,p)};
   const scoped={...invite,dataset:'all',passkey:{ticket:challenge.ticket,expiresAt:challenge.expiresAt,nonce,assertion:{fixture:true}}};
   const completed=await f.owner('/v1/pairings',scoped,{'cf-access-jwt-assertion':'fixture-verified-owner'});
-  assert.equal(completed.status,201);assert.match((await completed.json()).pairingToken,/^wickpair2\./);
+  assert.equal(completed.status,201);const paired=await completed.json();assert.match(paired.pairingToken,/^wickpair2\./);assert.ok(paired.expiresAt>paired.serverTime&&paired.expiresAt-paired.serverTime<=300000);
   f.env.DATABASE_JOIN_AUTHORITY.issue=issueBefore;
   delete f.options.freshOwner;delete f.env.GATE_JOIN_PASSKEY_REQUIRED;
   f.env.GATE_JOIN_BOOTSTRAP_PINS=JSON.stringify({...pinBundle,joinPublicDER:pubs[0]});assert.equal((await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})).status,409);

@@ -28,11 +28,23 @@ test('no policy commit after cancelled or foreign credential challenge',async()=
 
 test('Join prompts once, preserves pending invitation and cancels before issuance',async()=>{
  const {authorizeJoinPasskey}=await import('../src/owner-policy-stepup.js');
- const ticket=Buffer.alloc(32,2).toString('base64url'),nonce=Buffer.alloc(32,3).toString('base64url'),expiresAt=Date.now()+300000;
- const request=async(path,init)=>{assert.equal(path,'/v1/pairings/challenge');assert.deepEqual(JSON.parse(init.body),{label:'Fresh Wick',sourceNode:'kilo'});return Response.json({ticket,nonce,expiresAt,options})};
+ const ticket=Buffer.alloc(32,2).toString('base64url'),nonce=Buffer.alloc(32,3).toString('base64url'),issuedAt=Date.now()+3_600_000,expiresAt=issuedAt+300000;
+ const request=async(path,init)=>{assert.equal(path,'/v1/pairings/challenge');assert.deepEqual(JSON.parse(init.body),{label:'Fresh Wick',sourceNode:'kilo'});return Response.json({ticket,nonce,issuedAt,expiresAt,options})};
  let prompts=0;
  const grant=await authorizeJoinPasskey('Fresh Wick','kilo',{hostname,request,getCredential:async({publicKey})=>{prompts++;assert.equal(publicKey.userVerification,'required');return {type:'public-key',rawId:Buffer.from('credential'),response:{clientDataJSON:Buffer.from('data'),authenticatorData:Buffer.from('auth'),signature:Buffer.from('sig'),userHandle:null}}}});
  assert.equal(prompts,1);assert.equal(grant.ticket,ticket);assert.equal(grant.nonce,nonce);assert.equal(grant.expiresAt,expiresAt);
  await assert.rejects(authorizeJoinPasskey('Fresh Wick','kilo',{hostname,request,getCredential:async()=>null}),/owner_stepup_cancelled/);
- await assert.rejects(authorizeJoinPasskey('Fresh Wick','kilo',{hostname,request:async()=>Response.json({ticket,nonce,expiresAt,options:{...options,rpId:'evil.test'}}),getCredential:async()=>{throw Error('must not prompt')}}),/invalid_challenge/);
+ await assert.rejects(authorizeJoinPasskey('Fresh Wick','kilo',{hostname,request:async()=>Response.json({ticket,nonce,issuedAt,expiresAt,options:{...options,rpId:'evil.test'}}),getCredential:async()=>{throw Error('must not prompt')}}),/invalid_challenge/);
+});
+
+test('Join validates server lifetime when local wall clock is hours ahead or behind',async()=>{
+ const {authorizeJoinPasskey}=await import('../src/owner-policy-stepup.js');
+ const ticket=Buffer.alloc(32,2).toString('base64url'),nonce=Buffer.alloc(32,3).toString('base64url');
+ const credential={type:'public-key',rawId:Buffer.from('credential'),response:{clientDataJSON:Buffer.from('data'),authenticatorData:Buffer.from('auth'),signature:Buffer.from('sig'),userHandle:null}};
+ for(const delta of [-3_600_000,3_600_000]){
+  const issuedAt=Date.now()+delta,expiresAt=issuedAt+300000;
+  const r=await authorizeJoinPasskey('Fresh Wick','kilo',{hostname,request:async()=>Response.json({ticket,nonce,issuedAt,expiresAt,options}),getCredential:async()=>credential});
+  assert.equal(r.expiresAt,expiresAt);
+  await assert.rejects(authorizeJoinPasskey('Fresh Wick','kilo',{hostname,request:async()=>Response.json({ticket,nonce,issuedAt,expiresAt:expiresAt+1,options}),getCredential:async()=>{throw Error('must not prompt')}}),/invalid_challenge/);
+ }
 });

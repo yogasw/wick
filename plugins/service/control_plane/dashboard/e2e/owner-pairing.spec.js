@@ -22,7 +22,7 @@ async function registry(page, pairing) {
 test('owner pairs a device: one POST, ticket shown once with a countdown', async ({ page }) => {
   const expiresAt = Date.now() + 300_000;
   const pairingToken = 'wickpair1.' + Buffer.from(JSON.stringify({origin:pairingSetup.deviceOrigin,workspace:pairingSetup.workspaceId,ticket,expiresAt})).toString('base64url');
-  const posts = await registry(page, () => ({ status: 201, json: { pairingToken, expiresAt, pairingId:"pair-id" } }));
+  const posts = await registry(page, () => ({ status: 201, json: { pairingToken, expiresAt, pairingId:"pair-id",serverTime:expiresAt-300000 } }));
   await page.goto('/#devices/pair');
   await expect(page.getByRole('heading', { name: 'Device setup' })).toBeVisible();
   const create = page.getByRole('button', { name: 'Generate pairing token' });
@@ -109,7 +109,7 @@ test('small-screen dock yields when the text keyboard shrinks the visual viewpor
 test('new invitation polls exact status, hides token when claimed, previews connected device', async ({page}) => {
   const expiresAt = Date.now()+300_000;
   const pairingToken = 'wickpair1.' + Buffer.from(JSON.stringify({origin:pairingSetup.deviceOrigin,workspace:pairingSetup.workspaceId,ticket,expiresAt})).toString('base64url');
-  await registry(page, () => ({status:201,json:{pairingToken,pairingId:'pair-id',expiresAt}}));
+  await registry(page, () => ({status:201,json:{pairingToken,pairingId:'pair-id',expiresAt,serverTime:expiresAt-300000}}));
   let checks = 0;
   await page.route('**/v1/pairings/pair-id', route => {
     checks++;
@@ -157,7 +157,7 @@ for (const mode of ['join', 'merge']) {
     const pins={joinPublicDER:'a',ownerPublicDER:'b',receiptPublicDER:'c',remotePublicDER:'d'};
     const join={decision:{workspace:pairingSetup.workspaceId,sourceNode:sourceNode.id,strategy:'logical-merge',dataset:'all',expiresAt},pins};
     const pairingToken='wickpair2.'+Buffer.from(JSON.stringify({origin:pairingSetup.deviceOrigin,workspace:pairingSetup.workspaceId,ticket,expiresAt,join})).toString('base64url');
-    const posts=await registry(page,()=>({status:201,json:{pairingToken,expiresAt,pairingId:'pair-id'}}));
+    const posts=await registry(page,()=>({status:201,json:{pairingToken,expiresAt,pairingId:'pair-id',serverTime:expiresAt-300000}}));
     await page.route('**/v1/nodes',route=>route.fulfill({json:{
       nodes:[sourceNode],pairingSetup,infrastructure:{
         workerName:'gate-test',dashboardOrigin:'https://gate.example.test',deviceOrigin:pairingSetup.deviceOrigin,workspaceId:pairingSetup.workspaceId,

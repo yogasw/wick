@@ -163,7 +163,8 @@
   let pairStatus = $state(null);
   let pairPollError = $state('');
   let pairController;
-  let pairRemaining = $derived(pairResult ? Math.min(300, Math.max(0, Math.ceil((pairResult.expiresAt - now) / 1000))) : 0);
+  let pairClock = $state(performance.now());
+  let pairRemaining = $derived(pairResult ? Math.min(300, Math.max(0, Math.ceil((pairResult.monotonicDeadline - pairClock) / 1000))) : 0);
   // Both Join (fresh installation) and Merge (existing records) use the
   // reviewed logical invitation. Never imply a full database restore.
   let pairIntent = $derived(pairingIntent(pairDatabase, pairSource, infrastructure, nodes));
@@ -244,7 +245,8 @@
       if(active!==pairController)return;
       const result = await createOwnerInvitation({ label, setup,sourceNode,passkey }, { signal: active.signal });
       if (active !== pairController) return;
-      pairResult = { ...result, label };
+      pairClock = performance.now();
+      pairResult = { ...result, label, monotonicDeadline: pairClock + (result.expiresAt - result.serverTime) };
       pairStatus = {status:'waiting', node:null};
       now = Date.now();
     } catch (error) {
@@ -435,7 +437,7 @@
   // with its enrolled node. Never infer a match from a friendly device label.
   $effect(() => {
     const id = pairResult?.pairingId;
-    const expiresAt = pairResult?.expiresAt;
+    const monotonicDeadline = pairResult?.monotonicDeadline;
     if (!id || route !== 'devices/pair') return;
     const active = new AbortController();
     let timer;
@@ -452,7 +454,7 @@
         if (active.signal.aborted || pairResult?.pairingId !== id) return;
         pairPollError = 'Could not check the registry. Retrying…';
       }
-      if (Date.now() >= expiresAt) {
+      if (performance.now() >= monotonicDeadline) {
         pairResult.ticket = '';
         if (!terminal && pairStatus?.status === 'waiting') pairStatus = {status:'unconfirmed',node:null};
         if (pairPollError) pairPollError = 'Registry status could not be confirmed before the timeout. Check Devices.';
@@ -467,7 +469,7 @@
   // Count the ticket down once per second, only while one is on screen.
   $effect(() => {
     if (!pairResult) return;
-    const timer = setInterval(() => { now = Date.now(); }, 1000);
+    const timer = setInterval(() => { now = Date.now(); pairClock = performance.now(); }, 1000);
     return () => clearInterval(timer);
   });
 

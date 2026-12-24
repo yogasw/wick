@@ -292,7 +292,7 @@ async function beginJoinPairing(store:Store, request:Request, env:WorkerEnv, now
   assert(label.trim()===label,400,'invalid_label')
   const jwt=request.headers.get('cf-access-jwt-assertion'),origin=request.headers.get('origin')
   assert(jwt&&origin,401,'owner_reauth_required')
-  const ticket=token(),expiresAt=now()+5*60_000
+  const ticket=token(),issuedAt=now(),expiresAt=issuedAt+5*60_000
   const intent={workspace:env.WORKSPACE_ID as string,sourceNode:body.sourceNode as string,dataset:'all',strategy:'logical-merge' as const,graphId:env.SYNC_AUTHORITY_GRAPH_ID as string,ticketHash:await digest(ticket),expiresAt}
   let approval:unknown
   try{approval=await env.JOIN_INVITATION_APPROVAL.begin(intent,label,{jwt,origin})}catch{throw new Problem(503,'join_passkey_unavailable')}
@@ -302,7 +302,7 @@ async function beginJoinPairing(store:Store, request:Request, env:WorkerEnv, now
   assert(a&&isToken(a.nonce)&&a.options,409,'join_passkey_unavailable')
   // A pending ticket is not registered or usable. The private approval binds
   // its hash, exact label, source and expiry before the browser can commit.
-  return reply({ticket,expiresAt,nonce:a.nonce,options:a.options})
+  return reply({ticket,issuedAt,expiresAt,nonce:a.nonce,options:a.options})
 }
 
 async function createPairing(store: Store, request: Request, env: WorkerEnv, now: Now, freshOwner: NonNullable<HandleOptions["freshOwner"]>): Promise<Response> {
@@ -387,7 +387,7 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
     // high-entropy ticket is hashed in the registry and consumed atomically.
     const payload = JSON.stringify({ origin, workspace: env.WORKSPACE_ID, ticket, expiresAt, ...(bootstrap?{join:bootstrap}:{}) })
     const pairingToken = (bootstrap?'wickpair2.':'wickpair1.') + btoa(payload).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-    return reply({ pairingToken, expiresAt, pairingId: statusId }, 201)
+    return reply({ pairingToken, expiresAt, pairingId: statusId, serverTime: now() }, 201)
   }
   return reply({ ticket, expiresAt }, 201)
 }

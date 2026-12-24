@@ -69,10 +69,10 @@ test('Gate-first invitation sends label only and validates the actual token scop
   const request = async (path, init) => {
     assert.equal(path, '/v1/pairings');
     assert.deepEqual(JSON.parse(init.body), {label:'Laptop A',mode:'invite'});
-    return Response.json({pairingToken:pack(setup.workspaceId),expiresAt,pairingId:'pair-id'}, {status:201});
+    return Response.json({pairingToken:pack(setup.workspaceId),expiresAt,pairingId:'pair-id',serverTime:now()}, {status:201});
   };
-  assert.deepEqual(await createOwnerInvitation({label:'Laptop A',setup}, {request,now}), {ticket:pack(setup.workspaceId),expiresAt,pairingId:'pair-id'});
-  await assert.rejects(createOwnerInvitation({label:'Laptop A',setup}, {now,request:async()=>Response.json({pairingToken:pack('wrong'),expiresAt,pairingId:'pair-id'},{status:201})}), {code:'invalid_response'});
+  assert.deepEqual(await createOwnerInvitation({label:'Laptop A',setup}, {request,now}), {ticket:pack(setup.workspaceId),expiresAt,pairingId:'pair-id',serverTime:now()});
+  await assert.rejects(createOwnerInvitation({label:'Laptop A',setup}, {now,request:async()=>Response.json({pairingToken:pack('wrong'),expiresAt,pairingId:'pair-id',serverTime:now()},{status:201})}), {code:'invalid_response'});
 });
 
 test('pairing status is matched by invitation id and verified heartbeat, not a label', async () => {
@@ -112,9 +112,9 @@ test('logical join uses one exact source-bound wickpair2 invitation',async()=>{
   const pins={joinPublicDER:'a',ownerPublicDER:'b',receiptPublicDER:'c',remotePublicDER:'d'};
   const decision={workspace:setup.workspaceId,sourceNode,strategy:'logical-merge',dataset:'all',expiresAt};
   const token=(source)=>'wickpair2.'+Buffer.from(JSON.stringify({origin:setup.deviceOrigin,workspace:setup.workspaceId,ticket,expiresAt,join:{decision:{...decision,sourceNode:source},pins}})).toString('base64url');
-  const request=async(path,init)=>{assert.equal(path,'/v1/pairings');assert.deepEqual(JSON.parse(init.body),{label:'Fresh Wick',mode:'invite',database:'join',sourceNode,dataset:'all',strategy:'logical-merge'});return Response.json({pairingToken:token(sourceNode),expiresAt,pairingId:'pair-id'},{status:201})};
-  assert.deepEqual(await createOwnerInvitation({label:'Fresh Wick',setup,sourceNode},{request,now}),{ticket:token(sourceNode),expiresAt,pairingId:'pair-id'});
-  await assert.rejects(createOwnerInvitation({label:'Fresh Wick',setup,sourceNode},{now,request:async()=>Response.json({pairingToken:token('wrong-source'),expiresAt,pairingId:'pair-id'},{status:201})}),{code:'invalid_response'});
+  const request=async(path,init)=>{assert.equal(path,'/v1/pairings');assert.deepEqual(JSON.parse(init.body),{label:'Fresh Wick',mode:'invite',database:'join',sourceNode,dataset:'all',strategy:'logical-merge'});return Response.json({pairingToken:token(sourceNode),expiresAt,pairingId:'pair-id',serverTime:now()},{status:201})};
+  assert.deepEqual(await createOwnerInvitation({label:'Fresh Wick',setup,sourceNode},{request,now}),{ticket:token(sourceNode),expiresAt,pairingId:'pair-id',serverTime:now()});
+  await assert.rejects(createOwnerInvitation({label:'Fresh Wick',setup,sourceNode},{now,request:async()=>Response.json({pairingToken:token('wrong-source'),expiresAt,pairingId:'pair-id',serverTime:now()},{status:201})}),{code:'invalid_response'});
 });
 
 test('source-bound invitations distinguish stale Access from private authority refusal',async()=>{
@@ -123,5 +123,21 @@ test('source-bound invitations distinguish stale Access from private authority r
  const data={label:'Fresh Wick',setup,sourceNode:'source-kilo'};
  for(const [status,error] of [[409,'owner_reauth_required'],[409,'database_join_unavailable'],[503,'database_join_unavailable'],[503,'registry_unavailable']]){
   await assert.rejects(createOwnerInvitation(data,{now,request:async()=>Response.json({error},{status})}),{code:error==='registry_unavailable'?'unavailable':error});
+ }
+});
+
+test('Join invitation validates server time and exact passkey expiry independent of browser wall clock',async()=>{
+ const {createOwnerInvitation}=await import('../src/owner-client.js');
+ const setup={deviceOrigin:'https://devices.example.test',workspaceId:'exact-workspace'},sourceNode='source-kilo';
+ const pins={joinPublicDER:'a',ownerPublicDER:'b',receiptPublicDER:'c',remotePublicDER:'d'};
+ for(const off of [-3_600_000,3_600_000]){
+  const serverTime=Date.now()+off,expiresAt=serverTime+200000;
+  const decision={workspace:setup.workspaceId,sourceNode,strategy:'logical-merge',dataset:'all',expiresAt};
+  const pairingToken='wickpair2.'+Buffer.from(JSON.stringify({origin:setup.deviceOrigin,workspace:setup.workspaceId,ticket,expiresAt,join:{decision,pins}})).toString('base64url');
+  const args={label:'Fresh Wick',setup,sourceNode,passkey:{expiresAt}};
+  const data={pairingToken,expiresAt,pairingId:'pair-id',serverTime};
+  assert.equal((await createOwnerInvitation(args,{request:async()=>Response.json(data,{status:201})})).serverTime,serverTime);
+  await assert.rejects(createOwnerInvitation(args,{request:async()=>Response.json({...data,serverTime:expiresAt},{status:201})}),{code:'invalid_response'});
+  await assert.rejects(createOwnerInvitation({...args,passkey:{expiresAt:expiresAt-1}},{request:async()=>Response.json(data,{status:201})}),{code:'invalid_response'});
  }
 });

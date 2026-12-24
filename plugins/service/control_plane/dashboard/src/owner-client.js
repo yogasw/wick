@@ -294,14 +294,14 @@ export async function createOwnerPairing({ label, fingerprint: fp }, { signal, r
 
 // Server-generated invitation includes the canonical connection settings. We
 // verify the envelope against the authenticated overview before showing it.
-export async function createOwnerInvitation({ label, setup, sourceNode=null, passkey=null }, { signal, request = fetch, now = Date.now } = {}) {
+export async function createOwnerInvitation({ label, setup, sourceNode=null, passkey=null }, { signal, request = fetch } = {}) {
   const expected = pairingSetupRecord(setup);
   if (!pairingLabel(label) || !expected || (sourceNode!==null&&!isIdentifier(sourceNode))||(passkey!==null&&(!sourceNode||typeof passkey!=='object'))) throw new OwnerReadError('invalid_pairing');
   const body = await withRequestTimeout(signal, (active) =>
     requestJSON('/v1/pairings', active, request, true, sourceNode?{label,mode:'invite',database:'join',sourceNode,dataset:'all',strategy:'logical-merge',...(passkey?{passkey}:{})}:{ label, mode: 'invite' }));
-  const { pairingToken, expiresAt, pairingId } = body ?? {};
+  const { pairingToken, expiresAt, pairingId, serverTime } = body ?? {};
   if (!isIdentifier(pairingId) || typeof pairingToken !== 'string' || !(sourceNode?/^wickpair2\.[A-Za-z0-9_-]{1,4086}$/:/^wickpair1\.[A-Za-z0-9_-]{1,758}$/).test(pairingToken) ||
-      !time(expiresAt) || expiresAt <= now() || expiresAt > now() + 10 * 60_000) {
+      !time(expiresAt) || !time(serverTime) || serverTime <= 0 || expiresAt <= serverTime || expiresAt-serverTime > 300_000 || (passkey!==null&&expiresAt!==passkey.expiresAt)) {
     throw new OwnerReadError('invalid_response');
   }
   try {
@@ -314,7 +314,7 @@ export async function createOwnerInvitation({ label, setup, sourceNode=null, pas
   } catch {
     throw new OwnerReadError('invalid_response');
   }
-  return { ticket: pairingToken, expiresAt, pairingId };
+  return { ticket: pairingToken, expiresAt, pairingId, serverTime };
 }
 
 export async function readOwnerPairingStatus(pairingId, {signal, request = fetch} = {}) {
