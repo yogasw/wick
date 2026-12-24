@@ -96,13 +96,13 @@ test('small-screen dock yields when the text keyboard shrinks the visual viewpor
   await page.goto('/#devices/pair');
   const dock = page.getByRole('navigation', { name: 'Workspace' });
   await expect(dock).toBeVisible();
-  await page.getByLabel('Device fingerprint').focus();
+  await page.getByLabel('Device label').focus();
   await page.evaluate(() => {
     Object.defineProperty(window.visualViewport, 'height', { configurable: true, value: innerHeight - 260 });
     window.visualViewport.dispatchEvent(new Event('resize'));
   });
   await expect(dock).toBeHidden();
-  await page.getByLabel('Device fingerprint').blur();
+  await page.getByLabel('Device label').blur();
   await expect(dock).toBeVisible();
 });
 
@@ -192,12 +192,14 @@ test('paired Join waits for catalogs and reviews prepared mapping without reopen
   await page.route('**/v1/audit',route=>route.fulfill({json:{events:[]}}));
   await page.route('**/v1/owner/policy/mappings',route=>route.fulfill({json:{candidates:[]}}));
   await page.goto('/#devices');
-  await expect(page.getByText('Mapping: Source Preparing catalog · Recipient Preparing catalog').first()).toBeVisible();
+  await page.getByRole('button',{name:'Manage device Target'}).click();
+  await expect(page.getByRole('article',{name:'Device Target'}).getByText('Mapping: Source Preparing catalog · Recipient Preparing catalog')).toBeVisible();
   await expect(page.getByRole('link',{name:'Review required mapping approvals'})).toHaveCount(0);
   await expect(page.getByText('Waiting for device catalogs.')).toBeVisible();
   stage='awaiting-owner';
   await page.getByRole('button',{name:'Refresh devices'}).click();
   await expect(page.getByRole('link',{name:'Review required mapping approvals'})).toHaveCount(1);
+  await page.getByRole('button',{name:'Manage device Source'}).click();
   await page.getByRole('button',{name:'Go to recipient: Target'}).click();
   await expect(page.locator('[id="join:target-wick:source-kilo"]')).toBeFocused();
   await page.getByRole('link',{name:'Review required mapping approvals'}).click();
@@ -223,7 +225,9 @@ test('existing device continues R2 Join and shows independently verified compone
   return r.fulfill({status:202,json:{status:'waiting-for-fresh-evidence',requestedAt:join.matchRecheck.requestedAt}});
  });
  await page.goto('/#devices');
- await expect(page.getByText('Match recheck becomes available after the mapping is approved.')).toBeVisible();
+ await page.getByRole('button',{name:'Manage device Light node'}).click();
+ await expect(page.getByText('Data match: Not verified',{exact:false})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Request fresh match check'})).toHaveCount(0);
  await page.getByRole('button',{name:'Continue Join from R2'}).click();
  await expect(page.getByRole('group',{name:'Authorize R2 restore'})).toContainText('Restore from Kilo');
  await expect(page.getByRole('button',{name:'Approve with passkey'})).toBeVisible();

@@ -25,6 +25,7 @@ test('Sync now sends one empty POST and then shows the request as pending', asyn
   const mock = await registry(page, () => ({ status: 202,
     json: { syncRequest: { id: 'job-1', kind: 'delta', expiresAt: Date.now() + 600_000 } } }));
   await page.goto('/#devices');
+  await page.getByRole('button', { name: 'Manage device Sync Node' }).click();
   const button = page.getByRole('button', { name: 'Sync now Sync Node' });
   await expect(page.getByText('Ready to sync changes')).toBeVisible();
   await button.click();
@@ -41,6 +42,7 @@ for (const [status, error, message] of [
   test(`Sync now ${status} explains the refusal without a retry`, async ({ page }) => {
     const mock = await registry(page, () => ({ status, json: { error } }));
     await page.goto('/#devices');
+  await page.getByRole('button', { name: 'Manage device Sync Node' }).click();
     await page.getByRole('button', { name: 'Sync now Sync Node' }).click();
     await expect(page.getByText(message, { exact: false })).toBeVisible();
     expect(mock.posts.length).toBe(1);
@@ -57,6 +59,7 @@ for (const [status, text] of [
     let posted = false;
     await page.route('**/v1/nodes/sync-fixture/sync-now', (route) => { posted = true; return route.abort(); });
     await page.goto('/#devices');
+  await page.getByRole('button', { name: 'Manage device Sync Node' }).click();
     await expect(page.getByText(text, { exact: false })).toBeVisible();
     if (status === 'unavailable') {
       await expect(page.getByRole('button', { name: 'Sync now Sync Node' })).toHaveCount(0);

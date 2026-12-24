@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction, joinRecipientTarget } from '../src/owner-view.ts';
+import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction, joinRecipientTarget, deviceConnectivity, deviceMatchLabel, deviceSyncLabel } from '../src/owner-view.ts';
 
 const now = 1_760_000_000_000;
 const node = (over) => ({ id: 'n', revokedAt: null, lastSeen: null, ...over });
@@ -74,4 +74,25 @@ test('source card points to the exact mirrored recipient join, not an arbitrary 
   assert.equal(joinRecipientTarget('source','recipient',[source,recipient]),'join:recipient:source');
   assert.equal(joinRecipientTarget('source','recipient',[source]),null);
   assert.equal(joinRecipientTarget('source','recipient',[source,{...recipient,logicalJoins:[{peerId:'other',role:'recipient'}]}]),null);
+});
+
+test('device connectivity distinguishes current, stale, absent, offline and stale registry evidence', () => {
+  assert.equal(deviceConnectivity(node({lastSeen: now - 2_000, heartbeatStatus:'current'}), now, now), 'online');
+  assert.equal(deviceConnectivity(node({lastSeen: now - 360_000, heartbeatStatus:'stale'}), now, now), 'stale');
+  assert.equal(deviceConnectivity(node({lastSeen: now - 86_400_001}), now, now), 'offline');
+  assert.equal(deviceConnectivity(node({}), now, now), 'unknown');
+  assert.equal(deviceConnectivity(node({lastSeen: now - 2_000}), now, now - 600_000), 'unknown');
+  assert.equal(deviceConnectivity(node({lastSeen: now - 600_000, heartbeatStatus:'current'}), now, now), 'unknown');
+  assert.equal(deviceConnectivity(node({lastSeen: now + 90_000}), now, now), 'unknown');
+  assert.equal(deviceConnectivity(node({lastSeen: now, revokedAt: now}), now, now), 'revoked');
+});
+
+test('compact sync and match status never confuse unavailable and unverified data', () => {
+  assert.equal(deviceSyncLabel(node({})), 'Not reported');
+  assert.equal(deviceSyncLabel(node({syncNow:{status:'published'}})), 'Changes published');
+  assert.equal(deviceMatchLabel(node({})), 'No Join');
+  assert.equal(deviceMatchLabel(node({logicalJoins:[{match:'match'}, {match:'not-verified'}]})), 'Not verified');
+  assert.equal(deviceMatchLabel(node({logicalJoins:[{match:'different'}, {match:'match'}]})), 'Conflict');
+  assert.equal(deviceMatchLabel(node({logicalJoins:[{match:'matching'}]})), 'Verifying');
+  assert.equal(deviceMatchLabel(node({logicalJoins:[{match:'match'}]})), 'Matched');
 });

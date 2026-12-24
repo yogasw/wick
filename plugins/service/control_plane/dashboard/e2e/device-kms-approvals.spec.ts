@@ -111,6 +111,8 @@ test('device approval panel preserves exact registration, unlock and restart pol
   await page.getByRole('region', { name: 'Security features' }).getByRole('link', { name: 'Manage device approvals and key fingerprints', exact: true }).click();
 
   await expect(page.getByRole('button', { name: 'Manage RKMS approvals for Archived device' })).toHaveCount(0);
+  await expect(page.getByRole('article', { name: 'Device Light node' }).getByText('Approval pending', { exact: true })).toBeVisible();
+  await expect(page.getByRole('article', { name: 'Device Kilo' }).getByText('Not registered', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Manage RKMS approvals for Light node' }).click();
   const panel = page.getByRole('region', { name: 'Workspace RKMS · Light node' });
   await expect(panel.getByRole('button', { name: 'Approve registration with passkey' })).toBeVisible();
@@ -118,7 +120,8 @@ test('device approval panel preserves exact registration, unlock and restart pol
   await panel.getByText('Registration fingerprints & epoch', { exact: true }).click();
   await expect(panel.getByText(keyId, { exact: true })).toBeVisible();
   await expect(panel.getByText('Data match: Not verified')).toBeVisible();
-  expect(reads.every(id => id === pairedNode.id)).toBe(true);
+  expect(new Set(reads)).toEqual(new Set([pairedNode.id, otherNode.id]));
+  expect(reads.at(-1)).toBe(pairedNode.id);
 
   await panel.getByRole('button', { name: 'Approve registration with passkey' }).click();
   await expect(panel.getByText('Registered keys · generation 1')).toBeVisible();
@@ -146,9 +149,9 @@ test('read-only device panels do not offer approvals; disabled deployments do no
   await registry(page, 'readonly');
   await page.route('**/v1/owner/policy/kms-registration?*', route => {
     reads.push(route.request().url());
-    return route.fulfill({ json: {
+    return route.fulfill({ json: new URL(route.request().url()).searchParams.get('node') === pairedNode.id ? {
       candidate: { proposal: candidateProposal, expiresAt: Date.now() + 300_000 }, registration: null,
-    }});
+    } : { candidate: null, registration: null }});
   });
   await page.goto('/#devices');
   await page.getByRole('button', { name: 'Manage RKMS approvals for Light node' }).click();

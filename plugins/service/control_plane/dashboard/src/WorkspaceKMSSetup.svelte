@@ -6,12 +6,13 @@
   import {approveOwnerPolicy} from './owner-policy-stepup.ts';
 
   let {
-    node, workspace, canWrite, remoteRelease,
+    node, workspace, canWrite, remoteRelease, onStatus,
   }: {
     node: OwnerNode;
     workspace: string;
     canWrite: boolean;
     remoteRelease: boolean;
+    onStatus?: (view: RegistrationView | null) => void;
   } = $props();
   type Registered = NonNullable<RegistrationView['registration']>;
   let view=$state<RegistrationView|null>(null);
@@ -37,11 +38,13 @@
     try{
       const result=await readOwnerKMSRegistration(deviceId,workspace,{signal:current.signal});
       if (!mounted || current.signal.aborted || node.id !== deviceId) return;
-      view=result;
+      view = result;
+      onStatus?.(result);
       if (!quiet) status = '';
     }catch{
       if (mounted && !current.signal.aborted) {
         view = null;
+        onStatus?.(null);
         status = 'Registration status unavailable. Recheck to try again.';
       }
     }finally{

@@ -126,7 +126,7 @@ test('security is isolated from R2 and the dock profile holds account controls',
   await expect(page.getByRole('heading', { name: 'Hybrid post-quantum encryption' })).toBeVisible();
   await expect(page.getByText('Check on Wick', { exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Remote key management (KMS)' })).toBeVisible();
-  await expect(page.getByText('Unavailable here', { exact: true })).toBeVisible();
+  await expect(page.getByText('Remote unlock not enabled', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: /Open bucket/ })).toHaveCount(0);
   await expect(page.getByRole('main').getByRole('button', { name: 'Sign out' })).toHaveCount(0);
   const profile = page.locator('.dock-profile');
@@ -219,7 +219,7 @@ test('Home summarizes actual Gate worker roles and links to detail pages', async
   await page.goto('/');
   const overview=page.getByLabel('Workspace summary');
   await expect(overview.getByText('1 paired',{exact:true})).toBeVisible();
-  await expect(overview.getByText('1 / 3 roles')).toBeVisible();
+  await expect(overview.getByText('1 of 3 configured')).toBeVisible();
   await expect(page.getByRole('heading',{name:'real-gate-worker'})).toBeVisible();
   await expect(page.getByText(setup.deviceOrigin,{exact:true})).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(360);

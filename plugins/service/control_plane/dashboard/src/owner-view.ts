@@ -111,3 +111,47 @@ export function joinRecipientTarget(sourceId:string, peerId:string, nodes:readon
   const peer=nodes.find(n=>n.id===peerId);
   return peer?.logicalJoins?.some(j=>j.role==='recipient' && j.peerId===sourceId)?'join:'+peerId+':'+sourceId:null;
 }
+
+// Connectivity is inferred from the last authenticated heartbeat, not an active
+// network probe. Never invent a round-trip latency or treat an old read as live.
+export function deviceConnectivity(
+  node: Pick<OwnerNode, 'revokedAt' | 'lastSeen' | 'heartbeatStatus'>,
+  now: number,
+  checkedAt: number | null,
+) {
+  if (node.revokedAt !== null || node.heartbeatStatus === 'revoked') return 'revoked';
+  if (node.lastSeen === null || node.heartbeatStatus === 'never' || node.lastSeen > now + 60_000) return 'unknown';
+  if (checkedAt === null || now - checkedAt > STALE_AFTER_MS) return 'unknown';
+  const age = now - node.lastSeen;
+  if (node.heartbeatStatus === 'current' && age > STALE_AFTER_MS) return 'unknown';
+  if (age > QUIET_AFTER_MS) return 'offline';
+  if (age > STALE_AFTER_MS || node.heartbeatStatus === 'stale') return 'stale';
+  return 'online';
+}
+
+export const connectivityLabels = {
+  online: 'Online', stale: 'Stale', offline: 'Offline estimate', unknown: 'Unknown', revoked: 'Access revoked',
+} as const;
+
+export const platformLabels = {
+  linux: 'Linux', android: 'Android', darwin: 'macOS', windows: 'Windows',
+} as const;
+
+const compactSyncLabels = {
+  unavailable: 'Unavailable', not_ready: 'Not ready', ready: 'Ready',
+  pending: 'Requested', published: 'Changes published', up_to_date: 'Up to date', failed: 'Failed',
+} as const;
+
+export function deviceSyncLabel(node: OwnerNode) {
+  return node.syncNow ? compactSyncLabels[node.syncNow.status] : 'Not reported';
+}
+
+// For multiple peers, report a match only when every reported scope matches.
+export function deviceMatchLabel(node: Pick<OwnerNode, 'logicalJoins'>) {
+  const joins = node.logicalJoins ?? [];
+  if (!joins.length) return 'No Join';
+  if (joins.some(join => join.match === 'different')) return 'Conflict';
+  if (joins.every(join => join.match === 'match')) return 'Matched';
+  if (joins.some(join => join.match === 'matching' || join.matchRecheck?.status === 'pending')) return 'Verifying';
+  return 'Not verified';
+}

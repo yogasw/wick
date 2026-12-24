@@ -353,7 +353,11 @@ database, R2 key format, or public raw-key operation is introduced.
    log the package.
 
 2. On Gate Devices, open the paired device’s **Manage RKMS approvals** panel.
-   Security shows workspace-level readiness only. The existing private
+   The device list shows heartbeat-derived connectivity, last ping, sync and
+   data-match evidence separately; technical IDs are available under the
+   device information icon. The list checks a bounded set of RKMS statuses
+   and the selected device panel polls its exact approvals. Security shows
+   workspace-level readiness only. The existing private
    ApprovalState provides a candidate with public fingerprint, key ID,
    epoch, generation and encrypted scope digests only. Gate polls this
    metadata, not the ciphertext. Approve the exact registration with the

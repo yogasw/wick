@@ -37,6 +37,7 @@ async function registry(page, outcome = 'ok') {
 test('requires typed confirmation, sends only one revoke, then reloads the node and audit', async ({ page }) => {
   const mock = await registry(page);
   await page.goto('/#devices');
+  await page.getByRole('button', { name: 'Manage device Review Node' }).click();
   await page.getByRole('button', { name: 'Revoke access Review Node' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('Queued commands will be removed');
@@ -76,6 +77,7 @@ for (const [outcome, message] of [
   test(`${outcome} is visible, does not auto-retry, and refreshes actual status`, async ({ page }) => {
     const mock = await registry(page, outcome);
     await page.goto('/#devices');
+  await page.getByRole('button', { name: 'Manage device Review Node' }).click();
     await page.getByRole('button', { name: 'Revoke access Review Node' }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('textbox').fill(originalNode.id);
@@ -106,6 +108,7 @@ test('lost response reads archived node and offers an optional manual retry', as
   await page.route('**/v1/nodes/revoke-fixture/revocation', (route) =>
     route.fulfill({json:{node:archived,propagation:'pending',pending:['kms']}}));
   await page.goto('/#devices');
+  await page.getByRole('button', { name: 'Manage device Review Node' }).click();
   await page.getByRole('button',{name:'Revoke access Review Node'}).click();
   const confirm = async () => {
     await page.getByRole('dialog').getByRole('textbox').fill(originalNode.id);

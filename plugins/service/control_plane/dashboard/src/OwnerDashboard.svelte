@@ -1,19 +1,19 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import type { OwnerNode, OwnerEvent, OwnerInfrastructure, PairingSetup, StorageUsage, StorageResult } from './owner-client.ts';
+  import type { OwnerNode, OwnerEvent, OwnerInfrastructure, RegistrationView, PairingSetup, StorageUsage, StorageResult } from './owner-client.ts';
   import BackupOwnerSetup from './BackupOwnerSetup.svelte';
   import BackupProgress from './BackupProgress.svelte';
   import LogicalMappingSetup from './LogicalMappingSetup.svelte';
   import WorkspaceKMSSetup from './WorkspaceKMSSetup.svelte';
   import {
-    loadOwnerOverview, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, requestOwnerMatchRecheck, syncRequestable,
+    loadOwnerOverview, readOwnerKMSRegistration, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, requestOwnerMatchRecheck, syncRequestable,
     createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, pairingLabel, LOGOUT_PATH,
   } from './owner-client.ts';
   import { authorizeJoinPasskey, resumeOwnerJoin, approveJoinR2Restore } from './owner-policy-stepup.ts';
   import { routeFromHash } from './owner-navigation.ts';
   import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.ts';
   import { storageSources, storageSetupBrief } from './storage-setup.ts';
-  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent, joinNextAction, joinRecipientTarget } from './owner-view.ts';
+  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent, joinNextAction, joinRecipientTarget, deviceConnectivity, connectivityLabels, platformLabels, deviceSyncLabel, deviceMatchLabel } from './owner-view.ts';
 
   let pairingSetup = $state<PairingSetup|null>(null);
   let infrastructure = $state<OwnerInfrastructure|null>(null);
@@ -30,6 +30,10 @@
   let resumePending = $state(null),resumeNotice = $state(null),quietRefreshing = false;
   let restoreReview=$state(null);
   let expandedKmsNode = $state<string | null>(null);
+  let expandedDevice = $state<string | null>(null);
+  let expandedInfo = $state<string | null>(null);
+  type KmsSummary = { label: string; pending: number; checkedAt: number };
+  let kmsSummaries = $state<Record<string, KmsSummary>>({});
   let matchPending=$state(null),matchNotice=$state(null);
   let actionResult = $state(null);
   let dialog = $state();
@@ -39,7 +43,7 @@
 
   const sections = [
     { id: 'overview', label: 'Home', eyebrow: 'Workspace overview', icon: 'M3 10l9-7 9 7v11H3zM9 21v-7h6v7', title: 'Wick Gate', description: 'Devices are where Wick runs. R2 is where snapshots are stored. Manage them separately here.' },
-    { id: 'devices', label: 'Devices', eyebrow: 'Device registry', icon: 'M3 5h18v12H3zM8 21h8m-4-4v4', title: 'Devices', description: 'Manage Wick devices, registration and unlock approvals, and verified sync status.' },
+    { id: 'devices', label: 'Devices', eyebrow: 'Device registry', icon: 'M3 5h18v12H3zM8 21h8m-4-4v4', title: 'Devices', description: 'Manage Wick devices, keys and sync.' },
     { id: 'storage', label: 'R2', eyebrow: 'Object storage', icon: 'M7 18H6a4 4 0 1 1 .8-7.9A6 6 0 0 1 18 9a4.5 4.5 0 0 1 .5 9H17m-5-7v10m-3-7 3-3 3 3', title: 'R2 Storage', description: 'See the R2 destination for Wick snapshots. Pair devices separately in Devices.' },
     { id: 'security', label: 'Security', eyebrow: 'Protection', icon: 'M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Zm-3-10 2 2 4-4', title: 'Security', description: 'See what Gate verifies, what Wick handles locally, and which remote security features are unavailable.' },
     { id: 'audit', label: 'Audit', eyebrow: 'Evidence', icon: 'M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h4', title: 'Audit log', description: 'Confirmed registry events, separate from R2 usage and encryption status.' },
@@ -74,7 +78,7 @@
     if (route === 'devices/pair' && next !== route && !pairPending) { resetPairing(); void reload(); }
     closeProfile();
     if (next === route) return;
-    expandedKmsNode = null;
+    expandedKmsNode = expandedDevice = expandedInfo = null;
     route = next;
     await tick();
     pageHeading?.focus({preventScroll:true});
@@ -97,6 +101,71 @@
   let now = $state(Date.now());
   let online = $state(typeof navigator === 'undefined' ? true : navigator.onLine !== false);
   let summary = $derived(summarizeNodes(nodes, now));
+  let connectivityCounts = $derived.by(() => {
+    const counts = { online: 0, stale: 0, offline: 0, unknown: 0, revoked: 0 };
+    for (const node of nodes) counts[deviceConnectivity(node, now, online ? updatedAt : null)]++;
+    return counts;
+  });
+
+  function storeKmsSummary(id: string, view: RegistrationView | null) {
+    const pending = (view?.candidate ? 1 : 0) + (view?.registration?.pending.length ?? 0);
+    const label = !view ? 'Unavailable' : pending ? 'Approval pending'
+      : view.registration ? 'Registered' : 'Not registered';
+    kmsSummaries[id] = { label, pending, checkedAt: Date.now() };
+  }
+
+  // Keep the standard list inexpensive: check at most eight collapsed rows in
+  // sequence on each registry refresh. The open panel owns its own polling.
+  $effect(() => {
+    const workspace = infrastructure?.workspaceId;
+    if (route !== 'devices' || state !== 'ready' || !workspace || !infrastructure?.kmsRegistration) {
+      kmsSummaries = {};
+      return;
+    }
+    const ids = nodes.filter(node => node.revokedAt === null && node.heartbeatStatus !== 'revoked').slice(0, 8).map(node => node.id);
+    const controller = new AbortController();
+    async function readSummaries() {
+      for (const id of ids) {
+        if (controller.signal.aborted) return;
+        if (expandedKmsNode === id) continue;
+        try {
+          const result = await readOwnerKMSRegistration(id, workspace!, { signal: controller.signal });
+          if (!controller.signal.aborted && expandedKmsNode !== id) storeKmsSummary(id, result);
+        } catch {
+          if (!controller.signal.aborted && expandedKmsNode !== id) storeKmsSummary(id, null);
+        }
+      }
+    }
+    // Start after the effect exits so reading panel state cannot subscribe
+    // this summary query to each open/close operation.
+    queueMicrotask(() => void readSummaries());
+    return () => controller.abort();
+  });
+
+  function toggleDevice(id: string) {
+    expandedDevice = expandedDevice === id ? null : id;
+    if (expandedKmsNode !== expandedDevice) expandedKmsNode = null;
+  }
+
+  function toggleKms(id: string) {
+    const next = expandedKmsNode === id ? null : id;
+    expandedDevice = id;
+    expandedKmsNode = next;
+  }
+
+  async function openRecipient(id: string, targetId: string) {
+    expandedDevice = id;
+    expandedKmsNode = null;
+    await tick();
+    const target = document.getElementById(targetId);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'start' });
+  }
+
+  function kmsSummaryLabel(id: string) {
+    const record = kmsSummaries[id];
+    return record && now - record.checkedAt <= STALE_AFTER_MS ? record.label : 'Not checked';
+  }
   let workerRoles = $derived(infrastructure ? 1 + Number(infrastructure.commandSigner) + Number(infrastructure.kmsRevoker) : null);
   let workerBrief = $derived(deploymentBrief(infrastructure));
   let storageBrief = $derived(storageSetupBrief(infrastructure, summary.active));
@@ -602,7 +671,7 @@
         <button type="button" class="primary" onclick={() => window.location.assign('/')}>Sign in again</button>
       {/if}
     {/if}
-    {#if route === 'devices' && state === 'ready'}
+    {#if route === 'devices' && state === 'ready' && nodes.length === 0}
       <section class="next-step" aria-labelledby="device-step">
         <div><h2 id="device-step">{enrollmentAvailable ? (summary.active ? 'Manage paired Wick devices' : 'Pair Wick, then check its heartbeat') : (summary.active ? 'Manage paired Wick devices' : 'Pairing is not available here yet')}</h2><p>{enrollmentAvailable ? (summary.active ? 'Check each device’s last verified heartbeat or pair another installation. Storage and remote key management are configured separately.' : 'Pairing registers Wick with Gate. It does not turn on R2 sync or remote key management.') : 'This Gate can show registered devices, but device enrollment is not enabled here.'}</p></div>
       </section>
@@ -617,12 +686,14 @@
       <div class="cards skeleton-cards" aria-hidden="true"><div class="card skeleton"></div><div class="card skeleton"></div><div class="card skeleton"></div></div>
     {/if}
     {#if route === 'devices' && state === 'ready' && nodes.length}
-      <dl class="metrics owner-metrics">
-        <div class="card metric"><dt>Paired devices</dt><dd>{summary.active}</dd></div>
-        <div class="card metric"><dt>No heartbeat yet</dt><dd>{summary.never}</dd></div>
-        <div class="card metric" class:warning={summary.quiet > 0}><dt>Quiet for over 1 day</dt><dd>{summary.quiet}</dd></div>
-        <div class="card metric"><dt>Revoked nodes</dt><dd>{summary.revoked}</dd></div>
-      </dl>
+      <div class="device-overview" aria-label="Device connectivity summary">
+        {#each ['online', 'stale', 'offline', 'unknown', 'revoked'] as health}
+          <div><span class="device-status-dot" data-health={health}></span>
+            <strong>{connectivityCounts[health]}</strong> {health === 'revoked' ? 'Revoked' : connectivityLabels[health]}
+          </div>
+        {/each}
+      </div>
+      <small class="heartbeat-help">Heartbeat estimate: online ≤5 min, stale >5 min, offline estimate >24 h. Not a live ping.</small>
     {/if}
     {#if route === 'overview' && state === 'ready'}
       {#if summary.active === 0}
@@ -779,38 +850,87 @@
         <p class="callout warning" role="status">{pendingRevocations}{pendingRevocations === 1000 ? '+' : ''} revocations awaiting confirmation from other services.</p>
       {/if}
       {#if state === 'ready' && nodes.length}
-        <div class="cards">
+        <div class="device-list">
           {#each nodes as node (node.id)}
-            {@const health = node.heartbeatStatus ?? nodeHealth(node, now)}
-            <article class="card">
-              <h3>{node.label}</h3>
-              <p><span class="pill" class:warning={['revoked','quiet','stale'].includes(health)} class:muted={health === 'never'}>{health === 'revoked' ? 'Access revoked' : health === 'never' ? 'No heartbeat yet' : health === 'quiet' || health === 'stale' ? 'Heartbeat stale' : 'Heartbeat recorded'}</span></p>
-              <dl class="facts">
-                <div><dt>Platform</dt><dd>{node.platform}</dd></div>
-                <div><dt>Version</dt><dd>{node.version ?? '—'}</dd></div>
-                <div><dt>Enrolled</dt><dd>{localTime(node.createdAt)}<small>{relativeTime(node.createdAt, now)}</small></dd></div>
-                <div><dt>Last heartbeat</dt><dd>{localTime(node.lastSeen)}{#if node.lastSeen !== null}<small>{relativeTime(node.lastSeen, now)}</small>{/if}</dd></div>
-                {#if node.revokedAt !== null}<div><dt>Revoked</dt><dd>{localTime(node.revokedAt)}<small>{relativeTime(node.revokedAt, now)}</small></dd></div>{/if}
-              </dl>
-              <details class="node-identifiers"><summary>Node identifiers</summary>
-                <dl><dt>ID</dt><dd><code>{node.id}</code></dd><dt>Registered fingerprint</dt><dd><code>{node.fingerprint}</code></dd></dl>
-              </details>
-              {#if node.revokedAt === null && infrastructure?.kmsRegistration}
-                <div class="callout">
-                  <strong>Workspace RKMS</strong>
-                  <button type="button" aria-expanded={expandedKmsNode === node.id}
-                    aria-controls={'kms:' + node.id}
-                    onclick={() => expandedKmsNode = expandedKmsNode === node.id ? null : node.id}>
-                    {expandedKmsNode === node.id ? 'Hide' : 'Manage'} RKMS approvals <span class="sr-only">for {node.label}</span>
-                  </button>
-                  <div id={'kms:' + node.id} hidden={expandedKmsNode !== node.id}>
-                    {#if expandedKmsNode === node.id}
-                      {#key infrastructure.workspaceId}
-                        <WorkspaceKMSSetup {node} workspace={infrastructure.workspaceId}
-                          {canWrite} remoteRelease={infrastructure.kmsRemoteRelease === true}/>
-                      {/key}
-                    {/if}
+            {@const health = deviceConnectivity(node, now, online ? updatedAt : null)}
+            {@const kmsLabel = kmsSummaryLabel(node.id)}
+            <article class="card device-row" aria-label={'Device ' + node.label}>
+              <header class="device-main">
+                <div class="device-identity">
+                  <span class="device-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      {#if node.platform === 'android'}
+                        <rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 17h2"/>
+                      {:else if node.platform === 'linux'}
+                        <rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M12 7.5h5M12 16.5h5"/>
+                      {:else}
+                        <rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>
+                      {/if}
+                    </svg>
+                  </span>
+                  <div class="device-name">
+                    <h3>{node.label}</h3>
+                    <small>{platformLabels[node.platform]}{node.version ? ' · ' + node.version : ''}</small>
                   </div>
+                </div>
+                <div class="device-head-actions">
+                  <span class="device-connectivity" data-health={health} title="Estimated from the most recent verified Gate heartbeat; no live ping.">
+                    <i class="device-status-dot" data-health={health} aria-hidden="true"></i>
+                    {connectivityLabels[health]}
+                  </span>
+                  <button type="button" class="device-info" aria-label={'Technical info for ' + node.label}
+                    title="Technical information" aria-expanded={expandedInfo === node.id}
+                    aria-controls={'info:' + node.id}
+                    onclick={() => expandedInfo = expandedInfo === node.id ? null : node.id}>
+                    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10h.01" stroke-linecap="round"/></svg>
+                  </button>
+                </div>
+              </header>
+              <dl class="device-metrics">
+                <div><dt>Last ping</dt>
+                  {#if node.lastSeen === null}<dd>Never</dd>
+                  {:else}<dd><time datetime={new Date(node.lastSeen).toISOString()} title={localTime(node.lastSeen)}>{node.lastSeen > now + 60_000 ? 'Clock differs' : relativeTime(node.lastSeen, now)}</time><small>{localTime(node.lastSeen)}</small></dd>{/if}
+                </div>
+                <div><dt>Sync</dt><dd>{deviceSyncLabel(node)}</dd></div>
+                <div><dt>Data match</dt><dd>{deviceMatchLabel(node)}</dd></div>
+                <div><dt>RKMS</dt><dd>{health === 'revoked' ? 'Revoked' : infrastructure?.kmsRegistration ? kmsLabel : 'Unavailable'}</dd></div>
+              </dl>
+              <div id={'info:' + node.id} class="device-raw" hidden={expandedInfo !== node.id}>
+                <dl class="facts">
+                  <div><dt>Device ID</dt><dd><code>{node.id}</code></dd></div>
+                  <div><dt>Registered fingerprint</dt><dd><code>{node.fingerprint}</code></dd></div>
+                  <div><dt>Enrolled</dt><dd>{localTime(node.createdAt)}</dd></div>
+                  <div><dt>Last heartbeat</dt><dd>{localTime(node.lastSeen)}</dd></div>
+                  {#if node.revokedAt !== null}<div><dt>Revoked</dt><dd>{localTime(node.revokedAt)}</dd></div>{/if}
+                </dl>
+                <small>Heartbeat-derived status only. No round-trip latency was measured.</small>
+              </div>
+              {#if health !== 'revoked'}
+                <div class="device-row-actions">
+                  <button type="button" aria-label={'Manage device ' + node.label}
+                    aria-expanded={expandedDevice === node.id} aria-controls={'device:' + node.id}
+                    onclick={() => toggleDevice(node.id)}>
+                    {expandedDevice === node.id ? 'Hide details' : node.logicalJoins?.length ? 'Review Join' : 'Manage device'}
+                  </button>
+                  {#if infrastructure?.kmsRegistration}
+                    <button type="button" class:primary={kmsLabel === 'Approval pending'} aria-label={(expandedKmsNode === node.id ? 'Hide' : 'Manage') + ' RKMS approvals for ' + node.label}
+                      aria-expanded={expandedKmsNode === node.id} aria-controls={'kms:' + node.id}
+                      onclick={() => toggleKms(node.id)}>
+                      {expandedKmsNode === node.id ? 'Hide RKMS' : kmsLabel === 'Approval pending' ? 'Review RKMS · ' + kmsSummaries[node.id].pending : 'RKMS'}
+                    </button>
+                  {/if}
+                </div>
+              {/if}
+              <div id={'device:' + node.id} class="device-detail" hidden={expandedDevice !== node.id || health === 'revoked'}>
+              {#if health !== 'revoked' && infrastructure?.kmsRegistration}
+                <div id={'kms:' + node.id} hidden={expandedKmsNode !== node.id}>
+                  {#if expandedKmsNode === node.id}
+                    {#key infrastructure.workspaceId}
+                      <WorkspaceKMSSetup {node} workspace={infrastructure.workspaceId} {canWrite}
+                        remoteRelease={infrastructure.kmsRemoteRelease === true}
+                        onStatus={(view) => storeKmsSummary(node.id, view)}/>
+                    {/key}
+                  {/if}
                 </div>
               {/if}
               {#if node.logicalJoins?.length}
@@ -824,7 +944,7 @@
                     {#if join.role==='source'}
                       <p>Continue on the recipient's Join card for the next required approval or check.</p>
                       {#if recipientTarget}
-                        <button type="button" onclick={()=>{const target=document.getElementById(recipientTarget);target?.focus({preventScroll:true});target?.scrollIntoView({block:'start'});}}>Go to recipient: {peerLabel}</button>
+                        <button type="button" onclick={() => void openRecipient(join.peerId, recipientTarget)}>Go to recipient: {peerLabel}</button>
                       {:else}<small>Recipient Join card not available. Refresh the device list.</small>{/if}
                     {/if}
                     <p><span class="pill" class:warning={['resume-required','expired','status-unavailable'].includes(join.state)}>{joinStatusText[join.state] ?? 'Status unavailable'}</span></p>
@@ -929,6 +1049,7 @@
               {#if canWrite && node.revokedAt === null}
                 <button class="revoke-button" disabled={revokePending || syncPending || resumePending!==null} onclick={() => openRevoke(node)}>Revoke access <span class="sr-only">{node.label}</span></button>
               {/if}
+              </div>
             </article>
           {/each}
         </div>
