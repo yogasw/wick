@@ -92,6 +92,27 @@ test("source Join trust delegates only fixed public pins and exact committed bas
  assert.ok(await signSourceJoinTrust(d,stepup,f.env,f.options));
  assert.equal(await signSourceJoinTrust(d,stepup,f.env,f.options),null);
  assert.equal(signerApproval,2);
+
+ // The original invitation expired, but the exact already enrolled recipient
+ // can receive a separate owner-approved recovery delegation.
+ const {resumeJoinIntent,parseRecoveryPublic}=await import('../worker/src/database-join.ts');
+ const old={...d,expiresAt:clock-1000,signature:''};
+ old.signature=encode(sign('sha256',Buffer.from(JSON.stringify(['wick-database-join-v1',old.workspace,old.sourceNode,old.dataset,old.strategy,old.graphId,old.ticketHash,old.expiresAt,old.manifestDigest,old.receiptDigest,old.generation,old.keyEpoch])),{key:join.privateKey,dsaEncoding:'ieee-p1363'}));
+ const publicKey=await parseRecoveryPublic(encode(Buffer.alloc(1216,8)));assert.ok(publicKey);
+ const recipient={nodeId:'light',fingerprint:encode(Buffer.alloc(32,5)),...publicKey};
+ const intent=resumeJoinIntent(old,recipient,clock+300000),rp={...stepup,joinPasskey:{...stepup.joinPasskey,label:'Resume Join'}};
+ let resumeApproval=0,recipientLive=true;
+ f.env.JOIN_RECIPIENT_IDENTITY={verifyRecipient:async(a,b)=>recipientLive&&a.signature===old.signature&&JSON.stringify(b)===JSON.stringify(recipient)};
+ f.env.JOIN_INVITATION_AUTHORIZATION={consumeSigner:async(a,b)=>JSON.stringify(a)===JSON.stringify(intent)&&JSON.stringify(b)===JSON.stringify(rp)&&++resumeApproval===1};
+ assert.equal(await signSourceJoinTrust(old,rp,f.env,f.options),null);
+ assert.equal(await signSourceJoinTrust(old,rp,f.env,{...f.options,resume:{intent:{...intent,recipientNode:'other'},recipient}}),null);
+ recipientLive=false;assert.equal(await signSourceJoinTrust(old,rp,f.env,{...f.options,resume:{intent,recipient}}),null);recipientLive=true;
+ const resumed=await signSourceJoinTrust(old,rp,f.env,{...f.options,resume:{intent,recipient}});assert.ok(resumed);
+ assert.deepEqual(resumed.claims.decision,old);assert.equal(resumed.claims.resume?.recipientNode,recipient.nodeId);
+ assert.equal(resumed.claims.expiresAt-resumed.claims.issuedAt,1800000);
+ assert.ok(verify('sha256',Buffer.from('wick/control-plane/source-join-resume-trust/v1\0'+JSON.stringify(resumed.claims)),ownerKey,Buffer.from(resumed.signature,'base64')));
+ assert.equal(await signSourceJoinTrust(old,rp,f.env,{...f.options,resume:{intent,recipient}}),null);
+ if(process.env.WICK_RESUME_SOURCE_VECTOR){const {writeFileSync}=await import('node:fs');writeFileSync(process.env.WICK_RESUME_SOURCE_VECTOR,JSON.stringify({ownerDER:ownerKey.export({type:'spki',format:'der'}).toString('base64'),delegation:resumed}));}
  delete f.env.JOIN_PASSKEY_REQUIRED;
 
  assert.equal(await signSourceJoinTrust({...d,receiptDigest:'0'.repeat(64)},f.proof,f.env,f.options),null);

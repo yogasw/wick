@@ -90,3 +90,40 @@ test('baseline source delegation retained and delivered only to exact authentica
  const fail=await fixture(),blocked=createPrivateDatabaseJoinAuthority({...fail.deps,signSourceTrust:async()=>null});
  await assert.rejects(blocked.issue(fail.intent,fail.proof));
 });
+
+test('Resume restores an exact expired claimed Join without new enrollment or resetting valid possession',async()=>{
+ const {resumeJoinIntent}=await import('../worker/src/database-join.ts');
+ const f=await fixture(),pins={joinPublicDER:'j',ownerPublicDER:'o',receiptPublicDER:'r',remotePublicDER:'m'};
+ let approved=false,signs=0;
+ const deps={...f.deps,signSourceTrust:async(decision:any)=>({claims:{decision,pins,sourceRecoveryFingerprint:'b'.repeat(64),origin:'https://device.example.test',issuedAt:f.deps.now(),expiresAt:decision.expiresAt+300000},signature:'original'}),verifyResumeOwner:async()=>approved,signResumeSourceTrust:async(decision:any,recipient:any)=>{signs++;return {claims:{decision,pins,sourceRecoveryFingerprint:'b'.repeat(64),origin:'https://device.example.test',issuedAt:f.deps.now(),expiresAt:f.deps.now()+1800000,resume:{recipientNode:recipient.nodeId,recipientFingerprint:recipient.fingerprint,recoveryFingerprint:recipient.recoveryFingerprint}},signature:'resumed'}}};
+ const a=createPrivateDatabaseJoinAuthority(deps),d=await a.issue(f.intent,f.proof);await a.queueJoin(d,f.recipient);
+ const proof=(action:string,actor:string,reference:string)=>JSON.stringify({action,workspace:d.workspace,actor_node:actor,reference});
+ const first=await a.challengeSource(d.workspace,d.sourceNode,proof('join_challenge_source',d.sourceNode,'next'));assert.ok(first);
+ f.expire();f.expire();
+ assert.equal((await a.resumeStatus(d,f.recipient)).resumeAvailable,true);
+ const i=resumeJoinIntent(d,f.recipient,f.deps.now()+300000);
+ await assert.rejects(a.resume(i,d,f.recipient,f.proof));assert.equal(signs,0);
+ approved=true;
+ await assert.rejects(a.resume({...i,recipientNode:'other'},d,f.recipient,f.proof));
+ f.setRecipient(false);await assert.rejects(a.resume(i,d,f.recipient,f.proof));f.setRecipient(true);
+ f.setLive(false);await assert.rejects(a.resume(i,d,f.recipient,f.proof));f.setLive(true);
+ assert.equal((await a.resume(i,d,f.recipient,f.proof) as any).status,'challenged');
+ assert.equal(signs,1);assert.equal((await a.resumeStatus(d,f.recipient)).resumeAvailable,false);
+ const restored=createPrivateDatabaseJoinAuthority(deps),next=await restored.challengeSource(d.workspace,d.sourceNode,proof('join_challenge_source',d.sourceNode,'next'));assert.ok(next);
+ assert.deepEqual(next.decision,d);assert.notEqual(next.scope.challengeId,first.scope.challengeId);assert.equal(next.scope.recipientNode,f.recipient.nodeId);assert.ok(next.sourceTrust?.claims.resume);
+ await assert.rejects(restored.resume(i,d,f.recipient,f.proof)); // active renewed delegation
+ const sha=async(b:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
+ const enc=new TextEncoder(),answer=crypto.getRandomValues(new Uint8Array(32));
+ const offer=JSON.stringify({scope:next.scope,ciphertext:encode(crypto.getRandomValues(new Uint8Array(1200))),responseSHA256:await sha(answer)});
+ const stale=JSON.stringify({scope:first.scope,ciphertext:encode(crypto.getRandomValues(new Uint8Array(1200))),responseSHA256:await sha(answer)});
+ await assert.rejects(restored.offerChallenge(d.workspace,d.sourceNode,stale,proof('join_challenge_offer',d.sourceNode,await sha(enc.encode(stale)))));
+ assert.equal(await restored.offerChallenge(d.workspace,d.sourceNode,offer,proof('join_challenge_offer',d.sourceNode,await sha(enc.encode(offer)))),true);
+ const raw=JSON.stringify({scope:next.scope,response:encode(answer)});
+ assert.equal(await restored.answerChallenge(d.workspace,f.recipient.nodeId,raw,proof('join_challenge_answer',f.recipient.nodeId,await sha(enc.encode(raw)))),true);
+ assert.equal(await restored.verifiedPossession(d,f.recipient),true);
+ f.expire();f.expire();f.expire();f.expire();f.expire();f.expire();f.expire();
+ const another=resumeJoinIntent(d,f.recipient,f.deps.now()+300000);
+ assert.equal((await restored.resumeStatus(d,f.recipient)).state,'awaiting-artifact');
+ await assert.rejects(restored.resume(another,d,f.recipient,f.proof)); // verified proof remains
+ restored.revokePossession(f.recipient.nodeId);await assert.rejects(restored.resume(another,d,f.recipient,f.proof));
+});

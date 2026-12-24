@@ -87,3 +87,23 @@ If the credential, state, or original counter is lost, revoke and re-enroll
 instead of re-creating a counter for the same identity. Do not reuse or
 restore a copied directory on another node. A node is not online until its
 proof-bound heartbeat is actually confirmed.
+
+## Resume an interrupted Join (keep the paired device)
+
+If Gate shows **Recovery authorization expired** for an enrolled logical
+Join, update the source Wick Control Plane service to a version supporting
+Resume Join, and ensure its automatic heartbeat is enabled. In Gate's
+Devices card, select **Resume Join** and approve the exact existing scope
+with your passkey. This refreshes only the private recovery-possession
+challenge for the original signed source receipt and the same recipient
+recovery key. It does not generate a pairing token, change the device
+identity, replace recovery keys, reset proof counters or grant data access.
+An already verified possession is not reset. Both Wick instances retry
+using their existing supervisors.
+
+The **Join**, **Mapping**, and **Data match** statuses are distinct. Initial
+catalog overlap compares stable record IDs reported by the two devices;
+it does not prove that applications have imported or reconciled data. Gate
+shows **Not verified** for data match until there is actual data equality
+evidence. Review and approve the exact mapping scope for each participant
+before enabling native logical sync.

@@ -33,6 +33,18 @@ export function createJoinPossession(d:PossessionDeps){
   if(prior){if(!sameDecision(decision,prior,recipient))throw deny();if(prior.verifiedAt!==undefined||prior.scope.expiresAt>now||prior.startedAt+maxAge<=now||prior.attempt>=3)return prior;const next={scope:scopeFor(decision,recipient,now),decision,recipient,startedAt:prior.startedAt,attempt:prior.attempt+1};tx.put(k,next);return next;}
   if(tx.list(prefix,maxRows+1).length>=maxRows)throw deny();const row={scope:scopeFor(decision,recipient,now),decision,recipient,startedAt:now,attempt:1};tx.put(k,row);return row;
  }
+ // Only the authority's exact, separately owner-approved Resume transaction
+ // may reset the bounded challenge window. Never reset a verified proof.
+ function resume(tx:Store,decision:DatabaseJoinDecision,recipient:JoinRecipient):Row{
+  const now=d.now(),k=rowKey(decision.ticketHash),prior=tx.get<Row>(k);
+  if(tx.get(revoked(decision.sourceNode))||tx.get(revoked(recipient.nodeId))||prior&&(!sameDecision(decision,prior,recipient)||prior.verifiedAt!==undefined)||!prior&&tx.list(prefix,maxRows+1).length>=maxRows)throw deny();
+  const next={scope:scopeFor(decision,recipient,now),decision,recipient,startedAt:now,attempt:1};
+  tx.put(k,next);return next;
+ }
+ function status(tx:Store,decision:DatabaseJoinDecision,recipient:JoinRecipient):"queued"|"challenged"|"expired"|null{
+  if(tx.get(revoked(decision.sourceNode))||tx.get(revoked(recipient.nodeId)))throw deny();
+  const row=tx.get<Row>(rowKey(decision.ticketHash));if(!row)return null;if(!sameDecision(decision,row,recipient))throw deny();return state(row);
+ }
  async function proof(workspace:string,actor:string,action:string,reference:string,credential:unknown){const intent=JSON.stringify({action,workspace,actor_node:actor,reference});if(!id.test(workspace)||!id.test(actor)||await d.authenticate(workspace,actor,intent,credential)!==true)throw deny();}
  async function current(row:Row){if(d.store.get(revoked(row.scope.sourceNode))||d.store.get(revoked(row.scope.recipientNode))||await d.authorize(row.decision,row.recipient)!==true)throw deny();const current=d.store.get<Row>(rowKey(row.scope.ticketHash));if(!current||!eq(row,current))throw deny();return row;}
  function active(row:Row){return row.verifiedAt===undefined&&row.scope.expiresAt>d.now()&&row.startedAt+maxAge>d.now();}
@@ -42,5 +54,5 @@ export function createJoinPossession(d:PossessionDeps){
  async function verified(decision:DatabaseJoinDecision,recipient:JoinRecipient){const row=d.store.get<Row>(rowKey(decision.ticketHash));if(!row||!sameDecision(decision,row,recipient)||row.verifiedAt===undefined)return false;await current(row);return true;}
  function revoke(node:string){if(!id.test(node))throw deny();d.store.atomic(tx=>{tx.put(revoked(node),true);for(const [k,row] of tx.list<Row>(prefix,maxRows+1)){if(row.scope.sourceNode===node||row.scope.recipientNode===node)tx.remove(k);}});}
  function state(row:Row):"queued"|"challenged"|"expired"{if(row.verifiedAt!==undefined)return "queued";if(row.startedAt+maxAge<=d.now()||(row.attempt>=3&&row.scope.expiresAt<=d.now()))return "expired";return "challenged";}
- return {register,poll,offer,answer,verified,revoke,state};
+ return {register,resume,status,poll,offer,answer,verified,revoke,state};
 }

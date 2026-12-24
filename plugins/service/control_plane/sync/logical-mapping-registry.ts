@@ -90,6 +90,21 @@ export function createLogicalMappingRegistry(d:MappingRegistryDeps){
   if(!expected||!eq(keys,expected))throw deny();
  }
  type Candidate={proposal:MappingOwnerProposal,expiresAt:number};
+ // Owner dashboard only: no record IDs, fingerprints, policies or credentials.
+ // The initial catalog comparison is not proof of current application data.
+ async function summary(pair:CatalogPair){
+  const source=pair.decision.sourceNode,recipient=pair.recipient.nodeId,scope=await pairScope(pair,source);
+  return d.store.atomic(tx=>{
+   if(!active(tx,source)||!active(tx,recipient))throw deny();
+   const a=tx.get<CatalogEntry>(catalogKey(source)),b=tx.get<CatalogEntry>(catalogKey(recipient));
+   if(a&&a.pairDigest!==scope.digest||b&&b.pairDigest!==scope.digest)throw deny();
+   const stage=(node:string)=>tx.get<SignedMappingApproval>(record(node))?'approved':(tx.get<Candidate>(pending(node))?.expiresAt??0)>now()?'awaiting-owner':'waiting-catalog';
+   const keys=(c:CatalogEntry)=>new Set(c.catalog.keys.map(k=>JSON.stringify([k.dataset,k.id])));
+   let matchedRecords:number|null=null,catalogMatch:'waiting'|'matched'|'different'='waiting';
+   if(a&&b){const left=keys(a),right=keys(b);matchedRecords=[...left].filter(k=>right.has(k)).length;catalogMatch=matchedRecords===left.size&&matchedRecords===right.size?'matched':'different';}
+   return {source:stage(source),recipient:stage(recipient),catalogMatch,sourceRecords:a?.catalog.keys.length??null,recipientRecords:b?.catalog.keys.length??null,matchedRecords}
+  })
+ }
  async function propose(workspace:string,node:string,raw:unknown){
   const p=canonicalMappingProposal(raw,workspace),a=p.approval;
   if(workspace!==d.workspace||node!==a.node||a.graph!==d.graph||a.receiptFingerprint!==d.receiptFingerprint||a.remoteFingerprint!==d.remoteFingerprint||new Set([a.grantFingerprint,a.receiptFingerprint,a.remoteFingerprint,d.ownerFingerprint]).size!==4||await d.live(workspace,node)!==true)throw deny();
@@ -158,5 +173,5 @@ export function createLogicalMappingRegistry(d:MappingRegistryDeps){
   return d.store.atomic(tx=>{if(!active(tx,node)||!eq(a,tx.get(record(node))))throw deny();return a;});
  }
  function revokeNode(workspace:string,node:string){if(workspace!==d.workspace||!id.test(node))throw deny();d.store.atomic(tx=>tx.put(revoke(node),true));return {workspace,node,revoked:true};}
- return {register,authorizeMappings,expectation,revokeNode,approved,propose,candidates,joinPlan,catalog,catalogUnion};
+ return {register,authorizeMappings,expectation,revokeNode,approved,propose,candidates,joinPlan,catalog,catalogUnion,summary};
 }

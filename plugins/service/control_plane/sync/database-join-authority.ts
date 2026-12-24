@@ -1,8 +1,8 @@
 // Private authority foundation: no public routes, no storage grant methods.
 // Signed decisions are derived from independently verified source receipts
 // and an owner ceremony, never from a browser-provided receipt.
-import type {DatabaseJoinAuthority,DatabaseJoinDecision,JoinIssueIntent,JoinRecipient,JoinOwnerProof} from "../worker/src/database-join.ts"
-import {parseJoinDecision,parseRecoveryPublic} from "../worker/src/database-join.ts"
+import type {DatabaseJoinAuthority,DatabaseJoinDecision,JoinIssueIntent,JoinRecipient,JoinOwnerProof,JoinResumeIntent,JoinResumeStatus} from "../worker/src/database-join.ts"
+import {parseJoinDecision,parseRecoveryPublic,validResumeJoinIntent,sameResumeJoinIntent} from "../worker/src/database-join.ts"
 import {createJoinPossession} from "./recovery-possession.ts"
 import type {SignedSourceJoinTrust} from '../worker/src/join-token.ts';
 import type {ChallengeAuth} from "./recovery-possession.ts"
@@ -70,6 +70,8 @@ export interface PrivateJoinDeps {
   verifyRecipient:(decision:Readonly<DatabaseJoinDecision>,recipient:Readonly<JoinRecipient>)=>Promise<boolean>
   authenticateChallenge:ChallengeAuth
   signSourceTrust?:(decision:DatabaseJoinDecision,proof:JoinOwnerProof)=>Promise<SignedSourceJoinTrust|null>
+  verifyResumeOwner?:(intent:JoinResumeIntent,proof:JoinOwnerProof)=>Promise<boolean>
+  signResumeSourceTrust?:(decision:DatabaseJoinDecision,recipient:JoinRecipient,intent:JoinResumeIntent,proof:JoinOwnerProof)=>Promise<SignedSourceJoinTrust|null>
 }
 
 // Creates signed, durable authority records and an idempotent pending job.
@@ -138,6 +140,43 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
       })
     },
   }
+  // Verify the original signed decision and the exact live Gate claim even
+  // if the original enrollment ticket has expired. No new identity or grant.
+  async function confirmedResumeClaim(decision:DatabaseJoinDecision,recipient:JoinRecipient){
+    const parsed=parseJoinDecision(decision,intentOf(decision)),pub=await parseRecoveryPublic(recipient?.recoveryPublic);
+    if(!parsed||decision.strategy!=='logical-merge'||decision.graphId!==d.graphId||!pub||pub.recoveryFingerprint!==recipient.recoveryFingerprint||Object.keys(recipient).length!==4||!ID.test(recipient.nodeId)||recipient.nodeId===decision.sourceNode||!isToken(recipient.fingerprint)||
+      !await crypto.subtle.verify(alg,d.verificationKey,bytes(decision.signature),signingInput(decision))||await d.strategyReady(decision.strategy)!==true||await d.verifyRecipient(decision,recipient)!==true||!sameSource(decision,await d.verifiedSource(intentOf(decision),decision)))throw DENY()
+    const row=d.store.get<Row>(key(decision.ticketHash))
+    if(!row||!sameDecision(row.decision,decision)||row.recipient&&JSON.stringify(row.recipient)!==JSON.stringify(recipient))throw DENY()
+    return row
+  }
+  function resumable(row:Row,status:'queued'|'challenged'|'expired'|null){
+    return status!=='queued'&&(!row.sourceTrust||row.sourceTrust.claims.expiresAt<=d.now()||status==='expired')
+  }
+  async function resumeStatus(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<JoinResumeStatus>{
+    const row=await confirmedResumeClaim(decision,recipient)
+    return d.store.atomic(tx=>{
+      const current=tx.get<Row>(key(decision.ticketHash));if(!current||JSON.stringify(current)!==JSON.stringify(row))throw DENY()
+      const state=possession.status(tx,decision,recipient),available=resumable(row,state)&&!!d.verifyResumeOwner&&!!d.signResumeSourceTrust;
+      return {state:state==='queued'?'awaiting-artifact':available?'resume-required':state==='challenged'?'awaiting-recovery-proof':'awaiting-authority',sourceTrustExpiresAt:row.sourceTrust?.claims.expiresAt??null,resumeAvailable:available}
+    })
+  }
+  async function resumeJoin(intent:JoinResumeIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof){
+    if(!d.verifyResumeOwner||!d.signResumeSourceTrust||!validResumeJoinIntent(intent,decision.workspace,d.graphId,d.now())||!sameResumeJoinIntent(intent,decision,recipient))throw DENY()
+    const row=await confirmedResumeClaim(decision,recipient)
+    const prior=d.store.atomic(tx=>possession.status(tx,decision,recipient))
+    if(!resumable(row,prior)||await d.verifyResumeOwner(intent,proof)!==true)throw DENY()
+    const trust=await d.signResumeSourceTrust(decision,recipient,intent,proof);
+    const a=trust?.claims.resume
+    if(!trust||!sameDecision(trust.claims.decision,decision)||!a||a.recipientNode!==recipient.nodeId||a.recipientFingerprint!==recipient.fingerprint||a.recoveryFingerprint!==recipient.recoveryFingerprint||trust.claims.issuedAt>d.now()||trust.claims.expiresAt<=d.now()||trust.claims.expiresAt-trust.claims.issuedAt>30*60_000||!validResumeJoinIntent(intent,decision.workspace,d.graphId,d.now())||JSON.stringify(await confirmedResumeClaim(decision,recipient))!==JSON.stringify(row))throw DENY()
+    return d.store.atomic(tx=>{
+      const current=tx.get<Row>(key(decision.ticketHash));
+      if(!current||JSON.stringify(current)!==JSON.stringify(row)||!resumable(current,possession.status(tx,decision,recipient)))throw DENY()
+      tx.put(key(decision.ticketHash),{...current,recipient,queuedAt:current.queuedAt??d.now(),sourceTrust:trust} satisfies Row)
+      const challenge=possession.resume(tx,decision,recipient)
+      return {status:possession.state(challenge),ticketHash:decision.ticketHash,nodeId:recipient.nodeId,recoveryFingerprint:recipient.recoveryFingerprint,receiptDigest:decision.receiptDigest}
+    })
+  }
   // Private cohort issuer only: derive an exact pair from the retained
   // owner-signed invitation, enrolled claim and verified recovery possession.
   // No caller-selected source, recipient, ticket or record list.
@@ -161,5 +200,5 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
     return {...challenge,...(row.sourceTrust?{sourceTrust:row.sourceTrust}:{})};
   }
   function sourceTrustFor(decision:DatabaseJoinDecision){const row=d.store.get<Row>(key(decision.ticketHash));if(!row?.sourceTrust||!sameDecision(row.decision,decision)||row.sourceTrust.claims.expiresAt<=d.now())throw DENY();return row.sourceTrust;}
-  return {...authority,readyLogical,sourceTrustFor,challengeSource,challengeRecipient:(workspace:string,actor:string,credential:unknown)=>possession.poll(workspace,actor,"recipient",credential),offerChallenge:possession.offer,answerChallenge:possession.answer,verifiedPossession:possession.verified,revokePossession:possession.revoke}
+  return {...authority,resume:resumeJoin,resumeStatus,readyLogical,sourceTrustFor,challengeSource,challengeRecipient:(workspace:string,actor:string,credential:unknown)=>possession.poll(workspace,actor,"recipient",credential),offerChallenge:possession.offer,answerChallenge:possession.answer,verifiedPossession:possession.verified,revokePossession:possession.revoke}
 }

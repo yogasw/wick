@@ -233,3 +233,20 @@ test("Join challenge reports bounded failure reasons and never issues a ticket o
  f.env.LEGACY_GATE_PASSKEY_POLICY=f.legacy;
  assert.ok((await a.beginDetailed(i,'Fresh Wick',p))?.options);
 });
+
+test("Resume passkey binds old signed decision and exact recipient, not an invitation or generic approval",async()=>{
+ const f=fixture(),{createJoinPasskeyApproval}=await import('./join-passkey-approval.ts');
+ f.env.JOIN_PASSKEY_REQUIRED='true';f.env.JOIN_GRAPH_ID='a'.repeat(64);
+ const a=createJoinPasskeyApproval(f.store,f.env,f.options),p=f.proof({iat:Math.floor(f.options.now()/1000)-120});
+ const i={kind:'resume-join',workspace:'lab',sourceNode:'kilo',recipientNode:'light',graphId:f.env.JOIN_GRAPH_ID,ticketHash:enc(randomBytes(32)),decisionSignature:enc(randomBytes(64)),recipientFingerprint:enc(randomBytes(32)),recoveryFingerprint:'b'.repeat(64),receiptDigest:'c'.repeat(64),expiresAt:f.options.now()+300000};
+ assert.equal(await a.begin(i,'Fresh Wick',p),null);
+ const c=await a.begin(i,'Resume Join',p);assert.ok(c);
+ const proof={...p,joinPasskey:{label:'Resume Join',nonce:c.nonce,assertion:f.assertion(c.options.challenge,8)}};
+ assert.equal(await a.consume({...i,recipientNode:'different'},proof),false);
+ assert.equal(await a.consume({...i,receiptDigest:'d'.repeat(64)},proof),false);
+ assert.equal(await a.consumeSigner(i,proof),false);
+ assert.equal(await a.consume(i,proof),true);
+ assert.equal(await a.consumeSigner({...i,recoveryFingerprint:'d'.repeat(64)},proof),false);
+ assert.equal(await a.consumeSigner(i,proof),true);
+ assert.equal(await a.consumeSigner(i,proof),false);
+});

@@ -1,6 +1,6 @@
 import {joinBootstrapToken} from "./join-token.ts"
 import type {JoinBootstrapToken} from "./join-token.ts"
-import {acknowledgeJoin,claimJoin,joinAuthority,joinSourceLive,joinStrategyReady,parseJoinDecision,parseRecoveryPublic,readJoin,recordJoin,revokeJoin} from "./database-join.ts"
+import {acknowledgeJoin,claimJoin,joinAuthority,joinSourceLive,joinStrategyReady,parseJoinDecision,parseRecoveryPublic,readJoin,recordJoin,revokeJoin,resumeJoinIntent} from "./database-join.ts"
 import type {DatabaseJoinDecision,DatabaseJoinStrategy,PendingDatabaseJoin,JoinRecipient,JoinOwnerProof} from "./database-join.ts"
 import { additionalRevocations, alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
 import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.ts'
@@ -283,9 +283,38 @@ function heartbeatSync(tx: Store, node: NodeRecord, body: JsonObject, current: n
   return { ...(syncRequest && { syncRequest }), ...(syncReceiptStatus && { syncReceiptStatus }) }
 }
 
+function resumePending(store:Store,env:WorkerEnv,nodeId:unknown){
+ assert(identifier(nodeId),400,'invalid_join_source')
+ const p=readJoin(store,nodeId),node=store.get<NodeRecord>('node:'+nodeId);
+ assert(p?.recipient&&node&&node.revokedAt===null&&node.requiresDeviceProof===true&&p.enrolledFingerprint===node.fingerprint&&p.decision.strategy==='logical-merge'&&p.decision.graphId===env.SYNC_AUTHORITY_GRAPH_ID&&joinSourceLive(store,p.decision.sourceNode),409,'join_resume_unavailable')
+ return {...p,recipient:p.recipient!}
+}
+async function beginResumeJoin(store:Store,body:JsonObject,request:Request,env:WorkerEnv,now:Now){
+ exact(body,['resumeNode'])
+ const a=joinAuthority(env);assert(env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&env.JOIN_INVITATION_APPROVAL&&typeof a?.resume==='function'&&typeof a.resumeStatus==='function',409,'join_resume_unavailable')
+ const p=resumePending(store,env,body.resumeNode)
+ assert((await a.resumeStatus(p.decision,p.recipient)).resumeAvailable===true,409,'join_resume_unavailable')
+ const jwt=request.headers.get('cf-access-jwt-assertion'),origin=request.headers.get('origin');assert(jwt&&origin,401,'owner_reauth_required')
+ const issuedAt=now(),expiresAt=issuedAt+300000,intent=resumeJoinIntent(p.decision,p.recipient,expiresAt);
+ const approval=await env.JOIN_INVITATION_APPROVAL.begin(intent,'Resume Join',{jwt,origin}) as {nonce?:unknown,options?:unknown}|null
+ assert(approval&&isToken(approval.nonce)&&approval.options,409,'join_passkey_unavailable')
+ return reply({issuedAt,expiresAt,nonce:approval.nonce,options:approval.options})
+}
+async function finishResumeJoin(store:Store,body:JsonObject,request:Request,env:WorkerEnv,now:Now){
+ exact(body,['mode','resumeNode','expiresAt','nonce','assertion'])
+ const a=joinAuthority(env);assert(env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&typeof a?.resume==='function'&&typeof a.resumeStatus==='function',409,'join_resume_unavailable')
+ assert(Number.isSafeInteger(body.expiresAt)&&Number(body.expiresAt)>now()&&Number(body.expiresAt)<=now()+302000&&isToken(body.nonce)&&body.assertion&&typeof body.assertion==='object',409,'join_passkey_required')
+ const p=resumePending(store,env,body.resumeNode),intent=resumeJoinIntent(p.decision,p.recipient,Number(body.expiresAt))
+ const jwt=request.headers.get('cf-access-jwt-assertion'),origin=request.headers.get('origin');assert(jwt&&origin,401,'owner_reauth_required')
+ let result:unknown;try{result=await a.resume(intent,p.decision,p.recipient,{jwt,origin,joinPasskey:{label:'Resume Join',nonce:body.nonce,assertion:body.assertion}})}catch{throw new Problem(409,'join_resume_unavailable')}
+ const ok=store.atomic(tx=>{const live=readJoin(tx,p.enrolledNodeId);if(!live?.recipient||JSON.stringify(live.decision)!==JSON.stringify(p.decision)||JSON.stringify(live.recipient)!==JSON.stringify(p.recipient)||live.state==='awaiting-artifact')return false;return acknowledgeJoin(tx,p.enrolledNodeId,live,result)})
+ assert(ok,409,'join_resume_unavailable')
+ return reply({status:'awaiting-recovery-proof',nodeId:p.enrolledNodeId},200)
+}
 async function beginJoinPairing(store:Store, request:Request, env:WorkerEnv, now:Now):Promise<Response>{
   assert(env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&env.JOIN_INVITATION_APPROVAL&&joinAuthority(env),409,'database_join_unavailable')
   const body=await json(request)
+  if(Object.hasOwn(body,'resumeNode'))return beginResumeJoin(store,body,request,env,now)
   exact(body,['label','sourceNode'])
   assert(displayLabel(body.label)&&identifier(body.sourceNode)&&joinSourceLive(store,body.sourceNode as string),409,'database_join_unavailable')
   const label=body.label as string
@@ -307,6 +336,7 @@ async function beginJoinPairing(store:Store, request:Request, env:WorkerEnv, now
 
 async function createPairing(store: Store, request: Request, env: WorkerEnv, now: Now, freshOwner: NonNullable<HandleOptions["freshOwner"]>): Promise<Response> {
   const body = await json(request)
+  if(body.mode==='resume')return finishResumeJoin(store,body,request,env,now)
   const invite = body.mode === 'invite'
   const origin = invite && gateMachineEnabled(env) ? gateMachineOrigin(env) : null
   if (invite) {
@@ -718,7 +748,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
       const current = now()
       const active = store.atomic(tx => activeNodes(tx))
       const syncReadyDevices = deltaSyncEnabled(env) ? active.filter(node => deltaSyncReady(node,current)).length : 0
-      const nodes = store.atomic((tx) => activeNodes(tx).map((node) => {
+      const nodeRows = store.atomic((tx) => activeNodes(tx).map((node) => {
         const safe = publicNode(node)
         if (dashboardMode(env) !== 'manage') return safe
         // Always report a status so the owner sees why Sync now is or is
@@ -729,6 +759,27 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
         const status = (job?.expiresAt as number) > current ? (job!.result ?? 'pending') : 'ready'
         return { ...safe, syncNow: { status } }
       }))
+      const joinRows=store.list<PendingDatabaseJoin>('database-join:',201).map(([,p])=>p)
+      const authority=joinAuthority(env)
+      const joinStatus=await Promise.all(joinRows.slice(0,200).map(async p=>{
+        let state:string=p.state,sourceTrustExpiresAt:number|null=null,resumeAvailable=false
+        let mapping:{source:string;recipient:string;catalogMatch:string;sourceRecords:number|null;recipientRecords:number|null;matchedRecords:number|null}|null=null
+        if(p.recipient&&typeof authority?.resumeStatus==='function'){
+          try{const s=await authority.resumeStatus(p.decision,p.recipient)
+            if(['awaiting-authority','awaiting-recovery-proof','awaiting-artifact','resume-required'].includes(s.state)&&typeof s.resumeAvailable==='boolean'&&(s.sourceTrustExpiresAt===null||Number.isSafeInteger(s.sourceTrustExpiresAt))){
+              state=s.state;sourceTrustExpiresAt=s.sourceTrustExpiresAt;resumeAvailable=s.resumeAvailable&&env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&dashboardMode(env)==='manage'
+            }
+          }catch{state='status-unavailable'}
+        }
+        if(state==='awaiting-artifact'&&p.recipient&&typeof env.LOGICAL_MAPPING_CANDIDATES?.summary==='function'){
+          try{const m=await env.LOGICAL_MAPPING_CANDIDATES.summary(p.decision.workspace,p.decision.sourceNode,p.enrolledNodeId)
+            const stages=['waiting-catalog','awaiting-owner','approved']
+            if(m&&stages.includes(m.source)&&stages.includes(m.recipient)&&['waiting','matched','different'].includes(m.catalogMatch)&&[m.sourceRecords,m.recipientRecords,m.matchedRecords].every(v=>v===null||Number.isSafeInteger(v)&&v>=0&&v<=1024))mapping={source:m.source,recipient:m.recipient,catalogMatch:m.catalogMatch,sourceRecords:m.sourceRecords,recipientRecords:m.recipientRecords,matchedRecords:m.matchedRecords}
+          }catch{/* do not infer matching data */}
+        }
+        return {source:p.decision.sourceNode,recipient:p.enrolledNodeId,state,sourceTrustExpiresAt,resumeAvailable,mapping}
+      }))
+      const nodes=nodeRows.map(node=>{const logicalJoins=joinStatus.filter(j=>j.source===node.id||j.recipient===node.id).map(j=>({peerId:j.source===node.id?j.recipient:j.source,role:j.source===node.id?'source':'recipient',state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&j.resumeAvailable,mapping:j.mapping,match:'not-verified'}));const heartbeatStatus=node.revokedAt!==null?"revoked":node.lastSeen===null?"never":current-node.lastSeen>5*60_000?"stale":"current";return {...node,heartbeatStatus,...(logicalJoins.length?{logicalJoins}:{})}})
       const pendingRevocations = pendingRevocationCount(store)
       // Publish only the actual validated machine endpoint and workspace, never
       // Access settings, registry internals or tokens. This path has passed owner auth.

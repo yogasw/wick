@@ -3,7 +3,8 @@
 // freshness is replaced by a verified passkey, never by an unbound flag.
 import {digest,token,isToken,fetchAccessKeys} from '../worker/src/auth.ts';
 import type {FetchKeys} from '../worker/src/auth.ts';
-import type {JoinIssueIntent,JoinOwnerProof} from '../worker/src/database-join.ts';
+import {validResumeJoinIntent} from "../worker/src/database-join.ts";
+import type {JoinIssueIntent,JoinResumeIntent,JoinOwnerProof} from '../worker/src/database-join.ts';
 import type {Store} from '../worker/src/types.ts';
 import {verifyLegacyGateOwner,legacyClientOptions} from './legacy-gate-passkey-policy.ts';
 import type {LegacyGateOwnerEnv} from './legacy-gate-passkey-policy.ts';
@@ -16,7 +17,8 @@ const id=/^[A-Za-z0-9_-]{1,64}$/u,graph=/^[a-f0-9]{64}$/u;
 const prefix='owner-policy:join-passkey:',challengeTTL=60_000,commitTTL=60_000,limit=24;
 type Row={intent:string,jwtDigest:string,actor:string,expiresAt:number,state:'pending'|'approved'};
 // Gate issues exactly 300s; tolerate only 2s of edge clock skew.
-function validated(i:unknown,env:JoinPasskeyEnv,now:number):i is JoinIssueIntent{
+function validated(i:unknown,env:JoinPasskeyEnv,now:number):i is JoinIssueIntent|JoinResumeIntent{
+ if(validResumeJoinIntent(i,env.WORKSPACE_ID??"",env.JOIN_GRAPH_ID??"",now))return true;
  if(!exact(i,['workspace','sourceNode','dataset','strategy','graphId','ticketHash','expiresAt']))return false;
  const v=i as JoinIssueIntent;
  return v.workspace===env.WORKSPACE_ID&&id.test(v.workspace)&&id.test(v.sourceNode)&&v.dataset==='all'&&v.strategy==='logical-merge'&&v.graphId===env.JOIN_GRAPH_ID&&graph.test(v.graphId)&&isToken(v.ticketHash)&&Number.isSafeInteger(v.expiresAt)&&v.expiresAt>now&&v.expiresAt<=now+302_000;
@@ -24,7 +26,7 @@ function validated(i:unknown,env:JoinPasskeyEnv,now:number):i is JoinIssueIntent
 const labelOK=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=80&&v.trim()===v&&!/[\u0000-\u001f\u007f]/u.test(v);
 export function createJoinPasskeyApproval(store:Store,env:JoinPasskeyEnv,{now=Date.now,fetchKeys=fetchAccessKeys}:{now?:()=>number,fetchKeys?:FetchKeys}={}){
  const enabled=()=>env.JOIN_PASSKEY_REQUIRED==='true'&&env.OWNER_POLICY_STEPUP_ENABLED==='true'&&env.OWNER_POLICY_PASSKEY_MODE==='legacy-gate'&&typeof env.LEGACY_GATE_PASSKEY_POLICY?.beginJoin==='function'&&typeof env.LEGACY_GATE_PASSKEY_POLICY?.finishJoin==='function';
- const intentDigest=(i:JoinIssueIntent,label:string)=>digest(JSON.stringify(['wick:join-invitation-passkey:v1',i.workspace,i.sourceNode,i.dataset,i.strategy,i.graphId,i.ticketHash,i.expiresAt,label]));
+ const intentDigest=(i:JoinIssueIntent|JoinResumeIntent,label:string)=>"kind" in i?digest(JSON.stringify(['wick:join-resume-passkey:v1',i.workspace,i.sourceNode,i.recipientNode,i.graphId,i.ticketHash,i.decisionSignature,i.recipientFingerprint,i.recoveryFingerprint,i.receiptDigest,i.expiresAt,label])):digest(JSON.stringify(['wick:join-invitation-passkey:v1',i.workspace,i.sourceNode,i.dataset,i.strategy,i.graphId,i.ticketHash,i.expiresAt,label]));
  async function owner(raw:unknown){return verifyLegacyGateOwner(env,raw,{now,fetchKeys,readOnly:true})}
  const key=(n:string)=>prefix+n;
  async function begin(raw:unknown,label:unknown,proof:unknown,detailed=false){
@@ -33,7 +35,7 @@ export function createJoinPasskeyApproval(store:Store,env:JoinPasskeyEnv,{now=Da
   try{
    if(!enabled())return fail(stage);
    stage="join_passkey_intent";
-   if(!labelOK(label)||!validated(raw,env,now()))return fail(stage);
+   if(!labelOK(label)||!validated(raw,env,now())||("kind" in raw&&label!=="Resume Join"))return fail(stage);
    stage="join_passkey_access";
    const a=await owner(proof),intent=await intentDigest(raw,label),nonce=token(),expiresAt=Math.min(raw.expiresAt,now()+challengeTTL);
    stage="join_passkey_state";
@@ -53,7 +55,7 @@ export function createJoinPasskeyApproval(store:Store,env:JoinPasskeyEnv,{now=Da
  async function shared(raw:unknown,proof:unknown){
   if(!enabled()||!validated(raw,env,now())||!exact(proof,['jwt','origin','joinPasskey']))return null;
   const p=proof as JoinOwnerProof,pass=p.joinPasskey;
-  if(!exact(pass,['label','nonce','assertion'])||!pass||!labelOK(pass.label)||!isToken(pass.nonce))return null;
+  if(!exact(pass,['label','nonce','assertion'])||!pass||!labelOK(pass.label)||!isToken(pass.nonce)||("kind" in raw&&pass.label!=="Resume Join"))return null;
   const a=await owner({jwt:p.jwt,origin:p.origin});
   return {a,pass,intent:await intentDigest(raw,pass.label),raw};
  }

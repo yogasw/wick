@@ -156,7 +156,7 @@ export interface WorkerEnv {
   LOGICAL_DELIVERY?: LogicalDeliveryRPC
   GATE_LOGICAL_MAPPING_SETUP_ENABLED?: string
   LOGICAL_MAPPING_SETUP?: MappingSetupRPC
-  LOGICAL_MAPPING_CANDIDATES?: {candidates(workspace:string):Promise<unknown>}
+  LOGICAL_MAPPING_CANDIDATES?: {candidates(workspace:string):Promise<unknown>;summary?(workspace:string,source:string,recipient:string):Promise<{source:string;recipient:string;catalogMatch:string;sourceRecords:number|null;recipientRecords:number|null;matchedRecords:number|null}>}
   GATE_KEY_ENVELOPE_INGRESS_ENABLED?: string
   KEY_ENVELOPE_PUBLISHER?: KeyEnvelopePublisherRPC
   KEY_ENVELOPE_RECIPIENT?: KeyEnvelopeRecipientRPC

@@ -7,4 +7,5 @@ export class BaselinePolicySigner extends WorkerEntrypoint<BaselineSignerEnv>{
 }
 
 // Only the private Join authority may bind this narrow public trust delegate.
-export class BaselineJoinTrustSigner extends WorkerEntrypoint<BaselineSignerEnv>{sign(decision:import('../worker/src/database-join.ts').DatabaseJoinDecision,proof:unknown){return signSourceJoinTrust(decision,proof,this.env);}}
+export class BaselineJoinTrustSigner extends WorkerEntrypoint<BaselineSignerEnv>{sign(decision:import('../worker/src/database-join.ts').DatabaseJoinDecision,proof:unknown){return signSourceJoinTrust(decision,proof,this.env);}
+ resume(decision:import("../worker/src/database-join.ts").DatabaseJoinDecision,recipient:import("../worker/src/database-join.ts").JoinRecipient,intent:import("../worker/src/database-join.ts").JoinResumeIntent,proof:unknown){return signSourceJoinTrust(decision,proof,this.env,{resume:{intent,recipient}});}}

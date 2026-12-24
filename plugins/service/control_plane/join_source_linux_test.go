@@ -83,6 +83,43 @@ func TestBaselineOwnerDelegationExactAndSourceRecoveryNotCopied(t *testing.T) {
 	if _, e = verifySourceJoinTrust(&signed, d, a, v, now.Add(10*time.Minute)); e == nil {
 		t.Fatal("expired delegation accepted")
 	}
+	// Renew the exact previously claimed decision, not its expired ticket.
+	after := now.Add(10 * time.Minute)
+	resumed := q
+	resumed.IssuedAt = after.UnixMilli()
+	resumed.ExpiresAt = after.Add(30 * time.Minute).UnixMilli()
+	resumed.Resume = &nodeclient.SourceJoinResume{RecipientNode: "light-node", RecipientFingerprint: base64.RawURLEncoding.EncodeToString(make([]byte, 32)), RecoveryFingerprint: strings.Repeat("c", 64)}
+	scope := nodeclient.JoinChallengeScope{TicketHash: d.TicketHash, SourceNode: d.SourceNode, RecipientNode: resumed.Resume.RecipientNode, RecoveryFingerprint: resumed.Resume.RecoveryFingerprint, ReceiptDigest: d.ReceiptDigest}
+	resumeSign := func(c nodeclient.SourceJoinTrustClaims, domain string) nodeclient.SignedSourceJoinTrust {
+		b, _ := json.Marshal(c)
+		h := sha256.Sum256(append([]byte(domain), b...))
+		sig, _ := ecdsa.SignASN1(rand.Reader, owner, h[:])
+		return nodeclient.SignedSourceJoinTrust{Claims: c, Signature: sig}
+	}
+	resume := resumeSign(resumed, sourceJoinResumeTrustDomain)
+	if p, e := verifySourceJoinTrust(&resume, d, a, v, after, scope); e != nil || !p.Equal(&join.PublicKey) {
+		t.Fatal("exact resumed grant denied", e)
+	}
+	wrongScope := scope
+	wrongScope.RecipientNode = "other"
+	if _, e := verifySourceJoinTrust(&resume, d, a, v, after, wrongScope); e == nil {
+		t.Fatal("substituted recipient accepted")
+	}
+	wrongScope = scope
+	wrongScope.RecoveryFingerprint = strings.Repeat("d", 64)
+	if _, e := verifySourceJoinTrust(&resume, d, a, v, after, wrongScope); e == nil {
+		t.Fatal("substituted recovery key accepted")
+	}
+	if _, e := verifySourceJoinTrust(&resume, d, a, v, after); e == nil {
+		t.Fatal("resume without scope accepted")
+	}
+	badResume := resumeSign(resumed, sourceJoinTrustDomain)
+	if _, e := verifySourceJoinTrust(&badResume, d, a, v, after, scope); e == nil {
+		t.Fatal("wrong signature domain accepted")
+	}
+	if _, e := verifySourceJoinTrust(&resume, d, a, v, after.Add(31*time.Minute), scope); e == nil {
+		t.Fatal("expired resume accepted")
+	}
 	// The existing recovery key stays at its original protected path.
 	if e = installSourceJoinTrust(a, v, q); e != nil {
 		t.Fatal(e)
@@ -118,6 +155,9 @@ func TestBaselineOwnerDelegationExactAndSourceRecoveryNotCopied(t *testing.T) {
 func TestWorkerdSourceTrustInterop(t *testing.T) {
 	path := os.Getenv("WICK_SOURCE_TRUST_VECTOR")
 	if path == "" {
+		path = os.Getenv("WICK_RESUME_SOURCE_VECTOR")
+	}
+	if path == "" {
 		t.Skip("no synthetic Workerd vector")
 	}
 	raw, e := os.ReadFile(path)
@@ -142,7 +182,11 @@ func TestWorkerdSourceTrustInterop(t *testing.T) {
 	c := vector.Delegation.Claims
 	a := baselineRootAnchor{Workspace: c.Decision.Workspace, NodeID: c.Decision.SourceNode, GraphID: c.Decision.GraphID, MachineOrigin: c.Origin}
 	v := verifiedBaselineProvisioning{owner: owner, trust: baselineProductionTrust{RecoveryFingerprint: c.SourceRecoveryFingerprint}, policy: nodeBaselinePolicy{RecoveryFingerprint: c.SourceRecoveryFingerprint}}
-	if _, e = verifySourceJoinTrust(&vector.Delegation, c.Decision, a, v, time.UnixMilli(c.IssuedAt+1)); e != nil {
+	var scope []nodeclient.JoinChallengeScope
+	if c.Resume != nil {
+		scope = append(scope, nodeclient.JoinChallengeScope{TicketHash: c.Decision.TicketHash, SourceNode: c.Decision.SourceNode, RecipientNode: c.Resume.RecipientNode, RecoveryFingerprint: c.Resume.RecoveryFingerprint, ReceiptDigest: c.Decision.ReceiptDigest})
+	}
+	if _, e = verifySourceJoinTrust(&vector.Delegation, c.Decision, a, v, time.UnixMilli(c.IssuedAt+1), scope...); e != nil {
 		t.Fatal("Workerd source trust signature not verified by Go", e)
 	}
 }

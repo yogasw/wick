@@ -684,6 +684,21 @@ test('one-token database join durably binds verified recovery key and queues onl
   f.env.DATABASE_JOIN_AUTHORITY.issue=issueBefore;
   delete f.options.freshOwner;delete f.env.GATE_JOIN_PASSKEY_REQUIRED;
   f.env.GATE_JOIN_BOOTSTRAP_PINS=JSON.stringify({...pinBundle,joinPublicDER:pubs[0]});assert.equal((await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})).status,409);
+  // Existing enrolled peer can Resume with one exact owner passkey, never another ticket.
+  f.env.GATE_JOIN_PASSKEY_REQUIRED='true';
+  f.env.DATABASE_JOIN_AUTHORITY.resumeStatus=async(d,r)=>{assert.equal(d.ticketHash,p.decision.ticketHash);assert.equal(r.nodeId,recipient.node.id);return {state:'resume-required',sourceTrustExpiresAt:d.expiresAt+300000,resumeAvailable:true}};
+  let resumeIntent:any;
+  f.env.JOIN_INVITATION_APPROVAL={async begin(i,label){resumeIntent=i;assert.equal(label,'Resume Join');return {nonce,options:{challenge:'C'.repeat(43)}}}};
+  f.env.DATABASE_JOIN_AUTHORITY.resume=async(i,d,r,proof)=>{assert.deepEqual(i,resumeIntent);assert.equal(d.signature,p.decision.signature);assert.deepEqual(r,p.recipient);assert.equal(proof.joinPasskey?.label,'Resume Join');return {status:'challenged',ticketHash:d.ticketHash,nodeId:r.nodeId,recoveryFingerprint:r.recoveryFingerprint,receiptDigest:d.receiptDigest}};
+  const rows=await (await f.owner('/v1/nodes')).json();
+  const joined=rows.nodes.find(n=>n.id===recipient.node.id),src=rows.nodes.find(n=>n.id===source.node.id);
+  assert.equal(joined.logicalJoins[0].state,'resume-required');assert.equal(joined.logicalJoins[0].resumeAvailable,true);assert.equal(src.logicalJoins[0].resumeAvailable,false);assert.equal(joined.logicalJoins[0].match,'not-verified');
+  assert.equal(JSON.stringify(rows).includes(publicRecovery),false);assert.equal(JSON.stringify(rows).includes(p.decision.ticketHash),false);
+  const resumeChallenge=await f.owner('/v1/pairings/challenge',{resumeNode:recipient.node.id},{'cf-access-jwt-assertion':'fixture-verified-owner'});
+  assert.equal(resumeChallenge.status,200);const rc=await resumeChallenge.json();assert.equal(rc.nonce,nonce);assert.equal(rc.ticket,undefined);
+  const resumed=await f.owner('/v1/pairings',{mode:'resume',resumeNode:recipient.node.id,expiresAt:rc.expiresAt,nonce:rc.nonce,assertion:{fixture:true}},{'cf-access-jwt-assertion':'fixture-verified-owner'});
+  assert.equal(resumed.status,200);assert.deepEqual(await resumed.json(),{status:'awaiting-recovery-proof',nodeId:recipient.node.id});
+  assert.equal(readJoin(f.storeRef(),recipient.node.id)?.decision.signature,p.decision.signature);
   await f.owner('/v1/nodes/'+source.node.id+'/revoke',{})
   assert.equal((await beat(recipient.node,recipient.token,keys,5,body)).status,409)
 })

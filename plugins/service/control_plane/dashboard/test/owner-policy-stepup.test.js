@@ -48,3 +48,14 @@ test('Join validates server lifetime when local wall clock is hours ahead or beh
   await assert.rejects(authorizeJoinPasskey('Fresh Wick','kilo',{hostname,request:async()=>Response.json({ticket,nonce,issuedAt,expiresAt:expiresAt+1,options}),getCredential:async()=>{throw Error('must not prompt')}}),/invalid_challenge/);
  }
 });
+
+test('Resume uses one real prompt and never creates a fresh pairing ticket',async()=>{
+ const {resumeOwnerJoin}=await import('../src/owner-policy-stepup.js');
+ const issuedAt=Date.now()-3_600_000,nonce=Buffer.alloc(32,4).toString('base64url'),expiresAt=issuedAt+300000;
+ let calls=[],prompts=0;
+ const request=async(path,init)=>{calls.push([path,JSON.parse(init.body)]);return Response.json(path.endsWith('challenge')?{issuedAt,expiresAt,nonce,options}:{status:'awaiting-recovery-proof',nodeId:'light'})};
+ const result=await resumeOwnerJoin('light',{hostname,request,getCredential:async()=>{prompts++;return {type:'public-key',rawId:Buffer.from('credential'),response:{clientDataJSON:Buffer.from('data'),authenticatorData:Buffer.from('auth'),signature:Buffer.from('sig'),userHandle:null}}}});
+ assert.deepEqual(result,{status:'awaiting-recovery-proof',nodeId:'light'});assert.equal(prompts,1);
+ assert.deepEqual(calls[0],['/v1/pairings/challenge',{resumeNode:'light'}]);assert.equal(calls[1][1].mode,'resume');assert.equal(calls[1][1].resumeNode,'light');assert.equal(calls[1][1].ticket,undefined);
+ calls=[];await assert.rejects(resumeOwnerJoin('light',{hostname,request,getCredential:async()=>null}),/owner_stepup_cancelled/);assert.equal(calls.length,1);
+});

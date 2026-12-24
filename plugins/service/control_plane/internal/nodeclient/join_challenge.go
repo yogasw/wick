@@ -57,6 +57,11 @@ type JoinBootstrapPins struct {
 	ReceiptPublicDER string `json:"receiptPublicDER"`
 	RemotePublicDER  string `json:"remotePublicDER"`
 }
+type SourceJoinResume struct {
+	RecipientNode        string `json:"recipientNode"`
+	RecipientFingerprint string `json:"recipientFingerprint"`
+	RecoveryFingerprint  string `json:"recoveryFingerprint"`
+}
 type SourceJoinTrustClaims struct {
 	Decision                  JoinDecision      `json:"decision"`
 	Pins                      JoinBootstrapPins `json:"pins"`
@@ -64,6 +69,7 @@ type SourceJoinTrustClaims struct {
 	Origin                    string            `json:"origin"`
 	IssuedAt                  int64             `json:"issuedAt"`
 	ExpiresAt                 int64             `json:"expiresAt"`
+	Resume                    *SourceJoinResume `json:"resume,omitempty"`
 }
 type SignedSourceJoinTrust struct {
 	Claims    SourceJoinTrustClaims `json:"claims"`

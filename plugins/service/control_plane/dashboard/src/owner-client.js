@@ -41,8 +41,15 @@ function nodeRecord(raw) {
   }
   const status = raw.syncNow?.status;
   const syncNow = revokedAt === null && syncStatuses.has(status) ? { status } : null;
+  const heartbeatStatus=['revoked','never','stale','current'].includes(raw.heartbeatStatus)?raw.heartbeatStatus:null;
+  const logicalJoins=Array.isArray(raw.logicalJoins)?raw.logicalJoins.slice(0,200).flatMap(j=>{
+    if(!j||!isIdentifier(j.peerId)||!['source','recipient'].includes(j.role)||!['awaiting-recovery-key','awaiting-authority','awaiting-recovery-proof','awaiting-artifact','expired','resume-required','status-unavailable'].includes(j.state)||!nullableTime(j.sourceTrustExpiresAt)||typeof j.resumeAvailable!=='boolean'||j.match!=='not-verified')return [];
+    const m=j.mapping,stages=['waiting-catalog','awaiting-owner','approved'];
+    const mapping=m&&stages.includes(m.source)&&stages.includes(m.recipient)&&['waiting','matched','different'].includes(m.catalogMatch)&&[m.sourceRecords,m.recipientRecords,m.matchedRecords].every(v=>v===null||Number.isSafeInteger(v)&&v>=0&&v<=1024)?{source:m.source,recipient:m.recipient,catalogMatch:m.catalogMatch,sourceRecords:m.sourceRecords,recipientRecords:m.recipientRecords,matchedRecords:m.matchedRecords}:null;
+    return [{peerId:j.peerId,role:j.role,state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.role==='recipient'&&j.resumeAvailable,mapping,match:'not-verified'}]
+  }):[];
   return { id, label, platform, fingerprint: fp, createdAt, lastSeen, revokedAt, version,
-    ...(syncNow ? { syncNow } : {}) };
+    ...(syncNow ? { syncNow } : {}),...(heartbeatStatus?{heartbeatStatus}:{}),...(logicalJoins.length?{logicalJoins}:{}) };
 }
 
 function eventRecord(raw) {

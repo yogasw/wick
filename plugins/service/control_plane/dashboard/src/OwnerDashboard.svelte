@@ -7,7 +7,7 @@
     loadOwnerOverview, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, syncRequestable,
     createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, pairingLabel, LOGOUT_PATH,
   } from './owner-client.js';
-  import { authorizeJoinPasskey } from './owner-policy-stepup.js';
+  import { authorizeJoinPasskey, resumeOwnerJoin } from './owner-policy-stepup.js';
   import { routeFromHash } from './owner-navigation.js';
   import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.js';
   import { storageSources, storageSetupBrief } from './storage-setup.js';
@@ -25,6 +25,7 @@
   let confirmId = $state('');
   let revokePending = $state(false);
   let syncPending = $state(false);
+  let resumePending = $state(null),resumeNotice = $state(null),quietRefreshing = false;
   let actionResult = $state(null);
   let dialog = $state();
   let cancelButton = $state();
@@ -293,16 +294,14 @@
     }
   }
 
-  async function reload() {
+  async function reload(quiet=false) {
+    quiet=quiet===true;
+    if(quiet&&(quietRefreshing||state!=="ready"||resumePending||syncPending||revokePending||pairPending))return;
+    if(quiet)quietRefreshing=true;
     controller?.abort();
     const active = new AbortController();
     controller = active;
-    state = 'loading';
-    pairingSetup = null;
-    infrastructure = null;
-    nodes = [];
-    events = [];
-    updatedAt = null;
+    if(!quiet){state = 'loading';pairingSetup = null;infrastructure = null;nodes = [];events = [];updatedAt = null;}
     try {
       const result = await loadOwnerOverview({ signal: active.signal });
       if (active !== controller) return;
@@ -315,10 +314,28 @@
       updatedAt = Date.now();
       state = 'ready';
     } catch (error) {
-      if (active === controller) state = Object.hasOwn(messages, error?.code) ? error.code : 'unavailable';
-    }
+      if (active === controller&&!quiet) state = Object.hasOwn(messages, error?.code) ? error.code : 'unavailable';
+    }finally{if(quiet)quietRefreshing=false;}
   }
 
+  const joinStatusText={
+    'awaiting-recovery-key':'Waiting for recipient recovery key',
+    'awaiting-authority':'Waiting for Join authority',
+    'awaiting-recovery-proof':'Verifying recovery possession',
+    'awaiting-artifact':'Recovery verified',
+    'resume-required':'Recovery authorization expired',
+    expired:'Recovery authorization expired',
+    'status-unavailable':'Join status unavailable'
+  };
+  const mappingStatusText={'waiting-catalog':'Preparing catalog','awaiting-owner':'Waiting for owner approval',approved:'Approved'};
+  async function submitResume(node){
+    if(!canWrite||resumePending||syncPending||revokePending||node.revokedAt!==null||!node.logicalJoins?.some(j=>j.resumeAvailable))return;
+    resumePending=node.id;resumeNotice=null;
+    const active=new AbortController();mutationController=active;
+    try{await resumeOwnerJoin(node.id,{signal:active.signal});resumeNotice={nodeId:node.id,text:'Resume approved. Both devices will retry recovery proof automatically.'};}
+    catch(e){resumeNotice={nodeId:node.id,text:e?.message==='owner_stepup_cancelled'||e?.name==='NotAllowedError'?'Passkey cancelled. Existing pairing is unchanged.':'Resume unavailable. Check both devices and refresh before retrying.'};}
+    finally{resumePending=null;mutationController=undefined;await reload(true);}
+  }
   const syncStatusText = {
     unavailable: 'Sync is unavailable in this deployment. Complete the R2 and native sync setup first.',
     not_ready: 'Waiting for the device to report sync readiness in a verified heartbeat.',
@@ -489,7 +506,7 @@
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
     // Every 30 seconds is enough for relative times and the stale notice.
-    const timer = setInterval(() => { now = Date.now(); }, 30_000);
+    const timer = setInterval(() => { now = Date.now(); if(route==='devices')void reload(true); }, 15_000);
     return () => {
       clearInterval(timer);
       window.removeEventListener('hashchange', changeRoute);
@@ -742,10 +759,10 @@
       {#if state === 'ready' && nodes.length}
         <div class="cards">
           {#each nodes as node (node.id)}
-            {@const health = nodeHealth(node, now)}
+            {@const health = node.heartbeatStatus ?? nodeHealth(node, now)}
             <article class="card">
               <h3>{node.label}</h3>
-              <p><span class="pill" class:warning={health === 'revoked' || health === 'quiet'} class:muted={health === 'never'}>{health === 'revoked' ? 'Access revoked' : health === 'never' ? 'No heartbeat yet' : health === 'quiet' ? 'No heartbeat for over 1 day' : 'Heartbeat recorded'}</span></p>
+              <p><span class="pill" class:warning={['revoked','quiet','stale'].includes(health)} class:muted={health === 'never'}>{health === 'revoked' ? 'Access revoked' : health === 'never' ? 'No heartbeat yet' : health === 'quiet' || health === 'stale' ? 'Heartbeat stale' : 'Heartbeat recorded'}</span></p>
               <dl class="facts">
                 <div><dt>Platform</dt><dd>{node.platform}</dd></div>
                 <div><dt>Version</dt><dd>{node.version ?? '—'}</dd></div>
@@ -756,7 +773,25 @@
               <details class="node-identifiers"><summary>Node identifiers</summary>
                 <dl><dt>ID</dt><dd><code>{node.id}</code></dd><dt>Registered fingerprint</dt><dd><code>{node.fingerprint}</code></dd></dl>
               </details>
-              {#if canWrite && node.revokedAt === null && node.syncNow}
+              {#if node.logicalJoins?.length}
+                {#each node.logicalJoins as join (join.peerId)}
+                  <div class="callout">
+                    <strong>Join: {nodes.find(n=>n.id===join.peerId)?.label ?? 'Peer device'}</strong>
+                    <p><span class="pill" class:warning={['resume-required','expired','status-unavailable'].includes(join.state)}>{joinStatusText[join.state] ?? 'Status unavailable'}</span></p>
+                    {#if join.mapping}
+                      <p>Mapping: {mappingStatusText[join.role==='source'?join.mapping.source:join.mapping.recipient]}</p>
+                      {#if join.mapping.matchedRecords!==null}<p>Initial catalog: {join.mapping.matchedRecords} common · {join.mapping.sourceRecords} source / {join.mapping.recipientRecords} recipient records</p>{/if}
+                    {:else}<p>Mapping: waiting for verified recovery</p>{/if}
+                    <p><strong>Data match:</strong> Not verified</p>
+                    {#if join.resumeAvailable && canWrite}
+                      <button type="button" class="primary" disabled={resumePending!==null||syncPending||revokePending} onclick={()=>void submitResume(node)}>{resumePending===node.id?'Waiting for passkey…':'Resume Join'}</button>
+                      <small>Keep the existing pairing and recovery keys.</small>
+                    {/if}
+                    {#if join.state==='awaiting-artifact'}<a class="gate-button" href="#devices/pair">Review mapping</a>{/if}
+                  </div>
+                {/each}
+                {#if resumeNotice?.nodeId===node.id}<p role="status">{resumeNotice.text}</p>{/if}
+              {:else if canWrite && node.revokedAt === null && node.syncNow}
                 <p>{syncStatusText[node.syncNow.status]}</p>
                 {#if node.syncNow.status === 'unavailable'}
                   <a class="gate-button" href="#storage" onclick={() => storageHelpOpen = true}>R2 setup guide</a>
@@ -767,7 +802,7 @@
                 {/if}
               {/if}
               {#if canWrite && node.revokedAt === null}
-                <button class="revoke-button" disabled={revokePending || syncPending} onclick={() => openRevoke(node)}>Revoke access <span class="sr-only">{node.label}</span></button>
+                <button class="revoke-button" disabled={revokePending || syncPending || resumePending!==null} onclick={() => openRevoke(node)}>Revoke access <span class="sr-only">{node.label}</span></button>
               {/if}
             </article>
           {/each}
