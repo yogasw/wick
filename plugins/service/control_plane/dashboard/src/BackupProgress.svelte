@@ -1,20 +1,22 @@
-<script>
+<script lang="ts">
   import {onMount} from 'svelte';
-  import {readOwnerBackupProgress} from './owner-client.js';
-  import {formatVerifiedRate,formatRemaining} from './backup-rate.js';
-  let {nodes=[]}=$props();
+  import type { OwnerNode } from './owner-client.ts';
+  import type { BackupProgress } from '../../sync/backup-progress.ts';
+  import {readOwnerBackupProgress} from './owner-client.ts';
+  import {formatVerifiedRate,formatRemaining} from './backup-rate.ts';
+  let {nodes=[]}: {nodes?:OwnerNode[]}=$props();
   let status=$state('loading');
-  let rows=$state([]);
-  let checkedAt=$state(null);
+  let rows=$state<BackupProgress[]>([]);
+  let checkedAt=$state<number|null>(null);
   let estimates=$state({});
   let samples=new Map();
-  let controller;
+  let controller:AbortController|null|undefined;
   let disposed=false;
-  let timer;
-  const mib=n=>new Intl.NumberFormat('en',{maximumFractionDigits:1}).format(n/1048576)+' MiB';
-  const clock=n=>n===null?'Not reported':new Date(n).toLocaleString();
-  const id=r=>r.nodeId+':'+r.generation;
-  function label(r,t){
+  let timer:ReturnType<typeof setInterval>;
+  const mib=(n:number)=>new Intl.NumberFormat('en',{maximumFractionDigits:1}).format(n/1048576)+' MiB';
+  const clock=(n:number|null)=>n===null?'Not reported':new Date(n).toLocaleString();
+  const id=(r:BackupProgress)=>r.nodeId+':'+r.generation;
+  function label(r:BackupProgress,t:number){
     if(r.receiptCommitted)return 'Backup acknowledged';
     if(r.verifiedChunks===r.totalChunks)return 'Finalizing signed receipt';
     if(t-r.updatedAt>180000&&r.updatedAt!==null)return 'No recent progress';

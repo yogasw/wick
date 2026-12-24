@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { routeFromHash } from '../src/owner-navigation.js';
+import { routeFromHash } from '../src/owner-navigation.ts';
 
 test('route only accepts bounded workspace fragments', () => {
   assert.equal(routeFromHash(''), 'overview');

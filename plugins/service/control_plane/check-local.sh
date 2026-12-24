@@ -43,7 +43,7 @@ else
   echo "skip typecheck: run 'bun install' in plugins/service/control_plane first" >&2
 fi
 node --test plugins/service/control_plane/worker/test/*.test.ts plugins/service/control_plane/{kms,sync}/*.test.ts
-node --test plugins/service/control_plane/dashboard/test/*.test.js
+node --test plugins/service/control_plane/dashboard/test/*.test.ts
 bash plugins/service/control_plane/tools/complete-local-baseline-test.sh
 
 if (( workerd )); then

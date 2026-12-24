@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createOwnerPairing } from '../src/owner-client.js';
+import { createOwnerPairing } from '../src/owner-client.ts';
 
 const fp = 'f'.repeat(43);
 const ticket = 't'.repeat(43);
@@ -62,7 +62,7 @@ test('a readonly Worker refusal is reported as read_only, other 403s as access_r
 });
 
 test('Gate-first invitation sends label only and validates the actual token scope', async () => {
-  const {createOwnerInvitation} = await import('../src/owner-client.js');
+  const {createOwnerInvitation} = await import('../src/owner-client.ts');
   const setup = {deviceOrigin:'https://devices.example.test',workspaceId:'exact-Workspace'};
   const expiresAt = now()+300_000;
   const pack = (workspace) => 'wickpair1.' + Buffer.from(JSON.stringify({origin:setup.deviceOrigin,workspace,ticket,expiresAt})).toString('base64url');
@@ -76,7 +76,7 @@ test('Gate-first invitation sends label only and validates the actual token scop
 });
 
 test('pairing status is matched by invitation id and verified heartbeat, not a label', async () => {
-  const {readOwnerPairingStatus} = await import('../src/owner-client.js');
+  const {readOwnerPairingStatus} = await import('../src/owner-client.ts');
   const node={id:'new-node',label:'Same label',platform:'linux',fingerprint:fp,createdAt:now(),lastSeen:null,revokedAt:null,version:null};
   const expiresAt=now()+300_000;
   const read = (data)=>readOwnerPairingStatus('pair-id',{request:async(path,init)=>{
@@ -91,7 +91,7 @@ test('pairing status is matched by invitation id and verified heartbeat, not a l
 });
 
 test('fresh Join and existing Merge both require a live eligible source and never fall back', async () => {
-  const {pairingIntent}=await import('../src/owner-view.js');
+  const {pairingIntent}=await import('../src/owner-view.ts');
   const source={id:'source-kilo',revokedAt:null,lastSeen:now()};
   const infra={logicalJoinToken:true};
   for(const mode of ['join','merge']){
@@ -107,7 +107,7 @@ test('fresh Join and existing Merge both require a live eligible source and neve
 });
 
 test('logical join uses one exact source-bound wickpair2 invitation',async()=>{
-  const {createOwnerInvitation}=await import('../src/owner-client.js');
+  const {createOwnerInvitation}=await import('../src/owner-client.ts');
   const setup={deviceOrigin:'https://devices.example.test',workspaceId:'exact-workspace'},sourceNode='source-kilo',expiresAt=now()+300_000;
   const pins={joinPublicDER:'a',ownerPublicDER:'b',receiptPublicDER:'c',remotePublicDER:'d'};
   const decision={workspace:setup.workspaceId,sourceNode,strategy:'logical-merge',dataset:'all',expiresAt};
@@ -118,7 +118,7 @@ test('logical join uses one exact source-bound wickpair2 invitation',async()=>{
 });
 
 test('source-bound invitations distinguish stale Access from private authority refusal',async()=>{
- const {createOwnerInvitation}=await import('../src/owner-client.js');
+ const {createOwnerInvitation}=await import('../src/owner-client.ts');
  const setup={deviceOrigin:'https://devices.example.test',workspaceId:'exact-workspace'};
  const data={label:'Fresh Wick',setup,sourceNode:'source-kilo'};
  for(const [status,error] of [[409,'owner_reauth_required'],[409,'database_join_unavailable'],[503,'database_join_unavailable'],[503,'registry_unavailable']]){
@@ -127,7 +127,7 @@ test('source-bound invitations distinguish stale Access from private authority r
 });
 
 test('Join invitation validates server time and exact passkey expiry independent of browser wall clock',async()=>{
- const {createOwnerInvitation}=await import('../src/owner-client.js');
+ const {createOwnerInvitation}=await import('../src/owner-client.ts');
  const setup={deviceOrigin:'https://devices.example.test',workspaceId:'exact-workspace'},sourceNode='source-kilo';
  const pins={joinPublicDER:'a',ownerPublicDER:'b',receiptPublicDER:'c',remotePublicDER:'d'};
  for(const off of [-3_600_000,3_600_000]){

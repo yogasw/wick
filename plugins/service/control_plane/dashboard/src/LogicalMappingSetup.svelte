@@ -1,11 +1,12 @@
-<script>
+<script lang="ts">
  import {onMount} from 'svelte';
- import {mappingRecordSummary} from './owner-view.js';
- import {approveOwnerPolicy} from './owner-policy-stepup.js';
- let {nodes=[],workspaceId}=$props();
+ import type { OwnerNode } from './owner-client.ts';
+ import {mappingRecordSummary} from './owner-view.ts';
+ import {approveOwnerPolicy} from './owner-policy-stepup.ts';
+ let {nodes=[],workspaceId}: {nodes?:OwnerNode[];workspaceId:string}=$props();
  let candidates=$state([]),loading=$state(false),busy=$state(false),notice=$state(''),review=$state(null),checked=$state(false);
- let controller,timer;
- const label=id=>nodes.find(n=>n.id===id)?.label??id;
+ let controller:AbortController|null=null,timer:ReturnType<typeof setInterval>;
+ const label=(id:string)=>nodes.find(n=>n.id===id)?.label??id;
  async function refresh(quiet=false){
   if(loading||busy)return;loading=true;
   try{const r=await fetch('/v1/owner/policy/mappings',{credentials:'same-origin',redirect:'error',cache:'no-store'});if(!r.ok)throw Error('unavailable');const x=await r.json();

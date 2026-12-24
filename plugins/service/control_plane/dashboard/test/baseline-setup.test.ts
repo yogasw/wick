@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {prepareInitialBaselineProposal} from '../src/baseline-setup.js';
+import {prepareInitialBaselineProposal} from '../src/baseline-setup.ts';
 const id='node',workspace='lab',origin='https://device.example.test',graph='a'.repeat(64),recover='b'.repeat(64),receipt='A'.repeat(43),finger='B'.repeat(43)
 const trust={format:'wick-control-plane-baseline-trust-v1',workspace,node_id:id,owner_fingerprint:finger,graph_id:graph,receipt_fingerprint:receipt,receipt_public_path:'/state/receipt.der',recovery_fingerprint:recover,recovery_private_path:'/offline/recovery.key',issued_at:100,expires_at:1000,request_interval_millis:4000}
 const policy={format:'wick-control-plane-local-baseline-policy-v1',workspace,node_id:id,revision:'fixture',issued_at:100,expires_at:1000,allow_backup:true,allow_restore:false,capture:{Source:'/db/wick.sqlite',Scratch:'/scratch/baseline',SpoolPath:'/spool/first',Scope:{Workspace:workspace,Sender:id,Receiver:id,SnapshotID:'first',Dataset:'all',KeyID:'key',PlainBytes:0},Generation:1,KeyEpoch:1,GraphID:graph,PolicyEpoch:1,ExpectedSchema:'c'.repeat(64),MaxPlainBytes:8<<20,SpoolQuotaBytes:10<<20,ScratchQuotaBytes:16<<20},wrapped_key_ref:'key',recovery_fingerprint:recover,receipt_fingerprint:receipt,transport_endpoint:origin+'/v1/chunks',restore_cipher_dir:'',recovery_target:'',graph_id:graph,remote_policy_epoch:1,envelope_sha256:'d'.repeat(64),source_device:1,source_inode:2};

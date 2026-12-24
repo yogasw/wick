@@ -1,10 +1,11 @@
+import type { OwnerNode, OwnerInfrastructure } from './owner-client.ts';
 // Pure helpers for the owner dashboard view. Kept outside the component so
 // node --test can cover them without a browser.
 
 export const STALE_AFTER_MS = 5 * 60_000;
 export const QUIET_AFTER_MS = 24 * 60 * 60_000;
 
-const units = [
+const units: ReadonlyArray<readonly [number,string]> = [
   [365 * 24 * 3_600_000, 'year'],
   [30 * 24 * 3_600_000, 'month'],
   [24 * 3_600_000, 'day'],
@@ -12,7 +13,7 @@ const units = [
   [60_000, 'minute'],
 ];
 
-export function relativeTime(time, now) {
+export function relativeTime(time: number|null|undefined, now: number) {
   if (time === null || time === undefined) return '';
   const diff = now - time;
   const span = Math.abs(diff);
@@ -29,13 +30,13 @@ export function relativeTime(time, now) {
 
 // Heartbeat health for one node: revoked, never seen, quiet (no heartbeat
 // for a day) or recent. Purely informational; the registry decides access.
-export function nodeHealth(node, now) {
+export function nodeHealth(node: Pick<OwnerNode,"revokedAt"|"lastSeen">, now: number) {
   if (node.revokedAt !== null) return 'revoked';
   if (node.lastSeen === null) return 'never';
   return now - node.lastSeen > QUIET_AFTER_MS ? 'quiet' : 'recent';
 }
 
-export function summarizeNodes(nodes, now) {
+export function summarizeNodes(nodes: readonly Pick<OwnerNode,"revokedAt"|"lastSeen">[], now: number) {
   const out = { total: nodes.length, active: 0, revoked: 0, never: 0, quiet: 0 };
   for (const node of nodes) {
     const health = nodeHealth(node, now);
@@ -53,7 +54,7 @@ export function summarizeNodes(nodes, now) {
 // A fresh device joins through the same reviewed logical invitation as an
 // existing-device merge. Never fall back to an independent token if a source
 // is missing, revoked, or the authority cannot issue logical invitations.
-export function pairingIntent(mode, source, infrastructure, nodes) {
+export function pairingIntent(mode: unknown, source: unknown, infrastructure: Pick<OwnerInfrastructure,"logicalJoinToken">|null|undefined, nodes: readonly Pick<OwnerNode,"id"|"revokedAt"|"lastSeen">[]) {
   if (mode === 'new') return {available:true, usesSource:false, sourceNode:null};
   const usesSource = mode === 'join' || mode === 'merge';
   const eligible = usesSource && infrastructure?.logicalJoinToken === true &&
@@ -64,8 +65,8 @@ export function pairingIntent(mode, source, infrastructure, nodes) {
 
 // A prepared scope is not an applied receipt. Summarize only the exact
 // proposed record keys; never use these counts as a data-match assertion.
-export function mappingRecordSummary(recordKeys) {
-  const counts = new Map();
+export function mappingRecordSummary(recordKeys: unknown) {
+  const counts = new Map<string, Set<string>>();
   if (!Array.isArray(recordKeys)) return [];
   for (const key of recordKeys) {
     if (!key || typeof key.dataset !== 'string' || typeof key.id !== 'string') continue;

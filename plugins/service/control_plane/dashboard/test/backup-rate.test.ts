@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {formatVerifiedRate,formatRemaining} from '../src/backup-rate.js';
+import {formatVerifiedRate,formatRemaining} from '../src/backup-rate.ts';
 test('decimal Mbps and Kbps show measured verified throughput',()=>{
   assert.equal(formatVerifiedRate(32_000),'256.0 Kbps');
   assert.equal(formatVerifiedRate(1_250_000),'10.00 Mbps');

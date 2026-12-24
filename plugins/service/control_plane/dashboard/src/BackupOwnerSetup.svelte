@@ -1,21 +1,22 @@
-<script>
+<script lang="ts">
  import {onDestroy} from 'svelte';
- import {approveOwnerPolicy} from './owner-policy-stepup.js';
- import {prepareInitialBaselineProposal} from './baseline-setup.js';
- let {nodes=[],workspaceId,deviceOrigin,available=false}=$props();
+ import type { OwnerNode } from './owner-client.ts';
+ import {approveOwnerPolicy} from './owner-policy-stepup.ts';
+ import {prepareInitialBaselineProposal} from './baseline-setup.ts';
+ let {nodes=[],workspaceId,deviceOrigin,available=false}: {nodes?:OwnerNode[];workspaceId:string;deviceOrigin:string;available?:boolean}=$props();
  let active=$derived(nodes.filter(n=>n.revokedAt===null||n.revokedAt===undefined));
  let selected=$state(''), proposals=$state([]), loading=$state(false), busy=$state(false), notice=$state(''), reviewed=$state(false);
  let current=$derived(proposals.find(p=>p.proposal?.policy?.node_id===selected));
  let prepared=$derived.by(()=>{try{return current?prepareInitialBaselineProposal(JSON.stringify(current.proposal),{workspaceId,nodeId:selected,deviceOrigin}):null}catch{return null}});
  let status=$derived(current?.status);
- let controller, timer, loadSeq=0, lastResume=0, autoResumePaused=false;
+ let controller: AbortController|undefined, timer: ReturnType<typeof setInterval>|undefined, loadSeq=0, lastResume=0, autoResumePaused=false;
  let proposalKey=$derived(JSON.stringify(prepared?.baseline??null));
  $effect(()=>{proposalKey;reviewed=false;});
 
  $effect(()=>{if(!selected&&active.length===1)selected=active[0].id;});
  $effect(()=>{if(available&&workspaceId&&deviceOrigin){void refresh(true);timer=setInterval(()=>{if(!busy&&!loading)void refresh(false)},3000);return()=>clearInterval(timer);}});
  onDestroy(()=>{controller?.abort();clearInterval(timer);loadSeq++});
- async function refresh(show){
+ async function refresh(show:boolean){
   const run=++loadSeq;
   if(show)loading=true;
   try{

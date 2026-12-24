@@ -1,27 +1,28 @@
-<script>
+<script lang="ts">
   import { onMount, tick } from 'svelte';
+  import type { OwnerNode, OwnerEvent, OwnerInfrastructure, PairingSetup, StorageUsage, StorageResult } from './owner-client.ts';
   import BackupOwnerSetup from './BackupOwnerSetup.svelte';
   import BackupProgress from './BackupProgress.svelte';
   import LogicalMappingSetup from './LogicalMappingSetup.svelte';
   import {
     loadOwnerOverview, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, requestOwnerMatchRecheck, syncRequestable,
     createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, pairingLabel, LOGOUT_PATH,
-  } from './owner-client.js';
-  import { authorizeJoinPasskey, resumeOwnerJoin, approveJoinR2Restore } from './owner-policy-stepup.js';
-  import { routeFromHash } from './owner-navigation.js';
-  import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.js';
-  import { storageSources, storageSetupBrief } from './storage-setup.js';
-  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent } from './owner-view.js';
+  } from './owner-client.ts';
+  import { authorizeJoinPasskey, resumeOwnerJoin, approveJoinR2Restore } from './owner-policy-stepup.ts';
+  import { routeFromHash } from './owner-navigation.ts';
+  import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.ts';
+  import { storageSources, storageSetupBrief } from './storage-setup.ts';
+  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent } from './owner-view.ts';
 
-  let pairingSetup = $state(null);
-  let infrastructure = $state(null);
-  let storageUsage = $state(null);
-  let temporaryStorage = $state(null);
+  let pairingSetup = $state<PairingSetup|null>(null);
+  let infrastructure = $state<OwnerInfrastructure|null>(null);
+  let storageUsage = $state<StorageUsage|null>(null);
+  let temporaryStorage = $state<StorageResult["temporary"]|null>(null);
   let temporaryConnected = $derived(temporaryStorage?.status === 'configured');
   let storageState = $state('unconfigured');
-  let storageController;
+  let storageController: AbortController|undefined;
   let enrollmentAvailable = $derived(Boolean(pairingSetup));
-  let revokeTarget = $state(null);
+  let revokeTarget = $state<OwnerNode|null>(null);
   let confirmId = $state('');
   let revokePending = $state(false);
   let syncPending = $state(false);
@@ -32,7 +33,7 @@
   let dialog = $state();
   let cancelButton = $state();
   let nodeHeading = $state();
-  let mutationController;
+  let mutationController: AbortController|undefined;
 
   const sections = [
     { id: 'overview', label: 'Home', eyebrow: 'Workspace overview', icon: 'M3 10l9-7 9 7v11H3zM9 21v-7h6v7', title: 'Wick Gate', description: 'Devices are where Wick runs. R2 is where snapshots are stored. Manage them separately here.' },
@@ -82,13 +83,13 @@
     if (restoreFocus) profileToggle?.focus();
   }
   let state = $state('loading');
-  let nodes = $state([]);
+  let nodes = $state<OwnerNode[]>([]);
   let pendingRevocations = $state(0);
-  let events = $state([]);
-  let controller;
-  let updatedAt = $state(null);
+  let events = $state<OwnerEvent[]>([]);
+  let controller: AbortController|undefined;
+  let updatedAt = $state<number|null>(null);
   // Mirrors the Worker's DASHBOARD_MODE; the Worker refuses writes itself.
-  let mode = $state('readonly');
+  let mode = $state<'readonly'|'manage'>('readonly');
   let canWrite = $derived(mode === 'manage');
   let now = $state(Date.now());
   let online = $state(typeof navigator === 'undefined' ? true : navigator.onLine !== false);
@@ -101,13 +102,13 @@
   let authorityLabel = $derived(({not_linked:'Not linked',not_verified:'Not verified',linked:'Linked',verified:'Verified'})[authorityStatus]);
   let nativeSyncLabel = $derived(!infrastructure ? 'Unknown' : !infrastructure.syncRequests ? 'Disabled' : infrastructure.syncReadyDevices > 0 ? `Enabled · ${infrastructure.syncReadyDevices} ready` : 'Enabled; no verified native readiness');
   let storageLabel = $derived(storageConnected && temporaryConnected ? '2 buckets connected' : storageConnected ? 'Metadata connected' : storageState === 'loading' ? 'Checking…' : storageState === 'unavailable' ? 'Metadata unavailable' : 'Not connected');
-  function storageBytes(value) {
+  function storageBytes(value:number) {
     const units = ['B','KiB','MiB','GiB','TiB'];
     let size = value, u = 0;
     while (size >= 1024 && u < units.length - 1) { size /= 1024; u++; }
     return new Intl.NumberFormat('en',{maximumFractionDigits:u ? 2 : 0}).format(size) + ' ' + units[u];
   }
-  function observedBytes(usage) { return (usage.complete ? '' : '≥ ') + storageBytes(usage.bytes); }
+  function observedBytes(usage:StorageUsage) { return (usage.complete ? '' : '≥ ') + storageBytes(usage.bytes); }
   async function refreshStorage() {
     storageController?.abort();
     const active = new AbortController();

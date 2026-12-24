@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {existsSync} from 'node:fs';
-import {sourceRepository, sourceRoot, workerRoles, roleConfigured, deploymentBrief} from '../src/worker-setup.js';
+import {sourceRepository, sourceRoot, workerRoles, roleConfigured, deploymentBrief} from '../src/worker-setup.ts';
 
 test('Worker guide references actual repository configuration paths',()=>{
   assert.equal(sourceRepository,'https://github.com/yogasw/wick');

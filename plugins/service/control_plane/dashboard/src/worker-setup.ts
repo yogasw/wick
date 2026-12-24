@@ -1,3 +1,4 @@
+import type { OwnerInfrastructure } from './owner-client.ts';
 // Source locations and installation guidance for Wick's reviewed deployment
 // contract. These describe roles, not an account-wide Worker inventory.
 export const sourceRepository = 'https://github.com/yogasw/wick';
@@ -24,7 +25,7 @@ export const workerRoles = [
   },
 ];
 
-export function roleConfigured(role, infrastructure) {
+export function roleConfigured(role: string, infrastructure: OwnerInfrastructure|null|undefined) {
   if (!infrastructure) return null;
   if (role === 'gate') return infrastructure.registry === 'responding';
   if (role === 'signer') return infrastructure.commandSigner;
@@ -32,8 +33,8 @@ export function roleConfigured(role, infrastructure) {
   return null;
 }
 
-export function deploymentBrief(infrastructure) {
-  const status = id => {
+export function deploymentBrief(infrastructure: OwnerInfrastructure|null|undefined) {
+  const status = (id: string) => {
     const value = roleConfigured(id, infrastructure);
     return value === null ? 'Unknown; inspect bindings' : value ? 'Configured; verify runtime' : 'Not linked';
   };

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {existsSync} from 'node:fs';
-import {storageSources, storageSetupBrief} from '../src/storage-setup.js';
+import {storageSources, storageSetupBrief} from '../src/storage-setup.ts';
 
 test('R2 setup guide references real storage and authority contracts',()=>{
   for (const item of storageSources) assert.ok(existsSync(new URL('../../'+item.path,import.meta.url)),item.path);

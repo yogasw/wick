@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {approveOwnerPolicy} from '../src/owner-policy-stepup.js'
+import {approveOwnerPolicy} from '../src/owner-policy-stepup.ts'
 const hostname='gate.example.test',challenge=Buffer.alloc(32,1).toString('base64url'),id=Buffer.from('credential').toString('base64url')
 const proposal={policy:{workspace:'lab'},enabled:true,expectedEpoch:0}
 const options={challenge,rpId:hostname,allowCredentials:[{type:'public-key',id}],userVerification:'required',timeout:45000}
@@ -27,7 +27,7 @@ test('no policy commit after cancelled or foreign credential challenge',async()=
 })
 
 test('Join prompts once, preserves pending invitation and cancels before issuance',async()=>{
- const {authorizeJoinPasskey}=await import('../src/owner-policy-stepup.js');
+ const {authorizeJoinPasskey}=await import('../src/owner-policy-stepup.ts');
  const ticket=Buffer.alloc(32,2).toString('base64url'),nonce=Buffer.alloc(32,3).toString('base64url'),issuedAt=Date.now()+3_600_000,expiresAt=issuedAt+300000;
  const request=async(path,init)=>{assert.equal(path,'/v1/pairings/challenge');assert.deepEqual(JSON.parse(init.body),{label:'Fresh Wick',sourceNode:'kilo'});return Response.json({ticket,nonce,issuedAt,expiresAt,options})};
  let prompts=0;
@@ -38,7 +38,7 @@ test('Join prompts once, preserves pending invitation and cancels before issuanc
 });
 
 test('Join validates server lifetime when local wall clock is hours ahead or behind',async()=>{
- const {authorizeJoinPasskey}=await import('../src/owner-policy-stepup.js');
+ const {authorizeJoinPasskey}=await import('../src/owner-policy-stepup.ts');
  const ticket=Buffer.alloc(32,2).toString('base64url'),nonce=Buffer.alloc(32,3).toString('base64url');
  const credential={type:'public-key',rawId:Buffer.from('credential'),response:{clientDataJSON:Buffer.from('data'),authenticatorData:Buffer.from('auth'),signature:Buffer.from('sig'),userHandle:null}};
  for(const delta of [-3_600_000,3_600_000]){
@@ -50,7 +50,7 @@ test('Join validates server lifetime when local wall clock is hours ahead or beh
 });
 
 test('Resume uses one real prompt and never creates a fresh pairing ticket',async()=>{
- const {resumeOwnerJoin}=await import('../src/owner-policy-stepup.js');
+ const {resumeOwnerJoin}=await import('../src/owner-policy-stepup.ts');
  const issuedAt=Date.now()-3_600_000,nonce=Buffer.alloc(32,4).toString('base64url'),expiresAt=issuedAt+300000;
  let calls=[],prompts=0;
  const request=async(path,init)=>{calls.push([path,JSON.parse(init.body)]);return Response.json(path.endsWith('challenge')?{issuedAt,expiresAt,nonce,options}:{status:'awaiting-recovery-proof',nodeId:'light'})};

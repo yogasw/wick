@@ -1,14 +1,14 @@
-const exact=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
-const id=v=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v);
-const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
-const fp=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{43}$/.test(v);
-const positive=v=>Number.isSafeInteger(v)&&v>0;
-const path=v=>typeof v==='string'&&v.length<=512&&/^\/[A-Za-z0-9._/-]+$/.test(v)&&!v.endsWith('/')&&!v.includes('//')&&!v.split('/').some(x=>x==='.'||x==='..');
+const exact=(v: unknown,keys: readonly string[])=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+const id=(v: unknown): v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v);
+const hex=(v: unknown): v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const fp=(v: unknown): v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{43}$/.test(v);
+const positive=(v: unknown): v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>0;
+const path=(v: unknown): v is string=>typeof v==='string'&&v.length<=512&&/^\/[A-Za-z0-9._/-]+$/.test(v)&&!v.endsWith('/')&&!v.includes('//')&&!v.split('/').some(x=>x==='.'||x==='..');
 const trustKeys=['format','workspace','node_id','owner_fingerprint','graph_id','receipt_fingerprint','receipt_public_path','recovery_fingerprint','recovery_private_path','issued_at','expires_at','request_interval_millis'];
 const policyKeys=['format','workspace','node_id','revision','issued_at','expires_at','allow_backup','allow_restore','capture','wrapped_key_ref','recovery_fingerprint','receipt_fingerprint','transport_endpoint','restore_cipher_dir','recovery_target','graph_id','remote_policy_epoch','envelope_sha256','source_device','source_inode'];
 const captureKeys=['Source','Scratch','SpoolPath','Scope','Generation','KeyEpoch','GraphID','PolicyEpoch','ExpectedSchema','MaxPlainBytes','SpoolQuotaBytes','ScratchQuotaBytes'];
 const scopeKeys=['Workspace','Sender','Receiver','SnapshotID','Dataset','KeyID','PlainBytes'];
-export function prepareInitialBaselineProposal(text,{workspaceId,nodeId,deviceOrigin}) {
+export function prepareInitialBaselineProposal(text: string,{workspaceId,nodeId,deviceOrigin}: {workspaceId:string;nodeId:string;deviceOrigin:string}) {
  const deny=()=>{throw new Error('invalid_public_proposal')};
  if(typeof text!=='string'||new TextEncoder().encode(text).length>8192||!id(workspaceId)||!id(nodeId)||typeof deviceOrigin!=='string')deny();
  const input=JSON.parse(text),t=input?.trust,p=input?.policy,c=p?.capture,s=c?.Scope;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loadOwnerOverview, requestOwnerDeltaSync } from '../src/owner-client.js';
+import { loadOwnerOverview, requestOwnerDeltaSync } from '../src/owner-client.ts';
 
 const node = {
   id: 'node-1', label: 'Fixture Node', platform: 'android',
@@ -84,7 +84,7 @@ test('cancels a stalled response body when the caller aborts', async () => {
 });
 
 test('revoke sends one exact same-origin POST and checks response identity and status', async () => {
-  const { revokeOwnerNode } = await import('../src/owner-client.js');
+  const { revokeOwnerNode } = await import('../src/owner-client.ts');
   let posted = 0;
   const revoked = await revokeOwnerNode(node.id, {
     request: async (path, init) => {
@@ -114,7 +114,7 @@ test('revoke sends one exact same-origin POST and checks response identity and s
 });
 
 test('pending fences and exact readback never imply complete revocation', async () => {
-  const { revokeOwnerNode, readOwnerRevocation } = await import('../src/owner-client.js');
+  const { revokeOwnerNode, readOwnerRevocation } = await import('../src/owner-client.ts');
   const archived = {...node,revokedAt:node.createdAt + 1};
   const partial = {node:archived,propagation:'pending',pending:['snapshot','kms','join','logical']};
   const pending = await revokeOwnerNode(node.id,{request:async()=>Response.json(partial,{status:503})});
@@ -169,7 +169,7 @@ test('only recognized server-reported readiness becomes a Sync now capability', 
 });
 
 test('Sync now refusals keep their meaning', async () => {
-  const { requestOwnerDeltaSync } = await import('../src/owner-client.js');
+  const { requestOwnerDeltaSync } = await import('../src/owner-client.ts');
   const send = (response) => requestOwnerDeltaSync('node-1', { request: async () => response });
   await assert.rejects(send(Response.json({ error: 'delta_sync_not_ready' }, { status: 409 })), { code: 'conflict' });
   await assert.rejects(send(Response.json({ error: 'delta_sync_cooldown' }, { status: 429 })), { code: 'registry_limit' });
@@ -216,7 +216,7 @@ test('Home infrastructure uses allowlisted topology, not unrelated account inven
 });
 
 test('R2 status client reads only verified aggregate usage and rejects extra data', async () => {
-  const {readOwnerStorageStatus}=await import('../src/owner-client.js');
+  const {readOwnerStorageStatus}=await import('../src/owner-client.ts');
   const fixture={status:'configured',bucketName:'fixture-bucket',bytes:1024,objects:2,complete:false,checkedAt:Date.now()};
   const read=(data)=>readOwnerStorageStatus({request:async(path,init)=>{
     assert.equal(path,'/v1/storage/status');assert.equal(init.method,'GET');

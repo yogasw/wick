@@ -1,4 +1,5 @@
-import { sourceRepository, sourceRoot } from './worker-setup.js';
+import type { OwnerInfrastructure } from './owner-client.ts';
+import { sourceRepository, sourceRoot } from './worker-setup.ts';
 
 export const storageSources = [
   { label: 'Private R2 ciphertext storage', path: 'sync/README.md' },
@@ -10,7 +11,7 @@ export const storageSources = [
   { label: 'Native pairing and heartbeat', path: 'NATIVE_PAIRING.md' },
 ];
 
-export function storageSetupBrief(infrastructure, activeDevices) {
+export function storageSetupBrief(infrastructure: OwnerInfrastructure|null|undefined, activeDevices: number) {
   return [
     'Review and prepare a private R2 destination for Wick Control Plane.',
     'Repository: ' + sourceRepository,

@@ -1,4 +1,19 @@
 import { parseBackupProgress } from '../../sync/backup-progress.ts';
+import type {
+  OwnerNode,
+  OwnerEvent,
+  PairingSetup,
+  OwnerInfrastructure,
+  OwnerOverview,
+  JoinPasskey,
+  OwnerRequestOptions,
+  StorageUsage,
+  StorageResult,
+  PairingProgress,
+  RevocationResult
+} from './owner-types.ts';
+export type * from './owner-types.ts';
+
 // Cloudflare Access ends the owner session at this fixed path on the
 // dashboard hostname, then shows its own signed-out page.
 export const LOGOUT_PATH = '/cdn-cgi/access/logout';
@@ -9,10 +24,10 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_DATE = 8_640_000_000_000_000;
 const identifier = /^[a-zA-Z0-9_-]{1,64}$/;
 const fingerprint = /^[a-zA-Z0-9_-]{43}$/;
-const display = (value, size) => typeof value === 'string' && value.length <= size && Boolean(value.trim()) && !/[\x00-\x1f\x7f]/.test(value);
-const time = (value) => Number.isSafeInteger(value) && value >= 0 && value <= MAX_DATE;
-const nullableTime = (value) => value === null || time(value);
-const isIdentifier = (value) => typeof value === 'string' && identifier.test(value);
+const display = (value: unknown, size: number): value is string => typeof value === 'string' && value.length <= size && Boolean(value.trim()) && !/[\x00-\x1f\x7f]/.test(value);
+const time = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_DATE;
+const nullableTime = (value: unknown): value is number|null => value === null || time(value);
+const isIdentifier = (value: unknown): value is string => typeof value === 'string' && identifier.test(value);
 const platforms = new Set(['linux', 'android', 'darwin', 'windows']);
 const syncStatuses = new Set(['unavailable', 'not_ready', 'ready', 'pending', 'published', 'up_to_date', 'failed']);
 // Statuses from which the owner may ask for a new delta sync.
@@ -24,14 +39,15 @@ const operations = new Set([
 ]);
 
 export class OwnerReadError extends Error {
-  constructor(code) {
+  readonly code: string;
+  constructor(code: string) {
     super(code);
     this.name = 'OwnerReadError';
     this.code = code;
   }
 }
 
-function nodeRecord(raw) {
+function nodeRecord(raw: any): OwnerNode {
   const { id, label, platform, fingerprint: fp, createdAt, lastSeen, revokedAt, version } = raw ?? {};
   if (!isIdentifier(id) || !display(label, 80) || !platforms.has(platform) ||
       typeof fp !== 'string' || !fingerprint.test(fp) || !time(createdAt) ||
@@ -42,7 +58,7 @@ function nodeRecord(raw) {
   const status = raw.syncNow?.status;
   const syncNow = revokedAt === null && syncStatuses.has(status) ? { status } : null;
   const heartbeatStatus=['revoked','never','stale','current'].includes(raw.heartbeatStatus)?raw.heartbeatStatus:null;
-  const logicalJoins=Array.isArray(raw.logicalJoins)?raw.logicalJoins.slice(0,200).flatMap(j=>{
+  const logicalJoins=Array.isArray(raw.logicalJoins)?raw.logicalJoins.slice(0,200).flatMap((j:any)=>{
     if(!j||!isIdentifier(j.peerId)||!['source','recipient'].includes(j.role)||!['awaiting-recovery-key','awaiting-authority','awaiting-recovery-proof','awaiting-artifact','expired','resume-required','status-unavailable'].includes(j.state)||!nullableTime(j.sourceTrustExpiresAt)||typeof j.resumeAvailable!=='boolean'||!['not-verified','matching','different','match'].includes(j.match))return [];
     const m=j.mapping,stages=['waiting-catalog','awaiting-owner','approved'];
     const mapping=m&&stages.includes(m.source)&&stages.includes(m.recipient)&&['waiting','matched','different'].includes(m.catalogMatch)&&[m.sourceRecords,m.recipientRecords,m.matchedRecords].every(v=>v===null||Number.isSafeInteger(v)&&v>=0&&v<=1024)?{source:m.source,recipient:m.recipient,catalogMatch:m.catalogMatch,sourceRecords:m.sourceRecords,recipientRecords:m.recipientRecords,matchedRecords:m.matchedRecords}:null;
@@ -63,7 +79,7 @@ function nodeRecord(raw) {
     ...(syncNow ? { syncNow } : {}),...(heartbeatStatus?{heartbeatStatus}:{}),...(logicalJoins.length?{logicalJoins}:{}) };
 }
 
-function eventRecord(raw) {
+function eventRecord(raw: any): OwnerEvent {
   const { operation, target, reference, at } = raw ?? {};
   if (!operations.has(operation) || (target !== null && !isIdentifier(target)) ||
       (reference !== null && !isIdentifier(reference)) || !time(at)) {
@@ -72,7 +88,7 @@ function eventRecord(raw) {
   return { operation, target, reference, at };
 }
 
-async function parseResponse(response, signal) {
+async function parseResponse(response: Response, signal: AbortSignal): Promise<any> {
   const advertised = response.headers.get('content-length');
   if ((advertised !== null && Number(advertised) > MAX_RESPONSE_BYTES) || !response.body) {
     void response.body?.cancel().catch(() => {});
@@ -105,7 +121,7 @@ async function parseResponse(response, signal) {
   }
 }
 
-export async function requestJSON(path, signal, request, write = false, body = {}) {
+export async function requestJSON(path: string, signal: AbortSignal, request: typeof fetch, write = false, body: unknown = {}) {
   let response;
   try {
     // Access is the upstream identity gate. The UI never issues, inspects,
@@ -128,7 +144,7 @@ export async function requestJSON(path, signal, request, write = false, body = {
   if (write && response.status === 403 &&
       response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json') {
     // The Worker refuses owner writes while DASHBOARD_MODE is readonly.
-    let body = null;
+    let body: any = null;
     try { body = await parseResponse(response, signal); } catch { /* fall through */ }
     if (body?.error === 'read_only') throw new OwnerReadError('read_only');
     throw new OwnerReadError('access_required');
@@ -142,9 +158,9 @@ export async function requestJSON(path, signal, request, write = false, body = {
   // An explicit refusal of the current state (for example a device that is
   // not ready for Sync now). The write did not happen; it is not a lost reply.
   if (write && path === '/v1/pairings' && [409,503].includes(response.status)) {
-    let error = null;
+    let error: string|null = null;
     try { error = (await parseResponse(response, signal))?.error; } catch { /* generic fallback */ }
-    if (['owner_reauth_required','database_join_unavailable','join_passkey_required','join_passkey_unavailable'].includes(error)) throw new OwnerReadError(error);
+    if (['owner_reauth_required','database_join_unavailable','join_passkey_required','join_passkey_unavailable'].includes(error ?? '')) throw new OwnerReadError(error!);
     throw new OwnerReadError(response.status === 409 ? 'conflict' : 'unavailable');
   }
   if (write && response.status === 409) throw new OwnerReadError('conflict');
@@ -158,7 +174,7 @@ export async function requestJSON(path, signal, request, write = false, body = {
   return parsed;
 }
 
-async function readList(path, key, normalize, signal, request) {
+async function readList<T>(path: string, key: string, normalize: (value: unknown)=>T, signal: AbortSignal, request: typeof fetch): Promise<T[]> {
   const body = await requestJSON(path, signal, request);
   if (!Array.isArray(body?.[key]) || body[key].length > MAX_RECORDS) {
     throw new OwnerReadError('invalid_response');
@@ -166,7 +182,7 @@ async function readList(path, key, normalize, signal, request) {
   return body[key].map(normalize);
 }
 
-export async function withRequestTimeout(signal, action) {
+export async function withRequestTimeout<T>(signal: AbortSignal|undefined, action: (signal: AbortSignal)=>Promise<T>): Promise<T> {
   const requestController = new AbortController();
   const relayAbort = () => requestController.abort();
   signal?.addEventListener('abort', relayAbort, { once: true });
@@ -183,14 +199,14 @@ export async function withRequestTimeout(signal, action) {
 
 // Pairing configuration is authoritative only when the authenticated Worker
 // advertises both a valid HTTPS device origin and exact workspace identifier.
-function pairingSetupRecord(raw) {
+function pairingSetupRecord(raw: any): PairingSetup|null {
   if (raw == null || !isIdentifier(raw.workspaceId) || typeof raw.deviceOrigin !== 'string' ||
       Object.keys(raw).length !== 2 || raw.deviceOrigin.length > 261) return null;
   try {
     const url = new URL(raw.deviceOrigin);
     const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
     if (url.protocol !== 'https:' || url.port || url.origin !== raw.deviceOrigin ||
-        !url.hostname.includes('.') || !/[a-z]/.test(url.hostname.split('.').at(-1)) ||
+        !url.hostname.includes('.') || !/[a-z]/.test((url.hostname.split('.').at(-1)??'')) ||
         !url.hostname.split('.').every(part => label.test(part))) return null;
     if (typeof window !== 'undefined' && window.location.origin === url.origin) return null;
     return { deviceOrigin: url.origin, workspaceId: raw.workspaceId };
@@ -199,7 +215,7 @@ function pairingSetupRecord(raw) {
 
 // Read only the owner's deployment topology. No secret values, account
 // inventory or claimed service health are accepted from this response.
-function infrastructureRecord(raw, setup) {
+function infrastructureRecord(raw: any, setup:PairingSetup|null): OwnerInfrastructure|null {
   const required=['workerName','dashboardOrigin','deviceOrigin','workspaceId','registry','commandSigner','kmsRevoker','snapshotRevoker','syncRequests'];
   const allowed=new Set([...required,'storageMetadata','authorityIntegration','syncReadyDevices','ownerPolicyStepUp','logicalMappingSetup','logicalJoinToken','logicalJoinPasskey','r2JoinRestore','logicalMatchEnabled']);
   if (!raw || required.some(k=>!Object.hasOwn(raw,k)) || Object.keys(raw).some(k=>!allowed.has(k)) ||
@@ -215,7 +231,7 @@ function infrastructureRecord(raw, setup) {
       !isIdentifier(raw.workspaceId) || raw.registry !== 'responding' ||
       !(raw.workerName === null || (typeof raw.workerName === 'string' && /^[a-z0-9][a-z0-9_-]{0,62}$/.test(raw.workerName))) ||
       !['commandSigner','kmsRevoker','snapshotRevoker','syncRequests'].every(k => typeof raw[k] === 'boolean')) return null;
-  function origin(value) {
+  function origin(value: string) {
     try {
       const u = new URL(value);
       return u.protocol === 'https:' && u.origin === value && !u.port && u.hostname.includes('.') && value.length <= 261;
@@ -237,7 +253,7 @@ function infrastructureRecord(raw, setup) {
     ...(typeof raw.logicalJoinPasskey==='boolean'?{logicalJoinPasskey:raw.logicalJoinPasskey}:{})};
 }
 
-export async function loadOwnerOverview({ signal, request = fetch } = {}) {
+export async function loadOwnerOverview({ signal, request = fetch }: OwnerRequestOptions = {}): Promise<OwnerOverview> {
   // Fixed relative paths keep requests inside the explicitly configured
   // ingress origin. Do not add configurable cross-origin URL parameters.
   const [overview, events] = await withRequestTimeout(signal, (active) => Promise.all([
@@ -245,7 +261,7 @@ export async function loadOwnerOverview({ signal, request = fetch } = {}) {
     readList('/v1/audit', 'events', eventRecord, active, request),
   ]));
   if (!Array.isArray(overview?.nodes) || overview.nodes.length > MAX_RECORDS) throw new OwnerReadError('invalid_response');
-  const nodes = overview.nodes.map(nodeRecord);
+  const nodes: OwnerNode[] = overview.nodes.map(nodeRecord);
   const pending = overview.pendingRevocations ?? 0;
   if (!Number.isSafeInteger(pending) || pending < 0 || pending > 1000) throw new OwnerReadError('invalid_response');
   if (new Set(nodes.map(({ id }) => id)).size !== nodes.length) {
@@ -259,14 +275,14 @@ export async function loadOwnerOverview({ signal, request = fetch } = {}) {
   return { nodes, events, mode, ...(pending ? {pendingRevocations:pending} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) };
 }
 
-export async function requestOwnerMatchRecheck(recipientNode,sourceNode,{signal,request=fetch}={}){
+export async function requestOwnerMatchRecheck(recipientNode: string,sourceNode:string,{signal,request=fetch}: OwnerRequestOptions={}){
   if(!isIdentifier(recipientNode)||!isIdentifier(sourceNode)||recipientNode===sourceNode)throw new OwnerReadError('invalid_node');
   const result=await withRequestTimeout(signal,active=>requestJSON('/v1/join-match/recheck',active,request,true,{recipientNode,sourceNode}));
   if(result?.status!=='waiting-for-fresh-evidence'||!time(result.requestedAt))throw new OwnerReadError('invalid_response');
   return result;
 }
 
-export async function requestOwnerDeltaSync(nodeId, { signal, request = fetch } = {}) {
+export async function requestOwnerDeltaSync(nodeId: string, { signal, request = fetch }: OwnerRequestOptions = {}) {
   if (!isIdentifier(nodeId)) throw new OwnerReadError('invalid_node');
   const body = await withRequestTimeout(signal, (active) =>
     requestJSON('/v1/nodes/' + nodeId + '/sync-now', active, request, true));
@@ -276,14 +292,14 @@ export async function requestOwnerDeltaSync(nodeId, { signal, request = fetch } 
   return { id: job.id, kind: job.kind, expiresAt: job.expiresAt };
 }
 
-export async function revokeOwnerNode(nodeId, { signal, request = fetch } = {}) {
+export async function revokeOwnerNode(nodeId: string, { signal, request = fetch }: OwnerRequestOptions = {}) {
   if (!isIdentifier(nodeId)) throw new OwnerReadError('invalid_node');
   const body = await withRequestTimeout(signal, (active) =>
     requestJSON('/v1/nodes/' + nodeId + '/revoke', active, request, true));
   return revocationRecord(body, nodeId, false);
 }
 
-function revocationRecord(body, nodeId, allowActive) {
+function revocationRecord(body: any, nodeId: string, allowActive:boolean): RevocationResult {
   const node = nodeRecord(body?.node);
   const propagation = body?.propagation ?? 'local_only';
   const pending = body?.pending ?? [];
@@ -297,17 +313,17 @@ function revocationRecord(body, nodeId, allowActive) {
   return {...node, propagation, pending};
 }
 
-export async function readOwnerRevocation(nodeId, {signal, request = fetch} = {}) {
+export async function readOwnerRevocation(nodeId:string, {signal, request = fetch}:OwnerRequestOptions = {}) {
   if (!isIdentifier(nodeId)) throw new OwnerReadError('invalid_node');
   const body = await withRequestTimeout(signal, (active) =>
     requestJSON('/v1/nodes/' + nodeId + '/revocation', active, request));
   return revocationRecord(body, nodeId, true);
 }
 
-export const pairingLabel = (value) => display(value, 80);
-export const pairingFingerprint = (value) => typeof value === 'string' && fingerprint.test(value);
+export const pairingLabel = (value:unknown) => display(value, 80);
+export const pairingFingerprint = (value:unknown) => typeof value === 'string' && fingerprint.test(value);
 
-export async function createOwnerPairing({ label, fingerprint: fp }, { signal, request = fetch, now = Date.now } = {}) {
+export async function createOwnerPairing({ label, fingerprint: fp }: {label:string;fingerprint:string}, { signal, request = fetch, now = Date.now }:OwnerRequestOptions & {now?:()=>number} = {}) {
   // The fingerprint is read from the device that is being paired. The ticket
   // is shown once and never stored; it expires after five minutes.
   if (!pairingLabel(label) || !pairingFingerprint(fp)) throw new OwnerReadError('invalid_pairing');
@@ -323,7 +339,7 @@ export async function createOwnerPairing({ label, fingerprint: fp }, { signal, r
 
 // Server-generated invitation includes the canonical connection settings. We
 // verify the envelope against the authenticated overview before showing it.
-export async function createOwnerInvitation({ label, setup, sourceNode=null, passkey=null }, { signal, request = fetch } = {}) {
+export async function createOwnerInvitation({ label, setup, sourceNode=null, passkey=null }: {label:string;setup:PairingSetup;sourceNode?:string|null;passkey?:JoinPasskey|null}, { signal, request = fetch }:OwnerRequestOptions = {}) {
   const expected = pairingSetupRecord(setup);
   if (!pairingLabel(label) || !expected || (sourceNode!==null&&!isIdentifier(sourceNode))||(passkey!==null&&(!sourceNode||typeof passkey!=='object'))) throw new OwnerReadError('invalid_pairing');
   const body = await withRequestTimeout(signal, (active) =>
@@ -346,7 +362,7 @@ export async function createOwnerInvitation({ label, setup, sourceNode=null, pas
   return { ticket: pairingToken, expiresAt, pairingId, serverTime };
 }
 
-export async function readOwnerPairingStatus(pairingId, {signal, request = fetch} = {}) {
+export async function readOwnerPairingStatus(pairingId:string, {signal, request = fetch}:OwnerRequestOptions = {}): Promise<PairingProgress> {
   if (!isIdentifier(pairingId)) throw new OwnerReadError('invalid_pairing');
   const data = await withRequestTimeout(signal, active =>
     requestJSON('/v1/pairings/' + pairingId, active, request));
@@ -366,7 +382,7 @@ export async function readOwnerPairingStatus(pairingId, {signal, request = fetch
 
 // This endpoint has no bucket name, object key or request-supplied prefix.
 // The owner-authenticated Gate reads only explicitly configured private bindings.
-function parseUsage(body) {
+function parseUsage(body: any): StorageUsage|{status:"unconfigured"|"unavailable"} {
   if (body?.status === 'unconfigured' || body?.status === 'unavailable') {
     if (Object.keys(body).length !== 1) throw new OwnerReadError('invalid_response');
     return {status:body.status};
@@ -378,7 +394,7 @@ function parseUsage(body) {
       typeof complete !== 'boolean' || !time(checkedAt)) throw new OwnerReadError('invalid_response');
   return {status,bucketName,bytes,objects,complete,checkedAt};
 }
-export async function readOwnerStorageStatus({signal, request = fetch} = {}) {
+export async function readOwnerStorageStatus({signal, request = fetch}:OwnerRequestOptions = {}): Promise<StorageResult> {
   const body = await withRequestTimeout(signal, active => requestJSON('/v1/storage/status', active, request));
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new OwnerReadError('invalid_response');
   const {temporary, ...primary} = body;
@@ -389,11 +405,11 @@ export async function readOwnerStorageStatus({signal, request = fetch} = {}) {
   return {...result, temporary:second};
 }
 
-export async function readOwnerBackupProgress({signal,request=fetch}={}){
+export async function readOwnerBackupProgress({signal,request=fetch}:OwnerRequestOptions={}){
  const body=await withRequestTimeout(signal,active=>requestJSON('/v1/storage/progress',active,request));
- if(body?.status==='unavailable'&&Object.keys(body).length===1)return {status:'unavailable'};
+ if(body?.status==='unavailable'&&Object.keys(body).length===1)return {status:'unavailable' as const};
  const rows=parseBackupProgress(body?.rows);
  if(body?.status!=='configured'||Object.keys(body).length!==3||!rows||!time(body.checkedAt))
    throw new OwnerReadError('invalid_response');
- return {status:'configured',rows,checkedAt:body.checkedAt};
+ return {status:'configured' as const,rows,checkedAt:body.checkedAt as number};
 }
