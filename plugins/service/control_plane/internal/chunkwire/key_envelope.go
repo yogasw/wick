@@ -3,10 +3,11 @@ package chunkwire
 import "regexp"
 
 const (
-	KeyEnvelopeSnapshot = "snapshot"
-	KeyEnvelopeDelta    = "delta"
-	StoreKeyEnvelope    = "store_key_envelope"
-	ReadKeyEnvelope     = "read_key_envelope"
+	KeyEnvelopeSnapshot  = "snapshot"
+	KeyEnvelopeDelta     = "delta"
+	KeyEnvelopeWorkspace = "workspace-recovery"
+	StoreKeyEnvelope     = "store_key_envelope"
+	ReadKeyEnvelope      = "read_key_envelope"
 )
 
 var keyComponent = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
@@ -29,7 +30,7 @@ type KeyEnvelopeIntent struct {
 
 func (i KeyEnvelopeIntent) Valid() bool {
 	if !identity.MatchString(i.Workspace) || !identity.MatchString(i.ActorNode) ||
-		(i.Purpose != KeyEnvelopeSnapshot && i.Purpose != KeyEnvelopeDelta) || i.KeyEpoch == 0 ||
+		(i.Purpose != KeyEnvelopeSnapshot && i.Purpose != KeyEnvelopeDelta && i.Purpose != KeyEnvelopeWorkspace) || i.KeyEpoch == 0 ||
 		!digest.MatchString(i.RecoveryFingerprint) || !digest.MatchString(i.EnvelopeSHA256) {
 		return false
 	}
@@ -37,6 +38,15 @@ func (i KeyEnvelopeIntent) Valid() bool {
 		if !keyComponent.MatchString(v) {
 			return false
 		}
+	}
+	if i.Sender == KeyEnvelopeWorkspace {
+		return false
+	}
+	if i.Purpose == KeyEnvelopeWorkspace {
+		return i.Receiver == KeyEnvelopeWorkspace && i.Action == StoreKeyEnvelope && i.ActorNode == i.Sender
+	}
+	if i.Receiver == KeyEnvelopeWorkspace {
+		return false
 	}
 	return (i.Action == StoreKeyEnvelope && i.ActorNode == i.Sender) || (i.Action == ReadKeyEnvelope && i.ActorNode == i.Receiver)
 }

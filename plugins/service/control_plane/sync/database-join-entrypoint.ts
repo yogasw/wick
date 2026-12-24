@@ -14,6 +14,7 @@ interface Env {
  JOIN_OWNER_POLICY?:{verifyOwner:PrivateJoinDeps['verifyOwner']};
  JOIN_SOURCE_CUSTODY?:{strategyReady:PrivateJoinDeps['strategyReady'];verifiedSource:PrivateJoinDeps['verifiedSource']};
  JOIN_R2_RESTORE_ENABLED?:string;
+ WORKSPACE_RECOVERY_DEPOSIT_ENABLED?:string;
  JOIN_SOURCE_BASELINE_EVIDENCE?:{evidence(workspace:string,source:string,dataset:string,graph:string):Promise<JoinSourceEvidence|null>};
  JOIN_R2_CHUNK_EVIDENCE?:{committedChunk(intent:JoinRestoreIntent,index:number,digest:string):Promise<boolean>};
  JOIN_RECIPIENT_IDENTITY?:{verifyRecipient:PrivateJoinDeps['verifyRecipient']};
@@ -28,7 +29,7 @@ export class JoinAuthorityRegistry extends DurableObject<Env>{
  if(env.JOIN_R2_RESTORE_ENABLED==='true'&&env.JOIN_PASSKEY_REQUIRED==='true'&&env.JOIN_INVITATION_AUTHORIZATION&&env.JOIN_SOURCE_BASELINE_EVIDENCE&&env.JOIN_R2_CHUNK_EVIDENCE&&typeof env.SYNC_NODE_IDENTITY?.isProofRegisteredAndNotRevoked==='function'){
   this.#restoreSigning=crypto.subtle.importKey('jwk',JSON.parse(env.JOIN_SIGNING_JWK!),{name:'ECDSA',namedCurve:'P-256'},false,['sign']);
   this.#restore=createJoinR2RestorePolicy({
-   store:new SQLiteStore(ctx.storage),workspace:env.WORKSPACE_ID,graphId,now:Date.now,
+   store:new SQLiteStore(ctx.storage),workspace:env.WORKSPACE_ID,graphId,now:Date.now,workspaceRecoveryEnabled:env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED==="true",
    verifyOwner:(i,p)=>env.JOIN_INVITATION_AUTHORIZATION!.consume(i,p as JoinOwnerProof),
    signPermit:async body=>{const signed=await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},await this.#restoreSigning!,new TextEncoder().encode(body));return btoa(String.fromCharCode(...new Uint8Array(signed))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');},
    authenticatePoll:async(w,n,c)=>{

@@ -45,6 +45,8 @@ type nodeOptions struct {
 	provisioningPackage                                                     string
 	recoveryPublic, recoveryFingerprint, envelopeKeyID, approvedEnvelopeSHA string
 	envelopeEpoch                                                           uint
+	workspaceRecovery                                                       bool
+	sourceRecoveryPrivate                                                   string
 	localCustodyDir, localCustodyProposal, localCustodyOutput               string
 }
 
@@ -154,11 +156,14 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 		f.StringVar(&o.localCustodyProposal, "proposal", "", "protected owner-signed policy output")
 		f.StringVar(&o.localCustodyOutput, "package-out", "", "new protected bundle output")
 	case "prepare-baseline-envelope":
+		f.BoolVar(&o.workspaceRecovery, "workspace-recovery", false, "rewrap the existing snapshot keyset to approved workspace custodian")
+		f.StringVar(&o.sourceRecoveryPrivate, "source-recovery-private", "", "protected existing source recovery private key file (read only for initial rewrap)")
 		f.StringVar(&o.recoveryPublic, "recovery-public", "", "protected file containing independently approved hybrid recovery public bytes")
 		f.StringVar(&o.recoveryFingerprint, "recovery-fingerprint", "", "independently verified SHA-256 fingerprint")
 		f.StringVar(&o.envelopeKeyID, "key-id", "", "exact dedicated snapshot key ID")
 		f.UintVar(&o.envelopeEpoch, "key-epoch", 0, "exact snapshot key epoch")
 	case "publish-baseline-envelope":
+		f.BoolVar(&o.workspaceRecovery, "workspace-recovery", false, "publish retained owner-approved workspace recovery envelope")
 		f.StringVar(&o.approvedEnvelopeSHA, "approved-envelope-sha256", "", "exact owner-approved retained ciphertext SHA-256")
 	case "import-baseline":
 		f.StringVar(&o.provisioningPackage, "package", "", "existing protected owner- and custody-signed package")

@@ -228,10 +228,16 @@ test('existing device continues R2 Join and shows independently verified compone
  await page.getByRole('button',{name:'Cancel',exact:true}).click();
  const join=fixtures.nodes[1].logicalJoins[0];
  join.mapping={source:'approved',recipient:'approved',catalogMatch:'matched',sourceRecords:2,recipientRecords:2,matchedRecords:2};
- join.r2Restore='snapshot-validated';join.r2Preview={connectorCount:24,customDefinitionCount:1,verifiedAt:Date.now()};
+ join.r2Restore='snapshot-validated';join.recoveryIdentity={sourceRecoveryFingerprint:'a'.repeat(64),recipientRecoveryFingerprint:'b'.repeat(64),keyEpoch:2};join.r2Preview={connectorCount:24,customDefinitionCount:1,verifiedAt:Date.now()};
  join.match='different';join.dataMatch={state:'different',checkedAt:Date.now(),components:[{dataset:'connector',expected:1,matched:1,pending:0,conflicts:0,different:0},{dataset:'connector-setting',expected:1,matched:0,pending:0,conflicts:0,different:1}]};
  await page.getByRole('button',{name:'Refresh devices'}).click();
  await expect(page.getByText('R2 snapshot validation reported', {exact:false})).toBeVisible();
+ await expect(page.getByLabel('Approved backup recovery key identities')).toContainText('aaaaaaaaaaaa…aaaaaaaa');
+ await expect(page.getByLabel('Approved backup recovery key identities')).toContainText('bbbbbbbbbbbb…bbbbbbbb');
+ await expect(page.getByText('Workspace RKMS use is not established by this restore.',{exact:false})).toBeVisible();
+ await page.getByText('Full SHA-256 recovery fingerprints').click();
+ await expect(page.getByText('a'.repeat(64),{exact:true})).toBeVisible();
+ await expect(page.getByText('b'.repeat(64),{exact:true})).toBeVisible();
  await expect(page.getByText('Different / conflict',{exact:false})).toBeVisible();
  await expect(page.getByLabel('Verified component matches')).toContainText('0/1 verified · 1 different');
  await page.getByText('Excluded & local-only data',{exact:true}).click();

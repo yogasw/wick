@@ -27,6 +27,19 @@ test('exact fresh owner decision and possession required; committed ciphertext o
  assert.equal((await f.api.authorize(f.read,{})).intent.manifestDigest,f.intent.manifestDigest);
  assert.equal((await createJoinR2RestorePolicy(f.deps).authorize(f.read,{})).envelopeDigest,hash('1'));f.db.close();
 });
+test('owner status reports only fingerprints and epoch from exact approved backup permit',async()=>{
+ const f=fixture(),api=f.api;
+ const recoveryIdentity={sourceRecoveryFingerprint:f.intent.sourceRecoveryFingerprint,recipientRecoveryFingerprint:f.intent.recipientRecoveryFingerprint,keyEpoch:f.intent.keyEpoch};
+ assert.deepEqual(await api.ownerStatus(f.decision,f.recipient),{state:'not-started'});
+ await api.approve(f.intent,f.decision,f.recipient,{});
+ assert.deepEqual(await api.ownerStatus(f.decision,f.recipient),{state:'awaiting-envelope',recoveryIdentity});
+ await api.authorize(f.publish,{});f.committed(true);
+ assert.deepEqual(await api.ownerStatus(f.decision,f.recipient),{state:'envelope-ready',recoveryIdentity});
+ await assert.rejects(api.ownerStatus(f.decision,{...f.recipient,recoveryFingerprint:hash('9')}));
+ f.current(false);assert.deepEqual(await api.ownerStatus(f.decision,f.recipient),{state:'expired-or-revoked'});
+ f.current(true);f.expire();assert.deepEqual(await api.ownerStatus(f.decision,f.recipient),{state:'resume-required'});
+ f.db.close();
+});
 test('no retarget, different snapshot, replacement envelope or out-of-manifest chunk',async()=>{
  const f=fixture();await f.api.approve(f.intent,f.decision,f.recipient,{});
  await assert.rejects(f.api.approve({...f.intent,expiresAt:f.intent.expiresAt+1},f.decision,f.recipient,{}));
@@ -93,7 +106,7 @@ test('device-reported exact verified snapshot inventory is durable and signed, n
  await assert.rejects(api.reportPreview(proof,{...v,connectorCount:25},{}));
  assert.deepEqual(await api.reportPreview(proof,v,{}),{status:'accepted'});
  assert.deepEqual(await api.reportPreview(proof,v,{}),{status:'accepted'});
- const status=await api.ownerStatus(f.decision,f.recipient);assert.equal(status.state,'snapshot-validated');assert.deepEqual(status.preview,{connectorCount:24,customDefinitionCount:1,verifiedAt:v.verifiedAt});
+ const status=await api.ownerStatus(f.decision,f.recipient);assert.equal(status.state,'snapshot-validated');assert.deepEqual(status.preview,{connectorCount:24,customDefinitionCount:1,verifiedAt:v.verifiedAt});assert.deepEqual(status.recoveryIdentity,{sourceRecoveryFingerprint:f.intent.sourceRecoveryFingerprint,recipientRecoveryFingerprint:f.intent.recipientRecoveryFingerprint,keyEpoch:f.intent.keyEpoch});
  const poll=await api.poll('source',{});assert.deepEqual(poll?.preview,v);assert.equal(poll?.previewSignature?.length,86);
  assert.equal(Object.hasOwn(status,'match'),false);
  f.db.close();

@@ -18,6 +18,9 @@ async function verifyEnvelopeReplica() {
     }
     async isProofRegisteredAndNotRevoked(w,n){return w==="lab"&&n==="kilo";}
   }`;
+  const publicBytes=crypto.getRandomValues(new Uint8Array(1216));
+  const custodyPublic=Buffer.from(publicBytes).toString("base64url");
+  const custodyFingerprint=Buffer.from(await crypto.subtle.digest("SHA-256",publicBytes)).toString("hex");
   const front=`export default {async fetch(req,env){
     const bytes=crypto.getRandomValues(new Uint8Array(1300));
     const sha=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),v=>v.toString(16).padStart(2,"0")).join("");
@@ -48,7 +51,18 @@ async function verifyEnvelopeReplica() {
     await env.BUCKET.put(objects[0].key,new Uint8Array(bytes.length),{customMetadata:{format:"wick-key-envelope-v1",digest:scope.envelopeSHA256}});
     await denied(()=>env.READY.verifyReplica(scope));
     await denied(()=>env.PUBLISH.publish(scope,bytes,credential)); // never overwrite
+    const wsBytes=crypto.getRandomValues(new Uint8Array(1300));
+    const custody={...scope,purpose:"workspace-recovery",receiver:"workspace-recovery",recoveryFingerprint:env.CUSTODY_FINGERPRINT,envelopeSHA256:await sha(wsBytes)};
+    await denied(()=>env.PUBLISH.publish(custody,wsBytes,credential));
+    await denied(()=>env.POLICY.setPolicy({...custody,recoveryFingerprint:"f".repeat(64)},true,0));
+    await env.POLICY.setPolicy(custody,true,0);
+    check((await env.PUBLISH.publish(custody,wsBytes,credential)).created,"workspace deposit");
+    check(await env.READY.verifyReplica(custody)===true,"workspace encrypted replica verified");
+    check((await env.BUCKET.list()).objects.length===2,"workspace and source envelope separate");
+    await denied(()=>env.READ.read(custody,{...credential,nodeId:"workspace-recovery"}));
+    check(!(await env.PUBLISH.publish(custody,wsBytes,credential)).created,"workspace exact retry");
     await env.POLICY.setPolicy(scope,false,1);
+    await denied(()=>env.READY.verifyReplica(custody));
     await denied(()=>env.MIRROR.verify(scope));
     return Response.json({passed:true});
   }};`;
@@ -56,8 +70,8 @@ async function verifyEnvelopeReplica() {
   const r2={type:"r2" as const,name:"synthetic-key-envelope-replica"};
   const worker=(name:string,contents:string,env:Record<string,unknown>,exports?:Record<string,unknown>)=>({config:{name,compatibilityDate:"2026-12-17",env,exports,manifest:{mainModule:"worker.mjs",modulesRoot:process.cwd(),modules:{"worker.mjs":{type:"esm",contents}}}}});
   const test=new Miniflare({workers:[
-    worker("front",front,{POLICY:bind("registry","KeyEnvelopePolicyManager"),PUBLISH:bind("registry","KeyEnvelopePublisher"),READY:bind("registry","KeyEnvelopeReadiness"),MIRROR:bind("storage","PrivateKeyEnvelopeStorage"),BUCKET:r2}),
-    worker("registry",registry,{WORKSPACE_ID:{type:"text",value:"lab"},KEY_ENVELOPE_ENABLED:{type:"text",value:"true"},KEY_ENVELOPE_R2_REQUIRED:{type:"text",value:"true"},KEY_ENVELOPE_R2_MIRROR:bind("storage","PrivateKeyEnvelopeStorage"),SYNC_NODE_IDENTITY:bind("identity","Identity"),KEY_ENVELOPE_REGISTRY:{type:"durable-object",worker:"registry",exportName:"KeyEnvelopeRegistry"}},{KeyEnvelopeRegistry:{type:"durable-object",storage:"sqlite"}}),
+    worker("front",front,{POLICY:bind("registry","KeyEnvelopePolicyManager"),PUBLISH:bind("registry","KeyEnvelopePublisher"),READY:bind("registry","KeyEnvelopeReadiness"),MIRROR:bind("storage","PrivateKeyEnvelopeStorage"),READ:bind("registry","KeyEnvelopeRecipient"),CUSTODY_FINGERPRINT:{type:"text",value:custodyFingerprint},BUCKET:r2}),
+    worker("registry",registry,{WORKSPACE_ID:{type:"text",value:"lab"},KEY_ENVELOPE_ENABLED:{type:"text",value:"true"},WORKSPACE_RECOVERY_DEPOSIT_ENABLED:{type:"text",value:"true"},WORKSPACE_RECOVERY_PUBLIC:{type:"text",value:custodyPublic},WORKSPACE_RECOVERY_FINGERPRINT:{type:"text",value:custodyFingerprint},KEY_ENVELOPE_R2_REQUIRED:{type:"text",value:"true"},KEY_ENVELOPE_R2_MIRROR:bind("storage","PrivateKeyEnvelopeStorage"),SYNC_NODE_IDENTITY:bind("identity","Identity"),KEY_ENVELOPE_REGISTRY:{type:"durable-object",worker:"registry",exportName:"KeyEnvelopeRegistry"}},{KeyEnvelopeRegistry:{type:"durable-object",storage:"sqlite"}}),
     worker("storage",storage,{IMMUTABLE:r2,KEY_ENVELOPE_REPLICA_AUTHORITY:bind("registry","KeyEnvelopeReplicaAuthority")}),
     worker("identity",identity,{})
   ] as any});

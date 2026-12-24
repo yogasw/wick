@@ -827,6 +827,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
         const refresh=matchRecheck(store,p)
         let recheck:{requestedAt:number,status:string}|null=null
         let r2Restore:string|null=null
+        let recoveryIdentity:{sourceRecoveryFingerprint:string;recipientRecoveryFingerprint:string;keyEpoch:number;workspaceRecoveryFingerprint?:string}|null=null
         let r2Preview:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}|null=null
         let mapping:{source:string;recipient:string;catalogMatch:string;sourceRecords:number|null;recipientRecords:number|null;matchedRecords:number|null}|null=null
         if(p.recipient&&typeof authority?.resumeStatus==='function'){
@@ -846,12 +847,19 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
           try{const v=await env.LOGICAL_MAPPING_CANDIDATES.matchSummary(p.decision.workspace,p.decision.sourceNode,p.enrolledNodeId,refresh?.requestedAt);if(validMatchResult(v,now()))dataMatch=v}catch{/* never infer data equality */}
         }
         if(state==='awaiting-artifact'&&p.recipient&&r2JoinReady(env)&&typeof env.JOIN_R2_RESTORE_OWNER?.status==='function'){
-          try{const status=await env.JOIN_R2_RESTORE_OWNER.status(p.decision,p.recipient);if(['not-started','awaiting-envelope','envelope-ready','expired-or-revoked','snapshot-validated','resume-required'].includes(status.state))r2Restore=status.state;const v=status.preview;if(r2Restore==='snapshot-validated'&&v&&[v.connectorCount,v.customDefinitionCount].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100000)&&Number.isSafeInteger(v.verifiedAt)&&v.verifiedAt>0&&v.verifiedAt<=now())r2Preview={connectorCount:v.connectorCount,customDefinitionCount:v.customDefinitionCount,verifiedAt:v.verifiedAt};if(r2Restore==='snapshot-validated'&&!r2Preview)r2Restore=null}catch{/* unverified */}
+          try{const status=await env.JOIN_R2_RESTORE_OWNER.status(p.decision,p.recipient);if(['not-started','awaiting-envelope','envelope-ready','expired-or-revoked','snapshot-validated','resume-required'].includes(status.state))r2Restore=status.state;const v=status.preview;if(r2Restore==='snapshot-validated'&&v&&[v.connectorCount,v.customDefinitionCount].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100000)&&Number.isSafeInteger(v.verifiedAt)&&v.verifiedAt>0&&v.verifiedAt<=now())r2Preview={connectorCount:v.connectorCount,customDefinitionCount:v.customDefinitionCount,verifiedAt:v.verifiedAt};if(r2Restore==='snapshot-validated'&&!r2Preview)r2Restore=null
+            const k=status.recoveryIdentity
+            if(r2Restore&&['awaiting-envelope','envelope-ready','snapshot-validated'].includes(r2Restore)&&k&&
+              typeof k.sourceRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.sourceRecoveryFingerprint)&&
+              typeof k.recipientRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.recipientRecoveryFingerprint)&&
+              k.recipientRecoveryFingerprint===p.recipient.recoveryFingerprint&&Number.isSafeInteger(k.keyEpoch)&&k.keyEpoch>0&&k.keyEpoch<=0xffffffff&&k.keyEpoch===p.decision.keyEpoch)
+              recoveryIdentity={sourceRecoveryFingerprint:k.sourceRecoveryFingerprint,recipientRecoveryFingerprint:k.recipientRecoveryFingerprint,keyEpoch:k.keyEpoch,...(typeof k.workspaceRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.workspaceRecoveryFingerprint)&&k.workspaceRecoveryFingerprint!==k.sourceRecoveryFingerprint&&k.workspaceRecoveryFingerprint!==k.recipientRecoveryFingerprint?{workspaceRecoveryFingerprint:k.workspaceRecoveryFingerprint}:{})}
+          }catch{/* unverified */}
         }
         if(refresh&&env.GATE_LOGICAL_MATCH_ENABLED==='true')recheck={requestedAt:refresh.requestedAt,status:dataMatch&&dataMatch.state!=='not-verified'?'complete':now()-refresh.requestedAt>180_000?'timeout':'pending'}
-        return {source:p.decision.sourceNode,recipient:p.enrolledNodeId,state,sourceTrustExpiresAt,resumeAvailable,mapping,dataMatch,recheck,r2Restore,r2Preview}
+        return {source:p.decision.sourceNode,recipient:p.enrolledNodeId,state,sourceTrustExpiresAt,resumeAvailable,mapping,dataMatch,recheck,r2Restore,r2Preview,recoveryIdentity}
       }))
-      const nodes=nodeRows.map(node=>{const logicalJoins=joinStatus.filter(j=>j.source===node.id||j.recipient===node.id).map(j=>({peerId:j.source===node.id?j.recipient:j.source,role:j.source===node.id?'source':'recipient',state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&j.resumeAvailable,mapping:j.mapping,match:j.dataMatch?.state??'not-verified',...(j.dataMatch?{dataMatch:j.dataMatch}:{}),...(j.recheck?{matchRecheck:j.recheck}:{}),...(j.r2Restore?{r2Restore:j.r2Restore}:{}),...(j.r2Preview?{r2Preview:j.r2Preview}:{})}));const heartbeatStatus=node.revokedAt!==null?"revoked":node.lastSeen===null?"never":current-node.lastSeen>5*60_000?"stale":"current";return {...node,heartbeatStatus,...(logicalJoins.length?{logicalJoins}:{})}})
+      const nodes=nodeRows.map(node=>{const logicalJoins=joinStatus.filter(j=>j.source===node.id||j.recipient===node.id).map(j=>({peerId:j.source===node.id?j.recipient:j.source,role:j.source===node.id?'source':'recipient',state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&j.resumeAvailable,mapping:j.mapping,match:j.dataMatch?.state??'not-verified',...(j.dataMatch?{dataMatch:j.dataMatch}:{}),...(j.recheck?{matchRecheck:j.recheck}:{}),...(j.r2Restore?{r2Restore:j.r2Restore}:{}),...(j.r2Preview?{r2Preview:j.r2Preview}:{}),...(j.recoveryIdentity?{recoveryIdentity:j.recoveryIdentity}:{})}));const heartbeatStatus=node.revokedAt!==null?"revoked":node.lastSeen===null?"never":current-node.lastSeen>5*60_000?"stale":"current";return {...node,heartbeatStatus,...(logicalJoins.length?{logicalJoins}:{})}})
       const pendingRevocations = pendingRevocationCount(store)
       // Publish only the actual validated machine endpoint and workspace, never
       // Access settings, registry internals or tokens. This path has passed owner auth.

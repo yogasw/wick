@@ -172,3 +172,46 @@ key. Do not enable the required flag on a live graph with older envelopes
 until they have been copied and verified; no production migration is
 performed by the smoke test. The Workspace recovery recipient and its
 independent owner-approved release remain separate implementation gates.
+
+
+### Workspace custody deposit (opt-in; release is not active)
+
+The existing scoped envelope policy, passkey step-up and proof-v1 publish
+transport support the separate `workspace-recovery` purpose. Its reserved
+recipient denotes a custodian, never an enrolled node. On private Control &
+Security, the operator-pinned hybrid public key (`WORKSPACE_RECOVERY_PUBLIC`,
+base64url) and its exact SHA-256 fingerprint
+(`WORKSPACE_RECOVERY_FINGERPRINT`) must agree. Only
+`WORKSPACE_RECOVERY_DEPOSIT_ENABLED=true` permits the owner to approve a
+custody scope. The original approved/committed same-node snapshot epoch must
+exist; the workspace envelope digest and public fingerprint must be distinct
+from the original device envelope. Direct machine reads of this purpose are
+forbidden. Disabling the scope or revoking its originating approval prevents
+subsequent publication and verification.
+
+The existing Linux prepare/publish commands accept `--workspace-recovery`.
+Preparation takes the pinned workspace public file/fingerprint, the exact
+original key ID/epoch, and protected existing source recovery private file
+(`--source-recovery-private`). It opens the retained original envelope and
+rewraps the same Tink keyset; the original source envelope and all snapshot
+ciphertext remain unchanged. A retry uses the retained workspace ciphertext,
+not a new key or nonce. Approve the exact retained scope via the original
+owner passkey envelope policy. The existing proof-v1 publisher then deposits
+the encrypted envelope in private R2 through the same Storage Worker.
+No private key is uploaded. A required R2 replica is independently read back.
+
+The `WORKSPACE_RECOVERY_REQUIRED` backup gate must remain off until secure
+recipient release, revocation recovery, rollback and native boot have been
+tested. When enabled, begin/commit require both the existing original key
+scope and the exact current R2 workspace envelope; per-chunk performance does
+not change. Gate Devices may show the same Workspace KMS SHA-256 ID for a
+Join only when the exact source receipt and its R2 custody are verified.
+A verified envelope is not proof that RKMS has unlocked either Wick process.
+
+Unlock policy must be independent of DB sync scope: **Manual approval** is
+default; **Auto-approve trusted devices** may later reuse an explicit
+owner-approved, bounded device/epoch/session policy for restart/update.
+Enrollment, new recovery target, changed key epoch or revocation require an
+independent fresh owner approval. Auto-approval is not operational until the
+existing KMS session-proof/atomic-consume path and core bootstrap are wired.
+No automatic copying of device private keys or silent local-mode fallback.

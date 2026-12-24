@@ -8,7 +8,8 @@ export const KEY_ENVELOPE_LIMIT=16*1024;
 // guards against accidentally passing a raw 32-byte key without parsing
 // or claiming cryptographic validation of arbitrary opaque ciphertext.
 export const KEY_ENVELOPE_MIN=1024;
-export type EnvelopePurpose="snapshot"|"delta";
+export const WORKSPACE_RECOVERY_RECIPIENT="workspace-recovery";
+export type EnvelopePurpose="snapshot"|"delta"|"workspace-recovery";
 export interface EnvelopeScope {
   purpose:EnvelopePurpose,workspace:string,dataset:string,sender:string,receiver:string,
   keyId:string,keyEpoch:number,recoveryFingerprint:string,envelopeSHA256:string,
@@ -24,7 +25,8 @@ export function parseEnvelopeScope(raw:unknown):EnvelopeScope {
   const {purpose,workspace,dataset,sender,receiver,keyId,keyEpoch,recoveryFingerprint,envelopeSHA256}=raw as EnvelopeScope;
   const s={purpose,workspace,dataset,sender,receiver,keyId,keyEpoch,recoveryFingerprint,envelopeSHA256};
   if(Object.keys(raw).length!==Object.keys(s).length||!Object.keys(s).every(k=>Object.hasOwn(raw,k))||
-    !["snapshot","delta"].includes(purpose)||
+    !["snapshot","delta","workspace-recovery"].includes(purpose)||
+    sender===WORKSPACE_RECOVERY_RECIPIENT||(purpose==="workspace-recovery"?receiver!==WORKSPACE_RECOVERY_RECIPIENT:receiver===WORKSPACE_RECOVERY_RECIPIENT)||
     ![workspace,dataset,sender,receiver,keyId].every(v=>typeof v==="string"&&id.test(v))||
     !Number.isSafeInteger(keyEpoch)||keyEpoch<1||keyEpoch>0xffffffff||
     typeof recoveryFingerprint!=="string"||!hash.test(recoveryFingerprint)||
@@ -58,9 +60,21 @@ export interface EnvelopeDeps {
   store:Store;
   authenticate:(workspace:string,actor:string,intent:string,credential:unknown)=>Promise<boolean>;
   live:(workspace:string,node:string)=>Promise<boolean>;
+  workspaceRecoveryFingerprint?:string;
 }
-export function createKeyEnvelopeRegistry({store,authenticate,live}:EnvelopeDeps) {
+export function createKeyEnvelopeRegistry({store,authenticate,live,workspaceRecoveryFingerprint}:EnvelopeDeps) {
+  function sourcePolicy(tx:Store,scope:EnvelopeScope){
+    if(scope.purpose!=="workspace-recovery")return;
+    if(!workspaceRecoveryFingerprint||scope.recoveryFingerprint!==workspaceRecoveryFingerprint)throw deny();
+    const source={...scope,purpose:"snapshot" as const,receiver:scope.sender};
+    const p=tx.get<Policy>(policyKey(source));
+    if(!p?.enabled||p.scope.keyId!==scope.keyId||p.scope.keyEpoch!==scope.keyEpoch||
+      p.scope.recoveryFingerprint===scope.recoveryFingerprint||p.scope.envelopeSHA256===scope.envelopeSHA256)throw deny();
+    const original=tx.get<RecordValue>(objectKey(p.scope));
+    if(!original||!equal(original.scope,p.scope))throw deny();
+  }
   function requirePolicy(tx:Store,scope:EnvelopeScope,revision?:number):Policy {
+    sourcePolicy(tx,scope);
     const p=tx.get<Policy>(policyKey(scope));
     if(!p?.enabled||!equal(p.scope,scope)||(revision!==undefined&&p.revision!==revision))throw deny();
     return p;
@@ -74,8 +88,13 @@ export function createKeyEnvelopeRegistry({store,authenticate,live}:EnvelopeDeps
         expectedRevision<0||expectedRevision>=Number.MAX_SAFE_INTEGER)throw deny();
     return store.atomic(tx=>{
       const prior=tx.get<Policy>(policyKey(scope));
-      const other=tx.get<Policy>(policyKey({...scope,purpose:scope.purpose==="snapshot"?"delta":"snapshot"}));
-      if(other?.scope.envelopeSHA256===scope.envelopeSHA256)throw deny();
+      if(enabled)sourcePolicy(tx,scope);
+      // Ordinary snapshot and delta remain separate; workspace custody
+      // is additionally pinned to the exact existing source epoch.
+      if(scope.purpose!=="workspace-recovery"){
+        const other=tx.get<Policy>(policyKey({...scope,purpose:scope.purpose==="snapshot"?"delta":"snapshot"}));
+        if(other?.scope.envelopeSHA256===scope.envelopeSHA256)throw deny();
+      }
       if((prior?.revision??0)!==expectedRevision||
         (prior&&(scope.keyEpoch<prior.scope.keyEpoch||
           (scope.keyEpoch>prior.scope.keyEpoch&&scope.envelopeSHA256===prior.scope.envelopeSHA256)||
@@ -85,10 +104,13 @@ export function createKeyEnvelopeRegistry({store,authenticate,live}:EnvelopeDeps
     });
   }
   function initialApproved(raw:unknown){
-    try{const scope=parseEnvelopeScope(raw),prior=store.get<Policy>(policyKey(scope));return prior?.enabled===true&&prior.revision===1&&equal(prior.scope,scope);}catch{return false;}
+    try{const scope=parseEnvelopeScope(raw),prior=store.get<Policy>(policyKey(scope));sourcePolicy(store,scope);return prior?.enabled===true&&prior.revision===1&&equal(prior.scope,scope);}catch{return false;}
   }
   async function checkLive(scope:EnvelopeScope){
-    if(await live(scope.workspace,scope.sender)!==true||await live(scope.workspace,scope.receiver)!==true)throw deny();
+    if(await live(scope.workspace,scope.sender)!==true)throw deny();
+    if(scope.purpose==="workspace-recovery"){
+      if(scope.recoveryFingerprint!==workspaceRecoveryFingerprint)throw deny();
+    }else if(await live(scope.workspace,scope.receiver)!==true)throw deny();
   }
   async function proof(scope:EnvelopeScope,actor:string,action:"store_key_envelope"|"read_key_envelope",credential:unknown){
     const intent=JSON.stringify({action,workspace:scope.workspace,actor_node:actor,purpose:scope.purpose,
@@ -118,6 +140,8 @@ export function createKeyEnvelopeRegistry({store,authenticate,live}:EnvelopeDeps
   }
   async function read(raw:unknown,credential:unknown) {
     const scope=parseEnvelopeScope(raw);
+    // Custody is not an enrolled node. No device-readable workspace envelope.
+    if(scope.purpose==="workspace-recovery")throw deny();
     await proof(scope,scope.receiver,"read_key_envelope",credential);
     const p=requirePolicy(store,scope);
     let existing=store.get<RecordValue>(objectKey(scope));

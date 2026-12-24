@@ -1,11 +1,15 @@
 // Distinct private capabilities. No public fetch, R2 bucket, raw key material,
 // presigned URL, or grant signer. Never bind the policy manager to a node.
 import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
+import {parseRecoveryPublic} from "../worker/src/database-join.ts";
 import {SQLiteStore} from "../worker/src/store.ts";
 import {createKeyEnvelopeRegistry,parseEnvelopeScope,KEY_ENVELOPE_LIMIT,KEY_ENVELOPE_MIN} from "./key-envelope-registry.ts";
 interface Env {
   WORKSPACE_ID:string;
   KEY_ENVELOPE_ENABLED?:string;
+  WORKSPACE_RECOVERY_DEPOSIT_ENABLED?:string;
+  WORKSPACE_RECOVERY_PUBLIC?:string;
+  WORKSPACE_RECOVERY_FINGERPRINT?:string;
   // Optional only until all existing approved envelopes are backfilled.
   KEY_ENVELOPE_R2_MIRROR?:{mirror(scope:unknown,bytes:Uint8Array):Promise<{verified:boolean}>;verify(scope:unknown):Promise<boolean>};
   KEY_ENVELOPE_R2_REQUIRED?:string;
@@ -21,6 +25,7 @@ export class KeyEnvelopeRegistry extends DurableObject<Env>{
     super(ctx,env);
     this.records=createKeyEnvelopeRegistry({
       store:new SQLiteStore(ctx.storage),
+      workspaceRecoveryFingerprint:env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED==="true"?env.WORKSPACE_RECOVERY_FINGERPRINT:undefined,
       authenticate:async(workspace,actor,intent,credential:any)=>{
         if(env.KEY_ENVELOPE_ENABLED!=="true"||workspace!==env.WORKSPACE_ID||!env.SYNC_NODE_IDENTITY||credential?.nodeId!==actor)return false;
         const identity=await env.SYNC_NODE_IDENTITY.authenticateIntent(workspace,actor,credential.token,credential.sequence,credential.proof,intent);
@@ -32,12 +37,23 @@ export class KeyEnvelopeRegistry extends DurableObject<Env>{
   private check(scope:unknown){
     if(this.env.KEY_ENVELOPE_ENABLED!=="true"||!scope||typeof scope!=="object"||(scope as {workspace?:unknown}).workspace!==this.env.WORKSPACE_ID)throw Error("key_envelope_unavailable");
   }
-  initialApproved(scope:unknown){this.check(scope);return this.records.initialApproved(scope);}
-  setPolicy(...args:Parameters<typeof this.records.setPolicy>){this.check(args[0]);return this.records.setPolicy(...args);}
-  publish(...args:Parameters<typeof this.records.publish>){this.check(args[0]);return this.records.publish(...args);}
+  private async requireCustodian(raw:unknown){
+    const purpose=(raw as {purpose?:unknown})?.purpose;
+    if(purpose!=="workspace-recovery")return;
+    const pin=await parseRecoveryPublic(this.env.WORKSPACE_RECOVERY_PUBLIC);
+    if(this.env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED!=="true"||!pin||pin.recoveryFingerprint!==this.env.WORKSPACE_RECOVERY_FINGERPRINT||
+      (Object.hasOwn(raw as object,"recoveryFingerprint")&&(raw as {recoveryFingerprint?:unknown}).recoveryFingerprint!==pin.recoveryFingerprint))throw Error("workspace_recovery_unavailable");
+  }
+  async initialApproved(scope:unknown){this.check(scope);await this.requireCustodian(scope);return this.records.initialApproved(scope);}
+  async setPolicy(...args:Parameters<typeof this.records.setPolicy>){
+    this.check(args[0]);const scope=parseEnvelopeScope(args[0]);
+    if(args[1])await this.requireCustodian(scope);
+    return this.records.setPolicy(scope,args[1],args[2]);
+  }
+  async publish(...args:Parameters<typeof this.records.publish>){this.check(args[0]);await this.requireCustodian(args[0]);return this.records.publish(...args);}
   read(...args:Parameters<typeof this.records.read>){this.check(args[0]);return this.records.read(...args);}
-  committed(...args:Parameters<typeof this.records.committed>){this.check(args[0]);return this.records.committed(...args);}
-  resolveCommitted(...args:Parameters<typeof this.records.resolveCommitted>){this.check(args[0]);return this.records.resolveCommitted(...args);}
+  async committed(...args:Parameters<typeof this.records.committed>){this.check(args[0]);await this.requireCustodian(args[0]);return this.records.committed(...args);}
+  async resolveCommitted(...args:Parameters<typeof this.records.resolveCommitted>){this.check(args[0]);await this.requireCustodian(args[0]);return this.records.resolveCommitted(...args);}
 }
 function registry(env:Env){
   if(env.KEY_ENVELOPE_ENABLED!=="true"||!env.WORKSPACE_ID||!env.KEY_ENVELOPE_REGISTRY)throw Error("key_envelope_unavailable");
@@ -55,7 +71,7 @@ export class KeyEnvelopePublisher extends WorkerEntrypoint<Env>{
     const scope=parseEnvelopeScope(raw);
     if(!(body instanceof Uint8Array)||body.byteLength<KEY_ENVELOPE_MIN||body.byteLength>KEY_ENVELOPE_LIMIT)throw Error("key_envelope_unavailable");
     const bytes=Uint8Array.from(body);
-    if(this.env.KEY_ENVELOPE_R2_REQUIRED==="true"&&!this.env.KEY_ENVELOPE_R2_MIRROR)throw Error("key_envelope_replica_unconfigured");
+    if((this.env.KEY_ENVELOPE_R2_REQUIRED==="true"||scope.purpose==="workspace-recovery")&&!this.env.KEY_ENVELOPE_R2_MIRROR)throw Error("key_envelope_replica_unconfigured");
     const result=await registry(this.env).publish(scope,bytes,credential);
     if(this.env.KEY_ENVELOPE_R2_MIRROR&&
       (await this.env.KEY_ENVELOPE_R2_MIRROR.mirror(scope,bytes)).verified!==true)throw Error("key_envelope_replica_missing");

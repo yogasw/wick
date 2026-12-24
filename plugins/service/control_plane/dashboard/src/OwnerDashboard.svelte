@@ -796,6 +796,19 @@
                   <div class="callout">
                     <strong>Join: {nodes.find(n=>n.id===join.peerId)?.label ?? 'Peer device'}</strong>
                     <p><span class="pill" class:warning={['resume-required','expired','status-unavailable'].includes(join.state)}>{joinStatusText[join.state] ?? 'Status unavailable'}</span></p>
+                    {#if join.recoveryIdentity}
+                      <p><strong>Backup recovery keys</strong> · epoch {join.recoveryIdentity.keyEpoch}</p>
+                      {#if join.recoveryIdentity.workspaceRecoveryFingerprint}<p><strong>Workspace KMS ID:</strong> <code>sha256:{join.recoveryIdentity.workspaceRecoveryFingerprint.slice(0,12)}…{join.recoveryIdentity.workspaceRecoveryFingerprint.slice(-8)}</code></p><small>Encrypted workspace recovery envelope verified in R2. Remote unlock is not yet verified.</small>{/if}
+                      <dl class="facts" aria-label="Approved backup recovery key identities">
+                        <div><dt>Source</dt><dd><code>{join.recoveryIdentity.sourceRecoveryFingerprint.slice(0,12)}…{join.recoveryIdentity.sourceRecoveryFingerprint.slice(-8)}</code></dd></div>
+                        <div><dt>Recipient</dt><dd><code>{join.recoveryIdentity.recipientRecoveryFingerprint.slice(0,12)}…{join.recoveryIdentity.recipientRecoveryFingerprint.slice(-8)}</code></dd></div>
+                      </dl>
+                      <details class="node-identifiers"><summary>Full SHA-256 recovery fingerprints</summary>
+                        <dl><dt>Source recovery key</dt><dd><code>{join.recoveryIdentity.sourceRecoveryFingerprint}</code></dd>
+                          <dt>Recipient recovery key</dt><dd><code>{join.recoveryIdentity.recipientRecoveryFingerprint}</code></dd>{#if join.recoveryIdentity.workspaceRecoveryFingerprint}<dt>Workspace KMS SHA-256</dt><dd><code>{join.recoveryIdentity.workspaceRecoveryFingerprint}</code></dd>{/if}</dl>
+                      </details>
+                      <small>Device-specific backup recovery · Workspace RKMS use is not established by this restore.</small>
+                    {/if}
                     {#if join.mapping}
                       <p>Mapping: {mappingStatusText[join.role==='source'?join.mapping.source:join.mapping.recipient]}</p>
                       {#if join.mapping.matchedRecords!==null}<p>Initial catalog: {join.mapping.matchedRecords} common · {join.mapping.sourceRecords} source / {join.mapping.recipientRecords} recipient records</p>{/if}

@@ -728,3 +728,25 @@ test('owner match recheck is exact, durable, idempotent and requires approved li
  store.put('node:'+source,{...live(source),revokedAt:f.options.now()});
  assert.equal((await f.owner('/v1/join-match/recheck',body)).status,409);
 });
+
+
+test('owner lists exact approved backup recovery identities, not key material or unverified epochs',async()=>{
+ const f=await testFixture(),store=f.storeRef(),env=f.env as any;
+ const source='source-key',recipient='recipient-key',keyEpoch=2,sourceRecoveryFingerprint='a'.repeat(64),recipientRecoveryFingerprint='b'.repeat(64),recoveryIdentity={sourceRecoveryFingerprint,recipientRecoveryFingerprint,keyEpoch};
+ const live=id=>({id,revokedAt:null,requiresDeviceProof:true,lastSeen:f.options.now()});
+ store.put('node:'+source,live(source));store.put('node:'+recipient,live(recipient));
+ const decision={sourceNode:source,workspace:env.WORKSPACE_ID,ticketHash:'T'.repeat(43),keyEpoch},claimed={nodeId:recipient,recoveryFingerprint:recipientRecoveryFingerprint,recoveryPublic:'PRIVATE_FIXTURE_DO_NOT_FORWARD'};
+ store.put('database-join:'+recipient,{decision,recipient:claimed,enrolledNodeId:recipient,enrolledFingerprint:'r'.repeat(43),state:'awaiting-artifact'});
+ let status:any={state:'envelope-ready',recoveryIdentity:{...recoveryIdentity,recoveryPublic:'PRIVATE_FIXTURE_DO_NOT_FORWARD'},permit:'PRIVATE_FIXTURE_DO_NOT_FORWARD'};
+ Object.assign(env,{GATE_DATABASE_JOIN_ENABLED:'true',GATE_JOIN_CHALLENGE_INGRESS_ENABLED:'true',ENROLLED_SYNC_CHUNK_IDENTITY:'true',NODE_REQUEST_AUTH:'proof-v1',SYNC_AUTHORITY_GRAPH_ID:'a'.repeat(64),SYNC_AUTHORITY_STATUS_MODE:'production',GATE_CHUNK_INGRESS_ENABLED:'true',GATE_KEY_ENVELOPE_INGRESS_ENABLED:'true',GATE_JOIN_R2_RESTORE_ENABLED:'true',GATE_JOIN_PASSKEY_REQUIRED:'true',JOIN_REVOKER:{revokeNode(){}},DATABASE_JOIN_AUTHORITY:{readiness(){},issue(){},queueJoin(){}},DATABASE_JOIN_CHALLENGE:{challengeSource(){},challengeRecipient(){},offerChallenge(){},answerChallenge(){}},CHUNK_COORDINATOR:{},CHUNK_RECIPIENT_COORDINATOR:{},KEY_ENVELOPE_PUBLISHER:{},KEY_ENVELOPE_RECIPIENT:{},JOIN_INVITATION_APPROVAL:{},JOIN_R2_SOURCE_EVIDENCE:{},JOIN_R2_ENVELOPE:{},JOIN_R2_CHUNK_READER:{},JOIN_R2_RESTORE_OWNER:{async status(d,r){assert.deepEqual(d,decision);assert.deepEqual(r,claimed);return status;}}});
+ assert.equal((await f.call('/v1/nodes')).status,401);
+ const rows=await (await f.owner('/v1/nodes')).json();
+ assert.equal(JSON.stringify(rows).includes('PRIVATE_FIXTURE_DO_NOT_FORWARD'),false);
+ for(const node of rows.nodes)assert.deepEqual(node.logicalJoins[0].recoveryIdentity,recoveryIdentity);
+ for(const bad of [{...recoveryIdentity,keyEpoch:3},{...recoveryIdentity,sourceRecoveryFingerprint:'untrusted'},{...recoveryIdentity,recipientRecoveryFingerprint:'c'.repeat(64)}]){
+  status={state:'envelope-ready',recoveryIdentity:bad};
+  for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)assert.equal(node.logicalJoins[0].recoveryIdentity,undefined);
+ }
+ status={state:'expired-or-revoked',recoveryIdentity};
+ for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)assert.equal(node.logicalJoins[0].recoveryIdentity,undefined);
+});

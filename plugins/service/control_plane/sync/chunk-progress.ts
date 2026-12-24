@@ -5,7 +5,7 @@ import type {BackupProgress} from "./backup-progress.ts";
 import {CHUNK_BYTES,CHUNK_AGGREGATE_LIMIT,CHUNK_MANIFEST_LIMIT} from "./bounded-chunk.ts";
 import {STREAM_FORMAT} from "./stream-multipart.ts";
 import type {Store} from "../worker/src/types.ts";
-import {parseEnvelopeScope} from "./key-envelope-registry.ts";
+import {parseEnvelopeScope,WORKSPACE_RECOVERY_RECIPIENT} from "./key-envelope-registry.ts";
 import type {EnvelopeScope} from "./key-envelope-registry.ts";
 import {parseChunkPolicyProbe} from "./chunk-policy-probe.ts";
 import type {ChunkPolicyProbe} from "./chunk-policy-probe.ts";
@@ -71,6 +71,9 @@ export interface ProgressDeps {
   // Optional required R2 envelope check in the reviewed graph. Deliberately
   // at baseline reservation and receipt only, never at each chunk phase.
   verifyEnvelopeReplica?:(scope:EnvelopeScope)=>Promise<boolean>;
+  workspaceRecoveryEnabled?:boolean;
+  workspaceRecoveryRequired?:boolean;
+  verifyWorkspaceReplica?:(scope:EnvelopeScope)=>Promise<boolean>;
   read?:(entry:Readonly<Record<string,unknown>>,lease:string)=>Promise<Uint8Array>;
   sign:(claims:readonly (string|number)[])=>Promise<string>;
   now?:()=>number;
@@ -82,7 +85,7 @@ export interface ProgressDeps {
     revalidate:(access:JoinRestoreAccess)=>Promise<boolean>;
   };
 }
-export function createChunkProgress({store,authenticate,live,transfer,resolveEnvelope,verifyEnvelopeReplica,read,sign,now=Date.now,productionGraphId:graphId=null,joinRestore}:ProgressDeps) {
+export function createChunkProgress({store,authenticate,live,transfer,resolveEnvelope,verifyEnvelopeReplica,workspaceRecoveryEnabled=false,workspaceRecoveryRequired=false,verifyWorkspaceReplica,read,sign,now=Date.now,productionGraphId:graphId=null,joinRestore}:ProgressDeps) {
   function requireRule(tx:Store,m:Policy & {policyEpoch?:number},epoch?:number) {
     const p=policyOf(m),r=tx.get<Rule>(ruleKey(p));
     if(!r?.enabled||JSON.stringify(r.policy)!==JSON.stringify(p)||(epoch!==undefined&&r.epoch!==epoch)||(m.policyEpoch!==undefined&&r.epoch!==m.policyEpoch))throw deny();
@@ -122,6 +125,15 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       (pinned!==undefined&&!sameEnvelope(exact,pinned)))throw deny();
     return exact;
   }
+  async function workspaceEnvelopeFor(m:Policy) {
+    const query:EnvelopeQuery={purpose:"workspace-recovery",...policyOf(m),receiver:WORKSPACE_RECOVERY_RECIPIENT};
+    if(!workspaceRecoveryEnabled||!verifyWorkspaceReplica)throw deny();
+    const resolved=await resolveEnvelope(query);
+    if(!resolved)throw deny();
+    const exact=parseEnvelopeScope(resolved);
+    if(!Object.entries(query).every(([k,v])=>exact[k as keyof EnvelopeScope]===v)||await verifyWorkspaceReplica(exact)!==true)throw deny();
+    return exact;
+  }
   async function pinnedEnvelope(r:Row) {
     if(!r.envelope)throw deny();
     return envelopeFor(r.manifest,r.envelope);
@@ -150,6 +162,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     await proof(m,{action:"begin",manifestSHA256:digest},credential);
     const envelope=await envelopeFor(m);
     if(verifyEnvelopeReplica&&await verifyEnvelopeReplica(envelope)!==true)throw deny();
+    if(workspaceRecoveryRequired)await workspaceEnvelopeFor(m);
     return store.atomic(tx=>{
       const r=requireRule(tx,m);
       const prior=tx.get<Row>(manifestKey(digest));
@@ -299,6 +312,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     await proof(m,{action:"commit",manifestSHA256:digest},credential);
     const envelope=await pinnedEnvelope(r);
     if(verifyEnvelopeReplica&&await verifyEnvelopeReplica(envelope)!==true)throw deny();
+    if(workspaceRecoveryRequired)await workspaceEnvelopeFor(m);
     requireRule(store,m,r.epoch);
     if(r.receipt){if(Number(r.receipt.claims[15])<=Math.floor(now()/1000))throw deny();return r.receipt;}
     if(r.progress.some(x=>x!==3)||(store.get<number>(headKey(m))??0)!==m.generation-1)throw deny();
@@ -308,6 +322,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     await checkLive(m);
     await pinnedEnvelope(r);
     if(verifyEnvelopeReplica&&await verifyEnvelopeReplica(envelope)!==true)throw deny();
+    if(workspaceRecoveryRequired)await workspaceEnvelopeFor(m);
     return store.atomic(tx=>{
       const current=tx.get<Row>(manifestKey(digest))!;requireRule(tx,m,r.epoch);
       if(!sameEnvelope(current.envelope,r.envelope))throw deny();
@@ -507,8 +522,12 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     const prior=row(head.digest),m=prior.manifest;if(!Object.entries(scope).every(([field,value])=>m[field as keyof Manifest]===value))throw deny();
     const receipt=requireCommitted(store,prior,head.digest,false);await checkLive(m);const envelope=await pinnedEnvelope(prior);
     const receiptDigest=await sha(JSON.stringify(receipt));
+    let workspaceRecoveryFingerprint:string|undefined;
+    if(workspaceRecoveryEnabled){
+      try{workspaceRecoveryFingerprint=(await workspaceEnvelopeFor(m)).recoveryFingerprint;}catch{/* never infer verified custody from configuration */}
+    }
     const current=store.get<VerifiedHead>(k),latest=row(head.digest);if(current?.digest!==head.digest||current.graphId!==graphId||!sameEnvelope(prior.envelope,latest.envelope)||JSON.stringify(requireCommitted(store,latest,head.digest,false))!==JSON.stringify(receipt))throw deny();
-    return {workspace,sourceNode,dataset,graphId,manifestDigest:head.digest,receiptDigest,generation:m.generation,keyEpoch:m.keyEpoch,recoveryFingerprint:envelope.recoveryFingerprint,policyEpoch:latest.epoch};
+    return {workspace,sourceNode,dataset,graphId,manifestDigest:head.digest,receiptDigest,generation:m.generation,keyEpoch:m.keyEpoch,recoveryFingerprint:envelope.recoveryFingerprint,policyEpoch:latest.epoch,...(workspaceRecoveryFingerprint?{workspaceRecoveryFingerprint}:{})};
   }
   // Owner-only, read-only inspection through the named authority status
   // binding. Progress is durable protocol evidence, not bucket inventory.

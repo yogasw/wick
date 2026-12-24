@@ -17,6 +17,8 @@ interface Env {
   };
   CHUNK_STORAGE?:{transfer(phase:Phase,entry:unknown,lease:string,body?:Uint8Array):Promise<unknown>};
   KEY_ENVELOPE_R2_REQUIRED?:string;
+  WORKSPACE_RECOVERY_DEPOSIT_ENABLED?:string;
+  WORKSPACE_RECOVERY_REQUIRED?:string;
   KEY_ENVELOPE_READINESS?:{resolveCommitted(scope:Omit<EnvelopeScope,"recoveryFingerprint"|"envelopeSHA256">):Promise<EnvelopeScope|null>;verifyReplica?(scope:EnvelopeScope):Promise<boolean>};
   CHUNK_READER?:{read(entry:unknown,lease:string):Promise<Uint8Array>};
   JOIN_R2_RESTORE_ENABLED?:string;
@@ -39,6 +41,9 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
       transfer:async(...args)=>{if(!env.CHUNK_STORAGE)throw Error("chunk_storage_unconfigured");return env.CHUNK_STORAGE.transfer(...args);},
       resolveEnvelope:async(scope)=>{if(!env.KEY_ENVELOPE_READINESS)throw Error("key_envelope_unconfigured");return env.KEY_ENVELOPE_READINESS.resolveCommitted(scope);},
       verifyEnvelopeReplica:env.KEY_ENVELOPE_R2_REQUIRED==="true"?async(scope)=>await env.KEY_ENVELOPE_READINESS?.verifyReplica?.(scope)===true:undefined,
+      workspaceRecoveryEnabled:env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED==="true",
+      workspaceRecoveryRequired:env.WORKSPACE_RECOVERY_REQUIRED==="true",
+      verifyWorkspaceReplica:async(scope)=>await env.KEY_ENVELOPE_READINESS?.verifyReplica?.(scope)===true,
       read:async(...args)=>{if(!env.CHUNK_READER)throw Error("chunk_reader_unconfigured");return env.CHUNK_READER.read(...args);},
       joinRestore:env.JOIN_R2_RESTORE_ENABLED==="true"&&env.JOIN_R2_RESTORE_ACCESS?{
         authorize:(proof,credential)=>env.JOIN_R2_RESTORE_ACCESS!.authorize(proof,credential),

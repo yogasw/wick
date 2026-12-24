@@ -70,7 +70,10 @@ func readR2JoinTrust() (r2JoinTrust, *ecdsa.PublicKey, error) {
 	return t, pin, nil
 }
 func r2JoinRecovery(t r2JoinTrust) (hpke.PrivateKey, error) {
-	raw, e := nodeRead(t.RecoveryPrivatePath, 4096)
+	return readPinnedRecoveryKey(t.RecoveryPrivatePath, t.RecoveryFingerprint)
+}
+func readPinnedRecoveryKey(path, fingerprint string) (hpke.PrivateKey, error) {
+	raw, e := nodeRead(path, 4096)
 	if e != nil {
 		return nil, e
 	}
@@ -80,7 +83,7 @@ func r2JoinRecovery(t r2JoinTrust) (hpke.PrivateKey, error) {
 		return nil, e
 	}
 	h := sha256.Sum256(key.PublicKey().Bytes())
-	if hex.EncodeToString(h[:]) != t.RecoveryFingerprint {
+	if hex.EncodeToString(h[:]) != fingerprint {
 		return nil, errJoinR2Native
 	}
 	return key, nil

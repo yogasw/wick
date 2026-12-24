@@ -12,7 +12,7 @@ const port=Number(process.env.WORKERD_TEST_PORT??"19867");
 let proc,closed;
 try{
  await mkdir(join(cwd,"sync"));await mkdir(join(cwd,"worker/src"),{recursive:true});await mkdir(join(cwd,"state"));
- const names=["sync/key-envelope-entrypoint","sync/key-envelope-registry","worker/src/store"];
+ const names=["sync/key-envelope-entrypoint","sync/key-envelope-registry","worker/src/store","worker/src/database-join","worker/src/auth"];
  for(const n of names)await writeModule(new URL("../"+n+".ts",import.meta.url),join(cwd,n+".mjs"));
  await writeFile(join(cwd,"identity.mjs"),`
  import {WorkerEntrypoint} from "cloudflare:workers";

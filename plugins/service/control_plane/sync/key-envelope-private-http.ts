@@ -25,6 +25,7 @@ export function privateKeyEnvelopeHTTP(endpoint:string,publisher:KeyEnvelopePubl
       const {workspace,actor_node,purpose,dataset,sender,receiver,keyId,keyEpoch,recoveryFingerprint,envelopeSHA256}=intent;
       const canonical={action,workspace,actor_node,purpose,dataset,sender,receiver,keyId,keyEpoch,recoveryFingerprint,envelopeSHA256};
       const scope=parseEnvelopeScope({purpose,workspace,dataset,sender,receiver,keyId,keyEpoch,recoveryFingerprint,envelopeSHA256});
+      if(scope.purpose==="workspace-recovery"&&action!=="store_key_envelope")throw deny();
       const actor=action==="store_key_envelope"?scope.sender:scope.receiver;
       const credential=JSON.parse(rawCredential);
       if(rawIntent!==JSON.stringify(canonical)||actor_node!==actor||

@@ -233,3 +233,16 @@ test('R2 status client reads only verified aggregate usage and rejects extra dat
   await assert.rejects(read({...fixture,temporary:fixture}),{code:'invalid_response'});
   await assert.rejects(read({...fixture,temporary:{...temporary,objectNames:['secret']}}),{code:'invalid_response'});
 });
+
+
+test('device cards only accept typed backup recovery fingerprints and epoch for an approved restore',async()=>{
+ const recoveryIdentity={sourceRecoveryFingerprint:'a'.repeat(64),recipientRecoveryFingerprint:'b'.repeat(64),keyEpoch:2};
+ const base={peerId:'peer',role:'recipient',state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,match:'not-verified',r2Restore:'envelope-ready'};
+ const load=async(join)=>loadOwnerOverview({request:async(path)=>path==='/v1/nodes'?Response.json({nodes:[{...node,logicalJoins:[join]}]}):Response.json({events:[]})});
+ const valid=await load({...base,recoveryIdentity:{...recoveryIdentity,recoveryPublic:'DO_NOT_FORWARD'}});
+ assert.deepEqual(valid.nodes[0].logicalJoins[0].recoveryIdentity,recoveryIdentity);
+ assert.equal(JSON.stringify(valid).includes('DO_NOT_FORWARD'),false);
+ for(const join of [{...base,r2Restore:'not-started',recoveryIdentity},{...base,recoveryIdentity:{...recoveryIdentity,keyEpoch:0}},{...base,recoveryIdentity:{...recoveryIdentity,keyEpoch:2**32}},{...base,recoveryIdentity:{...recoveryIdentity,sourceRecoveryFingerprint:'<script>'}}]){
+  assert.equal((await load(join)).nodes[0].logicalJoins[0].recoveryIdentity,undefined);
+ }
+});

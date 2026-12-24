@@ -1,5 +1,5 @@
 import type {MatchResult} from '../../sync/logical-data-match.ts';
-import type {JoinRestoreIntent} from '../../sync/join-r2-restore-policy.ts';
+import type {JoinRestoreIntent,JoinRecoveryIdentity} from '../../sync/join-r2-restore-policy.ts';
 import type {JoinSourceEvidence} from '../../sync/logical-policy.ts';
 import type {JoinRecipient,JoinOwnerProof} from './database-join.ts';
 import type {JoinR2EnvelopeRPC,JoinR2ChunkRPC} from '../../sync/join-r2-private-http.ts';
@@ -156,7 +156,7 @@ export interface WorkerEnv {
   GATE_JOIN_R2_RESTORE_ENABLED?:string
   JOIN_R2_ENVELOPE?:JoinR2EnvelopeRPC
   JOIN_R2_CHUNK_READER?:JoinR2ChunkRPC
-  JOIN_R2_RESTORE_OWNER?:{approve(intent:JoinRestoreIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof):Promise<unknown>;status?(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<{state:string;preview?:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}}>}
+  JOIN_R2_RESTORE_OWNER?:{approve(intent:JoinRestoreIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof):Promise<unknown>;status?(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<{state:string;recoveryIdentity?:JoinRecoveryIdentity;preview?:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}}>}
   JOIN_R2_SOURCE_EVIDENCE?:{evidence(workspace:string,source:string,dataset:string,graph:string):Promise<JoinSourceEvidence|null>}
   GATE_MACHINE_RATE_LIMITER?: RateLimiter
   GATE_CHUNK_INGRESS_ENABLED?: string

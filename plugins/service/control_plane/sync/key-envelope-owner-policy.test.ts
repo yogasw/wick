@@ -27,4 +27,20 @@ test("opaque envelope owner policy pins exact digest and fingerprint; fresh owne
  assert.deepEqual(await mutateKeyEnvelopePolicy(proposal,valid,env,options),{revision:1});
  assert.equal(await mutateKeyEnvelopePolicy(proposal,valid,env,options),null);
  live=false;assert.deepEqual(await mutateKeyEnvelopePolicy({...proposal,enabled:false,expectedRevision:1},valid,env,options),{revision:2});
+ // Owner approval is exact and the configured workspace custodian is not
+ // registered as a node. Only the actual server-pinned public fingerprint.
+ const pub=crypto.getRandomValues(new Uint8Array(1216)),fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",pub)),n=>n.toString(16).padStart(2,"0")).join("");
+ const custody={...scope,purpose:"workspace-recovery",receiver:"workspace-recovery",recoveryFingerprint:fingerprint,envelopeSHA256:"c".repeat(64)};
+ let custodyCalls=0;
+ const custodyEnv={...env,WORKSPACE_RECOVERY_DEPOSIT_ENABLED:"true",WORKSPACE_RECOVERY_PUBLIC:encode(pub),WORKSPACE_RECOVERY_FINGERPRINT:fingerprint,
+ KEY_ENVELOPE_POLICY_MANAGER:{async setPolicy(s,_enabled,expectedRevision){custodyCalls++;assert.deepEqual(s,custody);return {revision:expectedRevision+1};}},
+ SYNC_NODE_IDENTITY:{async isProofRegisteredAndNotRevoked(_w,n){assert.equal(n,"kilo");return true;}}};
+ const cp={scope:custody,enabled:true,expectedRevision:0};
+ assert.equal(await mutateKeyEnvelopePolicy(cp,valid,env,options),null);
+ assert.equal(await mutateKeyEnvelopePolicy({...cp,scope:{...custody,recoveryFingerprint:"d".repeat(64)}},valid,custodyEnv,options),null);
+ assert.equal(await mutateKeyEnvelopePolicy(cp,valid,{...custodyEnv,WORKSPACE_RECOVERY_PUBLIC:"invalid"},options),null);
+ assert.equal(await mutateKeyEnvelopePolicy(cp,await proof({sub:"other"}),custodyEnv,options),null);
+ assert.equal(custodyCalls,0);
+ assert.deepEqual(await mutateKeyEnvelopePolicy(cp,valid,custodyEnv,options),{revision:1});
+ assert.equal(custodyCalls,1);
 });

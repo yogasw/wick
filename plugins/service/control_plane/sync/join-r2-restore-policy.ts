@@ -25,6 +25,7 @@ export type JoinRestoreIntent={
 };
 type Row={intent:JoinRestoreIntent;decision:DatabaseJoinDecision;recipient:JoinRecipient;signature:string;envelopeDigest?:string;schemaDigest?:string;preview?:JoinRestorePreview;previewSignature?:string};
 export type SignedJoinRestorePermit={intent:JoinRestoreIntent;signature:string;recipientPublic:string;envelopeDigest?:string;envelopeCommitted:boolean;schemaDigest?:string;artifactSignature?:string;preview?:JoinRestorePreview;previewSignature?:string};
+export type JoinRecoveryIdentity={sourceRecoveryFingerprint:string;recipientRecoveryFingerprint:string;keyEpoch:number;workspaceRecoveryFingerprint?:string};
 export type JoinRestoreAccess={intent:JoinRestoreIntent;envelopeDigest:string};
 export const joinRestoreSigningInput=(i:JoinRestoreIntent)=>JSON.stringify(['wick-join-r2-restore-v1',i.workspace,i.graphId,i.ticketHash,i.sourceNode,i.recipientNode,i.sourceRecoveryFingerprint,i.recipientFingerprint,i.recipientRecoveryFingerprint,i.dataset,i.manifestDigest,i.receiptDigest,i.generation,i.keyEpoch,i.policyEpoch,i.expiresAt]);
 export const joinRestoreArtifactInput=(i:JoinRestoreIntent,ed:string,sd:string)=>JSON.stringify(['wick-join-r2-artifact-v1',i.workspace,i.graphId,i.ticketHash,i.manifestDigest,i.receiptDigest,i.recipientNode,i.recipientRecoveryFingerprint,ed,sd]);
@@ -33,7 +34,7 @@ export type JoinRestoreAction='publish-envelope'|'read-envelope'|'read-manifest'
 export type JoinRestorePreview={manifestDigest:string;receiptDigest:string;schemaDigest:string;connectorCount:number;customDefinitionCount:number;verifiedAt:number};
 export type JoinRestoreProof={actor:string;action:JoinRestoreAction;ticketHash:string;manifestDigest:string;recipientNode:string;envelopeDigest?:string;schemaDigest?:string;index?:number;chunkDigest?:string;previewDigest?:string};
 type Deps={
- store:Store;workspace:string;graphId:string;now:()=>number;
+ store:Store;workspace:string;graphId:string;now:()=>number;workspaceRecoveryEnabled?:boolean;
  // Authenticate a fresh purpose-bound owner passkey over the exact intent.
  verifyOwner:(intent:Readonly<JoinRestoreIntent>,proof:unknown)=>Promise<boolean>;
  signPermit:(body:string)=>Promise<string>;
@@ -218,13 +219,25 @@ export function createJoinR2RestorePolicy(d:Deps){
   // Completed preview is historical evidence, not renewed storage access.
   // Expiry alone must not send an already paired device back to Pair.
   if(await d.live(row.intent.workspace,row.intent.sourceNode)!==true||await d.live(row.intent.workspace,row.intent.recipientNode)!==true||!d.store.atomic(tx=>!tx.get(revoked(row.intent.sourceNode))&&!tx.get(revoked(row.intent.recipientNode))&&same(row,tx.get(key(row.intent.ticketHash)))))return {state:'expired-or-revoked'};
-  if(row.preview)return {state:'snapshot-validated',preview:{connectorCount:row.preview.connectorCount,customDefinitionCount:row.preview.customDefinitionCount,verifiedAt:row.preview.verifiedAt}};
+  // Display metadata only from the persisted exact owner-approved permit.
+  // It is not a claim that the backup key is a local or workspace-RKMS key
+  // currently active on either device. Never return the permit or public key.
+  const recoveryIdentity:JoinRecoveryIdentity={sourceRecoveryFingerprint:row.intent.sourceRecoveryFingerprint,recipientRecoveryFingerprint:row.intent.recipientRecoveryFingerprint,keyEpoch:row.intent.keyEpoch};
+  // Optional independently verified R2 custody of this exact historical
+  // baseline; it does not prove that a device has unlocked via RKMS.
+  if(d.workspaceRecoveryEnabled)try{
+   const e=await d.sourceEvidence(row.intent.workspace,row.intent.sourceNode,row.intent.dataset,row.intent.graphId);
+   if(e&&matchesSource(row.intent,e)&&text(e.workspaceRecoveryFingerprint,hash)&&e.workspaceRecoveryFingerprint!==row.intent.sourceRecoveryFingerprint&&e.workspaceRecoveryFingerprint!==row.intent.recipientRecoveryFingerprint)
+    recoveryIdentity.workspaceRecoveryFingerprint=e.workspaceRecoveryFingerprint;
+  }catch{/* leave workspace custody unknown */}
+  if(d.workspaceRecoveryEnabled&&(await d.live(row.intent.workspace,row.intent.sourceNode)!==true||await d.live(row.intent.workspace,row.intent.recipientNode)!==true||!d.store.atomic(tx=>!tx.get(revoked(row.intent.sourceNode))&&!tx.get(revoked(row.intent.recipientNode))&&same(row,tx.get(key(row.intent.ticketHash))))))return {state:'expired-or-revoked'};
+  if(row.preview)return {state:'snapshot-validated',recoveryIdentity,preview:{connectorCount:row.preview.connectorCount,customDefinitionCount:row.preview.customDefinitionCount,verifiedAt:row.preview.verifiedAt}};
   if(row.intent.expiresAt<=d.now())return {state:'resume-required'};
   if(!await check(row.intent)||await d.verifiedPossession(decision,recipient)!==true)return {state:'expired-or-revoked'};
   if(row.envelopeDigest&&await committedEnvelope(row.intent,row.envelopeDigest)){
-   return {state:'envelope-ready'};
+   return {state:'envelope-ready',recoveryIdentity};
   }
-  return {state:'awaiting-envelope'};
+  return {state:'awaiting-envelope',recoveryIdentity};
  }
  async function reportPreview(proof:JoinRestoreProof,preview:JoinRestorePreview,credential:unknown){
   if(proof.action!=='report-preview'||!exact(preview,['manifestDigest','receiptDigest','schemaDigest','connectorCount','customDefinitionCount','verifiedAt'])||![preview.manifestDigest,preview.receiptDigest,preview.schemaDigest].every(x=>text(x,hash))||![preview.connectorCount,preview.customDefinitionCount].every(x=>Number.isSafeInteger(x)&&x>=0&&x<=100000)||!Number.isSafeInteger(preview.verifiedAt)||preview.verifiedAt<=0||preview.verifiedAt>d.now())throw deny();

@@ -19,6 +19,7 @@ import (
 )
 
 const preparedBaselineEnvelopeFile = "baseline-envelope-prepared.json"
+const preparedWorkspaceEnvelopeFile = "baseline-workspace-envelope-prepared.json"
 const preparedBaselineEnvelopeFormat = "wick-control-plane-native-baseline-envelope-v1"
 
 var errPreparedEnvelope = errors.New("baseline envelope unavailable: independently verified recovery public key, exact retained ciphertext and owner-approved scope required")
@@ -29,12 +30,16 @@ type nativePreparedEnvelope struct {
 	Ciphertext []byte                      `json:"ciphertext"`
 }
 
-func (e nativePreparedEnvelope) valid(workspace, node string) bool {
+func (e nativePreparedEnvelope) validMode(workspace, node string, workspaceRecovery bool) bool {
 	i := e.Intent
+	receiver, purpose := node, chunkwire.KeyEnvelopeSnapshot
+	if workspaceRecovery {
+		receiver, purpose = chunkwire.KeyEnvelopeWorkspace, chunkwire.KeyEnvelopeWorkspace
+	}
 	h := sha256.Sum256(e.Ciphertext)
 	return e.Format == preparedBaselineEnvelopeFormat && i.Valid() && i.Action == chunkwire.StoreKeyEnvelope &&
-		i.Workspace == workspace && i.ActorNode == node && i.Sender == node && i.Receiver == node && i.Dataset == "all" &&
-		i.Purpose == chunkwire.KeyEnvelopeSnapshot && len(e.Ciphertext) >= 1 && len(e.Ciphertext) <= 16<<10 &&
+		i.Workspace == workspace && i.ActorNode == node && i.Sender == node && i.Receiver == receiver && i.Dataset == "all" &&
+		i.Purpose == purpose && len(e.Ciphertext) >= 1 && len(e.Ciphertext) <= 16<<10 &&
 		hex.EncodeToString(h[:]) == i.EnvelopeSHA256
 }
 func (e nativePreparedEnvelope) scope() snapshotstream.KeyEnvelopeScope {
@@ -42,14 +47,23 @@ func (e nativePreparedEnvelope) scope() snapshotstream.KeyEnvelopeScope {
 	return snapshotstream.KeyEnvelopeScope{Purpose: i.Purpose, EnvelopeSHA256: i.EnvelopeSHA256, KeyScope: snapshotstream.ChunkKeyScope{
 		Workspace: i.Workspace, Dataset: i.Dataset, Sender: i.Sender, Receiver: i.Receiver, KeyID: i.KeyID, KeyEpoch: i.KeyEpoch, RecoveryFingerprint: i.RecoveryFingerprint}}
 }
+func preparedEnvelopeFile(workspaceRecovery bool) string {
+	if workspaceRecovery {
+		return preparedWorkspaceEnvelopeFile
+	}
+	return preparedBaselineEnvelopeFile
+}
 func readPreparedBaselineEnvelope(state, workspace, node string) (nativePreparedEnvelope, error) {
+	return readPreparedEnvelopeMode(state, workspace, node, false)
+}
+func readPreparedEnvelopeMode(state, workspace, node string, workspaceRecovery bool) (nativePreparedEnvelope, error) {
 	var e nativePreparedEnvelope
-	raw, err := nodeRead(filepath.Join(state, preparedBaselineEnvelopeFile), 32<<10)
+	raw, err := nodeRead(filepath.Join(state, preparedEnvelopeFile(workspaceRecovery)), 32<<10)
 	if err != nil {
 		return e, errPreparedEnvelope
 	}
 	defer clear(raw)
-	if !decodeCanonicalBaseline(raw, &e) || !e.valid(workspace, node) {
+	if !decodeCanonicalBaseline(raw, &e) || !e.validMode(workspace, node, workspaceRecovery) {
 		clear(e.Ciphertext)
 		return nativePreparedEnvelope{}, errPreparedEnvelope
 	}
@@ -72,9 +86,9 @@ func prepareNativeBaselineEnvelope(o nodeOptions, dir *os.File, workspace, node 
 	if hex.EncodeToString(fp[:]) != o.recoveryFingerprint {
 		return errPreparedEnvelope
 	}
-	file := filepath.Join(o.state, preparedBaselineEnvelopeFile)
+	file := filepath.Join(o.state, preparedEnvelopeFile(o.workspaceRecovery))
 	if _, err = os.Lstat(file); err == nil {
-		e, err := readPreparedBaselineEnvelope(o.state, workspace, node)
+		e, err := readPreparedEnvelopeMode(o.state, workspace, node, o.workspaceRecovery)
 		if err != nil {
 			return err
 		}
@@ -87,17 +101,50 @@ func prepareNativeBaselineEnvelope(o nodeOptions, dir *os.File, workspace, node 
 		return errPreparedEnvelope
 	}
 	k := snapshotstream.ChunkKeyScope{Workspace: workspace, Dataset: "all", Sender: node, Receiver: node, KeyID: o.envelopeKeyID, KeyEpoch: uint32(o.envelopeEpoch), RecoveryFingerprint: o.recoveryFingerprint}
-	h, err := snapshotstream.NewKeyset()
-	if err != nil {
-		return errPreparedEnvelope
+	var scope snapshotstream.KeyEnvelopeScope
+	var wrapped []byte
+	purpose := chunkwire.KeyEnvelopeSnapshot
+	if o.workspaceRecovery {
+		// Rewrap the existing, exact retained source keyset; do not create or
+		// export a replacement key, decrypt the DB, or overwrite its envelope.
+		original, e := readPreparedBaselineEnvelope(o.state, workspace, node)
+		if e != nil {
+			return errPreparedEnvelope
+		}
+		defer clear(original.Ciphertext)
+		if original.Intent.KeyID != k.KeyID || original.Intent.KeyEpoch != k.KeyEpoch ||
+			original.Intent.RecoveryFingerprint == k.RecoveryFingerprint ||
+			!canonicalNodePath(o.sourceRecoveryPrivate) || !nodePathsDisjoint(o.sourceRecoveryPrivate, o.state) || !nodePathsDisjoint(o.sourceRecoveryPrivate, o.credential) ||
+			!nodePathsDisjoint(o.sourceRecoveryPrivate, o.recoveryPublic) {
+			return errPreparedEnvelope
+		}
+		private, e := readPinnedRecoveryKey(o.sourceRecoveryPrivate, original.Intent.RecoveryFingerprint)
+		if e != nil {
+			return errPreparedEnvelope
+		}
+		h, e := snapshotstream.OpenSnapshotRecoveryEnvelope(original.scope(), original.Ciphertext, private)
+		if e != nil {
+			return errPreparedEnvelope
+		}
+		k.Receiver = chunkwire.KeyEnvelopeWorkspace
+		purpose = chunkwire.KeyEnvelopeWorkspace
+		scope, wrapped, err = snapshotstream.PrepareWorkspaceRecoveryEnvelope(k, pub, h)
+	} else {
+		if o.sourceRecoveryPrivate != "" {
+			return errPreparedEnvelope
+		}
+		h, e := snapshotstream.NewKeyset()
+		if e != nil {
+			return errPreparedEnvelope
+		}
+		scope, wrapped, err = snapshotstream.PrepareSnapshotRecoveryEnvelope(k, pub, h)
 	}
-	scope, wrapped, err := snapshotstream.PrepareSnapshotRecoveryEnvelope(k, pub, h)
 	if err != nil {
 		return errPreparedEnvelope
 	}
 	defer clear(wrapped)
-	e := nativePreparedEnvelope{Format: preparedBaselineEnvelopeFormat, Intent: chunkwire.KeyEnvelopeIntent{Action: chunkwire.StoreKeyEnvelope, Workspace: workspace, ActorNode: node, Purpose: chunkwire.KeyEnvelopeSnapshot, Dataset: "all", Sender: node, Receiver: node, KeyID: k.KeyID, KeyEpoch: k.KeyEpoch, RecoveryFingerprint: k.RecoveryFingerprint, EnvelopeSHA256: scope.EnvelopeSHA256}, Ciphertext: wrapped}
-	if !e.valid(workspace, node) {
+	e := nativePreparedEnvelope{Format: preparedBaselineEnvelopeFormat, Intent: chunkwire.KeyEnvelopeIntent{Action: chunkwire.StoreKeyEnvelope, Workspace: workspace, ActorNode: node, Purpose: purpose, Dataset: "all", Sender: node, Receiver: k.Receiver, KeyID: k.KeyID, KeyEpoch: k.KeyEpoch, RecoveryFingerprint: k.RecoveryFingerprint, EnvelopeSHA256: scope.EnvelopeSHA256}, Ciphertext: wrapped}
+	if !e.validMode(workspace, node, o.workspaceRecovery) {
 		return errPreparedEnvelope
 	}
 	raw, err := json.Marshal(e)
@@ -105,13 +152,13 @@ func prepareNativeBaselineEnvelope(o nodeOptions, dir *os.File, workspace, node 
 		return errPreparedEnvelope
 	}
 	defer clear(raw)
-	if err = nodePublish(dir, preparedBaselineEnvelopeFile, raw); err != nil {
+	if err = nodePublish(dir, preparedEnvelopeFile(o.workspaceRecovery), raw); err != nil {
 		return errPreparedEnvelope
 	}
 	return json.NewEncoder(out).Encode(e.Intent)
 }
 func publishNativeBaselineEnvelope(ctx context.Context, o nodeOptions, workspace, node string, session *nodeclient.Session, out io.Writer) error {
-	e, err := readPreparedBaselineEnvelope(o.state, workspace, node)
+	e, err := readPreparedEnvelopeMode(o.state, workspace, node, o.workspaceRecovery)
 	if err != nil {
 		return err
 	}
@@ -128,6 +175,10 @@ func publishNativeBaselineEnvelope(ctx context.Context, o nodeOptions, workspace
 	if _, err = transport.Publish(ctx, e.scope(), e.Ciphertext); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(out, "Exact encrypted recovery envelope acknowledged. Backup policy and recovery custody still required.")
+	if o.workspaceRecovery {
+		_, err = fmt.Fprintln(out, "Workspace recovery ciphertext acknowledged in private storage. Recipient release and remote unlock are not enabled by deposit.")
+	} else {
+		_, err = fmt.Fprintln(out, "Exact encrypted recovery envelope acknowledged. Backup policy and recovery custody still required.")
+	}
 	return err
 }

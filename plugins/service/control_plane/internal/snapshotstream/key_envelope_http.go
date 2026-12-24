@@ -110,6 +110,14 @@ func PrepareSnapshotRecoveryEnvelope(k ChunkKeyScope, approvedPublic []byte, h *
 	return preparedKeyEnvelope(k, chunkwire.KeyEnvelopeSnapshot, raw, err)
 }
 
+// PrepareWorkspaceRecoveryEnvelope wraps an already retained source keyset
+// to the separately pinned workspace custodian. The caller must retain the
+// exact bytes for owner approval; no device read operation is permitted.
+func PrepareWorkspaceRecoveryEnvelope(k ChunkKeyScope, approvedPublic []byte, h *keyset.Handle) (KeyEnvelopeScope, []byte, error) {
+	raw, err := WrapChunkKeyForRecipient(k, approvedPublic, h)
+	return preparedKeyEnvelope(k, chunkwire.KeyEnvelopeWorkspace, raw, err)
+}
+
 // PrepareDeltaRecoveryEnvelope uses a separate purpose-bound delta key, not
 // a baseline keyset. The exact retained ciphertext/digest is approved later.
 func PrepareDeltaRecoveryEnvelope(k ChunkKeyScope, key, approvedPublic []byte) (KeyEnvelopeScope, []byte, error) {
