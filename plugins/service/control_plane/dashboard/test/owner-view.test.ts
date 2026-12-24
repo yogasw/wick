@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction } from '../src/owner-view.ts';
+import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction, joinRecipientTarget } from '../src/owner-view.ts';
 
 const now = 1_760_000_000_000;
 const node = (over) => ({ id: 'n', revokedAt: null, lastSeen: null, ...over });
@@ -53,6 +53,9 @@ test('join action follows R2 recovery then exact mapping then automatic match',(
   assert.equal(joinNextAction({...approved,match:'not-verified'},false,true),'request-match');
   assert.equal(joinNextAction({...approved,match:'not-verified',matchRecheck:{status:'pending'}},false,true),'verify');
   assert.equal(joinNextAction({...approved,match:'match'},false,true),'verify');
+  assert.equal(joinNextAction({...approved,match:'different'},false,true),'request-match');
+  assert.equal(joinNextAction({...approved,match:'different',matchRecheck:{status:'pending'}},false,true),'verify');
+  assert.equal(joinNextAction({...approved,match:'different',matchRecheck:{status:'timeout'}},false,true),'retry-match');
   assert.equal(joinNextAction({...approved,match:'not-verified'},false,false),'sync');
   assert.equal(joinNextAction({...approved,role:'source',match:'not-verified'},false,true),'source');
   assert.equal(joinNextAction({...approved,matchRecheck:{status:'timeout'}},true,true),'retry-match');
@@ -63,4 +66,12 @@ test('join action follows R2 recovery then exact mapping then automatic match',(
   assert.equal(joinNextAction({...base,state:'expired',resumeAvailable:false},true,true),'wait');
   assert.equal(joinNextAction({...base,r2Restore:undefined},true,true),'mapping');
   assert.equal(joinNextAction({...base,mapping:{source:'waiting-catalog',recipient:'awaiting-owner'},r2Restore:'snapshot-validated'},true,true),'mapping');
+});
+
+test('source card points to the exact mirrored recipient join, not an arbitrary device',()=>{
+  const source={id:'source',logicalJoins:[{peerId:'recipient',role:'source'}]};
+  const recipient={id:'recipient',logicalJoins:[{peerId:'source',role:'recipient'}]};
+  assert.equal(joinRecipientTarget('source','recipient',[source,recipient]),'join:recipient:source');
+  assert.equal(joinRecipientTarget('source','recipient',[source]),null);
+  assert.equal(joinRecipientTarget('source','recipient',[source,{...recipient,logicalJoins:[{peerId:'other',role:'recipient'}]}]),null);
 });

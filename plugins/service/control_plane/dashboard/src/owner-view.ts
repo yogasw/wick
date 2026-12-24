@@ -100,6 +100,14 @@ export function joinNextAction(join: {
   if (mapping.source!=='approved' || mapping.recipient!=='approved') return 'wait-mapping';
   if (!matchEnabled) return 'sync';
   if (join.matchRecheck?.status==='timeout') return 'retry-match';
-  if (join.match==='not-verified' && join.matchRecheck?.status!=='pending') return 'request-match';
+  if (['not-verified','different'].includes(join.match??'') && join.matchRecheck?.status!=='pending') return 'request-match';
   return 'verify';
+}
+
+
+// Source-card navigation is informational, never a second approval. Only
+// point to an actual mirrored recipient card for the same join.
+export function joinRecipientTarget(sourceId:string, peerId:string, nodes:readonly {id:string;logicalJoins?:readonly {peerId:string;role:string}[]}[]) {
+  const peer=nodes.find(n=>n.id===peerId);
+  return peer?.logicalJoins?.some(j=>j.role==='recipient' && j.peerId===sourceId)?'join:'+peerId+':'+sourceId:null;
 }

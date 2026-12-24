@@ -13,7 +13,7 @@
   import { routeFromHash } from './owner-navigation.ts';
   import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.ts';
   import { storageSources, storageSetupBrief } from './storage-setup.ts';
-  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent, joinNextAction } from './owner-view.ts';
+  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent, joinNextAction, joinRecipientTarget } from './owner-view.ts';
 
   let pairingSetup = $state<PairingSetup|null>(null);
   let infrastructure = $state<OwnerInfrastructure|null>(null);
@@ -797,9 +797,16 @@
                 {#each node.logicalJoins as join (join.peerId)}
                   {@const action=joinNextAction(join,infrastructure?.r2JoinRestore===true,infrastructure?.logicalMatchEnabled===true)}
                   {@const peerLabel=nodes.find(n=>n.id===join.peerId)?.label ?? 'Peer device'}
-                  <div class="callout">
+                  {@const recipientTarget=join.role==='source'?joinRecipientTarget(node.id,join.peerId,nodes):null}
+                  <div class="callout" id={'join:'+node.id+':'+join.peerId} tabindex="-1">
                     <strong>Join: {join.role==='recipient'?peerLabel+' → '+node.label:node.label+' → '+peerLabel}</strong>
                     <p>{join.role==='source'?'Source · data remains here':'Recipient · reads verified backup from private R2'}</p>
+                    {#if join.role==='source'}
+                      <p>Continue on the recipient's Join card for the next required approval or check.</p>
+                      {#if recipientTarget}
+                        <button type="button" onclick={()=>{const target=document.getElementById(recipientTarget);target?.focus({preventScroll:true});target?.scrollIntoView({block:'start'});}}>Go to recipient: {peerLabel}</button>
+                      {:else}<small>Recipient Join card not available. Refresh the device list.</small>{/if}
+                    {/if}
                     <p><span class="pill" class:warning={['resume-required','expired','status-unavailable'].includes(join.state)}>{joinStatusText[join.state] ?? 'Status unavailable'}</span></p>
                     {#if join.recoveryIdentity}
                       <p><strong>Backup recovery keys</strong> · epoch {join.recoveryIdentity.keyEpoch}</p>
@@ -819,6 +826,9 @@
                       {#if join.mapping.matchedRecords!==null}<p>Catalog discovery (not data match): {join.mapping.matchedRecords} common · {join.mapping.sourceRecords} source / {join.mapping.recipientRecords} recipient records</p>{/if}
                     {:else}<p>Mapping: waiting for verified recovery</p>{/if}
                     <p><strong>Data match:</strong> {join.match==='match'?'Match (approved scope)':join.match==='different'?'Different / conflict':join.match==='matching'?'Sync verification pending':'Not verified'}</p>
+                    {#if join.match==='different'}
+                      <p role="status">Verified evidence differs within the approved scope. Review the affected components on Wick; conflicting records are not automatically overwritten. Request fresh signed evidence after reviewing the differences.</p>
+                    {/if}
                     {#if join.dataMatch}
                       <small>Checked {localTime(join.dataMatch.checkedAt)}</small>
                       <dl class="facts" aria-label="Verified component matches">
@@ -850,8 +860,8 @@
                       </dl>
                       <small>Match covers only owner-approved portable connector records. Excluded data is not counted as matched.</small>
                     </details>
-                    {#if join.role==='recipient' && join.state==='awaiting-artifact' && infrastructure?.r2JoinRestore && canWrite}
-                      {#if action==='restore'}
+                    {#if join.role==='recipient' && join.state==='awaiting-artifact' && infrastructure?.r2JoinRestore}
+                      {#if action==='restore' && canWrite}
                         {#if restoreReview===node.id}
                           <div class="callout" role="group" aria-label="Authorize R2 restore">
                             <strong>Restore from {nodes.find(n=>n.id===join.peerId)?.label??'source'}</strong>
@@ -860,6 +870,7 @@
                             <button type="button" onclick={()=>restoreReview=null}>Cancel</button>
                           </div>
                         {:else}<button class="primary" type="button" onclick={()=>restoreReview=node.id} disabled={resumePending!==null}>{join.r2Restore==='resume-required'?'Resume R2 restore':'Continue Join from R2'}</button>{/if}
+                      {:else if action==='restore'}<p>R2 restore requires owner approval.</p>
                       {:else if join.r2Restore==='awaiting-envelope'}<p role="status">Restore approved · preparing encrypted recovery envelope</p>
                       {:else if join.r2Restore==='envelope-ready'}<p role="status">Recovery envelope ready · waiting for R2 snapshot validation</p>
                       {:else if join.r2Restore==='snapshot-validated' && join.r2Preview}<p role="status">R2 snapshot validation reported · {join.r2Preview.connectorCount} connectors · {join.r2Preview.customDefinitionCount} custom definitions. Live import and Data match are separate.</p>
@@ -877,7 +888,9 @@
                       {:else if action==='sync'}
                         <p role="status">Scope approved. Data match verification is unavailable in this deployment.</p>
                       {:else if action==='verify' || action==='request-match'}
-                        <p role="status">Scope approved. Waiting for verified sync.</p>
+                        {#if join.match==='different'}<p role="status">Scope approved. Differences require review.</p>
+                        {:else if join.match==='match'}<p role="status">Scope approved. Current evidence matches.</p>
+                        {:else}<p role="status">Scope approved. Waiting for verified sync.</p>{/if}
                       {/if}
                     {/if}
                   </div>
