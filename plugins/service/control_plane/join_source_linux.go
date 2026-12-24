@@ -62,20 +62,26 @@ func sourceJoinEvidence(o nodeOptions, dir *os.File, d nodeclient.JoinDecision) 
 	if e != nil || !validBaselineAck(prepared, pin, ack) {
 		return errLogicalRuntime
 	}
-	// Canonical provider wire receipt has raw URL-safe signature, unlike
-	// the local Go []byte journal representation.
-	wire, e := json.Marshal(struct {
-		Claims    []json.RawMessage `json:"claims"`
-		Signature string            `json:"signature"`
-	}{ack.Receipt.Claims, base64.RawURLEncoding.EncodeToString(ack.Receipt.Signature)})
-	if e != nil {
-		return errLogicalRuntime
-	}
-	h := sha256.Sum256(wire)
-	if hex.EncodeToString(h[:]) != d.ReceiptDigest {
+	hash, e := sourceJoinReceiptDigest(ack.Receipt.Claims, ack.Receipt.Signature)
+	if e != nil || hash != d.ReceiptDigest {
 		return errLogicalRuntime
 	}
 	return nil
+}
+
+// The chunk receipt signer returns btoa(DER): RFC 4648 standard padded
+// Base64, not the URL-safe encoding used by the join decision signature.
+// Preserve the exact provider wire shape when binding a verified receipt.
+func sourceJoinReceiptDigest(claims []json.RawMessage, signature []byte) (string, error) {
+	wire, err := json.Marshal(struct {
+		Claims    []json.RawMessage `json:"claims"`
+		Signature []byte            `json:"signature"`
+	}{claims, signature})
+	if err != nil {
+		return "", err
+	}
+	h := sha256.Sum256(wire)
+	return hex.EncodeToString(h[:]), nil
 }
 
 const sourceJoinTrustDomain = "wick/control-plane/source-join-trust/v1\x00"

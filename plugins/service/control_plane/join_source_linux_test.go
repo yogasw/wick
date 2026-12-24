@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -188,5 +189,21 @@ func TestWorkerdSourceTrustInterop(t *testing.T) {
 	}
 	if _, e = verifySourceJoinTrust(&vector.Delegation, c.Decision, a, v, time.UnixMilli(c.IssuedAt+1), scope...); e != nil {
 		t.Fatal("Workerd source trust signature not verified by Go", e)
+	}
+}
+
+// The authority hashes the exact signed receipt object, whose DER signature
+// is encoded with standard padded Base64 by the TypeScript receipt signer.
+func TestJoinSourceReceiptDigestMatchesProviderWire(t *testing.T) {
+	claims := []json.RawMessage{json.RawMessage(`"wick-chunk-receipt-v1"`), json.RawMessage(`7`)}
+	signature := []byte{0xfb, 0xff, 0x00, 0x01}
+	want := sha256.Sum256([]byte(`{"claims":["wick-chunk-receipt-v1",7],"signature":"+/8AAQ=="}`))
+	got, err := sourceJoinReceiptDigest(claims, signature)
+	if err != nil || got != fmt.Sprintf("%x", want) {
+		t.Fatalf("provider receipt digest mismatch: %v", err)
+	}
+	wrong := sha256.Sum256([]byte(`{"claims":["wick-chunk-receipt-v1",7],"signature":"-_8AAQ"}`))
+	if got == fmt.Sprintf("%x", wrong) {
+		t.Fatal("URL-safe unpadded signature accepted as provider representation")
 	}
 }
