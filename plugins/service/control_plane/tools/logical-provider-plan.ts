@@ -3,7 +3,7 @@
 // to an independent development graph.
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {resolve,relative} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,URL} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const prefix='wick-cp-logical-lab-',bucket='wick-controlplane-immutable-staging';
 type Service={binding:string,service:string,entrypoint:string};

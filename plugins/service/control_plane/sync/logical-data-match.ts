@@ -76,3 +76,14 @@ export async function compareVerifiedReplicaHeads(d:Deps,source:MatchEvidence,re
   return {state,components:result,checkedAt};
  }catch{return unavailable;}
 }
+
+// Bound aggregate output before it reaches the Gate owner response.
+export function validMatchResult(raw:unknown,now:number):raw is MatchResult{
+ const r=raw as MatchResult;
+ if(!exact(r,['state','components','checkedAt'])||!['not-verified','matching','different','match'].includes(r.state)||!Number.isSafeInteger(r.checkedAt)||r.checkedAt>now||now-r.checkedAt>120000||!Array.isArray(r.components)||r.components.length>datasets.length)return false;
+ if(r.state==='not-verified')return r.components.length===0;
+ if(!r.components.length||new Set(r.components.map(c=>c.dataset)).size!==r.components.length)return false;
+ if(r.components.some(c=>!exact(c,['dataset','expected','matched','pending','conflicts','different'])||!datasets.includes(c.dataset)||![c.expected,c.matched,c.pending,c.conflicts,c.different].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=maxRecords)||c.expected===0||c.matched+c.pending+c.conflicts+c.different!==c.expected))return false;
+ const state=r.components.some(c=>c.conflicts||c.different)?'different':r.components.some(c=>c.pending)?'matching':'match';
+ return state===r.state;
+}

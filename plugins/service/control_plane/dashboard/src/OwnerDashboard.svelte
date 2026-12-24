@@ -7,7 +7,7 @@
     loadOwnerOverview, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, syncRequestable,
     createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, pairingLabel, LOGOUT_PATH,
   } from './owner-client.js';
-  import { authorizeJoinPasskey, resumeOwnerJoin } from './owner-policy-stepup.js';
+  import { authorizeJoinPasskey, resumeOwnerJoin, approveJoinR2Restore } from './owner-policy-stepup.js';
   import { routeFromHash } from './owner-navigation.js';
   import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.js';
   import { storageSources, storageSetupBrief } from './storage-setup.js';
@@ -26,6 +26,7 @@
   let revokePending = $state(false);
   let syncPending = $state(false);
   let resumePending = $state(null),resumeNotice = $state(null),quietRefreshing = false;
+ let restoreReview=$state(null);
   let actionResult = $state(null);
   let dialog = $state();
   let cancelButton = $state();
@@ -334,6 +335,14 @@
     const active=new AbortController();mutationController=active;
     try{await resumeOwnerJoin(node.id,{signal:active.signal});resumeNotice={nodeId:node.id,text:'Resume approved. Both devices will retry recovery proof automatically.'};}
     catch(e){resumeNotice={nodeId:node.id,text:e?.message==='owner_stepup_cancelled'||e?.name==='NotAllowedError'?'Passkey cancelled. Existing pairing is unchanged.':'Resume unavailable. Check both devices and refresh before retrying.'};}
+    finally{resumePending=null;mutationController=undefined;await reload(true);}
+  }
+  async function continueR2Join(node,join){
+    if(!canWrite||resumePending||syncPending||revokePending||!infrastructure?.r2JoinRestore||join.role!=='recipient'||join.state!=='awaiting-artifact'||!['not-started','resume-required'].includes(join.r2Restore))return;
+    resumePending=node.id;resumeNotice=null;restoreReview=null;
+    const active=new AbortController();mutationController=active;
+    try{await approveJoinR2Restore(node.id,join.peerId,{signal:active.signal});resumeNotice={nodeId:node.id,text:'R2 restore approved. Wick will prepare the encrypted recovery envelope and verify the original backup. Data match is not yet verified.'};}
+    catch(e){resumeNotice={nodeId:node.id,text:e?.message==='owner_stepup_cancelled'||e?.name==='NotAllowedError'?'Passkey cancelled. Existing pairing is unchanged.':'R2 continuation unavailable. Refresh and retry.'};}
     finally{resumePending=null;mutationController=undefined;await reload(true);}
   }
   const syncStatusText = {
@@ -782,7 +791,30 @@
                       <p>Mapping: {mappingStatusText[join.role==='source'?join.mapping.source:join.mapping.recipient]}</p>
                       {#if join.mapping.matchedRecords!==null}<p>Initial catalog: {join.mapping.matchedRecords} common · {join.mapping.sourceRecords} source / {join.mapping.recipientRecords} recipient records</p>{/if}
                     {:else}<p>Mapping: waiting for verified recovery</p>{/if}
-                    <p><strong>Data match:</strong> Not verified</p>
+                    <p><strong>Data match:</strong> {join.match==='match'?'Match (approved scope)':join.match==='different'?'Different / conflict':join.match==='matching'?'Sync verification pending':'Not verified'}</p>
+                    {#if join.dataMatch}
+                      <small>Checked {localTime(join.dataMatch.checkedAt)}</small>
+                      <dl class="facts" aria-label="Verified component matches">
+                        {#each join.dataMatch.components as component (component.dataset)}
+                          <div><dt>{component.dataset}</dt><dd>{component.matched}/{component.expected} verified{#if component.pending}{' · '}{component.pending} pending{/if}{#if component.different}{' · '}{component.different} different{/if}{#if component.conflicts}{' · '}{component.conflicts} conflicts{/if}</dd></div>
+                        {/each}
+                      </dl>
+                    {/if}
+                    {#if join.role==='recipient' && join.state==='awaiting-artifact' && infrastructure?.r2JoinRestore && canWrite}
+                      {#if ['not-started','resume-required'].includes(join.r2Restore)}
+                        {#if restoreReview===node.id}
+                          <div class="callout" role="group" aria-label="Authorize R2 restore">
+                            <strong>Restore from {nodes.find(n=>n.id===join.peerId)?.label??'source'}</strong>
+                            <p>Authorize this paired device to decrypt the selected verified full backup from private R2. Existing device identity stays local. Portable import and data match require their own verified results.</p>
+                            <button class="primary" type="button" onclick={()=>void continueR2Join(node,join)} disabled={resumePending!==null}>Approve with passkey</button>
+                            <button type="button" onclick={()=>restoreReview=null}>Cancel</button>
+                          </div>
+                        {:else}<button class="primary" type="button" onclick={()=>restoreReview=node.id} disabled={resumePending!==null}>{join.r2Restore==='resume-required'?'Resume R2 restore':'Continue Join from R2'}</button>{/if}
+                      {:else if join.r2Restore==='awaiting-envelope'}<p role="status">Restore approved · preparing encrypted recovery envelope</p>
+                      {:else if join.r2Restore==='envelope-ready'}<p role="status">Recovery envelope ready · waiting for R2 snapshot validation</p>
+                      {:else if join.r2Restore==='snapshot-validated' && join.r2Preview}<p role="status">R2 snapshot validation reported · {join.r2Preview.connectorCount} connectors · {join.r2Preview.customDefinitionCount} custom definitions. Live import and Data match are separate.</p>
+                      {:else if join.r2Restore==='expired-or-revoked'}<p>Restore authorization expired or revoked. Existing pairing is unchanged.</p>{/if}
+                    {/if}
                     {#if join.resumeAvailable && canWrite}
                       <button type="button" class="primary" disabled={resumePending!==null||syncPending||revokePending} onclick={()=>void submitResume(node)}>{resumePending===node.id?'Waiting for passkey…':'Resume Join'}</button>
                       <small>Keep the existing pairing and recovery keys.</small>

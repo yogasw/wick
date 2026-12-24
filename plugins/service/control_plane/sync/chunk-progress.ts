@@ -9,6 +9,7 @@ import {parseEnvelopeScope} from "./key-envelope-registry.ts";
 import type {EnvelopeScope} from "./key-envelope-registry.ts";
 import {parseChunkPolicyProbe} from "./chunk-policy-probe.ts";
 import type {ChunkPolicyProbe} from "./chunk-policy-probe.ts";
+import type {JoinRestoreAccess,JoinRestoreProof} from "./join-r2-restore-policy.ts";
 
 const id=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const hash=/^[0-9a-f]{64}$/u;
@@ -19,7 +20,7 @@ type Manifest={format:string,workspace:string,sender:string,receiver:string,data
 type Policy={workspace:string,sender:string,receiver:string,dataset:string,keyId:string,keyEpoch:number};
 type Phase="stage"|"promote"|"verify";
 type LeasePhase=Phase|"read";
-type Lease={digest:string,index:number,phase:LeasePhase,expires:number};
+type Lease={digest:string,index:number,phase:LeasePhase,expires:number,join?:JoinRestoreAccess};
 type EnvelopeQuery=Omit<EnvelopeScope,"recoveryFingerprint"|"envelopeSHA256">;
 type Row={manifest:Manifest,epoch:number,envelope:EnvelopeScope,progress:number[],receipt?:Receipt,startedAt?:number,updatedAt?:number};
 type Rule={policy:Policy,epoch:number,enabled:boolean};
@@ -71,8 +72,14 @@ export interface ProgressDeps {
   sign:(claims:readonly (string|number)[])=>Promise<string>;
   now?:()=>number;
   productionGraphId?:string|null;
+  // Optional reviewed, private cross-device restore authority. Absent by
+  // default. Does not reuse source credentials or a same-node read grant.
+  joinRestore?:{
+    authorize:(proof:JoinRestoreProof,credential:unknown)=>Promise<JoinRestoreAccess>;
+    revalidate:(access:JoinRestoreAccess)=>Promise<boolean>;
+  };
 }
-export function createChunkProgress({store,authenticate,live,transfer,resolveEnvelope,read,sign,now=Date.now,productionGraphId:graphId=null}:ProgressDeps) {
+export function createChunkProgress({store,authenticate,live,transfer,resolveEnvelope,read,sign,now=Date.now,productionGraphId:graphId=null,joinRestore}:ProgressDeps) {
   function requireRule(tx:Store,m:Policy & {policyEpoch?:number},epoch?:number) {
     const p=policyOf(m),r=tx.get<Rule>(ruleKey(p));
     if(!r?.enabled||JSON.stringify(r.policy)!==JSON.stringify(p)||(epoch!==undefined&&r.epoch!==epoch)||(m.policyEpoch!==undefined&&r.epoch!==m.policyEpoch))throw deny();
@@ -166,21 +173,22 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
         (unexpired&&Number(r.receipt.claims[15])<=Math.floor(now()/1000)))throw deny();
     return r.receipt;
   }
-  function reserveLease(tx:Store,lease:string,digest:string,index:number,phase:LeasePhase){
+  function reserveLease(tx:Store,lease:string,digest:string,index:number,phase:LeasePhase,join?:JoinRestoreAccess){
     const leases=tx.list<{expires:number}>("chunk:lease:",1024);
     let active=0;
     for(const [key,record] of leases){
       if(record.expires<=now())tx.remove(key);else active++;
     }
     if(active>=128||leases.length>=1024)throw deny();
-    tx.put("chunk:lease:"+lease,{digest,index,phase,expires:now()+30000});
+    if(join&&phase!=="read")throw deny();
+    tx.put("chunk:lease:"+lease,{digest,index,phase,expires:now()+30000,...(join?{join}:{})});
   }
   function checkLease(lease:string,phase:LeasePhase) {
     const l=store.get<Lease>("chunk:lease:"+lease);
     if(!l||l.expires<=now()||l.phase!==phase)throw deny();
     const r=row(l.digest);
     if(!r.envelope)throw deny();
-    if(phase==="read")requireCommitted(store,r,l.digest,true);
+    if(phase==="read")requireCommitted(store,r,l.digest,!l.join);
     else {
       requireRule(store,r.manifest,r.epoch);
       if(r.receipt||r.progress[l.index]<ranks[phase]-1||
@@ -189,11 +197,12 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     return {l,r};
   }
   async function authorizeLease(lease:string,submitted:any,phase:LeasePhase) {
-    const {r}=checkLease(lease,phase);
+    const {l,r}=checkLease(lease,phase);
+    if(l.join)await checkedJoin(l.join,l.digest);
     await checkLive(r.manifest);
     await pinnedEnvelope(r);
     const current=checkLease(lease,phase);
-    if(!sameEnvelope(r.envelope,current.r.envelope))throw deny();
+    if(!sameEnvelope(r.envelope,current.r.envelope)||JSON.stringify(l.join)!==JSON.stringify(current.l.join))throw deny();
     const trusted=entry(current.r.manifest,current.l.digest,current.l.index);
     if(!Object.entries(trusted).every(([k,v])=>submitted?.[k]===v))throw deny();
     return trusted;
@@ -363,6 +372,62 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       return bytes;
     }finally{store.remove("chunk:lease:"+lease);}
   }
+  // Keep the original committed physical manifest and its historical
+  // receipt intact. Fresh recipient authorization is separate; renewing the
+  // original receipt would change the exact owner-approved receipt digest.
+  async function checkedJoin(access:JoinRestoreAccess,digest:string){
+    const i=access?.intent;
+    if(!joinRestore||!i||!graphId||i.graphId!==graphId||i.manifestDigest!==digest||i.expiresAt<=now()||!hash.test(access.envelopeDigest)||i.recipientNode===i.sourceNode||await joinRestore.revalidate(access)!==true)throw deny();
+    const evidence=await joinSourceEvidence(i.workspace,i.sourceNode,i.dataset,i.graphId);
+    if(evidence.manifestDigest!==digest||evidence.receiptDigest!==i.receiptDigest||evidence.generation!==i.generation||evidence.keyEpoch!==i.keyEpoch||evidence.policyEpoch!==i.policyEpoch||evidence.recoveryFingerprint!==i.sourceRecoveryFingerprint)throw deny();
+    const r=row(digest);
+    if(r.manifest.sender!==i.sourceNode||r.manifest.receiver!==i.sourceNode||r.manifest.workspace!==i.workspace||r.manifest.dataset!==i.dataset)throw deny();
+    const receipt=requireCommitted(store,r,digest,false);
+    if(await sha(JSON.stringify(receipt))!==i.receiptDigest||i.expiresAt<=now())throw deny();
+    return {r,receipt};
+  }
+  async function joinAccess(proof:JoinRestoreProof,credential:unknown,action:"read-manifest"|"read-chunk"){
+    if(!joinRestore||proof?.action!==action)throw deny();
+    const access=await joinRestore.authorize(proof,credential);
+    if(!access||access.intent.recipientNode!==proof.actor||access.intent.recipientNode!==proof.recipientNode||access.intent.ticketHash!==proof.ticketHash)throw deny();
+    return access;
+  }
+  // Private metadata verifier for the Join policy; no ciphertext or lease.
+  async function joinCommittedChunk(i:JoinRestoreAccess["intent"],index:number,digest:string){
+    try{
+      if(!i||!Number.isSafeInteger(index)||!hash.test(digest))return false;
+      const e=await joinSourceEvidence(i.workspace,i.sourceNode,i.dataset,i.graphId);
+      if(e.manifestDigest!==i.manifestDigest||e.receiptDigest!==i.receiptDigest||e.generation!==i.generation||e.keyEpoch!==i.keyEpoch||e.policyEpoch!==i.policyEpoch||e.recoveryFingerprint!==i.sourceRecoveryFingerprint)return false;
+      const r=row(i.manifestDigest);
+      return entry(r.manifest,i.manifestDigest,index).chunkSHA256===digest;
+    }catch{return false;}
+  }
+  async function readJoinManifest(proof:JoinRestoreProof,credential:unknown){
+    const access=await joinAccess(proof,credential,"read-manifest");
+    const {r,receipt}=await checkedJoin(access,proof.manifestDigest);
+    return {manifest:r.manifest,receipt,envelopeDigest:access.envelopeDigest};
+  }
+  async function readJoinChunk(proof:JoinRestoreProof,credential:unknown){
+    if(typeof read!=="function"||!Number.isSafeInteger(proof.index)||!hash.test(proof.chunkDigest??""))throw deny();
+    const access=await joinAccess(proof,credential,"read-chunk");
+    const digest=proof.manifestDigest,index=proof.index!;
+    const {r}=await checkedJoin(access,digest),e=entry(r.manifest,digest,index);
+    if(e.chunkSHA256!==proof.chunkDigest)throw deny();
+    const lease=crypto.randomUUID();
+    store.atomic(tx=>{
+      const current=tx.get<Row>(manifestKey(digest))!;
+      requireCommitted(tx,current,digest,false);
+      if(!sameEnvelope(current.envelope,r.envelope))throw deny();
+      reserveLease(tx,lease,digest,index,"read",access);
+    });
+    try{
+      const bytes=await read(e,lease);
+      if(!(bytes instanceof Uint8Array)||bytes.byteLength!==Math.min(CHUNK_BYTES,r.manifest.cipherBytes-index*CHUNK_BYTES))throw deny();
+      await verifyBodyHash(bytes,e.chunkSHA256);
+      await authorizeLease(lease,e,"read");
+      return bytes;
+    }finally{store.remove("chunk:lease:"+lease);}
+  }
   // Internal owner-dashboard status only. No caller-chosen scope or digest,
   // no storage read, proof consumption, receipt renewal, grant or raw data.
   // A bounded scan may conservatively report linked when evidence is absent,
@@ -469,6 +534,6 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       return results;
     });
   }
-  return {setRule,initialApproved,begin,status,operation,ensure,ensureRange,authorizeLease,commit,receipt,renewReceipt,readChunk,verifyPolicy,eligible,hasVerifiedBaseline,joinSourceEvidence,backupProgress};
+  return {setRule,initialApproved,begin,status,operation,ensure,ensureRange,authorizeLease,commit,receipt,renewReceipt,readChunk,readJoinManifest,readJoinChunk,joinCommittedChunk,verifyPolicy,eligible,hasVerifiedBaseline,joinSourceEvidence,backupProgress};
 }
 

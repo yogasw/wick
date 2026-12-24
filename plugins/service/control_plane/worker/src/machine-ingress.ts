@@ -5,6 +5,7 @@ import { GATE_MACHINE_PREFIX } from './device-proof.ts'
 import type { WorkerEnv } from './types.ts'
 import { privateChunkHTTP } from '../../sync/chunk-private-http.ts'
 import { privateJoinChallengeHTTP } from '../../sync/join-challenge-http.ts'
+import {privateJoinR2HTTP} from '../../sync/join-r2-private-http.ts'
 import {privateLogicalMappingSetupHTTP} from "../../sync/logical-mapping-setup-http.ts"
 import {ownerPolicyStepUpHTTP} from "./owner-policy-stepup-http.ts"
 import { privateLogicalHTTP } from '../../sync/logical-private-http.ts'
@@ -130,9 +131,17 @@ export async function joinChallengeMachineFetch(request:Request,env:WorkerEnv):P
  try{return await privateJoinChallengeHTTP(origin+JOIN_MACHINE_PATH,env.WORKSPACE_ID,env.DATABASE_JOIN_CHALLENGE)(request)}catch{return error('machine_unavailable',503)}
 }
 
+async function joinR2MachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
+ const origin=gateMachineOrigin(env);
+ if(!origin||env.GATE_JOIN_R2_RESTORE_ENABLED!=='true'||env.GATE_DATABASE_JOIN_ENABLED!=='true'||!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=='true'||!env.WORKSPACE_ID||!env.JOIN_R2_ENVELOPE||!env.JOIN_R2_CHUNK_READER||typeof env.JOIN_REVOKER?.revokeNode!=='function')return error('not_found',404);
+ const denied=await backupMachineAdmission(request,env);if(denied)return denied;
+ try{return await privateJoinR2HTTP(origin+JOIN_MACHINE_PATH+'/r2',env.WORKSPACE_ID,env.JOIN_R2_ENVELOPE,env.JOIN_R2_CHUNK_READER)(request)}catch{return error('machine_unavailable',503)}
+}
+
 export async function logicalMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
  const origin=gateMachineOrigin(env),action=new URL(request.url).pathname.slice(LOGICAL_MACHINE_PATH.length+1);
- if(['mapping_propose','mapping_read','mapping_cohort','mapping_catalog','mapping_union'].includes(action)){
+ if(['mapping_propose','mapping_read','mapping_cohort','mapping_catalog','mapping_union','mapping_match'].includes(action)){
+  if(action==='mapping_match'&&env.GATE_LOGICAL_MATCH_ENABLED!=='true')return error('not_found',404);
   if(!origin||request.method!=='POST'||request.url!==origin+LOGICAL_MACHINE_PATH+'/'+action||env.GATE_LOGICAL_MAPPING_SETUP_ENABLED!=='true'||!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=='true'||!env.WORKSPACE_ID||!env.LOGICAL_MAPPING_SETUP)return error('not_found',404);
   const denied=await backupMachineAdmission(request,env);if(denied)return denied;
   try{return await privateLogicalMappingSetupHTTP(origin+LOGICAL_MACHINE_PATH,env.LOGICAL_MAPPING_SETUP,env.WORKSPACE_ID)(request)}catch{return error('machine_unavailable',503)}
@@ -159,6 +168,7 @@ async function backupSetupMachineFetch(request:Request,env:WorkerEnv):Promise<Re
 }
 export async function machineFetch(request: Request, env: WorkerEnv): Promise<Response> {
   if(new URL(request.url).pathname==="/v1/backup-setup/read")return backupSetupMachineFetch(request,env);
+  if(new URL(request.url).pathname.startsWith(JOIN_MACHINE_PATH+'/r2/'))return joinR2MachineFetch(request,env);
   if(joinPath(new URL(request.url).pathname))return joinChallengeMachineFetch(request,env);
   if(logicalPath(new URL(request.url).pathname))return logicalMachineFetch(request,env);
   if (isChunkPath(new URL(request.url).pathname)) return chunkMachineFetch(request,env)

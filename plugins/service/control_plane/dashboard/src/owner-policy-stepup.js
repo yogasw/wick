@@ -86,3 +86,28 @@ export async function resumeOwnerJoin(recipientNode,{signal,request=fetch,getCre
  if(!exact(result,['status','nodeId'])||result.status!=='awaiting-recovery-proof'||result.nodeId!==recipientNode)throw new Error('invalid_response');
  return result;
 }
+
+// Purpose-bound continuation of an already paired device. A fresh token
+// or a logout is not involved. The caller must show the exact source and
+// target and explain that a full encrypted source snapshot is being read.
+export async function approveJoinR2Restore(recipientNode,sourceNode,{signal,request=fetch,getCredential=opts=>navigator.credentials.get(opts),hostname=globalThis.location?.hostname}={}){
+ const id=/^[A-Za-z0-9_-]{1,64}$/,hash=/^[a-f0-9]{64}$/;
+ if(!hostname||!id.test(recipientNode)||!id.test(sourceNode)||recipientNode===sourceNode)throw new Error('invalid_policy');
+ async function post(path,body){
+  const r=await request(path,{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'content-type':'application/json'},body:JSON.stringify(body),signal});
+  if(!r.ok)throw new Error('join_r2_unavailable');
+  return r.json();
+ }
+ const c=await post('/v1/join-r2/challenge',{recipientNode}),o=c?.options,i=c?.intent;
+ if(!exact(c,['issuedAt','expiresAt','nonce','options','intent'])||!Number.isSafeInteger(c.issuedAt)||!Number.isSafeInteger(c.expiresAt)||c.expiresAt-c.issuedAt!==14400000||!/^[A-Za-z0-9_-]{43}$/.test(c.nonce)||
+    !exact(i,['kind','workspace','graphId','ticketHash','sourceNode','recipientNode','sourceRecoveryFingerprint','recipientFingerprint','recipientRecoveryFingerprint','dataset','manifestDigest','receiptDigest','generation','keyEpoch','policyEpoch','expiresAt'])||i.kind!=='r2-existing-baseline'||i.sourceNode!==sourceNode||i.recipientNode!==recipientNode||i.expiresAt!==c.expiresAt||i.dataset!=='all'||![i.manifestDigest,i.receiptDigest,i.graphId,i.sourceRecoveryFingerprint,i.recipientRecoveryFingerprint].every(v=>typeof v==='string'&&hash.test(v))||
+    !exact(o,['challenge','rpId','allowCredentials','userVerification','timeout'])||o.rpId!==hostname||o.userVerification!=='required'||o.timeout!==45000||!Array.isArray(o.allowCredentials)||o.allowCredentials.length!==1||!exact(o.allowCredentials[0],['type','id'])||o.allowCredentials[0].type!=='public-key')throw new Error('invalid_challenge');
+ const challenge=decode(o.challenge),credentialId=decode(o.allowCredentials[0].id);
+ if(challenge.length!==32||credentialId.length<1||credentialId.length>1024)throw new Error('invalid_challenge');
+ const credential=await getCredential({publicKey:{challenge,rpId:hostname,allowCredentials:[{type:'public-key',id:credentialId}],userVerification:'required',timeout:o.timeout},signal});
+ if(signal?.aborted||credential?.type!=='public-key'||encode(credential.rawId)!==o.allowCredentials[0].id||!credential.response)throw new Error('owner_stepup_cancelled');
+ const {clientDataJSON,authenticatorData,signature,userHandle}=credential.response;
+ const result=await post('/v1/join-r2/approve',{recipientNode,expiresAt:c.expiresAt,nonce:c.nonce,assertion:{credentialId:encode(credential.rawId),clientDataJSON:encode(clientDataJSON),authenticatorData:encode(authenticatorData),signature:encode(signature),userHandle:userHandle===null?null:encode(userHandle)}});
+ if(!exact(result,['status','nodeId'])||result.status!=='restore-approved'||result.nodeId!==recipientNode)throw new Error('invalid_response');
+ return result;
+}

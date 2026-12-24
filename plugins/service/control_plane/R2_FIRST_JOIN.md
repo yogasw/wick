@@ -1,9 +1,22 @@
 # R2-first Join (implementation contract)
 
-Status: **not yet available**. Logical Join currently prepares a catalog on
-both machines; the existing baseline restore is same-node detached recovery
-only. Successful pairing, recovery possession, and a historical backup receipt
-must not be advertised as successful R2 restore or data match.
+Status: **default-off rollout candidate; not live until isolated provider and
+two-device integration acceptance**. The new private authority, signed
+recipient-specific key rewrap, immutable chunk download/cache, native SQLite
+validation, owner Continuation flow and core current-head attestation are
+implemented separately from the legacy logical-only Join. The native target
+validates the original R2 snapshot in protected memory and reports its signed
+validation evidence. It does **not** overwrite the live SQLite database.
+
+The actual portable import uses the existing independently owner-approved
+logical metadata pipeline (small encrypted record revisions transported via R2)
+after the verified snapshot/precise mapping. The backup's inner source-core
+encrypted credential values cannot simply be copied or decrypted using the
+outer snapshot key. A direct raw snapshot-to-live-database import is not
+implemented or authorized. Additional nonportable datasets and active core
+deletions remain outside the supported approved mapping. Successful pairing,
+recovery possession, historical receipt, or verified preview must never be
+advertised as successful live import or data match.
 
 There are three distinct enrollment intents:
 
@@ -120,3 +133,22 @@ cross-device read and import contracts are implemented and tested.
   bindings, current backup content and both paired device identities remain
   unchanged. Do not deploy or activate real sync until synthetic end-to-end
   acceptance passes and the owner approves the exact real restore scope.
+
+## Deployment flag/binding review
+
+The offline `tools/r2-join-existing-workers.ts` overlay adds only named
+private capabilities on the existing Gate and Control & Security Workers.
+It does not add/replace Durable Object namespaces, secrets, R2 buckets or
+Workers. The flags `GATE_JOIN_R2_RESTORE_ENABLED`, `JOIN_R2_RESTORE_ENABLED`,
+`GATE_LOGICAL_MATCH_ENABLED`, and `LOGICAL_MATCH_ENABLED` stay false until
+isolated graph acceptance. Native service `join_r2_restore_runtime` and
+`logical_match_runtime` remain default off. After verified signed preview
+and exact mapping approval, the R2 runtime can start existing logical apply and
+match reporting automatically. This never grants an unapproved mapping.
+
+For the first real test preserve both device identities, source backup,
+current worker versions, original SQLite namespaces, and target's independent
+local security. Only after owner reviews the precise restore and mapping
+scope should live data flow. Verify actual approved portable connector values
+locally, no plaintext credential in Gate/R2, and show pending/unsupported
+records separately. Do not claim complete raw DB synchronization.

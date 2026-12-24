@@ -4,6 +4,7 @@
 import type {Store} from '../worker/src/types.ts';
 import type {MappingAttestation} from './logical-mapping-registry.ts';
 import type {SignedApplyPermit} from './logical-apply-permit.ts';
+import type {MatchScope,CurrentMatchHead} from './logical-data-match.ts';
 const id=/^[A-Za-z0-9._-]{1,128}$/u,hash=/^[a-f0-9]{64}$/u;
 const deny=()=>Error('logical_sync_not_authorized');
 const enc=new TextEncoder();
@@ -137,5 +138,27 @@ export function createLogicalSync(d:LogicalDeps){
   await authorized(p,e.recipient,'read');
   return d.store.atomic(tx=>isSoleHead(tx,e)?{cursor:e.cursor,graphId:p.graphId,revision:p.revision,revisionId:p.revisionId,manifestSHA256:m,cipherBytes:p.cipherBytes,recipient:e.recipient,receipt:e.receipt}:null);
  }
- return {publish,pull,download,revoke,authorizeLease,currentApply};
+ // Private metadata-only current head view, restricted to the exact
+ // independently approved pair/scope by the mapping authority. No object
+ // paths, values, recipient keys or storage operations are returned.
+ function currentMatchHeads(s:MatchScope):CurrentMatchHead[]{
+  if(!s||s.workspace!==d.workspace||s.graphId!==d.graphId||!identifier(s.source)||!identifier(s.recipient)||s.source===s.recipient||!positive(s.epoch)||!digest(s.mappingDigest)||!Array.isArray(s.records)||!s.records.length||s.records.length>1024)throw deny();
+  const seen=new Set<string>();
+  return d.store.atomic(tx=>{
+   if(tx.get(disabledKey(s.source))||tx.get(disabledKey(s.recipient)))throw deny();
+   return s.records.map(key=>{
+    if(!fields(key,['dataset','id'])||!identifier(key.id)||!['connector','connector-account','connector-setting','connector-definition','shared-setting'].includes(key.dataset))throw deny();
+    const k=JSON.stringify(key);if(seen.has(k))throw deny();seen.add(k);
+    // Only the key is needed by heads(); it never derives actor/seq from
+    // this typed lookup. Recheck each actual committed publication below.
+    const h=heads(tx,{key} as Revision);
+    for(const revision of h){
+     const row=tx.get<RecordRow>(eventKey(revision)),p=row?.publication;
+     if(!row?.deliveries||!p||p.graphId!==s.graphId||p.revision.workspace!==s.workspace||p.revision.epoch!==s.epoch||!eq(p.revision.key,key)||p.recipients.length!==2||!p.recipients.some(r=>r.node===s.source)||!p.recipients.some(r=>r.node===s.recipient))throw deny();
+    }
+    return {key,revisions:h.slice().sort()};
+   });
+  });
+ }
+ return {publish,pull,download,revoke,authorizeLease,currentApply,currentMatchHeads};
 }

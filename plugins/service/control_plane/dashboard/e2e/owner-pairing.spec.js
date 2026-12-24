@@ -203,3 +203,33 @@ test('paired Join waits for catalogs and reviews prepared mapping without reopen
   await expect(page.getByRole('button',{name:'Generate pairing token'})).toHaveCount(0);
   await expect(page.getByRole('link',{name:'All devices'})).toBeVisible();
 });
+
+test('existing device continues R2 Join and shows independently verified component counts',async({page})=>{
+ const source={id:'source-kilo',label:'Kilo',platform:'linux',fingerprint:'f'.repeat(43),createdAt:Date.now()-1000,lastSeen:Date.now(),revokedAt:null,version:'source'};
+ const recipient={...source,id:'light-node',label:'Light node'};
+ const fixtures={
+  nodes:[source,{...recipient,logicalJoins:[{peerId:source.id,role:'recipient',state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,match:'not-verified',r2Restore:'not-started',mapping:{source:'waiting-catalog',recipient:'waiting-catalog',catalogMatch:'waiting',sourceRecords:null,recipientRecords:null,matchedRecords:null}}]}],
+  pairingSetup,infrastructure:{workerName:'gate-test',dashboardOrigin:'https://gate.example.test',deviceOrigin:pairingSetup.deviceOrigin,workspaceId:pairingSetup.workspaceId,registry:'responding',commandSigner:true,kmsRevoker:true,snapshotRevoker:false,syncRequests:false,logicalMappingSetup:true,ownerPolicyStepUp:true,logicalJoinToken:true,r2JoinRestore:true}
+ };
+ await page.route('**/v1/nodes',r=>r.fulfill({json:fixtures}));
+ await page.route('**/v1/audit',r=>r.fulfill({json:{events:[]}}));
+ await page.goto('/#devices');
+ await page.getByRole('button',{name:'Continue Join from R2'}).click();
+ await expect(page.getByRole('group',{name:'Authorize R2 restore'})).toContainText('Restore from Kilo');
+ await expect(page.getByRole('button',{name:'Approve with passkey'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Generate pairing token'})).toHaveCount(0);
+ await page.getByRole('button',{name:'Cancel',exact:true}).click();
+ const join=fixtures.nodes[1].logicalJoins[0];
+ join.mapping={source:'approved',recipient:'approved',catalogMatch:'matched',sourceRecords:2,recipientRecords:2,matchedRecords:2};
+ join.r2Restore='snapshot-validated';join.r2Preview={connectorCount:24,customDefinitionCount:1,verifiedAt:Date.now()};
+ join.match='different';join.dataMatch={state:'different',checkedAt:Date.now(),components:[{dataset:'connector',expected:1,matched:1,pending:0,conflicts:0,different:0},{dataset:'connector-setting',expected:1,matched:0,pending:0,conflicts:0,different:1}]};
+ await page.getByRole('button',{name:'Refresh devices'}).click();
+ await expect(page.getByText('R2 snapshot validation reported', {exact:false})).toBeVisible();
+ await expect(page.getByText('Different / conflict',{exact:false})).toBeVisible();
+ await expect(page.getByLabel('Verified component matches')).toContainText('0/1 verified · 1 different');
+ // Never report Match merely because the UI receives a contradictory claimed
+ // state or initial catalog overlap.
+ join.match='match';join.dataMatch.state='match';
+ await page.getByRole('button',{name:'Refresh devices'}).click();
+ await expect(page.getByText('Data match: Not verified',{exact:false})).toBeVisible();
+});

@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {createJoinR2RestorePolicy} from './join-r2-restore-policy.ts';
+import type {JoinRestoreIntent,JoinRestoreProof} from './join-r2-restore-policy.ts';
+import type {DatabaseJoinDecision,JoinRecipient} from '../worker/src/database-join.ts';
+const hash=(c:string)=>c.repeat(64),token=(c:string)=>c.repeat(43);
+function fixture(){
+ const db=new DatabaseSync(':memory:');db.exec('CREATE TABLE state(k TEXT PRIMARY KEY,v TEXT)');
+ const store:any={atomic(fn:any){db.exec('BEGIN IMMEDIATE');try{const v=fn(store);db.exec('COMMIT');return v;}catch(e){db.exec('ROLLBACK');throw e;}},get(k:string){const r=db.prepare('SELECT v FROM state WHERE k=?').get(k) as any;return r?JSON.parse(r.v):undefined;},put(k:string,v:any){db.prepare('INSERT OR REPLACE INTO state VALUES(?,?)').run(k,JSON.stringify(v));},list(p:string,l:number){return db.prepare('SELECT k,v FROM state WHERE substr(k,1,?)=? LIMIT ?').all(p.length,p,l).map((v:any)=>[v.k,JSON.parse(v.v)])}};
+ let now=1_798_080_000_000,owner=true,possession=true,live=true,current=true,committed=false,proof=true;
+ const intent:JoinRestoreIntent={kind:'r2-existing-baseline',workspace:'lab',graphId:hash('a'),ticketHash:token('T'),sourceNode:'source',recipientNode:'recipient',sourceRecoveryFingerprint:hash('b'),recipientFingerprint:token('R'),recipientRecoveryFingerprint:hash('c'),dataset:'all',manifestDigest:hash('d'),receiptDigest:hash('e'),generation:1,keyEpoch:1,policyEpoch:1,expiresAt:now+30_000};
+ const decision:DatabaseJoinDecision={workspace:intent.workspace,graphId:intent.graphId,ticketHash:intent.ticketHash,sourceNode:intent.sourceNode,dataset:intent.dataset,manifestDigest:intent.manifestDigest,receiptDigest:intent.receiptDigest,generation:1,keyEpoch:1,strategy:'logical-merge',expiresAt:now-1000,signature:'fixture'};
+ const recipient:JoinRecipient={nodeId:intent.recipientNode,fingerprint:intent.recipientFingerprint,recoveryFingerprint:intent.recipientRecoveryFingerprint,recoveryPublic:'fixture'};
+ const deps={store,workspace:intent.workspace,graphId:intent.graphId,now:()=>now,verifyOwner:async()=>owner,signPermit:async()=> 'A'.repeat(86),authenticatePoll:async()=>proof,verifiedPossession:async()=>possession,live:async()=>live,sourceEvidence:async()=>current?{workspace:intent.workspace,graphId:intent.graphId,sourceNode:intent.sourceNode,dataset:intent.dataset,generation:1,keyEpoch:1,policyEpoch:1,manifestDigest:intent.manifestDigest,receiptDigest:intent.receiptDigest,recoveryFingerprint:intent.sourceRecoveryFingerprint}:null,authenticate:async()=>proof,committedEnvelope:async()=>committed,committedChunk:async(_i:JoinRestoreIntent,index:number,d:string)=>index===0&&d===hash('f')};
+ const api=createJoinR2RestorePolicy(deps);
+ const base={ticketHash:intent.ticketHash,manifestDigest:intent.manifestDigest,recipientNode:intent.recipientNode};
+ const publish:JoinRestoreProof={...base,actor:'source',action:'publish-envelope',schemaDigest:hash('9'),envelopeDigest:hash('1')};
+ const read:JoinRestoreProof={...base,actor:'recipient',action:'read-chunk',index:0,chunkDigest:hash('f')};
+ return {db,deps,api,intent,decision,recipient,publish,read,owner:(v:boolean)=>owner=v,possession:(v:boolean)=>possession=v,live:(v:boolean)=>live=v,current:(v:boolean)=>current=v,committed:(v:boolean)=>committed=v,proof:(v:boolean)=>proof=v,expire:()=>now=intent.expiresAt};
+}
+test('exact fresh owner decision and possession required; committed ciphertext only, original manifest unchanged',async()=>{
+ const f=fixture();const approve=()=>f.api.approve(f.intent,f.decision,f.recipient,{});
+ await assert.rejects(f.api.authorize(f.read,{}));f.owner(false);await assert.rejects(approve());f.owner(true);f.possession(false);await assert.rejects(approve());f.possession(true);
+ assert.equal((await approve()).status,'approved');assert.equal((await approve()).status,'already-approved');
+ await assert.rejects(f.api.authorize(f.read,{}));await f.api.authorize(f.publish,{});await assert.rejects(f.api.authorize(f.read,{}));f.committed(true);
+ assert.equal((await f.api.authorize(f.read,{})).intent.manifestDigest,f.intent.manifestDigest);
+ assert.equal((await createJoinR2RestorePolicy(f.deps).authorize(f.read,{})).envelopeDigest,hash('1'));f.db.close();
+});
+test('no retarget, different snapshot, replacement envelope or out-of-manifest chunk',async()=>{
+ const f=fixture();await f.api.approve(f.intent,f.decision,f.recipient,{});
+ await assert.rejects(f.api.approve({...f.intent,expiresAt:f.intent.expiresAt+1},f.decision,f.recipient,{}));
+ await assert.rejects(f.api.authorize({...f.publish,actor:'recipient'},{}));await f.api.authorize(f.publish,{});f.committed(true);
+ for(const change of [{actor:'source'},{recipientNode:'other'},{manifestDigest:hash('9')},{index:1},{chunkDigest:hash('9')},{index:-1}]){
+  await assert.rejects(f.api.authorize({...f.read,...change},{}));
+ }
+ await assert.rejects(f.api.authorize({...f.publish,envelopeDigest:hash('2')},{}));f.db.close();
+});
+test('expired, revoked, wrong proof or changed source evidence fail closed',async()=>{
+ const f=fixture();await f.api.approve(f.intent,f.decision,f.recipient,{});await f.api.authorize(f.publish,{});f.committed(true);
+ f.proof(false);await assert.rejects(f.api.authorize(f.read,{}));f.proof(true);
+ f.current(false);await assert.rejects(f.api.authorize(f.read,{}));f.current(true);
+ f.possession(false);await assert.rejects(f.api.authorize(f.read,{}));f.possession(true);
+ f.live(false);await assert.rejects(f.api.authorize(f.read,{}));f.live(true);
+ f.api.revokeNode(f.intent.workspace,f.intent.recipientNode);await assert.rejects(f.api.authorize(f.read,{}));f.expire();await assert.rejects(f.api.authorize(f.read,{}));f.db.close();
+});
+
+test('expiry invalidates even an otherwise live and committed exact restore',async()=>{
+ const f=fixture();await f.api.approve(f.intent,f.decision,f.recipient,{});await f.api.authorize(f.publish,{});f.committed(true);
+ f.expire();await assert.rejects(f.api.authorize(f.read,{}));f.db.close();
+});
+test('private opaque recipient envelope storage verifies ciphertext and exact retry',async()=>{
+ const f=fixture(),api=createJoinR2RestorePolicy({...f.deps,committedEnvelope:undefined});
+ await api.approve(f.intent,f.decision,f.recipient,{});
+ const bytes=crypto.getRandomValues(new Uint8Array(2048));
+ const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+ const publish={...f.publish,envelopeDigest:digest};
+ const {schemaDigest:_,...withoutSchema}=publish;const get:JoinRestoreProof={...withoutSchema,actor:'recipient',action:'read-envelope'};
+ await assert.rejects(api.readEnvelope(get,{}));await assert.rejects(api.publishEnvelope(publish,bytes.slice(0,2),{}));
+ await assert.rejects(api.publishEnvelope({...publish,actor:'recipient'},bytes,{}));
+ assert.equal((await api.publishEnvelope(publish,bytes,{})).created,true);
+ assert.equal((await api.publishEnvelope(publish,bytes,{})).created,false);
+ assert.deepEqual(await api.readEnvelope(get,{}),bytes);
+ assert.equal(await api.revalidate({intent:f.intent,envelopeDigest:digest}),true);
+ api.revokeNode(f.intent.workspace,f.intent.recipientNode);
+ assert.equal(await api.revalidate({intent:f.intent,envelopeDigest:digest}),false);
+ await assert.rejects(api.readEnvelope(get,{}));f.db.close();
+});
+test('only paired source and recipient discover a signed permit; no ciphertext or keys returned',async()=>{
+ const f=fixture(),pair=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+ const encode=(bytes:Uint8Array)=>Buffer.from(bytes).toString('base64url');
+ const signed=async(body:string)=>encode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},pair.privateKey,new TextEncoder().encode(body))));
+ const api=createJoinR2RestorePolicy({...f.deps,signPermit:signed});
+ assert.equal(await api.poll('outsider',{}),null);
+ await api.approve(f.intent,f.decision,f.recipient,{});
+ const offer=await api.poll('source',{});assert.ok(offer);assert.deepEqual(offer,await api.poll('recipient',{}));assert.equal(await api.poll('outsider',{}),null);
+ const {joinRestoreSigningInput}=await import('./join-r2-restore-policy.ts');
+ assert.equal(await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},pair.publicKey,Buffer.from(offer.signature,'base64url'),new TextEncoder().encode(joinRestoreSigningInput(f.intent))),true);
+ f.proof(false);await assert.rejects(api.poll('source',{}));f.proof(true);
+ api.revokeNode(f.intent.workspace,f.intent.recipientNode);assert.equal(await api.poll('source',{}),null);f.db.close();
+});
+
+test('device-reported exact verified snapshot inventory is durable and signed, not a data-match claim',async()=>{
+ const f=fixture(),api=createJoinR2RestorePolicy({...f.deps,committedEnvelope:undefined});
+ await api.approve(f.intent,f.decision,f.recipient,{});
+ const bytes=crypto.getRandomValues(new Uint8Array(2048));
+ const hashBytes=async(b:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
+ const publish={...f.publish,envelopeDigest:await hashBytes(bytes)};
+ await api.publishEnvelope(publish,bytes,{});
+ const v={manifestDigest:f.intent.manifestDigest,receiptDigest:f.intent.receiptDigest,schemaDigest:publish.schemaDigest!,connectorCount:24,customDefinitionCount:1,verifiedAt:f.deps.now()};
+ const proof:JoinRestoreProof={...f.read,action:'report-preview',previewDigest:await hashBytes(new TextEncoder().encode(JSON.stringify(v)))};
+ delete proof.index;delete proof.chunkDigest;
+ await assert.rejects(api.reportPreview(proof,{...v,connectorCount:25},{}));
+ assert.deepEqual(await api.reportPreview(proof,v,{}),{status:'accepted'});
+ assert.deepEqual(await api.reportPreview(proof,v,{}),{status:'accepted'});
+ const status=await api.ownerStatus(f.decision,f.recipient);assert.equal(status.state,'snapshot-validated');assert.deepEqual(status.preview,{connectorCount:24,customDefinitionCount:1,verifiedAt:v.verifiedAt});
+ const poll=await api.poll('source',{});assert.deepEqual(poll?.preview,v);assert.equal(poll?.previewSignature?.length,86);
+ assert.equal(Object.hasOwn(status,'match'),false);
+ f.db.close();
+});
+
+test('expired unfinished restore can renew only its exact prior scope and envelope',async()=>{
+ const f=fixture(),api=createJoinR2RestorePolicy({...f.deps,committedEnvelope:undefined});
+ await api.approve(f.intent,f.decision,f.recipient,{});
+ const bytes=crypto.getRandomValues(new Uint8Array(2048));
+ const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+ const publish={...f.publish,envelopeDigest:digest};
+ await api.publishEnvelope(publish,bytes,{});
+ f.expire();assert.equal((await api.ownerStatus(f.decision,f.recipient)).state,'resume-required');
+ const renewal={...f.intent,expiresAt:f.deps.now()+30000};
+ await assert.rejects(api.approve({...renewal,manifestDigest:'f'.repeat(64)},f.decision,f.recipient,{}));
+ assert.equal((await api.approve(renewal,f.decision,f.recipient,{})).status,'approved');
+ const poll=await api.poll('recipient',{});assert.equal(poll?.envelopeDigest,digest);assert.equal(poll?.envelopeCommitted,true);
+ f.db.close();
+});

@@ -142,3 +142,9 @@ func (h ReplicaHost) SealSettings(ctx context.Context, q replica.SealSettingsReq
 	e := h.call(ctx, "replica.metadata.seal_settings", q, &r)
 	return r, e
 }
+
+func (h ReplicaHost) AttestMatch(ctx context.Context, c replica.SignedCohort) (replica.MatchEvidence, error) {
+	var result replica.MatchEvidence
+	e := h.call(ctx, "replica.metadata.attest_heads", c, &result)
+	return result, e
+}

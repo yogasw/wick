@@ -24,6 +24,13 @@ try{
  }
  // Explicit synthetic key-envelope readiness fixture ONLY. Production uses
  // the separate private KeyEnvelopeReadiness named RPC.
+ let joinAccess=null;
+ export class JoinAccess extends WorkerEntrypoint{
+  set(a){joinAccess=a;return true;}
+  authorize(p,c){if(!joinAccess||p.actor!=="r"||p.recipientNode!=="r"||p.ticketHash!==joinAccess.intent.ticketHash||p.manifestDigest!==joinAccess.intent.manifestDigest||c.nodeId!=="r"||c.token!=="fixture")throw Error("fixture denied");return joinAccess;}
+  revalidate(a){return joinAccess!==null&&JSON.stringify(a)===JSON.stringify(joinAccess);}
+  revoke(){joinAccess=null;return true;}
+ }
  export class EnvelopeReadiness extends WorkerEntrypoint {
  async resolveCommitted(scope){return {...scope,recoveryFingerprint:"a".repeat(64),envelopeSHA256:"b".repeat(64)};}
  }`);
@@ -60,7 +67,7 @@ try{
  const actor=opts.actor??(["renew_receipt","read_chunk"].includes(action)?"r":"s");
  const intent={action,workspace:"lab",actor_node:actor,manifestSHA256,...(indexed?{index:0,chunkSHA256:action==="ensure_range"?rangeDigest:digest}:{}),...(action==="ensure_range"?{count:2}:{}),...opts.intent};
  const headers={"Wick-Chunk-Intent":b64(JSON.stringify(intent)),"Wick-Chunk-Credential":b64(JSON.stringify({nodeId:actor,token:opts.bad?"wrong":"fixture",sequence:++seq,proof:"A".repeat(86)}))};
- const body=["receipt","begin","renew_receipt"].includes(action)?enc.encode(raw):action==="stage"?firstChunk:action==="ensure_range"?payload:null;
+ const body=["receipt","begin","renew_receipt"].includes(action)?enc.encode(opts.raw??raw):action==="stage"?firstChunk:action==="ensure_range"?payload:null;
  if(body){headers["content-length"]=String(body.length);headers["content-type"]=(action==="stage"||action==="ensure_range")?"application/octet-stream":"application/json";}
  const response=await handle(new Request(base+"/"+action,{method:(action==="stage"||action==="ensure_range")?"PUT":"POST",headers,body}));
  return response;
@@ -103,6 +110,22 @@ try{
  await readiness("linked");
  expect(await probe("restore"),403);
  expect(await call("renew_receipt"),403);expect(await call("read_chunk"),403);
+ // A new cross-device reader must use the original same-node manifest and
+ // original receipt; normal recipient API still requires source proof.
+ const original={...m,receiver:"s",dataset:"all",snapshotId:"join-snap"},originalRaw=JSON.stringify(original),originalDigest=await sha(enc.encode(originalRaw));
+ await env.MANAGER.setRule({workspace:"lab",sender:"s",receiver:"s",dataset:"all",keyId:"key",keyEpoch:1},true,0);
+ expect(await call("begin",{raw:originalRaw,intent:{manifestSHA256:originalDigest}}),204);
+ expect(await call("ensure_range",{intent:{manifestSHA256:originalDigest}}),204);
+ const r=await call("commit",{intent:{manifestSHA256:originalDigest}});expect(r,200);const oldReceipt=await r.json();
+ const ticketHash="T".repeat(43),intent={kind:"r2-existing-baseline",workspace:"lab",graphId:original.graphId,ticketHash,sourceNode:"s",recipientNode:"r",sourceRecoveryFingerprint:"a".repeat(64),recipientFingerprint:"R".repeat(43),recipientRecoveryFingerprint:"c".repeat(64),dataset:"all",manifestDigest:originalDigest,receiptDigest:await sha(enc.encode(JSON.stringify(oldReceipt))),generation:1,keyEpoch:1,policyEpoch:1,expiresAt:Date.now()+60000};
+ expect(await call("read_chunk",{intent:{manifestSHA256:originalDigest}}),403);
+ await env.JOIN_ACCESS.set({intent,envelopeDigest:"d".repeat(64)});
+ const get={actor:"r",action:"read-manifest",ticketHash,manifestDigest:originalDigest,recipientNode:"r"},cred={nodeId:"r",token:"fixture",sequence:++seq,proof:"A".repeat(86)};
+ const joined=await env.JOIN_READER.readManifest(get,cred);
+ if(JSON.stringify(joined.manifest)!==originalRaw||JSON.stringify(joined.receipt)!==JSON.stringify(oldReceipt))throw Error("original read scope changed");
+ const chunk=await env.JOIN_READER.readChunk({...get,action:"read-chunk",index:0,chunkDigest:digest},cred);
+ if(chunk.length!==firstChunk.length||chunk.some((b,i)=>b!==firstChunk[i]))throw Error("wrong R2 join read");
+ await env.JOIN_ACCESS.revoke();let denied=false;try{await env.JOIN_READER.readChunk({...get,action:"read-chunk",index:0,chunkDigest:digest},cred)}catch{denied=true}if(!denied)throw Error("revoked join read accepted");
  return Response.json({passed:true,receipt});
  }};`);
  const mods=(list:string[])=>list.map(n=>`(name="${n}.mjs",esModule=embed "${n}.mjs")`).join(",");
@@ -119,11 +142,11 @@ try{
  const signerModules=consolidate?await bundle("sync/compact-signing-entrypoint.ts"):["sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart"];
  const extraNamespaces=consolidate?[ "JoinAuthorityRegistry","LogicalMappingRegistry","LogicalPolicyRegistry","LogicalSyncRegistry",...(mergeSigner?["KeyEnvelopeRegistry","OwnerPolicyStepUpState","ApprovalState"]:[])].map(c=>',(className="'+c+'",uniqueKey="physical-smoke-'+c+'",enableSql=true)').join(""):"";
  const authority=worker("authority",authorityModules,
- [`(name="WORKSPACE_ID",text="lab")`,`(name="SYNC_AUTHORITY_STATUS_MODE",text="production")`,`(name="SYNC_AUTHORITY_GRAPH_ID",text="${"1".repeat(64)}")`,`(name="CHUNK_PROGRESS",durableObjectNamespace=(className="ChunkProgressRegistry"))`,name("SYNC_NODE_IDENTITY","identity","Identity"),name("KEY_ENVELOPE_READINESS","identity","EnvelopeReadiness"),name("CHUNK_STORAGE","storage","Storage"),name("CHUNK_READER","storage","Reader"),name("CHUNK_RECEIPT_SIGNER",mergeSigner?"authority":"signer","ChunkReceiptSigner"),...(mergeSigner?[`(name="CHUNK_RECEIPT_PRIVATE_JWK",text=${JSON.stringify(jwk)})`]:[])].join(","),
+ [`(name="WORKSPACE_ID",text="lab")`,`(name="SYNC_AUTHORITY_STATUS_MODE",text="production")`,`(name="SYNC_AUTHORITY_GRAPH_ID",text="${"1".repeat(64)}")`,`(name="CHUNK_PROGRESS",durableObjectNamespace=(className="ChunkProgressRegistry"))`,name("SYNC_NODE_IDENTITY","identity","Identity"),'(name="JOIN_R2_RESTORE_ENABLED",text="true")',name("JOIN_R2_RESTORE_ACCESS","identity","JoinAccess"),name("KEY_ENVELOPE_READINESS","identity","EnvelopeReadiness"),name("CHUNK_STORAGE","storage","Storage"),name("CHUNK_READER","storage","Reader"),name("CHUNK_RECEIPT_SIGNER",mergeSigner?"authority":"signer","ChunkReceiptSigner"),...(mergeSigner?[`(name="CHUNK_RECEIPT_PRIVATE_JWK",text=${JSON.stringify(jwk)})`]:[])].join(","),
  ',durableObjectNamespaces=[(className="ChunkProgressRegistry",uniqueKey="fixture-chunk-progress",enableSql=true)'+extraNamespaces+'],durableObjectStorage=(localDisk="disk")');
  const services=[authority,worker("identity",["identity"],""),worker("storage",["storage","sync/bounded-chunk","sync/stream-multipart"],[name("LEASE","authority","ChunkLeaseVerifier"),name("READ_LEASE","authority","ChunkReadLeaseVerifier")].join(",")),
  ...(mergeSigner?[]:[worker("signer",signerModules,`(name="CHUNK_RECEIPT_PRIVATE_JWK",text=${JSON.stringify(jwk)})`)]),
- worker("front",["front","sync/chunk-private-http","sync/private-device-http","sync/chunk-policy-probe","sync/bounded-chunk","sync/stream-multipart"],[name("MANAGER","authority","ChunkPolicyManager"),name("COORD","authority","ChunkCoordinator"),name("RECIPIENT","authority","ChunkRecipientCoordinator"),name("STATUS","authority","ChunkAuthorityStatus")].join(",")),
+ worker("front",["front","sync/chunk-private-http","sync/private-device-http","sync/chunk-policy-probe","sync/bounded-chunk","sync/stream-multipart"],[name("MANAGER","authority","ChunkPolicyManager"),name("COORD","authority","ChunkCoordinator"),name("RECIPIENT","authority","ChunkRecipientCoordinator"),name("STATUS","authority","ChunkAuthorityStatus"),name("JOIN_READER","authority","JoinR2ChunkReader"),name("JOIN_ACCESS","identity","JoinAccess")].join(",")),
  '(name="disk",disk=(path="state",writable=true))'];
  await writeFile(join(cwd,"config.capnp"),'using Workerd=import "/workerd/workerd.capnp";\nconst config:Workerd.Config=(services=['+services.join(",")+'],sockets=[(name="test",address="127.0.0.1:'+port+'",http=(),service="front")]);');
  proc=spawn(process.env.WORKERD_BIN??"workerd",["serve","config.capnp","config"],{cwd});closed=once(proc,"close");let output="",timer;

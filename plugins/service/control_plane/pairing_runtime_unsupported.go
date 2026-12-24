@@ -27,6 +27,7 @@ func (c *pairingController) mappingSetupTick(ctx context.Context, profile string
 }
 
 const cfgLogicalRuntime = "logical_sync_runtime"
+const cfgLogicalMatch = "logical_match_runtime"
 
 func (c *pairingController) logicalServiceTick(ctx context.Context, profile string) (string, error) {
 	return "Logical runtime unsupported on this platform", errors.New("unsupported platform")
@@ -51,3 +52,12 @@ const automaticMappingProfile = "automatic-core-catalog"
 func automaticProfile() string { return "" }
 
 func (c *pairingController) sourceJoinAvailable() bool { return false }
+
+const cfgJoinR2Runtime = "join_r2_restore_runtime"
+const cfgJoinR2Scratch = "join_r2_plain_scratch"
+
+func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStatus) (string, error) {
+	return "R2 Join restore unsupported on this platform", errors.New("unsupported platform")
+}
+
+func (c *pairingController) r2ImportReady() bool { return false }

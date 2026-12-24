@@ -250,3 +250,21 @@ test("Resume passkey binds old signed decision and exact recipient, not an invit
  assert.equal(await a.consumeSigner(i,proof),true);
  assert.equal(await a.consumeSigner(i,proof),false);
 });
+
+test('R2 restore passkey authorizes exact existing backup and recipient once, not generic Join',async()=>{
+ const f=fixture(),{createJoinPasskeyApproval}=await import('./join-passkey-approval.ts');
+ f.env.JOIN_PASSKEY_REQUIRED='true';f.env.JOIN_GRAPH_ID='a'.repeat(64);
+ const a=createJoinPasskeyApproval(f.store,f.env,f.options),p=f.proof({iat:Math.floor(f.options.now()/1000)-120});
+ const i={kind:'r2-existing-baseline',workspace:'lab',sourceNode:'kilo',recipientNode:'light',graphId:f.env.JOIN_GRAPH_ID,ticketHash:enc(randomBytes(32)),sourceRecoveryFingerprint:'b'.repeat(64),recipientFingerprint:enc(randomBytes(32)),recipientRecoveryFingerprint:'c'.repeat(64),dataset:'all',manifestDigest:'d'.repeat(64),receiptDigest:'e'.repeat(64),generation:1,keyEpoch:1,policyEpoch:1,expiresAt:f.options.now()+4*60*60_000};
+ assert.equal(await a.begin(i,'Restore from R2',p),null);
+ f.env.JOIN_R2_RESTORE_ENABLED='true';
+ assert.equal(await a.begin(i,'Resume Join',p),null);
+ const c=await a.begin(i,'Restore from R2',p);assert.ok(c);
+ const proof={...p,joinPasskey:{label:'Restore from R2',nonce:c.nonce,assertion:f.assertion(c.options.challenge,8)}};
+ assert.equal(await a.consume({...i,recipientNode:'other'},proof),false);
+ assert.equal(await a.consume({...i,manifestDigest:'f'.repeat(64)},proof),false);
+ assert.equal(await a.consumeSigner(i,proof),false);
+ assert.equal(await a.consume(i,proof),true);
+ assert.equal(await a.consume(i,proof),false);
+ assert.equal(await a.consumeSigner(i,proof),false);
+});

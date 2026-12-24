@@ -4,6 +4,7 @@ import {SQLiteStore} from "../worker/src/store.ts";
 import {createChunkProgress,productionGraphId} from "./chunk-progress.ts";
 import type {EnvelopeScope} from "./key-envelope-registry.ts";
 import {parseChunkPolicyProbe} from "./chunk-policy-probe.ts";
+import type {JoinRestoreAccess,JoinRestoreProof} from "./join-r2-restore-policy.ts";
 type Phase="stage"|"promote"|"verify";
 interface Env {
   WORKSPACE_ID:string;
@@ -17,6 +18,8 @@ interface Env {
   CHUNK_STORAGE?:{transfer(phase:Phase,entry:unknown,lease:string,body?:Uint8Array):Promise<unknown>};
   KEY_ENVELOPE_READINESS?:{resolveCommitted(scope:Omit<EnvelopeScope,"recoveryFingerprint"|"envelopeSHA256">):Promise<EnvelopeScope|null>};
   CHUNK_READER?:{read(entry:unknown,lease:string):Promise<Uint8Array>};
+  JOIN_R2_RESTORE_ENABLED?:string;
+  JOIN_R2_RESTORE_ACCESS?:{authorize(proof:JoinRestoreProof,credential:unknown):Promise<JoinRestoreAccess>;revalidate(access:JoinRestoreAccess):Promise<boolean>};
   CHUNK_RECEIPT_SIGNER?:{signClaims(claims:readonly (string|number)[]):Promise<string>};
 }
 export class ChunkProgressRegistry extends DurableObject<Env> {
@@ -35,6 +38,10 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
       transfer:async(...args)=>{if(!env.CHUNK_STORAGE)throw Error("chunk_storage_unconfigured");return env.CHUNK_STORAGE.transfer(...args);},
       resolveEnvelope:async(scope)=>{if(!env.KEY_ENVELOPE_READINESS)throw Error("key_envelope_unconfigured");return env.KEY_ENVELOPE_READINESS.resolveCommitted(scope);},
       read:async(...args)=>{if(!env.CHUNK_READER)throw Error("chunk_reader_unconfigured");return env.CHUNK_READER.read(...args);},
+      joinRestore:env.JOIN_R2_RESTORE_ENABLED==="true"&&env.JOIN_R2_RESTORE_ACCESS?{
+        authorize:(proof,credential)=>env.JOIN_R2_RESTORE_ACCESS!.authorize(proof,credential),
+        revalidate:access=>env.JOIN_R2_RESTORE_ACCESS!.revalidate(access),
+      }:undefined,
       sign:async(claims)=>{if(!env.CHUNK_RECEIPT_SIGNER)throw Error("chunk_signer_unconfigured");return env.CHUNK_RECEIPT_SIGNER.signClaims(claims);},
     });
   }
@@ -62,6 +69,9 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
   commit(...args:Parameters<typeof this.progress.commit>){return this.progress.commit(...args);}
   renewReceipt(...args:Parameters<typeof this.progress.renewReceipt>){return this.progress.renewReceipt(...args);}
   readChunk(...args:Parameters<typeof this.progress.readChunk>){return this.progress.readChunk(...args);}
+  readJoinManifest(...args:Parameters<typeof this.progress.readJoinManifest>){if(this.env.JOIN_R2_RESTORE_ENABLED!=="true")throw Error("join_restore_unavailable");return this.progress.readJoinManifest(...args);}
+  readJoinChunk(...args:Parameters<typeof this.progress.readJoinChunk>){if(this.env.JOIN_R2_RESTORE_ENABLED!=="true")throw Error("join_restore_unavailable");return this.progress.readJoinChunk(...args);}
+  joinCommittedChunk(...args:Parameters<typeof this.progress.joinCommittedChunk>){return this.env.JOIN_R2_RESTORE_ENABLED==="true"?this.progress.joinCommittedChunk(...args):false;}
   verifyPolicy(...args:Parameters<typeof this.progress.verifyPolicy>){return this.progress.verifyPolicy(...args);}
   eligible(raw:unknown){const probe=parseChunkPolicyProbe(raw);if(probe.workspace!==this.env.WORKSPACE_ID)return false;return this.progress.eligible(probe);}
   authorizeLease(lease:string,entry:unknown,phase:Phase){
@@ -117,3 +127,13 @@ export class BaselinePolicyEligibility extends WorkerEntrypoint<Env>{eligible(ra
 
 // Private custody verifier only. Never expose through public Gate or device HTTP.
 export class JoinBaselineEvidence extends WorkerEntrypoint<Env>{evidence(workspace:string,node:string,dataset:string,graph:string){return registry(this.env).joinSourceEvidence(workspace,node,dataset,graph);}}
+
+// Bind only to the separately reviewed machine ingress in the existing Gate
+// Worker. No ordinary recipient or public RPC can use this capability.
+export class JoinR2ChunkReader extends WorkerEntrypoint<Env>{
+  readManifest(...args:Parameters<ChunkProgressRegistry["readJoinManifest"]>){return registry(this.env).readJoinManifest(...args);}
+  readChunk(...args:Parameters<ChunkProgressRegistry["readJoinChunk"]>){return registry(this.env).readJoinChunk(...args);}
+}
+export class JoinR2ChunkEvidence extends WorkerEntrypoint<Env>{
+  committedChunk(...args:Parameters<ChunkProgressRegistry["joinCommittedChunk"]>){return registry(this.env).joinCommittedChunk(...args);}
+}

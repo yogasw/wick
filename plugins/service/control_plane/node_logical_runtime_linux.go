@@ -25,6 +25,7 @@ import (
 )
 
 const cfgLogicalRuntime = "logical_sync_runtime"
+const cfgLogicalMatch = "logical_match_runtime"
 
 var errLogicalRuntime = errors.New("reviewed logical runtime unavailable")
 
@@ -344,6 +345,20 @@ func (c *pairingController) logicalServiceTick(ctx context.Context, profile stri
 		return bridge.SealSettings(c, replica.SealSettingsRequest{Draft: d, Cohort: cohort})
 	}}
 	supervisor.SetRotation(c.logicalCaptureRotation)
+	// Current-match reporting is independent of sync publication. A
+	// disabled/older Gate or an incomplete core approval must not stop delivery.
+	if (c.cfg(cfgLogicalMatch) == "true" || c.r2ImportReady()) && !time.Now().Before(c.logicalMatchNext) {
+		c.logicalMatchNext = time.Now().Add(time.Minute)
+		if evidence, err := bridge.AttestMatch(ctx, cohort); err == nil {
+			if err = session.SubmitMatchEvidence(ctx, evidence); err == nil {
+				c.logicalMatchStatus = "Current component heads attested"
+			} else {
+				c.logicalMatchStatus = "Waiting for Gate match verification"
+			}
+		} else {
+			c.logicalMatchStatus = "Waiting for core current-head verification"
+		}
+	}
 	tick, e := supervisor.Tick(ctx)
 	c.logicalCaptureRotation = supervisor.Rotation()
 	c.logicalApplyRotation = runner.Rotation()

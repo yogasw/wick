@@ -138,10 +138,28 @@ func TestCorePortableSettingsEncryptedTwoDeviceCAS(t *testing.T) {
 	require.Equal(t, "synthetic-notion-secret", target.cfg.GetOwned("connector:"+target.row, "token"))
 	require.True(t, enc.IsMasterToken(target.storage()))
 	require.NotEqual(t, target.storage(), source.storage())
+	// Match evidence is based on actual decrypted core state, not a
+	// delivered receipt or raw database equality. Separate master keys
+	// produce different ciphertext but the approved logical revision matches.
+	matchClaims := claims
+	matchClaims.Node = "termux"
+	matchSig, err := signObject(remote, replica.CohortDomain, matchClaims)
+	require.NoError(t, err)
+	matchCohort := replica.SignedCohort{Claims: matchClaims, Signature: matchSig}
+	var sourceMatch, targetMatch replica.MatchEvidence
+	require.NoError(t, hostCall(ctx, sourceHost, "replica.metadata.attest_heads", cohort, &sourceMatch))
+	require.NoError(t, hostCall(ctx, targetHost, "replica.metadata.attest_heads", matchCohort, &targetMatch))
+	require.Len(t, sourceMatch.Heads, 1)
+	require.Equal(t, sourceMatch.Heads, targetMatch.Heads)
+	require.Equal(t, sourceMatch.MappingDigest, targetMatch.MappingDigest)
+	require.Equal(t, p.RevisionID, targetMatch.Heads[0].Revision)
+	require.NotContains(t, string(mustJSON(t, targetMatch)), "synthetic-notion-secret")
 	require.NoError(t, target.cfg.SetOwned(ctx, "connector:"+target.row, "token", "later-local-edit"))
 	require.NoError(t, hostCall(ctx, targetHost, "replica.metadata.apply", targetReq, &result))
 	require.Equal(t, "duplicate", result.Status)
 	require.Equal(t, "later-local-edit", target.cfg.GetOwned("connector:"+target.row, "token"))
+	require.NoError(t, hostCall(ctx, targetHost, "replica.metadata.attest_heads", matchCohort, &targetMatch))
+	require.Empty(t, targetMatch.Heads, "local edit must invalidate prior verified head despite duplicate receipt")
 	q.Draft.Seq = 2
 	q.Draft.Parents = []string{p.RevisionID}
 	out = replica.SealSettingsResult{}
