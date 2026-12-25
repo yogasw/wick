@@ -116,6 +116,9 @@ enabling an existing one. For services supporting local setup, an operator can
 run `<app> plugin setup-status KEY` and then `<app> plugin setup KEY` from a
 local terminal. Do not run setup inside an agent session or pass tokens as
 command arguments, environment variables, or install inputs.
+If setup reports missing required settings, start Wick and check the service's
+settings before retrying. A database read error instead requires checking the
+Wick database. Setup never substitutes defaults for missing settings.
 
 The shell route still works for someone at a terminal: `<app> plugin install <name>` with `WICK_CLI_TOKEN` (mint one with `wick_cli_token`) also makes the tool personal to the token's user. Inside an agent session the CLI refuses to install without that token.
 

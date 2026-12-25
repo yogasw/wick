@@ -12,7 +12,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+
 	connplugin "github.com/yogasw/wick/internal/connectors/plugin"
+	configentity "github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/pkg/entity"
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 )
@@ -70,6 +75,66 @@ func TestLocalSetupRejectsSecretOrUndeclaredConfig(t *testing.T) {
 	keys := []string{"state_path"}
 	if _, err := localSetupConfigKeys(&wickplugin.ServiceModule{LocalSetup: &keys, Configs: cfg}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLocalSetupRequiresCapabilityDeclaration(t *testing.T) {
+	for _, service := range []*wickplugin.ServiceModule{nil, {}} {
+		if _, err := localSetupConfigKeys(service); err == nil {
+			t.Fatal("missing local setup declaration accepted")
+		}
+	}
+	keys := []string{}
+	if got, err := localSetupConfigKeys(&wickplugin.ServiceModule{LocalSetup: &keys}); err != nil || len(got) != 0 {
+		t.Fatalf("explicit empty setup declaration rejected: %v", err)
+	}
+}
+
+func TestReadSetupSettingsDistinguishesFailureAndMissing(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = raw.Close() })
+
+	keys := []string{"state_path", "version"}
+	values, err := readSetupSettings(db, "fixture", keys)
+	if values != nil || err == nil || !strings.Contains(err.Error(), "cannot read") {
+		t.Fatalf("database failure did not fail closed with a read error: %v", err)
+	}
+	if err := db.AutoMigrate(&configentity.Config{}); err != nil {
+		t.Fatal(err)
+	}
+	rows := []configentity.Config{
+		{Owner: "service_plugin:fixture", Key: "state_path", Value: "synthetic-path"},
+		{Owner: "service_plugin:other", Key: "version", Value: "other-version"},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	values, err = readSetupSettings(db, "fixture", keys)
+	if values != nil || err == nil || !strings.Contains(err.Error(), "settings are missing") {
+		t.Fatalf("missing setting did not fail closed with a configuration error: %v", err)
+	}
+	row := configentity.Config{Owner: "service_plugin:fixture", Key: "version", Value: "synthetic-version", IsSecret: true}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	values, err = readSetupSettings(db, "fixture", keys)
+	if values != nil || err == nil || !strings.Contains(err.Error(), "protected") || strings.Contains(err.Error(), row.Value) {
+		t.Fatal("protected setting was not rejected safely")
+	}
+	if err := db.Model(&row).Update("is_secret", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	values, err = readSetupSettings(db, "fixture", keys)
+	if err != nil || len(values) != 2 || values["state_path"] != rows[0].Value || values["version"] != row.Value {
+		t.Fatalf("complete service settings not returned: %v", err)
 	}
 }
 

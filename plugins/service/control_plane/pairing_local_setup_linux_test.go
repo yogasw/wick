@@ -28,6 +28,16 @@ func TestLocalSetupContextRequiresExactNonSecretSettings(t *testing.T) {
 		t.Fatal("oversized setup context accepted")
 	}
 	delete(context.Settings, cfgPairVersion)
+	incomplete, err := json.Marshal(context)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readLocalPairingSettings(strings.NewReader(string(incomplete))); err == nil {
+		t.Fatal("incomplete setup context accepted")
+	}
+	if _, err := readLocalPairingSettings(strings.NewReader("{")); err == nil {
+		t.Fatal("malformed setup context accepted")
+	}
 	context.Settings["unexpected"] = "synthetic"
 	data, err = json.Marshal(context)
 	if err != nil {

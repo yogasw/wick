@@ -18,8 +18,12 @@ import (
 )
 
 func localPairingSettings() *[]string {
-	keys := []string{cfgPairState, cfgPairCredential, cfgPairVersion}
+	keys := localPairingSettingKeys()
 	return &keys
+}
+
+func localPairingSettingKeys() []string {
+	return []string{cfgPairState, cfgPairCredential, cfgPairVersion}
 }
 
 func runLocalPairingSetup(entrypoint string) int {
@@ -61,12 +65,13 @@ func runLocalPairingSetup(entrypoint string) int {
 
 func readLocalPairingSettings(input io.Reader) (wickplugin.LocalSetupContext, error) {
 	var settings wickplugin.LocalSetupContext
+	keys := localPairingSettingKeys()
 	data, err := io.ReadAll(io.LimitReader(input, wickplugin.LocalSetupMaxContext+1))
 	if err != nil || len(data) > wickplugin.LocalSetupMaxContext || json.Unmarshal(data, &settings) != nil ||
-		strings.TrimSpace(settings.WickVersion) == "" || len(settings.Settings) != len(*localPairingSettings()) {
+		strings.TrimSpace(settings.WickVersion) == "" || len(settings.Settings) != len(keys) {
 		return wickplugin.LocalSetupContext{}, errors.New("invalid local pairing setup context")
 	}
-	for _, key := range *localPairingSettings() {
+	for _, key := range keys {
 		if _, ok := settings.Settings[key]; !ok {
 			return wickplugin.LocalSetupContext{}, errors.New("invalid local pairing setup settings")
 		}

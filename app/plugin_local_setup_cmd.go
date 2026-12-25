@@ -231,6 +231,9 @@ func probeSetupService(ctx context.Context, bin *os.File) error {
 }
 
 func localSetupConfigKeys(service *wickplugin.ServiceModule) ([]string, error) {
+	if service == nil || service.LocalSetup == nil {
+		return nil, errors.New("installed service does not declare local setup support")
+	}
 	keys := *service.LocalSetup
 	if len(keys) > 16 {
 		return nil, errors.New("too many service local setup settings")
@@ -256,25 +259,31 @@ func setupSettings(f connplugin.Found) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	values := map[string]string{}
 	if len(keys) == 0 {
-		return values, nil
+		return map[string]string{}, nil
 	}
+	var values map[string]string
 	err = withPluginDB(func(db *gorm.DB) error {
-		var rows []entity.Config
-		if err := db.Where("owner = ? AND key IN ?", "service_plugin:"+f.Key, keys).Find(&rows).Error; err != nil {
-			return err
-		}
-		for _, row := range rows {
-			if row.IsSecret {
-				return errors.New("protected setup setting")
-			}
-			values[row.Key] = row.Value
-		}
-		return nil
+		values, err = readSetupSettings(db, f.Key, keys)
+		return err
 	})
-	if err != nil || len(values) != len(keys) {
-		return nil, errors.New("cannot read current service setup settings; start Wick and check its service settings")
+	return values, err
+}
+
+func readSetupSettings(db *gorm.DB, serviceKey string, keys []string) (map[string]string, error) {
+	var rows []entity.Config
+	if err := db.Where("owner = ? AND key IN ?", "service_plugin:"+serviceKey, keys).Find(&rows).Error; err != nil {
+		return nil, errors.New("cannot read current service setup settings; check Wick's database")
+	}
+	values := make(map[string]string, len(rows))
+	for _, row := range rows {
+		if row.IsSecret {
+			return nil, errors.New("protected setup setting")
+		}
+		values[row.Key] = row.Value
+	}
+	if len(values) != len(keys) {
+		return nil, errors.New("required service setup settings are missing; start Wick and check its service settings")
 	}
 	return values, nil
 }
