@@ -8,31 +8,14 @@ export const KEY_ENVELOPE_LIMIT=16*1024;
 // guards against accidentally passing a raw 32-byte key without parsing
 // or claiming cryptographic validation of arbitrary opaque ciphertext.
 export const KEY_ENVELOPE_MIN=1024;
-export const WORKSPACE_RECOVERY_RECIPIENT="workspace-recovery";
-export type EnvelopePurpose="snapshot"|"delta"|"workspace-recovery";
-export interface EnvelopeScope {
-  purpose:EnvelopePurpose,workspace:string,dataset:string,sender:string,receiver:string,
-  keyId:string,keyEpoch:number,recoveryFingerprint:string,envelopeSHA256:string,
-}
+import {parseEnvelopeScope} from "./key-envelope-contract.ts";
+import type {EnvelopeScope} from "./key-envelope-contract.ts";
+export {parseEnvelopeScope,WORKSPACE_RECOVERY_RECIPIENT} from "./key-envelope-contract.ts";
+export type {EnvelopeScope,EnvelopePurpose} from "./key-envelope-contract.ts";
 type Policy={scope:EnvelopeScope,revision:number,enabled:boolean};
 type RecordValue={scope:EnvelopeScope,ciphertext:string,length:number};
-const id=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
-const hash=/^[a-f0-9]{64}$/u;
 const deny=()=>Error("key_envelope_not_authorized");
 const sha=async(bytes:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
-export function parseEnvelopeScope(raw:unknown):EnvelopeScope {
-  if(raw===null||typeof raw!=="object"||Array.isArray(raw))throw deny();
-  const {purpose,workspace,dataset,sender,receiver,keyId,keyEpoch,recoveryFingerprint,envelopeSHA256}=raw as EnvelopeScope;
-  const s={purpose,workspace,dataset,sender,receiver,keyId,keyEpoch,recoveryFingerprint,envelopeSHA256};
-  if(Object.keys(raw).length!==Object.keys(s).length||!Object.keys(s).every(k=>Object.hasOwn(raw,k))||
-    !["snapshot","delta","workspace-recovery"].includes(purpose)||
-    sender===WORKSPACE_RECOVERY_RECIPIENT||(purpose==="workspace-recovery"?receiver!==WORKSPACE_RECOVERY_RECIPIENT:receiver===WORKSPACE_RECOVERY_RECIPIENT)||
-    ![workspace,dataset,sender,receiver,keyId].every(v=>typeof v==="string"&&id.test(v))||
-    !Number.isSafeInteger(keyEpoch)||keyEpoch<1||keyEpoch>0xffffffff||
-    typeof recoveryFingerprint!=="string"||!hash.test(recoveryFingerprint)||
-    typeof envelopeSHA256!=="string"||!hash.test(envelopeSHA256))throw deny();
-  return s;
-}
 // Deterministic, immutable replica identity. Do not expose workspace/node
 // names in the R2 object key. The scope is authenticated by the existing
 // registry before the private Storage Worker may act on this object.
@@ -105,6 +88,18 @@ export function createKeyEnvelopeRegistry({store,authenticate,live,workspaceReco
   }
   function initialApproved(raw:unknown){
     try{const scope=parseEnvelopeScope(raw),prior=store.get<Policy>(policyKey(scope));sourcePolicy(store,scope);return prior?.enabled===true&&prior.revision===1&&equal(prior.scope,scope);}catch{return false;}
+  }
+  // An initial custody approval cannot replace, rotate, or revive a retired
+  // policy. Distinguish a genuinely empty CAS slot from a stale proposal.
+  function workspaceDepositPolicyState(raw: unknown): "ready" | "approved" | "blocked" {
+    try {
+      const scope = parseEnvelopeScope(raw);
+      if (scope.purpose !== "workspace-recovery") return "blocked";
+      sourcePolicy(store, scope);
+      const prior = store.get<Policy>(policyKey(scope));
+      if (!prior) return "ready";
+      return prior.enabled && prior.revision === 1 && equal(prior.scope, scope) ? "approved" : "blocked";
+    } catch { return "blocked"; }
   }
   async function checkLive(scope:EnvelopeScope){
     if(await live(scope.workspace,scope.sender)!==true)throw deny();
@@ -193,5 +188,5 @@ export function createKeyEnvelopeRegistry({store,authenticate,live,workspaceReco
     if(!p?.enabled||p.scope.keyId!==query.keyId||p.scope.keyEpoch!==query.keyEpoch)throw deny();
     return await committed(p.scope)?p.scope:null;
   }
-  return {initialApproved,setPolicy,publish,read,committed,resolveCommitted,readWorkspaceCustody};
+  return {initialApproved,setPolicy,publish,read,committed,resolveCommitted,readWorkspaceCustody,workspaceDepositPolicyState};
 }

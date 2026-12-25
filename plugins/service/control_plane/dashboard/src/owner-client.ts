@@ -1,3 +1,5 @@
+import {canonicalWorkspaceRecoveryDeposit,workspaceRecoveryDepositStatuses} from '../../sync/workspace-recovery-deposit-contract.ts';
+import type {WorkspaceRecoveryDepositProposal,WorkspaceRecoveryDepositStatus} from '../../sync/workspace-recovery-deposit-contract.ts';
 import {canonicalRegistrationView} from '../../kms/approvals.ts';
 import type {RegistrationView} from '../../kms/approvals.ts';
 import { parseBackupProgress } from '../../sync/backup-progress.ts';
@@ -219,7 +221,7 @@ function pairingSetupRecord(raw: any): PairingSetup|null {
 // inventory or claimed service health are accepted from this response.
 function infrastructureRecord(raw: any, setup:PairingSetup|null): OwnerInfrastructure|null {
   const required=['workerName','dashboardOrigin','deviceOrigin','workspaceId','registry','commandSigner','kmsRevoker','snapshotRevoker','syncRequests'];
-  const allowed=new Set([...required,'storageMetadata','authorityIntegration','syncReadyDevices','ownerPolicyStepUp','kmsRegistration','kmsRemoteRelease','logicalMappingSetup','logicalJoinToken','logicalJoinPasskey','r2JoinRestore','logicalMatchEnabled']);
+  const allowed=new Set([...required,'storageMetadata','authorityIntegration','syncReadyDevices','ownerPolicyStepUp','kmsRegistration','workspaceRecoveryDeposit','kmsRemoteRelease','logicalMappingSetup','logicalJoinToken','logicalJoinPasskey','r2JoinRestore','logicalMatchEnabled']);
   if (!raw || required.some(k=>!Object.hasOwn(raw,k)) || Object.keys(raw).some(k=>!allowed.has(k)) ||
       (Object.hasOwn(raw,'storageMetadata') && typeof raw.storageMetadata !== 'boolean') ||
       (Object.hasOwn(raw,'r2JoinRestore') && typeof raw.r2JoinRestore !== 'boolean') ||
@@ -229,6 +231,7 @@ function infrastructureRecord(raw: any, setup:PairingSetup|null): OwnerInfrastru
       (Object.hasOwn(raw,'logicalMappingSetup') && typeof raw.logicalMappingSetup !== 'boolean') ||
       (Object.hasOwn(raw,'kmsRemoteRelease') && typeof raw.kmsRemoteRelease !== 'boolean') ||
       (Object.hasOwn(raw,'kmsRegistration') && typeof raw.kmsRegistration !== 'boolean') ||
+      (Object.hasOwn(raw,'workspaceRecoveryDeposit') && typeof raw.workspaceRecoveryDeposit !== 'boolean') ||
       (Object.hasOwn(raw,'ownerPolicyStepUp') && typeof raw.ownerPolicyStepUp !== 'boolean') ||
       (Object.hasOwn(raw,'authorityIntegration') && !['not_linked','not_verified','linked','verified'].includes(raw.authorityIntegration)) ||
       (Object.hasOwn(raw,'syncReadyDevices') && (!Number.isSafeInteger(raw.syncReadyDevices)||raw.syncReadyDevices<0||raw.syncReadyDevices>MAX_RECORDS||(!raw.syncRequests&&raw.syncReadyDevices!==0))) ||
@@ -251,6 +254,7 @@ function infrastructureRecord(raw: any, setup:PairingSetup|null): OwnerInfrastru
     ...(Number.isSafeInteger(raw.syncReadyDevices) ? {syncReadyDevices:raw.syncReadyDevices} : {}),
     ...(typeof raw.ownerPolicyStepUp === 'boolean' ? {ownerPolicyStepUp:raw.ownerPolicyStepUp} : {}),
     ...(typeof raw.kmsRegistration === 'boolean' ? {kmsRegistration:raw.kmsRegistration} : {}),
+    ...(typeof raw.workspaceRecoveryDeposit === 'boolean' ? {workspaceRecoveryDeposit:raw.workspaceRecoveryDeposit} : {}),
     ...(typeof raw.kmsRemoteRelease === 'boolean' ? {kmsRemoteRelease:raw.kmsRemoteRelease} : {}),
     ...(typeof raw.logicalMappingSetup === 'boolean' ? {logicalMappingSetup:raw.logicalMappingSetup} : {}),
     ...(typeof raw.logicalJoinToken==='boolean'?{logicalJoinToken:raw.logicalJoinToken}:{}),
@@ -431,4 +435,23 @@ export async function readOwnerKMSRegistration(node:string,workspace:string,
   const body=await withRequestTimeout(signal,active=>requestJSON('/v1/owner/policy/kms-registration?node='+node,active,request));
   try{return canonicalRegistrationView(body,workspace,node);}
   catch{throw new OwnerReadError('invalid_response');}
+}
+
+export type WorkspaceRecoveryDepositView =
+  { proposal: null; status: 'not-configured' } |
+  { proposal: WorkspaceRecoveryDepositProposal; status: WorkspaceRecoveryDepositStatus };
+
+// Bounded owner-only public metadata. R2 ciphertext and recovery material
+// are never read by the browser.
+export async function readOwnerWorkspaceRecoveryDeposit(node:string,workspace:string,
+  {signal,request=fetch}:OwnerRequestOptions={}):Promise<WorkspaceRecoveryDepositView>{
+  if(!isIdentifier(node)||!isIdentifier(workspace))throw new OwnerReadError('invalid_response');
+  const body=await withRequestTimeout(signal,active=>requestJSON('/v1/owner/policy/workspace-recovery?node='+node,active,request));
+  try{
+    if(!body||typeof body!=='object'||Object.keys(body).length!==2||!Object.hasOwn(body,'proposal')||!Object.hasOwn(body,'status'))throw Error('invalid_response');
+    if(body.proposal===null&&body.status==='not-configured')return {proposal:null,status:'not-configured'};
+    const proposal=canonicalWorkspaceRecoveryDeposit(body.proposal,workspace);
+    if(proposal.scope.sender!==node||!workspaceRecoveryDepositStatuses.has(body.status))throw Error('invalid_response');
+    return {proposal,status:body.status};
+  }catch{throw new OwnerReadError('invalid_response');}
 }

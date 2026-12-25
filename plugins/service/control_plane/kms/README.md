@@ -199,6 +199,33 @@ owner passkey envelope policy. The existing proof-v1 publisher then deposits
 the encrypted envelope in private R2 through the same Storage Worker.
 No private key is uploaded. A required R2 replica is independently read back.
 
+For initial workspace custody only, Gate Devices → Manage device exposes an
+owner-reviewed public recovery proposal supplied by the operator from the
+device's retained native preparation. Enable
+`GATE_WORKSPACE_RECOVERY_DEPOSIT_ENABLED=true` and set
+`GATE_WORKSPACE_RECOVERY_DEPOSIT_PROPOSALS` to a JSON array (at most 16,
+one per source device) of exact `{scope,enabled:true,expectedRevision:0}`
+proposals, containing the public source, original key ID/epoch, dataset,
+workspace fingerprint and encrypted envelope SHA-256. No ciphertext or raw
+recovery key belongs in the configuration. The existing owner wrapper
+allows only the same-origin, owner-authenticated GET
+`/v1/owner/policy/workspace-recovery?node=<source>` into the reviewed policy
+helper; no public mutation endpoint or new service binding is required.
+Existing challenge/commit accepts the exact configured initial scope only.
+
+The fresh owner passkey is a separate, short-lived, one-use, purpose-bound
+witness consumed inside the private KeyEnvelopeRegistry DO. A valid current
+Access session is still required. The 60-second Access freshness gate is
+unchanged for every other envelope/chunk operation; no rotation, re-enable,
+other revision, source or digest may reuse this witness. The current original
+snapshot envelope must be committed and independently verified in the
+existing R2 replica; an older same-node record can be re-published using
+the original proof-bound, already approved scope and exact retained ciphertext
+while its policy is current. No new original approval or key is created.
+Owner approval only permits later native workspace-envelope publication.
+The UI reports verified only after the exact commitment and independently
+verified R2 replica; keep required flags disabled until the reviewed rollout.
+
 The `WORKSPACE_RECOVERY_REQUIRED` backup gate must remain off until secure
 recipient release, revocation recovery, rollback and native boot have been
 tested. When enabled, begin/commit require both the existing original key

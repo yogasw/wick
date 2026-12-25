@@ -891,6 +891,11 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
           kmsRemoteRelease:env.GATE_KMS_CORE_RELEASE_ENABLED==="true"&&env.ENROLLED_SYNC_CHUNK_IDENTITY==="true"&&
             typeof env.KMS_NODE_APPROVAL?.requestRoutine==="function"&&typeof env.KMS_NODE_APPROVAL?.releaseRoutine==="function",
         }:{}),
+        ...(env.GATE_WORKSPACE_RECOVERY_DEPOSIT_ENABLED!==undefined?{
+          workspaceRecoveryDeposit:env.GATE_WORKSPACE_RECOVERY_DEPOSIT_ENABLED==="true"&&env.GATE_OWNER_POLICY_STEPUP_ENABLED==="true"&&
+            typeof env.OWNER_POLICY_STEPUP?.begin==="function"&&typeof env.OWNER_POLICY_STEPUP?.finish==="function"&&
+            typeof env.OWNER_POLICY_STEPUP?.workspaceRecoveryDepositStatus==="function",
+        }:{}),
         ...(env.GATE_KMS_REGISTRATION_ENABLED!==undefined?{
           kmsRegistration:env.GATE_KMS_REGISTRATION_ENABLED==="true"&&env.GATE_KMS_UNLOCK_POLICY_ENABLED==="true"&&env.GATE_OWNER_POLICY_STEPUP_ENABLED==="true"&&
             typeof env.OWNER_POLICY_STEPUP?.begin==="function"&&typeof env.OWNER_POLICY_STEPUP?.finish==="function"&&

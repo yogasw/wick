@@ -4,11 +4,17 @@ import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
 import {parseRecoveryPublic} from "../worker/src/database-join.ts";
 import {verifyWorkspaceRestoreSignature} from "./join-r2-restore-policy.ts";
 import type {JoinRestoreIntent} from "./join-r2-restore-policy.ts";
+import {canonicalWorkspaceRecoveryDeposit,workspaceRecoveryDepositState,approveWorkspaceRecoveryWithWitness,verifyOriginalWorkspaceRecoverySource} from "./workspace-recovery-deposit.ts";
+import type {WorkspaceRecoveryDepositStatus} from "./workspace-recovery-deposit.ts";
+import type {OwnerPolicyStepUpState} from "./owner-policy-stepup-entrypoint.ts";
 import {SQLiteStore} from "../worker/src/store.ts";
 import {createKeyEnvelopeRegistry,parseEnvelopeScope,KEY_ENVELOPE_LIMIT,KEY_ENVELOPE_MIN} from "./key-envelope-registry.ts";
 interface Env {
   WORKSPACE_ID:string;
   KEY_ENVELOPE_ENABLED?:string;
+  KEY_ENVELOPE_OWNER_POLICY_ENABLED?:string;
+  ACCESS_OWNER_SUB?:string;
+  OWNER_POLICY_STEPUP_STATE?:DurableObjectNamespace<OwnerPolicyStepUpState>;
   WORKSPACE_RECOVERY_DEPOSIT_ENABLED?:string;
   WORKSPACE_RECOVERY_PUBLIC?:string;
   WORKSPACE_RECOVERY_FINGERPRINT?:string;
@@ -49,6 +55,43 @@ export class KeyEnvelopeRegistry extends DurableObject<Env>{
     if(this.env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED!=="true"||!pin||pin.recoveryFingerprint!==this.env.WORKSPACE_RECOVERY_FINGERPRINT||
       (Object.hasOwn(raw as object,"recoveryFingerprint")&&(raw as {recoveryFingerprint?:unknown}).recoveryFingerprint!==pin.recoveryFingerprint))throw Error("workspace_recovery_unavailable");
   }
+  // Private owner readback: approval is not evidence of an encrypted R2 copy.
+  async workspaceRecoveryDepositStatus(raw: unknown): Promise<WorkspaceRecoveryDepositStatus> {
+    const env = this.env;
+    try {
+      const {scope} = canonicalWorkspaceRecoveryDeposit(raw, env.WORKSPACE_ID);
+      if (this.ctx.id.name !== env.WORKSPACE_ID || env.KEY_ENVELOPE_OWNER_POLICY_ENABLED !== "true" ||
+        !env.KEY_ENVELOPE_R2_MIRROR || !env.SYNC_NODE_IDENTITY) return "blocked";
+      this.check(scope);
+      await this.requireCustodian(scope);
+      return workspaceRecoveryDepositState({scope, enabled:true, expectedRevision:0}, {
+        sourceState: current => verifyOriginalWorkspaceRecoverySource(current,{
+          live: (workspace,node) => env.SYNC_NODE_IDENTITY!.isProofRegisteredAndNotRevoked(workspace,node),
+          resolveCommitted: query => this.records.resolveCommitted(query),
+          verifyReplica: original => env.KEY_ENVELOPE_R2_MIRROR!.verify(original),
+        }),
+        policyState: current => this.records.workspaceDepositPolicyState(current),
+        committed: current => this.records.committed(current),
+        verifyReplica: current => env.KEY_ENVELOPE_R2_MIRROR!.verify(current),
+      });
+    } catch { return "blocked"; }
+  }
+
+  // No named service exposes this mutation. The existing private owner
+  // step-up DO consumes a short, exact one-use witness after fresh WebAuthn.
+  async approveWorkspaceRecoveryDeposit(raw: unknown, owner: unknown, nonce: unknown) {
+    const env = this.env;
+    try {
+      if (!env.OWNER_POLICY_STEPUP_STATE || this.ctx.id.name !== env.WORKSPACE_ID) return null;
+      const witness = env.OWNER_POLICY_STEPUP_STATE.getByName(env.WORKSPACE_ID);
+      return approveWorkspaceRecoveryWithWitness(raw,owner,nonce,env.WORKSPACE_ID,env.ACCESS_OWNER_SUB,{
+        status: proposal => this.workspaceRecoveryDepositStatus(proposal),
+        consume: (n,pd,subject) => witness.consumeWorkspaceRecoveryDepositApproval(n,pd,subject),
+        commit: proposal => this.records.setPolicy(proposal.scope,true,0),
+      });
+    } catch { return null; }
+  }
+
   async initialApproved(scope:unknown){this.check(scope);await this.requireCustodian(scope);return this.records.initialApproved(scope);}
   async setPolicy(...args:Parameters<typeof this.records.setPolicy>){
     this.check(args[0]);const scope=parseEnvelopeScope(args[0]);

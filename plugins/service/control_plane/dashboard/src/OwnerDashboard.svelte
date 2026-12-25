@@ -5,6 +5,7 @@
   import BackupProgress from './BackupProgress.svelte';
   import LogicalMappingSetup from './LogicalMappingSetup.svelte';
   import WorkspaceKMSSetup from './WorkspaceKMSSetup.svelte';
+  import WorkspaceRecoveryDeposit from './WorkspaceRecoveryDeposit.svelte';
   import {
     loadOwnerOverview, readOwnerKMSRegistration, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, requestOwnerMatchRecheck, syncRequestable,
     createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, pairingLabel, LOGOUT_PATH,
@@ -13,7 +14,7 @@
   import { routeFromHash } from './owner-navigation.ts';
   import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.ts';
   import { storageSources, storageSetupBrief } from './storage-setup.ts';
-  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent, joinNextAction, joinRecipientTarget, deviceConnectivity, connectivityLabels, platformLabels, deviceSyncLabel, deviceMatchLabel } from './owner-view.ts';
+  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent, joinNextAction, joinRecipientTarget, deviceConnectivity, connectivityLabels, platformLabels, deviceSyncLabel, deviceMatchLabel, deviceJoinLabel } from './owner-view.ts';
 
   let pairingSetup = $state<PairingSetup|null>(null);
   let infrastructure = $state<OwnerInfrastructure|null>(null);
@@ -854,6 +855,7 @@
           {#each nodes as node (node.id)}
             {@const health = deviceConnectivity(node, now, online ? updatedAt : null)}
             {@const kmsLabel = kmsSummaryLabel(node.id)}
+            {@const needsJoinApproval = canWrite && node.logicalJoins?.some(join => ['mapping', 'resume', 'restore'].includes(joinNextAction(join,infrastructure?.r2JoinRestore===true,infrastructure?.logicalMatchEnabled===true)))}
             <article class="card device-row" aria-label={'Device ' + node.label}>
               <header class="device-main">
                 <div class="device-identity">
@@ -891,8 +893,9 @@
                   {#if node.lastSeen === null}<dd>Never</dd>
                   {:else}<dd><time datetime={new Date(node.lastSeen).toISOString()} title={localTime(node.lastSeen)}>{node.lastSeen > now + 60_000 ? 'Clock differs' : relativeTime(node.lastSeen, now)}</time><small>{localTime(node.lastSeen)}</small></dd>{/if}
                 </div>
-                <div><dt>Sync</dt><dd>{deviceSyncLabel(node)}</dd></div>
+                <div><dt>DB delta</dt><dd>{deviceSyncLabel(node)}</dd></div>
                 <div><dt>Data match</dt><dd>{deviceMatchLabel(node)}</dd></div>
+                {#if node.logicalJoins?.length}<div><dt>Join</dt><dd>{deviceJoinLabel(node)}</dd></div>{/if}
                 <div><dt>RKMS</dt><dd>{health === 'revoked' ? 'Revoked' : infrastructure?.kmsRegistration ? kmsLabel : 'Unavailable'}</dd></div>
               </dl>
               <div id={'info:' + node.id} class="device-raw" hidden={expandedInfo !== node.id}>
@@ -910,7 +913,7 @@
                   <button type="button" aria-label={'Manage device ' + node.label}
                     aria-expanded={expandedDevice === node.id} aria-controls={'device:' + node.id}
                     onclick={() => toggleDevice(node.id)}>
-                    {expandedDevice === node.id ? 'Hide details' : node.logicalJoins?.length ? 'Review Join' : 'Manage device'}
+                    {expandedDevice === node.id ? 'Hide details' : node.logicalJoins?.length ? (needsJoinApproval ? 'Review Join' : 'View Join') : 'Manage device'}
                   </button>
                   {#if infrastructure?.kmsRegistration}
                     <button type="button" class:primary={kmsLabel === 'Approval pending'} aria-label={(expandedKmsNode === node.id ? 'Hide' : 'Manage') + ' RKMS approvals for ' + node.label}
@@ -932,6 +935,11 @@
                     {/key}
                   {/if}
                 </div>
+              {/if}
+              {#if expandedDevice === node.id && health !== 'revoked' && infrastructure?.workspaceRecoveryDeposit}
+                {#key infrastructure.workspaceId}
+                  <WorkspaceRecoveryDeposit {node} workspace={infrastructure.workspaceId} {canWrite}/>
+                {/key}
               {/if}
               {#if node.logicalJoins?.length}
                 {#each node.logicalJoins as join (join.peerId)}

@@ -1,4 +1,6 @@
 import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
+import {canonicalWorkspaceRecoveryDeposit,consumeWorkspaceRecoveryDepositWitness} from "./workspace-recovery-deposit.ts";
+import type {KeyEnvelopeRegistry} from "./key-envelope-entrypoint.ts";
 import {verifyOwner} from "../worker/src/auth.ts";
 import {SQLiteStore} from "../worker/src/store.ts";
 import {createOwnerPolicyStepUp,consumeUnlockPolicyApproval} from "./owner-policy-stepup.ts";
@@ -12,6 +14,8 @@ interface Env extends LegacyOwnerStepUpEnv {
  LEGACY_GATE_PASSKEY_POLICY?:NonNullable<LegacyOwnerStepUpEnv["LEGACY_GATE_PASSKEY_POLICY"]>&NonNullable<JoinPasskeyEnv["LEGACY_GATE_PASSKEY_POLICY"]>;
  OWNER_POLICY_STEPUP_STATE?:DurableObjectNamespace<OwnerPolicyStepUpState>;
  APPROVAL_STATE?:DurableObjectNamespace<ApprovalState>;
+ KEY_ENVELOPE_OWNER_POLICY_ENABLED?:string;
+ KEY_ENVELOPE_REGISTRY?:DurableObjectNamespace<KeyEnvelopeRegistry>;
  SYNC_NODE_IDENTITY?:{authenticateIntent(workspace:string,node:string,token:unknown,sequence:unknown,proof:unknown,intent:string):Promise<{workspace:string,nodeId:string}|null>;isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>};
 }
 export class OwnerPolicyStepUpState extends DurableObject<Env>{
@@ -21,7 +25,11 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
     super(ctx,env);this.joinApproval=createJoinPasskeyApproval(new SQLiteStore(ctx.storage),env);
     // The adapter is constructed inside Security. Never trust an environment
     // RPC named KMS_UNLOCK_POLICY or expose policy mutation to a caller.
-    const policyEnv={...env,KMS_UNLOCK_POLICY:env.KMS_UNLOCK_POLICY_ENABLED==="true"&&env.WORKSPACE_ID&&ctx.id.name===env.WORKSPACE_ID&&env.APPROVAL_STATE?
+    const policyEnv={...env,WORKSPACE_RECOVERY_DEPOSIT_APPROVAL:env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED==="true"&&
+      env.KEY_ENVELOPE_OWNER_POLICY_ENABLED==="true"&&env.WORKSPACE_ID&&ctx.id.name===env.WORKSPACE_ID&&env.KEY_ENVELOPE_REGISTRY?
+      {mutate:async(proposal:unknown,owner:string,nonce:string)=>{
+        return env.KEY_ENVELOPE_REGISTRY!.getByName(env.WORKSPACE_ID!).approveWorkspaceRecoveryDeposit(proposal,owner,nonce);
+      }}:undefined,KMS_UNLOCK_POLICY:env.KMS_UNLOCK_POLICY_ENABLED==="true"&&env.WORKSPACE_ID&&ctx.id.name===env.WORKSPACE_ID&&env.APPROVAL_STATE?
       {mutate:async(proposal:unknown,owner:string,nonce:string)=>{
         const workspace=env.WORKSPACE_ID!,stub=env.APPROVAL_STATE!.get(env.APPROVAL_STATE!.idFromName(workspace));
         const out=await stub.setUnlockPolicy({role:"owner",workspace,subject:owner},proposal,nonce);
@@ -51,6 +59,27 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
     const result=await env.APPROVAL_STATE.getByName(workspace).registrationCandidate({role:"owner",workspace,subject:owner},node);
     return "result" in result?result.result:null;
   }
+  async workspaceRecoveryDepositStatus(raw: unknown, proof: unknown) {
+    const env = this.env, workspace = env.WORKSPACE_ID;
+    if (env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED !== "true" ||
+      env.KEY_ENVELOPE_OWNER_POLICY_ENABLED !== "true" || !workspace ||
+      this.ctx.id.name !== workspace || !env.KEY_ENVELOPE_REGISTRY || !proof || typeof proof !== "object") return null;
+    try {
+      const proposal = canonicalWorkspaceRecoveryDeposit(raw, workspace);
+      const p = proof as {jwt?: unknown; origin?: unknown};
+      if (Object.keys(p).length !== 2 || typeof p.jwt !== "string" ||
+        p.jwt.length > 16384 || p.origin !== env.DASHBOARD_ORIGIN) return null;
+      const owner = await verifyOwner(new Request(env.DASHBOARD_ORIGIN!, {headers:{"cf-access-jwt-assertion":p.jwt}}), env);
+      if (!owner || owner !== env.ACCESS_OWNER_SUB) return null;
+      return env.KEY_ENVELOPE_REGISTRY.getByName(workspace).workspaceRecoveryDepositStatus(proposal);
+    } catch { return null; }
+  }
+  consumeWorkspaceRecoveryDepositApproval(nonce: unknown, proposalDigest: unknown, owner: unknown) {
+    if (this.env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED !== "true" ||
+      this.env.KEY_ENVELOPE_OWNER_POLICY_ENABLED !== "true" || this.ctx.id.name !== this.env.WORKSPACE_ID ||
+      owner !== this.env.ACCESS_OWNER_SUB) return false;
+    return consumeWorkspaceRecoveryDepositWitness(new SQLiteStore(this.ctx.storage), nonce, proposalDigest, owner, Date.now());
+  }
   begin(kind:unknown,proposal:unknown,proof:unknown){return this.stepup.begin(kind,proposal,proof);}
   finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown){return this.stepup.finish(kind,proposal,proof,assertion);}
   status(kind:unknown,proposal:unknown,proof:unknown){return "status" in this.stepup?this.stepup.status(kind,proposal,proof):null;}
@@ -77,6 +106,7 @@ export class OwnerPolicyStepUp extends WorkerEntrypoint<Env>{
   begin(...args:Parameters<OwnerPolicyStepUpState["begin"]>){return state(this.env).begin(...args);}
   finish(...args:Parameters<OwnerPolicyStepUpState["finish"]>){return state(this.env).finish(...args);}
   registrationCandidate(...args:Parameters<OwnerPolicyStepUpState["registrationCandidate"]>){return state(this.env).registrationCandidate(...args);}
+  workspaceRecoveryDepositStatus(...args:Parameters<OwnerPolicyStepUpState["workspaceRecoveryDepositStatus"]>){return state(this.env).workspaceRecoveryDepositStatus(...args);}
   status(...args:Parameters<OwnerPolicyStepUpState["status"]>){return state(this.env).status(...args);}
   resume(...args:Parameters<OwnerPolicyStepUpState["resume"]>){return state(this.env).resume(...args);}
 }

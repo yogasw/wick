@@ -155,3 +155,15 @@ export function deviceMatchLabel(node: Pick<OwnerNode, 'logicalJoins'>) {
   if (joins.some(join => join.match === 'matching' || join.matchRecheck?.status === 'pending')) return 'Verifying';
   return 'Not verified';
 }
+
+// Join scope approval is not evidence of portable data sync completion.
+export function deviceJoinLabel(node: Pick<OwnerNode, 'logicalJoins'>) {
+  const joins = node.logicalJoins ?? [];
+  if (!joins.length) return 'No Join';
+  if (joins.some(join => join.state === 'resume-required' || join.state === 'expired')) return 'Resume required';
+  if (joins.some(join => join.state !== 'awaiting-artifact')) return 'Recovery pending';
+  if (joins.some(join => ['awaiting-envelope','envelope-ready'].includes(join.r2Restore ?? ''))) return 'R2 restore pending';
+  if (joins.some(join => join.mapping?.source === 'awaiting-owner' || join.mapping?.recipient === 'awaiting-owner')) return 'Approval pending';
+  if (joins.every(join => join.mapping?.source === 'approved' && join.mapping?.recipient === 'approved')) return 'Scope approved';
+  return 'Preparing scope';
+}

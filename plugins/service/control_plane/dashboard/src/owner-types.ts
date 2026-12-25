@@ -91,6 +91,7 @@ export interface OwnerInfrastructure {
     syncReadyDevices?: number;
     ownerPolicyStepUp?: boolean;
     kmsRegistration?: boolean;
+    workspaceRecoveryDeposit?: boolean;
     kmsRemoteRelease?: boolean;
     logicalMappingSetup?: boolean;
     logicalJoinToken?: boolean;

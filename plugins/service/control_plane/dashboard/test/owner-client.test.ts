@@ -262,3 +262,25 @@ test('KMS candidate exposes only a bound public proposal',async()=>{
  }
  assert.deepEqual(await readOwnerKMSRegistration('node-1','lab',{request:async()=>Response.json({candidate:null,registration:null})}),{candidate:null,registration:null});
 });
+
+test('workspace recovery readback is exact and never accepts foreign device or extra metadata', async () => {
+  const {readOwnerWorkspaceRecoveryDeposit}=await import('../src/owner-client.ts');
+  const workspace='lab';
+  const proposal={scope:{workspace,purpose:'workspace-recovery',dataset:'db',sender:node.id,receiver:'workspace-recovery',keyId:'key',keyEpoch:1,recoveryFingerprint:'a'.repeat(64),envelopeSHA256:'b'.repeat(64)},enabled:true,expectedRevision:0};
+  const read=(body:unknown)=>readOwnerWorkspaceRecoveryDeposit(node.id,workspace,{request:async(path,init)=>{
+    assert.equal(path,'/v1/owner/policy/workspace-recovery?node='+node.id);
+    assert.equal(init.method,'GET');assert.equal(init.mode,'same-origin');
+    return Response.json(body);
+  }});
+  for(const status of ['ready','approved','awaiting-replica','verified','blocked','original-not-mirrored']){
+    assert.deepEqual(await read({proposal,status}),{proposal,status});
+  }
+  assert.deepEqual(await read({proposal:null,status:'not-configured'}),{proposal:null,status:'not-configured'});
+  for(const bad of [
+    {proposal,status:'unknown'},{proposal:null,status:'verified'},
+    {proposal:{...proposal,scope:{...proposal.scope,sender:'other'}},status:'ready'},
+    {proposal:{...proposal,scope:{...proposal.scope,workspace:'other'}},status:'ready'},
+    {proposal:{...proposal,scope:{...proposal.scope,envelopeSHA256:'invalid'}},status:'ready'},
+    {proposal,status:'ready',plaintext:'not allowed'}
+  ])await assert.rejects(read(bad),{code:'invalid_response'});
+});

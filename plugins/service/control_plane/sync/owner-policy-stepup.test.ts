@@ -188,3 +188,26 @@ test("KMS registration requires a fresh, exact owner passkey approval",async()=>
     assert.equal(calls,1);
   }finally{f.close();}
 });
+
+test("pinned passkey initial workspace deposit keeps ordinary envelope freshness and exact one-use digest",async()=>{
+  const {consumeWorkspaceRecoveryDepositWitness,workspaceRecoveryDepositDigest}=await import("./workspace-recovery-deposit.ts");
+  const f=fixture(),proof=f.proof({iat:Math.floor(f.clock()/1000)-120});
+  const p={...envelope,scope:{...envelope.scope,purpose:"workspace-recovery",receiver:"workspace-recovery"}};
+  let calls=0;
+  f.env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED="true";
+  f.env.WORKSPACE_RECOVERY_DEPOSIT_APPROVAL={async mutate(raw:any,subject:string,nonce:string){
+    assert.deepEqual(raw,p);
+    const pd=await workspaceRecoveryDepositDigest(raw,workspace);
+    assert.equal(consumeWorkspaceRecoveryDepositWitness(f.store,nonce,pd,subject,f.clock()),true);
+    assert.equal(consumeWorkspaceRecoveryDepositWitness(f.store,nonce,pd,subject,f.clock()),false);
+    calls++;return {revision:1};
+  }};
+  assert.equal(await f.service().begin("envelope",envelope,proof),null);
+  const options=await f.service().begin("envelope",p,proof);assert.ok(options);
+  const signed=f.assertion(options!.challenge,1);
+  assert.equal(await f.service().finish("envelope",{...p,scope:{...p.scope,keyEpoch:2}},proof,signed),null);
+  assert.equal(await f.service().finish("envelope",p,f.proof({sub:"other"}),signed),null);
+  assert.deepEqual(await f.service().finish("envelope",p,proof,signed),{revision:1});
+  assert.equal(await f.service().finish("envelope",p,proof,signed),null);
+  assert.equal(calls,1);f.close();
+});

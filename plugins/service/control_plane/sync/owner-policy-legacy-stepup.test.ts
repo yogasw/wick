@@ -287,3 +287,53 @@ test("legacy owner passkey authorizes exact KMS policy once without changing ori
  assert.equal(await f.adapter.finish("kms-unlock",p,proof,f.assertion(options.challenge,9)),null);
  assert.equal(called,1);assert.equal(f.counter(),8);
 });
+
+test("initial workspace envelope uses only the exact fresh passkey witness on a valid older Access session",async()=>{
+  const {consumeWorkspaceRecoveryDepositWitness,workspaceRecoveryDepositDigest}=await import("./workspace-recovery-deposit.ts");
+  const {ownerPolicyStepUpHTTP}=await import("../worker/src/owner-policy-stepup-http.ts");
+  const f=fixture(),proof=f.proof({iat:Math.floor(f.options.now()/1000)-120});
+  const deposit={scope:{purpose:"workspace-recovery",workspace,dataset:"db",sender:"s",receiver:"workspace-recovery",keyId:"key",keyEpoch:1,recoveryFingerprint:"a".repeat(64),envelopeSHA256:"b".repeat(64)},enabled:true,expectedRevision:0};
+  const ordinary={...deposit,scope:{...deposit.scope,purpose:"snapshot",receiver:"s"}};
+  let calls=0, status="original-not-mirrored";
+  f.env.KEY_ENVELOPE_OWNER_POLICY={async mutate(){throw Error("ordinary policy must not use old Access")}};
+  f.env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED="true";
+  f.env.WORKSPACE_RECOVERY_DEPOSIT_APPROVAL={async mutate(raw:any,subject:string,nonce:string){
+    assert.deepEqual(raw,deposit);
+    const pd=await workspaceRecoveryDepositDigest(raw,workspace);
+    assert.equal(consumeWorkspaceRecoveryDepositWitness(f.store,nonce,pd,"other",f.options.now()),false);
+    assert.equal(consumeWorkspaceRecoveryDepositWitness(f.store,nonce,"wrong",subject,f.options.now()),false);
+    assert.equal(consumeWorkspaceRecoveryDepositWitness(f.store,nonce,pd,subject,f.options.now()),true);
+    assert.equal(consumeWorkspaceRecoveryDepositWitness(f.store,nonce,pd,subject,f.options.now()),false);
+    calls++;status="approved";return {revision:1};
+  }};
+  const env={...f.env,GATE_OWNER_POLICY_STEPUP_ENABLED:"true",GATE_WORKSPACE_RECOVERY_DEPOSIT_ENABLED:"true",
+    GATE_WORKSPACE_RECOVERY_DEPOSIT_PROPOSALS:JSON.stringify([deposit]),
+    OWNER_POLICY_STEPUP:{begin:f.adapter.begin,finish:f.adapter.finish,async workspaceRecoveryDepositStatus(raw:any){assert.deepEqual(raw,deposit);return status;}}};
+  const req=(path:string,body:any,p=proof)=>new Request(origin+path,{method:body?"POST":"GET",
+    headers:{origin,"content-type":"application/json","cf-access-jwt-assertion":p.jwt},...(body?{body:JSON.stringify(body)}:{})});
+  const read=await ownerPolicyStepUpHTTP(req("/v1/owner/policy/workspace-recovery?node=s",null),env,f.options);
+  assert.deepEqual(await read!.json(),{proposal:deposit,status:"original-not-mirrored"});
+  const other=await ownerPolicyStepUpHTTP(req("/v1/owner/policy/workspace-recovery?node=other",null),env,f.options);
+  assert.deepEqual(await other!.json(),{proposal:null,status:"not-configured"});
+  assert.equal((await ownerPolicyStepUpHTTP(req("/v1/owner/policy/workspace-recovery?node=s",null,f.proof({sub:"wrong"})),env,f.options))!.status,403);
+  const submit=(p:any)=>req("/v1/owner/policy/challenge",{kind:"envelope",proposal:p});
+  for(const wrong of [ordinary,{...deposit,scope:{...deposit.scope,sender:"other"}},
+    {...deposit,scope:{...deposit.scope,keyEpoch:2}},{...deposit,scope:{...deposit.scope,envelopeSHA256:"c".repeat(64)}},
+    {...deposit,scope:{...deposit.scope,workspace:"other"}},{...deposit,expectedRevision:1},{...deposit,enabled:false}])
+    assert.equal((await ownerPolicyStepUpHTTP(submit(wrong),env,f.options))!.status,403);
+  assert.equal((await ownerPolicyStepUpHTTP(submit(deposit),env,f.options))!.status,409);
+  status="ready";
+  const issued=await ownerPolicyStepUpHTTP(submit(deposit),env,f.options);
+  assert.equal(issued!.status,200);
+  const options=await issued!.json() as {challenge:string};
+  const assertion=f.assertion(options.challenge,8);
+  const commit=(p:any)=>req("/v1/owner/policy/commit",{kind:"envelope",proposal:p,assertion});
+  assert.equal((await ownerPolicyStepUpHTTP(commit({...deposit,scope:{...deposit.scope,envelopeSHA256:"d".repeat(64)}}),env,f.options))!.status,403);
+  assert.deepEqual(await (await ownerPolicyStepUpHTTP(commit(deposit),env,f.options))!.json(),{revision:1});
+  assert.equal((await ownerPolicyStepUpHTTP(commit(deposit),env,f.options))!.status,409);
+  assert.equal((await ownerPolicyStepUpHTTP(submit(deposit),env,f.options))!.status,409);
+  assert.equal(calls,1);
+  assert.equal(await f.adapter.begin("envelope",ordinary,proof),null);
+  const expired=f.proof({exp:Math.floor(f.options.now()/1000)-1});
+  assert.equal(await f.adapter.begin("envelope",deposit,expired),null);
+});
