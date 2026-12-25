@@ -22,6 +22,7 @@ import (
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshot"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/sqlitepages"
+	"golang.org/x/sys/unix"
 )
 
 type physicalReplayFixture struct {
@@ -145,7 +146,7 @@ func TestPhysicalDetachedReplayChecksExactReceiptChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"valid", "tampered", "wrong head", "revoked"} {
+	for _, mode := range []string{"valid", "tampered", "wrong head", "revoked", "budget"} {
 		staging := filepath.Join(scratch, "base.sqlite")
 		if err = os.WriteFile(staging, original, 0600); err != nil {
 			t.Fatal(err)
@@ -165,7 +166,15 @@ func TestPhysicalDetachedReplayChecksExactReceiptChain(t *testing.T) {
 			}
 			return nil
 		}
-		err = replayPhysicalChain(ctx, staging, p, scope, want, key, f, auth)
+		err = replayPhysicalChain(ctx, staging, p, scope, want, key, f, auth, func(_, _ *os.File, targetBytes int64) error {
+			if mode == "budget" {
+				return errPhysicalProvision
+			}
+			if targetBytes != targetImage.Size {
+				t.Fatalf("authenticated target bytes %d, want %d", targetBytes, targetImage.Size)
+			}
+			return nil
+		})
 		if mode == "valid" && err != nil {
 			t.Fatal(err)
 		}
@@ -189,5 +198,36 @@ func TestPhysicalDetachedReplayChecksExactReceiptChain(t *testing.T) {
 	}
 	if err = db.QueryRow("SELECT count(*) FROM t WHERE id=2").Scan(&count); err != nil || count != 0 {
 		t.Fatal("live delete altered")
+	}
+}
+
+func TestPhysicalReplayScratchBudgetFitsTwoExactImages(t *testing.T) {
+	const mib = int64(1 << 20)
+	capture := snapshot.FullBaselineRequest{MaxPlainBytes: 256 * mib, ScratchQuotaBytes: 320 * mib}
+	fs := unix.Statfs_t{Bsize: 4096, Blocks: uint64(320 * mib / 4096), Bavail: uint64(167 * mib / 4096)}
+	tests := []struct {
+		name                           string
+		base, target, available, total int64
+		ok                             bool
+	}{
+		{"current size", 153 * mib, 153 * mib, 167 * mib, 320 * mib, true},
+		{"growing target", 153 * mib, 160 * mib, 167 * mib, 320 * mib, true},
+		{"shrinking target", 153 * mib, 140 * mib, 167 * mib, 320 * mib, true},
+		{"exact fit with headroom", 153 * mib, 166 * mib, 167 * mib, 320 * mib, true},
+		{"target rounding exceeds capacity", 153 * mib, 166*mib + 1, 167 * mib, 320 * mib, false},
+		{"another allocation reduced free space", 153 * mib, 153 * mib, 153 * mib, 320 * mib, false},
+		{"aggregate exceeds signed capacity", 170 * mib, 160 * mib, 170 * mib, 320 * mib, false},
+		{"changed mount cap above signed limit", 153 * mib, 153 * mib, 200 * mib, 321 * mib, false},
+		{"unknown target length", 153 * mib, 0, 167 * mib, 320 * mib, false},
+		{"target exceeds exact image cap", 1 * mib, 257 * mib, 300 * mib, 320 * mib, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			current := fs
+			current.Blocks, current.Bavail = uint64(tt.total/4096), uint64(tt.available/4096)
+			if err := physicalReplayScratchBudget(capture, current, tt.base, tt.target); (err == nil) != tt.ok {
+				t.Fatalf("capacity verification: %v, want success %v", err, tt.ok)
+			}
+		})
 	}
 }

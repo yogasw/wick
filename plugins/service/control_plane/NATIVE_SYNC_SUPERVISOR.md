@@ -98,7 +98,11 @@ The manual diagnostics for this same opt-in path remain
 and `node physical-restore-check` (all use the existing protected
 `-state` and `-credential`; sync status/supervisor use `-version`).
 The restore check reconstructs the original baseline from private R2 and
-replays signed deltas only into protected detached tmpfs. It verifies
+replays signed deltas only into protected detached tmpfs. Each replay step
+checks the exact authenticated target length against available room and the
+unchanged signed quota before writing. The previously verified image is kept
+until the separate replacement has passed validation. If a step cannot fit,
+it fails closed without writing into the live database. It verifies
 SQLite integrity/schema and the final exact receipt head, then removes
 all plaintext; it never replaces a live database. The previous
 acknowledged encrypted baseline remains unchanged.

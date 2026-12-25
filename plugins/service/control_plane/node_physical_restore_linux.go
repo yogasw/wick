@@ -73,13 +73,15 @@ func verifyPhysicalRecovery(ctx context.Context, c loadedPhysical, dir *os.File,
 	if err != nil || head.Generation > sqlitepages.PhysicalGenerationLimit {
 		return head, errPhysicalProvision
 	}
-	// Physical replay needs a base and separate target simultaneously. Do
-	// not overcommit a small protected mount or spill plaintext onto disk.
-	if head.Generation > 1 {
-		var fs unix.Statfs_t
-		if unix.Statfs(p.Source.Capture.Scratch, &fs) != nil || fs.Bsize <= 0 || uint64(fs.Bavail) < (uint64(max)*2+uint64(fs.Bsize)-1)/uint64(fs.Bsize) {
-			return head, errPhysicalProvision
-		}
+	// Keep the current dedicated mount pinned across detached reconstruction.
+	// Per-step budgeting uses an authenticated exact target instead of
+	// reserving twice the signed limit for every valid-geometry replay.
+	var scratch unix.Stat_t
+	if unix.Lstat(p.Source.Capture.Scratch, &scratch) != nil || scratch.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return head, errPhysicalProvision
+	}
+	checkTarget := func(base, target *os.File, targetBytes int64) error {
+		return checkPhysicalReplayScratch(p.Source, scratch, base, target, targetBytes)
 	}
 	cacheDir := filepath.Join(p.JournalDir, "recovery-cipher-"+c.baseline.ManifestSHA256)
 	if err = os.Mkdir(cacheDir, 0700); err != nil && !os.IsExist(err) {
@@ -174,7 +176,7 @@ func verifyPhysicalRecovery(ctx context.Context, c loadedPhysical, dir *os.File,
 		if digest != c.baseline.ManifestSHA256 || reauthorize() != nil {
 			return errPhysicalProvision
 		}
-		return replayPhysicalChain(cctx, path, p, scope, head, delta, transport, reauthorize)
+		return replayPhysicalChain(cctx, path, p, scope, head, delta, transport, reauthorize, checkTarget)
 	})
 	if err != nil {
 		return head, err
@@ -194,12 +196,49 @@ func verifyPhysicalRecovery(ctx context.Context, c loadedPhysical, dir *os.File,
 	return head, nil
 }
 
+// A capacity check for a verified replay step must use the same protected
+// mount as both open images and must stay within the original signed quota.
+func checkPhysicalReplayScratch(source nodeBaselinePolicy, pinned unix.Stat_t, base, target *os.File, targetBytes int64) error {
+	path := source.Capture.Scratch
+	if productionScratch(source, false) != nil {
+		return errPhysicalProvision
+	}
+	var mount, src, dst unix.Stat_t
+	var fs unix.Statfs_t
+	if unix.Lstat(path, &mount) != nil || mount.Dev != pinned.Dev || mount.Ino != pinned.Ino ||
+		unix.Fstat(int(base.Fd()), &src) != nil ||
+		unix.Fstat(int(target.Fd()), &dst) != nil || mount.Dev != src.Dev || mount.Dev != dst.Dev || src.Ino == dst.Ino ||
+		dst.Size != 0 || unix.Fstatfs(int(target.Fd()), &fs) != nil ||
+		fs.Type != unix.TMPFS_MAGIC || fs.Flags&(unix.ST_NOSUID|unix.ST_NODEV|unix.ST_NOEXEC) != (unix.ST_NOSUID|unix.ST_NODEV|unix.ST_NOEXEC) {
+		return errPhysicalProvision
+	}
+	return physicalReplayScratchBudget(source.Capture, fs, src.Size, targetBytes)
+}
+
+func physicalReplayScratchBudget(capture snapshot.FullBaselineRequest, fs unix.Statfs_t, base, target int64) error {
+	if productionScratchBudget(capture, fs, false) != nil || base <= 0 || target <= 0 ||
+		base > capture.MaxPlainBytes || target > capture.MaxPlainBytes {
+		return errPhysicalProvision
+	}
+	block := uint64(fs.Bsize)
+	rounded := func(n uint64) uint64 { return (n + block - 1) / block }
+	// Leave metadata headroom while keeping both images inside signed quota.
+	targetBlocks := rounded(uint64(target)) + rounded(1<<20)
+	if uint64(fs.Bavail) < targetBlocks || uint64(fs.Blocks) < rounded(uint64(base))+targetBlocks {
+		return errPhysicalProvision
+	}
+	return nil
+}
+
 type physicalReplayTransport interface {
 	Next(context.Context, sqlitepages.DeltaScope, uint64) (*nodeclient.PhysicalDelivery, error)
 	Read(context.Context, nodeclient.PhysicalDelivery) ([]byte, error)
 }
 
-func replayPhysicalChain(ctx context.Context, path string, p physicalLocalPolicy, root sqlitepages.DeltaScope, head nodeclient.PhysicalHead, key []byte, t physicalReplayTransport, reauthorize func() error) (retErr error) {
+func replayPhysicalChain(ctx context.Context, path string, p physicalLocalPolicy, root sqlitepages.DeltaScope, head nodeclient.PhysicalHead, key []byte, t physicalReplayTransport, reauthorize func() error, checkTarget func(base, target *os.File, targetBytes int64) error) (retErr error) {
+	if checkTarget == nil {
+		return errPhysicalProvision
+	}
 	base, err := os.Open(path)
 	if err != nil {
 		return err
@@ -263,7 +302,11 @@ func replayPhysicalChain(ctx context.Context, path string, p physicalLocalPolicy
 			if _, e := encFile.Write(bytes); e != nil {
 				return sqlitepages.Image{}, e
 			}
-			if e := sqlitepages.ReplaySealedDelta(ctx, encFile, identity, func(context.Context, sqlitepages.DeltaScope, sqlitepages.CipherIdentity) error { return reauthorize() }, key, scope, base, im.Image, output, max, p.MaxChangedBytes); e != nil {
+			if e := sqlitepages.ReplaySealedDeltaWithTargetBudget(ctx, encFile, identity, func(context.Context, sqlitepages.DeltaScope, sqlitepages.CipherIdentity) error {
+				return reauthorize()
+			}, key, scope, base, im.Image, output, max, p.MaxChangedBytes, func(targetBytes int64) error {
+				return checkTarget(base, output, targetBytes)
+			}); e != nil {
 				return sqlitepages.Image{}, e
 			}
 			st, e := output.Stat()

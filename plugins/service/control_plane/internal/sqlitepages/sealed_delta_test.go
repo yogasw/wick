@@ -98,7 +98,13 @@ func TestSealedPhysicalDeltaAndEncryptedCheckpoint(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	e = ReplaySealedDelta(t.Context(), f, identity, authorized, key, scope, bytes.NewReader(b), base.Image, out, max, 64<<10)
+	e = ReplaySealedDeltaWithTargetBudget(t.Context(), f, identity, authorized, key, scope, bytes.NewReader(b), base.Image, out, max, 64<<10, func(targetBytes int64) error {
+		st, err := out.Stat()
+		if err != nil || st.Size() != 0 || targetBytes != int64(len(target)) {
+			t.Fatal("budget must see the exact authenticated length before output writes")
+		}
+		return nil
+	})
 	out.Close()
 	if e != nil {
 		t.Fatal(e)
@@ -107,6 +113,25 @@ func TestSealedPhysicalDeltaAndEncryptedCheckpoint(t *testing.T) {
 	if e != nil || !bytes.Equal(restored, target) {
 		t.Fatal("encrypted replay mismatch")
 	}
+	checkDenied := func(name string, claimed CipherIdentity, actualKey []byte, expectedCall bool) {
+		t.Helper()
+		out, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer out.Close()
+		called := false
+		err = ReplaySealedDeltaWithTargetBudget(t.Context(), f, claimed, authorized, actualKey, scope, bytes.NewReader(b), base.Image, out, max, 64<<10, func(int64) error {
+			called = true
+			return errors.New("protected scratch budget insufficient")
+		})
+		st, statErr := out.Stat()
+		if err == nil || statErr != nil || st.Size() != 0 || called != expectedCall {
+			t.Fatal("unauthenticated/over-budget replay wrote data or reached incorrect stage")
+		}
+	}
+	checkDenied("oversize-zero-output", identity, key, true)
+	checkDenied("wrong-key-no-budget", identity, bytes.Repeat([]byte{0x33}, 32), false)
 	reject := func(name string, id CipherIdentity, s DeltaScope, k []byte, auth func(context.Context, DeltaScope, CipherIdentity) error) {
 		t.Helper()
 		out, e := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
@@ -127,6 +152,14 @@ func TestSealedPhysicalDeltaAndEncryptedCheckpoint(t *testing.T) {
 		t.Fatal(e)
 	}
 	reject("tampered", identity, scope, key, authorized)
+	checkDenied("tampered-no-budget", identity, key, false)
+	if err := f.Truncate(identity.Bytes - 1); err != nil {
+		t.Fatal(err)
+	}
+	checkDenied("incomplete-no-budget", identity, key, false)
+	if _, err := f.WriteAt(mutated, 0); err != nil {
+		t.Fatal(err)
+	}
 	// Even a fake receipt signing the corrupted digest cannot bypass AEAD.
 	changed := CipherIdentity{int64(len(mutated)), sha256.Sum256(mutated)}
 	reject("corrupt-aead", changed, scope, key, func(context.Context, DeltaScope, CipherIdentity) error { return nil })
