@@ -58,3 +58,36 @@ test('device list shows heartbeat-derived states, exact last ping and collapsed 
   await page.screenshot({ path: testInfo.outputPath('device-list-dark-320.png'), fullPage:true });
   expect(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test('device cards show direct configured Wick action and exact recipient retry without fake approvals',async({page})=>{
+  const now=Date.now(),base={platform:'linux',fingerprint:'f'.repeat(43),createdAt:now-10000,lastSeen:now-1000,revokedAt:null,version:'fixture',heartbeatStatus:'current',
+    nativeRuntime:{physicalDelta:'off',r2Restore:'off',logicalSync:'off',observedAt:now-1000}};
+  const join={state:'status-unavailable',sourceTrustExpiresAt:null,resumeAvailable:false,mapping:null,match:'not-verified'};
+  const nodes=[
+    {...base,id:'source',label:'Kilo',wickAdminOrigin:'https://wick.example.test',logicalJoins:[{...join,role:'source',peerId:'recipient'}]},
+    {...base,id:'recipient',label:'Light node',wickAdminOrigin:'https://malicious.example/path',logicalJoins:[{...join,role:'recipient',peerId:'source'}]},
+  ];
+  const infrastructure={workerName:'gate-test',dashboardOrigin:'https://gate.example.test',deviceOrigin:null,workspaceId:'fixture',registry:'responding',commandSigner:false,kmsRevoker:false,snapshotRevoker:false,syncRequests:false,physicalOwnerSetup:true,r2JoinRestore:true};
+  let reads=0;
+  await page.route('**/v1/nodes',route=>{reads++;return route.fulfill({json:{nodes,mode:'manage',infrastructure}})});
+  await page.route('**/v1/owner/policy/physical?*',route=>route.fulfill({json:{proposal:null,status:'not-configured'}}));
+  await page.route('**/v1/audit',route=>route.fulfill({json:{events:[]}}));
+  await page.setViewportSize({width:320,height:820});
+  await page.goto('/#devices');
+  const source=page.getByRole('article',{name:'Device Kilo'}),recipient=page.getByRole('article',{name:'Device Light node'});
+  const wick=source.getByRole('link',{name:'Open Wick Control Plane for Kilo'});
+  await expect(wick).toHaveAttribute('href','https://wick.example.test/manager/services/control_plane');
+  await expect(wick).toHaveAttribute('rel','noopener noreferrer');
+  await expect(source.getByText('Enable DB delta on Wick',{exact:false})).toBeVisible();
+  await expect(recipient.getByRole('link',{name:/Open Wick/})).toHaveCount(0);
+  await expect(recipient.getByText('Enable DB delta on Wick',{exact:false})).toHaveCount(0);
+  await expect(recipient.locator('.device-metrics').getByText('Join status unavailable',{exact:false})).toBeVisible();
+  await expect(source.getByRole('button',{name:'Review incremental backup for Kilo'})).toHaveCount(0);
+  await source.getByRole('button',{name:'Go to recipient: Light node'}).click();
+  await expect(recipient.getByText('Recipient · reads verified backup from private R2')).toBeVisible();
+  const previous=reads;
+  await recipient.getByRole('button',{name:'Retry Join status'}).click();
+  await expect.poll(()=>reads).toBeGreaterThan(previous);
+  await expect(recipient.locator('.device-metrics').getByText('Not verified',{exact:false})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

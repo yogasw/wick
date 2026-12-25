@@ -295,3 +295,14 @@ test('runtime observation is only retained for an exact bounded schema and activ
   assert.equal((await read({...node,nativeRuntime:{...raw,observedAt:-1}})).nativeRuntime,undefined);
   assert.equal((await read({...node,nativeRuntime:raw,revokedAt:node.createdAt})).nativeRuntime,undefined);
 });
+
+test('owner-configured Wick origin accepts only a canonical public HTTPS origin', async () => {
+  const load=async (wickAdminOrigin:unknown,revokedAt:number|null=null)=>loadOwnerOverview({
+    request:async path=>Response.json(path==='/v1/nodes'?{nodes:[{...node,wickAdminOrigin,revokedAt}]}:{events:[]}),
+  });
+  assert.equal((await load('https://wick.example.test')).nodes[0].wickAdminOrigin,'https://wick.example.test');
+  for(const origin of ['javascript:alert(1)','http://example.com','https://x.example.com/path','https://x.example.com/','https://x.example.com?x=1','https://x.example.com#x','https://user@x.example.com','https://x.example.com:443','https://x.example.com:8443','https://127.0.0.1','https://x.local','https://x.internal','https://x.localhost','https://EXAMPLE.com','https://example.com\n',null]){
+    assert.equal((await load(origin)).nodes[0].wickAdminOrigin,undefined);
+  }
+  assert.equal((await load('https://wick.example.test',node.createdAt)).nodes[0].wickAdminOrigin,undefined);
+});

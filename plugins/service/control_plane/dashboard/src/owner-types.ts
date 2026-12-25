@@ -64,6 +64,7 @@ export interface OwnerNode {
         status: SyncStatus;
     };
     heartbeatStatus?: 'revoked' | 'never' | 'stale' | 'current';
+    wickAdminOrigin?: string;
     nativeRuntime?: import('../../sync/native-runtime-observation.ts').NativeRuntimeState;
     logicalJoins?: LogicalJoin[];
 }

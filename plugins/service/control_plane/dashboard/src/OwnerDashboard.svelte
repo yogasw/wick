@@ -16,7 +16,7 @@
   import { routeFromHash } from './owner-navigation.ts';
   import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.ts';
   import { storageSources, storageSetupBrief } from './storage-setup.ts';
-  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent, joinNextAction, joinRecipientTarget, deviceConnectivity, connectivityLabels, platformLabels, deviceSyncLabel, devicePhysicalDeltaLabel, deviceRestoreObservation, deviceLogicalObservation, deviceMatchLabel, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals } from './owner-view.ts';
+  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent, joinNextAction, joinRecipientTarget, deviceConnectivity, connectivityLabels, platformLabels, deviceSyncLabel, devicePhysicalDeltaLabel, deviceRestoreObservation, deviceLogicalObservation, deviceMatchLabel, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals, deviceRuntimeSetupRequired, deviceJoinStatusRetry } from './owner-view.ts';
 
   let pairingSetup = $state<PairingSetup|null>(null);
   let infrastructure = $state<OwnerInfrastructure|null>(null);
@@ -30,7 +30,7 @@
   let confirmId = $state('');
   let revokePending = $state(false);
   let syncPending = $state(false);
-  let resumePending = $state(null),resumeNotice = $state(null),quietRefreshing = false;
+  let resumePending = $state(null),resumeNotice = $state(null),quietRefreshing = $state(false);
   let restoreReview=$state(null);
   let expandedKmsNode = $state<string | null>(null);
   let expandedDevice = $state<string | null>(null);
@@ -172,10 +172,17 @@
   });
   function approvalsFor(node:OwnerNode){
     return devicePendingApprovals(node,infrastructure,canWrite,now,online&&approvalRegistryVerified?updatedAt:null,
-      recoverySummaries[node.id],physicalSummaries[node.id],kmsSummaries[node.id]);
+      recoverySummaries[node.id],physicalSummaries[node.id],kmsSummaries[node.id])
+      .filter(kind=>kind!=='physical'||!runtimeSetupFor(node));
   }
 
-  let pendingApprovalDevices = $derived(nodes.filter(node=>approvalsFor(node).length>0).length);
+  function runtimeSetupFor(node:OwnerNode) {
+    return canWrite&&approvalRegistryVerified&&deviceRuntimeSetupRequired(node,infrastructure?.physicalOwnerSetup,now,online);
+  }
+  function joinRetryFor(node:OwnerNode) {
+    return canWrite&&approvalRegistryVerified&&online&&deviceJoinStatusRetry(node,now,updatedAt);
+  }
+  let pendingApprovalDevices = $derived(nodes.filter(node=>approvalsFor(node).length>0||runtimeSetupFor(node)||joinRetryFor(node)).length);
   function approvalCheckUnknown(node:OwnerNode){
     if(!canWrite||!infrastructure||node.revokedAt!==null||node.heartbeatStatus==='revoked')return false;
     const current=(view:{checkedAt:number}|undefined)=>Boolean(online&&approvalRegistryVerified&&view&&now-view.checkedAt<=STALE_AFTER_MS);
@@ -903,6 +910,13 @@
             {@const kmsLabel = kmsSummaryLabel(node.id)}
             {@const pendingApprovals = approvalsFor(node)}
             {@const needsJoinApproval = pendingApprovals.includes('join')}
+            {@const needsRuntimeSetup = runtimeSetupFor(node)}
+            {@const needsJoinRetry = joinRetryFor(node)}
+            {@const adminLink = node.wickAdminOrigin ? node.wickAdminOrigin+'/manager/services/control_plane' : null}
+            {@const recipientLinks=(node.logicalJoins??[]).filter(j=>j.role==='source' && j.match!=='match').flatMap(j=>{
+              const target=joinRecipientTarget(node.id,j.peerId,nodes);
+              return target?[{id:j.peerId,target,label:nodes.find(n=>n.id===j.peerId)?.label??'Recipient'}]:[];
+            })}
             <article class="card device-row" aria-label={'Device ' + node.label}>
               <header class="device-main">
                 <div class="device-identity">
@@ -935,13 +949,16 @@
                   </button>
                 </div>
               </header>
-              {#if pendingApprovals.length}
-                <div class="device-approval-badge" title={pendingApprovals.map(kind=>approvalLabels[kind]).join(', ')}>
+              {#if pendingApprovals.length||needsRuntimeSetup||needsJoinRetry}
+                <div class="device-approval-badge">
                   <i class="approval-dot" aria-hidden="true"></i><strong>Action required</strong>
-                  <small>{pendingApprovals.map(kind=>approvalLabels[kind]).join(' · ')}</small>
+                  <small>{[...pendingApprovals.map(kind=>approvalLabels[kind]),...(needsRuntimeSetup?['Enable DB delta on Wick']:[]),...(needsJoinRetry?['Retry Join status']:[])].join(' · ')}</small>
                 </div>
               {:else if approvalCheckUnknown(node)}
                 <small class="device-approval-unknown">Approval status not fully checked</small>
+              {/if}
+              {#if needsRuntimeSetup}
+                <p class="device-next-step">Enable <strong>Physical delta runtime</strong> on {node.label} before approving its exact backup scope in Gate. {#if !adminLink}Open Wick Manager → Control Plane.{/if}</p>
               {/if}
               <dl class="device-metrics">
                 <div><dt>Last ping</dt>
@@ -969,6 +986,15 @@
               </div>
               {#if health !== 'revoked'}
                 <div class="device-row-actions">
+                  {#if adminLink}
+                    <a class="gate-button" href={adminLink} target="_blank" rel="noopener noreferrer" aria-label={'Open Wick Control Plane for '+node.label}>Open Wick</a>
+                  {/if}
+                  {#if needsJoinRetry}
+                    <button type="button" onclick={()=>void reload(true)} disabled={quietRefreshing}>Retry Join status</button>
+                  {/if}
+                  {#each recipientLinks as peer (peer.id)}
+                    <button type="button" onclick={()=>void openRecipient(peer.id,peer.target)}>Go to recipient: {peer.label}</button>
+                  {/each}
                   <button type="button" class:device-approval-action={needsJoinApproval} aria-label={'Manage device ' + node.label}
                     aria-expanded={expandedDevice === node.id} aria-controls={'device:' + node.id}
                     onclick={() => toggleDevice(node.id)}>
@@ -1021,9 +1047,9 @@
                     <p>{join.role==='source'?'Source · data remains here':'Recipient · reads verified backup from private R2'}</p>
                     {#if join.role==='source'}
                       <p>Continue on the recipient's Join card for the next required approval or check.</p>
-                      {#if recipientTarget}
+                      {#if recipientTarget && !recipientLinks.some(peer=>peer.id===join.peerId)}
                         <button type="button" onclick={() => void openRecipient(join.peerId, recipientTarget)}>Go to recipient: {peerLabel}</button>
-                      {:else}<small>Recipient Join card not available. Refresh the device list.</small>{/if}
+                      {:else if !recipientTarget}<small>Recipient Join card not available. Refresh the device list.</small>{/if}
                     {/if}
                     <p><span class="pill" class:warning={['resume-required','expired','status-unavailable'].includes(join.state)}>{joinStatusText[join.state] ?? 'Status unavailable'}</span></p>
                     {#if join.recoveryIdentity}

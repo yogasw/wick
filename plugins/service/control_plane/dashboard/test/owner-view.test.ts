@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction, joinRecipientTarget, deviceConnectivity, deviceMatchLabel, deviceSyncLabel, devicePhysicalDeltaLabel, deviceRestoreObservation, deviceLogicalObservation, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals } from '../src/owner-view.ts';
+import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction, joinRecipientTarget, deviceConnectivity, deviceMatchLabel, deviceSyncLabel, devicePhysicalDeltaLabel, deviceRestoreObservation, deviceLogicalObservation, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals, deviceRuntimeSetupRequired, deviceJoinStatusRetry } from '../src/owner-view.ts';
 
 const now = 1_760_000_000_000;
 const node = (over) => ({ id: 'n', revokedAt: null, lastSeen: null, ...over });
@@ -166,4 +166,20 @@ test('fresh node observations distinguish disabled runtime, scratch and sync wit
   assert.equal(deviceRestoreObservation(source,now,true),null);
   assert.equal(deviceRestoreObservation(r,now,true),'Node reports snapshot validated');
   assert.equal(deviceMatchLabel(r),'Not verified');
+});
+
+test('next actions distinguish source runtime setup from recipient restore and unknown status',()=>{
+  const base={lastSeen:now-1000,nativeRuntime:{physicalDelta:'off',r2Restore:'off',logicalSync:'off',observedAt:now-1000}};
+  const source=node({...base,logicalJoins:[{role:'source',state:'status-unavailable'}]});
+  const recipient=node({...base,logicalJoins:[{role:'recipient',state:'status-unavailable'}]});
+  assert.equal(deviceRuntimeSetupRequired(source,true,now,true),true);
+  assert.equal(deviceRuntimeSetupRequired(recipient,true,now,true),false);
+  assert.equal(deviceRuntimeSetupRequired(source,false,now,true),false);
+  assert.equal(deviceRuntimeSetupRequired(source,true,now+600000,true),false);
+  assert.equal(deviceRuntimeSetupRequired(source,true,now,false),false);
+  assert.equal(deviceRuntimeSetupRequired({...source,revokedAt:now},true,now,true),false);
+  assert.equal(deviceJoinStatusRetry(recipient,now,now-1000),true);
+  assert.equal(deviceJoinStatusRetry(recipient,now,now-600000),false);
+  assert.equal(deviceJoinStatusRetry({...recipient,revokedAt:now},now,now),false);
+  assert.equal(deviceJoinStatusRetry(node({...base,logicalJoins:[{role:'recipient',state:'awaiting-artifact',r2Restore:'not-started'}]}),now,now),false);
 });

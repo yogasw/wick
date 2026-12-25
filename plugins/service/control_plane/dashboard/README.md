@@ -39,11 +39,18 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
   heartbeat, revoked), a summary (active, no heartbeat, quiet > 1 day,
   revoked), browser-local absolute times with timezone offset plus relative times.
 - **Device approvals**: a collapsed device card displays an amber, textual
-  Action required badge only when recent owner-protected evidence identifies an
+  Action required badge when recent owner-protected evidence identifies an
   actionable RKMS, R2 recovery, incremental backup, or recipient Join approval.
-  Review buttons open the exact device panel. Already approved policies,
-  waiting devices, unavailable features and unchecked evidence do not count as
-  approvals. The Devices dock icon shows the same amber indicator and an
+  A verified source runtime-disabled observation instead exposes the local
+  opt-in instruction, and unavailable Join evidence exposes a read-only retry.
+  These are distinct from actual approvals. Review buttons open the exact
+  device panel, and the source card links directly to its exact recipient's
+  Join section. Enable physical delta locally before its Gate passkey approval.
+  An optional owner-deployed canonical Wick HTTPS origin from the authenticated
+  inventory enables **Open Wick**, targeting the fixed Control Plane Manager
+  route without passing credentials. Unknown origins are never guessed.
+  Already approved policies, waiting devices and unchecked evidence do not
+  count as approvals. The Devices dock icon shows the same amber indicator and an
   accessible count of devices needing action, on every workspace tab. A
   bounded rotating eight-device window reads at most three
   existing status endpoints concurrently, throttled per device; open panels

@@ -154,6 +154,19 @@ function freshRuntime(node:Pick<OwnerNode,'nativeRuntime'|'revokedAt'>, now:numb
   const r=node.nativeRuntime;
   return online&&node.revokedAt===null&&r&&now-r.observedAt<=STALE_AFTER_MS&&r.observedAt<=now+60_000?r:null;
 }
+// Local source setup is distinct from an owner passkey approval. Never
+// request a source-only physical backup setup on a recipient-only device.
+export function deviceRuntimeSetupRequired(node: OwnerNode, enabled: boolean|undefined, now:number, online:boolean) {
+  const joins=node.logicalJoins ?? [];
+  return enabled===true && freshRuntime(node,now,online)?.physicalDelta==='off' &&
+    (!joins.length || joins.some(j=>j.role==='source'));
+}
+
+export function deviceJoinStatusRetry(node:OwnerNode, now:number, registryCheckedAt:number|null) {
+  if(node.revokedAt!==null||registryCheckedAt===null||now-registryCheckedAt>STALE_AFTER_MS||registryCheckedAt>now+60_000)return false;
+  return (node.logicalJoins??[]).some(j=>j.state==='status-unavailable'||j.r2Restore==='restore-evidence-unavailable');
+}
+
 const physicalNodeLabels = {
   off:'Runtime disabled', starting:'Runtime starting', 'waiting-approval':'Waiting for owner approval',
   'setup-unavailable':'Node setup blocked', installing:'Installing policy', 'verifying-recovery':'Verifying recovery',

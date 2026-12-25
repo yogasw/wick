@@ -244,6 +244,7 @@ main { max-width:760px; min-width:0; margin:auto; padding:30px 20px calc(105px +
 .device-metrics small { margin-top:4px; font-size:.72rem; }
 .device-row-actions { display:flex; flex-wrap:wrap; gap:8px; }
 .device-row-actions button { min-height:44px; }
+.device-next-step { margin:0; color:var(--sub); font-size:.85rem; line-height:1.4; }
 .device-raw:not([hidden]), .device-detail:not([hidden]) { min-width:0; padding:12px; border:1px solid var(--line); border-radius:8px; background:var(--neutral); }
 .device-raw .facts { margin:0; }
 .device-raw small { margin-top:8px; }
