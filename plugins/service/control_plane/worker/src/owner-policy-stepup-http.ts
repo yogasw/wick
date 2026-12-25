@@ -19,6 +19,22 @@ interface Env extends WorkerEnv{
   OWNER_POLICY_STEPUP?:{physicalCandidate?(node:unknown,proof:unknown):Promise<unknown>;registrationCandidate?(node:unknown,proof:unknown):Promise<unknown>;workspaceRecoveryDepositStatus?(proposal:unknown,proof:unknown):Promise<unknown>;begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>};
 }
 const paths=new Set(["/v1/owner/policy/challenge","/v1/owner/policy/commit","/v1/owner/policy/setup","/v1/owner/policy/resume","/v1/owner/policy/mappings","/v1/owner/policy/kms-registration","/v1/owner/policy/workspace-recovery","/v1/owner/policy/physical"]);
+const deviceReads=new Set(["/v1/owner/policy/kms-registration","/v1/owner/policy/workspace-recovery","/v1/owner/policy/physical"]);
+const generalReads=new Set(["/v1/owner/policy/setup","/v1/owner/policy/mappings"]);
+const policyWrites=new Set(["/v1/owner/policy/challenge","/v1/owner/policy/commit","/v1/owner/policy/resume"]);
+function exactOwnerNode(url:URL):string|null{
+  const node=url.searchParams.get("node");
+  return node&&/^[A-Za-z0-9_-]{1,64}$/u.test(node)&&url.search==="?node="+node?node:null;
+}
+// Shared outer-wrapper match, not an authorization check. All accepted
+// requests still pass exact owner Access/passkey validation in the handler.
+export function ownerPolicyRoute(request:Request,origin:unknown):boolean{
+  const url=new URL(request.url);
+  if(url.origin!==origin)return false;
+  if(request.method==="GET"&&deviceReads.has(url.pathname))return exactOwnerNode(url)!==null&&request.url===url.origin+url.pathname+url.search;
+  return request.url===url.origin+url.pathname&&(
+    request.method==="GET"&&generalReads.has(url.pathname)||request.method==="POST"&&policyWrites.has(url.pathname));
+}
 const headers={"content-type":"application/json","cache-control":"private, no-store","x-content-type-options":"nosniff"};
 const reply=(status:number,result:unknown)=>Response.json(result,{status,headers});
 const exact=(v:unknown,keys:string[])=>v!==null&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
@@ -69,13 +85,13 @@ function mappingSignedResult(raw:unknown,proposal:MappingOwnerProposal){
 export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOptions:VerifyOwnerOptions={}):Promise<Response|null>{
   const url=new URL(request.url);
   if(!paths.has(url.pathname))return null;
-  if(env.GATE_OWNER_POLICY_STEPUP_ENABLED!=="true"||!env.OWNER_POLICY_STEPUP||url.origin!==env.DASHBOARD_ORIGIN||(url.search&&!["/v1/owner/policy/kms-registration","/v1/owner/policy/workspace-recovery"].includes(url.pathname)))return reply(404,{error:"not_found"});
+  if(env.GATE_OWNER_POLICY_STEPUP_ENABLED!=="true"||!env.OWNER_POLICY_STEPUP||url.origin!==env.DASHBOARD_ORIGIN||!ownerPolicyRoute(request,env.DASHBOARD_ORIGIN))return reply(404,{error:"not_found"});
  if(url.pathname==="/v1/owner/policy/kms-registration"){
    if(request.method!=="GET"||env.GATE_KMS_REGISTRATION_ENABLED!=="true"||
      !env.OWNER_POLICY_STEPUP.registrationCandidate)return reply(404,{error:"not_found"});
    if(!await verifyOwner(request,env,verifyOptions))return reply(403,{error:"owner_reauth"});
-   const node=url.searchParams.get("node");
-   if(!node||!/^[A-Za-z0-9_-]{1,64}$/.test(node)||url.search!==("?node="+node))return reply(400,{error:"invalid_request"});
+   const node=exactOwnerNode(url);
+   if(!node)return reply(400,{error:"invalid_request"});
    try{
      const proof={jwt:request.headers.get("cf-access-jwt-assertion"),origin:env.DASHBOARD_ORIGIN};
      const result=await env.OWNER_POLICY_STEPUP.registrationCandidate(node,proof);
@@ -86,8 +102,8 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
    if(request.method!=="GET"||env.GATE_WORKSPACE_RECOVERY_DEPOSIT_ENABLED!=="true"||
      !env.OWNER_POLICY_STEPUP.workspaceRecoveryDepositStatus||!env.WORKSPACE_ID)return reply(404,{error:"not_found"});
    if(!await verifyOwner(request,env,verifyOptions))return reply(403,{error:"owner_reauth"});
-   const node=url.searchParams.get("node");
-   if(!node||!/^[A-Za-z0-9_-]{1,64}$/u.test(node)||url.search!==("?node="+node))return reply(400,{error:"invalid_request"});
+   const node=exactOwnerNode(url);
+   if(!node)return reply(400,{error:"invalid_request"});
    try{
      const proposals=configuredWorkspaceRecoveryDeposits(env.GATE_WORKSPACE_RECOVERY_DEPOSIT_PROPOSALS,env.WORKSPACE_ID);
      const proposal=proposals.find(p=>p.scope.sender===node);
@@ -101,7 +117,7 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
  if(url.pathname==="/v1/owner/policy/physical"){
    if(request.method!=="GET"||env.GATE_PHYSICAL_DELTA_OWNER_ENABLED!=="true"||!env.OWNER_POLICY_STEPUP.physicalCandidate||!env.WORKSPACE_ID)return reply(404,{error:"not_found"});
    if(!await verifyOwner(request,env,verifyOptions))return reply(403,{error:"owner_reauth"});
-   const node=url.searchParams.get("node");if(!node||! /^[A-Za-z0-9_-]{1,64}$/.test(node)||url.search!==("?node="+node))return reply(400,{error:"invalid_request"});
+   const node=exactOwnerNode(url);if(!node)return reply(400,{error:"invalid_request"});
    try{
     const proof={jwt:request.headers.get("cf-access-jwt-assertion"),origin:env.DASHBOARD_ORIGIN},raw=await env.OWNER_POLICY_STEPUP.physicalCandidate(node,proof) as {proposal:unknown;status:string};
     if(!raw||!["not-configured","awaiting-owner","pending","prepared","approved","scope-conflict"].includes(raw.status))throw Error("physical_unavailable");

@@ -369,3 +369,37 @@ test('physical owner proposal is device-bound, once-approved and resumed from du
  assert.equal((await f.adapter.physicalCandidate(node,f.proof()))?.status,'approved');
  assert.equal(f.counter(),8);
 });
+
+test('exact per-device owner GET route reaches all three handlers without broad query access',async()=>{
+  const {ownerPolicyStepUpHTTP,ownerPolicyRoute}=await import('../worker/src/owner-policy-stepup-http.ts');
+  const f=fixture(),proof=f.proof(),calls:string[]=[];
+  const deposit={scope:{purpose:'workspace-recovery',workspace,dataset:'db',sender:'node',receiver:'workspace-recovery',keyId:'key',keyEpoch:1,recoveryFingerprint:'a'.repeat(64),envelopeSHA256:'b'.repeat(64)},enabled:true,expectedRevision:0};
+  const env={...f.env,GATE_OWNER_POLICY_STEPUP_ENABLED:'true',GATE_KMS_REGISTRATION_ENABLED:'true',GATE_WORKSPACE_RECOVERY_DEPOSIT_ENABLED:'true',GATE_WORKSPACE_RECOVERY_DEPOSIT_PROPOSALS:JSON.stringify([deposit]),GATE_PHYSICAL_DELTA_OWNER_ENABLED:'true',
+    OWNER_POLICY_STEPUP:{begin:f.adapter.begin,finish:f.adapter.finish,
+      async registrationCandidate(node:unknown){calls.push('registration:'+node);return {candidate:null,registration:null};},
+      async workspaceRecoveryDepositStatus(){calls.push('recovery');return 'ready';},
+      async physicalCandidate(node:unknown){calls.push('physical:'+node);return {proposal:null,status:'not-configured'};}
+    }};
+  const route=(path:string,p=proof,method='GET',site=origin)=>new Request(site+path,{method,headers:{'cf-access-jwt-assertion':p.jwt}});
+  // Exact production wrapper predicate and authenticated handler in series.
+  async function outer(request:Request){return ownerPolicyRoute(request,env.DASHBOARD_ORIGIN)?await ownerPolicyStepUpHTTP(request,env,f.options):new Response(null,{status:404});}
+  for(const suffix of ['kms-registration','workspace-recovery','physical']){
+    const path='/v1/owner/policy/'+suffix;
+    const valid=await outer(route(path+'?node=node'));
+    assert.equal(valid?.status,200,suffix);
+    assert.equal(valid?.headers.get('cache-control'),'private, no-store');
+    assert.equal((await outer(route(path+'?node=node',f.proof({sub:'wrong'}))))?.status,403);
+    for(const tail of ['', '?', '?node=', '?node=%6eode', '?node=node&node=other','?node=node&other=x','?node=node%2Fother','?node='+('x'.repeat(65)),'?node=node#fragment']){
+      const req=route(path+tail);assert.equal(ownerPolicyRoute(req,origin),false,req.url);
+      assert.equal((await ownerPolicyStepUpHTTP(req,env,f.options))?.status,404,req.url);
+    }
+    assert.equal((await outer(route(path+'?node=node',proof,'POST')))?.status,404);
+    assert.equal((await outer(route(path+'?node=node',proof,'GET','https://device.example.test')))?.status,404);
+  }
+  assert.deepEqual(calls,['registration:node','recovery','physical:node']);
+  assert.equal(ownerPolicyRoute(route('/v1/owner/policy/setup'),origin),true);
+  assert.equal(ownerPolicyRoute(route('/v1/owner/policy/mappings?node=node'),origin),false);
+  assert.equal(ownerPolicyRoute(route('/v1/owner/policy/challenge',proof,'POST'),origin),true);
+  assert.equal(ownerPolicyRoute(route('/v1/owner/policy/challenge?node=node',proof,'POST'),origin),false);
+  assert.equal(ownerPolicyRoute(route('/v1/nodes'),origin),false);
+});
