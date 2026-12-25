@@ -128,7 +128,7 @@ func TestBaselineOwnerDelegationExactAndSourceRecoveryNotCopied(t *testing.T) {
 	if e = installSourceJoinTrust(a, v, q); e != nil {
 		t.Fatal("exact retry denied", e)
 	}
-	path := filepath.Join(home, ".config", "wick-control-plane", "replica-trust.json")
+	path := replica.DefaultTrustFile(home)
 	body, e := os.ReadFile(path)
 	if e != nil {
 		t.Fatal(e)

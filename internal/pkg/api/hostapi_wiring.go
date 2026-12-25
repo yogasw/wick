@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"os"
-	"path/filepath"
 
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
@@ -22,6 +21,7 @@ import (
 	"github.com/yogasw/wick/internal/services/plugin/hostapi"
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 	"github.com/yogasw/wick/pkg/plugin/proto/hostpb"
+	"github.com/yogasw/wick/pkg/replica"
 )
 
 // hostAPI is the running plugin Host API: the server, its audit writer and
@@ -97,8 +97,7 @@ func startHostAPI(ctx context.Context, d hostAPIDeps) *hostAPI {
 		trustPath := os.Getenv("WICK_REPLICA_TRUST_FILE")
 		if trustPath == "" {
 			if home, e := os.UserHomeDir(); e == nil {
-				candidate := filepath.Join(home, ".config", "wick-control-plane", "replica-trust.json")
-				trustPath = candidate
+				trustPath = replica.DefaultTrustFile(home)
 			}
 		}
 		if trustPath != "" {

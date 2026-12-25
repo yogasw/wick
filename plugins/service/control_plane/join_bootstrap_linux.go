@@ -208,7 +208,8 @@ func installJoinTrustSkeleton(b localJoinBootstrap, node string, recovery hpke.P
 	return installJoinTrustSkeletonAt(b, node, recovery, home, filepath.Dir(b.RecoveryPrivatePath))
 }
 func installJoinTrustSkeletonAt(b localJoinBootstrap, node string, recovery hpke.PrivateKey, home, custody string) error {
-	if recovery == nil || node == "" || !canonicalNodePath(b.RecoveryPrivatePath) || !canonicalNodePath(custody) {
+	trustPath := replica.DefaultTrustFile(home)
+	if trustPath == "" || recovery == nil || node == "" || !canonicalNodePath(b.RecoveryPrivatePath) || !canonicalNodePath(custody) {
 		return errMappingSetup
 	}
 	dir, e := openNodeStateDirectory(custody)
@@ -258,11 +259,11 @@ func installJoinTrustSkeletonAt(b localJoinBootstrap, node string, recovery hpke
 	if e != nil {
 		return e
 	}
-	root, e := privatePairParent(home, filepath.Join(home, ".config", "wick-control-plane"))
+	root, e := privatePairParent(home, filepath.Dir(trustPath))
 	if e != nil {
 		return e
 	}
 	defer root.Close()
 	// A different existing source/target trust must never be replaced.
-	return exactWrite(root, "replica-trust.json", raw)
+	return exactWrite(root, filepath.Base(trustPath), raw)
 }

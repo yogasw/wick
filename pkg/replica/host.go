@@ -1,6 +1,18 @@
 package replica
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"path/filepath"
+)
+
+// DefaultTrustFile locates the existing host/service trust manifest for this
+// home. This is only a path convention, not proof the file exists or is trusted.
+func DefaultTrustFile(home string) string {
+	if !filepath.IsAbs(home) {
+		return ""
+	}
+	return filepath.Join(home, ".config", "wick-control-plane", "replica-trust.json")
+}
 
 // CaptureRequest identifies an owner-mapped stable logical record only. The
 // core resolves local identity, owner, kind and current policy. No DB path,

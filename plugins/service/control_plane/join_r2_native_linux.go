@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yogasw/wick/pkg/replica"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshot"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshotstream"
@@ -46,7 +47,7 @@ func readR2JoinTrust() (r2JoinTrust, *ecdsa.PublicKey, error) {
 	if e != nil || !canonicalNodePath(home) {
 		return t, nil, errJoinR2Native
 	}
-	raw, e := nodeRead(filepath.Join(home, ".config", "wick-control-plane", "replica-trust.json"), 16384)
+	raw, e := nodeRead(replica.DefaultTrustFile(home), 16384)
 	if e != nil || json.Unmarshal(raw, &t) != nil || !canonicalNodePath(t.PermitDirectory) || !canonicalNodePath(t.RecoveryPrivatePath) || !canonicalNodePath(t.ReceiptPublicPath) {
 		return t, nil, errJoinR2Native
 	}

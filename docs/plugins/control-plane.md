@@ -25,8 +25,14 @@ history, issue or log. It expires after five minutes.
 
 ## New installation
 
-Use the regular [Wick prebuilt installer](/guide/agents-only#quick-install)
-or [build from source](/guide/deploy-from-source).
+Install Wick using the regular [prebuilt installer](/guide/agents-only#quick-install)
+or [source build](/guide/deploy-from-source). Then install the compatible
+Control Plane service from Wick's plugin manager, or run
+`wick-agent plugin install control_plane` using the official catalog. If
+building the service too, use the generic `plugins` command from the same
+checkout. Verify with `wick-agent plugin control-plane-status` before pairing.
+
+The older one-command shortcuts still work on supported Linux installations:
 
 ::: code-group
 
@@ -40,7 +46,7 @@ curl -fsSL https://yogasw.github.io/wick/deploy-from-source.sh | bash -s -- --co
 
 :::
 
-The opt-in flag checks the installed Wick build and Control Plane **service**
+The compatibility flag checks the installed Wick build and Control Plane **service**
 version/capability. If the service is missing, the release installer resolves it
 from the official marketplace; the source installer builds it from the same
 checkout. Existing service installs are **not** replaced or enabled silently.

@@ -41,7 +41,7 @@ func automaticProfile() string {
 	if e != nil {
 		return ""
 	}
-	if _, e = os.Lstat(filepath.Join(home, ".config", "wick-control-plane", "replica-trust.json")); e == nil {
+	if _, e = os.Lstat(replica.DefaultTrustFile(home)); e == nil {
 		return automaticMappingProfile
 	}
 	return ""
@@ -53,7 +53,7 @@ func readMappingSetup(path string) (mappingSetupProfile, error) {
 		if e != nil {
 			return p, errMappingSetup
 		}
-		p.Trust = filepath.Join(home, ".config", "wick-control-plane", "replica-trust.json")
+		p.Trust = replica.DefaultTrustFile(home)
 		raw, e := nodeRead(p.Trust, 16384)
 		if e != nil {
 			return p, errMappingSetup
