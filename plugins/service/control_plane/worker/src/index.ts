@@ -872,20 +872,6 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
 
     if (request.method === 'GET' && path === '/v1/nodes') {
       const authorityIntegration = await readAuthorityStatus(env)
-      const current = now()
-      const active = store.atomic(tx => activeNodes(tx))
-      const syncReadyDevices = deltaSyncEnabled(env) ? active.filter(node => deltaSyncReady(node,current)).length : 0
-      const nodeRows = store.atomic((tx) => activeNodes(tx).map((node) => {
-        const safe = publicNode(node)
-        if (dashboardMode(env) !== 'manage') return safe
-        // Always report a status so the owner sees why Sync now is or is
-        // not available, instead of a button that silently never appears.
-        if (!deltaSyncEnabled(env)) return { ...safe, syncNow: { status: 'unavailable' } }
-        if (!deltaSyncReady(node, current)) return { ...safe, syncNow: { status: 'not_ready' } }
-        const job = tx.get<SyncJob>(syncKey(node.id))
-        const status = (job?.expiresAt as number) > current ? (job!.result ?? 'pending') : 'ready'
-        return { ...safe, syncNow: { status } }
-      }))
       const joinRows=store.list<PendingDatabaseJoin>('database-join:',201).map(([,p])=>p)
       const authority=joinAuthority(env)
       // Owner inventory must stay available even when a private Join service
@@ -919,6 +905,8 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
             if(v&&['awaiting-authority','awaiting-recovery-proof','awaiting-artifact','resume-required'].includes(v.state)&&typeof v.resumeAvailable==='boolean'&&(v.sourceTrustExpiresAt===null||Number.isSafeInteger(v.sourceTrustExpiresAt))){
               state=v.state;sourceTrustExpiresAt=v.sourceTrustExpiresAt;resumeAvailable=v.resumeAvailable&&env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&dashboardMode(env)==='manage';
             }else state='status-unavailable';
+          }else if(p.recipient||state==='awaiting-artifact'){
+            state='status-unavailable';
           }
           if(state==='awaiting-artifact'&&p.recipient){
             mappingPending??=mappingRead();
@@ -957,10 +945,30 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
             dataMatch=null;r2Restore=null;recoveryIdentity=null;r2Preview=null;mapping=null;
           }
           if(refresh&&state!=='status-unavailable'&&env.GATE_LOGICAL_MATCH_ENABLED==='true')recheck={requestedAt:refresh.requestedAt,status:dataMatch&&dataMatch.state!=='not-verified'?'complete':now()-refresh.requestedAt>180_000?'timeout':'pending'}
-          return {source:p.decision.sourceNode,recipient:p.enrolledNodeId,state,sourceTrustExpiresAt,resumeAvailable,mapping,dataMatch,recheck,r2Restore,r2Preview,recoveryIdentity}
+          return {claim:p,source:p.decision.sourceNode,recipient:p.enrolledNodeId,state,sourceTrustExpiresAt,resumeAvailable,mapping,dataMatch,recheck,r2Restore,r2Preview,recoveryIdentity}
         })()
       }))
-      const nodes=nodeRows.map(node=>{const logicalJoins=joinStatus.filter(j=>j.source===node.id||j.recipient===node.id).map(j=>({peerId:j.source===node.id?j.recipient:j.source,role:j.source===node.id?'source':'recipient',state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&j.resumeAvailable,mapping:j.mapping,match:j.dataMatch?.state??'not-verified',...(j.dataMatch?{dataMatch:j.dataMatch}:{}),...(j.recheck?{matchRecheck:j.recheck}:{}),...(j.r2Restore?{r2Restore:j.r2Restore}:{}),...(j.r2Preview?{r2Preview:j.r2Preview}:{}),...(j.recoveryIdentity?{recoveryIdentity:j.recoveryIdentity}:{})}));const heartbeatStatus=node.revokedAt!==null?"revoked":node.lastSeen===null?"never":current-node.lastSeen>5*60_000?"stale":"current";const admin=wickAdminOrigin(env,node);return {...node,heartbeatStatus,...(admin?{wickAdminOrigin:admin}:{}),...(logicalJoins.length?{logicalJoins}:{})}})
+      // No await after this fresh node snapshot: a revoked or rotated
+      // device must not keep a stale navigation origin or Join approval.
+      const current = now()
+      const active = store.atomic(tx => activeNodes(tx))
+      const syncReadyDevices = deltaSyncEnabled(env) ? active.filter(node => deltaSyncReady(node,current)).length : 0
+      const nodeRows = store.atomic((tx) => activeNodes(tx).map((node) => {
+        const safe = publicNode(node)
+        if (dashboardMode(env) !== 'manage') return safe
+        // Always report a status so the owner sees why Sync now is or is
+        // not available, instead of a button that silently never appears.
+        if (!deltaSyncEnabled(env)) return { ...safe, syncNow: { status: 'unavailable' } }
+        if (!deltaSyncReady(node, current)) return { ...safe, syncNow: { status: 'not_ready' } }
+        const job = tx.get<SyncJob>(syncKey(node.id))
+        const status = (job?.expiresAt as number) > current ? (job!.result ?? 'pending') : 'ready'
+        return { ...safe, syncNow: { status } }
+      }))
+      const currentJoins=joinStatus.map(j=>{
+        if(JSON.stringify(readJoin(store,j.recipient))===JSON.stringify(j.claim)&&joinSourceLive(store,j.source)&&joinSourceLive(store,j.recipient))return j;
+        return {...j,state:'status-unavailable',sourceTrustExpiresAt:null,resumeAvailable:false,mapping:null,dataMatch:null,recheck:null,r2Restore:null,r2Preview:null,recoveryIdentity:null};
+      });
+      const nodes=nodeRows.map(node=>{const logicalJoins=currentJoins.filter(j=>j.source===node.id||j.recipient===node.id).map(j=>({peerId:j.source===node.id?j.recipient:j.source,role:j.source===node.id?'source':'recipient',state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&j.resumeAvailable,mapping:j.mapping,match:j.dataMatch?.state??'not-verified',...(j.dataMatch?{dataMatch:j.dataMatch}:{}),...(j.recheck?{matchRecheck:j.recheck}:{}),...(j.r2Restore?{r2Restore:j.r2Restore}:{}),...(j.r2Preview?{r2Preview:j.r2Preview}:{}),...(j.recoveryIdentity?{recoveryIdentity:j.recoveryIdentity}:{})}));const heartbeatStatus=node.revokedAt!==null?"revoked":node.lastSeen===null?"never":current-node.lastSeen>5*60_000?"stale":"current";const admin=wickAdminOrigin(env,node);return {...node,heartbeatStatus,...(admin?{wickAdminOrigin:admin}:{}),...(logicalJoins.length?{logicalJoins}:{})}})
       const pendingRevocations = pendingRevocationCount(store)
       // Publish only the actual validated machine endpoint and workspace, never
       // Access settings, registry internals or tokens. This path has passed owner auth.
