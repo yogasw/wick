@@ -66,7 +66,8 @@ encrypted blob hash before staging its typed metadata. This ledger persists
 no credential ciphertext or private keys, only revision digests and
 reviewable staged metadata.
 
-The first read-only adapter `ProjectMetadata` reads the real Wick schema:
+The test-only read-only adapter `ProjectMetadata` reads synthetic fixtures
+matching this subset of the Wick schema:
 `main.connectors(id,key,label)` using explicitly authorized stable workspace
 ID → exact local ID and exact connector kind mappings, and the one
 allowlisted `main.configs` row for the app-wide UI-only
@@ -80,10 +81,11 @@ The detached stage does not modify the source or destination Wick DB,
 activate a connector, or apply even the UI preference. Credential integration
 remains behind the existing portability package's exact field transfer and
 authenticated destination envelope; no raw config ciphertext copying.
-A real adapter must validate mappings and displayed values under current
-ACL/policy, obtain the local runtime's supported service APIs, guard local
-changes with a transaction/CAS, use durable outbox and receipt/replay
-integration, and prevent imported writes being recaptured as local events.
+Production logical sync calls scope-specific replica Host APIs; it does not
+open Wick’s application DB. The host owns local mapping verification, current
+authorization, credential custody and transactional compare-and-swap writes.
+The plugin stages causal revisions, handles the outbox and retries, and
+acknowledges delivery only after the host has committed it.
 
 The integration tests use two independent synthetic Wick-schema SQLite
 files and two detached ledgers, with real Ed25519 signatures and AES-GCM

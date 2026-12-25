@@ -226,7 +226,7 @@ func (l *DetachedLedger) apply(ctx context.Context, incoming []Event, verify Ver
 					return nil, ErrDenied
 				}
 				digest := sha256.Sum256(resolved.Ciphertext)
-				if hex.EncodeToString(digest[:]) != event.Revision.BlobSHA || (replica.OpaqueLogicalKey(record.Key) && (!resolved.Opaque || resolved.Metadata != (Metadata{}))) || (!replica.OpaqueLogicalKey(record.Key) && (resolved.Opaque || !validMetadata(record.Key, resolved.Metadata))) {
+				if hex.EncodeToString(digest[:]) != event.Revision.BlobSHA || (replica.OpaqueLogicalKey(record.Key) && (!resolved.Opaque || resolved.Metadata != (Metadata{}))) || (!replica.OpaqueLogicalKey(record.Key) && (resolved.Opaque || !replica.ValidMetadata(record.Key, resolved.Metadata))) {
 					return nil, ErrDenied
 				}
 				if !resolved.Opaque {
