@@ -1,5 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte';
+  import {startStatusPolling} from './status-polling.ts';
   import {readOwnerWorkspaceRecoveryDeposit} from './owner-client.ts';
   import type {WorkspaceRecoveryDepositView} from './owner-client.ts';
   import {approveOwnerPolicy} from './owner-policy-stepup.ts';
@@ -35,13 +36,14 @@
       if (!mounted || current.signal.aborted) return;
       view = result;
       onStatus?.(result.status);
-      if (!quiet) notice = '';
+      if (!quiet) notice = '';return true;
     } catch {
       if (mounted && !current.signal.aborted) {
         view = null;
         onStatus?.(null);
         notice = 'Recovery status unavailable. Recheck before approving.';
       }
+      return false;
     } finally {
       if (controller === current) refreshing = false;
     }
@@ -72,13 +74,10 @@
 
   onMount(() => {
     mounted = true;
-    void refresh();
-    const timer = setInterval(() => {
-      if (view?.proposal && view.status !== 'verified') void refresh(true);
-    }, 5_000);
+    const stop = startStatusPolling(()=>refresh(true),()=>60_000,()=>!view||view.status!=='verified');
     return () => {
       mounted = false;
-      clearInterval(timer);
+      stop();
       controller?.abort();
     };
   });

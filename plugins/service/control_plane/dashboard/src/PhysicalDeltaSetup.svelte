@@ -1,5 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte';
+  import {canAutoPoll,startStatusPolling} from './status-polling.ts';
   import type {OwnerNode} from './owner-types.ts';
   import {approveOwnerPolicy} from './owner-policy-stepup.ts';
   import {readOwnerPhysicalSetup,requestJSON,withRequestTimeout} from './owner-client.ts';
@@ -9,7 +10,6 @@
   let {node,workspace,onStatus}:{node:OwnerNode;workspace:string;onStatus?:(status:PhysicalSetupStatus|null)=>void}=$props();
   let status=$state<PhysicalSetupStatus|null>(null),proposal=$state<PhysicalSetupProposal|null>(null),busy=$state(false),refreshing=$state(false),problem=$state('');
   let controller:AbortController|undefined;
-  let timer:ReturnType<typeof setTimeout>|undefined;
   async function refresh(){
     if(busy||refreshing||!controller)return;
     refreshing=true;
@@ -20,15 +20,17 @@
       const exact=view.proposal;
       proposal=exact;status=view.status;problem='';
       onStatus?.(status);
-      if(status==='prepared'&&exact){
+      if(status==='prepared'&&exact&&canAutoPoll()){
         const receipt=await withRequestTimeout(active.signal,signal=>requestJSON('/v1/owner/policy/resume',signal,fetch,true,{kind:'physical',proposal:exact}));
         if(!active.signal.aborted&&Object.keys(receipt).length===2&&receipt.status==='approved'&&receipt.proposalSHA256===await physicalProposalDigest(exact)){status='approved';onStatus?.(status);}
       }
+      return true;
     }catch{
       if(!active.signal.aborted){
         proposal=null;status=null;onStatus?.(null);
         problem='Unable to check the approval. Retrying safely.';
       }
+      return false;
     }finally{refreshing=false;}
   }
   async function approve(){
@@ -40,8 +42,8 @@
   }
   onMount(()=>{
     controller=new AbortController();
-    const poll=async()=>{await refresh();if(!controller?.signal.aborted)timer=setTimeout(poll,15000);};
-    void poll();return()=>{controller?.abort();clearTimeout(timer);};
+    const stop=startStatusPolling(refresh,()=>60_000,()=>status!=='approved');
+    return()=>{controller?.abort();stop();};
   });
 </script>
 <section class="physical" id={'physical:'+node.id} tabindex="-1" aria-label={'Incremental backup · '+node.label}>

@@ -34,8 +34,8 @@ test('owner view shows only confirmed node and audit API data', async ({ page })
 
 test('gate owner authorization and clear old rows', async ({ page }) => {
   let deny = false;
-  await page.route('**/v1/nodes', (route) => route.fulfill({ json: { nodes: [node] } }));
-  await page.route('**/v1/audit', (route) => route.fulfill(deny ? { status: 401 } : { json: { events: [] } }));
+  await page.route('**/v1/nodes', (route) => route.fulfill(deny ? { status: 401 } : { json: { nodes: [node] } }));
+  await page.route('**/v1/audit', (route) => route.fulfill({ json: { events: [] } }));
   await page.goto('/#devices');
   await expect(page.getByRole('heading', { name: 'Registry fixture' })).toBeVisible();
   deny = true;
@@ -95,8 +95,8 @@ test('reports only an unconnected R2 destination and keeps it separate from Devi
   let deny = false;
   let devices = [];
   await page.setViewportSize({ width: 360, height: 820 });
-  await page.route('**/v1/nodes', route => route.fulfill({ json: { nodes: devices } }));
-  await page.route('**/v1/audit', route => route.fulfill(deny ? { status: 401 } : { json: { events: [] } }));
+  await page.route('**/v1/nodes', route => route.fulfill(deny ? {status:401}:{ json: { nodes: devices } }));
+  await page.route('**/v1/audit', route => route.fulfill({ json: { events: [] } }));
   await page.goto('/#storage');
   const storage = page.getByRole('region', { name: 'No R2 destination connected' });
   await expect(storage).toBeVisible();

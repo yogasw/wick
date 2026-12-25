@@ -54,7 +54,9 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
   accessible count of devices needing action, on every workspace tab. A
   bounded rotating eight-device window reads at most three
   existing status endpoints concurrently, throttled per device; open panels
-  report their own verified status without duplicate list polling.
+  report their own verified status without duplicate list polling. One initial
+  summary batch supports the dock indicator; later automatic batches run only
+  on Devices at most every five minutes. Expired evidence is not a fresh approval.
 - **Pair a device**: type a device label. The browser sends one
   `POST /v1/pairings` with exactly `{label, mode: "invite"}`. The token
   includes the validated Gate device origin, exact workspace ID and one-time
@@ -65,8 +67,8 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
   only into the intended Wick installation; possession permits first claim. 400, 401/403
   and 429 answers each get their own message and no ticket.
 - **Revoke a node**: `POST /v1/nodes/:id/revoke` with `{}` after typing the
-  exact node ID. One submit at a time; node and audit data are read again on
-  every outcome. An unconfirmed result is never retried automatically and
+  exact node ID. One submit at a time; node state is read again on
+  every outcome; Audit is loaded only when visited. An unconfirmed result is never retried automatically and
   never shown as success; a pending fan-out offers a manual retry that reads
   the exact revocation status first.
 - **Audit**: the bounded audit history from `GET /v1/audit`.
@@ -78,6 +80,33 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
   the Cloudflare Access session. Disabled while a pairing or revoke is running.
 
 Command approval and backup are not connected to this UI yet.
+
+## Request budget
+
+The dashboard uses two-minute visible/online inventory refreshes, Audit
+only on its page, and five-minute collapsed summaries (one initial read for
+the dock badge). Open setup panels refresh at most once per minute; verified
+terminal restore/physical states stop polling, active transfer progress uses
+30 seconds and inactive progress 120 seconds. Invitation checks are five
+seconds while waiting, 15 seconds after an error and never beyond expiry.
+Single-flight reads and exponential failure backoff (maximum 15 minutes)
+avoid repeated concurrent requests. Authentication and owner mutation
+checks remain fresh and uncached; no automatic approval is introduced.
+
+Illustrative 24-hour browser budget with two devices and three configured
+summary endpoints per device (not Cloudflare measured usage):
+
+| Browser request | Before | After (visible Devices page) |
+| --- | ---: | ---: |
+| Registry inventory | 5,760 | 720 |
+| Audit | 5,760 | 0 |
+| Device summaries | 17,280 | at most 1,728 |
+| Total, excluding nested RPCs | 28,800 | at most 2,448 |
+
+Hidden/offline tabs issue no new automatic reads. Other Workers, device
+traffic and nested Durable Object RPCs are not included in this model.
+A rate-limit response explicitly slows requests; generic errors do not
+claim that the Cloudflare daily quota is exhausted.
 
 ## Read-only mode
 

@@ -1,5 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte';
+  import {startStatusPolling} from './status-polling.ts';
   import type { OwnerNode } from './owner-client.ts';
   import type { BackupProgress } from '../../sync/backup-progress.ts';
   import {readOwnerBackupProgress} from './owner-client.ts';
@@ -12,7 +13,6 @@
   let samples=new Map();
   let controller:AbortController|null|undefined;
   let disposed=false;
-  let timer:ReturnType<typeof setInterval>;
   const mib=(n:number)=>new Intl.NumberFormat('en',{maximumFractionDigits:1}).format(n/1048576)+' MiB';
   const clock=(n:number|null)=>n===null?'Not reported':new Date(n).toLocaleString();
   const id=(r:BackupProgress)=>r.nodeId+':'+r.generation;
@@ -48,10 +48,11 @@
         }
         estimates=next;
       }
-    }catch{if(!disposed)status='unavailable';}
-    finally{controller=undefined;if(!disposed){clearTimeout(timer);timer=setTimeout(refresh,15000);}}
+      return status!=='unavailable';
+    }catch{if(!disposed)status='unavailable';return false;}
+    finally{controller=undefined;}
   }
-  onMount(()=>{void refresh();return()=>{disposed=true;controller?.abort();clearTimeout(timer);};});
+  onMount(()=>{const stop=startStatusPolling(refresh,()=>rows.some(r=>!r.receiptCommitted&&r.updatedAt!==null&&Date.now()-r.updatedAt<180000)?30_000:120_000);return()=>{disposed=true;controller?.abort();stop();};});
 </script>
 
 <section class="section card worker-guide" aria-labelledby="backup-progress-heading">

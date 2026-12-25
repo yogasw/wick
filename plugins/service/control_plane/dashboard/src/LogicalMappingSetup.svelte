@@ -1,18 +1,19 @@
 <script lang="ts">
  import {onMount} from 'svelte';
+ import {startStatusPolling} from './status-polling.ts';
  import type { OwnerNode } from './owner-client.ts';
  import {mappingRecordSummary} from './owner-view.ts';
  import {approveOwnerPolicy} from './owner-policy-stepup.ts';
  let {nodes=[],workspaceId}: {nodes?:OwnerNode[];workspaceId:string}=$props();
  let candidates=$state([]),loading=$state(false),busy=$state(false),notice=$state(''),review=$state(null),checked=$state(false);
- let controller:AbortController|null=null,timer:ReturnType<typeof setInterval>;
+ let controller:AbortController|null=null;
  const label=(id:string)=>nodes.find(n=>n.id===id)?.label??id;
  async function refresh(quiet=false){
   if(loading||busy)return;loading=true;
   try{const r=await fetch('/v1/owner/policy/mappings',{credentials:'same-origin',redirect:'error',cache:'no-store'});if(!r.ok)throw Error('unavailable');const x=await r.json();
    if(!Array.isArray(x.candidates)||x.candidates.length>64||x.candidates.some(c=>c.proposal?.approval?.workspace!==workspaceId||!Array.isArray(c.proposal.approval.recordKeys)))throw Error('invalid_mapping_candidates');
-   candidates=x.candidates;if(!quiet)notice='';
-  }catch{if(!quiet)notice='Unable to check pending setup. Try refreshing.';}finally{loading=false;}
+   candidates=x.candidates;if(!quiet)notice='';return true;
+  }catch{if(!quiet)notice='Unable to check pending setup. Try refreshing.';return false;}finally{loading=false;}
  }
  async function approve(){
   if(!review||!checked||busy)return;busy=true;notice='';controller=new AbortController();
@@ -20,7 +21,7 @@
   catch(e){notice=e?.message==='owner_reauth'?'Your Gate owner session could not be verified. Reopen Gate and retry.':controller.signal.aborted?'Approval cancelled. You can retry.':'Approval unavailable or cancelled. Refresh status before retrying.';}
   finally{busy=false;controller=null;await refresh(true);}
  }
- onMount(()=>{void refresh();timer=setInterval(()=>void refresh(true),5000);return()=>{clearInterval(timer);controller?.abort();};});
+ onMount(()=>{const stop=startStatusPolling(()=>refresh(true),()=>60_000,()=>!review&&!busy);return()=>{stop();controller?.abort();};});
 </script>
 <section class="card" aria-label="Join sync approval" aria-busy={loading||busy}>
  <h2>Join / combine setup</h2>

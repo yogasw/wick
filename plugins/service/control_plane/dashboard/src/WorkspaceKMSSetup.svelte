@@ -1,5 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte';
+  import {startStatusPolling} from './status-polling.ts';
   import type {OwnerNode} from './owner-types.ts';
   import {readOwnerKMSRegistration} from './owner-client.ts';
   import type {RegistrationView} from './owner-client.ts';
@@ -40,13 +41,14 @@
       if (!mounted || current.signal.aborted || node.id !== deviceId) return;
       view = result;
       onStatus?.(result);
-      if (!quiet) status = '';
+      if (!quiet) status = '';return true;
     }catch{
       if (mounted && !current.signal.aborted) {
         view = null;
         onStatus?.(null);
         status = 'Registration status unavailable. Recheck to try again.';
       }
+      return false;
     }finally{
       if(controller===current)refreshing=false;
     }
@@ -90,11 +92,10 @@
 
   onMount(()=>{
     mounted = true;
-    void refresh();
-    const timer = setInterval(() => void refresh(true), 5000);
+    const stop = startStatusPolling(()=>refresh(true),()=>60_000);
     return () => {
       mounted = false;
-      clearInterval(timer);
+      stop();
       controller?.abort();
     };
   });

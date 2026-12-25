@@ -1,5 +1,6 @@
 <script lang="ts">
  import {onDestroy} from 'svelte';
+ import {canAutoPoll,startStatusPolling} from './status-polling.ts';
  import type { OwnerNode } from './owner-client.ts';
  import {approveOwnerPolicy} from './owner-policy-stepup.ts';
  import {prepareInitialBaselineProposal} from './baseline-setup.ts';
@@ -9,16 +10,17 @@
  let current=$derived(proposals.find(p=>p.proposal?.policy?.node_id===selected));
  let prepared=$derived.by(()=>{try{return current?prepareInitialBaselineProposal(JSON.stringify(current.proposal),{workspaceId,nodeId:selected,deviceOrigin}):null}catch{return null}});
  let status=$derived(current?.status);
- let controller: AbortController|undefined, timer: ReturnType<typeof setInterval>|undefined, loadSeq=0, lastResume=0, autoResumePaused=false;
+ let controller: AbortController|undefined, loadSeq=0, lastResume=0, autoResumePaused=false;
  let proposalKey=$derived(JSON.stringify(prepared?.baseline??null));
  $effect(()=>{proposalKey;reviewed=false;});
 
  $effect(()=>{if(!selected&&active.length===1)selected=active[0].id;});
- $effect(()=>{if(available&&workspaceId&&deviceOrigin){void refresh(true);timer=setInterval(()=>{if(!busy&&!loading)void refresh(false)},3000);return()=>clearInterval(timer);}});
- onDestroy(()=>{controller?.abort();clearInterval(timer);loadSeq++});
+ $effect(()=>{if(available&&workspaceId&&deviceOrigin)return startStatusPolling(()=>refresh(false),()=>60_000,()=>!busy&&!loading);});
+ onDestroy(()=>{controller?.abort();loadSeq++});
  async function refresh(show:boolean){
+  if(loading||busy)return;
   const run=++loadSeq;
-  if(show)loading=true;
+  loading=true;
   try{
    const response=await fetch('/v1/owner/policy/setup',{credentials:'same-origin',redirect:'error',cache:'no-store'});
    if(!response.ok)throw Error('setup_unavailable');
@@ -28,10 +30,11 @@
    proposals=result.proposals;
    // Only advance an already recorded, exact passkey approval. Never
    // open a passkey prompt or renew an expired authorization on a timer.
-   if(!autoResumePaused&&!busy&&status?.approval==='active'&&!status.signed&&!status.blocked&&Date.now()-lastResume>=12000){
+   if(canAutoPoll()&&!autoResumePaused&&!busy&&status?.approval==='active'&&!status.signed&&!status.blocked&&Date.now()-lastResume>=60000){
     void resume();
    }
-  }catch{if(show&&run===loadSeq)notice='Backup setup could not be loaded. Try Refresh status.';}
+   return true;
+  }catch{if(run===loadSeq)notice='Backup setup could not be loaded. Try Refresh status.';return false;}
   finally{if(run===loadSeq)loading=false;}
  }
  async function approve(){

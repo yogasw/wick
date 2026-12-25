@@ -162,7 +162,7 @@ export async function requestJSON(path: string, signal: AbortSignal, request: ty
     throw new OwnerReadError('access_required');
   }
   if (write && response.status === 404) throw new OwnerReadError('node_unavailable');
-  if (write && response.status === 429) throw new OwnerReadError('registry_limit');
+  if (response.status === 429) throw new OwnerReadError(write ? 'registry_limit' : 'rate_limited');
   // An explicit refusal of the current state (for example a device that is
   // not ready for Sync now). The write did not happen; it is not a lost reply.
   if (write && path === '/v1/pairings' && [409,503].includes(response.status)) {
@@ -269,12 +269,17 @@ function infrastructureRecord(raw: any, setup:PairingSetup|null): OwnerInfrastru
     ...(typeof raw.logicalJoinPasskey==='boolean'?{logicalJoinPasskey:raw.logicalJoinPasskey}:{})};
 }
 
-export async function loadOwnerOverview({ signal, request = fetch }: OwnerRequestOptions = {}): Promise<OwnerOverview> {
+/** Load the audit log only when it is explicitly viewed. */
+export async function loadOwnerAudit({signal,request=fetch}:OwnerRequestOptions={}):Promise<OwnerEvent[]>{
+  return withRequestTimeout(signal,active=>readList('/v1/audit','events',eventRecord,active,request));
+}
+
+export async function loadOwnerOverview({ signal, request = fetch, includeAudit = true }: OwnerRequestOptions & {includeAudit?:boolean} = {}): Promise<OwnerOverview> {
   // Fixed relative paths keep requests inside the explicitly configured
   // ingress origin. Do not add configurable cross-origin URL parameters.
   const [overview, events] = await withRequestTimeout(signal, (active) => Promise.all([
     requestJSON('/v1/nodes', active, request),
-    readList('/v1/audit', 'events', eventRecord, active, request),
+    includeAudit ? readList('/v1/audit', 'events', eventRecord, active, request) : Promise.resolve([]),
   ]));
   if (!Array.isArray(overview?.nodes) || overview.nodes.length > MAX_RECORDS) throw new OwnerReadError('invalid_response');
   const nodes: OwnerNode[] = overview.nodes.map(nodeRecord);

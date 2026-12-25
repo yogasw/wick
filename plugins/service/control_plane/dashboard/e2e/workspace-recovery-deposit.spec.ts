@@ -95,7 +95,7 @@ test('bounded approval checks rotate to remaining devices and show unchecked sta
   await expect(last.getByText('Approval status not fully checked')).toBeVisible();
   await expect.poll(()=>checks.length).toBe(8);
   expect(checks).not.toContain('node-8');
-  await page.clock.fastForward(15000);
+  await page.clock.fastForward(120_001);
   await expect(last.getByText('Action required',{exact:true})).toBeVisible();
   expect(checks).toContain('node-8');
   await expect(last.getByRole('button',{name:'Review R2 recovery for Device 8'})).toBeVisible();
@@ -126,14 +126,18 @@ test('Devices dock notification follows genuine approvals across tabs and fails 
   await expect(dot).toBeVisible();
   expect(reads).toBe(2); // tab navigation does not restart the status loop
   status='approved';
-  await page.clock.fastForward(30_001);
+  await page.clock.fastForward(300_001);
   await expect(dot).toHaveCount(0);
+  expect(reads).toBe(2); // outside Devices, expired evidence is not re-polled
   await expect(devices).not.toHaveAccessibleDescription(/Action required/);
+  await devices.click();
+  await expect.poll(()=>reads).toBe(4);
+  await expect(dot).toHaveCount(0);
   status='ready';
-  await page.clock.fastForward(30_001);
+  await page.clock.fastForward(360_001);
   await expect(dot).toBeVisible();
   registryAvailable=false;
-  await page.clock.fastForward(15_001);
+  await page.clock.fastForward(120_001);
   await expect(dot).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
 });

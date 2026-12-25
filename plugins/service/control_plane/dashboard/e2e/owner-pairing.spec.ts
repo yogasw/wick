@@ -120,9 +120,9 @@ test('new invitation polls exact status, hides token when claimed, previews conn
   await page.getByLabel('Device label').fill('Laptop A');
   await page.getByRole('button',{name:'Generate pairing token'}).click();
   await expect(page.getByText('Waiting for device')).toBeVisible();
-  await expect(page.getByRole('heading',{name:'Device paired'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Device paired'})).toBeVisible({timeout:10000});
   await expect(page.getByLabel('Pairing token')).toHaveCount(0);
-  await expect(page.getByRole('heading',{name:'Device connected'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Device connected'})).toBeVisible({timeout:10000});
   await expect(page.getByText('actual-build',{exact:true})).toBeVisible();
   await expect(page.getByRole('link',{name:'Back to Devices'})).toBeVisible();
 });

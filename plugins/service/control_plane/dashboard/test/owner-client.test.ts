@@ -306,3 +306,13 @@ test('owner-configured Wick origin accepts only a canonical public HTTPS origin'
   }
   assert.equal((await load('https://wick.example.test',node.createdAt)).nodes[0].wickAdminOrigin,undefined);
 });
+
+test('ordinary inventory avoids audit read and reports rate limiting explicitly', async () => {
+  const paths:string[]=[];
+  const result=await loadOwnerOverview({includeAudit:false,request:async path=>{
+    paths.push(String(path));return Response.json({nodes:[node]});
+  }});
+  assert.deepEqual(paths,['/v1/nodes']);
+  assert.deepEqual(result.events,[]);
+  await assert.rejects(loadOwnerOverview({includeAudit:false,request:async()=>new Response(null,{status:429})}),{code:'rate_limited'});
+});

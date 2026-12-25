@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import {canAutoPoll,startStatusPolling} from './status-polling.ts';
   import {canonicalPhysicalOwnerProposal} from '../../sync/physical-owner-contract.ts';
   import type { OwnerNode, OwnerEvent, OwnerInfrastructure, RegistrationView, PairingSetup, StorageUsage, StorageResult } from './owner-client.ts';
   import BackupOwnerSetup from './BackupOwnerSetup.svelte';
@@ -9,7 +10,7 @@
   import PhysicalDeltaSetup from './PhysicalDeltaSetup.svelte';
   import WorkspaceRecoveryDeposit from './WorkspaceRecoveryDeposit.svelte';
   import {
-    loadOwnerOverview, readOwnerKMSRegistration, readOwnerWorkspaceRecoveryDeposit, readOwnerPhysicalSetup, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, requestOwnerMatchRecheck, syncRequestable,
+    loadOwnerOverview, loadOwnerAudit, readOwnerKMSRegistration, readOwnerWorkspaceRecoveryDeposit, readOwnerPhysicalSetup, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, requestOwnerMatchRecheck, syncRequestable,
     createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, pairingLabel, LOGOUT_PATH,
   } from './owner-client.ts';
   import { authorizeJoinPasskey, resumeOwnerJoin, approveJoinR2Restore } from './owner-policy-stepup.ts';
@@ -25,6 +26,7 @@
   let temporaryConnected = $derived(temporaryStorage?.status === 'configured');
   let storageState = $state('unconfigured');
   let storageController: AbortController|undefined;
+  let storageLastChecked=0;
   let enrollmentAvailable = $derived(Boolean(pairingSetup));
   let revokeTarget = $state<OwnerNode|null>(null);
   let confirmId = $state('');
@@ -41,7 +43,7 @@
   let recoverySummaries = $state<Record<string, ApprovalSummary>>({});
   let physicalSummaries = $state<Record<string, ApprovalSummary>>({});
   const approvalLabels = {recovery:'R2 recovery',physical:'DB delta',join:'Join',rkms:'RKMS'};
-  const summaryRefreshMs = 30_000;
+  const summaryRefreshMs = 300_000;
   let summaryWorkspace: string|undefined;
   let summaryOffset=0;
   function storeRecoverySummary(id:string,status:string|null){recoverySummaries[id]={status,checkedAt:Date.now()};}
@@ -87,11 +89,13 @@
   async function changeRoute() {
     if (window.location.hash === '#main-owner') return;
     const next = routeFromHash(window.location.hash);
-    if (route === 'devices/pair' && next !== route && !pairPending) { resetPairing(); void reload(); }
+    if (route === 'devices/pair' && next !== route && !pairPending) resetPairing();
     closeProfile();
     if (next === route) return;
     expandedKmsNode = expandedDevice = expandedInfo = null;
     route = next;
+    if(next==='audit'&&!quietRefreshing&&state==='ready')void refreshAudit();
+    else if((next==='devices'||next==='devices/pair')&&(!approvalRegistryVerified||updatedAt===null||Date.now()-updatedAt>120_000))void reload(true);
     await tick();
     pageHeading?.focus({preventScroll:true});
     window.scrollTo({top:0, behavior:'instant'});
@@ -110,13 +114,23 @@
   let approvalRegistryVerified = $state(false);
   // Mirrors the Worker's DASHBOARD_MODE; the Worker refuses writes itself.
   let mode = $state<'readonly'|'manage'>('readonly');
-  let canWrite = $derived(mode === 'manage');
+  let canWrite = $derived(mode === 'manage' && approvalRegistryVerified);
   let now = $state(Date.now());
   let online = $state(typeof navigator === 'undefined' ? true : navigator.onLine !== false);
+  let visible = $state(typeof document === 'undefined' || !document.hidden);
+  let refreshError = $state('');
+  let manualCooldown=$state(false);
+  let manualTimer:ReturnType<typeof setTimeout>|undefined;
+  function manualRefresh(){
+    if(manualCooldown||quietRefreshing)return;
+    manualCooldown=true;
+    manualTimer=setTimeout(()=>manualCooldown=false,250);
+    void reload();
+  }
   let summary = $derived(summarizeNodes(nodes, now));
   let connectivityCounts = $derived.by(() => {
     const counts = { online: 0, stale: 0, offline: 0, unknown: 0, revoked: 0 };
-    for (const node of nodes) counts[deviceConnectivity(node, now, online ? updatedAt : null)]++;
+    for (const node of nodes) counts[deviceConnectivity(node, now, online && approvalRegistryVerified ? updatedAt : null)]++;
     return counts;
   });
 
@@ -135,10 +149,12 @@
     const kms = infrastructure?.kmsRegistration === true;
     const recovery = infrastructure?.workspaceRecoveryDeposit === true;
     const physical = infrastructure?.physicalOwnerSetup === true && canWrite;
-    if (state !== 'ready' || !workspace || !online || !approvalRegistryVerified || (!canWrite && route !== 'devices')) {
-      kmsSummaries = {}; recoverySummaries = {}; physicalSummaries = {}; summaryWorkspace=undefined; summaryOffset=0;
+    if (state !== 'ready' || !workspace || !approvalRegistryVerified) {
+      kmsSummaries={}; recoverySummaries={}; physicalSummaries={}; summaryWorkspace=undefined; summaryOffset=0;
       return;
     }
+    if(!online||!visible||route==='devices/pair'||(!canWrite&&route!=='devices'))return;
+    if(route!=='devices'&&summaryWorkspace===workspace)return;
     if(summaryWorkspace!==workspace){kmsSummaries={};recoverySummaries={};physicalSummaries={};summaryWorkspace=workspace;summaryOffset=0;}
     const eligible = nodes.filter(node => node.revokedAt === null && node.heartbeatStatus !== 'revoked').map(node => node.id);
     // Advance the bounded window on each registry refresh, including larger
@@ -231,7 +247,7 @@
   }
   function observedBytes(usage:StorageUsage) { return (usage.complete ? '' : '≥ ') + storageBytes(usage.bytes); }
   async function refreshStorage() {
-    storageController?.abort();
+    if(storageState==='loading'||!online||!visible||!approvalRegistryVerified)return;
     const active = new AbortController();
     storageController = active;
     storageState = 'loading';
@@ -240,23 +256,23 @@
     try {
       const result = await readOwnerStorageStatus({signal:active.signal});
       if (active !== storageController || active.signal.aborted) return;
+      storageLastChecked=Date.now();
       storageState = result.status;
       storageUsage = result.status === 'configured' ? result : null;
       temporaryStorage = result.temporary ?? null;
     } catch {
-      if (active === storageController && !active.signal.aborted) storageState = 'unavailable';
+      if (active === storageController && !active.signal.aborted) {storageLastChecked=Date.now();storageState = 'unavailable';}
     }
   }
   $effect(() => {
-    if (state !== 'ready' || !infrastructure?.storageMetadata || !['overview','storage'].includes(route)) {
+    if (state !== 'ready' || !approvalRegistryVerified || !infrastructure?.storageMetadata) {
       storageController?.abort();
       storageUsage = null;
       temporaryStorage = null;
-      storageState = 'unconfigured';
+      storageState = 'unconfigured';storageLastChecked=0;
       return;
     }
-    void refreshStorage();
-    return () => storageController?.abort();
+    if(online&&visible&&['overview','storage'].includes(route)&&Date.now()-storageLastChecked>=300_000)queueMicrotask(()=>{if(online&&visible&&['overview','storage'].includes(route))void refreshStorage();});
   });
   let storageHelpOpen = $state(false);
   let storageCopied = $state(false);
@@ -340,6 +356,7 @@
     access_required: 'Owner access required. Reopen the dashboard through its Cloudflare Access hostname and try again.',
     unavailable: 'Could not reach the management API. Check your connection and the /v1 route on this origin.',
     invalid_response: 'The management API returned an unexpected response. Check the /v1 route and API version.',
+    rate_limited: 'Management API rate limit reached. Automatic refresh is slowing down. Try again later.',
   };
 
   function localTime(time) {
@@ -418,32 +435,60 @@
     }
   }
 
-  async function reload(quiet=false) {
-    quiet=quiet===true;
-    if(quiet&&(quietRefreshing||state!=="ready"||resumePending||syncPending||revokePending||pairPending||matchPending))return;
-    if(quiet)quietRefreshing=true;
+  async function refreshAudit(){
+    if(quietRefreshing||!online||!visible)return;
+    quietRefreshing=true;
+    const active=new AbortController();
+    controller=active;
+    try{
+      events=await loadOwnerAudit({signal:active.signal});
+      refreshError='';
+    }catch(error){
+      approvalRegistryVerified=false;
+      events=[];
+      refreshError=Object.hasOwn(messages,error?.code)?error.code:'unavailable';
+      if(refreshError==='access_required'){state=refreshError;nodes=[];infrastructure=null;pairingSetup=null;updatedAt=null;}
+    }finally{if(active===controller)quietRefreshing=false;}
+  }
+
+  async function reload(quiet=false, automatic=false) {
+    const mutationRefresh=!quiet&&(syncPending||revokePending);
+    if((quietRefreshing&&!mutationRefresh)||!online||!visible||
+       (automatic&&!canAutoPoll())||(!mutationRefresh&&(resumePending||syncPending||revokePending||pairPending||matchPending)))return;
+    if(mutationRefresh)approvalRegistryVerified=false;
+    quietRefreshing=true;
     controller?.abort();
     const active = new AbortController();
     controller = active;
-    if(!quiet){state = 'loading';approvalRegistryVerified=false;pairingSetup = null;infrastructure = null;nodes = [];events = [];updatedAt = null;}
+    const includeAudit=route==='audit';
+    if(state!=='ready'){state='loading';approvalRegistryVerified=false;}
     try {
-      const result = await loadOwnerOverview({ signal: active.signal });
+      const result = await loadOwnerOverview({ signal: active.signal, includeAudit });
       if (active !== controller) return;
       nodes = result.nodes;
       pendingRevocations = result.pendingRevocations ?? 0;
-      events = result.events;
+      if(includeAudit)events = result.events;
       mode = result.mode;
       pairingSetup = result.pairingSetup ?? null;
       infrastructure = result.infrastructure ?? null;
       updatedAt = Date.now();
       approvalRegistryVerified = true;
+      refreshError='';
       state = 'ready';
+      return true;
     } catch (error) {
       if(active===controller){
         approvalRegistryVerified=false;
-        if(!quiet)state=Object.hasOwn(messages,error?.code)?error.code:'unavailable';
+        refreshError=Object.hasOwn(messages,error?.code)?error.code:'unavailable';
+        if(state!=='ready'||refreshError==='access_required')state=refreshError;
+        if(refreshError==='access_required'){nodes=[];events=[];infrastructure=null;pairingSetup=null;updatedAt=null;}
       }
-    }finally{if(quiet)quietRefreshing=false;}
+      return false;
+    }finally{
+      if(active===controller)quietRefreshing=false;
+      // A route switch during a single in-flight read must still load Audit.
+      if(active===controller&&!includeAudit&&route==='audit'&&refreshError==='')void refreshAudit();
+    }
   }
 
   const joinStatusText={
@@ -604,6 +649,8 @@
     let timer;
     const poll = async () => {
       let terminal = false;
+      if(!canAutoPoll()&&performance.now()<monotonicDeadline){timer=setTimeout(poll,5000);return;}
+      if(performance.now()>=monotonicDeadline){pairResult.ticket='';if(pairStatus?.status==='waiting')pairStatus={status:'unconfirmed',node:null};return;}
       try {
         const result = await readOwnerPairingStatus(id, {signal:active.signal});
         if (active.signal.aborted || pairResult?.pairingId !== id) return;
@@ -621,7 +668,7 @@
         if (pairPollError) pairPollError = 'Registry status could not be confirmed before the timeout. Check Devices.';
         return;
       }
-      if (!terminal && !active.signal.aborted) timer = setTimeout(poll, 2000);
+      if (!terminal && !active.signal.aborted) timer = setTimeout(poll, pairPollError ? 15000 : 5000);
     };
     void poll();
     return () => {active.abort();clearTimeout(timer);};
@@ -644,16 +691,18 @@
     window.visualViewport?.addEventListener('resize', updateKeyboard);
     window.addEventListener('focusin', updateKeyboard);
     window.addEventListener('focusout', updateKeyboard);
-    void reload();
-    const goOnline = () => { online = true; void reload(); };
-    const goOffline = () => { online = false; };
+    const goOnline = () => { online = true; };
+    const visibility = () => { visible = !document.hidden; };
+    document.addEventListener('visibilitychange',visibility);
+    const goOffline = () => { online = false; approvalRegistryVerified=false; };
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
-    // One existing bounded registry loop keeps device action evidence fresh on
-    // every workspace tab. Do not disrupt an in-progress pairing flow.
-    const timer = setInterval(() => { now = Date.now(); if(route!=='devices/pair')void reload(true); }, 15_000);
+    // Local age display is independent of network polling. Hidden tabs and
+    // offline clients do not issue automatic reads.
+    const timer = setInterval(() => { now = Date.now(); }, 1000);
+    const stopPolling=startStatusPolling(()=>reload(true,true),()=>120_000,()=>state!=='access_required'&&(route!=='devices/pair'||state!=='ready'||!approvalRegistryVerified));
     return () => {
-      clearInterval(timer);
+      clearInterval(timer);clearTimeout(manualTimer);stopPolling();storageController?.abort();document.removeEventListener('visibilitychange',visibility);
       window.removeEventListener('hashchange', changeRoute);
       window.visualViewport?.removeEventListener('resize', updateKeyboard);
       window.removeEventListener('focusin', updateKeyboard);
@@ -701,7 +750,7 @@
         <p>{route === 'devices/pair' ? 'Pair a Wick installation before using features that manage it remotely.' : route === 'devices/mapping' ? 'Review prepared record scopes for existing paired devices. No new pairing is needed.' : section.description}</p>
       </div>
       {#if route === 'overview'}
-        <span class="connection"><span class="signal" class:off={!online || state !== 'ready'} aria-hidden="true"></span>{!online ? 'Offline' : state === 'ready' ? 'Registry connected' : state === 'loading' ? 'Connecting' : 'Registry unavailable'}</span>
+        <span class="connection"><span class="signal" class:off={!online || state !== 'ready' || !approvalRegistryVerified} aria-hidden="true"></span>{!online ? 'Offline' : state === 'ready' && approvalRegistryVerified ? 'Registry connected' : state === 'loading' ? 'Connecting' : 'Registry unavailable'}</span>
       {:else if route === 'devices' && canWrite && state === 'ready'}
         <a class="gate-button" href="#devices/pair">{enrollmentAvailable ? 'Pair device' : 'Pairing guide'}</a>
       {:else if route === 'storage' && state === 'ready'}
@@ -713,10 +762,13 @@
         {#if state === 'loading'}{route === 'devices' ? 'Loading device list…' : 'Loading registry…'}
         {:else if state === 'ready'}{route === 'devices' ? 'Device list checked' : 'Registry checked'}: {localTime(updatedAt)}{#if stale} · <span class="stale">Snapshot from {relativeTime(updatedAt, now)}.</span>{/if}
         {/if}
-      </p><button class="link-button" disabled={state === 'loading' || revokePending} onclick={reload}>{route === 'devices' ? 'Refresh devices' : 'Refresh'}</button></div>
+      </p><button class="link-button" disabled={quietRefreshing || state === 'loading' || revokePending || !online || manualCooldown} onclick={manualRefresh}>{route === 'devices' ? 'Refresh devices' : 'Refresh'}</button></div>
     {/if}
     {#if !online}
       <p class="callout warning" role="alert">You are offline. This data may be out of date. The dashboard will refresh when you reconnect.</p>
+    {/if}
+    {#if state === 'ready' && refreshError}
+      <p class="callout warning" role="status">{messages[refreshError]} Previous status is not verified.</p>
     {/if}
     {#if state !== 'ready' && state !== 'loading'}
       <p class="callout warning" role="alert">{messages[state]}</p>
@@ -761,7 +813,7 @@
         <a class="card home-metric" href="#workers"><span>Cloudflare Workers</span><strong>{workerRoles === null ? 'Unknown' : workerRoles + ' of 3 configured'}</strong><small>View roles &amp; installation guide</small><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="card home-metric" href="#storage"><span>R2 Storage</span><strong>{storageLabel}</strong><small>{storageConnected ? observedBytes(storageUsage) + " · " + storageUsage.bucketName : "No verified destination metadata"}{temporaryConnected ? " · " + temporaryStorage.bucketName : ""}</small><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="card home-metric" href="#security"><span>Security</span><strong>Access verified</strong><small>{infrastructure ? (infrastructure.kmsRevoker ? 'KMS binding configured' : 'Remote KMS not linked') : 'Remote KMS status unavailable'}</small><span class="home-chevron" aria-hidden="true">›</span></a>
-        <a class="card home-metric" href="#audit"><span>Audit log</span><strong>{events.length} events</strong><small>Recent registry activity</small><span class="home-chevron" aria-hidden="true">›</span></a>
+        <a class="card home-metric" href="#audit"><span>Audit log</span><strong>View log</strong><small>Recent registry activity</small><span class="home-chevron" aria-hidden="true">›</span></a>
       </div>
       <section class="section gate-infrastructure" aria-labelledby="gate-infrastructure-heading">
         <h2 id="gate-infrastructure-heading">Gate connection</h2>
@@ -990,7 +1042,7 @@
                     <a class="gate-button" href={adminLink} target="_blank" rel="noopener noreferrer" aria-label={'Open Wick Control Plane for '+node.label}>Open Wick</a>
                   {/if}
                   {#if needsJoinRetry}
-                    <button type="button" onclick={()=>void reload(true)} disabled={quietRefreshing}>Retry Join status</button>
+                    <button type="button" onclick={manualRefresh} disabled={quietRefreshing||manualCooldown}>Retry Join status</button>
                   {/if}
                   {#each recipientLinks as peer (peer.id)}
                     <button type="button" onclick={()=>void openRecipient(peer.id,peer.target)}>Go to recipient: {peer.label}</button>
@@ -1174,7 +1226,7 @@
         <a class="link-button" href="#devices">Back to Devices</a>
       </section>
     {/if}
-    {#if route === 'devices/pair' && state === 'ready' && enrollmentAvailable && canWrite}
+    {#if route === 'devices/pair' && state === 'ready' && enrollmentAvailable && mode==='manage'}
       <section id="owner-pairing" class="section" aria-labelledby="pairing-title">
         <h2 id="pairing-title">Device setup</h2>
         <div class="card pairing">
@@ -1261,7 +1313,7 @@
               {/if}
               <p><a href="https://yogasw.github.io/wick/plugins/control-plane.html">Control Plane setup guide</a></p>
               <div class="actions">
-                <button class="primary" disabled={!enrollmentAvailable || !pairValid || pairPending || !online}>{pairPending ? 'Generating token…' : 'Generate pairing token'}</button>
+                <button class="primary" disabled={!canWrite || !enrollmentAvailable || !pairValid || pairPending || !online}>{pairPending ? 'Generating token…' : 'Generate pairing token'}</button>
               </div>
             </form>
           {/if}
@@ -1275,7 +1327,7 @@
     {:else if route === 'devices/mapping' && state === 'ready'}
       <p role="status" class="callout">Mapping review is unavailable in this session or deployment. Existing pairing is unchanged.</p>
     {/if}
-    {#if route === 'devices/pair' && state === 'ready' && enrollmentAvailable && !canWrite}
+    {#if route === 'devices/pair' && state === 'ready' && enrollmentAvailable && mode==='readonly'}
       <p class="callout warning">Pairing is disabled in read-only mode.</p>
     {/if}
 
