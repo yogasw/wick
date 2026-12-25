@@ -233,7 +233,10 @@ test('multiple historical and active joins require exact proof-bound ticket sele
  expected=first.ticketHash;assert.deepEqual((await api.poll('source',{},first.ticketHash))?.preview,one);
  await assert.rejects(api.poll('source',{},second.ticketHash)); // altered selector without matching proof
  expected=second.ticketHash;assert.deepEqual((await api.poll('source',{},second.ticketHash))?.preview,two);
+ const list=f.deps.store.list;
+ f.deps.store.list=()=>{throw Error('ticket-bound poll must not scan historical permits');};
  expected=active.ticketHash;assert.equal((await api.poll('source',{},active.ticketHash))?.intent.ticketHash,active.ticketHash);
+ f.deps.store.list=list;
  assert.equal(await api.poll('recipient',{},active.ticketHash),null);
  api.revokeNode(first.workspace,first.recipientNode);
  expected=first.ticketHash;assert.equal(await api.poll('source',{},first.ticketHash),null);

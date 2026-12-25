@@ -240,3 +240,43 @@ func TestOriginsAndWorkspace(t *testing.T) {
 		t.Error("invalid workspace accepted")
 	}
 }
+
+func TestNativeRuntimeHeartbeatFallsBackWithFreshSequence(t *testing.T) {
+	key := newKey(t)
+	fp, err := Fingerprint(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := "1.0.0"
+	ms := int64(2000)
+	node := Node{ID: "node-1", Platform: "linux", Fingerprint: fp, Label: "fixture", Version: &version, LastSeen: &ms}
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		n := calls.Add(1)
+		if req.Header.Get("X-Wick-Sequence") != fmt.Sprint(n) {
+			t.Error("reused sequence")
+		}
+		var body map[string]json.RawMessage
+		if json.NewDecoder(req.Body).Decode(&body) != nil {
+			t.Error("invalid request")
+		}
+		if n == 1 {
+			if len(body["nativeRuntime"]) == 0 {
+				t.Error("observation missing")
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if _, ok := body["nativeRuntime"]; ok {
+			t.Error("fallback still includes unsupported field")
+		}
+		jsonReply(w, http.StatusOK, map[string]Node{"node": node})
+	}))
+	defer server.Close()
+	c := testClient(t, server)
+	session := &Session{client: c, nodeID: node.ID, fingerprint: fp, platform: node.Platform, token: tokenOfByte(7), seq: new(fakeSequence), gate: make(chan struct{}, 1)}
+	observation := NativeRuntimeObservation{PhysicalDelta: "off", R2Restore: "waiting-scratch", LogicalSync: "waiting-restore"}
+	if _, err := session.HeartbeatWithRuntime(context.Background(), version, observation); err != nil || calls.Load() != 2 {
+		t.Fatalf("legacy fallback failed after %d calls: %v", calls.Load(), err)
+	}
+}

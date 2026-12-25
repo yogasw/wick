@@ -243,7 +243,8 @@ func (c *pairingController) heartbeat(ctx context.Context, s pairingStatus) erro
 	// runNode treats a cancelled CLI heartbeat as success when exiting the
 	// command; require confirmed nonempty output and a still-live request.
 	var out bytes.Buffer
-	err := runNode(ctx, []string{"heartbeat", "-state", s.State, "-credential", s.Credential, "-version", s.Version}, &out, nil, c.roots)
+	observation := c.nativeRuntimeObservation()
+	err := runNodeObserved(ctx, []string{"heartbeat", "-state", s.State, "-credential", s.Credential, "-version", s.Version}, &out, nil, c.roots, nil, nil, false, &observation)
 	if err != nil || ctx.Err() != nil || strings.TrimSpace(out.String()) != "Heartbeat verified for "+s.NodeID {
 		return errors.New("heartbeat not confirmed")
 	}

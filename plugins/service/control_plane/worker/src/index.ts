@@ -1,3 +1,4 @@
+import {parseNativeRuntime} from '../../sync/native-runtime-observation.ts'
 import {validMatchResult} from '../../sync/logical-data-match.ts'
 import type {MatchResult} from '../../sync/logical-data-match.ts'
 import type {JoinRestoreIntent} from '../../sync/join-r2-restore-policy.ts'
@@ -644,6 +645,7 @@ export async function revoke(store: Store, env: WorkerEnv, actor: string, nodeId
       node.revokedAt = current
       node.tokenHash = null
       delete node.deltaSyncReadyAt
+      delete node.nativeRuntime
       tx.remove(syncKey(node.id))
       revokeJoin(tx,nodeId)
       for (const [key] of tx.list('command:' + nodeId + ':')) tx.remove(key)
@@ -668,8 +670,15 @@ function nodeWork(tx: Store, node: NodeRecord, operation: string, body: JsonObje
   machineHeartbeat: boolean, deltaEnabled: boolean): object {
   const prefix = 'command:' + node.id + ':'
   if (operation === 'heartbeat') {
-    exact(body, ['version'], machineHeartbeat ? ['deltaSyncReady', 'syncReceipt', 'joinRecoveryPublic'] : [])
+    exact(body, ['version'], machineHeartbeat ? ['deltaSyncReady', 'syncReceipt', 'joinRecoveryPublic', 'nativeRuntime'] : [])
     assert(displayLabel(body.version), 400, 'invalid_version')
+    // This field is admitted only on the verified machine heartbeat. Its
+    // values are observations, never permission or evidence for either sync path.
+    if (Object.hasOwn(body,'nativeRuntime')) {
+      const runtime=parseNativeRuntime(body.nativeRuntime)
+      assert(runtime,400,'invalid_native_runtime')
+      node.nativeRuntime={...runtime,observedAt:current}
+    }
     node.lastSeen = current
     node.version = body.version
     const sync = machineHeartbeat ? heartbeatSync(tx, node, body, current, deltaEnabled) : {}

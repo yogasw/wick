@@ -190,11 +190,11 @@ func (c *pairingController) supervise() {
 		autoR2 := c.r2ImportReady()
 		logicalEnabled := c.cfg(cfgLogicalRuntime) == "true" || autoR2
 		profile := strings.TrimSpace(c.cfg(cfgMappingSetup))
-		if profile == "" && (c.cfg(cfgLogicalRuntime) == "true" || c.cfg(cfgPairHeartbeat) == "true" || c.joinBootstrapAvailable() || c.sourceJoinAvailable()) {
+		if profile == "" && (logicalEnabled || c.cfg(cfgPairHeartbeat) == "true" || c.joinBootstrapAvailable() || c.sourceJoinAvailable()) {
 			profile = automaticProfile()
 		}
 		sourcePin := strings.TrimSpace(c.cfg(cfgJoinSourcePin))
-		sourceAvailable := sourcePin != "" || ((c.cfg(cfgPairHeartbeat) == "true" || c.cfg(cfgLogicalRuntime) == "true") && c.sourceJoinAvailable())
+		sourceAvailable := sourcePin != "" || ((c.cfg(cfgPairHeartbeat) == "true" || logicalEnabled || c.cfg(cfgJoinR2Runtime) == "true") && c.sourceJoinAvailable())
 		if c.cfg(cfgPairHeartbeat) != "true" && profile == "" && !sourceAvailable && !c.joinBootstrapAvailable() && c.cfg(cfgJoinR2Runtime) != "true" {
 			continue
 		}
@@ -242,7 +242,10 @@ func (c *pairingController) supervise() {
 		}
 		if profile != "" && s.Enrolled && c.mappingStatus == "Owner mapping installed" && logicalEnabled && !time.Now().Before(c.logicalNext) {
 			var err error
-			c.logicalStatus, err = c.logicalServiceTick(ctx, profile)
+			// Mapping and heartbeat must not consume the logical runtime's time budget.
+			logicalCtx, logicalCancel := context.WithTimeout(context.Background(), 45*time.Second)
+			c.logicalStatus, err = c.logicalServiceTick(logicalCtx, profile)
+			logicalCancel()
 			if err != nil {
 				c.logicalFailures = min(c.logicalFailures+1, 5)
 				delay := time.Minute * time.Duration(1<<c.logicalFailures)
@@ -258,7 +261,9 @@ func (c *pairingController) supervise() {
 		}
 		if s.Enrolled && sourceAvailable && !c.joinBootstrapAvailable() && !time.Now().Before(c.joinNext) {
 			var err error
-			c.joinStatus, err = c.sourceJoinTick(ctx, s, sourcePin)
+			joinCtx, joinCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			c.joinStatus, err = c.sourceJoinTick(joinCtx, s, sourcePin)
+			joinCancel()
 			c.joinNext = time.Now().Add(time.Minute)
 			if err != nil {
 				c.joinNext = time.Now().Add(2 * time.Minute)
@@ -266,7 +271,9 @@ func (c *pairingController) supervise() {
 		}
 		if s.Enrolled && c.joinBootstrapAvailable() && !time.Now().Before(c.joinNext) {
 			var err error
-			c.joinStatus, err = c.joinBootstrapTick(ctx, s)
+			joinCtx, joinCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			c.joinStatus, err = c.joinBootstrapTick(joinCtx, s)
+			joinCancel()
 			c.joinNext = time.Now().Add(time.Minute)
 			if err != nil {
 				c.joinNext = time.Now().Add(2 * time.Minute)
@@ -286,8 +293,30 @@ func (c *pairingController) supervise() {
 		c.mu.Unlock()
 		cancel()
 		if runR2 {
-			restoreCtx, restoreCancel := context.WithTimeout(context.Background(), 45*time.Second)
+			// Unlike metadata polling, reconstructing and integrity-checking a
+			// large SQLite snapshot can exceed 45 seconds. Keep a bounded budget
+			// below the five-minute heartbeat freshness window and permit expiry.
+			restoreCtx, restoreCancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			done := make(chan struct{})
+			go func() {
+				ticker := time.NewTicker(2*time.Second)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-done:
+						return
+					case <-restoreCtx.Done():
+						return
+					case <-ticker.C:
+						if c.cfg(cfgJoinR2Runtime) != "true" {
+							restoreCancel()
+							return
+						}
+					}
+				}
+			}()
 			status, err := c.joinR2ServiceTick(restoreCtx, s)
+			close(done)
 			restoreCancel()
 			c.mu.Lock()
 			c.joinR2Status = status

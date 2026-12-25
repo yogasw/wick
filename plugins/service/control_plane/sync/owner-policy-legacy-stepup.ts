@@ -33,6 +33,14 @@ const key="owner-policy:legacy-challenge",mappingKey="owner-policy:legacy-mappin
 export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,fetchKeys=fetchAccessKeys}:{now?:()=>number,fetchKeys?:FetchKeys}={}){
   const mappingPasskey=(kind:unknown)=>kind==="logical-mapping"&&env.JOIN_PASSKEY_REQUIRED==="true";
   const pendingKey=(kind:unknown,deposit:boolean)=>kind==="physical"?"owner-policy:legacy-physical-challenge":deposit?"owner-policy:legacy-workspace-deposit-challenge":kmsPolicyKind(kind)?"owner-policy:legacy-kms-challenge":mappingPasskey(kind)?mappingKey:key;
+  // A replacement candidate can be reviewed only after the old policy window
+  // has passed and no signed result could have installed that chain.
+  function permitsPhysicalCandidate(tx:Store,node:string,pd:string){
+    const prior=tx.get<string>(physicalDeviceKey(node));
+    if(!prior||prior===pd)return true;
+    const row=tx.get<PhysicalSetup>(physicalKey(prior));
+    return !!row&&row.node===node&&row.digest===prior&&row.policyExpiresAt<=now()&&!row.prepared&&!row.installed;
+  }
   async function auth(kind:unknown,proposal:unknown,proof:unknown,readOnly=false){
     if(env.OWNER_POLICY_STEPUP_ENABLED!=="true"||env.OWNER_POLICY_PASSKEY_MODE!=="legacy-gate"||
        env.OWNER_PASSKEY_PIN!==undefined||!env.LEGACY_GATE_PASSKEY_POLICY||!env.WORKSPACE_ID)throw deny();
@@ -125,8 +133,8 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
     try{
       const a=await auth(kind,proposal,proof);
       if(kind==="physical"){
-        const p=canonicalPhysicalOwnerProposal(a.canonical,env.WORKSPACE_ID!,Math.floor(now()/1000)),pd=await physicalProposalDigest(p),prior=store.get<string>(physicalDeviceKey(p.policy.source.node_id));
-        if(prior&&prior!==pd)throw deny();
+        const p=canonicalPhysicalOwnerProposal(a.canonical,env.WORKSPACE_ID!,Math.floor(now()/1000)),pd=await physicalProposalDigest(p);
+        if(!permitsPhysicalCandidate(store,p.policy.source.node_id,pd))throw deny();
         const row=store.get<PhysicalSetup>(physicalKey(pd));
         if(row?.installed||row?.prepared||row&&row.expiresAt>now())throw deny();
       }
@@ -180,9 +188,10 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
         const p=canonicalPhysicalOwnerProposal(a.canonical,env.WORKSPACE_ID!,Math.floor(now()/1000)),pd=await physicalProposalDigest(p),node=p.policy.source.node_id;
         const nonce=token(),jwtDigest=await digest(a.proof.jwt);
         store.atomic(tx=>{
-          const current=tx.get<Pending>(challengeKey),prior=tx.get<PhysicalSetup>(physicalKey(pd)),device=tx.get<string>(physicalDeviceKey(node));
+          const current=tx.get<Pending>(challengeKey),prior=tx.get<PhysicalSetup>(physicalKey(pd)),candidate=tx.get<PhysicalCandidate>(physicalCandidateKey(node));
           if(!current||current.nonce!==r.nonce||current.intent!==r.intent||current.expiresAt<=now()||
-           device&&device!==pd||prior&&(prior.prepared||prior.installed||prior.expiresAt>now()))throw deny();
+           !candidate||candidate.digest!==pd||candidate.expiresAt<=now()||!permitsPhysicalCandidate(tx,node,pd)||
+           prior&&(prior.prepared||prior.installed||prior.expiresAt>now()))throw deny();
           tx.remove(challengeKey);tx.put(physicalDeviceKey(node),pd);
           tx.put(physicalKey(pd),{workspace:env.WORKSPACE_ID!,node,digest:pd,owner:a.actor,nonce,jwtDigest,expiresAt:Math.min(r.expiresAt,now()+30000),policyExpiresAt:p.policy.remote.expiresAt*1000,consumed:false,prepared:null,installed:false} satisfies PhysicalSetup);
         });
@@ -213,8 +222,8 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
   }
   async function physicalStatus(proposal:unknown,proof:unknown){
     const a=await auth("physical",proposal,proof,true),p=canonicalPhysicalOwnerProposal(a.canonical,env.WORKSPACE_ID!,Math.floor(now()/1000)),pd=await physicalProposalDigest(p);
-    const row=store.get<PhysicalSetup>(physicalKey(pd)),prior=store.get<string>(physicalDeviceKey(p.policy.source.node_id));
-    if(prior&&prior!==pd)return {status:"scope-conflict"};
+    const row=store.get<PhysicalSetup>(physicalKey(pd));
+    if(!permitsPhysicalCandidate(store,p.policy.source.node_id,pd))return {status:"scope-conflict"};
     if(!row)return {status:"awaiting-owner"};
     return {status:row.installed?"approved":row.prepared?"prepared":row.expiresAt>now()?"pending":"awaiting-owner"};
   }
@@ -255,9 +264,14 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
       const proposal=canonicalPhysicalOwnerProposal(raw,env.WORKSPACE_ID,Math.floor(now()/1000)),digest=await physicalProposalDigest(proposal);
       if(pd!==digest||proposal.policy.source.node_id!==node)return null;
       return store.atomic(tx=>{
-        const prior=tx.get<string>(physicalDeviceKey(node));if(prior&&prior!==digest)return null;
+        if(!permitsPhysicalCandidate(tx,node,digest))return null;
         const old=tx.get<PhysicalCandidate>(physicalCandidateKey(node));
-        if(old&&old.expiresAt>now()&&old.digest!==digest)return null;
+        if(old&&old.digest!==digest){
+          const oldRemote=old.proposal.policy.remote,remote=proposal.policy.remote;
+          if(oldRemote.expiresAt*1000>now()||remote.issuedAt<oldRemote.expiresAt)return null;
+          const sameScope={...proposal,policy:{...proposal.policy,remote:{...remote,issuedAt:oldRemote.issuedAt,expiresAt:oldRemote.expiresAt}}};
+          if(JSON.stringify(sameScope)!==JSON.stringify(old.proposal))return null;
+        }else if(!old&&tx.get(physicalDeviceKey(node)))return null;
         tx.put(physicalCandidateKey(node),{proposal,digest,expiresAt:Math.min(now()+15*60_000,proposal.policy.remote.expiresAt*1000)} satisfies PhysicalCandidate);
         const row=tx.get<PhysicalSetup>(physicalKey(digest));
         return {status:row?.installed?"approved":row?.prepared?"prepared":"awaiting-owner",proposalSHA256:digest};

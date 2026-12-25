@@ -148,14 +148,53 @@ export function deviceSyncLabel(node: OwnerNode) {
   return node.syncNow ? compactSyncLabels[node.syncNow.status] : 'Not reported';
 }
 
+// Fresh proof-bound observations explain node progress. They cannot establish
+// authorization, an independent receipt or actual data equality.
+function freshRuntime(node:Pick<OwnerNode,'nativeRuntime'|'revokedAt'>, now:number, online:boolean){
+  const r=node.nativeRuntime;
+  return online&&node.revokedAt===null&&r&&now-r.observedAt<=STALE_AFTER_MS&&r.observedAt<=now+60_000?r:null;
+}
+const physicalNodeLabels = {
+  off:'Runtime disabled', starting:'Runtime starting', 'waiting-approval':'Waiting for owner approval',
+  'setup-unavailable':'Node setup blocked', installing:'Installing policy', 'verifying-recovery':'Verifying recovery',
+  syncing:'Syncing changes', 'receipt-verified':'Node reports receipt verified', paused:'Sync paused', 'layout-review':'Baseline layout review required',
+} as const;
+const restoreNodeLabels = {
+  off:'R2 restore disabled on node', starting:'Restore starting', 'waiting-owner':'Waiting for restore approval',
+  'waiting-trust':'Waiting for protected recovery trust', 'waiting-envelope':'Waiting for recovery envelope',
+  'waiting-manifest':'Waiting for verified manifest', 'waiting-disk':'Insufficient private disk space',
+  'waiting-scratch':'Protected memory scratch required', downloading:'Downloading verified R2 chunks',
+  validating:'Validating SQLite snapshot', 'awaiting-ack':'Waiting for Gate acknowledgement',
+  'snapshot-validated':'Node reports snapshot validated', retry:'Restore retry pending',
+  'scope-mismatch':'Restore scope or receipt mismatch', 'source-preparing':'Preparing recipient recovery envelope',
+} as const;
+const logicalNodeLabels = {
+  off:'Logical runtime disabled', 'waiting-restore':'Waiting for verified restore', 'waiting-mapping':'Waiting for approved mapping',
+  starting:'Logical runtime starting', syncing:'Applying authorized changes', 'waiting-cohort':'Waiting for authorized cohort',
+  retry:'Logical sync retry pending', conflict:'Conflict requires review', 'waiting-match':'Waiting for signed match evidence',
+  attested:'Node reports current heads attested',
+} as const;
+export function deviceRestoreObservation(node:OwnerNode, now:number, online:boolean) {
+  const r = freshRuntime(node, now, online);
+  if (!r) return null;
+  if (node.logicalJoins?.length && node.logicalJoins.every(join => join.role === 'source') &&
+    ['downloading', 'validating', 'awaiting-ack', 'snapshot-validated'].includes(r.r2Restore)) return null;
+  return restoreNodeLabels[r.r2Restore];
+}
+export function deviceLogicalObservation(node:OwnerNode, now:number, online:boolean) {
+  const r=freshRuntime(node,now,online);return r?logicalNodeLabels[r.logicalSync]:null;
+}
+
 // Native physical-policy evidence is independent of legacy Sync Now.
 // An approved policy is not a signed incremental-backup receipt.
-export function devicePhysicalDeltaLabel(node: Pick<OwnerNode, 'revokedAt'>,
+export function devicePhysicalDeltaLabel(node: Pick<OwnerNode, 'revokedAt'|'nativeRuntime'>,
   enabled: boolean | undefined, evidence: {status:string|null;checkedAt:number}|undefined,
   now: number, online: boolean) {
   if (node.revokedAt !== null) return 'Revoked';
   if (enabled === false) return 'Not enabled';
   if (enabled !== true || !online) return 'Status unknown';
+  const runtime=freshRuntime(node,now,online);
+  if (runtime) return physicalNodeLabels[runtime.physicalDelta];
   if (!evidence) return 'Checking setup';
   if (now - evidence.checkedAt > STALE_AFTER_MS || evidence.checkedAt > now + 60_000) return 'Status stale';
   switch (evidence.status) {

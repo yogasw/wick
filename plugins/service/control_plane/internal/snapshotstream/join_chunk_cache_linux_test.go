@@ -75,6 +75,10 @@ func TestJoinCacheResumesAndHistoricalReceiptNeedsExactCurrentPermit(t *testing.
 	if created, e := cache.Step(ctx, 0, authorize, open); e != nil || created || opens != 1 {
 		t.Fatal("verified prefix not resumed", e)
 	}
+	countBefore, bytesBefore, missing, scanErr := cache.Scan(ctx)
+	if scanErr != nil || countBefore != 1 || bytesBefore <= 0 || len(missing) != len(m.ChunkSHA256s)-1 || missing[0] != 1 {
+		t.Fatal("verified prefix not distinguished from exact missing chunks", scanErr)
+	}
 	allowed = false
 	if _, e = cache.Step(ctx, 1, authorize, open); e == nil {
 		t.Fatal("revoked cache download continued")

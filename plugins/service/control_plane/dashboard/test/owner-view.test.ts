@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction, joinRecipientTarget, deviceConnectivity, deviceMatchLabel, deviceSyncLabel, devicePhysicalDeltaLabel, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals } from '../src/owner-view.ts';
+import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction, joinRecipientTarget, deviceConnectivity, deviceMatchLabel, deviceSyncLabel, devicePhysicalDeltaLabel, deviceRestoreObservation, deviceLogicalObservation, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals } from '../src/owner-view.ts';
 
 const now = 1_760_000_000_000;
 const node = (over) => ({ id: 'n', revokedAt: null, lastSeen: null, ...over });
@@ -145,4 +145,22 @@ test('compact Join distinguishes each restore prerequisite without inventing a d
   assert.equal(deviceMatchBlocker(n('envelope-ready')),'Waiting for R2 validation');
   const verified=n('snapshot-validated');
   assert.equal(deviceMatchBlocker({...verified,logicalJoins:[{...verified.logicalJoins[0],mapping:{source:'approved',recipient:'approved'}}]}),'Waiting for signed match evidence');
+});
+
+test('fresh node observations distinguish disabled runtime, scratch and sync without claiming Match',()=>{
+  const nativeRuntime={physicalDelta:'off',r2Restore:'waiting-scratch',logicalSync:'waiting-restore',observedAt:now};
+  const n=node({nativeRuntime,logicalJoins:[{state:'awaiting-artifact',match:'not-verified',r2Restore:'envelope-ready'}]});
+  const e={status:'approved',checkedAt:now};
+  assert.equal(devicePhysicalDeltaLabel(n,true,e,now,true),'Runtime disabled');
+  assert.equal(deviceRestoreObservation(n,now,true),'Protected memory scratch required');
+  assert.equal(deviceLogicalObservation(n,now,true),'Waiting for verified restore');
+  assert.equal(deviceMatchLabel(n),'Not verified');
+  assert.equal(deviceRestoreObservation(n,now+360000,true),null);
+  assert.equal(devicePhysicalDeltaLabel(n,true,e,now+360000,true),'Status stale');
+  const r=node({nativeRuntime:{...nativeRuntime,physicalDelta:'receipt-verified',logicalSync:'attested',r2Restore:'snapshot-validated'},logicalJoins:[{state:'awaiting-artifact',match:'not-verified'}]});
+  assert.equal(devicePhysicalDeltaLabel(r,true,e,now,true),'Node reports receipt verified');
+  const source = {...r, logicalJoins: [{...r.logicalJoins[0], role: 'source'}]};
+  assert.equal(deviceRestoreObservation(source,now,true),null);
+  assert.equal(deviceRestoreObservation(r,now,true),'Node reports snapshot validated');
+  assert.equal(deviceMatchLabel(r),'Not verified');
 });

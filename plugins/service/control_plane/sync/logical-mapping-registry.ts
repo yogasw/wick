@@ -203,7 +203,11 @@ export function createLogicalMappingRegistry(d:MappingRegistryDeps){
    if(!a||!b||freshAfter!==undefined&&(a.at<freshAfter||b.at<freshAfter))return unavailable;
    const result=await compareVerifiedReplicaHeads({scope,now,verify:e=>verifyMatch(scope,e),current:()=>d.currentMatchHeads!(scope)},a,b);
    if(!eq(scope,await matchScope(pair)))return unavailable;
-   return result;
+   return d.store.atomic(tx=>{
+    const source=tx.get<MatchEvidence>(matchKey(scope.source)),recipient=tx.get<MatchEvidence>(matchKey(scope.recipient));
+    if(!source||!recipient||!active(tx,scope.source)||!active(tx,scope.recipient)||!eq(a,source)||!eq(b,recipient))return unavailable;
+    return result;
+   });
   }catch{return unavailable;}
  }
  async function expectation(v:DeliveryView,raw?:MappingAttestation){

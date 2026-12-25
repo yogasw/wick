@@ -266,6 +266,30 @@ func displayVersion(version string) bool {
 // Heartbeat reserves a new sequence before each attempt. Use an explicit retry
 // with a new sequence after a retryable transport error.
 func (s *Session) Heartbeat(ctx context.Context, version string) (Node, error) {
+	return s.heartbeat(ctx, version, nil)
+}
+
+// NativeRuntimeObservation contains bounded advisory states, never credentials,
+// paths, payloads, or authority evidence.
+type NativeRuntimeObservation struct {
+	PhysicalDelta string `json:"physicalDelta"`
+	R2Restore     string `json:"r2Restore"`
+	LogicalSync   string `json:"logicalSync"`
+}
+
+// HeartbeatWithRuntime uses the existing device-proof and durable sequence.
+// Older Gates reject the added field with 400; retry a plain heartbeat using
+// a fresh sequence, so a staged rollout does not disconnect an enrolled node.
+func (s *Session) HeartbeatWithRuntime(ctx context.Context, version string, runtime NativeRuntimeObservation) (Node, error) {
+	node, err := s.heartbeat(ctx, version, &runtime)
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) && httpErr.Status == http.StatusBadRequest && ctx.Err() == nil {
+		return s.Heartbeat(ctx, version)
+	}
+	return node, err
+}
+
+func (s *Session) heartbeat(ctx context.Context, version string, runtime *NativeRuntimeObservation) (Node, error) {
 	if s == nil || s.client == nil || !displayVersion(version) {
 		return Node{}, errors.New("invalid management heartbeat")
 	}
@@ -273,8 +297,9 @@ func (s *Session) Heartbeat(ctx context.Context, version string) (Node, error) {
 		Node Node `json:"node"`
 	}
 	request := struct {
-		Version string `json:"version"`
-	}{Version: version}
+		Version string                    `json:"version"`
+		Runtime *NativeRuntimeObservation `json:"nativeRuntime,omitempty"`
+	}{Version: version, Runtime: runtime}
 	if err := s.nodePost(ctx, "heartbeat", request, &reply); err != nil {
 		return Node{}, err
 	}

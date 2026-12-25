@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -105,23 +106,31 @@ func preparePhysicalPolicyCandidate(ctx context.Context, o nodeOptions, dir *os.
 		budget = source.Capture.MaxPlainBytes
 	}
 	candidate := physicalOwnerProposal{Trust: tr, TrustSignature: t.Signature, SourceSignature: p.Signature, Policy: physicalLocalDraft{Format: physicalLocalFormat, Remote: remote, Source: source, ReceiptPublicPath: tr.ReceiptPublicPath, LocalWrappedSHA256: provisioningHash(key.LocalWrapped), JournalDir: filepath.Join(o.state, "physical-chain"), MaxChangedBytes: budget, RequestIntervalMillis: tr.RequestIntervalMillis}}
+	renew := false
 	if old, e := nodeRead(filepath.Join(o.state, physicalCandidateFile), productionBundleLimit); e == nil {
 		defer clear(old)
 		var existing physicalOwnerProposal
-		if !decodeCanonicalBaseline(old, &existing) || existing.Policy.Remote.ExpiresAt <= now {
+		if !decodeCanonicalBaseline(old, &existing) {
 			return errPhysicalProvision
 		}
-		candidate.Policy.Remote.IssuedAt = existing.Policy.Remote.IssuedAt
-		candidate.Policy.Remote.ExpiresAt = existing.Policy.Remote.ExpiresAt
-		expected, e := json.Marshal(candidate)
+		sameScope := candidate
+		sameScope.Policy.Remote.IssuedAt = existing.Policy.Remote.IssuedAt
+		sameScope.Policy.Remote.ExpiresAt = existing.Policy.Remote.ExpiresAt
+		expected, e := json.Marshal(sameScope)
 		if e != nil || !bytes.Equal(old, expected) {
 			return errPhysicalProvision
 		}
-		status, e := session.ProposePhysicalSetup(ctx, old)
-		if e != nil {
-			return e
+		if existing.Policy.Remote.ExpiresAt > now {
+			status, e := session.ProposePhysicalSetup(ctx, old)
+			if e != nil {
+				return e
+			}
+			return json.NewEncoder(out).Encode(status)
 		}
-		return json.NewEncoder(out).Encode(status)
+		if _, e = os.Lstat(filepath.Join(o.state, physicalLocalFile)); !os.IsNotExist(e) {
+			return errPhysicalProvision
+		}
+		renew = true
 	} else if !os.IsNotExist(e) {
 		return errPhysicalProvision
 	}
@@ -129,7 +138,12 @@ func preparePhysicalPolicyCandidate(ctx context.Context, o nodeOptions, dir *os.
 	if err != nil {
 		return errPhysicalProvision
 	}
-	if err = nodePublish(dir, physicalCandidateFile, public); err != nil {
+	if renew {
+		err = replaceExpiredPhysicalCandidate(dir, public)
+	} else {
+		err = nodePublish(dir, physicalCandidateFile, public)
+	}
+	if err != nil {
 		return err
 	}
 	status, err := session.ProposePhysicalSetup(ctx, public)
@@ -138,6 +152,25 @@ func preparePhysicalPolicyCandidate(ctx context.Context, o nodeOptions, dir *os.
 	}
 	return json.NewEncoder(out).Encode(status)
 }
+// The caller holds the device lock and has verified exact scope and expiry.
+func replaceExpiredPhysicalCandidate(dir *os.File, raw []byte) error {
+	f, err := os.CreateTemp(dir.Name(), ".physical-candidate-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := f.Write(raw)
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), filepath.Join(dir.Name(), physicalCandidateFile)); err != nil {
+		return err
+	}
+	return dir.Sync()
+}
+
 func fetchPhysicalPolicy(ctx context.Context, o nodeOptions, dir *os.File, meta nodePinned, nodeID string, session *nodeclient.Session, out io.Writer) error {
 	raw, err := nodeRead(filepath.Join(o.state, physicalCandidateFile), productionBundleLimit)
 	if err != nil {
@@ -165,25 +198,23 @@ func fetchPhysicalPolicy(ctx context.Context, o nodeOptions, dir *os.File, meta 
 	if actual != expected {
 		return errPhysicalProvision
 	}
-	if prior, e := nodeRead(filepath.Join(o.state, physicalLocalFile), productionBundleLimit); e == nil {
-		defer clear(prior)
-		if !bytes.Equal(prior, packageRaw) {
-			return errPhysicalProvision
-		}
-	} else if os.IsNotExist(e) {
-		if err = nodePublish(dir, physicalLocalFile, packageRaw); err != nil {
-			return err
-		}
-	} else {
+	prior, priorErr := nodeRead(filepath.Join(o.state, physicalLocalFile), productionBundleLimit)
+	defer clear(prior)
+	if (priorErr == nil && !bytes.Equal(prior, packageRaw)) || (priorErr != nil && !os.IsNotExist(priorErr)) {
 		return errPhysicalProvision
 	}
-	// The exact signed proposal grants the approved delta envelope only.
-	// Publishing that already-prepared ciphertext is idempotent and cannot
-	// start baseline/delta data upload or silently create another key.
+
+	// The exact signed proposal grants the already-prepared delta envelope.
+	// Keep setup retryable until its encrypted upload is acknowledged.
 	publishOptions := o
 	publishOptions.approvedEnvelopeSHA = cfg.policy.Remote.DeltaEnvelopeSHA256
 	if err = publishPhysicalKey(ctx, publishOptions, meta.Workspace, nodeID, session, io.Discard); err != nil {
 		return err
+	}
+	if os.IsNotExist(priorErr) {
+		if err = nodePublish(dir, physicalLocalFile, packageRaw); err != nil {
+			return err
+		}
 	}
 	_, err = fmt.Fprintln(out, "Exact owner-approved physical provisioning and encrypted delta key acknowledged; recovery verification still required.")
 	return err

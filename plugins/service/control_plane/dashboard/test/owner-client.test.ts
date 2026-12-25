@@ -284,3 +284,14 @@ test('workspace recovery readback is exact and never accepts foreign device or e
     {proposal,status:'ready',plaintext:'not allowed'}
   ])await assert.rejects(read(bad),{code:'invalid_response'});
 });
+
+
+test('runtime observation is only retained for an exact bounded schema and active node',async()=>{
+  const raw={physicalDelta:'off',r2Restore:'waiting-scratch',logicalSync:'waiting-restore',observedAt:node.createdAt};
+  const read=async n=>(await loadOwnerOverview({request:async path=>path==='/v1/nodes'?Response.json({nodes:[n]}):Response.json({events:[]})})).nodes[0];
+  assert.deepEqual((await read({...node,nativeRuntime:raw})).nativeRuntime,raw);
+  assert.equal((await read({...node,nativeRuntime:{...raw,extra:'ignored?'}})).nativeRuntime,undefined);
+  assert.equal((await read({...node,nativeRuntime:{...raw,r2Restore:'arbitrary error text'}})).nativeRuntime,undefined);
+  assert.equal((await read({...node,nativeRuntime:{...raw,observedAt:-1}})).nativeRuntime,undefined);
+  assert.equal((await read({...node,nativeRuntime:raw,revokedAt:node.createdAt})).nativeRuntime,undefined);
+});

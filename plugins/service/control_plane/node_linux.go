@@ -138,6 +138,10 @@ func runNodeWithNativeBindings(ctx context.Context, args []string, out io.Writer
 	return runNodeWithNativeBindingsMode(ctx, args, out, readTicket, roots, bindings, baseline, false)
 }
 func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings, allowProduction bool) error {
+	return runNodeObserved(ctx, args, out, readTicket, roots, bindings, baseline, allowProduction, nil)
+}
+
+func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings, allowProduction bool, observation *nodeclient.NativeRuntimeObservation) error {
 	if len(args) == 0 {
 		return errors.New("usage: control_plane node kms-register|kms-unlock|prepare|fingerprint|enroll|heartbeat|sync-status|sync-supervisor|prepare-physical-key|publish-physical-key|import-physical-policy|prepare-physical-policy|fetch-physical-policy|physical-sync-setup|physical-restore-check|fetch-baseline-setup|prepare-local-baseline-custody|attest-local-baseline-custody|provision-local-baseline-source|prepare-baseline-envelope|publish-baseline-envelope|import-baseline|backup-baseline|restore-baseline [options]")
 	}
@@ -349,7 +353,13 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 		return runBaselineNode(ctx, op, o, meta.Workspace, enrolled.NodeID, session, dir, out, baseline)
 	}
 	for {
-		node, err := session.Heartbeat(ctx, o.version)
+		var node nodeclient.Node
+		var err error
+		if observation != nil {
+			node, err = session.HeartbeatWithRuntime(ctx, o.version, *observation)
+		} else {
+			node, err = session.Heartbeat(ctx, o.version)
+		}
 		if ctx.Err() != nil {
 			return nil
 		}

@@ -144,11 +144,17 @@ not plaintext or an advanced checkpoint. Restore with deltas needs enough
 protected tmpfs for two maximum-size images at the same time and persistent
 space for the bounded encrypted cache and staging stream. The recovery
 check refuses insufficient space or more than 4096 generations, and publication pauses at the same chain limit.
-The signed initial physical policy expires after at most 30 days; this
-initial scope does not automatically renew or re-root a chain. Source
-schema changes require separately reviewed authorization rather than
-silently loosening the validated source schema. This
-is same-device recovery only; a separate reviewed workspace delta-key
+The signer verifies the original baseline trust and source signatures against
+the original source issue time. Expiry of that historical trust does not
+block approval of a current physical candidate. The physical policy has its
+own window of at most 30 days. If a candidate expires before a signed
+physical result is retained, the enrolled device can resubmit the exact same
+scope with a new window. Gate requires a new owner passkey approval and checks
+current device authorization and baseline evidence again. A retained signed
+result or installed policy keeps its original expiry and chain identity.
+
+Source schema changes require separately reviewed authorization for the new
+schema. This rollout supports same-device recovery; a separate reviewed workspace delta-key
 rewrap/recovery envelope will be required for disaster recovery when the
 original device private recovery key is unavailable.
 

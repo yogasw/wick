@@ -158,20 +158,29 @@ func (c *JoinChunkCache) Open(ctx context.Context, e ImmutableChunkRequest) (io.
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 func (c *JoinChunkCache) Progress(ctx context.Context) (count int, verifiedBytes int64, err error) {
+	count, verifiedBytes, _, err = c.Scan(ctx)
+	return
+}
+
+// Scan hashes every retained chunk once and returns exact missing indices.
+// Callers still use Step for each missing chunk and Open for final restore,
+// both of which revalidate content and authorization.
+func (c *JoinChunkCache) Scan(ctx context.Context) (count int, verifiedBytes int64, missing []int, err error) {
 	if c == nil {
-		return 0, 0, errors.New("Join cache unavailable")
+		return 0, 0, nil, errors.New("Join cache unavailable")
 	}
 	for i := range c.manifest.ChunkSHA256s {
 		e, err := c.request(i)
 		if err != nil {
-			return count, verifiedBytes, err
+			return count, verifiedBytes, missing, err
 		}
 		_, err = c.read(ctx, e)
 		if errors.Is(err, os.ErrNotExist) {
+			missing = append(missing, i)
 			continue
 		}
 		if err != nil {
-			return count, verifiedBytes, err
+			return count, verifiedBytes, missing, err
 		}
 		count++
 		verifiedBytes += e.Bytes

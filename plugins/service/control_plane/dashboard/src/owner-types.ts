@@ -64,6 +64,7 @@ export interface OwnerNode {
         status: SyncStatus;
     };
     heartbeatStatus?: 'revoked' | 'never' | 'stale' | 'current';
+    nativeRuntime?: import('../../sync/native-runtime-observation.ts').NativeRuntimeState;
     logicalJoins?: LogicalJoin[];
 }
 export interface OwnerEvent {

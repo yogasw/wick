@@ -338,12 +338,17 @@ test("initial workspace envelope uses only the exact fresh passkey witness on a 
   assert.equal(await f.adapter.begin("envelope",deposit,expired),null);
 });
 
-test('physical owner proposal is device-bound, once-approved and resumed from durable result',async()=>{
+async function physicalFixture(f){
  const {canonicalPhysicalOwnerProposal,physicalProposalDigest}=await import('./physical-owner-contract.ts');
- const f=fixture(),{setup,node,sec}=setupFixture(f),proof=f.proof(),{trust,policy:source}=setup;
+ const {setup,node,sec}=setupFixture(f),{trust,policy:source}=setup;
  const signature=Buffer.from([0x30,6,2,1,1,2,1,1]).toString('base64');
  const remote={chain:{workspace,sender:node,receiver:node,dataset:'sqlite-db',keyId:'delta',keyEpoch:1,graphId:source.graph_id,rootReceiptSHA256:'c'.repeat(64),policyEpoch:1},baselineManifestSHA256:'d'.repeat(64),baselineKeyId:'key',baselineKeyEpoch:1,baselinePolicyEpoch:1,recoveryFingerprint:source.recovery_fingerprint,baselineEnvelopeSHA256:source.envelope_sha256,deltaEnvelopeSHA256:'e'.repeat(64),maxCipherBytes:1<<20,issuedAt:sec,expiresAt:sec+3600};
  const p=canonicalPhysicalOwnerProposal({trust,trust_signature:signature,source_signature:signature,policy:{format:'wick-control-plane-physical-provisioning-v1',remote,source,receipt_public_path:trust.receipt_public_path,local_wrapped_sha256:'f'.repeat(64),journal_dir:'/state/physical-chain',max_changed_bytes:4096,request_interval_millis:4000}},workspace,sec);
+ return {p,node,sec,physicalProposalDigest};
+}
+
+test('physical owner proposal is device-bound, once-approved and resumed from durable result',async()=>{
+ const f=fixture(),{p,node,physicalProposalDigest}=await physicalFixture(f),proof=f.proof();
  const pd=await physicalProposalDigest(p);
  const result={workspace,actor_node:node,proposalSHA256:pd,provisioning:'fixture signed package'};
  f.env.PHYSICAL_DELTA_OWNER_ENABLED='true';
@@ -367,7 +372,54 @@ test('physical owner proposal is device-bound, once-approved and resumed from du
  assert.equal((await f.adapter.physicalCandidate(node,proof))?.status,'approved');
  f.advance(16*60_000);
  assert.equal((await f.adapter.physicalCandidate(node,f.proof()))?.status,'approved');
+ f.advance(45*60_000);
+ const now=Math.floor(f.options.now()/1000),replacement=structuredClone(p);
+ replacement.policy.remote.issuedAt=now;
+ replacement.policy.remote.expiresAt=now+3600;
+ assert.equal(await f.adapter.proposePhysical(workspace,node,await physicalProposalDigest(replacement),replacement),null);
  assert.equal(f.counter(),8);
+});
+
+test('expired unfinished physical proposal renews only the same scope with fresh owner approval',async()=>{
+ const f=fixture(),{p,node,physicalProposalDigest}=await physicalFixture(f),proof=f.proof();
+ const pd=await physicalProposalDigest(p);
+ let approvals=0,oldNonce='';
+ f.env.PHYSICAL_DELTA_OWNER_ENABLED='true';
+ f.env.BASELINE_POLICY_SIGNER={async signPhysical(q:any,pr:any,nonce:string){
+  approvals++;
+  if(approvals===1)oldNonce=nonce;
+  const current=await physicalProposalDigest(q);
+  assert.equal(f.adapter.consumePhysicalApproval(nonce,current,await digest(pr.jwt)),true);
+  return null;
+ },async resumePhysical(){return null;}};
+ assert.ok(await f.adapter.proposePhysical(workspace,node,pd,p));
+ const original=await f.adapter.begin('physical',p,proof);
+ assert.ok(original);
+ await f.adapter.finish('physical',p,proof,f.assertion(original!.challenge,8));
+ assert.equal(approvals,1);
+
+ f.advance(3600_000);
+ const renewed=structuredClone(p),now=Math.floor(f.options.now()/1000),fresh=f.proof();
+ renewed.policy.remote.issuedAt=now;
+ renewed.policy.remote.expiresAt=now+3600;
+ const next=await physicalProposalDigest(renewed);
+ const changed=structuredClone(renewed);
+ changed.policy.remote.baselineManifestSHA256='9'.repeat(64);
+ assert.equal(await f.adapter.proposePhysical(workspace,node,await physicalProposalDigest(changed),changed),null);
+ assert.equal(await f.adapter.proposePhysical(workspace,'other',next,renewed),null);
+ assert.deepEqual(await f.adapter.proposePhysical(workspace,node,next,renewed),{status:'awaiting-owner',proposalSHA256:next});
+ assert.equal((await f.adapter.physicalCandidate(node,fresh))?.status,'awaiting-owner');
+ assert.equal(await f.adapter.begin('physical',renewed,proof),null);
+ assert.equal(f.adapter.consumePhysicalApproval(oldNonce,next,await digest(fresh.jwt)),false);
+ assert.equal(f.adapter.readSignedPhysical(workspace,node,next),null);
+ assert.equal(approvals,1);
+
+ const options=await f.adapter.begin('physical',renewed,fresh);
+ assert.ok(options);
+ await f.adapter.finish('physical',renewed,fresh,f.assertion(options!.challenge,9));
+ assert.equal(await f.adapter.finish('physical',renewed,fresh,f.assertion(original!.challenge,10)),null);
+ assert.equal(approvals,2);
+ assert.equal(f.counter(),9);
 });
 
 test('exact per-device owner GET route reaches all three handlers without broad query access',async()=>{

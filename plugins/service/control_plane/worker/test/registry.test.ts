@@ -819,3 +819,32 @@ test('owner lists exact approved backup recovery identities, not key material or
  evidence.manifestDigest='0'.repeat(64);
  for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)assert.equal(node.logicalJoins[0].r2Restore,'restore-evidence-unavailable');
 });
+
+
+test('proof-bound native runtime observations do not enable legacy Sync Now or assert a match', async () => {
+  const f=await testFixture({NODE_REQUEST_AUTH:'proof-v1',GATE_MACHINE_INGRESS_ENABLED:'true',GATE_MACHINE_ORIGIN:addr,GATE_DELTA_SYNC_REQUESTS:'false'});
+  f.options.machineHeartbeat=true;
+  const {ticket}=await f.createPair();
+  const {node,token:bearer}=await (await f.enroll(ticket)).json();
+  const path='/v1/nodes/'+node.id+'/heartbeat';
+  const observation={physicalDelta:'off',r2Restore:'waiting-scratch',logicalSync:'waiting-restore'};
+  const send=async(seq,body,sign=true)=>{
+    const data=await deviceProofInput(f.env.WORKSPACE_ID,node.id,'POST',path,String(seq),await digest(bearer),new TextEncoder().encode(JSON.stringify(body)));
+    const proof=encode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},f.deviceKeys.privateKey,data)));
+    return f.call(path,body,{authorization:'Bearer '+bearer,'x-wick-sequence':String(seq),...(sign?{'x-wick-device-proof':proof}:{})});
+  }
+  assert.equal((await send(1,{version:'fixture',nativeRuntime:observation},false)).status,401);
+  assert.equal((await send(2,{version:'fixture',nativeRuntime:{...observation,extra:'not permitted'}})).status,400);
+  assert.equal((await send(3,{version:'fixture',nativeRuntime:observation})).status,200);
+  const read=async()=> (await (await f.owner('/v1/nodes')).json()).nodes[0];
+  assert.deepEqual((await read()).nativeRuntime,{...observation,observedAt:f.options.now()});
+  assert.equal((await read()).syncNow.status,'unavailable');
+  assert.equal((await read()).logicalJoins,undefined);
+  const observedAt=(await read()).nativeRuntime.observedAt;
+  f.advance(360000);
+  assert.equal((await send(4,{version:'fixture'})).status,200);
+  assert.equal((await read()).nativeRuntime.observedAt,observedAt);
+  // A non-machine endpoint may not publish even well-formed observations.
+  f.options.machineHeartbeat=false;
+  assert.equal((await send(5,{version:'fixture',nativeRuntime:observation})).status,400);
+});

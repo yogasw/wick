@@ -140,9 +140,16 @@ export function createJoinR2RestorePolicy(d:Deps){
  // or a storage lease. A settled pairing token may have expired.
  async function poll(actor:string,credential:unknown,ticketHash?:string):Promise<SignedJoinRestorePermit|null>{
   if(!text(actor,id)||(ticketHash!==undefined&&!text(ticketHash,token))||await d.live(d.workspace,actor)!==true||await d.authenticatePoll(d.workspace,actor,credential,ticketHash)!==true)throw deny();
-  const rows=d.store.list<Row>(prefix,201);
-  if(rows.length>200)throw deny();
-  const ours=rows.map(([,row])=>row).filter(row=>(row.intent.sourceNode===actor||row.intent.recipientNode===actor)&&(ticketHash===undefined||row.intent.ticketHash===ticketHash));
+  let rows:Row[];
+  if(ticketHash===undefined){
+   const listed=d.store.list<Row>(prefix,201);
+   if(listed.length>200)throw deny();
+   rows=listed.map(([,row])=>row);
+  }else{
+   const row=d.store.get<Row>(key(ticketHash));
+   rows=row?.intent.ticketHash===ticketHash?[row]:[];
+  }
+  const ours=rows.filter(row=>row.intent.sourceNode===actor||row.intent.recipientNode===actor);
   const active:Row[]=[];
   for(const row of ours){
    if(await d.verifiedPossession(row.decision,row.recipient)!==true)continue;

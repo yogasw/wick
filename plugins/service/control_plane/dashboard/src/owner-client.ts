@@ -3,6 +3,7 @@ import type {WorkspaceRecoveryDepositProposal,WorkspaceRecoveryDepositStatus} fr
 import {canonicalRegistrationView} from '../../kms/approvals.ts';
 import type {RegistrationView} from '../../kms/approvals.ts';
 import { parseBackupProgress } from '../../sync/backup-progress.ts';
+import {parseNativeRuntimeState} from '../../sync/native-runtime-observation.ts';
 import type {
   OwnerNode,
   OwnerEvent,
@@ -62,6 +63,7 @@ function nodeRecord(raw: any): OwnerNode {
   const status = raw.syncNow?.status;
   const syncNow = revokedAt === null && syncStatuses.has(status) ? { status } : null;
   const heartbeatStatus=['revoked','never','stale','current'].includes(raw.heartbeatStatus)?raw.heartbeatStatus:null;
+  const nativeRuntime=revokedAt===null?parseNativeRuntimeState(raw.nativeRuntime):null;
   const logicalJoins=Array.isArray(raw.logicalJoins)?raw.logicalJoins.slice(0,200).flatMap((j:any)=>{
     if(!j||!isIdentifier(j.peerId)||!['source','recipient'].includes(j.role)||!['awaiting-recovery-key','awaiting-authority','awaiting-recovery-proof','awaiting-artifact','expired','resume-required','status-unavailable'].includes(j.state)||!nullableTime(j.sourceTrustExpiresAt)||typeof j.resumeAvailable!=='boolean'||!['not-verified','matching','different','match'].includes(j.match))return [];
     const m=j.mapping,stages=['waiting-catalog','awaiting-owner','approved'];
@@ -80,7 +82,7 @@ function nodeRecord(raw: any): OwnerNode {
     return [{peerId:j.peerId,role:j.role,state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.role==='recipient'&&j.resumeAvailable,mapping,match:dataMatch?.state??'not-verified',...(dataMatch?{dataMatch}:{}),...(recheck?{matchRecheck:recheck}:{}),...(recoveryIdentity?{recoveryIdentity}:{}),...(j.r2Restore==='snapshot-validated'&&j.r2Preview&&[j.r2Preview.connectorCount,j.r2Preview.customDefinitionCount].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100000)&&Number.isSafeInteger(j.r2Preview.verifiedAt)?{r2Preview:{connectorCount:j.r2Preview.connectorCount,customDefinitionCount:j.r2Preview.customDefinitionCount,verifiedAt:j.r2Preview.verifiedAt}}:{}),...(['not-started','awaiting-envelope','envelope-ready','expired-or-revoked','snapshot-validated','resume-required','workspace-recovery-pending','restore-evidence-unavailable'].includes(j.r2Restore)?{r2Restore:j.r2Restore}:{})}]
   }):[];
   return { id, label, platform, fingerprint: fp, createdAt, lastSeen, revokedAt, version,
-    ...(syncNow ? { syncNow } : {}),...(heartbeatStatus?{heartbeatStatus}:{}),...(logicalJoins.length?{logicalJoins}:{}) };
+    ...(syncNow ? { syncNow } : {}),...(heartbeatStatus?{heartbeatStatus}:{}),...(nativeRuntime?{nativeRuntime}:{}),...(logicalJoins.length?{logicalJoins}:{}) };
 }
 
 function eventRecord(raw: any): OwnerEvent {

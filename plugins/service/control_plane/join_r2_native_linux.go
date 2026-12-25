@@ -355,7 +355,7 @@ func (c *pairingController) r2JoinRecipientTick(ctx context.Context, s pairingSt
 	if e != nil {
 		return "R2 cache unavailable", e
 	}
-	count, verified, e := cache.Progress(ctx)
+	count, verified, missing, e := cache.Scan(ctx)
 	if e != nil {
 		return "R2 cache integrity failed", e
 	}
@@ -378,26 +378,33 @@ func (c *pairingController) r2JoinRecipientTick(ctx context.Context, s pairingSt
 		}
 		return io.NopCloser(bytes.NewReader(data)), nil
 	}
-	downloaded := 0
-	for k := range m.ChunkSHA256s {
-		if downloaded >= 8 {
-			break
-		}
-		created, e := cache.Step(ctx, k, authorize, open)
-		if e != nil {
-			return "R2 download awaiting retry", e
-		}
-		if created {
-			downloaded++
-		}
+	progress := func() string {
+		return fmt.Sprintf("R2 download · %d/%d verified chunks · %d/%d bytes", count, len(m.ChunkSHA256s), verified, m.CipherBytes)
 	}
-	count, verified, e = cache.Progress(ctx)
-	if e != nil {
-		return "R2 cache integrity failed", e
+	if len(missing) > 0 {
+		// Give downloads their own budget. The bounded restore context still
+		// governs every request and the final reconstruction.
+		downloadCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+		const maxChunksPerTick = 24
+		for _, k := range missing[:min(len(missing), maxChunksPerTick)] {
+			if _, err := cache.Step(downloadCtx, k, authorize, open); err != nil {
+				if errors.Is(downloadCtx.Err(), context.DeadlineExceeded) {
+					return progress(), err
+				}
+				return "R2 download awaiting retry", err
+			}
+			// A successful step has verified the exact bytes, whether the
+			// chunk was already retained or was just published atomically.
+			count++
+			verified += min(int64(snapshotstream.ChunkBytes), m.CipherBytes-int64(k)*snapshotstream.ChunkBytes)
+		}
+		cancel()
 	}
 	if count != len(m.ChunkSHA256s) {
-		return fmt.Sprintf("R2 download · %d/%d verified chunks · %d/%d bytes", count, len(m.ChunkSHA256s), verified, m.CipherBytes), nil
+		return progress(), nil
 	}
+	// Final reconstruction checks the retained chunks again through cache.Open.
 	plain, cleanup, e := r2JoinScratch(c.cfg(cfgJoinR2Scratch), m.PlainBytes)
 	if e != nil {
 		return "R2 downloaded · waiting for protected memory scratch", e

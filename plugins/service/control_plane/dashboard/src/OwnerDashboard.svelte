@@ -16,7 +16,7 @@
   import { routeFromHash } from './owner-navigation.ts';
   import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.ts';
   import { storageSources, storageSetupBrief } from './storage-setup.ts';
-  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent, joinNextAction, joinRecipientTarget, deviceConnectivity, connectivityLabels, platformLabels, deviceSyncLabel, devicePhysicalDeltaLabel, deviceMatchLabel, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals } from './owner-view.ts';
+  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent, joinNextAction, joinRecipientTarget, deviceConnectivity, connectivityLabels, platformLabels, deviceSyncLabel, devicePhysicalDeltaLabel, deviceRestoreObservation, deviceLogicalObservation, deviceMatchLabel, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals } from './owner-view.ts';
 
   let pairingSetup = $state<PairingSetup|null>(null);
   let infrastructure = $state<OwnerInfrastructure|null>(null);
@@ -953,8 +953,8 @@
                 {:else}
                   <div><dt>Sync now</dt><dd>{deviceSyncLabel(node)}</dd></div>
                 {/if}
-                <div><dt>Data match</dt><dd>{deviceMatchLabel(node)}{#if deviceMatchLabel(node)==='Not verified' && deviceMatchBlocker(node)}<small>{deviceMatchBlocker(node)}</small>{/if}</dd></div>
-                {#if node.logicalJoins?.length}<div><dt>Join</dt><dd>{deviceJoinLabel(node)}</dd></div>{/if}
+                <div><dt>Data match</dt><dd>{deviceMatchLabel(node)}{#if deviceMatchLabel(node)==='Not verified'}<small>{deviceLogicalObservation(node,now,online) ?? deviceMatchBlocker(node) ?? 'Waiting for verified evidence'}</small>{/if}</dd></div>
+                {#if node.logicalJoins?.length}<div><dt>Join</dt><dd>{deviceJoinLabel(node)}{#if deviceRestoreObservation(node,now,online)}<small>{deviceRestoreObservation(node,now,online)}</small>{/if}</dd></div>{/if}
                 <div><dt>RKMS</dt><dd>{health === 'revoked' ? 'Revoked' : infrastructure?.kmsRegistration ? kmsLabel : 'Unavailable'}</dd></div>
               </dl>
               <div id={'info:' + node.id} class="device-raw" hidden={expandedInfo !== node.id}>
