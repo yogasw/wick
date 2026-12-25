@@ -50,6 +50,9 @@ type Module struct {
 	// Admin > Advanced. Declare an Admin route for this path.
 	AdminPage string
 	Configs   []entity.Config
+	// LocalSetup opts in to fixed local operator setup commands and selects
+	// the module's non-secret config keys the host can pass them.
+	LocalSetup *[]string
 	// RemoteConfigs are per-agent fields of a RemoteSource (e.g.
 	// entity.StructToConfigs(RemoteConfig{})): filled per remote agent in
 	// the wizard and handed to Send as RemoteTurn.Config. The plugin decides

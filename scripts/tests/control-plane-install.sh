@@ -8,9 +8,10 @@ trap 'rm -rf -- "$tmp"' EXIT
 export HOME="$tmp/home" TRACE="$tmp/trace" PLUGIN_STATE="$tmp/plugin-state" SRC="$tmp/source"
 export PATH="$tmp/bin:$PATH" VERSION=v1.0.0
 unset TERMUX_VERSION PREFIX TOKEN APP REPO WICK_PLUGIN_CATALOG WICK_DEPLOY_BEFORE_HOOKS_DONE WICK_DEPLOY_PREFLIGHT_CLEANED
-mkdir -p "$HOME/.local/bin" "$HOME/.wick-agent" "$tmp/bin" "$SRC/plugins/service/control_plane"
+mkdir -p "$HOME/.local/bin" "$HOME/.wick-agent" "$tmp/bin" "$SRC/plugins/service/control_plane" "$SRC/plugins/service/fixture_service"
 printf 'module github.com/yogasw/wick\n\ngo 1.26\n' > "$SRC/go.mod"
 printf '0.1.0\n' > "$SRC/plugins/service/control_plane/VERSION"
+printf '0.1.0\n' > "$SRC/plugins/service/fixture_service/VERSION"
 git -C "$SRC" init -q
 git -C "$SRC" add .
 git -C "$SRC" -c user.name=Fixture -c user.email=fixture@example.test commit -qm fixture
@@ -40,19 +41,19 @@ case "$*" in
   --version|version) echo 'wick-agent version 1.0.0 (wick test)' ;;
   start) echo start >> "$TRACE" ;;
   'plugin --help') [[ ${OLD_CORE:-0} == 0 ]] && echo 'control-plane-status'; true ;;
-  'plugin list') [[ ! -e "$PLUGIN_STATE" ]] || echo 'control_plane service 0.1.0 arch:yes signed:valid enabled' ;;
-  'plugin install control_plane')
+  'plugin list') [[ ! -e "$PLUGIN_STATE" ]] || printf '%s service 0.1.0 arch:yes signed:valid enabled\n' "$(cat "$PLUGIN_STATE")" ;;
+  'plugin install --expect-service control_plane control_plane'|'plugin install --expect-service fixture_service fixture_service')
     test ! -e control_plane
     test -z "${WICK_PLUGIN_CATALOG:-}"
     ! read -r token
     echo install-marketplace >> "$TRACE"
     [[ ${INSTALL_FAILURE:-0} == 0 ]] || exit 71
-    touch "$PLUGIN_STATE"
+    printf "%s" "$4" > "$PLUGIN_STATE"
     ;;
-  "plugin install $SRC/plugins/bin/control_plane-0.1.0-linux-amd64.zip")
-    test -f "$3"
+  "plugin install --expect-service control_plane $SRC/plugins/bin/control_plane-0.1.0-linux-amd64.zip"|"plugin install --expect-service fixture_service $SRC/plugins/bin/fixture_service-0.1.0-linux-amd64.zip")
+    test -f "$5"
     echo install-source >> "$TRACE"
-    touch "$PLUGIN_STATE"
+    printf "%s" "$4" > "$PLUGIN_STATE"
     ;;
   'plugin control-plane-status')
     echo check >> "$TRACE"
@@ -72,16 +73,16 @@ cat > "$tmp/bin/go" <<'MOCK'
 case "$*" in
   'env GOVERSION') echo go1.26.0 ;;
   'env GOPATH') echo "$HOME/go" ;;
-  'test ./service/control_plane/...') echo source-test >> "$TRACE" ;;
+  'test ./service/control_plane/...'|'test ./service/fixture_service/...') echo source-test >> "$TRACE" ;;
   *) exit 83 ;;
 esac
 MOCK
 cat > "$tmp/bin/wick" <<'MOCK'
 #!/bin/bash
-test "$*" = 'plugin build --kind service control_plane --target linux/amd64'
+case "$*" in 'plugin build --kind service control_plane --target linux/amd64'|'plugin build --kind service fixture_service --target linux/amd64') ;; *) exit 84;; esac
 echo source-build >> "$TRACE"
 mkdir -p bin
-touch bin/control_plane-0.1.0-linux-amd64.zip
+touch "bin/$5-0.1.0-linux-amd64.zip"
 MOCK
 chmod +x "$tmp/bin/"* "$HOME/.local/bin/gotty"
 run() {
@@ -127,4 +128,20 @@ run 1 bash "$scripts/deploy-from-source.sh" --src "$SRC" --no-pull --control-pla
 test ! -s "$TRACE"
 run 2 bash "$scripts/deploy-from-source.sh" --src "$SRC" --no-pull --control-plane wickpair1.fixture_secret
 ! grep -q fixture_secret "$tmp/output"
+rm -f "$PLUGIN_STATE"
+run 0 sh -s -- --with-service fixture_service < "$scripts/install.sh"
+test "$(cat "$TRACE")" = $'start\ninstall-marketplace'
+test "$(cat "$PLUGIN_STATE")" = fixture_service
+run 0 sh -s -- --with-service fixture_service < "$scripts/install.sh"
+test "$(cat "$TRACE")" = start
+run 2 sh -s -- --with-service ../fixture_service < "$scripts/install.sh"
+test ! -s "$TRACE"
+rm -f "$PLUGIN_STATE"
+run 0 bash "$scripts/deploy-from-source.sh" --src "$SRC" --no-pull --with-service fixture_service
+test "$(cat "$TRACE")" = $'source-test\nsource-build\ninstall-source'
+test "$(cat "$PLUGIN_STATE")" = fixture_service
+run 1 bash "$scripts/deploy-from-source.sh" --src "$SRC" --no-pull --with-service fixture_service --no-install
+test ! -s "$TRACE"
+run 0 sh -s -- < "$scripts/install.sh"
+test "$(cat "$TRACE")" = start
 echo 'PASS: release/source handoff, no token ingress, capability check, no replacement, dry run and unsupported platforms'

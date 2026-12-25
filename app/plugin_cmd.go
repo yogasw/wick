@@ -61,7 +61,7 @@ func scanInstalled() ([]installedPlugin, error) {
 
 func pluginCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "plugin", Short: "Manage plugins (connectors, tools, jobs, services)"}
-	cmd.AddCommand(pluginSearchCmd(), pluginInstallCmd(), pluginListCmd(), pluginRemoveCmd(), pluginEnableCmd(), pluginDisableCmd(), pluginSourceCmd(), pluginControlPlaneStatusCmd(), pluginControlPlanePairCmd())
+	cmd.AddCommand(pluginSearchCmd(), pluginInstallCmd(), pluginListCmd(), pluginRemoveCmd(), pluginEnableCmd(), pluginDisableCmd(), pluginSourceCmd(), pluginLocalSetupStatusCmd(), pluginLocalSetupCmd(), pluginControlPlaneStatusCmd(), pluginControlPlanePairCmd())
 	cmd.AddCommand(pluginReplicaAuthorityInitCmd(), pluginReplicaAuthoritySetupCmd(false), pluginReplicaAuthoritySetupCmd(true))
 	return cmd
 }
@@ -104,7 +104,7 @@ func pluginSearchCmd() *cobra.Command {
 }
 
 func pluginInstallCmd() *cobra.Command {
-	var token, base string
+	var token, base, expectService string
 	cmd := &cobra.Command{
 		Use:   "install <name|path|url>",
 		Short: "Install a plugin by registry name, or from a local path, archive, or URL",
@@ -134,12 +134,26 @@ the tool is shared by the usual tool rules.`,
 				return exitErr(exitUsage, fmt.Errorf("installing from an agent session needs %s (mint one with the wick_cli_token MCP tool); the tool then becomes personal to that session's user", envToken))
 			}
 			src := args[0]
+			opts := source.InstallOptions{}
+			if expectService != "" {
+				if wickplugin.ValidateKey(expectService) != nil {
+					return fmt.Errorf("invalid expected service key")
+				}
+				opts.ExpectedKey, opts.ExpectedKind = expectService, wickplugin.KindService
+			}
 			official := false
 			// Bare name (not a URL, not an existing path) → resolve via registry.
 			if !strings.HasPrefix(src, "http://") && !strings.HasPrefix(src, "https://") {
 				if _, statErr := os.Stat(src); statErr != nil {
 					reg := connplugin.DefaultRegistry()
-					avail, url, err := reg.Resolve(cmd.Context(), src, "")
+					kind := wickplugin.KindConnector
+					if expectService != "" {
+						if src != expectService {
+							return fmt.Errorf("catalog name must match the expected service key")
+						}
+						kind = wickplugin.KindService
+					}
+					avail, url, err := reg.ResolveKind(cmd.Context(), src, "", kind)
 					if err != nil {
 						return err
 					}
@@ -148,7 +162,7 @@ the tool is shared by the usual tool rules.`,
 					official = true
 				}
 			}
-			in, err := source.InstallPath(cmd.Context(), src, source.InstallOptions{})
+			in, err := source.InstallPath(cmd.Context(), src, opts)
 			if err != nil {
 				return err
 			}
@@ -173,6 +187,7 @@ the tool is shared by the usual tool rules.`,
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&expectService, "expect-service", "", "require this exact service key; select only services from the catalog")
 	cmd.Flags().StringVar(&token, "token", "", "CLI token whose user owns a new tool (default: $"+envToken+")")
 	cmd.Flags().StringVar(&base, "base-url", "", "wick base URL (default: $"+envBase+")")
 	return cmd

@@ -33,5 +33,8 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "preview" {
 		os.Exit(runPreview(os.Args[2:], os.Stdout, os.Stderr))
 	}
+	if len(os.Args) == 2 && (os.Args[1] == wickplugin.LocalSetupProbe || os.Args[1] == wickplugin.LocalSetupRun) {
+		os.Exit(runLocalPairingSetup(os.Args[1]))
+	}
 	service.ServeService(Module())
 }

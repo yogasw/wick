@@ -24,8 +24,9 @@ func Module() service.Module {
 			Description: "Admin-only pairing, device heartbeat and read-only SQLite dataset preview. Live R2 sync is not enabled.",
 			Icon:        "🛰️",
 		},
-		AdminPage: "/pairing",
-		Routes:    []service.Route{{Prefix: "/pairing", Auth: service.Admin}, {Prefix: "/", Auth: service.Admin}},
+		AdminPage:  "/pairing",
+		LocalSetup: localPairingSettings(),
+		Routes:     []service.Route{{Prefix: "/pairing", Auth: service.Admin}, {Prefix: "/", Auth: service.Admin}},
 		Configs: []entity.Config{{
 			Key:         cfgSQLitePath,
 			Description: "Absolute path of this node's Wick SQLite database to preview (opened read-only). Empty = preview disabled. Not available for PostgreSQL deployments.",

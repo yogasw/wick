@@ -18,17 +18,25 @@ func TestControlPlaneProbeChecksExactInstalledCapability(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	probe := func() error {
+		file, err := os.Open(bin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		return probeControlPlaneBinary(context.Background(), file)
+	}
 	t.Setenv("DATABASE_URL", "protected-fixture")
 	write("test \"$*\" = 'node pairing-capabilities' && test -z \"$DATABASE_URL\" && ! read -r token && echo wick-control-plane-pair-token-v1")
-	if err := probeControlPlaneBinary(context.Background(), bin); err != nil {
+	if err := probe(); err != nil {
 		t.Fatal(err)
 	}
 	write("echo old-version")
-	if err := probeControlPlaneBinary(context.Background(), bin); err == nil {
+	if err := probe(); err == nil {
 		t.Fatal("old plugin recognized as supported")
 	}
 	write("printf '%s' '" + strings.Repeat("x", 300) + "'")
-	if err := probeControlPlaneBinary(context.Background(), bin); err == nil {
+	if err := probe(); err == nil {
 		t.Fatal("oversized capability reply accepted")
 	}
 }
@@ -36,7 +44,7 @@ func TestControlPlaneProbeChecksExactInstalledCapability(t *testing.T) {
 func TestControlPlaneTermuxMarkerFailsClosed(t *testing.T) {
 	t.Setenv("TERMUX_VERSION", "")
 	t.Setenv("PREFIX", "/data/data/com.termux/files/usr")
-	if controlPlanePlatformSupported() {
+	if localSetupPlatformSupported() {
 		t.Fatal("Termux Linux-target build reported supported")
 	}
 }
