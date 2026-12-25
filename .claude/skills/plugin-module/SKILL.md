@@ -394,3 +394,10 @@ For one private OAuth connection, use `--port 8765 --auth=oauth` with
 with the terminal, then type `allow CODE` to save the grant or `deny CODE` to
 reject. `revoke` invalidates the saved grant. The public HTTPS route needs to
 forward the MCP endpoint and OAuth discovery and exchange endpoints.
+
+
+For a service that uses the replica Host API, `WICK_REPLICA_TRUST_FILE`
+selects the operator-provisioned private manifest in the host environment.
+Its managed Control Plane process uses the same selection; capabilities,
+pairing, and request payloads cannot override it. The legacy per-home
+location is used only when unset. See `internal/replication/README.md`.

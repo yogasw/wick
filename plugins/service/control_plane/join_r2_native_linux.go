@@ -47,7 +47,11 @@ func readR2JoinTrust() (r2JoinTrust, *ecdsa.PublicKey, error) {
 	if e != nil || !canonicalNodePath(home) {
 		return t, nil, errJoinR2Native
 	}
-	raw, e := nodeRead(replica.DefaultTrustFile(home), 16384)
+	trustPath := replica.ConfiguredTrustFile(home)
+	if !canonicalNodePath(trustPath) {
+		return t, nil, errJoinR2Native
+	}
+	raw, e := nodeRead(trustPath, 16384)
 	if e != nil || json.Unmarshal(raw, &t) != nil || !canonicalNodePath(t.PermitDirectory) || !canonicalNodePath(t.RecoveryPrivatePath) || !canonicalNodePath(t.ReceiptPublicPath) {
 		return t, nil, errJoinR2Native
 	}

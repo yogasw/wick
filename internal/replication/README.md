@@ -27,8 +27,12 @@ If and only if the Wick operator has installed reviewed owner-approved local
 provisioning, the core may be started with `WICK_REPLICA_TRUST_FILE` pointing
 at a private canonical absolute JSON file. There is **no fallback** to the
 existing pairing token, R2 backup key, or an unverified plugin-provided pin.
-With no override, the core looks at the existing private default manifest;
-if it is absent or invalid, the Host methods stay unavailable. Example shape with
+Set the override in Wick's service environment before startup so the host and
+its managed Control Plane process select the same file. Standalone plugin
+commands use the same environment variable. A nonempty override is exclusive:
+if the selected file is absent, unsafe, or invalid, the Host methods stay
+unavailable; the legacy path is not tried. With no override, the existing
+private default remains unchanged. Example shape with
 nonfunctional placeholders:
 
 ```json
@@ -158,8 +162,11 @@ does not start the logical replication worker until a reviewed runtime
 cohort and native capture supervisor have been connected.
 
 Gate's signed `wickpair2` token can now derive the recipient's protected
-X-Wing custody and default public trust skeleton at
-`~/.config/wick-control-plane/replica-trust.json`; core checks this default
+X-Wing custody and public trust skeleton at the selected location. The
+unchanged default is `~/.config/wick-control-plane/replica-trust.json`.
+Automatic creation remains limited to a protected subdirectory of the
+operator's home; paths outside it must be independently pre-provisioned.
+Core checks the selected file
 only through the deferred signed-policy resolver. It cannot replace a
 different existing trust, grant a Host scope, or recreate a missing
 initialized runtime journal. The local mapping draft and exact owner

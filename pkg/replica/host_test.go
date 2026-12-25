@@ -21,3 +21,27 @@ func TestDefaultTrustFilePreservesInstalledLayout(t *testing.T) {
 		}
 	}
 }
+
+func TestConfiguredTrustFile(t *testing.T) {
+	home := t.TempDir()
+	custom := filepath.Join(home, "custom", "trust.json")
+	for _, tc := range []struct{ name, override, home, want string }{
+		{"legacy", "", home, DefaultTrustFile(home)},
+		{"explicit", custom, home, custom},
+		{"explicit-without-home", custom, "", custom},
+		{"unusable-home", "", "", ""},
+		{"relative", "trust.json", home, ""},
+		{"unclean", home + "/custom/../trust.json", home, ""},
+		{"root", filepath.VolumeName(home) + string(filepath.Separator), home, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("WICK_REPLICA_TRUST_FILE", tc.override)
+			if got := ConfiguredTrustFile(tc.home); got != tc.want {
+				t.Fatalf("resolved %q; want %q", got, tc.want)
+			}
+		})
+	}
+	if _, err := os.Lstat(custom); !os.IsNotExist(err) {
+		t.Fatal("resolving an override must not create a file")
+	}
+}

@@ -2,8 +2,23 @@ package replica
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 )
+
+// ConfiguredTrustFile selects the operator's host-provisioned trust manifest.
+// An invalid nonempty override disables selection instead of falling back to
+// unrelated legacy trust. This only selects a path; readers verify custody.
+func ConfiguredTrustFile(home string) string {
+	path := os.Getenv("WICK_REPLICA_TRUST_FILE")
+	if path == "" {
+		return DefaultTrustFile(home)
+	}
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Dir(path) == path {
+		return ""
+	}
+	return path
+}
 
 // DefaultTrustFile locates the existing host/service trust manifest for this
 // home. This is only a path convention, not proof the file exists or is trusted.
