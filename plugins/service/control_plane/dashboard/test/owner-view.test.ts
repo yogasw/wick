@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction, joinRecipientTarget, deviceConnectivity, deviceMatchLabel, deviceSyncLabel, devicePendingApprovals } from '../src/owner-view.ts';
+import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction, joinRecipientTarget, deviceConnectivity, deviceMatchLabel, deviceSyncLabel, devicePhysicalDeltaLabel, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals } from '../src/owner-view.ts';
 
 const now = 1_760_000_000_000;
 const node = (over) => ({ id: 'n', revokedAt: null, lastSeen: null, ...over });
@@ -117,4 +117,32 @@ test('device action badge only reflects current independently confirmed owner ap
  }
  assert.deepEqual(devicePendingApprovals(node({logicalJoins:[{...recipient,role:'source'}]}),infra,true,now,now),[]);
  assert.deepEqual(devicePendingApprovals(node({logicalJoins:[{...recipient,r2Restore:'snapshot-validated',mapping:{source:'awaiting-owner',recipient:'approved'}}]}),infra,true,now,now),['join']);
+});
+
+test('physical delta summary never uses the legacy manual sync flag or claims policy approval is a receipt',()=>{
+  const n=node({syncNow:{status:'unavailable'}});
+  const status=(status:string|null,checkedAt=now)=>({status,checkedAt});
+  assert.equal(devicePhysicalDeltaLabel(n,true,undefined,now,true),'Checking setup');
+  assert.equal(devicePhysicalDeltaLabel(n,true,status('not-configured'),now,true),'Setup required');
+  assert.equal(devicePhysicalDeltaLabel(n,true,status('awaiting-owner'),now,true),'Approval required');
+  assert.equal(devicePhysicalDeltaLabel(n,true,status('prepared'),now,true),'Installing policy');
+  assert.equal(devicePhysicalDeltaLabel(n,true,status('approved'),now,true),'Policy approved · sync unverified');
+  assert.equal(devicePhysicalDeltaLabel(n,true,status('approved',now-600_000),now,true),'Status stale');
+  assert.equal(devicePhysicalDeltaLabel(n,true,status('unavailable'),now,true),'Setup status unavailable');
+  assert.equal(devicePhysicalDeltaLabel(n,false,status('approved'),now,true),'Not enabled');
+  assert.equal(devicePhysicalDeltaLabel(n,true,status('approved'),now,false),'Status unknown');
+  assert.equal(devicePhysicalDeltaLabel(node({revokedAt:now}),true,status('approved'),now,true),'Revoked');
+});
+
+test('compact Join distinguishes each restore prerequisite without inventing a data match',()=>{
+  const n=(r2Restore:string)=>node({logicalJoins:[{state:'awaiting-artifact',match:'not-verified',r2Restore}]});
+  assert.equal(deviceJoinLabel(n('awaiting-envelope')),'Preparing recovery envelope');
+  assert.equal(deviceJoinLabel(n('envelope-ready')),'Waiting for node restore');
+  assert.equal(deviceJoinLabel(n('restore-evidence-unavailable')),'Restore evidence unavailable');
+  assert.equal(deviceJoinLabel(n('workspace-recovery-pending')),'Recovery deposit required');
+  assert.equal(deviceJoinLabel(n('resume-required')),'Restore approval required');
+  assert.equal(deviceMatchLabel(n('envelope-ready')),'Not verified');
+  assert.equal(deviceMatchBlocker(n('envelope-ready')),'Waiting for R2 validation');
+  const verified=n('snapshot-validated');
+  assert.equal(deviceMatchBlocker({...verified,logicalJoins:[{...verified.logicalJoins[0],mapping:{source:'approved',recipient:'approved'}}]}),'Waiting for signed match evidence');
 });
