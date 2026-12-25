@@ -1,24 +1,27 @@
-<script>
+<script lang="ts">
  import {onMount} from 'svelte';
- import {approveOwnerPolicy} from './owner-policy-stepup.js';
- let {nodes=[],workspaceId}=$props();
+ import {startStatusPolling} from './status-polling.ts';
+ import type { OwnerNode } from './owner-client.ts';
+ import {mappingRecordSummary} from './owner-view.ts';
+ import {approveOwnerPolicy} from './owner-policy-stepup.ts';
+ let {nodes=[],workspaceId}: {nodes?:OwnerNode[];workspaceId:string}=$props();
  let candidates=$state([]),loading=$state(false),busy=$state(false),notice=$state(''),review=$state(null),checked=$state(false);
- let controller,timer;
- const label=id=>nodes.find(n=>n.id===id)?.label??id;
+ let controller:AbortController|null=null;
+ const label=(id:string)=>nodes.find(n=>n.id===id)?.label??id;
  async function refresh(quiet=false){
   if(loading||busy)return;loading=true;
   try{const r=await fetch('/v1/owner/policy/mappings',{credentials:'same-origin',redirect:'error',cache:'no-store'});if(!r.ok)throw Error('unavailable');const x=await r.json();
    if(!Array.isArray(x.candidates)||x.candidates.length>64||x.candidates.some(c=>c.proposal?.approval?.workspace!==workspaceId||!Array.isArray(c.proposal.approval.recordKeys)))throw Error('invalid_mapping_candidates');
-   candidates=x.candidates;if(!quiet)notice='';
-  }catch{if(!quiet)notice='Unable to check pending setup. Try refreshing.';}finally{loading=false;}
+   candidates=x.candidates;if(!quiet)notice='';return true;
+  }catch{if(!quiet)notice='Unable to check pending setup. Try refreshing.';return false;}finally{loading=false;}
  }
  async function approve(){
   if(!review||!checked||busy)return;busy=true;notice='';controller=new AbortController();
   try{await approveOwnerPolicy('logical-mapping',review.proposal,{signal:controller.signal});notice='Mapping approved. Wick will retrieve its signed setup automatically. This does not mean sync has completed.';review=null;checked=false;}
-  catch(e){notice=e?.message==='owner_reauth'?'Sign out of Gate and sign in again to refresh your owner session.':controller.signal.aborted?'Approval cancelled. You can retry.':'Approval unavailable or cancelled. Refresh status before retrying.';}
+  catch(e){notice=e?.message==='owner_reauth'?'Your Gate owner session could not be verified. Reopen Gate and retry.':controller.signal.aborted?'Approval cancelled. You can retry.':'Approval unavailable or cancelled. Refresh status before retrying.';}
   finally{busy=false;controller=null;await refresh(true);}
  }
- onMount(()=>{void refresh();timer=setInterval(()=>void refresh(true),5000);return()=>{clearInterval(timer);controller?.abort();};});
+ onMount(()=>{const stop=startStatusPolling(()=>refresh(true),()=>60_000,()=>!review&&!busy);return()=>{stop();controller?.abort();};});
 </script>
 <section class="card" aria-label="Join sync approval" aria-busy={loading||busy}>
  <h2>Join / combine setup</h2>
@@ -28,6 +31,12 @@
   <div class="data-row">
    <strong>{label(item.proposal.approval.node)}</strong>
    <p>{item.proposal.approval.recordKeys.length} records · Waiting for approval</p>
+   <dl class="facts" aria-label="Proposed dataset scope">
+    {#each mappingRecordSummary(item.proposal.approval.recordKeys) as scope (scope.dataset)}
+     <div><dt>{scope.dataset}</dt><dd>{scope.records} proposed</dd></div>
+    {/each}
+   </dl>
+   <p class="muted">Data match: Not verified. These are proposed records, not transferred records.</p>
    <button type="button" disabled={busy} onclick={()=>{review=item;checked=false}}>Review scope</button>
   </div>
  {/each}

@@ -22,5 +22,6 @@ export async function joinBootstrapToken(raw:string|undefined,decision:DatabaseJ
 }
 
 // Baseline-owner signed public delegation for an already trusted source.
-export type SourceJoinTrustClaims={decision:DatabaseJoinDecision,pins:JoinBootstrapPins,sourceRecoveryFingerprint:string,origin:string,issuedAt:number,expiresAt:number};
+export type SourceJoinResume={recipientNode:string,recipientFingerprint:string,recoveryFingerprint:string};
+export type SourceJoinTrustClaims={decision:DatabaseJoinDecision,pins:JoinBootstrapPins,sourceRecoveryFingerprint:string,origin:string,issuedAt:number,expiresAt:number,resume?:SourceJoinResume};
 export type SignedSourceJoinTrust={claims:SourceJoinTrustClaims,signature:string};

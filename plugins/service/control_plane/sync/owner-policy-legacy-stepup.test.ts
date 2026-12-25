@@ -2,6 +2,8 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {generateKeyPairSync,randomBytes,sign,verify,createHash} from "node:crypto";
 import {createLegacyGatePasskeyPolicy} from "./legacy-gate-passkey-policy.ts";
+import {consumeUnlockPolicyApproval} from "./owner-policy-stepup.ts";
+import {unlockPolicyDigest} from "../kms/approvals.ts";
 import {createLegacyOwnerPolicyStepUp} from "./owner-policy-legacy-stepup.ts";
 import {baselineProposalDigest,canonicalBaselineProposal} from "./baseline-policy-contract.ts";
 import {digest} from "../worker/src/auth.ts";
@@ -135,10 +137,11 @@ test("transient initial policy failure preserves the passkey and expired approva
  assert.equal(f.counter(),9);
 });
 
-test("mapping passkey approval signs and registers only the exact pending device commitment, separate nonce from backup",async()=>{
+for(const relaxed of [false,true])test("mapping passkey approval signs/registers exact pending scope, separate nonce; passkey Join mode="+relaxed,async()=>{
  const {createLogicalMappingRegistry,canonicalMappingProposal,mappingProposalDigest}=await import('./logical-mapping-registry.ts');
  const {signMappingApproval}=await import('./logical-mapping-owner-signer.ts');
- const f=fixture(),proof=f.proof(),graph='a'.repeat(64),node='node';
+ const f=fixture(),proof=f.proof(relaxed?{iat:Math.floor(f.options.now()/1000)-120}:{}),graph='a'.repeat(64),node='node';
+ if(relaxed)f.env.JOIN_PASSKEY_REQUIRED='true';
  const keys=()=>generateKeyPairSync('ec',{namedCurve:'prime256v1'});
  const ownerKey=keys(),receipt=keys(),remote=keys(),grant=keys();
  const fp=(k:any)=>createHash('sha256').update(k.publicKey.export({format:'der',type:'spki'})).digest('hex');
@@ -154,6 +157,17 @@ test("mapping passkey approval signs and registers only the exact pending device
  await assert.rejects(registry.approved(workspace,node,p.approval.policySHA256));
  let usedNonce='';
  f.env.LOGICAL_MAPPING_OWNER_SIGNER={async sign(raw:any,pf:any,nonce:string){usedNonce=nonce;assert.equal(f.adapter.consumeBaselineApproval(nonce,await mappingProposalDigest(p),await digest(pf.jwt)),false);return signMappingApproval(raw,pf,nonce,signerEnv,f.options);}};
+ if(relaxed){
+  assert.equal(await f.adapter.begin('chunk',proposal,proof),null);
+  assert.equal(await f.legacy.begin(enc(randomBytes(32)),enc(randomBytes(32)),proof),null);
+  const {ownerPolicyStepUpHTTP}=await import('../worker/src/owner-policy-stepup-http.ts');
+  const env={...f.env,GATE_OWNER_POLICY_STEPUP_ENABLED:"true",GATE_JOIN_PASSKEY_REQUIRED:"true",GATE_LOGICAL_MAPPING_SETUP_ENABLED:"true",LOGICAL_MAPPING_CANDIDATES:{candidates:()=>registry.candidates(workspace)},OWNER_POLICY_STEPUP:{begin:()=>({challenge:enc(Buffer.alloc(32,9)),rpId:"gate.example.test",allowCredentials:[{type:"public-key",id:"YQ"}],userVerification:"required",timeout:45000})}};
+  const req=(kind:string,body:any,jwt=proof.jwt)=>new Request(origin+"/v1/owner/policy/challenge",{method:"POST",headers:{origin,"content-type":"application/json","cf-access-jwt-assertion":jwt},body:JSON.stringify({kind,proposal:body})});
+  assert.equal((await ownerPolicyStepUpHTTP(req("logical-mapping",p),env,f.options))?.status,200);
+  assert.equal((await ownerPolicyStepUpHTTP(req("chunk",proposal),env,f.options))?.status,403);
+  assert.equal((await ownerPolicyStepUpHTTP(req("logical-mapping",p,f.proof({exp:Math.floor(f.options.now()/1000)-1}).jwt),env,f.options))?.status,403);
+  assert.equal((await ownerPolicyStepUpHTTP(req("logical-mapping",{...p,approval:{...p.approval,policySHA256:"d".repeat(64)}}),env,f.options))?.status,403);
+ }
  const opts=await f.adapter.begin('logical-mapping',p,proof);assert.ok(opts);
  const assertion=f.assertion(opts.challenge,8);
  assert.equal(await f.adapter.finish('logical-mapping',{...p,approval:{...p.approval,policySHA256:'d'.repeat(64)}},proof,assertion),null);
@@ -166,4 +180,278 @@ test("mapping passkey approval signs and registers only the exact pending device
  await assert.rejects(registry.approved(workspace,'wrong',p.approval.policySHA256));
  await assert.rejects(registry.approved(workspace,node,'f'.repeat(64)));
  live=false;await assert.rejects(registry.approved(workspace,node,p.approval.policySHA256));
+});
+
+test("Join passkey authorizes an exact invitation once even with valid older Access session",async()=>{
+ const f=fixture(),{createJoinPasskeyApproval}=await import('./join-passkey-approval.ts');
+ f.env.JOIN_PASSKEY_REQUIRED='true';f.env.JOIN_GRAPH_ID='a'.repeat(64);
+ const approval=createJoinPasskeyApproval(f.store,f.env,f.options);
+ const proof=f.proof({iat:Math.floor(f.options.now()/1000)-120});
+ const i={workspace:'lab',sourceNode:'kilo',dataset:'all',strategy:'logical-merge',graphId:f.env.JOIN_GRAPH_ID,ticketHash:enc(randomBytes(32)),expiresAt:f.options.now()+300000};
+ assert.equal(await f.legacy.begin(enc(randomBytes(32)),enc(randomBytes(32)),proof),null);
+ const c=await approval.begin(i,'New Wick',proof);assert.ok(c);assert.equal(c.options.userVerification,'required');
+ const assertion=f.assertion(c.options.challenge,8),full={...proof,joinPasskey:{label:'New Wick',nonce:c.nonce,assertion}};
+ assert.equal(await approval.consumeSigner(i,full),false);
+ assert.equal(await approval.consume({...i,ticketHash:enc(randomBytes(32))},full),false);
+ assert.equal(await approval.consume({...i,sourceNode:'other'},full),false);
+ assert.equal(await approval.consume(i,{...full,joinPasskey:{...full.joinPasskey,label:'Other Wick'}}),false);
+ assert.equal(await approval.consume(i,{...full,jwt:f.proof({jti:'different'}).jwt}),false);
+ const got=await Promise.all([approval.consume(i,full),approval.consume(i,full)]);
+ assert.equal(got.filter(Boolean).length,1);assert.equal(f.counter(),8);
+ assert.equal(await approval.consume(i,full),false);
+ assert.equal(await approval.consumeSigner({...i,sourceNode:'another'},full),false);
+ assert.equal(await approval.consumeSigner(i,full),true);
+ assert.equal(await approval.consumeSigner(i,full),false);
+ assert.equal(f.requests.filter(r=>r.path==='/auth-verify').length,1);
+});
+test("Join passkey denies expired challenge, revoked Access identity and flag-off flow",async()=>{
+ const f=fixture(),{createJoinPasskeyApproval}=await import('./join-passkey-approval.ts');
+ f.env.JOIN_GRAPH_ID='a'.repeat(64);
+ const approval=createJoinPasskeyApproval(f.store,f.env,f.options),proof=f.proof({iat:Math.floor(f.options.now()/1000)-120});
+ const i={workspace:'lab',sourceNode:'kilo',dataset:'all',strategy:'logical-merge',graphId:f.env.JOIN_GRAPH_ID,ticketHash:enc(randomBytes(32)),expiresAt:f.options.now()+300000};
+ assert.equal(await approval.begin(i,'Fresh Wick',proof),null);
+ f.env.JOIN_PASSKEY_REQUIRED='true';
+ assert.equal(await approval.begin(i,'Fresh Wick',f.proof({email:'intruder@example.test'})),null);
+ const c=await approval.begin(i,'Fresh Wick',proof);assert.ok(c);
+ f.advance(61000);
+ const full={...proof,joinPasskey:{label:'Fresh Wick',nonce:c.nonce,assertion:f.assertion(c.options.challenge,8)}};
+ assert.equal(await approval.consume(i,full),false);
+ assert.equal(f.counter(),7);
+});
+
+test("Join challenge reports bounded failure reasons and never issues a ticket on denial",async()=>{
+ const f=fixture(),{createJoinPasskeyApproval}=await import('./join-passkey-approval.ts');
+ f.env.JOIN_PASSKEY_REQUIRED='true';f.env.JOIN_GRAPH_ID='a'.repeat(64);
+ const a=createJoinPasskeyApproval(f.store,f.env,f.options),p=f.proof();
+ const i={workspace:'lab',sourceNode:'kilo',dataset:'all',strategy:'logical-merge',graphId:f.env.JOIN_GRAPH_ID,ticketHash:enc(randomBytes(32)),expiresAt:f.options.now()+301000};
+ assert.deepEqual(await a.beginDetailed({...i,graphId:'b'.repeat(64)},'Fresh Wick',p),{error:'join_passkey_intent'});
+ assert.deepEqual(await a.beginDetailed(i,'Fresh Wick',f.proof({email:'intruder@example.test'})),{error:'join_passkey_access'});
+ for(const code of ['join_passkey_busy','join_passkey_not_enrolled']){
+  f.env.LEGACY_GATE_PASSKEY_POLICY={...f.legacy,beginJoin:async()=>({error:code})};
+  assert.deepEqual(await a.beginDetailed(i,'Fresh Wick',p),{error:code});
+ }
+ f.env.LEGACY_GATE_PASSKEY_POLICY={...f.legacy,beginJoin:async()=>({error:'untrusted internal error'})};
+ assert.deepEqual(await a.beginDetailed(i,'Fresh Wick',p),{error:'join_passkey_legacy_unavailable'});
+ f.env.LEGACY_GATE_PASSKEY_POLICY=f.legacy;
+ assert.ok((await a.beginDetailed(i,'Fresh Wick',p))?.options);
+});
+
+test("Resume passkey binds old signed decision and exact recipient, not an invitation or generic approval",async()=>{
+ const f=fixture(),{createJoinPasskeyApproval}=await import('./join-passkey-approval.ts');
+ f.env.JOIN_PASSKEY_REQUIRED='true';f.env.JOIN_GRAPH_ID='a'.repeat(64);
+ const a=createJoinPasskeyApproval(f.store,f.env,f.options),p=f.proof({iat:Math.floor(f.options.now()/1000)-120});
+ const i={kind:'resume-join',workspace:'lab',sourceNode:'kilo',recipientNode:'light',graphId:f.env.JOIN_GRAPH_ID,ticketHash:enc(randomBytes(32)),decisionSignature:enc(randomBytes(64)),recipientFingerprint:enc(randomBytes(32)),recoveryFingerprint:'b'.repeat(64),receiptDigest:'c'.repeat(64),expiresAt:f.options.now()+300000};
+ assert.equal(await a.begin(i,'Fresh Wick',p),null);
+ const c=await a.begin(i,'Resume Join',p);assert.ok(c);
+ const proof={...p,joinPasskey:{label:'Resume Join',nonce:c.nonce,assertion:f.assertion(c.options.challenge,8)}};
+ assert.equal(await a.consume({...i,recipientNode:'different'},proof),false);
+ assert.equal(await a.consume({...i,receiptDigest:'d'.repeat(64)},proof),false);
+ assert.equal(await a.consumeSigner(i,proof),false);
+ assert.equal(await a.consume(i,proof),true);
+ assert.equal(await a.consumeSigner({...i,recoveryFingerprint:'d'.repeat(64)},proof),false);
+ assert.equal(await a.consumeSigner(i,proof),true);
+ assert.equal(await a.consumeSigner(i,proof),false);
+});
+
+test('R2 restore passkey authorizes exact existing backup and recipient once, not generic Join',async()=>{
+ const f=fixture(),{createJoinPasskeyApproval}=await import('./join-passkey-approval.ts');
+ f.env.JOIN_PASSKEY_REQUIRED='true';f.env.JOIN_GRAPH_ID='a'.repeat(64);
+ const a=createJoinPasskeyApproval(f.store,f.env,f.options),p=f.proof({iat:Math.floor(f.options.now()/1000)-120});
+ const i={kind:'r2-existing-baseline',workspace:'lab',sourceNode:'kilo',recipientNode:'light',graphId:f.env.JOIN_GRAPH_ID,ticketHash:enc(randomBytes(32)),sourceRecoveryFingerprint:'b'.repeat(64),recipientFingerprint:enc(randomBytes(32)),recipientRecoveryFingerprint:'c'.repeat(64),dataset:'all',manifestDigest:'d'.repeat(64),receiptDigest:'e'.repeat(64),generation:1,keyEpoch:1,policyEpoch:1,expiresAt:f.options.now()+4*60*60_000};
+ assert.equal(await a.begin(i,'Restore from R2',p),null);
+ f.env.JOIN_R2_RESTORE_ENABLED='true';
+ assert.equal(await a.begin(i,'Resume Join',p),null);
+ const c=await a.begin(i,'Restore from R2',p);assert.ok(c);
+ const proof={...p,joinPasskey:{label:'Restore from R2',nonce:c.nonce,assertion:f.assertion(c.options.challenge,8)}};
+ assert.equal(await a.consume({...i,recipientNode:'other'},proof),false);
+ assert.equal(await a.consume({...i,manifestDigest:'f'.repeat(64)},proof),false);
+ assert.equal(await a.consumeSigner(i,proof),false);
+ assert.equal(await a.consume(i,proof),true);
+ assert.equal(await a.consume(i,proof),false);
+ assert.equal(await a.consumeSigner(i,proof),false);
+});
+
+test("legacy owner passkey authorizes exact KMS policy once without changing original passkey counter path",async()=>{
+ const f=fixture(),proof=f.proof({iat:Math.floor(f.options.now()/1000)-120}),p={workspace,node:"paired",scope:"core",recipient:"a".repeat(64),bundle:"b".repeat(64),generation:3,keyId:"c".repeat(64),keyEpoch:2,mode:"auto",expiresAt:f.options.now()+5000,expectedRevision:0};
+ let called=0;
+ f.env.KMS_UNLOCK_POLICY={async mutate(proposal,subject,nonce){called++;assert.equal(subject,owner);assert.deepEqual(proposal,p);
+  const pd=await unlockPolicyDigest(proposal,workspace);
+  assert.equal(consumeUnlockPolicyApproval(f.store,nonce,pd,owner,f.options.now()),true);
+  assert.equal(consumeUnlockPolicyApproval(f.store,nonce,pd,owner,f.options.now()),false);
+  return {revision:1};}};
+ assert.equal(await f.adapter.begin("kms-unlock",p,proof),null);
+ f.env.KMS_UNLOCK_POLICY_ENABLED="true";
+ const options=await f.adapter.begin("kms-unlock",p,proof);assert.ok(options);
+ assert.equal(await f.adapter.finish("kms-unlock",{...p,recipient:"c".repeat(64)},proof,f.assertion(options.challenge,8)),null);
+ assert.deepEqual(await f.adapter.finish("kms-unlock",p,proof,f.assertion(options.challenge,8)),{revision:1});
+ assert.equal(await f.adapter.finish("kms-unlock",p,proof,f.assertion(options.challenge,9)),null);
+ assert.equal(called,1);assert.equal(f.counter(),8);
+});
+
+test("initial workspace envelope uses only the exact fresh passkey witness on a valid older Access session",async()=>{
+  const {consumeWorkspaceRecoveryDepositWitness,workspaceRecoveryDepositDigest}=await import("./workspace-recovery-deposit.ts");
+  const {ownerPolicyStepUpHTTP}=await import("../worker/src/owner-policy-stepup-http.ts");
+  const f=fixture(),proof=f.proof({iat:Math.floor(f.options.now()/1000)-120});
+  const deposit={scope:{purpose:"workspace-recovery",workspace,dataset:"db",sender:"s",receiver:"workspace-recovery",keyId:"key",keyEpoch:1,recoveryFingerprint:"a".repeat(64),envelopeSHA256:"b".repeat(64)},enabled:true,expectedRevision:0};
+  const ordinary={...deposit,scope:{...deposit.scope,purpose:"snapshot",receiver:"s"}};
+  let calls=0, status="original-not-mirrored";
+  f.env.KEY_ENVELOPE_OWNER_POLICY={async mutate(){throw Error("ordinary policy must not use old Access")}};
+  f.env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED="true";
+  f.env.WORKSPACE_RECOVERY_DEPOSIT_APPROVAL={async mutate(raw:any,subject:string,nonce:string){
+    assert.deepEqual(raw,deposit);
+    const pd=await workspaceRecoveryDepositDigest(raw,workspace);
+    assert.equal(consumeWorkspaceRecoveryDepositWitness(f.store,nonce,pd,"other",f.options.now()),false);
+    assert.equal(consumeWorkspaceRecoveryDepositWitness(f.store,nonce,"wrong",subject,f.options.now()),false);
+    assert.equal(consumeWorkspaceRecoveryDepositWitness(f.store,nonce,pd,subject,f.options.now()),true);
+    assert.equal(consumeWorkspaceRecoveryDepositWitness(f.store,nonce,pd,subject,f.options.now()),false);
+    calls++;status="approved";return {revision:1};
+  }};
+  const env={...f.env,GATE_OWNER_POLICY_STEPUP_ENABLED:"true",GATE_WORKSPACE_RECOVERY_DEPOSIT_ENABLED:"true",
+    GATE_WORKSPACE_RECOVERY_DEPOSIT_PROPOSALS:JSON.stringify([deposit]),
+    OWNER_POLICY_STEPUP:{begin:f.adapter.begin,finish:f.adapter.finish,async workspaceRecoveryDepositStatus(raw:any){assert.deepEqual(raw,deposit);return status;}}};
+  const req=(path:string,body:any,p=proof)=>new Request(origin+path,{method:body?"POST":"GET",
+    headers:{origin,"content-type":"application/json","cf-access-jwt-assertion":p.jwt},...(body?{body:JSON.stringify(body)}:{})});
+  const read=await ownerPolicyStepUpHTTP(req("/v1/owner/policy/workspace-recovery?node=s",null),env,f.options);
+  assert.deepEqual(await read!.json(),{proposal:deposit,status:"original-not-mirrored"});
+  const other=await ownerPolicyStepUpHTTP(req("/v1/owner/policy/workspace-recovery?node=other",null),env,f.options);
+  assert.deepEqual(await other!.json(),{proposal:null,status:"not-configured"});
+  assert.equal((await ownerPolicyStepUpHTTP(req("/v1/owner/policy/workspace-recovery?node=s",null,f.proof({sub:"wrong"})),env,f.options))!.status,403);
+  const submit=(p:any)=>req("/v1/owner/policy/challenge",{kind:"envelope",proposal:p});
+  for(const wrong of [ordinary,{...deposit,scope:{...deposit.scope,sender:"other"}},
+    {...deposit,scope:{...deposit.scope,keyEpoch:2}},{...deposit,scope:{...deposit.scope,envelopeSHA256:"c".repeat(64)}},
+    {...deposit,scope:{...deposit.scope,workspace:"other"}},{...deposit,expectedRevision:1},{...deposit,enabled:false}])
+    assert.equal((await ownerPolicyStepUpHTTP(submit(wrong),env,f.options))!.status,403);
+  assert.equal((await ownerPolicyStepUpHTTP(submit(deposit),env,f.options))!.status,409);
+  status="ready";
+  const issued=await ownerPolicyStepUpHTTP(submit(deposit),env,f.options);
+  assert.equal(issued!.status,200);
+  const options=await issued!.json() as {challenge:string};
+  const assertion=f.assertion(options.challenge,8);
+  const commit=(p:any)=>req("/v1/owner/policy/commit",{kind:"envelope",proposal:p,assertion});
+  assert.equal((await ownerPolicyStepUpHTTP(commit({...deposit,scope:{...deposit.scope,envelopeSHA256:"d".repeat(64)}}),env,f.options))!.status,403);
+  assert.deepEqual(await (await ownerPolicyStepUpHTTP(commit(deposit),env,f.options))!.json(),{revision:1});
+  assert.equal((await ownerPolicyStepUpHTTP(commit(deposit),env,f.options))!.status,409);
+  assert.equal((await ownerPolicyStepUpHTTP(submit(deposit),env,f.options))!.status,409);
+  assert.equal(calls,1);
+  assert.equal(await f.adapter.begin("envelope",ordinary,proof),null);
+  const expired=f.proof({exp:Math.floor(f.options.now()/1000)-1});
+  assert.equal(await f.adapter.begin("envelope",deposit,expired),null);
+});
+
+async function physicalFixture(f){
+ const {canonicalPhysicalOwnerProposal,physicalProposalDigest}=await import('./physical-owner-contract.ts');
+ const {setup,node,sec}=setupFixture(f),{trust,policy:source}=setup;
+ const signature=Buffer.from([0x30,6,2,1,1,2,1,1]).toString('base64');
+ const remote={chain:{workspace,sender:node,receiver:node,dataset:'sqlite-db',keyId:'delta',keyEpoch:1,graphId:source.graph_id,rootReceiptSHA256:'c'.repeat(64),policyEpoch:1},baselineManifestSHA256:'d'.repeat(64),baselineKeyId:'key',baselineKeyEpoch:1,baselinePolicyEpoch:1,recoveryFingerprint:source.recovery_fingerprint,baselineEnvelopeSHA256:source.envelope_sha256,deltaEnvelopeSHA256:'e'.repeat(64),maxCipherBytes:1<<20,issuedAt:sec,expiresAt:sec+3600};
+ const p=canonicalPhysicalOwnerProposal({trust,trust_signature:signature,source_signature:signature,policy:{format:'wick-control-plane-physical-provisioning-v1',remote,source,receipt_public_path:trust.receipt_public_path,local_wrapped_sha256:'f'.repeat(64),journal_dir:'/state/physical-chain',max_changed_bytes:4096,request_interval_millis:4000}},workspace,sec);
+ return {p,node,sec,physicalProposalDigest};
+}
+
+test('physical owner proposal is device-bound, once-approved and resumed from durable result',async()=>{
+ const f=fixture(),{p,node,physicalProposalDigest}=await physicalFixture(f),proof=f.proof();
+ const pd=await physicalProposalDigest(p);
+ const result={workspace,actor_node:node,proposalSHA256:pd,provisioning:'fixture signed package'};
+ f.env.PHYSICAL_DELTA_OWNER_ENABLED='true';
+ f.env.BASELINE_POLICY_SIGNER={async signPhysical(_p:any,pr:any,nonce:string){
+  assert.equal(f.adapter.consumePhysicalApproval(nonce,pd,await digest(pr.jwt)),true);
+  assert.equal(f.adapter.consumePhysicalApproval(nonce,pd,await digest(pr.jwt)),false);
+  assert.equal(f.adapter.retainPhysicalResult(nonce,result),true);
+  return null;
+ },async resumePhysical(){assert.deepEqual(f.adapter.readPhysicalPrepared(pd),result);assert.equal(f.adapter.completePhysical(pd,result),true);return result;}};
+ assert.equal(await f.adapter.begin('physical',p,proof),null);
+ assert.equal(await f.adapter.proposePhysical(workspace,'other',pd,p),null);
+ assert.deepEqual(await f.adapter.proposePhysical(workspace,node,pd,p),{status:'awaiting-owner',proposalSHA256:pd});
+ const options=await f.adapter.begin('physical',p,proof);assert.ok(options);
+ assert.equal(await f.adapter.finish('physical',p,proof,f.assertion(options!.challenge,8)),null);
+ assert.equal(f.counter(),8);assert.equal(f.adapter.readSignedPhysical(workspace,node,pd),null);
+ assert.equal((await f.adapter.physicalCandidate(node,proof))?.status,'prepared');
+ assert.equal(await f.adapter.begin('physical',p,proof),null);
+ assert.deepEqual(await f.adapter.resume('physical',p,proof),result);
+ assert.deepEqual(f.adapter.readSignedPhysical(workspace,node,pd),result);
+ assert.equal(f.adapter.readSignedPhysical(workspace,'other',pd),null);
+ assert.equal((await f.adapter.physicalCandidate(node,proof))?.status,'approved');
+ f.advance(16*60_000);
+ assert.equal((await f.adapter.physicalCandidate(node,f.proof()))?.status,'approved');
+ f.advance(45*60_000);
+ const now=Math.floor(f.options.now()/1000),replacement=structuredClone(p);
+ replacement.policy.remote.issuedAt=now;
+ replacement.policy.remote.expiresAt=now+3600;
+ assert.equal(await f.adapter.proposePhysical(workspace,node,await physicalProposalDigest(replacement),replacement),null);
+ assert.equal(f.counter(),8);
+});
+
+test('expired unfinished physical proposal renews only the same scope with fresh owner approval',async()=>{
+ const f=fixture(),{p,node,physicalProposalDigest}=await physicalFixture(f),proof=f.proof();
+ const pd=await physicalProposalDigest(p);
+ let approvals=0,oldNonce='';
+ f.env.PHYSICAL_DELTA_OWNER_ENABLED='true';
+ f.env.BASELINE_POLICY_SIGNER={async signPhysical(q:any,pr:any,nonce:string){
+  approvals++;
+  if(approvals===1)oldNonce=nonce;
+  const current=await physicalProposalDigest(q);
+  assert.equal(f.adapter.consumePhysicalApproval(nonce,current,await digest(pr.jwt)),true);
+  return null;
+ },async resumePhysical(){return null;}};
+ assert.ok(await f.adapter.proposePhysical(workspace,node,pd,p));
+ const original=await f.adapter.begin('physical',p,proof);
+ assert.ok(original);
+ await f.adapter.finish('physical',p,proof,f.assertion(original!.challenge,8));
+ assert.equal(approvals,1);
+
+ f.advance(3600_000);
+ const renewed=structuredClone(p),now=Math.floor(f.options.now()/1000),fresh=f.proof();
+ renewed.policy.remote.issuedAt=now;
+ renewed.policy.remote.expiresAt=now+3600;
+ const next=await physicalProposalDigest(renewed);
+ const changed=structuredClone(renewed);
+ changed.policy.remote.baselineManifestSHA256='9'.repeat(64);
+ assert.equal(await f.adapter.proposePhysical(workspace,node,await physicalProposalDigest(changed),changed),null);
+ assert.equal(await f.adapter.proposePhysical(workspace,'other',next,renewed),null);
+ assert.deepEqual(await f.adapter.proposePhysical(workspace,node,next,renewed),{status:'awaiting-owner',proposalSHA256:next});
+ assert.equal((await f.adapter.physicalCandidate(node,fresh))?.status,'awaiting-owner');
+ assert.equal(await f.adapter.begin('physical',renewed,proof),null);
+ assert.equal(f.adapter.consumePhysicalApproval(oldNonce,next,await digest(fresh.jwt)),false);
+ assert.equal(f.adapter.readSignedPhysical(workspace,node,next),null);
+ assert.equal(approvals,1);
+
+ const options=await f.adapter.begin('physical',renewed,fresh);
+ assert.ok(options);
+ await f.adapter.finish('physical',renewed,fresh,f.assertion(options!.challenge,9));
+ assert.equal(await f.adapter.finish('physical',renewed,fresh,f.assertion(original!.challenge,10)),null);
+ assert.equal(approvals,2);
+ assert.equal(f.counter(),9);
+});
+
+test('exact per-device owner GET route reaches all three handlers without broad query access',async()=>{
+  const {ownerPolicyStepUpHTTP,ownerPolicyRoute}=await import('../worker/src/owner-policy-stepup-http.ts');
+  const f=fixture(),proof=f.proof(),calls:string[]=[];
+  const deposit={scope:{purpose:'workspace-recovery',workspace,dataset:'db',sender:'node',receiver:'workspace-recovery',keyId:'key',keyEpoch:1,recoveryFingerprint:'a'.repeat(64),envelopeSHA256:'b'.repeat(64)},enabled:true,expectedRevision:0};
+  const env={...f.env,GATE_OWNER_POLICY_STEPUP_ENABLED:'true',GATE_KMS_REGISTRATION_ENABLED:'true',GATE_WORKSPACE_RECOVERY_DEPOSIT_ENABLED:'true',GATE_WORKSPACE_RECOVERY_DEPOSIT_PROPOSALS:JSON.stringify([deposit]),GATE_PHYSICAL_DELTA_OWNER_ENABLED:'true',
+    OWNER_POLICY_STEPUP:{begin:f.adapter.begin,finish:f.adapter.finish,
+      async registrationCandidate(node:unknown){calls.push('registration:'+node);return {candidate:null,registration:null};},
+      async workspaceRecoveryDepositStatus(){calls.push('recovery');return 'ready';},
+      async physicalCandidate(node:unknown){calls.push('physical:'+node);return {proposal:null,status:'not-configured'};}
+    }};
+  const route=(path:string,p=proof,method='GET',site=origin)=>new Request(site+path,{method,headers:{'cf-access-jwt-assertion':p.jwt}});
+  // Exact production wrapper predicate and authenticated handler in series.
+  async function outer(request:Request){return ownerPolicyRoute(request,env.DASHBOARD_ORIGIN)?await ownerPolicyStepUpHTTP(request,env,f.options):new Response(null,{status:404});}
+  for(const suffix of ['kms-registration','workspace-recovery','physical']){
+    const path='/v1/owner/policy/'+suffix;
+    const valid=await outer(route(path+'?node=node'));
+    assert.equal(valid?.status,200,suffix);
+    assert.equal(valid?.headers.get('cache-control'),'private, no-store');
+    assert.equal((await outer(route(path+'?node=node',f.proof({sub:'wrong'}))))?.status,403);
+    for(const tail of ['', '?', '?node=', '?node=%6eode', '?node=node&node=other','?node=node&other=x','?node=node%2Fother','?node='+('x'.repeat(65)),'?node=node#fragment']){
+      const req=route(path+tail);assert.equal(ownerPolicyRoute(req,origin),false,req.url);
+      assert.equal((await ownerPolicyStepUpHTTP(req,env,f.options))?.status,404,req.url);
+    }
+    assert.equal((await outer(route(path+'?node=node',proof,'POST')))?.status,404);
+    assert.equal((await outer(route(path+'?node=node',proof,'GET','https://device.example.test')))?.status,404);
+  }
+  assert.deepEqual(calls,['registration:node','recovery','physical:node']);
+  assert.equal(ownerPolicyRoute(route('/v1/owner/policy/setup'),origin),true);
+  assert.equal(ownerPolicyRoute(route('/v1/owner/policy/mappings?node=node'),origin),false);
+  assert.equal(ownerPolicyRoute(route('/v1/owner/policy/challenge',proof,'POST'),origin),true);
+  assert.equal(ownerPolicyRoute(route('/v1/owner/policy/challenge?node=node',proof,'POST'),origin),false);
+  assert.equal(ownerPolicyRoute(route('/v1/nodes'),origin),false);
 });

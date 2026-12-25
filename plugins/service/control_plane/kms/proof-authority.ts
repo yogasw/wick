@@ -10,6 +10,8 @@ export interface ResolvedExchange {
   nodeActive: boolean;
   ownerSessionActive: boolean;
   ownerMFA: boolean;
+  authorizationKind?:"manual-passkey"|"trusted-device-policy";
+  authorizationActive?:boolean;
   status: string;
   epoch: number;
   witness: string;
@@ -61,7 +63,7 @@ export function createProofAuthority(authority: ProofAuthority) {
     const proof = Uint8Array.from(signature);
     const publicRecipient = Uint8Array.from(sessionPublicKey);
     const resolved = await authority.inspectExchange(nodeSessionHandle, exchange);
-    assert(resolved?.nodeActive === true && resolved.ownerSessionActive === true &&
+    assert(resolved?.nodeActive === true && (resolved.ownerSessionActive === true||((resolved.authorizationKind==="manual-passkey"||resolved.authorizationKind==="trusted-device-policy")&&resolved.authorizationActive===true)) &&
       resolved.ownerMFA === true && resolved.status === "approved" &&
       Number.isSafeInteger(resolved.epoch) && resolved.epoch > 0 &&
       typeof resolved.witness === "string" && resolved.witness.length > 0 &&

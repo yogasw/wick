@@ -44,16 +44,47 @@ export interface JoinRecipient {
   recoveryFingerprint: string
 }
 
+// Resume is an entirely new owner ceremony for an already claimed invitation.
+ // The original ticket, decision, device signing key and recovery key stay fixed.
+export interface JoinResumeIntent {
+ kind:'resume-join'
+ workspace:string
+ sourceNode:string
+ recipientNode:string
+ graphId:string
+ ticketHash:string
+ decisionSignature:string
+ recipientFingerprint:string
+ recoveryFingerprint:string
+ receiptDigest:string
+ expiresAt:number
+}
+export function resumeJoinIntent(d:DatabaseJoinDecision,r:JoinRecipient,expiresAt:number):JoinResumeIntent{
+ return {kind:'resume-join',workspace:d.workspace,sourceNode:d.sourceNode,recipientNode:r.nodeId,graphId:d.graphId,ticketHash:d.ticketHash,decisionSignature:d.signature,recipientFingerprint:r.fingerprint,recoveryFingerprint:r.recoveryFingerprint,receiptDigest:d.receiptDigest,expiresAt}
+}
+export function validResumeJoinIntent(raw:unknown,workspace:string,graphId:string,now:number):raw is JoinResumeIntent{
+ if(!raw||typeof raw!=='object'||Array.isArray(raw))return false
+ const i=raw as JoinResumeIntent,keys=['kind','workspace','sourceNode','recipientNode','graphId','ticketHash','decisionSignature','recipientFingerprint','recoveryFingerprint','receiptDigest','expiresAt']
+ return Object.keys(i).length===keys.length&&keys.every(k=>Object.hasOwn(i,k))&&i.kind==='resume-join'&&i.workspace===workspace&&identifier.test(i.workspace)&&identifier.test(i.sourceNode)&&identifier.test(i.recipientNode)&&i.sourceNode!==i.recipientNode&&i.graphId===graphId&&graph.test(i.graphId)&&isToken(i.ticketHash)&&signature.test(i.decisionSignature)&&isToken(i.recipientFingerprint)&&hash.test(i.recoveryFingerprint)&&hash.test(i.receiptDigest)&&Number.isSafeInteger(i.expiresAt)&&i.expiresAt>now&&i.expiresAt<=now+302000
+}
+export function sameResumeJoinIntent(i:JoinResumeIntent,d:DatabaseJoinDecision,r:JoinRecipient):boolean{
+ return JSON.stringify(resumeJoinIntent(d,r,i.expiresAt))===JSON.stringify(i)
+}
+export type JoinResumeStatus={state:'awaiting-authority'|'awaiting-recovery-proof'|'awaiting-artifact'|'resume-required';sourceTrustExpiresAt:number|null;resumeAvailable:boolean}
+export interface JoinOwnerProof {jwt:string;origin:string;joinPasskey?:{label:string;nonce:string;assertion:unknown}}
+
 export interface DatabaseJoinAuthority {
   readiness(): Promise<unknown>
   sourceTrustFor?(decision:DatabaseJoinDecision):Promise<import("./join-token.ts").SignedSourceJoinTrust>
   // The service independently verifies the original owner ceremony and
   // current source custody/committed receipt before signing this decision.
-  issue(intent: JoinIssueIntent, ownerProof: {jwt:string,origin:string}): Promise<unknown>
+  issue(intent: JoinIssueIntent, ownerProof: JoinOwnerProof): Promise<unknown>
   // Independently verify the decision's signature, live policy, exact
   // enrolled recipient proof and idempotently queue new artifact creation.
   // Never return a storage grant, plaintext or recovery private key here.
   queueJoin(decision: DatabaseJoinDecision, recipient: JoinRecipient): Promise<unknown>
+  resumeStatus?(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<JoinResumeStatus>
+  resume?(intent:JoinResumeIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof):Promise<unknown>
 }
 export interface PendingDatabaseJoin {
   decision: DatabaseJoinDecision
@@ -127,7 +158,7 @@ export function recordJoin(tx:Store, node:NodeRecord, decision:DatabaseJoinDecis
 // independently enforces the same revocations on any queued artifact.
 export function revokeJoin(tx:Store,nodeId:string):void {
   for (const [recordKey,record] of tx.list<PendingDatabaseJoin>('database-join:',201)) {
-    if (record.enrolledNodeId===nodeId || record.decision.sourceNode===nodeId) tx.remove(recordKey)
+    if (record.enrolledNodeId===nodeId || record.decision.sourceNode===nodeId) {tx.remove(recordKey);tx.remove('join-match-recheck:'+record.enrolledNodeId)}
   }
 }
 

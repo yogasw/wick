@@ -25,6 +25,7 @@ import (
 )
 
 const cfgLogicalRuntime = "logical_sync_runtime"
+const cfgLogicalMatch = "logical_match_runtime"
 
 var errLogicalRuntime = errors.New("reviewed logical runtime unavailable")
 
@@ -348,7 +349,25 @@ func (c *pairingController) logicalServiceTick(ctx context.Context, profile stri
 	c.logicalCaptureRotation = supervisor.Rotation()
 	c.logicalApplyRotation = runner.Rotation()
 	if e != nil {
+		if c.cfg(cfgLogicalMatch) == "true" || c.r2ImportReady() {
+			c.logicalMatchStatus = "Current match check deferred; sync retry pending"
+		}
 		return "Sync paused; authorized retry pending", e
+	}
+	// Attest only after the successful sync cycle so the evidence reflects
+	// the newly applied or captured heads. Reporting is read-only. A
+	// disabled/older Gate or an incomplete core approval must not stop delivery.
+	if (c.cfg(cfgLogicalMatch) == "true" || c.r2ImportReady()) && !time.Now().Before(c.logicalMatchNext) {
+		c.logicalMatchNext = time.Now().Add(time.Minute)
+		if evidence, err := bridge.AttestMatch(ctx, cohort); err == nil {
+			if err = session.SubmitMatchEvidence(ctx, evidence); err == nil {
+				c.logicalMatchStatus = "Current component heads attested"
+			} else {
+				c.logicalMatchStatus = "Waiting for Gate match verification"
+			}
+		} else {
+			c.logicalMatchStatus = "Waiting for core current-head verification"
+		}
 	}
 	c.logicalCursor = tick.Delivery.Cursor
 	if tick.Captured {

@@ -515,3 +515,73 @@ Provider references: [multipart upload metadata](https://developers.cloudflare.c
 [Worker subdomain settings](https://developers.cloudflare.com/api/workers/legacy/scripts/subdomain/methods/create/),
 [cron update](https://developers.cloudflare.com/api/workers/scripts/schedules/methods/update/),
 [R2 object metadata listing](https://developers.cloudflare.com/api/r2/objects/methods/list/).
+
+### Compact deployment option: one additional Worker
+
+For smaller installations, use `tools/logical-compact-provider-plan.ts`.
+The three logical trust domains remain separate, but only *one* Worker is
+new. The compact logical authority exports the named Join, mapping, policy
+and delivery services and keeps four independent SQLite DO namespaces.
+It never receives an R2 binding or the content receipt/remote-apply keys.
+The existing private chunk signer is upgraded with dedicated logical signing
+entrypoints and distinct purpose keys (the narrow Join invitation key remains
+on the Join authority); the existing private ciphertext storage is upgraded
+with the exact graph-pinned logical storage entrypoint. Keep every original
+physical binding, key and DO namespace. Grant no generic signing RPC,
+no public route, and no preview URL. The Gate receives only the same narrow
+named RPC capabilities as in the larger graph. This intentionally shares
+a signer failure domain for physical and logical signatures in exchange for
+fewer Workers; named entrypoints and distinct keys/domains still prevent
+cross-purpose use by ordinary callers. The storage worker holds no signing
+key and the signer has no R2 binding.
+
+Run `WICK_COMPACT_LOGICAL_TEST=true node sync/logical-runtime-smoke.ts`
+for an actual Workerd combined authority/signer runtime test (synthetic
+identity/evidence/storage). Cloudflare provider deployment and real paired
+device Join are still separate gates. All Gate flags remain off until
+the reviewed graph and peer verification are ready.
+
+### Consolidate without adding any Worker (recommended for an existing Gate)
+
+For an installation that already has the physical chunk authority, signer,
+and storage Workers, `tools/logical-no-new-worker-plan.ts` is an offline
+phase-one plan. Reuse the physical authority with an **additive** migration
+of four new logical DO classes; retain the old ChunkProgressRegistry class,
+namespace and migration tag precondition. The emitted plan explicitly retains
+the physical CHUNK_PROGRESS namespace binding, storage/reader/receipt/readiness
+RPCs, STAGING and IMMUTABLE buckets, both physical lease-verifier bindings,
+and the original receipt signing secret name. Existing live namespace IDs,
+physical graph ID and other current bindings still require exact readback;
+the offline plan alone is never a replacement deployment. Reuse its existing private signer
+and storage. The storage module also exports the old immutable reader and
+aggregate metadata capability; the authority exports the old stateless
+chunk/envelope owner policy capabilities. Rebind these four exact named RPCs
+only after checking old/new implementations and preserving rollback versions.
+Then the separate reader, metadata, chunk-owner and envelope-owner Workers
+can be retired after provider/runtime verification. No new Worker or bucket
+is created. All new Join flags remain false until reviewed peer testing.
+
+The eventual three-Worker topology is Gate, private Control & Security,
+private R2 Storage. Additional existing stateful/security Workers cannot
+be removed merely by re-exporting their classes: migrate the original
+KeyEnvelopeRegistry, OwnerPolicyStepUpState, ApprovalState and legacy
+GatePasskeys namespaces using a verified Cloudflare same-account transfer.
+Preserve every existing signing private key and public pin, passkey RP and
+counter, command/receipt history, revocation and recovery envelopes. Cloudflare
+does not return secret values when reading worker configuration. Require
+verified original key custody or an explicit tested re-key/rewrap protocol;
+do not reset keys, recreate DOs or delete legacy Workers to force consolidation.
+Retain the old Workers until the receiver owns the same namespace IDs and
+the pre/post provider test demonstrates identical authorized reads and
+revocation/anti-replay behavior. State transfer is a later, separately
+reviewed maintenance operation; this plan never performs it.
+
+Local validation:
+```sh
+WICK_COMPACT_LOGICAL_TEST=true WICK_REUSE_PHYSICAL_AUTHORITY=true node sync/logical-runtime-smoke.ts
+WICK_CONSOLIDATED_CONTROL_TEST=true node sync/chunk-progress-smoke.ts
+```
+
+Both use actual Workerd named RPC and SQLite DOs, with synthetic auth,
+provider storage and keys. They test preservation of physical RPCs and
+new logical behavior, not actual state transfer or production deployment.

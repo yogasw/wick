@@ -347,3 +347,26 @@ func (s *Session) ReadConnectorUnion(ctx context.Context, c replica.ConnectorCat
 	}
 	return result.Keys, true, nil
 }
+
+// SubmitMatchEvidence carries a core-signed current-head attestation. The
+// private authority independently verifies the local mapping pin and current
+// committed heads; zero or pending heads never imply data equality.
+func (s *Session) SubmitMatchEvidence(ctx context.Context, e replica.MatchEvidence) error {
+	if s == nil || s.client == nil || e.Workspace != s.client.workspace || e.Node != s.nodeID || !replica.Digest(e.GraphID) || !replica.Digest(e.MappingDigest) || len(e.Heads) > 1024 || len(e.Signature) != 86 {
+		return errLogicalSync
+	}
+	raw, err := json.Marshal(e)
+	if err != nil || len(raw) > 262144 {
+		return errLogicalSync
+	}
+	var reply struct {
+		Status string `json:"status"`
+	}
+	if err = s.logicalCall(ctx, "mapping_match", logicalHash(string(raw)), raw, &reply); err != nil {
+		return err
+	}
+	if reply.Status != "accepted" {
+		return errLogicalSync
+	}
+	return nil
+}

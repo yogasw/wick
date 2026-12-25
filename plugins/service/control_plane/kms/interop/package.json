@@ -7,6 +7,7 @@
   },
   "private": true,
   "scripts": {
-    "test": "bash -o pipefail -c 'go run fixture.go | node run.ts | go run fixture.go verify'"
+    "test": "bash -o pipefail -c 'go run fixture.go | node run.ts | go run fixture.go verify'",
+    "test:native-migration": "bash -euo pipefail -c 'tmp=$(mktemp -d); trap \"rm -rf -- \\\"$tmp\\\"\" EXIT; (cd ../../../../..; go build -o \"$tmp/core\" ./plugins/service/control_plane/kms/interop/native-migration; go test -c -o \"$tmp/exchange.test\" ./plugins/connector/secure_exchange); WICK_INTEROP_NATIVE=\"$tmp/core\" WICK_INTEROP_EXCHANGE=\"$tmp/exchange.test\" node run.ts --replica-only --native-migration'"
   }
 }

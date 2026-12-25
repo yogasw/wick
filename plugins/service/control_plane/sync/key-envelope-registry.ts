@@ -8,29 +8,23 @@ export const KEY_ENVELOPE_LIMIT=16*1024;
 // guards against accidentally passing a raw 32-byte key without parsing
 // or claiming cryptographic validation of arbitrary opaque ciphertext.
 export const KEY_ENVELOPE_MIN=1024;
-export type EnvelopePurpose="snapshot"|"delta";
-export interface EnvelopeScope {
-  purpose:EnvelopePurpose,workspace:string,dataset:string,sender:string,receiver:string,
-  keyId:string,keyEpoch:number,recoveryFingerprint:string,envelopeSHA256:string,
-}
+import {parseEnvelopeScope} from "./key-envelope-contract.ts";
+import type {EnvelopeScope} from "./key-envelope-contract.ts";
+export {parseEnvelopeScope,WORKSPACE_RECOVERY_RECIPIENT} from "./key-envelope-contract.ts";
+export type {EnvelopeScope,EnvelopePurpose} from "./key-envelope-contract.ts";
 type Policy={scope:EnvelopeScope,revision:number,enabled:boolean};
 type RecordValue={scope:EnvelopeScope,ciphertext:string,length:number};
-const id=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
-const hash=/^[a-f0-9]{64}$/u;
 const deny=()=>Error("key_envelope_not_authorized");
 const sha=async(bytes:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
-export function parseEnvelopeScope(raw:unknown):EnvelopeScope {
-  if(raw===null||typeof raw!=="object"||Array.isArray(raw))throw deny();
-  const {purpose,workspace,dataset,sender,receiver,keyId,keyEpoch,recoveryFingerprint,envelopeSHA256}=raw as EnvelopeScope;
-  const s={purpose,workspace,dataset,sender,receiver,keyId,keyEpoch,recoveryFingerprint,envelopeSHA256};
-  if(Object.keys(raw).length!==Object.keys(s).length||!Object.keys(s).every(k=>Object.hasOwn(raw,k))||
-    !["snapshot","delta"].includes(purpose)||
-    ![workspace,dataset,sender,receiver,keyId].every(v=>typeof v==="string"&&id.test(v))||
-    !Number.isSafeInteger(keyEpoch)||keyEpoch<1||keyEpoch>0xffffffff||
-    typeof recoveryFingerprint!=="string"||!hash.test(recoveryFingerprint)||
-    typeof envelopeSHA256!=="string"||!hash.test(envelopeSHA256))throw deny();
-  return s;
+// Deterministic, immutable replica identity. Do not expose workspace/node
+// names in the R2 object key. The scope is authenticated by the existing
+// registry before the private Storage Worker may act on this object.
+export async function envelopeReplicaRef(raw:unknown):Promise<string>{
+  const scope=parseEnvelopeScope(raw);
+  return "wick-key-envelope/v1/"+await sha(new TextEncoder().encode(JSON.stringify(scope)));
 }
+export const validEnvelopeBytes=async(scope:EnvelopeScope,bytes:unknown):Promise<boolean>=>
+  bytes instanceof Uint8Array&&bytes.byteLength>=KEY_ENVELOPE_MIN&&bytes.byteLength<=KEY_ENVELOPE_LIMIT&&await sha(bytes)===scope.envelopeSHA256;
 const equal=(a:EnvelopeScope,b:EnvelopeScope)=>JSON.stringify(a)===JSON.stringify(b);
 const scopeKey=(s:EnvelopeScope)=>JSON.stringify([s.purpose,s.workspace,s.dataset,s.sender,s.receiver]);
 const policyKey=(s:EnvelopeScope)=>"key-envelope:policy:"+scopeKey(s);
@@ -49,9 +43,21 @@ export interface EnvelopeDeps {
   store:Store;
   authenticate:(workspace:string,actor:string,intent:string,credential:unknown)=>Promise<boolean>;
   live:(workspace:string,node:string)=>Promise<boolean>;
+  workspaceRecoveryFingerprint?:string;
 }
-export function createKeyEnvelopeRegistry({store,authenticate,live}:EnvelopeDeps) {
+export function createKeyEnvelopeRegistry({store,authenticate,live,workspaceRecoveryFingerprint}:EnvelopeDeps) {
+  function sourcePolicy(tx:Store,scope:EnvelopeScope){
+    if(scope.purpose!=="workspace-recovery")return;
+    if(!workspaceRecoveryFingerprint||scope.recoveryFingerprint!==workspaceRecoveryFingerprint)throw deny();
+    const source={...scope,purpose:"snapshot" as const,receiver:scope.sender};
+    const p=tx.get<Policy>(policyKey(source));
+    if(!p?.enabled||p.scope.keyId!==scope.keyId||p.scope.keyEpoch!==scope.keyEpoch||
+      p.scope.recoveryFingerprint===scope.recoveryFingerprint||p.scope.envelopeSHA256===scope.envelopeSHA256)throw deny();
+    const original=tx.get<RecordValue>(objectKey(p.scope));
+    if(!original||!equal(original.scope,p.scope))throw deny();
+  }
   function requirePolicy(tx:Store,scope:EnvelopeScope,revision?:number):Policy {
+    sourcePolicy(tx,scope);
     const p=tx.get<Policy>(policyKey(scope));
     if(!p?.enabled||!equal(p.scope,scope)||(revision!==undefined&&p.revision!==revision))throw deny();
     return p;
@@ -65,8 +71,13 @@ export function createKeyEnvelopeRegistry({store,authenticate,live}:EnvelopeDeps
         expectedRevision<0||expectedRevision>=Number.MAX_SAFE_INTEGER)throw deny();
     return store.atomic(tx=>{
       const prior=tx.get<Policy>(policyKey(scope));
-      const other=tx.get<Policy>(policyKey({...scope,purpose:scope.purpose==="snapshot"?"delta":"snapshot"}));
-      if(other?.scope.envelopeSHA256===scope.envelopeSHA256)throw deny();
+      if(enabled)sourcePolicy(tx,scope);
+      // Ordinary snapshot and delta remain separate; workspace custody
+      // is additionally pinned to the exact existing source epoch.
+      if(scope.purpose!=="workspace-recovery"){
+        const other=tx.get<Policy>(policyKey({...scope,purpose:scope.purpose==="snapshot"?"delta":"snapshot"}));
+        if(other?.scope.envelopeSHA256===scope.envelopeSHA256)throw deny();
+      }
       if((prior?.revision??0)!==expectedRevision||
         (prior&&(scope.keyEpoch<prior.scope.keyEpoch||
           (scope.keyEpoch>prior.scope.keyEpoch&&scope.envelopeSHA256===prior.scope.envelopeSHA256)||
@@ -76,10 +87,25 @@ export function createKeyEnvelopeRegistry({store,authenticate,live}:EnvelopeDeps
     });
   }
   function initialApproved(raw:unknown){
-    try{const scope=parseEnvelopeScope(raw),prior=store.get<Policy>(policyKey(scope));return prior?.enabled===true&&prior.revision===1&&equal(prior.scope,scope);}catch{return false;}
+    try{const scope=parseEnvelopeScope(raw),prior=store.get<Policy>(policyKey(scope));sourcePolicy(store,scope);return prior?.enabled===true&&prior.revision===1&&equal(prior.scope,scope);}catch{return false;}
+  }
+  // An initial custody approval cannot replace, rotate, or revive a retired
+  // policy. Distinguish a genuinely empty CAS slot from a stale proposal.
+  function workspaceDepositPolicyState(raw: unknown): "ready" | "approved" | "blocked" {
+    try {
+      const scope = parseEnvelopeScope(raw);
+      if (scope.purpose !== "workspace-recovery") return "blocked";
+      sourcePolicy(store, scope);
+      const prior = store.get<Policy>(policyKey(scope));
+      if (!prior) return "ready";
+      return prior.enabled && prior.revision === 1 && equal(prior.scope, scope) ? "approved" : "blocked";
+    } catch { return "blocked"; }
   }
   async function checkLive(scope:EnvelopeScope){
-    if(await live(scope.workspace,scope.sender)!==true||await live(scope.workspace,scope.receiver)!==true)throw deny();
+    if(await live(scope.workspace,scope.sender)!==true)throw deny();
+    if(scope.purpose==="workspace-recovery"){
+      if(scope.recoveryFingerprint!==workspaceRecoveryFingerprint)throw deny();
+    }else if(await live(scope.workspace,scope.receiver)!==true)throw deny();
   }
   async function proof(scope:EnvelopeScope,actor:string,action:"store_key_envelope"|"read_key_envelope",credential:unknown){
     const intent=JSON.stringify({action,workspace:scope.workspace,actor_node:actor,purpose:scope.purpose,
@@ -109,6 +135,8 @@ export function createKeyEnvelopeRegistry({store,authenticate,live}:EnvelopeDeps
   }
   async function read(raw:unknown,credential:unknown) {
     const scope=parseEnvelopeScope(raw);
+    // Custody is not an enrolled node. No device-readable workspace envelope.
+    if(scope.purpose==="workspace-recovery")throw deny();
     await proof(scope,scope.receiver,"read_key_envelope",credential);
     const p=requirePolicy(store,scope);
     let existing=store.get<RecordValue>(objectKey(scope));
@@ -130,6 +158,17 @@ export function createKeyEnvelopeRegistry({store,authenticate,live}:EnvelopeDeps
   // exact policy, recipient public hash, purpose, key epoch, opaque digest and
   // liveness; it returns no ciphertext or key material. Each use rechecks
   // current state; do not cache readiness across revocation/policy changes.
+  // Internal ciphertext-only read after the private DO has independently
+  // verified an exact signed workspace restore permit. No device or named
+  // public-facing publisher/recipient RPC has access to this method.
+  async function readWorkspaceCustody(raw:unknown){
+    const scope=parseEnvelopeScope(raw);if(scope.purpose!=="workspace-recovery")throw deny();
+    const p=requirePolicy(store,scope);
+    const existing=store.get<RecordValue>(objectKey(scope));if(!existing||!equal(existing.scope,scope))throw deny();
+    const bytes=opaqueDecode(existing);if(await sha(bytes)!==scope.envelopeSHA256)throw deny();
+    await checkLive(scope);requirePolicy(store,scope,p.revision);
+    return bytes;
+  }
   async function committed(raw:unknown) {
     const scope=parseEnvelopeScope(raw);
     const p=requirePolicy(store,scope);
@@ -149,5 +188,5 @@ export function createKeyEnvelopeRegistry({store,authenticate,live}:EnvelopeDeps
     if(!p?.enabled||p.scope.keyId!==query.keyId||p.scope.keyEpoch!==query.keyEpoch)throw deny();
     return await committed(p.scope)?p.scope:null;
   }
-  return {initialApproved,setPolicy,publish,read,committed,resolveCommitted};
+  return {initialApproved,setPolicy,publish,read,committed,resolveCommitted,readWorkspaceCustody,workspaceDepositPolicyState};
 }

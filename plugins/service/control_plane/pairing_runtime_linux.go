@@ -127,7 +127,8 @@ func provisionPairPaths(state, credential string) error {
 
 func (c *pairingController) inspect(ctx context.Context) pairingStatus {
 	state, cred, defaults := c.pairPaths()
-	s := pairingStatus{State: state, Credential: cred, MappingStatus: c.mappingStatus, LogicalStatus: c.logicalStatus, LogicalCursor: c.logicalCursor, JoinStatus: c.joinStatus, Detail: "Configure an existing protected device state and credential in the service settings, or clear both overrides to use the default paths."}
+	physicalStatus, physicalProgress := c.physicalObservation()
+	s := pairingStatus{PhysicalStatus: physicalStatus, PhysicalProgress: physicalProgress, State: state, Credential: cred, MappingStatus: c.mappingStatus, LogicalStatus: c.logicalStatus, LogicalCursor: c.logicalCursor, JoinStatus: c.joinStatus, JoinR2Status: c.joinR2Status, LogicalMatchStatus: c.logicalMatchStatus, Detail: "Configure an existing protected device state and credential in the service settings, or clear both overrides to use the default paths."}
 	if defaults && absent(state) && absent(cred) {
 		s.Fresh = true
 		s.Provision = true
@@ -242,7 +243,8 @@ func (c *pairingController) heartbeat(ctx context.Context, s pairingStatus) erro
 	// runNode treats a cancelled CLI heartbeat as success when exiting the
 	// command; require confirmed nonempty output and a still-live request.
 	var out bytes.Buffer
-	err := runNode(ctx, []string{"heartbeat", "-state", s.State, "-credential", s.Credential, "-version", s.Version}, &out, nil, c.roots)
+	observation := c.nativeRuntimeObservation()
+	err := runNodeObserved(ctx, []string{"heartbeat", "-state", s.State, "-credential", s.Credential, "-version", s.Version}, &out, nil, c.roots, nil, nil, false, &observation)
 	if err != nil || ctx.Err() != nil || strings.TrimSpace(out.String()) != "Heartbeat verified for "+s.NodeID {
 		return errors.New("heartbeat not confirmed")
 	}

@@ -85,11 +85,12 @@ func parseGatePairingToken(value string, now time.Time) (gatePairingToken, error
 }
 
 const (
-	cfgPairState      = "pairing_state_dir"
-	cfgPairCredential = "pairing_credential_file"
-	cfgPairVersion    = "pairing_wick_version"
-	cfgPairHeartbeat  = "pairing_heartbeat"
-	pairingPath       = "/x/control_plane/pairing"
+	cfgPairState       = "pairing_state_dir"
+	cfgPairCredential  = "pairing_credential_file"
+	cfgPairVersion     = "pairing_wick_version"
+	cfgPairHeartbeat   = "pairing_heartbeat"
+	cfgPhysicalRuntime = "physical_delta_runtime"
+	pairingPath        = "/x/control_plane/pairing"
 )
 
 type pairingStatus struct {
@@ -102,6 +103,9 @@ type pairingStatus struct {
 	LogicalStatus                                                     string
 	LogicalCursor                                                     uint64
 	JoinStatus                                                        string
+	JoinR2Status                                                      string
+	LogicalMatchStatus                                                string
+	PhysicalStatus, PhysicalProgress                                  string
 }
 
 // Local observations are advisory; only an independently verified remote
@@ -119,6 +123,7 @@ type pairingController struct {
 	hostVersion                                  func(context.Context) string
 	mu                                           sync.Mutex
 	lastScope, lastHeartbeat                     string
+	heartbeatNext                                time.Time
 	mappingStatus                                string
 	mappingProfile                               string
 	mappingNext                                  time.Time
@@ -130,6 +135,12 @@ type pairingController struct {
 	logicalFailures                              int
 	joinStatus                                   string
 	joinNext                                     time.Time
+	joinR2Next                                   time.Time
+	joinR2Status                                 string
+	logicalMatchNext                             time.Time
+	logicalMatchStatus                           string
+	physicalMu                                   sync.Mutex
+	physicalStatus, physicalProgress             string
 }
 
 func newPairingController(cfg func(string) string, roots *x509.CertPool) *pairingController {
@@ -144,6 +155,7 @@ func registerPairing(mux *http.ServeMux, cfg func(string) string) {
 	// There is no host lifecycle callback; the service process owns this
 	// goroutine and exits with it. Disabled unless an admin opts in.
 	go c.supervise()
+	go c.supervisePhysical()
 }
 
 // Whoami is an always-allowed local Host API method. Use the host-reported
@@ -176,19 +188,22 @@ func (c *pairingController) supervise() {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for range t.C {
+		autoR2 := c.r2ImportReady()
+		logicalEnabled := c.cfg(cfgLogicalRuntime) == "true" || autoR2
 		profile := strings.TrimSpace(c.cfg(cfgMappingSetup))
-		if profile == "" && (c.cfg(cfgLogicalRuntime) == "true" || c.joinBootstrapAvailable() || c.sourceJoinAvailable()) {
+		if profile == "" && (logicalEnabled || c.cfg(cfgPairHeartbeat) == "true" || c.joinBootstrapAvailable() || c.sourceJoinAvailable()) {
 			profile = automaticProfile()
 		}
 		sourcePin := strings.TrimSpace(c.cfg(cfgJoinSourcePin))
-		sourceAvailable := sourcePin != "" || ((c.cfg(cfgPairHeartbeat) == "true" || c.cfg(cfgLogicalRuntime) == "true") && c.sourceJoinAvailable())
-		if c.cfg(cfgPairHeartbeat) != "true" && profile == "" && !sourceAvailable && !c.joinBootstrapAvailable() {
+		sourceAvailable := sourcePin != "" || ((c.cfg(cfgPairHeartbeat) == "true" || logicalEnabled || c.cfg(cfgJoinR2Runtime) == "true") && c.sourceJoinAvailable())
+		if c.cfg(cfgPairHeartbeat) != "true" && profile == "" && !sourceAvailable && !c.joinBootstrapAvailable() && c.cfg(cfgJoinR2Runtime) != "true" {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		c.mu.Lock()
 		s := c.inspect(ctx)
-		if c.cfg(cfgPairHeartbeat) == "true" && s.Enrolled && s.HeartbeatReady {
+		if c.cfg(cfgPairHeartbeat) == "true" && !c.physicalManagesHeartbeat() && s.Enrolled && s.HeartbeatReady && !time.Now().Before(c.heartbeatNext) {
+			c.heartbeatNext = time.Now().Add(2 * time.Minute)
 			if err := c.heartbeat(ctx, s); err != nil {
 				c.lastScope = ""
 				c.lastHeartbeat = ""
@@ -208,12 +223,14 @@ func (c *pairingController) supervise() {
 		}
 		if profile != "" && s.Enrolled && c.mappingStatus != "Owner mapping installed" && !time.Now().Before(c.mappingNext) {
 			var err error
-			c.mappingStatus, err = c.mappingSetupTick(ctx, profile)
+			mappingCtx, mappingCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			c.mappingStatus, err = c.mappingSetupTick(mappingCtx, profile)
+			mappingCancel()
 			if err != nil {
 				c.mappingFailures = min(c.mappingFailures+1, 5)
 				delay := time.Minute * time.Duration(1<<c.mappingFailures)
 				if profile == automaticMappingProfile {
-					delay = 2 * time.Minute
+					delay = max(delay, 3*time.Minute)
 				}
 				var limited *nodeclient.LogicalRateLimit
 				if errors.As(err, &limited) && limited.RetryAfter > delay {
@@ -222,12 +239,15 @@ func (c *pairingController) supervise() {
 				c.mappingNext = time.Now().Add(delay)
 			} else {
 				c.mappingFailures = 0
-				c.mappingNext = time.Now().Add(time.Minute)
+				c.mappingNext = time.Now().Add(waitingControlPlaneDelay(c.mappingStatus))
 			}
 		}
-		if profile != "" && s.Enrolled && c.mappingStatus == "Owner mapping installed" && c.cfg(cfgLogicalRuntime) == "true" && !time.Now().Before(c.logicalNext) {
+		if profile != "" && s.Enrolled && c.mappingStatus == "Owner mapping installed" && logicalEnabled && !time.Now().Before(c.logicalNext) {
 			var err error
-			c.logicalStatus, err = c.logicalServiceTick(ctx, profile)
+			// Mapping and heartbeat must not consume the logical runtime's time budget.
+			logicalCtx, logicalCancel := context.WithTimeout(context.Background(), 45*time.Second)
+			c.logicalStatus, err = c.logicalServiceTick(logicalCtx, profile)
+			logicalCancel()
 			if err != nil {
 				c.logicalFailures = min(c.logicalFailures+1, 5)
 				delay := time.Minute * time.Duration(1<<c.logicalFailures)
@@ -243,26 +263,88 @@ func (c *pairingController) supervise() {
 		}
 		if s.Enrolled && sourceAvailable && !c.joinBootstrapAvailable() && !time.Now().Before(c.joinNext) {
 			var err error
-			c.joinStatus, err = c.sourceJoinTick(ctx, s, sourcePin)
-			c.joinNext = time.Now().Add(time.Minute)
+			joinCtx, joinCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			c.joinStatus, err = c.sourceJoinTick(joinCtx, s, sourcePin)
+			joinCancel()
+			c.joinNext = time.Now().Add(waitingControlPlaneDelay(c.joinStatus))
 			if err != nil {
-				c.joinNext = time.Now().Add(2 * time.Minute)
+				c.joinNext = time.Now().Add(3 * time.Minute)
 			}
 		}
 		if s.Enrolled && c.joinBootstrapAvailable() && !time.Now().Before(c.joinNext) {
 			var err error
-			c.joinStatus, err = c.joinBootstrapTick(ctx, s)
-			c.joinNext = time.Now().Add(time.Minute)
+			joinCtx, joinCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			c.joinStatus, err = c.joinBootstrapTick(joinCtx, s)
+			joinCancel()
+			c.joinNext = time.Now().Add(waitingControlPlaneDelay(c.joinStatus))
 			if err != nil {
-				c.joinNext = time.Now().Add(2 * time.Minute)
+				c.joinNext = time.Now().Add(3 * time.Minute)
 			}
 		}
-		if c.cfg(cfgLogicalRuntime) != "true" {
+		if !logicalEnabled {
 			c.logicalStatus = ""
+			c.logicalMatchStatus = ""
+		}
+		runR2 := s.Enrolled && c.cfg(cfgJoinR2Runtime) == "true" && !time.Now().Before(c.joinR2Next)
+		if c.cfg(cfgJoinR2Runtime) != "true" {
+			c.joinR2Status = ""
+		}
+		if runR2 {
+			c.joinR2Next = time.Now().Add(time.Minute)
 		}
 		c.mu.Unlock()
 		cancel()
+		if runR2 {
+			// Unlike metadata polling, reconstructing and integrity-checking a
+			// large SQLite snapshot can exceed 45 seconds. Keep a bounded budget
+			// below the five-minute heartbeat freshness window and permit expiry.
+			restoreCtx, restoreCancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			done := make(chan struct{})
+			go func() {
+				ticker := time.NewTicker(2 * time.Second)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-done:
+						return
+					case <-restoreCtx.Done():
+						return
+					case <-ticker.C:
+						if c.cfg(cfgJoinR2Runtime) != "true" {
+							restoreCancel()
+							return
+						}
+					}
+				}
+			}()
+			status, err := c.joinR2ServiceTick(restoreCtx, s)
+			close(done)
+			restoreCancel()
+			c.mu.Lock()
+			c.joinR2Status = status
+			c.joinR2Next = time.Now().Add(waitingControlPlaneDelay(status))
+			if err != nil {
+				delay := 2 * time.Minute
+				var limited *nodeclient.LogicalRateLimit
+				if errors.As(err, &limited) && limited.RetryAfter > delay {
+					delay = limited.RetryAfter
+				}
+				c.joinR2Next = time.Now().Add(delay)
+			}
+			c.mu.Unlock()
+		}
 	}
+}
+
+// Idle owner-approval discovery must not compete with active chunk
+// transfers. Three minutes stays inside the existing five-minute liveness
+// window for recipient bootstrap heartbeats.
+func waitingControlPlaneDelay(status string) time.Duration {
+	if strings.HasPrefix(status, "Waiting for") || strings.HasPrefix(status, "Join ") ||
+		status == "No pending source challenge" || status == "Owner mapping installed" {
+		return 3 * time.Minute
+	}
+	return time.Minute
 }
 
 var pairingPage = template.Must(template.New("pairing").Funcs(template.FuncMap{"r2Section": r2PairingSection}).Parse(`<!doctype html>
@@ -284,6 +366,7 @@ var pairingPage = template.Must(template.New("pairing").Funcs(template.FuncMap{"
 {{if and .Status.Prepared .Status.Available (not .Status.Enrolled)}}<details><summary>Legacy pairing ticket</summary><form method="post" action="/x/control_plane/pairing/enroll" autocomplete="off"><label for="legacy-ticket">One-time pairing ticket</label><input id="legacy-ticket" type="password" name="ticket" required minlength="43" maxlength="43" autocomplete="off" spellcheck="false"><button>Pair device</button></form></details>{{end}}</section>
 {{if .Status.Enrolled}}<section><h2>Device heartbeat</h2>{{if .Status.LastHeartbeat}}<p class="good">Last verified by this service: {{.Status.LastHeartbeat}}</p>{{else}}<p>No heartbeat verified by this service in its current process. Enrollment alone is not proof of connectivity.</p>{{end}}
 {{if .Status.HeartbeatReady}}<form method="post" action="/x/control_plane/pairing/heartbeat"><button>Verify heartbeat</button></form>{{else}}<p>The host version is unavailable. Configure the actual Wick build version in service settings to send a heartbeat.</p>{{end}}<p class="muted">Automatic heartbeat is {{if .Auto}}enabled{{else}}disabled{{end}}. Stop any other heartbeat supervisor before enabling it in the service settings.</p></section>{{end}}
+{{if .Status.JoinR2Status}}<section><h2>R2 Join restore</h2><span class="badge">{{.Status.JoinR2Status}}</span><p>Verified snapshot does not mean import or data match has completed.</p></section>{{end}}
 {{if .Status.MappingStatus}}<section><h2>Join / combine</h2><span class="badge">{{.Status.MappingStatus}}</span><p>Setup status only. It does not mean data has synced.</p></section>{{end}}
 {{if .Status.LogicalStatus}}<section><h2>Logical sync</h2><span class="badge">{{.Status.LogicalStatus}}</span><p>Verified detached cursor: {{.Status.LogicalCursor}}</p></section>{{end}}
 {{with r2Section .Status}}<section><h2>{{.Title}}</h2><span class="badge">{{.Status}}</span><p>{{.Description}}</p><dl>{{range .Details}}<dt>{{.Label}}</dt><dd>{{.Value}}</dd>{{end}}</dl><p class="muted">{{.Note}}</p></section>{{end}}</div></main></body></html>`))
@@ -569,6 +652,12 @@ func nativePairingPage(s pairingStatus, notice string, auto bool) wickplugin.Adm
 	if s.JoinStatus != "" {
 		doc.Sections = append(doc.Sections, wickplugin.AdminPageSection{Title: "Join enrollment", Status: s.JoinStatus, Description: "Protected recovery proof only; data synchronization requires approved record scope."})
 	}
+	if s.LogicalMatchStatus != "" {
+		doc.Sections = append(doc.Sections, wickplugin.AdminPageSection{Title: "Data validation", Status: s.LogicalMatchStatus, Description: "Gate compares both independently attested current approved record heads."})
+	}
+	if s.JoinR2Status != "" {
+		doc.Sections = append(doc.Sections, wickplugin.AdminPageSection{Title: "R2 Join restore", Status: s.JoinR2Status, Description: "Restore progress is separate from approved live import and data-match verification."})
+	}
 	if s.MappingStatus != "" {
 		doc.Sections = append(doc.Sections, wickplugin.AdminPageSection{Title: "Join / combine", Status: s.MappingStatus, Description: "Wick automatically checks for the exact Gate owner approval. This status reports setup only, not actual data sync."})
 	}
@@ -615,7 +704,14 @@ func r2PairingSection(s pairingStatus) wickplugin.AdminPageSection {
 		if b.Estimate != "" {
 			details = append(details, wickplugin.AdminPageDetail{Label: "Time remaining", Value: b.Estimate})
 		}
-		details = append(details, wickplugin.AdminPageDetail{Label: "Incremental sync", Value: "Native change capture not active"})
+		physical := s.PhysicalStatus
+		if physical == "" {
+			physical = "Native change capture not active"
+		}
+		details = append(details, wickplugin.AdminPageDetail{Label: "Incremental sync", Value: physical})
+		if s.PhysicalProgress != "" {
+			details = append(details, wickplugin.AdminPageDetail{Label: "Incremental progress", Value: s.PhysicalProgress})
+		}
 		sec := wickplugin.AdminPageSection{Title: "R2 sync", Status: b.Status, Description: b.Description, Details: details, Note: "An acknowledged backup is separate from incremental sync and restore verification."}
 		if b.TotalChunks > 0 && b.CipherBytes > 0 {
 			verified := int64(0)
@@ -648,7 +744,18 @@ func r2PairingSection(s pairingStatus) wickplugin.AdminPageSection {
 		return sec
 	}
 	if s.Busy {
-		return wickplugin.AdminPageSection{Title: "R2 sync", Status: "Protected operation in progress", Description: "Another operation holds the device lock; backup readiness cannot be checked yet. No setup or reset is needed.", Note: "Refresh after the protected operation completes."}
+		sec := wickplugin.AdminPageSection{Title: "R2 sync", Status: "Protected operation in progress", Description: "Another operation holds the device lock; backup readiness cannot be checked yet. No setup or reset is needed.", Note: "Refresh after the protected operation completes."}
+		if s.PhysicalStatus != "" {
+			sec.Details = append(sec.Details, wickplugin.AdminPageDetail{Label: "Incremental sync", Value: s.PhysicalStatus})
+		}
+		if s.PhysicalProgress != "" {
+			sec.Details = append(sec.Details, wickplugin.AdminPageDetail{Label: "Incremental progress", Value: s.PhysicalProgress})
+		}
+		return sec
+	}
+	physical := s.PhysicalStatus
+	if physical == "" {
+		physical = "Native change capture not active"
 	}
 	description := "Pair this device with Gate and verify its heartbeat first."
 	if s.Enrolled {
@@ -661,7 +768,7 @@ func r2PairingSection(s pairingStatus) wickplugin.AdminPageSection {
 		Title: "R2 sync", Status: "Setup required", Description: description,
 		Details: []wickplugin.AdminPageDetail{
 			{Label: "Encrypted backup", Value: "Owner policy, trusted storage and recovery key required"},
-			{Label: "Incremental sync", Value: "Native change capture not active"},
+			{Label: "Incremental sync", Value: physical},
 		},
 		Note: "Pairing alone does not upload your database or credentials.",
 	}

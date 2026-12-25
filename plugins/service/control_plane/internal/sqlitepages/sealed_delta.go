@@ -156,6 +156,19 @@ func SealIndexedDelta(ctx context.Context, dst io.Writer, key []byte, scope Delt
 // private detached image. The authorization callback is mandatory and
 // must verify the real receipt/lease; the test stub is not production.
 func ReplaySealedDelta(ctx context.Context, sealed *os.File, identity CipherIdentity, authorize func(context.Context, DeltaScope, CipherIdentity) error, key []byte, scope DeltaScope, base io.ReaderAt, expected Image, out *os.File, max, budget int64) error {
+	return replaySealedDelta(ctx, sealed, identity, authorize, key, scope, base, expected, out, max, budget, nil)
+}
+
+// ReplaySealedDeltaWithTargetBudget checks protected output capacity against
+// the authenticated target size before truncation or any plaintext writes.
+func ReplaySealedDeltaWithTargetBudget(ctx context.Context, sealed *os.File, identity CipherIdentity, authorize func(context.Context, DeltaScope, CipherIdentity) error, key []byte, scope DeltaScope, base io.ReaderAt, expected Image, out *os.File, max, budget int64, checkTarget func(int64) error) error {
+	if checkTarget == nil {
+		return ErrSealedDelta
+	}
+	return replaySealedDelta(ctx, sealed, identity, authorize, key, scope, base, expected, out, max, budget, checkTarget)
+}
+
+func replaySealedDelta(ctx context.Context, sealed *os.File, identity CipherIdentity, authorize func(context.Context, DeltaScope, CipherIdentity) error, key []byte, scope DeltaScope, base io.ReaderAt, expected Image, out *os.File, max, budget int64, checkTarget func(int64) error) error {
 	if sealed == nil || authorize == nil || scope.Generation < 2 || budget <= 0 || budget > max || max > 512<<20 ||
 		identity.Bytes < int64(len(deltaMagic)+4+28) || identity.Bytes > budget+(budget/512)*36+maxHeader+20 {
 		return ErrSealedDelta
@@ -219,11 +232,18 @@ func ReplaySealedDelta(ctx context.Context, sealed *os.File, identity CipherIden
 	}
 	canonical, err := json.Marshal(m)
 	if err != nil || !bytes.Equal(canonical, plain) || m.Generation != scope.Generation || m.Base != expected || m.PageSize < 512 || m.PageSize > 65536 ||
-		m.PageSize&(m.PageSize-1) != 0 || m.Changed > uint64(budget/int64(m.PageSize)) {
+		m.PageSize&(m.PageSize-1) != 0 || m.Changed > uint64(budget/int64(m.PageSize)) ||
+		m.Target.Size < int64(m.PageSize) || m.Target.Size > max || m.Target.Size%int64(m.PageSize) != 0 ||
+		m.Changed > uint64(m.Target.Size/int64(m.PageSize)) {
 		return ErrSealedDelta
 	}
 	if identity.Bytes != int64(len(deltaMagic)+4)+int64(headerSize)+int64(m.Changed)*int64(8+m.PageSize+a.Overhead()) {
 		return ErrSealedDelta
+	}
+	if checkTarget != nil {
+		if err := checkTarget(m.Target.Size); err != nil {
+			return err
+		}
 	}
 	headerHash := sha256.Sum256(header)
 	var ordinal uint64

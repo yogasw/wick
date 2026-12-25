@@ -282,6 +282,28 @@ func validBaselineAck(prepared snapshot.PreparedFullBaseline, key *ecdsa.PublicK
 	return a.ManifestSHA256 == prepared.ManifestSHA256 && snapshotstream.VerifyHistoricalChunkReceipt(key, prepared.Intent, prepared.Manifest, prepared.ManifestSHA256, &a.Receipt) == nil
 }
 
+// readAcknowledgedBaseline is read-only: select the original, exact signed
+// receipt already persisted by backup-baseline. Never create an alias or
+// rebase from a newly renewed transport receipt.
+func readAcknowledgedBaseline(j nodeBaselineJournal, p nodeBaselinePolicy, key *ecdsa.PublicKey) (snapshot.PreparedFullBaseline, nodeBaselineAck, error) {
+	var intent snapshotstream.BaselineIntent
+	var prepared snapshot.PreparedFullBaseline
+	var ack nodeBaselineAck
+	have, err := j.read("intent", &intent)
+	if err != nil || !have {
+		return prepared, ack, errBaselineJournal
+	}
+	have, err = j.read("prepared", &prepared)
+	if err != nil || !have || !preparedBaselineAllowed(p, intent, prepared) {
+		return prepared, ack, errBaselineJournal
+	}
+	have, err = j.read("receipt", &ack)
+	if err != nil || !have || !validBaselineAck(prepared, key, ack) {
+		return prepared, ack, errBaselineJournal
+	}
+	return prepared, ack, nil
+}
+
 // baselineCaptureFailure preserves a bounded diagnostic without printing raw
 // SQLite errors, source contents, filesystem paths or provider responses.
 func baselineCaptureFailure(err error) string {

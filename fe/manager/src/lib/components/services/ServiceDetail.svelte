@@ -10,6 +10,8 @@
   import HostAccessCard from "../plugins/host/HostAccessCard.svelte";
   import { Button, TextInput, ConfirmDialog } from "@wick-fe/common-ui";
   import { toastError } from "@wick-fe/common-stores";
+  import { APIError } from "@wick-fe/common-api";
+  import { claimServicePasskeyAutoPrompt, clearServicePasskeyAutoPrompt, openServicePasskey, servicePasskeyHref } from "./servicePasskey.js";
   import {
     getServicePlugin, serviceAction, setServiceConfig, setServiceAutoOff, generateServiceToken, rotateServiceToken, revokeServiceToken,
     type ServicePlugin, type ServiceConfigField, type ServiceAutoOffMode,
@@ -26,6 +28,7 @@
   let data = $state<ServicePlugin | null>(null);
   let loading = $state(true);
   let error = $state("");
+  let passkeyHref = $state("");
   let busy = $state("");
   let tokenName = $state("");
   let secret = $state<{ name: string; value: string } | null>(null);
@@ -110,8 +113,27 @@
     try {
       data = await getServicePlugin(serviceKey);
       error = "";
+      passkeyHref = "";
+      clearServicePasskeyAutoPrompt(serviceKey);
     } catch (e) {
-      if (!silent) error = e instanceof Error ? e.message : String(e);
+      const href = servicePasskeyHref(e, serviceKey);
+      if (href) {
+        // Repeated background checks must not navigate away from unsaved edits.
+        // A fresh page load may open the existing step-up screen automatically.
+        data = null;
+        secret = null;
+        passkeyHref = href;
+        error = "";
+        if (!silent && claimServicePasskeyAutoPrompt(serviceKey)) openServicePasskey(href);
+      } else {
+        const wasLocked = !!passkeyHref;
+        passkeyHref = "";
+        if (!silent || wasLocked || (e instanceof APIError && [401, 403, 428].includes(e.status))) {
+          data = null;
+          secret = null;
+          error = e instanceof Error ? e.message : String(e);
+        }
+      }
     } finally {
       loading = false;
     }
@@ -195,6 +217,12 @@
 
 {#if loading}
   <div class="px-5 py-12 text-center text-sm text-black-700 dark:text-black-600">Loading…</div>
+{:else if passkeyHref}
+  <section class="rounded-lg border border-white-400 dark:border-navy-500 p-4 space-y-3" role="status">
+    <h2 class="font-semibold">Verify with passkey</h2>
+    <p class="text-sm">Advanced access is locked. Verify your passkey to open this service. No changes will be submitted automatically.</p>
+    <Button onclick={() => openServicePasskey(passkeyHref)}>Verify with passkey</Button>
+  </section>
 {:else if error}
   <div class="rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-900/20 px-4 py-3 text-sm text-red-700 dark:text-red-400">{error}</div>
 {:else if data}

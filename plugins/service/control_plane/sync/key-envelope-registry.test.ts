@@ -14,7 +14,8 @@ test("exact opaque envelope policy, recipient proof, separate purpose and single
  const scope={purpose:"snapshot" as const,workspace:"lab",dataset:"db",sender:"kilo",receiver:"kilo",keyId:"key",keyEpoch:1,recoveryFingerprint:"a".repeat(64),envelopeSHA256:sha(bytes)};
  const proof=(action:string,s=scope,actor="kilo")=>JSON.stringify({action,workspace:s.workspace,actor_node:actor,purpose:s.purpose,dataset:s.dataset,sender:s.sender,receiver:s.receiver,keyId:s.keyId,keyEpoch:s.keyEpoch,recoveryFingerprint:s.recoveryFingerprint,envelopeSHA256:s.envelopeSHA256});
  let active=true;
- const reg=createKeyEnvelopeRegistry({store,authenticate:async(w,a,intent,credential)=>w==="lab"&&a==="kilo"&&intent===credential,live:async()=>active});
+ const workspacePin="9".repeat(64);
+ const reg=createKeyEnvelopeRegistry({store,workspaceRecoveryFingerprint:workspacePin,authenticate:async(w,a,intent,credential)=>w==="lab"&&a==="kilo"&&intent===credential,live:async(_w,n)=>active&&n==="kilo"});
  await assert.rejects(reg.publish(scope,bytes,proof("store_key_envelope")));
  assert.deepEqual(reg.setPolicy(scope,true,0),{revision:1});
  assert.equal(await reg.committed(scope),false);
@@ -31,6 +32,21 @@ test("exact opaque envelope policy, recipient proof, separate purpose and single
  assert.equal(await reg.committed(scope),true);
  assert.deepEqual(await reg.resolveCommitted(query),scope);
  assert.deepEqual(await reg.read(scope,proof("read_key_envelope")),bytes);
+ // Workspace custody is a distinct opaque recipient, never a registered node.
+ const custodyBytes=crypto.getRandomValues(new Uint8Array(1300));
+ const custody={...scope,purpose:"workspace-recovery" as const,receiver:"workspace-recovery",recoveryFingerprint:workspacePin,envelopeSHA256:sha(custodyBytes)};
+ const custodyProof=JSON.stringify({action:"store_key_envelope",workspace:custody.workspace,actor_node:custody.sender,purpose:custody.purpose,dataset:custody.dataset,sender:custody.sender,receiver:custody.receiver,keyId:custody.keyId,keyEpoch:custody.keyEpoch,recoveryFingerprint:custody.recoveryFingerprint,envelopeSHA256:custody.envelopeSHA256});
+ await assert.rejects(reg.publish(custody,custodyBytes,custodyProof)); // node cannot approve itself
+ assert.throws(()=>reg.setPolicy({...custody,recoveryFingerprint:"7".repeat(64)},true,0));
+ assert.throws(()=>reg.setPolicy({...custody,keyEpoch:2},true,0));
+ assert.throws(()=>reg.setPolicy({...custody,envelopeSHA256:scope.envelopeSHA256},true,0));
+ assert.deepEqual(reg.setPolicy(custody,true,0),{revision:1});
+ assert.equal((await reg.publish(custody,custodyBytes,custodyProof)).created,true);
+ assert.equal((await reg.publish(custody,custodyBytes,custodyProof)).created,false);
+ assert.equal(await reg.committed(custody),true);
+ await assert.rejects(reg.read(custody,custodyProof)); // not machine-readable
+ assert.throws(()=>reg.setPolicy({...scope,receiver:"workspace-recovery"},true,0));
+
  await assert.rejects(reg.read(scope,proof("store_key_envelope")));
  await assert.rejects(reg.read(scope,proof("read_key_envelope",scope,"other")));
  assert.throws(()=>reg.setPolicy({...scope,envelopeSHA256:"b".repeat(64)},true,1));
@@ -46,6 +62,8 @@ test("exact opaque envelope policy, recipient proof, separate purpose and single
  assert.equal(await reg.committed(delta),true);
  active=false;await assert.rejects(reg.read(scope,proof("read_key_envelope")));await assert.rejects(reg.committed(scope));active=true;
  assert.deepEqual(reg.setPolicy(scope,false,1),{revision:2});
+ await assert.rejects(reg.committed(custody)); // originating epoch revoked
+ assert.deepEqual(reg.setPolicy(custody,false,1),{revision:2});
  assert.throws(()=>reg.setPolicy(scope,true,2));
  await assert.rejects(reg.read(scope,proof("read_key_envelope")));
  await assert.rejects(reg.resolveCommitted(query));

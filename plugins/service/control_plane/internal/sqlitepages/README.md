@@ -100,3 +100,13 @@ transport and device lifecycle integration are required. The production owner
 policy must limit the actual change/image budgets. Provider-backed staging,
 crash/restart and detached recovery, and a solution for the pinned SQLite
 library's race/checkptr instrumentation failure are required before activation.
+
+## Integrated protected native path
+
+See [NATIVE_SYNC_SUPERVISOR.md](../../NATIVE_SYNC_SUPERVISOR.md) for the
+actual opt-in device workflow, three-Worker binding graph, same-device
+recovery semantics and activation criteria. Earlier pilot notes describe
+the independent helper boundaries; the integrated path now uses the same
+helpers, private durable owner-approved authority and proof-v1 transport.
+The default remains off, and no full replacement or cross-device merge
+fallback is implicit.

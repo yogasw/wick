@@ -133,6 +133,7 @@ import (
 	"github.com/yogasw/wick/internal/pkg/upgrade"
 	pluginreplace "github.com/yogasw/wick/internal/plugins/replace"
 	pluginsource "github.com/yogasw/wick/internal/plugins/source"
+	"github.com/yogasw/wick/internal/pqwrap"
 	"github.com/yogasw/wick/internal/processctl"
 	serviceplugin "github.com/yogasw/wick/internal/services/plugin"
 	"github.com/yogasw/wick/internal/skinstate"
@@ -237,6 +238,11 @@ func NewServer() *Server {
 		Str("app_name", appname.Resolve()).
 		Msg("server: runtime mode")
 
+	if pqwrap.RemoteRequired() {
+		if _, err := pqwrap.Load(); err != nil {
+			log.Fatal().Err(err).Msg("workspace RKMS boot locked")
+		}
+	}
 	db := postgres.NewGORM(cfg.Database)
 	postgres.Migrate(db)
 

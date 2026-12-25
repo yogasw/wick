@@ -16,6 +16,7 @@ import (
 	"github.com/yogasw/wick/internal/pkg/config"
 	"github.com/yogasw/wick/internal/pkg/postgres"
 	"github.com/yogasw/wick/internal/plugins/source"
+	"github.com/yogasw/wick/internal/pqwrap"
 	"github.com/yogasw/wick/internal/userconfig"
 )
 
@@ -23,6 +24,11 @@ import (
 // encryption uses the same master key as the server.
 func withSourceManager(ctx context.Context, fn func(m *source.Manager) error) error {
 	userconfig.ResolveDBPath(BuildAppName, "")
+	if pqwrap.RemoteRequired() {
+		if _, err := pqwrap.Load(); err != nil {
+			return err
+		}
+	}
 	db := postgres.NewGORM(config.Load().Database)
 	defer func() {
 		if sqlDB, err := db.DB(); err == nil {

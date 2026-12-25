@@ -27,6 +27,7 @@ export class LogicalSyncRegistry extends DurableObject<Env>{
  pull(...a:Parameters<ReturnType<typeof createLogicalSync>['pull']>){return this.#sync.pull(...a);}
  download(...a:Parameters<ReturnType<typeof createLogicalSync>['download']>){return this.#sync.download(...a);}
  authorizeLease(...a:Parameters<ReturnType<typeof createLogicalSync>['authorizeLease']>){return this.#sync.authorizeLease(...a);}
+ currentMatchHeads(...a:Parameters<ReturnType<typeof createLogicalSync>['currentMatchHeads']>){return this.#sync.currentMatchHeads(...a);}
  currentApply(...a:Parameters<ReturnType<typeof createLogicalSync>['currentApply']>){return this.#sync.currentApply(...a);}
  revoke(node:string){return this.#sync.revoke(node);}
 }
@@ -40,3 +41,6 @@ export class LogicalRevoker extends WorkerEntrypoint<Env>{async revokeNode(works
 
 // Private local-permit issuer only. No publish/download or public HTTP capability.
 export class LogicalApplyEvidence extends WorkerEntrypoint<Env>{currentApply(...a:Parameters<LogicalSyncRegistry['currentApply']>){return registry(this.env).currentApply(...a);}}
+
+// Private mapping validator only; no machine/owner raw head route.
+export class LogicalMatchHeads extends WorkerEntrypoint<Env>{current(...a:Parameters<LogicalSyncRegistry['currentMatchHeads']>){return registry(this.env).currentMatchHeads(...a);}}

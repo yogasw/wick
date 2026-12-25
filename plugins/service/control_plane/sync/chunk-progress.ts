@@ -1,14 +1,16 @@
 // Private coordinator state machine. The only caller is trusted Worker RPC;
 // authentication, policy administration, storage evidence and signing are
 // separate capabilities. No public routes or fallback to v3 receipts.
+import type {PhysicalDeltaPolicy} from "./physical-delta-policy.ts";
 import type {BackupProgress} from "./backup-progress.ts";
 import {CHUNK_BYTES,CHUNK_AGGREGATE_LIMIT,CHUNK_MANIFEST_LIMIT} from "./bounded-chunk.ts";
 import {STREAM_FORMAT} from "./stream-multipart.ts";
 import type {Store} from "../worker/src/types.ts";
-import {parseEnvelopeScope} from "./key-envelope-registry.ts";
+import {parseEnvelopeScope,WORKSPACE_RECOVERY_RECIPIENT} from "./key-envelope-registry.ts";
 import type {EnvelopeScope} from "./key-envelope-registry.ts";
 import {parseChunkPolicyProbe} from "./chunk-policy-probe.ts";
 import type {ChunkPolicyProbe} from "./chunk-policy-probe.ts";
+import type {JoinRestoreAccess,JoinRestoreProof} from "./join-r2-restore-policy.ts";
 
 const id=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const hash=/^[0-9a-f]{64}$/u;
@@ -19,9 +21,9 @@ type Manifest={format:string,workspace:string,sender:string,receiver:string,data
 type Policy={workspace:string,sender:string,receiver:string,dataset:string,keyId:string,keyEpoch:number};
 type Phase="stage"|"promote"|"verify";
 type LeasePhase=Phase|"read";
-type Lease={digest:string,index:number,phase:LeasePhase,expires:number};
+type Lease={digest:string,index:number,phase:LeasePhase,expires:number,join?:JoinRestoreAccess};
 type EnvelopeQuery=Omit<EnvelopeScope,"recoveryFingerprint"|"envelopeSHA256">;
-type Row={manifest:Manifest,epoch:number,envelope:EnvelopeScope,progress:number[],receipt?:Receipt,startedAt?:number,updatedAt?:number};
+type Row={manifest:Manifest,epoch:number,envelope:EnvelopeScope,progress:number[],receipt?:Receipt,historicalReceipt?:Receipt,startedAt?:number,updatedAt?:number};
 type Rule={policy:Policy,epoch:number,enabled:boolean};
 type Receipt={claims:(string|number)[],signature:string};
 const key=(p:Policy)=>JSON.stringify([p.workspace,p.dataset,p.sender,p.receiver]);
@@ -67,12 +69,25 @@ export interface ProgressDeps {
   // coordinator's lease before and after each storage operation.
   transfer:(phase:Phase,entry:Readonly<Record<string,unknown>>,lease:string,body?:Uint8Array)=>Promise<unknown>;
   resolveEnvelope:(scope:EnvelopeQuery)=>Promise<EnvelopeScope|null>;
+  // Optional required R2 envelope check in the reviewed graph. Deliberately
+  // at baseline reservation and receipt only, never at each chunk phase.
+  verifyEnvelopeReplica?:(scope:EnvelopeScope)=>Promise<boolean>;
+  verifyPhysicalReplica?:(scope:EnvelopeScope)=>Promise<boolean>;
+  workspaceRecoveryEnabled?:boolean;
+  workspaceRecoveryRequired?:boolean;
+  verifyWorkspaceReplica?:(scope:EnvelopeScope)=>Promise<boolean>;
   read?:(entry:Readonly<Record<string,unknown>>,lease:string)=>Promise<Uint8Array>;
   sign:(claims:readonly (string|number)[])=>Promise<string>;
   now?:()=>number;
   productionGraphId?:string|null;
+  // Optional reviewed, private cross-device restore authority. Absent by
+  // default. Does not reuse source credentials or a same-node read grant.
+  joinRestore?:{
+    authorize:(proof:JoinRestoreProof,credential:unknown)=>Promise<JoinRestoreAccess>;
+    revalidate:(access:JoinRestoreAccess)=>Promise<boolean>;
+  };
 }
-export function createChunkProgress({store,authenticate,live,transfer,resolveEnvelope,read,sign,now=Date.now,productionGraphId:graphId=null}:ProgressDeps) {
+export function createChunkProgress({store,authenticate,live,transfer,resolveEnvelope,verifyEnvelopeReplica,verifyPhysicalReplica,workspaceRecoveryEnabled=false,workspaceRecoveryRequired=false,verifyWorkspaceReplica,read,sign,now=Date.now,productionGraphId:graphId=null,joinRestore}:ProgressDeps) {
   function requireRule(tx:Store,m:Policy & {policyEpoch?:number},epoch?:number) {
     const p=policyOf(m),r=tx.get<Rule>(ruleKey(p));
     if(!r?.enabled||JSON.stringify(r.policy)!==JSON.stringify(p)||(epoch!==undefined&&r.epoch!==epoch)||(m.policyEpoch!==undefined&&r.epoch!==m.policyEpoch))throw deny();
@@ -112,6 +127,15 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       (pinned!==undefined&&!sameEnvelope(exact,pinned)))throw deny();
     return exact;
   }
+  async function workspaceEnvelopeFor(m:Policy) {
+    const query:EnvelopeQuery={purpose:"workspace-recovery",...policyOf(m),receiver:WORKSPACE_RECOVERY_RECIPIENT};
+    if(!workspaceRecoveryEnabled||!verifyWorkspaceReplica)throw deny();
+    const resolved=await resolveEnvelope(query);
+    if(!resolved)throw deny();
+    const exact=parseEnvelopeScope(resolved);
+    if(!Object.entries(query).every(([k,v])=>exact[k as keyof EnvelopeScope]===v)||await verifyWorkspaceReplica(exact)!==true)throw deny();
+    return exact;
+  }
   async function pinnedEnvelope(r:Row) {
     if(!r.envelope)throw deny();
     return envelopeFor(r.manifest,r.envelope);
@@ -139,6 +163,8 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     if(await sha(raw)!==digest)throw deny();
     await proof(m,{action:"begin",manifestSHA256:digest},credential);
     const envelope=await envelopeFor(m);
+    if(verifyEnvelopeReplica&&await verifyEnvelopeReplica(envelope)!==true)throw deny();
+    if(workspaceRecoveryRequired)await workspaceEnvelopeFor(m);
     return store.atomic(tx=>{
       const r=requireRule(tx,m);
       const prior=tx.get<Row>(manifestKey(digest));
@@ -166,21 +192,22 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
         (unexpired&&Number(r.receipt.claims[15])<=Math.floor(now()/1000)))throw deny();
     return r.receipt;
   }
-  function reserveLease(tx:Store,lease:string,digest:string,index:number,phase:LeasePhase){
+  function reserveLease(tx:Store,lease:string,digest:string,index:number,phase:LeasePhase,join?:JoinRestoreAccess){
     const leases=tx.list<{expires:number}>("chunk:lease:",1024);
     let active=0;
     for(const [key,record] of leases){
       if(record.expires<=now())tx.remove(key);else active++;
     }
     if(active>=128||leases.length>=1024)throw deny();
-    tx.put("chunk:lease:"+lease,{digest,index,phase,expires:now()+30000});
+    if(join&&phase!=="read")throw deny();
+    tx.put("chunk:lease:"+lease,{digest,index,phase,expires:now()+30000,...(join?{join}:{})});
   }
   function checkLease(lease:string,phase:LeasePhase) {
     const l=store.get<Lease>("chunk:lease:"+lease);
     if(!l||l.expires<=now()||l.phase!==phase)throw deny();
     const r=row(l.digest);
     if(!r.envelope)throw deny();
-    if(phase==="read")requireCommitted(store,r,l.digest,true);
+    if(phase==="read")requireCommitted(store,r,l.digest,!l.join);
     else {
       requireRule(store,r.manifest,r.epoch);
       if(r.receipt||r.progress[l.index]<ranks[phase]-1||
@@ -189,11 +216,12 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     return {l,r};
   }
   async function authorizeLease(lease:string,submitted:any,phase:LeasePhase) {
-    const {r}=checkLease(lease,phase);
+    const {l,r}=checkLease(lease,phase);
+    if(l.join)await checkedJoin(l.join,l.digest);
     await checkLive(r.manifest);
     await pinnedEnvelope(r);
     const current=checkLease(lease,phase);
-    if(!sameEnvelope(r.envelope,current.r.envelope))throw deny();
+    if(!sameEnvelope(r.envelope,current.r.envelope)||JSON.stringify(l.join)!==JSON.stringify(current.l.join))throw deny();
     const trusted=entry(current.r.manifest,current.l.digest,current.l.index);
     if(!Object.entries(trusted).every(([k,v])=>submitted?.[k]===v))throw deny();
     return trusted;
@@ -284,7 +312,9 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
   async function commit(digest:string,credential:unknown) {
     const r=row(digest),m=r.manifest;
     await proof(m,{action:"commit",manifestSHA256:digest},credential);
-    await pinnedEnvelope(r);
+    const envelope=await pinnedEnvelope(r);
+    if(verifyEnvelopeReplica&&await verifyEnvelopeReplica(envelope)!==true)throw deny();
+    if(workspaceRecoveryRequired)await workspaceEnvelopeFor(m);
     requireRule(store,m,r.epoch);
     if(r.receipt){if(Number(r.receipt.claims[15])<=Math.floor(now()/1000))throw deny();return r.receipt;}
     if(r.progress.some(x=>x!==3)||(store.get<number>(headKey(m))??0)!==m.generation-1)throw deny();
@@ -293,12 +323,14 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     if(typeof signature!=="string"||!/^[A-Za-z0-9+/]{80,112}={0,2}$/u.test(signature))throw deny();
     await checkLive(m);
     await pinnedEnvelope(r);
+    if(verifyEnvelopeReplica&&await verifyEnvelopeReplica(envelope)!==true)throw deny();
+    if(workspaceRecoveryRequired)await workspaceEnvelopeFor(m);
     return store.atomic(tx=>{
       const current=tx.get<Row>(manifestKey(digest))!;requireRule(tx,m,r.epoch);
       if(!sameEnvelope(current.envelope,r.envelope))throw deny();
       if(current.receipt){if(Number(current.receipt.claims[15])<=Math.floor(now()/1000))throw deny();return current.receipt;}
       if(current.progress.some(x=>x!==3)||(tx.get<number>(headKey(m))??0)!==m.generation-1)throw deny();
-      const receipt={claims,signature};current.receipt=receipt;current.updatedAt=now();tx.put(manifestKey(digest),current);tx.put(headKey(m),m.generation);
+      const receipt={claims,signature};current.receipt=receipt;current.historicalReceipt=receipt;current.updatedAt=now();tx.put(manifestKey(digest),current);tx.put(headKey(m),m.generation);
       // Mark only an authenticated new commit made in this approved graph.
       // Do not retrofit historical, synthetic, or foreign-graph receipts.
       if(graphId&&/^[0-9a-f]{64}$/u.test(graphId))tx.put(verifiedHeadKey(m),{digest,graphId});
@@ -339,7 +371,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       const receipt=requireCommitted(tx,current,digest,false);
       if(Number(receipt.claims[15])>Math.floor(now()/1000))return receipt;
       if(JSON.stringify(receipt)!==JSON.stringify(prior)||Number(receipt.claims[14])>=issued)throw deny();
-      const renewed={claims,signature};current.receipt=renewed;tx.put(manifestKey(digest),current);
+      const renewed={claims,signature};current.historicalReceipt??=prior;current.receipt=renewed;tx.put(manifestKey(digest),current);
       return renewed;
     });
   }
@@ -359,6 +391,62 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     try{
       const bytes=await read(e,lease);
       if(!(bytes instanceof Uint8Array)||bytes.byteLength!==Math.min(CHUNK_BYTES,r.manifest.cipherBytes-index*CHUNK_BYTES))throw deny();
+      await authorizeLease(lease,e,"read");
+      return bytes;
+    }finally{store.remove("chunk:lease:"+lease);}
+  }
+  // Keep the original committed physical manifest and its historical
+  // receipt intact. Fresh recipient authorization is separate; renewing the
+  // original receipt would change the exact owner-approved receipt digest.
+  async function checkedJoin(access:JoinRestoreAccess,digest:string){
+    const i=access?.intent;
+    if(!joinRestore||!i||!graphId||i.graphId!==graphId||i.manifestDigest!==digest||i.expiresAt<=now()||!hash.test(access.envelopeDigest)||i.recipientNode===i.sourceNode||await joinRestore.revalidate(access)!==true)throw deny();
+    const evidence=await joinSourceEvidence(i.workspace,i.sourceNode,i.dataset,i.graphId);
+    if(evidence.manifestDigest!==digest||evidence.receiptDigest!==i.receiptDigest||evidence.generation!==i.generation||evidence.keyEpoch!==i.keyEpoch||evidence.policyEpoch!==i.policyEpoch||evidence.recoveryFingerprint!==i.sourceRecoveryFingerprint)throw deny();
+    const r=row(digest);
+    if(r.manifest.sender!==i.sourceNode||r.manifest.receiver!==i.sourceNode||r.manifest.workspace!==i.workspace||r.manifest.dataset!==i.dataset)throw deny();
+    const receipt=requireCommitted(store,r,digest,false);
+    if(await sha(JSON.stringify(receipt))!==i.receiptDigest||i.expiresAt<=now())throw deny();
+    return {r,receipt};
+  }
+  async function joinAccess(proof:JoinRestoreProof,credential:unknown,action:"read-manifest"|"read-chunk"){
+    if(!joinRestore||proof?.action!==action)throw deny();
+    const access=await joinRestore.authorize(proof,credential);
+    if(!access||access.intent.recipientNode!==proof.actor||access.intent.recipientNode!==proof.recipientNode||access.intent.ticketHash!==proof.ticketHash)throw deny();
+    return access;
+  }
+  // Private metadata verifier for the Join policy; no ciphertext or lease.
+  async function joinCommittedChunk(i:JoinRestoreAccess["intent"],index:number,digest:string){
+    try{
+      if(!i||!Number.isSafeInteger(index)||!hash.test(digest))return false;
+      const e=await joinSourceEvidence(i.workspace,i.sourceNode,i.dataset,i.graphId);
+      if(e.manifestDigest!==i.manifestDigest||e.receiptDigest!==i.receiptDigest||e.generation!==i.generation||e.keyEpoch!==i.keyEpoch||e.policyEpoch!==i.policyEpoch||e.recoveryFingerprint!==i.sourceRecoveryFingerprint)return false;
+      const r=row(i.manifestDigest);
+      return entry(r.manifest,i.manifestDigest,index).chunkSHA256===digest;
+    }catch{return false;}
+  }
+  async function readJoinManifest(proof:JoinRestoreProof,credential:unknown){
+    const access=await joinAccess(proof,credential,"read-manifest");
+    const {r,receipt}=await checkedJoin(access,proof.manifestDigest);
+    return {manifest:r.manifest,receipt,envelopeDigest:access.envelopeDigest};
+  }
+  async function readJoinChunk(proof:JoinRestoreProof,credential:unknown){
+    if(typeof read!=="function"||!Number.isSafeInteger(proof.index)||!hash.test(proof.chunkDigest??""))throw deny();
+    const access=await joinAccess(proof,credential,"read-chunk");
+    const digest=proof.manifestDigest,index=proof.index!;
+    const {r}=await checkedJoin(access,digest),e=entry(r.manifest,digest,index);
+    if(e.chunkSHA256!==proof.chunkDigest)throw deny();
+    const lease=crypto.randomUUID();
+    store.atomic(tx=>{
+      const current=tx.get<Row>(manifestKey(digest))!;
+      requireCommitted(tx,current,digest,false);
+      if(!sameEnvelope(current.envelope,r.envelope))throw deny();
+      reserveLease(tx,lease,digest,index,"read",access);
+    });
+    try{
+      const bytes=await read(e,lease);
+      if(!(bytes instanceof Uint8Array)||bytes.byteLength!==Math.min(CHUNK_BYTES,r.manifest.cipherBytes-index*CHUNK_BYTES))throw deny();
+      await verifyBodyHash(bytes,e.chunkSHA256);
       await authorizeLease(lease,e,"read");
       return bytes;
     }finally{store.remove("chunk:lease:"+lease);}
@@ -434,10 +522,44 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     const scope={workspace,dataset,sender:sourceNode,receiver:sourceNode};const k="chunk:verified-head:"+JSON.stringify([workspace,dataset,sourceNode,sourceNode]);const head=store.get<VerifiedHead>(k);
     if(!head||head.graphId!==graphId||!hash.test(head.digest))throw deny();
     const prior=row(head.digest),m=prior.manifest;if(!Object.entries(scope).every(([field,value])=>m[field as keyof Manifest]===value))throw deny();
-    const receipt=requireCommitted(store,prior,head.digest,false);await checkLive(m);const envelope=await pinnedEnvelope(prior);
-    const receiptDigest=await sha(JSON.stringify(receipt));
+    const receipt=requireCommitted(store,prior,head.digest,false);await checkLive(m);
+    // The original encrypted envelope and optional private workspace replica
+    // are independent evidence for the same verified head. Keep both exact
+    // checks but avoid serial R2/service reads.
+    const [envelope,receiptDigest,workspaceRecovery]=await Promise.all([
+      pinnedEnvelope(prior),sha(JSON.stringify(receipt)),
+      workspaceRecoveryEnabled?workspaceEnvelopeFor(m).catch(()=>undefined):Promise.resolve(undefined)
+    ]);
     const current=store.get<VerifiedHead>(k),latest=row(head.digest);if(current?.digest!==head.digest||current.graphId!==graphId||!sameEnvelope(prior.envelope,latest.envelope)||JSON.stringify(requireCommitted(store,latest,head.digest,false))!==JSON.stringify(receipt))throw deny();
-    return {workspace,sourceNode,dataset,graphId,manifestDigest:head.digest,receiptDigest,generation:m.generation,keyEpoch:m.keyEpoch,recoveryFingerprint:envelope.recoveryFingerprint,policyEpoch:latest.epoch};
+    return {workspace,sourceNode,dataset,graphId,manifestDigest:head.digest,receiptDigest,generation:m.generation,keyEpoch:m.keyEpoch,recoveryFingerprint:envelope.recoveryFingerprint,policyEpoch:latest.epoch,...(workspaceRecovery?{workspaceRecoveryFingerprint:workspaceRecovery.recoveryFingerprint,workspaceRecoveryEnvelopeSHA256:workspaceRecovery.envelopeSHA256,workspaceRecoveryKeyId:workspaceRecovery.keyId}:{})};
+  }
+  // Exact independently provisioned root: historical receipt remains valid
+  // for chain bootstrap even if transport expiry elapsed. The original
+  // generation-one head, owner rule, envelope and enrolled source remain
+  // current. A replacement full backup must never silently re-root deltas.
+  async function physicalBaselineEvidence(p:PhysicalDeltaPolicy) {
+    const c=p.chain;
+    if(!graphId||c.graphId!==graphId||c.sender!==c.receiver||c.dataset!=="sqlite-db")throw deny();
+    const first=row(p.baselineManifestSHA256),m=first.manifest;
+    if(m.workspace!==c.workspace||m.sender!==c.sender||m.receiver!==c.sender||m.dataset!=="all"||
+      m.generation!==1||m.keyId!==p.baselineKeyId||m.keyEpoch!==p.baselineKeyEpoch||
+      m.policyEpoch!==p.baselinePolicyEpoch||m.graphId!==c.graphId||await sha(JSON.stringify(m))!==p.baselineManifestSHA256)throw deny();
+    const verified=store.get<VerifiedHead>(verifiedHeadKey(m));
+    if(verified?.digest!==p.baselineManifestSHA256||verified.graphId!==graphId)throw deny();
+    const approved=requireCommitted(store,first,p.baselineManifestSHA256,false);
+    const receipt=first.historicalReceipt??approved;
+    if(await sha(JSON.stringify(receipt))!==c.rootReceiptSHA256||
+      JSON.stringify(receipt.claims.slice(0,14))!==JSON.stringify(approved.claims.slice(0,14)))throw deny();
+    const source=await pinnedEnvelope(first);
+    if(source.recoveryFingerprint!==p.recoveryFingerprint||source.envelopeSHA256!==p.baselineEnvelopeSHA256||
+      !verifyPhysicalReplica||await verifyPhysicalReplica(source)!==true)throw deny();
+    await checkLive(m);
+    const current=row(p.baselineManifestSHA256),head=store.get<VerifiedHead>(verifiedHeadKey(m));
+    const currentReceipt=requireCommitted(store,current,p.baselineManifestSHA256,false);
+    if(head?.digest!==p.baselineManifestSHA256||head.graphId!==graphId||
+       JSON.stringify(current.historicalReceipt??currentReceipt)!==JSON.stringify(receipt)||
+       !sameEnvelope(current.envelope,source))throw deny();
+    return receipt;
   }
   // Owner-only, read-only inspection through the named authority status
   // binding. Progress is durable protocol evidence, not bucket inventory.
@@ -469,6 +591,6 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       return results;
     });
   }
-  return {setRule,initialApproved,begin,status,operation,ensure,ensureRange,authorizeLease,commit,receipt,renewReceipt,readChunk,verifyPolicy,eligible,hasVerifiedBaseline,joinSourceEvidence,backupProgress};
+  return {setRule,initialApproved,begin,status,operation,ensure,ensureRange,authorizeLease,commit,receipt,renewReceipt,readChunk,readJoinManifest,readJoinChunk,joinCommittedChunk,verifyPolicy,eligible,hasVerifiedBaseline,joinSourceEvidence,physicalBaselineEvidence,backupProgress};
 }
 

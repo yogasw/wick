@@ -51,6 +51,24 @@ func approvedRecoveryKey(key hpke.PublicKey, scope ChunkKeyScope) bool {
 	return key != nil && key.KEM().ID() == hpke.MLKEM768X25519().ID() && recoveryFingerprint(key) == scope.RecoveryFingerprint
 }
 
+// recipientHPKEInfo is the single context derivation for both native and
+// workspace-custodian rewrap verification. Keep this byte-compatible with
+// existing backup envelopes.
+func recipientHPKEInfo(aad []byte) []byte {
+	return append([]byte(chunkKeyWrapDomain+"recipient\x00"), aad...)
+}
+
+// RecoveryEnvelopeHPKEInfo returns the exact existing public context. This
+// is not key material or authorization; the caller must validate the scope
+// against independent signed policy before any unwrap.
+func RecoveryEnvelopeHPKEInfo(scope ChunkKeyScope) ([]byte, error) {
+	aad, err := scope.associatedData()
+	if err != nil {
+		return nil, err
+	}
+	return recipientHPKEInfo(aad), nil
+}
+
 type recipientKeyAEAD struct {
 	public  hpke.PublicKey
 	private hpke.PrivateKey
@@ -60,14 +78,14 @@ func (a recipientKeyAEAD) Encrypt(plain, aad []byte) ([]byte, error) {
 	if a.public == nil {
 		return nil, errors.New("recovery public key unavailable")
 	}
-	return hpke.Seal(a.public, hpke.HKDFSHA256(), hpke.AES256GCM(), append([]byte(chunkKeyWrapDomain+"recipient\x00"), aad...), plain)
+	return hpke.Seal(a.public, hpke.HKDFSHA256(), hpke.AES256GCM(), recipientHPKEInfo(aad), plain)
 }
 
 func (a recipientKeyAEAD) Decrypt(ciphertext, aad []byte) ([]byte, error) {
 	if a.private == nil {
 		return nil, errors.New("recovery private key unavailable")
 	}
-	return hpke.Open(a.private, hpke.HKDFSHA256(), hpke.AES256GCM(), append([]byte(chunkKeyWrapDomain+"recipient\x00"), aad...), ciphertext)
+	return hpke.Open(a.private, hpke.HKDFSHA256(), hpke.AES256GCM(), recipientHPKEInfo(aad), ciphertext)
 }
 
 type localChunkKeyAEAD struct{ protector pqwrap.Protector }

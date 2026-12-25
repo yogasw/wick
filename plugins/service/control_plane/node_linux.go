@@ -27,6 +27,7 @@ import (
 	"time"
 
 	_ "github.com/glebarez/go-sqlite"
+	"github.com/yogasw/wick/internal/pqwrap"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
@@ -45,6 +46,11 @@ type nodeOptions struct {
 	provisioningPackage                                                     string
 	recoveryPublic, recoveryFingerprint, envelopeKeyID, approvedEnvelopeSHA string
 	envelopeEpoch                                                           uint
+	workspaceRecovery                                                       bool
+	sourceRecoveryPrivate                                                   string
+	kmsScope, kmsKeyID, kmsBundleSHA, kmsSessionPublic                      string
+	kmsKeyEpoch                                                             uint
+	kmsRegistrationFile                                                     string
 	localCustodyDir, localCustodyProposal, localCustodyOutput               string
 }
 
@@ -132,8 +138,12 @@ func runNodeWithNativeBindings(ctx context.Context, args []string, out io.Writer
 	return runNodeWithNativeBindingsMode(ctx, args, out, readTicket, roots, bindings, baseline, false)
 }
 func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings, allowProduction bool) error {
+	return runNodeObserved(ctx, args, out, readTicket, roots, bindings, baseline, allowProduction, nil)
+}
+
+func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings, allowProduction bool, observation *nodeclient.NativeRuntimeObservation) error {
 	if len(args) == 0 {
-		return errors.New("usage: control_plane node prepare|fingerprint|enroll|heartbeat|sync-status|sync-supervisor|fetch-baseline-setup|prepare-local-baseline-custody|attest-local-baseline-custody|provision-local-baseline-source|prepare-baseline-envelope|publish-baseline-envelope|import-baseline|backup-baseline|restore-baseline [options]")
+		return errors.New("usage: control_plane node kms-register|kms-unlock|prepare|fingerprint|enroll|heartbeat|sync-status|sync-supervisor|prepare-physical-key|publish-physical-key|import-physical-policy|prepare-physical-policy|fetch-physical-policy|physical-sync-setup|physical-restore-check|fetch-baseline-setup|prepare-local-baseline-custody|attest-local-baseline-custody|provision-local-baseline-source|prepare-baseline-envelope|publish-baseline-envelope|import-baseline|backup-baseline|restore-baseline [options]")
 	}
 	op := args[0]
 	var o nodeOptions
@@ -146,6 +156,14 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 		f.StringVar(&o.origin, "origin", "", "trusted HTTPS device origin")
 		f.StringVar(&o.workspace, "workspace", "", "trusted workspace")
 	case "fingerprint", "enroll", "backup-baseline", "restore-baseline", "fetch-baseline-setup":
+	case "kms-register":
+		f.StringVar(&o.kmsRegistrationFile, "registration-file", "", "owner-only encrypted registration package")
+	case "kms-unlock":
+		f.StringVar(&o.kmsScope, "scope", "", "core or secure_exchange")
+		f.StringVar(&o.kmsKeyID, "key-id", "", "workspace KMS SHA-256")
+		f.UintVar(&o.kmsKeyEpoch, "key-epoch", 0, "workspace KMS key epoch")
+		f.StringVar(&o.kmsBundleSHA, "bundle-sha256", "", "approved ciphertext bundle SHA-256")
+		f.StringVar(&o.kmsSessionPublic, "session-public", "", "ephemeral core public key (base64url; never private key)")
 	case "prepare-local-baseline-custody":
 		f.StringVar(&o.localCustodyDir, "custody-dir", "", "new protected local custody directory")
 	case "provision-local-baseline-source":
@@ -153,12 +171,23 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 	case "attest-local-baseline-custody":
 		f.StringVar(&o.localCustodyProposal, "proposal", "", "protected owner-signed policy output")
 		f.StringVar(&o.localCustodyOutput, "package-out", "", "new protected bundle output")
+	case "prepare-physical-key":
+		f.StringVar(&o.envelopeKeyID, "key-id", "", "exact dedicated physical delta key ID")
+		f.UintVar(&o.envelopeEpoch, "key-epoch", 0, "exact delta key epoch")
+	case "publish-physical-key":
+		f.StringVar(&o.approvedEnvelopeSHA, "approved-envelope-sha256", "", "exact owner-approved physical delta envelope SHA-256")
+	case "import-physical-policy":
+		f.StringVar(&o.provisioningPackage, "package", "", "protected owner-signed exact physical provisioning")
+	case "physical-sync-setup", "physical-restore-check", "prepare-physical-policy", "fetch-physical-policy":
 	case "prepare-baseline-envelope":
+		f.BoolVar(&o.workspaceRecovery, "workspace-recovery", false, "rewrap the existing snapshot keyset to approved workspace custodian")
+		f.StringVar(&o.sourceRecoveryPrivate, "source-recovery-private", "", "protected existing source recovery private key file (read only for initial rewrap)")
 		f.StringVar(&o.recoveryPublic, "recovery-public", "", "protected file containing independently approved hybrid recovery public bytes")
 		f.StringVar(&o.recoveryFingerprint, "recovery-fingerprint", "", "independently verified SHA-256 fingerprint")
 		f.StringVar(&o.envelopeKeyID, "key-id", "", "exact dedicated snapshot key ID")
 		f.UintVar(&o.envelopeEpoch, "key-epoch", 0, "exact snapshot key epoch")
 	case "publish-baseline-envelope":
+		f.BoolVar(&o.workspaceRecovery, "workspace-recovery", false, "publish retained owner-approved workspace recovery envelope")
 		f.StringVar(&o.approvedEnvelopeSHA, "approved-envelope-sha256", "", "exact owner-approved retained ciphertext SHA-256")
 	case "import-baseline":
 		f.StringVar(&o.provisioningPackage, "package", "", "existing protected owner- and custody-signed package")
@@ -174,10 +203,20 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 		o.interval > 0 && o.interval < 30*time.Second || (op == "heartbeat" || op == "sync-status" || op == "sync-supervisor") && strings.TrimSpace(o.version) == "" || op == "sync-supervisor" && o.interval > 2*time.Minute {
 		return errors.New("invalid device options")
 	}
+	physicalRequested := false
 	if (op == "sync-status" || op == "sync-supervisor") && !bindings.complete() {
-		return errSyncBindings
+		if !allowProduction || os.Geteuid() != 0 {
+			return errSyncBindings
+		}
+		if _, err := os.Lstat(filepath.Join(o.state, physicalLocalFile)); err != nil {
+			return errSyncBindings
+		}
+		physicalRequested = true
 	}
-	if (op == "prepare-baseline-envelope" || op == "publish-baseline-envelope" || op == "prepare-local-baseline-custody" || op == "attest-local-baseline-custody" || op == "provision-local-baseline-source" || op == "fetch-baseline-setup") && (!allowProduction || os.Geteuid() != 0) {
+	if (op == "prepare-physical-key" || op == "publish-physical-key" || op == "import-physical-policy" || op == "prepare-physical-policy" || op == "fetch-physical-policy" || op == "physical-sync-setup" || op == "physical-restore-check") && (!allowProduction || os.Geteuid() != 0) {
+		return errPhysicalProvision
+	}
+	if (op == "kms-register" || op == "kms-unlock" || op == "prepare-baseline-envelope" || op == "publish-baseline-envelope" || op == "prepare-local-baseline-custody" || op == "attest-local-baseline-custody" || op == "provision-local-baseline-source" || op == "fetch-baseline-setup") && (!allowProduction || os.Geteuid() != 0) {
 		return errPreparedEnvelope
 	}
 	if op == "import-baseline" {
@@ -242,6 +281,28 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 	if err != nil {
 		return errors.New("protected enrollment unavailable; revoke and re-enroll if key material was lost")
 	}
+	if op == "kms-register" {
+		var registration pqwrap.RegistrationPackage
+		if !canonicalNodePath(o.kmsRegistrationFile) || nodeReadJSON(o.kmsRegistrationFile, &registration) != nil {
+			return errors.New("invalid protected workspace registration package")
+		}
+		candidate, err := session.StageKMSRegistration(ctx, registration)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(candidate)
+	}
+	if op == "kms-unlock" {
+		public, e := base64.RawURLEncoding.Strict().DecodeString(o.kmsSessionPublic)
+		if e != nil || len(public) != 1216 || o.kmsKeyEpoch == 0 || uint64(o.kmsKeyEpoch) > uint64(^uint32(0)) {
+			return errors.New("invalid workspace KMS request")
+		}
+		result, e := session.UnlockKMS(ctx, nodeclient.KMSUnlockSpec{Scope: o.kmsScope, KeyID: o.kmsKeyID, KeyEpoch: uint32(o.kmsKeyEpoch), Bundle: o.kmsBundleSHA, SessionPublic: public})
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(out).Encode(result)
+	}
 	if op == "fetch-baseline-setup" {
 		return readNativeBaselineSetup(ctx, o, dir, meta, enrolled.NodeID, session, out)
 	}
@@ -267,6 +328,24 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 		_, err := fmt.Fprintln(out, "Signed native baseline provisioning installed. Setup verification still required before backup.")
 		return err
 	}
+	if op == "prepare-physical-key" {
+		return preparePhysicalKey(o, dir, meta.Workspace, enrolled.NodeID, out)
+	}
+	if op == "publish-physical-key" {
+		return publishPhysicalKey(ctx, o, meta.Workspace, enrolled.NodeID, session, out)
+	}
+	if op == "import-physical-policy" {
+		return importPhysicalProvision(o, dir, meta, enrolled.NodeID)
+	}
+	if op == "prepare-physical-policy" {
+		return preparePhysicalPolicyCandidate(ctx, o, dir, meta, enrolled.NodeID, session, out)
+	}
+	if op == "fetch-physical-policy" {
+		return fetchPhysicalPolicy(ctx, o, dir, meta, enrolled.NodeID, session, out)
+	}
+	if op == "physical-sync-setup" || op == "physical-restore-check" || physicalRequested {
+		return runPhysicalNode(ctx, op, o, dir, meta, enrolled.NodeID, session, db, out)
+	}
 	if op == "sync-status" || op == "sync-supervisor" {
 		return runSyncNode(ctx, op, o, meta.Workspace, enrolled.NodeID, session, db, out, bindings)
 	}
@@ -274,7 +353,13 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 		return runBaselineNode(ctx, op, o, meta.Workspace, enrolled.NodeID, session, dir, out, baseline)
 	}
 	for {
-		node, err := session.Heartbeat(ctx, o.version)
+		var node nodeclient.Node
+		var err error
+		if observation != nil {
+			node, err = session.HeartbeatWithRuntime(ctx, o.version, *observation)
+		} else {
+			node, err = session.Heartbeat(ctx, o.version)
+		}
 		if ctx.Err() != nil {
 			return nil
 		}

@@ -1,0 +1,281 @@
+import type { OwnerNode, OwnerInfrastructure } from './owner-client.ts';
+// Pure helpers for the owner dashboard view. Kept outside the component so
+// node --test can cover them without a browser.
+
+export const STALE_AFTER_MS = 5 * 60_000;
+export const QUIET_AFTER_MS = 24 * 60 * 60_000;
+
+const units: ReadonlyArray<readonly [number,string]> = [
+  [365 * 24 * 3_600_000, 'year'],
+  [30 * 24 * 3_600_000, 'month'],
+  [24 * 3_600_000, 'day'],
+  [3_600_000, 'hour'],
+  [60_000, 'minute'],
+];
+
+export function relativeTime(time: number|null|undefined, now: number) {
+  if (time === null || time === undefined) return '';
+  const diff = now - time;
+  const span = Math.abs(diff);
+  if (span < 60_000) return 'just now';
+  for (const [size, name] of units) {
+    if (span >= size) {
+      const count = Math.floor(span / size);
+      const label = count + ' ' + name + (count === 1 ? '' : 's');
+      return diff >= 0 ? label + ' ago' : 'in ' + label;
+    }
+  }
+  return 'just now';
+}
+
+// Heartbeat health for one node: revoked, never seen, quiet (no heartbeat
+// for a day) or recent. Purely informational; the registry decides access.
+export function nodeHealth(node: Pick<OwnerNode,"revokedAt"|"lastSeen">, now: number) {
+  if (node.revokedAt !== null) return 'revoked';
+  if (node.lastSeen === null) return 'never';
+  return now - node.lastSeen > QUIET_AFTER_MS ? 'quiet' : 'recent';
+}
+
+export function summarizeNodes(nodes: readonly Pick<OwnerNode,"revokedAt"|"lastSeen">[], now: number) {
+  const out = { total: nodes.length, active: 0, revoked: 0, never: 0, quiet: 0 };
+  for (const node of nodes) {
+    const health = nodeHealth(node, now);
+    if (health === 'revoked') out.revoked++;
+    else {
+      out.active++;
+      if (health === 'never') out.never++;
+      if (health === 'quiet') out.quiet++;
+    }
+  }
+  return out;
+}
+
+
+// A fresh device joins through the same reviewed logical invitation as an
+// existing-device merge. Never fall back to an independent token if a source
+// is missing, revoked, or the authority cannot issue logical invitations.
+export function pairingIntent(mode: unknown, source: unknown, infrastructure: Pick<OwnerInfrastructure,"logicalJoinToken">|null|undefined, nodes: readonly Pick<OwnerNode,"id"|"revokedAt"|"lastSeen">[]) {
+  if (mode === 'new') return {available:true, usesSource:false, sourceNode:null};
+  const usesSource = mode === 'join' || mode === 'merge';
+  const eligible = usesSource && infrastructure?.logicalJoinToken === true &&
+    typeof source === 'string' && source.length > 0 &&
+    nodes.some(n=>n.id===source && n.revokedAt===null && n.lastSeen!==null);
+  return {available:Boolean(eligible), usesSource, sourceNode:eligible?source:null};
+}
+
+// A prepared scope is not an applied receipt. Summarize only the exact
+// proposed record keys; never use these counts as a data-match assertion.
+export function mappingRecordSummary(recordKeys: unknown) {
+  const counts = new Map<string, Set<string>>();
+  if (!Array.isArray(recordKeys)) return [];
+  for (const key of recordKeys) {
+    if (!key || typeof key.dataset !== 'string' || typeof key.id !== 'string') continue;
+    const ids = counts.get(key.dataset) ?? new Set();
+    ids.add(key.id);
+    counts.set(key.dataset, ids);
+  }
+  return [...counts.entries()].sort(([a], [b]) => a.localeCompare(b))
+    .map(([dataset, ids]) => ({ dataset, records: ids.size }));
+}
+
+
+// Only one owner action belongs on the receiving device. Recovery and R2
+// scope are independent of mapping consent: never skip a required approval.
+export function joinNextAction(join: {
+  role:string; state:string; resumeAvailable?:boolean; r2Restore?:string;
+  mapping?:{source:string;recipient:string}|null; match?:string; matchRecheck?:{status:string}|null
+}, r2Enabled:boolean, matchEnabled:boolean) {
+  if (join.role!=='recipient') return 'source';
+  if (['resume-required','expired'].includes(join.state) && join.resumeAvailable) return 'resume';
+  if (join.state!=='awaiting-artifact') return 'wait';
+  if (r2Enabled) {
+    if (join.r2Restore==='not-started' || join.r2Restore==='resume-required') return 'restore';
+    if (join.r2Restore==='workspace-recovery-pending') return 'workspace-deposit';
+    if (join.r2Restore==='restore-evidence-unavailable') return 'wait-r2';
+    if (join.r2Restore==='awaiting-envelope' || join.r2Restore==='envelope-ready') return 'wait-r2';
+    // No verified R2 plan is not a reason to block an independently
+    // authorized existing-device logical merge.
+  }
+  const mapping=join.mapping;
+  if (!mapping) return 'wait-mapping';
+  if (mapping.source==='awaiting-owner' || mapping.recipient==='awaiting-owner') return 'mapping';
+  if (mapping.source!=='approved' || mapping.recipient!=='approved') return 'wait-mapping';
+  if (!matchEnabled) return 'sync';
+  if (join.matchRecheck?.status==='timeout') return 'retry-match';
+  if (['not-verified','different'].includes(join.match??'') && join.matchRecheck?.status!=='pending') return 'request-match';
+  return 'verify';
+}
+
+
+// Source-card navigation is informational, never a second approval. Only
+// point to an actual mirrored recipient card for the same join.
+export function joinRecipientTarget(sourceId:string, peerId:string, nodes:readonly {id:string;logicalJoins?:readonly {peerId:string;role:string}[]}[]) {
+  const peer=nodes.find(n=>n.id===peerId);
+  return peer?.logicalJoins?.some(j=>j.role==='recipient' && j.peerId===sourceId)?'join:'+peerId+':'+sourceId:null;
+}
+
+// Connectivity is inferred from the last authenticated heartbeat, not an active
+// network probe. Never invent a round-trip latency or treat an old read as live.
+export function deviceConnectivity(
+  node: Pick<OwnerNode, 'revokedAt' | 'lastSeen' | 'heartbeatStatus'>,
+  now: number,
+  checkedAt: number | null,
+) {
+  if (node.revokedAt !== null || node.heartbeatStatus === 'revoked') return 'revoked';
+  if (node.lastSeen === null || node.heartbeatStatus === 'never' || node.lastSeen > now + 60_000) return 'unknown';
+  if (checkedAt === null || now - checkedAt > STALE_AFTER_MS) return 'unknown';
+  const age = now - node.lastSeen;
+  if (node.heartbeatStatus === 'current' && age > STALE_AFTER_MS) return 'unknown';
+  if (age > QUIET_AFTER_MS) return 'offline';
+  if (age > STALE_AFTER_MS || node.heartbeatStatus === 'stale') return 'stale';
+  return 'online';
+}
+
+export const connectivityLabels = {
+  online: 'Online', stale: 'Stale', offline: 'Offline estimate', unknown: 'Unknown', revoked: 'Access revoked',
+} as const;
+
+export const platformLabels = {
+  linux: 'Linux', android: 'Android', darwin: 'macOS', windows: 'Windows',
+} as const;
+
+const compactSyncLabels = {
+  unavailable: 'Unavailable', not_ready: 'Not ready', ready: 'Ready',
+  pending: 'Requested', published: 'Changes published', up_to_date: 'Up to date', failed: 'Failed',
+} as const;
+
+export function deviceSyncLabel(node: OwnerNode) {
+  return node.syncNow ? compactSyncLabels[node.syncNow.status] : 'Not reported';
+}
+
+// Fresh proof-bound observations explain node progress. They cannot establish
+// authorization, an independent receipt or actual data equality.
+function freshRuntime(node:Pick<OwnerNode,'nativeRuntime'|'revokedAt'>, now:number, online:boolean){
+  const r=node.nativeRuntime;
+  return online&&node.revokedAt===null&&r&&now-r.observedAt<=STALE_AFTER_MS&&r.observedAt<=now+60_000?r:null;
+}
+// Local source setup is distinct from an owner passkey approval. Never
+// request a source-only physical backup setup on a recipient-only device.
+export function deviceRuntimeSetupRequired(node: OwnerNode, enabled: boolean|undefined, now:number, online:boolean) {
+  const joins=node.logicalJoins ?? [];
+  return enabled===true && freshRuntime(node,now,online)?.physicalDelta==='off' &&
+    (!joins.length || joins.some(j=>j.role==='source'));
+}
+
+export function deviceJoinStatusRetry(node:OwnerNode, now:number, registryCheckedAt:number|null) {
+  if(node.revokedAt!==null||registryCheckedAt===null||now-registryCheckedAt>STALE_AFTER_MS||registryCheckedAt>now+60_000)return false;
+  return (node.logicalJoins??[]).some(j=>j.state==='status-unavailable'||j.r2Restore==='restore-evidence-unavailable');
+}
+
+const physicalNodeLabels = {
+  off:'Runtime disabled', starting:'Runtime starting', 'waiting-approval':'Waiting for owner approval',
+  'setup-unavailable':'Node setup blocked', installing:'Installing policy', 'verifying-recovery':'Verifying recovery',
+  syncing:'Syncing changes', 'cycle-verified':'Node reports successful sync check',
+  'receipt-verified':'Node reports successful sync check', paused:'Sync paused', 'layout-review':'Baseline layout review required',
+} as const;
+const restoreNodeLabels = {
+  off:'R2 restore disabled on node', starting:'Restore starting', 'waiting-owner':'Waiting for restore approval',
+  'waiting-trust':'Waiting for protected recovery trust', 'waiting-envelope':'Waiting for recovery envelope',
+  'waiting-manifest':'Waiting for verified manifest', 'waiting-disk':'Insufficient private disk space',
+  'waiting-scratch':'Protected memory scratch required', downloading:'Downloading verified R2 chunks',
+  validating:'Validating SQLite snapshot', 'awaiting-ack':'Waiting for Gate acknowledgement',
+  'snapshot-validated':'Node reports snapshot validated', retry:'Restore retry pending',
+  'scope-mismatch':'Restore scope or receipt mismatch', 'source-preparing':'Preparing recipient recovery envelope',
+} as const;
+const logicalNodeLabels = {
+  off:'Logical runtime disabled', 'waiting-restore':'Waiting for verified restore', 'waiting-mapping':'Waiting for approved mapping',
+  starting:'Logical runtime starting', syncing:'Applying authorized changes', 'waiting-cohort':'Waiting for authorized cohort',
+  retry:'Logical sync retry pending', conflict:'Conflict requires review', 'waiting-match':'Waiting for signed match evidence',
+  attested:'Node reports current heads attested',
+} as const;
+export function deviceRestoreObservation(node:OwnerNode, now:number, online:boolean) {
+  const r = freshRuntime(node, now, online);
+  if (!r) return null;
+  if (node.logicalJoins?.length && node.logicalJoins.every(join => join.role === 'source') &&
+    ['downloading', 'validating', 'awaiting-ack', 'snapshot-validated'].includes(r.r2Restore)) return null;
+  return restoreNodeLabels[r.r2Restore];
+}
+export function deviceLogicalObservation(node:OwnerNode, now:number, online:boolean) {
+  const r=freshRuntime(node,now,online);return r?logicalNodeLabels[r.logicalSync]:null;
+}
+
+// Native physical-policy evidence is independent of legacy Sync Now.
+// An approved policy is not a signed incremental-backup receipt.
+export function devicePhysicalDeltaLabel(node: Pick<OwnerNode, 'revokedAt'|'nativeRuntime'>,
+  enabled: boolean | undefined, evidence: {status:string|null;checkedAt:number}|undefined,
+  now: number, online: boolean) {
+  if (node.revokedAt !== null) return 'Revoked';
+  if (enabled === false) return 'Not enabled';
+  if (enabled !== true || !online) return 'Status unknown';
+  const runtime=freshRuntime(node,now,online);
+  if (runtime) return physicalNodeLabels[runtime.physicalDelta];
+  if (!evidence) return 'Checking setup';
+  if (now - evidence.checkedAt > STALE_AFTER_MS || evidence.checkedAt > now + 60_000) return 'Status stale';
+  switch (evidence.status) {
+    case 'not-configured': return 'Setup required';
+    case 'awaiting-owner': return 'Approval required';
+    case 'pending': return 'Approval in progress';
+    case 'prepared': return 'Installing policy';
+    case 'approved': return 'Policy approved · sync unverified';
+    case 'scope-conflict': return 'Scope conflict';
+    default: return 'Setup status unavailable';
+  }
+}
+
+// For multiple peers, report a match only when every reported scope matches.
+export function deviceMatchLabel(node: Pick<OwnerNode, 'logicalJoins'>) {
+  const joins = node.logicalJoins ?? [];
+  if (!joins.length) return 'No Join';
+  if (joins.some(join => join.match === 'different')) return 'Conflict';
+  if (joins.every(join => join.match === 'match')) return 'Matched';
+  if (joins.some(join => join.match === 'matching' || join.matchRecheck?.status === 'pending')) return 'Verifying';
+  return 'Not verified';
+}
+
+// Explain the prerequisite without pretending that a snapshot preview or a policy
+// approval verified the live data. Keep the authoritative match result separate.
+export function deviceMatchBlocker(node: Pick<OwnerNode, 'logicalJoins'>) {
+  const joins = (node.logicalJoins ?? []).filter(join => join.match !== 'match');
+  if (joins.some(join => ['not-started','awaiting-envelope','envelope-ready','resume-required','workspace-recovery-pending','restore-evidence-unavailable'].includes(join.r2Restore ?? ''))) return 'Waiting for R2 validation';
+  if (joins.some(join => join.mapping && (join.mapping.source !== 'approved' || join.mapping.recipient !== 'approved'))) return 'Waiting for approved scope';
+  if (joins.some(join => join.state === 'awaiting-artifact' && join.mapping?.source === 'approved' && join.mapping?.recipient === 'approved' && join.match === 'not-verified')) return 'Waiting for signed match evidence';
+  return null;
+}
+
+// Join scope approval is not evidence of portable data sync completion.
+export function deviceJoinLabel(node: Pick<OwnerNode, 'logicalJoins'>) {
+  const joins = node.logicalJoins ?? [];
+  if (!joins.length) return 'No Join';
+  if (joins.some(join => join.state === 'status-unavailable')) return 'Join status unavailable';
+  if (joins.some(join => join.state === 'resume-required' || join.state === 'expired')) return 'Resume required';
+  if (joins.some(join => join.state !== 'awaiting-artifact')) return 'Recovery pending';
+  if (joins.some(join => join.r2Restore === 'restore-evidence-unavailable')) return 'Restore evidence unavailable';
+  if (joins.some(join => join.r2Restore === 'workspace-recovery-pending')) return 'Recovery deposit required';
+  if (joins.some(join => ['not-started','resume-required'].includes(join.r2Restore ?? ''))) return 'Restore approval required';
+  if (joins.some(join => join.r2Restore === 'awaiting-envelope')) return 'Preparing recovery envelope';
+  if (joins.some(join => join.r2Restore === 'envelope-ready')) return 'Waiting for node restore';
+  if (joins.some(join => join.r2Restore === 'expired-or-revoked')) return 'Restore authorization expired or revoked';
+  if (joins.some(join => join.mapping?.source === 'awaiting-owner' || join.mapping?.recipient === 'awaiting-owner')) return 'Approval pending';
+  if (joins.every(join => join.mapping?.source === 'approved' && join.mapping?.recipient === 'approved')) return 'Scope approved';
+  return 'Preparing scope';
+}
+
+// Only recent, authoritative evidence of an owner action creates an amber
+// indicator. Never infer an approval from disabled/unavailable transport,
+// missing data, an already approved policy, or a waiting source/recipient.
+export type DeviceApprovalCategory = 'recovery'|'physical'|'join'|'rkms';
+type Evidence = {status:string|null;checkedAt:number};
+export function devicePendingApprovals(node:OwnerNode, infrastructure:OwnerInfrastructure|null, canWrite:boolean,
+  now:number, registryCheckedAt:number|null, recovery?:Evidence, physical?:Evidence, rkms?:{pending:number;checkedAt:number}):DeviceApprovalCategory[]{
+  if(!canWrite||!infrastructure||registryCheckedAt===null||now-registryCheckedAt>STALE_AFTER_MS||node.revokedAt!==null||node.heartbeatStatus==='revoked')return [];
+  const out:DeviceApprovalCategory[]=[];
+  const fresh=(e:{checkedAt:number}|undefined)=>e&&now-e.checkedAt<=STALE_AFTER_MS&&now>=e.checkedAt-60_000;
+  if(infrastructure.workspaceRecoveryDeposit&&fresh(recovery)&&recovery?.status==='ready')out.push('recovery');
+  if(infrastructure.physicalOwnerSetup&&fresh(physical)&&physical?.status==='awaiting-owner')out.push('physical');
+  if(node.logicalJoins?.some(join=>{
+    const action=joinNextAction(join,infrastructure.r2JoinRestore===true,infrastructure.logicalMatchEnabled===true);
+    return action==='restore'||action==='resume'||action==='mapping'&&infrastructure.logicalMappingSetup===true;
+  }))out.push('join');
+  if(infrastructure.kmsRegistration&&fresh(rkms)&&(rkms?.pending??0)>0)out.push('rkms');
+  return out;
+}

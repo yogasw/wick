@@ -10,7 +10,7 @@ import {
   APIError,
 } from "../client.js";
 
-const mockLayer = (status: number, body: unknown) =>
+const mockLayer = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   Layer.succeed(
     HttpClient.HttpClient,
     HttpClient.make((req) =>
@@ -19,7 +19,7 @@ const mockLayer = (status: number, body: unknown) =>
           req,
           new Response(JSON.stringify(body), {
             status,
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", ...headers },
           }),
         ),
       ),
@@ -32,6 +32,16 @@ describe("apiGetE", () => {
       apiGetE<{ id: number }>("/api/test").pipe(Effect.provide(mockLayer(200, { id: 42 }))),
     );
     expect(result).toEqual({ id: 42 });
+  });
+
+  test("preserves the server's sensitive passkey challenge metadata", async () => {
+    const err = await Effect.runPromise(
+      apiGetE("/api/test").pipe(Effect.flip, Effect.provide(mockLayer(428, { error: "locked" }, {
+        "X-Wick-Sensitive-Passkey": "plugin:control_plane",
+      }))),
+    );
+    expect(err).toBeInstanceOf(APIError);
+    expect((err as APIError).sensitiveGate).toBe("plugin:control_plane");
   });
 
   test("fails with APIError on 4xx", async () => {

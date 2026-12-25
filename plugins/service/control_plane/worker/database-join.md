@@ -116,3 +116,21 @@ before responding. It does not read R2 bytes, renew a receipt or grant
 recovery access. The trusted source-custody service must combine this evidence
 with independently verified local custody and owner-approved join scope; a
 backup receipt by itself does not prove the source can decrypt or share it.
+
+## Resume an existing claimed Join
+
+In reviewed passkey Join mode, the owner can request a purpose-separated,
+one-use Resume Join ceremony from the existing pairing challenge/commit
+routes. The Gate derives the resume intent from the retained claim, binding
+the original decision signature, ticket hash, source, recipient enrollment
+fingerprint, recovery fingerprint and receipt digest. The authority and
+baseline owner signer independently consume that exact approval and recheck
+the current source receipt and live enrolled claim; a revoked, modified or
+already verified claim cannot be reset. A resumed source delegation has a
+separate signature domain, exact recipient and recovery fingerprint, and
+bounded 30-minute lifetime. The updated native source verifier accepts it
+only for the corresponding proof-bound recovery challenge; the recipient
+continues to verify the unchanged original signed decision. A fresh
+challenge ID fences all prior offers and answers. No pairing token, new
+device, namespace, grant, recovery key or application data is created by
+resuming. Private state and counters remain intact.

@@ -62,36 +62,54 @@ func sourceJoinEvidence(o nodeOptions, dir *os.File, d nodeclient.JoinDecision) 
 	if e != nil || !validBaselineAck(prepared, pin, ack) {
 		return errLogicalRuntime
 	}
-	// Canonical provider wire receipt has raw URL-safe signature, unlike
-	// the local Go []byte journal representation.
-	wire, e := json.Marshal(struct {
-		Claims    []json.RawMessage `json:"claims"`
-		Signature string            `json:"signature"`
-	}{ack.Receipt.Claims, base64.RawURLEncoding.EncodeToString(ack.Receipt.Signature)})
-	if e != nil {
-		return errLogicalRuntime
-	}
-	h := sha256.Sum256(wire)
-	if hex.EncodeToString(h[:]) != d.ReceiptDigest {
+	hash, e := sourceJoinReceiptDigest(ack.Receipt.Claims, ack.Receipt.Signature)
+	if e != nil || hash != d.ReceiptDigest {
 		return errLogicalRuntime
 	}
 	return nil
 }
 
+// The chunk receipt signer returns btoa(DER): RFC 4648 standard padded
+// Base64, not the URL-safe encoding used by the join decision signature.
+// Preserve the exact provider wire shape when binding a verified receipt.
+func sourceJoinReceiptDigest(claims []json.RawMessage, signature []byte) (string, error) {
+	wire, err := json.Marshal(struct {
+		Claims    []json.RawMessage `json:"claims"`
+		Signature []byte            `json:"signature"`
+	}{claims, signature})
+	if err != nil {
+		return "", err
+	}
+	h := sha256.Sum256(wire)
+	return hex.EncodeToString(h[:]), nil
+}
+
 const sourceJoinTrustDomain = "wick/control-plane/source-join-trust/v1\x00"
+const sourceJoinResumeTrustDomain = "wick/control-plane/source-join-resume-trust/v1\x00"
 
 // Verify a public, narrowly scoped delegation using the existing root-pinned
 // baseline owner key. The network cannot choose a new root or recovery key.
-func verifySourceJoinTrust(s *nodeclient.SignedSourceJoinTrust, d nodeclient.JoinDecision, a baselineRootAnchor, v verifiedBaselineProvisioning, now time.Time) (*ecdsa.PublicKey, error) {
+func verifySourceJoinTrust(s *nodeclient.SignedSourceJoinTrust, d nodeclient.JoinDecision, a baselineRootAnchor, v verifiedBaselineProvisioning, now time.Time, scope ...nodeclient.JoinChallengeScope) (*ecdsa.PublicKey, error) {
 	if s == nil || v.owner == nil {
 		return nil, errLogicalRuntime
 	}
 	q := s.Claims
-	if !reflect.DeepEqual(q.Decision, d) || d.Strategy != "logical-merge" || d.Workspace != a.Workspace || d.SourceNode != a.NodeID || d.GraphID != a.GraphID || q.Origin != a.MachineOrigin || q.SourceRecoveryFingerprint != v.trust.RecoveryFingerprint || q.SourceRecoveryFingerprint != v.policy.RecoveryFingerprint || q.ExpiresAt != d.ExpiresAt+300000 || q.IssuedAt <= 0 || q.IssuedAt > now.UnixMilli() || q.IssuedAt >= d.ExpiresAt || d.ExpiresAt-q.IssuedAt > 300000 || q.ExpiresAt <= now.UnixMilli() {
+	if !reflect.DeepEqual(q.Decision, d) || d.Strategy != "logical-merge" || d.Workspace != a.Workspace || d.SourceNode != a.NodeID || d.GraphID != a.GraphID || q.Origin != a.MachineOrigin || q.SourceRecoveryFingerprint != v.trust.RecoveryFingerprint || q.SourceRecoveryFingerprint != v.policy.RecoveryFingerprint || q.IssuedAt <= 0 || q.IssuedAt > now.UnixMilli() || q.ExpiresAt <= now.UnixMilli() {
 		return nil, errLogicalRuntime
 	}
+	domain := sourceJoinTrustDomain
+	if q.Resume == nil {
+		if q.ExpiresAt != d.ExpiresAt+300000 || q.IssuedAt >= d.ExpiresAt || d.ExpiresAt-q.IssuedAt > 300000 {
+			return nil, errLogicalRuntime
+		}
+	} else {
+		domain = sourceJoinResumeTrustDomain
+		if len(scope) != 1 || scope[0].TicketHash != d.TicketHash || scope[0].SourceNode != d.SourceNode || scope[0].RecipientNode != q.Resume.RecipientNode || scope[0].RecoveryFingerprint != q.Resume.RecoveryFingerprint || scope[0].ReceiptDigest != d.ReceiptDigest || !syncReference.MatchString(q.Resume.RecipientNode) || !validReceiverFingerprint(q.Resume.RecipientFingerprint) || !recoveryFingerprint.MatchString(q.Resume.RecoveryFingerprint) || q.ExpiresAt-q.IssuedAt > int64((30*time.Minute)/time.Millisecond) {
+			return nil, errLogicalRuntime
+		}
+	}
 	body, e := json.Marshal(q)
-	if e != nil || !verifyProvisioningSignature(v.owner, sourceJoinTrustDomain, body, s.Signature) {
+	if e != nil || !verifyProvisioningSignature(v.owner, domain, body, s.Signature) {
 		return nil, errLogicalRuntime
 	}
 	ownerDER, e := x509.MarshalPKIXPublicKey(v.owner)
@@ -229,7 +247,7 @@ func (c *pairingController) sourceJoinTick(ctx context.Context, s pairingStatus,
 		if meta.Origin != anchor.MachineOrigin || meta.Workspace != anchor.Workspace || enrolled.NodeID != anchor.NodeID {
 			return "Source identity mismatch", errLogicalRuntime
 		}
-		p, e := verifySourceJoinTrust(challenge.SourceTrust, challenge.Decision, anchor, provision, time.Now())
+		p, e := verifySourceJoinTrust(challenge.SourceTrust, challenge.Decision, anchor, provision, time.Now(), challenge.Scope)
 		if e != nil {
 			return "Source authority delegation denied", e
 		}

@@ -34,11 +34,15 @@ func Module() service.Module {
 			{Key: cfgPairCredential, Description: "Existing separate protected credential file path (not its contents). Leave both storage overrides empty to prepare default paths."},
 			{Key: cfgPairVersion, Description: "Optional Wick build version override; defaults to the version reported by the local Wick Host API."},
 			{Key: cfgJoinSourcePin, Description: "Protected independently reviewed Gate join authority public DER for the existing source; enables receipt-verified possession challenge only."},
+			{Key: cfgJoinR2Runtime, Type: "checkbox", Value: "false", Description: "Reviewed R2-first Join: fetch and verify the exact owner-approved backup without importing into the live database. Disabled by default."},
+			{Key: cfgJoinR2Scratch, Description: "Trusted private noswap tmpfs mount for R2 Join validation. Empty selects /dev/shm only when protected and no active swap."},
+			{Key: cfgLogicalMatch, Type: "checkbox", Value: "false", Description: "Automatically attest current mapped component heads for Gate verification after reviewed sync. Disabled by default."},
 			{Key: cfgLogicalRuntime, Type: "checkbox", Value: "false", Description: "Enable change-only metadata sync only after reviewed owner setup and verified cohort. Disabled by default."},
 			{Key: cfgMappingSetup, Description: "Protected connected join setup profile path. Empty disables automatic setup. Only signed owner-approved public commitments are sent."},
+			{Key: cfgPhysicalRuntime, Type: "checkbox", Value: "false", Description: "Request owner approval for this device’s incremental SQLite backup, verify recovery in private R2, then sync changed pages. Off by default; never authorizes another device or a full replacement backup."},
 			{Key: cfgPairHeartbeat, Type: "checkbox", Value: "false", Description: "Send a proof-bound heartbeat every minute after enrollment. Disable any other heartbeat supervisor first."},
 		},
-		AutoOff: service.AutoOff{Reason: "Keeps explicitly enabled device heartbeat and approved join setup running."},
+		AutoOff: service.AutoOff{Reason: "Keeps explicitly enabled device heartbeat, approved join setup and reviewed physical SQLite sync running."},
 		Register: func(mux *http.ServeMux, env *service.Env) {
 			mux.Handle(syncplan.OwnerPreviewPath, previewHandler(env.Cfg))
 			registerPairing(mux, env.Cfg)

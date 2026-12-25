@@ -20,6 +20,7 @@ import (
 	wickenv "github.com/yogasw/wick/internal/pkg/env"
 	"github.com/yogasw/wick/internal/pkg/envscrub"
 	"github.com/yogasw/wick/internal/pkg/upgrade"
+	"github.com/yogasw/wick/internal/pqwrap"
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 	"github.com/yogasw/wick/pkg/safeexec"
 )
@@ -267,6 +268,9 @@ func (m *Manager) spawn(key string) (*entry, error) {
 	reattached := false
 	var release func() // revokes the process's Host API token once it exits
 	if rp := reattachPathFor(key); rp != "" {
+		if key == "secure_exchange" && pqwrap.RemoteRequired() {
+			return nil, pqwrap.ErrRemoteLocked
+		}
 		if rc, err := wickplugin.ReadReattachConfig(rp); err == nil {
 			clientCfg.Reattach = rc
 			clientCfg.AutoMTLS = false
@@ -286,6 +290,11 @@ func (m *Manager) spawn(key string) (*entry, error) {
 		bin, ok := m.binaries[key]
 		if !ok {
 			return nil, fmt.Errorf("no plugin binary registered for %q", key)
+		}
+		if key == "secure_exchange" && pqwrap.RemoteRequired() {
+			if e := pqwrap.VerifyRemoteExchangeBinary(bin); e != nil {
+				return nil, e
+			}
 		}
 		clientCfg.Cmd = m.pluginCommand(key, bin)
 		var env []string
@@ -320,6 +329,10 @@ func (m *Manager) pluginCommand(key, bin string) *exec.Cmd {
 	cmd := safeexec.Command(bin)
 	// Plugins can be third-party binaries; none of them reads the daemon's DSN.
 	cmd.Env = append(envscrub.ScrubOSEnv(), wickplugin.EnvDataDir+"="+DataDirFor(key))
+	// A custom agent scrub rule must not switch Secure Exchange to local.
+	if key == "secure_exchange" && pqwrap.RemoteRequired() {
+		cmd.Env = append(cmd.Env, pqwrap.ModeEnv+"="+os.Getenv(pqwrap.ModeEnv), pqwrap.BootstrapEnv+"="+os.Getenv(pqwrap.BootstrapEnv))
+	}
 	if m.PublicBase != nil {
 		cmd.Env = append(cmd.Env, "WICK_CONNECTOR_BASE="+strings.TrimRight(m.PublicBase(), "/")+"/c/"+key)
 	}

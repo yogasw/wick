@@ -1,20 +1,22 @@
-<script>
+<script lang="ts">
   import {onMount} from 'svelte';
-  import {readOwnerBackupProgress} from './owner-client.js';
-  import {formatVerifiedRate,formatRemaining} from './backup-rate.js';
-  let {nodes=[]}=$props();
+  import {startStatusPolling} from './status-polling.ts';
+  import type { OwnerNode } from './owner-client.ts';
+  import type { BackupProgress } from '../../sync/backup-progress.ts';
+  import {readOwnerBackupProgress} from './owner-client.ts';
+  import {formatVerifiedRate,formatRemaining} from './backup-rate.ts';
+  let {nodes=[]}: {nodes?:OwnerNode[]}=$props();
   let status=$state('loading');
-  let rows=$state([]);
-  let checkedAt=$state(null);
+  let rows=$state<BackupProgress[]>([]);
+  let checkedAt=$state<number|null>(null);
   let estimates=$state({});
   let samples=new Map();
-  let controller;
+  let controller:AbortController|null|undefined;
   let disposed=false;
-  let timer;
-  const mib=n=>new Intl.NumberFormat('en',{maximumFractionDigits:1}).format(n/1048576)+' MiB';
-  const clock=n=>n===null?'Not reported':new Date(n).toLocaleString();
-  const id=r=>r.nodeId+':'+r.generation;
-  function label(r,t){
+  const mib=(n:number)=>new Intl.NumberFormat('en',{maximumFractionDigits:1}).format(n/1048576)+' MiB';
+  const clock=(n:number|null)=>n===null?'Not reported':new Date(n).toLocaleString();
+  const id=(r:BackupProgress)=>r.nodeId+':'+r.generation;
+  function label(r:BackupProgress,t:number){
     if(r.receiptCommitted)return 'Backup acknowledged';
     if(r.verifiedChunks===r.totalChunks)return 'Finalizing signed receipt';
     if(t-r.updatedAt>180000&&r.updatedAt!==null)return 'No recent progress';
@@ -46,10 +48,11 @@
         }
         estimates=next;
       }
-    }catch{if(!disposed)status='unavailable';}
-    finally{controller=undefined;if(!disposed){clearTimeout(timer);timer=setTimeout(refresh,15000);}}
+      return status!=='unavailable';
+    }catch{if(!disposed)status='unavailable';return false;}
+    finally{controller=undefined;}
   }
-  onMount(()=>{void refresh();return()=>{disposed=true;controller?.abort();clearTimeout(timer);};});
+  onMount(()=>{const stop=startStatusPolling(refresh,()=>rows.some(r=>!r.receiptCommitted&&r.updatedAt!==null&&Date.now()-r.updatedAt<180000)?30_000:120_000);return()=>{disposed=true;controller?.abort();stop();};});
 </script>
 
 <section class="section card worker-guide" aria-labelledby="backup-progress-heading">

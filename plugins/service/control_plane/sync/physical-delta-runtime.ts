@@ -1,0 +1,133 @@
+// Private coordinator composition, using the existing workspace SQLite DO.
+import type {Store} from '../worker/src/types.ts';
+import type {EnvelopeScope} from './key-envelope-contract.ts';
+import type {PhysicalChain,PhysicalDelta,StorageEvidence} from './physical-delta-authority.ts';
+import {createPhysicalAuthority,parsePhysicalManifest} from './physical-delta-authority.ts';
+import type {PhysicalDeltaPolicy} from './physical-delta-policy.ts';
+import {equalPhysical,verifySignedPhysicalPolicy,parsePhysicalPolicy} from './physical-delta-policy.ts';
+const deny=()=>Error('physical_delta_unavailable');
+type Operation='publish'|'read';
+type Lease={raw:string,op:Operation,expires:number};
+const leaseKey=(lease:string)=>'physical:lease:'+lease;
+const policyKey=(c:PhysicalChain)=>'physical:policy:'+JSON.stringify([c.workspace,c.dataset,c.sender,c.receiver]);
+export interface PhysicalRuntimeEnv {
+  WORKSPACE_ID:string;
+  PHYSICAL_DELTA_ENABLED?:string;
+  PHYSICAL_DELTA_POLICY_PUBLIC_JWK?:string;
+  SYNC_AUTHORITY_GRAPH_ID?:string;
+  SYNC_AUTHORITY_STATUS_MODE?:string;
+  SYNC_NODE_IDENTITY?:{
+    authenticateIntent(workspace:string,node:string,token:unknown,sequence:unknown,proof:unknown,intent:string):Promise<{workspace:string,nodeId:string}|null>;
+    isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>;
+  };
+  KEY_ENVELOPE_POLICY_MANAGER?:{initialApproved(scope:unknown):Promise<boolean>};
+  KEY_ENVELOPE_READINESS?:{
+    resolveCommitted(scope:Omit<EnvelopeScope,'recoveryFingerprint'|'envelopeSHA256'>):Promise<EnvelopeScope|null>;
+    verifyReplica?(scope:EnvelopeScope):Promise<boolean>;
+  };
+  PHYSICAL_DELTA_STORAGE?:{
+    put(raw:string,lease:string,bytes:Uint8Array):Promise<StorageEvidence>;
+    read(raw:string,lease:string):Promise<Uint8Array>;
+  };
+  PHYSICAL_DELTA_SIGNER?:{
+    sign(body:string):Promise<string>;
+    verify(body:string,signature:string):Promise<boolean>;
+    verifyRoot(receipt:unknown):Promise<boolean>;
+  };
+}
+export function createPhysicalRuntime(env:PhysicalRuntimeEnv,store:Store,baseline:(p:PhysicalDeltaPolicy)=>Promise<unknown>){
+  async function policy(c:PhysicalChain){
+    if(env.PHYSICAL_DELTA_ENABLED!=='true'||env.SYNC_AUTHORITY_STATUS_MODE!=='production'||
+      c.workspace!==env.WORKSPACE_ID||c.graphId!==env.SYNC_AUTHORITY_GRAPH_ID||!env.SYNC_NODE_IDENTITY||
+      !env.KEY_ENVELOPE_READINESS?.verifyReplica||!env.PHYSICAL_DELTA_STORAGE||!env.PHYSICAL_DELTA_SIGNER)throw deny();
+    const durable=store.get<unknown>(policyKey(c));
+    if(!durable)throw deny();
+    const p=await verifySignedPhysicalPolicy(durable,env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK);
+    if(!equalPhysical(p.chain,c))throw deny();
+    return p;
+  }
+  async function eligiblePhysicalPolicy(raw:unknown){
+    try{
+      const p=parsePhysicalPolicy(raw),c=p.chain,now=Math.floor(Date.now()/1000);
+      if(env.PHYSICAL_DELTA_ENABLED!=='true'||env.SYNC_AUTHORITY_STATUS_MODE!=='production'||
+        c.workspace!==env.WORKSPACE_ID||c.graphId!==env.SYNC_AUTHORITY_GRAPH_ID||!env.SYNC_NODE_IDENTITY||!env.PHYSICAL_DELTA_SIGNER||
+        now<p.issuedAt||now>=p.expiresAt||
+        await env.SYNC_NODE_IDENTITY.isProofRegisteredAndNotRevoked(c.workspace,c.sender)!==true)return false;
+      const root=await baseline(p);
+      if(!root||await env.PHYSICAL_DELTA_SIGNER.verifyRoot(root)!==true)return false;
+      const prior=store.get<{policy:unknown,signature:string}>(policyKey(c));
+      return !prior||equalPhysical(parsePhysicalPolicy(prior.policy),p);
+    }catch{return false;}
+  }
+  // Private DO-only CAS, called by the reviewed passkey-authorized owner
+  // signer. No machine or Storage callable manager. Installing a signature
+  // does not indicate delta envelope publication or ready state.
+  async function installPhysicalPolicy(raw:unknown,signature:unknown){
+    try{
+      const p=await verifySignedPhysicalPolicy({policy:raw,signature},env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK),c=p.chain;
+      if(!await eligiblePhysicalPolicy(p)||!env.KEY_ENVELOPE_POLICY_MANAGER)return false;
+      const wanted={purpose:'delta',workspace:c.workspace,dataset:c.dataset,sender:c.sender,receiver:c.receiver,keyId:c.keyId,keyEpoch:c.keyEpoch,recoveryFingerprint:p.recoveryFingerprint,envelopeSHA256:p.deltaEnvelopeSHA256};
+      if(await env.KEY_ENVELOPE_POLICY_MANAGER.initialApproved(wanted)!==true||!await eligiblePhysicalPolicy(p))return false;
+      const canonical={policy:p,signature};
+      return store.atomic(tx=>{
+        const prior=tx.get<{policy:unknown;signature:string}>(policyKey(c));
+        if(prior)return equalPhysical(parsePhysicalPolicy(prior.policy),p);
+        tx.put(policyKey(c),canonical);
+        return true;
+      });
+    }catch{return false;}
+  }
+  async function authorize(c:PhysicalChain){
+    try{
+      const p=await policy(c),identity=env.SYNC_NODE_IDENTITY!,key=env.KEY_ENVELOPE_READINESS!;
+      if(await identity.isProofRegisteredAndNotRevoked(c.workspace,c.sender)!==true)return false;
+      const root=await baseline(p);
+      if(!root||await env.PHYSICAL_DELTA_SIGNER!.verifyRoot(root)!==true)return false;
+      const query={purpose:'delta' as const,workspace:c.workspace,dataset:c.dataset,sender:c.sender,receiver:c.receiver,keyId:c.keyId,keyEpoch:c.keyEpoch};
+      const wanted={...query,recoveryFingerprint:p.recoveryFingerprint,envelopeSHA256:p.deltaEnvelopeSHA256};
+      const envelope=await key.resolveCommitted(query);
+      if(!envelope||!equalPhysical(envelope,wanted)||await key.verifyReplica!(envelope)!==true)return false;
+      return equalPhysical(await key.resolveCommitted(query),wanted)&&await identity.isProofRegisteredAndNotRevoked(c.workspace,c.sender)===true;
+    }catch{return false;}
+  }
+  async function authenticate(actor:string,intent:string,credential:unknown){
+    try {
+      if(!credential||typeof credential!=='object'||Object.keys(credential).length!==4)return false;
+      const c=credential as Record<string,unknown>,i=JSON.parse(intent);
+      if(c.nodeId!==actor||i.actor_node!==actor||i.workspace!==env.WORKSPACE_ID||!env.SYNC_NODE_IDENTITY||
+        typeof c.token!=='string'||!Number.isSafeInteger(c.sequence)||Number(c.sequence)<1||typeof c.proof!=='string'||c.proof.length!==86)return false;
+      const result=await env.SYNC_NODE_IDENTITY.authenticateIntent(i.workspace,actor,c.token,c.sequence,c.proof,intent);
+      return result?.workspace===i.workspace&&result?.nodeId===actor;
+    }catch{return false;}
+  }
+  async function withLease<T>(m:PhysicalDelta,op:Operation,fn:(raw:string,id:string)=>Promise<T>){
+    const raw=JSON.stringify(m),lease=crypto.randomUUID();
+    store.atomic(tx=>{
+      const entries=tx.list<Lease>('physical:lease:',256);
+      let active=0;
+      for(const [k,v] of entries){if(v.expires<=Date.now())tx.remove(k);else active++;}
+      if(active>=16||entries.length>=256)throw deny();
+      tx.put(leaseKey(lease),{raw,op,expires:Date.now()+30000} satisfies Lease);
+    });
+    try{return await fn(raw,lease);}finally{store.remove(leaseKey(lease));}
+  }
+  const authority=createPhysicalAuthority({
+    store,approveRoot:authorize,authorize,authenticate,
+    maxBytes:async c=>(await policy(c)).maxCipherBytes,
+    storeAndVerify:(_object,body,manifest)=>withLease(manifest,'publish',(raw,lease)=>env.PHYSICAL_DELTA_STORAGE!.put(raw,lease,body)),
+    readAndVerify:(_object,manifest)=>withLease(manifest,'read',(raw,lease)=>env.PHYSICAL_DELTA_STORAGE!.read(raw,lease)),
+    sign:body=>env.PHYSICAL_DELTA_SIGNER!.sign(body),
+    verifySignature:(body,signature)=>env.PHYSICAL_DELTA_SIGNER!.verify(body,signature),
+  });
+  async function authorizePhysicalStorage(lease:string,raw:string,op:Operation){
+    try{
+      if(typeof lease!=='string'||!/^[a-f0-9-]{36}$/u.test(lease)||!['publish','read'].includes(op))return false;
+      parsePhysicalManifest(raw);
+      const saved=store.get<Lease>(leaseKey(lease));
+      if(!saved||saved.expires<=Date.now()||saved.raw!==raw||saved.op!==op)return false;
+      if(await authority.authorizedStorage(raw,op)!==true)return false;
+      return equalPhysical(saved,store.get<Lease>(leaseKey(lease)))&&saved.expires>Date.now();
+    }catch{return false;}
+  }
+  return {...authority,authorizePhysicalStorage,installPhysicalPolicy,eligiblePhysicalPolicy};
+}

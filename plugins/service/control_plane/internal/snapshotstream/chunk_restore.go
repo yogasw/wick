@@ -118,7 +118,29 @@ func (c *Codec) CheckChunkedRestore(ctx context.Context, req ChunkRestoreRequest
 func (c *Codec) WithVerifiedChunkedRestore(ctx context.Context, req ChunkRestoreRequest, m ChunkManifest, receipt *ChunkReceipt,
 	key *ecdsa.PublicKey, now func() time.Time, authorize ChunkRestoreAuthority, open OpenImmutableChunk,
 	validate func(context.Context, string) error,
-	use func(context.Context, string, string, func() error) error) (retErr error) {
+	use func(context.Context, string, string, func() error) error) error {
+	return c.withVerifiedChunkedRestore(ctx, req, m, receipt, key, now, authorize, open, validate, use, "")
+}
+
+// WithVerifiedJoinChunkedRestore retains the original historical receipt and
+// original AEAD manifest scope. The exact historical receipt digest must come
+// from a separate, currently authorized recipient-specific Join permit.
+// This never converts a historical receipt alone into a live storage grant:
+// authorize must recheck the exact signed Join permit before every phase.
+func (c *Codec) WithVerifiedJoinChunkedRestore(ctx context.Context, req ChunkRestoreRequest, m ChunkManifest, receipt *ChunkReceipt,
+	key *ecdsa.PublicKey, now func() time.Time, approvedReceiptDigest string, authorize ChunkRestoreAuthority, open OpenImmutableChunk,
+	validate func(context.Context, string) error,
+	use func(context.Context, string, string, func() error) error) error {
+	if !validChunkDigest(approvedReceiptDigest) || use == nil {
+		return errors.New("exact Join restore authorization required")
+	}
+	return c.withVerifiedChunkedRestore(ctx, req, m, receipt, key, now, authorize, open, validate, use, approvedReceiptDigest)
+}
+
+func (c *Codec) withVerifiedChunkedRestore(ctx context.Context, req ChunkRestoreRequest, m ChunkManifest, receipt *ChunkReceipt,
+	key *ecdsa.PublicKey, now func() time.Time, authorize ChunkRestoreAuthority, open OpenImmutableChunk,
+	validate func(context.Context, string) error,
+	use func(context.Context, string, string, func() error) error, approvedReceiptDigest string) (retErr error) {
 	if c == nil || now == nil || authorize == nil || open == nil || validate == nil ||
 		!restoreManifestMatches(m, req.Intent) || receipt == nil || len(receipt.Claims) != 16 ||
 		len(receipt.Signature) == 0 || len(receipt.Signature) > 80 {
@@ -151,8 +173,25 @@ func (c *Codec) WithVerifiedChunkedRestore(ctx context.Context, req ChunkRestore
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := verifyChunkReceipt(now(), key, m, digest, stable); err != nil {
-			return err
+		if approvedReceiptDigest == "" {
+			if err := verifyChunkReceipt(now(), key, m, digest, stable); err != nil {
+				return err
+			}
+		} else {
+			// Verify exact retained signed receipt including its original DER
+			// signature encoded with standard padded base64, not a renewed
+			// or rewritten receipt.
+			raw, err := json.Marshal(stable)
+			if err != nil {
+				return err
+			}
+			d := sha256.Sum256(raw)
+			if hex.EncodeToString(d[:]) != approvedReceiptDigest {
+				return errors.New("Join receipt differs from exact authorized receipt")
+			}
+			if err := VerifyHistoricalChunkReceipt(key, req.Intent, m, digest, stable); err != nil {
+				return err
+			}
 		}
 		return authorize(ctx, req, digest)
 	}

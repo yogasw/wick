@@ -255,12 +255,27 @@ func TestRunnerSourceBaselineCaptureAndRestart(t *testing.T) {
 				t.Error("expected ready poll")
 			}
 			reply.Request = &job
+		case 5:
+			w.WriteHeader(503)
+			return
 		case 2, 4:
 			if b.Ready || b.Receipt == nil || b.Receipt.ID != job.ID || b.Receipt.Result != nodeclient.SyncPublished {
 				t.Error("expected exact published journal receipt")
 			}
 			if calls == 2 {
-				w.WriteHeader(503)
+				// A real transport disconnect loses the acknowledgement
+				// without asserting that the provider is quota limited.
+				h, ok := w.(http.Hijacker)
+				if !ok {
+					t.Error("test server cannot simulate a lost response")
+					return
+				}
+				conn, _, err := h.Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				conn.Close()
 				return
 			}
 			reply.ReceiptStatus = "recorded"
@@ -296,6 +311,12 @@ func TestRunnerSourceBaselineCaptureAndRestart(t *testing.T) {
 	}
 	if err := supervisor.Tick(ctx); err != nil || attempts != 5 || calls != 4 {
 		t.Fatalf("journal retry: %v, sends %d, calls %d", err, attempts, calls)
+	}
+	if err := supervisor.Tick(ctx); err == nil || attempts != 5 || calls != 5 {
+		t.Fatal("provider failure not surfaced")
+	}
+	if err := supervisor.Tick(ctx); err == nil || attempts != 5 || calls != 5 {
+		t.Fatal("cooling supervisor sent traffic or replayed data")
 	}
 
 }

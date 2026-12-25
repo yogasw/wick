@@ -79,8 +79,14 @@ async function checkedBytes(object: R2ObjectBody|null, key: string, s: ChunkIden
     await object?.body?.cancel().catch(()=>{});
     throw Error("bounded_chunk_metadata_mismatch");
   }
+  return readBoundedCiphertext(object.body,s.chunkBytes,s.chunkSHA256,signal);
+}
+// Shared by chunk and encrypted recovery-envelope readback. Callers must
+// validate the provider's claimed size against their own hard limit first.
+export async function readBoundedCiphertext(body:ReadableStream<Uint8Array>,length:number,digest:string,signal?:AbortSignal) {
+  if(!Number.isSafeInteger(length)||length<=0||length>CHUNK_BYTES||! /^[0-9a-f]{64}$/.test(digest))throw Error("bounded_chunk_size");
   // Bound allocation regardless of claimed size or underlying stream behaviour.
-  const reader=object.body.getReader(), bytes=new Uint8Array(s.chunkBytes);
+  const reader=body.getReader(), bytes=new Uint8Array(length);
   let count=0;
   try {
     for(;;){
@@ -93,7 +99,7 @@ async function checkedBytes(object: R2ObjectBody|null, key: string, s: ChunkIden
     }
   }catch(error){await reader.cancel().catch(()=>{});throw error;}
   finally{reader.releaseLock();}
-  if(count!==bytes.length||hex(await crypto.subtle.digest("SHA-256",bytes))!==s.chunkSHA256)throw Error("bounded_chunk_digest_mismatch");
+  if(count!==bytes.length||hex(await crypto.subtle.digest("SHA-256",bytes))!==digest)throw Error("bounded_chunk_digest_mismatch");
   return bytes;
 }
 // Only this entry's stage can be written, never an arbitrary key.

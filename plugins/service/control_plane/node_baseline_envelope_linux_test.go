@@ -83,6 +83,92 @@ func TestNativeEnvelopePrepareRetainsExactCiphertext(t *testing.T) {
 	if prepareNativeBaselineEnvelope(change, dir, "lab", "node", &second) == nil {
 		t.Fatal("replacement accepted")
 	}
+	// Rewrap the exact original keyset to the workspace custodian, while
+	// preserving the source envelope and keeping a stable retained retry.
+	custodian, err := hpke.MLKEM768X25519().GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	custPub, sourcePriv := filepath.Join(root, "workspace-public"), filepath.Join(root, "source-private")
+	if err = os.WriteFile(custPub, custodian.PublicKey().Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sourceBytes, err := recovery.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(sourceBytes)
+	if err = os.WriteFile(sourcePriv, sourceBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	escrow := o
+	escrow.workspaceRecovery = true
+	escrow.recoveryPublic = custPub
+	custFp := sha256.Sum256(custodian.PublicKey().Bytes())
+	escrow.recoveryFingerprint = hex.EncodeToString(custFp[:])
+	escrow.sourceRecoveryPrivate = sourcePriv
+	var ws1, ws2 bytes.Buffer
+	if err = prepareNativeBaselineEnvelope(escrow, dir, "lab", "node", &ws1); err != nil {
+		t.Fatal(err)
+	}
+	if err = prepareNativeBaselineEnvelope(escrow, dir, "lab", "node", &ws2); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(ws1.Bytes(), ws2.Bytes()) {
+		t.Fatal("workspace envelope retry changed")
+	}
+	stored, err := readPreparedEnvelopeMode(state, "lab", "node", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Intent.Purpose != chunkwire.KeyEnvelopeWorkspace || stored.Intent.Receiver != chunkwire.KeyEnvelopeWorkspace {
+		t.Fatal("workspace scope missing")
+	}
+	readIntent := stored.Intent
+	readIntent.Action = chunkwire.ReadKeyEnvelope
+	readIntent.ActorNode = chunkwire.KeyEnvelopeWorkspace
+	if readIntent.Valid() {
+		t.Fatal("workspace custodian accepted as device")
+	}
+	opened, err := snapshotstream.OpenChunkKeyForRecipient(stored.scope().KeyScope, stored.Ciphertext, custodian)
+	if err != nil || opened == nil {
+		t.Fatal("workspace rewrap rejected")
+	}
+	// Encrypt once using the original keyset; decrypt via the independently
+	// wrapped workspace handle, proving both retained the same keyset.
+	payload := []byte("synthetic existing snapshot before workspace custody")
+	manifest := snapshotstream.Scope{Workspace: "lab", Sender: "node", Receiver: "node", Dataset: "all", KeyID: "snapshot-key", SnapshotID: "original", PlainBytes: int64(len(payload))}
+	codec, err := snapshotstream.New(h, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oldCipher bytes.Buffer
+	if err = codec.Seal(context.Background(), &oldCipher, bytes.NewReader(payload), manifest); err != nil {
+		t.Fatal(err)
+	}
+	restore, err := snapshotstream.New(opened, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scratch := filepath.Join(root, "restore")
+	if err = os.Mkdir(scratch, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path, err := restore.DecodeToStaging(context.Background(), scratch, bytes.NewReader(oldCipher.Bytes()), manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatal("workspace key did not open original ciphertext")
+	}
+	if _, err = snapshotstream.OpenChunkKeyForRecipient(stored.scope().KeyScope, stored.Ciphertext, recovery); err == nil {
+		t.Fatal("source key accepted for workspace custody")
+	}
+	after, err = os.ReadFile(filepath.Join(state, preparedBaselineEnvelopeFile))
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("source envelope overwritten")
+	}
 	if _, err = readPreparedBaselineEnvelope(state, "lab", "another-node"); err == nil {
 		t.Fatal("cross-node scope accepted")
 	}

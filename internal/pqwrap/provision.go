@@ -20,6 +20,9 @@ var keyFiles = []string{"private.key", "public.key", "bundle"}
 // operator created ahead of time) is provisioned in place. A database bound
 // to another key still refuses it, see pqstore.Bind.
 func Ensure(dir string) (Protector, error) {
+	if RemoteRequired() {
+		return Protector{}, ErrRemoteLocked
+	}
 	st, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		if err := provision(dir); err != nil {

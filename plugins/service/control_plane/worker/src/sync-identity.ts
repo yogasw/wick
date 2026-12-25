@@ -3,7 +3,7 @@ import { chunkIdentityEnabled, MAX_SYNC_INTENT_BYTES, SYNC_PROOF_PATH } from "./
 import type {DatabaseJoinDecision,JoinRecipient} from "./database-join.ts"
 import type { WorkerEnv } from "./types.ts";
 
-export interface SyncIdentity { workspace: string; nodeId: string }
+export interface SyncIdentity { workspace: string; nodeId: string; signer?:{fingerprint:string;jwk:{kty:"EC";crv:"P-256";x:string;y:string}} }
 
 export class RegistrySyncIdentity extends WorkerEntrypoint<WorkerEnv> {
   async #registry(workspace: unknown, nodeId: unknown, token: unknown, sequence: unknown, live: boolean,

@@ -13,6 +13,7 @@ import (
 
 	"github.com/yogasw/wick/internal/enc"
 	"github.com/yogasw/wick/internal/entity"
+	"github.com/yogasw/wick/internal/pqwrap"
 
 	"gorm.io/gorm"
 )
@@ -206,9 +207,26 @@ func (s *Service) SetEncryptor(e Encryptor) {
 // Owner before handing them off. Call once at startup, before
 // anything else reads config.
 func (s *Service) Bootstrap(ctx context.Context, extras ...entity.Config) error {
+	if pqwrap.RemoteRequired() {
+		master, _, err := pqwrap.CoreRemoteMaterial()
+		clear(master)
+		if err != nil {
+			return err
+		}
+		row, err := s.repo.FindByOwnerKey(ctx, "", KeyEncryptionKey)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if row != nil && row.Value != "" {
+			return errors.New("managed local master key must be retired before workspace RKMS boot")
+		}
+	}
 	all := append([]entity.Config{}, appDefaults()...)
 	all = append(all, extras...)
 	for _, row := range all {
+		if pqwrap.RemoteRequired() && row.Owner == "" && row.Key == KeyEncryptionKey {
+			continue
+		}
 		if err := s.reconcile(ctx, row); err != nil {
 			return err
 		}
@@ -365,6 +383,9 @@ func metaDiff(stored, decl entity.Config) string {
 }
 
 func (s *Service) reconcile(ctx context.Context, row entity.Config) error {
+	if pqwrap.RemoteRequired() && row.Owner == "" && row.Key == KeyEncryptionKey {
+		return errors.New("workspace RKMS master is not writable config")
+	}
 	// Fast path: row exists, metadata unchanged, no empty-value back-fill
 	// due. Nothing to write, so serve it from the snapshot.
 	if snap, ok := s.snapshotRow(ctx, row.Owner, row.Key); ok {
@@ -606,6 +627,9 @@ func (s *Service) SetOwned(ctx context.Context, owner, key, value string) error 
 }
 
 func (s *Service) setOwned(ctx context.Context, owner, key, value string) error {
+	if pqwrap.RemoteRequired() && owner == "" && key == KeyEncryptionKey {
+		return errors.New("workspace RKMS master is not writable config")
+	}
 	// Reject UI writes to env-overridden app-level rows. Without this
 	// the admin would submit a new value, the request would succeed,
 	// the cache would refresh, but the very next ListOwned() call
@@ -846,6 +870,9 @@ func (s *Service) AllowedOrigins() []string {
 // back to the DB-stored value (auto-generated on first boot via the
 // generators map in spec.go).
 func (s *Service) EncryptionKey() string {
+	if pqwrap.RemoteRequired() {
+		return ""
+	}
 	if _, v, ok := EnvOverrideFor(KeyEncryptionKey); ok {
 		return v
 	}

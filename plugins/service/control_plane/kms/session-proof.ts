@@ -46,7 +46,7 @@ export function managementFingerprintToKMS(value: unknown): string {
 }
 
 export function sessionTranscript(actor: Partial<Actor> | undefined,
-  binding: Partial<ExchangeBinding> | undefined): Uint8Array {
+  binding: Partial<ExchangeBinding> | undefined): Uint8Array<ArrayBuffer> {
   if (actor?.role !== "node" || typeof binding?.scope !== "string" || !scopes.has(binding.scope) ||
       actor.recipient !== binding.recipient) throw new Error("invalid_session_proof");
   for (const field of [actor.workspace, actor.subject, binding.id]) expect(field, id);
@@ -76,7 +76,7 @@ export async function consumeWithSessionProof<T>(state: ConsumeState<T>, actor: 
   expect(x, coordinate);
   expect(y, coordinate);
   const digest = async (data: Uint8Array): Promise<string> =>
-    toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", data)));
+    toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", Uint8Array.from(data))));
   // Match management enrollment's exact canonical public JWK fingerprint.
   if (await digest(enc.encode(JSON.stringify({ crv: "P-256", kty: "EC", x, y }))) !== recipient ||
       await digest(hpkeRecipient) !== session) throw new Error("invalid_session_proof");
@@ -92,3 +92,14 @@ export async function consumeWithSessionProof<T>(state: ConsumeState<T>, actor: 
   const approval = await state.consume(identity, binding);
   return { approval, hpkeRecipient };
 }
+
+export type CoreBundleContext={workspace:string;node:string;scope:"core"|"secure_exchange";keyId:string;keyEpoch:number};
+export type CoreReleaseContext=CoreBundleContext&{id:string;bundle:string;recipient:string;session:string};
+export const coreBundleInfo=(s:CoreBundleContext)=>new TextEncoder().encode(JSON.stringify(["wick/kms/workspace-bundle/v1",s.workspace,s.node,s.scope,s.keyId,s.keyEpoch]));
+export const coreReleaseInfo=(s:CoreReleaseContext)=>new TextEncoder().encode(JSON.stringify(["wick/kms/workspace-release/v1",s.workspace,s.node,s.scope,s.keyId,s.keyEpoch,s.id,s.bundle,s.recipient,s.session]));
+
+// Independent Security signer attests the exact ciphertext handed to the
+// ephemeral boot session. HPKE base encryption alone does not authenticate
+// the sender; the core verifies this receipt against its pinned signer.
+export type CoreReleaseReceipt=CoreReleaseContext&{cipherSHA256:string;expiresAt:number};
+export const coreReleaseReceiptInput=(s:CoreReleaseReceipt)=>new TextEncoder().encode(JSON.stringify(["wick/kms/release-receipt/v1",s.workspace,s.node,s.scope,s.keyId,s.keyEpoch,s.id,s.bundle,s.recipient,s.session,s.cipherSHA256,s.expiresAt]));

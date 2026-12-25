@@ -7,7 +7,7 @@ import type {LogicalPublication,Recipient} from './logical-sync.ts';
 const id=/^[A-Za-z0-9._-]{1,128}$/u,hash=/^[a-f0-9]{64}$/u,deny=()=>Error('logical_policy_denied');
 const maxRules=4096;
 export type LogicalRecordKey={dataset:'connector'|'connector-account'|'connector-setting'|'connector-definition'|'shared-setting',id:string};
-export type JoinSourceEvidence={workspace:string,sourceNode:string,dataset:string,graphId:string,manifestDigest:string,receiptDigest:string,generation:number,keyEpoch:number,recoveryFingerprint:string,policyEpoch:number};
+export type JoinSourceEvidence={workspace:string,sourceNode:string,dataset:string,graphId:string,manifestDigest:string,receiptDigest:string,generation:number,keyEpoch:number,recoveryFingerprint:string,policyEpoch:number,workspaceRecoveryFingerprint?:string;workspaceRecoveryEnvelopeSHA256?:string;workspaceRecoveryKeyId?:string};
 export type LogicalJoinGrant={decision:DatabaseJoinDecision,recipient:JoinRecipient,sourceRecoveryFingerprint:string,epoch:number,records:LogicalRecordKey[]};
 export interface LogicalPolicyDeps{
  store:Store;workspace:string;graphId:string;

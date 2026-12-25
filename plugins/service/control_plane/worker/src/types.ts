@@ -1,3 +1,10 @@
+import type {NativeRuntimeState} from "../../sync/native-runtime-observation.ts";
+import type {PhysicalDeltaRPC} from "../../sync/physical-delta-http.ts";
+import type {MatchResult} from '../../sync/logical-data-match.ts';
+import type {JoinRestoreIntent,JoinRecoveryIdentity,JoinRestoreRenewalScope} from '../../sync/join-r2-restore-policy.ts';
+import type {JoinSourceEvidence} from '../../sync/logical-policy.ts';
+import type {JoinRecipient,JoinOwnerProof} from './database-join.ts';
+import type {JoinR2EnvelopeRPC,JoinR2ChunkRPC} from '../../sync/join-r2-private-http.ts';
 import type {MappingSetupRPC} from '../../sync/logical-mapping-setup-http.ts'
 import type {JoinChallengeRPC} from "../../sync/join-challenge-http.ts"
 import type {LogicalDeliveryRPC} from "../../sync/logical-private-http.ts"
@@ -31,6 +38,7 @@ export interface NodeRecord {
   revokedAt: number | null
   version: string | null
   deltaSyncReadyAt?: number
+  nativeRuntime?: NativeRuntimeState
 }
 
 export type PublicNode = Omit<NodeRecord,
@@ -140,21 +148,39 @@ export interface WorkerEnv {
   GATE_WORKER_NAME?: string
   GATE_MACHINE_ORIGIN?: string
   GATE_DATABASE_JOIN_ENABLED?: string
+  GATE_JOIN_PASSKEY_REQUIRED?:string
+  JOIN_INVITATION_APPROVAL?:{begin(intent:unknown,label:unknown,proof:unknown):Promise<unknown>}
   GATE_LOGICAL_JOIN_TOKEN_ENABLED?:string
   GATE_LOGICAL_JOIN_AUTO_SOURCE_ENABLED?:string
   GATE_JOIN_BOOTSTRAP_PINS?:string
   DATABASE_JOIN_AUTHORITY?: DatabaseJoinAuthority
   GATE_JOIN_CHALLENGE_INGRESS_ENABLED?: string
   DATABASE_JOIN_CHALLENGE?: JoinChallengeRPC
+  GATE_JOIN_R2_RESTORE_ENABLED?:string
+  GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED?:string
+  GATE_KMS_CORE_RELEASE_ENABLED?:string
+  GATE_KMS_REGISTRATION_ENABLED?:string
+  GATE_WORKSPACE_RECOVERY_DEPOSIT_ENABLED?:string
+  GATE_WORKSPACE_RECOVERY_DEPOSIT_PROPOSALS?:string
+  GATE_KMS_UNLOCK_POLICY_ENABLED?:string
+  KMS_NODE_APPROVAL?:{stageRegistration?(intent:unknown,credential:unknown,encryptedBundles:unknown):Promise<unknown>;requestRoutine(intent:unknown,credential:unknown):Promise<unknown>;releaseRoutine(intent:unknown,credential:unknown,sessionPublic:string,sessionSignature:string):Promise<unknown>}
+  JOIN_R2_ENVELOPE?:JoinR2EnvelopeRPC
+  JOIN_R2_CHUNK_READER?:JoinR2ChunkRPC
+  JOIN_R2_RESTORE_OWNER?:{approve(intent:JoinRestoreIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof):Promise<unknown>;status?(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<{state:string;renewalScope?:JoinRestoreRenewalScope;recoveryIdentity?:JoinRecoveryIdentity;preview?:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}}>}
+  JOIN_R2_SOURCE_EVIDENCE?:{evidence(workspace:string,source:string,dataset:string,graph:string):Promise<JoinSourceEvidence|null>}
+  GATE_WICK_ADMIN_ORIGINS?: string
   GATE_MACHINE_RATE_LIMITER?: RateLimiter
+  GATE_PHYSICAL_DELTA_INGRESS_ENABLED?:string
+  PHYSICAL_DELTA_COORDINATOR?:PhysicalDeltaRPC
   GATE_CHUNK_INGRESS_ENABLED?: string
   CHUNK_COORDINATOR?: ChunkCoordinatorRPC
   CHUNK_RECIPIENT_COORDINATOR?: ChunkRecipientRPC
   GATE_LOGICAL_SYNC_INGRESS_ENABLED?: string
   LOGICAL_DELIVERY?: LogicalDeliveryRPC
   GATE_LOGICAL_MAPPING_SETUP_ENABLED?: string
+  GATE_LOGICAL_MATCH_ENABLED?: string
   LOGICAL_MAPPING_SETUP?: MappingSetupRPC
-  LOGICAL_MAPPING_CANDIDATES?: {candidates(workspace:string):Promise<unknown>}
+  LOGICAL_MAPPING_CANDIDATES?: {candidates(workspace:string):Promise<unknown>;summary?(workspace:string,source:string,recipient:string):Promise<{source:string;recipient:string;catalogMatch:string;sourceRecords:number|null;recipientRecords:number|null;matchedRecords:number|null}>;matchSummary?(workspace:string,source:string,recipient:string,freshAfter?:number):Promise<MatchResult>}
   GATE_KEY_ENVELOPE_INGRESS_ENABLED?: string
   KEY_ENVELOPE_PUBLISHER?: KeyEnvelopePublisherRPC
   KEY_ENVELOPE_RECIPIENT?: KeyEnvelopeRecipientRPC
@@ -164,8 +190,9 @@ export interface WorkerEnv {
   SYNC_AUTHORITY_STATUS?:{readiness():Promise<unknown>;backupProgress?():Promise<unknown>}
   GATE_OWNER_POLICY_STEPUP_ENABLED?:string
   GATE_BACKUP_SETUP_PROPOSALS?:string
-  BASELINE_POLICY_DELIVERY?:{read(intent:unknown,credential:unknown):Promise<unknown>}
-  OWNER_POLICY_STEPUP?:{begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>}
+  GATE_PHYSICAL_DELTA_OWNER_ENABLED?:string
+  BASELINE_POLICY_DELIVERY?:{read(intent:unknown,credential:unknown):Promise<unknown>;proposePhysical?(intent:unknown,credential:unknown,proposal:unknown):Promise<unknown>}
+  OWNER_POLICY_STEPUP?:{physicalCandidate?(node:unknown,proof:unknown):Promise<unknown>;registrationCandidate?(node:unknown,proof:unknown):Promise<unknown>;workspaceRecoveryDepositStatus?(proposal:unknown,proof:unknown):Promise<unknown>;begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>}
   STORAGE_METADATA?: {usage(): Promise<unknown>; temporaryUsage?(): Promise<unknown>}
   JOIN_REVOKER?: {revokeNode(workspace:string,node:string):Promise<{workspace:string,node:string,revoked:boolean}>}
   LOGICAL_REVOKER?: {revokeNode(workspace:string,node:string):Promise<{workspace:string,node:string,revoked:boolean}>}

@@ -94,7 +94,7 @@ owner should reauthenticate through Cloudflare, not bypass it.
 5. Only exact successful manager acknowledgement `{epoch:n}` or
    `{revision:n}` for expected+1 is returned. No reusable authorization token
    or grant is published. Unmounted browser helper
-   `dashboard/src/owner-policy-stepup.js` implements this protocol but does
+   `dashboard/src/owner-policy-stepup.ts` implements this protocol but does
    not yet provide the UI policy review/selection/status screen or Access
    reauthentication flow.
 
