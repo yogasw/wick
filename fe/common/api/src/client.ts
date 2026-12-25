@@ -8,7 +8,7 @@ import { Cause, Effect, Exit, Layer, Option, Scope } from "effect";
 
 export class APIError extends Error {
   detail: string;
-  constructor(public readonly status: number, public readonly body: string) {
+  constructor(public readonly status: number, public readonly body: string, public readonly sensitiveGate?: string) {
     const detail = extractDetail(body) || body;
     super(detail);
     this.detail = detail;
@@ -52,7 +52,7 @@ function send<T>(
       const response = yield* exec(client);
       if (response.status < 200 || response.status >= 300) {
         const body = yield* response.text.pipe(Effect.orElseSucceed(() => ""));
-        return yield* Effect.fail(new APIError(response.status, body));
+        return yield* Effect.fail(new APIError(response.status, body, response.headers["x-wick-sensitive-passkey"]));
       }
       return (yield* response.json) as T;
     }),
