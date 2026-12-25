@@ -148,6 +148,27 @@ export function deviceSyncLabel(node: OwnerNode) {
   return node.syncNow ? compactSyncLabels[node.syncNow.status] : 'Not reported';
 }
 
+// Native physical-policy evidence is independent of legacy Sync Now.
+// An approved policy is not a signed incremental-backup receipt.
+export function devicePhysicalDeltaLabel(node: Pick<OwnerNode, 'revokedAt'>,
+  enabled: boolean | undefined, evidence: {status:string|null;checkedAt:number}|undefined,
+  now: number, online: boolean) {
+  if (node.revokedAt !== null) return 'Revoked';
+  if (enabled === false) return 'Not enabled';
+  if (enabled !== true || !online) return 'Status unknown';
+  if (!evidence) return 'Checking setup';
+  if (now - evidence.checkedAt > STALE_AFTER_MS || evidence.checkedAt > now + 60_000) return 'Status stale';
+  switch (evidence.status) {
+    case 'not-configured': return 'Setup required';
+    case 'awaiting-owner': return 'Approval required';
+    case 'pending': return 'Approval in progress';
+    case 'prepared': return 'Installing policy';
+    case 'approved': return 'Policy approved · sync unverified';
+    case 'scope-conflict': return 'Scope conflict';
+    default: return 'Setup status unavailable';
+  }
+}
+
 // For multiple peers, report a match only when every reported scope matches.
 export function deviceMatchLabel(node: Pick<OwnerNode, 'logicalJoins'>) {
   const joins = node.logicalJoins ?? [];
@@ -158,13 +179,28 @@ export function deviceMatchLabel(node: Pick<OwnerNode, 'logicalJoins'>) {
   return 'Not verified';
 }
 
+// Explain the prerequisite without pretending that a snapshot preview or a policy
+// approval verified the live data. Keep the authoritative match result separate.
+export function deviceMatchBlocker(node: Pick<OwnerNode, 'logicalJoins'>) {
+  const joins = (node.logicalJoins ?? []).filter(join => join.match !== 'match');
+  if (joins.some(join => ['not-started','awaiting-envelope','envelope-ready','resume-required','workspace-recovery-pending','restore-evidence-unavailable'].includes(join.r2Restore ?? ''))) return 'Waiting for R2 validation';
+  if (joins.some(join => join.mapping && (join.mapping.source !== 'approved' || join.mapping.recipient !== 'approved'))) return 'Waiting for approved scope';
+  if (joins.some(join => join.state === 'awaiting-artifact' && join.mapping?.source === 'approved' && join.mapping?.recipient === 'approved' && join.match === 'not-verified')) return 'Waiting for signed match evidence';
+  return null;
+}
+
 // Join scope approval is not evidence of portable data sync completion.
 export function deviceJoinLabel(node: Pick<OwnerNode, 'logicalJoins'>) {
   const joins = node.logicalJoins ?? [];
   if (!joins.length) return 'No Join';
   if (joins.some(join => join.state === 'resume-required' || join.state === 'expired')) return 'Resume required';
   if (joins.some(join => join.state !== 'awaiting-artifact')) return 'Recovery pending';
-  if (joins.some(join => ['awaiting-envelope','envelope-ready'].includes(join.r2Restore ?? ''))) return 'R2 restore pending';
+  if (joins.some(join => join.r2Restore === 'restore-evidence-unavailable')) return 'Restore evidence unavailable';
+  if (joins.some(join => join.r2Restore === 'workspace-recovery-pending')) return 'Recovery deposit required';
+  if (joins.some(join => ['not-started','resume-required'].includes(join.r2Restore ?? ''))) return 'Restore approval required';
+  if (joins.some(join => join.r2Restore === 'awaiting-envelope')) return 'Preparing recovery envelope';
+  if (joins.some(join => join.r2Restore === 'envelope-ready')) return 'Waiting for node restore';
+  if (joins.some(join => join.r2Restore === 'expired-or-revoked')) return 'Restore authorization expired or revoked';
   if (joins.some(join => join.mapping?.source === 'awaiting-owner' || join.mapping?.recipient === 'awaiting-owner')) return 'Approval pending';
   if (joins.every(join => join.mapping?.source === 'approved' && join.mapping?.recipient === 'approved')) return 'Scope approved';
   return 'Preparing scope';
