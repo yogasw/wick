@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { apiGetProviders, apiGetSpawns, normalizeProviders } from "../api.js";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { apiGetProviders, apiGetSpawns, normalizeProviders, get, post } from "../api.js";
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -195,4 +195,47 @@ describe("apiGetSpawns", () => {
     expect(url).toContain("q=hi");
     expect(url).toContain("page=2");
   });
+});
+
+describe("Provider Manager terminal step-up", () => {
+  const terminal = "/tools/agents/api/providers/claude/default/terminal";
+  const pathname = "/tools/agents/workflow/providers/";
+  const search = "?panel=claude";
+  const assign = vi.fn();
+
+  beforeEach(() => {
+    vi.stubGlobal("window", { location: { pathname, search, assign } });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([["GET", get], ["POST", post]] as const)(
+    "opens the exact core terminal challenge on %s without replay",
+    async (method, request) => {
+      const fetchMock = vi.fn().mockResolvedValue(new Response("verify", {
+        status: 428,
+        headers: { "X-Wick-Sensitive-Passkey": "provider-terminal" },
+      }));
+      vi.stubGlobal("fetch", fetchMock);
+      await expect(request(terminal)).rejects.toThrow("verify");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0][1].method ?? "GET").toBe(method);
+      expect(assign).toHaveBeenCalledTimes(1);
+      const verify = new URL(assign.mock.calls[0][0], "https://wick.example");
+      expect(verify.pathname).toBe("/auth/passkey/verify");
+      expect(verify.searchParams.get("gate")).toBe("provider-terminal");
+      expect(verify.searchParams.get("next")).toBe(pathname + search);
+    },
+  );
+
+  it.each(["webtty", "plugin:control_plane", ""])(
+    "does not treat %s as a provider terminal challenge",
+    async (gate) => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("blocked", {
+        status: 428,
+        headers: { "X-Wick-Sensitive-Passkey": gate },
+      })));
+      await expect(post(terminal)).rejects.toThrow("blocked");
+      expect(assign).not.toHaveBeenCalled();
+    },
+  );
 });

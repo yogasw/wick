@@ -60,7 +60,8 @@ func (h *Handler) ssoPage(w http.ResponseWriter, r *http.Request) {
 		Tab: tab, Policy: policy, Ready: ready, Required: h.configs.SSORequired(),
 		CanRequire: h.sso.AnyEnabled(), Saved: r.URL.Query().Get("saved") == "1",
 		PasskeyEnabled: h.configs.PasskeyEnabled(), ReverifyHours: h.configs.PasskeyReverifyHours(),
-		PasskeyRequired: h.configs.PasskeyRequired(), PasskeyRequiredEnv: passkeyRequiredEnv(),
+		PeriodicReverify: h.configs.PasskeyPeriodicReverify(),
+		PasskeyRequired:  h.configs.PasskeyRequired(), PasskeyRequiredEnv: passkeyRequiredEnv(),
 		PasskeyLogin: h.configs.PasskeyLoginEnabled(),
 		Error:        r.URL.Query().Get("error"),
 	}).Render(r.Context(), w)
@@ -83,7 +84,7 @@ func (h *Handler) updateSSOPolicy(w http.ResponseWriter, r *http.Request) {
 		if value == "" {
 			value = strconv.Itoa(configs.DefaultPasskeyReverifyHours)
 		}
-	} else if (key != configs.KeySSORequired && key != configs.KeyPasskeyEnabled && key != configs.KeyPasskeyRequired && key != configs.KeyPasskeyLogin) || (value != "true" && value != "false") {
+	} else if (key != configs.KeySSORequired && key != configs.KeyPasskeyEnabled && key != configs.KeyPasskeyRequired && key != configs.KeyPasskeyLogin && key != configs.KeyPasskeyPeriodicReverify) || (value != "true" && value != "false") {
 		http.Error(w, "invalid sign-in setting", http.StatusBadRequest)
 		return
 	}

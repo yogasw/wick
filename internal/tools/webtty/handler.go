@@ -10,6 +10,7 @@ import (
 	"net/http"
 
 	"github.com/yogasw/wick/internal/agents/terminal"
+	"github.com/yogasw/wick/internal/login"
 	"github.com/yogasw/wick/internal/tty"
 	"github.com/yogasw/wick/pkg/tool"
 )
@@ -32,6 +33,10 @@ func Register(r tool.Router) {
 	r.HandleRaw("/tty/", func(cfg tool.ConfigReader) http.Handler {
 		inner := srv.Handler()
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if !login.SensitiveGateChecked(req.Context(), "webtty") {
+				http.Error(w, "Browser sensitive gate required", http.StatusForbidden)
+				return
+			}
 			if cfg.GetOwned("webtty", "enabled") != "true" {
 				http.Error(w, "Terminal is disabled.", http.StatusForbidden)
 				return
