@@ -34,6 +34,8 @@ test('exact physical owner approval, automatic prepared resume and no repeat pro
   await page.goto('/#devices');
   const card=page.getByRole('article',{name:'Device Kilo'});
   await expect(card.getByText('Action required',{exact:true})).toBeVisible();
+  await expect(card.getByText('Approval required',{exact:true})).toBeVisible();
+  await expect(page.getByRole('article',{name:'Device Light node'}).getByText('Setup required',{exact:true})).toBeVisible();
   await expect(page.getByRole('article',{name:'Device Light node'}).getByText('Action required',{exact:true})).toHaveCount(0);
   await card.getByRole('button',{name:'Review incremental backup for Kilo'}).click();
   await expect(page.getByRole('region',{name:'Incremental backup · Kilo'})).toBeFocused();
@@ -42,6 +44,7 @@ test('exact physical owner approval, automatic prepared resume and no repeat pro
   await button.click();
   await expect(page.getByText('Policy approved',{exact:true})).toBeVisible();
   await expect(button).toHaveCount(0);
+  await expect(card.getByText('Policy approved · sync unverified',{exact:true})).toBeVisible();
   await expect(card.getByText('Action required',{exact:true})).toHaveCount(0);
   await page.reload();
   await page.getByRole('button',{name:'Manage device Kilo'}).click();
