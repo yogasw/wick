@@ -259,3 +259,11 @@ main { max-width:760px; min-width:0; margin:auto; padding:30px 20px calc(105px +
   .device-connectivity { grid-column:1/-1; grid-row:2; padding-inline-start:52px; }
   .device-row-actions button { flex:1 1 112px; }
 }
+
+/* Definite owner action, independent of connectivity or data-match health. */
+.device-approval-badge { display:flex; align-items:center; flex-wrap:wrap; gap:8px; width:fit-content; max-width:100%; border:1px solid var(--warm); border-radius:8px; padding:4px 8px; font-size:.82rem; }
+.device-approval-badge small { color:var(--sub); overflow-wrap:anywhere; }
+.approval-dot { display:inline-block; flex:none; width:8px; height:8px; border-radius:50%; background:var(--warm); }
+.device-row-actions .device-approval-action { border-color:var(--warm); display:inline-flex; align-items:center; justify-content:center; gap:8px; }
+
+.device-approval-unknown { color:var(--sub); }

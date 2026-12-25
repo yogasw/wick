@@ -14,9 +14,10 @@ test('exact physical owner approval, automatic prepared resume and no repeat pro
   let status='awaiting-owner',prompts=0,resumes=0,commits=0;
   const proposalSHA256=await physicalProposalDigest(proposal);
   await page.setViewportSize({width:360,height:800});
-  await page.route('**/v1/nodes',r=>r.fulfill({json:{nodes:[device],pairingSetup,mode:'manage',infrastructure}}));
+  const waiting={...device,id:'light',label:'Light node'};
+  await page.route('**/v1/nodes',r=>r.fulfill({json:{nodes:[device,waiting],pairingSetup,mode:'manage',infrastructure}}));
   await page.route('**/v1/audit',r=>r.fulfill({json:{events:[]}}));
-  await page.route('**/v1/owner/policy/physical?*',r=>r.fulfill({json:{proposal,status}}));
+  await page.route('**/v1/owner/policy/physical?*',r=>r.fulfill({json:new URL(r.request().url()).searchParams.get('node')===node?{proposal,status}:{proposal:null,status:'not-configured'}}));
   await page.addInitScript(()=>{Object.defineProperty(navigator.credentials,'get',{value:async()=>({type:'public-key',rawId:new Uint8Array([4]).buffer,response:{clientDataJSON:new Uint8Array([1]).buffer,authenticatorData:new Uint8Array([2]).buffer,signature:new Uint8Array([3]).buffer,userHandle:null}})});});
   await page.route('**/v1/owner/policy/challenge',r=>{
     expect(r.request().postDataJSON()).toEqual({kind:'physical',proposal});prompts++;
@@ -31,12 +32,17 @@ test('exact physical owner approval, automatic prepared resume and no repeat pro
     return r.fulfill({json:{status,proposalSHA256}});
   });
   await page.goto('/#devices');
-  await page.getByRole('button',{name:'Manage device Kilo'}).click();
+  const card=page.getByRole('article',{name:'Device Kilo'});
+  await expect(card.getByText('Action required',{exact:true})).toBeVisible();
+  await expect(page.getByRole('article',{name:'Device Light node'}).getByText('Action required',{exact:true})).toHaveCount(0);
+  await card.getByRole('button',{name:'Review incremental backup for Kilo'}).click();
+  await expect(page.getByRole('region',{name:'Incremental backup · Kilo'})).toBeFocused();
   const button=page.getByRole('button',{name:'Approve with passkey',exact:true});
   await expect(button).toBeEnabled();
   await button.click();
   await expect(page.getByText('Policy approved',{exact:true})).toBeVisible();
   await expect(button).toHaveCount(0);
+  await expect(card.getByText('Action required',{exact:true})).toHaveCount(0);
   await page.reload();
   await page.getByRole('button',{name:'Manage device Kilo'}).click();
   await expect(page.getByText('Policy approved',{exact:true})).toBeVisible();

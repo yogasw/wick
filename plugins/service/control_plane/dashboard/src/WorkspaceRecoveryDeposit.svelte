@@ -5,7 +5,7 @@
   import {approveOwnerPolicy} from './owner-policy-stepup.ts';
   import type {OwnerNode} from './owner-types.ts';
 
-  let {node, workspace, canWrite}: {node: OwnerNode; workspace: string; canWrite: boolean} = $props();
+  let {node, workspace, canWrite, onStatus}: {node: OwnerNode; workspace: string; canWrite: boolean; onStatus?:(status:WorkspaceRecoveryDepositView["status"]|null)=>void} = $props();
   let view = $state<WorkspaceRecoveryDepositView | null>(null);
   let busy = $state(false);
   let refreshing = $state(false);
@@ -34,10 +34,12 @@
       const result = await readOwnerWorkspaceRecoveryDeposit(node.id, workspace, {signal: current.signal});
       if (!mounted || current.signal.aborted) return;
       view = result;
+      onStatus?.(result.status);
       if (!quiet) notice = '';
     } catch {
       if (mounted && !current.signal.aborted) {
         view = null;
+        onStatus?.(null);
         notice = 'Recovery status unavailable. Recheck before approving.';
       }
     } finally {
@@ -82,7 +84,7 @@
   });
 </script>
 
-<section class="status-box" aria-label={'R2 workspace recovery · ' + node.label} aria-busy={busy || refreshing}>
+<section class="status-box" id={'recovery:'+node.id} tabindex="-1" aria-label={'R2 workspace recovery · ' + node.label} aria-busy={busy || refreshing}>
   <div class="actions recovery-heading">
     <strong>R2 workspace recovery</strong>
     <span class="badge" class:positive={view?.status === 'verified'} class:caution={view?.status === 'blocked' || view?.status === 'ready' || view?.status === 'original-not-mirrored'}>

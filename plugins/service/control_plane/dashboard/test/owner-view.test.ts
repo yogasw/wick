@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction, joinRecipientTarget, deviceConnectivity, deviceMatchLabel, deviceSyncLabel } from '../src/owner-view.ts';
+import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction, joinRecipientTarget, deviceConnectivity, deviceMatchLabel, deviceSyncLabel, devicePendingApprovals } from '../src/owner-view.ts';
 
 const now = 1_760_000_000_000;
 const node = (over) => ({ id: 'n', revokedAt: null, lastSeen: null, ...over });
@@ -97,4 +97,24 @@ test('compact sync and match status never confuse unavailable and unverified dat
   assert.equal(deviceMatchLabel(node({logicalJoins:[{match:'different'}, {match:'match'}]})), 'Conflict');
   assert.equal(deviceMatchLabel(node({logicalJoins:[{match:'matching'}]})), 'Verifying');
   assert.equal(deviceMatchLabel(node({logicalJoins:[{match:'match'}]})), 'Matched');
+});
+
+test('device action badge only reflects current independently confirmed owner approvals',()=>{
+ const infra={workspaceRecoveryDeposit:true,physicalOwnerSetup:true,kmsRegistration:true,logicalMappingSetup:true,r2JoinRestore:true};
+ const recipient={role:'recipient',state:'awaiting-artifact',r2Restore:'not-started'};
+ const status=(status:string,checkedAt=now)=>({status,checkedAt});
+ const pending={pending:2,checkedAt:now};
+ const all=(n=node({logicalJoins:[recipient]}),canWrite=true,checkedAt=now)=>devicePendingApprovals(n,infra,canWrite,now,checkedAt,status('ready'),status('awaiting-owner'),pending);
+ assert.deepEqual(all(),['recovery','physical','join','rkms']);
+ assert.deepEqual(all(node({revokedAt:now,logicalJoins:[recipient]})),[]);
+ assert.deepEqual(all(undefined,false),[]);
+ assert.deepEqual(all(undefined,true,now-600_000),[]);
+ const wait=node({syncNow:{status:'unavailable'},logicalJoins:[{...recipient,r2Restore:'awaiting-envelope'}]});
+ assert.deepEqual(devicePendingApprovals(wait,infra,true,now,now,status('awaiting-replica'),status('prepared'),{pending:0,checkedAt:now}),[]);
+ assert.deepEqual(devicePendingApprovals(wait,infra,true,now,now,status('ready',now-600_000),status('awaiting-owner',now-600_000),{pending:2,checkedAt:now-600_000}),[]);
+ for(const s of ['unavailable','not-configured','approved','scope-conflict','pending',null]){
+  assert.deepEqual(devicePendingApprovals(wait,infra,true,now,now,status('original-not-mirrored'),status(s),undefined),[]);
+ }
+ assert.deepEqual(devicePendingApprovals(node({logicalJoins:[{...recipient,role:'source'}]}),infra,true,now,now),[]);
+ assert.deepEqual(devicePendingApprovals(node({logicalJoins:[{...recipient,r2Restore:'snapshot-validated',mapping:{source:'awaiting-owner',recipient:'approved'}}]}),infra,true,now,now),['join']);
 });

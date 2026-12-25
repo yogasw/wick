@@ -38,6 +38,14 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
 - **Nodes**: registry metadata per node (platform, version, enrolled, last
   heartbeat, revoked), a summary (active, no heartbeat, quiet > 1 day,
   revoked), browser-local absolute times with timezone offset plus relative times.
+- **Device approvals**: a collapsed device card displays an amber, textual
+  Action required badge only when recent owner-protected evidence identifies an
+  actionable RKMS, R2 recovery, incremental backup, or recipient Join approval.
+  Review buttons open the exact device panel. Already approved policies,
+  waiting devices, unavailable features and unchecked evidence do not count as
+  approvals. A bounded rotating eight-device window reads at most three
+  existing status endpoints concurrently, throttled per device; open panels
+  report their own verified status without duplicate list polling.
 - **Pair a device**: type a device label. The browser sends one
   `POST /v1/pairings` with exactly `{label, mode: "invite"}`. The token
   includes the validated Gate device origin, exact workspace ID and one-time

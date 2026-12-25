@@ -169,3 +169,23 @@ export function deviceJoinLabel(node: Pick<OwnerNode, 'logicalJoins'>) {
   if (joins.every(join => join.mapping?.source === 'approved' && join.mapping?.recipient === 'approved')) return 'Scope approved';
   return 'Preparing scope';
 }
+
+// Only recent, authoritative evidence of an owner action creates an amber
+// indicator. Never infer an approval from disabled/unavailable transport,
+// missing data, an already approved policy, or a waiting source/recipient.
+export type DeviceApprovalCategory = 'recovery'|'physical'|'join'|'rkms';
+type Evidence = {status:string|null;checkedAt:number};
+export function devicePendingApprovals(node:OwnerNode, infrastructure:OwnerInfrastructure|null, canWrite:boolean,
+  now:number, registryCheckedAt:number|null, recovery?:Evidence, physical?:Evidence, rkms?:{pending:number;checkedAt:number}):DeviceApprovalCategory[]{
+  if(!canWrite||!infrastructure||registryCheckedAt===null||now-registryCheckedAt>STALE_AFTER_MS||node.revokedAt!==null||node.heartbeatStatus==='revoked')return [];
+  const out:DeviceApprovalCategory[]=[];
+  const fresh=(e:{checkedAt:number}|undefined)=>e&&now-e.checkedAt<=STALE_AFTER_MS&&now>=e.checkedAt-60_000;
+  if(infrastructure.workspaceRecoveryDeposit&&fresh(recovery)&&recovery?.status==='ready')out.push('recovery');
+  if(infrastructure.physicalOwnerSetup&&fresh(physical)&&physical?.status==='awaiting-owner')out.push('physical');
+  if(node.logicalJoins?.some(join=>{
+    const action=joinNextAction(join,infrastructure.r2JoinRestore===true,infrastructure.logicalMatchEnabled===true);
+    return action==='restore'||action==='resume'||action==='mapping'&&infrastructure.logicalMappingSetup===true;
+  }))out.push('join');
+  if(infrastructure.kmsRegistration&&fresh(rkms)&&(rkms?.pending??0)>0)out.push('rkms');
+  return out;
+}

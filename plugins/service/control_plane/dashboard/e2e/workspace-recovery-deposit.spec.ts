@@ -34,6 +34,8 @@ test('device recovery approval is exact, singular, and reflects independent R2 v
     return route.fulfill({json:{revision:1}});
   });
   await page.goto('/#devices');
+  const card=page.getByRole('article',{name:'Device Kilo'});
+  await expect(card.getByText('Action required',{exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'Manage device Kilo'}).click();
   const panel=page.getByRole('region',{name:'R2 workspace recovery · Kilo'});
   await expect(panel.getByText('Original recovery copy not verified in R2')).toBeVisible();
@@ -41,12 +43,15 @@ test('device recovery approval is exact, singular, and reflects independent R2 v
   await expect(approve).toHaveCount(0);
   status='ready';await panel.getByRole('button',{name:'Recheck recovery'}).click();
   await expect(approve).toBeEnabled();
+  await expect(card.getByText('Action required',{exact:true})).toBeVisible();
+  await expect(card.getByRole('button',{name:'Review R2 recovery for Kilo'})).toBeVisible();
   await expect(panel.getByText('b'.repeat(12)+'…'+'b'.repeat(8))).toBeVisible();
   await panel.getByText('Recovery fingerprints').click();
   await expect(panel.getByText(proposal.scope.recoveryFingerprint,{exact:true})).toBeVisible();
   await approve.click();
   await expect(panel.getByText('Approved · waiting for device upload')).toBeVisible();
   await expect(approve).toHaveCount(0);
+  await expect(card.getByText('Action required',{exact:true})).toHaveCount(0);
   await page.reload();
   await page.getByRole('button',{name:'Manage device Kilo'}).click();
   await expect(panel.getByText('Approved · waiting for device upload')).toBeVisible();
@@ -71,4 +76,28 @@ test('read-only owner cannot approve recovery',async({page})=>{
   const panel=page.getByRole('region',{name:'R2 workspace recovery · Kilo'});
   await expect(panel.getByText('Approval pending')).toBeVisible();
   await expect(panel.getByRole('button',{name:'Approve R2 recovery with passkey'})).toHaveCount(0);
+});
+
+test('bounded approval checks rotate to remaining devices and show unchecked state',async({page})=>{
+  await page.clock.install();
+  await page.setViewportSize({width:360,height:800});
+  const devices=Array.from({length:9},(_,i)=>({...kilo,id:'node-'+i,label:'Device '+i}));
+  const checks:string[]=[];
+  await page.route('**/v1/nodes',route=>route.fulfill({json:{nodes:devices,pairingSetup,mode:'manage',infrastructure}}));
+  await page.route('**/v1/audit',route=>route.fulfill({json:{events:[]}}));
+  await page.route('**/v1/owner/policy/workspace-recovery?*',route=>{
+    const node=new URL(route.request().url()).searchParams.get('node')!;
+    checks.push(node);
+    return route.fulfill({json:node==='node-8'?{proposal:{...proposal,scope:{...proposal.scope,sender:node}},status:'ready'}:{proposal:null,status:'not-configured'}});
+  });
+  await page.goto('/#devices');
+  const last=page.getByRole('article',{name:'Device Device 8'});
+  await expect(last.getByText('Approval status not fully checked')).toBeVisible();
+  await expect.poll(()=>checks.length).toBe(8);
+  expect(checks).not.toContain('node-8');
+  await page.clock.fastForward(15000);
+  await expect(last.getByText('Action required',{exact:true})).toBeVisible();
+  expect(checks).toContain('node-8');
+  await expect(last.getByRole('button',{name:'Review R2 recovery for Device 8'})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
 });

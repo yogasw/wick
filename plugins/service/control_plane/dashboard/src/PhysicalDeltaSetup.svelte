@@ -2,41 +2,32 @@
   import {onMount} from 'svelte';
   import type {OwnerNode} from './owner-types.ts';
   import {approveOwnerPolicy} from './owner-policy-stepup.ts';
-  import {requestJSON,withRequestTimeout} from './owner-client.ts';
+  import {readOwnerPhysicalSetup,requestJSON,withRequestTimeout} from './owner-client.ts';
+  import type {PhysicalSetupStatus} from './owner-client.ts';
   import {canonicalPhysicalOwnerProposal,physicalProposalDigest} from '../../sync/physical-owner-contract.ts';
-  type Proposal=ReturnType<typeof canonicalPhysicalOwnerProposal>;
-  type Status='unavailable'|'not-configured'|'awaiting-owner'|'pending'|'prepared'|'approved'|'scope-conflict';
-  let {node,workspace}:{node:OwnerNode;workspace:string}=$props();
-  let status=$state<Status|null>(null),proposal=$state<Proposal|null>(null),busy=$state(false),refreshing=$state(false),problem=$state('');
+  type PhysicalSetupProposal=ReturnType<typeof canonicalPhysicalOwnerProposal>;
+  let {node,workspace,onStatus}:{node:OwnerNode;workspace:string;onStatus?:(status:PhysicalSetupStatus|null)=>void}=$props();
+  let status=$state<PhysicalSetupStatus|null>(null),proposal=$state<PhysicalSetupProposal|null>(null),busy=$state(false),refreshing=$state(false),problem=$state('');
   let controller:AbortController|undefined;
   let timer:ReturnType<typeof setTimeout>|undefined;
   async function refresh(){
     if(busy||refreshing||!controller)return;
     refreshing=true;
     const active=controller;
-    let notFound=false;
     try{
-      // An unavailable feature must not turn into a stale actionable scope.
-      // Keep the existing owner transport's bounds, Access and redirect checks.
-      const request:typeof fetch=async(input,init)=>{
-        const response=await fetch(input,init);
-        if(response.status===404 && response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()==='application/json')notFound=true;
-        return response;
-      };
-      const view=await withRequestTimeout(active.signal,signal=>requestJSON('/v1/owner/policy/physical?node='+encodeURIComponent(node.id),signal,request));
-      if(!view||Object.keys(view).length!==2||!Object.hasOwn(view,'proposal')||!['not-configured','awaiting-owner','pending','prepared','approved','scope-conflict'].includes(view.status))throw Error('status');
-      const exact=view.proposal===null?null:canonicalPhysicalOwnerProposal(view.proposal,workspace);
-      if((view.status==='not-configured')!==(exact===null)||exact&&exact.policy.source.node_id!==node.id)throw Error('status');
+      const view=await readOwnerPhysicalSetup(node.id,workspace,canonicalPhysicalOwnerProposal,{signal:active.signal});
       if(active.signal.aborted)return;
+      const exact=view.proposal;
       proposal=exact;status=view.status;problem='';
+      onStatus?.(status);
       if(status==='prepared'&&exact){
         const receipt=await withRequestTimeout(active.signal,signal=>requestJSON('/v1/owner/policy/resume',signal,fetch,true,{kind:'physical',proposal:exact}));
-        if(!active.signal.aborted&&Object.keys(receipt).length===2&&receipt.status==='approved'&&receipt.proposalSHA256===await physicalProposalDigest(exact))status='approved';
+        if(!active.signal.aborted&&Object.keys(receipt).length===2&&receipt.status==='approved'&&receipt.proposalSHA256===await physicalProposalDigest(exact)){status='approved';onStatus?.(status);}
       }
     }catch{
       if(!active.signal.aborted){
-        proposal=null;status=notFound?'unavailable':null;
-        problem=notFound?'':'Unable to check the approval. Retrying safely.';
+        proposal=null;status=null;onStatus?.(null);
+        problem='Unable to check the approval. Retrying safely.';
       }
     }finally{refreshing=false;}
   }
@@ -53,7 +44,7 @@
     void poll();return()=>{controller?.abort();clearTimeout(timer);};
   });
 </script>
-<section class="physical">
+<section class="physical" id={'physical:'+node.id} tabindex="-1" aria-label={'Incremental backup · '+node.label}>
   <div class="heading"><strong>Incremental database backup</strong><span>{status==='unavailable'?'Unavailable':status==='approved'?'Policy approved':status==='prepared'?'Installing approved policy':status==='pending'?'Approval in progress':status==='awaiting-owner'?'Approval required':status==='scope-conflict'?'Scope changed':status==='not-configured'?'Waiting for device':'Checking…'}</span></div>
   {#if status==='awaiting-owner' && proposal}
     <p>Approve the exact encrypted SQLite backup chain for {node.label}. This does not merge another device's database.</p>

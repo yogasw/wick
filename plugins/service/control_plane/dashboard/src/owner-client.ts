@@ -457,3 +457,28 @@ export async function readOwnerWorkspaceRecoveryDeposit(node:string,workspace:st
     return {proposal,status:body.status};
   }catch{throw new OwnerReadError('invalid_response');}
 }
+
+
+// Shared validated read for both the device list and the open approval panel.
+// No status read performs a mutation or resumes an approved policy.
+export type PhysicalSetupStatus = 'unavailable'|'not-configured'|'awaiting-owner'|'pending'|'prepared'|'approved'|'scope-conflict';
+export type PhysicalSetupView<P> = {proposal:P|null; status:PhysicalSetupStatus};
+export async function readOwnerPhysicalSetup<P extends {policy:{source:{node_id:string}}}>(node:string,workspace:string,
+  canonicalProposal:(raw:unknown,workspace:string)=>P,{signal,request=fetch}:OwnerRequestOptions={}):Promise<PhysicalSetupView<P>>{
+  if(!isIdentifier(node)||!isIdentifier(workspace))throw new OwnerReadError('invalid_response');
+  let notFound=false;
+  const tracked:typeof fetch=async(input,init)=>{
+    const response=await request(input,init);
+    if(response.status===404&&response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()==='application/json')notFound=true;
+    return response;
+  };
+  let view:any;
+  try{view=await withRequestTimeout(signal,active=>requestJSON('/v1/owner/policy/physical?node='+node,active,tracked));}
+  catch(error){if(notFound&&!signal?.aborted)return {proposal:null,status:'unavailable'};throw error;}
+  try{
+    if(!view||typeof view!=='object'||Object.keys(view).length!==2||!Object.hasOwn(view,'proposal')||!['not-configured','awaiting-owner','pending','prepared','approved','scope-conflict'].includes(view.status))throw Error('status');
+    const proposal=view.proposal===null?null:canonicalProposal(view.proposal,workspace);
+    if((view.status==='not-configured')!==(proposal===null)||proposal&&proposal.policy.source.node_id!==node)throw Error('status');
+    return {proposal,status:view.status};
+  }catch{throw new OwnerReadError('invalid_response');}
+}

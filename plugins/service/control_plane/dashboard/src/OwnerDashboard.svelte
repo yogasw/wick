@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import {canonicalPhysicalOwnerProposal} from '../../sync/physical-owner-contract.ts';
   import type { OwnerNode, OwnerEvent, OwnerInfrastructure, RegistrationView, PairingSetup, StorageUsage, StorageResult } from './owner-client.ts';
   import BackupOwnerSetup from './BackupOwnerSetup.svelte';
   import BackupProgress from './BackupProgress.svelte';
@@ -8,14 +9,14 @@
   import PhysicalDeltaSetup from './PhysicalDeltaSetup.svelte';
   import WorkspaceRecoveryDeposit from './WorkspaceRecoveryDeposit.svelte';
   import {
-    loadOwnerOverview, readOwnerKMSRegistration, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, requestOwnerMatchRecheck, syncRequestable,
+    loadOwnerOverview, readOwnerKMSRegistration, readOwnerWorkspaceRecoveryDeposit, readOwnerPhysicalSetup, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, requestOwnerMatchRecheck, syncRequestable,
     createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, pairingLabel, LOGOUT_PATH,
   } from './owner-client.ts';
   import { authorizeJoinPasskey, resumeOwnerJoin, approveJoinR2Restore } from './owner-policy-stepup.ts';
   import { routeFromHash } from './owner-navigation.ts';
   import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.ts';
   import { storageSources, storageSetupBrief } from './storage-setup.ts';
-  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent, joinNextAction, joinRecipientTarget, deviceConnectivity, connectivityLabels, platformLabels, deviceSyncLabel, deviceMatchLabel, deviceJoinLabel } from './owner-view.ts';
+  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent, joinNextAction, joinRecipientTarget, deviceConnectivity, connectivityLabels, platformLabels, deviceSyncLabel, deviceMatchLabel, deviceJoinLabel, devicePendingApprovals } from './owner-view.ts';
 
   let pairingSetup = $state<PairingSetup|null>(null);
   let infrastructure = $state<OwnerInfrastructure|null>(null);
@@ -36,6 +37,15 @@
   let expandedInfo = $state<string | null>(null);
   type KmsSummary = { label: string; pending: number; checkedAt: number };
   let kmsSummaries = $state<Record<string, KmsSummary>>({});
+  type ApprovalSummary = {status:string|null;checkedAt:number};
+  let recoverySummaries = $state<Record<string, ApprovalSummary>>({});
+  let physicalSummaries = $state<Record<string, ApprovalSummary>>({});
+  const approvalLabels = {recovery:'R2 recovery',physical:'DB delta',join:'Join',rkms:'RKMS'};
+  const summaryRefreshMs = 30_000;
+  let summaryWorkspace: string|undefined;
+  let summaryOffset=0;
+  function storeRecoverySummary(id:string,status:string|null){recoverySummaries[id]={status,checkedAt:Date.now()};}
+  function storePhysicalSummary(id:string,status:string|null){physicalSummaries[id]={status,checkedAt:Date.now()};}
   let matchPending=$state(null),matchNotice=$state(null);
   let actionResult = $state(null);
   let dialog = $state();
@@ -116,33 +126,61 @@
     kmsSummaries[id] = { label, pending, checkedAt: Date.now() };
   }
 
-  // Keep the standard list inexpensive: check at most eight collapsed rows in
-  // sequence on each registry refresh. The open panel owns its own polling.
+  // At most eight rows and three independent owner reads at once. Throttle
+  // collapsed summaries, abort on navigation/registry replacement, and let
+  // open panels own their status polling and report back immediately.
   $effect(() => {
     const workspace = infrastructure?.workspaceId;
-    if (route !== 'devices' || state !== 'ready' || !workspace || !infrastructure?.kmsRegistration) {
-      kmsSummaries = {};
+    const kms = infrastructure?.kmsRegistration === true;
+    const recovery = infrastructure?.workspaceRecoveryDeposit === true;
+    const physical = infrastructure?.physicalOwnerSetup === true && canWrite;
+    if (route !== 'devices' || state !== 'ready' || !workspace || !online) {
+      kmsSummaries = {}; recoverySummaries = {}; physicalSummaries = {}; summaryWorkspace=undefined; summaryOffset=0;
       return;
     }
-    const ids = nodes.filter(node => node.revokedAt === null && node.heartbeatStatus !== 'revoked').slice(0, 8).map(node => node.id);
+    if(summaryWorkspace!==workspace){kmsSummaries={};recoverySummaries={};physicalSummaries={};summaryWorkspace=workspace;summaryOffset=0;}
+    const eligible = nodes.filter(node => node.revokedAt === null && node.heartbeatStatus !== 'revoked').map(node => node.id);
+    // Advance the bounded window on each registry refresh, including larger
+    // workspaces. Unvisited or expired rows explicitly report unknown status.
+    const offset=summaryOffset%Math.max(1,eligible.length);
+    const ids=eligible.length<=8?eligible:[...eligible.slice(offset),...eligible.slice(0,offset)].slice(0,8);
+    summaryOffset=(offset+ids.length)%Math.max(1,eligible.length);
     const controller = new AbortController();
+    const fresh=(record:{checkedAt:number}|undefined)=>record&&Date.now()-record.checkedAt<summaryRefreshMs;
     async function readSummaries() {
       for (const id of ids) {
         if (controller.signal.aborted) return;
-        if (expandedKmsNode === id) continue;
-        try {
-          const result = await readOwnerKMSRegistration(id, workspace!, { signal: controller.signal });
-          if (!controller.signal.aborted && expandedKmsNode !== id) storeKmsSummary(id, result);
-        } catch {
-          if (!controller.signal.aborted && expandedKmsNode !== id) storeKmsSummary(id, null);
-        }
+        const tasks:Promise<void>[]=[];
+        if(kms && expandedKmsNode!==id && !fresh(kmsSummaries[id]))tasks.push(
+          readOwnerKMSRegistration(id,workspace!,{signal:controller.signal})
+            .then(view=>{if(!controller.signal.aborted&&expandedKmsNode!==id)storeKmsSummary(id,view);})
+            .catch(()=>{if(!controller.signal.aborted&&expandedKmsNode!==id)storeKmsSummary(id,null);}));
+        if(recovery && expandedDevice!==id && !fresh(recoverySummaries[id]))tasks.push(
+          readOwnerWorkspaceRecoveryDeposit(id,workspace!,{signal:controller.signal})
+            .then(view=>{if(!controller.signal.aborted&&expandedDevice!==id)storeRecoverySummary(id,view.status);})
+            .catch(()=>{if(!controller.signal.aborted&&expandedDevice!==id)storeRecoverySummary(id,null);}));
+        if(physical && expandedDevice!==id && !fresh(physicalSummaries[id]))tasks.push(
+          readOwnerPhysicalSetup(id,workspace!,canonicalPhysicalOwnerProposal,{signal:controller.signal})
+            .then(view=>{if(!controller.signal.aborted&&expandedDevice!==id)storePhysicalSummary(id,view.status);})
+            .catch(()=>{if(!controller.signal.aborted&&expandedDevice!==id)storePhysicalSummary(id,null);}));
+        await Promise.all(tasks);
       }
     }
-    // Start after the effect exits so reading panel state cannot subscribe
-    // this summary query to each open/close operation.
     queueMicrotask(() => void readSummaries());
     return () => controller.abort();
   });
+  function approvalsFor(node:OwnerNode){
+    return devicePendingApprovals(node,infrastructure,canWrite,now,online?updatedAt:null,
+      recoverySummaries[node.id],physicalSummaries[node.id],kmsSummaries[node.id]);
+  }
+
+  function approvalCheckUnknown(node:OwnerNode){
+    if(!canWrite||!infrastructure||node.revokedAt!==null||node.heartbeatStatus==='revoked')return false;
+    const current=(view:{checkedAt:number}|undefined)=>Boolean(online&&view&&now-view.checkedAt<=STALE_AFTER_MS);
+    return Boolean(infrastructure.workspaceRecoveryDeposit&&(!current(recoverySummaries[node.id])||!recoverySummaries[node.id]?.status)
+      ||infrastructure.physicalOwnerSetup&&(!current(physicalSummaries[node.id])||!physicalSummaries[node.id]?.status||physicalSummaries[node.id]?.status==='unavailable')
+      ||infrastructure.kmsRegistration&&(!current(kmsSummaries[node.id])||kmsSummaries[node.id]?.label==='Unavailable'));
+  }
 
   function toggleDevice(id: string) {
     expandedDevice = expandedDevice === id ? null : id;
@@ -856,7 +894,8 @@
           {#each nodes as node (node.id)}
             {@const health = deviceConnectivity(node, now, online ? updatedAt : null)}
             {@const kmsLabel = kmsSummaryLabel(node.id)}
-            {@const needsJoinApproval = canWrite && node.logicalJoins?.some(join => ['mapping', 'resume', 'restore'].includes(joinNextAction(join,infrastructure?.r2JoinRestore===true,infrastructure?.logicalMatchEnabled===true)))}
+            {@const pendingApprovals = approvalsFor(node)}
+            {@const needsJoinApproval = pendingApprovals.includes('join')}
             <article class="card device-row" aria-label={'Device ' + node.label}>
               <header class="device-main">
                 <div class="device-identity">
@@ -889,6 +928,14 @@
                   </button>
                 </div>
               </header>
+              {#if pendingApprovals.length}
+                <div class="device-approval-badge" title={pendingApprovals.map(kind=>approvalLabels[kind]).join(', ')}>
+                  <i class="approval-dot" aria-hidden="true"></i><strong>Action required</strong>
+                  <small>{pendingApprovals.map(kind=>approvalLabels[kind]).join(' · ')}</small>
+                </div>
+              {:else if approvalCheckUnknown(node)}
+                <small class="device-approval-unknown">Approval status not fully checked</small>
+              {/if}
               <dl class="device-metrics">
                 <div><dt>Last ping</dt>
                   {#if node.lastSeen === null}<dd>Never</dd>
@@ -911,16 +958,22 @@
               </div>
               {#if health !== 'revoked'}
                 <div class="device-row-actions">
-                  <button type="button" aria-label={'Manage device ' + node.label}
+                  <button type="button" class:device-approval-action={needsJoinApproval} aria-label={'Manage device ' + node.label}
                     aria-expanded={expandedDevice === node.id} aria-controls={'device:' + node.id}
                     onclick={() => toggleDevice(node.id)}>
-                    {expandedDevice === node.id ? 'Hide details' : node.logicalJoins?.length ? (needsJoinApproval ? 'Review Join' : 'View Join') : 'Manage device'}
+                    {#if needsJoinApproval && expandedDevice !== node.id}<i class="approval-dot" aria-hidden="true"></i>{/if}{expandedDevice === node.id ? 'Hide details' : node.logicalJoins?.length ? (needsJoinApproval ? 'Review Join' : 'View Join') : 'Manage device'}
                   </button>
+                  {#if pendingApprovals.includes('recovery')}
+                    <button type="button" class="device-approval-action" onclick={()=>void openRecipient(node.id,'recovery:'+node.id)} aria-label={'Review R2 recovery for '+node.label}><i class="approval-dot" aria-hidden="true"></i>Review R2</button>
+                  {/if}
+                  {#if pendingApprovals.includes('physical')}
+                    <button type="button" class="device-approval-action" onclick={()=>void openRecipient(node.id,'physical:'+node.id)} aria-label={'Review incremental backup for '+node.label}><i class="approval-dot" aria-hidden="true"></i>Review DB delta</button>
+                  {/if}
                   {#if infrastructure?.kmsRegistration}
-                    <button type="button" class:primary={kmsLabel === 'Approval pending'} aria-label={(expandedKmsNode === node.id ? 'Hide' : 'Manage') + ' RKMS approvals for ' + node.label}
+                    <button type="button" class:device-approval-action={pendingApprovals.includes('rkms')} aria-label={(expandedKmsNode === node.id ? 'Hide' : 'Manage') + ' RKMS approvals for ' + node.label}
                       aria-expanded={expandedKmsNode === node.id} aria-controls={'kms:' + node.id}
                       onclick={() => toggleKms(node.id)}>
-                      {expandedKmsNode === node.id ? 'Hide RKMS' : kmsLabel === 'Approval pending' ? 'Review RKMS · ' + kmsSummaries[node.id].pending : 'RKMS'}
+                      {#if pendingApprovals.includes('rkms') && expandedKmsNode !== node.id}<i class="approval-dot" aria-hidden="true"></i>{/if}{expandedKmsNode === node.id ? 'Hide RKMS' : pendingApprovals.includes('rkms') ? 'Review RKMS · ' + kmsSummaries[node.id].pending : 'RKMS'}
                     </button>
                   {/if}
                 </div>
@@ -939,12 +992,12 @@
               {/if}
               {#if expandedDevice === node.id && health !== 'revoked' && infrastructure?.workspaceRecoveryDeposit}
                 {#key infrastructure.workspaceId}
-                  <WorkspaceRecoveryDeposit {node} workspace={infrastructure.workspaceId} {canWrite}/>
+                  <WorkspaceRecoveryDeposit {node} workspace={infrastructure.workspaceId} {canWrite} onStatus={status=>storeRecoverySummary(node.id,status)}/>
                 {/key}
               {/if}
               {#if expandedDevice === node.id && health !== 'revoked' && infrastructure?.physicalOwnerSetup && canWrite}
                 {#key node.id}
-                  <PhysicalDeltaSetup {node} workspace={infrastructure.workspaceId}/>
+                  <PhysicalDeltaSetup {node} workspace={infrastructure.workspaceId} onStatus={status=>storePhysicalSummary(node.id,status)}/>
                 {/key}
               {/if}
               {#if node.logicalJoins?.length}
@@ -1028,7 +1081,7 @@
                       {:else if action==='workspace-deposit'}
                         <p role="status">Waiting for the exact backup's verified workspace recovery deposit. R2 restore will become available automatically when the deposit is committed.</p>
                         {#if canWrite && infrastructure?.workspaceRecoveryDeposit}
-                          <button type="button" onclick={()=>toggleKms(join.peerId)}>Review source recovery deposit: {peerLabel}</button>
+                          <button type="button" onclick={()=>void openRecipient(join.peerId,'recovery:'+join.peerId)}>View source recovery: {peerLabel}</button>
                         {/if}
                       {:else if join.r2Restore==='restore-evidence-unavailable'}<p role="status">The exact original backup's restore evidence is unavailable. Existing pairing is preserved; check the source backup and recovery authority. Status refreshes automatically.</p>
                       {:else if join.r2Restore==='awaiting-envelope'}<p role="status">Restore approved · preparing encrypted recovery envelope</p>
