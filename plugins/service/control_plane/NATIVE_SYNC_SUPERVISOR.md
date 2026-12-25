@@ -70,6 +70,12 @@ are not supported by this rollout.
    native controller generates one dedicated delta key, wrapped locally with
    the existing Core PQ protector and separately to the already pinned
    recovery public key. Only the public exact candidate is submitted to Gate.
+   Keep the local runtime enabled while awaiting owner approval: it resubmits
+   the byte-identical retained candidate each minute and refreshes its
+   15-minute visibility lease, bounded by the signed policy expiry. If the
+   runtime is off, the candidate may disappear from Gate after that lease.
+   Enable this setting before the owner passkey; repeated manual staging is
+   not necessary and does not bypass approval.
 2. In Gate **Devices**, approve that exact physical source/root/delta scope
    with a fresh passkey. The dedicated witness, source evidence, original
    owner signatures, key envelope CAS and physical policy CAS are checked
@@ -144,10 +150,15 @@ receipt used by physical chain identity.
 
 Recovery reuses the bounded encrypted chunk cache for resumable original
 R2 reads; an interrupted restore preserves only exact verified ciphertext,
-not plaintext or an advanced checkpoint. Restore with deltas needs enough
-protected tmpfs for two maximum-size images at the same time and persistent
-space for the bounded encrypted cache and staging stream. The recovery
-check refuses insufficient space or more than 4096 generations, and publication pauses at the same chain limit.
+not plaintext or an advanced checkpoint. Restore with deltas needs protected tmpfs for the current verified image
+and the next authenticated target at the same time, plus metadata headroom.
+It checks rounded exact lengths, each signed image cap, the original signed
+scratch quota and current free space before each target write. A 320 MiB
+quota may therefore hold an approximately 153 MiB base and similarly sized
+target without increasing the signed quota; growth may still be refused.
+Persistent space for the bounded encrypted cache and staging stream remains
+required. The recovery check refuses insufficient space or more than 4096
+generations, and publication pauses at the same chain limit.
 The signer verifies the original baseline trust and source signatures against
 the original source issue time. Expiry of that historical trust does not
 block approval of a current physical candidate. The physical policy has its

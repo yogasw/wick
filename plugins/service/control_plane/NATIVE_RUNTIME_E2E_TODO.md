@@ -17,7 +17,7 @@ are included here.
 | Rollout | Native [`ad972d0`](https://github.com/yogasw/wick/commit/ad972d0) Go vet, 14 package test suites and plugin build passed. Matching plugin SHA-256 `50e64a1f88b204328656504ebdb5045fd650faa3f9905b2ad1e152cb8dd03d23` installed on Kilo and light-node-test; current binary/process and DB health independently checked. Gate fix [`8cdec276`](https://github.com/yogasw/wick/commit/8cdec276), deployment version `b0f628df`, live at 100%; all ten existing DO namespaces and both Gate domains unchanged. | Verify actual authenticated owner entrypoint in the live session; synthetic timeout regression is fixed, but owner session acceptance is pending. |
 | Source/recipient isolation | Kilo remains source; light-node-test designated recipient. No Kilo restore initiated. | Live physical opt-in still off on Kilo; recipient restore not yet complete. |
 | Independent status | Plugin process/health, paired device heartbeat, historical baseline receipt, prior RKMS registration, independent workspace-recovery deposit confirmed. | Valid current physical approval, physical runtime, signed incremental receipt, recipient detached validation/import receipt, and both-peer data match not yet proven. |
-| Heartbeat | Go/Worker/UI fixtures cover bounded signed runtime observation, malformed/replayed requests, stale observation, and legacy heartbeat. Earlier live heartbeats and health checks independently confirmed. | Record live latest signed heartbeat on both nodes after rollout; exercise stale, offline-estimate and revocation states in an isolated fixture without revoking production devices. |
+| Heartbeat | Go/Worker/UI fixtures cover bounded signed runtime observation, malformed/replayed requests, stale observation, and legacy heartbeat. Both live signed heartbeats confirmed at 11:19 WIB; both remained healthy at the 11:55 WIB status check. | Record freshness during realistic transfer; exercise stale, offline-estimate and revocation on an isolated fixture without revoking production devices. |
 | Original R2 backup | Existing original encrypted baseline receipt and original manifest verified independently in previous live recovery-deposit phase. | Record a fresh authorized *disposable* baseline fixture and interrupted upload status; do not replace the historical source backup merely to make this row pass. |
 | Workspace recovery deposit | Actual Kilo deposit completed 09:34 WIB; native confirmed exact workspace recovery ciphertext acknowledged in private storage. Recipient workspace release capability deployed with exact owner-passkey requirement. | Record cancelled-passkey negative case and recipient's exact release/Join progression through R2. Deposit is not an import receipt or proof of remote unlock. |
 | Physical DB delta | Owner proposal created/read back; historical basis preserved. Synthetic generation-two replay, authenticated target-size budgeting, insufficient quota and tampered/incomplete ciphertext tests passed at `ad972d0`. A no-change cycle is now distinct from a new receipt. Native follow-up returned sync unavailable; candidate present, no approved provisioning. | Exact current owner policy approval; explicit native runtime activation; independently verify detached R2 recovery and generation >1 signed receipt. Exercise changed-page budget/revocation in test fixture, without full fallback. |
@@ -29,6 +29,26 @@ are included here.
 | Realistic transfer | Prior source baseline receipt and aggregate transfer progress available; protected replay capacity now uses authenticated per-image length without changing historical quota. | Capture recipient verified chunk throughput, reused chunk counts, validation time and longest heartbeat gap under throttled realistic restore; no silent full snapshot fallback. |
 | Completion evidence | Native code checks passed and matched binary deployed; Worker/dashboard test evidence is separate from live system state. | Verify actual live owner-session recovery, finish all live scenarios and link/reproduce evidence. |
 
+### Completed component/fixture subchecks
+
+These are the previously passed Go/Worker/browser suites, not a declaration of
+live acceptance. Native checks at `ad972d0` and Worker/dashboard checks at
+`8cdec276` cover the following cases:
+
+- [x] Proof-bound heartbeat, malformed/replayed observation and legacy fallback; current, stale, offline-estimate and revoked device presentation (`worker/test/registry.test.ts`, `internal/nodeclient/client_test.go`, `dashboard/e2e/device-list.spec.ts`).
+- [x] Exact per-index chunk receipt, bounded manifest, durable retry and revocation (`sync/chunk-progress.test.ts`).
+- [x] Exact recovery witness and private R2 replica, expired/revoked witness denial, per-device approval and read-only UI (`sync/workspace-recovery-deposit.test.ts`, `dashboard/e2e/workspace-recovery-deposit.spec.ts`).
+- [x] Exact physical policy passkey, durable result resume, same-scope expiry renewal and no repeat prompt in fixtures (`sync/owner-policy-legacy-stepup.test.ts`, `dashboard/e2e/physical-approval.spec.ts`).
+- [x] Synthetic signed historical baseline/receipt chain, native capture/retry/replay, exact authenticated target capacity and tampered/incomplete delta denial (`sync/physical-delta-runtime.test.ts`, `internal/sqlitepages/runner_linux_test.go`, `internal/sqlitepages/sealed_delta_test.go`, `node_physical_restore_linux_test.go`).
+- [x] Reopened verified Join chunk cache, revocation and corrupt-cache denial, exact historical ticket selection/renewal and signed preview distinct from match (`internal/snapshotstream/join_chunk_cache_linux_test.go`, `sync/join-r2-restore-policy.test.ts`).
+- [x] Signed per-component match with deleted records, stale/wrong scope, concurrent head change, competing heads and conflict denial (`sync/logical-data-match.test.ts`).
+- [x] Exact scoped RKMS approval, disabled/read-only device controls, expiry/revocation and no automatic legacy registration upgrade (`kms/approvals.test.ts`, `dashboard/e2e/device-kms-approvals.spec.ts`).
+
+The actual cancelled-passkey browser case, live timed transfer with an actual
+recipient process restart, both-device signed cursor/match proof and current
+independent RKMS evidence remain outstanding; a component test alone does not
+satisfy these live requirements.
+
 ### Latest Gate regression checks
 
 - [x] Reproduce populated owner inventory with stalled private Join status in a local authenticated Workerd fixture.
@@ -37,9 +57,16 @@ are included here.
 - [ ] Confirm real authenticated owner session sees the device inventory and the required exact approval controls. A timeout fix does not itself grant recipient recovery or physical policy.
 
 **Safe next sequence:** Confirm repaired Gate owner ingress in a live authenticated
-session, then verify current native heartbeats. Preserve Kilo's
-historical root and exact pending physical candidate. Use the existing
-authorized opt-in/passkey controls, not direct DB edits or a second pairing.
+session. The physical flow starts with the source administrator enabling
+`physical_delta_runtime=true` on Kilo **before** the exact Gate owner passkey
+approval. This starts the existing supervisor and refreshes the retained exact
+candidate each minute while waiting for approval; the 15-minute candidate
+visibility lease expires if the runtime remains off. Do not repeatedly stage
+manually or confuse visibility expiry with the signed policy's separate
+30-day maximum. No new pairing, key rotation or direct DB edit is required.
+Preserve Kilo's historical root and exact candidate. The protected 320 MiB
+scratch now budgets each authenticated base/target length plus headroom within
+the signed quota; it still fails closed if a generation cannot fit.
 Complete recipient-only R2 restore, exact mappings and two-peer signed match;
 then verify repeatable physical increment and detached recovery against a
 new signed generation. Keep each remaining checkbox open until its entire
@@ -48,7 +75,7 @@ scenario is recorded.
 ## Rollout and status sign-off
 
 - [ ] Run and record the Go tests, vet and plugin build before rollout. Deploy and verify the Gate Worker and dashboard first, then install the matching native plugin in the authorized test environment. Confirm version, enabled state, running process and health independently.
-- [ ] Use only an isolated recipient for restore. Kilo is the source and must never receive a restore. Kilo's physical runtime is currently off and requires explicit opt-in before that status can be exercised.
+- [ ] Use only an isolated recipient for restore. Kilo is the source and must never receive a restore. Kilo's physical runtime is currently off; explicitly enable the local runtime before approving the exact candidate in Gate.
 - [ ] Record each status independently: (1) plugin installed, enabled, running and healthy, (2) verified heartbeat, (3) physical runtime state, (4) authoritative data match, (5) recipient restore state, (6) verified original baseline receipt, (7) currently valid physical policy, and (8) separately verified Join/import receipts. An expired historical baseline trust window does not establish expiry of the current incremental policy. Missing evidence leaves the corresponding status unchecked.
 
 ## Acceptance scenarios
