@@ -37,7 +37,7 @@ func physicalRuntimeCode(enabled bool, status string) string {
 	case "Syncing changes":
 		return "syncing"
 	case "Ready":
-		return "receipt-verified"
+		return "cycle-verified"
 	case "Sync paused":
 		return "paused"
 	case "Review baseline layout":

@@ -299,7 +299,7 @@ func (c *pairingController) supervise() {
 			restoreCtx, restoreCancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			done := make(chan struct{})
 			go func() {
-				ticker := time.NewTicker(2*time.Second)
+				ticker := time.NewTicker(2 * time.Second)
 				defer ticker.Stop()
 				for {
 					select {

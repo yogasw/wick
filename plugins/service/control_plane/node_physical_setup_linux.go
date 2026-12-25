@@ -152,6 +152,7 @@ func preparePhysicalPolicyCandidate(ctx context.Context, o nodeOptions, dir *os.
 	}
 	return json.NewEncoder(out).Encode(status)
 }
+
 // The caller holds the device lock and has verified exact scope and expiry.
 func replaceExpiredPhysicalCandidate(dir *os.File, raw []byte) error {
 	f, err := os.CreateTemp(dir.Name(), ".physical-candidate-")

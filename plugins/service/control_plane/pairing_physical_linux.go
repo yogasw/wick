@@ -159,7 +159,7 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) bool {
 		heartbeat()
 		return false
 	}
-	c.setPhysical("Ready", "Incremental cycle and receipt verified. No full backup fallback.")
+	c.setPhysical("Ready", "Cycle verified. Check receipt history to confirm a new incremental upload.")
 	// Physical mode manages heartbeat itself. Report the new state on a fresh
 	// authenticated heartbeat rather than leaving the owner with an old state.
 	c.mu.Lock()
