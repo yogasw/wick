@@ -14,10 +14,10 @@ are included here.
 
 | Checklist item | Evidence obtained | Still required |
 | --- | --- | --- |
-| Rollout | Native [`ad972d0`](https://github.com/yogasw/wick/commit/ad972d0) Go vet, 14 package test suites and plugin build passed. Matching plugin SHA-256 `50e64a1f88b204328656504ebdb5045fd650faa3f9905b2ad1e152cb8dd03d23` installed on Kilo and light-node-test; current binary/process and DB health independently checked. Both nodes now run core 1.21.0.21-source-build compiled from [`84046f4`](https://github.com/yogasw/wick/commit/84046f4), SHA-256 `944a1b993e3ca5465a4282d2340d259a5f8661995075ab04a679aeb4a749a283`; active `/proc` executables verified, plugin hash unchanged. Gate/Security integrated at [`b2adac9`](https://github.com/yogasw/wick/commit/b2adac9), live versions `138b1839` / `2ada318c` at 100%; Storage remains `1b474bb9`. Ten existing DO namespaces and both Gate domains unchanged. | Verify the actual fresh passkey prompt/save and the new live Gate approval controls. The core rollout and earlier authenticated inventory are confirmed, but the latest action is not yet observed in the owner session. |
+| Rollout | Native [`ad972d0`](https://github.com/yogasw/wick/commit/ad972d0) Go vet, 14 package test suites and plugin build passed. Matching plugin SHA-256 `50e64a1f88b204328656504ebdb5045fd650faa3f9905b2ad1e152cb8dd03d23` installed on Kilo and light-node-test; current binary/process and DB health independently checked in that rollout. Both nodes now run core 1.21.0.21-source-build compiled from [`84046f4`](https://github.com/yogasw/wick/commit/84046f4), SHA-256 `944a1b993e3ca5465a4282d2340d259a5f8661995075ab04a679aeb4a749a283`; active `/proc` executables verified. Subsequent quota-protection native update and current plugin hash are recorded below. Gate/Security integrated at [`b2adac9`](https://github.com/yogasw/wick/commit/b2adac9), live versions `138b1839` / `2ada318c` at 100%; Storage remains `1b474bb9`. Ten existing DO namespaces and both Gate domains unchanged. Subsequent quota-protection Gate rollout is recorded below. | Verify the actual fresh passkey prompt/save and the new live Gate approval controls. The core rollout and earlier authenticated inventory are confirmed, but the latest action is not yet observed in the owner session. |
 | Source/recipient isolation | Kilo remains source; light-node-test designated recipient. No Kilo restore initiated. | Live physical opt-in still off on Kilo; recipient restore not yet complete. |
 | Independent status | Plugin process/health, paired device heartbeat, historical baseline receipt, prior RKMS registration, independent workspace-recovery deposit confirmed. | Valid current physical approval, physical runtime, signed incremental receipt, recipient detached validation/import receipt, and both-peer data match not yet proven. |
-| Heartbeat | Go/Worker/UI fixtures cover bounded signed runtime observation, malformed/replayed requests, stale observation, and legacy heartbeat. Both live signed heartbeats confirmed at 11:19 WIB; both remained healthy at the 11:55 WIB status check. After core rollout both returned fresh signed heartbeat at 1.21.0.21-source-build, with healthy databases. | Record freshness during realistic transfer; exercise stale, offline-estimate and revocation on an isolated fixture without revoking production devices. |
+| Heartbeat | Go/Worker/UI fixtures cover bounded signed runtime observation, malformed/replayed requests, stale observation, and legacy heartbeat. Both live signed heartbeats confirmed at 11:19 WIB; both remained healthy at the 11:55 WIB status check. After core rollout both returned fresh signed heartbeat at 1.21.0.21-source-build, with healthy databases. After the quota patch, only local health was checked; no manual live DO request was made. | Record freshness during realistic transfer; exercise stale, offline-estimate and revocation on an isolated fixture without revoking production devices. |
 | Original R2 backup | Existing original encrypted baseline receipt and original manifest verified independently in previous live recovery-deposit phase. | Record a fresh authorized *disposable* baseline fixture and interrupted upload status; do not replace the historical source backup merely to make this row pass. |
 | Workspace recovery deposit | Actual Kilo deposit completed 09:34 WIB; native confirmed exact workspace recovery ciphertext acknowledged in private storage. Recipient workspace release capability deployed with exact owner-passkey requirement. | Record cancelled-passkey negative case and recipient's exact release/Join progression through R2. Deposit is not an import receipt or proof of remote unlock. |
 | Physical DB delta | Owner proposal created/read back; historical basis preserved. Synthetic generation-two replay, authenticated target-size budgeting, insufficient quota and tampered/incomplete ciphertext tests passed at `ad972d0`. A no-change cycle is now distinct from a new receipt. Native follow-up returned sync unavailable; candidate present, no approved provisioning. | Enable the explicit native runtime first, then exact current owner policy approval; independently verify detached R2 recovery and generation >1 signed receipt. Exercise changed-page budget/revocation in test fixture, without full fallback. |
@@ -64,8 +64,38 @@ satisfy these live requirements.
 - [ ] Confirm actual fresh passkey prompt/save in the owner's authenticated local Manager, then exact local physical opt-in and Gate approval. No passkey enforcement was removed.
 - [ ] Confirm the latest live Gate recipient action, approval and resulting signed permit, not just the inventory or fixture status. No route gains authority from navigation metadata.
 
-**Safe next sequence:** Confirm the new Gate action in the authenticated owner
-session, independently verify the local Manager's passkey-protected opt-in
+### Durable Object daily quota incident and request-pressure mitigation
+
+The owner reported a Cloudflare notice that the account exceeded 100,000
+Durable Object requests for the day. The notice indicated reset at December
+26, 00:00 UTC (07:00 WIB). Account-level usage and attribution to Wick versus
+other Workers have not been independently verified; read-only analytics were
+not available through the connected account tools. Do not infer exact DO usage
+from browser HTTP or native ingress traffic. No paid upgrade was performed.
+
+- [x] Implement bounded native per-device shared outage backoff and reduced idle cadence at [`1cc9d63`](https://github.com/yogasw/wick/commit/1cc9d63). Fourteen Go suites, vet, build, single half-open probe/race guards, Retry-After bounds and retained receipt replay tests passed.
+- [x] Install matching quota-protection native plugin on Kilo and light-node-test, SHA-256 `d9a4b98a936401437b0ccc1b4cb23a18e2429c193046692bdad4fb11dd7772a4`; core 1.21.0.21-source-build unchanged. Verify local service and database health only, without generating a new manual live DO request.
+- [x] Implement dashboard polling reductions at [`1e670832`](https://github.com/yogasw/wick/commit/1e670832) and final guard update [`8e9f830b`](https://github.com/yogasw/wick/commit/8e9f830b): hidden/offline auto-poll suspension, single-flight backoff, deferred Audit, reduced summary/idle cadence. Typecheck, build, 61 unit tests and 44 Chromium browser cases passed for the prior quota commit; four targeted browser cases passed for the final change.
+- [x] Deploy final Gate asset-only quota update at version `24c9b197` (100% traffic). Exact local Workerd asset-only checks passed; all 65 bindings, ten DO namespaces and both Gate domains preserved. Security `2ada318c` and Storage `1b474bb9` unchanged.
+- [ ] Confirm provider quota reset/real account measurements; do not claim the limit is fixed or another source of traffic is identified solely from the implementation.
+- [ ] After service recovery, verify current authenticated owner status and exact native proof; complete local opt-in/passkey, recipient permit and verified receipts. No new receipt, restore, data match or production upload was verified during this incident.
+
+Illustrative per-day request model for the previously observed idle setup:
+
+| Modeled traffic, not metered DO units | Before | After |
+| --- | ---: | ---: |
+| Visible inventory, Audit, and bounded device summaries (two devices) | 28,800 browser GETs | at most 2,448 browser GETs |
+| Idle native ingress, both devices, physical runtime disabled | ~11,520 HTTP requests | ~4,080 HTTP requests |
+
+This is not a guarantee of free-tier headroom. Additional tabs, active
+transfers, open setup panels, nested private RPCs, other Workers and device
+activity may consume additional quota; actual account metrics are still
+needed. The native breaker is process-local and retries are bounded, not a
+persistent account-wide reset tracker. No automatic approval or receipt bypass
+was introduced.
+
+**Safe next sequence:** After the provider quota reset is confirmed, verify the new Gate action
+in the authenticated owner session, then independently verify the local Manager's passkey-protected opt-in
 on the now-deployed core, and preserve the original recovery scope. The physical flow starts with the source administrator enabling
 `physical_delta_runtime=true` on Kilo **before** the exact Gate owner passkey
 approval. This starts the existing supervisor and refreshes the retained exact
