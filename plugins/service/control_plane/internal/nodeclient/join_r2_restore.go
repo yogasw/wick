@@ -160,6 +160,21 @@ func VerifyJoinRestorePermit(p SignedJoinRestorePermit, pin *ecdsa.PublicKey, d 
 	return VerifiedJoinRestorePermit{permit: p}, nil
 }
 
+// VerifyHistoricalJoinRestorePreview checks a completed signed snapshot
+// acknowledgement at its verification timestamp. It returns no live access
+// permit: all manifest, envelope and chunk access must use current-time
+// VerifyJoinRestorePermit and private authority freshness checks.
+func VerifyHistoricalJoinRestorePreview(p SignedJoinRestorePermit, pin *ecdsa.PublicKey, d JoinDecision, localNode, localRecovery string, now time.Time) error {
+	if p.Preview == nil || p.Preview.VerifiedAt <= 0 || p.Preview.VerifiedAt > now.UnixMilli() {
+		return errJoinR2
+	}
+	v, err := VerifyJoinRestorePermit(p, pin, d, localNode, localRecovery, time.UnixMilli(p.Preview.VerifiedAt))
+	if err != nil || !v.PreviewReady() {
+		return errJoinR2
+	}
+	return nil
+}
+
 type joinR2Intent struct {
 	Action         string `json:"action"`
 	Workspace      string `json:"workspace"`
@@ -181,6 +196,26 @@ func (s *Session) PollJoinR2Restore(ctx context.Context) (*SignedJoinRestorePerm
 	e := s.joinR2Call(ctx, "poll", joinR2Intent{}, nil, &reply, 16384)
 	return reply.Permit, e
 }
+
+// PollJoinR2RestoreForTicket retrieves only the protected local pairing's
+// exact ticket. The selector is included in the fresh enrolled device proof.
+func (s *Session) PollJoinR2RestoreForTicket(ctx context.Context, ticketHash string) (*SignedJoinRestorePermit, error) {
+	if !validToken(ticketHash) {
+		return nil, errJoinR2
+	}
+	var reply struct {
+		Permit *SignedJoinRestorePermit `json:"permit"`
+	}
+	err := s.joinR2Call(ctx, "poll", joinR2Intent{TicketHash: ticketHash}, nil, &reply, 16384)
+	if err != nil {
+		return nil, err
+	}
+	if reply.Permit != nil && reply.Permit.Intent.TicketHash != ticketHash {
+		return nil, errJoinR2
+	}
+	return reply.Permit, nil
+}
+
 func (s *Session) joinR2Operation(v VerifiedJoinRestorePermit, op string) (joinR2Intent, error) {
 	i := v.Intent()
 	if s == nil || s.client == nil || i.Workspace != s.client.workspace || i.ExpiresAt <= time.Now().UnixMilli() || !joinHash.MatchString(i.ManifestDigest) || !validToken(i.TicketHash) || v.permit.Signature == "" {

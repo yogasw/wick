@@ -1,13 +1,13 @@
-# Linux enrolled node sync supervisor (activation blocked)
+# Linux enrolled node sync supervisors
 
 The native Linux command has explicit `node sync-supervisor` and
 `node sync-status` entrypoints. Both use the existing protected enrolled
 session, exclusive device state lock, non-recreated durable sequence DB,
 and pinned workspace/device identity. The ordinary heartbeat and HTTP
-service registration are unchanged. The default build **rejects both sync
-commands** as unavailable before opening device state or source DB: reviewed
-production bindings for policy, source writer fence, wrapped key provider
-and private delta delivery are not installed. There is no enable flag.
+service registration are unchanged. The original scalar-stream runner still rejects both commands when its reviewed
+production bindings are absent. The separately authorized physical path below
+is available only after the exact signed policy and recovery proof exist; no
+implicit scalar or full snapshot fallback is used.
 
 A future reviewed integration supplies all `nodeSyncBindings` in process
 and provisions `sync-policy.json` in the private device state directory.
@@ -54,24 +54,105 @@ It is not production provisioning, a provider test or a proof of all Wick
 source writer coverage. No production bindings, flags, routes, dataset
 policy or credentials are shipped by this candidate.
 
-## Physical full-database incremental pilot
+## Physical full-database incremental pilot (default off)
 
-The logical projection supervisor above remains blocked. A separate
-physical page delta pipeline now lives in `internal/sqlitepages`: guarded
-SQLite online backup, receipt-bound page index, encrypted page records and
-index, exact durable journal, and a runner that reconciles ambiguous
-publication outcomes before recapture. It preserves opaque encrypted
-credential blobs and coalesces committed changes at a capture boundary.
-Synthetic WAL concurrency, no-change, changed-byte budget, lost receipt,
-revocation and detached replay tests are independent of production.
+This path is separate from logical Join or multi-writer merge. It backs up one
+SQLite installation through an owner-approved chain rooted in the exact existing
+generation-one encrypted baseline, preserving page-level updates, deletes and
+opaque encrypted credentials at consistent capture boundaries. PostgreSQL,
+cross-device physical DB replacement and cross-device recovery of delta keys
+are not supported by this rollout.
 
-Before enabling the Gate flag, integrate a dedicated physical delta policy,
-purpose-bound wrapped key, authenticated private ciphertext transport and
-signed immutable delta-chain receipts. Seed generation one only by verifying
-the existing baseline receipt and authenticated detached image; the existing
-VACUUM-based baseline may differ in page layout. If the approved delta
-budget is exceeded, stop and obtain review for a page-preserving bootstrap,
-never silently upload a full replacement. Bind the runner to a coordinated
-source lease, bounded scratch and the existing exclusive native device
-supervisor. Test real provider-backed staging and restore before enabling
-`GATE_DELTA_SYNC_REQUESTS` or advertising `deltaSyncReady`.
+### Owner workflow
+1. An administrator explicitly enables **Physical delta runtime**
+   (`physical_delta_runtime`, default false) on the source Wick installation.
+   The existing device state lock and root custody checks are reused. The
+   native controller generates one dedicated delta key, wrapped locally with
+   the existing Core PQ protector and separately to the already pinned
+   recovery public key. Only the public exact candidate is submitted to Gate.
+2. In Gate **Devices**, approve that exact physical source/root/delta scope
+   with a fresh passkey. The dedicated witness, source evidence, original
+   owner signatures, key envelope CAS and physical policy CAS are checked
+   privately. No automatic approval or second arbitrary pairing is issued.
+3. The same enrolled device retrieves only its exact signed provisioning
+   result and publishes the exact already approved opaque delta envelope.
+   Approval is not storage verification. The existing baseline must be
+   independently receipt-verified and its R2 encrypted recovery envelope
+   must actually exist. The signed remote physical policy is durable in
+   the existing Security workspace SQLite DO, not an unsigned feature flag.
+4. Setup reads the exact retained acknowledged historical encrypted spool
+   to create the encrypted generation-one page-hash index, then performs a
+   separate actual R2 restore of the original baseline with the recovery
+   private key, not the local wrapped delta key. No plaintext persists.
+   Readiness requires the current remote policy, core lifecycle lease,
+   verified checkpoint and protected completed R2 recovery proof.
+5. The existing native supervisor handles both scheduled and owner Sync now
+   jobs using the same exact durable ciphertext journal. An ambiguous
+   response rechecks the signed receipt before recapture. Disable the
+   physical runtime to stop its supervisor. An ordinary heartbeat never
+   advertises physical readiness on its own.
+
+The manual diagnostics for this same opt-in path remain
+`node prepare-physical-policy`, `node fetch-physical-policy`,
+`node physical-sync-setup`, `node sync-status`, `node sync-supervisor`,
+and `node physical-restore-check` (all use the existing protected
+`-state` and `-credential`; sync status/supervisor use `-version`).
+The restore check reconstructs the original baseline from private R2 and
+replays signed deltas only into protected detached tmpfs. It verifies
+SQLite integrity/schema and the final exact receipt head, then removes
+all plaintext; it never replaces a live database. The previous
+acknowledged encrypted baseline remains unchanged.
+
+### Existing three-Worker binding graph
+
+* Gate: `PHYSICAL_DELTA_COORDINATOR` → Security named
+  `PhysicalDeltaCoordinator`; default-off
+  `GATE_PHYSICAL_DELTA_INGRESS_ENABLED` and reviewed owner provisioning flag
+  `GATE_PHYSICAL_DELTA_OWNER_ENABLED`. The exact proof-v1 native route is
+  machine-origin only, behind the existing limiter, never on the dashboard
+  host. Owner candidate/approval reuse the existing owner-policy and
+  enrolled setup-delivery routes.
+* Security: reuse `CHUNK_PROGRESS` SQLite DO, identity/lease state,
+  `KEY_ENVELOPE_POLICY_MANAGER`, `KEY_ENVELOPE_READINESS`, existing owner
+  signer and its public pin (`PHYSICAL_DELTA_POLICY_PUBLIC_JWK`, **public**
+  P-256 JWK of the existing baseline owner policy signer). New named
+  capabilities `PhysicalDeltaCoordinator`, `PhysicalDeltaLeaseVerifier`,
+  `PhysicalDeltaReceiptSigner` stay on this Worker; the receipt signer
+  reuses the existing pinned chunk-receipt key with a disjoint domain.
+  `PHYSICAL_DELTA_STORAGE` → Storage's private named
+  `PrivatePhysicalDeltaStorage`. Default-off `PHYSICAL_DELTA_ENABLED`
+  and `PHYSICAL_DELTA_OWNER_ENABLED`.
+* Storage: existing `IMMUTABLE` private bucket, exact same
+  `SYNC_AUTHORITY_GRAPH_ID`, `PHYSICAL_DELTA_LEASE` → Security named lease
+  verifier. Default-off `PHYSICAL_DELTA_ENABLED`. No new Worker, bucket,
+  migration/DO namespace, raw manager, signer key, or public storage route.
+
+### Bounds and failure behavior
+
+Ciphertext per delta is capped at 8 MiB, default changed bytes at 4 MiB.
+The historical VACUUM baseline can differ from page-preserving capture.
+If the first or later difference exceeds the signed budget, pause for
+explicit layout/baseline review; never upload a full replacement silently.
+The whole source and receipt graph remain fenced, and a wrong epoch/key,
+revoked device, missing mirror, wrong receipt, or stale owner policy fails
+closed. Receipt renewal does not replace the original signed historical
+receipt used by physical chain identity.
+
+Recovery reuses the bounded encrypted chunk cache for resumable original
+R2 reads; an interrupted restore preserves only exact verified ciphertext,
+not plaintext or an advanced checkpoint. Restore with deltas needs enough
+protected tmpfs for two maximum-size images at the same time and persistent
+space for the bounded encrypted cache and staging stream. The recovery
+check refuses insufficient space or more than 4096 generations, and publication pauses at the same chain limit.
+The signed initial physical policy expires after at most 30 days; this
+initial scope does not automatically renew or re-root a chain. Source
+schema changes require separately reviewed authorization rather than
+silently loosening the validated source schema. This
+is same-device recovery only; a separate reviewed workspace delta-key
+rewrap/recovery envelope will be required for disaster recovery when the
+original device private recovery key is unavailable.
+
+The new local/native and synthetic Workerd tests do not themselves enable
+production flags. Keep `GATE_DELTA_SYNC_REQUESTS=false` until the
+provider-backed private graph, protected device/custody and signed exact
+owner-approved chain are explicitly reviewed on a real test device.

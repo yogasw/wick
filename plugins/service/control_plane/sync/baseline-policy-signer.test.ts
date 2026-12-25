@@ -121,3 +121,43 @@ test("source Join trust delegates only fixed public pins and exact committed bas
  live=true;f.env.JOIN_SOURCE_BOOTSTRAP_PINS=JSON.stringify({...pins,joinPublicDER:der(remote)});
  assert.equal(await signSourceJoinTrust(d,f.proof,f.env,f.options),null);
 });
+
+test("physical owner signing verifies historic source signatures and one-use exact delta scope",async()=>{
+ const {signPhysicalPolicy,resumePhysicalPolicy}=await import('./baseline-policy-signer.ts');
+ const {canonicalPhysicalOwnerProposal,physicalProposalDigest,physicalLocalDomain}=await import('./physical-owner-contract.ts');
+ const {physicalPolicyDomain}=await import('./physical-delta-policy.ts');
+ const f=fixture();
+ Object.assign(f.proposal.trust,{custody_mode:"same-node-local",local_loss_accepted:true});
+ Object.assign(f.proposal.policy,{custody_mode:"same-node-local",local_loss_accepted:true});
+ const pin=JSON.parse(f.env.BASELINE_POLICY_DEVICE_PIN);Object.assign(pin,{custody_mode:"same-node-local",local_loss_accepted:true});f.env.BASELINE_POLICY_DEVICE_PIN=JSON.stringify(pin);
+ const historical=await signBaselinePolicy(f.proposal,f.proof,f.nonce,f.env,f.options);assert.ok(historical);
+ const t=JSON.parse(historical.trust),s=JSON.parse(historical.policy);
+ const remote={chain:{workspace,sender:node,receiver:node,dataset:"sqlite-db",keyId:"delta-key",keyEpoch:1,graphId:graph,rootReceiptSHA256:"c".repeat(64),policyEpoch:1},baselineManifestSHA256:"d".repeat(64),baselineKeyId:s.policy.capture.Scope.KeyID,baselineKeyEpoch:s.policy.capture.KeyEpoch,baselinePolicyEpoch:s.policy.remote_policy_epoch,recoveryFingerprint:s.policy.recovery_fingerprint,baselineEnvelopeSHA256:s.policy.envelope_sha256,deltaEnvelopeSHA256:"e".repeat(64),maxCipherBytes:1024*1024,issuedAt:sec,expiresAt:sec+300};
+ const p={trust:t.trust,trust_signature:t.signature,source_signature:s.signature,policy:{format:"wick-control-plane-physical-provisioning-v1",remote,source:s.policy,receipt_public_path:t.trust.receipt_public_path,local_wrapped_sha256:"f".repeat(64),journal_dir:"/fixture/state/physical-chain",max_changed_bytes:4096,request_interval_millis:4000}};
+ const authorized=canonicalPhysicalOwnerProposal(p,workspace,sec),pd=await physicalProposalDigest(authorized);
+ let used=false,eligible=true,scope:any=null,installed:any=null,calls=0,prepared:any=null,completed=false,installReady=false;
+ f.env.PHYSICAL_DELTA_OWNER_ENABLED="true";
+ f.env.BASELINE_POLICY_AUTHORIZATION.consumePhysical=async(n:string,d:string,j:string)=>{if(used||n!==f.nonce||d!==pd||j!==await digest(f.proof.jwt))return false;used=true;return true;};
+ f.env.BASELINE_POLICY_AUTHORIZATION.retainPhysical=async(n:string,r:any)=>{if(n!==f.nonce||r.proposalSHA256!==pd||!used||prepared)return false;prepared=r;return true};
+ f.env.BASELINE_POLICY_AUTHORIZATION.readPhysicalPrepared=async(d:string)=>d===pd?prepared:null;
+ f.env.BASELINE_POLICY_AUTHORIZATION.completePhysical=async(d:string,r:any)=>{if(d!==pd||JSON.stringify(r)!==JSON.stringify(prepared))return false;completed=true;return true};
+ f.env.CHUNK_PROGRESS={getByName:()=>({eligiblePhysicalPolicy:async(q:any)=>eligible&&JSON.stringify(q)===JSON.stringify(remote),installPhysicalPolicy:async(q:any,sig:string)=>{installed={q,sig};return !!scope&&installReady}})};
+ f.env.KEY_ENVELOPE_REGISTRY={getByName:()=>({initialApproved:async(q:any)=>JSON.stringify(q)===JSON.stringify(scope),setPolicy:async(q:any,enabled:boolean,revision:number)=>{assert.equal(enabled,true);assert.equal(revision,0);scope=q;calls++;}})};
+ const altered=structuredClone(p);altered.policy.source.capture.ExpectedSchema="9".repeat(64);
+ assert.equal(await signPhysicalPolicy(altered,f.proof,f.nonce,f.env,f.options),null);assert.equal(used,false);
+ const bad=structuredClone(p);bad.policy.remote.chain.receiver="other";
+ assert.equal(await signPhysicalPolicy(bad,f.proof,f.nonce,f.env,f.options),null);assert.equal(used,false);
+ eligible=false;assert.equal(await signPhysicalPolicy(p,f.proof,f.nonce,f.env,f.options),null);eligible=true;
+ assert.equal(used,false);
+ assert.equal(await signPhysicalPolicy(p,f.proof,f.nonce,f.env,f.options),null);assert.ok(prepared);assert.equal(completed,false);assert.equal(used,true);
+ const firstSignature=installed.sig;
+ installReady=true;
+ const result=await resumePhysicalPolicy(p,f.proof,f.env,f.options);assert.ok(result);assert.equal(result.proposalSHA256,pd);assert.equal(completed,true);assert.equal(calls,1);assert.equal(installed.sig,firstSignature);
+ assert.deepEqual(await resumePhysicalPolicy(p,f.proof,f.env,f.options),result);
+
+ assert.deepEqual(scope,{purpose:"delta",workspace,dataset:"sqlite-db",sender:node,receiver:node,keyId:"delta-key",keyEpoch:1,recoveryFingerprint:remote.recoveryFingerprint,envelopeSHA256:remote.deltaEnvelopeSHA256});
+ const packageBody=JSON.parse(result.provisioning),key=createPublicKey({key:Buffer.from(packageBody.owner_public_der,"base64"),format:"der",type:"spki"});
+ assert.equal(verify("sha256",Buffer.from(physicalLocalDomain+JSON.stringify(packageBody.policy)),key,Buffer.from(packageBody.signature,"base64")),true);
+ assert.equal(verify("sha256",Buffer.from(physicalPolicyDomain+JSON.stringify(installed.q)),{key,dsaEncoding:"ieee-p1363"},Buffer.from(installed.sig,"base64url")),true);
+ assert.equal(await signPhysicalPolicy(p,f.proof,f.nonce,f.env,f.options),null);assert.equal(calls,1);
+});

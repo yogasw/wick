@@ -35,11 +35,11 @@ export class JoinAuthorityRegistry extends DurableObject<Env>{
    verifyOwner:(i,p)=>env.JOIN_INVITATION_AUTHORIZATION!.consume(i,p as JoinOwnerProof),
    rewrapWorkspace:env.WORKSPACE_RECOVERY_RELEASE_ENABLED==="true"&&env.WORKSPACE_RECOVERY_REWRAPPER?(i,s,p)=>env.WORKSPACE_RECOVERY_REWRAPPER!.rewrap(i,s,p):undefined,
    signPermit:async body=>{const signed=await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},await this.#restoreSigning!,new TextEncoder().encode(body));return btoa(String.fromCharCode(...new Uint8Array(signed))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');},
-   authenticatePoll:async(w,n,c)=>{
+   authenticatePoll:async(w,n,c,ticketHash)=>{
     if(!c||typeof c!=='object'||Array.isArray(c)||Object.keys(c).length!==4)return false;
     const cred=c as Record<string,unknown>;
     if(cred.nodeId!==n||w!==env.WORKSPACE_ID)return false;
-    const a=await env.SYNC_NODE_IDENTITY!.authenticateIntent(w,n,cred.token,cred.sequence,cred.proof,JSON.stringify({action:'join_r2_poll',workspace:w,actor_node:n}));
+    const a=await env.SYNC_NODE_IDENTITY!.authenticateIntent(w,n,cred.token,cred.sequence,cred.proof,JSON.stringify({action:'join_r2_poll',workspace:w,actor_node:n,...(ticketHash?{ticketHash}:{})}));
     return a?.workspace===w&&a.nodeId===n;
    },
    verifiedPossession:async(d,r)=>(await this.#authority).verifiedPossession(d,r),
@@ -60,7 +60,7 @@ export class JoinAuthorityRegistry extends DurableObject<Env>{
  #restoreAccess(){if(!this.#restore)throw Error('join_restore_unavailable');return this.#restore;}
  restoreStatus(d:DatabaseJoinDecision,r:JoinRecipient){return this.#restoreAccess().ownerStatus(d,r);}
  approveRestore(i:JoinRestoreIntent,d:DatabaseJoinDecision,r:JoinRecipient,p:JoinOwnerProof){return this.#restoreAccess().approve(i,d,r,p);}
- pollRestore(actor:string,c:unknown){return this.#restoreAccess().poll(actor,c);}
+ pollRestore(actor:string,c:unknown,ticketHash?:string){return this.#restoreAccess().poll(actor,c,ticketHash);}
  authorizeRestore(p:JoinRestoreProof,c:unknown){return this.#restoreAccess().authorize(p,c);}
  revalidateRestore(a:JoinRestoreAccess){return this.#restoreAccess().revalidate(a);}
  publishRestoreEnvelope(p:JoinRestoreProof,b:Uint8Array,c:unknown){return this.#restoreAccess().publishEnvelope(p,b,c);}
@@ -98,7 +98,7 @@ export class PrivateJoinR2RestoreAccess extends WorkerEntrypoint<Env>{
 }
 // Machine proof ingress only. Opaque hybrid ciphertext, never raw keysets.
 export class PrivateJoinR2Envelope extends WorkerEntrypoint<Env>{
- poll(actor:string,c:unknown){return registry(this.env).pollRestore(actor,c);}
+ poll(actor:string,c:unknown,ticketHash?:string){return registry(this.env).pollRestore(actor,c,ticketHash);}
  publish(p:JoinRestoreProof,b:Uint8Array,c:unknown){return registry(this.env).publishRestoreEnvelope(p,b,c);}
  read(p:JoinRestoreProof,c:unknown){return registry(this.env).readRestoreEnvelope(p,c);}
  reportPreview(p:JoinRestoreProof,v:JoinRestorePreview,c:unknown){return registry(this.env).reportRestorePreview(p,v,c);}

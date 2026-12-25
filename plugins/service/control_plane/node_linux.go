@@ -139,7 +139,7 @@ func runNodeWithNativeBindings(ctx context.Context, args []string, out io.Writer
 }
 func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings, allowProduction bool) error {
 	if len(args) == 0 {
-		return errors.New("usage: control_plane node kms-register|kms-unlock|prepare|fingerprint|enroll|heartbeat|sync-status|sync-supervisor|fetch-baseline-setup|prepare-local-baseline-custody|attest-local-baseline-custody|provision-local-baseline-source|prepare-baseline-envelope|publish-baseline-envelope|import-baseline|backup-baseline|restore-baseline [options]")
+		return errors.New("usage: control_plane node kms-register|kms-unlock|prepare|fingerprint|enroll|heartbeat|sync-status|sync-supervisor|prepare-physical-key|publish-physical-key|import-physical-policy|prepare-physical-policy|fetch-physical-policy|physical-sync-setup|physical-restore-check|fetch-baseline-setup|prepare-local-baseline-custody|attest-local-baseline-custody|provision-local-baseline-source|prepare-baseline-envelope|publish-baseline-envelope|import-baseline|backup-baseline|restore-baseline [options]")
 	}
 	op := args[0]
 	var o nodeOptions
@@ -167,6 +167,14 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 	case "attest-local-baseline-custody":
 		f.StringVar(&o.localCustodyProposal, "proposal", "", "protected owner-signed policy output")
 		f.StringVar(&o.localCustodyOutput, "package-out", "", "new protected bundle output")
+	case "prepare-physical-key":
+		f.StringVar(&o.envelopeKeyID, "key-id", "", "exact dedicated physical delta key ID")
+		f.UintVar(&o.envelopeEpoch, "key-epoch", 0, "exact delta key epoch")
+	case "publish-physical-key":
+		f.StringVar(&o.approvedEnvelopeSHA, "approved-envelope-sha256", "", "exact owner-approved physical delta envelope SHA-256")
+	case "import-physical-policy":
+		f.StringVar(&o.provisioningPackage, "package", "", "protected owner-signed exact physical provisioning")
+	case "physical-sync-setup", "physical-restore-check", "prepare-physical-policy", "fetch-physical-policy":
 	case "prepare-baseline-envelope":
 		f.BoolVar(&o.workspaceRecovery, "workspace-recovery", false, "rewrap the existing snapshot keyset to approved workspace custodian")
 		f.StringVar(&o.sourceRecoveryPrivate, "source-recovery-private", "", "protected existing source recovery private key file (read only for initial rewrap)")
@@ -191,8 +199,18 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 		o.interval > 0 && o.interval < 30*time.Second || (op == "heartbeat" || op == "sync-status" || op == "sync-supervisor") && strings.TrimSpace(o.version) == "" || op == "sync-supervisor" && o.interval > 2*time.Minute {
 		return errors.New("invalid device options")
 	}
+	physicalRequested := false
 	if (op == "sync-status" || op == "sync-supervisor") && !bindings.complete() {
-		return errSyncBindings
+		if !allowProduction || os.Geteuid() != 0 {
+			return errSyncBindings
+		}
+		if _, err := os.Lstat(filepath.Join(o.state, physicalLocalFile)); err != nil {
+			return errSyncBindings
+		}
+		physicalRequested = true
+	}
+	if (op == "prepare-physical-key" || op == "publish-physical-key" || op == "import-physical-policy" || op == "prepare-physical-policy" || op == "fetch-physical-policy" || op == "physical-sync-setup" || op == "physical-restore-check") && (!allowProduction || os.Geteuid() != 0) {
+		return errPhysicalProvision
 	}
 	if (op == "kms-register" || op == "kms-unlock" || op == "prepare-baseline-envelope" || op == "publish-baseline-envelope" || op == "prepare-local-baseline-custody" || op == "attest-local-baseline-custody" || op == "provision-local-baseline-source" || op == "fetch-baseline-setup") && (!allowProduction || os.Geteuid() != 0) {
 		return errPreparedEnvelope
@@ -305,6 +323,24 @@ func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Wr
 		}
 		_, err := fmt.Fprintln(out, "Signed native baseline provisioning installed. Setup verification still required before backup.")
 		return err
+	}
+	if op == "prepare-physical-key" {
+		return preparePhysicalKey(o, dir, meta.Workspace, enrolled.NodeID, out)
+	}
+	if op == "publish-physical-key" {
+		return publishPhysicalKey(ctx, o, meta.Workspace, enrolled.NodeID, session, out)
+	}
+	if op == "import-physical-policy" {
+		return importPhysicalProvision(o, dir, meta, enrolled.NodeID)
+	}
+	if op == "prepare-physical-policy" {
+		return preparePhysicalPolicyCandidate(ctx, o, dir, meta, enrolled.NodeID, session, out)
+	}
+	if op == "fetch-physical-policy" {
+		return fetchPhysicalPolicy(ctx, o, dir, meta, enrolled.NodeID, session, out)
+	}
+	if op == "physical-sync-setup" || op == "physical-restore-check" || physicalRequested {
+		return runPhysicalNode(ctx, op, o, dir, meta, enrolled.NodeID, session, db, out)
 	}
 	if op == "sync-status" || op == "sync-supervisor" {
 		return runSyncNode(ctx, op, o, meta.Workspace, enrolled.NodeID, session, db, out, bindings)

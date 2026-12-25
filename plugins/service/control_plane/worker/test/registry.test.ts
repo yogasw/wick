@@ -771,4 +771,18 @@ test('owner lists exact approved backup recovery identities, not key material or
  }
  status={state:'expired-or-revoked',recoveryIdentity};
  for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)assert.equal(node.logicalJoins[0].recoveryIdentity,undefined);
+ // Workspace release must not offer an impossible passkey ceremony before
+ // the exact existing backup deposit has been committed.
+ Object.assign(decision,{dataset:'all',graphId:env.SYNC_AUTHORITY_GRAPH_ID,manifestDigest:'d'.repeat(64),receiptDigest:'e'.repeat(64),generation:1});
+ Object.assign(claimed,{fingerprint:'C'.repeat(43)});
+ store.put('database-join:'+recipient,{decision,recipient:claimed,enrolledNodeId:recipient,enrolledFingerprint:'r'.repeat(43),state:'awaiting-artifact'});
+ env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED='true';
+ status={state:'not-started'};
+ const evidence={...decision,recoveryFingerprint:sourceRecoveryFingerprint,policyEpoch:1};
+ env.JOIN_R2_SOURCE_EVIDENCE={async evidence(){return evidence}};
+ for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)assert.equal(node.logicalJoins[0].r2Restore,'workspace-recovery-pending');
+ Object.assign(evidence,{workspaceRecoveryFingerprint:'f'.repeat(64),workspaceRecoveryEnvelopeSHA256:'1'.repeat(64),workspaceRecoveryKeyId:'fixture-key'});
+ for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)assert.equal(node.logicalJoins[0].r2Restore,'not-started');
+ evidence.manifestDigest='0'.repeat(64);
+ for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)assert.equal(node.logicalJoins[0].r2Restore,'restore-evidence-unavailable');
 });

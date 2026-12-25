@@ -343,12 +343,20 @@ async function requestJoinMatchRecheck(store:Store,request:Request,env:WorkerEnv
 function r2JoinReady(env:WorkerEnv){
  return env.GATE_JOIN_R2_RESTORE_ENABLED==='true'&&env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&!!env.JOIN_INVITATION_APPROVAL&&!!env.JOIN_R2_RESTORE_OWNER&&!!env.JOIN_R2_SOURCE_EVIDENCE&&!!env.JOIN_R2_ENVELOPE&&!!env.JOIN_R2_CHUNK_READER&&!!joinAuthority(env);
 }
+// Evidence is exact to the invitation's immutable baseline. Workspace mode
+// cannot offer a passkey ceremony until the independently verified deposit
+// exists. Never downgrade to source-assisted custody without explicit scope.
+async function r2JoinEvidence(p:PendingDatabaseJoin,env:WorkerEnv){
+ let e;
+ try{e=await env.JOIN_R2_SOURCE_EVIDENCE!.evidence(p.decision.workspace,p.decision.sourceNode,p.decision.dataset,p.decision.graphId)}catch{return null}
+ return e&&e.manifestDigest===p.decision.manifestDigest&&e.receiptDigest===p.decision.receiptDigest&&e.generation===p.decision.generation&&e.keyEpoch===p.decision.keyEpoch&&e.workspace===p.decision.workspace&&e.graphId===p.decision.graphId&&e.sourceNode===p.decision.sourceNode&&e.dataset===p.decision.dataset?e:null
+}
 async function r2JoinIntent(store:Store,env:WorkerEnv,nodeId:unknown,expiresAt:number,now:Now){
  assert(r2JoinReady(env)&&identifier(nodeId)&&Number.isSafeInteger(expiresAt),409,'join_r2_unavailable')
  const p=readJoin(store,nodeId as string)
  assert(p?.recipient&&p.state==='awaiting-artifact'&&p.enrolledNodeId===nodeId&&joinSourceLive(store,p.decision.sourceNode)&&joinSourceLive(store,nodeId as string),409,'join_r2_unavailable')
- let e;try{e=await env.JOIN_R2_SOURCE_EVIDENCE!.evidence(p.decision.workspace,p.decision.sourceNode,p.decision.dataset,p.decision.graphId)}catch{throw new Problem(409,'join_r2_unavailable')}
- assert(e&&e.manifestDigest===p.decision.manifestDigest&&e.receiptDigest===p.decision.receiptDigest&&e.generation===p.decision.generation&&e.keyEpoch===p.decision.keyEpoch&&e.workspace===p.decision.workspace&&e.graphId===p.decision.graphId&&e.sourceNode===p.decision.sourceNode&&e.dataset===p.decision.dataset,409,'join_r2_unavailable')
+ const e=await r2JoinEvidence(p,env)
+ assert(e,409,'join_r2_unavailable')
  const intent:JoinRestoreIntent={kind:'r2-existing-baseline',workspace:p.decision.workspace,graphId:p.decision.graphId,ticketHash:p.decision.ticketHash,sourceNode:p.decision.sourceNode,recipientNode:p.recipient.nodeId,sourceRecoveryFingerprint:e.recoveryFingerprint,recipientFingerprint:p.recipient.fingerprint,recipientRecoveryFingerprint:p.recipient.recoveryFingerprint,dataset:p.decision.dataset,manifestDigest:p.decision.manifestDigest,receiptDigest:p.decision.receiptDigest,generation:p.decision.generation,keyEpoch:p.decision.keyEpoch,policyEpoch:e.policyEpoch,expiresAt,...(env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED==='true'?{workspaceRecoveryFingerprint:e.workspaceRecoveryFingerprint,workspaceRecoveryEnvelopeSHA256:e.workspaceRecoveryEnvelopeSHA256,workspaceRecoveryKeyId:e.workspaceRecoveryKeyId}:{})}
  assert(validJoinRestoreIntent(intent,env.WORKSPACE_ID??'',env.SYNC_AUTHORITY_GRAPH_ID??'',now()),409,'join_r2_unavailable')
  return {intent,decision:p.decision,recipient:p.recipient}
@@ -849,6 +857,15 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
         }
         if(state==='awaiting-artifact'&&p.recipient&&r2JoinReady(env)&&typeof env.JOIN_R2_RESTORE_OWNER?.status==='function'){
           try{const status=await env.JOIN_R2_RESTORE_OWNER.status(p.decision,p.recipient);if(['not-started','awaiting-envelope','envelope-ready','expired-or-revoked','snapshot-validated','resume-required'].includes(status.state))r2Restore=status.state;const v=status.preview;if(r2Restore==='snapshot-validated'&&v&&[v.connectorCount,v.customDefinitionCount].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100000)&&Number.isSafeInteger(v.verifiedAt)&&v.verifiedAt>0&&v.verifiedAt<=now())r2Preview={connectorCount:v.connectorCount,customDefinitionCount:v.customDefinitionCount,verifiedAt:v.verifiedAt};if(r2Restore==='snapshot-validated'&&!r2Preview)r2Restore=null
+            if(r2Restore==='not-started'&&env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED==='true'){
+              const e=await r2JoinEvidence(p,env);
+              if(!e)r2Restore='restore-evidence-unavailable';
+              else if(!e.workspaceRecoveryFingerprint||!e.workspaceRecoveryEnvelopeSHA256||!e.workspaceRecoveryKeyId)r2Restore='workspace-recovery-pending';
+              else {
+                try{await r2JoinIntent(store,env,p.enrolledNodeId,now()+4*60*60_000,now)}
+                catch{r2Restore='restore-evidence-unavailable'}
+              }
+            }
             const k=status.recoveryIdentity
             if(r2Restore&&['awaiting-envelope','envelope-ready','snapshot-validated'].includes(r2Restore)&&k&&
               typeof k.sourceRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.sourceRecoveryFingerprint)&&
@@ -905,6 +922,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
         ...(env.GATE_LOGICAL_MAPPING_SETUP_ENABLED!==undefined?{logicalMappingSetup:env.GATE_LOGICAL_MAPPING_SETUP_ENABLED==="true"&&env.GATE_OWNER_POLICY_STEPUP_ENABLED==="true"&&!!env.LOGICAL_MAPPING_SETUP&&!!env.LOGICAL_MAPPING_CANDIDATES&&!!env.OWNER_POLICY_STEPUP}:{}),
         ...(env.GATE_LOGICAL_JOIN_TOKEN_ENABLED!==undefined?{logicalJoinToken:env.GATE_LOGICAL_JOIN_TOKEN_ENABLED==='true'&&!!env.GATE_JOIN_BOOTSTRAP_PINS&&!!joinAuthority(env)&&env.GATE_LOGICAL_MAPPING_SETUP_ENABLED==='true'&&(env.GATE_JOIN_PASSKEY_REQUIRED!=='true'||!!env.JOIN_INVITATION_APPROVAL)}:{}),
         ...(env.GATE_JOIN_R2_RESTORE_ENABLED!==undefined?{r2JoinRestore:r2JoinReady(env)}:{}),
+        ...(env.GATE_PHYSICAL_DELTA_OWNER_ENABLED!==undefined?{physicalOwnerSetup:env.GATE_PHYSICAL_DELTA_OWNER_ENABLED==='true'&&env.GATE_OWNER_POLICY_STEPUP_ENABLED==='true'&&typeof env.OWNER_POLICY_STEPUP?.physicalCandidate==='function'&&typeof env.BASELINE_POLICY_DELIVERY?.proposePhysical==='function'}:{}),
         ...(env.GATE_LOGICAL_MATCH_ENABLED!==undefined?{logicalMatchEnabled:env.GATE_LOGICAL_MATCH_ENABLED==='true'&&typeof env.LOGICAL_MAPPING_CANDIDATES?.matchSummary==='function'}:{}),
         ...(env.GATE_JOIN_PASSKEY_REQUIRED!==undefined?{logicalJoinPasskey:env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&!!env.JOIN_INVITATION_APPROVAL}:{}),
         storageMetadata: typeof env.STORAGE_METADATA?.usage === 'function',

@@ -515,7 +515,17 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 	if e != nil {
 		return "Enrollment unavailable", e
 	}
-	permit, e := session.PollJoinR2Restore(ctx)
+	// A source may have multiple historical Join recipients. Bind discovery
+	// to this protected trust profile, never guess from the newest permit.
+	ticket := strings.TrimPrefix(filepath.Base(t.PermitDirectory), "source-join-")
+	if ticket == filepath.Base(t.PermitDirectory) {
+		var b localJoinBootstrap
+		if nodeReadJSON(filepath.Join(s.State, joinBootstrapFile), &b) != nil {
+			return "Restore invitation unavailable", errJoinR2Native
+		}
+		ticket = b.Token.Decision.TicketHash
+	}
+	permit, e := session.PollJoinR2RestoreForTicket(ctx, ticket)
 	if e != nil {
 		return "Waiting for authorized R2 restore", e
 	}
@@ -575,8 +585,7 @@ func (c *pairingController) r2ImportReady() bool {
 		}
 		d = b.Token.Decision
 	}
-	v, e := nodeclient.VerifyJoinRestorePermit(p, pin, d, t.Node, t.RecoveryFingerprint, time.UnixMilli(p.Preview.VerifiedAt))
-	return e == nil && v.PreviewReady()
+	return nodeclient.VerifyHistoricalJoinRestorePreview(p, pin, d, t.Node, t.RecoveryFingerprint, time.Now()) == nil
 }
 func (c *pairingController) retainR2ImportReady(s pairingStatus, t r2JoinTrust, pin *ecdsa.PublicKey, p nodeclient.SignedJoinRestorePermit) error {
 	if p.Preview == nil {
@@ -599,8 +608,7 @@ func (c *pairingController) retainR2ImportReady(s pairingStatus, t r2JoinTrust, 
 		}
 		d = b.Token.Decision
 	}
-	v, e := nodeclient.VerifyJoinRestorePermit(p, pin, d, t.Node, t.RecoveryFingerprint, time.Now())
-	if e != nil || !v.PreviewReady() {
+	if e := nodeclient.VerifyHistoricalJoinRestorePreview(p, pin, d, t.Node, t.RecoveryFingerprint, time.Now()); e != nil {
 		return errJoinR2Native
 	}
 	name := "r2-import-ready.json"

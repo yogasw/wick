@@ -1,5 +1,5 @@
 import type { OwnerRequestOptions, JoinPasskey } from './owner-client.ts';
-type PolicyKind = 'chunk'|'envelope'|'baseline'|'setup'|'logical-mapping'|'kms-register'|'kms-unlock'|'kms-manual';
+type PolicyKind = 'chunk'|'envelope'|'baseline'|'setup'|'logical-mapping'|'kms-register'|'kms-unlock'|'kms-manual'|'physical';
 type AuthenticatorCredential = PublicKeyCredential & {response:AuthenticatorAssertionResponse};
 interface PasskeyOptions extends OwnerRequestOptions {
  getCredential?: (options: CredentialRequestOptions)=>Promise<Credential|null>;
@@ -19,7 +19,7 @@ const decode=(s:unknown)=>{
 const encode=(input: BufferSource)=>btoa(String.fromCharCode(...(input instanceof ArrayBuffer ? new Uint8Array(input) : new Uint8Array(input.buffer,input.byteOffset,input.byteLength)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')
 const exact=(x:unknown,keys:readonly string[])=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k))
 export async function approveOwnerPolicy(kind:PolicyKind,proposal:unknown,{signal,request=fetch,getCredential=nativeCredential,hostname=globalThis.location?.hostname}:PasskeyOptions={}){
-  if(!['chunk','envelope','baseline','setup','logical-mapping','kms-register','kms-unlock','kms-manual'].includes(kind)||!hostname)throw new Error('invalid_policy')
+  if(!['chunk','envelope','baseline','setup','logical-mapping','kms-register','kms-unlock','kms-manual','physical'].includes(kind)||!hostname)throw new Error('invalid_policy')
   // Keep the exact proposal across the asynchronous native prompt.
   const frozen=JSON.parse(JSON.stringify(proposal))
   async function post(path:string,body:unknown){
@@ -39,6 +39,9 @@ export async function approveOwnerPolicy(kind:PolicyKind,proposal:unknown,{signa
   const {clientDataJSON,authenticatorData,signature,userHandle}=credential.response
   const assertion={credentialId:encode(credential.rawId),clientDataJSON:encode(clientDataJSON),authenticatorData:encode(authenticatorData),signature:encode(signature),userHandle:userHandle===null?null:encode(userHandle)}
   const result=await post('/v1/owner/policy/commit',{kind,proposal:frozen,assertion})
+  if(kind==='physical'){
+    if(!exact(result,['status','proposalSHA256'])||result.status!=='approved'||!/^[a-f0-9]{64}$/.test(result.proposalSHA256))throw new Error('invalid_receipt');return result;
+  }
   if(kind==='setup'){
     if(!exact(result,['envelopeApproved','scopeApproved','signed','blocked','approval'])||typeof result.envelopeApproved!=='boolean'||typeof result.scopeApproved!=='boolean'||typeof result.blocked!=='boolean'||!['none','active','expired'].includes(result.approval)||(result.scopeApproved&&!result.envelopeApproved)||(result.signed!==null&&!result.scopeApproved))throw new Error('invalid_receipt');
     return result;

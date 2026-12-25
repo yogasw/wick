@@ -109,6 +109,22 @@ test('device-reported exact verified snapshot inventory is durable and signed, n
  const status=await api.ownerStatus(f.decision,f.recipient);assert.equal(status.state,'snapshot-validated');assert.deepEqual(status.preview,{connectorCount:24,customDefinitionCount:1,verifiedAt:v.verifiedAt});assert.deepEqual(status.recoveryIdentity,{sourceRecoveryFingerprint:f.intent.sourceRecoveryFingerprint,recipientRecoveryFingerprint:f.intent.recipientRecoveryFingerprint,keyEpoch:f.intent.keyEpoch});
  const poll=await api.poll('source',{});assert.deepEqual(poll?.preview,v);assert.equal(poll?.previewSignature?.length,86);
  assert.equal(Object.hasOwn(status,'match'),false);
+ // Both devices may lose the final response or reconnect after expiry.
+ // Re-deliver the same historical signed proof without opening storage.
+ f.expire();
+ assert.equal((await api.ownerStatus(f.decision,f.recipient)).state,'snapshot-validated');
+ // Ciphertext availability is not a requirement for replay of already
+ // signed historical proof; no read of this damaged opaque body is allowed.
+ const opaqueKey='join-restore:opaque-envelope:'+f.intent.ticketHash;
+ const opaque=f.deps.store.get(opaqueKey);
+ f.deps.store.put(opaqueKey,{...opaque,encoded:'unavailable'});
+ assert.deepEqual((await api.poll('source',{},f.intent.ticketHash))?.preview,v);
+ assert.deepEqual((await api.poll('recipient',{}))?.preview,v);
+ assert.equal(await api.poll('outsider',{}),null);
+ await assert.rejects(api.authorize(f.read,{}));
+ f.proof(false);await assert.rejects(api.poll('source',{}));f.proof(true);
+ api.revokeNode(f.intent.workspace,f.intent.recipientNode);
+ assert.equal(await api.poll('source',{}),null);
  f.db.close();
 });
 
@@ -145,16 +161,26 @@ test('workspace release consumes no source machine proof; exact owner permit and
  f.owner(false);await assert.rejects(api.approve(i,f.decision,f.recipient,{}));f.owner(true);
  matching=false;await assert.rejects(api.approve(i,f.decision,f.recipient,{}));matching=true;
  assert.equal((await api.approve(i,f.decision,f.recipient,{})).status,'approved');
- const source=await api.poll('source',{});assert.ok(source);assert.equal(source.envelopeCommitted,false);assert.equal(invocations,0);
- assert.equal(await verifyWorkspaceRestoreSignature(i,source.signature,i.workspace,i.graphId,jwk,f.deps.now()),true);
- assert.equal(await verifyWorkspaceRestoreSignature(i,await signed(joinRestoreSigningInput(f.intent)),i.workspace,i.graphId,jwk,f.deps.now()),false);
+ // Source remains registered but never polls while the recipient restores.
  await assert.rejects(api.authorize(f.publish,{}));
  f.proof(false);await assert.rejects(api.poll('recipient',{}));f.proof(true);
  assert.equal(await api.poll('outsider',{}),null);assert.equal(invocations,0);
  const r=await api.poll('recipient',{});assert.ok(r?.envelopeCommitted);assert.equal(r?.schemaDigest,hash('6'));assert.equal(invocations,1);
+ assert.equal(await verifyWorkspaceRestoreSignature(i,r.signature,i.workspace,i.graphId,jwk,f.deps.now()),true);
+ assert.equal(await verifyWorkspaceRestoreSignature(i,await signed(joinRestoreSigningInput(f.intent)),i.workspace,i.graphId,jwk,f.deps.now()),false);
  assert.deepEqual(await api.poll('recipient',{}),r);assert.equal(invocations,1);
  const {index,chunkDigest,...base}=f.read;assert.deepEqual(await api.readEnvelope({...base,action:'read-envelope',envelopeDigest:r!.envelopeDigest!},{}),resultBytes);
  matching=false;assert.equal(await api.poll('recipient',{}),null);matching=true;
+ const preview={manifestDigest:i.manifestDigest,receiptDigest:i.receiptDigest,schemaDigest:hash('6'),connectorCount:24,customDefinitionCount:1,verifiedAt:f.deps.now()};
+ const previewDigest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(preview)))),x=>x.toString(16).padStart(2,'0')).join('');
+ assert.deepEqual(await api.reportPreview({...base,action:'report-preview',previewDigest},preview,{}),{status:'accepted'});
+ // Source reconnects only after expiry: durable historical marker, not a
+ // renewed workspace key release or access to ciphertext.
+ f.expire();
+ assert.deepEqual((await api.poll('source',{}))?.preview,preview);
+ assert.deepEqual((await api.poll('recipient',{}))?.preview,preview);
+ assert.equal(invocations,1);
+ await assert.rejects(api.readEnvelope({...base,action:'read-envelope',envelopeDigest:r!.envelopeDigest!},{}));
  api.revokeNode(i.workspace,i.recipientNode);assert.equal(await api.poll('recipient',{}),null);
  f.db.close();
 });
@@ -166,4 +192,61 @@ test('workspace rewrap racing revocation cannot commit an artifact',async()=>{
   rewrapWorkspace:async()=>{api.revokeNode(i.workspace,i.recipientNode);return {body:new Uint8Array(1300),schemaDigest:hash('6')};}});
  await api.approve(i,f.decision,f.recipient,{});await assert.rejects(api.poll('recipient',{}));
  assert.equal(f.deps.store.list('join-restore:opaque-envelope:',10).length,0);f.db.close();
+});
+
+test('multiple historical and active joins require exact proof-bound ticket selection',async()=>{
+ const f=fixture();
+ let expected:string|undefined;
+ const api=createJoinR2RestorePolicy({...f.deps,committedEnvelope:undefined,
+  authenticatePoll:async(_w,_n,_c,ticket)=>ticket===expected});
+ const digest=async(b:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
+ const first=f.intent;
+ const second={...first,ticketHash:token('U'),recipientNode:'recipient2',recipientFingerprint:token('S'),recipientRecoveryFingerprint:hash('7')};
+ const third={...first,ticketHash:token('V'),recipientNode:'recipient3',recipientFingerprint:token('W'),recipientRecoveryFingerprint:hash('8')};
+ const approve=(i:JoinRestoreIntent)=>api.approve(i,{...f.decision,ticketHash:i.ticketHash},{...f.recipient,nodeId:i.recipientNode,fingerprint:i.recipientFingerprint,recoveryFingerprint:i.recipientRecoveryFingerprint},{});
+ const complete=async(i:JoinRestoreIntent)=>{
+  await approve(i);
+  const body=crypto.getRandomValues(new Uint8Array(2048));
+  const publish={...f.publish,ticketHash:i.ticketHash,recipientNode:i.recipientNode,envelopeDigest:await digest(body)};
+  await api.publishEnvelope(publish,body,{});
+  const preview={manifestDigest:i.manifestDigest,receiptDigest:i.receiptDigest,schemaDigest:publish.schemaDigest!,connectorCount:24,customDefinitionCount:1,verifiedAt:f.deps.now()};
+  const proof:JoinRestoreProof={actor:i.recipientNode,action:'report-preview',ticketHash:i.ticketHash,manifestDigest:i.manifestDigest,recipientNode:i.recipientNode,previewDigest:await digest(new TextEncoder().encode(JSON.stringify(preview)))};
+  await api.reportPreview(proof,preview,{});
+  return preview;
+ };
+ const one=await complete(first),two=await complete(second);
+ f.expire();
+ const active={...third,expiresAt:f.deps.now()+30_000};await approve(active);
+ // Legacy selector-less clients fail closed when ambiguous, but upgraded
+ // clients sign the precise local trust ticket and can recover either.
+ expected=undefined;await assert.rejects(api.poll('source',{}));
+ expected=first.ticketHash;assert.deepEqual((await api.poll('source',{},first.ticketHash))?.preview,one);
+ await assert.rejects(api.poll('source',{},second.ticketHash)); // altered selector without matching proof
+ expected=second.ticketHash;assert.deepEqual((await api.poll('source',{},second.ticketHash))?.preview,two);
+ expected=active.ticketHash;assert.equal((await api.poll('source',{},active.ticketHash))?.intent.ticketHash,active.ticketHash);
+ assert.equal(await api.poll('recipient',{},active.ticketHash),null);
+ api.revokeNode(first.workspace,first.recipientNode);
+ expected=first.ticketHash;assert.equal(await api.poll('source',{},first.ticketHash),null);
+ f.db.close();
+});
+
+test('private restore poll accepts only canonical proof-bound ticket selector',async()=>{
+ const {privateJoinR2HTTP}=await import('./join-r2-private-http.ts');
+ const credential={nodeId:'source',token:token('B'),sequence:1,proof:'A'.repeat(86)};
+ const common={action:'join_r2_poll',workspace:'lab',actor_node:'source'};
+ const selected=token('T');
+ let seen:string|undefined,calls=0;
+ const api=privateJoinR2HTTP('https://device.example/v1/database-join/r2','lab',{
+  async poll(actor,c,ticket){assert.equal(actor,'source');assert.deepEqual(c,credential);seen=ticket;calls++;return null},
+  async publish(){throw Error('unexpected')},async read(){throw Error('unexpected')},async reportPreview(){throw Error('unexpected')}
+ },{async readManifest(){throw Error('unexpected')},async readChunk(){throw Error('unexpected')}});
+ const encoded=(x:unknown)=>Buffer.from(JSON.stringify(x)).toString('base64url');
+ const call=(intent:unknown)=>api(new Request('https://device.example/v1/database-join/r2/poll',{
+  method:'POST',headers:{'Wick-Join-Intent':encoded(intent),'Wick-Join-Credential':encoded(credential)}
+ }));
+ assert.equal((await call({...common,ticketHash:selected})).status,200);assert.equal(seen,selected);
+ assert.equal((await call(common)).status,200);assert.equal(seen,undefined);
+ assert.equal((await call({...common,ticketHash:'bad'})).status,403);
+ assert.equal((await call({...common,ticketHash:selected,extra:true})).status,403);
+ assert.equal(calls,2);
 });

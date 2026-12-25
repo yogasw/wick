@@ -23,6 +23,7 @@ type PhysicalWirePolicy struct {
 }
 
 const maxPhysicalWireCipher = 8 << 20
+const PhysicalGenerationLimit = 4096
 
 // physicalManifest matches the exact field ordering of the private TS
 // authority. It exposes no plaintext DB hash or page content.
@@ -43,7 +44,7 @@ type physicalManifest struct {
 }
 
 func wireManifest(scope DeltaScope, identity CipherIdentity, p PhysicalWirePolicy) (physicalManifest, error) {
-	if _, err := scopeBytes(scope); err != nil || scope.Generation < 2 || !digestHex.MatchString(p.GraphID) || p.Epoch < 1 || p.Epoch > (1<<53)-1 || identity.Bytes < 1 || identity.Bytes > maxPhysicalWireCipher || identity.SHA == ([32]byte{}) {
+	if _, err := scopeBytes(scope); err != nil || scope.Generation < 2 || scope.Generation > PhysicalGenerationLimit || !digestHex.MatchString(p.GraphID) || p.Epoch < 1 || p.Epoch > (1<<53)-1 || identity.Bytes < 1 || identity.Bytes > maxPhysicalWireCipher || identity.SHA == ([32]byte{}) {
 		return physicalManifest{}, ErrSealedDelta
 	}
 	return physicalManifest{scope.Workspace, scope.Sender, scope.Receiver, scope.Dataset, scope.KeyID, scope.KeyEpoch, p.GraphID, scope.RootReceiptSHA256, p.Epoch, scope.Generation, scope.PreviousReceiptSHA256, identity.Bytes, hex.EncodeToString(identity.SHA[:])}, nil
@@ -104,4 +105,33 @@ func VerifyPhysicalWireReceipt(ctx context.Context, scope DeltaScope, identity C
 		return ErrSealedDelta
 	}
 	return nil
+}
+
+// DecodePhysicalWireManifest checks exact canonical wire bytes and pinned
+// graph/policy. The caller must separately verify the signature and chain.
+func DecodePhysicalWireManifest(raw []byte, p PhysicalWirePolicy) (DeltaScope, CipherIdentity, error) {
+	if len(raw) == 0 || len(raw) > 4096 {
+		return DeltaScope{}, CipherIdentity{}, ErrSealedDelta
+	}
+	var m physicalManifest
+	if json.Unmarshal(raw, &m) != nil || m.GraphID != p.GraphID || m.PolicyEpoch != p.Epoch {
+		return DeltaScope{}, CipherIdentity{}, ErrSealedDelta
+	}
+	s := DeltaScope{Workspace: m.Workspace, Sender: m.Sender, Receiver: m.Receiver, Dataset: m.Dataset, KeyID: m.KeyID, KeyEpoch: m.KeyEpoch, RootReceiptSHA256: m.RootReceiptSHA256, PreviousReceiptSHA256: m.PreviousReceiptSHA256, Generation: m.Generation}
+	var identity CipherIdentity
+	identity.Bytes = m.CipherBytes
+	h, err := hex.DecodeString(m.CipherSHA256)
+	if err != nil || len(h) != 32 {
+		return DeltaScope{}, CipherIdentity{}, ErrSealedDelta
+	}
+	copy(identity.SHA[:], h)
+	canonical, err := wireManifest(s, identity, p)
+	if err != nil {
+		return DeltaScope{}, CipherIdentity{}, err
+	}
+	encoded, err := json.Marshal(canonical)
+	if err != nil || !bytes.Equal(raw, encoded) {
+		return DeltaScope{}, CipherIdentity{}, ErrSealedDelta
+	}
+	return s, identity, nil
 }

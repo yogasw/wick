@@ -1,3 +1,4 @@
+import type {PhysicalDeltaRPC} from "../../sync/physical-delta-http.ts";
 import type {MatchResult} from '../../sync/logical-data-match.ts';
 import type {JoinRestoreIntent,JoinRecoveryIdentity} from '../../sync/join-r2-restore-policy.ts';
 import type {JoinSourceEvidence} from '../../sync/logical-policy.ts';
@@ -166,6 +167,8 @@ export interface WorkerEnv {
   JOIN_R2_RESTORE_OWNER?:{approve(intent:JoinRestoreIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof):Promise<unknown>;status?(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<{state:string;recoveryIdentity?:JoinRecoveryIdentity;preview?:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}}>}
   JOIN_R2_SOURCE_EVIDENCE?:{evidence(workspace:string,source:string,dataset:string,graph:string):Promise<JoinSourceEvidence|null>}
   GATE_MACHINE_RATE_LIMITER?: RateLimiter
+  GATE_PHYSICAL_DELTA_INGRESS_ENABLED?:string
+  PHYSICAL_DELTA_COORDINATOR?:PhysicalDeltaRPC
   GATE_CHUNK_INGRESS_ENABLED?: string
   CHUNK_COORDINATOR?: ChunkCoordinatorRPC
   CHUNK_RECIPIENT_COORDINATOR?: ChunkRecipientRPC
@@ -184,8 +187,9 @@ export interface WorkerEnv {
   SYNC_AUTHORITY_STATUS?:{readiness():Promise<unknown>;backupProgress?():Promise<unknown>}
   GATE_OWNER_POLICY_STEPUP_ENABLED?:string
   GATE_BACKUP_SETUP_PROPOSALS?:string
-  BASELINE_POLICY_DELIVERY?:{read(intent:unknown,credential:unknown):Promise<unknown>}
-  OWNER_POLICY_STEPUP?:{registrationCandidate?(node:unknown,proof:unknown):Promise<unknown>;workspaceRecoveryDepositStatus?(proposal:unknown,proof:unknown):Promise<unknown>;begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>}
+  GATE_PHYSICAL_DELTA_OWNER_ENABLED?:string
+  BASELINE_POLICY_DELIVERY?:{read(intent:unknown,credential:unknown):Promise<unknown>;proposePhysical?(intent:unknown,credential:unknown,proposal:unknown):Promise<unknown>}
+  OWNER_POLICY_STEPUP?:{physicalCandidate?(node:unknown,proof:unknown):Promise<unknown>;registrationCandidate?(node:unknown,proof:unknown):Promise<unknown>;workspaceRecoveryDepositStatus?(proposal:unknown,proof:unknown):Promise<unknown>;begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>}
   STORAGE_METADATA?: {usage(): Promise<unknown>; temporaryUsage?(): Promise<unknown>}
   JOIN_REVOKER?: {revokeNode(workspace:string,node:string):Promise<{workspace:string,node:string,revoked:boolean}>}
   LOGICAL_REVOKER?: {revokeNode(workspace:string,node:string):Promise<{workspace:string,node:string,revoked:boolean}>}

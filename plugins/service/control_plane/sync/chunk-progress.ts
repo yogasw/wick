@@ -1,6 +1,7 @@
 // Private coordinator state machine. The only caller is trusted Worker RPC;
 // authentication, policy administration, storage evidence and signing are
 // separate capabilities. No public routes or fallback to v3 receipts.
+import type {PhysicalDeltaPolicy} from "./physical-delta-policy.ts";
 import type {BackupProgress} from "./backup-progress.ts";
 import {CHUNK_BYTES,CHUNK_AGGREGATE_LIMIT,CHUNK_MANIFEST_LIMIT} from "./bounded-chunk.ts";
 import {STREAM_FORMAT} from "./stream-multipart.ts";
@@ -22,7 +23,7 @@ type Phase="stage"|"promote"|"verify";
 type LeasePhase=Phase|"read";
 type Lease={digest:string,index:number,phase:LeasePhase,expires:number,join?:JoinRestoreAccess};
 type EnvelopeQuery=Omit<EnvelopeScope,"recoveryFingerprint"|"envelopeSHA256">;
-type Row={manifest:Manifest,epoch:number,envelope:EnvelopeScope,progress:number[],receipt?:Receipt,startedAt?:number,updatedAt?:number};
+type Row={manifest:Manifest,epoch:number,envelope:EnvelopeScope,progress:number[],receipt?:Receipt,historicalReceipt?:Receipt,startedAt?:number,updatedAt?:number};
 type Rule={policy:Policy,epoch:number,enabled:boolean};
 type Receipt={claims:(string|number)[],signature:string};
 const key=(p:Policy)=>JSON.stringify([p.workspace,p.dataset,p.sender,p.receiver]);
@@ -71,6 +72,7 @@ export interface ProgressDeps {
   // Optional required R2 envelope check in the reviewed graph. Deliberately
   // at baseline reservation and receipt only, never at each chunk phase.
   verifyEnvelopeReplica?:(scope:EnvelopeScope)=>Promise<boolean>;
+  verifyPhysicalReplica?:(scope:EnvelopeScope)=>Promise<boolean>;
   workspaceRecoveryEnabled?:boolean;
   workspaceRecoveryRequired?:boolean;
   verifyWorkspaceReplica?:(scope:EnvelopeScope)=>Promise<boolean>;
@@ -85,7 +87,7 @@ export interface ProgressDeps {
     revalidate:(access:JoinRestoreAccess)=>Promise<boolean>;
   };
 }
-export function createChunkProgress({store,authenticate,live,transfer,resolveEnvelope,verifyEnvelopeReplica,workspaceRecoveryEnabled=false,workspaceRecoveryRequired=false,verifyWorkspaceReplica,read,sign,now=Date.now,productionGraphId:graphId=null,joinRestore}:ProgressDeps) {
+export function createChunkProgress({store,authenticate,live,transfer,resolveEnvelope,verifyEnvelopeReplica,verifyPhysicalReplica,workspaceRecoveryEnabled=false,workspaceRecoveryRequired=false,verifyWorkspaceReplica,read,sign,now=Date.now,productionGraphId:graphId=null,joinRestore}:ProgressDeps) {
   function requireRule(tx:Store,m:Policy & {policyEpoch?:number},epoch?:number) {
     const p=policyOf(m),r=tx.get<Rule>(ruleKey(p));
     if(!r?.enabled||JSON.stringify(r.policy)!==JSON.stringify(p)||(epoch!==undefined&&r.epoch!==epoch)||(m.policyEpoch!==undefined&&r.epoch!==m.policyEpoch))throw deny();
@@ -328,7 +330,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       if(!sameEnvelope(current.envelope,r.envelope))throw deny();
       if(current.receipt){if(Number(current.receipt.claims[15])<=Math.floor(now()/1000))throw deny();return current.receipt;}
       if(current.progress.some(x=>x!==3)||(tx.get<number>(headKey(m))??0)!==m.generation-1)throw deny();
-      const receipt={claims,signature};current.receipt=receipt;current.updatedAt=now();tx.put(manifestKey(digest),current);tx.put(headKey(m),m.generation);
+      const receipt={claims,signature};current.receipt=receipt;current.historicalReceipt=receipt;current.updatedAt=now();tx.put(manifestKey(digest),current);tx.put(headKey(m),m.generation);
       // Mark only an authenticated new commit made in this approved graph.
       // Do not retrofit historical, synthetic, or foreign-graph receipts.
       if(graphId&&/^[0-9a-f]{64}$/u.test(graphId))tx.put(verifiedHeadKey(m),{digest,graphId});
@@ -369,7 +371,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       const receipt=requireCommitted(tx,current,digest,false);
       if(Number(receipt.claims[15])>Math.floor(now()/1000))return receipt;
       if(JSON.stringify(receipt)!==JSON.stringify(prior)||Number(receipt.claims[14])>=issued)throw deny();
-      const renewed={claims,signature};current.receipt=renewed;tx.put(manifestKey(digest),current);
+      const renewed={claims,signature};current.historicalReceipt??=prior;current.receipt=renewed;tx.put(manifestKey(digest),current);
       return renewed;
     });
   }
@@ -529,6 +531,34 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     const current=store.get<VerifiedHead>(k),latest=row(head.digest);if(current?.digest!==head.digest||current.graphId!==graphId||!sameEnvelope(prior.envelope,latest.envelope)||JSON.stringify(requireCommitted(store,latest,head.digest,false))!==JSON.stringify(receipt))throw deny();
     return {workspace,sourceNode,dataset,graphId,manifestDigest:head.digest,receiptDigest,generation:m.generation,keyEpoch:m.keyEpoch,recoveryFingerprint:envelope.recoveryFingerprint,policyEpoch:latest.epoch,...(workspaceRecovery?{workspaceRecoveryFingerprint:workspaceRecovery.recoveryFingerprint,workspaceRecoveryEnvelopeSHA256:workspaceRecovery.envelopeSHA256,workspaceRecoveryKeyId:workspaceRecovery.keyId}:{})};
   }
+  // Exact independently provisioned root: historical receipt remains valid
+  // for chain bootstrap even if transport expiry elapsed. The original
+  // generation-one head, owner rule, envelope and enrolled source remain
+  // current. A replacement full backup must never silently re-root deltas.
+  async function physicalBaselineEvidence(p:PhysicalDeltaPolicy) {
+    const c=p.chain;
+    if(!graphId||c.graphId!==graphId||c.sender!==c.receiver||c.dataset!=="sqlite-db")throw deny();
+    const first=row(p.baselineManifestSHA256),m=first.manifest;
+    if(m.workspace!==c.workspace||m.sender!==c.sender||m.receiver!==c.sender||m.dataset!=="all"||
+      m.generation!==1||m.keyId!==p.baselineKeyId||m.keyEpoch!==p.baselineKeyEpoch||
+      m.policyEpoch!==p.baselinePolicyEpoch||m.graphId!==c.graphId||await sha(JSON.stringify(m))!==p.baselineManifestSHA256)throw deny();
+    const verified=store.get<VerifiedHead>(verifiedHeadKey(m));
+    if(verified?.digest!==p.baselineManifestSHA256||verified.graphId!==graphId)throw deny();
+    const approved=requireCommitted(store,first,p.baselineManifestSHA256,false);
+    const receipt=first.historicalReceipt??approved;
+    if(await sha(JSON.stringify(receipt))!==c.rootReceiptSHA256||
+      JSON.stringify(receipt.claims.slice(0,14))!==JSON.stringify(approved.claims.slice(0,14)))throw deny();
+    const source=await pinnedEnvelope(first);
+    if(source.recoveryFingerprint!==p.recoveryFingerprint||source.envelopeSHA256!==p.baselineEnvelopeSHA256||
+      !verifyPhysicalReplica||await verifyPhysicalReplica(source)!==true)throw deny();
+    await checkLive(m);
+    const current=row(p.baselineManifestSHA256),head=store.get<VerifiedHead>(verifiedHeadKey(m));
+    const currentReceipt=requireCommitted(store,current,p.baselineManifestSHA256,false);
+    if(head?.digest!==p.baselineManifestSHA256||head.graphId!==graphId||
+       JSON.stringify(current.historicalReceipt??currentReceipt)!==JSON.stringify(receipt)||
+       !sameEnvelope(current.envelope,source))throw deny();
+    return receipt;
+  }
   // Owner-only, read-only inspection through the named authority status
   // binding. Progress is durable protocol evidence, not bucket inventory.
   // Existing rows without timestamps remain readable after a rolling update.
@@ -559,6 +589,6 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       return results;
     });
   }
-  return {setRule,initialApproved,begin,status,operation,ensure,ensureRange,authorizeLease,commit,receipt,renewReceipt,readChunk,readJoinManifest,readJoinChunk,joinCommittedChunk,verifyPolicy,eligible,hasVerifiedBaseline,joinSourceEvidence,backupProgress};
+  return {setRule,initialApproved,begin,status,operation,ensure,ensureRange,authorizeLease,commit,receipt,renewReceipt,readChunk,readJoinManifest,readJoinChunk,joinCommittedChunk,verifyPolicy,eligible,hasVerifiedBaseline,joinSourceEvidence,physicalBaselineEvidence,backupProgress};
 }
 

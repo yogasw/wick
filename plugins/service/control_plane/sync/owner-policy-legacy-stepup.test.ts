@@ -337,3 +337,35 @@ test("initial workspace envelope uses only the exact fresh passkey witness on a 
   const expired=f.proof({exp:Math.floor(f.options.now()/1000)-1});
   assert.equal(await f.adapter.begin("envelope",deposit,expired),null);
 });
+
+test('physical owner proposal is device-bound, once-approved and resumed from durable result',async()=>{
+ const {canonicalPhysicalOwnerProposal,physicalProposalDigest}=await import('./physical-owner-contract.ts');
+ const f=fixture(),{setup,node,sec}=setupFixture(f),proof=f.proof(),{trust,policy:source}=setup;
+ const signature=Buffer.from([0x30,6,2,1,1,2,1,1]).toString('base64');
+ const remote={chain:{workspace,sender:node,receiver:node,dataset:'sqlite-db',keyId:'delta',keyEpoch:1,graphId:source.graph_id,rootReceiptSHA256:'c'.repeat(64),policyEpoch:1},baselineManifestSHA256:'d'.repeat(64),baselineKeyId:'key',baselineKeyEpoch:1,baselinePolicyEpoch:1,recoveryFingerprint:source.recovery_fingerprint,baselineEnvelopeSHA256:source.envelope_sha256,deltaEnvelopeSHA256:'e'.repeat(64),maxCipherBytes:1<<20,issuedAt:sec,expiresAt:sec+3600};
+ const p=canonicalPhysicalOwnerProposal({trust,trust_signature:signature,source_signature:signature,policy:{format:'wick-control-plane-physical-provisioning-v1',remote,source,receipt_public_path:trust.receipt_public_path,local_wrapped_sha256:'f'.repeat(64),journal_dir:'/state/physical-chain',max_changed_bytes:4096,request_interval_millis:4000}},workspace,sec);
+ const pd=await physicalProposalDigest(p);
+ const result={workspace,actor_node:node,proposalSHA256:pd,provisioning:'fixture signed package'};
+ f.env.PHYSICAL_DELTA_OWNER_ENABLED='true';
+ f.env.BASELINE_POLICY_SIGNER={async signPhysical(_p:any,pr:any,nonce:string){
+  assert.equal(f.adapter.consumePhysicalApproval(nonce,pd,await digest(pr.jwt)),true);
+  assert.equal(f.adapter.consumePhysicalApproval(nonce,pd,await digest(pr.jwt)),false);
+  assert.equal(f.adapter.retainPhysicalResult(nonce,result),true);
+  return null;
+ },async resumePhysical(){assert.deepEqual(f.adapter.readPhysicalPrepared(pd),result);assert.equal(f.adapter.completePhysical(pd,result),true);return result;}};
+ assert.equal(await f.adapter.begin('physical',p,proof),null);
+ assert.equal(await f.adapter.proposePhysical(workspace,'other',pd,p),null);
+ assert.deepEqual(await f.adapter.proposePhysical(workspace,node,pd,p),{status:'awaiting-owner',proposalSHA256:pd});
+ const options=await f.adapter.begin('physical',p,proof);assert.ok(options);
+ assert.equal(await f.adapter.finish('physical',p,proof,f.assertion(options!.challenge,8)),null);
+ assert.equal(f.counter(),8);assert.equal(f.adapter.readSignedPhysical(workspace,node,pd),null);
+ assert.equal((await f.adapter.physicalCandidate(node,proof))?.status,'prepared');
+ assert.equal(await f.adapter.begin('physical',p,proof),null);
+ assert.deepEqual(await f.adapter.resume('physical',p,proof),result);
+ assert.deepEqual(f.adapter.readSignedPhysical(workspace,node,pd),result);
+ assert.equal(f.adapter.readSignedPhysical(workspace,'other',pd),null);
+ assert.equal((await f.adapter.physicalCandidate(node,proof))?.status,'approved');
+ f.advance(16*60_000);
+ assert.equal((await f.adapter.physicalCandidate(node,f.proof()))?.status,'approved');
+ assert.equal(f.counter(),8);
+});

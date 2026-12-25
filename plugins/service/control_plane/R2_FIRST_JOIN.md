@@ -115,7 +115,28 @@ Review mapping until an exact scope is awaiting owner approval; review opens a
 dedicated screen, not the new device form. An R2 Join shows download/verified
 bytes, throughput, ETA, restore/validation, catch-up, and data match.
 Automatically refresh after each step; one passkey approval per exact decision,
-no logout, no new pairing token. Use explicit unavailable status until the
+no logout, no new pairing token.
+In workspace-recovery release mode, the recipient must see whether the exact
+historical backup's workspace deposit is verified before the restore
+authorization is offered. A pending deposit directs the owner to the existing
+source recovery deposit review; it does not silently downgrade to source
+custody. If committed evidence is missing or differs from the pinned Join, the
+UI reports that condition instead of opening a doomed passkey ceremony.
+After snapshot validation, the fresh proof-bound poll can re-deliver the
+same signed historical preview acknowledgement to either paired,
+non-revoked device even after the original restore permit expires. This
+allows a disconnected or restarted source to recover its durable
+import-ready marker without source re-upload, new pairing or duplicate
+approval. The upgraded device signs its exact protected local invitation
+ticket when polling, so multiple past recipients cannot make discovery
+ambiguous. Legacy selector-less polling refuses ambiguous results. A
+completed acknowledgement reuses signed artifact metadata, rather than
+rechecking historical ciphertext availability. The historical
+acknowledgement confers no storage access;
+manifest, envelope and chunk reads continue to require a current valid
+permit. Approved logical mapping, current cohort authorization and signed
+component evidence are independently required for actual import and Match.
+ Use explicit unavailable status until the
 cross-device read and import contracts are implemented and tested.
 
 ## Rollout acceptance

@@ -90,6 +90,8 @@ export function joinNextAction(join: {
   if (join.state!=='awaiting-artifact') return 'wait';
   if (r2Enabled) {
     if (join.r2Restore==='not-started' || join.r2Restore==='resume-required') return 'restore';
+    if (join.r2Restore==='workspace-recovery-pending') return 'workspace-deposit';
+    if (join.r2Restore==='restore-evidence-unavailable') return 'wait-r2';
     if (join.r2Restore==='awaiting-envelope' || join.r2Restore==='envelope-ready') return 'wait-r2';
     // No verified R2 plan is not a reason to block an independently
     // authorized existing-device logical merge.

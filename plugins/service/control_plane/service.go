@@ -39,9 +39,10 @@ func Module() service.Module {
 			{Key: cfgLogicalMatch, Type: "checkbox", Value: "false", Description: "Automatically attest current mapped component heads for Gate verification after reviewed sync. Disabled by default."},
 			{Key: cfgLogicalRuntime, Type: "checkbox", Value: "false", Description: "Enable change-only metadata sync only after reviewed owner setup and verified cohort. Disabled by default."},
 			{Key: cfgMappingSetup, Description: "Protected connected join setup profile path. Empty disables automatic setup. Only signed owner-approved public commitments are sent."},
+			{Key: cfgPhysicalRuntime, Type: "checkbox", Value: "false", Description: "Request owner approval for this device’s incremental SQLite backup, verify recovery in private R2, then sync changed pages. Off by default; never authorizes another device or a full replacement backup."},
 			{Key: cfgPairHeartbeat, Type: "checkbox", Value: "false", Description: "Send a proof-bound heartbeat every minute after enrollment. Disable any other heartbeat supervisor first."},
 		},
-		AutoOff: service.AutoOff{Reason: "Keeps explicitly enabled device heartbeat and approved join setup running."},
+		AutoOff: service.AutoOff{Reason: "Keeps explicitly enabled device heartbeat, approved join setup and reviewed physical SQLite sync running."},
 		Register: func(mux *http.ServeMux, env *service.Env) {
 			mux.Handle(syncplan.OwnerPreviewPath, previewHandler(env.Cfg))
 			registerPairing(mux, env.Cfg)

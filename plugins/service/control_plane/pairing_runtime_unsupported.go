@@ -61,3 +61,6 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 }
 
 func (c *pairingController) r2ImportReady() bool { return false }
+
+func (c *pairingController) supervisePhysical()             {}
+func (c *pairingController) physicalManagesHeartbeat() bool { return false }

@@ -1,3 +1,4 @@
+import {canonicalPhysicalOwnerProposal,physicalProposalDigest} from "../../sync/physical-owner-contract.ts";
 // Optional integration seam for the existing Gate owner wrapper. It is NOT
 // mounted by default and cannot be reached through machine ingress.
 import {verifyOwner,sameOriginMutation} from "./auth.ts";
@@ -15,9 +16,9 @@ interface Env extends WorkerEnv{
   GATE_BACKUP_SETUP_PROPOSALS?:string;
   GATE_WORKSPACE_RECOVERY_DEPOSIT_ENABLED?:string;
   GATE_WORKSPACE_RECOVERY_DEPOSIT_PROPOSALS?:string;
-  OWNER_POLICY_STEPUP?:{registrationCandidate?(node:unknown,proof:unknown):Promise<unknown>;workspaceRecoveryDepositStatus?(proposal:unknown,proof:unknown):Promise<unknown>;begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>};
+  OWNER_POLICY_STEPUP?:{physicalCandidate?(node:unknown,proof:unknown):Promise<unknown>;registrationCandidate?(node:unknown,proof:unknown):Promise<unknown>;workspaceRecoveryDepositStatus?(proposal:unknown,proof:unknown):Promise<unknown>;begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>};
 }
-const paths=new Set(["/v1/owner/policy/challenge","/v1/owner/policy/commit","/v1/owner/policy/setup","/v1/owner/policy/resume","/v1/owner/policy/mappings","/v1/owner/policy/kms-registration","/v1/owner/policy/workspace-recovery"]);
+const paths=new Set(["/v1/owner/policy/challenge","/v1/owner/policy/commit","/v1/owner/policy/setup","/v1/owner/policy/resume","/v1/owner/policy/mappings","/v1/owner/policy/kms-registration","/v1/owner/policy/workspace-recovery","/v1/owner/policy/physical"]);
 const headers={"content-type":"application/json","cache-control":"private, no-store","x-content-type-options":"nosniff"};
 const reply=(status:number,result:unknown)=>Response.json(result,{status,headers});
 const exact=(v:unknown,keys:string[])=>v!==null&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
@@ -97,6 +98,18 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
      return reply(200,{proposal,status});
    }catch{return reply(503,{error:"workspace_recovery_unavailable"});}
  }
+ if(url.pathname==="/v1/owner/policy/physical"){
+   if(request.method!=="GET"||env.GATE_PHYSICAL_DELTA_OWNER_ENABLED!=="true"||!env.OWNER_POLICY_STEPUP.physicalCandidate||!env.WORKSPACE_ID)return reply(404,{error:"not_found"});
+   if(!await verifyOwner(request,env,verifyOptions))return reply(403,{error:"owner_reauth"});
+   const node=url.searchParams.get("node");if(!node||! /^[A-Za-z0-9_-]{1,64}$/.test(node)||url.search!==("?node="+node))return reply(400,{error:"invalid_request"});
+   try{
+    const proof={jwt:request.headers.get("cf-access-jwt-assertion"),origin:env.DASHBOARD_ORIGIN},raw=await env.OWNER_POLICY_STEPUP.physicalCandidate(node,proof) as {proposal:unknown;status:string};
+    if(!raw||!["not-configured","awaiting-owner","pending","prepared","approved","scope-conflict"].includes(raw.status))throw Error("physical_unavailable");
+    const proposal=raw.proposal===null?null:canonicalPhysicalOwnerProposal(raw.proposal,env.WORKSPACE_ID);
+    if(proposal&&proposal.policy.source.node_id!==node)throw Error("physical_unavailable");
+    return reply(200,{proposal,status:raw.status});
+   }catch{return reply(503,{error:"physical_unavailable"});}
+ }
  if(url.pathname==="/v1/owner/policy/mappings"){
    if(request.method!=="GET"||!await verifyOwner(request,env,verifyOptions))return reply(403,{error:"owner_reauth"});
    try{return reply(200,{candidates:await mappingCandidates(env)});}catch{return reply(503,{error:"mapping_setup_unavailable"});}
@@ -116,10 +129,10 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
     if(request.headers.get("content-type")!=="application/json")return reply(400,{error:"invalid_request"});
     const input=await read(request);
     const commit=url.pathname.endsWith("/commit"),resume=url.pathname.endsWith("/resume");
-    if(!exact(input,commit?["kind","proposal","assertion"]:["kind","proposal"])||!["chunk","envelope","baseline","setup","logical-mapping","kms-unlock","kms-manual","kms-register"].includes(input.kind))return reply(400,{error:"invalid_request"});
+    if(!exact(input,commit?["kind","proposal","assertion"]:["kind","proposal"])||!["chunk","envelope","baseline","setup","logical-mapping","kms-unlock","kms-manual","kms-register","physical"].includes(input.kind))return reply(400,{error:"invalid_request"});
     if((input.kind==="kms-unlock"||input.kind==="kms-manual")&&env.GATE_KMS_UNLOCK_POLICY_ENABLED!=="true")return reply(404,{error:"not_found"});
     if(input.kind==="kms-register"&&(env.GATE_KMS_REGISTRATION_ENABLED!=="true"||env.GATE_KMS_UNLOCK_POLICY_ENABLED!=="true"))return reply(404,{error:"not_found"});
-    if(resume&&input.kind!=="setup")return reply(400,{error:"invalid_request"});
+    if(resume&&input.kind!=="setup"&&input.kind!=="physical")return reply(400,{error:"invalid_request"});
     // Exact KMS, mapping and initial configured custody use fresh passkeys.
     // All other policy writes retain their original fresh Access requirement.
     const proof={jwt:request.headers.get("cf-access-jwt-assertion"),origin:request.headers.get("origin")};
@@ -131,7 +144,13 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
         !configuredWorkspaceRecoveryDeposits(env.GATE_WORKSPACE_RECOVERY_DEPOSIT_PROPOSALS,env.WORKSPACE_ID!).some(p=>JSON.stringify(p)===JSON.stringify(proposal)))return reply(403,{error:"workspace_recovery_not_configured"});
       if(await env.OWNER_POLICY_STEPUP.workspaceRecoveryDepositStatus(proposal,proof)!=="ready")return reply(409,{error:"workspace_recovery_not_ready"});
     }
-    if(!kmsPolicyKind(input.kind)&&!deposit&&!(input.kind==="logical-mapping"&&env.GATE_JOIN_PASSKEY_REQUIRED==="true")&&!await verifyOwner(request,env,{...verifyOptions,maxTokenAgeSeconds:60}))return reply(403,{error:"owner_reauth"});
+    if(input.kind!=="physical"&&!kmsPolicyKind(input.kind)&&!deposit&&!(input.kind==="logical-mapping"&&env.GATE_JOIN_PASSKEY_REQUIRED==="true")&&!await verifyOwner(request,env,{...verifyOptions,maxTokenAgeSeconds:60}))return reply(403,{error:"owner_reauth"});
+    if(input.kind==="physical"){
+      if(env.GATE_PHYSICAL_DELTA_OWNER_ENABLED!=="true"||!env.OWNER_POLICY_STEPUP.physicalCandidate||!env.WORKSPACE_ID)return reply(404,{error:"not_found"});
+      const p=canonicalPhysicalOwnerProposal(input.proposal,env.WORKSPACE_ID);
+      const candidate=await env.OWNER_POLICY_STEPUP.physicalCandidate(p.policy.source.node_id,proof) as {proposal:unknown;status:string};
+      if(!candidate||JSON.stringify(candidate.proposal)!==JSON.stringify(p)||!["awaiting-owner","pending","prepared","approved"].includes(candidate.status))return reply(403,{error:"physical_not_pending"});
+    }
     if(input.kind==="logical-mapping"){
       const p=canonicalMappingProposal(input.proposal,env.WORKSPACE_ID!);
       if(!(await mappingCandidates(env)).some(x=>JSON.stringify(x.proposal)===JSON.stringify(p)))return reply(403,{error:"mapping_not_pending"});
@@ -144,6 +163,13 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
     if(!result)return reply(403,{error:"stepup_denied"});
     // Allowlist all returned fields instead of forwarding private provider
     // diagnostics, Access proof, keys or policy records.
+    if(input.kind==="physical"&&(commit||resume)){
+      const p=canonicalPhysicalOwnerProposal(input.proposal,env.WORKSPACE_ID!),r=result as Record<string,unknown>;
+      if(!r||Object.keys(r).length!==4||r.proposalSHA256!==await physicalProposalDigest(p)||r.actor_node!==p.policy.source.node_id||r.workspace!==env.WORKSPACE_ID||typeof r.provisioning!=="string"||r.provisioning.length>65536)throw Error("physical_unavailable");
+      // Owner dashboard receives status only. Native signed package is
+      // delivered through the exact proof-bound machine identity route.
+      return reply(200,{status:"approved",proposalSHA256:r.proposalSHA256});
+    }
     if(resume){if(input.kind!=="setup")return reply(400,{error:"invalid_request"});return reply(200,setupStatus(result,input.proposal));}
     if(commit){
       if(input.kind==="setup")return reply(200,setupStatus(result,input.proposal));

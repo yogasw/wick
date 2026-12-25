@@ -10,6 +10,7 @@ import type {JoinPasskeyEnv} from "./join-passkey-approval.ts";
 import type {LegacyOwnerStepUpEnv} from "./owner-policy-legacy-stepup.ts";
 import type {ApprovalState} from "../kms/worker.ts";
 interface Env extends LegacyOwnerStepUpEnv {
+ PHYSICAL_DELTA_OWNER_ENABLED?:string;
  JOIN_PASSKEY_REQUIRED?:string; JOIN_GRAPH_ID?:string;
  LEGACY_GATE_PASSKEY_POLICY?:NonNullable<LegacyOwnerStepUpEnv["LEGACY_GATE_PASSKEY_POLICY"]>&NonNullable<JoinPasskeyEnv["LEGACY_GATE_PASSKEY_POLICY"]>;
  OWNER_POLICY_STEPUP_STATE?:DurableObjectNamespace<OwnerPolicyStepUpState>;
@@ -95,6 +96,13 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
     if(this.env.KMS_UNLOCK_POLICY_ENABLED!=="true"||this.ctx.id.name!==this.env.WORKSPACE_ID||owner!==this.env.ACCESS_OWNER_SUB)return false;
     return consumeUnlockPolicyApproval(new SQLiteStore(this.ctx.storage),nonce,pd,owner,Date.now());
   }
+  consumePhysicalApproval(...a:Parameters<ReturnType<typeof createLegacyOwnerPolicyStepUp>["consumePhysicalApproval"]>){return "consumePhysicalApproval" in this.stepup?this.stepup.consumePhysicalApproval(...a):false;}
+  retainPhysicalResult(...a:Parameters<ReturnType<typeof createLegacyOwnerPolicyStepUp>["retainPhysicalResult"]>){return "retainPhysicalResult" in this.stepup?this.stepup.retainPhysicalResult(...a):false;}
+  readPhysicalPrepared(...a:Parameters<ReturnType<typeof createLegacyOwnerPolicyStepUp>["readPhysicalPrepared"]>){return "readPhysicalPrepared" in this.stepup?this.stepup.readPhysicalPrepared(...a):null;}
+  completePhysical(...a:Parameters<ReturnType<typeof createLegacyOwnerPolicyStepUp>["completePhysical"]>){return "completePhysical" in this.stepup?this.stepup.completePhysical(...a):false;}
+  proposePhysical(...a:Parameters<ReturnType<typeof createLegacyOwnerPolicyStepUp>["proposePhysical"]>){return "proposePhysical" in this.stepup?this.stepup.proposePhysical(...a):null;}
+  physicalCandidate(...a:Parameters<ReturnType<typeof createLegacyOwnerPolicyStepUp>["physicalCandidate"]>){return "physicalCandidate" in this.stepup?this.stepup.physicalCandidate(...a):null;}
+  readSignedPhysical(...a:Parameters<ReturnType<typeof createLegacyOwnerPolicyStepUp>["readSignedPhysical"]>){return "readSignedPhysical" in this.stepup?this.stepup.readSignedPhysical(...a):null;}
   consumeBaselineApproval(nonce:unknown,pd:unknown,jd:unknown){return "consumeBaselineApproval" in this.stepup?this.stepup.consumeBaselineApproval(nonce,pd,jd):false;}
 }
 function state(env:Env){
@@ -105,6 +113,7 @@ function state(env:Env){
 export class OwnerPolicyStepUp extends WorkerEntrypoint<Env>{
   begin(...args:Parameters<OwnerPolicyStepUpState["begin"]>){return state(this.env).begin(...args);}
   finish(...args:Parameters<OwnerPolicyStepUpState["finish"]>){return state(this.env).finish(...args);}
+  physicalCandidate(...args:Parameters<OwnerPolicyStepUpState["physicalCandidate"]>){return state(this.env).physicalCandidate(...args);}
   registrationCandidate(...args:Parameters<OwnerPolicyStepUpState["registrationCandidate"]>){return state(this.env).registrationCandidate(...args);}
   workspaceRecoveryDepositStatus(...args:Parameters<OwnerPolicyStepUpState["workspaceRecoveryDepositStatus"]>){return state(this.env).workspaceRecoveryDepositStatus(...args);}
   status(...args:Parameters<OwnerPolicyStepUpState["status"]>){return state(this.env).status(...args);}
@@ -112,15 +121,35 @@ export class OwnerPolicyStepUp extends WorkerEntrypoint<Env>{
 }
 
 // Bind only to the dedicated native policy signer; never Gate or browser.
-export class BaselinePolicyAuthorization extends WorkerEntrypoint<Env>{consume(nonce:unknown,pd:unknown,jd:unknown){return state(this.env).consumeBaselineApproval(nonce,pd,jd);}}
+export class BaselinePolicyAuthorization extends WorkerEntrypoint<Env>{
+ consume(nonce:unknown,pd:unknown,jd:unknown){return state(this.env).consumeBaselineApproval(nonce,pd,jd);}
+ consumePhysical(nonce:unknown,pd:unknown,jd:unknown){return state(this.env).consumePhysicalApproval(nonce,pd,jd);}
+ retainPhysical(nonce:unknown,result:unknown){return state(this.env).retainPhysicalResult(nonce,result);}
+ readPhysicalPrepared(pd:unknown){return state(this.env).readPhysicalPrepared(pd);}
+ completePhysical(pd:unknown,result:unknown){return state(this.env).completePhysical(pd,result);}
+}
 
 
 // Bound only to reviewed native machine ingress. Exact enrolled proof consumes
 // a fresh sequence; only the approved device can retrieve the signed public pair.
 export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
+ private async physical(raw:unknown,credential:unknown,proposal?:unknown){
+  const fail=()=>Error("physical_setup_unavailable");
+  if(this.env.PHYSICAL_DELTA_OWNER_ENABLED!=="true"||!raw||typeof raw!=="object"||Array.isArray(raw)||Object.keys(raw).length!==4||!credential||typeof credential!=="object"||Array.isArray(credential)||Object.keys(credential).length!==4)throw fail();
+  const {action,workspace,actor_node,proposalSHA256}=raw as Record<string,unknown>,{nodeId,token,sequence,proof}=credential as Record<string,unknown>;
+  if((proposal===undefined?action!=="read_physical_setup":action!=="propose_physical_setup")||typeof workspace!=="string"||workspace!==this.env.WORKSPACE_ID||typeof actor_node!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(actor_node)||nodeId!==actor_node||typeof proposalSHA256!=="string"||! /^[a-f0-9]{64}$/.test(proposalSHA256)||typeof token!=="string"||!Number.isSafeInteger(sequence)||Number(sequence)<1||typeof proof!=="string"||proof.length!==86||!this.env.SYNC_NODE_IDENTITY)throw fail();
+  const identity=await this.env.SYNC_NODE_IDENTITY.authenticateIntent(workspace,actor_node,token,sequence,proof,JSON.stringify({action,workspace,actor_node,proposalSHA256}));
+  if(identity?.workspace!==workspace||identity.nodeId!==actor_node||await this.env.SYNC_NODE_IDENTITY.isProofRegisteredAndNotRevoked(workspace,actor_node)!==true)throw fail();
+  const result=proposal===undefined?await state(this.env).readSignedPhysical(workspace,actor_node,proposalSHA256):await state(this.env).proposePhysical(workspace,actor_node,proposalSHA256,proposal);
+  if(!result||await this.env.SYNC_NODE_IDENTITY.isProofRegisteredAndNotRevoked(workspace,actor_node)!==true)throw fail();
+  return result;
+ }
+ proposePhysical(raw:unknown,credential:unknown,proposal:unknown){return this.physical(raw,credential,proposal);}
  async read(raw:unknown,credential:unknown){
   const fail=()=>Error("baseline_setup_unavailable");
   if(!raw||typeof raw!=="object"||Array.isArray(raw)||Object.keys(raw).length!==4||!credential||typeof credential!=="object"||Array.isArray(credential)||Object.keys(credential).length!==4)throw fail();
+  const physical=raw as Record<string,unknown>;
+  if(physical.action==="read_physical_setup")return this.physical(raw,credential);
   const {action,workspace,actor_node,envelopeSHA256}=raw as Record<string,unknown>;
   const {nodeId,token,sequence,proof}=credential as Record<string,unknown>;
   if(action!=="read_baseline_setup"||typeof workspace!=="string"||workspace!==this.env.WORKSPACE_ID||typeof actor_node!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(actor_node)||nodeId!==actor_node||typeof envelopeSHA256!=="string"||!/^[a-f0-9]{64}$/.test(envelopeSHA256)||typeof token!=="string"||!Number.isSafeInteger(sequence)||Number(sequence)<1||typeof proof!=="string"||proof.length!==86||!this.env.SYNC_NODE_IDENTITY)throw fail();

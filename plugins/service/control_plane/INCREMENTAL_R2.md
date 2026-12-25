@@ -18,6 +18,12 @@ This is the rollout contract. It does not enable sync or change a deployment.
   publish, checkpoint, queued/applied/failed state and transferred bytes.
   Distinguish "requested" from "uploaded". Never display secret material.
 
+The physical same-device implementation is documented in
+[NATIVE_SYNC_SUPERVISOR.md](NATIVE_SYNC_SUPERVISOR.md). Physical
+page capture coalesces committed changes at a consistent capture point;
+it is not a record of every intermediate SQL transaction. Logical scalar
+projection/multi-writer Join remains a separate contract.
+
 ## Data and recovery contract
 
 1. Capture only explicitly supported and enabled datasets. Data outside that

@@ -118,6 +118,40 @@ func TestR2JoinSignedPermitBindsExactRecipientAndHistoricalManifest(t *testing.T
 	if e != nil || !v.EnvelopeReady() {
 		t.Fatal("signed exact schema artifact not accepted", e)
 	}
+	// The exact signed preview can be retained even if the source was offline
+	// when it completed. Expiration must not create a new live storage permit.
+	p.Preview = &JoinRestorePreview{ManifestDigest: i.ManifestDigest, ReceiptDigest: i.ReceiptDigest, SchemaDigest: p.SchemaDigest, ConnectorCount: 24, CustomDefinitionCount: 1, VerifiedAt: now.UnixMilli()}
+	previewBody, err := json.Marshal([]any{"wick-join-r2-preview-v1", i.Workspace, i.GraphID, i.TicketHash, i.SourceNode, i.RecipientNode, i.ManifestDigest, i.ReceiptDigest, p.Preview.SchemaDigest, p.Preview.ConnectorCount, p.Preview.CustomDefinitionCount, p.Preview.VerifiedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	previewHash := sha256.Sum256(previewBody)
+	pr, ps, err := ecdsa.Sign(rand.Reader, pin, previewHash[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	previewSig := make([]byte, 64)
+	pr.FillBytes(previewSig[:32])
+	ps.FillBytes(previewSig[32:])
+	p.PreviewSignature = base64.RawURLEncoding.EncodeToString(previewSig)
+	later := now.Add(2 * time.Hour)
+	if err = VerifyHistoricalJoinRestorePreview(p, &pin.PublicKey, d, "kilo", i.SourceRecoveryFingerprint, later); err != nil {
+		t.Fatal("historical source ack denied", err)
+	}
+	if err = VerifyHistoricalJoinRestorePreview(p, &pin.PublicKey, d, "light", i.RecipientRecoveryFingerprint, later); err != nil {
+		t.Fatal("historical recipient ack denied", err)
+	}
+	if _, err = VerifyJoinRestorePermit(p, &pin.PublicKey, d, "light", i.RecipientRecoveryFingerprint, later); err == nil {
+		t.Fatal("expired live permit accepted")
+	}
+	if err = VerifyHistoricalJoinRestorePreview(p, &pin.PublicKey, d, "light", i.RecipientRecoveryFingerprint, now.Add(-time.Second)); err == nil {
+		t.Fatal("future preview accepted")
+	}
+	p.Preview.ConnectorCount++
+	if err = VerifyHistoricalJoinRestorePreview(p, &pin.PublicKey, d, "light", i.RecipientRecoveryFingerprint, later); err == nil {
+		t.Fatal("tampered preview accepted")
+	}
+	p.Preview.ConnectorCount--
 	p.SchemaDigest = strings.Repeat("8", 64)
 	if _, e = VerifyJoinRestorePermit(p, &pin.PublicKey, d, "light", i.RecipientRecoveryFingerprint, now); e == nil {
 		t.Fatal("tampered schema commitment accepted")
@@ -192,6 +226,10 @@ func TestJoinR2PrivateTransportUsesExactEnrolledProofAndOriginalCiphertext(t *te
 		}
 		switch q.Action {
 		case "join_r2_poll":
+			if q.TicketHash != "" && q.TicketHash != i.TicketHash {
+				w.WriteHeader(403)
+				return
+			}
 			json.NewEncoder(w).Encode(map[string]any{"permit": permit})
 		case "join_r2_publish_envelope":
 			got, _ := io.ReadAll(r.Body)
@@ -240,7 +278,7 @@ func TestJoinR2PrivateTransportUsesExactEnrolledProofAndOriginalCiphertext(t *te
 		return &Session{client: c, nodeID: node, token: tokens[node], fingerprint: fp, seq: new(fakeSequence), gate: make(chan struct{}, 1)}
 	}
 	a, b := session("kilo", sourceFP), session("light", targetFP)
-	pol, e := a.PollJoinR2Restore(t.Context())
+	pol, e := a.PollJoinR2RestoreForTicket(t.Context(), i.TicketHash)
 	if e != nil || pol == nil {
 		t.Fatal(e)
 	}
@@ -251,7 +289,7 @@ func TestJoinR2PrivateTransportUsesExactEnrolledProofAndOriginalCiphertext(t *te
 	if e = a.PublishJoinR2Envelope(t.Context(), v, encrypted, strings.Repeat("9", 64)); e != nil {
 		t.Fatal(e)
 	}
-	pol, e = b.PollJoinR2Restore(t.Context())
+	pol, e = b.PollJoinR2RestoreForTicket(t.Context(), i.TicketHash)
 	if e != nil || pol == nil {
 		t.Fatal(e)
 	}

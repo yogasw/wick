@@ -1,3 +1,6 @@
+import {canonicalPhysicalOwnerProposal,physicalDER,physicalLocalDomain,physicalProposalDigest} from './physical-owner-contract.ts';
+import {physicalPolicyDomain,physicalSignatureText} from './physical-delta-policy.ts';
+import type {PhysicalDeltaPolicy} from './physical-delta-policy.ts';
 import {verifyOwner,sameOriginMutation,fetchAccessKeys,digest,bytes,encode} from '../worker/src/auth.ts';
 import type {WorkerEnv} from '../worker/src/types.ts';
 import type {FetchKeys} from '../worker/src/auth.ts';
@@ -16,7 +19,10 @@ export interface BaselineSignerEnv extends WorkerEnv {
  SYNC_AUTHORITY_STATUS_MODE?:string; SYNC_AUTHORITY_GRAPH_ID?:string;
  BASELINE_POLICY_DEVICE_PIN?:string;
  BASELINE_POLICY_ELIGIBILITY?:{eligible(probe:unknown):Promise<boolean>};
- BASELINE_POLICY_AUTHORIZATION?:{consume(nonce:string,proposalDigest:string,jwtDigest:string):Promise<boolean>};
+ BASELINE_POLICY_AUTHORIZATION?:{consume(nonce:string,proposalDigest:string,jwtDigest:string):Promise<boolean>;consumePhysical?(nonce:string,proposalDigest:string,jwtDigest:string):Promise<boolean>;retainPhysical?(nonce:string,result:unknown):Promise<boolean>;readPhysicalPrepared?(pd:string):Promise<unknown>;completePhysical?(pd:string,result:unknown):Promise<boolean>};
+ PHYSICAL_DELTA_OWNER_ENABLED?:string;
+ CHUNK_PROGRESS?:{getByName(workspace:string):{eligiblePhysicalPolicy(p:PhysicalDeltaPolicy):Promise<boolean>;installPhysicalPolicy(p:PhysicalDeltaPolicy,signature:string):Promise<boolean>}};
+ KEY_ENVELOPE_REGISTRY?:{getByName(workspace:string):{initialApproved(scope:unknown):Promise<boolean>;setPolicy(scope:unknown,enabled:boolean,expectedRevision:number):Promise<unknown>}};
 }
 const enc=new TextEncoder(),deny=()=>Error('baseline_policy_signer_denied');
 const exact=(v:unknown,keys:string[])=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
@@ -54,6 +60,85 @@ export async function signBaselinePolicy(proposal:unknown,proof:unknown,nonce:un
  const der=await crypto.subtle.exportKey('spki',pub);if(!(der instanceof ArrayBuffer))return null;
  const owner_public_der=base64(new Uint8Array(der));
  return {trust,policy,owner_public_der};
+ }catch{return null;}
+}
+
+// Separate exact physical chain provisioning, using the existing owner root.
+// No baseline upload policy is refreshed or signed here.
+export async function signPhysicalPolicy(proposal:unknown,proof:unknown,nonce:unknown,env:BaselineSignerEnv,{now=Date.now,fetchKeys=fetchAccessKeys}:{now?:()=>number,fetchKeys?:FetchKeys}={}){
+ try{
+  if(env.PHYSICAL_DELTA_OWNER_ENABLED!=='true'||env.BASELINE_POLICY_SIGNER_ENABLED!=='true'||env.SYNC_AUTHORITY_STATUS_MODE!=='production'||!env.WORKSPACE_ID||!env.BASELINE_POLICY_SIGNING_PRIVATE_JWK||!env.BASELINE_POLICY_AUTHORIZATION?.consumePhysical||!env.BASELINE_POLICY_AUTHORIZATION.retainPhysical||!env.BASELINE_POLICY_AUTHORIZATION.completePhysical||!env.CHUNK_PROGRESS||!env.KEY_ENVELOPE_REGISTRY||!canonical32(nonce)||!exact(proof,['jwt','origin']))return null;
+  const {jwt,origin}=proof as {jwt:string,origin:string};if(typeof jwt!=='string'||jwt.length>16384||!origin||origin!==env.DASHBOARD_ORIGIN)return null;
+  const req=new Request(origin,{headers:{'cf-access-jwt-assertion':jwt,origin}});
+  const access=async()=>sameOriginMutation(req,env)&&await verifyOwner(req,env,{now,fetchKeys})===env.ACCESS_OWNER_SUB;
+  if(!await access())return null;
+  const p=canonicalPhysicalOwnerProposal(proposal,env.WORKSPACE_ID,Math.floor(now()/1000)),r=p.policy.remote;
+  if(r.chain.graphId!==env.SYNC_AUTHORITY_GRAPH_ID)return null;
+  const jwk=JSON.parse(env.BASELINE_POLICY_SIGNING_PRIVATE_JWK);
+  if(!exact(jwk,['kty','crv','x','y','d'])||jwk.kty!=='EC'||jwk.crv!=='P-256'||![jwk.x,jwk.y,jwk.d].every(canonical32))return null;
+  const publicJwk={crv:'P-256',kty:'EC',x:jwk.x,y:jwk.y},ownerFingerprint=await digest(JSON.stringify(publicJwk));
+  if(ownerFingerprint!==env.BASELINE_POLICY_OWNER_FINGERPRINT||p.trust.owner_fingerprint!==ownerFingerprint||p.trust.receipt_fingerprint===ownerFingerprint||!canonical32(env.BASELINE_POLICY_COMMAND_SIGNER_FINGERPRINT)||env.BASELINE_POLICY_COMMAND_SIGNER_FINGERPRINT===ownerFingerprint)return null;
+  const pub=await crypto.subtle.importKey('jwk',publicJwk,{name:'ECDSA',namedCurve:'P-256'},true,['verify']);
+  if(!await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},pub,physicalDER(p.trust_signature),enc.encode('wick/control-plane/baseline-trust/v1\0'+JSON.stringify(p.trust)))||
+     !await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},pub,physicalDER(p.source_signature),enc.encode('wick/control-plane-local-baseline-policy/v1\0'+JSON.stringify(p.policy.source))))return null;
+  const progress=env.CHUNK_PROGRESS.getByName(env.WORKSPACE_ID),envelopes=env.KEY_ENVELOPE_REGISTRY.getByName(env.WORKSPACE_ID);
+  const eligible=async()=>await progress.eligiblePhysicalPolicy(r)===true;
+  if(!await eligible()||!await access())return null;
+  if(!await env.BASELINE_POLICY_AUTHORIZATION.consumePhysical(nonce,await physicalProposalDigest(p),await digest(jwt)))return null;
+  if(!await access()||!await eligible())return null;
+  canonicalPhysicalOwnerProposal(p,env.WORKSPACE_ID,Math.floor(now()/1000));
+  const c=r.chain;
+  const key=await crypto.subtle.importKey('jwk',jwk,{name:'ECDSA',namedCurve:'P-256'},false,['sign']);
+  const remote_signature=physicalSignatureText(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},key,enc.encode(physicalPolicyDomain+JSON.stringify(r)))));
+  const {format,remote,source,receipt_public_path,local_wrapped_sha256,journal_dir,max_changed_bytes,request_interval_millis}=p.policy;
+  const local={format,remote,remote_signature,source,receipt_public_path,local_wrapped_sha256,journal_dir,max_changed_bytes,request_interval_millis};
+  const der=await crypto.subtle.exportKey('spki',pub);if(!(der instanceof ArrayBuffer))return null;
+  const provisioning=JSON.stringify({owner_public_der:base64(new Uint8Array(der)),policy:local,signature:await signed(key,physicalLocalDomain,local)});
+  const result={proposalSHA256:await physicalProposalDigest(p),workspace:c.workspace,actor_node:c.sender,provisioning};
+  if(!await access()||!await eligible()||await env.BASELINE_POLICY_AUTHORIZATION.retainPhysical(nonce,result)!==true)return null;
+  return completePhysicalPolicy(p,result,env,access,now);
+ }catch{return null;}
+}
+
+type PhysicalOwnerProposal=ReturnType<typeof canonicalPhysicalOwnerProposal>;
+async function completePhysicalPolicy(p:PhysicalOwnerProposal,result:unknown,env:BaselineSignerEnv,access:()=>Promise<boolean>,now:()=>number){
+ const pd=await physicalProposalDigest(p),r=p.policy.remote,c=r.chain;
+ if(!exact(result,['proposalSHA256','workspace','actor_node','provisioning'])||!env.CHUNK_PROGRESS||!env.KEY_ENVELOPE_REGISTRY||!env.BASELINE_POLICY_AUTHORIZATION?.completePhysical)return null;
+ const saved=result as {proposalSHA256:string;workspace:string;actor_node:string;provisioning:string};
+ if(saved.proposalSHA256!==pd||saved.workspace!==c.workspace||saved.actor_node!==c.sender||typeof saved.provisioning!=='string'||saved.provisioning.length>65536)return null;
+ const body=JSON.parse(saved.provisioning);
+ if(!exact(body,['owner_public_der','policy','signature']))return null;
+ const {format,remote,source,receipt_public_path,local_wrapped_sha256,journal_dir,max_changed_bytes,request_interval_millis}=p.policy;
+ const remote_signature=body.policy?.remote_signature,local={format,remote,remote_signature,source,receipt_public_path,local_wrapped_sha256,journal_dir,max_changed_bytes,request_interval_millis};
+ if(typeof remote_signature!=='string'||! /^[A-Za-z0-9_-]{86}$/.test(remote_signature)||JSON.stringify(body.policy)!==JSON.stringify(local))return null;
+ const jwk=JSON.parse(env.BASELINE_POLICY_SIGNING_PRIVATE_JWK!),publicJwk={crv:'P-256',kty:'EC',x:jwk.x,y:jwk.y};
+ if(await digest(JSON.stringify(publicJwk))!==env.BASELINE_POLICY_OWNER_FINGERPRINT)return null;
+ const pub=await crypto.subtle.importKey('jwk',publicJwk,{name:'ECDSA',namedCurve:'P-256'},true,['verify']);
+ const der=await crypto.subtle.exportKey('spki',pub);
+ if(!(der instanceof ArrayBuffer)||body.owner_public_der!==base64(new Uint8Array(der))||
+ !await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},pub,physicalDER(body.signature),enc.encode(physicalLocalDomain+JSON.stringify(local)))||
+ !await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},pub,bytes(remote_signature),enc.encode(physicalPolicyDomain+JSON.stringify(r))))return null;
+ const progress=env.CHUNK_PROGRESS.getByName(c.workspace),envelopes=env.KEY_ENVELOPE_REGISTRY.getByName(c.workspace);
+ const eligible=async()=>await progress.eligiblePhysicalPolicy(r)===true;
+ if(!await access()||!await eligible())return null;
+ canonicalPhysicalOwnerProposal(p,c.workspace,Math.floor(now()/1000));
+ const scope={purpose:'delta',workspace:c.workspace,dataset:c.dataset,sender:c.sender,receiver:c.receiver,keyId:c.keyId,keyEpoch:c.keyEpoch,recoveryFingerprint:r.recoveryFingerprint,envelopeSHA256:r.deltaEnvelopeSHA256};
+ if(await envelopes.initialApproved(scope)!==true)await envelopes.setPolicy(scope,true,0);
+ if(await envelopes.initialApproved(scope)!==true||!await eligible()||!await access()||await progress.installPhysicalPolicy(r,remote_signature)!==true)return null;
+ if(await env.BASELINE_POLICY_AUTHORIZATION.completePhysical(pd,saved)!==true)return null;
+ return saved;
+}
+// Resume cannot sign a new proposal. It can only retry installation of the
+// exact already-signed package retained under the consumed owner witness.
+export async function resumePhysicalPolicy(proposal:unknown,proof:unknown,env:BaselineSignerEnv,{now=Date.now,fetchKeys=fetchAccessKeys}:{now?:()=>number,fetchKeys?:FetchKeys}={}){
+ try{
+  if(env.PHYSICAL_DELTA_OWNER_ENABLED!=='true'||env.BASELINE_POLICY_SIGNER_ENABLED!=='true'||env.SYNC_AUTHORITY_STATUS_MODE!=='production'||!env.WORKSPACE_ID||!env.BASELINE_POLICY_AUTHORIZATION?.readPhysicalPrepared||!exact(proof,['jwt','origin']))return null;
+  const {jwt,origin}=proof as {jwt:string,origin:string};if(typeof jwt!=='string'||jwt.length>16384||!origin||origin!==env.DASHBOARD_ORIGIN)return null;
+  const req=new Request(origin,{headers:{'cf-access-jwt-assertion':jwt,origin}}),access=async()=>sameOriginMutation(req,env)&&await verifyOwner(req,env,{now,fetchKeys})===env.ACCESS_OWNER_SUB;
+  const p=canonicalPhysicalOwnerProposal(proposal,env.WORKSPACE_ID,Math.floor(now()/1000));
+  if(p.policy.remote.chain.graphId!==env.SYNC_AUTHORITY_GRAPH_ID||!await access())return null;
+  const saved=await env.BASELINE_POLICY_AUTHORIZATION.readPhysicalPrepared(await physicalProposalDigest(p));
+  return completePhysicalPolicy(p,saved,env,access,now);
  }catch{return null;}
 }
 

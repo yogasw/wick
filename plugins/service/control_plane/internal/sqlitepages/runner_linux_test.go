@@ -119,13 +119,13 @@ func TestPhysicalRunnerCaptureRetryReplay(t *testing.T) {
 		t.Fatal(e)
 	}
 	captures := 0
-	capture := func(ctx context.Context) (*os.File, func(), error) {
+	capture := func(ctx context.Context) (*os.File, func() error, error) {
 		captures++
 		scratch, e := os.MkdirTemp(root, "capture-")
 		if e != nil {
 			return nil, nil, e
 		}
-		clean := func() { os.RemoveAll(scratch) }
+		clean := func() error { return os.RemoveAll(scratch) }
 		path := filepath.Join(scratch, "target.sqlite")
 		if _, e = CaptureOnline(ctx, src, path, max, authorize); e != nil {
 			return nil, clean, e
@@ -133,7 +133,13 @@ func TestPhysicalRunnerCaptureRetryReplay(t *testing.T) {
 		f, e := os.Open(path)
 		return f, clean, e
 	}
-	runner := &Runner{Journal: journal, Authorize: authorize, Unwrap: func(context.Context) ([]byte, error) { return bytes.Clone(key), nil }, Capture: capture, Transport: pub, Verify: verify, MaxImageBytes: max, MaxChangedBytes: 64 << 10}
+	runner := &Runner{Journal: journal, Authorize: authorize, Unwrap: func(context.Context) ([]byte, error) { return bytes.Clone(key), nil }, Capture: capture, VerifyScratchEmpty: func(context.Context) error {
+		paths, err := filepath.Glob(filepath.Join(root, "capture-*"))
+		if err != nil || len(paths) != 0 {
+			return ErrCapture
+		}
+		return nil
+	}, Transport: pub, Verify: verify, MaxImageBytes: max, MaxChangedBytes: 64 << 10}
 	result, e := runner.Tick(ctx)
 	if result != TickFailed || e == nil || pub.count != 1 || captures != 1 {
 		t.Fatalf("lost ack test: %s %v %d %d", result, e, pub.count, captures)

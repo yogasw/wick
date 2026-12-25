@@ -40,7 +40,7 @@ type Deps={
  // Authenticate a fresh purpose-bound owner passkey over the exact intent.
  verifyOwner:(intent:Readonly<JoinRestoreIntent>,proof:unknown)=>Promise<boolean>;
  signPermit:(body:string)=>Promise<string>;
- authenticatePoll:(workspace:string,actor:string,credential:unknown)=>Promise<boolean>;
+ authenticatePoll:(workspace:string,actor:string,credential:unknown,ticketHash?:string)=>Promise<boolean>;
  // Resolve the exact immutable historical signed source receipt and its
  // currently authorized graph, policy and source recovery custody.
  sourceEvidence:(workspace:string,source:string,dataset:string,graph:string)=>Promise<JoinSourceEvidence|null>;
@@ -137,28 +137,44 @@ export function createJoinR2RestorePolicy(d:Deps){
  // A machine may discover only its own exact active signed permit. This
  // call returns public recipient recovery key material, never an envelope
  // or a storage lease. A settled pairing token may have expired.
- async function poll(actor:string,credential:unknown):Promise<SignedJoinRestorePermit|null>{
-  if(!text(actor,id)||await d.live(d.workspace,actor)!==true||await d.authenticatePoll(d.workspace,actor,credential)!==true)throw deny();
+ async function poll(actor:string,credential:unknown,ticketHash?:string):Promise<SignedJoinRestorePermit|null>{
+  if(!text(actor,id)||(ticketHash!==undefined&&!text(ticketHash,token))||await d.live(d.workspace,actor)!==true||await d.authenticatePoll(d.workspace,actor,credential,ticketHash)!==true)throw deny();
   const rows=d.store.list<Row>(prefix,201);
   if(rows.length>200)throw deny();
-  const ours=rows.map(([,row])=>row).filter(row=>row.intent.sourceNode===actor||row.intent.recipientNode===actor);
+  const ours=rows.map(([,row])=>row).filter(row=>(row.intent.sourceNode===actor||row.intent.recipientNode===actor)&&(ticketHash===undefined||row.intent.ticketHash===ticketHash));
   const active:Row[]=[];
   for(const row of ours){
-   if(!await check(row.intent)||await d.verifiedPossession(row.decision,row.recipient)!==true)continue;
-   if(d.store.atomic(tx=>alive(tx,row.intent)&&same(row,tx.get(key(row.intent.ticketHash)))))active.push(row);
+   if(await d.verifiedPossession(row.decision,row.recipient)!==true)continue;
+   // A completed, signed preview is historical acknowledgement, not a
+   // renewed storage-read permit. A disconnected device can recover this
+   // exact marker after expiry without another owner action or pairing.
+   const completed=!!row.preview&&!!row.previewSignature&&row.preview.verifiedAt>0&&
+    row.preview.verifiedAt<=d.now()&&row.preview.verifiedAt<row.intent.expiresAt;
+   if(completed){
+    if(await d.live(row.intent.workspace,row.intent.sourceNode)!==true||await d.live(row.intent.workspace,row.intent.recipientNode)!==true)continue;
+   }else if(!await check(row.intent))continue;
+   if(d.store.atomic(tx=>(completed?!tx.get(revoked(row.intent.sourceNode))&&!tx.get(revoked(row.intent.recipientNode)):alive(tx,row.intent))&&same(row,tx.get(key(row.intent.ticketHash)))))active.push(row);
   }
   if(active.length>1)throw deny();
   if(!active.length)return null;
   let row=active[0];
-  if(row.intent.workspaceRecoveryFingerprint&&actor===row.intent.recipientNode&&!row.envelopeDigest){
+  if(!row.preview&&row.intent.workspaceRecoveryFingerprint&&actor===row.intent.recipientNode&&!row.envelopeDigest){
    // Recipient has authenticated a fresh proof-v1 poll and possession.
    // The existing owner approval is exact; the source is not contacted.
    row=await commitWorkspaceArtifact(row);
   }
-  const envelopeCommitted=!!row.envelopeDigest&&await committedEnvelope(row.intent,row.envelopeDigest)===true;
+  // Preview acknowledgement describes historical verified state. Its
+  // signed artifact metadata is retained even if the object is no longer
+  // currently readable. Only unfinished permits require a live commit check.
+  const envelopeCommitted=!!row.envelopeDigest&&(row.preview!==undefined||await committedEnvelope(row.intent,row.envelopeDigest)===true);
   const artifact=envelopeCommitted?d.store.get<OpaqueEnvelope>(opaqueKey(row.intent.ticketHash)):undefined;
   if(artifact&&(!same(artifact.intent,row.intent)||artifact.digest!==row.envelopeDigest||artifact.schemaDigest!==row.schemaDigest))throw deny();
   if(envelopeCommitted&&!d.committedEnvelope&&(!artifact||!text(artifact.schemaDigest,hash)||! /^[A-Za-z0-9_-]{86}$/.test(artifact.artifactSignature)))throw deny();
+  // Storage checks can yield; recheck the exact completed row and live
+  // registration before serving even historical acknowledgement metadata.
+  if(row.preview&&(await d.live(row.intent.workspace,row.intent.sourceNode)!==true||
+    await d.live(row.intent.workspace,row.intent.recipientNode)!==true||
+    !d.store.atomic(tx=>!tx.get(revoked(row.intent.sourceNode))&&!tx.get(revoked(row.intent.recipientNode))&&same(row,tx.get(key(row.intent.ticketHash))))))throw deny();
   return {intent:row.intent,signature:row.signature,recipientPublic:row.recipient.recoveryPublic,...(row.envelopeDigest?{envelopeDigest:row.envelopeDigest}:{}),envelopeCommitted,...(artifact?{schemaDigest:artifact.schemaDigest,artifactSignature:artifact.artifactSignature}:{}),...(row.preview&&row.previewSignature?{preview:row.preview,previewSignature:row.previewSignature}:{})};
  }
  async function commitWorkspaceArtifact(row:Row):Promise<Row>{

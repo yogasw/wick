@@ -406,3 +406,42 @@ func (j Journal) OpenPending(want PendingDelta) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// CheckpointStatus verifies existing index and optional pending bytes without
+// changing the committed cursor or pruning the retained ciphertext.
+type CheckpointStatus struct {
+	Scope         DeltaScope
+	ReceiptSHA256 string
+	Pending       *PendingDelta
+}
+
+func (j Journal) Inspect(ctx context.Context, key []byte, max int64, verify ReceiptVerifier) (CheckpointStatus, error) {
+	l, err := j.lock()
+	if err != nil {
+		return CheckpointStatus{}, err
+	}
+	defer l.Close()
+	c, _, err := j.checkpoint(ctx, key, max, verify)
+	if err != nil {
+		return CheckpointStatus{}, err
+	}
+	status := CheckpointStatus{Scope: c.Scope, ReceiptSHA256: c.ReceiptDigest}
+	p, err := j.loadPending()
+	if os.IsNotExist(err) {
+		return status, nil
+	}
+	if err != nil {
+		return CheckpointStatus{}, err
+	}
+	if p.Scope == c.Scope && p.Target == c.Image && p.Identity == c.Identity {
+		return status, nil
+	}
+	if p.Scope != pendingScope(c) {
+		return CheckpointStatus{}, ErrJournal
+	}
+	if _, err = OpenCheckpointIndex(key, p.Scope, p.Index, p.Target, max); err != nil {
+		return CheckpointStatus{}, err
+	}
+	status.Pending = &p.PendingDelta
+	return status, nil
+}

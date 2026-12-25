@@ -85,11 +85,12 @@ func parseGatePairingToken(value string, now time.Time) (gatePairingToken, error
 }
 
 const (
-	cfgPairState      = "pairing_state_dir"
-	cfgPairCredential = "pairing_credential_file"
-	cfgPairVersion    = "pairing_wick_version"
-	cfgPairHeartbeat  = "pairing_heartbeat"
-	pairingPath       = "/x/control_plane/pairing"
+	cfgPairState       = "pairing_state_dir"
+	cfgPairCredential  = "pairing_credential_file"
+	cfgPairVersion     = "pairing_wick_version"
+	cfgPairHeartbeat   = "pairing_heartbeat"
+	cfgPhysicalRuntime = "physical_delta_runtime"
+	pairingPath        = "/x/control_plane/pairing"
 )
 
 type pairingStatus struct {
@@ -104,6 +105,7 @@ type pairingStatus struct {
 	JoinStatus                                                        string
 	JoinR2Status                                                      string
 	LogicalMatchStatus                                                string
+	PhysicalStatus, PhysicalProgress                                  string
 }
 
 // Local observations are advisory; only an independently verified remote
@@ -136,6 +138,8 @@ type pairingController struct {
 	joinR2Status                                 string
 	logicalMatchNext                             time.Time
 	logicalMatchStatus                           string
+	physicalMu                                   sync.Mutex
+	physicalStatus, physicalProgress             string
 }
 
 func newPairingController(cfg func(string) string, roots *x509.CertPool) *pairingController {
@@ -150,6 +154,7 @@ func registerPairing(mux *http.ServeMux, cfg func(string) string) {
 	// There is no host lifecycle callback; the service process owns this
 	// goroutine and exits with it. Disabled unless an admin opts in.
 	go c.supervise()
+	go c.supervisePhysical()
 }
 
 // Whoami is an always-allowed local Host API method. Use the host-reported
@@ -196,7 +201,7 @@ func (c *pairingController) supervise() {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		c.mu.Lock()
 		s := c.inspect(ctx)
-		if c.cfg(cfgPairHeartbeat) == "true" && s.Enrolled && s.HeartbeatReady {
+		if c.cfg(cfgPairHeartbeat) == "true" && !c.physicalManagesHeartbeat() && s.Enrolled && s.HeartbeatReady {
 			if err := c.heartbeat(ctx, s); err != nil {
 				c.lastScope = ""
 				c.lastHeartbeat = ""
@@ -656,7 +661,14 @@ func r2PairingSection(s pairingStatus) wickplugin.AdminPageSection {
 		if b.Estimate != "" {
 			details = append(details, wickplugin.AdminPageDetail{Label: "Time remaining", Value: b.Estimate})
 		}
-		details = append(details, wickplugin.AdminPageDetail{Label: "Incremental sync", Value: "Native change capture not active"})
+		physical := s.PhysicalStatus
+		if physical == "" {
+			physical = "Native change capture not active"
+		}
+		details = append(details, wickplugin.AdminPageDetail{Label: "Incremental sync", Value: physical})
+		if s.PhysicalProgress != "" {
+			details = append(details, wickplugin.AdminPageDetail{Label: "Incremental progress", Value: s.PhysicalProgress})
+		}
 		sec := wickplugin.AdminPageSection{Title: "R2 sync", Status: b.Status, Description: b.Description, Details: details, Note: "An acknowledged backup is separate from incremental sync and restore verification."}
 		if b.TotalChunks > 0 && b.CipherBytes > 0 {
 			verified := int64(0)
@@ -689,7 +701,18 @@ func r2PairingSection(s pairingStatus) wickplugin.AdminPageSection {
 		return sec
 	}
 	if s.Busy {
-		return wickplugin.AdminPageSection{Title: "R2 sync", Status: "Protected operation in progress", Description: "Another operation holds the device lock; backup readiness cannot be checked yet. No setup or reset is needed.", Note: "Refresh after the protected operation completes."}
+		sec := wickplugin.AdminPageSection{Title: "R2 sync", Status: "Protected operation in progress", Description: "Another operation holds the device lock; backup readiness cannot be checked yet. No setup or reset is needed.", Note: "Refresh after the protected operation completes."}
+		if s.PhysicalStatus != "" {
+			sec.Details = append(sec.Details, wickplugin.AdminPageDetail{Label: "Incremental sync", Value: s.PhysicalStatus})
+		}
+		if s.PhysicalProgress != "" {
+			sec.Details = append(sec.Details, wickplugin.AdminPageDetail{Label: "Incremental progress", Value: s.PhysicalProgress})
+		}
+		return sec
+	}
+	physical := s.PhysicalStatus
+	if physical == "" {
+		physical = "Native change capture not active"
 	}
 	description := "Pair this device with Gate and verify its heartbeat first."
 	if s.Enrolled {
@@ -702,7 +725,7 @@ func r2PairingSection(s pairingStatus) wickplugin.AdminPageSection {
 		Title: "R2 sync", Status: "Setup required", Description: description,
 		Details: []wickplugin.AdminPageDetail{
 			{Label: "Encrypted backup", Value: "Owner policy, trusted storage and recovery key required"},
-			{Label: "Incremental sync", Value: "Native change capture not active"},
+			{Label: "Incremental sync", Value: physical},
 		},
 		Note: "Pairing alone does not upload your database or credentials.",
 	}

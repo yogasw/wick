@@ -77,7 +77,7 @@ function nodeRecord(raw: any): OwnerNode {
       typeof k.recipientRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.recipientRecoveryFingerprint)&&
       Number.isSafeInteger(k.keyEpoch)&&k.keyEpoch>0&&k.keyEpoch<=0xffffffff?
       {sourceRecoveryFingerprint:k.sourceRecoveryFingerprint,recipientRecoveryFingerprint:k.recipientRecoveryFingerprint,keyEpoch:k.keyEpoch,...(typeof k.workspaceRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.workspaceRecoveryFingerprint)&&k.workspaceRecoveryFingerprint!==k.sourceRecoveryFingerprint&&k.workspaceRecoveryFingerprint!==k.recipientRecoveryFingerprint?{workspaceRecoveryFingerprint:k.workspaceRecoveryFingerprint}:{})}:null;
-    return [{peerId:j.peerId,role:j.role,state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.role==='recipient'&&j.resumeAvailable,mapping,match:dataMatch?.state??'not-verified',...(dataMatch?{dataMatch}:{}),...(recheck?{matchRecheck:recheck}:{}),...(recoveryIdentity?{recoveryIdentity}:{}),...(j.r2Restore==='snapshot-validated'&&j.r2Preview&&[j.r2Preview.connectorCount,j.r2Preview.customDefinitionCount].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100000)&&Number.isSafeInteger(j.r2Preview.verifiedAt)?{r2Preview:{connectorCount:j.r2Preview.connectorCount,customDefinitionCount:j.r2Preview.customDefinitionCount,verifiedAt:j.r2Preview.verifiedAt}}:{}),...(['not-started','awaiting-envelope','envelope-ready','expired-or-revoked','snapshot-validated','resume-required'].includes(j.r2Restore)?{r2Restore:j.r2Restore}:{})}]
+    return [{peerId:j.peerId,role:j.role,state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.role==='recipient'&&j.resumeAvailable,mapping,match:dataMatch?.state??'not-verified',...(dataMatch?{dataMatch}:{}),...(recheck?{matchRecheck:recheck}:{}),...(recoveryIdentity?{recoveryIdentity}:{}),...(j.r2Restore==='snapshot-validated'&&j.r2Preview&&[j.r2Preview.connectorCount,j.r2Preview.customDefinitionCount].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100000)&&Number.isSafeInteger(j.r2Preview.verifiedAt)?{r2Preview:{connectorCount:j.r2Preview.connectorCount,customDefinitionCount:j.r2Preview.customDefinitionCount,verifiedAt:j.r2Preview.verifiedAt}}:{}),...(['not-started','awaiting-envelope','envelope-ready','expired-or-revoked','snapshot-validated','resume-required','workspace-recovery-pending','restore-evidence-unavailable'].includes(j.r2Restore)?{r2Restore:j.r2Restore}:{})}]
   }):[];
   return { id, label, platform, fingerprint: fp, createdAt, lastSeen, revokedAt, version,
     ...(syncNow ? { syncNow } : {}),...(heartbeatStatus?{heartbeatStatus}:{}),...(logicalJoins.length?{logicalJoins}:{}) };
@@ -221,10 +221,11 @@ function pairingSetupRecord(raw: any): PairingSetup|null {
 // inventory or claimed service health are accepted from this response.
 function infrastructureRecord(raw: any, setup:PairingSetup|null): OwnerInfrastructure|null {
   const required=['workerName','dashboardOrigin','deviceOrigin','workspaceId','registry','commandSigner','kmsRevoker','snapshotRevoker','syncRequests'];
-  const allowed=new Set([...required,'storageMetadata','authorityIntegration','syncReadyDevices','ownerPolicyStepUp','kmsRegistration','workspaceRecoveryDeposit','kmsRemoteRelease','logicalMappingSetup','logicalJoinToken','logicalJoinPasskey','r2JoinRestore','logicalMatchEnabled']);
+  const allowed=new Set([...required,'storageMetadata','authorityIntegration','syncReadyDevices','ownerPolicyStepUp','kmsRegistration','workspaceRecoveryDeposit','kmsRemoteRelease','logicalMappingSetup','logicalJoinToken','logicalJoinPasskey','r2JoinRestore','logicalMatchEnabled','physicalOwnerSetup']);
   if (!raw || required.some(k=>!Object.hasOwn(raw,k)) || Object.keys(raw).some(k=>!allowed.has(k)) ||
       (Object.hasOwn(raw,'storageMetadata') && typeof raw.storageMetadata !== 'boolean') ||
       (Object.hasOwn(raw,'r2JoinRestore') && typeof raw.r2JoinRestore !== 'boolean') ||
+      (Object.hasOwn(raw,'physicalOwnerSetup') && typeof raw.physicalOwnerSetup !== 'boolean') ||
       (Object.hasOwn(raw,'logicalMatchEnabled') && typeof raw.logicalMatchEnabled !== 'boolean') ||
       (Object.hasOwn(raw,'logicalJoinToken') && typeof raw.logicalJoinToken !== 'boolean') ||
       (Object.hasOwn(raw,'logicalJoinPasskey') && typeof raw.logicalJoinPasskey !== 'boolean') ||
@@ -259,6 +260,7 @@ function infrastructureRecord(raw: any, setup:PairingSetup|null): OwnerInfrastru
     ...(typeof raw.logicalMappingSetup === 'boolean' ? {logicalMappingSetup:raw.logicalMappingSetup} : {}),
     ...(typeof raw.logicalJoinToken==='boolean'?{logicalJoinToken:raw.logicalJoinToken}:{}),
     ...(typeof raw.r2JoinRestore==='boolean'?{r2JoinRestore:raw.r2JoinRestore}:{}),
+    ...(typeof raw.physicalOwnerSetup==='boolean'?{physicalOwnerSetup:raw.physicalOwnerSetup}:{}),
     ...(typeof raw.logicalMatchEnabled==='boolean'?{logicalMatchEnabled:raw.logicalMatchEnabled}:{}),
     ...(typeof raw.logicalJoinPasskey==='boolean'?{logicalJoinPasskey:raw.logicalJoinPasskey}:{})};
 }

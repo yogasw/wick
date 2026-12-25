@@ -98,6 +98,7 @@ export interface OwnerInfrastructure {
     logicalJoinPasskey?: boolean;
     r2JoinRestore?: boolean;
     logicalMatchEnabled?: boolean;
+    physicalOwnerSetup?: boolean;
 }
 export interface OwnerOverview {
     nodes: OwnerNode[];

@@ -1,3 +1,4 @@
+import {privatePhysicalDeltaHTTP} from "../../sync/physical-delta-http.ts";
 import {
   gateMachineEnabled, gateMachineOrigin, gateMachineRequest, gateSiteOrigin,
 } from './index.ts'
@@ -13,6 +14,8 @@ import { privateKeyEnvelopeHTTP } from '../../sync/key-envelope-private-http.ts'
 import {canonicalRegistrationIntent,canonicalRegistrationProposal} from "../../kms/approvals.ts"
 import {unbase64,requireEmptyBody,readBoundedBody} from '../../sync/private-device-http.ts'
 
+export const PHYSICAL_DELTA_MACHINE_PATH='/v1/physical-delta'
+const physicalDeltaPath=(p:string)=>p===PHYSICAL_DELTA_MACHINE_PATH||p.startsWith(PHYSICAL_DELTA_MACHINE_PATH+'/')
 export const CHUNK_MACHINE_PATH = '/v1/chunks'
 export const KEY_ENVELOPE_MACHINE_PATH = '/v1/key-envelopes'
 export const LOGICAL_MACHINE_PATH = '/v1/logical-sync'
@@ -161,7 +164,24 @@ async function backupSetupMachineFetch(request:Request,env:WorkerEnv):Promise<Re
  const denied=await backupMachineAdmission(request,env);if(denied)return denied;
  try{
   const intentRaw=unbase64(request.headers.get("Wick-Chunk-Intent")??"",1536),credentialRaw=unbase64(request.headers.get("Wick-Chunk-Credential")??"",4096);
-  const i=JSON.parse(intentRaw),c=JSON.parse(credentialRaw);const canonical={action:i.action,workspace:i.workspace,actor_node:i.actor_node,envelopeSHA256:i.envelopeSHA256};
+  const i=JSON.parse(intentRaw),c=JSON.parse(credentialRaw);
+  if(i.action==="read_physical_setup"||i.action==="propose_physical_setup"){
+   if(env.GATE_PHYSICAL_DELTA_OWNER_ENABLED!=="true")throw Error("physical_setup_unavailable");
+   const canonical={action:i.action,workspace:i.workspace,actor_node:i.actor_node,proposalSHA256:i.proposalSHA256};
+   if(intentRaw!==JSON.stringify(canonical)||canonical.workspace!==env.WORKSPACE_ID||typeof canonical.proposalSHA256!=="string"||! /^[a-f0-9]{64}$/.test(canonical.proposalSHA256))throw Error("physical_setup_unavailable");
+   if(i.action==="propose_physical_setup"){
+    if(typeof env.BASELINE_POLICY_DELIVERY.proposePhysical!=="function"||request.headers.get("content-type")!=="application/json")throw Error("physical_setup_unavailable");
+    const bytes=await readBoundedBody(request,65536),proposal=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
+    const result=await env.BASELINE_POLICY_DELIVERY.proposePhysical(canonical,c,proposal) as Record<string,unknown>;
+    if(!result||Object.keys(result).length!==2||result.proposalSHA256!==canonical.proposalSHA256||!["awaiting-owner","prepared","approved"].includes(String(result.status)))throw Error("physical_setup_unavailable");
+    return Response.json(result,{headers:{"cache-control":"no-store"}});
+   }
+   await requireEmptyBody(request);
+   const result=await env.BASELINE_POLICY_DELIVERY.read(canonical,c) as Record<string,unknown>;
+   if(!result||Object.keys(result).length!==4||result.proposalSHA256!==canonical.proposalSHA256||result.workspace!==canonical.workspace||result.actor_node!==canonical.actor_node||typeof result.provisioning!=="string"||result.provisioning.length>65536)throw Error("physical_setup_unavailable");
+   return Response.json(result,{headers:{"cache-control":"no-store"}});
+  }
+  const canonical={action:i.action,workspace:i.workspace,actor_node:i.actor_node,envelopeSHA256:i.envelopeSHA256};
   if(intentRaw!==JSON.stringify(canonical)||canonical.action!=="read_baseline_setup")throw Error("invalid_setup");
   await requireEmptyBody(request);
   const result=await env.BASELINE_POLICY_DELIVERY.read(canonical,c) as Record<string,unknown>;
@@ -261,7 +281,20 @@ function releasedKMSRequest(intent: Record<string, unknown>, result: Record<stri
   }, { headers: { "cache-control": "no-store" } });
 }
 
+export async function physicalDeltaMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
+  const origin=gateMachineOrigin(env),action=new URL(request.url).pathname.slice(PHYSICAL_DELTA_MACHINE_PATH.length+1);
+  if(!origin||request.url!==origin+PHYSICAL_DELTA_MACHINE_PATH+'/'+action||
+    !['initialize','status','receipt','publish','next','read'].includes(action)||request.method!==(action==='publish'?'PUT':'POST')||
+    env.GATE_PHYSICAL_DELTA_INGRESS_ENABLED!=='true')return error('not_found',404);
+  if(!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=='true'||!env.WORKSPACE_ID||!env.PHYSICAL_DELTA_COORDINATOR||
+    !['initialize','status','receipt','publish','next','read'].every(name=>typeof (env.PHYSICAL_DELTA_COORDINATOR as any)[name]==='function'))return error('machine_unavailable',503);
+  const admission=await backupMachineAdmission(request,env);
+  if(admission)return admission;
+  try{return await privatePhysicalDeltaHTTP(origin+PHYSICAL_DELTA_MACHINE_PATH,env.PHYSICAL_DELTA_COORDINATOR,env.WORKSPACE_ID)(request);}
+  catch{return error('machine_unavailable',503);}
+}
 export async function machineFetch(request: Request, env: WorkerEnv): Promise<Response> {
+  if(physicalDeltaPath(new URL(request.url).pathname))return physicalDeltaMachineFetch(request,env);
   if(kmsPath(new URL(request.url).pathname))return kmsMachineFetch(request,env);
   if(new URL(request.url).pathname==="/v1/backup-setup/read")return backupSetupMachineFetch(request,env);
   if(new URL(request.url).pathname.startsWith(JOIN_MACHINE_PATH+'/r2/'))return joinR2MachineFetch(request,env);
@@ -303,7 +336,7 @@ export function withMachineIngress(ownerIngress: OwnerIngress) {
     async fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
       const origin = new URL(request.url).origin
       if (origin === gateMachineOrigin(env)) return machineFetch(request, env)
-      if (kmsPath(new URL(request.url).pathname)||joinPath(new URL(request.url).pathname)||logicalPath(new URL(request.url).pathname)||isChunkPath(new URL(request.url).pathname)||isKeyEnvelopePath(new URL(request.url).pathname)||new URL(request.url).pathname==="/v1/backup-setup/read") return error('not_found', 404)
+      if (physicalDeltaPath(new URL(request.url).pathname)||kmsPath(new URL(request.url).pathname)||joinPath(new URL(request.url).pathname)||logicalPath(new URL(request.url).pathname)||isChunkPath(new URL(request.url).pathname)||isKeyEnvelopePath(new URL(request.url).pathname)||new URL(request.url).pathname==="/v1/backup-setup/read") return error('not_found', 404)
       if (origin === gateSiteOrigin(env.DASHBOARD_ORIGIN)) {const policy=await ownerPolicyStepUpHTTP(request,env);return policy??await ownerIngress.fetch(request,env,ctx)}
       return error('not_found', 404)
     },

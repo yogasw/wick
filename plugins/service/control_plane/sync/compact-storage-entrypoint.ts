@@ -8,3 +8,5 @@ export {PrivateLogicalStorage} from './logical-storage-entrypoint.ts';
 // Workers once the production reads are verified and rollback is retained.
 export {PrivateChunkReader} from './chunk-reader-entrypoint.ts';
 export {StorageMetadata} from './storage-metadata-entrypoint.ts';
+
+export {PrivatePhysicalDeltaStorage} from "./physical-delta-storage-entrypoint.ts";

@@ -35,7 +35,8 @@ type Runner struct {
 	Journal                        Journal
 	Authorize                      func(context.Context) error
 	Unwrap                         func(context.Context) ([]byte, error)
-	Capture                        func(context.Context) (*os.File, func(), error)
+	Capture                        func(context.Context) (*os.File, func() error, error)
+	VerifyScratchEmpty             func(context.Context) error
 	Transport                      PublicationTransport
 	Verify                         ReceiptVerifier
 	MaxImageBytes, MaxChangedBytes int64
@@ -43,7 +44,7 @@ type Runner struct {
 }
 
 func (r *Runner) Tick(ctx context.Context) (TickResult, error) {
-	if r == nil || r.Authorize == nil || r.Unwrap == nil || r.Capture == nil || r.Transport == nil || r.Verify == nil ||
+	if r == nil || r.Authorize == nil || r.Unwrap == nil || r.Capture == nil || r.VerifyScratchEmpty == nil || r.Transport == nil || r.Verify == nil ||
 		r.MaxImageBytes < 512 || r.MaxImageBytes > 512<<20 || r.MaxChangedBytes < 512 || r.MaxChangedBytes > r.MaxImageBytes {
 		return TickFailed, ErrJournal
 	}
@@ -51,6 +52,9 @@ func (r *Runner) Tick(ctx context.Context) (TickResult, error) {
 	defer r.mu.Unlock()
 	if err := r.Authorize(ctx); err != nil {
 		return TickFailed, ErrJournal
+	}
+	if r.VerifyScratchEmpty(ctx) != nil {
+		return TickFailed, ErrCapture
 	}
 	key, err := r.Unwrap(ctx)
 	if err != nil || len(key) != 32 {
@@ -63,24 +67,7 @@ func (r *Runner) Tick(ctx context.Context) (TickResult, error) {
 		if err = r.Authorize(ctx); err != nil {
 			return TickFailed, ErrJournal
 		}
-		target, cleanup, captureErr := r.Capture(ctx)
-		if cleanup != nil {
-			defer cleanup()
-		}
-		if target != nil {
-			defer target.Close()
-		}
-		if captureErr != nil || target == nil || cleanup == nil {
-			return TickFailed, ErrCapture
-		}
-		st, statErr := target.Stat()
-		if statErr != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 || st.Size() > r.MaxImageBytes {
-			return TickFailed, ErrCapture
-		}
-		if err = r.Authorize(ctx); err != nil {
-			return TickFailed, ErrJournal
-		}
-		pending, err = r.Journal.Prepare(ctx, key, target, st.Size(), r.MaxImageBytes, r.MaxChangedBytes, r.Verify)
+		pending, err = r.prepareCapture(ctx, key)
 	}
 	if errors.Is(err, ErrNoChanges) {
 		return TickUpToDate, nil
@@ -90,6 +77,9 @@ func (r *Runner) Tick(ctx context.Context) (TickResult, error) {
 	}
 	if err = r.Authorize(ctx); err != nil {
 		return TickFailed, ErrJournal
+	}
+	if r.VerifyScratchEmpty(ctx) != nil {
+		return TickFailed, ErrCapture
 	}
 	receipt, err := r.Transport.Lookup(ctx, pending)
 	if err != nil {
@@ -116,4 +106,35 @@ func (r *Runner) Tick(ctx context.Context) (TickResult, error) {
 		return TickFailed, err
 	}
 	return TickPublished, nil
+}
+
+// prepareCapture removes plaintext before any network publication or retry.
+func (r *Runner) prepareCapture(ctx context.Context, key []byte) (p PendingDelta, retErr error) {
+	target, cleanup, captureErr := r.Capture(ctx)
+	defer func() {
+		if target != nil {
+			if err := target.Close(); err != nil {
+				retErr = ErrCapture
+			}
+		}
+		if cleanup != nil {
+			if err := cleanup(); err != nil {
+				retErr = ErrCapture
+			}
+		}
+		if r.VerifyScratchEmpty(ctx) != nil {
+			retErr = ErrCapture
+		}
+	}()
+	if captureErr != nil || target == nil || cleanup == nil {
+		return PendingDelta{}, ErrCapture
+	}
+	st, err := target.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 || st.Size() > r.MaxImageBytes {
+		return PendingDelta{}, ErrCapture
+	}
+	if err = r.Authorize(ctx); err != nil {
+		return PendingDelta{}, ErrJournal
+	}
+	return r.Journal.Prepare(ctx, key, target, st.Size(), r.MaxImageBytes, r.MaxChangedBytes, r.Verify)
 }

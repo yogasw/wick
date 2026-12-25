@@ -4,7 +4,7 @@ import {unbase64,json,readBoundedBody,requireEmptyBody} from './private-device-h
 import {KEY_ENVELOPE_LIMIT,KEY_ENVELOPE_MIN} from './key-envelope-registry.ts';
 import {CHUNK_BYTES} from './bounded-chunk.ts';
 import type {JoinRestoreProof,JoinRestoreAction,JoinRestorePreview} from './join-r2-restore-policy.ts';
-export interface JoinR2EnvelopeRPC {poll(actor:string,c:unknown):Promise<unknown>;publish(p:JoinRestoreProof,b:Uint8Array,c:unknown):Promise<unknown>;read(p:JoinRestoreProof,c:unknown):Promise<Uint8Array>;reportPreview(p:JoinRestoreProof,v:JoinRestorePreview,c:unknown):Promise<unknown>}
+export interface JoinR2EnvelopeRPC {poll(actor:string,c:unknown,ticketHash?:string):Promise<unknown>;publish(p:JoinRestoreProof,b:Uint8Array,c:unknown):Promise<unknown>;read(p:JoinRestoreProof,c:unknown):Promise<Uint8Array>;reportPreview(p:JoinRestoreProof,v:JoinRestorePreview,c:unknown):Promise<unknown>}
 export interface JoinR2ChunkRPC {readManifest(p:JoinRestoreProof,c:unknown):Promise<unknown>;readChunk(p:JoinRestoreProof,c:unknown):Promise<Uint8Array>}
 const id=/^[A-Za-z0-9_-]{1,64}$/,token=/^[A-Za-z0-9_-]{43}$/,hash=/^[a-f0-9]{64}$/;
 const text=(v:unknown,r:RegExp)=>typeof v==='string'&&r.test(v);
@@ -21,8 +21,9 @@ export function privateJoinR2HTTP(endpoint:string,workspace:string,envelope:Join
    if(!i||i.action!=='join_r2_'+op||i.workspace!==workspace||!text(i.actor_node,id)||!c||typeof c!=='object'||Array.isArray(c)||Object.keys(c).length!==4||!['nodeId','token','sequence','proof'].every(k=>Object.hasOwn(c,k))||c.nodeId!==i.actor_node||typeof c.token!=='string'||!Number.isSafeInteger(c.sequence)||c.sequence<1||typeof c.proof!=='string'||c.proof.length!==86)throw deny();
    const common={action:i.action,workspace,actor_node:i.actor_node};
    if(op==='poll'){
-    if(raw!==JSON.stringify(common))throw deny();await requireEmptyBody(req);
-    return json({permit:await envelope.poll(i.actor_node,c)??null});
+    const selected=Object.hasOwn(i,'ticketHash');
+    if(selected&&!text(i.ticketHash,token)||raw!==JSON.stringify({...common,...(selected?{ticketHash:i.ticketHash}:{})}))throw deny();await requireEmptyBody(req);
+    return json({permit:await envelope.poll(i.actor_node,c,selected?i.ticketHash:undefined)??null});
    }
    if(!text(i.ticketHash,token)||!text(i.manifestDigest,hash)||!text(i.recipientNode,id))throw deny();
    const envelopeOp=op==='publish_envelope'||op==='read_envelope',chunkOp=op==='read_chunk';

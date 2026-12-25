@@ -5,6 +5,7 @@
   import BackupProgress from './BackupProgress.svelte';
   import LogicalMappingSetup from './LogicalMappingSetup.svelte';
   import WorkspaceKMSSetup from './WorkspaceKMSSetup.svelte';
+  import PhysicalDeltaSetup from './PhysicalDeltaSetup.svelte';
   import WorkspaceRecoveryDeposit from './WorkspaceRecoveryDeposit.svelte';
   import {
     loadOwnerOverview, readOwnerKMSRegistration, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, requestOwnerMatchRecheck, syncRequestable,
@@ -941,6 +942,11 @@
                   <WorkspaceRecoveryDeposit {node} workspace={infrastructure.workspaceId} {canWrite}/>
                 {/key}
               {/if}
+              {#if expandedDevice === node.id && health !== 'revoked' && infrastructure?.physicalOwnerSetup && canWrite}
+                {#key node.id}
+                  <PhysicalDeltaSetup {node} workspace={infrastructure.workspaceId}/>
+                {/key}
+              {/if}
               {#if node.logicalJoins?.length}
                 {#each node.logicalJoins as join (join.peerId)}
                   {@const action=joinNextAction(join,infrastructure?.r2JoinRestore===true,infrastructure?.logicalMatchEnabled===true)}
@@ -1019,6 +1025,12 @@
                           </div>
                         {:else}<button class="primary" type="button" onclick={()=>restoreReview=node.id} disabled={resumePending!==null}>{join.r2Restore==='resume-required'?'Resume R2 restore':'Continue Join from R2'}</button>{/if}
                       {:else if action==='restore'}<p>R2 restore requires owner approval.</p>
+                      {:else if action==='workspace-deposit'}
+                        <p role="status">Waiting for the exact backup's verified workspace recovery deposit. R2 restore will become available automatically when the deposit is committed.</p>
+                        {#if canWrite && infrastructure?.workspaceRecoveryDeposit}
+                          <button type="button" onclick={()=>toggleKms(join.peerId)}>Review source recovery deposit: {peerLabel}</button>
+                        {/if}
+                      {:else if join.r2Restore==='restore-evidence-unavailable'}<p role="status">The exact original backup's restore evidence is unavailable. Existing pairing is preserved; check the source backup and recovery authority. Status refreshes automatically.</p>
                       {:else if join.r2Restore==='awaiting-envelope'}<p role="status">Restore approved · preparing encrypted recovery envelope</p>
                       {:else if join.r2Restore==='envelope-ready'}<p role="status">Recovery envelope ready · waiting for R2 snapshot validation</p>
                       {:else if join.r2Restore==='snapshot-validated' && join.r2Preview}<p role="status">R2 snapshot validation reported · {join.r2Preview.connectorCount} connectors · {join.r2Preview.customDefinitionCount} custom definitions. Live import and Data match are separate.</p>

@@ -43,6 +43,8 @@ test('join action follows R2 recovery then exact mapping then automatic match',(
   const base={role:'recipient',state:'awaiting-artifact',mapping:{source:'awaiting-owner',recipient:'awaiting-owner'},r2Restore:'not-started'};
   assert.equal(joinNextAction(base,true,true),'restore');
   assert.equal(joinNextAction({...base,r2Restore:'awaiting-envelope'},true,true),'wait-r2');
+  assert.equal(joinNextAction({...base,r2Restore:'workspace-recovery-pending'},true,true),'workspace-deposit');
+  assert.equal(joinNextAction({...base,r2Restore:'restore-evidence-unavailable'},true,true),'wait-r2');
   assert.equal(joinNextAction({...base,r2Restore:'envelope-ready'},true,true),'wait-r2');
   assert.equal(joinNextAction({...base,r2Restore:'snapshot-validated'},true,true),'mapping');
   const approved={...base,r2Restore:'snapshot-validated',mapping:{source:'approved',recipient:'approved'}};

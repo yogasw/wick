@@ -71,3 +71,12 @@ func WithVerifiedJoinSQLite(ctx context.Context, codec *snapshotstream.Codec, re
 		return verifyChunkedSQLite(ctx, path, req.Intent.Scope.PlainBytes, expectedSchema)
 	}, use)
 }
+
+// VerifyDetachedSQLiteImage checks the full detached image and approved
+// schema; it grants no source or storage authorization.
+func VerifyDetachedSQLiteImage(ctx context.Context, path string, plainBytes int64, expectedSchema string) error {
+	if !offlineDigestValid(expectedSchema) {
+		return ErrOfflineRestoreDenied
+	}
+	return verifyChunkedSQLite(ctx, path, plainBytes, expectedSchema)
+}
