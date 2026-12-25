@@ -101,8 +101,10 @@ An empty installation may bootstrap from the approved baseline. If both
 installations already have data, merging is a distinct operation: stage
 logical changes for both, preserve originals, detect conflicting edits and
 reconcile only syncable datasets and settings. Device-local pairing identity,
-private keys, paths and counters do not migrate. Credential material needs
-recipient-specific key protection. Neither installation is overwritten by
+private keys, paths and counters do not migrate. A reviewed connector-setting
+mapping may carry portable credentials encrypted for the approved recipients.
+Review identifies the record scope without showing values. OAuth accounts and
+refresh tokens, sessions, device-local secrets and access controls stay local. Neither installation is overwritten by
 another installation's SQLite snapshot. The existing database must not be
 silently overwritten, and pairing alone
 must not enable joining or multiwriter synchronization.

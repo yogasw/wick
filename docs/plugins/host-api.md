@@ -66,6 +66,12 @@ decision when no admin has touched the scope; *declaration* is the
 | `http.mount.public` | Allow unauthenticated connector routes in addition to `http.mount` | **OFF** | sensitive | `public_http_routes` |
 | `net.listen` | none — declarative: opens a local port | allow | – | – |
 
+Replica scopes are off by default and require an independently approved mapping.
+Approved connector settings can include reviewed portable credentials, such as
+API tokens. Core seals these values before delivery and opens and stores them
+only on an authorized recipient; the plugin does not receive plaintext. OAuth
+accounts and refresh tokens, sessions, device-local secrets and ACLs are excluded.
+
 `Invoke` (`POST /api/invoke`) calls a method by name and uses **that
 method's** scope; there is no separate "invoke" scope. `ListMethods` lists
 every RPC with its scope.

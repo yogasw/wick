@@ -227,6 +227,12 @@ Scopes, with their default (OFF ones need an admin to allow them):
 | `http.mount.public` | **OFF** | Allow unauthenticated connector routes in addition to `http.mount` — sensitive |
 | `net.listen` | allow | declarative only, nothing to toggle |
 
+Replica scopes are off by default and require an independently approved mapping.
+Approved connector settings can include reviewed portable credentials, such as
+API tokens. Core seals these values before delivery and opens and stores them
+only on an authorized recipient; the plugin does not receive plaintext. OAuth
+accounts and refresh tokens, sessions, device-local secrets and ACLs are excluded.
+
 For connector mounts, Wick derives private and public items from HTTPRoutes.
 Declare exact method/path pairs. Admins must approve each endpoint as well
 as its scope. Public routes require both scopes. New items start blocked.

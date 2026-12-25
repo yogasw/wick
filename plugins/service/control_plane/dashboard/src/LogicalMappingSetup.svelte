@@ -41,9 +41,17 @@
   </div>
  {/each}
  {#if review}
+  {@const scopes = mappingRecordSummary(review.proposal.approval.recordKeys)}
   <div class="callout">
    <h3>Approve {label(review.proposal.approval.node)}</h3>
-   <p>Workspace: {review.proposal.approval.workspace}. This grants the listed records only. Connector-definition records import reviewed custom HTTP definitions disabled. Connector-setting records include reviewed ordinary or compatible custom credentials and settings, encrypted for the approved devices. OAuth accounts require a fresh sign-in on each device; existing sessions and refresh tokens stay local. Local security settings and full database restore are not included.</p>
+   <p>Workspace: {review.proposal.approval.workspace}. This grants the listed records only.</p>
+   {#if scopes.some(scope => scope.dataset === 'connector-definition')}
+    <p>Reviewed custom HTTP connector definitions are imported disabled.</p>
+   {/if}
+   {#if scopes.some(scope => scope.dataset === 'connector-setting')}
+    <p>Approved connector settings may include reviewed portable credentials, such as API tokens. They are encrypted for the approved devices and never displayed here.</p>
+   {/if}
+   <p>OAuth accounts require a fresh sign-in on each device. Refresh tokens, sessions, device-local secrets and access controls stay local. Full database restore is not included.</p>
    <ul>{#each review.proposal.approval.recordKeys as key}<li>{key.dataset}: <code>{key.id}</code></li>{/each}</ul>
    <label><input type="checkbox" bind:checked disabled={busy}> I approve this exact device and record scope.</label>
    <div class="actions"><button type="button" class="primary" disabled={!checked||busy} onclick={approve}>{busy?'Waiting for passkey…':'Approve setup'}</button><button type="button" onclick={()=>{if(busy)controller?.abort();else review=null;}}>Cancel</button></div>

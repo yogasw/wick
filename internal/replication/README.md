@@ -11,8 +11,11 @@ local UUID or caller-supplied permission is accepted on the apply request.
 P-256 receipt wire contract used by core and plugin, not a duplicate verifier.
 Core verifies the exact receipt, current independent grant and recovery-key
 fingerprint, opens the bounded ciphertext itself, and applies only the
-allowlisted connector kind/label or shared `config_groups_collapsed` bool
-through core services. Unresolved conflicts/tombstones are not core deletes.
+allowlisted logical records through core services. Reviewed portable credentials
+may be included in an explicitly mapped connector-setting record, but never as
+plaintext in the plugin or owner review. Core stores them with the recipient
+vault. OAuth accounts and refresh tokens, sessions, device-local secrets and
+ACLs are excluded. Unresolved conflicts/tombstones are not core deletes.
 The native runner passes only non-conflicted heads to this boundary and keeps
 the inbox cursor pending if core application fails. Local outbox has an exact
 actor/stable-record/sequence reservation; re-capture of the same draft returns

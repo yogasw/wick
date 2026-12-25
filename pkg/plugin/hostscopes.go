@@ -105,8 +105,21 @@ var HostScopes = []HostScope{
 	{Name: ScopeHostRestWrite, Label: "Change via wick API", Description: "Call the declared POST/PUT/PATCH/DELETE paths of wick's REST API as the acting user.", Destructive: true, Resource: HostResourceRest},
 	{Name: ScopeHostDBRead, Label: "Read wick database", Description: "Run read-only SQL against the declared tables.", Resource: HostResourceDB},
 	{Name: ScopeHostDBWrite, Label: "Write wick database", Description: "Run SQL that changes the declared tables.", Destructive: true, Resource: HostResourceDB},
-	{Name: ScopeHostReplicaMetadataRead, Label: "Read approved replica metadata", Description: "Capture explicitly mapped connector labels or a reviewed shared UI preference; requires independent local replica policy."},
-	{Name: ScopeHostReplicaMetadataApply, Label: "Apply approved replica metadata", Description: "Verify exact signed encrypted logical delivery and apply only authorized core metadata mappings; no credentials, ACLs or arbitrary SQL.", Destructive: true},
+	{
+		Name:  ScopeHostReplicaMetadataRead,
+		Label: "Read approved replica metadata",
+		Description: "Capture approved logical records under an independent local replica policy. " +
+			"Connector settings may include reviewed portable credentials, delivered only as ciphertext. " +
+			"OAuth accounts, sessions, device-local secrets and ACLs are excluded.",
+	},
+	{
+		Name:  ScopeHostReplicaMetadataApply,
+		Label: "Apply approved replica metadata",
+		Description: "Verify the exact signed receipt and apply only authorized logical records. " +
+			"Approved portable connector credentials are decrypted and stored by core. " +
+			"No OAuth accounts, sessions, device-local secrets, ACLs or arbitrary SQL.",
+		Destructive: true,
+	},
 	{Name: ScopeHostEventsPublish, Label: "Wake watches", Description: "Publish an event under its own key; watches subscribed to it with wake_on run right away, as their owners.", DefaultAllow: true},
 	{Name: ScopeHostDatadir, Label: "Keep a data folder", Description: "Store files in its own persistent data folder.", DefaultAllow: true, Declarative: true},
 	{Name: ScopeHostHTTPMount, Resource: HostResourceMount, Label: "Mount connector pages", Description: "Serve connector pages and scripts on the Wick origin for signed-in users and token clients.", Sensitive: true},
