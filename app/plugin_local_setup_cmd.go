@@ -98,8 +98,12 @@ func selectSetupService(key string, legacy bool) (connplugin.Found, error) {
 	if err != nil {
 		return connplugin.Found{}, err
 	}
-	if f.Manifest.Service.LocalSetup == nil && !legacy {
-		return connplugin.Found{}, errors.New("installed service does not declare local setup support")
+	if f.Manifest.Service.LocalSetup == nil {
+		if !legacy {
+			return connplugin.Found{}, errors.New("installed service does not declare local setup support")
+		}
+	} else if _, err := localSetupConfigKeys(f.Manifest.Service); err != nil {
+		return connplugin.Found{}, err
 	}
 	return f, nil
 }
