@@ -107,6 +107,7 @@
   let events = $state<OwnerEvent[]>([]);
   let controller: AbortController|undefined;
   let updatedAt = $state<number|null>(null);
+  let approvalRegistryVerified = $state(false);
   // Mirrors the Worker's DASHBOARD_MODE; the Worker refuses writes itself.
   let mode = $state<'readonly'|'manage'>('readonly');
   let canWrite = $derived(mode === 'manage');
@@ -127,14 +128,14 @@
   }
 
   // At most eight rows and three independent owner reads at once. Throttle
-  // collapsed summaries, abort on navigation/registry replacement, and let
+  // collapsed summaries across workspace tabs, abort on registry replacement, and let
   // open panels own their status polling and report back immediately.
   $effect(() => {
     const workspace = infrastructure?.workspaceId;
     const kms = infrastructure?.kmsRegistration === true;
     const recovery = infrastructure?.workspaceRecoveryDeposit === true;
     const physical = infrastructure?.physicalOwnerSetup === true && canWrite;
-    if (route !== 'devices' || state !== 'ready' || !workspace || !online) {
+    if (state !== 'ready' || !workspace || !online || !approvalRegistryVerified || (!canWrite && route !== 'devices')) {
       kmsSummaries = {}; recoverySummaries = {}; physicalSummaries = {}; summaryWorkspace=undefined; summaryOffset=0;
       return;
     }
@@ -170,13 +171,14 @@
     return () => controller.abort();
   });
   function approvalsFor(node:OwnerNode){
-    return devicePendingApprovals(node,infrastructure,canWrite,now,online?updatedAt:null,
+    return devicePendingApprovals(node,infrastructure,canWrite,now,online&&approvalRegistryVerified?updatedAt:null,
       recoverySummaries[node.id],physicalSummaries[node.id],kmsSummaries[node.id]);
   }
 
+  let pendingApprovalDevices = $derived(nodes.filter(node=>approvalsFor(node).length>0).length);
   function approvalCheckUnknown(node:OwnerNode){
     if(!canWrite||!infrastructure||node.revokedAt!==null||node.heartbeatStatus==='revoked')return false;
-    const current=(view:{checkedAt:number}|undefined)=>Boolean(online&&view&&now-view.checkedAt<=STALE_AFTER_MS);
+    const current=(view:{checkedAt:number}|undefined)=>Boolean(online&&approvalRegistryVerified&&view&&now-view.checkedAt<=STALE_AFTER_MS);
     return Boolean(infrastructure.workspaceRecoveryDeposit&&(!current(recoverySummaries[node.id])||!recoverySummaries[node.id]?.status)
       ||infrastructure.physicalOwnerSetup&&(!current(physicalSummaries[node.id])||!physicalSummaries[node.id]?.status||physicalSummaries[node.id]?.status==='unavailable')
       ||infrastructure.kmsRegistration&&(!current(kmsSummaries[node.id])||kmsSummaries[node.id]?.label==='Unavailable'));
@@ -416,7 +418,7 @@
     controller?.abort();
     const active = new AbortController();
     controller = active;
-    if(!quiet){state = 'loading';pairingSetup = null;infrastructure = null;nodes = [];events = [];updatedAt = null;}
+    if(!quiet){state = 'loading';approvalRegistryVerified=false;pairingSetup = null;infrastructure = null;nodes = [];events = [];updatedAt = null;}
     try {
       const result = await loadOwnerOverview({ signal: active.signal });
       if (active !== controller) return;
@@ -427,9 +429,13 @@
       pairingSetup = result.pairingSetup ?? null;
       infrastructure = result.infrastructure ?? null;
       updatedAt = Date.now();
+      approvalRegistryVerified = true;
       state = 'ready';
     } catch (error) {
-      if (active === controller&&!quiet) state = Object.hasOwn(messages, error?.code) ? error.code : 'unavailable';
+      if(active===controller){
+        approvalRegistryVerified=false;
+        if(!quiet)state=Object.hasOwn(messages,error?.code)?error.code:'unavailable';
+      }
     }finally{if(quiet)quietRefreshing=false;}
   }
 
@@ -636,8 +642,9 @@
     const goOffline = () => { online = false; };
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
-    // Every 30 seconds is enough for relative times and the stale notice.
-    const timer = setInterval(() => { now = Date.now(); if(['devices','devices/mapping'].includes(route))void reload(true); }, 15_000);
+    // One existing bounded registry loop keeps device action evidence fresh on
+    // every workspace tab. Do not disrupt an in-progress pairing flow.
+    const timer = setInterval(() => { now = Date.now(); if(route!=='devices/pair')void reload(true); }, 15_000);
     return () => {
       clearInterval(timer);
       window.removeEventListener('hashchange', changeRoute);
@@ -1281,8 +1288,14 @@
     <div class="dock-bar">
       <nav class="gate-dock" aria-label="Workspace">
         {#each sections as item (item.id)}
-          <a href={hashFor(item.id)} aria-current={section.id === item.id || route === 'workers' && item.id === 'overview' ? 'page' : undefined}>
-            {@render sectionIcon(item.icon)}<span>{item.label}</span>
+          {@const showApprovalDot = item.id === 'devices' && pendingApprovalDevices > 0}
+          <a href={hashFor(item.id)} aria-label={item.label} aria-current={section.id === item.id || route === 'workers' && item.id === 'overview' ? 'page' : undefined}
+            aria-describedby={showApprovalDot ? 'dock-device-approval-description' : undefined}>
+            <span class="dock-icon">
+              {@render sectionIcon(item.icon)}
+              {#if showApprovalDot}<i class="approval-dot dock-approval-dot" aria-hidden="true"></i>{/if}
+            </span><span>{item.label}</span>
+            {#if showApprovalDot}<span id="dock-device-approval-description" class="sr-only">Action required on {pendingApprovalDevices} {pendingApprovalDevices===1?'device':'devices'}</span>{/if}
           </a>
         {/each}
       </nav>

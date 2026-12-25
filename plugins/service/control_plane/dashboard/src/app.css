@@ -267,3 +267,8 @@ main { max-width:760px; min-width:0; margin:auto; padding:30px 20px calc(105px +
 .device-row-actions .device-approval-action { border-color:var(--warm); display:inline-flex; align-items:center; justify-content:center; gap:8px; }
 
 .device-approval-unknown { color:var(--sub); }
+
+/* Overlay does not alter dock width or its accessible link name. */
+.dock-icon { position:relative; display:inline-flex; align-items:center; justify-content:center; }
+.dock-approval-dot { position:absolute; top:-2px; right:-4px; box-shadow:0 0 0 2px var(--panel); }
+.gate-dock a[aria-current="page"] .dock-approval-dot { box-shadow:0 0 0 2px var(--tint); }

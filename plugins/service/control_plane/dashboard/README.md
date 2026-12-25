@@ -43,7 +43,9 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
   actionable RKMS, R2 recovery, incremental backup, or recipient Join approval.
   Review buttons open the exact device panel. Already approved policies,
   waiting devices, unavailable features and unchecked evidence do not count as
-  approvals. A bounded rotating eight-device window reads at most three
+  approvals. The Devices dock icon shows the same amber indicator and an
+  accessible count of devices needing action, on every workspace tab. A
+  bounded rotating eight-device window reads at most three
   existing status endpoints concurrently, throttled per device; open panels
   report their own verified status without duplicate list polling.
 - **Pair a device**: type a device label. The browser sends one

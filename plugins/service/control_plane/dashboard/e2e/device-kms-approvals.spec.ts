@@ -107,7 +107,8 @@ test('device approval panel preserves exact registration, unlock and restart pol
   await page.goto('/#security');
   await expect(page.getByText('Workspace registration is available.', { exact: false })).toBeVisible();
   await expect(page.getByRole('button', { name: /Approve registration|Approve unlock/ })).toHaveCount(0);
-  expect(reads).toEqual([]);
+  await expect(page.getByRole('navigation', {name:'Workspace'}).getByRole('link',{name:'Devices',exact:true})).toHaveAccessibleDescription('Action required on 1 device');
+  expect(new Set(reads)).toEqual(new Set([pairedNode.id,otherNode.id]));
   await page.getByRole('region', { name: 'Security features' }).getByRole('link', { name: 'Manage device approvals and key fingerprints', exact: true }).click();
 
   await expect(page.getByRole('button', { name: 'Manage RKMS approvals for Archived device' })).toHaveCount(0);

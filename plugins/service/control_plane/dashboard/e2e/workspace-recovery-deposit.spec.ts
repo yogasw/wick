@@ -101,3 +101,53 @@ test('bounded approval checks rotate to remaining devices and show unchecked sta
   await expect(last.getByRole('button',{name:'Review R2 recovery for Device 8'})).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
 });
+
+test('Devices dock notification follows genuine approvals across tabs and fails closed when status is unknown',async({page})=>{
+  await page.clock.install();
+  await page.setViewportSize({width:320,height:740});
+  let status='ready',registryAvailable=true,reads=0;
+  await page.route('**/v1/nodes',r=>registryAvailable?r.fulfill({json:{nodes:[kilo,light],pairingSetup,mode:'manage',infrastructure}}):r.fulfill({status:403,json:{error:'access_required'}}));
+  await page.route('**/v1/audit',r=>r.fulfill({json:{events:[]}}));
+  await page.route('**/v1/owner/policy/workspace-recovery?*',r=>{
+    reads++;
+    const id=new URL(r.request().url()).searchParams.get('node');
+    return r.fulfill({json:id===kilo.id?{proposal,status}:{proposal:null,status:'not-configured'}});
+  });
+  await page.goto('/#home');
+  const nav=page.getByRole('navigation',{name:'Workspace'}),devices=nav.getByRole('link',{name:'Devices',exact:true});
+  const dot=devices.locator('.dock-approval-dot');
+  await expect(dot).toBeVisible();
+  await expect(devices).toHaveAccessibleDescription('Action required on 1 device');
+  await expect(nav.locator('.dock-approval-dot')).toHaveCount(1);
+  await expect.poll(()=>reads).toBe(2);
+  await nav.getByRole('link',{name:'Security',exact:true}).click();
+  await expect(dot).toBeVisible();
+  await nav.getByRole('link',{name:'Audit',exact:true}).click();
+  await expect(dot).toBeVisible();
+  expect(reads).toBe(2); // tab navigation does not restart the status loop
+  status='approved';
+  await page.clock.fastForward(30_001);
+  await expect(dot).toHaveCount(0);
+  await expect(devices).not.toHaveAccessibleDescription(/Action required/);
+  status='ready';
+  await page.clock.fastForward(30_001);
+  await expect(dot).toBeVisible();
+  registryAvailable=false;
+  await page.clock.fastForward(15_001);
+  await expect(dot).toHaveCount(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+});
+
+test('read-only owner sees no notification for an otherwise pending device approval',async({page})=>{
+  let reads=0;
+  await registry(page,'readonly');
+  await page.route('**/v1/owner/policy/workspace-recovery?*',r=>{reads++;return r.fulfill({json:{proposal,status:'ready'}});});
+  await page.goto('/#home');
+  const nav=page.getByRole('navigation',{name:'Workspace'});
+  await expect(page.getByRole('heading',{name:'Wick Gate',exact:true})).toBeVisible();
+  await expect(page.getByText('Registry connected',{exact:true})).toBeVisible();
+  await expect(nav.locator('.dock-approval-dot')).toHaveCount(0);
+  expect(reads).toBe(0);
+  await nav.getByRole('link',{name:'Devices',exact:true}).click();
+  await expect(nav.locator('.dock-approval-dot')).toHaveCount(0);
+});
