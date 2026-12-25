@@ -522,12 +522,14 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     const scope={workspace,dataset,sender:sourceNode,receiver:sourceNode};const k="chunk:verified-head:"+JSON.stringify([workspace,dataset,sourceNode,sourceNode]);const head=store.get<VerifiedHead>(k);
     if(!head||head.graphId!==graphId||!hash.test(head.digest))throw deny();
     const prior=row(head.digest),m=prior.manifest;if(!Object.entries(scope).every(([field,value])=>m[field as keyof Manifest]===value))throw deny();
-    const receipt=requireCommitted(store,prior,head.digest,false);await checkLive(m);const envelope=await pinnedEnvelope(prior);
-    const receiptDigest=await sha(JSON.stringify(receipt));
-    let workspaceRecovery:EnvelopeScope|undefined;
-    if(workspaceRecoveryEnabled){
-      try{workspaceRecovery=await workspaceEnvelopeFor(m);}catch{/* never infer verified custody from configuration */}
-    }
+    const receipt=requireCommitted(store,prior,head.digest,false);await checkLive(m);
+    // The original encrypted envelope and optional private workspace replica
+    // are independent evidence for the same verified head. Keep both exact
+    // checks but avoid serial R2/service reads.
+    const [envelope,receiptDigest,workspaceRecovery]=await Promise.all([
+      pinnedEnvelope(prior),sha(JSON.stringify(receipt)),
+      workspaceRecoveryEnabled?workspaceEnvelopeFor(m).catch(()=>undefined):Promise.resolve(undefined)
+    ]);
     const current=store.get<VerifiedHead>(k),latest=row(head.digest);if(current?.digest!==head.digest||current.graphId!==graphId||!sameEnvelope(prior.envelope,latest.envelope)||JSON.stringify(requireCommitted(store,latest,head.digest,false))!==JSON.stringify(receipt))throw deny();
     return {workspace,sourceNode,dataset,graphId,manifestDigest:head.digest,receiptDigest,generation:m.generation,keyEpoch:m.keyEpoch,recoveryFingerprint:envelope.recoveryFingerprint,policyEpoch:latest.epoch,...(workspaceRecovery?{workspaceRecoveryFingerprint:workspaceRecovery.recoveryFingerprint,workspaceRecoveryEnvelopeSHA256:workspaceRecovery.envelopeSHA256,workspaceRecoveryKeyId:workspaceRecovery.keyId}:{})};
   }

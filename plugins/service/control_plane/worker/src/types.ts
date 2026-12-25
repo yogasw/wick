@@ -168,6 +168,7 @@ export interface WorkerEnv {
   JOIN_R2_CHUNK_READER?:JoinR2ChunkRPC
   JOIN_R2_RESTORE_OWNER?:{approve(intent:JoinRestoreIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof):Promise<unknown>;status?(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<{state:string;renewalScope?:JoinRestoreRenewalScope;recoveryIdentity?:JoinRecoveryIdentity;preview?:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}}>}
   JOIN_R2_SOURCE_EVIDENCE?:{evidence(workspace:string,source:string,dataset:string,graph:string):Promise<JoinSourceEvidence|null>}
+  GATE_WICK_ADMIN_ORIGINS?: string
   GATE_MACHINE_RATE_LIMITER?: RateLimiter
   GATE_PHYSICAL_DELTA_INGRESS_ENABLED?:string
   PHYSICAL_DELTA_COORDINATOR?:PhysicalDeltaRPC

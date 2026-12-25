@@ -791,11 +791,11 @@ test('owner lists exact approved backup recovery identities, not key material or
   const rows=await delayed.json();
   assert.equal(rows.nodes.length,2);
   for(const n of rows.nodes){
-   assert.equal(n.logicalJoins[0].state,'status-unavailable');
+   assert.equal(n.logicalJoins[0].state,'awaiting-artifact');
    assert.equal(n.logicalJoins[0].resumeAvailable,false);
    assert.equal(n.logicalJoins[0].mapping,null);
    assert.equal(n.logicalJoins[0].match,'not-verified');
-   assert.equal(n.logicalJoins[0].r2Restore,undefined);
+   assert.equal(n.logicalJoins[0].r2Restore,'restore-evidence-unavailable');
   }
   assert.equal((await f.owner('/v1/audit')).status,200);
   assert.equal((await f.call('/v1/nodes')).status,401);
@@ -804,7 +804,26 @@ test('owner lists exact approved backup recovery identities, not key material or
  env.JOIN_R2_SOURCE_EVIDENCE={async evidence(){return evidence}};
  for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)assert.equal(node.logicalJoins[0].r2Restore,'workspace-recovery-pending');
  Object.assign(evidence,{workspaceRecoveryFingerprint:'f'.repeat(64),workspaceRecoveryEnvelopeSHA256:'1'.repeat(64),workspaceRecoveryKeyId:'fixture-key'});
- for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)assert.equal(node.logicalJoins[0].r2Restore,'not-started');
+ // For the no-permit case, an unrelated stalled mapping read must not hide
+ // verified restore approval. Evidence and restore status are each read once.
+ let restores=0,evidenceReads=0;
+ env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>({state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false});
+ env.JOIN_R2_RESTORE_OWNER.status=async(...args)=>{restores++;return restoreStatus(...args)};
+ env.JOIN_R2_SOURCE_EVIDENCE.evidence=async()=>{evidenceReads++;return evidence};
+ let doneMapping:()=>void;
+ const stalledMapping=new Promise<void>(r=>{doneMapping=r});
+ env.LOGICAL_MAPPING_CANDIDATES={async summary(){await stalledMapping;return null}};
+ const slowStart=performance.now();
+ try{
+  const response=await f.owner('/v1/nodes');
+  assert.equal(response.status,200);
+  for(const node of (await response.json()).nodes){
+   assert.equal(node.logicalJoins[0].r2Restore,'not-started');
+   assert.equal(node.logicalJoins[0].mapping,null);
+  }
+  assert.equal(restores,1);assert.equal(evidenceReads,1);
+  assert.ok(performance.now()-slowStart<9000);
+ }finally{delete env.LOGICAL_MAPPING_CANDIDATES;doneMapping!()}
  const nonce='N'.repeat(43),headers={'cf-access-jwt-assertion':'owner-fixture'};
  let challengeIntent:any;
  env.JOIN_INVITATION_APPROVAL={async begin(i){challengeIntent=i;return {nonce,options:{fixture:true}}}};
@@ -869,4 +888,26 @@ test('proof-bound native runtime observations do not enable legacy Sync Now or a
   // A non-machine endpoint may not publish even well-formed observations.
   f.options.machineHeartbeat=false;
   assert.equal((await send(5,{version:'fixture',nativeRuntime:observation})).status,400);
+});
+
+
+test('owner device links require exact deployment pins and never leak on machine responses',async()=>{
+ const f=await testFixture(),env=f.env as any;
+ const {ticket}=await f.createPair();const enrolled=await (await f.enroll(ticket)).json();
+ const id=enrolled.node.id;
+ const link='https://wick.example.test';
+ env.GATE_WICK_ADMIN_ORIGINS=JSON.stringify({[id]:link});
+ const owner=await (await f.owner('/v1/nodes')).json();
+ assert.equal(owner.nodes[0].wickAdminOrigin,link);
+ assert.equal((await f.call('/v1/nodes')).status,401);
+ for(const invalid of ['http://wick.example.test','https://wick.example.test/','https://wick.example.test:8443','https://user@wick.example.test','https://wick.example.test/path','https://wick.example.test?x=1','https://wick.example.test#x','https://127.0.0.1','https://wick.local',origin]){
+  env.GATE_WICK_ADMIN_ORIGINS=JSON.stringify({[id]:invalid});
+  assert.equal((await (await f.owner('/v1/nodes')).json()).nodes[0].wickAdminOrigin,undefined);
+ }
+ env.GATE_WICK_ADMIN_ORIGINS=JSON.stringify({'unknown-node':link});
+ assert.equal((await (await f.owner('/v1/nodes')).json()).nodes[0].wickAdminOrigin,undefined);
+ env.GATE_WICK_ADMIN_ORIGINS=JSON.stringify({[id]:link});
+ const revoked=f.storeRef().get('node:'+id);f.storeRef().put('node:'+id,{...revoked,revokedAt:f.options.now()});
+ const rows=(await (await f.owner('/v1/nodes')).json()).nodes;
+ assert.ok(!rows.some(n=>n.id===id&&n.wickAdminOrigin));
 });

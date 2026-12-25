@@ -1,3 +1,4 @@
+import {canonicalWickAdminOrigin} from '../../sync/wick-admin-origin.ts'
 import {parseNativeRuntime} from '../../sync/native-runtime-observation.ts'
 import {validMatchResult} from '../../sync/logical-data-match.ts'
 import type {MatchResult} from '../../sync/logical-data-match.ts'
@@ -66,6 +67,20 @@ export function gateMachineOrigin(env: WorkerEnv): string | null {
   return owner && machine && owner !== machine ? machine : null
 }
 
+// Deployment-only links: the owner API can disclose only an explicitly
+// configured canonical public HTTPS origin for this exact device. Device
+// heartbeat and enrollment fields never supply a navigation destination.
+function wickAdminOrigin(env:WorkerEnv,node:PublicNode):string|null{
+  const raw=env.GATE_WICK_ADMIN_ORIGINS;
+  if(node.revokedAt!==null||typeof raw!=='string'||raw.length>4096)return null;
+  try{
+    const values=JSON.parse(raw);
+    if(!values||typeof values!=='object'||Array.isArray(values)||!Object.hasOwn(values,node.id))return null;
+    const origin=canonicalWickAdminOrigin(values[node.id]);
+    if(!origin||origin===gateSiteOrigin(env.DASHBOARD_ORIGIN)||origin===gateMachineOrigin(env))return null;
+    return origin;
+  }catch{return null}
+}
 export function gateMachineEnabled(env: WorkerEnv): boolean {
   return env.GATE_MACHINE_INGRESS_ENABLED === 'true' && env.NODE_REQUEST_AUTH === 'proof-v1' &&
     Boolean(gateMachineOrigin(env)) && identifier(env.WORKSPACE_ID)
@@ -186,12 +201,17 @@ const syncKey = (id: string) => 'sync-now:' + id
 
 // Authority readiness already has a two-second budget. This leaves headroom
 // for authentication, registry reads, and the dashboard's ten-second timeout.
-async function boundedOwnerJoinStatus<T>(read:()=>Promise<T>,unknown:T):Promise<T>{
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([read(),new Promise<T>(resolve=>{timer=setTimeout(()=>resolve(unknown),4000)})])
-  } catch { return unknown }
-  finally { if(timer!==undefined)clearTimeout(timer) }
+function ownerJoinReadBudget(ms=4000){
+  const deadline=Date.now()+ms;
+  return async function read<T>(operation:()=>Promise<T>):Promise<T|null>{
+    const remaining=deadline-Date.now();
+    if(remaining<=0)return null;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try {
+      return await Promise.race([operation(),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),remaining)})]);
+    } catch {return null}
+    finally {if(timer!==undefined)clearTimeout(timer)}
+  };
 }
 
 // On by default once the proof-v1 machine ingress is configured; set
@@ -369,13 +389,21 @@ async function r2JoinIntent(store:Store,env:WorkerEnv,nodeId:unknown,expiresAt:n
  let status;
  try{status=await env.JOIN_R2_RESTORE_OWNER!.status!(p.decision,p.recipient)}catch{throw new Problem(409,'join_r2_unavailable')}
  assert(status&&(status.state==='not-started'||status.state==='resume-required'),409,'join_r2_unavailable')
+ const e=await r2JoinEvidence(p,env)
+ return r2JoinIntentFromEvidence(store,env,p,expiresAt,now,status,e)
+}
+type R2OwnerStatus=Awaited<ReturnType<NonNullable<NonNullable<WorkerEnv['JOIN_R2_RESTORE_OWNER']>['status']>>>;
+function r2JoinIntentFromEvidence(store:Store,env:WorkerEnv,p:PendingDatabaseJoin,expiresAt:number,now:Now,status:R2OwnerStatus|null,e:Awaited<ReturnType<typeof r2JoinEvidence>>){
+ // Read-only reuse requires the same exact stored claim and live pair after the
+ // independent RPCs. The mutation path still re-reads both private authorities.
+ assert(p.recipient&&p.state==='awaiting-artifact'&&JSON.stringify(readJoin(store,p.enrolledNodeId))===JSON.stringify(p)&&joinSourceLive(store,p.decision.sourceNode)&&joinSourceLive(store,p.enrolledNodeId),409,'join_r2_unavailable')
+ assert(status&&(status.state==='not-started'||status.state==='resume-required'),409,'join_r2_unavailable')
  const renewal=status.state==='resume-required'?status.renewalScope:undefined
  assert(status.state!=='resume-required'||renewal,409,'join_r2_unavailable')
  // A valid prior source-assisted permit stays source-assisted. A prior
  // workspace permit cannot silently downgrade if the flag is disabled.
  const workspaceMode=renewal?Object.hasOwn(renewal,'workspaceRecoveryFingerprint'):env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED==='true'
  assert(!workspaceMode||env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED==='true',409,'join_r2_unavailable')
- const e=await r2JoinEvidence(p,env)
  assert(e,409,'join_r2_unavailable')
  const intent:JoinRestoreIntent={kind:'r2-existing-baseline',workspace:p.decision.workspace,graphId:p.decision.graphId,ticketHash:p.decision.ticketHash,sourceNode:p.decision.sourceNode,recipientNode:p.recipient.nodeId,sourceRecoveryFingerprint:e.recoveryFingerprint,recipientFingerprint:p.recipient.fingerprint,recipientRecoveryFingerprint:p.recipient.recoveryFingerprint,dataset:p.decision.dataset,manifestDigest:p.decision.manifestDigest,receiptDigest:p.decision.receiptDigest,generation:p.decision.generation,keyEpoch:p.decision.keyEpoch,policyEpoch:e.policyEpoch,expiresAt,...(workspaceMode?{workspaceRecoveryFingerprint:e.workspaceRecoveryFingerprint,workspaceRecoveryEnvelopeSHA256:e.workspaceRecoveryEnvelopeSHA256,workspaceRecoveryKeyId:e.workspaceRecoveryKeyId}:{})}
  assert(validJoinRestoreIntent(intent,env.WORKSPACE_ID??'',env.SYNC_AUTHORITY_GRAPH_ID??'',now()),409,'join_r2_unavailable')
@@ -864,10 +892,8 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
       // stalls. All enrichment here is read-only: a timed-out row reports
       // unknown instead of inventing verified evidence or approval actions.
       const joinStatus=await Promise.all(joinRows.slice(0,200).map(p=>{
-        const unknown={source:p.decision.sourceNode,recipient:p.enrolledNodeId,state:'status-unavailable',
-          sourceTrustExpiresAt:null,resumeAvailable:false,mapping:null,dataMatch:null,recheck:null,
-          r2Restore:null,r2Preview:null,recoveryIdentity:null}
-        return boundedOwnerJoinStatus(async()=>{
+        const read=ownerJoinReadBudget();
+        return (async()=>{
           let state:string=p.state,sourceTrustExpiresAt:number|null=null,resumeAvailable=false
           let dataMatch:MatchResult|null=null
           const refresh=matchRecheck(store,p)
@@ -876,30 +902,43 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
           let recoveryIdentity:{sourceRecoveryFingerprint:string;recipientRecoveryFingerprint:string;keyEpoch:number;workspaceRecoveryFingerprint?:string}|null=null
           let r2Preview:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}|null=null
           let mapping:{source:string;recipient:string;catalogMatch:string;sourceRecords:number|null;recipientRecords:number|null;matchedRecords:number|null}|null=null
+          // Independent status RPCs for the same already claimed pair can run
+          // together. None is trusted for display until resume status confirms
+          // the authority's current exact possession.
+          const mappingRead=()=>p.recipient&&typeof env.LOGICAL_MAPPING_CANDIDATES?.summary==='function'
+            ?read(()=>env.LOGICAL_MAPPING_CANDIDATES!.summary!(p.decision.workspace,p.decision.sourceNode,p.enrolledNodeId)):Promise.resolve(null);
+          const restoreRead=()=>p.recipient&&r2JoinReady(env)&&typeof env.JOIN_R2_RESTORE_OWNER?.status==='function'
+            ?read(()=>env.JOIN_R2_RESTORE_OWNER!.status!(p.decision,p.recipient!)):Promise.resolve(null);
+          const evidenceRead=()=>p.recipient&&r2JoinReady(env)&&env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED==='true'
+            ?read(()=>r2JoinEvidence(p,env)):Promise.resolve(null);
+          let mappingPending=p.state==='awaiting-artifact'?mappingRead():null;
+          let restorePending=p.state==='awaiting-artifact'?restoreRead():null;
+          let evidencePending=restorePending?.then(v=>v?.state==='not-started'?evidenceRead():null)??null;
           if(p.recipient&&typeof authority?.resumeStatus==='function'){
-            try{const s=await authority.resumeStatus(p.decision,p.recipient)
-              if(['awaiting-authority','awaiting-recovery-proof','awaiting-artifact','resume-required'].includes(s.state)&&typeof s.resumeAvailable==='boolean'&&(s.sourceTrustExpiresAt===null||Number.isSafeInteger(s.sourceTrustExpiresAt))){
-                state=s.state;sourceTrustExpiresAt=s.sourceTrustExpiresAt;resumeAvailable=s.resumeAvailable&&env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&dashboardMode(env)==='manage'
-              }
-            }catch{state='status-unavailable'}
+            const v=await read(()=>authority.resumeStatus!(p.decision,p.recipient!));
+            if(v&&['awaiting-authority','awaiting-recovery-proof','awaiting-artifact','resume-required'].includes(v.state)&&typeof v.resumeAvailable==='boolean'&&(v.sourceTrustExpiresAt===null||Number.isSafeInteger(v.sourceTrustExpiresAt))){
+              state=v.state;sourceTrustExpiresAt=v.sourceTrustExpiresAt;resumeAvailable=v.resumeAvailable&&env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&dashboardMode(env)==='manage';
+            }else state='status-unavailable';
           }
-          if(state==='awaiting-artifact'&&p.recipient&&typeof env.LOGICAL_MAPPING_CANDIDATES?.summary==='function'){
-            try{const m=await env.LOGICAL_MAPPING_CANDIDATES.summary(p.decision.workspace,p.decision.sourceNode,p.enrolledNodeId)
-              const stages=['waiting-catalog','awaiting-owner','approved']
-              if(m&&stages.includes(m.source)&&stages.includes(m.recipient)&&['waiting','matched','different'].includes(m.catalogMatch)&&[m.sourceRecords,m.recipientRecords,m.matchedRecords].every(v=>v===null||Number.isSafeInteger(v)&&v>=0&&v<=1024))mapping={source:m.source,recipient:m.recipient,catalogMatch:m.catalogMatch,sourceRecords:m.sourceRecords,recipientRecords:m.recipientRecords,matchedRecords:m.matchedRecords}
-            }catch{/* do not infer matching data */}
+          if(state==='awaiting-artifact'&&p.recipient){
+            mappingPending??=mappingRead();
+            restorePending??=restoreRead();
+            evidencePending??=restorePending.then(v=>v?.state==='not-started'?evidenceRead():null);
+            const m=await mappingPending;
+            const stages=['waiting-catalog','awaiting-owner','approved'];
+            if(m&&stages.includes(m.source)&&stages.includes(m.recipient)&&['waiting','matched','different'].includes(m.catalogMatch)&&[m.sourceRecords,m.recipientRecords,m.matchedRecords].every(v=>v===null||Number.isSafeInteger(v)&&v>=0&&v<=1024))mapping={source:m.source,recipient:m.recipient,catalogMatch:m.catalogMatch,sourceRecords:m.sourceRecords,recipientRecords:m.recipientRecords,matchedRecords:m.matchedRecords};
           }
           if(state==='awaiting-artifact'&&mapping?.source==='approved'&&mapping.recipient==='approved'&&env.GATE_LOGICAL_MATCH_ENABLED==='true'&&typeof env.LOGICAL_MAPPING_CANDIDATES?.matchSummary==='function'){
-            try{const v=await env.LOGICAL_MAPPING_CANDIDATES.matchSummary(p.decision.workspace,p.decision.sourceNode,p.enrolledNodeId,refresh?.requestedAt);if(validMatchResult(v,now()))dataMatch=v}catch{/* never infer data equality */}
+            try{const v=await read(()=>env.LOGICAL_MAPPING_CANDIDATES!.matchSummary!(p.decision.workspace,p.decision.sourceNode,p.enrolledNodeId,refresh?.requestedAt));if(validMatchResult(v,now()))dataMatch=v}catch{/* never infer data equality */}
           }
           if(state==='awaiting-artifact'&&p.recipient&&r2JoinReady(env)&&typeof env.JOIN_R2_RESTORE_OWNER?.status==='function'){
-            try{const status=await env.JOIN_R2_RESTORE_OWNER.status(p.decision,p.recipient);if(['not-started','awaiting-envelope','envelope-ready','expired-or-revoked','snapshot-validated','resume-required'].includes(status.state))r2Restore=status.state;const v=status.preview;if(r2Restore==='snapshot-validated'&&v&&[v.connectorCount,v.customDefinitionCount].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100000)&&Number.isSafeInteger(v.verifiedAt)&&v.verifiedAt>0&&v.verifiedAt<=now())r2Preview={connectorCount:v.connectorCount,customDefinitionCount:v.customDefinitionCount,verifiedAt:v.verifiedAt};if(r2Restore==='snapshot-validated'&&!r2Preview)r2Restore=null
+            try{const status=await (restorePending??restoreRead());if(!status)throw Error('owner_restore_status_unavailable');if(['not-started','awaiting-envelope','envelope-ready','expired-or-revoked','snapshot-validated','resume-required'].includes(status.state))r2Restore=status.state;const v=status.preview;if(r2Restore==='snapshot-validated'&&v&&[v.connectorCount,v.customDefinitionCount].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100000)&&Number.isSafeInteger(v.verifiedAt)&&v.verifiedAt>0&&v.verifiedAt<=now())r2Preview={connectorCount:v.connectorCount,customDefinitionCount:v.customDefinitionCount,verifiedAt:v.verifiedAt};if(r2Restore==='snapshot-validated'&&!r2Preview)r2Restore=null
               if(r2Restore==='not-started'&&env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED==='true'){
-                const e=await r2JoinEvidence(p,env);
+                const e=await (evidencePending??evidenceRead());
                 if(!e)r2Restore='restore-evidence-unavailable';
                 else if(!e.workspaceRecoveryFingerprint||!e.workspaceRecoveryEnvelopeSHA256||!e.workspaceRecoveryKeyId)r2Restore='workspace-recovery-pending';
                 else {
-                  try{await r2JoinIntent(store,env,p.enrolledNodeId,now()+4*60*60_000,now)}
+                  try{r2JoinIntentFromEvidence(store,env,p,now()+4*60*60_000,now,status,e)}
                   catch{r2Restore='restore-evidence-unavailable'}
                 }
               }
@@ -909,13 +948,19 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
                 typeof k.recipientRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.recipientRecoveryFingerprint)&&
                 k.recipientRecoveryFingerprint===p.recipient.recoveryFingerprint&&Number.isSafeInteger(k.keyEpoch)&&k.keyEpoch>0&&k.keyEpoch<=0xffffffff&&k.keyEpoch===p.decision.keyEpoch)
                 recoveryIdentity={sourceRecoveryFingerprint:k.sourceRecoveryFingerprint,recipientRecoveryFingerprint:k.recipientRecoveryFingerprint,keyEpoch:k.keyEpoch,...(typeof k.workspaceRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.workspaceRecoveryFingerprint)&&k.workspaceRecoveryFingerprint!==k.sourceRecoveryFingerprint&&k.workspaceRecoveryFingerprint!==k.recipientRecoveryFingerprint?{workspaceRecoveryFingerprint:k.workspaceRecoveryFingerprint}:{})}
-            }catch{/* unverified */}
+            }catch{r2Restore='restore-evidence-unavailable'}
           }
-          if(refresh&&env.GATE_LOGICAL_MATCH_ENABLED==='true')recheck={requestedAt:refresh.requestedAt,status:dataMatch&&dataMatch.state!=='not-verified'?'complete':now()-refresh.requestedAt>180_000?'timeout':'pending'}
+          // A claim or enrollment changed while waiting: discard all derived
+          // authority results, never offer a stale action for a rotated pair.
+          if(JSON.stringify(readJoin(store,p.enrolledNodeId))!==JSON.stringify(p)||!joinSourceLive(store,p.decision.sourceNode)||!joinSourceLive(store,p.enrolledNodeId)){
+            state='status-unavailable';sourceTrustExpiresAt=null;resumeAvailable=false;
+            dataMatch=null;r2Restore=null;recoveryIdentity=null;r2Preview=null;mapping=null;
+          }
+          if(refresh&&state!=='status-unavailable'&&env.GATE_LOGICAL_MATCH_ENABLED==='true')recheck={requestedAt:refresh.requestedAt,status:dataMatch&&dataMatch.state!=='not-verified'?'complete':now()-refresh.requestedAt>180_000?'timeout':'pending'}
           return {source:p.decision.sourceNode,recipient:p.enrolledNodeId,state,sourceTrustExpiresAt,resumeAvailable,mapping,dataMatch,recheck,r2Restore,r2Preview,recoveryIdentity}
-        },unknown)
+        })()
       }))
-      const nodes=nodeRows.map(node=>{const logicalJoins=joinStatus.filter(j=>j.source===node.id||j.recipient===node.id).map(j=>({peerId:j.source===node.id?j.recipient:j.source,role:j.source===node.id?'source':'recipient',state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&j.resumeAvailable,mapping:j.mapping,match:j.dataMatch?.state??'not-verified',...(j.dataMatch?{dataMatch:j.dataMatch}:{}),...(j.recheck?{matchRecheck:j.recheck}:{}),...(j.r2Restore?{r2Restore:j.r2Restore}:{}),...(j.r2Preview?{r2Preview:j.r2Preview}:{}),...(j.recoveryIdentity?{recoveryIdentity:j.recoveryIdentity}:{})}));const heartbeatStatus=node.revokedAt!==null?"revoked":node.lastSeen===null?"never":current-node.lastSeen>5*60_000?"stale":"current";return {...node,heartbeatStatus,...(logicalJoins.length?{logicalJoins}:{})}})
+      const nodes=nodeRows.map(node=>{const logicalJoins=joinStatus.filter(j=>j.source===node.id||j.recipient===node.id).map(j=>({peerId:j.source===node.id?j.recipient:j.source,role:j.source===node.id?'source':'recipient',state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&j.resumeAvailable,mapping:j.mapping,match:j.dataMatch?.state??'not-verified',...(j.dataMatch?{dataMatch:j.dataMatch}:{}),...(j.recheck?{matchRecheck:j.recheck}:{}),...(j.r2Restore?{r2Restore:j.r2Restore}:{}),...(j.r2Preview?{r2Preview:j.r2Preview}:{}),...(j.recoveryIdentity?{recoveryIdentity:j.recoveryIdentity}:{})}));const heartbeatStatus=node.revokedAt!==null?"revoked":node.lastSeen===null?"never":current-node.lastSeen>5*60_000?"stale":"current";const admin=wickAdminOrigin(env,node);return {...node,heartbeatStatus,...(admin?{wickAdminOrigin:admin}:{}),...(logicalJoins.length?{logicalJoins}:{})}})
       const pendingRevocations = pendingRevocationCount(store)
       // Publish only the actual validated machine endpoint and workspace, never
       // Access settings, registry internals or tokens. This path has passed owner auth.

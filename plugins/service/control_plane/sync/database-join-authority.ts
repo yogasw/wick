@@ -147,7 +147,14 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
   async function confirmedResumeClaim(decision:DatabaseJoinDecision,recipient:JoinRecipient){
     const parsed=parseJoinDecision(decision,intentOf(decision)),pub=await parseRecoveryPublic(recipient?.recoveryPublic);
     if(!parsed||decision.strategy!=='logical-merge'||decision.graphId!==d.graphId||!pub||pub.recoveryFingerprint!==recipient.recoveryFingerprint||Object.keys(recipient).length!==4||!ID.test(recipient.nodeId)||recipient.nodeId===decision.sourceNode||!isToken(recipient.fingerprint)||
-      !await crypto.subtle.verify(alg,d.verificationKey,bytes(decision.signature),signingInput(decision))||await d.strategyReady(decision.strategy)!==true||await d.verifyRecipient(decision,recipient)!==true||!sameSource(decision,await d.verifiedSource(intentOf(decision),decision)))throw DENY()
+      !await crypto.subtle.verify(alg,d.verificationKey,bytes(decision.signature),signingInput(decision)))throw DENY()
+    // Independent read-only proof checks run concurrently after the signed
+    // invitation and the recipient's exact public recovery identity validate.
+    const [ready,claimed,source]=await Promise.all([
+      d.strategyReady(decision.strategy),d.verifyRecipient(decision,recipient),
+      d.verifiedSource(intentOf(decision),decision)
+    ])
+    if(ready!==true||claimed!==true||!sameSource(decision,source))throw DENY()
     const row=d.store.get<Row>(key(decision.ticketHash))
     if(!row||!sameDecision(row.decision,decision)||row.recipient&&JSON.stringify(row.recipient)!==JSON.stringify(recipient))throw DENY()
     return row
