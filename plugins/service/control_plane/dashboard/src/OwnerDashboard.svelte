@@ -114,7 +114,7 @@
   let approvalRegistryVerified = $state(false);
   // Mirrors the Worker's DASHBOARD_MODE; the Worker refuses writes itself.
   let mode = $state<'readonly'|'manage'>('readonly');
-  let canWrite = $derived(mode === 'manage' && approvalRegistryVerified);
+  let canWrite = $derived(mode === 'manage' && online && approvalRegistryVerified);
   let now = $state(Date.now());
   let online = $state(typeof navigator === 'undefined' ? true : navigator.onLine !== false);
   let visible = $state(typeof document === 'undefined' || !document.hidden);
@@ -124,7 +124,7 @@
   function manualRefresh(){
     if(manualCooldown||quietRefreshing)return;
     manualCooldown=true;
-    manualTimer=setTimeout(()=>manualCooldown=false,250);
+    manualTimer=setTimeout(()=>manualCooldown=false,2000);
     void reload();
   }
   let summary = $derived(summarizeNodes(nodes, now));
@@ -441,8 +441,9 @@
     const active=new AbortController();
     controller=active;
     try{
-      events=await loadOwnerAudit({signal:active.signal});
-      refreshError='';
+      const value=await loadOwnerAudit({signal:active.signal});
+      if(active!==controller||!online)return;
+      events=value;refreshError='';
     }catch(error){
       approvalRegistryVerified=false;
       events=[];
@@ -464,7 +465,7 @@
     if(state!=='ready'){state='loading';approvalRegistryVerified=false;}
     try {
       const result = await loadOwnerOverview({ signal: active.signal, includeAudit });
-      if (active !== controller) return;
+      if (active !== controller || !online) return;
       nodes = result.nodes;
       pendingRevocations = result.pendingRevocations ?? 0;
       if(includeAudit)events = result.events;
