@@ -184,6 +184,16 @@ function pruneExpired(tx: Store, prefix: string, current: number, expiryKey: str
 
 const syncKey = (id: string) => 'sync-now:' + id
 
+// Authority readiness already has a two-second budget. This leaves headroom
+// for authentication, registry reads, and the dashboard's ten-second timeout.
+async function boundedOwnerJoinStatus<T>(read:()=>Promise<T>,unknown:T):Promise<T>{
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([read(),new Promise<T>(resolve=>{timer=setTimeout(()=>resolve(unknown),4000)})])
+  } catch { return unknown }
+  finally { if(timer!==undefined)clearTimeout(timer) }
+}
+
 // On by default once the proof-v1 machine ingress is configured; set
 // GATE_DELTA_SYNC_REQUESTS="false" to turn it off. Any other value is off.
 // Service binding is a distinct private metadata capability; a binding or
@@ -850,52 +860,60 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
       }))
       const joinRows=store.list<PendingDatabaseJoin>('database-join:',201).map(([,p])=>p)
       const authority=joinAuthority(env)
-      const joinStatus=await Promise.all(joinRows.slice(0,200).map(async p=>{
-        let state:string=p.state,sourceTrustExpiresAt:number|null=null,resumeAvailable=false
-        let dataMatch:MatchResult|null=null
-        const refresh=matchRecheck(store,p)
-        let recheck:{requestedAt:number,status:string}|null=null
-        let r2Restore:string|null=null
-        let recoveryIdentity:{sourceRecoveryFingerprint:string;recipientRecoveryFingerprint:string;keyEpoch:number;workspaceRecoveryFingerprint?:string}|null=null
-        let r2Preview:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}|null=null
-        let mapping:{source:string;recipient:string;catalogMatch:string;sourceRecords:number|null;recipientRecords:number|null;matchedRecords:number|null}|null=null
-        if(p.recipient&&typeof authority?.resumeStatus==='function'){
-          try{const s=await authority.resumeStatus(p.decision,p.recipient)
-            if(['awaiting-authority','awaiting-recovery-proof','awaiting-artifact','resume-required'].includes(s.state)&&typeof s.resumeAvailable==='boolean'&&(s.sourceTrustExpiresAt===null||Number.isSafeInteger(s.sourceTrustExpiresAt))){
-              state=s.state;sourceTrustExpiresAt=s.sourceTrustExpiresAt;resumeAvailable=s.resumeAvailable&&env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&dashboardMode(env)==='manage'
-            }
-          }catch{state='status-unavailable'}
-        }
-        if(state==='awaiting-artifact'&&p.recipient&&typeof env.LOGICAL_MAPPING_CANDIDATES?.summary==='function'){
-          try{const m=await env.LOGICAL_MAPPING_CANDIDATES.summary(p.decision.workspace,p.decision.sourceNode,p.enrolledNodeId)
-            const stages=['waiting-catalog','awaiting-owner','approved']
-            if(m&&stages.includes(m.source)&&stages.includes(m.recipient)&&['waiting','matched','different'].includes(m.catalogMatch)&&[m.sourceRecords,m.recipientRecords,m.matchedRecords].every(v=>v===null||Number.isSafeInteger(v)&&v>=0&&v<=1024))mapping={source:m.source,recipient:m.recipient,catalogMatch:m.catalogMatch,sourceRecords:m.sourceRecords,recipientRecords:m.recipientRecords,matchedRecords:m.matchedRecords}
-          }catch{/* do not infer matching data */}
-        }
-        if(state==='awaiting-artifact'&&mapping?.source==='approved'&&mapping.recipient==='approved'&&env.GATE_LOGICAL_MATCH_ENABLED==='true'&&typeof env.LOGICAL_MAPPING_CANDIDATES?.matchSummary==='function'){
-          try{const v=await env.LOGICAL_MAPPING_CANDIDATES.matchSummary(p.decision.workspace,p.decision.sourceNode,p.enrolledNodeId,refresh?.requestedAt);if(validMatchResult(v,now()))dataMatch=v}catch{/* never infer data equality */}
-        }
-        if(state==='awaiting-artifact'&&p.recipient&&r2JoinReady(env)&&typeof env.JOIN_R2_RESTORE_OWNER?.status==='function'){
-          try{const status=await env.JOIN_R2_RESTORE_OWNER.status(p.decision,p.recipient);if(['not-started','awaiting-envelope','envelope-ready','expired-or-revoked','snapshot-validated','resume-required'].includes(status.state))r2Restore=status.state;const v=status.preview;if(r2Restore==='snapshot-validated'&&v&&[v.connectorCount,v.customDefinitionCount].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100000)&&Number.isSafeInteger(v.verifiedAt)&&v.verifiedAt>0&&v.verifiedAt<=now())r2Preview={connectorCount:v.connectorCount,customDefinitionCount:v.customDefinitionCount,verifiedAt:v.verifiedAt};if(r2Restore==='snapshot-validated'&&!r2Preview)r2Restore=null
-            if(r2Restore==='not-started'&&env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED==='true'){
-              const e=await r2JoinEvidence(p,env);
-              if(!e)r2Restore='restore-evidence-unavailable';
-              else if(!e.workspaceRecoveryFingerprint||!e.workspaceRecoveryEnvelopeSHA256||!e.workspaceRecoveryKeyId)r2Restore='workspace-recovery-pending';
-              else {
-                try{await r2JoinIntent(store,env,p.enrolledNodeId,now()+4*60*60_000,now)}
-                catch{r2Restore='restore-evidence-unavailable'}
+      // Owner inventory must stay available even when a private Join service
+      // stalls. All enrichment here is read-only: a timed-out row reports
+      // unknown instead of inventing verified evidence or approval actions.
+      const joinStatus=await Promise.all(joinRows.slice(0,200).map(p=>{
+        const unknown={source:p.decision.sourceNode,recipient:p.enrolledNodeId,state:'status-unavailable',
+          sourceTrustExpiresAt:null,resumeAvailable:false,mapping:null,dataMatch:null,recheck:null,
+          r2Restore:null,r2Preview:null,recoveryIdentity:null}
+        return boundedOwnerJoinStatus(async()=>{
+          let state:string=p.state,sourceTrustExpiresAt:number|null=null,resumeAvailable=false
+          let dataMatch:MatchResult|null=null
+          const refresh=matchRecheck(store,p)
+          let recheck:{requestedAt:number,status:string}|null=null
+          let r2Restore:string|null=null
+          let recoveryIdentity:{sourceRecoveryFingerprint:string;recipientRecoveryFingerprint:string;keyEpoch:number;workspaceRecoveryFingerprint?:string}|null=null
+          let r2Preview:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}|null=null
+          let mapping:{source:string;recipient:string;catalogMatch:string;sourceRecords:number|null;recipientRecords:number|null;matchedRecords:number|null}|null=null
+          if(p.recipient&&typeof authority?.resumeStatus==='function'){
+            try{const s=await authority.resumeStatus(p.decision,p.recipient)
+              if(['awaiting-authority','awaiting-recovery-proof','awaiting-artifact','resume-required'].includes(s.state)&&typeof s.resumeAvailable==='boolean'&&(s.sourceTrustExpiresAt===null||Number.isSafeInteger(s.sourceTrustExpiresAt))){
+                state=s.state;sourceTrustExpiresAt=s.sourceTrustExpiresAt;resumeAvailable=s.resumeAvailable&&env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&dashboardMode(env)==='manage'
               }
-            }
-            const k=status.recoveryIdentity
-            if(r2Restore&&['awaiting-envelope','envelope-ready','snapshot-validated'].includes(r2Restore)&&k&&
-              typeof k.sourceRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.sourceRecoveryFingerprint)&&
-              typeof k.recipientRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.recipientRecoveryFingerprint)&&
-              k.recipientRecoveryFingerprint===p.recipient.recoveryFingerprint&&Number.isSafeInteger(k.keyEpoch)&&k.keyEpoch>0&&k.keyEpoch<=0xffffffff&&k.keyEpoch===p.decision.keyEpoch)
-              recoveryIdentity={sourceRecoveryFingerprint:k.sourceRecoveryFingerprint,recipientRecoveryFingerprint:k.recipientRecoveryFingerprint,keyEpoch:k.keyEpoch,...(typeof k.workspaceRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.workspaceRecoveryFingerprint)&&k.workspaceRecoveryFingerprint!==k.sourceRecoveryFingerprint&&k.workspaceRecoveryFingerprint!==k.recipientRecoveryFingerprint?{workspaceRecoveryFingerprint:k.workspaceRecoveryFingerprint}:{})}
-          }catch{/* unverified */}
-        }
-        if(refresh&&env.GATE_LOGICAL_MATCH_ENABLED==='true')recheck={requestedAt:refresh.requestedAt,status:dataMatch&&dataMatch.state!=='not-verified'?'complete':now()-refresh.requestedAt>180_000?'timeout':'pending'}
-        return {source:p.decision.sourceNode,recipient:p.enrolledNodeId,state,sourceTrustExpiresAt,resumeAvailable,mapping,dataMatch,recheck,r2Restore,r2Preview,recoveryIdentity}
+            }catch{state='status-unavailable'}
+          }
+          if(state==='awaiting-artifact'&&p.recipient&&typeof env.LOGICAL_MAPPING_CANDIDATES?.summary==='function'){
+            try{const m=await env.LOGICAL_MAPPING_CANDIDATES.summary(p.decision.workspace,p.decision.sourceNode,p.enrolledNodeId)
+              const stages=['waiting-catalog','awaiting-owner','approved']
+              if(m&&stages.includes(m.source)&&stages.includes(m.recipient)&&['waiting','matched','different'].includes(m.catalogMatch)&&[m.sourceRecords,m.recipientRecords,m.matchedRecords].every(v=>v===null||Number.isSafeInteger(v)&&v>=0&&v<=1024))mapping={source:m.source,recipient:m.recipient,catalogMatch:m.catalogMatch,sourceRecords:m.sourceRecords,recipientRecords:m.recipientRecords,matchedRecords:m.matchedRecords}
+            }catch{/* do not infer matching data */}
+          }
+          if(state==='awaiting-artifact'&&mapping?.source==='approved'&&mapping.recipient==='approved'&&env.GATE_LOGICAL_MATCH_ENABLED==='true'&&typeof env.LOGICAL_MAPPING_CANDIDATES?.matchSummary==='function'){
+            try{const v=await env.LOGICAL_MAPPING_CANDIDATES.matchSummary(p.decision.workspace,p.decision.sourceNode,p.enrolledNodeId,refresh?.requestedAt);if(validMatchResult(v,now()))dataMatch=v}catch{/* never infer data equality */}
+          }
+          if(state==='awaiting-artifact'&&p.recipient&&r2JoinReady(env)&&typeof env.JOIN_R2_RESTORE_OWNER?.status==='function'){
+            try{const status=await env.JOIN_R2_RESTORE_OWNER.status(p.decision,p.recipient);if(['not-started','awaiting-envelope','envelope-ready','expired-or-revoked','snapshot-validated','resume-required'].includes(status.state))r2Restore=status.state;const v=status.preview;if(r2Restore==='snapshot-validated'&&v&&[v.connectorCount,v.customDefinitionCount].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100000)&&Number.isSafeInteger(v.verifiedAt)&&v.verifiedAt>0&&v.verifiedAt<=now())r2Preview={connectorCount:v.connectorCount,customDefinitionCount:v.customDefinitionCount,verifiedAt:v.verifiedAt};if(r2Restore==='snapshot-validated'&&!r2Preview)r2Restore=null
+              if(r2Restore==='not-started'&&env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED==='true'){
+                const e=await r2JoinEvidence(p,env);
+                if(!e)r2Restore='restore-evidence-unavailable';
+                else if(!e.workspaceRecoveryFingerprint||!e.workspaceRecoveryEnvelopeSHA256||!e.workspaceRecoveryKeyId)r2Restore='workspace-recovery-pending';
+                else {
+                  try{await r2JoinIntent(store,env,p.enrolledNodeId,now()+4*60*60_000,now)}
+                  catch{r2Restore='restore-evidence-unavailable'}
+                }
+              }
+              const k=status.recoveryIdentity
+              if(r2Restore&&['awaiting-envelope','envelope-ready','snapshot-validated'].includes(r2Restore)&&k&&
+                typeof k.sourceRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.sourceRecoveryFingerprint)&&
+                typeof k.recipientRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.recipientRecoveryFingerprint)&&
+                k.recipientRecoveryFingerprint===p.recipient.recoveryFingerprint&&Number.isSafeInteger(k.keyEpoch)&&k.keyEpoch>0&&k.keyEpoch<=0xffffffff&&k.keyEpoch===p.decision.keyEpoch)
+                recoveryIdentity={sourceRecoveryFingerprint:k.sourceRecoveryFingerprint,recipientRecoveryFingerprint:k.recipientRecoveryFingerprint,keyEpoch:k.keyEpoch,...(typeof k.workspaceRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.workspaceRecoveryFingerprint)&&k.workspaceRecoveryFingerprint!==k.sourceRecoveryFingerprint&&k.workspaceRecoveryFingerprint!==k.recipientRecoveryFingerprint?{workspaceRecoveryFingerprint:k.workspaceRecoveryFingerprint}:{})}
+            }catch{/* unverified */}
+          }
+          if(refresh&&env.GATE_LOGICAL_MATCH_ENABLED==='true')recheck={requestedAt:refresh.requestedAt,status:dataMatch&&dataMatch.state!=='not-verified'?'complete':now()-refresh.requestedAt>180_000?'timeout':'pending'}
+          return {source:p.decision.sourceNode,recipient:p.enrolledNodeId,state,sourceTrustExpiresAt,resumeAvailable,mapping,dataMatch,recheck,r2Restore,r2Preview,recoveryIdentity}
+        },unknown)
       }))
       const nodes=nodeRows.map(node=>{const logicalJoins=joinStatus.filter(j=>j.source===node.id||j.recipient===node.id).map(j=>({peerId:j.source===node.id?j.recipient:j.source,role:j.source===node.id?'source':'recipient',state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&j.resumeAvailable,mapping:j.mapping,match:j.dataMatch?.state??'not-verified',...(j.dataMatch?{dataMatch:j.dataMatch}:{}),...(j.recheck?{matchRecheck:j.recheck}:{}),...(j.r2Restore?{r2Restore:j.r2Restore}:{}),...(j.r2Preview?{r2Preview:j.r2Preview}:{}),...(j.recoveryIdentity?{recoveryIdentity:j.recoveryIdentity}:{})}));const heartbeatStatus=node.revokedAt!==null?"revoked":node.lastSeen===null?"never":current-node.lastSeen>5*60_000?"stale":"current";return {...node,heartbeatStatus,...(logicalJoins.length?{logicalJoins}:{})}})
       const pendingRevocations = pendingRevocationCount(store)

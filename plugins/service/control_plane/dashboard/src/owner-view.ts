@@ -233,6 +233,7 @@ export function deviceMatchBlocker(node: Pick<OwnerNode, 'logicalJoins'>) {
 export function deviceJoinLabel(node: Pick<OwnerNode, 'logicalJoins'>) {
   const joins = node.logicalJoins ?? [];
   if (!joins.length) return 'No Join';
+  if (joins.some(join => join.state === 'status-unavailable')) return 'Join status unavailable';
   if (joins.some(join => join.state === 'resume-required' || join.state === 'expired')) return 'Resume required';
   if (joins.some(join => join.state !== 'awaiting-artifact')) return 'Recovery pending';
   if (joins.some(join => join.r2Restore === 'restore-evidence-unavailable')) return 'Restore evidence unavailable';

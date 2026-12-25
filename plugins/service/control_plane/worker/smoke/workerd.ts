@@ -13,6 +13,7 @@ import { managementBindings, frontBindings, writeFixture,
   frontRoute, exerciseFanout } from './revoke-fanout-fixture.ts'
 
 const fanout = process.argv.includes('--revoke-fanout')
+const slowOwner = process.argv.includes('--slow-owner-status')
 const enc = new TextEncoder()
 const proofRequired = process.env.WORKERD_TEST_DEVICE_PROOF !== '0'
 const authPair = await crypto.subtle.generateKey({
@@ -33,6 +34,10 @@ const bind={
   ...(proofRequired ? { NODE_REQUEST_AUTH: 'proof-v1', GATE_MACHINE_INGRESS_ENABLED: 'true', GATE_MACHINE_ORIGIN: machineOrigin }
     : { NODE_REQUEST_AUTH: 'legacy', ENROLLED_SYNC_DEVICE_PROOF: 'legacy' }),
   ENROLLED_SYNC_STAGING:"true",
+  ...(slowOwner?{GATE_DATABASE_JOIN_ENABLED:'true',GATE_JOIN_CHALLENGE_INGRESS_ENABLED:'true',
+    ENROLLED_SYNC_CHUNK_IDENTITY:'true',SYNC_AUTHORITY_GRAPH_ID:'a'.repeat(64),
+    SYNC_AUTHORITY_STATUS_MODE:'production',GATE_CHUNK_INGRESS_ENABLED:'true',
+    GATE_KEY_ENVELOPE_INGRESS_ENABLED:'true'}:{}),
   ...(fanout ? {REVOCATION_FANOUT_ENABLED:"true"} : {}),
   WORKSPACE_ID:'workerd-flow',ACCESS_TEAM_URL:issuer,ACCESS_AUDIENCE:'test-aud',
   ACCESS_OWNER_SUB:claims.sub,DASHBOARD_ORIGIN:origin,
@@ -44,10 +49,27 @@ if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('inv
 const bindings=Object.entries(bind).map(([name,value])=>'(name='+JSON.stringify(name)+',text='+JSON.stringify(value)+')')
 bindings.push('(name="REGISTRY",durableObjectNamespace=(className="Registry"))')
 if (fanout) bindings.push(...managementBindings)
+if (slowOwner) for(const name of ['DATABASE_JOIN_AUTHORITY','JOIN_REVOKER','DATABASE_JOIN_CHALLENGE','CHUNK_COORDINATOR','CHUNK_RECIPIENT_COORDINATOR','KEY_ENVELOPE_PUBLISHER','KEY_ENVELOPE_RECIPIENT']){
+  bindings.push('(name='+JSON.stringify(name)+',service=(name="slow",entrypoint="Slow"))')
+}
 const cwd = await mkdtemp(join(tmpdir(), 'wick-worker-smoke-'))
 await mkdir(join(cwd, 'flow-state'))
 await writeFile(join(cwd,'management.mjs'),`
-export { default, Registry } from './worker/src/index.mjs';
+export { default } from './worker/src/index.mjs';
+import { Registry as RealRegistry } from './worker/src/index.mjs';
+export class Registry extends RealRegistry {
+  fetch(request){
+    if(${slowOwner}&&new URL(request.url).pathname==='/fixture-seed-join'){
+      return request.json().then(p=>{
+        this.store.put('database-join:'+p.recipient,{enrolledNodeId:p.recipient,
+          decision:{workspace:'workerd-flow',sourceNode:p.source,ticketHash:'T'.repeat(43)},
+          recipient:{nodeId:p.recipient},state:'awaiting-artifact'});
+        return Response.json({ok:true});
+      });
+    }
+    return super.fetch(request);
+  }
+}
 export { RegistrySyncIdentity } from './worker/src/sync-identity.mjs';
 `)
 const managementModules = ['management', ...await writeWorkerModules(cwd, ['worker/src/index', 'worker/src/sync-identity'])]
@@ -63,6 +85,7 @@ const config=[
   'durableObjectNamespaces=[(className="Registry",uniqueKey="ephemeral-fixture",enableSql=true)],',
   'durableObjectStorage=(localDisk="state"))),',
   '(name="fixture",worker=(compatibilityDate="2026-12-17",modules=[(name="jwks.js",esModule=embed "jwks.js")])),',
+  ...(slowOwner?['(name="slow",worker=(compatibilityDate="2026-12-17",modules=[(name="slow.mjs",esModule=embed "slow.mjs")])),']:[]),
   ...revokeServices.map((service) => service + ','),
   '(name="state",disk=(path="flow-state",writable=true)),',
   '(name="front",worker=(compatibilityDate="2026-12-17",modules=[(name="front.mjs",esModule=embed "front.mjs")],bindings=[(name="MGMT",service=(name="management")),(name="REGISTRY",durableObjectNamespace=(serviceName="management",className="Registry")),(name="IDENTITY",service=(name="management",entrypoint="RegistrySyncIdentity"))' + (fanout ? ','+frontBindings.join(',') : '') + ']))],',
@@ -77,11 +100,20 @@ export default {async fetch(request,env) {
     target.headers.set('x-wick-gate-machine-workspace', ${JSON.stringify(bind.WORKSPACE_ID)});
     return env.REGISTRY.get(env.REGISTRY.idFromName(${JSON.stringify(bind.WORKSPACE_ID)})).fetch(target);
   }
+  if (${slowOwner}&&path==='/fixture-seed-join')return env.REGISTRY.get(env.REGISTRY.idFromName(${JSON.stringify(bind.WORKSPACE_ID)})).fetch(request);
   if (path !== "/fixture-identity") return env.MGMT.fetch(request);
   const {workspace,nodeId,token,sequence} = await request.json();
   return Response.json(await env.IDENTITY.authenticate(workspace,nodeId,token,sequence));
 }};
 `)
+if(slowOwner)await writeFile(join(cwd,'slow.mjs'),`
+import {WorkerEntrypoint} from 'cloudflare:workers';
+export class Slow extends WorkerEntrypoint{
+  readiness(){} issue(){} queueJoin(){} revokeNode(){}
+  challengeSource(){} challengeRecipient(){} offerChallenge(){} answerChallenge(){}
+  async resumeStatus(){await new Promise(r=>setTimeout(r,11000));return {state:'awaiting-artifact',resumeAvailable:false,sourceTrustExpiresAt:null}}
+}
+`);
 await writeFile(join(cwd, 'flow.capnp'), config)
 await writeFile(join(cwd, 'jwks.js'), 'export default {fetch(){return Response.json('+JSON.stringify({keys:[authJWK]})+')}}')
 const runtime = spawn(process.env.WORKERD_BIN ?? 'workerd', ['serve','flow.capnp','config'], { cwd })
@@ -169,7 +201,23 @@ try {
   assert.equal((await authB(pathB,'heartbeat',{version:'synthetic-b'},1)).status,200)
   if (proofRequired) assert.equal((await auth('poll',{},99,{signer:keyB.privateKey})).status,401)
   assert.equal((await authB(path,'poll',{},2)).status,401)
-  if (fanout) {
+  if(slowOwner){
+    const seeded=await call('/fixture-seed-join',{source:node.id,recipient:enrolledB.body.node.id})
+    assert.equal(seeded.status,200);
+    const before=performance.now();
+    const actual=await owner('/v1/nodes',null);
+    assert.equal(actual.status,200);
+    assert.equal(actual.body.nodes.length,2);
+    for(const n of actual.body.nodes){
+      assert.equal(n.logicalJoins[0].state,'status-unavailable');
+      assert.equal(n.logicalJoins[0].match,'not-verified');
+      assert.equal(n.logicalJoins[0].resumeAvailable,false);
+    }
+    assert.ok(performance.now()-before<5000);
+    assert.equal((await owner('/v1/audit',null)).status,200);
+    assert.equal((await call('/v1/nodes',null)).status,401);
+    console.log('PASS real Workerd populated owner inventory with stalled private RPC',Math.round(performance.now()-before),'ms');
+  } else if (fanout) {
     await exerciseFanout(call,owner,bind.WORKSPACE_ID,node.id)
     console.log("PASS: Workerd local registry, actual snapshot and KMS revocation, partial/retry and prior rights denial")
   } else {

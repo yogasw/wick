@@ -140,6 +140,7 @@ test('compact Join distinguishes each restore prerequisite without inventing a d
   assert.equal(deviceJoinLabel(n('envelope-ready')),'Waiting for node restore');
   assert.equal(deviceJoinLabel(n('restore-evidence-unavailable')),'Restore evidence unavailable');
   assert.equal(deviceJoinLabel(n('workspace-recovery-pending')),'Recovery deposit required');
+  assert.equal(deviceJoinLabel({logicalJoins:[{state:'status-unavailable'}]} as any),'Join status unavailable');
   assert.equal(deviceJoinLabel(n('resume-required')),'Restore approval required');
   assert.equal(deviceMatchLabel(n('envelope-ready')),'Not verified');
   assert.equal(deviceMatchBlocker(n('envelope-ready')),'Waiting for R2 validation');

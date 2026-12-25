@@ -778,6 +778,28 @@ test('owner lists exact approved backup recovery identities, not key material or
  store.put('database-join:'+recipient,{decision,recipient:claimed,enrolledNodeId:recipient,enrolledFingerprint:'r'.repeat(43),state:'awaiting-artifact'});
  env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED='true';
  status={state:'not-started'};
+ // A stalled private read may not hide the paired nodes or imply consent.
+ const restoreStatus=env.JOIN_R2_RESTORE_OWNER.status;
+ let release:()=>void;
+ const waiting=new Promise<void>(r=>{release=r});
+ env.JOIN_R2_RESTORE_OWNER.status=async (...args)=>{await waiting;return restoreStatus(...args)};
+ const before=performance.now();
+ try {
+  const delayed=await f.owner('/v1/nodes');
+  assert.equal(delayed.status,200);
+  assert.ok(performance.now()-before<9000,'owner read exceeded dashboard budget');
+  const rows=await delayed.json();
+  assert.equal(rows.nodes.length,2);
+  for(const n of rows.nodes){
+   assert.equal(n.logicalJoins[0].state,'status-unavailable');
+   assert.equal(n.logicalJoins[0].resumeAvailable,false);
+   assert.equal(n.logicalJoins[0].mapping,null);
+   assert.equal(n.logicalJoins[0].match,'not-verified');
+   assert.equal(n.logicalJoins[0].r2Restore,undefined);
+  }
+  assert.equal((await f.owner('/v1/audit')).status,200);
+  assert.equal((await f.call('/v1/nodes')).status,401);
+ } finally { env.JOIN_R2_RESTORE_OWNER.status=restoreStatus;release!() }
  const evidence={...decision,recoveryFingerprint:sourceRecoveryFingerprint,policyEpoch:1};
  env.JOIN_R2_SOURCE_EVIDENCE={async evidence(){return evidence}};
  for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)assert.equal(node.logicalJoins[0].r2Restore,'workspace-recovery-pending');
