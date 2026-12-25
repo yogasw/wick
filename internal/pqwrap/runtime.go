@@ -10,6 +10,11 @@ import (
 )
 
 const (
+	// NativeReleaseCLI is the fixed native executable protocol for RKMS release.
+	NativeReleaseCLI = "wick-native-release-cli-v1"
+	// NativeReleaseCommand is the versioned executable entrypoint for that protocol.
+	NativeReleaseCommand = "rkms-release-v1"
+
 	ModeEnv       = "WICK_KMS_MODE"
 	ModeRemote    = "workspace-rkms"
 	CoreStore     = "core"
@@ -22,6 +27,12 @@ var ErrRemoteLocked = errors.New("workspace RKMS is locked: verified startup rel
 func RemoteRequired() bool {
 	mode := os.Getenv(ModeEnv)
 	return mode != "" && mode != "local"
+}
+
+// RemoteConnectorRequired identifies the existing core-owned native consumer
+// of an independent store. A connector manifest cannot assign this role.
+func RemoteConnectorRequired(key string) bool {
+	return key == ExchangeStore && RemoteRequired()
 }
 
 type runtimeMaterial struct {
