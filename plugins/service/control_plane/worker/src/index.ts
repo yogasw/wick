@@ -341,7 +341,7 @@ async function requestJoinMatchRecheck(store:Store,request:Request,env:WorkerEnv
  return reply({status:'waiting-for-fresh-evidence',requestedAt},202)
 }
 function r2JoinReady(env:WorkerEnv){
- return env.GATE_JOIN_R2_RESTORE_ENABLED==='true'&&env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&!!env.JOIN_INVITATION_APPROVAL&&!!env.JOIN_R2_RESTORE_OWNER&&!!env.JOIN_R2_SOURCE_EVIDENCE&&!!env.JOIN_R2_ENVELOPE&&!!env.JOIN_R2_CHUNK_READER&&!!joinAuthority(env);
+ return env.GATE_JOIN_R2_RESTORE_ENABLED==='true'&&env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&!!env.JOIN_INVITATION_APPROVAL&&typeof env.JOIN_R2_RESTORE_OWNER?.status==='function'&&!!env.JOIN_R2_SOURCE_EVIDENCE&&!!env.JOIN_R2_ENVELOPE&&!!env.JOIN_R2_CHUNK_READER&&!!joinAuthority(env);
 }
 // Evidence is exact to the invitation's immutable baseline. Workspace mode
 // cannot offer a passkey ceremony until the independently verified deposit
@@ -355,10 +355,21 @@ async function r2JoinIntent(store:Store,env:WorkerEnv,nodeId:unknown,expiresAt:n
  assert(r2JoinReady(env)&&identifier(nodeId)&&Number.isSafeInteger(expiresAt),409,'join_r2_unavailable')
  const p=readJoin(store,nodeId as string)
  assert(p?.recipient&&p.state==='awaiting-artifact'&&p.enrolledNodeId===nodeId&&joinSourceLive(store,p.decision.sourceNode)&&joinSourceLive(store,nodeId as string),409,'join_r2_unavailable')
+ let status;
+ try{status=await env.JOIN_R2_RESTORE_OWNER!.status!(p.decision,p.recipient)}catch{throw new Problem(409,'join_r2_unavailable')}
+ assert(status&&(status.state==='not-started'||status.state==='resume-required'),409,'join_r2_unavailable')
+ const renewal=status.state==='resume-required'?status.renewalScope:undefined
+ assert(status.state!=='resume-required'||renewal,409,'join_r2_unavailable')
+ // A valid prior source-assisted permit stays source-assisted. A prior
+ // workspace permit cannot silently downgrade if the flag is disabled.
+ const workspaceMode=renewal?Object.hasOwn(renewal,'workspaceRecoveryFingerprint'):env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED==='true'
+ assert(!workspaceMode||env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED==='true',409,'join_r2_unavailable')
  const e=await r2JoinEvidence(p,env)
  assert(e,409,'join_r2_unavailable')
- const intent:JoinRestoreIntent={kind:'r2-existing-baseline',workspace:p.decision.workspace,graphId:p.decision.graphId,ticketHash:p.decision.ticketHash,sourceNode:p.decision.sourceNode,recipientNode:p.recipient.nodeId,sourceRecoveryFingerprint:e.recoveryFingerprint,recipientFingerprint:p.recipient.fingerprint,recipientRecoveryFingerprint:p.recipient.recoveryFingerprint,dataset:p.decision.dataset,manifestDigest:p.decision.manifestDigest,receiptDigest:p.decision.receiptDigest,generation:p.decision.generation,keyEpoch:p.decision.keyEpoch,policyEpoch:e.policyEpoch,expiresAt,...(env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED==='true'?{workspaceRecoveryFingerprint:e.workspaceRecoveryFingerprint,workspaceRecoveryEnvelopeSHA256:e.workspaceRecoveryEnvelopeSHA256,workspaceRecoveryKeyId:e.workspaceRecoveryKeyId}:{})}
+ const intent:JoinRestoreIntent={kind:'r2-existing-baseline',workspace:p.decision.workspace,graphId:p.decision.graphId,ticketHash:p.decision.ticketHash,sourceNode:p.decision.sourceNode,recipientNode:p.recipient.nodeId,sourceRecoveryFingerprint:e.recoveryFingerprint,recipientFingerprint:p.recipient.fingerprint,recipientRecoveryFingerprint:p.recipient.recoveryFingerprint,dataset:p.decision.dataset,manifestDigest:p.decision.manifestDigest,receiptDigest:p.decision.receiptDigest,generation:p.decision.generation,keyEpoch:p.decision.keyEpoch,policyEpoch:e.policyEpoch,expiresAt,...(workspaceMode?{workspaceRecoveryFingerprint:e.workspaceRecoveryFingerprint,workspaceRecoveryEnvelopeSHA256:e.workspaceRecoveryEnvelopeSHA256,workspaceRecoveryKeyId:e.workspaceRecoveryKeyId}:{})}
  assert(validJoinRestoreIntent(intent,env.WORKSPACE_ID??'',env.SYNC_AUTHORITY_GRAPH_ID??'',now()),409,'join_r2_unavailable')
+ const {expiresAt:_,...scope}=intent
+ assert(!renewal||JSON.stringify(scope)===JSON.stringify(renewal),409,'join_r2_unavailable')
  return {intent,decision:p.decision,recipient:p.recipient}
 }
 async function beginR2JoinRestore(store:Store,request:Request,env:WorkerEnv,now:Now){

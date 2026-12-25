@@ -37,7 +37,7 @@ test('owner status reports only fingerprints and epoch from exact approved backu
  assert.deepEqual(await api.ownerStatus(f.decision,f.recipient),{state:'envelope-ready',recoveryIdentity});
  await assert.rejects(api.ownerStatus(f.decision,{...f.recipient,recoveryFingerprint:hash('9')}));
  f.current(false);assert.deepEqual(await api.ownerStatus(f.decision,f.recipient),{state:'expired-or-revoked'});
- f.current(true);f.expire();assert.deepEqual(await api.ownerStatus(f.decision,f.recipient),{state:'resume-required'});
+ f.current(true);f.expire();const {expiresAt:_,...renewalScope}=f.intent;assert.deepEqual(await api.ownerStatus(f.decision,f.recipient),{state:'resume-required',renewalScope});
  f.db.close();
 });
 test('no retarget, different snapshot, replacement envelope or out-of-manifest chunk',async()=>{
@@ -138,6 +138,16 @@ test('expired unfinished restore can renew only its exact prior scope and envelo
  f.expire();assert.equal((await api.ownerStatus(f.decision,f.recipient)).state,'resume-required');
  const renewal={...f.intent,expiresAt:f.deps.now()+30000};
  await assert.rejects(api.approve({...renewal,manifestDigest:'f'.repeat(64)},f.decision,f.recipient,{}));
+ const custody={workspaceRecoveryFingerprint:hash('7'),workspaceRecoveryEnvelopeSHA256:hash('8'),workspaceRecoveryKeyId:'snapshot-key'};
+ const enabled=createJoinR2RestorePolicy({...f.deps,committedEnvelope:undefined,workspaceRecoveryEnabled:true,
+  sourceEvidence:async()=>{const e=await f.deps.sourceEvidence();return e&&{...e,...custody};},
+  rewrapWorkspace:async()=>{throw Error('unapproved workspace release');}});
+ const {expiresAt:_,...renewalScope}=f.intent;
+ assert.deepEqual(await enabled.ownerStatus(f.decision,f.recipient),{state:'resume-required',renewalScope});
+ await assert.rejects(enabled.approve({...renewal,...custody},f.decision,f.recipient,{}));
+ f.possession(false);assert.deepEqual(await enabled.ownerStatus(f.decision,f.recipient),{state:'expired-or-revoked'});f.possession(true);
+ f.current(false);assert.deepEqual(await enabled.ownerStatus(f.decision,f.recipient),{state:'expired-or-revoked'});f.current(true);
+
  assert.equal((await api.approve(renewal,f.decision,f.recipient,{})).status,'approved');
  const poll=await api.poll('recipient',{});assert.equal(poll?.envelopeDigest,digest);assert.equal(poll?.envelopeCommitted,true);
  f.db.close();

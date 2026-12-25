@@ -28,6 +28,7 @@ export type JoinRestoreIntent={
 type Row={intent:JoinRestoreIntent;decision:DatabaseJoinDecision;recipient:JoinRecipient;signature:string;envelopeDigest?:string;schemaDigest?:string;preview?:JoinRestorePreview;previewSignature?:string};
 export type SignedJoinRestorePermit={intent:JoinRestoreIntent;signature:string;recipientPublic:string;envelopeDigest?:string;envelopeCommitted:boolean;schemaDigest?:string;artifactSignature?:string;preview?:JoinRestorePreview;previewSignature?:string};
 export type JoinRecoveryIdentity={sourceRecoveryFingerprint:string;recipientRecoveryFingerprint:string;keyEpoch:number;workspaceRecoveryFingerprint?:string};
+export type JoinRestoreRenewalScope=Omit<JoinRestoreIntent,'expiresAt'>;
 export type JoinRestoreAccess={intent:JoinRestoreIntent;envelopeDigest:string};
 export const joinRestoreSigningInput=(i:JoinRestoreIntent)=>JSON.stringify(['wick-join-r2-restore-v1',i.workspace,i.graphId,i.ticketHash,i.sourceNode,i.recipientNode,i.sourceRecoveryFingerprint,i.recipientFingerprint,i.recipientRecoveryFingerprint,i.dataset,i.manifestDigest,i.receiptDigest,i.generation,i.keyEpoch,i.policyEpoch,i.expiresAt,...(i.workspaceRecoveryFingerprint?['workspace-recovery',i.workspaceRecoveryFingerprint,i.workspaceRecoveryEnvelopeSHA256,i.workspaceRecoveryKeyId]:[])]);
 export const joinRestoreArtifactInput=(i:JoinRestoreIntent,ed:string,sd:string)=>JSON.stringify(['wick-join-r2-artifact-v1',i.workspace,i.graphId,i.ticketHash,i.manifestDigest,i.receiptDigest,i.recipientNode,i.recipientRecoveryFingerprint,ed,sd]);
@@ -296,7 +297,15 @@ export function createJoinR2RestorePolicy(d:Deps){
   }catch{/* leave workspace custody unknown */}
   if(d.workspaceRecoveryEnabled&&(await d.live(row.intent.workspace,row.intent.sourceNode)!==true||await d.live(row.intent.workspace,row.intent.recipientNode)!==true||!d.store.atomic(tx=>!tx.get(revoked(row.intent.sourceNode))&&!tx.get(revoked(row.intent.recipientNode))&&same(row,tx.get(key(row.intent.ticketHash))))))return {state:'expired-or-revoked'};
   if(row.preview)return {state:'snapshot-validated',recoveryIdentity,preview:{connectorCount:row.preview.connectorCount,customDefinitionCount:row.preview.customDefinitionCount,verifiedAt:row.preview.verifiedAt}};
-  if(row.intent.expiresAt<=d.now())return {state:'resume-required'};
+  if(row.intent.expiresAt<=d.now()){
+   // Private owner status only: preserve the exact prior mode across flag
+   // changes. No signature, envelope ciphertext or recipient public key.
+   if(!matchesSource(row.intent,await d.sourceEvidence(row.intent.workspace,row.intent.sourceNode,row.intent.dataset,row.intent.graphId))||
+      await d.verifiedPossession(decision,recipient)!==true||await d.live(row.intent.workspace,row.intent.sourceNode)!==true||await d.live(row.intent.workspace,row.intent.recipientNode)!==true||
+      !d.store.atomic(tx=>!tx.get(revoked(row.intent.sourceNode))&&!tx.get(revoked(row.intent.recipientNode))&&same(row,tx.get(key(row.intent.ticketHash)))))return {state:'expired-or-revoked'};
+   const {expiresAt:_,...renewalScope}=row.intent;
+   return {state:'resume-required',renewalScope};
+  }
   if(!await check(row.intent)||await d.verifiedPossession(decision,recipient)!==true)return {state:'expired-or-revoked'};
   if(row.envelopeDigest&&await committedEnvelope(row.intent,row.envelopeDigest)){
    return {state:'envelope-ready',recoveryIdentity};

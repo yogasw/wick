@@ -122,6 +122,15 @@ authorization is offered. A pending deposit directs the owner to the existing
 source recovery deposit review; it does not silently downgrade to source
 custody. If committed evidence is missing or differs from the pinned Join, the
 UI reports that condition instead of opening a doomed passkey ceremony.
+An already approved, expired unfinished restore renews only its exact
+previous authorization, including the custody mode. Enabling workspace
+release does not transform a prior source-assisted permit into a workspace
+permit; likewise, disabling workspace release cannot downgrade an existing
+workspace permit. A fresh passkey renews expiry only after independently
+verifying matching current evidence, recipient possession and revocation
+state. No re-pairing or new ciphertext upload is required for the same scope.
+An explicit new authorization contract is required to migrate an existing
+permit to a different custody mode.
 After snapshot validation, the fresh proof-bound poll can re-deliver the
 same signed historical preview acknowledgement to either paired,
 non-revoked device even after the original restore permit expires. This
