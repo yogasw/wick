@@ -39,3 +39,22 @@ Core terminal/passkey prerequisite #1528 was merged into develop at
 changing the verified feature tree `6b569b1c`. This removes the standalone
 global-auth delta from the PR comparison, not from Wick. It is not a deployment
 or acceptance result for the additional changes.
+
+## Compatibility limits
+
+- `plugin control-plane-status`, `plugin control-plane-pair` and
+  `--control-plane` stay as compatibility aliases. New Linux installations
+  can use the verified service setup command and the explicit `--with-service`
+  option. This is not automatic pairing and does not enable an installed
+  disabled service.
+- Existing RKMS bootstrap files without a protocol keep the pinned legacy
+  command. The owner can select the fixed native release protocol with a
+  compatible pinned executable; an unknown protocol fails closed.
+- Secure Exchange is still the only supported independent remote connector
+  consumer. The connector manager does not grant this role from plugin
+  manifests or expose the bootstrap locator to other connectors it spawns in
+  remote mode. This is not an isolation claim about shared UID code or other
+  launcher types.
+- The intent is to update a plugin independently within these compatible,
+  tested contracts. A change to the core security or Host API contract may
+  still require a matching Wick build.
