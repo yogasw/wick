@@ -11,7 +11,9 @@
   let checkedAt=$state<number|null>(null);
   let estimates=$state({});
   let samples=new Map();
-  let controller:AbortController|null|undefined;
+  let controller = $state<AbortController>();
+  const activePollMs = 30_000;
+  const idlePollMs = 120_000;
   let disposed=false;
   const mib=(n:number)=>new Intl.NumberFormat('en',{maximumFractionDigits:1}).format(n/1048576)+' MiB';
   const clock=(n:number|null)=>n===null?'Not reported':new Date(n).toLocaleString();
@@ -52,11 +54,28 @@
     }catch{if(!disposed)status='unavailable';return false;}
     finally{controller=undefined;}
   }
-  onMount(()=>{const stop=startStatusPolling(refresh,()=>rows.some(r=>!r.receiptCommitted&&r.updatedAt!==null&&Date.now()-r.updatedAt<180000)?30_000:120_000);return()=>{disposed=true;controller?.abort();stop();};});
+  onMount(() => {
+    const stop = startStatusPolling(refresh, () => {
+      const recentTransfer = rows.some(row =>
+        !row.receiptCommitted && row.updatedAt !== null && Date.now() - row.updatedAt < 180_000
+      );
+      return recentTransfer ? activePollMs : idlePollMs;
+    });
+    return () => {
+      disposed = true;
+      controller?.abort();
+      stop();
+    };
+  });
 </script>
 
 <section class="section card worker-guide" aria-labelledby="backup-progress-heading">
-  <div class="infrastructure-heading"><h2 id="backup-progress-heading">Encrypted backup progress</h2><button type="button" onclick={refresh}>Refresh progress</button></div>
+  <div class="infrastructure-heading">
+    <h2 id="backup-progress-heading">Encrypted backup progress</h2>
+    <button type="button" disabled={!!controller} onclick={refresh}>
+      {controller ? 'Refreshing…' : 'Refresh progress'}
+    </button>
+  </div>
   {#if status==='loading'}<p>Reading the private backup authority…</p>
   {:else if status!=='configured'}
     <p class="callout warning" role="status">Live backup progress is unavailable. Bucket totals are not backup progress. {#if checkedAt!==null}Last successful check: {clock(checkedAt)}.{/if}</p>
@@ -89,7 +108,14 @@
       </details>
     </article>
   {/each}
-  {#if checkedAt!==null}<p class="hint">Checked {clock(checkedAt)} · updates every 15 seconds. Estimated time uses observed verified bytes, not network speed. A committed receipt is not a restore test or incremental sync.</p>{/if}
+  {#if checkedAt !== null}
+    <p class="hint">
+      Checked {clock(checkedAt)}. Auto-refresh checks every {activePollMs / 1000} seconds during
+      recent transfers or every {idlePollMs / 1000} seconds when idle. Checks pause in hidden
+      or offline tabs and slow down after errors. Estimated time uses observed verified bytes,
+      not network speed. A committed receipt is not a restore test or incremental sync.
+    </p>
+  {/if}
 </section>
 <style>
 .backup-transfer { margin-top:1rem; border-top:1px solid var(--line); padding-top:1rem; }

@@ -30,3 +30,32 @@ test('backup card measures verified throughput and stays compact on mobile',asyn
  await expect(card.getByText('100.0%')).toBeVisible();
  await expect(card.getByText('Complete',{exact:true})).toBeVisible();
 });
+
+test('backup refresh shows pending feedback and keeps one request in flight', async ({page}) => {
+  let progressRequests = 0;
+  let releaseRefresh: () => void = () => {};
+  const holdRefresh = new Promise<void>(resolve => { releaseRefresh = resolve; });
+  await page.route('**/v1/nodes', route => route.fulfill({json: {nodes: []}}));
+  await page.route('**/v1/storage/progress', async route => {
+    progressRequests++;
+    if (progressRequests === 2) await holdRefresh;
+    await route.fulfill({json: {status: 'configured', checkedAt: Date.now(), rows: []}});
+  });
+  await page.goto('/#storage');
+  const card = page.getByRole('region', {name: 'Encrypted backup progress'});
+  const refresh = card.getByRole('button', {name: 'Refresh progress'});
+  await expect(card.getByText('No current authorized backup transfer', {exact: false})).toBeVisible();
+  await expect(card.getByText('Auto-refresh checks every 30 seconds', {exact: false})).toContainText(
+    'every 120 seconds when idle',
+  );
+  expect(progressRequests).toBe(1);
+  await refresh.click();
+  try {
+    await expect(card.getByRole('button', {name: 'Refreshing…'})).toBeDisabled();
+    expect(progressRequests).toBe(2);
+  } finally {
+    releaseRefresh();
+  }
+  await expect(refresh).toBeEnabled();
+  expect(progressRequests).toBe(2);
+});

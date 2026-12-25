@@ -179,6 +179,11 @@ uploader writes advisory progress/rate samples to the existing private
 journal only after confirmed chunks. Resuming from a verified prefix resets
 the rate sample, so already stored bytes do not inflate throughput.
 
+Gate checks at a base interval of 30 seconds during recent transfers and 120
+seconds when idle. Automatic checks pause when the dashboard is hidden or
+offline and back off after failures. The manual Refresh progress button shows
+Refreshing and stays disabled while either kind of check is in flight.
+
 Host capability `X-Wick-Admin-Page-Progress` opts into the structured native
 progress panel with safe read-only auto-refresh. Older hosts receive the
 same metrics as ordinary text details; older detached uploaders that did
