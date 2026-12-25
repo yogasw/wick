@@ -13,8 +13,6 @@ import (
 	"time"
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
-	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshot"
-	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshotstream"
 )
 
 const physicalCandidateFile = "physical-policy-candidate.json"
@@ -75,19 +73,8 @@ func preparePhysicalPolicyCandidate(ctx context.Context, o nodeOptions, dir *os.
 	if err != nil {
 		return err
 	}
-	var intent snapshotstream.BaselineIntent
-	var prepared snapshot.PreparedFullBaseline
-	var ack nodeBaselineAck
-	ok, err := j.read("intent", &intent)
-	if err != nil || !ok {
-		return errPhysicalProvision
-	}
-	ok, err = j.read("prepared", &prepared)
-	if err != nil || !ok || !preparedBaselineAllowed(source, intent, prepared) {
-		return errPhysicalProvision
-	}
-	ok, err = j.read("ack", &ack)
-	if err != nil || !ok || !validBaselineAck(prepared, receiptKey, ack) {
+	prepared, ack, err := readAcknowledgedBaseline(j, source, receiptKey)
+	if err != nil {
 		return errPhysicalProvision
 	}
 	r, err := json.Marshal(ack.Receipt)

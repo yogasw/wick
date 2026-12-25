@@ -133,19 +133,8 @@ func verifyPhysicalProvision(o nodeOptions, dir *os.File, meta nodePinned, nodeI
 	if err != nil {
 		return bad, err
 	}
-	var intent snapshotstream.BaselineIntent
-	var prepared snapshot.PreparedFullBaseline
-	var ack nodeBaselineAck
-	ok, err := j.read("intent", &intent)
-	if err != nil || !ok {
-		return bad, errPhysicalProvision
-	}
-	ok, err = j.read("prepared", &prepared)
-	if err != nil || !ok || !preparedBaselineAllowed(p.Source, intent, prepared) || prepared.ManifestSHA256 != rem.BaselineManifestSHA256 {
-		return bad, errPhysicalProvision
-	}
-	ok, err = j.read("ack", &ack)
-	if err != nil || !ok || !validBaselineAck(prepared, receipt, ack) {
+	prepared, ack, err := readAcknowledgedBaseline(j, p.Source, receipt)
+	if err != nil || prepared.ManifestSHA256 != rem.BaselineManifestSHA256 {
 		return bad, errPhysicalProvision
 	}
 	r, err := json.Marshal(ack.Receipt)

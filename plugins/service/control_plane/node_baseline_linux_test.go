@@ -439,6 +439,35 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 	if err := run("backup-baseline", b); err != nil || sequence != seq {
 		t.Fatal("durable ACK retried network")
 	}
+	// Physical setup and signed provisioning must read the actual historical
+	// journal emitted by backup-baseline, with no synthetic ack alias.
+	dir, err := os.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	j, err := baselineJournal(dir, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(state, j.name("receipt"))); err != nil {
+		t.Fatal("native receipt record absent", err)
+	}
+	if _, err := os.Stat(filepath.Join(state, j.name("ack"))); !os.IsNotExist(err) {
+		t.Fatal("unexpected synthetic ack alias")
+	}
+	preparedPhysical, ackPhysical, err := readAcknowledgedBaseline(j, policy, &receiptKey.PublicKey)
+	if err != nil || preparedPhysical.ManifestSHA256 != manifestDigest || ackPhysical.ManifestSHA256 != manifestDigest {
+		t.Fatal("physical chain could not use real acknowledged baseline", err)
+	}
+	originalReceipt, _ := json.Marshal(receipt)
+	actualReceipt, _ := json.Marshal(ackPhysical.Receipt)
+	if !bytes.Equal(originalReceipt, actualReceipt) || provisioningHash(originalReceipt) != provisioningHash(actualReceipt) {
+		t.Fatal("physical root digest differs from actual provider receipt")
+	}
+	if _, _, err := readAcknowledgedBaseline(j, policy, &ownerKey.PublicKey); err == nil {
+		t.Fatal("mismatched receipt signer accepted")
+	}
 	if err := run("restore-baseline", b); err != nil {
 		t.Fatal(err)
 	}
