@@ -89,7 +89,7 @@ func preparePhysicalPolicyCandidate(ctx context.Context, o nodeOptions, dir *os.
 			return e
 		}
 	}
-	key, err := readPhysicalKey(o.state, a.Workspace, a.NodeID)
+	key, err := readPinnedPhysicalKey(o.state, a.Workspace, a.NodeID, a)
 	if err != nil {
 		return err
 	}

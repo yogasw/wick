@@ -141,7 +141,7 @@ func verifyPhysicalProvision(o nodeOptions, dir *os.File, meta nodePinned, nodeI
 	if err != nil || provisioningHash(r) != c.RootReceiptSHA256 {
 		return bad, errPhysicalProvision
 	}
-	key, err := readPhysicalKey(o.state, a.Workspace, a.NodeID)
+	key, err := readPinnedPhysicalKey(o.state, a.Workspace, a.NodeID, a)
 	if err != nil {
 		return bad, err
 	}
