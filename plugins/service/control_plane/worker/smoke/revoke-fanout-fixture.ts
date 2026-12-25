@@ -1,6 +1,6 @@
 // Synthetic Workerd glue only; the three registries use the real source files.
 import { writeFile } from "node:fs/promises";
-import { writeModule } from "../../tools/worker-module.ts";
+import { writeWorkerModules } from "../../tools/worker-module.ts";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 
@@ -17,29 +17,26 @@ export const frontBindings = [
   '(name="KOWNER",service=(name="kms",entrypoint="OwnerApprovalRPC"))',
   '(name="KNODE",service=(name="kms",entrypoint="NodeApprovalRPC"))',
 ];
-export const services = [
+function services(snapshotModules, kmsModules) { return [
   '(name="snap",worker=(compatibilityDate="2026-12-17",modules=[' +
-    mods(['authority-entrypoint.mjs','authority.mjs','ciphertext-store.mjs']) + '],bindings=[' +
+    mods(snapshotModules) + '],bindings=[' +
     '(name="GRANT_REGISTRY",durableObjectNamespace=(className="SyncGrantRegistry")),' +
     '(name="SYNC_POLICY",service=(name="policy",entrypoint="Policy"))],' +
     'durableObjectNamespaces=[(className="SyncGrantRegistry",uniqueKey="verify-grants-fixture",enableSql=true)],' +
     'durableObjectStorage=(localDisk="state")))',
   '(name="kms",worker=(compatibilityDate="2026-12-17",modules=[' +
-    mods(['kms-worker.mjs','approvals.mjs']) + '],bindings=[' +
+    mods(kmsModules) + '],bindings=[' +
     '(name="APPROVAL_STATE",durableObjectNamespace=(className="ApprovalState"))],' +
     'durableObjectNamespaces=[(className="ApprovalState",uniqueKey="verify-kms-fixture",enableSql=true)],' +
     'durableObjectStorage=(localDisk="state")))',
   '(name="policy",worker=(compatibilityDate="2026-12-17",modules=['+mods(['policy.mjs'])+']))',
   '(name="fault",worker=(compatibilityDate="2026-12-17",modules=['+mods(['fault.mjs'])+'],bindings=[' +
     '(name="KMS",service=(name="kms",entrypoint="ManagementNodeRevoker"))]))',
-];
+]; }
 
 export async function writeFixture(cwd) {
-  for (const name of ['authority-entrypoint.mjs','authority.mjs','ciphertext-store.mjs']) {
-    await writeModule(new URL('../../sync/'+name.replace(/\.mjs$/u,'.ts'),import.meta.url),join(cwd,name));
-  }
-  await writeModule(new URL('../../kms/worker.ts',import.meta.url),join(cwd,'kms-worker.mjs'));
-  await writeModule(new URL('../../kms/approvals.ts',import.meta.url),join(cwd,'approvals.mjs'));
+  const snapshotModules = await writeWorkerModules(cwd, ['sync/authority-entrypoint']);
+  const kmsModules = await writeWorkerModules(cwd, ['kms/worker']);
   await writeFile(join(cwd,'policy.mjs'),`
     import { WorkerEntrypoint } from 'cloudflare:workers';
     export class Policy extends WorkerEntrypoint {
@@ -59,6 +56,7 @@ export async function writeFixture(cwd) {
       }
     }
   `);
+  return services(snapshotModules.map(n=>n+'.mjs'), kmsModules.map(n=>n+'.mjs'));
 }
 
 export const frontRoute = `

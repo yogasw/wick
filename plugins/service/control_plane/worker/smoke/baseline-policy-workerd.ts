@@ -7,7 +7,7 @@ import {once} from 'node:events';
 import {mkdtemp,mkdir,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {writeModule} from '../../tools/worker-module.ts';
+import {writeWorkerModules} from '../../tools/worker-module.ts';
 const cwd=await mkdtemp(join(tmpdir(),'wick-baseline-policy-'));
 const q=JSON.stringify,origin='https://gate.example.test',team='https://fixture.cloudflareaccess.com',workspace='lab',owner='owner-fixture',email='owner@example.test',node='node',graph='a'.repeat(64),recovery='b'.repeat(64),receipt=Buffer.alloc(32,3).toString('base64url');
 const access=generateKeyPairSync('rsa',{modulusLength:2048}),key=generateKeyPairSync('ec',{namedCurve:'prime256v1'}),jwk=key.privateKey.export({format:'jwk'});
@@ -31,11 +31,9 @@ const worker=(name:string,names:string[],bindings:string[],extra='')=>`(name=${q
 let child:any,closed:any;
 try{
  await mkdir(join(cwd,'sync'));await mkdir(join(cwd,'kms'));await mkdir(join(cwd,'worker/src'),{recursive:true});await mkdir(join(cwd,'state'));
- const shared=['worker/src/auth','worker/src/store'];
- const n1=['sync/owner-policy-stepup-entrypoint','kms/approvals','sync/join-passkey-approval','sync/owner-policy-stepup','sync/owner-policy-legacy-stepup','sync/legacy-gate-passkey-policy','sync/key-envelope-registry','sync/baseline-policy-contract','sync/logical-mapping-registry','sync/logical-data-match','sync/join-r2-restore-policy','sync/logical-apply-permit','worker/src/database-join',...shared];
- const n2=['sync/baseline-policy-signer-entrypoint','sync/baseline-policy-signer','sync/baseline-policy-contract','worker/src/join-token','worker/src/database-join','worker/src/auth'];
- const n3=['worker/src/owner-policy-stepup-http','worker/src/auth','sync/baseline-policy-contract','sync/logical-mapping-registry','sync/logical-data-match','sync/join-r2-restore-policy','sync/key-envelope-registry','sync/logical-apply-permit','worker/src/database-join'];
- for(const n of new Set([...n1,...n2,...n3]))await writeModule(new URL('../../'+n+'.ts',import.meta.url),join(cwd,n+'.mjs'));
+ const n1=await writeWorkerModules(cwd,['sync/owner-policy-stepup-entrypoint']);
+ const n2=await writeWorkerModules(cwd,['sync/baseline-policy-signer-entrypoint']);
+ const n3=await writeWorkerModules(cwd,['worker/src/owner-policy-stepup-http']);
  await writeFile(join(cwd,'jwks.mjs'),`export default {fetch(){return Response.json(${q({keys:[{...access.publicKey.export({format:'jwk'}),kid:'fixture'}]})})}};`);
  await writeFile(join(cwd,'legacy.mjs'),`import{WorkerEntrypoint}from'cloudflare:workers';export class Legacy extends WorkerEntrypoint{begin(intent,nonce,proof){return proof.jwt&&intent&&nonce?{challenge:${q(challenge)},rpId:'gate.example.test',allowCredentials:[{type:'public-key',id:${q(cred)}}],userVerification:'required',timeout:45000}:null}finish(intent,nonce,proof,assertion){return !!(intent&&nonce&&proof.jwt&&assertion.credentialId===${q(cred)})}}`);
  await writeFile(join(cwd,'eligibility.mjs'),`import{WorkerEntrypoint}from'cloudflare:workers';export class Eligibility extends WorkerEntrypoint{eligible(p){return p.workspace===${q(workspace)}&&p.graphId===${q(graph)}&&p.policyEpoch===1}evidence(){return ${q({workspace,sourceNode:node,dataset:'all',graphId:graph,manifestDigest:decision.manifestDigest,receiptDigest:decision.receiptDigest,generation:1,keyEpoch:1,recoveryFingerprint:recovery,policyEpoch:1})}}}`);

@@ -157,7 +157,8 @@ function freshRuntime(node:Pick<OwnerNode,'nativeRuntime'|'revokedAt'>, now:numb
 const physicalNodeLabels = {
   off:'Runtime disabled', starting:'Runtime starting', 'waiting-approval':'Waiting for owner approval',
   'setup-unavailable':'Node setup blocked', installing:'Installing policy', 'verifying-recovery':'Verifying recovery',
-  syncing:'Syncing changes', 'receipt-verified':'Node reports receipt verified', paused:'Sync paused', 'layout-review':'Baseline layout review required',
+  syncing:'Syncing changes', 'cycle-verified':'Node reports successful sync check',
+  'receipt-verified':'Node reports successful sync check', paused:'Sync paused', 'layout-review':'Baseline layout review required',
 } as const;
 const restoreNodeLabels = {
   off:'R2 restore disabled on node', starting:'Restore starting', 'waiting-owner':'Waiting for restore approval',

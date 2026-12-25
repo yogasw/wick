@@ -8,6 +8,7 @@ test('device list shows heartbeat-derived states, exact last ping and collapsed 
     createdAt: now - 7_200_000, lastSeen: now - 2_000,
     revokedAt: null, version: '1.21.0', heartbeatStatus: 'current',
     syncNow: {status: 'published'},
+    nativeRuntime: {physicalDelta:'cycle-verified',r2Restore:'off',logicalSync:'off',observedAt:now-2_000},
   };
   const nodes = [
     fixture,
@@ -16,7 +17,11 @@ test('device list shows heartbeat-derived states, exact last ping and collapsed 
     {...fixture,id:'unknown',label:'New device',platform:'darwin',lastSeen:null,heartbeatStatus:'never',version:null},
     {...fixture,id:'revoked',label:'Archived',revokedAt:now,heartbeatStatus:'revoked'},
   ];
-  await page.route('**/v1/nodes', route => route.fulfill({json:{nodes,mode:'manage'}}));
+  const infrastructure={workerName:'gate-test',dashboardOrigin:'https://gate.example.test',deviceOrigin:null,
+    workspaceId:'fixture',registry:'responding',commandSigner:false,kmsRevoker:false,snapshotRevoker:false,
+    syncRequests:true,physicalOwnerSetup:true};
+  await page.route('**/v1/nodes', route => route.fulfill({json:{nodes,mode:'manage',infrastructure}}));
+  await page.route('**/v1/owner/policy/physical?*', route => route.fulfill({json:{proposal:null,status:'not-configured'}}));
   await page.route('**/v1/audit', route => route.fulfill({json:{events:[]}}));
   await page.setViewportSize({width:320,height:820});
   await page.goto('/#devices');
@@ -28,7 +33,7 @@ test('device list shows heartbeat-derived states, exact last ping and collapsed 
   await expect(row('Archived').getByText('Access revoked',{exact:true})).toBeVisible();
   await expect(row('Kilo').getByText('Linux · 1.21.0')).toBeVisible();
   await expect(row('Kilo').locator('time')).toHaveAttribute('datetime', new Date(fixture.lastSeen).toISOString());
-  await expect(row('Kilo').getByText('Changes published',{exact:true})).toBeVisible();
+  await expect(row('Kilo').getByText('Node reports successful sync check',{exact:true})).toBeVisible();
   await expect(row('New device').getByText('Never',{exact:true})).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('device-list-320.png'), fullPage:true });
   const info = row('Kilo').getByRole('button',{name:'Technical info for Kilo'});

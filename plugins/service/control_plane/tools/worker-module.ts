@@ -3,8 +3,9 @@
 // (no transpiling, positions are kept) and points relative ".ts" imports at
 // the ".mjs" module names the embedded manifests use.
 import { readFileSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
+import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const relativeTs = /((?:from|import)\s*\(?\s*["']\.{1,2}\/[^"']+)\.ts(["'])/gu;
@@ -34,4 +35,25 @@ export async function writeModule(file: string | { href: string }, dest: string)
     await writeFile(dest,b.outputFiles[0].text);return;
   }
   await writeFile(dest, workerModule(file));
+}
+
+// Resolves each smoke entry's transitive relative Worker modules. Keep test
+// manifests faithful to the bundle when new dependencies are added.
+export async function writeWorkerModules(cwd: string, entries: readonly string[]): Promise<string[]> {
+  const modules = new Set<string>();
+  const root = new URL("../", import.meta.url);
+  const imports = /(?:from\s*|import\s*\(?\s*)["'](\.{1,2}\/[^"']+\.mjs)["']/gu;
+  async function visit(name: string): Promise<void> {
+    if (modules.has(name)) return;
+    modules.add(name);
+    const output = join(cwd, name + ".mjs");
+    await mkdir(dirname(output), { recursive: true });
+    await writeModule(new URL(name + ".ts", root), output);
+    const source = await readFile(output, "utf8");
+    for (const match of source.matchAll(imports)) {
+      await visit(posix.join(posix.dirname(name), match[1]).replace(/\.mjs$/u, ""));
+    }
+  }
+  for (const entry of entries) await visit(entry);
+  return [...modules];
 }

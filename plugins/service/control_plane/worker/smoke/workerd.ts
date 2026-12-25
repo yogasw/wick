@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { writeModule } from '../../tools/worker-module.ts'
+import { writeWorkerModules } from '../../tools/worker-module.ts'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { digest, encode, bytes, enrollmentInput, signingInput } from '../src/auth.ts'
 
-import { deviceProofInput } from '../src/device-proof.ts'
+import { deviceProofInput, GATE_MACHINE_PREFIX } from '../src/device-proof.ts'
 
-import { managementBindings, frontBindings, services as revokeServices, writeFixture,
+import { managementBindings, frontBindings, writeFixture,
   frontRoute, exerciseFanout } from './revoke-fanout-fixture.ts'
 
 const fanout = process.argv.includes('--revoke-fanout')
@@ -24,13 +24,14 @@ const commander=await crypto.subtle.generateKey(ec,true,['sign','verify'])
 const device=await crypto.subtle.generateKey(ec,true,['sign','verify'])
 const pub=await crypto.subtle.exportKey('jwk',device.publicKey)
 const fingerprint=await digest(JSON.stringify({crv:'P-256',kty:'EC',x:pub.x,y:pub.y}))
-const issuer='https://fixture.cloudflareaccess.com', origin='https://example.test'
+const issuer='https://fixture.cloudflareaccess.com', origin='https://example.test', machineOrigin='https://device.example.test'
 const claims={iss:issuer,sub:'fixture-owner',aud:['test-aud'],type:'app',
   email:'fixture@example.test',exp:Math.floor(Date.now()/1000)+300}
 const signed=[{alg:'RS256',kid:authJWK.kid},claims].map(v=>encode(enc.encode(JSON.stringify(v)))).join('.')
 const jwt=signed+'.'+encode(new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',authPair.privateKey,enc.encode(signed))))
 const bind={
-  ...(proofRequired ? {} : { NODE_REQUEST_AUTH: 'legacy', ENROLLED_SYNC_DEVICE_PROOF: 'legacy' }),
+  ...(proofRequired ? { NODE_REQUEST_AUTH: 'proof-v1', GATE_MACHINE_INGRESS_ENABLED: 'true', GATE_MACHINE_ORIGIN: machineOrigin }
+    : { NODE_REQUEST_AUTH: 'legacy', ENROLLED_SYNC_DEVICE_PROOF: 'legacy' }),
   ENROLLED_SYNC_STAGING:"true",
   ...(fanout ? {REVOCATION_FANOUT_ENABLED:"true"} : {}),
   WORKSPACE_ID:'workerd-flow',ACCESS_TEAM_URL:issuer,ACCESS_AUDIENCE:'test-aud',
@@ -43,8 +44,14 @@ if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('inv
 const bindings=Object.entries(bind).map(([name,value])=>'(name='+JSON.stringify(name)+',text='+JSON.stringify(value)+')')
 bindings.push('(name="REGISTRY",durableObjectNamespace=(className="Registry"))')
 if (fanout) bindings.push(...managementBindings)
-const managementModules = ['sync-identity', 'index', 'auth', 'store', 'device-proof', 'revocation']
-  .map(name => 'worker/src/' + name).concat('sync/storage-metadata')
+const cwd = await mkdtemp(join(tmpdir(), 'wick-worker-smoke-'))
+await mkdir(join(cwd, 'flow-state'))
+await writeFile(join(cwd,'management.mjs'),`
+export { default, Registry } from './worker/src/index.mjs';
+export { RegistrySyncIdentity } from './worker/src/sync-identity.mjs';
+`)
+const managementModules = ['management', ...await writeWorkerModules(cwd, ['worker/src/index', 'worker/src/sync-identity'])]
+const revokeServices = fanout ? await writeFixture(cwd) : [];
 const config=[
   'using Workerd=import "/workerd/workerd.capnp";',
   'const config :Workerd.Config=(',
@@ -56,23 +63,21 @@ const config=[
   'durableObjectNamespaces=[(className="Registry",uniqueKey="ephemeral-fixture",enableSql=true)],',
   'durableObjectStorage=(localDisk="state"))),',
   '(name="fixture",worker=(compatibilityDate="2026-12-17",modules=[(name="jwks.js",esModule=embed "jwks.js")])),',
-  ...(fanout ? revokeServices.map((service) => service + ',') : []),
+  ...revokeServices.map((service) => service + ','),
   '(name="state",disk=(path="flow-state",writable=true)),',
-  '(name="front",worker=(compatibilityDate="2026-12-17",modules=[(name="front.mjs",esModule=embed "front.mjs")],bindings=[(name="MGMT",service=(name="management")),(name="IDENTITY",service=(name="management",entrypoint="RegistrySyncIdentity"))' + (fanout ? ','+frontBindings.join(',') : '') + ']))],',
+  '(name="front",worker=(compatibilityDate="2026-12-17",modules=[(name="front.mjs",esModule=embed "front.mjs")],bindings=[(name="MGMT",service=(name="management")),(name="REGISTRY",durableObjectNamespace=(serviceName="management",className="Registry")),(name="IDENTITY",service=(name="management",entrypoint="RegistrySyncIdentity"))' + (fanout ? ','+frontBindings.join(',') : '') + ']))],',
   'sockets=[(name="http",address="127.0.0.1:'+port+'",http=(),service="front")]);',
 ].join('\n')
-const cwd = await mkdtemp(join(tmpdir(), 'wick-worker-smoke-'))
-await mkdir(join(cwd, 'flow-state'))
-if (fanout) await writeFixture(cwd)
-await mkdir(join(cwd, 'worker/src'), { recursive: true })
-await mkdir(join(cwd, 'sync'), { recursive: true })
-for (const source of managementModules) {
-  await writeModule(new URL('../../' + source + '.ts', import.meta.url), join(cwd, source + '.mjs'))
-}
 await writeFile(join(cwd, "front.mjs"), `
 export default {async fetch(request,env) {
   ${fanout ? frontRoute : ''}
-  if (new URL(request.url).pathname !== "/fixture-identity") return env.MGMT.fetch(request);
+  const path = new URL(request.url).pathname;
+  if (path.startsWith('/fixture-machine/')) {
+    const target = new Request(${JSON.stringify(machineOrigin + GATE_MACHINE_PREFIX)} + path.slice('/fixture-machine'.length), request);
+    target.headers.set('x-wick-gate-machine-workspace', ${JSON.stringify(bind.WORKSPACE_ID)});
+    return env.REGISTRY.get(env.REGISTRY.idFromName(${JSON.stringify(bind.WORKSPACE_ID)})).fetch(target);
+  }
+  if (path !== "/fixture-identity") return env.MGMT.fetch(request);
   const {workspace,nodeId,token,sequence} = await request.json();
   return Response.json(await env.IDENTITY.authenticate(workspace,nodeId,token,sequence));
 }};
@@ -135,8 +140,20 @@ try {
     assert.equal((await auth('heartbeat',{version:'synthetic'},99,{signedBody:{version:'other'}})).status,401)
     assert.equal((await auth('heartbeat',{version:'synthetic'},99,{signedPath:path+'/poll'})).status,401)
   }
-  const heartbeats=await Promise.all([auth('heartbeat',{version:'synthetic'},1),auth('heartbeat',{version:'synthetic'},1)])
+  const nativeRuntime={physicalDelta:'cycle-verified',r2Restore:'waiting-scratch',logicalSync:'waiting-restore'}
+  const heartbeat=proofRequired?{version:'synthetic',nativeRuntime}:{version:'synthetic'}
+  const checkHeartbeat=()=>proofRequired
+    ? authFor(device.privateKey,token,node.id,'/fixture-machine'+path+'/heartbeat',heartbeat,1,{signedPath:path+'/heartbeat'})
+    : auth('heartbeat',heartbeat,1)
+  const heartbeats=await Promise.all([checkHeartbeat(),checkHeartbeat()])
   assert.deepEqual(heartbeats.map(r=>r.status).sort(),[200,409],JSON.stringify(heartbeats))
+  if (proofRequired) {
+    const registry=await owner('/v1/nodes',null)
+    assert.equal(registry.status,200)
+    const observation=registry.body.nodes.find(n=>n.id===node.id)?.nativeRuntime
+    assert.deepEqual(observation,{...nativeRuntime,observedAt:observation?.observedAt})
+    assert.ok(Number.isSafeInteger(observation.observedAt))
+  }
   const keyB = await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify'])
   const pubB = await crypto.subtle.exportKey('jwk',keyB.publicKey)
   const fingerprintB = await digest(JSON.stringify({crv:'P-256',kty:'EC',x:pubB.x,y:pubB.y}))

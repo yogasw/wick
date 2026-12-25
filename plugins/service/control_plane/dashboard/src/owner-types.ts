@@ -4,7 +4,7 @@ export type JoinState = 'awaiting-recovery-key' | 'awaiting-authority' | 'awaiti
 export type MatchState = 'not-verified' | 'matching' | 'different' | 'match';
 export type SyncStatus = 'unavailable' | 'not_ready' | 'ready' | 'pending' | 'published' | 'up_to_date' | 'failed';
 export type MappingStage = 'waiting-catalog' | 'awaiting-owner' | 'approved';
-export type RestoreStage = 'not-started' | 'awaiting-envelope' | 'envelope-ready' | 'expired-or-revoked' | 'snapshot-validated' | 'resume-required';
+export type RestoreStage = 'not-started' | 'awaiting-envelope' | 'envelope-ready' | 'expired-or-revoked' | 'snapshot-validated' | 'resume-required' | 'workspace-recovery-pending' | 'restore-evidence-unavailable';
 export interface RecoveryIdentity {
     sourceRecoveryFingerprint: string;
     recipientRecoveryFingerprint: string;

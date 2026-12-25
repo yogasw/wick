@@ -158,7 +158,9 @@ test('fresh node observations distinguish disabled runtime, scratch and sync wit
   assert.equal(deviceRestoreObservation(n,now+360000,true),null);
   assert.equal(devicePhysicalDeltaLabel(n,true,e,now+360000,true),'Status stale');
   const r=node({nativeRuntime:{...nativeRuntime,physicalDelta:'receipt-verified',logicalSync:'attested',r2Restore:'snapshot-validated'},logicalJoins:[{state:'awaiting-artifact',match:'not-verified'}]});
-  assert.equal(devicePhysicalDeltaLabel(r,true,e,now,true),'Node reports receipt verified');
+  assert.equal(devicePhysicalDeltaLabel(r,true,e,now,true),'Node reports successful sync check');
+  const cycle=node({nativeRuntime:{...nativeRuntime,physicalDelta:'cycle-verified'}});
+  assert.equal(devicePhysicalDeltaLabel(cycle,true,e,now,true),'Node reports successful sync check');
   const source = {...r, logicalJoins: [{...r.logicalJoins[0], role: 'source'}]};
   assert.equal(deviceRestoreObservation(source,now,true),null);
   assert.equal(deviceRestoreObservation(r,now,true),'Node reports snapshot validated');

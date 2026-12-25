@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {once} from "node:events";
-import {mkdtemp,mkdir,rm,writeFile,readFile} from "node:fs/promises";
+import {mkdtemp,mkdir,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
-import {join,posix} from "node:path";
-import {writeModule} from "../tools/worker-module.ts";
+import {join} from "node:path";
+import {writeModule,writeWorkerModules} from "../tools/worker-module.ts";
 const cwd=await mkdtemp(join(tmpdir(),"wick-chunk-progress-"));
 const port=Number(process.env.WORKERD_TEST_PORT??"19861");
 let proc,closed;
@@ -134,12 +134,10 @@ try{
 
  const mergeSigner=process.env.WICK_THREE_WORKER_SECURITY_TEST==="true";
  const consolidate=mergeSigner||process.env.WICK_CONSOLIDATED_CONTROL_TEST==="true";
- async function bundle(entry:string){
-  const seen=new Set<string>();async function walk(p:string){if(seen.has(p))return;seen.add(p);const n=p.replace(/\.ts$/,".mjs");await mkdir(join(cwd,posix.dirname(n)),{recursive:true});await writeModule(new URL("../"+p,import.meta.url),join(cwd,n));const b=await readFile(join(cwd,n),"utf8");for(const m of b.matchAll(/(?:from\s*|import\s*)["'](\.{1,2}\/[^"']+\.mjs)["']/g))await walk(posix.normalize(posix.join(posix.dirname(p),m[1])).replace(/\.mjs$/,".ts"));}
-  await walk(entry);return [...seen].map(p=>p.replace(/\.ts$/,""));
- }
- const authorityModules=consolidate?await bundle(mergeSigner?"sync/three-worker-security-entrypoint.ts":"sync/consolidated-control-entrypoint.ts"):names.filter(n=>!n.includes("receipt")&&!n.includes("private-http"));
- const signerModules=consolidate?await bundle("sync/compact-signing-entrypoint.ts"):["sync/chunk-receipt-entrypoint","sync/chunk-receipt-signer","sync/bounded-chunk","sync/stream-multipart"];
+ const authorityModules=await writeWorkerModules(cwd,[consolidate
+  ? (mergeSigner ? "sync/three-worker-security-entrypoint" : "sync/consolidated-control-entrypoint")
+  : "sync/chunk-progress-entrypoint"]);
+ const signerModules=await writeWorkerModules(cwd,[consolidate?"sync/compact-signing-entrypoint":"sync/chunk-receipt-entrypoint"]);
  const extraNamespaces=consolidate?[ "JoinAuthorityRegistry","LogicalMappingRegistry","LogicalPolicyRegistry","LogicalSyncRegistry",...(mergeSigner?["KeyEnvelopeRegistry","OwnerPolicyStepUpState","ApprovalState"]:[])].map(c=>',(className="'+c+'",uniqueKey="physical-smoke-'+c+'",enableSql=true)').join(""):"";
  const authority=worker("authority",authorityModules,
  [`(name="WORKSPACE_ID",text="lab")`,`(name="SYNC_AUTHORITY_STATUS_MODE",text="production")`,`(name="SYNC_AUTHORITY_GRAPH_ID",text="${"1".repeat(64)}")`,`(name="CHUNK_PROGRESS",durableObjectNamespace=(className="ChunkProgressRegistry"))`,name("SYNC_NODE_IDENTITY","identity","Identity"),'(name="JOIN_R2_RESTORE_ENABLED",text="true")',name("JOIN_R2_RESTORE_ACCESS","identity","JoinAccess"),name("KEY_ENVELOPE_READINESS","identity","EnvelopeReadiness"),name("CHUNK_STORAGE","storage","Storage"),name("CHUNK_READER","storage","Reader"),name("CHUNK_RECEIPT_SIGNER",mergeSigner?"authority":"signer","ChunkReceiptSigner"),...(mergeSigner?[`(name="CHUNK_RECEIPT_PRIVATE_JWK",text=${JSON.stringify(jwk)})`]:[])].join(","),

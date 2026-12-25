@@ -6,14 +6,13 @@ import {once} from "node:events";
 import {mkdtemp,mkdir,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {writeModule} from "../tools/worker-module.ts";
+import {writeWorkerModules} from "../tools/worker-module.ts";
 const cwd=await mkdtemp(join(tmpdir(),"wick-key-envelope-"));
 const port=Number(process.env.WORKERD_TEST_PORT??"19867");
 let proc,closed;
 try{
  await mkdir(join(cwd,"sync"));await mkdir(join(cwd,"worker/src"),{recursive:true});await mkdir(join(cwd,"state"));
- const names=["sync/key-envelope-entrypoint","sync/key-envelope-registry","worker/src/store","worker/src/database-join","worker/src/auth","sync/join-r2-restore-policy"];
- for(const n of names)await writeModule(new URL("../"+n+".ts",import.meta.url),join(cwd,n+".mjs"));
+ const names=await writeWorkerModules(cwd,['sync/key-envelope-entrypoint']);
  await writeFile(join(cwd,"identity.mjs"),`
  import {WorkerEntrypoint} from "cloudflare:workers";
  export class Identity extends WorkerEntrypoint{

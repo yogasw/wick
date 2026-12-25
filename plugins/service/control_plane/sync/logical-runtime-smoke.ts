@@ -1,6 +1,6 @@
 // Real local Workerd named RPC, SQLite DO and receipt signer with isolated
 // synthetic conditional R2 adapter. No Cloudflare account or production data.
-import assert from 'node:assert/strict';import {spawn} from 'node:child_process';import {once} from 'node:events';import {mkdtemp,mkdir,rm,writeFile} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join,posix} from 'node:path';import {writeModule} from '../tools/worker-module.ts';
+import assert from 'node:assert/strict';import {spawn} from 'node:child_process';import {once} from 'node:events';import {mkdtemp,mkdir,rm,writeFile} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import {writeModule,writeWorkerModules} from '../tools/worker-module.ts';
 const dir=await mkdtemp(join(tmpdir(),'wick-logical-smoke-')),port=Number(process.env.WORKERD_TEST_PORT??'19872');let proc,closed;
 try{
  await mkdir(join(dir,'sync'));await mkdir(join(dir,'worker/src'),{recursive:true});await mkdir(join(dir,'state'));
@@ -78,10 +78,10 @@ try{
  if(mergeSigner||process.env.WICK_COMPACT_LOGICAL_TEST==='true'){
   // Actual re-exported authority and signer code; explicit self-service
   // named RPC bindings exercise cross-DO calls inside one private Worker.
-  const seen=new Set<string>();async function walk(p:string){if(seen.has(p))return;seen.add(p);const n=p.replace(/\.ts$/,'.mjs');await mkdir(join(dir,posix.dirname(n)),{recursive:true});const {workerModule}=await import('../tools/worker-module.ts');const src=workerModule(new URL('../'+p,import.meta.url));await writeFile(join(dir,n),src);for(const m of src.matchAll(/(?:from\s*|import\s*)["'](\.{1,2}\/[^"']+\.mjs)["']/g)){await walk(posix.normalize(posix.join(posix.dirname(p),m[1])).replace(/\.mjs$/,'.ts'));}}
-  await walk(mergeSigner?'sync/three-worker-security-entrypoint.ts':process.env.WICK_REUSE_PHYSICAL_AUTHORITY==='true'?'sync/consolidated-control-entrypoint.ts':'sync/compact-join-authority-entrypoint.ts');const authorityModules=[...seen].map(x=>x.replace(/\.ts$/,''));
-  seen.clear();await walk('sync/compact-signing-entrypoint.ts');const signerModules=[...seen].map(x=>x.replace(/\.ts$/,''));
-  seen.clear();await walk('sync/compact-storage-entrypoint.ts');
+  const authorityModules=await writeWorkerModules(dir,[mergeSigner?'sync/three-worker-security-entrypoint'
+   :process.env.WICK_REUSE_PHYSICAL_AUTHORITY==='true'?'sync/consolidated-control-entrypoint':'sync/compact-join-authority-entrypoint']);
+  const signerModules=await writeWorkerModules(dir,['sync/compact-signing-entrypoint']);
+  await writeWorkerModules(dir,['sync/compact-storage-entrypoint']);
   const common=[`(name="WORKSPACE_ID",text="lab")`,`(name="LOGICAL_SYNC_MODE",text="reviewed")`,`(name="LOGICAL_SYNC_GRAPH_ID",text="${'a'.repeat(64)}")`];
   const doClasses=['LogicalSyncRegistry','LogicalPolicyRegistry','LogicalMappingRegistry','JoinAuthorityRegistry',...(mergeSigner?['ChunkProgressRegistry','KeyEnvelopeRegistry','OwnerPolicyStepUpState','ApprovalState']:process.env.WICK_REUSE_PHYSICAL_AUTHORITY==='true'?['ChunkProgressRegistry']:[])];
   const authorityBindings=[...common,...[['LOGICAL_SYNC','LogicalSyncRegistry'],['LOGICAL_POLICY_REGISTRY','LogicalPolicyRegistry'],['LOGICAL_MAPPING_REGISTRY','LogicalMappingRegistry'],['JOIN_REGISTRY','JoinAuthorityRegistry']].map(([name,c])=>`(name="${name}",durableObjectNamespace=(className="${c}"))`),binding('SYNC_NODE_IDENTITY','fixture','Identity'),binding('LOGICAL_POLICY','authority','LogicalPolicyVerifier'),binding('LOGICAL_POLICY_REVOKER','authority','LogicalPolicyRevoker'),binding('LOGICAL_STORAGE','fixture','Storage'),binding('LOGICAL_SIGNER','signer','LogicalReceiptSigner'),'(name="LOGICAL_REMOTE_APPLY_MODE",text="reviewed")',binding('LOGICAL_REMOTE_APPLY_ISSUER','signer','LogicalRemoteApplyPermitIssuer'),binding('LOGICAL_MAPPING_REVOKER','authority','LogicalMappingRevoker'),binding('JOIN_POSSESSION','fixture','Possession'),binding('JOIN_BASELINE_EVIDENCE','fixture','Evidence'),binding('LOGICAL_MAPPING_AUTHORITY','authority','LogicalMappingVerifier'),`(name="LOGICAL_OWNER_POLICY_PUBLIC_JWK",text=${JSON.stringify(ownerPublic)})`,`(name="LOGICAL_RECEIPT_PUBLIC_JWK",text=${JSON.stringify(receiptPublic)})`,`(name="LOGICAL_REMOTE_APPLY_PUBLIC_JWK",text=${JSON.stringify(remotePublic)})`,binding('LOGICAL_COHORT_ISSUER','signer','LogicalCohortIssuer'),'(name="LOGICAL_MATCH_ENABLED",text="true")',binding('LOGICAL_MATCH_HEADS','authority','LogicalMatchHeads'),binding('LOGICAL_JOIN_EVIDENCE','fixture','CohortEvidence')];
