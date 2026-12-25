@@ -163,6 +163,10 @@ func TestPhysicalExactTLSProofAndAmbiguousRetry(t *testing.T) {
 	if _, e := transport.Publish(t.Context(), pending, bytes.NewReader(body)); e == nil || publishes != 1 {
 		t.Fatal("ambiguous response not retained")
 	}
+	if _, e := transport.Lookup(t.Context(), pending); e == nil || publishes != 1 {
+		t.Fatal("receipt lookup bypassed cooling window")
+	}
+	expireGateBackoffForTest(t, client)
 	if got, e := transport.Lookup(t.Context(), pending); e != nil || !bytes.Equal(got, receipt) || publishes != 1 {
 		t.Fatalf("exact retry %v", e)
 	}

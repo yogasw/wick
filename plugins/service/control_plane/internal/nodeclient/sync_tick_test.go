@@ -75,6 +75,11 @@ func TestSyncTickLostReceiptRetriesResultNotJob(t *testing.T) {
 	if e = s.SyncTick(ctx, version, j, ready, run); e == nil || runs != 1 {
 		t.Fatal("lost receipt did not surface")
 	}
+	before := calls
+	if e = s.SyncTick(ctx, version, j, ready, run); e == nil || runs != 1 || calls != before {
+		t.Fatal("cooling retry sent network traffic or reran work")
+	}
+	expireGateBackoffForTest(t, c)
 	if e = s.SyncTick(ctx, version, j, ready, run); e != nil || runs != 1 || calls != 4 {
 		t.Fatalf("retry did not reuse persisted result: %v", e)
 	}

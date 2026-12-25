@@ -125,10 +125,8 @@ func (s *Session) SessionBaselineHTTPClient(endpoint string) (*http.Client, erro
 	}
 	base := s.client.http.Transport
 	compact := base
-	if transport, ok := base.(*http.Transport); ok {
-		cloned := transport.Clone()
-		cloned.ResponseHeaderTimeout = compactChunkRequestLimit
-		compact = cloned
+	if clone, _, ok := cloneGateTransport(base, compactChunkRequestLimit); ok {
+		compact = clone
 	}
 	// Ordinary operations remain constrained by their existing 10s proof
 	// context. The compact operation spans multiple independently checked

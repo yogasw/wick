@@ -330,6 +330,9 @@ func (s *Session) withNodeSequence(ctx context.Context, submit func(uint64) erro
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	if err := s.client.gatePending(ctx); err != nil {
+		return err
+	}
 	number, err := s.seq.Next(ctx, s.client.workspace, s.nodeID)
 	if err != nil || number == 0 || number > maxSequence {
 		return errors.New("could not allocate a valid durable node sequence")

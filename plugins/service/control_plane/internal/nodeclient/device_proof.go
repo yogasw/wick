@@ -37,6 +37,9 @@ func New(origin, workspace string, roots *x509.CertPool, key crypto.Signer) (*Cl
 		return nil, err
 	}
 	c.device = config
+	if t, ok := c.http.Transport.(*http.Transport); ok {
+		c.http.Transport = &backoffGateTransport{base: t, backoff: sharedGateBackoff(c.origin, c.workspace, config.fingerprint)}
+	}
 	return c, nil
 }
 

@@ -123,6 +123,7 @@ type pairingController struct {
 	hostVersion                                  func(context.Context) string
 	mu                                           sync.Mutex
 	lastScope, lastHeartbeat                     string
+	heartbeatNext                                time.Time
 	mappingStatus                                string
 	mappingProfile                               string
 	mappingNext                                  time.Time
@@ -201,7 +202,8 @@ func (c *pairingController) supervise() {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		c.mu.Lock()
 		s := c.inspect(ctx)
-		if c.cfg(cfgPairHeartbeat) == "true" && !c.physicalManagesHeartbeat() && s.Enrolled && s.HeartbeatReady {
+		if c.cfg(cfgPairHeartbeat) == "true" && !c.physicalManagesHeartbeat() && s.Enrolled && s.HeartbeatReady && !time.Now().Before(c.heartbeatNext) {
+			c.heartbeatNext = time.Now().Add(2 * time.Minute)
 			if err := c.heartbeat(ctx, s); err != nil {
 				c.lastScope = ""
 				c.lastHeartbeat = ""
@@ -228,7 +230,7 @@ func (c *pairingController) supervise() {
 				c.mappingFailures = min(c.mappingFailures+1, 5)
 				delay := time.Minute * time.Duration(1<<c.mappingFailures)
 				if profile == automaticMappingProfile {
-					delay = 2 * time.Minute
+					delay = max(delay, 3*time.Minute)
 				}
 				var limited *nodeclient.LogicalRateLimit
 				if errors.As(err, &limited) && limited.RetryAfter > delay {
@@ -237,7 +239,7 @@ func (c *pairingController) supervise() {
 				c.mappingNext = time.Now().Add(delay)
 			} else {
 				c.mappingFailures = 0
-				c.mappingNext = time.Now().Add(time.Minute)
+				c.mappingNext = time.Now().Add(waitingControlPlaneDelay(c.mappingStatus))
 			}
 		}
 		if profile != "" && s.Enrolled && c.mappingStatus == "Owner mapping installed" && logicalEnabled && !time.Now().Before(c.logicalNext) {
@@ -264,9 +266,9 @@ func (c *pairingController) supervise() {
 			joinCtx, joinCancel := context.WithTimeout(context.Background(), 30*time.Second)
 			c.joinStatus, err = c.sourceJoinTick(joinCtx, s, sourcePin)
 			joinCancel()
-			c.joinNext = time.Now().Add(time.Minute)
+			c.joinNext = time.Now().Add(waitingControlPlaneDelay(c.joinStatus))
 			if err != nil {
-				c.joinNext = time.Now().Add(2 * time.Minute)
+				c.joinNext = time.Now().Add(3 * time.Minute)
 			}
 		}
 		if s.Enrolled && c.joinBootstrapAvailable() && !time.Now().Before(c.joinNext) {
@@ -274,9 +276,9 @@ func (c *pairingController) supervise() {
 			joinCtx, joinCancel := context.WithTimeout(context.Background(), 30*time.Second)
 			c.joinStatus, err = c.joinBootstrapTick(joinCtx, s)
 			joinCancel()
-			c.joinNext = time.Now().Add(time.Minute)
+			c.joinNext = time.Now().Add(waitingControlPlaneDelay(c.joinStatus))
 			if err != nil {
-				c.joinNext = time.Now().Add(2 * time.Minute)
+				c.joinNext = time.Now().Add(3 * time.Minute)
 			}
 		}
 		if !logicalEnabled {
@@ -320,8 +322,9 @@ func (c *pairingController) supervise() {
 			restoreCancel()
 			c.mu.Lock()
 			c.joinR2Status = status
+			c.joinR2Next = time.Now().Add(waitingControlPlaneDelay(status))
 			if err != nil {
-				delay := time.Minute
+				delay := 2 * time.Minute
 				var limited *nodeclient.LogicalRateLimit
 				if errors.As(err, &limited) && limited.RetryAfter > delay {
 					delay = limited.RetryAfter
@@ -331,6 +334,17 @@ func (c *pairingController) supervise() {
 			c.mu.Unlock()
 		}
 	}
+}
+
+// Idle owner-approval discovery must not compete with active chunk
+// transfers. Three minutes stays inside the existing five-minute liveness
+// window for recipient bootstrap heartbeats.
+func waitingControlPlaneDelay(status string) time.Duration {
+	if strings.HasPrefix(status, "Waiting for") || strings.HasPrefix(status, "Join ") ||
+		status == "No pending source challenge" || status == "Owner mapping installed" {
+		return 3 * time.Minute
+	}
+	return time.Minute
 }
 
 var pairingPage = template.Must(template.New("pairing").Funcs(template.FuncMap{"r2Section": r2PairingSection}).Parse(`<!doctype html>

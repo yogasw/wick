@@ -232,6 +232,10 @@ func TestLogicalSyncProofHTTPAndRecipientReceipt(t *testing.T) {
 	}
 	runner.Journal = journal
 	mode = "ok"
+	if _, e := runner.Tick(t.Context()); e == nil {
+		t.Fatal("outbox retry bypassed cooling window")
+	}
+	expireGateBackoffForTest(t, session.client)
 	coreCalls := 0
 	runner.CoreApply = func(_ context.Context, p replica.ApplyRequest) (replica.ApplyResult, error) {
 		coreCalls++

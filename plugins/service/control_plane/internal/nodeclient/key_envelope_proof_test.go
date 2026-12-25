@@ -208,6 +208,11 @@ func TestRecoveryEnvelopePrivateHTTPS(t *testing.T) {
 	if _, err := transport.Publish(ctx, delta, wrapped); err == nil || stores != 1 {
 		t.Fatalf("ambiguous store: %v", err)
 	}
+	before = requests
+	if _, err := transport.Publish(ctx, delta, wrapped); err == nil || requests != before || stores != 1 {
+		t.Fatal("cooling retry reached private storage")
+	}
+	expireGateBackoffForTest(t, client)
 	if created, err := transport.Publish(ctx, delta, wrapped); err != nil || created || stores != 1 {
 		t.Fatalf("exact retry: %v %v", created, err)
 	}

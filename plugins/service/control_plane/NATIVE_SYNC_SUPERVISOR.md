@@ -177,3 +177,12 @@ The new local/native and synthetic Workerd tests do not themselves enable
 production flags. Keep `GATE_DELTA_SYNC_REQUESTS=false` until the
 provider-backed private graph, protected device/custody and signed exact
 owner-approved chain are explicitly reviewed on a real test device.
+
+### Gate outage and owner-wait cadence
+
+The enrolled device shares one HTTPS outage budget across its recreated
+management clients and bulk transports. HTTP 429 or 5xx opens a local circuit
+with increasing jittered delay and bounded Retry-After; only one recovery
+probe is permitted. Local queue and receipt state stay intact. Healthy idle
+heartbeat is every two minutes and owner-wait discovery every three minutes;
+active transfer and verification retain their existing cadence.

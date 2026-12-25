@@ -108,13 +108,11 @@ func (t *PhysicalDeltaTransport) request(ctx context.Context, method, suffix, ac
 		}
 		client := s.client.http
 		if method == http.MethodPut || binary {
-			base, ok := s.client.http.Transport.(*http.Transport)
+			clone, closeIdle, ok := cloneGateTransport(s.client.http.Transport, limit)
 			if !ok {
 				return errPhysicalTransport
 			}
-			clone := base.Clone()
-			clone.ResponseHeaderTimeout = limit
-			defer clone.CloseIdleConnections()
+			defer closeIdle()
 			private := *s.client.http
 			private.Transport = clone
 			private.Timeout = limit
