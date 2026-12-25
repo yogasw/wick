@@ -37,6 +37,8 @@ For `claude` specifically, the provider detail page has a purpose-built **Reconn
 3. Use the terminal normally.
 4. Click **Stop** when done.
 
+If Wick prompts for a passkey on **Start** or **Stop**, complete verification, then repeat that action. Verification does not replay the request.
+
 The session runs on the server. Any commands you run execute on the host where Wick is deployed.
 
 ## Enabling / disabling

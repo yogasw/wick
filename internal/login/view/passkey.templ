@@ -84,19 +84,43 @@ templ PasskeyPage(user *entity.User, keys []entity.Passkey, st PasskeyPageState)
 // PasskeyVerifyPage asks a signed-in user to prove a passkey again once the
 // passkey_reverify_hours window has passed.
 // approval offers "approve from a signed-in device" (sessions tracked).
-templ PasskeyVerifyPage(user *entity.User, next string, reverifyHours int, approval bool) {
+templ PasskeyVerifyPage(user *entity.User, next string, reverifyHours int, gate string, advanced, approval bool) {
 	@ui.Layout("Verify passkey") {
 		<main class="flex min-h-screen items-center justify-center bg-white-200 dark:bg-navy-800 px-4">
 			<div class="w-full max-w-sm rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-8 shadow-lg">
-				<h1 class="text-xl font-semibold text-black-900 dark:text-white-100">Verify it's you</h1>
+				<h1 class="text-xl font-semibold text-black-900 dark:text-white-100">
+     if advanced {
+      Unlock Advanced
+     } else {
+      Verify it's you
+     }
+    </h1>
 				<p class="mt-2 text-sm text-black-800 dark:text-black-600">
-					Signed in as { user.Email }. Confirm with your passkey in the prompt that opened.
-					if reverifyHours > 0 {
-						Wick asks again every { strconv.Itoa(reverifyHours) } hours.
-					}
+					Signed in as { user.Email }.
+     if advanced {
+      Confirm once to unlock all Advanced tabs in this browser session for up to 24 hours.
+     } else if gate != "" {
+      Confirm with your passkey to use this protected feature.
+     } else {
+      Confirm with your passkey.
+      if reverifyHours > 0 {
+       Wick asks again every { strconv.Itoa(reverifyHours) } hours.
+      }
+     }
 				</p>
-				<button type="button" id="passkey-verify" class="mt-5 w-full rounded-lg bg-green-500 px-4 py-3 text-sm font-medium text-white-100">Verify with passkey</button>
-				<p id="passkey-status" role="status" class="mt-2 text-sm text-neg-400"></p>
+				<button type="button" id="passkey-verify" data-explicit?={ gate != "" && !advanced } class="mt-5 w-full rounded-lg bg-green-500 px-4 py-3 text-sm font-medium text-white-100">Verify with passkey</button>
+				<div id="passkey-progress" class="mt-3 hidden items-center gap-2 text-sm text-black-800 dark:text-black-600" aria-hidden="true">
+     <span class="inline-block size-4 shrink-0 animate-spin rounded-full border-2 border-green-500 border-t-transparent"></span>
+     <span>Verification in progress</span>
+    </div>
+    <p id="passkey-status" role="status" aria-live="polite" class="mt-2 text-sm text-black-800 dark:text-black-600"></p>
+    if advanced {
+     <div class="mt-3 flex flex-wrap gap-2">
+      <button type="button" id="passkey-cancel" disabled class="flex-1 rounded-lg border border-white-400 dark:border-navy-600 px-4 py-2 text-sm font-medium text-black-900 dark:text-white-100 disabled:opacity-50">Cancel</button>
+      <button type="button" id="passkey-recheck" class="flex-1 rounded-lg border border-white-400 dark:border-navy-600 px-4 py-2 text-sm font-medium text-black-900 dark:text-white-100 disabled:opacity-50">Recheck access</button>
+     </div>
+     <a href="/admin" class="mt-3 block text-center text-sm text-black-800 dark:text-black-600 hover:text-green-500">Back to dashboard</a>
+    }
 				if approval {
 					<div class="mt-4 border-t border-white-300 dark:border-navy-600 pt-4">
 						<p class="text-sm text-black-800 dark:text-black-600">Passkey on another device?</p>

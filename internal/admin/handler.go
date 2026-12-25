@@ -234,7 +234,13 @@ func (h *Handler) Register(mux *http.ServeMux, sessionMidd *login.Middleware) {
 	// cookie rather than only read it.
 	h.midd = sessionMidd
 	admin := func(next http.HandlerFunc) http.Handler {
-		return sessionMidd.RequireAuth(sessionMidd.RequireAdmin(next))
+		return sessionMidd.RequireAuth(sessionMidd.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gate := login.AdminSensitiveGate(r)
+			if gate != "" && !login.SensitiveGateChecked(r.Context(), gate) && !sessionMidd.RequireSensitivePasskey(w, r, gate) {
+				return
+			}
+			next(w, r)
+		})))
 	}
 	redirect := func(to string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -544,6 +550,19 @@ func (h *Handler) variablesPage(w http.ResponseWriter, r *http.Request) {
 
 // setAdminVariable applies the same policy checks from Variables and SSO.
 func (h *Handler) setAdminVariable(r *http.Request, key, value string) error {
+	if key == configs.KeyPasskeySensitiveRequired && strings.TrimSpace(value) != "" {
+		if !h.configs.PasskeyEnabled() {
+			return errors.New("enable passkeys first")
+		}
+		u := login.GetUser(r.Context())
+		if u == nil || h.midd == nil {
+			return errors.New("an enrolled admin is required")
+		}
+		if _, pk := h.midd.SessionCounts(r.Context(), []string{u.ID}); pk[u.ID] == 0 {
+			return errors.New("register a passkey on your account before requiring sensitive passkeys")
+		}
+	}
+
 	if key == configs.KeySSORequired && value == "true" && (h.sso == nil || !h.sso.AnyEnabled()) {
 		return errors.New("configure and test an SSO provider before requiring SSO")
 	}
@@ -568,7 +587,7 @@ func (h *Handler) setAdminVariable(r *http.Request, key, value string) error {
 
 func (h *Handler) setVariable(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if key == configs.KeySSORequired || key == configs.KeyPasskeyEnabled || key == configs.KeyPasskeyReverifyHours || key == configs.KeyPasskeyRequired || key == configs.KeyPasskeyLogin {
+	if key == configs.KeySSORequired || key == configs.KeyPasskeyEnabled || key == configs.KeyPasskeyReverifyHours || key == configs.KeyPasskeyRequired || key == configs.KeyPasskeyLogin || key == configs.KeyPasskeySensitiveRequired || key == configs.KeyPasskeyPeriodicReverify {
 		if err := http.NewCrossOriginProtection().Check(r); err != nil {
 			http.Error(w, "cross-site request refused", http.StatusForbidden)
 			return

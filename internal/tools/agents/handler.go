@@ -608,20 +608,20 @@ func Register(r tool.Router) {
 	r.GET("/api/providers/{type}/{name}/cli-models", apiProviderCLIModels)
 	r.POST("/api/providers/{type}/{name}/cli-models/recheck", apiProviderCLIModelRecheck)
 	r.POST("/api/providers/{type}/{name}/logintty/usage/refresh", apiProviderLoginTTYUsageRefresh)
-	r.POST("/api/providers/{type}/{name}/logintty/start", apiProviderLoginTTYStart)
-	r.POST("/api/providers/{type}/{name}/logintty/extend", apiProviderLoginTTYExtend)
-	r.POST("/api/providers/{type}/{name}/logintty/kill", apiProviderLoginTTYKill)
-	r.POST("/api/providers/{type}/{name}/logintty/logout", apiProviderLoginTTYLogout)
+	r.POST("/api/providers/{type}/{name}/logintty/start", sensitiveProviderTerminal(apiProviderLoginTTYStart))
+	r.POST("/api/providers/{type}/{name}/logintty/extend", sensitiveProviderTerminal(apiProviderLoginTTYExtend))
+	r.POST("/api/providers/{type}/{name}/logintty/kill", sensitiveProviderTerminal(apiProviderLoginTTYKill))
+	r.POST("/api/providers/{type}/{name}/logintty/logout", sensitiveProviderTerminal(apiProviderLoginTTYLogout))
 	r.POST("/api/providers/{type}/{name}/logintty/recheck", apiProviderLoginTTYRecheck)
-	r.POST("/api/providers/{type}/{name}/logintty/apikey", apiProviderAPIKeySet)
-	r.GET("/api/providers/{type}/{name}/logintty/ws", apiProviderLoginTTYWS)
+	r.POST("/api/providers/{type}/{name}/logintty/apikey", sensitiveProviderTerminal(apiProviderAPIKeySet))
+	r.GET("/api/providers/{type}/{name}/logintty/ws", sensitiveProviderTerminal(apiProviderLoginTTYWS))
 
 	// Web terminal (gotty): one allowlisted command under the instance
 	// env, 127.0.0.1 only, reached through wick's proxy. Admin-only.
 	r.GET("/api/providers/{type}/{name}/terminal", apiProviderTerminalStatus)
-	r.POST("/api/providers/{type}/{name}/terminal", apiProviderTerminalStart)
-	r.POST("/api/providers/{type}/{name}/terminal/{id}/close", apiProviderTerminalClose)
-	r.GET("/api/providers/{type}/{name}/terminal/{id}/{path...}", apiProviderTerminalProxy)
+	r.POST("/api/providers/{type}/{name}/terminal", sensitiveProviderTerminal(apiProviderTerminalStart))
+	r.POST("/api/providers/{type}/{name}/terminal/{id}/close", sensitiveProviderTerminal(apiProviderTerminalClose))
+	r.GET("/api/providers/{type}/{name}/terminal/{id}/{path...}", sensitiveProviderTerminal(apiProviderTerminalProxy))
 
 	// Git source control (session cwd, multi-repo).
 	registerSCM(r)
@@ -4299,4 +4299,14 @@ func streamSnapshot(c *tool.Ctx) {
 		out = []Event{}
 	}
 	c.JSON(http.StatusOK, out)
+}
+
+func sensitiveProviderTerminal(next tool.HandlerFunc) tool.HandlerFunc {
+	return func(c *tool.Ctx) {
+		if !login.SensitiveGateChecked(c.Context(), "provider-terminal") {
+			c.JSON(http.StatusForbidden, map[string]string{"error": "Browser sensitive gate required"})
+			return
+		}
+		next(c)
+	}
 }

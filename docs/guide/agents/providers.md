@@ -90,6 +90,8 @@ Expanded, it shows:
 
 ### Reconnect button
 
+If Wick prompts for a passkey on a terminal action, verify and retry the action in Provider Manager. The terminal request is not replayed automatically.
+
 **Reconnect** launches the instance's binary with its configured Extra Args plus `/login` — the same slash-command the CLI's own REPL uses — inside a wick-owned PTY, and opens a terminal modal (xterm.js over a websocket) to complete the flow:
 
 - The most recently detected `https://` login link in the raw output is shown as its own row with **Copy** and **Open** actions, so you don't have to find and select it inside the terminal yourself.
