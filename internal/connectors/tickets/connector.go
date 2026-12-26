@@ -121,7 +121,7 @@ func Operations(layout agentconfig.Layout) []connector.Category {
 			createInput{}, h.create, wickdocs.Docs{}),
 		connector.Op("ticket_update", "Update Ticket",
 			"Update a ticket's title, status, assignee, or fields. Only what you pass changes. "+
-				"Status must be open, in_progress, waiting, or done. "+
+				"Status must be one of the project board column keys (default board: open, in_progress, waiting, done; a project may define its own, see ticket_settings_get). "+
 				"Every update resets the project's stale-followup and auto-resolve timers, so call this after acting on a follow-up.",
 			updateInput{}, h.update, wickdocs.Docs{}),
 		connector.Op("ticket_attach_session", "Attach Session",
@@ -155,7 +155,7 @@ func Operations(layout agentconfig.Layout) []connector.Category {
 
 type listInput struct {
 	ProjectID string `wick:"desc=Project whose tickets to list. Defaults to the calling session's project."`
-	Status    string `wick:"dropdown=open|in_progress|waiting|done;desc=Optional status filter."`
+	Status    string `wick:"desc=Optional status filter: a column key of the project board (see ticket_settings_get, default board: open, in_progress, waiting, done)."`
 	// Mine answers "my tickets" without the model having to know, or guess, a
 	// user id. It resolves to the caller server-side, so the model cannot ask
 	// for somebody else's list by passing an id it made up.
@@ -167,7 +167,7 @@ type listInput struct {
 
 type mineInput struct {
 	ProjectID string `wick:"desc=Project whose tickets to list. Defaults to the calling session's project."`
-	Status    string `wick:"dropdown=open|in_progress|waiting|done;desc=Optional status filter."`
+	Status    string `wick:"desc=Optional status filter: a column key of the project board (see ticket_settings_get, default board: open, in_progress, waiting, done)."`
 }
 
 type untrackedInput struct {
@@ -189,7 +189,7 @@ type createInput struct {
 	Body      string `wick:"textarea;desc=Optional markdown description — repro steps, links, context. The title says what, this says why and how."`
 	ProjectID string `wick:"desc=Project to create the ticket in. Defaults to the calling session's project."`
 	ID        string `wick:"desc=Optional external id to adopt instead of a generated one, so a ticket mirroring a record elsewhere carries that record's id: [A-Za-z0-9._-] up to 64 chars, kept verbatim. A uuid is folded to dashless lowercase, so both shapes of a Notion page id land on one ticket and a second create from it is refused."`
-	Status    string `wick:"dropdown=open|in_progress|waiting|done;desc=Initial status. Defaults to open."`
+	Status    string `wick:"desc=Initial status: a column key of the project board (see ticket_settings_get). Defaults to open."`
 	Assignee  string `wick:"desc=Optional wick user id to assign it to."`
 	Assignees string `wick:"desc=Several wick user ids, comma-separated, when the work is shared. Use this OR assignee. The first id is the one a board card shows."`
 	Fields    string `wick:"textarea;desc=Optional project-defined field values as JSON. Example: {\"priority\":\"high\",\"type\":\"incident\"}"`
@@ -203,7 +203,7 @@ type updateInput struct {
 	ProjectID string `wick:"desc=Project the ticket belongs to. Defaults to the calling session's project."`
 	Title     string `wick:"desc=New title. Omit to leave unchanged."`
 	Body      string `wick:"textarea;desc=New markdown description. Omit to leave unchanged, pass an empty string to clear it."`
-	Status    string `wick:"dropdown=open|in_progress|waiting|done;desc=New status. Omit to leave unchanged."`
+	Status    string `wick:"desc=New status: a column key of the project board (see ticket_settings_get). Omit to leave unchanged."`
 	Assignee  string `wick:"desc=New assignee (wick user id). Pass an empty string to unassign."`
 	Assignees string `wick:"desc=The new full list of assignees, comma-separated — it REPLACES whoever is on the ticket rather than adding to them, so include the people already there. Pass an empty string to unassign everyone. Wins over assignee when both are sent."`
 	Fields    string `wick:"textarea;desc=Field values to merge as JSON. An empty string value clears that field."`
@@ -212,7 +212,7 @@ type updateInput struct {
 type searchInput struct {
 	Query     string `wick:"required;desc=Text to look for in the id, title, description and field values. Case-insensitive. Example: webhook 401"`
 	ProjectID string `wick:"desc=Project to search. Defaults to the calling session's project."`
-	Status    string `wick:"dropdown=open|in_progress|waiting|done;desc=Optional status filter."`
+	Status    string `wick:"desc=Optional status filter: a column key of the project board (see ticket_settings_get, default board: open, in_progress, waiting, done)."`
 	Mine      bool   `wick:"desc=Only tickets assigned to the caller. The user is resolved from the credential, so no id is needed."`
 	Assignee  string `wick:"desc=Only tickets assigned to this wick user id. Pass 'unassigned' for tickets with nobody on them."`
 	Limit     int    `wick:"desc=Maximum hits to return. Defaults to 20."`
