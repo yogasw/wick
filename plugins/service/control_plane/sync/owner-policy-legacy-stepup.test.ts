@@ -629,7 +629,8 @@ test("one exact rebaseline reference crosses existing owner policy route, no raw
    assert.equal(before.rows.length,2);
    assert.equal(before.rows[0].status,"awaiting-owner");
  ready=false;
-   assert.equal(await boundary.overview(proof),null);
+   assert.deepEqual(await boundary.overview(proof),{version:1,workspaceId:workspace,graphId:r.p.graphId,
+     ready:false,rows:[],blockedStage:"readiness-graph"});
    assert.equal(await boundary.begin(ref,proof),null);
    ready=true;
  assert.equal((await call("challenge",r.p))?.status,400);
@@ -753,3 +754,25 @@ for(const changed of ["", "f".repeat(64), undefined] as const)
   r.env.REBASELINE_TARGET_SCHEMA_SHA256=changed;
   assert.equal(await r.stepup.finish(r.p,proof,f.assertion(options.challenge,8)),null);
  });
+
+
+test("rebaseline diagnostic is owner-authenticated, bounded, and not an approval action",async()=>{
+ const {createRebaselineOwnerBoundary}=await import("./rebaseline-owner-boundary.ts");
+ const {parseRebaselineOverview}=await import("./rebaseline-owner-view.ts");
+ const f=fixture(),r=await rebaselineFixture(f),proof=f.proof();
+ let checks=0,reads=0,readyStage:"readiness-envelope"|null="readiness-envelope";
+ const boundary=createRebaselineOwnerBoundary({env:r.env,graph:r.p.graphId,sourceNode:r.p.sourceNode,
+   ready:async()=>{throw Error("overview must not do duplicate readiness");},
+   readinessStage:async()=>{checks++;return readyStage;},
+   latestStage:()=>{reads++;return "workspace-replica";},
+   review:async()=>null,stepup:r.stepup,now:f.options.now,fetchKeys:f.options.fetchKeys});
+ assert.equal(await boundary.overview({jwt:"invalid",origin}),null);
+ assert.equal(checks,0);assert.equal(reads,0);
+ const a=parseRebaselineOverview(await boundary.overview(proof),workspace,r.p.graphId,Math.floor(f.options.now()/1000));
+ assert.deepEqual(a,{version:1,workspaceId:workspace,graphId:r.p.graphId,ready:false,rows:[],blockedStage:"readiness-envelope"});
+ assert.equal(checks,1);assert.equal(reads,0);
+ readyStage=null;
+ const b=parseRebaselineOverview(await boundary.overview(proof),workspace,r.p.graphId,Math.floor(f.options.now()/1000));
+ assert.deepEqual(b,{version:1,workspaceId:workspace,graphId:r.p.graphId,ready:true,rows:[],blockedStage:"workspace-replica"});
+ assert.equal(checks,2);assert.equal(reads,1);
+});

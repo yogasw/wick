@@ -1,5 +1,6 @@
 import { joinRestoreRowObservations } from '../../sync/join-restore-observation.ts';
 import {parseRebaselineStatus} from './rebaseline-status.ts';
+import {isRebaselineBlockedStage} from '../../sync/rebaseline-owner-view.ts';
 import { restoreEvidenceReasons } from './owner-types.ts';
 import {canonicalWorkspaceRecoveryDeposit,workspaceRecoveryDepositStatuses} from '../../sync/workspace-recovery-deposit-contract.ts';
 import type {WorkspaceRecoveryDepositProposal,WorkspaceRecoveryDepositStatus} from '../../sync/workspace-recovery-deposit-contract.ts';
@@ -131,7 +132,9 @@ function nodeRecord(raw: any): OwnerNode {
   return { id, label, platform, fingerprint: fp, createdAt, lastSeen, revokedAt, version,
     ...(wickAdminOrigin?{wickAdminOrigin}:{}),...(syncNow ? { syncNow } : {}),...(heartbeatStatus?{
         heartbeatStatus}:{}),...(nativeRuntime?{nativeRuntime}:{}),...(logicalJoins.length?{logicalJoins}:{}),
-      ...(rebaseline?{rebaseline}:{}),...(joinSuccessor?{joinSuccessor}:{}) };
+      ...(rebaseline?{rebaseline}:{}),
+      ...(!rebaseline&&revokedAt===null&&isRebaselineBlockedStage(raw.rebaselineBlockedStage)?
+        {rebaselineBlockedStage:raw.rebaselineBlockedStage}:{}),...(joinSuccessor?{joinSuccessor}:{}) };
 }
 
 function eventRecord(raw: any): OwnerEvent {

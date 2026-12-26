@@ -1372,7 +1372,10 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
           return {...node,heartbeatStatus,...(successorSummary?.nodeId===node.id?{joinSuccessor:{sourceNode:
                 successorSummary.sourceNode,manifestDigest:successorSummary.manifestDigest,receiptDigest:
                 successorSummary.receiptDigest,keyEpoch:successorSummary.keyEpoch,policyEpoch:successorSummary.policyEpoch}}:{}),
-            ...(rb?{rebaseline:rb}:{}),...(admin?{wickAdminOrigin:admin}:{}),...(logicalJoins.length?{logicalJoins}:{})}})
+            ...(rb?{rebaseline:rb}:{}),
+            ...(!rb&&rebaseline?.blockedStage&&node.id===env.REBASELINE_SOURCE_NODE_ID&&node.revokedAt===null&&
+              active.some(n=>n.id===node.id&&n.requiresDeviceProof===true)?{rebaselineBlockedStage:rebaseline.blockedStage}:{}),
+            ...(admin?{wickAdminOrigin:admin}:{}),...(logicalJoins.length?{logicalJoins}:{})}})
       const pendingRevocations = pendingRevocationCount(store)
       // Publish only the actual validated machine endpoint and workspace, never
       // Access settings, registry internals or tokens. This path has passed owner auth.

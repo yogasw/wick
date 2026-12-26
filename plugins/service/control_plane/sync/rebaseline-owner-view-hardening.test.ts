@@ -93,6 +93,11 @@ test('shared owner inventory rejects false prepared or verified metadata and mis
     rows: [active, { ...active, role: 'validator' }]
   };
   assert.equal(parseRebaselineOverview(overview, 'lab', overview.graphId, now).rows.length, 2);
+  const blocked={...overview,rows:[],blockedStage:'workspace-replica'};
+  assert.equal(parseRebaselineOverview(blocked,'lab',overview.graphId,now).blockedStage,'workspace-replica');
+  for(const bad of [{...overview,blockedStage:'workspace-replica'},{...blocked,blockedStage:'raw secret'},
+    {...blocked,blockedStage:{error:'private'}},{...blocked,extra:'private'}])
+    assert.throws(()=>parseRebaselineOverview(bad,'lab',overview.graphId,now));
   assert.throws(() =>
     parseRebaselineOverview({ ...overview, rows: [active] }, 'lab', overview.graphId, now)
   );

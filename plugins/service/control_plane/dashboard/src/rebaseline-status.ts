@@ -1,3 +1,4 @@
+import type {RebaselineBlockedStage} from "../../sync/rebaseline-owner-view.ts";
 // The same browser-safe bounded summary/reference contract is used by the
 // private Gate owner inventory and dashboard; the browser only attaches its
 // own device-row identity check and display helpers.
@@ -59,3 +60,31 @@ export function rebaselineObservedLabel(s: RebaselineStatus, now: number) {
     ? 'Approval window ended · refresh'
     : rebaselineLabels[s.status];
 }
+
+// Closed owner-only stage labels; not proof that a backup or sync succeeded.
+const stageLabels:Record<RebaselineBlockedStage,string>={
+  "readiness-graph":"Private control graph not ready",
+  "readiness-validator":"Validator authority not ready",
+  "readiness-owner":"Owner signing authority not ready",
+  "readiness-envelope":"Key envelope authority not ready",
+  "source-live":"Source enrollment is not current",
+  "owner-retained":"Original owner package unavailable",
+  "validator-live":"Validator identity unavailable",
+  "owner-signature":"Original owner package validation blocked",
+  "prior-exact":"Previous signed scope does not match",
+  "physical-current":"Physical authority unavailable",
+  "physical-policy":"Physical policy is not current",
+  "physical-head":"Physical head evidence unavailable",
+  "old-root":"Historical baseline root verification blocked",
+  "current-baseline":"Current baseline evidence unavailable",
+  "workspace-replica":"Workspace recovery replica verification blocked",
+  "current-receipt":"Current baseline receipt verification blocked",
+  "signed-root-receipt":"Historical receipt signature not verified",
+  "signed-current-receipt":"Current receipt signature not verified",
+  "current-recheck":"Current evidence changed during verification",
+  "current-mismatch":"Verified current scope does not match",
+  "proposal":"New proposal validation blocked",
+  "final-recheck":"Final source or validator evidence changed",
+  "candidate-row-conflict":"Another retained candidate prevents replacement"
+};
+export function rebaselineBlockedLabel(stage:RebaselineBlockedStage){return stageLabels[stage];}

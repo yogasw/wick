@@ -3,7 +3,8 @@
 import {
   parseRebaselineReference,
   parseRebaselineNodeStatus,
-  type RebaselineNodeStatus
+  type RebaselineNodeStatus,
+  type RebaselineBlockedStage
 } from './rebaseline-owner-view.ts';
 import { rebaselineProposalSHA256, rebaselineSourcePinSHA256 } from './rebaseline-approval.ts';
 import type {
@@ -21,6 +22,8 @@ type Deps = {
   sourceNode: string;
   sourcePin?: string;
   ready: () => Promise<boolean>;
+  readinessStage?:()=>Promise<RebaselineBlockedStage|null>;
+  latestStage?:()=>RebaselineBlockedStage|undefined;
   review: (w: string, n: string, g: string) => Promise<RebaselineProposal | null>;
   stepup: Stepup;
   retained?: () => Promise<SignedRebaselineApproval | null>;
@@ -89,7 +92,12 @@ export function createRebaselineOwnerBoundary(d: Deps) {
   // complete private staged transfer, validator and CAS graph is linked.
   async function overview(proof: unknown) {
     try {
-      await authorize(proof);
+      if(!workspace)throw Error("rebaseline_unavailable");
+      await verifyLegacyGateOwner(d.env,proof,{now,fetchKeys:d.fetchKeys,readOnly:true});
+      const blockedStage=d.readinessStage?await d.readinessStage():
+        await d.ready()===true?null:"readiness-graph";
+      if(blockedStage)return {version:1,workspaceId:workspace,graphId:d.graph,ready:false,
+        rows:[] as unknown[],blockedStage};
       const current = await d.review(workspace, d.sourceNode, d.graph);
       const base = {
         version: 1,
@@ -102,7 +110,8 @@ export function createRebaselineOwnerBoundary(d: Deps) {
       const approval =
         row?.status === 'signed' ? row.approval : !current ? await d.retained?.() : null;
       const p = current ?? approval?.proposal;
-      if (!p) return base;
+      if (!p) {const stage=d.latestStage?.();
+        return stage?{...base,blockedStage:stage}:base;}
       if (current && !row) return null;
       const digest = await rebaselineProposalSHA256(p);
       let evidence: Pick<RebaselineNodeStatus, 'status' | 'progress' | 'committed'> = {

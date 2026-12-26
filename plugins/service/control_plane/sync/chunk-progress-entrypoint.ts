@@ -1,3 +1,4 @@
+import type {RebaselineBlockedStage} from "./rebaseline-owner-view.ts";
 import type {PhysicalChain} from "./physical-delta-authority.ts";
 import {decodeRebaselineRPC,orderedRebaselineRPCApproval,orderedRebaselineRPCActivation,orderedRebaselineRPCActivationBody,orderedRebaselineRPCValidationAccess,orderedRebaselineRPCDetachedEvidence} from "./rebaseline-rpc.ts";
 import type {OwnerPolicyStepUpState} from "./owner-policy-stepup-entrypoint.ts";
@@ -75,8 +76,15 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
         checkEnvelopeFence:a=>envs.rebaselineStageFence(a),verifyHistoricalReceipt:r=>
           env.PHYSICAL_DELTA_SIGNER!.verifyRoot(r),verifySourceCustody:a=>owner.rebaselineSourceCustodyVerified(a),
           validation:{revalidate:a=>validation.revalidateChunk(a)},
-        readiness:async()=>await validation.rebaselineReady()===true&&await owner.rebaselinePrivateReady()===true&&
-          await envs.rebaselinePrivateReady()===true,
+        readinessStage:async()=>{
+          try{if(await validation.rebaselineReady()!==true)return "readiness-validator";}
+          catch{return "readiness-validator";}
+          try{if(await owner.rebaselinePrivateReady()!==true)return "readiness-owner";}
+          catch{return "readiness-owner";}
+          try{if(await envs.rebaselinePrivateReady()!==true)return "readiness-envelope";}
+          catch{return "readiness-envelope";}
+          return null;
+        },
         activation:{receiptPin:pin(env.REBASELINE_ACTIVATION_PUBLIC_JWK!),verifyFreeze:(...a)=>
             envs.rebaselineActivationFence(...a),freezeRecorded:(...a)=>envs.rebaselineFreezeRecorded(...a),
           readDetached:async(...a)=>orderedRebaselineRPCDetachedEvidence(await validation.readDetached(...a)),
@@ -118,8 +126,8 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
       }:undefined,
       sign:async(claims)=>{if(!env.CHUNK_RECEIPT_SIGNER)throw Error("chunk_signer_unconfigured");return env.CHUNK_RECEIPT_SIGNER.signClaims(claims);},
     });
-    this.physical=createPhysicalRuntime(env,store,p=>this.progress.physicalBaselineEvidence(p),p=>
-      this.progress.rebaselineBaselineEvidence(p));
+    this.physical=createPhysicalRuntime(env,store,p=>this.progress.physicalBaselineEvidence(p),(p,observe)=>
+      this.progress.rebaselineBaselineEvidence(p,observe));
   }
   stageRebaseline(...a:Parameters<typeof this.progress.stageRebaseline>){a[0]=orderedRebaselineRPCApproval(a[0]);
       return this.progress.stageRebaseline(...a);}
@@ -155,9 +163,13 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
       a[0]=orderedRebaselineRPCValidationAccess(a[0]);
       return this.progress.readStagedRebaselineChunk(...a);}
   rebaselineReady(){return this.progress.rebaselineReady();}
+  rebaselineReadinessStage(){return this.progress.rebaselineReadinessStage();}
   async rebaselineCurrent(raw:string){
-    const chain=decodeRebaselineRPC<PhysicalChain>(raw,4096);
-    return JSON.stringify(await this.physical.rebaselineCurrent(chain));
+    let stage:RebaselineBlockedStage="physical-current";
+    try{
+      const chain=decodeRebaselineRPC<PhysicalChain>(raw,4096);
+      return JSON.stringify({evidence:await this.physical.rebaselineCurrent(chain,value=>{stage=value;})});
+    }catch{return JSON.stringify({blockedStage:stage});}
   }
   eligiblePhysicalPolicy(policy:unknown){return this.physical.eligiblePhysicalPolicy(policy);}
   installPhysicalPolicy(policy:unknown,signature:unknown){return this.physical.installPhysicalPolicy(policy,signature);}

@@ -8,7 +8,7 @@ import {KeyObject,generateKeyPairSync,createHash,sign as nodeSign} from 'node:cr
 import {digest as authDigest} from '../worker/src/auth.ts';
 import {canonicalPhysicalOwnerProposal,physicalProposalDigest,physicalLocalDomain} from './physical-owner-contract.ts';
 import {createLegacyOwnerPolicyStepUp} from './owner-policy-legacy-stepup.ts';
-import {createRebaselineCandidateAuthority,nativeRebaselineCandidateDigest} from './rebaseline-candidate-authority.ts';
+import {createRebaselineCandidateAuthority,nativeRebaselineCandidateDigest,RebaselineStageDenied} from './rebaseline-candidate-authority.ts';
 import {createRebaselineSourceProvisioning,verifyFinalizedRebaselineSourcePackage} from './rebaseline-source-provisioning.ts';
 import type {RebaselineCurrentReader,SignedRebaselineApproval} from './rebaseline-approval.ts';
 import {createKeyEnvelopeRegistry,envelopeReplicaRef} from './key-envelope-registry.ts';
@@ -224,7 +224,7 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
             envelopeSHA256:snapshotEnvelope}):envelopeRegistry.resolveCommitted(q),verifyReplica:async s=>deltaMirrored&&await verifyOldMirror(s)},
       PHYSICAL_DELTA_STORAGE:{put:async (...args)=>reordered(await storage.put(...args)),read:storage.read},PHYSICAL_DELTA_SIGNER:{sign:body=>signPhysicalReceipt(body,privateJWK),verify:(body,s)=>verifyPhysicalReceipt(body,s,privateJWK),verifyRoot:r=>{rootChecks++;return verifyHistoricalPhysicalRoot(r,privateJWK);}}
     };
-    runtime=createPhysicalRuntime(env,store,q=>baseline.physicalBaselineEvidence(q),q=>baseline.rebaselineBaselineEvidence(q));
+    runtime=createPhysicalRuntime(env,store,q=>baseline.physicalBaselineEvidence(q),(q,observe)=>baseline.rebaselineBaselineEvidence(q,observe));
     const rebaselineCurrent=()=>runtime.rebaselineCurrent(chain);
     const rpc:PhysicalDeltaRPC={
       initialize:async(c,credential)=>reordered(await runtime.ensureInitialized(reordered(c),credential)),
@@ -347,7 +347,9 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
           intent!==cred)return false;
           candidateUse=true;
           return true;
-          },ownerPackages:async(w,n)=>ownerState.readRebaselineOwnerPackages(w,n),current:c=>runtime.rebaselineCurrent(c)});
+          },ownerPackages:async(w,n)=>ownerState.readRebaselineOwnerPackages(w,n),current:async c=>{let stage:import("./rebaseline-owner-view.ts").RebaselineBlockedStage="physical-current";
+          try{return await runtime.rebaselineCurrent(c,observed=>{stage=observed;});}
+          catch{throw new RebaselineStageDenied(stage);}}});
     assert.deepEqual(await runtime.rebaselineCurrent(reordered(chain)),await runtime.rebaselineCurrent(chain));
     currentCandidate=candidate.current;
     const operationId='5'.repeat(64),native={preparation:{format:'wick-control-plane-rebaseline-preparation-v1',
@@ -363,10 +365,21 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     assert.equal(await candidate.enroll(reordered(native),candidateProof),null);
     assert.deepEqual(decodeRebaselineRPC(JSON.stringify(native),32768),native);
     assert.equal(await candidate.enroll(native,'wrong-proof'),null);
+    assert.equal(candidate.latestStage(node),undefined);
+    workspaceMirrored=false;
+    assert.equal(await candidate.enroll(native,candidateProof),null);
+    assert.equal(candidate.latestStage(node),"workspace-replica");
+    assert.equal(candidate.latestStage("another-node"),undefined);
+    assert.equal(await candidate.enroll(native,'wrong-proof'),null);
+    assert.equal(candidate.latestStage(node),"workspace-replica");
+    // Only this synthetic fixture resets its consumed proof state to model
+    // a fresh authenticated retry, never production replay.
+    candidateUse=false;workspaceMirrored=true;
     // Authorized candidate enrollment stores only signed public metadata,
     // never old package, private key, credential or ciphertext.
     const proposed=await candidate.enroll(native,candidateProof);
       assert.ok(proposed);
+    assert.equal(candidate.latestStage(node),undefined);
     const reviewed=await candidate.review(workspace,node,graph);
       assert.ok(reviewed);
     assert.equal(proposed.proposalSHA256,await rebaselineProposalSHA256(reviewed));

@@ -242,3 +242,14 @@ test('authenticated /v1/nodes copies only exact validated rebaseline fields and 
   });
   assert.equal(invalid.nodes[0].rebaseline, undefined);
 });
+
+
+test("owner diagnostic copies only an allowlisted stage and never offers approval",async()=>{
+ const raw={nodes:[{...source,rebaseline:undefined,rebaselineBlockedStage:"workspace-replica"},
+   {...peer,rebaseline:undefined,rebaselineBlockedStage:"raw private identifier"}],mode:"manage",infrastructure:infra};
+ const res=await loadOwnerOverview({includeAudit:false,request:async()=>Response.json(raw)});
+ assert.equal(res.nodes[0].rebaselineBlockedStage,"workspace-replica");
+ assert.equal(res.nodes[0].rebaseline,undefined);
+ assert.equal(res.nodes[1].rebaselineBlockedStage,undefined);
+ assert.equal(rebaselineApprovalRequired(res.nodes[0],res.nodes,infra,true,Date.now(),Date.now()),false);
+});

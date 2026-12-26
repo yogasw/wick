@@ -8,7 +8,7 @@
   import LogicalMappingSetup from './LogicalMappingSetup.svelte';
   import WorkspaceKMSSetup from './WorkspaceKMSSetup.svelte';
   import RebaselineStatus from './RebaselineStatus.svelte';
-  import {rebaselineObservedLabel,rebaselineRef,rebaselineRefKey} from './rebaseline-status.ts';
+  import {rebaselineBlockedLabel,rebaselineObservedLabel,rebaselineRef,rebaselineRefKey} from './rebaseline-status.ts';
   import PhysicalDeltaSetup from './PhysicalDeltaSetup.svelte';
   import WorkspaceRecoveryDeposit from './WorkspaceRecoveryDeposit.svelte';
   import {
@@ -1154,6 +1154,9 @@
               {#if node.logicalJoins?.length}<div><dt>Join</dt><dd>{deviceJoinLabel(node)}{#if deviceJoinEvidenceObservation(node) ?? deviceRestoreObservation(node,now,online)}<small>{deviceJoinEvidenceObservation(node) ?? deviceRestoreObservation(node,now,online)}</small>{/if}</dd></div>{/if}
                 {#if infrastructure?.rebaselineOwnerSetup && node.rebaseline}
                   <div><dt>{node.rebaseline.role==='source'?'Rebaseline':'Detached validation'}</dt><dd>{rebaselineFresh()&&rebaselinePeer(node,nodes)?rebaselineObservedLabel(node.rebaseline,now):'Status unavailable · refresh'}</dd></div>
+                {:else if node.rebaselineBlockedStage}
+                  <div><dt>Rebaseline</dt><dd>{rebaselineFresh()?'Blocked':'Status unavailable · refresh'}
+                    {#if rebaselineFresh()}<small>{rebaselineBlockedLabel(node.rebaselineBlockedStage)}</small>{/if}</dd></div>
                 {/if}
                 <div><dt>RKMS</dt><dd>{health === 'revoked' ? 'Revoked' : infrastructure?.kmsRegistration ? kmsLabel : 'Unavailable'}</dd></div>
               </dl>

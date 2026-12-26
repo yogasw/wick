@@ -1,3 +1,4 @@
+import type {RebaselineBlockedStage} from "./rebaseline-owner-view.ts";
 // Private coordinator composition, using the existing workspace SQLite DO.
 import type {Store} from '../worker/src/types.ts';
 import type {EnvelopeScope} from './key-envelope-contract.ts';
@@ -42,7 +43,7 @@ type RebaselineBaselineEvidence={root:unknown;
     workspaceRecoveryFingerprint:string;
     workspaceRecoveryEnvelopeSHA256:string};
 export function createPhysicalRuntime(env:PhysicalRuntimeEnv,store:Store,baseline:(p:PhysicalDeltaPolicy)=>
-  Promise<unknown>,readRebaselineBaseline?:(p:PhysicalDeltaPolicy)=>Promise<RebaselineBaselineEvidence>){
+  Promise<unknown>,readRebaselineBaseline?:(p:PhysicalDeltaPolicy,observe?:(stage:RebaselineBlockedStage)=>void)=>Promise<RebaselineBaselineEvidence>){
   async function policy(c:PhysicalChain){
     if(env.PHYSICAL_DELTA_ENABLED!=='true'||env.SYNC_AUTHORITY_STATUS_MODE!=='production'||
       c.workspace!==env.WORKSPACE_ID||c.graphId!==env.SYNC_AUTHORITY_GRAPH_ID||!env.SYNC_NODE_IDENTITY||
@@ -147,17 +148,22 @@ export function createPhysicalRuntime(env:PhysicalRuntimeEnv,store:Store,baselin
   }
   // Internal composition only. Caller supplies the same ChunkProgress
   // registry's independently verified baseline evidence, never request data.
-  async function rebaselineCurrent(c:PhysicalChain){
+  async function rebaselineCurrent(c:PhysicalChain,observe:(stage:RebaselineBlockedStage)=>void=()=>{}){
     if(!readRebaselineBaseline)throw deny();
+    observe("physical-policy");
     c=orderedPhysicalRPCChain(c);
     const readBaseline=readRebaselineBaseline;
     const p=await policy(c),durable=store.get<unknown>(policyKey(c));
+    observe("physical-head");
     const head=await authority.rebaselineHead(c);
-    const evidence=await readBaseline(p);
-    if(!evidence||await env.PHYSICAL_DELTA_SIGNER!.verifyRoot(evidence.root)!==true||
-      await env.PHYSICAL_DELTA_SIGNER!.verifyRoot(evidence.current)!==true||
-      await physicalHex(JSON.stringify(evidence.root))!==c.rootReceiptSHA256||
-      !equalPhysical(await authority.rebaselineHead(c),head)||!equalPhysical(await readBaseline(p),evidence)||
+    const evidence=await readBaseline(p,observe);
+    observe("signed-root-receipt");
+    if(!evidence||await env.PHYSICAL_DELTA_SIGNER!.verifyRoot(evidence.root)!==true)throw deny();
+    observe("signed-current-receipt");
+    if(await env.PHYSICAL_DELTA_SIGNER!.verifyRoot(evidence.current)!==true)throw deny();
+    observe("current-recheck");
+    if(await physicalHex(JSON.stringify(evidence.root))!==c.rootReceiptSHA256||
+      !equalPhysical(await authority.rebaselineHead(c),head)||!equalPhysical(await readBaseline(p,observe),evidence)||
       !equalPhysical(await policy(c),p)||!equalPhysical(store.get<unknown>(policyKey(c)),durable))throw deny();
     return {physicalPolicy:durable,head,baselineCurrentReceiptSHA256:
         await physicalHex(JSON.stringify(evidence.current)),workspaceRecoveryFingerprint:

@@ -18,6 +18,18 @@ const nonneg = (v: unknown, max: number) =>
 const deny = () => Error('rebaseline_status_invalid');
 const time = (v: unknown) => pos(v, 8_640_000_000_000),
   chunkBytes = 1024 * 1024;
+// Owner-only diagnostics are deliberately a closed, nonsecret vocabulary.
+export const rebaselineBlockedStages = [
+  'readiness-graph', 'readiness-validator', 'readiness-owner', 'readiness-envelope',
+  'source-live', 'owner-retained', 'validator-live', 'owner-signature', 'prior-exact',
+  'physical-current', 'physical-policy', 'physical-head', 'old-root', 'current-baseline',
+  'workspace-replica', 'current-receipt', 'signed-root-receipt', 'signed-current-receipt',
+  'current-recheck', 'current-mismatch', 'proposal', 'final-recheck', 'candidate-row-conflict'
+] as const;
+export type RebaselineBlockedStage = typeof rebaselineBlockedStages[number];
+export function isRebaselineBlockedStage(value: unknown): value is RebaselineBlockedStage {
+  return rebaselineBlockedStages.some(stage => stage === value);
+}
 /** Browser-safe reference; never forwards raw authority proposal or key material. */
 export type RebaselineReference = {
   operationId: string;
@@ -270,13 +282,15 @@ export function parseRebaselineOverview(
   graph: string,
   now: number
 ) {
-  if (!exact(raw, ['version', 'workspaceId', 'graphId', 'ready', 'rows'])) throw deny();
+  const blocked=!!raw&&typeof raw==='object'&&Object.hasOwn(raw,'blockedStage');
+  if (!exact(raw, ['version', 'workspaceId', 'graphId', 'ready', 'rows', ...(blocked?['blockedStage']:[])])) throw deny();
   const r = raw as {
     version: number;
     workspaceId: string;
     graphId: string;
     ready: boolean;
     rows: unknown[];
+    blockedStage?:unknown;
   };
   if (
     r.version !== 1 ||
@@ -286,7 +300,8 @@ export function parseRebaselineOverview(
     typeof r.ready !== 'boolean' ||
     !Array.isArray(r.rows) ||
     r.rows.length > 32 ||
-    (!r.ready && r.rows.length)
+    (!r.ready && r.rows.length) ||
+    (blocked && (!isRebaselineBlockedStage(r.blockedStage) || r.rows.length!==0))
   )
     throw deny();
   const rows = r.rows.map((v) => parseRebaselineNodeStatus(v, now));
@@ -298,5 +313,6 @@ export function parseRebaselineOverview(
     const peer = rows.find((x) => x.operationId === v.operationId && x.role !== v.role);
     if (!peer || JSON.stringify({ ...v, role: peer.role }) !== JSON.stringify(peer)) throw deny();
   }
-  return { version: 1 as const, workspaceId: workspace, graphId: graph, ready: r.ready, rows };
+  return { version: 1 as const, workspaceId: workspace, graphId: graph, ready: r.ready, rows,
+    ...(isRebaselineBlockedStage(r.blockedStage)?{blockedStage:r.blockedStage}:{}) };
 }

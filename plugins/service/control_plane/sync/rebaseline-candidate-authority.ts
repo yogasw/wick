@@ -1,3 +1,4 @@
+import {isRebaselineBlockedStage,type RebaselineBlockedStage} from "./rebaseline-owner-view.ts";
 import { rebaselineWindowSeconds } from './rebaseline-owner-view.ts';
 // Private candidate evidence composer. It stages signed *metadata* only, no
 // provider grant, key deposit, generic public route or root activation. Private
@@ -356,18 +357,32 @@ export async function verifyRebaselineOwnerPackages(
   };
 }
 const candidateKey = (w: string, n: string) => 'rebaseline:candidate:' + JSON.stringify([w, n]);
+const diagnosticKey = 'rebaseline:latest-source-stage';
+type StageObservation = {stage: RebaselineBlockedStage; observedAt:number; sourceNode:string};
+/** Internal fixed-stage failure; never carries raw errors or identifying data. */
+export class RebaselineStageDenied extends Error {
+  readonly stage:RebaselineBlockedStage;
+  constructor(stage:RebaselineBlockedStage) {
+    super('rebaseline_candidate_denied');
+    this.stage=stage;
+  }
+}
 type Row = { native: NativePreparedEnvelopes;
     proposal: RebaselineProposal;
     digest: string };
 /** Builds canonical candidate evidence from trusted prior state before owner approval. */
 export function createRebaselineCandidateAuthority(d: CandidateDeps) {
   const now = () => Math.floor((d.now ?? Date.now)() / 1000);
-  async function derive(native: NativePreparedEnvelopes) {
+  async function derive(native: NativePreparedEnvelopes,observe:(stage:RebaselineBlockedStage)=>void=()=>{}) {
     const n = native.preparation,
       source = n.sourceNode;
+    observe("source-live");
     if ((await d.live(d.workspace, source)) !== true) throw deny();
-    const saved = await d.ownerPackages(d.workspace, source),
-      validator = canonicalRebaselineValidator(
+    observe("owner-retained");
+    const saved = await d.ownerPackages(d.workspace, source);
+    if(!saved)throw deny();
+    observe("validator-live");
+    const validator = canonicalRebaselineValidator(
         await d.validatorIdentity(d.workspace, source, d.graphId)
       );
     if (
@@ -376,10 +391,12 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       (await d.live(d.workspace, validator.nodeId)) !== true
     )
       throw deny();
+    observe("owner-signature");
     const verified = await verifyRebaselineOwnerPackages(saved, d, source, now()),
       p = verified.policy,
       r = verified.remote,
       c = r.chain;
+    observe("prior-exact");
     if (
       !eq(n.priorChain, c) ||
       n.priorPhysicalProvisionSHA256 !== verified.physicalPolicySHA256 ||
@@ -395,7 +412,13 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       native.deltaLocalWrappedSHA256 === verified.oldLocalWrappedSHA256
     )
       throw deny();
-    const e = await d.current(c);
+    observe("physical-current");
+    let e:Current;
+    try{e=await d.current(c);}catch(error){
+      if(error instanceof RebaselineStageDenied)observe(error.stage);
+      throw deny();
+    }
+    observe("current-mismatch");
     if (
       !eq(e.physicalPolicy, { policy: r, signature: verified.remoteSignature }) ||
       !eq(e.head, n.priorHead) ||
@@ -409,6 +432,7 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       !hex(e.baselineCurrentReceiptSHA256)
     )
       throw deny();
+    observe("proposal");
     const proposal = canonicalRebaselineProposal(
       {
         version: 1,
@@ -463,6 +487,7 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       d.workspace,
       now()
     );
+    observe("final-recheck");
     // After cross-service reads, require the exact owner packages, authority
     // head/receipt and registered source still current. No provider writes.
     if (
@@ -477,6 +502,7 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
     return proposal;
   }
   async function enroll(raw: unknown, credential: unknown) {
+    let authenticatedNode:string|undefined,stage:RebaselineBlockedStage="source-live";
     try {
       const native = canonicalNativePreparedEnvelopes(raw, d.workspace, d.graphId, now()),
         n = native.preparation;
@@ -489,7 +515,8 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       });
       if ((await d.authenticate(d.workspace, n.sourceNode, intent, credential)) !== true)
         throw deny();
-      const proposal = await derive(native),
+      authenticatedNode=n.sourceNode;
+      const proposal = await derive(native,value=>{stage=value;}),
         digest = await rebaselineProposalSHA256(proposal),
         row = { native, proposal, digest };
       const key = candidateKey(d.workspace, n.sourceNode);
@@ -499,15 +526,24 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
         n.expiresAt <= now()
       )
         throw deny();
+      stage="candidate-row-conflict";
       return d.store.atomic((tx) => {
         const old = tx.get<Row>(key);
         if (old && !eq(old, row)) throw deny();
         if (!old) tx.put(key, row);
+        tx.remove(diagnosticKey);
         return { proposalSHA256: digest, status: 'awaiting-owner' as const };
       });
     } catch {
+      if(authenticatedNode)try{const sourceNode=authenticatedNode;
+        d.store.atomic(tx=>tx.put(diagnosticKey,{stage,observedAt:now(),sourceNode} satisfies StageObservation));}catch{/* diagnosis must never affect denial */}
       return null;
     }
+  }
+  function latestStage(sourceNode:string):RebaselineBlockedStage|undefined{
+    const v=d.store.get<StageObservation>(diagnosticKey);
+    return v&&v.sourceNode===sourceNode&&isRebaselineBlockedStage(v.stage)&&Number.isSafeInteger(v.observedAt)&&
+      v.observedAt<=now()&&now()-v.observedAt<=rebaselineWindowSeconds?v.stage:undefined;
   }
   // Feed the exact same independently recomputed proposal to the existing
   // private signer. A stale, revoked, lost or changed candidate is unusable.
@@ -591,5 +627,5 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       return null;
     }
   }
-  return { enroll, current, review, retainedReference };
+  return { enroll, current, review, retainedReference, latestStage };
 }

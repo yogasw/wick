@@ -1,3 +1,4 @@
+import type {RebaselineBlockedStage} from "./rebaseline-owner-view.ts";
 import type {ActiveRebaselineJoinScope} from "./rebaseline-source-provisioning.ts";
 import type {SignedRebaselineValidationPermit} from "./rebaseline-validation.ts";
 // Private coordinator state machine. The only caller is trusted Worker RPC;
@@ -156,6 +157,7 @@ export interface ProgressDeps {
     // revisions/rows, never the full owner verifier or provider read.
     checkEnvelopeFence:(approval:SignedRebaselineApproval)=>Promise<boolean>;
     readiness?:()=>Promise<boolean>;
+    readinessStage?:()=>Promise<RebaselineBlockedStage|null>;
     verifyHistoricalReceipt?:(receipt:Receipt)=>Promise<boolean>;
     verifySourceCustody?:(approval:SignedRebaselineApproval)=>Promise<boolean>;
     validation?:{revalidate:(access:RebaselineValidationAccess)=>Promise<boolean>};
@@ -1257,21 +1259,27 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
   // Internal read for a rebaseline proposal. The old historical physical
   // root and renewed current baseline receipt are distinct signed evidence.
   // No change to the legacy verified head, grants or Join namespace.
-  async function rebaselineBaselineEvidence(p:PhysicalDeltaPolicy){
+  async function rebaselineBaselineEvidence(p:PhysicalDeltaPolicy,observe:(stage:RebaselineBlockedStage)=>void=()=>{}){
+    observe("old-root");
     const root=await physicalBaselineEvidence(p),c=p.chain;
+    observe("current-baseline");
     const existing=await joinSourceEvidence(c.workspace,c.sender,"all",c.graphId);
     if(existing.manifestDigest!==p.baselineManifestSHA256||existing.generation!==1||
-      existing.keyEpoch!==p.baselineKeyEpoch||existing.policyEpoch!==p.baselinePolicyEpoch||
-      existing.workspaceRecoveryKeyId!==p.baselineKeyId||!existing.workspaceRecoveryFingerprint||
+      existing.keyEpoch!==p.baselineKeyEpoch||existing.policyEpoch!==p.baselinePolicyEpoch)throw deny();
+    observe("workspace-replica");
+    if(existing.workspaceRecoveryKeyId!==p.baselineKeyId||!existing.workspaceRecoveryFingerprint||
       !existing.workspaceRecoveryEnvelopeSHA256||existing.workspaceRecoveryFingerprint===p.recoveryFingerprint||
       existing.workspaceRecoveryEnvelopeSHA256===p.baselineEnvelopeSHA256)throw deny();
+    observe("current-receipt");
     const r=row(p.baselineManifestSHA256);
     const current=requireCommitted(store,r,p.baselineManifestSHA256,false);
     if(await sha(JSON.stringify(current))!==existing.receiptDigest||JSON.stringify(r.historicalReceipt??
       current)!==JSON.stringify(root))throw deny();
+    observe("workspace-replica");
     const workspaceEnvelope=await workspaceEnvelopeFor(r.manifest);
     if(workspaceEnvelope.recoveryFingerprint!==existing.workspaceRecoveryFingerprint||
       workspaceEnvelope.envelopeSHA256!==existing.workspaceRecoveryEnvelopeSHA256||!sameEnvelope(await pinnedEnvelope(r),r.envelope))throw deny();
+    observe("current-recheck");
     await checkLive(r.manifest);
     const latest=row(p.baselineManifestSHA256);
     if(store.get<VerifiedHead>(verifiedHeadKey(r.manifest,r.lineage))?.digest!==p.baselineManifestSHA256||
@@ -1317,8 +1325,13 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       return results;
     });
   }
-  return {rebaselineReady:async()=>!!rebaseline?.activation&&!!rebaseline.validation&&
-      !!rebaseline.verifyHistoricalReceipt&&!!rebaseline.verifySourceCustody&&await rebaseline.readiness?.()===true,
+  async function rebaselineReadinessStage():Promise<RebaselineBlockedStage|null>{
+    if(!rebaseline?.activation||!rebaseline.validation||!rebaseline.verifyHistoricalReceipt||
+       !rebaseline.verifySourceCustody)return "readiness-graph";
+    if(rebaseline.readinessStage)return rebaseline.readinessStage();
+    return await rebaseline.readiness?.()===true?null:"readiness-graph";
+  }
+  return {rebaselineReady:async()=>await rebaselineReadinessStage()===null,rebaselineReadinessStage,
       readStagedRebaselineEvidence,stagedValidationFence,readStagedRebaselineChunk,stageRebaseline,activateRebaseline,
       activeRebaselineJoinEvidence,rebaselineOwnerEvidence,finalizedSourceActivation,abortRebaseline,finalizeRebaseline,
       retainedDecision,durableActivation,preparedMatches,setRule,initialApproved,begin,status,operation,ensure,

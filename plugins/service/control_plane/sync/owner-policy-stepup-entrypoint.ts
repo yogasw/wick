@@ -1,3 +1,4 @@
+import {verifyLegacyGateOwner} from "./legacy-gate-passkey-policy.ts";
 import {decodeRebaselineRPC,orderedRebaselineRPCApproval,orderedRebaselineRPCActivationBody,orderedRebaselineRPCActivation,orderedRebaselineRPCWitness,orderedRebaselineRPCDetachedEvidence} from "./rebaseline-rpc.ts";
 import type {JoinRestoreIntent} from "./join-r2-restore-policy.ts";
 import {signRebaselineActivation,type RebaselineActivationBody,type SignedRebaselineActivation} from "./rebaseline-activation.ts";
@@ -6,12 +7,12 @@ import {createRebaselineSourceProvisioning,verifyFinalizedRebaselineSourcePackag
     type ActiveRebaselineJoinScope,type ActiveRebaselineJoinPin} from "./rebaseline-source-provisioning.ts";
 import {verifyRebaselineSourceCustody,type RebaselineCustodyPin} from "./rebaseline-source-custody.ts";
 import {parseEnvelopeScope} from "./key-envelope-registry.ts";
-import {createRebaselineCandidateAuthority,canonicalNativePreparedEnvelopes,
+import {createRebaselineCandidateAuthority,canonicalNativePreparedEnvelopes,RebaselineStageDenied,
     nativeRebaselineCandidateDigest} from "./rebaseline-candidate-authority.ts";
 import {createRebaselineOwnerStepUp,verifyRebaselineApproval,type RebaselineWitness,
     type SignedRebaselineApproval} from "./rebaseline-approval.ts";
 import {createRebaselineOwnerBoundary} from "./rebaseline-owner-boundary.ts";
-import {parseRebaselineReference} from "./rebaseline-owner-view.ts";
+import {parseRebaselineReference,isRebaselineBlockedStage} from "./rebaseline-owner-view.ts";
 import type {ChunkProgressRegistry} from "./chunk-progress-entrypoint.ts";
 type ProgressResult<K extends keyof ChunkProgressRegistry["progress"]> =
   ChunkProgressRegistry["progress"][K] extends (...args:any[])=>infer R?Awaited<R>:never;
@@ -133,7 +134,14 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
           const r=await env.JOIN_RECIPIENT_IDENTITY!.rebaselineValidatorIdentity(workspace,node,validator,graph) as any;
           return r?.live===true&&r.nodeId===validator?{nodeId:r.nodeId,proofFingerprint:r.proofFingerprint,
               recoveryFingerprint:r.recoveryFingerprint,mode:r.mode}:null;
-        },current:async(chain:PhysicalChain)=>decodeRebaselineRPC(await chunk.rebaselineCurrent(JSON.stringify(chain)),65536)});
+        },current:async(chain:PhysicalChain)=>{
+          const r=decodeRebaselineRPC<{evidence?:Awaited<ReturnType<ReturnType<typeof import("./physical-delta-runtime.ts").createPhysicalRuntime>["rebaselineCurrent"]>>;blockedStage?:unknown}>(
+            await chunk.rebaselineCurrent(JSON.stringify(chain)),65536);
+          if(Object.keys(r).length!==1)throw Error("rebaseline_unavailable");
+          if(isRebaselineBlockedStage(r.blockedStage))throw new RebaselineStageDenied(r.blockedStage);
+          if(!r.evidence)throw Error("rebaseline_unavailable");
+          return r.evidence;
+        }});
       this.rebaselineStepup=createRebaselineOwnerStepUp(store,env,{beginMapping:(...a)=>
           env.LEGACY_GATE_PASSKEY_POLICY!.beginMapping!(...a),finishMapping:(...a)=>
           env.LEGACY_GATE_PASSKEY_POLICY!.finishMapping!(...a)},this.rebaselineCandidate.current,
@@ -142,7 +150,8 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
           verifyRebaselineApproval(raw,workspace,await verifyPin(),now));
       this.rebaselineOwner=createRebaselineOwnerBoundary({env,graph:g,sourceNode:source,
         sourcePin:env.BASELINE_POLICY_DEVICE_PIN,ready:()=>
-          chunk.rebaselineReady(),review:this.rebaselineCandidate.review,stepup:this.rebaselineStepup,retained:async()=>{
+          chunk.rebaselineReady(),readinessStage:()=>chunk.rebaselineReadinessStage(),
+          latestStage:()=>this.rebaselineCandidate?.latestStage(source),review:this.rebaselineCandidate.review,stepup:this.rebaselineStepup,retained:async()=>{
         const ref=await this.rebaselineCandidate!.retainedReference(w,source,g);
         return ref?this.rebaselineStepup!.readRetainedForActivation(w,source,ref.operationId,ref.proposalSHA256):null;
       },readEvidence:async a=>{
@@ -180,7 +189,16 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
         await digest(JSON.stringify({crv:p.crv,kty:p.kty,x:p.x,y:p.y}))!==custodyPin.custodySignerFingerprint;
     }catch{return false;}
   }
-  rebaselineOverview(proof:unknown){return this.rebaselineOwner?.overview(proof)??null;}
+  async rebaselineOverview(proof:unknown){
+    if(this.rebaselineOwner)return this.rebaselineOwner.overview(proof);
+    const e=this.env,w=e.WORKSPACE_ID,g=e.SYNC_AUTHORITY_GRAPH_ID;
+    if(e.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||!w||this.ctx.id.name!==w||
+      !g||!e.REBASELINE_SOURCE_NODE_ID||!e.REBASELINE_VALIDATOR_NODE_ID)return null;
+    try{
+      await verifyLegacyGateOwner(e,proof,{readOnly:true});
+      return {version:1,workspaceId:w,graphId:g,ready:false,rows:[],blockedStage:"readiness-owner"};
+    }catch{return null;}
+  }
   rebaselineBegin(ref:unknown,proof:unknown){return this.rebaselineOwner?.begin(ref,proof)??null;}
   rebaselineFinish(ref:unknown,proof:unknown,assertion:unknown){return this.rebaselineOwner?.finish(ref,proof,assertion)??null;}
   rebaselineStatus(ref:unknown,proof:unknown){return this.rebaselineOwner?.status(ref,proof)??null;}
