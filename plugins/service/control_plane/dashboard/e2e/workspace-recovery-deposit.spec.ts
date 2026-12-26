@@ -96,6 +96,8 @@ test('bounded approval checks rotate to remaining devices and show unchecked sta
   await expect.poll(()=>checks.length).toBe(8);
   expect(checks).not.toContain('node-8');
   await page.clock.fastForward(120_001);
+  expect(checks.length).toBe(8);
+  await page.getByRole('button',{name:'Refresh devices'}).click();
   await expect(last.getByText('Action required',{exact:true})).toBeVisible();
   expect(checks).toContain('node-8');
   await expect(last.getByRole('button',{name:'Review R2 recovery for Device 8'})).toBeVisible();
@@ -135,9 +137,12 @@ test('Devices dock notification follows genuine approvals across tabs and fails 
   await expect(dot).toHaveCount(0);
   status='ready';
   await page.clock.fastForward(360_001);
+  await expect(dot).toHaveCount(0);
+  await page.getByRole('button',{name:'Refresh devices'}).click();
   await expect(dot).toBeVisible();
   registryAvailable=false;
   await page.clock.fastForward(120_001);
+  await page.getByRole('button',{name:'Refresh devices'}).click();
   await expect(dot).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
 });

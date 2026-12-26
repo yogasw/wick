@@ -1,6 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import {startStatusPolling} from './status-polling.ts';
+  import {startActiveStatusPolling} from './status-polling.ts';
   import type {OwnerNode} from './owner-types.ts';
   import {readOwnerKMSRegistration} from './owner-client.ts';
   import type {RegistrationView} from './owner-client.ts';
@@ -92,7 +92,7 @@
 
   onMount(()=>{
     mounted = true;
-    const stop = startStatusPolling(()=>refresh(true),()=>60_000);
+    const stop = startActiveStatusPolling(()=>refresh(true),()=>false);
     return () => {
       mounted = false;
       stop();

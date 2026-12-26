@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import {canAutoPoll,startStatusPolling} from './status-polling.ts';
+  import {canAutoPoll,startActiveStatusPolling} from './status-polling.ts';
   import {canonicalPhysicalOwnerProposal} from '../../sync/physical-owner-contract.ts';
   import type { OwnerNode, OwnerEvent, OwnerInfrastructure, RegistrationView, PairingSetup, StorageUsage, StorageResult } from './owner-client.ts';
   import BackupOwnerSetup from './BackupOwnerSetup.svelte';
@@ -45,6 +45,8 @@
   const approvalLabels = {recovery:'R2 recovery',physical:'DB delta',join:'Join',rkms:'RKMS'};
   const summaryRefreshMs = 300_000;
   let summaryWorkspace: string|undefined;
+  let summaryRefreshEpoch=$state(0);
+  let lastSummaryRefreshEpoch=-1;
   let summaryOffset=0;
   function storeRecoverySummary(id:string,status:string|null){recoverySummaries[id]={status,checkedAt:Date.now()};}
   function storePhysicalSummary(id:string,status:string|null){physicalSummaries[id]={status,checkedAt:Date.now()};}
@@ -95,7 +97,7 @@
     expandedKmsNode = expandedDevice = expandedInfo = null;
     route = next;
     if(next==='audit'&&!quietRefreshing&&state==='ready')void refreshAudit();
-    else if((next==='devices'||next==='devices/pair')&&(!approvalRegistryVerified||updatedAt===null||Date.now()-updatedAt>120_000))void reload(true);
+    else if(['devices','devices/pair','overview'].includes(next)&&(!approvalRegistryVerified||updatedAt===null||Date.now()-updatedAt>120_000))void reload(true);
     await tick();
     pageHeading?.focus({preventScroll:true});
     window.scrollTo({top:0, behavior:'instant'});
@@ -125,6 +127,7 @@
     if(manualCooldown||quietRefreshing)return;
     manualCooldown=true;
     manualTimer=setTimeout(()=>manualCooldown=false,2000);
+    if(route==='overview'||route==='storage')void refreshStorage();
     void reload();
   }
   let summary = $derived(summarizeNodes(nodes, now));
@@ -154,7 +157,8 @@
       return;
     }
     if(!online||!visible||route==='devices/pair'||(!canWrite&&route!=='devices'))return;
-    if(route!=='devices'&&summaryWorkspace===workspace)return;
+    if(route!=='devices'&&summaryWorkspace===workspace&&lastSummaryRefreshEpoch===summaryRefreshEpoch)return;
+    lastSummaryRefreshEpoch=summaryRefreshEpoch;
     if(summaryWorkspace!==workspace){kmsSummaries={};recoverySummaries={};physicalSummaries={};summaryWorkspace=workspace;summaryOffset=0;}
     const eligible = nodes.filter(node => node.revokedAt === null && node.heartbeatStatus !== 'revoked').map(node => node.id);
     // Advance the bounded window on each registry refresh, including larger
@@ -356,7 +360,7 @@
     access_required: 'Owner access required. Reopen the dashboard through its Cloudflare Access hostname and try again.',
     unavailable: 'Could not reach the management API. Check your connection and the /v1 route on this origin.',
     invalid_response: 'The management API returned an unexpected response. Check the /v1 route and API version.',
-    rate_limited: 'Management API rate limit reached. Automatic refresh is slowing down. Try again later.',
+    rate_limited: 'Management API rate limit reached. Try refreshing later.',
   };
 
   function localTime(time) {
@@ -466,6 +470,7 @@
     try {
       const result = await loadOwnerOverview({ signal: active.signal, includeAudit });
       if (active !== controller || !online) return;
+      if(!quiet){kmsSummaries={}; recoverySummaries={}; physicalSummaries={};summaryRefreshEpoch++;}
       nodes = result.nodes;
       pendingRevocations = result.pendingRevocations ?? 0;
       if(includeAudit)events = result.events;
@@ -701,7 +706,12 @@
     // Local age display is independent of network polling. Hidden tabs and
     // offline clients do not issue automatic reads.
     const timer = setInterval(() => { now = Date.now(); }, 1000);
-    const stopPolling=startStatusPolling(()=>reload(true,true),()=>120_000,()=>state!=='access_required'&&(route!=='devices/pair'||state!=='ready'||!approvalRegistryVerified));
+    const stopPolling=startActiveStatusPolling(()=>reload(true,true),()=>state==='ready'&&route==='devices'&&nodes.some(node=>node.revokedAt===null&&(
+      node.syncNow?.status==='pending'||node.logicalJoins?.some(join=>join.role==='recipient'&&
+        (['awaiting-envelope','envelope-ready'].includes(join.r2Restore??'')||join.matchRecheck?.status==='pending'))||
+      (node.nativeRuntime&&now-node.nativeRuntime.observedAt<=STALE_AFTER_MS&&
+        (['installing','verifying-recovery','syncing'].includes(node.nativeRuntime.physicalDelta)||
+         ['downloading','validating','awaiting-ack'].includes(node.nativeRuntime.r2Restore))))));
     return () => {
       clearInterval(timer);clearTimeout(manualTimer);stopPolling();storageController?.abort();document.removeEventListener('visibilitychange',visibility);
       window.removeEventListener('hashchange', changeRoute);
@@ -761,12 +771,12 @@
     {#if ['devices','audit','overview','workers','storage','security'].includes(route)}
       <div class="status-bar gate-meta"><p role="status">
         {#if state === 'loading'}{route === 'devices' ? 'Loading device list…' : 'Loading registry…'}
-        {:else if state === 'ready'}{route === 'devices' ? 'Device list checked' : 'Registry checked'}: {localTime(updatedAt)}{#if stale} · <span class="stale">Snapshot from {relativeTime(updatedAt, now)}.</span>{/if}
+        {:else if state === 'ready'}{route === 'devices' ? 'Device list checked' : 'Registry checked'}: {localTime(updatedAt)}{#if stale} · <span class="stale">Snapshot from {relativeTime(updatedAt, now)}.</span>{/if} · Manual refresh when idle
         {/if}
       </p><button class="link-button" disabled={quietRefreshing || state === 'loading' || revokePending || !online || manualCooldown} onclick={manualRefresh}>{route === 'devices' ? 'Refresh devices' : 'Refresh'}</button></div>
     {/if}
     {#if !online}
-      <p class="callout warning" role="alert">You are offline. This data may be out of date. The dashboard will refresh when you reconnect.</p>
+      <p class="callout warning" role="alert">You are offline. This data may be out of date. Refresh after reconnecting.</p>
     {/if}
     {#if state === 'ready' && refreshError}
       <p class="callout warning" role="status">{messages[refreshError]} Previous status is not verified.</p>
@@ -1173,7 +1183,7 @@
                         {#if canWrite && infrastructure?.workspaceRecoveryDeposit}
                           <button type="button" onclick={()=>void openRecipient(join.peerId,'recovery:'+join.peerId)}>View source recovery: {peerLabel}</button>
                         {/if}
-                      {:else if join.r2Restore==='restore-evidence-unavailable'}<p role="status">{#if !join.r2RestoreReason || deviceJoinEvidenceObservation(node)!==restoreEvidenceExplanation(join.r2RestoreReason)}{restoreEvidenceExplanation(join.r2RestoreReason)} {/if}Existing pairing is preserved; no pairing retry is needed. Status refreshes automatically.</p>
+                      {:else if join.r2Restore==='restore-evidence-unavailable'}<p role="status">{#if !join.r2RestoreReason || deviceJoinEvidenceObservation(node)!==restoreEvidenceExplanation(join.r2RestoreReason)}{restoreEvidenceExplanation(join.r2RestoreReason)} {/if}Existing pairing is preserved; no pairing retry is needed. Use Refresh devices to recheck.</p>
                       {:else if join.r2Restore==='awaiting-envelope'}<p role="status">Restore approved · preparing encrypted recovery envelope</p>
                       {:else if join.r2Restore==='envelope-ready'}<p role="status">Recovery envelope ready · waiting for R2 snapshot validation</p>
                       {:else if join.r2Restore==='snapshot-validated' && join.r2Preview}<p role="status">R2 snapshot validation reported · {join.r2Preview.connectorCount} connectors · {join.r2Preview.customDefinitionCount} custom definitions. Live import and Data match are separate.</p>

@@ -1,6 +1,6 @@
 <script lang="ts">
  import {onDestroy} from 'svelte';
- import {canAutoPoll,startStatusPolling} from './status-polling.ts';
+ import {canAutoPoll,startActiveStatusPolling} from './status-polling.ts';
  import type { OwnerNode } from './owner-client.ts';
  import {approveOwnerPolicy} from './owner-policy-stepup.ts';
  import {prepareInitialBaselineProposal} from './baseline-setup.ts';
@@ -15,7 +15,7 @@
  $effect(()=>{proposalKey;reviewed=false;});
 
  $effect(()=>{if(!selected&&active.length===1)selected=active[0].id;});
- $effect(()=>{if(available&&workspaceId&&deviceOrigin)return startStatusPolling(()=>refresh(false),()=>60_000,()=>!busy&&!loading);});
+ $effect(()=>{if(available&&workspaceId&&deviceOrigin)return startActiveStatusPolling(()=>refresh(false),()=>!busy&&!loading&&!autoResumePaused&&status?.approval==='active'&&!status.signed&&!status.blocked);});
  onDestroy(()=>{controller?.abort();loadSeq++});
  async function refresh(show:boolean){
   if(loading||busy)return;
