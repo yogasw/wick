@@ -419,10 +419,12 @@ async function r2JoinIntent(store:Store,env:WorkerEnv,nodeId:unknown,expiresAt:n
  assert(r2JoinReady(env)&&identifier(nodeId)&&Number.isSafeInteger(expiresAt),409,'join_r2_unavailable')
  const p=readJoin(store,nodeId as string)
  assert(p?.recipient&&p.state==='awaiting-artifact'&&p.enrolledNodeId===nodeId&&joinSourceLive(store,p.decision.sourceNode)&&joinSourceLive(store,nodeId as string),409,'join_r2_unavailable')
- let status;
- try{status=await env.JOIN_R2_RESTORE_OWNER!.status!(p.decision,p.recipient)}catch{throw new Problem(409,'join_r2_unavailable')}
+ let status,e;
+ try{[status,e]=await Promise.all([
+   env.JOIN_R2_RESTORE_OWNER!.status!(p.decision,p.recipient),
+   r2JoinEvidence(p,env),
+ ])}catch{throw new Problem(409,'join_r2_unavailable')}
  assert(status&&(status.state==='not-started'||status.state==='resume-required'),409,'join_r2_unavailable')
- const e=await r2JoinEvidence(p,env)
  return r2JoinIntentFromEvidence(store,env,p,expiresAt,now,status,e)
 }
 type R2OwnerStatus=Awaited<ReturnType<NonNullable<NonNullable<WorkerEnv['JOIN_R2_RESTORE_OWNER']>['status']>>>;
@@ -940,6 +942,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
             }):Promise.resolve(null);
           let mappingPending=p.state==='awaiting-artifact'?mappingRead():null;
           let authoritativeNoPermit=false;
+          let renewalCandidate:R2OwnerStatus|null=null;
           if(p.recipient&&typeof authority?.resumeStatus==='function'){
             const v=await read(()=>authority.resumeStatus!(p.decision,p.recipient!));
             if(v&&['awaiting-authority','awaiting-recovery-proof','awaiting-artifact','resume-required'].includes(v.state)&&typeof v.resumeAvailable==='boolean'&&(v.sourceTrustExpiresAt===null||Number.isSafeInteger(v.sourceTrustExpiresAt))){
@@ -948,6 +951,10 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
                 (v.restoreRowObservation===undefined||v.restoreRowObservation==='absent');
               if(v.state==='awaiting-artifact'&&joinRestoreRowObservations.some(s=>s===v.restoreRowObservation)){
                 restoreRowObservation=v.restoreRowObservation!;
+                if(restoreRowObservation==='recorded-expired'&&!v.resumeAvailable&&v.restoreNoPermit!==true&&
+                    v.restoreRenewalCandidate&&typeof v.restoreRenewalCandidate==='object'){
+                  renewalCandidate={state:'resume-required',renewalScope:v.restoreRenewalCandidate};
+                }
               }
             }else state='status-unavailable';
           }else if(p.recipient||state==='awaiting-artifact'){
@@ -957,10 +964,15 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
           // can observe that its restore row is absent in that transaction.
           // Avoid competing with it through a duplicate status RPC. Existing
           // permits and older Security builds use the one bounded legacy read.
+          // An exact expired candidate similarly avoids repeating the claim
+          // verification, but requires current source evidence before display.
           const restorePending=state==='awaiting-artifact'&&p.recipient
-            ?authoritativeNoPermit?Promise.resolve<R2OwnerStatus>({state:'not-started'}):restoreRead()
+            ?authoritativeNoPermit?Promise.resolve<R2OwnerStatus>({state:'not-started'}):renewalCandidate?Promise.resolve(renewalCandidate):restoreRead()
             :null;
-          const evidencePending=restorePending?.then(v=>v?.state==='not-started'?evidenceRead():null)??null;
+          const evidencePending=restorePending?.then(v=>renewalCandidate
+            ?read(()=>readR2JoinEvidence(p,env),reason=>{
+              evidenceReadFailure=reason==='timeout'?'source-evidence-timeout':'source-evidence-unavailable';
+            }):v?.state==='not-started'?evidenceRead():null)??null;
           if(state==='awaiting-artifact'&&p.recipient){
             mappingPending??=mappingRead();
             const m=await mappingPending;
@@ -972,6 +984,18 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
           }
           if(state==='awaiting-artifact'&&p.recipient&&r2JoinReady(env)&&typeof env.JOIN_R2_RESTORE_OWNER?.status==='function'){
             try{const status=await restorePending;if(!status)throw Error('owner_restore_status_unavailable');if(['not-started','awaiting-envelope','envelope-ready','expired-or-revoked','snapshot-validated','resume-required'].includes(status.state))r2Restore=status.state;const v=status.preview;if(r2Restore==='snapshot-validated'&&v&&[v.connectorCount,v.customDefinitionCount].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100000)&&Number.isSafeInteger(v.verifiedAt)&&v.verifiedAt>0&&v.verifiedAt<=now())r2Preview={connectorCount:v.connectorCount,customDefinitionCount:v.customDefinitionCount,verifiedAt:v.verifiedAt};if(r2Restore==='snapshot-validated'&&!r2Preview)r2Restore=null
+              if(renewalCandidate){
+                const result=await evidencePending;
+                if(!result?.evidence){
+                  r2Restore='restore-evidence-unavailable';
+                  r2RestoreReason=result?.reason??evidenceReadFailure;
+                }else try{
+                  r2JoinIntentFromEvidence(store,env,p,now()+4*60*60_000,now,status,result.evidence);
+                }catch{
+                  r2Restore='restore-evidence-unavailable';
+                  r2RestoreReason='restore-intent-invalid';
+                }
+              }
               if(r2Restore==='not-started'&&env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED==='true'){
                 const result=await evidencePending;
                 const e=result?.evidence;

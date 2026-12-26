@@ -68,6 +68,13 @@ test('recovery possession challenge is exact, restart-safe, proof-bound, verifie
  await assert.rejects(f.authority.offerChallenge(decision.workspace,recipient,rawOffer,proof('join_challenge_offer',recipient,await sha(enc.encode(rawOffer)))));await assert.rejects(f.authority.offerChallenge(decision.workspace,source,rawOffer,'bad-proof'));
  assert.equal(await f.authority.offerChallenge(decision.workspace,source,rawOffer,proof('join_challenge_offer',source,await sha(enc.encode(rawOffer)))),true);
  let observations=0,observationResult:'absent'|'recorded-expired'='absent',failObservation=false;
+ let candidateReads=0;
+ const candidate={kind:'r2-existing-baseline',workspace:decision.workspace,graphId:decision.graphId,
+   ticketHash:decision.ticketHash,sourceNode:decision.sourceNode,recipientNode:f.recipient.nodeId,
+   sourceRecoveryFingerprint:'a'.repeat(64),recipientFingerprint:f.recipient.fingerprint,
+   recipientRecoveryFingerprint:f.recipient.recoveryFingerprint,dataset:decision.dataset,
+   manifestDigest:decision.manifestDigest,receiptDigest:decision.receiptDigest,generation:decision.generation,
+   keyEpoch:decision.keyEpoch,policyEpoch:1} as const;
  const recreated=createPrivateDatabaseJoinAuthority({...f.deps,observeRestoreRow:(tx,d,r)=>{
    observations++;
    assert.equal(tx,f.deps.store);
@@ -75,6 +82,10 @@ test('recovery possession challenge is exact, restart-safe, proof-bound, verifie
    assert.deepEqual(r,f.recipient);
    if(failObservation)throw Error('lookup failed');
    return observationResult;
+ },observeRestoreRenewal:(tx,d,r)=>{
+   candidateReads++;
+   assert.equal(tx,f.deps.store);assert.deepEqual(d,decision);assert.deepEqual(r,f.recipient);
+   return candidate;
  }});
  assert.equal((await recreated.resumeStatus(decision,f.recipient)).restoreNoPermit,undefined);
  assert.equal(observations,0);
@@ -87,15 +98,21 @@ test('recovery possession challenge is exact, restart-safe, proof-bound, verifie
  const absent=await recreated.resumeStatus(decision,f.recipient);
  assert.equal(absent.restoreNoPermit,true);
  assert.equal(absent.restoreRowObservation,'absent');
+ assert.equal(absent.restoreRenewalCandidate,undefined);
+ assert.equal(candidateReads,0);
  assert.equal(observations,1);
  observationResult='recorded-expired';
  const expired=await recreated.resumeStatus(decision,f.recipient);
  assert.equal(expired.restoreNoPermit,undefined);
  assert.equal(expired.restoreRowObservation,'recorded-expired');
+ assert.deepEqual(expired.restoreRenewalCandidate,candidate);
+ assert.equal(candidateReads,1);
  failObservation=true;
  const failed=await recreated.resumeStatus(decision,f.recipient);
  assert.equal(failed.restoreNoPermit,undefined);
  assert.equal(failed.restoreRowObservation,'invalid');
+ assert.equal(failed.restoreRenewalCandidate,undefined);
+ assert.equal(candidateReads,1);
  assert.equal(observations,3);
  await assert.rejects(recreated.resumeStatus({...decision,receiptDigest:'9'.repeat(64)},f.recipient));
  await assert.rejects(recreated.resumeStatus(decision,{...f.recipient,nodeId:'other'}));

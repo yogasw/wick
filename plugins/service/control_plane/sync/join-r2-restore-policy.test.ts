@@ -80,6 +80,10 @@ test('existing expired owner status keeps exact renewal scope with bounded indep
  assert.equal(observe(),'recorded-expired');
  const started=performance.now();
  const {expiresAt:_,...renewalScope}=f.intent;
+ const candidate=(recipient=f.recipient)=>f.deps.store.atomic(tx=>slow.ownerRenewalCandidate(tx,f.decision,recipient));
+ assert.deepEqual(candidate(),renewalScope);
+ assert.equal(candidate({...f.recipient,recoveryFingerprint:'9'.repeat(64)}),undefined);
+ assert.equal(liveReads+sourceReads+possessionReads,0);
  assert.deepEqual(await slow.ownerStatus(f.decision,f.recipient),{state:'resume-required',renewalScope});
  // Old serial 6+ live reads, two source reads and possession would exceed
  // the four-second owner budget with this synthetic 700ms RPC latency.
@@ -108,6 +112,7 @@ test('owner status fails closed if row or revocation changes during concurrent o
  }});
  assert.deepEqual(await revoked.ownerStatus(f.decision,f.recipient),{state:'expired-or-revoked'});
  assert.equal(observe(),'revoked');
+ assert.equal(f.deps.store.atomic(tx=>revoked.ownerRenewalCandidate(tx,f.decision,f.recipient)),undefined);
  f.db.close();
 });
 test('historical preview status never elevates optional source failure into a fresh grant',async()=>{
@@ -124,6 +129,7 @@ test('historical preview status never elevates optional source failure into a fr
    verifiedPossession:async()=>{possessionReads++;return false}
  });
  assert.equal(f.deps.store.atomic(tx=>api.ownerRowObservation(tx,f.decision,f.recipient)),'recorded-preview');
+ assert.equal(f.deps.store.atomic(tx=>api.ownerRenewalCandidate(tx,f.decision,f.recipient)),undefined);
  const status=await api.ownerStatus(f.decision,f.recipient);
  assert.equal(status.state,'snapshot-validated');
  assert.equal(status.preview?.connectorCount,2);

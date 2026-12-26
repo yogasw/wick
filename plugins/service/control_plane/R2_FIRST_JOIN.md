@@ -207,3 +207,9 @@ acknowledgements remain distinct from a new live grant. A timed-out status
 may show a sanitized local row observation: absent, recorded unexpired,
 recorded expired, recorded preview, revoked, or invalid. This describes stored
 metadata only and cannot authorize restore or claim a permit is valid.
+
+An expired unfinished restore may expose an exact renewal candidate only within
+the verified claim transaction. Inventory must independently recheck the current
+source evidence against every retained scope field before showing Resume; the
+candidate is not a permit and is never sent to the browser. The actual owner
+challenge and approval still perform independent fresh authority checks.

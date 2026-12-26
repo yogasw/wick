@@ -910,8 +910,53 @@ test('owner lists exact approved backup recovery identities, not key material or
  const original=await challenge();assert.equal(original.status,200);const sourceIntent=(await original.json()).intent;
  assert.equal(Object.hasOwn(sourceIntent,'workspaceRecoveryFingerprint'),false);
  const {expiresAt:_,...sourceScope}=sourceIntent;
- status={state:'resume-required',renewalScope:sourceScope};
+ // Expired, exact claimed prior scope: a stalled legacy status lookup must
+ // not prevent the one bounded current evidence check. Old code times out.
+ const currentResume=env.DATABASE_JOIN_AUTHORITY.resumeStatus;
+ const currentStatus=env.JOIN_R2_RESTORE_OWNER.status;
+ const currentEvidence=env.JOIN_R2_SOURCE_EVIDENCE.evidence;
  f.advance(4*60*60_000+1);
+ let legacyReads=0,releaseLegacy:()=>void;
+ const legacyWait=new Promise<void>(resolve=>{releaseLegacy=resolve});
+ let provideCandidate=false;
+ env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>({
+  state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,
+  restoreRowObservation:'recorded-expired',
+  ...(provideCandidate?{restoreRenewalCandidate:sourceScope}:{}),
+ });
+ env.JOIN_R2_SOURCE_EVIDENCE.evidence=async()=>{await new Promise(resolve=>setTimeout(resolve,200));return evidence};
+ env.JOIN_R2_RESTORE_OWNER.status=async()=>{legacyReads++;await legacyWait;return {state:'resume-required',renewalScope:sourceScope}};
+ try{
+  // Same expired row and blocked second status on both reads.
+  // Legacy response exhausts its shared deadline; candidate wins with
+  // a bounded, delayed, fresh source evidence read.
+  for(const node of (await (await f.owner('/v1/nodes')).json()).nodes){
+   assert.equal(node.logicalJoins[0].r2Restore,'restore-evidence-unavailable');
+   assert.equal(node.logicalJoins[0].r2RestoreReason,'restore-status-timeout');
+  }
+  assert.equal(legacyReads,1);
+  provideCandidate=true;
+  for(const node of (await (await f.owner('/v1/nodes')).json()).nodes){
+   assert.equal(node.logicalJoins[0].r2Restore,'resume-required');
+   assert.equal(node.logicalJoins[0].renewalScope,undefined);
+   assert.equal(node.logicalJoins[0].restoreRenewalCandidate,undefined);
+  }
+  assert.equal(legacyReads,1);
+  const policy=evidence.policyEpoch;
+  evidence.policyEpoch=policy+1;
+  for(const node of (await (await f.owner('/v1/nodes')).json()).nodes){
+   assert.equal(node.logicalJoins[0].r2Restore,'restore-evidence-unavailable');
+   assert.equal(node.logicalJoins[0].r2RestoreReason,'restore-intent-invalid');
+  }
+  evidence.policyEpoch=policy;
+ }finally{
+  releaseLegacy!();
+  env.DATABASE_JOIN_AUTHORITY.resumeStatus=currentResume;
+  env.JOIN_R2_RESTORE_OWNER.status=currentStatus;
+  env.JOIN_R2_SOURCE_EVIDENCE.evidence=currentEvidence;
+ }
+
+ status={state:'resume-required',renewalScope:sourceScope};
  const beforeToggle=await challenge();assert.equal(beforeToggle.status,200);
  env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED='true';
  const resumed=await challenge();assert.equal(resumed.status,200);const renewed=await resumed.json();

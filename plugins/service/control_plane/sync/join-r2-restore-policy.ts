@@ -299,6 +299,16 @@ export function createJoinR2RestorePolicy(d:Deps){
   if(row.preview)return 'recorded-preview';
   return row.intent.expiresAt<=d.now()?'recorded-expired':'recorded-unexpired';
  }
+ // An expired row is only a renewal candidate, not a valid permit.
+ // This synchronous read shares the verified-claim transaction. The Gate
+ // must independently match the current source evidence before display.
+ function ownerRenewalCandidate(tx:Store,decision:DatabaseJoinDecision,recipient:JoinRecipient):JoinRestoreRenewalScope|undefined{
+  if(ownerRowObservation(tx,decision,recipient)!=='recorded-expired')return undefined;
+  const row=tx.get<Row>(key(decision.ticketHash));
+  if(!row||row.preview)return undefined;
+  const {expiresAt:_,...scope}=row.intent;
+  return scope;
+ }
  function ownerNoPermit(tx:Store,decision:DatabaseJoinDecision,recipient:JoinRecipient){
   return ownerRowObservation(tx,decision,recipient)==='absent';
  }
@@ -389,5 +399,5 @@ export function createJoinR2RestorePolicy(d:Deps){
   if(workspace!==d.workspace||!text(node,id))throw deny();
   d.store.atomic(tx=>tx.put(revoked(node),true));
  }
- return {approve,poll,authorize,revalidate,publishEnvelope,readEnvelope,ownerStatus,ownerNoPermit,ownerRowObservation,reportPreview,revokeNode};
+ return {approve,poll,authorize,revalidate,publishEnvelope,readEnvelope,ownerStatus,ownerNoPermit,ownerRowObservation,ownerRenewalCandidate,reportPreview,revokeNode};
 }

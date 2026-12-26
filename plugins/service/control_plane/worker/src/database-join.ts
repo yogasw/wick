@@ -78,6 +78,8 @@ export type JoinResumeStatus={
   // Private display observation from the same exact claim transaction, never a permit.
   restoreNoPermit?:true;
   restoreRowObservation?:JoinRestoreRowObservation;
+  // Private candidate; only current evidence can make this an owner action.
+  restoreRenewalCandidate?:import('../../sync/join-r2-restore-policy.ts').JoinRestoreRenewalScope;
 }
 export interface JoinOwnerProof {jwt:string;origin:string;joinPasskey?:{label:string;nonce:string;assertion:unknown}}
 
