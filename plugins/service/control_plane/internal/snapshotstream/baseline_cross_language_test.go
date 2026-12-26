@@ -12,10 +12,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/yogasw/wick/pkg/safeexec"
 )
 
 // This test is opt-in so regular Go-only jobs do not acquire a Node/TLS
@@ -24,7 +25,7 @@ func TestBaselineCrossLanguageHTTPS(t *testing.T) {
 	if os.Getenv("WICK_TEST_BASELINE_NODE") != "1" {
 		t.Skip("set WICK_TEST_BASELINE_NODE=1 for the synthetic Go/Node fixture")
 	}
-	node, err := exec.LookPath("node")
+	node, err := safeexec.LookPath("node")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +57,7 @@ func TestBaselineCrossLanguageHTTPS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	fixture := filepath.Join("..", "..", "sync", "stream-baseline-http-fixture.mjs")
-	cmd := exec.CommandContext(ctx, node, fixture)
+	cmd := safeexec.CommandContext(ctx, node, fixture)
 	cmd.Stdin = bytes.NewReader(append(config, '\n'))
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdoutPipe()
