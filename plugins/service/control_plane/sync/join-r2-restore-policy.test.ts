@@ -40,6 +40,31 @@ test('owner status reports only fingerprints and epoch from exact approved backu
  f.current(true);f.expire();const {expiresAt:_,...renewalScope}=f.intent;assert.deepEqual(await api.ownerStatus(f.decision,f.recipient),{state:'resume-required',renewalScope});
  f.db.close();
 });
+test('no-permit observation uses exact row absence and local revocation in the caller transaction',async()=>{
+ const f=fixture(),api=f.api,store=f.deps.store;
+ const observe=(decision=f.decision,recipient=f.recipient)=>store.atomic(tx=>api.ownerNoPermit(tx,decision,recipient));
+ assert.equal(observe(),true);
+ assert.equal(observe({...f.decision,workspace:'other'}),false);
+ assert.equal(observe({...f.decision,graphId:hash('9')}),false);
+ assert.equal(observe({...f.decision,ticketHash:'invalid'}),false);
+ assert.equal(observe(f.decision,{...f.recipient,nodeId:f.decision.sourceNode}),false);
+ // Stored null is corruption, not absence.
+ store.put('join-restore:permit:'+f.decision.ticketHash,null);
+ assert.equal(observe(),false);
+ await assert.rejects(api.ownerStatus(f.decision,f.recipient));
+ f.db.prepare('DELETE FROM state WHERE k=?').run('join-restore:permit:'+f.decision.ticketHash);
+ await api.approve(f.intent,f.decision,f.recipient,{});
+ assert.equal(observe(),false);
+ f.db.prepare('DELETE FROM state WHERE k=?').run('join-restore:permit:'+f.decision.ticketHash);
+ api.revokeNode(f.intent.workspace,f.intent.recipientNode);
+ assert.equal(observe(),false);
+ await assert.rejects(api.ownerStatus(f.decision,f.recipient));
+ f.db.close();
+ const source=fixture();
+ source.api.revokeNode(source.intent.workspace,source.intent.sourceNode);
+ assert.equal(source.deps.store.atomic(tx=>source.api.ownerNoPermit(tx,source.decision,source.recipient)),false);
+ source.db.close();
+});
 test('no retarget, different snapshot, replacement envelope or out-of-manifest chunk',async()=>{
  const f=fixture();await f.api.approve(f.intent,f.decision,f.recipient,{});
  await assert.rejects(f.api.approve({...f.intent,expiresAt:f.intent.expiresAt+1},f.decision,f.recipient,{}));

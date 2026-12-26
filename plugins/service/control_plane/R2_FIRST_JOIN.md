@@ -192,3 +192,10 @@ evidence timeout, unavailable response or exact scope mismatch, and an invalid
 restore intent. These diagnostics do not expose receipt or recovery key
 material, create approval, or issue a new service request. Rejected or stale
 evidence must never lead to a restore action.
+
+When the private Join authority confirms exact possession and its restore permit
+row is absent in the same transaction, the owner inventory reuses that bounded
+read-only observation instead of opening another status RPC to the same durable
+object. Existing permits and older workers retain the bounded status path.
+The existing source-evidence and owner approval checks run independently before
+any restore grant; an observation alone never authorizes restoration.

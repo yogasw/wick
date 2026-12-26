@@ -936,20 +936,26 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
               evidenceReadFailure=reason==='timeout'?'source-evidence-timeout':'source-evidence-unavailable';
             }):Promise.resolve(null);
           let mappingPending=p.state==='awaiting-artifact'?mappingRead():null;
-          let restorePending=p.state==='awaiting-artifact'?restoreRead():null;
-          let evidencePending=restorePending?.then(v=>v?.state==='not-started'?evidenceRead():null)??null;
+          let authoritativeNoPermit=false;
           if(p.recipient&&typeof authority?.resumeStatus==='function'){
             const v=await read(()=>authority.resumeStatus!(p.decision,p.recipient!));
             if(v&&['awaiting-authority','awaiting-recovery-proof','awaiting-artifact','resume-required'].includes(v.state)&&typeof v.resumeAvailable==='boolean'&&(v.sourceTrustExpiresAt===null||Number.isSafeInteger(v.sourceTrustExpiresAt))){
               state=v.state;sourceTrustExpiresAt=v.sourceTrustExpiresAt;resumeAvailable=v.resumeAvailable&&env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&dashboardMode(env)==='manage';
+              authoritativeNoPermit=v.state==='awaiting-artifact'&&!v.resumeAvailable&&v.restoreNoPermit===true;
             }else state='status-unavailable';
           }else if(p.recipient||state==='awaiting-artifact'){
             state='status-unavailable';
           }
+          // The same private Join DO already verified this exact claim and
+          // can observe that its restore row is absent in that transaction.
+          // Avoid competing with it through a duplicate status RPC. Existing
+          // permits and older Security builds use the one bounded legacy read.
+          const restorePending=state==='awaiting-artifact'&&p.recipient
+            ?authoritativeNoPermit?Promise.resolve<R2OwnerStatus>({state:'not-started'}):restoreRead()
+            :null;
+          const evidencePending=restorePending?.then(v=>v?.state==='not-started'?evidenceRead():null)??null;
           if(state==='awaiting-artifact'&&p.recipient){
             mappingPending??=mappingRead();
-            restorePending??=restoreRead();
-            evidencePending??=restorePending.then(v=>v?.state==='not-started'?evidenceRead():null);
             const m=await mappingPending;
             const stages=['waiting-catalog','awaiting-owner','approved'];
             if(m&&stages.includes(m.source)&&stages.includes(m.recipient)&&['waiting','matched','different'].includes(m.catalogMatch)&&[m.sourceRecords,m.recipientRecords,m.matchedRecords].every(v=>v===null||Number.isSafeInteger(v)&&v>=0&&v<=1024))mapping={source:m.source,recipient:m.recipient,catalogMatch:m.catalogMatch,sourceRecords:m.sourceRecords,recipientRecords:m.recipientRecords,matchedRecords:m.matchedRecords};
@@ -958,9 +964,9 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
             try{const v=await read(()=>env.LOGICAL_MAPPING_CANDIDATES!.matchSummary!(p.decision.workspace,p.decision.sourceNode,p.enrolledNodeId,refresh?.requestedAt));if(validMatchResult(v,now()))dataMatch=v}catch{/* never infer data equality */}
           }
           if(state==='awaiting-artifact'&&p.recipient&&r2JoinReady(env)&&typeof env.JOIN_R2_RESTORE_OWNER?.status==='function'){
-            try{const status=await (restorePending??restoreRead());if(!status)throw Error('owner_restore_status_unavailable');if(['not-started','awaiting-envelope','envelope-ready','expired-or-revoked','snapshot-validated','resume-required'].includes(status.state))r2Restore=status.state;const v=status.preview;if(r2Restore==='snapshot-validated'&&v&&[v.connectorCount,v.customDefinitionCount].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100000)&&Number.isSafeInteger(v.verifiedAt)&&v.verifiedAt>0&&v.verifiedAt<=now())r2Preview={connectorCount:v.connectorCount,customDefinitionCount:v.customDefinitionCount,verifiedAt:v.verifiedAt};if(r2Restore==='snapshot-validated'&&!r2Preview)r2Restore=null
+            try{const status=await restorePending;if(!status)throw Error('owner_restore_status_unavailable');if(['not-started','awaiting-envelope','envelope-ready','expired-or-revoked','snapshot-validated','resume-required'].includes(status.state))r2Restore=status.state;const v=status.preview;if(r2Restore==='snapshot-validated'&&v&&[v.connectorCount,v.customDefinitionCount].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100000)&&Number.isSafeInteger(v.verifiedAt)&&v.verifiedAt>0&&v.verifiedAt<=now())r2Preview={connectorCount:v.connectorCount,customDefinitionCount:v.customDefinitionCount,verifiedAt:v.verifiedAt};if(r2Restore==='snapshot-validated'&&!r2Preview)r2Restore=null
               if(r2Restore==='not-started'&&env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED==='true'){
-                const result=await (evidencePending??evidenceRead());
+                const result=await evidencePending;
                 const e=result?.evidence;
                 if(!e){
                   r2Restore='restore-evidence-unavailable';

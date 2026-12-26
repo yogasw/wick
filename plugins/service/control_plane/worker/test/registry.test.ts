@@ -825,6 +825,43 @@ test('owner lists exact approved backup recovery identities, not key material or
   assert.equal(restores,1);assert.equal(evidenceReads,1);
   assert.ok(performance.now()-slowStart<9000);
  }finally{delete env.LOGICAL_MAPPING_CANDIDATES;doneMapping!()}
+ // A modern private authority reports no permit from its exact claim
+ // transaction. If the separate status RPC is stalled, no call is sent at
+ // all; one source evidence check still derives the live approval action.
+ const legacyResume=env.DATABASE_JOIN_AUTHORITY.resumeStatus;
+ let unexpectedStatusReads=0,hintedEvidenceReads=0;
+ env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>({state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,restoreNoPermit:true});
+ let unblockRestore:()=>void;
+ const blockedRestore=new Promise<void>(resolve=>{unblockRestore=resolve});
+ env.JOIN_R2_RESTORE_OWNER.status=async()=>{unexpectedStatusReads++;await blockedRestore;return {state:'not-started'}};
+ env.JOIN_R2_SOURCE_EVIDENCE.evidence=async()=>{hintedEvidenceReads++;return evidence};
+ let unblockMapping:()=>void;
+ const blockedMapping=new Promise<void>(resolve=>{unblockMapping=resolve});
+ env.LOGICAL_MAPPING_CANDIDATES={async summary(){await blockedMapping;return null}};
+ try{
+  const response=await f.owner('/v1/nodes');
+  assert.equal(response.status,200);
+  const rows=await response.json();
+  for(const node of rows.nodes){
+   assert.equal(node.logicalJoins[0].r2Restore,'not-started');
+   assert.equal(node.logicalJoins[0].restoreNoPermit,undefined);
+  }
+  assert.equal(unexpectedStatusReads,0);
+  assert.equal(hintedEvidenceReads,1);
+  assert.equal((await f.call('/v1/nodes')).status,401);
+ }finally{unblockRestore!();unblockMapping!();delete env.LOGICAL_MAPPING_CANDIDATES}
+ // A non-literal hint cannot suppress the bounded legacy status lookup.
+ let fallbackReads=0;
+ env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>({state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,restoreNoPermit:'true'});
+ env.JOIN_R2_RESTORE_OWNER.status=async()=>{fallbackReads++;return {state:'not-started'}};
+ assert.equal((await (await f.owner('/v1/nodes')).json()).nodes[0].logicalJoins[0].r2Restore,'not-started');
+ assert.equal(fallbackReads,1);
+ // An authority refusal or revoked claim cannot expose the observation.
+ env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>{throw Error('unavailable')};
+ for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)assert.equal(node.logicalJoins[0].r2Restore,undefined);
+ assert.equal(fallbackReads,1);
+ env.DATABASE_JOIN_AUTHORITY.resumeStatus=legacyResume;
+ env.JOIN_R2_RESTORE_OWNER.status=restoreStatus;
  // Missing private resume observation cannot derive a restore action.
  const resumeStatus=env.DATABASE_JOIN_AUTHORITY.resumeStatus;
  delete env.DATABASE_JOIN_AUTHORITY.resumeStatus;

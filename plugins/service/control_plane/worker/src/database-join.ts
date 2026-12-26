@@ -70,7 +70,13 @@ export function validResumeJoinIntent(raw:unknown,workspace:string,graphId:strin
 export function sameResumeJoinIntent(i:JoinResumeIntent,d:DatabaseJoinDecision,r:JoinRecipient):boolean{
  return JSON.stringify(resumeJoinIntent(d,r,i.expiresAt))===JSON.stringify(i)
 }
-export type JoinResumeStatus={state:'awaiting-authority'|'awaiting-recovery-proof'|'awaiting-artifact'|'resume-required';sourceTrustExpiresAt:number|null;resumeAvailable:boolean}
+export type JoinResumeStatus={
+  state:'awaiting-authority'|'awaiting-recovery-proof'|'awaiting-artifact'|'resume-required';
+  sourceTrustExpiresAt:number|null;
+  resumeAvailable:boolean;
+  // Private display observation from the same exact claim transaction, never a permit.
+  restoreNoPermit?:true;
+}
 export interface JoinOwnerProof {jwt:string;origin:string;joinPasskey?:{label:string;nonce:string;assertion:unknown}}
 
 export interface DatabaseJoinAuthority {

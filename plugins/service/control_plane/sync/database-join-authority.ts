@@ -68,6 +68,8 @@ export interface PrivateJoinDeps {
   verifyOwner:(intent:Readonly<JoinIssueIntent>,proof:JoinOwnerProof)=>Promise<boolean>
   verifiedSource:(intent:Readonly<JoinIssueIntent>,expected?:Readonly<VerifiedSource>)=>Promise<VerifiedSource|null>
   verifyRecipient:(decision:Readonly<DatabaseJoinDecision>,recipient:Readonly<JoinRecipient>)=>Promise<boolean>
+  // Synchronous, read-only observation in the exact claim transaction.
+  restoreNoPermit?:(tx:Store,decision:DatabaseJoinDecision,recipient:JoinRecipient)=>boolean
   authenticateChallenge:ChallengeAuth
   signSourceTrust?:(decision:DatabaseJoinDecision,proof:JoinOwnerProof)=>Promise<SignedSourceJoinTrust|null>
   verifyResumeOwner?:(intent:JoinResumeIntent,proof:JoinOwnerProof)=>Promise<boolean>
@@ -167,7 +169,13 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
     return d.store.atomic(tx=>{
       const current=tx.get<Row>(key(decision.ticketHash));if(!current||JSON.stringify(current)!==JSON.stringify(row))throw DENY()
       const state=possession.status(tx,decision,recipient),available=resumable(row,state)&&!!d.verifyResumeOwner&&!!d.signResumeSourceTrust;
-      return {state:state==='queued'?'awaiting-artifact':available?'resume-required':state==='challenged'||state==='expired'&&!!row.sourceTrust?.claims.resume&&row.sourceTrust.claims.expiresAt>d.now()?'awaiting-recovery-proof':'awaiting-authority',sourceTrustExpiresAt:row.sourceTrust?.claims.expiresAt??null,resumeAvailable:available}
+      // Only an already possession-verified, exact current claim can carry
+      // the observation. Missing or failed restore lookups never imply absence.
+      let restoreNoPermit=false;
+      if(state==='queued'&&current.recipient&&d.restoreNoPermit)try{
+        restoreNoPermit=d.restoreNoPermit(tx,decision,recipient)===true;
+      }catch{/* retain the legacy status path */}
+      return {state:state==='queued'?'awaiting-artifact':available?'resume-required':state==='challenged'||state==='expired'&&!!row.sourceTrust?.claims.resume&&row.sourceTrust.claims.expiresAt>d.now()?'awaiting-recovery-proof':'awaiting-authority',sourceTrustExpiresAt:row.sourceTrust?.claims.expiresAt??null,resumeAvailable:available,...(restoreNoPermit?{restoreNoPermit:true as const}:{})}
     })
   }
   async function resumeJoin(intent:JoinResumeIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof){

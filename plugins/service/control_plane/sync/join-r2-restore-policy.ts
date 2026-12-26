@@ -283,10 +283,24 @@ export function createJoinR2RestorePolicy(d:Deps){
   if(await opaqueDigest(bytes)!==row.digest||!await revalidate({intent:access.intent,envelopeDigest:row.digest}))throw deny();
   return bytes;
  }
+ // The no-permit hint uses this synchronous lookup inside the exact claim
+ // transaction; the legacy owner status path shares the same absence rule.
+ // A malformed or unexpected existing row is not equivalent to no permit.
+ function ownerNoPermit(tx:Store,decision:DatabaseJoinDecision,recipient:JoinRecipient){
+  return decision.workspace===d.workspace&&decision.graphId===d.graphId&&
+    text(decision.sourceNode,id)&&text(recipient.nodeId,id)&&
+    decision.sourceNode!==recipient.nodeId&&text(decision.ticketHash,token)&&
+    tx.get(revoked(decision.sourceNode))===undefined&&tx.get(revoked(recipient.nodeId))===undefined&&
+    tx.get<Row>(key(decision.ticketHash))===undefined;
+ }
  // Owner-only aggregate status for this already paired exact Join.
  async function ownerStatus(decision:DatabaseJoinDecision,recipient:JoinRecipient){
   const row=d.store.get<Row>(key(decision.ticketHash));
-  if(!row)return {state:'not-started'};
+  if(row===undefined){
+   if(!ownerNoPermit(d.store,decision,recipient))throw deny();
+   return {state:'not-started'};
+  }
+  if(!row)throw deny();
   if(!matchesJoin(row.intent,decision,recipient)||!same(row.decision,decision)||!same(row.recipient,recipient))throw deny();
   // Completed preview is historical evidence, not renewed storage access.
   // Expiry alone must not send an already paired device back to Pair.
@@ -339,5 +353,5 @@ export function createJoinR2RestorePolicy(d:Deps){
   if(workspace!==d.workspace||!text(node,id))throw deny();
   d.store.atomic(tx=>tx.put(revoked(node),true));
  }
- return {approve,poll,authorize,revalidate,publishEnvelope,readEnvelope,ownerStatus,reportPreview,revokeNode};
+ return {approve,poll,authorize,revalidate,publishEnvelope,readEnvelope,ownerStatus,ownerNoPermit,reportPreview,revokeNode};
 }
