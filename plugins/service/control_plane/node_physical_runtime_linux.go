@@ -495,7 +495,11 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 		return err
 	}
 	runner := &sqlitepages.Runner{Journal: journal, Authorize: authorize, Unwrap: unwrap, Capture: func(c context.Context) (*os.File, func() error, error) {
-		return capturePhysicalSource(c, p.Source, authorize)
+		targetSchema := ""
+		if a, e := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath); e == nil {
+			targetSchema = a.schemaTarget(p.Source.Capture.ExpectedSchema)
+		}
+		return capturePhysicalSource(c, p.Source, authorize, targetSchema)
 	}, VerifyScratchEmpty: func(context.Context) error { return physicalScratchEmpty(p.Source) }, Transport: transport, Verify: verify, MaxImageBytes: max, MaxChangedBytes: p.MaxChangedBytes}
 	syncJournal, err := nodeclient.NewSyncJournal(ctx, db, meta.Workspace, nodeID)
 	if err != nil {
@@ -524,8 +528,8 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 		_, scheduledErr := run(ctx)
 		heartbeatErr := session.SyncTick(ctx, o.version, syncJournal, func(c context.Context) bool { return scheduledErr == nil && ready(c) }, run)
 		if scheduledErr != nil {
-			if errors.Is(scheduledErr, sqlitepages.ErrDeltaBudget) {
-				if e := beginManagedRebaselineSource(ctx, o, dir, meta, nodeID, session, cfg, out); e != nil {
+			if errors.Is(scheduledErr, sqlitepages.ErrDeltaBudget) || errors.Is(scheduledErr, sqlitepages.ErrVerifiedSchemaDrift) {
+				if e := beginManagedRebaselineSource(ctx, o, dir, meta, nodeID, session, cfg, scheduledErr, out); e != nil {
 					if pending, _ := rebaselineSourcePending(o.state); pending {
 						return errRebaselinePending
 					}

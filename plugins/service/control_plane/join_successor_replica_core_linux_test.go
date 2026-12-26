@@ -312,11 +312,11 @@ func TestSuccessorReplicaChildCoreGrant(t *testing.T) {
 	}
 	childPath := filepath.Join(child.PermitDirectory, successorReplicaTrustFile)
 	t.Setenv("WICK_REPLICA_TRUST_FILE", oldTrustPath)
-	if selectedSuccessorReplicaTrust(s, child, &signer.PublicKey, d, pins, first.Successor.MatchesRestoreIntent) {
+	if selectedSuccessorReplicaTrust(s, child, &signer.PublicKey, d, pins, func(p nodeclient.SignedJoinRestorePermit) bool { return first.Successor.MatchesRestoreIntent(p.Intent) }) {
 		t.Fatal("old selector accepted")
 	}
 	t.Setenv("WICK_REPLICA_TRUST_FILE", childPath)
-	if !selectedSuccessorReplicaTrust(s, child, &signer.PublicKey, d, pins, first.Successor.MatchesRestoreIntent) {
+	if !selectedSuccessorReplicaTrust(s, child, &signer.PublicKey, d, pins, func(p nodeclient.SignedJoinRestorePermit) bool { return first.Successor.MatchesRestoreIntent(p.Intent) }) {
 		t.Fatal("exact protected child selection denied")
 	}
 	desc := successorReplicaDescriptor(child)

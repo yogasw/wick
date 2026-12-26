@@ -27,6 +27,7 @@ import (
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshot"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshotstream"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/sqlitepages"
 	"golang.org/x/sys/unix"
 )
 
@@ -56,6 +57,12 @@ func (f *historicalStagedSourceFixture) Commit(context.Context, snapshotstream.C
 	return nil, errors.New("unexpected recommit")
 }
 func TestStagedRebaselineSourceCustodyAndCapture(t *testing.T) {
+	testStagedRebaselineSourceCustodyAndCapture(t, false)
+}
+func TestStagedRebaselineSchemaTransition(t *testing.T) {
+	testStagedRebaselineSourceCustodyAndCapture(t, true)
+}
+func testStagedRebaselineSourceCustodyAndCapture(t *testing.T, drift bool) {
 	scratch := os.Getenv("WICK_REBASELINE_SOURCE_TEST_SCRATCH")
 	if scratch == "" {
 		t.Skip("explicit isolated protected tmpfs fixture required")
@@ -258,6 +265,76 @@ func TestStagedRebaselineSourceCustodyAndCapture(t *testing.T) {
 			DeltaEnvelopeSHA256: oldDelta.Envelope.Intent.EnvelopeSHA256, ExpiresAt: now + 1800, MaxCipherBytes: 1024},
 			LocalWrappedSHA256: provisioningHash(oldDelta.LocalWrapped), MaxChangedBytes: 512, RequestIntervalMillis: 4000}}
 	op := strings.Repeat("e", 64)
+	targetSchema := schema
+	if drift {
+		if _, err = db.Exec("CREATE TABLE schema_transition_fixture(id INTEGER PRIMARY KEY, parent INTEGER REFERENCES fixture(id))"); err != nil {
+			t.Fatal(err)
+		}
+		targetSchema, err = snapshot.OfflineSchemaDigest(ctx, db)
+		if err != nil || targetSchema == schema {
+			t.Fatal("new fixture schema missing", err)
+		}
+		if err = os.Chmod(source, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err = sqlitelifecycle.Provision(source); err != nil {
+			t.Fatal(err)
+		}
+		core, err := sqlitelifecycle.AcquireCoreIfProvisioned(ctx, source)
+		if err != nil || core == nil {
+			t.Fatal(err)
+		}
+		defer core.Close()
+		oldBytes, _ := nodeRead(filepath.Join(state, productionBundleFile), productionBundleLimit)
+		// No arbitrary digest, and the same detached image must pass full target
+		// integrity/FK verification before typed drift can reach the supervisor.
+		if checkRebaselineSourceSchema(ctx, oldP, schema) == nil || checkRebaselineSourceSchema(ctx, oldP, targetSchema) != nil {
+			t.Fatal("read-only exact catalog check failed")
+		}
+		f, cleanup, e := capturePhysicalSource(ctx, oldP, func(context.Context) error { return nil }, strings.Repeat("f", 64))
+		if f != nil || errors.Is(e, sqlitepages.ErrVerifiedSchemaDrift) || cleanup == nil {
+			t.Fatal("unapproved target became drift evidence", e)
+		}
+		if e = cleanup(); e != nil {
+			t.Fatal(e)
+		}
+		// Add invalid FK using SQLite's default disabled enforcement; exact new
+		// catalog is unchanged but integrity/FK check must prevent trigger.
+		if _, err = db.Exec("PRAGMA foreign_keys=OFF; INSERT INTO schema_transition_fixture VALUES(1,999)"); err != nil {
+			t.Fatal(err)
+		}
+		f, cleanup, e = capturePhysicalSource(ctx, oldP, func(context.Context) error { return nil }, targetSchema)
+		if f != nil || errors.Is(e, sqlitepages.ErrVerifiedSchemaDrift) || cleanup == nil {
+			t.Fatal("broken FK became drift evidence", e)
+		}
+		if e = cleanup(); e != nil {
+			t.Fatal(e)
+		}
+		if _, err = db.Exec("DELETE FROM schema_transition_fixture"); err != nil {
+			t.Fatal(err)
+		}
+		f, cleanup, e = capturePhysicalSource(ctx, oldP, func(context.Context) error { return nil }, targetSchema)
+		var verified *sqlitepages.VerifiedSchemaDriftError
+		if f != nil || !errors.As(e, &verified) || verified.TargetSHA256 != targetSchema || cleanup == nil {
+			t.Fatal("exact detached target did not trigger", e)
+		}
+		if e = cleanup(); e != nil || physicalScratchEmpty(oldP) != nil {
+			t.Fatal("detached scratch not cleared", e)
+		}
+		if err = retainRebaselineSchemaSelection(dir, cfg, op, targetSchema); err != nil {
+			t.Fatal(err)
+		}
+		if err = retainRebaselineSchemaSelection(dir, cfg, op, schema); err == nil {
+			t.Fatal("old schema retarget accepted")
+		}
+		if err = verifyRebaselineSchemaSelection(state, cfg, op, targetSchema); err != nil {
+			t.Fatal(err)
+		}
+		currentBytes, _ := nodeRead(filepath.Join(state, productionBundleFile), productionBundleLimit)
+		if !bytes.Equal(oldBytes, currentBytes) {
+			t.Fatal("old signed policy changed")
+		}
+	}
 	head := nodeclient.PhysicalHead{Generation: 1, ReceiptSHA256: oldReceipt}
 	prep, err := prepareRebaselineEnvelopes(ctx, o, dir, cfg, protector, func(context.Context) (nodeclient.PhysicalHead, error) { return head, nil }, op, workspacePub, func() time.Time { return time.Unix(now, 0) })
 	if err != nil {
@@ -279,7 +356,7 @@ func TestStagedRebaselineSourceCustodyAndCapture(t *testing.T) {
 			MaxSpoolQuotaBytes: oldP.Capture.SpoolQuotaBytes, MaxScratchQuotaBytes: oldP.Capture.ScratchQuotaBytes},
 		Validator: nodeclient.RebaselineValidator{NodeID: "light", ProofFingerprint: receiptFP,
 			RecoveryFingerprint: strings.Repeat("8", 64), Mode: "detached-r2-restore-v1"},
-		WorkspaceRecoveryFingerprint: workspaceFP, SourcePinSHA256: strings.Repeat("9", 64), SchemaSHA256: schema,
+		WorkspaceRecoveryFingerprint: workspaceFP, SourcePinSHA256: strings.Repeat("9", 64), SchemaSHA256: targetSchema,
 		IssuedAt: prep.Preparation.IssuedAt, ExpiresAt: prep.Preparation.ExpiresAt}
 	w := rebaselineSourceWitness{ProposalSHA256: provisioningHash(append([]byte(rebaselineProposalDomain), mustJSON(p)...)), IntentDigest: ownerFP, ChallengeDigest: strings.Repeat("6", 64), NonceDigest: strings.Repeat("7", 64)}
 	signBody := mustJSON(struct {
@@ -297,6 +374,9 @@ func TestStagedRebaselineSourceCustodyAndCapture(t *testing.T) {
 	a := signedRebaselineSourceApproval{p, w, base64.RawURLEncoding.EncodeToString(sig)}
 	rawApproval := mustJSON(a)
 	newP := expectedRebaselineSourcePolicy(oldP, p)
+	if newP.Capture.ExpectedSchema != targetSchema || oldP.Capture.ExpectedSchema != schema {
+		t.Fatal("wrong exact staged schema")
+	}
 	tr.IssuedAt = p.IssuedAt
 	tr.ExpiresAt = p.ExpiresAt
 	newPair := pair(tr, newP)
@@ -361,14 +441,16 @@ func TestStagedRebaselineSourceCustodyAndCapture(t *testing.T) {
 	if err := os.Chmod(source, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = sqlitelifecycle.Provision(source); err != nil {
-		t.Fatal(err)
+	if !drift {
+		if err = sqlitelifecycle.Provision(source); err != nil {
+			t.Fatal(err)
+		}
+		core, err := sqlitelifecycle.AcquireCoreIfProvisioned(ctx, source)
+		if err != nil || core == nil {
+			t.Fatal(err)
+		}
+		defer core.Close()
 	}
-	core, err := sqlitelifecycle.AcquireCoreIfProvisioned(ctx, source)
-	if err != nil || core == nil {
-		t.Fatal(err)
-	}
-	defer core.Close()
 	active = false
 	if _, err = b.ResolveCodec(ctx, nil, newP); err == nil {
 		t.Fatal("revoked codec")
@@ -422,7 +504,7 @@ func TestStagedRebaselineSourceCustodyAndCapture(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = c.Codec.WithVerifiedHistoricalChunkSpool(ctx, newP.Capture.SpoolPath, scratch, prepared.Intent, m, prepared.ManifestSHA256, provisioningHash(mustJSON(receipt)), &receipt, &receiptKey.PublicKey, func(context.Context) error { return nil }, func(c context.Context, path string) error {
-		return snapshot.VerifyDetachedSQLiteImage(c, path, m.PlainBytes, schema)
+		return snapshot.VerifyDetachedSQLiteImage(c, path, m.PlainBytes, targetSchema)
 	})
 	if err != nil {
 		t.Fatal("authenticated decrypt and SQLite integrity", err)
@@ -492,6 +574,26 @@ func TestStagedRebaselineSourceCustodyAndCapture(t *testing.T) {
 	if e != nil {
 		t.Fatal("new exact active selector", e)
 	}
+	// Active historical verification must rely on the signed target and
+	// retained selection, not require the mutable operator anchor afterwards.
+	if drift {
+		if _, e = readRebaselineSourceAnchor(o, cfg, filepath.Join(root, "absent-operator-anchor.json")); e == nil {
+			t.Fatal("absent target configuration accepted")
+		}
+		if _, e = verifyActiveRebaselineSource(o, cfg, selection); e != nil {
+			t.Fatal("finalized target lost after config removal", e)
+		}
+		targetPreview := nodeclient.SignedJoinRestorePermit{SchemaDigest: targetSchema, Preview: &nodeclient.JoinRestorePreview{SchemaDigest: targetSchema}}
+		if !sourceSuccessorSchemaMatches(activeCfg, targetPreview) {
+			t.Fatal("active target successor schema denied")
+		}
+		targetPreview.SchemaDigest = schema
+		targetPreview.Preview.SchemaDigest = schema
+		if sourceSuccessorSchemaMatches(activeCfg, targetPreview) {
+			t.Fatal("historical schema substituted in successor")
+		}
+	}
+
 	decision := nodeclient.JoinDecision{Workspace: p.Workspace, SourceNode: p.SourceNode, GraphID: p.GraphID, Dataset: "all", Strategy: "logical-merge", ManifestDigest: prepared.ManifestSHA256, ReceiptDigest: receiptSHA, Generation: 1, KeyEpoch: p.Target.KeyEpoch}
 	if !sourceJoinDecisionMatchesPhysical(decision, activeCfg) {
 		t.Fatal("exact finalized successor source rejected")

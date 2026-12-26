@@ -111,6 +111,12 @@ func prepareR2JoinSourceEnvelope(ctx context.Context, s pairingStatus, stateDir 
 	if e != nil {
 		return "Restore approval not verified", e
 	}
+	// Once a successor root is locally finalized, the historical source
+	// recovery envelope is never a fallback. Active lineage recipient
+	// recovery is performed only by the exact workspace-custody grant.
+	if _, e := os.Lstat(filepath.Join(s.State, rebaselineActiveFile)); !os.IsNotExist(e) {
+		return "Active source requires exact successor workspace recovery", errJoinR2Native
+	}
 	if i.WorkspaceRecoveryFingerprint != "" {
 		return "Workspace custodian prepares recipient recovery; source not needed", nil
 	}
@@ -659,7 +665,7 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 		}
 		if raw, e := nodeRead(filepath.Join(t.PermitDirectory, "r2-import-ready.json"), 16384); e == nil {
 			var p nodeclient.SignedJoinRestorePermit
-			if json.Unmarshal(raw, &p) != nil || !currentSourceSuccessorIntent(s, dir, *q, p.Intent) {
+			if json.Unmarshal(raw, &p) != nil || !currentSourceSuccessorIntent(s, dir, *q, p) {
 				return "Source successor preview invalid", errJoinR2Native
 			}
 			if e = prepareSuccessorReplicaTrust(s, t, pin, q.Trust.Claims.Decision, p, q.Trust.Claims.Pins, previousDir); e != nil {
@@ -676,7 +682,7 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 		if p == nil || p.Preview == nil {
 			return "Waiting for recipient verified successor R2 preview", nil
 		}
-		if !currentSourceSuccessorIntent(s, dir, *q, p.Intent) {
+		if !currentSourceSuccessorIntent(s, dir, *q, *p) {
 			return "Source successor scope mismatch", errJoinR2Native
 		}
 		if e = prepareSuccessorReplicaTrust(s, t, pin, q.Trust.Claims.Decision, *p, q.Trust.Claims.Pins, previousDir); e != nil {

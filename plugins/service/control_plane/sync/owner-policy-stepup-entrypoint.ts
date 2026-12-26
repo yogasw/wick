@@ -27,6 +27,7 @@ import type {LegacyOwnerStepUpEnv} from "./owner-policy-legacy-stepup.ts";
 import type {ApprovalState} from "../kms/worker.ts";
 interface Env extends LegacyOwnerStepUpEnv {
  REBASELINE_OWNER_APPROVAL_ENABLED?:string;
+ REBASELINE_TARGET_SCHEMA_SHA256?:string;
  REBASELINE_ACTIVATION_PUBLIC_JWK?:string;
  REBASELINE_SOURCE_CUSTODY_PIN?:string;
  BASELINE_POLICY_SIGNING_PRIVATE_JWK?:string;
@@ -114,6 +115,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
       };
       this.rebaselineCandidate=createRebaselineCandidateAuthority({store,workspace:w,graphId:g,ownerPublicJWK:
           env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK,ownerFingerprint:env.BASELINE_POLICY_OWNER_FINGERPRINT,sourcePin:env.BASELINE_POLICY_DEVICE_PIN,
+        targetSchema: env.REBASELINE_TARGET_SCHEMA_SHA256,
         authenticate:async(workspace,node,intent,raw)=>{
           if(workspace!==w||node!==source||!raw||typeof raw!=="object"||Object.keys(raw).length!==4)return false;
           const credential=raw as Record<string,unknown>;
@@ -134,7 +136,8 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
           env.LEGACY_GATE_PASSKEY_POLICY!.finishMapping!(...a)},this.rebaselineCandidate.current,
         (...a)=>env.BASELINE_POLICY_SIGNER!.signRebaseline!(...a),async(raw,workspace,now)=>
           verifyRebaselineApproval(raw,workspace,await verifyPin(),now));
-      this.rebaselineOwner=createRebaselineOwnerBoundary({env,graph:g,sourceNode:source,ready:()=>
+      this.rebaselineOwner=createRebaselineOwnerBoundary({env,graph:g,sourceNode:source,
+        sourcePin:env.BASELINE_POLICY_DEVICE_PIN,ready:()=>
           chunk.rebaselineReady(),review:this.rebaselineCandidate.review,stepup:this.rebaselineStepup,retained:async()=>{
         const ref=await this.rebaselineCandidate!.retainedReference(w,source,g);
         return ref?this.rebaselineStepup!.readRetainedForActivation(w,source,ref.operationId,ref.proposalSHA256):null;
@@ -215,7 +218,9 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
       const v=proof.evidence;
       return {workspace:w,sourceNode:i.sourceNode,graphId:g,manifestDigest:v.manifestDigest,receiptDigest:
           v.receiptDigest,keyId:a.proposal.target.keyId,keyEpoch:v.keyEpoch,policyEpoch:v.policyEpoch,recoveryFingerprint:
-          v.recoveryFingerprint,schemaDigest:source.policy.capture.ExpectedSchema,workspaceRecoveryFingerprint:
+          v.recoveryFingerprint,schemaDigest:source.policy.capture.ExpectedSchema,
+          ...(source.priorSchemaDigest!==source.policy.capture.ExpectedSchema?
+            {priorSchemaDigest:source.priorSchemaDigest}:{}),workspaceRecoveryFingerprint:
           v.workspaceRecoveryFingerprint!,workspaceRecoveryEnvelopeSHA256:v.workspaceRecoveryEnvelopeSHA256!};
     }catch{return null;}
   }

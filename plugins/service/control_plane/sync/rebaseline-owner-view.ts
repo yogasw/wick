@@ -65,6 +65,7 @@ export type RebaselineNodeStatus = RebaselineReference & {
       generation: 1;
       keyEpoch: number;
       policyEpoch: number };
+  schemaTransition?: { prior: string; target: string };
   progress?: {
     verifiedChunks: number;
     totalChunks: number;
@@ -97,6 +98,7 @@ export function parseRebaselineNodeStatus(raw: unknown, now: number): Rebaseline
       'expiresAt',
       'prior',
       'target',
+      ...(Object.hasOwn(r, 'schemaTransition') ? ['schemaTransition'] : []),
       ...(Object.hasOwn(r, 'progress') ? ['progress'] : []),
       ...(Object.hasOwn(r, 'committed') ? ['committed'] : [])
     ])
@@ -145,6 +147,11 @@ export function parseRebaselineNodeStatus(raw: unknown, now: number): Rebaseline
     !pos(t.policyEpoch) ||
     t.policyEpoch <= p.baselinePolicyEpoch
   )
+    throw deny();
+  const schema = r.schemaTransition;
+  if (Object.hasOwn(r, 'schemaTransition') &&
+    (!exact(schema, ['prior', 'target']) || !schema || !text(schema.prior, hash) ||
+      !text(schema.target, hash) || schema.prior === schema.target))
     throw deny();
   const progress = r.progress,
     c = r.committed;
@@ -232,6 +239,7 @@ export function parseRebaselineNodeStatus(raw: unknown, now: number): Rebaseline
       keyEpoch: t.keyEpoch,
       policyEpoch: t.policyEpoch
     },
+    ...(schema ? { schemaTransition: { prior: schema.prior, target: schema.target } } : {}),
     ...(progress
       ? {
           progress: {

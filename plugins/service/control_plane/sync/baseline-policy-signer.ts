@@ -15,6 +15,7 @@ import {canonicalBaselineProposal,baselineProposalDigest,baselineSourcePinMatche
 export interface BaselineSignerEnv extends WorkerEnv {
  OWNER_POLICY_STEPUP_STATE?:DurableObjectNamespace<OwnerPolicyStepUpState>;
  REBASELINE_OWNER_APPROVAL_ENABLED?:string;
+ REBASELINE_TARGET_SCHEMA_SHA256?:string;
    OWNER_POLICY_STEPUP_ENABLED?:string;
    OWNER_POLICY_PASSKEY_MODE?:string;
    OWNER_PASSKEY_PIN?:string;

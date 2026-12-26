@@ -123,8 +123,14 @@ func sourceSuccessorIntentMatches(q retainedSourceSuccessor, i nodeclient.JoinRe
 		i.WorkspaceRecoveryKeyID != ""
 }
 
-func currentSourceSuccessorIntent(s pairingStatus, dir *os.File, q retainedSourceSuccessor, i nodeclient.JoinRestoreIntent) bool {
-	if !sourceSuccessorIntentMatches(q, i) {
+func sourceSuccessorSchemaMatches(cfg loadedPhysical, p nodeclient.SignedJoinRestorePermit) bool {
+	target := cfg.policy.Source.Capture.ExpectedSchema
+	return recoveryFingerprint.MatchString(target) && p.Preview != nil && p.SchemaDigest == target && p.Preview.SchemaDigest == target
+}
+
+func currentSourceSuccessorIntent(s pairingStatus, dir *os.File, q retainedSourceSuccessor, p nodeclient.SignedJoinRestorePermit) bool {
+	i := p.Intent
+	if !sourceSuccessorIntentMatches(q, i) || p.Preview == nil {
 		return false
 	}
 	o := nodeOptions{state: s.State, credential: s.Credential}
@@ -133,7 +139,8 @@ func currentSourceSuccessorIntent(s pairingStatus, dir *os.File, q retainedSourc
 		return false
 	}
 	cfg, e := loadPhysicalProvision(o, dir, nodePinned{a.MachineOrigin, a.Workspace, "linux"}, a.NodeID)
-	if e != nil || cfg.state == o.state || !sourceJoinDecisionMatchesPhysical(q.Trust.Claims.Decision, cfg) || i.PolicyEpoch != cfg.policy.Remote.BaselinePolicyEpoch || i.WorkspaceRecoveryKeyID != cfg.policy.Remote.BaselineKeyID {
+	if e != nil || cfg.state == o.state || !sourceSuccessorSchemaMatches(cfg, p) ||
+		!sourceJoinDecisionMatchesPhysical(q.Trust.Claims.Decision, cfg) || i.PolicyEpoch != cfg.policy.Remote.BaselinePolicyEpoch || i.WorkspaceRecoveryKeyID != cfg.policy.Remote.BaselineKeyID {
 		return false
 	}
 	w, e := readPreparedEnvelopeMode(cfg.state, a.Workspace, a.NodeID, true)
@@ -239,7 +246,7 @@ func prepareSuccessorReplicaTrust(s pairingStatus, t r2JoinTrust, pin *ecdsa.Pub
 // Check exact selected protected child and public pins, not the existence
 // of a stale epoch-1 marker or mere configured path. This is advisory local
 // gating; core still requires its new independent owner-signed mapping.
-func selectedSuccessorReplicaTrust(s pairingStatus, t r2JoinTrust, pin *ecdsa.PublicKey, d nodeclient.JoinDecision, pins nodeclient.JoinBootstrapPins, match func(nodeclient.JoinRestoreIntent) bool) bool {
+func selectedSuccessorReplicaTrust(s pairingStatus, t r2JoinTrust, pin *ecdsa.PublicKey, d nodeclient.JoinDecision, pins nodeclient.JoinBootstrapPins, match func(nodeclient.SignedJoinRestorePermit) bool) bool {
 	if match == nil {
 		return false
 	}
@@ -274,7 +281,7 @@ func selectedSuccessorReplicaTrust(s pairingStatus, t r2JoinTrust, pin *ecdsa.Pu
 		return false
 	}
 	var p nodeclient.SignedJoinRestorePermit
-	return json.Unmarshal(raw, &p) == nil && match(p.Intent) && nodeclient.VerifyHistoricalJoinRestorePreview(p, pin, d, s.NodeID, t.RecoveryFingerprint, time.Now()) == nil
+	return json.Unmarshal(raw, &p) == nil && match(p) && nodeclient.VerifyHistoricalJoinRestorePreview(p, pin, d, s.NodeID, t.RecoveryFingerprint, time.Now()) == nil
 }
 
 func (c *pairingController) successorReplicaSelected(s pairingStatus) bool {
@@ -299,7 +306,7 @@ func (c *pairingController) successorReplicaSelected(s pairingStatus) bool {
 		if e != nil || child.PermitDirectory != t.PermitDirectory {
 			return false
 		}
-		return selectedSuccessorReplicaTrust(s, child, pin, x.Successor.Body.Decision, old.Token.Pins, x.Successor.MatchesRestoreIntent)
+		return selectedSuccessorReplicaTrust(s, child, pin, x.Successor.Body.Decision, old.Token.Pins, func(p nodeclient.SignedJoinRestorePermit) bool { return x.Successor.MatchesRestoreIntent(p.Intent) })
 	}
 	dir, e := openNodeStateDirectory(s.State)
 	if e != nil {
@@ -317,7 +324,7 @@ func (c *pairingController) successorReplicaSelected(s pairingStatus) bool {
 	if e != nil || child.PermitDirectory != t.PermitDirectory {
 		return false
 	}
-	return selectedSuccessorReplicaTrust(s, child, pin, q.Trust.Claims.Decision, q.Trust.Claims.Pins, func(i nodeclient.JoinRestoreIntent) bool { return currentSourceSuccessorIntent(s, dir, *q, i) })
+	return selectedSuccessorReplicaTrust(s, child, pin, q.Trust.Claims.Decision, q.Trust.Claims.Pins, func(p nodeclient.SignedJoinRestorePermit) bool { return currentSourceSuccessorIntent(s, dir, *q, p) })
 }
 
 var errSuccessorReplicaSelection = errors.New("select exact protected successor replica trust before new mapping")

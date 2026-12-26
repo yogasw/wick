@@ -162,6 +162,7 @@ func expectedRebaselineSourcePolicy(old nodeBaselinePolicy, p rebaselineSourcePr
 	old.Capture.Generation = 1
 	old.Capture.KeyEpoch = t.KeyEpoch
 	old.Capture.PolicyEpoch = t.PolicyEpoch
+	old.Capture.ExpectedSchema = p.SchemaSHA256
 	old.Capture.MaxPlainBytes = t.MaxPlainBytes
 	old.Capture.SpoolQuotaBytes = t.MaxSpoolQuotaBytes
 	old.Capture.ScratchQuotaBytes = t.MaxScratchQuotaBytes
@@ -185,7 +186,7 @@ func rebaselineSourcePolicy(o nodeOptions, cfg loadedPhysical, rawApproval []byt
 	if p.Workspace != c.Workspace || p.SourceNode != c.Sender || p.GraphID != c.GraphID || p.Prior.PhysicalChain != c ||
 		p.Prior.PhysicalPolicySHA256 != cfg.digest || p.Prior.BaselineManifestSHA256 != q.Remote.BaselineManifestSHA256 ||
 		p.Prior.BaselineRootReceiptSHA256 != c.RootReceiptSHA256 || p.Prior.BaselineKeyID != q.Remote.BaselineKeyID || p.Prior.BaselineKeyEpoch != q.Remote.BaselineKeyEpoch || p.Prior.BaselinePolicyEpoch != q.Remote.BaselinePolicyEpoch ||
-		p.ExpiresAt > q.Remote.ExpiresAt || p.SchemaSHA256 != q.Source.Capture.ExpectedSchema || t.SourceRecoveryFingerprint != q.Remote.RecoveryFingerprint ||
+		p.ExpiresAt > q.Remote.ExpiresAt || !recoveryFingerprint.MatchString(p.SchemaSHA256) || t.SourceRecoveryFingerprint != q.Remote.RecoveryFingerprint ||
 		t.SnapshotID != "rb-"+p.OperationID || t.KeyID != "rb-data-"+p.OperationID || t.DeltaKeyID != "rb-delta-"+p.OperationID || t.Generation != 1 ||
 		t.KeyEpoch != max(q.Remote.BaselineKeyEpoch, c.KeyEpoch)+1 || t.DeltaKeyEpoch != t.KeyEpoch || t.PolicyEpoch != max(q.Remote.BaselinePolicyEpoch, c.PolicyEpoch)+1 ||
 		t.MaxChangedBytes != q.MaxChangedBytes || t.MaxCipherBytes != q.Remote.MaxCipherBytes ||
@@ -243,6 +244,9 @@ func verifiedRebaselineSourceChild(o nodeOptions, p rebaselineSourceProposal, cf
 			child.Close()
 		}
 	}()
+	if verifyRebaselineSchemaSelection(o.state, cfg, p.OperationID, p.SchemaSHA256) != nil {
+		return nil, errRebaselineSource
+	}
 	local, err := readPreparedBaselineEnvelope(child.Name(), p.Workspace, p.SourceNode)
 	if err != nil {
 		return nil, errRebaselineSource
@@ -374,6 +378,12 @@ func captureNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 		fresh, e := loadPhysicalProvision(o, dir, meta, node)
 		if c.Err() != nil || e != nil || fresh.digest != cfg.digest || !policy.validTime() || policy != p {
 			return errRebaselineSource
+		}
+		if a.Proposal.SchemaSHA256 != cfg.policy.Source.Capture.ExpectedSchema {
+			anchor, e := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
+			if e != nil || anchor.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema) != a.Proposal.SchemaSHA256 {
+				return errRebaselineSource
+			}
 		}
 		raw, e := nodeRead(filepath.Join(child.Name(), productionBundleFile), productionBundleLimit)
 		defer clear(raw)
@@ -546,8 +556,22 @@ func stagedRebaselineBindings(p nodeBaselinePolicy, cfg loadedPhysical, child *o
 // Source-only explicit orchestration. The existing outer device lock is held
 // by the caller; no candidate polling or automatic source upload is enabled.
 // All transport operations are exact staged proof-bound endpoints.
-func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File, meta nodePinned, node string, session *nodeclient.Session, operationID, workspacePublic string, out io.Writer) error {
+func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File, meta nodePinned, node string, session *nodeclient.Session, operationID, workspacePublic, targetSchema string, out io.Writer) error {
 	if session == nil || dir == nil || ctx.Err() != nil {
+		return errRebaselineSource
+	}
+	cfg, err := loadPhysicalProvision(o, dir, meta, node)
+	if err != nil || !recoveryFingerprint.MatchString(targetSchema) {
+		return errRebaselineSource
+	}
+	anchor, err := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
+	if err != nil || anchor.WorkspaceRecoveryPublicPath != workspacePublic || anchor.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema) != targetSchema {
+		return errRebaselineSource
+	}
+	if verifyRebaselineSchemaSelection(o.state, cfg, operationID, targetSchema) != nil {
+		return errRebaselineSource
+	}
+	if targetSchema != cfg.policy.Source.Capture.ExpectedSchema && checkRebaselineSourceSchema(ctx, cfg.policy.Source, targetSchema) != nil {
 		return errRebaselineSource
 	}
 	prepared, err := prepareNativeRebaseline(ctx, o, dir, meta, node, session, operationID, workspacePublic)
@@ -559,6 +583,9 @@ func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File,
 		return err
 	}
 	defer child.Close()
+	if verifyRebaselineSchemaSelection(o.state, cfg, operationID, targetSchema) != nil {
+		return errRebaselineSource
+	}
 	const proposalFile = rebaselineSourceProposalFile
 	var ref nodeclient.RebaselineSourceProposalResult
 	if raw, e := nodeRead(filepath.Join(child.Name(), proposalFile), 8192); e == nil {
@@ -586,12 +613,19 @@ func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File,
 	if err != nil {
 		return err
 	}
-	cfg, err := loadPhysicalProvision(o, dir, meta, node)
+	cfg, err = loadPhysicalProvision(o, dir, meta, node)
 	if err != nil {
 		return err
 	}
 	a, err := readRebaselineSourceApproval(rawApproval, cfg.owner, time.Now().Unix())
-	if err != nil || a.Witness.ProposalSHA256 != ref.ProposalSHA256 || a.Proposal.OperationID != operationID || a.Proposal.Workspace != meta.Workspace || a.Proposal.SourceNode != node || a.Proposal.Prior.PhysicalPolicySHA256 != cfg.digest {
+	if err != nil || a.Witness.ProposalSHA256 != ref.ProposalSHA256 || a.Proposal.OperationID != operationID || a.Proposal.Workspace != meta.Workspace || a.Proposal.SourceNode != node || a.Proposal.Prior.PhysicalPolicySHA256 != cfg.digest || a.Proposal.SchemaSHA256 != targetSchema {
+		return errRebaselineSource
+	}
+	anchor, err = readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
+	if err != nil || anchor.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema) != targetSchema || anchor.WorkspaceRecoveryPublicPath != workspacePublic {
+		return errRebaselineSource
+	}
+	if targetSchema != cfg.policy.Source.Capture.ExpectedSchema && checkRebaselineSourceSchema(ctx, cfg.policy.Source, targetSchema) != nil {
 		return errRebaselineSource
 	}
 	sealed, err := verifiedRebaselineSourceChild(o, a.Proposal, cfg)

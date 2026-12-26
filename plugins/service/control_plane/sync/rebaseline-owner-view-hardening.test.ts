@@ -56,6 +56,11 @@ test('shared owner inventory rejects false prepared or verified metadata and mis
       approval: 'private'
     })
   );
+  const transition={prior:H('2'),target:H('3')};
+  const transitionRow={...base,schemaTransition:transition};
+  assert.deepEqual(parseRebaselineNodeStatus(transitionRow,now).schemaTransition,transition);
+  for(const bad of [{prior:H('2'),target:H('2')},{prior:'bad',target:H('3')},null,undefined])
+    assert.throws(()=>parseRebaselineNodeStatus({...base,schemaTransition:bad},now));
   const staged = { ...base, status: 'staged', committed, progress };
   assert.equal(parseRebaselineNodeStatus(staged, now).status, 'staged');
   for (const raw of [

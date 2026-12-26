@@ -58,6 +58,34 @@ These observations supersede earlier entries where they differ. Cumulative check
 
 No additional acceptance checkbox is marked: the cumulative checklist remains 22/40 until the full live incremental and recipient scenarios have independent evidence.
 
+### 2026-12-26 live follow-up (16:41 WIB)
+
+- The owner-authorized exact `4f7cc95` rollout is live. Both Kilo and light-node-test run
+  core 1.21.0.23-source-build and the matching Control Plane plugin. The active binaries and
+  healthy local databases were verified on both; Kilo handed over gracefully and
+  light-node-test restarted separately. Exact rollback artifacts were retained.
+- Gate, private Security and R2 Storage were deployed at 100% before enabling the new graph.
+  The existing original bindings, two Gate domains and ten SQLite Durable Object namespaces
+  were verified unchanged. Security's whitespace-only compact build preserved the executable
+  semantics and legacy passkey module. Public RKMS pins and distinct existing
+  source/validator identities were installed while feature flags were off. The two exact
+  rebaseline flags were then enabled without altering key material or granting upload
+  authorization.
+- Kilo's read-only physical sync preflight returned success without requesting upload. The
+  old independently verified physical checkpoint remains generation 1. The production source
+  has grown by more than the old signed changed-page budget. The independently calculated
+  current SQLite catalog digest differs from the historical signed schema, while foreign-key
+  checks report no violations. Exact old-schema capture therefore correctly fails closed
+  before a budget-triggered successor can be prepared. No new R2 backup, live restore or
+  incremental generation >1 was verified.
+- The next rebaseline candidate must bind the independently configured exact target schema
+  to the retained historical source pin and signed proposal. An old-schema mismatch alone is
+  not authorization. The new target must pass detached SQLite schema, integrity and
+  foreign-key checks; the owner must explicitly approve the exact scope, and the
+  independently enrolled validator must verify the staged successor before activation. Do
+  not request another pairing or overwrite the historical backup. Source, recipient and
+  matching checkboxes remain open.
+
 ### Completed component/fixture subchecks
 
 These are the previously passed Go/Worker/browser suites, not a declaration of
@@ -97,16 +125,18 @@ satisfy these live requirements.
 
 The owner reported a Cloudflare notice that the account exceeded 100,000
 Durable Object requests for the day. The notice indicated reset at December
-26, 00:00 UTC (07:00 WIB). Account-level usage and attribution to Wick versus
-other Workers have not been independently verified; read-only analytics were
-not available through the connected account tools. Do not infer exact DO usage
-from browser HTTP or native ingress traffic. No paid upgrade was performed.
+26, 00:00 UTC (07:00 WIB). At the incident, account-wide usage and attribution were not yet verified.
+After the reset, the authorized read-only analytics query measured 38,960 raw
+requests at 15:12 WIB (Gate 22,390; Security 16,570; Storage 0 in the returned
+Durable Object namespace groups). This is adaptive account analytics, not an
+exact billable limit balance or guarantee of headroom. No paid upgrade was
+performed.
 
 - [x] Implement bounded native per-device shared outage backoff and reduced idle cadence at [`1cc9d63`](https://github.com/yogasw/wick/commit/1cc9d63). Fourteen Go suites, vet, build, single half-open probe/race guards, Retry-After bounds and retained receipt replay tests passed.
 - [x] Install matching quota-protection native plugin on Kilo and light-node-test, SHA-256 `d9a4b98a936401437b0ccc1b4cb23a18e2429c193046692bdad4fb11dd7772a4`; core 1.21.0.21-source-build unchanged. Verify local service and database health only, without generating a new manual live DO request.
 - [x] Implement dashboard polling reductions at [`1e670832`](https://github.com/yogasw/wick/commit/1e670832) and final guard update [`8e9f830b`](https://github.com/yogasw/wick/commit/8e9f830b): hidden/offline auto-poll suspension, single-flight backoff, deferred Audit, reduced summary/idle cadence. Typecheck, build, 61 unit tests and 44 Chromium browser cases passed for the prior quota commit; four targeted browser cases passed for the final change.
 - [x] Deploy final Gate asset-only quota update at version `24c9b197` (100% traffic). Exact local Workerd asset-only checks passed; all 65 bindings, ten DO namespaces and both Gate domains preserved. Security `2ada318c` and Storage `1b474bb9` unchanged.
-- [ ] Confirm provider quota reset/real account measurements; do not claim the limit is fixed or another source of traffic is identified solely from the implementation.
+- [x] Confirm provider quota reset with a real signed heartbeat (07:35 WIB) and measure account analytics after reset (38,960 raw requests at 15:12 WIB). This does not prove the limit can never be reached again.
 - [ ] After service recovery, verify current authenticated owner status and exact native proof; complete local opt-in/passkey, recipient permit and verified receipts. No new receipt, restore, data match or production upload was verified during this incident.
 
 Illustrative per-day request model for the previously observed idle setup:
@@ -123,15 +153,13 @@ needed. The native breaker is process-local and retries are bounded, not a
 persistent account-wide reset tracker. No automatic approval or receipt bypass
 was introduced.
 
-**Safe next sequence:** After the provider quota reset is confirmed, verify the new Gate action
-in the authenticated owner session, then independently verify the local Manager's passkey-protected opt-in
-on the now-deployed core, and preserve the original recovery scope. The physical flow starts with the source administrator enabling
-`physical_delta_runtime=true` on Kilo **before** the exact Gate owner passkey
-approval. This starts the existing supervisor and refreshes the retained exact
-candidate each minute while waiting for approval; the 15-minute candidate
-visibility lease expires if the runtime remains off. Do not repeatedly stage
-manually or confuse visibility expiry with the signed policy's separate
-30-day maximum. No new pairing, key rotation or direct DB edit is required.
+**Safe next sequence:** The provider quota reset and Kilo's local physical
+opt-in are confirmed. Preserve the old signed recovery scope and independently
+verify the schema-transition candidate before requesting the new exact owner
+passkey in Gate Devices. A successful preflight is not a new incremental
+receipt. The separately enrolled validator must confirm the staged successor
+before it is activated. Do not repeatedly stage manually, bypass the schema
+check or re-pair a device.
 Preserve Kilo's historical root and exact candidate. The protected 320 MiB
 scratch now budgets each authenticated base/target length plus headroom within
 the signed quota; it still fails closed if a generation cannot fit.
@@ -143,7 +171,7 @@ scenario is recorded.
 ## Rollout and status sign-off
 
 - [ ] Run and record the Go tests, vet and plugin build before rollout. Deploy and verify the Gate Worker and dashboard first, then install the matching native plugin in the authorized test environment. Confirm version, enabled state, running process and health independently.
-- [ ] Use only an isolated recipient for restore. Kilo is the source and must never receive a restore. Kilo's physical runtime is currently off; explicitly enable the local runtime before approving the exact candidate in Gate.
+- [ ] Use only an isolated recipient for restore. Kilo is the source and must never receive a restore. Kilo's physical runtime is now enabled; the independently approved successor scope and recipient restore are still pending.
 - [ ] Record each status independently: (1) plugin installed, enabled, running and healthy, (2) verified heartbeat, (3) physical runtime state, (4) authoritative data match, (5) recipient restore state, (6) verified original baseline receipt, (7) currently valid physical policy, and (8) separately verified Join/import receipts. An expired historical baseline trust window does not establish expiry of the current incremental policy. Missing evidence leaves the corresponding status unchecked.
 
 ## Acceptance scenarios

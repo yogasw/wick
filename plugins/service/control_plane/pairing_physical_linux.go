@@ -172,6 +172,11 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) bool {
 			heartbeat()
 			return false
 		}
+		if errors.Is(err, sqlitepages.ErrVerifiedSchemaDrift) {
+			c.setPhysical("Review baseline layout", "Verified database schema changed. Signed baseline approval required; no upload.")
+			heartbeat()
+			return false
+		}
 		if errors.Is(err, sqlitepages.ErrDeltaBudget) {
 			c.setPhysical("Review baseline layout", "Changed-page budget exceeded. No full snapshot was uploaded.")
 			heartbeat()

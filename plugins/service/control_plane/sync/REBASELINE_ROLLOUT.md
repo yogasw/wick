@@ -40,6 +40,18 @@ matching the existing chunk receipt signer, and
 verified public custody identity, local custody reference, core PQ public
 fingerprint and public bundle digest. Never accept these pins from the candidate.
 Keep existing owner signer and receipt signer secrets private and unchanged.
+If schema drift blocks physical capture, optional public
+`REBASELINE_TARGET_SCHEMA_SHA256` must be the exact independently measured
+new SQLite schema digest (lowercase 64-character SHA-256). Absence retains the
+old signed schema; malformed or empty values fail closed. The old source pin
+and signed baseline manifest/receipt/policy remain unchanged. The existing
+owner passkey signs the exact configured target and old source-pin/policy
+commitments, not a caller-chosen digest. The candidate is invalidated if this
+configuration changes before approval or activation. The new source package
+and independent detached validator must verify this same exact target schema;
+only a finalized signed successor grants current Join its target schema.
+Historical prior Join permits still identify the old schema.
+
 
 Security must have the existing `OWNER_POLICY_STEPUP_STATE`,
 `CHUNK_PROGRESS`, `KEY_ENVELOPE_REGISTRY`, `JOIN_REGISTRY`,

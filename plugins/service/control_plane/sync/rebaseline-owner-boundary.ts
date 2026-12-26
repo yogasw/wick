@@ -5,7 +5,7 @@ import {
   parseRebaselineNodeStatus,
   type RebaselineNodeStatus
 } from './rebaseline-owner-view.ts';
-import { rebaselineProposalSHA256 } from './rebaseline-approval.ts';
+import { rebaselineProposalSHA256, rebaselineSourcePinSHA256 } from './rebaseline-approval.ts';
 import type {
   RebaselineProposal,
   SignedRebaselineApproval,
@@ -19,6 +19,7 @@ type Deps = {
   env: LegacyGateOwnerEnv;
   graph: string;
   sourceNode: string;
+  sourcePin?: string;
   ready: () => Promise<boolean>;
   review: (w: string, n: string, g: string) => Promise<RebaselineProposal | null>;
   stepup: Stepup;
@@ -118,6 +119,17 @@ export function createRebaselineOwnerBoundary(d: Deps) {
           evidence = { status: p.expiresAt <= Math.floor(now() / 1000) ? 'expired' : 'blocked' };
         }
       }
+      // The original schema is bound by the unchanged signed source-pin hash.
+      // The target is the exact approved proposal digest, never a browser value.
+      let schemaTransition: { prior: string; target: string } | undefined;
+      if (d.sourcePin !== undefined) {
+        const pin = JSON.parse(d.sourcePin);
+        if (await rebaselineSourcePinSHA256(pin) !== p.sourcePinSHA256 ||
+          typeof pin.expected_schema !== 'string' || !/^[a-f0-9]{64}$/u.test(pin.expected_schema))
+          throw Error('rebaseline_unavailable');
+        if (pin.expected_schema !== p.schemaSHA256)
+          schemaTransition = { prior: pin.expected_schema, target: p.schemaSHA256 };
+      }
       const status = evidence.status;
       const view = {
         operationId: p.operationId,
@@ -143,6 +155,7 @@ export function createRebaselineOwnerBoundary(d: Deps) {
           keyEpoch: p.target.keyEpoch,
           policyEpoch: p.target.policyEpoch
         },
+        ...(schemaTransition ? { schemaTransition } : {}),
         ...(evidence.progress ? { progress: evidence.progress } : {}),
         ...(evidence.committed ? { committed: evidence.committed } : {})
       };

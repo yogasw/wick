@@ -456,7 +456,7 @@ test('exact per-device owner GET route reaches all three handlers without broad 
   assert.equal(ownerPolicyRoute(route('/v1/nodes'),origin),false);
 });
 
-async function rebaselineFixture(f:ReturnType<typeof fixture>){
+async function rebaselineFixture(f:ReturnType<typeof fixture>,targetSchema?:string){
  const {
   createRebaselineOwnerStepUp, rebaselineAudience, rebaselineProposalSHA256,
   rebaselineSourcePinSHA256, signRebaselineApproval,verifyRebaselineApproval,
@@ -489,10 +489,11 @@ async function rebaselineFixture(f:ReturnType<typeof fixture>){
    maxPlainBytes:256<<20,maxSpoolQuotaBytes:288<<20,maxScratchQuotaBytes:320<<20},
   validator:{nodeId:"validator",proofFingerprint:enc(Buffer.alloc(32,8)),recoveryFingerprint:"0".repeat(64),mode:"detached-r2-restore-v1"},
   workspaceRecoveryFingerprint:rkms,sourcePinSHA256:await rebaselineSourcePinSHA256(pin),
-  schemaSHA256:schema,issuedAt:sec-1,expiresAt:sec+600,
+  schemaSHA256:targetSchema??schema,issuedAt:sec-1,expiresAt:sec+600,
  } as const;
  const proposalSHA256=await rebaselineProposalSHA256(p as any);
- const env={...f.env,REBASELINE_OWNER_APPROVAL_ENABLED:"true",SYNC_AUTHORITY_STATUS_MODE:"production",
+ const env={...f.env,REBASELINE_OWNER_APPROVAL_ENABLED:"true",
+   REBASELINE_TARGET_SCHEMA_SHA256:targetSchema,SYNC_AUTHORITY_STATUS_MODE:"production",
    SYNC_AUTHORITY_GRAPH_ID:graph,BASELINE_POLICY_SIGNER_ENABLED:"true",
    BASELINE_POLICY_SIGNING_PRIVATE_JWK:JSON.stringify(priv),BASELINE_POLICY_DEVICE_PIN:JSON.stringify(pin),
    BASELINE_POLICY_OWNER_FINGERPRINT:await digest(JSON.stringify({crv:j.crv,kty:j.kty,x:j.x,y:j.y})),
@@ -500,7 +501,7 @@ async function rebaselineFixture(f:ReturnType<typeof fixture>){
  const evidence={
   prior:structuredClone(p.prior),active:true,candidateProposalSHA256:proposalSHA256,
   validator:{nodeId:"validator",proofFingerprint:enc(Buffer.alloc(32,8)),recoveryFingerprint:"0".repeat(64),mode:"detached-r2-restore-v1"},
-  workspaceRecoveryFingerprint:rkms,sourcePinSHA256:p.sourcePinSHA256,schemaSHA256:schema,
+  workspaceRecoveryFingerprint:rkms,sourcePinSHA256:p.sourcePinSHA256,schemaSHA256:p.schemaSHA256,
   maxPlainBytes:256<<20,maxSpoolQuotaBytes:288<<20,maxScratchQuotaBytes:320<<20,maxChangedBytes:4<<20,
     maxCipherBytes:8<<20,requestIntervalMillis:4000,
  };
@@ -713,3 +714,42 @@ test('successor restore passkey binds exact old claim, new current receipt and r
   f.env.REBASELINE_OWNER_APPROVAL_ENABLED = 'false'
   assert.equal(await a.begin(i, 'Review current backup restore', p), null)
 })
+
+test("schema transition signs only independently configured target while old pin stays unchanged", async()=>{
+ const {configuredRebaselineSchema,verifyRebaselineApproval,rebaselineProposalSHA256}=
+   await import("./rebaseline-approval.ts");
+ const {createRebaselineOwnerBoundary}=await import("./rebaseline-owner-boundary.ts");
+ const {parseRebaselineOverview}=await import("./rebaseline-owner-view.ts");
+ const target="0".repeat(64),f=fixture(),r=await rebaselineFixture(f,target),proof=f.proof();
+ const oldPin=r.env.BASELINE_POLICY_DEVICE_PIN,prior=JSON.parse(oldPin).expected_schema;
+ assert.notEqual(prior,target);
+ assert.equal(configuredRebaselineSchema(prior),prior);
+ assert.equal(configuredRebaselineSchema(prior,target),target);
+ for(const malformed of [""," "+target,target.toUpperCase().replaceAll("0","A"),null,5])
+   assert.throws(()=>configuredRebaselineSchema(prior,malformed));
+ const boundary=createRebaselineOwnerBoundary({env:r.env,graph:r.p.graphId,sourceNode:r.p.sourceNode,
+   sourcePin:oldPin,ready:async()=>true,review:async()=>r.p,stepup:r.stepup,
+   now:f.options.now,fetchKeys:f.options.fetchKeys});
+ const summary=parseRebaselineOverview(await boundary.overview(proof),workspace,r.p.graphId,
+   Math.floor(f.options.now()/1000));
+ assert.deepEqual(summary.rows.map(x=>x.schemaTransition),[{prior,target},{prior,target}]);
+ const ref={operationId:r.p.operationId,sourceNode:r.p.sourceNode,
+   proposalSHA256:await rebaselineProposalSHA256(r.p)};
+ const options=await boundary.begin(ref,proof);
+ assert.ok(options);
+ assert.deepEqual(await boundary.finish(ref,proof,f.assertion(options.challenge,8)),
+   {status:"approved",operationId:ref.operationId,proposalSHA256:ref.proposalSHA256});
+ const approval=(await r.stepup.status(r.p,proof))?.approval;
+ assert.ok(approval);
+ assert.equal((await verifyRebaselineApproval(approval,workspace,r.pub,
+   Math.floor(f.options.now()/1000))).proposal.schemaSHA256,target);
+ assert.equal(r.env.BASELINE_POLICY_DEVICE_PIN,oldPin);
+});
+for(const changed of ["", "f".repeat(64), undefined] as const)
+ test("schema transition refuses changed or missing target configuration after owner challenge", async()=>{
+  const f=fixture(),r=await rebaselineFixture(f,"0".repeat(64)),proof=f.proof();
+  const options=await r.stepup.begin(r.p,proof);
+  assert.ok(options);
+  r.env.REBASELINE_TARGET_SCHEMA_SHA256=changed;
+  assert.equal(await r.stepup.finish(r.p,proof,f.assertion(options.challenge,8)),null);
+ });

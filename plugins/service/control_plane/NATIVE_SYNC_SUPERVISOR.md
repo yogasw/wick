@@ -183,6 +183,30 @@ current evidence. A consumed witness without a retained verified result
 reports an unknown outcome, never signs again, and removes the raw nonce
 and credential identifier at consumption.
 
+### Explicit schema transition
+
+A verified physical capture with an unexpected schema is not a valid delta.
+A metadata-only rebaseline review can also be triggered when the same
+detached image passes its complete size, schema, integrity and foreign-key
+checks against a separately operator-pinned target schema. A generic capture
+failure, unknown schema, or failed plaintext cleanup cannot trigger staging.
+
+The protected root-owned source anchor `/etc/wick/control-plane/rebaseline-source-anchor.json`
+may include the optional `targetSchemaSHA256` field, and Security must have
+the independently verified matching `REBASELINE_TARGET_SCHEMA_SHA256` pin.
+Omission retains the old signed schema. Empty or invalid targets are denied.
+Only change these exact public digest pins in a reviewed operator transition;
+preserve the original config, signed old source policy, historical receipts
+and active state. Native reads only the live catalog digest under the existing
+coordinated source lease and retains the exact prior/target selection before
+proposing. A changed pin cannot retarget an existing operation.
+
+The owner must approve the exact signed target schema in the normal passkey
+review. No staged DB bytes are uploaded before approval. The fresh source
+capture and independent detached validator must match that same target,
+including integrity and foreign keys. Finalized historical activation and
+successor Join use the retained signed target, not the mutable configuration.
+
 Recovery reuses the bounded encrypted chunk cache for resumable original
 R2 reads; an interrupted restore preserves only exact verified ciphertext,
 not plaintext or an advanced checkpoint. Restore with deltas needs protected tmpfs for the current verified image

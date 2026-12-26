@@ -336,7 +336,10 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
         proofFingerprint:await authDigest(JSON.stringify({crv:validatorJWK.crv,kty:validatorJWK.kty,x:validatorJWK.x,y:
           validatorJWK.y})),recoveryFingerprint:'a'.repeat(64),mode:'detached-r2-restore-v1' as const};
     let candidateUse=false;
+    let configuredTargetSchema: string|undefined = "9".repeat(64);
+    assert.notEqual(configuredTargetSchema,source.capture.ExpectedSchema);
     const candidate=createRebaselineCandidateAuthority({store,workspace,graphId:graph,ownerPublicJWK:ownerPin,
+        get targetSchema(){return configuredTargetSchema;},
         ownerFingerprint:ownerFP,sourcePin:JSON.stringify(sourcePin),live:async(w,n)=>active&&w===workspace&&(n===node||
         (validatorLive&&n===validator.nodeId)),validatorIdentity:async(w,n,g)=>w===workspace&&n===node&&g===graph?
         validator:null,authenticate:async(w,n,intent,cred)=>{if(candidateUse||w!==workspace||n!==node||
@@ -362,6 +365,15 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     const reviewed=await candidate.review(workspace,node,graph);
       assert.ok(reviewed);
     assert.equal(proposed.proposalSHA256,await rebaselineProposalSHA256(reviewed));
+    assert.equal(reviewed.schemaSHA256,configuredTargetSchema);
+    assert.notEqual(reviewed.schemaSHA256,sourcePin.expected_schema);
+    const approvedTarget=configuredTargetSchema;
+    for(const stale of ["",undefined,"8".repeat(64)]){
+      configuredTargetSchema=stale;
+      assert.equal(await candidate.current(workspace,node,graph),null);
+    }
+    configuredTargetSchema=approvedTarget;
+    assert.equal((await candidate.current(workspace,node,graph))?.schemaSHA256,approvedTarget);
     assert.equal(reviewed.prior.baselinePolicySHA256,await sha(baselineSigned.policy));
     assert.equal(reviewed.prior.physicalPolicySHA256,await sha(provisioning));
     assert.equal(reviewed.prior.baselineRootReceiptSHA256,chain.rootReceiptSHA256);
@@ -407,7 +419,8 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     const signerEnv={WORKSPACE_ID:workspace,REBASELINE_OWNER_APPROVAL_ENABLED:'true',OWNER_POLICY_STEPUP_ENABLED:
         'true',OWNER_POLICY_PASSKEY_MODE:'legacy-gate',SYNC_AUTHORITY_STATUS_MODE:'production',SYNC_AUTHORITY_GRAPH_ID:
         graph,BASELINE_POLICY_SIGNER_ENABLED:'true',BASELINE_POLICY_SIGNING_PRIVATE_JWK:ownerPrivate,
-        BASELINE_POLICY_DEVICE_PIN:JSON.stringify(sourcePin),BASELINE_POLICY_OWNER_FINGERPRINT:ownerFP,
+        BASELINE_POLICY_DEVICE_PIN:JSON.stringify(sourcePin),
+        REBASELINE_TARGET_SCHEMA_SHA256:approvedTarget,BASELINE_POLICY_OWNER_FINGERPRINT:ownerFP,
         BASELINE_POLICY_COMMAND_SIGNER_FINGERPRINT:receiptFP,DASHBOARD_ORIGIN:origin,ACCESS_TEAM_URL:team,ACCESS_AUDIENCE:
         'fixture',ACCESS_OWNER_SUB:actor,LEGACY_GATE_OWNER_EMAIL:email};
     const nonce=Buffer.alloc(32,6).toString('base64url'),witness={proposalSHA256:proposed.proposalSHA256,

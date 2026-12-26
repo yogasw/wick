@@ -102,6 +102,16 @@
           >
         </dd>
       </div>
+      {#if status.schemaTransition}
+        <div>
+          <dt>Schema transition</dt>
+          <dd>
+            <code title={status.schemaTransition.prior}>{short(status.schemaTransition.prior)}</code>
+            → <code title={status.schemaTransition.target}>{short(status.schemaTransition.target)}</code>
+            <small>Independent validation must match the approved target schema.</small>
+          </dd>
+        </div>
+      {/if}
       {#if status.committed}
         <div>
           <dt>R2 manifest</dt>

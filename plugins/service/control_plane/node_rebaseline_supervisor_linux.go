@@ -22,12 +22,13 @@ const rebaselineSourceCompletedFile = "rebaseline-source-completed.json"
 var errRebaselinePending = errors.New("exact rebaseline operation pending signed approval, staged validation or activation")
 
 type rebaselineSourceAnchor struct {
-	Format                       string `json:"format"`
-	Workspace                    string `json:"workspace"`
-	SourceNode                   string `json:"sourceNode"`
-	GraphID                      string `json:"graphId"`
-	WorkspaceRecoveryPublicPath  string `json:"workspaceRecoveryPublicPath"`
-	WorkspaceRecoveryFingerprint string `json:"workspaceRecoveryFingerprint"`
+	Format                       string  `json:"format"`
+	Workspace                    string  `json:"workspace"`
+	SourceNode                   string  `json:"sourceNode"`
+	GraphID                      string  `json:"graphId"`
+	WorkspaceRecoveryPublicPath  string  `json:"workspaceRecoveryPublicPath"`
+	WorkspaceRecoveryFingerprint string  `json:"workspaceRecoveryFingerprint"`
+	TargetSchemaSHA256           *string `json:"targetSchemaSHA256,omitempty"`
 }
 
 type rebaselineSourceCompleted struct {
@@ -55,7 +56,8 @@ func readRebaselineSourceAnchor(o nodeOptions, cfg loadedPhysical, path string) 
 	defer clear(raw)
 	if !decodeCanonicalBaseline(raw, &a) || a.Format != rebaselineSourceAnchorFormat ||
 		a.Workspace != cfg.root.Workspace || a.SourceNode != cfg.root.NodeID || a.GraphID != cfg.root.GraphID ||
-		!canonicalNodePath(a.WorkspaceRecoveryPublicPath) || !recoveryFingerprint.MatchString(a.WorkspaceRecoveryFingerprint) {
+		!canonicalNodePath(a.WorkspaceRecoveryPublicPath) || !recoveryFingerprint.MatchString(a.WorkspaceRecoveryFingerprint) ||
+		(a.TargetSchemaSHA256 != nil && !recoveryFingerprint.MatchString(*a.TargetSchemaSHA256)) {
 		return a, errRebaselineSource
 	}
 	old, e := readPreparedEnvelopeMode(o.state, a.Workspace, a.SourceNode, true)
@@ -177,10 +179,10 @@ func recordRebaselineSourceComplete(child *os.File, cfg loadedPhysical, p nodeBa
 	return nodePublish(child, rebaselineSourceCompletedFile, raw)
 }
 
-// The only automatic initial trigger is the existing verified changed-page
-// budget exhaustion. No generic restore error or ordinary heartbeat invokes
+// Initial triggers are verified changed-page budget exhaustion or a
+// separately pinned exact schema transition. No generic restore error invokes
 // it. The root-protected anchor is absent by default.
-func beginManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File, meta nodePinned, node string, session *nodeclient.Session, cfg loadedPhysical, out io.Writer) error {
+func beginManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File, meta nodePinned, node string, session *nodeclient.Session, cfg loadedPhysical, trigger error, out io.Writer) error {
 	if _, e := os.Lstat(filepath.Join(o.state, rebaselineActiveFile)); !os.IsNotExist(e) {
 		return errRebaselinePending
 	}
@@ -188,8 +190,21 @@ func beginManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.Fi
 	if e != nil {
 		return e
 	}
+	target := a.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema)
+	if !rebaselineSchemaTriggerAllowed(cfg.policy.Source.Capture.ExpectedSchema, target, trigger) {
+		return errRebaselineSource
+	}
+	if target != cfg.policy.Source.Capture.ExpectedSchema && checkRebaselineSourceSchema(ctx, cfg.policy.Source, target) != nil {
+		return errRebaselineSource
+	}
 	op := provisioningHash([]byte("wick/control-plane-rebaseline-native-operation/v1\x00" + cfg.digest))
-	if e = runNativeRebaselineSource(ctx, o, dir, meta, node, session, op, a.WorkspaceRecoveryPublicPath, out); e != nil {
+	// Retain immutable schema selection BEFORE the durable preparation marker.
+	// A crash between key preparation and proposal cannot retarget the stage.
+	if retainRebaselineSchemaSelection(dir, cfg, op, target) != nil {
+		return errRebaselineSource
+	}
+
+	if e = runNativeRebaselineSource(ctx, o, dir, meta, node, session, op, a.WorkspaceRecoveryPublicPath, target, out); e != nil {
 		return e
 	}
 	return errRebaselinePending
@@ -231,7 +246,7 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 	} else if !os.IsNotExist(e) {
 		return e
 	}
-	if e = runNativeRebaselineSource(ctx, o, dir, meta, node, session, s.OperationID, a.WorkspaceRecoveryPublicPath, out); e != nil {
+	if e = runNativeRebaselineSource(ctx, o, dir, meta, node, session, s.OperationID, a.WorkspaceRecoveryPublicPath, a.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema), out); e != nil {
 		return e
 	}
 	return errRebaselinePending

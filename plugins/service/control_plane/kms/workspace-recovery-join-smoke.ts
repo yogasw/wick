@@ -101,8 +101,12 @@ try {
     }
     activeRebaselineJoinPin(i) {
       const r = this.state();
-      if (!r || !eq(i, r.intent) || !['active', 'badactive'].includes(this.env.MODE)) return null;
-      return { ...r.activePin, ...(this.env.MODE === 'badactive' ? { schemaDigest: H('0') } : {}) };
+      if (!r || !eq(i, r.intent) || !['active', 'badactive', 'transition', 'changed-schema', 'bad-prior'].includes(this.env.MODE)) return null;
+      return {
+        ...r.activePin,
+        ...(this.env.MODE === 'badactive' ? { schemaDigest: H('0') } : {}),
+        ...(this.env.MODE === 'bad-prior' ? { priorSchemaDigest: H('0') } : {})
+      };
     }
     async readWorkspaceRestore(i, sig) {
       const r = this.state();
@@ -114,6 +118,11 @@ try {
         throw Error('bad read intent');
       this.store.atomic((tx) => tx.put('reads', (tx.get('reads') ?? 0) + 1));
       if (this.env.MODE === 'revoked') this.store.put('fixture', { ...r, live: false });
+      if (this.env.MODE === 'changed-schema')
+        this.store.put('fixture', {
+          ...r,
+          activePin: { ...r.activePin, schemaDigest: H('0') }
+        });
       if (this.env.MODE === 'changedreceipt')
         this.store.put('fixture', { ...r, evidence: { ...r.evidence, receiptDigest: H('0') } });
       return bytes(r.opaque);
@@ -169,7 +178,8 @@ try {
     async run() {
       const mode = this.env.MODE,
         now = Date.now(),
-        newKey = ['active', 'badactive'].includes(mode),
+        newKey = ['active', 'badactive', 'transition', 'changed-schema', 'bad-prior'].includes(mode),
+        transition = ['transition', 'changed-schema', 'bad-prior'].includes(mode),
         recipientPair = await kem.generateKeyPairDerand(crypto.getRandomValues(new Uint8Array(32))),
         recipientPub = new Uint8Array(await kem.serializePublicKey(recipientPair.publicKey)),
         recipientFP = await physicalHex(recipientPub),
@@ -254,7 +264,8 @@ try {
         keyEpoch: i.keyEpoch,
         policyEpoch: i.policyEpoch,
         recoveryFingerprint: i.sourceRecoveryFingerprint,
-        schemaDigest: H('e'),
+        schemaDigest: H(transition ? 'f' : 'e'),
+        ...(transition ? { priorSchemaDigest: H('e') } : {}),
         workspaceRecoveryFingerprint: rkms,
         workspaceRecoveryEnvelopeSHA256: envelopeDigest
       };
@@ -281,12 +292,12 @@ try {
       } catch {
         denied = true;
       }
-      const shouldDeny = ['badactive', 'revoked', 'changedreceipt'].includes(mode);
+      const shouldDeny = ['badactive', 'revoked', 'changedreceipt', 'changed-schema', 'bad-prior'].includes(mode);
       if (denied !== shouldDeny) throw Error('unexpected result ' + mode + ' ' + denied);
       if (!denied) {
         if (
           !result?.envelopeCommitted ||
-          result.schemaDigest !== H('e') ||
+          result.schemaDigest !== H(transition ? 'f' : 'e') ||
           !eq(await api.poll('recipient', 'recipient'), result)
         )
           throw Error('artifact retry');
@@ -370,6 +381,9 @@ try {
     'settled',
     'active',
     'badactive',
+    'transition',
+    'changed-schema',
+    'bad-prior',
     'revoked',
     'changedreceipt'
   ];
@@ -454,10 +468,10 @@ try {
       signal: AbortSignal.timeout(30000)
     });
     assert.equal(r.status, 200, logs + '\n' + (await r.clone().text()));
-    const denied = ['badactive', 'revoked', 'changedreceipt'].includes(name);
+    const denied = ['badactive', 'revoked', 'changedreceipt', 'changed-schema', 'bad-prior'].includes(name);
     assert.deepEqual(
       await r.json(),
-      { denied, reads: name === 'badactive' ? 0 : 1, artifacts: denied ? 0 : 1, leases: 0 },
+      { denied, reads: ['badactive', 'bad-prior'].includes(name) ? 0 : 1, artifacts: denied ? 0 : 1, leases: 0 },
       name
     );
   }

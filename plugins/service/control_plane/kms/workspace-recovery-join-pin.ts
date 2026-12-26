@@ -4,18 +4,23 @@ import type { JoinRestoreIntent } from '../sync/join-r2-restore-policy.ts';
 export function matchesActiveRebaselineJoinPin(
   i: JoinRestoreIntent,
   raw: unknown,
-  schemaDigest: string
+  priorSchemaDigest: string
 ) {
   if (
     !raw ||
     typeof raw !== 'object' ||
     Array.isArray(raw) ||
-    !/^[a-f0-9]{64}$/u.test(schemaDigest) ||
+    !/^[a-f0-9]{64}$/u.test(priorSchemaDigest) ||
     !i.workspaceRecoveryFingerprint ||
     !i.workspaceRecoveryEnvelopeSHA256 ||
     !i.workspaceRecoveryKeyId
   )
     return false;
+  const value = raw as Record<string, unknown>;
+  const schemaDigest = value.schemaDigest;
+  if (typeof schemaDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(schemaDigest)) return false;
+  const transition = schemaDigest !== priorSchemaDigest;
+  if (transition && value.priorSchemaDigest !== priorSchemaDigest) return false;
   const expected = {
     workspace: i.workspace,
     sourceNode: i.sourceNode,
@@ -27,10 +32,10 @@ export function matchesActiveRebaselineJoinPin(
     policyEpoch: i.policyEpoch,
     recoveryFingerprint: i.sourceRecoveryFingerprint,
     schemaDigest,
+    ...(transition ? { priorSchemaDigest } : {}),
     workspaceRecoveryFingerprint: i.workspaceRecoveryFingerprint,
     workspaceRecoveryEnvelopeSHA256: i.workspaceRecoveryEnvelopeSHA256
   };
-  const value = raw as Record<string, unknown>;
   return (
     Object.keys(value).length === Object.keys(expected).length &&
     Object.entries(expected).every(([k, v]) => Object.hasOwn(value, k) && value[k] === v)

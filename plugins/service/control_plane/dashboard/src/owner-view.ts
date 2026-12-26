@@ -308,7 +308,8 @@ export function rebaselinePeer(node:OwnerNode,nodes:readonly OwnerNode[]){
     other.sourceNode!==status.sourceNode||other.validatorNode!==status.validatorNode||other.validatorMode!==status.validatorMode||
     other.issuedAt!==status.issuedAt||other.expiresAt!==status.expiresAt||other.status!==status.status||
     JSON.stringify(other.committed)!==JSON.stringify(status.committed)||
-    JSON.stringify(other.prior)!==JSON.stringify(status.prior)||JSON.stringify(other.target)!==JSON.stringify(status.target))return null;
+    JSON.stringify(other.prior)!==JSON.stringify(status.prior)||JSON.stringify(other.target)!==JSON.stringify(status.target)||
+    JSON.stringify(other.schemaTransition)!==JSON.stringify(status.schemaTransition))return null;
   return peer;
 }
 export function rebaselineApprovalRequired(node:OwnerNode,nodes:readonly OwnerNode[],infrastructure:

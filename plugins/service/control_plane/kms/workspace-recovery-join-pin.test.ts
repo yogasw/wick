@@ -50,4 +50,10 @@ test('new active Join uses independently verified exact successor pin, never a s
     false
   );
   assert.equal(matchesActiveRebaselineJoinPin(i, null, schema), false);
+  const target=H('f'),next={...p,schemaDigest:target,priorSchemaDigest:schema};
+  assert.equal(matchesActiveRebaselineJoinPin(i,next,schema),true);
+  assert.equal(matchesActiveRebaselineJoinPin(i,{...next,priorSchemaDigest:H('e')},schema),false);
+  assert.equal(matchesActiveRebaselineJoinPin(i,{...next,schemaDigest:'bad'},schema),false);
+  assert.equal(matchesActiveRebaselineJoinPin(i,{...p,schemaDigest:target},schema),false);
+  assert.equal(matchesActiveRebaselineJoinPin(i,{...next,manifestDigest:H('a')},schema),false);
 });

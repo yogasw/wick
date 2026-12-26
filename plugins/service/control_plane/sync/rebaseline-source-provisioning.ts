@@ -62,6 +62,7 @@ export type ActiveRebaselineJoinPin = {
   policyEpoch: number;
   recoveryFingerprint: string;
   schemaDigest: string;
+  priorSchemaDigest?: string;
   workspaceRecoveryFingerprint: string;
   workspaceRecoveryEnvelopeSHA256: string;
 };
@@ -101,7 +102,9 @@ export function matchesActiveRebaselineJoinPin(
     pin.recoveryFingerprint === e.recoveryFingerprint &&
     pin.workspaceRecoveryFingerprint === e.workspaceRecoveryFingerprint &&
     pin.workspaceRecoveryEnvelopeSHA256 === e.workspaceRecoveryEnvelopeSHA256 &&
-    /^[a-f0-9]{64}$/.test(pin.schemaDigest)
+    /^[a-f0-9]{64}$/.test(pin.schemaDigest) &&
+    (pin.priorSchemaDigest === undefined ||
+      (/^[a-f0-9]{64}$/.test(pin.priorSchemaDigest) && pin.priorSchemaDigest !== pin.schemaDigest))
   );
 }
 /** Retains exact independently signed source trust and capture policy. */
@@ -186,6 +189,7 @@ function derive(approval: SignedRebaselineApproval, old: OwnerEvidence) {
       Generation: 1,
       KeyEpoch: t.keyEpoch,
       PolicyEpoch: t.policyEpoch,
+      ExpectedSchema: p.schemaSHA256,
       MaxPlainBytes: t.maxPlainBytes,
       SpoolQuotaBytes: t.maxSpoolQuotaBytes,
       ScratchQuotaBytes: t.maxScratchQuotaBytes
@@ -201,7 +205,7 @@ function derive(approval: SignedRebaselineApproval, old: OwnerEvidence) {
     parent(old.journalDir) === '' ||
     (oldPolicy.recovery_target && parent(oldPolicy.recovery_target) === '') ||
     !oldPolicy.allow_backup ||
-    oldPolicy.capture.ExpectedSchema !== p.schemaSHA256 ||
+    !hash.test(oldPolicy.capture.ExpectedSchema) ||
     oldPolicy.recovery_fingerprint !== t.sourceRecoveryFingerprint ||
     t.maxPlainBytes !== oldCapture.MaxPlainBytes ||
     t.maxSpoolQuotaBytes !== oldCapture.SpoolQuotaBytes ||
@@ -269,7 +273,7 @@ export async function verifyFinalizedRebaselineSourcePackage(
     !(await verify('wick/control-plane-local-baseline-policy/v1\0', b.policy, b.signature))
   )
     throw deny();
-  return canonical;
+  return { ...canonical, priorSchemaDigest: old.policy.capture.ExpectedSchema };
 }
 /** Composes reserved one-use signer operations for the new source and physical policy. */
 export function createRebaselineSourceProvisioning(d: ProvisionDeps) {

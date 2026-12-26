@@ -233,13 +233,14 @@ export class WorkspaceRecoveryRewrapper extends WorkerEntrypoint<Env>{
        i.dataset,i.graphId));
        }catch{/* explicit historical permit check only */}
    if(current){
-    if(pin.key_id===i.workspaceRecoveryKeyId)return "legacy";
+    if(pin.key_id===i.workspaceRecoveryKeyId)return {mode:"legacy",schemaDigest:pin.expected_schema as string};
     // A different key is never accepted merely because the caller supplies
     // it. The existing owner State must independently verify exact finalized
     // active successor CAS + signed source package and current receipt.
     if(env.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||!env.OWNER_POLICY_STEPUP_STATE)return null;
     const active=await env.OWNER_POLICY_STEPUP_STATE.getByName(i.workspace).activeRebaselineJoinPin(i);
-    return matchesActiveRebaselineJoinPin(i,active,pin.expected_schema)?"active":null;
+    return active&&matchesActiveRebaselineJoinPin(i,active,pin.expected_schema)?
+      {mode:"active",schemaDigest:active.schemaDigest,activePin:active}:null;
    }
    // Only a fresh authenticated recipient poll of a durably approved exact
    // old permit may produce an old recipient-specific opaque artifact. A
@@ -248,7 +249,7 @@ export class WorkspaceRecoveryRewrapper extends WorkerEntrypoint<Env>{
      typeof historicalReservation!=="string"||! /^[A-Za-z0-9_-]{43}$/u.test(historicalReservation))return null;
    const historical=await env.JOIN_REGISTRY.getByName(i.workspace).historicalWorkspaceRewrap(i,signature,
      recipientPublic,historicalReservation);
-   return matchesSource(i,historical)?"historical":null;
+   return matchesSource(i,historical)?{mode:"historical",schemaDigest:pin.expected_schema as string}:null;
   };
   const mode=await evidence();
     if(!mode)throw deny();
@@ -266,8 +267,8 @@ export class WorkspaceRecoveryRewrapper extends WorkerEntrypoint<Env>{
    let body:Uint8Array|undefined;
    try{
     body=await rewrapWorkspaceCiphertext(scope,original,seed,bytes(publicPin.recoveryPublic),receiver,bytes(target.recoveryPublic));
-    if(await evidence()!==mode)throw deny();
-    return {body,schemaDigest:pin.expected_schema as string};
+    if(JSON.stringify(await evidence())!==JSON.stringify(mode))throw deny();
+    return {body,schemaDigest:mode.schemaDigest};
    }catch(e){body?.fill(0);
        throw e;
        }finally{original.fill(0);}

@@ -20,7 +20,7 @@ import {
   rebaselineProposalSHA256,
   rebaselineSourcePinSHA256
 } from './rebaseline-approval.ts';
-import { createRebaselineSourceProvisioning } from './rebaseline-source-provisioning.ts';
+import { createRebaselineSourceProvisioning, verifyFinalizedRebaselineSourcePackage } from './rebaseline-source-provisioning.ts';
 import { signChunkClaims } from './chunk-receipt-signer.ts';
 import { STREAM_FORMAT } from './stream-multipart.ts';
 const h = (x: string) => x.repeat(64),
@@ -31,7 +31,8 @@ const h = (x: string) => x.repeat(64),
   sourceFP = h('c'),
   wsFP = h('d');
 const enc = new TextEncoder();
-test('exact staged source and physical provision retain old pins, fail closed, and resume only retained signature', async () => {
+for(const transition of [false,true])
+test('exact staged source and physical provision retain old pins and exact target schema; transition='+transition, async () => {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE state(k TEXT PRIMARY KEY,v TEXT)');
   const store: any = {
@@ -305,7 +306,7 @@ test('exact staged source and physical provision retain old pins, fail closed, a
         },
         workspaceRecoveryFingerprint: wsFP,
         sourcePinSHA256: await rebaselineSourcePinSHA256(pin),
-        schemaSHA256: source.capture.ExpectedSchema,
+        schemaSHA256: transition ? h("f") : source.capture.ExpectedSchema,
         issuedAt: sec,
         expiresAt: sec + 600
       },
@@ -409,6 +410,8 @@ test('exact staged source and physical provision retain old pins, fail closed, a
     const pkg = await signer.signSource(approval, owner.privateKey),
       decoded = await signer.verifySource(approval, pkg);
     assert.equal(decoded.policy.capture.Source, source.capture.Source);
+    assert.equal(decoded.policy.capture.ExpectedSchema,proposal.schemaSHA256);
+    assert.equal(pin.expected_schema,source.capture.ExpectedSchema);
     assert.equal(decoded.policy.capture.Scratch, source.capture.Scratch);
     assert.equal(decoded.policy.capture.SpoolPath, '/spool/rebaseline-' + op + '/backup.bin');
     assert.equal(decoded.policy.capture.Scope.KeyID, target.keyId);
@@ -419,6 +422,12 @@ test('exact staged source and physical provision retain old pins, fail closed, a
     );
     live = false;
     await assert.rejects(signer.signSource(approval, owner.privateKey));
+    const finalized=await verifyFinalizedRebaselineSourcePackage(approval,pkg,packages,{
+      workspace,graphId:graph,ownerPublicJWK,ownerFingerprint,sourcePin:JSON.stringify(pin),
+      ownerPin:owner.publicKey
+    });
+    assert.equal(finalized.priorSchemaDigest,source.capture.ExpectedSchema);
+    assert.equal(finalized.policy.capture.ExpectedSchema,proposal.schemaSHA256);
     live = true;
     custody = false;
     await assert.rejects(

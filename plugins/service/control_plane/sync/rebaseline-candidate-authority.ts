@@ -16,6 +16,7 @@ import type { PhysicalChain } from './physical-delta-authority.ts';
 import { physicalHex, physicalPolicyDomain, physicalSignature } from './physical-delta-policy.ts';
 import {
   canonicalRebaselineProposal,
+  configuredRebaselineSchema,
   canonicalRebaselineValidator,
   rebaselineAudience,
   rebaselineProposalSHA256,
@@ -86,6 +87,7 @@ export interface CandidateDeps {
   ownerPublicJWK: string;
   ownerFingerprint: string;
   sourcePin: string;
+  targetSchema?: string;
   // Only existing identity authority consumes this exact intent. Never store
   // a token, proof or sequence. Read-current dependencies are private.
   authenticate: (
@@ -454,7 +456,7 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
         validator,
         workspaceRecoveryFingerprint: n.workspaceRecoveryFingerprint,
         sourcePinSHA256: verified.sourcePinSHA256,
-        schemaSHA256: p.capture.ExpectedSchema,
+        schemaSHA256: configuredRebaselineSchema(p.capture.ExpectedSchema, d.targetSchema),
         issuedAt: n.issuedAt,
         expiresAt: n.expiresAt
       },

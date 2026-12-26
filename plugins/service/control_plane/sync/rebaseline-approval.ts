@@ -330,6 +330,13 @@ export function canonicalRebaselineProposal(
     throw deny();
   return p;
 }
+/** Selects the independently configured target without accepting candidate-proposed schema. */
+export function configuredRebaselineSchema(prior: unknown, target: unknown = undefined): string {
+  if (typeof prior !== 'string' || !/^[a-f0-9]{64}$/u.test(prior)) throw deny();
+  if (target === undefined) return prior;
+  if (typeof target !== 'string' || !/^[a-f0-9]{64}$/u.test(target)) throw deny();
+  return target;
+}
 /** Hashes canonical exact proposal for one-passkey challenge binding. */
 export const rebaselineProposalSHA256 = (p: RebaselineProposal) =>
   physicalHex('wick/control-plane-rebaseline-proposal/v1\0' + JSON.stringify(p));
@@ -408,6 +415,7 @@ interface SignerEnv extends BoundaryEnv {
   BASELINE_POLICY_OWNER_FINGERPRINT?: string;
   BASELINE_POLICY_COMMAND_SIGNER_FINGERPRINT?: string;
   BASELINE_POLICY_DEVICE_PIN?: string;
+  REBASELINE_TARGET_SCHEMA_SHA256?: string;
 }
 type Consume = (
   operationId: string,
@@ -481,13 +489,14 @@ export async function signRebaselineApproval(
     );
     if (expectedIntent !== witness.intentDigest) throw deny();
     const pin = JSON.parse(env.BASELINE_POLICY_DEVICE_PIN);
-    // Hash the separately configured old source pin, never accept a new
-    // source path, schema, graph, key wrapper or widened bound from a caller.
+    // Bind the old independently configured source pin. A schema transition
+    // is allowed only to a separately configured exact target digest.
     if (
       (await rebaselineSourcePinSHA256(pin)) !== p.sourcePinSHA256 ||
       pin.node_id !== p.sourceNode ||
       pin.graph_id !== p.graphId ||
-      pin.expected_schema !== p.schemaSHA256 ||
+      configuredRebaselineSchema(pin.expected_schema, env.REBASELINE_TARGET_SCHEMA_SHA256) !==
+        p.schemaSHA256 ||
       pin.recovery_fingerprint !== p.target.sourceRecoveryFingerprint ||
       ![pin.max_plain_bytes, pin.max_spool_quota_bytes, pin.max_scratch_quota_bytes].every(
         positive
