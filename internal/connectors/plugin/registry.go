@@ -235,15 +235,20 @@ func (c *Catalog) ListAll(ctx context.Context) ([]Available, error) {
 // Resolve returns the arch-matching download URL for the named connector. host
 // defaults to the current runtime when empty.
 func (c *Catalog) Resolve(ctx context.Context, name, host string) (Available, string, error) {
+	return c.ResolveKind(ctx, name, host, wickplugin.KindConnector)
+}
+
+// ResolveKind resolves an exact slug and plugin kind in the official catalog.
+func (c *Catalog) ResolveKind(ctx context.Context, name, host, kind string) (Available, string, error) {
 	if host == "" {
 		host = runtime.GOOS + "/" + runtime.GOARCH
 	}
-	list, err := c.List(ctx)
+	list, err := c.ListAll(ctx)
 	if err != nil {
 		return Available{}, "", err
 	}
 	for _, a := range list {
-		if a.Key != name {
+		if a.Key != name || wickplugin.NormalizeKind(a.Kind) != kind {
 			continue
 		}
 		url := a.AssetFor(host)
@@ -252,7 +257,7 @@ func (c *Catalog) Resolve(ctx context.Context, name, host string) (Available, st
 		}
 		return a, url, nil
 	}
-	return Available{}, "", fmt.Errorf("connector %q not found in catalog", name)
+	return Available{}, "", fmt.Errorf("%s plugin not found in catalog", kind)
 }
 
 // parseCatalog parses the plugins.json array, skipping malformed entries and

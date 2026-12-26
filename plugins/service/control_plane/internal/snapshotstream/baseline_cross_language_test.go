@@ -55,7 +55,7 @@ func TestBaselineCrossLanguageHTTPS(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	fixture := filepath.Join("..", "..", "sync", "stream-baseline-http-fixture.mjs")
+	fixture := filepath.Join("..", "..", "sync", "stream-baseline-http-fixture.ts")
 	cmd := exec.CommandContext(ctx, node, fixture)
 	cmd.Stdin = bytes.NewReader(append(config, '\n'))
 	cmd.Stderr = os.Stderr

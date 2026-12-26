@@ -66,9 +66,10 @@ type Service struct {
 	// listenPort is wick's own TCP port (SetListenPort); 0 until Run.
 	listenPort atomic.Int64
 
-	mu       sync.Mutex
-	loadedAt map[string]time.Time // def ID → last module build
-	keyToID  map[string]string    // def key → def ID
+	mu            sync.Mutex
+	loadedAt      map[string]time.Time // def ID → last module build
+	loadedReplica map[string]loadedReplicaDefinition
+	keyToID       map[string]string // def key → def ID
 
 	markerLoaded sync.Map // instance ID → per-user marker row declared
 	refreshMu    sync.Map // credential key → *sync.Mutex, see lockRefresh
@@ -84,14 +85,15 @@ func New(d Deps) *Service {
 		base = func() string { return "" }
 	}
 	return &Service{
-		store:    NewStore(d.DB),
-		conns:    d.Connectors,
-		keys:     d.Keys,
-		base:     base,
-		http:     httpClient,
-		sso:      NewSSOSigner(d.Keys),
-		loadedAt: map[string]time.Time{},
-		keyToID:  map[string]string{},
+		store:         NewStore(d.DB),
+		conns:         d.Connectors,
+		keys:          d.Keys,
+		base:          base,
+		http:          httpClient,
+		sso:           NewSSOSigner(d.Keys),
+		loadedAt:      map[string]time.Time{},
+		loadedReplica: map[string]loadedReplicaDefinition{},
+		keyToID:       map[string]string{},
 	}
 }
 
@@ -206,6 +208,7 @@ func (s *Service) RegisterAllAtBoot(ctx context.Context) error {
 		}
 		connectors.Register(mod)
 		s.stampLoaded(def.ID)
+		s.stampReplicaLoaded(&def)
 		l.Debug().Str("key", def.Key).Bool("disabled", def.Disabled).Msg("registered custom connector")
 	}
 	return nil
@@ -671,6 +674,7 @@ func (s *Service) registerAndSeedFor(ctx context.Context, def *entity.CustomConn
 	s.keyToID[def.Key] = def.ID
 	s.mu.Unlock()
 	s.stampLoaded(def.ID)
+	s.stampReplicaLoaded(def)
 	s.ensureTagsForDef(ctx, def)
 
 	rows, err := s.conns.ListByKey(ctx, def.Key)

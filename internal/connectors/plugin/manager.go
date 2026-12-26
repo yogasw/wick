@@ -20,6 +20,7 @@ import (
 	wickenv "github.com/yogasw/wick/internal/pkg/env"
 	"github.com/yogasw/wick/internal/pkg/envscrub"
 	"github.com/yogasw/wick/internal/pkg/upgrade"
+	"github.com/yogasw/wick/internal/pqwrap"
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 	"github.com/yogasw/wick/pkg/safeexec"
 )
@@ -255,9 +256,17 @@ func Spawn(spec SpawnSpec) (*goplugin.Client, any, error) {
 	return client, raw, nil
 }
 
+func (m *Manager) connectorClientConfig(key string) *goplugin.ClientConfig {
+	cfg := clientConfig(m.socketDir, wickplugin.VersionedPluginsFor(key))
+	// go-plugin otherwise appends the host environment after Cmd.Env, restoring
+	// the bootstrap locator we removed. Preserve legacy behavior outside RKMS.
+	cfg.SkipHostEnv = pqwrap.RemoteRequired()
+	return cfg
+}
+
 func (m *Manager) spawn(key string) (*entry, error) {
 	// caller (Client) holds m.mu.
-	clientCfg := clientConfig(m.socketDir, wickplugin.VersionedPluginsFor(key))
+	clientCfg := m.connectorClientConfig(key)
 	// Debug: attach to a debugger-run plugin instead of spawning our own child,
 	// but ONLY when ReadReattachConfig confirms it's reachable (it dials the
 	// addr). A stale file from a stopped/relaunched dlv fails the dial and we
@@ -267,6 +276,9 @@ func (m *Manager) spawn(key string) (*entry, error) {
 	reattached := false
 	var release func() // revokes the process's Host API token once it exits
 	if rp := reattachPathFor(key); rp != "" {
+		if pqwrap.RemoteConnectorRequired(key) {
+			return nil, pqwrap.ErrRemoteLocked
+		}
 		if rc, err := wickplugin.ReadReattachConfig(rp); err == nil {
 			clientCfg.Reattach = rc
 			clientCfg.AutoMTLS = false
@@ -288,6 +300,13 @@ func (m *Manager) spawn(key string) (*entry, error) {
 			return nil, fmt.Errorf("no plugin binary registered for %q", key)
 		}
 		clientCfg.Cmd = m.pluginCommand(key, bin)
+		pin, err := pqwrap.PinRemoteConnectorCommand(key, clientCfg.Cmd)
+		if err != nil {
+			return nil, err
+		}
+		if pin != nil {
+			defer pin.Close()
+		}
 		var env []string
 		env, release = wickplugin.HostProcessEnv(key, wickplugin.KindConnector)
 		clientCfg.Cmd.Env = append(clientCfg.Cmd.Env, env...)
@@ -319,7 +338,21 @@ func (m *Manager) spawn(key string) (*entry, error) {
 func (m *Manager) pluginCommand(key, bin string) *exec.Cmd {
 	cmd := safeexec.Command(bin)
 	// Plugins can be third-party binaries; none of them reads the daemon's DSN.
-	cmd.Env = append(envscrub.ScrubOSEnv(), wickplugin.EnvDataDir+"="+DataDirFor(key))
+	remote := pqwrap.RemoteRequired()
+	for _, entry := range envscrub.ScrubOSEnv() {
+		if remote && (strings.HasPrefix(entry, pqwrap.BootstrapEnv+"=") || strings.HasPrefix(entry, pqwrap.ModeEnv+"=")) {
+			continue
+		}
+		cmd.Env = append(cmd.Env, entry)
+	}
+	cmd.Env = append(cmd.Env, wickplugin.EnvDataDir+"="+DataDirFor(key))
+	if remote {
+		// A custom scrub rule must not silently switch a child to local.
+		cmd.Env = append(cmd.Env, pqwrap.ModeEnv+"="+os.Getenv(pqwrap.ModeEnv))
+	}
+	if pqwrap.RemoteConnectorRequired(key) {
+		cmd.Env = append(cmd.Env, pqwrap.BootstrapEnv+"="+os.Getenv(pqwrap.BootstrapEnv))
+	}
 	if m.PublicBase != nil {
 		cmd.Env = append(cmd.Env, "WICK_CONNECTOR_BASE="+strings.TrimRight(m.PublicBase(), "/")+"/c/"+key)
 	}

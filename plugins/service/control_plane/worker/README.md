@@ -13,8 +13,8 @@ The unit tests exercise SQLite transactions through a local adapter and check
 the handler. With a local Workerd binary, also run the HTTP acceptance test:
 
     WORKERD_BIN=/path/to/workerd npm run test:workerd
-    WORKERD_BIN=/path/to/workerd node smoke/command-signer-workerd.mjs
-    WORKERD_BIN=/path/to/workerd node smoke/command-signer-workerd.mjs --missing-binding
+    WORKERD_BIN=/path/to/workerd node smoke/command-signer-workerd.ts
+    WORKERD_BIN=/path/to/workerd node smoke/command-signer-workerd.ts --missing-binding
 
 The acceptance fixture creates ephemeral synthetic Access RSA keys, a mock
 JWKS service, device and command signing keys, and a disk-backed SQLite
@@ -62,9 +62,10 @@ contain an error code; they do not echo validation input or SDK failures.
 
 | Method and path | Auth | Body / response |
 |---|---|---|
-| POST /v1/pairings | owner | label, fingerprint → ticket, expiresAt; expires in five minutes |
+| POST /v1/pairings | owner | label, mode: "invite" → pairingToken, pairingId, expiresAt (proof-v1 machine ingress only); or label, fingerprint → legacy ticket, expiresAt; five minutes |
+| GET /v1/pairings/:id | owner | exact invitation status: waiting, paired, connected, expired, revoked; enrolled public node metadata only |
 | POST /v1/enroll | one-time code | ticket, fingerprint, platform, publicKey, proof → node, token, workspace |
-| GET /v1/nodes | owner | nodes; public metadata only |
+| GET /v1/nodes | owner | nodes, pairing setup and infrastructure summary; allowlisted metadata only |
 | GET /v1/audit | owner | events; bounded recent history |
 | POST /v1/nodes/:id/heartbeat | device | version → node metadata |
 | POST /v1/nodes/:id/commands | owner | kind, connectorId, and revision where applicable → signed command with persisted order |
@@ -74,10 +75,13 @@ contain an error code; they do not echo validation input or SDK failures.
 
 The pairing ticket and device token are random 256-bit base64url values. Each
 is returned only once and only its SHA-256 digest is retained in registry
-state. A ticket is consumed in the same transaction as registration. Match
-the device's RFC 7638 P-256 public JWK thumbprint out of band before issuing
-the code. Enrollment proves key possession with a P1363 ECDSA P-256/SHA-256
-signature, base64url without padding, over enrollmentInput in src/auth.mjs.
+state. A ticket is consumed in the same transaction as registration. The
+Gate-first invitation is a `wickpair1.` base64url JSON transport envelope,
+not a JWT; it includes the actual machine origin, workspace, ticket and expiry.
+Its first valid proof-bearing claimant enrolls, so share it only with the
+intended device. Legacy fingerprint-bound tickets still match the device's
+RFC 7638 P-256 public JWK thumbprint out of band. Enrollment proves key possession with a P1363 ECDSA P-256/SHA-256
+signature, base64url without padding, over enrollmentInput in src/auth.ts.
 This does not attest that the device is running an unmodified binary. Revocation
 does not retrieve any command already delivered. A registry deliberately
 caps pairing, command and device stores for initial staging. Old/revoked
@@ -117,7 +121,7 @@ connector.remove. The first two require an opaque revision; the other two
 do not accept it. Arbitrary configuration is never serialized. Command
 signatures are raw ECDSA P-256 (IEEE P1363 big-endian r || s) encoded
 base64url without padding. The signed bytes are UTF-8 and the compact
-JSON array in signingInput in src/auth.mjs. All its strings come from an
+JSON array in signingInput in src/auth.ts. All its strings come from an
 ASCII allowlist. Use the exact order and integer millisecond representation.
 HTTP signatures alone do not make the eventual local application atomic.
 
@@ -127,3 +131,26 @@ Use the real Cloudflare Access application and Durable Object in isolated stagin
 to verify routing, token validation, replay, throttling and concurrent enrollment.
 Wire the Svelte dashboard and Go node client. Full browser MFA and actual
 node tests are separate.
+
+The optional `GATE_WORKER_NAME` plain-text deployment setting names the Gate Worker in the Home summary. Keep it aligned with the deployed script name. The owner dashboard and device ingress share this Worker; the registry is a Durable Object. Other listed service links are binding-presence indicators, not health probes. No Cloudflare account token or broad Worker inventory is required.
+
+
+### Private production chunk identity
+
+For the bounded chunk authority, the management entry module is
+`src/sync-identity.ts`. Custom owner/machine ingress wrappers must re-export
+`RegistryChunkIdentity` alongside `Registry`. The authority's
+`SYNC_NODE_IDENTITY` service binding must target that **named** entrypoint,
+never the public default handler or the legacy `RegistrySyncIdentity`.
+The production capability stays disabled (`ENROLLED_SYNC_CHUNK_IDENTITY=false`)
+until the reviewed policy/transport/provider/restore rollout is approved.
+Enabling it requires proof-v1 enrollment and rejects staging-mode overlap;
+it never enables the legacy bearer-only identity path, and the private
+Registry HTTP paths remain unavailable on public ingress. The existing
+development staging setting is not a production sync setting.
+
+Local actual Workerd regression: run
+`WORKERD_BIN=... node worker/smoke/chunk-identity-workerd.ts` (also
+`--disabled` and `--staging-conflict`). All inputs are synthetic. The
+capability consumes exact signed enrolled-device sequences and refuses replay
+or revoked actors; liveness is metadata, not device authentication.

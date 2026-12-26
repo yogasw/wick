@@ -36,7 +36,8 @@ type InstallOptions struct {
 	Root     func(kind string) string
 	Progress connplugin.ProgressFunc
 	// Expected identity is checked before replacing any files.
-	ExpectedKey string
+	ExpectedKey     string
+	ExpectedKind    string
 	ExpectedVersion string
 }
 
@@ -145,6 +146,9 @@ func installDir(dir, sum, wantKind string, opts InstallOptions) (Installed, erro
 		return Installed{}, fmt.Errorf("index version %q does not match manifest %q", opts.ExpectedVersion, m.Version)
 	}
 	kind := wickplugin.NormalizeKind(m.Kind)
+	if opts.ExpectedKind != "" && opts.ExpectedKind != kind {
+		return Installed{}, fmt.Errorf("expected plugin kind %q, got %q", opts.ExpectedKind, kind)
+	}
 	if wantKind != "" && wickplugin.NormalizeKind(wantKind) != kind {
 		return Installed{}, fmt.Errorf("index says kind %q but plugin.json says %q", wantKind, kind)
 	}

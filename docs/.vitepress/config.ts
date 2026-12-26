@@ -97,6 +97,7 @@ export default withMermaid(defineConfig({
           { text: 'Release', link: '/plugins/release' },
           { text: 'Host API', link: '/plugins/host-api' },
           { text: 'Security', link: '/plugins/security' },
+          { text: 'Wick Control Plane', link: '/plugins/control-plane' },
           { text: 'A2A repeater walkthrough', link: '/plugins/service-a2a' },
         ],
       },

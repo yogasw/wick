@@ -138,7 +138,9 @@
   let services = $state<ServicePlugin[]>([]);
   async function loadServices() {
     try {
-      services = (await listServicePlugins()) ?? [];
+      // Dedicated admin extensions are discoverable in Admin > Advanced,
+      // not in the generic service cards (installed-plugin inventory remains).
+      services = ((await listServicePlugins()) ?? []).filter((svc) => !svc.admin_page);
     } catch {
       services = [];
     }

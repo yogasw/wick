@@ -27,9 +27,9 @@ import (
 	"time"
 
 	_ "github.com/glebarez/go-sqlite"
+	"github.com/yogasw/wick/internal/pqwrap"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"golang.org/x/sys/unix"
-	"golang.org/x/term"
 )
 
 const (
@@ -40,8 +40,17 @@ const (
 )
 
 type nodeOptions struct {
-	state, credential, origin, workspace, version string
-	interval                                      time.Duration
+	state, credential, origin, workspace, version                           string
+	interval                                                                time.Duration
+	provisioningPackage                                                     string
+	recoveryPublic, recoveryFingerprint, envelopeKeyID, approvedEnvelopeSHA string
+	envelopeEpoch                                                           uint
+	workspaceRecovery                                                       bool
+	sourceRecoveryPrivate                                                   string
+	kmsScope, kmsKeyID, kmsBundleSHA, kmsSessionPublic                      string
+	kmsKeyEpoch                                                             uint
+	kmsRegistrationFile                                                     string
+	localCustodyDir, localCustodyProposal, localCustodyOutput               string
 }
 
 type nodePinned struct {
@@ -72,26 +81,59 @@ func (k nodeKeyMaterial) clear() {
 func runNodeCLI(args []string) int {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, unix.SIGTERM)
 	defer cancel()
-	reader := func() ([]byte, error) {
-		fd := int(os.Stdin.Fd())
-		if !term.IsTerminal(fd) {
-			return nil, errors.New("enter the one-time ticket in a local terminal")
+	reader := readPairingTerminal
+	// A capability probe is intentionally side-effect free, even when the
+	// host calls it before letting the operator enter a one-time token.
+	if len(args) == 1 && args[0] == "pairing-capabilities" {
+		if unsupportedPairingShell() {
+			fmt.Fprintln(os.Stderr, "Native device pairing is not verified on Termux/Android.")
+			return 2
 		}
-		fmt.Fprint(os.Stderr, "One-time pairing ticket (hidden): ")
-		ticket, err := term.ReadPassword(fd)
-		fmt.Fprintln(os.Stderr)
-		return ticket, err
+		fmt.Fprintln(os.Stdout, "wick-control-plane-pair-token-v1")
+		return 0
 	}
-	if err := runNode(ctx, args, os.Stdout, reader, nil); err != nil {
+	if len(args) > 0 && args[0] == "pair-token" {
+		if unsupportedPairingShell() {
+			fmt.Fprintln(os.Stderr, "Native device pairing is not verified on Termux/Android.")
+			return 2
+		}
+		if err := runGatePairingCLI(ctx, args[1:], os.Stdout, reader, nil); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
+	if err := runNodeWithNativeBindingsMode(ctx, args, os.Stdout, reader, nil, nil, nil, true); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	return 0
 }
 
+// A Linux-target binary can run in Termux; GOOS alone cannot establish
+// support. The marker can only disable the handoff, never enable Android.
+func unsupportedPairingShell() bool {
+	return os.Getenv("TERMUX_VERSION") != "" || strings.Contains(os.Getenv("PREFIX"), "com.termux")
+}
+
 func runNode(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool) error {
+	return runNodeWithSyncBindings(ctx, args, out, readTicket, roots, nil)
+}
+
+func runNodeWithSyncBindings(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings) error {
+	return runNodeWithNativeBindings(ctx, args, out, readTicket, roots, bindings, nil)
+}
+
+func runNodeWithNativeBindings(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings) error {
+	return runNodeWithNativeBindingsMode(ctx, args, out, readTicket, roots, bindings, baseline, false)
+}
+func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings, allowProduction bool) error {
+	return runNodeObserved(ctx, args, out, readTicket, roots, bindings, baseline, allowProduction, nil)
+}
+
+func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings, allowProduction bool, observation *nodeclient.NativeRuntimeObservation) error {
 	if len(args) == 0 {
-		return errors.New("usage: control_plane node prepare|fingerprint|enroll|heartbeat [options]")
+		return errors.New("usage: control_plane node kms-register|kms-unlock|prepare|fingerprint|enroll|heartbeat|sync-status|sync-supervisor|prepare-physical-key|publish-physical-key|import-physical-policy|prepare-physical-policy|fetch-physical-policy|physical-sync-setup|physical-restore-check|fetch-baseline-setup|prepare-local-baseline-custody|attest-local-baseline-custody|provision-local-baseline-source|prepare-baseline-envelope|publish-baseline-envelope|import-baseline|backup-baseline|restore-baseline [options]")
 	}
 	op := args[0]
 	var o nodeOptions
@@ -103,16 +145,87 @@ func runNode(ctx context.Context, args []string, out io.Writer, readTicket func(
 	case "prepare":
 		f.StringVar(&o.origin, "origin", "", "trusted HTTPS device origin")
 		f.StringVar(&o.workspace, "workspace", "", "trusted workspace")
-	case "fingerprint", "enroll":
-	case "heartbeat":
+	case "fingerprint", "enroll", "backup-baseline", "restore-baseline", "fetch-baseline-setup":
+	case "kms-register":
+		f.StringVar(&o.kmsRegistrationFile, "registration-file", "", "owner-only encrypted registration package")
+	case "kms-unlock":
+		f.StringVar(&o.kmsScope, "scope", "", "core or secure_exchange")
+		f.StringVar(&o.kmsKeyID, "key-id", "", "workspace KMS SHA-256")
+		f.UintVar(&o.kmsKeyEpoch, "key-epoch", 0, "workspace KMS key epoch")
+		f.StringVar(&o.kmsBundleSHA, "bundle-sha256", "", "approved ciphertext bundle SHA-256")
+		f.StringVar(&o.kmsSessionPublic, "session-public", "", "ephemeral core public key (base64url; never private key)")
+	case "prepare-local-baseline-custody":
+		f.StringVar(&o.localCustodyDir, "custody-dir", "", "new protected local custody directory")
+	case "provision-local-baseline-source":
+		f.StringVar(&o.localCustodyProposal, "proposal", "", "protected owner-signed exact policy; core and other clients must be stopped")
+	case "attest-local-baseline-custody":
+		f.StringVar(&o.localCustodyProposal, "proposal", "", "protected owner-signed policy output")
+		f.StringVar(&o.localCustodyOutput, "package-out", "", "new protected bundle output")
+	case "prepare-physical-key":
+		f.StringVar(&o.envelopeKeyID, "key-id", "", "exact dedicated physical delta key ID")
+		f.UintVar(&o.envelopeEpoch, "key-epoch", 0, "exact delta key epoch")
+	case "publish-physical-key":
+		f.StringVar(&o.approvedEnvelopeSHA, "approved-envelope-sha256", "", "exact owner-approved physical delta envelope SHA-256")
+	case "import-physical-policy":
+		f.StringVar(&o.provisioningPackage, "package", "", "protected owner-signed exact physical provisioning")
+	case "physical-sync-setup", "physical-restore-check", "prepare-physical-policy", "fetch-physical-policy":
+	case "prepare-baseline-envelope":
+		f.BoolVar(&o.workspaceRecovery, "workspace-recovery", false, "rewrap the existing snapshot keyset to approved workspace custodian")
+		f.StringVar(&o.sourceRecoveryPrivate, "source-recovery-private", "", "protected existing source recovery private key file (read only for initial rewrap)")
+		f.StringVar(&o.recoveryPublic, "recovery-public", "", "protected file containing independently approved hybrid recovery public bytes")
+		f.StringVar(&o.recoveryFingerprint, "recovery-fingerprint", "", "independently verified SHA-256 fingerprint")
+		f.StringVar(&o.envelopeKeyID, "key-id", "", "exact dedicated snapshot key ID")
+		f.UintVar(&o.envelopeEpoch, "key-epoch", 0, "exact snapshot key epoch")
+	case "publish-baseline-envelope":
+		f.BoolVar(&o.workspaceRecovery, "workspace-recovery", false, "publish retained owner-approved workspace recovery envelope")
+		f.StringVar(&o.approvedEnvelopeSHA, "approved-envelope-sha256", "", "exact owner-approved retained ciphertext SHA-256")
+	case "import-baseline":
+		f.StringVar(&o.provisioningPackage, "package", "", "existing protected owner- and custody-signed package")
+	case "sync-status":
+		f.StringVar(&o.version, "version", "", "actual Wick build version to report")
+	case "heartbeat", "sync-supervisor":
 		f.StringVar(&o.version, "version", "", "actual Wick build version to report")
 		f.DurationVar(&o.interval, "interval", 0, "optional heartbeat interval (at least 30 seconds)")
 	default:
 		return errors.New("invalid device operation")
 	}
 	if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 || o.interval < 0 ||
-		o.interval > 0 && o.interval < 30*time.Second || op == "heartbeat" && strings.TrimSpace(o.version) == "" {
+		o.interval > 0 && o.interval < 30*time.Second || (op == "heartbeat" || op == "sync-status" || op == "sync-supervisor") && strings.TrimSpace(o.version) == "" || op == "sync-supervisor" && o.interval > 2*time.Minute {
 		return errors.New("invalid device options")
+	}
+	physicalRequested := false
+	if (op == "sync-status" || op == "sync-supervisor") && !bindings.complete() {
+		if !allowProduction || os.Geteuid() != 0 {
+			return errSyncBindings
+		}
+		if _, err := os.Lstat(filepath.Join(o.state, physicalLocalFile)); err != nil {
+			return errSyncBindings
+		}
+		physicalRequested = true
+	}
+	if (op == "prepare-physical-key" || op == "publish-physical-key" || op == "import-physical-policy" || op == "prepare-physical-policy" || op == "fetch-physical-policy" || op == "physical-sync-setup" || op == "physical-restore-check") && (!allowProduction || os.Geteuid() != 0) {
+		return errPhysicalProvision
+	}
+	if (op == "kms-register" || op == "kms-unlock" || op == "prepare-baseline-envelope" || op == "publish-baseline-envelope" || op == "prepare-local-baseline-custody" || op == "attest-local-baseline-custody" || op == "provision-local-baseline-source" || op == "fetch-baseline-setup") && (!allowProduction || os.Geteuid() != 0) {
+		return errPreparedEnvelope
+	}
+	if op == "import-baseline" {
+		if !allowProduction || os.Geteuid() != 0 || !canonicalNodePath(o.provisioningPackage) {
+			return errProductionProvisioning
+		}
+		if _, err := readBaselineRootAnchor(o); err != nil {
+			return err
+		}
+	}
+	if (op == "backup-baseline" || op == "restore-baseline") && baseline == nil && allowProduction {
+		var err error
+		baseline, err = nodeCLIProductionBindings(o, op)
+		if err != nil {
+			return err
+		}
+	}
+	if (op == "backup-baseline" || op == "restore-baseline") && !baseline.complete() {
+		return errBaselineBindings
 	}
 	dir, lock, err := nodeState(o.state)
 	if err != nil {
@@ -158,8 +271,85 @@ func runNode(ctx context.Context, args []string, out io.Writer, readTicket func(
 	if err != nil {
 		return errors.New("protected enrollment unavailable; revoke and re-enroll if key material was lost")
 	}
+	if op == "kms-register" {
+		var registration pqwrap.RegistrationPackage
+		if !canonicalNodePath(o.kmsRegistrationFile) || nodeReadJSON(o.kmsRegistrationFile, &registration) != nil {
+			return errors.New("invalid protected workspace registration package")
+		}
+		candidate, err := session.StageKMSRegistration(ctx, registration)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(candidate)
+	}
+	if op == "kms-unlock" {
+		public, e := base64.RawURLEncoding.Strict().DecodeString(o.kmsSessionPublic)
+		if e != nil || len(public) != 1216 || o.kmsKeyEpoch == 0 || uint64(o.kmsKeyEpoch) > uint64(^uint32(0)) {
+			return errors.New("invalid workspace KMS request")
+		}
+		result, e := session.UnlockKMS(ctx, nodeclient.KMSUnlockSpec{Scope: o.kmsScope, KeyID: o.kmsKeyID, KeyEpoch: uint32(o.kmsKeyEpoch), Bundle: o.kmsBundleSHA, SessionPublic: public})
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(out).Encode(result)
+	}
+	if op == "fetch-baseline-setup" {
+		return readNativeBaselineSetup(ctx, o, dir, meta, enrolled.NodeID, session, out)
+	}
+	if op == "prepare-local-baseline-custody" {
+		return prepareLocalBaselineCustody(o, meta.Workspace, enrolled.NodeID, o.localCustodyDir, out)
+	}
+	if op == "provision-local-baseline-source" {
+		return provisionLocalBaselineSource(o, meta, enrolled.NodeID, o.localCustodyProposal, out)
+	}
+	if op == "attest-local-baseline-custody" {
+		return attestLocalBaselineCustody(ctx, o, meta, enrolled.NodeID, o.localCustodyProposal, o.localCustodyOutput, out)
+	}
+	if op == "prepare-baseline-envelope" {
+		return prepareNativeBaselineEnvelope(o, dir, meta.Workspace, enrolled.NodeID, out)
+	}
+	if op == "publish-baseline-envelope" {
+		return publishNativeBaselineEnvelope(ctx, o, meta.Workspace, enrolled.NodeID, session, out)
+	}
+	if op == "import-baseline" {
+		if err := importBaselineProvisioning(o, dir, meta, enrolled.NodeID, o.provisioningPackage); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintln(out, "Signed native baseline provisioning installed. Setup verification still required before backup.")
+		return err
+	}
+	if op == "prepare-physical-key" {
+		return preparePhysicalKey(o, dir, meta.Workspace, enrolled.NodeID, out)
+	}
+	if op == "publish-physical-key" {
+		return publishPhysicalKey(ctx, o, meta.Workspace, enrolled.NodeID, session, out)
+	}
+	if op == "import-physical-policy" {
+		return importPhysicalProvision(o, dir, meta, enrolled.NodeID)
+	}
+	if op == "prepare-physical-policy" {
+		return preparePhysicalPolicyCandidate(ctx, o, dir, meta, enrolled.NodeID, session, out)
+	}
+	if op == "fetch-physical-policy" {
+		return fetchPhysicalPolicy(ctx, o, dir, meta, enrolled.NodeID, session, out)
+	}
+	if op == "physical-sync-setup" || op == "physical-restore-check" || physicalRequested {
+		return runPhysicalNode(ctx, op, o, dir, meta, enrolled.NodeID, session, db, out)
+	}
+	if op == "sync-status" || op == "sync-supervisor" {
+		return runSyncNode(ctx, op, o, meta.Workspace, enrolled.NodeID, session, db, out, bindings)
+	}
+	if op == "backup-baseline" || op == "restore-baseline" {
+		return runBaselineNode(ctx, op, o, meta.Workspace, enrolled.NodeID, session, dir, out, baseline)
+	}
 	for {
-		node, err := session.Heartbeat(ctx, o.version)
+		var node nodeclient.Node
+		var err error
+		if observation != nil {
+			node, err = session.HeartbeatWithRuntime(ctx, o.version, *observation)
+		} else {
+			node, err = session.Heartbeat(ctx, o.version)
+		}
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -190,14 +380,16 @@ func canonicalNodePath(path string) bool {
 	return err == nil && actual == path
 }
 
-func nodeState(path string) (*os.File, *os.File, error) {
+var errNodeStateBusy = errors.New("protected device operation in progress")
+
+func openNodeStateDirectory(path string) (*os.File, error) {
 	unavailable := errors.New("device state requires an existing, owned 0700 persistent directory with no symlinks")
 	if !canonicalNodePath(path) {
-		return nil, nil, unavailable
+		return nil, unavailable
 	}
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if err != nil {
-		return nil, nil, unavailable
+		return nil, unavailable
 	}
 	dir := os.NewFile(uintptr(fd), path)
 	var st unix.Stat_t
@@ -205,18 +397,36 @@ func nodeState(path string) (*os.File, *os.File, error) {
 	if unix.Fstat(fd, &st) != nil || st.Uid != uint32(os.Geteuid()) || st.Mode&0777 != 0700 ||
 		unix.Fstatfs(fd, &fs) != nil || fs.Type == unix.TMPFS_MAGIC || fs.Type == unix.RAMFS_MAGIC {
 		dir.Close()
-		return nil, nil, unavailable
+		return nil, unavailable
 	}
+	return dir, nil
+}
+
+func nodeState(path string) (*os.File, *os.File, error) {
+	dir, err := openNodeStateDirectory(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	fd := int(dir.Fd())
+	var st unix.Stat_t
 	lfd, err := unix.Openat(fd, ".lock", unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
 	if err != nil {
 		dir.Close()
-		return nil, nil, unavailable
+		return nil, nil, errors.New("device lock unavailable")
 	}
 	lock := os.NewFile(uintptr(lfd), ".lock")
-	if unix.Fstat(lfd, &st) != nil || !nodePrivateFile(st) || unix.Flock(lfd, unix.LOCK_EX|unix.LOCK_NB) != nil {
+	if unix.Fstat(lfd, &st) != nil || !nodePrivateFile(st) {
 		lock.Close()
 		dir.Close()
-		return nil, nil, errors.New("device state is locked or invalid")
+		return nil, nil, errors.New("device lock invalid")
+	}
+	if err := unix.Flock(lfd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		lock.Close()
+		dir.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, nil, errNodeStateBusy
+		}
+		return nil, nil, errors.New("device lock unavailable")
 	}
 	return dir, lock, nil
 }
@@ -290,6 +500,13 @@ func deviceAAD(m nodePinned) []byte {
 }
 
 func prepareNode(o nodeOptions, keys nodeKeyMaterial, dir *os.File, out io.Writer, roots *x509.CertPool) error {
+	// An absent identity alongside enrollment artifacts is damage, not a fresh
+	// installation. Never mint a replacement under the old device state.
+	for _, name := range []string{deviceFile, sessionFile, attemptFile, sequenceFile} {
+		if _, err := os.Lstat(filepath.Join(o.state, name)); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("cannot create identity; existing device state requires recovery")
+		}
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return errors.New("cannot generate local device key")

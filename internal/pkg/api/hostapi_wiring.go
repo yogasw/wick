@@ -3,20 +3,25 @@ package api
 import (
 	"context"
 	"net/http"
+	"os"
 
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 
 	agentconfig "github.com/yogasw/wick/internal/agents/config"
 	"github.com/yogasw/wick/internal/appname"
+	"github.com/yogasw/wick/internal/configs"
 	"github.com/yogasw/wick/internal/connectors"
+	"github.com/yogasw/wick/internal/connectors/custom"
 	connplugin "github.com/yogasw/wick/internal/connectors/plugin"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/login"
+	"github.com/yogasw/wick/internal/replication"
 	serviceplugin "github.com/yogasw/wick/internal/services/plugin"
 	"github.com/yogasw/wick/internal/services/plugin/hostapi"
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 	"github.com/yogasw/wick/pkg/plugin/proto/hostpb"
+	"github.com/yogasw/wick/pkg/replica"
 )
 
 // hostAPI is the running plugin Host API: the server, its audit writer and
@@ -36,6 +41,8 @@ type hostAPIDeps struct {
 	pats       hostapi.TokenAuthenticator
 	configs    configLookup
 	connectors *connectors.Service
+	custom     *custom.Service
+	replica    hostapi.ReplicaMetadata // nil until reviewed local policy/key provisioning
 	layout     agentconfig.Layout
 	service    *serviceplugin.Host
 	// send queues a message into a session (SendToSession); nil leaves the
@@ -83,6 +90,21 @@ func startHostAPI(ctx context.Context, d hostAPIDeps) *hostAPI {
 	layoutData := &hostapi.LayoutData{Layout: d.layout, Users: users, Send: d.send}
 	connRunner := hostapi.NewConnectorRunner(d.connectors)
 	perms := hostapi.NewPermissions(store)
+	// Optional independently owner-provisioned local trust. Default (unset)
+	// keeps both metadata methods unavailable even if a manifest declares them.
+	// Do not auto-generate this trust or infer it from a paired device/backup.
+	if d.replica == nil {
+		home, _ := os.UserHomeDir() // An explicit path does not require a home.
+		trustPath := replica.ConfiguredTrustFile(home)
+		if trustPath != "" {
+			cfg, ok := d.configs.(*configs.Service)
+			if !ok || cfg == nil || d.connectors == nil {
+				log.Warn().Msg("replica metadata: core services unavailable; sync remains disabled")
+			} else {
+				d.replica = &replication.DeferredMetadataService{TrustPath: trustPath, Connectors: d.connectors, Custom: d.custom, Configs: cfg}
+			}
+		}
+	}
 	srv := hostapi.NewServer(hostapi.Deps{
 		Plugins:     dir,
 		Users:       dbUsers{db: d.db},
@@ -94,6 +116,7 @@ func startHostAPI(ctx context.Context, d hostAPIDeps) *hostAPI {
 		Tickets:     layoutData,
 		Principals:  d.auth,
 		Connectors:  connRunner,
+		Replica:     d.replica,
 		Router:      d.router,
 		DB:          d.db,
 		Perms:       perms,

@@ -9,6 +9,7 @@ import (
 	"github.com/yogasw/wick/internal/entity"
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 	"github.com/yogasw/wick/pkg/plugin/proto/hostpb"
+	"github.com/yogasw/wick/pkg/replica"
 )
 
 // PATConfigKey is the plugin config that holds the PAT user-level calls run
@@ -121,6 +122,13 @@ type ConnectorRunner interface {
 	Execute(ctx context.Context, p Principal, call ConnectorCall) (*ConnectorResult, error)
 }
 
+// ReplicaMetadata is an independently provisioned core capability. No
+// default implementation or broad SQL/REST fallback exists.
+type ReplicaMetadata interface {
+	Capture(context.Context, replica.CaptureRequest) (replica.CaptureResult, error)
+	Apply(context.Context, replica.ApplyRequest) (replica.ApplyResult, error)
+}
+
 // Deps wires the Server to wick. A nil dependency makes the RPCs that need
 // it answer Unimplemented (the SDK reports ErrHostAPIUnavailable).
 type Deps struct {
@@ -138,6 +146,7 @@ type Deps struct {
 	Principals Principals
 	// Connectors backs ListConnectorInstances and ExecuteConnector.
 	Connectors ConnectorRunner
+	Replica    ReplicaMetadata
 	// Router is wick's own HTTP handler (the one the public listener
 	// serves); Rest dispatches into it in-process.
 	Router http.Handler

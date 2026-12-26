@@ -88,3 +88,25 @@ func TestConnectorManifestKeepsModule(t *testing.T) {
 		t.Fatalf("connector manifest lost its module block: %s", b)
 	}
 }
+
+func TestAdminPageValidation(t *testing.T) {
+	for _, p := range []string{"//other.test", "/a/../b", "/a%2fb", "/a?b", "/a#b", "/a\\b", "/", "/_wick", "/_wick/remote", "/a//b", "/a/"} {
+		m := ServiceModule{AdminPage: p, Routes: []ServiceRoute{{Prefix: "/", Auth: AuthAdmin}}}
+		if m.ValidateAdminPage() == nil {
+			t.Errorf("unsafe path accepted: %s", p)
+		}
+	}
+	for _, auth := range []string{AuthPublic, AuthToken, AuthSession, "invalid"} {
+		m := ServiceModule{AdminPage: "/settings", Routes: []ServiceRoute{{Prefix: "/", Auth: AuthAdmin}, {Prefix: "/settings", Auth: auth}}}
+		if m.ValidateAdminPage() == nil {
+			t.Errorf("non-admin route accepted: %s", auth)
+		}
+	}
+	m := ServiceModule{AdminPage: "/settings/pairing", Routes: []ServiceRoute{{Prefix: "/settings", Auth: AuthAdmin}}}
+	if err := m.ValidateAdminPage(); err != nil {
+		t.Fatal(err)
+	}
+	if !ValidAuth(AuthAdmin) {
+		t.Fatal("admin auth not recognized")
+	}
+}

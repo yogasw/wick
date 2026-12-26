@@ -1,0 +1,447 @@
+//go:build linux && !android
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/big"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshot"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshotstream"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/sqlitepages"
+)
+
+const physicalLocalFile = "physical-provisioning.json"
+const physicalLocalFormat = "wick-control-plane-physical-provisioning-v1"
+const physicalLocalDomain = "wick/control-plane-physical-provisioning/v1\x00"
+const physicalRemoteDomain = "wick/physical-delta-policy/v1\x00"
+
+// The remote policy uses the same exact canonical field order as Security.
+// Separate local owner signature binds protected filesystem identities and
+// local PQ wrapper to this one exact already verified baseline/delta chain.
+type physicalRemotePolicy struct {
+	Chain                  nodeclient.PhysicalChain `json:"chain"`
+	BaselineManifestSHA256 string                   `json:"baselineManifestSHA256"`
+	BaselineKeyID          string                   `json:"baselineKeyId"`
+	BaselineKeyEpoch       uint32                   `json:"baselineKeyEpoch"`
+	BaselinePolicyEpoch    uint64                   `json:"baselinePolicyEpoch"`
+	RecoveryFingerprint    string                   `json:"recoveryFingerprint"`
+	BaselineEnvelopeSHA256 string                   `json:"baselineEnvelopeSHA256"`
+	DeltaEnvelopeSHA256    string                   `json:"deltaEnvelopeSHA256"`
+	MaxCipherBytes         int64                    `json:"maxCipherBytes"`
+	IssuedAt               int64                    `json:"issuedAt"`
+	ExpiresAt              int64                    `json:"expiresAt"`
+}
+type physicalLocalPolicy struct {
+	Format                string               `json:"format"`
+	Remote                physicalRemotePolicy `json:"remote"`
+	RemoteSignature       string               `json:"remote_signature"`
+	Source                nodeBaselinePolicy   `json:"source"`
+	ReceiptPublicPath     string               `json:"receipt_public_path"`
+	LocalWrappedSHA256    string               `json:"local_wrapped_sha256"`
+	JournalDir            string               `json:"journal_dir"`
+	MaxChangedBytes       int64                `json:"max_changed_bytes"`
+	RequestIntervalMillis int64                `json:"request_interval_millis"`
+}
+type signedPhysicalLocal struct {
+	OwnerPublicDER []byte          `json:"owner_public_der"`
+	Policy         json.RawMessage `json:"policy"`
+	Signature      []byte          `json:"signature"`
+}
+type loadedPhysical struct {
+	policy   physicalLocalPolicy
+	prepared nativePhysicalKey
+	root     baselineRootAnchor
+	owner    *ecdsa.PublicKey
+	receipt  *ecdsa.PublicKey
+	digest   string
+	baseline snapshot.PreparedFullBaseline
+	ack      nodeBaselineAck
+}
+
+func physicalScope(c nodeclient.PhysicalChain) sqlitepages.DeltaScope {
+	return sqlitepages.DeltaScope{Workspace: c.Workspace, Sender: c.Sender, Receiver: c.Receiver, Dataset: c.Dataset, KeyID: c.KeyID, KeyEpoch: c.KeyEpoch, RootReceiptSHA256: c.RootReceiptSHA256, PreviousReceiptSHA256: c.RootReceiptSHA256, Generation: 1}
+}
+
+func verifyPhysicalProvision(o nodeOptions, dir *os.File, meta nodePinned, nodeID string, raw []byte) (loadedPhysical, error) {
+	var bad loadedPhysical
+	a, err := readBaselineRootAnchor(o)
+	if err != nil || a.Workspace != meta.Workspace || a.NodeID != nodeID || a.MachineOrigin != meta.Origin || a.CustodyMode != baselineLocalMode || !localCustodyDirValid(a.LocalCustodyDir) || verifyLocalCorePins(a) != nil {
+		return bad, errPhysicalProvision
+	}
+	var signed signedPhysicalLocal
+	var p physicalLocalPolicy
+	if !decodeCanonicalBaseline(raw, &signed) || !decodeCanonicalBaseline(signed.Policy, &p) || p.Format != physicalLocalFormat {
+		return bad, errPhysicalProvision
+	}
+	owner, err := pinnedProvisioningPublic(signed.OwnerPublicDER, a.OwnerFingerprint)
+	if err != nil || !verifyProvisioningSignature(owner, physicalLocalDomain, signed.Policy, signed.Signature) {
+		return bad, errPhysicalProvision
+	}
+	rem := p.Remote
+	c := rem.Chain
+	now := time.Now().Unix()
+	if c.Workspace != a.Workspace || c.Sender != a.NodeID || c.Receiver != a.NodeID || c.Dataset != "sqlite-db" || c.GraphID != a.GraphID ||
+		!syncReference.MatchString(c.KeyID) || c.KeyID == rem.BaselineKeyID || c.KeyEpoch < 1 || c.PolicyEpoch < 1 || c.PolicyEpoch > (1<<53)-1 ||
+		!recoveryFingerprint.MatchString(c.RootReceiptSHA256) || !recoveryFingerprint.MatchString(rem.BaselineManifestSHA256) ||
+		!recoveryFingerprint.MatchString(rem.RecoveryFingerprint) || !recoveryFingerprint.MatchString(rem.BaselineEnvelopeSHA256) || !recoveryFingerprint.MatchString(rem.DeltaEnvelopeSHA256) ||
+		rem.BaselineEnvelopeSHA256 == rem.DeltaEnvelopeSHA256 || rem.IssuedAt <= 0 || rem.IssuedAt > now || rem.ExpiresAt <= now || rem.ExpiresAt-rem.IssuedAt > 30*24*60*60 ||
+		rem.MaxCipherBytes < 1024 || rem.MaxCipherBytes > 8<<20 || p.MaxChangedBytes < 512 || p.MaxChangedBytes > rem.MaxCipherBytes/2 ||
+		p.RequestIntervalMillis < 4000 || p.RequestIntervalMillis > 60000 || p.JournalDir != filepath.Join(o.state, "physical-chain") || !canonicalNodePath(p.ReceiptPublicPath) {
+		return bad, errPhysicalProvision
+	}
+	canonical, err := json.Marshal(rem)
+	if err != nil {
+		return bad, errPhysicalProvision
+	}
+	sig, err := base64.RawURLEncoding.Strict().DecodeString(p.RemoteSignature)
+	h := sha256.Sum256(append([]byte(physicalRemoteDomain), canonical...))
+	if err != nil || len(sig) != 64 || base64.RawURLEncoding.EncodeToString(sig) != p.RemoteSignature || !ecdsa.Verify(owner, h[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
+		return bad, errPhysicalProvision
+	}
+	// The historical baseline upload permission may have expired. The new
+	// exact physical owner signature independently authorizes the same
+	// source identity; it never enables or creates a new full upload.
+	source := p.Source
+	source.IssuedAt = now - 1
+	source.ExpiresAt = now + 1
+	if validateLocalBaselinePolicy(o, a.Workspace, a.NodeID, source) != nil || p.Source.CustodyMode != baselineLocalMode || !p.Source.LocalLossAccepted ||
+		source.GraphID != a.GraphID || source.RemotePolicyEpoch != rem.BaselinePolicyEpoch || source.Capture.Generation != 1 || source.Capture.KeyEpoch != rem.BaselineKeyEpoch ||
+		source.Capture.Scope.KeyID != rem.BaselineKeyID || source.RecoveryFingerprint != rem.RecoveryFingerprint || source.EnvelopeSHA256 != rem.BaselineEnvelopeSHA256 ||
+		source.TransportEndpoint != a.MachineOrigin+"/v1/chunks" || p.MaxChangedBytes > source.Capture.MaxPlainBytes ||
+		exactProductionSource(source) != nil {
+		return bad, errPhysicalProvision
+	}
+	receipt, err := readPinnedBaselinePublic(p.ReceiptPublicPath, source.ReceiptFingerprint)
+	if err != nil {
+		return bad, errPhysicalProvision
+	}
+	j, err := baselineJournal(dir, p.Source)
+	if err != nil {
+		return bad, err
+	}
+	prepared, ack, err := readAcknowledgedBaseline(j, p.Source, receipt)
+	if err != nil || prepared.ManifestSHA256 != rem.BaselineManifestSHA256 {
+		return bad, errPhysicalProvision
+	}
+	r, err := json.Marshal(ack.Receipt)
+	if err != nil || provisioningHash(r) != c.RootReceiptSHA256 {
+		return bad, errPhysicalProvision
+	}
+	key, err := readPinnedPhysicalKey(o.state, a.Workspace, a.NodeID, a)
+	if err != nil {
+		return bad, err
+	}
+	i := key.Envelope.Intent
+	if i.KeyID != c.KeyID || i.KeyEpoch != c.KeyEpoch || i.EnvelopeSHA256 != rem.DeltaEnvelopeSHA256 || i.RecoveryFingerprint != rem.RecoveryFingerprint ||
+		provisioningHash(key.LocalWrapped) != p.LocalWrappedSHA256 {
+		return bad, errPhysicalProvision
+	}
+	return loadedPhysical{policy: p, prepared: key, root: a, owner: owner, receipt: receipt, digest: provisioningHash(raw), baseline: prepared, ack: ack}, nil
+}
+func loadPhysicalProvision(o nodeOptions, dir *os.File, meta nodePinned, nodeID string) (loadedPhysical, error) {
+	raw, err := nodeRead(filepath.Join(o.state, physicalLocalFile), productionBundleLimit)
+	if err != nil {
+		return loadedPhysical{}, errPhysicalProvision
+	}
+	defer clear(raw)
+	return verifyPhysicalProvision(o, dir, meta, nodeID, raw)
+}
+func importPhysicalProvision(o nodeOptions, dir *os.File, meta nodePinned, nodeID string) error {
+	if !canonicalNodePath(o.provisioningPackage) || !nodePathsDisjoint(o.provisioningPackage, o.state) || !nodePathsDisjoint(o.provisioningPackage, o.credential) {
+		return errPhysicalProvision
+	}
+	raw, err := nodeRead(o.provisioningPackage, productionBundleLimit)
+	if err != nil {
+		return errPhysicalProvision
+	}
+	defer clear(raw)
+	if _, err = verifyPhysicalProvision(o, dir, meta, nodeID, raw); err != nil {
+		return err
+	}
+	if prior, e := nodeRead(filepath.Join(o.state, physicalLocalFile), productionBundleLimit); e == nil {
+		defer clear(prior)
+		if bytes.Equal(prior, raw) {
+			return nil
+		}
+		return errPhysicalProvision
+	} else if !os.IsNotExist(e) {
+		return errPhysicalProvision
+	}
+	return nodePublish(dir, physicalLocalFile, raw)
+}
+
+func runPhysicalNode(ctx context.Context, op string, o nodeOptions, dir *os.File, meta nodePinned, nodeID string, session *nodeclient.Session, db *sql.DB, out io.Writer) error {
+	cfg, err := loadPhysicalProvision(o, dir, meta, nodeID)
+	if err != nil {
+		return err
+	}
+	p := cfg.policy
+	c := p.Remote.Chain
+	scope := physicalScope(c)
+	max := p.Source.Capture.MaxPlainBytes
+	wire := sqlitepages.PhysicalWirePolicy{GraphID: c.GraphID, Epoch: c.PolicyEpoch}
+	journal := sqlitepages.Journal{Dir: p.JournalDir}
+	transport, err := nodeclient.NewPhysicalDeltaTransport(session, wire, cfg.receipt)
+	if err != nil {
+		return err
+	}
+	localCurrent := func(ctx context.Context) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		now, e := loadPhysicalProvision(o, dir, meta, nodeID)
+		if e != nil || now.digest != cfg.digest {
+			return errPhysicalProvision
+		}
+		return nil
+	}
+	// Share the existing machine limiter budget; no proof or sequence lock
+	// while pacing. A changed local owner package stops this run.
+	var last time.Time
+	transport.BeforeRequest = func(ctx context.Context) error {
+		delay := time.Duration(p.RequestIntervalMillis)*time.Millisecond - time.Since(last)
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+		if err := localCurrent(ctx); err != nil {
+			return err
+		}
+		last = time.Now()
+		return nil
+	}
+	authorize := func(ctx context.Context) error {
+		if err := localCurrent(ctx); err != nil {
+			return err
+		}
+		_, err := transport.Status(ctx, scope)
+		return err
+	}
+	unwrap := func(ctx context.Context) ([]byte, error) {
+		if err := localCurrent(ctx); err != nil {
+			return nil, err
+		}
+		protector, err := physicalProtector(cfg.root)
+		if err != nil {
+			return nil, err
+		}
+		return snapshotstream.OpenDeltaKeyLocally(cfg.prepared.Envelope.scope().KeyScope, cfg.prepared.LocalWrapped, protector)
+	}
+	receiptRaw, err := json.Marshal(cfg.ack.Receipt)
+	if err != nil {
+		return errPhysicalProvision
+	}
+	cipherHash, err := hex.DecodeString(cfg.baseline.Manifest.CipherSHA256)
+	if err != nil || len(cipherHash) != 32 {
+		return errPhysicalProvision
+	}
+	baseIdentity := sqlitepages.CipherIdentity{Bytes: cfg.baseline.Manifest.CipherBytes}
+	copy(baseIdentity.SHA[:], cipherHash)
+	verify := func(ctx context.Context, s sqlitepages.DeltaScope, image sqlitepages.Image, id sqlitepages.CipherIdentity, receipt []byte) error {
+		if s.Workspace != scope.Workspace || s.Sender != scope.Sender || s.Receiver != scope.Receiver || s.Dataset != scope.Dataset || s.KeyID != scope.KeyID || s.KeyEpoch != scope.KeyEpoch || s.RootReceiptSHA256 != scope.RootReceiptSHA256 {
+			return errPhysicalProvision
+		}
+		if s.Generation == 1 {
+			if s != scope || id != baseIdentity || image.Size != cfg.baseline.Intent.Scope.PlainBytes || !bytes.Equal(receipt, receiptRaw) {
+				return errPhysicalProvision
+			}
+			return snapshotstream.VerifyHistoricalChunkReceipt(cfg.receipt, cfg.baseline.Intent, cfg.baseline.Manifest, cfg.baseline.ManifestSHA256, &cfg.ack.Receipt)
+		}
+		return sqlitepages.VerifyPhysicalWireReceipt(ctx, s, id, wire, cfg.receipt, receipt)
+	}
+	chainReady := func(ctx context.Context) bool {
+		if physicalScratchEmpty(p.Source) != nil || withCoordinatedCoreSourceLease(ctx, p.Source, func(c context.Context, check func(context.Context) error) error { return check(c) }) != nil {
+			return false
+		}
+		key, e := unwrap(ctx)
+		if e != nil {
+			return false
+		}
+		defer clear(key)
+		checkpoint, e := journal.Inspect(ctx, key, max, verify)
+		if e != nil {
+			return false
+		}
+		head, e := transport.Status(ctx, scope)
+		if e != nil {
+			return false
+		}
+		if checkpoint.Pending != nil && checkpoint.Pending.Identity.Bytes > p.Remote.MaxCipherBytes {
+			return false
+		}
+		if head.Generation == checkpoint.Scope.Generation && head.ReceiptSHA256 == checkpoint.ReceiptSHA256 {
+			return true
+		}
+		// Lost acknowledgement: only the exact retained pending ciphertext
+		// may reconcile a remote head one ahead of the local checkpoint.
+		if checkpoint.Pending == nil || head.Generation != checkpoint.Pending.Scope.Generation {
+			return false
+		}
+		r, e := transport.Lookup(ctx, *checkpoint.Pending)
+		return e == nil && len(r) > 0 && provisioningHash(r) == head.ReceiptSHA256
+	}
+	ready := func(ctx context.Context) bool {
+		if !physicalRecoveryVerified(dir, cfg) || !chainReady(ctx) {
+			return false
+		}
+		key, e := unwrap(ctx)
+		if e != nil {
+			return false
+		}
+		defer clear(key)
+		checkpoint, e := journal.Inspect(ctx, key, max, verify)
+		return e == nil && checkpoint.Scope.Generation < sqlitepages.PhysicalGenerationLimit
+	}
+	restoreCheck := func() (nodeclient.PhysicalHead, error) {
+		if !chainReady(ctx) {
+			return nodeclient.PhysicalHead{}, errPhysicalProvision
+		}
+		head, e := verifyPhysicalRecovery(ctx, cfg, dir, session, transport, localCurrent, out)
+		if e != nil {
+			return head, e
+		}
+		if e = recordPhysicalRecovery(dir, cfg, head); e != nil {
+			return head, e
+		}
+		return head, nil
+	}
+	if op == "physical-restore-check" {
+		head, e := restoreCheck()
+		if e != nil {
+			return e
+		}
+		return reportPhysicalRecovery(out, head)
+	}
+	if op == "physical-sync-setup" {
+		if physicalScratchEmpty(p.Source) != nil {
+			return errPhysicalProvision
+		}
+		if err = os.Mkdir(p.JournalDir, 0700); err != nil && !os.IsExist(err) {
+			return errPhysicalProvision
+		}
+		if chainReady(ctx) {
+			if ready(ctx) {
+				_, err = fmt.Fprintln(out, "Existing physical delta root, encrypted checkpoint and detached R2 recovery verified.")
+				return err
+			}
+			head, e := restoreCheck()
+			if e != nil {
+				return e
+			}
+			return reportPhysicalRecovery(out, head)
+		}
+		if _, err = os.Lstat(filepath.Join(p.JournalDir, "checkpoint.json")); !os.IsNotExist(err) {
+			return errPhysicalProvision
+		}
+		head, e := transport.Initialize(ctx, scope)
+		if e != nil || head.Generation != 1 || head.ReceiptSHA256 != scope.RootReceiptSHA256 {
+			return errPhysicalProvision
+		}
+		original, e := readPreparedBaselineEnvelope(o.state, meta.Workspace, nodeID)
+		if e != nil || original.Intent.EnvelopeSHA256 != p.Remote.BaselineEnvelopeSHA256 {
+			return errPhysicalProvision
+		}
+		defer clear(original.Ciphertext)
+		recovery, e := readPinnedRecoveryKey(filepath.Join(cfg.root.LocalCustodyDir, localRecoveryPrivate), p.Remote.RecoveryFingerprint)
+		if e != nil {
+			return e
+		}
+		local, e := unwrap(ctx)
+		if e != nil {
+			return e
+		}
+		defer clear(local)
+		remote, e := snapshotstream.OpenDeltaRecoveryEnvelope(cfg.prepared.Envelope.scope(), cfg.prepared.Envelope.Ciphertext, recovery)
+		defer clear(remote)
+		if e != nil || !bytes.Equal(local, remote) {
+			return errPhysicalProvision
+		}
+		boot := sqlitepages.HistoricalBootstrap{Journal: journal, Spool: p.Source.Capture.SpoolPath, Scratch: p.Source.Capture.Scratch, ExpectedSchema: p.Source.Capture.ExpectedSchema, Intent: cfg.baseline.Intent, Manifest: cfg.baseline.Manifest, ManifestSHA: cfg.baseline.ManifestSHA256, ReceiptSHA: scope.RootReceiptSHA256, Receipt: &cfg.ack.Receipt, Authority: cfg.receipt, Scope: scope, SnapshotEnvelope: original.scope(), DeltaEnvelope: cfg.prepared.Envelope.scope(), SnapshotCiphertext: original.Ciphertext, DeltaCiphertext: cfg.prepared.Envelope.Ciphertext, Recovery: recovery, MaxImageBytes: max, Authorize: authorize}
+		if err = withCoordinatedCoreSourceLease(ctx, p.Source, func(c context.Context, check func(context.Context) error) error {
+			if check(c) != nil {
+				return errPhysicalProvision
+			}
+			return sqlitepages.BootstrapHistorical(c, boot)
+		}); err != nil || !chainReady(ctx) {
+			return errPhysicalProvision
+		}
+		head, e = restoreCheck()
+		if e != nil {
+			return e
+		}
+		return reportPhysicalRecovery(out, head)
+	}
+	if !ready(ctx) {
+		return errPhysicalProvision
+	}
+	if op == "sync-status" {
+		_, err = fmt.Fprintln(out, "Native physical incremental sync preflight verified; no upload requested.")
+		return err
+	}
+	runner := &sqlitepages.Runner{Journal: journal, Authorize: authorize, Unwrap: unwrap, Capture: func(c context.Context) (*os.File, func() error, error) {
+		return capturePhysicalSource(c, p.Source, authorize)
+	}, VerifyScratchEmpty: func(context.Context) error { return physicalScratchEmpty(p.Source) }, Transport: transport, Verify: verify, MaxImageBytes: max, MaxChangedBytes: p.MaxChangedBytes}
+	syncJournal, err := nodeclient.NewSyncJournal(ctx, db, meta.Workspace, nodeID)
+	if err != nil {
+		return err
+	}
+	if !session.MatchesSyncScope(meta.Workspace, nodeID, o.version, syncJournal) {
+		return errPhysicalProvision
+	}
+	run := func(c context.Context) (nodeclient.SyncResult, error) {
+		if !ready(c) {
+			return nodeclient.SyncFailed, errPhysicalProvision
+		}
+		result, err := runner.Tick(c)
+		if err != nil {
+			return nodeclient.SyncFailed, err
+		}
+		if result == sqlitepages.TickPublished {
+			return nodeclient.SyncPublished, nil
+		}
+		if result == sqlitepages.TickUpToDate {
+			return nodeclient.SyncUpToDate, nil
+		}
+		return nodeclient.SyncFailed, errPhysicalProvision
+	}
+	for {
+		_, scheduledErr := run(ctx)
+		heartbeatErr := session.SyncTick(ctx, o.version, syncJournal, func(c context.Context) bool { return scheduledErr == nil && ready(c) }, run)
+		if scheduledErr != nil {
+			return scheduledErr
+		}
+		if heartbeatErr != nil {
+			return heartbeatErr
+		}
+		if o.interval == 0 {
+			_, err = fmt.Fprintln(out, "Native physical incremental cycle verified.")
+			return err
+		}
+		timer := time.NewTimer(o.interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-timer.C:
+		}
+	}
+}

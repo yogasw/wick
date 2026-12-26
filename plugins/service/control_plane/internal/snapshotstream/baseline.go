@@ -19,9 +19,11 @@ const baselineHeaderBytes = 4096
 // BaselineIntent must be supplied by current authenticated local policy,
 // independently of the spool. The first baseline has Generation 1.
 type BaselineIntent struct {
-	Scope      Scope
-	Generation uint64
-	KeyEpoch   uint32
+	Scope       Scope
+	Generation  uint64
+	KeyEpoch    uint32
+	GraphID     string `json:"GraphID,omitempty"`
+	PolicyEpoch uint64 `json:"PolicyEpoch,omitempty"`
 }
 
 type baselineHeader struct {
@@ -102,7 +104,8 @@ func (c *Codec) PrepareBaseline(ctx context.Context, path string, plaintext io.R
 }
 
 func validBaseline(i BaselineIntent) bool {
-	return i.Generation != 0 && i.Generation <= (1<<53)-1 && i.KeyEpoch != 0 &&
+	graphOK := (i.GraphID == "" && i.PolicyEpoch == 0) || (validChunkDigest(i.GraphID) && i.PolicyEpoch > 0 && i.PolicyEpoch <= (1<<53)-1)
+	return graphOK && i.Generation != 0 && i.Generation <= (1<<53)-1 && i.KeyEpoch != 0 &&
 		i.Scope.PlainBytes > 0 && i.Scope.PlainBytes <= MaxSnapshotBytes
 }
 

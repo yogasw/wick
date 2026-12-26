@@ -2,11 +2,14 @@ package enc
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/yogasw/wick/pkg/sqlitelifecycle"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
@@ -20,6 +23,15 @@ import (
 func (s *Service) MigrateStored(db *gorm.DB) error {
 	if s.disabled {
 		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	lease, err := sqlitelifecycle.AcquireGORMMigrationIfProvisioned(ctx, db)
+	cancel()
+	if err != nil {
+		return err
+	}
+	if lease != nil {
+		defer lease.Close()
 	}
 	columns := []pqstore.Column{
 		{Table: "configs", Name: "value"},
@@ -42,7 +54,7 @@ func (s *Service) MigrateStored(db *gorm.DB) error {
 			return fmt.Errorf("PQ migration of %s.%s: %w", col.Table, col.Name, err)
 		}
 	}
-	err := s.migrateHistory(db, &total)
+	err = s.migrateHistory(db, &total)
 	total.log("PQ migration of stored records finished")
 	return err
 }

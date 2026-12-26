@@ -1,10 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/svelte";
 import ServiceDetail from "../ServiceDetail.svelte";
+import { APIError } from "@wick-fe/common-api";
+import * as passkey from "../servicePasskey.js";
 import * as api from "$lib/api.js";
 import type { ServicePlugin } from "$lib/api.js";
 
 vi.mock("$lib/api.js");
+vi.mock("../servicePasskey.js", async (original) => ({
+  ...await original<typeof import("../servicePasskey.js")>(),
+  openServicePasskey: vi.fn(),
+}));
 
 function makeSvc(over: Partial<ServicePlugin> = {}): ServicePlugin {
   return {
@@ -25,10 +31,78 @@ function makeSvc(over: Partial<ServicePlugin> = {}): ServicePlugin {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.sessionStorage.clear();
   vi.mocked(api.getServicePlugin).mockResolvedValue(makeSvc());
 });
 
 describe("ServiceDetail", () => {
+  it("prompts the exact service passkey on initial load and offers retry", async () => {
+    vi.mocked(api.getServicePlugin).mockRejectedValue(new APIError(428, "locked", "plugin:control_plane"));
+    render(ServiceDetail, { serviceKey: "control_plane" });
+    const href = "/auth/passkey/verify?gate=plugin%3Acontrol_plane&next=%2Fmanager%2Fservices%2Fcontrol_plane";
+    await waitFor(() => expect(passkey.openServicePasskey).toHaveBeenCalledWith(href));
+    await fireEvent.click(screen.getByRole("button", { name: "Verify with passkey" }));
+    expect(passkey.openServicePasskey).toHaveBeenCalledTimes(2);
+    expect(api.setServiceConfig).not.toHaveBeenCalled();
+  });
+
+  it("does not loop after cancelling a prompt and returning to the same service", async () => {
+    vi.mocked(api.getServicePlugin).mockRejectedValue(new APIError(428, "locked", "plugin:control_plane"));
+    const first = render(ServiceDetail, { serviceKey: "control_plane" });
+    await waitFor(() => expect(passkey.openServicePasskey).toHaveBeenCalledTimes(1));
+    first.unmount();
+    const second = render(ServiceDetail, { serviceKey: "control_plane" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Verify with passkey" })).toBeTruthy());
+    expect(passkey.openServicePasskey).toHaveBeenCalledTimes(1);
+    second.unmount();
+    // A successful GET clears the marker for a later, genuinely expired grant.
+    vi.mocked(api.getServicePlugin).mockResolvedValue(makeSvc({ key: "control_plane" }));
+    const third = render(ServiceDetail, { serviceKey: "control_plane" });
+    await waitFor(() => expect(screen.getByTestId("service-detail")).toBeTruthy());
+    third.unmount();
+    vi.mocked(api.getServicePlugin).mockRejectedValue(new APIError(428, "locked", "plugin:control_plane"));
+    render(ServiceDetail, { serviceKey: "control_plane" });
+    await waitFor(() => expect(passkey.openServicePasskey).toHaveBeenCalledTimes(2));
+  });
+
+  it("on background grant expiry clears stale content without auto navigation, then clears the challenge on ordinary denial", async () => {
+    render(ServiceDetail, { serviceKey: "control_plane" });
+    await waitFor(() => expect(screen.getByTestId("service-detail")).toBeTruthy());
+    vi.mocked(api.getServicePlugin).mockRejectedValue(new APIError(428, "locked", "plugin:control_plane"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Verify with passkey" })).toBeTruthy(), { timeout: 4500 });
+    expect(passkey.openServicePasskey).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("service-detail")).toBeNull();
+    vi.mocked(api.getServicePlugin).mockRejectedValue(new APIError(403, "denied"));
+    await waitFor(() => expect(screen.getByText("denied")).toBeTruthy(), { timeout: 4500 });
+    expect(screen.queryByRole("button", { name: "Verify with passkey" })).toBeNull();
+    expect(screen.queryByTestId("service-detail")).toBeNull();
+  }, 10000);
+
+  it("keeps explicit verification when sessionStorage is unavailable", async () => {
+    const storage = vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+      throw new DOMException("Storage denied", "SecurityError");
+    });
+    try {
+      vi.mocked(api.getServicePlugin).mockRejectedValue(new APIError(428, "locked", "plugin:control_plane"));
+      render(ServiceDetail, { serviceKey: "control_plane" });
+      const button = await screen.findByRole("button", { name: "Verify with passkey" });
+      expect(passkey.openServicePasskey).not.toHaveBeenCalled();
+      await fireEvent.click(button);
+      expect(passkey.openServicePasskey).toHaveBeenCalledTimes(1);
+    } finally {
+      storage.mockRestore();
+    }
+  });
+
+  it("does not redirect for another service or ordinary rejection", async () => {
+    vi.mocked(api.getServicePlugin).mockRejectedValue(new APIError(428, "locked", "plugin:other"));
+    render(ServiceDetail, { serviceKey: "control_plane" });
+    await waitFor(() => expect(screen.getByText("locked")).toBeTruthy());
+    expect(passkey.openServicePasskey).not.toHaveBeenCalled();
+    expect(passkey.servicePasskeyHref(new APIError(403, "denied", "plugin:control_plane"), "control_plane")).toBe("");
+    expect(passkey.servicePasskeyHref(new APIError(428, "locked", "plugin:../evil"), "../evil")).toBe("");
+  });
+
   it("shows status, routes, tokens and the log; Stop calls the action", async () => {
     vi.mocked(api.serviceAction).mockResolvedValue(makeSvc({ status: { state: "stopped", restarts: 2 } }));
     render(ServiceDetail, { serviceKey: "example_a2a_repeater" });

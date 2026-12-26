@@ -1,0 +1,40 @@
+{
+  "compilerOptions": {
+    "target": "es2024",
+    "lib": [
+      "es2024"
+    ],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "types": [
+      "@cloudflare/workers-types",
+      "node"
+    ],
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": false,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "worker/**/*.ts",
+    "kms/**/*.ts",
+    "sync/**/*.ts",
+    "tools/**/*.ts"
+  ],
+  "exclude": [
+    "**/node_modules/**",
+    "dashboard/**",
+    "**/*.test.ts",
+    "**/*.smoke.ts",
+    "**/smoke/**",
+    "**/*-smoke.ts","**/*-fixture.ts",
+    "**/*.fixture.test.ts",
+    "kms/interop/**"
+  ]
+}

@@ -59,6 +59,8 @@ var migratedModels = []any{
 	&entity.Job{},
 	&entity.JobRun{},
 	&entity.Connector{},
+	&entity.ConnectorJoinMapping{},
+	&entity.ConnectorJoinReceipt{},
 	&entity.ConnectorOperation{},
 	&entity.ConnectorRun{},
 	&entity.ConnectorRunLend{},

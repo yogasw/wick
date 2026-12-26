@@ -1,0 +1,346 @@
+import {privatePhysicalDeltaHTTP} from "../../sync/physical-delta-http.ts";
+import {
+  gateMachineEnabled, gateMachineOrigin, gateMachineRequest, gateSiteOrigin,
+} from './index.ts'
+import { GATE_MACHINE_PREFIX } from './device-proof.ts'
+import type { WorkerEnv } from './types.ts'
+import { privateChunkHTTP } from '../../sync/chunk-private-http.ts'
+import { privateJoinChallengeHTTP } from '../../sync/join-challenge-http.ts'
+import {privateJoinR2HTTP} from '../../sync/join-r2-private-http.ts'
+import {privateLogicalMappingSetupHTTP} from "../../sync/logical-mapping-setup-http.ts"
+import {ownerPolicyStepUpHTTP} from "./owner-policy-stepup-http.ts"
+import { privateLogicalHTTP } from '../../sync/logical-private-http.ts'
+import { privateKeyEnvelopeHTTP } from '../../sync/key-envelope-private-http.ts'
+import {canonicalRegistrationIntent,canonicalRegistrationProposal} from "../../kms/approvals.ts"
+import {unbase64,requireEmptyBody,readBoundedBody} from '../../sync/private-device-http.ts'
+
+export const PHYSICAL_DELTA_MACHINE_PATH='/v1/physical-delta'
+const physicalDeltaPath=(p:string)=>p===PHYSICAL_DELTA_MACHINE_PATH||p.startsWith(PHYSICAL_DELTA_MACHINE_PATH+'/')
+export const CHUNK_MACHINE_PATH = '/v1/chunks'
+export const KEY_ENVELOPE_MACHINE_PATH = '/v1/key-envelopes'
+export const LOGICAL_MACHINE_PATH = '/v1/logical-sync'
+const JOIN_MACHINE_PATH='/v1/database-join'
+const KMS_MACHINE_PATH='/v1/kms-unlock'
+const kmsPath=(path:string)=>path===KMS_MACHINE_PATH||path.startsWith(KMS_MACHINE_PATH+'/')
+const joinPath=(path:string)=>path===JOIN_MACHINE_PATH||path.startsWith(JOIN_MACHINE_PATH+'/')
+const logicalPath=(path:string)=>path===LOGICAL_MACHINE_PATH||path.startsWith(LOGICAL_MACHINE_PATH+'/')
+const chunkPost = new Set(['receipt','begin','status','promote','verify','commit','renew_receipt','read_chunk','verify_policy'])
+function isChunkPath(path:string):boolean {
+  return path === CHUNK_MACHINE_PATH || path.startsWith(CHUNK_MACHINE_PATH + '/')
+}
+function isKeyEnvelopePath(path:string):boolean {
+  return path === KEY_ENVELOPE_MACHINE_PATH || path.startsWith(KEY_ENVELOPE_MACHINE_PATH + '/')
+}
+
+export interface OwnerIngress {
+  fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Response | Promise<Response>
+}
+
+function error(code: string, status: number, headers: Record<string, string> = {}): Response {
+  return Response.json({ error: code }, { status, headers: { 'cache-control': 'no-store', ...headers } })
+}
+
+function edgeIP(request: Request): string | null {
+  // Cloudflare supplies this for direct traffic. Do not consult forwarded or
+  // client-selectable IP headers, and do not use IP in device authorization.
+  const value = request.headers.get('cf-connecting-ip') ?? ''
+  if (value.length > 45) return null
+  if (/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(value)) {
+    return value.split('.').every(part => Number(part) <= 255) ? value : null
+  }
+  if (!value.includes(':') || !/^[0-9a-f:.]+$/i.test(value)) return null
+  try {
+    const ip = new URL('https://[' + value + ']/').hostname.slice(1, -1)
+    // This provider-assigned value represents cross-zone Worker subrequests.
+    return ip === '2a06:98c0:3600::103' ? null : ip
+  } catch {
+    return null
+  }
+}
+
+// Native device HTTPS only. The private coordinator authenticates independently
+// against the enrolled proof-v1 identity service. This edge handler never
+// receives a bucket, signing key, grant issuer or raw storage capability.
+export async function chunkMachineFetch(request: Request, env: WorkerEnv): Promise<Response> {
+  const url = new URL(request.url)
+  const origin = gateMachineOrigin(env)
+  const action = url.pathname.startsWith(CHUNK_MACHINE_PATH + '/') ? url.pathname.slice(CHUNK_MACHINE_PATH.length + 1) : ''
+  if (!origin || request.url !== origin + CHUNK_MACHINE_PATH + '/' + action ||
+      !(((action === 'stage' || action === 'ensure' || action === 'ensure_range') && request.method === 'PUT') || (chunkPost.has(action) && request.method === 'POST')) ||
+      env.GATE_MACHINE_INGRESS_ENABLED !== 'true' || env.GATE_CHUNK_INGRESS_ENABLED !== 'true') {
+    return error('not_found', 404)
+  }
+  if (!gateMachineEnabled(env) || env.ENROLLED_SYNC_CHUNK_IDENTITY !== 'true' ||
+      typeof env.GATE_MACHINE_RATE_LIMITER?.limit !== 'function' ||
+      !env.CHUNK_COORDINATOR || !env.CHUNK_RECIPIENT_COORDINATOR ||
+      !['receipt','begin','status','operation','commit'].every(k => typeof (env.CHUNK_COORDINATOR as any)[k] === 'function') ||
+      !['renewReceipt','readChunk'].every(k => typeof (env.CHUNK_RECIPIENT_COORDINATOR as any)[k] === 'function')) {
+    return error('machine_unavailable', 503)
+  }
+  // A compact range is bounded to four existing chunks. Debit the shared
+  // rate limiter once per chunk rather than bypassing its admission budget.
+  let weight=1
+  if(action==='ensure_range'){
+    try{
+      const intent=JSON.parse(unbase64(request.headers.get("Wick-Chunk-Intent")??"",2048));
+      if(!Number.isSafeInteger(intent?.count)||intent.count<2||intent.count>4)return error('machine_request_denied',403);
+      weight=intent.count;
+    }catch{return error('machine_request_denied',403);}
+  }
+  const denied=await backupMachineAdmission(request,env,weight)
+  if(denied)return denied
+  try {
+    return await privateChunkHTTP(origin + CHUNK_MACHINE_PATH,env.CHUNK_COORDINATOR,env.CHUNK_RECIPIENT_COORDINATOR)(request)
+  } catch {
+    return error('machine_unavailable', 503)
+  }
+}
+
+// The envelope endpoint and chunk endpoint share the already configured
+// machine limiter budget. No new namespace or throughput bypass.
+async function backupMachineAdmission(request:Request,env:WorkerEnv,weight=1):Promise<Response|null>{
+  const ip=edgeIP(request)
+  if(!ip||request.headers.has('origin'))return error('machine_request_denied',403)
+  if(typeof env.GATE_MACHINE_RATE_LIMITER?.limit!=='function')return error('machine_unavailable',503)
+  try{
+    for(let n=0;n<weight;n++){
+      const limited=await env.GATE_MACHINE_RATE_LIMITER.limit({key:env.WORKSPACE_ID+':chunks:'+ip})
+      if(limited?.success===false)return error('rate_limited',429,{'retry-after':'60'})
+      if(limited?.success!==true)return error('machine_unavailable',503)
+    }
+    return null
+  }catch{return error('machine_unavailable',503)}
+}
+
+// Native machine origin only, independent default-off flag. The two
+// capabilities handle only opaque bounded ciphertext, not policy or raw keys.
+export async function keyEnvelopeMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
+  const url=new URL(request.url),origin=gateMachineOrigin(env)
+  const action=url.pathname.startsWith(KEY_ENVELOPE_MACHINE_PATH+'/')?url.pathname.slice(KEY_ENVELOPE_MACHINE_PATH.length+1):''
+  if(!origin||request.url!==origin+KEY_ENVELOPE_MACHINE_PATH+'/'+action||
+    !((action==='store_key_envelope'&&request.method==='PUT')||(action==='read_key_envelope'&&request.method==='POST'))||
+    env.GATE_MACHINE_INGRESS_ENABLED!=='true'||env.GATE_KEY_ENVELOPE_INGRESS_ENABLED!=='true')return error('not_found',404)
+  if(!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=='true'||
+    typeof env.KEY_ENVELOPE_PUBLISHER?.publish!=='function'||typeof env.KEY_ENVELOPE_RECIPIENT?.read!=='function'||
+    typeof env.GATE_MACHINE_RATE_LIMITER?.limit!=='function')return error('machine_unavailable',503)
+  const denied=await backupMachineAdmission(request,env)
+  if(denied)return denied
+  try{return await privateKeyEnvelopeHTTP(origin+KEY_ENVELOPE_MACHINE_PATH,env.KEY_ENVELOPE_PUBLISHER,env.KEY_ENVELOPE_RECIPIENT)(request)}
+  catch{return error('machine_unavailable',503)}
+}
+
+export async function joinChallengeMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
+ const origin=gateMachineOrigin(env),action=new URL(request.url).pathname.slice(JOIN_MACHINE_PATH.length+1);
+ if(!origin||request.method!=='POST'||!['source','recipient','offer','answer'].includes(action)||request.url!==origin+JOIN_MACHINE_PATH+'/'+action||env.GATE_DATABASE_JOIN_ENABLED!=='true'||env.GATE_JOIN_CHALLENGE_INGRESS_ENABLED!=='true')return error('not_found',404);
+ if(!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=='true'||!env.WORKSPACE_ID||typeof env.JOIN_REVOKER?.revokeNode!=='function'||!env.DATABASE_JOIN_AUTHORITY||!env.DATABASE_JOIN_CHALLENGE||!['challengeSource','challengeRecipient','offerChallenge','answerChallenge'].every(k=>typeof (env.DATABASE_JOIN_CHALLENGE as any)[k]==='function'))return error('machine_unavailable',503);
+ const denied=await backupMachineAdmission(request,env);if(denied)return denied;
+ try{return await privateJoinChallengeHTTP(origin+JOIN_MACHINE_PATH,env.WORKSPACE_ID,env.DATABASE_JOIN_CHALLENGE)(request)}catch{return error('machine_unavailable',503)}
+}
+
+async function joinR2MachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
+ const origin=gateMachineOrigin(env);
+ if(!origin||env.GATE_JOIN_R2_RESTORE_ENABLED!=='true'||env.GATE_DATABASE_JOIN_ENABLED!=='true'||!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=='true'||!env.WORKSPACE_ID||!env.JOIN_R2_ENVELOPE||!env.JOIN_R2_CHUNK_READER||typeof env.JOIN_REVOKER?.revokeNode!=='function')return error('not_found',404);
+ const denied=await backupMachineAdmission(request,env);if(denied)return denied;
+ try{return await privateJoinR2HTTP(origin+JOIN_MACHINE_PATH+'/r2',env.WORKSPACE_ID,env.JOIN_R2_ENVELOPE,env.JOIN_R2_CHUNK_READER)(request)}catch{return error('machine_unavailable',503)}
+}
+
+export async function logicalMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
+ const origin=gateMachineOrigin(env),action=new URL(request.url).pathname.slice(LOGICAL_MACHINE_PATH.length+1);
+ if(['mapping_propose','mapping_read','mapping_cohort','mapping_catalog','mapping_union','mapping_match'].includes(action)){
+  if(action==='mapping_match'&&env.GATE_LOGICAL_MATCH_ENABLED!=='true')return error('not_found',404);
+  if(!origin||request.method!=='POST'||request.url!==origin+LOGICAL_MACHINE_PATH+'/'+action||env.GATE_LOGICAL_MAPPING_SETUP_ENABLED!=='true'||!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=='true'||!env.WORKSPACE_ID||!env.LOGICAL_MAPPING_SETUP)return error('not_found',404);
+  const denied=await backupMachineAdmission(request,env);if(denied)return denied;
+  try{return await privateLogicalMappingSetupHTTP(origin+LOGICAL_MACHINE_PATH,env.LOGICAL_MAPPING_SETUP,env.WORKSPACE_ID)(request)}catch{return error('machine_unavailable',503)}
+ }
+ if(!origin||request.method!=="POST"||!['publish','pull','download'].includes(action)||request.url!==origin+LOGICAL_MACHINE_PATH+"/"+action||env.GATE_LOGICAL_SYNC_INGRESS_ENABLED!=="true")return error("not_found",404);
+ if(!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=="true"||!env.WORKSPACE_ID||typeof env.LOGICAL_REVOKER?.revokeNode!=='function'||!env.LOGICAL_DELIVERY||!["publish","pull","download"].every(k=>typeof (env.LOGICAL_DELIVERY as any)[k]==="function"))return error("machine_unavailable",503);
+ const denied=await backupMachineAdmission(request,env);if(denied)return denied;
+ try{return await privateLogicalHTTP(origin+LOGICAL_MACHINE_PATH,env.LOGICAL_DELIVERY,env.WORKSPACE_ID)(request)}catch{return error("machine_unavailable",503)}
+}
+
+async function backupSetupMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
+ const origin=gateMachineOrigin(env);
+ if(!origin||request.method!=="POST"||request.url!==origin+"/v1/backup-setup/read"||env.GATE_OWNER_POLICY_STEPUP_ENABLED!=="true"||!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=="true"||typeof env.BASELINE_POLICY_DELIVERY?.read!=="function")return error("not_found",404);
+ const denied=await backupMachineAdmission(request,env);if(denied)return denied;
+ try{
+  const intentRaw=unbase64(request.headers.get("Wick-Chunk-Intent")??"",1536),credentialRaw=unbase64(request.headers.get("Wick-Chunk-Credential")??"",4096);
+  const i=JSON.parse(intentRaw),c=JSON.parse(credentialRaw);
+  if(i.action==="read_physical_setup"||i.action==="propose_physical_setup"){
+   if(env.GATE_PHYSICAL_DELTA_OWNER_ENABLED!=="true")throw Error("physical_setup_unavailable");
+   const canonical={action:i.action,workspace:i.workspace,actor_node:i.actor_node,proposalSHA256:i.proposalSHA256};
+   if(intentRaw!==JSON.stringify(canonical)||canonical.workspace!==env.WORKSPACE_ID||typeof canonical.proposalSHA256!=="string"||! /^[a-f0-9]{64}$/.test(canonical.proposalSHA256))throw Error("physical_setup_unavailable");
+   if(i.action==="propose_physical_setup"){
+    if(typeof env.BASELINE_POLICY_DELIVERY.proposePhysical!=="function"||request.headers.get("content-type")!=="application/json")throw Error("physical_setup_unavailable");
+    const bytes=await readBoundedBody(request,65536),proposal=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
+    const result=await env.BASELINE_POLICY_DELIVERY.proposePhysical(canonical,c,proposal) as Record<string,unknown>;
+    if(!result||Object.keys(result).length!==2||result.proposalSHA256!==canonical.proposalSHA256||!["awaiting-owner","prepared","approved"].includes(String(result.status)))throw Error("physical_setup_unavailable");
+    return Response.json(result,{headers:{"cache-control":"no-store"}});
+   }
+   await requireEmptyBody(request);
+   const result=await env.BASELINE_POLICY_DELIVERY.read(canonical,c) as Record<string,unknown>;
+   if(!result||Object.keys(result).length!==4||result.proposalSHA256!==canonical.proposalSHA256||result.workspace!==canonical.workspace||result.actor_node!==canonical.actor_node||typeof result.provisioning!=="string"||result.provisioning.length>65536)throw Error("physical_setup_unavailable");
+   return Response.json(result,{headers:{"cache-control":"no-store"}});
+  }
+  const canonical={action:i.action,workspace:i.workspace,actor_node:i.actor_node,envelopeSHA256:i.envelopeSHA256};
+  if(intentRaw!==JSON.stringify(canonical)||canonical.action!=="read_baseline_setup")throw Error("invalid_setup");
+  await requireEmptyBody(request);
+  const result=await env.BASELINE_POLICY_DELIVERY.read(canonical,c) as Record<string,unknown>;
+  if(!result||Object.keys(result).length!==6||result.envelopeSHA256!==canonical.envelopeSHA256||result.workspace!==canonical.workspace||result.actor_node!==canonical.actor_node||!["trust","policy","owner_public_der"].every(k=>typeof result[k]==="string"&&(result[k] as string).length<=16384))throw Error("invalid_setup");
+  return Response.json({envelopeSHA256:result.envelopeSHA256,workspace:result.workspace,actor_node:result.actor_node,trust:result.trust,policy:result.policy,owner_public_der:result.owner_public_der},{headers:{"cache-control":"no-store"}});
+ }catch{return error("baseline_setup_unavailable",403);}
+}
+// Gate forwards only exact device proof credentials to the private Security
+// authority. The owner dashboard never exposes a raw key or release RPC.
+async function kmsMachineFetch(request: Request, env: WorkerEnv): Promise<Response> {
+  const origin = gateMachineOrigin(env);
+  const action = new URL(request.url).pathname.slice(KMS_MACHINE_PATH.length + 1);
+  if (!origin || request.method !== "POST" || !["request", "release", "register"].includes(action) ||
+      request.url !== origin + KMS_MACHINE_PATH + "/" + action ||
+      (action==="register"?env.GATE_KMS_REGISTRATION_ENABLED!=="true":env.GATE_KMS_CORE_RELEASE_ENABLED!=="true")) {
+    return error("not_found", 404);
+  }
+
+  const authority = env.KMS_NODE_APPROVAL;
+  if (!gateMachineEnabled(env) || env.ENROLLED_SYNC_CHUNK_IDENTITY !== "true" ||
+      (action==="register"?typeof authority?.stageRegistration!=="function":typeof authority?.requestRoutine !== "function" || typeof authority?.releaseRoutine !== "function")) {
+    return error("machine_unavailable", 503);
+  }
+  const denied = await backupMachineAdmission(request, env);
+  if (denied) return denied;
+
+  try {
+    const intent = JSON.parse(unbase64(request.headers.get("Wick-KMS-Intent") ?? "", 2048));
+    const credential = JSON.parse(unbase64(request.headers.get("Wick-KMS-Credential") ?? "", 4096));
+    const expectedAction = action==="register"?"stage_kms_registration":action === "request" ? "request_routine_unlock" : "consume_routine_unlock";
+    if (!intent || intent.workspace !== env.WORKSPACE_ID ||
+        intent.action !== expectedAction || !credential || credential.nodeId !== intent.actor_node) {
+      throw Error("kms_denied");
+    }
+    if(action==="register"){
+      if(request.headers.has("Wick-KMS-Session-Public")||request.headers.has("Wick-KMS-Session-Signature")||
+        request.headers.get("content-type")!=="application/json")throw Error("kms_denied");
+      const canonical=canonicalRegistrationIntent(intent,env.WORKSPACE_ID!);
+      const encryptedBundles=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(await readBoundedBody(request,4096)));
+      const response=await authority!.stageRegistration!(canonical,credential,encryptedBundles) as
+        {result?:{proposal?:unknown;expiresAt?:unknown}};
+      const proposal=canonicalRegistrationProposal(response.result?.proposal,env.WORKSPACE_ID!);
+      if(JSON.stringify(proposal)!==JSON.stringify(canonical.proposal)||!Number.isSafeInteger(response.result?.expiresAt))throw Error("kms_denied");
+      return Response.json({proposal,expiresAt:response.result!.expiresAt},{headers:{"cache-control":"no-store"}});
+    }
+    await requireEmptyBody(request);
+
+    if (action === "request") {
+      if (request.headers.has("Wick-KMS-Session-Public") || request.headers.has("Wick-KMS-Session-Signature")) {
+        throw Error("kms_denied");
+      }
+      const reply = await authority!.requestRoutine(intent, credential) as { result?: Record<string, unknown> };
+      return approvedKMSRequest(reply?.result);
+    }
+
+    const publicKey = request.headers.get("Wick-KMS-Session-Public") ?? "";
+    const signature = request.headers.get("Wick-KMS-Session-Signature") ?? "";
+    if (!/^[A-Za-z0-9_-]{1622}$/.test(publicKey) || !/^[A-Za-z0-9_-]{86}$/.test(signature)) {
+      throw Error("kms_denied");
+    }
+    const reply = await authority!.releaseRoutine(intent, credential, publicKey, signature) as
+      { result?: Record<string, unknown> };
+    return releasedKMSRequest(intent, reply?.result);
+  } catch {
+    return error("kms_unlock_unavailable", 403);
+  }
+}
+
+// Allowlist response metadata rather than forwarding the private authority
+// object, which may contain the persisted signer or internal approval state.
+function approvedKMSRequest(result: Record<string, unknown> | undefined): Response {
+  if (!result || typeof result.id !== "string" || result.id.length > 128 ||
+      !["pending", "approved"].includes(result.status as string) || !Number.isSafeInteger(result.expiresAt)) {
+    throw Error("kms_denied");
+  }
+  return Response.json({ id: result.id, status: result.status, expiresAt: result.expiresAt },
+    { headers: { "cache-control": "no-store" } });
+}
+
+function releasedKMSRequest(intent: Record<string, unknown>, result: Record<string, unknown> | undefined): Response {
+  if (!result || result.status !== "released" || result.id !== intent.id || result.scope !== intent.scope ||
+      result.keyId !== intent.keyId || result.keyEpoch !== intent.keyEpoch ||
+      typeof result.ciphertext !== "string" || !/^[A-Za-z0-9_-]{1600}$/.test(result.ciphertext) ||
+      typeof result.receiptSignature !== "string" || !/^[A-Za-z0-9_-]{86}$/.test(result.receiptSignature) ||
+      !Number.isSafeInteger(result.expiresAt)) {
+    throw Error("kms_denied");
+  }
+  return Response.json({
+    status: "released",
+    id: result.id,
+    scope: result.scope,
+    keyId: result.keyId,
+    keyEpoch: result.keyEpoch,
+    ciphertext: result.ciphertext,
+    receiptSignature: result.receiptSignature,
+    expiresAt: result.expiresAt,
+  }, { headers: { "cache-control": "no-store" } });
+}
+
+export async function physicalDeltaMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
+  const origin=gateMachineOrigin(env),action=new URL(request.url).pathname.slice(PHYSICAL_DELTA_MACHINE_PATH.length+1);
+  if(!origin||request.url!==origin+PHYSICAL_DELTA_MACHINE_PATH+'/'+action||
+    !['initialize','status','receipt','publish','next','read'].includes(action)||request.method!==(action==='publish'?'PUT':'POST')||
+    env.GATE_PHYSICAL_DELTA_INGRESS_ENABLED!=='true')return error('not_found',404);
+  if(!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=='true'||!env.WORKSPACE_ID||!env.PHYSICAL_DELTA_COORDINATOR||
+    !['initialize','status','receipt','publish','next','read'].every(name=>typeof (env.PHYSICAL_DELTA_COORDINATOR as any)[name]==='function'))return error('machine_unavailable',503);
+  const admission=await backupMachineAdmission(request,env);
+  if(admission)return admission;
+  try{return await privatePhysicalDeltaHTTP(origin+PHYSICAL_DELTA_MACHINE_PATH,env.PHYSICAL_DELTA_COORDINATOR,env.WORKSPACE_ID)(request);}
+  catch{return error('machine_unavailable',503);}
+}
+export async function machineFetch(request: Request, env: WorkerEnv): Promise<Response> {
+  if(physicalDeltaPath(new URL(request.url).pathname))return physicalDeltaMachineFetch(request,env);
+  if(kmsPath(new URL(request.url).pathname))return kmsMachineFetch(request,env);
+  if(new URL(request.url).pathname==="/v1/backup-setup/read")return backupSetupMachineFetch(request,env);
+  if(new URL(request.url).pathname.startsWith(JOIN_MACHINE_PATH+'/r2/'))return joinR2MachineFetch(request,env);
+  if(joinPath(new URL(request.url).pathname))return joinChallengeMachineFetch(request,env);
+  if(logicalPath(new URL(request.url).pathname))return logicalMachineFetch(request,env);
+  if (isChunkPath(new URL(request.url).pathname)) return chunkMachineFetch(request,env)
+  if (isKeyEnvelopePath(new URL(request.url).pathname)) return keyEnvelopeMachineFetch(request,env)
+  const route = gateMachineRequest(request, env)
+  if (!route || env.GATE_MACHINE_INGRESS_ENABLED !== 'true') return error('not_found', 404)
+  if (!gateMachineEnabled(env) || typeof env.GATE_MACHINE_RATE_LIMITER?.limit !== 'function' ||
+      typeof env.REGISTRY?.idFromName !== 'function' || typeof env.REGISTRY?.get !== 'function') {
+    return error('machine_unavailable', 503)
+  }
+
+  const ip = edgeIP(request)
+  if (!ip) return error('machine_request_denied', 403)
+  try {
+    const limited = await env.GATE_MACHINE_RATE_LIMITER!.limit({
+      key: env.WORKSPACE_ID + ':' + route.operation + ':' + ip,
+    })
+    if (limited?.success === false) return error('rate_limited', 429, { 'retry-after': '60' })
+    if (limited?.success !== true) return error('machine_unavailable', 503)
+
+    const url = new URL(request.url)
+    url.pathname = GATE_MACHINE_PREFIX + url.pathname
+    const forwarded = new Request(url, request)
+    forwarded.headers.set('x-wick-gate-machine-workspace', env.WORKSPACE_ID as string)
+    const registry = env.REGISTRY!.get(env.REGISTRY!.idFromName(env.WORKSPACE_ID as string))
+    return await registry.fetch(forwarded)
+  } catch {
+    return error('machine_unavailable', 503)
+  }
+}
+
+// Compose with the existing owner Access wrapper. Do not pass the raw registry
+// Worker as ownerIngress; keep its existing Access and owner allowlist intact.
+export function withMachineIngress(ownerIngress: OwnerIngress) {
+  return {
+    async fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
+      const origin = new URL(request.url).origin
+      if (origin === gateMachineOrigin(env)) return machineFetch(request, env)
+      if (physicalDeltaPath(new URL(request.url).pathname)||kmsPath(new URL(request.url).pathname)||joinPath(new URL(request.url).pathname)||logicalPath(new URL(request.url).pathname)||isChunkPath(new URL(request.url).pathname)||isKeyEnvelopePath(new URL(request.url).pathname)||new URL(request.url).pathname==="/v1/backup-setup/read") return error('not_found', 404)
+      if (origin === gateSiteOrigin(env.DASHBOARD_ORIGIN)) {const policy=await ownerPolicyStepUpHTTP(request,env);return policy??await ownerIngress.fetch(request,env,ctx)}
+      return error('not_found', 404)
+    },
+  }
+}
+
+

@@ -35,3 +35,13 @@ func (s *Session) SyncTick(ctx context.Context, version string, journal *SyncJou
 	_, err = s.SyncHeartbeat(ctx, version, false, &receipt)
 	return err
 }
+
+// MatchesSyncScope allows the native supervisor to reject a mismatched
+// enrolled session, durable journal and selected source scope before any
+// scheduled work. It exposes no session credential.
+func (s *Session) MatchesSyncScope(workspace, nodeID, version string, journal *SyncJournal) bool {
+	return s != nil && s.client != nil && s.client.device != nil && validToken(s.token) &&
+		s.client.device.fingerprint == s.fingerprint && displayVersion(version) && journal != nil &&
+		s.client.workspace == workspace && s.nodeID == nodeID &&
+		journal.workspace == workspace && journal.nodeID == nodeID
+}

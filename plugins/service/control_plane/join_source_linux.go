@@ -1,0 +1,313 @@
+//go:build linux && !android
+
+package main
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/hpke"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"github.com/yogasw/wick/pkg/replica"
+	"os"
+	"path/filepath"
+	"reflect"
+	"time"
+
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshot"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshotstream"
+)
+
+const cfgJoinSourcePin = "logical_join_source_public_pin"
+
+// Source offer checks current local signed baseline policy and exact retained
+// same-node signed receipt, not DB contents or the dashboard's status label.
+func sourceJoinEvidence(o nodeOptions, dir *os.File, d nodeclient.JoinDecision) error {
+	a, e := readBaselineRootAnchor(o)
+	if e != nil {
+		return e
+	}
+	v, e := (&baselineProvisionedSource{o: o, anchor: a}).read()
+	if e != nil {
+		return e
+	}
+	if d.Workspace != v.policy.Workspace || d.SourceNode != v.policy.NodeID || d.GraphID != v.policy.GraphID || d.Dataset != v.policy.Capture.Scope.Dataset || d.Generation != v.policy.Capture.Generation || d.KeyEpoch != v.policy.Capture.KeyEpoch || d.Strategy != "logical-merge" {
+		return errLogicalRuntime
+	}
+	j, e := baselineJournal(dir, v.policy)
+	if e != nil {
+		return e
+	}
+	var intent snapshotstream.BaselineIntent
+	have, e := j.read("intent", &intent)
+	if e != nil || !have || !baselineIntentAllowed(v.policy, intent) {
+		return errLogicalRuntime
+	}
+	var prepared snapshot.PreparedFullBaseline
+	have, e = j.read("prepared", &prepared)
+	if e != nil || !have || !preparedBaselineAllowed(v.policy, intent, prepared) || prepared.ManifestSHA256 != d.ManifestDigest {
+		return errLogicalRuntime
+	}
+	var ack nodeBaselineAck
+	have, e = j.read("receipt", &ack)
+	if e != nil || !have {
+		return errLogicalRuntime
+	}
+	pin, e := readPinnedBaselinePublic(v.trust.ReceiptPublicPath, v.policy.ReceiptFingerprint)
+	if e != nil || !validBaselineAck(prepared, pin, ack) {
+		return errLogicalRuntime
+	}
+	hash, e := sourceJoinReceiptDigest(ack.Receipt.Claims, ack.Receipt.Signature)
+	if e != nil || hash != d.ReceiptDigest {
+		return errLogicalRuntime
+	}
+	return nil
+}
+
+// The chunk receipt signer returns btoa(DER): RFC 4648 standard padded
+// Base64, not the URL-safe encoding used by the join decision signature.
+// Preserve the exact provider wire shape when binding a verified receipt.
+func sourceJoinReceiptDigest(claims []json.RawMessage, signature []byte) (string, error) {
+	wire, err := json.Marshal(struct {
+		Claims    []json.RawMessage `json:"claims"`
+		Signature []byte            `json:"signature"`
+	}{claims, signature})
+	if err != nil {
+		return "", err
+	}
+	h := sha256.Sum256(wire)
+	return hex.EncodeToString(h[:]), nil
+}
+
+const sourceJoinTrustDomain = "wick/control-plane/source-join-trust/v1\x00"
+const sourceJoinResumeTrustDomain = "wick/control-plane/source-join-resume-trust/v1\x00"
+
+// Verify a public, narrowly scoped delegation using the existing root-pinned
+// baseline owner key. The network cannot choose a new root or recovery key.
+func verifySourceJoinTrust(s *nodeclient.SignedSourceJoinTrust, d nodeclient.JoinDecision, a baselineRootAnchor, v verifiedBaselineProvisioning, now time.Time, scope ...nodeclient.JoinChallengeScope) (*ecdsa.PublicKey, error) {
+	if s == nil || v.owner == nil {
+		return nil, errLogicalRuntime
+	}
+	q := s.Claims
+	if !reflect.DeepEqual(q.Decision, d) || d.Strategy != "logical-merge" || d.Workspace != a.Workspace || d.SourceNode != a.NodeID || d.GraphID != a.GraphID || q.Origin != a.MachineOrigin || q.SourceRecoveryFingerprint != v.trust.RecoveryFingerprint || q.SourceRecoveryFingerprint != v.policy.RecoveryFingerprint || q.IssuedAt <= 0 || q.IssuedAt > now.UnixMilli() || q.ExpiresAt <= now.UnixMilli() {
+		return nil, errLogicalRuntime
+	}
+	domain := sourceJoinTrustDomain
+	if q.Resume == nil {
+		if q.ExpiresAt != d.ExpiresAt+300000 || q.IssuedAt >= d.ExpiresAt || d.ExpiresAt-q.IssuedAt > 300000 {
+			return nil, errLogicalRuntime
+		}
+	} else {
+		domain = sourceJoinResumeTrustDomain
+		if len(scope) != 1 || scope[0].TicketHash != d.TicketHash || scope[0].SourceNode != d.SourceNode || scope[0].RecipientNode != q.Resume.RecipientNode || scope[0].RecoveryFingerprint != q.Resume.RecoveryFingerprint || scope[0].ReceiptDigest != d.ReceiptDigest || !syncReference.MatchString(q.Resume.RecipientNode) || !validReceiverFingerprint(q.Resume.RecipientFingerprint) || !recoveryFingerprint.MatchString(q.Resume.RecoveryFingerprint) || q.ExpiresAt-q.IssuedAt > int64((30*time.Minute)/time.Millisecond) {
+			return nil, errLogicalRuntime
+		}
+	}
+	body, e := json.Marshal(q)
+	if e != nil || !verifyProvisioningSignature(v.owner, domain, body, s.Signature) {
+		return nil, errLogicalRuntime
+	}
+	ownerDER, e := x509.MarshalPKIXPublicKey(v.owner)
+	if e != nil {
+		return nil, e
+	}
+	seen := map[string]bool{base64.RawURLEncoding.EncodeToString(ownerDER): true}
+	var pin *ecdsa.PublicKey
+	for i, raw := range []string{q.Pins.JoinPublicDER, q.Pins.OwnerPublicDER, q.Pins.ReceiptPublicDER, q.Pins.RemotePublicDER} {
+		if seen[raw] {
+			return nil, errLogicalRuntime
+		}
+		seen[raw] = true
+		p, _, e := parseJoinPin(raw)
+		if e != nil {
+			return nil, e
+		}
+		fp, e := nodeclient.Fingerprint(p)
+		if e != nil || fp == a.OwnerFingerprint || fp == a.CustodySignerFingerprint || fp == v.trust.ReceiptFingerprint {
+			return nil, errLogicalRuntime
+		}
+		if i == 0 {
+			pin = p
+		}
+	}
+	return pin, nil
+}
+func (c *pairingController) sourceJoinAvailable() bool {
+	state, credential, _ := c.pairPaths()
+	if state == "" || credential == "" {
+		return false
+	}
+	_, e := readBaselineRootAnchor(nodeOptions{state: state, credential: credential})
+	return e == nil
+}
+func installSourceJoinTrust(a baselineRootAnchor, v verifiedBaselineProvisioning, q nodeclient.SourceJoinTrustClaims) error {
+	if v.custody.Mode == baselineLocalMode && (!localCustodyDirValid(a.LocalCustodyDir) || verifyLocalCorePins(a) != nil) {
+		return errLogicalRuntime
+	}
+	if !canonicalNodePath(v.trust.RecoveryPrivatePath) || !nodePathsDisjoint(v.trust.RecoveryPrivatePath, a.State) || !nodePathsDisjoint(v.trust.RecoveryPrivatePath, a.Credential) {
+		return errLogicalRuntime
+	}
+	raw, e := nodeRead(v.trust.RecoveryPrivatePath, 4096)
+	if e != nil {
+		return e
+	}
+	defer clear(raw)
+	recovery, e := hpke.MLKEM768X25519().NewPrivateKey(raw)
+	if e != nil || replica.Fingerprint(recovery.PublicKey().Bytes()) != q.SourceRecoveryFingerprint {
+		return errLogicalRuntime
+	}
+	home, e := os.UserHomeDir()
+	if e != nil || !canonicalNodePath(home) {
+		return errLogicalRuntime
+	}
+	custody := filepath.Join(home, ".config", "wick-control-plane", "source-join-"+q.Decision.TicketHash)
+	if !nodePathsDisjoint(custody, a.State) || !nodePathsDisjoint(custody, a.Credential) || !nodePathsDisjoint(custody, v.trust.RecoveryPrivatePath) {
+		return errLogicalRuntime
+	}
+	dir, e := privatePairParent(home, custody)
+	if e != nil {
+		return e
+	}
+	dir.Close()
+	b := localJoinBootstrap{Origin: q.Origin, Workspace: q.Decision.Workspace, Token: joinBootstrapToken{Decision: q.Decision, Pins: q.Pins}, RecoveryPrivatePath: v.trust.RecoveryPrivatePath}
+	return installJoinTrustSkeletonAt(b, a.NodeID, recovery, home, custody)
+}
+
+func (c *pairingController) sourceJoinTick(ctx context.Context, s pairingStatus, pinPath string) (string, error) {
+	if !s.Enrolled || (pinPath != "" && !canonicalNodePath(pinPath)) {
+		return "Source join pin unavailable", errLogicalRuntime
+	}
+	var pin *ecdsa.PublicKey
+	if pinPath != "" {
+		raw, e := nodeRead(pinPath, 4096)
+		if e != nil {
+			return "Source join pin unavailable", e
+		}
+		pin, _, e = parseJoinPin(base64.RawURLEncoding.EncodeToString(raw))
+		if e != nil {
+			return "Source join pin invalid", e
+		}
+	}
+	dir, lock, e := nodeState(s.State)
+	if e != nil {
+		return "Waiting for protected device", e
+	}
+	defer dir.Close()
+	defer lock.Close()
+	keys, e := nodeKeys(s.Credential, s.State)
+	if e != nil {
+		return "Source custody unavailable", e
+	}
+	defer keys.clear()
+	meta, device, e := loadNode(s.State, keys)
+	if e != nil {
+		return "Device enrollment unavailable", e
+	}
+	client, e := nodeclient.New(meta.Origin, meta.Workspace, c.roots, device)
+	if e != nil {
+		return "Gate connection unavailable", e
+	}
+	var enrolled protectedEnrollment
+	if nodeReadJSON(filepath.Join(s.State, sessionFile), &enrolled) != nil {
+		return "Enrollment unavailable", errLogicalRuntime
+	}
+	db, seq, e := nodeSequences(ctx, s.State, false)
+	if e != nil {
+		return "Device sequence unavailable", e
+	}
+	defer db.Close()
+	session, e := client.ResumeSession(keys.session, enrolled.Envelope, nodeclient.SessionIdentity{NodeID: enrolled.NodeID, Platform: meta.Platform, Device: &device.PublicKey}, seq)
+	if e != nil {
+		return "Enrollment unavailable", e
+	}
+	challenge, e := session.PollJoinSourceChallenge(ctx)
+	if e != nil {
+		return "Waiting for source challenge", e
+	}
+	if challenge == nil {
+		return "No pending source challenge", nil
+	}
+	var anchor baselineRootAnchor
+	var provision verifiedBaselineProvisioning
+	if challenge.SourceTrust != nil {
+		o := nodeOptions{state: s.State, credential: s.Credential}
+		anchor, e = readBaselineRootAnchor(o)
+		if e != nil {
+			return "Source baseline trust unavailable", e
+		}
+		provision, e = (&baselineProvisionedSource{o: o, anchor: anchor}).read()
+		if e != nil {
+			return "Source baseline trust unavailable", e
+		}
+		if meta.Origin != anchor.MachineOrigin || meta.Workspace != anchor.Workspace || enrolled.NodeID != anchor.NodeID {
+			return "Source identity mismatch", errLogicalRuntime
+		}
+		p, e := verifySourceJoinTrust(challenge.SourceTrust, challenge.Decision, anchor, provision, time.Now(), challenge.Scope)
+		if e != nil {
+			return "Source authority delegation denied", e
+		}
+		if pin != nil && !pin.Equal(p) {
+			return "Source authority pin mismatch", errLogicalRuntime
+		}
+		pin = p
+	}
+	if pin == nil {
+		return "Waiting for baseline-owner source authorization", errLogicalRuntime
+	}
+	policy := func(ctx context.Context, d nodeclient.JoinDecision, scope nodeclient.JoinChallengeScope) error {
+		if ctx.Err() != nil || scope.SourceNode != enrolled.NodeID || !reflect.DeepEqual(d, challenge.Decision) {
+			return errLogicalRuntime
+		}
+		return sourceJoinEvidence(nodeOptions{state: s.State, credential: s.Credential}, dir, d)
+	}
+	// Retain exact opaque offer to retry ambiguous transport acknowledgements.
+	// The file contains neither the challenge secret nor expected response.
+	name := "join-offer-" + challenge.Scope.ChallengeID + ".json"
+	var offer nodeclient.JoinChallengeOffer
+	if filepath.Base(name) != name {
+		return "Invalid challenge", errLogicalRuntime
+	}
+	saved, e := nodeRead(filepath.Join(s.State, name), 8192)
+	if e == nil {
+		if json.Unmarshal(saved, &offer) != nil || !reflect.DeepEqual(offer.Scope, challenge.Scope) || policy(ctx, challenge.Decision, challenge.Scope) != nil {
+			return "Source challenge state invalid", errLogicalRuntime
+		}
+		// Revalidate exact signed invitation/challenge through the native helper
+		// before retrying stored opaque ciphertext; it is never replaced.
+		if _, e = nodeclient.CreateJoinChallengeOffer(ctx, *challenge, pin, time.Now(), policy); e != nil {
+			return "Source proof denied", e
+		}
+	} else if errors.Is(e, os.ErrNotExist) {
+		offer, e = nodeclient.CreateJoinChallengeOffer(ctx, *challenge, pin, time.Now(), policy)
+		if e != nil {
+			return "Source receipt or owner decision not verified", e
+		}
+		serialized, e := json.Marshal(offer)
+		if e != nil || nodePublish(dir, name, serialized) != nil {
+			return "Cannot retain source challenge", errLogicalRuntime
+		}
+	} else {
+		return "Source challenge journal unavailable", e
+	}
+	if challenge.SourceTrust != nil {
+		if e = sourceJoinEvidence(nodeOptions{state: s.State, credential: s.Credential}, dir, challenge.Decision); e != nil {
+			return "Source receipt unavailable", e
+		}
+		current, e := (&baselineProvisionedSource{o: nodeOptions{state: s.State, credential: s.Credential}, anchor: anchor}).read()
+		if e != nil || !reflect.DeepEqual(current.bundle, provision.bundle) {
+			return "Source trust changed during join", errLogicalRuntime
+		}
+		if e = installSourceJoinTrust(anchor, current, challenge.SourceTrust.Claims); e != nil {
+			return "Source trust setup unavailable", e
+		}
+	}
+	if e = session.SubmitJoinChallengeOffer(ctx, offer); e != nil {
+		return "Source challenge awaiting acknowledgement", e
+	}
+	return "Source recovery challenge sent", nil
+}

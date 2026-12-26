@@ -173,6 +173,11 @@ func VerifyManifest(m Manifest, binaryPath string) error {
 	if !ProtoVersionSupported(m.ProtoVersion) {
 		return fmt.Errorf("proto v%d unsupported (host speaks v%d–v%d)", m.ProtoVersion, MinProtoVersion, ProtoVersion)
 	}
+	if m.Service != nil {
+		if err := m.Service.ValidateAdminPage(); err != nil {
+			return err
+		}
+	}
 	if err := m.ValidateHostAccess(); err != nil {
 		return err
 	}

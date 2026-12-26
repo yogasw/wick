@@ -12,11 +12,38 @@
 # Override app:  APP=myapp REPO=org/myapp sh -c "$(curl -fsSL https://yogasw.github.io/wick/install.sh)"
 set -eu
 
+WITH_SERVICE=""; LEGACY_CONTROL_PLANE=0
+case "${1:-}" in
+  --control-plane) WITH_SERVICE=control_plane; LEGACY_CONTROL_PLANE=1; shift ;;
+  --with-service)
+    WITH_SERVICE="${2:-}"
+    [ -n "$WITH_SERVICE" ] || { echo "--with-service requires a service key." >&2; exit 2; }
+    shift 2 ;;
+  --help|-h) printf '%s\n' 'Usage: install.sh [--with-service KEY | --control-plane]' '  --with-service KEY  install a missing official service plugin on Linux; configure it separately.' '  --control-plane     legacy Control Plane setup shortcut.'; exit 0 ;;
+esac
+case "$WITH_SERVICE" in
+  *[!a-z0-9_-]*|-*|*-) echo "Invalid service key." >&2; exit 2 ;;
+esac
+[ "${#WITH_SERVICE}" -le 64 ] || { echo "Invalid service key." >&2; exit 2; }
+# Never accept a Gate token in argv. Do not echo arbitrary arguments, even on error.
+[ "$#" = 0 ] || { echo "Unsupported installer arguments. Pairing tokens go only into Wick, not the install command." >&2; exit 2; }
+
 APP="${APP:-wick-agent}"          # override: APP=myapp curl ... | sh
 REPO="${REPO:-yogasw/wick}"      # override: REPO=owner/myapp curl ... | sh
 TOKEN="${TOKEN:-}"               # private repo → TOKEN=ghp_... at runtime
+case "$TOKEN" in wickpair1.*) echo "A Gate pairing token must never be sent to GitHub. Enter it only in Wick." >&2; exit 2;; esac
 
 OS=$(uname -s)
+if [ -n "$WITH_SERVICE" ]; then
+  if [ "$OS" != Linux ] || [ -n "${TERMUX_VERSION:-}" ] ||
+     case "${PREFIX:-}" in *com.termux*) true;; *) false;; esac; then
+    echo "Optional service handoff is verified on Linux only. Install Wick without this option on Termux/Android or macOS." >&2
+    exit 2
+  fi
+  [ "$APP" = wick-agent ] && [ "$REPO" = yogasw/wick ] || {
+    echo "Optional service handoff supports the official Wick installer only." >&2; exit 2;
+  }
+fi
 ARCH=$(uname -m)
 case "$ARCH" in
   x86_64|amd64) ARCH=amd64 ;;
@@ -277,6 +304,47 @@ start_agent() {
   fi
 }
 
+# The optional handoff installs a missing service, never an update or enable.
+service_handoff() {
+  [ -n "$WITH_SERVICE" ] || return 0
+  service_bin="$1"
+  [ -x "$service_bin" ] || { echo "Wick binary not found; cannot prepare the service." >&2; return 1; }
+  if [ "$LEGACY_CONTROL_PLANE" = 1 ]; then
+    service_help=$("$service_bin" plugin --help </dev/null 2>/dev/null) || return 1
+    printf '%s\n' "$service_help" | grep -q 'control-plane-status' || {
+      echo "This Wick release lacks the legacy Control Plane handoff. Update Wick first." >&2; return 1;
+    }
+  fi
+  service_list=$("$service_bin" plugin list </dev/null 2>/dev/null) || {
+    echo "Could not read installed plugin state; no service change made." >&2; return 1;
+  }
+  service_rows=$(printf '%s\n' "$service_list" | awk -v key="$WITH_SERVICE" '$1==key && $2=="service" {n++} END {print n+0}')
+  if [ "$service_rows" = 0 ]; then
+    echo "→ installing official service: $WITH_SERVICE"
+    # A bare name is a path when it exists locally. Resolve in an empty
+    # directory, using the ordinary official catalog, with no stdin.
+    service_tmp=$(mktemp -d)
+    if ! (cd "$service_tmp" && unset WICK_PLUGIN_CATALOG &&
+      "$service_bin" plugin install --expect-service "$WITH_SERVICE" "$WITH_SERVICE" </dev/null); then
+      rm -rf "$service_tmp"
+      echo "Official service package unavailable or Wick is outdated. No setup attempted." >&2
+      return 1
+    fi
+    rm -rf "$service_tmp"
+  fi
+  if [ "$LEGACY_CONTROL_PLANE" = 1 ]; then
+    "$service_bin" plugin control-plane-status </dev/null || {
+      echo "Control Plane not ready for terminal handoff. Update/enable it explicitly in Wick Admin. No pairing attempted." >&2; return 1;
+    }
+    printf '%s\n' \
+      "Next: open Admin → Advanced → Wick Control Plane, then generate a fresh Gate token and paste it once." \
+      "Or from this installation's local operator terminal: wick-agent plugin control-plane-pair --confirm-exclusions" \
+      "Do not put a Gate token in the installer command, environment, URL or history. Pairing is not database join or sync."
+  else
+    printf '%s\n' "Review service $WITH_SERVICE in Wick Admin. Setup is a separate local operator action."
+  fi
+}
+
 # Termux first — $PREFIX with com.termux marker
 if [ -n "${PREFIX:-}" ] && echo "$PREFIX" | grep -q 'com.termux'; then
   if [ "$SKIP_APP" = "1" ]; then
@@ -425,6 +493,7 @@ case "$OS" in
     fi
     install_gotty "$HOME/.local/bin" "linux"
     start_agent "$(command -v "$APP" 2>/dev/null || echo "$HOME/.local/bin/$APP")"
+    service_handoff "$(command -v "$APP" 2>/dev/null || echo "$HOME/.local/bin/$APP")"
     ;;
   *)
     echo "unsupported OS: $OS (use install.ps1 for Windows)" >&2

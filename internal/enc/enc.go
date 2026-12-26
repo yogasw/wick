@@ -81,6 +81,16 @@ type Service struct {
 // Service is valid but Disabled() returns true; callers MUST short-
 // circuit on that flag rather than letting empty/zero crypto run.
 func New(masterKeyHex string) (*Service, error) {
+	if pqwrap.RemoteRequired() {
+		if masterKeyHex != "" {
+			return nil, errors.New("enc: local master key conflicts with workspace RKMS")
+		}
+		master, protector, err := pqwrap.CoreRemoteMaterial()
+		if err != nil {
+			return nil, err
+		}
+		return &Service{pq: protector, masterKey: master, keyCache: map[string][]byte{}}, nil
+	}
 	if disabledFromEnv() {
 		if os.Getenv("WICK_PQ_PRIVATE_FILE") != "" || os.Getenv("WICK_PQ_BUNDLE_FILE") != "" {
 			return nil, errors.New("enc: WICK_ENC_DISABLE conflicts with PQ encryption")

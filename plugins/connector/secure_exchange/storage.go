@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
 	"errors"
@@ -77,6 +78,9 @@ func (c *envelopeCipher) upgradeEnvelope(token string, skipped *int) (string, er
 }
 
 func masterKey(dir string) (string, error) {
+	if pqwrap.RemoteRequired() {
+		return "", pqwrap.ErrRemoteLocked
+	}
 	path := filepath.Join(dir, "master.key")
 	data, err := os.ReadFile(path)
 	if err == nil {
@@ -105,6 +109,9 @@ func masterKey(dir string) (string, error) {
 // Only the standard host layout can opt into a shared recipient.
 // A broken shared bundle must never fall back to the old vault key.
 func vaultProtector(folder string) (pqwrap.Protector, error) {
+	if pqwrap.RemoteRequired() {
+		return pqwrap.Protector{}, pqwrap.ErrRemoteLocked
+	}
 	dir := filepath.Join(folder, "pq")
 	bundle := filepath.Join(dir, "core.bundle")
 	st, err := os.Lstat(bundle)
@@ -129,6 +136,27 @@ func vaultProtector(folder string) (pqwrap.Protector, error) {
 }
 
 func openStore(dir string) (*Service, error) {
+	var remoteCipher *envelopeCipher
+	if pqwrap.RemoteRequired() {
+		folder := filepath.Join(dir, "vault")
+		if err := pqwrap.RejectLocalFiles(filepath.Join(folder, "master.key"), filepath.Join(folder, "pq", "private.key")); err != nil {
+			return nil, err
+		}
+		master, protector, err := pqwrap.RemoteMaterial(pqwrap.ExchangeStore)
+		if err != nil {
+			return nil, err
+		}
+		block, err := aes.NewCipher(master)
+		clear(master)
+		if err != nil {
+			return nil, err
+		}
+		aead, err := cipher.NewGCMWithRandomNonce(block)
+		if err != nil {
+			return nil, err
+		}
+		remoteCipher = &envelopeCipher{a: aead, pq: protector}
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
@@ -147,17 +175,20 @@ func openStore(dir string) (*Service, error) {
 	if err := os.Chmod(folder, 0700); err != nil {
 		return nil, err
 	}
-	master, err := masterKey(folder)
-	if err != nil {
-		return nil, err
-	}
-	crypt, err := newCipher(master)
-	if err != nil {
-		return nil, err
-	}
-	crypt.pq, err = vaultProtector(folder)
-	if err != nil {
-		return nil, err
+	crypt := remoteCipher
+	if crypt == nil {
+		master, err := masterKey(folder)
+		if err != nil {
+			return nil, err
+		}
+		crypt, err = newCipher(master)
+		if err != nil {
+			return nil, err
+		}
+		crypt.pq, err = vaultProtector(folder)
+		if err != nil {
+			return nil, err
+		}
 	}
 	db, err := gorm.Open(sqlite.Open(filepath.Join(folder, "exchange.db")+"?_pragma=busy_timeout(5000)"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {

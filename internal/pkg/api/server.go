@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/yogasw/wick/internal/accesstoken"
 	"github.com/yogasw/wick/internal/admin"
+	adminview "github.com/yogasw/wick/internal/admin/view"
 	"github.com/yogasw/wick/internal/agents/a2aserver"
 	"github.com/yogasw/wick/internal/agents/agentctl"
 	"github.com/yogasw/wick/internal/agents/airouter"
@@ -131,6 +133,7 @@ import (
 	"github.com/yogasw/wick/internal/pkg/upgrade"
 	pluginreplace "github.com/yogasw/wick/internal/plugins/replace"
 	pluginsource "github.com/yogasw/wick/internal/plugins/source"
+	"github.com/yogasw/wick/internal/pqwrap"
 	"github.com/yogasw/wick/internal/processctl"
 	serviceplugin "github.com/yogasw/wick/internal/services/plugin"
 	"github.com/yogasw/wick/internal/skinstate"
@@ -235,6 +238,11 @@ func NewServer() *Server {
 		Str("app_name", appname.Resolve()).
 		Msg("server: runtime mode")
 
+	if pqwrap.RemoteRequired() {
+		if _, err := pqwrap.Load(); err != nil {
+			log.Fatal().Err(err).Msg("workspace RKMS boot locked")
+		}
+	}
 	db := postgres.NewGORM(cfg.Database)
 	postgres.Migrate(db)
 
@@ -2352,6 +2360,7 @@ func NewServer() *Server {
 	})
 	// Type-level sharing: a custom connector's creator always sees its type.
 	connectorsSvc.SetTypeOwnerResolver(customConnSvc.OwnerOfKey)
+	configsSvc.SetReplicaCustomLoaded(customConnSvc.ReplicaDefinitionLoaded)
 	// Paste-page AI tab: the provider list resolves live per render /
 	// per parse, so adding or disabling a provider instance shows up
 	// without a restart. Only structured-output-capable providers
@@ -3676,6 +3685,17 @@ func NewServer() *Server {
 	// (public / admin-issued token / wick session). Admin API under
 	// /manager/api/service-plugins; plugin callbacks under /x/-/api/.
 	servicePlugins := serviceplugin.NewHost(serviceplugin.NewTokens(filepath.Join(connplugin.RootDir(), "service-tokens.json")), "")
+	servicePlugins.RequireAdminStepUp = authMidd.RequireSensitivePasskey
+	servicePlugins.RenderAdminPage = func(req *http.Request, svc *serviceplugin.Service, doc wickplugin.AdminPageView) ([]byte, error) {
+		user := login.GetUser(req.Context())
+		if user == nil || !user.IsAdmin() {
+			return nil, errors.New("administrator required")
+		}
+		var out bytes.Buffer
+		err := adminview.NativeServicePage(user, svc.Key, svc.Manifest.Meta.Name, doc).Render(req.Context(), &out)
+		return out.Bytes(), err
+	}
+
 	servicePlugins.BaseURL = func() string { return strings.TrimRight(configsSvc.AppURL(), "/") }
 	servicePlugins.SessionUser = func(req *http.Request) *serviceplugin.User {
 		u := login.GetUser(req.Context())
@@ -3690,7 +3710,7 @@ func NewServer() *Server {
 	// the inner mux r, not the outer middleware chain.
 	hostAPISvc := startHostAPI(context.Background(), hostAPIDeps{
 		db: db, router: r, auth: authSvc, pats: tokensSvc, configs: configsSvc,
-		connectors: connectorsSvc, layout: agentsLayout, service: servicePlugins,
+		connectors: connectorsSvc, custom: customConnSvc, layout: agentsLayout, service: servicePlugins,
 		send: func(ctx context.Context, _, sessionID, text string) (bool, error) {
 			if agentsPool == nil {
 				return false, errors.New("agent pool is not running")

@@ -415,3 +415,91 @@ func TestSetForwardedKeepsInboundProto(t *testing.T) {
 		t.Fatalf("other host proto = %q", got)
 	}
 }
+
+type adminTestTransport struct{}
+
+func (adminTestTransport) RoundTrip(_ *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("admin plugin page"))}, nil
+}
+
+func TestAdminPageOnlyForAdministratorsAndLoadedServices(t *testing.T) {
+	host := NewHost(nil, t.TempDir())
+	host.SessionUser = func(r *http.Request) *User {
+		switch r.Header.Get("Cookie") {
+		case "session=admin":
+			return &User{ID: "admin", Admin: true}
+		case "session=ok":
+			return &User{ID: "user"}
+		default:
+			return nil
+		}
+	}
+	sm := wickplugin.ServiceModule{
+		Meta:      wickplugin.ToolMeta{Name: "Service pairing"},
+		AdminPage: "/pair",
+		Routes:    []wickplugin.ServiceRoute{{Prefix: "/pair", Auth: wickplugin.AuthAdmin}},
+	}
+	svc := host.Add("authy", "1.0", sm, "not spawned")
+	svc.Sup.status.State = StateRunning
+	svc.Sup.rt = adminTestTransport{}
+	path := "/x/authy/pair"
+	for _, tc := range []struct {
+		cookie string
+		code   int
+	}{
+		{"", 401}, {"session=ok", 403}, {"session=admin", 200},
+	} {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Cookie", tc.cookie)
+		req.Header.Set("X-Wick-User-Admin", "true")
+		w := httptest.NewRecorder()
+		host.ServeHTTP(w, req)
+		if w.Code != tc.code {
+			t.Fatalf("session %q: got %d, want %d", tc.cookie, w.Code, tc.code)
+		}
+		if tc.code == 200 && (w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("X-Frame-Options") != "DENY") {
+			t.Fatalf("missing admin response protections: %v", w.Header())
+		}
+	}
+	host.RequireAdminStepUp = func(w http.ResponseWriter, _ *http.Request, key string) bool {
+		if key != "plugin:authy" {
+			t.Errorf("step-up key=%s", key)
+		}
+		http.Error(w, "step-up required", http.StatusForbidden)
+		return false
+	}
+	denied := httptest.NewRequest("GET", path, nil)
+	denied.Header.Set("Cookie", "session=admin")
+	rejected := httptest.NewRecorder()
+	host.ServeHTTP(rejected, denied)
+	if rejected.Code != 403 || !strings.Contains(rejected.Body.String(), "step-up required") {
+		t.Fatalf("step-up did not deny: %d", rejected.Code)
+	}
+	// The same policy protects direct manager configuration and metadata.
+	manager := http.NewServeMux()
+	host.RegisterAdmin(manager, func(next http.Handler) http.Handler { return next })
+	for _, target := range []struct{ method, path string }{{"GET", "/manager/api/service-plugins/authy"}, {"POST", "/manager/api/service-plugins/authy/config"}} {
+		r := httptest.NewRequest(target.method, target.path, nil)
+		r.Header.Set("Cookie", "session=admin")
+		w := httptest.NewRecorder()
+		manager.ServeHTTP(w, r)
+		if w.Code != 403 || !strings.Contains(w.Body.String(), "step-up required") {
+			t.Fatalf("manager %s %s bypassed step-up: %d", target.method, target.path, w.Code)
+		}
+	}
+	pages := host.AdminPages()
+	if len(pages) != 1 || pages[0].Href != "/x/authy/pair" || pages[0].Name != "Service pairing" {
+		t.Fatalf("views=%+v", pages)
+	}
+	host.Remove("authy")
+	if len(host.AdminPages()) != 0 {
+		t.Fatal("removed service still discoverable")
+	}
+	req := httptest.NewRequest("GET", path, nil)
+	req.Header.Set("Cookie", "session=admin")
+	w := httptest.NewRecorder()
+	host.ServeHTTP(w, req)
+	if w.Code != 404 {
+		t.Fatalf("removed=%d", w.Code)
+	}
+}

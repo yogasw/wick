@@ -58,11 +58,19 @@ decision when no admin has touched the scope; *declaration* is the
 | `rest.write` | `Rest` with POST/PUT/PATCH/DELETE | **OFF** | destructive | `rest` |
 | `db.read` | `Query` (`POST /api/query`, `write=false`) | **OFF** | – | `db` |
 | `db.write` | `Query` with `write=true` | **OFF** | destructive | `db` |
+| `replica.metadata.read` | `Invoke` method `replica.metadata.capture` for exact approved metadata | **OFF** | – | – |
+| `replica.metadata.apply` | `Invoke` method `replica.metadata.apply` with exact signed ciphertext receipt | **OFF** | destructive | – |
 | `events.publish` | `Invoke` method `events.publish` (`POST /api/invoke`): wakes the watches whose `wake_on` matches `<plugin key>:<topic>`; plugin-level, no acting user | allow | – | – |
 | `datadir` | none — declarative: keeps a persistent data folder | allow | – | – |
 | `http.mount` | Serve fixed connector pages and scripts on the Wick origin with session or token authentication | **OFF** | sensitive | `http_routes` |
 | `http.mount.public` | Allow unauthenticated connector routes in addition to `http.mount` | **OFF** | sensitive | `public_http_routes` |
 | `net.listen` | none — declarative: opens a local port | allow | – | – |
+
+Replica scopes are off by default and require an independently approved mapping.
+Approved connector settings can include reviewed portable credentials, such as
+API tokens. Core seals these values before delivery and opens and stores them
+only on an authorized recipient; the plugin does not receive plaintext. OAuth
+accounts and refresh tokens, sessions, device-local secrets and ACLs are excluded.
 
 `Invoke` (`POST /api/invoke`) calls a method by name and uses **that
 method's** scope; there is no separate "invoke" scope. `ListMethods` lists
@@ -190,6 +198,7 @@ back to `wick_pat`.
 | Route `Auth` | Identity |
 |---|---|
 | `wick-session` (`service.Session`) | the signed-in user opening the route |
+| `wick-admin` (`service.Admin`) | the signed-in administrator opening the route; non-admins are rejected at the host |
 | `token` (`service.Token`) | the owner of the access token: the admin who generated or last rotated it (`X-Wick-Token-Owner-Id`); a token with no recorded owner falls back to `wick_pat` |
 | `public` (`service.Public`), and background work outside any request | `wick_pat`; empty → refused |
 

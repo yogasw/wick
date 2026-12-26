@@ -1,0 +1,175 @@
+// Local integration candidate. Named private RPC capabilities only.
+import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
+import {SQLiteStore} from "../worker/src/store.ts";
+import {createChunkProgress,productionGraphId} from "./chunk-progress.ts";
+import type {EnvelopeScope} from "./key-envelope-registry.ts";
+import {createPhysicalRuntime} from "./physical-delta-runtime.ts";
+import type {PhysicalRuntimeEnv} from "./physical-delta-runtime.ts";
+import {parseChunkPolicyProbe} from "./chunk-policy-probe.ts";
+import type {JoinRestoreAccess,JoinRestoreProof} from "./join-r2-restore-policy.ts";
+type Phase="stage"|"promote"|"verify";
+interface Env extends PhysicalRuntimeEnv {
+  WORKSPACE_ID:string;
+  SYNC_AUTHORITY_STATUS_MODE?:string;
+  SYNC_AUTHORITY_GRAPH_ID?:string;
+  CHUNK_PROGRESS?:DurableObjectNamespace<ChunkProgressRegistry>;
+  SYNC_NODE_IDENTITY?:{
+    authenticateIntent(workspace:string,node:string,token:unknown,sequence:unknown,proof:unknown,intent:string):Promise<{workspace:string,nodeId:string}|null>;
+    isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>;
+  };
+  CHUNK_STORAGE?:{transfer(phase:Phase,entry:unknown,lease:string,body?:Uint8Array):Promise<unknown>};
+  KEY_ENVELOPE_R2_REQUIRED?:string;
+  WORKSPACE_RECOVERY_DEPOSIT_ENABLED?:string;
+  WORKSPACE_RECOVERY_REQUIRED?:string;
+  KEY_ENVELOPE_READINESS?:{resolveCommitted(scope:Omit<EnvelopeScope,"recoveryFingerprint"|"envelopeSHA256">):Promise<EnvelopeScope|null>;verifyReplica?(scope:EnvelopeScope):Promise<boolean>};
+  CHUNK_READER?:{read(entry:unknown,lease:string):Promise<Uint8Array>};
+  JOIN_R2_RESTORE_ENABLED?:string;
+  JOIN_R2_RESTORE_ACCESS?:{authorize(proof:JoinRestoreProof,credential:unknown):Promise<JoinRestoreAccess>;revalidate(access:JoinRestoreAccess):Promise<boolean>};
+  CHUNK_RECEIPT_SIGNER?:{signClaims(claims:readonly (string|number)[]):Promise<string>};
+}
+export class ChunkProgressRegistry extends DurableObject<Env> {
+  progress:ReturnType<typeof createChunkProgress>;
+  private physical:ReturnType<typeof createPhysicalRuntime>;
+  constructor(ctx:DurableObjectState,env:Env){
+    super(ctx,env);
+    const store=new SQLiteStore(ctx.storage);
+    this.progress=createChunkProgress({
+      store,
+      productionGraphId:productionGraphId(env.SYNC_AUTHORITY_STATUS_MODE,env.SYNC_AUTHORITY_GRAPH_ID),
+      authenticate:async(workspace,sender,intent,cred:any)=>{
+        if(workspace!==env.WORKSPACE_ID||!env.SYNC_NODE_IDENTITY||!cred||cred.nodeId!==sender)return false;
+        const identity=await env.SYNC_NODE_IDENTITY.authenticateIntent(workspace,sender,cred.token,cred.sequence,cred.proof,intent);
+        return identity?.workspace===workspace&&identity?.nodeId===sender;
+      },
+      live:async(workspace,node)=>workspace===env.WORKSPACE_ID&&await env.SYNC_NODE_IDENTITY?.isProofRegisteredAndNotRevoked(workspace,node)===true,
+      transfer:async(...args)=>{if(!env.CHUNK_STORAGE)throw Error("chunk_storage_unconfigured");return env.CHUNK_STORAGE.transfer(...args);},
+      resolveEnvelope:async(scope)=>{if(!env.KEY_ENVELOPE_READINESS)throw Error("key_envelope_unconfigured");return env.KEY_ENVELOPE_READINESS.resolveCommitted(scope);},
+      verifyEnvelopeReplica:env.KEY_ENVELOPE_R2_REQUIRED==="true"?async(scope)=>await env.KEY_ENVELOPE_READINESS?.verifyReplica?.(scope)===true:undefined,
+      verifyPhysicalReplica:async(scope)=>await env.KEY_ENVELOPE_READINESS?.verifyReplica?.(scope)===true,
+      workspaceRecoveryEnabled:env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED==="true",
+      workspaceRecoveryRequired:env.WORKSPACE_RECOVERY_REQUIRED==="true",
+      verifyWorkspaceReplica:async(scope)=>await env.KEY_ENVELOPE_READINESS?.verifyReplica?.(scope)===true,
+      read:async(...args)=>{if(!env.CHUNK_READER)throw Error("chunk_reader_unconfigured");return env.CHUNK_READER.read(...args);},
+      joinRestore:env.JOIN_R2_RESTORE_ENABLED==="true"&&env.JOIN_R2_RESTORE_ACCESS?{
+        authorize:(proof,credential)=>env.JOIN_R2_RESTORE_ACCESS!.authorize(proof,credential),
+        revalidate:access=>env.JOIN_R2_RESTORE_ACCESS!.revalidate(access),
+      }:undefined,
+      sign:async(claims)=>{if(!env.CHUNK_RECEIPT_SIGNER)throw Error("chunk_signer_unconfigured");return env.CHUNK_RECEIPT_SIGNER.signClaims(claims);},
+    });
+    this.physical=createPhysicalRuntime(env,store,p=>this.progress.physicalBaselineEvidence(p));
+  }
+  eligiblePhysicalPolicy(policy:unknown){return this.physical.eligiblePhysicalPolicy(policy);}
+  installPhysicalPolicy(policy:unknown,signature:unknown){return this.physical.installPhysicalPolicy(policy,signature);}
+  physicalInitialize(...args:Parameters<typeof this.physical.ensureInitialized>){return this.physical.ensureInitialized(...args);}
+  physicalStatus(...args:Parameters<typeof this.physical.status>){return this.physical.status(...args);}
+  physicalReceipt(...args:Parameters<typeof this.physical.getReceipt>){return this.physical.getReceipt(...args);}
+  physicalPublish(...args:Parameters<typeof this.physical.publish>){return this.physical.publish(...args);}
+  physicalNext(...args:Parameters<typeof this.physical.next>){return this.physical.next(...args);}
+  physicalRead(...args:Parameters<typeof this.physical.download>){return this.physical.download(...args);}
+  authorizePhysicalStorage(...args:Parameters<typeof this.physical.authorizePhysicalStorage>){return this.physical.authorizePhysicalStorage(...args);}
+  async readiness(){
+    const graphId=productionGraphId(this.env.SYNC_AUTHORITY_STATUS_MODE,this.env.SYNC_AUTHORITY_GRAPH_ID);
+    if(!graphId||!this.env.SYNC_NODE_IDENTITY||!this.env.CHUNK_STORAGE||!this.env.KEY_ENVELOPE_READINESS||!this.env.CHUNK_READER||!this.env.CHUNK_RECEIPT_SIGNER)
+      throw Error("sync_authority_status_unavailable");
+    return {version:1,workspaceId:this.env.WORKSPACE_ID,graphId,mode:"production",
+      status:await this.progress.hasVerifiedBaseline(this.env.WORKSPACE_ID)?"verified":"linked"};
+  }
+  joinSourceEvidence(workspace:string,sourceNode:string,dataset:string,graph:string){if(workspace!==this.env.WORKSPACE_ID)throw Error("join_source_evidence_denied");return this.progress.joinSourceEvidence(workspace,sourceNode,dataset,graph);}
+  backupProgress(){
+    const graphId=productionGraphId(this.env.SYNC_AUTHORITY_STATUS_MODE,this.env.SYNC_AUTHORITY_GRAPH_ID);
+    if(!graphId)throw Error("sync_authority_status_unavailable");
+    return {version:1,workspaceId:this.env.WORKSPACE_ID,graphId,mode:"production",rows:this.progress.backupProgress(this.env.WORKSPACE_ID)};
+  }
+  setRule(p:any,enabled:boolean,expectedEpoch:number){if(p?.workspace!==this.env.WORKSPACE_ID)throw Error("chunk_scope_invalid");return this.progress.setRule(p,enabled,expectedEpoch);}
+  initialApproved(p:any){return p?.workspace===this.env.WORKSPACE_ID&&this.progress.initialApproved(p);}
+  begin(...args:Parameters<typeof this.progress.begin>){return this.progress.begin(...args);}
+  receipt(...args:Parameters<typeof this.progress.receipt>){return this.progress.receipt(...args);}
+  operation(...args:Parameters<typeof this.progress.operation>){return this.progress.operation(...args);}
+  ensure(...args:Parameters<typeof this.progress.ensure>){return this.progress.ensure(...args);}
+  ensureRange(...args:Parameters<typeof this.progress.ensureRange>){return this.progress.ensureRange(...args);}
+  status(...args:Parameters<typeof this.progress.status>){return this.progress.status(...args);}
+  commit(...args:Parameters<typeof this.progress.commit>){return this.progress.commit(...args);}
+  renewReceipt(...args:Parameters<typeof this.progress.renewReceipt>){return this.progress.renewReceipt(...args);}
+  readChunk(...args:Parameters<typeof this.progress.readChunk>){return this.progress.readChunk(...args);}
+  readJoinManifest(...args:Parameters<typeof this.progress.readJoinManifest>){if(this.env.JOIN_R2_RESTORE_ENABLED!=="true")throw Error("join_restore_unavailable");return this.progress.readJoinManifest(...args);}
+  readJoinChunk(...args:Parameters<typeof this.progress.readJoinChunk>){if(this.env.JOIN_R2_RESTORE_ENABLED!=="true")throw Error("join_restore_unavailable");return this.progress.readJoinChunk(...args);}
+  joinCommittedChunk(...args:Parameters<typeof this.progress.joinCommittedChunk>){return this.env.JOIN_R2_RESTORE_ENABLED==="true"?this.progress.joinCommittedChunk(...args):false;}
+  verifyPolicy(...args:Parameters<typeof this.progress.verifyPolicy>){return this.progress.verifyPolicy(...args);}
+  eligible(raw:unknown){const probe=parseChunkPolicyProbe(raw);if(probe.workspace!==this.env.WORKSPACE_ID)return false;return this.progress.eligible(probe);}
+  authorizeLease(lease:string,entry:unknown,phase:Phase){
+    if(!["stage","promote","verify"].includes(phase))throw Error("chunk_write_lease_invalid");
+    return this.progress.authorizeLease(lease,entry,phase);
+  }
+  authorizeReadLease(lease:string,entry:unknown){return this.progress.authorizeLease(lease,entry,"read");}
+}
+function registry(env:Env){
+  if(!env.CHUNK_PROGRESS||!env.WORKSPACE_ID)throw Error("chunk_authority_unconfigured");
+  return env.CHUNK_PROGRESS.getByName(env.WORKSPACE_ID);
+}
+// Bind only to trusted owner policy manager, never storage or browser.
+export class ChunkPolicyManager extends WorkerEntrypoint<Env>{
+  setRule(...args:Parameters<ChunkProgressRegistry["setRule"]>){return registry(this.env).setRule(...args);}
+  initialApproved(p:unknown){return registry(this.env).initialApproved(p);}
+}
+// Bind to authenticated private transport only. No storage keys or grants.
+export class ChunkCoordinator extends WorkerEntrypoint<Env>{
+  begin(...args:Parameters<ChunkProgressRegistry["begin"]>){return registry(this.env).begin(...args);}
+  receipt(...args:Parameters<ChunkProgressRegistry["receipt"]>){return registry(this.env).receipt(...args);}
+  operation(...args:Parameters<ChunkProgressRegistry["operation"]>){return registry(this.env).operation(...args);}
+  ensure(...args:Parameters<ChunkProgressRegistry["ensure"]>){return registry(this.env).ensure(...args);}
+  ensureRange(...args:Parameters<ChunkProgressRegistry["ensureRange"]>){return registry(this.env).ensureRange(...args);}
+  status(...args:Parameters<ChunkProgressRegistry["status"]>){return registry(this.env).status(...args);}
+  commit(...args:Parameters<ChunkProgressRegistry["commit"]>){return registry(this.env).commit(...args);}
+  verifyPolicy(raw:unknown,credential:unknown){const probe=parseChunkPolicyProbe(raw);if(probe.mode!=="backup")throw Error("chunk_policy_probe_invalid");return registry(this.env).verifyPolicy(probe,credential);}
+}
+export class ChunkLeaseVerifier extends WorkerEntrypoint<Env>{
+  authorizeLease(...args:Parameters<ChunkProgressRegistry["authorizeLease"]>){return registry(this.env).authorizeLease(...args);}
+}
+
+// Bind only to the approved recipient ingress, never storage or policy manager.
+export class ChunkRecipientCoordinator extends WorkerEntrypoint<Env>{
+  renewReceipt(...args:Parameters<ChunkProgressRegistry["renewReceipt"]>){return registry(this.env).renewReceipt(...args);}
+  readChunk(...args:Parameters<ChunkProgressRegistry["readChunk"]>){return registry(this.env).readChunk(...args);}
+  verifyPolicy(raw:unknown,credential:unknown){const probe=parseChunkPolicyProbe(raw);if(probe.mode!=="restore")throw Error("chunk_policy_probe_invalid");return registry(this.env).verifyPolicy(probe,credential);}
+}
+export class ChunkReadLeaseVerifier extends WorkerEntrypoint<Env>{
+  authorizeReadLease(...args:Parameters<ChunkProgressRegistry["authorizeReadLease"]>){return registry(this.env).authorizeReadLease(...args);}
+}
+
+// Bind only to Gate's existing owner-authenticated overview. No mutation,
+ // object names, manifest data, caller scope or grant methods.
+export class ChunkAuthorityStatus extends WorkerEntrypoint<Env>{
+  readiness(){return registry(this.env).readiness();}
+  backupProgress(){return registry(this.env).backupProgress();}
+}
+
+
+// Bind only to the independently approved baseline policy signer.
+export class BaselinePolicyEligibility extends WorkerEntrypoint<Env>{eligible(raw:unknown){return registry(this.env).eligible(raw);}}
+
+// Private custody verifier only. Never expose through public Gate or device HTTP.
+export class JoinBaselineEvidence extends WorkerEntrypoint<Env>{evidence(workspace:string,node:string,dataset:string,graph:string){return registry(this.env).joinSourceEvidence(workspace,node,dataset,graph);}}
+
+// Bind only to the separately reviewed machine ingress in the existing Gate
+// Worker. No ordinary recipient or public RPC can use this capability.
+export class JoinR2ChunkReader extends WorkerEntrypoint<Env>{
+  readManifest(...args:Parameters<ChunkProgressRegistry["readJoinManifest"]>){return registry(this.env).readJoinManifest(...args);}
+  readChunk(...args:Parameters<ChunkProgressRegistry["readJoinChunk"]>){return registry(this.env).readJoinChunk(...args);}
+}
+export class JoinR2ChunkEvidence extends WorkerEntrypoint<Env>{
+  committedChunk(...args:Parameters<ChunkProgressRegistry["joinCommittedChunk"]>){return registry(this.env).joinCommittedChunk(...args);}
+}
+
+// Bind to proof-authenticated machine ingress only; no owner mutation or leases.
+export class PhysicalDeltaCoordinator extends WorkerEntrypoint<Env>{
+  initialize(...args:Parameters<ChunkProgressRegistry["physicalInitialize"]>){return registry(this.env).physicalInitialize(...args);}
+  status(...args:Parameters<ChunkProgressRegistry["physicalStatus"]>){return registry(this.env).physicalStatus(...args);}
+  receipt(...args:Parameters<ChunkProgressRegistry["physicalReceipt"]>){return registry(this.env).physicalReceipt(...args);}
+  publish(...args:Parameters<ChunkProgressRegistry["physicalPublish"]>){return registry(this.env).physicalPublish(...args);}
+  next(...args:Parameters<ChunkProgressRegistry["physicalNext"]>){return registry(this.env).physicalNext(...args);}
+  read(...args:Parameters<ChunkProgressRegistry["physicalRead"]>){return registry(this.env).physicalRead(...args);}
+}
+// Private Storage lease verifier only. Cannot initialize or publish.
+export class PhysicalDeltaLeaseVerifier extends WorkerEntrypoint<Env>{
+ authorizePhysicalStorage(...args:Parameters<ChunkProgressRegistry["authorizePhysicalStorage"]>){return registry(this.env).authorizePhysicalStorage(...args);}
+}
