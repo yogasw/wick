@@ -49,6 +49,15 @@ This dated evidence supersedes earlier observations above where they differ. No 
 
 These observations supersede earlier entries where they differ. Cumulative checklist remains **22/40**, since the full live scenarios are not yet complete.
 
+### 2026-12-26 verified detached source recovery (12:10 WIB)
+
+- At 12:05 WIB native diagnostics reported a prior `provider-recovery` failure at 12:01:21, with the encrypted generation-one checkpoint intact and a later managed retry holding the device lock. Root storage on the actual Wick data filesystem fell to about 341 MiB free. The inactive, reproducible Go compilation cache was cleared using `go clean -cache` only; approximately 506 MiB reclaimed, database health remained OK, and module cache, keys, configuration, original backup, and rollback artifacts were not removed.
+- At 12:08 WIB all 154 retained baseline ciphertext chunks were observed at exactly the signed expected indices and lengths, for 160,518,536 bytes total; cache files were private mode 0600 and owned by root. The native cache only publishes these files after independent digest/length verification and current authorization. The previous diagnostic error predates the successful later cache writes.
+- At 12:10 WIB the managed runtime's normal setup return was independently observed with a generation-one checkpoint and both generation-one recovery verification markers recorded (12:08:21 WIB). The fully verified ciphertext cache and detached plaintext scratch were cleaned by the existing runtime; scratch contains zero files, journal retains the encrypted checkpoint and lock only, and root data filesystem has about 986 MiB free. The marker is written only after the detached R2 reconstruction, authenticated receipt, schema/integrity and exact-chain recovery verification; the diagnostic label by itself is not evidence. This confirms **source backup recoverability**, not a generation >1 incremental receipt, recipient import or two-peer Data Match.
+- Ari reported that the Devices UI still looks unchanged at 12:06 WIB. The temporary owner browser session was no longer available after its environment restarted; the actual latest owner-visible diagnostic remains unknown. Independent source audit of the deployed exact Join evidence adapter and its Gate status conversion found no additional deterministic mismatch. Do not deploy speculative changes or infer an authorization; the recipient must show the current correct action and complete fresh owner passkey approval before import.
+
+No additional acceptance checkbox is marked: the cumulative checklist remains 22/40 until the full live incremental and recipient scenarios have independent evidence.
+
 ### Completed component/fixture subchecks
 
 These are the previously passed Go/Worker/browser suites, not a declaration of
