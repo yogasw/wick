@@ -1183,7 +1183,7 @@
                         {#if canWrite && infrastructure?.workspaceRecoveryDeposit}
                           <button type="button" onclick={()=>void openRecipient(join.peerId,'recovery:'+join.peerId)}>View source recovery: {peerLabel}</button>
                         {/if}
-                      {:else if join.r2Restore==='restore-evidence-unavailable'}<p role="status">{#if !join.r2RestoreReason || deviceJoinEvidenceObservation(node)!==restoreEvidenceExplanation(join.r2RestoreReason)}{restoreEvidenceExplanation(join.r2RestoreReason)} {/if}Existing pairing is preserved; no pairing retry is needed. Use Refresh devices to recheck.</p>
+                      {:else if join.r2Restore==='restore-evidence-unavailable'}<p role="status">{#if !join.r2RestoreReason || deviceJoinEvidenceObservation(node)!==restoreEvidenceExplanation(join.r2RestoreReason,join.r2RestoreRowObservation)}{restoreEvidenceExplanation(join.r2RestoreReason,join.r2RestoreRowObservation)} {/if}Existing pairing is preserved; no pairing retry is needed. Use Refresh devices to recheck.</p>
                       {:else if join.r2Restore==='awaiting-envelope'}<p role="status">Restore approved · preparing encrypted recovery envelope</p>
                       {:else if join.r2Restore==='envelope-ready'}<p role="status">Recovery envelope ready · waiting for R2 snapshot validation</p>
                       {:else if join.r2Restore==='snapshot-validated' && join.r2Preview}<p role="status">R2 snapshot validation reported · {join.r2Preview.connectorCount} connectors · {join.r2Preview.customDefinitionCount} custom definitions. Live import and Data match are separate.</p>

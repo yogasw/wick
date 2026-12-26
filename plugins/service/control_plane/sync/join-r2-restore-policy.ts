@@ -1,3 +1,4 @@
+import type { JoinRestoreRowObservation } from './join-restore-observation.ts';
 // Private, purpose-bound authorization for reading an existing immutable R2
 // baseline for an already paired recipient. No public routes, storage grants,
 // production bindings, plaintext or private recovery key in this module.
@@ -283,54 +284,89 @@ export function createJoinR2RestorePolicy(d:Deps){
   if(await opaqueDigest(bytes)!==row.digest||!await revalidate({intent:access.intent,envelopeDigest:row.digest}))throw deny();
   return bytes;
  }
- // The no-permit hint uses this synchronous lookup inside the exact claim
- // transaction; the legacy owner status path shares the same absence rule.
- // A malformed or unexpected existing row is not equivalent to no permit.
- function ownerNoPermit(tx:Store,decision:DatabaseJoinDecision,recipient:JoinRecipient){
-  return decision.workspace===d.workspace&&decision.graphId===d.graphId&&
-    text(decision.sourceNode,id)&&text(recipient.nodeId,id)&&
-    decision.sourceNode!==recipient.nodeId&&text(decision.ticketHash,token)&&
-    tx.get(revoked(decision.sourceNode))===undefined&&tx.get(revoked(recipient.nodeId))===undefined&&
-    tx.get<Row>(key(decision.ticketHash))===undefined;
+ // Observe only the exact permit row in the existing verified claim
+ // transaction. A recorded row is not proof of a usable grant. No raw
+ // receipt, key, scope, signature or provider detail leaves this observation.
+ function ownerRowObservation(tx:Store,decision:DatabaseJoinDecision,recipient:JoinRecipient):JoinRestoreRowObservation{
+  if(decision.workspace!==d.workspace||decision.graphId!==d.graphId||
+    !text(decision.sourceNode,id)||!text(recipient.nodeId,id)||
+    decision.sourceNode===recipient.nodeId||!text(decision.ticketHash,token))return 'invalid';
+  if(tx.get(revoked(decision.sourceNode))!==undefined||tx.get(revoked(recipient.nodeId))!==undefined)return 'revoked';
+  const row=tx.get<Row>(key(decision.ticketHash));
+  if(row===undefined)return 'absent';
+  if(!row?.intent||!matchesJoin(row.intent,decision,recipient)||!same(row.decision,decision)||
+    !same(row.recipient,recipient)||!Number.isSafeInteger(row.intent.expiresAt)||row.intent.expiresAt<=0)return 'invalid';
+  if(row.preview)return 'recorded-preview';
+  return row.intent.expiresAt<=d.now()?'recorded-expired':'recorded-unexpired';
  }
- // Owner-only aggregate status for this already paired exact Join.
+ function ownerNoPermit(tx:Store,decision:DatabaseJoinDecision,recipient:JoinRecipient){
+  return ownerRowObservation(tx,decision,recipient)==='absent';
+ }
+ async function liveOwnerPair(i:JoinRestoreIntent){
+  const [source,recipient]=await Promise.all([d.live(i.workspace,i.sourceNode),d.live(i.workspace,i.recipientNode)]);
+  return source===true&&recipient===true;
+ }
+ function currentOwnerRow(row:Row){
+  const i=row.intent;
+  return d.store.atomic(tx=>tx.get(revoked(i.sourceNode))===undefined&&
+    tx.get(revoked(i.recipientNode))===undefined&&same(row,tx.get(key(i.ticketHash))));
+ }
+ // Owner-only aggregate status for this already paired exact Join. This
+ // read does not authorize a restore; approval still revalidates separately.
  async function ownerStatus(decision:DatabaseJoinDecision,recipient:JoinRecipient){
   const row=d.store.get<Row>(key(decision.ticketHash));
   if(row===undefined){
    if(!ownerNoPermit(d.store,decision,recipient))throw deny();
    return {state:'not-started'};
   }
-  if(!row)throw deny();
-  if(!matchesJoin(row.intent,decision,recipient)||!same(row.decision,decision)||!same(row.recipient,recipient))throw deny();
-  // Completed preview is historical evidence, not renewed storage access.
-  // Expiry alone must not send an already paired device back to Pair.
-  if(await d.live(row.intent.workspace,row.intent.sourceNode)!==true||await d.live(row.intent.workspace,row.intent.recipientNode)!==true||!d.store.atomic(tx=>!tx.get(revoked(row.intent.sourceNode))&&!tx.get(revoked(row.intent.recipientNode))&&same(row,tx.get(key(row.intent.ticketHash)))))return {state:'expired-or-revoked'};
-  // Display metadata only from the persisted exact owner-approved permit.
-  // It is not a claim that the backup key is a local or workspace-RKMS key
-  // currently active on either device. Never return the permit or public key.
-  const recoveryIdentity:JoinRecoveryIdentity={sourceRecoveryFingerprint:row.intent.sourceRecoveryFingerprint,recipientRecoveryFingerprint:row.intent.recipientRecoveryFingerprint,keyEpoch:row.intent.keyEpoch};
-  // Optional independently verified R2 custody of this exact historical
-  // baseline; it does not prove that a device has unlocked via RKMS.
-  if(d.workspaceRecoveryEnabled)try{
-   const e=await d.sourceEvidence(row.intent.workspace,row.intent.sourceNode,row.intent.dataset,row.intent.graphId);
-   if(e&&matchesSource(row.intent,e)&&text(e.workspaceRecoveryFingerprint,hash)&&e.workspaceRecoveryFingerprint!==row.intent.sourceRecoveryFingerprint&&e.workspaceRecoveryFingerprint!==row.intent.recipientRecoveryFingerprint)
-    recoveryIdentity.workspaceRecoveryFingerprint=e.workspaceRecoveryFingerprint;
-  }catch{/* leave workspace custody unknown */}
-  if(d.workspaceRecoveryEnabled&&(await d.live(row.intent.workspace,row.intent.sourceNode)!==true||await d.live(row.intent.workspace,row.intent.recipientNode)!==true||!d.store.atomic(tx=>!tx.get(revoked(row.intent.sourceNode))&&!tx.get(revoked(row.intent.recipientNode))&&same(row,tx.get(key(row.intent.ticketHash))))))return {state:'expired-or-revoked'};
+  if(!row?.intent||!matchesJoin(row.intent,decision,recipient)||!same(row.decision,decision)||
+      !same(row.recipient,recipient)||!Number.isSafeInteger(row.intent.expiresAt)||row.intent.expiresAt<=0)throw deny();
+  const i=row.intent;
+  if(!currentOwnerRow(row)||!await liveOwnerPair(i))return {state:'expired-or-revoked'};
+  // Completed preview is historical signed evidence, not renewed storage
+  // access. Its optional workspace custody check may be unavailable.
+  const sourceEvidence=()=>d.sourceEvidence(i.workspace,i.sourceNode,i.dataset,i.graphId);
+  let source:JoinSourceEvidence|null=null;
+  if(row.preview){
+   if(d.workspaceRecoveryEnabled)try{source=await sourceEvidence();}catch{/* optional custody remains unknown */}
+  }else{
+   // Incomplete permits need exact source and independent current possession.
+   // Those checks are read-only and independent; reuse source evidence for
+   // workspace identity rather than making the same private call repeatedly.
+   const [evidence,possessed]=await Promise.all([sourceEvidence(),d.verifiedPossession(decision,recipient)]);
+   if(!matchesSource(i,evidence)||possessed!==true)return {state:'expired-or-revoked'};
+   source=evidence;
+  }
+  const recoveryIdentity:JoinRecoveryIdentity={
+    sourceRecoveryFingerprint:i.sourceRecoveryFingerprint,
+    recipientRecoveryFingerprint:i.recipientRecoveryFingerprint,
+    keyEpoch:i.keyEpoch,
+  };
+  if(d.workspaceRecoveryEnabled&&source&&matchesSource(i,source)&&text(source.workspaceRecoveryFingerprint,hash)&&
+      source.workspaceRecoveryFingerprint!==i.sourceRecoveryFingerprint&&
+      source.workspaceRecoveryFingerprint!==i.recipientRecoveryFingerprint){
+    recoveryIdentity.workspaceRecoveryFingerprint=source.workspaceRecoveryFingerprint;
+  }
+  let envelopeReady=false;
+  if(!row.preview&&i.expiresAt>d.now()){
+   if(!valid(i,d,d.now()))return {state:'expired-or-revoked'};
+   if(row.envelopeDigest)envelopeReady=await committedEnvelope(i,row.envelopeDigest);
+  }
+  // After every awaited observation, recheck both independently live nodes
+  // and the exact stored row and local revocation fence. Never promote a
+  // changed row or a stale permit into an owner action.
+  // A preview with disabled optional custody made no further asynchronous
+  // observation after the initial pair check. Avoid redoing that same read.
+  if((!row.preview||d.workspaceRecoveryEnabled)&&!await liveOwnerPair(i)||!currentOwnerRow(row)){
+    return {state:'expired-or-revoked'};
+  }
   if(row.preview)return {state:'snapshot-validated',recoveryIdentity,preview:{connectorCount:row.preview.connectorCount,customDefinitionCount:row.preview.customDefinitionCount,verifiedAt:row.preview.verifiedAt}};
-  if(row.intent.expiresAt<=d.now()){
-   // Private owner status only: preserve the exact prior mode across flag
-   // changes. No signature, envelope ciphertext or recipient public key.
-   if(!matchesSource(row.intent,await d.sourceEvidence(row.intent.workspace,row.intent.sourceNode,row.intent.dataset,row.intent.graphId))||
-      await d.verifiedPossession(decision,recipient)!==true||await d.live(row.intent.workspace,row.intent.sourceNode)!==true||await d.live(row.intent.workspace,row.intent.recipientNode)!==true||
-      !d.store.atomic(tx=>!tx.get(revoked(row.intent.sourceNode))&&!tx.get(revoked(row.intent.recipientNode))&&same(row,tx.get(key(row.intent.ticketHash)))))return {state:'expired-or-revoked'};
-   const {expiresAt:_,...renewalScope}=row.intent;
+  if(i.expiresAt<=d.now()){
+   const {expiresAt:_,...renewalScope}=i;
    return {state:'resume-required',renewalScope};
   }
-  if(!await check(row.intent)||await d.verifiedPossession(decision,recipient)!==true)return {state:'expired-or-revoked'};
-  if(row.envelopeDigest&&await committedEnvelope(row.intent,row.envelopeDigest)){
-   return {state:'envelope-ready',recoveryIdentity};
-  }
+  if(!valid(i,d,d.now()))return {state:'expired-or-revoked'};
+  if(envelopeReady)return {state:'envelope-ready',recoveryIdentity};
   return {state:'awaiting-envelope',recoveryIdentity};
  }
  async function reportPreview(proof:JoinRestoreProof,preview:JoinRestorePreview,credential:unknown){
@@ -353,5 +389,5 @@ export function createJoinR2RestorePolicy(d:Deps){
   if(workspace!==d.workspace||!text(node,id))throw deny();
   d.store.atomic(tx=>tx.put(revoked(node),true));
  }
- return {approve,poll,authorize,revalidate,publishEnvelope,readEnvelope,ownerStatus,ownerNoPermit,reportPreview,revokeNode};
+ return {approve,poll,authorize,revalidate,publishEnvelope,readEnvelope,ownerStatus,ownerNoPermit,ownerRowObservation,reportPreview,revokeNode};
 }

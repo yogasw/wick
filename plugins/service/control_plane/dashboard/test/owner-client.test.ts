@@ -323,4 +323,7 @@ test('restore diagnostic reasons are allowlisted and only included on unavailabl
  assert.equal((await load({...join,r2RestoreReason:'source-evidence-timeout'})).nodes[0].logicalJoins[0].r2RestoreReason,'source-evidence-timeout');
  assert.equal((await load({...join,r2RestoreReason:'PRIVATE_PROVIDER_ERROR'})).nodes[0].logicalJoins[0].r2RestoreReason,undefined);
  assert.equal((await load({...join,r2Restore:'not-started',r2RestoreReason:'source-evidence-timeout'})).nodes[0].logicalJoins[0].r2RestoreReason,undefined);
+ assert.equal((await load({...join,r2RestoreReason:'restore-status-timeout',r2RestoreRowObservation:'recorded-expired'})).nodes[0].logicalJoins[0].r2RestoreRowObservation,'recorded-expired');
+ assert.equal((await load({...join,r2RestoreRowObservation:'PRIVATE_PROVIDER_ERROR'})).nodes[0].logicalJoins[0].r2RestoreRowObservation,undefined);
+ assert.equal((await load({...join,r2Restore:'resume-required',r2RestoreRowObservation:'recorded-expired'})).nodes[0].logicalJoins[0].r2RestoreRowObservation,undefined);
 });

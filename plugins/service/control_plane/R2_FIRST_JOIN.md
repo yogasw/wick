@@ -199,3 +199,11 @@ read-only observation instead of opening another status RPC to the same durable
 object. Existing permits and older workers retain the bounded status path.
 The existing source-evidence and owner approval checks run independently before
 any restore grant; an observation alone never authorizes restoration.
+
+For a recorded permit, the owner's read-only status path runs independent
+node liveness and source/possession checks concurrently, retaining exact scope
+and a final current-row/revocation and live-node check. Historical preview
+acknowledgements remain distinct from a new live grant. A timed-out status
+may show a sanitized local row observation: absent, recorded unexpired,
+recorded expired, recorded preview, revoked, or invalid. This describes stored
+metadata only and cannot authorize restore or claim a permit is valid.

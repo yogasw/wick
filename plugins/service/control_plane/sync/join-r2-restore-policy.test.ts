@@ -65,6 +65,81 @@ test('no-permit observation uses exact row absence and local revocation in the c
  assert.equal(source.deps.store.atomic(tx=>source.api.ownerNoPermit(tx,source.decision,source.recipient)),false);
  source.db.close();
 });
+test('existing expired owner status keeps exact renewal scope with bounded independent reads',async()=>{
+ const f=fixture();
+ await f.api.approve(f.intent,f.decision,f.recipient,{});
+ f.expire();
+ let liveReads=0,sourceReads=0,possessionReads=0;
+ const delay=()=>new Promise<void>(resolve=>setTimeout(resolve,700));
+ const slow=createJoinR2RestorePolicy({...f.deps,workspaceRecoveryEnabled:true,
+  live:async(...args)=>{liveReads++;await delay();return f.deps.live(...args)},
+  sourceEvidence:async(...args)=>{sourceReads++;await delay();return f.deps.sourceEvidence(...args)},
+  verifiedPossession:async(...args)=>{possessionReads++;await delay();return f.deps.verifiedPossession(...args)},
+ });
+ const observe=()=>f.deps.store.atomic(tx=>slow.ownerRowObservation(tx,f.decision,f.recipient));
+ assert.equal(observe(),'recorded-expired');
+ const started=performance.now();
+ const {expiresAt:_,...renewalScope}=f.intent;
+ assert.deepEqual(await slow.ownerStatus(f.decision,f.recipient),{state:'resume-required',renewalScope});
+ // Old serial 6+ live reads, two source reads and possession would exceed
+ // the four-second owner budget with this synthetic 700ms RPC latency.
+ assert.ok(performance.now()-started<4000,'status exceeded owner read budget');
+ assert.equal(liveReads,4);
+ assert.equal(sourceReads,1);
+ assert.equal(possessionReads,1);
+ f.current(false);
+ assert.deepEqual(await slow.ownerStatus(f.decision,f.recipient),{state:'expired-or-revoked'});
+ f.db.close();
+});
+test('owner status fails closed if row or revocation changes during concurrent observations',async()=>{
+ const f=fixture();
+ await f.api.approve(f.intent,f.decision,f.recipient,{});
+ const observe=(api=f.api)=>f.deps.store.atomic(tx=>api.ownerRowObservation(tx,f.decision,f.recipient));
+ assert.equal(observe(),'recorded-unexpired');
+ const rotated=createJoinR2RestorePolicy({...f.deps,sourceEvidence:async(...args)=>{
+  const key='join-restore:permit:'+f.decision.ticketHash,row=f.deps.store.get(key);
+  f.deps.store.put(key,{...row,intent:{...row.intent,expiresAt:row.intent.expiresAt+100}});
+  return f.deps.sourceEvidence(...args);
+ }});
+ assert.deepEqual(await rotated.ownerStatus(f.decision,f.recipient),{state:'expired-or-revoked'});
+ const revoked=createJoinR2RestorePolicy({...f.deps,sourceEvidence:async(...args)=>{
+  f.api.revokeNode(f.intent.workspace,f.intent.recipientNode);
+  return f.deps.sourceEvidence(...args);
+ }});
+ assert.deepEqual(await revoked.ownerStatus(f.decision,f.recipient),{state:'expired-or-revoked'});
+ assert.equal(observe(),'revoked');
+ f.db.close();
+});
+test('historical preview status never elevates optional source failure into a fresh grant',async()=>{
+ const f=fixture();
+ await f.api.approve(f.intent,f.decision,f.recipient,{});
+ const rowKey='join-restore:permit:'+f.decision.ticketHash,row=f.deps.store.get(rowKey);
+ // Fixture represents the already accepted historical preview row.
+ f.deps.store.put(rowKey,{...row,preview:{manifestDigest:f.intent.manifestDigest,receiptDigest:f.intent.receiptDigest,
+   schemaDigest:hash('9'),connectorCount:2,customDefinitionCount:1,verifiedAt:f.deps.now()},previewSignature:'A'.repeat(86)});
+ f.expire();
+ let sourceReads=0,possessionReads=0;
+ const api=createJoinR2RestorePolicy({...f.deps,workspaceRecoveryEnabled:true,
+   sourceEvidence:async()=>{sourceReads++;throw Error('optional source unavailable')},
+   verifiedPossession:async()=>{possessionReads++;return false}
+ });
+ assert.equal(f.deps.store.atomic(tx=>api.ownerRowObservation(tx,f.decision,f.recipient)),'recorded-preview');
+ const status=await api.ownerStatus(f.decision,f.recipient);
+ assert.equal(status.state,'snapshot-validated');
+ assert.equal(status.preview?.connectorCount,2);
+ assert.equal(sourceReads,1);
+ assert.equal(possessionReads,0);
+ assert.equal(Object.hasOwn(status,'renewalScope'),false);
+ let previewLiveReads=0;
+ const withoutCustody=createJoinR2RestorePolicy({...f.deps,workspaceRecoveryEnabled:false,
+   live:async(...args)=>{previewLiveReads++;return f.deps.live(...args)}
+ });
+ assert.equal((await withoutCustody.ownerStatus(f.decision,f.recipient)).state,'snapshot-validated');
+ assert.equal(previewLiveReads,2);
+ f.live(false);
+ assert.deepEqual(await api.ownerStatus(f.decision,f.recipient),{state:'expired-or-revoked'});
+ f.db.close();
+});
 test('no retarget, different snapshot, replacement envelope or out-of-manifest chunk',async()=>{
  const f=fixture();await f.api.approve(f.intent,f.decision,f.recipient,{});
  await assert.rejects(f.api.approve({...f.intent,expiresAt:f.intent.expiresAt+1},f.decision,f.recipient,{}));

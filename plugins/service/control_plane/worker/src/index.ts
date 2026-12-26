@@ -1,3 +1,5 @@
+import { joinRestoreRowObservations } from '../../sync/join-restore-observation.ts';
+import type { JoinRestoreRowObservation } from '../../sync/join-restore-observation.ts';
 import {canonicalWickAdminOrigin} from '../../sync/wick-admin-origin.ts'
 import {parseNativeRuntime} from '../../sync/native-runtime-observation.ts'
 import {validMatchResult} from '../../sync/logical-data-match.ts'
@@ -917,6 +919,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
           let recheck:{requestedAt:number,status:string}|null=null
           let r2Restore:string|null=null
           let r2RestoreReason:RestoreEvidenceReason|null=null;
+          let restoreRowObservation:JoinRestoreRowObservation|null=null;
           let restoreReadFailure:RestoreEvidenceReason='restore-status-unavailable';
           let evidenceReadFailure:RestoreEvidenceReason='source-evidence-unavailable';
           let recoveryIdentity:{sourceRecoveryFingerprint:string;recipientRecoveryFingerprint:string;keyEpoch:number;workspaceRecoveryFingerprint?:string}|null=null
@@ -941,7 +944,11 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
             const v=await read(()=>authority.resumeStatus!(p.decision,p.recipient!));
             if(v&&['awaiting-authority','awaiting-recovery-proof','awaiting-artifact','resume-required'].includes(v.state)&&typeof v.resumeAvailable==='boolean'&&(v.sourceTrustExpiresAt===null||Number.isSafeInteger(v.sourceTrustExpiresAt))){
               state=v.state;sourceTrustExpiresAt=v.sourceTrustExpiresAt;resumeAvailable=v.resumeAvailable&&env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&dashboardMode(env)==='manage';
-              authoritativeNoPermit=v.state==='awaiting-artifact'&&!v.resumeAvailable&&v.restoreNoPermit===true;
+              authoritativeNoPermit=v.state==='awaiting-artifact'&&!v.resumeAvailable&&v.restoreNoPermit===true&&
+                (v.restoreRowObservation===undefined||v.restoreRowObservation==='absent');
+              if(v.state==='awaiting-artifact'&&joinRestoreRowObservations.some(s=>s===v.restoreRowObservation)){
+                restoreRowObservation=v.restoreRowObservation!;
+              }
             }else state='status-unavailable';
           }else if(p.recipient||state==='awaiting-artifact'){
             state='status-unavailable';
@@ -996,10 +1003,10 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
           // authority results, never offer a stale action for a rotated pair.
           if(JSON.stringify(readJoin(store,p.enrolledNodeId))!==JSON.stringify(p)||!joinSourceLive(store,p.decision.sourceNode)||!joinSourceLive(store,p.enrolledNodeId)){
             state='status-unavailable';sourceTrustExpiresAt=null;resumeAvailable=false;
-            dataMatch=null;r2Restore=null;r2RestoreReason=null;recoveryIdentity=null;r2Preview=null;mapping=null;
+            dataMatch=null;r2Restore=null;r2RestoreReason=null;restoreRowObservation=null;recoveryIdentity=null;r2Preview=null;mapping=null;
           }
           if(refresh&&state!=='status-unavailable'&&env.GATE_LOGICAL_MATCH_ENABLED==='true')recheck={requestedAt:refresh.requestedAt,status:dataMatch&&dataMatch.state!=='not-verified'?'complete':now()-refresh.requestedAt>180_000?'timeout':'pending'}
-          return {claim:p,source:p.decision.sourceNode,recipient:p.enrolledNodeId,state,sourceTrustExpiresAt,resumeAvailable,mapping,dataMatch,recheck,r2Restore,r2RestoreReason,r2Preview,recoveryIdentity}
+          return {claim:p,source:p.decision.sourceNode,recipient:p.enrolledNodeId,state,sourceTrustExpiresAt,resumeAvailable,mapping,dataMatch,recheck,r2Restore,r2RestoreReason,restoreRowObservation,r2Preview,recoveryIdentity}
         })()
       }))
       // No await after this fresh node snapshot: a revoked or rotated
@@ -1020,9 +1027,9 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
       }))
       const currentJoins=joinStatus.map(j=>{
         if(JSON.stringify(readJoin(store,j.recipient))===JSON.stringify(j.claim)&&joinSourceLive(store,j.source)&&joinSourceLive(store,j.recipient))return j;
-        return {...j,state:'status-unavailable',sourceTrustExpiresAt:null,resumeAvailable:false,mapping:null,dataMatch:null,recheck:null,r2Restore:null,r2RestoreReason:null,r2Preview:null,recoveryIdentity:null};
+        return {...j,state:'status-unavailable',sourceTrustExpiresAt:null,resumeAvailable:false,mapping:null,dataMatch:null,recheck:null,r2Restore:null,r2RestoreReason:null,restoreRowObservation:null,r2Preview:null,recoveryIdentity:null};
       });
-      const nodes=nodeRows.map(node=>{const logicalJoins=currentJoins.filter(j=>j.source===node.id||j.recipient===node.id).map(j=>({peerId:j.source===node.id?j.recipient:j.source,role:j.source===node.id?'source':'recipient',state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&j.resumeAvailable,mapping:j.mapping,match:j.dataMatch?.state??'not-verified',...(j.dataMatch?{dataMatch:j.dataMatch}:{}),...(j.recheck?{matchRecheck:j.recheck}:{}),...(j.r2Restore?{r2Restore:j.r2Restore}:{}),...(j.r2Restore==='restore-evidence-unavailable'&&j.r2RestoreReason?{r2RestoreReason:j.r2RestoreReason}:{}),...(j.r2Preview?{r2Preview:j.r2Preview}:{}),...(j.recoveryIdentity?{recoveryIdentity:j.recoveryIdentity}:{})}));const heartbeatStatus=node.revokedAt!==null?"revoked":node.lastSeen===null?"never":current-node.lastSeen>5*60_000?"stale":"current";const admin=wickAdminOrigin(env,node);return {...node,heartbeatStatus,...(admin?{wickAdminOrigin:admin}:{}),...(logicalJoins.length?{logicalJoins}:{})}})
+      const nodes=nodeRows.map(node=>{const logicalJoins=currentJoins.filter(j=>j.source===node.id||j.recipient===node.id).map(j=>({peerId:j.source===node.id?j.recipient:j.source,role:j.source===node.id?'source':'recipient',state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&j.resumeAvailable,mapping:j.mapping,match:j.dataMatch?.state??'not-verified',...(j.dataMatch?{dataMatch:j.dataMatch}:{}),...(j.recheck?{matchRecheck:j.recheck}:{}),...(j.r2Restore?{r2Restore:j.r2Restore}:{}),...(j.r2Restore==='restore-evidence-unavailable'&&j.r2RestoreReason?{r2RestoreReason:j.r2RestoreReason}:{}),...(j.r2Restore==='restore-evidence-unavailable'&&j.restoreRowObservation?{r2RestoreRowObservation:j.restoreRowObservation}:{}),...(j.r2Preview?{r2Preview:j.r2Preview}:{}),...(j.recoveryIdentity?{recoveryIdentity:j.recoveryIdentity}:{})}));const heartbeatStatus=node.revokedAt!==null?"revoked":node.lastSeen===null?"never":current-node.lastSeen>5*60_000?"stale":"current";const admin=wickAdminOrigin(env,node);return {...node,heartbeatStatus,...(admin?{wickAdminOrigin:admin}:{}),...(logicalJoins.length?{logicalJoins}:{})}})
       const pendingRevocations = pendingRevocationCount(store)
       // Publish only the actual validated machine endpoint and workspace, never
       // Access settings, registry internals or tokens. This path has passed owner auth.

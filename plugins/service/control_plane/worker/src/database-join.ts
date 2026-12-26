@@ -1,3 +1,4 @@
+import type { JoinRestoreRowObservation } from '../../sync/join-restore-observation.ts';
 // Database join authorization lives behind a private service binding. A
 // pairing ticket is an opaque reference to one signed authority decision;
 // neither the token nor the registry contains a recovery private key.
@@ -76,6 +77,7 @@ export type JoinResumeStatus={
   resumeAvailable:boolean;
   // Private display observation from the same exact claim transaction, never a permit.
   restoreNoPermit?:true;
+  restoreRowObservation?:JoinRestoreRowObservation;
 }
 export interface JoinOwnerProof {jwt:string;origin:string;joinPasskey?:{label:string;nonce:string;assertion:unknown}}
 

@@ -1,3 +1,4 @@
+import type { JoinRestoreRowObservation } from '../../sync/join-restore-observation.ts';
 import type { RestoreEvidenceReason } from './owner-types.ts';
 import type { OwnerNode, OwnerInfrastructure } from './owner-client.ts';
 // Pure helpers for the owner dashboard view. Kept outside the component so
@@ -176,7 +177,7 @@ const physicalNodeLabels = {
   syncing:'Syncing changes', 'cycle-verified':'Node reports successful sync check',
   'receipt-verified':'Node reports successful sync check', paused:'Sync paused', 'layout-review':'Baseline layout review required',
 } as const;
-export function restoreEvidenceExplanation(reason:RestoreEvidenceReason|undefined){
+export function restoreEvidenceExplanation(reason:RestoreEvidenceReason|undefined,row?:JoinRestoreRowObservation){
   const labels:Record<RestoreEvidenceReason,string> = {
     'restore-status-timeout':'Restore authority timed out.',
     'restore-status-unavailable':'Restore authority is unavailable.',
@@ -185,14 +186,23 @@ export function restoreEvidenceExplanation(reason:RestoreEvidenceReason|undefine
     'source-evidence-mismatch':'The source backup no longer matches this Join.',
     'restore-intent-invalid':'The recovery scope does not pass validation.',
   };
-  return reason===undefined?'The exact original backup’s restore evidence is unavailable.':labels[reason];
+  const observations:Record<JoinRestoreRowObservation,string>={
+    'absent':'No permit recorded.',
+    'recorded-unexpired':'Permit recorded; validity unchecked.',
+    'recorded-expired':'Expired permit recorded.',
+    'recorded-preview':'Restore preview recorded; validity unchecked.',
+    'revoked':'Local revocation recorded.',
+    'invalid':'Permit record could not be validated.',
+  };
+  const detail=reason===undefined?'The exact original backup’s restore evidence is unavailable.':labels[reason];
+  return row?detail+' '+observations[row]:detail;
 }
 // The compact card shows the reason only for the matching authoritative Join
 // state. Other pending joins or native observations cannot override it.
 export function deviceJoinEvidenceObservation(node:OwnerNode){
   if(deviceJoinLabel(node)!=='Restore evidence unavailable')return null;
   const join=node.logicalJoins?.find(j=>j.r2Restore==='restore-evidence-unavailable'&&j.r2RestoreReason);
-  return join?.r2RestoreReason?restoreEvidenceExplanation(join.r2RestoreReason):null;
+  return join?.r2RestoreReason?restoreEvidenceExplanation(join.r2RestoreReason,join.r2RestoreRowObservation):null;
 }
 const restoreNodeLabels = {
   off:'R2 restore disabled on node', starting:'Restore starting', 'waiting-owner':'Waiting for restore approval',

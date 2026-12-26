@@ -190,6 +190,8 @@ test('exact restore diagnostics explain the blocker and restrict manual retry',(
  assert.equal(restoreEvidenceExplanation('source-evidence-mismatch'),'The source backup no longer matches this Join.');
  assert.equal(restoreEvidenceExplanation('restore-intent-invalid'),'The recovery scope does not pass validation.');
  assert.equal(deviceJoinEvidenceObservation(restore('source-evidence-timeout')),'Backup evidence check timed out.');
+ assert.equal(restoreEvidenceExplanation('restore-status-timeout','recorded-expired'),'Restore authority timed out. Expired permit recorded.');
+ assert.equal(restoreEvidenceExplanation('restore-status-timeout','recorded-unexpired'),'Restore authority timed out. Permit recorded; validity unchecked.');
  assert.equal(deviceJoinEvidenceObservation(restore(undefined)),null);
  assert.equal(deviceJoinEvidenceObservation(node({logicalJoins:[{state:'awaiting-artifact',r2Restore:'not-started',r2RestoreReason:'source-evidence-timeout'}]})),null);
  assert.equal(deviceJoinStatusRetry(restore('source-evidence-timeout'),now,now),true);

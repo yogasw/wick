@@ -850,6 +850,26 @@ test('owner lists exact approved backup recovery identities, not key material or
   assert.equal(hintedEvidenceReads,1);
   assert.equal((await f.call('/v1/nodes')).status,401);
  }finally{unblockRestore!();unblockMapping!();delete env.LOGICAL_MAPPING_CANDIDATES}
+ // Existing exact row observation may explain an unavailable status but
+ // cannot bypass the private status check or supply renewal scope.
+ env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>({state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,restoreNoPermit:true,restoreRowObservation:'recorded-expired'});
+ let recordedReads=0;
+ env.JOIN_R2_RESTORE_OWNER.status=async()=>{recordedReads++;throw Error('PRIVATE_FIXTURE_DO_NOT_FORWARD')};
+ for(const node of (await (await f.owner('/v1/nodes')).json()).nodes){
+  assert.equal(node.logicalJoins[0].r2Restore,'restore-evidence-unavailable');
+  assert.equal(node.logicalJoins[0].r2RestoreRowObservation,'recorded-expired');
+  assert.equal(node.logicalJoins[0].renewalScope,undefined);
+ }
+ assert.equal(recordedReads,1);
+ env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>({state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,restoreRowObservation:'PRIVATE_FIXTURE_DO_NOT_FORWARD'});
+ for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)assert.equal(node.logicalJoins[0].r2RestoreRowObservation,undefined);
+ env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>({state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,restoreRowObservation:'recorded-expired'});
+ env.JOIN_R2_RESTORE_OWNER.status=async()=>({state:'resume-required',renewalScope:{private:'PRIVATE_FIXTURE_DO_NOT_FORWARD'}});
+ for(const node of (await (await f.owner('/v1/nodes')).json()).nodes){
+  assert.equal(node.logicalJoins[0].r2Restore,'resume-required');
+  assert.equal(node.logicalJoins[0].r2RestoreRowObservation,undefined);
+  assert.equal(node.logicalJoins[0].renewalScope,undefined);
+ }
  // A non-literal hint cannot suppress the bounded legacy status lookup.
  let fallbackReads=0;
  env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>({state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,restoreNoPermit:'true'});

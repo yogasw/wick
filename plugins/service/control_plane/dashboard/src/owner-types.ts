@@ -1,3 +1,4 @@
+import type { JoinRestoreRowObservation } from '../../sync/join-restore-observation.ts';
 // Public dashboard contracts. The Worker response remains untrusted until
 // the owner client allowlist validators have checked and copied it.
 export type JoinState = 'awaiting-recovery-key' | 'awaiting-authority' | 'awaiting-recovery-proof' | 'awaiting-artifact' | 'expired' | 'resume-required' | 'status-unavailable';
@@ -51,6 +52,7 @@ export interface LogicalJoin {
     recoveryIdentity?: RecoveryIdentity;
     r2Restore?: RestoreStage;
     r2RestoreReason?: RestoreEvidenceReason;
+    r2RestoreRowObservation?: JoinRestoreRowObservation;
     r2Preview?: {
         connectorCount: number;
         customDefinitionCount: number;

@@ -1,3 +1,4 @@
+import type { JoinRestoreRowObservation } from './join-restore-observation.ts';
 // Private authority foundation: no public routes, no storage grant methods.
 // Signed decisions are derived from independently verified source receipts
 // and an owner ceremony, never from a browser-provided receipt.
@@ -69,7 +70,7 @@ export interface PrivateJoinDeps {
   verifiedSource:(intent:Readonly<JoinIssueIntent>,expected?:Readonly<VerifiedSource>)=>Promise<VerifiedSource|null>
   verifyRecipient:(decision:Readonly<DatabaseJoinDecision>,recipient:Readonly<JoinRecipient>)=>Promise<boolean>
   // Synchronous, read-only observation in the exact claim transaction.
-  restoreNoPermit?:(tx:Store,decision:DatabaseJoinDecision,recipient:JoinRecipient)=>boolean
+  observeRestoreRow?:(tx:Store,decision:DatabaseJoinDecision,recipient:JoinRecipient)=>JoinRestoreRowObservation
   authenticateChallenge:ChallengeAuth
   signSourceTrust?:(decision:DatabaseJoinDecision,proof:JoinOwnerProof)=>Promise<SignedSourceJoinTrust|null>
   verifyResumeOwner?:(intent:JoinResumeIntent,proof:JoinOwnerProof)=>Promise<boolean>
@@ -171,11 +172,12 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
       const state=possession.status(tx,decision,recipient),available=resumable(row,state)&&!!d.verifyResumeOwner&&!!d.signResumeSourceTrust;
       // Only an already possession-verified, exact current claim can carry
       // the observation. Missing or failed restore lookups never imply absence.
-      let restoreNoPermit=false;
-      if(state==='queued'&&current.recipient&&d.restoreNoPermit)try{
-        restoreNoPermit=d.restoreNoPermit(tx,decision,recipient)===true;
-      }catch{/* retain the legacy status path */}
-      return {state:state==='queued'?'awaiting-artifact':available?'resume-required':state==='challenged'||state==='expired'&&!!row.sourceTrust?.claims.resume&&row.sourceTrust.claims.expiresAt>d.now()?'awaiting-recovery-proof':'awaiting-authority',sourceTrustExpiresAt:row.sourceTrust?.claims.expiresAt??null,resumeAvailable:available,...(restoreNoPermit?{restoreNoPermit:true as const}:{})}
+      let restoreRowObservation:JoinRestoreRowObservation|undefined;
+      if(state==='queued'&&current.recipient&&d.observeRestoreRow)try{
+        restoreRowObservation=d.observeRestoreRow(tx,decision,recipient);
+      }catch{restoreRowObservation='invalid';}
+      const restoreNoPermit=restoreRowObservation==='absent';
+      return {state:state==='queued'?'awaiting-artifact':available?'resume-required':state==='challenged'||state==='expired'&&!!row.sourceTrust?.claims.resume&&row.sourceTrust.claims.expiresAt>d.now()?'awaiting-recovery-proof':'awaiting-authority',sourceTrustExpiresAt:row.sourceTrust?.claims.expiresAt??null,resumeAvailable:available,...(restoreNoPermit?{restoreNoPermit:true as const}:{}),...(restoreRowObservation?{restoreRowObservation}:{})}
     })
   }
   async function resumeJoin(intent:JoinResumeIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof){
