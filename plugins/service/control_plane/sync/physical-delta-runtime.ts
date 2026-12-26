@@ -114,6 +114,15 @@ export function createPhysicalRuntime(env:PhysicalRuntimeEnv,store:Store,baselin
   }
   const authority=createPhysicalAuthority({
     store,approveRoot:authorize,authorize,authenticate,
+    // authorize itself checks the signed policy, original verified receipt,
+    // exact envelope replica/re-resolution and both device liveness fences.
+    // No second identical graph traversal on an authenticated initialize.
+    authorizeRootAndCurrent:async c=>{
+      if(await authorize(c)!==true)return false;
+      // Recheck the local signed policy after the remote checks, including
+      // expiration. This is a local read/verification, not another RPC.
+      try{await policy(c);return true;}catch{return false;}
+    },
     maxBytes:async c=>(await policy(c)).maxCipherBytes,
     storeAndVerify:(_object,body,manifest)=>withLease(manifest,'publish',(raw,lease)=>env.PHYSICAL_DELTA_STORAGE!.put(raw,lease,body)),
     readAndVerify:(_object,manifest)=>withLease(manifest,'read',(raw,lease)=>env.PHYSICAL_DELTA_STORAGE!.read(raw,lease)),

@@ -9,7 +9,7 @@ import {physicalHex,physicalPolicyDomain,physicalSignatureText} from './physical
 import {signPhysicalReceipt,verifyPhysicalReceipt,verifyHistoricalPhysicalRoot} from './physical-delta-signer.ts';
 import {signChunkClaims} from './chunk-receipt-signer.ts';
 import {privatePhysicalDeltaHTTP} from './physical-delta-http.ts';
-import {canonicalPhysicalChain,orderedPhysicalRPCChain,physicalReceiptBody,parsePhysicalManifest} from './physical-delta-authority.ts';
+import {canonicalPhysicalChain,orderedPhysicalRPCChain,physicalReceiptBody,parsePhysicalManifest,createPhysicalAuthority} from './physical-delta-authority.ts';
 import type {PhysicalChain} from './physical-delta-authority.ts';
 import type {PhysicalDeltaRPC} from './physical-delta-http.ts';
 import {STREAM_FORMAT} from './stream-multipart.ts';
@@ -62,6 +62,7 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
       get:async key=>{const bytes=backing.get(key);return bytes?{size:bytes.length,arrayBuffer:async()=>Uint8Array.from(bytes).buffer}:null;}
     },graph,(...args)=>runtime.authorizePhysicalStorage(...args));
     const seen=new Set<number>();
+    let rootChecks=0;
     const env:PhysicalRuntimeEnv={
       WORKSPACE_ID:workspace,SYNC_AUTHORITY_GRAPH_ID:graph,SYNC_AUTHORITY_STATUS_MODE:'production',PHYSICAL_DELTA_ENABLED:'true',
       PHYSICAL_DELTA_POLICY_PUBLIC_JWK:ownerPin,KEY_ENVELOPE_POLICY_MANAGER:{initialApproved:async()=>true},
@@ -70,7 +71,7 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
         isProofRegisteredAndNotRevoked:async(w,n)=>active&&w===workspace&&n===node,
       },
       KEY_ENVELOPE_READINESS:{resolveCommitted:async q=>reordered({...q,recoveryFingerprint:recovery,envelopeSHA256:wrongEnvelope?snapshotEnvelope:deltaEnvelope}),verifyReplica:async()=>deltaMirrored},
-      PHYSICAL_DELTA_STORAGE:{put:async (...args)=>reordered(await storage.put(...args)),read:storage.read},PHYSICAL_DELTA_SIGNER:{sign:body=>signPhysicalReceipt(body,privateJWK),verify:(body,s)=>verifyPhysicalReceipt(body,s,privateJWK),verifyRoot:r=>verifyHistoricalPhysicalRoot(r,privateJWK)}
+      PHYSICAL_DELTA_STORAGE:{put:async (...args)=>reordered(await storage.put(...args)),read:storage.read},PHYSICAL_DELTA_SIGNER:{sign:body=>signPhysicalReceipt(body,privateJWK),verify:(body,s)=>verifyPhysicalReceipt(body,s,privateJWK),verifyRoot:r=>{rootChecks++;return verifyHistoricalPhysicalRoot(r,privateJWK);}}
     };
     runtime=createPhysicalRuntime(env,store,q=>baseline.physicalBaselineEvidence(q));
     const rpc:PhysicalDeltaRPC={
@@ -104,11 +105,17 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     mirrored=false;assert.equal((await call('initialize',rawChain)).status,403);mirrored=true;
     deltaMirrored=false;assert.equal((await call('initialize',rawChain)).status,403);deltaMirrored=true;
     wrongEnvelope=true;assert.equal((await call('initialize',rawChain)).status,403);wrongEnvelope=false;
+    rootChecks=0;
     const initialized=await call('initialize',rawChain);assert.equal(initialized.status,200);
+    assert.equal(rootChecks,1,"initialize must perform one complete fresh root/current graph check");
     const expectedRoot=JSON.stringify({generation:1,receiptSHA256:chain.rootReceiptSHA256});
     assert.equal(await initialized.text(),expectedRoot);
     assert.equal(await (await call('status',rawChain)).text(),expectedRoot);
+    assert.equal(rootChecks,2);
+    assert.equal(await (await call('initialize',rawChain)).text(),expectedRoot);
+    assert.equal(rootChecks,3,'idempotent existing root still rechecks fresh evidence once');
     assert.equal((await call('initialize',rawChain,undefined,node,true)).status,403);
+    assert.equal(rootChecks,3,'replayed proof must not reach root check');
     const delta=new Uint8Array(512).fill(5);
     const raw=JSON.stringify({...chain,generation:2,previousReceiptSHA256:chain.rootReceiptSHA256,cipherBytes:delta.length,cipherSHA256:await sha(delta)});
     const absent=await call('receipt',raw);assert.equal(absent.status,404);assert.equal(absent.headers.get('Wick-Physical-Status'),'absent');
@@ -201,4 +208,57 @@ test('machine physical responses reject malformed RPC shapes and wrong signed sc
     {manifest:raw.replace('"keyId":"delta"','"keyId":"other"'),receipt}]){
     delivery=invalid;assert.equal((await call('next',nextRaw)).status,403);
   }
+});
+
+test('machine initialization requires both separate authorities unless explicitly combined',async()=>{
+  const chain:PhysicalChain={workspace,sender:node,receiver:node,dataset:'sqlite-db',keyId:'delta',
+    keyEpoch:1,graphId:graph,rootReceiptSHA256:'e'.repeat(64),policyEpoch:1};
+  const {db,store}=storeFixture();
+  const calls:string[]=[];
+  let proof=true,root=true,current=true,combined=true,revokeBeforeCommit=false;
+  const d={
+    store,
+    authenticate:async()=>{calls.push('proof');return proof;},
+    approveRoot:async()=>{calls.push('root');return root;},
+    authorize:async()=>{calls.push('current');return current;},
+    storeAndVerify:async()=>{throw Error('unexpected storage');},
+    sign:async()=>{throw Error('unexpected sign');},
+    verifySignature:async()=>false,
+  };
+  try{
+    const legacy=createPhysicalAuthority(d);
+    current=false;
+    await assert.rejects(legacy.ensureInitialized(chain,'proof'));
+    assert.deepEqual(calls.splice(0),['proof','root','current']);
+    assert.equal(store.list('physical:chain:',10).length,0);
+    root=false;current=true;
+    await assert.rejects(legacy.ensureInitialized(chain,'proof'));
+    assert.deepEqual(calls.splice(0),['proof','root']);
+    assert.equal(store.list('physical:chain:',10).length,0);
+    const authority=createPhysicalAuthority({...d,authorizeRootAndCurrent:async()=>{
+      calls.push('combined');
+      if(revokeBeforeCommit)authority.revoke(chain);
+      return combined;
+    }});
+    proof=false;await assert.rejects(authority.ensureInitialized(chain,'proof'));
+    assert.deepEqual(calls.splice(0),['proof']);
+    proof=true;combined=false;await assert.rejects(authority.ensureInitialized(chain,'proof'));
+    assert.deepEqual(calls.splice(0),['proof','combined']);
+    assert.equal(store.list('physical:chain:',10).length,0);
+    combined=true;
+    const expected={generation:1,receiptSHA256:chain.rootReceiptSHA256};
+    assert.deepEqual(await authority.ensureInitialized(chain,'proof'),expected);
+    assert.deepEqual(calls.splice(0),['proof','combined']);
+    const before=JSON.stringify(store.list('physical:chain:',10));
+    assert.deepEqual(await authority.ensureInitialized(chain,'proof'),expected);
+    assert.deepEqual(calls.splice(0),['proof','combined']);
+    assert.equal(JSON.stringify(store.list('physical:chain:',10)),before);
+    await assert.rejects(authority.ensureInitialized({...chain,policyEpoch:2},'proof'));
+    assert.deepEqual(calls.splice(0),['proof','combined']);
+    revokeBeforeCommit=true;
+    await assert.rejects(authority.ensureInitialized(chain,'proof'));
+    revokeBeforeCommit=false;
+    await assert.rejects(authority.ensureInitialized(chain,'proof'));
+    assert.deepEqual(calls.splice(0),['proof','combined','proof','combined']);
+  }finally{db.close();}
 });

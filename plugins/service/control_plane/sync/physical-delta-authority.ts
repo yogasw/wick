@@ -19,6 +19,10 @@ export interface PhysicalAuthorityDeps {
  store:Store;
  approveRoot:(chain:PhysicalChain,ownerProof:unknown)=>Promise<boolean>;
  authorize:(chain:PhysicalChain)=>Promise<boolean>;
+ // Optional trusted composition for MACHINE initialization only. This must
+ // independently verify both the exact approved root and current authority
+ // in one fresh operation. It is never a cached result or a proof substitute.
+ authorizeRootAndCurrent?:(chain:PhysicalChain,credential:unknown)=>Promise<boolean>;
  authenticate:(actor:string,intent:string,proof:unknown)=>Promise<boolean>;
  // The only holder of the immutable bucket. Conditional create, then exact
  // readback digest/length, not trust caller-provided metadata. No overwrite.
@@ -75,8 +79,13 @@ export function createPhysicalAuthority(d:PhysicalAuthorityDeps){
  async function ensureInitialized(c:PhysicalChain,credential:unknown){
   const canonical=orderedPhysicalRPCChain(c),id=await digest(enc.encode(JSON.stringify(canonical)));
   c=canonical;
-  if(await d.authenticate(c.sender,JSON.stringify({action:"initialize_physical_delta",workspace:c.workspace,actor_node:c.sender,manifestSHA256:id}),credential)!==true||
-   await d.approveRoot(c,credential)!==true||await d.authorize(c)!==true)throw deny();
+  if(await d.authenticate(c.sender,JSON.stringify({action:"initialize_physical_delta",workspace:c.workspace,actor_node:c.sender,manifestSHA256:id}),credential)!==true)throw deny();
+  // A reviewed combined verifier checks the same root and current policy
+  // in one call. Unrelated generic authorities still require both checks.
+  const allowed=d.authorizeRootAndCurrent
+   ?await d.authorizeRootAndCurrent(c,credential)===true
+   :await d.approveRoot(c,credential)===true&&await d.authorize(c)===true;
+  if(!allowed)throw deny();
   return d.store.atomic(tx=>{
    const existing=tx.get<Head>(slot(c));
    if(existing){const h=exact(tx,c);return {generation:h.generation,receiptSHA256:h.receiptSHA256};}

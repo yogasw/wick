@@ -72,3 +72,11 @@ proof-bound intent; storage acknowledgement fields are checked individually.
 Signed receipt bodies and signatures are preserved unchanged. This does not
 authorize a new chain, bypass proof verification, renew a policy or permit an
 implicit full snapshot fallback.
+
+Machine initialization in the production physical coordinator performs one
+fresh combined root/current authorization after the exact device proof. The
+combined verifier still validates the current signed owner policy, original
+receipt, exact envelope replica and re-resolution, and live device. Separate
+authority implementations must continue to satisfy both distinct callbacks;
+the atomic exact-chain/revocation check remains unchanged. This is not a
+cached authorization, new route, or permission to reinitialize another chain.
