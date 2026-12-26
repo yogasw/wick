@@ -17,7 +17,7 @@
   import { routeFromHash } from './owner-navigation.ts';
   import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.ts';
   import { storageSources, storageSetupBrief } from './storage-setup.ts';
-  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent, joinNextAction, joinRecipientTarget, deviceConnectivity, connectivityLabels, platformLabels, deviceSyncLabel, devicePhysicalDeltaLabel, deviceRestoreObservation, deviceLogicalObservation, deviceMatchLabel, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals, deviceRuntimeSetupRequired, deviceJoinStatusRetry } from './owner-view.ts';
+  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent, joinNextAction, joinRecipientTarget, deviceConnectivity, connectivityLabels, platformLabels, deviceSyncLabel, devicePhysicalDeltaLabel, deviceRestoreObservation, deviceLogicalObservation, deviceMatchLabel, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals, deviceRuntimeSetupRequired, deviceJoinStatusRetry, restoreEvidenceExplanation, deviceJoinEvidenceObservation } from './owner-view.ts';
 
   let pairingSetup = $state<PairingSetup|null>(null);
   let infrastructure = $state<OwnerInfrastructure|null>(null);
@@ -1024,7 +1024,7 @@
                   <div><dt>Sync now</dt><dd>{deviceSyncLabel(node)}</dd></div>
                 {/if}
                 <div><dt>Data match</dt><dd>{deviceMatchLabel(node)}{#if deviceMatchLabel(node)==='Not verified'}<small>{deviceLogicalObservation(node,now,online) ?? deviceMatchBlocker(node) ?? 'Waiting for verified evidence'}</small>{/if}</dd></div>
-                {#if node.logicalJoins?.length}<div><dt>Join</dt><dd>{deviceJoinLabel(node)}{#if deviceRestoreObservation(node,now,online)}<small>{deviceRestoreObservation(node,now,online)}</small>{/if}</dd></div>{/if}
+                {#if node.logicalJoins?.length}<div><dt>Join</dt><dd>{deviceJoinLabel(node)}{#if deviceJoinEvidenceObservation(node) ?? deviceRestoreObservation(node,now,online)}<small>{deviceJoinEvidenceObservation(node) ?? deviceRestoreObservation(node,now,online)}</small>{/if}</dd></div>{/if}
                 <div><dt>RKMS</dt><dd>{health === 'revoked' ? 'Revoked' : infrastructure?.kmsRegistration ? kmsLabel : 'Unavailable'}</dd></div>
               </dl>
               <div id={'info:' + node.id} class="device-raw" hidden={expandedInfo !== node.id}>
@@ -1173,7 +1173,7 @@
                         {#if canWrite && infrastructure?.workspaceRecoveryDeposit}
                           <button type="button" onclick={()=>void openRecipient(join.peerId,'recovery:'+join.peerId)}>View source recovery: {peerLabel}</button>
                         {/if}
-                      {:else if join.r2Restore==='restore-evidence-unavailable'}<p role="status">The exact original backup's restore evidence is unavailable. Existing pairing is preserved; check the source backup and recovery authority. Status refreshes automatically.</p>
+                      {:else if join.r2Restore==='restore-evidence-unavailable'}<p role="status">{#if !join.r2RestoreReason || deviceJoinEvidenceObservation(node)!==restoreEvidenceExplanation(join.r2RestoreReason)}{restoreEvidenceExplanation(join.r2RestoreReason)} {/if}Existing pairing is preserved; no pairing retry is needed. Status refreshes automatically.</p>
                       {:else if join.r2Restore==='awaiting-envelope'}<p role="status">Restore approved · preparing encrypted recovery envelope</p>
                       {:else if join.r2Restore==='envelope-ready'}<p role="status">Recovery envelope ready · waiting for R2 snapshot validation</p>
                       {:else if join.r2Restore==='snapshot-validated' && join.r2Preview}<p role="status">R2 snapshot validation reported · {join.r2Preview.connectorCount} connectors · {join.r2Preview.customDefinitionCount} custom definitions. Live import and Data match are separate.</p>

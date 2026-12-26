@@ -796,6 +796,7 @@ test('owner lists exact approved backup recovery identities, not key material or
    assert.equal(n.logicalJoins[0].mapping,null);
    assert.equal(n.logicalJoins[0].match,'not-verified');
    assert.equal(n.logicalJoins[0].r2Restore,'restore-evidence-unavailable');
+   assert.equal(n.logicalJoins[0].r2RestoreReason,'restore-status-timeout');
   }
   assert.equal((await f.owner('/v1/audit')).status,200);
   assert.equal((await f.call('/v1/nodes')).status,401);
@@ -875,8 +876,44 @@ test('owner lists exact approved backup recovery identities, not key material or
  status={state:'resume-required',renewalScope:sourceScope};
  store.put('node:'+source,{...live(source),revokedAt:f.options.now()});assert.equal((await challenge()).status,409);
  store.put('node:'+source,live(source));status={state:'not-started'};
+ // An owner may distinguish exact pinned evidence mismatch from a private
+ // timeout without exposing any digest, exception, key, or new grant method.
+ async function assertRestoreUnavailable(reason:string){
+  const res=await f.owner('/v1/nodes');
+  assert.equal(res.status,200);
+  const rows=await res.json();
+  assert.equal(JSON.stringify(rows).includes('PRIVATE_EVIDENCE_EXCEPTION'),false);
+  for(const node of rows.nodes){
+   assert.equal(node.logicalJoins[0].r2Restore,'restore-evidence-unavailable');
+   assert.equal(node.logicalJoins[0].r2RestoreReason,reason);
+   assert.equal(node.logicalJoins[0].recoveryIdentity,undefined);
+  }
+ }
  evidence.manifestDigest='0'.repeat(64);
- for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)assert.equal(node.logicalJoins[0].r2Restore,'restore-evidence-unavailable');
+ await assertRestoreUnavailable('source-evidence-mismatch');
+ evidence.manifestDigest=decision.manifestDigest;
+ const priorKey=evidence.workspaceRecoveryKeyId;
+ evidence.workspaceRecoveryKeyId='invalid key';
+ await assertRestoreUnavailable('restore-intent-invalid');
+ evidence.workspaceRecoveryKeyId=priorKey;
+ env.JOIN_R2_SOURCE_EVIDENCE.evidence=async()=>{throw Error('PRIVATE_EVIDENCE_EXCEPTION')};
+ await assertRestoreUnavailable('source-evidence-unavailable');
+ let resolveEvidence:()=>void;
+ const blockedEvidence=new Promise<void>(resolve=>{resolveEvidence=resolve});
+ env.JOIN_R2_SOURCE_EVIDENCE.evidence=async()=>{await blockedEvidence;return evidence};
+ const evidenceStart=performance.now();
+ try{
+  await assertRestoreUnavailable('source-evidence-timeout');
+  assert.ok(performance.now()-evidenceStart<9000);
+ }finally{resolveEvidence!()}
+ env.JOIN_R2_SOURCE_EVIDENCE.evidence=async()=>evidence;
+ env.JOIN_R2_RESTORE_OWNER.status=async()=>{throw Error('PRIVATE_EVIDENCE_EXCEPTION')};
+ await assertRestoreUnavailable('restore-status-unavailable');
+ env.JOIN_R2_RESTORE_OWNER.status=restoreStatus;
+ for(const node of (await (await f.owner('/v1/nodes')).json()).nodes){
+  assert.equal(node.logicalJoins[0].r2Restore,'not-started');
+  assert.equal(node.logicalJoins[0].r2RestoreReason,undefined);
+ }
 });
 
 

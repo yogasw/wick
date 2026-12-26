@@ -203,13 +203,24 @@ const syncKey = (id: string) => 'sync-now:' + id
 // for authentication, registry reads, and the dashboard's ten-second timeout.
 function ownerJoinReadBudget(ms=4000){
   const deadline=Date.now()+ms;
-  return async function read<T>(operation:()=>Promise<T>):Promise<T|null>{
+  return async function read<T>(operation:()=>Promise<T>,onFailure?:(reason:'timeout'|'unavailable')=>void):Promise<T|null>{
     const remaining=deadline-Date.now();
-    if(remaining<=0)return null;
+    if(remaining<=0){
+      onFailure?.('timeout');
+      return null;
+    }
     let timer:ReturnType<typeof setTimeout>|undefined;
     try {
-      return await Promise.race([operation(),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),remaining)})]);
-    } catch {return null}
+      return await Promise.race([operation(),new Promise<null>(resolve=>{
+        timer=setTimeout(()=>{
+          onFailure?.('timeout');
+          resolve(null);
+        },remaining);
+      })]);
+    } catch {
+      onFailure?.('unavailable');
+      return null;
+    }
     finally {if(timer!==undefined)clearTimeout(timer)}
   };
 }
@@ -377,10 +388,30 @@ function r2JoinReady(env:WorkerEnv){
 // Evidence is exact to the invitation's immutable baseline. Workspace mode
 // cannot offer a passkey ceremony until the independently verified deposit
 // exists. Never downgrade to source-assisted custody without explicit scope.
+// Only an allowlisted reason may leave the owner inventory boundary. Never
+// forward provider exceptions, manifest identities, or recovery key fields.
+type RestoreEvidenceReason = 'restore-status-timeout'|'restore-status-unavailable'|
+  'source-evidence-timeout'|'source-evidence-unavailable'|'source-evidence-mismatch'|'restore-intent-invalid';
+
+async function readR2JoinEvidence(p:PendingDatabaseJoin,env:WorkerEnv){
+  let evidence;
+  try {
+    evidence=await env.JOIN_R2_SOURCE_EVIDENCE!.evidence(
+      p.decision.workspace,p.decision.sourceNode,p.decision.dataset,p.decision.graphId);
+  } catch {
+    return {evidence:null,reason:'source-evidence-unavailable' as const};
+  }
+  if(!evidence)return {evidence:null,reason:'source-evidence-unavailable' as const};
+  const exact=evidence.manifestDigest===p.decision.manifestDigest&&
+    evidence.receiptDigest===p.decision.receiptDigest&&evidence.generation===p.decision.generation&&
+    evidence.keyEpoch===p.decision.keyEpoch&&evidence.workspace===p.decision.workspace&&
+    evidence.graphId===p.decision.graphId&&evidence.sourceNode===p.decision.sourceNode&&
+    evidence.dataset===p.decision.dataset;
+  return exact?{evidence,reason:null}:{evidence:null,reason:'source-evidence-mismatch' as const};
+}
+
 async function r2JoinEvidence(p:PendingDatabaseJoin,env:WorkerEnv){
- let e;
- try{e=await env.JOIN_R2_SOURCE_EVIDENCE!.evidence(p.decision.workspace,p.decision.sourceNode,p.decision.dataset,p.decision.graphId)}catch{return null}
- return e&&e.manifestDigest===p.decision.manifestDigest&&e.receiptDigest===p.decision.receiptDigest&&e.generation===p.decision.generation&&e.keyEpoch===p.decision.keyEpoch&&e.workspace===p.decision.workspace&&e.graphId===p.decision.graphId&&e.sourceNode===p.decision.sourceNode&&e.dataset===p.decision.dataset?e:null
+  return (await readR2JoinEvidence(p,env)).evidence;
 }
 async function r2JoinIntent(store:Store,env:WorkerEnv,nodeId:unknown,expiresAt:number,now:Now){
  assert(r2JoinReady(env)&&identifier(nodeId)&&Number.isSafeInteger(expiresAt),409,'join_r2_unavailable')
@@ -885,6 +916,9 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
           const refresh=matchRecheck(store,p)
           let recheck:{requestedAt:number,status:string}|null=null
           let r2Restore:string|null=null
+          let r2RestoreReason:RestoreEvidenceReason|null=null;
+          let restoreReadFailure:RestoreEvidenceReason='restore-status-unavailable';
+          let evidenceReadFailure:RestoreEvidenceReason='source-evidence-unavailable';
           let recoveryIdentity:{sourceRecoveryFingerprint:string;recipientRecoveryFingerprint:string;keyEpoch:number;workspaceRecoveryFingerprint?:string}|null=null
           let r2Preview:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}|null=null
           let mapping:{source:string;recipient:string;catalogMatch:string;sourceRecords:number|null;recipientRecords:number|null;matchedRecords:number|null}|null=null
@@ -894,9 +928,13 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
           const mappingRead=()=>p.recipient&&typeof env.LOGICAL_MAPPING_CANDIDATES?.summary==='function'
             ?read(()=>env.LOGICAL_MAPPING_CANDIDATES!.summary!(p.decision.workspace,p.decision.sourceNode,p.enrolledNodeId)):Promise.resolve(null);
           const restoreRead=()=>p.recipient&&r2JoinReady(env)&&typeof env.JOIN_R2_RESTORE_OWNER?.status==='function'
-            ?read(()=>env.JOIN_R2_RESTORE_OWNER!.status!(p.decision,p.recipient!)):Promise.resolve(null);
+            ?read(()=>env.JOIN_R2_RESTORE_OWNER!.status!(p.decision,p.recipient!),reason=>{
+              restoreReadFailure=reason==='timeout'?'restore-status-timeout':'restore-status-unavailable';
+            }):Promise.resolve(null);
           const evidenceRead=()=>p.recipient&&r2JoinReady(env)&&env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED==='true'
-            ?read(()=>r2JoinEvidence(p,env)):Promise.resolve(null);
+            ?read(()=>readR2JoinEvidence(p,env),reason=>{
+              evidenceReadFailure=reason==='timeout'?'source-evidence-timeout':'source-evidence-unavailable';
+            }):Promise.resolve(null);
           let mappingPending=p.state==='awaiting-artifact'?mappingRead():null;
           let restorePending=p.state==='awaiting-artifact'?restoreRead():null;
           let evidencePending=restorePending?.then(v=>v?.state==='not-started'?evidenceRead():null)??null;
@@ -922,12 +960,19 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
           if(state==='awaiting-artifact'&&p.recipient&&r2JoinReady(env)&&typeof env.JOIN_R2_RESTORE_OWNER?.status==='function'){
             try{const status=await (restorePending??restoreRead());if(!status)throw Error('owner_restore_status_unavailable');if(['not-started','awaiting-envelope','envelope-ready','expired-or-revoked','snapshot-validated','resume-required'].includes(status.state))r2Restore=status.state;const v=status.preview;if(r2Restore==='snapshot-validated'&&v&&[v.connectorCount,v.customDefinitionCount].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100000)&&Number.isSafeInteger(v.verifiedAt)&&v.verifiedAt>0&&v.verifiedAt<=now())r2Preview={connectorCount:v.connectorCount,customDefinitionCount:v.customDefinitionCount,verifiedAt:v.verifiedAt};if(r2Restore==='snapshot-validated'&&!r2Preview)r2Restore=null
               if(r2Restore==='not-started'&&env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED==='true'){
-                const e=await (evidencePending??evidenceRead());
-                if(!e)r2Restore='restore-evidence-unavailable';
+                const result=await (evidencePending??evidenceRead());
+                const e=result?.evidence;
+                if(!e){
+                  r2Restore='restore-evidence-unavailable';
+                  r2RestoreReason=result?.reason??evidenceReadFailure;
+                }
                 else if(!e.workspaceRecoveryFingerprint||!e.workspaceRecoveryEnvelopeSHA256||!e.workspaceRecoveryKeyId)r2Restore='workspace-recovery-pending';
                 else {
                   try{r2JoinIntentFromEvidence(store,env,p,now()+4*60*60_000,now,status,e)}
-                  catch{r2Restore='restore-evidence-unavailable'}
+                  catch{
+                    r2Restore='restore-evidence-unavailable';
+                    r2RestoreReason='restore-intent-invalid';
+                  }
                 }
               }
               const k=status.recoveryIdentity
@@ -936,16 +981,19 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
                 typeof k.recipientRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.recipientRecoveryFingerprint)&&
                 k.recipientRecoveryFingerprint===p.recipient.recoveryFingerprint&&Number.isSafeInteger(k.keyEpoch)&&k.keyEpoch>0&&k.keyEpoch<=0xffffffff&&k.keyEpoch===p.decision.keyEpoch)
                 recoveryIdentity={sourceRecoveryFingerprint:k.sourceRecoveryFingerprint,recipientRecoveryFingerprint:k.recipientRecoveryFingerprint,keyEpoch:k.keyEpoch,...(typeof k.workspaceRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.workspaceRecoveryFingerprint)&&k.workspaceRecoveryFingerprint!==k.sourceRecoveryFingerprint&&k.workspaceRecoveryFingerprint!==k.recipientRecoveryFingerprint?{workspaceRecoveryFingerprint:k.workspaceRecoveryFingerprint}:{})}
-            }catch{r2Restore='restore-evidence-unavailable'}
+            }catch{
+              r2Restore='restore-evidence-unavailable';
+              r2RestoreReason=restoreReadFailure;
+            }
           }
           // A claim or enrollment changed while waiting: discard all derived
           // authority results, never offer a stale action for a rotated pair.
           if(JSON.stringify(readJoin(store,p.enrolledNodeId))!==JSON.stringify(p)||!joinSourceLive(store,p.decision.sourceNode)||!joinSourceLive(store,p.enrolledNodeId)){
             state='status-unavailable';sourceTrustExpiresAt=null;resumeAvailable=false;
-            dataMatch=null;r2Restore=null;recoveryIdentity=null;r2Preview=null;mapping=null;
+            dataMatch=null;r2Restore=null;r2RestoreReason=null;recoveryIdentity=null;r2Preview=null;mapping=null;
           }
           if(refresh&&state!=='status-unavailable'&&env.GATE_LOGICAL_MATCH_ENABLED==='true')recheck={requestedAt:refresh.requestedAt,status:dataMatch&&dataMatch.state!=='not-verified'?'complete':now()-refresh.requestedAt>180_000?'timeout':'pending'}
-          return {claim:p,source:p.decision.sourceNode,recipient:p.enrolledNodeId,state,sourceTrustExpiresAt,resumeAvailable,mapping,dataMatch,recheck,r2Restore,r2Preview,recoveryIdentity}
+          return {claim:p,source:p.decision.sourceNode,recipient:p.enrolledNodeId,state,sourceTrustExpiresAt,resumeAvailable,mapping,dataMatch,recheck,r2Restore,r2RestoreReason,r2Preview,recoveryIdentity}
         })()
       }))
       // No await after this fresh node snapshot: a revoked or rotated
@@ -966,9 +1014,9 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
       }))
       const currentJoins=joinStatus.map(j=>{
         if(JSON.stringify(readJoin(store,j.recipient))===JSON.stringify(j.claim)&&joinSourceLive(store,j.source)&&joinSourceLive(store,j.recipient))return j;
-        return {...j,state:'status-unavailable',sourceTrustExpiresAt:null,resumeAvailable:false,mapping:null,dataMatch:null,recheck:null,r2Restore:null,r2Preview:null,recoveryIdentity:null};
+        return {...j,state:'status-unavailable',sourceTrustExpiresAt:null,resumeAvailable:false,mapping:null,dataMatch:null,recheck:null,r2Restore:null,r2RestoreReason:null,r2Preview:null,recoveryIdentity:null};
       });
-      const nodes=nodeRows.map(node=>{const logicalJoins=currentJoins.filter(j=>j.source===node.id||j.recipient===node.id).map(j=>({peerId:j.source===node.id?j.recipient:j.source,role:j.source===node.id?'source':'recipient',state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&j.resumeAvailable,mapping:j.mapping,match:j.dataMatch?.state??'not-verified',...(j.dataMatch?{dataMatch:j.dataMatch}:{}),...(j.recheck?{matchRecheck:j.recheck}:{}),...(j.r2Restore?{r2Restore:j.r2Restore}:{}),...(j.r2Preview?{r2Preview:j.r2Preview}:{}),...(j.recoveryIdentity?{recoveryIdentity:j.recoveryIdentity}:{})}));const heartbeatStatus=node.revokedAt!==null?"revoked":node.lastSeen===null?"never":current-node.lastSeen>5*60_000?"stale":"current";const admin=wickAdminOrigin(env,node);return {...node,heartbeatStatus,...(admin?{wickAdminOrigin:admin}:{}),...(logicalJoins.length?{logicalJoins}:{})}})
+      const nodes=nodeRows.map(node=>{const logicalJoins=currentJoins.filter(j=>j.source===node.id||j.recipient===node.id).map(j=>({peerId:j.source===node.id?j.recipient:j.source,role:j.source===node.id?'source':'recipient',state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&j.resumeAvailable,mapping:j.mapping,match:j.dataMatch?.state??'not-verified',...(j.dataMatch?{dataMatch:j.dataMatch}:{}),...(j.recheck?{matchRecheck:j.recheck}:{}),...(j.r2Restore?{r2Restore:j.r2Restore}:{}),...(j.r2Restore==='restore-evidence-unavailable'&&j.r2RestoreReason?{r2RestoreReason:j.r2RestoreReason}:{}),...(j.r2Preview?{r2Preview:j.r2Preview}:{}),...(j.recoveryIdentity?{recoveryIdentity:j.recoveryIdentity}:{})}));const heartbeatStatus=node.revokedAt!==null?"revoked":node.lastSeen===null?"never":current-node.lastSeen>5*60_000?"stale":"current";const admin=wickAdminOrigin(env,node);return {...node,heartbeatStatus,...(admin?{wickAdminOrigin:admin}:{}),...(logicalJoins.length?{logicalJoins}:{})}})
       const pendingRevocations = pendingRevocationCount(store)
       // Publish only the actual validated machine endpoint and workspace, never
       // Access settings, registry internals or tokens. This path has passed owner auth.

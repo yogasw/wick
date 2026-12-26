@@ -182,3 +182,13 @@ local security. Only after owner reviews the precise restore and mapping
 scope should live data flow. Verify actual approved portable connector values
 locally, no plaintext credential in Gate/R2, and show pending/unsupported
 records separately. Do not claim complete raw DB synchronization.
+
+### Diagnosing an unavailable owner restore status
+
+The existing authenticated owner inventory (`GET /v1/nodes`) may expose an
+allowlisted `r2RestoreReason` only alongside `restore-evidence-unavailable`.
+It distinguishes an owner status timeout or unavailable response, a source
+evidence timeout, unavailable response or exact scope mismatch, and an invalid
+restore intent. These diagnostics do not expose receipt or recovery key
+material, create approval, or issue a new service request. Rejected or stale
+evidence must never lead to a restore action.

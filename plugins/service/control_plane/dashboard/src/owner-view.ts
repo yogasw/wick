@@ -1,3 +1,4 @@
+import type { RestoreEvidenceReason } from './owner-types.ts';
 import type { OwnerNode, OwnerInfrastructure } from './owner-client.ts';
 // Pure helpers for the owner dashboard view. Kept outside the component so
 // node --test can cover them without a browser.
@@ -164,7 +165,9 @@ export function deviceRuntimeSetupRequired(node: OwnerNode, enabled: boolean|und
 
 export function deviceJoinStatusRetry(node:OwnerNode, now:number, registryCheckedAt:number|null) {
   if(node.revokedAt!==null||registryCheckedAt===null||now-registryCheckedAt>STALE_AFTER_MS||registryCheckedAt>now+60_000)return false;
-  return (node.logicalJoins??[]).some(j=>j.state==='status-unavailable'||j.r2Restore==='restore-evidence-unavailable');
+  return (node.logicalJoins??[]).some(j=>j.state==='status-unavailable'||
+    j.r2Restore==='restore-evidence-unavailable'&&j.r2RestoreReason!=='source-evidence-mismatch'&&
+      j.r2RestoreReason!=='restore-intent-invalid');
 }
 
 const physicalNodeLabels = {
@@ -173,6 +176,24 @@ const physicalNodeLabels = {
   syncing:'Syncing changes', 'cycle-verified':'Node reports successful sync check',
   'receipt-verified':'Node reports successful sync check', paused:'Sync paused', 'layout-review':'Baseline layout review required',
 } as const;
+export function restoreEvidenceExplanation(reason:RestoreEvidenceReason|undefined){
+  const labels:Record<RestoreEvidenceReason,string> = {
+    'restore-status-timeout':'Restore authority timed out.',
+    'restore-status-unavailable':'Restore authority is unavailable.',
+    'source-evidence-timeout':'Backup evidence check timed out.',
+    'source-evidence-unavailable':'Source backup evidence is unavailable.',
+    'source-evidence-mismatch':'The source backup no longer matches this Join.',
+    'restore-intent-invalid':'The recovery scope does not pass validation.',
+  };
+  return reason===undefined?'The exact original backup’s restore evidence is unavailable.':labels[reason];
+}
+// The compact card shows the reason only for the matching authoritative Join
+// state. Other pending joins or native observations cannot override it.
+export function deviceJoinEvidenceObservation(node:OwnerNode){
+  if(deviceJoinLabel(node)!=='Restore evidence unavailable')return null;
+  const join=node.logicalJoins?.find(j=>j.r2Restore==='restore-evidence-unavailable'&&j.r2RestoreReason);
+  return join?.r2RestoreReason?restoreEvidenceExplanation(join.r2RestoreReason):null;
+}
 const restoreNodeLabels = {
   off:'R2 restore disabled on node', starting:'Restore starting', 'waiting-owner':'Waiting for restore approval',
   'waiting-trust':'Waiting for protected recovery trust', 'waiting-envelope':'Waiting for recovery envelope',

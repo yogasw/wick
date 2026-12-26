@@ -5,6 +5,11 @@ export type MatchState = 'not-verified' | 'matching' | 'different' | 'match';
 export type SyncStatus = 'unavailable' | 'not_ready' | 'ready' | 'pending' | 'published' | 'up_to_date' | 'failed';
 export type MappingStage = 'waiting-catalog' | 'awaiting-owner' | 'approved';
 export type RestoreStage = 'not-started' | 'awaiting-envelope' | 'envelope-ready' | 'expired-or-revoked' | 'snapshot-validated' | 'resume-required' | 'workspace-recovery-pending' | 'restore-evidence-unavailable';
+// Safe diagnostics from the authenticated owner inventory.
+export const restoreEvidenceReasons = ['restore-status-timeout','restore-status-unavailable',
+  'source-evidence-timeout','source-evidence-unavailable','source-evidence-mismatch',
+  'restore-intent-invalid'] as const;
+export type RestoreEvidenceReason = typeof restoreEvidenceReasons[number];
 export interface RecoveryIdentity {
     sourceRecoveryFingerprint: string;
     recipientRecoveryFingerprint: string;
@@ -45,6 +50,7 @@ export interface LogicalJoin {
     };
     recoveryIdentity?: RecoveryIdentity;
     r2Restore?: RestoreStage;
+    r2RestoreReason?: RestoreEvidenceReason;
     r2Preview?: {
         connectorCount: number;
         customDefinitionCount: number;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction, joinRecipientTarget, deviceConnectivity, deviceMatchLabel, deviceSyncLabel, devicePhysicalDeltaLabel, deviceRestoreObservation, deviceLogicalObservation, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals, deviceRuntimeSetupRequired, deviceJoinStatusRetry } from '../src/owner-view.ts';
+import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction, joinRecipientTarget, deviceConnectivity, deviceMatchLabel, deviceSyncLabel, devicePhysicalDeltaLabel, deviceRestoreObservation, deviceLogicalObservation, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals, deviceRuntimeSetupRequired, deviceJoinStatusRetry, restoreEvidenceExplanation, deviceJoinEvidenceObservation } from '../src/owner-view.ts';
 
 const now = 1_760_000_000_000;
 const node = (over) => ({ id: 'n', revokedAt: null, lastSeen: null, ...over });
@@ -182,4 +182,18 @@ test('next actions distinguish source runtime setup from recipient restore and u
   assert.equal(deviceJoinStatusRetry(recipient,now,now-600000),false);
   assert.equal(deviceJoinStatusRetry({...recipient,revokedAt:now},now,now),false);
   assert.equal(deviceJoinStatusRetry(node({...base,logicalJoins:[{role:'recipient',state:'awaiting-artifact',r2Restore:'not-started'}]}),now,now),false);
+});
+
+test('exact restore diagnostics explain the blocker and restrict manual retry',()=>{
+ const restore=(r2RestoreReason)=>node({lastSeen:now,logicalJoins:[{role:'recipient',state:'awaiting-artifact',r2Restore:'restore-evidence-unavailable',r2RestoreReason}]});
+ assert.equal(restoreEvidenceExplanation('source-evidence-timeout'),'Backup evidence check timed out.');
+ assert.equal(restoreEvidenceExplanation('source-evidence-mismatch'),'The source backup no longer matches this Join.');
+ assert.equal(restoreEvidenceExplanation('restore-intent-invalid'),'The recovery scope does not pass validation.');
+ assert.equal(deviceJoinEvidenceObservation(restore('source-evidence-timeout')),'Backup evidence check timed out.');
+ assert.equal(deviceJoinEvidenceObservation(restore(undefined)),null);
+ assert.equal(deviceJoinEvidenceObservation(node({logicalJoins:[{state:'awaiting-artifact',r2Restore:'not-started',r2RestoreReason:'source-evidence-timeout'}]})),null);
+ assert.equal(deviceJoinStatusRetry(restore('source-evidence-timeout'),now,now),true);
+ assert.equal(deviceJoinStatusRetry(restore('restore-status-unavailable'),now,now),true);
+ assert.equal(deviceJoinStatusRetry(restore('source-evidence-mismatch'),now,now),false);
+ assert.equal(deviceJoinStatusRetry(restore('restore-intent-invalid'),now,now),false);
 });
