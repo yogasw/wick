@@ -213,3 +213,8 @@ the verified claim transaction. Inventory must independently recheck the current
 source evidence against every retained scope field before showing Resume; the
 candidate is not a permit and is never sent to the browser. The actual owner
 challenge and approval still perform independent fresh authority checks.
+
+The dashboard and private authority share the same exact source-assisted or
+workspace-custody intent validator. A partial or foreign workspace variant does
+not reach the browser passkey prompt; the server-issued four-hour lifetime and
+selected source/recipient must match.

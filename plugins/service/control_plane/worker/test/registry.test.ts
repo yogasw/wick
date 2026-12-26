@@ -922,7 +922,7 @@ test('owner lists exact approved backup recovery identities, not key material or
  env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>({
   state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,
   restoreRowObservation:'recorded-expired',
-  ...(provideCandidate?{restoreRenewalCandidate:sourceScope}:{}),
+  ...(provideCandidate?{restoreRenewalCandidate:Object.fromEntries(Object.entries(sourceScope).reverse())}:{}),
  });
  env.JOIN_R2_SOURCE_EVIDENCE.evidence=async()=>{await new Promise(resolve=>setTimeout(resolve,200));return evidence};
  env.JOIN_R2_RESTORE_OWNER.status=async()=>{legacyReads++;await legacyWait;return {state:'resume-required',renewalScope:sourceScope}};
@@ -956,7 +956,7 @@ test('owner lists exact approved backup recovery identities, not key material or
   env.JOIN_R2_SOURCE_EVIDENCE.evidence=currentEvidence;
  }
 
- status={state:'resume-required',renewalScope:sourceScope};
+ status={state:'resume-required',renewalScope:Object.fromEntries(Object.entries(sourceScope).reverse())};
  const beforeToggle=await challenge();assert.equal(beforeToggle.status,200);
  env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED='true';
  const resumed=await challenge();assert.equal(resumed.status,200);const renewed=await resumed.json();

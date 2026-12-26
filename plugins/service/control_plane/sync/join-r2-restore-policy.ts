@@ -1,3 +1,5 @@
+import {validJoinRestoreIntent,type JoinRestoreIntent} from './join-restore-intent.ts';
+export {validJoinRestoreIntent,type JoinRestoreIntent} from './join-restore-intent.ts';
 import type { JoinRestoreRowObservation } from './join-restore-observation.ts';
 // Private, purpose-bound authorization for reading an existing immutable R2
 // baseline for an already paired recipient. No public routes, storage grants,
@@ -16,16 +18,6 @@ const exact=(v:unknown,fields:string[])=>!!v&&typeof v==='object'&&!Array.isArra
 const deny=()=>Error('join_restore_not_authorized');
 const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 const prefix='join-restore:permit:';
-// The owner-approved completion window is bounded but accommodates a slow
-// 512 MiB restore. Each machine request still requires a new proof and
-// the storage authority issues separate short-lived per-operation leases.
-const maxRestoreWindow=4*60*60_000;
-export type JoinRestoreIntent={
- kind:'r2-existing-baseline';workspace:string;graphId:string;ticketHash:string;sourceNode:string;recipientNode:string;
- sourceRecoveryFingerprint:string;recipientFingerprint:string;recipientRecoveryFingerprint:string;dataset:string;
- manifestDigest:string;receiptDigest:string;generation:number;keyEpoch:number;policyEpoch:number;expiresAt:number;
- workspaceRecoveryFingerprint?:string;workspaceRecoveryEnvelopeSHA256?:string;workspaceRecoveryKeyId?:string;
-};
 type Row={intent:JoinRestoreIntent;decision:DatabaseJoinDecision;recipient:JoinRecipient;signature:string;envelopeDigest?:string;schemaDigest?:string;preview?:JoinRestorePreview;previewSignature?:string};
 export type SignedJoinRestorePermit={intent:JoinRestoreIntent;signature:string;recipientPublic:string;envelopeDigest?:string;envelopeCommitted:boolean;schemaDigest?:string;artifactSignature?:string;preview?:JoinRestorePreview;previewSignature?:string};
 export type JoinRecoveryIdentity={sourceRecoveryFingerprint:string;recipientRecoveryFingerprint:string;keyEpoch:number;workspaceRecoveryFingerprint?:string};
@@ -63,15 +55,6 @@ type Deps={
  // persisted permit, never on an arbitrary source-supplied request.
  rewrapWorkspace?:(intent:Readonly<JoinRestoreIntent>,permitSignature:string,recipientPublic:string)=>Promise<{body:Uint8Array;schemaDigest:string}>;
 };
-export function validJoinRestoreIntent(raw:unknown,workspace:string,graphId:string,now:number):raw is JoinRestoreIntent{
- const i=raw as JoinRestoreIntent;
- const custody=!!i&&typeof i==='object'&&Object.hasOwn(i,'workspaceRecoveryFingerprint');
- return exact(i,['kind','workspace','graphId','ticketHash','sourceNode','recipientNode','sourceRecoveryFingerprint','recipientFingerprint','recipientRecoveryFingerprint','dataset','manifestDigest','receiptDigest','generation','keyEpoch','policyEpoch','expiresAt',...(custody?['workspaceRecoveryFingerprint','workspaceRecoveryEnvelopeSHA256','workspaceRecoveryKeyId']:[])])&&
- (!custody||(text(i.workspaceRecoveryFingerprint,hash)&&text(i.workspaceRecoveryEnvelopeSHA256,hash)&&typeof i.workspaceRecoveryKeyId==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(i.workspaceRecoveryKeyId)&&i.workspaceRecoveryFingerprint!==i.sourceRecoveryFingerprint&&i.workspaceRecoveryFingerprint!==i.recipientRecoveryFingerprint))&&
- i.kind==='r2-existing-baseline'&&i.workspace===workspace&&text(i.workspace,id)&&i.graphId===graphId&&text(i.graphId,hash)&&text(i.ticketHash,token)&&text(i.sourceNode,id)&&text(i.recipientNode,id)&&i.sourceNode!==i.recipientNode&&text(i.dataset,id)&&
- [i.sourceRecoveryFingerprint,i.recipientRecoveryFingerprint,i.manifestDigest,i.receiptDigest].every(x=>text(x,hash))&&i.sourceRecoveryFingerprint!==i.recipientRecoveryFingerprint&&text(i.recipientFingerprint,token)&&
- [i.generation,i.keyEpoch,i.policyEpoch].every(x=>Number.isSafeInteger(x)&&x>0)&&Number.isSafeInteger(i.expiresAt)&&i.expiresAt>now&&i.expiresAt<=now+maxRestoreWindow;
-}
 function valid(i:JoinRestoreIntent,d:Deps,now:number){return validJoinRestoreIntent(i,d.workspace,d.graphId,now);}
 // Independent private custody recipient checks the exact signed permit,
 // never an untrusted caller actor or bare approved boolean.

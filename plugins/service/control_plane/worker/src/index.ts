@@ -443,7 +443,12 @@ function r2JoinIntentFromEvidence(store:Store,env:WorkerEnv,p:PendingDatabaseJoi
  const intent:JoinRestoreIntent={kind:'r2-existing-baseline',workspace:p.decision.workspace,graphId:p.decision.graphId,ticketHash:p.decision.ticketHash,sourceNode:p.decision.sourceNode,recipientNode:p.recipient.nodeId,sourceRecoveryFingerprint:e.recoveryFingerprint,recipientFingerprint:p.recipient.fingerprint,recipientRecoveryFingerprint:p.recipient.recoveryFingerprint,dataset:p.decision.dataset,manifestDigest:p.decision.manifestDigest,receiptDigest:p.decision.receiptDigest,generation:p.decision.generation,keyEpoch:p.decision.keyEpoch,policyEpoch:e.policyEpoch,expiresAt,...(workspaceMode?{workspaceRecoveryFingerprint:e.workspaceRecoveryFingerprint,workspaceRecoveryEnvelopeSHA256:e.workspaceRecoveryEnvelopeSHA256,workspaceRecoveryKeyId:e.workspaceRecoveryKeyId}:{})}
  assert(validJoinRestoreIntent(intent,env.WORKSPACE_ID??'',env.SYNC_AUTHORITY_GRAPH_ID??'',now()),409,'join_r2_unavailable')
  const {expiresAt:_,...scope}=intent
- assert(!renewal||JSON.stringify(scope)===JSON.stringify(renewal),409,'join_r2_unavailable')
+ // RPC serialization may reorder own fields. The validated scope consists
+ // entirely of primitive values; compare every exact field, not key order.
+ assert(!renewal||(typeof renewal==='object'&&!Array.isArray(renewal)&&
+   Object.keys(scope).length===Object.keys(renewal).length&&
+   Object.entries(scope).every(([key,value])=>Object.hasOwn(renewal,key)&&
+     renewal[key as keyof typeof renewal]===value)),409,'join_r2_unavailable')
  return {intent,decision:p.decision,recipient:p.recipient}
 }
 async function beginR2JoinRestore(store:Store,request:Request,env:WorkerEnv,now:Now){

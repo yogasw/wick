@@ -1,3 +1,4 @@
+import {validJoinRestoreIntent} from '../../sync/join-restore-intent.ts';
 import type { OwnerRequestOptions, JoinPasskey } from './owner-client.ts';
 type PolicyKind = 'chunk'|'envelope'|'baseline'|'setup'|'logical-mapping'|'kms-register'|'kms-unlock'|'kms-manual'|'physical';
 type AuthenticatorCredential = PublicKeyCredential & {response:AuthenticatorAssertionResponse};
@@ -109,7 +110,7 @@ export async function resumeOwnerJoin(recipientNode:string,{signal,request=fetch
 // or a logout is not involved. The caller must show the exact source and
 // target and explain that a full encrypted source snapshot is being read.
 export async function approveJoinR2Restore(recipientNode:string,sourceNode:string,{signal,request=fetch,getCredential=nativeCredential,hostname=globalThis.location?.hostname}:PasskeyOptions={}){
- const id=/^[A-Za-z0-9_-]{1,64}$/,hash=/^[a-f0-9]{64}$/;
+ const id=/^[A-Za-z0-9_-]{1,64}$/;
  if(!hostname||!id.test(recipientNode)||!id.test(sourceNode)||recipientNode===sourceNode)throw new Error('invalid_policy');
  async function post(path:string,body:unknown){
   const r=await request(path,{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'content-type':'application/json'},body:JSON.stringify(body),signal});
@@ -117,8 +118,8 @@ export async function approveJoinR2Restore(recipientNode:string,sourceNode:strin
   return r.json();
  }
  const c=await post('/v1/join-r2/challenge',{recipientNode}),o=c?.options,i=c?.intent;
- if(!exact(c,['issuedAt','expiresAt','nonce','options','intent'])||!Number.isSafeInteger(c.issuedAt)||!Number.isSafeInteger(c.expiresAt)||c.expiresAt-c.issuedAt!==14400000||!/^[A-Za-z0-9_-]{43}$/.test(c.nonce)||
-    !exact(i,['kind','workspace','graphId','ticketHash','sourceNode','recipientNode','sourceRecoveryFingerprint','recipientFingerprint','recipientRecoveryFingerprint','dataset','manifestDigest','receiptDigest','generation','keyEpoch','policyEpoch','expiresAt'])||i.kind!=='r2-existing-baseline'||i.sourceNode!==sourceNode||i.recipientNode!==recipientNode||i.expiresAt!==c.expiresAt||i.dataset!=='all'||![i.manifestDigest,i.receiptDigest,i.graphId,i.sourceRecoveryFingerprint,i.recipientRecoveryFingerprint].every(v=>typeof v==='string'&&hash.test(v))||
+ if(!exact(c,['issuedAt','expiresAt','nonce','options','intent'])||!Number.isSafeInteger(c.issuedAt)||c.issuedAt<=0||!Number.isSafeInteger(c.expiresAt)||c.expiresAt-c.issuedAt!==14400000||!/^[A-Za-z0-9_-]{43}$/.test(c.nonce)||
+    !validJoinRestoreIntent(i,i?.workspace,i?.graphId,c.issuedAt)||i.sourceNode!==sourceNode||i.recipientNode!==recipientNode||i.expiresAt!==c.expiresAt||i.dataset!=='all'||
     !exact(o,['challenge','rpId','allowCredentials','userVerification','timeout'])||o.rpId!==hostname||o.userVerification!=='required'||o.timeout!==45000||!Array.isArray(o.allowCredentials)||o.allowCredentials.length!==1||!exact(o.allowCredentials[0],['type','id'])||o.allowCredentials[0].type!=='public-key')throw new Error('invalid_challenge');
  const challenge=decode(o.challenge),credentialId=decode(o.allowCredentials[0].id);
  if(challenge.length!==32||credentialId.length<1||credentialId.length>1024)throw new Error('invalid_challenge');
