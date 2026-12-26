@@ -4,7 +4,7 @@ import {isToken,sameOriginMutation,verifyOwner} from '../worker/src/auth.ts';
 import type {VerifyOwnerOptions} from '../worker/src/auth.ts';
 import type {WorkerEnv} from '../worker/src/types.ts';
 import type {JoinIssueIntent,JoinOwnerProof} from '../worker/src/database-join.ts';
-import type {JoinSourceEvidence} from './logical-policy.ts';
+import {exactJoinSourceEvidence,type JoinSourceEvidence} from './logical-policy.ts';
 
 export interface JoinSourcePolicyEnv extends WorkerEnv {
  JOIN_PASSKEY_REQUIRED?:string; JOIN_INVITATION_AUTHORIZATION?:{consume(i:unknown,p:unknown):Promise<boolean>};
@@ -44,7 +44,10 @@ export function createJoinSourcePolicy(env:JoinSourcePolicyEnv,options:VerifyOwn
    if(!e||e.workspace!==i.workspace||e.sourceNode!==i.sourceNode||e.dataset!==i.dataset||e.graphId!==i.graphId||!hash.test(e.manifestDigest)||!hash.test(e.receiptDigest)||!hash.test(e.recoveryFingerprint)||!positive(e.generation)||!positive(e.keyEpoch)||!positive(e.policyEpoch))return null;
    const result={manifestDigest:e.manifestDigest,receiptDigest:e.receiptDigest,generation:e.generation,keyEpoch:e.keyEpoch};
    if(expected&&!Object.entries(result).every(([k,v])=>expected[k as keyof typeof result]===v)||await live()!==true)return null;
-   return result;
+   // Existing verified-source rechecks already validated the same baseline
+   // and both live source fences. Retain complete evidence for the private
+   // owner status path; first-time signed decisions keep four scalars only.
+   return expected?{...result,restoreEvidence:exactJoinSourceEvidence(e,{...i,...result})?e:null}:result;
   }catch{return null;}
  }
  return {strategyReady,verifyOwner:owner,verifiedSource};

@@ -29,6 +29,15 @@ test('real Access signature and exact live retained evidence, logical only',asyn
  assert.equal(await p.verifiedSource(intent,{...result!,generation:2}),null);
  returned={...returned,receiptDigest:'f'.repeat(64)};assert.equal(await p.verifiedSource(intent,result!),null);
  returned={...evidence};recheck=true;assert.equal(await p.verifiedSource(intent,result!),null);recheck=false;live=true;
- now=t+400000;assert.equal(await p.verifiedSource(intent),null);assert.deepEqual(await p.verifiedSource(intent,result!),result);
+ now=t+400000;assert.equal(await p.verifiedSource(intent),null);
+ assert.deepEqual(await p.verifiedSource(intent,result!),{...result,restoreEvidence:evidence});
+ const workspaceEvidence={...evidence,workspaceRecoveryFingerprint:'e'.repeat(64),workspaceRecoveryEnvelopeSHA256:'f'.repeat(64),workspaceRecoveryKeyId:'rkms:lab'};
+ returned=workspaceEvidence;
+ assert.deepEqual(await p.verifiedSource(intent,result!),{...result,restoreEvidence:workspaceEvidence});
+ for(const malformed of [{...workspaceEvidence,workspaceRecoveryEnvelopeSHA256:undefined},{...workspaceEvidence,workspaceRecoveryFingerprint:evidence.recoveryFingerprint},{...workspaceEvidence,workspaceRecoveryKeyId:'bad / key'},{...workspaceEvidence,extra:'private'}]){
+  returned=malformed;
+  assert.deepEqual(await p.verifiedSource(intent,result!),{...result,restoreEvidence:null});
+ }
+ returned=evidence;
  env.JOIN_SOURCE_POLICY_ENABLED='false';assert.equal(await p.strategyReady(strategy),false);assert.equal(await p.verifiedSource(intent,result!),null);
 });

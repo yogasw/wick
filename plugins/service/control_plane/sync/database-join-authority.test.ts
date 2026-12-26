@@ -75,7 +75,14 @@ test('recovery possession challenge is exact, restart-safe, proof-bound, verifie
    recipientRecoveryFingerprint:f.recipient.recoveryFingerprint,dataset:decision.dataset,
    manifestDigest:decision.manifestDigest,receiptDigest:decision.receiptDigest,generation:decision.generation,
    keyEpoch:decision.keyEpoch,policyEpoch:1} as const;
- const recreated=createPrivateDatabaseJoinAuthority({...f.deps,observeRestoreRow:(tx,d,r)=>{
+ const restoreEvidence={workspace:decision.workspace,sourceNode:decision.sourceNode,dataset:decision.dataset,
+  graphId:decision.graphId,manifestDigest:decision.manifestDigest,receiptDigest:decision.receiptDigest,
+  generation:decision.generation,keyEpoch:decision.keyEpoch,policyEpoch:1,recoveryFingerprint:'a'.repeat(64)};
+ let evidenceObservation:unknown=restoreEvidence;
+ const recreated=createPrivateDatabaseJoinAuthority({...f.deps,verifiedSource:async()=>{
+   const source=await f.deps.verifiedSource();
+   return source?{...source,restoreEvidence:evidenceObservation}:null;
+ },observeRestoreRow:(tx,d,r)=>{
    observations++;
    assert.equal(tx,f.deps.store);
    assert.deepEqual(d,decision);
@@ -89,6 +96,7 @@ test('recovery possession challenge is exact, restart-safe, proof-bound, verifie
  }});
  assert.equal((await recreated.resumeStatus(decision,f.recipient)).restoreNoPermit,undefined);
  assert.equal(observations,0);
+ assert.equal((await recreated.resumeStatus(decision,f.recipient)).restoreSourceEvidence,undefined);
  assert.equal(await recreated.offerChallenge(decision.workspace,source,rawOffer,proof('join_challenge_offer',source,await sha(enc.encode(rawOffer)))),true);
  const wrongOffer=JSON.stringify({...offer,responseSHA256:'d'.repeat(64)});await assert.rejects(recreated.offerChallenge(decision.workspace,source,wrongOffer,proof('join_challenge_offer',source,await sha(enc.encode(wrongOffer)))));
  const delivery=await recreated.challengeRecipient(decision.workspace,recipient,proof('join_challenge_recipient',recipient,'next')) as any;assert.equal(delivery.ciphertext,offer.ciphertext);assert.equal(Object.hasOwn(delivery,'responseSHA256'),false);assert.equal(Object.hasOwn(delivery,'recipientPublic'),false);
@@ -98,6 +106,7 @@ test('recovery possession challenge is exact, restart-safe, proof-bound, verifie
  const absent=await recreated.resumeStatus(decision,f.recipient);
  assert.equal(absent.restoreNoPermit,true);
  assert.equal(absent.restoreRowObservation,'absent');
+ assert.deepEqual(absent.restoreSourceEvidence,restoreEvidence);
  assert.equal(absent.restoreRenewalCandidate,undefined);
  assert.equal(candidateReads,0);
  assert.equal(observations,1);
@@ -105,6 +114,7 @@ test('recovery possession challenge is exact, restart-safe, proof-bound, verifie
  const expired=await recreated.resumeStatus(decision,f.recipient);
  assert.equal(expired.restoreNoPermit,undefined);
  assert.equal(expired.restoreRowObservation,'recorded-expired');
+ assert.deepEqual(expired.restoreSourceEvidence,restoreEvidence);
  assert.deepEqual(expired.restoreRenewalCandidate,candidate);
  assert.equal(candidateReads,1);
  failObservation=true;
@@ -114,6 +124,9 @@ test('recovery possession challenge is exact, restart-safe, proof-bound, verifie
  assert.equal(failed.restoreRenewalCandidate,undefined);
  assert.equal(candidateReads,1);
  assert.equal(observations,3);
+ assert.equal(failed.restoreSourceEvidence,undefined);
+ failObservation=false;evidenceObservation={...restoreEvidence,graphId:'f'.repeat(64)};
+ assert.equal((await recreated.resumeStatus(decision,f.recipient)).restoreSourceEvidence,null);
  await assert.rejects(recreated.resumeStatus({...decision,receiptDigest:'9'.repeat(64)},f.recipient));
  await assert.rejects(recreated.resumeStatus(decision,{...f.recipient,nodeId:'other'}));
  f.setLive(false);
@@ -122,7 +135,7 @@ test('recovery possession challenge is exact, restart-safe, proof-bound, verifie
  f.setRecipient(false);
  await assert.rejects(recreated.resumeStatus(decision,f.recipient));
  f.setRecipient(true);
- assert.equal(observations,3);
+ assert.equal(observations,4);
 
  recreated.revokePossession(source);assert.equal(await recreated.verifiedPossession(decision,f.recipient),false);await assert.rejects(recreated.queueJoin(decision,f.recipient));
 });

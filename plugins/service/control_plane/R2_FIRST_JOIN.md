@@ -218,3 +218,11 @@ The dashboard and private authority share the same exact source-assisted or
 workspace-custody intent validator. A partial or foreign workspace variant does
 not reach the browser passkey prompt; the server-issued four-hour lifetime and
 selected source/recipient must match.
+
+When source custody has freshly verified the exact retained claim, it may
+carry its complete committed source evidence in the existing private resume
+status response. Inventory revalidates scope and uses it instead of calling
+the same baseline authority twice. Legacy missing evidence gets one bounded
+read; a malformed modern observation cannot produce an action. The browser
+never receives the raw evidence and the owner approval remains independently
+fresh.

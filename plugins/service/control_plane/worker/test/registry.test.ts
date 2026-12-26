@@ -918,11 +918,19 @@ test('owner lists exact approved backup recovery identities, not key material or
  f.advance(4*60*60_000+1);
  let legacyReads=0,releaseLegacy:()=>void;
  const legacyWait=new Promise<void>(resolve=>{releaseLegacy=resolve});
- let provideCandidate=false;
+ let provideCandidate=false,provideEvidence=false;
+ let modernEvidence:unknown;
+ const exactEvidence={workspace:evidence.workspace,sourceNode:evidence.sourceNode,dataset:evidence.dataset,
+  graphId:evidence.graphId,manifestDigest:evidence.manifestDigest,receiptDigest:evidence.receiptDigest,
+  generation:evidence.generation,keyEpoch:evidence.keyEpoch,policyEpoch:evidence.policyEpoch,
+  recoveryFingerprint:evidence.recoveryFingerprint,workspaceRecoveryFingerprint:evidence.workspaceRecoveryFingerprint,
+  workspaceRecoveryEnvelopeSHA256:evidence.workspaceRecoveryEnvelopeSHA256,workspaceRecoveryKeyId:evidence.workspaceRecoveryKeyId};
+ modernEvidence=exactEvidence;
  env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>({
   state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,
   restoreRowObservation:'recorded-expired',
   ...(provideCandidate?{restoreRenewalCandidate:Object.fromEntries(Object.entries(sourceScope).reverse())}:{}),
+  ...(provideEvidence?{restoreSourceEvidence:modernEvidence}:{}),
  });
  env.JOIN_R2_SOURCE_EVIDENCE.evidence=async()=>{await new Promise(resolve=>setTimeout(resolve,200));return evidence};
  env.JOIN_R2_RESTORE_OWNER.status=async()=>{legacyReads++;await legacyWait;return {state:'resume-required',renewalScope:sourceScope}};
@@ -949,6 +957,24 @@ test('owner lists exact approved backup recovery identities, not key material or
    assert.equal(node.logicalJoins[0].r2RestoreReason,'restore-intent-invalid');
   }
   evidence.policyEpoch=policy;
+  // A modern same-claim source observation must not call the second slow
+  // evidence provider at all. No extra action on stale/malformed evidence.
+  provideEvidence=true;
+  let duplicateCalls=0;
+  env.JOIN_R2_SOURCE_EVIDENCE.evidence=async()=>{duplicateCalls++;await legacyWait;return evidence};
+  for(const node of (await (await f.owner('/v1/nodes')).json()).nodes){
+   assert.equal(node.logicalJoins[0].r2Restore,'resume-required');
+   assert.equal(node.logicalJoins[0].restoreSourceEvidence,undefined);
+  }
+  assert.equal(duplicateCalls,0);
+  for(const bad of [null,{...exactEvidence,policyEpoch:policy+1},{...exactEvidence,receiptDigest:'0'.repeat(64)},
+    {...exactEvidence,workspaceRecoveryEnvelopeSHA256:undefined},{...exactEvidence,workspaceRecoveryFingerprint:exactEvidence.recoveryFingerprint},
+    {...exactEvidence,extra:'PRIVATE_EVIDENCE'}]){
+   modernEvidence=bad;
+   for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)
+    assert.equal(node.logicalJoins[0].r2Restore,'restore-evidence-unavailable');
+  }
+  assert.equal(duplicateCalls,0);
  }finally{
   releaseLegacy!();
   env.DATABASE_JOIN_AUTHORITY.resumeStatus=currentResume;

@@ -8,6 +8,24 @@ const id=/^[A-Za-z0-9._-]{1,128}$/u,hash=/^[a-f0-9]{64}$/u,deny=()=>Error('logic
 const maxRules=4096;
 export type LogicalRecordKey={dataset:'connector'|'connector-account'|'connector-setting'|'connector-definition'|'shared-setting',id:string};
 export type JoinSourceEvidence={workspace:string,sourceNode:string,dataset:string,graphId:string,manifestDigest:string,receiptDigest:string,generation:number,keyEpoch:number,recoveryFingerprint:string,policyEpoch:number,workspaceRecoveryFingerprint?:string;workspaceRecoveryEnvelopeSHA256?:string;workspaceRecoveryKeyId?:string};
+// Validate the complete private evidence envelope, not merely the decision
+// scalars. Optional workspace custody is all-or-none; never infer a grant.
+export function exactJoinSourceEvidence(raw:unknown,scope:Pick<DatabaseJoinDecision,'workspace'|'sourceNode'|'dataset'|'graphId'|'manifestDigest'|'receiptDigest'|'generation'|'keyEpoch'>):raw is JoinSourceEvidence{
+ if(!raw||typeof raw!=='object'||Array.isArray(raw))return false;
+ const e=raw as JoinSourceEvidence;
+ const base=['workspace','sourceNode','dataset','graphId','manifestDigest','receiptDigest','generation','keyEpoch','recoveryFingerprint','policyEpoch'];
+ const custody=['workspaceRecoveryFingerprint','workspaceRecoveryEnvelopeSHA256','workspaceRecoveryKeyId'];
+ const hasCustody=custody.some(k=>Object.hasOwn(e,k));
+ const keys=hasCustody?[...base,...custody]:base;
+ return Object.keys(e).length===keys.length&&keys.every(k=>Object.hasOwn(e,k))&&
+  (['workspace','sourceNode','dataset','graphId','manifestDigest','receiptDigest','generation','keyEpoch'] as const).every(k=>e[k]===scope[k])&&
+  [e.graphId,e.manifestDigest,e.receiptDigest,e.recoveryFingerprint].every(x=>typeof x==='string'&&hash.test(x))&&
+  [e.generation,e.keyEpoch,e.policyEpoch].every(x=>Number.isSafeInteger(x)&&x>0)&&
+  (!hasCustody||(typeof e.workspaceRecoveryFingerprint==='string'&&hash.test(e.workspaceRecoveryFingerprint)&&
+    e.workspaceRecoveryFingerprint!==e.recoveryFingerprint&&typeof e.workspaceRecoveryEnvelopeSHA256==='string'&&
+    hash.test(e.workspaceRecoveryEnvelopeSHA256)&&typeof e.workspaceRecoveryKeyId==='string'&&
+    /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(e.workspaceRecoveryKeyId)));
+}
 export type LogicalJoinGrant={decision:DatabaseJoinDecision,recipient:JoinRecipient,sourceRecoveryFingerprint:string,epoch:number,records:LogicalRecordKey[]};
 export interface LogicalPolicyDeps{
  store:Store;workspace:string;graphId:string;

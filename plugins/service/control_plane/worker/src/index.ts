@@ -1,3 +1,4 @@
+import {exactJoinSourceEvidence,type JoinSourceEvidence} from '../../sync/logical-policy.ts';
 import { joinRestoreRowObservations } from '../../sync/join-restore-observation.ts';
 import type { JoinRestoreRowObservation } from '../../sync/join-restore-observation.ts';
 import {canonicalWickAdminOrigin} from '../../sync/wick-admin-origin.ts'
@@ -948,6 +949,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
           let mappingPending=p.state==='awaiting-artifact'?mappingRead():null;
           let authoritativeNoPermit=false;
           let renewalCandidate:R2OwnerStatus|null=null;
+          let verifiedSourceObservation:{evidence:JoinSourceEvidence|null;reason:RestoreEvidenceReason|null}|undefined;
           if(p.recipient&&typeof authority?.resumeStatus==='function'){
             const v=await read(()=>authority.resumeStatus!(p.decision,p.recipient!));
             if(v&&['awaiting-authority','awaiting-recovery-proof','awaiting-artifact','resume-required'].includes(v.state)&&typeof v.resumeAvailable==='boolean'&&(v.sourceTrustExpiresAt===null||Number.isSafeInteger(v.sourceTrustExpiresAt))){
@@ -960,6 +962,11 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
                     v.restoreRenewalCandidate&&typeof v.restoreRenewalCandidate==='object'){
                   renewalCandidate={state:'resume-required',renewalScope:v.restoreRenewalCandidate};
                 }
+              }
+              if((authoritativeNoPermit||renewalCandidate)&&Object.hasOwn(v,'restoreSourceEvidence')){
+                const evidence=v.restoreSourceEvidence;
+                verifiedSourceObservation=exactJoinSourceEvidence(evidence,p.decision)
+                  ?{evidence,reason:null}:{evidence:null,reason:'source-evidence-mismatch'};
               }
             }else state='status-unavailable';
           }else if(p.recipient||state==='awaiting-artifact'){
@@ -974,10 +981,15 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
           const restorePending=state==='awaiting-artifact'&&p.recipient
             ?authoritativeNoPermit?Promise.resolve<R2OwnerStatus>({state:'not-started'}):renewalCandidate?Promise.resolve(renewalCandidate):restoreRead()
             :null;
-          const evidencePending=restorePending?.then(v=>renewalCandidate
-            ?read(()=>readR2JoinEvidence(p,env),reason=>{
+          // Reuse only evidence from the same freshly verified exact claim.
+          // Older authorities omit the field and retain one bounded fallback;
+          // a malformed modern observation is a denial, never another read.
+          const evidencePending=restorePending?.then(v=>{
+            if(verifiedSourceObservation)return verifiedSourceObservation;
+            return renewalCandidate?read(()=>readR2JoinEvidence(p,env),reason=>{
               evidenceReadFailure=reason==='timeout'?'source-evidence-timeout':'source-evidence-unavailable';
-            }):v?.state==='not-started'?evidenceRead():null)??null;
+            }):v?.state==='not-started'?evidenceRead():null;
+          })??null;
           if(state==='awaiting-artifact'&&p.recipient){
             mappingPending??=mappingRead();
             const m=await mappingPending;

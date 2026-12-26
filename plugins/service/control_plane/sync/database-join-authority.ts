@@ -1,3 +1,4 @@
+import {exactJoinSourceEvidence,type JoinSourceEvidence} from './logical-policy.ts';
 import type { JoinRestoreRowObservation } from './join-restore-observation.ts';
 // Private authority foundation: no public routes, no storage grant methods.
 // Signed decisions are derived from independently verified source receipts
@@ -24,6 +25,7 @@ interface VerifiedSource {
   receiptDigest:string
   generation:number
   keyEpoch:number
+  restoreEvidence?:JoinSourceEvidence|null
 }
 type UnsignedDecision=Omit<DatabaseJoinDecision,"signature">
 type Row={decision:DatabaseJoinDecision,recipient?:JoinRecipient,queuedAt?:number,sourceTrust?:SignedSourceJoinTrust}
@@ -98,7 +100,7 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
           await d.verifyOwner(i,proof)!==true) throw DENY()
       const source=await d.verifiedSource(i)
       if (!source) throw DENY()
-      const unsigned={...i,...source}
+      const unsigned={...i,manifestDigest:source.manifestDigest,receiptDigest:source.receiptDigest,generation:source.generation,keyEpoch:source.keyEpoch}
       const signature=encode(new Uint8Array(await crypto.subtle.sign(alg,d.signingKey,signingInput(unsigned))))
       const decision=parseJoinDecision({...unsigned,signature},i)
       if (!decision) throw DENY()
@@ -161,13 +163,13 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
     if(ready!==true||claimed!==true||!sameSource(decision,source))throw DENY()
     const row=d.store.get<Row>(key(decision.ticketHash))
     if(!row||!sameDecision(row.decision,decision)||row.recipient&&JSON.stringify(row.recipient)!==JSON.stringify(recipient))throw DENY()
-    return row
+    return {row,source}
   }
   function resumable(row:Row,status:'queued'|'challenged'|'expired'|null){
     return status!=='queued'&&!(row.sourceTrust?.claims.resume&&row.sourceTrust.claims.expiresAt>d.now())&&(!row.sourceTrust||row.sourceTrust.claims.expiresAt<=d.now()||status==='expired')
   }
   async function resumeStatus(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<JoinResumeStatus>{
-    const row=await confirmedResumeClaim(decision,recipient)
+    const {row,source}=await confirmedResumeClaim(decision,recipient)
     return d.store.atomic(tx=>{
       const current=tx.get<Row>(key(decision.ticketHash));if(!current||JSON.stringify(current)!==JSON.stringify(row))throw DENY()
       const state=possession.status(tx,decision,recipient),available=resumable(row,state)&&!!d.verifyResumeOwner&&!!d.signResumeSourceTrust;
@@ -182,17 +184,21 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
         restoreRenewalCandidate=d.observeRestoreRenewal(tx,decision,recipient);
       }catch{/* candidate is unavailable, never infer authorization */}
       const restoreNoPermit=restoreRowObservation==='absent';
-      return {state:state==='queued'?'awaiting-artifact':available?'resume-required':state==='challenged'||state==='expired'&&!!row.sourceTrust?.claims.resume&&row.sourceTrust.claims.expiresAt>d.now()?'awaiting-recovery-proof':'awaiting-authority',sourceTrustExpiresAt:row.sourceTrust?.claims.expiresAt??null,resumeAvailable:available,...(restoreNoPermit?{restoreNoPermit:true as const}:{}),...(restoreRowObservation?{restoreRowObservation}:{}),...(restoreRenewalCandidate?{restoreRenewalCandidate}:{})}
+      // A modern verifier carries the exact evidence it just read. Null is
+      // an explicit invalid observation, not a legacy missing field.
+      const restoreSourceEvidence=(restoreNoPermit||restoreRenewalCandidate)&&source&&Object.hasOwn(source,'restoreEvidence')
+        ?exactJoinSourceEvidence(source.restoreEvidence,decision)?source.restoreEvidence:null:undefined;
+      return {state:state==='queued'?'awaiting-artifact':available?'resume-required':state==='challenged'||state==='expired'&&!!row.sourceTrust?.claims.resume&&row.sourceTrust.claims.expiresAt>d.now()?'awaiting-recovery-proof':'awaiting-authority',sourceTrustExpiresAt:row.sourceTrust?.claims.expiresAt??null,resumeAvailable:available,...(restoreNoPermit?{restoreNoPermit:true as const}:{}),...(restoreRowObservation?{restoreRowObservation}:{}),...(restoreRenewalCandidate?{restoreRenewalCandidate}:{}),...(restoreSourceEvidence!==undefined?{restoreSourceEvidence}:{})}
     })
   }
   async function resumeJoin(intent:JoinResumeIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof){
     if(!d.verifyResumeOwner||!d.signResumeSourceTrust||!validResumeJoinIntent(intent,decision.workspace,d.graphId,d.now())||!sameResumeJoinIntent(intent,decision,recipient))throw DENY()
-    const row=await confirmedResumeClaim(decision,recipient)
+    const {row}=await confirmedResumeClaim(decision,recipient)
     const prior=d.store.atomic(tx=>possession.status(tx,decision,recipient))
     if(!resumable(row,prior)||await d.verifyResumeOwner(intent,proof)!==true)throw DENY()
     const trust=await d.signResumeSourceTrust(decision,recipient,intent,proof);
     const a=trust?.claims.resume
-    if(!trust||!sameDecision(trust.claims.decision,decision)||!a||a.recipientNode!==recipient.nodeId||a.recipientFingerprint!==recipient.fingerprint||a.recoveryFingerprint!==recipient.recoveryFingerprint||trust.claims.issuedAt>d.now()||trust.claims.expiresAt<=d.now()||trust.claims.expiresAt-trust.claims.issuedAt>30*60_000||!validResumeJoinIntent(intent,decision.workspace,d.graphId,d.now())||JSON.stringify(await confirmedResumeClaim(decision,recipient))!==JSON.stringify(row))throw DENY()
+    if(!trust||!sameDecision(trust.claims.decision,decision)||!a||a.recipientNode!==recipient.nodeId||a.recipientFingerprint!==recipient.fingerprint||a.recoveryFingerprint!==recipient.recoveryFingerprint||trust.claims.issuedAt>d.now()||trust.claims.expiresAt<=d.now()||trust.claims.expiresAt-trust.claims.issuedAt>30*60_000||!validResumeJoinIntent(intent,decision.workspace,d.graphId,d.now())||JSON.stringify((await confirmedResumeClaim(decision,recipient)).row)!==JSON.stringify(row))throw DENY()
     return d.store.atomic(tx=>{
       const current=tx.get<Row>(key(decision.ticketHash));
       if(!current||JSON.stringify(current)!==JSON.stringify(row)||!resumable(current,possession.status(tx,decision,recipient)))throw DENY()

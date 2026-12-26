@@ -80,6 +80,7 @@ export type JoinResumeStatus={
   restoreRowObservation?:JoinRestoreRowObservation;
   // Private candidate; only current evidence can make this an owner action.
   restoreRenewalCandidate?:import('../../sync/join-r2-restore-policy.ts').JoinRestoreRenewalScope;
+  restoreSourceEvidence?:import('../../sync/logical-policy.ts').JoinSourceEvidence|null;
 }
 export interface JoinOwnerProof {jwt:string;origin:string;joinPasskey?:{label:string;nonce:string;assertion:unknown}}
 
