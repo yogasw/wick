@@ -18,6 +18,7 @@ import (
 	"io"
 	"math/big"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -41,6 +42,7 @@ type bootConfig struct {
 	SignerPublicDER      string            `json:"signerPublicDER"`
 	Plugin               string            `json:"plugin"`
 	PluginSHA256         string            `json:"pluginSHA256"`
+	ProviderProtocol     string            `json:"providerProtocol,omitempty"`
 	State                string            `json:"state"`
 	Credential           string            `json:"credential"`
 	Bundles              map[string]string `json:"bundles"`
@@ -111,6 +113,9 @@ func readBootConfig() (bootConfig, error) {
 	if c.Format != "wick-workspace-rkms-bootstrap-v1" || !bootID.MatchString(c.Workspace) || !bootID.MatchString(c.Node) || !bootHash.MatchString(c.Recipient) || !bootHash.MatchString(c.KeyID) || c.KeyEpoch == 0 || !bootPath(c.Plugin) || !bootHash.MatchString(c.PluginSHA256) || !bootPath(c.State) || !bootPath(c.Credential) || len(c.Bundles) < 1 || len(c.Bundles) > 2 {
 		return bootConfig{}, ErrRemoteLocked
 	}
+	if !supportedProviderProtocol(c.ProviderProtocol) {
+		return bootConfig{}, ErrRemoteLocked
+	}
 	for k, v := range c.Bundles {
 		if k != CoreStore && k != ExchangeStore || !bootHash.MatchString(v) {
 			return bootConfig{}, ErrRemoteLocked
@@ -153,21 +158,33 @@ func verifiedExecutable(path, hash string) (*os.File, error) {
 	return f, nil
 }
 
-// A separate child must be version/hash-pinned: an old Secure Exchange
-// executable could ignore workspace-rkms and silently boot locally.
-func VerifyRemoteExchangeBinary(path string) error {
-	if !RemoteRequired() {
-		return nil
+// PinRemoteConnectorCommand verifies the owner-pinned native consumer, then
+// binds the command to its open executable. The caller closes the descriptor
+// after the subprocess starts (or fails to start).
+func PinRemoteConnectorCommand(key string, cmd *exec.Cmd) (*os.File, error) {
+	if !RemoteConnectorRequired(key) {
+		return nil, nil
 	}
-	c, e := readBootConfig()
-	if e != nil || !bootHash.MatchString(c.ExchangeBinarySHA256) {
-		return ErrRemoteLocked
+	if os.Getenv(ModeEnv) != ModeRemote {
+		return nil, ErrRemoteLocked
 	}
-	f, e := verifiedExecutable(path, c.ExchangeBinarySHA256)
-	if e != nil {
-		return e
+	c, err := readBootConfig()
+	if err != nil || !bootHash.MatchString(c.ExchangeBinarySHA256) || !bootHash.MatchString(c.Bundles[ExchangeStore]) {
+		return nil, ErrRemoteLocked
 	}
-	return f.Close()
+	f, err := verifiedExecutable(cmd.Path, c.ExchangeBinarySHA256)
+	if err != nil {
+		return nil, err
+	}
+	pinExecutableCommand(cmd, f)
+	return f, nil
+}
+
+// A descriptor prevents changing the target by replacing its directory entry
+// after verification. It does not isolate mutually untrusted same-UID code.
+func pinExecutableCommand(cmd *exec.Cmd, file *os.File) {
+	cmd.Path = "/proc/self/fd/" + strconv.Itoa(3+len(cmd.ExtraFiles))
+	cmd.ExtraFiles = append(cmd.ExtraFiles, file)
 }
 
 type boundedOutput struct{ b bytes.Buffer }
@@ -181,7 +198,17 @@ func (w *boundedOutput) Write(p []byte) (int, error) {
 
 type bootRunner func(context.Context, bootConfig, string, []byte) ([]byte, error)
 
+// Empty uses the historical wire contract; unknown protocols do not fall
+// back to any other provider. Configuration cannot supply executable arguments.
+func supportedProviderProtocol(protocol string) bool {
+	return protocol == "" || protocol == NativeReleaseCLI
+}
+
 func runBootPlugin(ctx context.Context, c bootConfig, store string, public []byte) ([]byte, error) {
+	args := bootProviderArgs(c, store, public)
+	if len(args) == 0 {
+		return nil, ErrRemoteLocked
+	}
 	f, e := verifiedExecutable(c.Plugin, c.PluginSHA256)
 	if e != nil {
 		return nil, e
@@ -189,16 +216,9 @@ func runBootPlugin(ctx context.Context, c bootConfig, store string, public []byt
 	defer f.Close()
 	// Execute the verified open descriptor, not a path which could be swapped
 	// between its hash check and exec. Only the ephemeral public key is passed.
-	cmd := safeexec.CommandContext(ctx, "/proc/self/fd/3", "node", "kms-unlock",
-		"--state", c.State,
-		"--credential", c.Credential,
-		"--scope", store,
-		"--key-id", c.KeyID,
-		"--key-epoch", strconv.FormatUint(uint64(c.KeyEpoch), 10),
-		"--bundle-sha256", c.Bundles[store],
-		"--session-public", base64.RawURLEncoding.EncodeToString(public),
-	)
-	cmd.ExtraFiles = []*os.File{f}
+	cmd := safeexec.CommandContext(ctx, c.Plugin, args...)
+	pinExecutableCommand(cmd, f)
+	cmd.Env = []string{} // Never inherit all of the core environment if no allowlisted variable is set.
 	for _, k := range []string{"HOME", "PATH", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR", "LANG", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} {
 		if v, ok := os.LookupEnv(k); ok {
 			cmd.Env = append(cmd.Env, k+"="+v)
@@ -212,6 +232,28 @@ func runBootPlugin(ctx context.Context, c bootConfig, store string, public []byt
 	}
 	return out.b.Bytes(), nil
 }
+
+func bootProviderArgs(c bootConfig, store string, public []byte) []string {
+	var prefix []string
+	switch c.ProviderProtocol {
+	case "":
+		prefix = []string{"node", "kms-unlock"} // compatibility with already pinned providers
+	case NativeReleaseCLI:
+		prefix = []string{NativeReleaseCommand}
+	default:
+		return nil
+	}
+	return append(prefix,
+		"--state", c.State,
+		"--credential", c.Credential,
+		"--scope", store,
+		"--key-id", c.KeyID,
+		"--key-epoch", strconv.FormatUint(uint64(c.KeyEpoch), 10),
+		"--bundle-sha256", c.Bundles[store],
+		"--session-public", base64.RawURLEncoding.EncodeToString(public),
+	)
+}
+
 func bootstrapRemote(store string, c bootConfig, run bootRunner) error {
 	bundle := c.Bundles[store]
 	if !bootHash.MatchString(bundle) {

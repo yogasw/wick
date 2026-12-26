@@ -109,6 +109,17 @@ Rules the server enforces, so tell the person why a call was refused instead of 
 - A tool that somebody else installed, or that an admin set up, is not replaced (409).
 - The plugin itself still asks for Host access the usual way: an admin approves its scopes once.
 
+For a matching service build, `<app> plugin install --expect-service KEY KEY`
+installs the exact official service key. The Linux release and source installers
+also accept `--with-service KEY` to install a missing service, without updating or
+enabling an existing one. For services supporting local setup, an operator can
+run `<app> plugin setup-status KEY` and then `<app> plugin setup KEY` from a
+local terminal. Do not run setup inside an agent session or pass tokens as
+command arguments, environment variables, or install inputs.
+If setup reports missing required settings, start Wick and check the service's
+settings before retrying. A database read error instead requires checking the
+Wick database. Setup never substitutes defaults for missing settings.
+
 The shell route still works for someone at a terminal: `<app> plugin install <name>` with `WICK_CLI_TOKEN` (mint one with `wick_cli_token`) also makes the tool personal to the token's user. Inside an agent session the CLI refuses to install without that token.
 
 ## Add new plugin (sources)
@@ -221,6 +232,13 @@ Scopes, with their default (OFF ones need an admin to allow them):
 | `db.write` | **OFF** | SQL that changes declared tables — destructive |
 | `replica.metadata.read` | **OFF** | Capture independently approved logical metadata |
 | `replica.metadata.apply` | **OFF** | Apply verified logical metadata — destructive |
+
+Replica trust is separately owner-provisioned. If an operator sets
+`WICK_REPLICA_TRUST_FILE`, put the absolute private manifest path in Wick's
+service environment so its managed Control Plane service uses the same file.
+A missing or unsafe override does not fall back to legacy trust; neither
+pairing nor choosing a path grants a replica Host permission.
+
 | `events.publish` | allow | wake the watches subscribed to its events (`wake_on`); they run as their owners |
 | `datadir` | allow | declarative only, nothing to toggle |
 | `http.mount` | **OFF** | Serve fixed connector pages and scripts on the Wick origin with session or token authentication — sensitive |

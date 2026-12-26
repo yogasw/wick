@@ -28,9 +28,12 @@ history, issue or log. It expires after five minutes.
 Install Wick using the regular [prebuilt installer](/guide/agents-only#quick-install)
 or [source build](/guide/deploy-from-source). Then install the compatible
 Control Plane service from Wick's plugin manager, or run
-`wick-agent plugin install control_plane` using the official catalog. If
+`wick-agent plugin install --expect-service control_plane control_plane` using the official catalog. If
 building the service too, use the generic `plugins` command from the same
-checkout. Verify with `wick-agent plugin control-plane-status` before pairing.
+checkout. On a matching new core and plugin, verify with
+`wick-agent plugin setup-status control_plane` before pairing. The install
+scripts can also install one missing service through `--with-service control_plane`.
+No automatic enable, update or pairing occurs.
 
 The older one-command shortcuts still work on supported Linux installations:
 
@@ -69,8 +72,11 @@ from the same local OS user and Wick installation/data directory (never an
 agent session or an installer pipeline), use the hidden terminal prompt:
 
 ```bash
-wick-agent plugin control-plane-pair --confirm-exclusions
+wick-agent plugin setup control_plane --confirm-exclusions
 ```
+
+The legacy `plugin control-plane-pair` and `plugin control-plane-status` commands
+remain available for older compatible Control Plane binaries.
 
 Only pass `--confirm-exclusions` if local device state and credential storage
 are deliberately excluded from backup/restore. Paste the single token at the

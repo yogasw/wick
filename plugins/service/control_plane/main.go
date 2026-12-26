@@ -17,17 +17,24 @@ package main
 import (
 	"os"
 
+	"github.com/yogasw/wick/internal/pqwrap"
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 	"github.com/yogasw/wick/pkg/service"
 )
 
 func main() {
 	wickplugin.DeclareHostAccess([]string{wickplugin.ScopeHostReplicaMetadataRead, wickplugin.ScopeHostReplicaMetadataApply}, nil)
+	if len(os.Args) > 1 && os.Args[1] == pqwrap.NativeReleaseCommand {
+		os.Exit(runNodeCLI(append([]string{"kms-unlock"}, os.Args[2:]...)))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "node" {
 		os.Exit(runNodeCLI(os.Args[2:]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "preview" {
 		os.Exit(runPreview(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) == 2 && (os.Args[1] == wickplugin.LocalSetupProbe || os.Args[1] == wickplugin.LocalSetupRun) {
+		os.Exit(runLocalPairingSetup(os.Args[1]))
 	}
 	service.ServeService(Module())
 }

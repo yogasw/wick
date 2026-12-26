@@ -41,7 +41,7 @@ func automaticProfile() string {
 	if e != nil {
 		return ""
 	}
-	if _, e = os.Lstat(replica.DefaultTrustFile(home)); e == nil {
+	if canonicalNodePath(replica.ConfiguredTrustFile(home)) {
 		return automaticMappingProfile
 	}
 	return ""
@@ -53,7 +53,10 @@ func readMappingSetup(path string) (mappingSetupProfile, error) {
 		if e != nil {
 			return p, errMappingSetup
 		}
-		p.Trust = replica.DefaultTrustFile(home)
+		p.Trust = replica.ConfiguredTrustFile(home)
+		if !canonicalNodePath(p.Trust) {
+			return p, errMappingSetup
+		}
 		raw, e := nodeRead(p.Trust, 16384)
 		if e != nil {
 			return p, errMappingSetup

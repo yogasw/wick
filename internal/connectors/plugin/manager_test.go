@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yogasw/wick/internal/pqwrap"
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 )
 
@@ -121,5 +122,34 @@ func TestNewManagerCreatesSocketDir(t *testing.T) {
 	}
 	if m.socketDir != dir {
 		t.Fatalf("manager socketDir = %q, want %q", m.socketDir, dir)
+	}
+}
+
+func TestPluginCommandLimitsRemoteBootstrapToCoreConsumer(t *testing.T) {
+	t.Setenv(pqwrap.ModeEnv, pqwrap.ModeRemote)
+	t.Setenv(pqwrap.BootstrapEnv, "/fixture/owner-only-bootstrap")
+	m := &Manager{}
+	for _, key := range []string{"unrelated_connector", pqwrap.ExchangeStore} {
+		t.Run(key, func(t *testing.T) {
+			if !m.connectorClientConfig(key).SkipHostEnv {
+				t.Fatal("go-plugin could re-add the removed bootstrap environment")
+			}
+			var modes, paths int
+			for _, item := range m.pluginCommand(key, os.Args[0]).Env {
+				switch item {
+				case pqwrap.ModeEnv + "=" + pqwrap.ModeRemote:
+					modes++
+				case pqwrap.BootstrapEnv + "=/fixture/owner-only-bootstrap":
+					paths++
+				}
+			}
+			if modes != 1 || (paths == 1) != (key == pqwrap.ExchangeStore) || paths > 1 {
+				t.Fatal("unexpected RKMS mode or bootstrap env scope")
+			}
+		})
+	}
+	t.Setenv(pqwrap.ModeEnv, "local")
+	if m.connectorClientConfig(pqwrap.ExchangeStore).SkipHostEnv {
+		t.Fatal("local startup changed its connector environment policy")
 	}
 }

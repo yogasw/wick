@@ -26,6 +26,7 @@ func Manifest(mod Module) wickplugin.ServiceModule {
 		Routes:         mod.Routes,
 		AdminPage:      mod.AdminPage,
 		Configs:        mod.Configs,
+		LocalSetup:     mod.LocalSetup,
 		CallbackScopes: mod.CallbackScopes,
 	}
 	if a := mod.AutoOff; a.Supported || a.Reason != "" || a.DefaultIdle > 0 {

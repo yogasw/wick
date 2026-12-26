@@ -12,11 +12,19 @@
 # Override app:  APP=myapp REPO=org/myapp sh -c "$(curl -fsSL https://yogasw.github.io/wick/install.sh)"
 set -eu
 
-CONTROL_PLANE=0
+WITH_SERVICE=""; LEGACY_CONTROL_PLANE=0
 case "${1:-}" in
-  --control-plane) CONTROL_PLANE=1; shift ;;
-  --help|-h) printf '%s\n' 'Usage: install.sh [--control-plane]' '  --control-plane  install/check the Linux pairing service; pair separately from the local UI or hidden terminal prompt.'; exit 0 ;;
+  --control-plane) WITH_SERVICE=control_plane; LEGACY_CONTROL_PLANE=1; shift ;;
+  --with-service)
+    WITH_SERVICE="${2:-}"
+    [ -n "$WITH_SERVICE" ] || { echo "--with-service requires a service key." >&2; exit 2; }
+    shift 2 ;;
+  --help|-h) printf '%s\n' 'Usage: install.sh [--with-service KEY | --control-plane]' '  --with-service KEY  install a missing official service plugin on Linux; configure it separately.' '  --control-plane     legacy Control Plane setup shortcut.'; exit 0 ;;
 esac
+case "$WITH_SERVICE" in
+  *[!a-z0-9_-]*|-*|*-) echo "Invalid service key." >&2; exit 2 ;;
+esac
+[ "${#WITH_SERVICE}" -le 64 ] || { echo "Invalid service key." >&2; exit 2; }
 # Never accept a Gate token in argv. Do not echo arbitrary arguments, even on error.
 [ "$#" = 0 ] || { echo "Unsupported installer arguments. Pairing tokens go only into Wick, not the install command." >&2; exit 2; }
 
@@ -26,14 +34,14 @@ TOKEN="${TOKEN:-}"               # private repo → TOKEN=ghp_... at runtime
 case "$TOKEN" in wickpair1.*) echo "A Gate pairing token must never be sent to GitHub. Enter it only in Wick." >&2; exit 2;; esac
 
 OS=$(uname -s)
-if [ "$CONTROL_PLANE" = 1 ]; then
+if [ -n "$WITH_SERVICE" ]; then
   if [ "$OS" != Linux ] || [ -n "${TERMUX_VERSION:-}" ] ||
      case "${PREFIX:-}" in *com.termux*) true;; *) false;; esac; then
-    echo "Native Control Plane pairing is only verified on Linux, not Termux/Android or macOS. Install Wick without --control-plane on those platforms." >&2
+    echo "Optional service handoff is verified on Linux only. Install Wick without this option on Termux/Android or macOS." >&2
     exit 2
   fi
   [ "$APP" = wick-agent ] && [ "$REPO" = yogasw/wick ] || {
-    echo "--control-plane supports the official Wick installer only." >&2; exit 2;
+    echo "Optional service handoff supports the official Wick installer only." >&2; exit 2;
   }
 fi
 ARCH=$(uname -m)
@@ -296,46 +304,45 @@ start_agent() {
   fi
 }
 
-# The optional handoff installs the official service only if absent. Never
-# overwrite an existing plugin (or re-enable a disabled one) as a side effect.
-# The probe validates the service binary and CLI support; it does not prove
-# that the server is connected, backup-ready or join-ready.
-control_plane_handoff() {
-  [ "$CONTROL_PLANE" = 1 ] || return 0
-  cp_bin="$1"
-  [ -x "$cp_bin" ] || { echo "Wick binary not found; cannot prepare Control Plane." >&2; return 1; }
-  # Check that this core actually knows the capability command before trying
-  # to add any plugin to an outdated installation.
-  cp_help=$("$cp_bin" plugin --help </dev/null 2>/dev/null) || {
-    echo "Could not check installed Wick plugin commands." >&2; return 1;
+# The optional handoff installs a missing service, never an update or enable.
+service_handoff() {
+  [ -n "$WITH_SERVICE" ] || return 0
+  service_bin="$1"
+  [ -x "$service_bin" ] || { echo "Wick binary not found; cannot prepare the service." >&2; return 1; }
+  if [ "$LEGACY_CONTROL_PLANE" = 1 ]; then
+    service_help=$("$service_bin" plugin --help </dev/null 2>/dev/null) || return 1
+    printf '%s\n' "$service_help" | grep -q 'control-plane-status' || {
+      echo "This Wick release lacks the legacy Control Plane handoff. Update Wick first." >&2; return 1;
+    }
+  fi
+  service_list=$("$service_bin" plugin list </dev/null 2>/dev/null) || {
+    echo "Could not read installed plugin state; no service change made." >&2; return 1;
   }
-  printf '%s\n' "$cp_help" | grep -q 'control-plane-status' || {
-    echo "This Wick release does not support the new Control Plane handoff. Build/update Wick from the matching source, or pair through an existing Admin page." >&2; return 1;
-  }
-  cp_list=$("$cp_bin" plugin list </dev/null 2>/dev/null) || {
-    echo "Could not read installed plugin state; no Control Plane change made." >&2; return 1;
-  }
-  cp_rows=$(printf '%s\n' "$cp_list" | awk '$1=="control_plane" {n++} END {print n+0}')
-  if [ "$cp_rows" = 0 ]; then
-    echo "→ installing official Control Plane service…"
-    # The CLI treats an existing local path as a local plugin. Resolve the
-    # bare official marketplace name from an empty directory, with its normal
-    # catalog, never using a caller's alternate catalog override.
-    cp_tmp=$(mktemp -d)
-    if ! (cd "$cp_tmp" && unset WICK_PLUGIN_CATALOG && "$cp_bin" plugin install control_plane </dev/null); then
-      rm -rf "$cp_tmp"
-      echo "Official Control Plane package unavailable for this release. Build Wick and Control Plane from the matching source; no pairing attempted." >&2
+  service_rows=$(printf '%s\n' "$service_list" | awk -v key="$WITH_SERVICE" '$1==key && $2=="service" {n++} END {print n+0}')
+  if [ "$service_rows" = 0 ]; then
+    echo "→ installing official service: $WITH_SERVICE"
+    # A bare name is a path when it exists locally. Resolve in an empty
+    # directory, using the ordinary official catalog, with no stdin.
+    service_tmp=$(mktemp -d)
+    if ! (cd "$service_tmp" && unset WICK_PLUGIN_CATALOG &&
+      "$service_bin" plugin install --expect-service "$WITH_SERVICE" "$WITH_SERVICE" </dev/null); then
+      rm -rf "$service_tmp"
+      echo "Official service package unavailable or Wick is outdated. No setup attempted." >&2
       return 1
     fi
-    rm -rf "$cp_tmp"
+    rm -rf "$service_tmp"
   fi
-  "$cp_bin" plugin control-plane-status </dev/null || {
-    echo "Control Plane not ready for terminal handoff. Update/enable it explicitly in Wick Admin. No pairing attempted." >&2; return 1;
-  }
-  printf '%s\n' \
-    "Next: open Admin → Advanced → Wick Control Plane, then generate a fresh Gate token and paste it once." \
-    "Or from this installation's local operator terminal: wick-agent plugin control-plane-pair --confirm-exclusions" \
-    "Do not put a Gate token in the installer command, environment, URL or history. Pairing is not database join or sync."
+  if [ "$LEGACY_CONTROL_PLANE" = 1 ]; then
+    "$service_bin" plugin control-plane-status </dev/null || {
+      echo "Control Plane not ready for terminal handoff. Update/enable it explicitly in Wick Admin. No pairing attempted." >&2; return 1;
+    }
+    printf '%s\n' \
+      "Next: open Admin → Advanced → Wick Control Plane, then generate a fresh Gate token and paste it once." \
+      "Or from this installation's local operator terminal: wick-agent plugin control-plane-pair --confirm-exclusions" \
+      "Do not put a Gate token in the installer command, environment, URL or history. Pairing is not database join or sync."
+  else
+    printf '%s\n' "Review service $WITH_SERVICE in Wick Admin. Setup is a separate local operator action."
+  fi
 }
 
 # Termux first — $PREFIX with com.termux marker
@@ -486,7 +493,7 @@ case "$OS" in
     fi
     install_gotty "$HOME/.local/bin" "linux"
     start_agent "$(command -v "$APP" 2>/dev/null || echo "$HOME/.local/bin/$APP")"
-    control_plane_handoff "$(command -v "$APP" 2>/dev/null || echo "$HOME/.local/bin/$APP")"
+    service_handoff "$(command -v "$APP" 2>/dev/null || echo "$HOME/.local/bin/$APP")"
     ;;
   *)
     echo "unsupported OS: $OS (use install.ps1 for Windows)" >&2

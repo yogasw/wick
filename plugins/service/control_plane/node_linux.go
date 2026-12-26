@@ -30,7 +30,6 @@ import (
 	"github.com/yogasw/wick/internal/pqwrap"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"golang.org/x/sys/unix"
-	"golang.org/x/term"
 )
 
 const (
@@ -82,16 +81,7 @@ func (k nodeKeyMaterial) clear() {
 func runNodeCLI(args []string) int {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, unix.SIGTERM)
 	defer cancel()
-	reader := func() ([]byte, error) {
-		fd := int(os.Stdin.Fd())
-		if !term.IsTerminal(fd) {
-			return nil, errors.New("enter the one-time ticket in a local terminal")
-		}
-		fmt.Fprint(os.Stderr, "One-time pairing token or ticket (hidden): ")
-		ticket, err := term.ReadPassword(fd)
-		fmt.Fprintln(os.Stderr)
-		return ticket, err
-	}
+	reader := readPairingTerminal
 	// A capability probe is intentionally side-effect free, even when the
 	// host calls it before letting the operator enter a one-time token.
 	if len(args) == 1 && args[0] == "pairing-capabilities" {

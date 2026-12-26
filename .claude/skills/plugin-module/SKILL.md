@@ -325,6 +325,23 @@ cd plugins && /tmp/wick plugin build <key> --target $(go env GOOS)/$(go env GOAR
 go test ./pkg/plugin/... ./internal/connectors/plugin/... ./cmd/cli/...
 ```
 
+## Optional local service setup
+
+Services can opt into the fixed local setup protocol with
+`service.Module.LocalSetup`, listing only their own required non-secret
+config keys (an empty list requests no settings). The host selects an enabled,
+manifest-verified service. `plugin setup-status KEY` calls only the fixed,
+bounded capability probe without stdin. `plugin setup KEY` requires a local
+operator's terminal and receives bounded `plugin.LocalSetupContext` JSON on
+descriptor 4; stdout/stderr and the terminal stdin remain separate. The
+service must read any one-time token with a hidden local prompt, never through
+arguments, settings, environment or logs. Do not expose arbitrary command paths
+or relax the service's own policy checks.
+
+Optional Linux service installation is explicit: `--with-service KEY` in the
+release/source installers only adds a missing service and never performs setup.
+`plugin install --expect-service KEY SOURCE` verifies exact kind and identity.
+
 ## Debug a plugin with breakpoints (reattach)
 
 A plugin runs as a separate gRPC subprocess wick-lab spawns, so a plain `wicklab`
@@ -394,3 +411,10 @@ For one private OAuth connection, use `--port 8765 --auth=oauth` with
 with the terminal, then type `allow CODE` to save the grant or `deny CODE` to
 reject. `revoke` invalidates the saved grant. The public HTTPS route needs to
 forward the MCP endpoint and OAuth discovery and exchange endpoints.
+
+
+For a service that uses the replica Host API, `WICK_REPLICA_TRUST_FILE`
+selects the operator-provisioned private manifest in the host environment.
+Its managed Control Plane process uses the same selection; capabilities,
+pairing, and request payloads cannot override it. The legacy per-home
+location is used only when unset. See `internal/replication/README.md`.

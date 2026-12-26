@@ -94,12 +94,8 @@ func startHostAPI(ctx context.Context, d hostAPIDeps) *hostAPI {
 	// keeps both metadata methods unavailable even if a manifest declares them.
 	// Do not auto-generate this trust or infer it from a paired device/backup.
 	if d.replica == nil {
-		trustPath := os.Getenv("WICK_REPLICA_TRUST_FILE")
-		if trustPath == "" {
-			if home, e := os.UserHomeDir(); e == nil {
-				trustPath = replica.DefaultTrustFile(home)
-			}
-		}
+		home, _ := os.UserHomeDir() // An explicit path does not require a home.
+		trustPath := replica.ConfiguredTrustFile(home)
 		if trustPath != "" {
 			cfg, ok := d.configs.(*configs.Service)
 			if !ok || cfg == nil || d.connectors == nil {

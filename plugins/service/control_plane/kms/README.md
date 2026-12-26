@@ -311,8 +311,19 @@ workspace and node, recipient fingerprint, key ID and epoch, trusted
 receipt signer public DER, absolute Control Plane executable path and
 SHA-256, existing node state and credential paths, and exact encrypted
 bundle digests per `core` and optionally `secure_exchange` scope.
+A rebuilt Control Plane provider can opt into the fixed, versioned executable
+entrypoint by adding `"providerProtocol":"wick-native-release-cli-v1"` to
+the owner-only file after verifying its executable pin. Omit the field
+for an existing pinned binary: that retains the legacy invocation.
+Unknown protocol values fail closed. Values never specify free-form
+arguments, change the signed receipt, or grant authority through a manifest.
+
 A separate Secure Exchange child additionally requires its executable
-SHA-256. These pins are owner-provisioned, not downloaded from a mutable
+SHA-256 and its matching encrypted bundle scope. The host launches the
+verified executable descriptor and does not support debugger reattach
+for that remote consumer. No other connector receives the bootstrap
+path by default from the connector manager; this is not same-user process
+isolation. These pins are owner-provisioned, not downloaded from a mutable
 unverified response. The core verifies the signature, exact ciphertext
 and runtime scope before decrypting in memory; it denies fallback to
 local persisted material or generation of a replacement key.

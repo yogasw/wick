@@ -56,6 +56,23 @@ const (
 	CapRemoteSessionFields = "remote_session_fields"
 )
 
+// LocalSetupProtocol is the fixed local operator setup capability. A service
+// opts in with LocalSetup and implements the two fixed entrypoints below.
+const (
+	LocalSetupProtocol   = "wick-local-setup-v1"
+	LocalSetupProbe      = "wick-local-setup-capability"
+	LocalSetupRun        = "wick-local-setup"
+	LocalSetupMaxContext = 4096
+)
+
+// LocalSetupContext is delivered via an inherited pipe, never arguments or
+// environment. It contains only non-secret settings owned by the service.
+type LocalSetupContext struct {
+	WickVersion       string            `json:"wick_version"`
+	ConfirmExclusions bool              `json:"confirm_exclusions"`
+	Settings          map[string]string `json:"settings"`
+}
+
 // ServiceModule is the service half of a kind=service manifest.
 type ServiceModule struct {
 	Meta   ToolMeta       `json:"meta"`
@@ -64,6 +81,9 @@ type ServiceModule struct {
 	// It must match a wick-admin route. The plugin owns its HTML.
 	AdminPage string          `json:"admin_page,omitempty"`
 	Configs   []entity.Config `json:"configs,omitempty"`
+	// LocalSetup names non-secret settings needed by the local setup contract.
+	// A nil slice opts out; an empty non-nil slice opts in without settings.
+	LocalSetup *[]string `json:"local_setup,omitempty"`
 	// RemoteConfigs are the per-agent fields of a remote_source plugin:
 	// filled when a remote agent is created or edited, stored per agent and
 	// sent on every RemoteTurn.Config.
