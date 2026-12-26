@@ -295,7 +295,7 @@ async function requestDeltaSync(store: Store, nodeId: string, request: Request, 
 }
 
 function heartbeatSync(tx: Store, node: NodeRecord, body: JsonObject, current: number, enabled: boolean):
-  { syncRequest?: ReturnType<typeof publicSyncRequest>, syncReceiptStatus?: string } {
+  { syncRequest?: ReturnType<typeof publicSyncRequest>, syncReceiptStatus?: string, syncWake?: ReturnType<typeof publicSyncRequest> } {
   if (Object.hasOwn(body, 'deltaSyncReady')) {
     assert(typeof body.deltaSyncReady === 'boolean', 400, 'invalid_sync_readiness')
   }
@@ -334,7 +334,13 @@ function heartbeatSync(tx: Store, node: NodeRecord, body: JsonObject, current: n
     }
     syncRequest = publicSyncRequest(job)
   }
-  return { ...(syncRequest && { syncRequest }), ...(syncReceiptStatus && { syncReceiptStatus }) }
+  // A cheap authenticated runtime heartbeat may wake an already accepted
+  // exact owner job, without advertising readiness or marking delivered.
+  // The subsequent SyncHeartbeat still requires fresh verified authority.
+  const syncWake = !syncRequest && !receipt && !Object.hasOwn(body,'deltaSyncReady') &&
+    Object.hasOwn(body,'nativeRuntime') && node.nativeRuntime?.physicalDelta !== 'off' &&
+    job?.result === null && job.expiresAt > current ? publicSyncRequest(job) : undefined
+  return { ...(syncRequest && { syncRequest }), ...(syncReceiptStatus && { syncReceiptStatus }), ...(syncWake && { syncWake }) }
 }
 
 function resumePending(store:Store,env:WorkerEnv,nodeId:unknown){

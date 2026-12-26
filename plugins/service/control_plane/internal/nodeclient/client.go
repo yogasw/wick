@@ -100,6 +100,7 @@ type Node struct {
 	RevokedAt            *int64                          `json:"revokedAt"`
 	Version              *string                         `json:"version"`
 	RebaselineValidation *RebaselineValidationAssignment `json:"-"`
+	SyncWake             *SyncRequest                    `json:"-"`
 }
 
 // SequenceAllocator must atomically commit the next sequence for a node to
@@ -286,6 +287,7 @@ type NativeRuntimeObservation struct {
 	R2Restore            string                          `json:"r2Restore"`
 	LogicalSync          string                          `json:"logicalSync"`
 	RebaselineValidation *RebaselineValidationAssignment `json:"-"`
+	SyncWake             *SyncRequest                    `json:"-"`
 }
 
 // HeartbeatWithRuntime uses the existing device-proof and durable sequence.
@@ -307,6 +309,7 @@ func (s *Session) heartbeat(ctx context.Context, version string, runtime *Native
 	var reply struct {
 		Node                 Node                            `json:"node"`
 		RebaselineValidation *RebaselineValidationAssignment `json:"rebaselineValidation,omitempty"`
+		SyncWake             *SyncRequest                    `json:"syncWake,omitempty"`
 	}
 	request := struct {
 		Version string                    `json:"version"`
@@ -322,6 +325,9 @@ func (s *Session) heartbeat(ctx context.Context, version string, runtime *Native
 	}
 	if reply.RebaselineValidation != nil && reply.RebaselineValidation.Valid() {
 		node.RebaselineValidation = reply.RebaselineValidation
+	}
+	if runtime != nil && validSyncWake(reply.SyncWake, time.Now(), *node.LastSeen) {
+		node.SyncWake = reply.SyncWake
 	}
 	return node, nil
 }

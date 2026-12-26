@@ -144,6 +144,7 @@ type pairingController struct {
 	logicalMatchStatus                           string
 	physicalMu                                   sync.Mutex
 	physicalStatus, physicalProgress             string
+	physicalWake                                 physicalWakeState
 }
 
 func newPairingController(cfg func(string) string, roots *x509.CertPool) *pairingController {
@@ -194,7 +195,7 @@ func (c *pairingController) supervise() {
 		autoR2 := c.r2ImportReady()
 		logicalEnabled := (c.cfg(cfgLogicalRuntime) == "true" || autoR2) && !c.successorJoinFence()
 		profile := strings.TrimSpace(c.cfg(cfgMappingSetup))
-		if profile == "" && (logicalEnabled || c.cfg(cfgPairHeartbeat) == "true" || c.joinBootstrapAvailable() || c.sourceJoinAvailable()) {
+		if profile == "" && logicalEnabled {
 			profile = automaticProfile()
 		}
 		if c.successorJoinFence() {
@@ -202,7 +203,7 @@ func (c *pairingController) supervise() {
 		}
 		sourcePin := strings.TrimSpace(c.cfg(cfgJoinSourcePin))
 		sourceAvailable := sourcePin != "" || ((c.cfg(cfgPairHeartbeat) == "true" || logicalEnabled || c.cfg(cfgJoinR2Runtime) == "true") && c.sourceJoinAvailable())
-		if c.cfg(cfgPairHeartbeat) != "true" && profile == "" && !sourceAvailable && !c.joinBootstrapAvailable() && c.cfg(cfgJoinR2Runtime) != "true" {
+		if c.cfg(cfgPairHeartbeat) != "true" && !c.physicalManagesHeartbeat() && profile == "" && !sourceAvailable && !c.joinBootstrapAvailable() && c.cfg(cfgJoinR2Runtime) != "true" {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -212,12 +213,8 @@ func (c *pairingController) supervise() {
 			profile = automaticMappingProfile
 			logicalEnabled = true
 		}
-		if c.cfg(cfgPairHeartbeat) == "true" && !c.physicalManagesHeartbeat() && s.Enrolled && s.HeartbeatReady && !time.Now().Before(c.heartbeatNext) {
-			c.heartbeatNext = time.Now().Add(2 * time.Minute)
-			if err := c.heartbeat(ctx, s); err != nil {
-				c.lastScope = ""
-				c.lastHeartbeat = ""
-			}
+		if c.cfg(cfgPairHeartbeat) == "true" || c.physicalManagesHeartbeat() {
+			c.heartbeatIfDue(ctx, s, time.Now())
 		}
 		if profile != c.mappingProfile {
 			c.mappingProfile = profile
@@ -238,10 +235,7 @@ func (c *pairingController) supervise() {
 			mappingCancel()
 			if err != nil {
 				c.mappingFailures = min(c.mappingFailures+1, 5)
-				delay := time.Minute * time.Duration(1<<c.mappingFailures)
-				if profile == automaticMappingProfile {
-					delay = max(delay, 3*time.Minute)
-				}
+				delay := max(idleControlPlaneDelay, time.Minute*time.Duration(1<<c.mappingFailures))
 				var limited *nodeclient.LogicalRateLimit
 				if errors.As(err, &limited) && limited.RetryAfter > delay {
 					delay = limited.RetryAfter
@@ -276,10 +270,7 @@ func (c *pairingController) supervise() {
 			joinCtx, joinCancel := context.WithTimeout(context.Background(), 30*time.Second)
 			c.joinStatus, err = c.sourceJoinTick(joinCtx, s, sourcePin)
 			joinCancel()
-			c.joinNext = time.Now().Add(waitingControlPlaneDelay(c.joinStatus))
-			if err != nil {
-				c.joinNext = time.Now().Add(3 * time.Minute)
-			}
+			c.joinNext = time.Now().Add(sourceJoinDiscoveryDelay(c.joinStatus, err))
 		}
 		if s.Enrolled && c.joinBootstrapAvailable() && !time.Now().Before(c.joinNext) {
 			var err error
@@ -288,7 +279,8 @@ func (c *pairingController) supervise() {
 			joinCancel()
 			c.joinNext = time.Now().Add(waitingControlPlaneDelay(c.joinStatus))
 			if err != nil {
-				c.joinNext = time.Now().Add(3 * time.Minute)
+				// A new five-minute invitation may still need a fresh proof.
+				c.joinNext = time.Now().Add(controlPlaneHeartbeatDelay)
 			}
 		}
 		if !logicalEnabled {
@@ -334,7 +326,7 @@ func (c *pairingController) supervise() {
 			c.joinR2Status = status
 			c.joinR2Next = time.Now().Add(waitingControlPlaneDelay(status))
 			if err != nil {
-				delay := 2 * time.Minute
+				delay := max(2*time.Minute, waitingControlPlaneDelay(status))
 				var limited *nodeclient.LogicalRateLimit
 				if errors.As(err, &limited) && limited.RetryAfter > delay {
 					delay = limited.RetryAfter
@@ -346,15 +338,98 @@ func (c *pairingController) supervise() {
 	}
 }
 
-// Idle owner-approval discovery must not compete with active chunk
-// transfers. Three minutes stays inside the existing five-minute liveness
-// window for recipient bootstrap heartbeats.
+// Keep the cheap heartbeat inside the existing five-minute liveness window.
+// Pending owner discovery is not a heartbeat and has its own longer budget.
+const (
+	controlPlaneHeartbeatDelay = 3 * time.Minute
+	idleControlPlaneDelay      = 15 * time.Minute
+	physicalUnchangedDelay     = 30 * time.Minute
+	physicalPublishedDelay     = 5 * time.Minute
+)
+
+// Called under c.mu by either supervisor. Do not let physical setup and the
+// normal supervisor independently send the same heartbeat.
+func (c *pairingController) heartbeatIfDue(ctx context.Context, s pairingStatus, now time.Time) {
+	if !s.Enrolled || !s.HeartbeatReady || now.Before(c.heartbeatNext) {
+		return
+	}
+	c.heartbeatNext = now.Add(controlPlaneHeartbeatDelay)
+	if err := c.heartbeat(ctx, s); err != nil {
+		c.lastScope = ""
+		c.lastHeartbeat = ""
+	}
+}
+
 func waitingControlPlaneDelay(status string) time.Duration {
-	if strings.HasPrefix(status, "Waiting for") || strings.HasPrefix(status, "Join ") ||
-		status == "No pending source challenge" || status == "Owner mapping installed" {
-		return 3 * time.Minute
+	// Exact active validation and already approved successor work must not be
+	// delayed by idle discovery. Transfer/acknowledgement retain the old cadence.
+	switch status {
+	case "Join awaiting-recovery-proof":
+		return time.Minute
+	case "Join awaiting-authority", "Join awaiting-recovery-key":
+		return controlPlaneHeartbeatDelay
+	case "Waiting for exact staged validation permit", "Waiting for exact successor R2 restore", "Waiting for successor possession and exact R2 approval", "Waiting for exact source successor R2 preview", "Waiting for recipient verified successor R2 preview", "Waiting for recipient recovery envelope", "Waiting for verified R2 manifest":
+		return time.Minute
+	case "No pending source challenge", "Owner mapping installed", "Detached staged validation acknowledged", "R2 snapshot verified · preparing approved portable sync", "Successor R2 snapshot verified · select protected epoch 2 mapping trust", "Successor R2 preview verified · select protected epoch 2 mapping trust":
+		return idleControlPlaneDelay
+	}
+	if strings.HasPrefix(status, "Waiting for") || strings.HasPrefix(status, "Join ") {
+		return idleControlPlaneDelay
 	}
 	return time.Minute
+}
+
+// A new Join invitation can expire in five minutes, so the source's cheap
+// no-pending check cannot be delayed to the slower owner/status cadence.
+func sourceJoinDiscoveryDelay(status string, err error) time.Duration {
+	if err != nil {
+		return controlPlaneHeartbeatDelay
+	}
+	return min(waitingControlPlaneDelay(status), controlPlaneHeartbeatDelay)
+}
+
+// Only a new exact assignment from a successful authenticated heartbeat
+// advances an otherwise idle R2 scheduler. It is a wake hint, not a permit.
+func rebaselineAssignmentChanged(previous, current *nodeclient.RebaselineValidationAssignment, previousScope, currentScope string) bool {
+	return current != nil && current.Valid() && (previous == nil || *previous != *current || previousScope != currentScope)
+}
+
+// Protected by c.mu. A job identity can wake the scheduler once; repeated
+// ordinary heartbeats cannot induce another expensive authority traversal.
+// This does not retain any permission or change the actual SyncTick flow.
+type physicalWakeState struct {
+	scope, id string
+	expiresAt int64
+	consumed  bool
+}
+
+func (w *physicalWakeState) observe(scope string, r *nodeclient.SyncRequest) {
+	if r == nil {
+		w.consumed = true
+		return
+	}
+	if w.id == r.ID && w.scope == scope {
+		return
+	}
+	*w = physicalWakeState{scope: scope, id: r.ID, expiresAt: r.ExpiresAt}
+}
+
+func (w *physicalWakeState) consume(scope string, now time.Time) bool {
+	if w.consumed || w.id == "" || w.scope != scope || now.UnixMilli() >= w.expiresAt {
+		return false
+	}
+	w.consumed = true
+	return true
+}
+
+func physicalCycleDelay(published, unchanged bool) time.Duration {
+	if published {
+		return physicalPublishedDelay
+	}
+	if unchanged {
+		return physicalUnchangedDelay
+	}
+	return idleControlPlaneDelay
 }
 
 var pairingPage = template.Must(template.New("pairing").Funcs(template.FuncMap{"r2Section": r2PairingSection}).Parse(`<!doctype html>

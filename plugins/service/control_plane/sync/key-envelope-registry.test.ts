@@ -13,9 +13,9 @@ test("exact opaque envelope policy, recipient proof, separate purpose and single
  const bytes=crypto.getRandomValues(new Uint8Array(1300));
  const scope={purpose:"snapshot" as const,workspace:"lab",dataset:"db",sender:"kilo",receiver:"kilo",keyId:"key",keyEpoch:1,recoveryFingerprint:"a".repeat(64),envelopeSHA256:sha(bytes)};
  const proof=(action:string,s=scope,actor="kilo")=>JSON.stringify({action,workspace:s.workspace,actor_node:actor,purpose:s.purpose,dataset:s.dataset,sender:s.sender,receiver:s.receiver,keyId:s.keyId,keyEpoch:s.keyEpoch,recoveryFingerprint:s.recoveryFingerprint,envelopeSHA256:s.envelopeSHA256});
- let active=true;
+ let active=true,liveCalls=0;
  const workspacePin="9".repeat(64);
- const reg=createKeyEnvelopeRegistry({store,workspaceRecoveryFingerprint:workspacePin,authenticate:async(w,a,intent,credential)=>w==="lab"&&a==="kilo"&&intent===credential,live:async(_w,n)=>active&&n==="kilo"});
+ const reg=createKeyEnvelopeRegistry({store,workspaceRecoveryFingerprint:workspacePin,authenticate:async(w,a,intent,credential)=>w==="lab"&&a==="kilo"&&intent===credential,live:async(_w,n)=>{liveCalls++;return active&&n==="kilo"}});
  await assert.rejects(reg.publish(scope,bytes,proof("store_key_envelope")));
  assert.deepEqual(reg.setPolicy(scope,true,0),{revision:1});
  assert.equal(await reg.committed(scope),false);
@@ -29,8 +29,11 @@ test("exact opaque envelope policy, recipient proof, separate purpose and single
  await assert.rejects(reg.publish(scope,new Uint8Array(bytes.length),proof("store_key_envelope")));
  assert.equal((await reg.publish(scope,bytes,proof("store_key_envelope"))).created,true);
  assert.equal((await reg.publish(scope,bytes,proof("store_key_envelope"))).created,false);
+ liveCalls=0;
  assert.equal(await reg.committed(scope),true);
+ assert.equal(liveCalls,1); // Same enrolled actor, not two Registry RPCs.
  assert.deepEqual(await reg.resolveCommitted(query),scope);
+ assert.equal(liveCalls,2);
  assert.deepEqual(await reg.read(scope,proof("read_key_envelope")),bytes);
  // Workspace custody is a distinct opaque recipient, never a registered node.
  const custodyBytes=crypto.getRandomValues(new Uint8Array(1300));

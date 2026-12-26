@@ -1,6 +1,6 @@
 import {validJoinRestoreIntent,type JoinRestoreIntent} from './join-restore-intent.ts';
 export {validJoinRestoreIntent,type JoinRestoreIntent} from './join-restore-intent.ts';
-import type { JoinRestoreRowObservation } from './join-restore-observation.ts';
+import {joinSuccessorIndexKey,type JoinRestoreRowObservation} from './join-restore-observation.ts';
 // Private, purpose-bound authorization for reading an existing immutable R2
 // baseline for an already paired recipient. No public routes, storage grants,
 // production bindings, plaintext or private recovery key in this module.
@@ -240,12 +240,19 @@ export function createJoinR2RestorePolicy(d:Deps){
   const ours=rows.filter(row=>row.intent.sourceNode===actor||row.intent.recipientNode===actor);
   const active:Row[]=[];
   for(const row of ours){
-   if(await d.verifiedPossession(row.decision,row.recipient)!==true)continue;
    // A completed, signed preview is historical acknowledgement, not a
    // renewed storage-read permit. A disconnected device can recover this
    // exact marker after expiry without another owner action or pairing.
    const completed=!!row.preview&&!!row.previewSignature&&row.preview.verifiedAt>0&&
     row.preview.verifiedAt<=d.now()&&row.preview.verifiedAt<row.intent.expiresAt;
+   // Negative-only local filter before costly proof/source graph reads.
+   // Expired unfinished rows cannot issue a permit; retained historical
+   // previews still run their existing independent possession/live checks.
+   // A superseded ticket is explicitly fenced, not merely absent/expired.
+   // The same private durable index preserves the existing 403 semantics.
+   if(!completed&&d.store.get(joinSuccessorIndexKey(row.decision.ticketHash))!==undefined)throw deny();
+   if(!completed&&!d.store.atomic(tx=>alive(tx,row.intent)&&same(row,tx.get(key(row.intent.ticketHash)))))continue;
+   if(await d.verifiedPossession(row.decision,row.recipient)!==true)continue;
    if(completed){
     if(await d.live(row.intent.workspace,row.intent.sourceNode)!==true||await d.live(row.intent.workspace,row.intent.recipientNode)!==true)continue;
    }else if(!await check(row.intent,row))continue;

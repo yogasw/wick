@@ -210,6 +210,23 @@ test('only paired source and recipient discover a signed permit; no ciphertext o
  api.revokeNode(f.intent.workspace,f.intent.recipientNode);assert.equal(await api.poll('source',{}),null);f.db.close();
 });
 
+test('expired unfinished restore poll authenticates but skips the independent source graph',async()=>{
+ const f=fixture(),api=f.api;
+ await api.approve(f.intent,f.decision,f.recipient,{});
+ let possessionReads=0,sourceReads=0,proofs=0;
+ const bounded=createJoinR2RestorePolicy({...f.deps,
+  verifiedPossession:async()=>{possessionReads++;return true;},
+  sourceEvidence:async()=>{sourceReads++;return f.deps.sourceEvidence();},
+  authenticatePoll:async()=>{proofs++;return f.deps.authenticatePoll();}});
+ assert.ok(await bounded.poll('recipient',{},f.intent.ticketHash));
+ assert.ok(possessionReads>0&&sourceReads>0);
+ f.expire();possessionReads=0;sourceReads=0;proofs=0;
+ for(let i=0;i<6;i++)assert.equal(await bounded.poll('recipient',{},f.intent.ticketHash),null);
+ assert.equal(proofs,6);assert.equal(possessionReads,0);assert.equal(sourceReads,0);
+ f.proof(false);await assert.rejects(bounded.poll('recipient',{},f.intent.ticketHash));
+ assert.equal(possessionReads,0);assert.equal(sourceReads,0);
+ f.db.close();
+});
 test('device-reported exact verified snapshot inventory is durable and signed, not a data-match claim',async()=>{
  const f=fixture(),api=createJoinR2RestorePolicy({...f.deps,committedEnvelope:undefined});
  await api.approve(f.intent,f.decision,f.recipient,{});

@@ -119,3 +119,19 @@ func TestSyncHeartbeatProofAndReceipt(t *testing.T) {
 		t.Fatal("legacy session advertised sync")
 	}
 }
+
+func TestSyncWakeBounds(t *testing.T) {
+	now := time.Now()
+	hint := &SyncRequest{ID: "job-1", Kind: "delta", ExpiresAt: now.Add(9 * time.Minute).UnixMilli()}
+	if !validSyncWake(hint, now, now.UnixMilli()) {
+		t.Fatal("valid pending wake denied")
+	}
+	for _, h := range []*SyncRequest{nil, {ID: "bad space", Kind: "delta", ExpiresAt: hint.ExpiresAt}, {ID: "job-1", Kind: "full", ExpiresAt: hint.ExpiresAt}, {ID: "job-1", Kind: "delta", ExpiresAt: now.UnixMilli()}, {ID: "job-1", Kind: "delta", ExpiresAt: now.Add(11 * time.Minute).UnixMilli()}} {
+		if validSyncWake(h, now, now.UnixMilli()) {
+			t.Fatal("invalid wake accepted")
+		}
+	}
+	if validSyncWake(hint, now, now.Add(-2*time.Minute).UnixMilli()) {
+		t.Fatal("server-relative maximum lifetime bypassed")
+	}
+}

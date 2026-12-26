@@ -640,7 +640,8 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     return envelopeFor(r.manifest,r.envelope);
   }
   async function checkLive(m:Policy) {
-    if(await live(m.workspace,m.sender)!==true||await live(m.workspace,m.receiver)!==true)throw deny();
+    if(await live(m.workspace,m.sender)!==true||
+      (m.receiver!==m.sender&&await live(m.workspace,m.receiver)!==true))throw deny();
   }
   async function proof(m:Manifest,intent:{action:string,manifestSHA256:string,index?:number,chunkSHA256?:string,count?:number},credential:unknown,actor=m.sender) {
     const canonical={action:intent.action,workspace:m.workspace,actor_node:actor,manifestSHA256:intent.manifestSHA256,

@@ -1,6 +1,6 @@
 import {matchesSource,joinRestorePreviewInput,type JoinRestoreIntent,type JoinRestorePreview} from "./join-r2-restore-policy.ts";
 import {exactJoinSourceEvidence,type JoinSourceEvidence} from './logical-policy.ts';
-import type { JoinRestoreRowObservation } from './join-restore-observation.ts';
+import {joinSuccessorIndexKey,type JoinRestoreRowObservation} from './join-restore-observation.ts';
 // Private authority foundation: no public routes, no storage grant methods.
 // Signed decisions are derived from independently verified source receipts
 // and an owner ceremony, never from a browser-provided receipt.
@@ -290,7 +290,7 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
   async function recoverSuccessor(old: DatabaseJoinDecision, r: JoinRecipient) {
     try {
       const e = await successorCandidate(old, r),
-        ticket = d.store.get<string>('join-successor-for:' + old.ticketHash),
+        ticket = d.store.get<string>(joinSuccessorIndexKey(old.ticketHash)),
         row = ticket ? d.store.get<Row>(key(ticket)) : undefined,
         s = row?.successor
       if (
@@ -319,7 +319,7 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
   ) {
     const e = await successorCandidate(old, r)
     if (!e || !matchesSuccessorScope(i, old, r, e, d.now())) throw DENY()
-    const index = 'join-successor-for:' + old.ticketHash
+    const index = joinSuccessorIndexKey(old.ticketHash)
     const existing = d.store.get<string>(index)
     if (existing) {
       const row = d.store.get<Row>(key(existing))
@@ -464,7 +464,7 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
     const matches: Row[] = []
     for (const [, row] of rows) {
       if (
-        d.store.get('join-successor-for:' + row.decision.ticketHash) ||
+        d.store.get(joinSuccessorIndexKey(row.decision.ticketHash)) ||
         !row.recipient ||
         row.decision.workspace !== workspace ||
         row.decision.strategy !== 'logical-merge' ||
@@ -511,7 +511,7 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
       !d.store.atomic(
         (tx) =>
           JSON.stringify(tx.get(key(row.decision.ticketHash))) === JSON.stringify(row) &&
-          tx.get('join-successor-for:' + s.old.ticketHash) === row.decision.ticketHash &&
+          tx.get(joinSuccessorIndexKey(s.old.ticketHash)) === row.decision.ticketHash &&
           d.observeRestoreRow?.(tx, row.decision, recipient) === 'recorded-preview',
       )
     )

@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -624,6 +625,11 @@ func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File,
 	anchor, err = readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
 	if err != nil || anchor.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema) != targetSchema || anchor.WorkspaceRecoveryPublicPath != workspacePublic {
 		return errRebaselineSource
+	}
+	// Local scheduler observation only, never a grant. Only an exact verified
+	// owner approval keeps active transfer retries on the short cadence.
+	if _, err = fmt.Fprintln(out, "Native rebaseline approval verified."); err != nil {
+		return err
 	}
 	if targetSchema != cfg.policy.Source.Capture.ExpectedSchema && checkRebaselineSourceSchema(ctx, cfg.policy.Source, targetSchema) != nil {
 		return errRebaselineSource

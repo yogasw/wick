@@ -168,7 +168,13 @@ func (c *pairingController) joinBootstrapTick(ctx context.Context, s pairingStat
 			return "Pinned join trust setup unavailable", e
 		}
 	}
-	status, e := session.HeartbeatDatabaseJoin(ctx, s.Version, recovery.PublicKey().Bytes())
+	// A status-only heartbeat already carries the signed-enrollment successor
+	// hint. Re-supplying a historic recovery key to an expired or completed
+	// Join re-enters the private queue/authority graph on every poll.
+	status, e := session.ReadDatabaseJoinStatus(ctx, s.Version)
+	if e == nil && (status.State == "" || status.State == "awaiting-recovery-key" || status.State == "awaiting-authority" || status.State == "awaiting-recovery-proof") {
+		status, e = session.HeartbeatDatabaseJoin(ctx, s.Version, recovery.PublicKey().Bytes())
+	}
 	if e != nil {
 		return "Waiting for Gate join authorization", e
 	}
@@ -212,6 +218,9 @@ func (c *pairingController) joinBootstrapTick(ctx context.Context, s pairingStat
 		}
 		challenge, e = session.PollJoinRecipientChallengeForTicket(ctx, decision.TicketHash)
 	} else {
+		if status.State == "expired" || status.State == "awaiting-artifact" {
+			return "Join " + status.State, nil
+		}
 		challenge, e = session.PollJoinRecipientChallenge(ctx)
 	}
 	if e != nil {

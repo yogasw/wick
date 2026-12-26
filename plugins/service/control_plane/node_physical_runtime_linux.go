@@ -487,10 +487,10 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 		}
 		return reportPhysicalRecovery(out, head)
 	}
-	if !ready(ctx) {
-		return errPhysicalProvision
-	}
 	if op == "sync-status" {
+		if !ready(ctx) {
+			return errPhysicalProvision
+		}
 		_, err = fmt.Fprintln(out, "Native physical incremental sync preflight verified; no upload requested.")
 		return err
 	}
@@ -508,15 +508,17 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 	if !session.MatchesSyncScope(meta.Workspace, nodeID, o.version, syncJournal) {
 		return errPhysicalProvision
 	}
+	published := false
 	run := func(c context.Context) (nodeclient.SyncResult, error) {
 		if !ready(c) {
-			return nodeclient.SyncFailed, errPhysicalProvision
+			return nodeclient.SyncFailed, errPhysicalPreflight
 		}
 		result, err := runner.Tick(c)
 		if err != nil {
 			return nodeclient.SyncFailed, err
 		}
 		if result == sqlitepages.TickPublished {
+			published = true
 			return nodeclient.SyncPublished, nil
 		}
 		if result == sqlitepages.TickUpToDate {
@@ -541,6 +543,11 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 			return heartbeatErr
 		}
 		if o.interval == 0 {
+			if !published {
+				if _, err = fmt.Fprintln(out, "Native physical incremental cycle up to date."); err != nil {
+					return err
+				}
+			}
 			_, err = fmt.Fprintln(out, "Native physical incremental cycle verified.")
 			return err
 		}

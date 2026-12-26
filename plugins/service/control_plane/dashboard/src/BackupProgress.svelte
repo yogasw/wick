@@ -1,6 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import {startActiveStatusPolling} from './status-polling.ts';
+  import {ACTIVE_STATUS_POLL_MS, ACTIVE_STATUS_WINDOW_MS, startActiveStatusPolling} from './status-polling.ts';
   import type { OwnerNode } from './owner-client.ts';
   import type { BackupProgress } from '../../sync/backup-progress.ts';
   import {readOwnerBackupProgress} from './owner-client.ts';
@@ -108,10 +108,10 @@
   {/each}
   {#if checkedAt !== null}
     <p class="hint">
-      Checked {clock(checkedAt)}. Auto-refresh checks every {activePollMs / 1000} seconds during
-      recent transfers or every {idlePollMs / 1000} seconds when idle. Checks pause in hidden
-      or offline tabs and slow down after errors. Estimated time uses observed verified bytes,
-      not network speed. A committed receipt is not a restore test or incremental sync.
+      Checked {clock(checkedAt)}. Auto-refresh checks every {ACTIVE_STATUS_POLL_MS / 1000} seconds
+      during recent transfers for up to {ACTIVE_STATUS_WINDOW_MS / 60_000} minutes. Use Refresh progress when idle
+      or after the automatic window ends. Checks pause in hidden or offline tabs and slow down after errors.
+      Estimated time uses observed verified bytes, not network speed. A committed receipt is not a restore test or incremental sync.
     </p>
   {/if}
 </section>

@@ -20,11 +20,18 @@ exact same-origin POST. Tickets are never accepted in URLs or saved in settings.
   (not the credential contents). Do not regenerate, copy, or restore them.
 - Generate a one-time token at the trusted Gate and paste it into Wick.
   Enrollment automatically verifies the first heartbeat using the local Wick
-  Host API version; `pairing_wick_version` is an optional override. `pairing_heartbeat=true` enables one heartbeat per minute from
+  Host API version; `pairing_wick_version` is an optional override. `pairing_heartbeat=true` enables one heartbeat every three minutes from
   the service; leave off if another supervisor owns the same identity.
   The service process retries only heartbeat, never enrollment, and reports
   the last heartbeat verified during its current process. If state, counter
   or enrollment is damaged, revoke/recover rather than automatically reset.
+  Automatic owner discovery waits up to 15 minutes when no active approval is
+  present. Physical sync rechecks after 30 minutes when unchanged and five
+  minutes after a verified publish; active staged transfers keep their short
+  retry cadence. These are scheduling limits, not reusable authorization: every
+  actual action still verifies current proof, policy, provider and revocation.
+  The existing manual native `sync-status` / `sync-supervisor` command remains
+  available for an authorized local check/cycle, without changing enrollment.
 - R2 sync, KMS and data sharing remain inactive.
 
 ## Standalone CLI

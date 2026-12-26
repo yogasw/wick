@@ -24,6 +24,22 @@ async function fixture(){
   return {authority,intent,recipient,proof:{jwt:"fixture",origin:"fixture"},deps,
     setOwner:v=>owner=v,setLive:v=>live=v,setRecipient:v=>recipientLive=v,setMerge:v=>merge=v,expire:()=>now+=300_001}
 }
+test("idle authenticated source discovery does not read source evidence or recipient custody",async()=>{
+  const f=await fixture(),a=f.intent.sourceNode,w=f.intent.workspace;
+  let sourceReads=0,recipientReads=0,proofs=0;
+  const idle=createPrivateDatabaseJoinAuthority({...f.deps,
+    verifiedSource:async()=>{sourceReads++;return null;},
+    verifyRecipient:async()=>{recipientReads++;return false;},
+    authenticateChallenge:async(_w,_a,intent,credential)=>{proofs++;return intent===credential;}});
+  const proof=JSON.stringify({action:"join_challenge_source",workspace:w,actor_node:a,reference:"next"});
+  for(let i=0;i<6;i++)assert.equal(await idle.challengeSource(w,a,proof),null);
+  assert.equal(proofs,6);
+  assert.equal(sourceReads,0);
+  assert.equal(recipientReads,0);
+  await assert.rejects(idle.challengeSource(w,a,"invalid-proof"));
+  assert.equal(sourceReads,0);
+  assert.equal(recipientReads,0);
+});
 test("private join authority binds strategy and exact receipt with durable single recipient queue",async()=>{
   const f=await fixture()
   const d=await f.authority.issue(f.intent,f.proof)

@@ -124,9 +124,10 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     const verifyOldMirror=async(scope:EnvelopeScope)=>{const bytes=mirrors.get(await envelopeReplicaRef(scope));
         return !!bytes&&await envelopeRegistry.committed(scope)&&await sha(bytes)===scope.envelopeSHA256&&await envelopeRegistry.committed(scope);
         };
+    let baselineLiveReads=0;
     baseline=createChunkProgress({store,productionGraphId:graph,now:()=>now,
-      authenticate:async(_w,n,i,c)=>n===node&&i===c,live:async(w,n)=>active&&w===workspace&&(n===node||
-        n==='old-recipient'||(validatorLive&&n==='recipient')),
+      authenticate:async(_w,n,i,c)=>n===node&&i===c,live:async(w,n)=>{baselineLiveReads++;return active&&w===workspace&&(n===node||
+        n==='old-recipient'||(validatorLive&&n==='recipient'));},
       resolveEnvelope:q=>envelopeRegistry.resolveCommitted(q),
       verifyPhysicalReplica:async s=>mirrored&&await verifyOldMirror(s),workspaceRecoveryEnabled:true,
         verifyWorkspaceReplica:async s=>workspaceMirrored&&await verifyOldMirror(s),
@@ -262,8 +263,10 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     assert.equal(rootChecks,1,"initialize must perform one complete fresh root/current graph check");
     const expectedRoot=JSON.stringify({generation:1,receiptSHA256:chain.rootReceiptSHA256});
     assert.equal(await initialized.text(),expectedRoot);
+    baselineLiveReads=0;
     assert.equal(await (await call('status',rawChain)).text(),expectedRoot);
     assert.equal(rootChecks,2);
+    assert.equal(baselineLiveReads,1,'same-node root liveness is one read; provider and delta fences still run independently');
     assert.equal(await (await call('initialize',rawChain)).text(),expectedRoot);
     assert.equal(rootChecks,3,'idempotent existing root still rechecks fresh evidence once');
     assert.equal((await call('initialize',rawChain,undefined,node,true)).status,403);

@@ -270,6 +270,18 @@ test('owner delta requests are opt-in, exact, proof-bound, idempotent and consum
   assert.equal((await listing()).infrastructure.syncReadyDevices,1)
   assert.equal((await notReady.json()).syncRequest, undefined)
   assert.equal((await ownerRequest(route)).status, 409)
+  const runtime = {nativeRuntime:{physicalDelta:'cycle-verified',r2Restore:'off',logicalSync:'off'}}
+  const firstWake = await (await a.heartbeat(runtime)).json()
+  assert.deepEqual(firstWake.syncWake,syncRequest)
+  assert.equal(firstWake.syncRequest,undefined)
+  assert.equal(registry.store.get('sync-now:'+a.id).deliveredAt,null)
+  assert.equal((await listing()).infrastructure.syncReadyDevices,1)
+  assert.equal((await (await b.heartbeat(runtime)).json()).syncWake,undefined)
+  assert.deepEqual((await (await a.heartbeat(runtime)).json()).syncWake,syncRequest)
+  const storedJob=registry.store.get('sync-now:'+a.id)
+  registry.store.put('sync-now:'+a.id,{...storedJob,expiresAt:Date.now()-1})
+  assert.equal((await (await a.heartbeat(runtime)).json()).syncWake,undefined)
+  registry.store.put('sync-now:'+a.id,storedJob)
   for (let i = 0; i < 2; i++) {
     const delivery = await a.heartbeat({deltaSyncReady:true})
     assert.deepEqual((await delivery.json()).syncRequest, syncRequest)
@@ -287,6 +299,11 @@ test('owner delta requests are opt-in, exact, proof-bound, idempotent and consum
   const history = await ownerRequest('/v1/audit', {method:'GET'})
   assert.deepEqual((await history.json()).events.filter(x => x.operation.startsWith('sync.')).map(x => x.operation),
     ['sync.published', 'sync.requested'])
+  // A revoked proof cannot recover a retained pending wake.
+  registry.store.put('sync-now:'+a.id,{...storedJob,result:null,expiresAt:Date.now()+300_000})
+  const aNode=registry.store.get('node:'+a.id)
+  registry.store.put('node:'+a.id,{...aNode,revokedAt:Date.now()})
+  assert.equal((await a.heartbeat(runtime)).status,401)
 })
 
 test("KMS unlock machine route is exact default-off and owner origin denied; response contains only encrypted scope",async()=>{

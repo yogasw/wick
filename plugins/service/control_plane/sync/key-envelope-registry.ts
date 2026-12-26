@@ -181,7 +181,7 @@ export function createKeyEnvelopeRegistry({store,authenticate,live,workspaceReco
     if(await live(scope.workspace,scope.sender)!==true)throw deny();
     if(scope.purpose==="workspace-recovery"){
       if(scope.recoveryFingerprint!==workspaceRecoveryFingerprint)throw deny();
-    }else if(await live(scope.workspace,scope.receiver)!==true)throw deny();
+    }else if(scope.receiver!==scope.sender&&await live(scope.workspace,scope.receiver)!==true)throw deny();
   }
   async function proof(scope:EnvelopeScope,actor:string,action:"store_key_envelope"|"read_key_envelope",credential:unknown){
     const intent=JSON.stringify({action,workspace:scope.workspace,actor_node:actor,purpose:scope.purpose,
