@@ -329,3 +329,187 @@ test("KMS registration stages exact opaque ciphertext only on the enabled device
  assert.equal(Object.hasOwn(result,"ciphertext"),false);
  assert.deepEqual(calls[0][2],{core:"A".repeat(1600)});
 });
+
+test('physical setup machine ingress serializes exact Go canonical response bytes',async()=>{
+  const {env,forwarded}=fixture();
+  const proposalSHA256='a'.repeat(64),actor_node='node-a';
+  const credential={nodeId:actor_node,token:'fixture',sequence:1,proof:'A'.repeat(86)};
+  const provisioning='fixture<>&\u2028\u2029';
+  let readResult:any={proposalSHA256,workspace,actor_node,provisioning};
+  let proposeResult:any={proposalSHA256,status:'approved'};
+  // Deliberately return provider properties in a different order.
+  let calls=0;
+  const configured={...env,ENROLLED_SYNC_CHUNK_IDENTITY:'true',GATE_OWNER_POLICY_STEPUP_ENABLED:'true',
+    GATE_PHYSICAL_DELTA_OWNER_ENABLED:'true',BASELINE_POLICY_DELIVERY:{
+      async read(intent,cred){
+        calls++;assert.deepEqual(intent,{action:'read_physical_setup',workspace,actor_node,proposalSHA256});
+        assert.deepEqual(cred,credential);return readResult;
+      },
+      async proposePhysical(intent,cred,proposal){
+        calls++;assert.deepEqual(intent,{action:'propose_physical_setup',workspace,actor_node,proposalSHA256});
+        assert.deepEqual(cred,credential);assert.deepEqual(proposal,{fixture:true});return proposeResult;
+      },
+    }};
+  const req=(action:string,origin=machine)=>request('/v1/backup-setup/read',{origin,
+    body:action==='read_physical_setup'?'':'{"fixture":true}',headers:{
+      'content-length':action==='read_physical_setup'?'0':String(Buffer.byteLength('{"fixture":true}')),
+      'Wick-Chunk-Intent':encode(new TextEncoder().encode(JSON.stringify({action,workspace,actor_node,proposalSHA256}))),
+      'Wick-Chunk-Credential':encode(new TextEncoder().encode(JSON.stringify(credential))),
+    }});
+  const read=await machineFetch(req('read_physical_setup'),configured);
+  assert.equal(read.status,200);
+  assert.equal(read.headers.get('content-type'),'application/json');
+  assert.equal(read.headers.get('cache-control'),'no-store');
+  assert.equal(await read.text(),`{"workspace":"${workspace}","actor_node":"${actor_node}","proposalSHA256":"${proposalSHA256}","provisioning":"fixture\\u003c\\u003e\\u0026\\u2028\\u2029"}`);
+  const proposed=await machineFetch(req('propose_physical_setup'),configured);
+  assert.equal(proposed.status,200);
+  assert.equal(proposed.headers.get('content-type'),'application/json');
+  assert.equal(proposed.headers.get('cache-control'),'no-store');
+  assert.equal(await proposed.text(),`{"status":"approved","proposalSHA256":"${proposalSHA256}"}`);
+  for(const invalid of [
+    {...readResult,extra:'private-provider-field'},
+    {...readResult,actor_node:'other'},
+    {...readResult,workspace:'other'},
+    {...readResult,proposalSHA256:'b'.repeat(64)},
+  ]){
+    readResult=invalid;
+    assert.equal((await machineFetch(req('read_physical_setup'),configured)).status,403);
+  }
+  for(const invalid of [
+    {proposalSHA256,status:'approved',extra:'private-provider-field'},
+    {proposalSHA256,status:['approved']},
+    {proposalSHA256:'b'.repeat(64),status:'approved'},
+  ]){
+    proposeResult=invalid;
+    assert.equal((await machineFetch(req('propose_physical_setup'),configured)).status,403);
+  }
+  assert.equal(calls,9);
+  assert.equal(forwarded.length,0);
+});
+
+test("fixed rebaseline source routes are machine-only, default off and bounded to exact proof/response",async()=>{
+ const {env,rateKeys}=fixture(),op="a".repeat(64),hash="b".repeat(64);
+ let calls=0,result:any={proposalSHA256:hash,status:"awaiting-owner"};
+ const scoped={...env,ENROLLED_SYNC_CHUNK_IDENTITY:"true",GATE_OWNER_POLICY_STEPUP_ENABLED:"true",
+     GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",REBASELINE_SOURCE_NODE_ID:"node-a",BASELINE_POLICY_DELIVERY:{
+       rebaselineSource(i,c,b){calls++;
+         assert.equal(JSON.parse(i).actor_node,JSON.parse(c).nodeId);
+         assert.ok(b instanceof Uint8Array||b===undefined);
+         return JSON.stringify(result);
+         }}};
+ function req(operation:string,intent:any,body?:string,over={}){
+  const cred={nodeId:intent.actor_node,token:"A".repeat(43),sequence:1,proof:"B".repeat(86)};
+  return request("/v1/device/rebaseline-source/"+operation,{body,headers:{"Wick-Chunk-Intent":
+        Buffer.from(JSON.stringify(intent)).toString("base64url"),"Wick-Chunk-Credential":
+        Buffer.from(JSON.stringify(cred)).toString("base64url"),...(body===undefined?{"content-length":"0"}:{
+          "content-length":String(Buffer.byteLength(body))})},...over});
+ }
+ const propose={action:"propose_rebaseline_candidate",workspace,actor_node:"node-a",candidateSHA256:hash};
+ const setup={action:"read_rebaseline_setup",workspace,actor_node:"node-a",operationId:op,proposalSHA256:hash};
+ assert.equal((await machineFetch(req("propose",propose,"{}"),env)).status,404);
+   assert.equal(calls,0);
+ assert.equal((await machineFetch(req("propose",propose,"{}"),{...scoped,GATE_REBASELINE_OWNER_SETUP_ENABLED:
+     "false"})).status,404);
+   assert.equal(calls,0);
+ assert.equal((await machineFetch(req("propose",{...propose,actor_node:"validator"},"{}"),scoped)).status,403);
+   assert.equal(calls,0);
+ assert.equal((await machineFetch(req("setup",setup,"unexpected"),scoped)).status,403);
+   assert.equal(calls,0);
+ assert.equal((await machineFetch(req("propose",propose,"{}"),{...scoped,GATE_MACHINE_RATE_LIMITER:{limit:()=>({
+         success:false})}})).status,429);
+   assert.equal(calls,0);
+ const valid=await machineFetch(req("propose",propose,"{}"),scoped);
+   assert.equal(valid.status,200);
+   assert.deepEqual(await valid.json(),result);
+   assert.equal(calls,1);
+ result={approval:{secret:"unexpected"},package:{trust:"t",policy:"p",owner_public_der:"d"}};
+ assert.equal((await machineFetch(req("setup",setup,""),scoped)).status,403);
+ const wrapper=withMachineIngress({fetch:()=>{throw Error("must not route owner");
+       }});
+ assert.equal((await wrapper.fetch(req("setup",setup,"",{origin:owner}),scoped as any,{} as any)).status,404);
+ assert.ok(rateKeys.length>0);
+});
+
+test("validator ingress accepts only exact staged operation and digest, never source or owner origin",async()=>{
+ const {env}=fixture(),operationId="a".repeat(64),digest64="b".repeat(64);
+ const resultBytes=new Uint8Array(1024).fill(2),chunkSHA256=Buffer.from(await crypto.subtle.digest("SHA-256",resultBytes)).toString("hex");
+ let calls=0,result:any={permit:null};
+ const scoped={...env,ENROLLED_SYNC_CHUNK_IDENTITY:"true",GATE_OWNER_POLICY_STEPUP_ENABLED:"true",
+     GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",REBASELINE_SOURCE_NODE_ID:"source",REBASELINE_VALIDATOR_NODE_ID:
+     "validator",JOIN_R2_ENVELOPE:{rebaselineValidation(op,i,c){calls++;
+         assert.equal(JSON.parse(i).actor_node,JSON.parse(c).nodeId);
+         return result instanceof Uint8Array?result:JSON.stringify(result);
+         }}};
+ const call=(op:string,i:Record<string,unknown>,over={})=>request("/v1/device/rebaseline-validation/"+op,{body:"",
+     headers:{"content-length":"0","Wick-Rebaseline-Validation-Intent":
+       Buffer.from(JSON.stringify(i)).toString("base64url"),"Wick-Rebaseline-Validation-Credential":
+       Buffer.from(JSON.stringify({nodeId:i.actor_node,token:"A".repeat(43),sequence:1,proof:"B".repeat(86)})).toString("base64url")},...over});
+ const poll={action:"rebaseline_validation_poll",workspace,actor_node:"validator",operationId,validatorNode:"validator"};
+ assert.equal((await machineFetch(call("poll",poll),env)).status,404);
+ assert.equal((await machineFetch(call("poll",{...poll,actor_node:"source",validatorNode:"source"}),scoped)).status,403);
+ assert.equal((await machineFetch(call("poll",{...poll,arbitrary:"storage-path"}),scoped)).status,403);
+   assert.equal(calls,0);
+ assert.deepEqual(await (await machineFetch(call("poll",poll),scoped)).json(),{permit:null});
+ const chunk={action:"rebaseline_validation_read_chunk",workspace,actor_node:"validator",operationId,permitSHA256:
+     digest64,manifestSHA256:digest64,receiptSHA256:digest64,validatorNode:"validator",index:0,chunkSHA256};
+ result=resultBytes;
+ const good=await machineFetch(call("read_chunk",chunk),scoped);
+   assert.equal(good.status,200);
+   assert.deepEqual(new Uint8Array(await good.arrayBuffer()),resultBytes);
+ result=new Uint8Array(1024);
+   assert.equal((await machineFetch(call("read_chunk",chunk),scoped)).status,403);
+ const wrapper=withMachineIngress({fetch:()=>{throw Error("must not hit owner");
+       }});
+   assert.equal((await wrapper.fetch(call("poll",poll,{origin:owner}),scoped as any,{} as any)).status,404);
+});
+
+test("approved validator assignment uses same registry heartbeat, no extra idle remote request or revoked hint",async t=>{
+ const {env,rateKeys}=fixture(),g="a".repeat(64),source="source",validator="validator";
+ Object.assign(env,{ENROLLED_SYNC_CHUNK_IDENTITY:"true",GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",
+     REBASELINE_SOURCE_NODE_ID:source,REBASELINE_VALIDATOR_NODE_ID:validator,SYNC_AUTHORITY_GRAPH_ID:g});
+ const {db,registry}=realRegistry(env);
+   t.after(()=>db.close());
+   env.REGISTRY.get=()=>registry;
+ const keys=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]),j=
+   await crypto.subtle.exportKey("jwk",keys.publicKey),deviceKey={kty:"EC",crv:"P-256",x:j.x,y:j.y};
+ const fingerprint=await digest(JSON.stringify({crv:"P-256",kty:"EC",x:j.x,y:j.y})),token="A".repeat(43),tokenHash=
+   await digest(token),now=Date.now(),pub=Buffer.alloc(1216,3).toString("base64url"),recoveryFingerprint=
+   Buffer.from(await crypto.subtle.digest("SHA-256",Buffer.alloc(1216,3))).toString("hex");
+ const row={label:"fixture",platform:"linux",fingerprint,deviceKey,tokenHash,sequence:0,createdAt:now,
+     requiresDeviceProof:true,lastSeen:now,revokedAt:null,version:null};
+ const sourceKey=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]),sj=
+   await crypto.subtle.exportKey("jwk",sourceKey.publicKey),sourceFingerprint=await digest(JSON.stringify({crv:
+     "P-256",kty:"EC",x:sj.x,y:sj.y})),sourceRow={...row,id:source,fingerprint:sourceFingerprint,deviceKey:{crv:"P-256",kty:"EC",x:sj.x,y:sj.y}};
+ registry.store.put("node:"+source,sourceRow);
+   registry.store.put("node:"+validator,{...row,id:validator});
+ registry.store.put("database-join:"+validator,{decision:{workspace,sourceNode:source,graphId:g},enrolledNodeId:
+     validator,enrolledFingerprint:fingerprint,recipient:{nodeId:validator,fingerprint,recoveryPublic:pub,
+       recoveryFingerprint},state:"verified"});
+ const assignment={operationId:"c".repeat(64),proposalSHA256:"d".repeat(64),expiresAt:Math.floor(now/1000)+600};
+ const privateReq=(op:string,a=assignment)=>new Request("https://internal.invalid/__wick-private/rebaseline/"+op,{
+     method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({workspace,sourceNode:source,
+       validatorNode:validator,graphId:g,assignment:a})});
+ assert.equal((await registryWorker.fetch(privateReq("record-assignment"),env)).status,404);
+ assert.equal((await registry.fetch(privateReq("record-assignment"))).status,200);
+ assert.equal((await registry.fetch(privateReq("record-assignment",{...assignment,operationId:"f".repeat(64)}))).status,403);
+ let seq=0;
+ async function beat(node:string){
+  const path="/v1/nodes/"+node+"/heartbeat",body=JSON.stringify({version:"fixture"}),s=String(++seq),proof=
+    encode(new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},(node===source?sourceKey:
+    keys).privateKey,await deviceProofInput(workspace,node,"POST",path,s,tokenHash,new TextEncoder().encode(body)))));
+  const res=await machineFetch(request(path,{body,headers:{authorization:"Bearer "+token,"x-wick-sequence":s,
+        "x-wick-device-proof":proof}}),env);
+    assert.equal(res.status,200);
+    return res.json();
+ }
+ assert.deepEqual((await beat(validator)).rebaselineValidation,{operationId:assignment.operationId,proposalSHA256:
+     assignment.proposalSHA256});
+ assert.equal((await beat(source)).rebaselineValidation,undefined);
+ assert.equal((await registry.fetch(privateReq("clear-assignment",{...assignment,operationId:"f".repeat(64)}))).status,403);
+ assert.equal((await registry.fetch(privateReq("clear-assignment"))).status,200);
+ assert.equal((await beat(validator)).rebaselineValidation,undefined);
+ assert.equal((await registry.fetch(privateReq("record-assignment"))).status,200);
+ registry.store.put("node:"+source,{...sourceRow,revokedAt:Date.now()});
+ assert.equal((await beat(validator)).rebaselineValidation,undefined);
+ assert.equal(rateKeys.length,4,"only actual existing heartbeats use limiter; no extra polling");
+});

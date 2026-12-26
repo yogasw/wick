@@ -137,6 +137,9 @@ type pairingController struct {
 	joinNext                                     time.Time
 	joinR2Next                                   time.Time
 	joinR2Status                                 string
+	rebaselineAssignment                         *nodeclient.RebaselineValidationAssignment
+	rebaselineAssignmentScope                    string
+	rebaselineCompleted                          *nodeclient.RebaselineValidationAssignment
 	logicalMatchNext                             time.Time
 	logicalMatchStatus                           string
 	physicalMu                                   sync.Mutex
@@ -189,10 +192,13 @@ func (c *pairingController) supervise() {
 	defer t.Stop()
 	for range t.C {
 		autoR2 := c.r2ImportReady()
-		logicalEnabled := c.cfg(cfgLogicalRuntime) == "true" || autoR2
+		logicalEnabled := (c.cfg(cfgLogicalRuntime) == "true" || autoR2) && !c.successorJoinFence()
 		profile := strings.TrimSpace(c.cfg(cfgMappingSetup))
 		if profile == "" && (logicalEnabled || c.cfg(cfgPairHeartbeat) == "true" || c.joinBootstrapAvailable() || c.sourceJoinAvailable()) {
 			profile = automaticProfile()
+		}
+		if c.successorJoinFence() {
+			profile = ""
 		}
 		sourcePin := strings.TrimSpace(c.cfg(cfgJoinSourcePin))
 		sourceAvailable := sourcePin != "" || ((c.cfg(cfgPairHeartbeat) == "true" || logicalEnabled || c.cfg(cfgJoinR2Runtime) == "true") && c.sourceJoinAvailable())
@@ -202,6 +208,10 @@ func (c *pairingController) supervise() {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		c.mu.Lock()
 		s := c.inspect(ctx)
+		if c.successorJoinFence() && c.cfg(cfgJoinR2Runtime) == "true" && c.successorReplicaSelected(s) {
+			profile = automaticMappingProfile
+			logicalEnabled = true
+		}
 		if c.cfg(cfgPairHeartbeat) == "true" && !c.physicalManagesHeartbeat() && s.Enrolled && s.HeartbeatReady && !time.Now().Before(c.heartbeatNext) {
 			c.heartbeatNext = time.Now().Add(2 * time.Minute)
 			if err := c.heartbeat(ctx, s); err != nil {

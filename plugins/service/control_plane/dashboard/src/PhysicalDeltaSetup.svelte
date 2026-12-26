@@ -1,6 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import {canAutoPoll,startStatusPolling} from './status-polling.ts';
+  import {canAutoPoll,startActiveStatusPolling} from './status-polling.ts';
   import type {OwnerNode} from './owner-types.ts';
   import {approveOwnerPolicy} from './owner-policy-stepup.ts';
   import {readOwnerPhysicalSetup,requestJSON,withRequestTimeout} from './owner-client.ts';
@@ -28,7 +28,7 @@
     }catch{
       if(!active.signal.aborted){
         proposal=null;status=null;onStatus?.(null);
-        problem='Unable to check the approval. Retrying safely.';
+        problem='Unable to check the approval. Use Refresh status to recheck.';
       }
       return false;
     }finally{refreshing=false;}
@@ -42,7 +42,7 @@
   }
   onMount(()=>{
     controller=new AbortController();
-    const stop=startStatusPolling(refresh,()=>60_000,()=>status!=='approved');
+    const stop=startActiveStatusPolling(refresh,()=>!busy&&!refreshing&&(status==='prepared'||status==='pending'));
     return()=>{controller?.abort();stop();};
   });
 </script>
@@ -63,6 +63,7 @@
   {:else if status==='not-configured'}
     <p>Waiting for an eligible device with a verified baseline and a prepared delta key.</p>
   {/if}
+  <button type="button" disabled={busy||refreshing} onclick={()=>void refresh()}>Refresh status</button>
   {#if problem}<p role="status">{problem}</p>{/if}
 </section>
 <style>

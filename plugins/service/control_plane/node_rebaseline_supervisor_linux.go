@@ -1,0 +1,253 @@
+//go:build linux && !android
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
+	"golang.org/x/sys/unix"
+)
+
+const rebaselineSourceAnchorPath = "/etc/wick/control-plane/rebaseline-source-anchor.json"
+const rebaselineSourceAnchorFormat = "wick-control-plane-rebaseline-source-anchor-v1"
+const rebaselineSourceProposalFile = "rebaseline-proposal-reference.json"
+const rebaselineSourceCompletedFile = "rebaseline-source-completed.json"
+
+var errRebaselinePending = errors.New("exact rebaseline operation pending signed approval, staged validation or activation")
+
+type rebaselineSourceAnchor struct {
+	Format                       string  `json:"format"`
+	Workspace                    string  `json:"workspace"`
+	SourceNode                   string  `json:"sourceNode"`
+	GraphID                      string  `json:"graphId"`
+	WorkspaceRecoveryPublicPath  string  `json:"workspaceRecoveryPublicPath"`
+	WorkspaceRecoveryFingerprint string  `json:"workspaceRecoveryFingerprint"`
+	TargetSchemaSHA256           *string `json:"targetSchemaSHA256,omitempty"`
+}
+
+type rebaselineSourceCompleted struct {
+	OperationID    string `json:"operationId"`
+	ProposalSHA256 string `json:"proposalSHA256"`
+	ManifestSHA256 string `json:"manifestSHA256"`
+	ReceiptSHA256  string `json:"receiptSHA256"`
+}
+
+// Explicit root-owned configuration, never inferred from a source-selected
+// public key. Public bytes must reproduce the previous encrypted workspace
+// envelope fingerprint; existing independently pinned custody remains required.
+func readRebaselineSourceAnchor(o nodeOptions, cfg loadedPhysical, path string) (rebaselineSourceAnchor, error) {
+	var a rebaselineSourceAnchor
+	if os.Geteuid() != 0 || !canonicalNodePath(path) {
+		return a, errRebaselineSource
+	}
+	if !rootOwnedRebaselinePath(path) {
+		return a, errRebaselineSource
+	}
+	raw, e := nodeRead(path, 8192)
+	if e != nil {
+		return a, e
+	}
+	defer clear(raw)
+	if !decodeCanonicalBaseline(raw, &a) || a.Format != rebaselineSourceAnchorFormat ||
+		a.Workspace != cfg.root.Workspace || a.SourceNode != cfg.root.NodeID || a.GraphID != cfg.root.GraphID ||
+		!canonicalNodePath(a.WorkspaceRecoveryPublicPath) || !recoveryFingerprint.MatchString(a.WorkspaceRecoveryFingerprint) ||
+		(a.TargetSchemaSHA256 != nil && !recoveryFingerprint.MatchString(*a.TargetSchemaSHA256)) {
+		return a, errRebaselineSource
+	}
+	old, e := readPreparedEnvelopeMode(o.state, a.Workspace, a.SourceNode, true)
+	if e != nil {
+		return a, errRebaselineSource
+	}
+	defer clear(old.Ciphertext)
+	if old.Intent.RecoveryFingerprint != a.WorkspaceRecoveryFingerprint || old.Intent.KeyID != cfg.policy.Remote.BaselineKeyID || old.Intent.KeyEpoch != cfg.policy.Remote.BaselineKeyEpoch {
+		return a, errRebaselineSource
+	}
+	if !rootOwnedRebaselinePath(a.WorkspaceRecoveryPublicPath) {
+		return a, errRebaselineSource
+	}
+	pub, e := nodeRead(a.WorkspaceRecoveryPublicPath, 4096)
+	defer clear(pub)
+	if e != nil || provisioningHash(pub) != a.WorkspaceRecoveryFingerprint {
+		return a, errRebaselineSource
+	}
+	return a, nil
+}
+
+func rootOwnedRebaselinePath(path string) bool {
+	if !canonicalNodePath(path) {
+		return false
+	}
+	var st unix.Stat_t
+	if unix.Lstat(path, &st) != nil || !nodePrivateFile(st) || st.Mode&0777 != 0600 || st.Uid != 0 {
+		return false
+	}
+	for p := filepath.Dir(path); ; p = filepath.Dir(p) {
+		if unix.Lstat(p, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != 0 || st.Mode&0022 != 0 {
+			return false
+		}
+		if p == "/" {
+			return true
+		}
+	}
+}
+
+// Pending selection is a durable fence, not an authorization. A corrupted
+// or unconfigured pending operation blocks old writes, rather than falling
+// silently back to an old physical root. An active selector is verified by
+// the normal physical loader and must never be treated as pending again.
+func rebaselineSourcePending(state string) (bool, error) {
+	if _, e := os.Lstat(filepath.Join(state, rebaselineActiveFile)); e == nil {
+		return false, nil
+	} else if !os.IsNotExist(e) {
+		return false, e
+	}
+	if _, e := os.Lstat(filepath.Join(state, rebaselinePreparationFile)); e == nil {
+		return true, nil
+	} else if !os.IsNotExist(e) {
+		return false, e
+	}
+	return false, nil
+}
+
+func readRebaselineSourceSelection(o nodeOptions, cfg loadedPhysical) (rebaselinePreparation, error) {
+	var s rebaselinePreparation
+	raw, e := nodeRead(filepath.Join(o.state, rebaselinePreparationFile), 32<<10)
+	if e != nil {
+		return s, e
+	}
+	defer clear(raw)
+	if !decodeCanonicalBaseline(raw, &s) || s.Format != rebaselinePreparationFormat ||
+		!recoveryFingerprint.MatchString(s.OperationID) || s.Workspace != cfg.root.Workspace || s.NodeID != cfg.root.NodeID ||
+		s.GraphID != cfg.root.GraphID || s.PriorPhysicalProvisionSHA256 != cfg.digest || s.PriorChain != cfg.policy.Remote.Chain {
+		return s, errRebaselineSource
+	}
+	return s, nil
+}
+
+func readRebaselineSourceReference(child *os.File) (nodeclient.RebaselineSourceProposalResult, error) {
+	var ref nodeclient.RebaselineSourceProposalResult
+	raw, e := nodeRead(filepath.Join(child.Name(), rebaselineSourceProposalFile), 8192)
+	if e != nil {
+		return ref, e
+	}
+	defer clear(raw)
+	if !decodeCanonicalBaseline(raw, &ref) || !recoveryFingerprint.MatchString(ref.ProposalSHA256) || ref.Status != "awaiting-owner" {
+		return ref, errRebaselineSource
+	}
+	return ref, nil
+}
+
+func rebaselineSourceCompletedLocally(child *os.File, op, digest string) (bool, error) {
+	raw, e := nodeRead(filepath.Join(child.Name(), rebaselineSourceCompletedFile), 8192)
+	if os.IsNotExist(e) {
+		return false, nil
+	}
+	if e != nil {
+		return false, e
+	}
+	defer clear(raw)
+	var m rebaselineSourceCompleted
+	if !decodeCanonicalBaseline(raw, &m) || m.OperationID != op || m.ProposalSHA256 != digest || !recoveryFingerprint.MatchString(m.ManifestSHA256) || !recoveryFingerprint.MatchString(m.ReceiptSHA256) {
+		return false, errRebaselineSource
+	}
+	return true, nil
+}
+
+func recordRebaselineSourceComplete(child *os.File, cfg loadedPhysical, p nodeBaselinePolicy, operationID, digest string) error {
+	j, e := baselineJournal(child, p)
+	if e != nil {
+		return e
+	}
+	prepared, ack, e := readAcknowledgedBaseline(j, p, cfg.receipt)
+	if e != nil {
+		return e
+	}
+	receipt, e := json.Marshal(ack.Receipt)
+	if e != nil {
+		return e
+	}
+	raw, e := json.Marshal(rebaselineSourceCompleted{operationID, digest, prepared.ManifestSHA256, provisioningHash(receipt)})
+	if e != nil {
+		return e
+	}
+	return nodePublish(child, rebaselineSourceCompletedFile, raw)
+}
+
+// Initial triggers are verified changed-page budget exhaustion or a
+// separately pinned exact schema transition. No generic restore error invokes
+// it. The root-protected anchor is absent by default.
+func beginManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File, meta nodePinned, node string, session *nodeclient.Session, cfg loadedPhysical, trigger error, out io.Writer) error {
+	if _, e := os.Lstat(filepath.Join(o.state, rebaselineActiveFile)); !os.IsNotExist(e) {
+		return errRebaselinePending
+	}
+	a, e := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
+	if e != nil {
+		return e
+	}
+	target := a.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema)
+	if !rebaselineSchemaTriggerAllowed(cfg.policy.Source.Capture.ExpectedSchema, target, trigger) {
+		return errRebaselineSource
+	}
+	if target != cfg.policy.Source.Capture.ExpectedSchema && checkRebaselineSourceSchema(ctx, cfg.policy.Source, target) != nil {
+		return errRebaselineSource
+	}
+	op := provisioningHash([]byte("wick/control-plane-rebaseline-native-operation/v1\x00" + cfg.digest))
+	// Retain immutable schema selection BEFORE the durable preparation marker.
+	// A crash between key preparation and proposal cannot retarget the stage.
+	if retainRebaselineSchemaSelection(dir, cfg, op, target) != nil {
+		return errRebaselineSource
+	}
+
+	if e = runNativeRebaselineSource(ctx, o, dir, meta, node, session, op, a.WorkspaceRecoveryPublicPath, target, out); e != nil {
+		return e
+	}
+	return errRebaselinePending
+}
+
+// Resume exactly the retained operation, first checking durable finalization;
+// a lost activation acknowledgement must not start old uploads. Never infer
+// authorization from a local stage or completion marker.
+func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File, meta nodePinned, node string, session *nodeclient.Session, out io.Writer) error {
+	cfg, e := loadOriginalPhysicalProvision(o, dir, meta, node)
+	if e != nil {
+		return e
+	}
+	a, e := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
+	if e != nil {
+		return e
+	}
+	s, e := readRebaselineSourceSelection(o, cfg)
+	if e != nil {
+		return e
+	}
+	child, e := openNodeStateDirectory(filepath.Join(o.state, "rebaseline-"+s.OperationID))
+	if e != nil {
+		return e
+	}
+	defer child.Close()
+	ref, e := readRebaselineSourceReference(child)
+	if e == nil {
+		if activateNativeRebaselineSource(ctx, o, dir, meta, node, session, s.OperationID, ref.ProposalSHA256) == nil {
+			return nil
+		}
+		complete, cerr := rebaselineSourceCompletedLocally(child, s.OperationID, ref.ProposalSHA256)
+		if cerr != nil {
+			return cerr
+		}
+		if complete {
+			return errRebaselinePending
+		}
+	} else if !os.IsNotExist(e) {
+		return e
+	}
+	if e = runNativeRebaselineSource(ctx, o, dir, meta, node, session, s.OperationID, a.WorkspaceRecoveryPublicPath, a.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema), out); e != nil {
+		return e
+	}
+	return errRebaselinePending
+}

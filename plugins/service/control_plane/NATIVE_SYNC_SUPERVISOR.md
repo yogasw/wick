@@ -148,6 +148,65 @@ revoked device, missing mirror, wrong receipt, or stale owner policy fails
 closed. Receipt renewal does not replace the original signed historical
 receipt used by physical chain identity.
 
+The private authority's generation index is versioned by the full chain
+identity (including the root receipt, policy and key epochs, and graph) and
+generation. Existing tuple-only indexes are read without migration only
+when their immutable result exactly matches the requested chain and
+generation. Malformed indexes and conflicting pointers for the same chain
+fail closed. Valid historical tuple-only indexes are retained; new commits
+write the chain-specific index and an atomic legacy alias only if that
+legacy key is unoccupied. This keeps the existing single-root deployment
+compatible with both readers and never overwrites a historical alias.
+This is a storage compatibility foundation only: it does not add root
+rotation, archive recovery authorization or a way to resume a
+budget-exceeded chain. A future rotation must explicitly switch to
+versioned-only writes for the new head and retain a compatible rollback
+authority; a pre-versioned reader cannot recover a new root's
+versioned-only generations. Do not independently deploy this increment
+before that rotation and rollback design is reviewed.
+
+A source-only, default-off rebaseline approval contract and synthetic
+owner-passkey/signing path bind the historical and current baseline
+receipt digests, old signed baseline/physical policy digests, exact
+physical head, enrolled candidate, existing graph/source/schema and
+workspace recovery fingerprint, and a fresh deterministic snapshot/data
+key identity with monotonic epochs and bounded limits. The signed
+approval includes a domain-separated, one-use operation and passkey
+witness. It does not authorize any existing chunk writer, new R2 upload,
+or root transition. No public or private Worker entrypoint exposes the
+contract in this increment; enrolled candidate proof, independent live
+authority evidence, staged lineage persistence, native capture/restore and
+atomic activation still require integration. The isolated ceremony
+retains a verified exact signed public approval before returning it, so
+a response loss can recover that same approval only under fresh exact
+current evidence. A consumed witness without a retained verified result
+reports an unknown outcome, never signs again, and removes the raw nonce
+and credential identifier at consumption.
+
+### Explicit schema transition
+
+A verified physical capture with an unexpected schema is not a valid delta.
+A metadata-only rebaseline review can also be triggered when the same
+detached image passes its complete size, schema, integrity and foreign-key
+checks against a separately operator-pinned target schema. A generic capture
+failure, unknown schema, or failed plaintext cleanup cannot trigger staging.
+
+The protected root-owned source anchor `/etc/wick/control-plane/rebaseline-source-anchor.json`
+may include the optional `targetSchemaSHA256` field, and Security must have
+the independently verified matching `REBASELINE_TARGET_SCHEMA_SHA256` pin.
+Omission retains the old signed schema. Empty or invalid targets are denied.
+Only change these exact public digest pins in a reviewed operator transition;
+preserve the original config, signed old source policy, historical receipts
+and active state. Native reads only the live catalog digest under the existing
+coordinated source lease and retains the exact prior/target selection before
+proposing. A changed pin cannot retarget an existing operation.
+
+The owner must approve the exact signed target schema in the normal passkey
+review. No staged DB bytes are uploaded before approval. The fresh source
+capture and independent detached validator must match that same target,
+including integrity and foreign keys. Finalized historical activation and
+successor Join use the retained signed target, not the mutable configuration.
+
 Recovery reuses the bounded encrypted chunk cache for resumable original
 R2 reads; an interrupted restore preserves only exact verified ciphertext,
 not plaintext or an advanced checkpoint. Restore with deltas needs protected tmpfs for the current verified image
@@ -186,3 +245,14 @@ with increasing jittered delay and bounded Retry-After; only one recovery
 probe is permitted. Local queue and receipt state stay intact. Healthy idle
 heartbeat is every two minutes and owner-wait discovery every three minutes;
 active transfer and verification retain their existing cadence.
+
+When managed physical recovery pauses, the existing owner-only service progress
+and plugin log ring report a fixed recovery-stage code. This distinguishes
+policy, scratch, initialization, local historical receipt/envelope/spool,
+authorization, detached validation, journal and provider recovery checks.
+No raw underlying error, key, path, receipt content or source database data is
+reported. No new remote request or retry is introduced, and the signed heartbeat
+continues to report only its existing paused state. The protected device-local
+`physical-recovery-stage.json` stores only that fixed stage and check time,
+updated atomically under the existing device lock. It is diagnostic metadata,
+not an authorization, receipt or recovery verification marker.

@@ -7,7 +7,18 @@ import type {DatabaseJoinDecision,JoinRecipient} from '../worker/src/database-jo
 const hash=(c:string)=>c.repeat(64),token=(c:string)=>c.repeat(43);
 function fixture(){
  const db=new DatabaseSync(':memory:');db.exec('CREATE TABLE state(k TEXT PRIMARY KEY,v TEXT)');
- const store:any={atomic(fn:any){db.exec('BEGIN IMMEDIATE');try{const v=fn(store);db.exec('COMMIT');return v;}catch(e){db.exec('ROLLBACK');throw e;}},get(k:string){const r=db.prepare('SELECT v FROM state WHERE k=?').get(k) as any;return r?JSON.parse(r.v):undefined;},put(k:string,v:any){db.prepare('INSERT OR REPLACE INTO state VALUES(?,?)').run(k,JSON.stringify(v));},list(p:string,l:number){return db.prepare('SELECT k,v FROM state WHERE substr(k,1,?)=? LIMIT ?').all(p.length,p,l).map((v:any)=>[v.k,JSON.parse(v.v)])}};
+ const store:any={atomic(fn:any){db.exec('BEGIN IMMEDIATE');
+       try{const v=fn(store);
+         db.exec('COMMIT');
+         return v;
+         }catch(e){db.exec('ROLLBACK');
+         throw e;
+         }},get(k:string){const r=db.prepare('SELECT v FROM state WHERE k=?').get(k) as any;
+       return r?JSON.parse(r.v):undefined;
+       },put(k:string,v:any){db.prepare('INSERT OR REPLACE INTO state VALUES(?,?)').run(k,JSON.stringify(v));
+       },remove(k:string){db.prepare('DELETE FROM state WHERE k=?').run(k);
+       },list(p:string,l:number){return db.prepare('SELECT k,v FROM state WHERE substr(k,1,?)=? LIMIT ?').all(p.length,p,
+       l).map((v:any)=>[v.k,JSON.parse(v.v)])}};
  let now=1_798_080_000_000,owner=true,possession=true,live=true,current=true,committed=false,proof=true;
  const intent:JoinRestoreIntent={kind:'r2-existing-baseline',workspace:'lab',graphId:hash('a'),ticketHash:token('T'),sourceNode:'source',recipientNode:'recipient',sourceRecoveryFingerprint:hash('b'),recipientFingerprint:token('R'),recipientRecoveryFingerprint:hash('c'),dataset:'all',manifestDigest:hash('d'),receiptDigest:hash('e'),generation:1,keyEpoch:1,policyEpoch:1,expiresAt:now+30_000};
  const decision:DatabaseJoinDecision={workspace:intent.workspace,graphId:intent.graphId,ticketHash:intent.ticketHash,sourceNode:intent.sourceNode,dataset:intent.dataset,manifestDigest:intent.manifestDigest,receiptDigest:intent.receiptDigest,generation:1,keyEpoch:1,strategy:'logical-merge',expiresAt:now-1000,signature:'fixture'};
@@ -38,6 +49,112 @@ test('owner status reports only fingerprints and epoch from exact approved backu
  await assert.rejects(api.ownerStatus(f.decision,{...f.recipient,recoveryFingerprint:hash('9')}));
  f.current(false);assert.deepEqual(await api.ownerStatus(f.decision,f.recipient),{state:'expired-or-revoked'});
  f.current(true);f.expire();const {expiresAt:_,...renewalScope}=f.intent;assert.deepEqual(await api.ownerStatus(f.decision,f.recipient),{state:'resume-required',renewalScope});
+ f.db.close();
+});
+test('no-permit observation uses exact row absence and local revocation in the caller transaction',async()=>{
+ const f=fixture(),api=f.api,store=f.deps.store;
+ const observe=(decision=f.decision,recipient=f.recipient)=>store.atomic(tx=>api.ownerNoPermit(tx,decision,recipient));
+ assert.equal(observe(),true);
+ assert.equal(observe({...f.decision,workspace:'other'}),false);
+ assert.equal(observe({...f.decision,graphId:hash('9')}),false);
+ assert.equal(observe({...f.decision,ticketHash:'invalid'}),false);
+ assert.equal(observe(f.decision,{...f.recipient,nodeId:f.decision.sourceNode}),false);
+ // Stored null is corruption, not absence.
+ store.put('join-restore:permit:'+f.decision.ticketHash,null);
+ assert.equal(observe(),false);
+ await assert.rejects(api.ownerStatus(f.decision,f.recipient));
+ f.db.prepare('DELETE FROM state WHERE k=?').run('join-restore:permit:'+f.decision.ticketHash);
+ await api.approve(f.intent,f.decision,f.recipient,{});
+ assert.equal(observe(),false);
+ f.db.prepare('DELETE FROM state WHERE k=?').run('join-restore:permit:'+f.decision.ticketHash);
+ api.revokeNode(f.intent.workspace,f.intent.recipientNode);
+ assert.equal(observe(),false);
+ await assert.rejects(api.ownerStatus(f.decision,f.recipient));
+ f.db.close();
+ const source=fixture();
+ source.api.revokeNode(source.intent.workspace,source.intent.sourceNode);
+ assert.equal(source.deps.store.atomic(tx=>source.api.ownerNoPermit(tx,source.decision,source.recipient)),false);
+ source.db.close();
+});
+test('existing expired owner status keeps exact renewal scope with bounded independent reads',async()=>{
+ const f=fixture();
+ await f.api.approve(f.intent,f.decision,f.recipient,{});
+ f.expire();
+ let liveReads=0,sourceReads=0,possessionReads=0;
+ const delay=()=>new Promise<void>(resolve=>setTimeout(resolve,700));
+ const slow=createJoinR2RestorePolicy({...f.deps,workspaceRecoveryEnabled:true,
+  live:async(...args)=>{liveReads++;await delay();return f.deps.live(...args)},
+  sourceEvidence:async(...args)=>{sourceReads++;await delay();return f.deps.sourceEvidence(...args)},
+  verifiedPossession:async(...args)=>{possessionReads++;await delay();return f.deps.verifiedPossession(...args)},
+ });
+ const observe=()=>f.deps.store.atomic(tx=>slow.ownerRowObservation(tx,f.decision,f.recipient));
+ assert.equal(observe(),'recorded-expired');
+ const started=performance.now();
+ const {expiresAt:_,...renewalScope}=f.intent;
+ const candidate=(recipient=f.recipient)=>f.deps.store.atomic(tx=>slow.ownerRenewalCandidate(tx,f.decision,recipient));
+ assert.deepEqual(candidate(),renewalScope);
+ assert.equal(candidate({...f.recipient,recoveryFingerprint:'9'.repeat(64)}),undefined);
+ assert.equal(liveReads+sourceReads+possessionReads,0);
+ assert.deepEqual(await slow.ownerStatus(f.decision,f.recipient),{state:'resume-required',renewalScope});
+ // Old serial 6+ live reads, two source reads and possession would exceed
+ // the four-second owner budget with this synthetic 700ms RPC latency.
+ assert.ok(performance.now()-started<4000,'status exceeded owner read budget');
+ assert.equal(liveReads,4);
+ assert.equal(sourceReads,1);
+ assert.equal(possessionReads,1);
+ f.current(false);
+ assert.deepEqual(await slow.ownerStatus(f.decision,f.recipient),{state:'expired-or-revoked'});
+ f.db.close();
+});
+test('owner status fails closed if row or revocation changes during concurrent observations',async()=>{
+ const f=fixture();
+ await f.api.approve(f.intent,f.decision,f.recipient,{});
+ const observe=(api=f.api)=>f.deps.store.atomic(tx=>api.ownerRowObservation(tx,f.decision,f.recipient));
+ assert.equal(observe(),'recorded-unexpired');
+ const rotated=createJoinR2RestorePolicy({...f.deps,sourceEvidence:async(...args)=>{
+  const key='join-restore:permit:'+f.decision.ticketHash,row=f.deps.store.get(key);
+  f.deps.store.put(key,{...row,intent:{...row.intent,expiresAt:row.intent.expiresAt+100}});
+  return f.deps.sourceEvidence(...args);
+ }});
+ assert.deepEqual(await rotated.ownerStatus(f.decision,f.recipient),{state:'expired-or-revoked'});
+ const revoked=createJoinR2RestorePolicy({...f.deps,sourceEvidence:async(...args)=>{
+  f.api.revokeNode(f.intent.workspace,f.intent.recipientNode);
+  return f.deps.sourceEvidence(...args);
+ }});
+ assert.deepEqual(await revoked.ownerStatus(f.decision,f.recipient),{state:'expired-or-revoked'});
+ assert.equal(observe(),'revoked');
+ assert.equal(f.deps.store.atomic(tx=>revoked.ownerRenewalCandidate(tx,f.decision,f.recipient)),undefined);
+ f.db.close();
+});
+test('historical preview status never elevates optional source failure into a fresh grant',async()=>{
+ const f=fixture();
+ await f.api.approve(f.intent,f.decision,f.recipient,{});
+ const rowKey='join-restore:permit:'+f.decision.ticketHash,row=f.deps.store.get(rowKey);
+ // Fixture represents the already accepted historical preview row.
+ f.deps.store.put(rowKey,{...row,preview:{manifestDigest:f.intent.manifestDigest,receiptDigest:f.intent.receiptDigest,
+   schemaDigest:hash('9'),connectorCount:2,customDefinitionCount:1,verifiedAt:f.deps.now()},previewSignature:'A'.repeat(86)});
+ f.expire();
+ let sourceReads=0,possessionReads=0;
+ const api=createJoinR2RestorePolicy({...f.deps,workspaceRecoveryEnabled:true,
+   sourceEvidence:async()=>{sourceReads++;throw Error('optional source unavailable')},
+   verifiedPossession:async()=>{possessionReads++;return false}
+ });
+ assert.equal(f.deps.store.atomic(tx=>api.ownerRowObservation(tx,f.decision,f.recipient)),'recorded-preview');
+ assert.equal(f.deps.store.atomic(tx=>api.ownerRenewalCandidate(tx,f.decision,f.recipient)),undefined);
+ const status=await api.ownerStatus(f.decision,f.recipient);
+ assert.equal(status.state,'snapshot-validated');
+ assert.equal(status.preview?.connectorCount,2);
+ assert.equal(sourceReads,1);
+ assert.equal(possessionReads,0);
+ assert.equal(Object.hasOwn(status,'renewalScope'),false);
+ let previewLiveReads=0;
+ const withoutCustody=createJoinR2RestorePolicy({...f.deps,workspaceRecoveryEnabled:false,
+   live:async(...args)=>{previewLiveReads++;return f.deps.live(...args)}
+ });
+ assert.equal((await withoutCustody.ownerStatus(f.decision,f.recipient)).state,'snapshot-validated');
+ assert.equal(previewLiveReads,2);
+ f.live(false);
+ assert.deepEqual(await api.ownerStatus(f.decision,f.recipient),{state:'expired-or-revoked'});
  f.db.close();
 });
 test('no retarget, different snapshot, replacement envelope or out-of-manifest chunk',async()=>{
@@ -262,4 +379,87 @@ test('private restore poll accepts only canonical proof-bound ticket selector',a
  assert.equal((await call({...common,ticketHash:'bad'})).status,403);
  assert.equal((await call({...common,ticketHash:selected,extra:true})).status,403);
  assert.equal(calls,2);
+});
+
+
+test('existing exact old pending Join can rewrap only from fresh recipient proof before/after archive settlement',async()=>{
+ const {verifyWorkspaceRestoreSignature}=await import('./join-r2-restore-policy.ts');
+ for(const phase of ['current','cas-pending','settled','expired-race','revoked-race','unapproved'] as const){
+  const f=fixture(),i={...f.intent,workspaceRecoveryFingerprint:hash('7'),workspaceRecoveryEnvelopeSHA256:
+      hash('8'),workspaceRecoveryKeyId:'snapshot-key'};
+  const pair=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']),jwk=
+    JSON.stringify(await crypto.subtle.exportKey('jwk',pair.publicKey));
+  const source=await f.deps.sourceEvidence();
+    assert.ok(source);
+  const evidence={...source,workspaceRecoveryFingerprint:i.workspaceRecoveryFingerprint,
+      workspaceRecoveryEnvelopeSHA256:i.workspaceRecoveryEnvelopeSHA256,workspaceRecoveryKeyId:i.workspaceRecoveryKeyId};
+  let archive=false,rewraps=0,leaseSeen:string|undefined;
+  const ciphertext=crypto.getRandomValues(new Uint8Array(1400));
+  const sign=async(body:string)=>Buffer.from(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},
+    pair.privateKey,new TextEncoder().encode(body))).toString('base64url');
+  const api=createJoinR2RestorePolicy({...f.deps,committedEnvelope:undefined,workspaceRecoveryEnabled:true,signPermit:sign,
+   sourceEvidence:async()=>archive?null:evidence,
+   historicalSourceEvidence:async(intent,sig)=>archive&&JSON.stringify(intent)===JSON.stringify(i)&&
+     await verifyWorkspaceRestoreSignature(intent,sig,i.workspace,i.graphId,jwk,f.deps.now())?evidence:null,
+   rewrapWorkspace:async(intent,sig,pub,lease)=>{
+    rewraps++;
+      assert.deepEqual(intent,i);
+      assert.equal(pub,f.recipient.recoveryPublic);
+    assert.equal(await verifyWorkspaceRestoreSignature(intent,sig,i.workspace,i.graphId,jwk,f.deps.now()),true);
+    if(!archive){assert.equal(lease,undefined);
+        return {body:ciphertext,schemaDigest:hash('6')};}
+    assert.ok(lease);
+      leaseSeen=lease;
+    assert.deepEqual(await api.historicalWorkspaceRewrap(intent,sig,pub,lease),evidence);
+    assert.equal(await api.historicalWorkspaceRewrap(intent,sig,'wrong-recipient',lease),null);
+    assert.equal(await api.historicalWorkspaceRewrap({...intent,receiptDigest:hash('0')},sig,pub,lease),null);
+    assert.equal(await api.historicalWorkspaceRewrap(intent,'B'.repeat(86),pub,lease),null);
+    assert.equal(await api.historicalWorkspaceRewrap(intent,sig,pub,'Z'.repeat(43)),null);
+    if(phase==='expired-race')f.expire();
+    if(phase==='revoked-race')api.revokeNode(i.workspace,i.recipientNode);
+    if(phase==='expired-race'||phase==='revoked-race'){
+     assert.equal(await api.historicalWorkspaceRewrap(intent,sig,pub,lease),null);
+     throw Error('revoked or expired during provider response');
+    }
+    return {body:ciphertext,schemaDigest:hash('6')};
+   }});
+  if(phase==='unapproved')archive=true;
+  if(phase==='unapproved'){
+   await assert.rejects(api.approve(i,f.decision,f.recipient,{}));
+   assert.equal(await api.poll('recipient',{}),null);
+     assert.equal(rewraps,0);
+     f.db.close();
+     continue;
+  }
+  await api.approve(i,f.decision,f.recipient,{});
+  archive=phase!=='current';
+  const sourcePermit=await api.poll('source',{});
+    assert.ok(sourcePermit);
+    assert.equal(sourcePermit.envelopeCommitted,false);
+    assert.equal(rewraps,0);
+  assert.equal(await api.historicalWorkspaceRewrap(i,sourcePermit.signature,f.recipient.recoveryPublic,'A'.repeat(43)),null);
+  f.proof(false);
+    await assert.rejects(api.poll('recipient',{}));
+    f.proof(true);
+    assert.equal(rewraps,0);
+  if(phase==='expired-race'||phase==='revoked-race'){
+   await assert.rejects(api.poll('recipient',{}));
+     assert.equal(rewraps,1);
+   assert.equal(f.deps.store.list('join-restore:opaque-envelope:',10).length,0);
+   assert.equal(f.deps.store.list('join-restore:historical-rewrap:',10).length,0);
+   f.db.close();
+     continue;
+  }
+  const permit=await api.poll('recipient',{});
+    assert.ok(permit?.envelopeCommitted);
+    assert.equal(rewraps,1);
+  assert.deepEqual(await api.poll('recipient',{}),permit);
+    assert.equal(rewraps,1);
+  if(leaseSeen)assert.equal(await api.historicalWorkspaceRewrap(i,sourcePermit.signature,f.recipient.recoveryPublic,leaseSeen),null);
+  assert.equal(f.deps.store.list('join-restore:historical-rewrap:',10).length,0);
+  const {index,chunkDigest,...base}=f.read;
+  assert.deepEqual(await api.readEnvelope({...base,action:'read-envelope',envelopeDigest:permit.envelopeDigest!},{}),ciphertext);
+  if(archive){await assert.rejects(api.approve({...i,ticketHash:'Q'.repeat(43)},{...f.decision,ticketHash:'Q'.repeat(43)},f.recipient,{}));}
+  f.db.close();
+ }
 });

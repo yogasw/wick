@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshotstream"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/sqlitepages"
 )
 
@@ -134,6 +136,14 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) bool {
 		heartbeat()
 		return false
 	}
+	if pending, e := rebaselineSourcePending(s.State); e != nil || pending {
+		c.setPhysical("Review baseline layout", "Exact staged baseline operation retained. Waiting for approval, detached validation or activation.")
+		if e == nil {
+			_ = run("sync-supervisor", physicalProgressSink{c})
+		}
+		heartbeat()
+		return false
+	}
 	// Read-only status independently revalidates current policy and recovery
 	// marker. If incomplete, setup may reconcile the same exact root only.
 	if err := run("sync-status", io.Discard); err != nil {
@@ -143,13 +153,30 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) bool {
 				c.setPhysical("", "")
 				return false
 			}
-			c.setPhysical("Sync paused", "Recovery or owner scope not verified. No full upload fallback.")
+			stage := snapshotstream.RecoveryStage(err)
+			if stage == "" {
+				stage = "unverified"
+			}
+			// The existing service log ring and admin progress are owner-only.
+			// Never forward underlying errors, keys, paths or receipt contents.
+			fmt.Fprintf(os.Stderr, "control_plane physical recovery paused stage=%s\n", stage)
+			c.setPhysical("Sync paused", "Recovery paused at "+stage+". No full upload fallback.")
 			heartbeat()
 			return false
 		}
 	}
 	c.setPhysical("Syncing changes", "Capturing changed pages and verifying signed receipt.")
 	if err := run("sync-supervisor", physicalProgressSink{c}); err != nil {
+		if errors.Is(err, errRebaselinePending) {
+			c.setPhysical("Review baseline layout", "Exact staged baseline operation retained. Waiting for signed approval or detached validation.")
+			heartbeat()
+			return false
+		}
+		if errors.Is(err, sqlitepages.ErrVerifiedSchemaDrift) {
+			c.setPhysical("Review baseline layout", "Verified database schema changed. Signed baseline approval required; no upload.")
+			heartbeat()
+			return false
+		}
 		if errors.Is(err, sqlitepages.ErrDeltaBudget) {
 			c.setPhysical("Review baseline layout", "Changed-page budget exceeded. No full snapshot was uploaded.")
 			heartbeat()

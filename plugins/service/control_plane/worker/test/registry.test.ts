@@ -796,6 +796,7 @@ test('owner lists exact approved backup recovery identities, not key material or
    assert.equal(n.logicalJoins[0].mapping,null);
    assert.equal(n.logicalJoins[0].match,'not-verified');
    assert.equal(n.logicalJoins[0].r2Restore,'restore-evidence-unavailable');
+   assert.equal(n.logicalJoins[0].r2RestoreReason,'restore-status-timeout');
   }
   assert.equal((await f.owner('/v1/audit')).status,200);
   assert.equal((await f.call('/v1/nodes')).status,401);
@@ -824,6 +825,63 @@ test('owner lists exact approved backup recovery identities, not key material or
   assert.equal(restores,1);assert.equal(evidenceReads,1);
   assert.ok(performance.now()-slowStart<9000);
  }finally{delete env.LOGICAL_MAPPING_CANDIDATES;doneMapping!()}
+ // A modern private authority reports no permit from its exact claim
+ // transaction. If the separate status RPC is stalled, no call is sent at
+ // all; one source evidence check still derives the live approval action.
+ const legacyResume=env.DATABASE_JOIN_AUTHORITY.resumeStatus;
+ let unexpectedStatusReads=0,hintedEvidenceReads=0;
+ env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>({state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,restoreNoPermit:true});
+ let unblockRestore:()=>void;
+ const blockedRestore=new Promise<void>(resolve=>{unblockRestore=resolve});
+ env.JOIN_R2_RESTORE_OWNER.status=async()=>{unexpectedStatusReads++;await blockedRestore;return {state:'not-started'}};
+ env.JOIN_R2_SOURCE_EVIDENCE.evidence=async()=>{hintedEvidenceReads++;return evidence};
+ let unblockMapping:()=>void;
+ const blockedMapping=new Promise<void>(resolve=>{unblockMapping=resolve});
+ env.LOGICAL_MAPPING_CANDIDATES={async summary(){await blockedMapping;return null}};
+ try{
+  const response=await f.owner('/v1/nodes');
+  assert.equal(response.status,200);
+  const rows=await response.json();
+  for(const node of rows.nodes){
+   assert.equal(node.logicalJoins[0].r2Restore,'not-started');
+   assert.equal(node.logicalJoins[0].restoreNoPermit,undefined);
+  }
+  assert.equal(unexpectedStatusReads,0);
+  assert.equal(hintedEvidenceReads,1);
+  assert.equal((await f.call('/v1/nodes')).status,401);
+ }finally{unblockRestore!();unblockMapping!();delete env.LOGICAL_MAPPING_CANDIDATES}
+ // Existing exact row observation may explain an unavailable status but
+ // cannot bypass the private status check or supply renewal scope.
+ env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>({state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,restoreNoPermit:true,restoreRowObservation:'recorded-expired'});
+ let recordedReads=0;
+ env.JOIN_R2_RESTORE_OWNER.status=async()=>{recordedReads++;throw Error('PRIVATE_FIXTURE_DO_NOT_FORWARD')};
+ for(const node of (await (await f.owner('/v1/nodes')).json()).nodes){
+  assert.equal(node.logicalJoins[0].r2Restore,'restore-evidence-unavailable');
+  assert.equal(node.logicalJoins[0].r2RestoreRowObservation,'recorded-expired');
+  assert.equal(node.logicalJoins[0].renewalScope,undefined);
+ }
+ assert.equal(recordedReads,1);
+ env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>({state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,restoreRowObservation:'PRIVATE_FIXTURE_DO_NOT_FORWARD'});
+ for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)assert.equal(node.logicalJoins[0].r2RestoreRowObservation,undefined);
+ env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>({state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,restoreRowObservation:'recorded-expired'});
+ env.JOIN_R2_RESTORE_OWNER.status=async()=>({state:'resume-required',renewalScope:{private:'PRIVATE_FIXTURE_DO_NOT_FORWARD'}});
+ for(const node of (await (await f.owner('/v1/nodes')).json()).nodes){
+  assert.equal(node.logicalJoins[0].r2Restore,'resume-required');
+  assert.equal(node.logicalJoins[0].r2RestoreRowObservation,undefined);
+  assert.equal(node.logicalJoins[0].renewalScope,undefined);
+ }
+ // A non-literal hint cannot suppress the bounded legacy status lookup.
+ let fallbackReads=0;
+ env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>({state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,restoreNoPermit:'true'});
+ env.JOIN_R2_RESTORE_OWNER.status=async()=>{fallbackReads++;return {state:'not-started'}};
+ assert.equal((await (await f.owner('/v1/nodes')).json()).nodes[0].logicalJoins[0].r2Restore,'not-started');
+ assert.equal(fallbackReads,1);
+ // An authority refusal or revoked claim cannot expose the observation.
+ env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>{throw Error('unavailable')};
+ for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)assert.equal(node.logicalJoins[0].r2Restore,undefined);
+ assert.equal(fallbackReads,1);
+ env.DATABASE_JOIN_AUTHORITY.resumeStatus=legacyResume;
+ env.JOIN_R2_RESTORE_OWNER.status=restoreStatus;
  // Missing private resume observation cannot derive a restore action.
  const resumeStatus=env.DATABASE_JOIN_AUTHORITY.resumeStatus;
  delete env.DATABASE_JOIN_AUTHORITY.resumeStatus;
@@ -852,8 +910,79 @@ test('owner lists exact approved backup recovery identities, not key material or
  const original=await challenge();assert.equal(original.status,200);const sourceIntent=(await original.json()).intent;
  assert.equal(Object.hasOwn(sourceIntent,'workspaceRecoveryFingerprint'),false);
  const {expiresAt:_,...sourceScope}=sourceIntent;
- status={state:'resume-required',renewalScope:sourceScope};
+ // Expired, exact claimed prior scope: a stalled legacy status lookup must
+ // not prevent the one bounded current evidence check. Old code times out.
+ const currentResume=env.DATABASE_JOIN_AUTHORITY.resumeStatus;
+ const currentStatus=env.JOIN_R2_RESTORE_OWNER.status;
+ const currentEvidence=env.JOIN_R2_SOURCE_EVIDENCE.evidence;
  f.advance(4*60*60_000+1);
+ let legacyReads=0,releaseLegacy:()=>void;
+ const legacyWait=new Promise<void>(resolve=>{releaseLegacy=resolve});
+ let provideCandidate=false,provideEvidence=false;
+ let modernEvidence:unknown;
+ const exactEvidence={workspace:evidence.workspace,sourceNode:evidence.sourceNode,dataset:evidence.dataset,
+  graphId:evidence.graphId,manifestDigest:evidence.manifestDigest,receiptDigest:evidence.receiptDigest,
+  generation:evidence.generation,keyEpoch:evidence.keyEpoch,policyEpoch:evidence.policyEpoch,
+  recoveryFingerprint:evidence.recoveryFingerprint,workspaceRecoveryFingerprint:evidence.workspaceRecoveryFingerprint,
+  workspaceRecoveryEnvelopeSHA256:evidence.workspaceRecoveryEnvelopeSHA256,workspaceRecoveryKeyId:evidence.workspaceRecoveryKeyId};
+ modernEvidence=exactEvidence;
+ env.DATABASE_JOIN_AUTHORITY.resumeStatus=async()=>({
+  state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,
+  restoreRowObservation:'recorded-expired',
+  ...(provideCandidate?{restoreRenewalCandidate:Object.fromEntries(Object.entries(sourceScope).reverse())}:{}),
+  ...(provideEvidence?{restoreSourceEvidence:modernEvidence}:{}),
+ });
+ env.JOIN_R2_SOURCE_EVIDENCE.evidence=async()=>{await new Promise(resolve=>setTimeout(resolve,200));return evidence};
+ env.JOIN_R2_RESTORE_OWNER.status=async()=>{legacyReads++;await legacyWait;return {state:'resume-required',renewalScope:sourceScope}};
+ try{
+  // Same expired row and blocked second status on both reads.
+  // Legacy response exhausts its shared deadline; candidate wins with
+  // a bounded, delayed, fresh source evidence read.
+  for(const node of (await (await f.owner('/v1/nodes')).json()).nodes){
+   assert.equal(node.logicalJoins[0].r2Restore,'restore-evidence-unavailable');
+   assert.equal(node.logicalJoins[0].r2RestoreReason,'restore-status-timeout');
+  }
+  assert.equal(legacyReads,1);
+  provideCandidate=true;
+  for(const node of (await (await f.owner('/v1/nodes')).json()).nodes){
+   assert.equal(node.logicalJoins[0].r2Restore,'resume-required');
+   assert.equal(node.logicalJoins[0].renewalScope,undefined);
+   assert.equal(node.logicalJoins[0].restoreRenewalCandidate,undefined);
+  }
+  assert.equal(legacyReads,1);
+  const policy=evidence.policyEpoch;
+  evidence.policyEpoch=policy+1;
+  for(const node of (await (await f.owner('/v1/nodes')).json()).nodes){
+   assert.equal(node.logicalJoins[0].r2Restore,'restore-evidence-unavailable');
+   assert.equal(node.logicalJoins[0].r2RestoreReason,'restore-intent-invalid');
+  }
+  evidence.policyEpoch=policy;
+  // A modern same-claim source observation must not call the second slow
+  // evidence provider at all. No extra action on stale/malformed evidence.
+  provideEvidence=true;
+  let duplicateCalls=0;
+  env.JOIN_R2_SOURCE_EVIDENCE.evidence=async()=>{duplicateCalls++;await legacyWait;return evidence};
+  for(const node of (await (await f.owner('/v1/nodes')).json()).nodes){
+   assert.equal(node.logicalJoins[0].r2Restore,'resume-required');
+   assert.equal(node.logicalJoins[0].restoreSourceEvidence,undefined);
+  }
+  assert.equal(duplicateCalls,0);
+  for(const bad of [null,{...exactEvidence,policyEpoch:policy+1},{...exactEvidence,receiptDigest:'0'.repeat(64)},
+    {...exactEvidence,workspaceRecoveryEnvelopeSHA256:undefined},{...exactEvidence,workspaceRecoveryFingerprint:exactEvidence.recoveryFingerprint},
+    {...exactEvidence,extra:'PRIVATE_EVIDENCE'}]){
+   modernEvidence=bad;
+   for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)
+    assert.equal(node.logicalJoins[0].r2Restore,'restore-evidence-unavailable');
+  }
+  assert.equal(duplicateCalls,0);
+ }finally{
+  releaseLegacy!();
+  env.DATABASE_JOIN_AUTHORITY.resumeStatus=currentResume;
+  env.JOIN_R2_RESTORE_OWNER.status=currentStatus;
+  env.JOIN_R2_SOURCE_EVIDENCE.evidence=currentEvidence;
+ }
+
+ status={state:'resume-required',renewalScope:Object.fromEntries(Object.entries(sourceScope).reverse())};
  const beforeToggle=await challenge();assert.equal(beforeToggle.status,200);
  env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED='true';
  const resumed=await challenge();assert.equal(resumed.status,200);const renewed=await resumed.json();
@@ -875,8 +1004,44 @@ test('owner lists exact approved backup recovery identities, not key material or
  status={state:'resume-required',renewalScope:sourceScope};
  store.put('node:'+source,{...live(source),revokedAt:f.options.now()});assert.equal((await challenge()).status,409);
  store.put('node:'+source,live(source));status={state:'not-started'};
+ // An owner may distinguish exact pinned evidence mismatch from a private
+ // timeout without exposing any digest, exception, key, or new grant method.
+ async function assertRestoreUnavailable(reason:string){
+  const res=await f.owner('/v1/nodes');
+  assert.equal(res.status,200);
+  const rows=await res.json();
+  assert.equal(JSON.stringify(rows).includes('PRIVATE_EVIDENCE_EXCEPTION'),false);
+  for(const node of rows.nodes){
+   assert.equal(node.logicalJoins[0].r2Restore,'restore-evidence-unavailable');
+   assert.equal(node.logicalJoins[0].r2RestoreReason,reason);
+   assert.equal(node.logicalJoins[0].recoveryIdentity,undefined);
+  }
+ }
  evidence.manifestDigest='0'.repeat(64);
- for(const node of (await (await f.owner('/v1/nodes')).json()).nodes)assert.equal(node.logicalJoins[0].r2Restore,'restore-evidence-unavailable');
+ await assertRestoreUnavailable('source-evidence-mismatch');
+ evidence.manifestDigest=decision.manifestDigest;
+ const priorKey=evidence.workspaceRecoveryKeyId;
+ evidence.workspaceRecoveryKeyId='invalid key';
+ await assertRestoreUnavailable('restore-intent-invalid');
+ evidence.workspaceRecoveryKeyId=priorKey;
+ env.JOIN_R2_SOURCE_EVIDENCE.evidence=async()=>{throw Error('PRIVATE_EVIDENCE_EXCEPTION')};
+ await assertRestoreUnavailable('source-evidence-unavailable');
+ let resolveEvidence:()=>void;
+ const blockedEvidence=new Promise<void>(resolve=>{resolveEvidence=resolve});
+ env.JOIN_R2_SOURCE_EVIDENCE.evidence=async()=>{await blockedEvidence;return evidence};
+ const evidenceStart=performance.now();
+ try{
+  await assertRestoreUnavailable('source-evidence-timeout');
+  assert.ok(performance.now()-evidenceStart<9000);
+ }finally{resolveEvidence!()}
+ env.JOIN_R2_SOURCE_EVIDENCE.evidence=async()=>evidence;
+ env.JOIN_R2_RESTORE_OWNER.status=async()=>{throw Error('PRIVATE_EVIDENCE_EXCEPTION')};
+ await assertRestoreUnavailable('restore-status-unavailable');
+ env.JOIN_R2_RESTORE_OWNER.status=restoreStatus;
+ for(const node of (await (await f.owner('/v1/nodes')).json()).nodes){
+  assert.equal(node.logicalJoins[0].r2Restore,'not-started');
+  assert.equal(node.logicalJoins[0].r2RestoreReason,undefined);
+ }
 });
 
 
@@ -929,3 +1094,193 @@ test('owner device links require exact deployment pins and never leak on machine
  const rows=(await (await f.owner('/v1/nodes')).json()).nodes;
  assert.ok(!rows.some(n=>n.id===id&&n.wickAdminOrigin));
 });
+
+test('successor owner action changes only active exact same-node claim, preserves old history, no pairing or duplicate passkey',
+  async () => {
+  const f = await testFixture({ NODE_REQUEST_AUTH: 'proof-v1' }),
+    store = f.storeRef(),
+    env = f.env as any,
+    H = (c: string) => c.repeat(64),
+    source = 'kilo',
+    node = 'light',
+    graphId = H('a'),
+    at = f.options.now!()
+  const { signJoinSuccessor, successorIssue } = await import('../src/join-successor.ts')
+  const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+    'sign',
+    'verify',
+  ])
+  const old = {
+      workspace: env.WORKSPACE_ID,
+      sourceNode: source,
+      dataset: 'all',
+      strategy: 'logical-merge' as const,
+      manifestDigest: H('1'),
+      receiptDigest: H('2'),
+      generation: 1,
+      keyEpoch: 1,
+      graphId,
+      ticketHash: token(),
+      expiresAt: at - 1,
+      signature: encode(crypto.getRandomValues(new Uint8Array(64))),
+    },
+    r = {
+      nodeId: node,
+      fingerprint: token(),
+      recoveryFingerprint: H('3'),
+      recoveryPublic: 'fixture',
+    }
+  const live = (id: string, fp: string) => ({
+    id,
+    label: id,
+    platform: 'linux',
+    fingerprint: fp,
+    createdAt: at - 1000,
+    lastSeen: at,
+    revokedAt: null,
+    version: null,
+    requiresDeviceProof: true,
+  })
+  store.put('node:' + source, live(source, token()))
+  store.put('node:' + node, live(node, r.fingerprint))
+  const pending = {
+    decision: old,
+    enrolledNodeId: node,
+    enrolledFingerprint: r.fingerprint,
+    recipient: r,
+    state: 'awaiting-artifact',
+  }
+  store.put('database-join:' + node, pending)
+  const evidence = {
+    workspace: old.workspace,
+    sourceNode: source,
+    dataset: 'all',
+    graphId,
+    manifestDigest: H('4'),
+    receiptDigest: H('5'),
+    generation: 1,
+    keyEpoch: 3,
+    policyEpoch: 3,
+    recoveryFingerprint: H('6'),
+    workspaceRecoveryFingerprint: H('7'),
+    workspaceRecoveryEnvelopeSHA256: H('8'),
+    workspaceRecoveryKeyId: 'rb-data-' + H('9'),
+  }
+  let approvals = 0,
+    issued = 0,
+    intent: any,
+    recovered: any = null
+  Object.assign(env, {
+    GATE_REBASELINE_OWNER_SETUP_ENABLED: 'true',
+    REBASELINE_SOURCE_NODE_ID: source,
+    REBASELINE_VALIDATOR_NODE_ID: node,
+    GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED: 'true',
+    GATE_DATABASE_JOIN_ENABLED: 'true',
+    GATE_JOIN_CHALLENGE_INGRESS_ENABLED: 'true',
+    ENROLLED_SYNC_CHUNK_IDENTITY: 'true',
+    SYNC_AUTHORITY_GRAPH_ID: graphId,
+    SYNC_AUTHORITY_STATUS_MODE: 'production',
+    GATE_CHUNK_INGRESS_ENABLED: 'true',
+    GATE_KEY_ENVELOPE_INGRESS_ENABLED: 'true',
+    GATE_JOIN_PASSKEY_REQUIRED: 'true',
+    JOIN_REVOKER: { revokeNode() {} },
+    DATABASE_JOIN_CHALLENGE: {
+      challengeSource() {},
+      challengeRecipient() {},
+      offerChallenge() {},
+      answerChallenge() {},
+    },
+    CHUNK_COORDINATOR: {},
+    CHUNK_RECIPIENT_COORDINATOR: {},
+    KEY_ENVELOPE_PUBLISHER: {},
+    KEY_ENVELOPE_RECIPIENT: {},
+    JOIN_INVITATION_APPROVAL: {
+      async begin(i, label) {
+        approvals++
+        intent = i
+        assert.equal(label, 'Review current backup restore')
+        return { nonce: token(), options: { challenge: 'fixture' } }
+      },
+    },
+    DATABASE_JOIN_AUTHORITY: {
+      readiness() {},
+      issue() {
+        throw Error('must not pair')
+      },
+      queueJoin() {},
+      async successorCandidate(d, x) {
+        assert.deepEqual(d, old)
+        assert.deepEqual(x, r)
+        return evidence
+      },
+      async recoverSuccessor() {
+        return recovered
+      },
+      async issueSuccessor(i, d, x, p) {
+        issued++
+        assert.deepEqual(i, intent)
+        assert.deepEqual(d, old)
+        assert.deepEqual(x, r)
+        assert.equal(p.joinPasskey.label, 'Review current backup restore')
+        const decision = {
+          ...successorIssue(i),
+          manifestDigest: i.manifestDigest,
+          receiptDigest: i.receiptDigest,
+          generation: 1,
+          keyEpoch: i.keyEpoch,
+          signature: encode(crypto.getRandomValues(new Uint8Array(64))),
+        }
+        return signJoinSuccessor(i, decision, keys.privateKey, at)
+      },
+    },
+  })
+  const headers = { 'cf-access-jwt-assertion': 'fixture-verified-owner' }
+  assert.equal(
+    (await f.owner('/v1/pairings/challenge', { successorNode: source }, headers)).status,
+    409,
+  )
+  const c = await (await f.owner('/v1/pairings/challenge', { successorNode: node }, headers)).json()
+  assert.equal(c.manifestDigest, evidence.manifestDigest)
+  assert.equal(c.ticket, undefined)
+  assert.equal(approvals, 1)
+  assert.equal(
+    (
+      await f.owner(
+        '/v1/pairings',
+        {
+          mode: 'successor',
+          successorNode: node,
+          expiresAt: c.expiresAt,
+          nonce: token(),
+          assertion: { fixture: true },
+        },
+        headers,
+      )
+    ).status,
+    409,
+  )
+  assert.equal(issued, 0)
+  const committed = await f.owner(
+    '/v1/pairings',
+    {
+      mode: 'successor',
+      successorNode: node,
+      expiresAt: c.expiresAt,
+      nonce: c.nonce,
+      assertion: { fixture: true },
+    },
+    headers,
+  )
+  assert.equal(committed.status, 200)
+  assert.deepEqual(await committed.json(), { status: 'awaiting-recovery-proof', nodeId: node })
+  assert.equal(issued, 1)
+  assert.deepEqual(store.get('database-join-history:' + node + ':' + old.ticketHash), pending)
+  assert.equal((store.get('database-join:' + node) as any).recipient.fingerprint, r.fingerprint)
+  assert.equal(store.list('node:', 10).length, 2)
+  assert.equal(store.list('pairing:', 10).length, 0)
+  assert.equal(
+    (await f.owner('/v1/pairings/challenge', { successorNode: node }, headers)).status,
+    409,
+  )
+  assert.equal(approvals, 1)
+})

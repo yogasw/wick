@@ -164,7 +164,8 @@ export interface WorkerEnv {
   GATE_WORKSPACE_RECOVERY_DEPOSIT_PROPOSALS?:string
   GATE_KMS_UNLOCK_POLICY_ENABLED?:string
   KMS_NODE_APPROVAL?:{stageRegistration?(intent:unknown,credential:unknown,encryptedBundles:unknown):Promise<unknown>;requestRoutine(intent:unknown,credential:unknown):Promise<unknown>;releaseRoutine(intent:unknown,credential:unknown,sessionPublic:string,sessionSignature:string):Promise<unknown>}
-  JOIN_R2_ENVELOPE?:JoinR2EnvelopeRPC
+  JOIN_R2_ENVELOPE?:JoinR2EnvelopeRPC&{rebaselineValidation?(operation:string,intent:string,credential:string,
+      body?:Uint8Array):Promise<string|Uint8Array>}
   JOIN_R2_CHUNK_READER?:JoinR2ChunkRPC
   JOIN_R2_RESTORE_OWNER?:{approve(intent:JoinRestoreIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof):Promise<unknown>;status?(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<{state:string;renewalScope?:JoinRestoreRenewalScope;recoveryIdentity?:JoinRecoveryIdentity;preview?:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}}>}
   JOIN_R2_SOURCE_EVIDENCE?:{evidence(workspace:string,source:string,dataset:string,graph:string):Promise<JoinSourceEvidence|null>}
@@ -191,8 +192,24 @@ export interface WorkerEnv {
   GATE_OWNER_POLICY_STEPUP_ENABLED?:string
   GATE_BACKUP_SETUP_PROPOSALS?:string
   GATE_PHYSICAL_DELTA_OWNER_ENABLED?:string
-  BASELINE_POLICY_DELIVERY?:{read(intent:unknown,credential:unknown):Promise<unknown>;proposePhysical?(intent:unknown,credential:unknown,proposal:unknown):Promise<unknown>}
-  OWNER_POLICY_STEPUP?:{physicalCandidate?(node:unknown,proof:unknown):Promise<unknown>;registrationCandidate?(node:unknown,proof:unknown):Promise<unknown>;workspaceRecoveryDepositStatus?(proposal:unknown,proof:unknown):Promise<unknown>;begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>}
+  GATE_REBASELINE_OWNER_SETUP_ENABLED?:string
+  REBASELINE_SOURCE_NODE_ID?:string
+  REBASELINE_VALIDATOR_NODE_ID?:string
+  BASELINE_POLICY_DELIVERY?:{rebaselineSource?(intent:string,credential:string,body?:Uint8Array):
+      Promise<string>;
+      read(intent:unknown,credential:unknown):Promise<unknown>;
+      proposePhysical?(intent:unknown,credential:unknown,proposal:unknown):Promise<unknown>}
+  OWNER_POLICY_STEPUP?:{rebaselineOverview?(proof:unknown):Promise<unknown>;
+      rebaselineBegin?(ref:unknown,proof:unknown):Promise<unknown>;
+      rebaselineFinish?(ref:unknown,proof:unknown,assertion:unknown):Promise<unknown>;
+      rebaselineStatus?(ref:unknown,proof:unknown):Promise<unknown>;
+      physicalCandidate?(node:unknown,proof:unknown):Promise<unknown>;
+      registrationCandidate?(node:unknown,proof:unknown):Promise<unknown>;
+      workspaceRecoveryDepositStatus?(proposal:unknown,proof:unknown):Promise<unknown>;
+      begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;
+      finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;
+      status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;
+      resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>}
   STORAGE_METADATA?: {usage(): Promise<unknown>; temporaryUsage?(): Promise<unknown>}
   JOIN_REVOKER?: {revokeNode(workspace:string,node:string):Promise<{workspace:string,node:string,revoked:boolean}>}
   LOGICAL_REVOKER?: {revokeNode(workspace:string,node:string):Promise<{workspace:string,node:string,revoked:boolean}>}

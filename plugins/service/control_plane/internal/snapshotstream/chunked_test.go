@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -155,5 +156,79 @@ func TestChunkManifestRepresentative400MiB(t *testing.T) {
 	intent.Scope.PlainBytes = oversize - ChunkBytes
 	if _, err := buildChunkManifest(ctx, intent, bytes.NewReader(nil), oversize, d); err == nil {
 		t.Fatal("oversized chunk aggregate accepted")
+	}
+}
+
+// A lost ACK returned after the ordinary 900-second maximum remains exact
+// publication evidence only on the independently authorized staged source.
+func TestStagedBaselineLostReceiptAfterExpiry(t *testing.T) {
+	ctx := t.Context()
+	key := baselineTestAuthority(t)
+	handle, e := NewKeyset()
+	if e != nil {
+		t.Fatal(e)
+	}
+	codec, e := New(handle, 4*ChunkBytes)
+	if e != nil {
+		t.Fatal(e)
+	}
+	op := strings.Repeat("a", 64)
+	data := bytes.Repeat([]byte("synthetic"), 250000)
+	intent := BaselineIntent{Scope: Scope{Workspace: "lab", Sender: "source", Receiver: "source", SnapshotID: "rb-" + op, Dataset: "all", KeyID: "rb-data-" + op, PlainBytes: int64(len(data))}, Generation: 1, KeyEpoch: 3, GraphID: strings.Repeat("b", 64), PolicyEpoch: 3}
+	dir := t.TempDir()
+	if e = os.Chmod(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	path := filepath.Join(dir, "baseline")
+	if e = codec.PrepareBaseline(ctx, path, bytes.NewReader(data), intent); e != nil {
+		t.Fatal(e)
+	}
+	clock := time.Now().Truncate(time.Second)
+	window := StagedBaselineWindow{op, clock.Unix(), clock.Add(6 * time.Hour).Unix()}
+	f := &chunkFixture{key: key, now: clock, done: map[int]string{}, lost: true}
+	allowed := true
+	auth := func(context.Context, BaselineIntent) error {
+		if !allowed {
+			return errors.New("revoked")
+		}
+		return nil
+	}
+	now := func() time.Time { return clock }
+	if _, e = SendStagedBaselineWithRetry(ctx, path, intent, auth, f, &key.PublicKey, now, window); e == nil {
+		t.Fatal("lost ack accepted")
+	}
+	raw, e := json.Marshal(f.receipt)
+	if e != nil {
+		t.Fatal(e)
+	}
+	uploads, begins := f.writes, f.begin
+	clock = clock.Add(2 * time.Hour)
+	if _, e = SendChunkedBaseline(ctx, path, intent, auth, f, &key.PublicKey, now); e == nil {
+		t.Fatal("ordinary delivery accepted historical receipt")
+	}
+	rr, e := SendStagedBaselineWithRetry(ctx, path, intent, auth, f, &key.PublicKey, now, window)
+	if e != nil {
+		t.Fatal("historical staged retry denied", e)
+	}
+	got, _ := json.Marshal(rr)
+	if !bytes.Equal(raw, got) || f.writes != uploads || f.begin != begins {
+		t.Fatal("receipt changed or ciphertext retransmitted")
+	}
+	allowed = false
+	if _, e = SendStagedBaselineWithRetry(ctx, path, intent, auth, f, &key.PublicKey, now, window); e == nil {
+		t.Fatal("revoked historical receipt accepted")
+	}
+	allowed = true
+	wrong := window
+	wrong.IssuedAt++
+	if _, e = SendStagedBaselineWithRetry(ctx, path, intent, auth, f, &key.PublicKey, now, wrong); e == nil {
+		t.Fatal("pre-approval receipt issuance accepted")
+	}
+	clock = time.Unix(window.ExpiresAt, 0)
+	if _, e = SendStagedBaselineWithRetry(ctx, path, intent, auth, f, &key.PublicKey, now, window); e == nil {
+		t.Fatal("expired owner window accepted")
+	}
+	if f.writes != uploads || f.begin != begins {
+		t.Fatal("failure triggered reupload")
 	}
 }

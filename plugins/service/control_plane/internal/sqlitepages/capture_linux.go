@@ -19,6 +19,18 @@ import (
 
 var ErrCapture = errors.New("page-preserving SQLite capture unavailable")
 
+// ErrVerifiedSchemaDrift indicates a detached image passed exact pre-pinned
+// new-schema integrity and FK checks but cannot be diffed against the old root.
+// It is a candidate trigger only, never upload authority.
+var ErrVerifiedSchemaDrift = errors.New("verified schema transition requires explicit owner baseline approval")
+
+// VerifiedSchemaDriftError carries only the exact independently configured
+// target digest checked on the detached image. Error deliberately omits it.
+type VerifiedSchemaDriftError struct{ TargetSHA256 string }
+
+func (e *VerifiedSchemaDriftError) Error() string { return ErrVerifiedSchemaDrift.Error() }
+func (e *VerifiedSchemaDriftError) Unwrap() error { return ErrVerifiedSchemaDrift }
+
 // CaptureOnline uses the pinned SQLite library's online backup API, not a raw
 // copy of the live DB/WAL and not VACUUM INTO. It operates only inside the
 // caller's independently approved lifecycle and bounded private scratch lease.

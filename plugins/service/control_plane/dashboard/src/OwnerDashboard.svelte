@@ -1,23 +1,50 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import {canAutoPoll,startStatusPolling} from './status-polling.ts';
+  import {canAutoPoll,startActiveStatusPolling} from './status-polling.ts';
   import {canonicalPhysicalOwnerProposal} from '../../sync/physical-owner-contract.ts';
   import type { OwnerNode, OwnerEvent, OwnerInfrastructure, RegistrationView, PairingSetup, StorageUsage, StorageResult } from './owner-client.ts';
   import BackupOwnerSetup from './BackupOwnerSetup.svelte';
   import BackupProgress from './BackupProgress.svelte';
   import LogicalMappingSetup from './LogicalMappingSetup.svelte';
   import WorkspaceKMSSetup from './WorkspaceKMSSetup.svelte';
+  import RebaselineStatus from './RebaselineStatus.svelte';
+  import {rebaselineObservedLabel,rebaselineRef,rebaselineRefKey} from './rebaseline-status.ts';
   import PhysicalDeltaSetup from './PhysicalDeltaSetup.svelte';
   import WorkspaceRecoveryDeposit from './WorkspaceRecoveryDeposit.svelte';
   import {
     loadOwnerOverview, loadOwnerAudit, readOwnerKMSRegistration, readOwnerWorkspaceRecoveryDeposit, readOwnerPhysicalSetup, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, requestOwnerMatchRecheck, syncRequestable,
     createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, pairingLabel, LOGOUT_PATH,
   } from './owner-client.ts';
-  import { authorizeJoinPasskey, resumeOwnerJoin, approveJoinR2Restore } from './owner-policy-stepup.ts';
+  import { authorizeJoinPasskey, resumeOwnerJoin, approveSuccessorJoin, approveJoinR2Restore, approveOwnerPolicy } from './owner-policy-stepup.ts';
   import { routeFromHash } from './owner-navigation.ts';
   import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.ts';
   import { storageSources, storageSetupBrief } from './storage-setup.ts';
-  import { relativeTime, summarizeNodes, nodeHealth, STALE_AFTER_MS, pairingIntent, joinNextAction, joinRecipientTarget, deviceConnectivity, connectivityLabels, platformLabels, deviceSyncLabel, devicePhysicalDeltaLabel, deviceRestoreObservation, deviceLogicalObservation, deviceMatchLabel, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals, deviceRuntimeSetupRequired, deviceJoinStatusRetry } from './owner-view.ts';
+  import {
+    relativeTime,
+    summarizeNodes,
+    nodeHealth,
+    STALE_AFTER_MS,
+    pairingIntent,
+    joinNextAction,
+    joinRecipientTarget,
+    deviceConnectivity,
+    connectivityLabels,
+    platformLabels,
+    deviceSyncLabel,
+    devicePhysicalDeltaLabel,
+    deviceRestoreObservation,
+    deviceLogicalObservation,
+    deviceMatchLabel,
+    deviceMatchBlocker,
+    deviceJoinLabel,
+    devicePendingApprovals,
+    deviceRuntimeSetupRequired,
+    deviceJoinStatusRetry,
+    restoreEvidenceExplanation,
+    deviceJoinEvidenceObservation,
+    rebaselineApprovalRequired,
+    rebaselinePeer,
+  } from './owner-view.ts';
 
   let pairingSetup = $state<PairingSetup|null>(null);
   let infrastructure = $state<OwnerInfrastructure|null>(null);
@@ -42,13 +69,20 @@
   type ApprovalSummary = {status:string|null;checkedAt:number};
   let recoverySummaries = $state<Record<string, ApprovalSummary>>({});
   let physicalSummaries = $state<Record<string, ApprovalSummary>>({});
-  const approvalLabels = {recovery:'R2 recovery',physical:'DB delta',join:'Join',rkms:'RKMS'};
+  const approvalLabels = {recovery:'R2 recovery',physical:'DB delta',join:'Join',rkms:'RKMS',rebaseline:'Rebaseline'};
   const summaryRefreshMs = 300_000;
   let summaryWorkspace: string|undefined;
+  let summaryRefreshEpoch=$state(0);
+  let lastSummaryRefreshEpoch=-1;
   let summaryOffset=0;
   function storeRecoverySummary(id:string,status:string|null){recoverySummaries[id]={status,checkedAt:Date.now()};}
   function storePhysicalSummary(id:string,status:string|null){physicalSummaries[id]={status,checkedAt:Date.now()};}
   let matchPending=$state(null),matchNotice=$state(null);
+  let rebaselinePending=$state<string|null>(null);
+  type RebaselineAttempt={state:'acknowledged'|'uncertain';notice:string};
+  let rebaselineAttempts=$state<Record<string,RebaselineAttempt>>({});
+  let rebaselineNotices=$state<Record<string,string>>({});
+  function rebaselineAttempt(node:OwnerNode){return node.rebaseline?rebaselineAttempts[rebaselineRefKey(node.rebaseline)]:undefined;}
   let actionResult = $state(null);
   let dialog = $state();
   let cancelButton = $state();
@@ -95,7 +129,7 @@
     expandedKmsNode = expandedDevice = expandedInfo = null;
     route = next;
     if(next==='audit'&&!quietRefreshing&&state==='ready')void refreshAudit();
-    else if((next==='devices'||next==='devices/pair')&&(!approvalRegistryVerified||updatedAt===null||Date.now()-updatedAt>120_000))void reload(true);
+    else if(['devices','devices/pair','overview'].includes(next)&&(!approvalRegistryVerified||updatedAt===null||Date.now()-updatedAt>120_000))void reload(true);
     await tick();
     pageHeading?.focus({preventScroll:true});
     window.scrollTo({top:0, behavior:'instant'});
@@ -125,7 +159,19 @@
     if(manualCooldown||quietRefreshing)return;
     manualCooldown=true;
     manualTimer=setTimeout(()=>manualCooldown=false,2000);
-    void reload();
+    if(route==='overview'||route==='storage')void refreshStorage();
+    // An ambiguous rebaseline commit is never replayed automatically.
+    // Only an explicit fresh status read can confirm it still needs review.
+    void reload().then(ok=>{
+      if(!ok)return;
+      for(const node of nodes){
+        const r=node.rebaseline,attempt=rebaselineAttempt(node);
+        if(r?.role==='source'&&attempt?.state==='uncertain'&&rebaselineApprovalRequired(node,nodes,infrastructure,canWrite,Date.now(),updatedAt)){
+          delete rebaselineAttempts[rebaselineRefKey(r)];
+          delete rebaselineNotices[rebaselineRefKey(r)];
+        }
+      }
+    });
   }
   let summary = $derived(summarizeNodes(nodes, now));
   let connectivityCounts = $derived.by(() => {
@@ -153,8 +199,12 @@
       kmsSummaries={}; recoverySummaries={}; physicalSummaries={}; summaryWorkspace=undefined; summaryOffset=0;
       return;
     }
-    if(!online||!visible||route==='devices/pair'||(!canWrite&&route!=='devices'))return;
-    if(route!=='devices'&&summaryWorkspace===workspace)return;
+    // A stale route transition may already be refreshing the registry.
+    // Wait for that single response before starting per-device checks; otherwise
+    // the summary effect aborts and repeats its first request on new node data.
+    if(quietRefreshing||!online||!visible||route==='devices/pair'||(!canWrite&&route!=='devices'))return;
+    if(route!=='devices'&&summaryWorkspace===workspace&&lastSummaryRefreshEpoch===summaryRefreshEpoch)return;
+    lastSummaryRefreshEpoch=summaryRefreshEpoch;
     if(summaryWorkspace!==workspace){kmsSummaries={};recoverySummaries={};physicalSummaries={};summaryWorkspace=workspace;summaryOffset=0;}
     const eligible = nodes.filter(node => node.revokedAt === null && node.heartbeatStatus !== 'revoked').map(node => node.id);
     // Advance the bounded window on each registry refresh, including larger
@@ -188,8 +238,8 @@
   });
   function approvalsFor(node:OwnerNode){
     return devicePendingApprovals(node,infrastructure,canWrite,now,online&&approvalRegistryVerified?updatedAt:null,
-      recoverySummaries[node.id],physicalSummaries[node.id],kmsSummaries[node.id])
-      .filter(kind=>kind!=='physical'||!runtimeSetupFor(node));
+      recoverySummaries[node.id],physicalSummaries[node.id],kmsSummaries[node.id],nodes)
+      .filter(kind=>(kind!=='physical'||!runtimeSetupFor(node))&&(kind!=='rebaseline'||!rebaselineAttempt(node)&&!rebaselinePending));
   }
 
   function runtimeSetupFor(node:OwnerNode) {
@@ -356,7 +406,7 @@
     access_required: 'Owner access required. Reopen the dashboard through its Cloudflare Access hostname and try again.',
     unavailable: 'Could not reach the management API. Check your connection and the /v1 route on this origin.',
     invalid_response: 'The management API returned an unexpected response. Check the /v1 route and API version.',
-    rate_limited: 'Management API rate limit reached. Automatic refresh is slowing down. Try again later.',
+    rate_limited: 'Management API rate limit reached. Try refreshing later.',
   };
 
   function localTime(time) {
@@ -455,7 +505,7 @@
   async function reload(quiet=false, automatic=false) {
     const mutationRefresh=!quiet&&(syncPending||revokePending);
     if((quietRefreshing&&!mutationRefresh)||!online||!visible||
-       (automatic&&!canAutoPoll())||(!mutationRefresh&&(resumePending||syncPending||revokePending||pairPending||matchPending)))return;
+       (automatic&&!canAutoPoll())||(!mutationRefresh&&(resumePending||syncPending||revokePending||pairPending||matchPending||rebaselinePending)))return;
     if(mutationRefresh)approvalRegistryVerified=false;
     quietRefreshing=true;
     controller?.abort();
@@ -466,6 +516,7 @@
     try {
       const result = await loadOwnerOverview({ signal: active.signal, includeAudit });
       if (active !== controller || !online) return;
+      if(!quiet){kmsSummaries={}; recoverySummaries={}; physicalSummaries={};summaryRefreshEpoch++;}
       nodes = result.nodes;
       pendingRevocations = result.pendingRevocations ?? 0;
       if(includeAudit)events = result.events;
@@ -502,6 +553,68 @@
     'status-unavailable':'Join status unavailable'
   };
   const mappingStatusText={'waiting-catalog':'Preparing catalog','awaiting-owner':'Waiting for owner approval',approved:'Approved'};
+  function rebaselineFresh(){
+    return online&&approvalRegistryVerified&&updatedAt!==null&&now-updatedAt<=STALE_AFTER_MS;
+  }
+  async function submitRebaseline(node:OwnerNode){
+    const current=nodes.find(n=>n.id===node.id),r=current?.rebaseline;
+    if(!current||!r||rebaselinePending||resumePending||syncPending||revokePending||pairPending||matchPending||mutationController||
+      rebaselineAttempt(current)||!rebaselineApprovalRequired(current,nodes,infrastructure,canWrite,Date.now(),updatedAt))return;
+    const key=rebaselineRefKey(r),active=new AbortController();mutationController=active;rebaselinePending=key;delete rebaselineNotices[key];
+    let commitStarted=false;
+    try{
+      await approveOwnerPolicy('rebaseline',rebaselineRef(r),{signal:active.signal,onCommitStarted:()=>{commitStarted=true;}});
+      rebaselineAttempts[key]={state:'acknowledged',notice:'Approval recorded. Wick will stage and validate the new snapshot automatically.'};
+    }catch(e){
+      if(commitStarted)rebaselineAttempts[key]={state:'uncertain',notice:'Approval response could not be confirmed. Refresh status before any retry.'};
+      else rebaselineNotices[key]=e?.name==='NotAllowedError'||e?.message==='owner_stepup_cancelled'?'Passkey cancelled. Existing backup is unchanged.':'Approval unavailable. Refresh status and retry.';
+    }finally{
+      rebaselinePending=null;mutationController=undefined;await reload(true);
+    }
+  }
+  async function submitSuccessor(node: OwnerNode) {
+    const current = nodes.find((n) => n.id === node.id),
+      next = current?.joinSuccessor
+    if (
+      !current ||
+      !next ||
+      resumePending ||
+      syncPending ||
+      revokePending ||
+      !approvalsFor(current).includes('successor')
+    )
+      return
+    resumePending = node.id
+    resumeNotice = null
+    const active = new AbortController()
+    mutationController = active
+    let committed = false
+    try {
+      await approveSuccessorJoin(node.id, next, {
+        signal: active.signal,
+        onCommitStarted: () => {
+          committed = true
+        },
+      })
+      resumeNotice = {
+        nodeId: node.id,
+        text: 'Current backup restore approved. Wick will verify the same enrolled recipient and encrypted snapshot. Live install and Data match remain separate.',
+      }
+    } catch (e) {
+      resumeNotice = {
+        nodeId: node.id,
+        text: committed
+          ? 'Approval response could not be confirmed. Refresh status before any retry.'
+          : e?.message === 'owner_stepup_cancelled' || e?.name === 'NotAllowedError'
+            ? 'Passkey cancelled. Existing pairing and backup are unchanged.'
+            : 'Current backup review unavailable. Refresh status.',
+      }
+    } finally {
+      resumePending = null
+      mutationController = undefined
+      await reload(true)
+    }
+  }
   async function submitResume(node){
     if(!canWrite||resumePending||syncPending||revokePending||node.revokedAt!==null||!node.logicalJoins?.some(j=>j.resumeAvailable))return;
     resumePending=node.id;resumeNotice=null;
@@ -701,7 +814,12 @@
     // Local age display is independent of network polling. Hidden tabs and
     // offline clients do not issue automatic reads.
     const timer = setInterval(() => { now = Date.now(); }, 1000);
-    const stopPolling=startStatusPolling(()=>reload(true,true),()=>120_000,()=>state!=='access_required'&&(route!=='devices/pair'||state!=='ready'||!approvalRegistryVerified));
+    const stopPolling=startActiveStatusPolling(()=>reload(true,true),()=>state==='ready'&&route==='devices'&&nodes.some(node=>node.revokedAt===null&&(
+      node.syncNow?.status==='pending'||node.logicalJoins?.some(join=>join.role==='recipient'&&
+        (['awaiting-envelope','envelope-ready'].includes(join.r2Restore??'')||join.matchRecheck?.status==='pending'))||
+      (node.nativeRuntime&&now-node.nativeRuntime.observedAt<=STALE_AFTER_MS&&
+        (['installing','verifying-recovery','syncing'].includes(node.nativeRuntime.physicalDelta)||
+         ['downloading','validating','awaiting-ack'].includes(node.nativeRuntime.r2Restore))))));
     return () => {
       clearInterval(timer);clearTimeout(manualTimer);stopPolling();storageController?.abort();document.removeEventListener('visibilitychange',visibility);
       window.removeEventListener('hashchange', changeRoute);
@@ -761,12 +879,12 @@
     {#if ['devices','audit','overview','workers','storage','security'].includes(route)}
       <div class="status-bar gate-meta"><p role="status">
         {#if state === 'loading'}{route === 'devices' ? 'Loading device list…' : 'Loading registry…'}
-        {:else if state === 'ready'}{route === 'devices' ? 'Device list checked' : 'Registry checked'}: {localTime(updatedAt)}{#if stale} · <span class="stale">Snapshot from {relativeTime(updatedAt, now)}.</span>{/if}
+        {:else if state === 'ready'}{route === 'devices' ? 'Device list checked' : 'Registry checked'}: {localTime(updatedAt)}{#if stale} · <span class="stale">Snapshot from {relativeTime(updatedAt, now)}.</span>{/if} · Manual refresh when idle
         {/if}
       </p><button class="link-button" disabled={quietRefreshing || state === 'loading' || revokePending || !online || manualCooldown} onclick={manualRefresh}>{route === 'devices' ? 'Refresh devices' : 'Refresh'}</button></div>
     {/if}
     {#if !online}
-      <p class="callout warning" role="alert">You are offline. This data may be out of date. The dashboard will refresh when you reconnect.</p>
+      <p class="callout warning" role="alert">You are offline. This data may be out of date. Refresh after reconnecting.</p>
     {/if}
     {#if state === 'ready' && refreshError}
       <p class="callout warning" role="status">{messages[refreshError]} Previous status is not verified.</p>
@@ -1024,7 +1142,19 @@
                   <div><dt>Sync now</dt><dd>{deviceSyncLabel(node)}</dd></div>
                 {/if}
                 <div><dt>Data match</dt><dd>{deviceMatchLabel(node)}{#if deviceMatchLabel(node)==='Not verified'}<small>{deviceLogicalObservation(node,now,online) ?? deviceMatchBlocker(node) ?? 'Waiting for verified evidence'}</small>{/if}</dd></div>
-                {#if node.logicalJoins?.length}<div><dt>Join</dt><dd>{deviceJoinLabel(node)}{#if deviceRestoreObservation(node,now,online)}<small>{deviceRestoreObservation(node,now,online)}</small>{/if}</dd></div>{/if}
+                {#if expandedDevice===node.id&&node.joinSuccessor&&pendingApprovals.includes('successor')}
+                <section class="callout" id={'successor:'+node.id} tabindex="-1" aria-label="Current backup restore review">
+                  <strong>Current backup restore</strong><p>The previous authorization expired. Keep this existing paired device and recovery key.</p>
+                  <p>{nodes.find(n=>n.id===node.joinSuccessor?.sourceNode)?.label??'Source'} → {node.label} · key epoch {node.joinSuccessor.keyEpoch} · policy epoch {node.joinSuccessor.policyEpoch}</p>
+                  <small>Manifest <code title={node.joinSuccessor.manifestDigest}>{node.joinSuccessor.manifestDigest.slice(0,16)}…</code> · receipt <code title={node.joinSuccessor.receiptDigest}>{node.joinSuccessor.receiptDigest.slice(0,16)}…</code></small>
+                  <p>One passkey approves the exact current encrypted backup restore and new recovery proof. No new pairing or automatic live install.</p>
+                  <button type="button" class="primary" disabled={resumePending!==null} onclick={()=>void submitSuccessor(node)}>{resumePending===node.id?'Waiting for passkey…':'Approve current backup restore'}</button>
+                </section>
+              {/if}
+              {#if node.logicalJoins?.length}<div><dt>Join</dt><dd>{deviceJoinLabel(node)}{#if deviceJoinEvidenceObservation(node) ?? deviceRestoreObservation(node,now,online)}<small>{deviceJoinEvidenceObservation(node) ?? deviceRestoreObservation(node,now,online)}</small>{/if}</dd></div>{/if}
+                {#if infrastructure?.rebaselineOwnerSetup && node.rebaseline}
+                  <div><dt>{node.rebaseline.role==='source'?'Rebaseline':'Detached validation'}</dt><dd>{rebaselineFresh()&&rebaselinePeer(node,nodes)?rebaselineObservedLabel(node.rebaseline,now):'Status unavailable · refresh'}</dd></div>
+                {/if}
                 <div><dt>RKMS</dt><dd>{health === 'revoked' ? 'Revoked' : infrastructure?.kmsRegistration ? kmsLabel : 'Unavailable'}</dd></div>
               </dl>
               <div id={'info:' + node.id} class="device-raw" hidden={expandedInfo !== node.id}>
@@ -1053,8 +1183,14 @@
                     onclick={() => toggleDevice(node.id)}>
                     {#if needsJoinApproval && expandedDevice !== node.id}<i class="approval-dot" aria-hidden="true"></i>{/if}{expandedDevice === node.id ? 'Hide details' : node.logicalJoins?.length ? (needsJoinApproval ? 'Review Join' : 'View Join') : 'Manage device'}
                   </button>
+                  {#if pendingApprovals.includes('successor')}
+                    <button type="button" class="device-approval-action" onclick={()=>void openRecipient(node.id,'successor:'+node.id)} aria-label={'Review current backup restore for '+node.label}><i class="approval-dot" aria-hidden="true"></i>Review current backup restore</button>
+                  {/if}
                   {#if pendingApprovals.includes('recovery')}
                     <button type="button" class="device-approval-action" onclick={()=>void openRecipient(node.id,'recovery:'+node.id)} aria-label={'Review R2 recovery for '+node.label}><i class="approval-dot" aria-hidden="true"></i>Review R2</button>
+                  {/if}
+                  {#if pendingApprovals.includes('rebaseline')}
+                    <button type="button" class="device-approval-action" onclick={()=>void openRecipient(node.id,'rebaseline:'+node.id)} aria-label={'Review rebaseline for '+node.label}><i class="approval-dot" aria-hidden="true"></i>Review rebaseline</button>
                   {/if}
                   {#if pendingApprovals.includes('physical')}
                     <button type="button" class="device-approval-action" onclick={()=>void openRecipient(node.id,'physical:'+node.id)} aria-label={'Review incremental backup for '+node.label}><i class="approval-dot" aria-hidden="true"></i>Review DB delta</button>
@@ -1090,9 +1226,18 @@
                   <PhysicalDeltaSetup {node} workspace={infrastructure.workspaceId} onStatus={status=>storePhysicalSummary(node.id,status)}/>
                 {/key}
               {/if}
+              {#if expandedDevice === node.id && health !== 'revoked' && infrastructure?.rebaselineOwnerSetup && node.rebaseline}
+                <RebaselineStatus status={node.rebaseline} sourceLabel={nodes.find(n=>n.id===node.rebaseline?.sourceNode)?.label??'Source device'}
+                  validatorLabel={nodes.find(n=>n.id===node.rebaseline?.validatorNode)?.label??'Validator device'}
+                  fresh={rebaselineFresh()} peerVerified={!!rebaselinePeer(node,nodes)} {now}
+                  canApprove={approvalsFor(node).includes('rebaseline')||rebaselinePending===rebaselineRefKey(node.rebaseline)}
+                  pending={rebaselinePending===rebaselineRefKey(node.rebaseline)}
+                  notice={node.rebaseline.status==='awaiting-owner'?(rebaselineAttempt(node)?.notice??rebaselineNotices[rebaselineRefKey(node.rebaseline)]??''):''}
+                  onApprove={()=>void submitRebaseline(node)} onRefresh={manualRefresh}/>
+              {/if}
               {#if node.logicalJoins?.length}
                 {#each node.logicalJoins as join (join.peerId)}
-                  {@const action=joinNextAction(join,infrastructure?.r2JoinRestore===true,infrastructure?.logicalMatchEnabled===true)}
+                  {@const action=node.joinSuccessor&&join.role==='recipient'?'wait':joinNextAction(join,infrastructure?.r2JoinRestore===true,infrastructure?.logicalMatchEnabled===true)}
                   {@const peerLabel=nodes.find(n=>n.id===join.peerId)?.label ?? 'Peer device'}
                   {@const recipientTarget=join.role==='source'?joinRecipientTarget(node.id,join.peerId,nodes):null}
                   <div class="callout" id={'join:'+node.id+':'+join.peerId} tabindex="-1">
@@ -1173,8 +1318,9 @@
                         {#if canWrite && infrastructure?.workspaceRecoveryDeposit}
                           <button type="button" onclick={()=>void openRecipient(join.peerId,'recovery:'+join.peerId)}>View source recovery: {peerLabel}</button>
                         {/if}
-                      {:else if join.r2Restore==='restore-evidence-unavailable'}<p role="status">The exact original backup's restore evidence is unavailable. Existing pairing is preserved; check the source backup and recovery authority. Status refreshes automatically.</p>
+                      {:else if join.r2Restore==='restore-evidence-unavailable'}<p role="status">{#if !join.r2RestoreReason || deviceJoinEvidenceObservation(node)!==restoreEvidenceExplanation(join.r2RestoreReason,join.r2RestoreRowObservation)}{restoreEvidenceExplanation(join.r2RestoreReason,join.r2RestoreRowObservation)} {/if}Existing pairing is preserved; no pairing retry is needed. Use Refresh devices to recheck.</p>
                       {:else if join.r2Restore==='awaiting-envelope'}<p role="status">Restore approved · preparing encrypted recovery envelope</p>
+                      {:else if join.r2Restore==='successor-approved'}<p role="status">Current backup restore approved · waiting for exact recipient recovery envelope. No additional approval required.</p>
                       {:else if join.r2Restore==='envelope-ready'}<p role="status">Recovery envelope ready · waiting for R2 snapshot validation</p>
                       {:else if join.r2Restore==='snapshot-validated' && join.r2Preview}<p role="status">R2 snapshot validation reported · {join.r2Preview.connectorCount} connectors · {join.r2Preview.customDefinitionCount} custom definitions. Live import and Data match are separate.</p>
                       {:else if join.r2Restore==='expired-or-revoked'}<p>Restore authorization expired or revoked. Existing pairing is unchanged.</p>{/if}

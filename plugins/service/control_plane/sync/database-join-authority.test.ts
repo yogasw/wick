@@ -67,12 +67,76 @@ test('recovery possession challenge is exact, restart-safe, proof-bound, verifie
  const answerBytes=crypto.getRandomValues(new Uint8Array(32)),response=encode(answerBytes);const offer={scope:job.scope,ciphertext:encode(crypto.getRandomValues(new Uint8Array(1200))),responseSHA256:await sha(answerBytes)};const rawOffer=JSON.stringify(offer);
  await assert.rejects(f.authority.offerChallenge(decision.workspace,recipient,rawOffer,proof('join_challenge_offer',recipient,await sha(enc.encode(rawOffer)))));await assert.rejects(f.authority.offerChallenge(decision.workspace,source,rawOffer,'bad-proof'));
  assert.equal(await f.authority.offerChallenge(decision.workspace,source,rawOffer,proof('join_challenge_offer',source,await sha(enc.encode(rawOffer)))),true);
- const recreated=createPrivateDatabaseJoinAuthority(f.deps);assert.equal(await recreated.offerChallenge(decision.workspace,source,rawOffer,proof('join_challenge_offer',source,await sha(enc.encode(rawOffer)))),true);
+ let observations=0,observationResult:'absent'|'recorded-expired'='absent',failObservation=false;
+ let candidateReads=0;
+ const candidate={kind:'r2-existing-baseline',workspace:decision.workspace,graphId:decision.graphId,
+   ticketHash:decision.ticketHash,sourceNode:decision.sourceNode,recipientNode:f.recipient.nodeId,
+   sourceRecoveryFingerprint:'a'.repeat(64),recipientFingerprint:f.recipient.fingerprint,
+   recipientRecoveryFingerprint:f.recipient.recoveryFingerprint,dataset:decision.dataset,
+   manifestDigest:decision.manifestDigest,receiptDigest:decision.receiptDigest,generation:decision.generation,
+   keyEpoch:decision.keyEpoch,policyEpoch:1} as const;
+ const restoreEvidence={workspace:decision.workspace,sourceNode:decision.sourceNode,dataset:decision.dataset,
+  graphId:decision.graphId,manifestDigest:decision.manifestDigest,receiptDigest:decision.receiptDigest,
+  generation:decision.generation,keyEpoch:decision.keyEpoch,policyEpoch:1,recoveryFingerprint:'a'.repeat(64)};
+ let evidenceObservation:unknown=restoreEvidence;
+ const recreated=createPrivateDatabaseJoinAuthority({...f.deps,verifiedSource:async()=>{
+   const source=await f.deps.verifiedSource();
+   return source?{...source,restoreEvidence:evidenceObservation}:null;
+ },observeRestoreRow:(tx,d,r)=>{
+   observations++;
+   assert.equal(tx,f.deps.store);
+   assert.deepEqual(d,decision);
+   assert.deepEqual(r,f.recipient);
+   if(failObservation)throw Error('lookup failed');
+   return observationResult;
+ },observeRestoreRenewal:(tx,d,r)=>{
+   candidateReads++;
+   assert.equal(tx,f.deps.store);assert.deepEqual(d,decision);assert.deepEqual(r,f.recipient);
+   return candidate;
+ }});
+ assert.equal((await recreated.resumeStatus(decision,f.recipient)).restoreNoPermit,undefined);
+ assert.equal(observations,0);
+ assert.equal((await recreated.resumeStatus(decision,f.recipient)).restoreSourceEvidence,undefined);
+ assert.equal(await recreated.offerChallenge(decision.workspace,source,rawOffer,proof('join_challenge_offer',source,await sha(enc.encode(rawOffer)))),true);
  const wrongOffer=JSON.stringify({...offer,responseSHA256:'d'.repeat(64)});await assert.rejects(recreated.offerChallenge(decision.workspace,source,wrongOffer,proof('join_challenge_offer',source,await sha(enc.encode(wrongOffer)))));
  const delivery=await recreated.challengeRecipient(decision.workspace,recipient,proof('join_challenge_recipient',recipient,'next')) as any;assert.equal(delivery.ciphertext,offer.ciphertext);assert.equal(Object.hasOwn(delivery,'responseSHA256'),false);assert.equal(Object.hasOwn(delivery,'recipientPublic'),false);
  const wrong=JSON.stringify({scope:job.scope,response:encode(crypto.getRandomValues(new Uint8Array(32)))});await assert.rejects(recreated.answerChallenge(decision.workspace,recipient,wrong,proof('join_challenge_answer',recipient,await sha(enc.encode(wrong)))));
  const raw=JSON.stringify({scope:job.scope,response});await assert.rejects(recreated.answerChallenge(decision.workspace,source,raw,proof('join_challenge_answer',source,await sha(enc.encode(raw)))));assert.equal(await recreated.verifiedPossession(decision,f.recipient),false);
  assert.equal(await recreated.answerChallenge(decision.workspace,recipient,raw,proof('join_challenge_answer',recipient,await sha(enc.encode(raw)))),true);assert.equal(await recreated.answerChallenge(decision.workspace,recipient,raw,proof('join_challenge_answer',recipient,await sha(enc.encode(raw)))),true);assert.equal(await recreated.verifiedPossession(decision,f.recipient),true);assert.equal((await recreated.queueJoin(decision,f.recipient) as any).status,'queued');
+ const absent=await recreated.resumeStatus(decision,f.recipient);
+ assert.equal(absent.restoreNoPermit,true);
+ assert.equal(absent.restoreRowObservation,'absent');
+ assert.deepEqual(absent.restoreSourceEvidence,restoreEvidence);
+ assert.equal(absent.restoreRenewalCandidate,undefined);
+ assert.equal(candidateReads,0);
+ assert.equal(observations,1);
+ observationResult='recorded-expired';
+ const expired=await recreated.resumeStatus(decision,f.recipient);
+ assert.equal(expired.restoreNoPermit,undefined);
+ assert.equal(expired.restoreRowObservation,'recorded-expired');
+ assert.deepEqual(expired.restoreSourceEvidence,restoreEvidence);
+ assert.deepEqual(expired.restoreRenewalCandidate,candidate);
+ assert.equal(candidateReads,1);
+ failObservation=true;
+ const failed=await recreated.resumeStatus(decision,f.recipient);
+ assert.equal(failed.restoreNoPermit,undefined);
+ assert.equal(failed.restoreRowObservation,'invalid');
+ assert.equal(failed.restoreRenewalCandidate,undefined);
+ assert.equal(candidateReads,1);
+ assert.equal(observations,3);
+ assert.equal(failed.restoreSourceEvidence,undefined);
+ failObservation=false;evidenceObservation={...restoreEvidence,graphId:'f'.repeat(64)};
+ assert.equal((await recreated.resumeStatus(decision,f.recipient)).restoreSourceEvidence,null);
+ await assert.rejects(recreated.resumeStatus({...decision,receiptDigest:'9'.repeat(64)},f.recipient));
+ await assert.rejects(recreated.resumeStatus(decision,{...f.recipient,nodeId:'other'}));
+ f.setLive(false);
+ await assert.rejects(recreated.resumeStatus(decision,f.recipient));
+ f.setLive(true);
+ f.setRecipient(false);
+ await assert.rejects(recreated.resumeStatus(decision,f.recipient));
+ f.setRecipient(true);
+ assert.equal(observations,4);
+
  recreated.revokePossession(source);assert.equal(await recreated.verifiedPossession(decision,f.recipient),false);await assert.rejects(recreated.queueJoin(decision,f.recipient));
 });
 

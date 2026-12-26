@@ -1,3 +1,5 @@
+import type { JoinRestoreRowObservation } from '../../sync/join-restore-observation.ts';
+import type { RestoreEvidenceReason } from './owner-types.ts';
 import type { OwnerNode, OwnerInfrastructure } from './owner-client.ts';
 // Pure helpers for the owner dashboard view. Kept outside the component so
 // node --test can cover them without a browser.
@@ -92,7 +94,7 @@ export function joinNextAction(join: {
     if (join.r2Restore==='not-started' || join.r2Restore==='resume-required') return 'restore';
     if (join.r2Restore==='workspace-recovery-pending') return 'workspace-deposit';
     if (join.r2Restore==='restore-evidence-unavailable') return 'wait-r2';
-    if (join.r2Restore==='awaiting-envelope' || join.r2Restore==='envelope-ready') return 'wait-r2';
+    if (join.r2Restore==='successor-approved'||join.r2Restore==='awaiting-envelope' || join.r2Restore==='envelope-ready') return 'wait-r2';
     // No verified R2 plan is not a reason to block an independently
     // authorized existing-device logical merge.
   }
@@ -164,7 +166,9 @@ export function deviceRuntimeSetupRequired(node: OwnerNode, enabled: boolean|und
 
 export function deviceJoinStatusRetry(node:OwnerNode, now:number, registryCheckedAt:number|null) {
   if(node.revokedAt!==null||registryCheckedAt===null||now-registryCheckedAt>STALE_AFTER_MS||registryCheckedAt>now+60_000)return false;
-  return (node.logicalJoins??[]).some(j=>j.state==='status-unavailable'||j.r2Restore==='restore-evidence-unavailable');
+  return (node.logicalJoins??[]).some(j=>j.state==='status-unavailable'||
+    j.r2Restore==='restore-evidence-unavailable'&&j.r2RestoreReason!=='source-evidence-mismatch'&&
+      j.r2RestoreReason!=='restore-intent-invalid');
 }
 
 const physicalNodeLabels = {
@@ -173,6 +177,33 @@ const physicalNodeLabels = {
   syncing:'Syncing changes', 'cycle-verified':'Node reports successful sync check',
   'receipt-verified':'Node reports successful sync check', paused:'Sync paused', 'layout-review':'Baseline layout review required',
 } as const;
+export function restoreEvidenceExplanation(reason:RestoreEvidenceReason|undefined,row?:JoinRestoreRowObservation){
+  const labels:Record<RestoreEvidenceReason,string> = {
+    'restore-status-timeout':'Restore authority timed out.',
+    'restore-status-unavailable':'Restore authority is unavailable.',
+    'source-evidence-timeout':'Backup evidence check timed out.',
+    'source-evidence-unavailable':'Source backup evidence is unavailable.',
+    'source-evidence-mismatch':'The source backup no longer matches this Join.',
+    'restore-intent-invalid':'The recovery scope does not pass validation.',
+  };
+  const observations:Record<JoinRestoreRowObservation,string>={
+    'absent':'No permit recorded.',
+    'recorded-unexpired':'Permit recorded; validity unchecked.',
+    'recorded-expired':'Expired permit recorded.',
+    'recorded-preview':'Restore preview recorded; validity unchecked.',
+    'revoked':'Local revocation recorded.',
+    'invalid':'Permit record could not be validated.',
+  };
+  const detail=reason===undefined?'The exact original backup’s restore evidence is unavailable.':labels[reason];
+  return row?detail+' '+observations[row]:detail;
+}
+// The compact card shows the reason only for the matching authoritative Join
+// state. Other pending joins or native observations cannot override it.
+export function deviceJoinEvidenceObservation(node:OwnerNode){
+  if(deviceJoinLabel(node)!=='Restore evidence unavailable')return null;
+  const join=node.logicalJoins?.find(j=>j.r2Restore==='restore-evidence-unavailable'&&j.r2RestoreReason);
+  return join?.r2RestoreReason?restoreEvidenceExplanation(join.r2RestoreReason,join.r2RestoreRowObservation):null;
+}
 const restoreNodeLabels = {
   off:'R2 restore disabled on node', starting:'Restore starting', 'waiting-owner':'Waiting for restore approval',
   'waiting-trust':'Waiting for protected recovery trust', 'waiting-envelope':'Waiting for recovery envelope',
@@ -236,7 +267,9 @@ export function deviceMatchLabel(node: Pick<OwnerNode, 'logicalJoins'>) {
 // approval verified the live data. Keep the authoritative match result separate.
 export function deviceMatchBlocker(node: Pick<OwnerNode, 'logicalJoins'>) {
   const joins = (node.logicalJoins ?? []).filter(join => join.match !== 'match');
-  if (joins.some(join => ['not-started','awaiting-envelope','envelope-ready','resume-required','workspace-recovery-pending','restore-evidence-unavailable'].includes(join.r2Restore ?? ''))) return 'Waiting for R2 validation';
+  if (joins.some(join => ['successor-approved','not-started','awaiting-envelope','envelope-ready',
+    'resume-required','workspace-recovery-pending','restore-evidence-unavailable'].includes(join.r2Restore ??
+    ''))) return 'Waiting for R2 validation';
   if (joins.some(join => join.mapping && (join.mapping.source !== 'approved' || join.mapping.recipient !== 'approved'))) return 'Waiting for approved scope';
   if (joins.some(join => join.state === 'awaiting-artifact' && join.mapping?.source === 'approved' && join.mapping?.recipient === 'approved' && join.match === 'not-verified')) return 'Waiting for signed match evidence';
   return null;
@@ -263,19 +296,60 @@ export function deviceJoinLabel(node: Pick<OwnerNode, 'logicalJoins'>) {
 // Only recent, authoritative evidence of an owner action creates an amber
 // indicator. Never infer an approval from disabled/unavailable transport,
 // missing data, an already approved policy, or a waiting source/recipient.
-export type DeviceApprovalCategory = 'recovery'|'physical'|'join'|'rkms';
+export type DeviceApprovalCategory = 'recovery'|'physical'|'join'|'rkms'|'rebaseline'|'successor';
 type Evidence = {status:string|null;checkedAt:number};
+export function rebaselinePeer(node:OwnerNode,nodes:readonly OwnerNode[]){
+  const status=node.rebaseline;
+    if(!status)return null;
+  const id=status.role==='source'?status.validatorNode:status.sourceNode;
+  const peer=nodes.find(n=>n.id===id),other=peer?.rebaseline;
+  if(!peer||peer.revokedAt!==null||peer.heartbeatStatus==='revoked'||!other||
+    other.role===(status.role)||other.operationId!==status.operationId||other.proposalSHA256!==status.proposalSHA256||
+    other.sourceNode!==status.sourceNode||other.validatorNode!==status.validatorNode||other.validatorMode!==status.validatorMode||
+    other.issuedAt!==status.issuedAt||other.expiresAt!==status.expiresAt||other.status!==status.status||
+    JSON.stringify(other.committed)!==JSON.stringify(status.committed)||
+    JSON.stringify(other.prior)!==JSON.stringify(status.prior)||JSON.stringify(other.target)!==JSON.stringify(status.target)||
+    JSON.stringify(other.schemaTransition)!==JSON.stringify(status.schemaTransition))return null;
+  return peer;
+}
+export function rebaselineApprovalRequired(node:OwnerNode,nodes:readonly OwnerNode[],infrastructure:
+  OwnerInfrastructure|null,canWrite:boolean,now:number,checkedAt:number|null){
+  const r=node.rebaseline;
+  if(!canWrite||infrastructure?.ownerPolicyStepUp!==true||infrastructure?.rebaselineOwnerSetup!==true||checkedAt===null||
+   now-checkedAt>STALE_AFTER_MS||checkedAt>now+60_000||node.revokedAt!==null||node.heartbeatStatus==='revoked'||
+     r?.role!=='source'||r.status!=='awaiting-owner'||
+   r.issuedAt*1000>now+60_000||r.expiresAt*1000<=now)return false;
+  return rebaselinePeer(node,nodes)?.rebaseline?.status==='awaiting-owner';
+}
+
 export function devicePendingApprovals(node:OwnerNode, infrastructure:OwnerInfrastructure|null, canWrite:boolean,
-  now:number, registryCheckedAt:number|null, recovery?:Evidence, physical?:Evidence, rkms?:{pending:number;checkedAt:number}):DeviceApprovalCategory[]{
+  now:number, registryCheckedAt:number|null, recovery?:Evidence, physical?:Evidence, rkms?:{pending:number;
+      checkedAt:number},allNodes:readonly OwnerNode[]=[]):DeviceApprovalCategory[]{
   if(!canWrite||!infrastructure||registryCheckedAt===null||now-registryCheckedAt>STALE_AFTER_MS||node.revokedAt!==null||node.heartbeatStatus==='revoked')return [];
   const out:DeviceApprovalCategory[]=[];
   const fresh=(e:{checkedAt:number}|undefined)=>e&&now-e.checkedAt<=STALE_AFTER_MS&&now>=e.checkedAt-60_000;
   if(infrastructure.workspaceRecoveryDeposit&&fresh(recovery)&&recovery?.status==='ready')out.push('recovery');
   if(infrastructure.physicalOwnerSetup&&fresh(physical)&&physical?.status==='awaiting-owner')out.push('physical');
-  if(node.logicalJoins?.some(join=>{
+  const successor = node.joinSuccessor,
+    rb = node.rebaseline,
+    peer = rebaselinePeer(node, allNodes)
+  if (
+    infrastructure.rebaselineOwnerSetup &&
+    successor &&
+    rb?.role === 'validator' &&
+    rb.status === 'active' &&
+    peer?.rebaseline?.status === 'active' &&
+    successor.sourceNode === rb.sourceNode &&
+    successor.manifestDigest === rb.committed?.manifestSHA256 &&
+    successor.keyEpoch === rb.target.keyEpoch &&
+    successor.policyEpoch === rb.target.policyEpoch
+  )
+    out.push('successor')
+  if(!node.joinSuccessor&&node.logicalJoins?.some(join=>{
     const action=joinNextAction(join,infrastructure.r2JoinRestore===true,infrastructure.logicalMatchEnabled===true);
     return action==='restore'||action==='resume'||action==='mapping'&&infrastructure.logicalMappingSetup===true;
   }))out.push('join');
   if(infrastructure.kmsRegistration&&fresh(rkms)&&(rkms?.pending??0)>0)out.push('rkms');
+  if(rebaselineApprovalRequired(node,allNodes,infrastructure,canWrite,now,registryCheckedAt))out.push('rebaseline');
   return out;
 }

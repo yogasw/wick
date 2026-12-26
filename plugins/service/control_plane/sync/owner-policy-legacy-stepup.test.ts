@@ -455,3 +455,301 @@ test('exact per-device owner GET route reaches all three handlers without broad 
   assert.equal(ownerPolicyRoute(route('/v1/owner/policy/challenge?node=node',proof,'POST'),origin),false);
   assert.equal(ownerPolicyRoute(route('/v1/nodes'),origin),false);
 });
+
+async function rebaselineFixture(f:ReturnType<typeof fixture>,targetSchema?:string){
+ const {
+  createRebaselineOwnerStepUp, rebaselineAudience, rebaselineProposalSHA256,
+  rebaselineSourcePinSHA256, signRebaselineApproval,verifyRebaselineApproval,
+ }=await import("./rebaseline-approval.ts");
+ const key=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+ const j=key.privateKey.export({format:"jwk"}),priv={kty:j.kty,crv:j.crv,x:j.x,y:j.y,d:j.d};
+ const pub=await crypto.subtle.importKey("jwk",{crv:j.crv,kty:j.kty,x:j.x,y:j.y},
+   {name:"ECDSA",namedCurve:"P-256"},false,["verify"]);
+ const node="node",graph="a".repeat(64),schema="b".repeat(64),rkms="c".repeat(64),local="d".repeat(64);
+ const op="e".repeat(64),rootReceipt="f".repeat(64),sec=Math.floor(f.options.now()/1000);
+ const pin={node_id:node,graph_id:graph,expected_schema:schema,recovery_fingerprint:local,
+   max_plain_bytes:256<<20,max_spool_quota_bytes:288<<20,max_scratch_quota_bytes:320<<20,
+   source:"/source/wick.sqlite",source_device:1,source_inode:2};
+ const p={
+  version:1,signerAudience:rebaselineAudience,operationId:op,workspace,sourceNode:node,
+  dataset:"all",sender:node,receiver:node,graphId:graph,
+  prior:{
+   baselineManifestSHA256:"0".repeat(64),baselineRootReceiptSHA256:rootReceipt,
+   baselineCurrentReceiptSHA256:"1".repeat(64),baselinePolicySHA256:"2".repeat(64),
+   baselineKeyId:"old-snapshot",baselineKeyEpoch:3,baselinePolicyEpoch:4,
+   physicalPolicySHA256:"3".repeat(64),
+   physicalChain:{workspace,sender:node,receiver:node,dataset:"sqlite-db",keyId:"old-delta",
+     keyEpoch:4,graphId:graph,rootReceiptSHA256:rootReceipt,policyEpoch:5},
+   headGeneration:3,headReceiptSHA256:"4".repeat(64),
+  },
+  target:{snapshotId:"rb-"+op,keyId:"rb-data-"+op,keyEpoch:5,policyEpoch:6,generation:1,
+   envelopeSHA256:"5".repeat(64),sourceRecoveryFingerprint:local,workspaceEnvelopeSHA256:"6".repeat(64),
+   deltaKeyId:"rb-delta-"+op,deltaKeyEpoch:5,deltaEnvelopeSHA256:"9".repeat(64),deltaLocalWrappedSHA256:
+     "a".repeat(64),maxChangedBytes:4<<20,maxCipherBytes:8<<20,requestIntervalMillis:4000,
+   maxPlainBytes:256<<20,maxSpoolQuotaBytes:288<<20,maxScratchQuotaBytes:320<<20},
+  validator:{nodeId:"validator",proofFingerprint:enc(Buffer.alloc(32,8)),recoveryFingerprint:"0".repeat(64),mode:"detached-r2-restore-v1"},
+  workspaceRecoveryFingerprint:rkms,sourcePinSHA256:await rebaselineSourcePinSHA256(pin),
+  schemaSHA256:targetSchema??schema,issuedAt:sec-1,expiresAt:sec+600,
+ } as const;
+ const proposalSHA256=await rebaselineProposalSHA256(p as any);
+ const env={...f.env,REBASELINE_OWNER_APPROVAL_ENABLED:"true",
+   REBASELINE_TARGET_SCHEMA_SHA256:targetSchema,SYNC_AUTHORITY_STATUS_MODE:"production",
+   SYNC_AUTHORITY_GRAPH_ID:graph,BASELINE_POLICY_SIGNER_ENABLED:"true",
+   BASELINE_POLICY_SIGNING_PRIVATE_JWK:JSON.stringify(priv),BASELINE_POLICY_DEVICE_PIN:JSON.stringify(pin),
+   BASELINE_POLICY_OWNER_FINGERPRINT:await digest(JSON.stringify({crv:j.crv,kty:j.kty,x:j.x,y:j.y})),
+   BASELINE_POLICY_COMMAND_SIGNER_FINGERPRINT:enc(Buffer.alloc(32,7))};
+ const evidence={
+  prior:structuredClone(p.prior),active:true,candidateProposalSHA256:proposalSHA256,
+  validator:{nodeId:"validator",proofFingerprint:enc(Buffer.alloc(32,8)),recoveryFingerprint:"0".repeat(64),mode:"detached-r2-restore-v1"},
+  workspaceRecoveryFingerprint:rkms,sourcePinSHA256:p.sourcePinSHA256,schemaSHA256:p.schemaSHA256,
+  maxPlainBytes:256<<20,maxSpoolQuotaBytes:288<<20,maxScratchQuotaBytes:320<<20,maxChangedBytes:4<<20,
+    maxCipherBytes:8<<20,requestIntervalMillis:4000,
+ };
+ const current=async(w:string,n:string,g:string)=>w===workspace&&n===node&&g===graph?structuredClone(evidence) as any:null;
+ let last:{p:any;
+     proof:any;
+     nonce:string;
+     witness:any}|undefined;
+ let staleAfterConsume=false;
+ const consume=async(...args:Parameters<typeof stepup.consume>)=>{
+  const allowed=await stepup.consume(...args);
+  if(allowed&&staleAfterConsume)evidence.prior.headReceiptSHA256="7".repeat(64);
+  return allowed;
+ };
+ const stepup=createRebaselineOwnerStepUp(f.store,env,f.legacy,current,
+  async(p,proof,nonce,witness)=>{
+   last={p,proof,nonce,witness};
+   return signRebaselineApproval(p,proof,nonce,witness,env,current,consume,f.options);
+  },(raw,workspace,now)=>verifyRebaselineApproval(raw,workspace,pub,now),f.options);
+ return {p,pub,env,evidence,stepup,current,consume,last:()=>last,staleAfterConsume(){staleAfterConsume=true}};
+}
+
+test("private rebaseline approval reuses existing exact owner passkey, signs once and exposes no route",async()=>{
+ const {verifyRebaselineApproval,rebaselineDomain,signRebaselineApproval,canonicalRebaselineProposal}=
+  await import("./rebaseline-approval.ts");
+ const f=fixture(),r=await rebaselineFixture(f),proof=f.proof();
+ assert.notEqual(r.p.prior.baselineRootReceiptSHA256,r.p.prior.baselineCurrentReceiptSHA256);
+ assert.equal(r.p.workspaceRecoveryFingerprint===r.p.target.sourceRecoveryFingerprint,false);
+ // The original public handler remains closed to this increment.
+ const {ownerPolicyStepUpHTTP}=await import("../worker/src/owner-policy-stepup-http.ts");
+ const req=new Request(origin+"/v1/owner/policy/challenge",{method:"POST",headers:{
+  origin,"content-type":"application/json","cf-access-jwt-assertion":proof.jwt},
+  body:JSON.stringify({kind:"rebaseline",proposal:r.p})});
+ const gateEnv={...f.env,GATE_OWNER_POLICY_STEPUP_ENABLED:"true",OWNER_POLICY_STEPUP:{begin:()=>{throw Error("must not reach");
+         }}};
+ assert.equal((await ownerPolicyStepUpHTTP(req,gateEnv,f.options))?.status,400);
+ r.env.REBASELINE_OWNER_APPROVAL_ENABLED="false";
+ assert.equal(await r.stepup.begin(r.p,proof),null);
+ r.env.REBASELINE_OWNER_APPROVAL_ENABLED="true";
+ assert.equal(await r.stepup.begin(r.p,f.proof({sub:"other"})),null);
+ assert.throws(()=>canonicalRebaselineProposal({...r.p,target:{...r.p.target,keyId:"caller"}},workspace,Math.floor(f.options.now()/1000)));
+ const opts=await r.stepup.begin(r.p,proof);
+   assert.ok(opts);
+ const assertion=f.assertion(opts.challenge,8);
+ assert.equal(await r.stepup.finish({...r.p,prior:{...r.p.prior,baselineCurrentReceiptSHA256:"8".repeat(64)}},proof,assertion),null);
+ assert.equal(await r.stepup.finish(r.p,f.proof({jti:"different-token"}),assertion),null);
+ const result=await r.stepup.finish(r.p,proof,assertion);
+   assert.ok(result);
+ assert.equal(f.counter(),8);
+ assert.deepEqual((await verifyRebaselineApproval(result,workspace,r.pub,Math.floor(f.options.now()/1000))).proposal,r.p);
+ assert.equal(result.witness.challengeDigest,createHash("sha256").update(opts.challenge).digest("hex"));
+ assert.equal(result.witness.nonceDigest,createHash("sha256").update(r.last()!.nonce).digest("hex"));
+ assert.equal(await signRebaselineApproval(r.p,proof,r.last()!.nonce,r.last()!.witness,r.env,r.current,r.consume,f.options),null);
+ assert.equal(await r.stepup.finish(r.p,proof,assertion),null);
+ assert.equal(await r.stepup.begin(r.p,proof),null);
+ // Response loss uses the exact retained approval; no new passkey counter
+ // or signer invocation is required, even on a refreshed owner JWT.
+ assert.deepEqual(await r.stepup.status(r.p,f.proof({jti:"refresh"})),{status:"signed",approval:result});
+ assert.equal(f.counter(),8);
+ const row=f.store.get("owner-policy:rebaseline-operation:"+r.p.operationId);
+ assert.equal(row.phase,"signed");
+   assert.equal(row.nonce,undefined);
+   assert.equal(row.credentialId,undefined);
+ assert.deepEqual(row.signed,result);
+ await assert.rejects(verifyRebaselineApproval({...result,proposal:{...r.p,target:{...r.p.target,generation:2}}},
+   workspace,r.pub,Math.floor(f.options.now()/1000)));
+ await assert.rejects(verifyRebaselineApproval(result,workspace,r.pub,r.p.expiresAt));
+ assert.ok(rebaselineDomain.startsWith("wick/control-plane-rebaseline"));
+});
+
+test("rebaseline prior receipt renewal, head advance, lost candidate, RKMS and bound changes deny without replacing old approval",async()=>{
+ for(const changed of ["receipt","head","candidate","rkms","source","quota","revoked"] as const){
+  const f=fixture(),r=await rebaselineFixture(f),proof=f.proof(),opts=await r.stepup.begin(r.p,proof);
+  assert.ok(opts);
+  if(changed==="receipt")r.evidence.prior.baselineCurrentReceiptSHA256="8".repeat(64);
+  if(changed==="head")r.evidence.prior.headGeneration++;
+  if(changed==="candidate")r.evidence.candidateProposalSHA256="8".repeat(64);
+  if(changed==="rkms")r.evidence.workspaceRecoveryFingerprint="8".repeat(64);
+  if(changed==="source")r.evidence.sourcePinSHA256="8".repeat(64);
+  if(changed==="quota")r.evidence.maxScratchQuotaBytes--;
+  if(changed==="revoked")r.evidence.active=false;
+  assert.equal(await r.stepup.finish(r.p,proof,f.assertion(opts.challenge,8)),null,changed);
+  assert.equal(f.counter(),7,changed);
+  assert.equal(r.last(),undefined,changed);
+ }
+});
+
+test("rebaseline one-use signer consumes approval and fails closed if old head advances while signing",async()=>{
+ const {signRebaselineApproval}=await import("./rebaseline-approval.ts");
+ const f=fixture(),r=await rebaselineFixture(f),proof=f.proof(),opts=await r.stepup.begin(r.p,proof);
+ assert.ok(opts);
+   r.staleAfterConsume();
+ assert.equal(await r.stepup.finish(r.p,proof,f.assertion(opts.challenge,8)),null);
+ assert.equal(f.counter(),8);
+ const last=r.last();
+   assert.ok(last);
+ // Even if the independent authority returns the old evidence again, the
+ // exact one-use witness cannot be consumed twice or sign a replacement.
+ r.evidence.prior.headReceiptSHA256=r.p.prior.headReceiptSHA256;
+ assert.deepEqual(await r.stepup.status(r.p,proof),{status:"consumed-outcome-unknown"});
+ assert.equal(await signRebaselineApproval(r.p,proof,last.nonce,last.witness,r.env,r.current,r.consume,f.options),null);
+ assert.equal(await r.stepup.begin(r.p,proof),null);
+});
+
+test("one exact rebaseline reference crosses existing owner policy route, no raw signed approval exposed",async()=>{
+ const {createRebaselineOwnerBoundary}=await import("./rebaseline-owner-boundary.ts");
+ const {parseRebaselineOverview}=await import("./rebaseline-owner-view.ts");
+ const {rebaselineProposalSHA256}=await import("./rebaseline-approval.ts");
+ const {ownerPolicyStepUpHTTP}=await import("../worker/src/owner-policy-stepup-http.ts");
+ const f=fixture(),r=await rebaselineFixture(f),proof=f.proof();
+ let ready=true;
+ const boundary=createRebaselineOwnerBoundary({env:r.env,graph:r.p.graphId,sourceNode:r.p.sourceNode,ready:
+     async()=>ready,review:async()=>r.p,stepup:r.stepup,now:f.options.now,fetchKeys:f.options.fetchKeys});
+ const ref={operationId:r.p.operationId,sourceNode:r.p.sourceNode,proposalSHA256:await rebaselineProposalSHA256(r.p)};
+ const env={...f.env,GATE_OWNER_POLICY_STEPUP_ENABLED:"true",GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",
+     OWNER_POLICY_STEPUP:{begin:()=>{throw Error("legacy must not reach");
+         },finish:()=>{throw Error("legacy must not reach");
+         },rebaselineBegin:boundary.begin,rebaselineFinish:boundary.finish,rebaselineStatus:boundary.status,rebaselineOverview:boundary.overview}};
+ const call=async(kind:string,p:unknown=ref,assertion?:unknown)=>
+   ownerPolicyStepUpHTTP(new Request(origin+"/v1/owner/policy/"+kind,{method:"POST",headers:{origin,"content-type":
+       "application/json","cf-access-jwt-assertion":proof.jwt},body:JSON.stringify({kind:"rebaseline",proposal:p,
+       ...(assertion?{assertion}:{})})}),env as any,f.options);
+ const before=parseRebaselineOverview(await boundary.overview(proof),workspace,r.p.graphId,
+   Math.floor(f.options.now()/1000));
+   assert.equal(before.rows.length,2);
+   assert.equal(before.rows[0].status,"awaiting-owner");
+ ready=false;
+   assert.equal(await boundary.overview(proof),null);
+   assert.equal(await boundary.begin(ref,proof),null);
+   ready=true;
+ assert.equal((await call("challenge",r.p))?.status,400);
+   assert.equal((await call("challenge",{...ref,proposalSHA256:"f".repeat(64)}))?.status,403);
+ env.GATE_REBASELINE_OWNER_SETUP_ENABLED="false";
+   assert.equal((await call("challenge"))?.status,404);
+   env.GATE_REBASELINE_OWNER_SETUP_ENABLED="true";
+ const challenge=await call("challenge");
+   assert.equal(challenge?.status,200);
+   const options=await challenge!.json() as any;
+ const assertion=f.assertion(options.challenge,8),commit=await call("commit",ref,assertion);
+ assert.equal(commit?.status,200);
+   assert.deepEqual(await commit!.json(),{status:"approved",operationId:ref.operationId,proposalSHA256:
+     ref.proposalSHA256});
+   assert.equal(f.counter(),8);
+ const resumed=await call("resume");
+   assert.equal(resumed?.status,200);
+   assert.deepEqual(await resumed!.json(),{status:"approved",operationId:ref.operationId,proposalSHA256:
+     ref.proposalSHA256});
+   assert.equal(f.counter(),8);
+ const after=parseRebaselineOverview(await boundary.overview(proof),workspace,r.p.graphId,
+   Math.floor(f.options.now()/1000));
+   assert.equal(after.rows[0].status,"approved");
+ assert.throws(()=>parseRebaselineOverview({...after,rows:[{...after.rows[0],signed:"no"},after.rows[1]]},
+   workspace,r.p.graphId,Math.floor(f.options.now()/1000)));
+});
+
+test('successor restore passkey binds exact old claim, new current receipt and recipient once', async () => {
+  const f = fixture(),
+    { createJoinPasskeyApproval } = await import('./join-passkey-approval.ts')
+  f.env.JOIN_PASSKEY_REQUIRED = 'true'
+  f.env.REBASELINE_OWNER_APPROVAL_ENABLED = 'true'
+  f.env.JOIN_GRAPH_ID = 'a'.repeat(64)
+  const a = createJoinPasskeyApproval(f.store, f.env, f.options),
+    p = f.proof({ iat: Math.floor(f.options.now() / 1000) - 120 }),
+    H = (c: string) => c.repeat(64)
+  const i = {
+    kind: 'successor-join',
+    workspace: 'lab',
+    sourceNode: 'kilo',
+    recipientNode: 'light',
+    graphId: f.env.JOIN_GRAPH_ID,
+    oldTicketHash: enc(randomBytes(32)),
+    oldDecisionSignature: enc(randomBytes(64)),
+    recipientFingerprint: enc(randomBytes(32)),
+    recoveryFingerprint: H('b'),
+    newTicketHash: enc(randomBytes(32)),
+    manifestDigest: H('c'),
+    receiptDigest: H('d'),
+    generation: 1,
+    keyEpoch: 3,
+    policyEpoch: 3,
+    sourceRecoveryFingerprint: H('e'),
+    workspaceRecoveryFingerprint: H('f'),
+    workspaceRecoveryEnvelopeSHA256: H('1'),
+    workspaceRecoveryKeyId: 'rb-data-' + H('2'),
+    expiresAt: f.options.now() + 300000,
+    restoreExpiresAt: f.options.now() + 4 * 60 * 60_000,
+  }
+  assert.equal(await a.begin(i, 'Resume Join', p), null)
+  const c = await a.begin(i, 'Review current backup restore', p)
+  assert.ok(c)
+  const proof = {
+    ...p,
+    joinPasskey: {
+      label: 'Review current backup restore',
+      nonce: c.nonce,
+      assertion: f.assertion(c.options.challenge, 8),
+    },
+  }
+  for (const changed of [
+    { receiptDigest: H('0') },
+    { recipientNode: 'other' },
+    { newTicketHash: enc(randomBytes(32)) },
+    { restoreExpiresAt: i.restoreExpiresAt - 1000 },
+  ])
+    assert.equal(await a.consume({ ...i, ...changed }, proof), false)
+  assert.equal(await a.consumeSigner(i, proof), false)
+  assert.equal(await a.consume(i, proof), true)
+  assert.equal(await a.consumeSigner(i, proof), true)
+  assert.equal(await a.consumeSigner(i, proof), false)
+  f.env.REBASELINE_OWNER_APPROVAL_ENABLED = 'false'
+  assert.equal(await a.begin(i, 'Review current backup restore', p), null)
+})
+
+test("schema transition signs only independently configured target while old pin stays unchanged", async()=>{
+ const {configuredRebaselineSchema,verifyRebaselineApproval,rebaselineProposalSHA256}=
+   await import("./rebaseline-approval.ts");
+ const {createRebaselineOwnerBoundary}=await import("./rebaseline-owner-boundary.ts");
+ const {parseRebaselineOverview}=await import("./rebaseline-owner-view.ts");
+ const target="0".repeat(64),f=fixture(),r=await rebaselineFixture(f,target),proof=f.proof();
+ const oldPin=r.env.BASELINE_POLICY_DEVICE_PIN,prior=JSON.parse(oldPin).expected_schema;
+ assert.notEqual(prior,target);
+ assert.equal(configuredRebaselineSchema(prior),prior);
+ assert.equal(configuredRebaselineSchema(prior,target),target);
+ for(const malformed of [""," "+target,target.toUpperCase().replaceAll("0","A"),null,5])
+   assert.throws(()=>configuredRebaselineSchema(prior,malformed));
+ const boundary=createRebaselineOwnerBoundary({env:r.env,graph:r.p.graphId,sourceNode:r.p.sourceNode,
+   sourcePin:oldPin,ready:async()=>true,review:async()=>r.p,stepup:r.stepup,
+   now:f.options.now,fetchKeys:f.options.fetchKeys});
+ const summary=parseRebaselineOverview(await boundary.overview(proof),workspace,r.p.graphId,
+   Math.floor(f.options.now()/1000));
+ assert.deepEqual(summary.rows.map(x=>x.schemaTransition),[{prior,target},{prior,target}]);
+ const ref={operationId:r.p.operationId,sourceNode:r.p.sourceNode,
+   proposalSHA256:await rebaselineProposalSHA256(r.p)};
+ const options=await boundary.begin(ref,proof);
+ assert.ok(options);
+ assert.deepEqual(await boundary.finish(ref,proof,f.assertion(options.challenge,8)),
+   {status:"approved",operationId:ref.operationId,proposalSHA256:ref.proposalSHA256});
+ const approval=(await r.stepup.status(r.p,proof))?.approval;
+ assert.ok(approval);
+ assert.equal((await verifyRebaselineApproval(approval,workspace,r.pub,
+   Math.floor(f.options.now()/1000))).proposal.schemaSHA256,target);
+ assert.equal(r.env.BASELINE_POLICY_DEVICE_PIN,oldPin);
+});
+for(const changed of ["", "f".repeat(64), undefined] as const)
+ test("schema transition refuses changed or missing target configuration after owner challenge", async()=>{
+  const f=fixture(),r=await rebaselineFixture(f,"0".repeat(64)),proof=f.proof();
+  const options=await r.stepup.begin(r.p,proof);
+  assert.ok(options);
+  r.env.REBASELINE_TARGET_SCHEMA_SHA256=changed;
+  assert.equal(await r.stepup.finish(r.p,proof,f.assertion(options.challenge,8)),null);
+ });

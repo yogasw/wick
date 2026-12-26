@@ -1,7 +1,18 @@
+import type {ActiveRebaselineJoinScope} from "./rebaseline-source-provisioning.ts";
+import type {SignedRebaselineValidationPermit} from "./rebaseline-validation.ts";
 // Private coordinator state machine. The only caller is trusted Worker RPC;
 // authentication, policy administration, storage evidence and signing are
 // separate capabilities. No public routes or fallback to v3 receipts.
 import type {PhysicalDeltaPolicy} from "./physical-delta-policy.ts";
+import {parsePhysicalPolicy,physicalPolicyDomain,physicalSignature} from "./physical-delta-policy.ts";
+import {readPhysicalRebaselineFence,applyPhysicalRebaselineCAS,finalizePhysicalRebaselineCAS,
+    freezePhysicalRebaseline,releasePhysicalRebaselineFreeze} from "./physical-delta-authority.ts";
+import {verifyCurrentRebaselineApproval} from "./rebaseline-approval.ts";
+import type {SignedRebaselineApproval,RebaselineCurrentReader,RebaselineProposal} from "./rebaseline-approval.ts";
+import {rebaselineActivationAudience,verifyReservedRebaselineActivation,verifyRebaselineActivation,
+    rebaselineActivationSHA256} from "./rebaseline-activation.ts";
+import type {RebaselineActivationBody,SignedRebaselineActivation} from "./rebaseline-activation.ts";
+import type {JoinRestoreIntent} from "./join-r2-restore-policy.ts";
 import type {BackupProgress} from "./backup-progress.ts";
 import {CHUNK_BYTES,CHUNK_AGGREGATE_LIMIT,CHUNK_MANIFEST_LIMIT} from "./bounded-chunk.ts";
 import {STREAM_FORMAT} from "./stream-multipart.ts";
@@ -21,17 +32,69 @@ type Manifest={format:string,workspace:string,sender:string,receiver:string,data
 type Policy={workspace:string,sender:string,receiver:string,dataset:string,keyId:string,keyEpoch:number};
 type Phase="stage"|"promote"|"verify";
 type LeasePhase=Phase|"read";
-type Lease={digest:string,index:number,phase:LeasePhase,expires:number,join?:JoinRestoreAccess};
+export type RebaselineValidationAccess={approval:SignedRebaselineApproval;
+    permit:SignedRebaselineValidationPermit};
+type Lease={digest:string,index:number,phase:LeasePhase,expires:number,join?:JoinRestoreAccess,validation?:RebaselineValidationAccess};
 type EnvelopeQuery=Omit<EnvelopeScope,"recoveryFingerprint"|"envelopeSHA256">;
-type Row={manifest:Manifest,epoch:number,envelope:EnvelopeScope,progress:number[],receipt?:Receipt,historicalReceipt?:Receipt,startedAt?:number,updatedAt?:number};
+type Row={manifest:Manifest,epoch:number,envelope:EnvelopeScope,lineage?:string,progress:number[],receipt?:Receipt,
+    historicalReceipt?:Receipt,startedAt?:number,updatedAt?:number};
 type Rule={policy:Policy,epoch:number,enabled:boolean};
 type Receipt={claims:(string|number)[],signature:string};
 const key=(p:Policy)=>JSON.stringify([p.workspace,p.dataset,p.sender,p.receiver]);
-const ruleKey=(p:Policy)=>"chunk:rule:"+key(p);
-const headKey=(p:Policy)=>"chunk:head:"+key(p);
-const pendingKey=(p:Policy)=>"chunk:pending:"+key(p);
+const namespace=(lineage?:string)=>lineage?"chunk:lineage:"+lineage+":":"chunk:";
+const ruleKey=(p:Policy,lineage?:string)=>namespace(lineage)+"rule:"+key(p);
+const headKey=(p:Policy,lineage?:string)=>namespace(lineage)+"head:"+key(p);
+const pendingKey=(p:Policy,lineage?:string)=>namespace(lineage)+"pending:"+key(p);
 const manifestKey=(digest:string)=>"chunk:manifest:"+digest;
-const verifiedHeadKey=(p:Policy)=>"chunk:verified-head:"+key(p);
+const verifiedHeadKey=(p:Policy,lineage?:string)=>namespace(lineage)+"verified-head:"+key(p);
+const stageKey=(id:string)=>"chunk:rebaseline:stage:"+id;
+const stageTargetKey=(p:Policy)=>"chunk:rebaseline:target:"+JSON.stringify([p.workspace,p.dataset,p.sender,p.receiver,p.keyId,p.keyEpoch]);
+const stageSlotKey=(p:Policy)=>"chunk:rebaseline:slot:"+key(p);
+const activeSlotKey=(p:Policy)=>"chunk:rebaseline:active:"+key(p);
+const decisionKey=(id:string)=>"chunk:rebaseline:decision:"+id;
+const chunkFreezeKey=(p:Policy)=>"chunk:rebaseline:freeze:"+key(p);
+const archiveKey=(digest:string)=>"chunk:rebaseline:archive:"+digest;
+const targetPolicy=(p:RebaselineProposal):Policy=>({workspace:p.workspace,sender:p.sender,receiver:p.receiver,
+    dataset:p.dataset,keyId:p.target.keyId,keyEpoch:p.target.keyEpoch});
+type LocalFence={receipt:Receipt;
+    historicalReceipt:Receipt;
+    envelope:EnvelopeScope;
+    rule:Rule;
+    physical:ReturnType<typeof readPhysicalRebaselineFence>};
+type Stage={approval:SignedRebaselineApproval;
+    fence:LocalFence};
+type ActiveLineage={id:string;
+    manifestDigest:string;
+    receiptSHA256:string;
+    operationId:string;
+    finalized:boolean};
+type ArchivedBaseline={id:string;
+    manifestDigest:string;
+    row:Row;
+    rule:Rule;
+    receipt:Receipt;
+    activation:SignedRebaselineActivation};
+// Exact metadata from a separate verified validator grant/result and the
+// independently signed native physical provisioning verifier. The latter
+// verifies source pin, canonical signed local package, custody and new paths.
+type DetachedEvidence={proofSHA256:string;
+    manifestSHA256:string;
+    receiptSHA256:string;
+    validatorNode:string;
+    validatorProofFingerprint:string;
+    validatorRecoveryFingerprint:string};
+type NewProvisionEvidence={localProvisionSHA256:string;
+    policy:PhysicalDeltaPolicy;
+    signature:string;
+    maxChangedBytes:number;
+    requestIntervalMillis:number};
+type PreparedDecision={approval:SignedRebaselineApproval;
+    body:RebaselineActivationBody;
+    phase:"prepared"|"signing"|"signed"|"committed"|"aborted";
+    newProvision?:NewProvisionEvidence;
+    provisioning?:string;
+    receipt?:SignedRebaselineActivation;
+    settledAt?:number};
 type VerifiedHead={digest:string,graphId:string};
 // Unique operator-provisioned identity for a single approved production graph.
 // Never reuse on an isolated/dev graph; no default or name heuristic.
@@ -80,6 +143,39 @@ export interface ProgressDeps {
   sign:(claims:readonly (string|number)[])=>Promise<string>;
   now?:()=>number;
   productionGraphId?:string|null;
+  // Private trusted staging capability, disabled unless the independently
+  // pinned owner signer and enrolled candidate reader are provided. Staged
+  // envelope resolver/replica verification is separate from legacy lookup.
+  rebaseline?:{
+    workspace:string;
+      ownerPin:CryptoKey|Promise<CryptoKey>;
+      current:RebaselineCurrentReader;
+    resolveCommitted:(approval:SignedRebaselineApproval,query:EnvelopeQuery)=>Promise<EnvelopeScope|null>;
+    verifyReplica:(approval:SignedRebaselineApproval,scope:EnvelopeScope)=>Promise<boolean>;
+    // One lightweight private envelope-DO check for old+staged pinned policy
+    // revisions/rows, never the full owner verifier or provider read.
+    checkEnvelopeFence:(approval:SignedRebaselineApproval)=>Promise<boolean>;
+    readiness?:()=>Promise<boolean>;
+    verifyHistoricalReceipt?:(receipt:Receipt)=>Promise<boolean>;
+    verifySourceCustody?:(approval:SignedRebaselineApproval)=>Promise<boolean>;
+    validation?:{revalidate:(access:RebaselineValidationAccess)=>Promise<boolean>};
+    // Full private activation composition is optional and requires exact
+    // verified graph readiness, including validator and envelope settlement.
+    activation?:{
+      receiptPin:CryptoKey|Promise<CryptoKey>;
+      verifyFreeze:(approval:SignedRebaselineApproval,freezeSHA256:string)=>Promise<boolean>;
+      freezeRecorded:(approval:SignedRebaselineApproval,freezeSHA256:string)=>Promise<boolean>;
+      readDetached:(approval:SignedRebaselineApproval,manifestSHA256:string,receiptSHA256:string)=>Promise<DetachedEvidence|null>;
+      verifyProvision:(approval:SignedRebaselineApproval,manifest:Manifest,receipt:Receipt,detached:
+        DetachedEvidence,raw:unknown)=>Promise<NewProvisionEvidence|null>;
+      signReserved:(body:RebaselineActivationBody,approval:SignedRebaselineApproval)=>Promise<SignedRebaselineActivation>;
+      recoverSignature:(body:RebaselineActivationBody,approval:SignedRebaselineApproval)=>Promise<SignedRebaselineActivation|null>;
+      envelopesSettled:(approval:SignedRebaselineApproval,receipt:SignedRebaselineActivation)=>Promise<boolean>;
+      validatorLive:(approval:SignedRebaselineApproval)=>Promise<boolean>;
+      archivedEnvelopeEvidence:(intent:JoinRestoreIntent,scope:EnvelopeScope,permitSignature:string,activation:
+        SignedRebaselineActivation)=>Promise<boolean>;
+    };
+  };
   // Optional reviewed, private cross-device restore authority. Absent by
   // default. Does not reuse source credentials or a same-node read grant.
   joinRestore?:{
@@ -87,11 +183,400 @@ export interface ProgressDeps {
     revalidate:(access:JoinRestoreAccess)=>Promise<boolean>;
   };
 }
-export function createChunkProgress({store,authenticate,live,transfer,resolveEnvelope,verifyEnvelopeReplica,verifyPhysicalReplica,workspaceRecoveryEnabled=false,workspaceRecoveryRequired=false,verifyWorkspaceReplica,read,sign,now=Date.now,productionGraphId:graphId=null,joinRestore}:ProgressDeps) {
+export function createChunkProgress({store,authenticate,live,transfer,resolveEnvelope,verifyEnvelopeReplica,
+    verifyPhysicalReplica,workspaceRecoveryEnabled=false,workspaceRecoveryRequired=false,verifyWorkspaceReplica,read,
+    sign,now=Date.now,productionGraphId:graphId=null,joinRestore,rebaseline}:ProgressDeps) {
+  function localFence(tx:Store,p:RebaselineProposal):LocalFence{
+    const old:Policy={workspace:p.workspace,sender:p.sender,receiver:p.receiver,dataset:p.dataset,keyId:
+        p.prior.baselineKeyId,keyEpoch:p.prior.baselineKeyEpoch};
+    const active=tx.get<ActiveLineage>(activeSlotKey(old)),priorLineage=active?.id;
+    if(active&&(!active.finalized||active.manifestDigest!==p.prior.baselineManifestSHA256))throw deny();
+    const baseline=tx.get<Row>(manifestKey(p.prior.baselineManifestSHA256)),rule=tx.get<Rule>(ruleKey(old,
+      priorLineage)),verified=tx.get<VerifiedHead>(verifiedHeadKey(old,priorLineage));
+    const m=baseline?.manifest;
+    if(!baseline||baseline.lineage!==priorLineage||!m||JSON.stringify(policyOf(m))!==JSON.stringify(old)||
+      m.generation!==1||m.graphId!==p.graphId||m.policyEpoch!==p.prior.baselinePolicyEpoch||!baseline.receipt||
+      baseline.receipt.claims[1]!==p.prior.baselineManifestSHA256||baseline.progress.some(x=>x!==3)||!rule?.enabled||
+      rule.epoch!==baseline.epoch||rule.epoch!==p.prior.baselinePolicyEpoch||
+      JSON.stringify(rule.policy)!==JSON.stringify(old)||tx.get<number>(headKey(old,priorLineage))!==1||
+      tx.get(pendingKey(old,priorLineage))!==undefined||verified?.digest!==p.prior.baselineManifestSHA256||
+      verified.graphId!==p.graphId)throw deny();
+    const physical=readPhysicalRebaselineFence(tx,p.prior.physicalChain);
+    if(physical.generation!==p.prior.headGeneration||physical.receiptSHA256!==p.prior.headReceiptSHA256)throw deny();
+    const signed=physical.policy as {policy:unknown},remote=parsePhysicalPolicy(signed.policy);
+    if(JSON.stringify(remote.chain)!==JSON.stringify(p.prior.physicalChain)||
+      remote.baselineManifestSHA256!==p.prior.baselineManifestSHA256||remote.baselineKeyId!==p.prior.baselineKeyId||
+      remote.baselineKeyEpoch!==p.prior.baselineKeyEpoch||remote.baselinePolicyEpoch!==p.prior.baselinePolicyEpoch||
+      remote.expiresAt<p.expiresAt)throw deny();
+    return {receipt:baseline.receipt,historicalReceipt:baseline.historicalReceipt??baseline.receipt,envelope:
+        baseline.envelope,rule,physical};
+  }
+  function activeLineage(tx:Store,m:Policy){
+    const active=tx.get<ActiveLineage>(activeSlotKey(m));
+      if(!active)return undefined;
+    const stage=tx.get<Stage>(stageKey(active.id));
+    if(!stage||!active.finalized||JSON.stringify(policyOf(m))!==JSON.stringify(targetPolicy(stage.approval.proposal)))throw deny();
+    return active.id;
+  }
+  function lineage(tx:Store,m:Policy & {policyEpoch?:number;
+      snapshotId?:string;
+      generation?:number;
+      graphId?:string;
+      plainBytes?:number}){
+    const active=tx.get<ActiveLineage>(activeSlotKey(m));
+    if(active){const s=tx.get<Stage>(stageKey(active.id));
+        if(!s)throw deny();
+      if(JSON.stringify(policyOf(m))===JSON.stringify(targetPolicy(s.approval.proposal))){if(!active.finalized||
+          (m.policyEpoch!==undefined&&m.policyEpoch!==s.approval.proposal.target.policyEpoch)||(m.snapshotId!==undefined&&
+          m.snapshotId!==s.approval.proposal.target.snapshotId)||(m.generation!==undefined&&m.generation!==1))throw deny();
+          return active.id;}
+      // A staged future root must be exact; retired/legacy ordinary requests
+      // are denied once the active pointer changes.
+      if(!/^rb-data-[a-f0-9]{64}$/u.test(m.keyId)||tx.get<string>(stageTargetKey(m))===undefined||
+        tx.get<string>(stageSlotKey(m))!==tx.get<string>(stageTargetKey(m)))throw deny();
+    }
+    if(!/^rb-data-[a-f0-9]{64}$/u.test(m.keyId))return undefined;
+    const id=tx.get<string>(stageTargetKey(m));
+      if(id===undefined)return undefined;
+    const s=tx.get<Stage>(stageKey(id)),p=s?.approval.proposal;
+    if(!rebaseline||!hash.test(id)||!s||!p||tx.get<PreparedDecision>(decisionKey(id))?.phase==="aborted"||
+      s.approval.witness.proposalSHA256!==id||p.workspace!==rebaseline.workspace||p.graphId!==graphId||
+      p.expiresAt<=Math.floor(now()/1000)||tx.get<string>(stageSlotKey(m))!==id||JSON.stringify(policyOf(m))!==JSON.stringify(targetPolicy(p))||
+      (m.policyEpoch!==undefined&&m.policyEpoch!==p.target.policyEpoch)||(m.snapshotId!==undefined&&
+        m.snapshotId!==p.target.snapshotId)||(m.generation!==undefined&&m.generation!==1)||(m.graphId!==undefined&&
+        m.graphId!==p.graphId)||(m.plainBytes!==undefined&&m.plainBytes>p.target.maxPlainBytes)||
+        JSON.stringify(localFence(tx,p))!==JSON.stringify(s.fence))throw deny();
+    return id;
+  }
   function requireRule(tx:Store,m:Policy & {policyEpoch?:number},epoch?:number) {
-    const p=policyOf(m),r=tx.get<Rule>(ruleKey(p));
+    const p=policyOf(m),id=lineage(tx,m),r=tx.get<Rule>(ruleKey(p,id));
     if(!r?.enabled||JSON.stringify(r.policy)!==JSON.stringify(p)||(epoch!==undefined&&r.epoch!==epoch)||(m.policyEpoch!==undefined&&r.epoch!==m.policyEpoch))throw deny();
-    return r;
+    return {...r,lineage:id};
+  }
+  async function stageRebaseline(raw:unknown){
+    if(!rebaseline||!graphId)throw deny();
+    const verify=async()=>verifyCurrentRebaselineApproval(raw,rebaseline.workspace,await rebaseline.ownerPin,
+      Math.floor(now()/1000),rebaseline.current);
+    const approval=await verify(),p=approval.proposal,id=approval.witness.proposalSHA256,target=targetPolicy(p);
+    if(p.graphId!==graphId)throw deny();
+    const fence=store.atomic(tx=>localFence(tx,p));
+    if(await sha(JSON.stringify(fence.receipt))!==p.prior.baselineCurrentReceiptSHA256||
+      await sha(JSON.stringify(fence.historicalReceipt))!==p.prior.baselineRootReceiptSHA256||
+      JSON.stringify(await verify())!==JSON.stringify(approval))throw deny();
+    await checkLive(target);
+    return store.atomic(tx=>{
+      if(JSON.stringify(localFence(tx,p))!==JSON.stringify(fence)||p.expiresAt<=Math.floor(now()/1000))throw deny();
+      const saved=tx.get<Stage>(stageKey(id)),slot=tx.get<string>(stageSlotKey(target)),mapping=tx.get<string>(stageTargetKey(target));
+      const record={approval,fence};
+      if(saved){if(tx.get<PreparedDecision>(decisionKey(id))?.phase==="aborted"||slot!==id||mapping!==id||
+          JSON.stringify(saved)!==JSON.stringify(record)||tx.get<Rule>(ruleKey(target,
+          id))?.epoch!==p.target.policyEpoch)throw deny();
+          return {lineage:id,status:"staged" as const};}
+      if(slot!==undefined||mapping!==undefined||tx.get<Rule>(ruleKey(target,id))!==undefined)throw deny();
+      tx.put(stageKey(id),record);
+        tx.put(stageSlotKey(target),id);
+        tx.put(stageTargetKey(target),id);
+      tx.put(ruleKey(target,id),{policy:target,epoch:p.target.policyEpoch,enabled:true} satisfies Rule);
+      return {lineage:id,status:"staged" as const};
+    });
+  }
+  async function stagedEnvelopes(m:Policy & {policyEpoch?:number;
+      generation?:number;
+      snapshotId?:string;
+      graphId?:string;
+      plainBytes?:number}){
+    const id=lineage(store,m);
+      if(id===undefined||store.get<ActiveLineage>(activeSlotKey(m))?.id===id)return null;
+    if(!rebaseline)throw deny();
+    const stage=store.get<Stage>(stageKey(id))!,approval=await verifyCurrentRebaselineApproval(stage.approval,
+      rebaseline.workspace,await rebaseline.ownerPin,Math.floor(now()/1000),rebaseline.current),p=approval.proposal;
+    const localQuery:EnvelopeQuery={purpose:"snapshot",...policyOf(m)},workspaceQuery:EnvelopeQuery={purpose:
+        "workspace-recovery",...policyOf(m),receiver:WORKSPACE_RECOVERY_RECIPIENT},deltaQuery:EnvelopeQuery={purpose:
+        "delta",...policyOf(m),dataset:"sqlite-db",keyId:p.target.deltaKeyId,keyEpoch:p.target.deltaKeyEpoch};
+    const local=parseEnvelopeScope(await rebaseline.resolveCommitted(approval,localQuery)),workspace=
+      parseEnvelopeScope(await rebaseline.resolveCommitted(approval,workspaceQuery)),delta=
+      parseEnvelopeScope(await rebaseline.resolveCommitted(approval,deltaQuery));
+    const match=(scope:EnvelopeScope,query:EnvelopeQuery)=>Object.entries(query).every(([k,v])=>scope[k as keyof EnvelopeScope]===v);
+    if(!match(local,localQuery)||local.recoveryFingerprint!==p.target.sourceRecoveryFingerprint||
+      local.envelopeSHA256!==p.target.envelopeSHA256||!match(workspace,workspaceQuery)||
+      workspace.recoveryFingerprint!==p.workspaceRecoveryFingerprint||
+      workspace.envelopeSHA256!==p.target.workspaceEnvelopeSHA256||!match(delta,deltaQuery)||
+      delta.recoveryFingerprint!==p.target.sourceRecoveryFingerprint||
+      delta.envelopeSHA256!==p.target.deltaEnvelopeSHA256||await rebaseline.verifyReplica(approval,local)!==true||
+      await rebaseline.verifyReplica(approval,workspace)!==true||await rebaseline.verifyReplica(approval,delta)!==true||
+      lineage(store,m)!==id)throw deny();
+    await checkLive(m);
+    if(lineage(store,m)!==id)throw deny();
+    return {id,local,workspace,delta};
+  }
+  async function stagedEnvelopeFence(r:Row){
+    if(!r.lineage||store.get<ActiveLineage>(activeSlotKey(r.manifest))?.id===r.lineage)return;
+    if(!rebaseline||lineage(store,r.manifest)!==r.lineage)throw deny();
+    const approval=store.get<Stage>(stageKey(r.lineage))?.approval;
+    if(!approval||await rebaseline.checkEnvelopeFence(approval)!==true||lineage(store,r.manifest)!==r.lineage)throw deny();
+  }
+  // Private same-DO settlement state machine. No caller-chosen source head,
+  // manifest or policy is accepted without the independent stage proof.
+  async function activationEvidence(approval:SignedRebaselineApproval,freezeSHA256:string,provisioning:string){
+    if(!rebaseline?.activation||!hash.test(freezeSHA256)||typeof provisioning!=="string"||provisioning.length>65536)throw deny();
+    const a=rebaseline.activation,p=approval.proposal,id=approval.witness.proposalSHA256,target=targetPolicy(p);
+    if(JSON.stringify(await verifyCurrentRebaselineApproval(approval,rebaseline.workspace,
+      await rebaseline.ownerPin,Math.floor(now()/1000),rebaseline.current))!==JSON.stringify(approval)||
+      await a.verifyFreeze(approval,freezeSHA256)!==true||await a.validatorLive(approval)!==true)throw deny();
+    const stage=store.get<Stage>(stageKey(id)),head=store.get<VerifiedHead>(verifiedHeadKey(target,id));
+    if(!stage||JSON.stringify(stage.approval)!==JSON.stringify(approval)||!head||head.graphId!==p.graphId||
+      !hash.test(head.digest))throw deny();
+    const r=row(head.digest),manifest=r.manifest;
+    if(r.lineage!==id||manifest.generation!==1||manifest.snapshotId!==p.target.snapshotId)throw deny();
+    const receipt=exactStagedReceipt(store,r,head.digest),receiptSHA256=await sha(JSON.stringify(receipt));
+    if(!await stagedEnvelopes(manifest))throw deny();
+    if(await rebaseline.verifyHistoricalReceipt?.(receipt)!==true)throw deny();
+    const detached=await a.readDetached(approval,head.digest,receiptSHA256);
+    if(!detached||!hash.test(detached.proofSHA256)||detached.manifestSHA256!==head.digest||
+      detached.receiptSHA256!==receiptSHA256||detached.validatorNode!==p.validator.nodeId||
+      detached.validatorProofFingerprint!==p.validator.proofFingerprint||
+      detached.validatorRecoveryFingerprint!==p.validator.recoveryFingerprint)throw deny();
+    const newProvision=await a.verifyProvision(approval,manifest,receipt,detached,provisioning);
+    if(!newProvision||await sha(provisioning)!==newProvision.localProvisionSHA256)throw deny();
+    const remote=parsePhysicalPolicy(newProvision.policy),c=remote.chain;
+    if(c.workspace!==p.workspace||c.sender!==p.sourceNode||c.receiver!==p.sourceNode||c.dataset!=="sqlite-db"||
+      c.graphId!==p.graphId||c.keyId!==p.target.deltaKeyId||c.keyEpoch!==p.target.deltaKeyEpoch||
+      c.policyEpoch!==p.target.policyEpoch||c.rootReceiptSHA256!==receiptSHA256||
+      remote.baselineManifestSHA256!==head.digest||remote.baselineKeyId!==p.target.keyId||
+      remote.baselineKeyEpoch!==p.target.keyEpoch||remote.baselinePolicyEpoch!==p.target.policyEpoch||
+      remote.recoveryFingerprint!==p.target.sourceRecoveryFingerprint||
+      remote.baselineEnvelopeSHA256!==p.target.envelopeSHA256||
+      remote.deltaEnvelopeSHA256!==p.target.deltaEnvelopeSHA256||remote.maxCipherBytes!==p.target.maxCipherBytes||
+      newProvision.maxChangedBytes!==p.target.maxChangedBytes||
+      newProvision.requestIntervalMillis!==p.target.requestIntervalMillis||remote.issuedAt>Math.floor(now()/1000)||
+      remote.expiresAt<=Math.floor(now()/1000)||!await crypto.subtle.verify({name:"ECDSA",hash:"SHA-256"},
+      await rebaseline.ownerPin,physicalSignature(newProvision.signature),enc.encode(physicalPolicyDomain+JSON.stringify(remote))))throw deny();
+    if(await a.verifyFreeze(approval,freezeSHA256)!==true||await a.validatorLive(approval)!==true||
+      await live(p.workspace,p.sourceNode)!==true||await live(p.workspace,p.validator.nodeId)!==true||
+      JSON.stringify(localFence(store,p))!==JSON.stringify(stage.fence)||JSON.stringify(exactStagedReceipt(store,
+      row(head.digest),head.digest))!==JSON.stringify(receipt))throw deny();
+    return {stage,manifestDigest:head.digest,receiptSHA256,receipt,newProvision,detachedProofSHA256:detached.proofSHA256};
+  }
+  function preparedMatches(body:RebaselineActivationBody){const r=
+      store.get<PreparedDecision>(decisionKey(body.proposalSHA256));
+      return !!r&&(r.phase==="prepared"||r.phase==="signing"||r.phase==="signed")&&JSON.stringify(r.body)===JSON.stringify(body);}
+  function durableActivation(receipt:SignedRebaselineActivation){
+    const r=store.get<PreparedDecision>(decisionKey(receipt.body.proposalSHA256));
+    return !!r&&r.phase===(receipt.body.decision==="commit"?"committed":"aborted")&&
+      JSON.stringify(r.receipt)===JSON.stringify(receipt)&&Number.isSafeInteger(r.settledAt)&&
+      r.settledAt!>=receipt.body.decidedAt&&(receipt.body.decision==="abort"||r.settledAt!<r.approval.proposal.expiresAt);
+  }
+  async function retainedDecision(rawApproval:unknown){
+    if(!rebaseline?.activation||!rawApproval||typeof rawApproval!=="object")throw deny();
+    const approval=rawApproval as SignedRebaselineApproval,id=approval.witness?.proposalSHA256;
+    if(!hash.test(id??""))throw deny();
+    const r=store.get<PreparedDecision>(decisionKey(id));
+      if(!r||JSON.stringify(r.approval)!==JSON.stringify(approval)||!r.receipt||!durableActivation(r.receipt))return null;
+    return verifyRebaselineActivation(r.receipt,approval,await rebaseline.activation.receiptPin,
+      Math.floor(now()/1000),async x=>durableActivation(x));
+  }
+  async function signPrepared(approval:SignedRebaselineApproval){
+    if(!rebaseline?.activation)throw deny();
+    const a=rebaseline.activation,k=decisionKey(approval.witness.proposalSHA256);
+    const before=store.atomic(tx=>{const r=tx.get<PreparedDecision>(k);
+        if(!r||JSON.stringify(r.approval)!==JSON.stringify(approval)||!["prepared","signing",
+        "signed"].includes(r.phase))throw deny();
+        if(r.phase==="prepared")tx.put(k,{...r,phase:"signing"});
+        return r;
+        });
+    // Never re-sign after a lost response. The independent signer retains
+    // the first exact result, and resume fetches that result or fails closed.
+    const raw=before.receipt??(before.phase==="prepared"?await a.signReserved(before.body,approval):
+      await a.recoverSignature(before.body,approval));
+    const receipt=await verifyReservedRebaselineActivation(raw,approval,await a.receiptPin,Math.floor(now()/1000),
+      async b=>preparedMatches(b));
+    return store.atomic(tx=>{const r=tx.get<PreparedDecision>(k);
+        if(!r||JSON.stringify(r.body)!==JSON.stringify(receipt.body)||!["signing","signed"].includes(r.phase)||r.receipt&&
+        JSON.stringify(r.receipt)!==JSON.stringify(receipt))throw deny();
+        if(!r.receipt)tx.put(k,{...r,phase:"signed",receipt});
+        return receipt;
+        });
+  }
+  async function activateRebaseline(rawApproval:unknown,freezeSHA256:string,provisioning:string){
+    if(!rebaseline?.activation)throw deny();
+    const existing=await retainedDecision(rawApproval);
+      if(existing){if(existing.body.decision!=="commit"||existing.body.freezeSHA256!==freezeSHA256)throw deny();
+        return existing;}
+    const approval=await verifyCurrentRebaselineApproval(rawApproval,rebaseline.workspace,
+      await rebaseline.ownerPin,Math.floor(now()/1000),rebaseline.current),p=approval.proposal,id=
+      approval.witness.proposalSHA256,k=decisionKey(id),target=targetPolicy(p);
+    const evidence=await activationEvidence(approval,freezeSHA256,provisioning);
+    const body:RebaselineActivationBody={version:1,audience:rebaselineActivationAudience,operationId:p.operationId,
+        proposalSHA256:id,workspace:p.workspace,sourceNode:p.sourceNode,graphId:p.graphId,decision:"commit",freezeSHA256,
+        prior:p.prior,target:{baselineManifestSHA256:evidence.manifestDigest,baselineReceiptSHA256:evidence.receiptSHA256,
+          physicalPolicySHA256:evidence.newProvision.localProvisionSHA256,physicalChain:evidence.newProvision.policy.chain,
+          detachedProofSHA256:evidence.detachedProofSHA256},decidedAt:Math.floor(now()/1000)};
+    store.atomic(tx=>{
+      if(JSON.stringify(localFence(tx,p))!==JSON.stringify(evidence.stage.fence)||
+        tx.get<VerifiedHead>(verifiedHeadKey(target,id))?.digest!==evidence.manifestDigest||p.expiresAt<=Math.floor(now()/1000))throw deny();
+      const prior=tx.get<PreparedDecision>(k);
+        if(prior){if(prior.body.decision!=="commit"||JSON.stringify(prior.body)!==JSON.stringify({...body,decidedAt:
+            prior.body.decidedAt})||JSON.stringify(prior.approval)!==JSON.stringify(approval)||
+          JSON.stringify(prior.newProvision)!==JSON.stringify(evidence.newProvision)||prior.provisioning!==provisioning)throw deny();}
+      else tx.put(k,{approval,body,phase:"prepared",newProvision:evidence.newProvision,provisioning} satisfies PreparedDecision);
+      const priorFreeze=tx.get<string>(chunkFreezeKey(target));
+        if(priorFreeze!==undefined&&priorFreeze!==id)throw deny();
+      if(priorFreeze===undefined)tx.put(chunkFreezeKey(target),id);
+      freezePhysicalRebaseline(tx,p.prior.physicalChain,p.operationId,evidence.stage.fence.physical);
+    });
+    const receipt=await signPrepared(approval),latest=await activationEvidence(approval,freezeSHA256,provisioning);
+    const b=receipt.body,t=b.target!;
+    if(t.baselineManifestSHA256!==latest.manifestDigest||t.baselineReceiptSHA256!==latest.receiptSHA256||
+      t.detachedProofSHA256!==latest.detachedProofSHA256||
+      t.physicalPolicySHA256!==latest.newProvision.localProvisionSHA256||
+      JSON.stringify(t.physicalChain)!==JSON.stringify(latest.newProvision.policy.chain))throw deny();
+    return store.atomic(tx=>{
+      const r=tx.get<PreparedDecision>(k),clock=Math.floor(now()/1000),active=tx.get<ActiveLineage>(activeSlotKey(target));
+      if(!r||r.phase!=="signed"||JSON.stringify(r.receipt)!==JSON.stringify(receipt)||
+        tx.get<string>(chunkFreezeKey(target))!==id||clock>=p.expiresAt||clock<b.decidedAt||JSON.stringify(localFence(tx,
+        p))!==JSON.stringify(latest.stage.fence)||tx.get<VerifiedHead>(verifiedHeadKey(target,
+        id))?.digest!==t.baselineManifestSHA256||
+        archiveKey(t.baselineManifestSHA256)===archiveKey(p.prior.baselineManifestSHA256)||
+        tx.get(archiveKey(p.prior.baselineManifestSHA256))!==undefined)throw deny();
+      const old=tx.get<Row>(manifestKey(p.prior.baselineManifestSHA256))!,newRow=tx.get<Row>(manifestKey(t.baselineManifestSHA256));
+      if(!newRow||newRow.lineage!==id||JSON.stringify(exactStagedReceipt(tx,newRow,
+        t.baselineManifestSHA256))!==JSON.stringify(latest.receipt))throw deny();
+      tx.put(archiveKey(p.prior.baselineManifestSHA256),{id,manifestDigest:p.prior.baselineManifestSHA256,row:old,
+          rule:latest.stage.fence.rule,receipt:latest.stage.fence.receipt,activation:receipt} satisfies ArchivedBaseline);
+      applyPhysicalRebaselineCAS(tx,p.prior.physicalChain,latest.stage.fence.physical,t.physicalChain,{policy:
+          latest.newProvision.policy,signature:latest.newProvision.signature},p.operationId);
+      tx.put(activeSlotKey(target),{id,manifestDigest:t.baselineManifestSHA256,receiptSHA256:
+          t.baselineReceiptSHA256,operationId:p.operationId,finalized:false} satisfies ActiveLineage);
+      tx.put(k,{...r,phase:"committed",settledAt:clock});
+        tx.remove(chunkFreezeKey(target));
+        return receipt;
+    });
+  }
+  async function abortRebaseline(rawApproval:unknown,freezeSHA256:string){
+    if(!rebaseline?.activation||!hash.test(freezeSHA256))throw deny();
+    const existing=await retainedDecision(rawApproval);
+      if(existing){if(existing.body.decision!=="abort"||existing.body.freezeSHA256!==freezeSHA256)throw deny();
+        return existing;}
+    const approval=rawApproval as SignedRebaselineApproval,id=approval.witness?.proposalSHA256,p=approval.proposal,
+      k=decisionKey(id),stage=store.get<Stage>(stageKey(id));
+    if(!stage||JSON.stringify(stage.approval)!==JSON.stringify(approval)||
+      await rebaseline.activation.freezeRecorded(approval,freezeSHA256)!==true)throw deny();
+    const body:RebaselineActivationBody={version:1,audience:rebaselineActivationAudience,operationId:p.operationId,
+        proposalSHA256:id,workspace:p.workspace,sourceNode:p.sourceNode,graphId:p.graphId,decision:"abort",freezeSHA256,
+        prior:p.prior,target:null,decidedAt:Math.floor(now()/1000)};
+    store.atomic(tx=>{const r=tx.get<PreparedDecision>(k);
+        if(r?.phase==="committed"||r?.phase==="aborted"||r?.body.freezeSHA256!==undefined&&
+        r.body.freezeSHA256!==freezeSHA256)throw deny();
+        if(r?.body.decision==="abort")return;
+        if(tx.get<ActiveLineage>(activeSlotKey(targetPolicy(p)))?.id===id)throw deny();
+        tx.put(k,{approval,body,phase:"prepared"} satisfies PreparedDecision);
+        });
+    const receipt=await signPrepared(approval);
+    if(receipt.body.decision!=="abort"||await rebaseline.activation.freezeRecorded(approval,freezeSHA256)!==true)throw deny();
+    return store.atomic(tx=>{const r=tx.get<PreparedDecision>(k);
+        if(!r||r.phase!=="signed"||JSON.stringify(r.receipt)!==JSON.stringify(receipt)||
+        tx.get<ActiveLineage>(activeSlotKey(targetPolicy(p)))?.id===id)throw deny();
+        tx.put(k,{...r,phase:"aborted",settledAt:Math.floor(now()/1000)});
+        if(tx.get<string>(chunkFreezeKey(targetPolicy(p)))===id)tx.remove(chunkFreezeKey(targetPolicy(p)));
+        if(tx.get<string>(stageSlotKey(targetPolicy(p)))===id)tx.remove(stageSlotKey(targetPolicy(p)));
+        releasePhysicalRebaselineFreeze(tx,p.prior.physicalChain,p.operationId);
+        return receipt;
+        });
+  }
+  // Private current Join source after finalized rebaseline. A historical
+  // approval/signature alone cannot create a fresh old-root invitation.
+  async function activeRebaselineJoinEvidence(a:SignedRebaselineApproval,i:ActiveRebaselineJoinScope){
+    if(!rebaseline?.activation||!i||i.workspace!==a.proposal.workspace||i.sourceNode!==a.proposal.sourceNode||
+      i.graphId!==a.proposal.graphId||i.generation!==1||i.keyEpoch!==a.proposal.target.keyEpoch||
+      i.policyEpoch!==a.proposal.target.policyEpoch||i.dataset!==a.proposal.dataset)throw deny();
+    const decision=await retainedDecision(a),p=a.proposal;
+      if(!decision||decision.body.decision!=="commit"||!decision.body.target)throw deny();
+    const target=targetPolicy(p),active=store.get<ActiveLineage>(activeSlotKey(target));
+    if(!active?.finalized||active.id!==a.witness.proposalSHA256||active.manifestDigest!==i.manifestDigest||
+      active.manifestDigest!==decision.body.target.baselineManifestSHA256||
+      active.receiptSHA256!==decision.body.target.baselineReceiptSHA256||!durableActivation(decision))throw deny();
+    const e=await joinSourceEvidence(p.workspace,p.sourceNode,p.dataset,p.graphId);
+    if(e.manifestDigest!==i.manifestDigest||e.receiptDigest!==i.receiptDigest||e.generation!==i.generation||
+      e.keyEpoch!==i.keyEpoch||e.policyEpoch!==i.policyEpoch||e.recoveryFingerprint!==i.sourceRecoveryFingerprint||
+      e.workspaceRecoveryFingerprint!==i.workspaceRecoveryFingerprint||
+      e.workspaceRecoveryEnvelopeSHA256!==i.workspaceRecoveryEnvelopeSHA256||
+      e.workspaceRecoveryKeyId!==i.workspaceRecoveryKeyId||e.workspaceRecoveryKeyId!==p.target.keyId||
+      e.workspaceRecoveryFingerprint!==p.workspaceRecoveryFingerprint||
+      e.workspaceRecoveryEnvelopeSHA256!==p.target.workspaceEnvelopeSHA256)throw deny();
+    const r=row(e.manifestDigest);
+    if(r.lineage!==active.id||r.manifest.keyId!==p.target.keyId||r.manifest.snapshotId!==p.target.snapshotId||
+      await sha(JSON.stringify(r.historicalReceipt))!==active.receiptSHA256||
+      await rebaseline.verifyHistoricalReceipt?.(r.historicalReceipt!)!==true||await live(p.workspace,
+      p.sourceNode)!==true||JSON.stringify(store.get<ActiveLineage>(activeSlotKey(target)))!==JSON.stringify(active)||
+      JSON.stringify(await joinSourceEvidence(p.workspace,p.sourceNode,p.dataset,p.graphId))!==JSON.stringify(e))throw deny();
+    return {evidence:e,activation:decision};
+  }
+  async function rebaselineOwnerEvidence(a:SignedRebaselineApproval){
+    if(!rebaseline?.activation)throw deny();
+    const p=a.proposal,id=a.witness.proposalSHA256,target=targetPolicy(p),decision=await retainedDecision(a);
+    if(decision?.body.decision==="abort")return {status:"blocked" as const,activation:decision};
+    if(decision?.body.decision==="commit"&&decision.body.target){
+      const row=store.get<ActiveLineage>(activeSlotKey(target));
+      if(!row||row.id!==id||row.manifestDigest!==decision.body.target.baselineManifestSHA256||
+        row.receiptSHA256!==decision.body.target.baselineReceiptSHA256)throw deny();
+      let active=false;
+      if(row.finalized){try{active=(await finalizedSourceActivation(a)).finalized;}catch{/* A revoked/mixed settlement cannot be green. */}}
+      return {status:active?"active" as const:row.finalized?"blocked" as const:"activating" as const,committed:{
+            manifestSHA256:row.manifestDigest,receiptSHA256:row.receiptSHA256},activation:decision};
+    }
+    const signed=await verifyCurrentRebaselineApproval(a,rebaseline.workspace,await rebaseline.ownerPin,
+      Math.floor(now()/1000),rebaseline.current);
+    if(JSON.stringify(a)!==JSON.stringify(signed))throw deny();
+    const stage=store.get<Stage>(stageKey(id));
+    if(!stage)return {status:"approved" as const};
+    if(JSON.stringify(stage.approval)!==JSON.stringify(a)||lineage(store,target)!==id)throw deny();
+    const pending=store.get<{digest:string,epoch:number}>(pendingKey(target,id)),head=
+      store.get<VerifiedHead>(verifiedHeadKey(target,id)),digest=head?.digest??pending?.digest;
+    if(!digest)return {status:"approved" as const};
+    const r=row(digest),verifiedChunks=r.progress.filter(x=>x===3).length,verifiedBytes=r.progress.reduce((sum,n,
+      i)=>sum+(n===3?Math.min(CHUNK_BYTES,r.manifest.cipherBytes-i*CHUNK_BYTES):0),0);
+    const progress={verifiedChunks,totalChunks:r.progress.length,verifiedBytes,totalBytes:r.manifest.cipherBytes,
+        checkedAt:Math.floor((r.updatedAt??now())/1000)};
+    if(!head)return {status:"staging" as const,progress};
+    const receipt=exactStagedReceipt(store,r,digest);
+    return {status:"staged" as const,progress,committed:{manifestSHA256:digest,receiptSHA256:await sha(JSON.stringify(receipt))}};
+  }
+  async function finalizedSourceActivation(rawApproval:unknown){
+    if(!rebaseline?.activation)throw deny();
+    const approval=rawApproval as SignedRebaselineApproval,p=approval.proposal,id=approval.witness.proposalSHA256,
+      receipt=await retainedDecision(approval);
+    if(!receipt||receipt.body.decision!=="commit"||!receipt.body.target)throw deny();
+    const check=()=>{
+      const decision=store.get<PreparedDecision>(decisionKey(id)),active=store.get<ActiveLineage>(activeSlotKey(targetPolicy(p)));
+      if(!decision||decision.phase!=="committed"||!decision.provisioning||!active?.finalized||active.id!==id||
+        active.manifestDigest!==receipt.body.target!.baselineManifestSHA256||
+        active.receiptSHA256!==receipt.body.target!.baselineReceiptSHA256||!durableActivation(receipt))throw deny();
+      return decision.provisioning;
+    };
+    const provisioning=check();
+    if(await sha(provisioning)!==receipt.body.target.physicalPolicySHA256||
+      await rebaseline.activation.envelopesSettled(approval,receipt)!==true||
+      await rebaseline.activation.validatorLive(approval)!==true||await live(p.workspace,p.sourceNode)!==true||
+      check()!==provisioning)throw deny();
+    return {approval,activation:receipt,provisioning,finalized:true as const};
+  }
+  async function finalizeRebaseline(rawApproval:unknown){
+    if(!rebaseline?.activation)throw deny();
+    const receipt=await retainedDecision(rawApproval);
+      if(!receipt||receipt.body.decision!=="commit"||!receipt.body.target)throw deny();
+    const approval=rawApproval as SignedRebaselineApproval,p=approval.proposal,target=targetPolicy(p);
+    if(await rebaseline.activation.envelopesSettled(approval,receipt)!==true||
+      await rebaseline.activation.validatorLive(approval)!==true||await live(p.workspace,p.sourceNode)!==true||
+      await live(p.workspace,p.validator.nodeId)!==true||await rebaseline.activation.envelopesSettled(approval,receipt)!==true)throw deny();
+    return store.atomic(tx=>{const active=tx.get<ActiveLineage>(activeSlotKey(target));
+        if(!active||active.id!==receipt.body.proposalSHA256||
+        active.manifestDigest!==receipt.body.target!.baselineManifestSHA256||
+        active.receiptSHA256!==receipt.body.target!.baselineReceiptSHA256||!durableActivation(receipt))throw deny();
+        if(!active.finalized){finalizePhysicalRebaselineCAS(tx,receipt.body.target!.physicalChain,p.operationId);
+          tx.put(activeSlotKey(target),{...active,finalized:true});
+          if(tx.get<string>(stageSlotKey(target))===active.id)tx.remove(stageSlotKey(target));
+          }return receipt;
+        });
   }
   function setRule(p:Policy,enabled:boolean,expectedEpoch:number) {
     if(!validPolicy(p)||typeof enabled!=="boolean")throw deny();
@@ -99,11 +584,15 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     // fences any previously reserved manifest, including after reenabling.
     const canonical={workspace:p.workspace,sender:p.sender,receiver:p.receiver,dataset:p.dataset,keyId:p.keyId,keyEpoch:p.keyEpoch};
     return store.atomic(tx=>{
-      const prior=tx.get<Rule>(ruleKey(canonical));
+      if(enabled&&tx.get<string>(chunkFreezeKey(canonical))!==undefined)throw deny();
+      const active=tx.get<ActiveLineage>(activeSlotKey(canonical));
+      if(active){if(enabled||activeLineage(tx,canonical)!==active.id)throw deny();}
+      else if(enabled&&tx.get<string>(stageTargetKey(canonical))!==undefined)throw deny();
+      const prior=tx.get<Rule>(ruleKey(canonical,active?.id));
       if(prior&&canonical.keyEpoch<prior.policy.keyEpoch)throw deny();
       if(!Number.isSafeInteger(expectedEpoch)||expectedEpoch<0||expectedEpoch>=Number.MAX_SAFE_INTEGER||(prior?.epoch??0)!==expectedEpoch)throw deny();
       const epoch=(prior?.epoch??0)+1;
-      tx.put(ruleKey(canonical),{policy:canonical,enabled,epoch});
+      tx.put(ruleKey(canonical,active?.id),{policy:canonical,enabled,epoch});
       return epoch;
     });
   }
@@ -138,6 +627,14 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
   }
   async function pinnedEnvelope(r:Row) {
     if(!r.envelope)throw deny();
+    const id=lineage(store,r.manifest);
+      if(id!==r.lineage)throw deny();
+    if(id&&store.get<ActiveLineage>(activeSlotKey(r.manifest))?.id!==id){const p=
+        store.get<Stage>(stageKey(id))!.approval.proposal;
+        if(r.envelope.purpose!=="snapshot"||JSON.stringify(policyOf(r.envelope))!==JSON.stringify(policyOf(r.manifest))||
+        r.envelope.recoveryFingerprint!==p.target.sourceRecoveryFingerprint||
+        r.envelope.envelopeSHA256!==p.target.envelopeSHA256)throw deny();
+        return r.envelope;}
     return envelopeFor(r.manifest,r.envelope);
   }
   async function checkLive(m:Policy) {
@@ -156,25 +653,36 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
   }
   function row(digest:string) {
     if(typeof digest!=="string"||!hash.test(digest))throw deny();
-    const r=store.get<Row>(manifestKey(digest));if(!r)throw deny();requireManifestGraph(r.manifest);if(r.manifest.policyEpoch!==undefined&&r.epoch!==r.manifest.policyEpoch)throw deny();return r;
+    const r=store.get<Row>(manifestKey(digest));
+      if(!r)throw deny();
+      requireManifestGraph(r.manifest);
+      if((r.manifest.policyEpoch!==undefined&&r.epoch!==r.manifest.policyEpoch)||lineage(store,r.manifest)!==r.lineage)throw deny();
+      return r;
   }
   async function begin(raw:string,digest:string,credential:unknown) {
     const m=requireManifestGraph(parseManifest(raw));
     if(await sha(raw)!==digest)throw deny();
     await proof(m,{action:"begin",manifestSHA256:digest},credential);
-    const envelope=await envelopeFor(m);
-    if(verifyEnvelopeReplica&&await verifyEnvelopeReplica(envelope)!==true)throw deny();
-    if(workspaceRecoveryRequired)await workspaceEnvelopeFor(m);
+    const staged=await stagedEnvelopes(m),envelope=staged?.local??await envelopeFor(m);
+    if(staged){const a=store.get<Stage>(stageKey(staged.id))?.approval;
+        if(!a||await rebaseline?.verifySourceCustody?.(a)!==true)throw deny();}
+    if(!staged){if(verifyEnvelopeReplica&&await verifyEnvelopeReplica(envelope)!==true)throw deny();
+        if(workspaceRecoveryRequired)await workspaceEnvelopeFor(m);}
     return store.atomic(tx=>{
       const r=requireRule(tx,m);
+        if(r.lineage!==(staged?.id??store.get<ActiveLineage>(activeSlotKey(m))?.id))throw deny();
       const prior=tx.get<Row>(manifestKey(digest));
-      if(prior){if(prior.epoch!==r.epoch||!sameEnvelope(prior.envelope,envelope))throw deny();return {manifestSHA256:digest,ensureProtocol:2,progress:prior.progress.join("")};}
-      const generation=tx.get<number>(headKey(m))??0;
+      if(prior){if(prior.epoch!==r.epoch||prior.lineage!==r.lineage||!sameEnvelope(prior.envelope,
+          envelope))throw deny();
+          return {manifestSHA256:digest,ensureProtocol:2,progress:prior.progress.join("")};}
+      if(tx.get<string>(chunkFreezeKey(m))!==undefined)throw deny();
+      const generation=tx.get<number>(headKey(m,r.lineage))??0;
       if(m.generation!==generation+1)throw deny();
-      const pending=tx.get<{digest:string,epoch:number}>(pendingKey(m));
+      const pending=tx.get<{digest:string,epoch:number}>(pendingKey(m,r.lineage));
       if(pending?.epoch===r.epoch&&pending.digest!==digest)throw deny();
-      tx.put(pendingKey(m),{digest,epoch:r.epoch});
-      tx.put(manifestKey(digest),{manifest:m,epoch:r.epoch,envelope,progress:m.chunkSHA256s.map(()=>0),startedAt:now(),updatedAt:now()});
+      tx.put(pendingKey(m,r.lineage),{digest,epoch:r.epoch});
+      tx.put(manifestKey(digest),{manifest:m,epoch:r.epoch,envelope,...(r.lineage?{lineage:r.lineage}:{}),progress:
+          m.chunkSHA256s.map(()=>0),startedAt:now(),updatedAt:now()});
       return {manifestSHA256:digest,ensureProtocol:2,progress:m.chunkSHA256s.map(()=>0).join("")};
     });
   }
@@ -185,43 +693,57 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     return {...scope,manifestSHA256:digest,index,chunkSHA256:chunkSHA256s[index]};
   }
   function requireCommitted(tx:Store,r:Row,digest:string,unexpired:boolean) {
-    requireRule(tx,r.manifest,r.epoch);
+    if(requireRule(tx,r.manifest,r.epoch).lineage!==r.lineage)throw deny();
     if(!r.receipt||r.receipt.claims[1]!==digest||r.progress.some(x=>x!==3)||
-        (tx.get<number>(headKey(r.manifest))??0)!==r.manifest.generation||
+        (tx.get<number>(headKey(r.manifest,r.lineage))??0)!==r.manifest.generation||
         Number(r.receipt.claims[14])>Math.floor(now()/1000)||
         (unexpired&&Number(r.receipt.claims[15])<=Math.floor(now()/1000)))throw deny();
     return r.receipt;
   }
-  function reserveLease(tx:Store,lease:string,digest:string,index:number,phase:LeasePhase,join?:JoinRestoreAccess){
+  function exactStagedReceipt(tx:Store,r:Row,digest:string){
+    const current=requireCommitted(tx,r,digest,false),historical=r.historicalReceipt;
+    // Once generation one commits, the approved validator must see the
+    // original exact signed receipt, not a renewed substitute. Its short
+    // ordinary receipt expiry is not the independently signed validation
+    // permit's lifetime. Current owner/permit/stage checks remain mandatory.
+    if(!historical||JSON.stringify(historical)!==JSON.stringify(current)||historical.claims[1]!==digest)throw deny();
+    return historical;
+  }
+  function reserveLease(tx:Store,lease:string,digest:string,index:number,phase:LeasePhase,join?:JoinRestoreAccess,
+    validation?:RebaselineValidationAccess){
     const leases=tx.list<{expires:number}>("chunk:lease:",1024);
     let active=0;
     for(const [key,record] of leases){
       if(record.expires<=now())tx.remove(key);else active++;
     }
     if(active>=128||leases.length>=1024)throw deny();
-    if(join&&phase!=="read")throw deny();
-    tx.put("chunk:lease:"+lease,{digest,index,phase,expires:now()+30000,...(join?{join}:{})});
+    if((join||validation)&&phase!=="read"||join&&validation)throw deny();
+    tx.put("chunk:lease:"+lease,{digest,index,phase,expires:now()+30000,...(join?{join}:{}),...(validation?{validation}:{})});
   }
   function checkLease(lease:string,phase:LeasePhase) {
     const l=store.get<Lease>("chunk:lease:"+lease);
     if(!l||l.expires<=now()||l.phase!==phase)throw deny();
-    const r=row(l.digest);
+    const archived=l.join?archivedJoinRow(store,l.join.intent,l.digest):null,r=archived?.row??row(l.digest);
     if(!r.envelope)throw deny();
-    if(phase==="read")requireCommitted(store,r,l.digest,!l.join);
+    if(phase==="read"){if(l.validation)exactStagedReceipt(store,r,l.digest);
+        else if(!archived)requireCommitted(store,r,l.digest,!l.join);}
     else {
       requireRule(store,r.manifest,r.epoch);
       if(r.receipt||r.progress[l.index]<ranks[phase]-1||
-        (store.get<number>(headKey(r.manifest))??0)!==r.manifest.generation-1)throw deny();
+        (store.get<number>(headKey(r.manifest,r.lineage))??0)!==r.manifest.generation-1)throw deny();
     }
-    return {l,r};
+    return {l,r,archived:!!archived};
   }
   async function authorizeLease(lease:string,submitted:any,phase:LeasePhase) {
-    const {l,r}=checkLease(lease,phase);
+    const {l,r,archived}=checkLease(lease,phase);
     if(l.join)await checkedJoin(l.join,l.digest);
+    if(l.validation)await checkedStagedValidation(l.validation,l.digest);
     await checkLive(r.manifest);
-    await pinnedEnvelope(r);
+    if(!archived){await pinnedEnvelope(r);
+        await stagedEnvelopeFence(r);}
     const current=checkLease(lease,phase);
-    if(!sameEnvelope(r.envelope,current.r.envelope)||JSON.stringify(l.join)!==JSON.stringify(current.l.join))throw deny();
+    if(archived!==current.archived||!sameEnvelope(r.envelope,current.r.envelope)||
+      JSON.stringify(l.join)!==JSON.stringify(current.l.join)||JSON.stringify(l.validation)!==JSON.stringify(current.l.validation))throw deny();
     const trusted=entry(current.r.manifest,current.l.digest,current.l.index);
     if(!Object.entries(trusted).every(([k,v])=>submitted?.[k]===v))throw deny();
     return trusted;
@@ -277,10 +799,11 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     const rank=ranks[phase],lease=crypto.randomUUID();
     const skip=store.atomic(tx=>{
       const current=tx.get<Row>(manifestKey(digest))!;
-      requireRule(tx,current.manifest,current.epoch);
+      if(requireRule(tx,current.manifest,current.epoch).lineage!==current.lineage||current.lineage!==r.lineage)throw deny();
       if(!sameEnvelope(current.envelope,r.envelope))throw deny();
       if(current.progress[index]>=rank)return true;
-      if(current.progress[index]!==rank-1||current.receipt||(tx.get<number>(headKey(current.manifest))??0)!==current.manifest.generation-1)throw deny();
+      if(current.progress[index]!==rank-1||current.receipt||(tx.get<number>(headKey(current.manifest,
+        current.lineage))??0)!==current.manifest.generation-1)throw deny();
       reserveLease(tx,lease,digest,index,phase);
       return false;
     });
@@ -291,9 +814,10 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
          (phase==="verify"&&result.verified!==true))throw deny();
       await authorizeLease(lease,e,phase);
       return store.atomic(tx=>{
-        const current=tx.get<Row>(manifestKey(digest))!;requireRule(tx,current.manifest,current.epoch);
+        const current=tx.get<Row>(manifestKey(digest))!;
+          if(requireRule(tx,current.manifest,current.epoch).lineage!==current.lineage||current.lineage!==r.lineage)throw deny();
         if(!sameEnvelope(current.envelope,r.envelope))throw deny();
-        if(current.receipt||(tx.get<number>(headKey(current.manifest))??0)!==current.manifest.generation-1)throw deny();
+        if(current.receipt||(tx.get<number>(headKey(current.manifest,current.lineage))??0)!==current.manifest.generation-1)throw deny();
         current.progress[index]=Math.max(current.progress[index],rank);
         current.updatedAt=now();
         tx.put(manifestKey(digest),current);return {manifestSHA256:digest,index,phase,completed:true};
@@ -305,6 +829,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     if(e.chunkSHA256!==chunkSHA256)throw deny();
     await proof(r.manifest,{action:"status",manifestSHA256:digest,index,chunkSHA256},credential);
     await pinnedEnvelope(r);
+    await stagedEnvelopeFence(r);
     const current=row(digest);requireRule(store,current.manifest,current.epoch);
     if(!sameEnvelope(current.envelope,r.envelope))throw deny();
     return {phase:current.progress[index]};
@@ -312,41 +837,76 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
   async function commit(digest:string,credential:unknown) {
     const r=row(digest),m=r.manifest;
     await proof(m,{action:"commit",manifestSHA256:digest},credential);
-    const envelope=await pinnedEnvelope(r);
-    if(verifyEnvelopeReplica&&await verifyEnvelopeReplica(envelope)!==true)throw deny();
-    if(workspaceRecoveryRequired)await workspaceEnvelopeFor(m);
-    requireRule(store,m,r.epoch);
-    if(r.receipt){if(Number(r.receipt.claims[15])<=Math.floor(now()/1000))throw deny();return r.receipt;}
-    if(r.progress.some(x=>x!==3)||(store.get<number>(headKey(m))??0)!==m.generation-1)throw deny();
+    const envelope=await pinnedEnvelope(r),staged=await stagedEnvelopes(m);
+    if(staged){const a=store.get<Stage>(stageKey(staged.id))?.approval;
+        if(staged.id!==r.lineage||!sameEnvelope(staged.local,envelope)||!a||await rebaseline?.verifySourceCustody?.(a)!==true)throw deny();}
+    else {if((r.lineage&&store.get<ActiveLineage>(activeSlotKey(m))?.id!==r.lineage)||verifyEnvelopeReplica&&
+        await verifyEnvelopeReplica(envelope)!==true)throw deny();
+        if(workspaceRecoveryRequired)await workspaceEnvelopeFor(m);}
+    if(requireRule(store,m,r.epoch).lineage!==r.lineage)throw deny();
+    if(r.receipt){
+      if(staged){const original=exactStagedReceipt(store,r,digest);
+          if(await rebaseline?.verifyHistoricalReceipt?.(original)!==true)throw deny();
+          return original;}
+      if(Number(r.receipt.claims[15])<=Math.floor(now()/1000))throw deny();
+        return r.receipt;
+    }
+    if(r.progress.some(x=>x!==3)||(store.get<number>(headKey(m,r.lineage))??0)!==m.generation-1)throw deny();
     const issued=Math.floor(now()/1000),claims=["wick-chunk-receipt-v1",digest,m.workspace,m.dataset,m.sender,m.receiver,m.snapshotId,m.keyId,m.keyEpoch,m.generation,m.generation-1,m.plainBytes,m.cipherBytes,m.cipherSHA256,issued,issued+900];
     const signature=await sign(claims);
     if(typeof signature!=="string"||!/^[A-Za-z0-9+/]{80,112}={0,2}$/u.test(signature))throw deny();
     await checkLive(m);
     await pinnedEnvelope(r);
-    if(verifyEnvelopeReplica&&await verifyEnvelopeReplica(envelope)!==true)throw deny();
-    if(workspaceRecoveryRequired)await workspaceEnvelopeFor(m);
+    if(staged){const latest=await stagedEnvelopes(m);
+        if(!latest||latest.id!==staged.id||!sameEnvelope(latest.local,staged.local)||!sameEnvelope(latest.workspace,
+        staged.workspace)||!sameEnvelope(latest.delta,staged.delta))throw deny();
+        const a=store.get<Stage>(stageKey(staged.id))?.approval;
+        if(!a||await rebaseline?.verifySourceCustody?.(a)!==true)throw deny();}
+    else {if(verifyEnvelopeReplica&&await verifyEnvelopeReplica(envelope)!==true)throw deny();
+        if(workspaceRecoveryRequired)await workspaceEnvelopeFor(m);}
     return store.atomic(tx=>{
-      const current=tx.get<Row>(manifestKey(digest))!;requireRule(tx,m,r.epoch);
+      const current=tx.get<Row>(manifestKey(digest))!;
+        if(requireRule(tx,m,r.epoch).lineage!==r.lineage||current.lineage!==r.lineage)throw deny();
       if(!sameEnvelope(current.envelope,r.envelope))throw deny();
-      if(current.receipt){if(Number(current.receipt.claims[15])<=Math.floor(now()/1000))throw deny();return current.receipt;}
-      if(current.progress.some(x=>x!==3)||(tx.get<number>(headKey(m))??0)!==m.generation-1)throw deny();
-      const receipt={claims,signature};current.receipt=receipt;current.historicalReceipt=receipt;current.updatedAt=now();tx.put(manifestKey(digest),current);tx.put(headKey(m),m.generation);
+      if(current.receipt){if(staged)return exactStagedReceipt(tx,current,digest);
+          if(Number(current.receipt.claims[15])<=Math.floor(now()/1000))throw deny();
+          return current.receipt;}
+      if(current.progress.some(x=>x!==3)||(tx.get<number>(headKey(m,r.lineage))??0)!==m.generation-1)throw deny();
+      const receipt={claims,signature};
+        current.receipt=receipt;
+        current.historicalReceipt=receipt;
+        current.updatedAt=now();
+        tx.put(manifestKey(digest),current);
+        tx.put(headKey(m,r.lineage),m.generation);
       // Mark only an authenticated new commit made in this approved graph.
       // Do not retrofit historical, synthetic, or foreign-graph receipts.
-      if(graphId&&/^[0-9a-f]{64}$/u.test(graphId))tx.put(verifiedHeadKey(m),{digest,graphId});
-      else tx.remove(verifiedHeadKey(m));
-      tx.remove(pendingKey(m));return receipt;
+      if(graphId&&/^[0-9a-f]{64}$/u.test(graphId))tx.put(verifiedHeadKey(m,r.lineage),{digest,graphId});
+      else tx.remove(verifiedHeadKey(m,r.lineage));
+      tx.remove(pendingKey(m,r.lineage));
+        return receipt;
     });
   }
   async function receipt(raw:string,digest:string,credential:unknown){
     const m=requireManifestGraph(parseManifest(raw));if(await sha(raw)!==digest)throw deny();
     await proof(m,{action:"receipt",manifestSHA256:digest},credential);
-    const r=store.get<Row>(manifestKey(digest));requireRule(store,m,r?.epoch);
-    const envelope=r?await pinnedEnvelope(r):await envelopeFor(m);
-    const current=store.get<Row>(manifestKey(digest));requireRule(store,m,current?.epoch);
+    const r=store.get<Row>(manifestKey(digest)),rule=requireRule(store,m,r?.epoch);
+    const envelope=r?await pinnedEnvelope(r):(await stagedEnvelopes(m))?.local??await envelopeFor(m);
+    if(r)await stagedEnvelopeFence(r);
+    const current=store.get<Row>(manifestKey(digest));
+      if(requireRule(store,m,current?.epoch).lineage!==rule.lineage||(current&&current.lineage!==rule.lineage))throw deny();
     if(current&&!sameEnvelope(current.envelope,envelope))throw deny();
-    if(current?.receipt&&Number(current.receipt.claims[15])<=Math.floor(now()/1000))throw deny();
-    if(!current&&(store.get<number>(headKey(m))??0)!==m.generation-1)throw deny();
+    if(current?.receipt&&Number(current.receipt.claims[15])<=Math.floor(now()/1000)){
+      // Lost source receipt ACK may recover only the immutable signed
+      // metadata for the still-current staged operation. No ciphertext
+      // historical read or ordinary baseline receipt rule is widened.
+      const stage=await stagedEnvelopes(m);
+      if(!stage||stage.id!==current.lineage)throw deny();
+      const a=store.get<Stage>(stageKey(stage.id))?.approval,original=exactStagedReceipt(store,current,digest);
+      if(!a||await rebaseline?.verifySourceCustody?.(a)!==true||
+        await rebaseline?.verifyHistoricalReceipt?.(original)!==true||JSON.stringify(row(digest))!==JSON.stringify(current))throw deny();
+      return original;
+    }
+    if(!current&&(store.get<number>(headKey(m,rule.lineage))??0)!==m.generation-1)throw deny();
     return current?.receipt??null;
   }
   async function renewReceipt(raw:string,digest:string,credential:unknown) {
@@ -355,8 +915,16 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     await proof(m,{action:"renew_receipt",manifestSHA256:digest},credential,m.receiver);
     const r=row(digest);
     await pinnedEnvelope(r);
+    const staged=await stagedEnvelopes(r.manifest);
+      if(r.lineage!==(staged?.id??store.get<ActiveLineage>(activeSlotKey(m))?.id))throw deny();
     const prior=requireCommitted(store,r,digest,false);
     if(JSON.stringify(r.manifest)!==raw)throw deny();
+    if(staged){
+      // No silently renewed staged root can invalidate an exact approved
+      // detached permit. The verifier uses historical receipt + live permit.
+      if(Number(prior.claims[15])<=Math.floor(now()/1000))throw deny();
+      return exactStagedReceipt(store,r,digest);
+    }
     if(Number(prior.claims[15])>Math.floor(now()/1000))return prior;
     const issued=Math.floor(now()/1000);
     // Sign exactly the already committed claims, changing times only.
@@ -367,13 +935,79 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     await pinnedEnvelope(r);
     return store.atomic(tx=>{
       const current=tx.get<Row>(manifestKey(digest))!;
-      if(!sameEnvelope(current.envelope,r.envelope))throw deny();
+      if(!sameEnvelope(current.envelope,r.envelope)||current.lineage!==r.lineage)throw deny();
       const receipt=requireCommitted(tx,current,digest,false);
       if(Number(receipt.claims[15])>Math.floor(now()/1000))return receipt;
+      if(tx.get<string>(chunkFreezeKey(m))!==undefined)throw deny();
       if(JSON.stringify(receipt)!==JSON.stringify(prior)||Number(receipt.claims[14])>=issued)throw deny();
       const renewed={claims,signature};current.historicalReceipt??=prior;current.receipt=renewed;tx.put(manifestKey(digest),current);
       return renewed;
     });
+  }
+  // Exact approved staged generation one, never the legacy/current or
+  // an archived lineage. For the full independent permit issuance boundary.
+  async function readStagedRebaselineEvidence(raw:unknown){
+    if(!rebaseline||!graphId)throw deny();
+    const a=await verifyCurrentRebaselineApproval(raw,rebaseline.workspace,await rebaseline.ownerPin,
+      Math.floor(now()/1000),rebaseline.current),p=a.proposal,id=a.witness.proposalSHA256,target=targetPolicy(p);
+    const h=store.get<VerifiedHead>(verifiedHeadKey(target,id));
+      if(!h||h.graphId!==graphId)throw deny();
+    const r=row(h.digest),receipt=exactStagedReceipt(store,r,h.digest);
+    if(await rebaseline.verifyHistoricalReceipt?.(receipt)!==true)throw deny();
+    const envelopes=await stagedEnvelopes(r.manifest);
+    if(r.lineage!==id||!envelopes||envelopes.id!==id||r.manifest.snapshotId!==p.target.snapshotId||
+      r.manifest.generation!==1||r.manifest.graphId!==p.graphId||r.manifest.policyEpoch!==p.target.policyEpoch||
+      !sameEnvelope(r.envelope,envelopes.local)||JSON.stringify(row(h.digest))!==JSON.stringify(r)||lineage(store,r.manifest)!==id)throw deny();
+    return {manifest:r.manifest,receipt,manifestSHA256:h.digest,receiptSHA256:await sha(JSON.stringify(receipt)),
+        workspaceScope:envelopes.workspace};
+  }
+  async function stagedValidationFence(a:SignedRebaselineApproval,manifestSHA256:string,receiptSHA256:string){
+    try{
+      if(!rebaseline||!graphId||!a?.proposal||!hash.test(manifestSHA256)||!hash.test(receiptSHA256))return false;
+      const p=a.proposal,id=a.witness.proposalSHA256,r=row(manifestSHA256);
+      if(p.graphId!==graphId||p.expiresAt<=Math.floor(now()/1000)||r.lineage!==id||lineage(store,r.manifest)!==id||
+        store.get<ActiveLineage>(activeSlotKey(r.manifest))?.id===id||
+        JSON.stringify(store.get<Stage>(stageKey(id))?.approval)!==JSON.stringify(a)||
+        r.manifest.snapshotId!==p.target.snapshotId||r.manifest.generation!==1)return false;
+      const receipt=exactStagedReceipt(store,r,manifestSHA256);
+      return await sha(JSON.stringify(receipt))===receiptSHA256&&
+        JSON.stringify(row(manifestSHA256))===JSON.stringify(r)&&lineage(store,r.manifest)===id;
+    }catch{return false;}
+  }
+  // Fast staged read fence once a separately authenticated, durable permit
+  // is issued. Provider reauthorizes the exact same lease before/after reads.
+  async function checkedStagedValidation(access:RebaselineValidationAccess,digest:string){
+    if(!rebaseline?.validation||!access?.approval||!access.permit||await rebaseline.validation.revalidate(access)!==true)throw deny();
+    const a=access.approval,p=a.proposal,b=access.permit.body,id=a.witness.proposalSHA256,r=row(digest);
+    if(b.operationId!==p.operationId||b.proposalSHA256!==id||b.manifestSHA256!==digest||b.workspace!==p.workspace||
+      b.graphId!==graphId||b.validator.nodeId!==p.validator.nodeId||b.validator.nodeId===p.sourceNode||
+      b.expiresAt<=Math.floor(now()/1000)||r.lineage!==id||lineage(store,r.manifest)!==id||
+      store.get<ActiveLineage>(activeSlotKey(r.manifest))?.id===id||r.manifest.snapshotId!==p.target.snapshotId||
+      r.manifest.generation!==1||r.manifest.keyId!==p.target.keyId||r.manifest.keyEpoch!==p.target.keyEpoch||
+      r.manifest.policyEpoch!==p.target.policyEpoch||JSON.stringify(store.get<Stage>(stageKey(id))?.approval)!==JSON.stringify(a))throw deny();
+    const receipt=exactStagedReceipt(store,r,digest);
+    if(await sha(JSON.stringify(receipt))!==b.receiptSHA256||await live(p.workspace,b.validator.nodeId)!==true||
+      await rebaseline.checkEnvelopeFence(a)!==true||JSON.stringify(row(digest))!==JSON.stringify(r)||lineage(store,r.manifest)!==id)throw deny();
+    return {r,receipt};
+  }
+  async function readStagedRebaselineChunk(access:RebaselineValidationAccess,index:number,chunkSHA256:string){
+    if(typeof read!=="function"||!Number.isSafeInteger(index)||!hash.test(chunkSHA256))throw deny();
+    const digest=access?.permit?.body?.manifestSHA256,{r}=await checkedStagedValidation(access,digest),e=entry(r.manifest,digest,index);
+    if(e.chunkSHA256!==chunkSHA256)throw deny();
+    const lease=crypto.randomUUID();
+    store.atomic(tx=>{
+      const current=tx.get<Row>(manifestKey(digest))!;
+        exactStagedReceipt(tx,current,digest);
+      if(JSON.stringify(current)!==JSON.stringify(r)||lineage(tx,current.manifest)!==r.lineage)throw deny();
+      reserveLease(tx,lease,digest,index,"read",undefined,access);
+    });
+    try{
+      const bytes=await read(e,lease);
+      if(!(bytes instanceof Uint8Array)||bytes.byteLength!==Math.min(CHUNK_BYTES,r.manifest.cipherBytes-index*CHUNK_BYTES))throw deny();
+      await verifyBodyHash(bytes,e.chunkSHA256);
+      await authorizeLease(lease,e,"read");
+        return bytes;
+    }finally{store.remove("chunk:lease:"+lease);}
   }
   async function readChunk(digest:string,index:number,chunkSHA256:string,credential:unknown) {
     if(typeof read!=="function")throw deny();
@@ -398,9 +1032,38 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
   // Keep the original committed physical manifest and its historical
   // receipt intact. Fresh recipient authorization is separate; renewing the
   // original receipt would change the exact owner-approved receipt digest.
+  function archivedJoinRow(tx:Store,i:JoinRestoreIntent,digest:string){
+    const archived=tx.get<ArchivedBaseline>(archiveKey(digest));
+      if(!archived)return null;
+    const r=archived.row,m=r.manifest,b=archived.activation.body;
+    if(!durableActivation(archived.activation)||b.decision!=="commit"||archived.manifestDigest!==digest||
+      b.prior.baselineManifestSHA256!==digest||b.prior.baselineCurrentReceiptSHA256!==i.receiptDigest||
+      m.workspace!==i.workspace||m.sender!==i.sourceNode||m.receiver!==i.sourceNode||m.dataset!==i.dataset||
+      m.graphId!==i.graphId||m.generation!==i.generation||m.keyEpoch!==i.keyEpoch||r.epoch!==i.policyEpoch||
+      r.envelope.recoveryFingerprint!==i.sourceRecoveryFingerprint||i.expiresAt<=now()||!archived.rule.enabled||
+      JSON.stringify(r.receipt)!==JSON.stringify(archived.receipt)||
+      JSON.stringify(tx.get<Row>(manifestKey(digest)))!==JSON.stringify(r))throw deny();
+    return archived;
+  }
+  async function historicalSourceEvidence(i:JoinRestoreIntent,permitSignature:string){
+    if(!rebaseline?.activation||!i||typeof permitSignature!=="string"||! /^[A-Za-z0-9_-]{86}$/.test(permitSignature))throw deny();
+    const archived=archivedJoinRow(store,i,i.manifestDigest);
+      if(!archived)throw deny();
+    if(await rebaseline.activation.archivedEnvelopeEvidence(i,archived.row.envelope,permitSignature,
+      archived.activation)!==true||await live(i.workspace,i.sourceNode)!==true||await live(i.workspace,
+      i.recipientNode)!==true||JSON.stringify(archivedJoinRow(store,i,i.manifestDigest))!==JSON.stringify(archived))throw deny();
+    return {workspace:i.workspace,sourceNode:i.sourceNode,dataset:i.dataset,graphId:i.graphId,manifestDigest:
+        i.manifestDigest,receiptDigest:i.receiptDigest,generation:i.generation,keyEpoch:i.keyEpoch,recoveryFingerprint:
+        i.sourceRecoveryFingerprint,policyEpoch:i.policyEpoch,...(i.workspaceRecoveryFingerprint?{
+          workspaceRecoveryFingerprint:i.workspaceRecoveryFingerprint,workspaceRecoveryEnvelopeSHA256:
+          i.workspaceRecoveryEnvelopeSHA256,workspaceRecoveryKeyId:i.workspaceRecoveryKeyId}:{})};
+  }
   async function checkedJoin(access:JoinRestoreAccess,digest:string){
     const i=access?.intent;
     if(!joinRestore||!i||!graphId||i.graphId!==graphId||i.manifestDigest!==digest||i.expiresAt<=now()||!hash.test(access.envelopeDigest)||i.recipientNode===i.sourceNode||await joinRestore.revalidate(access)!==true)throw deny();
+    const archived=archivedJoinRow(store,i,digest);
+    if(archived){if(await sha(JSON.stringify(archived.receipt))!==i.receiptDigest||i.expiresAt<=now())throw deny();
+        return {r:archived.row,receipt:archived.receipt};}
     const evidence=await joinSourceEvidence(i.workspace,i.sourceNode,i.dataset,i.graphId);
     if(evidence.manifestDigest!==digest||evidence.receiptDigest!==i.receiptDigest||evidence.generation!==i.generation||evidence.keyEpoch!==i.keyEpoch||evidence.policyEpoch!==i.policyEpoch||evidence.recoveryFingerprint!==i.sourceRecoveryFingerprint)throw deny();
     const r=row(digest);
@@ -419,6 +1082,8 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
   async function joinCommittedChunk(i:JoinRestoreAccess["intent"],index:number,digest:string){
     try{
       if(!i||!Number.isSafeInteger(index)||!hash.test(digest))return false;
+      const archived=archivedJoinRow(store,i,i.manifestDigest);
+        if(archived)return entry(archived.row.manifest,i.manifestDigest,index).chunkSHA256===digest;
       const e=await joinSourceEvidence(i.workspace,i.sourceNode,i.dataset,i.graphId);
       if(e.manifestDigest!==i.manifestDigest||e.receiptDigest!==i.receiptDigest||e.generation!==i.generation||e.keyEpoch!==i.keyEpoch||e.policyEpoch!==i.policyEpoch||e.recoveryFingerprint!==i.sourceRecoveryFingerprint)return false;
       const r=row(i.manifestDigest);
@@ -438,8 +1103,8 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     if(e.chunkSHA256!==proof.chunkDigest)throw deny();
     const lease=crypto.randomUUID();
     store.atomic(tx=>{
-      const current=tx.get<Row>(manifestKey(digest))!;
-      requireCommitted(tx,current,digest,false);
+      const archived=archivedJoinRow(tx,access.intent,digest),current=archived?.row??tx.get<Row>(manifestKey(digest))!;
+      if(!archived)requireCommitted(tx,current,digest,false);
       if(!sameEnvelope(current.envelope,r.envelope))throw deny();
       reserveLease(tx,lease,digest,index,"read",access);
     });
@@ -471,15 +1136,17 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     if(!graphId||probe.graphId!==graphId)throw deny();
     await checkLive(probe);
     const rule=requireRule(store,probe,probe.policyEpoch);
-    const envelope=await envelopeFor(probe);
+    const staged=await stagedEnvelopes(probe),envelope=staged?.local??await envelopeFor(probe);
+    if(rule.lineage!==(staged?.id??store.get<ActiveLineage>(activeSlotKey(probe))?.id))throw deny();
     if(envelope.recoveryFingerprint!==probe.recoveryFingerprint||envelope.envelopeSHA256!==probe.envelopeSHA256)throw deny();
     await checkLive(probe);
-    const current=requireRule(store,probe,rule.epoch),head=store.get<number>(headKey(probe))??0;
+    const current=requireRule(store,probe,rule.epoch),head=store.get<number>(headKey(probe,rule.lineage))??0;
+    if(current.lineage!==rule.lineage)throw deny();
     if(probe.mode==="backup"?(head!==probe.generation-1&&head!==probe.generation):head!==probe.generation)throw deny();
     if(head>0){
       // Do not bless an existing head produced under another (e.g. synthetic)
       // graph just because the current deployment has production vars.
-      const verified=store.get<VerifiedHead>(verifiedHeadKey(probe));
+      const verified=store.get<VerifiedHead>(verifiedHeadKey(probe,rule.lineage));
       if(verified?.graphId!==graphId||!hash.test(verified.digest))throw deny();
       const committed=row(verified.digest);
       if(committed.manifest.generation!==head||key(committed.manifest)!==key(probe)||!committed.receipt)throw deny();
@@ -495,11 +1162,18 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
   async function hasVerifiedBaseline(workspace:string):Promise<boolean>{
     if(!graphId||!id.test(workspace))return false;
     const heads=store.list<VerifiedHead>("chunk:verified-head:",16);
+    for(const [,a] of store.list<ActiveLineage>("chunk:rebaseline:active:",16)){
+      if(!a?.finalized)continue;
+      const r=store.get<Row>(manifestKey(a.manifestDigest));
+        if(!r)continue;
+      const k=verifiedHeadKey(r.manifest,a.id),head=store.get<VerifiedHead>(k);
+        if(head)heads.push([k,head]);
+    }
     for(const [k,head] of heads){
       if(head?.graphId!==graphId||!hash.test(head.digest))continue;
       try{
         const prior=row(head.digest);
-        if(prior.manifest.workspace!==workspace||k!==verifiedHeadKey(prior.manifest))continue;
+        if(prior.manifest.workspace!==workspace||k!==verifiedHeadKey(prior.manifest,prior.lineage))continue;
         requireCommitted(store,prior,head.digest,false);
         await checkLive(prior.manifest);
         await pinnedEnvelope(prior);
@@ -519,9 +1193,15 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
   // expired for transport, but its exact signed identity remains evidence.
   async function joinSourceEvidence(workspace:string,sourceNode:string,dataset:string,expectedGraph:string){
     if(!graphId||expectedGraph!==graphId||![workspace,sourceNode,dataset].every(v=>typeof v==='string'&&id.test(v)))throw deny();
-    const scope={workspace,dataset,sender:sourceNode,receiver:sourceNode};const k="chunk:verified-head:"+JSON.stringify([workspace,dataset,sourceNode,sourceNode]);const head=store.get<VerifiedHead>(k);
+    const scope={workspace,dataset,sender:sourceNode,receiver:sourceNode};
+      const tuple={...scope,keyId:"",keyEpoch:1};
+      const active=store.get<ActiveLineage>(activeSlotKey(tuple));
+      if(active&&!active.finalized)throw deny();
+      const k=verifiedHeadKey(tuple,active?.id);
+      const head=store.get<VerifiedHead>(k);
     if(!head||head.graphId!==graphId||!hash.test(head.digest))throw deny();
-    const prior=row(head.digest),m=prior.manifest;if(!Object.entries(scope).every(([field,value])=>m[field as keyof Manifest]===value))throw deny();
+    const prior=row(head.digest),m=prior.manifest;
+      if(prior.lineage!==active?.id||!Object.entries(scope).every(([field,value])=>m[field as keyof Manifest]===value))throw deny();
     const receipt=requireCommitted(store,prior,head.digest,false);await checkLive(m);
     // The original encrypted envelope and optional private workspace replica
     // are independent evidence for the same verified head. Keep both exact
@@ -530,6 +1210,19 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       pinnedEnvelope(prior),sha(JSON.stringify(receipt)),
       workspaceRecoveryEnabled?workspaceEnvelopeFor(m).catch(()=>undefined):Promise.resolve(undefined)
     ]);
+    if(active){
+      const s=store.get<Stage>(stageKey(active.id)),a=s?.approval,d=a&&store.get<PreparedDecision>(decisionKey(active.id));
+      // A finalized successor always has its approved workspace envelope.
+      // Do not degrade it into apparent source-only readiness if a mirror
+      // or activation marker no longer matches. Legacy optional behavior
+      // remains unchanged.
+      if(!a||!d?.receipt||d.receipt.body.decision!=="commit"||!durableActivation(d.receipt)||!workspaceRecovery||
+        workspaceRecovery.keyId!==a.proposal.target.keyId||
+        workspaceRecovery.recoveryFingerprint!==a.proposal.workspaceRecoveryFingerprint||
+        workspaceRecovery.envelopeSHA256!==a.proposal.target.workspaceEnvelopeSHA256||!verifyPhysicalReplica||
+        await verifyPhysicalReplica(envelope)!==true||
+        JSON.stringify(store.get<ActiveLineage>(activeSlotKey(tuple)))!==JSON.stringify(active))throw deny();
+    }
     const current=store.get<VerifiedHead>(k),latest=row(head.digest);if(current?.digest!==head.digest||current.graphId!==graphId||!sameEnvelope(prior.envelope,latest.envelope)||JSON.stringify(requireCommitted(store,latest,head.digest,false))!==JSON.stringify(receipt))throw deny();
     return {workspace,sourceNode,dataset,graphId,manifestDigest:head.digest,receiptDigest,generation:m.generation,keyEpoch:m.keyEpoch,recoveryFingerprint:envelope.recoveryFingerprint,policyEpoch:latest.epoch,...(workspaceRecovery?{workspaceRecoveryFingerprint:workspaceRecovery.recoveryFingerprint,workspaceRecoveryEnvelopeSHA256:workspaceRecovery.envelopeSHA256,workspaceRecoveryKeyId:workspaceRecovery.keyId}:{})};
   }
@@ -544,7 +1237,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     if(m.workspace!==c.workspace||m.sender!==c.sender||m.receiver!==c.sender||m.dataset!=="all"||
       m.generation!==1||m.keyId!==p.baselineKeyId||m.keyEpoch!==p.baselineKeyEpoch||
       m.policyEpoch!==p.baselinePolicyEpoch||m.graphId!==c.graphId||await sha(JSON.stringify(m))!==p.baselineManifestSHA256)throw deny();
-    const verified=store.get<VerifiedHead>(verifiedHeadKey(m));
+    const verified=store.get<VerifiedHead>(verifiedHeadKey(m,first.lineage));
     if(verified?.digest!==p.baselineManifestSHA256||verified.graphId!==graphId)throw deny();
     const approved=requireCommitted(store,first,p.baselineManifestSHA256,false);
     const receipt=first.historicalReceipt??approved;
@@ -554,12 +1247,38 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     if(source.recoveryFingerprint!==p.recoveryFingerprint||source.envelopeSHA256!==p.baselineEnvelopeSHA256||
       !verifyPhysicalReplica||await verifyPhysicalReplica(source)!==true)throw deny();
     await checkLive(m);
-    const current=row(p.baselineManifestSHA256),head=store.get<VerifiedHead>(verifiedHeadKey(m));
+    const current=row(p.baselineManifestSHA256),head=store.get<VerifiedHead>(verifiedHeadKey(m,current.lineage));
     const currentReceipt=requireCommitted(store,current,p.baselineManifestSHA256,false);
     if(head?.digest!==p.baselineManifestSHA256||head.graphId!==graphId||
        JSON.stringify(current.historicalReceipt??currentReceipt)!==JSON.stringify(receipt)||
        !sameEnvelope(current.envelope,source))throw deny();
     return receipt;
+  }
+  // Internal read for a rebaseline proposal. The old historical physical
+  // root and renewed current baseline receipt are distinct signed evidence.
+  // No change to the legacy verified head, grants or Join namespace.
+  async function rebaselineBaselineEvidence(p:PhysicalDeltaPolicy){
+    const root=await physicalBaselineEvidence(p),c=p.chain;
+    const existing=await joinSourceEvidence(c.workspace,c.sender,"all",c.graphId);
+    if(existing.manifestDigest!==p.baselineManifestSHA256||existing.generation!==1||
+      existing.keyEpoch!==p.baselineKeyEpoch||existing.policyEpoch!==p.baselinePolicyEpoch||
+      existing.workspaceRecoveryKeyId!==p.baselineKeyId||!existing.workspaceRecoveryFingerprint||
+      !existing.workspaceRecoveryEnvelopeSHA256||existing.workspaceRecoveryFingerprint===p.recoveryFingerprint||
+      existing.workspaceRecoveryEnvelopeSHA256===p.baselineEnvelopeSHA256)throw deny();
+    const r=row(p.baselineManifestSHA256);
+    const current=requireCommitted(store,r,p.baselineManifestSHA256,false);
+    if(await sha(JSON.stringify(current))!==existing.receiptDigest||JSON.stringify(r.historicalReceipt??
+      current)!==JSON.stringify(root))throw deny();
+    const workspaceEnvelope=await workspaceEnvelopeFor(r.manifest);
+    if(workspaceEnvelope.recoveryFingerprint!==existing.workspaceRecoveryFingerprint||
+      workspaceEnvelope.envelopeSHA256!==existing.workspaceRecoveryEnvelopeSHA256||!sameEnvelope(await pinnedEnvelope(r),r.envelope))throw deny();
+    await checkLive(r.manifest);
+    const latest=row(p.baselineManifestSHA256);
+    if(store.get<VerifiedHead>(verifiedHeadKey(r.manifest,r.lineage))?.digest!==p.baselineManifestSHA256||
+      JSON.stringify(requireCommitted(store,latest,p.baselineManifestSHA256,false))!==JSON.stringify(current)||
+      JSON.stringify(latest.historicalReceipt??current)!==JSON.stringify(root))throw deny();
+    return {root,current,workspaceRecoveryFingerprint:existing.workspaceRecoveryFingerprint,
+        workspaceRecoveryEnvelopeSHA256:existing.workspaceRecoveryEnvelopeSHA256};
   }
   // Owner-only, read-only inspection through the named authority status
   // binding. Progress is durable protocol evidence, not bucket inventory.
@@ -569,16 +1288,23 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     return store.atomic(tx=>{
       const results:BackupProgress[]=[];
       const seen=new Set<string>();
-      for(const prefix of ["chunk:pending:","chunk:verified-head:"]){
-        for(const [k,ref] of tx.list<{digest:string}>(prefix,16)){
+      for(const prefix of ["chunk:pending:","chunk:verified-head:","chunk:rebaseline:active:"]){
+        const refs=prefix==="chunk:rebaseline:active:"?tx.list<ActiveLineage>(prefix,16).flatMap(([,active])=>{
+            if(!active?.finalized)return [];
+            const r=tx.get<Row>(manifestKey(active.manifestDigest));
+            if(!r)return [];
+            const k=verifiedHeadKey(r.manifest,active.id),head=tx.get<VerifiedHead>(k);
+            return head?[[k,head] as [string,{digest:string}]]:[];
+            }):tx.list<{digest:string}>(prefix,16);
+        for(const [k,ref] of refs){
           if(results.length>=16||!hash.test(ref?.digest)||seen.has(ref.digest))continue;
           try {
             const r=row(ref.digest),m=r.manifest;
             if(m.workspace!==workspace||m.graphId!==graphId||m.dataset!=="all"||m.sender!==m.receiver||
-            (prefix==="chunk:pending:"?k!==pendingKey(m):k!==verifiedHeadKey(m)))continue;
+            (prefix==="chunk:pending:"?k!==pendingKey(m,r.lineage):k!==verifiedHeadKey(m,r.lineage)))continue;
             requireRule(tx,m,r.epoch);
             if(r.receipt)requireCommitted(tx,r,ref.digest,false);
-            else if(prefix!=="chunk:pending:"||(tx.get<number>(headKey(m))??0)!==m.generation-1)continue;
+            else if(prefix!=="chunk:pending:"||(tx.get<number>(headKey(m,r.lineage))??0)!==m.generation-1)continue;
             const stagedChunks=r.progress.filter(x=>x>=1).length;
             const promotedChunks=r.progress.filter(x=>x>=2).length;
             const verifiedChunks=r.progress.filter(x=>x===3).length;
@@ -591,6 +1317,13 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       return results;
     });
   }
-  return {setRule,initialApproved,begin,status,operation,ensure,ensureRange,authorizeLease,commit,receipt,renewReceipt,readChunk,readJoinManifest,readJoinChunk,joinCommittedChunk,verifyPolicy,eligible,hasVerifiedBaseline,joinSourceEvidence,physicalBaselineEvidence,backupProgress};
+  return {rebaselineReady:async()=>!!rebaseline?.activation&&!!rebaseline.validation&&
+      !!rebaseline.verifyHistoricalReceipt&&!!rebaseline.verifySourceCustody&&await rebaseline.readiness?.()===true,
+      readStagedRebaselineEvidence,stagedValidationFence,readStagedRebaselineChunk,stageRebaseline,activateRebaseline,
+      activeRebaselineJoinEvidence,rebaselineOwnerEvidence,finalizedSourceActivation,abortRebaseline,finalizeRebaseline,
+      retainedDecision,durableActivation,preparedMatches,setRule,initialApproved,begin,status,operation,ensure,
+      ensureRange,authorizeLease,commit,receipt,renewReceipt,readChunk,readJoinManifest,readJoinChunk,joinCommittedChunk,
+      verifyPolicy,eligible,hasVerifiedBaseline,joinSourceEvidence,historicalSourceEvidence,physicalBaselineEvidence,
+      rebaselineBaselineEvidence,backupProgress};
 }
 

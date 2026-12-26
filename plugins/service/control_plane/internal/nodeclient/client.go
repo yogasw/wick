@@ -91,14 +91,15 @@ func newClientTransport(origin, workspace string, roots *x509.CertPool) (*Client
 }
 
 type Node struct {
-	ID          string  `json:"id"`
-	Label       string  `json:"label"`
-	Platform    string  `json:"platform"`
-	Fingerprint string  `json:"fingerprint"`
-	CreatedAt   int64   `json:"createdAt"`
-	LastSeen    *int64  `json:"lastSeen"`
-	RevokedAt   *int64  `json:"revokedAt"`
-	Version     *string `json:"version"`
+	ID                   string                          `json:"id"`
+	Label                string                          `json:"label"`
+	Platform             string                          `json:"platform"`
+	Fingerprint          string                          `json:"fingerprint"`
+	CreatedAt            int64                           `json:"createdAt"`
+	LastSeen             *int64                          `json:"lastSeen"`
+	RevokedAt            *int64                          `json:"revokedAt"`
+	Version              *string                         `json:"version"`
+	RebaselineValidation *RebaselineValidationAssignment `json:"-"`
 }
 
 // SequenceAllocator must atomically commit the next sequence for a node to
@@ -271,10 +272,20 @@ func (s *Session) Heartbeat(ctx context.Context, version string) (Node, error) {
 
 // NativeRuntimeObservation contains bounded advisory states, never credentials,
 // paths, payloads, or authority evidence.
+type RebaselineValidationAssignment struct {
+	OperationID    string `json:"operationId"`
+	ProposalSHA256 string `json:"proposalSHA256"`
+}
+
+func (a RebaselineValidationAssignment) Valid() bool {
+	return joinHash.MatchString(a.OperationID) && joinHash.MatchString(a.ProposalSHA256)
+}
+
 type NativeRuntimeObservation struct {
-	PhysicalDelta string `json:"physicalDelta"`
-	R2Restore     string `json:"r2Restore"`
-	LogicalSync   string `json:"logicalSync"`
+	PhysicalDelta        string                          `json:"physicalDelta"`
+	R2Restore            string                          `json:"r2Restore"`
+	LogicalSync          string                          `json:"logicalSync"`
+	RebaselineValidation *RebaselineValidationAssignment `json:"-"`
 }
 
 // HeartbeatWithRuntime uses the existing device-proof and durable sequence.
@@ -294,7 +305,8 @@ func (s *Session) heartbeat(ctx context.Context, version string, runtime *Native
 		return Node{}, errors.New("invalid management heartbeat")
 	}
 	var reply struct {
-		Node Node `json:"node"`
+		Node                 Node                            `json:"node"`
+		RebaselineValidation *RebaselineValidationAssignment `json:"rebaselineValidation,omitempty"`
 	}
 	request := struct {
 		Version string                    `json:"version"`
@@ -307,6 +319,9 @@ func (s *Session) heartbeat(ctx context.Context, version string, runtime *Native
 	if node.ID != s.nodeID || node.Fingerprint != s.fingerprint || node.Platform != s.platform ||
 		node.RevokedAt != nil || node.LastSeen == nil || node.Version == nil || *node.Version != version {
 		return Node{}, errors.New("management heartbeat response did not match the device")
+	}
+	if reply.RebaselineValidation != nil && reply.RebaselineValidation.Valid() {
+		node.RebaselineValidation = reply.RebaselineValidation
 	}
 	return node, nil
 }

@@ -277,6 +277,16 @@ func (c *pairingController) logicalServiceTick(ctx context.Context, profile stri
 	if nodeReadJSON(filepath.Join(state, sessionFile), &enrolled) != nil {
 		return "Pair device first", errLogicalRuntime
 	}
+	selectedSuccessor := false
+	if c.successorJoinFence() {
+		fp, e := nodeclient.Fingerprint(&device.PublicKey)
+		ss := pairingStatus{State: state, Credential: credential, Origin: meta.Origin, Workspace: meta.Workspace, NodeID: enrolled.NodeID, Fingerprint: fp, Enrolled: true}
+		if e != nil || profile != automaticMappingProfile || trust.proposal.Approval.Epoch != successorReplicaEpoch || !c.successorReplicaSelected(ss) {
+			return "Old mapping authority fenced; verify new epoch 2 approval", errSuccessorReplicaSelection
+		}
+		selectedSuccessor = true
+	}
+
 	db, seq, e := nodeSequences(ctx, state, false)
 	if e != nil {
 		return "Device sequence unavailable", e
@@ -349,7 +359,7 @@ func (c *pairingController) logicalServiceTick(ctx context.Context, profile stri
 	c.logicalCaptureRotation = supervisor.Rotation()
 	c.logicalApplyRotation = runner.Rotation()
 	if e != nil {
-		if c.cfg(cfgLogicalMatch) == "true" || c.r2ImportReady() {
+		if c.cfg(cfgLogicalMatch) == "true" || c.r2ImportReady() || selectedSuccessor {
 			c.logicalMatchStatus = "Current match check deferred; sync retry pending"
 		}
 		return "Sync paused; authorized retry pending", e
@@ -357,7 +367,7 @@ func (c *pairingController) logicalServiceTick(ctx context.Context, profile stri
 	// Attest only after the successful sync cycle so the evidence reflects
 	// the newly applied or captured heads. Reporting is read-only. A
 	// disabled/older Gate or an incomplete core approval must not stop delivery.
-	if (c.cfg(cfgLogicalMatch) == "true" || c.r2ImportReady()) && !time.Now().Before(c.logicalMatchNext) {
+	if (c.cfg(cfgLogicalMatch) == "true" || c.r2ImportReady() || selectedSuccessor) && !time.Now().Before(c.logicalMatchNext) {
 		c.logicalMatchNext = time.Now().Add(time.Minute)
 		if evidence, err := bridge.AttestMatch(ctx, cohort); err == nil {
 			if err = session.SubmitMatchEvidence(ctx, evidence); err == nil {

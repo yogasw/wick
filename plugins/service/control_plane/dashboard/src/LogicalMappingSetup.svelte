@@ -1,6 +1,6 @@
 <script lang="ts">
  import {onMount} from 'svelte';
- import {startStatusPolling} from './status-polling.ts';
+ import {startActiveStatusPolling} from './status-polling.ts';
  import type { OwnerNode } from './owner-client.ts';
  import {mappingRecordSummary} from './owner-view.ts';
  import {approveOwnerPolicy} from './owner-policy-stepup.ts';
@@ -21,7 +21,7 @@
   catch(e){notice=e?.message==='owner_reauth'?'Your Gate owner session could not be verified. Reopen Gate and retry.':controller.signal.aborted?'Approval cancelled. You can retry.':'Approval unavailable or cancelled. Refresh status before retrying.';}
   finally{busy=false;controller=null;await refresh(true);}
  }
- onMount(()=>{const stop=startStatusPolling(()=>refresh(true),()=>60_000,()=>!review&&!busy);return()=>{stop();controller?.abort();};});
+ onMount(()=>{const stop=startActiveStatusPolling(()=>refresh(true),()=>false);return()=>{stop();controller?.abort();};});
 </script>
 <section class="card" aria-label="Join sync approval" aria-busy={loading||busy}>
  <h2>Join / combine setup</h2>

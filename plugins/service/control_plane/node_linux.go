@@ -356,6 +356,9 @@ func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTick
 		if err != nil {
 			return errors.New("heartbeat failed; verify device status before retrying")
 		}
+		if observation != nil {
+			observation.RebaselineValidation = node.RebaselineValidation
+		}
 		if _, err = fmt.Fprintf(out, "Heartbeat verified for %s\n", node.ID); err != nil {
 			return errors.New("cannot report heartbeat")
 		}

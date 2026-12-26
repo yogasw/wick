@@ -1,6 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import {startStatusPolling} from './status-polling.ts';
+  import {startActiveStatusPolling} from './status-polling.ts';
   import type { OwnerNode } from './owner-client.ts';
   import type { BackupProgress } from '../../sync/backup-progress.ts';
   import {readOwnerBackupProgress} from './owner-client.ts';
@@ -12,8 +12,6 @@
   let estimates=$state({});
   let samples=new Map();
   let controller = $state<AbortController>();
-  const activePollMs = 30_000;
-  const idlePollMs = 120_000;
   let disposed=false;
   const mib=(n:number)=>new Intl.NumberFormat('en',{maximumFractionDigits:1}).format(n/1048576)+' MiB';
   const clock=(n:number|null)=>n===null?'Not reported':new Date(n).toLocaleString();
@@ -55,11 +53,11 @@
     finally{controller=undefined;}
   }
   onMount(() => {
-    const stop = startStatusPolling(refresh, () => {
+    const stop = startActiveStatusPolling(refresh, () => {
       const recentTransfer = rows.some(row =>
         !row.receiptCommitted && row.updatedAt !== null && Date.now() - row.updatedAt < 180_000
       );
-      return recentTransfer ? activePollMs : idlePollMs;
+      return recentTransfer;
     });
     return () => {
       disposed = true;
