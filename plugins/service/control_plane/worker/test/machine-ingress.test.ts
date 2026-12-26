@@ -329,3 +329,60 @@ test("KMS registration stages exact opaque ciphertext only on the enabled device
  assert.equal(Object.hasOwn(result,"ciphertext"),false);
  assert.deepEqual(calls[0][2],{core:"A".repeat(1600)});
 });
+
+test('physical setup machine ingress serializes exact Go canonical response bytes',async()=>{
+  const {env,forwarded}=fixture();
+  const proposalSHA256='a'.repeat(64),actor_node='node-a';
+  const credential={nodeId:actor_node,token:'fixture',sequence:1,proof:'A'.repeat(86)};
+  const provisioning='fixture<>&\u2028\u2029';
+  let readResult:any={proposalSHA256,workspace,actor_node,provisioning};
+  let proposeResult:any={proposalSHA256,status:'approved'};
+  // Deliberately return provider properties in a different order.
+  let calls=0;
+  const configured={...env,ENROLLED_SYNC_CHUNK_IDENTITY:'true',GATE_OWNER_POLICY_STEPUP_ENABLED:'true',
+    GATE_PHYSICAL_DELTA_OWNER_ENABLED:'true',BASELINE_POLICY_DELIVERY:{
+      async read(intent,cred){
+        calls++;assert.deepEqual(intent,{action:'read_physical_setup',workspace,actor_node,proposalSHA256});
+        assert.deepEqual(cred,credential);return readResult;
+      },
+      async proposePhysical(intent,cred,proposal){
+        calls++;assert.deepEqual(intent,{action:'propose_physical_setup',workspace,actor_node,proposalSHA256});
+        assert.deepEqual(cred,credential);assert.deepEqual(proposal,{fixture:true});return proposeResult;
+      },
+    }};
+  const req=(action:string,origin=machine)=>request('/v1/backup-setup/read',{origin,
+    body:action==='read_physical_setup'?'':'{"fixture":true}',headers:{
+      'content-length':action==='read_physical_setup'?'0':String(Buffer.byteLength('{"fixture":true}')),
+      'Wick-Chunk-Intent':encode(new TextEncoder().encode(JSON.stringify({action,workspace,actor_node,proposalSHA256}))),
+      'Wick-Chunk-Credential':encode(new TextEncoder().encode(JSON.stringify(credential))),
+    }});
+  const read=await machineFetch(req('read_physical_setup'),configured);
+  assert.equal(read.status,200);
+  assert.equal(read.headers.get('content-type'),'application/json');
+  assert.equal(read.headers.get('cache-control'),'no-store');
+  assert.equal(await read.text(),`{"workspace":"${workspace}","actor_node":"${actor_node}","proposalSHA256":"${proposalSHA256}","provisioning":"fixture\\u003c\\u003e\\u0026\\u2028\\u2029"}`);
+  const proposed=await machineFetch(req('propose_physical_setup'),configured);
+  assert.equal(proposed.status,200);
+  assert.equal(proposed.headers.get('content-type'),'application/json');
+  assert.equal(proposed.headers.get('cache-control'),'no-store');
+  assert.equal(await proposed.text(),`{"status":"approved","proposalSHA256":"${proposalSHA256}"}`);
+  for(const invalid of [
+    {...readResult,extra:'private-provider-field'},
+    {...readResult,actor_node:'other'},
+    {...readResult,workspace:'other'},
+    {...readResult,proposalSHA256:'b'.repeat(64)},
+  ]){
+    readResult=invalid;
+    assert.equal((await machineFetch(req('read_physical_setup'),configured)).status,403);
+  }
+  for(const invalid of [
+    {proposalSHA256,status:'approved',extra:'private-provider-field'},
+    {proposalSHA256,status:['approved']},
+    {proposalSHA256:'b'.repeat(64),status:'approved'},
+  ]){
+    proposeResult=invalid;
+    assert.equal((await machineFetch(req('propose_physical_setup'),configured)).status,403);
+  }
+  assert.equal(calls,9);
+  assert.equal(forwarded.length,0);
+});

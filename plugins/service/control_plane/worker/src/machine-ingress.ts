@@ -1,3 +1,4 @@
+import {goJSON} from '../../sync/logical-apply-permit.ts';
 import {privatePhysicalDeltaHTTP} from "../../sync/physical-delta-http.ts";
 import {
   gateMachineEnabled, gateMachineOrigin, gateMachineRequest, gateSiteOrigin,
@@ -173,13 +174,22 @@ async function backupSetupMachineFetch(request:Request,env:WorkerEnv):Promise<Re
     if(typeof env.BASELINE_POLICY_DELIVERY.proposePhysical!=="function"||request.headers.get("content-type")!=="application/json")throw Error("physical_setup_unavailable");
     const bytes=await readBoundedBody(request,65536),proposal=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
     const result=await env.BASELINE_POLICY_DELIVERY.proposePhysical(canonical,c,proposal) as Record<string,unknown>;
-    if(!result||Object.keys(result).length!==2||result.proposalSHA256!==canonical.proposalSHA256||!["awaiting-owner","prepared","approved"].includes(String(result.status)))throw Error("physical_setup_unavailable");
-    return Response.json(result,{headers:{"cache-control":"no-store"}});
+    if(!result||Object.keys(result).length!==2||result.proposalSHA256!==canonical.proposalSHA256||typeof result.status!=="string"||!["awaiting-owner","prepared","approved"].includes(result.status))throw Error("physical_setup_unavailable");
+    // Match the native PhysicalSetupStatus struct's exact canonical bytes.
+    return new Response(goJSON({status:result.status,proposalSHA256:result.proposalSHA256}),{
+      headers:{"content-type":"application/json","cache-control":"no-store"},
+    });
    }
    await requireEmptyBody(request);
    const result=await env.BASELINE_POLICY_DELIVERY.read(canonical,c) as Record<string,unknown>;
    if(!result||Object.keys(result).length!==4||result.proposalSHA256!==canonical.proposalSHA256||result.workspace!==canonical.workspace||result.actor_node!==canonical.actor_node||typeof result.provisioning!=="string"||result.provisioning.length>65536)throw Error("physical_setup_unavailable");
-   return Response.json(result,{headers:{"cache-control":"no-store"}});
+   // Private service property order is not a wire contract. The Go client
+   // checks exact json.Marshal(PhysicalSetup) bytes, including escaping.
+   return new Response(goJSON({
+     workspace:result.workspace,actor_node:result.actor_node,
+     proposalSHA256:result.proposalSHA256,provisioning:result.provisioning,
+   }),{headers:{"content-type":"application/json","cache-control":"no-store"}});
+
   }
   const canonical={action:i.action,workspace:i.workspace,actor_node:i.actor_node,envelopeSHA256:i.envelopeSHA256};
   if(intentRaw!==JSON.stringify(canonical)||canonical.action!=="read_baseline_setup")throw Error("invalid_setup");
