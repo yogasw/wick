@@ -1,6 +1,7 @@
 // Private coordinator composition, using the existing workspace SQLite DO.
 import type {Store} from '../worker/src/types.ts';
 import type {EnvelopeScope} from './key-envelope-contract.ts';
+import {parseEnvelopeScope} from './key-envelope-contract.ts';
 import type {PhysicalChain,PhysicalDelta,StorageEvidence} from './physical-delta-authority.ts';
 import {createPhysicalAuthority,parsePhysicalManifest} from './physical-delta-authority.ts';
 import type {PhysicalDeltaPolicy} from './physical-delta-policy.ts';
@@ -85,9 +86,9 @@ export function createPhysicalRuntime(env:PhysicalRuntimeEnv,store:Store,baselin
       if(!root||await env.PHYSICAL_DELTA_SIGNER!.verifyRoot(root)!==true)return false;
       const query={purpose:'delta' as const,workspace:c.workspace,dataset:c.dataset,sender:c.sender,receiver:c.receiver,keyId:c.keyId,keyEpoch:c.keyEpoch};
       const wanted={...query,recoveryFingerprint:p.recoveryFingerprint,envelopeSHA256:p.deltaEnvelopeSHA256};
-      const envelope=await key.resolveCommitted(query);
-      if(!envelope||!equalPhysical(envelope,wanted)||await key.verifyReplica!(envelope)!==true)return false;
-      return equalPhysical(await key.resolveCommitted(query),wanted)&&await identity.isProofRegisteredAndNotRevoked(c.workspace,c.sender)===true;
+      const envelope=parseEnvelopeScope(await key.resolveCommitted(query));
+      if(!equalPhysical(envelope,wanted)||await key.verifyReplica!(envelope)!==true)return false;
+      return equalPhysical(parseEnvelopeScope(await key.resolveCommitted(query)),wanted)&&await identity.isProofRegisteredAndNotRevoked(c.workspace,c.sender)===true;
     }catch{return false;}
   }
   async function authenticate(actor:string,intent:string,credential:unknown){

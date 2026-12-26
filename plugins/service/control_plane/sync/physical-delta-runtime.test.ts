@@ -9,11 +9,15 @@ import {physicalHex,physicalPolicyDomain,physicalSignatureText} from './physical
 import {signPhysicalReceipt,verifyPhysicalReceipt,verifyHistoricalPhysicalRoot} from './physical-delta-signer.ts';
 import {signChunkClaims} from './chunk-receipt-signer.ts';
 import {privatePhysicalDeltaHTTP} from './physical-delta-http.ts';
+import {canonicalPhysicalChain,orderedPhysicalRPCChain,physicalReceiptBody,parsePhysicalManifest} from './physical-delta-authority.ts';
 import type {PhysicalChain} from './physical-delta-authority.ts';
+import type {PhysicalDeltaRPC} from './physical-delta-http.ts';
 import {STREAM_FORMAT} from './stream-multipart.ts';
 const workspace='lab',node='kilo',graph='a'.repeat(64),recovery='b'.repeat(64),snapshotEnvelope='c'.repeat(64),deltaEnvelope='d'.repeat(64);
 const sha=physicalHex;
 const enc=new TextEncoder();
+// Model object-valued results and arguments crossing private RPC boundaries.
+function reordered<T extends object>(v:T):T {return Object.fromEntries(Object.entries(v).reverse()) as T;}
 function storeFixture(){
   const db=new DatabaseSync(':memory:');db.exec('CREATE TABLE state(k TEXT PRIMARY KEY,v TEXT)');
   const store:any={atomic(fn:any){db.exec('BEGIN IMMEDIATE');try{const v=fn(store);db.exec('COMMIT');return v;}catch(e){db.exec('ROLLBACK');throw e;}},get(k:string){const r=db.prepare('SELECT v FROM state WHERE k=?').get(k) as any;return r?JSON.parse(r.v):undefined;},put(k:string,v:any){db.prepare('INSERT OR REPLACE INTO state VALUES(?,?)').run(k,JSON.stringify(v));},remove(k:string){db.prepare('DELETE FROM state WHERE k=?').run(k);},list(p:string,l:number){return db.prepare('SELECT k,v FROM state WHERE substr(k,1,?)=? LIMIT ?').all(p.length,p,l).map((v:any)=>[v.k,JSON.parse(v.v)])}};
@@ -27,7 +31,7 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     const owner=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
     const {kty,crv,x,y}=await crypto.subtle.exportKey('jwk',owner.publicKey);
     const ownerPin=JSON.stringify({kty,crv,x,y});
-    let now=Date.now(),active=true,mirrored=true,deltaMirrored=true;
+    let now=Date.now(),active=true,mirrored=true,deltaMirrored=true,wrongEnvelope=false;
     const backing=new Map<string,Uint8Array>();let writes=0,lose=false;
     const b=new Uint8Array(1025).fill(9),policyBase={workspace,sender:node,receiver:node,dataset:'all',keyId:'snapshot',keyEpoch:1};
     const manifest={format:STREAM_FORMAT,workspace,sender:node,receiver:node,dataset:'all',snapshotId:'base',keyId:'snapshot',keyEpoch:1,generation:1,plainBytes:1024,cipherBytes:b.length,cipherSHA256:await sha(b),chunkSHA256s:[await sha(b)],graphId:graph,policyEpoch:1};
@@ -65,15 +69,25 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
         authenticateIntent:async(w,n,t,s,proof,i)=>{if(w!==workspace||n!==node||t!==i||proof!=='A'.repeat(86)||seen.has(Number(s)))return null;seen.add(Number(s));return {workspace:w,nodeId:n};},
         isProofRegisteredAndNotRevoked:async(w,n)=>active&&w===workspace&&n===node,
       },
-      KEY_ENVELOPE_READINESS:{resolveCommitted:async q=>({...q,recoveryFingerprint:recovery,envelopeSHA256:deltaEnvelope}),verifyReplica:async()=>deltaMirrored},
-      PHYSICAL_DELTA_STORAGE:storage,PHYSICAL_DELTA_SIGNER:{sign:body=>signPhysicalReceipt(body,privateJWK),verify:(body,s)=>verifyPhysicalReceipt(body,s,privateJWK),verifyRoot:r=>verifyHistoricalPhysicalRoot(r,privateJWK)}
+      KEY_ENVELOPE_READINESS:{resolveCommitted:async q=>reordered({...q,recoveryFingerprint:recovery,envelopeSHA256:wrongEnvelope?snapshotEnvelope:deltaEnvelope}),verifyReplica:async()=>deltaMirrored},
+      PHYSICAL_DELTA_STORAGE:{put:async (...args)=>reordered(await storage.put(...args)),read:storage.read},PHYSICAL_DELTA_SIGNER:{sign:body=>signPhysicalReceipt(body,privateJWK),verify:(body,s)=>verifyPhysicalReceipt(body,s,privateJWK),verifyRoot:r=>verifyHistoricalPhysicalRoot(r,privateJWK)}
     };
     runtime=createPhysicalRuntime(env,store,q=>baseline.physicalBaselineEvidence(q));
-    const rpc={initialize:runtime.ensureInitialized,status:runtime.status,receipt:runtime.getReceipt,publish:runtime.publish,next:runtime.next,read:runtime.download};
+    const rpc:PhysicalDeltaRPC={
+      initialize:async(c,credential)=>reordered(await runtime.ensureInitialized(reordered(c),credential)),
+      status:async(c,credential)=>reordered(await runtime.status(reordered(c),credential)),
+      receipt:async(raw,credential)=>{const r=await runtime.getReceipt(raw,credential);return r&&reordered(r);},
+      publish:async(...args)=>reordered(await runtime.publish(...args)),
+      next:async(c,generation,credential)=>{
+        const r=await runtime.next(reordered(c),generation,credential);
+        return r&&reordered({...r,receipt:reordered(r.receipt)});
+      },
+      read:runtime.download
+    };
     const http=privatePhysicalDeltaHTTP('https://machine.test/v1/physical-delta',rpc,workspace);
     let sequence=0;
     async function call(op:string,raw:string,bytes?:Uint8Array,actor=node,rollbackProof=false){
-      const action=op==='initialize'?'initialize_physical_delta':op==='next'?'physical_delta_next':op==='read'?'physical_delta_read':op;
+      const action=op==='initialize'?'initialize_physical_delta':op==='status'?'physical_delta_status':op==='next'?'physical_delta_next':op==='read'?'physical_delta_read':op;
       const intent=JSON.stringify({action,workspace,actor_node:actor,manifestSHA256:await sha(raw)});
       const to64=(v:string)=>Buffer.from(v).toString('base64url');
       const cred={nodeId:actor,token:intent,sequence:rollbackProof?sequence:++sequence,proof:'A'.repeat(86)};
@@ -89,8 +103,11 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     assert.equal(await runtime.installPhysicalPolicy(p,await signed(p)),true);
     mirrored=false;assert.equal((await call('initialize',rawChain)).status,403);mirrored=true;
     deltaMirrored=false;assert.equal((await call('initialize',rawChain)).status,403);deltaMirrored=true;
+    wrongEnvelope=true;assert.equal((await call('initialize',rawChain)).status,403);wrongEnvelope=false;
     const initialized=await call('initialize',rawChain);assert.equal(initialized.status,200);
-    assert.deepEqual(await initialized.json(),{generation:1,receiptSHA256:chain.rootReceiptSHA256});
+    const expectedRoot=JSON.stringify({generation:1,receiptSHA256:chain.rootReceiptSHA256});
+    assert.equal(await initialized.text(),expectedRoot);
+    assert.equal(await (await call('status',rawChain)).text(),expectedRoot);
     assert.equal((await call('initialize',rawChain,undefined,node,true)).status,403);
     const delta=new Uint8Array(512).fill(5);
     const raw=JSON.stringify({...chain,generation:2,previousReceiptSHA256:chain.rootReceiptSHA256,cipherBytes:delta.length,cipherSHA256:await sha(delta)});
@@ -100,12 +117,16 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     // Existing request handler references old instance, but both share durable state.
     assert.equal((await call('receipt',raw)).status,404);
     const accepted=await call('publish',raw,delta);assert.equal(accepted.status,200);
-    const receipt=await accepted.json() as {body:string,signature:string};
+    const receiptBytes=await accepted.text();
+    const receipt=JSON.parse(receiptBytes) as {body:string,signature:string};
+    assert.equal(receiptBytes,JSON.stringify({body:receipt.body,signature:receipt.signature}));
     assert.equal(await verifyPhysicalReceipt(receipt.body,receipt.signature,privateJWK),true);
     assert.equal(writes,1);
-    assert.deepEqual(await (await call('receipt',raw)).json(),receipt);
+    assert.equal(await (await call('receipt',raw)).text(),JSON.stringify({body:receipt.body,signature:receipt.signature}));
     assert.deepEqual(await (await call('publish',raw,delta)).json(),receipt);assert.equal(writes,1);
-    const next=await call('next',JSON.stringify({chain,generation:2}));assert.deepEqual(await next.json(),{entry:{manifest:raw,receipt}});
+    const next=await call('next',JSON.stringify({chain,generation:2}));
+    assert.equal(await next.text(),JSON.stringify({entry:{manifest:raw,receipt:{body:receipt.body,signature:receipt.signature}}}));
+    assert.equal(await (await call('status',rawChain)).text(),JSON.stringify({generation:2,receiptSHA256:await sha(JSON.stringify(receipt))}));
     const read=await call('read',raw);assert.deepEqual(new Uint8Array(await read.arrayBuffer()),delta);
     assert.equal((await call('read',raw,undefined,'other')).status,403);
     const over=new Uint8Array(1025),tooLarge=JSON.stringify({...chain,generation:3,previousReceiptSHA256:await sha(JSON.stringify(receipt)),cipherBytes:over.length,cipherSHA256:await sha(over)});
@@ -115,4 +136,69 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     assert.equal(backing.size,2);
     active=false;assert.equal((await call('read',raw)).status,403);assert.equal((await call('receipt',raw)).status,403);
   }finally{db.close();}
+});
+
+test('machine physical responses reject malformed RPC shapes and wrong signed scope',async()=>{
+  const chain:PhysicalChain={workspace,sender:node,receiver:node,dataset:'sqlite-db',keyId:'delta',
+    keyEpoch:1,graphId:graph,rootReceiptSHA256:'e'.repeat(64),policyEpoch:1};
+  const rawChain=JSON.stringify(chain);
+  const data=new Uint8Array([1]);
+  const raw=JSON.stringify({...chain,generation:2,previousReceiptSHA256:chain.rootReceiptSHA256,
+    cipherBytes:data.length,cipherSHA256:await sha(data)});
+  const body=physicalReceiptBody(await sha(raw),parsePhysicalManifest(raw));
+  const receipt={body,signature:'A'.repeat(86)};
+  let head:unknown={receiptSHA256:chain.rootReceiptSHA256,generation:1};
+  let result:unknown=reordered(receipt);
+  let delivery:unknown={receipt:reordered(receipt),manifest:raw};
+  const rpc:PhysicalDeltaRPC={
+    initialize:async()=>head as Awaited<ReturnType<PhysicalDeltaRPC['initialize']>>,
+    status:async()=>head as Awaited<ReturnType<PhysicalDeltaRPC['status']>>,
+    receipt:async()=>result as Awaited<ReturnType<PhysicalDeltaRPC['receipt']>>,
+    publish:async()=>result as Awaited<ReturnType<PhysicalDeltaRPC['publish']>>,
+    next:async()=>delivery as Awaited<ReturnType<PhysicalDeltaRPC['next']>>,
+    read:async()=>data,
+  };
+  const http=privatePhysicalDeltaHTTP('https://machine.test/v1/physical-delta',rpc,workspace);
+  async function call(op:string,payload:string,bytes?:Uint8Array){
+    const action=({initialize:'initialize_physical_delta',status:'physical_delta_status',next:'physical_delta_next'} as Record<string,string>)[op]??op;
+    const intent=JSON.stringify({action,workspace,actor_node:node,manifestSHA256:await sha(payload)});
+    const to64=(v:string)=>Buffer.from(v).toString('base64url');
+    const cred={nodeId:node,token:intent,sequence:1,proof:'A'.repeat(86)};
+    const content=bytes??enc.encode(payload);
+    return http(new Request('https://machine.test/v1/physical-delta/'+op,{method:op==='publish'?'PUT':'POST',
+      headers:{'content-type':bytes?'application/octet-stream':'application/json','content-length':String(content.length),
+        'Wick-Physical-Intent':to64(intent),'Wick-Physical-Credential':to64(JSON.stringify(cred)),
+        ...(bytes?{'Wick-Physical-Manifest':to64(payload)}:{})},body:content}));
+  }
+  assert.equal(await (await call('initialize',rawChain)).text(),JSON.stringify({generation:1,receiptSHA256:chain.rootReceiptSHA256}));
+  assert.throws(()=>canonicalPhysicalChain(reordered(chain)));
+  assert.deepEqual(orderedPhysicalRPCChain(reordered(chain)),chain);
+  for(const invalid of [{...chain,extra:true},{...chain,graphId:[graph]},
+    {...chain,keyEpoch:'1'},{...chain,keyId:undefined}]){
+    assert.throws(()=>orderedPhysicalRPCChain(invalid));
+  }
+  assert.throws(()=>parsePhysicalManifest(raw.replace('"previousReceiptSHA256":"'+chain.rootReceiptSHA256+'"',
+    '"previousReceiptSHA256":["'+chain.rootReceiptSHA256+'"]')));
+  for(const invalid of [null,{generation:1},{generation:1,receiptSHA256:graph},
+    {generation:0,receiptSHA256:graph},{generation:1.5,receiptSHA256:graph},
+    {generation:Number.MAX_SAFE_INTEGER+1,receiptSHA256:graph},{generation:'1',receiptSHA256:graph},
+    {generation:1,receiptSHA256:chain.rootReceiptSHA256,extra:true}]){
+    head=invalid;assert.equal((await call('status',rawChain)).status,403);
+  }
+  const nextRaw=JSON.stringify({chain,generation:2});
+  assert.equal(await (await call('next',nextRaw)).text(),JSON.stringify({entry:{manifest:raw,receipt}}));
+  assert.equal(await (await call('receipt',raw)).text(),JSON.stringify(receipt));
+  assert.equal(await (await call('publish',raw,data)).text(),JSON.stringify(receipt));
+  delivery=null;assert.equal(await (await call('next',nextRaw)).text(),'{"entry":null}');
+  result=null;assert.equal((await call('receipt',raw)).status,404);
+  for(const invalid of [{body},{...receipt,extra:true},{...receipt,body:body+' '},
+    {...receipt,signature:'A'.repeat(85)+'B'},{...receipt,signature:'A'.repeat(85)}]){
+    result=invalid;assert.equal((await call('receipt',raw)).status,403);
+    assert.equal((await call('publish',raw,data)).status,403);
+  }
+  for(const invalid of [{manifest:raw,receipt,extra:true},{manifest:raw,receipt:{...receipt,body:body+' '}},
+    {manifest:raw.replace('"generation":2','"generation":3'),receipt},
+    {manifest:raw.replace('"keyId":"delta"','"keyId":"other"'),receipt}]){
+    delivery=invalid;assert.equal((await call('next',nextRaw)).status,403);
+  }
 });

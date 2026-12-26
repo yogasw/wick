@@ -33,15 +33,30 @@ type Head={chain:PhysicalChain,generation:number,receiptSHA256:string,active:boo
 type Committed={manifest:PhysicalDelta,receipt:Receipt,receiptSHA256:string};
 function chainOf(v:PhysicalChain):PhysicalChain {return {workspace:v.workspace,sender:v.sender,receiver:v.receiver,dataset:v.dataset,keyId:v.keyId,keyEpoch:v.keyEpoch,graphId:v.graphId,rootReceiptSHA256:v.rootReceiptSHA256,policyEpoch:v.policyEpoch}}
 function chainValid(v:PhysicalChain){return [v.workspace,v.sender,v.receiver,v.dataset,v.keyId].every(s=>typeof s==="string"&&part.test(s))&&[v.rootReceiptSHA256,v.graphId].every(s=>typeof s==="string"&&hash.test(s))&&Number.isSafeInteger(v.keyEpoch)&&v.keyEpoch>0&&v.keyEpoch<=0xffffffff&&Number.isSafeInteger(v.policyEpoch)&&v.policyEpoch>0;}
+// Private RPC transports can reorder object properties. Rebuild only the exact
+// validated scope; callers still authenticate the canonical signed intent.
+export function orderedPhysicalRPCChain(raw:unknown):PhysicalChain {
+ if(!raw||typeof raw!=="object"||Array.isArray(raw))throw deny();
+ const v=chainOf(raw as PhysicalChain);
+ const keys=Object.keys(v);
+ if(Object.keys(raw).length!==keys.length||!keys.every(k=>Object.hasOwn(raw,k))||!chainValid(v))throw deny();
+ return v;
+}
 export function canonicalPhysicalChain(raw:unknown):PhysicalChain {
  if(!raw||typeof raw!=="object"||Array.isArray(raw))throw deny();
- const v=chainOf(raw as PhysicalChain);if(JSON.stringify(v)!==JSON.stringify(raw)||!chainValid(v))throw deny();return v;
+ const v=orderedPhysicalRPCChain(raw);if(JSON.stringify(v)!==JSON.stringify(raw))throw deny();return v;
 }
 export function parsePhysicalManifest(raw:string):PhysicalDelta {
  if(typeof raw!=="string"||raw.length>4096)throw deny();
  const v=JSON.parse(raw);if(!v||typeof v!=="object"||Array.isArray(v))throw deny();const c=chainOf(v),m={...c,generation:v.generation,previousReceiptSHA256:v.previousReceiptSHA256,cipherBytes:v.cipherBytes,cipherSHA256:v.cipherSHA256};
- if(JSON.stringify(m)!==raw||!chainValid(c)||!hash.test(m.previousReceiptSHA256)||!hash.test(m.cipherSHA256)||!Number.isSafeInteger(m.generation)||m.generation<2||m.generation>physicalGenerationLimit||!Number.isSafeInteger(m.cipherBytes)||m.cipherBytes<1||m.cipherBytes>physicalCipherLimit)throw deny();
+ if(JSON.stringify(m)!==raw||!chainValid(c)||typeof m.previousReceiptSHA256!=="string"||!hash.test(m.previousReceiptSHA256)||typeof m.cipherSHA256!=="string"||!hash.test(m.cipherSHA256)||!Number.isSafeInteger(m.generation)||m.generation<2||m.generation>physicalGenerationLimit||!Number.isSafeInteger(m.cipherBytes)||m.cipherBytes<1||m.cipherBytes>physicalCipherLimit)throw deny();
  return m;
+}
+// The receipt body is shared by the authority and machine response boundary.
+export function physicalReceiptBody(id:string,m:PhysicalDelta):string {
+ return JSON.stringify(["wick-physical-delta-receipt-v1",id,m.workspace,m.sender,m.receiver,
+  m.dataset,m.keyId,m.keyEpoch,m.graphId,m.policyEpoch,m.rootReceiptSHA256,
+  m.previousReceiptSHA256,m.generation,m.cipherBytes,m.cipherSHA256]);
 }
 const slot=(c:PhysicalChain)=>"physical:chain:"+JSON.stringify([c.workspace,c.dataset,c.sender,c.receiver]);
 const resultKey=(id:string)=>"physical:receipt:"+id;
@@ -58,7 +73,8 @@ export function createPhysicalAuthority(d:PhysicalAuthorityDeps){
  }
  // Idempotent enrolled bootstrap: no caller-chosen policy is installed.
  async function ensureInitialized(c:PhysicalChain,credential:unknown){
-  const canonical=canonicalPhysicalChain(c),id=await digest(enc.encode(JSON.stringify(canonical)));
+  const canonical=orderedPhysicalRPCChain(c),id=await digest(enc.encode(JSON.stringify(canonical)));
+  c=canonical;
   if(await d.authenticate(c.sender,JSON.stringify({action:"initialize_physical_delta",workspace:c.workspace,actor_node:c.sender,manifestSHA256:id}),credential)!==true||
    await d.approveRoot(c,credential)!==true||await d.authorize(c)!==true)throw deny();
   return d.store.atomic(tx=>{
@@ -69,7 +85,7 @@ export function createPhysicalAuthority(d:PhysicalAuthorityDeps){
   });
  }
  async function status(c:PhysicalChain,credential:unknown){
-  c=canonicalPhysicalChain(c);
+  c=orderedPhysicalRPCChain(c);
   const id=await digest(enc.encode(JSON.stringify(c)));
   if(await d.authenticate(c.sender,JSON.stringify({action:"physical_delta_status",workspace:c.workspace,actor_node:c.sender,manifestSHA256:id}),credential)!==true)throw deny();
   await current(c);
@@ -92,7 +108,7 @@ export function createPhysicalAuthority(d:PhysicalAuthorityDeps){
   return checkStorageManifest(m,id,operation==="read");
  }
  async function next(c:PhysicalChain,generation:number,credential:unknown){
-  c=canonicalPhysicalChain(c);
+  c=orderedPhysicalRPCChain(c);
   if(!Number.isSafeInteger(generation)||generation<2||generation>physicalGenerationLimit)throw deny();
   const id=await digest(enc.encode(JSON.stringify({chain:c,generation})));
   if(await d.authenticate(c.receiver,JSON.stringify({action:"physical_delta_next",workspace:c.workspace,actor_node:c.receiver,manifestSHA256:id}),credential)!==true)throw deny();
@@ -131,10 +147,14 @@ export function createPhysicalAuthority(d:PhysicalAuthorityDeps){
   const object=objectKey(m,id);
   await current(m);
   const evidence=await d.storeAndVerify(object,exactBody,m);
-  if(!eq(evidence,{object,cipherBytes:m.cipherBytes,cipherSHA256:m.cipherSHA256,verified:true}))throw deny();
+  const expected={object,cipherBytes:m.cipherBytes,cipherSHA256:m.cipherSHA256,verified:true};
+  const fields=Object.keys(expected) as (keyof StorageEvidence)[];
+  if(!evidence||typeof evidence!=="object"||Array.isArray(evidence)||
+    Object.keys(evidence).length!==fields.length||
+    !fields.every(k=>Object.hasOwn(evidence,k)&&evidence[k]===expected[k]))throw deny();
   await current(m);
   // No plaintext hash, database bytes, keys or tokens in receipt.
-  const bodyToSign=JSON.stringify(["wick-physical-delta-receipt-v1",id,m.workspace,m.sender,m.receiver,m.dataset,m.keyId,m.keyEpoch,m.graphId,m.policyEpoch,m.rootReceiptSHA256,m.previousReceiptSHA256,m.generation,m.cipherBytes,m.cipherSHA256]);
+  const bodyToSign=physicalReceiptBody(id,m);
   const signature=await d.sign(bodyToSign);
   if(typeof signature!=="string"||signature.length>1024||!signature||await d.verifySignature(bodyToSign,signature)!==true)throw deny();
   await current(m);

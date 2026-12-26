@@ -59,3 +59,16 @@ after restore into an isolated destination. Verify that repeated schedules and
 manual requests never publish a second full baseline without explicit
 authorization. Production pairing, bucket bindings and live uploads remain off
 until these checks pass and deployment is separately approved.
+
+### Physical delta machine serialization
+
+The native physical transport requires canonical Go JSON bytes. Private Worker
+and Durable Object RPC object property order is not a wire-format guarantee.
+The machine ingress keeps strict canonical request/manifest bytes and reconstructs
+ordered head, receipt and delivery responses only after exact field, scope and
+signature-format checks. The coordinator reconstructs exact typed chain and
+envelope scopes at the private RPC boundary before checking the original
+proof-bound intent; storage acknowledgement fields are checked individually.
+Signed receipt bodies and signatures are preserved unchanged. This does not
+authorize a new chain, bypass proof verification, renew a policy or permit an
+implicit full snapshot fallback.
