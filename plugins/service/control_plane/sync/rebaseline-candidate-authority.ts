@@ -1,0 +1,593 @@
+import { rebaselineWindowSeconds } from './rebaseline-owner-view.ts';
+// Private candidate evidence composer. It stages signed *metadata* only, no
+// provider grant, key deposit, generic public route or root activation. Private
+// machine and owner access requires the exact verified graph readiness.
+import type { Store } from '../worker/src/types.ts';
+import { digest } from '../worker/src/auth.ts';
+import { baselineSourcePinMatches, canonicalBaselineProposal } from './baseline-policy-contract.ts';
+import {
+  canonicalPhysicalOwnerProposal,
+  physicalDER,
+  physicalLocalDomain,
+  physicalProposalDigest
+} from './physical-owner-contract.ts';
+import { canonicalPhysicalChain, physicalGenerationLimit } from './physical-delta-authority.ts';
+import type { PhysicalChain } from './physical-delta-authority.ts';
+import { physicalHex, physicalPolicyDomain, physicalSignature } from './physical-delta-policy.ts';
+import {
+  canonicalRebaselineProposal,
+  canonicalRebaselineValidator,
+  rebaselineAudience,
+  rebaselineProposalSHA256,
+  rebaselineSourcePinSHA256
+} from './rebaseline-approval.ts';
+import type {
+  RebaselineProposal,
+  RebaselineCurrentEvidence,
+  RebaselineValidator
+} from './rebaseline-approval.ts';
+import type { createPhysicalRuntime } from './physical-delta-runtime.ts';
+import type { createLegacyOwnerPolicyStepUp } from './owner-policy-legacy-stepup.ts';
+const deny = () => Error('rebaseline_candidate_denied'),
+  hash = /^[a-f0-9]{64}$/u,
+  id = /^[A-Za-z0-9_-]{1,64}$/u;
+const enc = new TextEncoder(),
+  eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const exact = (v: unknown, k: string[]) =>
+  !!v &&
+  typeof v === 'object' &&
+  !Array.isArray(v) &&
+  Object.keys(v).length === k.length &&
+  k.every((x) => Object.hasOwn(v, x));
+const hex = (v: unknown): v is string => typeof v === 'string' && hash.test(v);
+const positive = (v: unknown, max = Number.MAX_SAFE_INTEGER) =>
+  Number.isSafeInteger(v) && Number(v) > 0 && Number(v) <= max;
+const base64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
+type NativePreparation = {
+  format: string;
+  operationId: string;
+  workspace: string;
+  sourceNode: string;
+  graphId: string;
+  priorManifestSHA256: string;
+  priorPhysicalProvisionSHA256: string;
+  priorChain: PhysicalChain;
+  priorHead: { generation: number;
+      receiptSHA256: string };
+  snapshotId: string;
+  keyId: string;
+  keyEpoch: number;
+  policyEpoch: number;
+  deltaKeyId: string;
+  deltaKeyEpoch: number;
+  localRecoveryFingerprint: string;
+  workspaceRecoveryFingerprint: string;
+  issuedAt: number;
+  expiresAt: number;
+};
+/** Carries opaque candidate metadata and digest pins before any approved upload. */
+export type NativePreparedEnvelopes = {
+  preparation: NativePreparation;
+  localEnvelopeSHA256: string;
+  workspaceEnvelopeSHA256: string;
+  deltaEnvelopeSHA256: string;
+  deltaLocalWrappedSHA256: string;
+};
+/** Existing independently verified owner packages retained for rebaseline continuity. */
+export type RebaselineOwnerPackages = NonNullable<
+  ReturnType<ReturnType<typeof createLegacyOwnerPolicyStepUp>['readRebaselineOwnerPackages']>
+>;
+type Current = Awaited<ReturnType<ReturnType<typeof createPhysicalRuntime>['rebaselineCurrent']>>;
+/** Private authority dependencies for independently verified current candidate evidence. */
+export interface CandidateDeps {
+  store: Store;
+  workspace: string;
+  graphId: string;
+  ownerPublicJWK: string;
+  ownerFingerprint: string;
+  sourcePin: string;
+  // Only existing identity authority consumes this exact intent. Never store
+  // a token, proof or sequence. Read-current dependencies are private.
+  authenticate: (
+    workspace: string,
+    node: string,
+    intent: string,
+    credential: unknown
+  ) => Promise<boolean>;
+  live: (workspace: string, node: string) => Promise<boolean>;
+  ownerPackages: (workspace: string, node: string) => Promise<RebaselineOwnerPackages | null>;
+  // Independently configured exact already-enrolled validation recipient.
+  // Never accept a device choice or public key from source candidate data.
+  validatorIdentity: (
+    workspace: string,
+    sourceNode: string,
+    graph: string
+  ) => Promise<RebaselineValidator | null>;
+  current: (chain: PhysicalChain) => Promise<Current>;
+  now?: () => number;
+}
+/** Rejects candidate-controlled old scope, limits and arbitrary target identifiers. */
+export function canonicalNativePreparedEnvelopes(
+  raw: unknown,
+  workspace: string,
+  graph: string,
+  now: number
+): NativePreparedEnvelopes {
+  if (
+    !exact(raw, [
+      'preparation',
+      'localEnvelopeSHA256',
+      'workspaceEnvelopeSHA256',
+      'deltaEnvelopeSHA256',
+      'deltaLocalWrappedSHA256'
+    ])
+  )
+    throw deny();
+  const r = raw as NativePreparedEnvelopes,
+    v = r.preparation;
+  if (!v || !v.priorHead) throw deny();
+  const p: NativePreparation = {
+    format: v.format,
+    operationId: v.operationId,
+    workspace: v.workspace,
+    sourceNode: v.sourceNode,
+    graphId: v.graphId,
+    priorManifestSHA256: v.priorManifestSHA256,
+    priorPhysicalProvisionSHA256: v.priorPhysicalProvisionSHA256,
+    priorChain: canonicalPhysicalChain(v.priorChain),
+    priorHead: { generation: v.priorHead.generation, receiptSHA256: v.priorHead.receiptSHA256 },
+    snapshotId: v.snapshotId,
+    keyId: v.keyId,
+    keyEpoch: v.keyEpoch,
+    policyEpoch: v.policyEpoch,
+    deltaKeyId: v.deltaKeyId,
+    deltaKeyEpoch: v.deltaKeyEpoch,
+    localRecoveryFingerprint: v.localRecoveryFingerprint,
+    workspaceRecoveryFingerprint: v.workspaceRecoveryFingerprint,
+    issuedAt: v.issuedAt,
+    expiresAt: v.expiresAt
+  };
+  const c = p.priorChain,
+    canonical = {
+      preparation: p,
+      localEnvelopeSHA256: r.localEnvelopeSHA256,
+      workspaceEnvelopeSHA256: r.workspaceEnvelopeSHA256,
+      deltaEnvelopeSHA256: r.deltaEnvelopeSHA256,
+      deltaLocalWrappedSHA256: r.deltaLocalWrappedSHA256
+    };
+  if (
+    !eq(raw, canonical) ||
+    p.format !== 'wick-control-plane-rebaseline-preparation-v1' ||
+    !hex(p.operationId) ||
+    p.workspace !== workspace ||
+    p.graphId !== graph ||
+    !hex(graph) ||
+    !id.test(p.sourceNode) ||
+    c.workspace !== workspace ||
+    c.graphId !== graph ||
+    c.sender !== p.sourceNode ||
+    c.receiver !== p.sourceNode ||
+    c.dataset !== 'sqlite-db' ||
+    ![
+      p.priorManifestSHA256,
+      p.priorPhysicalProvisionSHA256,
+      p.priorHead.receiptSHA256,
+      p.localRecoveryFingerprint,
+      p.workspaceRecoveryFingerprint,
+      r.localEnvelopeSHA256,
+      r.workspaceEnvelopeSHA256,
+      r.deltaEnvelopeSHA256,
+      r.deltaLocalWrappedSHA256
+    ].every(hex) ||
+    p.localRecoveryFingerprint === p.workspaceRecoveryFingerprint ||
+    new Set([
+      r.localEnvelopeSHA256,
+      r.workspaceEnvelopeSHA256,
+      r.deltaEnvelopeSHA256,
+      r.deltaLocalWrappedSHA256
+    ]).size !== 4 ||
+    !positive(p.priorHead.generation, physicalGenerationLimit) ||
+    (p.priorHead.generation === 1 && p.priorHead.receiptSHA256 !== c.rootReceiptSHA256) ||
+    p.snapshotId !== 'rb-' + p.operationId ||
+    p.keyId !== 'rb-data-' + p.operationId ||
+    p.deltaKeyId !== 'rb-delta-' + p.operationId ||
+    p.deltaKeyEpoch !== p.keyEpoch ||
+    !positive(p.keyEpoch, 0xffffffff) ||
+    !positive(p.policyEpoch) ||
+    !positive(p.issuedAt) ||
+    !positive(p.expiresAt) ||
+    p.issuedAt > now ||
+    p.expiresAt <= now ||
+    p.expiresAt - p.issuedAt > rebaselineWindowSeconds
+  )
+    throw deny();
+  return canonical;
+}
+/** Identifies exact prepared envelopes without exposing their contents. */
+export const nativeRebaselineCandidateDigest = (p: NativePreparedEnvelopes) =>
+  physicalHex('wick/control-plane-rebaseline-candidate/v1\0' + JSON.stringify(p));
+function boundedJSON(raw: unknown) {
+  if (typeof raw !== 'string' || raw.length > 65536) throw deny();
+  const parsed = JSON.parse(raw);
+  if (JSON.stringify(parsed) !== raw) throw deny();
+  return parsed;
+}
+/** Reuses existing signed owner packages and independent source pins. */
+export async function verifyRebaselineOwnerPackages(
+  saved: RebaselineOwnerPackages,
+  d: Pick<
+    CandidateDeps,
+    'workspace' | 'graphId' | 'ownerPublicJWK' | 'ownerFingerprint' | 'sourcePin'
+  >,
+  node: string,
+  now: number
+) {
+  const b = saved.baseline,
+    s = saved.physical;
+  if (
+    !exact(b, ['trust', 'policy', 'owner_public_der']) ||
+    !exact(s, ['proposalSHA256', 'workspace', 'actor_node', 'provisioning']) ||
+    s.workspace !== d.workspace ||
+    s.actor_node !== node
+  )
+    throw deny();
+  const t = boundedJSON(b.trust),
+    p = boundedJSON(b.policy),
+    local = boundedJSON(s.provisioning);
+  if (
+    !exact(t, ['trust', 'signature']) ||
+    !exact(p, ['policy', 'signature']) ||
+    !exact(local, ['owner_public_der', 'policy', 'signature']) ||
+    !p.policy ||
+    !positive(p.policy.issued_at) ||
+    p.policy.issued_at > now
+  )
+    throw deny();
+  const canonical = canonicalBaselineProposal(
+    { trust: t.trust, policy: p.policy },
+    d.workspace,
+    p.policy.issued_at
+  );
+  if (
+    !eq(canonical.trust, t.trust) ||
+    !eq(canonical.policy, p.policy) ||
+    canonical.policy.node_id !== node ||
+    canonical.policy.graph_id !== d.graphId ||
+    canonical.trust.custody_mode !== 'same-node-local' ||
+    canonical.policy.local_loss_accepted !== true
+  )
+    throw deny();
+  const j = JSON.parse(d.ownerPublicJWK);
+  if (
+    !exact(j, ['crv', 'kty', 'x', 'y']) ||
+    j.crv !== 'P-256' ||
+    j.kty !== 'EC' ||
+    (await digest(JSON.stringify({ crv: j.crv, kty: j.kty, x: j.x, y: j.y }))) !==
+      d.ownerFingerprint ||
+    canonical.trust.owner_fingerprint !== d.ownerFingerprint ||
+    canonical.trust.receipt_fingerprint === d.ownerFingerprint
+  )
+    throw deny();
+  const key = await crypto.subtle.importKey(
+      'jwk',
+      j,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['verify']
+    ),
+    exported = await crypto.subtle.exportKey('spki', key);
+  if (!(exported instanceof ArrayBuffer)) throw deny();
+  const der = base64(new Uint8Array(exported));
+  if (b.owner_public_der !== der || local.owner_public_der !== der) throw deny();
+  const verify = (domain: string, body: unknown, signature: Uint8Array) =>
+    crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      key,
+      signature,
+      enc.encode(domain + JSON.stringify(body))
+    );
+  if (
+    !(await verify(
+      'wick/control-plane/baseline-trust/v1\0',
+      canonical.trust,
+      physicalDER(t.signature)
+    )) ||
+    !(await verify(
+      'wick/control-plane-local-baseline-policy/v1\0',
+      canonical.policy,
+      physicalDER(p.signature)
+    ))
+  )
+    throw deny();
+  if (
+    !exact(local.policy, [
+      'format',
+      'remote',
+      'remote_signature',
+      'source',
+      'receipt_public_path',
+      'local_wrapped_sha256',
+      'journal_dir',
+      'max_changed_bytes',
+      'request_interval_millis'
+    ]) ||
+    !eq(local.policy.source, canonical.policy)
+  )
+    throw deny();
+  const { remote_signature, ...unsigned } = local.policy,
+    proposal = canonicalPhysicalOwnerProposal(
+      {
+        trust: canonical.trust,
+        trust_signature: t.signature,
+        source_signature: p.signature,
+        policy: unsigned
+      },
+      d.workspace,
+      now
+    );
+  if (
+    (await physicalProposalDigest(proposal)) !== s.proposalSHA256 ||
+    !eq(proposal.policy, unsigned) ||
+    !(await verify(physicalLocalDomain, local.policy, physicalDER(local.signature))) ||
+    !(await verify(
+      physicalPolicyDomain,
+      proposal.policy.remote,
+      physicalSignature(remote_signature)
+    ))
+  )
+    throw deny();
+  const pin = JSON.parse(d.sourcePin);
+  if (!baselineSourcePinMatches(canonical, pin)) throw deny();
+  return {
+    trust: canonical.trust,
+    policy: canonical.policy,
+    journalDir: proposal.policy.journal_dir,
+    remote: proposal.policy.remote,
+    remoteSignature: remote_signature,
+    maxChangedBytes: proposal.policy.max_changed_bytes,
+    maxCipherBytes: proposal.policy.remote.maxCipherBytes,
+    requestIntervalMillis: proposal.policy.request_interval_millis,
+    oldLocalWrappedSHA256: proposal.policy.local_wrapped_sha256,
+    baselinePolicySHA256: await physicalHex(b.policy),
+    physicalPolicySHA256: await physicalHex(s.provisioning),
+    sourcePinSHA256: await rebaselineSourcePinSHA256(pin)
+  };
+}
+const candidateKey = (w: string, n: string) => 'rebaseline:candidate:' + JSON.stringify([w, n]);
+type Row = { native: NativePreparedEnvelopes;
+    proposal: RebaselineProposal;
+    digest: string };
+/** Builds canonical candidate evidence from trusted prior state before owner approval. */
+export function createRebaselineCandidateAuthority(d: CandidateDeps) {
+  const now = () => Math.floor((d.now ?? Date.now)() / 1000);
+  async function derive(native: NativePreparedEnvelopes) {
+    const n = native.preparation,
+      source = n.sourceNode;
+    if ((await d.live(d.workspace, source)) !== true) throw deny();
+    const saved = await d.ownerPackages(d.workspace, source),
+      validator = canonicalRebaselineValidator(
+        await d.validatorIdentity(d.workspace, source, d.graphId)
+      );
+    if (
+      !saved ||
+      validator.nodeId === source ||
+      (await d.live(d.workspace, validator.nodeId)) !== true
+    )
+      throw deny();
+    const verified = await verifyRebaselineOwnerPackages(saved, d, source, now()),
+      p = verified.policy,
+      r = verified.remote,
+      c = r.chain;
+    if (
+      !eq(n.priorChain, c) ||
+      n.priorPhysicalProvisionSHA256 !== verified.physicalPolicySHA256 ||
+      n.priorManifestSHA256 !== r.baselineManifestSHA256 ||
+      n.localRecoveryFingerprint !== r.recoveryFingerprint ||
+      n.keyEpoch !== Math.max(r.baselineKeyEpoch, c.keyEpoch) + 1 ||
+      n.policyEpoch !== Math.max(r.baselinePolicyEpoch, c.policyEpoch) + 1 ||
+      n.expiresAt > r.expiresAt ||
+      native.localEnvelopeSHA256 === r.baselineEnvelopeSHA256 ||
+      native.localEnvelopeSHA256 === r.deltaEnvelopeSHA256 ||
+      native.deltaEnvelopeSHA256 === r.baselineEnvelopeSHA256 ||
+      native.deltaEnvelopeSHA256 === r.deltaEnvelopeSHA256 ||
+      native.deltaLocalWrappedSHA256 === verified.oldLocalWrappedSHA256
+    )
+      throw deny();
+    const e = await d.current(c);
+    if (
+      !eq(e.physicalPolicy, { policy: r, signature: verified.remoteSignature }) ||
+      !eq(e.head, n.priorHead) ||
+      n.workspaceRecoveryFingerprint !== e.workspaceRecoveryFingerprint ||
+      [
+        native.localEnvelopeSHA256,
+        native.workspaceEnvelopeSHA256,
+        native.deltaEnvelopeSHA256,
+        native.deltaLocalWrappedSHA256
+      ].includes(e.workspaceRecoveryEnvelopeSHA256) ||
+      !hex(e.baselineCurrentReceiptSHA256)
+    )
+      throw deny();
+    const proposal = canonicalRebaselineProposal(
+      {
+        version: 1,
+        signerAudience: rebaselineAudience,
+        operationId: n.operationId,
+        workspace: d.workspace,
+        sourceNode: source,
+        dataset: 'all',
+        sender: source,
+        receiver: source,
+        graphId: d.graphId,
+        prior: {
+          baselineManifestSHA256: r.baselineManifestSHA256,
+          baselineRootReceiptSHA256: c.rootReceiptSHA256,
+          baselineCurrentReceiptSHA256: e.baselineCurrentReceiptSHA256,
+          baselinePolicySHA256: verified.baselinePolicySHA256,
+          baselineKeyId: r.baselineKeyId,
+          baselineKeyEpoch: r.baselineKeyEpoch,
+          baselinePolicyEpoch: r.baselinePolicyEpoch,
+          physicalPolicySHA256: verified.physicalPolicySHA256,
+          physicalChain: c,
+          headGeneration: e.head.generation,
+          headReceiptSHA256: e.head.receiptSHA256
+        },
+        target: {
+          snapshotId: n.snapshotId,
+          keyId: n.keyId,
+          keyEpoch: n.keyEpoch,
+          policyEpoch: n.policyEpoch,
+          generation: 1,
+          envelopeSHA256: native.localEnvelopeSHA256,
+          sourceRecoveryFingerprint: n.localRecoveryFingerprint,
+          workspaceEnvelopeSHA256: native.workspaceEnvelopeSHA256,
+          deltaKeyId: n.deltaKeyId,
+          deltaKeyEpoch: n.deltaKeyEpoch,
+          deltaEnvelopeSHA256: native.deltaEnvelopeSHA256,
+          deltaLocalWrappedSHA256: native.deltaLocalWrappedSHA256,
+          maxChangedBytes: verified.maxChangedBytes,
+          maxCipherBytes: verified.maxCipherBytes,
+          requestIntervalMillis: verified.requestIntervalMillis,
+          maxPlainBytes: p.capture.MaxPlainBytes,
+          maxSpoolQuotaBytes: p.capture.SpoolQuotaBytes,
+          maxScratchQuotaBytes: p.capture.ScratchQuotaBytes
+        },
+        validator,
+        workspaceRecoveryFingerprint: n.workspaceRecoveryFingerprint,
+        sourcePinSHA256: verified.sourcePinSHA256,
+        schemaSHA256: p.capture.ExpectedSchema,
+        issuedAt: n.issuedAt,
+        expiresAt: n.expiresAt
+      },
+      d.workspace,
+      now()
+    );
+    // After cross-service reads, require the exact owner packages, authority
+    // head/receipt and registered source still current. No provider writes.
+    if (
+      (await d.live(d.workspace, source)) !== true ||
+      !eq(await d.ownerPackages(d.workspace, source), saved) ||
+      !eq(await d.current(c), e) ||
+      !eq(await d.validatorIdentity(d.workspace, source, d.graphId), validator) ||
+      (await d.live(d.workspace, validator.nodeId)) !== true ||
+      (await d.live(d.workspace, source)) !== true
+    )
+      throw deny();
+    return proposal;
+  }
+  async function enroll(raw: unknown, credential: unknown) {
+    try {
+      const native = canonicalNativePreparedEnvelopes(raw, d.workspace, d.graphId, now()),
+        n = native.preparation;
+      const candidateSHA256 = await nativeRebaselineCandidateDigest(native);
+      const intent = JSON.stringify({
+        action: 'propose_rebaseline_candidate',
+        workspace: d.workspace,
+        actor_node: n.sourceNode,
+        candidateSHA256
+      });
+      if ((await d.authenticate(d.workspace, n.sourceNode, intent, credential)) !== true)
+        throw deny();
+      const proposal = await derive(native),
+        digest = await rebaselineProposalSHA256(proposal),
+        row = { native, proposal, digest };
+      const key = candidateKey(d.workspace, n.sourceNode);
+      if (
+        (await d.live(d.workspace, n.sourceNode)) !== true ||
+        (await d.live(d.workspace, proposal.validator.nodeId)) !== true ||
+        n.expiresAt <= now()
+      )
+        throw deny();
+      return d.store.atomic((tx) => {
+        const old = tx.get<Row>(key);
+        if (old && !eq(old, row)) throw deny();
+        if (!old) tx.put(key, row);
+        return { proposalSHA256: digest, status: 'awaiting-owner' as const };
+      });
+    } catch {
+      return null;
+    }
+  }
+  // Feed the exact same independently recomputed proposal to the existing
+  // private signer. A stale, revoked, lost or changed candidate is unusable.
+  async function current(
+    workspace: string,
+    node: string,
+    graph: string
+  ): Promise<RebaselineCurrentEvidence | null> {
+    try {
+      if (workspace !== d.workspace || graph !== d.graphId || !id.test(node)) throw deny();
+      const key = candidateKey(workspace, node),
+        row = d.store.get<Row>(key);
+      if (!row) throw deny();
+      const native = canonicalNativePreparedEnvelopes(row.native, workspace, graph, now());
+      if (native.preparation.sourceNode !== node) throw deny();
+      const proposal = await derive(native),
+        digest = await rebaselineProposalSHA256(proposal);
+      if (
+        !eq(proposal, row.proposal) ||
+        digest !== row.digest ||
+        (await d.live(workspace, node)) !== true ||
+        (await d.live(workspace, proposal.validator.nodeId)) !== true ||
+        proposal.expiresAt <= now() ||
+        !eq(d.store.get<Row>(key), row)
+      )
+        throw deny();
+      return {
+        active: true,
+        prior: proposal.prior,
+        candidateProposalSHA256: digest,
+        validator: proposal.validator,
+        workspaceRecoveryFingerprint: proposal.workspaceRecoveryFingerprint,
+        sourcePinSHA256: proposal.sourcePinSHA256,
+        schemaSHA256: proposal.schemaSHA256,
+        maxPlainBytes: proposal.target.maxPlainBytes,
+        maxSpoolQuotaBytes: proposal.target.maxSpoolQuotaBytes,
+        maxScratchQuotaBytes: proposal.target.maxScratchQuotaBytes,
+        maxChangedBytes: proposal.target.maxChangedBytes,
+        maxCipherBytes: proposal.target.maxCipherBytes,
+        requestIntervalMillis: proposal.target.requestIntervalMillis
+      };
+    } catch {
+      return null;
+    }
+  }
+  async function review(workspace: string, node: string, graph: string) {
+    const evidence = await current(workspace, node, graph);
+    if (!evidence) return null;
+    const row = d.store.get<Row>(candidateKey(workspace, node));
+    return row &&
+      row.digest === evidence.candidateProposalSHA256 &&
+      (await rebaselineProposalSHA256(row.proposal)) === row.digest &&
+      row.proposal.expiresAt > now() &&
+      (await d.live(workspace, node)) === true &&
+      eq(d.store.get<Row>(candidateKey(workspace, node)), row)
+      ? row.proposal
+      : null;
+  }
+  // Metadata-only exact retained reference for historical owner status and
+  // signed activation replay. It is never current candidate authorization.
+  async function retainedReference(workspace: string, node: string, graph: string) {
+    try {
+      if (workspace !== d.workspace || graph !== d.graphId || !id.test(node)) return null;
+      const key = candidateKey(workspace, node),
+        row = d.store.get<Row>(key);
+      if (
+        !row ||
+        row.proposal.sourceNode !== node ||
+        row.proposal.workspace !== workspace ||
+        row.proposal.graphId !== graph ||
+        (await rebaselineProposalSHA256(row.proposal)) !== row.digest ||
+        !eq(d.store.get(key), row)
+      )
+        return null;
+      return {
+        operationId: row.proposal.operationId,
+        sourceNode: node,
+        proposalSHA256: row.digest
+      };
+    } catch {
+      return null;
+    }
+  }
+  return { enroll, current, review, retainedReference };
+}

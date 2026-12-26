@@ -238,12 +238,12 @@ func r2NoswapMount(mountinfo, path string) bool {
 	}
 	return false
 }
-func r2JoinScratch(configured string, plain int64) (string, func(), error) {
+func r2JoinScratchChecked(configured string, plain int64) (string, func() error, error) {
 	if configured == "" {
 		configured = "/dev/shm"
 	}
-	if !canonicalNodePath(configured) {
-		return "", func() {}, errJoinR2Native
+	if !canonicalNodePath(configured) || plain <= 0 || plain > 512<<20 {
+		return "", func() error { return nil }, errJoinR2Native
 	}
 	// Do not allow plaintext to spill into unverified swap. Prefer a
 	// dedicated tmpfs mounted noswap (Linux >=6.4). Verify its exact mount
@@ -251,27 +251,63 @@ func r2JoinScratch(configured string, plain int64) (string, func(), error) {
 	// no active swap a trusted tmpfs can also be used.
 	swaps, e := os.ReadFile("/proc/swaps")
 	if e != nil {
-		return "", func() {}, errJoinR2Native
+		return "", func() error { return nil }, errJoinR2Native
 	}
 	if len(strings.Split(strings.TrimSpace(string(swaps)), "\n")) != 1 {
 		mounts, e := os.ReadFile("/proc/self/mountinfo")
 		if e != nil || !r2NoswapMount(string(mounts), configured) {
-			return "", func() {}, errJoinR2Native
+			return "", func() error { return nil }, errJoinR2Native
 		}
+	}
+	root, e := os.Lstat(configured)
+	if e != nil || !root.IsDir() || root.Mode()&os.ModeSymlink != 0 {
+		return "", func() error { return nil }, errJoinR2Native
 	}
 	var fs unix.Statfs_t
 	if unix.Statfs(configured, &fs) != nil || fs.Type != unix.TMPFS_MAGIC || fs.Flags&(unix.ST_NOSUID|unix.ST_NODEV|unix.ST_NOEXEC) != (unix.ST_NOSUID|unix.ST_NODEV|unix.ST_NOEXEC) || int64(fs.Bavail)*fs.Bsize < plain+(8<<20) {
-		return "", func() {}, errJoinR2Native
+		return "", func() error { return nil }, errJoinR2Native
 	}
 	dir, e := os.MkdirTemp(configured, "wick-r2-join-")
 	if e != nil {
-		return "", func() {}, e
+		return "", func() error { return nil }, e
 	}
 	if e = os.Chmod(dir, 0700); e != nil {
 		os.RemoveAll(dir)
-		return "", func() {}, e
+		return "", func() error { return nil }, e
 	}
-	return dir, func() { os.RemoveAll(dir) }, nil
+	created, e := os.Lstat(dir)
+	if e != nil || !created.IsDir() || created.Mode().Perm() != 0700 {
+		_ = os.RemoveAll(dir)
+		return "", func() error { return nil }, errJoinR2Native
+	}
+	return dir, func() error {
+		currentRoot, e := os.Lstat(configured)
+		if e != nil || !os.SameFile(root, currentRoot) {
+			return errJoinR2Native
+		}
+		current, e := os.Lstat(dir)
+		if e != nil || !os.SameFile(created, current) || current.Mode().Perm() != 0700 {
+			return errJoinR2Native
+		}
+		if e := os.RemoveAll(dir); e != nil {
+			return e
+		}
+		if _, e := os.Lstat(dir); !errors.Is(e, os.ErrNotExist) {
+			return errJoinR2Native
+		}
+		currentRoot, e = os.Lstat(configured)
+		if e != nil || !os.SameFile(root, currentRoot) {
+			return errJoinR2Native
+		}
+		return nil
+	}, nil
+}
+
+// The old preview path retains its existing cleanup signature. Detached
+// rebaseline proof uses the checked cleanup and refuses to attest on failure.
+func r2JoinScratch(configured string, plain int64) (string, func(), error) {
+	dir, cleanup, err := r2JoinScratchChecked(configured, plain)
+	return dir, func() { _ = cleanup() }, err
 }
 func r2JoinPreviewSQLite(ctx context.Context, path string, i nodeclient.JoinRestoreIntent, schema string) (r2JoinPreview, error) {
 	result := r2JoinPreview{ManifestDigest: i.ManifestDigest, ReceiptDigest: i.ReceiptDigest, SchemaDigest: schema, VerifiedAt: time.Now().UnixMilli()}
@@ -289,19 +325,11 @@ func r2JoinPreviewSQLite(ctx context.Context, path string, i nodeclient.JoinRest
 	}
 	return result, nil
 }
-func (c *pairingController) r2JoinRecipientTick(ctx context.Context, s pairingStatus, session *nodeclient.Session, raw nodeclient.SignedJoinRestorePermit, t r2JoinTrust, pin *ecdsa.PublicKey) (string, error) {
+func (c *pairingController) r2JoinRecipientTick(ctx context.Context, s pairingStatus, session *nodeclient.Session, raw nodeclient.SignedJoinRestorePermit, t r2JoinTrust, pin *ecdsa.PublicKey, decision nodeclient.JoinDecision) (string, error) {
 	if t.Node != s.NodeID || raw.Intent.RecipientNode != s.NodeID || raw.Intent.Workspace != t.Workspace || raw.Intent.GraphID != t.Graph {
 		return "Restore target identity mismatch", errJoinR2Native
 	}
-	localRaw, e := nodeRead(filepath.Join(s.State, joinBootstrapFile), 8192)
-	if e != nil {
-		return "Existing Join enrollment unavailable", e
-	}
-	var b localJoinBootstrap
-	if json.Unmarshal(localRaw, &b) != nil || b.Workspace != t.Workspace || b.RecoveryPrivatePath != t.RecoveryPrivatePath {
-		return "Existing Join scope unavailable", errJoinR2Native
-	}
-	permit, e := nodeclient.VerifyJoinRestorePermit(raw, pin, b.Token.Decision, s.NodeID, t.RecoveryFingerprint, time.Now())
+	permit, e := nodeclient.VerifyJoinRestorePermit(raw, pin, decision, s.NodeID, t.RecoveryFingerprint, time.Now())
 	if e != nil {
 		return "Restore approval not verified", e
 	}
@@ -481,11 +509,25 @@ func (c *pairingController) r2JoinRecipientTick(ctx context.Context, s pairingSt
 // One native supervised tick. It uses the existing enrollment, state lock
 // and monotonic proof sequence. The R2 restore flag is deliberately separate
 // from logical apply; this tick cannot write the live Wick database.
+// The assignment is only an authenticated discovery hint, not a grant.
+func (c *pairingController) rebaselineValidationFor(s pairingStatus) (*nodeclient.RebaselineValidationAssignment, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !s.Enrolled || c.cfg(cfgJoinR2Runtime) != "true" || c.rebaselineAssignmentScope != pairScope(s) || c.rebaselineAssignment == nil || !c.rebaselineAssignment.Valid() {
+		return nil, false
+	}
+	assignment := *c.rebaselineAssignment
+	return &assignment, c.rebaselineCompleted != nil && assignment == *c.rebaselineCompleted
+}
 func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStatus) (string, error) {
 	if !s.Enrolled || c.cfg(cfgJoinR2Runtime) != "true" {
 		return "R2 Join restore disabled", nil
 	}
-	if c.r2ImportReady() {
+	assignment, completed := c.rebaselineValidationFor(s)
+	if completed {
+		return "Detached staged validation acknowledged", nil
+	}
+	if assignment == nil && !c.successorJoinFence() && c.r2ImportReady() {
 		return "R2 snapshot verified · preparing approved portable sync", nil
 	}
 	t, pin, e := readR2JoinTrust()
@@ -527,6 +569,121 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 	if e != nil {
 		return "Enrollment unavailable", e
 	}
+	if assignment != nil {
+		raw, err := session.PollRebaselineValidation(ctx, assignment.OperationID)
+		if err != nil {
+			return "Waiting for exact staged validation permit", err
+		}
+		if raw == nil {
+			return "Waiting for exact staged validation permit", nil
+		}
+		if raw.Body.ProposalSHA256 != assignment.ProposalSHA256 {
+			return "Staged validation assignment changed", errJoinR2Native
+		}
+		permit, err := nodeclient.VerifyRebaselineValidationPermit(*raw, pin, t.Workspace, t.Graph, t.Node, s.Fingerprint, t.RecoveryFingerprint, time.Now())
+		if err != nil {
+			return "Independent staged validation permit rejected", err
+		}
+		result, status, err := validateRebaselineDetachedTick(ctx, s, t, permit, session, session, c.cfg(cfgJoinR2Scratch))
+		if err != nil || result == nil {
+			return status, err
+		}
+		if err = session.ReportRebaselineValidation(ctx, permit, *result); err != nil {
+			return "Detached verification complete · acknowledgement pending", err
+		}
+		c.mu.Lock()
+		c.rebaselineCompleted = assignment
+		c.mu.Unlock()
+		return "Detached staged validation acknowledged", nil
+	}
+	// Resolve only an independently verified retained successor ticket, never
+	// old bootstrap or import marker after selection.
+	successor, e := readRetainedJoinSuccessor(s, t, pin)
+	if e != nil {
+		return "Successor trust unavailable; old Join fenced", e
+	}
+	if successor != nil {
+		t, e = successorJoinTrust(s, t, successor)
+		if e != nil {
+			return "Successor protected cache unavailable", e
+		}
+		if successorPreviewReady(s, t, pin, successor) {
+			old, e := readOriginalJoinBootstrap(s)
+			if e != nil {
+				return "Successor pinned trust unavailable", e
+			}
+			raw, e := nodeRead(filepath.Join(t.PermitDirectory, "r2-import-ready.json"), 16384)
+			var p nodeclient.SignedJoinRestorePermit
+			if e != nil || json.Unmarshal(raw, &p) != nil || !successor.Successor.MatchesRestoreIntent(p.Intent) {
+				return "Successor verified preview unavailable", errJoinR2Native
+			}
+			if e = prepareSuccessorReplicaTrust(s, t, pin, successor.Successor.Body.Decision, p, old.Token.Pins, filepath.Dir(old.RecoveryPrivatePath)); e != nil {
+				return "Successor replica trust preparation unavailable", e
+			}
+			return "Successor R2 snapshot verified · select protected epoch 2 mapping trust", nil
+		}
+		permit, e := session.PollJoinR2RestoreForTicket(ctx, successor.Successor.Body.Decision.TicketHash)
+		if e != nil {
+			return "Waiting for exact successor R2 restore", e
+		}
+		if permit == nil {
+			return "Waiting for successor possession and exact R2 approval", nil
+		}
+		if !successor.Successor.MatchesRestoreIntent(permit.Intent) {
+			return "Successor restore scope mismatch", errJoinR2Native
+		}
+		if permit.Preview != nil {
+			if e = retainSuccessorPreview(t, pin, s, successor, *permit); e != nil {
+				return "Successor preview acknowledgement rejected", e
+			}
+			old, e := readOriginalJoinBootstrap(s)
+			if e != nil {
+				return "Successor pinned trust unavailable", e
+			}
+			if e = prepareSuccessorReplicaTrust(s, t, pin, successor.Successor.Body.Decision, *permit, old.Token.Pins, filepath.Dir(old.RecoveryPrivatePath)); e != nil {
+				return "Successor replica trust preparation unavailable", e
+			}
+			return "Successor R2 snapshot verified · select protected epoch 2 mapping trust", nil
+		}
+		return c.r2JoinRecipientTick(ctx, s, session, *permit, t, pin, successor.Successor.Body.Decision)
+	}
+	if c.successorJoinFence() {
+		q, sourcePin, e := readSourceSuccessor(s, dir)
+		if e != nil || q == nil || !sourcePin.Equal(pin) {
+			return "Waiting for exact approved source successor", errJoinR2Native
+		}
+		previousDir := t.PermitDirectory
+		t, e = sourceSuccessorChild(s, t, *q)
+		if e != nil {
+			return "Source successor child unavailable", e
+		}
+		if raw, e := nodeRead(filepath.Join(t.PermitDirectory, "r2-import-ready.json"), 16384); e == nil {
+			var p nodeclient.SignedJoinRestorePermit
+			if json.Unmarshal(raw, &p) != nil || !currentSourceSuccessorIntent(s, dir, *q, p.Intent) {
+				return "Source successor preview invalid", errJoinR2Native
+			}
+			if e = prepareSuccessorReplicaTrust(s, t, pin, q.Trust.Claims.Decision, p, q.Trust.Claims.Pins, previousDir); e != nil {
+				return "Source successor replica trust preparation unavailable", e
+			}
+			return "Successor R2 preview verified · select protected epoch 2 mapping trust", nil
+		} else if !os.IsNotExist(e) {
+			return "Source successor preview unavailable", e
+		}
+		p, e := session.PollJoinR2RestoreForTicket(ctx, q.Trust.Claims.Decision.TicketHash)
+		if e != nil {
+			return "Waiting for exact source successor R2 preview", e
+		}
+		if p == nil || p.Preview == nil {
+			return "Waiting for recipient verified successor R2 preview", nil
+		}
+		if !currentSourceSuccessorIntent(s, dir, *q, p.Intent) {
+			return "Source successor scope mismatch", errJoinR2Native
+		}
+		if e = prepareSuccessorReplicaTrust(s, t, pin, q.Trust.Claims.Decision, *p, q.Trust.Claims.Pins, previousDir); e != nil {
+			return "Source successor replica trust preparation unavailable", e
+		}
+		return "Successor R2 preview verified · select protected epoch 2 mapping trust", nil
+	}
 	// A source may have multiple historical Join recipients. Bind discovery
 	// to this protected trust profile, never guess from the newest permit.
 	ticket := strings.TrimPrefix(filepath.Base(t.PermitDirectory), "source-join-")
@@ -554,7 +711,11 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 		return prepareR2JoinSourceEnvelope(ctx, s, dir, session, *permit, t, pin)
 	}
 	if permit.Intent.RecipientNode == s.NodeID {
-		return c.r2JoinRecipientTick(ctx, s, session, *permit, t, pin)
+		b, e := readOriginalJoinBootstrap(s)
+		if e != nil || b.Workspace != t.Workspace || b.RecoveryPrivatePath != t.RecoveryPrivatePath {
+			return "Existing Join scope unavailable", errJoinR2Native
+		}
+		return c.r2JoinRecipientTick(ctx, s, session, *permit, t, pin, b.Token.Decision)
 	}
 	return "Restore device identity mismatch", errJoinR2Native
 }
@@ -564,7 +725,7 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 // Existing logical runtime still independently requires owner-approved
 // mapping and a current verified cohort before it can publish or apply.
 func (c *pairingController) r2ImportReady() bool {
-	if c.cfg(cfgJoinR2Runtime) != "true" {
+	if c.cfg(cfgJoinR2Runtime) != "true" || c.successorJoinFence() {
 		return false
 	}
 	t, pin, e := readR2JoinTrust()

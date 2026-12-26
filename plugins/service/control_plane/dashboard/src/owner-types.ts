@@ -1,3 +1,4 @@
+import type {RebaselineStatus} from './rebaseline-status.ts';
 import type { JoinRestoreRowObservation } from '../../sync/join-restore-observation.ts';
 // Public dashboard contracts. The Worker response remains untrusted until
 // the owner client allowlist validators have checked and copied it.
@@ -5,7 +6,8 @@ export type JoinState = 'awaiting-recovery-key' | 'awaiting-authority' | 'awaiti
 export type MatchState = 'not-verified' | 'matching' | 'different' | 'match';
 export type SyncStatus = 'unavailable' | 'not_ready' | 'ready' | 'pending' | 'published' | 'up_to_date' | 'failed';
 export type MappingStage = 'waiting-catalog' | 'awaiting-owner' | 'approved';
-export type RestoreStage = 'not-started' | 'awaiting-envelope' | 'envelope-ready' | 'expired-or-revoked' | 'snapshot-validated' | 'resume-required' | 'workspace-recovery-pending' | 'restore-evidence-unavailable';
+export type RestoreStage =
+  'successor-approved' | 'not-started' | 'awaiting-envelope' | 'envelope-ready' | 'expired-or-revoked' | 'snapshot-validated' | 'resume-required' | 'workspace-recovery-pending' | 'restore-evidence-unavailable';
 // Safe diagnostics from the authenticated owner inventory.
 export const restoreEvidenceReasons = ['restore-status-timeout','restore-status-unavailable',
   'source-evidence-timeout','source-evidence-unavailable','source-evidence-mismatch',
@@ -75,6 +77,12 @@ export interface OwnerNode {
     wickAdminOrigin?: string;
     nativeRuntime?: import('../../sync/native-runtime-observation.ts').NativeRuntimeState;
     logicalJoins?: LogicalJoin[];
+    rebaseline?: RebaselineStatus;
+    joinSuccessor?: {sourceNode:string;
+        manifestDigest:string;
+        receiptDigest:string;
+        keyEpoch:number;
+        policyEpoch:number};
 }
 export interface OwnerEvent {
     operation: string;
@@ -109,6 +117,7 @@ export interface OwnerInfrastructure {
     r2JoinRestore?: boolean;
     logicalMatchEnabled?: boolean;
     physicalOwnerSetup?: boolean;
+    rebaselineOwnerSetup?: boolean;
 }
 export interface OwnerOverview {
     nodes: OwnerNode[];

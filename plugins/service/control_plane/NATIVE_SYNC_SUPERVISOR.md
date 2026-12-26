@@ -148,6 +148,41 @@ revoked device, missing mirror, wrong receipt, or stale owner policy fails
 closed. Receipt renewal does not replace the original signed historical
 receipt used by physical chain identity.
 
+The private authority's generation index is versioned by the full chain
+identity (including the root receipt, policy and key epochs, and graph) and
+generation. Existing tuple-only indexes are read without migration only
+when their immutable result exactly matches the requested chain and
+generation. Malformed indexes and conflicting pointers for the same chain
+fail closed. Valid historical tuple-only indexes are retained; new commits
+write the chain-specific index and an atomic legacy alias only if that
+legacy key is unoccupied. This keeps the existing single-root deployment
+compatible with both readers and never overwrites a historical alias.
+This is a storage compatibility foundation only: it does not add root
+rotation, archive recovery authorization or a way to resume a
+budget-exceeded chain. A future rotation must explicitly switch to
+versioned-only writes for the new head and retain a compatible rollback
+authority; a pre-versioned reader cannot recover a new root's
+versioned-only generations. Do not independently deploy this increment
+before that rotation and rollback design is reviewed.
+
+A source-only, default-off rebaseline approval contract and synthetic
+owner-passkey/signing path bind the historical and current baseline
+receipt digests, old signed baseline/physical policy digests, exact
+physical head, enrolled candidate, existing graph/source/schema and
+workspace recovery fingerprint, and a fresh deterministic snapshot/data
+key identity with monotonic epochs and bounded limits. The signed
+approval includes a domain-separated, one-use operation and passkey
+witness. It does not authorize any existing chunk writer, new R2 upload,
+or root transition. No public or private Worker entrypoint exposes the
+contract in this increment; enrolled candidate proof, independent live
+authority evidence, staged lineage persistence, native capture/restore and
+atomic activation still require integration. The isolated ceremony
+retains a verified exact signed public approval before returning it, so
+a response loss can recover that same approval only under fresh exact
+current evidence. A consumed witness without a retained verified result
+reports an unknown outcome, never signs again, and removes the raw nonce
+and credential identifier at consumption.
+
 Recovery reuses the bounded encrypted chunk cache for resumable original
 R2 reads; an interrupted restore preserves only exact verified ciphertext,
 not plaintext or an advanced checkpoint. Restore with deltas needs protected tmpfs for the current verified image

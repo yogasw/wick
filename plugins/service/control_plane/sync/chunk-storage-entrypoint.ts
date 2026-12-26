@@ -1,48 +1,45 @@
 // Private R2 capability. No default fetch handler. The binding receives only
 // a short scoped lease, never node token, policy administration, or signer.
 import {WorkerEntrypoint} from "cloudflare:workers";
-import {stageChunk,promoteChunk,verifyChunk,CHUNK_AGGREGATE_LIMIT,readBoundedCiphertext} from "./bounded-chunk.ts";
-import {parseEnvelopeScope,envelopeReplicaRef,validEnvelopeBytes,KEY_ENVELOPE_MIN,KEY_ENVELOPE_LIMIT} from "./key-envelope-registry.ts";
+import {stageChunk,promoteChunk,verifyChunk,CHUNK_AGGREGATE_LIMIT} from "./bounded-chunk.ts";
+import {createPrivateEnvelopeReplica,createRebaselineEnvelopeReplica} from "./key-envelope-storage.ts";
 type Phase="stage"|"promote"|"verify";
 interface Env {
   STAGING:R2Bucket;
   IMMUTABLE:R2Bucket;
   // Only the private registry's committed-envelope capability grants
   // permission to mirror an already approved opaque ciphertext.
-  KEY_ENVELOPE_REPLICA_AUTHORITY?:{committed(scope:unknown):Promise<boolean>};
+  KEY_ENVELOPE_REPLICA_AUTHORITY?:{committed(scope:unknown):Promise<boolean>;
+      mirrorWritable(scope:unknown):Promise<boolean>;
+      rebaselineCommitted?(approval:unknown,scope:unknown):Promise<boolean>};
   CHUNK_LEASE_VERIFIER?:{authorizeLease(lease:string,entry:unknown,phase:Phase):Promise<unknown>};
 }
 // A separately bound private capability. No grant issuance, arbitrary object
 // path, or raw key access; it can only persist or verify the exact authorized
 // encrypted envelope. The primary chunk transport remains unchanged.
 export class PrivateKeyEnvelopeStorage extends WorkerEntrypoint<Env>{
-  async mirror(raw:unknown,body:Uint8Array){
-    const scope=parseEnvelopeScope(raw);
-    if(!(body instanceof Uint8Array)||body.byteLength<KEY_ENVELOPE_MIN||body.byteLength>KEY_ENVELOPE_LIMIT)throw Error("key_envelope_replica_denied");
-    const stable=Uint8Array.from(body);
-    if(!await validEnvelopeBytes(scope,stable)||await this.env.KEY_ENVELOPE_REPLICA_AUTHORITY?.committed(scope)!==true)throw Error("key_envelope_replica_denied");
-    const ref=await envelopeReplicaRef(scope);
-    await this.env.IMMUTABLE.put(ref,stable,{
-      onlyIf:new Headers({"If-None-Match":"*"}),sha256:scope.envelopeSHA256,
-      httpMetadata:{contentType:"application/octet-stream"},
-      customMetadata:{format:"wick-key-envelope-v1",digest:scope.envelopeSHA256}
-    });
-    if(!await this.verify(scope))throw Error("key_envelope_replica_missing");
-    return {verified:true as const};
+  rebaselineReady(){return !!this.env.IMMUTABLE&&typeof this.env.KEY_ENVELOPE_REPLICA_AUTHORITY?.rebaselineCommitted==="function";}
+
+  mirrorRebaseline(approval:unknown,scope:unknown,bytes:Uint8Array){
+    if(typeof this.env.KEY_ENVELOPE_REPLICA_AUTHORITY?.rebaselineCommitted!=="function")throw Error("rebaseline_unavailable");
+    return createRebaselineEnvelopeReplica(this.env.IMMUTABLE,(a,s)=>
+      this.env.KEY_ENVELOPE_REPLICA_AUTHORITY!.rebaselineCommitted!(a,s)).mirror(approval,scope,bytes);
   }
-  async verify(raw:unknown){
-    const scope=parseEnvelopeScope(raw);
-    if(await this.env.KEY_ENVELOPE_REPLICA_AUTHORITY?.committed(scope)!==true)throw Error("key_envelope_replica_denied");
-    const ref=await envelopeReplicaRef(scope),object=await this.env.IMMUTABLE.get(ref);
-    if(!object)return false;
-    if(object.key!==ref||!Number.isSafeInteger(object.size)||object.size<KEY_ENVELOPE_MIN||object.size>KEY_ENVELOPE_LIMIT||
-      object.customMetadata?.format!=="wick-key-envelope-v1"||object.customMetadata?.digest!==scope.envelopeSHA256){
-      await object.body.cancel().catch(()=>{});
-      throw Error("key_envelope_replica_metadata");
-    }
-    await readBoundedCiphertext(object.body,object.size,scope.envelopeSHA256);
-    if(await this.env.KEY_ENVELOPE_REPLICA_AUTHORITY?.committed(scope)!==true)throw Error("key_envelope_replica_denied");
-    return true;
+  verifyRebaseline(approval:unknown,scope:unknown){
+    if(typeof this.env.KEY_ENVELOPE_REPLICA_AUTHORITY?.rebaselineCommitted!=="function")throw Error("rebaseline_unavailable");
+    return createRebaselineEnvelopeReplica(this.env.IMMUTABLE,(a,s)=>
+      this.env.KEY_ENVELOPE_REPLICA_AUTHORITY!.rebaselineCommitted!(a,s)).verify(approval,scope);
+  }
+
+  mirror(raw:unknown,body:Uint8Array){
+    return createPrivateEnvelopeReplica(this.env.IMMUTABLE,
+      async scope=>await this.env.KEY_ENVELOPE_REPLICA_AUTHORITY?.committed(scope)===true,
+      async scope=>await this.env.KEY_ENVELOPE_REPLICA_AUTHORITY?.mirrorWritable(scope)===true).mirror(raw,body);
+  }
+  verify(raw:unknown){
+    return createPrivateEnvelopeReplica(this.env.IMMUTABLE,
+      async scope=>await this.env.KEY_ENVELOPE_REPLICA_AUTHORITY?.committed(scope)===true,
+      async scope=>await this.env.KEY_ENVELOPE_REPLICA_AUTHORITY?.mirrorWritable(scope)===true).verify(raw);
   }
 }
 export class PrivateChunkStorage extends WorkerEntrypoint<Env> {

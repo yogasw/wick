@@ -77,6 +77,7 @@ export type JoinResumeStatus={
   resumeAvailable:boolean;
   // Private display observation from the same exact claim transaction, never a permit.
   restoreNoPermit?:true;
+  successorRestorePending?:true;
   restoreRowObservation?:JoinRestoreRowObservation;
   // Private candidate; only current evidence can make this an owner action.
   restoreRenewalCandidate?:import('../../sync/join-r2-restore-policy.ts').JoinRestoreRenewalScope;
@@ -86,6 +87,13 @@ export interface JoinOwnerProof {jwt:string;origin:string;joinPasskey?:{label:st
 
 export interface DatabaseJoinAuthority {
   readiness(): Promise<unknown>
+  successorCandidate?(decision:DatabaseJoinDecision,recipient:JoinRecipient):
+    Promise<import("../../sync/logical-policy.ts").JoinSourceEvidence|null>
+  recoverSuccessor?(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<{intent:
+      import("./join-successor.ts").JoinSuccessorIntent;
+      signed:import("./join-successor.ts").SignedJoinSuccessor}|null>
+  issueSuccessor?(intent:import("./join-successor.ts").JoinSuccessorIntent,decision:DatabaseJoinDecision,recipient:
+    JoinRecipient,proof:JoinOwnerProof):Promise<import("./join-successor.ts").SignedJoinSuccessor>
   sourceTrustFor?(decision:DatabaseJoinDecision):Promise<import("./join-token.ts").SignedSourceJoinTrust>
   // The service independently verifies the original owner ceremony and
   // current source custody/committed receipt before signing this decision.
@@ -158,6 +166,55 @@ export function joinSourceLive(tx:Store, sourceNode:string): boolean {
   return !!source && source.revokedAt===null && source.requiresDeviceProof===true && source.lastSeen!==null
 }
 
+// Owner-authorized successor changes only the active claim pointer. Keep the
+// exact previously signed decision and recipient as immutable private history.
+export function replaceJoinWithSuccessor(
+  tx: Store,
+  old: PendingDatabaseJoin,
+  next: DatabaseJoinDecision,
+  ref: {
+    oldTicketHash: string
+    newTicketHash: string
+    expiresAt: number
+    restoreExpiresAt: number
+  },
+): boolean {
+  const current = readJoin(tx, old.enrolledNodeId),
+    node = tx.get<NodeRecord>('node:' + old.enrolledNodeId)
+  if (
+    !old.recipient ||
+    !current ||
+    JSON.stringify(current) !== JSON.stringify(old) ||
+    !node ||
+    node.revokedAt !== null ||
+    node.requiresDeviceProof !== true ||
+    node.fingerprint !== old.enrolledFingerprint ||
+    !joinSourceLive(tx, old.decision.sourceNode) ||
+    next.workspace !== old.decision.workspace ||
+    next.sourceNode !== old.decision.sourceNode ||
+    next.graphId !== old.decision.graphId ||
+    next.strategy !== old.decision.strategy ||
+    next.dataset !== old.decision.dataset ||
+    next.ticketHash === old.decision.ticketHash ||
+    next.ticketHash !== ref.newTicketHash ||
+    old.decision.ticketHash !== ref.oldTicketHash
+  )
+    return false
+  const hx = 'database-join-history:' + old.enrolledNodeId + ':' + old.decision.ticketHash
+  if (tx.get(hx)) return false
+  tx.put(hx, old)
+  tx.put(key(old.enrolledNodeId), {
+    ...old,
+    decision: next,
+    state: 'awaiting-authority',
+  } satisfies PendingDatabaseJoin)
+  tx.remove('join-match-recheck:' + old.enrolledNodeId)
+  tx.put('database-join-successor:' + old.enrolledNodeId, {
+    ...ref,
+    fingerprint: old.enrolledFingerprint,
+  })
+  return true
+}
 export function recordJoin(tx:Store, node:NodeRecord, decision:DatabaseJoinDecision): boolean {
   const source=tx.get<NodeRecord>('node:'+decision.sourceNode)
   if (node.id===decision.sourceNode || node.fingerprint===source?.fingerprint || !joinSourceLive(tx,decision.sourceNode) || tx.get(key(node.id))) return false
@@ -169,7 +226,10 @@ export function recordJoin(tx:Store, node:NodeRecord, decision:DatabaseJoinDecis
 // independently enforces the same revocations on any queued artifact.
 export function revokeJoin(tx:Store,nodeId:string):void {
   for (const [recordKey,record] of tx.list<PendingDatabaseJoin>('database-join:',201)) {
-    if (record.enrolledNodeId===nodeId || record.decision.sourceNode===nodeId) {tx.remove(recordKey);tx.remove('join-match-recheck:'+record.enrolledNodeId)}
+    if (record.enrolledNodeId===nodeId || record.decision.sourceNode===nodeId) {tx.remove(recordKey);
+        tx.remove('join-match-recheck:'+record.enrolledNodeId);
+        tx.remove('database-join-successor:'+record.enrolledNodeId);
+        tx.remove('database-join-successor-review:'+record.enrolledNodeId)}
   }
 }
 

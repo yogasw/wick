@@ -163,14 +163,57 @@ func (c *pairingController) joinBootstrapTick(ctx context.Context, s pairingStat
 	if e != nil {
 		return "Enrollment unavailable", e
 	}
-	if e = installJoinTrustSkeleton(b, enrolled.NodeID, recovery); e != nil {
-		return "Pinned join trust setup unavailable", e
+	if !c.successorJoinFence() {
+		if e = installJoinTrustSkeleton(b, enrolled.NodeID, recovery); e != nil {
+			return "Pinned join trust setup unavailable", e
+		}
 	}
 	status, e := session.HeartbeatDatabaseJoin(ctx, s.Version, recovery.PublicKey().Bytes())
 	if e != nil {
 		return "Waiting for Gate join authorization", e
 	}
-	challenge, e := session.PollJoinRecipientChallenge(ctx)
+	// Existing enrolled heartbeat carries the singular successor hint.
+	var successor *retainedJoinSuccessor
+	t, trustPin, te := readR2JoinTrust()
+	if te == nil {
+		successor, te = readRetainedJoinSuccessor(s, t, trustPin)
+		if te != nil {
+			return "Successor trust unavailable; old Join fenced", te
+		}
+		if status.Successor != nil && c.cfg(cfgJoinR2Runtime) == "true" {
+			if successor == nil {
+				signed, se := session.ReadJoinSuccessor(ctx, *status.Successor)
+				if se != nil || signed == nil {
+					return "Waiting for exact approved successor", errMappingSetup
+				}
+				successor, se = retainJoinSuccessor(ctx, s, dir, t, trustPin, *status.Successor, *signed, time.Now())
+				if se != nil {
+					return "Successor signed approval rejected", se
+				}
+			} else if successor.Successor.Body.OldTicketHash != status.Successor.OldTicketHash || successor.Successor.Body.Decision.TicketHash != status.Successor.NewTicketHash {
+				return "Successor changed; old Join fenced", errMappingSetup
+			}
+		}
+	} else if c.successorJoinFence() || status.Successor != nil {
+		return "Successor pinned trust unavailable", te
+	}
+	if status.Successor != nil && c.cfg(cfgJoinR2Runtime) != "true" {
+		return "Successor restore disabled", nil
+	}
+	decision := b.Token.Decision
+	var challenge *nodeclient.JoinRecipientChallenge
+	if successor != nil {
+		if c.cfg(cfgJoinR2Runtime) != "true" {
+			return "Successor restore disabled", nil
+		}
+		decision = successor.Successor.Body.Decision
+		if time.Now().UnixMilli() >= successor.Successor.Body.ExpiresAt {
+			return "Successor possession window ended; current restore permit required", nil
+		}
+		challenge, e = session.PollJoinRecipientChallengeForTicket(ctx, decision.TicketHash)
+	} else {
+		challenge, e = session.PollJoinRecipientChallenge(ctx)
+	}
 	if e != nil {
 		return "Waiting for recovery proof", e
 	}
@@ -178,7 +221,7 @@ func (c *pairingController) joinBootstrapTick(ctx context.Context, s pairingStat
 		return "Join " + status.State, nil
 	}
 	policy := func(ctx context.Context, d nodeclient.JoinDecision, scope nodeclient.JoinChallengeScope) error {
-		if ctx.Err() != nil || !reflect.DeepEqual(d, b.Token.Decision) || scope.RecipientNode != enrolled.NodeID || scope.Workspace != meta.Workspace {
+		if ctx.Err() != nil || !reflect.DeepEqual(d, decision) || scope.RecipientNode != enrolled.NodeID || scope.Workspace != meta.Workspace {
 			return errMappingSetup
 		}
 		return nil

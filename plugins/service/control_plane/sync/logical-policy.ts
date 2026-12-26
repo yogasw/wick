@@ -34,6 +34,8 @@ export interface LogicalPolicyDeps{
  // Verify the original owner-approved record scope and trusted local stable
  // ID/owner/provider mappings. Never infer mappings from names or local IDs.
  authorizeMappings:(grant:LogicalJoinGrant)=>Promise<boolean>;
+ // Epoch 2 only for the configured, independently verified successor pair.
+ successorScope?:(grant:LogicalJoinGrant)=>boolean;
  // Consult enrolled proof-v1 registry on every grant and data authorization.
  live:(workspace:string,node:string)=>Promise<boolean>;
 }
@@ -45,7 +47,11 @@ const ruleKey=(actor:string,recipient:string,k:LogicalRecordKey)=>'logical-polic
 const revokeKey=(node:string)=>'logical-policy:revoked:'+node;
 function canonKey(k:LogicalRecordKey){if(!k||!['connector','connector-account','connector-setting','connector-definition','shared-setting'].includes(k.dataset)||!id.test(k.id)||Object.keys(k).length!==2)throw deny();return {dataset:k.dataset,id:k.id};}
 function normalize(g:LogicalJoinGrant,d:LogicalPolicyDeps):LogicalJoinGrant{
- if(!g||Object.keys(g).length!==5||!g.decision||!g.recipient||g.decision.workspace!==d.workspace||g.decision.graphId!==d.graphId||g.decision.strategy!=='logical-merge'||!id.test(g.decision.sourceNode)||!id.test(g.recipient.nodeId)||g.decision.sourceNode===g.recipient.nodeId||!hash.test(g.sourceRecoveryFingerprint)||!hash.test(g.recipient.recoveryFingerprint)||g.epoch!==1||!Array.isArray(g.records)||!g.records.length||g.records.length>maxRules/4)throw deny();
+ if(!g||Object.keys(g).length!==5||!g.decision||!g.recipient||g.decision.workspace!==d.workspace||
+   g.decision.graphId!==d.graphId||g.decision.strategy!=='logical-merge'||!id.test(g.decision.sourceNode)||
+   !id.test(g.recipient.nodeId)||g.decision.sourceNode===g.recipient.nodeId||!hash.test(g.sourceRecoveryFingerprint)||
+   !hash.test(g.recipient.recoveryFingerprint)||(g.epoch!==1&&(g.epoch!==2||d.successorScope?.(g)!==true))||
+   !Array.isArray(g.records)||!g.records.length||g.records.length>maxRules/4)throw deny();
  const records=g.records.map(canonKey).sort((a,b)=>a.dataset===b.dataset?a.id<b.id?-1:a.id>b.id?1:0:a.dataset<b.dataset?-1:1);if(records.some((k,i)=>i>0&&eq(k,records[i-1])))throw deny();return {...g,records};
 }
 export function createLogicalPolicy(d:LogicalPolicyDeps){

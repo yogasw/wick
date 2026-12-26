@@ -129,3 +129,38 @@ test('R2 restore accepts the exact source-only or workspace custody intent and o
  }),/owner_stepup_cancelled/);
  assert.equal(calls,1);
 });
+
+test('rebaseline approval submits only exact public ref, one passkey, exact response and no automatic retry',async()=>{
+ const ref={operationId:'a'.repeat(64),sourceNode:'kilo',proposalSHA256:'b'.repeat(64)};
+ const credential={type:'public-key',rawId:Buffer.from('credential'),response:{clientDataJSON:Buffer.from('data'),
+       authenticatorData:Buffer.from('auth'),signature:Buffer.from('sig'),userHandle:null}};
+ let prompts=0,calls=[],commits=0;
+ const result={status:'approved',operationId:ref.operationId,proposalSHA256:ref.proposalSHA256};
+ const request=async(path,init)=>{calls.push([path,JSON.parse(init.body)]);
+     return Response.json(path.endsWith('challenge')?options:result)};
+ const mutable={...ref};
+ assert.deepEqual(await approveOwnerPolicy('rebaseline',mutable,{hostname,request,getCredential:async()=>{
+       prompts++;
+       mutable.sourceNode='other';
+       return credential;
+       },onCommitStarted:()=>{commits++;
+       }}),result);
+ assert.equal(prompts,1);
+   assert.equal(commits,1);
+   assert.equal(calls.length,2);
+ assert.deepEqual(calls[0],['/v1/owner/policy/challenge',{kind:'rebaseline',proposal:ref}]);
+ assert.deepEqual(calls[1][1].proposal,ref);
+   assert.equal(calls[1][1].kind,'rebaseline');
+ calls=[];
+   await assert.rejects(approveOwnerPolicy('rebaseline',{...ref,fullPolicy:'private'},{hostname,request,getCredential:
+     async()=>credential}),/invalid_policy/);
+   assert.equal(calls.length,0);
+ await assert.rejects(approveOwnerPolicy('rebaseline',ref,{hostname,request,getCredential:async()=>null,
+     onCommitStarted:()=>{throw Error('must not commit')}}),/owner_stepup_cancelled/);
+   assert.equal(calls.length,1);
+ calls=[];
+   await assert.rejects(approveOwnerPolicy('rebaseline',ref,{hostname,request:async(path,init)=>{calls.push(path);
+       return Response.json(path.endsWith('challenge')?options:{...result,proposalSHA256:'c'.repeat(64)})},getCredential:
+     async()=>credential}),/invalid_receipt/);
+   assert.equal(calls.length,2);
+});

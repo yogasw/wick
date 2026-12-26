@@ -1,6 +1,31 @@
+import {verifyRebaselineSourceCustody} from "./rebaseline-source-custody.ts";
+import type {RebaselineValidationAccess} from "./chunk-progress.ts";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {KeyObject,generateKeyPairSync,createHash,sign as nodeSign} from 'node:crypto';
+import {digest as authDigest} from '../worker/src/auth.ts';
+import {canonicalPhysicalOwnerProposal,physicalProposalDigest,physicalLocalDomain} from './physical-owner-contract.ts';
+import {createLegacyOwnerPolicyStepUp} from './owner-policy-legacy-stepup.ts';
+import {createRebaselineCandidateAuthority,nativeRebaselineCandidateDigest} from './rebaseline-candidate-authority.ts';
+import {createRebaselineSourceProvisioning,verifyFinalizedRebaselineSourcePackage} from './rebaseline-source-provisioning.ts';
+import type {RebaselineCurrentReader,SignedRebaselineApproval} from './rebaseline-approval.ts';
+import {createKeyEnvelopeRegistry,envelopeReplicaRef} from './key-envelope-registry.ts';
+import {createRebaselineEnvelopeReplica} from './key-envelope-storage.ts';
+import type {EnvelopeScope} from './key-envelope-registry.ts';
+import {createJoinR2RestorePolicy,verifyJoinRestoreSignature} from './join-r2-restore-policy.ts';
+import {signRebaselineActivation,verifyRebaselineActivation} from './rebaseline-activation.ts';
+import type {SignedRebaselineActivation,RebaselineActivationBody} from './rebaseline-activation.ts';
+import {signRebaselineValidationPermit,verifyRebaselineDetachedReport,verifyDetachedValidation,
+    rebaselineValidationPermitSHA256,rebaselineDetachedValidationSHA256,rebaselineValidationAudience,
+    rebaselineDetachedAudience,rebaselineDetachedDomain} from './rebaseline-validation.ts';
+import type {SignedRebaselineValidationPermit,SignedRebaselineDetachedValidation,RebaselineDetachedBody} from './rebaseline-validation.ts';
+import {deviceProofInput,verifyDeviceProof,SYNC_PROOF_PATH} from '../worker/src/device-proof.ts';
+import type {ProgressDeps} from './chunk-progress.ts';
+import {physicalDER,physicalLocalDomain as localDomain} from './physical-owner-contract.ts';
+import type {JoinRestoreIntent,JoinRestoreProof} from './join-r2-restore-policy.ts';
+import {rebaselineProposalSHA256,signRebaselineApproval,verifyRebaselineApproval,
+    verifyCurrentRebaselineApproval} from './rebaseline-approval.ts';
 import {createChunkProgress} from './chunk-progress.ts';
 import {createPhysicalRuntime} from './physical-delta-runtime.ts';
 import type {PhysicalRuntimeEnv} from './physical-delta-runtime.ts';
@@ -13,7 +38,13 @@ import {canonicalPhysicalChain,orderedPhysicalRPCChain,physicalReceiptBody,parse
 import type {PhysicalChain} from './physical-delta-authority.ts';
 import type {PhysicalDeltaRPC} from './physical-delta-http.ts';
 import {STREAM_FORMAT} from './stream-multipart.ts';
-const workspace='lab',node='kilo',graph='a'.repeat(64),recovery='b'.repeat(64),snapshotEnvelope='c'.repeat(64),deltaEnvelope='d'.repeat(64);
+import {CHUNK_BYTES} from './bounded-chunk.ts';
+const workspace='lab',node='kilo',graph='a'.repeat(64),recovery='b'.repeat(64);
+const sourceEnvelopeBody=new Uint8Array(1024).fill(3),deltaEnvelopeBody=new Uint8Array(1024).fill(4),
+  workspaceEnvelopeBody=new Uint8Array(1024).fill(5),newLocalBody=new Uint8Array(1024).fill(6),newWorkspaceBody=
+  new Uint8Array(1024).fill(7),newDeltaBody=new Uint8Array(1024).fill(8);
+const envelopeHash=(b:Uint8Array)=>createHash('sha256').update(b).digest('hex'),snapshotEnvelope=
+  envelopeHash(sourceEnvelopeBody),deltaEnvelope=envelopeHash(deltaEnvelopeBody);
 const sha=physicalHex;
 const enc=new TextEncoder();
 // Model object-valued results and arguments crossing private RPC boundaries.
@@ -24,24 +55,140 @@ function storeFixture(){
   return {db,store};
 }
 test('actual signed historical baseline, scoped owner config, machine proof, immutable receipt chain and authenticated replay',async()=>{
-  const {db,store}=storeFixture();
+  const {db,store}=storeFixture(),envelopeStore=storeFixture();
   try{
     const signing=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
     const privateJWK=JSON.stringify(await crypto.subtle.exportKey('jwk',signing.privateKey));
     const owner=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
     const {kty,crv,x,y}=await crypto.subtle.exportKey('jwk',owner.publicKey);
     const ownerPin=JSON.stringify({kty,crv,x,y});
-    let now=Date.now(),active=true,mirrored=true,deltaMirrored=true,wrongEnvelope=false;
+    let now=Date.now(),active=true,mirrored=true,deltaMirrored=true,wrongEnvelope=false,workspaceMirrored=true,validatorLive=true;
+    const joinKey=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]),
+      joinJWK=JSON.stringify(await crypto.subtle.exportKey("jwk",joinKey.publicKey));
+    const wsRecovery="1".repeat(64),wsEnvelope=envelopeHash(workspaceEnvelopeBody);
     const backing=new Map<string,Uint8Array>();let writes=0,lose=false;
     const b=new Uint8Array(1025).fill(9),policyBase={workspace,sender:node,receiver:node,dataset:'all',keyId:'snapshot',keyEpoch:1};
     const manifest={format:STREAM_FORMAT,workspace,sender:node,receiver:node,dataset:'all',snapshotId:'base',keyId:'snapshot',keyEpoch:1,generation:1,plainBytes:1024,cipherBytes:b.length,cipherSHA256:await sha(b),chunkSHA256s:[await sha(b)],graphId:graph,policyEpoch:1};
     const rawBaseline=JSON.stringify(manifest),baselineDigest=await sha(rawBaseline);
-    let baseline:ReturnType<typeof createChunkProgress>;
+    let baseline:ReturnType<typeof createChunkProgress>,joinPolicy:ReturnType<typeof createJoinR2RestorePolicy>;
+    let currentCandidate:RebaselineCurrentReader=async()=>null,fullReads=0,fenceReads=0,stagedMirror=true;
+    let custodyCheck=async(_a:SignedRebaselineApproval)=>false,grantCheck=async(_a:RebaselineValidationAccess)=>false;
+    type Activation=NonNullable<NonNullable<ProgressDeps['rebaseline']>['activation']>;
+    let detachedCheck:Activation['readDetached']=async()=>null,provisionCheck:Activation['verifyProvision']=async()=>null;
+    let activationSignCount=0,activationRecoverCount=0,signFailure:'before'|'after'|null=null,failFreezeOnce=false,failAfterRecovery=false;
+    const signedDecisions=new Map<string,SignedRebaselineActivation>();
+    // Actual separate private key-envelope registry with synthetic immutable
+    // mirror evidence. No Cloudflare account/provider involved in this run.
+    const envelopeRegistry=createKeyEnvelopeRegistry({store:envelopeStore.store,workspaceRecoveryFingerprint:
+        wsRecovery,now:()=>now,authenticate:async(w,n,intent,cred)=>w===workspace&&n===node&&intent===cred,live:async(w,
+        n)=>active&&w===workspace&&(n===node||n==='old-recipient'||(validatorLive&&n==='recipient')),
+        verifyCurrentRebaselineApproval:raw=>verifyCurrentRebaselineApproval(raw,workspace,owner.publicKey,
+        Math.floor(now/1000),async(...args)=>{fullReads++;
+          return currentCandidate(...args);
+          }),verifyRebaselineReplica:async(a,s)=>stagedMirror&&await stagedReplica.verify(a,s),verifyRebaselineActivation:
+        (raw,a)=>verifyRebaselineActivation(raw,a,signing.publicKey,Math.floor(now/1000),async receipt=>baseline.durableActivation(receipt))});
+    const oldLocal:EnvelopeScope={purpose:'snapshot',workspace,dataset:'all',sender:node,receiver:node,keyId:
+        'snapshot',keyEpoch:1,recoveryFingerprint:recovery,envelopeSHA256:snapshotEnvelope},oldWorkspace:EnvelopeScope={
+        ...oldLocal,purpose:'workspace-recovery',receiver:'workspace-recovery',recoveryFingerprint:wsRecovery,
+        envelopeSHA256:wsEnvelope},oldDelta:EnvelopeScope={...oldLocal,purpose:'delta',dataset:'sqlite-db',keyId:'delta',
+        envelopeSHA256:deltaEnvelope};
+    const envProof=(scope:EnvelopeScope)=>JSON.stringify({action:'store_key_envelope',workspace,actor_node:node,
+        purpose:scope.purpose,dataset:scope.dataset,sender:scope.sender,receiver:scope.receiver,keyId:scope.keyId,keyEpoch:
+        scope.keyEpoch,recoveryFingerprint:scope.recoveryFingerprint,envelopeSHA256:scope.envelopeSHA256});
+    const mirrors=new Map<string,Uint8Array>(),chunkObjects=new Map<string,Uint8Array>(),contentObjects=new Map<string,Uint8Array>();
+    let chunkWrites=0,loseChunk=false,revokeEnvelopeDuringPhase=false,revokeEnvelopeDuringRead=false;
+    const oldDeltaPolicyKey='key-envelope:policy:'+JSON.stringify(['delta',workspace,'sqlite-db',node,node]);
+    for(const [scope,bytes] of [[oldLocal,sourceEnvelopeBody],[oldWorkspace,workspaceEnvelopeBody],[oldDelta,
+      deltaEnvelopeBody]] as const){envelopeRegistry.setPolicy(scope,true,0);
+        await envelopeRegistry.publish(scope,bytes,envProof(scope));
+        mirrors.set(await envelopeReplicaRef(scope),bytes.slice());}
+    // Shared real private Storage helper exercised against bounded synthetic
+    // immutable provider. Independent Workerd fixture covers native R2 API.
+    const mirrorMetadata=new Map<string,Record<string,string>>();
+    const immutable={put:async(ref:string,bytes:Uint8Array,options:any)=>{
+          assert.equal(options.onlyIf.get('If-None-Match'),'*');
+          assert.equal(options.sha256,await sha(bytes));
+          if(mirrors.has(ref))return null;
+          mirrors.set(ref,bytes.slice());
+          mirrorMetadata.set(ref,options.customMetadata);
+          return {};
+          },get:async(ref:string)=>{const bytes=mirrors.get(ref);
+          if(!bytes)return null;
+          return {key:ref,size:bytes.length,customMetadata:mirrorMetadata.get(ref),body:new ReadableStream<Uint8Array>({
+              start(controller){controller.enqueue(bytes.slice());
+              controller.close();
+              }})};
+          }} as any;
+    const stagedReplica=createRebaselineEnvelopeReplica(immutable,(a,s)=>envelopeRegistry.rebaselineCommitted(a,s));
+    const verifyOldMirror=async(scope:EnvelopeScope)=>{const bytes=mirrors.get(await envelopeReplicaRef(scope));
+        return !!bytes&&await envelopeRegistry.committed(scope)&&await sha(bytes)===scope.envelopeSHA256&&await envelopeRegistry.committed(scope);
+        };
     baseline=createChunkProgress({store,productionGraphId:graph,now:()=>now,
-      authenticate:async(_w,n,i,c)=>n===node&&i===c,live:async(_w,n)=>active&&n===node,
-      resolveEnvelope:async q=>({...q,recoveryFingerprint:recovery,envelopeSHA256:snapshotEnvelope}),
-      verifyPhysicalReplica:async()=>mirrored,
-      transfer:async(op,e,lease)=>{await baseline.authorizeLease(lease,e,op);return {scope:e,verified:op==='verify'};},
+      authenticate:async(_w,n,i,c)=>n===node&&i===c,live:async(w,n)=>active&&w===workspace&&(n===node||
+        n==='old-recipient'||(validatorLive&&n==='recipient')),
+      resolveEnvelope:q=>envelopeRegistry.resolveCommitted(q),
+      verifyPhysicalReplica:async s=>mirrored&&await verifyOldMirror(s),workspaceRecoveryEnabled:true,
+        verifyWorkspaceReplica:async s=>workspaceMirrored&&await verifyOldMirror(s),
+      transfer:async(op,e,lease,body)=>{await baseline.authorizeLease(lease,e,op);
+          const k=String(e.manifestSHA256)+':'+String(e.index);
+          if(op==='stage'){if(!body)throw Error('missing');
+            if(!chunkObjects.has(k)){const shared=contentObjects.get(String(e.chunkSHA256))??body.slice();
+              contentObjects.set(String(e.chunkSHA256),shared);
+              chunkObjects.set(k,shared);
+              chunkWrites++;
+              }}if(!chunkObjects.has(k))throw Error('missing');
+          if(op==='stage'&&loseChunk){loseChunk=false;
+            throw Error('lost chunk ACK');
+            }if(op==='stage'&&revokeEnvelopeDuringPhase){revokeEnvelopeDuringPhase=false;
+            envelopeRegistry.setPolicy(oldDelta,false,1);
+            }await baseline.authorizeLease(lease,e,op);
+          return {scope:e,verified:op==='verify'};
+          },
+      read:async(e,lease)=>{await baseline.authorizeLease(lease,e,'read');
+          const body=chunkObjects.get(String(e.manifestSHA256)+':'+String(e.index));
+          if(!body)throw Error('missing');
+          if(revokeEnvelopeDuringRead){revokeEnvelopeDuringRead=false;
+            envelopeRegistry.setPolicy(oldDelta,false,1);
+            }return body.slice();
+          },
+      joinRestore:{authorize:async(proof,credential)=>{const a=await joinPolicy.authorize(proof,credential);
+            if(!a.envelopeDigest)throw Error('missing');
+            return {intent:a.intent,envelopeDigest:a.envelopeDigest};
+            },revalidate:a=>joinPolicy.revalidate(a)},
+      rebaseline:{workspace,ownerPin:owner.publicKey,current:async(...args)=>{fullReads++;
+            return currentCandidate(...args);
+            },resolveCommitted:(a,q)=>envelopeRegistry.resolveRebaselineCommitted(a,q),verifyReplica:async(a,s)=>stagedMirror&&
+          await stagedReplica.verify(a,s),checkEnvelopeFence:async a=>{fenceReads++;
+            return envelopeRegistry.rebaselineStageFence(a);
+            },verifySourceCustody:a=>custodyCheck(a),verifyHistoricalReceipt:r=>verifyHistoricalPhysicalRoot(r,privateJWK),
+          validation:{revalidate:a=>grantCheck(a)},activation:{receiptPin:signing.publicKey,
+        verifyFreeze:async(a,d)=>{if(failFreezeOnce){failFreezeOnce=false;
+              return false;
+              }return envelopeRegistry.rebaselineActivationFence(a,d);
+            },freezeRecorded:async(a,d)=>envelopeRegistry.rebaselineFreezeRecorded(a,d),readDetached:(...args)=>
+          detachedCheck(...args),verifyProvision:(...args)=>provisionCheck(...args),
+        signReserved:async(body,a)=>{activationSignCount++;
+            if(signFailure==='before'){signFailure=null;
+              throw Error('simulated interrupted signing before result');
+              }const r=await signRebaselineActivation(body,a,signing.privateKey,Math.floor(now/1000),async b=>
+            baseline.preparedMatches(b));
+            signedDecisions.set(JSON.stringify(body),r);
+            if(signFailure==='after'){signFailure=null;
+              throw Error('simulated lost signed result ACK');
+              }return r;
+            },
+        recoverSignature:async body=>{activationRecoverCount++;
+            if(failAfterRecovery){failAfterRecovery=false;
+              failFreezeOnce=true;
+              }return signedDecisions.get(JSON.stringify(body))??null;
+            },
+        envelopesSettled:(a,r)=>envelopeRegistry.rebaselineSettlementVerified(a,r),
+        validatorLive:async a=>validatorLive&&a.proposal.validator.nodeId==='recipient'&&
+          a.proposal.validator.proofFingerprint===validator.proofFingerprint&&
+          a.proposal.validator.recoveryFingerprint===validator.recoveryFingerprint,
+        archivedEnvelopeEvidence:async(i,s,sig,r)=>await verifyJoinRestoreSignature(i,sig,workspace,graph,joinJWK,
+          now)&&await envelopeRegistry.archivedEnvelopeEvidence(i,s,r)
+      }},
       sign:c=>signChunkClaims(c,signing.privateKey,Math.floor(now/1000))
     });
     const oldProof=(action:string,index?:number)=>JSON.stringify({action,workspace,actor_node:node,manifestSHA256:baselineDigest,...(index===undefined?{}:{index,chunkSHA256:manifest.chunkSHA256s[index]})});
@@ -54,7 +201,9 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     // Renewing normal read authorization does not destroy exact historical root.
     await baseline.renewReceipt(rawBaseline,baselineDigest,oldProof('renew_receipt'));
     const chain:PhysicalChain={workspace,sender:node,receiver:node,dataset:'sqlite-db',keyId:'delta',keyEpoch:1,graphId:graph,rootReceiptSHA256:await sha(JSON.stringify(root)),policyEpoch:1};
-    const p={chain,baselineManifestSHA256:baselineDigest,baselineKeyId:'snapshot',baselineKeyEpoch:1,baselinePolicyEpoch:1,recoveryFingerprint:recovery,baselineEnvelopeSHA256:snapshotEnvelope,deltaEnvelopeSHA256:deltaEnvelope,maxCipherBytes:1024,issuedAt:Math.floor(Date.now()/1000)-10,expiresAt:Math.floor(Date.now()/1000)+60};
+    const p={chain,baselineManifestSHA256:baselineDigest,baselineKeyId:'snapshot',baselineKeyEpoch:1,
+        baselinePolicyEpoch:1,recoveryFingerprint:recovery,baselineEnvelopeSHA256:snapshotEnvelope,deltaEnvelopeSHA256:
+        deltaEnvelope,maxCipherBytes:1024,issuedAt:Math.floor(Date.now()/1000)-10,expiresAt:Math.floor(Date.now()/1000)+28800};
     const signed=async(policy:typeof p)=>physicalSignatureText(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},owner.privateKey,enc.encode(physicalPolicyDomain+JSON.stringify(policy)))));
     let runtime:ReturnType<typeof createPhysicalRuntime>;
     const storage=createPhysicalStorage({
@@ -70,10 +219,12 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
         authenticateIntent:async(w,n,t,s,proof,i)=>{if(w!==workspace||n!==node||t!==i||proof!=='A'.repeat(86)||seen.has(Number(s)))return null;seen.add(Number(s));return {workspace:w,nodeId:n};},
         isProofRegisteredAndNotRevoked:async(w,n)=>active&&w===workspace&&n===node,
       },
-      KEY_ENVELOPE_READINESS:{resolveCommitted:async q=>reordered({...q,recoveryFingerprint:recovery,envelopeSHA256:wrongEnvelope?snapshotEnvelope:deltaEnvelope}),verifyReplica:async()=>deltaMirrored},
+      KEY_ENVELOPE_READINESS:{resolveCommitted:async q=>wrongEnvelope?reordered({...q,recoveryFingerprint:recovery,
+            envelopeSHA256:snapshotEnvelope}):envelopeRegistry.resolveCommitted(q),verifyReplica:async s=>deltaMirrored&&await verifyOldMirror(s)},
       PHYSICAL_DELTA_STORAGE:{put:async (...args)=>reordered(await storage.put(...args)),read:storage.read},PHYSICAL_DELTA_SIGNER:{sign:body=>signPhysicalReceipt(body,privateJWK),verify:(body,s)=>verifyPhysicalReceipt(body,s,privateJWK),verifyRoot:r=>{rootChecks++;return verifyHistoricalPhysicalRoot(r,privateJWK);}}
     };
-    runtime=createPhysicalRuntime(env,store,q=>baseline.physicalBaselineEvidence(q));
+    runtime=createPhysicalRuntime(env,store,q=>baseline.physicalBaselineEvidence(q),q=>baseline.rebaselineBaselineEvidence(q));
+    const rebaselineCurrent=()=>runtime.rebaselineCurrent(chain);
     const rpc:PhysicalDeltaRPC={
       initialize:async(c,credential)=>reordered(await runtime.ensureInitialized(reordered(c),credential)),
       status:async(c,credential)=>reordered(await runtime.status(reordered(c),credential)),
@@ -116,11 +267,634 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     assert.equal(rootChecks,3,'idempotent existing root still rechecks fresh evidence once');
     assert.equal((await call('initialize',rawChain,undefined,node,true)).status,403);
     assert.equal(rootChecks,3,'replayed proof must not reach root check');
+    const priorState=db.prepare("SELECT k,v FROM state ORDER BY k").all();
+    const current=await rebaselineCurrent();
+    assert.deepEqual(current.head,{generation:1,receiptSHA256:chain.rootReceiptSHA256});
+    assert.notEqual(current.baselineCurrentReceiptSHA256,chain.rootReceiptSHA256);
+    assert.equal(current.workspaceRecoveryFingerprint,wsRecovery);
+      assert.equal(current.workspaceRecoveryEnvelopeSHA256,wsEnvelope);
+    assert.deepEqual(db.prepare("SELECT k,v FROM state ORDER BY k").all(),priorState);
+    workspaceMirrored=false;
+      await assert.rejects(rebaselineCurrent());
+      workspaceMirrored=true;
+    deltaMirrored=false;
+      await assert.rejects(rebaselineCurrent());
+      deltaMirrored=true;
+    await assert.rejects(runtime.rebaselineCurrent({...chain,rootReceiptSHA256:"f".repeat(64)}));
+    // Actual retained owner signatures are independently checked against a
+    // pinned owner key and the exact real registry evidence above. Seed only
+    // synthetic already-retained owner rows, never a production store.
+    const signingJWK=await crypto.subtle.exportKey("jwk",signing.publicKey);
+    const ownerFP=await authDigest(JSON.stringify({crv,kty,x,y})),receiptFP=await authDigest(JSON.stringify({crv:
+        signingJWK.crv,kty:signingJWK.kty,x:signingJWK.x,y:signingJWK.y})),sec=Math.floor(Date.now()/1000)-5;
+    const trust={format:"wick-control-plane-baseline-trust-v1",workspace,node_id:node,owner_fingerprint:ownerFP,
+        graph_id:graph,receipt_fingerprint:receiptFP,receipt_public_path:"/protected/receipt.der",recovery_fingerprint:
+        recovery,recovery_private_path:"/custody/recovery.key",issued_at:sec,expires_at:sec+25200,request_interval_millis:
+        4000,custody_mode:"same-node-local",local_loss_accepted:true};
+    const source={format:"wick-control-plane-local-baseline-policy-v1",workspace,node_id:node,revision:"first",
+        issued_at:sec,expires_at:sec+25200,allow_backup:true,allow_restore:true,capture:{Source:"/source/wick.sqlite",
+          Scratch:"/scratch/backup",SpoolPath:"/spool/backup.bin",Scope:{Workspace:workspace,Sender:node,Receiver:node,
+            SnapshotID:"base",Dataset:"all",KeyID:"snapshot",PlainBytes:0},Generation:1,KeyEpoch:1,GraphID:graph,PolicyEpoch:1,
+          ExpectedSchema:"3".repeat(64),MaxPlainBytes:192<<20,SpoolQuotaBytes:200<<20,ScratchQuotaBytes:210<<20},
+        wrapped_key_ref:"key-ref",recovery_fingerprint:recovery,receipt_fingerprint:receiptFP,transport_endpoint:
+        "https://device.example.test/v1/chunks",restore_cipher_dir:"/restore/bytes",recovery_target:"/recovery/target",
+        graph_id:graph,remote_policy_epoch:1,envelope_sha256:snapshotEnvelope,source_device:1,source_inode:2,custody_mode:
+        "same-node-local",local_loss_accepted:true};
+    const signDER=(domain:string,v:unknown)=>nodeSign('sha256',Buffer.from(domain+JSON.stringify(v)),
+      KeyObject.from(owner.privateKey)).toString('base64');
+    const trustSig=signDER("wick/control-plane/baseline-trust/v1\0",trust),sourceSig=
+      signDER("wick/control-plane-local-baseline-policy/v1\0",source);
+    const ownerPubDER=Buffer.from(await crypto.subtle.exportKey('spki',owner.publicKey) as ArrayBuffer).toString('base64');
+    const localPolicy=canonicalPhysicalOwnerProposal({trust,trust_signature:trustSig,source_signature:sourceSig,
+        policy:{format:"wick-control-plane-physical-provisioning-v1",remote:p,source,receipt_public_path:
+          trust.receipt_public_path,local_wrapped_sha256:"4".repeat(64),journal_dir:"/state/physical-chain",
+          max_changed_bytes:512,request_interval_millis:4000}},workspace,Math.floor(Date.now()/1000));
+    const pd=await physicalProposalDigest(localPolicy),storedRemote=
+      store.get('physical:policy:'+JSON.stringify([workspace,'sqlite-db',node,node]));
+    const local={format:localPolicy.policy.format,remote:p,remote_signature:storedRemote.signature,source,
+        receipt_public_path:trust.receipt_public_path,local_wrapped_sha256:localPolicy.policy.local_wrapped_sha256,
+        journal_dir:localPolicy.policy.journal_dir,max_changed_bytes:512,request_interval_millis:4000};
+    const provisioning=JSON.stringify({owner_public_der:ownerPubDER,policy:local,signature:signDER(physicalLocalDomain,local)});
+    const baselineSigned={trust:JSON.stringify({trust,signature:trustSig}),policy:JSON.stringify({policy:source,
+          signature:sourceSig}),owner_public_der:ownerPubDER};
+    const physicalPrepared={proposalSHA256:pd,workspace,actor_node:node,provisioning};
+    const setupKey='owner-policy:initial-setup:'+node,physicalKey='owner-policy:physical:'+pd;
+    store.put(setupKey,{workspace,node,blocked:false,envelopeApproved:true,scopeApproved:true,signed:baselineSigned});
+    store.put('owner-policy:physical-device:'+node,pd);
+    store.put(physicalKey,{workspace,node,digest:pd,installed:true,consumed:true,policyExpiresAt:p.expiresAt*1000,
+        prepared:physicalPrepared});
+    const ownerState=createLegacyOwnerPolicyStepUp(store,{WORKSPACE_ID:workspace,PHYSICAL_DELTA_OWNER_ENABLED:'true'} as any);
+    const sourcePin={node_id:node,graph_id:graph,receipt_fingerprint:receiptFP,recovery_fingerprint:recovery,
+        receipt_public_path:trust.receipt_public_path,recovery_private_path:trust.recovery_private_path,transport_endpoint:
+        source.transport_endpoint,source_device:1,source_inode:2,source_uid:0,source:source.capture.Source,scratch:
+        source.capture.Scratch,spool_path:source.capture.SpoolPath,expected_schema:source.capture.ExpectedSchema,key_id:
+        'snapshot',wrapped_key_ref:'key-ref',restore_cipher_dir:source.restore_cipher_dir,recovery_target:
+        source.recovery_target,custody_mode:'same-node-local',local_loss_accepted:true,max_plain_bytes:192<<20,
+        max_spool_quota_bytes:200<<20,max_scratch_quota_bytes:210<<20};
+    const validatorKey=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']),
+      validatorJWK=await crypto.subtle.exportKey('jwk',validatorKey.publicKey),validator={nodeId:'recipient',
+        proofFingerprint:await authDigest(JSON.stringify({crv:validatorJWK.crv,kty:validatorJWK.kty,x:validatorJWK.x,y:
+          validatorJWK.y})),recoveryFingerprint:'a'.repeat(64),mode:'detached-r2-restore-v1' as const};
+    let candidateUse=false;
+    const candidate=createRebaselineCandidateAuthority({store,workspace,graphId:graph,ownerPublicJWK:ownerPin,
+        ownerFingerprint:ownerFP,sourcePin:JSON.stringify(sourcePin),live:async(w,n)=>active&&w===workspace&&(n===node||
+        (validatorLive&&n===validator.nodeId)),validatorIdentity:async(w,n,g)=>w===workspace&&n===node&&g===graph?
+        validator:null,authenticate:async(w,n,intent,cred)=>{if(candidateUse||w!==workspace||n!==node||
+          intent!==cred)return false;
+          candidateUse=true;
+          return true;
+          },ownerPackages:async(w,n)=>ownerState.readRebaselineOwnerPackages(w,n),current:c=>runtime.rebaselineCurrent(c)});
+    currentCandidate=candidate.current;
+    const operationId='5'.repeat(64),native={preparation:{format:'wick-control-plane-rebaseline-preparation-v1',
+          operationId,workspace,sourceNode:node,graphId:graph,priorManifestSHA256:baselineDigest,
+          priorPhysicalProvisionSHA256:await sha(provisioning),priorChain:chain,priorHead:current.head,snapshotId:
+          'rb-'+operationId,keyId:'rb-data-'+operationId,keyEpoch:2,policyEpoch:2,deltaKeyId:'rb-delta-'+operationId,
+          deltaKeyEpoch:2,localRecoveryFingerprint:recovery,workspaceRecoveryFingerprint:wsRecovery,issuedAt:sec,expiresAt:
+          sec+21600},localEnvelopeSHA256:envelopeHash(newLocalBody),workspaceEnvelopeSHA256:envelopeHash(newWorkspaceBody),
+        deltaEnvelopeSHA256:envelopeHash(newDeltaBody),deltaLocalWrappedSHA256:'e'.repeat(64)};
+    const candidateProof=JSON.stringify({action:'propose_rebaseline_candidate',workspace,actor_node:node,
+        candidateSHA256:await nativeRebaselineCandidateDigest(native)});
+    assert.equal(await candidate.enroll(native,'wrong-proof'),null);
+    // Authorized candidate enrollment stores only signed public metadata,
+    // never old package, private key, credential or ciphertext.
+    const proposed=await candidate.enroll(native,candidateProof);
+      assert.ok(proposed);
+    const reviewed=await candidate.review(workspace,node,graph);
+      assert.ok(reviewed);
+    assert.equal(proposed.proposalSHA256,await rebaselineProposalSHA256(reviewed));
+    assert.equal(reviewed.prior.baselinePolicySHA256,await sha(baselineSigned.policy));
+    assert.equal(reviewed.prior.physicalPolicySHA256,await sha(provisioning));
+    assert.equal(reviewed.prior.baselineRootReceiptSHA256,chain.rootReceiptSHA256);
+    assert.equal(reviewed.prior.baselineCurrentReceiptSHA256,current.baselineCurrentReceiptSHA256);
+    assert.equal((await candidate.current(workspace,node,graph))?.candidateProposalSHA256,proposed.proposalSHA256);
+    assert.equal(await candidate.current(workspace,'other',graph),null);
+      assert.equal(await candidate.enroll(native,candidateProof),null);
+    candidateUse=false;
+      assert.deepEqual(await candidate.enroll(native,candidateProof),proposed);
+    const retainedSetup=store.get(setupKey);
+      store.put(setupKey,{...retainedSetup,signed:{...baselineSigned,policy:JSON.stringify({
+            ...JSON.parse(baselineSigned.policy),signature:trustSig})}});
+    assert.equal(await candidate.current(workspace,node,graph),null);
+      store.put(setupKey,retainedSetup);
+    const retainedPhysical=store.get(physicalKey);
+      store.put(physicalKey,{...retainedPhysical,installed:false});
+      assert.equal(await candidate.current(workspace,node,graph),null);
+      store.put(physicalKey,retainedPhysical);
+    workspaceMirrored=false;
+      assert.equal(await candidate.current(workspace,node,graph),null);
+      workspaceMirrored=true;
+    mirrored=false;
+      assert.equal(await candidate.current(workspace,node,graph),null);
+      mirrored=true;
+    active=false;
+      assert.equal(await candidate.current(workspace,node,graph),null);
+      active=true;
+    validatorLive=false;
+      assert.equal(await candidate.current(workspace,node,graph),null);
+      validatorLive=true;
+    assert.equal(await candidate.review(workspace,node,graph)?.then(r=>r?.operationId),operationId);
+    // The distinct owner signer uses the real independently recomputed
+    // candidate.current, not a caller-provided prior/active boolean. The
+    // existing passkey fixture separately covers the consumed witness.
+    const accessKey=generateKeyPairSync('rsa',{modulusLength:2048}),origin='https://gate.example.test',team=
+      'https://team.cloudflareaccess.com',actor='owner-fixture',email='owner@example.test';
+    const tokenHeader=Buffer.from(JSON.stringify({alg:'RS256',kid:'fixture'})).toString('base64url'),tokenClaims=
+      Buffer.from(JSON.stringify({iss:team,sub:actor,email,type:'app',aud:['fixture'],iat:sec,exp:
+        sec+900})).toString('base64url'),tokenBody=tokenHeader+'.'+tokenClaims;
+    const ownerProof={origin,jwt:tokenBody+'.'+nodeSign('RSA-SHA256',Buffer.from(tokenBody),accessKey.privateKey).toString('base64url')};
+    const ownerJWK=await crypto.subtle.exportKey('jwk',owner.privateKey),ownerPrivate=JSON.stringify({kty:
+        ownerJWK.kty,crv:ownerJWK.crv,x:ownerJWK.x,y:ownerJWK.y,d:ownerJWK.d});
+    const signerEnv={WORKSPACE_ID:workspace,REBASELINE_OWNER_APPROVAL_ENABLED:'true',OWNER_POLICY_STEPUP_ENABLED:
+        'true',OWNER_POLICY_PASSKEY_MODE:'legacy-gate',SYNC_AUTHORITY_STATUS_MODE:'production',SYNC_AUTHORITY_GRAPH_ID:
+        graph,BASELINE_POLICY_SIGNER_ENABLED:'true',BASELINE_POLICY_SIGNING_PRIVATE_JWK:ownerPrivate,
+        BASELINE_POLICY_DEVICE_PIN:JSON.stringify(sourcePin),BASELINE_POLICY_OWNER_FINGERPRINT:ownerFP,
+        BASELINE_POLICY_COMMAND_SIGNER_FINGERPRINT:receiptFP,DASHBOARD_ORIGIN:origin,ACCESS_TEAM_URL:team,ACCESS_AUDIENCE:
+        'fixture',ACCESS_OWNER_SUB:actor,LEGACY_GATE_OWNER_EMAIL:email};
+    const nonce=Buffer.alloc(32,6).toString('base64url'),witness={proposalSHA256:proposed.proposalSHA256,
+        intentDigest:await authDigest(JSON.stringify(['wick:rebaseline-passkey:v1',workspace,actor,email,origin,
+        reviewed])),challengeDigest:'8'.repeat(64),nonceDigest:await sha(nonce)};
+    let consumed=false;
+      const consume=async(op:string,n:string,w:unknown,jd:string)=>{if(consumed||op!==operationId||n!==nonce||
+        JSON.stringify(w)!==JSON.stringify(witness)||jd!==await sha(ownerProof.jwt))return false;
+        consumed=true;
+        return true;
+        };
+    const signerOptions={fetchKeys:async()=>[{...accessKey.publicKey.export({format:'jwk'}),kid:'fixture'}]};
+    const signedApproval=await signRebaselineApproval(reviewed,ownerProof,nonce,witness,signerEnv,
+      candidate.current,consume,signerOptions);
+      assert.ok(signedApproval);
+      assert.ok(consumed);
+    assert.deepEqual(await verifyRebaselineApproval(signedApproval,workspace,owner.publicKey,Math.floor(Date.now()/1000)),signedApproval);
+    assert.equal(await signRebaselineApproval(reviewed,ownerProof,nonce,witness,signerEnv,candidate.current,consume,signerOptions),null);
+    // Existing recipient approved for the exact *legacy* baseline can
+    // still read during staging and after private staged receipt commit.
+    const recipientNode='old-recipient',recipientEnvelope='9'.repeat(64),ticketHash='T'.repeat(43),recipientRecovery='f'.repeat(64);
+    const joinIntent:JoinRestoreIntent={kind:'r2-existing-baseline',workspace,graphId:graph,ticketHash,sourceNode:
+        node,recipientNode,sourceRecoveryFingerprint:recovery,recipientFingerprint:Buffer.alloc(32,
+        9).toString("base64url"),recipientRecoveryFingerprint:recipientRecovery,dataset:'all',manifestDigest:
+        baselineDigest,receiptDigest:current.baselineCurrentReceiptSHA256,generation:1,keyEpoch:1,policyEpoch:1,expiresAt:now+300_000};
+    let joinedEnvelope=false,joinSeq=0;
+      const joinSeen=new Set<string>();
+    joinPolicy=createJoinR2RestorePolicy({store,workspace,graphId:graph,now:()=>now,live:async(w,n)=>active&&
+        w===workspace&&(n===node||n===recipientNode),sourceEvidence:(w,n,d,g)=>baseline.joinSourceEvidence(w,n,d,g),
+        historicalSourceEvidence:(i,sig)=>baseline.historicalSourceEvidence(i,sig),verifiedPossession:async()=>true,
+        verifyOwner:async(_,v)=>v==='reviewed',signPermit:async body=>
+        physicalSignatureText(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},joinKey.privateKey,
+        enc.encode(body)))),authenticatePoll:async()=>true,authenticate:async(q,cred)=>{if(typeof cred!=='string'||
+          !cred.startsWith(JSON.stringify(q)+':')||joinSeen.has(cred))return false;
+          joinSeen.add(cred);
+          return true;
+          },committedEnvelope:async(_,d)=>joinedEnvelope&&d===recipientEnvelope,committedChunk:async(i,index,d)=>
+        baseline.joinCommittedChunk(i,index,d)});
+    await joinPolicy.approve(joinIntent,{workspace,sourceNode:node,dataset:'all',strategy:'logical-merge',graphId:
+        graph,ticketHash,expiresAt:now-1,manifestDigest:baselineDigest,receiptDigest:joinIntent.receiptDigest,generation:1,
+        keyEpoch:1,signature:'fixture'},{nodeId:recipientNode,fingerprint:joinIntent.recipientFingerprint,
+        recoveryFingerprint:recipientRecovery,recoveryPublic:'fixture'},'reviewed');
+    const joinBase={ticketHash,manifestDigest:baselineDigest,recipientNode},joinCred=(q:JoinRestoreProof)=>
+      JSON.stringify(q)+':'+(++joinSeq);
+    const publishJoin:JoinRestoreProof={...joinBase,actor:node,action:'publish-envelope',schemaDigest:
+        'b'.repeat(64),envelopeDigest:recipientEnvelope};
+    await joinPolicy.authorize(publishJoin,joinCred(publishJoin));
+      joinedEnvelope=true;
+    const priorJoin=async()=>{const get:JoinRestoreProof={...joinBase,actor:recipientNode,action:'read-manifest'};
+        const original=await baseline.readJoinManifest(get,joinCred(get));
+        assert.equal(await sha(JSON.stringify(original.receipt)),joinIntent.receiptDigest);
+        assert.deepEqual(original.manifest,manifest);
+        const getChunk:JoinRestoreProof={...joinBase,actor:recipientNode,action:'read-chunk',index:0,chunkDigest:
+          manifest.chunkSHA256s[0]};
+        assert.deepEqual(await baseline.readJoinChunk(getChunk,joinCred(getChunk)),b);
+        };
+    await priorJoin();
+    const target=reviewed.target,newBody=new Uint8Array(CHUNK_BYTES).fill(7),chunkCount=154,aggregate=createHash('sha256');
+    for(let i=0;
+      i<chunkCount;
+      i++)aggregate.update(newBody);
+    const stagedManifest={...manifest,snapshotId:target.snapshotId,keyId:target.keyId,keyEpoch:target.keyEpoch,
+        policyEpoch:target.policyEpoch,plainBytes:CHUNK_BYTES*chunkCount-1,cipherBytes:CHUNK_BYTES*chunkCount,cipherSHA256:
+        aggregate.digest('hex'),chunkSHA256s:Array(chunkCount).fill(await sha(newBody))};
+    const stagedRaw=JSON.stringify(stagedManifest),stagedDigest=await sha(stagedRaw);
+    const stagedProof=(action:string,index?:number)=>JSON.stringify({action,workspace,actor_node:node,
+        manifestSHA256:stagedDigest,...(index===undefined?{}:{index,chunkSHA256:stagedManifest.chunkSHA256s[index]})});
+    const originalHeadKey='chunk:verified-head:'+JSON.stringify([workspace,'all',node,node]),originalHead=
+      store.get(originalHeadKey),legacyRuleKey='chunk:rule:'+JSON.stringify([workspace,'all',node,node]),originalRule=store.get(legacyRuleKey);
+    const originalBaseline=store.get('chunk:manifest:'+baselineDigest),initialWrites=chunkWrites;
+    await assert.rejects(baseline.begin(stagedRaw,stagedDigest,stagedProof('begin')));
+      assert.equal(chunkWrites,initialWrites);
+    await assert.rejects(baseline.stageRebaseline({...signedApproval,signature:'A'.repeat(86)}));
+    const stagedEnvelopeStatus=await envelopeRegistry.stageRebaseline(signedApproval);
+      assert.equal(stagedEnvelopeStatus.created,true);
+    const stagedStatus=await baseline.stageRebaseline(signedApproval);
+      assert.equal(stagedStatus.status,'staged');
+      assert.deepEqual(await baseline.stageRebaseline(signedApproval),stagedStatus);
+    assert.deepEqual(store.get(originalHeadKey),originalHead);
+      assert.deepEqual(store.get(legacyRuleKey),originalRule);
+    await assert.rejects(baseline.begin(stagedRaw,stagedDigest,stagedProof('begin')));
+      assert.equal(chunkWrites,initialWrites);
+    const newLocal:EnvelopeScope={purpose:'snapshot',workspace,dataset:'all',sender:node,receiver:node,keyId:
+        target.keyId,keyEpoch:target.keyEpoch,recoveryFingerprint:target.sourceRecoveryFingerprint,envelopeSHA256:target.envelopeSHA256};
+    const newWorkspace:EnvelopeScope={...newLocal,purpose:'workspace-recovery',receiver:'workspace-recovery',
+        recoveryFingerprint:reviewed.workspaceRecoveryFingerprint,envelopeSHA256:target.workspaceEnvelopeSHA256};
+    const newDelta:EnvelopeScope={...newLocal,purpose:'delta',dataset:'sqlite-db',keyId:target.deltaKeyId,keyEpoch:
+        target.deltaKeyEpoch,envelopeSHA256:target.deltaEnvelopeSHA256};
+    const stageEnvelopeProof=(scope:EnvelopeScope)=>JSON.stringify({action:'store_rebaseline_key_envelope',
+        workspace,actor_node:node,operationId:reviewed.operationId,proposalSHA256:proposed.proposalSHA256,purpose:
+        scope.purpose,dataset:scope.dataset,sender:scope.sender,receiver:scope.receiver,keyId:scope.keyId,keyEpoch:
+        scope.keyEpoch,recoveryFingerprint:scope.recoveryFingerprint,envelopeSHA256:scope.envelopeSHA256});
+    const mirrorStage=async(scope:EnvelopeScope,bytes:Uint8Array)=>{
+        assert.deepEqual(await stagedReplica.mirror(signedApproval,scope,bytes),{verified:true});
+        assert.equal(await stagedReplica.verify(signedApproval,scope),true);
+        };
+    await envelopeRegistry.publishRebaseline(signedApproval,newLocal,newLocalBody,stageEnvelopeProof(newLocal));
+      await mirrorStage(newLocal,newLocalBody);
+    await assert.rejects(baseline.begin(stagedRaw,stagedDigest,stagedProof('begin')));
+    await envelopeRegistry.publishRebaseline(signedApproval,newWorkspace,newWorkspaceBody,
+      stageEnvelopeProof(newWorkspace));
+      await mirrorStage(newWorkspace,newWorkspaceBody);
+    await assert.rejects(baseline.begin(stagedRaw,stagedDigest,stagedProof('begin')));
+    await envelopeRegistry.publishRebaseline(signedApproval,newDelta,newDeltaBody,stageEnvelopeProof(newDelta));
+      await mirrorStage(newDelta,newDeltaBody);
+    assert.equal(await envelopeRegistry.committed(oldLocal),true);
+      assert.equal(await envelopeRegistry.committed(oldWorkspace),true);
+      assert.equal(await envelopeRegistry.committed(oldDelta),true);
+    await assert.rejects(envelopeRegistry.resolveCommitted({purpose:newLocal.purpose,workspace,dataset:
+        newLocal.dataset,sender:node,receiver:node,keyId:newLocal.keyId,keyEpoch:newLocal.keyEpoch}));
+    stagedMirror=false;
+      await assert.rejects(baseline.begin(stagedRaw,stagedDigest,stagedProof('begin')));
+      stagedMirror=true;
+    const wrongStage={...stagedManifest,snapshotId:'wrong'},wrongRaw=JSON.stringify(wrongStage),wrongDigest=
+      await sha(wrongRaw);
+      await assert.rejects(baseline.begin(wrongRaw,wrongDigest,JSON.stringify({action:'begin',workspace,actor_node:node,
+        manifestSHA256:wrongDigest})));
+    assert.throws(()=>baseline.setRule({...policyBase,keyId:target.keyId,keyEpoch:target.keyEpoch},true,1));
+    // The source cannot reserve a staged manifest until the independently
+    // anchored custody proof is signed and verified against the exact package.
+    await assert.rejects(baseline.begin(stagedRaw,stagedDigest,stagedProof('begin')));
+    const custodyKey=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+    const cj=await crypto.subtle.exportKey('jwk',custodyKey.publicKey),custodyPublic=JSON.stringify({crv:cj.crv,kty:cj.kty,x:cj.x,y:cj.y});
+    const custodyPin={publicJWK:custodyPublic,custodySignerFingerprint:await authDigest(custodyPublic),
+        localCustodyRef:"a".repeat(64),corePQPublicFingerprint:"b".repeat(64),corePQBundleSHA256:"c".repeat(64)};
+    let custodyRecord:string|null=null;
+    const sourceSigner=createRebaselineSourceProvisioning({store,workspace,graphId:graph,ownerPublicJWK:ownerPin,
+        ownerFingerprint:ownerFP,sourcePin:JSON.stringify(sourcePin),ownerPin:owner.publicKey,receiptPin:signing.publicKey,
+        current:candidate.current,ownerPackages:async(w,n)=>ownerState.readRebaselineOwnerPackages(w,n),staged:async a=>
+        envelopeRegistry.rebaselineStageFence(a)&&await stagedReplica.verify(a,newLocal)&&await stagedReplica.verify(a,
+        newWorkspace)&&await stagedReplica.verify(a,newDelta),detached:async(a,m,r)=>detachedCheck(a,m,r),custody:async(_a,
+        pkg)=>verifyRebaselineSourceCustody(custodyRecord,pkg,custodyPin,Math.floor(now/1000)),now:()=>now});
+    const sourcePackage=await sourceSigner.signSource(signedApproval,owner.privateKey);
+      assert.deepEqual(await sourceSigner.signSource(signedApproval,owner.privateKey),sourcePackage);
+    const t=JSON.parse(sourcePackage.trust),sp=JSON.parse(sourcePackage.policy),c=sp.policy;
+    const custodyBody={format:"wick-control-plane-baseline-recovery-custody-v1",workspace:c.workspace,node_id:
+        c.node_id,graph_id:c.graph_id,recovery_fingerprint:c.recovery_fingerprint,recovery_private_path:
+        t.trust.recovery_private_path,mode:"same-node-local",offline_custody_ref:"",synthetic_recovery_proof_sha256:
+        "1".repeat(64),core_custody_ref:"same-node-local-core",core_recovery_proof_sha256:"2".repeat(64),trust_sha256:
+        await sha(JSON.stringify(t.trust)),policy_sha256:await sha(JSON.stringify(c)),issued_at:Math.floor(now/1000),
+        expires_at:c.expires_at,local_loss_accepted:true,local_custody_ref:custodyPin.localCustodyRef,
+        core_pq_public_fingerprint:custodyPin.corePQPublicFingerprint,core_pq_bundle_sha256:custodyPin.corePQBundleSHA256};
+    custodyRecord=JSON.stringify({format:"wick-control-plane-baseline-provisioning-v1",owner_public_der:
+        sourcePackage.owner_public_der,custody_public_der:Buffer.from(await crypto.subtle.exportKey("spki",
+        custodyKey.publicKey) as ArrayBuffer).toString("base64"),trust:t,policy:sp,custody:{custody:custodyBody,signature:
+          nodeSign("sha256",Buffer.from("wick/control-plane/baseline-recovery-custody/v1\0"+JSON.stringify(custodyBody)),
+          KeyObject.from(custodyKey.privateKey)).toString("base64")}});
+    assert.equal(await verifyRebaselineSourceCustody(custodyRecord,sourcePackage,custodyPin,Math.floor(now/1000)),true);
+    custodyCheck=a=>JSON.stringify(a)===JSON.stringify(signedApproval)?verifyRebaselineSourceCustody(custodyRecord,
+      sourcePackage,custodyPin,Math.floor(now/1000)):Promise.resolve(false);
+    await baseline.begin(stagedRaw,stagedDigest,stagedProof('begin'));
+    await priorJoin();
+      const readsAfterBegin=fullReads,fencesAfterBegin=fenceReads;
+    active=false;
+      await assert.rejects(baseline.ensure(stagedDigest,0,stagedManifest.chunkSHA256s[0],stagedProof('ensure',0),newBody));
+      active=true;
+    const stageClock=now;
+      now=reviewed.expiresAt*1000;
+      await assert.rejects(baseline.ensure(stagedDigest,0,stagedManifest.chunkSHA256s[0],stagedProof('ensure',0),newBody));
+      now=stageClock;
+    assert.equal(chunkWrites,initialWrites);
+    loseChunk=true;
+      await assert.rejects(baseline.ensure(stagedDigest,0,stagedManifest.chunkSHA256s[0],stagedProof('ensure',0),
+      newBody));
+      assert.equal(chunkWrites,initialWrites+1);
+    const originalDeltaPolicy=envelopeStore.store.get(oldDeltaPolicyKey);
+    revokeEnvelopeDuringPhase=true;
+      await assert.rejects(baseline.ensure(stagedDigest,0,stagedManifest.chunkSHA256s[0],stagedProof('ensure',0),newBody));
+    assert.equal(envelopeRegistry.rebaselineStageFence(signedApproval),false);
+      assert.equal(chunkWrites,initialWrites+1);
+    await assert.rejects(baseline.status(stagedDigest,0,stagedManifest.chunkSHA256s[0],stagedProof('status',0)));
+    await priorJoin();
+    // Restore only the synthetic registry fixture to test authorized retry.
+    envelopeStore.store.put(oldDeltaPolicyKey,originalDeltaPolicy);
+      assert.equal(envelopeRegistry.rebaselineStageFence(signedApproval),true);
+    await priorJoin();
+    for(let i=0;
+      i<chunkCount;
+      i++){
+      await baseline.ensure(stagedDigest,i,stagedManifest.chunkSHA256s[i],stagedProof('ensure',i),newBody);
+      if(i===70)await priorJoin();
+    }
+    assert.equal(fullReads,readsAfterBegin,'154 chunk phases must not repeat expensive owner evidence');
+    const phaseFenceReads=fenceReads-fencesAfterBegin;
+      assert.ok(phaseFenceReads>=154*9&&phaseFenceReads<=154*9+10,`bounded lightweight fence count ${phaseFenceReads}`);
+    console.log('154-chunk fixture full owner reads during phases: 0, lightweight envelope checks:',phaseFenceReads);
+    await priorJoin();
+    stagedMirror=false;
+      await assert.rejects(baseline.commit(stagedDigest,stagedProof('commit')));
+      stagedMirror=true;
+    const custodySaved=custodyRecord;
+      custodyRecord=null;
+      await assert.rejects(baseline.commit(stagedDigest,stagedProof('commit')));
+      custodyRecord=custodySaved;
+    const stagedReceipt=await baseline.commit(stagedDigest,stagedProof('commit'));
+      assert.equal(stagedReceipt.claims[1],stagedDigest);
+      assert.deepEqual(await baseline.commit(stagedDigest,stagedProof('commit')),stagedReceipt);
+    assert.deepEqual(await baseline.readChunk(stagedDigest,0,stagedManifest.chunkSHA256s[0],
+      stagedProof('read_chunk',0)),newBody);
+      assert.deepEqual(await baseline.readChunk(stagedDigest,153,stagedManifest.chunkSHA256s[153],stagedProof('read_chunk',153)),newBody);
+    revokeEnvelopeDuringRead=true;
+      await assert.rejects(baseline.readChunk(stagedDigest,0,stagedManifest.chunkSHA256s[0],stagedProof('read_chunk',
+      0)));
+      await assert.rejects(baseline.commit(stagedDigest,stagedProof('commit')));
+      await priorJoin();
+      envelopeStore.store.put(oldDeltaPolicyKey,originalDeltaPolicy);
+    await priorJoin();
+      assert.equal(chunkWrites,initialWrites+chunkCount);
+      assert.deepEqual(store.get(originalHeadKey),originalHead);
+      assert.deepEqual(store.get(legacyRuleKey),originalRule);
+      assert.deepEqual(store.get('chunk:manifest:'+baselineDigest),originalBaseline);
+    assert.equal((await baseline.joinSourceEvidence(workspace,node,'all',graph)).manifestDigest,baselineDigest);
+    assert.equal(await baseline.joinCommittedChunk({...joinIntent,manifestDigest:stagedDigest,receiptDigest:
+        await sha(JSON.stringify(stagedReceipt))},0,stagedManifest.chunkSHA256s[0]),false);
+    assert.deepEqual(await baseline.joinSourceEvidence(workspace,node,'all',graph),{workspace,sourceNode:node,
+        dataset:'all',graphId:graph,manifestDigest:baselineDigest,receiptDigest:current.baselineCurrentReceiptSHA256,
+        generation:1,keyEpoch:1,recoveryFingerprint:recovery,policyEpoch:1,workspaceRecoveryFingerprint:wsRecovery,
+        workspaceRecoveryEnvelopeSHA256:wsEnvelope,workspaceRecoveryKeyId:'snapshot'});
+    // Actual independently signed staged-only permit and detached validator
+    // report. The fixture's separate validator proof-v1 key is the one pinned
+    // by the single owner approval (not the source or owner signer key).
+    const stagedReceiptDigest=await sha(JSON.stringify(stagedReceipt)),expectedValidation={manifestSHA256:
+        stagedDigest,receiptSHA256:stagedReceiptDigest};
+    const permitBody={version:1,audience:rebaselineValidationAudience,operationId:reviewed.operationId,
+        proposalSHA256:proposed.proposalSHA256,workspace,sourceNode:node,validator,graphId:graph,manifestSHA256:
+        stagedDigest,receiptSHA256:stagedReceiptDigest,snapshotId:target.snapshotId,keyId:target.keyId,keyEpoch:
+        target.keyEpoch,policyEpoch:target.policyEpoch,generation:1,schemaSHA256:reviewed.schemaSHA256,
+        recipientEnvelopeSHA256:'c'.repeat(64),expiresAt:reviewed.expiresAt} as const;
+    const validationPermit=await signRebaselineValidationPermit(permitBody,signedApproval,expectedValidation,
+      joinKey.privateKey,Math.floor(now/1000),async body=>JSON.stringify(body)===JSON.stringify(permitBody));
+    const validatorIdentity=async(w:string,n:string)=>w===workspace&&n===validator.nodeId&&validatorLive?{nodeId:n,
+        recoveryFingerprint:validator.recoveryFingerprint,proofPublicJWK:validatorJWK,live:true as const}:null;
+    const permitKey='fixture-validation-permit:'+reviewed.operationId,resultKey='fixture-validation-result:'+reviewed.operationId;
+    store.put(permitKey,validationPermit);
+    const durablePermit=async p=>JSON.stringify(store.get(permitKey))===JSON.stringify(p),durableResult=async(p,
+      r)=>await durablePermit(p)&&JSON.stringify(store.get(resultKey))===JSON.stringify(r);
+    grantCheck=async a=>validatorLive&&JSON.stringify(a.approval)===JSON.stringify(signedApproval)&&await durablePermit(a.permit);
+    assert.deepEqual(await baseline.readStagedRebaselineEvidence(signedApproval),{manifest:stagedManifest,receipt:
+        stagedReceipt,manifestSHA256:stagedDigest,receiptSHA256:stagedReceiptDigest,workspaceScope:newWorkspace});
+    assert.equal(await baseline.stagedValidationFence(signedApproval,stagedDigest,stagedReceiptDigest),true);
+    const access={approval:signedApproval,permit:validationPermit};
+    assert.deepEqual(await baseline.readStagedRebaselineChunk(access,0,stagedManifest.chunkSHA256s[0]),newBody);
+    await assert.rejects(baseline.readStagedRebaselineChunk(access,0,"f".repeat(64)));
+    validatorLive=false;
+      await assert.rejects(baseline.readStagedRebaselineChunk(access,0,stagedManifest.chunkSHA256s[0]));
+      validatorLive=true;
+    revokeEnvelopeDuringRead=true;
+      await assert.rejects(baseline.readStagedRebaselineChunk(access,0,stagedManifest.chunkSHA256s[0]));
+      await priorJoin();
+      envelopeStore.store.put(oldDeltaPolicyKey,originalDeltaPolicy);
+
+    const detachedBody={version:1,audience:rebaselineDetachedAudience,operationId:reviewed.operationId,
+        proposalSHA256:proposed.proposalSHA256,permitSHA256:await rebaselineValidationPermitSHA256(validationPermit),
+        workspace,sourceNode:node,validatorNode:validator.nodeId,validatorProofFingerprint:validator.proofFingerprint,
+        graphId:graph,manifestSHA256:stagedDigest,receiptSHA256:stagedReceiptDigest,schemaSHA256:reviewed.schemaSHA256,
+        integrity:'ok',foreignKeys:'ok',scratchCleaned:true,liveInstall:false,verifiedAt:Math.floor(now/1000)} as const;
+    const detachedReport={body:detachedBody,signature:
+        physicalSignatureText(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},
+        validatorKey.privateKey,enc.encode(rebaselineDetachedDomain+JSON.stringify(detachedBody)))))};
+    const reportSHA=await rebaselineDetachedValidationSHA256(detachedReport),reportIntent=
+      enc.encode(JSON.stringify({action:'rebaseline_validation_report',workspace,actor_node:validator.nodeId,operationId:
+        reviewed.operationId,permitSHA256:detachedBody.permitSHA256,manifestSHA256:stagedDigest,receiptSHA256:
+        stagedReceiptDigest,validatorNode:validator.nodeId,reportSHA256:reportSHA})),tokenHash=Buffer.alloc(32,5).toString('base64url');
+    const machineInput=await deviceProofInput(workspace,validator.nodeId,'POST',SYNC_PROOF_PATH,'1',tokenHash,
+      reportIntent),reportCredential=physicalSignatureText(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:
+        'SHA-256'},validatorKey.privateKey,machineInput)));
+    const proofRequest=new Request('https://internal.invalid'+SYNC_PROOF_PATH,{method:'POST',headers:{
+          'x-wick-device-proof':reportCredential,'x-wick-sequence':'1'},body:reportIntent});
+    assert.equal(await verifyDeviceProof({id:validator.nodeId,deviceKey:validatorJWK as any},workspace,
+      proofRequest,tokenHash,reportIntent),true);
+    assert.equal(await verifyDeviceProof({id:node,deviceKey:{kty,crv,x,y}},workspace,proofRequest,tokenHash,reportIntent),false);
+    assert.deepEqual(await verifyRebaselineDetachedReport(detachedReport,validationPermit,signedApproval,
+      expectedValidation,joinKey.publicKey,Math.floor(now/1000),validatorIdentity,durablePermit),detachedReport);
+    store.put(resultKey,detachedReport);
+    detachedCheck=async(a,m,r)=>{try{const proof=await verifyDetachedValidation(store.get(resultKey),
+          store.get(permitKey),a,{manifestSHA256:m,receiptSHA256:r},joinKey.publicKey,Math.floor(now/1000),validatorIdentity,
+          durablePermit,durableResult);
+          return {proofSHA256:await rebaselineDetachedValidationSHA256(proof),manifestSHA256:m,receiptSHA256:r,validatorNode:
+            proof.body.validatorNode,validatorProofFingerprint:proof.body.validatorProofFingerprint,
+            validatorRecoveryFingerprint:validationPermit.body.validator.recoveryFingerprint};
+          }catch{return null;
+          }};
+    const detached=await detachedCheck(signedApproval,stagedDigest,stagedReceiptDigest);
+      assert.ok(detached);
+    const newProvision=await sourceSigner.signProvision(signedApproval,sourcePackage,stagedManifest,stagedReceipt,
+      detached,owner.privateKey);
+      assert.equal(await sourceSigner.signProvision(signedApproval,sourcePackage,stagedManifest,stagedReceipt,detached,
+      owner.privateKey),newProvision);
+    const verifiedProvision=await sourceSigner.verifyProvision(signedApproval,sourcePackage,stagedManifest,
+      stagedReceipt,detached,newProvision),newChain=verifiedProvision.policy.chain;
+    provisionCheck=async(a,m,r,d,raw)=>{try{return typeof raw==='string'?await sourceSigner.verifyProvision(a,
+          sourcePackage,m,r,d,raw):null;
+          }catch{return null;
+          }};
+    // Synthetic snapshot/restore of only the in-memory SQLite fixtures lets
+    // us test independent abort and commit crash branches from same proof.
+    const take=(database:DatabaseSync)=>database.prepare('SELECT k,v FROM state ORDER BY k').all() as {k:string,v:string}[];
+    const restore=(database:DatabaseSync,rows:{k:string,v:string}[])=>{
+        database.exec('BEGIN IMMEDIATE;DELETE FROM state');
+        const insert=database.prepare('INSERT INTO state(k,v) VALUES(?,?)');
+        for(const r of rows)insert.run(r.k,r.v);
+        database.exec('COMMIT');
+        };
+    const beforeCAS=take(db),beforeEnvelopeCAS=take(envelopeStore.db);
+    // Separate synthetic clock branch: ordinary receipt expires after 900s,
+    // but exact historical staged receipt remains usable under the original
+    // still-live owner/validator permit. No renewal or new digest allowed.
+    const beforeExpiryClock=now;
+      now=Number(stagedReceipt.claims[15])*1000+1000;
+    assert.ok(now>beforeExpiryClock&&now<reviewed.expiresAt*1000);
+    assert.deepEqual((await baseline.readStagedRebaselineEvidence(signedApproval)).receipt,stagedReceipt);
+    assert.deepEqual(await baseline.receipt(stagedRaw,stagedDigest,stagedProof("receipt")),stagedReceipt);
+    assert.deepEqual(await baseline.commit(stagedDigest,stagedProof("commit")),stagedReceipt);
+    assert.equal(await baseline.stagedValidationFence(signedApproval,stagedDigest,stagedReceiptDigest),true);
+    assert.equal(await baseline.stagedValidationFence(signedApproval,stagedDigest,"f".repeat(64)),false);
+    assert.deepEqual(await baseline.readStagedRebaselineChunk(access,0,stagedManifest.chunkSHA256s[0]),newBody);
+    await assert.rejects(baseline.renewReceipt(stagedRaw,stagedDigest,stagedProof('renew_receipt')));
+    validatorLive=false;
+      await assert.rejects(baseline.readStagedRebaselineChunk(access,0,stagedManifest.chunkSHA256s[0]));
+      validatorLive=true;
+    const clockedDetached=await detachedCheck(signedApproval,stagedDigest,stagedReceiptDigest);
+      assert.ok(clockedDetached);
+    assert.equal(await sourceSigner.signProvision(signedApproval,sourcePackage,stagedManifest,stagedReceipt,
+      clockedDetached,owner.privateKey),newProvision);
+    const historicalFreeze=await envelopeRegistry.freezeRebaseline(signedApproval),historicalActivation=
+      await baseline.activateRebaseline(signedApproval,historicalFreeze.freezeSHA256,newProvision);
+    assert.equal(historicalActivation.body.target?.baselineReceiptSHA256,stagedReceiptDigest);
+    await envelopeRegistry.settleRebaseline(signedApproval,historicalActivation);
+      await baseline.finalizeRebaseline(signedApproval);
+    assert.equal((await baseline.finalizedSourceActivation(signedApproval)).activation.body.target?.baselineReceiptSHA256,
+      stagedReceiptDigest);
+    // Reset only isolated synthetic SQLite/clock state to exercise the
+    // independent old-Join-valid crash branches below, not production data.
+    restore(db,beforeCAS);
+      restore(envelopeStore.db,beforeEnvelopeCAS);
+      now=beforeExpiryClock;
+    activationSignCount=0;
+      activationRecoverCount=0;
+      signedDecisions.clear();
+
+    const oldDeltaBody=new Uint8Array([1,2]),oldDeltaRaw=JSON.stringify({...chain,generation:2,
+        previousReceiptSHA256:chain.rootReceiptSHA256,cipherBytes:oldDeltaBody.length,cipherSHA256:await sha(oldDeltaBody)});
+    const freezeAbort=await envelopeRegistry.freezeRebaseline(signedApproval);
+      signFailure='before';
+    await assert.rejects(baseline.activateRebaseline(signedApproval,freezeAbort.freezeSHA256,newProvision));
+    assert.equal((await call('publish',oldDeltaRaw,oldDeltaBody)).status,403);
+      await priorJoin();
+    await assert.rejects(baseline.activateRebaseline(signedApproval,freezeAbort.freezeSHA256,newProvision));
+      assert.equal(activationSignCount,1);
+    const abort=await baseline.abortRebaseline(signedApproval,freezeAbort.freezeSHA256);
+      assert.equal(abort.body.decision,'abort');
+      assert.equal(baseline.durableActivation(abort),true);
+    assert.deepEqual(await envelopeRegistry.settleRebaseline(signedApproval,abort),{decision:'abort',created:true});
+      await priorJoin();
+    await assert.rejects(baseline.readChunk(stagedDigest,0,stagedManifest.chunkSHA256s[0],stagedProof('read_chunk',0)));
+    assert.equal((await call('status',rawChain)).status,200);
+      assert.equal((await baseline.joinSourceEvidence(workspace,node,'all',graph)).manifestDigest,baselineDigest);
+    restore(db,beforeCAS);
+      restore(envelopeStore.db,beforeEnvelopeCAS);
+      signedDecisions.clear();
+      activationSignCount=0;
+      activationRecoverCount=0;
+    const freezeCommit=await envelopeRegistry.freezeRebaseline(signedApproval);
+      signFailure='after';
+    await assert.rejects(baseline.activateRebaseline(signedApproval,freezeCommit.freezeSHA256,newProvision));
+      assert.equal(activationSignCount,1);
+    const orphan=[...signedDecisions.values()][0];
+      assert.ok(orphan);
+      assert.equal(baseline.durableActivation(orphan),false);
+      await assert.rejects(envelopeRegistry.settleRebaseline(signedApproval,orphan));
+    await priorJoin();
+      assert.equal((await call('publish',oldDeltaRaw,oldDeltaBody)).status,403);
+    validatorLive=false;
+      await assert.rejects(baseline.activateRebaseline(signedApproval,freezeCommit.freezeSHA256,newProvision));
+      validatorLive=true;
+    failAfterRecovery=true;
+      await assert.rejects(baseline.activateRebaseline(signedApproval,freezeCommit.freezeSHA256,newProvision));
+      assert.equal(activationRecoverCount,1);
+      assert.equal(baseline.durableActivation(orphan),false);
+    const committedActivation=await baseline.activateRebaseline(signedApproval,freezeCommit.freezeSHA256,
+      newProvision);
+      assert.deepEqual(committedActivation,orphan);
+      assert.equal(activationSignCount,1);
+      assert.equal(activationRecoverCount,1);
+      assert.equal(baseline.durableActivation(committedActivation),true);
+    assert.deepEqual(await baseline.retainedDecision(signedApproval),committedActivation);
+      assert.deepEqual(await baseline.activateRebaseline(signedApproval,freezeCommit.freezeSHA256,newProvision),committedActivation);
+    await assert.rejects(baseline.abortRebaseline(signedApproval,freezeCommit.freezeSHA256));
+      await assert.rejects(baseline.finalizeRebaseline(signedApproval));
+    await assert.rejects(baseline.joinSourceEvidence(workspace,node,'all',graph));
+      await priorJoin();
+    await assert.rejects(baseline.readChunk(stagedDigest,0,stagedManifest.chunkSHA256s[0],stagedProof('read_chunk',
+      0)));
+      assert.equal((await call('status',JSON.stringify(newChain))).status,403);
+    await assert.rejects(baseline.readChunk(baselineDigest,0,manifest.chunkSHA256s[0],oldProof('read_chunk',0)));
+      assert.equal((await call('publish',oldDeltaRaw,oldDeltaBody)).status,403);
+    assert.deepEqual(await envelopeRegistry.settleRebaseline(signedApproval,committedActivation),{decision:'commit',created:true});
+    validatorLive=false;
+      await assert.rejects(baseline.finalizeRebaseline(signedApproval));
+      await priorJoin();
+      validatorLive=true;
+    assert.deepEqual(await baseline.finalizeRebaseline(signedApproval),committedActivation);
+      assert.deepEqual(await baseline.finalizeRebaseline(signedApproval),committedActivation);
+    await priorJoin();
+      assert.equal((await baseline.joinSourceEvidence(workspace,node,'all',graph)).manifestDigest,stagedDigest);
+    assert.equal(await baseline.hasVerifiedBaseline(workspace),true);
+    assert.deepEqual(await baseline.readChunk(stagedDigest,0,stagedManifest.chunkSHA256s[0],stagedProof('read_chunk',0)),newBody);
+    assert.deepEqual(await (await call('status',JSON.stringify(newChain))).json(),{generation:1,receiptSHA256:stagedReceiptDigest});
+    assert.equal((await call('status',rawChain)).status,403);
+      assert.equal((await call('publish',oldDeltaRaw,oldDeltaBody)).status,403);
+    const nextRootDelta=new Uint8Array([8,9]),newRootRaw=JSON.stringify({...newChain,generation:2,
+        previousReceiptSHA256:stagedReceiptDigest,cipherBytes:nextRootDelta.length,cipherSHA256:await sha(nextRootDelta)});
+    assert.equal((await call('publish',newRootRaw,nextRootDelta)).status,200);
+    assert.equal(store.get('physical:generation:'+JSON.stringify([workspace,'sqlite-db',node,node,2])),undefined,
+      'new root must not recreate legacy alias');
+    await priorJoin();
+    // New ordinary Join can target only the finalized active new lineage.
+    // Original static source pin remains unchanged; verified signed new
+    // package and exact durable activation select the new key.
+    const currentNew=await baseline.joinSourceEvidence(workspace,node,"all",graph),newJoinTicket="V".repeat(43);
+    const newJoinIntent={...joinIntent,ticketHash:newJoinTicket,manifestDigest:currentNew.manifestDigest,
+        receiptDigest:currentNew.receiptDigest,generation:1,keyEpoch:target.keyEpoch,policyEpoch:target.policyEpoch,expiresAt:now+300000};
+    const workspaceJoin={...newJoinIntent,workspaceRecoveryFingerprint:wsRecovery,workspaceRecoveryEnvelopeSHA256:
+        target.workspaceEnvelopeSHA256,workspaceRecoveryKeyId:target.keyId};
+    const activeJoin=await baseline.activeRebaselineJoinEvidence(signedApproval,workspaceJoin);
+    assert.equal(activeJoin.evidence.workspaceRecoveryKeyId,target.keyId);
+      assert.equal(activeJoin.activation.body.target?.baselineReceiptSHA256,stagedReceiptDigest);
+    await assert.rejects(baseline.activeRebaselineJoinEvidence(signedApproval,{...workspaceJoin,manifestDigest:baselineDigest}));
+    await assert.rejects(baseline.activeRebaselineJoinEvidence(signedApproval,{...workspaceJoin,receiptDigest:"f".repeat(64)}));
+    const verifiedActive=await verifyFinalizedRebaselineSourcePackage(signedApproval,sourcePackage,
+      ownerState.readRebaselineOwnerPackages(workspace,node)!,{workspace,graphId:graph,ownerPublicJWK:ownerPin,
+        ownerFingerprint:ownerFP,sourcePin:JSON.stringify(sourcePin),ownerPin:owner.publicKey});
+    assert.equal(verifiedActive.policy.capture.Scope.KeyID,target.keyId);
+      assert.equal(verifiedActive.policy.capture.ExpectedSchema,reviewed.schemaSHA256);
+      assert.equal(sourcePin.key_id,"snapshot");
+    await assert.rejects(verifyFinalizedRebaselineSourcePackage(signedApproval,{...sourcePackage,owner_public_der:
+        "bad"},ownerState.readRebaselineOwnerPackages(workspace,node)!,{workspace,graphId:graph,ownerPublicJWK:ownerPin,
+        ownerFingerprint:ownerFP,sourcePin:JSON.stringify(sourcePin),ownerPin:owner.publicKey}));
+    assert.deepEqual(await joinPolicy.approve(newJoinIntent,{workspace,sourceNode:node,dataset:"all",strategy:
+        "logical-merge",graphId:graph,ticketHash:newJoinTicket,expiresAt:now-1,manifestDigest:newJoinIntent.manifestDigest,
+        receiptDigest:newJoinIntent.receiptDigest,generation:1,keyEpoch:target.keyEpoch,signature:"fixture"},{nodeId:
+        recipientNode,fingerprint:newJoinIntent.recipientFingerprint,recoveryFingerprint:recipientRecovery,recoveryPublic:
+        "fixture"},"reviewed"),{status:"approved"});
+    const newJoinBase={ticketHash:newJoinTicket,manifestDigest:stagedDigest,recipientNode},newPublish:
+      JoinRestoreProof={...newJoinBase,actor:node,action:"publish-envelope",schemaDigest:reviewed.schemaSHA256,envelopeDigest:recipientEnvelope};
+    await joinPolicy.authorize(newPublish,joinCred(newPublish));
+    const newRead:JoinRestoreProof={...newJoinBase,actor:recipientNode,action:"read-chunk",index:0,chunkDigest:
+        stagedManifest.chunkSHA256s[0]};
+    assert.deepEqual(await baseline.readJoinChunk(newRead,joinCred(newRead)),newBody);
+    await priorJoin();
+    // Fresh old-root permits cannot reuse historical archive access.
+    const newTicket='U'.repeat(43),oldApproval={...joinIntent,ticketHash:newTicket};
+    await assert.rejects(joinPolicy.approve(oldApproval,{workspace,sourceNode:node,dataset:'all',strategy:
+        'logical-merge',graphId:graph,ticketHash:newTicket,expiresAt:now-1,manifestDigest:baselineDigest,receiptDigest:
+        joinIntent.receiptDigest,generation:1,keyEpoch:1,signature:'fixture'},{nodeId:recipientNode,fingerprint:
+        joinIntent.recipientFingerprint,recoveryFingerprint:recipientRecovery,recoveryPublic:'fixture'},'reviewed'));
+    restore(db,beforeCAS);
+      restore(envelopeStore.db,beforeEnvelopeCAS);
+      backing.clear();
+      writes=0;
+    // Verify genuine receipt renewal invalidates the exact owner candidate
+    // without invalidating the historical physical root or old Join read.
+    // Restore only this isolated fixture's row/clock afterward to test the
+    // independent pending-head and committed-head transitions below.
+    const fixtureBaselineKey='chunk:manifest:'+baselineDigest,fixtureBeforeRenew=store.get(fixtureBaselineKey),fixtureNow=now;
+    now+=901_000;
+      const renewedAgain=await baseline.renewReceipt(rawBaseline,baselineDigest,oldProof('renew_receipt'));
+    assert.notEqual(await sha(JSON.stringify(renewedAgain)),current.baselineCurrentReceiptSHA256);
+    assert.equal(await candidate.current(workspace,node,graph),null);
+    await assert.rejects(baseline.readChunk(stagedDigest,0,stagedManifest.chunkSHA256s[0],stagedProof('read_chunk',0)));
+    assert.equal((await baseline.joinSourceEvidence(workspace,node,'all',graph)).receiptDigest,await sha(JSON.stringify(renewedAgain)));
+    assert.equal(await sha(JSON.stringify(await baseline.physicalBaselineEvidence(p))),chain.rootReceiptSHA256);
+    store.put(fixtureBaselineKey,fixtureBeforeRenew);
+      now=fixtureNow;
+    assert.equal((await candidate.current(workspace,node,graph))?.candidateProposalSHA256,proposed.proposalSHA256);
     const delta=new Uint8Array(512).fill(5);
     const raw=JSON.stringify({...chain,generation:2,previousReceiptSHA256:chain.rootReceiptSHA256,cipherBytes:delta.length,cipherSHA256:await sha(delta)});
     const absent=await call('receipt',raw);assert.equal(absent.status,404);assert.equal(absent.headers.get('Wick-Physical-Status'),'absent');
-    lose=true;assert.equal((await call('publish',raw,delta)).status,403);assert.equal(backing.size,1);
-    runtime=createPhysicalRuntime(env,store,q=>baseline.physicalBaselineEvidence(q)); // durable state survives worker restart
+    lose=true;
+      assert.equal((await call('publish',raw,delta)).status,403);
+      assert.equal(backing.size,1);
+      await assert.rejects(rebaselineCurrent());
+      assert.equal(await candidate.current(workspace,node,graph),null);
+      await assert.rejects(baseline.readChunk(stagedDigest,0,stagedManifest.chunkSHA256s[0],stagedProof('read_chunk',0)));
+      await priorJoin();
+    runtime=createPhysicalRuntime(env,store,q=>baseline.physicalBaselineEvidence(q),q=>
+      baseline.rebaselineBaselineEvidence(q)); // durable state survives worker restart
     // Existing request handler references old instance, but both share durable state.
     assert.equal((await call('receipt',raw)).status,404);
     const accepted=await call('publish',raw,delta);assert.equal(accepted.status,200);
@@ -134,6 +908,14 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     const next=await call('next',JSON.stringify({chain,generation:2}));
     assert.equal(await next.text(),JSON.stringify({entry:{manifest:raw,receipt:{body:receipt.body,signature:receipt.signature}}}));
     assert.equal(await (await call('status',rawChain)).text(),JSON.stringify({generation:2,receiptSHA256:await sha(JSON.stringify(receipt))}));
+    assert.deepEqual((await rebaselineCurrent()).head,{generation:2,receiptSHA256:await sha(JSON.stringify(receipt))});
+    assert.equal(await candidate.current(workspace,node,graph),null);
+      await assert.rejects(baseline.commit(stagedDigest,stagedProof('commit')));
+      await priorJoin();
+    consumed=false;
+      assert.equal(await signRebaselineApproval(reviewed,ownerProof,nonce,witness,signerEnv,candidate.current,consume,
+      signerOptions),null);
+      assert.equal(consumed,false);
     const read=await call('read',raw);assert.deepEqual(new Uint8Array(await read.arrayBuffer()),delta);
     assert.equal((await call('read',raw,undefined,'other')).status,403);
     const over=new Uint8Array(1025),tooLarge=JSON.stringify({...chain,generation:3,previousReceiptSHA256:await sha(JSON.stringify(receipt)),cipherBytes:over.length,cipherSHA256:await sha(over)});
@@ -141,8 +923,12 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     const nextDelta=new Uint8Array([1,2,3]),rawNext=JSON.stringify({...chain,generation:3,previousReceiptSHA256:await sha(JSON.stringify(receipt)),cipherBytes:nextDelta.length,cipherSHA256:await sha(nextDelta)});
     assert.equal((await call('publish',rawNext,nextDelta)).status,200);
     assert.equal(backing.size,2);
-    active=false;assert.equal((await call('read',raw)).status,403);assert.equal((await call('receipt',raw)).status,403);
-  }finally{db.close();}
+    active=false;
+      await assert.rejects(rebaselineCurrent());
+      assert.equal((await call('read',raw)).status,403);
+      assert.equal((await call('receipt',raw)).status,403);
+  }finally{db.close();
+      envelopeStore.db.close();}
 });
 
 test('machine physical responses reject malformed RPC shapes and wrong signed scope',async()=>{

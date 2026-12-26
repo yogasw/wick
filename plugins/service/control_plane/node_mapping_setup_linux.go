@@ -249,6 +249,20 @@ func (c *pairingController) mappingSetupTick(ctx context.Context, profile string
 	if nodeReadJSON(filepath.Join(state, sessionFile), &enrolled) != nil {
 		return "Pair device first", errMappingSetup
 	}
+	transition := c.successorJoinFence()
+	var selectedTrust r2JoinTrust
+	if transition {
+		fp, e := nodeclient.Fingerprint(&device.PublicKey)
+		ss := pairingStatus{State: state, Credential: credential, Origin: meta.Origin, Workspace: meta.Workspace, NodeID: enrolled.NodeID, Fingerprint: fp, Enrolled: true}
+		if e != nil || profile != automaticMappingProfile || !c.successorReplicaSelected(ss) {
+			return "Select protected epoch 2 mapping trust", errSuccessorReplicaSelection
+		}
+		selectedTrust, _, e = readR2JoinTrust()
+		if e != nil {
+			return "Successor mapping trust unavailable", e
+		}
+	}
+
 	db, seq, e := nodeSequences(ctx, state, false)
 	if e != nil {
 		return "Device sequence unavailable", e
@@ -269,6 +283,9 @@ func (c *pairingController) mappingSetupTick(ctx context.Context, profile string
 		if err != nil {
 			return "Owner connector catalog unavailable", err
 		}
+		if transition && (catalog.Epoch != successorReplicaEpoch || catalog.Workspace != selectedTrust.Workspace || catalog.Graph != selectedTrust.Graph || catalog.Node != selectedTrust.Node) {
+			return "Core still using old mapping trust; controlled reload required", errSuccessorReplicaSelection
+		}
 		if err = session.SubmitConnectorCatalog(ctx, catalog); err != nil {
 			return "Waiting for verified join pair", err
 		}
@@ -283,6 +300,11 @@ func (c *pairingController) mappingSetupTick(ctx context.Context, profile string
 	}
 	if e != nil {
 		return "Core mapping commitment unavailable", e
+	}
+	if transition && (proposal.Approval.Epoch != successorReplicaEpoch ||
+		proposal.Approval.Workspace != selectedTrust.Workspace || proposal.Approval.Graph != selectedTrust.Graph ||
+		proposal.Approval.Node != selectedTrust.Node || proposal.Approval.RecoveryFingerprint != selectedTrust.RecoveryFingerprint) {
+		return "Old mapping proposal fenced", errSuccessorReplicaSelection
 	}
 	status, e := session.ProposeMapping(ctx, proposal)
 	if e != nil {

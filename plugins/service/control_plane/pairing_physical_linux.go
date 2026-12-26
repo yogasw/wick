@@ -136,6 +136,14 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) bool {
 		heartbeat()
 		return false
 	}
+	if pending, e := rebaselineSourcePending(s.State); e != nil || pending {
+		c.setPhysical("Review baseline layout", "Exact staged baseline operation retained. Waiting for approval, detached validation or activation.")
+		if e == nil {
+			_ = run("sync-supervisor", physicalProgressSink{c})
+		}
+		heartbeat()
+		return false
+	}
 	// Read-only status independently revalidates current policy and recovery
 	// marker. If incomplete, setup may reconcile the same exact root only.
 	if err := run("sync-status", io.Discard); err != nil {
@@ -159,6 +167,11 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) bool {
 	}
 	c.setPhysical("Syncing changes", "Capturing changed pages and verifying signed receipt.")
 	if err := run("sync-supervisor", physicalProgressSink{c}); err != nil {
+		if errors.Is(err, errRebaselinePending) {
+			c.setPhysical("Review baseline layout", "Exact staged baseline operation retained. Waiting for signed approval or detached validation.")
+			heartbeat()
+			return false
+		}
 		if errors.Is(err, sqlitepages.ErrDeltaBudget) {
 			c.setPhysical("Review baseline layout", "Changed-page budget exceeded. No full snapshot was uploaded.")
 			heartbeat()

@@ -1,3 +1,19 @@
+import type {JoinRestoreIntent} from "./join-r2-restore-policy.ts";
+import {signRebaselineActivation,type RebaselineActivationBody,type SignedRebaselineActivation} from "./rebaseline-activation.ts";
+import {physicalHex} from "./physical-delta-policy.ts";
+import {createRebaselineSourceProvisioning,verifyFinalizedRebaselineSourcePackage,type StagedSourcePackage,
+    type ActiveRebaselineJoinScope,type ActiveRebaselineJoinPin} from "./rebaseline-source-provisioning.ts";
+import {verifyRebaselineSourceCustody,type RebaselineCustodyPin} from "./rebaseline-source-custody.ts";
+import {parseEnvelopeScope} from "./key-envelope-registry.ts";
+import {createRebaselineCandidateAuthority,canonicalNativePreparedEnvelopes,
+    nativeRebaselineCandidateDigest} from "./rebaseline-candidate-authority.ts";
+import {createRebaselineOwnerStepUp,verifyRebaselineApproval,type RebaselineWitness,
+    type SignedRebaselineApproval} from "./rebaseline-approval.ts";
+import {createRebaselineOwnerBoundary} from "./rebaseline-owner-boundary.ts";
+import {parseRebaselineReference} from "./rebaseline-owner-view.ts";
+import type {ChunkProgressRegistry} from "./chunk-progress-entrypoint.ts";
+import type {PhysicalChain} from "./physical-delta-authority.ts";
+import {digest} from "../worker/src/auth.ts";
 import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
 import {canonicalWorkspaceRecoveryDeposit,consumeWorkspaceRecoveryDepositWitness} from "./workspace-recovery-deposit.ts";
 import type {KeyEnvelopeRegistry} from "./key-envelope-entrypoint.ts";
@@ -10,6 +26,35 @@ import type {JoinPasskeyEnv} from "./join-passkey-approval.ts";
 import type {LegacyOwnerStepUpEnv} from "./owner-policy-legacy-stepup.ts";
 import type {ApprovalState} from "../kms/worker.ts";
 interface Env extends LegacyOwnerStepUpEnv {
+ REBASELINE_OWNER_APPROVAL_ENABLED?:string;
+ REBASELINE_ACTIVATION_PUBLIC_JWK?:string;
+ REBASELINE_SOURCE_CUSTODY_PIN?:string;
+ BASELINE_POLICY_SIGNING_PRIVATE_JWK?:string;
+ CHUNK_RECEIPT_PRIVATE_JWK?:string;
+ JOIN_REGISTRY?:{getByName(workspace:string):{prepare(approval:SignedRebaselineApproval):Promise<unknown>;
+       readDetached(approval:SignedRebaselineApproval,manifestSHA256:string,receiptSHA256:string):Promise<{proofSHA256:
+         string;
+         manifestSHA256:string;
+         receiptSHA256:string;
+         validatorNode:string;
+         validatorProofFingerprint:string;
+         validatorRecoveryFingerprint:string}|null>;
+       validationStatus?(approval:SignedRebaselineApproval,activation:SignedRebaselineActivation):Promise<{manifestSHA256:
+         string;
+         receiptSHA256:string;
+         validatedAt:number}|null>;
+       activationCandidate(approval:SignedRebaselineApproval):Promise<{manifestSHA256:string;
+         receiptSHA256:string;
+         validatedAt:number}|null>}};
+
+ BASELINE_POLICY_DEVICE_PIN?:string;
+ BASELINE_POLICY_OWNER_FINGERPRINT?:string;
+ PHYSICAL_DELTA_POLICY_PUBLIC_JWK?:string;
+ CHUNK_PROGRESS?:DurableObjectNamespace<ChunkProgressRegistry>;
+ JOIN_RECIPIENT_IDENTITY?:{rebaselineValidatorIdentity(workspace:string,source:string,validator:string,graph:string):Promise<unknown>};
+ BASELINE_POLICY_SIGNER?:NonNullable<LegacyOwnerStepUpEnv["BASELINE_POLICY_SIGNER"]>&{signRebaseline?(proposal:
+     unknown,proof:unknown,nonce:string,witness:RebaselineWitness):Promise<SignedRebaselineApproval|null>};
+
  PHYSICAL_DELTA_OWNER_ENABLED?:string;
  JOIN_PASSKEY_REQUIRED?:string; JOIN_GRAPH_ID?:string;
  LEGACY_GATE_PASSKEY_POLICY?:NonNullable<LegacyOwnerStepUpEnv["LEGACY_GATE_PASSKEY_POLICY"]>&NonNullable<JoinPasskeyEnv["LEGACY_GATE_PASSKEY_POLICY"]>;
@@ -21,6 +66,9 @@ interface Env extends LegacyOwnerStepUpEnv {
 }
 export class OwnerPolicyStepUpState extends DurableObject<Env>{
   private stepup:ReturnType<typeof createOwnerPolicyStepUp>|ReturnType<typeof createLegacyOwnerPolicyStepUp>;
+  private rebaselineCandidate:ReturnType<typeof createRebaselineCandidateAuthority>|null=null;
+  private rebaselineStepup:ReturnType<typeof createRebaselineOwnerStepUp>|null=null;
+  private rebaselineOwner:ReturnType<typeof createRebaselineOwnerBoundary>|null=null;
   private joinApproval:ReturnType<typeof createJoinPasskeyApproval>;
   constructor(ctx:DurableObjectState,env:Env){
     super(ctx,env);this.joinApproval=createJoinPasskeyApproval(new SQLiteStore(ctx.storage),env);
@@ -48,6 +96,312 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
         return "result" in out?out.result:null;
       }}:undefined};
     this.stepup=env.OWNER_POLICY_PASSKEY_MODE==="legacy-gate"?createLegacyOwnerPolicyStepUp(new SQLiteStore(ctx.storage),policyEnv):createOwnerPolicyStepUp(new SQLiteStore(ctx.storage),policyEnv);
+    const w=env.WORKSPACE_ID,g=env.SYNC_AUTHORITY_GRAPH_ID,source=env.REBASELINE_SOURCE_NODE_ID,validator=env.REBASELINE_VALIDATOR_NODE_ID;
+    if(env.REBASELINE_OWNER_APPROVAL_ENABLED==="true"&&env.OWNER_POLICY_PASSKEY_MODE==="legacy-gate"&&w&&
+      ctx.id.name===w&&g&&source&&validator&&source!==validator&&
+      env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK&&env.BASELINE_POLICY_OWNER_FINGERPRINT&&env.BASELINE_POLICY_DEVICE_PIN&&
+        env.BASELINE_POLICY_SIGNER?.signRebaseline&&env.CHUNK_PROGRESS&&
+        env.JOIN_RECIPIENT_IDENTITY?.rebaselineValidatorIdentity&&env.SYNC_NODE_IDENTITY&&
+        env.LEGACY_GATE_PASSKEY_POLICY?.beginMapping&&env.LEGACY_GATE_PASSKEY_POLICY.finishMapping){
+      const store=new SQLiteStore(ctx.storage),chunk=env.CHUNK_PROGRESS.getByName(w),identity=env.SYNC_NODE_IDENTITY;
+      const ownerPackages=async(workspace:string,node:string)=>"readRebaselineOwnerPackages" in this.stepup?
+        this.stepup.readRebaselineOwnerPackages(workspace,node):null;
+      const verifyPin=async()=>{
+        const j=JSON.parse(env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK!);
+        if(Object.keys(j).length!==4||j.crv!=="P-256"||j.kty!=="EC"||await digest(JSON.stringify({crv:j.crv,kty:
+            j.kty,x:j.x,y:j.y}))!==env.BASELINE_POLICY_OWNER_FINGERPRINT)throw Error("rebaseline_unavailable");
+        return crypto.subtle.importKey("jwk",j,{name:"ECDSA",namedCurve:"P-256"},false,["verify"]);
+      };
+      this.rebaselineCandidate=createRebaselineCandidateAuthority({store,workspace:w,graphId:g,ownerPublicJWK:
+          env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK,ownerFingerprint:env.BASELINE_POLICY_OWNER_FINGERPRINT,sourcePin:env.BASELINE_POLICY_DEVICE_PIN,
+        authenticate:async(workspace,node,intent,raw)=>{
+          if(workspace!==w||node!==source||!raw||typeof raw!=="object"||Object.keys(raw).length!==4)return false;
+          const credential=raw as Record<string,unknown>;
+          if(credential.nodeId!==node||!Object.hasOwn(credential,"token")||!Object.hasOwn(credential,"sequence")||
+            !Object.hasOwn(credential,"proof"))return false;
+          const verified=await identity.authenticateIntent(workspace,node,credential.token,credential.sequence,credential.proof,intent);
+          return verified?.workspace===w&&verified.nodeId===node;
+        },
+        live:(workspace,node)=>identity.isProofRegisteredAndNotRevoked(workspace,node),ownerPackages,
+        validatorIdentity:async(workspace,node,graph)=>{
+          if(workspace!==w||node!==source||graph!==g)return null;
+          const r=await env.JOIN_RECIPIENT_IDENTITY!.rebaselineValidatorIdentity(workspace,node,validator,graph) as any;
+          return r?.live===true&&r.nodeId===validator?{nodeId:r.nodeId,proofFingerprint:r.proofFingerprint,
+              recoveryFingerprint:r.recoveryFingerprint,mode:r.mode}:null;
+        },current:(chain:PhysicalChain)=>chunk.rebaselineCurrent(chain)});
+      this.rebaselineStepup=createRebaselineOwnerStepUp(store,env,{beginMapping:(...a)=>
+          env.LEGACY_GATE_PASSKEY_POLICY!.beginMapping!(...a),finishMapping:(...a)=>
+          env.LEGACY_GATE_PASSKEY_POLICY!.finishMapping!(...a)},this.rebaselineCandidate.current,
+        (...a)=>env.BASELINE_POLICY_SIGNER!.signRebaseline!(...a),async(raw,workspace,now)=>
+          verifyRebaselineApproval(raw,workspace,await verifyPin(),now));
+      this.rebaselineOwner=createRebaselineOwnerBoundary({env,graph:g,sourceNode:source,ready:()=>
+          chunk.rebaselineReady(),review:this.rebaselineCandidate.review,stepup:this.rebaselineStepup,retained:async()=>{
+        const ref=await this.rebaselineCandidate!.retainedReference(w,source,g);
+        return ref?this.rebaselineStepup!.readRetainedForActivation(w,source,ref.operationId,ref.proposalSHA256):null;
+      },readEvidence:async a=>{
+        const state=await chunk.rebaselineOwnerEvidence(a),validation=env.JOIN_REGISTRY?.getByName(w);
+        if(state.status==="approved"||state.status==="staging"||state.status==="blocked")return {status:
+            state.status,...("progress" in state&&state.progress?{progress:state.progress}:{})};
+        if(!("committed" in state)||!state.committed)throw Error("rebaseline_unavailable");
+        const result="activation" in state&&state.activation?await validation?.validationStatus?.(a,
+          state.activation):await validation?.activationCandidate(a);
+        if(state.status==="staged"&&!result)return {status:"staged",progress:state.progress,committed:state.committed};
+        if(!result||result.manifestSHA256!==state.committed.manifestSHA256||
+          result.receiptSHA256!==state.committed.receiptSHA256)throw Error("rebaseline_unavailable");
+        const active=state.status==="active"&&"activation" in state&&state.activation?.body.decision==="commit";
+        return {status:active?"active":state.status==="activating"?"activating":"validated",
+            ...(state.status==="staged"?{progress:state.progress}:{}),committed:{...state.committed,validatedAt:
+              result.validatedAt,...(active?{activatedAt:state.activation!.body.decidedAt}:{})}};
+      }});
+    }
+  }
+  async rebaselinePrivateReady(){
+    try{
+      if(!this.rebaselineCandidate||!this.rebaselineStepup||!this.rebaselineOwner||
+        !this.env.CHUNK_RECEIPT_PRIVATE_JWK||!this.env.REBASELINE_ACTIVATION_PUBLIC_JWK)return false;
+      const {custodyPin}=await this.sourceProvisioning();
+        await this.sourceSigningKey();
+      const publicJWK=JSON.parse(custodyPin.publicJWK),hash=/^[a-f0-9]{64}$/u;
+      if(Object.keys(custodyPin).length!==5||Object.keys(publicJWK).length!==4||publicJWK.crv!=="P-256"||
+        publicJWK.kty!=="EC"||publicJWK.d!==undefined||![custodyPin.localCustodyRef,custodyPin.corePQPublicFingerprint,
+        custodyPin.corePQBundleSHA256].every(v=>typeof v==="string"&&hash.test(v))||await digest(JSON.stringify({crv:
+          publicJWK.crv,kty:publicJWK.kty,x:publicJWK.x,y:publicJWK.y}))!==custodyPin.custodySignerFingerprint||
+        custodyPin.custodySignerFingerprint===this.env.BASELINE_POLICY_OWNER_FINGERPRINT)return false;
+      await crypto.subtle.importKey("jwk",publicJWK,{name:"ECDSA",namedCurve:"P-256"},false,["verify"]);
+      const j=JSON.parse(this.env.CHUNK_RECEIPT_PRIVATE_JWK),p=JSON.parse(this.env.REBASELINE_ACTIVATION_PUBLIC_JWK);
+      return j.kty==="EC"&&j.crv==="P-256"&&!!j.d&&p.x===j.x&&p.y===j.y&&p.d===undefined&&
+        await digest(JSON.stringify({crv:p.crv,kty:p.kty,x:p.x,y:p.y}))!==custodyPin.custodySignerFingerprint;
+    }catch{return false;}
+  }
+  rebaselineOverview(proof:unknown){return this.rebaselineOwner?.overview(proof)??null;}
+  rebaselineBegin(ref:unknown,proof:unknown){return this.rebaselineOwner?.begin(ref,proof)??null;}
+  rebaselineFinish(ref:unknown,proof:unknown,assertion:unknown){return this.rebaselineOwner?.finish(ref,proof,assertion)??null;}
+  rebaselineStatus(ref:unknown,proof:unknown){return this.rebaselineOwner?.status(ref,proof)??null;}
+  rebaselineCurrent(workspace:string,node:string,graph:string){return this.rebaselineCandidate?.current(workspace,node,graph)??null;}
+  consumeRebaseline(...a:Parameters<ReturnType<typeof createRebaselineOwnerStepUp>["consume"]>){
+      return this.rebaselineStepup?.consume(...a)??false;}
+  async enrollRebaseline(raw:unknown,credential:unknown){
+    if(!this.rebaselineCandidate||!this.env.CHUNK_PROGRESS||
+      !await this.env.CHUNK_PROGRESS.getByName(this.env.WORKSPACE_ID!).rebaselineReady())return null;
+    return this.rebaselineCandidate.enroll(raw,credential);
+  }
+  // Called only after the existing machine proof boundary authenticates the
+  // exact source and consumes a fresh sequence. No Gate owner access.
+  async activeRebaselineJoinPin(i:ActiveRebaselineJoinScope):Promise<ActiveRebaselineJoinPin|null>{
+    try{
+      const e=this.env,w=e.WORKSPACE_ID!,g=e.SYNC_AUTHORITY_GRAPH_ID!;
+      if(e.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||!i||i.workspace!==w||
+        i.sourceNode!==e.REBASELINE_SOURCE_NODE_ID||i.graphId!==g||!this.rebaselineCandidate||!this.rebaselineStepup||
+        !e.CHUNK_PROGRESS||!e.PHYSICAL_DELTA_POLICY_PUBLIC_JWK||!e.BASELINE_POLICY_OWNER_FINGERPRINT||
+        !e.BASELINE_POLICY_DEVICE_PIN||!e.REBASELINE_SOURCE_CUSTODY_PIN||!("readRebaselineOwnerPackages" in this.stepup))return null;
+      const ref=await this.rebaselineCandidate.retainedReference(w,i.sourceNode,g);
+        if(!ref)return null;
+      const a=await this.rebaselineStepup.readRetainedForActivation(w,i.sourceNode,ref.operationId,ref.proposalSHA256);
+        if(!a)return null;
+      const chunk=e.CHUNK_PROGRESS.getByName(w),proof=await chunk.activeRebaselineJoinEvidence(a,i);
+      const r=new SQLiteStore(this.ctx.storage).get<{approval:SignedRebaselineApproval;
+          pkg:StagedSourcePackage;
+          bundle:string}>("rebaseline:source-custody:"+ref.operationId),old=this.stepup.readRebaselineOwnerPackages(w,i.sourceNode);
+      if(!r||!old||JSON.stringify(r.approval)!==JSON.stringify(a)||!proof.activation.body.target)return null;
+      const ownerPin=await crypto.subtle.importKey("jwk",JSON.parse(e.PHYSICAL_DELTA_POLICY_PUBLIC_JWK),{name:
+          "ECDSA",namedCurve:"P-256"},true,["verify"]);
+      const source=await verifyFinalizedRebaselineSourcePackage(a,r.pkg,old,{workspace:w,graphId:g,ownerPublicJWK:
+          e.PHYSICAL_DELTA_POLICY_PUBLIC_JWK,ownerFingerprint:e.BASELINE_POLICY_OWNER_FINGERPRINT,sourcePin:e.BASELINE_POLICY_DEVICE_PIN,ownerPin});
+      if(!await verifyRebaselineSourceCustody(r.bundle,r.pkg,JSON.parse(e.REBASELINE_SOURCE_CUSTODY_PIN),
+        proof.activation.body.decidedAt)||source.policy.capture.Scope.KeyID!==a.proposal.target.keyId||
+        source.policy.capture.ExpectedSchema!==a.proposal.schemaSHA256||
+        source.policy.envelope_sha256!==a.proposal.target.envelopeSHA256||
+        JSON.stringify(await chunk.activeRebaselineJoinEvidence(a,i))!==JSON.stringify(proof))return null;
+      const v=proof.evidence;
+      return {workspace:w,sourceNode:i.sourceNode,graphId:g,manifestDigest:v.manifestDigest,receiptDigest:
+          v.receiptDigest,keyId:a.proposal.target.keyId,keyEpoch:v.keyEpoch,policyEpoch:v.policyEpoch,recoveryFingerprint:
+          v.recoveryFingerprint,schemaDigest:source.policy.capture.ExpectedSchema,workspaceRecoveryFingerprint:
+          v.workspaceRecoveryFingerprint!,workspaceRecoveryEnvelopeSHA256:v.workspaceRecoveryEnvelopeSHA256!};
+    }catch{return null;}
+  }
+  async readRebaselineActivation(workspace:string,node:string,raw:unknown){
+    try{
+      if(!this.rebaselineStepup||workspace!==this.env.WORKSPACE_ID||node!==this.env.REBASELINE_SOURCE_NODE_ID||
+        !this.env.CHUNK_PROGRESS)return null;
+      const ref=parseRebaselineReference(raw);
+        if(ref.sourceNode!==node)return null;
+      const a=await this.rebaselineStepup.readRetainedForActivation(workspace,node,ref.operationId,ref.proposalSHA256);
+        if(!a)return null;
+      const chunk=this.env.CHUNK_PROGRESS.getByName(workspace),envs=
+        this.env.KEY_ENVELOPE_REGISTRY!.getByName(workspace),validation=this.env.JOIN_REGISTRY?.getByName(workspace);
+      let receipt=await chunk.retainedRebaselineDecision(a);
+      if(!receipt){
+        // Expired operation never grants a new root. Release an exact
+        // recorded freeze only with the authority's durable no-CAS abort.
+        if(a.proposal.expiresAt<=Math.floor(Date.now()/1000)){
+          const freeze=await envs.retainedRebaselineFreeze(a);
+          if(freeze){const aborted=await chunk.abortRebaseline(a,freeze);
+              await envs.settleRebaseline(a,aborted);}
+          return null;
+        }
+        if(!validation)return null;
+        // Existing owner approval already binds source and independent
+        // validator. This prepares only an exact staged committed grant,
+        // never returns a recipient envelope or permit to the source.
+        const candidate=await validation.activationCandidate(a);
+        if(!candidate){await validation.prepare(a);
+            return null;}
+        const stage=await chunk.readStagedRebaselineEvidence(a);
+        if(stage.manifestSHA256!==candidate.manifestSHA256||stage.receiptSHA256!==candidate.receiptSHA256)return null;
+        const detached=await validation.readDetached(a,stage.manifestSHA256,stage.receiptSHA256);
+        if(!detached)return null;
+        const provisioning=await this.signedRebaselinePhysical(a,stage.manifest,stage.receipt,detached);
+        const freeze=await envs.freezeRebaseline(a);
+        receipt=await chunk.activateRebaseline(a,freeze.freezeSHA256,provisioning);
+      }
+      if(receipt.body.decision==="abort"){await envs.settleRebaseline(a,receipt);
+          return null;}
+      if(receipt.body.decision!=="commit")return null;
+      // Recover exact interrupted post-CAS settlement, never grant another
+      // root or replay the passkey. Revoked/mixed envelope state denies.
+      await envs.settleRebaseline(a,receipt);
+      await chunk.finalizeRebaseline(a);
+      return chunk.finalizedSourceActivation(a);
+    }catch{return null;}
+  }
+  async readRebaselineApproval(workspace:string,node:string,raw:unknown){
+    try{
+      if(!this.rebaselineCandidate||!this.rebaselineStepup||workspace!==this.env.WORKSPACE_ID||
+        node!==this.env.REBASELINE_SOURCE_NODE_ID)return null;
+      const ref=parseRebaselineReference(raw);
+        if(ref.sourceNode!==node)return null;
+      const proposal=await this.rebaselineCandidate.review(workspace,node,this.env.SYNC_AUTHORITY_GRAPH_ID!);
+      if(!proposal||proposal.operationId!==ref.operationId)return null;
+      return this.rebaselineStepup.readForSource(proposal,workspace,node,ref.proposalSHA256);
+    }catch{return null;}
+  }
+  private async sourceProvisioning(){
+    const e=this.env,w=e.WORKSPACE_ID!,g=e.SYNC_AUTHORITY_GRAPH_ID;
+    if(!this.rebaselineCandidate||!g||!e.BASELINE_POLICY_DEVICE_PIN||!e.PHYSICAL_DELTA_POLICY_PUBLIC_JWK||
+      !e.BASELINE_POLICY_OWNER_FINGERPRINT||!e.REBASELINE_ACTIVATION_PUBLIC_JWK||!e.REBASELINE_SOURCE_CUSTODY_PIN||
+      !e.KEY_ENVELOPE_REGISTRY||!e.JOIN_REGISTRY||!("readRebaselineOwnerPackages" in this.stepup))throw Error("rebaseline_unavailable");
+    const store=new SQLiteStore(this.ctx.storage),envs=e.KEY_ENVELOPE_REGISTRY.getByName(w),custodyPin=
+      JSON.parse(e.REBASELINE_SOURCE_CUSTODY_PIN) as RebaselineCustodyPin;
+    const pin=(raw:string)=>{const j=JSON.parse(raw);
+        if(Object.keys(j).length!==4||j.kty!=="EC"||j.crv!=="P-256"||j.d!==undefined)throw Error("rebaseline_unavailable");
+        return crypto.subtle.importKey("jwk",j,{name:"ECDSA",namedCurve:"P-256"},true,["verify"]);
+        };
+    const ownerPin=await pin(e.PHYSICAL_DELTA_POLICY_PUBLIC_JWK),receiptPin=await pin(e.REBASELINE_ACTIVATION_PUBLIC_JWK);
+    const custody=async(a:SignedRebaselineApproval,pkg:StagedSourcePackage)=>{
+      const r=store.get<{approval:SignedRebaselineApproval;
+          pkg:StagedSourcePackage;
+          bundle:string}>("rebaseline:source-custody:"+a.proposal.operationId);
+      return !!r&&JSON.stringify(r.approval)===JSON.stringify(a)&&JSON.stringify(r.pkg)===JSON.stringify(pkg)&&
+        await verifyRebaselineSourceCustody(r.bundle,pkg,custodyPin,Math.floor(Date.now()/1000));
+    };
+    const factory=createRebaselineSourceProvisioning({store,workspace:w,graphId:g,ownerPublicJWK:
+        e.PHYSICAL_DELTA_POLICY_PUBLIC_JWK,ownerFingerprint:e.BASELINE_POLICY_OWNER_FINGERPRINT,sourcePin:
+        e.BASELINE_POLICY_DEVICE_PIN,ownerPin,receiptPin,current:this.rebaselineCandidate.current,
+      ownerPackages:async(workspace,node)=>"readRebaselineOwnerPackages" in this.stepup?
+        this.stepup.readRebaselineOwnerPackages(workspace,node):null,
+      staged:async a=>{
+        const p=a.proposal,t=p.target,base={workspace:p.workspace,sender:p.sourceNode,receiver:p.sourceNode,
+            dataset:p.dataset,keyId:t.keyId,keyEpoch:t.keyEpoch};
+        if(!await envs.rebaselineStageFence(a))return false;
+        const scopes=[parseEnvelopeScope({purpose:"snapshot",...base,recoveryFingerprint:
+            t.sourceRecoveryFingerprint,envelopeSHA256:t.envelopeSHA256}),parseEnvelopeScope({purpose:"workspace-recovery",
+            ...base,receiver:"workspace-recovery",recoveryFingerprint:p.workspaceRecoveryFingerprint,envelopeSHA256:
+            t.workspaceEnvelopeSHA256}),parseEnvelopeScope({purpose:"delta",...base,dataset:"sqlite-db",keyId:t.deltaKeyId,
+            keyEpoch:t.deltaKeyEpoch,recoveryFingerprint:t.sourceRecoveryFingerprint,envelopeSHA256:t.deltaEnvelopeSHA256})];
+        for(const s of scopes)if(await envs.verifyRebaselineReplica(a,s)!==true)return false;
+        return envs.rebaselineStageFence(a);
+      },custody,detached:(...a)=>e.JOIN_REGISTRY!.getByName(w).readDetached(...a)});
+    return {factory,store,custodyPin,custody};
+  }
+  private async sourceSigningKey(){
+    // Existing Security-only owner signer secret; never passed through RPC.
+    const raw=this.env.BASELINE_POLICY_SIGNING_PRIVATE_JWK;
+    if(!raw)throw Error("rebaseline_unavailable");
+    const j=JSON.parse(raw);
+      if(Object.keys(j).length!==5||j.kty!=="EC"||j.crv!=="P-256"||!j.d)throw Error("rebaseline_unavailable");
+    if(await digest(JSON.stringify({crv:j.crv,kty:j.kty,x:j.x,y:
+        j.y}))!==this.env.BASELINE_POLICY_OWNER_FINGERPRINT)throw Error("rebaseline_unavailable");
+    return crypto.subtle.importKey("jwk",j,{name:"ECDSA",namedCurve:"P-256"},false,["sign"]);
+  }
+  async signRebaselineDecision(body:RebaselineActivationBody,approval:SignedRebaselineApproval){
+    const e=this.env,w=e.WORKSPACE_ID!;
+    if(e.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||!e.CHUNK_PROGRESS||!e.CHUNK_RECEIPT_PRIVATE_JWK||
+      !e.REBASELINE_ACTIVATION_PUBLIC_JWK||body.workspace!==w)throw Error("rebaseline_unavailable");
+    const j=JSON.parse(e.CHUNK_RECEIPT_PRIVATE_JWK),pin=JSON.parse(e.REBASELINE_ACTIVATION_PUBLIC_JWK);
+    if(j.kty!=="EC"||j.crv!=="P-256"||!j.d||Object.keys(pin).length!==4||pin.kty!==j.kty||pin.crv!==j.crv||
+      pin.x!==j.x||pin.y!==j.y)throw Error("rebaseline_unavailable");
+    const stub=e.CHUNK_PROGRESS.getByName(w),prepared=(b:RebaselineActivationBody)=>stub.preparedRebaselineDecision(b);
+    if(await prepared(body)!==true)throw Error("rebaseline_unavailable");
+    const store=new SQLiteStore(this.ctx.storage),key=
+      "rebaseline:activation-signature:"+await physicalHex(JSON.stringify(body)),record={body,approval};
+    const old=store.atomic(tx=>{const r=tx.get<{body:RebaselineActivationBody;
+          approval:SignedRebaselineApproval;
+          receipt?:SignedRebaselineActivation}>(key);
+        if(r){if(JSON.stringify(r.body)!==JSON.stringify(body)||JSON.stringify(r.approval)!==JSON.stringify(approval)||
+          !r.receipt)throw Error("rebaseline_unavailable");
+          return r.receipt;
+          }tx.put(key,record);
+        return null;
+        });
+    if(old)return old;
+    const signing=await crypto.subtle.importKey("jwk",j,{name:"ECDSA",namedCurve:"P-256"},false,["sign"]);
+    const receipt=await signRebaselineActivation(body,approval,signing,Math.floor(Date.now()/1000),prepared);
+    return store.atomic(tx=>{
+        if(JSON.stringify(tx.get(key))!==JSON.stringify(record))throw Error("rebaseline_unavailable");
+        tx.put(key,{...record,receipt});
+        return receipt;
+        });
+  }
+  async recoverRebaselineDecision(body:RebaselineActivationBody,approval:SignedRebaselineApproval){
+    if(this.env.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||body.workspace!==this.env.WORKSPACE_ID||
+      !this.env.CHUNK_PROGRESS||!await this.env.CHUNK_PROGRESS.getByName(body.workspace).preparedRebaselineDecision(body))return null;
+    const store=new SQLiteStore(this.ctx.storage),r=store.get<{body:RebaselineActivationBody;
+        approval:SignedRebaselineApproval;
+        receipt?:SignedRebaselineActivation}>("rebaseline:activation-signature:"+await physicalHex(JSON.stringify(body)));
+    return r&&JSON.stringify(r.body)===JSON.stringify(body)&&JSON.stringify(r.approval)===JSON.stringify(approval)?r.receipt??null:null;
+  }
+  async signedRebaselineSource(a:SignedRebaselineApproval){
+    const {factory}=await this.sourceProvisioning();
+      return factory.signSource(a,await this.sourceSigningKey());
+  }
+  async recordRebaselineCustody(a:SignedRebaselineApproval,bundle:string){
+    const {factory,store,custodyPin}=await this.sourceProvisioning(),pkg=await factory.signSource(a,await this.sourceSigningKey());
+    await factory.verifySource(a,pkg);
+    if(!await verifyRebaselineSourceCustody(bundle,pkg,custodyPin,Math.floor(Date.now()/1000)))return false;
+    return store.atomic(tx=>{
+      const key="rebaseline:source-custody:"+a.proposal.operationId,record={approval:a,pkg,bundle},old=tx.get(key);
+      if(old&&JSON.stringify(old)!==JSON.stringify(record))return false;
+      if(!old)tx.put(key,record);
+        return true;
+    });
+  }
+  async rebaselineSourceCustodyVerified(a:SignedRebaselineApproval){
+    try{
+      const {factory,store,custody}=await this.sourceProvisioning(),r=store.get<{pkg:
+          StagedSourcePackage}>("rebaseline:source-custody:"+a.proposal.operationId);
+        if(!r?.pkg)return false;
+      await factory.verifySource(a,r.pkg);
+        return custody(a,r.pkg);
+    }catch{return false;}
+  }
+  async signedRebaselinePhysical(a:SignedRebaselineApproval,manifest:
+    Parameters<ReturnType<typeof createRebaselineSourceProvisioning>["signProvision"]>[2],receipt:
+    Parameters<ReturnType<typeof createRebaselineSourceProvisioning>["signProvision"]>[3],detached:
+    Parameters<ReturnType<typeof createRebaselineSourceProvisioning>["signProvision"]>[4]){
+    const {factory,store}=await this.sourceProvisioning(),r=store.get<{pkg:
+        StagedSourcePackage}>("rebaseline:source-custody:"+a.proposal.operationId);
+    if(!r?.pkg)throw Error("rebaseline_unavailable");
+    return factory.signProvision(a,r.pkg,manifest,receipt,detached,await this.sourceSigningKey());
+  }
+  async verifyRebaselinePhysical(a:SignedRebaselineApproval,manifest:
+    Parameters<ReturnType<typeof createRebaselineSourceProvisioning>["verifyProvision"]>[2],receipt:
+    Parameters<ReturnType<typeof createRebaselineSourceProvisioning>["verifyProvision"]>[3],detached:
+    Parameters<ReturnType<typeof createRebaselineSourceProvisioning>["verifyProvision"]>[4],raw:unknown){
+    try{const {factory,store}=await this.sourceProvisioning(),r=store.get<{pkg:
+          StagedSourcePackage}>("rebaseline:source-custody:"+a.proposal.operationId);
+        if(!r?.pkg||typeof raw!=="string")return null;
+        return factory.verifyProvision(a,r.pkg,manifest,receipt,detached,raw);
+        }catch{return null;}
   }
   async registrationCandidate(node:unknown,proof:unknown){
     const env=this.env,workspace=env.WORKSPACE_ID;
@@ -111,6 +465,11 @@ function state(env:Env){
 }
 // Only reviewed Gate owner ingress gets this private binding. No default fetch.
 export class OwnerPolicyStepUp extends WorkerEntrypoint<Env>{
+  rebaselineOverview(...a:Parameters<OwnerPolicyStepUpState["rebaselineOverview"]>){return state(this.env).rebaselineOverview(...a);}
+  rebaselineBegin(...a:Parameters<OwnerPolicyStepUpState["rebaselineBegin"]>){return state(this.env).rebaselineBegin(...a);}
+  rebaselineFinish(...a:Parameters<OwnerPolicyStepUpState["rebaselineFinish"]>){return state(this.env).rebaselineFinish(...a);}
+  rebaselineStatus(...a:Parameters<OwnerPolicyStepUpState["rebaselineStatus"]>){return state(this.env).rebaselineStatus(...a);}
+
   begin(...args:Parameters<OwnerPolicyStepUpState["begin"]>){return state(this.env).begin(...args);}
   finish(...args:Parameters<OwnerPolicyStepUpState["finish"]>){return state(this.env).finish(...args);}
   physicalCandidate(...args:Parameters<OwnerPolicyStepUpState["physicalCandidate"]>){return state(this.env).physicalCandidate(...args);}
@@ -122,6 +481,9 @@ export class OwnerPolicyStepUp extends WorkerEntrypoint<Env>{
 
 // Bind only to the dedicated native policy signer; never Gate or browser.
 export class BaselinePolicyAuthorization extends WorkerEntrypoint<Env>{
+ rebaselineCurrent(...a:Parameters<OwnerPolicyStepUpState["rebaselineCurrent"]>){return state(this.env).rebaselineCurrent(...a);}
+ consumeRebaseline(...a:Parameters<OwnerPolicyStepUpState["consumeRebaseline"]>){return state(this.env).consumeRebaseline(...a);}
+
  consume(nonce:unknown,pd:unknown,jd:unknown){return state(this.env).consumeBaselineApproval(nonce,pd,jd);}
  consumePhysical(nonce:unknown,pd:unknown,jd:unknown){return state(this.env).consumePhysicalApproval(nonce,pd,jd);}
  retainPhysical(nonce:unknown,result:unknown){return state(this.env).retainPhysicalResult(nonce,result);}
@@ -133,6 +495,80 @@ export class BaselinePolicyAuthorization extends WorkerEntrypoint<Env>{
 // Bound only to reviewed native machine ingress. Exact enrolled proof consumes
 // a fresh sequence; only the approved device can retrieve the signed public pair.
 export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
+ async rebaselineSource(raw:unknown,credential:unknown,body?:Uint8Array){
+  const e=this.env,w=e.WORKSPACE_ID,source=e.REBASELINE_SOURCE_NODE_ID,g=e.SYNC_AUTHORITY_GRAPH_ID;
+  const fail=()=>Error("rebaseline_unavailable"),hash=/^[a-f0-9]{64}$/u;
+  if(e.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||!w||!source||!g||!e.SYNC_NODE_IDENTITY||!e.CHUNK_PROGRESS||
+    !e.KEY_ENVELOPE_REGISTRY||!raw||typeof raw!=="object"||!credential||typeof credential!=="object")throw fail();
+  const i=raw as Record<string,unknown>,c=credential as Record<string,unknown>,{action,workspace,actor_node}=i;
+  if(workspace!==w||actor_node!==source||Object.keys(c).length!==4||c.nodeId!==source||typeof c.token!=="string"||
+    !Number.isSafeInteger(c.sequence)||Number(c.sequence)<1||typeof c.proof!=="string"||c.proof.length!==86)throw fail();
+  const chunk=e.CHUNK_PROGRESS.getByName(w),owner=state(e),envs=e.KEY_ENVELOPE_REGISTRY.getByName(w);
+  if(!await chunk.rebaselineReady())throw fail();
+  const live=()=>e.SYNC_NODE_IDENTITY!.isProofRegisteredAndNotRevoked(w,source);
+  const authenticate=async()=>{
+    const n=await e.SYNC_NODE_IDENTITY!.authenticateIntent(w,source,c.token,c.sequence,c.proof,JSON.stringify(raw));
+    if(n?.workspace!==w||n.nodeId!==source||!await live())throw fail();
+  };
+  if(action==="propose_rebaseline_candidate"){
+    if(!body||body.length>32768||Object.keys(i).length!==4)throw fail();
+    const text=new TextDecoder("utf-8",{fatal:true}).decode(body),candidate=
+      canonicalNativePreparedEnvelopes(JSON.parse(text),w,g,Math.floor(Date.now()/1000));
+    if(JSON.stringify(candidate)!==text||i.candidateSHA256!==await nativeRebaselineCandidateDigest(candidate)||
+      JSON.stringify(i)!==JSON.stringify({action,workspace,actor_node,candidateSHA256:i.candidateSHA256}))throw fail();
+    // The candidate authority consumes this exact proof itself. No duplicate
+    // sequence consumption or stage/envelope write before owner approval.
+    const result=await owner.enrollRebaseline(candidate,c);
+      if(!result||!await live())throw fail();
+      return result;
+  }
+  const ref=parseRebaselineReference({operationId:i.operationId,proposalSHA256:i.proposalSHA256,sourceNode:
+      actor_node}),prefix={action,workspace,actor_node,operationId:ref.operationId,proposalSHA256:ref.proposalSHA256};
+  if(action==="store_rebaseline_key_envelope"){
+    const scope=parseEnvelopeScope({purpose:i.purpose,workspace,dataset:i.dataset,sender:i.sender,receiver:
+        i.receiver,keyId:i.keyId,keyEpoch:i.keyEpoch,recoveryFingerprint:i.recoveryFingerprint,envelopeSHA256:i.envelopeSHA256});
+    const canonical={...prefix,purpose:scope.purpose,dataset:scope.dataset,sender:scope.sender,receiver:
+        scope.receiver,keyId:scope.keyId,keyEpoch:scope.keyEpoch,recoveryFingerprint:scope.recoveryFingerprint,envelopeSHA256:scope.envelopeSHA256};
+    if(JSON.stringify(canonical)!==JSON.stringify(i)||!body||body.length<1024||body.length>16384||!await live())throw fail();
+    const a=await owner.readRebaselineApproval(w,source,ref);
+    if(!a)throw fail();
+    // The staged envelope authority independently consumes the signed intent
+    // and verifies exact body digest, then immutable provider readback.
+    const result=await envs.publishRebaseline(a,scope,body,c);
+      if(result?.verified!==true||!await live())throw fail();
+      return result;
+  }
+  if(action==="record_rebaseline_custody"){
+    if(!body||body.length>262144||typeof i.custodySHA256!=="string"||!hash.test(i.custodySHA256)||
+      JSON.stringify(i)!==JSON.stringify({...prefix,custodySHA256:i.custodySHA256}))throw fail();
+    const text=new TextDecoder("utf-8",{fatal:true}).decode(body);
+    if(await physicalHex(text)!==i.custodySHA256)throw fail();
+      await authenticate();
+    const a=await owner.readRebaselineApproval(w,source,ref);
+    if(!a||!await owner.recordRebaselineCustody(a,text)||!await live())throw fail();
+      return {verified:true};
+  }
+  if(body!==undefined||JSON.stringify(i)!==JSON.stringify(prefix)||!["read_rebaseline_approval",
+    "read_rebaseline_setup","verify_rebaseline_setup","read_rebaseline_activation"].includes(String(action)))throw fail();
+  await authenticate();
+  if(action==="read_rebaseline_activation"){
+    const result=await owner.readRebaselineActivation(w,source,ref);
+      if(!result||!await live())throw fail();
+      return result;
+  }
+  const a=await owner.readRebaselineApproval(w,source,ref);
+    if(!a)throw fail();
+  if(action==="read_rebaseline_approval"){
+    await envs.stageRebaseline(a);
+      await chunk.stageRebaseline(a);
+    if(!await live())throw fail();
+      return {approval:a};
+  }
+  const pkg=await owner.signedRebaselineSource(a);
+    if(!pkg||!await live())throw fail();
+  return action==="read_rebaseline_setup"?{approval:a,package:pkg}:{verified:true};
+ }
+
  private async physical(raw:unknown,credential:unknown,proposal?:unknown){
   const fail=()=>Error("physical_setup_unavailable");
   if(this.env.PHYSICAL_DELTA_OWNER_ENABLED!=="true"||!raw||typeof raw!=="object"||Array.isArray(raw)||Object.keys(raw).length!==4||!credential||typeof credential!=="object"||Array.isArray(credential)||Object.keys(credential).length!==4)throw fail();

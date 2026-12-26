@@ -1,3 +1,5 @@
+import {activeRebaselineJoinScope,matchesActiveRebaselineJoinPin} from "./rebaseline-source-provisioning.ts";
+import type {OwnerPolicyStepUpState} from "./owner-policy-stepup-entrypoint.ts";
 import {canonicalPhysicalOwnerProposal,physicalDER,physicalLocalDomain,physicalProposalDigest} from './physical-owner-contract.ts';
 import {physicalPolicyDomain,physicalSignatureText} from './physical-delta-policy.ts';
 import type {PhysicalDeltaPolicy} from './physical-delta-policy.ts';
@@ -9,8 +11,15 @@ import type {SignedSourceJoinTrust} from '../worker/src/join-token.ts';
 import {parseJoinDecision,validResumeJoinIntent,sameResumeJoinIntent} from '../worker/src/database-join.ts';
 import type {DatabaseJoinDecision,JoinRecipient,JoinResumeIntent} from '../worker/src/database-join.ts';
 import type {JoinSourceEvidence} from './logical-policy.ts';
-import {canonicalBaselineProposal,baselineProposalDigest} from './baseline-policy-contract.ts';
+import {canonicalBaselineProposal,baselineProposalDigest,baselineSourcePinMatches} from './baseline-policy-contract.ts';
 export interface BaselineSignerEnv extends WorkerEnv {
+ OWNER_POLICY_STEPUP_STATE?:DurableObjectNamespace<OwnerPolicyStepUpState>;
+ REBASELINE_OWNER_APPROVAL_ENABLED?:string;
+   OWNER_POLICY_STEPUP_ENABLED?:string;
+   OWNER_POLICY_PASSKEY_MODE?:string;
+   OWNER_PASSKEY_PIN?:string;
+ LEGACY_GATE_OWNER_EMAIL?:string;
+
  JOIN_RECIPIENT_IDENTITY?:{verifyRecipient(d:DatabaseJoinDecision,r:JoinRecipient):Promise<boolean>};
  JOIN_PASSKEY_REQUIRED?:string; JOIN_INVITATION_AUTHORIZATION?:{consumeSigner(i:unknown,p:unknown):Promise<boolean>};
  BASELINE_JOIN_TRUST_SIGNER_ENABLED?:string; JOIN_SOURCE_BOOTSTRAP_PINS?:string; JOIN_SOURCE_BASELINE_EVIDENCE?:{evidence(workspace:string,node:string,dataset:string,graph:string):Promise<JoinSourceEvidence|null>};
@@ -19,7 +28,15 @@ export interface BaselineSignerEnv extends WorkerEnv {
  SYNC_AUTHORITY_STATUS_MODE?:string; SYNC_AUTHORITY_GRAPH_ID?:string;
  BASELINE_POLICY_DEVICE_PIN?:string;
  BASELINE_POLICY_ELIGIBILITY?:{eligible(probe:unknown):Promise<boolean>};
- BASELINE_POLICY_AUTHORIZATION?:{consume(nonce:string,proposalDigest:string,jwtDigest:string):Promise<boolean>;consumePhysical?(nonce:string,proposalDigest:string,jwtDigest:string):Promise<boolean>;retainPhysical?(nonce:string,result:unknown):Promise<boolean>;readPhysicalPrepared?(pd:string):Promise<unknown>;completePhysical?(pd:string,result:unknown):Promise<boolean>};
+ BASELINE_POLICY_AUTHORIZATION?:{consume(nonce:string,proposalDigest:string,jwtDigest:string):Promise<boolean>;
+     rebaselineCurrent?(workspace:string,node:string,graph:string):
+     Promise<import("./rebaseline-approval.ts").RebaselineCurrentEvidence|null>;
+     consumeRebaseline?(operationId:string,nonce:string,witness:import("./rebaseline-approval.ts").RebaselineWitness,
+     jwtDigest:string):Promise<boolean>;
+     consumePhysical?(nonce:string,proposalDigest:string,jwtDigest:string):Promise<boolean>;
+     retainPhysical?(nonce:string,result:unknown):Promise<boolean>;
+     readPhysicalPrepared?(pd:string):Promise<unknown>;
+     completePhysical?(pd:string,result:unknown):Promise<boolean>};
  PHYSICAL_DELTA_OWNER_ENABLED?:string;
  CHUNK_PROGRESS?:{getByName(workspace:string):{eligiblePhysicalPolicy(p:PhysicalDeltaPolicy):Promise<boolean>;installPhysicalPolicy(p:PhysicalDeltaPolicy,signature:string):Promise<boolean>}};
  KEY_ENVELOPE_REGISTRY?:{getByName(workspace:string):{initialApproved(scope:unknown):Promise<boolean>;setPolicy(scope:unknown,enabled:boolean,expectedRevision:number):Promise<unknown>}};
@@ -38,8 +55,7 @@ export async function signBaselinePolicy(proposal:unknown,proof:unknown,nonce:un
  if(!await access())return null;
  const canonical=canonicalBaselineProposal(proposal,env.WORKSPACE_ID,Math.floor(now()/1000));const {trust:t,policy:p}=canonical;const c=p.capture,s=c.Scope;
  const pin=JSON.parse(env.BASELINE_POLICY_DEVICE_PIN);
- const actual={node_id:p.node_id,graph_id:p.graph_id,receipt_fingerprint:p.receipt_fingerprint,recovery_fingerprint:p.recovery_fingerprint,receipt_public_path:t.receipt_public_path,recovery_private_path:t.recovery_private_path,transport_endpoint:p.transport_endpoint,source_device:p.source_device,source_inode:p.source_inode,source_uid:p.source_uid??0,source:c.Source,scratch:c.Scratch,spool_path:c.SpoolPath,expected_schema:c.ExpectedSchema,key_id:s.KeyID,wrapped_key_ref:p.wrapped_key_ref,restore_cipher_dir:p.restore_cipher_dir,recovery_target:p.recovery_target,...(t.custody_mode==='same-node-local'?{custody_mode:t.custody_mode,local_loss_accepted:t.local_loss_accepted}:{})};
- if(!exact(pin,[...Object.keys(actual),'max_plain_bytes','max_spool_quota_bytes','max_scratch_quota_bytes'])||Object.entries(actual).some(([k,v])=>pin[k]!==v)||p.graph_id!==env.SYNC_AUTHORITY_GRAPH_ID||![pin.max_plain_bytes,pin.max_spool_quota_bytes,pin.max_scratch_quota_bytes].every(x=>Number.isSafeInteger(x)&&x>0)||c.MaxPlainBytes>pin.max_plain_bytes||c.SpoolQuotaBytes>pin.max_spool_quota_bytes||c.ScratchQuotaBytes>pin.max_scratch_quota_bytes)return null;
+ if(!baselineSourcePinMatches(canonical,pin)||p.graph_id!==env.SYNC_AUTHORITY_GRAPH_ID)return null;
  const jwk=JSON.parse(env.BASELINE_POLICY_SIGNING_PRIVATE_JWK);if(!exact(jwk,['kty','crv','x','y','d'])||jwk.kty!=='EC'||jwk.crv!=='P-256'||![jwk.x,jwk.y,jwk.d].every(canonical32))return null;
  const publicJwk={crv:'P-256',kty:'EC',x:jwk.x,y:jwk.y};const ownerFingerprint=await digest(JSON.stringify(publicJwk));
  if(!canonical32(t.receipt_fingerprint)||!canonical32(t.owner_fingerprint)||ownerFingerprint!==env.BASELINE_POLICY_OWNER_FINGERPRINT||t.owner_fingerprint!==ownerFingerprint||t.receipt_fingerprint===ownerFingerprint||!canonical32(env.BASELINE_POLICY_COMMAND_SIGNER_FINGERPRINT)||env.BASELINE_POLICY_COMMAND_SIGNER_FINGERPRINT===ownerFingerprint)return null;
@@ -145,8 +161,15 @@ export async function resumePhysicalPolicy(proposal:unknown,proof:unknown,env:Ba
 // Only independently reviewed public pins and exact source baseline evidence.
 // This cannot sign a backup policy, record mapping or data grant. The later
 // exact mapping still requires the existing passkey ceremony.
+import {matchesSuccessorScope,successorDecisionMatches,validJoinSuccessorIntent} from "../worker/src/join-successor.ts";
+import type {JoinSuccessorIntent} from "../worker/src/join-successor.ts";
+type SuccessorContext={intent:JoinSuccessorIntent;
+    old:DatabaseJoinDecision;
+    recipient:JoinRecipient};
 type ResumeContext={intent:JoinResumeIntent,recipient:JoinRecipient};
-export async function signSourceJoinTrust(decision:DatabaseJoinDecision,proof:unknown,env:BaselineSignerEnv,{now=Date.now,fetchKeys=fetchAccessKeys,resume}:{now?:()=>number,fetchKeys?:FetchKeys,resume?:ResumeContext}={}):Promise<SignedSourceJoinTrust|null>{
+export async function signSourceJoinTrust(decision:DatabaseJoinDecision,proof:unknown,env:BaselineSignerEnv,{now=
+    Date.now,fetchKeys=fetchAccessKeys,resume,successor}:{now?:()=>number,fetchKeys?:FetchKeys,resume?:ResumeContext,
+    successor?:SuccessorContext}={}):Promise<SignedSourceJoinTrust|null>{
  try{
   if(env.BASELINE_JOIN_TRUST_SIGNER_ENABLED!=='true'||env.BASELINE_POLICY_SIGNER_ENABLED!=='true'||env.SYNC_AUTHORITY_STATUS_MODE!=='production'||!env.BASELINE_POLICY_SIGNING_PRIVATE_JWK||!env.BASELINE_POLICY_DEVICE_PIN||!env.JOIN_SOURCE_BOOTSTRAP_PINS||!env.JOIN_SOURCE_BASELINE_EVIDENCE)return null;
   const passkeyRequired=env.JOIN_PASSKEY_REQUIRED==='true';
@@ -155,11 +178,46 @@ export async function signSourceJoinTrust(decision:DatabaseJoinDecision,proof:un
   const request=new Request(origin,{headers:{'cf-access-jwt-assertion':jwt,origin}}),access=async()=>sameOriginMutation(request,env)&&await verifyOwner(request,env,{now,fetchKeys,...(passkeyRequired?{}:{maxTokenAgeSeconds:60})})===env.ACCESS_OWNER_SUB;
   if(!await access()||decision.workspace!==env.WORKSPACE_ID||decision.graphId!==env.SYNC_AUTHORITY_GRAPH_ID)return null;
   const resumeValid=async()=>!!resume&&passkeyRequired&&!!env.JOIN_RECIPIENT_IDENTITY&&validResumeJoinIntent(resume.intent,env.WORKSPACE_ID!,env.SYNC_AUTHORITY_GRAPH_ID!,now())&&sameResumeJoinIntent(resume.intent,decision,resume.recipient)&&await env.JOIN_RECIPIENT_IDENTITY.verifyRecipient(decision,resume.recipient)===true;
-  if(resume?!(await resumeValid()):(decision.expiresAt<=now()||decision.expiresAt>now()+300000))return null;
+  const successorValid = async () =>
+    !!successor &&
+    !resume &&
+    env.REBASELINE_OWNER_APPROVAL_ENABLED === 'true' &&
+    passkeyRequired &&
+    !!env.JOIN_RECIPIENT_IDENTITY &&
+    validJoinSuccessorIntent(
+      successor.intent,
+      env.WORKSPACE_ID!,
+      env.SYNC_AUTHORITY_GRAPH_ID!,
+      now(),
+    ) &&
+    successorDecisionMatches(successor.intent, decision) &&
+    (await env.JOIN_RECIPIENT_IDENTITY.verifyRecipient(successor.old, successor.recipient)) === true
+  const delegated = resume ?? successor
+  const delegationValid = () => (successor ? successorValid() : resumeValid())
+  if (
+    delegated
+      ? !(await delegationValid())
+      : decision.expiresAt <= now() || decision.expiresAt > now() + 300000
+  )
+    return null
   const intent={workspace:decision.workspace,sourceNode:decision.sourceNode,dataset:decision.dataset,strategy:decision.strategy,graphId:decision.graphId,ticketHash:decision.ticketHash,expiresAt:decision.expiresAt};
   if(!parseJoinDecision(decision,intent))return null;
-  const bundle=await joinBootstrapToken(env.JOIN_SOURCE_BOOTSTRAP_PINS,decision);if(!bundle)return null;
-  const p=JSON.parse(env.BASELINE_POLICY_DEVICE_PIN),evidence=async()=>{const e=await env.JOIN_SOURCE_BASELINE_EVIDENCE!.evidence(decision.workspace,decision.sourceNode,decision.dataset,decision.graphId);return e&&e.workspace===decision.workspace&&e.sourceNode===decision.sourceNode&&e.graphId===decision.graphId&&e.dataset===decision.dataset&&e.manifestDigest===decision.manifestDigest&&e.receiptDigest===decision.receiptDigest&&e.generation===decision.generation&&e.keyEpoch===decision.keyEpoch&&e.recoveryFingerprint===p.recovery_fingerprint?e:null;};
+  const bundle=await joinBootstrapToken(env.JOIN_SOURCE_BOOTSTRAP_PINS,decision);
+    if(!bundle||successor&&!await joinBootstrapToken(env.JOIN_SOURCE_BOOTSTRAP_PINS,successor.old))return null;
+  const p=JSON.parse(env.BASELINE_POLICY_DEVICE_PIN),evidence=async()=>{
+   const e=await env.JOIN_SOURCE_BASELINE_EVIDENCE!.evidence(decision.workspace,decision.sourceNode,decision.dataset,decision.graphId);
+   if(!e||e.workspace!==decision.workspace||e.sourceNode!==decision.sourceNode||e.graphId!==decision.graphId||
+     e.dataset!==decision.dataset||e.manifestDigest!==decision.manifestDigest||
+     e.receiptDigest!==decision.receiptDigest||e.generation!==decision.generation||e.keyEpoch!==decision.keyEpoch||
+     e.recoveryFingerprint!==p.recovery_fingerprint)return null;
+   if(e.workspaceRecoveryKeyId?.startsWith("rb-data-")){
+    if(env.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||!env.OWNER_POLICY_STEPUP_STATE||
+      !matchesActiveRebaselineJoinPin(e,
+        await env.OWNER_POLICY_STEPUP_STATE.getByName(decision.workspace).activeRebaselineJoinPin(activeRebaselineJoinScope(e))))return null;
+   }
+   if(successor&&!matchesSuccessorScope(successor.intent,successor.old,successor.recipient,e,now()))return null;
+   return e;
+  };
   if(p.node_id!==decision.sourceNode||p.graph_id!==decision.graphId||!(/^[a-f0-9]{64}$/u.test(p.recovery_fingerprint))||typeof p.transport_endpoint!=='string')return null;
   const machine=new URL(p.transport_endpoint);if(machine.protocol!=='https:'||machine.pathname!=='/v1/chunks'||machine.username||machine.password||machine.search||machine.hash)return null;
   const first=await evidence();if(!first)return null;
@@ -173,11 +231,15 @@ export async function signSourceJoinTrust(decision:DatabaseJoinDecision,proof:un
    if([ownerFingerprint,env.BASELINE_POLICY_COMMAND_SIGNER_FINGERPRINT,p.receipt_fingerprint].includes(fp))return null;
   }
   const key=await crypto.subtle.importKey('jwk',jwk,{name:'ECDSA',namedCurve:'P-256'},false,['sign']);
-  if(!await access()||!await evidence()||(resume?!(await resumeValid()):decision.expiresAt<=now()))return null;
-  if(passkeyRequired&&await env.JOIN_INVITATION_AUTHORIZATION!.consumeSigner(resume?resume.intent:intent,proof)!==true)return null;
-  if(resume&&(!await access()||!await evidence()||!await resumeValid()))return null;
+  if(!await access()||!await evidence()||(delegated?!(await delegationValid()):decision.expiresAt<=now()))return null;
+  if(passkeyRequired&&await env.JOIN_INVITATION_AUTHORIZATION!.consumeSigner(delegated?delegated.intent:intent,proof)!==true)return null;
+  if(delegated&&(!await access()||!await evidence()||!await delegationValid()))return null;
   const issuedAt=now();
-  const claims={decision:bundle.decision,pins:bundle.pins,sourceRecoveryFingerprint:first.recoveryFingerprint,origin:machine.origin,issuedAt,expiresAt:resume?issuedAt+30*60_000:decision.expiresAt+300000,...(resume?{resume:{recipientNode:resume.recipient.nodeId,recipientFingerprint:resume.recipient.fingerprint,recoveryFingerprint:resume.recipient.recoveryFingerprint}}:{})};
-  return {claims,signature:await signed(key,resume?'wick/control-plane/source-join-resume-trust/v1\0':'wick/control-plane/source-join-trust/v1\0',claims)};
+  const claims={decision:bundle.decision,pins:bundle.pins,sourceRecoveryFingerprint:first.recoveryFingerprint,
+      origin:machine.origin,issuedAt,expiresAt:delegated?issuedAt+30*60_000:decision.expiresAt+300000,...(delegated?{
+        resume:{recipientNode:delegated.recipient.nodeId,recipientFingerprint:delegated.recipient.fingerprint,
+          recoveryFingerprint:delegated.recipient.recoveryFingerprint}}:{})};
+  return {claims,signature:await signed(key,delegated?'wick/control-plane/source-join-resume-trust/v1\0':
+      'wick/control-plane/source-join-trust/v1\0',claims)};
  }catch{return null;}
 }

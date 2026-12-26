@@ -131,12 +131,37 @@ func verifyChunkReceipt(now time.Time, key *ecdsa.PublicKey, m ChunkManifest, di
 // The caller must independently authorize scope, serialize it and checkpoint
 // the verified receipt durably before deleting the ciphertext spool.
 func SendChunkedBaseline(ctx context.Context, path string, intent BaselineIntent, authorize func(context.Context, BaselineIntent) error, transport ChunkTransport, key *ecdsa.PublicKey, now func() time.Time) (*ChunkReceipt, error) {
+	return sendChunkedBaseline(ctx, path, intent, authorize, transport, key, now, nil)
+}
+
+// StagedBaselineWindow is accepted only by the private staged source caller,
+// which independently verifies the current exact owner approval and durable
+// staged membership. This does not authorize recipient reads, renew a receipt
+// or allow a historical ordinary baseline acknowledgement.
+type StagedBaselineWindow struct {
+	OperationID         string
+	IssuedAt, ExpiresAt int64
+}
+
+const StagedBaselineWindowMaxSeconds = 21600
+
+func (w StagedBaselineWindow) valid(intent BaselineIntent, now time.Time) bool {
+	s := intent.Scope
+	return validChunkDigest(w.OperationID) && s.SnapshotID == "rb-"+w.OperationID && s.KeyID == "rb-data-"+w.OperationID &&
+		s.Sender == s.Receiver && s.Dataset == "all" && intent.Generation == 1 && validChunkDigest(intent.GraphID) &&
+		intent.PolicyEpoch > 0 && w.IssuedAt > 0 && w.IssuedAt <= now.Unix() && w.ExpiresAt > now.Unix() &&
+		w.ExpiresAt-w.IssuedAt <= StagedBaselineWindowMaxSeconds
+}
+func sendChunkedBaseline(ctx context.Context, path string, intent BaselineIntent, authorize func(context.Context, BaselineIntent) error, transport ChunkTransport, key *ecdsa.PublicKey, now func() time.Time, staged *StagedBaselineWindow) (*ChunkReceipt, error) {
 	if !validBaseline(intent) || authorize == nil || transport == nil || key == nil || now == nil {
 		return nil, errors.New("invalid chunk delivery dependencies")
 	}
 	check := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if staged != nil && !staged.valid(intent, now()) {
+			return errors.New("staged approval window unavailable")
 		}
 		return authorize(ctx, intent)
 	}
@@ -233,8 +258,21 @@ func SendChunkedBaseline(ctx context.Context, path string, intent BaselineIntent
 			return nil, err
 		}
 	}
-	if err := verifyChunkReceipt(now(), key, m, digest, receipt); err != nil {
-		return nil, err
+	if staged == nil {
+		if err := verifyChunkReceipt(now(), key, m, digest, receipt); err != nil {
+			return nil, err
+		}
+	} else {
+		// Original immutable generation-1 receipt is publication evidence, not
+		// a live storage grant. Check issuance was within this exact current
+		// approval window and verify the same signed receipt at issuance.
+		var issued int64
+		if receipt == nil || len(receipt.Claims) != 16 || json.Unmarshal(receipt.Claims[14], &issued) != nil || issued < staged.IssuedAt || issued > now().Unix() || issued >= staged.ExpiresAt {
+			return nil, errors.New("invalid staged receipt issuance")
+		}
+		if err := verifyChunkReceipt(time.Unix(issued, 0), key, m, digest, receipt); err != nil {
+			return nil, err
+		}
 	}
 	if err := check(); err != nil {
 		return nil, err
@@ -247,8 +285,18 @@ func SendChunkedBaseline(ctx context.Context, path string, intent BaselineIntent
 // Each attempt reopens the identical durable spool, checks the current
 // owner policy, and begins with authenticated receipt/progress reconciliation.
 func SendChunkedBaselineWithRetry(ctx context.Context, path string, intent BaselineIntent, authorize func(context.Context, BaselineIntent) error, transport ChunkTransport, key *ecdsa.PublicKey, now func() time.Time) (*ChunkReceipt, error) {
+	return sendChunkedBaselineWithRetry(ctx, path, intent, authorize, transport, key, now, nil)
+}
+
+// SendStagedBaselineWithRetry reconciles only the exact retained staged
+// source spool under live approval. The private proof-bound provider supplies
+// the original historical receipt metadata if its acknowledgement was lost.
+func SendStagedBaselineWithRetry(ctx context.Context, path string, intent BaselineIntent, authorize func(context.Context, BaselineIntent) error, transport ChunkTransport, key *ecdsa.PublicKey, now func() time.Time, window StagedBaselineWindow) (*ChunkReceipt, error) {
+	return sendChunkedBaselineWithRetry(ctx, path, intent, authorize, transport, key, now, &window)
+}
+func sendChunkedBaselineWithRetry(ctx context.Context, path string, intent BaselineIntent, authorize func(context.Context, BaselineIntent) error, transport ChunkTransport, key *ecdsa.PublicKey, now func() time.Time, staged *StagedBaselineWindow) (*ChunkReceipt, error) {
 	for attempt := 0; ; attempt++ {
-		receipt, err := SendChunkedBaseline(ctx, path, intent, authorize, transport, key, now)
+		receipt, err := sendChunkedBaseline(ctx, path, intent, authorize, transport, key, now, staged)
 		if err == nil || !errors.Is(err, errChunkDeliveryUncertain) || attempt >= 2 {
 			return receipt, err
 		}

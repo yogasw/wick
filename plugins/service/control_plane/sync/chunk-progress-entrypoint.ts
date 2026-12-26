@@ -1,3 +1,7 @@
+import type {OwnerPolicyStepUpState} from "./owner-policy-stepup-entrypoint.ts";
+import type {KeyEnvelopeRegistry} from "./key-envelope-entrypoint.ts";
+import type {ProgressDeps,RebaselineValidationAccess} from "./chunk-progress.ts";
+import type {SignedRebaselineApproval} from "./rebaseline-approval.ts";
 // Local integration candidate. Named private RPC capabilities only.
 import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
 import {SQLiteStore} from "../worker/src/store.ts";
@@ -9,6 +13,20 @@ import {parseChunkPolicyProbe} from "./chunk-policy-probe.ts";
 import type {JoinRestoreAccess,JoinRestoreProof} from "./join-r2-restore-policy.ts";
 type Phase="stage"|"promote"|"verify";
 interface Env extends PhysicalRuntimeEnv {
+  REBASELINE_OWNER_APPROVAL_ENABLED?:string;
+  REBASELINE_ACTIVATION_PUBLIC_JWK?:string;
+  REBASELINE_SOURCE_NODE_ID?:string;
+  REBASELINE_VALIDATOR_NODE_ID?:string;
+  OWNER_POLICY_STEPUP_STATE?:DurableObjectNamespace<OwnerPolicyStepUpState>;
+  KEY_ENVELOPE_REGISTRY?:DurableObjectNamespace<KeyEnvelopeRegistry>;
+  JOIN_RECIPIENT_IDENTITY?:{rebaselineValidatorIdentity(workspace:string,source:string,validator:string,graph:string):Promise<unknown>};
+  JOIN_REGISTRY?:{getByName(workspace:string):{
+    rebaselineReady():Promise<boolean>;
+    revalidateChunk(access:RebaselineValidationAccess):Promise<boolean>;
+    readDetached(...a:Parameters<NonNullable<NonNullable<NonNullable<ProgressDeps["rebaseline"]>["activation"]>["readDetached"]>>):
+      ReturnType<NonNullable<NonNullable<NonNullable<ProgressDeps["rebaseline"]>["activation"]>["readDetached"]>>;
+  }};
+
   WORKSPACE_ID:string;
   SYNC_AUTHORITY_STATUS_MODE?:string;
   SYNC_AUTHORITY_GRAPH_ID?:string;
@@ -33,8 +51,47 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
   constructor(ctx:DurableObjectState,env:Env){
     super(ctx,env);
     const store=new SQLiteStore(ctx.storage);
+    const w=env.WORKSPACE_ID,validationStub=env.JOIN_REGISTRY?.getByName(w),g=
+      productionGraphId(env.SYNC_AUTHORITY_STATUS_MODE,env.SYNC_AUTHORITY_GRAPH_ID);
+    const configured=env.REBASELINE_OWNER_APPROVAL_ENABLED==="true"&&ctx.id.name===w&&g&&
+      env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK&&env.REBASELINE_ACTIVATION_PUBLIC_JWK&&env.OWNER_POLICY_STEPUP_STATE&&
+      env.KEY_ENVELOPE_REGISTRY&&env.JOIN_RECIPIENT_IDENTITY?.rebaselineValidatorIdentity&&
+      typeof validationStub?.readDetached==="function"&&typeof validationStub?.revalidateChunk==="function"&&
+      typeof validationStub?.rebaselineReady==="function"&&env.REBASELINE_SOURCE_NODE_ID&&
+      env.REBASELINE_VALIDATOR_NODE_ID&&env.REBASELINE_SOURCE_NODE_ID!==env.REBASELINE_VALIDATOR_NODE_ID&&
+      env.SYNC_NODE_IDENTITY&&env.CHUNK_STORAGE&&env.CHUNK_READER&&env.CHUNK_RECEIPT_SIGNER&&env.PHYSICAL_DELTA_SIGNER;
+    let rb:ProgressDeps["rebaseline"];
+    if(configured){
+      const owner=env.OWNER_POLICY_STEPUP_STATE!.getByName(w),envs=env.KEY_ENVELOPE_REGISTRY!.getByName(w),validation=validationStub!;
+      const pin=(raw:string)=>{const j=JSON.parse(raw);
+          if(Object.keys(j).length!==4||j.kty!=="EC"||j.crv!=="P-256"||j.d!==undefined)throw Error("rebaseline_unavailable");
+          return crypto.subtle.importKey("jwk",j,{name:"ECDSA",namedCurve:"P-256"},true,["verify"]);
+          };
+      rb={workspace:w,ownerPin:pin(env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK!),current:(...a)=>
+          owner.rebaselineCurrent(...a),resolveCommitted:(...a)=>envs.resolveRebaselineCommitted(...a),verifyReplica:(...a)=>
+          envs.verifyRebaselineReplica(...a),
+        checkEnvelopeFence:a=>envs.rebaselineStageFence(a),verifyHistoricalReceipt:r=>
+          env.PHYSICAL_DELTA_SIGNER!.verifyRoot(r),verifySourceCustody:a=>owner.rebaselineSourceCustodyVerified(a),
+          validation:{revalidate:a=>validation.revalidateChunk(a)},
+        readiness:async()=>await validation.rebaselineReady()===true&&await owner.rebaselinePrivateReady()===true&&
+          await envs.rebaselinePrivateReady()===true,
+        activation:{receiptPin:pin(env.REBASELINE_ACTIVATION_PUBLIC_JWK!),verifyFreeze:(...a)=>
+            envs.rebaselineActivationFence(...a),freezeRecorded:(...a)=>envs.rebaselineFreezeRecorded(...a),
+          readDetached:(...a)=>validation.readDetached(...a),verifyProvision:(...a)=>
+            owner.verifyRebaselinePhysical(...a),signReserved:(...a)=>owner.signRebaselineDecision(...a),recoverSignature:
+            (...a)=>owner.recoverRebaselineDecision(...a),
+          envelopesSettled:(...a)=>envs.rebaselineSettlementVerified(...a),
+          validatorLive:async a=>{
+            const p=a.proposal;
+              if(p.sourceNode!==env.REBASELINE_SOURCE_NODE_ID||p.validator.nodeId!==env.REBASELINE_VALIDATOR_NODE_ID)return false;
+            const v=await env.JOIN_RECIPIENT_IDENTITY!.rebaselineValidatorIdentity(w,p.sourceNode,p.validator.nodeId,p.graphId) as any;
+            if(v?.live===true&&v.nodeId===p.validator.nodeId&&v.proofFingerprint===p.validator.proofFingerprint&&
+              v.recoveryFingerprint===p.validator.recoveryFingerprint)return true;
+            return false;
+          },archivedEnvelopeEvidence:(...a)=>envs.archivedRebaselineEvidence(...a)}};
+    }
     this.progress=createChunkProgress({
-      store,
+      store,rebaseline:rb,
       productionGraphId:productionGraphId(env.SYNC_AUTHORITY_STATUS_MODE,env.SYNC_AUTHORITY_GRAPH_ID),
       authenticate:async(workspace,sender,intent,cred:any)=>{
         if(workspace!==env.WORKSPACE_ID||!env.SYNC_NODE_IDENTITY||!cred||cred.nodeId!==sender)return false;
@@ -56,7 +113,34 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
       }:undefined,
       sign:async(claims)=>{if(!env.CHUNK_RECEIPT_SIGNER)throw Error("chunk_signer_unconfigured");return env.CHUNK_RECEIPT_SIGNER.signClaims(claims);},
     });
-    this.physical=createPhysicalRuntime(env,store,p=>this.progress.physicalBaselineEvidence(p));
+    this.physical=createPhysicalRuntime(env,store,p=>this.progress.physicalBaselineEvidence(p),p=>
+      this.progress.rebaselineBaselineEvidence(p));
+  }
+  stageRebaseline(...a:Parameters<typeof this.progress.stageRebaseline>){return this.progress.stageRebaseline(...a);}
+  activateRebaseline(...a:Parameters<typeof this.progress.activateRebaseline>){return this.progress.activateRebaseline(...a);}
+  abortRebaseline(...a:Parameters<typeof this.progress.abortRebaseline>){return this.progress.abortRebaseline(...a);}
+  finalizeRebaseline(...a:Parameters<typeof this.progress.finalizeRebaseline>){return this.progress.finalizeRebaseline(...a);}
+  historicalSourceEvidence(...a:Parameters<typeof this.progress.historicalSourceEvidence>){
+    if(this.env.REBASELINE_OWNER_APPROVAL_ENABLED!=="true")throw Error("rebaseline_unavailable");
+    return this.progress.historicalSourceEvidence(...a);
+  }
+  activeRebaselineJoinEvidence(...a:Parameters<typeof this.progress.activeRebaselineJoinEvidence>){
+      return this.progress.activeRebaselineJoinEvidence(...a);}
+  rebaselineOwnerEvidence(...a:Parameters<typeof this.progress.rebaselineOwnerEvidence>){
+      return this.progress.rebaselineOwnerEvidence(...a);}
+  finalizedSourceActivation(...a:Parameters<typeof this.progress.finalizedSourceActivation>){
+      return this.progress.finalizedSourceActivation(...a);}
+  retainedRebaselineDecision(...a:Parameters<typeof this.progress.retainedDecision>){return this.progress.retainedDecision(...a);}
+  preparedRebaselineDecision(...a:Parameters<typeof this.progress.preparedMatches>){return this.progress.preparedMatches(...a);}
+  durableRebaselineActivation(...a:Parameters<typeof this.progress.durableActivation>){return this.progress.durableActivation(...a);}
+  readStagedRebaselineEvidence(...a:Parameters<typeof this.progress.readStagedRebaselineEvidence>){
+      return this.progress.readStagedRebaselineEvidence(...a);}
+  stagedValidationFence(...a:Parameters<typeof this.progress.stagedValidationFence>){return this.progress.stagedValidationFence(...a);}
+  readStagedRebaselineChunk(...a:Parameters<typeof this.progress.readStagedRebaselineChunk>){
+      return this.progress.readStagedRebaselineChunk(...a);}
+  rebaselineReady(){return this.progress.rebaselineReady();}
+  rebaselineCurrent(...args:Parameters<typeof this.physical.rebaselineCurrent>){
+    return this.physical.rebaselineCurrent(...args);
   }
   eligiblePhysicalPolicy(policy:unknown){return this.physical.eligiblePhysicalPolicy(policy);}
   installPhysicalPolicy(policy:unknown,signature:unknown){return this.physical.installPhysicalPolicy(policy,signature);}

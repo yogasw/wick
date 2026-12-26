@@ -62,7 +62,45 @@ export function createJoinPossession(d:PossessionDeps){
  async function proof(workspace:string,actor:string,action:string,reference:string,credential:unknown){const intent=JSON.stringify({action,workspace,actor_node:actor,reference});if(!id.test(workspace)||!id.test(actor)||await d.authenticate(workspace,actor,intent,credential)!==true)throw deny();}
  async function current(row:Row){if(d.store.get(revoked(row.scope.sourceNode))||d.store.get(revoked(row.scope.recipientNode))||await d.authorize(row.decision,row.recipient)!==true)throw deny();const current=d.store.get<Row>(rowKey(row.scope.ticketHash));if(!current||!eq(row,current))throw deny();return row;}
  function active(row:Row){return row.verifiedAt===undefined&&row.scope.expiresAt>d.now()&&row.startedAt+maxAge>d.now()&&(row.resumeUntil===undefined||row.resumeUntil>d.now());}
- async function poll(workspace:string,actor:string,side:'source'|'recipient',credential:unknown){await proof(workspace,actor,'join_challenge_'+side,'next',credential);for(const [,row] of d.store.list<Row>(prefix,maxRows)){if(row.scope.workspace!==workspace||!active(row)||(side==='source'?(row.scope.sourceNode!==actor||row.offer!==undefined):(row.scope.recipientNode!==actor||!row.offer)))continue;await current(row);if(side==='source')return {scope:row.scope,decision:row.decision,recipientPublic:row.recipient.recoveryPublic} satisfies SourceChallenge;return {scope:row.scope,decision:row.decision,ciphertext:row.offer!.ciphertext} satisfies RecipientChallenge;}return null;}
+ async function poll(
+   workspace: string,
+   actor: string,
+   side: 'source' | 'recipient',
+   credential: unknown,
+   reference = 'next',
+ ) {
+   if (reference !== 'next' && (side !== 'recipient' || !/^[A-Za-z0-9_-]{43}$/u.test(reference)))
+     throw deny()
+   await proof(workspace, actor, 'join_challenge_' + side, reference, credential)
+   const exact = reference === 'next' ? null : d.store.get<Row>(rowKey(reference))
+   for (const [, row] of reference === 'next'
+     ? d.store.list<Row>(prefix, maxRows)
+     : exact
+       ? [[rowKey(reference), exact] as [string, Row]]
+       : []) {
+     if (
+       row.scope.workspace !== workspace ||
+       !active(row) ||
+       (side === 'source'
+         ? row.scope.sourceNode !== actor || row.offer !== undefined
+         : row.scope.recipientNode !== actor || !row.offer)
+     )
+       continue
+     await current(row)
+     if (side === 'source')
+       return {
+         scope: row.scope,
+         decision: row.decision,
+         recipientPublic: row.recipient.recoveryPublic,
+       } satisfies SourceChallenge
+     return {
+       scope: row.scope,
+       decision: row.decision,
+       ciphertext: row.offer!.ciphertext,
+     } satisfies RecipientChallenge
+   }
+   return null
+ }
  async function offer(workspace:string,actor:string,raw:string,credential:unknown){if(typeof raw!=='string'||raw.length>8192)throw deny();const o=JSON.parse(raw) as ChallengeOffer;if(!o?.scope||JSON.stringify({scope:o.scope,ciphertext:o.ciphertext,responseSHA256:o.responseSHA256})!==raw||!validOffer(o))throw deny();await proof(workspace,actor,'join_challenge_offer',await sha(enc.encode(raw)),credential);const row=d.store.get<Row>(rowKey(o.scope.ticketHash));if(!row||row.scope.workspace!==workspace||row.scope.sourceNode!==actor||!sameScope(row.scope,o.scope)||!active(row))throw deny();await current(row);return d.store.atomic(tx=>{const live=tx.get<Row>(rowKey(row.scope.ticketHash));if(!live||!sameScope(live.scope,o.scope)||!active(live))throw deny();if(live.offer){if(!eq(live.offer,o))throw deny();return true;}tx.put(rowKey(row.scope.ticketHash),{...live,offer:o});return true;});}
  async function answer(workspace:string,actor:string,raw:string,credential:unknown){if(typeof raw!=='string'||raw.length>4096)throw deny();const a=JSON.parse(raw) as ChallengeAnswer;if(!a?.scope||JSON.stringify({scope:a.scope,response:a.response})!==raw||!validAnswer(a))throw deny();await proof(workspace,actor,'join_challenge_answer',await sha(enc.encode(raw)),credential);const row=d.store.get<Row>(rowKey(a.scope.ticketHash));if(!row||row.scope.workspace!==workspace||row.scope.recipientNode!==actor||!sameScope(row.scope,a.scope)||!row.offer||(!active(row)&&row.verifiedAt===undefined))throw deny();await current(row);const responseHash=await sha(bytes(a.response));if(responseHash!==row.offer.responseSHA256)throw deny();return d.store.atomic(tx=>{const live=tx.get<Row>(rowKey(row.scope.ticketHash));if(!live||!eq(live,row))throw deny();if(live.verifiedAt!==undefined)return true;if(!active(live))throw deny();tx.put(rowKey(row.scope.ticketHash),{...live,verifiedAt:d.now()});return true;});}
  async function verified(decision:DatabaseJoinDecision,recipient:JoinRecipient){const row=d.store.get<Row>(rowKey(decision.ticketHash));if(!row||!sameDecision(decision,row,recipient)||row.verifiedAt===undefined)return false;await current(row);return true;}

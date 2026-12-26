@@ -251,65 +251,11 @@ func attestLocalBaselineCustody(ctx context.Context, o nodeOptions, meta nodePin
 	if d.Decode(&proposal) != nil || d.Decode(new(any)) != io.EOF {
 		return errLocalCustody
 	}
-	trustRaw, policyRaw := json.RawMessage(proposal.Trust), json.RawMessage(proposal.Policy)
-	tr, p, _, trustPayload, policyPayload, err := verifyBaselineOwnerPair(o, a, proposal.OwnerPublicDER, trustRaw, policyRaw)
-	if err != nil || !localCustodyApproved(p, tr) || tr.RecoveryPrivatePath != filepath.Join(a.LocalCustodyDir, localRecoveryPrivate) {
-		return errLocalCustody
-	}
-	if p.AllowBackup && exactProductionSource(p) != nil {
-		return errLocalCustody
-	}
-	signerRaw, err := nodeRead(filepath.Join(a.LocalCustodyDir, localCustodyPrivate), 4096)
-	if err != nil {
-		return errLocalCustody
-	}
-	defer clear(signerRaw)
-	signerValue, err := x509.ParsePKCS8PrivateKey(signerRaw)
-	signer, ok := signerValue.(*ecdsa.PrivateKey)
-	if err != nil || !ok || signer.Curve != elliptic.P256() {
-		return errLocalCustody
-	}
-	fp, err := nodeclient.Fingerprint(&signer.PublicKey)
-	if err != nil || fp != a.CustodySignerFingerprint || fp == a.OwnerFingerprint || fp == p.ReceiptFingerprint {
-		return errLocalCustody
-	}
-	signerDER, err := x509.MarshalPKIXPublicKey(&signer.PublicKey)
-	if err != nil {
-		return errLocalCustody
-	}
-	snapshotProof, err := localSnapshotSyntheticProof(ctx, o, a, tr, p)
+	bundle, err := makeLocalBaselineCustodyBundle(ctx, o, o, a, proposal)
 	if err != nil {
 		return err
 	}
-	coreProof, err := localCoreSyntheticProof(a)
-	if err != nil {
-		return err
-	}
-	now := time.Now().Unix()
-	if !p.validTime() || p.ExpiresAt <= now {
-		return errLocalCustody
-	}
-	c := baselineRecoveryCustody{Format: productionCustodyFormat, Workspace: a.Workspace, NodeID: a.NodeID, GraphID: a.GraphID, RecoveryFingerprint: p.RecoveryFingerprint, RecoveryPrivatePath: tr.RecoveryPrivatePath, Mode: baselineLocalMode, OfflineCustodyRef: "", SyntheticRecoveryProofSHA256: snapshotProof, CoreCustodyRef: "same-node-local-core", CoreRecoveryProofSHA256: coreProof, TrustSHA256: provisioningHash(trustPayload), PolicySHA256: provisioningHash(policyPayload), IssuedAt: now, ExpiresAt: p.ExpiresAt, LocalLossAccepted: true, LocalCustodyRef: provisioningHash([]byte(a.LocalCustodyDir)), CorePQPublicFingerprint: a.CorePQPublicFingerprint, CorePQBundleSHA256: a.CorePQBundleSHA256}
-	cb, err := json.Marshal(c)
-	if err != nil {
-		return errLocalCustody
-	}
-	sum := sha256.Sum256(append([]byte(productionCustodyDomain), cb...))
-	sig, err := ecdsa.SignASN1(rand.Reader, signer, sum[:])
-	if err != nil {
-		return errLocalCustody
-	}
-	signed, err := json.Marshal(signedBaselineRecoveryCustody{Custody: cb, Signature: sig})
-	if err != nil {
-		return errLocalCustody
-	}
-	bundle, err := json.Marshal(baselineProvisioningBundle{Format: productionBundleFormat, OwnerPublicDER: proposal.OwnerPublicDER, CustodyPublicDER: signerDER, Trust: trustRaw, Policy: policyRaw, Custody: signed})
-	if err != nil {
-		return errLocalCustody
-	}
-	if _, err := verifyBaselineProvisioning(o, a, bundle); err != nil {
-		return err
-	}
+	defer clear(bundle)
 	dir, err := os.Open(filepath.Dir(dest))
 	if err != nil {
 		return errLocalCustody
@@ -320,6 +266,72 @@ func attestLocalBaselineCustody(ctx context.Context, o nodeOptions, meta nodePin
 	}
 	_, err = fmt.Fprintln(out, "Same-node local custody synthetic snapshot and existing Wick PQ roundtrips verified; signed package prepared. Total VPS/key loss remains unrecoverable.")
 	return err
+}
+
+// Use the independently pinned parent anchor for both owner signature and
+// custody verification. A staged operation may supply its verified private
+// envelope directory, without altering the anchored active state.
+func makeLocalBaselineCustodyBundle(ctx context.Context, parent, envelopeState nodeOptions, a baselineRootAnchor, proposal localOwnerProposal) ([]byte, error) {
+	trustRaw, policyRaw := json.RawMessage(proposal.Trust), json.RawMessage(proposal.Policy)
+	tr, p, _, trustPayload, policyPayload, err := verifyBaselineOwnerPair(parent, a, proposal.OwnerPublicDER, trustRaw, policyRaw)
+	if err != nil || !localCustodyApproved(p, tr) || tr.RecoveryPrivatePath != filepath.Join(a.LocalCustodyDir, localRecoveryPrivate) {
+		return nil, errLocalCustody
+	}
+	if p.AllowBackup && exactProductionSource(p) != nil {
+		return nil, errLocalCustody
+	}
+	signerRaw, err := nodeRead(filepath.Join(a.LocalCustodyDir, localCustodyPrivate), 4096)
+	if err != nil {
+		return nil, errLocalCustody
+	}
+	defer clear(signerRaw)
+	signerValue, err := x509.ParsePKCS8PrivateKey(signerRaw)
+	signer, ok := signerValue.(*ecdsa.PrivateKey)
+	if err != nil || !ok || signer.Curve != elliptic.P256() {
+		return nil, errLocalCustody
+	}
+	fp, err := nodeclient.Fingerprint(&signer.PublicKey)
+	if err != nil || fp != a.CustodySignerFingerprint || fp == a.OwnerFingerprint || fp == p.ReceiptFingerprint {
+		return nil, errLocalCustody
+	}
+	signerDER, err := x509.MarshalPKIXPublicKey(&signer.PublicKey)
+	if err != nil {
+		return nil, errLocalCustody
+	}
+	snapshotProof, err := localSnapshotSyntheticProof(ctx, envelopeState, a, tr, p)
+	if err != nil {
+		return nil, err
+	}
+	coreProof, err := localCoreSyntheticProof(a)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().Unix()
+	if !p.validTime() || p.ExpiresAt <= now {
+		return nil, errLocalCustody
+	}
+	c := baselineRecoveryCustody{Format: productionCustodyFormat, Workspace: a.Workspace, NodeID: a.NodeID, GraphID: a.GraphID, RecoveryFingerprint: p.RecoveryFingerprint, RecoveryPrivatePath: tr.RecoveryPrivatePath, Mode: baselineLocalMode, OfflineCustodyRef: "", SyntheticRecoveryProofSHA256: snapshotProof, CoreCustodyRef: "same-node-local-core", CoreRecoveryProofSHA256: coreProof, TrustSHA256: provisioningHash(trustPayload), PolicySHA256: provisioningHash(policyPayload), IssuedAt: now, ExpiresAt: p.ExpiresAt, LocalLossAccepted: true, LocalCustodyRef: provisioningHash([]byte(a.LocalCustodyDir)), CorePQPublicFingerprint: a.CorePQPublicFingerprint, CorePQBundleSHA256: a.CorePQBundleSHA256}
+	cb, err := json.Marshal(c)
+	if err != nil {
+		return nil, errLocalCustody
+	}
+	sum := sha256.Sum256(append([]byte(productionCustodyDomain), cb...))
+	sig, err := ecdsa.SignASN1(rand.Reader, signer, sum[:])
+	if err != nil {
+		return nil, errLocalCustody
+	}
+	signed, err := json.Marshal(signedBaselineRecoveryCustody{Custody: cb, Signature: sig})
+	if err != nil {
+		return nil, errLocalCustody
+	}
+	bundle, err := json.Marshal(baselineProvisioningBundle{Format: productionBundleFormat, OwnerPublicDER: proposal.OwnerPublicDER, CustodyPublicDER: signerDER, Trust: trustRaw, Policy: policyRaw, Custody: signed})
+	if err != nil {
+		return nil, errLocalCustody
+	}
+	if _, err := verifyBaselineProvisioning(parent, a, bundle); err != nil {
+		return nil, err
+	}
+	return bundle, nil
 }
 
 // Provision only under a maintenance window with the Wick core and all

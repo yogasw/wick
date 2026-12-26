@@ -11,11 +11,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
@@ -63,6 +65,7 @@ type signedPhysicalLocal struct {
 	Signature      []byte          `json:"signature"`
 }
 type loadedPhysical struct {
+	state    string
 	policy   physicalLocalPolicy
 	prepared nativePhysicalKey
 	root     baselineRootAnchor
@@ -83,6 +86,24 @@ func verifyPhysicalProvision(o nodeOptions, dir *os.File, meta nodePinned, nodeI
 	if err != nil || a.Workspace != meta.Workspace || a.NodeID != nodeID || a.MachineOrigin != meta.Origin || a.CustodyMode != baselineLocalMode || !localCustodyDirValid(a.LocalCustodyDir) || verifyLocalCorePins(a) != nil {
 		return bad, errPhysicalProvision
 	}
+	return verifyPhysicalProvisionInState(o, a, dir, raw)
+}
+
+// The root anchor is always read from the enrolled parent. A narrowly
+// verified rebaseline selector may choose its deterministic protected child;
+// the original local policy and journal remain unchanged.
+func verifyPhysicalProvisionInState(o nodeOptions, a baselineRootAnchor, dir *os.File, raw []byte) (loadedPhysical, error) {
+	var bad loadedPhysical
+	if dir == nil || !validBaselineAnchor(a, o) || !localCustodyDirValid(a.LocalCustodyDir) || verifyLocalCorePins(a) != nil {
+		return bad, errPhysicalProvision
+	}
+	state := dir.Name()
+	ds, e := dir.Stat()
+	ps, e2 := os.Stat(state)
+	if e != nil || e2 != nil || !os.SameFile(ds, ps) || !canonicalNodePath(state) || ds.Mode().Perm() != 0700 ||
+		(state != o.state && (filepath.Dir(state) != o.state || !strings.HasPrefix(filepath.Base(state), "rebaseline-") || !recoveryFingerprint.MatchString(strings.TrimPrefix(filepath.Base(state), "rebaseline-")))) {
+		return bad, errPhysicalProvision
+	}
 	var signed signedPhysicalLocal
 	var p physicalLocalPolicy
 	if !decodeCanonicalBaseline(raw, &signed) || !decodeCanonicalBaseline(signed.Policy, &p) || p.Format != physicalLocalFormat {
@@ -101,7 +122,7 @@ func verifyPhysicalProvision(o nodeOptions, dir *os.File, meta nodePinned, nodeI
 		!recoveryFingerprint.MatchString(rem.RecoveryFingerprint) || !recoveryFingerprint.MatchString(rem.BaselineEnvelopeSHA256) || !recoveryFingerprint.MatchString(rem.DeltaEnvelopeSHA256) ||
 		rem.BaselineEnvelopeSHA256 == rem.DeltaEnvelopeSHA256 || rem.IssuedAt <= 0 || rem.IssuedAt > now || rem.ExpiresAt <= now || rem.ExpiresAt-rem.IssuedAt > 30*24*60*60 ||
 		rem.MaxCipherBytes < 1024 || rem.MaxCipherBytes > 8<<20 || p.MaxChangedBytes < 512 || p.MaxChangedBytes > rem.MaxCipherBytes/2 ||
-		p.RequestIntervalMillis < 4000 || p.RequestIntervalMillis > 60000 || p.JournalDir != filepath.Join(o.state, "physical-chain") || !canonicalNodePath(p.ReceiptPublicPath) {
+		p.RequestIntervalMillis < 4000 || p.RequestIntervalMillis > 60000 || p.JournalDir != filepath.Join(state, "physical-chain") || !canonicalNodePath(p.ReceiptPublicPath) {
 		return bad, errPhysicalProvision
 	}
 	canonical, err := json.Marshal(rem)
@@ -142,7 +163,9 @@ func verifyPhysicalProvision(o nodeOptions, dir *os.File, meta nodePinned, nodeI
 	if err != nil || provisioningHash(r) != c.RootReceiptSHA256 {
 		return bad, errPhysicalProvision
 	}
-	key, err := readPinnedPhysicalKey(o.state, a.Workspace, a.NodeID, a)
+	keyAnchor := a
+	keyAnchor.State = state
+	key, err := readPinnedPhysicalKey(state, a.Workspace, a.NodeID, keyAnchor)
 	if err != nil {
 		return bad, err
 	}
@@ -151,9 +174,9 @@ func verifyPhysicalProvision(o nodeOptions, dir *os.File, meta nodePinned, nodeI
 		provisioningHash(key.LocalWrapped) != p.LocalWrappedSHA256 {
 		return bad, errPhysicalProvision
 	}
-	return loadedPhysical{policy: p, prepared: key, root: a, owner: owner, receipt: receipt, digest: provisioningHash(raw), baseline: prepared, ack: ack}, nil
+	return loadedPhysical{state: state, policy: p, prepared: key, root: a, owner: owner, receipt: receipt, digest: provisioningHash(raw), baseline: prepared, ack: ack}, nil
 }
-func loadPhysicalProvision(o nodeOptions, dir *os.File, meta nodePinned, nodeID string) (loadedPhysical, error) {
+func loadOriginalPhysicalProvision(o nodeOptions, dir *os.File, meta nodePinned, nodeID string) (loadedPhysical, error) {
 	raw, err := nodeRead(filepath.Join(o.state, physicalLocalFile), productionBundleLimit)
 	if err != nil {
 		return loadedPhysical{}, errPhysicalProvision
@@ -161,6 +184,26 @@ func loadPhysicalProvision(o nodeOptions, dir *os.File, meta nodePinned, nodeID 
 	defer clear(raw)
 	return verifyPhysicalProvision(o, dir, meta, nodeID, raw)
 }
+func loadPhysicalProvision(o nodeOptions, dir *os.File, meta nodePinned, nodeID string) (loadedPhysical, error) {
+	raw, err := nodeRead(filepath.Join(o.state, rebaselineActiveFile), rebaselineActiveLimit)
+	if os.IsNotExist(err) {
+		return loadOriginalPhysicalProvision(o, dir, meta, nodeID)
+	}
+	if err != nil {
+		return loadedPhysical{}, errPhysicalProvision
+	}
+	defer clear(raw)
+	var selection nodeclient.RebaselineSourceActivation
+	if !decodeCanonicalBaseline(raw, &selection) {
+		return loadedPhysical{}, errPhysicalProvision
+	}
+	old, err := loadOriginalPhysicalProvision(o, dir, meta, nodeID)
+	if err != nil {
+		return loadedPhysical{}, err
+	}
+	return verifyActiveRebaselineSource(o, old, selection)
+}
+
 func importPhysicalProvision(o nodeOptions, dir *os.File, meta nodePinned, nodeID string) error {
 	if !canonicalNodePath(o.provisioningPackage) || !nodePathsDisjoint(o.provisioningPackage, o.state) || !nodePathsDisjoint(o.provisioningPackage, o.credential) {
 		return errPhysicalProvision
@@ -216,9 +259,29 @@ func runPhysicalNode(ctx context.Context, op string, o nodeOptions, dir *os.File
 }
 
 func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.File, meta nodePinned, nodeID string, session *nodeclient.Session, db *sql.DB, out io.Writer) error {
+	pending, pendingErr := rebaselineSourcePending(o.state)
+	if pendingErr != nil {
+		return pendingErr
+	}
+	if pending {
+		if op != "sync-supervisor" {
+			return errRebaselinePending
+		}
+		if err := resumeManagedRebaselineSource(ctx, o, dir, meta, nodeID, session, out); err != nil {
+			return errRebaselinePending
+		}
+	}
 	cfg, err := loadPhysicalProvision(o, dir, meta, nodeID)
 	if err != nil {
 		return snapshotstream.AtRecoveryStage("local-policy", err)
+	}
+	activeDir := dir
+	if cfg.state != dir.Name() {
+		activeDir, err = openNodeStateDirectory(cfg.state)
+		if err != nil {
+			return snapshotstream.AtRecoveryStage("local-policy", err)
+		}
+		defer activeDir.Close()
 	}
 	p := cfg.policy
 	c := p.Remote.Chain
@@ -331,7 +394,7 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 		return e == nil && len(r) > 0 && provisioningHash(r) == head.ReceiptSHA256
 	}
 	ready := func(ctx context.Context) bool {
-		if !physicalRecoveryVerified(dir, cfg) || !chainReady(ctx) {
+		if !physicalRecoveryVerified(activeDir, cfg) || !chainReady(ctx) {
 			return false
 		}
 		key, e := unwrap(ctx)
@@ -346,11 +409,11 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 		if !chainReady(ctx) {
 			return nodeclient.PhysicalHead{}, snapshotstream.AtRecoveryStage("chain-check", errPhysicalProvision)
 		}
-		head, e := verifyPhysicalRecovery(ctx, cfg, dir, session, transport, localCurrent, out)
+		head, e := verifyPhysicalRecovery(ctx, cfg, activeDir, session, transport, localCurrent, out)
 		if e != nil {
 			return head, snapshotstream.AtRecoveryStage("provider-recovery", e)
 		}
-		if e = recordPhysicalRecovery(dir, cfg, head); e != nil {
+		if e = recordPhysicalRecovery(activeDir, cfg, head); e != nil {
 			return head, snapshotstream.AtRecoveryStage("recovery-marker", e)
 		}
 		return head, nil
@@ -387,7 +450,7 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 		if e != nil || head.Generation != 1 || head.ReceiptSHA256 != scope.RootReceiptSHA256 {
 			return snapshotstream.AtRecoveryStage("chain-initialize", errPhysicalProvision)
 		}
-		original, e := readPreparedBaselineEnvelope(o.state, meta.Workspace, nodeID)
+		original, e := readPreparedBaselineEnvelope(activeDir.Name(), meta.Workspace, nodeID)
 		if e != nil || original.Intent.EnvelopeSHA256 != p.Remote.BaselineEnvelopeSHA256 {
 			return snapshotstream.AtRecoveryStage("retained-envelope", errPhysicalProvision)
 		}
@@ -461,6 +524,13 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 		_, scheduledErr := run(ctx)
 		heartbeatErr := session.SyncTick(ctx, o.version, syncJournal, func(c context.Context) bool { return scheduledErr == nil && ready(c) }, run)
 		if scheduledErr != nil {
+			if errors.Is(scheduledErr, sqlitepages.ErrDeltaBudget) {
+				if e := beginManagedRebaselineSource(ctx, o, dir, meta, nodeID, session, cfg, out); e != nil {
+					if pending, _ := rebaselineSourcePending(o.state); pending {
+						return errRebaselinePending
+					}
+				}
+			}
 			return scheduledErr
 		}
 		if heartbeatErr != nil {

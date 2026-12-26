@@ -1,3 +1,4 @@
+import {parseRebaselineOverview,rebaselineWindowSeconds} from "../../sync/rebaseline-owner-view.ts";
 import {exactJoinSourceEvidence,type JoinSourceEvidence} from '../../sync/logical-policy.ts';
 import { joinRestoreRowObservations } from '../../sync/join-restore-observation.ts';
 import type { JoinRestoreRowObservation } from '../../sync/join-restore-observation.ts';
@@ -9,7 +10,11 @@ import type {JoinRestoreIntent} from '../../sync/join-r2-restore-policy.ts'
 import {validJoinRestoreIntent} from '../../sync/join-r2-restore-policy.ts'
 import {joinBootstrapToken} from "./join-token.ts"
 import type {JoinBootstrapToken} from "./join-token.ts"
-import {acknowledgeJoin,claimJoin,joinAuthority,joinSourceLive,joinStrategyReady,parseJoinDecision,parseRecoveryPublic,readJoin,recordJoin,revokeJoin,resumeJoinIntent} from "./database-join.ts"
+import {newJoinSuccessorIntent,matchesSuccessorScope,successorIssue,successorDecisionMatches,joinSuccessorBody,
+    sameSuccessorRecord} from "./join-successor.ts";
+import type {JoinSuccessorIntent} from "./join-successor.ts";
+import {replaceJoinWithSuccessor,acknowledgeJoin,claimJoin,joinAuthority,joinSourceLive,joinStrategyReady,
+    parseJoinDecision,parseRecoveryPublic,readJoin,recordJoin,revokeJoin,resumeJoinIntent} from "./database-join.ts"
 import type {DatabaseJoinDecision,DatabaseJoinStrategy,PendingDatabaseJoin,JoinRecipient,JoinOwnerProof} from "./database-join.ts"
 import { additionalRevocations, alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
 import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.ts'
@@ -360,6 +365,212 @@ async function finishResumeJoin(store:Store,body:JsonObject,request:Request,env:
  assert(ok,409,'join_resume_unavailable')
  return reply({status:'awaiting-recovery-proof',nodeId:p.enrolledNodeId},200)
 }
+type SuccessorReview = { intent: JoinSuccessorIntent;
+    nonce: string;
+    oldSignature: string }
+const successorReviewKey = (node: string) => 'database-join-successor-review:' + node
+async function successorReviewCandidate(store: Store, env: WorkerEnv, node: unknown, now: Now) {
+  const a = joinAuthority(env)
+  assert(
+    env.GATE_REBASELINE_OWNER_SETUP_ENABLED === 'true' &&
+      env.GATE_JOIN_PASSKEY_REQUIRED === 'true' &&
+      env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED === 'true' &&
+      env.JOIN_INVITATION_APPROVAL &&
+      typeof a?.successorCandidate === 'function' &&
+      typeof a.issueSuccessor === 'function' &&
+      typeof a.recoverSuccessor === 'function' &&
+      node === env.REBASELINE_VALIDATOR_NODE_ID,
+    409,
+    'join_successor_unavailable',
+  )
+  const p = resumePending(store, env, node)
+  assert(
+    p.decision.sourceNode === env.REBASELINE_SOURCE_NODE_ID && p.decision.expiresAt <= now(),
+    409,
+    'join_successor_unavailable',
+  )
+  const e = await a.successorCandidate(p.decision, p.recipient)
+  assert(
+    e &&
+      e.generation === 1 &&
+      e.keyEpoch > p.decision.keyEpoch &&
+      e.manifestDigest !== p.decision.manifestDigest &&
+      e.receiptDigest !== p.decision.receiptDigest &&
+      e.workspaceRecoveryKeyId?.startsWith('rb-data-'),
+    409,
+    'join_successor_unavailable',
+  )
+  return { a, p, e }
+}
+async function beginSuccessorJoin(
+  store: Store,
+  body: JsonObject,
+  request: Request,
+  env: WorkerEnv,
+  now: Now,
+) {
+  exact(body, ['successorNode'])
+  const {
+      a: authority,
+      p,
+      e,
+    } = await successorReviewCandidate(store, env, body.successorNode, now),
+    node = p.enrolledNodeId,
+    prior = store.get<SuccessorReview>(successorReviewKey(node)),
+    issuedAt = now()
+  // Explicit owner review can recover an already committed exact successor
+  // after a lost response. No new passkey or grant is issued in this branch.
+  const recovered = await authority.recoverSuccessor!(p.decision, p.recipient)
+  if (recovered) {
+    const { intent: i, signed } = recovered,
+      d = parseJoinDecision(signed.body.decision, successorIssue(i))
+    assert(
+      d &&
+        matchesSuccessorScope(i, p.decision, p.recipient, e, signed.body.issuedAt) &&
+        signed.body.expiresAt > now() &&
+        sameSuccessorRecord(signed.body,joinSuccessorBody(i,d,signed.body.issuedAt)),
+      409,
+      'join_successor_unavailable',
+    )
+    assert(
+      store.atomic((tx) => {
+        if (
+          !replaceJoinWithSuccessor(tx, p, d, {
+            oldTicketHash: p.decision.ticketHash,
+            newTicketHash: d.ticketHash,
+            expiresAt: signed.body.expiresAt,
+            restoreExpiresAt: i.restoreExpiresAt,
+          })
+        )
+          return false
+        tx.remove(successorReviewKey(node))
+        return true
+      }),
+      409,
+      'join_successor_unavailable',
+    )
+    return reply({ status: 'awaiting-recovery-proof', nodeId: node })
+  }
+  const intent =
+    prior &&
+    prior.oldSignature === p.decision.signature &&
+    matchesSuccessorScope(prior.intent, p.decision, p.recipient, e, issuedAt)
+      ? prior.intent
+      : newJoinSuccessorIntent(
+          p.decision,
+          p.recipient,
+          e,
+          token(),
+          issuedAt + 5 * 60_000,
+          issuedAt + 4 * 60 * 60_000,
+        )
+  assert(
+    matchesSuccessorScope(intent, p.decision, p.recipient, e, issuedAt),
+    409,
+    'join_successor_unavailable',
+  )
+  const jwt = request.headers.get('cf-access-jwt-assertion'),
+    origin = request.headers.get('origin')
+  assert(jwt && origin, 401, 'owner_reauth_required')
+  const a = (await env.JOIN_INVITATION_APPROVAL!.begin(intent, 'Review current backup restore', {
+    jwt,
+    origin,
+  })) as { nonce?: unknown; options?: unknown } | null
+  assert(a && isToken(a.nonce) && a.options, 409, 'join_passkey_unavailable')
+  assert(
+    store.atomic((tx) => {
+      const old = readJoin(tx, node)
+      if (
+        !old ||
+        JSON.stringify(old.decision) !== JSON.stringify(p.decision) ||
+        JSON.stringify(old.recipient) !== JSON.stringify(p.recipient)
+      )
+        return false
+      tx.put(successorReviewKey(node), {
+        intent,
+        nonce: a.nonce as string,
+        oldSignature: p.decision.signature,
+      } satisfies SuccessorReview)
+      return true
+    }),
+    409,
+    'join_successor_unavailable',
+  )
+  return reply({
+    issuedAt,
+    expiresAt: intent.expiresAt,
+    nonce: a.nonce,
+    options: a.options,
+    manifestDigest: intent.manifestDigest,
+    receiptDigest: intent.receiptDigest,
+    keyEpoch: intent.keyEpoch,
+    restoreExpiresAt: intent.restoreExpiresAt,
+  })
+}
+async function finishSuccessorJoin(
+  store: Store,
+  body: JsonObject,
+  request: Request,
+  env: WorkerEnv,
+  now: Now,
+) {
+  exact(body, ['mode', 'successorNode', 'expiresAt', 'nonce', 'assertion'])
+  const { a, p, e } = await successorReviewCandidate(store, env, body.successorNode, now),
+    node = p.enrolledNodeId,
+    row = store.get<SuccessorReview>(successorReviewKey(node))
+  assert(
+    row &&
+      row.oldSignature === p.decision.signature &&
+      row.nonce === body.nonce &&
+      row.intent.expiresAt === body.expiresAt &&
+      isToken(body.nonce) &&
+      body.assertion &&
+      typeof body.assertion === 'object' &&
+      matchesSuccessorScope(row.intent, p.decision, p.recipient, e, now()),
+    409,
+    'join_successor_unavailable',
+  )
+  const jwt = request.headers.get('cf-access-jwt-assertion'),
+    origin = request.headers.get('origin')
+  assert(jwt && origin, 401, 'owner_reauth_required')
+  const signed = await a.issueSuccessor!(row.intent, p.decision, p.recipient, {
+    jwt,
+    origin,
+    joinPasskey: {
+      label: 'Review current backup restore',
+      nonce: row.nonce,
+      assertion: body.assertion,
+    },
+  })
+  const d = parseJoinDecision(signed?.body?.decision, successorIssue(row.intent))
+  assert(
+    d &&
+      successorDecisionMatches(row.intent, d) &&
+      sameSuccessorRecord(signed.body,joinSuccessorBody(row.intent,d,signed.body.issuedAt)) &&
+      signed.body.expiresAt > now() &&
+      typeof signed.signature === 'string' &&
+      /^[A-Za-z0-9_-]{86}$/u.test(signed.signature),
+    409,
+    'join_successor_unavailable',
+  )
+  const ok = store.atomic((tx) => {
+    const review = tx.get<SuccessorReview>(successorReviewKey(node))
+    if (
+      JSON.stringify(review) !== JSON.stringify(row) ||
+      !replaceJoinWithSuccessor(tx, p, d, {
+        oldTicketHash: p.decision.ticketHash,
+        newTicketHash: d.ticketHash,
+        expiresAt: signed.body.expiresAt,
+        restoreExpiresAt: row.intent.restoreExpiresAt,
+      })
+    )
+      return false
+    tx.remove(successorReviewKey(node))
+    return true
+  })
+  assert(ok, 409, 'join_successor_unavailable')
+  return reply({ status: 'awaiting-recovery-proof', nodeId: node })
+}
 type MatchRecheck={ticketHash:string,requestedAt:number}
 const matchRecheckKey=(recipient:string)=>'join-match-recheck:'+recipient
 function matchRecheck(store:Store,p:PendingDatabaseJoin):MatchRecheck|undefined {
@@ -420,6 +631,11 @@ async function r2JoinIntent(store:Store,env:WorkerEnv,nodeId:unknown,expiresAt:n
  assert(r2JoinReady(env)&&identifier(nodeId)&&Number.isSafeInteger(expiresAt),409,'join_r2_unavailable')
  const p=readJoin(store,nodeId as string)
  assert(p?.recipient&&p.state==='awaiting-artifact'&&p.enrolledNodeId===nodeId&&joinSourceLive(store,p.decision.sourceNode)&&joinSourceLive(store,nodeId as string),409,'join_r2_unavailable')
+ const successor=store.get<{newTicketHash:string;
+     restoreExpiresAt:number;
+     fingerprint:string}>('database-join-successor:'+p.enrolledNodeId);
+ assert(!successor||successor.newTicketHash!==p.decision.ticketHash||
+   successor.fingerprint!==p.enrolledFingerprint||successor.restoreExpiresAt<=now(),409,'join_successor_restore_already_approved')
  let status,e;
  try{[status,e]=await Promise.all([
    env.JOIN_R2_RESTORE_OWNER!.status!(p.decision,p.recipient),
@@ -473,6 +689,7 @@ async function approveR2JoinRestore(store:Store,request:Request,env:WorkerEnv,no
 async function beginJoinPairing(store:Store, request:Request, env:WorkerEnv, now:Now):Promise<Response>{
   assert(env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&env.JOIN_INVITATION_APPROVAL&&joinAuthority(env),409,'database_join_unavailable')
   const body=await json(request)
+  if(Object.hasOwn(body,'successorNode'))return beginSuccessorJoin(store,body,request,env,now)
   if(Object.hasOwn(body,'resumeNode'))return beginResumeJoin(store,body,request,env,now)
   exact(body,['label','sourceNode'])
   assert(displayLabel(body.label)&&identifier(body.sourceNode)&&joinSourceLive(store,body.sourceNode as string),409,'database_join_unavailable')
@@ -495,6 +712,7 @@ async function beginJoinPairing(store:Store, request:Request, env:WorkerEnv, now
 
 async function createPairing(store: Store, request: Request, env: WorkerEnv, now: Now, freshOwner: NonNullable<HandleOptions["freshOwner"]>): Promise<Response> {
   const body = await json(request)
+  if(body.mode==='successor')return finishSuccessorJoin(store,body,request,env,now)
   if(body.mode==='resume')return finishResumeJoin(store,body,request,env,now)
   const invite = body.mode === 'invite'
   const origin = invite && gateMachineEnabled(env) ? gateMachineOrigin(env) : null
@@ -840,7 +1058,35 @@ async function nodeRequest(store: Store, id: string, op: string, request: Reques
   }
   // Read back only a state label, never a capability, public key or receipt.
   const join=verifiedMachine && authority ? readJoin(store,id) : undefined
-  return reply({...result,...(join && {databaseJoin:{state:join.state}})})
+  let rebaselineValidation:{operationId:string;
+      proposalSHA256:string}|undefined;
+  if(verifiedMachine&&op==="heartbeat"&&env.GATE_REBASELINE_OWNER_SETUP_ENABLED==="true"&&id===env.REBASELINE_VALIDATOR_NODE_ID){
+    const hint=store.get<{operationId:string;
+        proposalSHA256:string;
+        expiresAt:number;
+        sourceNode:string;
+        validatorNode:string;
+        graphId:string;
+        proofFingerprint:string}>("rebaseline:assignment:"+id),active=store.get<NodeRecord>("node:"+id);
+    if(hint&&hint.validatorNode===id&&hint.sourceNode===env.REBASELINE_SOURCE_NODE_ID&&
+      hint.graphId===env.SYNC_AUTHORITY_GRAPH_ID&&hint.expiresAt>Math.floor(now()/1000)&&active?.revokedAt===null&&
+      active.requiresDeviceProof===true&&active.fingerprint===hint.proofFingerprint&&joinSourceLive(store,
+      hint.sourceNode)&&/^[a-f0-9]{64}$/.test(hint.operationId)&&
+      /^[a-f0-9]{64}$/.test(hint.proposalSHA256))rebaselineValidation={operationId:hint.operationId,proposalSHA256:hint.proposalSHA256};
+  }
+  let joinSuccessor:{oldTicketHash:string;
+      newTicketHash:string}|undefined;
+  if(verifiedMachine&&op==='heartbeat'&&join&&env.GATE_REBASELINE_OWNER_SETUP_ENABLED==='true'&&id===env.REBASELINE_VALIDATOR_NODE_ID){
+    const hint=store.get<{oldTicketHash:string;
+        newTicketHash:string;
+        fingerprint:string;
+        expiresAt:number}>('database-join-successor:'+id),n=store.get<NodeRecord>('node:'+id);
+    if(hint&&hint.newTicketHash===join.decision.ticketHash&&hint.fingerprint===n?.fingerprint&&
+      n?.revokedAt===null&&hint.expiresAt>now()&&joinSourceLive(store,join.decision.sourceNode))joinSuccessor={
+        oldTicketHash:hint.oldTicketHash,newTicketHash:hint.newTicketHash};
+  }
+  return reply({...result,...(join && {databaseJoin:{state:join.state}}),...(rebaselineValidation?{
+        rebaselineValidation}:{}),...(joinSuccessor?{joinSuccessor}:{})})
 }
 
 // DASHBOARD_MODE: "manage" (default) or "readonly". Readonly refuses every
@@ -913,6 +1159,24 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
 
     if (request.method === 'GET' && path === '/v1/nodes') {
       const authorityIntegration = await readAuthorityStatus(env)
+      const readRebaseline=ownerJoinReadBudget(2000);
+      const rebaselineOverview=env.GATE_REBASELINE_OWNER_SETUP_ENABLED==="true"&&
+        env.GATE_OWNER_POLICY_STEPUP_ENABLED==="true"&&dashboardMode(env)==='manage'&&env.WORKSPACE_ID&&env.SYNC_AUTHORITY_GRAPH_ID&&
+        typeof env.OWNER_POLICY_STEPUP?.rebaselineOverview==="function"&&
+          typeof env.OWNER_POLICY_STEPUP.rebaselineBegin==="function"&&
+          typeof env.OWNER_POLICY_STEPUP.rebaselineFinish==="function"&&typeof env.OWNER_POLICY_STEPUP.rebaselineStatus==="function"
+        ? readRebaseline(async()=>parseRebaselineOverview(await env.OWNER_POLICY_STEPUP!.rebaselineOverview!({jwt:
+            request.headers.get("cf-access-jwt-assertion"),origin:env.DASHBOARD_ORIGIN}),env.WORKSPACE_ID!,
+          env.SYNC_AUTHORITY_GRAPH_ID!,Math.floor(now()/1000))) : Promise.resolve(null);
+      // A configured expired old claim can obtain only a bounded, independent
+      // current-finalized successor candidate. Run alongside the owner reads,
+      // not after their deadline or after the fresh local enrollment snapshot.
+      const successorRead=ownerJoinReadBudget(4000)
+      const successorOld=env.GATE_REBASELINE_OWNER_SETUP_ENABLED==='true'&&
+        dashboardMode(env)==='manage'&&env.REBASELINE_VALIDATOR_NODE_ID
+        ?readJoin(store,env.REBASELINE_VALIDATOR_NODE_ID):null
+      const successorPending=successorOld?.recipient&&successorOld.decision.expiresAt<=now()&&successorOld.decision.sourceNode===env.REBASELINE_SOURCE_NODE_ID
+        ?successorRead(()=>successorReviewCandidate(store,env,successorOld.enrolledNodeId,now)):Promise.resolve(null)
       const joinRows=store.list<PendingDatabaseJoin>('database-join:',201).map(([,p])=>p)
       const authority=joinAuthority(env)
       // Owner inventory must stay available even when a private Join service
@@ -947,7 +1211,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
               evidenceReadFailure=reason==='timeout'?'source-evidence-timeout':'source-evidence-unavailable';
             }):Promise.resolve(null);
           let mappingPending=p.state==='awaiting-artifact'?mappingRead():null;
-          let authoritativeNoPermit=false;
+          let authoritativeNoPermit=false,successorRestorePending=false;
           let renewalCandidate:R2OwnerStatus|null=null;
           let verifiedSourceObservation:{evidence:JoinSourceEvidence|null;reason:RestoreEvidenceReason|null}|undefined;
           if(p.recipient&&typeof authority?.resumeStatus==='function'){
@@ -956,6 +1220,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
               state=v.state;sourceTrustExpiresAt=v.sourceTrustExpiresAt;resumeAvailable=v.resumeAvailable&&env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&dashboardMode(env)==='manage';
               authoritativeNoPermit=v.state==='awaiting-artifact'&&!v.resumeAvailable&&v.restoreNoPermit===true&&
                 (v.restoreRowObservation===undefined||v.restoreRowObservation==='absent');
+              successorRestorePending=authoritativeNoPermit&&v.successorRestorePending===true;
               if(v.state==='awaiting-artifact'&&joinRestoreRowObservations.some(s=>s===v.restoreRowObservation)){
                 restoreRowObservation=v.restoreRowObservation!;
                 if(restoreRowObservation==='recorded-expired'&&!v.resumeAvailable&&v.restoreNoPermit!==true&&
@@ -1013,6 +1278,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
                   r2RestoreReason='restore-intent-invalid';
                 }
               }
+              if(r2Restore==='not-started'&&successorRestorePending)r2Restore='successor-approved';
               if(r2Restore==='not-started'&&env.GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED==='true'){
                 const result=await evidencePending;
                 const e=result?.evidence;
@@ -1050,6 +1316,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
           return {claim:p,source:p.decision.sourceNode,recipient:p.enrolledNodeId,state,sourceTrustExpiresAt,resumeAvailable,mapping,dataMatch,recheck,r2Restore,r2RestoreReason,restoreRowObservation,r2Preview,recoveryIdentity}
         })()
       }))
+      const [rebaseline,successorCandidate]=await Promise.all([rebaselineOverview,successorPending]);
       // No await after this fresh node snapshot: a revoked or rotated
       // device must not keep a stale navigation origin or Join approval.
       const current = now()
@@ -1070,7 +1337,42 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
         if(JSON.stringify(readJoin(store,j.recipient))===JSON.stringify(j.claim)&&joinSourceLive(store,j.source)&&joinSourceLive(store,j.recipient))return j;
         return {...j,state:'status-unavailable',sourceTrustExpiresAt:null,resumeAvailable:false,mapping:null,dataMatch:null,recheck:null,r2Restore:null,r2RestoreReason:null,restoreRowObservation:null,r2Preview:null,recoveryIdentity:null};
       });
-      const nodes=nodeRows.map(node=>{const logicalJoins=currentJoins.filter(j=>j.source===node.id||j.recipient===node.id).map(j=>({peerId:j.source===node.id?j.recipient:j.source,role:j.source===node.id?'source':'recipient',state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&j.resumeAvailable,mapping:j.mapping,match:j.dataMatch?.state??'not-verified',...(j.dataMatch?{dataMatch:j.dataMatch}:{}),...(j.recheck?{matchRecheck:j.recheck}:{}),...(j.r2Restore?{r2Restore:j.r2Restore}:{}),...(j.r2Restore==='restore-evidence-unavailable'&&j.r2RestoreReason?{r2RestoreReason:j.r2RestoreReason}:{}),...(j.r2Restore==='restore-evidence-unavailable'&&j.restoreRowObservation?{r2RestoreRowObservation:j.restoreRowObservation}:{}),...(j.r2Preview?{r2Preview:j.r2Preview}:{}),...(j.recoveryIdentity?{recoveryIdentity:j.recoveryIdentity}:{})}));const heartbeatStatus=node.revokedAt!==null?"revoked":node.lastSeen===null?"never":current-node.lastSeen>5*60_000?"stale":"current";const admin=wickAdminOrigin(env,node);return {...node,heartbeatStatus,...(admin?{wickAdminOrigin:admin}:{}),...(logicalJoins.length?{logicalJoins}:{})}})
+      const rebaselineRows=rebaseline?.ready?rebaseline.rows.filter(r=>active.some(n=>n.id===r.sourceNode&&
+        n.revokedAt===null&&n.requiresDeviceProof===true)&&active.some(n=>n.id===r.validatorNode&&n.revokedAt===null&&
+        n.requiresDeviceProof===true)):[];
+      // One exact owner-only successor candidate, only after verified active
+      // rebaseline on the configured pair. No native/idle fanout or inferred
+      // action from an old unavailable status.
+      let successorSummary:{
+        nodeId:string;sourceNode:string;manifestDigest:string;receiptDigest:string;
+        keyEpoch:number;policyEpoch:number
+      }|null=null;
+      const successorRow=rebaselineRows.find(r=>r.role==='validator'&&r.status==='active'&&r.validatorNode===env.REBASELINE_VALIDATOR_NODE_ID);
+      if(successorRow&&successorCandidate&&successorCandidate.p.enrolledNodeId===successorRow.validatorNode&&
+        JSON.stringify(readJoin(store,successorCandidate.p.enrolledNodeId))===JSON.stringify(successorCandidate.p)&&
+        joinSourceLive(store,successorCandidate.p.decision.sourceNode)&&joinSourceLive(store,successorCandidate.p.enrolledNodeId)){
+        const {p,e}=successorCandidate
+        successorSummary={nodeId:p.enrolledNodeId,sourceNode:p.decision.sourceNode,
+          manifestDigest:e.manifestDigest,receiptDigest:e.receiptDigest,
+          keyEpoch:e.keyEpoch,policyEpoch:e.policyEpoch}
+      }
+      const nodes=nodeRows.map(node=>{const logicalJoins=currentJoins.filter(j=>j.source===node.id||
+          j.recipient===node.id).map(j=>({peerId:j.source===node.id?j.recipient:j.source,role:j.source===node.id?'source':
+            'recipient',state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&
+            j.resumeAvailable,mapping:j.mapping,match:j.dataMatch?.state??'not-verified',...(j.dataMatch?{dataMatch:
+              j.dataMatch}:{}),...(j.recheck?{matchRecheck:j.recheck}:{}),...(j.r2Restore?{r2Restore:j.r2Restore}:{}),
+            ...(j.r2Restore==='restore-evidence-unavailable'&&j.r2RestoreReason?{r2RestoreReason:j.r2RestoreReason}:{}),
+            ...(j.r2Restore==='restore-evidence-unavailable'&&j.restoreRowObservation?{r2RestoreRowObservation:
+              j.restoreRowObservation}:{}),...(j.r2Preview?{r2Preview:j.r2Preview}:{}),...(j.recoveryIdentity?{recoveryIdentity:
+              j.recoveryIdentity}:{})}));
+          const heartbeatStatus=node.revokedAt!==null?"revoked":node.lastSeen===null?"never":current-node.lastSeen>5*60_000?
+          "stale":"current";
+          const admin=wickAdminOrigin(env,node);
+          const rb=rebaselineRows.find(r=>(r.role==='source'?r.sourceNode:r.validatorNode)===node.id);
+          return {...node,heartbeatStatus,...(successorSummary?.nodeId===node.id?{joinSuccessor:{sourceNode:
+                successorSummary.sourceNode,manifestDigest:successorSummary.manifestDigest,receiptDigest:
+                successorSummary.receiptDigest,keyEpoch:successorSummary.keyEpoch,policyEpoch:successorSummary.policyEpoch}}:{}),
+            ...(rb?{rebaseline:rb}:{}),...(admin?{wickAdminOrigin:admin}:{}),...(logicalJoins.length?{logicalJoins}:{})}})
       const pendingRevocations = pendingRevocationCount(store)
       // Publish only the actual validated machine endpoint and workspace, never
       // Access settings, registry internals or tokens. This path has passed owner auth.
@@ -1090,6 +1392,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
         snapshotRevoker: Boolean(env.SNAPSHOT_REVOKER),
         syncRequests: deltaSyncEnabled(env),
         syncReadyDevices, authorityIntegration,
+        ...(env.GATE_REBASELINE_OWNER_SETUP_ENABLED!==undefined?{rebaselineOwnerSetup:rebaseline?.ready===true}:{}),
         ...(env.GATE_OWNER_POLICY_STEPUP_ENABLED!==undefined||env.OWNER_POLICY_STEPUP ? {
           ownerPolicyStepUp:env.GATE_OWNER_POLICY_STEPUP_ENABLED==="true"&&
             typeof env.OWNER_POLICY_STEPUP?.begin==="function"&&typeof env.OWNER_POLICY_STEPUP?.finish==="function"&&
@@ -1232,6 +1535,78 @@ export class Registry {
     // Reachable only via private service/DO binding (default fetch rejects
     // private paths). Validate exact current enrollment and claim, not an
     // arbitrary request body presented as an owner grant.
+    if(pathname==='/__wick-private/rebaseline/record-assignment'||
+      pathname==='/__wick-private/rebaseline/clear-assignment')return (async()=>{
+      try{
+        const e=this.env,clear=pathname.endsWith('/clear-assignment'),hash=/^[a-f0-9]{64}$/;
+        assert(request.method==="POST"&&e.GATE_REBASELINE_OWNER_SETUP_ENABLED==="true"&&chunkIdentityEnabled(e),
+          403,"rebaseline_unavailable");
+        const b=await json(request,false,4096);
+          exact(b,["workspace","sourceNode","validatorNode","graphId","assignment"]);
+        assert(b.workspace===e.WORKSPACE_ID&&b.sourceNode===e.REBASELINE_SOURCE_NODE_ID&&
+          b.validatorNode===e.REBASELINE_VALIDATOR_NODE_ID&&b.graphId===e.SYNC_AUTHORITY_GRAPH_ID&&identifier(b.sourceNode)&&
+          identifier(b.validatorNode)&&b.sourceNode!==b.validatorNode,403,"rebaseline_unavailable");
+        const a=b.assignment as JsonObject;
+          exact(a,["operationId","proposalSHA256","expiresAt"]);
+        assert(typeof a.operationId==="string"&&hash.test(a.operationId)&&typeof a.proposalSHA256==="string"&&
+          hash.test(a.proposalSHA256)&&Number.isSafeInteger(a.expiresAt),403,"rebaseline_unavailable");
+        const source=String(b.sourceNode),validator=String(b.validatorNode),key="rebaseline:assignment:"+validator;
+        return this.store.atomic(tx=>{
+          const old=tx.get<{operationId:string;
+              proposalSHA256:string;
+              expiresAt:number;
+              sourceNode:string;
+              validatorNode:string;
+              graphId:string;
+              proofFingerprint:string}>(key);
+          if(clear){
+            if(old&&(old.operationId!==a.operationId||old.proposalSHA256!==a.proposalSHA256||
+              old.expiresAt!==a.expiresAt))return reply({error:"rebaseline_unavailable"},403);
+            if(old)tx.remove(key);
+              return reply({recorded:true});
+          }
+          const n=tx.get<NodeRecord>("node:"+validator),p=readJoin(tx,validator),now=Math.floor(Date.now()/1000);
+          assert(n?.revokedAt===null&&n.requiresDeviceProof===true&&p?.recipient&&p.decision.sourceNode===source&&
+            p.decision.graphId===b.graphId&&p.enrolledFingerprint===n.fingerprint&&p.recipient.fingerprint===n.fingerprint&&
+            tx.get<NodeRecord>("node:"+source)?.fingerprint!==n.fingerprint&&joinSourceLive(tx,source)&&
+            Number(a.expiresAt)>now&&Number(a.expiresAt)<=now+rebaselineWindowSeconds,403,"rebaseline_unavailable");
+          const v={operationId:a.operationId,proposalSHA256:a.proposalSHA256,expiresAt:a.expiresAt,sourceNode:
+              source,validatorNode:validator,graphId:b.graphId,proofFingerprint:n.fingerprint};
+          if(old&&old.expiresAt>now&&JSON.stringify(old)!==JSON.stringify(v))return reply({error:"rebaseline_unavailable"},403);
+          tx.put(key,v);
+            return reply({recorded:true});
+        });
+      }catch{return reply({error:"rebaseline_unavailable"},403);}
+    })();
+    if(pathname==='/__wick-private/rebaseline/validator-identity')return (async()=>{
+      try{
+        const e=this.env;
+        assert(request.method==='POST'&&e.GATE_REBASELINE_OWNER_SETUP_ENABLED==='true'&&chunkIdentityEnabled(e),
+          403,'rebaseline_unavailable');
+        const b=await json(request,false,8192);
+          exact(b,['workspace','sourceNode','validatorNode','graphId']);
+        assert(b.workspace===e.WORKSPACE_ID&&b.graphId===e.SYNC_AUTHORITY_GRAPH_ID&&identifier(b.sourceNode)&&
+          identifier(b.validatorNode)&&b.sourceNode===e.REBASELINE_SOURCE_NODE_ID&&
+          b.validatorNode===e.REBASELINE_VALIDATOR_NODE_ID&&b.sourceNode!==b.validatorNode,403,'rebaseline_unavailable');
+        const source=String(b.sourceNode),validator=String(b.validatorNode),p=readJoin(this.store,validator),n=
+          this.store.get<NodeRecord>('node:'+validator);
+        assert(p?.recipient&&n?.deviceKey&&n.revokedAt===null&&n.requiresDeviceProof===true&&
+          p.enrolledFingerprint===n.fingerprint&&p.recipient.fingerprint===n.fingerprint&&p.recipient.nodeId===validator&&
+          p.decision.workspace===b.workspace&&p.decision.graphId===b.graphId&&p.decision.sourceNode===source&&
+          this.store.get<NodeRecord>("node:"+source)?.fingerprint!==n.fingerprint&&joinSourceLive(this.store,source),403,'rebaseline_unavailable');
+        const recovery=await parseRecoveryPublic(p.recipient.recoveryPublic);
+        assert(recovery&&recovery.recoveryFingerprint===p.recipient.recoveryFingerprint&&
+          await digest(JSON.stringify({crv:n.deviceKey.crv,kty:n.deviceKey.kty,x:n.deviceKey.x,y:
+            n.deviceKey.y}))===n.fingerprint,403,'rebaseline_unavailable');
+        const current=this.store.get<NodeRecord>('node:'+validator);
+        assert(current?.revokedAt===null&&current.requiresDeviceProof===true&&current.fingerprint===n.fingerprint&&
+          JSON.stringify(current.deviceKey)===JSON.stringify(n.deviceKey)&&JSON.stringify(readJoin(this.store,
+          validator))===JSON.stringify(p)&&this.store.get<NodeRecord>("node:"+source)?.fingerprint!==n.fingerprint&&
+          joinSourceLive(this.store,source),403,'rebaseline_unavailable');
+        return reply({nodeId:validator,proofFingerprint:n.fingerprint,proofPublicJWK:n.deviceKey,
+            recoveryFingerprint:recovery.recoveryFingerprint,recoveryPublic:recovery.recoveryPublic,mode:'detached-r2-restore-v1',live:true});
+      }catch{return reply({error:'rebaseline_unavailable'},403);}
+    })();
     if(pathname==='/__wick-private/database-join/verify-recipient')return (async()=>{
       try{
         assert(request.method==='POST'&&joinAuthority(this.env)&&chunkIdentityEnabled(this.env),403,'database_join_unavailable');

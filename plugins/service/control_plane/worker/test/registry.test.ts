@@ -1094,3 +1094,193 @@ test('owner device links require exact deployment pins and never leak on machine
  const rows=(await (await f.owner('/v1/nodes')).json()).nodes;
  assert.ok(!rows.some(n=>n.id===id&&n.wickAdminOrigin));
 });
+
+test('successor owner action changes only active exact same-node claim, preserves old history, no pairing or duplicate passkey',
+  async () => {
+  const f = await testFixture({ NODE_REQUEST_AUTH: 'proof-v1' }),
+    store = f.storeRef(),
+    env = f.env as any,
+    H = (c: string) => c.repeat(64),
+    source = 'kilo',
+    node = 'light',
+    graphId = H('a'),
+    at = f.options.now!()
+  const { signJoinSuccessor, successorIssue } = await import('../src/join-successor.ts')
+  const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+    'sign',
+    'verify',
+  ])
+  const old = {
+      workspace: env.WORKSPACE_ID,
+      sourceNode: source,
+      dataset: 'all',
+      strategy: 'logical-merge' as const,
+      manifestDigest: H('1'),
+      receiptDigest: H('2'),
+      generation: 1,
+      keyEpoch: 1,
+      graphId,
+      ticketHash: token(),
+      expiresAt: at - 1,
+      signature: encode(crypto.getRandomValues(new Uint8Array(64))),
+    },
+    r = {
+      nodeId: node,
+      fingerprint: token(),
+      recoveryFingerprint: H('3'),
+      recoveryPublic: 'fixture',
+    }
+  const live = (id: string, fp: string) => ({
+    id,
+    label: id,
+    platform: 'linux',
+    fingerprint: fp,
+    createdAt: at - 1000,
+    lastSeen: at,
+    revokedAt: null,
+    version: null,
+    requiresDeviceProof: true,
+  })
+  store.put('node:' + source, live(source, token()))
+  store.put('node:' + node, live(node, r.fingerprint))
+  const pending = {
+    decision: old,
+    enrolledNodeId: node,
+    enrolledFingerprint: r.fingerprint,
+    recipient: r,
+    state: 'awaiting-artifact',
+  }
+  store.put('database-join:' + node, pending)
+  const evidence = {
+    workspace: old.workspace,
+    sourceNode: source,
+    dataset: 'all',
+    graphId,
+    manifestDigest: H('4'),
+    receiptDigest: H('5'),
+    generation: 1,
+    keyEpoch: 3,
+    policyEpoch: 3,
+    recoveryFingerprint: H('6'),
+    workspaceRecoveryFingerprint: H('7'),
+    workspaceRecoveryEnvelopeSHA256: H('8'),
+    workspaceRecoveryKeyId: 'rb-data-' + H('9'),
+  }
+  let approvals = 0,
+    issued = 0,
+    intent: any,
+    recovered: any = null
+  Object.assign(env, {
+    GATE_REBASELINE_OWNER_SETUP_ENABLED: 'true',
+    REBASELINE_SOURCE_NODE_ID: source,
+    REBASELINE_VALIDATOR_NODE_ID: node,
+    GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED: 'true',
+    GATE_DATABASE_JOIN_ENABLED: 'true',
+    GATE_JOIN_CHALLENGE_INGRESS_ENABLED: 'true',
+    ENROLLED_SYNC_CHUNK_IDENTITY: 'true',
+    SYNC_AUTHORITY_GRAPH_ID: graphId,
+    SYNC_AUTHORITY_STATUS_MODE: 'production',
+    GATE_CHUNK_INGRESS_ENABLED: 'true',
+    GATE_KEY_ENVELOPE_INGRESS_ENABLED: 'true',
+    GATE_JOIN_PASSKEY_REQUIRED: 'true',
+    JOIN_REVOKER: { revokeNode() {} },
+    DATABASE_JOIN_CHALLENGE: {
+      challengeSource() {},
+      challengeRecipient() {},
+      offerChallenge() {},
+      answerChallenge() {},
+    },
+    CHUNK_COORDINATOR: {},
+    CHUNK_RECIPIENT_COORDINATOR: {},
+    KEY_ENVELOPE_PUBLISHER: {},
+    KEY_ENVELOPE_RECIPIENT: {},
+    JOIN_INVITATION_APPROVAL: {
+      async begin(i, label) {
+        approvals++
+        intent = i
+        assert.equal(label, 'Review current backup restore')
+        return { nonce: token(), options: { challenge: 'fixture' } }
+      },
+    },
+    DATABASE_JOIN_AUTHORITY: {
+      readiness() {},
+      issue() {
+        throw Error('must not pair')
+      },
+      queueJoin() {},
+      async successorCandidate(d, x) {
+        assert.deepEqual(d, old)
+        assert.deepEqual(x, r)
+        return evidence
+      },
+      async recoverSuccessor() {
+        return recovered
+      },
+      async issueSuccessor(i, d, x, p) {
+        issued++
+        assert.deepEqual(i, intent)
+        assert.deepEqual(d, old)
+        assert.deepEqual(x, r)
+        assert.equal(p.joinPasskey.label, 'Review current backup restore')
+        const decision = {
+          ...successorIssue(i),
+          manifestDigest: i.manifestDigest,
+          receiptDigest: i.receiptDigest,
+          generation: 1,
+          keyEpoch: i.keyEpoch,
+          signature: encode(crypto.getRandomValues(new Uint8Array(64))),
+        }
+        return signJoinSuccessor(i, decision, keys.privateKey, at)
+      },
+    },
+  })
+  const headers = { 'cf-access-jwt-assertion': 'fixture-verified-owner' }
+  assert.equal(
+    (await f.owner('/v1/pairings/challenge', { successorNode: source }, headers)).status,
+    409,
+  )
+  const c = await (await f.owner('/v1/pairings/challenge', { successorNode: node }, headers)).json()
+  assert.equal(c.manifestDigest, evidence.manifestDigest)
+  assert.equal(c.ticket, undefined)
+  assert.equal(approvals, 1)
+  assert.equal(
+    (
+      await f.owner(
+        '/v1/pairings',
+        {
+          mode: 'successor',
+          successorNode: node,
+          expiresAt: c.expiresAt,
+          nonce: token(),
+          assertion: { fixture: true },
+        },
+        headers,
+      )
+    ).status,
+    409,
+  )
+  assert.equal(issued, 0)
+  const committed = await f.owner(
+    '/v1/pairings',
+    {
+      mode: 'successor',
+      successorNode: node,
+      expiresAt: c.expiresAt,
+      nonce: c.nonce,
+      assertion: { fixture: true },
+    },
+    headers,
+  )
+  assert.equal(committed.status, 200)
+  assert.deepEqual(await committed.json(), { status: 'awaiting-recovery-proof', nodeId: node })
+  assert.equal(issued, 1)
+  assert.deepEqual(store.get('database-join-history:' + node + ':' + old.ticketHash), pending)
+  assert.equal((store.get('database-join:' + node) as any).recipient.fingerprint, r.fingerprint)
+  assert.equal(store.list('node:', 10).length, 2)
+  assert.equal(store.list('pairing:', 10).length, 0)
+  assert.equal(
+    (await f.owner('/v1/pairings/challenge', { successorNode: node }, headers)).status,
+    409,
+  )
+  assert.equal(approvals, 1)
+})

@@ -11,7 +11,8 @@ const joinRecoveryPublicBytes = 1216
 // DatabaseJoinProgress reports only the Gate registry's pending state. It
 // does not convey permission to retrieve ciphertext or restore a database.
 type DatabaseJoinProgress struct {
-	State string `json:"state"`
+	State     string             `json:"state"`
+	Successor *JoinSuccessorHint `json:"-"`
 }
 
 // ReadDatabaseJoinStatus uses the ordinary proof-bound heartbeat; the opaque
@@ -36,8 +37,9 @@ func (s *Session) joinHeartbeat(ctx context.Context, version string, recoveryPub
 		return DatabaseJoinProgress{}, errors.New("invalid database join heartbeat")
 	}
 	var reply struct {
-		Node         Node                 `json:"node"`
-		DatabaseJoin DatabaseJoinProgress `json:"databaseJoin"`
+		Node          Node                 `json:"node"`
+		DatabaseJoin  DatabaseJoinProgress `json:"databaseJoin"`
+		JoinSuccessor *JoinSuccessorHint   `json:"joinSuccessor,omitempty"`
 	}
 	request := struct {
 		Version        string `json:"version"`
@@ -50,6 +52,9 @@ func (s *Session) joinHeartbeat(ctx context.Context, version string, recoveryPub
 	if n.ID != s.nodeID || n.Fingerprint != s.fingerprint || n.Platform != s.platform ||
 		n.RevokedAt != nil || n.LastSeen == nil || n.Version == nil || *n.Version != version {
 		return DatabaseJoinProgress{}, errors.New("database join heartbeat response did not match the device")
+	}
+	if reply.JoinSuccessor != nil && reply.JoinSuccessor.Valid() {
+		reply.DatabaseJoin.Successor = reply.JoinSuccessor
 	}
 	switch reply.DatabaseJoin.State {
 	case "awaiting-authority", "awaiting-recovery-proof", "awaiting-artifact", "awaiting-recovery-key", "expired":

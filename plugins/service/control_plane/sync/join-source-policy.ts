@@ -1,3 +1,5 @@
+import {activeRebaselineJoinScope,matchesActiveRebaselineJoinPin} from "./rebaseline-source-provisioning.ts";
+import type {OwnerPolicyStepUpState} from "./owner-policy-stepup-entrypoint.ts";
 // Private source-evidence adapter for logical join. This is not a data grant,
 // key-custody service, or physical-restore authorization.
 import {isToken,sameOriginMutation,verifyOwner} from '../worker/src/auth.ts';
@@ -7,6 +9,9 @@ import type {JoinIssueIntent,JoinOwnerProof} from '../worker/src/database-join.t
 import {exactJoinSourceEvidence,type JoinSourceEvidence} from './logical-policy.ts';
 
 export interface JoinSourcePolicyEnv extends WorkerEnv {
+ REBASELINE_OWNER_APPROVAL_ENABLED?:string;
+ OWNER_POLICY_STEPUP_STATE?:DurableObjectNamespace<OwnerPolicyStepUpState>;
+
  JOIN_PASSKEY_REQUIRED?:string; JOIN_INVITATION_AUTHORIZATION?:{consume(i:unknown,p:unknown):Promise<boolean>};
  JOIN_SOURCE_POLICY_ENABLED?:string;
  JOIN_GRAPH_ID?:string;
@@ -42,6 +47,11 @@ export function createJoinSourcePolicy(env:JoinSourcePolicyEnv,options:VerifyOwn
    if(await live()!==true)return null;
    const e=await env.JOIN_SOURCE_BASELINE_EVIDENCE!.evidence(i.workspace,i.sourceNode,i.dataset,i.graphId);
    if(!e||e.workspace!==i.workspace||e.sourceNode!==i.sourceNode||e.dataset!==i.dataset||e.graphId!==i.graphId||!hash.test(e.manifestDigest)||!hash.test(e.receiptDigest)||!hash.test(e.recoveryFingerprint)||!positive(e.generation)||!positive(e.keyEpoch)||!positive(e.policyEpoch))return null;
+   if(e.workspaceRecoveryKeyId?.startsWith("rb-data-")){
+    if(env.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||!env.OWNER_POLICY_STEPUP_STATE||
+      !matchesActiveRebaselineJoinPin(e,
+        await env.OWNER_POLICY_STEPUP_STATE.getByName(i.workspace).activeRebaselineJoinPin(activeRebaselineJoinScope(e))))return null;
+   }
    const result={manifestDigest:e.manifestDigest,receiptDigest:e.receiptDigest,generation:e.generation,keyEpoch:e.keyEpoch};
    if(expected&&!Object.entries(result).every(([k,v])=>expected[k as keyof typeof result]===v)||await live()!==true)return null;
    // Existing verified-source rechecks already validated the same baseline

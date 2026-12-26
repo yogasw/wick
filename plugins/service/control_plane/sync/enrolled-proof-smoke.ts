@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { writeModule } from "../tools/worker-module.ts";
+import { writeWorkerModules } from "../tools/worker-module.ts";
 import { fileURLToPath } from "node:url";
 import { digest, encode, enrollmentInput, token } from "../worker/src/auth.ts";
 
@@ -27,7 +27,8 @@ const cwd = await mkdtemp(join(tmpdir(),"wick-enrolled-proof-"));
 const q = JSON.stringify;
 const vars = (entries) => Object.entries(entries).map(([key,value]) => "(name="+q(key)+",text="+q(value)+")");
 const modules = (entries) => entries.map(([name,file]) => "(name="+q(name)+",esModule=embed "+q(file)+")").join(",");
-const files = (directory, names) => names.map((name) => [directory+"/"+name,directory+"/"+name]);
+const files = (names: string[]) => names.map((name) => [name+".mjs",name+".mjs"]);
+let managerFiles: string[][], syncFiles: string[][], authorityFiles: string[][];
 const service = (name, target, entrypoint) => "(name="+q(name)+",service=(name="+q(target)+(entrypoint?",entrypoint="+q(entrypoint):"")+"))";
 const ns = (name, klass) => "(name="+q(name)+",durableObjectNamespace=(className="+q(klass)+"))";
 const db = (klass,key) => 'durableObjectNamespaces=[(className='+q(klass)+',uniqueKey='+q(key)+',enableSql=true)],durableObjectStorage=(localDisk="disk")';
@@ -38,9 +39,6 @@ const stageKey = token();
 let proc, stopped;
 
 async function start(scopes = []) {
-  const managerFiles = files("worker/src",["sync-identity.mjs","index.mjs","auth.mjs","store.mjs","device-proof.mjs","revocation.mjs","command-signer.mjs"]);
-  const syncFiles = files("sync",["enrolled-entrypoint.mjs","staging-adapter.mjs","ciphertext-store.mjs","staging-manifest.mjs","manifest-index.mjs"])
-    .concat(files("worker/src",["auth.mjs","device-proof.mjs","revocation.mjs"]));
   const stage = vars({...common,SYNC_STAGING_ENABLED:"true",SYNC_STAGING_POLICY_KEY:stageKey,SYNC_STAGING_INTENTS:q(scopes)})
     .concat(service("SYNC_NODE_IDENTITY","management","RegistrySyncIdentity"));
   const services = [
@@ -51,10 +49,10 @@ async function start(scopes = []) {
     work("policy",syncFiles,stage),
     work("coord",syncFiles,stage.concat(service("SNAPSHOT_ISSUER","authority","SnapshotGrantIssuer"),
       service("CIPHERTEXT","storage","FixtureCiphertext"))),
-    work("authority",files("sync",["authority-entrypoint.mjs","authority.mjs","ciphertext-store.mjs"]),
+    work("authority",authorityFiles,
       [ns("GRANT_REGISTRY","SyncGrantRegistry"),service("SYNC_POLICY","policy","EnrolledSnapshotPolicy")],
       db("SyncGrantRegistry","proof-fixture-grants")),
-    work("storage",[["storage.mjs","storage.mjs"], ...files("sync",["ciphertext-store.mjs"])],
+    work("storage",[["storage.mjs","storage.mjs"], ...files(["sync/ciphertext-store"])],
       [service("VERIFIER","authority","SnapshotGrantVerifier")]),
     work("front",[["front.mjs","front.mjs"]],[service("MGMT","management"),service("COORD","coord","EnrolledSnapshotCoordinator"),
       service("IDENTITY","management","RegistrySyncIdentity")]),
@@ -118,15 +116,9 @@ async function enroll(label) {
 
 try {
   await mkdir(join(cwd,"sqlite"));
-  await mkdir(join(cwd,"worker/src"),{recursive:true});
-  for (const name of ["sync-identity.mjs","index.mjs","auth.mjs","store.mjs","device-proof.mjs","revocation.mjs","command-signer.mjs"]) {
-    await writeModule(new URL("../worker/src/"+name.replace(/\.mjs$/u,".ts"),import.meta.url),join(cwd,"worker/src",name));
-  }
-  await mkdir(join(cwd,"sync"));
-  for (const name of ["enrolled-entrypoint.mjs","staging-adapter.mjs","ciphertext-store.mjs","staging-manifest.mjs",
-    "manifest-index.mjs","authority-entrypoint.mjs","authority.mjs"]) {
-    await writeModule(new URL(name.replace(/\.mjs$/u,".ts"),import.meta.url),join(cwd,"sync",name));
-  }
+  managerFiles=files(await writeWorkerModules(cwd,["worker/src/sync-identity","worker/src/index","worker/src/command-signer"]));
+  syncFiles=files(await writeWorkerModules(cwd,["sync/enrolled-entrypoint"]));
+  authorityFiles=files(await writeWorkerModules(cwd,["sync/authority-entrypoint"]));
   await writeFile(join(cwd,"jwks.mjs"),"export default {fetch(){return Response.json({keys:"+q([jwk])+"})}}");
   await writeFile(join(cwd,"front.mjs"),`
 export default { async fetch(req,env) {

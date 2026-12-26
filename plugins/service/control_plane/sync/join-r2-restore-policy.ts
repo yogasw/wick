@@ -38,6 +38,8 @@ type Deps={
  // Resolve the exact immutable historical signed source receipt and its
  // currently authorized graph, policy and source recovery custody.
  sourceEvidence:(workspace:string,source:string,dataset:string,graph:string)=>Promise<JoinSourceEvidence|null>;
+ // Existing exact signed permit only; never a source for new approvals.
+ historicalSourceEvidence?:(intent:Readonly<JoinRestoreIntent>,signature:string)=>Promise<JoinSourceEvidence|null>;
  // Both identities are already paired; confirm the recipient still owns
  // the approved recovery key and proof-signing key, and the join decision.
  verifiedPossession:(decision:DatabaseJoinDecision,recipient:JoinRecipient)=>Promise<boolean>;
@@ -53,19 +55,34 @@ type Deps={
  // Private custodian returns only the newly encrypted recipient envelope.
  // Called on recipient's fresh authenticated poll of an exact approved,
  // persisted permit, never on an arbitrary source-supplied request.
- rewrapWorkspace?:(intent:Readonly<JoinRestoreIntent>,permitSignature:string,recipientPublic:string)=>Promise<{body:Uint8Array;schemaDigest:string}>;
+ // Only the retained exact successor owner approval, verified current source
+ // and fresh new-ticket possession may authorize this new R2 permit.
+ successorRestore?:(actor:string,ticket:string)=>Promise<{intent:JoinRestoreIntent;
+     decision:DatabaseJoinDecision;
+     recipient:JoinRecipient}|null>;
+ rewrapWorkspace?:(intent:Readonly<JoinRestoreIntent>,permitSignature:string,recipientPublic:string,
+   historicalReservation?:string)=>Promise<{body:Uint8Array;
+     schemaDigest:string}>;
 };
 function valid(i:JoinRestoreIntent,d:Deps,now:number){return validJoinRestoreIntent(i,d.workspace,d.graphId,now);}
 // Independent private custody recipient checks the exact signed permit,
 // never an untrusted caller actor or bare approved boolean.
-export async function verifyWorkspaceRestoreSignature(i:unknown,signature:unknown,workspace:string,graph:string,jwkRaw:unknown,now=Date.now()):Promise<boolean>{
+export async function verifyJoinRestoreSignature(i:unknown,signature:unknown,workspace:string,graph:string,jwkRaw:
+  unknown,now=Date.now()):Promise<boolean>{
  try{
-  if(!validJoinRestoreIntent(i,workspace,graph,now)||!i.workspaceRecoveryFingerprint||typeof signature!=="string"||!/^[A-Za-z0-9_-]{86}$/.test(signature)||typeof jwkRaw!=="string")return false;
+  if(!validJoinRestoreIntent(i,workspace,graph,now)||typeof signature!=="string"||
+    !/^[A-Za-z0-9_-]{86}$/.test(signature)||typeof jwkRaw!=="string")return false;
   const raw=bytes(signature);if(raw.length!==64||encode(raw)!==signature)return false;
   const {kty,crv,x,y}=JSON.parse(jwkRaw);if(kty!=="EC"||crv!=="P-256"||!x||!y)return false;
   const key=await crypto.subtle.importKey("jwk",{kty,crv,x,y},{name:"ECDSA",namedCurve:"P-256"},false,["verify"]);
   return await crypto.subtle.verify({name:"ECDSA",hash:"SHA-256"},key,raw,new TextEncoder().encode(joinRestoreSigningInput(i)));
  }catch{return false;}
+}
+
+export async function verifyWorkspaceRestoreSignature(i:unknown,signature:unknown,workspace:string,graph:string,
+  jwkRaw:unknown,now=Date.now()):Promise<boolean>{
+ return validJoinRestoreIntent(i,workspace,graph,now)&&!!i.workspaceRecoveryFingerprint&&
+   await verifyJoinRestoreSignature(i,signature,workspace,graph,jwkRaw,now);
 }
 
 export function matchesSource(i:JoinRestoreIntent,s:JoinSourceEvidence|null){
@@ -77,6 +94,12 @@ function matchesJoin(i:JoinRestoreIntent,d:DatabaseJoinDecision,r:JoinRecipient)
 const key=(t:string)=>prefix+t;
 const revoked=(node:string)=>'join-restore:revoked:'+node;
 const opaqueKey=(ticketHash:string)=>'join-restore:opaque-envelope:'+ticketHash;
+const reservationKey=(ticketHash:string)=>'join-restore:historical-rewrap:'+ticketHash;
+type HistoricalReservation={intent:JoinRestoreIntent;
+    signature:string;
+    recipientRecoveryFingerprint:string;
+    tokenHash:string;
+    expiresAt:number};
 type OpaqueEnvelope={intent:JoinRestoreIntent;digest:string;schemaDigest:string;artifactSignature:string;encoded:string;length:number};
 const opaqueDigest=async(bytes:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',Uint8Array.from(bytes))),x=>x.toString(16).padStart(2,'0')).join('');
 function decodeOpaque(row:OpaqueEnvelope){
@@ -91,8 +114,41 @@ export function createJoinR2RestorePolicy(d:Deps){
   const row=d.store.get<OpaqueEnvelope>(opaqueKey(i.ticketHash));
   return !!row&&same(row.intent,i)&&row.digest===digest&&await opaqueDigest(decodeOpaque(row))===digest;
  }
- async function check(i:JoinRestoreIntent){
-  return valid(i,d,d.now())&&await d.live(i.workspace,i.sourceNode)===true&&await d.live(i.workspace,i.recipientNode)===true&&matchesSource(i,await d.sourceEvidence(i.workspace,i.sourceNode,i.dataset,i.graphId));
+ async function checkedSource(i:JoinRestoreIntent,existing?:Row):Promise<'current'|'historical'|null>{
+  if(!valid(i,d,d.now())||await d.live(i.workspace,i.sourceNode)!==true||await d.live(i.workspace,i.recipientNode)!==true)return null;
+  try{if(matchesSource(i,await d.sourceEvidence(i.workspace,i.sourceNode,i.dataset,i.graphId)))return 'current';
+      }catch{/* unresolved active lineage, never autoapprove */}
+  if(!existing||!d.historicalSourceEvidence||!same(existing.intent,i))return null;
+  const row=d.store.get<Row>(key(i.ticketHash));
+    if(!row||!same(row,existing)||d.store.get(revoked(i.sourceNode))||d.store.get(revoked(i.recipientNode)))return null;
+  const evidence=await d.historicalSourceEvidence(i,row.signature);
+  return matchesSource(i,evidence)&&await d.live(i.workspace,i.sourceNode)===true&&await d.live(i.workspace,
+    i.recipientNode)===true&&d.store.atomic(tx=>alive(tx,i)&&same(tx.get<Row>(key(i.ticketHash)),row))?'historical':null;
+ }
+ async function check(i:JoinRestoreIntent,existing?:Row){return (await checkedSource(i,existing))!==null;}
+ // Private exact recipient-poll reservation, not a new permit or old source
+ // write. Only commitWorkspaceArtifact (after a fresh authenticated recipient
+ // poll) can mint it. Store only its digest; source poll never obtains it.
+ async function historicalWorkspaceRewrap(raw:JoinRestoreIntent,signature:string,recipientPublic:string,reservation:string){
+  try{
+   const i=structuredClone(raw);
+   if(!i.workspaceRecoveryFingerprint||!valid(i,d,d.now())||!text(reservation,token)||!d.historicalSourceEvidence||
+     d.committedEnvelope)return null;
+   const row=d.store.get<Row>(key(i.ticketHash)),lease=d.store.get<HistoricalReservation>(reservationKey(i.ticketHash));
+   const tokenHash=await opaqueDigest(new TextEncoder().encode(reservation));
+   if(!row||!lease||lease.expiresAt<=d.now()||lease.expiresAt>i.expiresAt||lease.tokenHash!==tokenHash||
+     lease.signature!==signature||row.signature!==signature||
+     !same(row.intent,i)||!same(lease.intent,i)||
+       lease.recipientRecoveryFingerprint!==i.recipientRecoveryFingerprint||!matchesJoin(i,row.decision,row.recipient)||
+       row.recipient.recoveryPublic!==recipientPublic||row.preview||row.envelopeDigest||d.store.get(opaqueKey(i.ticketHash)))return null;
+   if(await d.live(i.workspace,i.sourceNode)!==true||await d.live(i.workspace,i.recipientNode)!==true||
+     await d.verifiedPossession(row.decision,row.recipient)!==true)return null;
+   const evidence=await d.historicalSourceEvidence(i,signature);
+   if(!matchesSource(i,evidence)||await d.live(i.workspace,i.sourceNode)!==true||await d.live(i.workspace,
+     i.recipientNode)!==true||await d.verifiedPossession(row.decision,row.recipient)!==true)return null;
+   return d.store.atomic(tx=>alive(tx,i)&&lease.expiresAt>d.now()&&same(tx.get<Row>(key(i.ticketHash)),row)&&
+     same(tx.get<HistoricalReservation>(reservationKey(i.ticketHash)),lease)&&!tx.get(opaqueKey(i.ticketHash))?evidence:null);
+  }catch{return null;}
  }
  function alive(tx:Store,i:JoinRestoreIntent){return !tx.get(revoked(i.sourceNode))&&!tx.get(revoked(i.recipientNode))&&valid(i,d,d.now());}
  async function approve(raw:JoinRestoreIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,ownerProof:unknown){
@@ -130,7 +186,55 @@ export function createJoinR2RestorePolicy(d:Deps){
    if(listed.length>200)throw deny();
    rows=listed.map(([,row])=>row);
   }else{
-   const row=d.store.get<Row>(key(ticketHash));
+   let row=d.store.get<Row>(key(ticketHash));
+   if (!row && d.successorRestore) {
+     // Authentication above consumed the exact recipient proof and ticket.
+     // The same private Join registry independently checks durable signed
+     // successor authorization, live current source and new possession.
+     const approved = await d.successorRestore(actor, ticketHash)
+     if (
+       approved &&
+       approved.recipient.nodeId === actor &&
+       approved.intent.ticketHash === ticketHash
+     ) {
+       const { intent: i, decision: j, recipient: r } = approved
+       if (
+         !valid(i, d, d.now()) ||
+         !i.workspaceRecoveryFingerprint ||
+         !d.rewrapWorkspace ||
+         !matchesJoin(i, j, r) ||
+         (await d.verifiedPossession(j, r)) !== true ||
+         !(await check(i))
+       )
+         throw deny()
+       const signature = await d.signPermit(joinRestoreSigningInput(i))
+       const fresh = await d.successorRestore(actor, ticketHash)
+       if (
+         !/^[A-Za-z0-9_-]{86}$/.test(signature) ||
+         !same(fresh, approved) ||
+         !(await check(i)) ||
+         (await d.verifiedPossession(j, r)) !== true
+       )
+         throw deny()
+       row = d.store.atomic((tx) => {
+         if (!alive(tx, i)) throw deny()
+         const existing = tx.get<Row>(key(ticketHash))
+         if (existing) {
+           if (
+             !same(existing.intent, i) ||
+             !same(existing.decision, j) ||
+             !same(existing.recipient, r)
+           )
+             throw deny()
+           return existing
+         }
+         if (tx.list<Row>(prefix, 201).length >= 200) throw deny()
+         const next = { intent: i, decision: j, recipient: r, signature }
+         tx.put(key(ticketHash), next)
+         return next
+       })
+     }
+   }
    rows=row?.intent.ticketHash===ticketHash?[row]:[];
   }
   const ours=rows.filter(row=>row.intent.sourceNode===actor||row.intent.recipientNode===actor);
@@ -144,7 +248,7 @@ export function createJoinR2RestorePolicy(d:Deps){
     row.preview.verifiedAt<=d.now()&&row.preview.verifiedAt<row.intent.expiresAt;
    if(completed){
     if(await d.live(row.intent.workspace,row.intent.sourceNode)!==true||await d.live(row.intent.workspace,row.intent.recipientNode)!==true)continue;
-   }else if(!await check(row.intent))continue;
+   }else if(!await check(row.intent,row))continue;
    if(d.store.atomic(tx=>(completed?!tx.get(revoked(row.intent.sourceNode))&&!tx.get(revoked(row.intent.recipientNode)):alive(tx,row.intent))&&same(row,tx.get(key(row.intent.ticketHash)))))active.push(row);
   }
   if(active.length>1)throw deny();
@@ -171,12 +275,30 @@ export function createJoinR2RestorePolicy(d:Deps){
  }
  async function commitWorkspaceArtifact(row:Row):Promise<Row>{
   const i=row.intent;
-  if(!i.workspaceRecoveryFingerprint||!d.rewrapWorkspace||d.committedEnvelope||!await check(i)||await d.verifiedPossession(row.decision,row.recipient)!==true)throw deny();
-  const result=await d.rewrapWorkspace(i,row.signature,row.recipient.recoveryPublic);
+  const source=await checkedSource(i,row);
+  if(!i.workspaceRecoveryFingerprint||!d.rewrapWorkspace||d.committedEnvelope||!source||
+    await d.verifiedPossession(row.decision,row.recipient)!==true)throw deny();
+  let reservation:string|undefined,lease:HistoricalReservation|undefined;
+  if(source==='historical'){
+   reservation=encode(crypto.getRandomValues(new Uint8Array(32)));
+   const tokenHash=await opaqueDigest(new TextEncoder().encode(reservation));
+   lease={intent:i,signature:row.signature,recipientRecoveryFingerprint:i.recipientRecoveryFingerprint,tokenHash,
+       expiresAt:Math.min(d.now()+60_000,i.expiresAt)};
+   const exactLease=lease;
+   d.store.atomic(tx=>{
+    const prior=tx.get<HistoricalReservation>(reservationKey(i.ticketHash));
+    if(!alive(tx,i)||!same(tx.get<Row>(key(i.ticketHash)),row)||row.envelopeDigest||
+      tx.get(opaqueKey(i.ticketHash))||prior&&prior.expiresAt>d.now())throw deny();
+    tx.put(reservationKey(i.ticketHash),exactLease);
+   });
+  }
+  try{
+  const result=await d.rewrapWorkspace(i,row.signature,row.recipient.recoveryPublic,...(reservation?[reservation]:[]));
   if(!(result?.body instanceof Uint8Array)||result.body.length<KEY_ENVELOPE_MIN||result.body.length>KEY_ENVELOPE_LIMIT||!text(result.schemaDigest,hash))throw deny();
   const bytes=Uint8Array.from(result.body),digest=await opaqueDigest(bytes);
   const artifactSignature=await d.signPermit(joinRestoreArtifactInput(i,digest,result.schemaDigest));
-  if(! /^[A-Za-z0-9_-]{86}$/.test(artifactSignature)||!await check(i)||await d.verifiedPossession(row.decision,row.recipient)!==true)throw deny();
+  if(! /^[A-Za-z0-9_-]{86}$/.test(artifactSignature)||!await check(i,row)||await d.verifiedPossession(row.decision,
+    row.recipient)!==true)throw deny();
   return d.store.atomic(tx=>{
    const current=tx.get<Row>(key(i.ticketHash));
    if(!current||!same(current.intent,i)||!same(current.decision,row.decision)||!same(current.recipient,row.recipient)||!alive(tx,i))throw deny();
@@ -190,15 +312,21 @@ export function createJoinR2RestorePolicy(d:Deps){
    tx.put(opaqueKey(i.ticketHash),value);tx.put(key(i.ticketHash),next);
    return next;
   });
+  }finally{
+   if(lease)d.store.atomic(tx=>{if(same(tx.get<HistoricalReservation>(reservationKey(i.ticketHash)),
+       lease))tx.remove(reservationKey(i.ticketHash));
+       });
+  }
  }
  // Live revalidation for an already issued private storage lease. Never
  // consumes a machine proof or authorizes a new lease by itself.
  async function revalidate(access:JoinRestoreAccess):Promise<boolean>{
   try{
    const i=structuredClone(access.intent),ed=access.envelopeDigest;
-   if(!text(ed,hash)||!await check(i))return false;
+   if(!text(ed,hash))return false;
    const row=d.store.get<Row>(key(i.ticketHash));
-   if(!row||!same(row.intent,i)||row.envelopeDigest!==ed||await d.verifiedPossession(row.decision,row.recipient)!==true||await committedEnvelope(i,ed)!==true)return false;
+   if(!row||!same(row.intent,i)||!await check(i,row)||row.envelopeDigest!==ed||
+     await d.verifiedPossession(row.decision,row.recipient)!==true||await committedEnvelope(i,ed)!==true)return false;
    return d.store.atomic(tx=>{const current=tx.get<Row>(key(i.ticketHash));return alive(tx,i)&&same(current,row);});
   }catch{return false;}
  }
@@ -216,7 +344,10 @@ export function createJoinR2RestorePolicy(d:Deps){
   const row=d.store.get<Row>(key(p.ticketHash));if(!row)throw deny();
   const i=row.intent;
   if(i.workspaceRecoveryFingerprint&&p.action==='publish-envelope')throw deny();
-  if(i.manifestDigest!==p.manifestDigest||i.recipientNode!==p.recipientNode||p.actor!==(p.action==='publish-envelope'?i.sourceNode:i.recipientNode)||!await check(i)||await d.verifiedPossession(row.decision,row.recipient)!==true||await d.authenticate(p,credential)!==true)throw deny();
+  if(i.manifestDigest!==p.manifestDigest||i.recipientNode!==p.recipientNode||
+    p.actor!==(p.action==='publish-envelope'?i.sourceNode:i.recipientNode)||!await check(i,
+    p.action==='publish-envelope'?undefined:row)||await d.verifiedPossession(row.decision,row.recipient)!==true||
+    await d.authenticate(p,credential)!==true)throw deny();
   if(p.action!=='publish-envelope'){
    if(!row.envelopeDigest||await committedEnvelope(i,row.envelopeDigest)!==true)throw deny();
    if(p.action==='read-chunk'&&await d.committedChunk(i,p.index!,p.chunkDigest!)!==true)throw deny();
@@ -304,6 +435,29 @@ export function createJoinR2RestorePolicy(d:Deps){
   return d.store.atomic(tx=>tx.get(revoked(i.sourceNode))===undefined&&
     tx.get(revoked(i.recipientNode))===undefined&&same(row,tx.get(key(i.ticketHash))));
  }
+ // A durable completed preview can authorize mapping setup for this exact
+ // successor, not storage access or a live database install. The authority
+ // independently verifies the preview signature and current possession.
+ async function successorPreviewEvidence(decision: DatabaseJoinDecision, recipient: JoinRecipient) {
+   const row = d.store.get<Row>(key(decision.ticketHash))
+   if (
+     !row?.preview ||
+     !row.previewSignature ||
+     !row.envelopeDigest ||
+     !matchesJoin(row.intent, decision, recipient) ||
+     !same(row.decision, decision) ||
+     !same(row.recipient, recipient) ||
+     row.preview.manifestDigest !== decision.manifestDigest ||
+     row.preview.receiptDigest !== decision.receiptDigest ||
+     row.preview.schemaDigest !== row.schemaDigest ||
+     row.preview.verifiedAt > row.intent.expiresAt ||
+     row.preview.verifiedAt > d.now() ||
+     !currentOwnerRow(row)
+   )
+     return null
+   if (!(await liveOwnerPair(row.intent)) || !currentOwnerRow(row)) return null
+   return { intent: row.intent, preview: row.preview, signature: row.previewSignature }
+ }
  // Owner-only aggregate status for this already paired exact Join. This
  // read does not authorize a restore; approval still revalidates separately.
  async function ownerStatus(decision:DatabaseJoinDecision,recipient:JoinRecipient){
@@ -382,5 +536,6 @@ export function createJoinR2RestorePolicy(d:Deps){
   if(workspace!==d.workspace||!text(node,id))throw deny();
   d.store.atomic(tx=>tx.put(revoked(node),true));
  }
- return {approve,poll,authorize,revalidate,publishEnvelope,readEnvelope,ownerStatus,ownerNoPermit,ownerRowObservation,ownerRenewalCandidate,reportPreview,revokeNode};
+ return {approve,poll,historicalWorkspaceRewrap,authorize,revalidate,publishEnvelope,readEnvelope,ownerStatus,
+     ownerNoPermit,ownerRowObservation,ownerRenewalCandidate,successorPreviewEvidence,reportPreview,revokeNode};
 }

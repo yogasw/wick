@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +38,15 @@ import (
 )
 
 func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
+	testNativeBaselineLoopback(t, false)
+}
+func TestNativeStagedBaseline154ChunkLoopback(t *testing.T) {
+	if os.Getenv("WICK_TEST_STAGED_154") != "1" {
+		t.Skip("explicit representative-size isolated resource test")
+	}
+	testNativeBaselineLoopback(t, true)
+}
+func testNativeBaselineLoopback(t *testing.T, staged bool) {
 	ctx := t.Context()
 	const workspace = "fixture-workspace"
 	const nodeID = "fixture-kilo"
@@ -75,7 +86,14 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE fixture(id INTEGER PRIMARY KEY, data BLOB); INSERT INTO fixture VALUES(1,zeroblob(2097152))"); err != nil {
+	blobBytes := 2097152
+	maxPlain, spoolQuota := int64(8<<20), int64(10<<20)
+	if staged {
+		blobBytes = 153 << 20
+		maxPlain = 160 << 20
+		spoolQuota = 180 << 20
+	}
+	if _, err := db.Exec(fmt.Sprintf("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE fixture(id INTEGER PRIMARY KEY, data BLOB); INSERT INTO fixture VALUES(1,zeroblob(%d))", blobBytes)); err != nil {
 		t.Fatal(err)
 	}
 	schema, err := snapshot.OfflineSchemaDigest(ctx, db)
@@ -86,7 +104,7 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	codec, err := snapshotstream.New(keyset, 8<<20)
+	codec, err := snapshotstream.New(keyset, maxPlain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,6 +129,10 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 	var manifestRaw []byte
 	var manifestDigest string
 	var receipt *snapshotstream.ChunkReceipt
+	providerReject := staged
+	var fullChecks, localChecks atomic.Int32
+	var lastBoundaryChecks int32
+	boundaryRequests, chunkRequests := 0, 0
 	immutable := map[int][]byte{}
 	phases := map[int]int{}
 	uploads, restored, renewed, batches := 0, 0, 0, 0
@@ -172,6 +194,10 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 		}
 		sequence = cred.Sequence
 		if i.Action == "receipt" || i.Action == "begin" || i.Action == "renew_receipt" {
+			if staged {
+				boundaryRequests++
+				lastBoundaryChecks = fullChecks.Load()
+			}
 			h := sha256.Sum256(raw)
 			if hex.EncodeToString(h[:]) != i.ManifestSHA256 {
 				fail()
@@ -219,6 +245,10 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 			return
 		}
 		if i.Action == "commit" {
+			if staged {
+				boundaryRequests++
+				lastBoundaryChecks = fullChecks.Load()
+			}
 			if len(immutable) != len(manifest.ChunkSHA256s) {
 				fail()
 				return
@@ -257,6 +287,18 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 			return
 		}
 		if i.Action == "ensure_range" || i.Action == "ensure" {
+			if staged {
+				chunkRequests++
+				if fullChecks.Load() != lastBoundaryChecks {
+					t.Error("redundant full setup recheck during negotiated chunk batch")
+					fail()
+					return
+				}
+			}
+			if providerReject {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			if i.Index == nil || *i.Index < 0 {
 				fail()
 				return
@@ -373,9 +415,21 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 		IssuedAt: now - 1, ExpiresAt: now + 600, AllowBackup: true, AllowRestore: true,
 		Capture: snapshot.FullBaselineRequest{Source: sourcePath, Scratch: scratch, SpoolPath: filepath.Join(spoolDir, "encrypted.spool"),
 			Scope:      snapshotstream.Scope{Workspace: workspace, Sender: nodeID, Receiver: nodeID, SnapshotID: "fixture-baseline", Dataset: "all", KeyID: "synthetic-dataset-key"},
-			Generation: 1, KeyEpoch: 1, ExpectedSchema: schema, MaxPlainBytes: 8 << 20, SpoolQuotaBytes: 10 << 20, ScratchQuotaBytes: scratchQuota},
+			Generation: 1, KeyEpoch: 1, ExpectedSchema: schema, MaxPlainBytes: maxPlain, SpoolQuotaBytes: spoolQuota, ScratchQuotaBytes: scratchQuota},
 		WrappedKeyRef: "synthetic-wrapped-key", RecoveryFingerprint: strings.Repeat("a", 64), ReceiptFingerprint: receiptFP,
 		TransportEndpoint: server.URL + "/private/chunks", RestoreCipherDir: cipherDir, RecoveryTarget: filepath.Join(recoveryRoot, "detached")}
+	var window *snapshotstream.StagedBaselineWindow
+	if staged {
+		op := strings.Repeat("f", 64)
+		policy.Capture.Scope.KeyID = "rb-data-" + op
+		policy.Capture.Scope.SnapshotID = "rb-" + op
+		policy.Capture.GraphID = strings.Repeat("a", 64)
+		policy.GraphID = policy.Capture.GraphID
+		policy.Capture.PolicyEpoch = 2
+		policy.RemotePolicyEpoch = 2
+		policy.AllowRestore = false
+		window = &snapshotstream.StagedBaselineWindow{OperationID: op, IssuedAt: policy.IssuedAt, ExpiresAt: policy.ExpiresAt}
+	}
 	raw, err := json.Marshal(policy)
 	if err != nil {
 		t.Fatal(err)
@@ -393,10 +447,20 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	captures := 0
+
 	revoked := false
 	b := &nodeBaselineBindings{
-		PolicyAuthority: func(context.Context, *nodeclient.Session) (*ecdsa.PublicKey, error) { return &ownerKey.PublicKey, nil },
+		PolicyAuthority:     func(context.Context, *nodeclient.Session) (*ecdsa.PublicKey, error) { return &ownerKey.PublicKey, nil },
+		StagedReceiptWindow: window,
+		VerifyStagedChunkLocal: func(_ context.Context, _ *nodeclient.Session, p nodeBaselinePolicy) error {
+			localChecks.Add(1)
+			if p != policy || revoked {
+				return errBaselinePolicy
+			}
+			return nil
+		},
 		VerifyCurrent: func(_ context.Context, _ *nodeclient.Session, p nodeBaselinePolicy) error {
+			fullChecks.Add(1)
 			if p != policy || revoked {
 				return errBaselinePolicy
 			}
@@ -419,6 +483,16 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 			return server.Client(), nil
 		},
 	}
+	negativeFull := int32(0)
+	negativeLocal := int32(0)
+	if staged {
+		if e := run("backup-baseline", b); e == nil || receipt != nil || uploads != 0 {
+			t.Fatal("provider revocation not enforced", e)
+		}
+		negativeFull = fullChecks.Load()
+		negativeLocal = localChecks.Load()
+		providerReject = false
+	}
 	if err := run("backup-baseline", b); err != nil {
 		t.Fatalf("native compact resume failed: %v", err)
 	}
@@ -428,6 +502,8 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 	if captures != 1 || !lost || !lostRange || uploads != len(manifest.ChunkSHA256s) || batches < 1 {
 		t.Fatalf("unexpected initial capture: %d %v %d", captures, lost, uploads)
 	}
+	healthyFull := fullChecks.Load() - negativeFull
+	healthyLocal := localChecks.Load() - negativeLocal
 	before := uploads
 	if err := run("backup-baseline", b); err != nil {
 		t.Fatal(err)
@@ -467,6 +543,15 @@ func TestNativeExplicitBaselineBackupRestoreLoopback(t *testing.T) {
 	}
 	if _, _, err := readAcknowledgedBaseline(j, policy, &ownerKey.PublicKey); err == nil {
 		t.Fatal("mismatched receipt signer accepted")
+	}
+	if staged {
+		if len(manifest.ChunkSHA256s) != 154 || fullChecks.Load() >= 50 || localChecks.Load() < int32((len(manifest.ChunkSHA256s)+3)/4) || captures != 1 || renewed != 0 || restored != 0 {
+			t.Fatalf("staged budget: chunks=%d full=%d local=%d", len(manifest.ChunkSHA256s), fullChecks.Load(), localChecks.Load())
+		}
+		t.Logf("staged actual proofs=%d chunks=%d full=%d local=%d; denied full/local=%d/%d, healthy full/local=%d/%d, durable ACK full/local=%d/%d; boundary requests=%d chunk batches=%d",
+			sequence, len(manifest.ChunkSHA256s), fullChecks.Load(), localChecks.Load(), negativeFull, negativeLocal, healthyFull,
+			healthyLocal, fullChecks.Load()-negativeFull-healthyFull, localChecks.Load()-negativeLocal-healthyLocal, boundaryRequests, chunkRequests)
+		return
 	}
 	if err := run("restore-baseline", b); err != nil {
 		t.Fatal(err)

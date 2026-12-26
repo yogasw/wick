@@ -83,6 +83,9 @@ type nodeBaselineBindings struct {
 	// BeforePrivateRequest is optional for synthetic fixtures; production
 	// pacing happens here before the enrolled sequence/proof lock.
 	BeforePrivateRequest func(context.Context, *nodeclient.Session, nodeBaselinePolicy, chunkwire.Intent) error
+	// Only set by the exact staged rebaseline source binding, never normal restore.
+	StagedReceiptWindow    *snapshotstream.StagedBaselineWindow
+	VerifyStagedChunkLocal func(context.Context, *nodeclient.Session, nodeBaselinePolicy) error
 }
 type unwrappedNodeBaselineCodec struct {
 	Codec                              *snapshotstream.Codec
@@ -345,9 +348,28 @@ func runBaselineNode(ctx context.Context, op string, o nodeOptions, workspace, n
 // signed policy. An isolated test may independently authenticate the
 // synthetic fixture policy and use a separate durable fixture journal;
 // it must not replace the enrolled node's production policy or journal.
+// The staged provider independently authorizes every actual proof-bound
+// chunk request against the live exact lease. Only remote setup readbacks
+// redundant with those checks are removed from per-chunk preparation.
+func baselineDeliveryCurrent(ctx context.Context, action string, staged bool, full, local func(context.Context) error) error {
+	if staged {
+		switch action {
+		case "local-spool", "status", "stage", "promote", "verify", "ensure", "ensure_range":
+			return local(ctx)
+		}
+	}
+	return full(ctx)
+}
+
 func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclient.Session, dir *os.File, out io.Writer, b *nodeBaselineBindings, p nodeBaselinePolicy) error {
 	if !b.complete() || session == nil || dir == nil || !p.validTime() {
 		return errBaselineBindings
+	}
+	if b.StagedReceiptWindow != nil && (b.VerifyStagedChunkLocal == nil || op != "backup-baseline" ||
+		b.StagedReceiptWindow.IssuedAt != p.IssuedAt || b.StagedReceiptWindow.ExpiresAt != p.ExpiresAt ||
+		p.Capture.Scope.SnapshotID != "rb-"+b.StagedReceiptWindow.OperationID ||
+		p.Capture.Scope.KeyID != "rb-data-"+b.StagedReceiptWindow.OperationID) {
+		return errBaselinePolicy
 	}
 	if (op == "backup-baseline" && !p.AllowBackup) || (op == "restore-baseline" && !p.AllowRestore) {
 		return errBaselinePolicy
@@ -363,6 +385,12 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 			return fmt.Errorf("%w: current policy check: %w", errBaselinePolicy, err)
 		}
 		return nil
+	}
+	localCurrent := func(ctx context.Context) error {
+		if ctx.Err() != nil || !p.validTime() || b.VerifyStagedChunkLocal == nil {
+			return errBaselinePolicy
+		}
+		return b.VerifyStagedChunkLocal(ctx, session, p)
 	}
 	if err := current(ctx); err != nil {
 		return err
@@ -402,7 +430,7 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 		if workspace != p.Workspace || actor != p.NodeID {
 			return errBaselinePolicy
 		}
-		if err := current(ctx); err != nil {
+		if err := baselineDeliveryCurrent(ctx, i.Action, b.StagedReceiptWindow != nil, current, localCurrent); err != nil {
 			return err
 		}
 		// The session holds its durable sequence lock inside submit.
@@ -573,12 +601,19 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 			lastAt, lastVerified = now, n
 			j.publishProgress(baselineTransferProgress{ManifestSHA256: prepared.ManifestSHA256, Verified: n, StartedAt: started, UpdatedAt: now.Unix(), BitsPerSecond: bits})
 		}
-		receipt, err := snapshotstream.SendChunkedBaselineWithRetry(ctx, p.Capture.SpoolPath, intent, func(ctx context.Context, i snapshotstream.BaselineIntent) error {
+		authorizeDelivery := func(ctx context.Context, i snapshotstream.BaselineIntent) error {
 			if i != intent {
 				return errBaselineJournal
 			}
-			return current(ctx)
-		}, boundBaselineTransport{prepared: prepared, delegate: transport, progress: out, stage: &deliveryStage, report: reportProgress, reportResume: reportResume}, authority, time.Now)
+			return baselineDeliveryCurrent(ctx, "local-spool", b.StagedReceiptWindow != nil, current, localCurrent)
+		}
+		bound := boundBaselineTransport{prepared: prepared, delegate: transport, progress: out, stage: &deliveryStage, report: reportProgress, reportResume: reportResume}
+		var receipt *snapshotstream.ChunkReceipt
+		if b.StagedReceiptWindow != nil {
+			receipt, err = snapshotstream.SendStagedBaselineWithRetry(ctx, p.Capture.SpoolPath, intent, authorizeDelivery, bound, authority, time.Now, *b.StagedReceiptWindow)
+		} else {
+			receipt, err = snapshotstream.SendChunkedBaselineWithRetry(ctx, p.Capture.SpoolPath, intent, authorizeDelivery, bound, authority, time.Now)
+		}
 		if err != nil {
 			return fmt.Errorf("full baseline delivery unacknowledged at %s; exact ciphertext retained for authorized retry", deliveryStage)
 		}

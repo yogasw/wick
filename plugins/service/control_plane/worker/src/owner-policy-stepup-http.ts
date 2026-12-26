@@ -1,3 +1,4 @@
+import {parseRebaselineReference} from "../../sync/rebaseline-owner-view.ts";
 import {canonicalPhysicalOwnerProposal,physicalProposalDigest} from "../../sync/physical-owner-contract.ts";
 // Optional integration seam for the existing Gate owner wrapper. It is NOT
 // mounted by default and cannot be reached through machine ingress.
@@ -16,7 +17,7 @@ interface Env extends WorkerEnv{
   GATE_BACKUP_SETUP_PROPOSALS?:string;
   GATE_WORKSPACE_RECOVERY_DEPOSIT_ENABLED?:string;
   GATE_WORKSPACE_RECOVERY_DEPOSIT_PROPOSALS?:string;
-  OWNER_POLICY_STEPUP?:{physicalCandidate?(node:unknown,proof:unknown):Promise<unknown>;registrationCandidate?(node:unknown,proof:unknown):Promise<unknown>;workspaceRecoveryDepositStatus?(proposal:unknown,proof:unknown):Promise<unknown>;begin(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;finish(kind:unknown,proposal:unknown,proof:unknown,assertion:unknown):Promise<unknown>;status?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>;resume?(kind:unknown,proposal:unknown,proof:unknown):Promise<unknown>};
+  OWNER_POLICY_STEPUP?:WorkerEnv["OWNER_POLICY_STEPUP"];
 }
 const paths=new Set(["/v1/owner/policy/challenge","/v1/owner/policy/commit","/v1/owner/policy/setup","/v1/owner/policy/resume","/v1/owner/policy/mappings","/v1/owner/policy/kms-registration","/v1/owner/policy/workspace-recovery","/v1/owner/policy/physical"]);
 const deviceReads=new Set(["/v1/owner/policy/kms-registration","/v1/owner/policy/workspace-recovery","/v1/owner/policy/physical"]);
@@ -145,10 +146,12 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
     if(request.headers.get("content-type")!=="application/json")return reply(400,{error:"invalid_request"});
     const input=await read(request);
     const commit=url.pathname.endsWith("/commit"),resume=url.pathname.endsWith("/resume");
-    if(!exact(input,commit?["kind","proposal","assertion"]:["kind","proposal"])||!["chunk","envelope","baseline","setup","logical-mapping","kms-unlock","kms-manual","kms-register","physical"].includes(input.kind))return reply(400,{error:"invalid_request"});
+    if(!exact(input,commit?["kind","proposal","assertion"]:["kind","proposal"])||!["chunk","envelope","baseline",
+      "setup","logical-mapping","kms-unlock","kms-manual","kms-register","physical",
+      "rebaseline"].includes(input.kind))return reply(400,{error:"invalid_request"});
     if((input.kind==="kms-unlock"||input.kind==="kms-manual")&&env.GATE_KMS_UNLOCK_POLICY_ENABLED!=="true")return reply(404,{error:"not_found"});
     if(input.kind==="kms-register"&&(env.GATE_KMS_REGISTRATION_ENABLED!=="true"||env.GATE_KMS_UNLOCK_POLICY_ENABLED!=="true"))return reply(404,{error:"not_found"});
-    if(resume&&input.kind!=="setup"&&input.kind!=="physical")return reply(400,{error:"invalid_request"});
+    if(resume&&input.kind!=="setup"&&input.kind!=="physical"&&input.kind!=="rebaseline")return reply(400,{error:"invalid_request"});
     // Exact KMS, mapping and initial configured custody use fresh passkeys.
     // All other policy writes retain their original fresh Access requirement.
     const proof={jwt:request.headers.get("cf-access-jwt-assertion"),origin:request.headers.get("origin")};
@@ -160,7 +163,9 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
         !configuredWorkspaceRecoveryDeposits(env.GATE_WORKSPACE_RECOVERY_DEPOSIT_PROPOSALS,env.WORKSPACE_ID!).some(p=>JSON.stringify(p)===JSON.stringify(proposal)))return reply(403,{error:"workspace_recovery_not_configured"});
       if(await env.OWNER_POLICY_STEPUP.workspaceRecoveryDepositStatus(proposal,proof)!=="ready")return reply(409,{error:"workspace_recovery_not_ready"});
     }
-    if(input.kind!=="physical"&&!kmsPolicyKind(input.kind)&&!deposit&&!(input.kind==="logical-mapping"&&env.GATE_JOIN_PASSKEY_REQUIRED==="true")&&!await verifyOwner(request,env,{...verifyOptions,maxTokenAgeSeconds:60}))return reply(403,{error:"owner_reauth"});
+    if(input.kind!=="physical"&&input.kind!=="rebaseline"&&!kmsPolicyKind(input.kind)&&!deposit&&
+      !(input.kind==="logical-mapping"&&env.GATE_JOIN_PASSKEY_REQUIRED==="true")&&!await verifyOwner(request,env,{
+        ...verifyOptions,maxTokenAgeSeconds:60}))return reply(403,{error:"owner_reauth"});
     if(input.kind==="physical"){
       if(env.GATE_PHYSICAL_DELTA_OWNER_ENABLED!=="true"||!env.OWNER_POLICY_STEPUP.physicalCandidate||!env.WORKSPACE_ID)return reply(404,{error:"not_found"});
       const p=canonicalPhysicalOwnerProposal(input.proposal,env.WORKSPACE_ID);
@@ -175,8 +180,27 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
       const p=canonicalBaselineProposal(input.proposal,env.WORKSPACE_ID!);
       if(!configuredProposals(env).some(x=>JSON.stringify(x)===JSON.stringify(p)))return reply(403,{error:"setup_not_configured"});
     }
-    const result=resume?await env.OWNER_POLICY_STEPUP.resume?.(input.kind,input.proposal,proof):commit?await env.OWNER_POLICY_STEPUP.finish(input.kind,input.proposal,proof,input.assertion):await env.OWNER_POLICY_STEPUP.begin(input.kind,input.proposal,proof);
+    let ref:ReturnType<typeof parseRebaselineReference>|null=null;
+    if(input.kind==="rebaseline"){try{ref=parseRebaselineReference(input.proposal);
+          }catch{return reply(400,{error:"invalid_request"});
+          }}
+    if(ref&&(env.GATE_REBASELINE_OWNER_SETUP_ENABLED!=="true"||
+      typeof env.OWNER_POLICY_STEPUP.rebaselineBegin!=="function"||
+      typeof env.OWNER_POLICY_STEPUP.rebaselineFinish!=="function"||
+      typeof env.OWNER_POLICY_STEPUP.rebaselineStatus!=="function"||
+      typeof env.OWNER_POLICY_STEPUP.rebaselineOverview!=="function"))return reply(404,{error:"not_found"});
+    const result=ref?(resume?await env.OWNER_POLICY_STEPUP.rebaselineStatus!(ref,proof):commit?
+      await env.OWNER_POLICY_STEPUP.rebaselineFinish!(ref,proof,input.assertion):await env.OWNER_POLICY_STEPUP.rebaselineBegin!(ref,proof)):
+      resume?await env.OWNER_POLICY_STEPUP.resume?.(input.kind,input.proposal,proof):commit?
+        await env.OWNER_POLICY_STEPUP.finish(input.kind,input.proposal,proof,input.assertion):
+        await env.OWNER_POLICY_STEPUP.begin(input.kind,input.proposal,proof);
     if(!result)return reply(403,{error:"stepup_denied"});
+    if(ref&&(commit||resume)){
+      const r=result as Record<string,unknown>;
+        if(!exact(r,["status","operationId","proposalSHA256"])||r.status!=="approved"||r.operationId!==ref.operationId||
+        r.proposalSHA256!==ref.proposalSHA256)throw Error("rebaseline_unavailable");
+      return reply(200,{status:"approved",operationId:ref.operationId,proposalSHA256:ref.proposalSHA256});
+    }
     // Allowlist all returned fields instead of forwarding private provider
     // diagnostics, Access proof, keys or policy records.
     if(input.kind==="physical"&&(commit||resume)){
