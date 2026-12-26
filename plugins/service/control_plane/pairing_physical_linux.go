@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshotstream"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/sqlitepages"
 )
 
@@ -143,7 +145,14 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) bool {
 				c.setPhysical("", "")
 				return false
 			}
-			c.setPhysical("Sync paused", "Recovery or owner scope not verified. No full upload fallback.")
+			stage := snapshotstream.RecoveryStage(err)
+			if stage == "" {
+				stage = "unverified"
+			}
+			// The existing service log ring and admin progress are owner-only.
+			// Never forward underlying errors, keys, paths or receipt contents.
+			fmt.Fprintf(os.Stderr, "control_plane physical recovery paused stage=%s\n", stage)
+			c.setPhysical("Sync paused", "Recovery paused at "+stage+". No full upload fallback.")
 			heartbeat()
 			return false
 		}

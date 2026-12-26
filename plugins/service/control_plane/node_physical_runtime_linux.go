@@ -25,6 +25,7 @@ import (
 )
 
 const physicalLocalFile = "physical-provisioning.json"
+const physicalRecoveryStageFile = "physical-recovery-stage.json"
 const physicalLocalFormat = "wick-control-plane-physical-provisioning-v1"
 const physicalLocalDomain = "wick/control-plane-physical-provisioning/v1\x00"
 const physicalRemoteDomain = "wick/physical-delta-policy/v1\x00"
@@ -184,10 +185,40 @@ func importPhysicalProvision(o nodeOptions, dir *os.File, meta nodePinned, nodeI
 	return nodePublish(dir, physicalLocalFile, raw)
 }
 
-func runPhysicalNode(ctx context.Context, op string, o nodeOptions, dir *os.File, meta nodePinned, nodeID string, session *nodeclient.Session, db *sql.DB, out io.Writer) error {
-	cfg, err := loadPhysicalProvision(o, dir, meta, nodeID)
+// Recovery observation is diagnostic only. It never authorizes, verifies or
+// changes a chain, and is read independently from receipt/checkpoint evidence.
+func recordPhysicalRecoveryStage(dir *os.File, result error) error {
+	stage := "setup-returned"
+	if result != nil {
+		stage = snapshotstream.RecoveryStage(result)
+		if stage == "" {
+			stage = "unverified"
+		}
+	}
+	raw, err := json.Marshal(struct {
+		Stage     string `json:"stage"`
+		CheckedAt int64  `json:"checked_at"`
+	}{stage, time.Now().Unix()})
 	if err != nil {
 		return err
+	}
+	return replacePhysicalMetadata(dir, physicalRecoveryStageFile, raw)
+}
+
+func runPhysicalNode(ctx context.Context, op string, o nodeOptions, dir *os.File, meta nodePinned, nodeID string, session *nodeclient.Session, db *sql.DB, out io.Writer) error {
+	result := runPhysicalNodeImpl(ctx, op, o, dir, meta, nodeID, session, db, out)
+	if op == "physical-sync-setup" {
+		if err := recordPhysicalRecoveryStage(dir, result); err != nil {
+			fmt.Fprintln(os.Stderr, "control_plane physical recovery observation unavailable")
+		}
+	}
+	return result
+}
+
+func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.File, meta nodePinned, nodeID string, session *nodeclient.Session, db *sql.DB, out io.Writer) error {
+	cfg, err := loadPhysicalProvision(o, dir, meta, nodeID)
+	if err != nil {
+		return snapshotstream.AtRecoveryStage("local-policy", err)
 	}
 	p := cfg.policy
 	c := p.Remote.Chain
@@ -197,7 +228,7 @@ func runPhysicalNode(ctx context.Context, op string, o nodeOptions, dir *os.File
 	journal := sqlitepages.Journal{Dir: p.JournalDir}
 	transport, err := nodeclient.NewPhysicalDeltaTransport(session, wire, cfg.receipt)
 	if err != nil {
-		return err
+		return snapshotstream.AtRecoveryStage("local-policy", err)
 	}
 	localCurrent := func(ctx context.Context) error {
 		if ctx.Err() != nil {
@@ -313,14 +344,14 @@ func runPhysicalNode(ctx context.Context, op string, o nodeOptions, dir *os.File
 	}
 	restoreCheck := func() (nodeclient.PhysicalHead, error) {
 		if !chainReady(ctx) {
-			return nodeclient.PhysicalHead{}, errPhysicalProvision
+			return nodeclient.PhysicalHead{}, snapshotstream.AtRecoveryStage("chain-check", errPhysicalProvision)
 		}
 		head, e := verifyPhysicalRecovery(ctx, cfg, dir, session, transport, localCurrent, out)
 		if e != nil {
-			return head, e
+			return head, snapshotstream.AtRecoveryStage("provider-recovery", e)
 		}
 		if e = recordPhysicalRecovery(dir, cfg, head); e != nil {
-			return head, e
+			return head, snapshotstream.AtRecoveryStage("recovery-marker", e)
 		}
 		return head, nil
 	}
@@ -333,10 +364,10 @@ func runPhysicalNode(ctx context.Context, op string, o nodeOptions, dir *os.File
 	}
 	if op == "physical-sync-setup" {
 		if physicalScratchEmpty(p.Source) != nil {
-			return errPhysicalProvision
+			return snapshotstream.AtRecoveryStage("scratch", errPhysicalProvision)
 		}
 		if err = os.Mkdir(p.JournalDir, 0700); err != nil && !os.IsExist(err) {
-			return errPhysicalProvision
+			return snapshotstream.AtRecoveryStage("journal-initialize", errPhysicalProvision)
 		}
 		if chainReady(ctx) {
 			if ready(ctx) {
@@ -350,39 +381,42 @@ func runPhysicalNode(ctx context.Context, op string, o nodeOptions, dir *os.File
 			return reportPhysicalRecovery(out, head)
 		}
 		if _, err = os.Lstat(filepath.Join(p.JournalDir, "checkpoint.json")); !os.IsNotExist(err) {
-			return errPhysicalProvision
+			return snapshotstream.AtRecoveryStage("chain-check", errPhysicalProvision)
 		}
 		head, e := transport.Initialize(ctx, scope)
 		if e != nil || head.Generation != 1 || head.ReceiptSHA256 != scope.RootReceiptSHA256 {
-			return errPhysicalProvision
+			return snapshotstream.AtRecoveryStage("chain-initialize", errPhysicalProvision)
 		}
 		original, e := readPreparedBaselineEnvelope(o.state, meta.Workspace, nodeID)
 		if e != nil || original.Intent.EnvelopeSHA256 != p.Remote.BaselineEnvelopeSHA256 {
-			return errPhysicalProvision
+			return snapshotstream.AtRecoveryStage("retained-envelope", errPhysicalProvision)
 		}
 		defer clear(original.Ciphertext)
 		recovery, e := readPinnedRecoveryKey(filepath.Join(cfg.root.LocalCustodyDir, localRecoveryPrivate), p.Remote.RecoveryFingerprint)
 		if e != nil {
-			return e
+			return snapshotstream.AtRecoveryStage("recovery-key", e)
 		}
 		local, e := unwrap(ctx)
 		if e != nil {
-			return e
+			return snapshotstream.AtRecoveryStage("delta-key", e)
 		}
 		defer clear(local)
 		remote, e := snapshotstream.OpenDeltaRecoveryEnvelope(cfg.prepared.Envelope.scope(), cfg.prepared.Envelope.Ciphertext, recovery)
 		defer clear(remote)
 		if e != nil || !bytes.Equal(local, remote) {
-			return errPhysicalProvision
+			return snapshotstream.AtRecoveryStage("delta-key", errPhysicalProvision)
 		}
 		boot := sqlitepages.HistoricalBootstrap{Journal: journal, Spool: p.Source.Capture.SpoolPath, Scratch: p.Source.Capture.Scratch, ExpectedSchema: p.Source.Capture.ExpectedSchema, Intent: cfg.baseline.Intent, Manifest: cfg.baseline.Manifest, ManifestSHA: cfg.baseline.ManifestSHA256, ReceiptSHA: scope.RootReceiptSHA256, Receipt: &cfg.ack.Receipt, Authority: cfg.receipt, Scope: scope, SnapshotEnvelope: original.scope(), DeltaEnvelope: cfg.prepared.Envelope.scope(), SnapshotCiphertext: original.Ciphertext, DeltaCiphertext: cfg.prepared.Envelope.Ciphertext, Recovery: recovery, MaxImageBytes: max, Authorize: authorize}
 		if err = withCoordinatedCoreSourceLease(ctx, p.Source, func(c context.Context, check func(context.Context) error) error {
 			if check(c) != nil {
-				return errPhysicalProvision
+				return snapshotstream.AtRecoveryStage("source-lease", errPhysicalProvision)
 			}
 			return sqlitepages.BootstrapHistorical(c, boot)
-		}); err != nil || !chainReady(ctx) {
-			return errPhysicalProvision
+		}); err != nil {
+			return snapshotstream.AtRecoveryStage("source-lease", err)
+		}
+		if !chainReady(ctx) {
+			return snapshotstream.AtRecoveryStage("chain-check", errPhysicalProvision)
 		}
 		head, e = restoreCheck()
 		if e != nil {

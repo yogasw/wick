@@ -186,3 +186,14 @@ with increasing jittered delay and bounded Retry-After; only one recovery
 probe is permitted. Local queue and receipt state stay intact. Healthy idle
 heartbeat is every two minutes and owner-wait discovery every three minutes;
 active transfer and verification retain their existing cadence.
+
+When managed physical recovery pauses, the existing owner-only service progress
+and plugin log ring report a fixed recovery-stage code. This distinguishes
+policy, scratch, initialization, local historical receipt/envelope/spool,
+authorization, detached validation, journal and provider recovery checks.
+No raw underlying error, key, path, receipt content or source database data is
+reported. No new remote request or retry is introduced, and the signed heartbeat
+continues to report only its existing paused state. The protected device-local
+`physical-recovery-stage.json` stores only that fixed stage and check time,
+updated atomically under the existing device lock. It is diagnostic metadata,
+not an authorization, receipt or recovery verification marker.
