@@ -1,3 +1,4 @@
+import {decodeRebaselineRPC,orderedRebaselineRPCApproval,orderedRebaselineRPCActivation,orderedRebaselineRPCValidationAccess} from "./rebaseline-rpc.ts";
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {SQLiteStore} from '../worker/src/store.ts';
 import {createPrivateDatabaseJoinAuthority} from './database-join-authority.ts';
@@ -191,7 +192,7 @@ export class JoinAuthorityRegistry extends DurableObject<Env>{
     const signingKey=await crypto.subtle.importKey("jwk",jwk,{name:"ECDSA",namedCurve:"P-256"},false,["sign"]);
     const {kty,crv,x,y}=jwk,permitPin=await crypto.subtle.importKey("jwk",{kty,crv,x,y},{name:"ECDSA",namedCurve:"P-256"},false,["verify"]);
     const verifyCurrentApproval=async(raw:unknown)=>{
-     const a=await verifyCurrentRebaselineApproval(raw,w,ownerPin,Math.floor(Date.now()/1000),(...args)=>owner.rebaselineCurrent(...args));
+     const a=await verifyCurrentRebaselineApproval(raw,w,ownerPin,Math.floor(Date.now()/1000),async(...args)=>decodeRebaselineRPC(await owner.rebaselineCurrent(...args),65536));
      if(a.proposal.graphId!==graphId||a.proposal.sourceNode!==s||
        a.proposal.validator.nodeId!==v)throw Error("rebaseline_unavailable");
        return a;
@@ -199,10 +200,10 @@ export class JoinAuthorityRegistry extends DurableObject<Env>{
     const deps=this.#validationIdentity!;
     const authority:ReturnType<typeof createRebaselineValidationAuthority>=createRebaselineValidationAuthority({
         store:new SQLiteStore(ctx.storage),workspace:w,graphId,...deps,verifyCurrentApproval,permitPin,
-     readStagedEvidence:a=>chunk.readStagedRebaselineEvidence(a),stagedValidationFence:(...a)=>
+     readStagedEvidence:async a=>decodeRebaselineRPC(await chunk.readStagedRebaselineEvidence(a),262144),stagedValidationFence:(...a)=>
        chunk.stagedValidationFence(...a),readStagedChunk:(...a)=>chunk.readStagedRebaselineChunk(...a),
-     retainedActivation:a=>chunk.retainedRebaselineDecision(a),rewrapStagedWorkspace:(...a)=>
-       env.WORKSPACE_RECOVERY_REWRAPPER!.rewrapRebaseline!(...a),
+     retainedActivation:async a=>decodeRebaselineRPC(await chunk.retainedRebaselineDecision(a),262144),rewrapStagedWorkspace:(a,evidence)=>
+       env.WORKSPACE_RECOVERY_REWRAPPER!.rewrapRebaseline!(a,JSON.stringify(evidence)),
      authenticate:async(workspace,node,intent,credential)=>{
       if(!credential||typeof credential!=="object"||Array.isArray(credential)||Object.keys(credential).length!==4||
         workspace!==w||node!==v)return false;
@@ -231,6 +232,7 @@ export class JoinAuthorityRegistry extends DurableObject<Env>{
   }catch{return false;}
  }
  async prepare(raw:unknown){
+  raw=orderedRebaselineRPCApproval(raw);
   const grant=await this.#validationAccess(),r=await grant.prepare(raw),e=this.env;
   const ref=await grant.assignment(e.WORKSPACE_ID,e.REBASELINE_VALIDATOR_NODE_ID!);
   if(ref&&ref.operationId===r.operationId&&ref.proposalSHA256===r.proposalSHA256){
@@ -240,28 +242,29 @@ export class JoinAuthorityRegistry extends DurableObject<Env>{
   }
   return r;
  }
- async activationCandidate(a:SignedRebaselineApproval){return (await this.#validationAccess()).activationCandidate(a);}
- async readDetached(a:SignedRebaselineApproval,m:string,r:string){return (await this.#validationAccess()).readDetached(a,m,r);}
- async revalidateChunk(a:StagedValidationAccess){return (await this.#validationAccess()).revalidate(a);}
+ async activationCandidate(a:SignedRebaselineApproval){return (await this.#validationAccess()).activationCandidate(orderedRebaselineRPCApproval(a));}
+ async readDetached(a:SignedRebaselineApproval,m:string,r:string){return (await this.#validationAccess()).readDetached(orderedRebaselineRPCApproval(a),m,r);}
+ async revalidateChunk(a:StagedValidationAccess){return (await this.#validationAccess()).revalidate(orderedRebaselineRPCValidationAccess(a));}
  async validationStatus(a:SignedRebaselineApproval,r:SignedRebaselineActivation){
-     return (await this.#validationAccess()).validationStatus(a,r);}
+     return (await this.#validationAccess()).validationStatus(orderedRebaselineRPCApproval(a),orderedRebaselineRPCActivation(r));}
  // Existing machine-only private entrypoint, fixed operation family. No
  // source-facing permit/envelope, owner generic read or new Worker binding.
  async rebaselineValidation(operation:string,rawIntent:unknown,credential:unknown,body?:Uint8Array){
   const grant=await this.#validationAccess();
+  const intent=decodeRebaselineRPC(rawIntent,4096),cred=decodeRebaselineRPC(credential,4096);
   if(operation!=="report"&&body!==undefined)throw Error("rebaseline_unavailable");
   switch(operation){
-   case "poll":return {permit:await grant.poll(rawIntent,credential)};
-   case "read_manifest":return grant.readManifest(rawIntent,credential);
-   case "read_envelope":return grant.readEnvelope(rawIntent,credential);
-   case "read_chunk":return grant.readChunk(rawIntent,credential);
+   case "poll":return JSON.stringify({permit:await grant.poll(intent,cred)});
+   case "read_manifest":return JSON.stringify(await grant.readManifest(intent,cred));
+   case "read_envelope":return grant.readEnvelope(intent,cred);
+   case "read_chunk":return grant.readChunk(intent,cred);
    case "report":{
     if(!(body instanceof Uint8Array)||body.byteLength<1||body.byteLength>4096)throw Error("rebaseline_unavailable");
-    const accepted=await grant.report(rawIntent,new TextDecoder("utf-8",{fatal:true}).decode(body),credential),ref=
-      await grant.completedAssignment(rawIntent,accepted),e=this.env;
+    const accepted=await grant.report(intent,new TextDecoder("utf-8",{fatal:true}).decode(body),cred),ref=
+      await grant.completedAssignment(intent,accepted),e=this.env;
     if(!ref||await e.JOIN_RECIPIENT_IDENTITY!.clearRebaselineAssignment!(e.WORKSPACE_ID,
       e.REBASELINE_SOURCE_NODE_ID!,e.REBASELINE_VALIDATOR_NODE_ID!,e.JOIN_GRAPH_ID!,ref)!==true)throw Error("rebaseline_unavailable");
-    return accepted;
+    return JSON.stringify(accepted);
    }
    default:throw Error("rebaseline_unavailable");
   }

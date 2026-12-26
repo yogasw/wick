@@ -1,3 +1,4 @@
+import {decodeRebaselineRPC,orderedRebaselineRPCApproval,orderedRebaselineRPCProposal,orderedRebaselineRPCActivation,orderedRebaselineRPCValidationAccess} from "./rebaseline-rpc.ts";
 import {verifyRebaselineSourceCustody} from "./rebaseline-source-custody.ts";
 import type {RebaselineValidationAccess} from "./chunk-progress.ts";
 import test from 'node:test';
@@ -347,6 +348,7 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
           candidateUse=true;
           return true;
           },ownerPackages:async(w,n)=>ownerState.readRebaselineOwnerPackages(w,n),current:c=>runtime.rebaselineCurrent(c)});
+    assert.deepEqual(await runtime.rebaselineCurrent(reordered(chain)),await runtime.rebaselineCurrent(chain));
     currentCandidate=candidate.current;
     const operationId='5'.repeat(64),native={preparation:{format:'wick-control-plane-rebaseline-preparation-v1',
           operationId,workspace,sourceNode:node,graphId:graph,priorManifestSHA256:baselineDigest,
@@ -357,6 +359,9 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
         deltaEnvelopeSHA256:envelopeHash(newDeltaBody),deltaLocalWrappedSHA256:'e'.repeat(64)};
     const candidateProof=JSON.stringify({action:'propose_rebaseline_candidate',workspace,actor_node:node,
         candidateSHA256:await nativeRebaselineCandidateDigest(native)});
+    // Native wire remains strict; only lossless private transport may carry it.
+    assert.equal(await candidate.enroll(reordered(native),candidateProof),null);
+    assert.deepEqual(decodeRebaselineRPC(JSON.stringify(native),32768),native);
     assert.equal(await candidate.enroll(native,'wrong-proof'),null);
     // Authorized candidate enrollment stores only signed public metadata,
     // never old package, private key, credential or ciphertext.
@@ -436,6 +441,17 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     const signedApproval=await signRebaselineApproval(reviewed,ownerProof,nonce,witness,signerEnv,
       candidate.current,consume,signerOptions);
       assert.ok(signedApproval);
+      const reorderedApproval={...reordered(signedApproval),proposal:{...reordered(signedApproval.proposal),
+        prior:{...reordered(signedApproval.proposal.prior),
+          physicalChain:reordered(signedApproval.proposal.prior.physicalChain)},
+        target:reordered(signedApproval.proposal.target),validator:reordered(signedApproval.proposal.validator)},
+        witness:reordered(signedApproval.witness)};
+      await assert.rejects(verifyRebaselineApproval(reorderedApproval,workspace,owner.publicKey,Math.floor(Date.now()/1000)));
+      assert.deepEqual(await verifyRebaselineApproval(orderedRebaselineRPCApproval(reorderedApproval),workspace,
+        owner.publicKey,Math.floor(Date.now()/1000)),signedApproval);
+      assert.throws(()=>orderedRebaselineRPCApproval({...reorderedApproval,extra:true}));
+      assert.throws(()=>orderedRebaselineRPCProposal({...reorderedApproval.proposal,target:{
+        ...reorderedApproval.proposal.target,extra:true}}));
       assert.ok(consumed);
     assert.deepEqual(await verifyRebaselineApproval(signedApproval,workspace,owner.publicKey,Math.floor(Date.now()/1000)),signedApproval);
     assert.equal(await signRebaselineApproval(reviewed,ownerProof,nonce,witness,signerEnv,candidate.current,consume,signerOptions),null);
@@ -657,6 +673,10 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     store.put(permitKey,validationPermit);
     const durablePermit=async p=>JSON.stringify(store.get(permitKey))===JSON.stringify(p),durableResult=async(p,
       r)=>await durablePermit(p)&&JSON.stringify(store.get(resultKey))===JSON.stringify(r);
+    const reorderedAccess={permit:{...reordered(validationPermit),body:{...reordered(validationPermit.body),
+      validator:reordered(validationPermit.body.validator)}},approval:reorderedApproval};
+    assert.deepEqual(orderedRebaselineRPCValidationAccess(reorderedAccess),{approval:signedApproval,permit:validationPermit});
+    assert.throws(()=>orderedRebaselineRPCValidationAccess({...reorderedAccess,extra:true}));
     grantCheck=async a=>validatorLive&&JSON.stringify(a.approval)===JSON.stringify(signedApproval)&&await durablePermit(a.permit);
     assert.deepEqual(await baseline.readStagedRebaselineEvidence(signedApproval),{manifest:stagedManifest,receipt:
         stagedReceipt,manifestSHA256:stagedDigest,receiptSHA256:stagedReceiptDigest,workspaceScope:newWorkspace});
@@ -747,6 +767,12 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
       clockedDetached,owner.privateKey),newProvision);
     const historicalFreeze=await envelopeRegistry.freezeRebaseline(signedApproval),historicalActivation=
       await baseline.activateRebaseline(signedApproval,historicalFreeze.freezeSHA256,newProvision);
+    const reorderedActivation={...reordered(historicalActivation),body:{...reordered(historicalActivation.body),
+      prior:{...reordered(historicalActivation.body.prior),physicalChain:reordered(historicalActivation.body.prior.physicalChain)},
+      target:historicalActivation.body.target?{...reordered(historicalActivation.body.target),
+        physicalChain:reordered(historicalActivation.body.target.physicalChain)}:null}};
+    assert.deepEqual(orderedRebaselineRPCActivation(reorderedActivation),historicalActivation);
+    assert.throws(()=>orderedRebaselineRPCActivation({...reorderedActivation,extra:true}));
     assert.equal(historicalActivation.body.target?.baselineReceiptSHA256,stagedReceiptDigest);
     await envelopeRegistry.settleRebaseline(signedApproval,historicalActivation);
       await baseline.finalizeRebaseline(signedApproval);

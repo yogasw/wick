@@ -4,7 +4,7 @@ import type {EnvelopeScope} from './key-envelope-contract.ts';
 import {parseEnvelopeScope} from './key-envelope-contract.ts';
 import type {PhysicalChain,PhysicalDelta,StorageEvidence} from './physical-delta-authority.ts';
 import {createPhysicalAuthority,parsePhysicalManifest,physicalPolicyStorageKey,
-    physicalActivationReady} from './physical-delta-authority.ts';
+    physicalActivationReady,orderedPhysicalRPCChain} from './physical-delta-authority.ts';
 import type {PhysicalDeltaPolicy} from './physical-delta-policy.ts';
 import {equalPhysical,verifySignedPhysicalPolicy,parsePhysicalPolicy,physicalHex} from './physical-delta-policy.ts';
 const deny=()=>Error('physical_delta_unavailable');
@@ -149,6 +149,7 @@ export function createPhysicalRuntime(env:PhysicalRuntimeEnv,store:Store,baselin
   // registry's independently verified baseline evidence, never request data.
   async function rebaselineCurrent(c:PhysicalChain){
     if(!readRebaselineBaseline)throw deny();
+    c=orderedPhysicalRPCChain(c);
     const readBaseline=readRebaselineBaseline;
     const p=await policy(c),durable=store.get<unknown>(policyKey(c));
     const head=await authority.rebaselineHead(c);

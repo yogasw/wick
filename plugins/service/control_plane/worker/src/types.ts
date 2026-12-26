@@ -164,8 +164,8 @@ export interface WorkerEnv {
   GATE_WORKSPACE_RECOVERY_DEPOSIT_PROPOSALS?:string
   GATE_KMS_UNLOCK_POLICY_ENABLED?:string
   KMS_NODE_APPROVAL?:{stageRegistration?(intent:unknown,credential:unknown,encryptedBundles:unknown):Promise<unknown>;requestRoutine(intent:unknown,credential:unknown):Promise<unknown>;releaseRoutine(intent:unknown,credential:unknown,sessionPublic:string,sessionSignature:string):Promise<unknown>}
-  JOIN_R2_ENVELOPE?:JoinR2EnvelopeRPC&{rebaselineValidation?(operation:string,intent:unknown,credential:unknown,
-      body?:Uint8Array):Promise<unknown>}
+  JOIN_R2_ENVELOPE?:JoinR2EnvelopeRPC&{rebaselineValidation?(operation:string,intent:string,credential:string,
+      body?:Uint8Array):Promise<string|Uint8Array>}
   JOIN_R2_CHUNK_READER?:JoinR2ChunkRPC
   JOIN_R2_RESTORE_OWNER?:{approve(intent:JoinRestoreIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof):Promise<unknown>;status?(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<{state:string;renewalScope?:JoinRestoreRenewalScope;recoveryIdentity?:JoinRecoveryIdentity;preview?:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}}>}
   JOIN_R2_SOURCE_EVIDENCE?:{evidence(workspace:string,source:string,dataset:string,graph:string):Promise<JoinSourceEvidence|null>}
@@ -195,8 +195,8 @@ export interface WorkerEnv {
   GATE_REBASELINE_OWNER_SETUP_ENABLED?:string
   REBASELINE_SOURCE_NODE_ID?:string
   REBASELINE_VALIDATOR_NODE_ID?:string
-  BASELINE_POLICY_DELIVERY?:{rebaselineSource?(intent:unknown,credential:unknown,body?:Uint8Array):
-      Promise<unknown>;
+  BASELINE_POLICY_DELIVERY?:{rebaselineSource?(intent:string,credential:string,body?:Uint8Array):
+      Promise<string>;
       read(intent:unknown,credential:unknown):Promise<unknown>;
       proposePhysical?(intent:unknown,credential:unknown,proposal:unknown):Promise<unknown>}
   OWNER_POLICY_STEPUP?:{rebaselineOverview?(proof:unknown):Promise<unknown>;

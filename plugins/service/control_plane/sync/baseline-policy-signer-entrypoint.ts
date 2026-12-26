@@ -1,3 +1,4 @@
+import {decodeRebaselineRPC,orderedRebaselineRPCProposal,orderedRebaselineRPCWitness} from "./rebaseline-rpc.ts";
 import {signRebaselineApproval,type RebaselineWitness} from "./rebaseline-approval.ts";
 import {WorkerEntrypoint} from "cloudflare:workers";
 import {signBaselinePolicy,signSourceJoinTrust,signPhysicalPolicy,resumePhysicalPolicy} from "./baseline-policy-signer.ts";
@@ -7,7 +8,7 @@ export class BaselinePolicySigner extends WorkerEntrypoint<BaselineSignerEnv>{
  signRebaseline(proposal:unknown,proof:unknown,nonce:string,witness:RebaselineWitness){
    const a=this.env.BASELINE_POLICY_AUTHORIZATION;
    if(this.env.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||!a?.rebaselineCurrent||!a.consumeRebaseline)return null;
-   return signRebaselineApproval(proposal,proof,nonce,witness,this.env,(...args)=>a.rebaselineCurrent!(...args),
+   return signRebaselineApproval(orderedRebaselineRPCProposal(proposal),proof,nonce,orderedRebaselineRPCWitness(witness),this.env,async(...args)=>decodeRebaselineRPC(await a.rebaselineCurrent!(...args),65536),
      (...args)=>a.consumeRebaseline!(...args));
  }
  sign(proposal:unknown,proof:unknown,nonce:unknown){return signBaselinePolicy(proposal,proof,nonce,this.env);}

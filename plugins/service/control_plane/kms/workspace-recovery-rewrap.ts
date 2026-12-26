@@ -1,3 +1,4 @@
+import {decodeRebaselineRPC,orderedRebaselineRPCApproval} from "../sync/rebaseline-rpc.ts";
 // Private Control & Security named entrypoint. No default fetch, R2 bucket
 // access, public grant, arbitrary decrypt operation, or plaintext key export.
 import {WorkerEntrypoint} from "cloudflare:workers";
@@ -188,6 +189,8 @@ export class WorkspaceRecoveryRewrapper extends WorkerEntrypoint<Env>{
   }catch{return false;}
  }
  async rewrapRebaseline(rawApproval:unknown,evidence:unknown){
+  rawApproval=orderedRebaselineRPCApproval(rawApproval);
+  evidence=decodeRebaselineRPC(evidence,262144);
   const e=this.env,w=e.WORKSPACE_ID;
   if(!await this.rebaselineReady())throw deny();
   const jwk=JSON.parse(e.PHYSICAL_DELTA_POLICY_PUBLIC_JWK!);
@@ -199,7 +202,7 @@ export class WorkspaceRecoveryRewrapper extends WorkerEntrypoint<Env>{
   if(!publicPin||seed.length!==32||encode(seed)!==e.WORKSPACE_RECOVERY_PRIVATE){seed.fill(0);
       throw deny();}
   const verifyCurrentApproval=async(raw:unknown)=>{
-   const a=await verifyCurrentRebaselineApproval(raw,w,ownerPin,Math.floor(Date.now()/1000),(...args)=>owner.rebaselineCurrent(...args));
+   const a=await verifyCurrentRebaselineApproval(raw,w,ownerPin,Math.floor(Date.now()/1000),async(...args)=>decodeRebaselineRPC(await owner.rebaselineCurrent(...args),65536));
    if(a.proposal.graphId!==e.JOIN_GRAPH_ID||a.proposal.sourceNode!==e.REBASELINE_SOURCE_NODE_ID||
      a.proposal.validator.nodeId!==e.REBASELINE_VALIDATOR_NODE_ID||
      a.proposal.workspaceRecoveryFingerprint!==publicPin.recoveryFingerprint)throw deny();
@@ -207,7 +210,7 @@ export class WorkspaceRecoveryRewrapper extends WorkerEntrypoint<Env>{
   };
   try{return await rewrapStagedWorkspaceForValidator(rawApproval,evidence,{
    seed,publicPin:bytes(publicPin.recoveryPublic),verifyCurrentApproval,
-   readStagedEvidence:a=>chunk.readStagedRebaselineEvidence(a),readStagedCustody:(a,s)=>envelopes.readRebaselineWorkspaceCustody(a,s),
+   readStagedEvidence:async a=>decodeRebaselineRPC(await chunk.readStagedRebaselineEvidence(a),262144),readStagedCustody:(a,s)=>envelopes.readRebaselineWorkspaceCustody(a,s),
    identity:async(workspace,node)=>workspace===w&&node===e.REBASELINE_VALIDATOR_NODE_ID?
      await e.JOIN_RECIPIENT_IDENTITY!.rebaselineValidatorIdentity(w,e.REBASELINE_SOURCE_NODE_ID!,node,
      e.JOIN_GRAPH_ID!) as Awaited<ReturnType<ValidationAuthorityDeps["identity"]>>:null,

@@ -22,12 +22,25 @@ try {
   const entry = `
  import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
  import {SQLiteStore} from './worker/src/store.ts';
+ import {machineFetch} from './worker/src/machine-ingress.ts';
+ import {canonicalNativePreparedEnvelopes,nativeRebaselineCandidateDigest} from './sync/rebaseline-candidate-authority.ts';
+ import {decodeRebaselineRPC} from './sync/rebaseline-rpc.ts';
+ export {BaselinePolicyDelivery} from './sync/owner-policy-stepup-entrypoint.ts';
  export {JoinAuthorityRegistry,PrivateJoinR2Envelope} from './sync/database-join-entrypoint.ts';
  export {WorkspaceRecoveryRewrapper} from './kms/workspace-recovery-rewrap.ts';
  export {KeyEnvelopeRegistry} from './sync/key-envelope-entrypoint.ts';
  export class FixtureState extends DurableObject {
   constructor(ctx,env){super(ctx,env);this.store=new SQLiteStore(ctx.storage);}
   count(){return this.store.get('provider')??0;}
+  candidateCount(){return this.store.get('candidate')??0;}
+  rebaselineReady(){return this.env.TEST_SOURCE_READY==="true";}
+  async enrollRebaseline(raw,cred){
+   const candidate=canonicalNativePreparedEnvelopes(decodeRebaselineRPC(raw,32768),'lab','1'.repeat(64),Math.floor(Date.now()/1000));
+   const c=decodeRebaselineRPC(cred,4096);
+   if(c.nodeId!=='source'||c.token!=='fixture'||c.sequence!==1||c.proof!=='A'.repeat(86))throw Error('wrong proof fixture');
+   this.store.atomic(tx=>tx.put('candidate',(tx.get('candidate')??0)+1));
+   return {status:'awaiting-owner',proposalSHA256:await nativeRebaselineCandidateDigest(candidate)};
+  }
   fail(){this.store.atomic(tx=>tx.put('provider',(tx.get('provider')??0)+1));throw Error('unexpected provider call');}
   rebaselineCurrent(){return this.fail();}
   readStagedRebaselineEvidence(){return this.fail();}
@@ -55,13 +68,44 @@ try {
    const poll={action:'rebaseline_validation_poll',workspace:'lab',actor_node:v,operationId:'a'.repeat(64),validatorNode:v};
    const cred={nodeId:v,token:'fixture',sequence:1,proof:'A'.repeat(86)};
    const ready=await j.rebaselineReady(),kmsReady=await e.WORKSPACE_RECOVERY_REWRAPPER.rebaselineReady();
-   const missing=ready?(await e.ENVELOPE.rebaselineValidation('poll',poll,cred)).permit===null:await deny(()=>e.ENVELOPE.rebaselineValidation('poll',poll,cred));
-   const self=await deny(()=>e.ENVELOPE.rebaselineValidation('poll',{...poll,actor_node:'source',validatorNode:'source'},{...cred,nodeId:'source'}));
-   const invalid=await deny(()=>e.ENVELOPE.rebaselineValidation('poll',poll,{...cred,token:'wrong'}));
-   const badRoute=await deny(()=>e.ENVELOPE.rebaselineValidation('generic_read',poll,cred));
+   const missing=ready?JSON.parse(await e.ENVELOPE.rebaselineValidation('poll',JSON.stringify(poll),JSON.stringify(cred))).permit===null:await deny(()=>e.ENVELOPE.rebaselineValidation('poll',JSON.stringify(poll),JSON.stringify(cred)));
+   const self=await deny(()=>e.ENVELOPE.rebaselineValidation('poll',JSON.stringify({...poll,actor_node:'source',validatorNode:'source'}),JSON.stringify({...cred,nodeId:'source'})));
+   const invalid=await deny(()=>e.ENVELOPE.rebaselineValidation('poll',JSON.stringify(poll),JSON.stringify({...cred,token:'wrong'})));
+   const badRoute=await deny(()=>e.ENVELOPE.rebaselineValidation('generic_read',JSON.stringify(poll),JSON.stringify(cred)));
    const prepare=await deny(()=>j.prepare({}));
    const rewrap=await deny(()=>e.WORKSPACE_RECOVERY_REWRAPPER.rewrapRebaseline({},{}));
-   return {ready,kmsReady,missing,self,invalid,badRoute,prepare,rewrap,privateProviderCalls:await f.count()};
+   const now=Math.floor(Date.now()/1000),op='a'.repeat(64),graph='1'.repeat(64);
+   const H=c=>c.repeat(64);
+   const candidate={preparation:{format:'wick-control-plane-rebaseline-preparation-v1',
+     operationId:op,workspace:'lab',sourceNode:'source',graphId:graph,priorManifestSHA256:H('b'),
+     priorPhysicalProvisionSHA256:H('c'),priorChain:{workspace:'lab',sender:'source',receiver:'source',
+     dataset:'sqlite-db',keyId:'old-delta',keyEpoch:1,graphId:graph,rootReceiptSHA256:H('d'),policyEpoch:1},
+     priorHead:{generation:1,receiptSHA256:H('d')},snapshotId:'rb-'+op,keyId:'rb-data-'+op,
+     keyEpoch:2,policyEpoch:2,deltaKeyId:'rb-delta-'+op,deltaKeyEpoch:2,
+     localRecoveryFingerprint:H('e'),workspaceRecoveryFingerprint:H('f'),issuedAt:now-1,expiresAt:now+300},
+     localEnvelopeSHA256:H('2'),workspaceEnvelopeSHA256:H('3'),deltaEnvelopeSHA256:H('4'),deltaLocalWrappedSHA256:H('5')};
+   const reversed=Object.fromEntries(Object.entries(candidate).reverse()),oldOrderDenied=await deny(()=>canonicalNativePreparedEnvelopes(reversed,'lab',graph,now));
+   const h=await nativeRebaselineCandidateDigest(candidate),intent={action:'propose_rebaseline_candidate',workspace:'lab',actor_node:'source',candidateSHA256:h};
+   const sourceCred={nodeId:'source',token:'fixture',sequence:1,proof:'A'.repeat(86)};
+   const edge={...e,DASHBOARD_ORIGIN:'https://owner.example',GATE_MACHINE_ORIGIN:'https://machine.example',
+     GATE_MACHINE_INGRESS_ENABLED:'true',NODE_REQUEST_AUTH:'proof-v1',ENROLLED_SYNC_CHUNK_IDENTITY:'true',
+     GATE_OWNER_POLICY_STEPUP_ENABLED:'true',GATE_REBASELINE_OWNER_SETUP_ENABLED:e.REBASELINE_OWNER_APPROVAL_ENABLED,
+     GATE_MACHINE_RATE_LIMITER:{limit:()=>({success:true})},JOIN_R2_ENVELOPE:e.ENVELOPE};
+   const b64=v=>btoa(JSON.stringify(v)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+   const request=(i,body=candidate)=>new Request('https://machine.example/v1/device/rebaseline-source/propose',
+     {method:'POST',headers:{'cf-connecting-ip':'192.0.2.1','content-type':'application/json','content-length':String(JSON.stringify(body).length),
+       'Wick-Chunk-Intent':b64(i),'Wick-Chunk-Credential':b64(sourceCred)},body:JSON.stringify(body)});
+   const sourceResponse=await machineFetch(request(intent),edge);
+   const sourceBadOrder=await machineFetch(request(Object.fromEntries(Object.entries(intent).reverse())),edge);
+   const sourceBadDigest=await machineFetch(request({...intent,candidateSHA256:H('6')}),edge);
+   const sourceBadCandidate=await machineFetch(request(intent,reversed),edge);
+   const validator=await machineFetch(new Request('https://machine.example/v1/device/rebaseline-validation/poll',
+      {method:'POST',headers:{'cf-connecting-ip':'192.0.2.1','Wick-Rebaseline-Validation-Intent':b64(poll),
+       'Wick-Rebaseline-Validation-Credential':b64(cred)}}),edge);
+   return {ready,kmsReady,missing,self,invalid,badRoute,prepare,rewrap,privateProviderCalls:await f.count(),
+     sourceStatus:sourceResponse.status,sourceBadOrder:sourceBadOrder.status,sourceBadDigest:sourceBadDigest.status,
+     sourceBadCandidate:sourceBadCandidate.status,validatorStatus:validator.status,oldOrderDenied,
+     candidateCount:await f.candidateCount()};
   }
  }
  `;
@@ -123,9 +167,12 @@ try {
     const flags = [
       text('WORKSPACE_ID', 'lab'),
       text('JOIN_GRAPH_ID', '1'.repeat(64)),
+      text('SYNC_AUTHORITY_GRAPH_ID', '1'.repeat(64)),
+      text('TEST_SOURCE_READY',name==='on'?'true':'false'),
       text('JOIN_MODE', 'reviewed'),
       text('JOIN_SIGNING_JWK', priv),
       text('JOIN_R2_RESTORE_ENABLED', 'true'),
+      text('OWNER_POLICY_STEPUP_ENABLED', 'true'),
       text('JOIN_PASSKEY_REQUIRED', 'true'),
       text('WORKSPACE_RECOVERY_DEPOSIT_ENABLED', 'true'),
       text('WORKSPACE_RECOVERY_RELEASE_ENABLED', 'true'),
@@ -156,6 +203,7 @@ try {
       durable('CHUNK_PROGRESS', 'FixtureState'),
       durable('KEY_ENVELOPE_REGISTRY', 'KeyEnvelopeRegistry'),
       binding('ENVELOPE', name, 'PrivateJoinR2Envelope'),
+      binding('BASELINE_POLICY_DELIVERY',name,'BaselinePolicyDelivery'),
       binding('WORKSPACE_RECOVERY_REWRAPPER', name, 'WorkspaceRecoveryRewrapper')
     ];
     const classes = ['JoinAuthorityRegistry', 'FixtureState', 'KeyEnvelopeRegistry']
@@ -229,13 +277,20 @@ try {
         badRoute: true,
         prepare: true,
         rewrap: true,
-        privateProviderCalls: 0
+        privateProviderCalls: 0,
+        sourceStatus: name==='off'?404:name==='on'?200:403,
+        sourceBadOrder: name==='off'?404:403,
+        sourceBadDigest: name==='off'?404:403,
+        sourceBadCandidate: name==='off'?404:403,
+        validatorStatus: name==='off'?404:name==='on'?200:403,
+        oldOrderDenied:true,
+        candidateCount: name==='on'?1:0
       },
       name
     );
   }
   console.log(
-    'PASS: actual local named private Join/SQLite + RKMS capability, default-off/partial/wrong-key deny, exact configured not-yet-granted poll only, no owner/provider I/O'
+    'PASS: actual Gate source ingress → Security → Owner fixture DO: exact candidate 200, altered order/digest denied; named Join/SQLite + RKMS validator poll, default-off/partial/wrong-key deny, no provider I/O'
   );
 } finally {
   proc?.kill();

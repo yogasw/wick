@@ -1,3 +1,4 @@
+import {decodeRebaselineRPC,orderedRebaselineRPCApproval,orderedRebaselineRPCActivationBody,orderedRebaselineRPCActivation,orderedRebaselineRPCWitness,orderedRebaselineRPCDetachedEvidence} from "./rebaseline-rpc.ts";
 import type {JoinRestoreIntent} from "./join-r2-restore-policy.ts";
 import {signRebaselineActivation,type RebaselineActivationBody,type SignedRebaselineActivation} from "./rebaseline-activation.ts";
 import {physicalHex} from "./physical-delta-policy.ts";
@@ -12,6 +13,8 @@ import {createRebaselineOwnerStepUp,verifyRebaselineApproval,type RebaselineWitn
 import {createRebaselineOwnerBoundary} from "./rebaseline-owner-boundary.ts";
 import {parseRebaselineReference} from "./rebaseline-owner-view.ts";
 import type {ChunkProgressRegistry} from "./chunk-progress-entrypoint.ts";
+type ProgressResult<K extends keyof ChunkProgressRegistry["progress"]> =
+  ChunkProgressRegistry["progress"][K] extends (...args:any[])=>infer R?Awaited<R>:never;
 import type {PhysicalChain} from "./physical-delta-authority.ts";
 import {digest} from "../worker/src/auth.ts";
 import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
@@ -130,11 +133,12 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
           const r=await env.JOIN_RECIPIENT_IDENTITY!.rebaselineValidatorIdentity(workspace,node,validator,graph) as any;
           return r?.live===true&&r.nodeId===validator?{nodeId:r.nodeId,proofFingerprint:r.proofFingerprint,
               recoveryFingerprint:r.recoveryFingerprint,mode:r.mode}:null;
-        },current:(chain:PhysicalChain)=>chunk.rebaselineCurrent(chain)});
+        },current:async(chain:PhysicalChain)=>decodeRebaselineRPC(await chunk.rebaselineCurrent(JSON.stringify(chain)),65536)});
       this.rebaselineStepup=createRebaselineOwnerStepUp(store,env,{beginMapping:(...a)=>
           env.LEGACY_GATE_PASSKEY_POLICY!.beginMapping!(...a),finishMapping:(...a)=>
           env.LEGACY_GATE_PASSKEY_POLICY!.finishMapping!(...a)},this.rebaselineCandidate.current,
-        (...a)=>env.BASELINE_POLICY_SIGNER!.signRebaseline!(...a),async(raw,workspace,now)=>
+        async(...a)=>{const signed=await env.BASELINE_POLICY_SIGNER!.signRebaseline!(...a);
+          return signed?orderedRebaselineRPCApproval(signed):null;},async(raw,workspace,now)=>
           verifyRebaselineApproval(raw,workspace,await verifyPin(),now));
       this.rebaselineOwner=createRebaselineOwnerBoundary({env,graph:g,sourceNode:source,
         sourcePin:env.BASELINE_POLICY_DEVICE_PIN,ready:()=>
@@ -142,7 +146,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
         const ref=await this.rebaselineCandidate!.retainedReference(w,source,g);
         return ref?this.rebaselineStepup!.readRetainedForActivation(w,source,ref.operationId,ref.proposalSHA256):null;
       },readEvidence:async a=>{
-        const state=await chunk.rebaselineOwnerEvidence(a),validation=env.JOIN_REGISTRY?.getByName(w);
+        const state=decodeRebaselineRPC<ProgressResult<"rebaselineOwnerEvidence">>(await chunk.rebaselineOwnerEvidence(a),262144),validation=env.JOIN_REGISTRY?.getByName(w);
         if(state.status==="approved"||state.status==="staging"||state.status==="blocked")return {status:
             state.status,...("progress" in state&&state.progress?{progress:state.progress}:{})};
         if(!("committed" in state)||!state.committed)throw Error("rebaseline_unavailable");
@@ -180,13 +184,16 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
   rebaselineBegin(ref:unknown,proof:unknown){return this.rebaselineOwner?.begin(ref,proof)??null;}
   rebaselineFinish(ref:unknown,proof:unknown,assertion:unknown){return this.rebaselineOwner?.finish(ref,proof,assertion)??null;}
   rebaselineStatus(ref:unknown,proof:unknown){return this.rebaselineOwner?.status(ref,proof)??null;}
-  rebaselineCurrent(workspace:string,node:string,graph:string){return this.rebaselineCandidate?.current(workspace,node,graph)??null;}
+  async rebaselineCurrent(workspace:string,node:string,graph:string){
+    return JSON.stringify(await this.rebaselineCandidate?.current(workspace,node,graph)??null);
+  }
   consumeRebaseline(...a:Parameters<ReturnType<typeof createRebaselineOwnerStepUp>["consume"]>){
-      return this.rebaselineStepup?.consume(...a)??false;}
+      return this.rebaselineStepup?.consume(a[0],a[1],orderedRebaselineRPCWitness(a[2]),a[3])??false;}
   async enrollRebaseline(raw:unknown,credential:unknown){
     if(!this.rebaselineCandidate||!this.env.CHUNK_PROGRESS||
       !await this.env.CHUNK_PROGRESS.getByName(this.env.WORKSPACE_ID!).rebaselineReady())return null;
-    return this.rebaselineCandidate.enroll(raw,credential);
+    return this.rebaselineCandidate.enroll(
+      decodeRebaselineRPC(raw,32768),decodeRebaselineRPC(credential,4096));
   }
   // Called only after the existing machine proof boundary authenticates the
   // exact source and consumes a fresh sequence. No Gate owner access.
@@ -201,7 +208,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
         if(!ref)return null;
       const a=await this.rebaselineStepup.readRetainedForActivation(w,i.sourceNode,ref.operationId,ref.proposalSHA256);
         if(!a)return null;
-      const chunk=e.CHUNK_PROGRESS.getByName(w),proof=await chunk.activeRebaselineJoinEvidence(a,i);
+      const chunk=e.CHUNK_PROGRESS.getByName(w),proof=decodeRebaselineRPC<ProgressResult<"activeRebaselineJoinEvidence">>(await chunk.activeRebaselineJoinEvidence(a,i),262144);
       const r=new SQLiteStore(this.ctx.storage).get<{approval:SignedRebaselineApproval;
           pkg:StagedSourcePackage;
           bundle:string}>("rebaseline:source-custody:"+ref.operationId),old=this.stepup.readRebaselineOwnerPackages(w,i.sourceNode);
@@ -214,7 +221,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
         proof.activation.body.decidedAt)||source.policy.capture.Scope.KeyID!==a.proposal.target.keyId||
         source.policy.capture.ExpectedSchema!==a.proposal.schemaSHA256||
         source.policy.envelope_sha256!==a.proposal.target.envelopeSHA256||
-        JSON.stringify(await chunk.activeRebaselineJoinEvidence(a,i))!==JSON.stringify(proof))return null;
+        JSON.stringify(decodeRebaselineRPC<ProgressResult<"activeRebaselineJoinEvidence">>(await chunk.activeRebaselineJoinEvidence(a,i),262144))!==JSON.stringify(proof))return null;
       const v=proof.evidence;
       return {workspace:w,sourceNode:i.sourceNode,graphId:g,manifestDigest:v.manifestDigest,receiptDigest:
           v.receiptDigest,keyId:a.proposal.target.keyId,keyEpoch:v.keyEpoch,policyEpoch:v.policyEpoch,recoveryFingerprint:
@@ -234,13 +241,13 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
         if(!a)return null;
       const chunk=this.env.CHUNK_PROGRESS.getByName(workspace),envs=
         this.env.KEY_ENVELOPE_REGISTRY!.getByName(workspace),validation=this.env.JOIN_REGISTRY?.getByName(workspace);
-      let receipt=await chunk.retainedRebaselineDecision(a);
+      let receipt=decodeRebaselineRPC<ProgressResult<"retainedDecision">>(await chunk.retainedRebaselineDecision(a),262144);
       if(!receipt){
         // Expired operation never grants a new root. Release an exact
         // recorded freeze only with the authority's durable no-CAS abort.
         if(a.proposal.expiresAt<=Math.floor(Date.now()/1000)){
           const freeze=await envs.retainedRebaselineFreeze(a);
-          if(freeze){const aborted=await chunk.abortRebaseline(a,freeze);
+          if(freeze){const aborted=decodeRebaselineRPC<ProgressResult<"abortRebaseline">>(await chunk.abortRebaseline(a,freeze),262144);
               await envs.settleRebaseline(a,aborted);}
           return null;
         }
@@ -251,13 +258,13 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
         const candidate=await validation.activationCandidate(a);
         if(!candidate){await validation.prepare(a);
             return null;}
-        const stage=await chunk.readStagedRebaselineEvidence(a);
+        const stage=decodeRebaselineRPC<ProgressResult<"readStagedRebaselineEvidence">>(await chunk.readStagedRebaselineEvidence(a),262144);
         if(stage.manifestSHA256!==candidate.manifestSHA256||stage.receiptSHA256!==candidate.receiptSHA256)return null;
-        const detached=await validation.readDetached(a,stage.manifestSHA256,stage.receiptSHA256);
+        const detached=orderedRebaselineRPCDetachedEvidence(await validation.readDetached(a,stage.manifestSHA256,stage.receiptSHA256));
         if(!detached)return null;
         const provisioning=await this.signedRebaselinePhysical(a,stage.manifest,stage.receipt,detached);
         const freeze=await envs.freezeRebaseline(a);
-        receipt=await chunk.activateRebaseline(a,freeze.freezeSHA256,provisioning);
+        receipt=decodeRebaselineRPC<ProgressResult<"activateRebaseline">>(await chunk.activateRebaseline(a,freeze.freezeSHA256,provisioning),262144);
       }
       if(receipt.body.decision==="abort"){await envs.settleRebaseline(a,receipt);
           return null;}
@@ -277,7 +284,8 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
         if(ref.sourceNode!==node)return null;
       const proposal=await this.rebaselineCandidate.review(workspace,node,this.env.SYNC_AUTHORITY_GRAPH_ID!);
       if(!proposal||proposal.operationId!==ref.operationId)return null;
-      return this.rebaselineStepup.readForSource(proposal,workspace,node,ref.proposalSHA256);
+      const a=await this.rebaselineStepup.readForSource(proposal,workspace,node,ref.proposalSHA256);
+      return a?JSON.stringify(a):null;
     }catch{return null;}
   }
   private async sourceProvisioning(){
@@ -315,7 +323,8 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
             keyEpoch:t.deltaKeyEpoch,recoveryFingerprint:t.sourceRecoveryFingerprint,envelopeSHA256:t.deltaEnvelopeSHA256})];
         for(const s of scopes)if(await envs.verifyRebaselineReplica(a,s)!==true)return false;
         return envs.rebaselineStageFence(a);
-      },custody,detached:(...a)=>e.JOIN_REGISTRY!.getByName(w).readDetached(...a)});
+      },custody,detached:async(...a)=>orderedRebaselineRPCDetachedEvidence(
+        await e.JOIN_REGISTRY!.getByName(w).readDetached(...a))});
     return {factory,store,custodyPin,custody};
   }
   private async sourceSigningKey(){
@@ -329,6 +338,8 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
     return crypto.subtle.importKey("jwk",j,{name:"ECDSA",namedCurve:"P-256"},false,["sign"]);
   }
   async signRebaselineDecision(body:RebaselineActivationBody,approval:SignedRebaselineApproval){
+    body=orderedRebaselineRPCActivationBody(body);
+    approval=orderedRebaselineRPCApproval(approval);
     const e=this.env,w=e.WORKSPACE_ID!;
     if(e.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||!e.CHUNK_PROGRESS||!e.CHUNK_RECEIPT_PRIVATE_JWK||
       !e.REBASELINE_ACTIVATION_PUBLIC_JWK||body.workspace!==w)throw Error("rebaseline_unavailable");
@@ -358,6 +369,8 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
         });
   }
   async recoverRebaselineDecision(body:RebaselineActivationBody,approval:SignedRebaselineApproval){
+    body=orderedRebaselineRPCActivationBody(body);
+    approval=orderedRebaselineRPCApproval(approval);
     if(this.env.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||body.workspace!==this.env.WORKSPACE_ID||
       !this.env.CHUNK_PROGRESS||!await this.env.CHUNK_PROGRESS.getByName(body.workspace).preparedRebaselineDecision(body))return null;
     const store=new SQLiteStore(this.ctx.storage),r=store.get<{body:RebaselineActivationBody;
@@ -366,10 +379,12 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
     return r&&JSON.stringify(r.body)===JSON.stringify(body)&&JSON.stringify(r.approval)===JSON.stringify(approval)?r.receipt??null:null;
   }
   async signedRebaselineSource(a:SignedRebaselineApproval){
+    a=orderedRebaselineRPCApproval(a);
     const {factory}=await this.sourceProvisioning();
       return factory.signSource(a,await this.sourceSigningKey());
   }
   async recordRebaselineCustody(a:SignedRebaselineApproval,bundle:string){
+    a=orderedRebaselineRPCApproval(a);
     const {factory,store,custodyPin}=await this.sourceProvisioning(),pkg=await factory.signSource(a,await this.sourceSigningKey());
     await factory.verifySource(a,pkg);
     if(!await verifyRebaselineSourceCustody(bundle,pkg,custodyPin,Math.floor(Date.now()/1000)))return false;
@@ -381,6 +396,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
     });
   }
   async rebaselineSourceCustodyVerified(a:SignedRebaselineApproval){
+    a=orderedRebaselineRPCApproval(a);
     try{
       const {factory,store,custody}=await this.sourceProvisioning(),r=store.get<{pkg:
           StagedSourcePackage}>("rebaseline:source-custody:"+a.proposal.operationId);
@@ -398,15 +414,14 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
     if(!r?.pkg)throw Error("rebaseline_unavailable");
     return factory.signProvision(a,r.pkg,manifest,receipt,detached,await this.sourceSigningKey());
   }
-  async verifyRebaselinePhysical(a:SignedRebaselineApproval,manifest:
-    Parameters<ReturnType<typeof createRebaselineSourceProvisioning>["verifyProvision"]>[2],receipt:
-    Parameters<ReturnType<typeof createRebaselineSourceProvisioning>["verifyProvision"]>[3],detached:
-    Parameters<ReturnType<typeof createRebaselineSourceProvisioning>["verifyProvision"]>[4],raw:unknown){
-    try{const {factory,store}=await this.sourceProvisioning(),r=store.get<{pkg:
+  async verifyRebaselinePhysical(a:SignedRebaselineApproval,manifest:string,receipt:string,detached:string,raw:unknown){
+    try{a=orderedRebaselineRPCApproval(a);
+      const {factory,store}=await this.sourceProvisioning(),r=store.get<{pkg:
           StagedSourcePackage}>("rebaseline:source-custody:"+a.proposal.operationId);
-        if(!r?.pkg||typeof raw!=="string")return null;
-        return factory.verifyProvision(a,r.pkg,manifest,receipt,detached,raw);
-        }catch{return null;}
+        if(!r?.pkg||typeof raw!=="string")return "null";
+        return JSON.stringify(await factory.verifyProvision(a,r.pkg,decodeRebaselineRPC(manifest,65536),
+          decodeRebaselineRPC(receipt,4096),decodeRebaselineRPC(detached,4096),raw));
+        }catch{return "null";}
   }
   async registrationCandidate(node:unknown,proof:unknown){
     const env=this.env,workspace=env.WORKSPACE_ID;
@@ -504,15 +519,18 @@ export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
   const e=this.env,w=e.WORKSPACE_ID,source=e.REBASELINE_SOURCE_NODE_ID,g=e.SYNC_AUTHORITY_GRAPH_ID;
   const fail=()=>Error("rebaseline_unavailable"),hash=/^[a-f0-9]{64}$/u;
   if(e.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||!w||!source||!g||!e.SYNC_NODE_IDENTITY||!e.CHUNK_PROGRESS||
-    !e.KEY_ENVELOPE_REGISTRY||!raw||typeof raw!=="object"||!credential||typeof credential!=="object")throw fail();
-  const i=raw as Record<string,unknown>,c=credential as Record<string,unknown>,{action,workspace,actor_node}=i;
+    !e.KEY_ENVELOPE_REGISTRY)throw fail();
+  const i=decodeRebaselineRPC<Record<string,unknown>>(raw,2048),
+    c=decodeRebaselineRPC<Record<string,unknown>>(credential,4096);
+  if(!i||Array.isArray(i)||typeof i!=="object"||!c||Array.isArray(c)||typeof c!=="object")throw fail();
+  const {action,workspace,actor_node}=i;
   if(workspace!==w||actor_node!==source||Object.keys(c).length!==4||c.nodeId!==source||typeof c.token!=="string"||
     !Number.isSafeInteger(c.sequence)||Number(c.sequence)<1||typeof c.proof!=="string"||c.proof.length!==86)throw fail();
   const chunk=e.CHUNK_PROGRESS.getByName(w),owner=state(e),envs=e.KEY_ENVELOPE_REGISTRY.getByName(w);
   if(!await chunk.rebaselineReady())throw fail();
   const live=()=>e.SYNC_NODE_IDENTITY!.isProofRegisteredAndNotRevoked(w,source);
   const authenticate=async()=>{
-    const n=await e.SYNC_NODE_IDENTITY!.authenticateIntent(w,source,c.token,c.sequence,c.proof,JSON.stringify(raw));
+    const n=await e.SYNC_NODE_IDENTITY!.authenticateIntent(w,source,c.token,c.sequence,c.proof,raw as string);
     if(n?.workspace!==w||n.nodeId!==source||!await live())throw fail();
   };
   if(action==="propose_rebaseline_candidate"){
@@ -523,9 +541,9 @@ export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
       JSON.stringify(i)!==JSON.stringify({action,workspace,actor_node,candidateSHA256:i.candidateSHA256}))throw fail();
     // The candidate authority consumes this exact proof itself. No duplicate
     // sequence consumption or stage/envelope write before owner approval.
-    const result=await owner.enrollRebaseline(candidate,c);
+    const result=await owner.enrollRebaseline(text,credential);
       if(!result||!await live())throw fail();
-      return result;
+      return JSON.stringify(result);
   }
   const ref=parseRebaselineReference({operationId:i.operationId,proposalSHA256:i.proposalSHA256,sourceNode:
       actor_node}),prefix={action,workspace,actor_node,operationId:ref.operationId,proposalSHA256:ref.proposalSHA256};
@@ -535,13 +553,14 @@ export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
     const canonical={...prefix,purpose:scope.purpose,dataset:scope.dataset,sender:scope.sender,receiver:
         scope.receiver,keyId:scope.keyId,keyEpoch:scope.keyEpoch,recoveryFingerprint:scope.recoveryFingerprint,envelopeSHA256:scope.envelopeSHA256};
     if(JSON.stringify(canonical)!==JSON.stringify(i)||!body||body.length<1024||body.length>16384||!await live())throw fail();
-    const a=await owner.readRebaselineApproval(w,source,ref);
+    const signed=await owner.readRebaselineApproval(w,source,ref);
+    const a=signed?decodeRebaselineRPC<SignedRebaselineApproval>(signed,65536):null;
     if(!a)throw fail();
     // The staged envelope authority independently consumes the signed intent
     // and verifies exact body digest, then immutable provider readback.
     const result=await envs.publishRebaseline(a,scope,body,c);
       if(result?.verified!==true||!await live())throw fail();
-      return result;
+      return JSON.stringify(result);
   }
   if(action==="record_rebaseline_custody"){
     if(!body||body.length>262144||typeof i.custodySHA256!=="string"||!hash.test(i.custodySHA256)||
@@ -549,9 +568,10 @@ export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
     const text=new TextDecoder("utf-8",{fatal:true}).decode(body);
     if(await physicalHex(text)!==i.custodySHA256)throw fail();
       await authenticate();
-    const a=await owner.readRebaselineApproval(w,source,ref);
+    const signed=await owner.readRebaselineApproval(w,source,ref);
+    const a=signed?decodeRebaselineRPC<SignedRebaselineApproval>(signed,65536):null;
     if(!a||!await owner.recordRebaselineCustody(a,text)||!await live())throw fail();
-      return {verified:true};
+      return JSON.stringify({verified:true});
   }
   if(body!==undefined||JSON.stringify(i)!==JSON.stringify(prefix)||!["read_rebaseline_approval",
     "read_rebaseline_setup","verify_rebaseline_setup","read_rebaseline_activation"].includes(String(action)))throw fail();
@@ -561,17 +581,18 @@ export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
       if(!result||!await live())throw fail();
       return result;
   }
-  const a=await owner.readRebaselineApproval(w,source,ref);
+  const signed=await owner.readRebaselineApproval(w,source,ref);
+    const a=signed?decodeRebaselineRPC<SignedRebaselineApproval>(signed,65536):null;
     if(!a)throw fail();
   if(action==="read_rebaseline_approval"){
     await envs.stageRebaseline(a);
       await chunk.stageRebaseline(a);
     if(!await live())throw fail();
-      return {approval:a};
+      return JSON.stringify({approval:a});
   }
   const pkg=await owner.signedRebaselineSource(a);
     if(!pkg||!await live())throw fail();
-  return action==="read_rebaseline_setup"?{approval:a,package:pkg}:{verified:true};
+  return JSON.stringify(action==="read_rebaseline_setup"?{approval:a,package:pkg}:{verified:true});
  }
 
  private async physical(raw:unknown,credential:unknown,proposal?:unknown){

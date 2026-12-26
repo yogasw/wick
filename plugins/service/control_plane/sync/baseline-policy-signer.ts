@@ -30,8 +30,7 @@ export interface BaselineSignerEnv extends WorkerEnv {
  BASELINE_POLICY_DEVICE_PIN?:string;
  BASELINE_POLICY_ELIGIBILITY?:{eligible(probe:unknown):Promise<boolean>};
  BASELINE_POLICY_AUTHORIZATION?:{consume(nonce:string,proposalDigest:string,jwtDigest:string):Promise<boolean>;
-     rebaselineCurrent?(workspace:string,node:string,graph:string):
-     Promise<import("./rebaseline-approval.ts").RebaselineCurrentEvidence|null>;
+     rebaselineCurrent?(workspace:string,node:string,graph:string):Promise<string>;
      consumeRebaseline?(operationId:string,nonce:string,witness:import("./rebaseline-approval.ts").RebaselineWitness,
      jwtDigest:string):Promise<boolean>;
      consumePhysical?(nonce:string,proposalDigest:string,jwtDigest:string):Promise<boolean>;

@@ -1,3 +1,5 @@
+import type {PhysicalChain} from "./physical-delta-authority.ts";
+import {decodeRebaselineRPC,orderedRebaselineRPCApproval,orderedRebaselineRPCActivation,orderedRebaselineRPCActivationBody,orderedRebaselineRPCValidationAccess,orderedRebaselineRPCDetachedEvidence} from "./rebaseline-rpc.ts";
 import type {OwnerPolicyStepUpState} from "./owner-policy-stepup-entrypoint.ts";
 import type {KeyEnvelopeRegistry} from "./key-envelope-entrypoint.ts";
 import type {ProgressDeps,RebaselineValidationAccess} from "./chunk-progress.ts";
@@ -67,8 +69,8 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
           if(Object.keys(j).length!==4||j.kty!=="EC"||j.crv!=="P-256"||j.d!==undefined)throw Error("rebaseline_unavailable");
           return crypto.subtle.importKey("jwk",j,{name:"ECDSA",namedCurve:"P-256"},true,["verify"]);
           };
-      rb={workspace:w,ownerPin:pin(env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK!),current:(...a)=>
-          owner.rebaselineCurrent(...a),resolveCommitted:(...a)=>envs.resolveRebaselineCommitted(...a),verifyReplica:(...a)=>
+      rb={workspace:w,ownerPin:pin(env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK!),current:async(...a)=>
+          decodeRebaselineRPC(await owner.rebaselineCurrent(...a),65536),resolveCommitted:(...a)=>envs.resolveRebaselineCommitted(...a),verifyReplica:(...a)=>
           envs.verifyRebaselineReplica(...a),
         checkEnvelopeFence:a=>envs.rebaselineStageFence(a),verifyHistoricalReceipt:r=>
           env.PHYSICAL_DELTA_SIGNER!.verifyRoot(r),verifySourceCustody:a=>owner.rebaselineSourceCustodyVerified(a),
@@ -77,9 +79,12 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
           await envs.rebaselinePrivateReady()===true,
         activation:{receiptPin:pin(env.REBASELINE_ACTIVATION_PUBLIC_JWK!),verifyFreeze:(...a)=>
             envs.rebaselineActivationFence(...a),freezeRecorded:(...a)=>envs.rebaselineFreezeRecorded(...a),
-          readDetached:(...a)=>validation.readDetached(...a),verifyProvision:(...a)=>
-            owner.verifyRebaselinePhysical(...a),signReserved:(...a)=>owner.signRebaselineDecision(...a),recoverSignature:
-            (...a)=>owner.recoverRebaselineDecision(...a),
+          readDetached:async(...a)=>orderedRebaselineRPCDetachedEvidence(await validation.readDetached(...a)),
+          verifyProvision:async(a,m,r,d,p)=>decodeRebaselineRPC(await owner.verifyRebaselinePhysical(a,
+            JSON.stringify(m),JSON.stringify(r),JSON.stringify(d),p),65536),
+          signReserved:async(...a)=>orderedRebaselineRPCActivation(await owner.signRebaselineDecision(...a)),
+          recoverSignature:async(...a)=>{const r=await owner.recoverRebaselineDecision(...a);
+            return r?orderedRebaselineRPCActivation(r):null;},
           envelopesSettled:(...a)=>envs.rebaselineSettlementVerified(...a),
           validatorLive:async a=>{
             const p=a.proposal;
@@ -116,31 +121,43 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
     this.physical=createPhysicalRuntime(env,store,p=>this.progress.physicalBaselineEvidence(p),p=>
       this.progress.rebaselineBaselineEvidence(p));
   }
-  stageRebaseline(...a:Parameters<typeof this.progress.stageRebaseline>){return this.progress.stageRebaseline(...a);}
-  activateRebaseline(...a:Parameters<typeof this.progress.activateRebaseline>){return this.progress.activateRebaseline(...a);}
-  abortRebaseline(...a:Parameters<typeof this.progress.abortRebaseline>){return this.progress.abortRebaseline(...a);}
-  finalizeRebaseline(...a:Parameters<typeof this.progress.finalizeRebaseline>){return this.progress.finalizeRebaseline(...a);}
+  stageRebaseline(...a:Parameters<typeof this.progress.stageRebaseline>){a[0]=orderedRebaselineRPCApproval(a[0]);
+      return this.progress.stageRebaseline(...a);}
+  async activateRebaseline(...a:Parameters<typeof this.progress.activateRebaseline>){a[0]=orderedRebaselineRPCApproval(a[0]);
+      return JSON.stringify(await this.progress.activateRebaseline(...a));}
+  async abortRebaseline(...a:Parameters<typeof this.progress.abortRebaseline>){a[0]=orderedRebaselineRPCApproval(a[0]);
+      return JSON.stringify(await this.progress.abortRebaseline(...a));}
+  finalizeRebaseline(...a:Parameters<typeof this.progress.finalizeRebaseline>){a[0]=orderedRebaselineRPCApproval(a[0]);
+      return this.progress.finalizeRebaseline(...a);}
   historicalSourceEvidence(...a:Parameters<typeof this.progress.historicalSourceEvidence>){
     if(this.env.REBASELINE_OWNER_APPROVAL_ENABLED!=="true")throw Error("rebaseline_unavailable");
     return this.progress.historicalSourceEvidence(...a);
   }
-  activeRebaselineJoinEvidence(...a:Parameters<typeof this.progress.activeRebaselineJoinEvidence>){
-      return this.progress.activeRebaselineJoinEvidence(...a);}
-  rebaselineOwnerEvidence(...a:Parameters<typeof this.progress.rebaselineOwnerEvidence>){
-      return this.progress.rebaselineOwnerEvidence(...a);}
-  finalizedSourceActivation(...a:Parameters<typeof this.progress.finalizedSourceActivation>){
-      return this.progress.finalizedSourceActivation(...a);}
-  retainedRebaselineDecision(...a:Parameters<typeof this.progress.retainedDecision>){return this.progress.retainedDecision(...a);}
-  preparedRebaselineDecision(...a:Parameters<typeof this.progress.preparedMatches>){return this.progress.preparedMatches(...a);}
-  durableRebaselineActivation(...a:Parameters<typeof this.progress.durableActivation>){return this.progress.durableActivation(...a);}
-  readStagedRebaselineEvidence(...a:Parameters<typeof this.progress.readStagedRebaselineEvidence>){
-      return this.progress.readStagedRebaselineEvidence(...a);}
-  stagedValidationFence(...a:Parameters<typeof this.progress.stagedValidationFence>){return this.progress.stagedValidationFence(...a);}
+  async activeRebaselineJoinEvidence(...a:Parameters<typeof this.progress.activeRebaselineJoinEvidence>){
+      a[0]=orderedRebaselineRPCApproval(a[0]);
+      return JSON.stringify(await this.progress.activeRebaselineJoinEvidence(...a));}
+  async rebaselineOwnerEvidence(...a:Parameters<typeof this.progress.rebaselineOwnerEvidence>){
+      a[0]=orderedRebaselineRPCApproval(a[0]);
+      return JSON.stringify(await this.progress.rebaselineOwnerEvidence(...a));}
+  async finalizedSourceActivation(...a:Parameters<typeof this.progress.finalizedSourceActivation>){
+      a[0]=orderedRebaselineRPCApproval(a[0]);
+      return JSON.stringify(await this.progress.finalizedSourceActivation(...a));}
+  async retainedRebaselineDecision(...a:Parameters<typeof this.progress.retainedDecision>){a[0]=orderedRebaselineRPCApproval(a[0]);
+      return JSON.stringify(await this.progress.retainedDecision(...a));}
+  preparedRebaselineDecision(...a:Parameters<typeof this.progress.preparedMatches>){return this.progress.preparedMatches(orderedRebaselineRPCActivationBody(a[0]));}
+  durableRebaselineActivation(...a:Parameters<typeof this.progress.durableActivation>){return this.progress.durableActivation(orderedRebaselineRPCActivation(a[0]));}
+  async readStagedRebaselineEvidence(...a:Parameters<typeof this.progress.readStagedRebaselineEvidence>){
+      a[0]=orderedRebaselineRPCApproval(a[0]);
+      return JSON.stringify(await this.progress.readStagedRebaselineEvidence(...a));}
+  stagedValidationFence(...a:Parameters<typeof this.progress.stagedValidationFence>){a[0]=orderedRebaselineRPCApproval(a[0]);
+      return this.progress.stagedValidationFence(...a);}
   readStagedRebaselineChunk(...a:Parameters<typeof this.progress.readStagedRebaselineChunk>){
+      a[0]=orderedRebaselineRPCValidationAccess(a[0]);
       return this.progress.readStagedRebaselineChunk(...a);}
   rebaselineReady(){return this.progress.rebaselineReady();}
-  rebaselineCurrent(...args:Parameters<typeof this.physical.rebaselineCurrent>){
-    return this.physical.rebaselineCurrent(...args);
+  async rebaselineCurrent(raw:string){
+    const chain=decodeRebaselineRPC<PhysicalChain>(raw,4096);
+    return JSON.stringify(await this.physical.rebaselineCurrent(chain));
   }
   eligiblePhysicalPolicy(policy:unknown){return this.physical.eligiblePhysicalPolicy(policy);}
   installPhysicalPolicy(policy:unknown,signature:unknown){return this.physical.installPhysicalPolicy(policy,signature);}

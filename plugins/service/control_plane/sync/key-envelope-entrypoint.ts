@@ -1,3 +1,4 @@
+import {decodeRebaselineRPC,orderedRebaselineRPCApproval,orderedRebaselineRPCActivation} from "./rebaseline-rpc.ts";
 import {verifyCurrentRebaselineApproval} from "./rebaseline-approval.ts";
 import {verifyRebaselineActivation} from "./rebaseline-activation.ts";
 import type {ChunkProgressRegistry} from "./chunk-progress-entrypoint.ts";
@@ -63,8 +64,8 @@ export class KeyEnvelopeRegistry extends DurableObject<Env>{
         return identity?.workspace===workspace&&identity?.nodeId===actor;
       },
       verifyCurrentRebaselineApproval:ready?async raw=>verifyCurrentRebaselineApproval(raw,w,
-        await pin(env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK!),Math.floor(Date.now()/1000),(workspace,node,graph)=>
-        env.OWNER_POLICY_STEPUP_STATE!.getByName(w).rebaselineCurrent(workspace,node,graph)):undefined,
+        await pin(env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK!),Math.floor(Date.now()/1000),async(workspace,node,graph)=>
+        decodeRebaselineRPC(await env.OWNER_POLICY_STEPUP_STATE!.getByName(w).rebaselineCurrent(workspace,node,graph),65536)):undefined,
       verifyRebaselineReplica:ready?async(a,s)=>await env.KEY_ENVELOPE_R2_MIRROR!.verifyRebaseline!(a,s)===true:undefined,
       verifyRebaselineActivation:ready?async(raw,a)=>verifyRebaselineActivation(raw,a,
         await pin(env.REBASELINE_ACTIVATION_PUBLIC_JWK!),Math.floor(Date.now()/1000),receipt=>
@@ -137,6 +138,7 @@ export class KeyEnvelopeRegistry extends DurableObject<Env>{
   private rebaselineEnabled(){if(this.env.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||
       this.ctx.id.name!==this.env.WORKSPACE_ID||this.env.KEY_ENVELOPE_ENABLED!=="true")throw Error("rebaseline_unavailable");}
   stageRebaseline(...a:Parameters<typeof this.records.stageRebaseline>){this.rebaselineEnabled();
+      a[0]=orderedRebaselineRPCApproval(a[0]);
       return this.records.stageRebaseline(...a);}
   async publishRebaseline(...a:Parameters<typeof this.records.publishRebaseline>){
     this.rebaselineEnabled();
@@ -144,33 +146,45 @@ export class KeyEnvelopeRegistry extends DurableObject<Env>{
       await this.requireCustodian(a[1]);
     const scope=parseEnvelopeScope(a[1]),bytes=Uint8Array.from(a[2]);
     if(!this.env.KEY_ENVELOPE_R2_MIRROR?.mirrorRebaseline)throw Error("rebaseline_unavailable");
+    a[0]=orderedRebaselineRPCApproval(a[0]);
     await this.records.publishRebaseline(a[0],scope,bytes,a[3]);
     if((await this.env.KEY_ENVELOPE_R2_MIRROR.mirrorRebaseline(a[0],scope,bytes)).verified!==true)throw Error("rebaseline_unavailable");
     return {verified:true};
   }
   rebaselineCommitted(...a:Parameters<typeof this.records.rebaselineCommitted>){this.rebaselineEnabled();
+      a[0]=orderedRebaselineRPCApproval(a[0]);
       return this.records.rebaselineCommitted(...a);}
   resolveRebaselineCommitted(...a:Parameters<typeof this.records.resolveRebaselineCommitted>){
       this.rebaselineEnabled();
+      a[0]=orderedRebaselineRPCApproval(a[0]);
       return this.records.resolveRebaselineCommitted(...a);}
   verifyRebaselineReplica(...a:
     Parameters<NonNullable<NonNullable<Env["KEY_ENVELOPE_R2_MIRROR"]>["verifyRebaseline"]>>){this.rebaselineEnabled();
       return this.env.KEY_ENVELOPE_R2_MIRROR!.verifyRebaseline!(...a);}
   rebaselineStageFence(...a:Parameters<typeof this.records.rebaselineStageFence>){this.rebaselineEnabled();
+      a[0]=orderedRebaselineRPCApproval(a[0]);
       return this.records.rebaselineStageFence(...a);}
   freezeRebaseline(...a:Parameters<typeof this.records.freezeRebaseline>){this.rebaselineEnabled();
+      a[0]=orderedRebaselineRPCApproval(a[0]);
       return this.records.freezeRebaseline(...a);}
   rebaselineActivationFence(...a:Parameters<typeof this.records.rebaselineActivationFence>){
       this.rebaselineEnabled();
+      a[0]=orderedRebaselineRPCApproval(a[0]);
       return this.records.rebaselineActivationFence(...a);}
   retainedRebaselineFreeze(...a:Parameters<typeof this.records.retainedRebaselineFreeze>){this.rebaselineEnabled();
+      a[0]=orderedRebaselineRPCApproval(a[0]);
       return this.records.retainedRebaselineFreeze(...a);}
   rebaselineFreezeRecorded(...a:Parameters<typeof this.records.rebaselineFreezeRecorded>){this.rebaselineEnabled();
+      a[0]=orderedRebaselineRPCApproval(a[0]);
       return this.records.rebaselineFreezeRecorded(...a);}
   settleRebaseline(...a:Parameters<typeof this.records.settleRebaseline>){this.rebaselineEnabled();
+      a[0]=orderedRebaselineRPCApproval(a[0]);
+      a[1]=orderedRebaselineRPCActivation(a[1]);
       return this.records.settleRebaseline(...a);}
   rebaselineSettlementVerified(...a:Parameters<typeof this.records.rebaselineSettlementVerified>){
       this.rebaselineEnabled();
+      a[0]=orderedRebaselineRPCApproval(a[0]);
+      a[1]=orderedRebaselineRPCActivation(a[1]);
       return this.records.rebaselineSettlementVerified(...a);}
   // Private same-Security RKMS only. No generic readiness/recipient RPC.
   async readRebaselineWorkspaceCustody(...a:Parameters<typeof this.records.readRebaselineWorkspaceCustody>){
@@ -178,13 +192,14 @@ export class KeyEnvelopeRegistry extends DurableObject<Env>{
       this.check(a[1]);
       await this.requireCustodian(a[1]);
     if(this.env.WORKSPACE_RECOVERY_RELEASE_ENABLED!=="true")throw Error("rebaseline_unavailable");
-    return this.records.readRebaselineWorkspaceCustody(...a);
+    a[0]=orderedRebaselineRPCApproval(a[0]);
+      return this.records.readRebaselineWorkspaceCustody(...a);
   }
   async archivedRebaselineEvidence(i:JoinRestoreIntent,scope:unknown,sig:string,receipt:unknown){
     this.rebaselineEnabled();
     if(!this.env.JOIN_GRAPH_ID||!await verifyJoinRestoreSignature(i,sig,this.env.WORKSPACE_ID,
       this.env.JOIN_GRAPH_ID,this.env.JOIN_SIGNING_JWK,Date.now()))return false;
-    return this.records.archivedEnvelopeEvidence(i,scope,receipt);
+    return this.records.archivedEnvelopeEvidence(i,scope,receipt?orderedRebaselineRPCActivation(receipt):receipt);
   }
   async initialApproved(scope:unknown){this.check(scope);await this.requireCustodian(scope);return this.records.initialApproved(scope);}
   async setPolicy(...args:Parameters<typeof this.records.setPolicy>){

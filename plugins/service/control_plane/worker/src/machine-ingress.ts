@@ -1,3 +1,4 @@
+import {decodeRebaselineRPC} from "../../sync/rebaseline-rpc.ts";
 import {parseManifest} from "../../sync/chunk-progress.ts";
 import {canonicalRebaselineProposal,rebaselineProposalSHA256,type SignedRebaselineApproval} from "../../sync/rebaseline-approval.ts";
 import {canonicalRebaselineActivationBody} from "../../sync/rebaseline-activation.ts";
@@ -249,9 +250,9 @@ async function rebaselineSourceMachineFetch(request:Request,env:WorkerEnv):Promi
       if(request.headers.get("content-type")!=="application/octet-stream")throw Error("rebaseline_denied");
       body=await readBoundedBody(request,16384);
     }else await requireEmptyBody(request);
-    const result=await env.BASELINE_POLICY_DELIVERY.rebaselineSource(i,c,body);
-    if(!result||typeof result!=="object")throw Error("rebaseline_denied");
-    const r=result as Record<string,unknown>;
+    const result=await env.BASELINE_POLICY_DELIVERY.rebaselineSource(raw,cred,body);
+    const r=decodeRebaselineRPC<Record<string,unknown>>(result,262144);
+    if(!r||Array.isArray(r)||typeof r!=="object")throw Error("rebaseline_denied");
     // Never pass a broad private response through machine ingress: each
     // source-only operation has a fixed public signed-metadata return shape.
     let out:unknown;
@@ -313,15 +314,15 @@ async function rebaselineValidatorMachineFetch(request:Request,env:WorkerEnv):Pr
       body=await readBoundedBody(request,4096);
         if(await physicalHex(body)!==i.reportSHA256)throw Error("rebaseline_denied");
     }else await requireEmptyBody(request);
-    const result=await env.JOIN_R2_ENVELOPE.rebaselineValidation(operation,i,c,body);
+    const result=await env.JOIN_R2_ENVELOPE.rebaselineValidation(operation,raw,cred,body);
     if(operation==="read_chunk"||operation==="read_envelope"){
       if(!(result instanceof Uint8Array)||result.byteLength<1||result.byteLength>(operation==="read_chunk"?1048576:
         16384)||operation==="read_envelope"&&result.byteLength<1024||await physicalHex(result)!==(operation==="read_chunk"?
         i.chunkSHA256:i.envelopeSHA256))throw Error("rebaseline_denied");
       return new Response(Uint8Array.from(result),{headers:{"content-type":"application/octet-stream","cache-control":"no-store"}});
     }
-    if(!result||typeof result!=="object"||Array.isArray(result))throw Error("rebaseline_denied");
-    const r=result as Record<string,unknown>;
+    const r=decodeRebaselineRPC<Record<string,unknown>>(result,262144);
+    if(!r||Array.isArray(r)||typeof r!=="object")throw Error("rebaseline_denied");
       let out:unknown;
     if(operation==="poll"&&Object.keys(r).length===1&&Object.hasOwn(r,"permit")){
       if(r.permit===null)out={permit:null};

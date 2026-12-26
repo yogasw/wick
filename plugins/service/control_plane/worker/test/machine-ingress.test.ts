@@ -393,9 +393,9 @@ test("fixed rebaseline source routes are machine-only, default off and bounded t
  const scoped={...env,ENROLLED_SYNC_CHUNK_IDENTITY:"true",GATE_OWNER_POLICY_STEPUP_ENABLED:"true",
      GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",REBASELINE_SOURCE_NODE_ID:"node-a",BASELINE_POLICY_DELIVERY:{
        rebaselineSource(i,c,b){calls++;
-         assert.equal(i.actor_node,c.nodeId);
+         assert.equal(JSON.parse(i).actor_node,JSON.parse(c).nodeId);
          assert.ok(b instanceof Uint8Array||b===undefined);
-         return result;
+         return JSON.stringify(result);
          }}};
  function req(operation:string,intent:any,body?:string,over={}){
   const cred={nodeId:intent.actor_node,token:"A".repeat(43),sequence:1,proof:"B".repeat(86)};
@@ -437,8 +437,8 @@ test("validator ingress accepts only exact staged operation and digest, never so
  const scoped={...env,ENROLLED_SYNC_CHUNK_IDENTITY:"true",GATE_OWNER_POLICY_STEPUP_ENABLED:"true",
      GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",REBASELINE_SOURCE_NODE_ID:"source",REBASELINE_VALIDATOR_NODE_ID:
      "validator",JOIN_R2_ENVELOPE:{rebaselineValidation(op,i,c){calls++;
-         assert.equal(i.actor_node,c.nodeId);
-         return result;
+         assert.equal(JSON.parse(i).actor_node,JSON.parse(c).nodeId);
+         return result instanceof Uint8Array?result:JSON.stringify(result);
          }}};
  const call=(op:string,i:Record<string,unknown>,over={})=>request("/v1/device/rebaseline-validation/"+op,{body:"",
      headers:{"content-length":"0","Wick-Rebaseline-Validation-Intent":
