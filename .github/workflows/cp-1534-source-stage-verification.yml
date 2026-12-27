@@ -1,0 +1,42 @@
+name: CP isolated source diagnostic verification
+on:
+  push:
+    branches:
+      - verify/cp-1534-source-stage
+permissions:
+  contents: read
+jobs:
+  diagnostic-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout immutable diagnostic candidate
+        uses: actions/checkout@v4
+        with:
+          ref: 4feaa24a60370e4750dd7ebb13ce7b30fe21fb03
+          persist-credentials: false
+      - name: Verify exact source
+        run: test "$(git rev-parse HEAD)" = '4feaa24a60370e4750dd7ebb13ce7b30fe21fb03'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Install exact declared Worker dependencies
+        working-directory: plugins/service/control_plane
+        run: |
+          node --version
+          npm install --ignore-scripts --no-audit --no-fund --package-lock=false
+      - name: Strict Worker TypeScript
+        working-directory: plugins/service/control_plane
+        run: npm run typecheck
+      - name: Actual signed historical and owner diagnostic regressions
+        working-directory: plugins/service/control_plane
+        run: timeout 900s node --test sync/physical-delta-runtime.test.ts sync/owner-policy-legacy-stepup.test.ts worker/test/machine-ingress.test.ts
+      - name: Locked dashboard dependencies
+        working-directory: plugins/service/control_plane/dashboard
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Dashboard strict tests and build
+        working-directory: plugins/service/control_plane/dashboard
+        run: |
+          npm run typecheck
+          npm test
+          npm run build
