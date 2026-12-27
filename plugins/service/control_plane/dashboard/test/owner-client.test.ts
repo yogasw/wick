@@ -316,3 +316,14 @@ test('ordinary inventory avoids audit read and reports rate limiting explicitly'
   assert.deepEqual(result.events,[]);
   await assert.rejects(loadOwnerOverview({includeAudit:false,request:async()=>new Response(null,{status:429})}),{code:'rate_limited'});
 });
+
+test('restore diagnostic reasons are allowlisted and only included on unavailable evidence', async()=>{
+ const join={peerId:'peer',role:'recipient',state:'awaiting-artifact',sourceTrustExpiresAt:null,resumeAvailable:false,match:'not-verified',r2Restore:'restore-evidence-unavailable'};
+ const load=async(j)=>loadOwnerOverview({request:async(path)=>path==='/v1/nodes'?Response.json({nodes:[{...node,logicalJoins:[j]}]}):Response.json({events:[]})});
+ assert.equal((await load({...join,r2RestoreReason:'source-evidence-timeout'})).nodes[0].logicalJoins[0].r2RestoreReason,'source-evidence-timeout');
+ assert.equal((await load({...join,r2RestoreReason:'PRIVATE_PROVIDER_ERROR'})).nodes[0].logicalJoins[0].r2RestoreReason,undefined);
+ assert.equal((await load({...join,r2Restore:'not-started',r2RestoreReason:'source-evidence-timeout'})).nodes[0].logicalJoins[0].r2RestoreReason,undefined);
+ assert.equal((await load({...join,r2RestoreReason:'restore-status-timeout',r2RestoreRowObservation:'recorded-expired'})).nodes[0].logicalJoins[0].r2RestoreRowObservation,'recorded-expired');
+ assert.equal((await load({...join,r2RestoreRowObservation:'PRIVATE_PROVIDER_ERROR'})).nodes[0].logicalJoins[0].r2RestoreRowObservation,undefined);
+ assert.equal((await load({...join,r2Restore:'resume-required',r2RestoreRowObservation:'recorded-expired'})).nodes[0].logicalJoins[0].r2RestoreRowObservation,undefined);
+});

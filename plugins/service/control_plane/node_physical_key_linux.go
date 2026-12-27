@@ -120,18 +120,6 @@ func preparePhysicalKey(o nodeOptions, dir *os.File, workspace, node string, out
 		return errPhysicalProvision
 	}
 	defer clear(original.Ciphertext)
-	if _, err = os.Lstat(filepath.Join(o.state, physicalPreparedFile)); err == nil {
-		p, e := readPinnedPhysicalKey(o.state, workspace, node, a)
-		if e != nil || p.Envelope.Intent.KeyID != o.envelopeKeyID || p.Envelope.Intent.KeyEpoch != uint32(o.envelopeEpoch) || p.Envelope.Intent.RecoveryFingerprint != original.Intent.RecoveryFingerprint {
-			return errPhysicalProvision
-		}
-		return json.NewEncoder(out).Encode(struct {
-			Envelope           chunkwire.KeyEnvelopeIntent `json:"envelope"`
-			LocalWrappedSHA256 string                      `json:"local_wrapped_sha256"`
-		}{p.Envelope.Intent, provisioningHash(p.LocalWrapped)})
-	} else if !os.IsNotExist(err) {
-		return errPhysicalProvision
-	}
 	protector, err := physicalProtector(a)
 	if err != nil {
 		return err
@@ -140,36 +128,78 @@ func preparePhysicalKey(o nodeOptions, dir *os.File, workspace, node string, out
 	if err != nil {
 		return errPhysicalProvision
 	}
-	scope := snapshotstream.ChunkKeyScope{Workspace: workspace, Dataset: "sqlite-db", Sender: node, Receiver: node, KeyID: o.envelopeKeyID, KeyEpoch: uint32(o.envelopeEpoch), RecoveryFingerprint: original.Intent.RecoveryFingerprint}
-	key := make([]byte, 32)
-	defer clear(key)
-	if _, err = rand.Read(key); err != nil {
-		return errPhysicalProvision
-	}
-	envelope, wire, err := snapshotstream.PrepareDeltaRecoveryEnvelope(scope, key, recovery.PublicKey().Bytes())
+	p, err := preparePhysicalKeyInState(o, dir, workspace, node, original, protector, recovery)
 	if err != nil {
-		return errPhysicalProvision
+		return err
 	}
-	wrapped, err := snapshotstream.WrapDeltaKeyLocally(scope, key, protector)
-	if err != nil {
-		return errPhysicalProvision
-	}
-	p := nativePhysicalKey{Format: physicalPreparedFormat, Envelope: nativePreparedEnvelope{Format: preparedBaselineEnvelopeFormat, Intent: chunkwire.KeyEnvelopeIntent{Action: chunkwire.StoreKeyEnvelope, Workspace: workspace, ActorNode: node, Purpose: "delta", Dataset: scope.Dataset, Sender: node, Receiver: node, KeyID: scope.KeyID, KeyEpoch: scope.KeyEpoch, RecoveryFingerprint: scope.RecoveryFingerprint, EnvelopeSHA256: envelope.EnvelopeSHA256}, Ciphertext: wire}, LocalWrapped: wrapped}
-	if authenticatePhysicalKey(p, protector, recovery) != nil {
-		return errPhysicalProvision
-	}
-	raw, err := json.Marshal(p)
-	if err != nil {
-		return errPhysicalProvision
-	}
-	defer clear(raw)
-	if err = nodePublish(dir, physicalPreparedFile, raw); err != nil {
-		return errPhysicalProvision
-	}
+	defer clear(p.LocalWrapped)
+	defer clear(p.Envelope.Ciphertext)
 	return json.NewEncoder(out).Encode(struct {
 		Envelope           chunkwire.KeyEnvelopeIntent `json:"envelope"`
 		LocalWrappedSHA256 string                      `json:"local_wrapped_sha256"`
 	}{p.Envelope.Intent, provisioningHash(p.LocalWrapped)})
+}
+
+// Reusable protected local preparation: existing native anchor path verifies
+// the parent state/core recipient; a reviewed rebaseline may pass its exact
+// deterministic protected child and independently verified same protector.
+// No raw key leaves this helper; existing ciphertext is never overwritten.
+func preparePhysicalKeyInState(o nodeOptions, dir *os.File, workspace, node string, original nativePreparedEnvelope, protector pqwrap.Protector, recovery hpke.PrivateKey) (nativePhysicalKey, error) {
+	bad := func() (nativePhysicalKey, error) { return nativePhysicalKey{}, errPhysicalProvision }
+	if dir == nil || dir.Name() != o.state || !canonicalNodePath(o.state) || o.envelopeEpoch < 1 ||
+		uint64(o.envelopeEpoch) > uint64(^uint32(0)) || !syncReference.MatchString(o.envelopeKeyID) ||
+		!original.validMode(workspace, node, false) || original.Intent.KeyID == o.envelopeKeyID || !protector.Enabled() ||
+		provisioningHash(recovery.PublicKey().Bytes()) != original.Intent.RecoveryFingerprint {
+		return bad()
+	}
+	stat, e := dir.Stat()
+	pathStat, e2 := os.Stat(o.state)
+	if e != nil || e2 != nil || !os.SameFile(stat, pathStat) || stat.Mode().Perm() != 0700 {
+		return bad()
+	}
+	if _, err := os.Lstat(filepath.Join(o.state, physicalPreparedFile)); err == nil {
+		p, e := readPhysicalKey(o.state, workspace, node, protector, recovery)
+		if e != nil || p.Envelope.Intent.KeyID != o.envelopeKeyID || p.Envelope.Intent.KeyEpoch != uint32(o.envelopeEpoch) || p.Envelope.Intent.RecoveryFingerprint != original.Intent.RecoveryFingerprint {
+			return bad()
+		}
+		return p, nil
+	} else if !os.IsNotExist(err) {
+		return bad()
+	}
+	scope := snapshotstream.ChunkKeyScope{Workspace: workspace, Dataset: "sqlite-db", Sender: node, Receiver: node, KeyID: o.envelopeKeyID, KeyEpoch: uint32(o.envelopeEpoch), RecoveryFingerprint: original.Intent.RecoveryFingerprint}
+	key := make([]byte, 32)
+	defer clear(key)
+	if _, err := rand.Read(key); err != nil {
+		return bad()
+	}
+	envelope, wire, err := snapshotstream.PrepareDeltaRecoveryEnvelope(scope, key, recovery.PublicKey().Bytes())
+	if err != nil {
+		return bad()
+	}
+	wrapped, err := snapshotstream.WrapDeltaKeyLocally(scope, key, protector)
+	if err != nil {
+		clear(wire)
+		return bad()
+	}
+	p := nativePhysicalKey{Format: physicalPreparedFormat, Envelope: nativePreparedEnvelope{Format: preparedBaselineEnvelopeFormat, Intent: chunkwire.KeyEnvelopeIntent{Action: chunkwire.StoreKeyEnvelope, Workspace: workspace, ActorNode: node, Purpose: "delta", Dataset: scope.Dataset, Sender: node, Receiver: node, KeyID: scope.KeyID, KeyEpoch: scope.KeyEpoch, RecoveryFingerprint: scope.RecoveryFingerprint, EnvelopeSHA256: envelope.EnvelopeSHA256}, Ciphertext: wire}, LocalWrapped: wrapped}
+	if authenticatePhysicalKey(p, protector, recovery) != nil {
+		clear(wire)
+		clear(wrapped)
+		return bad()
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		clear(wire)
+		clear(wrapped)
+		return bad()
+	}
+	defer clear(raw)
+	if err = nodePublish(dir, physicalPreparedFile, raw); err != nil {
+		clear(wire)
+		clear(wrapped)
+		return bad()
+	}
+	return p, nil
 }
 func publishPhysicalKey(ctx context.Context, o nodeOptions, workspace, node string, session *nodeclient.Session, out io.Writer) error {
 	a, err := readBaselineRootAnchor(o)

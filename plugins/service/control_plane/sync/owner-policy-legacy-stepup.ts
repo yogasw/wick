@@ -297,6 +297,23 @@ export function createLegacyOwnerPolicyStepUp(store:Store,env:Env,{now=Date.now,
   }
   function consumeBaselineApproval(nonce:unknown,pd:unknown,jd:unknown){try{return store.atomic(tx=>{const a=tx.get<Approval>(approvalKey);if(!a||a.expiresAt<=now()||a.nonce!==nonce||a.proposalDigest!==pd||a.jwtDigest!==jd)return false;tx.remove(approvalKey);return true;});}catch{return false;}}
   function consumeMappingApproval(nonce:unknown,pd:unknown,jd:unknown){try{return store.atomic(tx=>{const a=tx.get<Approval>(mappingApprovalKey);if(!a||a.expiresAt<=now()||a.nonce!==nonce||a.proposalDigest!==pd||a.jwtDigest!==jd)return false;tx.remove(mappingApprovalKey);return true;});}catch{return false;}}
-  return {begin,finish,consumeBaselineApproval,consumeMappingApproval,status,resume,readSignedSetup,consumePhysicalApproval,retainPhysicalResult,readPhysicalPrepared,completePhysical,readSignedPhysical,proposePhysical,physicalCandidate};
+  // Internal signer evidence only. Do not expose as Gate/machine owner
+  // status: the signed package must be verified under an independent pin.
+  function readRebaselineOwnerPackages(workspace:string,node:string){
+    if(env.PHYSICAL_DELTA_OWNER_ENABLED!=="true"||workspace!==env.WORKSPACE_ID||! /^[A-Za-z0-9_-]{1,64}$/.test(node))return null;
+    return store.atomic(tx=>{
+      const setup=tx.get<Setup>(setupKey(node)),pd=tx.get<string>(physicalDeviceKey(node));
+      if(!setup||setup.workspace!==workspace||setup.node!==node||setup.blocked||!setup.envelopeApproved||
+        !setup.scopeApproved||!signedResult(setup.signed)||!pd||! /^[a-f0-9]{64}$/.test(pd))return null;
+      const physical=tx.get<PhysicalSetup>(physicalKey(pd));
+      if(!physical||physical.workspace!==workspace||physical.node!==node||physical.digest!==pd||
+        !physical.installed||!physical.consumed||physical.policyExpiresAt<=now()||!physical.prepared||
+        physical.prepared.proposalSHA256!==pd||physical.prepared.workspace!==workspace||physical.prepared.actor_node!==node)return null;
+      return {baseline:setup.signed,physical:physical.prepared};
+    });
+  }
+  return {readRebaselineOwnerPackages,begin,finish,consumeBaselineApproval,consumeMappingApproval,status,resume,
+      readSignedSetup,consumePhysicalApproval,retainPhysicalResult,readPhysicalPrepared,completePhysical,
+      readSignedPhysical,proposePhysical,physicalCandidate};
 }
 export type LegacyOwnerStepUpEnv=Env;

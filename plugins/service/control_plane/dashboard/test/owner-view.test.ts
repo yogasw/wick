@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction, joinRecipientTarget, deviceConnectivity, deviceMatchLabel, deviceSyncLabel, devicePhysicalDeltaLabel, deviceRestoreObservation, deviceLogicalObservation, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals, deviceRuntimeSetupRequired, deviceJoinStatusRetry } from '../src/owner-view.ts';
+import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction, joinRecipientTarget, deviceConnectivity, deviceMatchLabel, deviceSyncLabel, devicePhysicalDeltaLabel, deviceRestoreObservation, deviceLogicalObservation, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals, deviceRuntimeSetupRequired, deviceJoinStatusRetry, restoreEvidenceExplanation, deviceJoinEvidenceObservation } from '../src/owner-view.ts';
 
 const now = 1_760_000_000_000;
 const node = (over) => ({ id: 'n', revokedAt: null, lastSeen: null, ...over });
@@ -85,6 +85,9 @@ test('device connectivity distinguishes current, stale, absent, offline and stal
   assert.equal(deviceConnectivity(node({}), now, now), 'unknown');
   assert.equal(deviceConnectivity(node({lastSeen: now - 2_000}), now, now - 600_000), 'unknown');
   assert.equal(deviceConnectivity(node({lastSeen: now - 600_000, heartbeatStatus:'current'}), now, now), 'unknown');
+  assert.equal(deviceConnectivity(node({lastSeen: now - 600_000, heartbeatStatus:'current',heartbeatStaleAfterMs:1_200_000}),now,now),'online');
+  assert.equal(deviceConnectivity(node({lastSeen: now - 1_200_001,heartbeatStatus:'stale',heartbeatStaleAfterMs:1_200_000}),now,now),'stale');
+  assert.equal(deviceConnectivity(node({lastSeen: now - 600_000,heartbeatStatus:'current',heartbeatStaleAfterMs:1_200_000}),now,now-600_000),'unknown');
   assert.equal(deviceConnectivity(node({lastSeen: now + 90_000}), now, now), 'unknown');
   assert.equal(deviceConnectivity(node({lastSeen: now, revokedAt: now}), now, now), 'revoked');
 });
@@ -183,3 +186,26 @@ test('next actions distinguish source runtime setup from recipient restore and u
   assert.equal(deviceJoinStatusRetry({...recipient,revokedAt:now},now,now),false);
   assert.equal(deviceJoinStatusRetry(node({...base,logicalJoins:[{role:'recipient',state:'awaiting-artifact',r2Restore:'not-started'}]}),now,now),false);
 });
+
+test('exact restore diagnostics explain the blocker and restrict manual retry',()=>{
+ const restore=(r2RestoreReason)=>node({lastSeen:now,logicalJoins:[{role:'recipient',state:'awaiting-artifact',r2Restore:'restore-evidence-unavailable',r2RestoreReason}]});
+ assert.equal(restoreEvidenceExplanation('source-evidence-timeout'),'Backup evidence check timed out.');
+ assert.equal(restoreEvidenceExplanation('source-evidence-mismatch'),'The source backup no longer matches this Join.');
+ assert.equal(restoreEvidenceExplanation('restore-intent-invalid'),'The recovery scope does not pass validation.');
+ assert.equal(deviceJoinEvidenceObservation(restore('source-evidence-timeout')),'Backup evidence check timed out.');
+ assert.equal(restoreEvidenceExplanation('restore-status-timeout','recorded-expired'),'Restore authority timed out. Expired permit recorded.');
+ assert.equal(restoreEvidenceExplanation('restore-status-timeout','recorded-unexpired'),'Restore authority timed out. Permit recorded; validity unchecked.');
+ assert.equal(deviceJoinEvidenceObservation(restore(undefined)),null);
+ assert.equal(deviceJoinEvidenceObservation(node({logicalJoins:[{state:'awaiting-artifact',r2Restore:'not-started',r2RestoreReason:'source-evidence-timeout'}]})),null);
+ assert.equal(deviceJoinStatusRetry(restore('source-evidence-timeout'),now,now),true);
+ assert.equal(deviceJoinStatusRetry(restore('restore-status-unavailable'),now,now),true);
+ assert.equal(deviceJoinStatusRetry(restore('source-evidence-mismatch'),now,now),false);
+ assert.equal(deviceJoinStatusRetry(restore('restore-intent-invalid'),now,now),false);
+});
+
+test('longer presence window never lengthens protected runtime evidence freshness',()=>{
+  const n=node({lastSeen:now-600_000,heartbeatStatus:'current',heartbeatStaleAfterMs:1_200_000,
+    nativeRuntime:{physicalDelta:'cycle-verified',r2Restore:'waiting-scratch',logicalSync:'waiting-restore',observedAt:now-600_000}})
+  assert.equal(deviceConnectivity(n,now,now),'online')
+  assert.equal(devicePhysicalDeltaLabel(n,true,{proposal:null,status:'approved',checkedAt:now},now,true),'Policy approved · sync unverified')
+})

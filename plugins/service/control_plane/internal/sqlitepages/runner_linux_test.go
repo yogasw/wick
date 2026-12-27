@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	_ "github.com/glebarez/go-sqlite"
@@ -190,5 +191,34 @@ func TestPhysicalRunnerCaptureRetryReplay(t *testing.T) {
 	result, e = runner.Tick(ctx)
 	if result != TickUpToDate || e != nil || pub.count != 1 {
 		t.Fatalf("unchanged source uploaded again: %s %v", result, e)
+	}
+}
+
+func TestVerifiedSchemaDriftRequiresSuccessfulCleanup(t *testing.T) {
+	ctx := t.Context()
+	drift := &VerifiedSchemaDriftError{TargetSHA256: strings.Repeat("a", 64)}
+	cleaned := false
+	r := Runner{Capture: func(context.Context) (*os.File, func() error, error) {
+		return nil, func() error { cleaned = true; return nil }, drift
+	}, VerifyScratchEmpty: func(context.Context) error {
+		if !cleaned {
+			return ErrCapture
+		}
+		return nil
+	}}
+	_, e := r.prepareCapture(ctx, nil)
+	var actual *VerifiedSchemaDriftError
+	if !errors.As(e, &actual) || actual == nil || actual.TargetSHA256 != drift.TargetSHA256 || !cleaned {
+		t.Fatal("verified drift cleanup not retained")
+	}
+	r.Capture = func(context.Context) (*os.File, func() error, error) {
+		return nil, func() error { return ErrCapture }, drift
+	}
+	if _, e = r.prepareCapture(ctx, nil); !errors.Is(e, ErrCapture) || errors.Is(e, ErrVerifiedSchemaDrift) {
+		t.Fatal("failed cleanup authorized drift")
+	}
+	r.Capture = func(context.Context) (*os.File, func() error, error) { return nil, nil, drift }
+	if _, e = r.prepareCapture(ctx, nil); !errors.Is(e, ErrCapture) || errors.Is(e, ErrVerifiedSchemaDrift) {
+		t.Fatal("missing cleanup authorized drift")
 	}
 }

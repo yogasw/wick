@@ -126,6 +126,12 @@ func (r *Runner) prepareCapture(ctx context.Context, key []byte) (p PendingDelta
 			retErr = ErrCapture
 		}
 	}()
+	var drift *VerifiedSchemaDriftError
+	if errors.As(captureErr, &drift) && drift != nil && target == nil && cleanup != nil {
+		// The deferred cleanup and empty-scratch check must succeed before the
+		// caller may see the typed transition and propose a metadata-only stage.
+		return PendingDelta{}, drift
+	}
 	if captureErr != nil || target == nil || cleanup == nil {
 		return PendingDelta{}, ErrCapture
 	}

@@ -1,3 +1,4 @@
+import {decodeRebaselineRPC,orderedRebaselineRPCApproval} from "../sync/rebaseline-rpc.ts";
 // Private Control & Security named entrypoint. No default fetch, R2 bucket
 // access, public grant, arbitrary decrypt operation, or plaintext key export.
 import {WorkerEntrypoint} from "cloudflare:workers";
@@ -8,11 +9,19 @@ import {parseRecoveryPublic} from "../worker/src/database-join.ts";
 import {matchesSource,verifyWorkspaceRestoreSignature} from "../sync/join-r2-restore-policy.ts";
 import type {JoinRestoreIntent} from "../sync/join-r2-restore-policy.ts";
 import type {JoinSourceEvidence} from "../sync/logical-policy.ts";
+import {matchesActiveRebaselineJoinPin} from "./workspace-recovery-join-pin.ts";
+import type {JoinAuthorityRegistry} from "../sync/database-join-entrypoint.ts";
 import type {KeyEnvelopeRegistry} from "../sync/key-envelope-entrypoint.ts";
 import {coreBundleInfo,coreReleaseInfo} from "./session-proof.ts";
 import type {CoreBundleContext,CoreReleaseContext} from "./session-proof.ts";
 import {parseEnvelopeScope,validEnvelopeBytes,KEY_ENVELOPE_LIMIT,KEY_ENVELOPE_MIN,WORKSPACE_RECOVERY_RECIPIENT} from "../sync/key-envelope-registry.ts";
 import type {EnvelopeScope} from "../sync/key-envelope-registry.ts";
+import {verifyCurrentRebaselineApproval} from "../sync/rebaseline-approval.ts";
+import type {OwnerPolicyStepUpState} from "../sync/owner-policy-stepup-entrypoint.ts";
+import type {ChunkProgressRegistry} from "../sync/chunk-progress-entrypoint.ts";
+import type {SignedRebaselineApproval} from "../sync/rebaseline-approval.ts";
+import {canonicalStagedValidationEvidence,currentValidationIdentity} from "../sync/rebaseline-validation-authority.ts";
+import type {StagedRebaselineEvidence,ValidationAuthorityDeps} from "../sync/rebaseline-validation-authority.ts";
 const deny=()=>Error("workspace_recovery_release_denied");
 const hex=(value:ArrayBuffer)=>Array.from(new Uint8Array(value),x=>x.toString(16).padStart(2,"0")).join("");
 const domain="wick/control-plane/chunk-keyset-wrap/v1\u0000";
@@ -60,6 +69,43 @@ export async function rewrapWorkspaceCiphertext(scope:EnvelopeScope,raw:Uint8Arr
   return pack(out,metadata);
  }finally{plain?.fill(0);exactSeed.fill(0);}
 }
+// Narrow private staged-only custody rewrap. It cannot use a legacy Join
+// permit, current tuple, caller-provided recipient public key, or live DB.
+// The independently trusted stage and current approval are rechecked before
+// returning the opaque encrypted recipient envelope to the grant registry.
+export async function rewrapStagedWorkspaceForValidator(rawApproval:unknown,rawEvidence:unknown,d:
+  Pick<ValidationAuthorityDeps,"identity"|"live">&{
+ verifyCurrentApproval:(raw:unknown)=>Promise<SignedRebaselineApproval>;
+ readStagedEvidence:(approval:SignedRebaselineApproval)=>Promise<StagedRebaselineEvidence>;
+ readStagedCustody:(approval:SignedRebaselineApproval,scope:EnvelopeScope)=>Promise<Uint8Array>;
+ seed:Uint8Array;
+   publicPin:Uint8Array;
+}){
+ const exact=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
+ const verify=async()=>{
+  const approval=await d.verifyCurrentApproval(rawApproval);
+  if(!approval||!exact(rawApproval,approval))throw deny();
+  const evidence=await canonicalStagedValidationEvidence(await d.readStagedEvidence(approval),approval);
+  if(!exact(evidence,rawEvidence))throw deny();
+  const {recipientPublic}=await currentValidationIdentity(d,approval);
+  return {approval,evidence,recipientPublic};
+ };
+ const {approval,evidence,recipientPublic}=await verify(),scope=evidence.workspaceScope,p=approval.proposal;
+ if(d.publicPin.length!==1216||hex(await crypto.subtle.digest("SHA-256",
+   Uint8Array.from(d.publicPin)))!==p.workspaceRecoveryFingerprint)throw deny();
+ const recipient=parseEnvelopeScope({...scope,purpose:"snapshot",receiver:p.validator.nodeId,recoveryFingerprint:
+     p.validator.recoveryFingerprint});
+ const original=await d.readStagedCustody(approval,scope);
+ if(!(original instanceof Uint8Array))throw deny();
+ let body:Uint8Array|undefined;
+ try{
+  body=await rewrapWorkspaceCiphertext(scope,original,d.seed,d.publicPin,recipient,bytes(recipientPublic));
+  if(!exact(await verify(),{approval,evidence,recipientPublic}))throw deny();
+  return body;
+ }catch(e){body?.fill(0);
+     throw e;
+     }finally{original.fill(0);}
+}
 // Separate core/exchange payload, never the SQLite/Tink backup keyset.
 // Existing X-Wing HPKE suite; authenticated scope + key ID/epoch + exact
 // request/session fingerprint. The 64-byte native payload contains the
@@ -105,24 +151,111 @@ export async function rewrapCoreUnlockBundle(s:CoreReleaseContext,cipher:Uint8Ar
   }finally{plain.fill(0);}
 }
 interface Env{
+ REBASELINE_OWNER_APPROVAL_ENABLED?:string;
+   REBASELINE_SOURCE_NODE_ID?:string;
+   REBASELINE_VALIDATOR_NODE_ID?:string;
+   PHYSICAL_DELTA_POLICY_PUBLIC_JWK?:string;
+ OWNER_POLICY_STEPUP_STATE?:DurableObjectNamespace<OwnerPolicyStepUpState>;
+   CHUNK_PROGRESS?:DurableObjectNamespace<ChunkProgressRegistry>;
+ JOIN_RECIPIENT_IDENTITY?:{rebaselineValidatorIdentity(workspace:string,source:string,validator:string,graph:string):Promise<unknown>};
+ SYNC_NODE_IDENTITY?:{isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>};
  WORKSPACE_ID:string; JOIN_GRAPH_ID?:string; JOIN_SIGNING_JWK?:string;
  WORKSPACE_RECOVERY_RELEASE_ENABLED?:string;
  WORKSPACE_RECOVERY_PRIVATE?:string; WORKSPACE_RECOVERY_PUBLIC?:string; WORKSPACE_RECOVERY_FINGERPRINT?:string;
  BASELINE_POLICY_DEVICE_PIN?:string;
  JOIN_SOURCE_BASELINE_EVIDENCE?:{evidence(workspace:string,source:string,dataset:string,graph:string):Promise<JoinSourceEvidence|null>};
  KEY_ENVELOPE_REGISTRY?:DurableObjectNamespace<KeyEnvelopeRegistry>;
+ JOIN_REGISTRY?:DurableObjectNamespace<JoinAuthorityRegistry>;
 }
 export class WorkspaceRecoveryRewrapper extends WorkerEntrypoint<Env>{
- async rewrap(i:JoinRestoreIntent,signature:string,recipientPublic:string){
+ // Configuration only, no provider access or secret disclosure.
+ async rebaselineReady(){
+  const e=this.env;
+  try{
+   const p=await parseRecoveryPublic(e.WORKSPACE_RECOVERY_PUBLIC);
+   if(!(e.REBASELINE_OWNER_APPROVAL_ENABLED==="true"&&e.WORKSPACE_RECOVERY_RELEASE_ENABLED==="true"&&
+     !!e.JOIN_GRAPH_ID&&!!e.OWNER_POLICY_STEPUP_STATE&&!!e.CHUNK_PROGRESS&&!!e.KEY_ENVELOPE_REGISTRY&&
+     !!e.SYNC_NODE_IDENTITY&&typeof e.JOIN_RECIPIENT_IDENTITY?.rebaselineValidatorIdentity==="function"&&
+     !!e.REBASELINE_SOURCE_NODE_ID&&!!e.REBASELINE_VALIDATOR_NODE_ID&&
+     e.REBASELINE_SOURCE_NODE_ID!==e.REBASELINE_VALIDATOR_NODE_ID&&!!e.PHYSICAL_DELTA_POLICY_PUBLIC_JWK&&!!p&&
+     p.recoveryFingerprint===e.WORKSPACE_RECOVERY_FINGERPRINT&&typeof e.WORKSPACE_RECOVERY_PRIVATE==="string"&&
+     e.WORKSPACE_RECOVERY_PRIVATE.length===43))return false;
+   const seed=bytes(e.WORKSPACE_RECOVERY_PRIVATE);
+   try{
+    if(seed.length!==32||encode(seed)!==e.WORKSPACE_RECOVERY_PRIVATE)return false;
+    const pair=await kem.generateKeyPairDerand(seed);
+    return encode(new Uint8Array(await kem.serializePublicKey(pair.publicKey)))===p.recoveryPublic;
+   }finally{seed.fill(0);}
+  }catch{return false;}
+ }
+ async rewrapRebaseline(rawApproval:unknown,evidence:unknown){
+  rawApproval=orderedRebaselineRPCApproval(rawApproval);
+  evidence=decodeRebaselineRPC(evidence,262144);
+  const e=this.env,w=e.WORKSPACE_ID;
+  if(!await this.rebaselineReady())throw deny();
+  const jwk=JSON.parse(e.PHYSICAL_DELTA_POLICY_PUBLIC_JWK!);
+  if(Object.keys(jwk).length!==4||jwk.kty!=="EC"||jwk.crv!=="P-256"||jwk.d!==undefined)throw deny();
+  const ownerPin=await crypto.subtle.importKey("jwk",jwk,{name:"ECDSA",namedCurve:"P-256"},false,["verify"]);
+  const owner=e.OWNER_POLICY_STEPUP_STATE!.getByName(w),chunk=e.CHUNK_PROGRESS!.getByName(w),envelopes=
+    e.KEY_ENVELOPE_REGISTRY!.getByName(w);
+  const publicPin=await parseRecoveryPublic(e.WORKSPACE_RECOVERY_PUBLIC),seed=bytes(e.WORKSPACE_RECOVERY_PRIVATE!);
+  if(!publicPin||seed.length!==32||encode(seed)!==e.WORKSPACE_RECOVERY_PRIVATE){seed.fill(0);
+      throw deny();}
+  const verifyCurrentApproval=async(raw:unknown)=>{
+   const a=await verifyCurrentRebaselineApproval(raw,w,ownerPin,Math.floor(Date.now()/1000),async(...args)=>decodeRebaselineRPC(await owner.rebaselineCurrent(...args),65536));
+   if(a.proposal.graphId!==e.JOIN_GRAPH_ID||a.proposal.sourceNode!==e.REBASELINE_SOURCE_NODE_ID||
+     a.proposal.validator.nodeId!==e.REBASELINE_VALIDATOR_NODE_ID||
+     a.proposal.workspaceRecoveryFingerprint!==publicPin.recoveryFingerprint)throw deny();
+   return a;
+  };
+  try{return await rewrapStagedWorkspaceForValidator(rawApproval,evidence,{
+   seed,publicPin:bytes(publicPin.recoveryPublic),verifyCurrentApproval,
+   readStagedEvidence:async a=>decodeRebaselineRPC(await chunk.readStagedRebaselineEvidence(a),262144),readStagedCustody:(a,s)=>envelopes.readRebaselineWorkspaceCustody(a,s),
+   identity:async(workspace,node)=>workspace===w&&node===e.REBASELINE_VALIDATOR_NODE_ID?
+     await e.JOIN_RECIPIENT_IDENTITY!.rebaselineValidatorIdentity(w,e.REBASELINE_SOURCE_NODE_ID!,node,
+     e.JOIN_GRAPH_ID!) as Awaited<ReturnType<ValidationAuthorityDeps["identity"]>>:null,
+   live:(workspace,node)=>e.SYNC_NODE_IDENTITY!.isProofRegisteredAndNotRevoked(workspace,node),
+  });
+    }finally{seed.fill(0);}
+ }
+
+ async rewrap(rawIntent:JoinRestoreIntent,signature:string,recipientPublic:string,historicalReservation?:string){
+  const i=structuredClone(rawIntent);
   const env=this.env;
   if(env.WORKSPACE_RECOVERY_RELEASE_ENABLED!=="true"||!env.JOIN_GRAPH_ID||!env.KEY_ENVELOPE_REGISTRY||!env.JOIN_SOURCE_BASELINE_EVIDENCE||!env.BASELINE_POLICY_DEVICE_PIN||
     !await verifyWorkspaceRestoreSignature(i,signature,env.WORKSPACE_ID,env.JOIN_GRAPH_ID,env.JOIN_SIGNING_JWK))throw deny();
   const pin=JSON.parse(env.BASELINE_POLICY_DEVICE_PIN);
   // Existing independent owner-configured baseline device/schema/key pin,
   // not a schema digest supplied by the requesting recipient.
-  if(pin.node_id!==i.sourceNode||pin.graph_id!==i.graphId||pin.key_id!==i.workspaceRecoveryKeyId||pin.recovery_fingerprint!==i.sourceRecoveryFingerprint||typeof pin.expected_schema!=="string"||! /^[a-f0-9]{64}$/.test(pin.expected_schema))throw deny();
-  const evidence=async()=>matchesSource(i,await env.JOIN_SOURCE_BASELINE_EVIDENCE!.evidence(i.workspace,i.sourceNode,i.dataset,i.graphId));
-  if(!await evidence())throw deny();
+  if(pin.node_id!==i.sourceNode||pin.graph_id!==i.graphId||pin.recovery_fingerprint!==i.sourceRecoveryFingerprint||
+    typeof pin.expected_schema!=="string"||! /^[a-f0-9]{64}$/.test(pin.expected_schema))throw deny();
+  const evidence=async()=>{
+   if(!await verifyWorkspaceRestoreSignature(i,signature,env.WORKSPACE_ID,env.JOIN_GRAPH_ID!,env.JOIN_SIGNING_JWK))return null;
+   let current=false;
+   try{current=matchesSource(i,await env.JOIN_SOURCE_BASELINE_EVIDENCE!.evidence(i.workspace,i.sourceNode,
+       i.dataset,i.graphId));
+       }catch{/* explicit historical permit check only */}
+   if(current){
+    if(pin.key_id===i.workspaceRecoveryKeyId)return {mode:"legacy",schemaDigest:pin.expected_schema as string};
+    // A different key is never accepted merely because the caller supplies
+    // it. The existing owner State must independently verify exact finalized
+    // active successor CAS + signed source package and current receipt.
+    if(env.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||!env.OWNER_POLICY_STEPUP_STATE)return null;
+    const active=await env.OWNER_POLICY_STEPUP_STATE.getByName(i.workspace).activeRebaselineJoinPin(i);
+    return active&&matchesActiveRebaselineJoinPin(i,active,pin.expected_schema)?
+      {mode:"active",schemaDigest:active.schemaDigest,activePin:active}:null;
+   }
+   // Only a fresh authenticated recipient poll of a durably approved exact
+   // old permit may produce an old recipient-specific opaque artifact. A
+   // source, new unapproved old Join, expired or changed recipient cannot.
+   if(env.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||pin.key_id!==i.workspaceRecoveryKeyId||!env.JOIN_REGISTRY||
+     typeof historicalReservation!=="string"||! /^[A-Za-z0-9_-]{43}$/u.test(historicalReservation))return null;
+   const historical=await env.JOIN_REGISTRY.getByName(i.workspace).historicalWorkspaceRewrap(i,signature,
+     recipientPublic,historicalReservation);
+   return matchesSource(i,historical)?{mode:"historical",schemaDigest:pin.expected_schema as string}:null;
+  };
+  const mode=await evidence();
+    if(!mode)throw deny();
   const publicPin=await parseRecoveryPublic(env.WORKSPACE_RECOVERY_PUBLIC),target=await parseRecoveryPublic(recipientPublic);
   if(!publicPin||publicPin.recoveryFingerprint!==env.WORKSPACE_RECOVERY_FINGERPRINT||publicPin.recoveryFingerprint!==i.workspaceRecoveryFingerprint||!target||target.recoveryFingerprint!==i.recipientRecoveryFingerprint||
      typeof env.WORKSPACE_RECOVERY_PRIVATE!=="string"||env.WORKSPACE_RECOVERY_PRIVATE.length!==43)throw deny();
@@ -134,9 +267,14 @@ export class WorkspaceRecoveryRewrapper extends WorkerEntrypoint<Env>{
    // Private same-Security DO returns exact ciphertext only after its own
    // signature, policy, epoch, and enrolled recipient checks.
    const original=await env.KEY_ENVELOPE_REGISTRY.getByName(i.workspace).readWorkspaceRestore(i,signature);
-   const body=await rewrapWorkspaceCiphertext(scope,original,seed,bytes(publicPin.recoveryPublic),receiver,bytes(target.recoveryPublic));
-   if(!await evidence()||!await verifyWorkspaceRestoreSignature(i,signature,env.WORKSPACE_ID,env.JOIN_GRAPH_ID,env.JOIN_SIGNING_JWK))throw deny();
-   return {body,schemaDigest:pin.expected_schema as string};
+   let body:Uint8Array|undefined;
+   try{
+    body=await rewrapWorkspaceCiphertext(scope,original,seed,bytes(publicPin.recoveryPublic),receiver,bytes(target.recoveryPublic));
+    if(JSON.stringify(await evidence())!==JSON.stringify(mode))throw deny();
+    return {body,schemaDigest:mode.schemaDigest};
+   }catch(e){body?.fill(0);
+       throw e;
+       }finally{original.fill(0);}
   }finally{seed.fill(0);}
  }
 }

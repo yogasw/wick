@@ -31,4 +31,6 @@ ENROLLED_SYNC_CHUNK_IDENTITY = "false"
 GATE_CHUNK_INGRESS_ENABLED = "false"
 GATE_KEY_ENVELOPE_INGRESS_ENABLED = "false"
 GATE_DELTA_SYNC_REQUESTS = "false"
+# Staged opt-in only: authenticated hibernating transport, never a policy grant.
+GATE_DEVICE_WAKE_ENABLED = "false"
 REVOCATION_FANOUT_ENABLED = "true"

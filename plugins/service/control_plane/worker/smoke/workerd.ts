@@ -8,11 +8,14 @@ import { once } from 'node:events'
 import { digest, encode, bytes, enrollmentInput, signingInput } from '../src/auth.ts'
 
 import { deviceProofInput, GATE_MACHINE_PREFIX } from '../src/device-proof.ts'
+import {openFixtureSocket} from './wake-socket-fixture.ts'
 
 import { managementBindings, frontBindings, writeFixture,
   frontRoute, exerciseFanout } from './revoke-fanout-fixture.ts'
 
 const fanout = process.argv.includes('--revoke-fanout')
+const wakeGo=process.argv.includes('--wake-go')
+const wake = wakeGo||process.argv.includes('--wake')
 const slowMapping = process.argv.includes('--slow-mapping-status')
 const slowOwner = slowMapping || process.argv.includes('--slow-owner-status')
 const enc = new TextEncoder()
@@ -35,6 +38,7 @@ const bind={
   ...(proofRequired ? { NODE_REQUEST_AUTH: 'proof-v1', GATE_MACHINE_INGRESS_ENABLED: 'true', GATE_MACHINE_ORIGIN: machineOrigin }
     : { NODE_REQUEST_AUTH: 'legacy', ENROLLED_SYNC_DEVICE_PROOF: 'legacy' }),
   ENROLLED_SYNC_STAGING:"true",
+  ...(wake?{GATE_DEVICE_WAKE_ENABLED:'true',GATE_DELTA_SYNC_REQUESTS:'true'}:{}),
   ...(slowMapping?{GATE_JOIN_R2_RESTORE_ENABLED:'true',GATE_JOIN_PASSKEY_REQUIRED:'true',GATE_WORKSPACE_RECOVERY_RELEASE_ENABLED:'true'}:{}),
   ...(slowOwner?{GATE_DATABASE_JOIN_ENABLED:'true',GATE_JOIN_CHALLENGE_INGRESS_ENABLED:'true',
     ENROLLED_SYNC_CHUNK_IDENTITY:'true',SYNC_AUTHORITY_GRAPH_ID:'a'.repeat(64),
@@ -63,7 +67,22 @@ await writeFile(join(cwd,'management.mjs'),`
 export { default } from './worker/src/index.mjs';
 import { Registry as RealRegistry } from './worker/src/index.mjs';
 export class Registry extends RealRegistry {
+  constructor(ctx,env){
+    super(ctx,env);
+    if(${wake})this.store.put('fixture:wake-constructors',(this.store.get('fixture:wake-constructors')??0)+1);
+  }
   fetch(request){
+    if(${wake}&&new URL(request.url).pathname==='/fixture-owner-wake'){
+      return super.fetch(new Request('https://registry.invalid/__wick-private/wake/owner-approved',request));
+    }
+    if(${wake}&&new URL(request.url).pathname==='/fixture-wake-state'){
+      return request.json().then(({node})=>{
+        const pending=this.store.get('wake-pending:'+node),job=this.store.get('sync-now:'+node);
+        return Response.json({constructors:this.store.get('fixture:wake-constructors'),
+          revision:this.store.get('wake-revision:'+node)??0,pendingRevision:pending?.revision??null,
+          jobPending:job?.result===null,delivered:job?.deliveredAt!=null});
+      });
+    }
     if(${slowOwner}&&new URL(request.url).pathname==='/fixture-seed-join'){
       return request.json().then(p=>{
         this.store.put('database-join:'+p.recipient,{enrolledNodeId:p.recipient,
@@ -105,6 +124,7 @@ export default {async fetch(request,env) {
     target.headers.set('x-wick-gate-machine-workspace', ${JSON.stringify(bind.WORKSPACE_ID)});
     return env.REGISTRY.get(env.REGISTRY.idFromName(${JSON.stringify(bind.WORKSPACE_ID)})).fetch(target);
   }
+  if (${wake}&&(path==='/fixture-wake-state'||path==='/fixture-owner-wake'))return env.REGISTRY.get(env.REGISTRY.idFromName(${JSON.stringify(bind.WORKSPACE_ID)})).fetch(request);
   if (${slowOwner}&&path==='/fixture-seed-join')return env.REGISTRY.get(env.REGISTRY.idFromName(${JSON.stringify(bind.WORKSPACE_ID)})).fetch(request);
   if (path !== "/fixture-identity") return env.MGMT.fetch(request);
   const {workspace,nodeId,token,sequence} = await request.json();
@@ -209,7 +229,95 @@ try {
   assert.equal((await authB(pathB,'heartbeat',{version:'synthetic-b'},1)).status,200)
   if (proofRequired) assert.equal((await auth('poll',{},99,{signer:keyB.privateKey})).status,401)
   assert.equal((await authB(path,'poll',{},2)).status,401)
-  if(slowOwner){
+  if(wakeGo){
+    assert.equal(proofRequired,true)
+    const runner=process.env.WORKERD_WAKE_GO_TEST
+    assert.ok(runner,'WORKERD_WAKE_GO_TEST must point to a prebuilt isolated Go test')
+    const fixture=join(cwd,'wake-go-fixture.json')
+    await writeFile(fixture,JSON.stringify({url,workspace:bind.WORKSPACE_ID,nodeId:node.id,token,
+      privateJWK:await crypto.subtle.exportKey('jwk',device.privateKey),sequence:1,ownerJWT:jwt,ownerOrigin:origin}),
+      {mode:0o600})
+    const child=spawn(runner,['-test.run','^TestWakeWorkerdBridge$','-test.v'],
+      {env:{...process.env,WICK_WAKE_WORKERD_FIXTURE:fixture},stdio:'inherit'})
+    const [code]=await once(child,'exit')
+    assert.equal(code,0)
+    const end=Date.now()+3000
+    let status
+    do{status=(await call('/fixture-wake-state',{node:node.id})).body;if(status.pendingRevision!==null)await new Promise(r=>setTimeout(r,50))}while(status.pendingRevision!==null&&Date.now()<end)
+    assert.equal(status.pendingRevision,null)
+    assert.equal(status.jobPending,true)
+    assert.equal(status.delivered,false)
+    console.log('PASS actual Go native wake client against real Workerd Registry')
+  } else if(wake){
+    assert.equal(proofRequired,true)
+    const a=(op,body,seq,override={})=>authFor(device.privateKey,token,node.id,
+      '/fixture-machine'+path+'/'+op,body,seq,{signedPath:path+'/'+op,...override})
+    assert.equal((await a('wake-ticket',{},2,{noProof:true})).status,401)
+    assert.equal((await a('wake-ticket',{bad:true},2)).status,400)
+    const t=await a('wake-ticket',{},2)
+    assert.equal(t.status,200)
+    assert.ok(/^[A-Za-z0-9_-]{43}$/.test(t.body.ticket))
+    assert.ok(t.body.expiresAt>Date.now()&&t.body.expiresAt<=Date.now()+30_000)
+    assert.equal((await a('wake-ticket',{},2)).status,409)
+    const route=url+'/fixture-machine'+path+'/wake'
+    const denied=await openFixtureSocket(url+'/fixture-machine'+pathB+'/wake',t.body.ticket)
+    assert.equal(denied.status,401)
+    const connection=await openFixtureSocket(route,t.body.ticket)
+    assert.equal(connection.status,101)
+    const socket=connection.socket!
+    try{
+      assert.equal(await socket.receive(),0)
+      socket.ack(0)
+      const replay=await openFixtureSocket(route,t.body.ticket)
+      assert.equal(replay.status,401)
+      const state=await a('heartbeat',{version:'synthetic',deltaSyncReady:true},3)
+      assert.equal(state.status,200)
+      const queued=await owner(path+'/sync-now',{})
+      assert.equal(queued.status,202,JSON.stringify(queued))
+      assert.ok(queued.body.syncRequest.expiresAt>Date.now()&&queued.body.syncRequest.expiresAt-Date.now()<=600_000)
+      const revision=await socket.receive()
+      assert.equal(revision,1)
+      const before=(await call('/fixture-wake-state',{node:node.id})).body
+      assert.equal(before.pendingRevision,revision)
+      // Intentionally lose the first ACK; real DO alarm resends the durable
+      // revision while the same hibernatable connection remains open.
+      assert.equal(await socket.receive(45_000),revision)
+      socket.ack(revision)
+      const deadlineAck=Date.now()+3000
+      let after
+      do{after=(await call('/fixture-wake-state',{node:node.id})).body;if(after.pendingRevision!==null)await new Promise(r=>setTimeout(r,50))}while(after.pendingRevision!==null&&Date.now()<deadlineAck)
+      assert.equal(after.pendingRevision,null)
+      assert.equal(after.jobPending,true)
+      assert.equal(after.delivered,false)
+      assert.ok(after.constructors>before.constructors,'same socket retained after Registry hibernation/re-instantiation')
+      console.log('Fixture Registry constructor count before/after idle retry:',before.constructors,after.constructors)
+      const duplicate=await owner(path+'/sync-now',{})
+      assert.equal(duplicate.status,200)
+      const ownerEvent={workspace:bind.WORKSPACE_ID,node:node.id,kind:'physical',reference:'a'.repeat(64)}
+      assert.equal((await call('/__wick-private/wake/owner-approved',ownerEvent)).status,404)
+      assert.equal((await call('/fixture-owner-wake',ownerEvent)).status,200)
+      const approvedRevision=await socket.receive()
+      assert.equal(approvedRevision,revision+1)
+      socket.ack(approvedRevision)
+      assert.equal((await call('/fixture-owner-wake',ownerEvent)).status,200)
+      assert.equal((await call('/fixture-wake-state',{node:node.id})).body.revision,approvedRevision)
+      const next=await a('wake-ticket',{},4)
+      assert.equal(next.status,200)
+      const connected=await openFixtureSocket(route,next.body.ticket)
+      assert.equal(connected.status,101)
+      const replacement=connected.socket!
+      try{
+        assert.equal(await replacement.receive(),approvedRevision)
+        replacement.ack(approvedRevision)
+        assert.equal((await owner(path+'/revoke',{})).status,503)
+        const deadline=Date.now()+5000
+        while(!replacement.closed&&Date.now()<deadline)await new Promise(r=>setTimeout(r,50))
+        assert.equal(replacement.closed,true)
+        assert.equal((await a('wake-ticket',{},5)).status,401)
+      }finally{replacement.destroy()}
+    }finally{socket.destroy()}
+    console.log('PASS real Workerd SQLite Registry hibernating socket, exact signed ticket, replay/other-node denial, lost ACK alarm retry, reconnect, revocation')
+  } else if(slowOwner){
     const seeded=await call('/fixture-seed-join',{source:node.id,recipient:enrolledB.body.node.id})
     assert.equal(seeded.status,200);
     const before=performance.now();

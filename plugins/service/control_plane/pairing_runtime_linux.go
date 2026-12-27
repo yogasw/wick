@@ -220,8 +220,6 @@ func (c *pairingController) inspect(ctx context.Context) pairingStatus {
 	return s
 }
 
-func pairScope(s pairingStatus) string { return s.State + "\x00" + s.Fingerprint + "\x00" + s.NodeID }
-
 func (c *pairingController) prepare(ctx context.Context, s pairingStatus, origin, workspace string) error {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || (u.Path != "" && u.Path != "/") || !pairWorkspace.MatchString(workspace) || len(origin) > 261 {
@@ -243,10 +241,26 @@ func (c *pairingController) heartbeat(ctx context.Context, s pairingStatus) erro
 	// runNode treats a cancelled CLI heartbeat as success when exiting the
 	// command; require confirmed nonempty output and a still-live request.
 	var out bytes.Buffer
+	previous, previousScope := c.rebaselineAssignment, c.rebaselineAssignmentScope
+	c.rebaselineAssignment = nil
+	c.rebaselineAssignmentScope = ""
 	observation := c.nativeRuntimeObservation()
 	err := runNodeObserved(ctx, []string{"heartbeat", "-state", s.State, "-credential", s.Credential, "-version", s.Version}, &out, nil, c.roots, nil, nil, false, &observation)
 	if err != nil || ctx.Err() != nil || strings.TrimSpace(out.String()) != "Heartbeat verified for "+s.NodeID {
+		c.physicalWake.observe(pairScope(s), nil)
 		return errors.New("heartbeat not confirmed")
+	}
+	if c.cfg(cfgJoinR2Runtime) == "true" && observation.RebaselineValidation != nil {
+		c.rebaselineAssignment = observation.RebaselineValidation
+		c.rebaselineAssignmentScope = pairScope(s)
+		if rebaselineAssignmentChanged(previous, c.rebaselineAssignment, previousScope, c.rebaselineAssignmentScope) {
+			c.joinR2Next = time.Time{}
+		}
+	}
+	if c.physicalManagesHeartbeat() {
+		c.physicalWake.observe(pairScope(s), observation.SyncWake)
+	} else {
+		c.physicalWake.observe(pairScope(s), nil)
 	}
 	c.lastScope = pairScope(s)
 	c.lastHeartbeat = time.Now().UTC().Format(time.RFC3339)

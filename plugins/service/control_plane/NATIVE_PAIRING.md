@@ -20,11 +20,29 @@ exact same-origin POST. Tickets are never accepted in URLs or saved in settings.
   (not the credential contents). Do not regenerate, copy, or restore them.
 - Generate a one-time token at the trusted Gate and paste it into Wick.
   Enrollment automatically verifies the first heartbeat using the local Wick
-  Host API version; `pairing_wick_version` is an optional override. `pairing_heartbeat=true` enables one heartbeat per minute from
+  Host API version; `pairing_wick_version` is an optional override. `pairing_heartbeat=true` enables one heartbeat every three minutes from
   the service; leave off if another supervisor owns the same identity.
   The service process retries only heartbeat, never enrollment, and reports
   the last heartbeat verified during its current process. If state, counter
   or enrollment is damaged, revoke/recover rather than automatically reset.
+  When the deployed Gate supports the optional authenticated outbound wake
+  socket, a verified idle heartbeat and no-pending source discovery may
+  stretch to ten minutes. The
+  native listener acknowledges a validated revision only after scheduling
+  coalesced signed catch-up; duplicate retries are acknowledged without
+  repeated discovery. This acknowledgement is not a receipt or approval. A
+  disconnected node retains the short heartbeat and source-discovery fallback;
+  a pending capture, proof or accepted job also retains its short cadence.
+  The socket carries only a revision hint, never authorization or commands. New revisions, reconnect and disconnect trigger coalesced signed
+  catch-up; active work and the disconnected fallback retain the short cadence.
+  Automatic owner discovery waits up to 15 minutes when no active approval is
+  present. Only terminal or verified restore metadata may stretch to 30 minutes
+  on a connected wake socket. Physical sync rechecks after 30 minutes when unchanged and five
+  minutes after a verified publish; active staged transfers keep their short
+  retry cadence. These are scheduling limits, not reusable authorization: every
+  actual action still verifies current proof, policy, provider and revocation.
+  The existing manual native `sync-status` / `sync-supervisor` command remains
+  available for an authorized local check/cycle, without changing enrollment.
 - R2 sync, KMS and data sharing remain inactive.
 
 ## Standalone CLI

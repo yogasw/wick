@@ -55,8 +55,8 @@ Deploying is done by `../deploy.sh`, which builds this bundle first.
   bounded rotating eight-device window reads at most three
   existing status endpoints concurrently, throttled per device; open panels
   report their own verified status without duplicate list polling. One initial
-  summary batch supports the dock indicator; later automatic batches run only
-  on Devices at most every five minutes. Expired evidence is not a fresh approval.
+  summary batch supports the dock indicator; later batches run only when refreshing
+  inventory on Devices (automatic active progress throttled per device). Expired evidence is not a fresh approval.
 - **Pair a device**: type a device label. The browser sends one
   `POST /v1/pairings` with exactly `{label, mode: "invite"}`. The token
   includes the validated Gate device origin, exact workspace ID and one-time
@@ -83,30 +83,36 @@ Command approval and backup are not connected to this UI yet.
 
 ## Request budget
 
-The dashboard uses two-minute visible/online inventory refreshes, Audit
-only on its page, and five-minute collapsed summaries (one initial read for
-the dock badge). Open setup panels refresh at most once per minute; verified
-terminal restore/physical states stop polling, active transfer progress uses
-30 seconds and inactive progress 120 seconds. Invitation checks are five
-seconds while waiting, 15 seconds after an error and never beyond expiry.
-Single-flight reads and exponential failure backoff (maximum 15 minutes)
-avoid repeated concurrent requests. Authentication and owner mutation
+The dashboard reads on initial entry, explicit navigation/Refresh and after
+an owner action. Idle Home, Devices, Audit and open approval panels do not
+repeat status requests. Audit is read only when visiting/refreshing Audit.
+The explicit bounded approval window rotates on each registry refresh.
+Active transfer and already-approved setup status use a 30-second cadence
+for up to ten minutes per active window; terminal and idle states stop.
+Invitation checks remain short-lived (5 seconds waiting, 15 seconds after
+an error, never beyond the one-time ticket expiry).
+Single-flight reads, hidden/offline gating and exponential failure backoff
+(maximum 15 minutes) avoid repeated concurrent requests. Authentication and owner mutation
 checks remain fresh and uncached; no automatic approval is introduced.
 
-Illustrative 24-hour browser budget with two devices and three configured
-summary endpoints per device (not Cloudflare measured usage):
+Illustrative 24-hour idle browser budget for one visible Devices tab, two
+devices with three configured summary endpoints each, no navigation/actions:
 
-| Browser request | Before | After (visible Devices page) |
+| Browser request | Previous polling | Manual idle |
 | --- | ---: | ---: |
-| Registry inventory | 5,760 | 720 |
-| Audit | 5,760 | 0 |
-| Device summaries | 17,280 | at most 1,728 |
-| Total, excluding nested RPCs | 28,800 | at most 2,448 |
+| Registry inventory | 720 | 1 |
+| Audit | 0 | 0 |
+| Device summaries | at most 1,728 | at most 6 |
+| Total, excluding nested RPCs | at most 2,448 | at most 7 |
 
-Hidden/offline tabs issue no new automatic reads. Other Workers, device
-traffic and nested Durable Object RPCs are not included in this model.
-A rate-limit response explicitly slows requests; generic errors do not
-claim that the Cloudflare daily quota is exhausted.
+Each additional explicit inventory Refresh adds one inventory request and at
+most six summary reads for these two devices. One active ten-minute window
+adds at most twenty 30-second scheduled reads per participating status panel,
+not inclusive of explicit actions. Hidden/offline tabs issue no automatic
+reads. Other Workers, native device traffic and nested Durable Object RPCs
+are not measured by this illustrative browser model. No native capture,
+heartbeat, restore or sync cadence is changed. A rate-limit response slows
+active polling; idle failures wait for a manual refresh.
 
 ## Read-only mode
 

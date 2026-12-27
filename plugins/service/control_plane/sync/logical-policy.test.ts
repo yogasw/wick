@@ -14,3 +14,15 @@ test('cannot conceal a causal head by publishing to a subset of approved members
  assert.equal(await f.api.authorize({...full,recipients:[r('kilo'),{...r('termux'),recoveryFingerprint:'f'.repeat(64)}]},r('kilo'),'publish'),false);
  f.api.revokeNode(workspace,'termux');assert.equal(await f.api.authorize(full,r('kilo'),'read'),false);f.db.close();
 });
+
+test('configured successor epoch never replaces an existing old approved policy', async()=>{
+ const f=fixture();
+ try{
+  await f.api.grantJoin(f.g);
+  const next={...f.g,epoch:2,decision:{...f.g.decision,ticketHash:'new-ticket'}};
+  const updated=createLogicalPolicy({...f.d,successorScope:g=>g.decision.ticketHash==='new-ticket'});
+  await assert.rejects(updated.grantJoin(next));
+  assert.equal((await f.api.grantJoin(f.g)).status,'already_granted');
+  assert.equal(await f.api.authorize(p('kilo'),r('termux'),'publish'),true);
+ }finally{f.db.close();}
+});

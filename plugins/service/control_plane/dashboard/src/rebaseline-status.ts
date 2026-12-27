@@ -1,0 +1,90 @@
+import type {RebaselineBlockedStage} from "../../sync/rebaseline-owner-view.ts";
+// The same browser-safe bounded summary/reference contract is used by the
+// private Gate owner inventory and dashboard; the browser only attaches its
+// own device-row identity check and display helpers.
+import {
+  parseRebaselineNodeStatus,
+  parseRebaselineReference,
+  rebaselineStates
+} from '../../sync/rebaseline-owner-view.ts';
+import type {
+  RebaselineNodeStatus,
+  RebaselineReference
+} from '../../sync/rebaseline-owner-view.ts';
+export type RebaselineStatus = RebaselineNodeStatus;
+export type RebaselineOwnerRef = RebaselineReference;
+export type RebaselineState = (typeof rebaselineStates)[number];
+export function parseRebaselineOwnerRef(raw: unknown): RebaselineOwnerRef | null {
+  try {
+    return parseRebaselineReference(raw);
+  } catch {
+    return null;
+  }
+}
+export function parseRebaselineStatus(
+  raw: unknown,
+  nodeId: string,
+  now = Math.floor(Date.now() / 1000)
+): RebaselineStatus | null {
+  try {
+    const s = parseRebaselineNodeStatus(raw, now);
+    return nodeId === (s.role === 'source' ? s.sourceNode : s.validatorNode) ? s : null;
+  } catch {
+    return null;
+  }
+}
+export const rebaselineLabels: Record<RebaselineState, string> = {
+  'awaiting-owner': 'Owner approval required',
+  approved: 'Approved · awaiting staging',
+  staging: 'Preparing encrypted snapshot',
+  staged: 'R2 snapshot verified',
+  validating: 'Independent validator checking snapshot',
+  validated: 'Detached validation verified',
+  activating: 'Activation pending',
+  active: 'Activation verified',
+  blocked: 'Blocked · check status',
+  expired: 'Approval window expired'
+};
+export const rebaselineRef = (s: RebaselineStatus): RebaselineOwnerRef => ({
+  operationId: s.operationId,
+  sourceNode: s.sourceNode,
+  proposalSHA256: s.proposalSHA256
+});
+export const rebaselineRefKey = (s: RebaselineStatus) => s.operationId + ':' + s.proposalSHA256;
+
+export function rebaselineWindowEnded(s: RebaselineStatus, now: number) {
+  return !['active', 'blocked', 'expired'].includes(s.status) && s.expiresAt * 1000 <= now;
+}
+export function rebaselineObservedLabel(s: RebaselineStatus, now: number) {
+  return rebaselineWindowEnded(s, now)
+    ? 'Approval window ended · refresh'
+    : rebaselineLabels[s.status];
+}
+
+// Closed owner-only stage labels; not proof that a backup or sync succeeded.
+const stageLabels:Record<RebaselineBlockedStage,string>={
+  "readiness-graph":"Private control graph not ready",
+  "readiness-validator":"Validator authority not ready",
+  "readiness-owner":"Owner signing authority not ready",
+  "readiness-envelope":"Key envelope authority not ready",
+  "source-live":"Source enrollment is not current",
+  "owner-retained":"Original owner package unavailable",
+  "validator-live":"Validator identity unavailable",
+  "owner-signature":"Original owner package validation blocked",
+  "prior-exact":"Previous signed scope does not match",
+  "physical-current":"Physical authority unavailable",
+  "physical-policy":"Physical policy is not current",
+  "physical-head":"Physical head evidence unavailable",
+  "old-root":"Historical baseline root verification blocked",
+  "current-baseline":"Current baseline evidence unavailable",
+  "workspace-replica":"Workspace recovery replica verification blocked",
+  "current-receipt":"Current baseline receipt verification blocked",
+  "signed-root-receipt":"Historical receipt signature not verified",
+  "signed-current-receipt":"Current receipt signature not verified",
+  "current-recheck":"Current evidence changed during verification",
+  "current-mismatch":"Verified current scope does not match",
+  "proposal":"New proposal validation blocked",
+  "final-recheck":"Final source or validator evidence changed",
+  "candidate-row-conflict":"Another retained candidate prevents replacement"
+};
+export function rebaselineBlockedLabel(stage:RebaselineBlockedStage){return stageLabels[stage];}

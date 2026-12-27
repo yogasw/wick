@@ -120,6 +120,58 @@ test("source Join trust delegates only fixed public pins and exact committed bas
  live=false;assert.equal(await signSourceJoinTrust(d,f.proof,f.env,f.options),null);
  live=true;f.env.JOIN_SOURCE_BOOTSTRAP_PINS=JSON.stringify({...pins,joinPublicDER:der(remote)});
  assert.equal(await signSourceJoinTrust(d,f.proof,f.env,f.options),null);
+ f.env.JOIN_SOURCE_BOOTSTRAP_PINS=JSON.stringify(pins);
+ const next={...d,manifestDigest:"6".repeat(64),receiptDigest:"7".repeat(64),keyEpoch:2,ticketHash:
+     encode(Buffer.alloc(32,10)),signature:""};
+ next.signature=encode(sign("sha256",Buffer.from(JSON.stringify(["wick-database-join-v1",next.workspace,
+   next.sourceNode,next.dataset,next.strategy,next.graphId,next.ticketHash,next.expiresAt,next.manifestDigest,
+   next.receiptDigest,next.generation,next.keyEpoch])),{key:join.privateKey,dsaEncoding:"ieee-p1363"}));
+ const currentActive={workspace,sourceNode:node,dataset:"all",graphId:graph,manifestDigest:next.manifestDigest,
+     receiptDigest:next.receiptDigest,generation:1,keyEpoch:2,recoveryFingerprint:recovery,policyEpoch:2,
+     workspaceRecoveryFingerprint:"8".repeat(64),workspaceRecoveryEnvelopeSHA256:"9".repeat(64),workspaceRecoveryKeyId:
+     "rb-data-"+"1".repeat(64)};
+ f.env.JOIN_SOURCE_BASELINE_EVIDENCE={evidence:async()=>currentActive};
+   f.env.REBASELINE_OWNER_APPROVAL_ENABLED="true";
+ assert.equal(await signSourceJoinTrust(next,f.proof,f.env,f.options),null);
+ const activePin={workspace,sourceNode:node,graphId:graph,manifestDigest:next.manifestDigest,receiptDigest:
+     next.receiptDigest,keyId:currentActive.workspaceRecoveryKeyId,keyEpoch:2,policyEpoch:2,recoveryFingerprint:
+     recovery,schemaDigest:"2".repeat(64),workspaceRecoveryFingerprint:currentActive.workspaceRecoveryFingerprint,
+     workspaceRecoveryEnvelopeSHA256:currentActive.workspaceRecoveryEnvelopeSHA256};
+ let exactPin:any={...activePin,receiptDigest:"f".repeat(64)};
+ f.env.OWNER_POLICY_STEPUP_STATE={getByName:w=>({activeRebaselineJoinPin:async i=>{assert.equal(w,workspace);
+         assert.equal(i.workspaceRecoveryKeyId,currentActive.workspaceRecoveryKeyId);
+         return exactPin;
+         }})};
+ assert.equal(await signSourceJoinTrust(next,f.proof,f.env,f.options),null);
+ exactPin=activePin;
+   assert.ok(await signSourceJoinTrust(next,f.proof,f.env,f.options));
+ assert.equal(await signSourceJoinTrust(d,f.proof,f.env,f.options),null);
+ const {newJoinSuccessorIntent}=await import('../worker/src/join-successor.ts');
+ const successorIntent=newJoinSuccessorIntent(old,recipient,currentActive,next.ticketHash,next.expiresAt,
+   clock+4*60*60_000),sp={...f.proof,joinPasskey:{label:'Review current backup restore',nonce:encode(Buffer.alloc(32,
+       11)),assertion:{fixture:true}}};
+ f.env.JOIN_PASSKEY_REQUIRED='true';
+   let consumed=0;
+ f.env.JOIN_RECIPIENT_IDENTITY={verifyRecipient:async(d,r)=>JSON.stringify(d)===JSON.stringify(old)&&
+     JSON.stringify(r)===JSON.stringify(recipient)};
+ f.env.JOIN_INVITATION_AUTHORIZATION={consumeSigner:async(i,p)=>
+     JSON.stringify(i)===JSON.stringify(successorIntent)&&JSON.stringify(p)===JSON.stringify(sp)&&++consumed===1};
+ const successor={intent:successorIntent,old,recipient};
+ assert.equal(await signSourceJoinTrust(next,sp,f.env,{...f.options,successor:{...successor,intent:{
+         ...successorIntent,receiptDigest:'0'.repeat(64)}}}),null);
+ assert.equal(await signSourceJoinTrust(next,sp,f.env,{...f.options,successor:{...successor,recipient:{
+         ...recipient,nodeId:'other'}}}),null);
+ const currentTrust=await signSourceJoinTrust(next,sp,f.env,{...f.options,successor});
+   assert.ok(currentTrust);
+   assert.equal(consumed,1);
+   assert.deepEqual(currentTrust.claims.resume,{recipientNode:recipient.nodeId,recipientFingerprint:
+     recipient.fingerprint,recoveryFingerprint:recipient.recoveryFingerprint});
+ assert.ok(verify('sha256',
+   Buffer.from('wick/control-plane/source-join-resume-trust/v1\0'+JSON.stringify(currentTrust.claims)),ownerKey,
+   Buffer.from(currentTrust.signature,'base64')));
+ assert.equal(await signSourceJoinTrust(next,sp,f.env,{...f.options,successor}),null);
+
+
 });
 
 test("physical owner signing verifies historic source signatures and one-use exact delta scope",async()=>{

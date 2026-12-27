@@ -64,3 +64,7 @@ func (c *pairingController) r2ImportReady() bool { return false }
 
 func (c *pairingController) supervisePhysical()             {}
 func (c *pairingController) physicalManagesHeartbeat() bool { return false }
+
+func (c *pairingController) successorJoinFence() bool { return false }
+
+func (c *pairingController) successorReplicaSelected(pairingStatus) bool { return false }

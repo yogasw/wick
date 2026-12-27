@@ -78,6 +78,31 @@ export class RegistryChunkIdentity extends WorkerEntrypoint<WorkerEnv> {
 
 // Private verifier for only the exact pending join claim; no list or mutate.
 export class RegistryJoinIdentity extends WorkerEntrypoint<WorkerEnv> {
+  private async assignment(operation:"record-assignment"|"clear-assignment",workspace:string,sourceNode:string,
+    validatorNode:string,graphId:string,assignment:unknown){
+    const e=this.env;
+    if(!e.REGISTRY||e.GATE_REBASELINE_OWNER_SETUP_ENABLED!=="true"||!chunkIdentityEnabled(e)||
+      workspace!==e.WORKSPACE_ID||sourceNode!==e.REBASELINE_SOURCE_NODE_ID||
+      validatorNode!==e.REBASELINE_VALIDATOR_NODE_ID||sourceNode===validatorNode||graphId!==e.SYNC_AUTHORITY_GRAPH_ID)return false;
+    const stub=e.REGISTRY.get(e.REGISTRY.idFromName(workspace)),r=
+      await stub.fetch(new Request("https://internal.invalid/__wick-private/rebaseline/"+operation,{method:"POST",
+        headers:{"content-type":"application/json"},body:JSON.stringify({workspace,sourceNode,validatorNode,graphId,assignment})}));
+    return r.ok&&(await r.json<{recorded?:boolean}>()).recorded===true;
+  }
+  recordRebaselineAssignment(workspace:string,sourceNode:string,validatorNode:string,graphId:string,assignment:
+    unknown){return this.assignment("record-assignment",workspace,sourceNode,validatorNode,graphId,assignment);}
+  clearRebaselineAssignment(workspace:string,sourceNode:string,validatorNode:string,graphId:string,assignment:
+    unknown){return this.assignment("clear-assignment",workspace,sourceNode,validatorNode,graphId,assignment);}
+  async rebaselineValidatorIdentity(workspace:string,sourceNode:string,validatorNode:string,graphId:string){
+    const e=this.env;
+    if(!e.REGISTRY||e.GATE_REBASELINE_OWNER_SETUP_ENABLED!=='true'||!chunkIdentityEnabled(e)||
+      workspace!==e.WORKSPACE_ID||sourceNode!==e.REBASELINE_SOURCE_NODE_ID||
+      validatorNode!==e.REBASELINE_VALIDATOR_NODE_ID||graphId!==e.SYNC_AUTHORITY_GRAPH_ID||sourceNode===validatorNode)return null;
+    const stub=e.REGISTRY.get(e.REGISTRY.idFromName(workspace));
+    const response=await stub.fetch(new Request('https://internal.invalid/__wick-private/rebaseline/validator-identity',
+      {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({workspace,sourceNode,validatorNode,graphId})}));
+    return response.ok?response.json():null;
+  }
   async verifyRecipient(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<boolean>{
     if(!this.env.REGISTRY||!chunkIdentityEnabled(this.env)||decision?.workspace!==this.env.WORKSPACE_ID||decision.graphId!==this.env.SYNC_AUTHORITY_GRAPH_ID)return false;
     const stub=this.env.REGISTRY.get(this.env.REGISTRY.idFromName(decision.workspace));const response=await stub.fetch(new Request('https://internal.invalid/__wick-private/database-join/verify-recipient',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({decision,recipient})}));

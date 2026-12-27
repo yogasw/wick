@@ -66,4 +66,41 @@ func TestVerifySignedExactCohort(t *testing.T) {
 	if _, e := VerifyCohort(v, p, &key.PublicKey, now.Add(2*time.Minute)); e == nil {
 		t.Fatal("expired cohort accepted")
 	}
+
+	// The first lineage successor needs a new local approved epoch. A valid
+	// remote signature cannot retarget the old local policy or invent epoch 3.
+	successor := c
+	successor.Epoch = 2
+	successor.Members = append([]CohortMember(nil), members...)
+	for i := range successor.Members {
+		successor.Members[i].GrantEpoch = 2
+	}
+	approved := p
+	approved.Approval.Epoch = 2
+	if m, e := VerifyCohort(sign(successor), approved, &key.PublicKey, now); e != nil || len(m) != 2 || m[0].Grant.GrantEpoch != 2 {
+		t.Fatal("exact successor denied", e)
+	}
+	if _, e := VerifyCohort(sign(successor), p, &key.PublicKey, now); e == nil {
+		t.Fatal("successor accepted under old local proposal")
+	}
+	if _, e := VerifyCohort(v, approved, &key.PublicKey, now); e == nil {
+		t.Fatal("old signed cohort accepted under successor proposal")
+	}
+	mixed := successor
+	mixed.Members = append([]CohortMember(nil), successor.Members...)
+	mixed.Members[0].GrantEpoch = 1
+	if _, e := VerifyCohort(sign(mixed), approved, &key.PublicKey, now); e == nil {
+		t.Fatal("mixed successor member epochs accepted")
+	}
+	future := successor
+	future.Epoch = 3
+	future.Members = append([]CohortMember(nil), successor.Members...)
+	for i := range future.Members {
+		future.Members[i].GrantEpoch = 3
+	}
+	unreviewed := approved
+	unreviewed.Approval.Epoch = 3
+	if _, e := VerifyCohort(sign(future), unreviewed, &key.PublicKey, now); e == nil {
+		t.Fatal("unsupported future epoch accepted")
+	}
 }

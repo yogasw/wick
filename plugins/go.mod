@@ -9,6 +9,7 @@ require (
 	github.com/glebarez/go-sqlite v1.21.2
 	github.com/glebarez/sqlite v1.11.0
 	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/gorilla/websocket v1.5.3
 	github.com/playwright-community/playwright-go v0.5001.0
 	github.com/rs/zerolog v1.31.0
 	github.com/stretchr/testify v1.11.1

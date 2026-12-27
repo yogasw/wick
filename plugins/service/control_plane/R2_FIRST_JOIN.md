@@ -182,3 +182,47 @@ local security. Only after owner reviews the precise restore and mapping
 scope should live data flow. Verify actual approved portable connector values
 locally, no plaintext credential in Gate/R2, and show pending/unsupported
 records separately. Do not claim complete raw DB synchronization.
+
+### Diagnosing an unavailable owner restore status
+
+The existing authenticated owner inventory (`GET /v1/nodes`) may expose an
+allowlisted `r2RestoreReason` only alongside `restore-evidence-unavailable`.
+It distinguishes an owner status timeout or unavailable response, a source
+evidence timeout, unavailable response or exact scope mismatch, and an invalid
+restore intent. These diagnostics do not expose receipt or recovery key
+material, create approval, or issue a new service request. Rejected or stale
+evidence must never lead to a restore action.
+
+When the private Join authority confirms exact possession and its restore permit
+row is absent in the same transaction, the owner inventory reuses that bounded
+read-only observation instead of opening another status RPC to the same durable
+object. Existing permits and older workers retain the bounded status path.
+The existing source-evidence and owner approval checks run independently before
+any restore grant; an observation alone never authorizes restoration.
+
+For a recorded permit, the owner's read-only status path runs independent
+node liveness and source/possession checks concurrently, retaining exact scope
+and a final current-row/revocation and live-node check. Historical preview
+acknowledgements remain distinct from a new live grant. A timed-out status
+may show a sanitized local row observation: absent, recorded unexpired,
+recorded expired, recorded preview, revoked, or invalid. This describes stored
+metadata only and cannot authorize restore or claim a permit is valid.
+
+An expired unfinished restore may expose an exact renewal candidate only within
+the verified claim transaction. Inventory must independently recheck the current
+source evidence against every retained scope field before showing Resume; the
+candidate is not a permit and is never sent to the browser. The actual owner
+challenge and approval still perform independent fresh authority checks.
+
+The dashboard and private authority share the same exact source-assisted or
+workspace-custody intent validator. A partial or foreign workspace variant does
+not reach the browser passkey prompt; the server-issued four-hour lifetime and
+selected source/recipient must match.
+
+When source custody has freshly verified the exact retained claim, it may
+carry its complete committed source evidence in the existing private resume
+status response. Inventory revalidates scope and uses it instead of calling
+the same baseline authority twice. Legacy missing evidence gets one bounded
+read; a malformed modern observation cannot produce an action. The browser
+never receives the raw evidence and the owner approval remains independently
+fresh.

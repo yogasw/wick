@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/hpke"
@@ -32,9 +33,19 @@ func sourceJoinEvidence(o nodeOptions, dir *os.File, d nodeclient.JoinDecision) 
 	if e != nil {
 		return e
 	}
-	v, e := (&baselineProvisionedSource{o: o, anchor: a}).read()
+	v, active, e := sourceJoinProvision(o, dir, a)
 	if e != nil {
 		return e
+	}
+	if active {
+		cfg, e := loadPhysicalProvision(o, dir, nodePinned{a.MachineOrigin, a.Workspace, "linux"}, a.NodeID)
+		if e != nil {
+			return e
+		}
+		if !sourceJoinDecisionMatchesPhysical(d, cfg) {
+			return errLogicalRuntime
+		}
+		return nil
 	}
 	if d.Workspace != v.policy.Workspace || d.SourceNode != v.policy.NodeID || d.GraphID != v.policy.GraphID || d.Dataset != v.policy.Capture.Scope.Dataset || d.Generation != v.policy.Capture.Generation || d.KeyEpoch != v.policy.Capture.KeyEpoch || d.Strategy != "logical-merge" {
 		return errLogicalRuntime
@@ -67,6 +78,72 @@ func sourceJoinEvidence(o nodeOptions, dir *os.File, d nodeclient.JoinDecision) 
 		return errLogicalRuntime
 	}
 	return nil
+}
+
+func sourceJoinDecisionMatchesPhysical(d nodeclient.JoinDecision, cfg loadedPhysical) bool {
+	p := cfg.policy
+	return d.Workspace == p.Source.Workspace && d.SourceNode == p.Source.NodeID && d.GraphID == p.Source.GraphID &&
+		d.Dataset == p.Source.Capture.Scope.Dataset && d.Generation == 1 && d.KeyEpoch == p.Remote.BaselineKeyEpoch &&
+		d.ManifestDigest == p.Remote.BaselineManifestSHA256 && d.ReceiptDigest == p.Remote.Chain.RootReceiptSHA256 && d.Strategy == "logical-merge"
+}
+
+// Active rebaseline source authority is never inferred from a challenge.
+// The independently verified durable selector, exact child owner/custody
+// bundle and retained physical root are required, even if the historical
+// baseline upload window has expired. No fallback to original root.
+func sourceJoinProvision(o nodeOptions, dir *os.File, a baselineRootAnchor) (verifiedBaselineProvisioning, bool, error) {
+	var bad verifiedBaselineProvisioning
+	if pending, e := rebaselineSourcePending(o.state); e != nil || pending {
+		return bad, false, errLogicalRuntime
+	}
+	raw, e := nodeRead(filepath.Join(o.state, rebaselineActiveFile), rebaselineActiveLimit)
+	if os.IsNotExist(e) {
+		v, e := (&baselineProvisionedSource{o: o, anchor: a}).read()
+		return v, false, e
+	}
+	if e != nil {
+		return bad, false, e
+	}
+	defer clear(raw)
+	var selection nodeclient.RebaselineSourceActivation
+	if !decodeCanonicalBaseline(raw, &selection) {
+		return bad, false, errLogicalRuntime
+	}
+	cfg, e := loadPhysicalProvision(o, dir, nodePinned{a.MachineOrigin, a.Workspace, "linux"}, a.NodeID)
+	if e != nil || cfg.root != a || cfg.state == o.state {
+		return bad, false, errLogicalRuntime
+	}
+	activation, e := verifyRebaselineActiveReceipt(selection.Activation, cfg.receipt, time.Now().Unix())
+	if e != nil {
+		return bad, false, e
+	}
+	child, e := openNodeStateDirectory(cfg.state)
+	if e != nil {
+		return bad, false, e
+	}
+	defer child.Close()
+	bundleRaw, e := nodeRead(filepath.Join(child.Name(), productionBundleFile), productionBundleLimit)
+	if e != nil {
+		return bad, false, e
+	}
+	defer clear(bundleRaw)
+	if verifyActivatedCustody(a, child, cfg.policy.Source, activation.Body.DecidedAt) != nil {
+		return bad, false, errLogicalRuntime
+	}
+	again, e := nodeRead(filepath.Join(child.Name(), productionBundleFile), productionBundleLimit)
+	if e != nil || !bytes.Equal(bundleRaw, again) {
+		return bad, false, errLogicalRuntime
+	}
+	defer clear(again)
+	var b baselineProvisioningBundle
+	var t signedBaselineProductionTrust
+	var tr baselineProductionTrust
+	var c signedBaselineRecoveryCustody
+	var cu baselineRecoveryCustody
+	if !decodeCanonicalBaseline(bundleRaw, &b) || !decodeCanonicalBaseline(b.Trust, &t) || !decodeCanonicalBaseline(t.Trust, &tr) || !decodeCanonicalBaseline(b.Custody, &c) || !decodeCanonicalBaseline(c.Custody, &cu) {
+		return bad, false, errLogicalRuntime
+	}
+	return verifiedBaselineProvisioning{bundle: b, trust: tr, policy: cfg.policy.Source, custody: cu, owner: cfg.owner}, true, nil
 }
 
 // The chunk receipt signer returns btoa(DER): RFC 4648 standard padded
@@ -234,13 +311,14 @@ func (c *pairingController) sourceJoinTick(ctx context.Context, s pairingStatus,
 	}
 	var anchor baselineRootAnchor
 	var provision verifiedBaselineProvisioning
+	var activeRebaseline bool
 	if challenge.SourceTrust != nil {
 		o := nodeOptions{state: s.State, credential: s.Credential}
 		anchor, e = readBaselineRootAnchor(o)
 		if e != nil {
 			return "Source baseline trust unavailable", e
 		}
-		provision, e = (&baselineProvisionedSource{o: o, anchor: anchor}).read()
+		provision, activeRebaseline, e = sourceJoinProvision(o, dir, anchor)
 		if e != nil {
 			return "Source baseline trust unavailable", e
 		}
@@ -261,6 +339,9 @@ func (c *pairingController) sourceJoinTick(ctx context.Context, s pairingStatus,
 	}
 	policy := func(ctx context.Context, d nodeclient.JoinDecision, scope nodeclient.JoinChallengeScope) error {
 		if ctx.Err() != nil || scope.SourceNode != enrolled.NodeID || !reflect.DeepEqual(d, challenge.Decision) {
+			return errLogicalRuntime
+		}
+		if _, e := os.Lstat(filepath.Join(s.State, rebaselineActiveFile)); e == nil && (challenge.SourceTrust == nil || challenge.SourceTrust.Claims.Resume == nil) {
 			return errLogicalRuntime
 		}
 		return sourceJoinEvidence(nodeOptions{state: s.State, credential: s.Credential}, dir, d)
@@ -298,13 +379,32 @@ func (c *pairingController) sourceJoinTick(ctx context.Context, s pairingStatus,
 		if e = sourceJoinEvidence(nodeOptions{state: s.State, credential: s.Credential}, dir, challenge.Decision); e != nil {
 			return "Source receipt unavailable", e
 		}
-		current, e := (&baselineProvisionedSource{o: nodeOptions{state: s.State, credential: s.Credential}, anchor: anchor}).read()
-		if e != nil || !reflect.DeepEqual(current.bundle, provision.bundle) {
+		current, activeNow, e := sourceJoinProvision(nodeOptions{state: s.State, credential: s.Credential}, dir, anchor)
+		if e != nil || activeNow != activeRebaseline || !reflect.DeepEqual(current.bundle, provision.bundle) {
 			return "Source trust changed during join", errLogicalRuntime
 		}
-		if e = installSourceJoinTrust(anchor, current, challenge.SourceTrust.Claims); e != nil {
+		if activeRebaseline {
+			// New successor possession needs no global old mapping trust change.
+			if challenge.SourceTrust.Claims.Resume == nil {
+				return "Successor owner delegation required", errLogicalRuntime
+			}
+			existing, _, err := readSourceSuccessor(s, dir)
+			if err != nil {
+				return "Successor source trust unavailable", err
+			}
+			if existing != nil {
+				if !reflect.DeepEqual(existing.Trust, *challenge.SourceTrust) || existing.Scope.RecipientNode != challenge.Scope.RecipientNode || existing.Scope.RecoveryFingerprint != challenge.Scope.RecoveryFingerprint || existing.Scope.ReceiptDigest != challenge.Scope.ReceiptDigest {
+					return "Successor source trust changed", errLogicalRuntime
+				}
+			} else {
+				if err = retainSourceSuccessor(dir, retainedSourceSuccessor{*challenge.SourceTrust, challenge.Scope, time.Now().UnixMilli()}); err != nil {
+					return "Successor source trust retention failed", err
+				}
+			}
+		} else if e = installSourceJoinTrust(anchor, current, challenge.SourceTrust.Claims); e != nil {
 			return "Source trust setup unavailable", e
 		}
+
 	}
 	if e = session.SubmitJoinChallengeOffer(ctx, offer); e != nil {
 		return "Source challenge awaiting acknowledgement", e

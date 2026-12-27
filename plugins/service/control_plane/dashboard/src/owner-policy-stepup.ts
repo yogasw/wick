@@ -1,9 +1,12 @@
+import {parseRebaselineOwnerRef} from './rebaseline-status.ts';
+import {validJoinRestoreIntent} from '../../sync/join-restore-intent.ts';
 import type { OwnerRequestOptions, JoinPasskey } from './owner-client.ts';
-type PolicyKind = 'chunk'|'envelope'|'baseline'|'setup'|'logical-mapping'|'kms-register'|'kms-unlock'|'kms-manual'|'physical';
+type PolicyKind = 'chunk'|'envelope'|'baseline'|'setup'|'logical-mapping'|'kms-register'|'kms-unlock'|'kms-manual'|'physical'|'rebaseline';
 type AuthenticatorCredential = PublicKeyCredential & {response:AuthenticatorAssertionResponse};
 interface PasskeyOptions extends OwnerRequestOptions {
  getCredential?: (options: CredentialRequestOptions)=>Promise<Credential|null>;
  hostname?: string;
+ onCommitStarted?: ()=>void;
 }
 const nativeCredential = (options: CredentialRequestOptions)=>navigator.credentials.get(options);
 const isAssertionCredential = (credential: Credential|null): credential is AuthenticatorCredential =>
@@ -18,10 +21,13 @@ const decode=(s:unknown)=>{
 }
 const encode=(input: BufferSource)=>btoa(String.fromCharCode(...(input instanceof ArrayBuffer ? new Uint8Array(input) : new Uint8Array(input.buffer,input.byteOffset,input.byteLength)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')
 const exact=(x:unknown,keys:readonly string[])=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k))
-export async function approveOwnerPolicy(kind:PolicyKind,proposal:unknown,{signal,request=fetch,getCredential=nativeCredential,hostname=globalThis.location?.hostname}:PasskeyOptions={}){
-  if(!['chunk','envelope','baseline','setup','logical-mapping','kms-register','kms-unlock','kms-manual','physical'].includes(kind)||!hostname)throw new Error('invalid_policy')
+export async function approveOwnerPolicy(kind:PolicyKind,proposal:unknown,{signal,request=fetch,getCredential=
+    nativeCredential,hostname=globalThis.location?.hostname,onCommitStarted}:PasskeyOptions={}){
+  if(!['chunk','envelope','baseline','setup','logical-mapping','kms-register','kms-unlock','kms-manual','physical',
+    'rebaseline'].includes(kind)||!hostname)throw new Error('invalid_policy')
   // Keep the exact proposal across the asynchronous native prompt.
-  const frozen=JSON.parse(JSON.stringify(proposal))
+  const frozen=kind==='rebaseline'?parseRebaselineOwnerRef(proposal):JSON.parse(JSON.stringify(proposal));
+  if(kind==='rebaseline'&&!frozen)throw new Error('invalid_policy')
   async function post(path:string,body:unknown){
     const r=await request(path,{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'content-type':'application/json'},body:JSON.stringify(body),signal})
     if(!r.ok){let code='';try{code=(await r.json()).error}catch{};throw new Error(code==='owner_reauth'?'owner_reauth':r.status===403?'owner_stepup_denied':'owner_stepup_unavailable')}
@@ -38,7 +44,13 @@ export async function approveOwnerPolicy(kind:PolicyKind,proposal:unknown,{signa
   if(signal?.aborted||!isAssertionCredential(credential)||encode(credential.rawId)!==options.allowCredentials[0].id||!credential.response)throw new Error('owner_stepup_cancelled')
   const {clientDataJSON,authenticatorData,signature,userHandle}=credential.response
   const assertion={credentialId:encode(credential.rawId),clientDataJSON:encode(clientDataJSON),authenticatorData:encode(authenticatorData),signature:encode(signature),userHandle:userHandle===null?null:encode(userHandle)}
+  onCommitStarted?.();
   const result=await post('/v1/owner/policy/commit',{kind,proposal:frozen,assertion})
+  if(kind==='rebaseline'){
+    if(!exact(result,['status','operationId','proposalSHA256'])||result.status!=='approved'||
+      result.operationId!==frozen.operationId||result.proposalSHA256!==frozen.proposalSHA256)throw new Error('invalid_receipt');
+      return result;
+  }
   if(kind==='physical'){
     if(!exact(result,['status','proposalSHA256'])||result.status!=='approved'||!/^[a-f0-9]{64}$/.test(result.proposalSHA256))throw new Error('invalid_receipt');return result;
   }
@@ -105,11 +117,134 @@ export async function resumeOwnerJoin(recipientNode:string,{signal,request=fetch
  return result;
 }
 
+export async function approveSuccessorJoin(
+  recipientNode: string,
+  expected: { manifestDigest: string;
+      receiptDigest: string;
+      keyEpoch: number },
+  {
+    signal,
+    request = fetch,
+    getCredential = nativeCredential,
+    hostname = globalThis.location?.hostname,
+    onCommitStarted,
+  }: PasskeyOptions = {},
+) {
+  if (
+    !hostname ||
+    typeof recipientNode !== 'string' ||
+    !/^[A-Za-z0-9_-]{1,64}$/.test(recipientNode)
+  )
+    throw new Error('invalid_policy')
+  async function post(path: string, body: unknown) {
+    const r = await request(path, {
+      method: 'POST',
+      credentials: 'same-origin',
+      redirect: 'error',
+      cache: 'no-store',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    })
+    if (!r.ok) {
+      let code = ''
+      try {
+        code = (await r.json()).error
+      } catch {}
+      throw new Error(code || 'join_resume_unavailable')
+    }
+    return r.json()
+  }
+  const c = await post('/v1/pairings/challenge', { successorNode: recipientNode }),
+    o = c?.options
+  if (
+    exact(c, ['status', 'nodeId']) &&
+    c.status === 'awaiting-recovery-proof' &&
+    c.nodeId === recipientNode
+  )
+    return c
+  if (
+    !exact(c, [
+      'issuedAt',
+      'expiresAt',
+      'nonce',
+      'options',
+      'manifestDigest',
+      'receiptDigest',
+      'keyEpoch',
+      'restoreExpiresAt',
+    ]) ||
+    !Number.isSafeInteger(c.issuedAt) ||
+    c.issuedAt <= 0 ||
+    !Number.isSafeInteger(c.expiresAt) ||
+    c.expiresAt <= c.issuedAt ||
+    c.expiresAt - c.issuedAt > 300000 ||
+    c.manifestDigest !== expected.manifestDigest ||
+    c.receiptDigest !== expected.receiptDigest ||
+    c.keyEpoch !== expected.keyEpoch ||
+    !Number.isSafeInteger(c.restoreExpiresAt) ||
+    c.restoreExpiresAt <= c.expiresAt ||
+    c.restoreExpiresAt - c.issuedAt > 4 * 60 * 60_000 ||
+    !/^[-_A-Za-z0-9]{43}$/.test(c.nonce) ||
+    !exact(o, ['challenge', 'rpId', 'allowCredentials', 'userVerification', 'timeout']) ||
+    o.rpId !== hostname ||
+    o.userVerification !== 'required' ||
+    o.timeout !== 45000 ||
+    !Array.isArray(o.allowCredentials) ||
+    o.allowCredentials.length !== 1 ||
+    !exact(o.allowCredentials[0], ['type', 'id']) ||
+    o.allowCredentials[0].type !== 'public-key'
+  )
+    throw new Error('invalid_challenge')
+  const challenge = decode(o.challenge),
+    id = decode(o.allowCredentials[0].id)
+  if (challenge.length !== 32 || id.length < 1 || id.length > 1024)
+    throw new Error('invalid_challenge')
+  const credential = await getCredential({
+    publicKey: {
+      challenge,
+      rpId: hostname,
+      allowCredentials: [{ type: 'public-key', id }],
+      userVerification: 'required',
+      timeout: o.timeout,
+    },
+    signal,
+  })
+  if (
+    signal?.aborted ||
+    !isAssertionCredential(credential) ||
+    encode(credential.rawId) !== o.allowCredentials[0].id ||
+    !credential.response
+  )
+    throw new Error('owner_stepup_cancelled')
+  const { clientDataJSON, authenticatorData, signature, userHandle } = credential.response
+  onCommitStarted?.()
+  const result = await post('/v1/pairings', {
+    mode: 'successor',
+    successorNode: recipientNode,
+    expiresAt: c.expiresAt,
+    nonce: c.nonce,
+    assertion: {
+      credentialId: encode(credential.rawId),
+      clientDataJSON: encode(clientDataJSON),
+      authenticatorData: encode(authenticatorData),
+      signature: encode(signature),
+      userHandle: userHandle === null ? null : encode(userHandle),
+    },
+  })
+  if (
+    !exact(result, ['status', 'nodeId']) ||
+    result.status !== 'awaiting-recovery-proof' ||
+    result.nodeId !== recipientNode
+  )
+    throw new Error('invalid_response')
+  return result
+}
 // Purpose-bound continuation of an already paired device. A fresh token
 // or a logout is not involved. The caller must show the exact source and
 // target and explain that a full encrypted source snapshot is being read.
 export async function approveJoinR2Restore(recipientNode:string,sourceNode:string,{signal,request=fetch,getCredential=nativeCredential,hostname=globalThis.location?.hostname}:PasskeyOptions={}){
- const id=/^[A-Za-z0-9_-]{1,64}$/,hash=/^[a-f0-9]{64}$/;
+ const id=/^[A-Za-z0-9_-]{1,64}$/;
  if(!hostname||!id.test(recipientNode)||!id.test(sourceNode)||recipientNode===sourceNode)throw new Error('invalid_policy');
  async function post(path:string,body:unknown){
   const r=await request(path,{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'content-type':'application/json'},body:JSON.stringify(body),signal});
@@ -117,8 +252,8 @@ export async function approveJoinR2Restore(recipientNode:string,sourceNode:strin
   return r.json();
  }
  const c=await post('/v1/join-r2/challenge',{recipientNode}),o=c?.options,i=c?.intent;
- if(!exact(c,['issuedAt','expiresAt','nonce','options','intent'])||!Number.isSafeInteger(c.issuedAt)||!Number.isSafeInteger(c.expiresAt)||c.expiresAt-c.issuedAt!==14400000||!/^[A-Za-z0-9_-]{43}$/.test(c.nonce)||
-    !exact(i,['kind','workspace','graphId','ticketHash','sourceNode','recipientNode','sourceRecoveryFingerprint','recipientFingerprint','recipientRecoveryFingerprint','dataset','manifestDigest','receiptDigest','generation','keyEpoch','policyEpoch','expiresAt'])||i.kind!=='r2-existing-baseline'||i.sourceNode!==sourceNode||i.recipientNode!==recipientNode||i.expiresAt!==c.expiresAt||i.dataset!=='all'||![i.manifestDigest,i.receiptDigest,i.graphId,i.sourceRecoveryFingerprint,i.recipientRecoveryFingerprint].every(v=>typeof v==='string'&&hash.test(v))||
+ if(!exact(c,['issuedAt','expiresAt','nonce','options','intent'])||!Number.isSafeInteger(c.issuedAt)||c.issuedAt<=0||!Number.isSafeInteger(c.expiresAt)||c.expiresAt-c.issuedAt!==14400000||!/^[A-Za-z0-9_-]{43}$/.test(c.nonce)||
+    !validJoinRestoreIntent(i,i?.workspace,i?.graphId,c.issuedAt)||i.sourceNode!==sourceNode||i.recipientNode!==recipientNode||i.expiresAt!==c.expiresAt||i.dataset!=='all'||
     !exact(o,['challenge','rpId','allowCredentials','userVerification','timeout'])||o.rpId!==hostname||o.userVerification!=='required'||o.timeout!==45000||!Array.isArray(o.allowCredentials)||o.allowCredentials.length!==1||!exact(o.allowCredentials[0],['type','id'])||o.allowCredentials[0].type!=='public-key')throw new Error('invalid_challenge');
  const challenge=decode(o.challenge),credentialId=decode(o.allowCredentials[0].id);
  if(challenge.length!==32||credentialId.length<1||credentialId.length>1024)throw new Error('invalid_challenge');

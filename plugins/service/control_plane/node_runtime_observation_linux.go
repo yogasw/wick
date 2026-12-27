@@ -16,7 +16,7 @@ func (c *pairingController) nativeRuntimeObservation() nodeclient.NativeRuntimeO
 	physicalCode := physicalRuntimeCode(c.cfg(cfgPhysicalRuntime) == "true", physical)
 	restoreEnabled := c.cfg(cfgJoinR2Runtime) == "true"
 	restoreCode := restoreRuntimeCode(restoreEnabled, c.joinR2Status)
-	logicalEnabled := c.cfg(cfgLogicalRuntime) == "true" || c.r2ImportReady()
+	logicalEnabled := c.cfg(cfgLogicalRuntime) == "true" || c.r2ImportReady() || restoreEnabled && c.successorJoinFence() && c.mappingProfile == automaticMappingProfile
 	logicalCode := logicalRuntimeCode(logicalEnabled, restoreEnabled, c.mappingStatus, c.logicalStatus, c.logicalMatchStatus)
 	return nodeclient.NativeRuntimeObservation{PhysicalDelta: physicalCode, R2Restore: restoreCode, LogicalSync: logicalCode}
 }
@@ -56,7 +56,7 @@ func restoreRuntimeCode(enabled bool, status string) string {
 		return "starting"
 	case strings.HasPrefix(status, "R2 snapshot verified · Gate acknowledgement"):
 		return "awaiting-ack"
-	case strings.HasPrefix(status, "R2 snapshot verified"):
+	case strings.HasPrefix(status, "R2 snapshot verified") || strings.HasPrefix(status, "Successor R2 snapshot verified") || strings.HasPrefix(status, "Successor R2 preview verified"):
 		return "snapshot-validated"
 	case strings.HasPrefix(status, "R2 download ·"):
 		return "downloading"

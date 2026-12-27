@@ -1,3 +1,9 @@
+import {decodeRebaselineRPC} from "../../sync/rebaseline-rpc.ts";
+import {parseManifest} from "../../sync/chunk-progress.ts";
+import {canonicalRebaselineProposal,rebaselineProposalSHA256,type SignedRebaselineApproval} from "../../sync/rebaseline-approval.ts";
+import {canonicalRebaselineActivationBody} from "../../sync/rebaseline-activation.ts";
+import {physicalHex} from "../../sync/physical-delta-policy.ts";
+import {goJSON} from '../../sync/logical-apply-permit.ts';
 import {privatePhysicalDeltaHTTP} from "../../sync/physical-delta-http.ts";
 import {
   gateMachineEnabled, gateMachineOrigin, gateMachineRequest, gateSiteOrigin,
@@ -20,6 +26,9 @@ export const CHUNK_MACHINE_PATH = '/v1/chunks'
 export const KEY_ENVELOPE_MACHINE_PATH = '/v1/key-envelopes'
 export const LOGICAL_MACHINE_PATH = '/v1/logical-sync'
 const JOIN_MACHINE_PATH='/v1/database-join'
+const rebaselineSourcePrefix="/v1/device/rebaseline-source/";
+const rebaselineValidatorPrefix="/v1/device/rebaseline-validation/";
+const rebaselinePath=(p:string)=>p.startsWith(rebaselineSourcePrefix)||p.startsWith(rebaselineValidatorPrefix);
 const KMS_MACHINE_PATH='/v1/kms-unlock'
 const kmsPath=(path:string)=>path===KMS_MACHINE_PATH||path.startsWith(KMS_MACHINE_PATH+'/')
 const joinPath=(path:string)=>path===JOIN_MACHINE_PATH||path.startsWith(JOIN_MACHINE_PATH+'/')
@@ -131,10 +140,14 @@ export async function keyEnvelopeMachineFetch(request:Request,env:WorkerEnv):Pro
 
 export async function joinChallengeMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
  const origin=gateMachineOrigin(env),action=new URL(request.url).pathname.slice(JOIN_MACHINE_PATH.length+1);
- if(!origin||request.method!=='POST'||!['source','recipient','offer','answer'].includes(action)||request.url!==origin+JOIN_MACHINE_PATH+'/'+action||env.GATE_DATABASE_JOIN_ENABLED!=='true'||env.GATE_JOIN_CHALLENGE_INGRESS_ENABLED!=='true')return error('not_found',404);
+ if(!origin||request.method!=='POST'||!['source','recipient','offer','answer','successor'].includes(action)||
+   action==='successor'&&env.GATE_REBASELINE_OWNER_SETUP_ENABLED!=='true'||
+   request.url!==origin+JOIN_MACHINE_PATH+'/'+action||env.GATE_DATABASE_JOIN_ENABLED!=='true'||
+   env.GATE_JOIN_CHALLENGE_INGRESS_ENABLED!=='true')return error('not_found',404);
  if(!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=='true'||!env.WORKSPACE_ID||typeof env.JOIN_REVOKER?.revokeNode!=='function'||!env.DATABASE_JOIN_AUTHORITY||!env.DATABASE_JOIN_CHALLENGE||!['challengeSource','challengeRecipient','offerChallenge','answerChallenge'].every(k=>typeof (env.DATABASE_JOIN_CHALLENGE as any)[k]==='function'))return error('machine_unavailable',503);
  const denied=await backupMachineAdmission(request,env);if(denied)return denied;
- try{return await privateJoinChallengeHTTP(origin+JOIN_MACHINE_PATH,env.WORKSPACE_ID,env.DATABASE_JOIN_CHALLENGE)(request)}catch{return error('machine_unavailable',503)}
+ try{return await privateJoinChallengeHTTP(origin+JOIN_MACHINE_PATH,env.WORKSPACE_ID,env.DATABASE_JOIN_CHALLENGE,
+     env.GATE_REBASELINE_OWNER_SETUP_ENABLED==='true')(request)}catch{return error('machine_unavailable',503)}
 }
 
 async function joinR2MachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
@@ -173,13 +186,22 @@ async function backupSetupMachineFetch(request:Request,env:WorkerEnv):Promise<Re
     if(typeof env.BASELINE_POLICY_DELIVERY.proposePhysical!=="function"||request.headers.get("content-type")!=="application/json")throw Error("physical_setup_unavailable");
     const bytes=await readBoundedBody(request,65536),proposal=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
     const result=await env.BASELINE_POLICY_DELIVERY.proposePhysical(canonical,c,proposal) as Record<string,unknown>;
-    if(!result||Object.keys(result).length!==2||result.proposalSHA256!==canonical.proposalSHA256||!["awaiting-owner","prepared","approved"].includes(String(result.status)))throw Error("physical_setup_unavailable");
-    return Response.json(result,{headers:{"cache-control":"no-store"}});
+    if(!result||Object.keys(result).length!==2||result.proposalSHA256!==canonical.proposalSHA256||typeof result.status!=="string"||!["awaiting-owner","prepared","approved"].includes(result.status))throw Error("physical_setup_unavailable");
+    // Match the native PhysicalSetupStatus struct's exact canonical bytes.
+    return new Response(goJSON({status:result.status,proposalSHA256:result.proposalSHA256}),{
+      headers:{"content-type":"application/json","cache-control":"no-store"},
+    });
    }
    await requireEmptyBody(request);
    const result=await env.BASELINE_POLICY_DELIVERY.read(canonical,c) as Record<string,unknown>;
    if(!result||Object.keys(result).length!==4||result.proposalSHA256!==canonical.proposalSHA256||result.workspace!==canonical.workspace||result.actor_node!==canonical.actor_node||typeof result.provisioning!=="string"||result.provisioning.length>65536)throw Error("physical_setup_unavailable");
-   return Response.json(result,{headers:{"cache-control":"no-store"}});
+   // Private service property order is not a wire contract. The Go client
+   // checks exact json.Marshal(PhysicalSetup) bytes, including escaping.
+   return new Response(goJSON({
+     workspace:result.workspace,actor_node:result.actor_node,
+     proposalSHA256:result.proposalSHA256,provisioning:result.provisioning,
+   }),{headers:{"content-type":"application/json","cache-control":"no-store"}});
+
   }
   const canonical={action:i.action,workspace:i.workspace,actor_node:i.actor_node,envelopeSHA256:i.envelopeSHA256};
   if(intentRaw!==JSON.stringify(canonical)||canonical.action!=="read_baseline_setup")throw Error("invalid_setup");
@@ -188,6 +210,154 @@ async function backupSetupMachineFetch(request:Request,env:WorkerEnv):Promise<Re
   if(!result||Object.keys(result).length!==6||result.envelopeSHA256!==canonical.envelopeSHA256||result.workspace!==canonical.workspace||result.actor_node!==canonical.actor_node||!["trust","policy","owner_public_der"].every(k=>typeof result[k]==="string"&&(result[k] as string).length<=16384))throw Error("invalid_setup");
   return Response.json({envelopeSHA256:result.envelopeSHA256,workspace:result.workspace,actor_node:result.actor_node,trust:result.trust,policy:result.policy,owner_public_der:result.owner_public_der},{headers:{"cache-control":"no-store"}});
  }catch{return error("baseline_setup_unavailable",403);}
+}
+async function sourceApprovalView(raw:unknown,env:WorkerEnv,ref:Record<string,unknown>,historicalAt?:number):
+  Promise<SignedRebaselineApproval>{
+  const r=raw as SignedRebaselineApproval,hash=/^[a-f0-9]{64}$/u;
+  const exact=(v:unknown,k:string[])=>!!v&&typeof v==="object"&&!Array.isArray(v)&&
+    Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
+  if(!exact(r,["proposal","witness","signature"])||!exact(r.witness,["proposalSHA256","intentDigest",
+    "challengeDigest","nonceDigest"])||typeof r.signature!=="string"||
+    ! /^[A-Za-z0-9_-]{86}$/.test(r.signature))throw Error("rebaseline_denied");
+  const p=canonicalRebaselineProposal(r.proposal,env.WORKSPACE_ID!,historicalAt??Math.floor(Date.now()/1000)),w=r.witness;
+  if(p.operationId!==ref.operationId||p.sourceNode!==ref.actor_node||p.graphId!==env.SYNC_AUTHORITY_GRAPH_ID||
+    w.proposalSHA256!==ref.proposalSHA256||await rebaselineProposalSHA256(p)!==w.proposalSHA256||![w.proposalSHA256,
+    w.intentDigest,w.challengeDigest,w.nonceDigest].every(v=>typeof v==="string"&&hash.test(v)))throw Error("rebaseline_denied");
+  return {proposal:p,witness:{proposalSHA256:w.proposalSHA256,intentDigest:w.intentDigest,challengeDigest:
+        w.challengeDigest,nonceDigest:w.nonceDigest},signature:r.signature};
+}
+async function rebaselineSourceMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
+  const origin=gateMachineOrigin(env),path=new URL(request.url).pathname,operation=path.slice(rebaselineSourcePrefix.length);
+  const actions:Record<string,string>={propose:"propose_rebaseline_candidate",approval:"read_rebaseline_approval",
+      setup:"read_rebaseline_setup",verify_setup:"verify_rebaseline_setup",envelope:"store_rebaseline_key_envelope",
+      custody:"record_rebaseline_custody",activation:"read_rebaseline_activation"};
+  if(!origin||request.method!=="POST"||request.url!==origin+rebaselineSourcePrefix+operation||
+    !Object.hasOwn(actions,operation)||env.GATE_REBASELINE_OWNER_SETUP_ENABLED!=="true"||
+    env.GATE_OWNER_POLICY_STEPUP_ENABLED!=="true"||!gateMachineEnabled(env)||
+    env.ENROLLED_SYNC_CHUNK_IDENTITY!=="true"||typeof env.BASELINE_POLICY_DELIVERY?.rebaselineSource!=="function")return error("not_found",404);
+  const denied=await backupMachineAdmission(request,env);
+    if(denied)return denied;
+  try{
+    const raw=unbase64(request.headers.get("Wick-Chunk-Intent")??"",2048),cred=
+      unbase64(request.headers.get("Wick-Chunk-Credential")??"",4096),i=JSON.parse(raw),c=JSON.parse(cred);
+    if(JSON.stringify(i)!==raw||JSON.stringify(c)!==cred||i.action!==actions[operation]||
+      i.workspace!==env.WORKSPACE_ID||i.actor_node!==env.REBASELINE_SOURCE_NODE_ID||c.nodeId!==i.actor_node)throw Error("rebaseline_denied");
+    let body:Uint8Array|undefined;
+    if(operation==="propose"||operation==="custody"){
+      if(request.headers.get("content-type")!=="application/json")throw Error("rebaseline_denied");
+      body=await readBoundedBody(request,operation==="propose"?32768:262144);
+    }else if(operation==="envelope"){
+      if(request.headers.get("content-type")!=="application/octet-stream")throw Error("rebaseline_denied");
+      body=await readBoundedBody(request,16384);
+    }else await requireEmptyBody(request);
+    const result=await env.BASELINE_POLICY_DELIVERY.rebaselineSource(raw,cred,body);
+    const r=decodeRebaselineRPC<Record<string,unknown>>(result,262144);
+    if(!r||Array.isArray(r)||typeof r!=="object")throw Error("rebaseline_denied");
+    // Never pass a broad private response through machine ingress: each
+    // source-only operation has a fixed public signed-metadata return shape.
+    let out:unknown;
+    if(operation==="propose"&&Object.keys(r).length===2&&typeof r.proposalSHA256==="string"&&
+      /^[a-f0-9]{64}$/u.test(r.proposalSHA256)&&r.status==="awaiting-owner")out={proposalSHA256:r.proposalSHA256,status:r.status};
+    else if(operation==="approval"&&Object.keys(r).length===1&&r.approval)out={approval:await sourceApprovalView(r.approval,env,i)};
+    else if(operation==="setup"&&Object.keys(r).length===2&&r.approval&&r.package){
+      const p=r.package as Record<string,unknown>;
+      if(typeof p!=="object"||Object.keys(p).length!==3||!["trust","policy","owner_public_der"].every(k=>
+        typeof p[k]==="string"&&(p[k] as string).length<=65536))throw Error("rebaseline_denied");
+      out={approval:await sourceApprovalView(r.approval,env,i),package:{trust:p.trust,policy:p.policy,owner_public_der:p.owner_public_der}};
+    }
+    else if(operation==="activation"&&Object.keys(r).length===4&&r.approval&&r.activation&&
+      typeof r.provisioning==="string"&&r.provisioning.length<=65536&&r.finalized===true){
+      const signed=r.activation as {body:unknown,signature:string};
+      if(typeof signed!=="object"||Object.keys(signed).length!==2||typeof signed.signature!=="string"||
+        ! /^[A-Za-z0-9_-]{86}$/.test(signed.signature)||!signed.body||typeof signed.body!=="object")throw Error("rebaseline_denied");
+      const at=(signed.body as {decidedAt:number}).decidedAt;
+      if(!Number.isSafeInteger(at))throw Error("rebaseline_denied");
+      const approved=await sourceApprovalView(r.approval,env,i,at),body=
+        canonicalRebaselineActivationBody(signed.body,approved,Math.floor(Date.now()/1000));
+      if(body.decision!=="commit"||!body.target||
+        await physicalHex(r.provisioning)!==body.target.physicalPolicySHA256)throw Error("rebaseline_denied");
+      out={approval:approved,activation:{body,signature:signed.signature},provisioning:r.provisioning,finalized:true};
+    }
+    else if(["envelope","custody","verify_setup"].includes(operation)&&Object.keys(r).length===1&&r.verified===true)out={verified:true};
+    else throw Error("rebaseline_denied");
+    const response=goJSON(out);
+      if(new TextEncoder().encode(response).length>262144)throw Error("rebaseline_denied");
+    return new Response(response,{headers:{"content-type":"application/json","cache-control":"no-store"}});
+  }catch{return error("rebaseline_unavailable",403);}
+}
+async function rebaselineValidatorMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
+  const origin=gateMachineOrigin(env),operation=
+    new URL(request.url).pathname.slice(rebaselineValidatorPrefix.length),hash=/^[a-f0-9]{64}$/u;
+  if(!origin||request.method!=="POST"||request.url!==origin+rebaselineValidatorPrefix+operation||!["poll",
+    "read_manifest","read_envelope","read_chunk","report"].includes(operation)||
+    env.GATE_REBASELINE_OWNER_SETUP_ENABLED!=="true"||env.GATE_OWNER_POLICY_STEPUP_ENABLED!=="true"||
+    !gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=="true"||
+    typeof env.JOIN_R2_ENVELOPE?.rebaselineValidation!=="function")return error("not_found",404);
+  const denied=await backupMachineAdmission(request,env);
+    if(denied)return denied;
+  try{
+    const raw=unbase64(request.headers.get("Wick-Rebaseline-Validation-Intent")??"",4096),cred=
+      unbase64(request.headers.get("Wick-Rebaseline-Validation-Credential")??"",4096),i=JSON.parse(raw),c=JSON.parse(cred);
+    if(JSON.stringify(i)!==raw||JSON.stringify(c)!==cred||i.action!=="rebaseline_validation_"+operation||
+      i.workspace!==env.WORKSPACE_ID||i.actor_node!==env.REBASELINE_VALIDATOR_NODE_ID||
+      i.actor_node===env.REBASELINE_SOURCE_NODE_ID||i.validatorNode!==i.actor_node||c.nodeId!==i.actor_node||
+      !hash.test(i.operationId))throw Error("rebaseline_denied");
+    const keys=["action","workspace","actor_node","operationId",...(operation==="poll"?[]:["permitSHA256",
+      "manifestSHA256","receiptSHA256"]),"validatorNode",...(operation==="read_envelope"?["envelopeSHA256"]:
+      operation==="read_chunk"?["index","chunkSHA256"]:operation==="report"?["reportSHA256"]:[])];
+    if(Object.keys(i).length!==keys.length||!keys.every((k,j)=>Object.keys(i)[j]===k)||keys.filter(k=>
+      k.endsWith("SHA256")).some(k=>typeof i[k]!=="string"||!hash.test(i[k]))||operation==="read_chunk"&&
+      (!Number.isInteger(i.index)||i.index<0||i.index>=512))throw Error("rebaseline_denied");
+    let body:Uint8Array|undefined;
+    if(operation==="report"){
+      if(request.headers.get("content-type")!=="application/json")throw Error("rebaseline_denied");
+      body=await readBoundedBody(request,4096);
+        if(await physicalHex(body)!==i.reportSHA256)throw Error("rebaseline_denied");
+    }else await requireEmptyBody(request);
+    const result=await env.JOIN_R2_ENVELOPE.rebaselineValidation(operation,raw,cred,body);
+    if(operation==="read_chunk"||operation==="read_envelope"){
+      if(!(result instanceof Uint8Array)||result.byteLength<1||result.byteLength>(operation==="read_chunk"?1048576:
+        16384)||operation==="read_envelope"&&result.byteLength<1024||await physicalHex(result)!==(operation==="read_chunk"?
+        i.chunkSHA256:i.envelopeSHA256))throw Error("rebaseline_denied");
+      return new Response(Uint8Array.from(result),{headers:{"content-type":"application/octet-stream","cache-control":"no-store"}});
+    }
+    const r=decodeRebaselineRPC<Record<string,unknown>>(result,262144);
+    if(!r||Array.isArray(r)||typeof r!=="object")throw Error("rebaseline_denied");
+      let out:unknown;
+    if(operation==="poll"&&Object.keys(r).length===1&&Object.hasOwn(r,"permit")){
+      if(r.permit===null)out={permit:null};
+      else{
+        const permit=r.permit as {body:any,signature:string},p=permit?.body;
+        const fields=["version","audience","operationId","proposalSHA256","workspace","sourceNode","validator",
+          "graphId","manifestSHA256","receiptSHA256","snapshotId","keyId","keyEpoch","policyEpoch","generation",
+          "schemaSHA256","recipientEnvelopeSHA256","expiresAt"];
+        if(!permit||typeof permit!=="object"||Object.keys(permit).length!==2||typeof permit.signature!=="string"||
+          ! /^[A-Za-z0-9_-]{86}$/.test(permit.signature)||!p||Object.keys(p).length!==fields.length||!fields.every(k=>
+          Object.hasOwn(p,k))||p.version!==1||p.audience!=="wick-control-plane-rebaseline-validation-v1"||
+          p.operationId!==i.operationId||p.workspace!==env.WORKSPACE_ID||p.sourceNode!==env.REBASELINE_SOURCE_NODE_ID||
+          p.graphId!==env.SYNC_AUTHORITY_GRAPH_ID||!p.validator||Object.keys(p.validator).length!==4||
+          p.validator.nodeId!==i.actor_node||p.validator.mode!=="detached-r2-restore-v1"||!fields.filter(k=>
+          k.endsWith("SHA256")).every(k=>hash.test(p[k]))||! /^[A-Za-z0-9_-]{43}$/.test(p.validator.proofFingerprint)||
+          !hash.test(p.validator.recoveryFingerprint)||p.generation!==1||p.snapshotId!=="rb-"+i.operationId||
+          p.keyId!=="rb-data-"+i.operationId||!Number.isSafeInteger(p.keyEpoch)||p.keyEpoch<1||
+          !Number.isSafeInteger(p.policyEpoch)||p.policyEpoch<1||!Number.isSafeInteger(p.expiresAt)||
+          p.expiresAt<=Math.floor(Date.now()/1000))throw Error("rebaseline_denied");
+        out={permit:{body:Object.fromEntries(fields.map(k=>[k,p[k]])),signature:permit.signature}};
+      }
+    }else if(operation==="read_manifest"&&Object.keys(r).length===3&&r.manifest&&r.receipt&&
+      typeof r.envelopeDigest==="string"&&hash.test(r.envelopeDigest)){
+      const manifest=parseManifest(JSON.stringify(r.manifest)),receipt=r.receipt as {claims:unknown[],signature:string};
+      if(await physicalHex(JSON.stringify(manifest))!==i.manifestSHA256||!receipt||
+        Object.keys(receipt).length!==2||!Array.isArray(receipt.claims)||receipt.claims.length!==16||
+        typeof receipt.signature!=="string"||await physicalHex(JSON.stringify(receipt))!==i.receiptSHA256)throw Error("rebaseline_denied");
+      out={manifest,receipt:{claims:receipt.claims,signature:receipt.signature},envelopeDigest:r.envelopeDigest};
+    }else if(operation==="report"&&Object.keys(r).length===2&&r.status==="accepted"&&
+      r.reportSHA256===i.reportSHA256)out={status:"accepted",reportSHA256:r.reportSHA256};
+    else throw Error("rebaseline_denied");
+    const text=goJSON(out);
+      if(new TextEncoder().encode(text).length>65536)throw Error("rebaseline_denied");
+    return new Response(text,{headers:{"content-type":"application/json","cache-control":"no-store"}});
+  }catch{return error("rebaseline_unavailable",403);}
 }
 // Gate forwards only exact device proof credentials to the private Security
 // authority. The owner dashboard never exposes a raw key or release RPC.
@@ -294,6 +464,8 @@ export async function physicalDeltaMachineFetch(request:Request,env:WorkerEnv):P
   catch{return error('machine_unavailable',503);}
 }
 export async function machineFetch(request: Request, env: WorkerEnv): Promise<Response> {
+  if(new URL(request.url).pathname.startsWith(rebaselineSourcePrefix))return rebaselineSourceMachineFetch(request,env);
+  if(new URL(request.url).pathname.startsWith(rebaselineValidatorPrefix))return rebaselineValidatorMachineFetch(request,env);
   if(physicalDeltaPath(new URL(request.url).pathname))return physicalDeltaMachineFetch(request,env);
   if(kmsPath(new URL(request.url).pathname))return kmsMachineFetch(request,env);
   if(new URL(request.url).pathname==="/v1/backup-setup/read")return backupSetupMachineFetch(request,env);
@@ -336,7 +508,10 @@ export function withMachineIngress(ownerIngress: OwnerIngress) {
     async fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
       const origin = new URL(request.url).origin
       if (origin === gateMachineOrigin(env)) return machineFetch(request, env)
-      if (physicalDeltaPath(new URL(request.url).pathname)||kmsPath(new URL(request.url).pathname)||joinPath(new URL(request.url).pathname)||logicalPath(new URL(request.url).pathname)||isChunkPath(new URL(request.url).pathname)||isKeyEnvelopePath(new URL(request.url).pathname)||new URL(request.url).pathname==="/v1/backup-setup/read") return error('not_found', 404)
+      if (rebaselinePath(new URL(request.url).pathname)||physicalDeltaPath(new URL(request.url).pathname)||
+        kmsPath(new URL(request.url).pathname)||joinPath(new URL(request.url).pathname)||
+        logicalPath(new URL(request.url).pathname)||isChunkPath(new URL(request.url).pathname)||
+        isKeyEnvelopePath(new URL(request.url).pathname)||new URL(request.url).pathname==="/v1/backup-setup/read") return error('not_found', 404)
       if (origin === gateSiteOrigin(env.DASHBOARD_ORIGIN)) {const policy=await ownerPolicyStepUpHTTP(request,env);return policy??await ownerIngress.fetch(request,env,ctx)}
       return error('not_found', 404)
     },

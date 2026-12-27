@@ -2,6 +2,9 @@
 // remain uncached and require their existing server-side proof checks.
 
 /** Automatic reads must not spend requests from hidden or offline tabs. */
+export const ACTIVE_STATUS_POLL_MS = 30_000;
+export const ACTIVE_STATUS_WINDOW_MS = 10 * 60_000;
+
 export function canAutoPoll(): boolean {
   return typeof document !== 'undefined' && !document.hidden && navigator.onLine !== false;
 }
@@ -66,4 +69,27 @@ export function startStatusPolling(
     window.removeEventListener('online', reconnect);
     window.removeEventListener('offline', visibility);
   };
+}
+
+// Check once on entry, then poll only when the panel reports actual progress.
+// A stalled operation cannot consume requests indefinitely. Manual Refresh
+// remains available even after this bounded automatic window has elapsed.
+export function startActiveStatusPolling(
+  read: () => Promise<boolean | void>,
+  active: () => boolean,
+  initialEligible: () => boolean = () => true,
+): () => void {
+  let initial = true;
+  let activeSince: number | null = null;
+  return startStatusPolling(async () => {
+    initial = false;
+    return read();
+  }, () => ACTIVE_STATUS_POLL_MS, () => {
+    if (initial) return initialEligible();
+    if (!active()) return false;
+    // Keep the original deadline across temporary inactivity, route changes,
+    // visibility and reconnect. Never restart a stalled window on the clock.
+    activeSince ??= Date.now();
+    return Date.now() - activeSince < ACTIVE_STATUS_WINDOW_MS;
+  });
 }

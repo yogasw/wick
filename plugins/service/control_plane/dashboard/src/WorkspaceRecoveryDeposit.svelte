@@ -1,6 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import {startStatusPolling} from './status-polling.ts';
+  import {startActiveStatusPolling} from './status-polling.ts';
   import {readOwnerWorkspaceRecoveryDeposit} from './owner-client.ts';
   import type {WorkspaceRecoveryDepositView} from './owner-client.ts';
   import {approveOwnerPolicy} from './owner-policy-stepup.ts';
@@ -74,7 +74,7 @@
 
   onMount(() => {
     mounted = true;
-    const stop = startStatusPolling(()=>refresh(true),()=>60_000,()=>!view||view.status!=='verified');
+    const stop = startActiveStatusPolling(()=>refresh(true),()=>!busy&&!refreshing&&!!view&&['approved','awaiting-replica'].includes(view.status));
     return () => {
       mounted = false;
       stop();

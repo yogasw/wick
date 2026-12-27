@@ -3,6 +3,8 @@
 // freshness is replaced by a verified passkey, never by an unbound flag.
 import {digest,token,isToken,fetchAccessKeys} from '../worker/src/auth.ts';
 import type {FetchKeys} from '../worker/src/auth.ts';
+import {validJoinSuccessorIntent,successorPasskeyFields} from "../worker/src/join-successor.ts";
+import type {JoinSuccessorIntent} from "../worker/src/join-successor.ts";
 import {validResumeJoinIntent} from "../worker/src/database-join.ts";
 import {validJoinRestoreIntent} from "./join-r2-restore-policy.ts";
 import type {JoinRestoreIntent} from "./join-r2-restore-policy.ts";
@@ -11,7 +13,12 @@ import type {Store} from '../worker/src/types.ts';
 import {verifyLegacyGateOwner,legacyClientOptions} from './legacy-gate-passkey-policy.ts';
 import type {LegacyGateOwnerEnv} from './legacy-gate-passkey-policy.ts';
 export interface JoinPasskeyEnv extends LegacyGateOwnerEnv {
- JOIN_PASSKEY_REQUIRED?:string; JOIN_GRAPH_ID?:string; JOIN_R2_RESTORE_ENABLED?:string; OWNER_POLICY_STEPUP_ENABLED?:string; OWNER_POLICY_PASSKEY_MODE?:string;
+ REBASELINE_OWNER_APPROVAL_ENABLED?:string;
+   JOIN_PASSKEY_REQUIRED?:string;
+   JOIN_GRAPH_ID?:string;
+   JOIN_R2_RESTORE_ENABLED?:string;
+   OWNER_POLICY_STEPUP_ENABLED?:string;
+   OWNER_POLICY_PASSKEY_MODE?:string;
  LEGACY_GATE_PASSKEY_POLICY?:{beginJoin?(intent:string,nonce:string,proof:unknown):Promise<unknown>;finishJoin?(intent:string,nonce:string,proof:unknown,assertion:unknown):Promise<boolean>};
 }
 const exact=(v:unknown,keys:string[])=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
@@ -19,7 +26,8 @@ const id=/^[A-Za-z0-9_-]{1,64}$/u,graph=/^[a-f0-9]{64}$/u;
 const prefix='owner-policy:join-passkey:',challengeTTL=60_000,commitTTL=60_000,limit=24;
 type Row={intent:string,jwtDigest:string,actor:string,expiresAt:number,state:'pending'|'approved'};
 // Gate issues exactly 300s; tolerate only 2s of edge clock skew.
-function validated(i:unknown,env:JoinPasskeyEnv,now:number):i is JoinIssueIntent|JoinResumeIntent|JoinRestoreIntent{
+function validated(i:unknown,env:JoinPasskeyEnv,now:number):i is JoinIssueIntent|JoinResumeIntent|JoinRestoreIntent|JoinSuccessorIntent{
+ if(env.REBASELINE_OWNER_APPROVAL_ENABLED==='true'&&validJoinSuccessorIntent(i,env.WORKSPACE_ID??'',env.JOIN_GRAPH_ID??'',now))return true;
  if(env.JOIN_R2_RESTORE_ENABLED==='true'&&validJoinRestoreIntent(i,env.WORKSPACE_ID??'',env.JOIN_GRAPH_ID??'',now))return true;
  if(validResumeJoinIntent(i,env.WORKSPACE_ID??"",env.JOIN_GRAPH_ID??"",now))return true;
  if(!exact(i,['workspace','sourceNode','dataset','strategy','graphId','ticketHash','expiresAt']))return false;
@@ -29,9 +37,80 @@ function validated(i:unknown,env:JoinPasskeyEnv,now:number):i is JoinIssueIntent
 const labelOK=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=80&&v.trim()===v&&!/[\u0000-\u001f\u007f]/u.test(v);
 export function createJoinPasskeyApproval(store:Store,env:JoinPasskeyEnv,{now=Date.now,fetchKeys=fetchAccessKeys}:{now?:()=>number,fetchKeys?:FetchKeys}={}){
  const enabled=()=>env.JOIN_PASSKEY_REQUIRED==='true'&&env.OWNER_POLICY_STEPUP_ENABLED==='true'&&env.OWNER_POLICY_PASSKEY_MODE==='legacy-gate'&&typeof env.LEGACY_GATE_PASSKEY_POLICY?.beginJoin==='function'&&typeof env.LEGACY_GATE_PASSKEY_POLICY?.finishJoin==='function';
- const restore=(i:JoinIssueIntent|JoinResumeIntent|JoinRestoreIntent):i is JoinRestoreIntent=>"kind" in i&&i.kind==="r2-existing-baseline";
- const purposeLabel=(i:JoinIssueIntent|JoinResumeIntent|JoinRestoreIntent,label:string)=>!("kind" in i)||label===(restore(i)?"Restore from R2":"Resume Join");
- const intentDigest=(i:JoinIssueIntent|JoinResumeIntent|JoinRestoreIntent,label:string)=>restore(i)?digest(JSON.stringify(['wick:join-r2-restore-passkey:v1',i.workspace,i.graphId,i.ticketHash,i.sourceNode,i.recipientNode,i.sourceRecoveryFingerprint,i.recipientFingerprint,i.recipientRecoveryFingerprint,i.dataset,i.manifestDigest,i.receiptDigest,i.generation,i.keyEpoch,i.policyEpoch,i.expiresAt,label])):"kind" in i?digest(JSON.stringify(['wick:join-resume-passkey:v1',i.workspace,i.sourceNode,i.recipientNode,i.graphId,i.ticketHash,i.decisionSignature,i.recipientFingerprint,i.recoveryFingerprint,i.receiptDigest,i.expiresAt,label])):digest(JSON.stringify(['wick:join-invitation-passkey:v1',i.workspace,i.sourceNode,i.dataset,i.strategy,i.graphId,i.ticketHash,i.expiresAt,label]));
+ const restore=(i:JoinIssueIntent|JoinResumeIntent|JoinRestoreIntent|JoinSuccessorIntent):i is JoinRestoreIntent=>
+   "kind" in i&&i.kind==="r2-existing-baseline";
+ const successor = (
+   i: JoinIssueIntent | JoinResumeIntent | JoinRestoreIntent | JoinSuccessorIntent,
+ ): i is JoinSuccessorIntent => 'kind' in i && i.kind === 'successor-join'
+ const purposeLabel = (
+   i: JoinIssueIntent | JoinResumeIntent | JoinRestoreIntent | JoinSuccessorIntent,
+   label: string,
+ ) =>
+   !('kind' in i) ||
+   label ===
+     (successor(i)
+       ? 'Review current backup restore'
+       : restore(i)
+         ? 'Restore from R2'
+         : 'Resume Join')
+ const intentDigest = (
+   i: JoinIssueIntent | JoinResumeIntent | JoinRestoreIntent | JoinSuccessorIntent,
+   label: string,
+ ) =>
+   successor(i)
+     ? digest(JSON.stringify(['wick:join-successor-passkey:v1', successorPasskeyFields(i), label]))
+     : restore(i)
+       ? digest(
+           JSON.stringify([
+             'wick:join-r2-restore-passkey:v1',
+             i.workspace,
+             i.graphId,
+             i.ticketHash,
+             i.sourceNode,
+             i.recipientNode,
+             i.sourceRecoveryFingerprint,
+             i.recipientFingerprint,
+             i.recipientRecoveryFingerprint,
+             i.dataset,
+             i.manifestDigest,
+             i.receiptDigest,
+             i.generation,
+             i.keyEpoch,
+             i.policyEpoch,
+             i.expiresAt,
+             label,
+           ]),
+         )
+       : 'kind' in i
+         ? digest(
+             JSON.stringify([
+               'wick:join-resume-passkey:v1',
+               i.workspace,
+               i.sourceNode,
+               i.recipientNode,
+               i.graphId,
+               i.ticketHash,
+               i.decisionSignature,
+               i.recipientFingerprint,
+               i.recoveryFingerprint,
+               i.receiptDigest,
+               i.expiresAt,
+               label,
+             ]),
+           )
+         : digest(
+             JSON.stringify([
+               'wick:join-invitation-passkey:v1',
+               i.workspace,
+               i.sourceNode,
+               i.dataset,
+               i.strategy,
+               i.graphId,
+               i.ticketHash,
+               i.expiresAt,
+               label,
+             ]),
+           )
  async function owner(raw:unknown){return verifyLegacyGateOwner(env,raw,{now,fetchKeys,readOnly:true})}
  const key=(n:string)=>prefix+n;
  async function begin(raw:unknown,label:unknown,proof:unknown,detailed=false){

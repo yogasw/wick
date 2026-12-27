@@ -38,12 +38,20 @@ type SignedCohort struct {
 
 // VerifyCohort checks a short-lived exact two-device scope against the local
 // owner-approved proposal and pre-pinned remote issuer. The signed cohort
-// never relaxes per-delivery/record current Gate authorization.
+// never relaxes per-delivery/record current Gate authorization. Epoch 2 is
+// only the reviewed first successor: it must still match the independently
+// owner-approved local proposal and every signed cohort member and record.
 func VerifyCohort(v SignedCohort, p MappingOwnerProposal, pin *ecdsa.PublicKey, now time.Time) ([]RecipientPublic, error) {
 	c := v.Claims
 	a := p.Approval
 	n := now.UnixMilli()
-	if pin == nil || pin.Curve != elliptic.P256() || pin.X == nil || pin.Y == nil || !pin.Curve.IsOnCurve(pin.X, pin.Y) || c.Workspace != a.Workspace || c.Graph != a.Graph || c.Node != a.Node || c.Epoch != a.Epoch || c.Epoch != 1 || c.IssuedAt <= 0 || c.IssuedAt > n || c.ExpiresAt <= n || c.ExpiresAt-c.IssuedAt > 120000 || len(c.Records) != len(a.RecordKeys) || len(c.Records) < 1 || len(c.Records) > 1024 || len(c.Members) != 2 || c.Members[0].Node >= c.Members[1].Node {
+	if pin == nil || pin.Curve != elliptic.P256() || pin.X == nil || pin.Y == nil ||
+		!pin.Curve.IsOnCurve(pin.X, pin.Y) ||
+		c.Workspace != a.Workspace || c.Graph != a.Graph || c.Node != a.Node ||
+		c.Epoch != a.Epoch || (c.Epoch != 1 && c.Epoch != 2) ||
+		c.IssuedAt <= 0 || c.IssuedAt > n || c.ExpiresAt <= n || c.ExpiresAt-c.IssuedAt > 120000 ||
+		len(c.Records) != len(a.RecordKeys) || len(c.Records) < 1 || len(c.Records) > 1024 ||
+		len(c.Members) != 2 || c.Members[0].Node >= c.Members[1].Node {
 		return nil, ErrInvalid
 	}
 	seen := map[Key]bool{}

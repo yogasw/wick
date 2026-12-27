@@ -280,3 +280,58 @@ func TestNativeRuntimeHeartbeatFallsBackWithFreshSequence(t *testing.T) {
 		t.Fatalf("legacy fallback failed after %d calls: %v", calls.Load(), err)
 	}
 }
+
+func TestHeartbeatExactRebaselineAssignment(t *testing.T) {
+	key := newKey(t)
+	fp, e := Fingerprint(&key.PublicKey)
+	if e != nil {
+		t.Fatal(e)
+	}
+	version := "1.0.0"
+	at := int64(2000)
+	node := Node{ID: "node-1", Platform: "linux", Fingerprint: fp, Version: &version, LastSeen: &at}
+	a := RebaselineValidationAssignment{OperationID: strings.Repeat("a", 64), ProposalSHA256: strings.Repeat("b", 64)}
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Runtime map[string]json.RawMessage `json:"nativeRuntime"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil {
+			t.Error("invalid heartbeat")
+		}
+		if _, ok := body.Runtime["rebaselineValidation"]; ok {
+			t.Error("assignment must not be echoed")
+		}
+		switch calls.Add(1) {
+		case 1:
+			jsonReply(w, 200, map[string]any{"node": node, "rebaselineValidation": a})
+		case 2:
+			jsonReply(w, 200, map[string]any{"node": node})
+		case 3:
+			jsonReply(w, 200, map[string]any{"node": node, "rebaselineValidation": map[string]string{"operationId": "wrong", "proposalSHA256": a.ProposalSHA256}})
+		default:
+			t.Error("unexpected polling")
+			w.WriteHeader(500)
+		}
+	}))
+	defer server.Close()
+	c := testClient(t, server)
+	session := &Session{client: c, nodeID: node.ID, fingerprint: fp, platform: node.Platform, token: tokenOfByte(7), seq: new(fakeSequence), gate: make(chan struct{}, 1)}
+	observation := NativeRuntimeObservation{PhysicalDelta: "off", R2Restore: "waiting-scratch", LogicalSync: "waiting-restore", RebaselineValidation: &a}
+	for i := 0; i < 3; i++ {
+		r, e := session.HeartbeatWithRuntime(context.Background(), version, observation)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if i == 0 {
+			if r.RebaselineValidation == nil || *r.RebaselineValidation != a {
+				t.Fatal("exact assignment not retained")
+			}
+		} else if r.RebaselineValidation != nil {
+			t.Fatal("absent or malformed assignment accepted")
+		}
+	}
+	if calls.Load() != 3 {
+		t.Fatal("extra discovery poll")
+	}
+}

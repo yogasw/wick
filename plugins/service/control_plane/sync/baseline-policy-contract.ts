@@ -26,3 +26,23 @@ export function canonicalBaselineProposal(input:unknown,workspace:string,now=Mat
  return {trust:t,policy:p};
 }
 export const baselineProposalDigest=(canonical:unknown)=>digest('wick:baseline-policy-proposal:v1\0'+JSON.stringify(canonical));
+
+// The initial signer and private rebaseline verifier must enforce the same
+// exact independent source pin. A fresh lineage may not widen these bounds.
+export function baselineSourcePinMatches(proposal:ReturnType<typeof canonicalBaselineProposal>,pin:unknown):pin is Record<string,any>{
+ const {trust:t,policy:p}=proposal,c=p.capture,s=c.Scope;
+ const actual={node_id:p.node_id,graph_id:p.graph_id,receipt_fingerprint:p.receipt_fingerprint,
+     recovery_fingerprint:p.recovery_fingerprint,receipt_public_path:t.receipt_public_path,recovery_private_path:
+     t.recovery_private_path,transport_endpoint:p.transport_endpoint,source_device:p.source_device,source_inode:
+     p.source_inode,source_uid:p.source_uid??0,source:c.Source,scratch:c.Scratch,spool_path:c.SpoolPath,expected_schema:
+     c.ExpectedSchema,key_id:s.KeyID,wrapped_key_ref:p.wrapped_key_ref,restore_cipher_dir:p.restore_cipher_dir,
+     recovery_target:p.recovery_target,...(t.custody_mode==='same-node-local'?{custody_mode:t.custody_mode,
+       local_loss_accepted:t.local_loss_accepted}:{})};
+ const fields=[...Object.keys(actual),'max_plain_bytes','max_spool_quota_bytes','max_scratch_quota_bytes'];
+ if(!pin||typeof pin!=='object'||Array.isArray(pin)||Object.keys(pin).length!==fields.length||!fields.every(k=>
+   Object.hasOwn(pin,k)))return false;
+ const x=pin as Record<string,any>;
+ return Object.entries(actual).every(([k,v])=>x[k]===v)&&[x.max_plain_bytes,x.max_spool_quota_bytes,
+   x.max_scratch_quota_bytes].every(v=>Number.isSafeInteger(v)&&v>0)&&c.MaxPlainBytes<=x.max_plain_bytes&&
+   c.SpoolQuotaBytes<=x.max_spool_quota_bytes&&c.ScratchQuotaBytes<=x.max_scratch_quota_bytes;
+}

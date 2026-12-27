@@ -33,6 +33,15 @@ type SyncHeartbeatReply struct {
 	ReceiptStatus string       `json:"syncReceiptStatus,omitempty"`
 }
 
+// A wake hint is advisory metadata about an existing owner request, never
+// the delivered job or permission to start a physical operation.
+func validSyncWake(r *SyncRequest, now time.Time, seen int64) bool {
+	const maxLifetime = int64((10 * time.Minute) / time.Millisecond)
+	return r != nil && idPattern.MatchString(r.ID) && r.Kind == "delta" && seen > 0 &&
+		r.ExpiresAt > now.UnixMilli() && r.ExpiresAt-now.UnixMilli() <= maxLifetime &&
+		r.ExpiresAt > seen && r.ExpiresAt-seen <= maxLifetime
+}
+
 func validSyncReceipt(r *SyncReceipt) bool {
 	return r != nil && idPattern.MatchString(r.ID) &&
 		(r.Result == SyncPublished || r.Result == SyncUpToDate || r.Result == SyncFailed)

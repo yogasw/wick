@@ -155,7 +155,16 @@ func preparePhysicalPolicyCandidate(ctx context.Context, o nodeOptions, dir *os.
 
 // The caller holds the device lock and has verified exact scope and expiry.
 func replaceExpiredPhysicalCandidate(dir *os.File, raw []byte) error {
-	f, err := os.CreateTemp(dir.Name(), ".physical-candidate-")
+	return replacePhysicalMetadata(dir, physicalCandidateFile, raw)
+}
+
+// Replace only fixed native metadata names, never a caller-supplied path or
+// any receipt, key, policy or spool. The caller holds the device lock.
+func replacePhysicalMetadata(dir *os.File, name string, raw []byte) error {
+	if name != physicalCandidateFile && name != physicalRecoveryStageFile {
+		return errPhysicalProvision
+	}
+	f, err := os.CreateTemp(dir.Name(), ".physical-metadata-")
 	if err != nil {
 		return err
 	}
@@ -166,7 +175,7 @@ func replaceExpiredPhysicalCandidate(dir *os.File, raw []byte) error {
 	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
 		return err
 	}
-	if err := os.Rename(f.Name(), filepath.Join(dir.Name(), physicalCandidateFile)); err != nil {
+	if err := os.Rename(f.Name(), filepath.Join(dir.Name(), name)); err != nil {
 		return err
 	}
 	return dir.Sync()

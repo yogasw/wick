@@ -144,7 +144,13 @@ func TestBootstrapExactHistoricalEncryptedSpool(t *testing.T) {
 			t.Fatalf("plaintext scratch not empty: %d, %v", len(entries), e)
 		}
 	}
-	for _, mode := range []string{"wrong manifest", "wrong receipt", "wrong key", "wrong schema", "revoked"} {
+	stages := map[string]string{
+		"wrong manifest": "historical-receipt", "wrong receipt": "bootstrap-scope",
+		"wrong key": "bootstrap-scope", "wrong schema": "detached-schema",
+		"revoked": "authorization", "missing spool": "retained-spool",
+		"wrong snapshot envelope": "snapshot-envelope",
+	}
+	for _, mode := range []string{"wrong manifest", "wrong receipt", "wrong key", "wrong schema", "revoked", "missing spool", "wrong snapshot envelope"} {
 		bad := b
 		switch mode {
 		case "wrong manifest":
@@ -157,9 +163,14 @@ func TestBootstrapExactHistoricalEncryptedSpool(t *testing.T) {
 			bad.ExpectedSchema = string(bytes.Repeat([]byte("d"), 64))
 		case "revoked":
 			allowed = false
+		case "missing spool":
+			bad.Spool = filepath.Join(root, "absent.spool")
+		case "wrong snapshot envelope":
+			bad.SnapshotCiphertext = bytes.Clone(bad.SnapshotCiphertext)
+			bad.SnapshotCiphertext[0] ^= 1
 		}
-		if e := BootstrapHistorical(ctx, bad); e == nil {
-			t.Fatalf("%s accepted", mode)
+		if e := BootstrapHistorical(ctx, bad); e == nil || snapshotstream.RecoveryStage(e) != stages[mode] {
+			t.Fatalf("%s: expected stage %s, got %s", mode, stages[mode], snapshotstream.RecoveryStage(e))
 		}
 		allowed = true
 		checkEmpty()
@@ -171,8 +182,8 @@ func TestBootstrapExactHistoricalEncryptedSpool(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkEmpty()
-	if err = BootstrapHistorical(ctx, b); err == nil {
-		t.Fatal("bootstrap overwrote checkpoint")
+	if err = BootstrapHistorical(ctx, b); err == nil || snapshotstream.RecoveryStage(err) != "journal-initialize" {
+		t.Fatal("bootstrap overwrote checkpoint or lost failure stage")
 	}
 	checkEmpty()
 	verify := func(_ context.Context, s DeltaScope, image Image, id CipherIdentity, got []byte) error {

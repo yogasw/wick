@@ -45,47 +45,50 @@ func BootstrapHistorical(ctx context.Context, b HistoricalBootstrap) error {
 	i, s := b.Intent, b.Scope
 	k := i.Scope
 	if b.Authorize == nil || b.Recovery == nil || b.Receipt == nil || b.Authority == nil || i.Generation != 1 || k.Dataset != "all" || k.Sender != k.Receiver || s.Generation != 1 || s.Dataset != "sqlite-db" || s.Workspace != k.Workspace || s.Sender != k.Sender || s.Receiver != k.Receiver || s.KeyID == k.KeyID || s.RootReceiptSHA256 != b.ReceiptSHA || s.PreviousReceiptSHA256 != b.ReceiptSHA || k.PlainBytes > b.MaxImageBytes || b.MaxImageBytes > 512<<20 || b.MaxImageBytes < 512 {
-		return ErrJournal
+		return snapshotstream.AtRecoveryStage("bootstrap-scope", ErrJournal)
 	}
 	if _, err := scopeBytes(s); err != nil {
-		return ErrJournal
+		return snapshotstream.AtRecoveryStage("bootstrap-scope", ErrJournal)
 	}
-	if !scopeMatches(b.SnapshotEnvelope.KeyScope, k.Workspace, k.Dataset, k.Sender, k.Receiver, k.KeyID, i.KeyEpoch) || !scopeMatches(b.DeltaEnvelope.KeyScope, s.Workspace, s.Dataset, s.Sender, s.Receiver, s.KeyID, s.KeyEpoch) || b.SnapshotEnvelope.KeyScope.RecoveryFingerprint != b.DeltaEnvelope.KeyScope.RecoveryFingerprint || b.Authorize(ctx) != nil {
-		return ErrJournal
+	if !scopeMatches(b.SnapshotEnvelope.KeyScope, k.Workspace, k.Dataset, k.Sender, k.Receiver, k.KeyID, i.KeyEpoch) || !scopeMatches(b.DeltaEnvelope.KeyScope, s.Workspace, s.Dataset, s.Sender, s.Receiver, s.KeyID, s.KeyEpoch) || b.SnapshotEnvelope.KeyScope.RecoveryFingerprint != b.DeltaEnvelope.KeyScope.RecoveryFingerprint {
+		return snapshotstream.AtRecoveryStage("bootstrap-scope", ErrJournal)
+	}
+	if b.Authorize(ctx) != nil {
+		return snapshotstream.AtRecoveryStage("authorization", ErrJournal)
 	}
 	if snapshotstream.VerifyHistoricalChunkReceipt(b.Authority, i, b.Manifest, b.ManifestSHA, b.Receipt) != nil {
-		return ErrJournal
+		return snapshotstream.AtRecoveryStage("historical-receipt", ErrJournal)
 	}
 	receipt, err := json.Marshal(b.Receipt)
 	if err != nil || receiptHash(receipt) != b.ReceiptSHA {
-		return ErrJournal
+		return snapshotstream.AtRecoveryStage("historical-receipt", ErrJournal)
 	}
 	h, err := snapshotstream.OpenSnapshotRecoveryEnvelope(b.SnapshotEnvelope, b.SnapshotCiphertext, b.Recovery)
 	if err != nil {
-		return ErrJournal
+		return snapshotstream.AtRecoveryStage("snapshot-envelope", ErrJournal)
 	}
 	key, err := snapshotstream.OpenDeltaRecoveryEnvelope(b.DeltaEnvelope, b.DeltaCiphertext, b.Recovery)
 	defer clear(key)
 	if err != nil || len(key) != 32 {
-		return ErrJournal
+		return snapshotstream.AtRecoveryStage("delta-key", ErrJournal)
 	}
 	codec, err := snapshotstream.New(h, b.MaxImageBytes)
 	if err != nil {
-		return ErrJournal
+		return snapshotstream.AtRecoveryStage("snapshot-codec", ErrJournal)
 	}
 	var idx PageIndex
 	err = codec.WithVerifiedHistoricalChunkSpool(ctx, b.Spool, b.Scratch, i, b.Manifest, b.ManifestSHA, b.ReceiptSHA, b.Receipt, b.Authority, b.Authorize, func(ctx context.Context, path string) error {
 		if err := snapshot.VerifyDetachedSQLiteImage(ctx, path, k.PlainBytes, b.ExpectedSchema); err != nil {
-			return err
+			return snapshotstream.AtRecoveryStage("detached-schema", err)
 		}
 		f, err := os.Open(path)
 		if err != nil {
-			return err
+			return snapshotstream.AtRecoveryStage("page-index", err)
 		}
 		index, scanErr := Index(ctx, f, k.PlainBytes, b.MaxImageBytes, 1)
 		closeErr := f.Close()
 		if scanErr != nil || closeErr != nil {
-			return ErrJournal
+			return snapshotstream.AtRecoveryStage("page-index", ErrJournal)
 		}
 		idx = index
 		return nil
@@ -95,7 +98,7 @@ func BootstrapHistorical(ctx context.Context, b HistoricalBootstrap) error {
 	}
 	cipherHash, err := hex.DecodeString(b.Manifest.CipherSHA256)
 	if err != nil || len(cipherHash) != 32 {
-		return ErrJournal
+		return snapshotstream.AtRecoveryStage("spool-integrity", ErrJournal)
 	}
 	identity := CipherIdentity{Bytes: b.Manifest.CipherBytes}
 	copy(identity.SHA[:], cipherHash)
@@ -105,7 +108,7 @@ func BootstrapHistorical(ctx context.Context, b HistoricalBootstrap) error {
 		}
 		return nil
 	}
-	return b.Journal.Initialize(ctx, key, s, idx, identity, receipt, b.MaxImageBytes, verify)
+	return snapshotstream.AtRecoveryStage("journal-initialize", b.Journal.Initialize(ctx, key, s, idx, identity, receipt, b.MaxImageBytes, verify))
 }
 
 // VerifyPhysicalTarget validates detached replay output and approved schema;
