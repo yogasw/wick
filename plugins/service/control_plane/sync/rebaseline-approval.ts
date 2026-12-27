@@ -595,14 +595,19 @@ type Pending = {
   signed?: SignedRebaselineApproval;
 };
 const operationKey = (id: string) => 'owner-policy:rebaseline-operation:' + id;
-/** Same owner transaction: only absent or exact expired unsigned challenge is disposable. */
+/** Same owner transaction: only absent or exact expired unsigned challenge is disposable.
+ * `nowUnixSeconds` is the authority's Unix seconds; pending rows store expiry in milliseconds.
+ * The uint32 epoch bound rejects a milliseconds value accidentally supplied by a future caller.
+ */
 export function canAbandonUnsignedRebaseline(store:Store,operationId:string,
-  proposalSHA256:string|undefined,nowSeconds:number):boolean {
+  proposalSHA256:string|undefined,nowUnixSeconds:number):boolean {
+  if(!validHashes(operationId)||!Number.isSafeInteger(nowUnixSeconds)||nowUnixSeconds<=0||
+    nowUnixSeconds>0xffffffff||(proposalSHA256!==undefined&&!validHashes(proposalSHA256)))return false;
   const row=store.get<Pending>(operationKey(operationId));
   if(row===undefined)return true;
-  if(!row||typeof row!=='object'||!proposalSHA256||row.proposalSHA256!==proposalSHA256||
+  if(!row||typeof row!=='object'||!validHashes(proposalSHA256,row.proposalSHA256)||row.proposalSHA256!==proposalSHA256||
     row.phase!=='challenge'||!Number.isSafeInteger(row.expiresAt)||row.expiresAt<=0||
-    row.expiresAt>nowSeconds*1000||!isToken(row.nonce)||!isToken(row.intentDigest)||
+    row.expiresAt>nowUnixSeconds*1000||!isToken(row.nonce)||!isToken(row.intentDigest)||
     !validHashes(row.jwtDigest)||typeof row.actor!=='string'||!row.actor||row.actor.length>256)return false;
   const expected=['proposalSHA256','intentDigest','actor','jwtDigest','nonce','expiresAt','phase'];
   const sameKeys=(allowed:string[])=>Object.keys(row).length===allowed.length&&allowed.every(k=>Object.hasOwn(row,k));

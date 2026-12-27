@@ -86,6 +86,7 @@ const stageLabels:Record<RebaselineBlockedStage,string>={
   "proposal":"New proposal validation blocked",
   "final-recheck":"Final source or validator evidence changed",
   "candidate-row-conflict":"Another retained candidate prevents replacement",
+  "expired-recovery-checking":"Authenticated expired-preparation check started; result not confirmed",
   "expired-preparation-renewing":"Expired unsigned attempt released; awaiting fresh proposal"
 };
 export function rebaselineBlockedLabel(stage:RebaselineBlockedStage){return stageLabels[stage];}

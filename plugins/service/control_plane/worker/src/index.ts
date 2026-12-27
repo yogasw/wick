@@ -1479,7 +1479,9 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
                 successorSummary.receiptDigest,keyEpoch:successorSummary.keyEpoch,policyEpoch:successorSummary.policyEpoch}}:{}),
             ...(rb?{rebaseline:rb}:{}),
             ...(!rb&&rebaseline?.blockedStage&&node.id===env.REBASELINE_SOURCE_NODE_ID&&node.revokedAt===null&&
-              active.some(n=>n.id===node.id&&n.requiresDeviceProof===true)?{rebaselineBlockedStage:rebaseline.blockedStage}:{}),
+              active.some(n=>n.id===node.id&&n.requiresDeviceProof===true)?{
+                rebaselineBlockedStage:rebaseline.blockedStage,
+                ...(rebaseline.lastSourceStage?{rebaselineLastSourceStage:rebaseline.lastSourceStage}:{})}:{}),
             ...(admin?{wickAdminOrigin:admin}:{}),...(logicalJoins.length?{logicalJoins}:{})}})
       const pendingRevocations = pendingRevocationCount(store)
       // Publish only the actual validated machine endpoint and workspace, never

@@ -1156,7 +1156,12 @@
                   <div><dt>{node.rebaseline.role==='source'?'Rebaseline':'Detached validation'}</dt><dd>{rebaselineFresh()&&rebaselinePeer(node,nodes)?rebaselineObservedLabel(node.rebaseline,now):'Status unavailable · refresh'}</dd></div>
                 {:else if node.rebaselineBlockedStage}
                   <div><dt>Rebaseline</dt><dd>{rebaselineFresh()?'Blocked':'Status unavailable · refresh'}
-                    {#if rebaselineFresh()}<small>{rebaselineBlockedLabel(node.rebaselineBlockedStage)}</small>{/if}</dd></div>
+                    {#if rebaselineFresh()}
+                      <small>{rebaselineBlockedLabel(node.rebaselineBlockedStage)}</small>
+                      {#if node.rebaselineLastSourceStage}
+                        <small>Last authenticated source check: {rebaselineBlockedLabel(node.rebaselineLastSourceStage)}</small>
+                      {/if}
+                    {/if}</dd></div>
                 {/if}
                 <div><dt>RKMS</dt><dd>{health === 'revoked' ? 'Revoked' : infrastructure?.kmsRegistration ? kmsLabel : 'Unavailable'}</dd></div>
               </dl>
