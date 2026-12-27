@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 // TestHTTPInflight locks what the drain counts as an in-flight request: a
@@ -61,4 +63,40 @@ func TestHTTPInflight(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A real POST SSE connector response must release the normal request drain
+// count while still open. Cancellation must reach the waiting handler.
+func TestConnectorWakeStreamDrain(t *testing.T) {
+	h := newHTTPInflight()
+	done := make(chan struct{})
+	srv := httptest.NewServer(h.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: {\"revision\":1}\n\n"))
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+		close(done)
+	})))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", srv.URL+"/c/browser_bridge/relay", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if h.Count() != 0 {
+		t.Fatal("open SSE wake stream blocks graceful drain")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("stream cancellation did not reach handler")
+	}
 }

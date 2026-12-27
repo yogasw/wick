@@ -352,9 +352,12 @@ type Module struct {
 	// HTTPRoutes maps exact "METHOD /path" keys to session, token or public.
 	// Only fixed connectors can mount under /c/{key}. HTTP runs inside the worker.
 	HTTPRoutes map[string]string `json:"http_routes,omitempty"`
-	HTTP       http.Handler      `json:"-"`
-	Meta       Meta
-	Configs    []entity.Config
+	// HTTPStreamRoutes opts exact existing public POST routes into bounded
+	// server streaming; the handler must independently authenticate its body.
+	HTTPStreamRoutes []string     `json:"http_stream_routes,omitempty"`
+	HTTP             http.Handler `json:"-"`
+	Meta             Meta
+	Configs          []entity.Config
 	// Operations is the connector's operations grouped into titled
 	// sections, in display order — the single, canonical representation.
 	// The admin detail page renders one section per Category (Title +

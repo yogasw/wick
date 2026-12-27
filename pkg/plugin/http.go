@@ -105,7 +105,7 @@ func (c *grpcClient) ForwardHTTP(w http.ResponseWriter, r *http.Request, path, a
 }
 
 func registerHTTP(s *grpc.Server, impl *grpcServer) {
-	s.RegisterService(&grpc.ServiceDesc{ServiceName: "wick.connector.HTTP", HandlerType: (*interface{})(nil), Methods: []grpc.MethodDesc{{MethodName: "Serve", Handler: handleHTTP}}}, impl)
+	s.RegisterService(&grpc.ServiceDesc{ServiceName: "wick.connector.HTTP", HandlerType: (*interface{})(nil), Methods: []grpc.MethodDesc{{MethodName: "Serve", Handler: handleHTTP}}, Streams: []grpc.StreamDesc{httpStreamDescriptor}}, impl)
 }
 func handleHTTP(srv any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
 	v := new(wrapperspb.BytesValue)
