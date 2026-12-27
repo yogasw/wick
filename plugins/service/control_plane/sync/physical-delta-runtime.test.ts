@@ -339,7 +339,7 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
       validatorJWK=await crypto.subtle.exportKey('jwk',validatorKey.publicKey),validator={nodeId:'recipient',
         proofFingerprint:await authDigest(JSON.stringify({crv:validatorJWK.crv,kty:validatorJWK.kty,x:validatorJWK.x,y:
           validatorJWK.y})),recoveryFingerprint:'a'.repeat(64),mode:'detached-r2-restore-v1' as const};
-    let candidateUse=false,candidateClock=Date.now();
+    let candidateUse=false,candidateClock=Date.now(),recoveryCheckingReads=0;
     let configuredTargetSchema: string|undefined = "9".repeat(64);
     assert.notEqual(configuredTargetSchema,source.capture.ExpectedSchema);
     const candidate=createRebaselineCandidateAuthority({store,workspace,graphId:graph,ownerPublicJWK:ownerPin,now:()=>candidateClock,
@@ -350,7 +350,10 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
           intent!==cred)return false;
           candidateUse=true;
           return true;
-          },ownerPackages:async(w,n)=>ownerState.readRebaselineOwnerPackages(w,n),current:async c=>{let stage:import("./rebaseline-owner-view.ts").RebaselineBlockedStage="physical-current";
+          },ownerPackages:async(w,n)=>{
+            if(store.get('rebaseline:latest-source-stage')?.stage==='expired-recovery-checking')recoveryCheckingReads++;
+            return ownerState.readRebaselineOwnerPackages(w,n);
+          },current:async c=>{let stage:import("./rebaseline-owner-view.ts").RebaselineBlockedStage="physical-current";
           try{return await runtime.rebaselineCurrent(c,observed=>{stage=observed;});}
           catch{throw new RebaselineStageDenied(stage);}}});
     assert.deepEqual(await runtime.rebaselineCurrent(reordered(chain)),await runtime.rebaselineCurrent(chain));
@@ -372,14 +375,26 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
       priorPhysicalProvisionSHA256:p.priorPhysicalProvisionSHA256,expiresAt:p.expiresAt});
     assert.equal(await candidate.recoverExpired(native.preparation,await recoveryProof(native.preparation)),null);
     assert.equal(await candidate.recoverExpired(expired,'wrong-proof'),null);
+    assert.equal(candidate.latestStage(node),undefined); // unverified proof cannot create a source observation
     candidateUse=false;
     const badPrior={...expired,priorPhysicalProvisionSHA256:'7'.repeat(64)};
     assert.equal(await candidate.recoverExpired(badPrior,await recoveryProof(badPrior)),null);
+    const failedStage=store.get('rebaseline:latest-source-stage');
+    assert.equal(failedStage?.stage,'prior-exact');
+    candidateUse=false;
+    assert.equal(await candidate.recoverExpired(expired,'wrong-proof'),null);
+    assert.deepEqual(store.get('rebaseline:latest-source-stage'),failedStage);
     candidateUse=false;validatorLive=false;
+    const readsBeforeRecovery=recoveryCheckingReads;
     const abandoned=await candidate.recoverExpired(expired,await recoveryProof(expired));
+    assert.equal(recoveryCheckingReads-readsBeforeRecovery,2); // same two owner-package reads; no extra RPC
     assert.deepEqual(abandoned,{status:'expired-unsigned-abandoned',operationId:expiredOp,
       preparationSHA256:await nativeRebaselinePreparationDigest(expired)});
     assert.equal(candidate.latestStage(node),'expired-preparation-renewing');
+    const observationClock=candidateClock;
+    candidateClock+=(21600+1)*1000;
+    assert.equal(candidate.latestStage(node),undefined); // bounded six-hour diagnostic lifetime
+    candidateClock=observationClock;
     candidateUse=false;
     assert.deepEqual(await candidate.recoverExpired(expired,await recoveryProof(expired)),abandoned);
     validatorLive=true;candidateUse=false;
@@ -391,6 +406,13 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     const shortResult=await candidate.enroll(shortNative,shortProof);
     assert.ok(shortResult,candidate.latestStage(node));
     candidateClock=(sec+121)*1000;candidateUse=false;
+    const conflictOp='d'.repeat(64),conflict={...expired,operationId:conflictOp,
+      snapshotId:'rb-'+conflictOp,keyId:'rb-data-'+conflictOp,deltaKeyId:'rb-delta-'+conflictOp};
+    assert.equal(await candidate.recoverExpired(conflict,await recoveryProof(conflict)),null);
+    assert.equal(candidate.latestStage(node),'candidate-row-conflict');
+    assert.deepEqual(await candidate.retainedReference(workspace,node,graph),
+      {operationId:shortOp,sourceNode:node,proposalSHA256:shortResult.proposalSHA256});
+    candidateUse=false;
     const ownerOp='owner-policy:rebaseline-operation:'+shortOp;
     const fakeChallenge={proposalSHA256:shortResult.proposalSHA256,phase:'consumed',
       intentDigest:'A'.repeat(43),actor:'fixture',jwtDigest:'4'.repeat(64),

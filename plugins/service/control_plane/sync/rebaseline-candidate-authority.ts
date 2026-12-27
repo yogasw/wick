@@ -517,6 +517,7 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       if(!await d.authenticate(d.workspace,source,intent,credential))throw deny();
       authenticatedNode=source;
       if(!await d.live(d.workspace,source))throw deny();
+      stage='candidate-row-conflict';
       const key=candidateKey(d.workspace,source),archive=expiredKey(p.operationId);
       const prior=d.store.get<ExpiredArchive>(archive);
       if(prior!==undefined){
@@ -533,6 +534,12 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
         if(!await d.live(d.workspace,source)||!eq(d.store.get<Row>(key),old))throw deny();
         return {status:'retained',operationId:p.operationId,preparationSHA256,proposalSHA256:old.digest};
       }
+      // One bounded owner-only observation after exact enrolled proof and live source.
+      // A lost response may leave this checking marker; it is never authority.
+      try{
+        d.store.atomic(tx=>tx.put(diagnosticKey,{stage:'expired-recovery-checking',
+          observedAt:now(),sourceNode:source} satisfies StageObservation));
+      }catch{/* diagnostics never change authorization */}
       stage='owner-retained';
       const saved=await d.ownerPackages(d.workspace,source);
       if(!saved)throw deny();

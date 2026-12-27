@@ -1,6 +1,6 @@
 import { joinRestoreRowObservations } from '../../sync/join-restore-observation.ts';
 import {parseRebaselineStatus} from './rebaseline-status.ts';
-import {isRebaselineBlockedStage} from '../../sync/rebaseline-owner-view.ts';
+import {isRebaselineBlockedStage,isRebaselineSourceStage} from '../../sync/rebaseline-owner-view.ts';
 import { restoreEvidenceReasons } from './owner-types.ts';
 import {canonicalWorkspaceRecoveryDeposit,workspaceRecoveryDepositStatuses} from '../../sync/workspace-recovery-deposit-contract.ts';
 import type {WorkspaceRecoveryDepositProposal,WorkspaceRecoveryDepositStatus} from '../../sync/workspace-recovery-deposit-contract.ts';
@@ -134,7 +134,9 @@ function nodeRecord(raw: any): OwnerNode {
         heartbeatStatus}:{}),...(raw.heartbeatStaleAfterMs===20*60_000?{heartbeatStaleAfterMs:20*60_000}:{}),...(nativeRuntime?{nativeRuntime}:{}),...(logicalJoins.length?{logicalJoins}:{}),
       ...(rebaseline?{rebaseline}:{}),
       ...(!rebaseline&&revokedAt===null&&isRebaselineBlockedStage(raw.rebaselineBlockedStage)?
-        {rebaselineBlockedStage:raw.rebaselineBlockedStage}:{}),...(joinSuccessor?{joinSuccessor}:{}) };
+        {rebaselineBlockedStage:raw.rebaselineBlockedStage,
+          ...(raw.rebaselineBlockedStage.startsWith('readiness-')&&isRebaselineSourceStage(raw.rebaselineLastSourceStage)?
+            {rebaselineLastSourceStage:raw.rebaselineLastSourceStage}:{})}:{}),...(joinSuccessor?{joinSuccessor}:{}) };
 }
 
 function eventRecord(raw: any): OwnerEvent {

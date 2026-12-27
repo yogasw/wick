@@ -245,11 +245,17 @@ test('authenticated /v1/nodes copies only exact validated rebaseline fields and 
 
 
 test("owner diagnostic copies only an allowlisted stage and never offers approval",async()=>{
- const raw={nodes:[{...source,rebaseline:undefined,rebaselineBlockedStage:"workspace-replica"},
-   {...peer,rebaseline:undefined,rebaselineBlockedStage:"raw private identifier"}],mode:"manage",infrastructure:infra};
+ const raw={nodes:[{...source,rebaseline:undefined,rebaselineBlockedStage:"readiness-validator",
+     rebaselineLastSourceStage:"workspace-replica"},
+   {...peer,rebaseline:undefined,rebaselineBlockedStage:"raw private identifier",rebaselineLastSourceStage:"prior-exact"}],mode:"manage",infrastructure:infra};
  const res=await loadOwnerOverview({includeAudit:false,request:async()=>Response.json(raw)});
- assert.equal(res.nodes[0].rebaselineBlockedStage,"workspace-replica");
+ assert.equal(res.nodes[0].rebaselineBlockedStage,"readiness-validator");
+ assert.equal(res.nodes[0].rebaselineLastSourceStage,"workspace-replica");
  assert.equal(res.nodes[0].rebaseline,undefined);
  assert.equal(res.nodes[1].rebaselineBlockedStage,undefined);
+ assert.equal(res.nodes[1].rebaselineLastSourceStage,undefined);
  assert.equal(rebaselineApprovalRequired(res.nodes[0],res.nodes,infra,true,Date.now(),Date.now()),false);
+ const invalid=await loadOwnerOverview({includeAudit:false,request:async()=>Response.json({
+   ...raw,nodes:[{...raw.nodes[0],rebaselineLastSourceStage:"raw private identifier"},raw.nodes[1]]})});
+ assert.equal(invalid.nodes[0].rebaselineLastSourceStage,undefined);
 });

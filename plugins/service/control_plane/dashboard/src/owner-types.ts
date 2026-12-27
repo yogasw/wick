@@ -1,5 +1,5 @@
 import type {RebaselineStatus} from './rebaseline-status.ts';
-import type {RebaselineBlockedStage} from '../../sync/rebaseline-owner-view.ts';
+import type {RebaselineBlockedStage,RebaselineSourceStage} from '../../sync/rebaseline-owner-view.ts';
 import type { JoinRestoreRowObservation } from '../../sync/join-restore-observation.ts';
 // Public dashboard contracts. The Worker response remains untrusted until
 // the owner client allowlist validators have checked and copied it.
@@ -81,6 +81,7 @@ export interface OwnerNode {
     logicalJoins?: LogicalJoin[];
     rebaseline?: RebaselineStatus;
     rebaselineBlockedStage?:RebaselineBlockedStage;
+    rebaselineLastSourceStage?:RebaselineSourceStage;
     joinSuccessor?: {sourceNode:string;
         manifestDigest:string;
         receiptDigest:string;
