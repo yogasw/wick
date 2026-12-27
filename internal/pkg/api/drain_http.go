@@ -138,9 +138,15 @@ func (w *drainWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // for as long as the browser watched it, and showed up in the drain list as
 // work that would never finish.
 func (w *drainWriter) Flush() {
+	//nolint:errcheck // preserve the legacy http.Flusher interface
+	_ = w.FlushError()
+}
+
+// FlushError preserves transport failures for http.ResponseController so
+// bounded streams can cancel their worker immediately on a failed flush.
+func (w *drainWriter) FlushError() error {
 	w.checkStream()
-	//nolint:errcheck // a non-flushable writer is not an error worth surfacing here
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 func (w *drainWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
