@@ -1,0 +1,49 @@
+name: CP isolated TS review verification
+on:
+  push:
+    branches:
+      - verify/cp-1534-ts-review
+permissions:
+  contents: read
+jobs:
+  review-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout immutable reviewed TS candidate
+        uses: actions/checkout@v4
+        with:
+          ref: 35f1c9637aa5e41c73b2b0cc8f43366400a87654
+          persist-credentials: false
+      - name: Verify exact source
+        run: test "$(git rev-parse HEAD)" = '35f1c9637aa5e41c73b2b0cc8f43366400a87654'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Install exact declared Worker dependencies
+        working-directory: plugins/service/control_plane
+        run: |
+          node --version
+          npm install --ignore-scripts --no-audit --no-fund --package-lock=false
+      - name: Strict Worker TypeScript
+        working-directory: plugins/service/control_plane
+        run: npm run typecheck
+      - name: Actual signed historical and owner diagnostic regressions
+        working-directory: plugins/service/control_plane
+        run: timeout 900s node --test sync/physical-delta-runtime.test.ts sync/owner-policy-legacy-stepup.test.ts worker/test/machine-ingress.test.ts
+      - name: Actual named Gate Security OwnerState recovery wiring
+        working-directory: plugins/service/control_plane
+        run: |
+          npm install --prefix /tmp/wick-cp-review-workerd --ignore-scripts --no-audit --no-fund --package-lock=false @cloudflare/workerd-linux-64@1.20261223.1
+          bin=/tmp/wick-cp-review-workerd/node_modules/@cloudflare/workerd-linux-64/bin/workerd
+          "$bin" --version
+          WORKERD_BIN="$bin" timeout 180s node sync/rebaseline-validation-wiring-smoke.ts
+      - name: Locked dashboard dependencies
+        working-directory: plugins/service/control_plane/dashboard
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Dashboard strict tests and build
+        working-directory: plugins/service/control_plane/dashboard
+        run: |
+          npm run typecheck
+          npm test
+          npm run build
