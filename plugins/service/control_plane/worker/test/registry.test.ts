@@ -596,6 +596,12 @@ test('one-token database join durably binds verified recovery key and queues onl
       return authority.queueJoin(decision,recipient)
     }
   }
+  // Wake is an advisory postcommit notification only; exact five-minute
+  // invitation and durable claim/possession authority are unchanged.
+  f.env.GATE_DEVICE_WAKE_ENABLED='true'
+  const wakeCalls:string[][]=[]
+  f.options.wake={prepare:async()=>{},send:async(...nodes)=>{wakeCalls.push(nodes)}}
+  const revision=(node:string)=>f.storeRef().get<number>('wake-revision:'+node)??0
   const invite={label:'new recipient',mode:'invite',database:'join',sourceNode:source.node.id,dataset:'database',strategy:'logical-merge'}
   assert.equal((await f.owner('/v1/pairings',invite)).status,401)
   assert.equal((await f.owner('/v1/pairings',{...invite,strategy:'overwrite'}, {'cf-access-jwt-assertion':'fixture-verified-owner'})).status,400)
@@ -628,12 +634,17 @@ test('one-token database join durably binds verified recovery key and queues onl
   assert.equal(stale.status,409)
   assert.equal((await stale.json()).error,'owner_reauth_required')
   assert.equal(issues,0)
+  assert.equal(revision(source.node.id),0)
+  assert.deepEqual(wakeCalls,[])
   f.options.freshOwner=f.options.owner
   let issued=await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})
   assert.equal(issued.status,201)
   const pack=await issued.json()
   const payload=JSON.parse(Buffer.from(pack.pairingToken.slice('wickpair1.'.length),'base64url').toString())
   assert.deepEqual(Object.keys(payload),['origin','workspace','ticket','expiresAt'])
+  assert.equal(payload.expiresAt-f.options.now(),300_000)
+  assert.equal(revision(source.node.id),1)
+  assert.deepEqual(wakeCalls,[[source.node.id]])
   assert.equal(issues,1)
   assert.equal((await f.enroll(payload.ticket)).status,409) // source fingerprint cannot claim own join
   const keys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify'])
@@ -644,6 +655,8 @@ test('one-token database join durably binds verified recovery key and queues onl
   const enrolled=await enroll()
   assert.equal(enrolled.status,201)
   const recipient=await enrolled.json()
+  assert.equal(revision(source.node.id),2)
+  assert.equal(revision(recipient.node.id),0)
   assert.equal((await enroll()).status,401)
   f.restart()
   const publicRecovery=encode(crypto.getRandomValues(new Uint8Array(1216)))
@@ -662,10 +675,15 @@ test('one-token database join durably binds verified recovery key and queues onl
   assert.equal(retry.status,200)
   assert.deepEqual((await retry.json()).databaseJoin,{state:'awaiting-recovery-proof'})
   assert.equal(queues,2)
+  assert.equal(revision(source.node.id),3)
+  assert.equal(revision(recipient.node.id),1)
+  assert.deepEqual(wakeCalls.at(-1),[source.node.id,recipient.node.id])
   const again=await beat(recipient.node,recipient.token,keys,4,body)
   assert.equal(again.status,200)
   assert.deepEqual((await again.json()).databaseJoin,{state:'awaiting-recovery-proof'})
   assert.equal(queues,3)
+  assert.equal(revision(source.node.id),3)
+  assert.equal(revision(recipient.node.id),1)
   const p=readJoin(f.storeRef(),recipient.node.id)!
   assert.equal((await registryWorker.fetch(new Request('https://internal.invalid/__wick-private/database-join/verify-recipient',{method:'POST',body:JSON.stringify({decision:p.decision,recipient:p.recipient})}),f.env as any)).status,404)
   assert.equal((await f.owner('/v1/nodes')).status,200)
@@ -725,6 +743,19 @@ test('one-token database join durably binds verified recovery key and queues onl
   const expired=await beat(recipient.node,recipient.token,keys,5,body);assert.equal((await expired.json()).databaseJoin.state,'expired');
   f.env.DATABASE_JOIN_AUTHORITY.queueJoin=async(dec,rec)=>({status:'challenged',ticketHash:dec.ticketHash,nodeId:rec.nodeId,recoveryFingerprint:rec.recoveryFingerprint,receiptDigest:dec.receiptDigest});
   const retried=await beat(recipient.node,recipient.token,keys,6,body);assert.equal((await retried.json()).databaseJoin.state,'awaiting-recovery-proof');
+  // A valid signed invitation may still expire while advisory scheduling
+  // is waiting. The original five-minute window must not be extended.
+  delete f.env.GATE_JOIN_PASSKEY_REQUIRED
+  f.env.GATE_JOIN_BOOTSTRAP_PINS=JSON.stringify(pinBundle)
+  const previousRevision=revision(source.node.id)
+  const previousWakeCount=wakeCalls.length
+  f.options.wake.prepare=async()=>{f.advance(300_001)}
+  const late=await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})
+  assert.equal(late.status,409)
+  assert.equal(revision(source.node.id),previousRevision)
+  assert.equal(wakeCalls.length,previousWakeCount)
+  f.advance(-300_001)
+  f.options.wake.prepare=async()=>{}
   await f.owner('/v1/nodes/'+source.node.id+'/revoke',{})
   assert.equal((await beat(recipient.node,recipient.token,keys,7,body)).status,409)
 })

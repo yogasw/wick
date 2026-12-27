@@ -3,8 +3,9 @@
 The native Linux command has explicit `node sync-supervisor` and
 `node sync-status` entrypoints. Both use the existing protected enrolled
 session, exclusive device state lock, non-recreated durable sequence DB,
-and pinned workspace/device identity. The ordinary heartbeat and HTTP
-service registration are unchanged. The original scalar-stream runner still rejects both commands when its reviewed
+and pinned workspace/device identity. The existing proof-bound heartbeat and
+service registration remain the source of presence; the optional wake transport
+is described below. The original scalar-stream runner still rejects both commands when its reviewed
 production bindings are absent. The separately authorized physical path below
 is available only after the exact signed policy and recovery proof exist; no
 implicit scalar or full snapshot fallback is used.
@@ -256,3 +257,84 @@ continues to report only its existing paused state. The protected device-local
 `physical-recovery-stage.json` stores only that fixed stage and check time,
 updated atomically under the existing device lock. It is diagnostic metadata,
 not an authorization, receipt or recovery verification marker.
+
+## Hibernating device wake transport (opt-in, existing Gate Registry)
+
+Gate can signal an enrolled Linux Wick installation without exposing commands,
+keys, policy, restore payloads or provider paths on the socket. It reuses the
+existing Gate Registry SQLite Durable Object and existing dedicated machine
+HTTPS origin. No additional Worker, Durable Object namespace, bucket or public
+owner API is needed. `GATE_DEVICE_WAKE_ENABLED` defaults to false. New native
+clients fall back to the existing bounded signed HTTP scheduler on an older or
+disabled Gate; a denied ticket does not trigger a rapid retry storm.
+
+* The enrolled node requests a 30-second, single-use random socket ticket by an
+  exact proof-v1 signed POST to `/v1/nodes/{node}/wake-ticket`. The existing
+  durable device sequence and current enrolled fingerprint/bearer checks remain
+  mandatory. Gate retains only the ticket hash and exact enrolled scope.
+* The node dials the fixed same machine origin WSS path
+  `/v1/nodes/{node}/wake` with a one-time Authorization header, never in a URL
+  or redirect. Gate atomically consumes the exact ticket, replaces the previous
+  socket for that node and uses the Durable Objects Hibernation API. It sends
+  only `{"revision":number}`, including the latest revision on reconnect.
+* Authoritative Gate changes mark a coalesced durable per-node revision:
+  accepted Sync now job, exact Join invitation/claim/restore/successor,
+  owner match recheck, independently verified owner physical/rebaseline/mapping
+  approval, and exact validator assignment. Existing private approval and
+  evidence checks still execute; delivery is advisory. The native node uses
+  only its original signed HTTP routes for the actual work.
+* The socket acknowledges only delivery of the revision. It does not report
+  readiness, complete the owner job, establish possession, authorize a key or
+  renew any permit. A delayed/duplicate acknowledgement never clears a newer
+  pending revision. Gate rechecks the current attached enrolled fingerprint
+  and token hash on send/retry/ACK. Revocation closes the socket.
+* A real unacknowledged revision coalesces into one durable pending row;
+  the existing Registry alarm sends at most three retries at 30-second
+  intervals, then closes the socket so bounded fallback catches up. This is
+  not an idle polling alarm: after an ACK or exhausted/disconnected retry it
+  stops, except a harmless already-armed one-shot watchdog. The node retries
+  the same revision's ACK without repeating the local wake, and reconciles
+  its current signed state on reconnect/disconnect. Existing revocation
+  alarms keep their original policy, scope and deadlines.
+* Healthy idle connections permit a 10-minute signed heartbeat and longer
+  inactive discovery intervals. Disconnection falls back to the original
+  short discovery/heartbeat. Active transfer, possession, approval and
+  signed action windows retain their original bounds. Protocol-level
+  WebSocket keepalives do not claim proof freshness. Dashboard recent
+  presence is separate from its five-minute runtime evidence and two-minute
+  match/readiness checks. A stale match remains unverified.
+
+### Request budget (model, not live billing)
+
+For the current two-node topology, the prior passive model estimated 17,376
+DO invocations/day. With both wake sockets healthy, ordinary heartbeat
+2 × 144/day × 2 estimated DO calls = 576; short-invitation source discovery
+144/day × 4 = 576; recipient discovery 288; terminal restore fallback
+1,920–3,840 depending on current state. The existing elected source physical
+30-minute unchanged-cycle fallback still accounts for approximately 9,408.
+The modeled total is therefore 12,768–14,688/day before reconnects, real
+queued work and any active transfers. A reconnect makes a signed ticket and
+socket upgrade; one current wake is one small outbound frame and an ACK.
+Cloudflare distinguishes compute request billing from raw analytics:
+outgoing WebSocket messages and protocol pings do not incur DO compute
+request charges; incoming application messages use its published 20:1
+billing ratio, not a reduction in raw analytics. Retry alarms cost only
+when real queued work needs delivery (plus an already scheduled one-shot
+watchdog). No continuous SSE request or regular DO wake timer is used.
+
+This is intentionally not a claim of live quota savings, or that active
+logical synchronization is covered by the passive estimate. Logical
+capture currently rotates through one approved record per bounded cycle;
+blindly extending that cycle would postpone detecting changes in larger
+catalogs. Physical capture still uses its independently authorized
+30-minute unchanged fallback, not file timestamps as a proof. Future
+event/dirty-index optimization must preserve complete capture, receipt
+history and all freshness/authorization fences, and separately measure
+the active logical/physical request budget.
+
+Local regression tests exercise real Workerd hibernation (socket retained
+across Registry constructor re-instantiation), actual one-shot retry after
+a deliberately dropped ACK, reconnect/revoke, and native Go-to-Workerd
+signed ticket, WSS revision, exact owner job catchup and delivery ACK.
+These are synthetic identities and SQLite state, not production upload
+or deployment evidence.

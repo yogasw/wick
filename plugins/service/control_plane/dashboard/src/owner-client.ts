@@ -131,7 +131,7 @@ function nodeRecord(raw: any): OwnerNode {
       : null
   return { id, label, platform, fingerprint: fp, createdAt, lastSeen, revokedAt, version,
     ...(wickAdminOrigin?{wickAdminOrigin}:{}),...(syncNow ? { syncNow } : {}),...(heartbeatStatus?{
-        heartbeatStatus}:{}),...(nativeRuntime?{nativeRuntime}:{}),...(logicalJoins.length?{logicalJoins}:{}),
+        heartbeatStatus}:{}),...(raw.heartbeatStaleAfterMs===20*60_000?{heartbeatStaleAfterMs:20*60_000}:{}),...(nativeRuntime?{nativeRuntime}:{}),...(logicalJoins.length?{logicalJoins}:{}),
       ...(rebaseline?{rebaseline}:{}),
       ...(!rebaseline&&revokedAt===null&&isRebaselineBlockedStage(raw.rebaselineBlockedStage)?
         {rebaselineBlockedStage:raw.rebaselineBlockedStage}:{}),...(joinSuccessor?{joinSuccessor}:{}) };

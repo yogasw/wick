@@ -5,6 +5,7 @@ import {canonicalPhysicalOwnerProposal,physicalProposalDigest} from "../../sync/
 import {verifyOwner,sameOriginMutation} from "./auth.ts";
 import type {VerifyOwnerOptions} from "./auth.ts";
 import type {WorkerEnv} from "./types.ts";
+import {notifyOwnerApproval} from "./wake.ts";
 import {canonicalMappingProposal} from "../../sync/logical-mapping-registry.ts";
 import type {MappingOwnerProposal} from "../../sync/logical-mapping-registry.ts";
 import {canonicalRegistrationProposal,canonicalRegistrationView,kmsPolicyKind} from "../../kms/approvals.ts";
@@ -199,6 +200,7 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
       const r=result as Record<string,unknown>;
         if(!exact(r,["status","operationId","proposalSHA256"])||r.status!=="approved"||r.operationId!==ref.operationId||
         r.proposalSHA256!==ref.proposalSHA256)throw Error("rebaseline_unavailable");
+      await notifyOwnerApproval(env,ref.sourceNode,"rebaseline",ref.proposalSHA256);
       return reply(200,{status:"approved",operationId:ref.operationId,proposalSHA256:ref.proposalSHA256});
     }
     // Allowlist all returned fields instead of forwarding private provider
@@ -208,13 +210,18 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
       if(!r||Object.keys(r).length!==4||r.proposalSHA256!==await physicalProposalDigest(p)||r.actor_node!==p.policy.source.node_id||r.workspace!==env.WORKSPACE_ID||typeof r.provisioning!=="string"||r.provisioning.length>65536)throw Error("physical_unavailable");
       // Owner dashboard receives status only. Native signed package is
       // delivered through the exact proof-bound machine identity route.
+      await notifyOwnerApproval(env,p.policy.source.node_id,"physical",String(r.proposalSHA256));
       return reply(200,{status:"approved",proposalSHA256:r.proposalSHA256});
     }
     if(resume){if(input.kind!=="setup")return reply(400,{error:"invalid_request"});return reply(200,setupStatus(result,input.proposal));}
     if(commit){
       if(input.kind==="setup")return reply(200,setupStatus(result,input.proposal));
       if(input.kind==="baseline")return reply(200,signedResult(result,input.proposal));
-      if(input.kind==="logical-mapping")return reply(200,mappingSignedResult(result,canonicalMappingProposal(input.proposal,env.WORKSPACE_ID!)));
+      if(input.kind==="logical-mapping"){
+        const approved=mappingSignedResult(result,canonicalMappingProposal(input.proposal,env.WORKSPACE_ID!));
+        await notifyOwnerApproval(env,approved.approval.node,"logical-mapping",approved.approval.policySHA256);
+        return reply(200,approved);
+      }
       if(input.kind==="kms-register"){
         const expected=canonicalRegistrationProposal(input.proposal,env.WORKSPACE_ID!).expectedGeneration+1;
         if(!exact(result,["generation"])||(result as Record<string,unknown>).generation!==expected)throw Error("invalid_response");

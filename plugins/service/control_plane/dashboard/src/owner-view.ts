@@ -119,7 +119,7 @@ export function joinRecipientTarget(sourceId:string, peerId:string, nodes:readon
 // Connectivity is inferred from the last authenticated heartbeat, not an active
 // network probe. Never invent a round-trip latency or treat an old read as live.
 export function deviceConnectivity(
-  node: Pick<OwnerNode, 'revokedAt' | 'lastSeen' | 'heartbeatStatus'>,
+  node: Pick<OwnerNode, 'revokedAt' | 'lastSeen' | 'heartbeatStatus' | 'heartbeatStaleAfterMs'>,
   now: number,
   checkedAt: number | null,
 ) {
@@ -127,9 +127,10 @@ export function deviceConnectivity(
   if (node.lastSeen === null || node.heartbeatStatus === 'never' || node.lastSeen > now + 60_000) return 'unknown';
   if (checkedAt === null || now - checkedAt > STALE_AFTER_MS) return 'unknown';
   const age = now - node.lastSeen;
-  if (node.heartbeatStatus === 'current' && age > STALE_AFTER_MS) return 'unknown';
+  const presenceWindow=node.heartbeatStaleAfterMs===20*60_000?20*60_000:STALE_AFTER_MS;
+  if (node.heartbeatStatus === 'current' && age > presenceWindow) return 'unknown';
   if (age > QUIET_AFTER_MS) return 'offline';
-  if (age > STALE_AFTER_MS || node.heartbeatStatus === 'stale') return 'stale';
+  if (age > presenceWindow || node.heartbeatStatus === 'stale') return 'stale';
   return 'online';
 }
 

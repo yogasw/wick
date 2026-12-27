@@ -616,7 +616,10 @@ test("one exact rebaseline reference crosses existing owner policy route, no raw
  const boundary=createRebaselineOwnerBoundary({env:r.env,graph:r.p.graphId,sourceNode:r.p.sourceNode,ready:
      async()=>ready,review:async()=>r.p,stepup:r.stepup,now:f.options.now,fetchKeys:f.options.fetchKeys});
  const ref={operationId:r.p.operationId,sourceNode:r.p.sourceNode,proposalSHA256:await rebaselineProposalSHA256(r.p)};
+ const wakeRequests:Request[]=[];
  const env={...f.env,GATE_OWNER_POLICY_STEPUP_ENABLED:"true",GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",
+     GATE_DEVICE_WAKE_ENABLED:'true',GATE_MACHINE_INGRESS_ENABLED:'true',NODE_REQUEST_AUTH:'proof-v1',
+     REGISTRY:{idFromName:()=>'',get:()=>({fetch:async(req:Request)=>{wakeRequests.push(req);return Response.json({recorded:true})}})},
      OWNER_POLICY_STEPUP:{begin:()=>{throw Error("legacy must not reach");
          },finish:()=>{throw Error("legacy must not reach");
          },rebaselineBegin:boundary.begin,rebaselineFinish:boundary.finish,rebaselineStatus:boundary.status,rebaselineOverview:boundary.overview}};
@@ -641,16 +644,21 @@ test("one exact rebaseline reference crosses existing owner policy route, no raw
  const challenge=await call("challenge");
    assert.equal(challenge?.status,200);
    const options=await challenge!.json() as any;
+   assert.equal(wakeRequests.length,0,'challenge and failed proofs never enqueue a wake');
  const assertion=f.assertion(options.challenge,8),commit=await call("commit",ref,assertion);
  assert.equal(commit?.status,200);
    assert.deepEqual(await commit!.json(),{status:"approved",operationId:ref.operationId,proposalSHA256:
      ref.proposalSHA256});
    assert.equal(f.counter(),8);
+   assert.equal(wakeRequests.length,1);
+   assert.deepEqual(await wakeRequests[0].json(),{workspace,node:ref.sourceNode,kind:'rebaseline',reference:ref.proposalSHA256});
  const resumed=await call("resume");
    assert.equal(resumed?.status,200);
    assert.deepEqual(await resumed!.json(),{status:"approved",operationId:ref.operationId,proposalSHA256:
      ref.proposalSHA256});
    assert.equal(f.counter(),8);
+   assert.equal(wakeRequests.length,2); // Registry deduplicates the exact approved reference.
+   assert.deepEqual(await wakeRequests[1].json(),{workspace,node:ref.sourceNode,kind:'rebaseline',reference:ref.proposalSHA256});
  const after=parseRebaselineOverview(await boundary.overview(proof),workspace,r.p.graphId,
    Math.floor(f.options.now()/1000));
    assert.equal(after.rows[0].status,"approved");

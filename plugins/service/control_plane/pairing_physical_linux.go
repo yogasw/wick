@@ -19,14 +19,6 @@ import (
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/sqlitepages"
 )
 
-func (c *pairingController) physicalObservation() (string, string) {
-	if c.cfg(cfgPhysicalRuntime) != "true" {
-		return "", ""
-	}
-	c.physicalMu.Lock()
-	defer c.physicalMu.Unlock()
-	return c.physicalStatus, c.physicalProgress
-}
 func (c *pairingController) setPhysical(status, progress string) {
 	c.physicalMu.Lock()
 	defer c.physicalMu.Unlock()
@@ -81,13 +73,18 @@ func (c *pairingController) physicalWakeDue() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	w := &c.physicalWake
-	if w.consumed || w.id == "" || time.Now().UnixMilli() >= w.expiresAt || c.lastScope != w.scope {
+	signed := !w.consumed && w.id != "" && time.Now().UnixMilli() < w.expiresAt && c.lastScope == w.scope
+	if !signed && c.physicalSocketWake == "" {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	s := c.inspect(ctx)
-	return s.Enrolled && s.HeartbeatReady && w.consume(pairScope(s), time.Now())
+	if s.Busy {
+		return false
+	}
+	advisory := c.consumePhysicalSocketWake(s)
+	return s.Enrolled && s.HeartbeatReady && (signed && w.consume(pairScope(s), time.Now()) || advisory)
 }
 
 // A readiness failure is distinct from an ambiguous capture/publication
