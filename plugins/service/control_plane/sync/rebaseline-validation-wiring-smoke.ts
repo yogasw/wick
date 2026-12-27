@@ -28,7 +28,7 @@ try {
  import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
  import {SQLiteStore} from './worker/src/store.ts';
  import {machineFetch} from './worker/src/machine-ingress.ts';
- import {canonicalNativePreparedEnvelopes,nativeRebaselineCandidateDigest} from './sync/rebaseline-candidate-authority.ts';
+ import {canonicalNativePreparedEnvelopes,nativeRebaselineCandidateDigest,nativeRebaselinePreparationDigest} from './sync/rebaseline-candidate-authority.ts';
  import {decodeRebaselineRPC} from './sync/rebaseline-rpc.ts';
  import {OwnerPolicyStepUpState} from './sync/owner-policy-stepup-entrypoint.ts';
  import {ChunkProgressRegistry} from './sync/chunk-progress-entrypoint.ts';
@@ -141,6 +141,29 @@ try {
    const request=(i,body=candidate)=>new Request('https://machine.example/v1/device/rebaseline-source/propose',
      {method:'POST',headers:{'cf-connecting-ip':'192.0.2.1','content-type':'application/json','content-length':String(JSON.stringify(body).length),
        'Wick-Chunk-Intent':b64(i),'Wick-Chunk-Credential':b64(sourceCred)},body:JSON.stringify(body)});
+   // Full historical native preparation enters the same deployed named
+   // Gate → Security delivery → real OwnerState recovery path before proposal.
+   const expiredOp=H('b'),expired={...candidate.preparation,operationId:expiredOp,
+     snapshotId:'rb-'+expiredOp,keyId:'rb-data-'+expiredOp,deltaKeyId:'rb-delta-'+expiredOp,
+     issuedAt:now-120,expiresAt:now-1};
+   const expiredDigest=await nativeRebaselinePreparationDigest(expired),recoverIntent={
+     action:'recover_expired_rebaseline_preparation',workspace:'lab',actor_node:'source',operationId:expiredOp,
+     preparationSHA256:expiredDigest,priorPhysicalProvisionSHA256:expired.priorPhysicalProvisionSHA256,
+     expiresAt:expired.expiresAt};
+   const recoverRequest=(i= recoverIntent,body=expired,auth=sourceCred)=>new Request(
+     'https://machine.example/v1/device/rebaseline-source/recover_expired',
+     {method:'POST',headers:{'cf-connecting-ip':'192.0.2.1','content-type':'application/json',
+       'content-length':String(JSON.stringify(body).length),'Wick-Chunk-Intent':b64(i),
+       'Wick-Chunk-Credential':b64(auth)},body:JSON.stringify(body)});
+   const recovered=await machineFetch(recoverRequest(),edge);
+   const recoveredBody=recovered.ok?await recovered.json():null;
+   const recoveryExact=!!recoveredBody&&JSON.stringify(recoveredBody)===JSON.stringify({
+     status:'expired-unsigned-abandoned',operationId:expiredOp,preparationSHA256:expiredDigest});
+   const replay=recovered.ok?await machineFetch(recoverRequest(recoverIntent,expired,{...sourceCred,sequence:2}),edge):null;
+   const recoveryIdempotent=!!replay?.ok&&JSON.stringify(await replay.json())===JSON.stringify(recoveredBody);
+   const recoverBadBody=await machineFetch(recoverRequest(recoverIntent,{...expired,unexpected:true}),edge);
+   const recoverBadDigest=await machineFetch(recoverRequest({...recoverIntent,preparationSHA256:H('c')}),edge);
+   const recoverBadOrder=await machineFetch(recoverRequest(recoverIntent,Object.fromEntries(Object.entries(expired).reverse())),edge);
    const sourceResponse=await machineFetch(request(intent),edge);
    const sourceBadOrder=await machineFetch(request(Object.fromEntries(Object.entries(intent).reverse())),edge);
    const sourceBadDigest=await machineFetch(request({...intent,candidateSHA256:H('6')}),edge);
@@ -152,6 +175,8 @@ try {
    const ownerOverview=await o.rebaselineOverview(ownerProof);
    const deniedOverview=await o.rebaselineOverview({jwt:'invalid',origin:'https://owner.example'});
    return {ready,kmsReady,missing,self,invalid,badRoute,prepare,rewrap,privateProviderCalls:await f.count(),
+     recoverStatus:recovered.status,recoveryExact,recoveryIdempotent,recoverBadBody:recoverBadBody.status,
+     recoverBadDigest:recoverBadDigest.status,recoverBadOrder:recoverBadOrder.status,
      sourceStatus:sourceResponse.status,sourceBadOrder:sourceBadOrder.status,sourceBadDigest:sourceBadDigest.status,
      sourceBadCandidate:sourceBadCandidate.status,validatorStatus:validator.status,oldOrderDenied,
      candidateCount:await o.candidateCount(),ownerReady,chunkReady,keyReady,
@@ -391,6 +416,9 @@ try {
         prepare: true,
         rewrap: true,
         privateProviderCalls: 0,
+        recoverStatus:name==='off'?404:name==='on'?200:403,
+        recoveryExact:name==='on',recoveryIdempotent:name==='on',
+        recoverBadBody:name==='off'?404:403,recoverBadDigest:name==='off'?404:403,recoverBadOrder:name==='off'?404:403,
         sourceStatus: name==='off'?404:name==='on'?200:403,
         sourceBadOrder: name==='off'?404:403,
         sourceBadDigest: name==='off'?404:403,
@@ -407,7 +435,7 @@ try {
     );
   }
   console.log(
-    'PASS: actual Gate source ingress → Security → real OwnerState DO: exact candidate 200, missing replica 403 with authenticated owner stage, altered order/digest denied; named Join/SQLite + RKMS validator poll, default-off/partial/wrong-key deny, no provider I/O'
+    'PASS: actual Gate source ingress → Security → real OwnerState DO: exact expired preparation and idempotent recovery, candidate 200, missing replica 403 with authenticated owner stage, altered order/digest/extra keys denied; named Join/SQLite + RKMS validator poll, default-off/partial/wrong-key deny, no provider I/O'
   );
 } finally {
   proc?.kill();

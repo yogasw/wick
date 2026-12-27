@@ -138,6 +138,7 @@ type pairingController struct {
 	joinReconcileScope                           string
 	joinReconcileTicket                          string
 	joinReconcileNext                            time.Time
+	joinReconcileFailures                        int
 	joinReconcileWakeScope                       string
 	joinR2Next                                   time.Time
 	joinR2Status                                 string
@@ -296,11 +297,7 @@ func (c *pairingController) supervise() {
 			joinCtx, joinCancel := context.WithTimeout(context.Background(), 30*time.Second)
 			c.joinStatus, err = c.joinBootstrapTick(joinCtx, s)
 			joinCancel()
-			c.joinNext = time.Now().Add(waitingControlPlaneDelay(c.joinStatus))
-			if err != nil {
-				// A new five-minute invitation may still need a fresh proof.
-				c.joinNext = time.Now().Add(controlPlaneHeartbeatDelay)
-			}
+			c.joinNext = time.Now().Add(joinBootstrapRetryDelay(c.joinStatus, err))
 		}
 		if !logicalEnabled {
 			c.logicalStatus = ""

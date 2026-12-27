@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,5 +98,112 @@ func TestExpiredRebaselineRetainedAndLocalSignedEvidence(t *testing.T) {
 	}
 	if _, e = os.Stat(filepath.Join(other, "rebaseline-"+retryRebaselineOperation(p, r.Decision.PreparationSHA256))); !os.IsNotExist(e) {
 		t.Fatal("retained operation created new attempt")
+	}
+}
+
+func TestExpiredRebaselineLinkedRetryDepthBound(t *testing.T) {
+	state := t.TempDir()
+	if e := os.Chmod(state, 0700); e != nil {
+		t.Fatal(e)
+	}
+	dir, lock, e := nodeState(state)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer dir.Close()
+	defer lock.Close()
+	cfg := loadedPhysical{root: baselineRootAnchor{Workspace: "ws", NodeID: "node", GraphID: strings.Repeat("b", 64)}, digest: strings.Repeat("c", 64)}
+	cfg.policy.Remote.BaselineManifestSHA256 = strings.Repeat("d", 64)
+	cfg.policy.Remote.ExpiresAt = 10000
+	cfg.policy.Source.Capture.ExpectedSchema = strings.Repeat("e", 64)
+	op := strings.Repeat("a", 64)
+	p := rebaselinePreparation{
+		Format: rebaselinePreparationFormat, OperationID: op, Workspace: "ws", NodeID: "node",
+		GraphID: cfg.root.GraphID, PriorPhysicalProvisionSHA256: cfg.digest, PriorManifestSHA256: cfg.policy.Remote.BaselineManifestSHA256,
+		PriorChain: cfg.policy.Remote.Chain, SnapshotID: "rb-" + op, KeyID: "rb-data-" + op, DeltaKeyID: "rb-delta-" + op,
+		KeyEpoch: 2, DeltaKeyEpoch: 2, PolicyEpoch: 2, LocalRecoveryFingerprint: strings.Repeat("1", 64), WorkspaceRecoveryFingerprint: strings.Repeat("2", 64),
+		IssuedAt: 100, ExpiresAt: 200,
+	}
+	publish := func(d *os.File, p rebaselinePreparation) []byte {
+		t.Helper()
+		raw, err := json.Marshal(p)
+		if err != nil || nodePublish(d, rebaselinePreparationFile, raw) != nil {
+			t.Fatal("retain exact fixture preparation", err)
+		}
+		return raw
+	}
+	initial := publish(dir, p)
+	calls := 0
+	for depth := 0; depth < 4; depth++ {
+		attempt, err := resolveRebaselineAttempt(state, cfg)
+		if err != nil || attempt.Depth != depth || attempt.OperationID != p.OperationID || attempt.Preparation == nil || *attempt.Preparation != p {
+			t.Fatalf("depth %d not resolved: %v", depth, err)
+		}
+		child, err := ensureRebaselineAttemptChild(dir, p.OperationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current := p
+		r, err := recordExpiredRecovery(t.Context(), child, current, attempt.TargetSchema,
+			func(_ context.Context, body []byte) (nodeclient.RebaselineExpiredRecovery, error) {
+				calls++
+				return nodeclient.RebaselineExpiredRecovery{Status: "expired-unsigned-abandoned", OperationID: current.OperationID,
+					PreparationSHA256: nodeclient.RebaselinePreparationSHA256(body)}, nil
+			}, current.ExpiresAt)
+		child.Close()
+		if err != nil || r.NextOperationID == current.OperationID {
+			t.Fatalf("depth %d exact unsigned link rejected: %v", depth, err)
+		}
+		next, err := linkedRetryAfterRecovery(t.Context(), state, cfg, attempt)
+		if err != nil || next.Depth != depth+1 || next.OperationID != r.NextOperationID || next.Preparation != nil {
+			t.Fatalf("depth %d did not select exactly one new child: %v", depth, err)
+		}
+		p.OperationID = next.OperationID
+		p.SnapshotID, p.KeyID, p.DeltaKeyID = "rb-"+p.OperationID, "rb-data-"+p.OperationID, "rb-delta-"+p.OperationID
+		p.IssuedAt, p.ExpiresAt = current.ExpiresAt, current.ExpiresAt+100
+		nextChild, err := ensureRebaselineAttemptChild(dir, p.OperationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		publish(nextChild, p)
+		nextChild.Close()
+	}
+	final, err := resolveRebaselineAttempt(state, cfg)
+	if err != nil || final.Depth != 4 || final.OperationID != p.OperationID || calls != 4 || final.Recovery != nil {
+		t.Fatal("exact four linked retries not retained", err, calls)
+	}
+	child, err := ensureRebaselineAttemptChild(dir, p.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Close()
+	// The managed source must reject another abandonment before it could
+	// consult the nil authority transport. All four previous links persist.
+	if err = recoverManagedExpiredRebaseline(t.Context(), nodeOptions{}, dir, child, nodePinned{}, cfg.root.NodeID, nil, cfg, final); !errors.Is(err, errRebaselinePending) {
+		t.Fatal("depth four dispatched a fifth recovery", err)
+	}
+	if existing, err := readExpiredRecovery(child, p, final.TargetSchema); err != nil || existing != nil {
+		t.Fatal("fifth recovery marker created", err)
+	}
+	// An unexpected but otherwise canonical fifth link on disk is also
+	// fenced by the resolver. Fixture only: never call a real authority.
+	body, _ := json.Marshal(p)
+	digest := nodeclient.RebaselinePreparationSHA256(body)
+	extra := rebaselineExpiredRecoveryRecord{Decision: nodeclient.RebaselineExpiredRecovery{
+		Status: "expired-unsigned-abandoned", OperationID: p.OperationID, PreparationSHA256: digest,
+	}, TargetSchemaSHA256: final.TargetSchema, NextOperationID: retryRebaselineOperation(p, digest)}
+	raw, _ := json.Marshal(extra)
+	if err = nodePublish(child, rebaselineExpiredRecoveryFile, raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = resolveRebaselineAttempt(state, cfg); !errors.Is(err, errRebaselinePending) {
+		t.Fatal("resolver accepted fifth linked retry", err)
+	}
+	if _, err = os.Stat(filepath.Join(state, "rebaseline-"+extra.NextOperationID)); !os.IsNotExist(err) {
+		t.Fatal("fifth attempt directory created", err)
+	}
+	saved, err := os.ReadFile(filepath.Join(state, rebaselinePreparationFile))
+	if err != nil || string(saved) != string(initial) {
+		t.Fatal("original durable write fence removed or changed", err)
 	}
 }

@@ -119,6 +119,14 @@ identity, replace recovery keys, reset proof counters or grant data access.
 An already verified possession is not reset. Both Wick instances retry
 using their existing supervisors.
 
+The recipient reads its current Join status and polls an existing possession
+challenge before attempting another full same-key registration. Successful
+reconciliation uses the normal three-minute interval. A failed reconciliation
+retries after one minute, then two, then three for repeated failures, and
+honors a longer Gate Retry-After. A verified wake may accelerate the same
+scope, but does not reset consecutive failures or establish owner approval.
+A new exact enrolled scope/ticket resets that local timing budget.
+
 The **Join**, **Mapping**, and **Data match** statuses are distinct. Initial
 catalog overlap compares stable record IDs reported by the two devices;
 it does not prove that applications have imported or reconciled data. Gate

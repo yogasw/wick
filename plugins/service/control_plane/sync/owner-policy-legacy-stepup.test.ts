@@ -777,10 +777,17 @@ test("rebaseline diagnostic is owner-authenticated, bounded, and not an approval
  assert.equal(await boundary.overview({jwt:"invalid",origin}),null);
  assert.equal(checks,0);assert.equal(reads,0);
  const a=parseRebaselineOverview(await boundary.overview(proof),workspace,r.p.graphId,Math.floor(f.options.now()/1000));
- assert.deepEqual(a,{version:1,workspaceId:workspace,graphId:r.p.graphId,ready:false,rows:[],blockedStage:"readiness-envelope"});
- assert.equal(checks,1);assert.equal(reads,0);
+ assert.deepEqual(a,{version:1,workspaceId:workspace,graphId:r.p.graphId,ready:false,rows:[],
+   blockedStage:"readiness-envelope",lastSourceStage:"workspace-replica"});
+ assert.equal(checks,1);assert.equal(reads,1);
+ assert.throws(()=>parseRebaselineOverview({...a,lastSourceStage:"raw private identifier"},
+   workspace,r.p.graphId,Math.floor(f.options.now()/1000)));
+ assert.throws(()=>parseRebaselineOverview({...a,lastSourceStage:"readiness-owner"},
+   workspace,r.p.graphId,Math.floor(f.options.now()/1000)));
+ assert.throws(()=>parseRebaselineOverview({...a,ready:true},
+   workspace,r.p.graphId,Math.floor(f.options.now()/1000)));
  readyStage=null;
  const b=parseRebaselineOverview(await boundary.overview(proof),workspace,r.p.graphId,Math.floor(f.options.now()/1000));
  assert.deepEqual(b,{version:1,workspaceId:workspace,graphId:r.p.graphId,ready:true,rows:[],blockedStage:"workspace-replica"});
- assert.equal(checks,2);assert.equal(reads,1);
+ assert.equal(checks,2);assert.equal(reads,2);
 });

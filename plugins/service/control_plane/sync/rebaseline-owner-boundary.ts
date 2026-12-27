@@ -3,6 +3,7 @@
 import {
   parseRebaselineReference,
   parseRebaselineNodeStatus,
+  isRebaselineSourceStage,
   type RebaselineNodeStatus,
   type RebaselineBlockedStage
 } from './rebaseline-owner-view.ts';
@@ -96,8 +97,12 @@ export function createRebaselineOwnerBoundary(d: Deps) {
       await verifyLegacyGateOwner(d.env,proof,{now,fetchKeys:d.fetchKeys,readOnly:true});
       const blockedStage=d.readinessStage?await d.readinessStage():
         await d.ready()===true?null:"readiness-graph";
-      if(blockedStage)return {version:1,workspaceId:workspace,graphId:d.graph,ready:false,
-        rows:[] as unknown[],blockedStage};
+      if(blockedStage){
+        const lastSourceStage=d.latestStage?.();
+        return {version:1,workspaceId:workspace,graphId:d.graph,ready:false,
+          rows:[] as unknown[],blockedStage,
+          ...(isRebaselineSourceStage(lastSourceStage)?{lastSourceStage}:{})};
+      }
       const current = await d.review(workspace, d.sourceNode, d.graph);
       const base = {
         version: 1,

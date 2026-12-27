@@ -36,6 +36,9 @@ const deny = () => Error('rebaseline_candidate_denied'),
   id = /^[A-Za-z0-9_-]{1,64}$/u;
 const enc = new TextEncoder(),
   eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const plainRecord = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === 'object' && !Array.isArray(v) &&
+  (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
 const exact = (v: unknown, k: string[]) =>
   !!v &&
   typeof v === 'object' &&
@@ -112,9 +115,9 @@ export interface CandidateDeps {
 }
 /** Exact native preparation metadata, independently scoped and time bounded. */
 export function canonicalNativePreparation(raw: unknown, workspace: string, graph: string, now: number): NativePreparation {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw deny();
-  const v = raw as NativePreparation;
-  if (!v.priorHead) throw deny();
+  if (!plainRecord(raw)) throw deny();
+  const v = raw as unknown as NativePreparation;
+  if (!plainRecord(v.priorChain) || !plainRecord(v.priorHead)) throw deny();
   const p: NativePreparation = {
     format: v.format,
     operationId: v.operationId,
@@ -138,7 +141,8 @@ export function canonicalNativePreparation(raw: unknown, workspace: string, grap
   };
 
   const c=p.priorChain;
-  if (!eq(raw,p) ||
+  if (!exact(raw,Object.keys(p)) || !exact(v.priorChain,Object.keys(c)) ||
+    !exact(v.priorHead,Object.keys(p.priorHead)) || !eq(raw,p) ||
     p.format !== 'wick-control-plane-rebaseline-preparation-v1' ||
     !hex(p.operationId) ||
     p.workspace !== workspace ||
@@ -352,9 +356,19 @@ export async function verifyRebaselineOwnerPackages(
 const candidateKey = (w: string, n: string) => 'rebaseline:candidate:' + JSON.stringify([w, n]);
 const diagnosticKey = 'rebaseline:latest-source-stage';
 const expiredKey=(operationId:string)=>'rebaseline:abandoned-preparation:'+operationId;
-const expiredCountKey=(p:NativePreparation)=>
+type ExpiredRootScope=Pick<NativePreparation,'workspace'|'sourceNode'|'priorPhysicalProvisionSHA256'>;
+const expiredCountKey=(p:ExpiredRootScope)=>
   'rebaseline:abandoned-count:'+JSON.stringify([p.workspace,p.sourceNode,p.priorPhysicalProvisionSHA256]);
 const maximumExpiredAttempts=4;
+/** Internal counter reservation, only inside the already authenticated owner transaction. */
+export function reserveExpiredRebaselineAttempt(store:Pick<Store,'get'|'put'>,p:ExpiredRootScope):boolean {
+  if(typeof p.workspace!=='string'||!id.test(p.workspace)||typeof p.sourceNode!=='string'||
+    !id.test(p.sourceNode)||!hex(p.priorPhysicalProvisionSHA256))return false;
+  const key=expiredCountKey(p),count=store.get<number>(key)??0;
+  if(!Number.isSafeInteger(count)||count<0||count>=maximumExpiredAttempts)return false;
+  store.put(key,count+1);
+  return true;
+}
 type ExpiredDisposition={
   status:'expired-unsigned-abandoned'|'retained';
   operationId:string;
@@ -517,6 +531,7 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       if(!await d.authenticate(d.workspace,source,intent,credential))throw deny();
       authenticatedNode=source;
       if(!await d.live(d.workspace,source))throw deny();
+      stage='candidate-row-conflict';
       const key=candidateKey(d.workspace,source),archive=expiredKey(p.operationId);
       const prior=d.store.get<ExpiredArchive>(archive);
       if(prior!==undefined){
@@ -529,10 +544,18 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
         await rebaselineProposalSHA256(old.proposal)!==old.digest||old.proposal.operationId!==p.operationId))throw deny();
       // A potentially approved or ambiguous operation must retain its exact
       // reference and use the existing activation/abort flow, never rotate.
-      if(old&&!canAbandonUnsignedRebaseline(d.store,p.operationId,old.digest,now())){
-        if(!await d.live(d.workspace,source)||!eq(d.store.get<Row>(key),old))throw deny();
+      if(!canAbandonUnsignedRebaseline(d.store,p.operationId,old?.digest,now())){
+        // An owner row without its exact candidate has no recoverable reference.
+        // Deny early; the final transaction also preserves this guard against races.
+        if(!old||!await d.live(d.workspace,source)||!eq(d.store.get<Row>(key),old))throw deny();
         return {status:'retained',operationId:p.operationId,preparationSHA256,proposalSHA256:old.digest};
       }
+      // One bounded owner-only observation after exact enrolled proof and live source.
+      // A lost response may leave this checking marker; it is never authority.
+      try{
+        d.store.atomic(tx=>tx.put(diagnosticKey,{stage:'expired-recovery-checking',
+          observedAt:now(),sourceNode:source} satisfies StageObservation));
+      }catch{/* diagnostics never change authorization */}
       stage='owner-retained';
       const saved=await d.ownerPackages(d.workspace,source);
       if(!saved)throw deny();
@@ -558,13 +581,11 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
         if(!eq(tx.get<Row>(key),old)||tx.get(archive)!==undefined||
           tx.get('rebaseline:source-custody:'+p.operationId)!==undefined||
           !canAbandonUnsignedRebaseline(tx,p.operationId,old?.digest,now()))throw deny();
-        const countKey=expiredCountKey(p),count=tx.get<number>(countKey)??0;
-        if(!Number.isSafeInteger(count)||count<0||count>=maximumExpiredAttempts)throw deny();
+        if(!reserveExpiredRebaselineAttempt(tx,p))throw deny();
         const disposition:ExpiredDisposition={status:'expired-unsigned-abandoned',operationId:p.operationId,
           preparationSHA256,...(old?{proposalSHA256:old.digest}:{})};
         // Atomic owner row fence; preserve old exact candidate and disposition.
         tx.put(archive,{preparation:p,disposition,...(old?{candidate:old}:{})} satisfies ExpiredArchive);
-        tx.put(countKey,count+1);
         if(old)tx.remove(key);
         tx.put(diagnosticKey,{stage:'expired-preparation-renewing',observedAt:now(),sourceNode:source} satisfies StageObservation);
         return disposition;
