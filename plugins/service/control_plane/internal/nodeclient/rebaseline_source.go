@@ -262,3 +262,54 @@ func (s *Session) ReadRebaselineSourceActivation(ctx context.Context, operation,
 	}
 	return result, nil
 }
+
+// RebaselineExpiredRecovery is an authority decision for one exact expired
+// preparation. It does not grant a new owner approval or authorize capture.
+type RebaselineExpiredRecovery struct {
+	Status            string `json:"status"`
+	OperationID       string `json:"operationId"`
+	PreparationSHA256 string `json:"preparationSHA256"`
+	ProposalSHA256    string `json:"proposalSHA256,omitempty"`
+}
+
+func RebaselinePreparationSHA256(raw []byte) string {
+	return sourceDigest(append([]byte("wick/control-plane-rebaseline-preparation/v1\x00"), raw...))
+}
+
+// RecoverExpiredRebaselineSource signs the bounded canonical preparation,
+// never the unprepared envelope or a caller-selected machine route.
+func (s *Session) RecoverExpiredRebaselineSource(ctx context.Context, raw []byte) (RebaselineExpiredRecovery, error) {
+	var result RebaselineExpiredRecovery
+	var p struct {
+		OperationID                  string `json:"operationId"`
+		Workspace                    string `json:"workspace"`
+		NodeID                       string `json:"sourceNode"`
+		PriorPhysicalProvisionSHA256 string `json:"priorPhysicalProvisionSHA256"`
+		ExpiresAt                    int64  `json:"expiresAt"`
+	}
+	if s == nil || s.client == nil || len(raw) > 32<<10 || json.Unmarshal(raw, &p) != nil ||
+		!setupDigest.MatchString(p.OperationID) || !setupDigest.MatchString(p.PriorPhysicalProvisionSHA256) ||
+		p.Workspace != s.client.workspace || p.NodeID != s.nodeID || p.ExpiresAt <= 0 {
+		return result, errRebaselineSource
+	}
+	digest := RebaselinePreparationSHA256(raw)
+	intent := struct {
+		Action                       string `json:"action"`
+		Workspace                    string `json:"workspace"`
+		ActorNode                    string `json:"actor_node"`
+		OperationID                  string `json:"operationId"`
+		PreparationSHA256            string `json:"preparationSHA256"`
+		PriorPhysicalProvisionSHA256 string `json:"priorPhysicalProvisionSHA256"`
+		ExpiresAt                    int64  `json:"expiresAt"`
+	}{"recover_expired_rebaseline_preparation", p.Workspace, p.NodeID, p.OperationID, digest, p.PriorPhysicalProvisionSHA256, p.ExpiresAt}
+	if e := s.rebaselineSourceRequest(ctx, "recover_expired", intent, raw, "application/json", &result); e != nil {
+		return RebaselineExpiredRecovery{}, e
+	}
+	if result.OperationID != p.OperationID || result.PreparationSHA256 != digest ||
+		(result.ProposalSHA256 != "" && !setupDigest.MatchString(result.ProposalSHA256)) ||
+		(result.Status != "expired-unsigned-abandoned" && result.Status != "retained") ||
+		(result.Status == "retained" && result.ProposalSHA256 == "") {
+		return RebaselineExpiredRecovery{}, errRebaselineSource
+	}
+	return result, nil
+}

@@ -447,6 +447,19 @@ test("fixed rebaseline source routes are machine-only, default off and bounded t
    assert.equal(valid.status,200);
    assert.deepEqual(await valid.json(),result);
    assert.equal(calls,1);
+ const recover={action:"recover_expired_rebaseline_preparation",workspace,actor_node:"node-a",
+   operationId:op,preparationSHA256:hash,priorPhysicalProvisionSHA256:hash,expiresAt:1};
+ result={status:"expired-unsigned-abandoned",operationId:op,preparationSHA256:hash};
+ assert.equal((await machineFetch(req("recover_expired",recover,"{}"),env)).status,404);
+ assert.equal((await machineFetch(req("recover_expired",recover,"{}"),scoped)).status,200);
+ result={status:"retained",operationId:op,preparationSHA256:hash};
+ assert.equal((await machineFetch(req("recover_expired",recover,"{}"),scoped)).status,403);
+ result={...result,proposalSHA256:hash};
+ assert.equal((await machineFetch(req("recover_expired",recover,"{}"),scoped)).status,200);
+ result={...result,preparationSHA256:"c".repeat(64)};
+ assert.equal((await machineFetch(req("recover_expired",recover,"{}"),scoped)).status,403);
+ result={...result,preparationSHA256:hash,secret:"no"};
+ assert.equal((await machineFetch(req("recover_expired",recover,"{}"),scoped)).status,403);
  result={approval:{secret:"unexpected"},package:{trust:"t",policy:"p",owner_public_der:"d"}};
  assert.equal((await machineFetch(req("setup",setup,""),scoped)).status,403);
  const wrapper=withMachineIngress({fetch:()=>{throw Error("must not route owner");

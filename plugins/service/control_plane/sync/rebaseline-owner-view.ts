@@ -24,7 +24,7 @@ export const rebaselineBlockedStages = [
   'source-live', 'owner-retained', 'validator-live', 'owner-signature', 'prior-exact',
   'physical-current', 'physical-policy', 'physical-head', 'old-root', 'current-baseline',
   'workspace-replica', 'current-receipt', 'signed-root-receipt', 'signed-current-receipt',
-  'current-recheck', 'current-mismatch', 'proposal', 'final-recheck', 'candidate-row-conflict'
+  'current-recheck', 'current-mismatch', 'proposal', 'final-recheck', 'candidate-row-conflict', 'expired-preparation-renewing'
 ] as const;
 export type RebaselineBlockedStage = typeof rebaselineBlockedStages[number];
 export function isRebaselineBlockedStage(value: unknown): value is RebaselineBlockedStage {

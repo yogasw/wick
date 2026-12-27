@@ -85,6 +85,7 @@ const stageLabels:Record<RebaselineBlockedStage,string>={
   "current-mismatch":"Verified current scope does not match",
   "proposal":"New proposal validation blocked",
   "final-recheck":"Final source or validator evidence changed",
-  "candidate-row-conflict":"Another retained candidate prevents replacement"
+  "candidate-row-conflict":"Another retained candidate prevents replacement",
+  "expired-preparation-renewing":"Expired unsigned attempt released; awaiting fresh proposal"
 };
 export function rebaselineBlockedLabel(stage:RebaselineBlockedStage){return stageLabels[stage];}

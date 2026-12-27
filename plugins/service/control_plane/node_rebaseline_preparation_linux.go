@@ -165,7 +165,33 @@ func prepareRebaselineEnvelopes(ctx context.Context, o nodeOptions, dir *os.File
 		policyEpoch + 1, "rb-delta-" + operationID, epoch + 1, old.Intent.RecoveryFingerprint, oldWS.Intent.RecoveryFingerprint, issued, expires}
 	// Exactly one protected operation selection at a time. Retrying preserves
 	// original expiry; stale/changed operation is rejected, never overwritten.
-	selection := filepath.Join(o.state, rebaselinePreparationFile)
+	attempt, selectionErr := resolveRebaselineAttempt(o.state, cfg)
+	if selectionErr != nil && !os.IsNotExist(selectionErr) {
+		return fail()
+	}
+	if selectionErr == nil && attempt.PreviousPreparation != nil {
+		prior := attempt.PreviousPreparation
+		if wanted.PriorHead != prior.PriorHead || wanted.PriorChain != prior.PriorChain ||
+			wanted.LocalRecoveryFingerprint != prior.LocalRecoveryFingerprint ||
+			wanted.WorkspaceRecoveryFingerprint != prior.WorkspaceRecoveryFingerprint ||
+			wanted.KeyEpoch != prior.KeyEpoch || wanted.DeltaKeyEpoch != prior.DeltaKeyEpoch ||
+			wanted.PolicyEpoch != prior.PolicyEpoch || wanted.IssuedAt < prior.ExpiresAt {
+			return fail()
+		}
+	}
+	selectionPath, e := rebaselineOperationDirectory(o.state, cfg, operationID)
+	if e != nil {
+		return fail()
+	}
+	selectionDir := dir
+	if selectionPath != o.state {
+		selectionDir, e = openNodeStateDirectory(selectionPath)
+		if e != nil {
+			return fail()
+		}
+		defer selectionDir.Close()
+	}
+	selection := filepath.Join(selectionPath, rebaselinePreparationFile)
 	if raw, e := nodeRead(selection, 32<<10); e == nil {
 		defer clear(raw)
 		var saved rebaselinePreparation
@@ -180,7 +206,7 @@ func prepareRebaselineEnvelopes(ctx context.Context, o nodeOptions, dir *os.File
 		return fail()
 	} else {
 		body, e := json.Marshal(wanted)
-		if e != nil || nodePublish(dir, rebaselinePreparationFile, body) != nil {
+		if e != nil || nodePublish(selectionDir, rebaselinePreparationFile, body) != nil {
 			return fail()
 		}
 	}

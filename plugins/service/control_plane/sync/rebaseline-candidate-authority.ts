@@ -18,6 +18,7 @@ import { physicalHex, physicalPolicyDomain, physicalSignature } from './physical
 import {
   canonicalRebaselineProposal,
   configuredRebaselineSchema,
+  canAbandonUnsignedRebaseline,
   canonicalRebaselineValidator,
   rebaselineAudience,
   rebaselineProposalSHA256,
@@ -45,7 +46,7 @@ const hex = (v: unknown): v is string => typeof v === 'string' && hash.test(v);
 const positive = (v: unknown, max = Number.MAX_SAFE_INTEGER) =>
   Number.isSafeInteger(v) && Number(v) > 0 && Number(v) <= max;
 const base64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
-type NativePreparation = {
+export type NativePreparation = {
   format: string;
   operationId: string;
   workspace: string;
@@ -109,26 +110,11 @@ export interface CandidateDeps {
   current: (chain: PhysicalChain) => Promise<Current>;
   now?: () => number;
 }
-/** Rejects candidate-controlled old scope, limits and arbitrary target identifiers. */
-export function canonicalNativePreparedEnvelopes(
-  raw: unknown,
-  workspace: string,
-  graph: string,
-  now: number
-): NativePreparedEnvelopes {
-  if (
-    !exact(raw, [
-      'preparation',
-      'localEnvelopeSHA256',
-      'workspaceEnvelopeSHA256',
-      'deltaEnvelopeSHA256',
-      'deltaLocalWrappedSHA256'
-    ])
-  )
-    throw deny();
-  const r = raw as NativePreparedEnvelopes,
-    v = r.preparation;
-  if (!v || !v.priorHead) throw deny();
+/** Exact native preparation metadata, independently scoped and time bounded. */
+export function canonicalNativePreparation(raw: unknown, workspace: string, graph: string, now: number): NativePreparation {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw deny();
+  const v = raw as NativePreparation;
+  if (!v.priorHead) throw deny();
   const p: NativePreparation = {
     format: v.format,
     operationId: v.operationId,
@@ -150,16 +136,9 @@ export function canonicalNativePreparedEnvelopes(
     issuedAt: v.issuedAt,
     expiresAt: v.expiresAt
   };
-  const c = p.priorChain,
-    canonical = {
-      preparation: p,
-      localEnvelopeSHA256: r.localEnvelopeSHA256,
-      workspaceEnvelopeSHA256: r.workspaceEnvelopeSHA256,
-      deltaEnvelopeSHA256: r.deltaEnvelopeSHA256,
-      deltaLocalWrappedSHA256: r.deltaLocalWrappedSHA256
-    };
-  if (
-    !eq(raw, canonical) ||
+
+  const c=p.priorChain;
+  if (!eq(raw,p) ||
     p.format !== 'wick-control-plane-rebaseline-preparation-v1' ||
     !hex(p.operationId) ||
     p.workspace !== workspace ||
@@ -176,19 +155,9 @@ export function canonicalNativePreparedEnvelopes(
       p.priorPhysicalProvisionSHA256,
       p.priorHead.receiptSHA256,
       p.localRecoveryFingerprint,
-      p.workspaceRecoveryFingerprint,
-      r.localEnvelopeSHA256,
-      r.workspaceEnvelopeSHA256,
-      r.deltaEnvelopeSHA256,
-      r.deltaLocalWrappedSHA256
+      p.workspaceRecoveryFingerprint
     ].every(hex) ||
     p.localRecoveryFingerprint === p.workspaceRecoveryFingerprint ||
-    new Set([
-      r.localEnvelopeSHA256,
-      r.workspaceEnvelopeSHA256,
-      r.deltaEnvelopeSHA256,
-      r.deltaLocalWrappedSHA256
-    ]).size !== 4 ||
     !positive(p.priorHead.generation, physicalGenerationLimit) ||
     (p.priorHead.generation === 1 && p.priorHead.receiptSHA256 !== c.rootReceiptSHA256) ||
     p.snapshotId !== 'rb-' + p.operationId ||
@@ -204,6 +173,30 @@ export function canonicalNativePreparedEnvelopes(
     p.expiresAt - p.issuedAt > rebaselineWindowSeconds
   )
     throw deny();
+
+  return p;
+}
+/** Historical parsing is confined to expired-attempt recovery; never grants a fresh lease. */
+export function canonicalExpiredNativePreparation(raw: unknown, workspace: string, graph: string, now: number): NativePreparation {
+  const issuedAt=(raw as {issuedAt?:unknown}|null)?.issuedAt;
+  if (!positive(issuedAt)||typeof issuedAt!=='number') throw deny();
+  const p=canonicalNativePreparation(raw,workspace,graph,issuedAt);
+  if(p.expiresAt>now)throw deny();
+  return p;
+}
+/** Identifies exact preparation even if encrypted candidate envelopes were not created. */
+export const nativeRebaselinePreparationDigest=(p:NativePreparation)=>
+  physicalHex('wick/control-plane-rebaseline-preparation/v1\0'+JSON.stringify(p));
+/** Rejects candidate-controlled old scope, limits and arbitrary target identifiers. */
+export function canonicalNativePreparedEnvelopes(raw:unknown,workspace:string,graph:string,now:number):NativePreparedEnvelopes{
+  if(!exact(raw,['preparation','localEnvelopeSHA256','workspaceEnvelopeSHA256',
+    'deltaEnvelopeSHA256','deltaLocalWrappedSHA256']))throw deny();
+  const r=raw as NativePreparedEnvelopes;
+  const canonical={preparation:canonicalNativePreparation(r.preparation,workspace,graph,now),
+    localEnvelopeSHA256:r.localEnvelopeSHA256,workspaceEnvelopeSHA256:r.workspaceEnvelopeSHA256,
+    deltaEnvelopeSHA256:r.deltaEnvelopeSHA256,deltaLocalWrappedSHA256:r.deltaLocalWrappedSHA256};
+  const digests=[r.localEnvelopeSHA256,r.workspaceEnvelopeSHA256,r.deltaEnvelopeSHA256,r.deltaLocalWrappedSHA256];
+  if(!eq(raw,canonical)||!digests.every(hex)||new Set(digests).size!==4)throw deny();
   return canonical;
 }
 /** Identifies exact prepared envelopes without exposing their contents. */
@@ -358,6 +351,17 @@ export async function verifyRebaselineOwnerPackages(
 }
 const candidateKey = (w: string, n: string) => 'rebaseline:candidate:' + JSON.stringify([w, n]);
 const diagnosticKey = 'rebaseline:latest-source-stage';
+const expiredKey=(operationId:string)=>'rebaseline:abandoned-preparation:'+operationId;
+const expiredCountKey=(p:NativePreparation)=>
+  'rebaseline:abandoned-count:'+JSON.stringify([p.workspace,p.sourceNode,p.priorPhysicalProvisionSHA256]);
+const maximumExpiredAttempts=4;
+type ExpiredDisposition={
+  status:'expired-unsigned-abandoned'|'retained';
+  operationId:string;
+  preparationSHA256:string;
+  proposalSHA256?:string;
+};
+type ExpiredArchive={preparation:NativePreparation;disposition:ExpiredDisposition;candidate?:Row};
 type StageObservation = {stage: RebaselineBlockedStage; observedAt:number; sourceNode:string};
 /** Internal fixed-stage failure; never carries raw errors or identifying data. */
 export class RebaselineStageDenied extends Error {
@@ -501,6 +505,77 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       throw deny();
     return proposal;
   }
+  /** Resolve exact expired authenticated metadata only. No activation, key, or write grant. */
+  async function recoverExpired(raw:unknown,credential:unknown):Promise<ExpiredDisposition|null>{
+    let authenticatedNode:string|undefined,stage:RebaselineBlockedStage='source-live';
+    try{
+      const p=canonicalExpiredNativePreparation(raw,d.workspace,d.graphId,now());
+      const source=p.sourceNode,preparationSHA256=await nativeRebaselinePreparationDigest(p);
+      const intent=JSON.stringify({action:'recover_expired_rebaseline_preparation',
+        workspace:d.workspace,actor_node:source,operationId:p.operationId,preparationSHA256,
+        priorPhysicalProvisionSHA256:p.priorPhysicalProvisionSHA256,expiresAt:p.expiresAt});
+      if(!await d.authenticate(d.workspace,source,intent,credential))throw deny();
+      authenticatedNode=source;
+      if(!await d.live(d.workspace,source))throw deny();
+      const key=candidateKey(d.workspace,source),archive=expiredKey(p.operationId);
+      const prior=d.store.get<ExpiredArchive>(archive);
+      if(prior!==undefined){
+        if(!prior||!eq(prior.preparation,p)||prior.disposition.preparationSHA256!==preparationSHA256||
+          prior.disposition.operationId!==p.operationId||prior.disposition.status!=='expired-unsigned-abandoned')throw deny();
+        return prior.disposition;
+      }
+      const old=d.store.get<Row>(key);
+      if(old!==undefined&&(!old||!eq(old.native.preparation,p)||
+        await rebaselineProposalSHA256(old.proposal)!==old.digest||old.proposal.operationId!==p.operationId))throw deny();
+      // A potentially approved or ambiguous operation must retain its exact
+      // reference and use the existing activation/abort flow, never rotate.
+      if(old&&!canAbandonUnsignedRebaseline(d.store,p.operationId,old.digest,now())){
+        if(!await d.live(d.workspace,source)||!eq(d.store.get<Row>(key),old))throw deny();
+        return {status:'retained',operationId:p.operationId,preparationSHA256,proposalSHA256:old.digest};
+      }
+      stage='owner-retained';
+      const saved=await d.ownerPackages(d.workspace,source);
+      if(!saved)throw deny();
+      stage='owner-signature';
+      const v=await verifyRebaselineOwnerPackages(saved,d,source,now()),r=v.remote,c=r.chain;
+      stage='prior-exact';
+      if(!eq(p.priorChain,c)||p.priorPhysicalProvisionSHA256!==v.physicalPolicySHA256||
+        p.priorManifestSHA256!==r.baselineManifestSHA256||p.localRecoveryFingerprint!==r.recoveryFingerprint||
+        p.keyEpoch!==Math.max(r.baselineKeyEpoch,c.keyEpoch)+1||
+        p.policyEpoch!==Math.max(r.baselinePolicyEpoch,c.policyEpoch)+1||p.expiresAt>r.expiresAt)throw deny();
+      stage='physical-current';
+      let evidence:Current;
+      try{evidence=await d.current(c);}
+      catch(error){if(error instanceof RebaselineStageDenied)stage=error.stage;throw deny();}
+      stage='current-mismatch';
+      if(!eq(evidence.physicalPolicy,{policy:r,signature:v.remoteSignature})||!eq(evidence.head,p.priorHead)||
+        evidence.workspaceRecoveryFingerprint!==p.workspaceRecoveryFingerprint||!hex(evidence.baselineCurrentReceiptSHA256))throw deny();
+      stage='final-recheck';
+      if(!eq(await d.ownerPackages(d.workspace,source),saved)||!eq(await d.current(c),evidence)||
+        !await d.live(d.workspace,source))throw deny();
+      stage='candidate-row-conflict';
+      return d.store.atomic(tx=>{
+        if(!eq(tx.get<Row>(key),old)||tx.get(archive)!==undefined||
+          tx.get('rebaseline:source-custody:'+p.operationId)!==undefined||
+          !canAbandonUnsignedRebaseline(tx,p.operationId,old?.digest,now()))throw deny();
+        const countKey=expiredCountKey(p),count=tx.get<number>(countKey)??0;
+        if(!Number.isSafeInteger(count)||count<0||count>=maximumExpiredAttempts)throw deny();
+        const disposition:ExpiredDisposition={status:'expired-unsigned-abandoned',operationId:p.operationId,
+          preparationSHA256,...(old?{proposalSHA256:old.digest}:{})};
+        // Atomic owner row fence; preserve old exact candidate and disposition.
+        tx.put(archive,{preparation:p,disposition,...(old?{candidate:old}:{})} satisfies ExpiredArchive);
+        tx.put(countKey,count+1);
+        if(old)tx.remove(key);
+        tx.put(diagnosticKey,{stage:'expired-preparation-renewing',observedAt:now(),sourceNode:source} satisfies StageObservation);
+        return disposition;
+      });
+    }catch{
+      if(authenticatedNode)try{
+        d.store.atomic(tx=>tx.put(diagnosticKey,{stage,observedAt:now(),sourceNode:authenticatedNode!} satisfies StageObservation));
+      }catch{/* diagnosis must never affect denial */}
+      return null;
+    }
+  }
   async function enroll(raw: unknown, credential: unknown) {
     let authenticatedNode:string|undefined,stage:RebaselineBlockedStage="source-live";
     try {
@@ -529,7 +604,7 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       stage="candidate-row-conflict";
       return d.store.atomic((tx) => {
         const old = tx.get<Row>(key);
-        if (old && !eq(old, row)) throw deny();
+        if (tx.get(expiredKey(n.operationId))!==undefined || old!==undefined&&!eq(old,row)) throw deny();
         if (!old) tx.put(key, row);
         tx.remove(diagnosticKey);
         return { proposalSHA256: digest, status: 'awaiting-owner' as const };
@@ -627,5 +702,5 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       return null;
     }
   }
-  return { enroll, current, review, retainedReference, latestStage };
+  return { enroll, recoverExpired, current, review, retainedReference, latestStage };
 }

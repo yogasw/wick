@@ -135,6 +135,10 @@ type pairingController struct {
 	logicalFailures                              int
 	joinStatus                                   string
 	joinNext                                     time.Time
+	joinReconcileScope                           string
+	joinReconcileTicket                          string
+	joinReconcileNext                            time.Time
+	joinReconcileWakeScope                       string
 	joinR2Next                                   time.Time
 	joinR2Status                                 string
 	rebaselineAssignment                         *nodeclient.RebaselineValidationAssignment
@@ -382,9 +386,11 @@ func (c *pairingController) heartbeatIfDue(ctx context.Context, s pairingStatus,
 		c.lastScope = ""
 		c.lastHeartbeat = ""
 		c.physicalSocketPending = ""
+		c.joinReconcileWakeScope = ""
 		return
 	}
 	c.confirmPhysicalSocketWake(s)
+	c.confirmJoinReconcileWake(s)
 	c.heartbeatNext = now.Add(c.wakeHeartbeatDelay(connected))
 }
 
@@ -396,7 +402,9 @@ func waitingControlPlaneDelay(status string) time.Duration {
 		return time.Minute
 	case "Join awaiting-authority", "Join awaiting-recovery-key":
 		return controlPlaneHeartbeatDelay
-	case "Waiting for exact staged validation permit", "Waiting for exact successor R2 restore", "Waiting for successor possession and exact R2 approval", "Waiting for exact source successor R2 preview", "Waiting for recipient verified successor R2 preview", "Waiting for recipient recovery envelope", "Waiting for verified R2 manifest":
+	case "Waiting for successor possession and exact R2 approval":
+		return controlPlaneHeartbeatDelay
+	case "Waiting for exact staged validation permit", "Waiting for exact successor R2 restore", "Waiting for exact source successor R2 preview", "Waiting for recipient verified successor R2 preview", "Waiting for recipient recovery envelope", "Waiting for verified R2 manifest":
 		return time.Minute
 	case "No pending source challenge", "Owner mapping installed", "Detached staged validation acknowledged", "R2 snapshot verified · preparing approved portable sync", "Successor R2 snapshot verified · select protected epoch 2 mapping trust", "Successor R2 preview verified · select protected epoch 2 mapping trust":
 		return idleControlPlaneDelay

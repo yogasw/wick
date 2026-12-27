@@ -220,7 +220,11 @@ func rebaselineSourcePolicy(o nodeOptions, cfg loadedPhysical, rawApproval []byt
 }
 
 func verifiedRebaselineSourceChild(o nodeOptions, p rebaselineSourceProposal, cfg loadedPhysical) (*os.File, error) {
-	raw, err := nodeRead(filepath.Join(o.state, rebaselinePreparationFile), 32<<10)
+	selectionPath, err := rebaselineOperationDirectory(o.state, cfg, p.OperationID)
+	if err != nil {
+		return nil, errRebaselineSource
+	}
+	raw, err := nodeRead(filepath.Join(selectionPath, rebaselinePreparationFile), 32<<10)
 	if err != nil {
 		return nil, errRebaselineSource
 	}
