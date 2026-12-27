@@ -695,6 +695,17 @@ wick_self() {
   else
     say "clone wick ($REF) -> $SRC"
     run git clone --quiet --branch "$REF" https://github.com/yogasw/wick.git "$SRC"
+    if [ "$DRY" = 1 ]; then
+      echo "   (dry-run: source checkout is not available; nothing cloned)"
+      echo "   planned: prepare toolchain and frontend, build Wick CLI and app"
+      if [ "$NOINSTALL" = 0 ]; then
+        echo "   planned: install/reload the resulting app"
+      else
+        echo "   planned: leave the result in bin/ (--no-install)"
+      fi
+      echo "   source-dependent checks and exact build commands require a real checkout"
+      return 0
+    fi
   fi
   # Same commit as the installed build: nothing to rebuild, only make sure it runs.
   local sha="" stamp="$HOME/.$APP/built-commit"   # next to the app's own data (~/.wick-agent)
