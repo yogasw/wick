@@ -95,7 +95,47 @@ run_deploy 2 "${args[@]}" --after-build
 test ! -s "$TRACE"
 run_deploy 1 status --after-build "$post"
 test ! -s "$TRACE"
-echo 'PASS: ordered hooks, failures, lock, dry-run, validation and standard success'
+# The default connector profile uses a fresh --src with a pre-hook that
+# creates its parent only on an actual run. An existing app scaffold exposed
+# an unconditional cd into the nonexistent dry-run checkout.
+mkdir -p "$HOME/wick-agent"
+printf 'name: wick-agent\nversion: 1.0.0\n' > "$HOME/wick-agent/wick.yml"
+# Toolchain probes in the old path are mocked to reproduce the actual
+# missing-directory failure without downloads or installed-tool dependencies.
+cat >"$tmp/bin/go" <<'MOCK'
+#!/bin/bash
+case "${1:-}:${2:-}" in
+  env:GOVERSION) echo go1.26.4 ;;
+  env:GOPATH) echo "$HOME/go" ;;
+  env:GOOS) echo linux ;;
+  *) exit 19 ;;
+esac
+MOCK
+cat >"$tmp/bin/curl" <<'MOCK'
+#!/bin/bash
+test "$*" = '-fsSL https://go.dev/VERSION?m=text' || exit 96
+echo go1.26.4
+MOCK
+cat >"$tmp/bin/node" <<'MOCK'
+#!/bin/bash
+test "$1" = -v || exit 96
+echo v20.0.0
+MOCK
+chmod +x "$tmp/bin/go" "$tmp/bin/curl" "$tmp/bin/node"
+fresh="$tmp/never-cloned/source"
+run_deploy 0 --src "$fresh" --ref test-feature --low-resource --swap-mib 640 --dry-run --before-build "$pre" --after-build "$post"
+test ! -e "$tmp/never-cloned"
+test ! -s "$TRACE"
+grep -Fq "clone wick (test-feature) -> $fresh" "$tmp/output"
+grep -q 'source-dependent checks and exact build commands require a real checkout' "$tmp/output"
+grep -q 'planned: install/reload' "$tmp/output"
+grep -q 'dry-run: hook not executed' "$tmp/output"
+run_deploy 0 --src "$fresh" --ref test-feature --low-resource --dry-run --no-install
+test ! -e "$tmp/never-cloned"
+test ! -s "$TRACE"
+grep -q 'planned: leave the result in bin/' "$tmp/output"
+! grep -q 'planned: install/reload' "$tmp/output"
+echo 'PASS: ordered hooks, failures, lock, dry-run, validation, fresh source preview and standard success'
 
 # Exercise the same CLI entry point as a Deploy from Source plugin profile.
 # Build/test/install are stubbed; Git really clones an isolated local fixture.
