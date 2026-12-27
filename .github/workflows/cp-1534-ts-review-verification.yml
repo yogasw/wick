@@ -13,10 +13,10 @@ jobs:
       - name: Checkout immutable reviewed TS candidate
         uses: actions/checkout@v4
         with:
-          ref: 35f1c9637aa5e41c73b2b0cc8f43366400a87654
+          ref: 88da1371f83e9b8663eaa65d2909d7f6909c23d8
           persist-credentials: false
       - name: Verify exact source
-        run: test "$(git rev-parse HEAD)" = '35f1c9637aa5e41c73b2b0cc8f43366400a87654'
+        run: test "$(git rev-parse HEAD)" = '88da1371f83e9b8663eaa65d2909d7f6909c23d8'
       - uses: actions/setup-node@v4
         with:
           node-version: '24.24.0'
