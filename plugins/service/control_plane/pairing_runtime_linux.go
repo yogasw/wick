@@ -220,8 +220,6 @@ func (c *pairingController) inspect(ctx context.Context) pairingStatus {
 	return s
 }
 
-func pairScope(s pairingStatus) string { return s.State + "\x00" + s.Fingerprint + "\x00" + s.NodeID }
-
 func (c *pairingController) prepare(ctx context.Context, s pairingStatus, origin, workspace string) error {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || (u.Path != "" && u.Path != "/") || !pairWorkspace.MatchString(workspace) || len(origin) > 261 {

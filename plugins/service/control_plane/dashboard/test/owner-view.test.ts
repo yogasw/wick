@@ -85,6 +85,9 @@ test('device connectivity distinguishes current, stale, absent, offline and stal
   assert.equal(deviceConnectivity(node({}), now, now), 'unknown');
   assert.equal(deviceConnectivity(node({lastSeen: now - 2_000}), now, now - 600_000), 'unknown');
   assert.equal(deviceConnectivity(node({lastSeen: now - 600_000, heartbeatStatus:'current'}), now, now), 'unknown');
+  assert.equal(deviceConnectivity(node({lastSeen: now - 600_000, heartbeatStatus:'current',heartbeatStaleAfterMs:1_200_000}),now,now),'online');
+  assert.equal(deviceConnectivity(node({lastSeen: now - 1_200_001,heartbeatStatus:'stale',heartbeatStaleAfterMs:1_200_000}),now,now),'stale');
+  assert.equal(deviceConnectivity(node({lastSeen: now - 600_000,heartbeatStatus:'current',heartbeatStaleAfterMs:1_200_000}),now,now-600_000),'unknown');
   assert.equal(deviceConnectivity(node({lastSeen: now + 90_000}), now, now), 'unknown');
   assert.equal(deviceConnectivity(node({lastSeen: now, revokedAt: now}), now, now), 'revoked');
 });
@@ -199,3 +202,10 @@ test('exact restore diagnostics explain the blocker and restrict manual retry',(
  assert.equal(deviceJoinStatusRetry(restore('source-evidence-mismatch'),now,now),false);
  assert.equal(deviceJoinStatusRetry(restore('restore-intent-invalid'),now,now),false);
 });
+
+test('longer presence window never lengthens protected runtime evidence freshness',()=>{
+  const n=node({lastSeen:now-600_000,heartbeatStatus:'current',heartbeatStaleAfterMs:1_200_000,
+    nativeRuntime:{physicalDelta:'cycle-verified',r2Restore:'waiting-scratch',logicalSync:'waiting-restore',observedAt:now-600_000}})
+  assert.equal(deviceConnectivity(n,now,now),'online')
+  assert.equal(devicePhysicalDeltaLabel(n,true,{proposal:null,status:'approved',checkedAt:now},now,true),'Policy approved · sync unverified')
+})

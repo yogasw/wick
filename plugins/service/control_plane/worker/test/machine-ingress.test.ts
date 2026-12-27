@@ -185,10 +185,10 @@ test('owner delta requests are opt-in, exact, proof-bound, idempotent and consum
   t.after(() => db.close())
   env.REGISTRY.get = () => registry
   const ownerRequest = (path, {
-    actor = 'fixture-owner', origin = owner, method = 'POST', payload = {}, overrides = {}, now = Date.now,
+    actor = 'fixture-owner', origin = owner, method = 'POST', payload = {}, overrides = {}, now = Date.now, wake,
   } = {}) => handle(request(path, {
     origin: owner, method, body: JSON.stringify(payload), headers: { origin },
-  }), { ...env, ...overrides }, registry.store, { owner: async () => actor, now })
+  }), { ...env, ...overrides }, registry.store, { owner: async () => actor, now, wake })
 
   async function pair(label) {
     const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
@@ -254,6 +254,14 @@ test('owner delta requests are opt-in, exact, proof-bound, idempotent and consum
   assert.equal((await ownerRequest(route + '?mode=full')).status, 400)
   assert.equal((await ownerRequest(route, {now:() => Date.now() + 121_000})).status, 409)
 
+  // Advisory alarm scheduling may yield, but must not extend the two-minute
+  // signed readiness window or enqueue an owner job after it expires.
+  let observed=Date.now()
+  const delayed=await ownerRequest(route,{now:()=>observed,overrides:{GATE_DEVICE_WAKE_ENABLED:'true'},
+    wake:{prepare:async()=>{observed+=121_000},send:async()=>{assert.fail('stale readiness woke a device')}}})
+  assert.equal(delayed.status,409)
+  assert.equal(registry.store.get('sync-now:'+a.id),undefined)
+  assert.equal(registry.store.get('wake-revision:'+a.id),undefined)
   const first = await ownerRequest(route)
   assert.equal(first.status, 202)
   const { syncRequest } = await first.json()

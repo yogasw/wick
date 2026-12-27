@@ -145,8 +145,21 @@ type pairingController struct {
 	physicalMu                                   sync.Mutex
 	physicalStatus, physicalProgress             string
 	physicalWake                                 physicalWakeState
+	socketWake                                   socketWakeState
+	physicalSocketPending                        string
+	physicalSocketWake                           string
 }
 
+func pairScope(s pairingStatus) string { return s.State + "\x00" + s.Fingerprint + "\x00" + s.NodeID }
+
+func (c *pairingController) physicalObservation() (string, string) {
+	if c.cfg(cfgPhysicalRuntime) != "true" {
+		return "", ""
+	}
+	c.physicalMu.Lock()
+	defer c.physicalMu.Unlock()
+	return c.physicalStatus, c.physicalProgress
+}
 func newPairingController(cfg func(string) string, roots *x509.CertPool) *pairingController {
 	return &pairingController{cfg: cfg, roots: roots}
 }
@@ -160,6 +173,7 @@ func registerPairing(mux *http.ServeMux, cfg func(string) string) {
 	// goroutine and exits with it. Disabled unless an admin opts in.
 	go c.supervise()
 	go c.supervisePhysical()
+	go c.superviseWake()
 }
 
 // Whoami is an always-allowed local Host API method. Use the host-reported
@@ -270,7 +284,8 @@ func (c *pairingController) supervise() {
 			joinCtx, joinCancel := context.WithTimeout(context.Background(), 30*time.Second)
 			c.joinStatus, err = c.sourceJoinTick(joinCtx, s, sourcePin)
 			joinCancel()
-			c.joinNext = time.Now().Add(sourceJoinDiscoveryDelay(c.joinStatus, err))
+			connected := c.socketWake.isConnected(socketWakeScope(s))
+			c.joinNext = time.Now().Add(wakeSourceDiscoveryDelay(c.joinStatus, err, connected))
 		}
 		if s.Enrolled && c.joinBootstrapAvailable() && !time.Now().Before(c.joinNext) {
 			var err error
@@ -324,7 +339,8 @@ func (c *pairingController) supervise() {
 			restoreCancel()
 			c.mu.Lock()
 			c.joinR2Status = status
-			c.joinR2Next = time.Now().Add(waitingControlPlaneDelay(status))
+			connected := c.socketWake.isConnected(socketWakeScope(s))
+			c.joinR2Next = time.Now().Add(wakeRestoreDiscoveryDelay(status, connected))
 			if err != nil {
 				delay := max(2*time.Minute, waitingControlPlaneDelay(status))
 				var limited *nodeclient.LogicalRateLimit
@@ -350,14 +366,26 @@ const (
 // Called under c.mu by either supervisor. Do not let physical setup and the
 // normal supervisor independently send the same heartbeat.
 func (c *pairingController) heartbeatIfDue(ctx context.Context, s pairingStatus, now time.Time) {
-	if !s.Enrolled || !s.HeartbeatReady || now.Before(c.heartbeatNext) {
+	connected := c.consumeSocketWake(s)
+	if !s.Enrolled || !s.HeartbeatReady {
+		return
+	}
+	// A newly active state must not inherit a long idle heartbeat deadline.
+	if c.wakeHeartbeatDelay(connected) == controlPlaneHeartbeatDelay && c.heartbeatNext.After(now.Add(controlPlaneHeartbeatDelay)) {
+		c.heartbeatNext = now
+	}
+	if now.Before(c.heartbeatNext) {
 		return
 	}
 	c.heartbeatNext = now.Add(controlPlaneHeartbeatDelay)
 	if err := c.heartbeat(ctx, s); err != nil {
 		c.lastScope = ""
 		c.lastHeartbeat = ""
+		c.physicalSocketPending = ""
+		return
 	}
+	c.confirmPhysicalSocketWake(s)
+	c.heartbeatNext = now.Add(c.wakeHeartbeatDelay(connected))
 }
 
 func waitingControlPlaneDelay(status string) time.Duration {

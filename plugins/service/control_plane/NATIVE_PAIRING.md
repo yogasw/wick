@@ -25,8 +25,19 @@ exact same-origin POST. Tickets are never accepted in URLs or saved in settings.
   The service process retries only heartbeat, never enrollment, and reports
   the last heartbeat verified during its current process. If state, counter
   or enrollment is damaged, revoke/recover rather than automatically reset.
+  When the deployed Gate supports the optional authenticated outbound wake
+  socket, a verified idle heartbeat and no-pending source discovery may
+  stretch to ten minutes. The
+  native listener acknowledges a validated revision only after scheduling
+  coalesced signed catch-up; duplicate retries are acknowledged without
+  repeated discovery. This acknowledgement is not a receipt or approval. A
+  disconnected node retains the short heartbeat and source-discovery fallback;
+  a pending capture, proof or accepted job also retains its short cadence.
+  The socket carries only a revision hint, never authorization or commands. New revisions, reconnect and disconnect trigger coalesced signed
+  catch-up; active work and the disconnected fallback retain the short cadence.
   Automatic owner discovery waits up to 15 minutes when no active approval is
-  present. Physical sync rechecks after 30 minutes when unchanged and five
+  present. Only terminal or verified restore metadata may stretch to 30 minutes
+  on a connected wake socket. Physical sync rechecks after 30 minutes when unchanged and five
   minutes after a verified publish; active staged transfers keep their short
   retry cadence. These are scheduling limits, not reusable authorization: every
   actual action still verifies current proof, policy, provider and revocation.
