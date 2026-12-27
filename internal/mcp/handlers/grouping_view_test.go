@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -78,6 +79,61 @@ func TestInputErrorBodyCarriesSchema(t *testing.T) {
 	for _, want := range []string{`"input_schema"`, `"unknown_params"`, `id is required`, `Nothing ran`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("body misses %s: %s", want, body)
+		}
+	}
+}
+
+func TestFrequentIncludesOperationDescription(t *testing.T) {
+	ctx := context.Background()
+	mod := bigModule(FlatOpThreshold + 5)
+	mod.Meta = connector.Meta{Key: "frequent-description", Name: "Frequent description", Fixed: true}
+	for i := range mod.Operations {
+		for j := range mod.Operations[i].Ops {
+			op := &mod.Operations[i].Ops[j]
+			op.Description = "Find exact visible element before acting."
+			op.Execute = func(*connector.Ctx) (any, error) { return nil, nil }
+		}
+	}
+	mod.Operations[0].Ops[1].Destructive = true
+	ops := mod.Operations[0].Ops[:2]
+	svc := newVWSessionSvcWith(t, mod)
+	rows, err := svc.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	for _, row := range rows {
+		if row.Key == mod.Meta.Key {
+			id = row.ID
+		}
+	}
+	if id == "" {
+		t.Fatal("fixed connector not seeded")
+	}
+	pinned, note := true, "Use a bounded query."
+	for _, op := range ops {
+		if _, err := svc.SetOpPref(ctx, id, op.Key, "test", connectors.OpPrefPatch{Pinned: &pinned, Note: &note}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all := func(string) bool { return true }
+	none := func(string) string { return "" }
+	tid := func(k string) string { return FormatToolID(id, k) }
+	detail, err := buildConnectorDetail(mod, id, "Frequent", "", "", tid, all, none)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decorateDetail(ctx, svc, mod, id, "", &detail, tid, all)
+	if len(detail.Frequent) != len(ops) {
+		t.Fatalf("frequent entries = %d, want %d", len(detail.Frequent), len(ops))
+	}
+	for i, frequent := range detail.Frequent {
+		op := ops[i]
+		if frequent.ToolID != tid(op.Key) || frequent.Description != opDescription(op) || frequent.Note != note || frequent.Signature == "" || frequent.InputSchema != nil {
+			t.Fatalf("incomplete compact frequent entry: %+v", frequent)
+		}
+		if frequent.Destructive != op.Destructive || strings.Contains(frequent.Description, "Always confirm") != op.Destructive {
+			t.Fatalf("incorrect destructive guidance: %+v", frequent)
 		}
 	}
 }

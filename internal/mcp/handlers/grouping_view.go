@@ -133,6 +133,7 @@ func decorateDetail(ctx context.Context, svc *connectors.Service, mod connector.
 		detail.Frequent = append(detail.Frequent, toolDetail{
 			ToolID:      toolIDFor(f.Op.Key),
 			Name:        f.Op.Name,
+			Description: opDescription(f.Op),
 			Destructive: f.Op.Destructive,
 			Category:    mod.CategoryOf(f.Op.Key),
 			Signature:   connectors.Signature(f.Op),

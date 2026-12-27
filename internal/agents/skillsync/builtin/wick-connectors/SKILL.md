@@ -12,7 +12,7 @@ Never invent a `tool_id` or a parameter name. Use one you were given, or discove
 ## Fastest path: ops you already know
 
 - A Team agent's prompt carries a **Frequent ops** block: its most used and pinned ops as `conn:<id>/<op>(param: type, opt?: type)`. Call those with `wick_execute` directly — no `wick_list`, no `wick_get`.
-- `wick_get({id})` also returns `frequent` for that connector (tool_id + `signature` + `note`).
+- `wick_get({id})` also returns `frequent` for that connector (tool_id + operation `description` + `signature` + `note`).
 - A param that does not fit the op is refused **before anything runs**; the error carries the full `input_schema`. Fix it and retry once.
 - **Destructive ops** (⚠) always get their schema fetched first, even when you think you know the params.
 - An op's `note` is a curated pitfall (pagination, id formats, what the response drops). Follow it.
