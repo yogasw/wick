@@ -358,6 +358,9 @@ func (m Manifest) ValidateHostAccess() error {
 			return fmt.Errorf("invalid authentication for route %q", route)
 		}
 	}
+	if err := validateHTTPStreamRoutes(m.Module.HTTPStreamRoutes, m.Module.HTTPRoutes); err != nil {
+		return err
+	}
 	if seen[ScopeHostHTTPMount] && len(m.Module.HTTPRoutes) == 0 {
 		return fmt.Errorf("http.mount needs connector HTTP routes")
 	}

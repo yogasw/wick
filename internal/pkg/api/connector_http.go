@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	connplugin "github.com/yogasw/wick/internal/connectors/plugin"
@@ -64,6 +65,37 @@ func connectorHTTP(s mountedConnectors, store mountState, get connplugin.ConnGet
 				return
 			}
 			defer lease.Release()
+			if r.Header.Get(wickplugin.HTTPStreamHeader) != "" {
+				client, supported := lease.Conn.(wickplugin.HTTPStreamClient)
+				route := r.Method + " " + path
+				instanceID := rows[0].ID
+				if instanceID == "" || !supported || auth != "public" || r.Method != http.MethodPost ||
+					r.Header.Get(wickplugin.HTTPStreamHeader) != "1" || !slices.Contains(m.HTTPStreamRoutes, route) {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				// Recheck the exact current route, permission, and enabled instance
+				// before each emitted frame; the plugin independently checks its
+				// scoped bearer. This stream never authorizes a normal route.
+				current := func(ctx context.Context) bool {
+					if ctx.Err() != nil || !allowed(ctx, key, route, true) || !s.TypeEnabled(key) {
+						return false
+					}
+					mod, ok := s.Module(key)
+					if !ok || !mod.Meta.Fixed || mod.HTTPRoutes[route] != "public" ||
+						!slices.Contains(mod.HTTPStreamRoutes, route) {
+						return false
+					}
+					on, err := store.EnabledErr(key)
+					if err != nil || !on {
+						return false
+					}
+					rows, err := s.ListByKey(ctx, key)
+					return err == nil && len(rows) == 1 && rows[0].ID == instanceID && !rows[0].Disabled
+				}
+				client.ForwardHTTPStream(w, r, path, auth, current)
+				return
+			}
 			client, ok := lease.Conn.(wickplugin.HTTPClient)
 			if !ok {
 				http.NotFound(w, r)

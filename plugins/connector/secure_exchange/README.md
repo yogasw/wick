@@ -60,6 +60,86 @@ object for terminal transfers. The object contains the API URL, action and
 one-transfer key. `status` shows readiness and does not return the key.
 Send file contents and custom passwords directly to the transfer API.
 
+The transfer receipt includes `transfer.request`: exact HTTP method, header
+names with receipt ID, action, key placeholder, filename placeholder (for
+send), body rules, expected status, and a matching CLI example. Use
+`transfer.url` exactly, not the browser link. For a mounted Wick URL, send
+**POST /c/secure_exchange/public** with:
+
+| Header | Value |
+| --- | --- |
+| X-Connector-Exchange-ID | receipt.id |
+| X-Connector-Exchange-Action | send (upload) or take (receive) |
+| X-Connector-Exchange-Key | transfer.key (temporary, do not log) |
+| X-Connector-Exchange-Name | URL-encoded original filename (send only) |
+| Content-Type | application/octet-stream (send) |
+
+Send the **raw file bytes**, not JSON, form data, or base64. For a generated
+read password there is no password prefix. A custom password requires
+`X-Connector-Password-Bytes` with its UTF-8 byte count (10–72), followed by
+those password bytes then the file bytes. The combined upload limit is
+64 KiB. Standalone `/exchange/public` uses the same names without
+`Connector-`. HTTP 204 means upload succeeded; call status to see ready.
+HTTP 403 means check the exact headers and public mount permission; HTTP
+404 can mean receipt ID/key/direction/readiness/expiry or a consumed grant.
+These are intentionally generic responses, not an authorization oracle.
+Use the matching CLI below with a private key file rather than putting the
+key in shell arguments or history.
+
+## Request a blank template or form
+
+Use the existing `create` operation with `direction: to_shell`. The user
+opens the returned private browser link and fills the requested fields.
+Values go straight to the existing authenticated browser upload, never
+into MCP create arguments, connector logs or the request metadata.
+
+**Template mode** — empty variable names, one per line:
+
+```json
+{
+  "direction": "to_shell",
+  "mode": "template",
+  "template": "ENV_KEY=\nAPI_SECRET=",
+  "output_format": "env"
+}
+```
+
+The user sees the empty template, fills values after the equals signs, or
+pastes the completed lines. Each name is required exactly once; no values
+are allowed in the creation template. The textarea is visible while editing
+and has a hide-text control.
+
+**Form mode** — individually labeled fields, including masked secrets:
+
+```json
+{
+  "direction": "to_shell",
+  "mode": "form",
+  "output_format": "json",
+  "fields_json": "[{\"name\":\"API_KEY\",\"label\":\"API key\",\"type\":\"secret\",\"required\":true},{\"name\":\"NOTES\",\"type\":\"textarea\",\"required\":false}]"
+}
+```
+
+`fields_json` is an array encoded as a JSON string (only blank field
+metadata). Each field has a unique environment-style `name`, optional
+`label`, `type` (text, secret, textarea), `required` flag and optional
+`placeholder`/ `help` for non-sensitive guidance. No value or default
+property is accepted. Use 1–32 fields. The structured input, serialization
+and output are bounded to 64 KiB. Output is `response.json`, `response.env`
+or `response.txt`; env and txt use key=value lines with JSON-style quoting
+for characters requiring escaping. Treat them as data, not executable
+shell scripts. JSON preserves multiline values and exact strings.
+
+Only the signed-in owner can view an unfinished form and submit it. The
+server validates exact field membership, duplicates, required fields and
+output format before committing the encrypted payload. The existing
+one-use/repeat, TTL, receipt, grant, and receive_file behavior remains
+unchanged. No database schema or route permission change is required.
+Complete or cancel structured exchanges before rolling back to a version
+without template support. Ordinary file/private text transfers remain
+the default; template/form modes are currently for to_shell only.
+
+
 For an incoming exchange, select **Generate API read key**
 after uploading to generate a URL, receipt ID and temporary key. The copied
 API JSON can be used directly with only the temporary key.
@@ -172,3 +252,28 @@ core.bundle and restart. Do not rotate Core independently in shared mode.
 The plugin reads Core's private key directly. Use only for a trusted plugin
 on the same host. Compromise of that key affects both stores.
 Standalone installations retain independent recipients by default.
+
+## Development verification
+
+From the repository root, run the plugin module tests and vet:
+
+```sh
+cd plugins
+go test ./connector/secure_exchange
+go vet ./connector/secure_exchange
+```
+
+For the opt-in actual Chromium test, install the pinned Playwright test driver
+outside the repository and its headless Chromium. Run only against the test's
+local loopback server:
+
+```sh
+npm install --prefix /tmp/wick-exchange-e2e --no-audit --no-fund playwright@1.57.0
+node /tmp/wick-exchange-e2e/node_modules/playwright/cli.js install --only-shell chromium
+cd plugins
+WICK_SECURE_EXCHANGE_PLAYWRIGHT=/tmp/wick-exchange-e2e/node_modules/playwright/index.mjs go test ./connector/secure_exchange -run TestStructuredBrowserFixture -count=1
+```
+
+For an existing isolated Chromium test binary, optionally set
+`WICK_SECURE_EXCHANGE_CHROMIUM` to its absolute path. The fixture uses only
+synthetic dummy values; it never opens a real exchange.

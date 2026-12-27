@@ -335,3 +335,36 @@ body {
     width: 100%;
   }
 }
+
+/* Reuse the isolated exchange's light/dark tokens and mobile layout. */
+#exchange #ex-structured {
+  margin-top: 16px;
+}
+#exchange #ex-structured h2 {
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+#exchange .ex-structured-note {
+  margin-bottom: 16px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--soft);
+  font-size: 14px;
+}
+#exchange .ex-form-field {
+  margin-bottom: 16px;
+}
+#exchange .ex-field-name {
+  color: var(--muted);
+  font-weight: 400;
+}
+#ex-template[data-masked="true"] {
+  -webkit-text-security: disc;
+}
+#exchange #ex-template-toggle {
+  margin-top: 8px;
+}
+#exchange #ex-api-help {
+  margin: 8px 0 12px;
+}

@@ -63,6 +63,18 @@
           ></textarea>
           <button id="ex-reveal">Show text</button>
         </div>
+        <section id="ex-structured" hidden aria-labelledby="ex-structured-title">
+          <h2 id="ex-structured-title">Fill the requested fields</h2>
+          <p id="ex-format-note" class="ex-structured-note"></p>
+          <div id="ex-template-editor" hidden>
+            <label for="ex-template">Template</label>
+            <textarea id="ex-template" autocomplete="off" autocapitalize="off"
+              spellcheck="false" rows="6" data-private="true" data-masked="false" aria-describedby="ex-template-help"></textarea>
+            <small id="ex-template-help">Fill the values after =. Keep the field names unchanged. This editor shows text while you type.</small>
+            <button type="button" id="ex-template-toggle" aria-controls="ex-template" aria-pressed="false">Hide text</button>
+          </div>
+          <div id="ex-fields"></div>
+        </section>
         <div id="ex-protect" hidden>
           <label
             ><input type="checkbox" id="ex-lock" /> Protect with a password</label
@@ -127,6 +139,7 @@
         <div id="ex-api-access" hidden>
           <label>API URL<input readonly id="ex-api-url" /></label>
           <label>Temporary key<input readonly type="password" id="ex-api-key" /></label>
+          <small id="ex-api-help"></small>
           <button id="ex-copy-api">Copy API details</button>
         </div>
       </details>

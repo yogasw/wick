@@ -5,6 +5,7 @@ const guest = location.pathname.endsWith("/open");
 const [initial, share] = location.hash.slice(1).split(".");
 let id = initial;
 let info,
+  apiRequest,
   file,
   textMode = false,
   objectURL,
@@ -72,13 +73,13 @@ async function request(op, body, extra = {}) {
   if (!res.ok)
     throw new Error(
       {
-        400: "Check your settings and active transfer limit.",
+        400: "Check required fields, template format, or transfer settings.",
         401: "Your session expired. Reload to sign in again.",
         403: "Incorrect password or access denied.",
         404: "This transfer is unavailable, expired, or already opened.",
         409: "The transfer changed. Reload the page.",
         410: "This transfer has already been opened.",
-        413: "File size cannot exceed 50 MB.",
+        413: info?.form ? "Structured responses cannot exceed 64 KiB." : "File size cannot exceed 50 MB.",
         429: "The server is busy. Try again shortly.",
       }[res.status] || "Transfer failed. Check your connection and try again.",
     );
@@ -107,9 +108,12 @@ function resetData() {
   el("image").removeAttribute("src");
   el("save").removeAttribute("href");
   set("preview", "");
-  for (const field of ["input", "text", "pass", "unlock", "url", "api-url", "api-key"])
+  for (const field of ["input", "text", "pass", "unlock", "url", "api-url", "api-key", "template"])
     el(field).value = "";
   show("api-access", false);
+  apiRequest = null;
+  set("api-help", "");
+  clearStructured();
   resetPasskeyVisibility();
   file = null;
   info = null;
@@ -171,6 +175,13 @@ async function refresh() {
     );
     show("write");
     show("protect", sharing);
+    if (info.form) {
+      renderStructured(info.form);
+    } else {
+      show("structured", false);
+      show("tabs");
+      tab(textMode);
+    }
     set("send", sharing ? "Create link" : "Send to terminal");
     return;
   }
@@ -217,8 +228,100 @@ function tab(text) {
   el("send").disabled = text ? !el("text").value : !file;
   status("");
 }
+function clearStructured() {
+  for (const input of el("fields").querySelectorAll("input, textarea"))
+    input.value = "";
+  el("fields").replaceChildren();
+  el("template").value = "";
+  el("template").dataset.masked = "false";
+  el("template-toggle").setAttribute("aria-pressed", "false");
+  set("template-toggle", "Hide text");
+  show("structured", false);
+}
+function renderStructured(spec) {
+  clearStructured();
+  show("tabs", false);
+  show("drop", false);
+  show("secret", false);
+  show("structured");
+  const template = spec.mode === "template";
+  set("structured-title", template ? "Fill the template" : "Fill the requested fields");
+  set("format-note", "Output: response." + spec.format + " · Sent privately to your Wick terminal.");
+  show("template-editor", template);
+  if (template) {
+    el("template").value = spec.fields.map((field) => field.name + "=").join("\n");
+  } else {
+    for (const [index, field] of spec.fields.entries()) {
+      const group = document.createElement("div");
+      group.className = "ex-form-field";
+      const label = document.createElement("label");
+      const input = document.createElement(field.type === "textarea" ? "textarea" : "input");
+      input.id = "ex-field-" + index;
+      label.htmlFor = input.id;
+      label.textContent = (field.label || field.name) + (field.required ? " *" : "");
+      if (field.label && field.label !== field.name) {
+        const name = document.createElement("small");
+        name.className = "ex-field-name";
+        name.textContent = field.name;
+        label.append(name);
+      }
+      if (field.type !== "textarea") input.type = field.type === "secret" ? "password" : "text";
+      else input.rows = 3;
+      input.required = field.required;
+      input.autocomplete = "off";
+      input.dataset.private = "true";
+      input.maxLength = 65536;
+      input.placeholder = field.placeholder || "";
+      input.setAttribute("autocapitalize", "off");
+      input.spellcheck = false;
+      group.append(label, input);
+      if (field.help) {
+        const tip = document.createElement("small");
+        tip.id = input.id + "-help";
+        tip.textContent = field.help;
+        input.setAttribute("aria-describedby", tip.id);
+        group.append(tip);
+      }
+      el("fields").append(group);
+    }
+  }
+  el("send").disabled = false;
+}
+function structuredValues(spec) {
+  // A null-prototype object avoids special property names changing the map.
+  const values = Object.create(null);
+  if (spec.mode === "template") {
+    const allowed = new Set(spec.fields.map((field) => field.name));
+    for (const line of el("template").value.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const equal = line.indexOf("=");
+      const name = equal < 0 ? "" : line.slice(0, equal).trim();
+      if (!allowed.has(name) || Object.hasOwn(values, name))
+        throw new Error("Keep each requested field name exactly once, followed by =.");
+      values[name] = line.slice(equal + 1);
+    }
+  } else {
+    for (const [index, field] of spec.fields.entries()) {
+      const input = el("field-" + index);
+      if (!input.checkValidity()) {
+        input.reportValidity();
+        throw new Error("Complete the required fields.");
+      }
+      values[field.name] = input.value;
+    }
+  }
+  for (const field of spec.fields) {
+    if (!Object.hasOwn(values, field.name) || (field.required && !values[field.name].trim()))
+      throw new Error("Fill all required fields and keep every field name.");
+  }
+  return values;
+}
 async function upload() {
-  const content = textMode ? new Blob([el("text").value]) : file;
+  const content = info.form
+    ? new Blob([JSON.stringify(structuredValues(info.form))], { type: "application/json" })
+    : textMode ? new Blob([el("text").value]) : file;
+  if (info.form && content.size > 65536)
+    throw new Error("Structured responses are limited to 64 KiB.");
   if (!content || content.size > 50000000)
     throw new Error("Choose a payload of up to 50 MB.");
   const locked = info.direction === "share" && el("lock").checked;
@@ -227,7 +330,7 @@ async function upload() {
     throw new Error("Use at least 10 characters and no more than 72 bytes.");
   status("Uploading " + bytes(content.size) + "…");
   await request("send", new Blob([password, content]), {
-    "X-Exchange-Name": encodeURIComponent(textMode ? "message.txt" : file.name),
+    "X-Exchange-Name": encodeURIComponent(info.form ? "response." + info.form.format : textMode ? "message.txt" : file.name),
     "X-Password-Bytes": String(password.length),
   });
   resetData();
@@ -304,6 +407,12 @@ el("reveal").onclick = () => {
   el("text").dataset.private = String(hidden);
   set("reveal", hidden ? "Show text" : "Hide text");
 };
+el("template-toggle").onclick = () => {
+  const hidden = el("template").dataset.masked !== "true";
+  el("template").dataset.masked = String(hidden);
+  el("template-toggle").setAttribute("aria-pressed", String(hidden));
+  set("template-toggle", hidden ? "Show text" : "Hide text");
+};
 el("lock").onchange = () => {
   show("pass", el("lock").checked);
   show("warning", !el("lock").checked);
@@ -346,6 +455,8 @@ el("create-api-key").onclick = action(async () => {
   el("api-url").value = new URL(transfer.url, location.origin).href;
   el("api-key").value = transfer.key;
   el("api-key").dataset.action = transfer.action;
+  apiRequest = transfer.request || null;
+  set("api-help", apiRequest?.body || (canSend ? "Send raw file bytes in the request body." : "Send an empty request and save the raw response."));
   show("api-access");
   status("Your API key is ready. Generating a new key revokes the previous one.");
 });
@@ -353,14 +464,25 @@ el("copy-api").onclick = action(async () => {
   const field = el("api-key");
   if (!field.value || guest) return;
   const prefix = base.startsWith("/c/") ? "X-Connector-" : "X-";
+  const headers = {
+    ...(apiRequest?.headers || {}),
+    [prefix + "Exchange-Action"]: field.dataset.action,
+    [prefix + "Exchange-ID"]: id,
+    [prefix + "Exchange-Key"]: field.value,
+  };
+  if (field.dataset.action === "send")
+    headers[prefix + "Exchange-Name"] = "<URL-encoded original filename>";
   await navigator.clipboard.writeText(JSON.stringify({
     url: el("api-url").value,
     method: "POST",
-    headers: {
-      [prefix + "Exchange-Action"]: field.dataset.action,
-      [prefix + "Exchange-ID"]: id,
-      [prefix + "Exchange-Key"]: field.value,
-    },
+    headers,
+    body: apiRequest?.body || (field.dataset.action === "send"
+      ? "Raw bytes, not JSON or multipart."
+      : "Empty body; save raw response."),
+    success_status: apiRequest?.success_status,
+    cli_origin: new URL(el("api-url").value).origin + (base.startsWith("/c/") ? base : ""),
+    cli_example: apiRequest?.cli_example,
+    note: apiRequest?.note,
   }, null, 2));
   status("API details copied. Share them only with trusted recipients.");
 });
@@ -387,6 +509,12 @@ for (const [button, source] of [
     status("Copied.");
   });
 }
+// Receipt IDs live in the fragment. Moving to another receipt in the same tab
+// must not leave the old form or capability in memory.
+window.addEventListener("hashchange", () => {
+  resetData();
+  location.reload();
+});
 window.addEventListener("pagehide", resetData);
 window.addEventListener("pageshow", (e) => {
   if (e.persisted) location.reload();
