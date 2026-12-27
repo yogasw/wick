@@ -79,12 +79,13 @@ func filename(s string) string {
 
 type details struct {
 	Receipt
-	Writer bool   `json:"writer"`
-	Key    string `json:"key,omitempty"`
-	Name   string `json:"name,omitempty"`
-	Size   int64  `json:"size"`
-	Public string `json:"public,omitempty"`
-	Locked bool   `json:"locked"`
+	Writer bool                `json:"writer"`
+	Key    string              `json:"key,omitempty"`
+	Name   string              `json:"name,omitempty"`
+	Size   int64               `json:"size"`
+	Public string              `json:"public,omitempty"`
+	Locked bool                `json:"locked"`
+	Form   *structuredTemplate `json:"form,omitempty"`
 }
 
 func respond(w http.ResponseWriter, obj any) {
@@ -150,9 +151,10 @@ func (s *Service) endpoint(auth principal, browser bool) http.HandlerFunc {
 		writer := browser == (p.Direction != "to_browser") && auth != nil
 		switch op {
 		case "info":
-			d := details{Receipt: receiptAt(p, webBase(r)), Writer: writer, Size: p.Size, Locked: k.Password != ""}
+			d := details{Receipt: receiptAt(p, webBase(r)).withStructured(k.Structured), Writer: writer, Size: p.Size, Locked: k.Password != ""}
 			if writer && !p.Ready {
 				d.Key = k.Write
+				d.Form = k.Structured
 			}
 			if p.Ready && auth != nil {
 				d.Name = k.Name
@@ -255,13 +257,26 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request, p Exchange, k k
 		w.WriteHeader(http.StatusRequestEntityTooLarge)
 		return
 	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBytes))
+	limit := int64(maxBytes)
+	if k.Structured != nil {
+		limit = maxStructuredBytes
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	defer clear(data)
 	if err != nil {
 		w.WriteHeader(413)
 		return
 	}
 	k.Name = filename(r.Header.Get("X-Exchange-Name"))
+	if k.Structured != nil {
+		encoded, name, err := structuredPayload(k.Structured, data)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		defer clear(encoded)
+		data, k.Name = encoded, name
+	}
 	k.Write = ""
 	a, err := k.cipher()
 	if err != nil {
