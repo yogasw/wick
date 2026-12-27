@@ -19,14 +19,22 @@ def request(op, headers=None, body=b""):
     fields = {**common, **(headers or {})}
     prefix = origin.path.rstrip("/")
     if prefix:
-        fields = {k.replace("X-", "X-Connector-", 1): v for k, v in fields.items()}
-    connection.request("POST", (prefix or "/exchange") + "/public", body, fields)
-    response = connection.getresponse()
-    if response.status not in (200, 204):
-        sys.exit(f"Wick returned HTTP {response.status}. Check account and expiry.")
-    data = response.read()
-    connection.close()
-    return data
+        fields = {k.replace("X-", "X-Connector-", 1) if k.startswith("X-") else k: v for k, v in fields.items()}
+    try:
+        connection.request("POST", (prefix or "/exchange") + "/public", body, fields)
+        response = connection.getresponse()
+        if response.status not in (200, 204):
+            advice = {
+                400: "Check upload body and custom password length.",
+                403: "Check exact header names and public mount permission.",
+                404: "Check receipt ID, key, direction, readiness, expiry and one-use status.",
+                413: "Upload exceeds the allowed byte limit.",
+                429: "The server is busy; retry shortly.",
+            }.get(response.status, "Check the transfer receipt and connection.")
+            sys.exit(f"Wick returned HTTP {response.status}. {advice}")
+        return response.read()
+    finally:
+        connection.close()
 
 
 def receive(key):
@@ -57,7 +65,7 @@ def send(key):
     if len(data) > limit:
         sys.exit(f"Upload exceeds {limit} bytes.")
     name = urllib.parse.quote(os.path.basename(args.file), safe="")
-    headers = {"X-Exchange-Key": key, "X-Exchange-Name": name}
+    headers = {"X-Exchange-Key": key, "X-Exchange-Name": name, "Content-Type": "application/octet-stream"}
     if password:
         headers["X-Password-Bytes"] = str(len(password))
     request("send", headers, password + data)
@@ -84,8 +92,9 @@ if __name__ == "__main__":
         parser.error("send requires a filename")
     if args.password_file and args.action != "send":
         parser.error("--password-file requires send with --transfer-key-file")
-    origin = urllib.parse.urlsplit(os.environ["EXCHANGE_URL"])
-    if origin.scheme != "https" or not origin.hostname or origin.username or origin.path.rstrip("/") not in ("", "/c/secure_exchange"):
+    origin = urllib.parse.urlsplit(os.environ.get("EXCHANGE_URL", ""))
+    if (origin.scheme != "https" or not origin.hostname or origin.username or origin.query or origin.fragment
+            or origin.path.rstrip("/") not in ("", "/c/secure_exchange")):
         sys.exit("Set EXCHANGE_URL to the trusted HTTPS origin of Secure Exchange.")
     if not re.fullmatch("[0-9a-f]{64}", args.id):
         sys.exit("Invalid exchange ID.")
