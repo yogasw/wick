@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -98,5 +99,32 @@ func TestConnectorWakeStreamDrain(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("stream cancellation did not reach handler")
+	}
+}
+
+// ResponseController must observe the underlying error, not a successful
+// legacy Flush which silently discarded it.
+type failingDrainFlusher struct {
+	*httptest.ResponseRecorder
+	err   error
+	calls int
+}
+
+func (w *failingDrainFlusher) FlushError() error {
+	w.calls++
+	return w.err
+}
+func TestDrainWriterPropagatesFlushError(t *testing.T) {
+	failure := errors.New("write deadline exceeded")
+	base := &failingDrainFlusher{ResponseRecorder: httptest.NewRecorder(), err: failure}
+	base.Header().Set("Content-Type", "text/event-stream")
+	releases := 0
+	w := &drainWriter{ResponseWriter: base, release: func() { releases++ }}
+	if err := http.NewResponseController(w).Flush(); !errors.Is(err, failure) {
+		t.Fatalf("wrapped flush lost error: %v", err)
+	}
+	w.Flush() // legacy callers remain source-compatible
+	if base.calls != 2 || releases != 1 {
+		t.Fatalf("flush calls %d, drain releases %d", base.calls, releases)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ const HTTPStreamHeader = "X-Connector-Stream"
 const (
 	httpStreamMethod       = "/wick.connector.HTTP/Stream"
 	httpStreamDuration     = 60 * time.Second
+	httpStreamReadTimeout  = 5 * time.Second
 	httpStreamWriteTimeout = 5 * time.Second
 	httpStreamFrameLimit   = 16 << 10
 	httpStreamTotalLimit   = 256 << 10
@@ -67,27 +69,84 @@ func HTTPStreaming(r *http.Request) bool {
 
 type streamHTTPKey struct{}
 
+// Reject without draining an untrusted incomplete request body. In HTTP/1,
+// prevent reuse of the connection; leave any installed read deadline in
+// effect for net/http's automatic body.Close. A fresh write deadline allows
+// the failure response to be sent even after the read deadline expired.
+func rejectStreamBody(w http.ResponseWriter, r *http.Request, controller *http.ResponseController, code int) {
+	if r.ProtoMajor == 1 {
+		r.Close = true
+		w.Header().Set("Connection", "close")
+	}
+	_ = controller.SetWriteDeadline(time.Now().Add(httpStreamWriteTimeout))
+	w.WriteHeader(code)
+}
+
 func (c *grpcClient) ForwardHTTPStream(w http.ResponseWriter, r *http.Request, path, auth string, revalidate func(context.Context) bool) {
 	conn, ok := c.httpConn.(streamInvoker)
 	if !ok || auth != "public" || r.Method != http.MethodPost || r.Header.Get(HTTPStreamHeader) != "1" || revalidate == nil || !revalidate(r.Context()) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
+	controller := http.NewResponseController(w)
+	readDeadline := time.Now().Add(httpStreamReadTimeout)
+	if r.ContentLength > httpStreamRequestLimit {
+		// No body read or stream slot for a known oversized request. Keep
+		// any supported deadline while net/http closes the rejected body.
+		_ = controller.SetReadDeadline(readDeadline)
+		rejectStreamBody(w, r, controller, http.StatusRequestEntityTooLarge)
+		return
+	}
+	if err := controller.SetReadDeadline(readDeadline); err != nil {
+		rejectStreamBody(w, r, controller, http.StatusNotImplemented)
+		return
+	}
+	// The admission cap includes the bounded body read; otherwise many
+	// unauthenticated callers could allocate 64 KiB buffers concurrently.
 	select {
 	case httpStreamSlots <- struct{}{}:
 		defer func() { <-httpStreamSlots }()
 	default:
-		w.WriteHeader(http.StatusTooManyRequests)
+		rejectStreamBody(w, r, controller, http.StatusTooManyRequests)
 		return
 	}
-	controller := http.NewResponseController(w)
-	if err := controller.SetWriteDeadline(time.Now().Add(httpStreamWriteTimeout)); err != nil {
+	ctx, cancel := context.WithTimeout(r.Context(), httpStreamDuration)
+	defer cancel()
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, httpStreamRequestLimit))
+	if err != nil {
+		code := http.StatusBadRequest
+		var limit *http.MaxBytesError
+		var timeout net.Error
+		if errors.As(err, &limit) {
+			code = http.StatusRequestEntityTooLarge
+		} else if errors.As(err, &timeout) && timeout.Timeout() {
+			code = http.StatusRequestTimeout
+		}
+		rejectStreamBody(w, r, controller, code)
+		return
+	}
+	// Only a fully consumed body can safely clear its read deadline.
+	// Rejected HTTP/1 requests retain the deadline through body.Close.
+	if err = controller.SetReadDeadline(time.Time{}); err != nil {
+		rejectStreamBody(w, r, controller, http.StatusNotImplemented)
+		return
+	}
+	if err = controller.SetWriteDeadline(time.Now().Add(httpStreamWriteTimeout)); err != nil {
 		w.WriteHeader(http.StatusNotImplemented)
 		return
 	}
-	defer controller.SetWriteDeadline(time.Time{})
-	ctx, cancel := context.WithTimeout(r.Context(), httpStreamDuration)
-	defer cancel()
+	writeFailed := false
+	defer func() {
+		// Leave a failed write's deadline in force through net/http's final
+		// flush. Successful responses reset it before keep-alive reuse.
+		if !writeFailed {
+			_ = controller.SetWriteDeadline(time.Time{})
+		}
+	}()
+	if ctx.Err() != nil || !revalidate(ctx) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 	// Revocation also closes an idle stream; do not wait for the plugin
 	// to produce a frame. The frame boundary rechecks independently.
 	go func() {
@@ -105,11 +164,6 @@ func (c *grpcClient) ForwardHTTPStream(w http.ResponseWriter, r *http.Request, p
 			}
 		}
 	}()
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, httpStreamRequestLimit))
-	if err != nil {
-		w.WriteHeader(http.StatusRequestEntityTooLarge)
-		return
-	}
 	h := make(http.Header)
 	for k, vs := range r.Header {
 		if strings.HasPrefix(k, "X-Connector-") || k == "Content-Type" || k == "Sec-Fetch-Site" {
@@ -169,10 +223,12 @@ func (c *grpcClient) ForwardHTTPStream(w http.ResponseWriter, r *http.Request, p
 	}
 	w.Header().Set("Cache-Control", "no-store, no-transform")
 	if err = controller.SetWriteDeadline(time.Now().Add(httpStreamWriteTimeout)); err != nil {
+		writeFailed = true
 		return
 	}
 	w.WriteHeader(res.Status)
 	if err = controller.Flush(); err != nil {
+		writeFailed = true
 		return
 	}
 	total := 0
@@ -186,12 +242,15 @@ func (c *grpcClient) ForwardHTTPStream(w http.ResponseWriter, r *http.Request, p
 			return
 		}
 		if err = controller.SetWriteDeadline(time.Now().Add(httpStreamWriteTimeout)); err != nil {
+			writeFailed = true
 			return
 		}
 		if _, err = w.Write(frame.Value); err != nil {
+			writeFailed = true
 			return
 		}
 		if err = controller.Flush(); err != nil {
+			writeFailed = true
 			return
 		}
 	}
