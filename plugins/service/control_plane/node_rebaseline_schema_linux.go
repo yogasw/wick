@@ -114,7 +114,11 @@ func verifyRebaselineSchemaSelection(state string, cfg loadedPhysical, op, targe
 		return errRebaselineSource
 	}
 	want := schemaSelection(cfg, op, target)
-	raw, e := nodeRead(filepath.Join(state, rebaselineSchemaSelectionFile), 8192)
+	selectionPath, e := rebaselineOperationDirectory(state, cfg, op)
+	if e != nil {
+		return errRebaselineSource
+	}
+	raw, e := nodeRead(filepath.Join(selectionPath, rebaselineSchemaSelectionFile), 8192)
 	if errors.Is(e, os.ErrNotExist) && target == want.PriorSchemaSHA256 {
 		return nil
 	}

@@ -595,6 +595,24 @@ type Pending = {
   signed?: SignedRebaselineApproval;
 };
 const operationKey = (id: string) => 'owner-policy:rebaseline-operation:' + id;
+/** Same owner transaction: only absent or exact expired unsigned challenge is disposable. */
+export function canAbandonUnsignedRebaseline(store:Store,operationId:string,
+  proposalSHA256:string|undefined,nowSeconds:number):boolean {
+  const row=store.get<Pending>(operationKey(operationId));
+  if(row===undefined)return true;
+  if(!row||typeof row!=='object'||!proposalSHA256||row.proposalSHA256!==proposalSHA256||
+    row.phase!=='challenge'||!Number.isSafeInteger(row.expiresAt)||row.expiresAt<=0||
+    row.expiresAt>nowSeconds*1000||!isToken(row.nonce)||!isToken(row.intentDigest)||
+    !validHashes(row.jwtDigest)||typeof row.actor!=='string'||!row.actor||row.actor.length>256)return false;
+  const expected=['proposalSHA256','intentDigest','actor','jwtDigest','nonce','expiresAt','phase'];
+  const sameKeys=(allowed:string[])=>Object.keys(row).length===allowed.length&&allowed.every(k=>Object.hasOwn(row,k));
+  const base=sameKeys(expected);
+  const prepared=sameKeys([...expected,'challengeDigest','credentialId'])&&
+    validHashes(row.challengeDigest)&&typeof row.credentialId==='string'&&
+    row.credentialId.length>0&&row.credentialId.length<=1024;
+  return base||prepared;
+}
+
 type Passkey = {
   beginMapping(intent: string, nonce: string, proof: unknown): Promise<unknown>;
   finishMapping(

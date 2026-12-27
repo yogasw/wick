@@ -24,6 +24,7 @@ func TestRebaselineSourceExactEnrolledProofRoute(t *testing.T) {
 	seq := uint64(0)
 	mode := "ok"
 	prepared := []byte(`{"preparation":{}}`)
+	expiredPrep := []byte(`{"operationId":"` + op + `","workspace":"` + testWorkspace + `","sourceNode":"node","priorPhysicalProvisionSHA256":"` + digest + `","expiresAt":12345}`)
 	opaque := bytes.Repeat([]byte{1}, 1024)
 	scope := chunkwire.KeyEnvelopeIntent{Action: chunkwire.StoreKeyEnvelope, Workspace: testWorkspace, ActorNode: "node",
 		Purpose: "snapshot", Dataset: "all", Sender: "node", Receiver: "node", KeyID: "rb-data-" + op, KeyEpoch: 2,
@@ -63,6 +64,14 @@ func TestRebaselineSourceExactEnrolledProofRoute(t *testing.T) {
 				t.Error("candidate body")
 			}
 			response = RebaselineSourceProposalResult{digest, "awaiting-owner"}
+		case rebaselineSourceOrigin + "recover_expired":
+			sum := RebaselinePreparationSHA256(expiredPrep)
+			expected = `{"action":"recover_expired_rebaseline_preparation"` + prefix + `,"operationId":"` + op +
+				`","preparationSHA256":"` + sum + `","priorPhysicalProvisionSHA256":"` + digest + `","expiresAt":12345}`
+			if !bytes.Equal(body, expiredPrep) {
+				t.Error("expired preparation body")
+			}
+			response = RebaselineExpiredRecovery{Status: "expired-unsigned-abandoned", OperationID: op, PreparationSHA256: sum}
 		case rebaselineSourceOrigin + "approval":
 			expected = `{"action":"read_rebaseline_approval"` + ref + `}`
 			response = struct {
@@ -137,20 +146,29 @@ func TestRebaselineSourceExactEnrolledProofRoute(t *testing.T) {
 	if _, e = session.ReadRebaselineSourceActivation(t.Context(), op, digest); e != nil {
 		t.Fatal(e)
 	}
-	if seq != 7 {
+	if recovered, e := session.RecoverExpiredRebaselineSource(t.Context(), expiredPrep); e != nil || recovered.Status != "expired-unsigned-abandoned" {
+		t.Fatal("exact recovery endpoint failed", e)
+	}
+	if seq != 8 {
 		t.Fatal("sequence count", seq)
 	}
-	if e = session.StoreRebaselineSourceEnvelope(t.Context(), op, digest, scope, []byte("raw")); e == nil || seq != 7 {
+	if e = session.StoreRebaselineSourceEnvelope(t.Context(), op, digest, scope, []byte("raw")); e == nil || seq != 8 {
 		t.Fatal("bad scope advanced sequence")
 	}
-	if e = session.VerifyRebaselineSourceSetup(t.Context(), "bad", digest); e == nil || seq != 7 {
+	if e = session.VerifyRebaselineSourceSetup(t.Context(), "bad", digest); e == nil || seq != 8 {
 		t.Fatal("invalid selector advanced")
 	}
 	mode = "wrong"
+	if _, e = session.RecoverExpiredRebaselineSource(t.Context(), expiredPrep); e == nil {
+		t.Fatal("wrong recovery response accepted")
+	}
 	if e = session.VerifyRebaselineSourceSetup(t.Context(), op, digest); e == nil {
 		t.Fatal("wrong response accepted")
 	}
 	mode = "denied"
+	if _, e = session.RecoverExpiredRebaselineSource(t.Context(), expiredPrep); e == nil {
+		t.Fatal("revoked recovery accepted")
+	}
 	if e = session.VerifyRebaselineSourceSetup(t.Context(), op, digest); e == nil {
 		t.Fatal("revocation accepted")
 	}

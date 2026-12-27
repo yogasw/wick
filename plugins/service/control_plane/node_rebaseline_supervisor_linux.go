@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"golang.org/x/sys/unix"
@@ -115,21 +116,6 @@ func rebaselineSourcePending(state string) (bool, error) {
 	return false, nil
 }
 
-func readRebaselineSourceSelection(o nodeOptions, cfg loadedPhysical) (rebaselinePreparation, error) {
-	var s rebaselinePreparation
-	raw, e := nodeRead(filepath.Join(o.state, rebaselinePreparationFile), 32<<10)
-	if e != nil {
-		return s, e
-	}
-	defer clear(raw)
-	if !decodeCanonicalBaseline(raw, &s) || s.Format != rebaselinePreparationFormat ||
-		!recoveryFingerprint.MatchString(s.OperationID) || s.Workspace != cfg.root.Workspace || s.NodeID != cfg.root.NodeID ||
-		s.GraphID != cfg.root.GraphID || s.PriorPhysicalProvisionSHA256 != cfg.digest || s.PriorChain != cfg.policy.Remote.Chain {
-		return s, errRebaselineSource
-	}
-	return s, nil
-}
-
 func readRebaselineSourceReference(child *os.File) (nodeclient.RebaselineSourceProposalResult, error) {
 	var ref nodeclient.RebaselineSourceProposalResult
 	raw, e := nodeRead(filepath.Join(child.Name(), rebaselineSourceProposalFile), 8192)
@@ -222,31 +208,58 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 	if e != nil {
 		return e
 	}
-	s, e := readRebaselineSourceSelection(o, cfg)
+	attempt, e := resolveRebaselineAttempt(o.state, cfg)
 	if e != nil {
 		return e
 	}
-	child, e := openNodeStateDirectory(filepath.Join(o.state, "rebaseline-"+s.OperationID))
+	if a.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema) != attempt.TargetSchema {
+		return errRebaselineSource
+	}
+	child, e := ensureRebaselineAttemptChild(dir, attempt.OperationID)
 	if e != nil {
 		return e
 	}
 	defer child.Close()
-	ref, e := readRebaselineSourceReference(child)
-	if e == nil {
-		if activateNativeRebaselineSource(ctx, o, dir, meta, node, session, s.OperationID, ref.ProposalSHA256) == nil {
-			return nil
+	if attempt.Preparation != nil {
+		ref, e := readRebaselineSourceReference(child)
+		if e == nil {
+			if activateNativeRebaselineSource(ctx, o, dir, meta, node, session, attempt.OperationID, ref.ProposalSHA256) == nil {
+				return nil
+			}
+			complete, cerr := rebaselineSourceCompletedLocally(child, attempt.OperationID, ref.ProposalSHA256)
+			if cerr != nil {
+				return cerr
+			}
+			if complete {
+				return errRebaselinePending
+			}
+		} else if !os.IsNotExist(e) {
+			return e
 		}
-		complete, cerr := rebaselineSourceCompletedLocally(child, s.OperationID, ref.ProposalSHA256)
-		if cerr != nil {
-			return cerr
+		if attempt.Preparation.ExpiresAt <= time.Now().Unix() {
+			if e = recoverManagedExpiredRebaseline(ctx, o, dir, child, meta, node, session, cfg, attempt); !errors.Is(e, errRebaselinePending) {
+				return e
+			}
+			next, e := linkedRetryAfterRecovery(ctx, o.state, cfg, attempt)
+			if e != nil {
+				return e
+			}
+			nextChild, e := ensureRebaselineAttemptChild(dir, next.OperationID)
+			if e != nil {
+				return e
+			}
+			defer nextChild.Close()
+			child, attempt = nextChild, next
 		}
-		if complete {
-			return errRebaselinePending
-		}
-	} else if !os.IsNotExist(e) {
-		return e
 	}
-	if e = runNativeRebaselineSource(ctx, o, dir, meta, node, session, s.OperationID, a.WorkspaceRecoveryPublicPath, a.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema), out); e != nil {
+	if attempt.Preparation == nil {
+		// Continue the exact newly linked attempt immediately, or restore
+		// its private schema marker after a crash. No old write is reopened.
+		if retainRebaselineSchemaSelection(child, cfg, attempt.OperationID, attempt.TargetSchema) != nil {
+			return errRebaselineSource
+		}
+	}
+	if e = runNativeRebaselineSource(ctx, o, dir, meta, node, session, attempt.OperationID, a.WorkspaceRecoveryPublicPath, attempt.TargetSchema, out); e != nil {
 		return e
 	}
 	return errRebaselinePending

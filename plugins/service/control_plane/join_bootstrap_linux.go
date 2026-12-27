@@ -172,8 +172,13 @@ func (c *pairingController) joinBootstrapTick(ctx context.Context, s pairingStat
 	// hint. Re-supplying a historic recovery key to an expired or completed
 	// Join re-enters the private queue/authority graph on every poll.
 	status, e := session.ReadDatabaseJoinStatus(ctx, s.Version)
-	if e == nil && (status.State == "" || status.State == "awaiting-recovery-key" || status.State == "awaiting-authority" || status.State == "awaiting-recovery-proof") {
-		status, e = session.HeartbeatDatabaseJoin(ctx, s.Version, recovery.PublicKey().Bytes())
+	reconcile := func() (nodeclient.DatabaseJoinProgress, error) {
+		return session.HeartbeatDatabaseJoin(ctx, s.Version, recovery.PublicKey().Bytes())
+	}
+	// An already registered challenge is read first, not recreated via
+	// the full authority graph on every one-minute possession poll.
+	if e == nil && status.Successor == nil && joinRecoveryRegistrationNeeded(status.State) {
+		status, e = c.reconcileJoinRecovery(s, b.Token.Decision.TicketHash, status, time.Now(), reconcile)
 	}
 	if e != nil {
 		return "Waiting for Gate join authorization", e
@@ -227,6 +232,15 @@ func (c *pairingController) joinBootstrapTick(ctx context.Context, s pairingStat
 		return "Waiting for recovery proof", e
 	}
 	if challenge == nil {
+		// A nil exact challenge can reflect completion or expiry. Reconcile
+		// the same key through the independent authority, but bound absent
+		// challenge retries to three minutes (or a verified wake).
+		if successor == nil && status.State == "awaiting-recovery-proof" {
+			status, e = c.reconcileJoinRecovery(s, decision.TicketHash, status, time.Now(), reconcile)
+			if e != nil {
+				return "Waiting for Gate join authorization", e
+			}
+		}
 		return "Join " + status.State, nil
 	}
 	policy := func(ctx context.Context, d nodeclient.JoinDecision, scope nodeclient.JoinChallengeScope) error {

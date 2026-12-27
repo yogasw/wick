@@ -8,7 +8,7 @@ import {createRebaselineSourceProvisioning,verifyFinalizedRebaselineSourcePackag
 import {verifyRebaselineSourceCustody,type RebaselineCustodyPin} from "./rebaseline-source-custody.ts";
 import {parseEnvelopeScope} from "./key-envelope-registry.ts";
 import {createRebaselineCandidateAuthority,canonicalNativePreparedEnvelopes,RebaselineStageDenied,
-    nativeRebaselineCandidateDigest} from "./rebaseline-candidate-authority.ts";
+    nativeRebaselineCandidateDigest,canonicalExpiredNativePreparation,nativeRebaselinePreparationDigest} from "./rebaseline-candidate-authority.ts";
 import {createRebaselineOwnerStepUp,verifyRebaselineApproval,type RebaselineWitness,
     type SignedRebaselineApproval} from "./rebaseline-approval.ts";
 import {createRebaselineOwnerBoundary} from "./rebaseline-owner-boundary.ts";
@@ -211,6 +211,13 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
     if(!this.rebaselineCandidate||!this.env.CHUNK_PROGRESS||
       !await this.env.CHUNK_PROGRESS.getByName(this.env.WORKSPACE_ID!).rebaselineReady())return null;
     return this.rebaselineCandidate.enroll(
+      decodeRebaselineRPC(raw,32768),decodeRebaselineRPC(credential,4096));
+  }
+  async recoverExpiredRebaseline(raw:unknown,credential:unknown){
+    if(!this.rebaselineCandidate)return null;
+    // Expired unsigned metadata cleanup verifies the old authority, not the
+    // future validator. Fresh proposal/upload still requires full readiness.
+    return this.rebaselineCandidate.recoverExpired(
       decodeRebaselineRPC(raw,32768),decodeRebaselineRPC(credential,4096));
   }
   // Called only after the existing machine proof boundary authenticates the
@@ -545,12 +552,25 @@ export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
   if(workspace!==w||actor_node!==source||Object.keys(c).length!==4||c.nodeId!==source||typeof c.token!=="string"||
     !Number.isSafeInteger(c.sequence)||Number(c.sequence)<1||typeof c.proof!=="string"||c.proof.length!==86)throw fail();
   const chunk=e.CHUNK_PROGRESS.getByName(w),owner=state(e),envs=e.KEY_ENVELOPE_REGISTRY.getByName(w);
-  if(!await chunk.rebaselineReady())throw fail();
+  if(action!=="recover_expired_rebaseline_preparation"&&!await chunk.rebaselineReady())throw fail();
   const live=()=>e.SYNC_NODE_IDENTITY!.isProofRegisteredAndNotRevoked(w,source);
   const authenticate=async()=>{
     const n=await e.SYNC_NODE_IDENTITY!.authenticateIntent(w,source,c.token,c.sequence,c.proof,raw as string);
     if(n?.workspace!==w||n.nodeId!==source||!await live())throw fail();
   };
+  if(action==="recover_expired_rebaseline_preparation"){
+    if(!body||body.length>32768||Object.keys(i).length!==7)throw fail();
+    const text=new TextDecoder("utf-8",{fatal:true}).decode(body),
+      p=canonicalExpiredNativePreparation(JSON.parse(text),w,g,Math.floor(Date.now()/1000));
+    const preparationSHA256=await nativeRebaselinePreparationDigest(p);
+    const canonical={action,workspace,actor_node,operationId:p.operationId,preparationSHA256,
+      priorPhysicalProvisionSHA256:p.priorPhysicalProvisionSHA256,expiresAt:p.expiresAt};
+    if(p.sourceNode!==source||JSON.stringify(p)!==text||raw!==JSON.stringify(canonical))throw fail();
+    // Owner authority consumes the proof and atomically checks old operation rows.
+    const result=await owner.recoverExpiredRebaseline(text,credential);
+    if(!result||!await live())throw fail();
+    return JSON.stringify(result);
+  }
   if(action==="propose_rebaseline_candidate"){
     if(!body||body.length>32768||Object.keys(i).length!==4)throw fail();
     const text=new TextDecoder("utf-8",{fatal:true}).decode(body),candidate=

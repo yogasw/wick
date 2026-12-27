@@ -73,6 +73,7 @@ func (c *pairingController) consumeSocketWake(s pairingStatus) bool {
 		// verifies. Do not clear the separate transport circuit breaker.
 		c.heartbeatNext = time.Time{}
 		c.joinNext = time.Time{}
+		c.joinReconcileWakeScope = socketWakeScope(s)
 		if s.Enrolled && c.physicalDiscoveryNeeded() {
 			c.physicalSocketPending = socketWakeScope(s)
 		}

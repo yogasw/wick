@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/hpke"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -112,6 +113,7 @@ func TestRebaselineEnvelopePreparationRetainsOldAndStagesExactFreshKey(t *testin
 			RecoveryFingerprint: localFP, BaselineEnvelopeSHA256: oldLocal.Intent.EnvelopeSHA256,
 			DeltaEnvelopeSHA256: oldDelta.Envelope.Intent.EnvelopeSHA256, ExpiresAt: now.Unix() + 24000},
 			LocalWrappedSHA256: provisioningHash(oldDelta.LocalWrapped)}}
+	cfg.policy.Source.Capture.ExpectedSchema = strings.Repeat("9", 64)
 	head := nodeclient.PhysicalHead{Generation: 1, ReceiptSHA256: rootReceipt}
 	revoked := false
 	calls := 0
@@ -271,5 +273,97 @@ func TestRebaselineEnvelopePreparationRetainsOldAndStagesExactFreshKey(t *testin
 	now = time.Unix(first.Preparation.ExpiresAt, 0)
 	if _, e = prepareRebaselineEnvelopes(context.Background(), o, dir, cfg, protector, current, operation, workspacePublic, timeNow); e == nil {
 		t.Fatal("expired operation accepted")
+	}
+	oldPrep, e := nodeRead(filepath.Join(state, rebaselinePreparationFile), 32<<10)
+	if e != nil {
+		t.Fatal(e)
+	}
+	oldChild, e := openNodeStateDirectory(child)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer oldChild.Close()
+	recovers := 0
+	target := cfg.policy.Source.Capture.ExpectedSchema
+	recover := func(ctx context.Context, raw []byte) (nodeclient.RebaselineExpiredRecovery, error) {
+		recovers++
+		if !bytes.Equal(raw, oldPrep) {
+			t.Fatal("changed exact preparation")
+		}
+		return nodeclient.RebaselineExpiredRecovery{Status: "expired-unsigned-abandoned", OperationID: operation,
+			PreparationSHA256: nodeclient.RebaselinePreparationSHA256(raw)}, nil
+	}
+	if _, e = recordExpiredRecovery(context.Background(), oldChild, first.Preparation, target, recover, now.Unix()-1); e == nil || recovers != 0 {
+		t.Fatal("unexpired operation used recovery")
+	}
+	if _, e = recordExpiredRecovery(context.Background(), oldChild, first.Preparation, target, func(context.Context, []byte) (nodeclient.RebaselineExpiredRecovery, error) {
+		return nodeclient.RebaselineExpiredRecovery{Status: "expired-unsigned-abandoned", OperationID: "bad"}, nil
+	}, now.Unix()); e == nil {
+		t.Fatal("wrong response accepted")
+	}
+	record, e := recordExpiredRecovery(context.Background(), oldChild, first.Preparation, target, recover, now.Unix())
+	if e != nil || record.NextOperationID == operation || recovers != 1 {
+		t.Fatal("abandonment selection", e)
+	}
+	// Lost response/restart resumes the immutable result, never signs another
+	// abandon and never removes the original physical/Join write fence.
+	replay, e := recordExpiredRecovery(context.Background(), oldChild, first.Preparation, target, recover, now.Unix())
+	if e != nil || *replay != *record || recovers != 1 {
+		t.Fatal("recovery replay", e)
+	}
+	attempt, e := resolveRebaselineAttempt(state, cfg)
+	if e != nil || attempt.Preparation != nil || attempt.OperationID != record.NextOperationID || attempt.Depth != 1 {
+		t.Fatal("crash-resumable linked attempt", e)
+	}
+	oldAttempt := rebaselineAttempt{OperationID: operation, Preparation: &first.Preparation, TargetSchema: target}
+	immediate, e := linkedRetryAfterRecovery(context.Background(), state, cfg, oldAttempt)
+	if e != nil || immediate.OperationID != attempt.OperationID {
+		t.Fatal("same-tick exact linked retry", e)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, e = linkedRetryAfterRecovery(cancelled, state, cfg, oldAttempt); e == nil {
+		t.Fatal("cancelled tick created retry")
+	}
+
+	newChild, e := ensureRebaselineAttemptChild(dir, attempt.OperationID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer newChild.Close()
+	if e = retainRebaselineSchemaSelection(newChild, cfg, attempt.OperationID, target); e != nil {
+		t.Fatal(e)
+	}
+	head = nodeclient.PhysicalHead{Generation: 2, ReceiptSHA256: strings.Repeat("1", 64)}
+	if _, e = prepareRebaselineEnvelopes(context.Background(), o, dir, cfg, protector, current, attempt.OperationID, workspacePublic, timeNow); e == nil {
+		t.Fatal("advanced old head accepted by retry")
+	}
+	head = first.Preparation.PriorHead
+	retried, e := prepareRebaselineEnvelopes(context.Background(), o, dir, cfg, protector, current, attempt.OperationID, workspacePublic, timeNow)
+	if e != nil || retried.Preparation.OperationID != record.NextOperationID ||
+		retried.Preparation.KeyID == first.Preparation.KeyID || retried.LocalEnvelopeSHA256 == first.LocalEnvelopeSHA256 ||
+		retried.DeltaEnvelopeSHA256 == first.DeltaEnvelopeSHA256 || retried.Preparation.PriorHead != head {
+		t.Fatal("exact distinct encrypted retry", e)
+	}
+	if pending, e := rebaselineSourcePending(state); e != nil || !pending {
+		t.Fatal("old writes unfenced")
+	}
+	raw, e := nodeRead(filepath.Join(state, rebaselinePreparationFile), 32<<10)
+	if e != nil || !bytes.Equal(raw, oldPrep) {
+		t.Fatal("old prep not retained", e)
+	}
+	canonical, e := json.Marshal(retried.Preparation)
+	if e != nil {
+		t.Fatal(e)
+	}
+	raw, e = nodeRead(filepath.Join(newChild.Name(), rebaselinePreparationFile), 32<<10)
+	if e != nil || !bytes.Equal(raw, canonical) {
+		t.Fatal("new exact child missing", e)
+	}
+	for name, b := range oldFiles {
+		after, e := os.ReadFile(filepath.Join(state, name))
+		if e != nil || !bytes.Equal(after, b) {
+			t.Fatal("original changed on retry", name, e)
+		}
 	}
 }
