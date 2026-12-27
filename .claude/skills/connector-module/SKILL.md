@@ -23,7 +23,7 @@ A connector wraps **one external API** for LLM consumption.
 
 - One `Module` carries one shared `Configs` struct (URL, token, ...) and **N `Operations`** (`query`, `list_repos`, `create_issue`, ...), grouped into **categories** (titled sections).
 - `Module.Operations` is a `[]connector.Category` — each `Category{Title, Description, Ops}` owns its operations. The admin detail page renders one card per category. Code that needs the flat op list calls `Module.AllOps()`; an op's owning section is `Module.CategoryOf(opKey)`. There is **no `Operation.Category` field** — the section owns the grouping.
-- Each `Operation` has its own typed `Input` struct (turned into the MCP JSON Schema) and its own `ExecuteFunc`.
+- Each `Operation` has its own typed `Input` struct (turned into the MCP JSON Schema) and its own `ExecuteFunc`. The compact `wick_get` frequent listing includes the operation description and signature, with the same destructive warning as the full operation detail.
 - An admin can create many rows per definition at runtime; each row carries its own credential values, label, and tags. Same Go code, different rows = different (env, team, account).
 - LLMs do not see N×M static tools. The MCP server exposes a fixed meta surface (`wick_list`, `wick_search`, `wick_get`, `wick_execute`); each (row × operation) pair is addressed by an opaque `tool_id` of the form `conn:{connector_id}/{op_key}`.
 
