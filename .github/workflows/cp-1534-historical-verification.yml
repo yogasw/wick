@@ -1,0 +1,37 @@
+name: CP 1534 isolated historical verification
+
+on:
+  push:
+    branches:
+      - verify/cp-1534-historical-regression
+
+permissions:
+  contents: read
+
+jobs:
+  historical-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out immutable reviewed source
+        uses: actions/checkout@v4
+        with:
+          ref: 603155b956d4d7e1ebe9487c5d76ad223841e1a1
+          persist-credentials: false
+      - name: Verify exact source
+        run: test "$(git rev-parse HEAD)" = '603155b956d4d7e1ebe9487c5d76ad223841e1a1'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Install exact declared dependencies without scripts
+        working-directory: plugins/service/control_plane
+        run: |
+          node --version
+          npm install --ignore-scripts --no-audit --no-fund --package-lock=false
+          npm ls --all
+      - name: Strict TypeScript
+        working-directory: plugins/service/control_plane
+        run: npm run typecheck
+      - name: Exact historical physical delta and machine ingress fixtures
+        working-directory: plugins/service/control_plane
+        run: timeout 1100s node --test sync/physical-delta-runtime.test.ts worker/test/machine-ingress.test.ts
