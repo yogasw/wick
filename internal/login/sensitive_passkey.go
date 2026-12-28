@@ -34,6 +34,11 @@ func (m *Middleware) registeredSensitiveGate(g string) bool {
 
 func sensitiveRouteGate(r *http.Request) string {
 	p := path.Clean(r.URL.Path)
+	// Returning from impersonation is not an admin operation; the handler
+	// separately validates the signed return ticket. Never trap that session.
+	if p == "/admin/impersonate/stop" && r.Method == http.MethodPost {
+		return ""
+	}
 	if p == "/tools/webtty" || strings.HasPrefix(p, "/tools/webtty/") {
 		return "webtty"
 	}
@@ -49,13 +54,13 @@ func sensitiveRouteGate(r *http.Request) string {
 	if p == "/admin/advanced/authentication" || p == "/admin/advanced/sso" || strings.HasPrefix(p, "/admin/advanced/sso/") || p == "/admin/variables" || strings.HasPrefix(p, "/admin/variables/") {
 		return "admin-policy"
 	}
-	if p == "/admin/advanced" || strings.HasPrefix(p, "/admin/advanced/") {
+	if p == "/admin" || strings.HasPrefix(p, "/admin/") {
 		return "admin-advanced"
 	}
 	return ""
 }
 
-// Each Advanced tab (including policy and admin plugin pages) shares a
+// All admin routes (including policy and admin plugin pages) share a
 // session-bound proof. Terminal scopes remain distinct and short-lived.
 func sensitiveGrantScope(gate string) string {
 	if gate == "admin-policy" || pluginGate.MatchString(gate) {
@@ -151,7 +156,12 @@ func (m *Middleware) RequireSensitivePasskey(w http.ResponseWriter, r *http.Requ
 	}
 	if n == 0 {
 		policy, ok := m.secrets.(interface{ SensitivePasskeyRequired(string) bool })
-		if !ok || !policy.SensitivePasskeyRequired(gate) {
+		// Once passkeys are enabled, all admin routes require enrollment.
+		// A fresh installation with passkeys disabled must still let an
+		// admin enable the feature before enrolling.
+		passkeys, enabled := m.secrets.(interface{ PasskeyEnabled() bool })
+		adminRequired := isAdminSensitiveGate(gate) && enabled && passkeys.PasskeyEnabled()
+		if !adminRequired && (!ok || !policy.SensitivePasskeyRequired(gate)) {
 			return true
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -168,7 +178,7 @@ func (m *Middleware) RequireSensitivePasskey(w http.ResponseWriter, r *http.Requ
 	}
 	next := r.URL.RequestURI()
 	if r.Method != http.MethodGet {
-		next = "/admin/advanced"
+		next = "/admin"
 		if gate == "admin-policy" {
 			next = "/admin/variables"
 		}
@@ -198,9 +208,13 @@ func SensitiveGateChecked(ctx context.Context, gate string) bool {
 	return v == gate
 }
 
+func isAdminSensitiveGate(gate string) bool {
+	return gate == "admin-policy" || gate == "admin-advanced"
+}
+
 func AdminSensitiveGate(r *http.Request) string {
 	gate := sensitiveRouteGate(r)
-	if gate == "admin-policy" || gate == "admin-advanced" {
+	if isAdminSensitiveGate(gate) {
 		return gate
 	}
 	return ""

@@ -96,8 +96,9 @@ the masked result comes back. Guards:
 - the page's **Allow plugin test requests** switch is off by default;
 - a request is bound to the token that filed it, the runner's
   `<os user>@<hostname>`, a secret kept in the user cache dir, and the client
-  IP wick saw. Every use must match all four; another token (even of the same
-  user), machine or network files its own request;
+  IP wick saw. Every use must match all four by default. An admin may select
+  **Allow any IP** on a PAT approval for a roaming runner. A different token
+  (even of the same user) or machine still files its own request;
 - the requester must be able to see the instance;
 - ops marked destructive are refused with `--instance` (use `--config`);
 - every use is counted on the request row; **Revoke** or turning the switch
@@ -114,9 +115,12 @@ the masked result comes back. Guards:
    instance (linked to its settings page, with the `conn:<id>` that
    `wick_list` shows), what it is bound to (IP · machine · token: PAT name
    …last4 or `agent session <id>`) and the op, then approves it for 15 min –
-   8 h (preset or custom minutes) or rejects it.
+   8 h (preset or custom minutes) or rejects it. For a PAT runner with changing
+   egress IPs, select **Allow any IP** before approving.
 4. Run the same command again. Within the approval window every rerun from the
-   same token, machine and IP works without asking again.
+   same token and machine works without asking again, provided the IP matches
+   or the individual approval allows any IP. The original and last-used IP
+   remain visible in the audit history.
 
 A person (PAT) gets the config into their own process, so breakpoints work.
 An agent session never sees the config: wick spawns the candidate binary

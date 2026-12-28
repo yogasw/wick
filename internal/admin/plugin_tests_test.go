@@ -160,6 +160,11 @@ func TestPluginTestRequestFlow(t *testing.T) {
 	otherIP.remote = "198.51.100.9:5000"
 	_, fresh = pluginTestCall(t, h.apiPluginTestCreate, otherIP)
 	require.NotEqual(t, id, fresh["id"], "another network files its own request")
+	roamingID := fresh["id"].(string)
+	thirdIP := post
+	thirdIP.remote = "192.0.2.10:5000"
+	_, pending := pluginTestCall(t, h.apiPluginTestCreate, thirdIP)
+	require.NotEqual(t, roamingID, pending["id"])
 	devToken2, err := h.tokens.Issue(ctx, "u-dev", "cli-2")
 	require.NoError(t, err)
 	otherTok := post
@@ -207,6 +212,40 @@ func TestPluginTestRequestFlow(t *testing.T) {
 	require.Equal(t, 1, q.FetchCount)
 	require.Equal(t, "203.0.113.7", q.LastFetchIP)
 
+	// An explicitly roaming approval survives a change in IP but not any
+	// other identity mismatch; a newer pending request does not shadow it.
+	approvePluginTestForm(t, h, roamingID, "minutes=30&allow_any_ip=true")
+	q = entity.PluginTestRequest{}
+	require.NoError(t, db.First(&q, "id = ?", roamingID).Error)
+	require.True(t, q.AllowAnyIP)
+	code, out = pluginTestCall(t, h.apiPluginTestCreate, thirdIP)
+	require.Equal(t, http.StatusOK, code, out)
+	require.Equal(t, roamingID, out["id"])
+	roaming := cfg
+	roaming.path = "/api/plugin-tests/" + roamingID + "/config"
+	roaming.vals = map[string]string{"id": roamingID}
+	roaming.remote = thirdIP.remote
+	code, out = pluginTestCall(t, h.apiPluginTestConfig, roaming)
+	require.Equal(t, http.StatusOK, code, out)
+	require.NoError(t, db.First(&q, "id = ?", roamingID).Error)
+	require.Equal(t, "198.51.100.9", q.RequestIP)
+	require.Equal(t, "192.0.2.10", q.LastFetchIP)
+	for _, bad := range []ptCall{
+		{method: roaming.method, path: roaming.path, vals: roaming.vals, remote: roaming.remote, token: dev.Token, secret: testSecretB, machine: roaming.machine},
+		{method: roaming.method, path: roaming.path, vals: roaming.vals, remote: roaming.remote, token: dev.Token, secret: testSecretA, machine: "other@host"},
+		{method: roaming.method, path: roaming.path, vals: roaming.vals, remote: roaming.remote, token: devToken2.Token, secret: testSecretA, machine: roaming.machine},
+	} {
+		code, _ = pluginTestCall(t, h.apiPluginTestConfig, bad)
+		require.Equal(t, http.StatusForbidden, code)
+	}
+	require.NoError(t, db.Model(&entity.PluginTestRequest{}).Where("id = ?", roamingID).Update("status", entity.PluginTestRevoked).Error)
+	code, _ = pluginTestCall(t, h.apiPluginTestConfig, roaming)
+	require.Equal(t, http.StatusForbidden, code)
+	code, out = pluginTestCall(t, h.apiPluginTestCreate, thirdIP)
+	require.Equal(t, http.StatusOK, code, out)
+	require.Equal(t, pending["id"], out["id"])
+	require.Equal(t, "pending", out["state"])
+
 	// Losing sight of the instance cuts it (disabled rows drop out of
 	// everyone's visible list, admins included).
 	require.NoError(t, db.Model(&entity.Connector{}).Where("id = ?", row.ID).Update("disabled", true).Error)
@@ -249,7 +288,9 @@ func TestPluginTestAgentNeverGetsConfig(t *testing.T) {
 	require.NoError(t, db.First(&q, "id = ?", id).Error)
 	require.Contains(t, q.Host, "agent session sess-agent", "the admin sees which session asked")
 
-	approvePluginTest(t, h, id)
+	approvePluginTestForm(t, h, id, "minutes=30&allow_any_ip=true")
+	require.NoError(t, db.First(&q, "id = ?", id).Error)
+	require.False(t, q.AllowAnyIP, "CLI session approvals never waive IP binding")
 
 	code, out = pluginTestCall(t, h.apiPluginTestConfig, ptCall{method: "POST", path: "/api/plugin-tests/" + id + "/config", token: grant.Token, secret: testSecretA, machine: "ubuntu@wick", vals: map[string]string{"id": id}, remote: "127.0.0.1:5000"})
 	require.Equal(t, http.StatusForbidden, code, "agents never receive plaintext config")

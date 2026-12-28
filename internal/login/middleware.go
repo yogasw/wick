@@ -284,7 +284,7 @@ func (m *Middleware) Session(next http.Handler) http.Handler {
 			})
 		}
 		r = r.WithContext(ctx)
-		if gate := sensitiveRouteGate(r); gate != "" {
+		if gate := sensitiveRouteGate(r); gate != "" && (!isAdminSensitiveGate(gate) || user.IsAdmin()) {
 			if !m.RequireSensitivePasskey(w, r, gate) {
 				return
 			}
@@ -426,6 +426,13 @@ func (m *Middleware) RequireAdmin(next http.Handler) http.Handler {
 		if user == nil || !user.IsAdmin() {
 			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 			return
+		}
+		gate := AdminSensitiveGate(r)
+		if gate != "" && !SensitiveGateChecked(r.Context(), gate) {
+			if !m.RequireSensitivePasskey(w, r, gate) {
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), sensitiveCheckedKey{}, gate))
 		}
 		next.ServeHTTP(w, r)
 	})

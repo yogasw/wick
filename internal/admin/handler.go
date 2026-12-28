@@ -234,13 +234,7 @@ func (h *Handler) Register(mux *http.ServeMux, sessionMidd *login.Middleware) {
 	// cookie rather than only read it.
 	h.midd = sessionMidd
 	admin := func(next http.HandlerFunc) http.Handler {
-		return sessionMidd.RequireAuth(sessionMidd.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gate := login.AdminSensitiveGate(r)
-			if gate != "" && !login.SensitiveGateChecked(r.Context(), gate) && !sessionMidd.RequireSensitivePasskey(w, r, gate) {
-				return
-			}
-			next(w, r)
-		})))
+		return sessionMidd.RequireAuth(sessionMidd.RequireAdmin(next))
 	}
 	redirect := func(to string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
