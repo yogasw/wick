@@ -517,7 +517,7 @@
     "key": "source_deploy",
     "name": "Deploy from Source",
     "description": "Update THIS wick from source — a branch (develop, a feature branch), a fork or a local checkout — without a release. Runs the deploy-from-source script (.sh on Linux/macOS/Termux, .ps1 on Windows) in the background, outside wick, so it survives the reload it performs. Save a profile once, then deploy with no input.",
-    "version": "0.2.2",
+    "version": "0.2.3",
     "default_tags": [
       {
         "Name": "Connector",
@@ -537,8 +537,8 @@
       }
     ],
     "assets": {
-      "linux/amd64": "https://github.com/yogasw/wick/releases/download/source_deploy/v0.2.2/source_deploy-0.2.2-linux-amd64.zip",
-      "linux/arm64": "https://github.com/yogasw/wick/releases/download/source_deploy/v0.2.2/source_deploy-0.2.2-linux-arm64.zip"
+      "linux/amd64": "https://github.com/yogasw/wick/releases/download/source_deploy/v0.2.3/source_deploy-0.2.3-linux-amd64.zip",
+      "linux/arm64": "https://github.com/yogasw/wick/releases/download/source_deploy/v0.2.3/source_deploy-0.2.3-linux-arm64.zip"
     }
   },
   {
