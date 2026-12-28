@@ -31,6 +31,6 @@
   },
   "scripts": {
     "test:unit": "vitest run && node --test src/effort-ui.node-test.mjs src/passkey-bundle.node-test.mjs",
-    "build": "vite build --config vite.passkey.config.ts"
+    "build": "vite build"
   }
 }
