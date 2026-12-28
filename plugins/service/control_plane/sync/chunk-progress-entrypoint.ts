@@ -1,3 +1,5 @@
+import {selectLocalEnvelopeReadiness} from "./key-envelope-contract.ts";
+import type {EnvelopeReadinessMirror,EnvelopeReplicaDiagnostic} from "./key-envelope-contract.ts";
 import type {RebaselineBlockedStage} from "./rebaseline-owner-view.ts";
 import type {PhysicalChain} from "./physical-delta-authority.ts";
 import {decodeRebaselineRPC,orderedRebaselineRPCApproval,orderedRebaselineRPCActivation,orderedRebaselineRPCActivationBody,orderedRebaselineRPCValidationAccess,orderedRebaselineRPCDetachedEvidence} from "./rebaseline-rpc.ts";
@@ -40,9 +42,11 @@ interface Env extends PhysicalRuntimeEnv {
   };
   CHUNK_STORAGE?:{transfer(phase:Phase,entry:unknown,lease:string,body?:Uint8Array):Promise<unknown>};
   KEY_ENVELOPE_R2_REQUIRED?:string;
+  KEY_ENVELOPE_ENABLED?:string;
+  KEY_ENVELOPE_R2_MIRROR?:EnvelopeReadinessMirror;
   WORKSPACE_RECOVERY_DEPOSIT_ENABLED?:string;
   WORKSPACE_RECOVERY_REQUIRED?:string;
-  KEY_ENVELOPE_READINESS?:{resolveCommitted(scope:Omit<EnvelopeScope,"recoveryFingerprint"|"envelopeSHA256">):Promise<EnvelopeScope|null>;verifyReplica?(scope:EnvelopeScope):Promise<boolean>};
+  KEY_ENVELOPE_READINESS?:{resolveCommitted(scope:Omit<EnvelopeScope,"recoveryFingerprint"|"envelopeSHA256">):Promise<EnvelopeScope|null>;verifyReplica?(scope:EnvelopeScope):Promise<boolean>;verifyReplicaDiagnostic?(scope:EnvelopeScope):Promise<EnvelopeReplicaDiagnostic>};
   CHUNK_READER?:{read(entry:unknown,lease:string):Promise<Uint8Array>};
   JOIN_R2_RESTORE_ENABLED?:string;
   JOIN_R2_RESTORE_ACCESS?:{authorize(proof:JoinRestoreProof,credential:unknown):Promise<JoinRestoreAccess>;revalidate(access:JoinRestoreAccess):Promise<boolean>};
@@ -103,6 +107,9 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
             return false;
           },archivedEnvelopeEvidence:(...a)=>envs.archivedRebaselineEvidence(...a)}};
     }
+    const readiness=selectLocalEnvelopeReadiness({enabled:env.KEY_ENVELOPE_ENABLED,production:!!g,
+      workspace:w,objectName:ctx.id.name,registry:env.KEY_ENVELOPE_REGISTRY,mirror:env.KEY_ENVELOPE_R2_MIRROR},
+      env.KEY_ENVELOPE_READINESS);
     this.progress=createChunkProgress({
       store,rebaseline:rb,
       productionGraphId:productionGraphId(env.SYNC_AUTHORITY_STATUS_MODE,env.SYNC_AUTHORITY_GRAPH_ID),
@@ -113,12 +120,16 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
       },
       live:async(workspace,node)=>workspace===env.WORKSPACE_ID&&await env.SYNC_NODE_IDENTITY?.isProofRegisteredAndNotRevoked(workspace,node)===true,
       transfer:async(...args)=>{if(!env.CHUNK_STORAGE)throw Error("chunk_storage_unconfigured");return env.CHUNK_STORAGE.transfer(...args);},
-      resolveEnvelope:async(scope)=>{if(!env.KEY_ENVELOPE_READINESS)throw Error("key_envelope_unconfigured");return env.KEY_ENVELOPE_READINESS.resolveCommitted(scope);},
-      verifyEnvelopeReplica:env.KEY_ENVELOPE_R2_REQUIRED==="true"?async(scope)=>await env.KEY_ENVELOPE_READINESS?.verifyReplica?.(scope)===true:undefined,
-      verifyPhysicalReplica:async(scope)=>await env.KEY_ENVELOPE_READINESS?.verifyReplica?.(scope)===true,
+      resolveEnvelope:async(scope)=>{if(!readiness)throw Error("key_envelope_unconfigured");return readiness.resolveCommitted(scope);},
+      verifyEnvelopeReplica:env.KEY_ENVELOPE_R2_REQUIRED==="true"?async(scope)=>await readiness?.verifyReplica?.(scope)===true:undefined,
+      verifyPhysicalReplica:async(scope)=>await readiness?.verifyReplica?.(scope)===true,
+      verifyPhysicalReplicaDiagnostic:async(scope)=>{
+        if(typeof readiness?.verifyReplicaDiagnostic!=="function")return null;
+        return readiness.verifyReplicaDiagnostic(scope);
+      },
       workspaceRecoveryEnabled:env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED==="true",
       workspaceRecoveryRequired:env.WORKSPACE_RECOVERY_REQUIRED==="true",
-      verifyWorkspaceReplica:async(scope)=>await env.KEY_ENVELOPE_READINESS?.verifyReplica?.(scope)===true,
+      verifyWorkspaceReplica:async(scope)=>await readiness?.verifyReplica?.(scope)===true,
       read:async(...args)=>{if(!env.CHUNK_READER)throw Error("chunk_reader_unconfigured");return env.CHUNK_READER.read(...args);},
       joinRestore:env.JOIN_R2_RESTORE_ENABLED==="true"&&env.JOIN_R2_RESTORE_ACCESS?{
         authorize:(proof,credential)=>env.JOIN_R2_RESTORE_ACCESS!.authorize(proof,credential),
@@ -127,7 +138,7 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
       sign:async(claims)=>{if(!env.CHUNK_RECEIPT_SIGNER)throw Error("chunk_signer_unconfigured");return env.CHUNK_RECEIPT_SIGNER.signClaims(claims);},
     });
     this.physical=createPhysicalRuntime(env,store,p=>this.progress.physicalBaselineEvidence(p),(p,observe)=>
-      this.progress.rebaselineBaselineEvidence(p,observe));
+      this.progress.rebaselineBaselineEvidence(p,observe),readiness);
   }
   stageRebaseline(...a:Parameters<typeof this.progress.stageRebaseline>){a[0]=orderedRebaselineRPCApproval(a[0]);
       return this.progress.stageRebaseline(...a);}

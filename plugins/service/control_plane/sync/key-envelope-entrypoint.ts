@@ -1,3 +1,5 @@
+import {createEnvelopeReadiness} from "./key-envelope-contract.ts";
+import type {EnvelopeReplicaDiagnostic} from "./key-envelope-contract.ts";
 import {decodeRebaselineRPC,orderedRebaselineRPCApproval,orderedRebaselineRPCActivation} from "./rebaseline-rpc.ts";
 import {verifyCurrentRebaselineApproval} from "./rebaseline-approval.ts";
 import {verifyRebaselineActivation} from "./rebaseline-activation.ts";
@@ -34,6 +36,7 @@ interface Env {
   // Optional only until all existing approved envelopes are backfilled.
   KEY_ENVELOPE_R2_MIRROR?:{mirror(scope:unknown,bytes:Uint8Array):Promise<{verified:boolean}>;
       verify(scope:unknown):Promise<boolean>;
+      verifyDiagnostic?(scope:unknown):Promise<EnvelopeReplicaDiagnostic>;
       mirrorRebaseline?(approval:unknown,scope:unknown,bytes:Uint8Array):Promise<{verified:boolean}>;
       verifyRebaseline?(approval:unknown,scope:unknown):Promise<boolean>;
       rebaselineReady?():Promise<boolean>};
@@ -268,11 +271,12 @@ export class KeyEnvelopeReadiness extends WorkerEntrypoint<Env>{
   // performed at baseline begin/commit, not on each 1 MiB chunk phase.
   committed(...args:Parameters<KeyEnvelopeRegistry["committed"]>){return registry(this.env).committed(...args);}
   resolveCommitted(...args:Parameters<KeyEnvelopeRegistry["resolveCommitted"]>){return registry(this.env).resolveCommitted(...args);}
-  async verifyReplica(raw:unknown){
-    const scope=parseEnvelopeScope(raw);
-    if(!this.env.KEY_ENVELOPE_R2_MIRROR)throw Error("key_envelope_replica_unconfigured");
-    return await registry(this.env).committed(scope)===true&&
-      await this.env.KEY_ENVELOPE_R2_MIRROR.verify(scope)===true&&
-      await registry(this.env).committed(scope)===true;
+  verifyReplica(raw:unknown){
+    return createEnvelopeReadiness(()=>registry(this.env),this.env.KEY_ENVELOPE_R2_MIRROR).verifyReplica(raw);
+  }
+  // Same exact four committed checks and provider byte read as verifyReplica.
+  // Only rebaseline owner diagnostics consume this fixed failure enum.
+  verifyReplicaDiagnostic(raw:unknown):Promise<EnvelopeReplicaDiagnostic>{
+    return createEnvelopeReadiness(()=>registry(this.env),this.env.KEY_ENVELOPE_R2_MIRROR).verifyReplicaDiagnostic(raw);
   }
 }

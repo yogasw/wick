@@ -190,9 +190,9 @@ export function createPhysicalAuthority(d:PhysicalAuthorityDeps){
  // Trusted same-authority read for a proposed rebaseline, never a machine
  // authentication substitute. Pending generation or inconsistent receipt
  // prevents rotation; this does not mutate any state or expose ciphertext.
- async function rebaselineHead(c:PhysicalChain){
+ async function rebaselineHeadWithEvidence(c:PhysicalChain,checkCurrent:(c:PhysicalChain)=>Promise<void>){
   c=orderedPhysicalRPCChain(c);
-  await current(c);
+  await checkCurrent(c);
   const read=()=>d.store.atomic(tx=>{
    const h=exact(tx,c);
    if(h.pending||!Number.isSafeInteger(h.generation)||h.generation<1||h.generation>physicalGenerationLimit||
@@ -206,10 +206,12 @@ export function createPhysicalAuthority(d:PhysicalAuthorityDeps){
   const first=read();
   if(first.committed&&(await digest(enc.encode(JSON.stringify(first.committed.receipt)))!==first.receiptSHA256||
     await d.verifySignature(first.committed.receipt.body,first.committed.receipt.signature)!==true))throw deny();
-  await current(c);
+  await checkCurrent(c);
   if(!eq(read(),first))throw deny();
   return {generation:first.generation,receiptSHA256:first.receiptSHA256};
  }
+ // Local trusted composition only; existing callers retain both full checks.
+ async function rebaselineHead(c:PhysicalChain){return rebaselineHeadWithEvidence(c,current);}
  // Storage leases are independent of HTTP authorization and bound to
  // exactly one pending or committed ciphertext. They never grant list/delete.
  function checkStorageManifest(m:PhysicalDelta,id:string,read:boolean){
@@ -303,5 +305,5 @@ export function createPhysicalAuthority(d:PhysicalAuthorityDeps){
      return receipt;
      });
  }
- return {initialize,ensureInitialized,status,rebaselineHead,revoke,getReceipt,publish,authorizedStorage,next,download};
+ return {initialize,ensureInitialized,status,rebaselineHead,rebaselineHeadWithEvidence,revoke,getReceipt,publish,authorizedStorage,next,download};
 }

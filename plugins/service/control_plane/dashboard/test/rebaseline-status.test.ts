@@ -8,6 +8,7 @@ import {
 } from '../src/owner-view.ts';
 import { loadOwnerOverview } from '../src/owner-client.ts';
 import { rebaselineWindowSeconds } from '../../sync/rebaseline-owner-view.ts';
+import {envelopeReplicaStages} from '../../sync/key-envelope-contract.ts';
 const H = (v: string) => v.repeat(64);
 const now = Date.now(),
   sec = Math.floor(now / 1000);
@@ -262,7 +263,7 @@ test("owner diagnostic copies only an allowlisted stage and never offers approva
 
 test("granular historical root diagnostics remain owner-safe fixed labels without approval",async()=>{
  const stages=["old-root-row","old-root-head","old-root-receipt","old-root-envelope",
-   "old-root-mirror","old-root-live","old-root-recheck"] as const;
+   "old-root-mirror",...envelopeReplicaStages,"old-root-live","old-root-recheck"] as const;
  const labels=new Set<string>();
  for(const stage of stages){
    const response=await loadOwnerOverview({includeAudit:false,request:async()=>Response.json({

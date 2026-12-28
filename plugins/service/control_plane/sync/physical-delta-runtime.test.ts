@@ -156,10 +156,13 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
               }})};
           }} as any;
     const stagedReplica=createRebaselineEnvelopeReplica(immutable,(a,s)=>envelopeRegistry.rebaselineCommitted(a,s));
-    const verifyOldMirror=async(scope:EnvelopeScope)=>{const bytes=mirrors.get(await envelopeReplicaRef(scope));
+    const oldReplicaReads:Record<EnvelopeScope["purpose"],number>={snapshot:0,"workspace-recovery":0,delta:0};
+    const verifyOldMirror=async(scope:EnvelopeScope)=>{oldReplicaReads[scope.purpose]++;
+        const bytes=mirrors.get(await envelopeReplicaRef(scope));
         return !!bytes&&await envelopeRegistry.committed(scope)&&await sha(bytes)===scope.envelopeSHA256&&await envelopeRegistry.committed(scope);
         };
     let baselineLiveReads=0,baselineResolveBlocked=false,baselineLiveBlocked=false;
+    let detailedMirror:import('./key-envelope-contract.ts').EnvelopeReplicaDiagnostic|null=null,throwDetailedMirror=false;
     let afterBaselineLive:(()=>void)|undefined;
     baseline=createChunkProgress({store,productionGraphId:graph,now:()=>now,
       authenticate:async(_w,n,i,c)=>n===node&&i===c,live:async(w,n)=>{
@@ -168,7 +171,8 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
         return !baselineLiveBlocked&&active&&w===workspace&&(n===node||
         n==='old-recipient'||(validatorLive&&n==='recipient'));},
       resolveEnvelope:q=>baselineResolveBlocked?Promise.resolve(null):envelopeRegistry.resolveCommitted(q),
-      verifyPhysicalReplica:async s=>mirrored&&await verifyOldMirror(s),workspaceRecoveryEnabled:true,
+      verifyPhysicalReplica:async s=>mirrored&&await verifyOldMirror(s),
+      verifyPhysicalReplicaDiagnostic:async()=>{if(throwDetailedMirror)throw Error('synthetic private provider exception');return detailedMirror;},workspaceRecoveryEnabled:true,
         verifyWorkspaceReplica:async s=>workspaceMirrored&&await verifyOldMirror(s),
       transfer:async(op,e,lease,body)=>{await baseline.authorizeLease(lease,e,op);
           const k=String(e.manifestSHA256)+':'+String(e.index);
@@ -329,6 +333,16 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     await rootStage({...p,chain:{...chain,rootReceiptSHA256:"f".repeat(64)}},"old-root-receipt");
     try{baselineResolveBlocked=true;await rootStage(p,"old-root-envelope");}finally{baselineResolveBlocked=false;}
     try{mirrored=false;await rootStage(p,"old-root-mirror");}finally{mirrored=true;}
+    const beforeDiagnostic=oldReplicaReads.snapshot;
+    try{
+      detailedMirror={verified:false,stage:"old-root-mirror-provider-body"};
+      await rootStage(p,"old-root-mirror-provider-body");
+      assert.equal(oldReplicaReads.snapshot,beforeDiagnostic,"failure never retries generic provider verification");
+      throwDetailedMirror=true;
+      await rootStage(p,"old-root-mirror-readiness-rpc");
+      assert.equal(oldReplicaReads.snapshot,beforeDiagnostic);
+    }finally{detailedMirror=null;throwDetailedMirror=false;}
+
     try{baselineLiveBlocked=true;await rootStage(p,"old-root-live");}finally{baselineLiveBlocked=false;}
     // Simulate a changed exact durable head only after the remote live check.
     try{
@@ -337,7 +351,32 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     }finally{afterBaselineLive=undefined;store.put(headKey,headValue);}
     assert.deepEqual(store.get(baselineKey),baselineRow);
     assert.deepEqual(db.prepare("SELECT k,v FROM state ORDER BY k").all(),priorState);
+    const beforeReplicaReads={...oldReplicaReads};
     const current=await rebaselineCurrent();
+    assert.deepEqual(Object.fromEntries(Object.entries(oldReplicaReads).map(([purpose,count])=>
+      [purpose,count-beforeReplicaReads[purpose as EnvelopeScope["purpose"]]])),
+      {snapshot:2,"workspace-recovery":2,delta:2},
+      "private rebaseline requires two fresh complete proof passes, not repeated full head traversals");
+    const beforeRace=db.prepare("SELECT k,v FROM state ORDER BY k").all();
+    // Deny a source revoked after first complete proof, before second delta
+    // replica authorization. No previous successful evidence can authorize.
+    let headChecks=0;
+    try{
+      await assert.rejects(runtime.rebaselineCurrent(chain,stage=>{
+        if(stage==="physical-head"&&++headChecks===3)active=false;
+      }));
+      assert.equal(headChecks,3);
+    }finally{active=true;}
+    // Deny lost mirror during second complete proof, not just before it.
+    headChecks=0;
+    try{
+      await assert.rejects(runtime.rebaselineCurrent(chain,stage=>{
+        if(stage==="physical-head"&&++headChecks===3)workspaceMirrored=false;
+      }));
+      assert.equal(headChecks,3);
+    }finally{workspaceMirrored=true;}
+    assert.deepEqual(db.prepare("SELECT k,v FROM state ORDER BY k").all(),beforeRace);
+
     assert.deepEqual(current.head,{generation:1,receiptSHA256:chain.rootReceiptSHA256});
     assert.notEqual(current.baselineCurrentReceiptSHA256,chain.rootReceiptSHA256);
     assert.equal(current.workspaceRecoveryFingerprint,wsRecovery);
