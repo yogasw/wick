@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseRebaselineStatus, rebaselineRef } from '../src/rebaseline-status.ts';
+import { parseRebaselineStatus, rebaselineRef, rebaselineBlockedLabel } from '../src/rebaseline-status.ts';
 import {
   devicePendingApprovals,
   rebaselineApprovalRequired,
@@ -258,4 +258,28 @@ test("owner diagnostic copies only an allowlisted stage and never offers approva
  const invalid=await loadOwnerOverview({includeAudit:false,request:async()=>Response.json({
    ...raw,nodes:[{...raw.nodes[0],rebaselineLastSourceStage:"raw private identifier"},raw.nodes[1]]})});
  assert.equal(invalid.nodes[0].rebaselineLastSourceStage,undefined);
+});
+
+test("granular historical root diagnostics remain owner-safe fixed labels without approval",async()=>{
+ const stages=["old-root-row","old-root-head","old-root-receipt","old-root-envelope",
+   "old-root-mirror","old-root-live","old-root-recheck"] as const;
+ const labels=new Set<string>();
+ for(const stage of stages){
+   const response=await loadOwnerOverview({includeAudit:false,request:async()=>Response.json({
+     nodes:[{...source,rebaseline:undefined,rebaselineBlockedStage:stage,rebaselineLastSourceStage:stage}],
+     mode:"manage",infrastructure:infra
+   })});
+   assert.equal(response.nodes[0].rebaselineBlockedStage,stage);
+   assert.equal(response.nodes[0].rebaselineLastSourceStage,undefined);
+   assert.equal(rebaselineApprovalRequired(response.nodes[0],response.nodes,infra,true,Date.now(),Date.now()),false);
+   const separate=await loadOwnerOverview({includeAudit:false,request:async()=>Response.json({
+     nodes:[{...source,rebaseline:undefined,rebaselineBlockedStage:"readiness-graph",rebaselineLastSourceStage:stage}],
+     mode:"manage",infrastructure:infra
+   })});
+   assert.equal(separate.nodes[0].rebaselineBlockedStage,"readiness-graph");
+   assert.equal(separate.nodes[0].rebaselineLastSourceStage,stage);
+   assert.equal(rebaselineApprovalRequired(separate.nodes[0],separate.nodes,infra,true,Date.now(),Date.now()),false);
+   labels.add(rebaselineBlockedLabel(stage));
+ }
+ assert.equal(labels.size,stages.length);
 });

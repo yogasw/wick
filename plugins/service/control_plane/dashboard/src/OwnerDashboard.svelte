@@ -248,7 +248,7 @@
   function joinRetryFor(node:OwnerNode) {
     return canWrite&&approvalRegistryVerified&&online&&deviceJoinStatusRetry(node,now,updatedAt);
   }
-  let pendingApprovalDevices = $derived(nodes.filter(node=>approvalsFor(node).length>0||runtimeSetupFor(node)||joinRetryFor(node)).length);
+  let pendingApprovalDevices = $derived(nodes.filter(node=>approvalsFor(node).length>0||runtimeSetupFor(node)).length);
   function approvalCheckUnknown(node:OwnerNode){
     if(!canWrite||!infrastructure||node.revokedAt!==null||node.heartbeatStatus==='revoked')return false;
     const current=(view:{checkedAt:number}|undefined)=>Boolean(online&&approvalRegistryVerified&&view&&now-view.checkedAt<=STALE_AFTER_MS);
@@ -1120,13 +1120,16 @@
                   </button>
                 </div>
               </header>
-              {#if pendingApprovals.length||needsRuntimeSetup||needsJoinRetry}
+              {#if pendingApprovals.length||needsRuntimeSetup}
                 <div class="device-approval-badge">
                   <i class="approval-dot" aria-hidden="true"></i><strong>Action required</strong>
-                  <small>{[...pendingApprovals.map(kind=>approvalLabels[kind]),...(needsRuntimeSetup?['Enable DB delta on Wick']:[]),...(needsJoinRetry?['Retry Join status']:[])].join(' · ')}</small>
+                  <small>{[...pendingApprovals.map(kind=>approvalLabels[kind]),...(needsRuntimeSetup?['Enable DB delta on Wick']:[])].join(' · ')}</small>
                 </div>
-              {:else if approvalCheckUnknown(node)}
+              {:else if !needsJoinRetry&&approvalCheckUnknown(node)}
                 <small class="device-approval-unknown">Approval status not fully checked</small>
+              {/if}
+              {#if needsJoinRetry}
+                <small class="device-approval-unknown">Join status unavailable. Retry status only refreshes evidence; it does not approve or restart recovery.</small>
               {/if}
               {#if needsRuntimeSetup}
                 <p class="device-next-step">Enable <strong>Physical delta runtime</strong> on {node.label} before approving its exact backup scope in Gate. {#if !adminLink}Open Wick Manager → Control Plane.{/if}</p>
@@ -1181,7 +1184,7 @@
                     <a class="gate-button" href={adminLink} target="_blank" rel="noopener noreferrer" aria-label={'Open Wick Control Plane for '+node.label}>Open Wick</a>
                   {/if}
                   {#if needsJoinRetry}
-                    <button type="button" onclick={manualRefresh} disabled={quietRefreshing||manualCooldown}>Retry Join status</button>
+                    <button type="button" onclick={manualRefresh} disabled={quietRefreshing||manualCooldown}>Retry status</button>
                   {/if}
                   {#each recipientLinks as peer (peer.id)}
                     <button type="button" onclick={()=>void openRecipient(peer.id,peer.target)}>Go to recipient: {peer.label}</button>

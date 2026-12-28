@@ -22,7 +22,9 @@ const time = (v: unknown) => pos(v, 8_640_000_000_000),
 export const rebaselineBlockedStages = [
   'readiness-graph', 'readiness-validator', 'readiness-owner', 'readiness-envelope',
   'source-live', 'owner-retained', 'validator-live', 'owner-signature', 'prior-exact',
-  'physical-current', 'physical-policy', 'physical-head', 'old-root', 'current-baseline',
+  'physical-current', 'physical-policy', 'physical-head', 'old-root',
+  'old-root-row', 'old-root-head', 'old-root-receipt', 'old-root-envelope',
+  'old-root-mirror', 'old-root-live', 'old-root-recheck', 'current-baseline',
   'workspace-replica', 'current-receipt', 'signed-root-receipt', 'signed-current-receipt',
   'current-recheck', 'current-mismatch', 'proposal', 'final-recheck', 'candidate-row-conflict',
   'expired-recovery-checking', 'expired-preparation-renewing'
