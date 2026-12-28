@@ -127,3 +127,91 @@ echo 'PASS: automatic low-resource pre-clean, explicit flags, low-disk guard, lo
   test -f "$SRC/fe/manager/dist/index.html"
 )
 echo 'PASS: frontend dependency and isolated cache cleanup, existing checkout and dist preservation'
+
+# Installed artifacts are disposable only after a distinct running copy is
+# byte-identical. Exercise the real helper with an isolated sleeping executable
+# and real Debian package metadata; never install a package.
+(
+  eval "$(sed -n '/^cleanup_installed_build_artifacts() {/,/^}$/p' "$deploy")"
+  say() { printf '== %s\n' "$*"; }
+  LOW_RESOURCE=1 NOINSTALL=0 DRY=0 OS=linux ARCH=amd64 APP=wick-test-clean
+  build="$tmp/artifact-build"
+  installed="$tmp/installed"
+  mkdir -p "$build/bin" "$installed" "$tmp/pkg/DEBIAN"
+  cd "$build"
+  printf 'name: %s\nversion: 1.21.0.27-source-build\n' "$APP" >wick.yml
+  candidate="bin/$APP-linux-$ARCH"
+  # Ubuntu's multicall coreutils dispatches by argv[0]; renaming sleep
+  # can fail with "unknown program". Build a tiny standalone executable.
+  cc -x c -o "$installed/$APP" - <<'C'
+#include <unistd.h>
+int main(void) {
+    sleep(120);
+    return 0;
+}
+C
+  cp "$installed/$APP" "$candidate"
+  "$installed/$APP" 120 &
+  live_pid=$!
+  trap 'kill "$live_pid" 2>/dev/null || true; wait "$live_pid" 2>/dev/null || true' EXIT
+  for i in 1 2 3 4 5; do
+    [[ $(readlink -f "/proc/$live_pid/exe") == "$installed/$APP" ]] && break
+    sleep 0.1
+  done
+  test "$(readlink -f "/proc/$live_pid/exe")" = "$installed/$APP"
+
+  make_package() {
+    printf 'Package: %s\nVersion: %s\nArchitecture: amd64\nMaintainer: Test <test@example.test>\nDescription: test fixture\n' "$1" "$2" >"$tmp/pkg/DEBIAN/control"
+    dpkg-deb --root-owner-group --build "$tmp/pkg" "$3" >/dev/null
+  }
+  old="bin/$APP-1.21.0.26-source-build-linux-amd64.deb"
+  current="bin/$APP-1.21.0.27-source-build-linux-amd64.deb"
+  future="bin/$APP-1.21.0.28-source-build-linux-amd64.deb"
+  wrong="bin/$APP-1.21.0.25-source-build-linux-amd64.deb"
+  hard="bin/$APP-1.21.0.24-source-build-linux-amd64.deb"
+  release="bin/$APP-1.21.0-linux-amd64.deb"
+  make_package "$APP" 1.21.0.26-source-build "$old"
+  make_package "$APP" 1.21.0.27-source-build "$current"
+  make_package "$APP" 1.21.0.28-source-build "$future"
+  make_package other-app 1.21.0.25-source-build "$wrong"
+  make_package "$APP" 1.21.0.24-source-build "$hard"
+  ln "$hard" "$tmp/hardlink"
+  make_package "$APP" 1.21.0 "$release"
+  ln -s "$tmp/hardlink" "bin/$APP-1.21.0.23-source-build-linux-amd64.deb"
+  touch bin/tailwindcss bin/wick-test-clean-gate-linux-amd64
+
+  # No-install, dry-run, deferred handover and mismatched candidate retain everything.
+  NOINSTALL=1 cleanup_installed_build_artifacts
+  DRY=1 cleanup_installed_build_artifacts
+  INSTALL_DEFERRED=1 cleanup_installed_build_artifacts
+  for file in "$candidate" "$old" "$current"; do test -f "$file"; done
+  printf 'not the installed binary' > "$candidate"
+  cleanup_installed_build_artifacts
+  test -f "$candidate"
+  test -f "$current"
+  cp "$installed/$APP" "$candidate"
+
+  "$candidate" 120 &
+  candidate_pid=$!
+  trap 'kill "$live_pid" "$candidate_pid" 2>/dev/null || true; wait "$live_pid" "$candidate_pid" 2>/dev/null || true' EXIT
+  for i in 1 2 3 4 5; do
+    [[ "/proc/$candidate_pid/exe" -ef "$candidate" ]] && break
+    sleep 0.1
+  done
+  test "/proc/$candidate_pid/exe" -ef "$candidate"
+  cleanup_installed_build_artifacts
+  test -f "$candidate"
+  kill "$candidate_pid"
+  wait "$candidate_pid" 2>/dev/null || true
+  trap 'kill "$live_pid" 2>/dev/null || true; wait "$live_pid" 2>/dev/null || true' EXIT
+
+  cleanup_installed_build_artifacts
+  for file in "$candidate" "$old" "$current"; do test ! -e "$file"; done
+  test -f "$installed/$APP"
+  kill -0 "$live_pid"
+  for file in "$future" "$wrong" "$hard" "$release"; do test -f "$file"; done
+  test -L "bin/$APP-1.21.0.23-source-build-linux-amd64.deb"
+  test -f bin/tailwindcss
+  test -f bin/wick-test-clean-gate-linux-amd64
+)
+echo 'PASS: verified install artifact cleanup, deferred/no-install/failure retention, package identity and unrelated files'

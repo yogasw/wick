@@ -109,7 +109,14 @@ private npm/Bun/Node caches, and the templ compiler cache before compiling Go.
 Build logs report filesystem headroom every 30 seconds. The optional swap file
 requires permission to enable swap. It is removed at normal exit along with
 the temporary Go cache. After cleanup, the script installs the result using the usual reload flow.
-Use `--no-install` to keep the candidate without installing it.
+After successful installation, low-resource mode verifies that a live app is
+running from a separate installed executable matching the candidate bytes.
+It then removes the redundant build binary and, when package metadata can be
+verified, the current and older matching source-build Debian installers in
+the app's `bin/` directory. It does not delete installed binaries, rollback
+copies, newer or unrelated packages, sidecars, or build tools. A failed or
+deferred install, or an unverifiable running executable, leaves the build
+artifacts intact. Use `--no-install` to keep the candidate without installing it.
 
 Low-resource mode automatically cleans the host's Go build/module and npm
 caches **before** the resource check, and cleans build caches after a
