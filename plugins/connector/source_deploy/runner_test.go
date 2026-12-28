@@ -63,6 +63,26 @@ func TestDeployRunsScriptWithProfileArgs(t *testing.T) {
 	}
 }
 
+func TestDeployMergeProfileFlags(t *testing.T) {
+	svc := New(t.TempDir())
+	script := writeScript(t, `echo "args:$*"`)
+	if _, err := svc.SaveProfile(Profile{Name: "dev", Script: script, Args: []string{"--ref", "old", "--force", "--after-build", "/hook"}}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := svc.Start(context.Background(), StartOptions{ArgsMode: "merge", ExtraArgs: []string{"--ref", "develop", "--force"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := waitDone(t, svc, r.ID)
+	if st.State != StateSucceeded || !strings.Contains(st.Tail, "args:--after-build /hook --ref develop --force") {
+		t.Fatalf("state=%s args=%q tail=%q", st.State, st.Args, st.Tail)
+	}
+	profile, err := svc.resolveProfile("dev")
+	if err != nil || strings.Join(profile.Args, " ") != "--ref old --force --after-build /hook" {
+		t.Fatalf("saved profile changed: %v, %v", profile.Args, err)
+	}
+}
+
 func TestDeployFailureKeepsExitCode(t *testing.T) {
 	svc := New(t.TempDir())
 	script := writeScript(t, `echo "== test"; echo boom >&2; exit 3`)

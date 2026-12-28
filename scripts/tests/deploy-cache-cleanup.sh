@@ -94,3 +94,36 @@ grep -q 'supports the wick build only' "$tmp/output"
 test ! -s "$TRACE"
 
 echo 'PASS: automatic low-resource pre-clean, explicit flags, low-disk guard, lock, cache errors and dry-run'
+
+# The frontend cleanup step uses build-private caches and only removes nested
+# dependencies from a checkout the current invocation created. Load the real
+# helper without running the deploy entry point or requiring a writable cgroup.
+(
+  eval "$(sed -n '/^limited_build_step() {/,/^}$/p' "$deploy")"
+  run() { "$@"; }
+  export SRC="$tmp/cleanup-src"
+  export NPM_CONFIG_CACHE="$tmp/private/npm" BUN_INSTALL_CACHE_DIR="$tmp/private/bun" NODE_COMPILE_CACHE="$tmp/private/node"
+  mkdir -p "$tmp/private" "$tmp/host-node-cache" "$SRC/fe/node_modules" "$SRC/fe/manager/node_modules" "$SRC/fe/manager/dist"
+  touch "$SRC/fe/node_modules/.wick-lock-sha" "$SRC/fe/manager/dist/index.html"
+  for cache in "$NPM_CONFIG_CACHE" "$BUN_INSTALL_CACHE_DIR" "$NODE_COMPILE_CACHE"; do
+    mkdir -p "$cache"
+    touch "$cache/temporary"
+  done
+  : >"$TRACE"
+  FRESH_WICK_CHECKOUT=0
+  limited_build_step wick-cli true
+  test ! -e "$SRC/fe/node_modules"
+  test -d "$SRC/fe/manager/node_modules"
+  test -f "$SRC/fe/manager/dist/index.html"
+  test -d "$tmp/host-node-cache"
+  for cache in "$NPM_CONFIG_CACHE" "$BUN_INSTALL_CACHE_DIR" "$NODE_COMPILE_CACHE"; do test ! -e "$cache"; done
+  grep -Fxq 'go clean -cache' "$TRACE"
+
+  mkdir -p "$SRC/fe/node_modules"
+  touch "$SRC/fe/node_modules/.wick-lock-sha"
+  FRESH_WICK_CHECKOUT=1
+  limited_build_step wick-cli true
+  test ! -e "$SRC/fe/manager/node_modules"
+  test -f "$SRC/fe/manager/dist/index.html"
+)
+echo 'PASS: frontend dependency and isolated cache cleanup, existing checkout and dist preservation'

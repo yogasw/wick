@@ -127,6 +127,7 @@ run_deploy 0 --src "$fresh" --ref test-feature --low-resource --swap-mib 640 --d
 test ! -e "$tmp/never-cloned"
 test ! -s "$TRACE"
 grep -Fq "clone wick (test-feature) -> $fresh" "$tmp/output"
+grep -Fq "git clone --quiet --depth 1 --single-branch --no-tags --branch test-feature" "$tmp/output"
 grep -q 'source-dependent checks and exact build commands require a real checkout' "$tmp/output"
 grep -q 'planned: install/reload' "$tmp/output"
 grep -q 'dry-run: hook not executed' "$tmp/output"
@@ -135,7 +136,11 @@ test ! -e "$tmp/never-cloned"
 test ! -s "$TRACE"
 grep -q 'planned: leave the result in bin/' "$tmp/output"
 ! grep -q 'planned: install/reload' "$tmp/output"
-echo 'PASS: ordered hooks, failures, lock, dry-run, validation, fresh source preview and standard success'
+run_deploy 0 --src "$fresh" --ref test-feature --dry-run --no-install
+grep -Fq "git clone --quiet --branch test-feature" "$tmp/output"
+! grep -q -- '--depth 1' "$tmp/output"
+test ! -e "$tmp/never-cloned"
+echo 'PASS: ordered hooks, failures, lock, dry-run, validation, shallow and standard clone preview'
 
 # Exercise the same CLI entry point as a Deploy from Source plugin profile.
 # Build/test/install are stubbed; Git really clones an isolated local fixture.

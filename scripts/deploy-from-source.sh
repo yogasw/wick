@@ -175,9 +175,17 @@ limited_build_step() {
     if [[ -f "$deps/.wick-lock-sha" && ! -L "$deps" ]]; then
       du -sh "$deps"
       rm -rf -- "$deps"
+      # Only remove nested workspace dependencies in a checkout we created.
+      # Existing checkouts may contain operator-owned files or mounts.
+      if [[ ${FRESH_WICK_CHECKOUT:-0} == 1 ]]; then
+        find "$SRC/fe" -xdev -type d -name node_modules -prune \
+          -exec rm -rf --one-file-system -- {} +
+      fi
       echo "Released frontend dependencies after frontend preparation"
     fi
-    npm --logs-max=0 cache clean --force || echo "Could not clear npm cache" >&2
+    # These caches belong solely to this limited build, not the host runtime.
+    rm -rf --one-file-system -- "$NPM_CONFIG_CACHE" "$BUN_INSTALL_CACHE_DIR" "$NODE_COMPILE_CACHE"
+    go clean -cache || echo "Could not clear templ compilation cache" >&2
   fi
   if [[ $stage != wick-fe-build ]]; then
     run nice -n 10 "$@"
@@ -663,6 +671,7 @@ local_pull() {
 }
 
 wick_self() {
+  FRESH_WICK_CHECKOUT=0
   DIR="${DIR:-$HOME/wick-agent}"; APP="${APP:-$(basename "$DIR")}"
   need_pkgs git curl tar
   if [ "$LOCAL" = 1 ]; then
@@ -694,7 +703,12 @@ wick_self() {
     fi
   else
     say "clone wick ($REF) -> $SRC"
-    run git clone --quiet --branch "$REF" https://github.com/yogasw/wick.git "$SRC"
+    if [ "$LOW_RESOURCE" = 1 ]; then
+      run git clone --quiet --depth 1 --single-branch --no-tags --branch "$REF" https://github.com/yogasw/wick.git "$SRC"
+    else
+      run git clone --quiet --branch "$REF" https://github.com/yogasw/wick.git "$SRC"
+    fi
+    FRESH_WICK_CHECKOUT=1
     if [ "$DRY" = 1 ]; then
       echo "   (dry-run: source checkout is not available; nothing cloned)"
       echo "   planned: prepare toolchain and frontend, build Wick CLI and app"
@@ -1049,11 +1063,13 @@ run_limited_build() (
 
   cgroup="$controller/wick-build-$$"
   work_dir=
+  go_cache_dir=
   swap_file=
   release_build_resources() {
     local result=0
     if rmdir "$cgroup"; then
-      if [[ -n "$work_dir" ]]; then rm -rf -- "$work_dir" || result=1; fi
+      if [[ -n "$work_dir" ]]; then rm -rf --one-file-system -- "$work_dir" || result=1; fi
+      if [[ -n "$go_cache_dir" ]]; then rm -rf --one-file-system -- "$go_cache_dir" || result=1; fi
     else
       echo "Build processes still present in $cgroup; retaining temporary files" >&2
       return 1
@@ -1081,7 +1097,10 @@ run_limited_build() (
   fi
 
   work_dir=$(mktemp -d "$scratch/wick-build.XXXXXX")
-  mkdir "$work_dir/mod" "$work_dir/cache" "$work_dir/go-tmp"
+  # Separate compiler objects from module downloads when state and scratch
+  # live on different filesystems. Both are covered by the disk guard.
+  go_cache_dir=$(mktemp -d "$state/go-cache.XXXXXX")
+  mkdir "$work_dir/mod" "$work_dir/go-tmp" "$work_dir/npm" "$work_dir/bun" "$work_dir/node"
   stop_build() {
     echo "Stopping build: $1"
     local pid attempt
@@ -1093,7 +1112,8 @@ run_limited_build() (
   }
   (
     export GOMAXPROCS=1 GOMEMLIMIT=750MiB
-    export GOMODCACHE="$work_dir/mod" GOCACHE="$work_dir/cache" GOTMPDIR="$work_dir/go-tmp"
+    export GOMODCACHE="$work_dir/mod" GOCACHE="$go_cache_dir" GOTMPDIR="$work_dir/go-tmp"
+    export NPM_CONFIG_CACHE="$work_dir/npm" BUN_INSTALL_CACHE_DIR="$work_dir/bun" NODE_COMPILE_CACHE="$work_dir/node"
     printf '%s\n' "$BASHPID" > "$cgroup/cgroup.procs"
     # A pull may update the script on disk. Keep the already parsed build
     # inside this cgroup so it cannot add a second supervisor or swap file.
@@ -1104,8 +1124,14 @@ run_limited_build() (
   ) &
   build_pid=$!
   trap 'stop_build "wrapper interrupted"' INT TERM
+  next_disk_report=0
   while kill -0 "$build_pid" 2>/dev/null; do
     disk=$(disk_mib)
+    if ((SECONDS >= next_disk_report)); then
+      echo "Build disk headroom (MiB):"
+      df -Pm -- "$work_dir" "$go_cache_dir" || true
+      next_disk_report=$((SECONDS + 30))
+    fi
     available=$(available_mib)
     committed=$(awk '$1=="total_rss" || $1=="total_swap" {n+=$2} END {print int(n/1048576)}' "$cgroup/memory.stat")
     if ((disk < 768)); then stop_build "only ${disk} MiB free on a build filesystem"; break; fi
