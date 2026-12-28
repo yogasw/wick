@@ -184,3 +184,32 @@ test('stale or readonly or incompatible successor summary never shows owner acti
   await page.reload()
   await expect(action).toHaveCount(0)
 })
+
+
+test('unavailable Join status is a read-only retry, not an owner action required', async ({page}) => {
+  const {infrastructure,nodes}=fixture(Date.now())
+  const source=nodes()[0], recipient=nodes()[1]
+  const statusOnly=[{...source,rebaseline:undefined},{
+    ...recipient,rebaseline:undefined,joinSuccessor:undefined,
+    logicalJoins:[{peerId:'kilo',role:'recipient',state:'status-unavailable',
+      sourceTrustExpiresAt:null,resumeAvailable:false,match:'not-verified',r2Restore:null}]
+  }]
+  let reads=0,mutations=0
+  await page.route('**/v1/nodes', route=>{
+    expect(route.request().method()).toBe('GET')
+    reads++
+    return route.fulfill({json:{nodes:statusOnly,mode:'manage',infrastructure}})
+  })
+  await page.route('**/v1/audit', route=>route.fulfill({json:{events:[]}}))
+  await page.route('**/v1/pairings/**',route=>{mutations++;return route.fulfill({status:403})})
+  await page.goto('/#devices')
+  const card=page.getByRole('article',{name:'Device Light node'})
+  await expect(card.getByText('Join status unavailable.',{exact:false})).toBeVisible()
+  await expect(card.getByText('Action required',{exact:true})).toHaveCount(0)
+  await expect(page.locator('#dock-device-approval-description')).toHaveCount(0)
+  await expect(card.getByRole('button',{name:'Retry status',exact:true})).toBeVisible()
+  const before=reads
+  await card.getByRole('button',{name:'Retry status',exact:true}).click()
+  await expect.poll(()=>reads).toBeGreaterThan(before)
+  expect(mutations).toBe(0)
+})

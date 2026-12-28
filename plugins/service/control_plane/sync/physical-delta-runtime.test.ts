@@ -159,11 +159,15 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     const verifyOldMirror=async(scope:EnvelopeScope)=>{const bytes=mirrors.get(await envelopeReplicaRef(scope));
         return !!bytes&&await envelopeRegistry.committed(scope)&&await sha(bytes)===scope.envelopeSHA256&&await envelopeRegistry.committed(scope);
         };
-    let baselineLiveReads=0;
+    let baselineLiveReads=0,baselineResolveBlocked=false,baselineLiveBlocked=false;
+    let afterBaselineLive:(()=>void)|undefined;
     baseline=createChunkProgress({store,productionGraphId:graph,now:()=>now,
-      authenticate:async(_w,n,i,c)=>n===node&&i===c,live:async(w,n)=>{baselineLiveReads++;return active&&w===workspace&&(n===node||
+      authenticate:async(_w,n,i,c)=>n===node&&i===c,live:async(w,n)=>{
+        baselineLiveReads++;
+        afterBaselineLive?.();
+        return !baselineLiveBlocked&&active&&w===workspace&&(n===node||
         n==='old-recipient'||(validatorLive&&n==='recipient'));},
-      resolveEnvelope:q=>envelopeRegistry.resolveCommitted(q),
+      resolveEnvelope:q=>baselineResolveBlocked?Promise.resolve(null):envelopeRegistry.resolveCommitted(q),
       verifyPhysicalReplica:async s=>mirrored&&await verifyOldMirror(s),workspaceRecoveryEnabled:true,
         verifyWorkspaceReplica:async s=>workspaceMirrored&&await verifyOldMirror(s),
       transfer:async(op,e,lease,body)=>{await baseline.authorizeLease(lease,e,op);
@@ -307,6 +311,32 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     assert.equal((await call('initialize',rawChain,undefined,node,true)).status,403);
     assert.equal(rootChecks,3,'replayed proof must not reach root check');
     const priorState=db.prepare("SELECT k,v FROM state ORDER BY k").all();
+    // Granular diagnostic observations must describe the precise rejection
+    // without returning raw scope, receipt, envelope or provider error.
+    const rootStage=async(policy:typeof p,expected:import("./rebaseline-owner-view.ts").RebaselineBlockedStage)=>{
+      let observed:import("./rebaseline-owner-view.ts").RebaselineBlockedStage="old-root";
+      await assert.rejects(baseline.rebaselineBaselineEvidence(policy,value=>{observed=value;}));
+      assert.equal(observed,expected);
+    };
+    const baselineKey="chunk:manifest:"+baselineDigest;
+    const baselineRow=store.get(baselineKey);
+    const heads=store.list("chunk:verified-head:",16);
+    assert.equal(heads.length,1);
+    const [headKey,headValue]=heads[0];
+    await rootStage({...p,baselineManifestSHA256:"f".repeat(64)},"old-root-row");
+    await rootStage({...p,baselineKeyId:"different"},"old-root-row");
+    try{store.remove(headKey);await rootStage(p,"old-root-head");}finally{store.put(headKey,headValue);}
+    await rootStage({...p,chain:{...chain,rootReceiptSHA256:"f".repeat(64)}},"old-root-receipt");
+    try{baselineResolveBlocked=true;await rootStage(p,"old-root-envelope");}finally{baselineResolveBlocked=false;}
+    try{mirrored=false;await rootStage(p,"old-root-mirror");}finally{mirrored=true;}
+    try{baselineLiveBlocked=true;await rootStage(p,"old-root-live");}finally{baselineLiveBlocked=false;}
+    // Simulate a changed exact durable head only after the remote live check.
+    try{
+      afterBaselineLive=()=>store.remove(headKey);
+      await rootStage(p,"old-root-recheck");
+    }finally{afterBaselineLive=undefined;store.put(headKey,headValue);}
+    assert.deepEqual(store.get(baselineKey),baselineRow);
+    assert.deepEqual(db.prepare("SELECT k,v FROM state ORDER BY k").all(),priorState);
     const current=await rebaselineCurrent();
     assert.deepEqual(current.head,{generation:1,receiptSHA256:chain.rootReceiptSHA256});
     assert.notEqual(current.baselineCurrentReceiptSHA256,chain.rootReceiptSHA256);
