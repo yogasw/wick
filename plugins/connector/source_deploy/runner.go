@@ -256,7 +256,8 @@ func (s *Service) resolveProfile(name string) (Profile, error) {
 // StartOptions overrides a profile for one run.
 type StartOptions struct {
 	Profile   string
-	ExtraArgs []string // appended after the profile's args
+	ExtraArgs []string // per-run arguments
+	ArgsMode  string   // auto (default), merge, append, replace
 	StartedBy string
 	SessionID string
 }
@@ -274,6 +275,10 @@ func (s *Service) Start(ctx context.Context, o StartOptions) (Run, error) {
 	if err != nil {
 		return Run{}, err
 	}
+	args, err := resolveDeployArgs(scriptLabel(p.Script), o.ArgsMode, p.Args, o.ExtraArgs)
+	if err != nil {
+		return Run{}, err
+	}
 	if err := os.MkdirAll(s.runsDir(), 0o700); err != nil {
 		return Run{}, err
 	}
@@ -286,7 +291,6 @@ func (s *Service) Start(ctx context.Context, o StartOptions) (Run, error) {
 	if err != nil {
 		return Run{}, err
 	}
-	args := append(append([]string{}, p.Args...), o.ExtraArgs...)
 	r := Run{
 		ID:        id,
 		Profile:   p.Name,

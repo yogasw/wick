@@ -1,6 +1,7 @@
 package login
 
 import (
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -236,10 +237,10 @@ func TestAdvancedRecheckOnlyReturnsExistingSessionGrant(t *testing.T) {
 	if m.sensitiveGrant(req(verify, "a"), u.ID, "admin-advanced") {
 		t.Fatal("recheck created a grant")
 	}
-	if w := check(verify, "a"); w.Code != 200 || strings.Contains(w.Body.String(), "data-explicit") || !strings.Contains(w.Body.String(), "passkey-cancel") || !strings.Contains(w.Body.String(), "passkey-recheck") {
+	if w := check(verify, "a"); w.Code != 200 || !strings.Contains(w.Body.String(), `data-require-click="false"`) || !strings.Contains(w.Body.String(), "/public/lib/wick-passkey.js") {
 		t.Fatal("advanced unlock does not auto-prompt or allow cancellation")
 	}
-	if w := check("/auth/passkey/verify?gate=webtty", "a"); !strings.Contains(w.Body.String(), "data-explicit") {
+	if w := check("/auth/passkey/verify?gate=webtty", "a"); !strings.Contains(w.Body.String(), `data-require-click="true"`) {
 		t.Fatal("terminal gate unexpectedly auto-prompts")
 	}
 	if !m.markSensitiveGrant(req(verify, "a"), u.ID, "admin-advanced") {
@@ -257,6 +258,79 @@ func TestAdvancedRecheckOnlyReturnsExistingSessionGrant(t *testing.T) {
 	m.sensitiveGrants[sensitiveGrantKey(req(verify, "a"), u.ID, "admin-advanced")] = time.Now().Add(-time.Second)
 	if w := check(verify+"&recheck=1", "a"); w.Code != http.StatusPreconditionRequired {
 		t.Fatal("expired grant accepted", w.Code)
+	}
+}
+
+func TestSharedPasskeyVerificationCard(t *testing.T) {
+	cfg := policyConfig{passkey: true, reverify: 24}
+	m := NewMiddleware(nil, cfg)
+	h := &Handler{cfg: cfg, midd: m}
+	u := &entity.User{ID: "user", Email: "user@example.com", Approved: true}
+	for _, tc := range []struct {
+		gate, title, body string
+		explicit          bool
+	}{
+		{"", "Verify it's you", "Wick asks again every 24 hours.", false},
+		{"admin-advanced", "Unlock Admin", "up to 24 hours.", false},
+		{"webtty", "Unlock Web Terminal", "use the web terminal.", true},
+		{"provider-terminal", "Unlock Provider Terminal", "use the provider terminal.", true},
+	} {
+		t.Run(tc.gate, func(t *testing.T) {
+			r := httptest.NewRequest("GET", "https://wick.example.com/auth/passkey/verify?gate="+tc.gate, nil)
+			r = r.WithContext(WithUser(r.Context(), u, nil))
+			r.AddCookie(&http.Cookie{Name: sessionCookieName(), Value: "session"})
+			w := httptest.NewRecorder()
+			h.passkeyVerifyPage(w, r)
+			body := html.UnescapeString(w.Body.String())
+			if w.Code != http.StatusOK {
+				t.Fatalf("status %d", w.Code)
+			}
+			for _, want := range []string{tc.title, tc.body, "passkey-verification-root", "/public/lib/wick-passkey.js", "/public/js/passkey.js"} {
+				if !strings.Contains(body, want) {
+					t.Errorf("missing %q", want)
+				}
+			}
+			if strings.Contains(body, `data-require-click="true"`) != tc.explicit {
+				t.Fatal("unexpected prompt activation policy")
+			}
+		})
+	}
+}
+
+func TestSharedPasskeyRecheckPreservesProofScope(t *testing.T) {
+	cfg := policyConfig{passkey: true, reverify: 24}
+	m := NewMiddleware(nil, cfg)
+	h := &Handler{cfg: cfg, midd: m}
+	u := &entity.User{ID: "user", Email: "user@example.com", Approved: true}
+	request := func(gate string, proof time.Time) *http.Request {
+		value, err := encryptSession(cfg.SessionSecret(), u.ID, nil, time.Hour, sessionAuth{PasskeyAt: proof.Unix()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("GET", "https://wick.example.com/auth/passkey/verify?recheck=1&gate="+gate, nil)
+		r = r.WithContext(WithUser(r.Context(), u, nil))
+		r.AddCookie(&http.Cookie{Name: sessionCookieName(), Value: value})
+		return r
+	}
+	check := func(r *http.Request, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.passkeyVerifyPage(w, r)
+		if w.Code != want {
+			t.Fatalf("status %d, want %d: %s", w.Code, want, w.Body.String())
+		}
+	}
+	check(request("", time.Now()), http.StatusOK)
+	check(request("", time.Now().Add(-time.Hour)), http.StatusPreconditionRequired)
+	r := request("webtty", time.Now())
+	check(r, http.StatusPreconditionRequired)
+	if !m.markSensitiveGrant(r, u.ID, "webtty") {
+		t.Fatal("could not set terminal grant")
+	}
+	check(r, http.StatusOK)
+	check(request("webtty", time.Now()), http.StatusPreconditionRequired)
+	if m.sensitiveGrant(r, u.ID, "admin-advanced") || m.sensitiveGrant(r, u.ID, "provider-terminal") {
+		t.Fatal("terminal proof crossed grant scope")
 	}
 }
 

@@ -85,16 +85,38 @@ with a writable cgroup v1 memory controller.
 bash scripts/deploy-from-source.sh --src "$PWD" --ref develop --low-resource --swap-mib 640
 ```
 
-In **Deploy from Source**, append `--low-resource` and, optionally,
-`--swap-mib 640` to the profile args. The script URL stays the same.
+In **Deploy from Source**, save `--low-resource` and, optionally,
+`--swap-mib 640` in the profile args. Use the official script URL for your
+chosen branch (for example, `develop`).
+
+For a single run, **args_mode** defaults to `auto`: the official Unix Wick
+script replaces matching saved flags with run arguments and adds new flags
+without duplicating them. Supplying a before/after hook replaces that phase's
+saved hook list; distinct hooks in the new list still run in order. The
+saved profile is unchanged. Use `merge` to opt a compatible local wrapper
+into the same behavior, `append` for literal concatenation (the default for
+custom scripts and PowerShell), or `replace` to replace all profile args,
+including the command. Unknown flags in merge mode require append or replace.
 
 This mode reserves system memory, stops the build if memory or disk headroom
-runs low, and keeps Go caches and intermediates in `TMPDIR` or `/tmp`. It
-builds frontend workspaces one at a time without minifying assets and removes
-the generated npm dependencies before compiling Go. The optional swap file
+runs low, and uses a shallow single-branch clone for a fresh checkout.
+Go modules and intermediates use `TMPDIR` (or `/tmp`); the isolated compiler
+cache uses the Wick build state directory, spreading disk pressure when
+these are separate filesystems. Both remain under the disk guard. It
+builds frontend workspaces one at a time without minifying assets, releases
+generated npm dependencies (including nested directories in fresh checkouts),
+private npm/Bun/Node caches, and the templ compiler cache before compiling Go.
+Build logs report filesystem headroom every 30 seconds. The optional swap file
 requires permission to enable swap. It is removed at normal exit along with
 the temporary Go cache. After cleanup, the script installs the result using the usual reload flow.
-Use `--no-install` to keep the candidate without installing it.
+After successful installation, low-resource mode verifies that a live app is
+running from a separate installed executable matching the candidate bytes.
+It then removes the redundant build binary and, when package metadata can be
+verified, the current and older matching source-build Debian installers in
+the app's `bin/` directory. It does not delete installed binaries, rollback
+copies, newer or unrelated packages, sidecars, or build tools. A failed or
+deferred install, or an unverifiable running executable, leaves the build
+artifacts intact. Use `--no-install` to keep the candidate without installing it.
 
 Low-resource mode automatically cleans the host's Go build/module and npm
 caches **before** the resource check, and cleans build caches after a

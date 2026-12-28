@@ -442,24 +442,26 @@ func (h *Handler) passkeyVerifyPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	advanced := sensitiveGrantScope(gate) == "admin-advanced"
-	if advanced {
-		// Recheck only an already granted browser-session proof. No grant is
-		// created here; the destination still enforces its own authorization.
-		granted := user.Approved && h.midd.sensitiveGrant(r, user.ID, gate)
-		if r.URL.Query().Get("recheck") == "1" {
-			if !granted {
-				http.Error(w, "Admin is still locked", http.StatusPreconditionRequired)
-				return
-			}
-			writePasskeyJSON(w, map[string]string{"redirect": next})
+	// Recheck only existing proofs; never mint a grant or refresh its lifetime.
+	// A gate-less verification can also be a profile step-up, so require a
+	// recent proof rather than relying on the longer periodic login window.
+	if r.URL.Query().Get("recheck") == "1" {
+		granted := user.Approved && h.midd.recentPasskeyProof(r)
+		if gate != "" {
+			granted = user.Approved && h.midd.sensitiveGrant(r, user.ID, gate)
+		}
+		if !granted {
+			http.Error(w, "Verification still required", http.StatusPreconditionRequired)
 			return
 		}
-		if granted {
-			http.Redirect(w, r, next, http.StatusSeeOther)
-			return
-		}
+		writePasskeyJSON(w, map[string]string{"redirect": next})
+		return
 	}
-	view.PasskeyVerifyPage(user, next, h.passkeyReverifyHours(), gate, advanced, gate == "" && h.midd.sessionsTracked() && sessionIDFrom(r.Context()) != "").Render(r.Context(), w)
+	if gate != "" && user.Approved && h.midd.sensitiveGrant(r, user.ID, gate) {
+		http.Redirect(w, r, next, http.StatusSeeOther)
+		return
+	}
+	view.PasskeyVerifyPage(user, h.passkeyReverifyHours(), gate, advanced, gate == "" && h.midd.sessionsTracked() && sessionIDFrom(r.Context()) != "").Render(r.Context(), w)
 }
 
 func (h *Handler) beginPasskeyVerify(w http.ResponseWriter, r *http.Request) {

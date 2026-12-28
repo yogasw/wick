@@ -65,7 +65,8 @@ Flags
   --force-fe-deps  rerun npm ci even when package-lock.json and node_modules are unchanged
   --dry-run        print what would run, change nothing
   --low-resource   wick: use Linux cgroup v1 memory and disk guards; clean Go/npm
-                   caches before the resource check and after a successful build
+                   caches before the resource check and after a successful build;
+                   remove verified installed binary duplicates and source-build installers
   --swap-mib N     with --low-resource, allocate N MiB of optional temporary swap
   --clean-caches-before  wick: clear Go build/module and npm caches before checking
                          build resources (automatic with --low-resource; no app data or backups)
@@ -198,9 +199,17 @@ limited_build_step() {
     if [[ -f "$deps/.wick-lock-sha" && ! -L "$deps" ]]; then
       du -sh "$deps"
       rm -rf -- "$deps"
+      # Only remove nested workspace dependencies in a checkout we created.
+      # Existing checkouts may contain operator-owned files or mounts.
+      if [[ ${FRESH_WICK_CHECKOUT:-0} == 1 ]]; then
+        find "$SRC/fe" -xdev -type d -name node_modules -prune \
+          -exec rm -rf --one-file-system -- {} +
+      fi
       echo "Released frontend dependencies after frontend preparation"
     fi
-    npm --logs-max=0 cache clean --force || echo "Could not clear npm cache" >&2
+    # These caches belong solely to this limited build, not the host runtime.
+    rm -rf --one-file-system -- "$NPM_CONFIG_CACHE" "$BUN_INSTALL_CACHE_DIR" "$NODE_COMPILE_CACHE"
+    go clean -cache || echo "Could not clear templ compilation cache" >&2
   fi
   if [[ $stage != wick-fe-build ]]; then
     run nice -n 10 "$@"
@@ -541,6 +550,7 @@ install_build() {
         # keep that gate closed until its own timeout.
         run "$PWD/$bin" reload --binary "$PWD/$bin" ${sudo:+--sudo} -y --stage || \
           die "could not stage the candidate for the admin auto-detect gate"
+        INSTALL_DEFERRED=1
         echo "   candidate staged; the daemon will hand over after this deploy call returns"
       else
         say "swap + zero-downtime reload"
@@ -570,6 +580,73 @@ install_build() {
   # must not turn a completed build+install into exit 64. The next status
   # check/callback reports the actual runtime state.
   run "$APP" version || echo "   warning: version check failed; build/install completed"
+}
+
+# Low-resource installs do not need a second copy of the installed binary
+# or old source-build installers. Verify the live executable rather than
+# command -v: a launcher on PATH can point to an old or different binary.
+cleanup_installed_build_artifacts() {
+  [[ "$LOW_RESOURCE" == 1 && "$NOINSTALL" == 0 && "$DRY" == 0 && "$OS" == linux ]] || return 0
+  [[ ${INSTALL_DEFERRED:-0} == 0 ]] || return 0
+  local name version candidate pid live="" path package_version
+
+  name=$(awk '/^name:/{print $2; exit}' wick.yml)
+  name=${name:-$APP}
+  version=$(awk '/^version:/{print $2; exit}' wick.yml)
+  # Limit this operation to the Wick-generated source-build output names.
+  [[ $name =~ ^[a-zA-Z0-9_-]+$ && $APP =~ ^[a-zA-Z0-9_-]+$ && $ARCH =~ ^[a-z0-9]+$ &&
+     $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+-source-build$ ]] || return 0
+  [[ -d bin && ! -L bin && -O bin ]] || return 0
+  candidate="$(pwd -P)/bin/$name-$OS-$ARCH"
+  [[ -f $candidate && ! -L $candidate && -O $candidate &&
+     $(stat -c %h -- "$candidate") == 1 ]] || return 0
+
+  # Only remove staging if a running app has the same bytes in a distinct
+  # installed file. Refuse to remove in-place, symlinked or unverified builds.
+  for pid in $(pgrep -x "$APP" 2>/dev/null || true); do
+    path=$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)
+    [[ -n $path && -f $path && $path != "$(dirname "$candidate")/"* &&
+       ! "$candidate" -ef "$path" ]] || continue
+    if cmp -s -- "$candidate" "/proc/$pid/exe" && cmp -s -- "$candidate" "$path"; then
+      live=$path
+      break
+    fi
+  done
+  if [[ -z $live ]]; then
+    echo "   retaining build artifacts: installed executable not verified"
+    return 0
+  fi
+
+  # Another process could be executing the build-directory binary itself.
+  # Retain it rather than removing an in-use executable.
+  for path in /proc/[0-9]*/exe; do
+    if [[ "$candidate" -ef "$path" ]]; then
+      echo "   retaining build artifacts: candidate executable is still in use"
+      return 0
+    fi
+  done
+
+  say "cleanup verified source-build artifacts"
+  # Restrict deletions to regular, singly-linked files in this build's bin/.
+  # dpkg-deb verifies the package identity; unknown or newer packages remain.
+  if command -v dpkg-deb >/dev/null 2>&1; then
+    for path in "$(dirname "$candidate")/$name"-*-source-build-linux-"$ARCH".deb; do
+      [[ -f $path && ! -L $path && -O $path &&
+         $(stat -c %h -- "$path") == 1 ]] || continue
+      package_version=${path##*/}
+      package_version=${package_version#"$name"-}
+      package_version=${package_version%-linux-"$ARCH".deb}
+      [[ $package_version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+-source-build$ ]] || continue
+      [[ $(printf '%s\n%s\n' "$version" "$package_version" | sort -V | tail -1) == "$version" ]] || continue
+      [[ $(dpkg-deb -f "$path" Package 2>/dev/null) == "$name" &&
+         $(dpkg-deb -f "$path" Version 2>/dev/null) == "$package_version" &&
+         $(dpkg-deb -f "$path" Architecture 2>/dev/null) == "$ARCH" ]] || continue
+      rm -f -- "$path" && echo "   removed installer: $path" || echo "   warning: could not remove $path" >&2
+    done
+  fi
+  # A gate sidecar and other build tools may still be needed: leave them.
+  rm -f -- "$candidate" && echo "   removed installed binary duplicate: $candidate" || echo "   warning: could not remove $candidate" >&2
+  return 0
 }
 
 # ---------------------------------------------------------------- wick itself
@@ -725,6 +802,7 @@ local_pull() {
 }
 
 wick_self() {
+  FRESH_WICK_CHECKOUT=0
   DIR="${DIR:-$HOME/wick-agent}"; APP="${APP:-$(basename "$DIR")}"
   need_pkgs git curl tar
   if [ "$LOCAL" = 1 ]; then
@@ -756,7 +834,12 @@ wick_self() {
     fi
   else
     say "clone wick ($REF) -> $SRC"
-    run git clone --quiet --branch "$REF" https://github.com/yogasw/wick.git "$SRC"
+    if [ "$LOW_RESOURCE" = 1 ]; then
+      run git clone --quiet --depth 1 --single-branch --no-tags --branch "$REF" https://github.com/yogasw/wick.git "$SRC"
+    else
+      run git clone --quiet --branch "$REF" https://github.com/yogasw/wick.git "$SRC"
+    fi
+    FRESH_WICK_CHECKOUT=1
     if [ "$DRY" = 1 ]; then
       echo "   (dry-run: source checkout is not available; nothing cloned)"
       echo "   planned: prepare toolchain and frontend, build Wick CLI and app"
@@ -1111,11 +1194,13 @@ run_limited_build() (
 
   cgroup="$controller/wick-build-$$"
   work_dir=
+  go_cache_dir=
   swap_file=
   release_build_resources() {
     local result=0
     if rmdir "$cgroup"; then
-      if [[ -n "$work_dir" ]]; then rm -rf -- "$work_dir" || result=1; fi
+      if [[ -n "$work_dir" ]]; then rm -rf --one-file-system -- "$work_dir" || result=1; fi
+      if [[ -n "$go_cache_dir" ]]; then rm -rf --one-file-system -- "$go_cache_dir" || result=1; fi
     else
       echo "Build processes still present in $cgroup; retaining temporary files" >&2
       return 1
@@ -1143,7 +1228,10 @@ run_limited_build() (
   fi
 
   work_dir=$(mktemp -d "$scratch/wick-build.XXXXXX")
-  mkdir "$work_dir/mod" "$work_dir/cache" "$work_dir/go-tmp"
+  # Separate compiler objects from module downloads when state and scratch
+  # live on different filesystems. Both are covered by the disk guard.
+  go_cache_dir=$(mktemp -d "$state/go-cache.XXXXXX")
+  mkdir "$work_dir/mod" "$work_dir/go-tmp" "$work_dir/npm" "$work_dir/bun" "$work_dir/node"
   stop_build() {
     echo "Stopping build: $1"
     local pid attempt
@@ -1155,7 +1243,8 @@ run_limited_build() (
   }
   (
     export GOMAXPROCS=1 GOMEMLIMIT=750MiB
-    export GOMODCACHE="$work_dir/mod" GOCACHE="$work_dir/cache" GOTMPDIR="$work_dir/go-tmp"
+    export GOMODCACHE="$work_dir/mod" GOCACHE="$go_cache_dir" GOTMPDIR="$work_dir/go-tmp"
+    export NPM_CONFIG_CACHE="$work_dir/npm" BUN_INSTALL_CACHE_DIR="$work_dir/bun" NODE_COMPILE_CACHE="$work_dir/node"
     printf '%s\n' "$BASHPID" > "$cgroup/cgroup.procs"
     # A pull may update the script on disk. Keep the already parsed build
     # inside this cgroup so it cannot add a second supervisor or swap file.
@@ -1166,8 +1255,14 @@ run_limited_build() (
   ) &
   build_pid=$!
   trap 'stop_build "wrapper interrupted"' INT TERM
+  next_disk_report=0
   while kill -0 "$build_pid" 2>/dev/null; do
     disk=$(disk_mib)
+    if ((SECONDS >= next_disk_report)); then
+      echo "Build disk headroom (MiB):"
+      df -Pm -- "$work_dir" "$go_cache_dir" || true
+      next_disk_report=$((SECONDS + 30))
+    fi
     available=$(available_mib)
     committed=$(awk '$1=="total_rss" || $1=="total_swap" {n+=$2} END {print int(n/1048576)}' "$cgroup/memory.stat")
     if ((disk < 768)); then stop_build "only ${disk} MiB free on a build filesystem"; break; fi
@@ -1195,6 +1290,7 @@ run_limited_build() (
     BUILT_SHA=${install_record[4]}
     say "install outside build limits"
     install_build "${install_record[2]}"
+    cleanup_installed_build_artifacts
     done_note "${BUILT_SHA:0:12}"
   fi
 )

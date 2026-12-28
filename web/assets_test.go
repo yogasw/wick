@@ -11,12 +11,13 @@ import (
 
 // buildOutputs are the files under public/ that are produced by a build step
 // rather than written by hand — the Tailwind stylesheet and the shared
-// markdown bundle from fe/common/md. embed.go names both explicitly, so a
+// markdown and passkey bundles from fe/common. embed.go names these explicitly, so a
 // missing one is a compile error; these tests cover what a compile error
 // cannot say.
 var buildOutputs = []string{
 	"public/css/app.css",
 	"public/lib/wick-markdown.js",
+	"public/lib/wick-passkey.js",
 }
 
 // TestPublicFilesCarriesTheBuildOutputs: an empty or truncated asset embeds
@@ -38,7 +39,7 @@ func TestPublicFilesCarriesTheBuildOutputs(t *testing.T) {
 
 // TestBuildOutputsAreTracked is the test that keeps the tree buildable.
 //
-// Both files were gitignored until the go:embed patterns in embed.go named
+// The original assets were gitignored until the go:embed patterns in embed.go named
 // them, at which point their absence stopped being a cosmetic problem and
 // became "no package that imports web/ compiles". A fresh clone could not run
 // `go build ./...`, and the release pipeline's unit-test job — which runs

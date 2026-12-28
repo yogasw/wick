@@ -1,0 +1,40 @@
+name: Source deploy checks
+
+on:
+  pull_request:
+    branches: [develop, master]
+    paths:
+      - 'plugins/connector/source_deploy/**'
+      - 'scripts/deploy-from-source.sh'
+      - 'scripts/tests/deploy-build-hooks.sh'
+      - 'scripts/tests/deploy-cache-cleanup.sh'
+      - '.github/workflows/source-deploy-checks.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Shell regressions
+        run: |
+          bash -n scripts/deploy-from-source.sh
+          bash scripts/tests/deploy-build-hooks.sh
+          bash scripts/tests/deploy-cache-cleanup.sh
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: plugins/go.mod
+          cache-dependency-path: |
+            go.sum
+            plugins/go.sum
+      - name: Test and build source deploy connector
+        working-directory: plugins
+        run: |
+          go vet ./connector/source_deploy
+          go test -count=1 -timeout 5m ./connector/source_deploy
+          go build -o "$RUNNER_TEMP/source_deploy" ./connector/source_deploy
