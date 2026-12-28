@@ -2,6 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
+import { resolveConfig } from "vite";
+import { fileURLToPath } from "node:url";
+
+test("the low-resource Vite runner discovers the passkey library config without flags", async () => {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const config = await resolveConfig({ root }, "build");
+  assert.equal(config.build.lib?.name, "WickPasskeyCard");
+  assert.match(config.build.lib?.entry, /passkey-entry\.ts$/);
+});
 
 const bundle = readFileSync(new URL("../../../../web/public/lib/wick-passkey.js", import.meta.url), "utf8");
 const controller = readFileSync(new URL("../../../../web/public/js/passkey.js", import.meta.url), "utf8");
