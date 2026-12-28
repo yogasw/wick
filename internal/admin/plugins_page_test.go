@@ -12,16 +12,33 @@ import (
 
 // pluginsMux wires the real admin routes, so the test covers the route and
 // its admin gate, not just the page handler.
-func pluginsMux() *http.ServeMux {
+func pluginsMux(t *testing.T, users ...*entity.User) (http.Handler, *login.Middleware) {
+	t.Helper()
+	_, _, db := newAdminConnectorsHandler(t)
+	for _, u := range users {
+		if err := db.Create(u).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Exercise the real browser-session middleware with the fresh-install
+	// passkey policy (disabled). The login package tests the enabled policy.
+	midd := login.NewMiddleware(login.NewService(db, ""), testSecrets{})
 	mux := http.NewServeMux()
-	(&Handler{}).Register(mux, login.NewMiddleware(nil, testSecrets{}))
-	return mux
+	(&Handler{}).Register(mux, midd)
+	return midd.Session(mux), midd
 }
 
-func getAs(mux *http.ServeMux, path string, u *entity.User) *httptest.ResponseRecorder {
+func getAs(t *testing.T, mux http.Handler, midd *login.Middleware, path string, u *entity.User) *httptest.ResponseRecorder {
+	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, path, nil)
 	if u != nil {
-		req = req.WithContext(login.WithUser(req.Context(), u, nil))
+		session := httptest.NewRecorder()
+		if err := midd.SetSessionCookie(session, req, u.ID, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		for _, cookie := range session.Result().Cookies() {
+			req.AddCookie(cookie)
+		}
 	}
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
@@ -40,7 +57,8 @@ func withPluginsBundle(t *testing.T, assetURL string) {
 func TestAdminPluginsPageForAdmin(t *testing.T) {
 	withPluginsBundle(t, "/manager/_app/assets/index-test.js")
 	admin := &entity.User{ID: "a1", Name: "Admin", Role: entity.RoleAdmin, Approved: true}
-	rec := getAs(pluginsMux(), "/admin/plugins", admin)
+	mux, midd := pluginsMux(t, admin)
+	rec := getAs(t, mux, midd, "/admin/plugins", admin)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -57,7 +75,8 @@ func TestAdminPluginsPageForAdmin(t *testing.T) {
 func TestAdminPluginsPageWithoutBundle(t *testing.T) {
 	withPluginsBundle(t, "")
 	admin := &entity.User{ID: "a1", Name: "Admin", Role: entity.RoleAdmin, Approved: true}
-	rec := getAs(pluginsMux(), "/admin/plugins", admin)
+	mux, midd := pluginsMux(t, admin)
+	rec := getAs(t, mux, midd, "/admin/plugins", admin)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -73,10 +92,10 @@ func TestAdminPluginsPageWithoutBundle(t *testing.T) {
 // A non-admin gets exactly what every other /admin page gives them.
 func TestAdminPluginsPageNonAdminMatchesOtherAdminPages(t *testing.T) {
 	user := &entity.User{ID: "u1", Name: "User", Role: entity.RoleUser, Approved: true}
-	mux := pluginsMux()
+	mux, midd := pluginsMux(t, user)
 	for _, u := range []*entity.User{user, nil} {
-		got := getAs(mux, "/admin/plugins", u)
-		ref := getAs(mux, "/admin/tags", u)
+		got := getAs(t, mux, midd, "/admin/plugins", u)
+		ref := getAs(t, mux, midd, "/admin/tags", u)
 		if got.Code != ref.Code || got.Header().Get("Location") != ref.Header().Get("Location") {
 			t.Errorf("user=%v: /admin/plugins = %d %q, /admin/tags = %d %q", u != nil,
 				got.Code, got.Header().Get("Location"), ref.Code, ref.Header().Get("Location"))

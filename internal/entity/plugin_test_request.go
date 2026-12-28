@@ -33,11 +33,13 @@ type PluginTestRequest struct {
 	// the same user or anyone else — cannot ride on this approval; it has to
 	// file (and get approved) its own request.
 	Credential string `gorm:"type:varchar(80)"`
-	// RequestIP is the client IP wick saw when the request was filed; every
-	// use must come from the same IP. LastFetchIP is the one that last used
-	// it — both observed by the server, unlike Host.
+	// RequestIP is the client IP wick saw when the request was filed. It
+	// remains the audit origin even when an admin permits IP changes.
+	// LastFetchIP is the server-observed IP of the latest use.
 	RequestIP   string `gorm:"type:varchar(64)"`
 	LastFetchIP string `gorm:"type:varchar(64)"`
+	// AllowAnyIP is explicitly set by the approving admin, never the caller.
+	AllowAnyIP bool `gorm:"not null;default:false"`
 	// SecretHash is sha256 of a random secret the requesting binary keeps in
 	// a local file. Fetching the config needs that secret, so an approval
 	// only works on the machine that asked — a leaked PAT alone is not enough.

@@ -53,7 +53,8 @@ import (
 //     agent session — another token, even of the same user, files its own
 //     request), the same client secret (a random value the requesting
 //     binary keeps in a local file), the same machine ("<os user>@<host>")
-//     and the same client IP. Any mismatch is refused, never re-bound.
+//     and normally the same client IP. An admin can explicitly waive only
+//     the IP binding for an individual approval.
 
 const (
 	pluginTestMaxMinutes  = 480
@@ -215,6 +216,7 @@ func (h *Handler) pluginTestDecide(w http.ResponseWriter, r *http.Request) {
 			mins = pluginTestMaxMinutes
 		}
 		updates["status"] = entity.PluginTestApproved
+		updates["allow_any_ip"] = strings.HasPrefix(q.Credential, "pat:") && r.FormValue("allow_any_ip") == "true"
 		updates["expires_at"] = now.Add(time.Duration(mins) * time.Minute)
 	case "reject":
 		if q.Status != entity.PluginTestPending {
@@ -413,23 +415,35 @@ func (h *Handler) apiPluginTestCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Reuse a still-useful request only when EVERYTHING matches (user,
-	// instance, credential, secret, machine, IP), so repeated `go run` / dlv
-	// sessions inside one approval window need no new approval. Anything
-	// different — another token, another person, another machine or network
-	// — files its own request and waits for its own approval.
+	// The identity binding never changes. Only an explicitly approved PAT
+	// request may be reused from another IP; a pending request cannot waive IP.
 	var existing []entity.PluginTestRequest
-	if err := h.repo.db.WithContext(ctx).
-		Where("user_id = ? AND instance_id = ? AND credential = ? AND secret_hash = ? AND machine = ? AND request_ip = ? AND status IN ?",
-			u.ID, inst.ID, caller.credential, secretHash, machine, ip,
+	query := h.repo.db.WithContext(ctx).
+		Where("user_id = ? AND instance_id = ? AND credential = ? AND secret_hash = ? AND machine = ? AND status IN ?",
+			u.ID, inst.ID, caller.credential, secretHash, machine,
 			[]string{entity.PluginTestPending, entity.PluginTestApproved}).
-		Order("created_at desc").Find(&existing).Error; err != nil {
+		Order("created_at desc")
+	if caller.agentSession == "" {
+		query = query.Where("(request_ip = ? OR (allow_any_ip = ? AND status = ?))", ip, true, entity.PluginTestApproved)
+	} else {
+		query = query.Where("request_ip = ?", ip)
+	}
+	if err := query.Find(&existing).Error; err != nil {
 		pluginTestErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	now := time.Now()
 	for _, q := range existing {
-		if q.Status == entity.PluginTestPending || q.Active(now) {
+		if q.Active(now) {
+			writePluginTestJSON(w, http.StatusOK, h.toPluginTestView(q))
+			return
+		}
+	}
+
+	// A newer pending request from another network must not shadow an
+	// active approval that explicitly permits the new IP.
+	for _, q := range existing {
+		if q.Status == entity.PluginTestPending {
 			writePluginTestJSON(w, http.StatusOK, h.toPluginTestView(q))
 			return
 		}
@@ -506,12 +520,12 @@ func (h *Handler) usablePluginTest(w http.ResponseWriter, r *http.Request) (*ent
 		pluginTestErr(w, http.StatusForbidden, errors.New("this approval belongs to the machine that filed the request (client secret mismatch)"))
 		return nil, caller, false
 	}
-	// Same machine and same network as the request, every time.
+	// Same machine every time; IP mobility is an explicit PAT-only approval.
 	if strings.TrimSpace(r.Header.Get("X-Plugin-Test-Machine")) != q.Machine {
 		pluginTestErr(w, http.StatusForbidden, errors.New("this approval belongs to "+q.Machine+" (machine mismatch); file a new request from this machine"))
 		return nil, caller, false
 	}
-	if ip := truncateStr(pluginTestClientIP(r), 64); ip != q.RequestIP {
+	if ip := truncateStr(pluginTestClientIP(r), 64); ip != q.RequestIP && !(q.AllowAnyIP && caller.agentSession == "") {
 		pluginTestErr(w, http.StatusForbidden, errors.New("this approval belongs to IP "+q.RequestIP+", not "+ip+"; file a new request"))
 		return nil, caller, false
 	}

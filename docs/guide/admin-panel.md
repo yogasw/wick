@@ -272,6 +272,13 @@ passkeys switch off (no re-verification, no requirement) until the
 override is removed. Register at least two passkeys (laptop and phone) to
 avoid needing it.
 
+**Admin access:** when passkeys are enabled, every admin must enroll a
+passkey and verify it on first access to `/admin` or any admin subpage.
+One verification unlocks all admin pages in that browser session for up to
+24 hours; direct links and write requests are protected too. The WebTTY and
+provider-terminal grants stay separate. A new installation with passkeys
+disabled can still use Admin to enable them.
+
 #### Devices and approving a new browser
 
 Every sign-in is recorded as a device. **Profile → Devices** lists the

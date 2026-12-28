@@ -90,7 +90,7 @@ templ PasskeyVerifyPage(user *entity.User, next string, reverifyHours int, gate 
 			<div class="w-full max-w-sm rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-8 shadow-lg">
 				<h1 class="text-xl font-semibold text-black-900 dark:text-white-100">
      if advanced {
-      Unlock Advanced
+      Unlock Admin
      } else {
       Verify it's you
      }
@@ -98,7 +98,7 @@ templ PasskeyVerifyPage(user *entity.User, next string, reverifyHours int, gate 
 				<p class="mt-2 text-sm text-black-800 dark:text-black-600">
 					Signed in as { user.Email }.
      if advanced {
-      Confirm once to unlock all Advanced tabs in this browser session for up to 24 hours.
+      Confirm once to unlock all Admin pages in this browser session for up to 24 hours.
      } else if gate != "" {
       Confirm with your passkey to use this protected feature.
      } else {

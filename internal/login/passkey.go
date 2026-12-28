@@ -448,7 +448,7 @@ func (h *Handler) passkeyVerifyPage(w http.ResponseWriter, r *http.Request) {
 		granted := user.Approved && h.midd.sensitiveGrant(r, user.ID, gate)
 		if r.URL.Query().Get("recheck") == "1" {
 			if !granted {
-				http.Error(w, "Advanced is still locked", http.StatusPreconditionRequired)
+				http.Error(w, "Admin is still locked", http.StatusPreconditionRequired)
 				return
 			}
 			writePasskeyJSON(w, map[string]string{"redirect": next})
