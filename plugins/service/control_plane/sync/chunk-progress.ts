@@ -1233,23 +1233,30 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
   // for chain bootstrap even if transport expiry elapsed. The original
   // generation-one head, owner rule, envelope and enrolled source remain
   // current. A replacement full backup must never silently re-root deltas.
-  async function physicalBaselineEvidence(p:PhysicalDeltaPolicy) {
+  async function physicalBaselineEvidence(p:PhysicalDeltaPolicy,observe:(stage:RebaselineBlockedStage)=>void=()=>{}) {
+    observe("old-root-row");
     const c=p.chain;
     if(!graphId||c.graphId!==graphId||c.sender!==c.receiver||c.dataset!=="sqlite-db")throw deny();
     const first=row(p.baselineManifestSHA256),m=first.manifest;
     if(m.workspace!==c.workspace||m.sender!==c.sender||m.receiver!==c.sender||m.dataset!=="all"||
       m.generation!==1||m.keyId!==p.baselineKeyId||m.keyEpoch!==p.baselineKeyEpoch||
       m.policyEpoch!==p.baselinePolicyEpoch||m.graphId!==c.graphId||await sha(JSON.stringify(m))!==p.baselineManifestSHA256)throw deny();
+    observe("old-root-head");
     const verified=store.get<VerifiedHead>(verifiedHeadKey(m,first.lineage));
     if(verified?.digest!==p.baselineManifestSHA256||verified.graphId!==graphId)throw deny();
+    observe("old-root-receipt");
     const approved=requireCommitted(store,first,p.baselineManifestSHA256,false);
     const receipt=first.historicalReceipt??approved;
     if(await sha(JSON.stringify(receipt))!==c.rootReceiptSHA256||
       JSON.stringify(receipt.claims.slice(0,14))!==JSON.stringify(approved.claims.slice(0,14)))throw deny();
+    observe("old-root-envelope");
     const source=await pinnedEnvelope(first);
-    if(source.recoveryFingerprint!==p.recoveryFingerprint||source.envelopeSHA256!==p.baselineEnvelopeSHA256||
-      !verifyPhysicalReplica||await verifyPhysicalReplica(source)!==true)throw deny();
+    if(source.recoveryFingerprint!==p.recoveryFingerprint||source.envelopeSHA256!==p.baselineEnvelopeSHA256)throw deny();
+    observe("old-root-mirror");
+    if(!verifyPhysicalReplica||await verifyPhysicalReplica(source)!==true)throw deny();
+    observe("old-root-live");
     await checkLive(m);
+    observe("old-root-recheck");
     const current=row(p.baselineManifestSHA256),head=store.get<VerifiedHead>(verifiedHeadKey(m,current.lineage));
     const currentReceipt=requireCommitted(store,current,p.baselineManifestSHA256,false);
     if(head?.digest!==p.baselineManifestSHA256||head.graphId!==graphId||
@@ -1262,7 +1269,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
   // No change to the legacy verified head, grants or Join namespace.
   async function rebaselineBaselineEvidence(p:PhysicalDeltaPolicy,observe:(stage:RebaselineBlockedStage)=>void=()=>{}){
     observe("old-root");
-    const root=await physicalBaselineEvidence(p),c=p.chain;
+    const root=await physicalBaselineEvidence(p,observe),c=p.chain;
     observe("current-baseline");
     const existing=await joinSourceEvidence(c.workspace,c.sender,"all",c.graphId);
     if(existing.manifestDigest!==p.baselineManifestSHA256||existing.generation!==1||
