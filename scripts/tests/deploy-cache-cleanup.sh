@@ -141,7 +141,15 @@ echo 'PASS: frontend dependency and isolated cache cleanup, existing checkout an
   cd "$build"
   printf 'name: %s\nversion: 1.21.0.27-source-build\n' "$APP" >wick.yml
   candidate="bin/$APP-linux-$ARCH"
-  cp "$(command -v sleep)" "$installed/$APP"
+  # Ubuntu's multicall coreutils dispatches by argv[0]; renaming sleep
+  # can fail with "unknown program". Build a tiny standalone executable.
+  cc -x c -o "$installed/$APP" - <<'C'
+#include <unistd.h>
+int main(void) {
+    sleep(120);
+    return 0;
+}
+C
   cp "$installed/$APP" "$candidate"
   "$installed/$APP" 120 &
   live_pid=$!
