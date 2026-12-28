@@ -48,8 +48,9 @@ type nameInput struct {
 }
 
 type deployInput struct {
-	Profile string `wick:"key=profile;desc=Profile to run. Empty = the default profile (or, with none saved, wick from master)."`
-	Args    string `wick:"key=args;desc=Extra arguments for this run only, appended after the profile's, e.g. --force or --dry-run."`
+	ArgsMode string `wick:"key=args_mode;desc=auto (default): merge for the official Unix deploy script, append for other scripts. merge: Wick Unix flags, append: unchanged concatenation, replace: discard all saved args for this run."`
+	Profile  string `wick:"key=profile;desc=Profile to run. Empty = the default profile (or, with none saved, wick from master)."`
+	Args     string `wick:"key=args;desc=Arguments for this run only, e.g. --ref develop --force. In merge mode matching profile flags are replaced, new flags added."`
 }
 
 type runInput struct {
@@ -84,7 +85,7 @@ func Operations(svc *Service) []connector.Category {
 			withTrack(connector.Op("deploy", "Deploy",
 				"Build and install from source using a profile. Returns at once with {run_id, state:running}: "+
 					"the build runs in the background, outside wick, and survives the reload it ends with. "+
-					"One run at a time. Follow it with status.",
+					"Override saved flags for a run using args and args_mode; the profile is not changed. One run at a time. Follow it with status.",
 				deployInput{}, h.deploy, wickdocs.Docs{}), deployTrack),
 			connector.Op("status", "Run Status",
 				"State of a run (running/succeeded/failed/canceled), its exit code, the current stage "+
@@ -174,6 +175,7 @@ func (h handlers) deploy(c *connector.Ctx) (any, error) {
 	r, err := h.svc.Start(c.Context(), StartOptions{
 		Profile:   c.Input("profile"),
 		ExtraArgs: extra,
+		ArgsMode:  c.Input("args_mode"),
 		StartedBy: c.CallerUserID(),
 		SessionID: c.SessionID(),
 	})
