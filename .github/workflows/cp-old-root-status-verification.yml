@@ -1,0 +1,52 @@
+name: CP isolated historical root and status verification
+on:
+  push:
+    branches:
+      - verify/cp-old-root-status-20261228
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact immutable candidate
+        uses: actions/checkout@v4
+        with:
+          ref: f54719f1d6fbe8ee01581f0bd10468af6d54b984
+          persist-credentials: false
+      - name: Verify exact source
+        run: test "$(git rev-parse HEAD)" = 'f54719f1d6fbe8ee01581f0bd10468af6d54b984'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Install exact declared Worker dependencies
+        working-directory: plugins/service/control_plane
+        run: npm install --ignore-scripts --no-audit --no-fund --package-lock=false
+      - name: Strict Worker TypeScript
+        working-directory: plugins/service/control_plane
+        run: npm run typecheck
+      - name: Actual signed historical and owner source regressions
+        working-directory: plugins/service/control_plane
+        run: timeout 900s node --test sync/physical-delta-runtime.test.ts sync/owner-policy-legacy-stepup.test.ts worker/test/machine-ingress.test.ts
+      - name: Actual named Gate Security OwnerState wiring
+        working-directory: plugins/service/control_plane
+        run: |
+          npm install --prefix /tmp/wick-cp-root-workerd --ignore-scripts --no-audit --no-fund --package-lock=false @cloudflare/workerd-linux-64@1.20261223.1
+          bin=/tmp/wick-cp-root-workerd/node_modules/@cloudflare/workerd-linux-64/bin/workerd
+          "$bin" --version
+          WORKERD_BIN="$bin" timeout 180s node sync/rebaseline-validation-wiring-smoke.ts
+      - name: Locked dashboard dependencies
+        working-directory: plugins/service/control_plane/dashboard
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Strict dashboard tests and build
+        working-directory: plugins/service/control_plane/dashboard
+        run: |
+          npm run typecheck
+          npm test
+          npm run build
+      - name: Targeted real Chromium status-only retry
+        working-directory: plugins/service/control_plane/dashboard
+        run: |
+          npx --no-install playwright install --with-deps chromium
+          npm run e2e -- e2e/join-successor.spec.ts --grep 'unavailable Join status is a read-only retry'
