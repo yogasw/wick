@@ -63,6 +63,19 @@ wick_search({query: "loki query"})   → matched tool_id
 wick_execute({tool_id, params})
 ```
 
+## GitHub Actions artifact staging
+
+When an artifact must be installed on the Wick host, use the GitHub connector's
+`list_run_artifacts`, then `download_run_artifact` with exact owner, repo, run ID
+and artifact ID. Prefer pinning `expected_head_sha` and `expected_sha256`; if
+GitHub has no reported digest, an independently trusted digest is required.
+The download streams to private host staging (maximum 50 MiB by default) and
+returns a verified absolute path, size and SHA256, never bytes or signed URLs.
+No agent session is needed. Use that path only via separately approved Host
+Access/installation on the same host, checking the inner package and binary
+digest. No automatic installation or extraction. Staged files older than 24h
+may be cleaned on subsequent downloads; move only verified files if needed.
+
 ## Reading the list
 
 Entries come in two kinds, and the difference is *whose identity you act as*:
