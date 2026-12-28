@@ -39,6 +39,17 @@
     }
   },
   {
+    "key": "control_plane",
+    "name": "Control Plane",
+    "description": "Node side of the Wick Control Plane (sync to R2, owner approval, snapshots). Serves a read-only dataset preview for admins; SQLite nodes only.",
+    "version": "0.1.0",
+    "kind": "service",
+    "assets": {
+      "linux/amd64": "https://github.com/yogasw/wick/releases/download/control_plane/v0.1.0/control_plane-0.1.0-linux-amd64.zip",
+      "linux/arm64": "https://github.com/yogasw/wick/releases/download/control_plane/v0.1.0/control_plane-0.1.0-linux-arm64.zip"
+    }
+  },
+  {
     "key": "example_a2a_repeater",
     "name": "A2A repeater (echo bot)",
     "description": "Puts a bot API behind A2A; this example's bot echoes.",
@@ -103,7 +114,7 @@
     "key": "github",
     "name": "GitHub",
     "description": "Comprehensive GitHub REST API connector: repos, issues, PRs (incl. diff/merge), releases, tags, forks, stars, file contents/edits, the authenticated user, read-only repository settings (rulesets, environments) with a release-setup validator, and a token health check.",
-    "version": "0.2.4",
+    "version": "0.2.5",
     "default_tags": [
       {
         "Name": "Connector",
@@ -123,8 +134,8 @@
       }
     ],
     "assets": {
-      "linux/amd64": "https://github.com/yogasw/wick/releases/download/github/v0.2.4/github-0.2.4-linux-amd64.zip",
-      "linux/arm64": "https://github.com/yogasw/wick/releases/download/github/v0.2.4/github-0.2.4-linux-arm64.zip"
+      "linux/amd64": "https://github.com/yogasw/wick/releases/download/github/v0.2.5/github-0.2.5-linux-amd64.zip",
+      "linux/arm64": "https://github.com/yogasw/wick/releases/download/github/v0.2.5/github-0.2.5-linux-arm64.zip"
     }
   },
   {
@@ -478,7 +489,7 @@
     "key": "secure_exchange",
     "name": "Secure Exchange",
     "description": "Transfer files and secrets between a browser and terminal, or share a protected link.",
-    "version": "0.1.4",
+    "version": "0.1.7",
     "default_tags": [
       {
         "Name": "Connector",
@@ -498,8 +509,8 @@
       }
     ],
     "assets": {
-      "linux/amd64": "https://github.com/yogasw/wick/releases/download/secure_exchange/v0.1.4/secure_exchange-0.1.4-linux-amd64.zip",
-      "linux/arm64": "https://github.com/yogasw/wick/releases/download/secure_exchange/v0.1.4/secure_exchange-0.1.4-linux-arm64.zip"
+      "linux/amd64": "https://github.com/yogasw/wick/releases/download/secure_exchange/v0.1.7/secure_exchange-0.1.7-linux-amd64.zip",
+      "linux/arm64": "https://github.com/yogasw/wick/releases/download/secure_exchange/v0.1.7/secure_exchange-0.1.7-linux-arm64.zip"
     }
   },
   {
