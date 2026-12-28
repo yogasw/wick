@@ -282,12 +282,19 @@ BROKEN for watch mode — it runs seri and blocks on the first workspace forever
 use `npm run dev`.
 
 Most `common/*` libs are imported into an agents SPA, so they rebuild transitively when
-that SPA does. The exception is `@wick-fe/common-md`: it ships its OWN standalone bundle
+that SPA does. The standalone exceptions are `@wick-fe/common-md` and the passkey entry in `@wick-fe/common-ui`. The markdown package ships its OWN standalone bundle
 to `web/public/lib/wick-markdown.js` (served as `/public/lib/wick-markdown.js`, loaded
 directly by templ pages like Software Update's "What's new"). Nothing imports it, so it
 MUST be listed in `dev.mjs` explicitly — otherwise the file is missing in local dev and
 the script 404s, leaving markdown unrendered. Any future `common/*` that emits a
 standalone served asset needs the same treatment.
+
+Signed-in passkey verification uses `PasskeyVerificationCard.svelte` from
+`@wick-fe/common-ui`, mounted by `passkey-entry.ts`. Its standalone bundle
+is `web/public/lib/wick-passkey.js` and must build before the Go binary.
+The Go templ shell supplies the context-specific title/body/approval flags;
+the existing browser ceremony controller binds after the Svelte mount.
+Do not create another verification card for a new protected feature.
 
 With `WICK_DEV_REPO_ROOT` set, the browser **auto-reloads** on every rebuild via the
 SSE endpoint `/_dev/reload` (Go-side fsnotify on dist/, client injected in `ui.Layout`).

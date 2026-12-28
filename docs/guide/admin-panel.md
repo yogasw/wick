@@ -279,6 +279,13 @@ One verification unlocks all admin pages in that browser session for up to
 provider-terminal grants stay separate. A new installation with passkeys
 disabled can still use Admin to enable them.
 
+The Admin unlock, protected terminal and periodic verification screens share
+one shared Svelte card with the same passkey progress, Cancel, Retry and
+Recheck access controls. Recheck
+only checks an existing proof; it never creates or extends one. Approval
+from another signed-in device remains available for account verification
+only.
+
 #### Devices and approving a new browser
 
 Every sign-in is recorded as a device. **Profile → Devices** lists the

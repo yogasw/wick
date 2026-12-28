@@ -143,13 +143,13 @@
   if (active || recheck.disabled) return;
   finishing = true;
   busy(true);
-  status.textContent = "Checking existing Advanced access…";
+  status.textContent = "Checking existing access…";
   try {
    const query = new URLSearchParams(window.location.search);
    query.set("recheck", "1");
    const response = await fetch("/auth/passkey/verify?" + query, {credentials:"same-origin",cache:"no-store",redirect:"error",headers:{Accept:"application/json"}});
    if (response.status === 428) {
-    status.textContent = "Admin is still locked. Select Retry with passkey.";
+    status.textContent = "Access is still locked. Select Retry with passkey.";
     button.textContent = "Retry with passkey";
     return;
    }
