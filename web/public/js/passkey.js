@@ -149,7 +149,7 @@
    query.set("recheck", "1");
    const response = await fetch("/auth/passkey/verify?" + query, {credentials:"same-origin",cache:"no-store",redirect:"error",headers:{Accept:"application/json"}});
    if (response.status === 428) {
-    status.textContent = "Advanced is still locked. Select Retry with passkey.";
+    status.textContent = "Admin is still locked. Select Retry with passkey.";
     button.textContent = "Retry with passkey";
     return;
    }

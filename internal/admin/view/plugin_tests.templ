@@ -1,6 +1,8 @@
 package view
 
 import (
+	"strings"
+
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/pkg/ui"
 )
@@ -61,7 +63,7 @@ templ PluginTestsPage(vm PluginTestsVM, user *entity.User) {
 			<div>
 				<h1 class="text-[1.375rem] font-semibold text-black-900 dark:text-white-100">Development mode</h1>
 				<p class="mt-1 text-sm text-black-800 dark:text-black-600">
-					A connector plugin run from source (<span class="font-mono">go run ./plugins/connector/&lt;key&gt; --run-op …</span>, or under dlv) can ask to test against a real instance. Each request waits here until you approve it for a limited time, and is bound to whoever filed it: the same token, machine and IP. Any mismatch is refused; another person or token files its own request. History keeps the last 7 days. A person (personal access token) receives the instance's <strong>plaintext</strong> config in their own process; an agent session never does — wick runs the candidate binary itself and the agent only gets the masked result. Approve only what you would let that person or agent see.
+					A connector plugin run from source (<span class="font-mono">go run ./plugins/connector/&lt;key&gt; --run-op …</span>, or under dlv) can ask to test against a real instance. Each request waits here until you approve it for a limited time, and is bound to whoever filed it: the same token and machine, and by default the same IP. For a PAT request, you can explicitly allow any IP when approving it. Another person or token always files its own request. History keeps the last 7 days. A person (personal access token) receives the instance's <strong>plaintext</strong> config in their own process; an agent session never does — wick runs the candidate binary itself and the agent only gets the masked result. Approve only what you would let that person or agent see.
 				</p>
 			</div>
 			<form action="/admin/plugins/dev-mode/settings" method="POST" class="mt-6 rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-5 shadow-sm">
@@ -134,6 +136,9 @@ templ pluginTestRowFragment(row PluginTestRow) {
 		</td>
 		<td class="px-4 py-3 font-mono text-xs text-black-700 dark:text-black-600">
 			<p class="text-black-900 dark:text-white-100">{ row.Req.RequestIP }</p>
+			if row.Req.AllowAnyIP {
+				<p class="text-black-800 dark:text-black-600">Any IP allowed</p>
+			}
 			<p>{ row.Req.Machine }</p>
 			<p>{ row.Credential }</p>
 			<p class="opacity-70">{ row.Req.Host }</p>
@@ -192,6 +197,12 @@ templ pluginTestRowFragment(row PluginTestRow) {
 										aria-label="Custom duration in minutes (max 480 = 8 hours)"
 										class="w-24 rounded border border-white-400 dark:border-navy-600 bg-white-100 dark:bg-navy-800 px-2 py-1 text-xs text-black-900 dark:text-white-100"
 									/>
+									if strings.HasPrefix(row.Req.Credential, "pat:") {
+										<label class="flex items-center gap-2 text-xs text-black-800 dark:text-black-600">
+											<input type="checkbox" name="allow_any_ip" value="true"/>
+											Allow any IP
+										</label>
+									}
 									<button type="submit" class="text-xs font-medium text-green-600 hover:underline">Approve</button>
 								</form>
 								<form action={ templ.SafeURL("/admin/plugins/dev-mode/" + row.Req.ID + "/reject") } method="POST">

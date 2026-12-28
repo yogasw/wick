@@ -47,8 +47,9 @@ const defaultBaseURL = "https://api.github.com"
 
 // Configs is the per-instance credential set.
 type Configs struct {
-	BaseURL string `wick:"url;desc=GitHub API base URL. Leave empty for github.com. Set to https://github.example.com/api/v3 for GitHub Enterprise."`
-	Token   string `wick:"secret;required;desc=Personal Access Token (PAT) or fine-grained token. Needs repo scope for private repos, public_repo for public ones."`
+	BaseURL       string `wick:"url;desc=GitHub API base URL. Leave empty for github.com. Set to https://github.example.com/api/v3 for GitHub Enterprise."`
+	Token         string `wick:"secret;required;desc=Personal Access Token (PAT) or fine-grained token. Needs repo scope for private repos, public_repo for public ones."`
+	ArtifactMaxMB int    `wick:"desc=Maximum artifact staging download in MiB (1–50, default 50)."`
 	// DefaultOwner / DefaultRepo name the repository validate_repo_setup and
 	// the Token & access panel check when none is given.
 	DefaultOwner string `wick:"desc=Default repository owner for validate_repo_setup and the Token & access panel. Optional."`
@@ -1692,7 +1693,7 @@ func Operations() []connector.Category {
 		// ── ACTIONS ──────────────────────────────────────────────────
 		connector.Cat(
 			"Actions",
-			"List GitHub Actions workflows, runs and jobs, read job logs, and trigger workflow dispatches.",
+			"List GitHub Actions workflows, runs, jobs and artifacts, stage verified ZIPs, and trigger workflow dispatches.",
 			connector.Op(
 				"list_workflows",
 				"List Workflows",
@@ -1770,6 +1771,29 @@ func Operations() []connector.Category {
 					},
 					PairWith:    []string{"connector:github.list_run_jobs", "connector:github.list_workflow_runs"},
 					InputSample: `{"owner":"abc","repo":"web","job_id":987654321,"grep":"--- FAIL|panic:"}`,
+				},
+			),
+			connector.Op(
+				"list_run_artifacts", "List Run Artifacts",
+				"List artifacts for an exact workflow run, with IDs, sizes, expiry and SHA256 metadata.",
+				ListRunArtifactsInput{}, listRunArtifacts,
+				wickdocs.Docs{InputSample: `{"owner":"abc","repo":"web","run_id":123456789}`},
+			),
+			connector.Op(
+				"get_run_artifact", "Get Run Artifact",
+				"Get artifact metadata and verify it belongs to the exact repository and workflow run.",
+				GetRunArtifactInput{}, getRunArtifact,
+				wickdocs.Docs{InputSample: `{"owner":"abc","repo":"web","run_id":123456789,"artifact_id":987654321}`},
+			),
+			connector.Op(
+				"download_run_artifact", "Download Run Artifact",
+				"Stream a verified ZIP from a successful workflow directly into private Wick host staging. Returns path, bytes and SHA256, no binary output or installation. Maximum 50 MiB.",
+				DownloadRunArtifactInput{}, downloadRunArtifact,
+				wickdocs.Docs{
+					InputSample: `{"owner":"abc","repo":"web","run_id":123456789,"artifact_id":987654321}`,
+					OutputShape: map[string]string{"path": "Absolute private host staging file path.", "bytes": "Verified ZIP size.", "sha256": "Verified ZIP digest.", "head_sha": "Workflow commit SHA."},
+					Quirks:      []string{"github.com only. Requires an authenticated Wick caller and Actions read permission.", "Provide expected_sha256 if GitHub has no digest. No archive extracted or installed.", "Staging archives are eligible for cleanup after 24 hours on the next download by the same caller and instance."},
+					PairWith:    []string{"connector:github.list_run_artifacts", "connector:github.get_run_artifact"},
 				},
 			),
 			connector.OpDestructive(

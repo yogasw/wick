@@ -159,7 +159,10 @@ after hooks are logged and return a failure when the build itself succeeded;
 they never mask a failing build's original exit code. After hooks cannot
 roll back an already-installed candidate. They are not guaranteed after
 an uncatchable kill or when build processes remain active. A dry-run
-prints the hooks but never executes them.
+prints the hooks but never executes them. If the source checkout does not exist,
+a Wick dry run previews the clone and remaining stages, then stops without
+cloning or trying to read the missing checkout. Source-dependent checks and
+exact commands require an existing checkout.
 
 Use absolute paths to trusted executable files, not shell command strings.
 Hooks run with the deploy user's privileges. Only trusted administrators

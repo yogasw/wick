@@ -14,7 +14,7 @@ import (
 func TestSensitivePasskeyScope(t *testing.T) {
 	db := newLoginSQLite(t)
 	for _, uid := range []string{"enrolled", "plain"} {
-		if err := db.Create(&entity.User{ID: uid, Email: uid + "@example.com", Name: uid, Role: entity.RoleUser, Approved: true}).Error; err != nil {
+		if err := db.Create(&entity.User{ID: uid, Email: uid + "@example.com", Name: uid, Role: entity.RoleAdmin, Approved: true}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -41,7 +41,7 @@ func TestSensitivePasskeyScope(t *testing.T) {
 		m.Session(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })).ServeHTTP(w, req(method, path, c))
 		return w.Code
 	}
-	for _, p := range []string{"/tools/webtty/tty/start", "/tools/webtty/tty/ws", "/tools/agents/api/providers/claude/default/terminal", "/tools/agents/api/providers/claude/default/terminal/id/ws", "/admin/advanced", "/admin/variables/passkey_enabled", "/admin/advanced/sso/policy"} {
+	for _, p := range []string{"/tools/webtty/tty/start", "/tools/webtty/tty/ws", "/tools/agents/api/providers/claude/default/terminal", "/tools/agents/api/providers/claude/default/terminal/id/ws", "/admin", "/admin/plugins/dev-mode", "/admin/plugins/dev-mode/settings", "/admin/advanced", "/admin/variables/passkey_enabled", "/admin/advanced/sso/policy"} {
 		if got := run("POST", p, c); got != 428 {
 			t.Fatalf("%s: %d", p, got)
 		}
@@ -61,7 +61,7 @@ func TestSensitivePasskeyScope(t *testing.T) {
 	if !m.markSensitiveGrant(req("GET", "/", c), "enrolled", "admin-advanced") {
 		t.Fatal("advanced grant failed")
 	}
-	for _, p := range []string{"/admin/advanced", "/admin/advanced/authentication", "/admin/advanced/sso/policy", "/admin/variables/passkey_enabled"} {
+	for _, p := range []string{"/admin", "/admin/users", "/admin/plugins/dev-mode", "/admin/plugins/dev-mode/settings", "/admin/plugins/dev-mode/id/approve", "/admin/advanced", "/admin/advanced/authentication", "/admin/advanced/sso/policy", "/admin/variables/passkey_enabled"} {
 		if got := run("POST", p, c); got != 204 {
 			t.Fatalf("shared advanced %s: %d", p, got)
 		}
@@ -164,7 +164,7 @@ type featureOnlyPolicyConfig struct{ policyConfig }
 
 func (featureOnlyPolicyConfig) PasskeyPeriodicReverify() bool { return false }
 
-func TestFeatureOnlyPasskeyStillProtectsAdvanced(t *testing.T) {
+func TestFeatureOnlyPasskeyProtectsAllAdmin(t *testing.T) {
 	db := newLoginSQLite(t)
 	u := &entity.User{ID: "admin", Email: "admin@example.com", Name: "Admin", Role: entity.RoleAdmin, Approved: true}
 	if err := db.Create(u).Error; err != nil {
@@ -186,7 +186,7 @@ func TestFeatureOnlyPasskeyStillProtectsAdvanced(t *testing.T) {
 		return r
 	}
 	handler := m.Session(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
-	for _, path := range []string{"/", "/admin"} {
+	for _, path := range []string{"/", "/administrator", "/api/plugin-tests"} {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req(path))
 		if w.Code != 204 {
@@ -194,7 +194,7 @@ func TestFeatureOnlyPasskeyStillProtectsAdvanced(t *testing.T) {
 		}
 	}
 	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, req("/admin/advanced"))
+	handler.ServeHTTP(w, req("/admin"))
 	if w.Code != 303 || w.Header().Get("X-Wick-Sensitive-Passkey") != "admin-advanced" {
 		t.Fatal(w.Code, w.Header())
 	}
@@ -202,7 +202,7 @@ func TestFeatureOnlyPasskeyStillProtectsAdvanced(t *testing.T) {
 		t.Fatal("missing grant")
 	}
 	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, req("/admin/advanced/authentication"))
+	handler.ServeHTTP(w, req("/admin/plugins/dev-mode"))
 	if w.Code != 204 {
 		t.Fatal(w.Code, w.Header())
 	}
@@ -257,5 +257,67 @@ func TestAdvancedRecheckOnlyReturnsExistingSessionGrant(t *testing.T) {
 	m.sensitiveGrants[sensitiveGrantKey(req(verify, "a"), u.ID, "admin-advanced")] = time.Now().Add(-time.Second)
 	if w := check(verify+"&recheck=1", "a"); w.Code != http.StatusPreconditionRequired {
 		t.Fatal("expired grant accepted", w.Code)
+	}
+}
+
+func TestAdminPasskeyEnrollmentRequiredWhenEnabled(t *testing.T) {
+	db := newLoginSQLite(t)
+	u := &entity.User{ID: "unenrolled-admin", Email: "plain-admin@example.com", Role: entity.RoleAdmin, Approved: true}
+	if err := db.Create(u).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{false, true} {
+		m := NewMiddleware(NewService(db, ""), policyConfig{passkey: enabled})
+		r := httptest.NewRequest("GET", "https://wick.example.com/admin/plugins/dev-mode", nil)
+		r = r.WithContext(WithUser(r.Context(), u, nil))
+		r.AddCookie(&http.Cookie{Name: sessionCookieName(), Value: "session"})
+		r.Header.Set("Accept", "text/html")
+		w := httptest.NewRecorder()
+		allowed := m.RequireSensitivePasskey(w, r, AdminSensitiveGate(r))
+		if enabled {
+			if allowed || w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/profile/passkeys?required=1" {
+				t.Fatal("admin without passkey was not required to enroll", w.Code, w.Header())
+			}
+		} else if !allowed {
+			t.Fatal("fresh installation cannot enable passkeys", w.Code)
+		}
+	}
+}
+
+func TestRequireAdminPasskeyDirectRoute(t *testing.T) {
+	db := newLoginSQLite(t)
+	admin := &entity.User{ID: "direct-admin", Email: "direct@example.com", Role: entity.RoleAdmin, Approved: true}
+	if err := db.Create(admin).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.Passkey{ID: "direct-key", UserID: admin.ID, Credential: "{}"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	m := NewMiddleware(NewService(db, ""), policyConfig{passkey: true})
+	handler := m.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	req := httptest.NewRequest("POST", "/admin/plugins/dev-mode/id/approve", nil)
+	req.AddCookie(&http.Cookie{Name: sessionCookieName(), Value: "session"})
+	req = req.WithContext(WithUser(req.Context(), admin, nil))
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusPreconditionRequired {
+		t.Fatal("direct admin mutation bypassed verification", w.Code)
+	}
+	if !m.markSensitiveGrant(req, admin.ID, "admin-advanced") {
+		t.Fatal("could not grant access")
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatal("verified admin blocked", w.Code)
+	}
+	other := *admin
+	other.Role = entity.RoleUser
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req.WithContext(WithUser(req.Context(), &other, nil)))
+	if w.Code != http.StatusForbidden {
+		t.Fatal("non-admin accepted", w.Code)
 	}
 }
