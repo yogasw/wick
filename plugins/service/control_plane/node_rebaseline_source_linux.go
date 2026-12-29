@@ -386,7 +386,7 @@ func captureNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 		}
 		if a.Proposal.SchemaSHA256 != cfg.policy.Source.Capture.ExpectedSchema {
 			anchor, e := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
-			if e != nil || anchor.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema) != a.Proposal.SchemaSHA256 {
+			if e != nil || !rebaselineAnchorMatchesAttempt(o.state, cfg, a.Proposal.OperationID, a.Proposal.SchemaSHA256, anchor) {
 				return errRebaselineSource
 			}
 		}
@@ -570,7 +570,7 @@ func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File,
 		return errRebaselineSource
 	}
 	anchor, err := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
-	if err != nil || anchor.WorkspaceRecoveryPublicPath != workspacePublic || anchor.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema) != targetSchema {
+	if err != nil || anchor.WorkspaceRecoveryPublicPath != workspacePublic || !rebaselineAnchorMatchesAttempt(o.state, cfg, operationID, targetSchema, anchor) {
 		return errRebaselineSource
 	}
 	if verifyRebaselineSchemaSelection(o.state, cfg, operationID, targetSchema) != nil {
@@ -589,6 +589,10 @@ func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File,
 	}
 	defer child.Close()
 	if verifyRebaselineSchemaSelection(o.state, cfg, operationID, targetSchema) != nil {
+		return errRebaselineSource
+	}
+	anchor, err = readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
+	if err != nil || anchor.WorkspaceRecoveryPublicPath != workspacePublic || !rebaselineAnchorMatchesAttempt(o.state, cfg, operationID, targetSchema, anchor) {
 		return errRebaselineSource
 	}
 	const proposalFile = rebaselineSourceProposalFile
@@ -627,7 +631,7 @@ func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File,
 		return errRebaselineSource
 	}
 	anchor, err = readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
-	if err != nil || anchor.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema) != targetSchema || anchor.WorkspaceRecoveryPublicPath != workspacePublic {
+	if err != nil || !rebaselineAnchorMatchesAttempt(o.state, cfg, operationID, targetSchema, anchor) || anchor.WorkspaceRecoveryPublicPath != workspacePublic {
 		return errRebaselineSource
 	}
 	// Local scheduler observation only, never a grant. Only an exact verified

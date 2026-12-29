@@ -23,13 +23,14 @@ const rebaselineSourceCompletedFile = "rebaseline-source-completed.json"
 var errRebaselinePending = errors.New("exact rebaseline operation pending signed approval, staged validation or activation")
 
 type rebaselineSourceAnchor struct {
-	Format                       string  `json:"format"`
-	Workspace                    string  `json:"workspace"`
-	SourceNode                   string  `json:"sourceNode"`
-	GraphID                      string  `json:"graphId"`
-	WorkspaceRecoveryPublicPath  string  `json:"workspaceRecoveryPublicPath"`
-	WorkspaceRecoveryFingerprint string  `json:"workspaceRecoveryFingerprint"`
-	TargetSchemaSHA256           *string `json:"targetSchemaSHA256,omitempty"`
+	Format                       string                    `json:"format"`
+	Workspace                    string                    `json:"workspace"`
+	SourceNode                   string                    `json:"sourceNode"`
+	GraphID                      string                    `json:"graphId"`
+	WorkspaceRecoveryPublicPath  string                    `json:"workspaceRecoveryPublicPath"`
+	WorkspaceRecoveryFingerprint string                    `json:"workspaceRecoveryFingerprint"`
+	TargetSchemaSHA256           *string                   `json:"targetSchemaSHA256,omitempty"`
+	RetrySchemaApproval          *rebaselineSchemaRetarget `json:"retrySchemaApproval,omitempty"`
 }
 
 type rebaselineSourceCompleted struct {
@@ -58,7 +59,9 @@ func readRebaselineSourceAnchor(o nodeOptions, cfg loadedPhysical, path string) 
 	if !decodeCanonicalBaseline(raw, &a) || a.Format != rebaselineSourceAnchorFormat ||
 		a.Workspace != cfg.root.Workspace || a.SourceNode != cfg.root.NodeID || a.GraphID != cfg.root.GraphID ||
 		!canonicalNodePath(a.WorkspaceRecoveryPublicPath) || !recoveryFingerprint.MatchString(a.WorkspaceRecoveryFingerprint) ||
-		(a.TargetSchemaSHA256 != nil && !recoveryFingerprint.MatchString(*a.TargetSchemaSHA256)) {
+		(a.TargetSchemaSHA256 != nil && !recoveryFingerprint.MatchString(*a.TargetSchemaSHA256)) ||
+		(a.RetrySchemaApproval != nil && (!a.RetrySchemaApproval.valid() || a.TargetSchemaSHA256 == nil ||
+			*a.TargetSchemaSHA256 != a.RetrySchemaApproval.TargetSchemaSHA256)) {
 		return a, errRebaselineSource
 	}
 	old, e := readPreparedEnvelopeMode(o.state, a.Workspace, a.SourceNode, true)
@@ -177,7 +180,7 @@ func beginManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.Fi
 		return e
 	}
 	target := a.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema)
-	if !rebaselineSchemaTriggerAllowed(cfg.policy.Source.Capture.ExpectedSchema, target, trigger) {
+	if a.RetrySchemaApproval != nil || !rebaselineSchemaTriggerAllowed(cfg.policy.Source.Capture.ExpectedSchema, target, trigger) {
 		return errRebaselineSource
 	}
 	if target != cfg.policy.Source.Capture.ExpectedSchema && checkRebaselineSourceSchema(ctx, cfg.policy.Source, target) != nil {
@@ -212,7 +215,9 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 	if e != nil {
 		return e
 	}
-	if a.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema) != attempt.TargetSchema {
+	target := a.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema)
+	if target != attempt.TargetSchema && (a.RetrySchemaApproval == nil || a.RetrySchemaApproval.TargetSchemaSHA256 != target ||
+		attempt.Preparation != nil || attempt.SchemaRetarget != nil || !exactRetrySchemaRetarget(cfg, attempt, *a.RetrySchemaApproval)) {
 		return errRebaselineSource
 	}
 	child, e := ensureRebaselineAttemptChild(dir, attempt.OperationID)
@@ -220,6 +225,30 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 		return e
 	}
 	defer child.Close()
+	if target != attempt.TargetSchema {
+		if a.RetrySchemaApproval == nil || a.RetrySchemaApproval.TargetSchemaSHA256 != target ||
+			recordRetrySchemaRetarget(ctx, child, cfg, attempt, *a.RetrySchemaApproval, func(c context.Context) error {
+				if checkRebaselineSourceSchema(c, cfg.policy.Source, target) != nil {
+					return errRebaselineSource
+				}
+				fresh, e := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
+				if e != nil || fresh.RetrySchemaApproval == nil || *fresh.RetrySchemaApproval != *a.RetrySchemaApproval ||
+					fresh.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema) != target {
+					return errRebaselineSource
+				}
+				return nil
+			}) != nil {
+			return errRebaselineSource
+		}
+		attempt, e = resolveRebaselineAttempt(o.state, cfg)
+		if e != nil || attempt.OperationID != a.RetrySchemaApproval.OperationID || attempt.TargetSchema != target ||
+			attempt.SchemaRetarget == nil || *attempt.SchemaRetarget != *a.RetrySchemaApproval || attempt.Preparation != nil {
+			return errRebaselineSource
+		}
+	}
+	if attempt.SchemaRetarget != nil && (a.RetrySchemaApproval == nil || *a.RetrySchemaApproval != *attempt.SchemaRetarget) {
+		return errRebaselineSource
+	}
 	if attempt.Preparation != nil {
 		ref, e := readRebaselineSourceReference(child)
 		if e == nil {
@@ -255,7 +284,7 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 	if attempt.Preparation == nil {
 		// Continue the exact newly linked attempt immediately, or restore
 		// its private schema marker after a crash. No old write is reopened.
-		if retainRebaselineSchemaSelection(child, cfg, attempt.OperationID, attempt.TargetSchema) != nil {
+		if attempt.SchemaRetarget == nil && retainRebaselineSchemaSelection(child, cfg, attempt.OperationID, attempt.TargetSchema) != nil {
 			return errRebaselineSource
 		}
 	}

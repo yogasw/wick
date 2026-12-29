@@ -34,6 +34,7 @@ type rebaselineAttempt struct {
 	Preparation         *rebaselinePreparation
 	PreviousPreparation *rebaselinePreparation
 	Recovery            *rebaselineExpiredRecoveryRecord
+	SchemaRetarget      *rebaselineSchemaRetarget
 	Depth               int
 }
 
@@ -140,7 +141,7 @@ func resolveRebaselineAttempt(state string, cfg loadedPhysical) (rebaselineAttem
 		if e != nil {
 			return rebaselineAttempt{}, e
 		}
-		r, e := readExpiredRecovery(child, *current.Preparation, target)
+		r, e := readExpiredRecovery(child, *current.Preparation, current.TargetSchema)
 		if e == nil && r != nil && r.Decision.Status == "expired-unsigned-abandoned" {
 			e = checkUnsignedRebaselineChild(child)
 			if e == nil {
@@ -164,7 +165,7 @@ func resolveRebaselineAttempt(state string, cfg loadedPhysical) (rebaselineAttem
 			return rebaselineAttempt{}, errRebaselinePending
 		}
 		nextPath := filepath.Join(state, "rebaseline-"+r.NextOperationID)
-		next := rebaselineAttempt{OperationID: r.NextOperationID, Directory: nextPath, TargetSchema: target, Depth: current.Depth + 1, PreviousPreparation: current.Preparation}
+		next := rebaselineAttempt{OperationID: r.NextOperationID, Directory: nextPath, TargetSchema: current.TargetSchema, Depth: current.Depth + 1, PreviousPreparation: current.Preparation}
 		if _, e = os.Lstat(nextPath); os.IsNotExist(e) {
 			return next, nil
 		} else if e != nil {
@@ -174,7 +175,22 @@ func resolveRebaselineAttempt(state string, cfg loadedPhysical) (rebaselineAttem
 		if e != nil {
 			return rebaselineAttempt{}, e
 		}
+		retarget, e := readRebaselineSchemaRetarget(nextDir, cfg, next)
+		if e != nil {
+			nextDir.Close()
+			return rebaselineAttempt{}, e
+		}
+		if retarget != nil {
+			next.SchemaRetarget = retarget
+			next.TargetSchema = retarget.TargetSchemaSHA256
+		}
 		fresh, e := readAttemptPreparation(nextDir.Name(), cfg)
+		if os.IsNotExist(e) && retarget != nil {
+			if e2 := retrySchemaChildEntries(nextDir, true); e2 != nil {
+				nextDir.Close()
+				return rebaselineAttempt{}, e2
+			}
+		}
 		nextDir.Close()
 		if os.IsNotExist(e) {
 			return next, nil
@@ -183,7 +199,7 @@ func resolveRebaselineAttempt(state string, cfg loadedPhysical) (rebaselineAttem
 			return rebaselineAttempt{}, errRebaselineSource
 		}
 		freshTarget, e := readAttemptSchema(nextPath, cfg, next.OperationID)
-		if e != nil || freshTarget != target {
+		if e != nil || freshTarget != current.TargetSchema {
 			return rebaselineAttempt{}, errRebaselineSource
 		}
 		// Old chain, head and cryptographic/schema pins cannot be silently
