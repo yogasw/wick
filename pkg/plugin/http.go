@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 
 	"google.golang.org/grpc"
@@ -105,7 +106,7 @@ func (c *grpcClient) ForwardHTTP(w http.ResponseWriter, r *http.Request, path, a
 }
 
 func registerHTTP(s *grpc.Server, impl *grpcServer) {
-	s.RegisterService(&grpc.ServiceDesc{ServiceName: "wick.connector.HTTP", HandlerType: (*interface{})(nil), Methods: []grpc.MethodDesc{{MethodName: "Serve", Handler: handleHTTP}}, Streams: []grpc.StreamDesc{httpStreamDescriptor}}, impl)
+	s.RegisterService(&grpc.ServiceDesc{ServiceName: "wick.connector.HTTP", HandlerType: (*interface{})(nil), Methods: []grpc.MethodDesc{{MethodName: "Serve", Handler: handleHTTP}}, Streams: []grpc.StreamDesc{httpStreamDescriptor, httpDuplexDescriptor}}, impl)
 }
 func handleHTTP(srv any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
 	v := new(wrapperspb.BytesValue)
@@ -117,7 +118,7 @@ func handleHTTP(srv any, ctx context.Context, dec func(any) error, interceptor g
 		var req httpEnvelope
 		b, err := req.unpack(msg.(*wrapperspb.BytesValue))
 		// Recheck the leased worker's policy in case the manifest just changed.
-		if err != nil || req.Auth == "" || mod.HTTPRoutes[req.Method+" "+req.Path] != req.Auth || (req.Auth != "public" && req.User == "") {
+		if err != nil || mod.HTTP == nil || slices.Contains(mod.HTTPDuplexRoutes, req.Method+" "+req.Path) || req.Auth == "" || mod.HTTPRoutes[req.Method+" "+req.Path] != req.Auth || (req.Auth != "public" && req.User == "") {
 			return nil, status.Error(codes.PermissionDenied, "route unavailable")
 		}
 		r, err := http.NewRequestWithContext(ctx, req.Method, req.Path, bytes.NewReader(b))
