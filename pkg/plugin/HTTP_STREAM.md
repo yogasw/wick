@@ -31,3 +31,37 @@ their next authoritative operation; a wake event is not a command.
 Tests:
 - `go test ./pkg/plugin -run 'TestHTTPStream|TestConnectorHTTPTransport'`
 - `go test ./internal/pkg/api -run 'TestConnectorStreamExactMount|TestConnectorRemount|TestConnectorWakeStreamDrain'`
+
+## Opt-in duplex connector relay
+
+A fixed connector can separately declare an exact public GET mount in
+`Module.HTTPRoutes` and `Module.HTTPDuplexRoutes`, and implement
+`Module.HTTPDuplex(ctx, path, session)`. This optional transport does not
+change existing POST SSE/unary routes. The host and leased worker independently
+verify the exact declared route; it requires separate existing public mount
+permission approval for that GET route. An ordinary HTTP request to an
+opted-in duplex route is never forwarded as an upgrade or unary operation.
+
+The host accepts only a WebSocket upgrade from a syntactically valid
+Chrome extension Origin, with exact subprotocol
+`wick-connector-duplex-v1`, no request body or URL query. Origin/protocol
+are not authentication. The worker **must authenticate the first JSON
+message**, including its own exact lease/device/version/session policy, before
+sending app frames or accepting commands. No request Cookie, Authorization,
+Origin, user identity, query or arbitrary headers are forwarded to the
+worker; messages are excluded from normal operation history.
+
+The host bridges one reader and one writer to a separate bounded
+bidirectional gRPC method. 64 concurrent slots, 5s admission/first-frame
+read/write deadline, 15s subsequent read deadline, 60s total host lifetime,
+64KiB UTF-8 JSON text frame, 16MiB total each direction, no binary frames,
+compression or unbounded message queue. The worker verifies the same bounds.
+Every frame and one-second idle check revalidates current exact mount
+permission and connector instance. Context cancellation closes both
+directions and releases the leased worker. HTTP hijack is already excluded
+from graceful HTTP drain; this is not a generic external tunnel. Plugins
+must preserve their own command/acknowledgement, liveness and revocation
+fences and treat loss as uncertain, not replayable.
+
+Tests: `go test -race ./pkg/plugin -run 'TestHTTPDuplex|TestHTTPStreamTransport'`
+and `go test ./internal/pkg/api -run 'TestConnectorDuplexExactMount|TestConnectorStreamExactMount|TestConnectorWakeStreamDrain'`.

@@ -232,18 +232,17 @@ Scopes, with their default (OFF ones need an admin to allow them):
 | `db.write` | **OFF** | SQL that changes declared tables — destructive |
 | `replica.metadata.read` | **OFF** | Capture independently approved logical metadata |
 | `replica.metadata.apply` | **OFF** | Apply verified logical metadata — destructive |
+| `events.publish` | allow | wake the watches subscribed to its events (`wake_on`); they run as their owners |
+| `datadir` | allow | declarative only, nothing to toggle |
+| `http.mount` | **OFF** | Serve fixed connector pages and scripts on the Wick origin with session or token authentication — sensitive |
+| `http.mount.public` | **OFF** | Allow unauthenticated connector routes in addition to `http.mount` — sensitive |
+| `net.listen` | allow | declarative only, nothing to toggle |
 
 Replica trust is separately owner-provisioned. If an operator sets
 `WICK_REPLICA_TRUST_FILE`, put the absolute private manifest path in Wick's
 service environment so its managed Control Plane service uses the same file.
 A missing or unsafe override does not fall back to legacy trust; neither
 pairing nor choosing a path grants a replica Host permission.
-
-| `events.publish` | allow | wake the watches subscribed to its events (`wake_on`); they run as their owners |
-| `datadir` | allow | declarative only, nothing to toggle |
-| `http.mount` | **OFF** | Serve fixed connector pages and scripts on the Wick origin with session or token authentication — sensitive |
-| `http.mount.public` | **OFF** | Allow unauthenticated connector routes in addition to `http.mount` — sensitive |
-| `net.listen` | allow | declarative only, nothing to toggle |
 
 Replica scopes are off by default and require an independently approved mapping.
 Approved connector settings can include reviewed portable credentials, such as

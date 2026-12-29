@@ -358,6 +358,9 @@ func (m Manifest) ValidateHostAccess() error {
 			return fmt.Errorf("invalid authentication for route %q", route)
 		}
 	}
+	if err := validateHTTPDuplexRoutes(m.Module.HTTPDuplexRoutes, m.Module.HTTPRoutes); err != nil {
+		return err
+	}
 	if err := validateHTTPStreamRoutes(m.Module.HTTPStreamRoutes, m.Module.HTTPRoutes); err != nil {
 		return err
 	}
