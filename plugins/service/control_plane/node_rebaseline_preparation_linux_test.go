@@ -138,6 +138,10 @@ func TestRebaselineEnvelopePreparationRetainsOldAndStagesExactFreshKey(t *testin
 	if _, e := os.Stat(filepath.Join(state, rebaselinePreparationFile)); !os.IsNotExist(e) {
 		t.Fatal("unexpected selection")
 	}
+	target := strings.Repeat("8", 64)
+	if e := retainRebaselineSchemaSelection(dir, cfg, operation, target); e != nil {
+		t.Fatal(e)
+	}
 	// Symlinked deterministic child is rejected, never followed.
 	child := filepath.Join(state, "rebaseline-"+operation)
 	if e := os.Symlink(cust, child); e != nil {
@@ -284,7 +288,6 @@ func TestRebaselineEnvelopePreparationRetainsOldAndStagesExactFreshKey(t *testin
 	}
 	defer oldChild.Close()
 	recovers := 0
-	target := cfg.policy.Source.Capture.ExpectedSchema
 	recover := func(ctx context.Context, raw []byte) (nodeclient.RebaselineExpiredRecovery, error) {
 		recovers++
 		if !bytes.Equal(raw, oldPrep) {
@@ -334,6 +337,26 @@ func TestRebaselineEnvelopePreparationRetainsOldAndStagesExactFreshKey(t *testin
 	if e = retainRebaselineSchemaSelection(newChild, cfg, attempt.OperationID, target); e != nil {
 		t.Fatal(e)
 	}
+	originalSelection, e := nodeRead(filepath.Join(newChild.Name(), rebaselineSchemaSelectionFile), 8192)
+	if e != nil {
+		t.Fatal(e)
+	}
+	newTarget := strings.Repeat("7", 64)
+	approval := rebaselineSchemaRetarget{attempt.OperationID, record.Decision.PreparationSHA256, target, newTarget}
+	checked := 0
+	if e = recordRetrySchemaRetarget(t.Context(), newChild, cfg, attempt, approval, func(context.Context) error {
+		checked++
+		return nil
+	}); e != nil || checked != 1 {
+		t.Fatal("exact unprepared retry did not retain authorized target", e)
+	}
+	anchor := rebaselineSourceAnchor{TargetSchemaSHA256: &newTarget, RetrySchemaApproval: &approval}
+	if !rebaselineAnchorMatchesAttempt(state, cfg, attempt.OperationID, newTarget, anchor) ||
+		rebaselineAnchorMatchesAttempt(state, cfg, attempt.OperationID, newTarget, rebaselineSourceAnchor{TargetSchemaSHA256: &newTarget}) ||
+		verifyRebaselineSchemaSelection(state, cfg, attempt.OperationID, newTarget) != nil ||
+		verifyRebaselineSchemaSelection(state, cfg, attempt.OperationID, target) == nil {
+		t.Fatal("retarget authorization not exact")
+	}
 	head = nodeclient.PhysicalHead{Generation: 2, ReceiptSHA256: strings.Repeat("1", 64)}
 	if _, e = prepareRebaselineEnvelopes(context.Background(), o, dir, cfg, protector, current, attempt.OperationID, workspacePublic, timeNow); e == nil {
 		t.Fatal("advanced old head accepted by retry")
@@ -360,6 +383,39 @@ func TestRebaselineEnvelopePreparationRetainsOldAndStagesExactFreshKey(t *testin
 	if e != nil || !bytes.Equal(raw, canonical) {
 		t.Fatal("new exact child missing", e)
 	}
+	raw, e = nodeRead(filepath.Join(newChild.Name(), rebaselineSchemaSelectionFile), 8192)
+	if e != nil || !bytes.Equal(raw, originalSelection) {
+		t.Fatal("original retry selection overwritten", e)
+	}
+	fresh, e := resolveRebaselineAttempt(state, cfg)
+	if e != nil || fresh.TargetSchema != newTarget || fresh.SchemaRetarget == nil || *fresh.SchemaRetarget != approval ||
+		fresh.Preparation == nil || *fresh.Preparation != retried.Preparation {
+		t.Fatal("retarget restart lost exact prepared retry", e)
+	}
+	if e = recordRetrySchemaRetarget(t.Context(), newChild, cfg, fresh, approval, func(context.Context) error {
+		t.Fatal("prepared retry retarget reached fresh check")
+		return nil
+	}); e == nil {
+		t.Fatal("prepared retry could be retargeted")
+	}
+	// Simulate the operator changing the protected grant during a remote
+	// owner-approval wait. The exact local authorization predicate used
+	// immediately after the await and by capture's local fence must deny
+	// even if the scalar pinned target itself remains unchanged.
+	if !rebaselineAnchorMatchesAttempt(state, cfg, fresh.OperationID, newTarget, anchor) {
+		t.Fatal("current exact approval rejected after preparation")
+	}
+	changed := approval
+	changed.PriorPreparationSHA256 = strings.Repeat("6", 64)
+	for _, mutated := range []rebaselineSourceAnchor{
+		{TargetSchemaSHA256: &newTarget},
+		{TargetSchemaSHA256: &newTarget, RetrySchemaApproval: &changed},
+	} {
+		if rebaselineAnchorMatchesAttempt(state, cfg, fresh.OperationID, newTarget, mutated) {
+			t.Fatal("removed or changed grant could enter capture")
+		}
+	}
+
 	for name, b := range oldFiles {
 		after, e := os.ReadFile(filepath.Join(state, name))
 		if e != nil || !bytes.Equal(after, b) {
