@@ -65,6 +65,32 @@ func connectorHTTP(s mountedConnectors, store mountState, get connplugin.ConnGet
 				return
 			}
 			defer lease.Release()
+			route := r.Method + " " + path
+			if slices.Contains(m.HTTPDuplexRoutes, route) {
+				client, supported := lease.Conn.(wickplugin.HTTPDuplexClient)
+				instanceID := rows[0].ID
+				if instanceID == "" || !supported || auth != "public" || r.Method != http.MethodGet {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				current := func(ctx context.Context) bool {
+					if ctx.Err() != nil || !allowed(ctx, key, route, true) || !s.TypeEnabled(key) {
+						return false
+					}
+					mod, ok := s.Module(key)
+					if !ok || !mod.Meta.Fixed || mod.HTTPRoutes[route] != "public" || !slices.Contains(mod.HTTPDuplexRoutes, route) {
+						return false
+					}
+					on, err := store.EnabledErr(key)
+					if err != nil || !on {
+						return false
+					}
+					rows, err := s.ListByKey(ctx, key)
+					return err == nil && len(rows) == 1 && rows[0].ID == instanceID && !rows[0].Disabled
+				}
+				client.ForwardHTTPDuplex(w, r, path, auth, current)
+				return
+			}
 			if r.Header.Get(wickplugin.HTTPStreamHeader) != "" {
 				client, supported := lease.Conn.(wickplugin.HTTPStreamClient)
 				route := r.Method + " " + path

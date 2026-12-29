@@ -184,3 +184,55 @@ func TestConnectorStreamExactMount(t *testing.T) {
 		t.Fatalf("stream invoked %d times", f.streamCalls)
 	}
 }
+
+type duplexMountFixture struct {
+	streamMountFixture
+	duplexEnabled bool
+	duplexCalls   int
+}
+
+func (f *duplexMountFixture) Module(string) (connector.Module, bool) {
+	m, ok := f.streamMountFixture.Module("demo")
+	m.HTTPRoutes["GET /relay"] = "public"
+	if f.duplexEnabled {
+		m.HTTPDuplexRoutes = []string{"GET /relay"}
+	}
+	return m, ok
+}
+func (f *duplexMountFixture) ForwardHTTPDuplex(w http.ResponseWriter, r *http.Request, path, auth string, current func(context.Context) bool) {
+	f.duplexCalls++
+	if path != "/relay" || auth != "public" || !current(r.Context()) {
+		w.WriteHeader(403)
+		return
+	}
+	_, _ = w.Write([]byte("duplex"))
+	f.rowID = "replacement"
+	f.replacedDenied = !current(r.Context())
+}
+func TestConnectorDuplexExactMount(t *testing.T) {
+	f := &duplexMountFixture{streamMountFixture: streamMountFixture{mountFixture: mountFixture{enabled: true, installed: true, visible: true, version: "unary"}, rowID: "original"}}
+	allowed := false
+	mux := http.NewServeMux()
+	mux.Handle("/c/{key}/", connectorHTTP(f, f, func(string) (*connplugin.Lease, error) { return &connplugin.Lease{Conn: f}, nil }, func(h http.Handler) http.Handler { return h }, func(context.Context, string) []string { return nil }, func(_ context.Context, _ string, route string, public bool) bool {
+		return allowed && route == "GET /relay" && public
+	}))
+	check := func(code int, want string) {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/c/demo/relay", nil)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != code || w.Body.String() != want {
+			t.Fatalf("got %d %q", w.Code, w.Body.String())
+		}
+	}
+	check(403, "")
+	allowed = true
+	check(200, "unary")
+	f.duplexEnabled = true
+	check(200, "duplex")
+	if !f.replacedDenied || f.duplexCalls != 1 {
+		t.Fatal("duplex mount escaped exact row binding")
+	}
+	allowed = false
+	check(403, "")
+}
