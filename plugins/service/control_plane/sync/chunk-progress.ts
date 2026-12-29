@@ -1,3 +1,5 @@
+import {isEnvelopeReplicaStage} from "./key-envelope-contract.ts";
+import type {EnvelopeReplicaDiagnostic} from "./key-envelope-contract.ts";
 import type {RebaselineBlockedStage} from "./rebaseline-owner-view.ts";
 import type {ActiveRebaselineJoinScope} from "./rebaseline-source-provisioning.ts";
 import type {SignedRebaselineValidationPermit} from "./rebaseline-validation.ts";
@@ -137,6 +139,7 @@ export interface ProgressDeps {
   // at baseline reservation and receipt only, never at each chunk phase.
   verifyEnvelopeReplica?:(scope:EnvelopeScope)=>Promise<boolean>;
   verifyPhysicalReplica?:(scope:EnvelopeScope)=>Promise<boolean>;
+  verifyPhysicalReplicaDiagnostic?:(scope:EnvelopeScope)=>Promise<EnvelopeReplicaDiagnostic|null>;
   workspaceRecoveryEnabled?:boolean;
   workspaceRecoveryRequired?:boolean;
   verifyWorkspaceReplica?:(scope:EnvelopeScope)=>Promise<boolean>;
@@ -186,7 +189,7 @@ export interface ProgressDeps {
   };
 }
 export function createChunkProgress({store,authenticate,live,transfer,resolveEnvelope,verifyEnvelopeReplica,
-    verifyPhysicalReplica,workspaceRecoveryEnabled=false,workspaceRecoveryRequired=false,verifyWorkspaceReplica,read,
+    verifyPhysicalReplica,verifyPhysicalReplicaDiagnostic,workspaceRecoveryEnabled=false,workspaceRecoveryRequired=false,verifyWorkspaceReplica,read,
     sign,now=Date.now,productionGraphId:graphId=null,joinRestore,rebaseline}:ProgressDeps) {
   function localFence(tx:Store,p:RebaselineProposal):LocalFence{
     const old:Policy={workspace:p.workspace,sender:p.sender,receiver:p.receiver,dataset:p.dataset,keyId:
@@ -618,13 +621,18 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       (pinned!==undefined&&!sameEnvelope(exact,pinned)))throw deny();
     return exact;
   }
-  async function workspaceEnvelopeFor(m:Policy) {
+  async function resolveWorkspaceEnvelope(m:Policy) {
     const query:EnvelopeQuery={purpose:"workspace-recovery",...policyOf(m),receiver:WORKSPACE_RECOVERY_RECIPIENT};
     if(!workspaceRecoveryEnabled||!verifyWorkspaceReplica)throw deny();
     const resolved=await resolveEnvelope(query);
     if(!resolved)throw deny();
     const exact=parseEnvelopeScope(resolved);
-    if(!Object.entries(query).every(([k,v])=>exact[k as keyof EnvelopeScope]===v)||await verifyWorkspaceReplica(exact)!==true)throw deny();
+    if(!Object.entries(query).every(([k,v])=>exact[k as keyof EnvelopeScope]===v))throw deny();
+    return exact;
+  }
+  async function workspaceEnvelopeFor(m:Policy) {
+    const exact=await resolveWorkspaceEnvelope(m);
+    if(!verifyWorkspaceReplica||await verifyWorkspaceReplica(exact)!==true)throw deny();
     return exact;
   }
   async function pinnedEnvelope(r:Row) {
@@ -1233,30 +1241,43 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
   // for chain bootstrap even if transport expiry elapsed. The original
   // generation-one head, owner rule, envelope and enrolled source remain
   // current. A replacement full backup must never silently re-root deltas.
-  async function physicalBaselineEvidence(p:PhysicalDeltaPolicy,observe:(stage:RebaselineBlockedStage)=>void=()=>{}) {
-    observe("old-root-row");
+  async function physicalBaselineEvidence(p:PhysicalDeltaPolicy,observe?:(stage:RebaselineBlockedStage)=>void) {
+    observe?.("old-root-row");
     const c=p.chain;
     if(!graphId||c.graphId!==graphId||c.sender!==c.receiver||c.dataset!=="sqlite-db")throw deny();
     const first=row(p.baselineManifestSHA256),m=first.manifest;
     if(m.workspace!==c.workspace||m.sender!==c.sender||m.receiver!==c.sender||m.dataset!=="all"||
       m.generation!==1||m.keyId!==p.baselineKeyId||m.keyEpoch!==p.baselineKeyEpoch||
       m.policyEpoch!==p.baselinePolicyEpoch||m.graphId!==c.graphId||await sha(JSON.stringify(m))!==p.baselineManifestSHA256)throw deny();
-    observe("old-root-head");
+    observe?.("old-root-head");
     const verified=store.get<VerifiedHead>(verifiedHeadKey(m,first.lineage));
     if(verified?.digest!==p.baselineManifestSHA256||verified.graphId!==graphId)throw deny();
-    observe("old-root-receipt");
+    observe?.("old-root-receipt");
     const approved=requireCommitted(store,first,p.baselineManifestSHA256,false);
     const receipt=first.historicalReceipt??approved;
     if(await sha(JSON.stringify(receipt))!==c.rootReceiptSHA256||
       JSON.stringify(receipt.claims.slice(0,14))!==JSON.stringify(approved.claims.slice(0,14)))throw deny();
-    observe("old-root-envelope");
+    observe?.("old-root-envelope");
     const source=await pinnedEnvelope(first);
     if(source.recoveryFingerprint!==p.recoveryFingerprint||source.envelopeSHA256!==p.baselineEnvelopeSHA256)throw deny();
-    observe("old-root-mirror");
-    if(!verifyPhysicalReplica||await verifyPhysicalReplica(source)!==true)throw deny();
-    observe("old-root-live");
+    observe?.("old-root-mirror");
+    if(!verifyPhysicalReplica)throw deny();
+    // Diagnostic path uses the same one full read, never a retry, and only
+    // admits allowlisted fixed stages to the authenticated owner view.
+    let detailed:EnvelopeReplicaDiagnostic|null=null;
+    if(observe&&verifyPhysicalReplicaDiagnostic){
+      try{detailed=await verifyPhysicalReplicaDiagnostic(source);}
+      catch{observe("old-root-mirror-readiness-rpc");throw deny();}
+    }
+    if(detailed!==null){
+      if(detailed?.verified!==true||Object.keys(detailed).length!==1){
+        if(detailed?.verified===false&&isEnvelopeReplicaStage(detailed.stage))observe?.(detailed.stage);
+        throw deny();
+      }
+    }else if(await verifyPhysicalReplica(source)!==true)throw deny();
+    observe?.("old-root-live");
     await checkLive(m);
-    observe("old-root-recheck");
+    observe?.("old-root-recheck");
     const current=row(p.baselineManifestSHA256),head=store.get<VerifiedHead>(verifiedHeadKey(m,current.lineage));
     const currentReceipt=requireCommitted(store,current,p.baselineManifestSHA256,false);
     if(head?.digest!==p.baselineManifestSHA256||head.graphId!==graphId||
@@ -1284,7 +1305,11 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     if(await sha(JSON.stringify(current))!==existing.receiptDigest||JSON.stringify(r.historicalReceipt??
       current)!==JSON.stringify(root))throw deny();
     observe("workspace-replica");
-    const workspaceEnvelope=await workspaceEnvelopeFor(r.manifest);
+    // joinSourceEvidence just verified the exact immutable workspace bytes
+    // with its own pre/post committed checks. Re-resolve current registry
+    // scope here, rather than read those same immutable bytes twice in one
+    // proof pass. The next full proof pass independently reads them again.
+    const workspaceEnvelope=await resolveWorkspaceEnvelope(r.manifest);
     if(workspaceEnvelope.recoveryFingerprint!==existing.workspaceRecoveryFingerprint||
       workspaceEnvelope.envelopeSHA256!==existing.workspaceRecoveryEnvelopeSHA256||!sameEnvelope(await pinnedEnvelope(r),r.envelope))throw deny();
     observe("current-recheck");

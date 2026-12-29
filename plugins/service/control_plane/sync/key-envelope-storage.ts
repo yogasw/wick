@@ -9,6 +9,7 @@ import {
   KEY_ENVELOPE_MIN,
   KEY_ENVELOPE_LIMIT
 } from './key-envelope-registry.ts';
+import type { EnvelopeReplicaStorageStage, EnvelopeReplicaDiagnostic } from './key-envelope-contract.ts';
 import type { EnvelopeScope } from './key-envelope-registry.ts';
 
 type ReplicaBucket = Pick<R2Bucket, 'put' | 'get'>;
@@ -23,12 +24,16 @@ export function createPrivateEnvelopeReplica(
   async function requireCommitted(scope: EnvelopeScope) {
     if ((await committed(scope)) !== true) throw denied();
   }
-  async function verify(raw: unknown) {
+  async function verify(raw: unknown, observe:(stage:EnvelopeReplicaStorageStage)=>void=()=>{}) {
+    observe("old-root-mirror-storage-scope");
     const scope = parseEnvelopeScope(raw);
+    observe("old-root-mirror-storage-precommit");
     await requireCommitted(scope);
+    observe("old-root-mirror-provider-get");
     const ref = await envelopeReplicaRef(scope),
       object = await immutable.get(ref);
-    if (!object) return false;
+    if (!object) { observe("old-root-mirror-provider-missing"); return false; }
+    observe("old-root-mirror-provider-metadata");
     if (
       object.key !== ref ||
       !Number.isSafeInteger(object.size) ||
@@ -40,10 +45,12 @@ export function createPrivateEnvelopeReplica(
       await object.body.cancel().catch(() => {});
       throw Error('key_envelope_replica_metadata');
     }
+    observe("old-root-mirror-provider-body");
     await readBoundedCiphertext(object.body, object.size, scope.envelopeSHA256);
     // A revoked/rotated policy while provider I/O was pending must not
     // become positive replica evidence. A conditional write may leave inert
     // ciphertext; only this exact fresh readback is authoritative.
+    observe("old-root-mirror-storage-postcommit");
     await requireCommitted(scope);
     return true;
   }
@@ -73,7 +80,13 @@ export function createPrivateEnvelopeReplica(
     if ((await writable(scope)) !== true) throw denied();
     return { verified: true as const };
   }
-  return { mirror, verify };
+  async function verifyDiagnostic(raw:unknown):Promise<EnvelopeReplicaDiagnostic>{
+    let stage:EnvelopeReplicaStorageStage="old-root-mirror-storage-scope";
+    try {
+      return await verify(raw,s=>{stage=s;})===true?{verified:true}:{verified:false,stage};
+    } catch { return {verified:false,stage}; }
+  }
+  return { mirror, verify, verifyDiagnostic };
 }
 
 // Called only by a future private rebaseline orchestrator, not exported from

@@ -1,3 +1,4 @@
+import {envelopeReplicaStages} from "./key-envelope-contract.ts";
 // Explicit signed operation window; native preparation enforces the same cap.
 export const rebaselineWindowSeconds = 21600;
 // Browser-safe bounded status and exact owner reference only. Never include
@@ -24,7 +25,7 @@ export const rebaselineBlockedStages = [
   'source-live', 'owner-retained', 'validator-live', 'owner-signature', 'prior-exact',
   'physical-current', 'physical-policy', 'physical-head', 'old-root',
   'old-root-row', 'old-root-head', 'old-root-receipt', 'old-root-envelope',
-  'old-root-mirror', 'old-root-live', 'old-root-recheck', 'current-baseline',
+  'old-root-mirror', ...envelopeReplicaStages, 'old-root-live', 'old-root-recheck', 'current-baseline',
   'workspace-replica', 'current-receipt', 'signed-root-receipt', 'signed-current-receipt',
   'current-recheck', 'current-mismatch', 'proposal', 'final-recheck', 'candidate-row-conflict',
   'expired-recovery-checking', 'expired-preparation-renewing'

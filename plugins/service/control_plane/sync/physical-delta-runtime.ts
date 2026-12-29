@@ -43,11 +43,13 @@ type RebaselineBaselineEvidence={root:unknown;
     workspaceRecoveryFingerprint:string;
     workspaceRecoveryEnvelopeSHA256:string};
 export function createPhysicalRuntime(env:PhysicalRuntimeEnv,store:Store,baseline:(p:PhysicalDeltaPolicy)=>
-  Promise<unknown>,readRebaselineBaseline?:(p:PhysicalDeltaPolicy,observe?:(stage:RebaselineBlockedStage)=>void)=>Promise<RebaselineBaselineEvidence>){
+  Promise<unknown>,readRebaselineBaseline?:(p:PhysicalDeltaPolicy,observe?:(stage:RebaselineBlockedStage)=>void)=>Promise<RebaselineBaselineEvidence>,
+  localReadiness?:PhysicalRuntimeEnv["KEY_ENVELOPE_READINESS"]){
+  const readiness=localReadiness??env.KEY_ENVELOPE_READINESS;
   async function policy(c:PhysicalChain){
     if(env.PHYSICAL_DELTA_ENABLED!=='true'||env.SYNC_AUTHORITY_STATUS_MODE!=='production'||
       c.workspace!==env.WORKSPACE_ID||c.graphId!==env.SYNC_AUTHORITY_GRAPH_ID||!env.SYNC_NODE_IDENTITY||
-      !env.KEY_ENVELOPE_READINESS?.verifyReplica||!env.PHYSICAL_DELTA_STORAGE||!env.PHYSICAL_DELTA_SIGNER)throw deny();
+      !readiness?.verifyReplica||!env.PHYSICAL_DELTA_STORAGE||!env.PHYSICAL_DELTA_SIGNER)throw deny();
     const durable=store.get<unknown>(policyKey(c));
     if(!durable)throw deny();
     const p=await verifySignedPhysicalPolicy(durable,env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK);
@@ -85,17 +87,24 @@ export function createPhysicalRuntime(env:PhysicalRuntimeEnv,store:Store,baselin
       });
     }catch{return false;}
   }
-  async function authorize(c:PhysicalChain){
-    try{
-      const p=await policy(c),identity=env.SYNC_NODE_IDENTITY!,key=env.KEY_ENVELOPE_READINESS!;
-      if(await identity.isProofRegisteredAndNotRevoked(c.workspace,c.sender)!==true)return false;
-      const root=await baseline(p);
-      if(!root||await env.PHYSICAL_DELTA_SIGNER!.verifyRoot(root)!==true)return false;
+  // Same exact delta check used by normal mutation/status authorization and
+  // the private rebaseline proof composition. Each replica independently
+  // verifies committed scope before and after provider byte readback.
+  async function authorizeDelta(c:PhysicalChain,p:PhysicalDeltaPolicy){
+    const identity=env.SYNC_NODE_IDENTITY!,key=readiness!;
       const query={purpose:'delta' as const,workspace:c.workspace,dataset:c.dataset,sender:c.sender,receiver:c.receiver,keyId:c.keyId,keyEpoch:c.keyEpoch};
       const wanted={...query,recoveryFingerprint:p.recoveryFingerprint,envelopeSHA256:p.deltaEnvelopeSHA256};
       const envelope=parseEnvelopeScope(await key.resolveCommitted(query));
       if(!equalPhysical(envelope,wanted)||await key.verifyReplica!(envelope)!==true)return false;
       return equalPhysical(parseEnvelopeScope(await key.resolveCommitted(query)),wanted)&&await identity.isProofRegisteredAndNotRevoked(c.workspace,c.sender)===true;
+  }
+  async function authorize(c:PhysicalChain){
+    try{
+      const p=await policy(c),identity=env.SYNC_NODE_IDENTITY!;
+      if(await identity.isProofRegisteredAndNotRevoked(c.workspace,c.sender)!==true)return false;
+      const root=await baseline(p);
+      if(!root||await env.PHYSICAL_DELTA_SIGNER!.verifyRoot(root)!==true)return false;
+      return await authorizeDelta(c,p);
     }catch{return false;}
   }
   async function authenticate(actor:string,intent:string,credential:unknown){
@@ -154,17 +163,37 @@ export function createPhysicalRuntime(env:PhysicalRuntimeEnv,store:Store,baselin
     c=orderedPhysicalRPCChain(c);
     const readBaseline=readRebaselineBaseline;
     const p=await policy(c),durable=store.get<unknown>(policyKey(c));
+    let evidence:RebaselineBaselineEvidence|undefined;
+    const verifyReceipts=async(fresh:RebaselineBaselineEvidence)=>{
+      observe("signed-root-receipt");
+      if(!fresh||await env.PHYSICAL_DELTA_SIGNER!.verifyRoot(fresh.root)!==true||
+          await physicalHex(JSON.stringify(fresh.root))!==c.rootReceiptSHA256)throw deny();
+      observe("signed-current-receipt");
+      if(await env.PHYSICAL_DELTA_SIGNER!.verifyRoot(fresh.current)!==true)throw deny();
+    };
+    // Compose independently verified historical/current root, workspace
+    // replica, delta replica and liveness in the head's before/after proof
+    // callbacks. No evidence reused across requests; both full passes stay.
     observe("physical-head");
-    const head=await authority.rebaselineHead(c);
-    const evidence=await readBaseline(p,observe);
-    observe("signed-root-receipt");
-    if(!evidence||await env.PHYSICAL_DELTA_SIGNER!.verifyRoot(evidence.root)!==true)throw deny();
-    observe("signed-current-receipt");
-    if(await env.PHYSICAL_DELTA_SIGNER!.verifyRoot(evidence.current)!==true)throw deny();
-    observe("current-recheck");
-    if(await physicalHex(JSON.stringify(evidence.root))!==c.rootReceiptSHA256||
-      !equalPhysical(await authority.rebaselineHead(c),head)||!equalPhysical(await readBaseline(p,observe),evidence)||
-      !equalPhysical(await policy(c),p)||!equalPhysical(store.get<unknown>(policyKey(c)),durable))throw deny();
+    const head=await authority.rebaselineHeadWithEvidence(c,async exactChain=>{
+      if(!equalPhysical(exactChain,c)||!equalPhysical(await policy(c),p)||
+         !equalPhysical(store.get<unknown>(policyKey(c)),durable)||
+         await env.SYNC_NODE_IDENTITY!.isProofRegisteredAndNotRevoked(c.workspace,c.sender)!==true)throw deny();
+      observe("physical-head");
+      if(await authorizeDelta(c,p)!==true)throw deny();
+      // Reverify the first receipt bytes before the final baseline read,
+      // then require those exact signed bytes in the fresh evidence. This
+      // preserves dynamic signer-pin verification and leaves the final
+      // local baseline/receipt fence after delta and signer remote calls.
+      if(evidence)await verifyReceipts(evidence);
+      const fresh=await readBaseline(p,observe);
+      if(!evidence)await verifyReceipts(fresh);
+      observe("current-recheck");
+      if(!equalPhysical(await policy(c),p)||!equalPhysical(store.get<unknown>(policyKey(c)),durable)||
+         (evidence!==undefined&&!equalPhysical(fresh,evidence)))throw deny();
+      evidence=fresh;
+    });
+    if(!evidence)throw deny();
     return {physicalPolicy:durable,head,baselineCurrentReceiptSHA256:
         await physicalHex(JSON.stringify(evidence.current)),workspaceRecoveryFingerprint:
         evidence.workspaceRecoveryFingerprint,workspaceRecoveryEnvelopeSHA256:evidence.workspaceRecoveryEnvelopeSHA256};

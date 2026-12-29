@@ -41,6 +41,11 @@ export class PrivateKeyEnvelopeStorage extends WorkerEntrypoint<Env>{
       async scope=>await this.env.KEY_ENVELOPE_REPLICA_AUTHORITY?.committed(scope)===true,
       async scope=>await this.env.KEY_ENVELOPE_REPLICA_AUTHORITY?.mirrorWritable(scope)===true).verify(raw);
   }
+  verifyDiagnostic(raw:unknown){
+    return createPrivateEnvelopeReplica(this.env.IMMUTABLE,
+      async scope=>await this.env.KEY_ENVELOPE_REPLICA_AUTHORITY?.committed(scope)===true,
+      async scope=>await this.env.KEY_ENVELOPE_REPLICA_AUTHORITY?.mirrorWritable(scope)===true).verifyDiagnostic(raw);
+  }
 }
 export class PrivateChunkStorage extends WorkerEntrypoint<Env> {
   async transfer(phase:Phase,entry:unknown,lease:string,body?:Uint8Array) {
