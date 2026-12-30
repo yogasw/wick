@@ -266,5 +266,8 @@ func rebaselineAnchorMatchesAttempt(state string, cfg loadedPhysical, operationI
 	if e != nil || attempt.OperationID != operationID || attempt.TargetSchema != target {
 		return false
 	}
+	if attempt.ContinuationApproval != nil && (anchor.RetryContinuationApproval == nil || *anchor.RetryContinuationApproval != *attempt.ContinuationApproval) {
+		return false
+	}
 	return attempt.SchemaRetarget == nil || (anchor.RetrySchemaApproval != nil && *anchor.RetrySchemaApproval == *attempt.SchemaRetarget)
 }

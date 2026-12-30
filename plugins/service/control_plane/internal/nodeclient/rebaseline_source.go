@@ -10,12 +10,49 @@ import (
 	"errors"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/chunkwire"
 )
 
 var errRebaselineSource = errors.New("staged source rebaseline authorization unavailable")
+
+// proposalAckError is intentionally opaque except for an allowlisted stage.
+// It never includes the request, credential, response bytes or provider error.
+type proposalAckError struct {
+	stage string
+	cause error
+}
+
+func (e *proposalAckError) Error() string { return e.cause.Error() }
+func (e *proposalAckError) Unwrap() error { return e.cause }
+
+// RebaselineProposalAckStage reports only a local fixed diagnostic category.
+func RebaselineProposalAckStage(err error) string {
+	var e *proposalAckError
+	if !errors.As(err, &e) || e == nil {
+		return ""
+	}
+	if ValidRebaselineProposalAckStage(e.stage) {
+		return e.stage
+	}
+	return ""
+}
+
+func ValidRebaselineProposalAckStage(stage string) bool {
+	switch stage {
+	case "request", "sequence", "sequence-timeout", "transport", "transport-timeout", "response-status", "response-media", "response-body", "response-body-timeout", "response-canonical", "result":
+		return true
+	}
+	return false
+}
+
+func rebaselineAckTimeout(ctx context.Context, err error) bool {
+	var timeout net.Error
+	return errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &timeout) && timeout.Timeout())
+}
 
 const rebaselineSourceLimit = 256 << 10
 const rebaselineSourceOrigin = "/v1/device/rebaseline-source/"
@@ -58,30 +95,36 @@ func (s *Session) rebaselineSourceRef(action, operation, digest string) (rebasel
 // No caller-selected route or signing method is exposed. Each exported
 // operation below constructs its own canonical exact proof/credential.
 func (s *Session) rebaselineSourceRequest(ctx context.Context, path string, intent any, body []byte, contentType string, result any) error {
-	if s == nil || s.client == nil || s.client.device == nil || s.client.device.fingerprint != s.fingerprint || !validToken(s.token) || len(body) > rebaselineSourceLimit {
+	fail := func(stage string) error {
+		if path == "propose" {
+			return &proposalAckError{stage: stage, cause: errRebaselineSource}
+		}
 		return errRebaselineSource
+	}
+	if s == nil || s.client == nil || s.client.device == nil || s.client.device.fingerprint != s.fingerprint || !validToken(s.token) || len(body) > rebaselineSourceLimit {
+		return fail("request")
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestLimit)
 	defer cancel()
 	err := s.withNodeSequence(ctx, func(sequence uint64) error {
 		i, e := json.Marshal(intent)
 		if e != nil || len(i) > 1536 {
-			return errRebaselineSource
+			return fail("request")
 		}
 		input := deviceProofInput(s.client.workspace, s.nodeID, syncProofPath, s.token, sequence, i)
 		proof, e := s.client.device.signDeviceInput(input)
 		clear(input)
 		if e != nil {
-			return errRebaselineSource
+			return fail("request")
 		}
 		credential, e := json.Marshal(SyncAuthorization{s.nodeID, s.token, sequence, proof})
 		if e != nil {
-			return errRebaselineSource
+			return fail("request")
 		}
 		defer clear(credential)
 		req, e := http.NewRequestWithContext(ctx, http.MethodPost, s.client.origin+rebaselineSourceOrigin+path, bytes.NewReader(body))
 		if e != nil {
-			return errRebaselineSource
+			return fail("request")
 		}
 		req.Header.Set("Wick-Chunk-Intent", base64.RawURLEncoding.EncodeToString(i))
 		req.Header.Set("Wick-Chunk-Credential", base64.RawURLEncoding.EncodeToString(credential))
@@ -92,30 +135,53 @@ func (s *Session) rebaselineSourceRequest(ctx context.Context, path string, inte
 		}
 		resp, e := s.client.http.Do(req)
 		if e != nil {
-			return errRebaselineSource
+			if rebaselineAckTimeout(ctx, e) {
+				return fail("transport-timeout")
+			}
+			return fail("transport")
 		}
 		defer resp.Body.Close()
 		typ, _, e := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-		if e != nil || typ != "application/json" || resp.StatusCode != 200 || resp.Uncompressed || resp.Header.Get("Content-Encoding") != "" {
-			return errRebaselineSource
+		if resp.StatusCode != 200 {
+			return fail("response-status")
+		}
+		if e != nil || typ != "application/json" || resp.Uncompressed || resp.Header.Get("Content-Encoding") != "" {
+			return fail("response-media")
 		}
 		raw, e := io.ReadAll(io.LimitReader(resp.Body, rebaselineSourceLimit+1))
 		if e != nil || len(raw) > rebaselineSourceLimit {
-			return errRebaselineSource
+			if e != nil && rebaselineAckTimeout(ctx, e) {
+				return fail("response-body-timeout")
+			}
+			return fail("response-body")
 		}
 		defer clear(raw)
 		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(result) != nil || decoder.Decode(new(any)) != io.EOF {
-			return errRebaselineSource
+			return fail("response-canonical")
 		}
 		canonical, e := json.Marshal(result)
 		if e != nil || !bytes.Equal(canonical, raw) {
-			return errRebaselineSource
+			return fail("response-canonical")
 		}
 		return nil
 	})
 	if err != nil {
+		if path == "propose" {
+			stage := RebaselineProposalAckStage(err)
+			if stage == "" {
+				stage = "sequence"
+				if rebaselineAckTimeout(ctx, err) {
+					stage = "sequence-timeout"
+				}
+			}
+			cause := errRebaselineSource
+			if ctx.Err() != nil {
+				cause = ctx.Err()
+			}
+			return &proposalAckError{stage: stage, cause: cause}
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -127,7 +193,7 @@ func (s *Session) rebaselineSourceRequest(ctx context.Context, path string, inte
 func (s *Session) ProposeRebaselineSource(ctx context.Context, prepared []byte) (RebaselineSourceProposalResult, error) {
 	var result RebaselineSourceProposalResult
 	if s == nil || s.client == nil || !json.Valid(prepared) || len(prepared) > 32<<10 {
-		return result, errRebaselineSource
+		return result, &proposalAckError{stage: "request", cause: errRebaselineSource}
 	}
 	i := struct {
 		Action          string `json:"action"`
@@ -139,9 +205,48 @@ func (s *Session) ProposeRebaselineSource(ctx context.Context, prepared []byte) 
 		return RebaselineSourceProposalResult{}, e
 	}
 	if result.Status != "awaiting-owner" || !setupDigest.MatchString(result.ProposalSHA256) {
-		return RebaselineSourceProposalResult{}, errRebaselineSource
+		return RebaselineSourceProposalResult{}, &proposalAckError{stage: "result", cause: errRebaselineSource}
 	}
 	return result, nil
+}
+
+// RebaselineCandidateAck is metadata readback only, never approval or readiness.
+// An expired result must not be published as a current proposal reference.
+type RebaselineCandidateAck struct {
+	Status         string `json:"status"`
+	ProposalSHA256 string `json:"proposalSHA256,omitempty"`
+}
+
+func (s *Session) ReadRebaselineCandidateAck(ctx context.Context, prepared []byte) (RebaselineCandidateAck, error) {
+	var result RebaselineCandidateAck
+	var n struct {
+		Preparation json.RawMessage `json:"preparation"`
+	}
+	var p struct {
+		OperationID                  string `json:"operationId"`
+		Workspace                    string `json:"workspace"`
+		NodeID                       string `json:"sourceNode"`
+		PriorPhysicalProvisionSHA256 string `json:"priorPhysicalProvisionSHA256"`
+	}
+	if s == nil || s.client == nil || len(prepared) > 32<<10 || json.Unmarshal(prepared, &n) != nil || json.Unmarshal(n.Preparation, &p) != nil || p.Workspace != s.client.workspace || p.NodeID != s.nodeID || !setupDigest.MatchString(p.OperationID) || !setupDigest.MatchString(p.PriorPhysicalProvisionSHA256) {
+		return result, errRebaselineSource
+	}
+	i := struct {
+		Action                       string `json:"action"`
+		Workspace                    string `json:"workspace"`
+		ActorNode                    string `json:"actor_node"`
+		OperationID                  string `json:"operationId"`
+		PreparationSHA256            string `json:"preparationSHA256"`
+		PriorPhysicalProvisionSHA256 string `json:"priorPhysicalProvisionSHA256"`
+		CandidateSHA256              string `json:"candidateSHA256"`
+	}{"read_rebaseline_candidate_ack", p.Workspace, p.NodeID, p.OperationID, RebaselinePreparationSHA256(n.Preparation), p.PriorPhysicalProvisionSHA256, sourceDigest(append([]byte("wick/control-plane-rebaseline-candidate/v1\x00"), prepared...))}
+	if e := s.rebaselineSourceRequest(ctx, "ack", i, nil, "", &result); e != nil {
+		return RebaselineCandidateAck{}, e
+	}
+	if result.Status == "not-recorded" && result.ProposalSHA256 == "" || (result.Status == "recorded-current" || result.Status == "recorded-expired") && setupDigest.MatchString(result.ProposalSHA256) {
+		return result, nil
+	}
+	return RebaselineCandidateAck{}, errRebaselineSource
 }
 func (s *Session) ReadRebaselineSourceApproval(ctx context.Context, operation, digest string) (json.RawMessage, error) {
 	i, e := s.rebaselineSourceRef("read_rebaseline_approval", operation, digest)
@@ -266,10 +371,12 @@ func (s *Session) ReadRebaselineSourceActivation(ctx context.Context, operation,
 // RebaselineExpiredRecovery is an authority decision for one exact expired
 // preparation. It does not grant a new owner approval or authorize capture.
 type RebaselineExpiredRecovery struct {
-	Status            string `json:"status"`
-	OperationID       string `json:"operationId"`
-	PreparationSHA256 string `json:"preparationSHA256"`
-	ProposalSHA256    string `json:"proposalSHA256,omitempty"`
+	Status                     string `json:"status"`
+	OperationID                string `json:"operationId"`
+	PreparationSHA256          string `json:"preparationSHA256"`
+	ProposalSHA256             string `json:"proposalSHA256,omitempty"`
+	ContinuationGrantSHA256    string `json:"continuationGrantSHA256,omitempty"`
+	ContinuationGrantExpiresAt int64  `json:"continuationGrantExpiresAt,omitempty"`
 }
 
 func RebaselinePreparationSHA256(raw []byte) string {
@@ -279,6 +386,18 @@ func RebaselinePreparationSHA256(raw []byte) string {
 // RecoverExpiredRebaselineSource signs the bounded canonical preparation,
 // never the unprepared envelope or a caller-selected machine route.
 func (s *Session) RecoverExpiredRebaselineSource(ctx context.Context, raw []byte) (RebaselineExpiredRecovery, error) {
+	return s.recoverRebaselineSource(ctx, raw, "")
+}
+
+// RecoverRebaselineContinuation requires one exact owner-authorized grant;
+// no caller-selected route or grant-free continuation is exposed.
+func (s *Session) RecoverRebaselineContinuation(ctx context.Context, raw []byte, grant string) (RebaselineExpiredRecovery, error) {
+	if !setupDigest.MatchString(grant) {
+		return RebaselineExpiredRecovery{}, errRebaselineSource
+	}
+	return s.recoverRebaselineSource(ctx, raw, grant)
+}
+func (s *Session) recoverRebaselineSource(ctx context.Context, raw []byte, grant string) (RebaselineExpiredRecovery, error) {
 	var result RebaselineExpiredRecovery
 	var p struct {
 		OperationID                  string `json:"operationId"`
@@ -293,6 +412,10 @@ func (s *Session) RecoverExpiredRebaselineSource(ctx context.Context, raw []byte
 		return result, errRebaselineSource
 	}
 	digest := RebaselinePreparationSHA256(raw)
+	path, action := "recover_expired", "recover_expired_rebaseline_preparation"
+	if grant != "" {
+		path, action = "recover_continuation", "recover_rebaseline_continuation"
+	}
 	intent := struct {
 		Action                       string `json:"action"`
 		Workspace                    string `json:"workspace"`
@@ -301,11 +424,12 @@ func (s *Session) RecoverExpiredRebaselineSource(ctx context.Context, raw []byte
 		PreparationSHA256            string `json:"preparationSHA256"`
 		PriorPhysicalProvisionSHA256 string `json:"priorPhysicalProvisionSHA256"`
 		ExpiresAt                    int64  `json:"expiresAt"`
-	}{"recover_expired_rebaseline_preparation", p.Workspace, p.NodeID, p.OperationID, digest, p.PriorPhysicalProvisionSHA256, p.ExpiresAt}
-	if e := s.rebaselineSourceRequest(ctx, "recover_expired", intent, raw, "application/json", &result); e != nil {
+		ContinuationGrantSHA256      string `json:"continuationGrantSHA256,omitempty"`
+	}{action, p.Workspace, p.NodeID, p.OperationID, digest, p.PriorPhysicalProvisionSHA256, p.ExpiresAt, grant}
+	if e := s.rebaselineSourceRequest(ctx, path, intent, raw, "application/json", &result); e != nil {
 		return RebaselineExpiredRecovery{}, e
 	}
-	if result.OperationID != p.OperationID || result.PreparationSHA256 != digest ||
+	if result.OperationID != p.OperationID || result.PreparationSHA256 != digest || result.ContinuationGrantSHA256 != grant || (grant != "" && (!setupDigest.MatchString(result.ProposalSHA256) || result.ContinuationGrantExpiresAt <= 0)) || (grant == "" && result.ContinuationGrantExpiresAt != 0) ||
 		(result.ProposalSHA256 != "" && !setupDigest.MatchString(result.ProposalSHA256)) ||
 		(result.Status != "expired-unsigned-abandoned" && result.Status != "retained") ||
 		(result.Status == "retained" && result.ProposalSHA256 == "") {

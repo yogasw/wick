@@ -561,6 +561,32 @@ func stagedRebaselineBindings(p nodeBaselinePolicy, cfg loadedPhysical, child *o
 // Source-only explicit orchestration. The existing outer device lock is held
 // by the caller; no candidate polling or automatic source upload is enabled.
 // All transport operations are exact staged proof-bound endpoints.
+const rebaselineProposalAckProgressPrefix = "Rebaseline proposal acknowledgement paused: "
+
+func rebaselineProposalAckProgress(stage string) bool {
+	return stage == "local-reference-publish" || nodeclient.ValidRebaselineProposalAckStage(stage)
+}
+
+func observeRebaselineProposalAck(out io.Writer, stage string) {
+	if !rebaselineProposalAckProgress(stage) {
+		return
+	}
+	// One fixed local observation per failed attempt, never a raw error or ID.
+	line := rebaselineProposalAckProgressPrefix + stage
+	if out != nil {
+		_, _ = fmt.Fprintln(out, line)
+	}
+	fmt.Fprintln(os.Stderr, line)
+}
+
+func retainRebaselineProposalReference(child *os.File, ref nodeclient.RebaselineSourceProposalResult) error {
+	raw, e := json.Marshal(ref)
+	if e != nil || nodePublish(child, rebaselineSourceProposalFile, raw) != nil {
+		return errRebaselineSource
+	}
+	return nil
+}
+
 func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File, meta nodePinned, node string, session *nodeclient.Session, operationID, workspacePublic, targetSchema string, out io.Writer) error {
 	if session == nil || dir == nil || ctx.Err() != nil {
 		return errRebaselineSource
@@ -609,12 +635,13 @@ func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File,
 		if e != nil {
 			return errRebaselineSource
 		}
-		ref, e = session.ProposeRebaselineSource(ctx, body)
+		ref, e = resolveRebaselineCandidateAck(ctx, body, prepared.Preparation.ExpiresAt, time.Now, session.ReadRebaselineCandidateAck, session.ProposeRebaselineSource)
 		if e != nil {
+			observeRebaselineProposalAck(out, nodeclient.RebaselineProposalAckStage(e))
 			return e
 		}
-		raw, e := json.Marshal(ref)
-		if e != nil || nodePublish(child, proposalFile, raw) != nil {
+		if retainRebaselineProposalReference(child, ref) != nil {
+			observeRebaselineProposalAck(out, "local-reference-publish")
 			return errRebaselineSource
 		}
 	}

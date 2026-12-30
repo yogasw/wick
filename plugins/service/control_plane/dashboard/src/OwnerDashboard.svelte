@@ -556,6 +556,20 @@
   function rebaselineFresh(){
     return online&&approvalRegistryVerified&&updatedAt!==null&&now-updatedAt<=STALE_AFTER_MS;
   }
+  async function submitContinuation(node:OwnerNode){
+    const current=nodes.find(n=>n.id===node.id),c=current?.rebaselineContinuation;
+    if(!current||!c||c.status!=='authorization-required'||!canWrite||!rebaselineFresh()||
+      rebaselinePending||resumePending||syncPending||revokePending||pairPending||matchPending||mutationController)return;
+    const key='continuation:'+c.ref.operationId,active=new AbortController();mutationController=active;rebaselinePending=key;
+    delete rebaselineNotices[key];
+    let commitStarted=false;
+    try{
+      await approveOwnerPolicy('rebaseline-continuation',c.ref,{signal:active.signal,onCommitStarted:()=>{commitStarted=true;}});
+      rebaselineNotices[key]='One final continuation authorized. Configure the exact protected source grant shown after refresh. No snapshot capture is approved.';
+    }catch{
+      rebaselineNotices[key]=commitStarted?'Authorization response uncertain. Refresh the status; do not repeat automatically.':'Passkey cancelled or authorization denied. Existing backup is unchanged.';
+    }finally{rebaselinePending=null;mutationController=undefined;await reload(true);}
+  }
   async function submitRebaseline(node:OwnerNode){
     const current=nodes.find(n=>n.id===node.id),r=current?.rebaseline;
     if(!current||!r||rebaselinePending||resumePending||syncPending||revokePending||pairPending||matchPending||mutationController||
@@ -1168,6 +1182,21 @@
                 {/if}
                 <div><dt>RKMS</dt><dd>{health === 'revoked' ? 'Revoked' : infrastructure?.kmsRegistration ? kmsLabel : 'Unavailable'}</dd></div>
               </dl>
+              {#if node.rebaselineContinuation&&rebaselineFresh()}
+                {@const c=node.rebaselineContinuation}
+                <section class="callout">
+                  <strong>Final rebaseline continuation</strong>
+                  <p>The automatic retry limit has been reached. The existing backup, pairing and keys remain unchanged.</p>
+                  {#if c.status==='authorization-required'}
+                    <p>One passkey authorizes only one exact expired unsigned attempt to be retired, subject to fresh source proof. A later separate owner approval is still required before capture.</p>
+                    <button type="button" disabled={!canWrite||rebaselinePending!==null} onclick={()=>void submitContinuation(node)}>Authorize one final continuation</button>
+                  {:else}
+                    <p>{c.expiresAt*1000>now?'Operator action required: configure the exact protected source grant before expiry.':'Continuation authorization expired. No further automatic retry is authorized.'}</p>
+                    <pre>{JSON.stringify({retryContinuationApproval:{operationId:c.ref.operationId,preparationSHA256:c.preparationSHA256,continuationGrantSHA256:c.continuationGrantSHA256,continuationGrantExpiresAt:c.expiresAt,targetSchemaSHA256:c.targetSchemaSHA256}},null,2)}</pre>
+                  {/if}
+                  {#if rebaselineNotices['continuation:'+c.ref.operationId]}<small>{rebaselineNotices['continuation:'+c.ref.operationId]}</small>{/if}
+                </section>
+              {/if}
               <div id={'info:' + node.id} class="device-raw" hidden={expandedInfo !== node.id}>
                 <dl class="facts">
                   <div><dt>Device ID</dt><dd><code>{node.id}</code></dd></div>

@@ -27,15 +27,73 @@ type rebaselineExpiredRecoveryRecord struct {
 	NextOperationID    string                               `json:"nextOperationId,omitempty"`
 }
 
+// Root-owned local opt-in references an independently owner-passkey issued
+// one-use authority grant. It is never itself authority.
+type rebaselineContinuationApproval struct {
+	OperationID                string `json:"operationId"`
+	PreparationSHA256          string `json:"preparationSHA256"`
+	ContinuationGrantSHA256    string `json:"continuationGrantSHA256"`
+	ContinuationGrantExpiresAt int64  `json:"continuationGrantExpiresAt"`
+	TargetSchemaSHA256         string `json:"targetSchemaSHA256"`
+}
+
+func (a rebaselineContinuationApproval) valid() bool {
+	return recoveryFingerprint.MatchString(a.OperationID) && recoveryFingerprint.MatchString(a.PreparationSHA256) && recoveryFingerprint.MatchString(a.ContinuationGrantSHA256) && a.ContinuationGrantExpiresAt > 0 && a.ContinuationGrantExpiresAt <= 0xffffffff && recoveryFingerprint.MatchString(a.TargetSchemaSHA256)
+}
+func continuationApprovalFor(p rebaselinePreparation, target, grant string, expiry int64) (rebaselineContinuationApproval, error) {
+	raw, e := json.Marshal(p)
+	if e != nil {
+		return rebaselineContinuationApproval{}, e
+	}
+	a := rebaselineContinuationApproval{p.OperationID, nodeclient.RebaselinePreparationSHA256(raw), grant, expiry, target}
+	if !a.valid() {
+		return rebaselineContinuationApproval{}, errRebaselineSource
+	}
+	return a, nil
+}
+
+// A durable request witness is not a grant. It only permits a short bounded
+// replay of an already requested grant after expiry; the authority must never
+// consume an expired unused grant, only replay its exact consumed archive.
+const continuationRequestFile = "rebaseline-continuation-request.json"
+const continuationReplayGraceSeconds = 300
+
+func continuationRequestReady(child *os.File, want rebaselineContinuationApproval, now int64) error {
+	if child == nil || !want.valid() || now <= 0 {
+		return errRebaselinePending
+	}
+	raw, e := json.Marshal(want)
+	if e != nil {
+		return e
+	}
+	saved, e := nodeRead(filepath.Join(child.Name(), continuationRequestFile), 8192)
+	if e == nil {
+		defer clear(saved)
+		var old rebaselineContinuationApproval
+		if !decodeCanonicalBaseline(saved, &old) || old != want || now >= want.ContinuationGrantExpiresAt+continuationReplayGraceSeconds {
+			return errRebaselinePending
+		}
+		return nil
+	}
+	if !os.IsNotExist(e) || now >= want.ContinuationGrantExpiresAt {
+		return errRebaselinePending
+	}
+	return nodePublish(child, continuationRequestFile, raw)
+}
+func continuationRebaselineOperation(p rebaselinePreparation, digest, grant string) string {
+	return provisioningHash([]byte("wick/control-plane-rebaseline-native-continuation/v1\x00" + p.OperationID + "\x00" + digest + "\x00" + grant))
+}
+
 type rebaselineAttempt struct {
-	OperationID         string
-	Directory           string
-	TargetSchema        string
-	Preparation         *rebaselinePreparation
-	PreviousPreparation *rebaselinePreparation
-	Recovery            *rebaselineExpiredRecoveryRecord
-	SchemaRetarget      *rebaselineSchemaRetarget
-	Depth               int
+	OperationID          string
+	Directory            string
+	TargetSchema         string
+	Preparation          *rebaselinePreparation
+	PreviousPreparation  *rebaselinePreparation
+	Recovery             *rebaselineExpiredRecoveryRecord
+	SchemaRetarget       *rebaselineSchemaRetarget
+	ContinuationApproval *rebaselineContinuationApproval
+	Depth                int
 }
 
 func retryRebaselineOperation(p rebaselinePreparation, digest string) string {
@@ -92,11 +150,21 @@ func validateExpiredRecovery(record rebaselineExpiredRecoveryRecord, p rebaselin
 		(d.ProposalSHA256 != "" && !recoveryFingerprint.MatchString(d.ProposalSHA256)) {
 		return false
 	}
+	if d.ContinuationGrantSHA256 != "" && (!recoveryFingerprint.MatchString(d.ContinuationGrantSHA256) || !recoveryFingerprint.MatchString(d.ProposalSHA256) || d.ContinuationGrantExpiresAt <= 0 || d.ContinuationGrantExpiresAt > 0xffffffff) {
+		return false
+	}
+	if d.ContinuationGrantSHA256 == "" && d.ContinuationGrantExpiresAt != 0 {
+		return false
+	}
 	switch d.Status {
 	case "retained":
 		return d.ProposalSHA256 != "" && record.NextOperationID == ""
 	case "expired-unsigned-abandoned":
-		return record.NextOperationID == retryRebaselineOperation(p, digest) && record.NextOperationID != p.OperationID
+		want := retryRebaselineOperation(p, digest)
+		if d.ContinuationGrantSHA256 != "" {
+			want = continuationRebaselineOperation(p, digest, d.ContinuationGrantSHA256)
+		}
+		return record.NextOperationID == want && want != p.OperationID
 	}
 	return false
 }
@@ -158,14 +226,27 @@ func resolveRebaselineAttempt(state string, cfg loadedPhysical) (rebaselineAttem
 			return rebaselineAttempt{}, e
 		}
 		current.Recovery = r
+		if r != nil && r.Decision.ContinuationGrantSHA256 != "" && current.Depth != maxRebaselineRetryAttempts {
+			return rebaselineAttempt{}, errRebaselinePending
+		}
 		if r == nil || r.Decision.Status == "retained" {
 			return current, nil
 		}
-		if current.Depth >= maxRebaselineRetryAttempts {
+		var continuation *rebaselineContinuationApproval
+		if r.Decision.ContinuationGrantSHA256 != "" {
+			if current.Depth != maxRebaselineRetryAttempts {
+				return rebaselineAttempt{}, errRebaselinePending
+			}
+			a, e := continuationApprovalFor(*current.Preparation, current.TargetSchema, r.Decision.ContinuationGrantSHA256, r.Decision.ContinuationGrantExpiresAt)
+			if e != nil {
+				return rebaselineAttempt{}, e
+			}
+			continuation = &a
+		} else if current.Depth >= maxRebaselineRetryAttempts {
 			return rebaselineAttempt{}, errRebaselinePending
 		}
 		nextPath := filepath.Join(state, "rebaseline-"+r.NextOperationID)
-		next := rebaselineAttempt{OperationID: r.NextOperationID, Directory: nextPath, TargetSchema: current.TargetSchema, Depth: current.Depth + 1, PreviousPreparation: current.Preparation}
+		next := rebaselineAttempt{OperationID: r.NextOperationID, Directory: nextPath, TargetSchema: current.TargetSchema, Depth: current.Depth + 1, PreviousPreparation: current.Preparation, ContinuationApproval: continuation}
 		if _, e = os.Lstat(nextPath); os.IsNotExist(e) {
 			return next, nil
 		} else if e != nil {
@@ -269,10 +350,16 @@ func checkUnsignedRebaselineChild(child *os.File) error {
 
 func recordExpiredRecovery(ctx context.Context, child *os.File, p rebaselinePreparation, target string,
 	recover expiredRecoveryRead, now int64) (*rebaselineExpiredRecoveryRecord, error) {
+	return recordExpiredRecoveryGrant(ctx, child, p, target, "", recover, now)
+}
+func recordExpiredRecoveryGrant(ctx context.Context, child *os.File, p rebaselinePreparation, target, grant string, recover expiredRecoveryRead, now int64) (*rebaselineExpiredRecoveryRecord, error) {
 	if child == nil || recover == nil || ctx.Err() != nil || now < p.ExpiresAt {
 		return nil, errRebaselineSource
 	}
 	if prior, e := readExpiredRecovery(child, p, target); e != nil || prior != nil {
+		if prior != nil && prior.Decision.ContinuationGrantSHA256 != grant {
+			return nil, errRebaselineSource
+		}
 		return prior, e
 	}
 	// A locally retained signed package is evidence against an unsigned
@@ -286,12 +373,15 @@ func recordExpiredRecovery(ctx context.Context, child *os.File, p rebaselinePrep
 		return nil, e
 	}
 	result, e := recover(ctx, raw)
-	if e != nil || ctx.Err() != nil {
+	if e != nil || ctx.Err() != nil || result.ContinuationGrantSHA256 != grant {
 		return nil, errRebaselineSource
 	}
 	r := rebaselineExpiredRecoveryRecord{Decision: result, TargetSchemaSHA256: target}
 	if result.Status == "expired-unsigned-abandoned" {
 		r.NextOperationID = retryRebaselineOperation(p, nodeclient.RebaselinePreparationSHA256(raw))
+		if grant != "" {
+			r.NextOperationID = continuationRebaselineOperation(p, nodeclient.RebaselinePreparationSHA256(raw), grant)
+		}
 		// A local signed owner package or activation/capture completion
 		// contradicts abandonment even if a remote response says otherwise.
 		if e = checkUnsignedRebaselineChild(child); e != nil {
@@ -340,8 +430,25 @@ func recoverManagedExpiredRebaseline(ctx context.Context, o nodeOptions, dir, ch
 	}
 	r := attempt.Recovery
 	if r == nil {
+		grant := ""
+		var localApproval *rebaselineContinuationApproval
 		if attempt.Depth >= maxRebaselineRetryAttempts {
-			return errRebaselinePending
+			if attempt.Depth != maxRebaselineRetryAttempts {
+				return errRebaselinePending
+			}
+			a, e := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
+			if e != nil || a.RetryContinuationApproval == nil || a.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema) != attempt.TargetSchema {
+				return errRebaselinePending
+			}
+			want, e := continuationApprovalFor(*p, attempt.TargetSchema, a.RetryContinuationApproval.ContinuationGrantSHA256, a.RetryContinuationApproval.ContinuationGrantExpiresAt)
+			if e != nil || *a.RetryContinuationApproval != want || time.Now().Unix() >= want.ContinuationGrantExpiresAt+continuationReplayGraceSeconds {
+				return errRebaselinePending
+			}
+			if checkRebaselineSourceSchema(ctx, cfg.policy.Source, attempt.TargetSchema) != nil {
+				return errRebaselineSource
+			}
+			localApproval = &want
+			grant = want.ContinuationGrantSHA256
 		}
 		if e := verifyExpiredPreparationHead(ctx, session, cfg, *p); e != nil {
 			return e
@@ -350,9 +457,35 @@ func recoverManagedExpiredRebaseline(ctx context.Context, o nodeOptions, dir, ch
 		if e != nil || fresh.digest != cfg.digest {
 			return errRebaselineSource
 		}
-		r, e = recordExpiredRecovery(ctx, child, *p, attempt.TargetSchema, session.RecoverExpiredRebaselineSource, time.Now().Unix())
+		recover := session.RecoverExpiredRebaselineSource
+		if localApproval != nil {
+			a, e := readRebaselineSourceAnchor(o, fresh, rebaselineSourceAnchorPath)
+			if e != nil || a.RetryContinuationApproval == nil || *a.RetryContinuationApproval != *localApproval || a.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema) != attempt.TargetSchema {
+				return errRebaselinePending
+			}
+			if checkUnsignedRebaselineChild(child) != nil {
+				return errRebaselinePending
+			}
+			if continuationRequestReady(child, *localApproval, time.Now().Unix()) != nil {
+				return errRebaselinePending
+			}
+			recover = func(c context.Context, raw []byte) (nodeclient.RebaselineExpiredRecovery, error) {
+				result, e := session.RecoverRebaselineContinuation(c, raw, grant)
+				if e != nil || result.ContinuationGrantExpiresAt != localApproval.ContinuationGrantExpiresAt {
+					return nodeclient.RebaselineExpiredRecovery{}, errRebaselineSource
+				}
+				return result, nil
+			}
+		}
+		r, e = recordExpiredRecoveryGrant(ctx, child, *p, attempt.TargetSchema, grant, recover, time.Now().Unix())
 		if e != nil {
 			return e
+		}
+		if localApproval != nil {
+			a, e := readRebaselineSourceAnchor(o, fresh, rebaselineSourceAnchorPath)
+			if e != nil || a.RetryContinuationApproval == nil || *a.RetryContinuationApproval != *localApproval || a.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema) != attempt.TargetSchema {
+				return errRebaselinePending
+			}
 		}
 	}
 	if r.Decision.Status == "retained" {

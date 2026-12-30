@@ -1,3 +1,4 @@
+import {parseRebaselineCandidateAckIntent,parseRebaselineCandidateAck} from "../../sync/rebaseline-candidate-ack.ts";
 import {decodeRebaselineRPC} from "../../sync/rebaseline-rpc.ts";
 import {parseManifest} from "../../sync/chunk-progress.ts";
 import {canonicalRebaselineProposal,rebaselineProposalSHA256,type SignedRebaselineApproval} from "../../sync/rebaseline-approval.ts";
@@ -231,7 +232,7 @@ async function rebaselineSourceMachineFetch(request:Request,env:WorkerEnv):Promi
   const actions:Record<string,string>={propose:"propose_rebaseline_candidate",approval:"read_rebaseline_approval",
       setup:"read_rebaseline_setup",verify_setup:"verify_rebaseline_setup",envelope:"store_rebaseline_key_envelope",
       custody:"record_rebaseline_custody",activation:"read_rebaseline_activation",
-      recover_expired:"recover_expired_rebaseline_preparation"};
+      recover_expired:"recover_expired_rebaseline_preparation",recover_continuation:"recover_rebaseline_continuation",ack:"read_rebaseline_candidate_ack"};
   if(!origin||request.method!=="POST"||request.url!==origin+rebaselineSourcePrefix+operation||
     !Object.hasOwn(actions,operation)||env.GATE_REBASELINE_OWNER_SETUP_ENABLED!=="true"||
     env.GATE_OWNER_POLICY_STEPUP_ENABLED!=="true"||!gateMachineEnabled(env)||
@@ -243,16 +244,18 @@ async function rebaselineSourceMachineFetch(request:Request,env:WorkerEnv):Promi
       unbase64(request.headers.get("Wick-Chunk-Credential")??"",4096),i=JSON.parse(raw),c=JSON.parse(cred);
     if(JSON.stringify(i)!==raw||JSON.stringify(c)!==cred||i.action!==actions[operation]||
       i.workspace!==env.WORKSPACE_ID||i.actor_node!==env.REBASELINE_SOURCE_NODE_ID||c.nodeId!==i.actor_node)throw Error("rebaseline_denied");
-    if(operation==="recover_expired"){
+    if(operation==="ack")parseRebaselineCandidateAckIntent(i);
+    if(operation==="recover_expired"||operation==="recover_continuation"){
+      const continuation=operation==="recover_continuation";
       const keys=["action","workspace","actor_node","operationId","preparationSHA256",
-        "priorPhysicalProvisionSHA256","expiresAt"],hash=/^[a-f0-9]{64}$/u;
+        "priorPhysicalProvisionSHA256","expiresAt",...(continuation?["continuationGrantSHA256"]:[])],hash=/^[a-f0-9]{64}$/u;
       if(Object.keys(i).length!==keys.length||!keys.every((key,index)=>Object.keys(i)[index]===key)||
-        ![i.operationId,i.preparationSHA256,i.priorPhysicalProvisionSHA256].every(x=>typeof x==="string"&&hash.test(x))||
+        ![i.operationId,i.preparationSHA256,i.priorPhysicalProvisionSHA256,...(continuation?[i.continuationGrantSHA256]:[])].every(x=>typeof x==="string"&&hash.test(x))||
         !Number.isSafeInteger(i.expiresAt)||i.expiresAt<=0||i.expiresAt>Math.floor(Date.now()/1000))
         throw Error("rebaseline_denied");
     }
     let body:Uint8Array|undefined;
-    if(operation==="propose"||operation==="custody"||operation==="recover_expired"){
+    if(operation==="propose"||operation==="custody"||operation==="recover_expired"||operation==="recover_continuation"){
       if(request.headers.get("content-type")!=="application/json")throw Error("rebaseline_denied");
       body=await readBoundedBody(request,operation==="custody"?262144:32768);
     }else if(operation==="envelope"){
@@ -267,15 +270,17 @@ async function rebaselineSourceMachineFetch(request:Request,env:WorkerEnv):Promi
     let out:unknown;
     if(operation==="propose"&&Object.keys(r).length===2&&typeof r.proposalSHA256==="string"&&
       /^[a-f0-9]{64}$/u.test(r.proposalSHA256)&&r.status==="awaiting-owner")out={proposalSHA256:r.proposalSHA256,status:r.status};
-    else if(operation==="recover_expired"&&
+    else if(operation==="ack")out=parseRebaselineCandidateAck(r);
+    else if((operation==="recover_expired"||operation==="recover_continuation")&&
       (r.status==="expired-unsigned-abandoned"||r.status==="retained")&&
       r.operationId===i.operationId&&typeof r.operationId==="string"&&/^[a-f0-9]{64}$/u.test(r.operationId)&&
       r.preparationSHA256===i.preparationSHA256&&typeof r.preparationSHA256==="string"&&
       /^[a-f0-9]{64}$/u.test(r.preparationSHA256)&&
-      (Object.keys(r).length===3&&r.status==="expired-unsigned-abandoned"&&!Object.hasOwn(r,"proposalSHA256")||
-        Object.keys(r).length===4&&typeof r.proposalSHA256==="string"&&/^[a-f0-9]{64}$/u.test(r.proposalSHA256))){
+      (operation==="recover_continuation"?Object.keys(r).length===6&&Number.isSafeInteger(r.continuationGrantExpiresAt)&&Number(r.continuationGrantExpiresAt)>0&&r.continuationGrantSHA256===i.continuationGrantSHA256&&typeof r.proposalSHA256==="string"&&/^[a-f0-9]{64}$/u.test(r.proposalSHA256):
+       Object.keys(r).length===3&&r.status==="expired-unsigned-abandoned"&&!Object.hasOwn(r,"proposalSHA256")||
+       Object.keys(r).length===4&&typeof r.proposalSHA256==="string"&&/^[a-f0-9]{64}$/u.test(r.proposalSHA256))){
       out={status:r.status,operationId:r.operationId,preparationSHA256:r.preparationSHA256,
-        ...(Object.hasOwn(r,"proposalSHA256")?{proposalSHA256:r.proposalSHA256}:{})};
+        ...(Object.hasOwn(r,"proposalSHA256")?{proposalSHA256:r.proposalSHA256}:{}),...(operation==="recover_continuation"?{continuationGrantSHA256:r.continuationGrantSHA256,continuationGrantExpiresAt:r.continuationGrantExpiresAt}:{})};
     }
     else if(operation==="approval"&&Object.keys(r).length===1&&r.approval)out={approval:await sourceApprovalView(r.approval,env,i)};
     else if(operation==="setup"&&Object.keys(r).length===2&&r.approval&&r.package){

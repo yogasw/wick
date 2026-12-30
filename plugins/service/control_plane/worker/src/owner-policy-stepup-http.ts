@@ -149,7 +149,7 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
     const commit=url.pathname.endsWith("/commit"),resume=url.pathname.endsWith("/resume");
     if(!exact(input,commit?["kind","proposal","assertion"]:["kind","proposal"])||!["chunk","envelope","baseline",
       "setup","logical-mapping","kms-unlock","kms-manual","kms-register","physical",
-      "rebaseline"].includes(input.kind))return reply(400,{error:"invalid_request"});
+      "rebaseline","rebaseline-continuation"].includes(input.kind))return reply(400,{error:"invalid_request"});
     if((input.kind==="kms-unlock"||input.kind==="kms-manual")&&env.GATE_KMS_UNLOCK_POLICY_ENABLED!=="true")return reply(404,{error:"not_found"});
     if(input.kind==="kms-register"&&(env.GATE_KMS_REGISTRATION_ENABLED!=="true"||env.GATE_KMS_UNLOCK_POLICY_ENABLED!=="true"))return reply(404,{error:"not_found"});
     if(resume&&input.kind!=="setup"&&input.kind!=="physical"&&input.kind!=="rebaseline")return reply(400,{error:"invalid_request"});
@@ -164,7 +164,7 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
         !configuredWorkspaceRecoveryDeposits(env.GATE_WORKSPACE_RECOVERY_DEPOSIT_PROPOSALS,env.WORKSPACE_ID!).some(p=>JSON.stringify(p)===JSON.stringify(proposal)))return reply(403,{error:"workspace_recovery_not_configured"});
       if(await env.OWNER_POLICY_STEPUP.workspaceRecoveryDepositStatus(proposal,proof)!=="ready")return reply(409,{error:"workspace_recovery_not_ready"});
     }
-    if(input.kind!=="physical"&&input.kind!=="rebaseline"&&!kmsPolicyKind(input.kind)&&!deposit&&
+    if(input.kind!=="physical"&&input.kind!=="rebaseline"&&input.kind!=="rebaseline-continuation"&&!kmsPolicyKind(input.kind)&&!deposit&&
       !(input.kind==="logical-mapping"&&env.GATE_JOIN_PASSKEY_REQUIRED==="true")&&!await verifyOwner(request,env,{
         ...verifyOptions,maxTokenAgeSeconds:60}))return reply(403,{error:"owner_reauth"});
     if(input.kind==="physical"){
@@ -182,20 +182,30 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
       if(!configuredProposals(env).some(x=>JSON.stringify(x)===JSON.stringify(p)))return reply(403,{error:"setup_not_configured"});
     }
     let ref:ReturnType<typeof parseRebaselineReference>|null=null;
-    if(input.kind==="rebaseline"){try{ref=parseRebaselineReference(input.proposal);
+    const continuation=input.kind==="rebaseline-continuation";
+    if(input.kind==="rebaseline"||continuation){try{ref=parseRebaselineReference(input.proposal);
           }catch{return reply(400,{error:"invalid_request"});
           }}
-    if(ref&&(env.GATE_REBASELINE_OWNER_SETUP_ENABLED!=="true"||
+    if(ref&&continuation&&(env.GATE_REBASELINE_OWNER_SETUP_ENABLED!=="true"||typeof env.OWNER_POLICY_STEPUP.continuationBegin!=="function"||typeof env.OWNER_POLICY_STEPUP.continuationFinish!=="function"))return reply(404,{error:"not_found"});
+    if(ref&&!continuation&&(env.GATE_REBASELINE_OWNER_SETUP_ENABLED!=="true"||
       typeof env.OWNER_POLICY_STEPUP.rebaselineBegin!=="function"||
       typeof env.OWNER_POLICY_STEPUP.rebaselineFinish!=="function"||
       typeof env.OWNER_POLICY_STEPUP.rebaselineStatus!=="function"||
       typeof env.OWNER_POLICY_STEPUP.rebaselineOverview!=="function"))return reply(404,{error:"not_found"});
-    const result=ref?(resume?await env.OWNER_POLICY_STEPUP.rebaselineStatus!(ref,proof):commit?
+    const result=ref&&continuation?(commit?await env.OWNER_POLICY_STEPUP.continuationFinish!(ref,proof,input.assertion):await env.OWNER_POLICY_STEPUP.continuationBegin!(ref,proof)):ref?(resume?await env.OWNER_POLICY_STEPUP.rebaselineStatus!(ref,proof):commit?
       await env.OWNER_POLICY_STEPUP.rebaselineFinish!(ref,proof,input.assertion):await env.OWNER_POLICY_STEPUP.rebaselineBegin!(ref,proof)):
       resume?await env.OWNER_POLICY_STEPUP.resume?.(input.kind,input.proposal,proof):commit?
         await env.OWNER_POLICY_STEPUP.finish(input.kind,input.proposal,proof,input.assertion):
         await env.OWNER_POLICY_STEPUP.begin(input.kind,input.proposal,proof);
     if(!result)return reply(403,{error:"stepup_denied"});
+    if(ref&&continuation&&commit){
+      const r=result as Record<string,unknown>,hash=/^[a-f0-9]{64}$/u;
+      if(!exact(r,["status","operationId","preparationSHA256","proposalSHA256","continuationGrantSHA256","targetSchemaSHA256","expiresAt"])||
+        r.status!=="approved"||r.operationId!==ref.operationId||r.proposalSHA256!==ref.proposalSHA256||
+        ![r.preparationSHA256,r.continuationGrantSHA256,r.targetSchemaSHA256].every(v=>typeof v==="string"&&hash.test(v))||
+        !Number.isSafeInteger(r.expiresAt)||Number(r.expiresAt)<=Math.floor(Date.now()/1000)||Number(r.expiresAt)>Math.floor(Date.now()/1000)+300)throw Error("rebaseline_unavailable");
+      return reply(200,{status:"approved",operationId:r.operationId,preparationSHA256:r.preparationSHA256,proposalSHA256:r.proposalSHA256,continuationGrantSHA256:r.continuationGrantSHA256,targetSchemaSHA256:r.targetSchemaSHA256,expiresAt:r.expiresAt});
+    }
     if(ref&&(commit||resume)){
       const r=result as Record<string,unknown>;
         if(!exact(r,["status","operationId","proposalSHA256"])||r.status!=="approved"||r.operationId!==ref.operationId||

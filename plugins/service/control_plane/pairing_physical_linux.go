@@ -210,7 +210,9 @@ func (w physicalProgressSink) Write(p []byte) (int, error) {
 	if w.idle != nil && line == "Native physical incremental cycle up to date." {
 		*w.idle = true
 	}
-	if strings.HasPrefix(line, prefix) && len(line) <= 120 {
+	if (strings.HasPrefix(line, prefix) && len(line) <= 120) ||
+		(strings.HasPrefix(line, rebaselineProposalAckProgressPrefix) &&
+			rebaselineProposalAckProgress(strings.TrimPrefix(line, rebaselineProposalAckProgressPrefix))) {
 		status, _ := w.controller.physicalObservation()
 		w.controller.setPhysical(status, line)
 	}

@@ -1,3 +1,5 @@
+import {parseRebaselineCandidateAckIntent,parseRebaselineCandidateAck} from "./rebaseline-candidate-ack.ts";
+import {createContinuationOwnerStepup} from "./rebaseline-continuation.ts";
 import {verifyLegacyGateOwner} from "./legacy-gate-passkey-policy.ts";
 import {decodeRebaselineRPC,orderedRebaselineRPCApproval,orderedRebaselineRPCActivationBody,orderedRebaselineRPCActivation,orderedRebaselineRPCWitness,orderedRebaselineRPCDetachedEvidence} from "./rebaseline-rpc.ts";
 import type {JoinRestoreIntent} from "./join-r2-restore-policy.ts";
@@ -74,6 +76,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
   private rebaselineCandidate:ReturnType<typeof createRebaselineCandidateAuthority>|null=null;
   private rebaselineStepup:ReturnType<typeof createRebaselineOwnerStepUp>|null=null;
   private rebaselineOwner:ReturnType<typeof createRebaselineOwnerBoundary>|null=null;
+  private continuation:ReturnType<typeof createContinuationOwnerStepup>|null=null;
   private joinApproval:ReturnType<typeof createJoinPasskeyApproval>;
   constructor(ctx:DurableObjectState,env:Env){
     super(ctx,env);this.joinApproval=createJoinPasskeyApproval(new SQLiteStore(ctx.storage),env);
@@ -148,6 +151,11 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
         async(...a)=>{const signed=await env.BASELINE_POLICY_SIGNER!.signRebaseline!(...a);
           return signed?orderedRebaselineRPCApproval(signed):null;},async(raw,workspace,now)=>
           verifyRebaselineApproval(raw,workspace,await verifyPin(),now));
+      this.continuation=createContinuationOwnerStepup({store,env,
+        resolve:ref=>this.rebaselineCandidate!.continuationReview(ref),
+        stillCurrent:(tx,scope)=>this.rebaselineCandidate!.continuationStillCurrent(tx,scope),
+        passkey:{beginMapping:(...a)=>env.LEGACY_GATE_PASSKEY_POLICY!.beginMapping!(...a),
+          finishMapping:(...a)=>env.LEGACY_GATE_PASSKEY_POLICY!.finishMapping!(...a)}});
       this.rebaselineOwner=createRebaselineOwnerBoundary({env,graph:g,sourceNode:source,
         sourcePin:env.BASELINE_POLICY_DEVICE_PIN,ready:()=>
           chunk.rebaselineReady(),readinessStage:()=>chunk.rebaselineReadinessStage(),
@@ -190,7 +198,13 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
     }catch{return false;}
   }
   async rebaselineOverview(proof:unknown){
-    if(this.rebaselineOwner)return this.rebaselineOwner.overview(proof);
+    if(this.rebaselineOwner){
+      const view=await this.rebaselineOwner.overview(proof);
+      if(!view)return null;
+      const source=this.env.REBASELINE_SOURCE_NODE_ID;
+      const continuation=source?this.rebaselineCandidate?.continuationReference(source):null;
+      return {...view,...(continuation?{continuation}:{})};
+    }
     const e=this.env,w=e.WORKSPACE_ID,g=e.SYNC_AUTHORITY_GRAPH_ID;
     if(e.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||!w||this.ctx.id.name!==w||
       !g||!e.REBASELINE_SOURCE_NODE_ID||!e.REBASELINE_VALIDATOR_NODE_ID)return null;
@@ -213,12 +227,18 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
     return this.rebaselineCandidate.enroll(
       decodeRebaselineRPC(raw,32768),decodeRebaselineRPC(credential,4096));
   }
-  async recoverExpiredRebaseline(raw:unknown,credential:unknown){
+  async lookupRebaselineAck(raw:unknown,credential:unknown){
+    if(!this.rebaselineCandidate)return null;
+    return this.rebaselineCandidate.lookupAck(decodeRebaselineRPC(raw,2048),decodeRebaselineRPC(credential,4096));
+  }
+  continuationBegin(ref:unknown,proof:unknown){return this.continuation?.begin(ref,proof)??null;}
+  continuationFinish(ref:unknown,proof:unknown,assertion:unknown){return this.continuation?.finish(ref,proof,assertion)??null;}
+  async recoverExpiredRebaseline(raw:unknown,credential:unknown,continuationGrantSHA256?:string){
     if(!this.rebaselineCandidate)return null;
     // Expired unsigned metadata cleanup verifies the old authority, not the
     // future validator. Fresh proposal/upload still requires full readiness.
     return this.rebaselineCandidate.recoverExpired(
-      decodeRebaselineRPC(raw,32768),decodeRebaselineRPC(credential,4096));
+      decodeRebaselineRPC(raw,32768),decodeRebaselineRPC(credential,4096),continuationGrantSHA256);
   }
   // Called only after the existing machine proof boundary authenticates the
   // exact source and consumes a fresh sequence. No Gate owner access.
@@ -511,6 +531,8 @@ function state(env:Env){
 // Only reviewed Gate owner ingress gets this private binding. No default fetch.
 export class OwnerPolicyStepUp extends WorkerEntrypoint<Env>{
   rebaselineOverview(...a:Parameters<OwnerPolicyStepUpState["rebaselineOverview"]>){return state(this.env).rebaselineOverview(...a);}
+  continuationBegin(...a:Parameters<OwnerPolicyStepUpState["continuationBegin"]>){return state(this.env).continuationBegin(...a);}
+  continuationFinish(...a:Parameters<OwnerPolicyStepUpState["continuationFinish"]>){return state(this.env).continuationFinish(...a);}
   rebaselineBegin(...a:Parameters<OwnerPolicyStepUpState["rebaselineBegin"]>){return state(this.env).rebaselineBegin(...a);}
   rebaselineFinish(...a:Parameters<OwnerPolicyStepUpState["rebaselineFinish"]>){return state(this.env).rebaselineFinish(...a);}
   rebaselineStatus(...a:Parameters<OwnerPolicyStepUpState["rebaselineStatus"]>){return state(this.env).rebaselineStatus(...a);}
@@ -552,22 +574,32 @@ export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
   if(workspace!==w||actor_node!==source||Object.keys(c).length!==4||c.nodeId!==source||typeof c.token!=="string"||
     !Number.isSafeInteger(c.sequence)||Number(c.sequence)<1||typeof c.proof!=="string"||c.proof.length!==86)throw fail();
   const chunk=e.CHUNK_PROGRESS.getByName(w),owner=state(e),envs=e.KEY_ENVELOPE_REGISTRY.getByName(w);
-  if(action!=="recover_expired_rebaseline_preparation"&&!await chunk.rebaselineReady())throw fail();
+  if(action!=="recover_expired_rebaseline_preparation"&&action!=="recover_rebaseline_continuation"&&action!=="read_rebaseline_candidate_ack"&&!await chunk.rebaselineReady())throw fail();
   const live=()=>e.SYNC_NODE_IDENTITY!.isProofRegisteredAndNotRevoked(w,source);
   const authenticate=async()=>{
     const n=await e.SYNC_NODE_IDENTITY!.authenticateIntent(w,source,c.token,c.sequence,c.proof,raw as string);
     if(n?.workspace!==w||n.nodeId!==source||!await live())throw fail();
   };
-  if(action==="recover_expired_rebaseline_preparation"){
-    if(!body||body.length>32768||Object.keys(i).length!==7)throw fail();
+  if(action==="read_rebaseline_candidate_ack"){
+    if(body?.length)throw fail();
+    const intent=parseRebaselineCandidateAckIntent(i);
+    if(raw!==JSON.stringify(intent))throw fail();
+    const result=await owner.lookupRebaselineAck(raw,credential);
+    if(!result||!await live())throw fail();
+    return JSON.stringify(parseRebaselineCandidateAck(result));
+  }
+  if(action==="recover_expired_rebaseline_preparation"||action==="recover_rebaseline_continuation"){
+    const continuation=action==="recover_rebaseline_continuation";
+    if(!body||body.length>32768||Object.keys(i).length!==(continuation?8:7)||
+      continuation&&(typeof i.continuationGrantSHA256!=="string"||!hash.test(i.continuationGrantSHA256)))throw fail();
     const text=new TextDecoder("utf-8",{fatal:true}).decode(body),
       p=canonicalExpiredNativePreparation(JSON.parse(text),w,g,Math.floor(Date.now()/1000));
     const preparationSHA256=await nativeRebaselinePreparationDigest(p);
     const canonical={action,workspace,actor_node,operationId:p.operationId,preparationSHA256,
-      priorPhysicalProvisionSHA256:p.priorPhysicalProvisionSHA256,expiresAt:p.expiresAt};
+      priorPhysicalProvisionSHA256:p.priorPhysicalProvisionSHA256,expiresAt:p.expiresAt,...(continuation?{continuationGrantSHA256:i.continuationGrantSHA256}:{})};
     if(p.sourceNode!==source||JSON.stringify(p)!==text||raw!==JSON.stringify(canonical))throw fail();
     // Owner authority consumes the proof and atomically checks old operation rows.
-    const result=await owner.recoverExpiredRebaseline(text,credential);
+    const result=await owner.recoverExpiredRebaseline(text,credential,continuation?String(i.continuationGrantSHA256):undefined);
     if(!result||!await live())throw fail();
     return JSON.stringify(result);
   }

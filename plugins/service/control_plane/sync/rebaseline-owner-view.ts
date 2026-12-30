@@ -52,6 +52,17 @@ export function parseRebaselineReference(raw: unknown): RebaselineReference {
     throw deny();
   return { operationId: r.operationId, sourceNode: r.sourceNode, proposalSHA256: r.proposalSHA256 };
 }
+export type ContinuationOwnerView={ref:RebaselineReference;status:'authorization-required'}|
+  {ref:RebaselineReference;status:'authorized';preparationSHA256:string;continuationGrantSHA256:string;targetSchemaSHA256:string;expiresAt:number};
+export function parseContinuationOwnerView(raw:unknown):ContinuationOwnerView{
+  const r=raw as ContinuationOwnerView;
+  if(exact(raw,['ref','status'])&&r.status==='authorization-required')return {ref:parseRebaselineReference(r.ref),status:r.status};
+  if(exact(raw,['ref','status','preparationSHA256','continuationGrantSHA256','targetSchemaSHA256','expiresAt'])&&r.status==='authorized'&&
+    text(r.preparationSHA256,hash)&&text(r.continuationGrantSHA256,hash)&&text(r.targetSchemaSHA256,hash)&&time(r.expiresAt))
+    return {ref:parseRebaselineReference(r.ref),status:r.status,preparationSHA256:r.preparationSHA256,
+      continuationGrantSHA256:r.continuationGrantSHA256,targetSchemaSHA256:r.targetSchemaSHA256,expiresAt:r.expiresAt};
+  throw deny();
+}
 /** Allowlisted distinct evidence phases; validation is not activation. */
 export const rebaselineStates = [
   'awaiting-owner',
@@ -290,10 +301,11 @@ export function parseRebaselineOverview(
   graph: string,
   now: number
 ) {
+  const continuation=!!raw&&typeof raw==='object'&&Object.hasOwn(raw,'continuation');
   const blocked=!!raw&&typeof raw==='object'&&Object.hasOwn(raw,'blockedStage');
   const lastSource=!!raw&&typeof raw==='object'&&Object.hasOwn(raw,'lastSourceStage');
   if (!exact(raw, ['version', 'workspaceId', 'graphId', 'ready', 'rows',
-    ...(blocked?['blockedStage']:[]), ...(lastSource?['lastSourceStage']:[])])) throw deny();
+    ...(blocked?['blockedStage']:[]), ...(lastSource?['lastSourceStage']:[]),...(continuation?['continuation']:[])])) throw deny();
   const r = raw as {
     version: number;
     workspaceId: string;
@@ -302,6 +314,7 @@ export function parseRebaselineOverview(
     rows: unknown[];
     blockedStage?:unknown;
     lastSourceStage?:unknown;
+    continuation?:unknown;
   };
   if (
     r.version !== 1 ||
@@ -327,5 +340,6 @@ export function parseRebaselineOverview(
   }
   return { version: 1 as const, workspaceId: workspace, graphId: graph, ready: r.ready, rows,
     ...(isRebaselineBlockedStage(r.blockedStage)?{blockedStage:r.blockedStage}:{}),
-    ...(isRebaselineSourceStage(r.lastSourceStage)?{lastSourceStage:r.lastSourceStage}:{}) };
+    ...(isRebaselineSourceStage(r.lastSourceStage)?{lastSourceStage:r.lastSourceStage}:{}),
+    ...(continuation?{continuation:parseContinuationOwnerView(r.continuation)}:{}) };
 }

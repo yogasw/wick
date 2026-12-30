@@ -30,7 +30,9 @@ type nativePhysicalKey struct {
 	LocalWrapped []byte                 `json:"local_wrapped"`
 }
 
-func readPhysicalKey(state, workspace, node string, protector pqwrap.Protector, recovery hpke.PrivateKey) (nativePhysicalKey, error) {
+// readPhysicalKeyMetadata validates opaque ciphertext and exact scope only.
+// It does not unwrap or authenticate key possession; normal use must call readPhysicalKey.
+func readPhysicalKeyMetadata(state, workspace, node string) (nativePhysicalKey, error) {
 	var k nativePhysicalKey
 	raw, err := nodeRead(filepath.Join(state, physicalPreparedFile), 64<<10)
 	if err != nil {
@@ -46,7 +48,16 @@ func readPhysicalKey(state, workspace, node string, protector pqwrap.Protector, 
 		len(k.Envelope.Ciphertext) < 1024 || len(k.Envelope.Ciphertext) > 16<<10 || provisioningHash(k.Envelope.Ciphertext) != i.EnvelopeSHA256 {
 		return nativePhysicalKey{}, errPhysicalProvision
 	}
+	return k, nil
+}
+func readPhysicalKey(state, workspace, node string, protector pqwrap.Protector, recovery hpke.PrivateKey) (nativePhysicalKey, error) {
+	k, err := readPhysicalKeyMetadata(state, workspace, node)
+	if err != nil {
+		return nativePhysicalKey{}, err
+	}
 	if authenticatePhysicalKey(k, protector, recovery) != nil {
+		clear(k.Envelope.Ciphertext)
+		clear(k.LocalWrapped)
 		return nativePhysicalKey{}, errPhysicalProvision
 	}
 	return k, nil

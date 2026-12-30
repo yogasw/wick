@@ -168,7 +168,7 @@ func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTick
 		f.StringVar(&o.approvedEnvelopeSHA, "approved-envelope-sha256", "", "exact owner-approved physical delta envelope SHA-256")
 	case "import-physical-policy":
 		f.StringVar(&o.provisioningPackage, "package", "", "protected owner-signed exact physical provisioning")
-	case "physical-sync-setup", "physical-restore-check", "prepare-physical-policy", "fetch-physical-policy":
+	case "physical-sync-setup", "physical-restore-check", "prepare-physical-policy", "fetch-physical-policy", "rebaseline-ack-status":
 	case "prepare-baseline-envelope":
 		f.BoolVar(&o.workspaceRecovery, "workspace-recovery", false, "rewrap the existing snapshot keyset to approved workspace custodian")
 		f.StringVar(&o.sourceRecoveryPrivate, "source-recovery-private", "", "protected existing source recovery private key file (read only for initial rewrap)")
@@ -203,7 +203,7 @@ func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTick
 		}
 		physicalRequested = true
 	}
-	if (op == "prepare-physical-key" || op == "publish-physical-key" || op == "import-physical-policy" || op == "prepare-physical-policy" || op == "fetch-physical-policy" || op == "physical-sync-setup" || op == "physical-restore-check") && (!allowProduction || os.Geteuid() != 0) {
+	if (op == "prepare-physical-key" || op == "publish-physical-key" || op == "import-physical-policy" || op == "prepare-physical-policy" || op == "fetch-physical-policy" || op == "physical-sync-setup" || op == "physical-restore-check" || op == "rebaseline-ack-status") && (!allowProduction || os.Geteuid() != 0) {
 		return errPhysicalProvision
 	}
 	if (op == "kms-register" || op == "kms-unlock" || op == "prepare-baseline-envelope" || op == "publish-baseline-envelope" || op == "prepare-local-baseline-custody" || op == "attest-local-baseline-custody" || op == "provision-local-baseline-source" || op == "fetch-baseline-setup") && (!allowProduction || os.Geteuid() != 0) {
@@ -329,6 +329,9 @@ func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTick
 	}
 	if op == "prepare-physical-policy" {
 		return preparePhysicalPolicyCandidate(ctx, o, dir, meta, enrolled.NodeID, session, out)
+	}
+	if op == "rebaseline-ack-status" {
+		return inspectExpiredRebaselineAck(ctx, o, dir, meta, enrolled.NodeID, session, out)
 	}
 	if op == "fetch-physical-policy" {
 		return fetchPhysicalPolicy(ctx, o, dir, meta, enrolled.NodeID, session, out)

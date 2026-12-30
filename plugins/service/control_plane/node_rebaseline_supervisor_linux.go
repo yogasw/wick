@@ -23,14 +23,15 @@ const rebaselineSourceCompletedFile = "rebaseline-source-completed.json"
 var errRebaselinePending = errors.New("exact rebaseline operation pending signed approval, staged validation or activation")
 
 type rebaselineSourceAnchor struct {
-	Format                       string                    `json:"format"`
-	Workspace                    string                    `json:"workspace"`
-	SourceNode                   string                    `json:"sourceNode"`
-	GraphID                      string                    `json:"graphId"`
-	WorkspaceRecoveryPublicPath  string                    `json:"workspaceRecoveryPublicPath"`
-	WorkspaceRecoveryFingerprint string                    `json:"workspaceRecoveryFingerprint"`
-	TargetSchemaSHA256           *string                   `json:"targetSchemaSHA256,omitempty"`
-	RetrySchemaApproval          *rebaselineSchemaRetarget `json:"retrySchemaApproval,omitempty"`
+	Format                       string                          `json:"format"`
+	Workspace                    string                          `json:"workspace"`
+	SourceNode                   string                          `json:"sourceNode"`
+	GraphID                      string                          `json:"graphId"`
+	WorkspaceRecoveryPublicPath  string                          `json:"workspaceRecoveryPublicPath"`
+	WorkspaceRecoveryFingerprint string                          `json:"workspaceRecoveryFingerprint"`
+	TargetSchemaSHA256           *string                         `json:"targetSchemaSHA256,omitempty"`
+	RetrySchemaApproval          *rebaselineSchemaRetarget       `json:"retrySchemaApproval,omitempty"`
+	RetryContinuationApproval    *rebaselineContinuationApproval `json:"retryContinuationApproval,omitempty"`
 }
 
 type rebaselineSourceCompleted struct {
@@ -61,7 +62,8 @@ func readRebaselineSourceAnchor(o nodeOptions, cfg loadedPhysical, path string) 
 		!canonicalNodePath(a.WorkspaceRecoveryPublicPath) || !recoveryFingerprint.MatchString(a.WorkspaceRecoveryFingerprint) ||
 		(a.TargetSchemaSHA256 != nil && !recoveryFingerprint.MatchString(*a.TargetSchemaSHA256)) ||
 		(a.RetrySchemaApproval != nil && (!a.RetrySchemaApproval.valid() || a.TargetSchemaSHA256 == nil ||
-			*a.TargetSchemaSHA256 != a.RetrySchemaApproval.TargetSchemaSHA256)) {
+			*a.TargetSchemaSHA256 != a.RetrySchemaApproval.TargetSchemaSHA256)) ||
+		(a.RetryContinuationApproval != nil && (!a.RetryContinuationApproval.valid() || a.TargetSchemaSHA256 == nil || *a.TargetSchemaSHA256 != a.RetryContinuationApproval.TargetSchemaSHA256)) {
 		return a, errRebaselineSource
 	}
 	old, e := readPreparedEnvelopeMode(o.state, a.Workspace, a.SourceNode, true)
@@ -246,6 +248,9 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 			return errRebaselineSource
 		}
 	}
+	if attempt.ContinuationApproval != nil && (a.RetryContinuationApproval == nil || *a.RetryContinuationApproval != *attempt.ContinuationApproval) {
+		return errRebaselinePending
+	}
 	if attempt.SchemaRetarget != nil && (a.RetrySchemaApproval == nil || *a.RetrySchemaApproval != *attempt.SchemaRetarget) {
 		return errRebaselineSource
 	}
@@ -272,6 +277,12 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 			next, e := linkedRetryAfterRecovery(ctx, o.state, cfg, attempt)
 			if e != nil {
 				return e
+			}
+			if next.ContinuationApproval != nil {
+				current, e := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
+				if e != nil || current.RetryContinuationApproval == nil || *current.RetryContinuationApproval != *next.ContinuationApproval || current.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema) != next.TargetSchema {
+					return errRebaselinePending
+				}
 			}
 			nextChild, e := ensureRebaselineAttemptChild(dir, next.OperationID)
 			if e != nil {

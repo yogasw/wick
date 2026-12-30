@@ -161,10 +161,28 @@ try {
      status:'expired-unsigned-abandoned',operationId:expiredOp,preparationSHA256:expiredDigest});
    const replay=recovered.ok?await machineFetch(recoverRequest(recoverIntent,expired,{...sourceCred,sequence:2}),edge):null;
    const recoveryIdempotent=!!replay?.ok&&JSON.stringify(await replay.json())===JSON.stringify(recoveredBody);
+   const continuationIntent={...recoverIntent,action:'recover_rebaseline_continuation',continuationGrantSHA256:H('d')};
+   const continuationDenied=await machineFetch(new Request('https://machine.example/v1/device/rebaseline-source/recover_continuation',
+     {method:'POST',headers:{'cf-connecting-ip':'192.0.2.1','content-type':'application/json',
+       'content-length':String(JSON.stringify(expired).length),'Wick-Chunk-Intent':b64(continuationIntent),
+       'Wick-Chunk-Credential':b64({...sourceCred,sequence:3})},body:JSON.stringify(expired)}),edge);
    const recoverBadBody=await machineFetch(recoverRequest(recoverIntent,{...expired,unexpected:true}),edge);
    const recoverBadDigest=await machineFetch(recoverRequest({...recoverIntent,preparationSHA256:H('c')}),edge);
    const recoverBadOrder=await machineFetch(recoverRequest(recoverIntent,Object.fromEntries(Object.entries(expired).reverse())),edge);
+   const ackIntent={action:'read_rebaseline_candidate_ack',workspace:'lab',actor_node:'source',operationId:candidate.preparation.operationId,
+     preparationSHA256:await nativeRebaselinePreparationDigest(candidate.preparation),priorPhysicalProvisionSHA256:candidate.preparation.priorPhysicalProvisionSHA256,candidateSHA256:h};
+   const ackRequest=(i=ackIntent,auth=sourceCred)=>new Request('https://machine.example/v1/device/rebaseline-source/ack',
+     {method:'POST',headers:{'cf-connecting-ip':'192.0.2.1','content-length':'0','Wick-Chunk-Intent':b64(i),'Wick-Chunk-Credential':b64(auth)}});
+   const beforeAck=await machineFetch(ackRequest(),edge);
+   const beforeAckStatus=beforeAck.status,beforeAckAbsent=beforeAck.ok&&(await beforeAck.json()).status==='not-recorded';
    const sourceResponse=await machineFetch(request(intent),edge);
+   const actualSourceBody=sourceResponse.ok?await sourceResponse.clone().json():null;
+   const afterAck=await machineFetch(ackRequest(),edge);
+   const afterAckStatus=afterAck.status,afterAckBody=afterAck.ok?await afterAck.json():null;
+   const afterAckExact=!!actualSourceBody&&afterAckBody?.status==='recorded-current'&&afterAckBody?.proposalSHA256===actualSourceBody.proposalSHA256;
+   const badAck=await machineFetch(ackRequest({...ackIntent,candidateSHA256:H('6')}),edge);
+   const badAckProof=await machineFetch(ackRequest(ackIntent,{...sourceCred,nodeId:'recipient'}),edge);
+
    const sourceBadOrder=await machineFetch(request(Object.fromEntries(Object.entries(intent).reverse())),edge);
    const sourceBadDigest=await machineFetch(request({...intent,candidateSHA256:H('6')}),edge);
    const sourceBadCandidate=await machineFetch(request(intent,reversed),edge);
@@ -175,8 +193,9 @@ try {
    const ownerOverview=await o.rebaselineOverview(ownerProof);
    const deniedOverview=await o.rebaselineOverview({jwt:'invalid',origin:'https://owner.example'});
    return {ready,kmsReady,missing,self,invalid,badRoute,prepare,rewrap,privateProviderCalls:await f.count(),
-     recoverStatus:recovered.status,recoveryExact,recoveryIdempotent,recoverBadBody:recoverBadBody.status,
+     recoverStatus:recovered.status,recoveryExact,recoveryIdempotent,continuationDenied:continuationDenied.status,recoverBadBody:recoverBadBody.status,
      recoverBadDigest:recoverBadDigest.status,recoverBadOrder:recoverBadOrder.status,
+     beforeAckStatus,beforeAckAbsent,afterAckStatus,afterAckExact,badAckStatus:badAck.status,badAckProofStatus:badAckProof.status,
      sourceStatus:sourceResponse.status,sourceBadOrder:sourceBadOrder.status,sourceBadDigest:sourceBadDigest.status,
      sourceBadCandidate:sourceBadCandidate.status,validatorStatus:validator.status,oldOrderDenied,
      candidateCount:await o.candidateCount(),ownerReady,chunkReady,keyReady,
@@ -417,8 +436,11 @@ try {
         rewrap: true,
         privateProviderCalls: 0,
         recoverStatus:name==='off'?404:name==='on'?200:403,
-        recoveryExact:name==='on',recoveryIdempotent:name==='on',
+        recoveryExact:name==='on',recoveryIdempotent:name==='on',continuationDenied:name==='off'?404:403,
         recoverBadBody:name==='off'?404:403,recoverBadDigest:name==='off'?404:403,recoverBadOrder:name==='off'?404:403,
+        beforeAckStatus:name==='off'?404:name==='partial'?403:200,
+        beforeAckAbsent:!['off','partial'].includes(name),afterAckStatus:name==='off'?404:name==='partial'?403:200,afterAckExact:name==='on',
+        badAckStatus:name==='off'?404:['on','partial'].includes(name)?403:200,badAckProofStatus:name==='off'?404:403,
         sourceStatus: name==='off'?404:name==='on'?200:403,
         sourceBadOrder: name==='off'?404:403,
         sourceBadDigest: name==='off'?404:403,

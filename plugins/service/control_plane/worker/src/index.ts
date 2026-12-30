@@ -1478,6 +1478,8 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
                 successorSummary.sourceNode,manifestDigest:successorSummary.manifestDigest,receiptDigest:
                 successorSummary.receiptDigest,keyEpoch:successorSummary.keyEpoch,policyEpoch:successorSummary.policyEpoch}}:{}),
             ...(rb?{rebaseline:rb}:{}),
+            ...(rebaseline?.continuation?.ref.sourceNode===node.id&&node.id===env.REBASELINE_SOURCE_NODE_ID&&node.revokedAt===null&&
+              active.some(n=>n.id===node.id&&n.requiresDeviceProof===true)?{rebaselineContinuation:rebaseline.continuation}:{}),
             ...(!rb&&rebaseline?.blockedStage&&node.id===env.REBASELINE_SOURCE_NODE_ID&&node.revokedAt===null&&
               active.some(n=>n.id===node.id&&n.requiresDeviceProof===true)?{
                 rebaselineBlockedStage:rebaseline.blockedStage,

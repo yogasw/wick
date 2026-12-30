@@ -1,6 +1,6 @@
 import { joinRestoreRowObservations } from '../../sync/join-restore-observation.ts';
 import {parseRebaselineStatus} from './rebaseline-status.ts';
-import {isRebaselineBlockedStage,isRebaselineSourceStage} from '../../sync/rebaseline-owner-view.ts';
+import {isRebaselineBlockedStage,isRebaselineSourceStage,parseContinuationOwnerView} from '../../sync/rebaseline-owner-view.ts';
 import { restoreEvidenceReasons } from './owner-types.ts';
 import {canonicalWorkspaceRecoveryDeposit,workspaceRecoveryDepositStatuses} from '../../sync/workspace-recovery-deposit-contract.ts';
 import type {WorkspaceRecoveryDepositProposal,WorkspaceRecoveryDepositStatus} from '../../sync/workspace-recovery-deposit-contract.ts';
@@ -129,7 +129,12 @@ function nodeRecord(raw: any): OwnerNode {
           policyEpoch: v.policyEpoch,
         }
       : null
+  let continuation;
+  try{if(revokedAt===null&&raw.rebaselineContinuation){
+    const c=parseContinuationOwnerView(raw.rebaselineContinuation);if(c.ref.sourceNode===id)continuation=c;
+  }}catch{/* untrusted invalid status */}
   return { id, label, platform, fingerprint: fp, createdAt, lastSeen, revokedAt, version,
+      ...(continuation?{rebaselineContinuation:continuation}:{}),
     ...(wickAdminOrigin?{wickAdminOrigin}:{}),...(syncNow ? { syncNow } : {}),...(heartbeatStatus?{
         heartbeatStatus}:{}),...(raw.heartbeatStaleAfterMs===20*60_000?{heartbeatStaleAfterMs:20*60_000}:{}),...(nativeRuntime?{nativeRuntime}:{}),...(logicalJoins.length?{logicalJoins}:{}),
       ...(rebaseline?{rebaseline}:{}),

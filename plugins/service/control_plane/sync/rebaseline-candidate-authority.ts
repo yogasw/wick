@@ -1,3 +1,6 @@
+import {parseRebaselineCandidateAckIntent,type RebaselineCandidateAck} from "./rebaseline-candidate-ack.ts";
+import {consumeContinuationGrant,readContinuationGrant,validContinuationScope,continuationRootKey,type Grant,type ContinuationScope} from "./rebaseline-continuation.ts";
+import {parseRebaselineReference} from "./rebaseline-owner-view.ts";
 import {isRebaselineBlockedStage,type RebaselineBlockedStage} from "./rebaseline-owner-view.ts";
 import { rebaselineWindowSeconds } from './rebaseline-owner-view.ts';
 // Private candidate evidence composer. It stages signed *metadata* only, no
@@ -374,6 +377,8 @@ type ExpiredDisposition={
   operationId:string;
   preparationSHA256:string;
   proposalSHA256?:string;
+  continuationGrantSHA256?:string;
+  continuationGrantExpiresAt?:number;
 };
 type ExpiredArchive={preparation:NativePreparation;disposition:ExpiredDisposition;candidate?:Row};
 type StageObservation = {stage: RebaselineBlockedStage; observedAt:number; sourceNode:string};
@@ -519,15 +524,105 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       throw deny();
     return proposal;
   }
+  /** Exact durable ACK lookup. No current authorization, provider reads or state writes. */
+  async function lookupAck(raw:unknown,credential:unknown):Promise<RebaselineCandidateAck|null>{
+    try{
+      const i=parseRebaselineCandidateAckIntent(raw),source=i.actor_node;
+      if(i.workspace!==d.workspace||!await d.authenticate(d.workspace,source,JSON.stringify(i),credential)||!await d.live(d.workspace,source))throw deny();
+      const key=candidateKey(d.workspace,source),archive=expiredKey(i.operationId),row=d.store.get<Row>(key);
+      if(d.store.get(archive)!==undefined)throw deny(); // retired attempts are never a fresh ACK
+      if(row===undefined){
+        if(!await d.live(d.workspace,source)||d.store.get(key)!==undefined||d.store.get(archive)!==undefined)throw deny();
+        return {status:'not-recorded'};
+      }
+      if(!row||!positive(row.native?.preparation?.issuedAt))throw deny();
+      // Historical parsing checks exact structure at its original issuance only.
+      const n=canonicalNativePreparedEnvelopes(row.native,d.workspace,d.graphId,row.native.preparation.issuedAt),p=n.preparation;
+      if(p.sourceNode!==source||p.operationId!==i.operationId||p.priorPhysicalProvisionSHA256!==i.priorPhysicalProvisionSHA256||
+        await nativeRebaselinePreparationDigest(p)!==i.preparationSHA256||await nativeRebaselineCandidateDigest(n)!==i.candidateSHA256||
+        row.proposal.sourceNode!==source||row.proposal.workspace!==d.workspace||row.proposal.graphId!==d.graphId||row.proposal.operationId!==p.operationId||
+        row.proposal.prior.physicalPolicySHA256!==p.priorPhysicalProvisionSHA256||await rebaselineProposalSHA256(row.proposal)!==row.digest||
+        !await d.live(d.workspace,source)||!eq(d.store.get(key),row)||d.store.get(archive)!==undefined)throw deny();
+      return {status:p.expiresAt>now()&&row.proposal.expiresAt>now()?'recorded-current':'recorded-expired',proposalSHA256:row.digest};
+    }catch{return null;}
+  }
+  async function expiredCurrent(p:NativePreparation,observe:(stage:RebaselineBlockedStage)=>void=()=>{}){
+      const source=p.sourceNode;
+      observe('owner-retained');
+      const saved=await d.ownerPackages(d.workspace,source);
+      if(!saved)throw deny();
+      observe('owner-signature');
+      const v=await verifyRebaselineOwnerPackages(saved,d,source,now()),r=v.remote,c=r.chain;
+      observe('prior-exact');
+      if(!eq(p.priorChain,c)||p.priorPhysicalProvisionSHA256!==v.physicalPolicySHA256||
+        p.priorManifestSHA256!==r.baselineManifestSHA256||p.localRecoveryFingerprint!==r.recoveryFingerprint||
+        p.keyEpoch!==Math.max(r.baselineKeyEpoch,c.keyEpoch)+1||
+        p.policyEpoch!==Math.max(r.baselinePolicyEpoch,c.policyEpoch)+1||p.expiresAt>r.expiresAt)throw deny();
+      observe('physical-current');
+      let evidence:Current;
+      try{evidence=await d.current(c);}
+      catch(error){if(error instanceof RebaselineStageDenied)observe(error.stage);throw deny();}
+      observe('current-mismatch');
+      if(!eq(evidence.physicalPolicy,{policy:r,signature:v.remoteSignature})||!eq(evidence.head,p.priorHead)||
+        evidence.workspaceRecoveryFingerprint!==p.workspaceRecoveryFingerprint||!hex(evidence.baselineCurrentReceiptSHA256))throw deny();
+      observe('final-recheck');
+      if(!eq(await d.ownerPackages(d.workspace,source),saved)||!eq(await d.current(c),evidence)||
+        !await d.live(d.workspace,source))throw deny();
+      return {evidence,priorSchema:v.policy.capture.ExpectedSchema};
+  }
+  async function continuationScope(p:NativePreparation,row:Row,current:Awaited<ReturnType<typeof expiredCurrent>>):Promise<ContinuationScope>{
+    const s:ContinuationScope={workspace:p.workspace,sourceNode:p.sourceNode,graphId:p.graphId,operationId:p.operationId,
+      preparationSHA256:await nativeRebaselinePreparationDigest(p),candidateSHA256:await nativeRebaselineCandidateDigest(row.native),
+      proposalSHA256:row.digest,priorPhysicalProvisionSHA256:p.priorPhysicalProvisionSHA256,headGeneration:p.priorHead.generation,
+      headReceiptSHA256:p.priorHead.receiptSHA256,baselineCurrentReceiptSHA256:current.evidence.baselineCurrentReceiptSHA256,
+      targetSchemaSHA256:configuredRebaselineSchema(current.priorSchema,d.targetSchema),currentEvidenceSHA256:await physicalHex(JSON.stringify(current.evidence))};
+    if(!validContinuationScope(s)||row.proposal.operationId!==p.operationId||row.proposal.workspace!==p.workspace||row.proposal.sourceNode!==p.sourceNode||row.proposal.graphId!==p.graphId||!eq(row.native.preparation,p)||row.proposal.schemaSHA256!==s.targetSchemaSHA256)throw deny();
+    return s;
+  }
+  function continuationStillCurrent(tx:Store,s:ContinuationScope){
+    const old=tx.get<Row>(candidateKey(s.workspace,s.sourceNode)),p=old?.native.preparation;
+    return !!p&&s.workspace===d.workspace&&s.graphId===d.graphId&&p.operationId===s.operationId&&old?.digest===s.proposalSHA256&&
+      p.priorPhysicalProvisionSHA256===s.priorPhysicalProvisionSHA256&&p.expiresAt<=now()&&tx.get<number>(expiredCountKey(p))===maximumExpiredAttempts&&
+      tx.get(expiredKey(p.operationId))===undefined&&tx.get('rebaseline:source-custody:'+p.operationId)===undefined&&
+      canAbandonUnsignedRebaseline(tx,p.operationId,old.digest,now());
+  }
+  // Cheap owner-visible reference only: no provider calls and no authority.
+  function continuationReference(source:string){
+    try{
+      const old=d.store.get<Row>(candidateKey(d.workspace,source)),p=old?.native.preparation;
+      if(!p||p.sourceNode!==source||p.workspace!==d.workspace||p.graphId!==d.graphId||
+        p.expiresAt>now()||d.store.get<number>(expiredCountKey(p))!==maximumExpiredAttempts||
+        d.store.get(expiredKey(p.operationId))!==undefined||d.store.get('rebaseline:source-custody:'+p.operationId)!==undefined||
+        !canAbandonUnsignedRebaseline(d.store,p.operationId,old.digest,now()))return null;
+      const g=d.store.get<Grant>(continuationRootKey(p));
+      const ref=parseRebaselineReference({operationId:p.operationId,sourceNode:source,proposalSHA256:old.digest});
+      if(g===undefined)return {ref,status:'authorization-required' as const};
+      if(!g||!validContinuationScope(g.scope)||g.scope.operationId!==p.operationId||g.scope.proposalSHA256!==old.digest||g.consumed)return null;
+      return {ref,status:'authorized' as const,preparationSHA256:g.scope.preparationSHA256,continuationGrantSHA256:g.continuationGrantSHA256,
+        targetSchemaSHA256:g.scope.targetSchemaSHA256,expiresAt:Math.floor(g.expiresAt/1000)};
+    }catch{return null;}
+  }
+  async function continuationReview(raw:unknown):Promise<ContinuationScope|null>{
+    try{
+      const ref=parseRebaselineReference(raw),key=candidateKey(d.workspace,ref.sourceNode),old=d.store.get<Row>(key);
+      if(!old||old.digest!==ref.proposalSHA256||old.native.preparation.operationId!==ref.operationId||
+        await rebaselineProposalSHA256(old.proposal)!==old.digest)throw deny();
+      const p=canonicalExpiredNativePreparation(old.native.preparation,d.workspace,d.graphId,now());
+      if(p.sourceNode!==ref.sourceNode||!await d.live(d.workspace,p.sourceNode))throw deny();
+      const scope=await continuationScope(p,old,await expiredCurrent(p));
+      return d.store.atomic(tx=>eq(tx.get(key),old)&&continuationStillCurrent(tx,scope)?scope:null);
+    }catch{return null;}
+  }
   /** Resolve exact expired authenticated metadata only. No activation, key, or write grant. */
-  async function recoverExpired(raw:unknown,credential:unknown):Promise<ExpiredDisposition|null>{
+  async function recoverExpired(raw:unknown,credential:unknown,continuationGrantSHA256?:string):Promise<ExpiredDisposition|null>{
     let authenticatedNode:string|undefined,stage:RebaselineBlockedStage='source-live';
     try{
       const p=canonicalExpiredNativePreparation(raw,d.workspace,d.graphId,now());
       const source=p.sourceNode,preparationSHA256=await nativeRebaselinePreparationDigest(p);
-      const intent=JSON.stringify({action:'recover_expired_rebaseline_preparation',
+      if(continuationGrantSHA256!==undefined&&!hex(continuationGrantSHA256))throw deny();
+      const intent=JSON.stringify({action:continuationGrantSHA256?'recover_rebaseline_continuation':'recover_expired_rebaseline_preparation',
         workspace:d.workspace,actor_node:source,operationId:p.operationId,preparationSHA256,
-        priorPhysicalProvisionSHA256:p.priorPhysicalProvisionSHA256,expiresAt:p.expiresAt});
+        priorPhysicalProvisionSHA256:p.priorPhysicalProvisionSHA256,expiresAt:p.expiresAt,...(continuationGrantSHA256?{continuationGrantSHA256}:{})});
       if(!await d.authenticate(d.workspace,source,intent,credential))throw deny();
       authenticatedNode=source;
       if(!await d.live(d.workspace,source))throw deny();
@@ -536,7 +631,7 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       const prior=d.store.get<ExpiredArchive>(archive);
       if(prior!==undefined){
         if(!prior||!eq(prior.preparation,p)||prior.disposition.preparationSHA256!==preparationSHA256||
-          prior.disposition.operationId!==p.operationId||prior.disposition.status!=='expired-unsigned-abandoned')throw deny();
+          prior.disposition.operationId!==p.operationId||prior.disposition.continuationGrantSHA256!==continuationGrantSHA256||prior.disposition.status!=='expired-unsigned-abandoned')throw deny();
         return prior.disposition;
       }
       const old=d.store.get<Row>(key);
@@ -548,7 +643,12 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
         // An owner row without its exact candidate has no recoverable reference.
         // Deny early; the final transaction also preserves this guard against races.
         if(!old||!await d.live(d.workspace,source)||!eq(d.store.get<Row>(key),old))throw deny();
-        return {status:'retained',operationId:p.operationId,preparationSHA256,proposalSHA256:old.digest};
+        let grant:Grant|null=null;
+        if(continuationGrantSHA256){
+          const scope=await continuationScope(p,old,await expiredCurrent(p));
+          if(!(grant=readContinuationGrant(d.store,scope,continuationGrantSHA256,(d.now??Date.now)()))||!eq(d.store.get(key),old))throw deny();
+        }
+        return {status:'retained',operationId:p.operationId,preparationSHA256,proposalSHA256:old.digest,...(grant?{continuationGrantSHA256,continuationGrantExpiresAt:Math.floor(grant.expiresAt/1000)}:{})};
       }
       // One bounded owner-only observation after exact enrolled proof and live source.
       // A lost response may leave this checking marker; it is never authority.
@@ -556,34 +656,20 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
         d.store.atomic(tx=>tx.put(diagnosticKey,{stage:'expired-recovery-checking',
           observedAt:now(),sourceNode:source} satisfies StageObservation));
       }catch{/* diagnostics never change authorization */}
-      stage='owner-retained';
-      const saved=await d.ownerPackages(d.workspace,source);
-      if(!saved)throw deny();
-      stage='owner-signature';
-      const v=await verifyRebaselineOwnerPackages(saved,d,source,now()),r=v.remote,c=r.chain;
-      stage='prior-exact';
-      if(!eq(p.priorChain,c)||p.priorPhysicalProvisionSHA256!==v.physicalPolicySHA256||
-        p.priorManifestSHA256!==r.baselineManifestSHA256||p.localRecoveryFingerprint!==r.recoveryFingerprint||
-        p.keyEpoch!==Math.max(r.baselineKeyEpoch,c.keyEpoch)+1||
-        p.policyEpoch!==Math.max(r.baselinePolicyEpoch,c.policyEpoch)+1||p.expiresAt>r.expiresAt)throw deny();
-      stage='physical-current';
-      let evidence:Current;
-      try{evidence=await d.current(c);}
-      catch(error){if(error instanceof RebaselineStageDenied)stage=error.stage;throw deny();}
-      stage='current-mismatch';
-      if(!eq(evidence.physicalPolicy,{policy:r,signature:v.remoteSignature})||!eq(evidence.head,p.priorHead)||
-        evidence.workspaceRecoveryFingerprint!==p.workspaceRecoveryFingerprint||!hex(evidence.baselineCurrentReceiptSHA256))throw deny();
-      stage='final-recheck';
-      if(!eq(await d.ownerPackages(d.workspace,source),saved)||!eq(await d.current(c),evidence)||
-        !await d.live(d.workspace,source))throw deny();
+      const expired=await expiredCurrent(p,x=>stage=x);
+      const scope=continuationGrantSHA256&&old?await continuationScope(p,old,expired):null;
+      const grant=continuationGrantSHA256&&scope?readContinuationGrant(d.store,scope,continuationGrantSHA256,(d.now??Date.now)()):null;
+      if(continuationGrantSHA256&&!grant)throw deny();
       stage='candidate-row-conflict';
       return d.store.atomic(tx=>{
         if(!eq(tx.get<Row>(key),old)||tx.get(archive)!==undefined||
           tx.get('rebaseline:source-custody:'+p.operationId)!==undefined||
           !canAbandonUnsignedRebaseline(tx,p.operationId,old?.digest,now()))throw deny();
-        if(!reserveExpiredRebaselineAttempt(tx,p))throw deny();
+        if(continuationGrantSHA256){
+          if(!scope||!continuationStillCurrent(tx,scope)||!consumeContinuationGrant(tx,scope,continuationGrantSHA256,(d.now??Date.now)()))throw deny();
+        }else if(!reserveExpiredRebaselineAttempt(tx,p))throw deny();
         const disposition:ExpiredDisposition={status:'expired-unsigned-abandoned',operationId:p.operationId,
-          preparationSHA256,...(old?{proposalSHA256:old.digest}:{})};
+          preparationSHA256,...(old?{proposalSHA256:old.digest}:{}),...(grant?{continuationGrantSHA256,continuationGrantExpiresAt:Math.floor(grant.expiresAt/1000)}:{})};
         // Atomic owner row fence; preserve old exact candidate and disposition.
         tx.put(archive,{preparation:p,disposition,...(old?{candidate:old}:{})} satisfies ExpiredArchive);
         if(old)tx.remove(key);
@@ -625,6 +711,15 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       stage="candidate-row-conflict";
       return d.store.atomic((tx) => {
         const old = tx.get<Row>(key);
+        const grant=tx.get<Grant>(continuationRootKey(n));
+        if(grant!==undefined){
+          if(!grant||!validContinuationScope(grant.scope))throw deny();
+          if(grant.consumed){
+            if(n.operationId!==grant.nextOperationId||proposal.schemaSHA256!==grant.scope.targetSchemaSHA256||
+              n.priorHead.generation!==grant.scope.headGeneration||n.priorHead.receiptSHA256!==grant.scope.headReceiptSHA256||
+              proposal.prior.baselineCurrentReceiptSHA256!==grant.scope.baselineCurrentReceiptSHA256)throw deny();
+          }else if(!old||!eq(old,row)||n.operationId!==grant.scope.operationId)throw deny();
+        }
         if (tx.get(expiredKey(n.operationId))!==undefined || old!==undefined&&!eq(old,row)) throw deny();
         if (!old) tx.put(key, row);
         tx.remove(diagnosticKey);
@@ -723,5 +818,5 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       return null;
     }
   }
-  return { enroll, recoverExpired, current, review, retainedReference, latestStage };
+  return { enroll, lookupAck, recoverExpired, current, review, retainedReference, latestStage,continuationReference,continuationReview,continuationStillCurrent };
 }
