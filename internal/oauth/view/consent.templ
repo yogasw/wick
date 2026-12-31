@@ -8,7 +8,7 @@ import (
 // ConsentData carries everything the consent page needs to render.
 //
 // Every field except User round-trips through hidden form inputs back
-// to POST /oauth/authorize so the consent decision binds to the same
+// to POST /auth/oauth/authorize so the consent decision binds to the same
 // request the user just looked at.
 type ConsentData struct {
 	User                *entity.User
@@ -69,7 +69,7 @@ templ ConsentPage(data ConsentData) {
 							</li>
 						</ul>
 					</div>
-					<form action="/oauth/authorize" method="POST" class="mt-6 flex flex-col gap-3">
+					<form action="/auth/oauth/authorize" method="POST" class="mt-6 flex flex-col gap-3">
 						<input type="hidden" name="client_id" value={ data.ClientID }/>
 						<input type="hidden" name="redirect_uri" value={ data.RedirectURI }/>
 						<input type="hidden" name="state" value={ data.State }/>
