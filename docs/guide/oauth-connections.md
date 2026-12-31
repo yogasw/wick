@@ -46,12 +46,14 @@ sequenceDiagram
         Note over Client,User: Phase 3 — Consent (user-in-the-loop)
         Client->>User: 302 → /oauth/authorize?client_id<br/>&code_challenge&method=S256
         User->>+Web: GET /oauth/authorize
+        Web-->>User: 307 /auth/oauth/authorize (browser SSO)
+        User->>Web: GET /auth/oauth/authorize
         opt not logged in
             Web-->>User: 302 /auth/login
             User->>Web: login → bounce back
         end
         Web-->>User: render consent screen
-        User->>Web: POST /oauth/authorize (Approve)
+        User->>Web: POST /auth/oauth/authorize (Approve)
         Web-->>-User: 302 redirect_uri?code=...
         User-->>Client: forward auth code
     end
