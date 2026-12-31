@@ -1,3 +1,4 @@
+import {createContinuationOwnerStepup,continuationRootKey} from './rebaseline-continuation.ts';
 import {decodeRebaselineRPC,orderedRebaselineRPCApproval,orderedRebaselineRPCProposal,orderedRebaselineRPCActivation,orderedRebaselineRPCValidationAccess} from "./rebaseline-rpc.ts";
 import {verifyRebaselineSourceCustody} from "./rebaseline-source-custody.ts";
 import type {RebaselineValidationAccess} from "./chunk-progress.ts";
@@ -531,7 +532,19 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
       candidateSHA256:await nativeRebaselineCandidateDigest(shortNative)});
     const shortResult=await candidate.enroll(shortNative,shortProof);
     assert.ok(shortResult,candidate.latestStage(node));
+    const ackIntent={action:'read_rebaseline_candidate_ack',workspace,actor_node:node,operationId:shortOp,
+      preparationSHA256:await nativeRebaselinePreparationDigest(shortNative.preparation),
+      priorPhysicalProvisionSHA256:shortNative.preparation.priorPhysicalProvisionSHA256,candidateSHA256:await nativeRebaselineCandidateDigest(shortNative)};
+    const beforeAck=store.get('rebaseline:candidate:'+JSON.stringify([workspace,node])),beforeStage=store.get('rebaseline:latest-source-stage');
+    candidateUse=false;assert.deepEqual(await candidate.lookupAck(ackIntent,JSON.stringify(ackIntent)),{status:'recorded-current',proposalSHA256:shortResult.proposalSHA256});
+    for(const invalid of [{...ackIntent,candidateSHA256:'f'.repeat(64)},{...ackIntent,preparationSHA256:'f'.repeat(64)},{...ackIntent,priorPhysicalProvisionSHA256:'f'.repeat(64)},{...ackIntent,actor_node:'other'},{...ackIntent,extra:true}]){
+      candidateUse=false;assert.equal(await candidate.lookupAck(invalid,JSON.stringify(invalid)),null);
+    }
+    candidateUse=false;assert.equal(await candidate.lookupAck(ackIntent,'wrong-proof'),null);
     candidateClock=(sec+121)*1000;candidateUse=false;
+    assert.deepEqual(await candidate.lookupAck(ackIntent,JSON.stringify(ackIntent)),{status:'recorded-expired',proposalSHA256:shortResult.proposalSHA256});
+    assert.deepEqual(store.get('rebaseline:candidate:'+JSON.stringify([workspace,node])),beforeAck);assert.deepEqual(store.get('rebaseline:latest-source-stage'),beforeStage);
+    candidateUse=false;
     const conflictOp='d'.repeat(64),conflict={...expired,operationId:conflictOp,
       snapshotId:'rb-'+conflictOp,keyId:'rb-data-'+conflictOp,deltaKeyId:'rb-delta-'+conflictOp};
     assert.equal(await candidate.recoverExpired(conflict,await recoveryProof(conflict)),null);
@@ -568,6 +581,90 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
         keyId:'rb-data-'+op,deltaKeyId:'rb-delta-'+op};
       const result=await candidate.recoverExpired(p,await recoveryProof(p));
       assert.equal(!!result,allowed);
+    }
+    // Exact exhausted source with an existing unsigned row: one owner passkey,
+    // one atomic retirement and the deterministic final successor only.
+    {
+    const previousDiagnostic=store.get('rebaseline:latest-source-stage'),previousClock=candidateClock;
+    const contOp='f'.repeat(64),contNative={...native,preparation:{...native.preparation,
+      operationId:contOp,snapshotId:'rb-'+contOp,keyId:'rb-data-'+contOp,
+      deltaKeyId:'rb-delta-'+contOp,expiresAt:sec+120}};
+    const proofFor=async(c:typeof native)=>JSON.stringify({action:'propose_rebaseline_candidate',workspace,actor_node:node,
+      candidateSHA256:await nativeRebaselineCandidateDigest(c)});
+    candidateClock=sec*1000;candidateUse=false;
+    const contCandidate=await candidate.enroll(contNative,await proofFor(contNative));
+    assert.ok(contCandidate);
+    candidateClock=(sec+121)*1000;
+    const ref={operationId:contOp,sourceNode:node,proposalSHA256:contCandidate.proposalSHA256};
+    assert.deepEqual(candidate.continuationReference(node),{ref,status:'authorization-required'});
+    const scope=await candidate.continuationReview(ref);assert.ok(scope);
+    const access=generateKeyPairSync('rsa',{modulusLength:2048}),co='https://gate.example.test',
+      ct='https://team.cloudflareaccess.com',ca='continuation-owner',ce='owner@example.test';
+    const header=Buffer.from(JSON.stringify({alg:'RS256',kid:'cont'})).toString('base64url'),
+      claims=Buffer.from(JSON.stringify({iss:ct,sub:ca,email:ce,type:'app',aud:['fixture'],iat:sec,exp:sec+900})).toString('base64url'),
+      body=header+'.'+claims,opProof={origin:co,jwt:body+'.'+nodeSign('RSA-SHA256',Buffer.from(body),access.privateKey).toString('base64url')};
+    const cred=Buffer.alloc(32,7).toString('base64url'),challenge=Buffer.alloc(32,8).toString('base64url');
+    const assertion={credentialId:cred,userHandle:null,clientDataJSON:cred,authenticatorData:Buffer.alloc(37).toString('base64url'),signature:cred};
+    let pendingIntent:string|undefined,pendingNonce:string|undefined,passkeyConsumed=false;
+    const ownerCont=createContinuationOwnerStepup({store,env:{WORKSPACE_ID:workspace,DASHBOARD_ORIGIN:co,ACCESS_TEAM_URL:ct,
+      ACCESS_AUDIENCE:'fixture',ACCESS_OWNER_SUB:ca,LEGACY_GATE_OWNER_EMAIL:ce},now:()=>candidateClock,
+      fetchKeys:async()=>[{...access.publicKey.export({format:'jwk'}),kid:'cont'}],resolve:candidate.continuationReview,
+      stillCurrent:candidate.continuationStillCurrent,passkey:{
+      beginMapping:async(i,n)=>{pendingIntent=i;pendingNonce=n;return {challenge,rpId:'gate.example.test',userVerification:'required',allowCredentials:[{type:'public-key',id:cred}]};},
+      finishMapping:async(i,n,p,a)=>{if(passkeyConsumed||i!==pendingIntent||n!==pendingNonce||(p as typeof opProof).origin!==opProof.origin||(p as typeof opProof).jwt!==opProof.jwt||JSON.stringify(a)!==JSON.stringify(assertion))return false;passkeyConsumed=true;return true;}
+    }});
+    assert.equal(await ownerCont.begin({...ref,operationId:'0'.repeat(64)},opProof),null);
+    assert.equal(await ownerCont.begin(ref,{...opProof,origin:'https://wrong.example.test'}),null);
+    assert.ok(await ownerCont.begin(ref,opProof));
+    assert.equal(await ownerCont.finish(ref,opProof,{...assertion,credentialId:challenge}),null);
+    const grant=await ownerCont.finish(ref,opProof,assertion);assert.ok(grant);
+    assert.equal(await ownerCont.finish(ref,opProof,assertion),null);
+    assert.equal(await ownerCont.begin(ref,opProof),null);
+    const grantHash=grant.continuationGrantSHA256,grantKey=continuationRootKey(scope);
+    const continuationProof=async(g:string)=>JSON.stringify({action:'recover_rebaseline_continuation',workspace,actor_node:node,
+      operationId:contOp,preparationSHA256:await nativeRebaselinePreparationDigest(contNative.preparation),
+      priorPhysicalProvisionSHA256:contNative.preparation.priorPhysicalProvisionSHA256,expiresAt:contNative.preparation.expiresAt,
+      continuationGrantSHA256:g});
+    candidateUse=false;
+    assert.equal(await candidate.recoverExpired(contNative.preparation,await continuationProof('0'.repeat(64)),'0'.repeat(64)),null);
+    candidateUse=false;
+    assert.equal(await candidate.recoverExpired(contNative.preparation,await recoveryProof(contNative.preparation)),null);
+    assert.equal(store.get(grantKey).consumed,false);
+    const liveClock=candidateClock;
+    candidateClock=(grant.expiresAt+1)*1000;candidateUse=false;
+    assert.equal(await candidate.recoverExpired(contNative.preparation,await continuationProof(grantHash),grantHash),null);
+    assert.equal(store.get(grantKey).consumed,false);
+    candidateClock=liveClock;
+    // Ambiguous consumed owner row is retained, never spent into abandonment.
+    const continuationOwnerKey='owner-policy:rebaseline-operation:'+contOp;
+    store.put(continuationOwnerKey,{...fakeChallenge,proposalSHA256:scope.proposalSHA256});
+    candidateUse=false;
+    assert.deepEqual(await candidate.recoverExpired(contNative.preparation,await continuationProof(grantHash),grantHash),
+      {status:'retained',operationId:contOp,preparationSHA256:scope.preparationSHA256,proposalSHA256:scope.proposalSHA256,
+        continuationGrantSHA256:grantHash,continuationGrantExpiresAt:grant.expiresAt});
+    assert.equal(store.get(grantKey).consumed,false);
+    store.remove(continuationOwnerKey);
+    candidateUse=false;
+    const finalDisposition=await candidate.recoverExpired(contNative.preparation,await continuationProof(grantHash),grantHash);
+    assert.deepEqual(finalDisposition,{status:'expired-unsigned-abandoned',operationId:contOp,preparationSHA256:scope.preparationSHA256,
+      proposalSHA256:scope.proposalSHA256,continuationGrantSHA256:grantHash,continuationGrantExpiresAt:grant.expiresAt});
+    assert.equal(store.get(grantKey).consumed,true);
+    candidateUse=false;
+    assert.deepEqual(await candidate.recoverExpired(contNative.preparation,await continuationProof(grantHash),grantHash),finalDisposition);
+    const next=await sha('wick/control-plane-rebaseline-native-continuation/v1\0'+contOp+'\0'+scope.preparationSHA256+'\0'+grantHash);
+    const nextNative={...native,preparation:{...native.preparation,operationId:next,snapshotId:'rb-'+next,
+      keyId:'rb-data-'+next,deltaKeyId:'rb-delta-'+next,issuedAt:sec+121,expiresAt:sec+500}};
+    candidateUse=false;
+    assert.equal(await candidate.enroll(native,await proofFor(native)),null); // arbitrary successor denied
+    candidateUse=false;
+    assert.ok(await candidate.enroll(nextNative,await proofFor(nextNative)));
+    assert.equal(store.get('rebaseline:abandoned-count:'+JSON.stringify([workspace,node,scope.priorPhysicalProvisionSHA256])),4);
+    // Restore only separate synthetic continuation records to let the original
+    // downstream activation fixture keep exercising its existing independent path.
+    store.remove(grantKey);store.remove('rebaseline:candidate:'+JSON.stringify([workspace,node]));
+    store.remove('rebaseline:abandoned-preparation:'+contOp);
+    if(previousDiagnostic)store.put('rebaseline:latest-source-stage',previousDiagnostic);else store.remove('rebaseline:latest-source-stage');
+    candidateClock=previousClock;
     }
     candidateUse=false;
     const candidateProof=JSON.stringify({action:'propose_rebaseline_candidate',workspace,actor_node:node,

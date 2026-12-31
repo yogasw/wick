@@ -447,6 +447,16 @@ test("fixed rebaseline source routes are machine-only, default off and bounded t
    assert.equal(valid.status,200);
    assert.deepEqual(await valid.json(),result);
    assert.equal(calls,1);
+ const ack={action:"read_rebaseline_candidate_ack",workspace,actor_node:"node-a",operationId:op,preparationSHA256:hash,priorPhysicalProvisionSHA256:hash,candidateSHA256:hash};
+ result={status:"recorded-current",proposalSHA256:hash};
+ assert.equal((await machineFetch(req("ack",ack,""),env)).status,404);
+ const ackResponse=await machineFetch(req("ack",ack,""),scoped);assert.equal(ackResponse.status,200);assert.deepEqual(await ackResponse.json(),result);
+ result={status:"recorded-expired",proposalSHA256:hash};assert.equal((await machineFetch(req("ack",ack,""),scoped)).status,200);
+ result={status:"not-recorded"};assert.equal((await machineFetch(req("ack",ack,""),scoped)).status,200);
+ for(const invalid of [{...result,proposalSHA256:hash},{status:"recorded-current"},{status:"approved",proposalSHA256:hash},{status:"recorded-expired",proposalSHA256:hash,raw:"secret"}]){result=invalid;assert.equal((await machineFetch(req("ack",ack,""),scoped)).status,403)}
+ const beforeAck=calls;
+ for(const invalid of [{...ack,actor_node:"validator"},{...ack,candidateSHA256:"bad"},{...ack,extra:true},Object.fromEntries(Object.entries(ack).reverse())])assert.equal((await machineFetch(req("ack",invalid,""),scoped)).status,403);
+ assert.equal((await machineFetch(req("ack",ack,"{}"),scoped)).status,403);assert.equal(calls,beforeAck);
  const recover={action:"recover_expired_rebaseline_preparation",workspace,actor_node:"node-a",
    operationId:op,preparationSHA256:hash,priorPhysicalProvisionSHA256:hash,expiresAt:1};
  result={status:"expired-unsigned-abandoned",operationId:op,preparationSHA256:hash};

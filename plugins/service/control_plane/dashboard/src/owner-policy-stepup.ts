@@ -1,7 +1,7 @@
 import {parseRebaselineOwnerRef} from './rebaseline-status.ts';
 import {validJoinRestoreIntent} from '../../sync/join-restore-intent.ts';
 import type { OwnerRequestOptions, JoinPasskey } from './owner-client.ts';
-type PolicyKind = 'chunk'|'envelope'|'baseline'|'setup'|'logical-mapping'|'kms-register'|'kms-unlock'|'kms-manual'|'physical'|'rebaseline';
+type PolicyKind = 'chunk'|'envelope'|'baseline'|'setup'|'logical-mapping'|'kms-register'|'kms-unlock'|'kms-manual'|'physical'|'rebaseline'|'rebaseline-continuation';
 type AuthenticatorCredential = PublicKeyCredential & {response:AuthenticatorAssertionResponse};
 interface PasskeyOptions extends OwnerRequestOptions {
  getCredential?: (options: CredentialRequestOptions)=>Promise<Credential|null>;
@@ -24,10 +24,10 @@ const exact=(x:unknown,keys:readonly string[])=>x&&typeof x==='object'&&!Array.i
 export async function approveOwnerPolicy(kind:PolicyKind,proposal:unknown,{signal,request=fetch,getCredential=
     nativeCredential,hostname=globalThis.location?.hostname,onCommitStarted}:PasskeyOptions={}){
   if(!['chunk','envelope','baseline','setup','logical-mapping','kms-register','kms-unlock','kms-manual','physical',
-    'rebaseline'].includes(kind)||!hostname)throw new Error('invalid_policy')
+    'rebaseline','rebaseline-continuation'].includes(kind)||!hostname)throw new Error('invalid_policy')
   // Keep the exact proposal across the asynchronous native prompt.
-  const frozen=kind==='rebaseline'?parseRebaselineOwnerRef(proposal):JSON.parse(JSON.stringify(proposal));
-  if(kind==='rebaseline'&&!frozen)throw new Error('invalid_policy')
+  const frozen=(kind==='rebaseline'||kind==='rebaseline-continuation')?parseRebaselineOwnerRef(proposal):JSON.parse(JSON.stringify(proposal));
+  if((kind==='rebaseline'||kind==='rebaseline-continuation')&&!frozen)throw new Error('invalid_policy')
   async function post(path:string,body:unknown){
     const r=await request(path,{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'content-type':'application/json'},body:JSON.stringify(body),signal})
     if(!r.ok){let code='';try{code=(await r.json()).error}catch{};throw new Error(code==='owner_reauth'?'owner_reauth':r.status===403?'owner_stepup_denied':'owner_stepup_unavailable')}
@@ -46,6 +46,13 @@ export async function approveOwnerPolicy(kind:PolicyKind,proposal:unknown,{signa
   const assertion={credentialId:encode(credential.rawId),clientDataJSON:encode(clientDataJSON),authenticatorData:encode(authenticatorData),signature:encode(signature),userHandle:userHandle===null?null:encode(userHandle)}
   onCommitStarted?.();
   const result=await post('/v1/owner/policy/commit',{kind,proposal:frozen,assertion})
+  if(kind==='rebaseline-continuation'){
+    if(!exact(result,['status','operationId','preparationSHA256','proposalSHA256','continuationGrantSHA256','targetSchemaSHA256','expiresAt'])||
+      result.status!=='approved'||result.operationId!==frozen.operationId||result.proposalSHA256!==frozen.proposalSHA256||
+      ![result.preparationSHA256,result.continuationGrantSHA256,result.targetSchemaSHA256].every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x))||
+      !Number.isSafeInteger(result.expiresAt)||result.expiresAt<=0)throw new Error('invalid_receipt');
+    return result;
+  }
   if(kind==='rebaseline'){
     if(!exact(result,['status','operationId','proposalSHA256'])||result.status!=='approved'||
       result.operationId!==frozen.operationId||result.proposalSHA256!==frozen.proposalSHA256)throw new Error('invalid_receipt');

@@ -202,6 +202,75 @@ func TestExpiredRebaselineLinkedRetryDepthBound(t *testing.T) {
 	if _, err = os.Stat(filepath.Join(state, "rebaseline-"+extra.NextOperationID)); !os.IsNotExist(err) {
 		t.Fatal("fifth attempt directory created", err)
 	}
+	// Remove only the synthetic unapproved extra record; an exact authorized
+	// continuation must preserve every earlier link and still be terminal.
+	if err = os.Remove(filepath.Join(child.Name(), rebaselineExpiredRecoveryFile)); err != nil {
+		t.Fatal(err)
+	}
+	grant := strings.Repeat("9", 64)
+	approval, e := continuationApprovalFor(p, final.TargetSchema, grant, 9000)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = continuationRequestReady(child, approval, 9000); !errors.Is(e, errRebaselinePending) {
+		t.Fatal("expired unused grant accepted", e)
+	}
+	if e = continuationRequestReady(child, approval, 8999); e != nil {
+		t.Fatal(e)
+	}
+	if e = continuationRequestReady(child, approval, 9001); e != nil {
+		t.Fatal("bounded idempotent replay denied", e)
+	}
+	if e = continuationRequestReady(child, approval, 9300); !errors.Is(e, errRebaselinePending) {
+		t.Fatal("unbounded replay", e)
+	}
+	bad := approval
+	bad.ContinuationGrantSHA256 = strings.Repeat("8", 64)
+	if e = continuationRequestReady(child, bad, 8999); !errors.Is(e, errRebaselinePending) {
+		t.Fatal("changed grant accepted", e)
+	}
+	ret := func(_ context.Context, b []byte) (nodeclient.RebaselineExpiredRecovery, error) {
+		return nodeclient.RebaselineExpiredRecovery{Status: "expired-unsigned-abandoned", OperationID: p.OperationID, PreparationSHA256: nodeclient.RebaselinePreparationSHA256(b), ProposalSHA256: strings.Repeat("7", 64), ContinuationGrantSHA256: grant, ContinuationGrantExpiresAt: 9000}, nil
+	}
+	if _, e = recordExpiredRecoveryGrant(t.Context(), child, p, final.TargetSchema, bad.ContinuationGrantSHA256, ret, p.ExpiresAt); e == nil {
+		t.Fatal("wrong grant response accepted")
+	}
+	cont, e := recordExpiredRecoveryGrant(t.Context(), child, p, final.TargetSchema, grant, ret, p.ExpiresAt)
+	if e != nil {
+		t.Fatal(e)
+	}
+	next, e := linkedRetryAfterRecovery(t.Context(), state, cfg, final)
+	if e != nil || next.Depth != 5 || next.ContinuationApproval == nil || *next.ContinuationApproval != approval || next.OperationID != cont.NextOperationID || next.OperationID == retryRebaselineOperation(p, digest) {
+		t.Fatal("exact one continuation link rejected", e)
+	}
+	anchor := rebaselineSourceAnchor{RetryContinuationApproval: &approval}
+	if !rebaselineAnchorMatchesAttempt(state, cfg, next.OperationID, final.TargetSchema, anchor) {
+		t.Fatal("exact anchor missing")
+	}
+	anchor.RetryContinuationApproval = nil
+	if rebaselineAnchorMatchesAttempt(state, cfg, next.OperationID, final.TargetSchema, anchor) {
+		t.Fatal("revoked grant accepted")
+	}
+	anchor.RetryContinuationApproval = &bad
+	if rebaselineAnchorMatchesAttempt(state, cfg, next.OperationID, final.TargetSchema, anchor) {
+		t.Fatal("altered grant accepted")
+	}
+	p.OperationID = next.OperationID
+	p.SnapshotID, p.KeyID, p.DeltaKeyID = "rb-"+p.OperationID, "rb-data-"+p.OperationID, "rb-delta-"+p.OperationID
+	p.IssuedAt, p.ExpiresAt = p.ExpiresAt, p.ExpiresAt+100
+	nextDir, e := ensureRebaselineAttemptChild(dir, p.OperationID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer nextDir.Close()
+	publish(nextDir, p)
+	terminal, e := resolveRebaselineAttempt(state, cfg)
+	if e != nil || terminal.Depth != 5 {
+		t.Fatal("terminal continuation missing", e)
+	}
+	if e = recoverManagedExpiredRebaseline(t.Context(), nodeOptions{}, dir, nextDir, nodePinned{}, cfg.root.NodeID, nil, cfg, terminal); !errors.Is(e, errRebaselinePending) {
+		t.Fatal("continuation attempted sixth recovery", e)
+	}
 	saved, err := os.ReadFile(filepath.Join(state, rebaselinePreparationFile))
 	if err != nil || string(saved) != string(initial) {
 		t.Fatal("original durable write fence removed or changed", err)

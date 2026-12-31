@@ -201,6 +201,8 @@ export interface WorkerEnv {
       read(intent:unknown,credential:unknown):Promise<unknown>;
       proposePhysical?(intent:unknown,credential:unknown,proposal:unknown):Promise<unknown>}
   OWNER_POLICY_STEPUP?:{rebaselineOverview?(proof:unknown):Promise<unknown>;
+      continuationBegin?(ref:unknown,proof:unknown):Promise<unknown>;
+      continuationFinish?(ref:unknown,proof:unknown,assertion:unknown):Promise<unknown>;
       rebaselineBegin?(ref:unknown,proof:unknown):Promise<unknown>;
       rebaselineFinish?(ref:unknown,proof:unknown,assertion:unknown):Promise<unknown>;
       rebaselineStatus?(ref:unknown,proof:unknown):Promise<unknown>;
