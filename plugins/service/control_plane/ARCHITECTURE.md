@@ -86,3 +86,12 @@ Node side: `/etc/wick/control-plane/rebaseline-source-anchor.json` (`autoRebasel
 ## Build and deploy
 
 `./deploy.sh [--dry-run]` deploys KMS, command signer and management (Gate). Production `wick-cp-prod-*` Workers are esbuild bundles of the entrypoints above (ESM, `cloudflare:workers` and `node:*` external); bindings per Worker are listed in `tools/logical-no-new-worker-plan.ts`. Node plugin: `wick plugin build --kind service control_plane`.
+
+One path for plugin + Workers: `scripts/deploy-from-source.sh --with-service control_plane [--dry-run]` builds/installs
+the plugin, then runs this plugin's `deploy-hook.sh` → `tools/worker-deploy.ts`. It bundles each Worker declared in
+`deploy.workers.json` (copy `deploy.workers.example.json`; names → entrypoints, plus plain-text settings per Worker),
+uploads only bundles whose sha256 differs from the last successful upload (state:
+`$XDG_STATE_HOME/wick-control-plane/worker-deploy.json`, `--force` re-uploads all) as a content-only upload (bindings,
+secrets, DO namespaces unchanged), and patches settings only where the live plain-text value differs (secrets are
+inherited, never resent). Credentials only from `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`; absent → skipped
+with a message. `--dry-run` builds and prints the plan without network.
