@@ -336,11 +336,11 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 		}
 		if attempt.Preparation.ExpiresAt <= time.Now().Unix() {
 			if e = recoverManagedExpiredRebaseline(ctx, o, dir, child, meta, node, session, cfg, attempt); !errors.Is(e, errRebaselinePending) {
-				return rebaselineWrap(e, "rebaseline_expired_recovery_failed", "expired attempt "+attempt.OperationID+" not released by authority")
+				return rebaselineAtStep("expired-recovery", rebaselineWrap(e, "rebaseline_expired_recovery_failed", "expired attempt "+attempt.OperationID+" not released by authority"))
 			}
 			next, e := linkedRetryAfterRecovery(ctx, o.state, cfg, attempt)
 			if e != nil {
-				return rebaselineWrap(e, "rebaseline_retry_link_pending", "no linked retry after expired attempt "+attempt.OperationID)
+				return rebaselineAtStep("retry-link", rebaselineWrap(e, "rebaseline_retry_link_pending", "no linked retry after expired attempt "+attempt.OperationID))
 			}
 			if next.ContinuationApproval != nil {
 				current, e := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
@@ -367,7 +367,7 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 				return readRebaselineSourceSchema(c, cfg.policy.Source, func(string) bool { return true })
 			}
 			if attempt, e = autoRetargetRebaselineAttempt(ctx, o.state, child, cfg, attempt, readLive, rebaselineAutoConfigured); e != nil {
-				return e
+				return rebaselineAtStep("auto-retarget", e)
 			}
 		}
 	}
@@ -407,11 +407,16 @@ const rebaselineSupervisorObservationFile = "rebaseline-supervisor-observation.j
 // recovery stage): it never authorizes anything and is never read back by
 // the supervisor. rebaseline-status prints it as the exact blocking reason.
 type rebaselineSupervisorObservation struct {
-	CheckedAt            int64  `json:"checkedAt"`
-	Reason               string `json:"reason"`
-	OperationID          string `json:"operationId,omitempty"`
-	Depth                int    `json:"depth"`
-	Stage                string `json:"stage,omitempty"`
+	CheckedAt   int64  `json:"checkedAt"`
+	Reason      string `json:"reason"`
+	OperationID string `json:"operationId,omitempty"`
+	Depth       int    `json:"depth"`
+	Stage       string `json:"stage,omitempty"`
+	// Step is the supervisor step the run stopped at (approval-read,
+	// envelope-mirror, staged-capture, ...). RetrySoon marks a transport,
+	// timeout or rate-limit stop: the runtime loop retries in one minute.
+	Step                 string `json:"step,omitempty"`
+	RetrySoon            bool   `json:"retrySoon,omitempty"`
 	PreparationExpiresAt int64  `json:"preparationExpiresAt,omitempty"`
 	PriorSchemaSHA256    string `json:"priorSchemaSHA256,omitempty"`
 	TargetSchemaSHA256   string `json:"targetSchemaSHA256,omitempty"`
@@ -419,11 +424,28 @@ type rebaselineSupervisorObservation struct {
 	LiveSchemaError      string `json:"liveSchemaError,omitempty"`
 }
 
+// Resume gets its own bound inside the physical tick: long enough for staged
+// capture/upload (minutes), short enough to leave the observation time to be
+// recorded before the tick's 30 minute context ends. Heartbeats run in the
+// separate pairing loop with their own request limit and are not affected.
+const rebaselineResumeLimit = 25 * time.Minute
+const rebaselineObservationLimit = 30 * time.Second
+
+// observeRebaselineSupervisorDetached records the observation on a short
+// context of its own, so an expired resume deadline cannot also blank the
+// live schema read in the record.
+func observeRebaselineSupervisorDetached(ctx context.Context, o nodeOptions, dir *os.File, meta nodePinned, node string, result error, log io.Writer) rebaselineSupervisorObservation {
+	obsCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rebaselineObservationLimit)
+	defer cancel()
+	return observeRebaselineSupervisor(obsCtx, o, dir, meta, node, result, log)
+}
+
 // observeRebaselineSupervisor records and logs why resume stopped. Reads only
 // local state and the live catalog digest; every failure is reported in the
 // record instead of being dropped.
 func observeRebaselineSupervisor(ctx context.Context, o nodeOptions, dir *os.File, meta nodePinned, node string, result error, log io.Writer) rebaselineSupervisorObservation {
-	obs := rebaselineSupervisorObservation{CheckedAt: time.Now().Unix(), Reason: rebaselineStopReason(result)}
+	obs := rebaselineSupervisorObservation{CheckedAt: time.Now().Unix(), Reason: rebaselineStopReason(result),
+		Step: rebaselineErrorStep(result), RetrySoon: rebaselineRetrySoon(result)}
 	if cfg, e := loadOriginalPhysicalProvision(o, dir, meta, node); e == nil {
 		obs.PriorSchemaSHA256 = cfg.policy.Source.Capture.ExpectedSchema
 		if attempt, e := resolveRebaselineAttempt(o.state, cfg); e == nil {
@@ -449,8 +471,8 @@ func observeRebaselineSupervisor(ctx context.Context, o nodeOptions, dir *os.Fil
 		}
 	}
 	if log != nil {
-		fmt.Fprintf(log, "control_plane rebaseline: blocking: %s (operation %s depth %d stage %s target %s live %s%s)\n",
-			obs.Reason, obs.OperationID, obs.Depth, obs.Stage, obs.TargetSchemaSHA256, obs.LiveSchemaSHA256, obs.LiveSchemaError)
+		fmt.Fprintf(log, "control_plane rebaseline: blocking: %s (operation %s depth %d stage %s step %s retry_soon %t target %s live %s%s)\n",
+			obs.Reason, obs.OperationID, obs.Depth, obs.Stage, obs.Step, obs.RetrySoon, obs.TargetSchemaSHA256, obs.LiveSchemaSHA256, obs.LiveSchemaError)
 	}
 	return obs
 }

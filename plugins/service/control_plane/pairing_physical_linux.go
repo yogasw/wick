@@ -150,16 +150,14 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) time.Durati
 			return idleControlPlaneDelay
 		}
 		active := false
+		prev, _ := readRebaselineObservation(s.State)
 		started := time.Now().Unix()
 		reachedSupervisor = true
 		err := run("sync-supervisor", physicalProgressSink{controller: c, active: &active})
 		if active {
 			return time.Minute
 		}
-		if reason := physicalSupervisorReason(s.State, started, err); reason != "" {
-			c.setPhysical("Review baseline layout", "Blocking: "+reason)
-		}
-		return idleControlPlaneDelay
+		return c.pendingRebaselineDelay(s.State, started, prev, err)
 	}
 	// The supervisor itself revalidates the exact signed root and recovery
 	// marker before capture. Do not make a second independent full status
@@ -167,6 +165,8 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) time.Durati
 	// enter the original same-root setup/recovery path.
 	c.setPhysical("Syncing changes", "Capturing changed pages and verifying signed receipt.")
 	reachedSupervisor = true
+	prev, _ := readRebaselineObservation(s.State)
+	started := time.Now().Unix()
 	idle := false
 	err := run("sync-supervisor", physicalProgressSink{controller: c, idle: &idle})
 	if errors.Is(err, errPhysicalPreflight) {
@@ -190,7 +190,7 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) time.Durati
 	if err != nil {
 		if errors.Is(err, errRebaselinePending) {
 			c.setPhysical("Review baseline layout", "Exact staged baseline operation retained. Waiting for signed approval or detached validation.")
-			return idleControlPlaneDelay
+			return c.pendingRebaselineDelay(s.State, started, prev, err)
 		}
 		if errors.Is(err, sqlitepages.ErrVerifiedSchemaDrift) {
 			c.setPhysical("Review baseline layout", "Verified database schema changed. Signed baseline approval required; no upload.")
@@ -249,6 +249,43 @@ func (c *pairingController) recordPhysicalLoop(state string, reached bool) {
 	if err = replacePhysicalMetadata(dir, physicalLoopObservationFile, raw); err != nil {
 		fmt.Fprintf(os.Stderr, "control_plane physical loop observation not recorded: %v\n", err)
 	}
+}
+
+// pendingRebaselineDelay: while a rebaseline is pending, retry in one minute
+// when this run moved the attempt forward (operation, stage or step changed),
+// stopped on a transient error (deadline, network, rate limit) or finished.
+// Only a repeated stop at the same step waiting on the owner or an external
+// authority keeps the idle cadence.
+func (c *pairingController) pendingRebaselineDelay(state string, started int64, prev rebaselineSupervisorObservation, err error) time.Duration {
+	reason, soon := physicalSupervisorOutcome(state, started, prev, err)
+	if reason != "" {
+		retry := "next check in 15 minutes (owner or external approval)"
+		if soon {
+			retry = "retrying in 1 minute"
+		}
+		c.setPhysical("Review baseline layout", boundedReason("Blocking: "+reason)+" "+retry+".")
+	}
+	if soon {
+		return time.Minute
+	}
+	return idleControlPlaneDelay
+}
+
+// physicalSupervisorOutcome: bounded reason (with the step it stopped at) and
+// whether the loop should come back in one minute.
+func physicalSupervisorOutcome(state string, started int64, prev rebaselineSupervisorObservation, err error) (string, bool) {
+	reason := physicalSupervisorReason(state, started, err)
+	obs, e := readRebaselineObservation(state)
+	if e != nil || obs.CheckedAt < started {
+		// No record from this run: a clean run (activation finished) or a
+		// run cut by its deadline comes back soon; anything else waits.
+		return reason, err == nil || errors.Is(err, context.DeadlineExceeded)
+	}
+	if obs.Step != "" && reason != "" {
+		reason += " (step " + obs.Step + ")"
+	}
+	progressed := prev.CheckedAt == 0 || obs.OperationID != prev.OperationID || obs.Stage != prev.Stage || obs.Step != prev.Step
+	return reason, obs.RetrySoon || progressed
 }
 
 // physicalSupervisorReason: the supervisor's own record from this run when

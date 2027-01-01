@@ -235,10 +235,56 @@ func rebaselineStopReason(e error) string {
 		return ""
 	case errors.As(e, &stop):
 		return stop.Error()
-	case e == errRebaselinePending:
+	case rebaselineStepCause(e) == errRebaselinePending:
 		return "rebaseline_awaiting_approval: proposal submitted; waiting for signed approval, staged validation or activation"
 	}
 	return "rebaseline_stopped: " + e.Error()
+}
+
+// rebaselineStepError names the supervisor step (proposal-submit,
+// approval-read, envelope-mirror, staged-capture, ...) an error came from.
+// Diagnostic only: the text and sentinel of the cause are unchanged.
+type rebaselineStepError struct {
+	step string
+	err  error
+}
+
+func (e *rebaselineStepError) Error() string { return e.err.Error() }
+func (e *rebaselineStepError) Unwrap() error { return e.err }
+
+// rebaselineAtStep tags err with step unless an inner step is already named.
+func rebaselineAtStep(step string, err error) error {
+	var s *rebaselineStepError
+	if err == nil || errors.As(err, &s) {
+		return err
+	}
+	return &rebaselineStepError{step: step, err: err}
+}
+
+func rebaselineErrorStep(err error) string {
+	var s *rebaselineStepError
+	if errors.As(err, &s) {
+		return s.step
+	}
+	return ""
+}
+
+// rebaselineStepCause strips step tags so a bare sentinel stays recognisable.
+func rebaselineStepCause(err error) error {
+	for {
+		s, ok := err.(*rebaselineStepError)
+		if !ok {
+			return err
+		}
+		err = s.err
+	}
+}
+
+// rebaselineRetrySoon: a transport/timeout/rate-limit failure of the staged
+// work, worth another supervisor cycle in one minute. Owner/authority waits
+// and refusals are not.
+func rebaselineRetrySoon(err error) bool {
+	return err != nil && !errors.Is(err, context.Canceled) && nodeclient.RebaselineSourceTransient(err)
 }
 
 // autoRetargetRebaselineAttempt: automatic mode only. An unprepared,

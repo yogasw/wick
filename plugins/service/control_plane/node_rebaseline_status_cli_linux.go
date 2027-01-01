@@ -112,7 +112,15 @@ func (c *rebaselineCLI) status(args []string) error {
 			}
 			blocking = append(blocking, cur.code)
 			if obs, e := readRebaselineObservation(c.state); e == nil {
-				fmt.Fprintf(w, "supervisor: checked %s operation %s stage %s\n", time.Unix(obs.CheckedAt, 0).UTC().Format(time.RFC3339), obs.OperationID, obs.Stage)
+				step := obs.Step
+				if step == "" {
+					step = "none"
+				}
+				retry := "owner/authority wait"
+				if obs.RetrySoon {
+					retry = "retry in 1 minute (transient)"
+				}
+				fmt.Fprintf(w, "supervisor: checked %s operation %s stage %s step %s (%s)\n", time.Unix(obs.CheckedAt, 0).UTC().Format(time.RFC3339), obs.OperationID, obs.Stage, step, retry)
 				live := obs.LiveSchemaSHA256
 				if live == "" {
 					live = "unavailable (" + obs.LiveSchemaError + ")"

@@ -267,10 +267,13 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 		if op != "sync-supervisor" {
 			return errRebaselinePending
 		}
-		if err := resumeManagedRebaselineSource(ctx, o, dir, meta, nodeID, session, out); err != nil {
+		resumeCtx, cancelResume := context.WithTimeout(ctx, rebaselineResumeLimit)
+		err := resumeManagedRebaselineSource(resumeCtx, o, dir, meta, nodeID, session, out)
+		cancelResume()
+		if err != nil {
 			// Never swallow the reason: log it and record it for
-			// rebaseline-status ("blocking: <reason>").
-			observeRebaselineSupervisor(ctx, o, dir, meta, nodeID, err, os.Stderr)
+			// rebaseline-status ("blocking: <reason> ... step <name>").
+			observeRebaselineSupervisorDetached(ctx, o, dir, meta, nodeID, rebaselineAtStep("resume-checks", err), os.Stderr)
 			return errRebaselinePending
 		}
 	}
@@ -543,7 +546,7 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 		if scheduledErr != nil {
 			if errors.Is(scheduledErr, sqlitepages.ErrDeltaBudget) || errors.Is(scheduledErr, sqlitepages.ErrVerifiedSchemaDrift) {
 				if e := beginManagedRebaselineSource(ctx, o, dir, meta, nodeID, session, cfg, scheduledErr, out); e != nil {
-					observeRebaselineSupervisor(ctx, o, dir, meta, nodeID, e, os.Stderr)
+					observeRebaselineSupervisorDetached(ctx, o, dir, meta, nodeID, rebaselineAtStep("begin-checks", e), os.Stderr)
 					if pending, _ := rebaselineSourcePending(o.state); pending {
 						return errRebaselinePending
 					}
