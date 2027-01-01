@@ -85,9 +85,10 @@ func (e *RebaselineSourceRefused) Error() string {
 }
 func (e *RebaselineSourceRefused) Unwrap() error { return errRebaselineSource }
 
-var rebaselineRefusedCode = regexp.MustCompile(`^rebaseline_approval_refused:[a-z0-9_-]{1,96}$`)
+var rebaselineRefusedCode = regexp.MustCompile(`^rebaseline_(approval_refused|denied):[a-z0-9_-]{1,96}$`)
 
-// rebaselineRefusal reads a bounded 409 body {"error":"rebaseline_approval_refused:<code>"}.
+// rebaselineRefusal reads a bounded 409/403 body carrying a fixed code
+// ("rebaseline_approval_refused:<code>" or "rebaseline_denied:<code>").
 func rebaselineRefusal(body io.Reader) error {
 	var v struct {
 		Error string `json:"error"`
@@ -235,7 +236,7 @@ func (s *Session) rebaselineSourceRequest(ctx context.Context, path string, inte
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 			return failTransient("response-status")
 		}
-		if resp.StatusCode == http.StatusConflict && path == "approval" {
+		if resp.StatusCode == http.StatusConflict && path == "approval" || resp.StatusCode == http.StatusForbidden && path != "propose" {
 			return rebaselineRefusal(resp.Body)
 		}
 		if resp.StatusCode != 200 {

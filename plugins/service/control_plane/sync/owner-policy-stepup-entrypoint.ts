@@ -606,6 +606,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
 // One DO RPC per check; the readbacks never throw into the request path.
 const rebaselineCurrentScopeMillis=90_000;
 export const rebaselineApprovalRefused="rebaseline_approval_refused:";
+export const rebaselineSourceDenied="rebaseline_denied:";
 function rebaselineStagingAuthorities(envs:DurableObjectStub<KeyEnvelopeRegistry>,
   chunk:DurableObjectStub<ChunkProgressRegistry>):StagingAuthorities{
   return {envelopeStaged:async a=>await envs.rebaselineStaged(a)===true,chunkStaged:async a=>await chunk.rebaselineStaged(a)===true,
@@ -651,55 +652,65 @@ export class BaselinePolicyAuthorization extends WorkerEntrypoint<Env>{
 export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
  async rebaselineSource(raw:unknown,credential:unknown,body?:Uint8Array){
   const e=this.env,w=e.WORKSPACE_ID,source=e.REBASELINE_SOURCE_NODE_ID,g=e.SYNC_AUTHORITY_GRAPH_ID;
-  const fail=()=>Error("rebaseline_unavailable"),hash=/^[a-f0-9]{64}$/u;
+  // Every refusal names a fixed code (no request/provider text) in the error
+  // the Gate returns and in a console.warn, so the live log says which check.
+  let act:unknown=null;
+  const fail=(code:string)=>{console.warn(JSON.stringify({event:"rebaseline_source_denied",action:typeof act==="string"?act:null,code}));
+      return Error(rebaselineSourceDenied+code);},hash=/^[a-f0-9]{64}$/u;
   if(e.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||!w||!source||!g||!e.SYNC_NODE_IDENTITY||!e.CHUNK_PROGRESS||
-    !e.KEY_ENVELOPE_REGISTRY)throw fail();
+    !e.KEY_ENVELOPE_REGISTRY)throw fail("signer_not_configured");
   const i=decodeRebaselineRPC<Record<string,unknown>>(raw,2048),
     c=decodeRebaselineRPC<Record<string,unknown>>(credential,4096);
-  if(!i||Array.isArray(i)||typeof i!=="object"||!c||Array.isArray(c)||typeof c!=="object")throw fail();
+  if(!i||Array.isArray(i)||typeof i!=="object"||!c||Array.isArray(c)||typeof c!=="object")throw fail("intent_malformed");
   const {action,workspace,actor_node}=i;
-  if(workspace!==w||actor_node!==source||Object.keys(c).length!==4||c.nodeId!==source||typeof c.token!=="string"||
-    !Number.isSafeInteger(c.sequence)||Number(c.sequence)<1||typeof c.proof!=="string"||c.proof.length!==86)throw fail();
+  if(workspace!==w)throw fail("intent_workspace_mismatch");
+  if(actor_node!==source)throw fail("intent_actor_not_source");
+  if(Object.keys(c).length!==4||c.nodeId!==source||typeof c.token!=="string"||
+    !Number.isSafeInteger(c.sequence)||Number(c.sequence)<1||typeof c.proof!=="string"||c.proof.length!==86)throw fail("credential_malformed");
   const chunk=e.CHUNK_PROGRESS.getByName(w),owner=state(e),envs=e.KEY_ENVELOPE_REGISTRY.getByName(w);
-  if(action!=="recover_expired_rebaseline_preparation"&&action!=="recover_rebaseline_continuation"&&action!=="read_rebaseline_candidate_ack"&&!await chunk.rebaselineReady())throw fail();
+  act=action;
+  const notReady=async()=>{try{const stage=await chunk.rebaselineReadinessStage();
+      return "not_ready_"+(typeof stage==="string"&&/^[a-z0-9-]{1,48}$/u.test(stage)?stage:"unknown");}catch{return "not_ready_stage_rpc";}};
+  if(action!=="recover_expired_rebaseline_preparation"&&action!=="recover_rebaseline_continuation"&&action!=="read_rebaseline_candidate_ack"&&!await chunk.rebaselineReady())throw fail(await notReady());
   const live=()=>e.SYNC_NODE_IDENTITY!.isProofRegisteredAndNotRevoked(w,source);
   const authenticate=async()=>{
     const n=await e.SYNC_NODE_IDENTITY!.authenticateIntent(w,source,c.token,c.sequence,c.proof,raw as string);
-    if(n?.workspace!==w||n.nodeId!==source||!await live())throw fail();
+    if(n?.workspace!==w||n.nodeId!==source)throw fail("proof_rejected");
+    if(!await live())throw fail("source_not_live");
   };
   if(action==="read_rebaseline_candidate_ack"){
-    if(body?.length)throw fail();
+    if(body?.length)throw fail("ack_body_present");
     const intent=parseRebaselineCandidateAckIntent(i);
-    if(raw!==JSON.stringify(intent))throw fail();
+    if(raw!==JSON.stringify(intent))throw fail("ack_intent_noncanonical");
     const result=await owner.lookupRebaselineAck(raw,credential);
-    if(!result||!await live())throw fail();
+    if(!result||!await live())throw fail("ack_lookup_failed");
     return JSON.stringify(parseRebaselineCandidateAck(result));
   }
   if(action==="recover_expired_rebaseline_preparation"||action==="recover_rebaseline_continuation"){
     const continuation=action==="recover_rebaseline_continuation";
     if(!body||body.length>32768||Object.keys(i).length!==(continuation?8:7)||
-      continuation&&(typeof i.continuationGrantSHA256!=="string"||!hash.test(i.continuationGrantSHA256)))throw fail();
+      continuation&&(typeof i.continuationGrantSHA256!=="string"||!hash.test(i.continuationGrantSHA256)))throw fail("recover_intent_invalid");
     const text=new TextDecoder("utf-8",{fatal:true}).decode(body),
       p=canonicalExpiredNativePreparation(JSON.parse(text),w,g,Math.floor(Date.now()/1000));
     const preparationSHA256=await nativeRebaselinePreparationDigest(p);
     const canonical={action,workspace,actor_node,operationId:p.operationId,preparationSHA256,
       priorPhysicalProvisionSHA256:p.priorPhysicalProvisionSHA256,expiresAt:p.expiresAt,...(continuation?{continuationGrantSHA256:i.continuationGrantSHA256}:{})};
-    if(p.sourceNode!==source||JSON.stringify(p)!==text||raw!==JSON.stringify(canonical))throw fail();
+    if(p.sourceNode!==source||JSON.stringify(p)!==text||raw!==JSON.stringify(canonical))throw fail("recover_noncanonical");
     // Owner authority consumes the proof and atomically checks old operation rows.
     const result=await owner.recoverExpiredRebaseline(text,credential,continuation?String(i.continuationGrantSHA256):undefined);
-    if(!result||!await live())throw fail();
+    if(!result||!await live())throw fail("recover_failed");
     return JSON.stringify(result);
   }
   if(action==="propose_rebaseline_candidate"){
-    if(!body||body.length>32768||Object.keys(i).length!==4)throw fail();
+    if(!body||body.length>32768||Object.keys(i).length!==4)throw fail("propose_body_invalid");
     const text=new TextDecoder("utf-8",{fatal:true}).decode(body),candidate=
       canonicalNativePreparedEnvelopes(JSON.parse(text),w,g,Math.floor(Date.now()/1000));
     if(JSON.stringify(candidate)!==text||i.candidateSHA256!==await nativeRebaselineCandidateDigest(candidate)||
-      JSON.stringify(i)!==JSON.stringify({action,workspace,actor_node,candidateSHA256:i.candidateSHA256}))throw fail();
+      JSON.stringify(i)!==JSON.stringify({action,workspace,actor_node,candidateSHA256:i.candidateSHA256}))throw fail("propose_noncanonical");
     // The candidate authority consumes this exact proof itself. No duplicate
     // sequence consumption or stage/envelope write before owner approval.
     const result=await owner.enrollRebaseline(text,credential);
-      if(!result||!await live())throw fail();
+      if(!result||!await live())throw fail("propose_enroll_failed");
       return JSON.stringify(result);
   }
   const ref=parseRebaselineReference({operationId:i.operationId,proposalSHA256:i.proposalSHA256,sourceNode:
@@ -709,52 +720,52 @@ export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
         i.receiver,keyId:i.keyId,keyEpoch:i.keyEpoch,recoveryFingerprint:i.recoveryFingerprint,envelopeSHA256:i.envelopeSHA256});
     const canonical={...prefix,purpose:scope.purpose,dataset:scope.dataset,sender:scope.sender,receiver:
         scope.receiver,keyId:scope.keyId,keyEpoch:scope.keyEpoch,recoveryFingerprint:scope.recoveryFingerprint,envelopeSHA256:scope.envelopeSHA256};
-    if(JSON.stringify(canonical)!==JSON.stringify(i)||!body||body.length<1024||body.length>16384||!await live())throw fail();
+    if(JSON.stringify(canonical)!==JSON.stringify(i)||!body||body.length<1024||body.length>16384||!await live())throw fail("envelope_intent_invalid");
     const signed=await owner.readRebaselineApproval(w,source,ref);
     const a=signed?decodeRebaselineRPC<SignedRebaselineApproval>(signed,65536):null;
-    if(!a)throw fail();
+    if(!a)throw fail("envelope_approval_missing");
     // The staged envelope authority independently consumes the signed intent
     // and verifies exact body digest, then immutable provider readback.
     const result=await envs.publishRebaseline(a,scope,body,c);
-      if(result?.verified!==true||!await live())throw fail();
+      if(result?.verified!==true||!await live())throw fail("envelope_publish_failed");
       return JSON.stringify(result);
   }
   if(action==="record_rebaseline_custody"){
     if(!body||body.length>262144||typeof i.custodySHA256!=="string"||!hash.test(i.custodySHA256)||
-      JSON.stringify(i)!==JSON.stringify({...prefix,custodySHA256:i.custodySHA256}))throw fail();
+      JSON.stringify(i)!==JSON.stringify({...prefix,custodySHA256:i.custodySHA256}))throw fail("custody_intent_invalid");
     const text=new TextDecoder("utf-8",{fatal:true}).decode(body);
-    if(await physicalHex(text)!==i.custodySHA256)throw fail();
+    if(await physicalHex(text)!==i.custodySHA256)throw fail("custody_digest_mismatch");
       await authenticate();
     const signed=await owner.readRebaselineApproval(w,source,ref);
     const a=signed?decodeRebaselineRPC<SignedRebaselineApproval>(signed,65536):null;
-    if(!a||!await owner.recordRebaselineCustody(a,text)||!await live())throw fail();
+    if(!a||!await owner.recordRebaselineCustody(a,text)||!await live())throw fail("custody_record_failed");
       return JSON.stringify({verified:true});
   }
   if(body!==undefined||JSON.stringify(i)!==JSON.stringify(prefix)||!["read_rebaseline_approval",
-    "read_rebaseline_setup","verify_rebaseline_setup","read_rebaseline_activation"].includes(String(action)))throw fail();
+    "read_rebaseline_setup","verify_rebaseline_setup","read_rebaseline_activation"].includes(String(action)))throw fail("ref_intent_invalid");
   await authenticate();
   if(action==="read_rebaseline_activation"){
     const result=await owner.readRebaselineActivation(w,source,ref);
-      if(!result||!await live())throw fail();
+      if(!result||!await live())throw fail("activation_not_available");
       return result;
   }
   if(action==="read_rebaseline_approval"){
     const read=await owner.readRebaselineApprovalResult(w,source,ref);
     if(!("approval" in read))throw Error(rebaselineApprovalRefused+read.reason);
     const a=decodeRebaselineRPC<SignedRebaselineApproval>(read.approval,65536);
-    if(!a)throw fail();
+    if(!a)throw fail("approval_undecodable");
     // Staging runs in the owner DO alarm, never on this request: two cheap
     // stage readbacks here, or a named pending/failed state for the node.
     await approvalWhenStaged(a,{authorities:rebaselineStagingAuthorities(envs,chunk),
       enqueue:x=>owner.requestRebaselineStaging(w,source,x)});
-    if(!await live())throw fail();
+    if(!await live())throw fail("approval_source_not_live");
       return JSON.stringify({approval:a});
   }
   const signed=await owner.readRebaselineApproval(w,source,ref);
     const a=signed?decodeRebaselineRPC<SignedRebaselineApproval>(signed,65536):null;
-    if(!a)throw fail();
+    if(!a)throw fail("setup_approval_missing");
   const pkg=await owner.signedRebaselineSource(a);
-    if(!pkg||!await live())throw fail();
+    if(!pkg||!await live())throw fail("setup_package_failed");
   return JSON.stringify(action==="read_rebaseline_setup"?{approval:a,package:pkg}:{verified:true});
  }
 

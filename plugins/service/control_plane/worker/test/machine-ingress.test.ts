@@ -595,5 +595,9 @@ test("rebaseline approval staging states are named retryable 503s; other failure
   assert.equal(r.status,403);
   assert.deepEqual(await r.json(),{error:"rebaseline_unavailable"});
  }
- assert.equal(calls,11);
+ thrown="rebaseline_denied:not_ready_readiness-owner";
+ const denied=await machineFetch(req("approval","read_rebaseline_approval"),scoped);
+ assert.equal(denied.status,403);
+ assert.deepEqual(await denied.json(),{error:thrown});
+ assert.equal(calls,12);
 });

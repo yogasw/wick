@@ -210,11 +210,11 @@ async function sourceApprovalView(raw:unknown,env:WorkerEnv,ref:Record<string,un
     Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
   if(!exact(r,["proposal","witness","signature"])||!exact(r.witness,["proposalSHA256","intentDigest",
     "challengeDigest","nonceDigest"])||typeof r.signature!=="string"||
-    ! /^[A-Za-z0-9_-]{86}$/.test(r.signature))throw Error("rebaseline_denied");
+    ! /^[A-Za-z0-9_-]{86}$/.test(r.signature))throw Error("rebaseline_denied:gate_approval_shape");
   const p=canonicalRebaselineProposal(r.proposal,env.WORKSPACE_ID!,historicalAt??Math.floor(Date.now()/1000)),w=r.witness;
   if(p.operationId!==ref.operationId||p.sourceNode!==ref.actor_node||p.graphId!==env.SYNC_AUTHORITY_GRAPH_ID||
     w.proposalSHA256!==ref.proposalSHA256||await rebaselineProposalSHA256(p)!==w.proposalSHA256||![w.proposalSHA256,
-    w.intentDigest,w.challengeDigest,w.nonceDigest].every(v=>typeof v==="string"&&hash.test(v)))throw Error("rebaseline_denied");
+    w.intentDigest,w.challengeDigest,w.nonceDigest].every(v=>typeof v==="string"&&hash.test(v)))throw Error("rebaseline_denied:gate_approval_reference_mismatch");
   return {proposal:p,witness:{proposalSHA256:w.proposalSHA256,intentDigest:w.intentDigest,challengeDigest:
         w.challengeDigest,nonceDigest:w.nonceDigest},signature:r.signature};
 }
@@ -234,7 +234,7 @@ async function rebaselineSourceMachineFetch(request:Request,env:WorkerEnv):Promi
     const raw=unbase64(request.headers.get("Wick-Chunk-Intent")??"",2048),cred=
       unbase64(request.headers.get("Wick-Chunk-Credential")??"",4096),i=JSON.parse(raw),c=JSON.parse(cred);
     if(JSON.stringify(i)!==raw||JSON.stringify(c)!==cred||i.action!==actions[operation]||
-      i.workspace!==env.WORKSPACE_ID||i.actor_node!==env.REBASELINE_SOURCE_NODE_ID||c.nodeId!==i.actor_node)throw Error("rebaseline_denied");
+      i.workspace!==env.WORKSPACE_ID||i.actor_node!==env.REBASELINE_SOURCE_NODE_ID||c.nodeId!==i.actor_node)throw Error("rebaseline_denied:gate_intent_scope_mismatch");
     if(operation==="ack")parseRebaselineCandidateAckIntent(i);
     if(operation==="recover_expired"||operation==="recover_continuation"){
       const continuation=operation==="recover_continuation";
@@ -243,19 +243,19 @@ async function rebaselineSourceMachineFetch(request:Request,env:WorkerEnv):Promi
       if(Object.keys(i).length!==keys.length||!keys.every((key,index)=>Object.keys(i)[index]===key)||
         ![i.operationId,i.preparationSHA256,i.priorPhysicalProvisionSHA256,...(continuation?[i.continuationGrantSHA256]:[])].every(x=>typeof x==="string"&&hash.test(x))||
         !Number.isSafeInteger(i.expiresAt)||i.expiresAt<=0||i.expiresAt>Math.floor(Date.now()/1000))
-        throw Error("rebaseline_denied");
+        throw Error("rebaseline_denied:gate_recover_intent_invalid");
     }
     let body:Uint8Array|undefined;
     if(operation==="propose"||operation==="custody"||operation==="recover_expired"||operation==="recover_continuation"){
-      if(request.headers.get("content-type")!=="application/json")throw Error("rebaseline_denied");
+      if(request.headers.get("content-type")!=="application/json")throw Error("rebaseline_denied:gate_content_type_json");
       body=await readBoundedBody(request,operation==="custody"?262144:32768);
     }else if(operation==="envelope"){
-      if(request.headers.get("content-type")!=="application/octet-stream")throw Error("rebaseline_denied");
+      if(request.headers.get("content-type")!=="application/octet-stream")throw Error("rebaseline_denied:gate_content_type_octet");
       body=await readBoundedBody(request,16384);
     }else await requireEmptyBody(request);
     const result=await env.BASELINE_POLICY_DELIVERY.rebaselineSource(raw,cred,body);
     const r=decodeRebaselineRPC<Record<string,unknown>>(result,262144);
-    if(!r||Array.isArray(r)||typeof r!=="object")throw Error("rebaseline_denied");
+    if(!r||Array.isArray(r)||typeof r!=="object")throw Error("rebaseline_denied:gate_signer_result_not_object");
     // Never pass a broad private response through machine ingress: each
     // source-only operation has a fixed public signed-metadata return shape.
     let out:unknown;
@@ -277,35 +277,40 @@ async function rebaselineSourceMachineFetch(request:Request,env:WorkerEnv):Promi
     else if(operation==="setup"&&Object.keys(r).length===2&&r.approval&&r.package){
       const p=r.package as Record<string,unknown>;
       if(typeof p!=="object"||Object.keys(p).length!==3||!["trust","policy","owner_public_der"].every(k=>
-        typeof p[k]==="string"&&(p[k] as string).length<=65536))throw Error("rebaseline_denied");
+        typeof p[k]==="string"&&(p[k] as string).length<=65536))throw Error("rebaseline_denied:gate_setup_package_shape");
       out={approval:await sourceApprovalView(r.approval,env,i),package:{trust:p.trust,policy:p.policy,owner_public_der:p.owner_public_der}};
     }
     else if(operation==="activation"&&Object.keys(r).length===4&&r.approval&&r.activation&&
       typeof r.provisioning==="string"&&r.provisioning.length<=65536&&r.finalized===true){
       const signed=r.activation as {body:unknown,signature:string};
       if(typeof signed!=="object"||Object.keys(signed).length!==2||typeof signed.signature!=="string"||
-        ! /^[A-Za-z0-9_-]{86}$/.test(signed.signature)||!signed.body||typeof signed.body!=="object")throw Error("rebaseline_denied");
+        ! /^[A-Za-z0-9_-]{86}$/.test(signed.signature)||!signed.body||typeof signed.body!=="object")throw Error("rebaseline_denied:gate_activation_signature_shape");
       const at=(signed.body as {decidedAt:number}).decidedAt;
-      if(!Number.isSafeInteger(at))throw Error("rebaseline_denied");
+      if(!Number.isSafeInteger(at))throw Error("rebaseline_denied:gate_activation_decided_at");
       const approved=await sourceApprovalView(r.approval,env,i,at),body=
         canonicalRebaselineActivationBody(signed.body,approved,Math.floor(Date.now()/1000));
       if(body.decision!=="commit"||!body.target||
-        await physicalHex(r.provisioning)!==body.target.physicalPolicySHA256)throw Error("rebaseline_denied");
+        await physicalHex(r.provisioning)!==body.target.physicalPolicySHA256)throw Error("rebaseline_denied:gate_activation_body_mismatch");
       out={approval:approved,activation:{body,signature:signed.signature},provisioning:r.provisioning,finalized:true};
     }
     else if(["envelope","custody","verify_setup"].includes(operation)&&Object.keys(r).length===1&&r.verified===true)out={verified:true};
-    else throw Error("rebaseline_denied");
+    else throw Error("rebaseline_denied:gate_response_shape_"+operation);
     const response=goJSON(out);
-      if(new TextEncoder().encode(response).length>262144)throw Error("rebaseline_denied");
+      if(new TextEncoder().encode(response).length>262144)throw Error("rebaseline_denied:gate_response_too_large");
     return new Response(response,{headers:{"content-type":"application/json","cache-control":"no-store"}});
   }catch(e){
     // Staging runs off the request path in the owner DO. Only these two exact
     // names pass through, as retryable 503s; every other failure is unchanged.
     const name=e instanceof Error?e.message:"";
+    // Fixed denial codes from the Gate or the signer pass through in the 403
+    // body; anything else stays opaque, with its sanitized message logged.
+    console.warn(JSON.stringify({event:"rebaseline_source_gate_error",operation,
+      message:name.replace(/[^A-Za-z0-9_:. -]/gu,"?").slice(0,160)}));
     if(operation==="approval"&&(name==="rebaseline_staging_pending"||name==="rebaseline_staging_failed"))
       return error(name,503,{"retry-after":name==="rebaseline_staging_pending"?"15":"30"});
     // Fixed reason code from the owner authority (no request or provider text).
     if(operation==="approval"&&/^rebaseline_approval_refused:[a-z0-9_-]{1,96}$/u.test(name))return error(name,409);
+    if(/^rebaseline_denied:[a-z0-9_-]{1,96}$/u.test(name))return error(name,403);
     return error("rebaseline_unavailable",403);
   }
 }
