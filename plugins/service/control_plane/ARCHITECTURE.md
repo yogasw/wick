@@ -47,12 +47,16 @@ scopes.
   and read access to the source chain (Authority `mirrorReader` behind `PHYSICAL_DELTA_MIRROR_ENABLED`,
   allowed only for a registered, unrevoked node holding a shared-key release; Go `NewPhysicalDeltaMirror`
   can only call `physical_delta_next`/`read`). Still missing before continuous logical sync can be removed:
-  (1) the source wraps each delta key to the workspace key (new `workspace-delta` envelope purpose in
-  `chunkwire` and `sync/key-envelope-contract.ts`, published next to the local `delta` envelope and listed in
-  the rebaseline target); (2) the Security key-envelope registry lets an approved mirror read that envelope,
-  checked against the Authority join registry (`sharedKeyMirror`); (3) the node loop (Next → Read →
-  open with the in-memory workspace key → `applyMirrorDelta`) and its Gate status code. Then Gate Join stops
-  requiring `GATE_LOGICAL_SYNC_INGRESS_ENABLED`, and `node_sync_linux.go`, `internal/syncrunner` and
+  the contract/registry layer also exists: purpose `workspace-delta` (chunkwire, `key-envelope-contract.ts`),
+  Go `PrepareWorkspaceDeltaEnvelope`/`OpenWorkspaceDeltaEnvelope`, and registry `readMirror` (pinned to the
+  approved source `delta` policy + stored envelope, read only by a live node that `sharedKeyMirror` approves;
+  reasons `key_envelope_mirror_scope|not_live|not_approved`). Still missing: (1) approval wiring: the
+  physical remote policy and rebaseline target carry `workspaceDeltaEnvelopeSHA256` and the owner/auto approval
+  sets that policy; (2) the source prepares and publishes it with the local `delta` envelope; (3) the Security
+  entrypoint injects `sharedKeyMirror` (binding to the Authority join registry) and exposes `readMirror`;
+  (4) the node loop (Next → Read → open with the in-memory workspace key → `applyMirrorDelta`) and its Gate
+  status code. Then Gate Join stops
+requiring `GATE_LOGICAL_SYNC_INGRESS_ENABLED`, and `node_sync_linux.go`, `internal/syncrunner` and
   `internal/sqlitedelta` (used only by continuous logical sync) are deleted; the one-time Merge import stays.
 - **One status translation**. The node maps its display strings to advisory codes
   (`node_runtime_observation_linux.go`) and the dashboard maps the codes back to labels (`owner-view.ts`);
