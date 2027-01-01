@@ -12,6 +12,11 @@
 //	control_plane preview -db <wick.sqlite> [-mode exclude|connector|all|custom] [-include a,b] [-exclude a,b] [-count]
 //
 // which inspects a SQLite dataset scope without exporting or uploading data.
+// Root provisioning on the source (Linux, see ARCHITECTURE.md):
+//
+//	control_plane rebaseline-auto enable|disable [-dry-run]
+//	control_plane validation-setup -join-pin <join.der> [-receipt-pin <receipt.der>] [-dry-run]
+//	control_plane rebaseline-status
 package main
 
 import (
@@ -31,6 +36,9 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "join" {
 		os.Exit(runJoinCommand(os.Args[2:], os.Stdout))
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "rebaseline-auto" || os.Args[1] == "validation-setup" || os.Args[1] == "rebaseline-status") {
+		os.Exit(runRebaselineCLI(os.Args[1], os.Args[2:], os.Stdout))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "preview" {
 		os.Exit(runPreview(os.Args[2:], os.Stdout, os.Stderr))

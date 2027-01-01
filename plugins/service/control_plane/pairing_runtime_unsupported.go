@@ -37,6 +37,11 @@ func runJoinCommand(args []string, out io.Writer) int {
 	return 1
 }
 
+func runRebaselineCLI(cmd string, args []string, out io.Writer) int {
+	fmt.Fprintln(os.Stderr, cmd+": rebaseline provisioning is verified on Linux only")
+	return 1
+}
+
 func (c *pairingController) mirrorServiceTick(ctx context.Context) (string, error) {
 	return "Unavailable", errors.New("unsupported platform")
 }
