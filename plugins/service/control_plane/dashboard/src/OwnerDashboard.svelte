@@ -1501,12 +1501,12 @@
               {#if pairInstallation === 'new'}
                 <p>Install first, then generate a fresh token (it expires in five minutes). Enter it only in Wick’s Control Plane or its hidden terminal prompt. Never add the token to a shell command.</p>
                 <h3>Install prebuilt release (Linux)</h3>
-                <code class="ticket-code">curl -fsSL https://yogasw.github.io/wick/install.sh | sh -s -- --control-plane</code>
+                <code class="ticket-code">curl -fsSL https://yogasw.github.io/wick/install.sh | sh -s -- --with-service control_plane</code>
                 <h3>Build from source (Linux)</h3>
-                <code class="ticket-code">curl -fsSL https://yogasw.github.io/wick/deploy-from-source.sh | bash -s -- --control-plane</code>
+                <code class="ticket-code">curl -fsSL https://yogasw.github.io/wick/deploy-from-source.sh | bash -s -- --with-service control_plane</code>
                 <p class="hint">Use a release or source ref that includes this handoff. Native pairing on Termux/Android and macOS is not yet verified. Installation alone does not enroll or join the device.</p>
               {:else}
-                <p class="hint">Already installed? Skip installation; run wick-agent plugin control-plane-status to check support, or open Admin → Advanced → Wick Control Plane.</p>
+                <p class="hint">Already installed? Skip installation; run wick-agent plugin setup-status control_plane to check support, or open Admin → Advanced → Wick Control Plane.</p>
               {/if}
               <p><a href="https://yogasw.github.io/wick/plugins/control-plane.html">Control Plane setup guide</a></p>
               <div class="actions">

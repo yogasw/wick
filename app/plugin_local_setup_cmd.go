@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -69,7 +71,7 @@ func pluginLocalSetupStatusCmd() *cobra.Command {
 		Use: "setup-status <service-key>", Short: "Check a service's local setup capability",
 		Args: setupServiceKey,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return serviceSetupStatus(cmd, args[0], false)
+			return serviceSetupStatus(cmd, args[0])
 		},
 	}
 }
@@ -80,7 +82,7 @@ func pluginLocalSetupCmd() *cobra.Command {
 		Use: "setup <service-key>", Short: "Run a verified service's fixed local setup command",
 		Args: setupServiceKey,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return serviceSetup(cmd, args[0], confirm, false)
+			return serviceSetup(cmd, args[0], confirm)
 		},
 	}
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error {
@@ -90,7 +92,7 @@ func pluginLocalSetupCmd() *cobra.Command {
 	return cmd
 }
 
-func selectSetupService(key string, legacy bool) (connplugin.Found, error) {
+func selectSetupService(key string) (connplugin.Found, error) {
 	if !localSetupPlatformSupported() {
 		return connplugin.Found{}, errors.New("native local setup is verified on Linux only, not Termux/Android or macOS")
 	}
@@ -99,25 +101,21 @@ func selectSetupService(key string, legacy bool) (connplugin.Found, error) {
 		return connplugin.Found{}, err
 	}
 	if f.Manifest.Service.LocalSetup == nil {
-		if !legacy {
-			return connplugin.Found{}, errors.New("installed service does not declare local setup support")
-		}
-	} else if _, err := localSetupConfigKeys(f.Manifest.Service); err != nil {
+		return connplugin.Found{}, errors.New("installed service does not declare local setup support")
+	}
+	if _, err := localSetupConfigKeys(f.Manifest.Service); err != nil {
 		return connplugin.Found{}, err
 	}
 	return f, nil
 }
 
-func serviceSetupStatus(cmd *cobra.Command, key string, legacy bool) error {
+func serviceSetupStatus(cmd *cobra.Command, key string) error {
 	if os.Getenv(gate.SessionEnv) != "" {
 		return errors.New("service setup capability must be checked by the local operator")
 	}
-	f, err := selectSetupService(key, legacy)
+	f, err := selectSetupService(key)
 	if err != nil {
 		return err
-	}
-	if f.Manifest.Service.LocalSetup == nil {
-		return legacySetupStatus(cmd, f)
 	}
 	bin, err := openSetupService(f)
 	if err != nil {
@@ -131,16 +129,13 @@ func serviceSetupStatus(cmd *cobra.Command, key string, legacy bool) error {
 	return nil
 }
 
-func serviceSetup(cmd *cobra.Command, key string, confirm, legacy bool) error {
+func serviceSetup(cmd *cobra.Command, key string, confirm bool) error {
 	if !localSetupTerminal() {
 		return errors.New("setup requires the local operator's terminal; use Wick Admin otherwise")
 	}
-	f, err := selectSetupService(key, legacy)
+	f, err := selectSetupService(key)
 	if err != nil {
 		return err
-	}
-	if f.Manifest.Service.LocalSetup == nil {
-		return legacySetupRun(cmd, f, confirm)
 	}
 	bin, err := openSetupService(f)
 	if err != nil {
@@ -286,4 +281,20 @@ func readSetupSettings(db *gorm.DB, serviceKey string, keys []string) (map[strin
 		return nil, errors.New("required service setup settings are missing; start Wick and check its service settings")
 	}
 	return values, nil
+}
+
+func localSetupPlatformSupported() bool {
+	return runtime.GOOS == "linux" && os.Getenv("TERMUX_VERSION") == "" && !strings.Contains(os.Getenv("PREFIX"), "com.termux")
+}
+
+// A broken/nonmatching plugin must not be able to flood the capability probe.
+type boundedPairProbe struct{ buf bytes.Buffer }
+
+func (p *boundedPairProbe) String() string { return p.buf.String() }
+
+func (p *boundedPairProbe) Write(b []byte) (int, error) {
+	if p.buf.Len()+len(b) > 256 {
+		return 0, errors.New("invalid capability response")
+	}
+	return p.buf.Write(b)
 }
