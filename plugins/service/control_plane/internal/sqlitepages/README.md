@@ -103,7 +103,7 @@ library's race/checkptr instrumentation failure are required before activation.
 
 ## Integrated protected native path
 
-See [NATIVE_SYNC_SUPERVISOR.md](../../NATIVE_SYNC_SUPERVISOR.md) for the
+See [ARCHITECTURE.md](../../ARCHITECTURE.md) for the
 actual opt-in device workflow, three-Worker binding graph, same-device
 recovery semantics and activation criteria. Earlier pilot notes describe
 the independent helper boundaries; the integrated path now uses the same

@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
@@ -205,6 +206,16 @@ func activateNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.
 	if e != nil {
 		return e
 	}
+	defer func() {
+		// Once this operation is the retained active selector, expired and
+		// abandoned attempt folders are never read again: remove them.
+		if saved, e := nodeRead(filepath.Join(o.state, rebaselineActiveFile), rebaselineActiveLimit); e == nil {
+			if bytes.Equal(saved, raw) {
+				_, _ = cleanupSupersededRebaselineAttempts(o.state, operationID)
+			}
+			clear(saved)
+		}
+	}()
 	return finalizeNativeRebaselineSelector(ctx, dir, raw, c.RootReceiptSHA256,
 		func(cctx context.Context) (nodeclient.PhysicalHead, error) {
 			return transport.Status(cctx, physicalScope(c))
@@ -254,4 +265,30 @@ func retainVerifiedRebaselineSelector(dir *os.File, raw []byte) error {
 		return errRebaselineSource
 	}
 	return nodePublish(dir, rebaselineActiveFile, raw)
+}
+
+// cleanupSupersededRebaselineAttempts removes every rebaseline-<op> folder
+// except the active operation's. Call only after rebaseline-active.json for
+// activeOperation is retained. Returns the number of folders removed.
+func cleanupSupersededRebaselineAttempts(state, activeOperation string) (int, error) {
+	if !recoveryFingerprint.MatchString(activeOperation) || !canonicalNodePath(state) {
+		return 0, errRebaselineSource
+	}
+	entries, e := os.ReadDir(state)
+	if e != nil {
+		return 0, e
+	}
+	removed := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		op, ok := strings.CutPrefix(name, "rebaseline-")
+		if !ok || !entry.IsDir() || !recoveryFingerprint.MatchString(op) || op == activeOperation {
+			continue
+		}
+		if e = os.RemoveAll(filepath.Join(state, name)); e != nil {
+			return removed, e
+		}
+		removed++
+	}
+	return removed, nil
 }

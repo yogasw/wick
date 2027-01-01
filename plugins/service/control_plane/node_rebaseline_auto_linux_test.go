@@ -109,3 +109,28 @@ func TestSameNodeValidationTrustNeverImportsOrBootstraps(t *testing.T) {
 		t.Fatal("validation-only flag not decoded")
 	}
 }
+
+func TestCleanupSupersededRebaselineAttemptsKeepsActiveOnly(t *testing.T) {
+	state := t.TempDir()
+	active, old1, old2 := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	for _, n := range []string{"rebaseline-" + active, "rebaseline-" + old1, "rebaseline-" + old2, "rebaseline-notanop", "physical-chain"} {
+		if e := os.MkdirAll(filepath.Join(state, n), 0700); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e := os.WriteFile(filepath.Join(state, "rebaseline-"+old1, rebaselineExpiredRecoveryFile), []byte("{}"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	n, e := cleanupSupersededRebaselineAttempts(state, active)
+	if e != nil || n != 2 {
+		t.Fatalf("removed=%d err=%v", n, e)
+	}
+	for _, keep := range []string{"rebaseline-" + active, "rebaseline-notanop", "physical-chain"} {
+		if _, e := os.Stat(filepath.Join(state, keep)); e != nil {
+			t.Fatalf("%s removed: %v", keep, e)
+		}
+	}
+	if _, e := cleanupSupersededRebaselineAttempts(state, "bad"); e == nil {
+		t.Fatal("invalid active operation accepted")
+	}
+}

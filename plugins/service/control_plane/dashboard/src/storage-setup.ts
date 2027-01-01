@@ -8,7 +8,7 @@ export const storageSources = [
   { label: 'Snapshot grant authority', path: 'sync/authority.md' },
   { label: 'Authority Worker entrypoint', path: 'sync/authority-entrypoint.ts' },
   { label: 'Private streaming baseline transport', path: 'sync/STREAM_BASELINE_HTTP.md' },
-  { label: 'Native pairing and heartbeat', path: 'NATIVE_PAIRING.md' },
+  { label: 'Architecture (pairing, sync, keys)', path: 'ARCHITECTURE.md' },
 ];
 
 export function storageSetupBrief(infrastructure: OwnerInfrastructure|null|undefined, activeDevices: number) {
