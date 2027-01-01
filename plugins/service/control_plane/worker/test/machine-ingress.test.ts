@@ -642,3 +642,49 @@ test("a signed approval with the canonical base64url intent digest passes the Ga
  approval={...good,witness:{...good.witness,proposalSHA256:H("e")}};
  await expect("gate_approval_digest_mismatch",req(H("e")));
 });
+
+test("same-node validator assignment is recorded for the live source itself and reaches its heartbeat; off without the flag",async t=>{
+ const {env}=fixture(),g="a".repeat(64),node="node-s";
+ Object.assign(env,{ENROLLED_SYNC_CHUNK_IDENTITY:"true",GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",
+     REBASELINE_SOURCE_NODE_ID:node,REBASELINE_VALIDATOR_NODE_ID:node,SYNC_AUTHORITY_GRAPH_ID:g,
+     REBASELINE_AUTO_APPROVE:"true",REBASELINE_SAME_NODE_VALIDATION:"true"});
+ const {db,registry}=realRegistry(env);
+   t.after(()=>db.close());
+   env.REGISTRY.get=()=>registry;
+ const keys=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]),j=
+   await crypto.subtle.exportKey("jwk",keys.publicKey),deviceKey={kty:"EC",crv:"P-256",x:j.x,y:j.y};
+ const fingerprint=await digest(JSON.stringify({crv:"P-256",kty:"EC",x:j.x,y:j.y})),token="A".repeat(43),tokenHash=
+   await digest(token),now=Date.now();
+ const row={id:node,label:"fixture",platform:"linux",fingerprint,deviceKey,tokenHash,sequence:0,createdAt:now,
+     requiresDeviceProof:true,lastSeen:now,revokedAt:null,version:null};
+ registry.store.put("node:"+node,row);
+ const assignment={operationId:"c".repeat(64),proposalSHA256:"d".repeat(64),expiresAt:Math.floor(now/1000)+600};
+ const privateReq=(op:string,a:any=assignment)=>new Request("https://internal.invalid/__wick-private/rebaseline/"+op,{
+     method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({workspace,sourceNode:node,
+       validatorNode:node,graphId:g,assignment:a})});
+ // Without the same-node flag the pair itself is refused.
+ env.REBASELINE_SAME_NODE_VALIDATION="false";
+ assert.equal((await registry.fetch(privateReq("record-assignment"))).status,403);
+ env.REBASELINE_SAME_NODE_VALIDATION="true";
+ // Expiry outside the bounded window names itself.
+ const late=await registry.fetch(privateReq("record-assignment",{...assignment,expiresAt:Math.floor(now/1000)+10*86400}));
+ assert.equal(late.status,403);
+ assert.deepEqual(await late.json(),{error:"rebaseline_assignment_expiry_invalid"});
+ assert.equal((await registry.fetch(privateReq("record-assignment"))).status,200);
+ const conflict=await registry.fetch(privateReq("record-assignment",{...assignment,operationId:"f".repeat(64)}));
+ assert.equal(conflict.status,403);
+ assert.deepEqual(await conflict.json(),{error:"rebaseline_assignment_conflict"});
+ const path="/v1/nodes/"+node+"/heartbeat",body=JSON.stringify({version:"fixture"}),proof=
+   encode(new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},keys.privateKey,
+     await deviceProofInput(workspace,node,"POST",path,"1",tokenHash,new TextEncoder().encode(body)))));
+ const res=await machineFetch(request(path,{body,headers:{authorization:"Bearer "+token,"x-wick-sequence":"1",
+       "x-wick-device-proof":proof}}),env);
+ assert.equal(res.status,200);
+ assert.deepEqual((await res.json() as any).rebaselineValidation,{operationId:assignment.operationId,proposalSHA256:assignment.proposalSHA256});
+ // A revoked source is never assigned.
+ assert.equal((await registry.fetch(privateReq("clear-assignment"))).status,200);
+ registry.store.put("node:"+node,{...row,revokedAt:Date.now()});
+ const revoked=await registry.fetch(privateReq("record-assignment"));
+ assert.equal(revoked.status,403);
+ assert.deepEqual(await revoked.json(),{error:"rebaseline_same_node_source_not_live"});
+});

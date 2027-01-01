@@ -88,7 +88,10 @@ export class RegistryJoinIdentity extends WorkerEntrypoint<WorkerEnv> {
     const stub=e.REGISTRY.get(e.REGISTRY.idFromName(workspace)),r=
       await stub.fetch(new Request("https://internal.invalid/__wick-private/rebaseline/"+operation,{method:"POST",
         headers:{"content-type":"application/json"},body:JSON.stringify({workspace,sourceNode,validatorNode,graphId,assignment})}));
-    return r.ok&&(await r.json<{recorded?:boolean}>()).recorded===true;
+    const body=await r.json<{recorded?:boolean,error?:string}>().catch(()=>({} as {recorded?:boolean,error?:string}));
+    if(!r.ok||body.recorded!==true)console.warn(JSON.stringify({event:"rebaseline_assignment_refused",operation,
+      status:r.status,code:typeof body.error==="string"?body.error.replace(/[^a-z_]/gu,"").slice(0,64):null}));
+    return r.ok&&body.recorded===true;
   }
   recordRebaselineAssignment(workspace:string,sourceNode:string,validatorNode:string,graphId:string,assignment:
     unknown){return this.assignment("record-assignment",workspace,sourceNode,validatorNode,graphId,assignment);}

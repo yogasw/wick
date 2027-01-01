@@ -26,7 +26,8 @@ import {canonicalWorkspaceRecoveryDeposit,consumeWorkspaceRecoveryDepositWitness
 import type {KeyEnvelopeRegistry} from "./key-envelope-entrypoint.ts";
 import {verifyOwner} from "../worker/src/auth.ts";
 import {SQLiteStore} from "../worker/src/store.ts";
-import {createRebaselineStaging,approvalWhenStaged,withRebaselineCurrentScope,type StagingAuthorities} from "./rebaseline-staging.ts";
+import {createRebaselineStaging,approvalWhenStaged,withRebaselineCurrentScope,stagingMaxAttempts,stagingRetryMillis,stagingStaleMillis,
+  type StagingAuthorities} from "./rebaseline-staging.ts";
 import {createOwnerPolicyStepUp,consumeUnlockPolicyApproval} from "./owner-policy-stepup.ts";
 import {createLegacyOwnerPolicyStepUp} from "./owner-policy-legacy-stepup.ts";
 import {createJoinPasskeyApproval} from "./join-passkey-approval.ts";
@@ -168,7 +169,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
       if(env.KEY_ENVELOPE_REGISTRY)this.staging=createRebaselineStaging({store,
         authorities:rebaselineStagingAuthorities(env.KEY_ENVELOPE_REGISTRY.getByName(w),chunk),
         setAlarm:at=>{console.log(JSON.stringify({event:"rebaseline_staging_alarm_scheduled",at:new Date(at).toISOString()}));
-          return ctx.storage.setAlarm(at);},record:(node,operationId,reason)=>this.recordAutoStatus(node,operationId,reason)});
+          return this.scheduleAlarm(at);},record:(node,operationId,reason)=>this.recordAutoStatus(node,operationId,reason)});
       const ownerPackages=async(workspace:string,node:string)=>"readRebaselineOwnerPackages" in this.stepup?
         this.stepup.readRebaselineOwnerPackages(workspace,node):null;
       const verifyPin=async()=>{
@@ -286,6 +287,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
     const before=this.staging?.status()?.phase??null;
     const after=this.staging?await this.inCurrentScope(()=>this.staging!.run()):null;
     console.log(JSON.stringify({event:"rebaseline_staging_alarm_ran",before,after,reason:this.staging?.status()?.reason??null}));
+    await this.runValidationPrepare();
   }
   async rebaselineCurrent(workspace:string,node:string,graph:string){
     return JSON.stringify(await this.rebaselineCandidate?.current(workspace,node,graph)??null);
@@ -348,13 +350,20 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
     }catch{return null;}
   }
   async readRebaselineActivation(workspace:string,node:string,raw:unknown){
+    const r=await this.readRebaselineActivationResult(workspace,node,raw);
+    return "activation" in r?r.activation:null;
+  }
+  // Same checks as before. Validation prepare (validator assignment) runs in
+  // the owner DO alarm, never on this poll; a refusal names what is missing.
+  async readRebaselineActivationResult(workspace:string,node:string,raw:unknown):Promise<{activation:string}|{reason:string}>{
+   return this.inCurrentScope(async()=>{
     try{
       if(!this.rebaselineStepup||workspace!==this.env.WORKSPACE_ID||node!==this.env.REBASELINE_SOURCE_NODE_ID||
-        !this.env.CHUNK_PROGRESS)return null;
+        !this.env.CHUNK_PROGRESS)return {reason:"activation_authority_not_configured"};
       const ref=parseRebaselineReference(raw);
-        if(ref.sourceNode!==node)return null;
+        if(ref.sourceNode!==node)return {reason:"activation_source_mismatch"};
       const a=await this.rebaselineStepup.readRetainedForActivation(workspace,node,ref.operationId,ref.proposalSHA256);
-        if(!a)return null;
+        if(!a)return {reason:"activation_approval_not_retained"};
       const chunk=this.env.CHUNK_PROGRESS.getByName(workspace),envs=
         this.env.KEY_ENVELOPE_REGISTRY!.getByName(workspace),validation=this.env.JOIN_REGISTRY?.getByName(workspace);
       let receipt=decodeRebaselineRPC<ProgressResult<"retainedDecision">>(await chunk.retainedRebaselineDecision(a),262144);
@@ -365,32 +374,69 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
           const freeze=await envs.retainedRebaselineFreeze(a);
           if(freeze){const aborted=decodeRebaselineRPC<ProgressResult<"abortRebaseline">>(await chunk.abortRebaseline(a,freeze),262144);
               await envs.settleRebaseline(a,aborted);}
-          return null;
+          return {reason:"activation_attempt_expired"};
         }
-        if(!validation)return null;
+        if(!validation)return {reason:"activation_validation_not_configured"};
         // Existing owner approval already binds source and independent
         // validator. This prepares only an exact staged committed grant,
         // never returns a recipient envelope or permit to the source.
         const candidate=await validation.activationCandidate(a);
-        if(!candidate){await validation.prepare(a);
-            return null;}
+        if(!candidate)return {reason:await this.queueValidationPrepare(a)};
         const stage=decodeRebaselineRPC<ProgressResult<"readStagedRebaselineEvidence">>(await chunk.readStagedRebaselineEvidence(a),262144);
-        if(stage.manifestSHA256!==candidate.manifestSHA256||stage.receiptSHA256!==candidate.receiptSHA256)return null;
+        if(stage.manifestSHA256!==candidate.manifestSHA256||stage.receiptSHA256!==candidate.receiptSHA256)return {reason:"activation_candidate_stage_mismatch"};
         const detached=orderedRebaselineRPCDetachedEvidence(await validation.readDetached(a,stage.manifestSHA256,stage.receiptSHA256));
-        if(!detached)return null;
+        if(!detached)return {reason:"activation_detached_evidence_missing"};
         const provisioning=await this.signedRebaselinePhysical(a,stage.manifest,stage.receipt,detached);
         const freeze=await envs.freezeRebaseline(a);
         receipt=decodeRebaselineRPC<ProgressResult<"activateRebaseline">>(await chunk.activateRebaseline(a,freeze.freezeSHA256,provisioning),262144);
       }
       if(receipt.body.decision==="abort"){await envs.settleRebaseline(a,receipt);
-          return null;}
-      if(receipt.body.decision!=="commit")return null;
+          return {reason:"activation_aborted"};}
+      if(receipt.body.decision!=="commit")return {reason:"activation_decision_invalid"};
       // Recover exact interrupted post-CAS settlement, never grant another
       // root or replay the passkey. Revoked/mixed envelope state denies.
       await envs.settleRebaseline(a,receipt);
       await chunk.finalizeRebaseline(a);
-      return chunk.finalizedSourceActivation(a);
-    }catch{return null;}
+      const out=await chunk.finalizedSourceActivation(a);
+      return out?{activation:out}:{reason:"activation_not_finalized"};
+    }catch{return {reason:"activation_read_failed"};}
+   });
+  }
+  // Queue validation prepare for the alarm; idempotent per proposal. Returns
+  // the fixed reason the source poll reports.
+  private async queueValidationPrepare(a:SignedRebaselineApproval):Promise<string>{
+    const store=new SQLiteStore(this.ctx.storage),t=Date.now(),id=a.witness.proposalSHA256;
+    const job=store.get<ValidationPrepareJob>(validationPrepareKey),same=job?.proposalSHA256===id;
+    if(same&&job.phase==="done"&&t-job.at<validationPrepareRefreshMillis)return "activation_awaiting_validator_report";
+    if(same&&(job.phase==="queued"||job.phase==="running")&&t-job.at<stagingStaleMillis)return "activation_validation_preparing";
+    if(same&&job.phase==="failed"&&t-job.at<stagingRetryMillis)return "activation_validation_prepare_failed";
+    store.put(validationPrepareKey,{proposalSHA256:id,approval:a,phase:"queued",attempts:same&&job.phase!=="done"?job.attempts:0,
+      at:t} satisfies ValidationPrepareJob);
+    await this.scheduleAlarm(t);
+    return "activation_validation_preparing";
+  }
+  private async runValidationPrepare(){
+    const store=new SQLiteStore(this.ctx.storage),job=store.get<ValidationPrepareJob>(validationPrepareKey);
+    if(!job||job.phase!=="queued")return;
+    store.put(validationPrepareKey,{...job,phase:"running",at:Date.now()});
+    try{
+      const validation=this.env.JOIN_REGISTRY?.getByName(this.env.WORKSPACE_ID!);
+      if(!validation)throw Error("validation_registry_missing");
+      await this.inCurrentScope(async()=>{await validation.prepare(job.approval);});
+      store.put(validationPrepareKey,{...job,phase:"done",attempts:0,at:Date.now(),reason:undefined});
+      console.log(JSON.stringify({event:"rebaseline_validation_prepared"}));
+    }catch(e){
+      const attempts=job.attempts+1,message=e instanceof Error?e.message.replace(/[^a-z0-9_]/gu,"").slice(0,64):"";
+      store.put(validationPrepareKey,{...job,phase:attempts>=stagingMaxAttempts?"failed":"queued",attempts,at:Date.now(),
+        reason:"validation_prepare_failed"});
+      console.warn(JSON.stringify({event:"rebaseline_validation_prepare_failed",attempts,message}));
+      if(attempts<stagingMaxAttempts)await this.scheduleAlarm(Date.now()+stagingRetryMillis*attempts);
+    }
+  }
+  // One DO alarm serves staging and validation prepare: keep the earliest.
+  private async scheduleAlarm(at:number){
+    const current=await this.ctx.storage.getAlarm();
+    if(current===null||at<current)await this.ctx.storage.setAlarm(at);
   }
   async readRebaselineApproval(workspace:string,node:string,raw:unknown){
     const r=await this.readRebaselineApprovalResult(workspace,node,raw);
@@ -632,6 +678,9 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
 }
 // One DO RPC per check; the readbacks never throw into the request path.
 const rebaselineCurrentScopeMillis=90_000;
+const validationPrepareKey="rebaseline:validation-prepare",validationPrepareRefreshMillis=10*60_000;
+type ValidationPrepareJob={proposalSHA256:string;approval:SignedRebaselineApproval;phase:"queued"|"running"|"done"|"failed";
+  attempts:number;at:number;reason?:string};
 type CurrentScope={at:number,memo:Map<string,Promise<string>>,holders:number};
 export const rebaselineApprovalRefused="rebaseline_approval_refused:";
 export const rebaselineSourceDenied="rebaseline_denied:";
@@ -778,9 +827,10 @@ export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
     "read_rebaseline_setup","verify_rebaseline_setup","read_rebaseline_activation"].includes(String(action)))throw fail("ref_intent_invalid");
   await authenticate();
   if(action==="read_rebaseline_activation"){
-    const result=await owner.readRebaselineActivation(w,source,ref);
-      if(!result||!await live())throw fail("activation_not_available");
-      return result;
+    const read=await owner.readRebaselineActivationResult(w,source,ref);
+      if(!("activation" in read))throw fail(/^activation_[a-z_]{1,64}$/u.test(read.reason)?read.reason:"activation_not_available");
+      if(!await live())throw fail("approval_source_not_live");
+      return read.activation;
   }
   if(action==="read_rebaseline_approval"){
     const read=await owner.readRebaselineApprovalResult(w,source,ref);

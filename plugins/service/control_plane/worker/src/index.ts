@@ -1750,7 +1750,15 @@ export class Registry {
         const prior=this.store.get<{operationId:string;proposalSHA256:string;expiresAt:number}>(key)
         const candidate=this.store.get<NodeRecord>('node:'+validator)
         const claim=readJoin(this.store,validator),current=Math.floor(Date.now()/1000)
+        // Same-node validation (REBASELINE_SAME_NODE_VALIDATION, checked by
+        // rebaselinePairAllowed above): the validator is the live enrolled
+        // source itself, so no Join recipient claim exists and the two
+        // fingerprints are equal by construction. Detached pairs keep every
+        // recipient-claim check below.
+        const same=source===validator
         const preflight=clear?(prior&&prior.operationId===a.operationId&&prior.proposalSHA256===a.proposalSHA256&&prior.expiresAt===a.expiresAt):
+          same?candidate?.revokedAt===null&&candidate.requiresDeviceProof===true&&joinSourceLive(this.store,source)&&
+            Number(a.expiresAt)>current&&Number(a.expiresAt)<=current+rebaselineWindowSeconds&&(!prior||prior.expiresAt<=current):
           candidate?.revokedAt===null&&candidate.requiresDeviceProof===true&&claim?.recipient&&claim.decision.sourceNode===source&&
           claim.decision.graphId===b.graphId&&claim.enrolledFingerprint===candidate.fingerprint&&claim.recipient.fingerprint===candidate.fingerprint&&
           joinSourceLive(this.store,source)&&Number(a.expiresAt)>current&&Number(a.expiresAt)<=current+rebaselineWindowSeconds&&
@@ -1774,13 +1782,16 @@ export class Registry {
             return reply({recorded:true});
           }
           const n=tx.get<NodeRecord>("node:"+validator),p=readJoin(tx,validator),now=Math.floor(Date.now()/1000);
-          assert(n?.revokedAt===null&&n.requiresDeviceProof===true&&p?.recipient&&p.decision.sourceNode===source&&
+          if(same){
+            assert(n?.revokedAt===null&&n.requiresDeviceProof===true&&joinSourceLive(tx,source),403,"rebaseline_same_node_source_not_live");
+            assert(Number(a.expiresAt)>now&&Number(a.expiresAt)<=now+rebaselineWindowSeconds,403,"rebaseline_assignment_expiry_invalid");
+          }else assert(n?.revokedAt===null&&n.requiresDeviceProof===true&&p?.recipient&&p.decision.sourceNode===source&&
             p.decision.graphId===b.graphId&&p.enrolledFingerprint===n.fingerprint&&p.recipient.fingerprint===n.fingerprint&&
             tx.get<NodeRecord>("node:"+source)?.fingerprint!==n.fingerprint&&joinSourceLive(tx,source)&&
             Number(a.expiresAt)>now&&Number(a.expiresAt)<=now+rebaselineWindowSeconds,403,"rebaseline_unavailable");
           const v={operationId:a.operationId,proposalSHA256:a.proposalSHA256,expiresAt:a.expiresAt,sourceNode:
               source,validatorNode:validator,graphId:b.graphId,proofFingerprint:n.fingerprint};
-          if(old&&old.expiresAt>now&&JSON.stringify(old)!==JSON.stringify(v))return reply({error:"rebaseline_unavailable"},403);
+          if(old&&old.expiresAt>now&&JSON.stringify(old)!==JSON.stringify(v))return reply({error:"rebaseline_assignment_conflict"},403);
           if(!old||JSON.stringify(old)!==JSON.stringify(v)){
             tx.put(key,v)
             markWake(tx,wakeEnabled(e),validator)
@@ -1789,7 +1800,11 @@ export class Registry {
         });
         if(response.ok)await this.wake(source,validator)
         return response
-      }catch{return reply({error:"rebaseline_unavailable"},403);}
+      }catch(err){
+        const code=err instanceof Problem&&/^rebaseline_[a-z_]{1,64}$/u.test(err.code)?err.code:"rebaseline_unavailable"
+        console.warn(JSON.stringify({event:"rebaseline_assignment_denied",code}))
+        return reply({error:code},403);
+      }
     })();
     if(pathname==='/__wick-private/rebaseline/validator-identity')return (async()=>{
       try{
