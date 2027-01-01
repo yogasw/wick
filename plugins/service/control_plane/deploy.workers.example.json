@@ -1,0 +1,11 @@
+{
+  "workers": [
+    {"name": "wick-cp-gate", "entry": "worker/src/sync-identity.ts"},
+    {"name": "wick-cp-authority", "entry": "sync/consolidated-control-entrypoint.ts"},
+    {"name": "wick-cp-security", "entry": "sync/three-worker-security-entrypoint.ts"},
+    {"name": "wick-cp-storage", "entry": "sync/compact-storage-entrypoint.ts"}
+  ],
+  "settings": {
+    "wick-cp-security": {"REBASELINE_AUTO_APPROVE": "true"}
+  }
+}

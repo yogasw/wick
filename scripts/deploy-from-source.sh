@@ -482,11 +482,23 @@ done_note() {
 EOF
 }
 
+# A service may ship its own deploy step for remote components
+# (plugins/service/<key>/deploy-hook.sh). It runs from the same checkout, gets
+# --dry-run in dry-run mode, and skips itself when its settings/credentials are absent.
+service_deploy_hook() {
+  local hook="$SRC/plugins/service/$WITH_SERVICE/deploy-hook.sh"
+  [ -f "$hook" ] || return 0
+  say "Service $WITH_SERVICE deploy hook"
+  if [ "$DRY" = 1 ]; then bash "$hook" --dry-run || die "Service deploy hook failed"
+  else bash "$hook" || die "Service deploy hook failed"; fi
+}
+
 # An opt-in, matching-source build for one missing service only.
 source_service_handoff() {
   [ -n "$WITH_SERVICE" ] || return 0
   if [ "$DRY" = 1 ]; then
     echo "   (dry-run: build service only if absent; setup remains a separate operator action)"
+    service_deploy_hook
     return 0
   fi
   local service_help service_list service_count service_ver service_zip
@@ -510,6 +522,7 @@ source_service_handoff() {
     run "$APP" plugin install --expect-service "$WITH_SERVICE" "$service_zip"
     rm -f "$service_zip"
   fi
+  service_deploy_hook
   if [ "$LEGACY_CONTROL_PLANE" = 1 ]; then
     "$APP" plugin control-plane-status </dev/null || die "Control Plane needs explicit update/enable before pairing; inspect Wick Admin"
     printf '%s\n' \
