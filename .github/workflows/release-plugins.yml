@@ -16,9 +16,8 @@ name: Release plugins
 #   - Each built plugin is cross-built for every target; zips attach to a GitHub
 #     Release tagged <name>/v<version>. Those tags start with the plugin name so
 #     they never match the core 'v*' tag triggers.
-#   - A plugin whose <name>/v<version> tag already exists never enters the build
-#     matrix (filtered in detect); the build job re-checks the tag as a second
-#     idempotency guard (covers workflow_dispatch and detect/build races).
+#   - Detect compares the checked-out source with the last published revision.
+#     A changed plugin can replace its assets without moving the original tag.
 #   - update-catalog then regenerates plugins/plugins.json from the live releases
 #     and commits it, so the in-app marketplace updates automatically.
 #
@@ -45,7 +44,7 @@ on:
         required: false
         default: all
       kind:
-        description: 'auto | connector | tool | job | service (ignored when name is "all")'
+        description: 'auto | connector | tool | job | service | skin (ignored when name is "all")'
         required: false
         default: auto
       force:
@@ -105,10 +104,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Read published revisions from master
+        if: inputs.catalog_only != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/plugins/plugins.json?ref=master" > "$RUNNER_TEMP/catalog.json"
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/plugins/skins.json?ref=master" > "$RUNNER_TEMP/skins.json"
+          jq -e 'type == "array"' "$RUNNER_TEMP/catalog.json" >/dev/null
+          # Legacy catalogs lack trees. Fetch release notes in pages once,
+          # never one request per plugin. The next catalog persists the trees.
+          if jq -e 'any(.[]; .tree == null)' "$RUNNER_TEMP/catalog.json" >/dev/null; then
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | {key:.tag_name,value:.body}' | jq -s 'from_entries' > "$RUNNER_TEMP/notes.json"
+          fi
       - id: set
         shell: bash
         working-directory: plugins
         env:
+          CATALOG: ${{ runner.temp }}/catalog.json
+          SKIN_CATALOG: ${{ runner.temp }}/skins.json
+          NOTES: ${{ runner.temp }}/notes.json
           EVENT: ${{ github.event_name }}
           PLUGIN_NAME: ${{ inputs.name }}
           PLUGIN_KIND: ${{ inputs.kind }}
@@ -193,45 +208,37 @@ jobs:
       matrix: ${{ fromJson(needs.detect.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # need tags to check whether this version is already out
 
-      # Idempotent gate (same idea as core's VERSION/tag check): if the tag
-      # <name>/v<version> already exists, this version is already released — skip
-      # build + release so re-running the PR on synchronize doesn't duplicate it.
-      # Bump the plugin's VERSION to cut a new release.
-      #
-      # EXCEPTION: an effective manual force/force_all bypasses the gate.
-      # The build then re-runs against the current BUILD_TARGETS_PLUGINS set and
-      # the Release step targets the SAME existing tag — softprops replaces the
-      # same-name zips and adds zips for any new os/arch. The tag keeps pointing
-      # at its original commit; only the assets are refreshed (built from the ref
-      # this dispatch ran on, normally master).
-      - name: Resolve version + check tag
+      - name: Resolve selected revision
         id: ver
         shell: bash
         env:
-          FORCE: ${{ needs.detect.outputs.force }}
           PLUGIN_KIND: ${{ matrix.kind }}
           PLUGIN_NAME: ${{ matrix.name }}
         run: |
           set -euo pipefail
-          v=$(cat "plugins/$PLUGIN_KIND/$PLUGIN_NAME/VERSION")
-          echo "v=$v" >> "$GITHUB_OUTPUT"
-          # Git tree hash of the plugin folder; recorded in the release body so
-          # release.yml's bump check accepts a manual (forced) re-release.
-          echo "tree=$(git rev-parse "HEAD:plugins/$PLUGIN_KIND/$PLUGIN_NAME")" >> "$GITHUB_OUTPUT"
-          tag="$PLUGIN_NAME/v$v"
-          tags=$(git ls-remote --tags origin "refs/tags/$tag")
-          if [ "$FORCE" != "true" ] && [ -n "$tags" ]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "tag $tag already exists — skipping (enable force for one plugin or force_all for all to re-release)"
+          if [[ "$PLUGIN_KIND" == skin ]]; then
+            v=$(jq -er .version "plugins/skin/$PLUGIN_NAME/manifest.json")
+            echo "tag=skin/$PLUGIN_NAME@$v" >> "$GITHUB_OUTPUT"
           else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
+            v=$(cat "plugins/$PLUGIN_KIND/$PLUGIN_NAME/VERSION")
+            echo "tag=$PLUGIN_NAME/v$v" >> "$GITHUB_OUTPUT"
+            echo "shared=$(bash scripts/ci/plugin-shared-hash.sh)" >> "$GITHUB_OUTPUT"
           fi
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          echo "tree=$(git rev-parse "HEAD:plugins/$PLUGIN_KIND/$PLUGIN_NAME")" >> "$GITHUB_OUTPUT"
+
+      - name: Package skin from its manifest folder
+        if: matrix.kind == 'skin'
+        env:
+          PLUGIN_NAME: ${{ matrix.name }}
+          VERSION: ${{ steps.ver.outputs.v }}
+        run: |
+          mkdir -p plugins/bin
+          git archive --format=zip -o "plugins/bin/$PLUGIN_NAME-$VERSION-any-any.zip" "HEAD:plugins/skin/$PLUGIN_NAME"
+          cp "plugins/skin/$PLUGIN_NAME/manifest.json" plugins/bin/manifest.json
 
       - name: Fingerprint plugin packaging inputs
-        if: steps.ver.outputs.skip == 'false'
         id: zip-key
         env:
           TARGETS: ${{ vars.BUILD_TARGETS_PLUGINS || vars.BUILD_TARGETS }}
@@ -241,33 +248,33 @@ jobs:
           echo "targets=$TARGETS" >> "$GITHUB_OUTPUT"
           echo "digest=$(printf '%s' "$TARGETS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Restore packaged plugin
-        if: steps.ver.outputs.skip == 'false'
+        if: matrix.kind != 'skin'
         uses: actions/cache/restore@v4
         id: packages
         with:
           path: plugins/bin
           key: wick-plugin-zips-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}-${{ matrix.kind }}-${{ matrix.name }}-${{ steps.zip-key.outputs.digest }}
       - uses: actions/setup-go@v5
-        if: steps.ver.outputs.skip == 'false' && steps.packages.outputs.cache-hit != 'true'
+        if: matrix.kind != 'skin' && steps.packages.outputs.cache-hit != 'true'
         with:
           go-version-file: go.mod
           cache-dependency-path: |
             go.sum
             plugins/go.sum
       - uses: actions/download-artifact@v4
-        if: steps.ver.outputs.skip == 'false' && steps.packages.outputs.cache-hit != 'true'
+        if: matrix.kind != 'skin' && steps.packages.outputs.cache-hit != 'true'
         with:
           name: wick-plugin-cli
           path: ${{ runner.temp }}/wick-cli
       - name: Test selected plugin
-        if: steps.ver.outputs.skip == 'false' && steps.packages.outputs.cache-hit != 'true'
+        if: matrix.kind != 'skin' && steps.packages.outputs.cache-hit != 'true'
         working-directory: plugins
         env:
           PLUGIN_KIND: ${{ matrix.kind }}
           PLUGIN_NAME: ${{ matrix.name }}
         run: go test -timeout 5m "./$PLUGIN_KIND/$PLUGIN_NAME/..."
       - name: Use the shared Wick CLI
-        if: steps.ver.outputs.skip == 'false' && steps.packages.outputs.cache-hit != 'true'
+        if: matrix.kind != 'skin' && steps.packages.outputs.cache-hit != 'true'
         run: |
           chmod +x "$RUNNER_TEMP/wick-cli/wick"
           echo "$RUNNER_TEMP/wick-cli" >> "$GITHUB_PATH"
@@ -279,7 +286,7 @@ jobs:
       # the core binary. Falls back to BUILD_TARGETS when unset (one-knob setups
       # keep working), then to the shared default. `all` → every supported target.
       - name: Build targets → zips
-        if: steps.ver.outputs.skip == 'false' && steps.packages.outputs.cache-hit != 'true'
+        if: matrix.kind != 'skin' && steps.packages.outputs.cache-hit != 'true'
         working-directory: plugins
         env:
           TARGETS: ${{ steps.zip-key.outputs.targets }}
@@ -298,7 +305,7 @@ jobs:
           wick plugin index --dir bin --key "$PLUGIN_NAME" --out bin/plugins.json
 
       - name: Verify ZIP and release index exist
-        if: steps.ver.outputs.skip == 'false'
+        if: matrix.kind != 'skin'
         working-directory: plugins
         env:
           PLUGIN_NAME: ${{ matrix.name }}
@@ -307,13 +314,13 @@ jobs:
           compgen -G "bin/$PLUGIN_NAME-*.zip" >/dev/null
           test -s bin/plugins.json
       - name: Save verified packages before publishing
-        if: steps.ver.outputs.skip == 'false' && steps.packages.outputs.cache-hit != 'true'
+        if: matrix.kind != 'skin' && steps.packages.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: plugins/bin
           key: ${{ steps.packages.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
-        if: steps.ver.outputs.skip == 'false'
+        if: matrix.kind != 'skin'
         with:
           name: wick-plugin-${{ matrix.kind }}-${{ matrix.name }}
           path: |
@@ -321,20 +328,16 @@ jobs:
             plugins/bin/plugins.json
           if-no-files-found: error
           overwrite: true
-      # On the normal path this CREATES the "<name>/v<ver>" release. On a forced
-      # re-release the tag already exists, so softprops UPDATES that release
-      # instead: same-name zips are replaced, new-arch zips are added — nothing
-      # else about the release changes.
+      # Mark a revision complete only once every upload succeeds.
       - name: Release
-        if: steps.ver.outputs.skip == 'false'
         uses: softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b # v2.5.0 (pinned, matches core)
         with:
-          tag_name: ${{ matrix.name }}/v${{ steps.ver.outputs.v }}
+          tag_name: ${{ steps.ver.outputs.tag }}
           name: ${{ matrix.name }} v${{ steps.ver.outputs.v }}
-          body: "tree: ${{ steps.ver.outputs.tree }}"
+          body: "Plugin assets uploading"
           files: |
             plugins/bin/${{ matrix.name }}-*.zip
-            plugins/bin/plugins.json
+            plugins/bin/${{ matrix.kind == 'skin' && 'manifest.json' || 'plugins.json' }}
           fail_on_unmatched_files: true
           # Plugins share this repo's Releases with the core wick binary. Without
           # this, the most recent release (often a plugin) steals the "Latest"
@@ -345,6 +348,16 @@ jobs:
           # under review; the same commit lands on master via the normal PR
           # merge. ADMIN_TOKEN so tag creation isn't blocked by ruleset config.
           token: ${{ secrets.ADMIN_TOKEN }}
+
+      - name: Record published revision
+        env:
+          GH_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          TREE: ${{ steps.ver.outputs.tree }}
+          SHARED: ${{ steps.ver.outputs.shared }}
+        run: |
+          printf 'tree: %s\nshared: %s\nreleased_at: %s\n' "$TREE" "$SHARED" "$(date -u +%FT%TZ)" > "$RUNNER_TEMP/revision.txt"
+          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/revision.txt"
 
   update-catalog:
     name: Regenerate plugins.json
@@ -416,7 +429,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          "$RUNNER_TEMP/wick-catalog-cli/wick" plugin catalog --repo "${{ github.repository }}" --out plugins/plugins.json
+          "$RUNNER_TEMP/wick-catalog-cli/wick" plugin catalog --repo "${{ github.repository }}" --out plugins/plugins.json --skins-out plugins/skins.json
           echo "Regenerated catalog:"; cat plugins/plugins.json
 
       - name: Commit catalog to master if changed
@@ -433,11 +446,11 @@ jobs:
           # release-sync squash), so a rejected push refetches master,
           # regenerates the catalog on top of it and tries again. Never forced.
           for i in 1 2 3; do
-            if git diff --quiet -- plugins/plugins.json; then
+            if git diff --quiet -- plugins/plugins.json plugins/skins.json; then
               echo "catalog unchanged"
               exit 0
             fi
-            git add plugins/plugins.json
+            git add plugins/plugins.json plugins/skins.json
             git commit -m "chore(plugins): regenerate catalog after release"
             # Push to master explicitly (we checked it out above).
             if git push origin HEAD:master; then
@@ -449,7 +462,7 @@ jobs:
             # The catalog is generated, so instead of resolving a rebase
             # conflict drop our commit and regenerate on the new master.
             git reset --hard origin/master
-            "$RUNNER_TEMP/wick-catalog-cli/wick" plugin catalog --repo "$REPO" --out plugins/plugins.json
+            "$RUNNER_TEMP/wick-catalog-cli/wick" plugin catalog --repo "$REPO" --out plugins/plugins.json --skins-out plugins/skins.json
           done
           echo "::error::could not push the catalog to master after 3 attempts"
           exit 1

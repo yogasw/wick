@@ -52,6 +52,8 @@ type rebaselinePreparedEnvelopes struct {
 	WorkspaceEnvelopeSHA256 string                `json:"workspaceEnvelopeSHA256"`
 	DeltaEnvelopeSHA256     string                `json:"deltaEnvelopeSHA256"`
 	DeltaLocalWrappedSHA256 string                `json:"deltaLocalWrappedSHA256"`
+	// Automatic mode only: offline-verified target schema for the Worker.
+	TargetSchemaSHA256 string `json:"targetSchemaSHA256,omitempty"`
 }
 
 type rebaselineHeadRead func(context.Context) (nodeclient.PhysicalHead, error)
@@ -293,5 +295,5 @@ func prepareRebaselineEnvelopes(ctx context.Context, o nodeOptions, dir *os.File
 	if e != nil || ctx.Err() != nil || latest != head || now().Unix() >= wanted.ExpiresAt {
 		return fail()
 	}
-	return rebaselinePreparedEnvelopes{wanted, local.Intent.EnvelopeSHA256, ws.Intent.EnvelopeSHA256, delta.Envelope.Intent.EnvelopeSHA256, provisioningHash(delta.LocalWrapped)}, nil
+	return rebaselinePreparedEnvelopes{wanted, local.Intent.EnvelopeSHA256, ws.Intent.EnvelopeSHA256, delta.Envelope.Intent.EnvelopeSHA256, provisioningHash(delta.LocalWrapped), ""}, nil
 }

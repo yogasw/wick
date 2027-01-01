@@ -104,7 +104,8 @@ func readRebaselineSourceApproval(raw []byte, owner *ecdsa.PublicKey, now int64)
 	if p.Version != 1 || p.SignerAudience != "wick-control-plane-rebaseline-signer-v1" ||
 		!recoveryFingerprint.MatchString(p.OperationID) || !syncReference.MatchString(p.Workspace) ||
 		!syncReference.MatchString(p.SourceNode) || p.Dataset != "all" || p.Sender != p.SourceNode ||
-		p.Receiver != p.SourceNode || p.Validator.NodeID == p.SourceNode || p.Validator.Mode != "detached-r2-restore-v1" ||
+		p.Receiver != p.SourceNode || !nodeclient.ValidatorModeMatches(p.Validator.Mode, p.SourceNode, p.Validator.NodeID) ||
+		(p.Validator.Mode == nodeclient.SameNodeValidatorMode && !rebaselineAutoConfigured()) ||
 		!syncReference.MatchString(p.Validator.NodeID) || !validReceiverFingerprint(p.Validator.ProofFingerprint) ||
 		!recoveryFingerprint.MatchString(p.Validator.RecoveryFingerprint) ||
 		p.Validator.RecoveryFingerprint == p.WorkspaceRecoveryFingerprint ||
@@ -620,6 +621,9 @@ func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File,
 	anchor, err = readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
 	if err != nil || anchor.WorkspaceRecoveryPublicPath != workspacePublic || !rebaselineAnchorMatchesAttempt(o.state, cfg, operationID, targetSchema, anchor) {
 		return errRebaselineSource
+	}
+	if anchor.AutoRebaseline && targetSchema != cfg.policy.Source.Capture.ExpectedSchema {
+		prepared.TargetSchemaSHA256 = targetSchema
 	}
 	const proposalFile = rebaselineSourceProposalFile
 	var ref nodeclient.RebaselineSourceProposalResult

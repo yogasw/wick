@@ -208,6 +208,7 @@ func (h *PluginSourcesHandler) apiInstall(w http.ResponseWriter, r *http.Request
 
 // availableView is one plugin offered by a source, with its install status.
 type availableView struct {
+	tree, zipSum     string
 	SourceID         string   `json:"source_id"`
 	SourceName       string   `json:"source_name"`
 	Key              string   `json:"key"`
@@ -244,7 +245,7 @@ func (h *PluginSourcesHandler) listAvailable() ([]availableView, error) {
 			continue
 		}
 		for _, e := range source.Entries(&s) {
-			v := availableView{SourceID: s.ID, SourceName: s.Name, Key: e.Key, Kind: wickplugin.NormalizeKind(e.Kind),
+			v := availableView{tree: e.Tree, zipSum: e.Assets[source.HostOSArch()].ZipSHA256, SourceID: s.ID, SourceName: s.Name, Key: e.Key, Kind: wickplugin.NormalizeKind(e.Kind),
 				Name: e.Name, Description: e.Description, Version: e.Version, InstalledVersion: installed[e.Key], OSArch: []string{}}
 			for oa := range e.Assets {
 				v.OSArch = append(v.OSArch, oa)

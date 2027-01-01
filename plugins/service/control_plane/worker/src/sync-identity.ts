@@ -1,3 +1,4 @@
+import {rebaselinePairAllowed} from "../../sync/rebaseline-same-node.ts";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { chunkIdentityEnabled, MAX_SYNC_INTENT_BYTES, SYNC_PROOF_PATH } from "./device-proof.ts";
 import type {DatabaseJoinDecision,JoinRecipient} from "./database-join.ts"
@@ -83,7 +84,7 @@ export class RegistryJoinIdentity extends WorkerEntrypoint<WorkerEnv> {
     const e=this.env;
     if(!e.REGISTRY||e.GATE_REBASELINE_OWNER_SETUP_ENABLED!=="true"||!chunkIdentityEnabled(e)||
       workspace!==e.WORKSPACE_ID||sourceNode!==e.REBASELINE_SOURCE_NODE_ID||
-      validatorNode!==e.REBASELINE_VALIDATOR_NODE_ID||sourceNode===validatorNode||graphId!==e.SYNC_AUTHORITY_GRAPH_ID)return false;
+      validatorNode!==e.REBASELINE_VALIDATOR_NODE_ID||!rebaselinePairAllowed(e,sourceNode,validatorNode)||graphId!==e.SYNC_AUTHORITY_GRAPH_ID)return false;
     const stub=e.REGISTRY.get(e.REGISTRY.idFromName(workspace)),r=
       await stub.fetch(new Request("https://internal.invalid/__wick-private/rebaseline/"+operation,{method:"POST",
         headers:{"content-type":"application/json"},body:JSON.stringify({workspace,sourceNode,validatorNode,graphId,assignment})}));
@@ -97,7 +98,7 @@ export class RegistryJoinIdentity extends WorkerEntrypoint<WorkerEnv> {
     const e=this.env;
     if(!e.REGISTRY||e.GATE_REBASELINE_OWNER_SETUP_ENABLED!=='true'||!chunkIdentityEnabled(e)||
       workspace!==e.WORKSPACE_ID||sourceNode!==e.REBASELINE_SOURCE_NODE_ID||
-      validatorNode!==e.REBASELINE_VALIDATOR_NODE_ID||graphId!==e.SYNC_AUTHORITY_GRAPH_ID||sourceNode===validatorNode)return null;
+      validatorNode!==e.REBASELINE_VALIDATOR_NODE_ID||graphId!==e.SYNC_AUTHORITY_GRAPH_ID||!rebaselinePairAllowed(e,sourceNode,validatorNode))return null;
     const stub=e.REGISTRY.get(e.REGISTRY.idFromName(workspace));
     const response=await stub.fetch(new Request('https://internal.invalid/__wick-private/rebaseline/validator-identity',
       {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({workspace,sourceNode,validatorNode,graphId})}));

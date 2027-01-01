@@ -9,6 +9,11 @@ A **plugin** is a connector, tool, job, or service shipped as a standalone binar
 
 From the LLM's side a plugin connector is indistinguishable from a built-in one — same `tool_id` shape, same encrypted fields, same audit trail, same tag-based access control. The difference is purely packaging.
 
+The official catalog can replace a build at the same version. Use
+`update_available` or marketplace `can_update` even when version strings match.
+A one-time update can establish the archive hash for an older installation.
+The original tag does not preserve the old ZIP after replacement.
+
 ## The four kinds
 
 | Kind | Lifetime | Reached by | Notes |

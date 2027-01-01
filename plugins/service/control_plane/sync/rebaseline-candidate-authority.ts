@@ -1,3 +1,4 @@
+import {validatorModeMatches} from "./rebaseline-same-node.ts";
 import {parseRebaselineCandidateAckIntent,type RebaselineCandidateAck} from "./rebaseline-candidate-ack.ts";
 import {consumeContinuationGrant,readContinuationGrant,validContinuationScope,continuationRootKey,type Grant,type ContinuationScope} from "./rebaseline-continuation.ts";
 import {parseRebaselineReference} from "./rebaseline-owner-view.ts";
@@ -81,6 +82,9 @@ export type NativePreparedEnvelopes = {
   workspaceEnvelopeSHA256: string;
   deltaEnvelopeSHA256: string;
   deltaLocalWrappedSHA256: string;
+  // Automatic mode only: schema digest the source verified offline on the
+  // staged snapshot. Rejected unless the owner enabled REBASELINE_AUTO_APPROVE.
+  targetSchemaSHA256?: string;
 };
 /** Existing independently verified owner packages retained for rebaseline continuity. */
 export type RebaselineOwnerPackages = NonNullable<
@@ -96,6 +100,12 @@ export interface CandidateDeps {
   ownerFingerprint: string;
   sourcePin: string;
   targetSchema?: string;
+  // Owner opt-in automatic mode: accept the source-verified target schema and
+  // retry expired attempts without the bounded owner continuation.
+  autoApprove?: boolean;
+  // Owner opt-in (auto + REBASELINE_SAME_NODE_VALIDATION): the configured
+  // validator may be the source node itself (same-node-local custody).
+  sameNodeValidation?: boolean;
   // Only existing identity authority consumes this exact intent. Never store
   // a token, proof or sequence. Read-current dependencies are private.
   authenticate: (
@@ -196,14 +206,16 @@ export const nativeRebaselinePreparationDigest=(p:NativePreparation)=>
   physicalHex('wick/control-plane-rebaseline-preparation/v1\0'+JSON.stringify(p));
 /** Rejects candidate-controlled old scope, limits and arbitrary target identifiers. */
 export function canonicalNativePreparedEnvelopes(raw:unknown,workspace:string,graph:string,now:number):NativePreparedEnvelopes{
-  if(!exact(raw,['preparation','localEnvelopeSHA256','workspaceEnvelopeSHA256',
-    'deltaEnvelopeSHA256','deltaLocalWrappedSHA256']))throw deny();
+  const keys=['preparation','localEnvelopeSHA256','workspaceEnvelopeSHA256','deltaEnvelopeSHA256','deltaLocalWrappedSHA256'];
+  const withSchema=plainRecord(raw)&&Object.hasOwn(raw,'targetSchemaSHA256');
+  if(!exact(raw,withSchema?[...keys,'targetSchemaSHA256']:keys))throw deny();
   const r=raw as NativePreparedEnvelopes;
-  const canonical={preparation:canonicalNativePreparation(r.preparation,workspace,graph,now),
+  const canonical:NativePreparedEnvelopes={preparation:canonicalNativePreparation(r.preparation,workspace,graph,now),
     localEnvelopeSHA256:r.localEnvelopeSHA256,workspaceEnvelopeSHA256:r.workspaceEnvelopeSHA256,
-    deltaEnvelopeSHA256:r.deltaEnvelopeSHA256,deltaLocalWrappedSHA256:r.deltaLocalWrappedSHA256};
+    deltaEnvelopeSHA256:r.deltaEnvelopeSHA256,deltaLocalWrappedSHA256:r.deltaLocalWrappedSHA256,
+    ...(withSchema?{targetSchemaSHA256:r.targetSchemaSHA256}:{})};
   const digests=[r.localEnvelopeSHA256,r.workspaceEnvelopeSHA256,r.deltaEnvelopeSHA256,r.deltaLocalWrappedSHA256];
-  if(!eq(raw,canonical)||!digests.every(hex)||new Set(digests).size!==4)throw deny();
+  if(!eq(raw,canonical)||!digests.every(hex)||new Set(digests).size!==4||(withSchema&&!hex(r.targetSchemaSHA256)))throw deny();
   return canonical;
 }
 /** Identifies exact prepared envelopes without exposing their contents. */
@@ -364,11 +376,13 @@ const expiredCountKey=(p:ExpiredRootScope)=>
   'rebaseline:abandoned-count:'+JSON.stringify([p.workspace,p.sourceNode,p.priorPhysicalProvisionSHA256]);
 const maximumExpiredAttempts=4;
 /** Internal counter reservation, only inside the already authenticated owner transaction. */
-export function reserveExpiredRebaselineAttempt(store:Pick<Store,'get'|'put'>,p:ExpiredRootScope):boolean {
+export function reserveExpiredRebaselineAttempt(store:Pick<Store,'get'|'put'>,p:ExpiredRootScope,unbounded=false):boolean {
   if(typeof p.workspace!=='string'||!id.test(p.workspace)||typeof p.sourceNode!=='string'||
     !id.test(p.sourceNode)||!hex(p.priorPhysicalProvisionSHA256))return false;
   const key=expiredCountKey(p),count=store.get<number>(key)??0;
-  if(!Number.isSafeInteger(count)||count<0||count>=maximumExpiredAttempts)return false;
+  // Automatic mode: keep counting for audit, but never require the one
+  // final owner continuation. Manual mode keeps the bounded counter.
+  if(!Number.isSafeInteger(count)||count<0||(!unbounded&&count>=maximumExpiredAttempts))return false;
   store.put(key,count+1);
   return true;
 }
@@ -396,6 +410,15 @@ type Row = { native: NativePreparedEnvelopes;
 /** Builds canonical candidate evidence from trusted prior state before owner approval. */
 export function createRebaselineCandidateAuthority(d: CandidateDeps) {
   const now = () => Math.floor((d.now ?? Date.now)() / 1000);
+  // Manual mode keeps the independently configured env target. Automatic mode
+  // takes the source-verified staged schema; a source-sent schema without the
+  // owner opt-in is refused rather than silently ignored.
+  function candidateSchema(native: NativePreparedEnvelopes, prior: unknown) {
+    if (native.targetSchemaSHA256 === undefined) return configuredRebaselineSchema(prior, d.targetSchema);
+    if (d.autoApprove !== true) throw deny();
+    configuredRebaselineSchema(prior);
+    return configuredRebaselineSchema(prior, native.targetSchemaSHA256);
+  }
   async function derive(native: NativePreparedEnvelopes,observe:(stage:RebaselineBlockedStage)=>void=()=>{}) {
     const n = native.preparation,
       source = n.sourceNode;
@@ -410,7 +433,8 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       );
     if (
       !saved ||
-      validator.nodeId === source ||
+      !validatorModeMatches(validator.mode, source, validator.nodeId) ||
+      (validator.nodeId === source && (d.sameNodeValidation !== true || d.autoApprove !== true)) ||
       (await d.live(d.workspace, validator.nodeId)) !== true
     )
       throw deny();
@@ -455,6 +479,10 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       !hex(e.baselineCurrentReceiptSHA256)
     )
       throw deny();
+    if (native.targetSchemaSHA256 !== undefined && d.autoApprove !== true) {
+      observe("auto-schema-disabled");
+      throw deny();
+    }
     observe("proposal");
     const proposal = canonicalRebaselineProposal(
       {
@@ -503,7 +531,7 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
         validator,
         workspaceRecoveryFingerprint: n.workspaceRecoveryFingerprint,
         sourcePinSHA256: verified.sourcePinSHA256,
-        schemaSHA256: configuredRebaselineSchema(p.capture.ExpectedSchema, d.targetSchema),
+        schemaSHA256: candidateSchema(native, p.capture.ExpectedSchema),
         issuedAt: n.issuedAt,
         expiresAt: n.expiresAt
       },
@@ -575,7 +603,7 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       preparationSHA256:await nativeRebaselinePreparationDigest(p),candidateSHA256:await nativeRebaselineCandidateDigest(row.native),
       proposalSHA256:row.digest,priorPhysicalProvisionSHA256:p.priorPhysicalProvisionSHA256,headGeneration:p.priorHead.generation,
       headReceiptSHA256:p.priorHead.receiptSHA256,baselineCurrentReceiptSHA256:current.evidence.baselineCurrentReceiptSHA256,
-      targetSchemaSHA256:configuredRebaselineSchema(current.priorSchema,d.targetSchema),currentEvidenceSHA256:await physicalHex(JSON.stringify(current.evidence))};
+      targetSchemaSHA256:row.native.targetSchemaSHA256!==undefined&&d.autoApprove===true?configuredRebaselineSchema(current.priorSchema,row.native.targetSchemaSHA256):configuredRebaselineSchema(current.priorSchema,d.targetSchema),currentEvidenceSHA256:await physicalHex(JSON.stringify(current.evidence))};
     if(!validContinuationScope(s)||row.proposal.operationId!==p.operationId||row.proposal.workspace!==p.workspace||row.proposal.sourceNode!==p.sourceNode||row.proposal.graphId!==p.graphId||!eq(row.native.preparation,p)||row.proposal.schemaSHA256!==s.targetSchemaSHA256)throw deny();
     return s;
   }
@@ -667,7 +695,7 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
           !canAbandonUnsignedRebaseline(tx,p.operationId,old?.digest,now()))throw deny();
         if(continuationGrantSHA256){
           if(!scope||!continuationStillCurrent(tx,scope)||!consumeContinuationGrant(tx,scope,continuationGrantSHA256,(d.now??Date.now)()))throw deny();
-        }else if(!reserveExpiredRebaselineAttempt(tx,p))throw deny();
+        }else if(!reserveExpiredRebaselineAttempt(tx,p,d.autoApprove===true))throw deny();
         const disposition:ExpiredDisposition={status:'expired-unsigned-abandoned',operationId:p.operationId,
           preparationSHA256,...(old?{proposalSHA256:old.digest}:{}),...(grant?{continuationGrantSHA256,continuationGrantExpiresAt:Math.floor(grant.expiresAt/1000)}:{})};
         // Atomic owner row fence; preserve old exact candidate and disposition.

@@ -289,7 +289,7 @@ func (c *pairingController) successorReplicaSelected(s pairingStatus) bool {
 		return false
 	}
 	t, pin, e := readR2JoinTrust()
-	if e != nil {
+	if e != nil || t.SameNodeValidationOnly {
 		return false
 	}
 	if x, e := readRetainedJoinSuccessor(s, t, pin); e != nil {

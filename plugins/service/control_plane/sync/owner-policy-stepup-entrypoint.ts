@@ -1,3 +1,4 @@
+import {rebaselinePairAllowed,sameNodeValidationEnabled} from "./rebaseline-same-node.ts";
 import {parseRebaselineCandidateAckIntent,parseRebaselineCandidateAck} from "./rebaseline-candidate-ack.ts";
 import {createContinuationOwnerStepup} from "./rebaseline-continuation.ts";
 import {verifyLegacyGateOwner} from "./legacy-gate-passkey-policy.ts";
@@ -11,8 +12,8 @@ import {verifyRebaselineSourceCustody,type RebaselineCustodyPin} from "./rebasel
 import {parseEnvelopeScope} from "./key-envelope-registry.ts";
 import {createRebaselineCandidateAuthority,canonicalNativePreparedEnvelopes,RebaselineStageDenied,
     nativeRebaselineCandidateDigest,canonicalExpiredNativePreparation,nativeRebaselinePreparationDigest} from "./rebaseline-candidate-authority.ts";
-import {createRebaselineOwnerStepUp,verifyRebaselineApproval,type RebaselineWitness,
-    type SignedRebaselineApproval} from "./rebaseline-approval.ts";
+import {createRebaselineOwnerStepUp,verifyRebaselineApproval,rebaselineAutoApprovalEnabled,type RebaselineWitness,
+    type SignedRebaselineApproval,type AutoSignResult} from "./rebaseline-approval.ts";
 import {createRebaselineOwnerBoundary} from "./rebaseline-owner-boundary.ts";
 import {parseRebaselineReference,isRebaselineBlockedStage} from "./rebaseline-owner-view.ts";
 import type {ChunkProgressRegistry} from "./chunk-progress-entrypoint.ts";
@@ -34,6 +35,8 @@ import type {ApprovalState} from "../kms/worker.ts";
 interface Env extends LegacyOwnerStepUpEnv {
  REBASELINE_OWNER_APPROVAL_ENABLED?:string;
  REBASELINE_TARGET_SCHEMA_SHA256?:string;
+ REBASELINE_AUTO_APPROVE?:string;
+ REBASELINE_SAME_NODE_VALIDATION?:string;
  REBASELINE_ACTIVATION_PUBLIC_JWK?:string;
  REBASELINE_SOURCE_CUSTODY_PIN?:string;
  BASELINE_POLICY_SIGNING_PRIVATE_JWK?:string;
@@ -60,7 +63,8 @@ interface Env extends LegacyOwnerStepUpEnv {
  CHUNK_PROGRESS?:DurableObjectNamespace<ChunkProgressRegistry>;
  JOIN_RECIPIENT_IDENTITY?:{rebaselineValidatorIdentity(workspace:string,source:string,validator:string,graph:string):Promise<unknown>};
  BASELINE_POLICY_SIGNER?:NonNullable<LegacyOwnerStepUpEnv["BASELINE_POLICY_SIGNER"]>&{signRebaseline?(proposal:
-     unknown,proof:unknown,nonce:string,witness:RebaselineWitness):Promise<SignedRebaselineApproval|null>};
+     unknown,proof:unknown,nonce:string,witness:RebaselineWitness):Promise<SignedRebaselineApproval|null>;
+     signRebaselineAuto?(proposal:unknown,nonce:string,witness:RebaselineWitness):Promise<AutoSignResult|null>};
 
  PHYSICAL_DELTA_OWNER_ENABLED?:string;
  JOIN_PASSKEY_REQUIRED?:string; JOIN_GRAPH_ID?:string;
@@ -106,7 +110,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
     this.stepup=env.OWNER_POLICY_PASSKEY_MODE==="legacy-gate"?createLegacyOwnerPolicyStepUp(new SQLiteStore(ctx.storage),policyEnv):createOwnerPolicyStepUp(new SQLiteStore(ctx.storage),policyEnv);
     const w=env.WORKSPACE_ID,g=env.SYNC_AUTHORITY_GRAPH_ID,source=env.REBASELINE_SOURCE_NODE_ID,validator=env.REBASELINE_VALIDATOR_NODE_ID;
     if(env.REBASELINE_OWNER_APPROVAL_ENABLED==="true"&&env.OWNER_POLICY_PASSKEY_MODE==="legacy-gate"&&w&&
-      ctx.id.name===w&&g&&source&&validator&&source!==validator&&
+      ctx.id.name===w&&g&&source&&validator&&rebaselinePairAllowed(env,source,validator)&&
       env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK&&env.BASELINE_POLICY_OWNER_FINGERPRINT&&env.BASELINE_POLICY_DEVICE_PIN&&
         env.BASELINE_POLICY_SIGNER?.signRebaseline&&env.CHUNK_PROGRESS&&
         env.JOIN_RECIPIENT_IDENTITY?.rebaselineValidatorIdentity&&env.SYNC_NODE_IDENTITY&&
@@ -122,7 +126,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
       };
       this.rebaselineCandidate=createRebaselineCandidateAuthority({store,workspace:w,graphId:g,ownerPublicJWK:
           env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK,ownerFingerprint:env.BASELINE_POLICY_OWNER_FINGERPRINT,sourcePin:env.BASELINE_POLICY_DEVICE_PIN,
-        targetSchema: env.REBASELINE_TARGET_SCHEMA_SHA256,
+        targetSchema: env.REBASELINE_TARGET_SCHEMA_SHA256,autoApprove:rebaselineAutoApprovalEnabled(env),sameNodeValidation:sameNodeValidationEnabled(env),
         authenticate:async(workspace,node,intent,raw)=>{
           if(workspace!==w||node!==source||!raw||typeof raw!=="object"||Object.keys(raw).length!==4)return false;
           const credential=raw as Record<string,unknown>;
@@ -203,7 +207,8 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
       if(!view)return null;
       const source=this.env.REBASELINE_SOURCE_NODE_ID;
       const continuation=source?this.rebaselineCandidate?.continuationReference(source):null;
-      return {...view,...(continuation?{continuation}:{})};
+      const auto=source?this.rebaselineAutoStatus(source):null;
+      return {...view,...(continuation?{continuation}:{}),...(auto?{auto}:{})};
     }
     const e=this.env,w=e.WORKSPACE_ID,g=e.SYNC_AUTHORITY_GRAPH_ID;
     if(e.REBASELINE_OWNER_APPROVAL_ENABLED!=="true"||!w||this.ctx.id.name!==w||
@@ -330,8 +335,26 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
       const proposal=await this.rebaselineCandidate.review(workspace,node,this.env.SYNC_AUTHORITY_GRAPH_ID!);
       if(!proposal||proposal.operationId!==ref.operationId)return null;
       const a=await this.rebaselineStepup.readForSource(proposal,workspace,node,ref.proposalSHA256);
-      return a?JSON.stringify(a):null;
+      if(a)return JSON.stringify(a);
+      // Owner opted into automatic rebaseline: sign on the source's own
+      // approval poll. The independent signer repeats every scope check.
+      if(!rebaselineAutoApprovalEnabled(this.env))return null;
+      const signer=this.env.BASELINE_POLICY_SIGNER;
+      const out=signer?.signRebaselineAuto?await this.rebaselineStepup.autoApprove(proposal,async(p,nonce,witness)=>{
+          const r=await signer.signRebaselineAuto!(p,nonce,witness);
+          return r&&"approval" in r?{approval:orderedRebaselineRPCApproval(r.approval)}:r;
+        }):{status:"denied" as const,reason:"signer_auto_rpc_missing"};
+      this.recordAutoStatus(node,ref.operationId,out.status==="signed"?"signed":out.reason);
+      return out.status==="signed"?JSON.stringify(out.approval):null;
     }catch{return null;}
+  }
+  // Last automatic-approval outcome for the Gate status line (no secrets).
+  private recordAutoStatus(node:string,operationId:string,reason:string){
+    try{new SQLiteStore(this.ctx.storage).put("rebaseline:auto-status:"+node,{operationId,reason,at:Math.floor(Date.now()/1000)});}catch{}
+  }
+  rebaselineAutoStatus(node:string):{operationId:string;reason:string;at:number}|null{
+    if(!rebaselineAutoApprovalEnabled(this.env))return null;
+    return new SQLiteStore(this.ctx.storage).get<{operationId:string;reason:string;at:number}>("rebaseline:auto-status:"+node)??null;
   }
   private async sourceProvisioning(){
     const e=this.env,w=e.WORKSPACE_ID!,g=e.SYNC_AUTHORITY_GRAPH_ID;

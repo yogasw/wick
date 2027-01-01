@@ -2,7 +2,7 @@
 
 How a connector goes from source to "Available to install" in the wick
 marketplace. Most of this is automated by CI — the manual steps are just
-authoring the connector and bumping its `VERSION`.
+authoring the connector. Bump `VERSION` when you want a new tag.
 
 ## TWO separate release pipelines, SAME gate (PR → `release`)
 
@@ -30,6 +30,26 @@ Why no cross-firing:
 > check, and a required-but-never-run check leaves the PR stuck "pending". Put
 > required checks on the always-run test gate instead.
 
+## Replacing a build
+
+Run **Release plugins** with **all** and leave **force_all** off. The selector
+reads the published master catalogs and compares each folder tree and recorded
+shared SDK/dependency fingerprint. Legacy entries use release notes until the
+catalog is regenerated. Unknown revisions rebuild once. The shared fingerprint
+starts with the first release that records it. Use **force_all** to backfill
+older builds or rebuild after changing target platforms.
+
+The tag keeps its original commit. The release assets and notes change in place,
+so a version alone cannot identify a historical build. Use a new version to
+retain a rollback target. The catalog keeps URL strings and adds tree, shared,
+released_at and zip_sha256 by platform. Clients compare the host archive first,
+then the tree when no digest is available. Older installations without a hash
+can show a one-time update. Only configured build targets are replaced.
+
+Skins use manifest.json versions, skin/<key>@<version> tags and a separate
+plugins/skins.json index. Extract the any-any ZIP for the existing skin folder
+installer. Skin archives do not enter the executable plugin marketplace.
+
 ## The flow (per plugin)
 
 ```
@@ -39,9 +59,8 @@ Why no cross-firing:
 3. PR         open a PR from master → release that touches
               plugins/connector/<name>/**
         │
-        ▼  release-plugins.yml runs (only this plugin; skipped if its
-           <name>/v0.2.0 tag already exists — bump VERSION for a new release)
-4. detect       diffs the PR base..head → [{kind:connector, name:<name>}]
+        ▼  release-plugins.yml runs
+4. detect       compares published trees → [{kind:connector, name:<name>}]
 5. build        wick plugin build --kind connector <name> --all
                   → <name>-0.2.0-<os>-<arch>.zip per target
 6. release      gh release "<name>/v0.2.0"  with all the zips
@@ -56,7 +75,7 @@ Why no cross-firing:
                 "Available to install" → user clicks Download
 ```
 
-Steps 4–8 are **fully automated**. You only do 1–3 (author, bump VERSION, open the PR).
+Steps 4–8 are **fully automated**. You only do 1–3 (author, choose VERSION, open the PR).
 
 Build targets come from the `BUILD_TARGETS_PLUGINS` Actions variable (comma-separated
 `<os>/<arch>`, or `all`). It's separate from `BUILD_TARGETS` (the wick binary set) so
@@ -92,10 +111,10 @@ After widening `BUILD_TARGETS_PLUGINS` (say, adding `linux/arm64`), existing rel
 lack the new zips. Backfill without bumping any VERSION:
 
 Actions → **Release plugins** → *Run workflow* → leave **name** empty (or `all`) and
-tick **force**. Every plugin rebuilds at its current VERSION; same-name zips on the
+tick **force_all**. Every plugin rebuilds at its current VERSION; same-name zips on the
 existing `<name>/v<ver>` release are replaced and new-arch zips added (the tag stays
 on its original commit), then `update-catalog` regenerates plugins.json. Without
-`force`, `all` only builds plugins whose VERSION has no release tag yet.
+`force_all`, `all` builds new or changed revisions.
 
 ## Manual release (no CI)
 
@@ -121,7 +140,7 @@ gh release create "<name>/v$(cat connector/<name>/VERSION)" bin/<name>-*.zip
   install dir escape the plugins dir). Multi-word → `google_workspace`, not
   `google-workspace`.
 - **`VERSION` is the source of truth.** The release tag, zip names, and catalog
-  entry all read it. Bump it for every release.
+  entry all read it. Keep it for a replacement build or bump it for a new tag.
 - **Signing is optional.** Add `--sign-key <ed25519>` (manifest) and/or
   `--cosign-key <key>` (binary, external cosign CLI) to the build step. The host
   rejects a tampered binary regardless (sha256 in the manifest is always checked).

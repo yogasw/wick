@@ -17,8 +17,12 @@ force=false
 catalog_only="${CATALOG_ONLY:-false}"
 entries='[]'
 full_test=false
-kinds=(connector tool job service)
+kinds=(connector tool job service skin)
 tags=
+shared=
+if [[ "$catalog_only" != true && -n "${CATALOG:-}" ]]; then
+  shared=$(bash ../scripts/ci/plugin-shared-hash.sh)
+fi
 
 # Default checked force is only for named manual builds. Bulk and automatic
 # releases are never implicitly forced.
@@ -33,20 +37,50 @@ else
   add_plugin() {
     local category=$1 plugin=$2 path version tag
     path="$category/$plugin"
-    [[ -f "$path/main.go" && -f "$path/VERSION" ]] \
-      || fail "Plugin $path must contain main.go and VERSION."
-    version=$(<"$path/VERSION")
+    local catalog=${CATALOG:-}
+    if [[ "$category" == skin ]]; then
+      version=$(jq -er --arg key "$plugin" 'select(.key==$key) | .version' "$path/manifest.json") || fail "Invalid skin manifest: $path"
+      catalog=${SKIN_CATALOG:-}
+    else
+      [[ -f "$path/main.go" && -f "$path/VERSION" ]] \
+        || fail "Plugin $path must contain main.go and VERSION."
+      version=$(<"$path/VERSION")
+    fi
     [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.+-]+)?$ ]] \
       || fail "Plugin $path has an invalid VERSION."
     tag="refs/tags/$plugin/v$version"
+    if [[ "$category" == skin ]]; then tag="refs/tags/skin/$plugin@$version"; fi
+    local row='' latest='' tree='' previous='' common='' notes=''
+    if [[ -n "$catalog" ]]; then
+      row=$(jq -c --arg key "$plugin" '.[] | select(.key==$key)' "$catalog")
+      latest=$(jq -r '.version // empty' <<<"$row")
+      if [[ -n "$latest" && "$latest" != "$version" ]] && [[ $(printf '%s\n' "$latest" "$version" | sort -V | tail -1) != "$version" ]]; then
+        printf 'Skip downgrade %s %s -> %s\n' "$path" "$latest" "$version"
+        return 0
+      fi
+    fi
     if [[ "$force" != true ]]; then
       if [[ -z "${tags_loaded:-}" ]]; then
         tags=$(git ls-remote --tags --refs origin)
         tags_loaded=true
       fi
       if awk -v ref="$tag" '$2 == ref { found=1 } END { exit !found }' <<<"$tags"; then
-        printf 'Skip %s v%s: release tag already exists. Enable force for one plugin or force_all for all to refresh assets.\n' "$path" "$version"
-        return 0
+        if [[ -z "$catalog" ]]; then return 0; fi
+        tree=$(git rev-parse "HEAD:plugins/$path")
+        if [[ "$latest" == "$version" ]]; then
+          previous=$(jq -r '.tree // empty' <<<"$row")
+          common=$(jq -r '.shared // empty' <<<"$row")
+        fi
+        if [[ "$category" != skin && -z "$previous" && -f "${NOTES:-}" ]]; then
+          notes=$(jq -r --arg tag "$plugin/v$version" '.[$tag] // ""' "$NOTES")
+          previous=$(sed -n 's/^tree: *//p' <<<"$notes")
+          common=$(sed -n 's/^shared: *//p' <<<"$notes")
+        fi
+        if [[ "$tree" == "$previous" && ( -z "$common" || "$common" == "$shared" ) ]]; then
+          printf 'Skip %s v%s: unchanged\n' "$path" "$version"
+          return 0
+        fi
+        printf 'Refresh %s v%s: changed or unknown revision\n' "$path" "$version"
       fi
     fi
     entries=$(jq -c --arg k "$category" --arg n "$plugin" '. + [{kind:$k,name:$n}]' <<<"$entries")
@@ -54,7 +88,7 @@ else
 
   if [[ "$event" == workflow_dispatch && "$name" != all ]]; then
     [[ "$name" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || fail "Invalid plugin name: use the folder name (e.g. tunnel)."
-    case "$kind" in auto|connector|tool|job|service) ;; *) fail "Invalid plugin kind: use auto, connector, tool, job or service." ;; esac
+    case "$kind" in auto|connector|tool|job|service|skin) ;; *) fail "Invalid plugin kind: use auto, connector, tool, job, service or skin." ;; esac
     matches=()
     for k in "${kinds[@]}"; do
       if [[ -d "$k/$name" ]]; then matches+=("$k"); fi
@@ -79,7 +113,12 @@ else
         [[ -d "$dir" ]] || continue
         plugin=${dir%/}
         plugin=${plugin##*/}
-        [[ "$plugin" =~ ^[a-z0-9][a-z0-9_-]*$ && -f "$dir/main.go" && -f "$dir/VERSION" ]] || continue
+        [[ "$plugin" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || continue
+        if [[ "$k" == skin ]]; then
+          [[ -f "$dir/manifest.json" ]] || continue
+        else
+          [[ -f "$dir/main.go" && -f "$dir/VERSION" ]] || continue
+        fi
         add_plugin "$k" "$plugin"
       done
     done

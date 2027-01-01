@@ -83,9 +83,10 @@ app binary itself: '<your-app> plugin install|list|enable|disable|remove'.`,
 // generated JSON can't drift from what the app parses.
 func pluginCatalogCmd() *cobra.Command {
 	var (
-		repo  string
-		token string
-		out   string
+		skinsOut string
+		repo     string
+		token    string
+		out      string
 	)
 	cmd := &cobra.Command{
 		Use:   "catalog",
@@ -111,6 +112,15 @@ public repos but is capped at 60 requests/hour per IP.`,
 			if err != nil {
 				return fmt.Errorf("list releases: %w", err)
 			}
+			if skinsOut != "" {
+				skins, err := connplugin.MarshalCatalog(connplugin.BuildSkinCatalog(releases))
+				if err != nil {
+					return err
+				}
+				if err = os.WriteFile(skinsOut, skins, 0o644); err != nil {
+					return err
+				}
+			}
 			entries := connplugin.BuildCatalog(releases, liveManifestFetcher(c.Context(), token))
 			data, err := connplugin.MarshalCatalog(entries)
 			if err != nil {
@@ -127,6 +137,7 @@ public repos but is capped at 60 requests/hour per IP.`,
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&skinsOut, "skins-out", "", "Optional separate skin catalog path")
 	cmd.Flags().StringVar(&repo, "repo", "", "GitHub repo as owner/name (e.g. yogasw/wick)")
 	cmd.Flags().StringVar(&token, "token", "", "GitHub token (env: GITHUB_TOKEN); optional for public repos")
 	cmd.Flags().StringVarP(&out, "out", "o", "plugins/plugins.json", "Output path for the catalog ('-' for stdout)")

@@ -80,12 +80,25 @@ func DecodeRebaselineValidationPermit(raw []byte) (SignedRebaselineValidationPer
 	}
 	return v, nil
 }
+
+// Validator modes mirror sync/rebaseline-same-node.ts. Same node is allowed
+// only with the explicit same-node mode (owner opt-in, auto + same-node-local).
+const (
+	DetachedValidatorMode = "detached-r2-restore-v1"
+	SameNodeValidatorMode = "same-node-r2-restore-v1"
+)
+
+// ValidatorModeMatches requires: distinct nodes ⇔ detached mode, same node ⇔ same-node mode.
+func ValidatorModeMatches(mode, source, validator string) bool {
+	return (mode == DetachedValidatorMode && source != validator) || (mode == SameNodeValidatorMode && source == validator)
+}
+
 func VerifyRebaselineValidationPermit(p SignedRebaselineValidationPermit, pin *ecdsa.PublicKey, workspace, graph, node, proof, recovery string, now time.Time) (VerifiedRebaselineValidationPermit, error) {
 	b := p.Body
 	if pin == nil || pin.Curve != elliptic.P256() || pin.X == nil || pin.Y == nil || !pin.Curve.IsOnCurve(pin.X, pin.Y) ||
 		b.Version != 1 || b.Audience != rebaselineValidationAudience || b.Workspace != workspace || b.GraphID != graph || b.Validator.NodeID != node ||
-		b.Validator.ProofFingerprint != proof || b.Validator.RecoveryFingerprint != recovery || b.Validator.Mode != "detached-r2-restore-v1" ||
-		b.SourceNode == node || !idPattern.MatchString(b.Workspace) || !idPattern.MatchString(b.SourceNode) || !idPattern.MatchString(node) || !validToken(proof) ||
+		b.Validator.ProofFingerprint != proof || b.Validator.RecoveryFingerprint != recovery ||
+		!ValidatorModeMatches(b.Validator.Mode, b.SourceNode, node) || !idPattern.MatchString(b.Workspace) || !idPattern.MatchString(b.SourceNode) || !idPattern.MatchString(node) || !validToken(proof) ||
 		b.SnapshotID != "rb-"+b.OperationID || b.KeyID != "rb-data-"+b.OperationID || b.Generation != 1 || b.KeyEpoch == 0 || b.PolicyEpoch == 0 || b.PolicyEpoch > 1<<53-1 ||
 		b.ExpiresAt <= now.Unix() || b.ExpiresAt > now.Add(time.Duration(snapshotstream.StagedBaselineWindowMaxSeconds)*time.Second).Unix() {
 		return VerifiedRebaselineValidationPermit{}, errRebaselineValidation
@@ -142,7 +155,7 @@ type SignedRebaselineDetachedValidation struct {
 func (s *Session) MatchesRebaselineValidator(v VerifiedRebaselineValidationPermit, now time.Time) bool {
 	b := v.Body()
 	return s != nil && s.client != nil && s.client.device != nil && v.ValidAt(now) && b.Workspace == s.client.workspace &&
-		s.nodeID == b.Validator.NodeID && s.nodeID != b.SourceNode && s.fingerprint == b.Validator.ProofFingerprint &&
+		s.nodeID == b.Validator.NodeID && ValidatorModeMatches(b.Validator.Mode, b.SourceNode, s.nodeID) && s.fingerprint == b.Validator.ProofFingerprint &&
 		s.client.device.fingerprint == s.fingerprint && joinHash.MatchString(v.Digest())
 }
 func (s *Session) SignRebaselineDetachedValidation(v VerifiedRebaselineValidationPermit, now time.Time) (SignedRebaselineDetachedValidation, error) {

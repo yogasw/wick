@@ -1,3 +1,4 @@
+import {validatorModeMatches,sameNodeValidatorMode,sameNodeValidationEnabled} from "../../sync/rebaseline-same-node.ts";
 import {parseRebaselineCandidateAckIntent,parseRebaselineCandidateAck} from "../../sync/rebaseline-candidate-ack.ts";
 import {decodeRebaselineRPC} from "../../sync/rebaseline-rpc.ts";
 import {parseManifest} from "../../sync/chunk-progress.ts";
@@ -360,7 +361,8 @@ async function rebaselineValidatorMachineFetch(request:Request,env:WorkerEnv):Pr
           Object.hasOwn(p,k))||p.version!==1||p.audience!=="wick-control-plane-rebaseline-validation-v1"||
           p.operationId!==i.operationId||p.workspace!==env.WORKSPACE_ID||p.sourceNode!==env.REBASELINE_SOURCE_NODE_ID||
           p.graphId!==env.SYNC_AUTHORITY_GRAPH_ID||!p.validator||Object.keys(p.validator).length!==4||
-          p.validator.nodeId!==i.actor_node||p.validator.mode!=="detached-r2-restore-v1"||!fields.filter(k=>
+          p.validator.nodeId!==i.actor_node||!validatorModeMatches(p.validator.mode,p.sourceNode,p.validator.nodeId)||
+          (p.validator.mode===sameNodeValidatorMode&&!sameNodeValidationEnabled(env))||!fields.filter(k=>
           k.endsWith("SHA256")).every(k=>hash.test(p[k]))||! /^[A-Za-z0-9_-]{43}$/.test(p.validator.proofFingerprint)||
           !hash.test(p.validator.recoveryFingerprint)||p.generation!==1||p.snapshotId!=="rb-"+i.operationId||
           p.keyId!=="rb-data-"+i.operationId||!Number.isSafeInteger(p.keyEpoch)||p.keyEpoch<1||

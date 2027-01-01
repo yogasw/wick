@@ -1,0 +1,92 @@
+[
+  {
+    "released_at": "2027-01-01T07:33:46Z",
+    "tree": "327e156dcf054d302ba0d24055ccac9e79269aa5",
+    "zip_sha256": {
+      "any/any": "a186d0792f39653a595c405a376a27727aad8aabcac08d0c1a6cbe3237492e51"
+    },
+    "key": "aurora",
+    "name": "aurora",
+    "description": "",
+    "version": "0.1.1",
+    "kind": "skin",
+    "assets": {
+      "any/any": "https://github.com/yogasw/wick/releases/download/skin/aurora%400.1.1/aurora-0.1.1-any-any.zip"
+    }
+  },
+  {
+    "released_at": "2027-01-01T07:33:46Z",
+    "tree": "900b23a246344d5d4e0e6fda88e62b245d619396",
+    "zip_sha256": {
+      "any/any": "24e944b1f776b3f8aa36c38dddb310505991671ac0f3f49c5435b25944819262"
+    },
+    "key": "morning-valley",
+    "name": "morning-valley",
+    "description": "",
+    "version": "0.1.2",
+    "kind": "skin",
+    "assets": {
+      "any/any": "https://github.com/yogasw/wick/releases/download/skin/morning-valley%400.1.2/morning-valley-0.1.2-any-any.zip"
+    }
+  },
+  {
+    "released_at": "2027-01-01T07:33:45Z",
+    "tree": "86d43ab5c5b6b9505a2ba7930816ec18c5d40fca",
+    "zip_sha256": {
+      "any/any": "f7aa08ad5707c9e386b537c51dcd943dc8958134306aab98ba96ee70023958d5"
+    },
+    "key": "night-forest",
+    "name": "night-forest",
+    "description": "",
+    "version": "0.1.2",
+    "kind": "skin",
+    "assets": {
+      "any/any": "https://github.com/yogasw/wick/releases/download/skin/night-forest%400.1.2/night-forest-0.1.2-any-any.zip"
+    }
+  },
+  {
+    "released_at": "2027-01-01T07:33:45Z",
+    "tree": "ddb90105edbcc9378b895c5f72e6177797743369",
+    "zip_sha256": {
+      "any/any": "a35c298d9ecb837d04535e66e371955657b12ac7dbabaaa9068c8fff16c29ffc"
+    },
+    "key": "sakura",
+    "name": "sakura",
+    "description": "",
+    "version": "0.1.1",
+    "kind": "skin",
+    "assets": {
+      "any/any": "https://github.com/yogasw/wick/releases/download/skin/sakura%400.1.1/sakura-0.1.1-any-any.zip"
+    }
+  },
+  {
+    "released_at": "2027-01-01T07:33:45Z",
+    "tree": "4b07798d74bdef4365e17c3b142ff6b89859b735",
+    "zip_sha256": {
+      "any/any": "36bd3276b87ed65e26d11680f4718f04e113a5cf9c8f3adc35e88155336e8034"
+    },
+    "key": "space",
+    "name": "space",
+    "description": "",
+    "version": "0.1.1",
+    "kind": "skin",
+    "assets": {
+      "any/any": "https://github.com/yogasw/wick/releases/download/skin/space%400.1.1/space-0.1.1-any-any.zip"
+    }
+  },
+  {
+    "released_at": "2027-01-01T07:33:59Z",
+    "tree": "f657777c9745cb94f9db6340eff17095d78038be",
+    "zip_sha256": {
+      "any/any": "4558ee8274f36e25be1f58db9c08dbbf0bfd5f9f8c2edfcccf625872afe5472e"
+    },
+    "key": "sunset-lake",
+    "name": "sunset-lake",
+    "description": "",
+    "version": "0.1.2",
+    "kind": "skin",
+    "assets": {
+      "any/any": "https://github.com/yogasw/wick/releases/download/skin/sunset-lake%400.1.2/sunset-lake-0.1.2-any-any.zip"
+    }
+  }
+]

@@ -1,3 +1,4 @@
+import {rebaselinePairAllowed} from './rebaseline-same-node.ts';
 import {decodeRebaselineRPC,orderedRebaselineRPCApproval,orderedRebaselineRPCActivation,orderedRebaselineRPCValidationAccess} from "./rebaseline-rpc.ts";
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {SQLiteStore} from '../worker/src/store.ts';
@@ -24,6 +25,8 @@ interface Env {
  REBASELINE_OWNER_APPROVAL_ENABLED?:string;
    REBASELINE_SOURCE_NODE_ID?:string;
    REBASELINE_VALIDATOR_NODE_ID?:string;
+   REBASELINE_AUTO_APPROVE?:string;
+   REBASELINE_SAME_NODE_VALIDATION?:string;
    PHYSICAL_DELTA_POLICY_PUBLIC_JWK?:string;
  OWNER_POLICY_STEPUP_STATE?:DurableObjectNamespace<OwnerPolicyStepUpState>;
    CHUNK_PROGRESS?:DurableObjectNamespace<ChunkProgressRegistry>;
@@ -164,7 +167,7 @@ export class JoinAuthorityRegistry extends DurableObject<Env>{
   if(env.REBASELINE_OWNER_APPROVAL_ENABLED==="true"&&ctx.id.name===env.WORKSPACE_ID&&
     env.JOIN_R2_RESTORE_ENABLED==="true"&&env.JOIN_PASSKEY_REQUIRED==="true"&&
    env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED==="true"&&env.WORKSPACE_RECOVERY_RELEASE_ENABLED==="true"&&
-     env.REBASELINE_SOURCE_NODE_ID&&env.REBASELINE_VALIDATOR_NODE_ID&&env.REBASELINE_SOURCE_NODE_ID!==env.REBASELINE_VALIDATOR_NODE_ID&&
+     env.REBASELINE_SOURCE_NODE_ID&&env.REBASELINE_VALIDATOR_NODE_ID&&rebaselinePairAllowed(env,env.REBASELINE_SOURCE_NODE_ID,env.REBASELINE_VALIDATOR_NODE_ID)&&
    env.OWNER_POLICY_STEPUP_STATE&&env.CHUNK_PROGRESS&&env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK&&
      typeof env.SYNC_NODE_IDENTITY?.isProofRegisteredAndNotRevoked==="function"&&
    typeof env.JOIN_RECIPIENT_IDENTITY?.rebaselineValidatorIdentity==="function"&&

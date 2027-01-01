@@ -44,7 +44,7 @@ var _ rebaselineValidationTransport = (*nodeclient.Session)(nil)
 func validateRebaselineDetachedTick(ctx context.Context, s pairingStatus, t r2JoinTrust, permit nodeclient.VerifiedRebaselineValidationPermit, session *nodeclient.Session,
 	transport rebaselineValidationTransport, scratchRoot string) (*nodeclient.SignedRebaselineDetachedValidation, string, error) {
 	b := permit.Body()
-	if transport == nil || !session.MatchesRebaselineValidator(permit, time.Now()) || t.Node != s.NodeID || b.Validator.NodeID != s.NodeID || b.SourceNode == s.NodeID ||
+	if transport == nil || !session.MatchesRebaselineValidator(permit, time.Now()) || t.Node != s.NodeID || b.Validator.NodeID != s.NodeID || !nodeclient.ValidatorModeMatches(b.Validator.Mode, b.SourceNode, s.NodeID) ||
 		b.Workspace != s.Workspace || b.Workspace != t.Workspace || b.GraphID != t.Graph || b.Validator.RecoveryFingerprint != t.RecoveryFingerprint {
 		return nil, "Detached validator identity mismatch", errJoinR2Native
 	}

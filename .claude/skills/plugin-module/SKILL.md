@@ -211,7 +211,7 @@ You do steps 1–3; CI does 4–8. See `plugins/RELEASE.md` for the full flow.
 
 ```
 1. author + set Meta.Key == folder
-2. bump VERSION
+2. keep VERSION to replace assets or bump it for a new tag
 3. open PR  master → release
    ── single entry: .github/workflows/release.yml ──
    check-source-branch decides core-vs-plugin from the VERSION tag, then fires
@@ -221,12 +221,12 @@ You do steps 1–3; CI does 4–8. See `plugins/RELEASE.md` for the full flow.
        the new wick)
      • core VERSION unchanged → core jobs skip, dispatch immediately
    ── .github/workflows/release-plugins.yml (dispatch-only, never a bare PR) ──
-4. detect     rebuild EVERY plugin (the build's tag-exists check is idempotent, so
-              only plugins whose VERSION changed actually cut a release)
+4. detect     compare master catalog trees and shared fingerprints with HEAD
+              (legacy catalogs fall back to release notes)
 5. test       go test pkg/plugin + internal/connectors/plugin + cmd/cli  (hard gate)
 6. build      wick plugin build <key> --target <BUILD_TARGETS_PLUGINS> → gh release "<key>/v<ver>"
               with make_latest:false (so a plugin never steals "Latest" from core)
-              (skipped if that tag already exists — bump VERSION for a new one)
+              (replace matching assets in place for a changed tree at the same version)
 7. update-catalog  `wick plugin catalog` regenerates plugins.json + commits to master
 ```
 

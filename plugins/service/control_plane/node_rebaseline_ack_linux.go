@@ -44,7 +44,7 @@ func retainedRebaselineCandidateMetadata(state string, p rebaselinePreparation) 
 	if local.Intent.KeyID != p.KeyID || ws.Intent.KeyID != p.KeyID || local.Intent.KeyEpoch != p.KeyEpoch || ws.Intent.KeyEpoch != p.KeyEpoch || local.Intent.RecoveryFingerprint != p.LocalRecoveryFingerprint || ws.Intent.RecoveryFingerprint != p.WorkspaceRecoveryFingerprint || delta.Envelope.Intent.KeyID != p.DeltaKeyID || delta.Envelope.Intent.KeyEpoch != p.DeltaKeyEpoch || delta.Envelope.Intent.RecoveryFingerprint != p.LocalRecoveryFingerprint {
 		return bad, errRebaselineSource
 	}
-	return rebaselinePreparedEnvelopes{p, local.Intent.EnvelopeSHA256, ws.Intent.EnvelopeSHA256, delta.Envelope.Intent.EnvelopeSHA256, provisioningHash(delta.LocalWrapped)}, nil
+	return rebaselinePreparedEnvelopes{p, local.Intent.EnvelopeSHA256, ws.Intent.EnvelopeSHA256, delta.Envelope.Intent.EnvelopeSHA256, provisioningHash(delta.LocalWrapped), ""}, nil
 }
 
 // One explicit root-only diagnostic invocation. The existing device lock and

@@ -791,3 +791,120 @@ test("rebaseline diagnostic is owner-authenticated, bounded, and not an approval
  assert.deepEqual(b,{version:1,workspaceId:workspace,graphId:r.p.graphId,ready:true,rows:[],blockedStage:"workspace-replica"});
  assert.equal(checks,2);assert.equal(reads,2);
 });
+
+// Automatic rebaseline policy (REBASELINE_AUTO_APPROVE). Off = unchanged owner path.
+async function autoFixture(opts:{sourceNode?:string}={}){
+ const m=await import("./rebaseline-approval.ts");
+ const f=fixture(),target="9".repeat(64),r=await rebaselineFixture(f,target);
+ // Auto mode must not need the Worker env schema pin: the proposal carries it.
+ delete (r.env as any).REBASELINE_TARGET_SCHEMA_SHA256;
+ const env=r.env as typeof r.env&{REBASELINE_AUTO_APPROVE?:string;REBASELINE_SOURCE_NODE_ID?:string};
+ if(opts.sourceNode)env.REBASELINE_SOURCE_NODE_ID=opts.sourceNode;
+ const sign=(p:any,nonce:string,witness:any)=>m.signRebaselineAutoApproval(p,nonce,witness,env,r.current,r.consume,f.options);
+ return {m,f,r,env,sign,key:"owner-policy:rebaseline-operation:"+r.p.operationId};
+}
+test("auto rebaseline off keeps the owner passkey path and denies automatic signing with a reason",async()=>{
+ const {m,f,r,sign,key}=await autoFixture();
+ assert.deepEqual(await r.stepup.autoApprove(r.p,sign),{status:"denied",reason:"auto_approval_disabled"});
+ const w=await m.autoRebaselineWitness(r.p as any,"A".repeat(43));
+ assert.deepEqual(await sign(r.p,"A".repeat(43),w),{denied:"auto_approval_disabled"});
+ assert.equal(f.store.get(key),undefined);
+ assert.equal(await r.stepup.readForSource(r.p,workspace,"node",await m.rebaselineProposalSHA256(r.p as any)),null);
+ // Manual signer still requires the configured env target for a schema change.
+ assert.equal(await m.signRebaselineApproval(r.p,f.proof(),"A".repeat(43),w,r.env,r.current,r.consume,f.options),null);
+});
+test("auto rebaseline signs a schema-changing proposal without passkey and records the auto-policy actor",async()=>{
+ const {m,f,r,env,sign,key}=await autoFixture();
+ env.REBASELINE_AUTO_APPROVE="true";
+ const out=await r.stepup.autoApprove(r.p,sign);
+ assert.equal(out.status,"signed");
+ if(out.status!=="signed")return;
+ const v=await m.verifyRebaselineApproval(out.approval,workspace,r.pub,Math.floor(f.options.now()/1000));
+ assert.deepEqual(v.proposal,r.p);
+ assert.equal(v.proposal.schemaSHA256,"9".repeat(64));
+ assert.equal(await m.isAutoRebaselineWitness(v.proposal,v.witness),true);
+ const row=f.store.get<any>(key);
+ assert.equal(row.actor,m.rebaselineAutoActor);
+ assert.equal(row.phase,"signed");
+ assert.equal(row.nonce,undefined);
+ // The source poll reads the retained approval; a repeat is idempotent.
+ assert.deepEqual(await r.stepup.readForSource(r.p,workspace,"node",v.witness.proposalSHA256),v);
+ assert.deepEqual(await r.stepup.autoApprove(r.p,sign),{status:"signed",approval:v});
+ // A replayed consume for the same operation is refused.
+ assert.deepEqual(await sign(r.p,"B".repeat(43),await m.autoRebaselineWitness(r.p as any,"B".repeat(43))),{denied:"auto_consume_denied"});
+});
+test("auto rebaseline deny paths return specific reasons and release the one-use row",async()=>{
+ const {m,f,r,env,sign,key}=await autoFixture({sourceNode:"other-node"});
+ env.REBASELINE_AUTO_APPROVE="true";
+ assert.deepEqual(await r.stepup.autoApprove(r.p,sign),{status:"denied",reason:"signer:source_node_not_configured"});
+ assert.equal(f.store.get(key),undefined);
+ env.REBASELINE_SOURCE_NODE_ID="node";
+ assert.deepEqual(await r.stepup.autoApprove({...r.p,graphId:"c".repeat(64)},sign),{status:"denied",reason:"proposal_invalid_or_expired"});
+ assert.deepEqual(await r.stepup.autoApprove({...r.p,prior:{...r.p.prior,headReceiptSHA256:"8".repeat(64)}},sign),
+   {status:"denied",reason:"candidate_not_current"});
+ r.evidence.schemaSHA256="8".repeat(64);
+ assert.deepEqual(await r.stepup.autoApprove(r.p,sign),{status:"denied",reason:"candidate_not_current"});
+ r.evidence.schemaSHA256=r.p.schemaSHA256;
+ // Witness must be the deterministic auto-policy witness.
+ const w=await m.autoRebaselineWitness(r.p as any,"C".repeat(43));
+ assert.deepEqual(await sign(r.p,"C".repeat(43),{...w,challengeDigest:"1".repeat(64)}),{denied:"auto_witness_mismatch"});
+ // Size limits still match exactly as today.
+ const big={...r.p,target:{...r.p.target,maxPlainBytes:(256<<20)+1}};
+ assert.deepEqual(await sign(big,"C".repeat(43),await m.autoRebaselineWitness(big as any,"C".repeat(43))),{denied:"size_limit_exceeded"});
+ // A live owner ceremony is never overridden by the automatic path.
+ const opts=await r.stepup.begin(r.p,f.proof());
+ assert.ok(opts);
+ assert.deepEqual(await r.stepup.autoApprove(r.p,sign),{status:"denied",reason:"owner_ceremony_in_progress"});
+});
+test("expired never-signed auto-policy rows are abandonable; bounded retries stay bounded when auto is off",async()=>{
+ const {m,f,r,env,key}=await autoFixture();
+ env.REBASELINE_AUTO_APPROVE="true";
+ const digest=await m.rebaselineProposalSHA256(r.p as any),sec=Math.floor(f.options.now()/1000);
+ f.store.put(key,{proposalSHA256:digest,intentDigest:"A".repeat(43),actor:m.rebaselineAutoActor,jwtDigest:"1".repeat(64),
+   expiresAt:(sec-5)*1000,phase:"consumed",witness:{}});
+ assert.equal(m.canAbandonUnsignedRebaseline(f.store,r.p.operationId,digest,sec),true);
+ f.store.put(key,{...f.store.get<any>(key),expiresAt:(sec+30)*1000});
+ assert.equal(m.canAbandonUnsignedRebaseline(f.store,r.p.operationId,digest,sec),false);
+ f.store.put(key,{...f.store.get<any>(key),expiresAt:(sec-5)*1000,actor:"owner"});
+ assert.equal(m.canAbandonUnsignedRebaseline(f.store,r.p.operationId,digest,sec),false);
+ const {reserveExpiredRebaselineAttempt}=await import("./rebaseline-candidate-authority.ts");
+ const scope={workspace,sourceNode:"node",priorPhysicalProvisionSHA256:"3".repeat(64)};
+ const bounded=new Map<string,unknown>(),kv={get:(k:string)=>bounded.get(k) as any,put:(k:string,v:unknown)=>void bounded.set(k,v)};
+ for(let i=0;i<4;i++)assert.equal(reserveExpiredRebaselineAttempt(kv,scope),true);
+ assert.equal(reserveExpiredRebaselineAttempt(kv,scope),false);
+ for(let i=0;i<3;i++)assert.equal(reserveExpiredRebaselineAttempt(kv,scope,true),true);
+ assert.equal([...bounded.values()][0],7);
+});
+test("native candidate accepts a source schema digest only in exact form",async()=>{
+ const {canonicalNativePreparedEnvelopes}=await import("./rebaseline-candidate-authority.ts");
+ assert.throws(()=>canonicalNativePreparedEnvelopes({preparation:{},localEnvelopeSHA256:"1".repeat(64),workspaceEnvelopeSHA256:"2".repeat(64),
+   deltaEnvelopeSHA256:"3".repeat(64),deltaLocalWrappedSHA256:"4".repeat(64),targetSchemaSHA256:"xyz"},workspace,"a".repeat(64),1));
+});
+test("same-node validator: mode must match node relation; signer requires both opt-ins",async()=>{
+ const sn=await import("./rebaseline-same-node.ts");
+ assert.equal(sn.rebaselinePairAllowed({},"a","b"),true);
+ assert.equal(sn.rebaselinePairAllowed({},"a","a"),false);
+ assert.equal(sn.rebaselinePairAllowed({REBASELINE_AUTO_APPROVE:"true"},"a","a"),false);
+ assert.equal(sn.rebaselinePairAllowed({REBASELINE_SAME_NODE_VALIDATION:"true"},"a","a"),false);
+ assert.equal(sn.rebaselinePairAllowed({REBASELINE_AUTO_APPROVE:"true",REBASELINE_SAME_NODE_VALIDATION:"true"},"a","a"),true);
+ const {m,f,r,env,key}=await autoFixture();
+ const now=Math.floor(f.options.now()/1000);
+ const same={...r.p,validator:{...r.p.validator,nodeId:"node",mode:sn.sameNodeValidatorMode}};
+ // Old two-node rule: same node with the default mode is always refused.
+ assert.throws(()=>m.canonicalRebaselineProposal({...r.p,validator:{...r.p.validator,nodeId:"node"}},workspace,now));
+ assert.throws(()=>m.canonicalRebaselineProposal({...r.p,validator:{...r.p.validator,mode:sn.sameNodeValidatorMode}},workspace,now));
+ assert.deepEqual(m.canonicalRebaselineProposal(same,workspace,now).validator.mode,sn.sameNodeValidatorMode);
+ const digest=await m.rebaselineProposalSHA256(same as any);
+ r.evidence.candidateProposalSHA256=digest;
+ r.evidence.validator=structuredClone(same.validator) as any;
+ const sign=(p:any,nonce:string,witness:any)=>m.signRebaselineAutoApproval(p,nonce,witness,env,r.current,r.consume,f.options);
+ env.REBASELINE_AUTO_APPROVE="true";
+ assert.deepEqual(await r.stepup.autoApprove(same,sign),{status:"denied",reason:"signer:same_node_validation_disabled"});
+ assert.equal(f.store.get("owner-policy:rebaseline-operation:"+same.operationId),undefined);
+ (env as any).REBASELINE_SAME_NODE_VALIDATION="true";
+ const out=await r.stepup.autoApprove(same,sign);
+ assert.equal(out.status,"signed");
+ // The owner passkey signer never signs the same-node mode.
+ assert.equal(await m.signRebaselineApproval(same,f.proof(),"D".repeat(43),await m.autoRebaselineWitness(same as any,"D".repeat(43)),r.env,r.current,r.consume,f.options),null);
+ void key;
+});

@@ -23,6 +23,7 @@ func HostOSArch() string { return runtime.GOOS + "/" + runtime.GOARCH }
 
 // Installed describes a verified (and, unless dry-run, installed) plugin.
 type Installed struct {
+	Tree      string
 	Key       string
 	Kind      string
 	Version   string
@@ -67,7 +68,18 @@ func (c *Client) InstallEntry(ctx context.Context, src *entity.PluginSource, e E
 		return Installed{}, err
 	}
 	opts.ExpectedKey, opts.ExpectedVersion = e.Key, e.Version
-	return installArchive(archive, sum, a, e.Kind, pinnedKeys(src), opts)
+	in, err := installArchive(archive, sum, a, e.Kind, pinnedKeys(src), opts)
+	in.Tree = e.Tree
+	return in, err
+}
+
+// InstallCatalog verifies a resolved official entry with the source installer.
+func InstallCatalog(ctx context.Context, a connplugin.Available) (Installed, error) {
+	host := HostOSArch()
+	return NewClient(nil).InstallEntry(ctx, nil, Entry{
+		Key: a.Key, Version: a.Version, Kind: wickplugin.NormalizeKind(a.Kind), Tree: a.Tree,
+		Assets: map[string]Asset{host: {URL: a.AssetFor(host), ZipSHA256: a.ZipSHA256[host]}},
+	}, InstallOptions{})
 }
 
 // InstallZip installs an uploaded zip (no index, so no zip_sha256 to match);
