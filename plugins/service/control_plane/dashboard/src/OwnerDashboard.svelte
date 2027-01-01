@@ -33,7 +33,6 @@
     deviceSyncLabel,
     devicePhysicalDeltaLabel,
     deviceRestoreObservation,
-    deviceLogicalObservation,
     deviceMatchLabel,
     deviceMatchBlocker,
     deviceJoinLabel,
@@ -1160,7 +1159,7 @@
                 {:else}
                   <div><dt>Sync now</dt><dd>{deviceSyncLabel(node)}</dd></div>
                 {/if}
-                <div><dt>Data match</dt><dd>{deviceMatchLabel(node)}{#if deviceMatchLabel(node)==='Not verified'}<small>{deviceLogicalObservation(node,now,online) ?? deviceMatchBlocker(node) ?? 'Waiting for verified evidence'}</small>{/if}</dd></div>
+                <div><dt>Data match</dt><dd>{deviceMatchLabel(node)}{#if deviceMatchLabel(node)==='Not verified'}<small>{deviceMatchBlocker(node) ?? 'Waiting for verified evidence'}</small>{/if}</dd></div>
                 {#if expandedDevice===node.id&&node.joinSuccessor&&pendingApprovals.includes('successor')}
                 <section class="callout" id={'successor:'+node.id} tabindex="-1" aria-label="Current backup restore review">
                   <strong>Current backup restore</strong><p>The previous authorization expired. Keep this existing paired device and recovery key.</p>

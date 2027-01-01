@@ -68,9 +68,11 @@ scopes.
   and the Gate mapping/match code paths (`GATE_LOGICAL_*`, `LOGICAL_MAPPING_*` in `worker/src/index.ts`).
 - **Merge (deferred)**: Merge = one-time snapshot import into the source (owner reviews conflicts), then normal Join.
   Not built.
-- **One status translation**. The node maps its display strings to advisory codes
-  (`node_runtime_observation_linux.go`) and the dashboard maps the codes back to labels (`owner-view.ts`);
-  the node should emit codes straight from its state machine.
+- **One status translation** (done). `sync/runtime-status.json` is the only list of node runtime codes and
+  their owner labels: Gate validates heartbeats with it (`sync/native-runtime-observation.ts`), the dashboard
+  labels from it (`owner-view.ts`), and the Go node embeds it and never emits a code outside it
+  (`node_runtime_observation_linux.go`). The node still derives codes from its display strings; emitting codes
+  straight from the Join restore callback is a follow-up.
 
 ## Settings (Worker env)
 
