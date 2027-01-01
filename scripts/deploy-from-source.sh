@@ -15,10 +15,17 @@
 set -euo pipefail
 
 readonly BUILD_MIN_RAM_MIB=1850 BUILD_MIN_DISK_MIB=1536
+# plugins --low-resource: no frontend, one small module graph and a sparse checkout.
+readonly PLUGIN_MIN_DISK_MIB=1024 PLUGIN_STOP_DISK_MIB=384
 readonly BUILD_WAIT_SECONDS=120 BUILD_SAMPLE_SECONDS=5
 
 usage() { cat <<'EOF'
 Usage: deploy-from-source.sh [command] [flags] [plugin-key...]
+
+  deploy-from-source.sh [--low-resource] [--deploy-plugin KEY[,KEY...]] [flags]
+      wick, then the listed plugins from the same source checkout, in one run
+  deploy-from-source.sh plugins [--low-resource] [flags] KEY...
+      only plugins, from an app checkout (--dir / --git)
 
 Commands
   wick      (default) build wick itself from source at --ref: the wick CLI and the
@@ -54,17 +61,30 @@ Flags
   --restart        update with stop / swap / start even when a zero-downtime reload is
                    possible (picked automatically when the daemon cannot reload)
   --no-install     build only: leave the result in bin/ and install nothing
+  --deploy-plugin KEY[,KEY...]
+                   wick: after wick is built and installed, build + install these plugins
+                   (plugins/{connector,tool,job,service}/KEY) from the same wick source
+                   checkout, whatever their VERSION; repeatable. With --low-resource both
+                   run in the same guarded build, wick first, then each plugin; every
+                   install happens after the build limits are released
   --force          wick: rebuild even when the installed build is already from the newest commit
   --force-fe       rebuild every frontend workspace even when the FE source is unchanged
   --force-fe-deps  rerun npm ci even when package-lock.json and node_modules are unchanged
   --dry-run        print what would run, change nothing
-  --low-resource   wick: use Linux cgroup v1 memory and disk guards; clean Go/npm
+  --low-resource   wick / plugins: use Linux cgroup v1 memory and disk guards; clean Go/npm
                    caches before the resource check and after a successful build;
                    remove verified installed binary duplicates and source-build installers
                    Existing Linux installs skip .deb packaging with a supported source ref.
                    Strip debug symbols from the Wick CLI and server with supported refs.
                    Release templ and npm caches before frontend bundling.
                    Host Go/npm cache cleanup precedes before-build hooks in this mode.
+                   plugins: same guards with a lower disk minimum; a new --git clone is
+                   shallow, blobless and sparse (root files, the selected plugin folders
+                   and the root-module packages they import); an existing sparse --dir
+                   checkout is reused and widened; go test/build run with GOFLAGS=-p=1;
+                   plugins install outside the build limits; the build's Go caches are
+                   temporary and removed afterwards. Name plugin keys for the smallest
+                   checkout (without keys all of plugins/ is checked out to compare VERSION).
 EOF
   printf '                   Wait up to %ss for two RAM samples >=%s MiB, %ss apart.\n' \
     "$BUILD_WAIT_SECONDS" "$BUILD_MIN_RAM_MIB" "$BUILD_SAMPLE_SECONDS"
@@ -89,7 +109,7 @@ UPGRADE=1; PULL=1; BUMP=1; TEST=1; ALL_PLUGINS=0; BUMP_PLUGINS=0; DRY=0; RESTART
 CLEAN_CACHES=0; CLEAN_CACHES_BEFORE=0; LOW_RESOURCE=0; SWAP_MIB=0
 BEFORE_BUILD_HOOKS=(); AFTER_BUILD_HOOKS=()
 BUILD_SUCCEEDED=0
-FORCE_FE=0; FORCE_FE_DEPS=0; KEYS=(); SRC_SET=0; REF_SET=0; LOCAL=0
+FORCE_FE=0; FORCE_FE_DEPS=0; KEYS=(); SRC_SET=0; REF_SET=0; LOCAL=0; DEPLOY_PLUGINS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --dir) DIR="$2"; shift 2 ;;
@@ -101,6 +121,15 @@ while [ $# -gt 0 ]; do
     --wick) WICK_DIR="$(cd "$2" && pwd)"; shift 2 ;;
     --restart) RESTART=1; shift ;;
     --no-install) NOINSTALL=1; shift ;;
+    --deploy-plugin)
+      [[ -n ${2:-} && $2 != -* ]] || { echo "--deploy-plugin needs KEY[,KEY...]" >&2; exit 2; }
+      IFS=, read -r -a _keys <<<"$2"
+      for _key in "${_keys[@]}"; do
+        [[ $_key =~ ^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$ ]] ||
+          { echo "--deploy-plugin: invalid plugin key '$_key' (letters, digits, _ and -)" >&2; exit 2; }
+        [[ " ${DEPLOY_PLUGINS[*]} " == *" $_key "* ]] || DEPLOY_PLUGINS+=("$_key")
+      done
+      unset _keys _key; shift 2 ;;
     --force) FORCE=1; shift ;;
     --force-fe) FORCE_FE=1; shift ;;
     --force-fe-deps) FORCE_FE_DEPS=1; shift ;;
@@ -164,9 +193,18 @@ fi
 if [ "$CLEAN_CACHES_BEFORE" = 1 ] && [ "$CMD" != wick ]; then
   die "--clean-caches-before supports the wick build only"
 fi
+if [ ${#DEPLOY_PLUGINS[@]} -gt 0 ]; then
+  [ "$CMD" = wick ] || die "--deploy-plugin is for the wick build; use: deploy-from-source.sh plugins KEY..."
+  [ "$NOINSTALL" = 0 ] || die "--deploy-plugin installs the plugins into the new wick build; drop --no-install"
+fi
 if [ "$LOW_RESOURCE" = 1 ]; then
-  [ "$CMD" = wick ] || die "--low-resource supports the wick build only"
-  FORCE=1; CLEAN_CACHES_BEFORE=1; CLEAN_CACHES=1
+  case "$CMD" in
+    wick) FORCE=1; CLEAN_CACHES_BEFORE=1; CLEAN_CACHES=1 ;;
+    # Plugin builds use the supervisor's temporary Go caches, removed afterwards;
+    # no FE build, so the host caches are left alone before the build.
+    plugins) CLEAN_CACHES=1 ;;
+    *) die "--low-resource supports the wick and plugins commands only" ;;
+  esac
 elif [ "$SWAP_MIB" != 0 ]; then
   die "--swap-mib requires --low-resource"
 fi
@@ -268,7 +306,14 @@ resolve_dir() {
   if [ ! -d "$DIR/.git" ]; then
     [ -n "$GIT_URL" ] || die "$DIR is not a git checkout (pass --git URL to clone it)"
     say "clone $GIT_URL -> $DIR"
-    run git_auth clone ${BRANCH:+--branch "$BRANCH"} "$GIT_URL" "$DIR"
+    if [ "$LOW_RESOURCE" = 1 ] && [ "$CMD" = plugins ]; then
+      # Latest commit only, blobs on demand, root files only until plugins() picks
+      # the folders it builds (sparse_plugin_checkout / sparse_plugin_deps).
+      run git_auth clone --quiet --depth 1 --single-branch --no-tags --filter=blob:none --sparse \
+        ${BRANCH:+--branch "$BRANCH"} "$GIT_URL" "$DIR"
+    else
+      run git_auth clone ${BRANCH:+--branch "$BRANCH"} "$GIT_URL" "$DIR"
+    fi
     PULL=0
   fi
   [ "$DRY" = 1 ] && [ ! -d "$DIR" ] && return 0
@@ -961,11 +1006,81 @@ plugin_dirs() { local d
 installed_version() { "$APP" plugin list 2>/dev/null | awk -v k="$1" -v t="$2" '$1==k && $2==t && !f {print $3; f=1}' || true; }
 newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
 
+# sparse_cone: is the checkout in cwd a cone-mode sparse checkout (the low-resource
+# plugins clone, or one reused through --dir)? Full checkouts are never narrowed.
+sparse_cone() {
+  [ "$(git config --bool core.sparseCheckout 2>/dev/null || true)" = true ] &&
+    [ "$(git config --bool core.sparseCheckoutCone 2>/dev/null || true)" = true ]
+}
+
+# sparse_plugin_checkout: add the plugin folders this run may build (cone mode also
+# brings plugins/go.mod and go.sum), plus pkg/ which every plugin imports.
+sparse_plugin_checkout() {
+  sparse_cone || return 0
+  local dirs=() key kind
+  if git cat-file -e HEAD:pkg 2>/dev/null; then dirs+=(pkg); fi
+  if [ ${#KEYS[@]} -gt 0 ]; then
+    for key in "${KEYS[@]}"; do
+      [[ $key =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ && $key != *..* ]] || continue
+      for kind in connector tool job service; do
+        if git cat-file -e "HEAD:plugins/$kind/$key" 2>/dev/null; then dirs+=("plugins/$kind/$key"); fi
+      done
+    done
+  else
+    dirs+=(plugins)   # every VERSION is compared: the whole plugins/ folder
+  fi
+  say "sparse checkout: ${dirs[*]:-root files only}"
+  [ ${#dirs[@]} -eq 0 ] || git_auth sparse-checkout add "${dirs[@]}"
+}
+
+# sparse_plugin_deps MODDIR PATTERN...: add the root-module packages the selected
+# plugins import, directly or not (their tests too unless --no-test), until go list
+# finds none missing. A package that is present but broken is left to the build.
+sparse_plugin_deps() {
+  sparse_cone || return 0
+  local moddir=$1 root round missing pkg dir lt=() added=(); shift
+  root="$(awk '/^module /{print $2; exit}' go.mod 2>/dev/null)"
+  [ -n "$root" ] || return 0
+  if [ "$TEST" = 1 ]; then lt=(-test); fi
+  for round in $(seq 1 20); do
+    missing="$( (cd "$moddir" && GOWORK=off GOFLAGS= go list -e -deps "${lt[@]}" \
+      -f '{{if .Error}}{{.ImportPath}}{{end}}' "$@" 2>/dev/null) | sed 's/ .*//' | sort -u || true)"
+    added=()
+    while read -r pkg; do
+      case "$pkg" in "$root"/*) dir=${pkg#"$root"/} ;; *) continue ;; esac
+      [[ $dir =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && $dir != *..* ]] || continue
+      [ ! -d "$dir" ] || continue
+      git cat-file -e "HEAD:$dir" 2>/dev/null || continue
+      added+=("$dir")
+    done <<<"$missing"
+    [ ${#added[@]} -gt 0 ] || return 0
+    echo "   sparse checkout (imports, round $round): + ${added[*]}"
+    git_auth sparse-checkout add "${added[@]}"
+  done
+  die "sparse checkout: root-module imports still missing after 20 rounds"
+}
+
+# install_plugin_zip APP KIND KEY VER ZIP: install one built plugin and confirm that
+# the running app lists the new version.
+install_plugin_zip() {
+  local APP=$1 kind=$2 key=$3 ver=$4 zip=$5
+  run "$APP" plugin install "$zip"
+  if [ "$DRY" = 0 ]; then # the running app hot-loads it; confirm by version
+    for _ in $(seq 1 15); do [ "$(installed_version "$key" "$kind")" = "$ver" ] && break; sleep 2; done
+    [ "$(installed_version "$key" "$kind")" = "$ver" ] || die "$key installed but plugin list does not show $ver"
+    echo "   ok $kind/$key $ver"; rm -f "$zip"
+  fi
+}
+
 plugins() {
   not_cloned && return 0
   cd "$DIR"; pull
-  command -v "$APP" >/dev/null 2>&1 || [ "$DRY" = 1 ] || die "$APP is not installed — run core first"
-  local todo=() kk kind key ver have zip
+  if [ "$LOW_RESOURCE" = 1 ] && [ "$DRY" = 0 ]; then sparse_plugin_checkout; fi
+  # A guarded build installs after the build limits are released (and, with
+  # --deploy-plugin, after the new wick build itself).
+  command -v "$APP" >/dev/null 2>&1 || [ "$DRY" = 1 ] || [ -n "${LIMITED_PLUGIN_RECORD:-}" ] ||
+    die "$APP is not installed — run core first"
+  local todo=() kk kind key ver have zip plugin_goflags=""
   for kk in $(plugin_dirs); do
     kind=${kk%/*}; key=${kk#*/}
     if [ ${#KEYS[@]} -gt 0 ]; then [[ " ${KEYS[*]} " == *" $key "* ]] || continue
@@ -979,6 +1094,17 @@ plugins() {
   [ ${#todo[@]} -gt 0 ] || { say "plugins: nothing newer than what is installed (--all-plugins or name keys to force)"; return 0; }
   say "plugins: ${todo[*]}"
   [ -n "$WICK_DIR" ] && { save_gomod; run go mod edit -replace "github.com/yogasw/wick=$WICK_DIR"; }
+  if [ "$LOW_RESOURCE" = 1 ] && [ "$DRY" = 0 ]; then
+    plugin_goflags=-p=1
+    local pats=()
+    if [ -f plugins/go.mod ]; then
+      for kk in "${todo[@]}"; do pats+=("./$kk/..."); done
+      sparse_plugin_deps plugins "${pats[@]}"
+    else
+      for kk in "${todo[@]}"; do pats+=("./plugins/$kk/..."); done
+      sparse_plugin_deps . "${pats[@]}"
+    fi
+  fi
   for kk in "${todo[@]}"; do
     kind=${kk%/*}; key=${kk#*/}
     if [ "$BUMP_PLUGINS" = 1 ] && [ "$DRY" = 0 ]; then
@@ -986,7 +1112,12 @@ plugins() {
       echo "$ver" | awk -F. -v OFS=. '{$NF=$NF+1; print}' >"plugins/$kind/$key/VERSION"   # file rewrite, no sed -i
     fi
     ver="$(tr -d '[:space:]' <"plugins/$kind/$key/VERSION")"
-    [ "$TEST" = 1 ] && heavy "plugin-test-$key" env GOFLAGS= go test "./plugins/$kind/$key/..."
+    if [ "$TEST" = 1 ] && [ -n "$plugin_goflags" ] && [ -f plugins/go.mod ]; then
+      # A sparse checkout has no complete go.work: test inside the plugins module.
+      (cd plugins && heavy "plugin-test-$key" env GOWORK=off GOFLAGS="$plugin_goflags" go test "./$kind/$key/...")
+    else
+      [ "$TEST" = 1 ] && heavy "plugin-test-$key" env GOFLAGS= go test "./plugins/$kind/$key/..."
+    fi
     # GOWORK=off: a go.work would put plugins/ in workspace mode and break -mod=mod.
     # Like the core cross-build, Termux must not use Android cgo headers for Linux.
     # Shipped plugins are pure Go; keep an explicit override on other hosts.
@@ -994,18 +1125,35 @@ plugins() {
     if [ "$(go env GOOS 2>/dev/null || true)" = android ] || [ -n "${TERMUX_VERSION:-}" ]; then
       plugin_cgo=0
     fi
-    (cd plugins && heavy "plugin-build-$key" env CGO_ENABLED="$plugin_cgo" GOWORK=off GOFLAGS= wick plugin build --kind "$kind" "$key" --target "$TARGET")
+    (cd plugins && heavy "plugin-build-$key" env CGO_ENABLED="$plugin_cgo" GOWORK=off GOFLAGS="$plugin_goflags" wick plugin build --kind "$kind" "$key" --target "$TARGET")
     if [ "$DRY" = 0 ]; then BUILD_SUCCEEDED=1; fi
     zip="plugins/bin/$key-$ver-$OS-$ARCH.zip"
     [ "$DRY" = 1 ] || [ -f "$zip" ] || die "build produced no $zip"
-    run "$APP" plugin install "$zip"
-    if [ "$DRY" = 0 ]; then # the running app hot-loads it; confirm by version
-      for _ in $(seq 1 15); do [ "$(installed_version "$key" "$kind")" = "$ver" ] && break; sleep 2; done
-      [ "$(installed_version "$key" "$kind")" = "$ver" ] || die "$key installed but plugin list does not show $ver"
-      echo "   ok $kind/$key $ver"; rm -f "$zip"
+    if [ -n "${LIMITED_PLUGIN_RECORD:-}" ]; then
+      # Installed by the supervisor once the build cgroup is gone (run_limited_build).
+      printf '%s\0' "$APP" "$kind" "$key" "$ver" "$PWD/$zip" >>"$LIMITED_PLUGIN_RECORD"
+      continue
     fi
+    install_plugin_zip "$APP" "$kind" "$key" "$ver" "$zip"
   done
   restore_gomod
+}
+
+# deploy_plugins_from_source: --deploy-plugin after wick_self. The plugins come from
+# the wick source checkout that was just built ($SRC, plugins/go.mod replaces wick
+# with ..), as the same app ($APP); named keys are built whatever their VERSION.
+deploy_plugins_from_source() {
+  [ ${#DEPLOY_PLUGINS[@]} -gt 0 ] || return 0
+  say "plugins from the same wick checkout: ${DEPLOY_PLUGINS[*]}"
+  local key
+  if [ -d "$SRC" ]; then
+    for key in "${DEPLOY_PLUGINS[@]}"; do
+      compgen -G "$SRC/plugins/*/$key/VERSION" >/dev/null ||
+        die "--deploy-plugin: no plugin '$key' with a VERSION under $SRC/plugins/{connector,tool,job,service}"
+    done
+  fi
+  local DIR="$SRC" PULL=0 WICK_DIR="" KEYS=("${DEPLOY_PLUGINS[@]}")
+  plugins
 }
 
 purge_build_caches() {
@@ -1105,7 +1253,7 @@ finish_standard_build() {
 # Keep 400 MiB for the host and at least 1450 MiB for the build.
 wait_for_build_memory() {
   local attempt ready=0 attempts=$((BUILD_WAIT_SECONDS / BUILD_SAMPLE_SECONDS))
-  local required_disk=$((BUILD_MIN_DISK_MIB + swap_mib))
+  local required_disk=$((min_disk + swap_mib))
   for ((attempt=0; attempt<=attempts; attempt++)); do
     available=$(available_mib) || return 75
     disk=$(disk_mib) || return 75
@@ -1137,6 +1285,8 @@ run_limited_build() (
   swap_mib=$SWAP_MIB
   build_dir=${DIR:-$HOME}
   while [[ ! -d "$build_dir" ]]; do build_dir=$(dirname -- "$build_dir"); done
+  min_disk=$BUILD_MIN_DISK_MIB stop_disk=768
+  if [ "$CMD" = plugins ]; then min_disk=$PLUGIN_MIN_DISK_MIB stop_disk=$PLUGIN_STOP_DISK_MIB; fi
   mkdir -p "$state"
   exec 9>"$state/limited.lock"
   flock -n 9 || { echo "A limited build is already running" >&2; exit 75; }
@@ -1163,6 +1313,7 @@ run_limited_build() (
   run_before_build_hooks
   available_mib() { awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo; }
   source_disk=$SRC
+  if [ "$CMD" = plugins ]; then source_disk=$build_dir; fi
   while [[ ! -d "$source_disk" ]]; do source_disk=$(dirname -- "$source_disk"); done
   disk_mib() { df -Pk -- "$source_disk" "$state" "$scratch" "$build_dir" | awk 'NR>1 && (!n || $4<n) {n=$4} END {print int(n/1024)}'; }
   controller=/sys/fs/cgroup/memory
@@ -1233,8 +1384,18 @@ run_limited_build() (
     # A pull may update the script on disk. Keep the already parsed build
     # inside this cgroup so it cannot add a second supervisor or swap file.
     WICK_DEPLOY_REEXEC=1
-    if [ "$NOINSTALL" = 0 ]; then LIMITED_INSTALL_RECORD="$work_dir/install"; fi
-    wick_self
+    # plugins installs whatever it builds (no --no-install there); keep that.
+    LIMITED_PLUGIN_RECORD="$work_dir/plugins"; : >"$LIMITED_PLUGIN_RECORD"
+    trap restore_gomod EXIT   # a subshell does not inherit the EXIT trap
+    if [ "$CMD" = plugins ]; then
+      resolve_dir
+      plugins
+    else
+      if [ "$NOINSTALL" = 0 ]; then LIMITED_INSTALL_RECORD="$work_dir/install"; fi
+      wick_self
+      # Same cgroup, one after the other: wick first, then each listed plugin.
+      deploy_plugins_from_source
+    fi
     cleanup_build_caches
   ) &
   build_pid=$!
@@ -1249,7 +1410,7 @@ run_limited_build() (
     fi
     available=$(available_mib)
     committed=$(awk '$1=="total_rss" || $1=="total_swap" {n+=$2} END {print int(n/1048576)}' "$cgroup/memory.stat")
-    if ((disk < 768)); then stop_build "only ${disk} MiB free on a build filesystem"; break; fi
+    if ((disk < stop_disk)); then stop_build "only ${disk} MiB free on a build filesystem"; break; fi
     if ((available < 384)); then stop_build "only ${available} MiB system RAM available"; break; fi
     if ((committed >= memory_mib + swap_mib - 96)); then stop_build "build RAM plus swap near the combined cap"; break; fi
     sleep 2
@@ -1260,14 +1421,16 @@ run_limited_build() (
   cat "$cgroup/memory.oom_control"
   printf 'Build exit: %s\n' "$result"
   if ((result)); then exit "$result"; fi
-  if [ "$NOINSTALL" = 0 ]; then
+  mapfile -d '' -t plugin_record < "$work_dir/plugins"
+  (( ${#plugin_record[@]} % 5 == 0 )) || die "incomplete plugin install record from limited build"
+  if [ "$CMD" = wick ] && [ "$NOINSTALL" = 0 ]; then
     mapfile -d '' -t install_record < "$work_dir/install"
     [ "${#install_record[@]}" = 5 ] || die "incomplete install record from limited build"
   fi
   trap - INT TERM
   release_build_resources || die "could not release limited build resources"
   release_required=0
-  if [ "$NOINSTALL" = 0 ]; then
+  if [ "$CMD" = wick ] && [ "$NOINSTALL" = 0 ]; then
     cd "${install_record[0]}"
     APP=${install_record[1]}
     RELOAD_FORCE=${install_record[3]}
@@ -1277,6 +1440,12 @@ run_limited_build() (
     cleanup_installed_build_artifacts
     done_note "${BUILT_SHA:0:12}"
   fi
+  # Plugins after the app they load into (plugins command, or --deploy-plugin).
+  local i
+  for ((i = 0; i < ${#plugin_record[@]}; i += 5)); do
+    say "install ${plugin_record[i+1]}/${plugin_record[i+2]} outside build limits"
+    install_plugin_zip "${plugin_record[@]:i:5}"
+  done
 )
 
 if [ "$LOW_RESOURCE" = 1 ] && [ "$DRY" = 0 ]; then
@@ -1289,7 +1458,8 @@ case "$CMD" in
     trap 'finish_standard_build $?' EXIT
     run_before_build_hooks
     preflight_cache_cleanup
-    wick_self ;;
+    wick_self
+    deploy_plugins_from_source ;;
   setup)   resolve_dir; setup ;;
   core)    resolve_dir; core ;;
   plugins)
