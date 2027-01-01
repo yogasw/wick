@@ -1,5 +1,12 @@
 [
   {
+    "shared": "4cf4f9588c7c03a38facba3878bf4b6c93cf1a9e8a44106a7e9ea521042ecf4b",
+    "released_at": "2027-01-01T07:34:37Z",
+    "tree": "1f842cd297c237c0419b51437e96ef34be9da581",
+    "zip_sha256": {
+      "linux/amd64": "35690e17d974098ff603b9318e743f6179624e57b822cd214936cbe9d356f476",
+      "linux/arm64": "fdb36ce801c36613587475ae66a21a06571b27731a5aef0f67f28c8daa433e79"
+    },
     "key": "bitbucket",
     "name": "Bitbucket",
     "description": "Search repositories, inspect commits and pull requests, and create branch/commit/PR changes in Bitbucket Cloud.",
@@ -28,6 +35,13 @@
     }
   },
   {
+    "shared": "4cf4f9588c7c03a38facba3878bf4b6c93cf1a9e8a44106a7e9ea521042ecf4b",
+    "released_at": "2027-01-01T07:34:56Z",
+    "tree": "b431e9e6e69cb3b61c1c164b8a9432c923480f44",
+    "zip_sha256": {
+      "linux/amd64": "692be09c67ccf9ca385009df5d97ff63bd45534e1e62e6d6635dceb69c4cee30",
+      "linux/arm64": "bbc5e22f52a4424d107476565f2edc8e2f5de0ce20060920983e84d90c0d38fd"
+    },
     "key": "codemode_goja",
     "name": "Code Mode runner (JS/TS)",
     "description": "Runs wick_run_code scripts in JavaScript or TypeScript on goja. Scripts reach connectors only through wick; this process holds no credential.",
@@ -39,6 +53,12 @@
     }
   },
   {
+    "released_at": "2026-12-28T01:36:51Z",
+    "tree": "4433ea74159107ab39ee8d76403e40378698e52d",
+    "zip_sha256": {
+      "linux/amd64": "0168462c843ccea883ecb6f1e51be1630967c5f11b4c8bb5140d66d01399467b",
+      "linux/arm64": "af7e1c9bfe21b9094acd55c77158215bc5ef71a348c6bfa7e54d73e07fd512b8"
+    },
     "key": "control_plane",
     "name": "Control Plane",
     "description": "Node side of the Wick Control Plane (sync to R2, owner approval, snapshots). Serves a read-only dataset preview for admins; SQLite nodes only.",
@@ -50,6 +70,13 @@
     }
   },
   {
+    "shared": "4cf4f9588c7c03a38facba3878bf4b6c93cf1a9e8a44106a7e9ea521042ecf4b",
+    "released_at": "2027-01-01T07:34:51Z",
+    "tree": "f23885c8f1ac9c79f76c2e75f2f833f8d7bc8fe1",
+    "zip_sha256": {
+      "linux/amd64": "a1318d0c13e2293644fcd45c072b11ed5d88e8ee39c021a2c47e4b39fb8b974e",
+      "linux/arm64": "73ab518ad6790eafb514ab1091f0e780c335a542023736975e475903e130a5ae"
+    },
     "key": "example_a2a_repeater",
     "name": "A2A repeater (echo bot)",
     "description": "Puts a bot API behind A2A; this example's bot echoes.",
@@ -61,6 +88,13 @@
     }
   },
   {
+    "shared": "4cf4f9588c7c03a38facba3878bf4b6c93cf1a9e8a44106a7e9ea521042ecf4b",
+    "released_at": "2027-01-01T07:34:51Z",
+    "tree": "ee05c44df0cd592614bb2c35c927fd4d94f83eae",
+    "zip_sha256": {
+      "linux/amd64": "e2d9bb93ac69617fa06179dde235f70d649bdaecd7060b484e4d2267977724e2",
+      "linux/arm64": "0f3a785ab9e653557fccceea07cf0e31aea5021f6fb2fd00eae3b913815ae8e9"
+    },
     "key": "example_counter",
     "name": "Counter (plugin)",
     "description": "Count characters, words, and lines — served by a tool plugin.",
@@ -72,6 +106,13 @@
     }
   },
   {
+    "shared": "4cf4f9588c7c03a38facba3878bf4b6c93cf1a9e8a44106a7e9ea521042ecf4b",
+    "released_at": "2027-01-01T07:34:33Z",
+    "tree": "8dad90d714f9cc622795bac01b00923faca9fa36",
+    "zip_sha256": {
+      "linux/amd64": "3ed16880ba47d53f92f0e13a0ef55a956fa39f8e2e9a7dbe0b356468e04d092e",
+      "linux/arm64": "a28c00e9ca3eaa956e05c4a2d1bde3d6c291871cd43f360d88a017b9823c1e02"
+    },
     "key": "example_heartbeat",
     "name": "Example Heartbeat",
     "description": "Example job plugin: logs progress and returns a heartbeat.",
@@ -83,6 +124,12 @@
     }
   },
   {
+    "released_at": "2026-12-14T00:29:40Z",
+    "tree": "57187d531dbcaa60f740060fce9fe04724d420ca",
+    "zip_sha256": {
+      "linux/amd64": "f782f00a2cdf16accd28011348fc4cfa91b1d8816c3b6e3cf9a148d3255728ab",
+      "linux/arm64": "b0f79b9ebe80648b000c4cb32dc6d0100bc3b55ab49acc408b35e36c72388830"
+    },
     "key": "git",
     "name": "Git CLI",
     "description": "Run git against local repositories, with a policy that can refuse a branch name, a commit message, a push to a protected branch, or a force push. Rules DIFFER PER REPOSITORY. Call policy_show for the repository first and comply with what it returns — every other operation reports a refusal only after the fact, one rule at a time. Wraps the git binary, so it works with any host.",
@@ -111,6 +158,12 @@
     }
   },
   {
+    "released_at": "2026-12-28T01:36:47Z",
+    "tree": "1519149c2b3fcd98ff41506af0995b85cfb3d431",
+    "zip_sha256": {
+      "linux/amd64": "1f8a60b3e2485c248f740237fd48c319107f584930467449741b07e5075e3c17",
+      "linux/arm64": "6d52e17c8a749496487f41a6e132d943e248238a7a7c1a96339b46cb3b4fdf06"
+    },
     "key": "github",
     "name": "GitHub",
     "description": "Comprehensive GitHub REST API connector: repos, issues, PRs (incl. diff/merge), releases, tags, forks, stars, file contents/edits, the authenticated user, read-only repository settings (rulesets, environments) with a release-setup validator, and a token health check.",
@@ -139,6 +192,13 @@
     }
   },
   {
+    "shared": "4cf4f9588c7c03a38facba3878bf4b6c93cf1a9e8a44106a7e9ea521042ecf4b",
+    "released_at": "2027-01-01T07:34:41Z",
+    "tree": "a01f7f6917bfc02b12ddacfcefbb46404d45d463",
+    "zip_sha256": {
+      "linux/amd64": "edcc82e8f7946f0d1e68605f734ae4b3e3479f9096f0a953c79b49984aa1c312",
+      "linux/arm64": "d811c41f4dd0c5dd7c1f1d51edf6d4ce8ff83f86cb1da11f543e03874e62388f"
+    },
     "key": "gitlab",
     "name": "GitLab",
     "description": "GitLab REST API v4 (gitlab.com or self-managed): projects, branches, commits, files, merge requests (diff, notes, approve, merge), pipelines and job logs, and issues. Pair get_merge_request / get_pipeline with a schedule watch to be told when an MR merges or a pipeline ends.",
@@ -167,6 +227,13 @@
     }
   },
   {
+    "shared": "4cf4f9588c7c03a38facba3878bf4b6c93cf1a9e8a44106a7e9ea521042ecf4b",
+    "released_at": "2027-01-01T07:34:37Z",
+    "tree": "35bc306a2bd5f8aa7de66829e88a34f657b6acf1",
+    "zip_sha256": {
+      "linux/amd64": "eda9f3d4590fd2191ee65f237a23507daf78d6a4c0efb73f2f0c31b57ff337fc",
+      "linux/arm64": "2bcb0dc9ac974aac7b8614a9121fb99275ca5b2245f7a6bbade2fef72d02d6ab"
+    },
     "key": "gitlab_webhook",
     "name": "GitLab Webhook",
     "description": "Receives GitLab webhooks and wakes the schedule watches subscribed to that project (wake_on gitlab_webhook:\u003cgroup/repo\u003e).",
@@ -178,6 +245,12 @@
     }
   },
   {
+    "released_at": "2026-12-14T00:29:40Z",
+    "tree": "5d22774c04879b16e4590606371806474fcf9fda",
+    "zip_sha256": {
+      "linux/amd64": "d1c3be1f7aa7f58dbaae3df1419403ad1fcb4caff4688c0a617235b070245bb2",
+      "linux/arm64": "176653258a8426502fe3983a0fb8b12d854afbed244ab0c2284363f923ff19fa"
+    },
     "key": "google_workspace",
     "name": "Google Workspace",
     "description": "Manage Drive files, Sheets data, Docs content, and Slides; read, send, and label Gmail; manage Calendar events with Meet links; and read Meet recordings and transcripts — all with one Google OAuth account.",
@@ -206,6 +279,13 @@
     }
   },
   {
+    "shared": "4cf4f9588c7c03a38facba3878bf4b6c93cf1a9e8a44106a7e9ea521042ecf4b",
+    "released_at": "2027-01-01T07:34:35Z",
+    "tree": "35f1adf9a532a4736d2a6325b99ed51fbbf5664f",
+    "zip_sha256": {
+      "linux/amd64": "2b0e1e354f812cd60579dcd46dcaacd6924cd222ce628ccc196fce82e2c0e60b",
+      "linux/arm64": "c81f7d54c520df7c06aaa1571b8278547f6ca17a380f086e6bc83bb17c61e45d"
+    },
     "key": "host_access",
     "name": "Host Access",
     "description": "Optional host filesystem and terminal access. Default deny. Terminal is explicitly trusted host execution, not a sandbox.",
@@ -234,6 +314,13 @@
     }
   },
   {
+    "shared": "4cf4f9588c7c03a38facba3878bf4b6c93cf1a9e8a44106a7e9ea521042ecf4b",
+    "released_at": "2027-01-01T07:34:40Z",
+    "tree": "41906e4f0295bb3b31b6c6759deb8bed1fe8f10c",
+    "zip_sha256": {
+      "linux/amd64": "8bb45c5d4dab560d09c7c12ad70a83c9da50b5cec0301f0721b4ca1dbb21224e",
+      "linux/arm64": "c322ad21ebf6982f3bdd0321484d705b1bfe926d81743dccc7a0521864aa738b"
+    },
     "key": "httpbin",
     "name": "HTTPBin",
     "description": "Sample connector hitting httpbin.org — GET, POST, and status-code echo. No credentials needed.",
@@ -262,6 +349,13 @@
     }
   },
   {
+    "shared": "4cf4f9588c7c03a38facba3878bf4b6c93cf1a9e8a44106a7e9ea521042ecf4b",
+    "released_at": "2027-01-01T07:34:37Z",
+    "tree": "771e7fb8b368c34aeb5229dc2c57b8631aae3365",
+    "zip_sha256": {
+      "linux/amd64": "9d3dc49ecbab435c581242c3c12050f9a786b6632d80a703e9e1765d53e1436b",
+      "linux/arm64": "ef6896a865b5911f589fb0d4c1629f3e14d22f03786d4565beb94223cf9dcc35"
+    },
     "key": "jenkins",
     "name": "Jenkins",
     "description": "List Jenkins jobs and read job config.xml to discover SCM repository URLs and inline Groovy pipeline scripts.",
@@ -290,6 +384,13 @@
     }
   },
   {
+    "shared": "4cf4f9588c7c03a38facba3878bf4b6c93cf1a9e8a44106a7e9ea521042ecf4b",
+    "released_at": "2027-01-01T07:34:46Z",
+    "tree": "57202d142ecc59ab70340b62be4a285a7323d998",
+    "zip_sha256": {
+      "linux/amd64": "35c26551c8368c6d203e21f861a180f36338ce209fef47a3609395e14bb68312",
+      "linux/arm64": "c86060eeb8263104ea0b7237f4769d2420668b61961a81b57ccfaf855d14f01e"
+    },
     "key": "loki",
     "name": "Loki",
     "description": "Query logs and discover labels in a Grafana Loki instance via LogQL.",
@@ -318,6 +419,13 @@
     }
   },
   {
+    "shared": "4cf4f9588c7c03a38facba3878bf4b6c93cf1a9e8a44106a7e9ea521042ecf4b",
+    "released_at": "2027-01-01T07:34:47Z",
+    "tree": "b6ed9046497de6ccc8ce4f5b07a6d2bc1a0ff223",
+    "zip_sha256": {
+      "linux/amd64": "533c35c0a3c7a07aaedb8c3ecf54695e4a7b346bbf166778f2289bbd38c2911b",
+      "linux/arm64": "7550e5fdfe604a60bb20f6616ce483df0d43363a81f523d2131b10db225d42bb"
+    },
     "key": "notion",
     "name": "Notion",
     "description": "Read and write Notion pages, databases, and comments via the official REST API with a bot token. Fetch returns MCP-style markdown.",
@@ -346,6 +454,13 @@
     }
   },
   {
+    "shared": "4cf4f9588c7c03a38facba3878bf4b6c93cf1a9e8a44106a7e9ea521042ecf4b",
+    "released_at": "2027-01-01T07:34:30Z",
+    "tree": "a42b8a15d34e1c59fb9b1a75eed0e1c4f6b19f08",
+    "zip_sha256": {
+      "linux/amd64": "73e9342e456b342c75a1bc4842b39e9a7ed65230be7cf312085ebee737d85102",
+      "linux/arm64": "7afde06f1019d296a1b18ac6a85b3f397cb35e057f58c7743005e938ddfdf21a"
+    },
     "key": "notion_unofficial",
     "name": "Notion (Unofficial)",
     "description": "Read and edit Notion pages and databases via the private web API using a token_v2 cookie. Fetch returns rich markdown; write ops append content and edit or delete individual blocks in place (list_blocks → update_block/delete_block) without rewriting the whole page.",
@@ -374,6 +489,12 @@
     }
   },
   {
+    "released_at": "2026-12-15T14:07:25Z",
+    "tree": "100a35dc247866cb8b45305b5410e53f4c5bc477",
+    "zip_sha256": {
+      "linux/amd64": "d319852f1ceacf49715073c4f2fcbd842602571b7b05fd889536d07304af1c23",
+      "linux/arm64": "130af87c395fdea77d783ed396d660b7635daf740a728884ca38f400be602c7a"
+    },
     "key": "obsidian",
     "name": "Obsidian",
     "description": "Read, search, organize, and edit a GitHub-backed Obsidian vault directly from Wick.",
@@ -402,6 +523,13 @@
     }
   },
   {
+    "shared": "4cf4f9588c7c03a38facba3878bf4b6c93cf1a9e8a44106a7e9ea521042ecf4b",
+    "released_at": "2027-01-01T07:34:37Z",
+    "tree": "30f038bbba6941958ca26bb15fbb102e80d9c44d",
+    "zip_sha256": {
+      "linux/amd64": "e01feefa1b5761a2640adca6c0e8576c2860c5bcbcc86593a1bd2f074a118f4c",
+      "linux/arm64": "b229b8020dd8f95ac707b64317623adad3ec72c970599bd0d7f43411bdf6d1a2"
+    },
     "key": "phoenix",
     "name": "Phoenix",
     "description": "Debug LLM behaviour in Arize Phoenix: list LLM spans by room or app_id and inspect a single span's prompt, messages, tool calls, and token usage. Read-only.",
@@ -430,6 +558,13 @@
     }
   },
   {
+    "shared": "4cf4f9588c7c03a38facba3878bf4b6c93cf1a9e8a44106a7e9ea521042ecf4b",
+    "released_at": "2027-01-01T07:34:49Z",
+    "tree": "7a988d5352db57c0f62d2158f52f9e6bc930eb31",
+    "zip_sha256": {
+      "linux/amd64": "b3323bd84f2bf12028ad52573351e84af1019461e5e6247d227783e13d476292",
+      "linux/arm64": "bc60f5081e6fe5cacbe3f25b17fd7a1b06c586c3552f0a4580e497ed38e666e3"
+    },
     "key": "playwright_browser",
     "name": "Playwright Browser",
     "description": "Drive a real browser (Chromium/Firefox/WebKit, or the lightweight Moli engine) to screenshot, scrape, render PDFs, evaluate JS, and run scripted interaction flows. Runs an isolated browser per call inside the plugin process. Moli is DOM-first: best for reading pages (get_markdown, scrape, content) at low memory, its live view is low frame rate. For flows that should move and click like a person, or that someone watches live, use a chromium or cloakbrowser instance.",
@@ -458,6 +593,12 @@
     }
   },
   {
+    "released_at": "2026-12-14T00:29:40Z",
+    "tree": "d0671a4e37f7f1002e71c36c95a790e0fb12b298",
+    "zip_sha256": {
+      "linux/amd64": "4513b1420ef2a5538cab92098ab0738f0fc563f7004572070829a9cfcd19bf53",
+      "linux/arm64": "10e580b9b288851bcf8f520886a831e56031fda8b09b58dd5ba6e3be14c96f30"
+    },
     "key": "plugin_manager",
     "name": "Plugins",
     "description": "List, install and remove tool plugins for the person you act for. A new tool is personal to whoever installed it. Non-admins can install only while Plugin auto install is on, and only catalog tool plugins. Read the wick-plugins skill first.",
@@ -486,6 +627,12 @@
     }
   },
   {
+    "released_at": "2026-12-28T01:37:28Z",
+    "tree": "cf3ad96711b95fd01e962d9ad516177019a31ee9",
+    "zip_sha256": {
+      "linux/amd64": "8ff5f4ef1706c9b13ab5780799d96616837a5e67330ab1cf503b392bfaf2799f",
+      "linux/arm64": "7dcfc32db22beb2264b8d21a116269a5ab3c95cf8f0c5a22f213ed96a9306b1a"
+    },
     "key": "secure_exchange",
     "name": "Secure Exchange",
     "description": "Transfer files and secrets between a browser and terminal, or share a protected link.",
@@ -514,6 +661,12 @@
     }
   },
   {
+    "released_at": "2026-12-28T06:16:02Z",
+    "tree": "b0ebf0938c0d3655173dde31292b41be9a0fc137",
+    "zip_sha256": {
+      "linux/amd64": "36bc83a395020a82bd7ee876c18580db6f6232d9f4c18f84d9dcf78da974bc2b",
+      "linux/arm64": "d8cf8655288bb5588a1f5470dd3f3d574c6d50ac3cdfcdb5f0af9b5a25444284"
+    },
     "key": "source_deploy",
     "name": "Deploy from Source",
     "description": "Update THIS wick from source — a branch (develop, a feature branch), a fork or a local checkout — without a release. Runs the deploy-from-source script (.sh on Linux/macOS/Termux, .ps1 on Windows) in the background, outside wick, so it survives the reload it performs. Save a profile once, then deploy with no input.",
@@ -542,6 +695,12 @@
     }
   },
   {
+    "released_at": "2026-12-14T00:29:36Z",
+    "tree": "ad3896ddf6ea638d6a0a3bf0c7c66a17a50f816f",
+    "zip_sha256": {
+      "linux/amd64": "3bb529add1e9066998a8cccbd450893850cb270ff8415585e904ff6a3ea6fb2c",
+      "linux/arm64": "9ddd19933a9616bb2965a1631c4cc173db51861d88633b59ee8c833d5ad16400"
+    },
     "key": "tailscale",
     "name": "Tailscale",
     "description": "Manage a Tailscale tailnet through its API and local CLI, and run remote commands with OpenSSH over Tailscale.",
@@ -570,6 +729,12 @@
     }
   },
   {
+    "released_at": "2026-12-19T16:40:01Z",
+    "tree": "d0f2d9d6a8f5a14ffddb8f903c1193ef4a3c2fd3",
+    "zip_sha256": {
+      "linux/amd64": "dc949af9bb08deccdf3e08e5192386e188b2abd49f3536a1bd430ce7a20a5f15",
+      "linux/arm64": "60f45352384a79df120012e00a793f806557de567275bbc0e2955c3337189604"
+    },
     "key": "tunnel",
     "name": "Tunnel",
     "description": "Configure, start and monitor OpenAI and Cloudflare tunnels from Wick.",
@@ -581,6 +746,12 @@
     }
   },
   {
+    "released_at": "2026-12-14T00:29:34Z",
+    "tree": "3f643f0cf1e953f5fad0a4ed0ef4ddbb54b98637",
+    "zip_sha256": {
+      "linux/amd64": "dc1f36f06acfdf29c49b332fb5f21793550056de01e02ccba3ed7079109ab2e2",
+      "linux/arm64": "6c1e7c8413078733b17b0ce149a30516fb6039c161820d67a60f3b25145c6a46"
+    },
     "key": "ui_skins",
     "name": "Skins",
     "description": "Manage wick skins for the person you act for: css skins restyle wick over a built-in theme, app skins replace the home with their own screen. List, read, validate, install, remove. A personal skin shows for its owner at once; sharing one with everyone (global) needs an admin. Read the wick-ui-skins skill first.",
