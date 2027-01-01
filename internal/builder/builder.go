@@ -129,6 +129,11 @@ func Build(cfg Config) (Result, error) {
 		}
 
 	case "linux":
+		// Existing low-resource deployments install the raw binary directly.
+		if os.Getenv("WICK_DEPLOY_SKIP_DEB") == "1" && !cfg.Installer {
+			fmt.Println("> skipping .deb for source update")
+			break
+		}
 		debPath, err := linux.PackageDeb(cfg.Output, gateArtifact, cfg.AppName, cfg.AppVersion, cfg.GOARCH)
 		if err != nil {
 			return res, fmt.Errorf("package linux deb: %w", err)

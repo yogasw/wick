@@ -66,9 +66,9 @@ run_deploy() {
   fi
 }
 run_deploy 75 "${args[@]}" --low-resource --before-build "$pre" --before-build "$pre" --after-build "$post" --after-build "$post"
-test "$(cat "$TRACE")" = $'before\nbefore\ngo\nnpm\ndf\nafter:75\nafter:75'
+test "$(cat "$TRACE")" = $'go\nnpm\nbefore\nbefore\ndf\nafter:75\nafter:75'
 PRE_EXIT=23 run_deploy 23 "${args[@]}" --low-resource --before-build "$pre" --after-build "$post"
-test "$(cat "$TRACE")" = $'before\nafter:23'
+test "$(cat "$TRACE")" = $'go\nnpm\nbefore\nafter:23'
 POST_EXIT=31 run_deploy 75 "${args[@]}" --low-resource --after-build "$post"
 test "$(cat "$TRACE")" = $'go\nnpm\ndf\nafter:75'
 
