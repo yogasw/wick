@@ -9,10 +9,10 @@ import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 export const logicalSyncRemoved='logical_sync_removed';
 const gone=()=>Response.json({error:logicalSyncRemoved},{status:410});
 class TombstoneObject extends DurableObject{
-  fetch(){return gone();}
-  async alarm(){await this.ctx.storage.deleteAlarm();} // drop alarms left by the old registry
+  override fetch(){return gone();}
+  override async alarm(){await this.ctx.storage.deleteAlarm();} // drop alarms left by the old registry
 }
-class TombstoneEntrypoint extends WorkerEntrypoint{fetch(){return gone();}}
+class TombstoneEntrypoint extends WorkerEntrypoint{override fetch(){return gone();}}
 
 // Durable Object classes (need the deleted_classes migration).
 export class LogicalMappingRegistry extends TombstoneObject{}
