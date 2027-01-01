@@ -268,6 +268,9 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 			return errRebaselinePending
 		}
 		if err := resumeManagedRebaselineSource(ctx, o, dir, meta, nodeID, session, out); err != nil {
+			// Never swallow the reason: log it and record it for
+			// rebaseline-status ("blocking: <reason>").
+			observeRebaselineSupervisor(ctx, o, dir, meta, nodeID, err, os.Stderr)
 			return errRebaselinePending
 		}
 	}
@@ -540,6 +543,7 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 		if scheduledErr != nil {
 			if errors.Is(scheduledErr, sqlitepages.ErrDeltaBudget) || errors.Is(scheduledErr, sqlitepages.ErrVerifiedSchemaDrift) {
 				if e := beginManagedRebaselineSource(ctx, o, dir, meta, nodeID, session, cfg, scheduledErr, out); e != nil {
+					observeRebaselineSupervisor(ctx, o, dir, meta, nodeID, e, os.Stderr)
 					if pending, _ := rebaselineSourcePending(o.state); pending {
 						return errRebaselinePending
 					}

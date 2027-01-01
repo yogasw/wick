@@ -412,9 +412,14 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
   const now = () => Math.floor((d.now ?? Date.now)() / 1000);
   // Manual mode keeps the independently configured env target. Automatic mode
   // takes the source-verified staged schema; a source-sent schema without the
-  // owner opt-in is refused rather than silently ignored.
+  // owner opt-in is refused rather than silently ignored. Automatic mode never
+  // reads REBASELINE_TARGET_SCHEMA_SHA256: a candidate without a schema keeps
+  // the signed prior schema (delta-budget rebaseline), so a stale pin left
+  // from an earlier manual retarget cannot wedge it.
+  const autoSchemaTarget = (native: NativePreparedEnvelopes) =>
+    d.autoApprove === true ? native.targetSchemaSHA256 : d.targetSchema;
   function candidateSchema(native: NativePreparedEnvelopes, prior: unknown) {
-    if (native.targetSchemaSHA256 === undefined) return configuredRebaselineSchema(prior, d.targetSchema);
+    if (native.targetSchemaSHA256 === undefined) return configuredRebaselineSchema(prior, autoSchemaTarget(native));
     if (d.autoApprove !== true) throw deny();
     configuredRebaselineSchema(prior);
     return configuredRebaselineSchema(prior, native.targetSchemaSHA256);
@@ -603,7 +608,7 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       preparationSHA256:await nativeRebaselinePreparationDigest(p),candidateSHA256:await nativeRebaselineCandidateDigest(row.native),
       proposalSHA256:row.digest,priorPhysicalProvisionSHA256:p.priorPhysicalProvisionSHA256,headGeneration:p.priorHead.generation,
       headReceiptSHA256:p.priorHead.receiptSHA256,baselineCurrentReceiptSHA256:current.evidence.baselineCurrentReceiptSHA256,
-      targetSchemaSHA256:row.native.targetSchemaSHA256!==undefined&&d.autoApprove===true?configuredRebaselineSchema(current.priorSchema,row.native.targetSchemaSHA256):configuredRebaselineSchema(current.priorSchema,d.targetSchema),currentEvidenceSHA256:await physicalHex(JSON.stringify(current.evidence))};
+      targetSchemaSHA256:configuredRebaselineSchema(current.priorSchema,autoSchemaTarget(row.native)),currentEvidenceSHA256:await physicalHex(JSON.stringify(current.evidence))};
     if(!validContinuationScope(s)||row.proposal.operationId!==p.operationId||row.proposal.workspace!==p.workspace||row.proposal.sourceNode!==p.sourceNode||row.proposal.graphId!==p.graphId||!eq(row.native.preparation,p)||row.proposal.schemaSHA256!==s.targetSchemaSHA256)throw deny();
     return s;
   }

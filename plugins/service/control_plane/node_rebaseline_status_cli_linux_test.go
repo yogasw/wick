@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 )
 
 func TestRebaselineStatusReportsLocalState(t *testing.T) {
@@ -53,6 +55,27 @@ func TestRebaselineStatusReportsLocalState(t *testing.T) {
 	check("active=true", "blocking: none")
 	os.Remove(filepath.Join(c.state, rebaselineActiveFile))
 	check("(expired)", "blocking: rebaseline_attempt_expired")
+
+	// Linked retry: the expired root is superseded; the newest attempt and the
+	// supervisor observation (live vs target schema, exact reason) decide.
+	next := strings.Repeat("f", 64)
+	rec, _ := json.Marshal(rebaselineExpiredRecoveryRecord{Decision: nodeclient.RebaselineExpiredRecovery{Status: "expired-unsigned-abandoned"}, NextOperationID: next})
+	os.WriteFile(filepath.Join(c.state, "rebaseline-"+op, rebaselineExpiredRecoveryFile), rec, 0o600)
+	os.MkdirAll(filepath.Join(c.state, "rebaseline-"+next), 0o700)
+	pinned, live := strings.Repeat("7", 64), strings.Repeat("9", 64)
+	sel, _ := json.Marshal(rebaselineSchemaSelection{OperationID: next, TargetSchemaSHA256: pinned})
+	os.WriteFile(filepath.Join(c.state, "rebaseline-"+next, rebaselineSchemaSelectionFile), sel, 0o600)
+	check("current attempt: "+next+" depth 1 unprepared", "target "+pinned, "chain root "+op+" is superseded", "supervisor: no observation yet", "blocking: rebaseline_attempt_unprepared")
+	obs, _ := json.Marshal(rebaselineSupervisorObservation{CheckedAt: 1, OperationID: next, Depth: 1, Stage: "schema-selected-unprepared",
+		TargetSchemaSHA256: pinned, LiveSchemaSHA256: live, PriorSchemaSHA256: strings.Repeat("1", 64), Reason: "rebaseline_live_schema_mismatch: synthetic"})
+	os.WriteFile(filepath.Join(c.state, rebaselineSupervisorObservationFile), obs, 0o600)
+	check("schema: live "+live+" target "+pinned, "(MISMATCH)", "blocking: rebaseline_attempt_unprepared, rebaseline_live_schema_mismatch: synthetic")
+	if strings.Contains(out.String(), "rebaseline_attempt_expired") {
+		t.Fatalf("superseded expired root reported as blocking:\n%s", out)
+	}
+	os.Remove(filepath.Join(c.state, rebaselineSupervisorObservationFile))
+	os.Remove(filepath.Join(c.state, "rebaseline-"+op, rebaselineExpiredRecoveryFile))
+	os.RemoveAll(filepath.Join(c.state, "rebaseline-"+next))
 
 	// A Join trust (Join-source role) next to it changes nothing for validation.
 	joinPath := defaultReplicaTrustFile(c.home)

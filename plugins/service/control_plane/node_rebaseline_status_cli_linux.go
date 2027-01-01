@@ -74,20 +74,17 @@ func (c *rebaselineCLI) status(args []string) error {
 		}
 		prep := "none"
 		var p rebaselinePreparation
+		rootPrepared := false
 		if raw, e := nodeRead(filepath.Join(c.state, rebaselinePreparationFile), 64<<10); e == nil {
 			if json.Unmarshal(raw, &p) != nil || p.ExpiresAt == 0 {
 				prep = "unreadable"
 				blocking = append(blocking, "rebaseline_preparation_invalid")
 			} else {
+				rootPrepared = true
 				exp := time.Unix(p.ExpiresAt, 0).UTC()
 				prep = fmt.Sprintf("operation %s expires %s", p.OperationID, exp.Format(time.RFC3339))
-				if active != nil {
-					if time.Now().After(exp) {
-						prep += " (expired)"
-						blocking = append(blocking, "rebaseline_attempt_expired")
-					} else {
-						blocking = append(blocking, "rebaseline_pending")
-					}
+				if time.Now().After(exp) {
+					prep += " (expired)"
 				}
 			}
 			clear(raw)
@@ -103,6 +100,36 @@ func (c *rebaselineCLI) status(args []string) error {
 				names = append(names, f.Name())
 			}
 			fmt.Fprintf(w, "  %s: %s\n", a, strings.Join(names, ", "))
+		}
+		if rootPrepared && active != nil {
+			// The top-level preparation is the chain root and the durable write
+			// fence; it stays until activation. What matters is the newest
+			// linked attempt, not the root's own expiry.
+			cur := statusCurrentAttempt(c.state, p)
+			fmt.Fprintf(w, "current attempt: %s depth %d %s\n", cur.op, cur.depth, cur.describe())
+			if cur.depth > 0 {
+				fmt.Fprintf(w, "  chain root %s is superseded (kept as the write fence until activation)\n", p.OperationID)
+			}
+			blocking = append(blocking, cur.code)
+			if obs, e := readRebaselineObservation(c.state); e == nil {
+				fmt.Fprintf(w, "supervisor: checked %s operation %s stage %s\n", time.Unix(obs.CheckedAt, 0).UTC().Format(time.RFC3339), obs.OperationID, obs.Stage)
+				live := obs.LiveSchemaSHA256
+				if live == "" {
+					live = "unavailable (" + obs.LiveSchemaError + ")"
+				}
+				match := "MISMATCH"
+				if obs.LiveSchemaSHA256 != "" && obs.LiveSchemaSHA256 == obs.TargetSchemaSHA256 {
+					match = "match"
+				}
+				fmt.Fprintf(w, "schema: live %s target %s prior %s (%s)\n", live, obs.TargetSchemaSHA256, obs.PriorSchemaSHA256, match)
+				if obs.Reason != "" {
+					blocking = append(blocking, obs.Reason)
+				}
+			} else if !errors.Is(e, os.ErrNotExist) {
+				fmt.Fprintf(w, "supervisor: observation unreadable (%v)\n", e)
+			} else {
+				fmt.Fprintln(w, "supervisor: no observation yet (recorded on the next supervisor cycle)")
+			}
 		}
 	}
 
@@ -166,4 +193,79 @@ func (c *rebaselineCLI) status(args []string) error {
 		fmt.Fprintf(w, "blocking: %s (local view; Gate Devices page shows the live stage)\n", strings.Join(blocking, ", "))
 	}
 	return nil
+}
+
+type statusAttempt struct {
+	op, code, stage string
+	depth           int
+	expiresAt       int64
+	target          string
+}
+
+func (a statusAttempt) describe() string {
+	d := a.stage
+	if a.expiresAt > 0 {
+		d += " expires " + time.Unix(a.expiresAt, 0).UTC().Format(time.RFC3339)
+	}
+	if a.target != "" {
+		d += " target " + a.target
+	}
+	return d
+}
+
+// statusCurrentAttempt follows rebaseline-expired-recovery.json next links
+// from the root preparation (read-only diagnostic; the supervisor verifies
+// the same links cryptographically).
+func statusCurrentAttempt(state string, root rebaselinePreparation) statusAttempt {
+	cur := statusAttempt{op: root.OperationID, expiresAt: root.ExpiresAt, target: statusSelectionTarget(state)}
+	for i := 0; i < 64; i++ {
+		var r rebaselineExpiredRecoveryRecord
+		raw, e := nodeRead(filepath.Join(state, "rebaseline-"+cur.op, rebaselineExpiredRecoveryFile), 8192)
+		if e != nil || json.Unmarshal(raw, &r) != nil || r.Decision.Status != "expired-unsigned-abandoned" || !recoveryFingerprint.MatchString(r.NextOperationID) {
+			break
+		}
+		next := statusAttempt{op: r.NextOperationID, depth: cur.depth + 1, target: cur.target}
+		dir := filepath.Join(state, "rebaseline-"+next.op)
+		if t := statusSelectionTarget(dir); t != "" {
+			next.target = t
+		}
+		var rt rebaselineSchemaRetarget
+		if raw, e := nodeRead(filepath.Join(dir, rebaselineSchemaRetargetFile), 8192); e == nil && json.Unmarshal(raw, &rt) == nil {
+			next.target = rt.TargetSchemaSHA256
+		}
+		var p rebaselinePreparation
+		if raw, e := nodeRead(filepath.Join(dir, rebaselinePreparationFile), 64<<10); e == nil && json.Unmarshal(raw, &p) == nil {
+			next.expiresAt = p.ExpiresAt
+		}
+		cur = next
+	}
+	switch {
+	case cur.expiresAt == 0:
+		cur.stage, cur.code = "unprepared (schema selected, no preparation yet)", "rebaseline_attempt_unprepared"
+	case time.Now().Unix() >= cur.expiresAt:
+		cur.stage, cur.code = "prepared (expired, awaiting release)", "rebaseline_attempt_expired"
+	default:
+		cur.stage, cur.code = "prepared", "rebaseline_pending"
+	}
+	return cur
+}
+
+func statusSelectionTarget(dir string) string {
+	var sel rebaselineSchemaSelection
+	if raw, e := nodeRead(filepath.Join(dir, rebaselineSchemaSelectionFile), 8192); e == nil && json.Unmarshal(raw, &sel) == nil {
+		return sel.TargetSchemaSHA256
+	}
+	return ""
+}
+
+func readRebaselineObservation(state string) (rebaselineSupervisorObservation, error) {
+	var obs rebaselineSupervisorObservation
+	raw, e := nodeRead(filepath.Join(state, rebaselineSupervisorObservationFile), 8192)
+	if e != nil {
+		return obs, e
+	}
+	if json.Unmarshal(raw, &obs) != nil {
+		return obs, errors.New("rebaseline_observation_invalid: not a supervisor observation record")
+	}
+	return obs, nil
 }

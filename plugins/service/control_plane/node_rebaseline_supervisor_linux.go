@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -54,14 +55,14 @@ type rebaselineSourceCompleted struct {
 func readRebaselineSourceAnchor(o nodeOptions, cfg loadedPhysical, path string) (rebaselineSourceAnchor, error) {
 	var a rebaselineSourceAnchor
 	if os.Geteuid() != 0 || !canonicalNodePath(path) {
-		return a, errRebaselineSource
+		return a, rebaselineStop("rebaseline_anchor_unavailable", "supervisor is not root or anchor path is not canonical")
 	}
 	if !rootOwnedRebaselinePath(path) {
-		return a, errRebaselineSource
+		return a, rebaselineStop("rebaseline_anchor_unavailable", path+" must be a root-owned 0600 file under root-owned parents")
 	}
 	raw, e := nodeRead(path, 8192)
 	if e != nil {
-		return a, e
+		return a, rebaselineStop("rebaseline_anchor_unavailable", "read "+path+": "+e.Error())
 	}
 	defer clear(raw)
 	if !decodeCanonicalBaseline(raw, &a) || a.Format != rebaselineSourceAnchorFormat ||
@@ -71,34 +72,42 @@ func readRebaselineSourceAnchor(o nodeOptions, cfg loadedPhysical, path string) 
 		(a.RetrySchemaApproval != nil && (!a.RetrySchemaApproval.valid() || a.TargetSchemaSHA256 == nil ||
 			*a.TargetSchemaSHA256 != a.RetrySchemaApproval.TargetSchemaSHA256)) ||
 		(a.RetryContinuationApproval != nil && (!a.RetryContinuationApproval.valid() || a.TargetSchemaSHA256 == nil || *a.TargetSchemaSHA256 != a.RetryContinuationApproval.TargetSchemaSHA256)) {
-		return a, errRebaselineSource
+		return a, rebaselineStop("rebaseline_anchor_invalid", "anchor format/identity/pins do not match this node's signed workspace, node and graph")
 	}
 	old, e := readPreparedEnvelopeMode(o.state, a.Workspace, a.SourceNode, true)
 	if e != nil {
-		return a, errRebaselineSource
+		return a, rebaselineStop("rebaseline_anchor_invalid", "prior prepared workspace envelope unreadable")
 	}
 	defer clear(old.Ciphertext)
 	if old.Intent.RecoveryFingerprint != a.WorkspaceRecoveryFingerprint || old.Intent.KeyID != cfg.policy.Remote.BaselineKeyID || old.Intent.KeyEpoch != cfg.policy.Remote.BaselineKeyEpoch {
-		return a, errRebaselineSource
+		return a, rebaselineStop("rebaseline_anchor_invalid", "workspaceRecoveryFingerprint or baseline key does not match the prior workspace envelope")
 	}
 	if !rootOwnedRebaselinePath(a.WorkspaceRecoveryPublicPath) {
-		return a, errRebaselineSource
+		return a, rebaselineStop("rebaseline_anchor_invalid", "workspaceRecoveryPublicPath must be root-owned 0600")
 	}
 	pub, e := nodeRead(a.WorkspaceRecoveryPublicPath, 4096)
 	defer clear(pub)
 	if e != nil || provisioningHash(pub) != a.WorkspaceRecoveryFingerprint {
-		return a, errRebaselineSource
+		return a, rebaselineStop("rebaseline_anchor_invalid", "workspace recovery public key does not reproduce workspaceRecoveryFingerprint")
 	}
-	// Automatic mode has no pinned target: the pending attempt's immutable
-	// retained schema selection (verified offline at begin) is the target.
-	if a.AutoRebaseline && a.TargetSchemaSHA256 == nil {
-		if attempt, e := resolveRebaselineAttempt(o.state, cfg); e == nil &&
-			attempt.TargetSchema != cfg.policy.Source.Capture.ExpectedSchema && recoveryFingerprint.MatchString(attempt.TargetSchema) {
-			t := attempt.TargetSchema
-			a.TargetSchemaSHA256 = &t
-		}
+	if a.AutoRebaseline {
+		a.TargetSchemaSHA256, a.RetrySchemaApproval = autoRebaselineAnchorTarget(o.state, cfg), nil
 	}
 	return a, nil
+}
+
+// Automatic mode ignores a manual target pin and a manual retry-schema
+// approval (both may be stale after a core upgrade). The target is the
+// pending attempt's immutable retained selection or recorded retarget, which
+// the supervisor keeps equal to the live schema; with no attempt yet, begin
+// takes the verified drift digest. Same schema as the signed prior -> nil.
+func autoRebaselineAnchorTarget(state string, cfg loadedPhysical) *string {
+	attempt, e := resolveRebaselineAttempt(state, cfg)
+	if e != nil || attempt.TargetSchema == cfg.policy.Source.Capture.ExpectedSchema || !recoveryFingerprint.MatchString(attempt.TargetSchema) {
+		return nil
+	}
+	t := attempt.TargetSchema
+	return &t
 }
 
 // Automatic mode target: the schema digest the verified drift error names.
@@ -222,27 +231,32 @@ func recordRebaselineSourceComplete(child *os.File, cfg loadedPhysical, p nodeBa
 // it. The root-protected anchor is absent by default.
 func beginManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File, meta nodePinned, node string, session *nodeclient.Session, cfg loadedPhysical, trigger error, out io.Writer) error {
 	if _, e := os.Lstat(filepath.Join(o.state, rebaselineActiveFile)); !os.IsNotExist(e) {
-		return errRebaselinePending
+		return rebaselineWait("rebaseline_active_present", "an active rebaseline selection already exists")
 	}
 	a, e := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
 	if e != nil {
 		return e
 	}
 	target := a.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema)
-	if a.AutoRebaseline && a.TargetSchemaSHA256 == nil {
+	if a.AutoRebaseline {
 		target = autoRebaselineSchemaTarget(cfg.policy.Source.Capture.ExpectedSchema, trigger)
 	}
-	if a.RetrySchemaApproval != nil || !rebaselineSchemaTriggerAllowed(cfg.policy.Source.Capture.ExpectedSchema, target, trigger) {
-		return errRebaselineSource
+	if a.RetrySchemaApproval != nil {
+		return rebaselineStop("rebaseline_retry_approval_without_attempt", "anchor retrySchemaApproval is set but no attempt is pending")
 	}
-	if target != cfg.policy.Source.Capture.ExpectedSchema && checkRebaselineSourceSchema(ctx, cfg.policy.Source, target) != nil {
-		return errRebaselineSource
+	if !rebaselineSchemaTriggerAllowed(cfg.policy.Source.Capture.ExpectedSchema, target, trigger) {
+		return rebaselineStop("rebaseline_trigger_target_mismatch", "trigger does not name target schema "+target+" (pinned anchor target differs from the verified drift digest)")
+	}
+	if target != cfg.policy.Source.Capture.ExpectedSchema {
+		if e = checkRebaselineSourceSchema(ctx, cfg.policy.Source, target); e != nil {
+			return e
+		}
 	}
 	op := provisioningHash([]byte("wick/control-plane-rebaseline-native-operation/v1\x00" + cfg.digest))
 	// Retain immutable schema selection BEFORE the durable preparation marker.
 	// A crash between key preparation and proposal cannot retarget the stage.
 	if retainRebaselineSchemaSelection(dir, cfg, op, target) != nil {
-		return errRebaselineSource
+		return rebaselineStop("rebaseline_schema_selection_conflict", "a different schema selection is already retained for operation "+op)
 	}
 
 	if e = runNativeRebaselineSource(ctx, o, dir, meta, node, session, op, a.WorkspaceRecoveryPublicPath, target, out); e != nil {
@@ -257,7 +271,7 @@ func beginManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.Fi
 func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File, meta nodePinned, node string, session *nodeclient.Session, out io.Writer) error {
 	cfg, e := loadOriginalPhysicalProvision(o, dir, meta, node)
 	if e != nil {
-		return e
+		return rebaselineStop("rebaseline_original_policy_unavailable", "original physical provision does not load: "+e.Error())
 	}
 	a, e := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
 	if e != nil {
@@ -265,16 +279,16 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 	}
 	attempt, e := resolveRebaselineAttempt(o.state, cfg)
 	if e != nil {
-		return e
+		return rebaselineAttemptError(e)
 	}
 	target := a.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema)
 	if target != attempt.TargetSchema && (a.RetrySchemaApproval == nil || a.RetrySchemaApproval.TargetSchemaSHA256 != target ||
 		attempt.Preparation != nil || attempt.SchemaRetarget != nil || !exactRetrySchemaRetarget(cfg, attempt, *a.RetrySchemaApproval)) {
-		return errRebaselineSource
+		return rebaselineStop("rebaseline_anchor_target_mismatch", "anchor targetSchemaSHA256 "+target+" differs from attempt "+attempt.OperationID+" target "+attempt.TargetSchema+" and no exact retrySchemaApproval covers it (set autoRebaseline=true or fix the pin)")
 	}
 	child, e := ensureRebaselineAttemptChild(dir, attempt.OperationID)
 	if e != nil {
-		return e
+		return rebaselineStop("rebaseline_attempt_dir_unavailable", "attempt directory for "+attempt.OperationID+": "+e.Error())
 	}
 	defer child.Close()
 	if target != attempt.TargetSchema {
@@ -290,19 +304,19 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 				}
 				return nil
 			}) != nil {
-			return errRebaselineSource
+			return rebaselineStop("rebaseline_manual_retarget_failed", "manual retrySchemaApproval for "+attempt.OperationID+" refused (live schema differs from the pin or attempt already prepared)")
 		}
 		attempt, e = resolveRebaselineAttempt(o.state, cfg)
 		if e != nil || attempt.OperationID != a.RetrySchemaApproval.OperationID || attempt.TargetSchema != target ||
 			attempt.SchemaRetarget == nil || *attempt.SchemaRetarget != *a.RetrySchemaApproval || attempt.Preparation != nil {
-			return errRebaselineSource
+			return rebaselineStop("rebaseline_manual_retarget_failed", "manual retarget recorded but the attempt chain does not resolve to it")
 		}
 	}
 	if attempt.ContinuationApproval != nil && (a.RetryContinuationApproval == nil || *a.RetryContinuationApproval != *attempt.ContinuationApproval) {
-		return errRebaselinePending
+		return rebaselineWait("rebaseline_continuation_required", "attempt "+attempt.OperationID+" needs the owner continuation approval in the anchor")
 	}
-	if attempt.SchemaRetarget != nil && (a.RetrySchemaApproval == nil || *a.RetrySchemaApproval != *attempt.SchemaRetarget) {
-		return errRebaselineSource
+	if attempt.SchemaRetarget != nil && !a.AutoRebaseline && (a.RetrySchemaApproval == nil || *a.RetrySchemaApproval != *attempt.SchemaRetarget) {
+		return rebaselineStop("rebaseline_retarget_approval_mismatch", "attempt "+attempt.OperationID+" was retargeted but the anchor retrySchemaApproval no longer matches it")
 	}
 	if attempt.Preparation != nil {
 		ref, e := readRebaselineSourceReference(child)
@@ -312,31 +326,31 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 			}
 			complete, cerr := rebaselineSourceCompletedLocally(child, attempt.OperationID, ref.ProposalSHA256)
 			if cerr != nil {
-				return cerr
+				return rebaselineStop("rebaseline_completion_marker_invalid", cerr.Error())
 			}
 			if complete {
-				return errRebaselinePending
+				return rebaselineWait("rebaseline_awaiting_activation", "staged source complete for "+attempt.OperationID+"; waiting for activation")
 			}
 		} else if !os.IsNotExist(e) {
-			return e
+			return rebaselineStop("rebaseline_proposal_reference_invalid", "attempt "+attempt.OperationID+": "+e.Error())
 		}
 		if attempt.Preparation.ExpiresAt <= time.Now().Unix() {
 			if e = recoverManagedExpiredRebaseline(ctx, o, dir, child, meta, node, session, cfg, attempt); !errors.Is(e, errRebaselinePending) {
-				return e
+				return rebaselineWrap(e, "rebaseline_expired_recovery_failed", "expired attempt "+attempt.OperationID+" not released by authority")
 			}
 			next, e := linkedRetryAfterRecovery(ctx, o.state, cfg, attempt)
 			if e != nil {
-				return e
+				return rebaselineWrap(e, "rebaseline_retry_link_pending", "no linked retry after expired attempt "+attempt.OperationID)
 			}
 			if next.ContinuationApproval != nil {
 				current, e := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
 				if e != nil || current.RetryContinuationApproval == nil || *current.RetryContinuationApproval != *next.ContinuationApproval || current.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema) != next.TargetSchema {
-					return errRebaselinePending
+					return rebaselineWait("rebaseline_continuation_required", "retry "+next.OperationID+" needs the owner continuation approval in the anchor")
 				}
 			}
 			nextChild, e := ensureRebaselineAttemptChild(dir, next.OperationID)
 			if e != nil {
-				return e
+				return rebaselineStop("rebaseline_attempt_dir_unavailable", "attempt directory for "+next.OperationID+": "+e.Error())
 			}
 			defer nextChild.Close()
 			child, attempt = nextChild, next
@@ -346,11 +360,109 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 		// Continue the exact newly linked attempt immediately, or restore
 		// its private schema marker after a crash. No old write is reopened.
 		if attempt.SchemaRetarget == nil && retainRebaselineSchemaSelection(child, cfg, attempt.OperationID, attempt.TargetSchema) != nil {
-			return errRebaselineSource
+			return rebaselineStop("rebaseline_schema_selection_conflict", "attempt "+attempt.OperationID+" already retains a different schema selection")
+		}
+		if a.AutoRebaseline {
+			readLive := func(c context.Context) (string, error) {
+				return readRebaselineSourceSchema(c, cfg.policy.Source, func(string) bool { return true })
+			}
+			if attempt, e = autoRetargetRebaselineAttempt(ctx, o.state, child, cfg, attempt, readLive, rebaselineAutoConfigured); e != nil {
+				return e
+			}
 		}
 	}
 	if e = runNativeRebaselineSource(ctx, o, dir, meta, node, session, attempt.OperationID, a.WorkspaceRecoveryPublicPath, attempt.TargetSchema, out); e != nil {
 		return e
 	}
 	return errRebaselinePending
+}
+
+// rebaselineAttemptError names why the retained attempt chain does not resolve.
+func rebaselineAttemptError(e error) error {
+	if errors.Is(e, errRebaselinePending) {
+		return rebaselineWrap(e, "rebaseline_retry_limit_or_continuation", "attempt chain needs an owner continuation (manual mode retry limit or a recorded continuation grant)")
+	}
+	return rebaselineWrap(e, "rebaseline_attempt_chain_invalid", "retained attempt chain does not verify against the current signed physical policy: "+e.Error())
+}
+
+// rebaselineWrap keeps an already specific reason; otherwise it attaches one
+// to the original sentinel (pending stays pending, anything else is a stop).
+func rebaselineWrap(e error, code, detail string) error {
+	var stop *rebaselineStopError
+	if errors.As(e, &stop) {
+		return e
+	}
+	if errors.Is(e, errRebaselinePending) {
+		return rebaselineWait(code, detail)
+	}
+	if e == nil {
+		return nil
+	}
+	return &rebaselineStopError{base: e, code: code, detail: detail}
+}
+
+const rebaselineSupervisorObservationFile = "rebaseline-supervisor-observation.json"
+
+// rebaselineSupervisorObservation is diagnostic only (like the physical
+// recovery stage): it never authorizes anything and is never read back by
+// the supervisor. rebaseline-status prints it as the exact blocking reason.
+type rebaselineSupervisorObservation struct {
+	CheckedAt            int64  `json:"checkedAt"`
+	Reason               string `json:"reason"`
+	OperationID          string `json:"operationId,omitempty"`
+	Depth                int    `json:"depth"`
+	Stage                string `json:"stage,omitempty"`
+	PreparationExpiresAt int64  `json:"preparationExpiresAt,omitempty"`
+	PriorSchemaSHA256    string `json:"priorSchemaSHA256,omitempty"`
+	TargetSchemaSHA256   string `json:"targetSchemaSHA256,omitempty"`
+	LiveSchemaSHA256     string `json:"liveSchemaSHA256,omitempty"`
+	LiveSchemaError      string `json:"liveSchemaError,omitempty"`
+}
+
+// observeRebaselineSupervisor records and logs why resume stopped. Reads only
+// local state and the live catalog digest; every failure is reported in the
+// record instead of being dropped.
+func observeRebaselineSupervisor(ctx context.Context, o nodeOptions, dir *os.File, meta nodePinned, node string, result error, log io.Writer) rebaselineSupervisorObservation {
+	obs := rebaselineSupervisorObservation{CheckedAt: time.Now().Unix(), Reason: rebaselineStopReason(result)}
+	if cfg, e := loadOriginalPhysicalProvision(o, dir, meta, node); e == nil {
+		obs.PriorSchemaSHA256 = cfg.policy.Source.Capture.ExpectedSchema
+		if attempt, e := resolveRebaselineAttempt(o.state, cfg); e == nil {
+			obs.OperationID, obs.Depth, obs.TargetSchemaSHA256 = attempt.OperationID, attempt.Depth, attempt.TargetSchema
+			obs.Stage = rebaselineAttemptStage(attempt)
+			if attempt.Preparation != nil {
+				obs.PreparationExpiresAt = attempt.Preparation.ExpiresAt
+			}
+		} else {
+			obs.Stage = "unresolved: " + e.Error()
+		}
+		if live, e := readRebaselineSourceSchema(ctx, cfg.policy.Source, func(string) bool { return true }); e == nil {
+			obs.LiveSchemaSHA256 = live
+		} else {
+			obs.LiveSchemaError = e.Error()
+		}
+	} else {
+		obs.Stage = "original policy unavailable: " + e.Error()
+	}
+	if raw, e := json.Marshal(obs); e == nil {
+		if e = replacePhysicalMetadata(dir, rebaselineSupervisorObservationFile, raw); e != nil && log != nil {
+			fmt.Fprintf(log, "control_plane rebaseline: observation not recorded: %v\n", e)
+		}
+	}
+	if log != nil {
+		fmt.Fprintf(log, "control_plane rebaseline: blocking: %s (operation %s depth %d stage %s target %s live %s%s)\n",
+			obs.Reason, obs.OperationID, obs.Depth, obs.Stage, obs.TargetSchemaSHA256, obs.LiveSchemaSHA256, obs.LiveSchemaError)
+	}
+	return obs
+}
+
+func rebaselineAttemptStage(a rebaselineAttempt) string {
+	switch {
+	case a.Preparation == nil && a.SchemaRetarget != nil:
+		return "retargeted-unprepared"
+	case a.Preparation == nil:
+		return "schema-selected-unprepared"
+	case a.Preparation.ExpiresAt <= time.Now().Unix():
+		return "prepared-expired"
+	}
+	return "prepared"
 }

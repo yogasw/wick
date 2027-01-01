@@ -590,25 +590,33 @@ func retainRebaselineProposalReference(child *os.File, ref nodeclient.Rebaseline
 
 func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File, meta nodePinned, node string, session *nodeclient.Session, operationID, workspacePublic, targetSchema string, out io.Writer) error {
 	if session == nil || dir == nil || ctx.Err() != nil {
-		return errRebaselineSource
+		return rebaselineStop("rebaseline_session_unavailable", "no enrolled session or the supervisor is stopping")
 	}
 	cfg, err := loadPhysicalProvision(o, dir, meta, node)
-	if err != nil || !recoveryFingerprint.MatchString(targetSchema) {
-		return errRebaselineSource
+	if err != nil {
+		return rebaselineStop("rebaseline_physical_policy_unavailable", "physical provision does not load: "+err.Error())
+	}
+	if !recoveryFingerprint.MatchString(targetSchema) {
+		return rebaselineStop("rebaseline_target_schema_invalid", "attempt target schema digest is malformed")
 	}
 	anchor, err := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
-	if err != nil || anchor.WorkspaceRecoveryPublicPath != workspacePublic || !rebaselineAnchorMatchesAttempt(o.state, cfg, operationID, targetSchema, anchor) {
-		return errRebaselineSource
+	if err != nil {
+		return err
+	}
+	if anchor.WorkspaceRecoveryPublicPath != workspacePublic || !rebaselineAnchorMatchesAttempt(o.state, cfg, operationID, targetSchema, anchor) {
+		return rebaselineStop("rebaseline_anchor_attempt_mismatch", "anchor no longer matches attempt "+operationID+" target "+targetSchema)
 	}
 	if verifyRebaselineSchemaSelection(o.state, cfg, operationID, targetSchema) != nil {
-		return errRebaselineSource
+		return rebaselineStop("rebaseline_schema_selection_mismatch", "retained schema selection for "+operationID+" does not equal target "+targetSchema)
 	}
-	if targetSchema != cfg.policy.Source.Capture.ExpectedSchema && checkRebaselineSourceSchema(ctx, cfg.policy.Source, targetSchema) != nil {
-		return errRebaselineSource
+	if targetSchema != cfg.policy.Source.Capture.ExpectedSchema {
+		if err = checkRebaselineSourceSchema(ctx, cfg.policy.Source, targetSchema); err != nil {
+			return err
+		}
 	}
 	prepared, err := prepareNativeRebaseline(ctx, o, dir, meta, node, session, operationID, workspacePublic)
 	if err != nil {
-		return err
+		return rebaselineWrap(err, "rebaseline_preparation_failed", "preparing attempt "+operationID+": "+err.Error())
 	}
 	child, err := openNodeStateDirectory(filepath.Join(o.state, "rebaseline-"+operationID))
 	if err != nil {
