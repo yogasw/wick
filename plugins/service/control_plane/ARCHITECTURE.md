@@ -30,7 +30,7 @@ scopes.
 |---|---|---|
 | Device key | each node (root-owned state dir) | Proves identity to Gate |
 | Source local recovery key | source node | Opens the source's own snapshot/delta keys |
-| Workspace recovery key (shared workspace key) | KMS (`WORKSPACE_RECOVERY_PRIVATE`) + every approved device (`workspace-key.json` in the Join permit dir) | Released once per device after the owner-approved Join, sealed to the device's Join recovery key (`kms/workspace-key-release.ts`). Later baselines reach the device as the original workspace-recovery envelope (no per-device rewrap) |
+| Workspace recovery key (shared workspace key) | KMS (`WORKSPACE_RECOVERY_PRIVATE`) + every approved device, in memory only (fetched through Gate after start, never written to disk; the legacy `workspace-key.json` is deleted after a successful fetch) | Released once per device after the owner-approved Join, sealed to the device's Join recovery key (`kms/workspace-key-release.ts`). Later baselines reach the device as the original workspace-recovery envelope (no per-device rewrap) |
 | Baseline policy signing key | Security Worker secret | Signs baseline/rebaseline approvals and source Join trust |
 | Chunk receipt key | Security/signing Worker secret | Signs receipts and rebaseline activation |
 
@@ -38,12 +38,15 @@ scopes.
 
 - **Workspace key rotation on revoke** (deferred). Today revoke stops every future release to that device:
   the Join restore policy marks the node revoked (no new permit, artifact, key release or pass-through) and
-  forgets its release record. A revoked device still holds the key it already received. Rotation needs
+  forgets its release record. The key lives only in device memory, so after a restart a revoked device cannot
+  fetch it again; rotation is only needed against a device that copied the key while it was running. Rotation needs
   epoched workspace keys in a Security DO, an owner-signed rotation record the source adopts instead of the
   root-owned `WorkspaceRecoveryPublicPath`, a forced rebaseline, and re-release to remaining devices.
-- **Mirror physical-delta follower**. Mirrors refresh between baselines only through logical delivery; a
-  follower that applies physical deltas with the shared workspace key is needed before continuous logical
-  sync can be removed (keeping one-time Merge).
+- **Mirror physical-delta follower**. The apply engine exists (`mirror_follower_linux.go`: strict receipt
+  order, replay into a private image, atomic swap under the core write fence, lineage switch on rebaseline).
+  Still missing before continuous logical sync can be removed: the source wraps each delta key to the
+  workspace key (new `workspace-delta` envelope purpose), recipient read leases for the source's delta
+  receipts/chunks, and the node loop + Gate status. Gate Join then stops requiring the logical ingress.
 
 ## Settings (Worker env)
 
