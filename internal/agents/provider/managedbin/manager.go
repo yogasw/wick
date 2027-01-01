@@ -1,6 +1,7 @@
 package managedbin
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -560,7 +561,14 @@ func (m *Manager) runVersion(ctx context.Context, typ, bin string) (raw, parsed 
 	if m.Wrap != nil {
 		cmd.Env = append(cmd.Env, scopeBusEnv()...)
 	}
-	b, err := cmd.CombinedOutput()
+	// The memory guard re-execs Wick, whose startup logs go to stderr.
+	// Only consult stderr for CLIs that print no version on stdout.
+	var diagnostics bytes.Buffer
+	cmd.Stderr = &diagnostics
+	b, err := cmd.Output()
+	if len(bytes.TrimSpace(b)) == 0 || (err != nil && diagnostics.Len() > 0) {
+		b = diagnostics.Bytes()
+	}
 	raw = strings.TrimSpace(string(b))
 	if first, _, _ := strings.Cut(raw, "\n"); first != "" {
 		raw = strings.TrimSpace(first)

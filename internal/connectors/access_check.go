@@ -55,25 +55,33 @@ func (s *Service) sessionPolicy(sessionID, connectorID string) string {
 	return s.sessionPolicyFn(sessionID, connectorID)
 }
 
-// subjectConfigKeys are the instance config keys a rule may read. Only
-// names of things, never credentials.
-var subjectConfigKeys = []string{
-	"app_code", "app_id", "appCode", "appId", "appid", "app",
-	"env", "environment", "base_url", "workspace", "project", "repo", "repository",
+// subjectConfig is the part of an instance's config a rule may read:
+// every key the connector declares as not secret. Which keys those are
+// comes from the connector's own config schema, so no connector needs a
+// rule-side list; undeclared keys and encrypted values never leave.
+func subjectConfig(mod connector.Module, all map[string]string) map[string]string {
+	out := map[string]string{}
+	for _, spec := range mod.Configs {
+		if spec.IsSecret {
+			continue
+		}
+		v := all[spec.Key]
+		if v == "" || strings.HasPrefix(v, "wick_enc_") || strings.HasPrefix(v, "wick_cenc_") {
+			continue
+		}
+		out[spec.Key] = v
+	}
+	return out
 }
 
 // SubjectConfigOf is subjectConfig for a config map held elsewhere (a
-// session connector's own config).
-func SubjectConfigOf(all map[string]string) map[string]string { return subjectConfig(all) }
-
-func subjectConfig(all map[string]string) map[string]string {
-	out := map[string]string{}
-	for _, k := range subjectConfigKeys {
-		if v, ok := all[k]; ok && v != "" && !strings.HasPrefix(v, "wick_enc_") {
-			out[k] = v
-		}
+// session connector's own config), read against its base connector key.
+func (s *Service) SubjectConfigOf(key string, all map[string]string) map[string]string {
+	mod, ok := s.Module(key)
+	if !ok {
+		return map[string]string{}
 	}
-	return out
+	return subjectConfig(mod, all)
 }
 
 // AccessCheck answers a refused op: the user it may run as instead
@@ -103,9 +111,9 @@ func (s *Service) SetRuleGate(f RuleGate) { s.ruleGate = f }
 func (s *Service) accessQuery(ctx context.Context, p ExecuteParams, c *entity.Connector, op *connector.Operation) AccessQuery {
 	var cfg map[string]string
 	if p.SessionInstance != nil {
-		cfg = subjectConfig(p.SessionInstance.Config)
+		cfg = s.SubjectConfigOf(p.SessionInstance.BaseKey, p.SessionInstance.Config)
 	} else {
-		cfg = subjectConfig(s.LoadConfigs(*c))
+		cfg = s.SubjectConfigOf(c.Key, s.LoadConfigs(*c))
 	}
 	input := p.Input
 	if len(p.ConfigOverride) > 0 {
@@ -371,14 +379,14 @@ func (ReadOnlyScope) AllowConnector(string) bool                        { return
 func (ReadOnlyScope) AllowAccount(string, string) bool                  { return true }
 func (ReadOnlyScope) AllowOp(_ string, _ string, destructive bool) bool { return !destructive }
 
-// SubjectConfig is a connector instance's non-secret subject settings
-// (app_code, base_url, …), nil when it does not exist.
+// SubjectConfig is a connector instance's non-secret settings, nil when
+// it does not exist.
 func (s *Service) SubjectConfig(ctx context.Context, connectorID string) map[string]string {
 	c, err := s.Get(ctx, connectorID)
 	if err != nil || c == nil {
 		return nil
 	}
-	return subjectConfig(s.LoadConfigs(*c))
+	return s.SubjectConfigOf(c.Key, s.LoadConfigs(*c))
 }
 
 // DescribeSessionOp is DescribeOpWith for a session's own connector

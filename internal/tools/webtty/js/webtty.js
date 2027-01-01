@@ -43,17 +43,25 @@
     if (el) el.style.display = visible ? '' : 'none';
   }
 
+  function terminalResponse(response, action) {
+    if (response.ok) return;
+    if (response.status === 428 && response.headers.get('X-Wick-Sensitive-Passkey') === 'webtty') {
+      const query = new URLSearchParams({gate: 'webtty', next: '/tools/webtty/'});
+      window.location.assign('/auth/passkey/verify?' + query);
+      throw new Error('Verify with your passkey, then ' + action + ' again.');
+    }
+    return response.text().then(function (body) {
+      throw new Error(action + ' failed (' + response.status + '): ' + (body || '').trim());
+    });
+  }
+
   function startSession() {
     retries = 0;
     // The first start may download gotty, so it can take a while.
     setStatus('starting', 'Starting…');
     fetch(base + '/tty/start', { method: 'POST' })
-      .then(function (r) {
-        if (!r.ok) {
-          return r.text().then(function (t) {
-            throw new Error('start failed (' + r.status + '): ' + (t || '').trim());
-          });
-        }
+      .then(function (r) { return terminalResponse(r, 'start'); })
+      .then(function () {
         setStatus('running', 'Running');
         setPlaceholder(false);
         if (iframe) {
@@ -68,6 +76,7 @@
 
   function stopSession() {
     fetch(base + '/tty/stop', { method: 'POST' })
+      .then(function (r) { return terminalResponse(r, 'stop'); })
       .then(function () {
         setStatus('stopped', 'Stopped');
         setPlaceholder(true);

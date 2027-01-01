@@ -158,15 +158,15 @@ func Operations(deps Deps) []connector.Category {
 					"A turn that runs in a Slack thread session is posted in that thread, so write what the thread may read (or [silent]). "+
 					"Agent-to-agent turns are capped per exchange; on \"hop limit reached\" stop and report to the user.",
 				messageInput{}, deps.message, wickdocs.Docs{}),
-			connector.Op("chats", "List Team Chats",
+			connector.OpReadOnly("chats", "List Team Chats",
 				"The chat paired with this conversation at each teammate (agent_id, handle, chat.session_id, chat.slack_thread for a Slack remote). "+
 					"With to: also that teammate's recent chats with you (title, last_active; max 5), so the user can pick one to continue via message chat=<session_id>.",
 				chatsInput{}, deps.chats, wickdocs.Docs{}),
-			connector.Op("get_task", "Check a Team Task",
+			connector.OpReadOnly("get_task", "Check a Team Task",
 				"Read the state (and reply, question or reason, once there) of a task you sent with message, kept 7 days. "+
 					"Use it to check one task — when the user asks, or when a tool call was cut off or you are unsure the reply arrived — not in a polling loop: replies are delivered to you on their own.",
 				getTaskInput{}, deps.getTask, wickdocs.Docs{}),
-			connector.Op("list_tasks", "List Team Tasks",
+			connector.OpReadOnly("list_tasks", "List Team Tasks",
 				"The tasks this conversation sent to teammates (kept 7 days), newest first: task_id, to_handle, state, age, title and a one-line summary of the reply, question or reason. "+
 					"Check it before re-sending a message whose answer you did not see.",
 				listTasksInput{}, deps.listTasks, wickdocs.Docs{}),
@@ -174,13 +174,13 @@ func Operations(deps Deps) []connector.Category {
 				"Cancel a task you sent that is still working or waiting for your answer: the teammate's turn for it is stopped (or the task leaves the line if it has not started; any other turn of the teammate keeps running) and the task ends canceled. "+
 					"Use it when the user calls the request off or it is no longer needed.",
 				cancelTaskInput{}, deps.cancelTask, wickdocs.Docs{}),
-			connector.Op("session_lookup", "Look Up a Thread's Sessions",
+			connector.OpReadOnly("session_lookup", "Look Up a Thread's Sessions",
 				"The wick sessions that answer in a Slack thread (permalink, or channel + thread_ts), newest first: "+
 					"session_id, agent (its Team agent's handle, \"\" for none), project_id, ticket_id, owner_user, last_active, "+
 					"can_send (whether you may message it: message to=@<agent> chat=<chat>), reason when you may not, and chat. "+
 					"Only sessions of agents of your owner (or shared with them) are listed; hidden counts the others.",
 				sessionLookupInput{}, deps.sessionLookup, wickdocs.Docs{}),
-			connector.Op("read_chat", "Read a Teammate's Session",
+			connector.OpReadOnly("read_chat", "Read a Teammate's Session",
 				"Read, read-only, a session of a teammate you oversee: to=@<agent> chat=<session_id>. "+
 					"Use it before you answer a checkpoint or send a correction, to see what the agent actually did and said in that session (e.g. its Slack thread session). "+
 					"Allowed exactly when message to=@<agent> chat=<session_id> would be: the session exists and belongs to that agent, and is its user's (the owner's) session or in the same ticket as this conversation; for another chat of your own, only within one ticket. "+

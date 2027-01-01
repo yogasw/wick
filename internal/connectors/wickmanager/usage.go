@@ -85,19 +85,19 @@ type usageSkillsInput struct {
 
 func usageOps(h *handlers) []connector.Operation {
 	return []connector.Operation{
-		connector.Op("usage_report", "Token Usage Report",
+		connector.OpReadOnly("usage_report", "Token Usage Report",
 			"Token ledger for a range — the People & usage page's usage card: totals (input, cache read/write, output, cost, cache hit %), turns, sessions, trend, and the breakdown by provider, model, project and person with each row's share. Pass provider to get that provider's slice plus every session it served. Access: ADMIN ONLY. UI: <app_url>/admin/analytics.",
 			usageReportInput{}, h.usageReport, wickdocs.Docs{}),
-		connector.Op("usage_sessions", "Top Sessions by Usage",
+		connector.OpReadOnly("usage_sessions", "Top Sessions by Usage",
 			"Which conversations spent the tokens: one row per session (merged across providers) with label, person, project, channel, agent, providers, turns, token totals, cost, last activity and share of the range total, sorted by tokens unless sort says otherwise. Use since/until with a time to look at one rate-limit window. Access: ADMIN ONLY. UI: <app_url>/admin/analytics.",
 			usageSessionsInput{}, h.usageSessions, wickdocs.Docs{}),
-		connector.Op("usage_people", "People & Usage",
+		connector.OpReadOnly("usage_people", "People & Usage",
 			"The People & usage page's tables: people (logins, conversations started/joined, channels, projects, providers, models, recent conversations), projects, channels and providers, with conversation counts for the range. Access: ADMIN ONLY. UI: <app_url>/admin/analytics.",
 			usagePeopleInput{}, h.usagePeople, wickdocs.Docs{}),
-		connector.Op("usage_skills", "Skill Usage",
+		connector.OpReadOnly("usage_skills", "Skill Usage",
 			"Which skills agents actually load: per skill (or per agent / person with group_by) the uses, sessions, agents, people, first and last use, a single_agent flag for a skill only one agent used, and every installed skill with no use in the range (never_used). With agent (or when a non-admin agent calls it) the available skills are the global, built-in and that agent's own project skills (source project:<provider>), and by_source splits used from never used. Access: admin sees all and may pass agent. A non-admin agent session sees only its own agent, a non-admin person only the conversations they took part in.",
 			usageSkillsInput{}, h.usageSkills, wickdocs.Docs{}),
-		connector.Op("usage_connectors", "Connector Usage",
+		connector.OpReadOnly("usage_connectors", "Connector Usage",
 			"Which connectors and ops agents actually run, from a daily rollup kept past the 7-day run history: rows per connector (or op, agent, person with group_by) with calls, errors, agents, people, first and last use. agents lists each Team agent's connector access (its current grants, so a newly added connector shows up) split into used (ops, calls, errors, people who asked, first/last used) and never_used. Admin view adds never_used (connectors nobody used) and single_agent (connectors only one agent used). Report only, it never changes access. Access: admin sees all and may pass agent. A non-admin agent session sees only its own agent, a non-admin person only their own uses.",
 			usageConnectorsInput{}, h.usageConnectors, wickdocs.Docs{}),
 	}

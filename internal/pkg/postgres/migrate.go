@@ -167,6 +167,10 @@ func migrate(db *gorm.DB) {
 		if fp != "" {
 			storeFingerprint(db, fp)
 		}
+		// The schema just changed. Server connections planned against the
+		// old shape keep failing with 0A000 until they are closed, and
+		// behind a pooler they survive a wick restart, so close them now.
+		resetStaleBackends(db)
 	}
 
 	// Must run AFTER AutoMigrate: the composite (project_id, key) index has

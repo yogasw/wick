@@ -51,12 +51,14 @@ func (r *repo) Update(ctx context.Context, provider string, in UpdateInput) erro
 	return r.db.WithContext(ctx).Model(&entity.SSOProvider{}).
 		Where("provider = ?", provider).
 		Updates(map[string]any{
-			"client_id":             in.ClientID,
-			"client_secret":         in.ClientSecret,
-			"enabled":               in.Enabled,
-			"allowed_domains":       in.AllowedDomains,
-			"auto_approve_domains":  in.AutoApproveDomains,
-			"auto_approve_tags":     in.AutoApproveTags,
-			"disable_auto_register": in.DisableAutoRegister,
+			"client_id":              in.ClientID,
+			"client_secret":          in.ClientSecret,
+			"cloudflare_team_domain": in.CloudflareTeamDomain,
+			"cloudflare_audience":    in.CloudflareAudience,
+			"enabled":                in.Enabled,
+			"allowed_domains":        in.AllowedDomains,
+			"auto_approve_domains":   in.AutoApproveDomains,
+			"auto_approve_tags":      in.AutoApproveTags,
+			"disable_auto_register":  in.DisableAutoRegister,
 		}).Error
 }

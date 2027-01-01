@@ -65,6 +65,7 @@ import (
 	"github.com/yogasw/wick/internal/agents/ticket"
 	"github.com/yogasw/wick/internal/agents/ticketprompt"
 	"github.com/yogasw/wick/internal/agents/todoprompt"
+	"github.com/yogasw/wick/internal/credentialpause"
 	// systemprompt "github.com/yogasw/wick/internal/agents/system-prompt" // disabled: ConnectorCatalog injection (see ConnectorCatalogLoader below)
 	"github.com/yogasw/wick/internal/agents/aigen"
 	"github.com/yogasw/wick/internal/agents/clitoken"
@@ -477,18 +478,30 @@ func NewServer() *Server {
 	// Disable globally with WICK_ENC_DISABLE=true. We initialise this
 	// before the connectors service so Bootstrap can wire the cipher
 	// in once and Execute is never called without it.
-	encSvc, err := enc.New(configsSvc.EncryptionKey())
+	encSvc, err := enc.NewForDB(configsSvc.EncryptionKey(), db)
 	if err != nil {
 		log.Fatal().Msgf("enc init: %s", err.Error())
 	}
 	// Wire the cipher into configs so every IsSecret row is
 	// encrypted at rest from this point on. Also migrates any
 	// pre-existing plaintext secret rows to ciphertext on next boot.
+	if err := encSvc.MigrateStored(db); err != nil {
+		log.Fatal().Err(err).Msg("migrate encrypted records")
+	}
+	if err := encSvc.MigrateFiles(appname.DataDir()); err != nil {
+		log.Fatal().Err(err).Msg("migrate encrypted files")
+	}
 	configsSvc.SetEncryptor(encSvc)
 	if err := pwa.EnsurePushConfig(context.Background(), configsSvc); err != nil {
 		log.Warn().Err(err).Msg("notification config bootstrap failed")
 	}
 	pushSvc := pwa.NewPushService(db, configsSvc)
+	// New-browser approval pings the person's other devices.
+	authMidd.SetNotifier(func(ctx context.Context, userID, title, body, url string) {
+		if _, err := pushSvc.SendToUser(ctx, userID, title, body, url); err != nil {
+			log.Debug().Err(err).Msg("login: approval push not sent")
+		}
+	})
 
 	// Channel identities: which chat account belongs to which wick user, so an
 	// account notice can be delivered where that person actually is. The
@@ -603,6 +616,9 @@ func NewServer() *Server {
 					log.Warn().Err(err).Msg("providersync: startup restore failed")
 				}
 
+				if err := encSvc.MigrateFiles(appname.DataDir()); err != nil {
+					log.Error().Err(err).Msg("PQ migration of restored files failed, retry on next boot")
+				}
 				// Restore wrote session/project files straight to disk, bypassing
 				// the registry mutators — rescan so the sidebar reflects them.
 				if err := agentsMgr.Registry().Reload(); err != nil {
@@ -2129,9 +2145,26 @@ func NewServer() *Server {
 	var adminUsage wickmanager.UsageSource
 	var adminPeople wickmanager.PeopleSource
 	var adminSystem *admin.Handler
+	var pluginsHandler *manager.PluginsHandler
+	// Set once tagsSvc exists; connector_delete reads it to drop the
+	// owner tag with the instance, like the connectors page does.
+	var ownerTagDeleter func(ctx context.Context, connectorID string) error
 	connectors.Register(wickmanager.Module(wickmanager.Deps{
-		Usage:  func() wickmanager.UsageSource { return adminUsage },
-		People: func() wickmanager.PeopleSource { return adminPeople },
+		DeleteOwnerTag: func(ctx context.Context, connectorID string) error {
+			if ownerTagDeleter == nil {
+				return nil
+			}
+			return ownerTagDeleter(ctx, connectorID)
+		},
+		Usage:    func() wickmanager.UsageSource { return adminUsage },
+		Sessions: agentsLayout,
+		People:   func() wickmanager.PeopleSource { return adminPeople },
+		Marketplace: func() wickmanager.MarketplaceSource {
+			if pluginsHandler == nil {
+				return nil
+			}
+			return pluginsHandler
+		},
 		LiveHandover: func() map[string]any {
 			if adminSystem == nil {
 				return nil
@@ -3079,6 +3112,7 @@ func NewServer() *Server {
 	}
 
 	tagsSvc := tags.NewService(db)
+	ownerTagDeleter = tagsSvc.DeleteOwnerTag
 	// Who owns a connector instance, for who may approve a per-call
 	// config override.
 	connectorsSvc.SetOwnerCheck(func(ctx context.Context, userID, connectorID string) bool {
@@ -3129,12 +3163,16 @@ func NewServer() *Server {
 			return toolTagNames(ctx, authSvc.GetUserFilterTagIDs(ctx, uid))
 		})
 	}
-	tool.SetTokenResolver(func(ctx context.Context, plain string) (tool.User, bool) {
+	tool.SetTokenResolverWithError(func(ctx context.Context, plain string) (tool.User, bool, error) {
 		uid, err := tokensSvc.Authenticate(ctx, plain)
-		if err != nil {
-			return tool.User{}, false
+		if errors.Is(err, credentialpause.ErrPaused) {
+			return tool.User{}, false, err
 		}
-		return loadToolUser(ctx, uid)
+		if err != nil {
+			return tool.User{}, false, nil
+		}
+		u, ok := loadToolUser(ctx, uid)
+		return u, ok, nil
 	})
 	// wick's own SSO JWT (X-Wick-User), sent by a custom MCP connector whose
 	// server is a tool on this wick: recognised when it was minted for that
@@ -3608,7 +3646,7 @@ func NewServer() *Server {
 	// Handler signature stays untouched. Wire the reloader so install / enable /
 	// disable / remove reconcile immediately. Guard the typed-nil: passing a nil
 	// *Reloader into the interface would make it non-nil (and panic on Reload).
-	pluginsHandler := manager.NewPluginsHandler(db).SetReplaceRefresh(configsSvc.EnsureOwned)
+	pluginsHandler = manager.NewPluginsHandler(db).SetReplaceRefresh(configsSvc.EnsureOwned)
 	// Non-admins may install catalog tool plugins for themselves only while
 	// this setting is on (off by default).
 	pluginsHandler.SetAutoInstall(func() bool { return configsSvc.Get(configs.KeyPluginAutoInstall) == "true" })
@@ -3918,7 +3956,7 @@ func NewServer() *Server {
 	r.Handle("GET /metrics", authMidd.RequireAdmin(metricsRec.Handler()))
 
 	// Home
-	r.Handle("/", http.HandlerFunc(homeHandler.RootRedirect))
+	r.Handle("/", authHandler.WithCloudflareLogin(http.HandlerFunc(homeHandler.RootRedirect)))
 	r.Handle("/mini-tools", http.HandlerFunc(homeHandler.Launcher))
 
 	runAsUsable := func(ctx context.Context, userID string) bool {

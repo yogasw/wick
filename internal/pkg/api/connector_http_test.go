@@ -116,3 +116,123 @@ func TestConnectorRemount(t *testing.T) {
 	check("open", 403, "")
 	check("page", 403, "")
 }
+
+type streamMountFixture struct {
+	mountFixture
+	streamEnabled  bool
+	streamCalls    int
+	rowID          string
+	replacedDenied bool
+}
+
+func (f *streamMountFixture) Module(string) (connector.Module, bool) {
+	m, ok := f.mountFixture.Module("demo")
+	m.HTTPRoutes["POST /relay"] = "public"
+	if f.streamEnabled {
+		m.HTTPStreamRoutes = []string{"POST /relay"}
+	}
+	return m, ok
+}
+func (f *streamMountFixture) ListByKey(context.Context, string) ([]entity.Connector, error) {
+	return []entity.Connector{{ID: f.rowID, Disabled: f.disabled}}, nil
+}
+func (f *streamMountFixture) ForwardHTTPStream(w http.ResponseWriter, r *http.Request, path, auth string, current func(context.Context) bool) {
+	f.streamCalls++
+	if path != "/relay" || auth != "public" || !current(r.Context()) {
+		w.WriteHeader(403)
+		return
+	}
+	_, _ = w.Write([]byte("stream"))
+	f.rowID = "replacement"
+	f.replacedDenied = !current(r.Context())
+}
+func TestConnectorStreamExactMount(t *testing.T) {
+	f := &streamMountFixture{mountFixture: mountFixture{enabled: true, installed: true, visible: true, version: "unary"}, rowID: "original"}
+	allowed := false
+	mux := http.NewServeMux()
+	mux.Handle("/c/{key}/", connectorHTTP(f, f, func(string) (*connplugin.Lease, error) {
+		return &connplugin.Lease{Conn: f}, nil
+	}, func(h http.Handler) http.Handler { return h }, func(context.Context, string) []string { return nil },
+		func(_ context.Context, _ string, route string, public bool) bool {
+			return allowed && route == "POST /relay" && public
+		}))
+	check := func(header string, code int, want string) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/c/demo/relay", nil)
+		if header != "" {
+			r.Header.Set(wickplugin.HTTPStreamHeader, header)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != code || w.Body.String() != want {
+			t.Fatalf("got %d %q", w.Code, w.Body.String())
+		}
+	}
+	check("1", 403, "")
+	allowed = true
+	check("1", 403, "") // no manifest declaration
+	f.streamEnabled = true
+	check("wrong", 403, "")
+	check("", 200, "unary")
+	check("1", 200, "stream")
+	allowed = false
+	check("1", 403, "")
+	if !f.replacedDenied {
+		t.Fatal("replacement connector instance retained original stream authorization")
+	}
+	if f.streamCalls != 1 {
+		t.Fatalf("stream invoked %d times", f.streamCalls)
+	}
+}
+
+type duplexMountFixture struct {
+	streamMountFixture
+	duplexEnabled bool
+	duplexCalls   int
+}
+
+func (f *duplexMountFixture) Module(string) (connector.Module, bool) {
+	m, ok := f.streamMountFixture.Module("demo")
+	m.HTTPRoutes["GET /relay"] = "public"
+	if f.duplexEnabled {
+		m.HTTPDuplexRoutes = []string{"GET /relay"}
+	}
+	return m, ok
+}
+func (f *duplexMountFixture) ForwardHTTPDuplex(w http.ResponseWriter, r *http.Request, path, auth string, current func(context.Context) bool) {
+	f.duplexCalls++
+	if path != "/relay" || auth != "public" || !current(r.Context()) {
+		w.WriteHeader(403)
+		return
+	}
+	_, _ = w.Write([]byte("duplex"))
+	f.rowID = "replacement"
+	f.replacedDenied = !current(r.Context())
+}
+func TestConnectorDuplexExactMount(t *testing.T) {
+	f := &duplexMountFixture{streamMountFixture: streamMountFixture{mountFixture: mountFixture{enabled: true, installed: true, visible: true, version: "unary"}, rowID: "original"}}
+	allowed := false
+	mux := http.NewServeMux()
+	mux.Handle("/c/{key}/", connectorHTTP(f, f, func(string) (*connplugin.Lease, error) { return &connplugin.Lease{Conn: f}, nil }, func(h http.Handler) http.Handler { return h }, func(context.Context, string) []string { return nil }, func(_ context.Context, _ string, route string, public bool) bool {
+		return allowed && route == "GET /relay" && public
+	}))
+	check := func(code int, want string) {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/c/demo/relay", nil)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != code || w.Body.String() != want {
+			t.Fatalf("got %d %q", w.Code, w.Body.String())
+		}
+	}
+	check(403, "")
+	allowed = true
+	check(200, "unary")
+	f.duplexEnabled = true
+	check(200, "duplex")
+	if !f.replacedDenied || f.duplexCalls != 1 {
+		t.Fatal("duplex mount escaped exact row binding")
+	}
+	allowed = false
+	check(403, "")
+}

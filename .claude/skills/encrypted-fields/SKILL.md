@@ -34,7 +34,11 @@ If the work has nothing to do with credentials or sensitive output, skip this sk
 3. The audit log stores `wick_enc_` (pre-decrypt) in `request_json` and `wick_enc_` (post-encrypt) in `response_json`. Retry from history works because Execute re-decrypts under the retrier's key.
 4. Keys are per-user — `HKDF(master_key, salt=user_uuid, info="wick-enc")`. A token issued for user A cannot be decrypted under user B's session.
 
-The token format is `wick_enc_<base64url(nonce ‖ AES-256-GCM(plaintext, nonce, derived_key))>`. AES-256-GCM, 12-byte random nonce per encrypt, 32-byte derived key.
+Hybrid protection is automatic. HTTP and stdio MCP startup migrate eligible database and file tokens in place. The plugin migrates transfer envelopes on vault open. Keep legacy readers for external copies and check migration warnings for unverified candidates. Wick creates an app-local `pq` directory and checks the key against the database. Shared database replicas need the same private key and bundle. Manual provisioning uses `wick pq` and both `WICK_PQ_PRIVATE_FILE` and `WICK_PQ_BUNDLE_FILE`. The authenticated wrapper stays inside the existing base64url payload. Keep tokens opaque and preserve both files and the original keys. See `docs/reference/encrypted-fields.md` for migration and session behavior.
+
+Secure Exchange can opt into the Core recipient via `--share-pq`. Preserve vault/pq/core.bundle and master.key as well as the Core key set. See plugins/connector/secure_exchange/README.md.
+
+The legacy token format is `wick_enc_<base64url(nonce ‖ AES-256-GCM(plaintext, nonce, derived_key))>`. AES-256-GCM, 12-byte random nonce per encrypt, 32-byte derived key.
 
 ## Recipes
 

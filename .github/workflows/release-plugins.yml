@@ -16,9 +16,8 @@ name: Release plugins
 #   - Each built plugin is cross-built for every target; zips attach to a GitHub
 #     Release tagged <name>/v<version>. Those tags start with the plugin name so
 #     they never match the core 'v*' tag triggers.
-#   - A plugin whose <name>/v<version> tag already exists never enters the build
-#     matrix (filtered in detect); the build job re-checks the tag as a second
-#     idempotency guard (covers workflow_dispatch and detect/build races).
+#   - Detect compares the checked-out source with the last published revision.
+#     A changed plugin can replace its assets without moving the original tag.
 #   - update-catalog then regenerates plugins/plugins.json from the live releases
 #     and commits it, so the in-app marketplace updates automatically.
 #
@@ -31,8 +30,9 @@ on:
   repository_dispatch:
     types: [core-released]
   # Manual escape hatch: rebuild one plugin — or ALL of them (leave name empty
-  # or "all"). Combine with force=true to re-release versions whose tag already
-  # exists: the build re-runs against the current BUILD_TARGETS_PLUGINS set and
+  # or "all"). force defaults on for a named plugin; the separate force_all
+  # defaults off and is the only override for the all selection. A forced run
+  # re-releases versions whose tag already exists: the build re-runs against the current BUILD_TARGETS_PLUGINS set and
   # the zips REPLACE the assets on the existing "<name>/v<ver>" release (same
   # tag, same release — softprops overwrites same-name assets and adds new
   # ones). That's how you backfill a new os/arch across every released plugin
@@ -40,16 +40,25 @@ on:
   workflow_dispatch:
     inputs:
       name:
-        description: 'Plugin folder name (e.g. httpbin). Empty or "all" = every plugin.'
+        description: 'Plugin folder name (e.g. tunnel). Empty or "all" = every plugin.'
         required: false
         default: all
       kind:
-        description: 'connector | tool | job | service (ignored when name is "all")'
+        description: 'auto | connector | tool | job | service | skin (ignored when name is "all")'
         required: false
-        default: connector
+        default: auto
       force:
-        description: 'Re-release even if the <name>/v<version> tag exists (rebuild + replace zips on the existing release)'
+        description: 'Re-release a named plugin even if its tag already exists (ignored for all)'
         required: false
+        type: boolean
+        default: true
+      force_all:
+        description: 'Explicitly re-release every plugin when name is all'
+        required: false
+        type: boolean
+        default: false
+      catalog_only:
+        description: 'Regenerate the catalog from published plugin releases without compiling plugins'
         type: boolean
         default: false
 
@@ -58,7 +67,7 @@ permissions:
 
 concurrency:
   # Per-workflow group: serial against itself, parallel with core/artifacts
-  # (cache keys go-build/templ are disjoint from the other workflows). Ordering
+  # (the packaging CLI and ZIP caches have separate keys). Ordering
   # after the core tag is guaranteed by the repository_dispatch trigger.
   #
   # cancel-in-progress: TRUE here (unlike core/artifacts). A single core release
@@ -89,153 +98,105 @@ jobs:
     outputs:
       matrix: ${{ steps.set.outputs.matrix }}
       any: ${{ steps.set.outputs.any }}
+      full_test: ${{ steps.set.outputs.full_test }}
+      catalog_only: ${{ steps.set.outputs.catalog_only }}
+      force: ${{ steps.set.outputs.force }}
     steps:
       - uses: actions/checkout@v4
 
+      - name: Read published revisions from master
+        if: inputs.catalog_only != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/plugins/plugins.json?ref=master" > "$RUNNER_TEMP/catalog.json"
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/plugins/skins.json?ref=master" > "$RUNNER_TEMP/skins.json"
+          jq -e 'type == "array"' "$RUNNER_TEMP/catalog.json" >/dev/null
+          # Legacy catalogs lack trees. Fetch release notes in pages once,
+          # never one request per plugin. The next catalog persists the trees.
+          if jq -e 'any(.[]; .tree == null)' "$RUNNER_TEMP/catalog.json" >/dev/null; then
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | {key:.tag_name,value:.body}' | jq -s 'from_entries' > "$RUNNER_TEMP/notes.json"
+          fi
       - id: set
         shell: bash
         working-directory: plugins
-        run: |
-          set -euo pipefail
-          entries='[]'
-          ev="${{ github.event_name }}"
+        env:
+          CATALOG: ${{ runner.temp }}/catalog.json
+          SKIN_CATALOG: ${{ runner.temp }}/skins.json
+          NOTES: ${{ runner.temp }}/notes.json
+          EVENT: ${{ github.event_name }}
+          PLUGIN_NAME: ${{ inputs.name }}
+          PLUGIN_KIND: ${{ inputs.kind }}
+          FORCE: ${{ inputs.force }}
+          FORCE_ALL: ${{ inputs.force_all }}
+          CATALOG_ONLY: ${{ inputs.catalog_only }}
+          CORE_VERSION: ${{ github.event.client_payload.version }}
+        run: bash ../scripts/ci/select-release-plugins.sh
 
-          # Helper: append every buildable plugin (has main.go, not a _ scaffold).
-          # By default only plugins whose <name>/v<VERSION> tag does NOT exist yet
-          # enter the matrix — doing the tag check here (not just in the build job)
-          # keeps the matrix to only the plugins that will actually cut a release:
-          # bump one plugin, get one build leg, not a leg per plugin that
-          # immediately skips itself. Pass "released_too" (force rebuild-all) to
-          # include already-released plugins so their assets get re-built.
-          add_plugins() {
-            tags=$(git ls-remote --tags origin)
-            for kind in connector tool job service; do
-              [ -d "$kind" ] || continue
-              for d in "$kind"/*/; do
-                n=$(basename "$d")
-                case "$n" in _*) continue ;; esac
-                [ -f "$kind/$n/main.go" ] || continue
-                [ -f "$kind/$n/VERSION" ] || continue
-                v=$(cat "$kind/$n/VERSION")
-                if [ "${1:-}" != "released_too" ] && echo "$tags" | grep -q "refs/tags/$n/v$v\$"; then
-                  echo "skip $kind/$n v$v — tag already released"
-                  continue
-                fi
-                entries=$(echo "$entries" | jq -c --arg k "$kind" --arg n "$n" '. + [{kind:$k,name:$n}]')
-              done
-            done
-          }
-
-          if [ "$ev" = "workflow_dispatch" ]; then
-            name="${{ github.event.inputs.name }}"
-            force="${{ github.event.inputs.force }}"
-            if [ -z "$name" ] || [ "$name" = "all" ]; then
-              # Rebuild-all. With force=true even released versions enter the
-              # matrix (the build job re-releases them, replacing the zips on
-              # the existing release); without force the tag filter applies as
-              # usual so already-released versions are skipped up front.
-              if [ "$force" = "true" ]; then
-                add_plugins released_too
-              else
-                add_plugins
-              fi
-            else
-              # One named plugin. force (if set) is honored by the build job's
-              # tag gate.
-              entries=$(jq -cn --arg k "${{ github.event.inputs.kind }}" --arg n "$name" '[{kind:$k,name:$n}]')
-            fi
-          else
-            # repository_dispatch (core-released) — the only automatic trigger.
-            # Only plugins whose VERSION has no matching release tag enter the
-            # matrix. A core release with no plugin bumps yields an empty matrix,
-            # which also skips the test job (any=false).
-            echo "core-released (v${{ github.event.client_payload.version }}) → detect unreleased plugins"
-            add_plugins
-          fi
-          echo "matrix={\"include\":$entries}" >> "$GITHUB_OUTPUT"
-          if [ "$(echo "$entries" | jq 'length')" -gt 0 ]; then
-            echo "any=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "any=false" >> "$GITHUB_OUTPUT"
-          fi
-          echo "Building: $entries"
-
-  # Hard test gate before anything is released — mirrors core release.yml, where
-  # the release is blocked unless the suite passes. Per-PR CI is disabled, so
-  # this is the only automated check guarding a plugin release.
+  # Build the packaging CLI once for the entire run. The exact core inputs
+  # (including workspace/module metadata) key this binary across workflows.
   test:
-    name: Plugin platform tests
+    name: Prepare Wick CLI and optional platform tests
     needs: detect
-    if: needs.detect.outputs.any == 'true'
+    if: needs.detect.outputs.any == 'true' || needs.detect.outputs.catalog_only == 'true'
     runs-on: ubuntu-latest
     permissions:
-      actions: write # gh cache delete (refresh caches under stable keys)
+      contents: read
+    outputs:
+      cli_fingerprint: ${{ steps.cli-key.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@v4
-      - id: go
-        uses: actions/setup-go@v5
+      - id: cli-key
+        name: Fingerprint Wick CLI inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          fingerprint=$({
+            git ls-tree HEAD | awk -F '\t' '$2 != "plugins"'
+            git ls-tree HEAD -- plugins/go.mod plugins/go.sum plugins/go.work plugins/go.work.sum
+          } | sha256sum | cut -d' ' -f1)
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: cli
+        with:
+          path: ${{ runner.temp }}/wick
+          key: wick-plugin-cli-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cli-key.outputs.fingerprint }}
+      - uses: actions/setup-go@v5
+        if: steps.cli.outputs.cache-hit != 'true' || needs.detect.outputs.full_test == 'true'
         with:
           go-version-file: go.mod
-          cache: true # module download cache (keyed on go.sum by setup-go)
-
-      # Stable cache keys (no version suffix). Each run: restore → build →
-      # delete the key → save it fresh. actions/cache is immutable per key, so
-      # the delete-then-save is what lets the SAME key always hold the latest
-      # contents. If a tool/dep version changes, the next run just re-downloads
-      # and the fresh result is saved back under the same key — self-healing,
-      # no manual version bump.
-      - name: Restore Go build cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/go-build
-          key: go-build
-
-      - name: Restore templ binary
-        id: templ-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/go/bin/templ
-          key: templ
-      - name: Install templ
-        if: steps.templ-cache.outputs.cache-hit != 'true'
-        run: |
-          ver=$(go list -m -f '{{.Version}}' github.com/a-h/templ)
-          go install github.com/a-h/templ/cmd/templ@${ver}
-
-      # *_templ.go is gitignored — generate before building the wick CLI or the
-      # internal/*/view packages won't compile.
-      - name: Generate templ
-        run: templ generate ./...
-      - name: Test plugin platform + build tooling
-        run: |
-          # This build is NOT redundant: it produces the wick binary that
-          # plugin_test.go shells out to (`wick plugin build`).
-          go build -o "$RUNNER_TEMP/wick" .
-          # No -count=1: let Go's test cache skip unchanged packages ("(cached)").
-          go test -timeout 10m ./pkg/plugin/... ./internal/connectors/plugin/... ./cmd/cli/...
-          # The plugins module is separate (go.work); make sure it compiles.
-          (cd plugins && go build ./... && go build ./connector/_template/)
-
-      # Refresh the caches under their stable keys: delete the old, save the new.
-      - name: Refresh caches
-        if: always()
+          cache-dependency-path: |
+            go.sum
+            plugins/go.sum
+      - name: Generate and build Wick CLI on cache miss
+        if: steps.cli.outputs.cache-hit != 'true' || needs.detect.outputs.full_test == 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLI_CACHE_HIT: ${{ steps.cli.outputs.cache-hit }}
         run: |
-          gh cache delete go-build --repo "${{ github.repository }}" || true
-          gh cache delete templ --repo "${{ github.repository }}" || true
-      - name: Save Go build cache
-        if: always()
-        uses: actions/cache/save@v4
+          set -euo pipefail
+          templ_ver=$(go list -m -f '{{.Version}}' github.com/a-h/templ)
+          go install "github.com/a-h/templ/cmd/templ@$templ_ver"
+          templ generate ./...
+          if [ "$CLI_CACHE_HIT" != true ]; then
+            go build -buildvcs=false -o "$RUNNER_TEMP/wick" .
+          fi
+      - name: Test plugin platform
+        if: needs.detect.outputs.full_test == 'true'
+        run: |
+          set -euo pipefail
+          go test -timeout 10m ./pkg/plugin/... ./internal/connectors/plugin/... ./cmd/cli/...
+          (cd plugins && go build ./... && go build ./connector/_template/)
+      - uses: actions/cache/save@v4
+        if: steps.cli.outputs.cache-hit != 'true'
         with:
-          path: ~/.cache/go-build
-          key: go-build
-      - name: Save templ binary
-        if: always()
-        uses: actions/cache/save@v4
+          path: ${{ runner.temp }}/wick
+          key: ${{ steps.cli.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
         with:
-          path: ~/go/bin/templ
-          key: templ
+          name: wick-plugin-cli
+          path: ${{ runner.temp }}/wick
+          if-no-files-found: error
+          overwrite: true
 
   build:
     name: Build ${{ matrix.kind }}/${{ matrix.name }}
@@ -247,84 +208,76 @@ jobs:
       matrix: ${{ fromJson(needs.detect.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # need tags to check whether this version is already out
 
-      - id: go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true # module download cache (keyed on go.sum by setup-go)
-
-      # Idempotent gate (same idea as core's VERSION/tag check): if the tag
-      # <name>/v<version> already exists, this version is already released — skip
-      # build + release so re-running the PR on synchronize doesn't duplicate it.
-      # Bump the plugin's VERSION to cut a new release.
-      #
-      # EXCEPTION: a manual workflow_dispatch with force=true bypasses the gate.
-      # The build then re-runs against the current BUILD_TARGETS_PLUGINS set and
-      # the Release step targets the SAME existing tag — softprops replaces the
-      # same-name zips and adds zips for any new os/arch. The tag keeps pointing
-      # at its original commit; only the assets are refreshed (built from the ref
-      # this dispatch ran on, normally master).
-      - name: Resolve version + check tag
+      - name: Resolve selected revision
         id: ver
         shell: bash
         env:
-          FORCE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force == 'true' }}
+          PLUGIN_KIND: ${{ matrix.kind }}
+          PLUGIN_NAME: ${{ matrix.name }}
         run: |
           set -euo pipefail
-          v=$(cat "plugins/${{ matrix.kind }}/${{ matrix.name }}/VERSION")
-          echo "v=$v" >> "$GITHUB_OUTPUT"
-          # Git tree hash of the plugin folder; recorded in the release body so
-          # release.yml's bump check accepts a manual (forced) re-release.
-          echo "tree=$(git rev-parse "HEAD:plugins/${{ matrix.kind }}/${{ matrix.name }}")" >> "$GITHUB_OUTPUT"
-          tag="${{ matrix.name }}/v$v"
-          if [ "$FORCE" != "true" ] && git ls-remote --tags origin "refs/tags/$tag" | grep -q .; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "tag $tag already exists — skipping (re-run with force=true to re-release)"
+          if [[ "$PLUGIN_KIND" == skin ]]; then
+            v=$(jq -er .version "plugins/skin/$PLUGIN_NAME/manifest.json")
+            echo "tag=skin/$PLUGIN_NAME@$v" >> "$GITHUB_OUTPUT"
           else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
+            v=$(cat "plugins/$PLUGIN_KIND/$PLUGIN_NAME/VERSION")
+            echo "tag=$PLUGIN_NAME/v$v" >> "$GITHUB_OUTPUT"
+            echo "shared=$(bash scripts/ci/plugin-shared-hash.sh)" >> "$GITHUB_OUTPUT"
           fi
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          echo "tree=$(git rev-parse "HEAD:plugins/$PLUGIN_KIND/$PLUGIN_NAME")" >> "$GITHUB_OUTPUT"
 
-      # RESTORE-ONLY (no save/delete). The matrix runs many legs in parallel —
-      # if each refreshed the shared 'go-build'/'templ' key they'd race. The test
-      # job is the single writer; here we only READ the caches it maintains.
-      # templ is installed on a miss but not saved (test job owns saving it).
-      - name: Restore Go build cache
-        if: steps.ver.outputs.skip == 'false'
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/go-build
-          key: go-build
-      - name: Restore templ binary
-        if: steps.ver.outputs.skip == 'false'
-        id: templ-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/go/bin/templ
-          key: templ
-      - name: Install templ
-        if: steps.ver.outputs.skip == 'false' && steps.templ-cache.outputs.cache-hit != 'true'
+      - name: Package skin from its manifest folder
+        if: matrix.kind == 'skin'
+        env:
+          PLUGIN_NAME: ${{ matrix.name }}
+          VERSION: ${{ steps.ver.outputs.v }}
         run: |
-          ver=$(go list -m -f '{{.Version}}' github.com/a-h/templ)
-          go install github.com/a-h/templ/cmd/templ@${ver}
+          mkdir -p plugins/bin
+          git archive --format=zip -o "plugins/bin/$PLUGIN_NAME-$VERSION-any-any.zip" "HEAD:plugins/skin/$PLUGIN_NAME"
+          cp "plugins/skin/$PLUGIN_NAME/manifest.json" plugins/bin/manifest.json
 
-      # Build the wick dev CLI from THIS checkout (not a published release):
-      # pkg/plugin isn't in a wick release yet, and the repo-root go.work wires
-      # the nested plugins module to local source. Once a wick release contains
-      # pkg/plugin, switch this to `go install github.com/yogasw/wick@<ver>` (the
-      # version arrives via the core-released dispatch payload).
-      - name: Build wick CLI from source
-        if: steps.ver.outputs.skip == 'false'
+      - name: Fingerprint plugin packaging inputs
+        id: zip-key
+        env:
+          TARGETS: ${{ vars.BUILD_TARGETS_PLUGINS || vars.BUILD_TARGETS }}
         run: |
-          # *_templ.go is gitignored — generate before building the CLI or the
-          # internal/*/view packages won't compile.
-          templ_ver=$(go list -m -f '{{.Version}}' github.com/a-h/templ)
-          go install github.com/a-h/templ/cmd/templ@${templ_ver}
-          templ generate ./...
-          go build -o "$RUNNER_TEMP/wick" .
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          set -euo pipefail
+          : "${TARGETS:=darwin/amd64,darwin/arm64,windows/amd64}"
+          echo "targets=$TARGETS" >> "$GITHUB_OUTPUT"
+          echo "digest=$(printf '%s' "$TARGETS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Restore packaged plugin
+        if: matrix.kind != 'skin'
+        uses: actions/cache/restore@v4
+        id: packages
+        with:
+          path: plugins/bin
+          key: wick-plugin-zips-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}-${{ matrix.kind }}-${{ matrix.name }}-${{ steps.zip-key.outputs.digest }}
+      - uses: actions/setup-go@v5
+        if: matrix.kind != 'skin' && steps.packages.outputs.cache-hit != 'true'
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            plugins/go.sum
+      - uses: actions/download-artifact@v4
+        if: matrix.kind != 'skin' && steps.packages.outputs.cache-hit != 'true'
+        with:
+          name: wick-plugin-cli
+          path: ${{ runner.temp }}/wick-cli
+      - name: Test selected plugin
+        if: matrix.kind != 'skin' && steps.packages.outputs.cache-hit != 'true'
+        working-directory: plugins
+        env:
+          PLUGIN_KIND: ${{ matrix.kind }}
+          PLUGIN_NAME: ${{ matrix.name }}
+        run: go test -timeout 5m "./$PLUGIN_KIND/$PLUGIN_NAME/..."
+      - name: Use the shared Wick CLI
+        if: matrix.kind != 'skin' && steps.packages.outputs.cache-hit != 'true'
+        run: |
+          chmod +x "$RUNNER_TEMP/wick-cli/wick"
+          echo "$RUNNER_TEMP/wick-cli" >> "$GITHUB_PATH"
 
       # Plugin os/arch set comes from the BUILD_TARGETS_PLUGINS Actions variable.
       # It's a SEPARATE knob from BUILD_TARGETS (the wick binary set) on purpose:
@@ -333,37 +286,58 @@ jobs:
       # the core binary. Falls back to BUILD_TARGETS when unset (one-knob setups
       # keep working), then to the shared default. `all` → every supported target.
       - name: Build targets → zips
-        if: steps.ver.outputs.skip == 'false'
+        if: matrix.kind != 'skin' && steps.packages.outputs.cache-hit != 'true'
         working-directory: plugins
         env:
-          TARGETS: ${{ vars.BUILD_TARGETS_PLUGINS || vars.BUILD_TARGETS }}
+          TARGETS: ${{ steps.zip-key.outputs.targets }}
+          PLUGIN_KIND: ${{ matrix.kind }}
+          PLUGIN_NAME: ${{ matrix.name }}
         run: |
           set -euo pipefail
-          : "${TARGETS:=darwin/amd64,darwin/arm64,windows/amd64}"
           if [ "$TARGETS" = "all" ]; then
-            wick plugin build --kind "${{ matrix.kind }}" "${{ matrix.name }}" --all
+            wick plugin build --kind "$PLUGIN_KIND" "$PLUGIN_NAME" --all
           else
-            wick plugin build --kind "${{ matrix.kind }}" "${{ matrix.name }}" --target "$TARGETS"
+            wick plugin build --kind "$PLUGIN_KIND" "$PLUGIN_NAME" --target "$TARGETS"
           fi
           # Per-release plugins.json (relative urls + zip_sha256) — same step as
           # the reusable plugin-release.yml, so a GitHub source pointed at this
           # repo resolves the release without the catalog.
-          wick plugin index --dir bin --key "${{ matrix.name }}" --out bin/plugins.json
+          wick plugin index --dir bin --key "$PLUGIN_NAME" --out bin/plugins.json
 
-      # On the normal path this CREATES the "<name>/v<ver>" release. On a forced
-      # re-release the tag already exists, so softprops UPDATES that release
-      # instead: same-name zips are replaced, new-arch zips are added — nothing
-      # else about the release changes.
-      - name: Release
-        if: steps.ver.outputs.skip == 'false'
-        uses: softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b # v2.5.0 (pinned, matches core)
+      - name: Verify ZIP and release index exist
+        if: matrix.kind != 'skin'
+        working-directory: plugins
+        env:
+          PLUGIN_NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          compgen -G "bin/$PLUGIN_NAME-*.zip" >/dev/null
+          test -s bin/plugins.json
+      - name: Save verified packages before publishing
+        if: matrix.kind != 'skin' && steps.packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
         with:
-          tag_name: ${{ matrix.name }}/v${{ steps.ver.outputs.v }}
-          name: ${{ matrix.name }} v${{ steps.ver.outputs.v }}
-          body: "tree: ${{ steps.ver.outputs.tree }}"
-          files: |
+          path: plugins/bin
+          key: ${{ steps.packages.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        if: matrix.kind != 'skin'
+        with:
+          name: wick-plugin-${{ matrix.kind }}-${{ matrix.name }}
+          path: |
             plugins/bin/${{ matrix.name }}-*.zip
             plugins/bin/plugins.json
+          if-no-files-found: error
+          overwrite: true
+      # Mark a revision complete only once every upload succeeds.
+      - name: Release
+        uses: softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b # v2.5.0 (pinned, matches core)
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: ${{ matrix.name }} v${{ steps.ver.outputs.v }}
+          body: "Plugin assets uploading"
+          files: |
+            plugins/bin/${{ matrix.name }}-*.zip
+            plugins/bin/${{ matrix.kind == 'skin' && 'manifest.json' || 'plugins.json' }}
           fail_on_unmatched_files: true
           # Plugins share this repo's Releases with the core wick binary. Without
           # this, the most recent release (often a plugin) steals the "Latest"
@@ -375,10 +349,20 @@ jobs:
           # merge. ADMIN_TOKEN so tag creation isn't blocked by ruleset config.
           token: ${{ secrets.ADMIN_TOKEN }}
 
+      - name: Record published revision
+        env:
+          GH_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          TREE: ${{ steps.ver.outputs.tree }}
+          SHARED: ${{ steps.ver.outputs.shared }}
+        run: |
+          printf 'tree: %s\nshared: %s\nreleased_at: %s\n' "$TREE" "$SHARED" "$(date -u +%FT%TZ)" > "$RUNNER_TEMP/revision.txt"
+          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/revision.txt"
+
   update-catalog:
     name: Regenerate plugins.json
-    needs: [detect, build]
-    if: needs.detect.outputs.any == 'true'
+    needs: [detect, test, build]
+    if: ${{ !cancelled() && needs.detect.result == 'success' && needs.test.result == 'success' && (needs.detect.outputs.catalog_only == 'true' || (needs.build.result == 'success' || needs.build.result == 'failure')) }}
     runs-on: ubuntu-latest
     steps:
       # Check out MASTER (where plugins.json lives and where the raw catalog URL
@@ -389,31 +373,63 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.ADMIN_TOKEN }}
 
-      - id: go
-        uses: actions/setup-go@v5
+      # Generate with tools from the catalog branch, not from an arbitrary
+      # manual dispatch ref. If the fingerprints match, share the tested CLI.
+      - name: Fingerprint master CLI inputs
+        id: catalog-key
+        env:
+          SHARED_FINGERPRINT: ${{ needs.test.outputs.cli_fingerprint }}
+        run: |
+          set -euo pipefail
+          fingerprint=$({
+            git ls-tree HEAD | awk -F '\t' '$2 != "plugins"'
+            git ls-tree HEAD -- plugins/go.mod plugins/go.sum plugins/go.work plugins/go.work.sum
+          } | sha256sum | cut -d' ' -f1)
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+          if [ "$fingerprint" = "$SHARED_FINGERPRINT" ]; then
+            echo "shared=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "shared=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.catalog-key.outputs.shared == 'true'
+        with:
+          name: wick-plugin-cli
+          path: ${{ runner.temp }}/wick-catalog-cli
+      - uses: actions/cache/restore@v4
+        if: steps.catalog-key.outputs.shared == 'false'
+        id: catalog-cli
+        with:
+          path: ${{ runner.temp }}/wick-catalog-cli/wick
+          key: wick-plugin-cli-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.catalog-key.outputs.fingerprint }}
+      - uses: actions/setup-go@v5
+        if: steps.catalog-key.outputs.shared == 'false' && steps.catalog-cli.outputs.cache-hit != 'true'
         with:
           go-version-file: go.mod
-          cache: true
-
-      # Rebuild the catalog from the LIVE releases with `wick plugin catalog`,
-      # NOT a jq pipeline: the catalog SHAPE is the connplugin.Available Go struct
-      # (one source of truth, shared with the reader), so the JSON can't drift
-      # from what the app parses. The command lists every "<name>/v<ver>" release,
-      # keeps the highest version per plugin, maps each zip to its os/arch URL,
-      # and lifts Name/Description from the released manifest. Reads only the
-      # releases API + zips — never the source tree — so a brand-new plugin not
-      # yet on master is handled correctly.
-      - name: Build wick CLI from source
+          cache-dependency-path: |
+            go.sum
+            plugins/go.sum
+      - name: Build master-compatible catalog CLI on cache miss
+        if: steps.catalog-key.outputs.shared == 'false' && steps.catalog-cli.outputs.cache-hit != 'true'
         run: |
+          set -euo pipefail
           templ_ver=$(go list -m -f '{{.Version}}' github.com/a-h/templ)
-          go install github.com/a-h/templ/cmd/templ@${templ_ver}
+          go install "github.com/a-h/templ/cmd/templ@$templ_ver"
           templ generate ./...
-          go build -o "$RUNNER_TEMP/wick" .
+          mkdir -p "$RUNNER_TEMP/wick-catalog-cli"
+          go build -buildvcs=false -o "$RUNNER_TEMP/wick-catalog-cli/wick" .
+      - uses: actions/cache/save@v4
+        if: steps.catalog-key.outputs.shared == 'false' && steps.catalog-cli.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/wick-catalog-cli/wick
+          key: ${{ steps.catalog-cli.outputs.cache-primary-key }}
+      - name: Prepare the catalog CLI
+        run: chmod +x "$RUNNER_TEMP/wick-catalog-cli/wick"
       - name: Generate plugins.json from releases
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          "$RUNNER_TEMP/wick" plugin catalog --repo "${{ github.repository }}" --out plugins/plugins.json
+          "$RUNNER_TEMP/wick-catalog-cli/wick" plugin catalog --repo "${{ github.repository }}" --out plugins/plugins.json --skins-out plugins/skins.json
           echo "Regenerated catalog:"; cat plugins/plugins.json
 
       - name: Commit catalog to master if changed
@@ -430,11 +446,11 @@ jobs:
           # release-sync squash), so a rejected push refetches master,
           # regenerates the catalog on top of it and tries again. Never forced.
           for i in 1 2 3; do
-            if git diff --quiet -- plugins/plugins.json; then
+            if git diff --quiet -- plugins/plugins.json plugins/skins.json; then
               echo "catalog unchanged"
               exit 0
             fi
-            git add plugins/plugins.json
+            git add plugins/plugins.json plugins/skins.json
             git commit -m "chore(plugins): regenerate catalog after release"
             # Push to master explicitly (we checked it out above).
             if git push origin HEAD:master; then
@@ -446,7 +462,7 @@ jobs:
             # The catalog is generated, so instead of resolving a rebase
             # conflict drop our commit and regenerate on the new master.
             git reset --hard origin/master
-            "$RUNNER_TEMP/wick" plugin catalog --repo "$REPO" --out plugins/plugins.json
+            "$RUNNER_TEMP/wick-catalog-cli/wick" plugin catalog --repo "$REPO" --out plugins/plugins.json --skins-out plugins/skins.json
           done
           echo "::error::could not push the catalog to master after 3 attempts"
           exit 1

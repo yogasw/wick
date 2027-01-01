@@ -9,7 +9,7 @@
      Agents pages, so there is no Agents item here.
      Esc or a press outside closes the menu; Esc gives focus back to the
      row. */
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import type { ThemeChoice, AccountTheme, LiveAccountStatus } from "./account-menu.js";
 
   type Props = {
@@ -35,8 +35,16 @@
     updateAvailable?: boolean;
     official?: boolean;
     servingPID?: string;
+    /** "down" opens below a top-bar avatar; "up" (default) above a sidebar row. */
+    placement?: "up" | "down";
+    /** Avatar only (top bars); otherwise avatar + name. */
+    compact?: boolean;
+    /** Adds the Agents item, for pages outside the Agents app. */
+    showAgents?: boolean;
+    /** New sign-ins + approvals waiting, as rendered by the server. */
+    deviceAlerts?: number;
   };
-  let { viewerName, viewerEmail = "", viewerAvatar = "", isAdmin = false, viewingAs = "", appVersion = "", wickVersion = "", buildCommit = "", theme, themes = [], skinsEnabled = false, settingsLabel = "Team settings", onSettings, settingsHref = "", updateAvailable = false, official = false, servingPID = "" }: Props = $props();
+  let { viewerName, viewerEmail = "", viewerAvatar = "", isAdmin = false, viewingAs = "", appVersion = "", wickVersion = "", buildCommit = "", theme, themes = [], skinsEnabled = false, settingsLabel = "Team settings", onSettings, settingsHref = "", updateAvailable = false, official = false, servingPID = "", placement = "up", compact = false, showAgents = false, deviceAlerts: initialDeviceAlerts = 0 }: Props = $props();
 
   type SourceDetails = {
     kind: string;
@@ -106,6 +114,25 @@
   }
 
   let open = $state(false);
+  // New sign-ins and browsers waiting for approval (Profile › Devices), the
+  // same count the templ account menu shows. Read on mount, when the menu
+  // opens, and once a minute while the tab is visible; any failure = 0.
+  let deviceAlerts = $state(untrack(() => initialDeviceAlerts));
+  async function refreshDeviceAlerts() {
+    if (typeof fetch !== "function" || (typeof document !== "undefined" && document.hidden)) return;
+    try {
+      const res = await fetch("/profile/devices/alerts", { cache: "no-store", credentials: "same-origin" });
+      if (!res.ok) return;
+      const data = await res.json() as { count?: number };
+      deviceAlerts = typeof data?.count === "number" ? data.count : 0;
+    } catch { /* keep the last count */ }
+  }
+  $effect(() => {
+    void refreshDeviceAlerts();
+    const timer = setInterval(refreshDeviceAlerts, 60000);
+    return () => clearInterval(timer);
+  });
+  $effect(() => { if (open) void refreshDeviceAlerts(); });
   // Only poll an open, visible menu; do not hold the daemon drain open.
   $effect(() => {
     if (!open) return;
@@ -166,30 +193,33 @@
 
 <svelte:window onkeydowncapture={onKey} onpointerdown={onPointer} />
 
-<div class="relative flex items-center gap-1" bind:this={root}>
+<div class="relative flex items-center gap-1 {compact ? '' : 'min-w-0'}" bind:this={root}>
   <button
     type="button"
     data-account-row
     bind:this={button}
-    class="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-white-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400 dark:hover:bg-navy-600 {open ? 'bg-white-300 dark:bg-navy-600' : ''}"
+    class="flex min-w-0 {compact ? 'gap-1.5 rounded-lg p-1' : 'flex-1 gap-2.5 rounded-xl px-2 py-1.5'} items-center text-left transition-colors hover:bg-white-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400 dark:hover:bg-navy-600 {open ? 'bg-white-300 dark:bg-navy-600' : ''}"
     aria-label="Account menu"
     aria-haspopup="menu"
     aria-expanded={open}
     onclick={() => { if (open) void close(false); else open = true; }}
   >
     <!-- Same avatar as the Agents sidebar's account row (nav.templ). -->
+    <span class="relative inline-flex shrink-0">
     {#if viewerAvatar}
       <img src={viewerAvatar} alt="" referrerpolicy="no-referrer" class="h-8 w-8 shrink-0 rounded-full border border-white-300 object-cover dark:border-navy-600" data-testid="account-avatar" />
     {:else}
       <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-green-200 text-xs font-semibold text-green-700 select-none" aria-hidden="true">{initial}</span>
     {/if}
-    <span class="min-w-0 flex-1 truncate text-sm font-medium text-black-900 dark:text-white-100" data-testid="account-name">{viewerName || "You"}</span>
+    {#if deviceAlerts > 0}<span class="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full border-2 border-white-100 bg-neg-400 dark:border-navy-700" title="New sign-in on your account" data-testid="device-alert-dot"></span>{/if}
+    </span>
+    {#if !compact}<span class="min-w-0 flex-1 truncate text-sm font-medium text-black-900 dark:text-white-100" data-testid="account-name">{viewerName || "You"}</span>{/if}
     {#if viewingAs}<span class="h-2.5 w-2.5 shrink-0 rounded-full bg-cau-400" title="Viewing as {viewingAs}" data-testid="viewing-as-dot"></span>{/if}
     {#if updateLabel}<span class="h-2 w-2 shrink-0 rounded-full bg-green-500" title={updateLabel === "NEW" ? "Update available" : updateLabel} aria-label="Software update status"></span>{/if}
-    <svg class="h-3.5 w-3.5 shrink-0 text-black-700 transition-transform dark:text-black-600 {open ? '' : 'rotate-180'}" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6" /></svg>
+    <svg class="h-3.5 w-3.5 shrink-0 text-black-700 transition-transform dark:text-black-600 {(placement === 'down') === open ? 'rotate-180' : ''}" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6" /></svg>
   </button>
   {#if open}
-    <div class="absolute bottom-full left-0 z-50 mb-2 max-h-[80dvh] w-64 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-xl border border-white-300 bg-white-100 shadow-lg dark:border-navy-600 dark:bg-navy-700" role="menu" aria-label="Account" data-account-menu>
+    <div class="absolute {placement === 'down' ? 'right-0 top-full mt-2' : 'bottom-full left-0 mb-2'} z-50 max-h-[80dvh] w-64 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-xl border border-white-300 bg-white-100 shadow-lg dark:border-navy-600 dark:bg-navy-700" role="menu" aria-label="Account" data-account-menu>
       <div class="border-b border-white-300 px-4 py-3 dark:border-navy-600">
         <p class="truncate text-sm font-medium text-black-900 dark:text-white-100">{viewerName || "You"}</p>
         {#if viewerEmail}<p class="truncate text-xs text-black-700 dark:text-black-600">{viewerEmail}</p>{/if}
@@ -225,6 +255,19 @@
             {l.label}
           </a>
         {/each}
+        {#if deviceAlerts > 0}
+          <a href="/profile/devices" role="menuitem" class="flex w-full items-center gap-2.5 px-4 py-2 text-left text-sm font-medium text-neg-400 transition-colors hover:bg-white-200 dark:hover:bg-navy-800" data-testid="device-alert-item">
+            <svg class="h-4 w-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 17.25v1.007a3 3 0 0 1-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0 1 15 18.257V17.25m6-12V15a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 15V5.25m18 0A2.25 2.25 0 0 0 18.75 3H5.25A2.25 2.25 0 0 0 3 5.25m18 0V12a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 12V5.25" /></svg>
+            <span class="flex-1">Devices</span>
+            <span class="rounded-full bg-neg-400 px-1.5 text-xs font-semibold text-white-100">{deviceAlerts}</span>
+          </a>
+        {/if}
+        {#if showAgents}
+          <a href="/tools/agents" role="menuitem" class={item}>
+            <svg class="h-4 w-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09Z" /></svg>
+            Agents
+          </a>
+        {/if}
         <a href="/mini-tools" role="menuitem" class={item}>
           <svg class="h-4 w-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M6.5 2.5a3 3 0 00-3.5 4l-1 1 2.5 2.5 1-1a3 3 0 004-3.5L7.5 7 6 5.5l1-3z" stroke-linejoin="round"></path></svg>
           Mini Tools

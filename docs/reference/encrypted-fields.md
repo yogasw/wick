@@ -14,6 +14,8 @@ The encrypted-fields layer wraps every sensitive value in a `wick_enc_<base64url
 
 ## Token format
 
+Legacy values use this format
+
 ```
 wick_enc_<base64url(nonce ‖ AES-256-GCM(plaintext, nonce, derived_key))>
 ```
@@ -162,6 +164,108 @@ Plaintext never lands in the audit log.
 | `WICK_ENC_DISABLE` | `true` / `1` / `yes` / `on` → disables encryption entirely (every call is a passthrough). Use only when the deployment has no LLM-facing surface. |
 
 DB-stored key lives at `configs.encryption_key` (auto-generated on first boot, regeneratable from `/admin/advanced`). Rotation invalidates every existing `wick_enc_` token — that's by design and acceptable because LLM sessions don't persist tokens long-term.
+
+## Post-quantum key protection
+
+New per-user tokens, secret configuration values and session cookies use a
+second encryption layer by default. The original AES-GCM checks still run.
+Secure Exchange protects its transfer keys independently. This does not
+encrypt the whole database, logs, network traffic or chat history.
+
+### Automatic setup and upgrade
+
+- On first use Wick creates `pq/private.key`, `pq/public.key` and `pq/bundle`
+  under the app data directory (`WICK_DATA_DIR` or `~/.<app>`). The private key
+  is unencrypted on disk. Keep directory permissions at 0700 and files at
+  0600. On Windows restrict access with ACLs. Keep the keys separate from
+  database backups and persist the directory across container restarts.
+  Mounting an empty volume at `pq/` is fine: an existing directory with no
+  key files is provisioned in place and tightened to 0700. A directory that
+  holds only part of a key set is never repaired.
+- The HTTP server, stdio MCP and plugin source CLI check a sealed proof in
+  `wick_pq_binding` before using encrypted fields. The first connection needs
+  schema creation privileges. A different key fails the check. If a missing
+  directory was recreated, stop the process and restore the original key set.
+  Never replace a working bundle with a freshly generated one.
+- Upgrade all writers together. For a shared database, provision one key set
+  for every replica to share **before** first boot, or start one process
+  first and securely distribute its files before launching the others.
+  A backup of the original master key alone cannot recover new records.
+- The existing explicit `WICK_ENC_DISABLE` bypass for encrypted fields still
+  applies. It does not disable session or Secure Exchange protection.
+  The plugin uses its own `vault/pq` directory and database binding.
+  Secure Exchange 0.1.6 supports an explicit shared Core recipient through `--share-pq` in the standard local layout. See the plugin README for backup and migration.
+- Database snapshots and restores carry PQ-sealed values and the
+  `wick_pq_binding` proof. A restored database only opens on a host that
+  has the same `pq/private.key` and `bundle` as the source; copy the key set
+  through a separate protected channel before activating a restore.
+- Test the upgrade on a database copy. Keep a consistent pre-upgrade snapshot.
+  Plan to retire legacy readers only after rewriting persistent legacy records
+  and expiring or reissuing outstanding tokens. This version keeps those readers.
+
+### Optional manual provisioning
+
+Use a trusted machine and a new protected directory. Skip this step for
+automatic setup. The commands refuse to overwrite existing files.
+
+```sh
+umask 077
+wick pq keygen private.key
+wick pq public private.key public.key
+wick pq bundle public.key bundle
+```
+
+Only the public key is needed to create a bundle on another machine. Verify
+the public key and bundle over a trusted channel. Anyone with the public key
+can create a different bundle. Each invocation generates a new deployment key.
+
+To override automatic provisioning, point all host processes at both files
+and restart them together.
+
+```sh
+export WICK_PQ_PRIVATE_FILE=/etc/wick/keys/private.key
+export WICK_PQ_BUNDLE_FILE=/etc/wick/keys/bundle
+```
+
+Setting just one variable, supplying an unreadable or mismatched pair, or
+combining the overrides with `WICK_ENC_DISABLE` fails initialization.
+
+### Storage and migration
+
+- [Go HPKE](https://pkg.go.dev/crypto/hpke@go1.26.0) seals a random 32-byte
+  deployment key using ML-KEM-768 + X25519, HKDF-SHA256 and AES-256-GCM.
+  The process opens it at startup. The private key and bundle together
+  recover this key, so a compromised running host remains in scope for attackers.
+- Each protected binary payload adds an 11-byte version marker, a random
+  12-byte nonce and a 16-byte authentication tag. AES-256-GCM binds the
+  marker and storage domain as associated data. Token prefixes stay unchanged.
+  Use a separate bundle per deployment and stay below 2^32 writes per key
+  across all replicas and domains. This release has no automated rekeying.
+- The HTTP and stdio MCP servers migrate stored secrets before serving.
+  They authenticate each legacy candidate with the original key, wrap the
+  inner ciphertext and verify the wrapper before updating it. The database
+  scan covers config values, connector account tokens, plugin PATs, filled
+  credential requests, workflow environment values, agent channel config
+  and custom MCP authentication settings. Connector run requests, responses
+  and errors receive one history pass, recorded in `wick_pq_binding` (ID 2).
+- Updates commit in pages of 32. A failed page rolls back. Restart to resume.
+  Start one upgraded writer first and wait for migration to finish before
+  starting other replicas. A concurrent edit can abort migration.
+- File migration covers `config.json`, `providers/configs/*.json` and session
+  `workspace.json` files including subagents. It replaces files individually,
+  reissues verified session lock seals and runs again after provider restore.
+  The upgraded Secure Exchange plugin migrates its own envelopes on store open.
+- Check warnings for unverified candidates. Invalid examples, tokens whose
+  original key or owner is unavailable, and already wrapped values remain
+  unchanged. An unverified token in history may need manual reissue. External
+  copies, backups and conversation text are outside this migration. Keep the
+  legacy reader until all outstanding tokens have expired or been replaced.
+- After upgrade, old login cookies require a fresh sign-in. Protected cookie values over
+  4,000 characters are rejected. Check accounts with large tag lists.
+- Back up both files securely **and** preserve all original Wick secrets.
+  Losing either file or reverting to an older binary prevents reading
+  protected values. To roll back, restore a consistent pre-enable snapshot.
+  There is no automatic downgrade or recovery of lost keys.
 
 ## Common pitfalls
 

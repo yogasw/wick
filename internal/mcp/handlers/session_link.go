@@ -99,8 +99,10 @@ func WickSessionLink(w http.ResponseWriter, r *http.Request, req RPCRequest, rsp
 			return
 		}
 		// A Team agent reads another agent's session only through a link,
-		// and never the session that messaged it (sessionlink.ReadableAcross).
-		if own.Meta.AgentID != "" {
+		// and never the session that messaged it (sessionlink.ReadableAcross),
+		// unless the two are linked and the caller may open that session
+		// anyway (same owner or an admin): then the link only saves a lookup.
+		if own.Meta.AgentID != "" && !(sessionlink.IsLinked(layout, self, other) && visible(other)) {
 			if peer, err := session.Load(layout, other); err == nil && peer.Meta.AgentID != own.Meta.AgentID && !sessionlink.ReadableAcross(own, peer) {
 				rsp.ToolError(w, req.ID, "not readable from here: "+other+" is another agent's session that messaged this one, or is not linked to it", tool)
 				return

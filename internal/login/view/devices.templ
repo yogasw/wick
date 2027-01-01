@@ -1,0 +1,168 @@
+package view
+
+import (
+	"strconv"
+	"time"
+
+	"github.com/yogasw/wick/internal/entity"
+	"github.com/yogasw/wick/internal/pkg/ui"
+)
+
+// DeviceRow is one signed-in browser on the Devices page.
+type DeviceRow struct {
+	ID         string
+	Label      string
+	IP         string
+	Method     string
+	SignedInAt time.Time
+	LastSeenAt time.Time
+	PasskeyAt  *time.Time
+	// Current is the browser showing the page; New is a sign-in the person
+	// has not looked at yet.
+	Current bool
+	New     bool
+}
+
+// ApprovalRow is a new browser waiting for this person's approval.
+type ApprovalRow struct {
+	ID        string
+	Label     string
+	IP        string
+	CreatedAt time.Time
+	Choices   []int
+}
+
+// DevicesState is everything the Devices page shows.
+type DevicesState struct {
+	Devices  []DeviceRow
+	Requests []ApprovalRow
+	Passkeys bool
+	// Notice is the outcome of the last action (signed-out, others-signed-out, denied).
+	Notice string
+}
+
+func methodLabel(m string) string {
+	switch m {
+	case "sso":
+		return "Google SSO"
+	case "cloudflare":
+		return "Cloudflare Access"
+	case "passkey":
+		return "Passkey"
+	case "view-as":
+		return "Admin view-as"
+	case "password":
+		return "Password"
+	}
+	return m
+}
+
+func ago(t time.Time) string {
+	if t.IsZero() {
+		return "never"
+	}
+	d := time.Since(t)
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return strconv.Itoa(int(d.Minutes())) + " min ago"
+	case d < 24*time.Hour:
+		return strconv.Itoa(int(d.Hours())) + " h ago"
+	}
+	return t.Local().Format("2 Jan 2006 15:04")
+}
+
+func noticeText(n string) string {
+	switch n {
+	case "signed-out":
+		return "That device was signed out."
+	case "others-signed-out":
+		return "Every other device was signed out."
+	case "denied":
+		return "The sign-in was refused and that browser signed out."
+	}
+	return ""
+}
+
+templ DevicesPage(user *entity.User, st DevicesState) {
+	@ui.ProfileLayout("Devices", ui.ProfileTabDevices, user) {
+		<main class="mx-auto w-full min-w-0 max-w-container px-4 py-6 sm:px-6 sm:py-8" data-devices-page>
+			<h1 class="text-xl font-semibold text-black-900 dark:text-white-100">Devices</h1>
+			<p class="mt-1 text-sm text-black-800 dark:text-black-600">Browsers signed in to your account. Sign out any you do not recognise.</p>
+			if noticeText(st.Notice) != "" {
+				<p role="status" class="mt-4 rounded-lg bg-pos-100 px-4 py-3 text-sm text-pos-400">{ noticeText(st.Notice) }</p>
+			}
+			if len(st.Requests) > 0 {
+				<section class="mt-5 flex flex-col gap-3" aria-label="Sign-in requests">
+					<h2 class="text-base font-semibold text-black-900 dark:text-white-100">Waiting for your approval</h2>
+					for _, a := range st.Requests {
+						<div class="rounded-xl border-2 border-cau-400 bg-white-100 dark:bg-navy-700 p-5 shadow-sm" data-approval={ a.ID }>
+							<p class="text-sm font-medium text-black-900 dark:text-white-100">{ a.Label } wants to sign in</p>
+							<p class="mt-1 text-xs text-black-800 dark:text-black-600">IP { a.IP } · { ago(a.CreatedAt) }</p>
+							<p class="mt-3 rounded-lg bg-cau-100 px-3 py-2 text-xs text-cau-400">Only approve if you are signing in on that device right now. Nobody from support will ever ask you to approve.</p>
+							<p class="mt-3 text-sm text-black-800 dark:text-black-600">Pick the number shown on the other screen, then confirm with your passkey.</p>
+							<div class="mt-3 flex flex-wrap items-center gap-2">
+								for _, n := range a.Choices {
+									<button type="button" data-approve-code={ strconv.Itoa(n) } class="h-14 w-16 rounded-lg border border-white-400 dark:border-navy-600 bg-white-200 dark:bg-navy-800 text-xl font-semibold text-black-900 dark:text-white-100 hover:border-green-500 disabled:opacity-50">{ strconv.Itoa(n) }</button>
+								}
+								<form method="POST" action="/profile/devices/deny" class="ml-auto">
+									<input type="hidden" name="id" value={ a.ID }/>
+									<button type="submit" class="rounded-lg border border-neg-400 px-3 py-2 text-sm font-medium text-neg-400">This is not me</button>
+								</form>
+							</div>
+							<p data-approval-status role="status" class="mt-2 text-sm text-black-800 dark:text-black-600"></p>
+						</div>
+					}
+				</section>
+			}
+			<section class="mt-5 flex flex-col gap-2" aria-label="Signed-in devices">
+				for _, d := range st.Devices {
+					<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 p-4 shadow-sm">
+						<div class="min-w-0">
+							<p class="flex flex-wrap items-center gap-2 text-sm font-medium text-black-900 dark:text-white-100">
+								{ d.Label }
+								if d.Current {
+									<span class="rounded-full bg-green-200 px-2 py-0.5 text-xs font-medium text-green-700">This device</span>
+								}
+								if d.New {
+									<span class="rounded-full bg-neg-400 px-2 py-0.5 text-xs font-medium text-white-100">New</span>
+								}
+							</p>
+							<p class="mt-1 text-xs text-black-800 dark:text-black-600">
+								{ methodLabel(d.Method) } · IP { d.IP } · signed in { ago(d.SignedInAt) } · active { ago(d.LastSeenAt) }
+							</p>
+							if st.Passkeys {
+								<p class="mt-0.5 text-xs text-black-700 dark:text-black-600">
+									if d.PasskeyAt != nil {
+										Passkey verified { ago(*d.PasskeyAt) }
+									} else {
+										Passkey not verified on this browser
+									}
+								</p>
+							}
+						</div>
+						<form method="POST" action="/profile/devices/revoke">
+							<input type="hidden" name="id" value={ d.ID }/>
+							<button type="submit" class="rounded-lg border border-white-400 dark:border-navy-600 px-3 py-2 text-sm font-medium text-black-900 dark:text-white-100">
+								if d.Current {
+									Sign out
+								} else {
+									Sign out device
+								}
+							</button>
+						</form>
+					</div>
+				}
+			</section>
+			if len(st.Devices) > 1 {
+				<form method="POST" action="/profile/devices/revoke-others" class="mt-4">
+					<button type="submit" class="rounded-lg bg-neg-400 px-4 py-2 text-sm font-medium text-white-100">Sign out all other devices</button>
+				</form>
+			}
+			<p class="mt-4 text-xs text-black-700 dark:text-black-600">Signing a device out takes effect within about 30 seconds.</p>
+		</main>
+		<script src="/public/js/passkey.js"></script>
+		<script src="/public/js/devices.js"></script>
+	}
+}

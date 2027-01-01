@@ -342,7 +342,7 @@ The push surface is opt-in twice — once per browser (must allow notifications)
 | **Bell on the new-session composer** | Pre-toggle before submitting. The form carries a hidden `subscribe=1` flag and the server calls `Manager.SubscribeUser` right after `CreateSession`. Refresh clears the toggle — nothing persists pre-creation. |
 | **Bell on the session composer** | Live per-session toggle. Click POSTs `/sessions/{id}/subscribe` or `/unsubscribe`. Green dot = subscribed. |
 | **Bell on overview queue rows** | Hover-reveal bell per queued session. Same subscribe POST, scoped to whichever queued session you point at. |
-| **Master switch at `/profile`** | Per-browser device list (one row per Chrome / Firefox / mobile Safari), Send test, Copy PN ID. The bells elsewhere assume this is set up; the first click on any bell triggers `Notification.requestPermission()` if it isn't. |
+| **Master switch in Profile → Settings → Notifications** | Per-browser device list (one row per Chrome / Firefox / mobile Safari), Send test, Copy PN ID. The bells elsewhere assume this is set up; the first click on any bell triggers `Notification.requestPermission()` if it isn't. |
 
 A reflex-Block on the browser's permission dialog is permanent for the origin. The bell flips to a slash icon — the only way to recover is unblocking in the browser's site settings.
 

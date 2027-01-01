@@ -7,9 +7,8 @@ import "embed"
 //
 // The extra patterns below are not redundant. `//go:embed public` is a
 // DIRECTORY embed: it takes whatever happens to be on disk and says nothing
-// when a file is absent. Two assets under public/ are BUILD OUTPUTS and are
-// gitignored — css/app.css (Tailwind) and lib/wick-markdown.js (the shared FE
-// bundle) — so a build from a fresh checkout, or from a `replace` pointing at
+// when a file is absent. Some assets under public/ are BUILD OUTPUTS — the Tailwind
+// stylesheet and the shared FE bundles. Historically they were gitignored, so a build from a fresh checkout, or from a `replace` pointing at
 // a source tree that never ran those steps, embedded the directory minus
 // those files and produced a binary that 404s them. Nothing fails at build
 // time, the UI just renders unstyled, and a PWA service worker keeps serving
@@ -29,4 +28,5 @@ import "embed"
 //go:embed public
 //go:embed public/css/app.css
 //go:embed public/lib/wick-markdown.js
+//go:embed public/lib/wick-passkey.js
 var PublicFiles embed.FS

@@ -25,6 +25,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
+
+	"github.com/yogasw/wick/internal/credentialpause"
 
 	"gorm.io/gorm"
 
@@ -51,14 +54,14 @@ type Service struct {
 	repo *Repo
 }
 
-func NewService(r *Repo) *Service        { return &Service{repo: r} }
+func NewService(r *Repo) *Service           { return &Service{repo: r} }
 func NewServiceFromDB(db *gorm.DB) *Service { return NewService(NewRepo(db)) }
 
 // IssueResult bundles the freshly stored row plus the plaintext token.
 // The plaintext is only ever returned by Issue — there is no other
 // API to read it. The handler displays it once and discards it.
 type IssueResult struct {
-	Token string                       // plaintext "wick_pat_..." — never re-derivable
+	Token string // plaintext "wick_pat_..." — never re-derivable
 	Row   *entity.PersonalAccessToken
 }
 
@@ -96,6 +99,11 @@ func (s *Service) Issue(ctx context.Context, userID, name string) (*IssueResult,
 // plaintext is unrecoverable — UI shows the masked form via Row.Masked().
 func (s *Service) ListActive(ctx context.Context, userID string) ([]entity.PersonalAccessToken, error) {
 	return s.repo.ListActiveByUser(ctx, userID)
+}
+
+// SetPaused pauses or resumes a token owned by the signed-in user.
+func (s *Service) SetPaused(ctx context.Context, id, userID string, paused bool) error {
+	return s.repo.SetPaused(ctx, id, userID, paused)
 }
 
 // Revoke stamps RevokedAt on a token the user owns. Errors when the
@@ -160,6 +168,22 @@ func (s *Service) AuthenticateToken(ctx context.Context, plain string) (*entity.
 	row, err := s.repo.FindByHash(ctx, hashToken(plain))
 	if err != nil {
 		return nil, ErrInvalid
+	}
+	if row.PausedAt != nil {
+		return nil, credentialpause.ErrPaused
+	}
+	// The shortest inactivity period is one day, so a token used, created or
+	// resumed within the last day cannot be idle. Skipping the profile read
+	// keeps the hot path at one query for tokens in regular use.
+	now := time.Now()
+	if !credentialpause.ActiveWithin(now, 24*time.Hour, row.CreatedAt, row.LastUsedAt, row.ResumedAt) {
+		idleDays, err := credentialpause.IdleDays(ctx, s.repo.db, row.UserID)
+		if err != nil {
+			return nil, ErrInvalid
+		}
+		if credentialpause.Evaluate(now, row.CreatedAt, row.LastUsedAt, row.PausedAt, row.ResumedAt, idleDays) != "" {
+			return nil, credentialpause.ErrPaused
+		}
 	}
 	_ = s.repo.TouchLastUsed(ctx, row.ID)
 	return row, nil

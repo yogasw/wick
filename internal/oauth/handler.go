@@ -2,9 +2,15 @@ package oauth
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/yogasw/wick/internal/credentialpause"
 
 	"github.com/yogasw/wick/internal/login"
 	"github.com/yogasw/wick/internal/oauth/view"
@@ -30,19 +36,21 @@ func NewHandler(svc *Service, cfg appConfig) *Handler {
 	return &Handler{svc: svc, cfg: cfg}
 }
 
-// Register wires routes. /authorize and the /profile/connections
-// pages need the cookie session populated (they call login.GetUser);
-// the root mux already wraps everything with Session middleware.
-//
-// The /profile/connections POST routes pass auth via the supplied
-// middleware so an unauthenticated request gets bounced to /auth/login
-// instead of silently failing.
+// Browser consent must run on an Access-protected path, unlike token exchange
+// and dynamic registration which are called by clients without browser SSO.
+const browserAuthorizePath = "/auth/oauth/authorize"
+
+// Register wires routes. Browser consent and /profile/connections need the
+// cookie session populated (they call login.GetUser); the root mux already
+// wraps everything with Session middleware.
 func (h *Handler) Register(mux *http.ServeMux, midd *login.Middleware) {
 	mux.Handle("GET /.well-known/oauth-protected-resource", http.HandlerFunc(h.protectedResourceMetadata))
 	mux.Handle("GET /.well-known/oauth-authorization-server", http.HandlerFunc(h.authorizationServerMetadata))
 	mux.Handle("POST /oauth/register", http.HandlerFunc(h.registerClient))
-	mux.Handle("GET /oauth/authorize", http.HandlerFunc(h.authorize))
-	mux.Handle("POST /oauth/authorize", http.HandlerFunc(h.consent))
+	mux.HandleFunc("GET /oauth/authorize", redirectBrowserAuthorize)
+	mux.HandleFunc("POST /oauth/authorize", redirectBrowserAuthorize)
+	mux.Handle("GET "+browserAuthorizePath, http.HandlerFunc(h.authorize))
+	mux.Handle("POST "+browserAuthorizePath, http.HandlerFunc(h.consent))
 	mux.Handle("POST /oauth/token", http.HandlerFunc(h.token))
 
 	// Per-user grant management lives under /profile/* so it sits
@@ -50,6 +58,8 @@ func (h *Handler) Register(mux *http.ServeMux, midd *login.Middleware) {
 	auth := func(next http.HandlerFunc) http.Handler { return midd.RequireAuth(next) }
 	mux.Handle("GET /profile/connections", auth(h.connectionsPage))
 	mux.Handle("POST /profile/connections/{client_id}/disconnect", auth(h.disconnect))
+	mux.Handle("POST /profile/connections/{client_id}/pause", auth(h.setGrantPaused(true)))
+	mux.Handle("POST /profile/connections/{client_id}/resume", auth(h.setGrantPaused(false)))
 }
 
 func (h *Handler) connectionsPage(w http.ResponseWriter, r *http.Request) {
@@ -60,6 +70,7 @@ func (h *Handler) connectionsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows := make([]view.GrantRow, len(grants))
+	now := time.Now()
 	for i, g := range grants {
 		rows[i] = view.GrantRow{
 			ClientID:   g.ClientID,
@@ -67,6 +78,7 @@ func (h *Handler) connectionsPage(w http.ResponseWriter, r *http.Request) {
 			GrantedAt:  g.GrantedAt,
 			LastUsedAt: g.LastUsedAt,
 			TokenCount: g.TokenCount,
+			Status:     credentialpause.Evaluate(now, g.GrantedAt, g.LastUsedAt, g.PausedAt, g.ResumedAt, user.EffectiveCredentialIdleDays()),
 		}
 	}
 	view.ConnectionsPage(view.ConnectionsPageData{
@@ -74,6 +86,26 @@ func (h *Handler) connectionsPage(w http.ResponseWriter, r *http.Request) {
 		Grants:      rows,
 		JustRevoked: r.URL.Query().Get("revoked"),
 	}).Render(r.Context(), w)
+}
+
+func (h *Handler) setGrantPaused(paused bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := http.NewCrossOriginProtection().Check(r); err != nil {
+			http.Error(w, "cross-site request refused", http.StatusForbidden)
+			return
+		}
+		user := login.GetUser(r.Context())
+		err := h.svc.SetGrantPaused(r.Context(), user.ID, r.PathValue("client_id"), paused)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, "failed to update app", http.StatusInternalServerError)
+			return
+		}
+		http.Redirect(w, r, credentialpause.ConnectionsPage, http.StatusSeeOther)
+	}
 }
 
 func (h *Handler) disconnect(w http.ResponseWriter, r *http.Request) {
@@ -115,8 +147,8 @@ func (h *Handler) issuer(r *http.Request) string {
 // ── /.well-known/oauth-protected-resource (RFC 9728) ─────────────────
 
 type protectedResourceDoc struct {
-	Resource             string   `json:"resource"`
-	AuthorizationServers []string `json:"authorization_servers"`
+	Resource               string   `json:"resource"`
+	AuthorizationServers   []string `json:"authorization_servers"`
 	BearerMethodsSupported []string `json:"bearer_methods_supported"`
 }
 
@@ -190,9 +222,23 @@ func (h *Handler) registerClient(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// ── GET /oauth/authorize (RFC 6749 §4.1.1 + RFC 7636) ────────────────
+// ── Browser authorization (RFC 6749 §4.1.1 + RFC 7636) ────────────────
+
+// redirectBrowserAuthorize keeps the advertised OAuth endpoint compatible with
+// existing clients, while moving the browser to the authenticated surface.
+// Retain the query verbatim and preserve the method for previously rendered
+// consent forms; the destination still revalidates the client and PKCE.
+func redirectBrowserAuthorize(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	target := browserAuthorizePath
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+}
 
 func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	q := r.URL.Query()
 	clientID := q.Get("client_id")
 	redirectURI := q.Get("redirect_uri")
@@ -225,9 +271,9 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 	user := login.GetUser(r.Context())
 	if user == nil {
 		// Bounce through wick's existing login flow, then come back.
-		// One-shot cookie carries the destination so the password
-		// and Google callback paths both honor it.
-		login.SetAfterLoginRedirect(w, r, "/oauth/authorize?"+r.URL.RawQuery)
+		// Resume on the protected browser route, not the public OAuth
+		// endpoint which may be bypassed by the reverse proxy.
+		login.SetAfterLoginRedirect(w, r, browserAuthorizePath+"?"+r.URL.RawQuery)
 		http.Redirect(w, r, "/auth/login", http.StatusFound)
 		return
 	}
@@ -236,12 +282,15 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Render consent. POST goes to /oauth/authorize (POST handler
+	// Render consent. POST goes to the protected browser route (POST handler
 	// below); on Approve it mints the code + redirects back to the
 	// client's redirect_uri.
+	// A paused grant is resumed by approving again; say so up front.
+	pauseStatus, _ := h.svc.GrantStatus(r.Context(), user.ID, clientID)
 	view.ConsentPage(view.ConsentData{
 		User:                user,
 		ClientName:          client.Name,
+		Paused:              pauseStatus != "",
 		Scope:               scope,
 		ClientID:            clientID,
 		RedirectURI:         redirectURI,
@@ -251,16 +300,27 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 	}).Render(r.Context(), w)
 }
 
-// POST /oauth/authorize is the consent submit. Always re-validates
+// POST /auth/oauth/authorize is the consent submit. Always re-validates
 // the parameters since the form is hosted on a same-origin page.
 func (h *Handler) consent(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if err := http.NewCrossOriginProtection().Check(r); err != nil {
+		http.Error(w, "cross-site request refused", http.StatusForbidden)
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	user := login.GetUser(r.Context())
 	if user == nil || !user.Approved {
-		http.Redirect(w, r, "/auth/login", http.StatusFound)
+		// Re-enter authorization after login and require a fresh decision.
+		q := url.Values{"response_type": {"code"}}
+		for _, key := range []string{"client_id", "redirect_uri", "state", "scope", "code_challenge", "code_challenge_method"} {
+			q.Set(key, r.FormValue(key))
+		}
+		login.SetAfterLoginRedirect(w, r, browserAuthorizePath+"?"+q.Encode())
+		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
 		return
 	}
 	clientID := r.FormValue("client_id")
@@ -280,6 +340,10 @@ func (h *Handler) consent(w http.ResponseWriter, r *http.Request) {
 		redirectAuthError(w, r, redirectURI, state, "access_denied", "user denied")
 		return
 	}
+	if err := h.svc.ResumeForConsent(r.Context(), user.ID, clientID); err != nil {
+		redirectAuthError(w, r, redirectURI, state, "server_error", "could not resume the paused app")
+		return
+	}
 	code, err := h.svc.IssueAuthCode(r.Context(), IssueAuthCodeParams{
 		ClientID:            clientID,
 		UserID:              user.ID,
@@ -288,8 +352,12 @@ func (h *Handler) consent(w http.ResponseWriter, r *http.Request) {
 		CodeChallenge:       codeChallenge,
 		CodeChallengeMethod: codeChallengeMethod,
 	})
+	if errors.Is(err, credentialpause.ErrPaused) {
+		redirectAuthError(w, r, redirectURI, state, "temporarily_unavailable", credentialpause.Message(credentialpause.ConnectionsPage))
+		return
+	}
 	if err != nil {
-		redirectAuthError(w, r, redirectURI, state, "server_error", err.Error())
+		redirectAuthError(w, r, redirectURI, state, "server_error", "could not issue authorization code")
 		return
 	}
 	redirectAuthSuccess(w, r, redirectURI, state, code)
@@ -328,6 +396,10 @@ func (h *Handler) tokenAuthCode(w http.ResponseWriter, r *http.Request) {
 		r.FormValue("redirect_uri"),
 		r.FormValue("code_verifier"),
 	)
+	if errors.Is(err, credentialpause.ErrPaused) {
+		credentialpause.WriteResponse(w, credentialpause.ConnectionsPage, true)
+		return
+	}
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "")
 		return
@@ -341,6 +413,10 @@ func (h *Handler) tokenRefresh(w http.ResponseWriter, r *http.Request) {
 		r.FormValue("refresh_token"),
 		r.FormValue("client_id"),
 	)
+	if errors.Is(err, credentialpause.ErrPaused) {
+		credentialpause.WriteResponse(w, credentialpause.ConnectionsPage, true)
+		return
+	}
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "")
 		return
@@ -409,4 +485,3 @@ func redirectAuthSuccess(w http.ResponseWriter, r *http.Request, redirectURI, st
 	u.RawQuery = q.Encode()
 	http.Redirect(w, r, u.String(), http.StatusFound)
 }
-

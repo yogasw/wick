@@ -230,10 +230,12 @@ func TestQueueWhenPoolFull(t *testing.T) {
 	}
 
 	// Wait for idle TTL on A to fire — pool should grant the slot to
-	// B and B's spawn should complete.
+	// B and B's spawn should complete. Idle and the drained buffer are two
+	// separate writes, so wait for both: under -race the status can land
+	// first and a check right after it reads the buffer one write early.
 	waitFor(t, func() bool {
 		s, _ := session.Load(layout, "B")
-		return s.Meta.Status == session.StatusIdle
+		return s.Meta.Status == session.StatusIdle && len(s.Meta.PendingInput) == 0
 	}, 5*time.Second)
 
 	sessB, _ = session.Load(layout, "B")

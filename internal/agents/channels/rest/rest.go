@@ -36,6 +36,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -50,6 +51,7 @@ import (
 	"github.com/yogasw/wick/internal/agents/event"
 	"github.com/yogasw/wick/internal/agents/gate"
 	"github.com/yogasw/wick/internal/agents/store"
+	"github.com/yogasw/wick/internal/credentialpause"
 	"github.com/yogasw/wick/internal/entity"
 )
 
@@ -344,9 +346,8 @@ func (c *Channel) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 		writeError(w, status, msg)
 		return
 	}
-	cl, status, msg := c.authBearer(r)
-	if status != 0 {
-		writeError(w, status, msg)
+	cl, ok := c.authBearer(w, r)
+	if !ok {
 		return
 	}
 
@@ -553,12 +554,12 @@ func (c *Channel) checkWired() (int, string) {
 	return 0, ""
 }
 
-// authBearer extracts and validates the Bearer token. Returns the owning
-// user_id on success; otherwise an HTTP status + message.
-func (c *Channel) authBearer(r *http.Request) (caller, int, string) {
+// authBearer resolves the caller or writes an OpenAI-compatible error.
+func (c *Channel) authBearer(w http.ResponseWriter, r *http.Request) (caller, bool) {
 	bearer := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	if bearer == "" {
-		return caller{}, http.StatusUnauthorized, "missing bearer token"
+		writeError(w, http.StatusUnauthorized, "missing bearer token")
+		return caller{}, false
 	}
 	// Prefer the token-aware path so the session can record which
 	// credential called. Falling back keeps any Authenticator working —
@@ -566,18 +567,38 @@ func (c *Channel) authBearer(r *http.Request) (caller, int, string) {
 	if ta, ok := c.auth.(TokenAuthenticator); ok {
 		row, err := ta.AuthenticateToken(r.Context(), bearer)
 		if err != nil {
-			return caller{}, http.StatusUnauthorized, "invalid token"
+			writeBearerError(w, err)
+			return caller{}, false
 		}
 		return caller{
 			UserID: row.UserID,
 			Token:  agentchannels.CallerToken{ID: row.ID, Name: row.Name},
-		}, 0, ""
+		}, true
 	}
 	uid, err := c.auth.Authenticate(r.Context(), bearer)
 	if err != nil {
-		return caller{}, http.StatusUnauthorized, "invalid token"
+		writeBearerError(w, err)
+		return caller{}, false
 	}
-	return caller{UserID: uid}, 0, ""
+	return caller{UserID: uid}, true
+}
+
+func writeBearerError(w http.ResponseWriter, err error) {
+	if !errors.Is(err, credentialpause.ErrPaused) {
+		writeError(w, http.StatusUnauthorized, "invalid token")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusForbidden)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error": map[string]string{
+			"type":       credentialpause.Code,
+			"code":       credentialpause.Code,
+			"message":    credentialpause.Message(credentialpause.TokenPage),
+			"resume_url": credentialpause.TokenPage,
+		},
+	})
 }
 
 // dispatchResult carries the agent's terminal state for one request.

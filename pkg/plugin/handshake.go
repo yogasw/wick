@@ -88,7 +88,7 @@ type ConnectorGRPCPlugin struct {
 
 func (p *ConnectorGRPCPlugin) GRPCServer(broker *goplugin.GRPCBroker, s *grpc.Server) error {
 	pb.RegisterConnectorServer(s, p.Impl)
-	if impl, ok := p.Impl.(*grpcServer); ok && impl.mod.HTTP != nil {
+	if impl, ok := p.Impl.(*grpcServer); ok && (impl.mod.HTTP != nil || impl.mod.HTTPDuplex != nil) {
 		registerHTTP(s, impl)
 	}
 	dialHostBroker(broker)

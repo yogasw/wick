@@ -671,3 +671,10 @@ func anyTagMatch(userTagIDs, filterTagIDs []string) bool {
 	}
 	return false
 }
+
+// SetCredentialIdleDays saves the inactivity period for the user's credentials.
+func (s *Service) SetCredentialIdleDays(ctx context.Context, userID string, days int) error {
+	return s.repo.db.WithContext(ctx).Model(&entity.User{}).
+		Where("id = ?", userID).
+		Update("credential_idle_days", days).Error
+}

@@ -131,7 +131,31 @@ Not repo-scoped — `q` uses [GitHub search syntax](https://docs.github.com/en/s
 | `list_workflow_runs` | no | `owner`, `repo`, `per_page` | Recent workflow runs (status / conclusion). |
 | `list_run_jobs` | no | `owner`, `repo`, `run_id` | Jobs of one run, trimmed to id / name / status / conclusion / `failed_steps`. |
 | `get_job_log` | no | `owner`, `repo`, `job_id`, `grep`, `context`, `tail_bytes` | Plain-text job log: the last `tail_bytes` (default 60000), or only lines matching the `grep` regex with `context` lines around them (default 5). |
+| `list_run_artifacts` | no | `owner`, `repo`, `run_id`, `page`, `per_page` | Artifact metadata, including ID, size, expiry and digest. |
+| `get_run_artifact` | no | `owner`, `repo`, `run_id`, `artifact_id` | Verify artifact belongs to the exact repo/run. |
+| `download_run_artifact` | no | `owner`, `repo`, `run_id`, `artifact_id`, `expected_head_sha`, `expected_sha256` | Download an exact successful-run ZIP directly to private host staging and verify its SHA256. Returns path, bytes and digest, never binary data. |
 | `dispatch_workflow` | yes | `owner`, `repo`, `workflow_id`, `ref`, `inputs` | Trigger a `workflow_dispatch`. `workflow_id` = numeric ID or filename (`ci.yml`); `inputs` is an optional JSON object. |
+
+**Direct artifact staging:** GitHub.com only, with the existing token (fine-grained
+Actions: read, or appropriate classic repository access). No arbitrary URL or
+destination path, no token forwarded to signed storage, and no agent session
+required. Select the exact artifact from the run, preferably pin both the full
+commit and trusted ZIP SHA256. GitHub's reported digest is always checked if
+present; if absent, a trusted expected digest is required. A completed successful
+run is required and the ZIP is not extracted or executed. Default download cap
+50 MiB, configurable lower via `artifact_max_mb`; total staged archive cap
+256 MiB, serialized across plugin processes. Files are private and published
+atomically only after verification. The next download by the same Wick caller
+and connector instance prunes its staging files older than 24 hours. Move an
+archive to an authorized permanent location if it must survive longer.
+
+For deployment, use the returned **absolute host path** with a separately
+authorized Host Access/install operation on the same Wick host. Verify the
+expected inner plugin ZIP, manifest and binary before installing. Never send the
+archive over MCP as base64 chunks, never unpack an arbitrary archive into a live
+plugin directory, and never treat the outer ZIP digest as an inner binary digest.
+See [GitHub Actions artifacts API](https://docs.github.com/en/rest/actions/artifacts)
+and [runner network requirements](https://docs.github.com/en/actions/reference/runners/self-hosted-runners).
 
 ### Webhooks
 

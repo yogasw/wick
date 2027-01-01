@@ -54,12 +54,17 @@ type agyUsageEntry struct {
 // probe and the provider card both ask, and each run is a network call.
 const agyUsageTTL = 2 * time.Minute
 
+// agyUsageErrTTL is how long a FAILED probe is remembered. It is short on
+// purpose: right after a login agy may not answer yet, and a 2-minute
+// cached failure kept the usage card empty until the next chat.
+const agyUsageErrTTL = 10 * time.Second
+
 // readAgyUsage maps agy's weekly (and any other) buckets to usage
 // windows. agy reports what is LEFT; wick shows what is used.
 func readAgyUsage(env []string) ([]UsageWindow, error) {
 	key := agyConfigDir(env) + "|" + envValue(env, "WICK_ACCOUNT_BIN")
 	agyUsageMu.Lock()
-	if e, ok := agyUsageCache[key]; ok && time.Since(e.at) < agyUsageTTL {
+	if e, ok := agyUsageCache[key]; ok && time.Since(e.at) < agyUsageTTLFor(e) {
 		agyUsageMu.Unlock()
 		return e.ws, e.err
 	}
@@ -126,4 +131,11 @@ func agyWindowKey(window, id string) string {
 		return window
 	}
 	return id
+}
+
+func agyUsageTTLFor(e agyUsageEntry) time.Duration {
+	if e.err != nil {
+		return agyUsageErrTTL
+	}
+	return agyUsageTTL
 }

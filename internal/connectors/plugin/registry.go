@@ -46,6 +46,11 @@ type Catalog struct {
 // entries that only have "name" are tolerated: parseCatalog backfills Key from
 // Name when Key is absent.
 type Available struct {
+	Shared     string            `json:"shared,omitempty"`
+	ReleasedAt string            `json:"released_at,omitempty"`
+	Tree       string            `json:"tree,omitempty"`
+	ZipSHA256  map[string]string `json:"zip_sha256,omitempty"`
+
 	Key         string `json:"key"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
@@ -62,8 +67,56 @@ type Available struct {
 	Assets map[string]string `json:"assets"`
 }
 
+// UnmarshalJSON supports both the legacy string asset and the current object
+// carrying a URL and verification metadata. This listing uses only the URL;
+// the installer reads the original index and verifies its asset metadata.
+func (a *Available) UnmarshalJSON(raw []byte) error {
+	type fields Available
+	data := struct {
+		*fields
+		Assets map[string]json.RawMessage `json:"assets"`
+	}{fields: (*fields)(a)}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return err
+	}
+	a.Assets = make(map[string]string, len(data.Assets))
+	for platform, asset := range data.Assets {
+		var url string
+		if err := json.Unmarshal(asset, &url); err != nil {
+			var metadata struct {
+				ZipSHA256 string `json:"zip_sha256"`
+				URL       string `json:"url"`
+			}
+			if err := json.Unmarshal(asset, &metadata); err != nil {
+				return fmt.Errorf("parse catalog asset %q: %w", platform, err)
+			}
+			url = metadata.URL
+			if metadata.ZipSHA256 != "" {
+				if a.ZipSHA256 == nil {
+					a.ZipSHA256 = map[string]string{}
+				}
+				a.ZipSHA256[platform] = metadata.ZipSHA256
+			}
+		}
+		a.Assets[platform] = url
+	}
+	return nil
+}
+
 // AssetFor returns the download URL matching host (e.g. "linux/arm64"), or "".
 func (a Available) AssetFor(host string) string { return a.Assets[host] }
+
+// RevisionChanged compares only equal versions. Prefer the actual host archive:
+// other platforms may have been rebuilt while this one stayed untouched.
+func RevisionChanged(version, installed, sum, installedSum, tree, installedTree string) bool {
+	if version == "" || strings.TrimPrefix(version, "v") != strings.TrimPrefix(installed, "v") {
+		return false
+	}
+	if sum != "" {
+		return !strings.EqualFold(sum, installedSum)
+	}
+	return tree != "" && tree != installedTree
+}
 
 // VersionNewer reports whether catalog version a is strictly newer than the
 // installed version b, by semver. Versions may be bare ("1.4.2") or "v"-prefixed;
@@ -78,8 +131,21 @@ func VersionNewer(a, b string) bool {
 	return a != b && a != ""
 }
 
+// ComparableVersions reports whether both release labels have a semver ordering.
+func ComparableVersions(a, b string) bool {
+	return semver.IsValid("v"+strings.TrimPrefix(a, "v")) && semver.IsValid("v"+strings.TrimPrefix(b, "v"))
+}
+
+// VersionStrictlyNewer only permits a verified semver upgrade, not an
+// unordered version label that the UI might still show as an update hint.
+func VersionStrictlyNewer(a, b string) bool {
+	na, nb := "v"+strings.TrimPrefix(a, "v"), "v"+strings.TrimPrefix(b, "v")
+	return semver.IsValid(na) && semver.IsValid(nb) && semver.Compare(na, nb) > 0
+}
+
 const (
-	defaultCatalogURL     = "https://raw.githubusercontent.com/yogasw/wick/master/plugins/plugins.json"
+	// DefaultCatalogURL is the official Wick Marketplace index.
+	DefaultCatalogURL     = "https://raw.githubusercontent.com/yogasw/wick/master/plugins/plugins.json"
 	defaultCatalogTTL     = 15 * time.Minute
 	catalogRequestTimeout = 20 * time.Second
 )
@@ -92,7 +158,7 @@ const (
 func DefaultRegistry() *Catalog {
 	url := os.Getenv("WICK_PLUGIN_CATALOG")
 	if url == "" {
-		url = defaultCatalogURL
+		url = DefaultCatalogURL
 	}
 	return &Catalog{
 		url: url,
@@ -193,10 +259,19 @@ func (c *Catalog) ListAll(ctx context.Context) ([]Available, error) {
 // Resolve returns the arch-matching download URL for the named connector. host
 // defaults to the current runtime when empty.
 func (c *Catalog) Resolve(ctx context.Context, name, host string) (Available, string, error) {
+	return c.resolve(ctx, name, host, c.List)
+}
+
+// ResolveAny includes tools, jobs and services in the unified catalog.
+func (c *Catalog) ResolveAny(ctx context.Context, name, host string) (Available, string, error) {
+	return c.resolve(ctx, name, host, c.ListAll)
+}
+
+func (c *Catalog) resolve(ctx context.Context, name, host string, load func(context.Context) ([]Available, error)) (Available, string, error) {
 	if host == "" {
 		host = runtime.GOOS + "/" + runtime.GOARCH
 	}
-	list, err := c.List(ctx)
+	list, err := load(ctx)
 	if err != nil {
 		return Available{}, "", err
 	}

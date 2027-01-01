@@ -85,16 +85,112 @@ with a writable cgroup v1 memory controller.
 bash scripts/deploy-from-source.sh --src "$PWD" --ref develop --low-resource --swap-mib 640
 ```
 
-In **Deploy from Source**, append `--low-resource` and, optionally,
-`--swap-mib 640` to the profile args. The script URL stays the same.
+In **Deploy from Source**, save `--low-resource` and, optionally,
+`--swap-mib 640` in the profile args. Use the official script URL for your
+chosen branch (for example, `develop`).
+
+For a single run, **args_mode** defaults to `auto`: the official Unix Wick
+script replaces matching saved flags with run arguments and adds new flags
+without duplicating them. Supplying a before/after hook replaces that phase's
+saved hook list; distinct hooks in the new list still run in order. The
+saved profile is unchanged. Use `merge` to opt a compatible local wrapper
+into the same behavior, `append` for literal concatenation (the default for
+custom scripts and PowerShell), or `replace` to replace all profile args,
+including the command. Unknown flags in merge mode require append or replace.
 
 This mode reserves system memory, stops the build if memory or disk headroom
-runs low, and keeps Go caches and intermediates in `TMPDIR` or `/tmp`. It
-builds frontend workspaces one at a time without minifying assets and removes
-the generated npm dependencies before compiling Go. The optional swap file
+runs low, and uses a shallow single-branch clone for a fresh checkout.
+Go modules and intermediates use `TMPDIR` (or `/tmp`); the isolated compiler
+cache uses the Wick build state directory, spreading disk pressure when
+these are separate filesystems. Both remain under the disk guard. It
+builds frontend workspaces one at a time without minifying assets, releases
+generated npm dependencies (including nested directories in fresh checkouts),
+private npm/Bun/Node caches, and the templ compiler cache before compiling Go.
+Build logs report filesystem headroom every 30 seconds. The optional swap file
 requires permission to enable swap. It is removed at normal exit along with
 the temporary Go cache. After cleanup, the script installs the result using the usual reload flow.
-Use `--no-install` to keep the candidate without installing it.
+After successful installation, low-resource mode verifies that a live app is
+running from a separate installed executable matching the candidate bytes.
+It then removes the redundant build binary and, when package metadata can be
+verified, the current and older matching source-build Debian installers in
+the app's `bin/` directory. It does not delete installed binaries, rollback
+copies, newer or unrelated packages, sidecars, or build tools. A failed or
+deferred install, or an unverifiable running executable, leaves the build
+artifacts intact. Use `--no-install` to keep the candidate without installing it.
+
+Low-resource mode automatically cleans the host's Go build/module and npm
+caches **before** the resource check, and cleans build caches after a
+successful build. It also removes the isolated temporary build directory
+on exit once build processes have stopped, including after a guarded build
+failure. No additional flags are
+required. Outside low-resource mode, opt in with `--clean-caches-before`
+and/or `--clean-caches`. These flags do not delete databases, backups,
+service binaries, working trees, or application files.
+
+```bash
+bash scripts/deploy-from-source.sh --src "$PWD" --ref develop \
+  --low-resource --swap-mib 640
+```
+
+Save the low-resource arguments in your Deploy from Source profile.
+Cache cleanup is for the Unix Wick build and can make dependency
+downloads slower on the next build.
+The disk and memory guards still stop a build if there is not enough
+headroom after cleanup. `--dry-run` previews cleanup without removing caches.
+
+## Local build hooks (Unix)
+
+For instance-specific tasks, pass executable local script paths using
+`--before-build FILE` and `--after-build FILE`. Keep those scripts and
+their server-specific paths outside the Wick source repository.
+
+```bash
+bash scripts/deploy-from-source.sh --ref develop --low-resource \
+  --before-build /usr/local/bin/my-prebuild \
+  --after-build /usr/local/bin/my-postbuild
+```
+
+For targeted plugin builds, the same Unix script and flags work with the
+`plugins` command. Use `--dir` for a dedicated, disposable checkout and
+`--branch` to select the repository branch. For example:
+
+```bash
+bash scripts/deploy-from-source.sh plugins --dir /path/to/disposable-checkout \
+  --git https://github.com/yogasw/wick.git --branch develop --app wick-agent \
+  --before-build /usr/local/bin/my-prebuild \
+  --after-build /usr/local/bin/my-postbuild control_plane
+```
+
+For `plugins`, the before hook runs before checkout resolution or cloning;
+the after hook runs after test/build/install and temporary `go.mod` restoration,
+including ordinary failures. The operator's hook owns any checkout cleanup:
+only remove a workspace you created for that run. `--low-resource` still applies
+only to the core `wick` command.
+
+Both flags are repeatable and run their respective hooks in argument order.
+**Before build** (`--before-build`) runs after the deploy script starts,
+before cache cleanup and resource checks (under the low-resource build
+lock when enabled). It does not run before Wick records a Deploy from
+Source job. If Wick cannot record the job, neither hook runs.
+
+**After build** (`--after-build`) runs at the end of the deploy attempt,
+including a refused or failed build, after temporary resources are released. They receive `WICK_BUILD_PHASE=after` and
+`WICK_BUILD_EXIT_CODE` (the original status); before hooks receive
+`WICK_BUILD_PHASE=before`. A failing before hook stops the build. Failing
+after hooks are logged and return a failure when the build itself succeeded;
+they never mask a failing build's original exit code. After hooks cannot
+roll back an already-installed candidate. They are not guaranteed after
+an uncatchable kill or when build processes remain active. A dry-run
+prints the hooks but never executes them. If the source checkout does not exist,
+a Wick dry run previews the clone and remaining stages, then stops without
+cloning or trying to read the missing checkout. Source-dependent checks and
+exact commands require an existing checkout.
+
+Use absolute paths to trusted executable files, not shell command strings.
+Hooks run with the deploy user's privileges. Only trusted administrators
+should configure deploy profiles and hooks. The same arguments can be saved
+in the Deploy from Source profile (use a JSON argument array for paths with
+spaces). No hooks run by default.
 
 ## Your own app
 

@@ -34,5 +34,11 @@ export function readAccountMenuData(el: HTMLElement | null) {
     servingPID: d.servingPid ?? "",
     theme, themes,
     skinsEnabled: d.skinsEnabled !== undefined,
+    settingsHref: d.settingsHref ?? "",
+    settingsLabel: d.settingsLabel || "Agent settings",
+    placement: (d.accountPlacement === "down" ? "down" : "up") as "up" | "down",
+    compact: d.accountCompact !== undefined,
+    showAgents: d.showAgents !== undefined,
+    deviceAlerts: Number(d.deviceAlerts) || 0,
   };
 }

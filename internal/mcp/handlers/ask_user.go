@@ -67,6 +67,13 @@ func AskUser(
 		rsp.ToolError(w, req.ID, "session_id is required (no session on the call)", "ask_user")
 		return
 	}
+	// A header or session_id the caller typed themselves only counts for a
+	// session they may act in; otherwise the prompt would pop up in a chat
+	// that is not theirs.
+	if !SessionTrusted(r.Context(), in.SessionID) {
+		rsp.ToolError(w, req.ID, "session "+in.SessionID+" is not yours: ask_user only prompts in your own session", "ask_user")
+		return
+	}
 	multi := len(in.Questions) > 0
 	if !multi && strings.TrimSpace(in.Question) == "" {
 		rsp.ToolError(w, req.ID, "question is required (or pass questions[] for a multi-question form)", "ask_user")

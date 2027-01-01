@@ -29,10 +29,10 @@ type usageLimitHistoryInput struct {
 
 func usageLimitOps(h *handlers) []connector.Operation {
 	return []connector.Operation{
-		connector.Op("usage_limit_providers", "Usage Limit Recording: Providers",
+		connector.OpReadOnly("usage_limit_providers", "Usage Limit Recording: Providers",
 			"Whether usage limit history is recorded (off, all providers, or only the ticked ones — Agents settings › Usage Limit History) and, per provider instance, whether it is recorded, ticked, with the fallback interval and latest reading (utilization and reset time per window). Instances that cannot report limits are left out. Access: ADMIN ONLY. UI: <app_url>/agents/providers.",
 			usageLimitProvidersInput{}, h.usageLimitProviders, wickdocs.Docs{}),
-		connector.Op("usage_limit_history", "Usage Limit History",
+		connector.OpReadOnly("usage_limit_history", "Usage Limit History",
 			"The recorded rate-limit readings of one provider instance (Session 5hr, Weekly…) over a range, grouped per day or hour: first and last utilization of each window in the bucket and the percent used, adding up across a reset. Use it to see how fast a weekly limit is being spent. Needs recording switched on for that provider. Access: ADMIN ONLY.",
 			usageLimitHistoryInput{}, h.usageLimitHistory, wickdocs.Docs{}),
 	}

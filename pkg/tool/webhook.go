@@ -199,19 +199,31 @@ func (c *WebhookCtx) TokenUser() (User, bool) {
 // not admin) when listing an MCP server's tools at boot or reload. That
 // caller is nobody — treat it as read-only.
 func (c *WebhookCtx) TokenCaller() (User, bool) {
+	u, ok, _ := c.TokenCallerWithError()
+	return u, ok
+}
+
+// TokenCallerWithError also returns an actionable bearer error when no
+// alternate credential authenticated the request.
+func (c *WebhookCtx) TokenCallerWithError() (User, bool, error) {
+	var bearerErr error
 	h := c.R.Header.Get("Authorization")
 	if len(h) >= 7 && strings.EqualFold(h[:7], "Bearer ") {
-		if u, ok := ResolveToken(c.R.Context(), strings.TrimSpace(h[7:])); ok {
+		u, ok, err := ResolveTokenWithError(c.R.Context(), strings.TrimSpace(h[7:]))
+		bearerErr = err
+		if ok && err == nil {
 			if u.Source == "" {
 				u.Source = TokenSourcePAT
 			}
-			return u, true
+			return u, true, nil
 		}
 	}
-	if headerTokenResolver == nil {
-		return User{}, false
+	if headerTokenResolver != nil {
+		if u, ok := headerTokenResolver(c.R, c.toolBase()); ok {
+			return u, true, nil
+		}
 	}
-	return headerTokenResolver(c.R, c.toolBase())
+	return User{}, false, bearerErr
 }
 
 // toolBase is the tool's mount path, "/tools/{key}".

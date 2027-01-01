@@ -46,12 +46,14 @@ sequenceDiagram
         Note over Client,User: Phase 3 — Consent (user-in-the-loop)
         Client->>User: 302 → /oauth/authorize?client_id<br/>&code_challenge&method=S256
         User->>+Web: GET /oauth/authorize
+        Web-->>User: 307 /auth/oauth/authorize (browser SSO)
+        User->>Web: GET /auth/oauth/authorize
         opt not logged in
             Web-->>User: 302 /auth/login
             User->>Web: login → bounce back
         end
         Web-->>User: render consent screen
-        User->>Web: POST /oauth/authorize (Approve)
+        User->>Web: POST /auth/oauth/authorize (Approve)
         Web-->>-User: 302 redirect_uri?code=...
         User-->>Client: forward auth code
     end
@@ -115,6 +117,12 @@ Denying is sticky for the duration of the auth code TTL (5 minutes) — the clie
 Click **Disconnect** on a row to revoke every token (access + refresh) issued to that client for this user. The client must re-do the full OAuth dance to regain access — it cannot silently refresh from cached tokens.
 
 This is per-grant, not per-token: disconnecting one PAT does not affect OAuth grants, and disconnecting an OAuth grant does not affect PATs.
+
+### Pause or resume an app
+
+In **Profile → Connected Apps**, select **Pause** to suspend the app's current OAuth grant. Select **Resume** to use the same grant. OAuth token expiry still applies. If the refresh token has expired, the client needs a new authorization.
+
+The inactivity policy in **Profile → Account → Automatic credential pause** applies to apps and personal access tokens. It defaults to 7 days. Successful use and refresh both count as app activity. For a valid paused credential, Wick directs the client to `/profile/connections`. The token endpoint returns `temporarily_unavailable` with code `credential_paused`, so the client can retry after the owner resumes access.
 
 ## Admin override
 

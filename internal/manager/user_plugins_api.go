@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -37,22 +36,6 @@ type pluginInstalled = source.Installed
 // non-nil error aborts before anything is copied), then installs it.
 type userInstallFn func(ctx context.Context, src string, check func(kind, key string) error) (pluginInstalled, error)
 
-func defaultUserInstall(ctx context.Context, src string, check func(kind, key string) error) (pluginInstalled, error) {
-	dir, cleanup, err := connplugin.ResolveSource(ctx, src)
-	if err != nil {
-		return pluginInstalled{}, err
-	}
-	defer cleanup()
-	probe, err := source.InstallDir(dir, source.InstallOptions{DryRun: true})
-	if err != nil {
-		return pluginInstalled{}, err
-	}
-	if err := check(probe.Kind, probe.Key); err != nil {
-		return pluginInstalled{}, err
-	}
-	return source.InstallDir(dir, source.InstallOptions{})
-}
-
 // userErr is a refusal with the HTTP status it maps to.
 type userErr struct {
 	code int
@@ -65,14 +48,7 @@ func (h *PluginsHandler) userResolve(ctx context.Context, name string) (connplug
 	if h.resolve != nil {
 		return h.resolve(ctx, name)
 	}
-	return h.registry.Resolve(ctx, name, "")
-}
-
-func (h *PluginsHandler) userInstall() userInstallFn {
-	if h.install != nil {
-		return h.install
-	}
-	return defaultUserInstall
+	return h.registry.ResolveAny(ctx, name, "")
 }
 
 func (h *PluginsHandler) toolRoot() string {
@@ -102,8 +78,10 @@ func (h *PluginsHandler) toolOwners() map[string]string {
 }
 
 type userPluginEntry struct {
-	Key     string `json:"key"`
-	Version string `json:"version"`
+	UpdateAvailable bool   `json:"update_available"`
+	LatestVersion   string `json:"latest_version,omitempty"`
+	Key             string `json:"key"`
+	Version         string `json:"version"`
 	// Mine: you installed it. Shared: it has no personal owner (an admin set it
 	// up or shared it). Neither: it is personal to somebody else.
 	Mine   bool `json:"mine"`
@@ -143,10 +121,10 @@ func (h *PluginsHandler) apiUserList(w http.ResponseWriter, r *http.Request) {
 	resp.CanInstall = resp.IsAdmin || resp.AutoInstall
 
 	owners := h.toolOwners()
-	have := map[string]bool{}
+
 	found, _ := connplugin.ScanKind(h.toolRoot(), wickplugin.KindTool)
 	for _, f := range found {
-		have[f.Key] = true
+
 		owner := owners["/tools/"+f.Key]
 		resp.Installed = append(resp.Installed, userPluginEntry{
 			Key: f.Key, Version: f.Manifest.Version,
@@ -158,12 +136,26 @@ func (h *PluginsHandler) apiUserList(w http.ResponseWriter, r *http.Request) {
 	var avail []connplugin.Available
 	if h.registry != nil {
 		var err error
-		if avail, err = h.registry.List(ctx); err != nil {
+		if avail, err = h.registry.ListAll(ctx); err != nil {
 			resp.RegistryError = err.Error()
 		}
 	}
+	byKey := map[string]*userPluginEntry{}
+	for i := range resp.Installed {
+		p := &resp.Installed[i]
+		byKey[p.Key] = p
+	}
+	host := source.HostOSArch()
 	for _, a := range avail {
-		if wickplugin.NormalizeKind(a.Kind) != wickplugin.KindTool || have[a.Key] {
+		if wickplugin.NormalizeKind(a.Kind) != wickplugin.KindTool {
+			continue
+		}
+		if p := byKey[a.Key]; p != nil {
+			st, ok := h.store.Get(a.Key)
+			if ok && stateKind(st) == wickplugin.KindTool && resolveOrigin(st) == originOfficial && a.AssetFor(host) != "" {
+				p.LatestVersion = a.Version
+				p.UpdateAvailable = connplugin.VersionStrictlyNewer(a.Version, p.Version) || connplugin.RevisionChanged(a.Version, p.Version, a.ZipSHA256[host], st.InstalledZipSHA256, a.Tree, st.InstalledTree)
+			}
 			continue
 		}
 		resp.Available = append(resp.Available, userPluginAvailable{Key: a.Key, Name: a.Name, Description: a.Description, Version: a.Version})
@@ -196,6 +188,12 @@ func (h *PluginsHandler) apiUserInstall(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "install by catalog name only (for example team_office), not a path or URL", http.StatusBadRequest)
 		return
 	}
+	ctx, release, err := h.lockMarketplace(ctx)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusRequestTimeout)
+		return
+	}
+	defer release()
 	avail, url, err := h.userResolve(ctx, name)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -207,6 +205,9 @@ func (h *PluginsHandler) apiUserInstall(w http.ResponseWriter, r *http.Request) 
 	}
 	owners := h.toolOwners()
 	check := func(kind, key string) error {
+		if err := h.checkMarketplaceTarget(key, kind, false); err != nil {
+			return &userErr{http.StatusConflict, err.Error()}
+		}
 		if !admin && kind != wickplugin.KindTool {
 			return &userErr{http.StatusForbidden, "only tool plugins can be installed without an admin"}
 		}
@@ -224,7 +225,13 @@ func (h *PluginsHandler) apiUserInstall(w http.ResponseWriter, r *http.Request) 
 		}
 		return nil
 	}
-	in, err := h.userInstall()(ctx, url, check)
+	var in pluginInstalled
+	if h.install != nil {
+		in, err = h.install(ctx, url, check)
+	} else if err = check(wickplugin.NormalizeKind(avail.Kind), avail.Key); err == nil {
+		// InstallCatalog enforces the checked key and kind against the manifest.
+		in, err = source.InstallCatalog(ctx, avail)
+	}
 	if err != nil {
 		var ue *userErr
 		if errors.As(err, &ue) {
@@ -235,8 +242,7 @@ func (h *PluginsHandler) apiUserInstall(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// Same bookkeeping as an admin catalog install, with the real kind.
-	_ = h.store.Record(in.Key, in.Kind, in.Version)
-	_ = h.store.SetOrigin(in.Key, connplugin.OriginOfficial)
+	_ = h.store.RecordOfficial(in.Key, in.Kind, in.Version, in.ZipSHA256, in.Tree)
 	personal := false
 	if in.Kind == wickplugin.KindTool {
 		personal, _ = source.ClaimTool(h.db, in.Key, user.ID)
@@ -265,6 +271,12 @@ func (h *PluginsHandler) apiUserRemove(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "key required", http.StatusBadRequest)
 		return
 	}
+	ctx, release, err := h.lockMarketplace(ctx)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusRequestTimeout)
+		return
+	}
+	defer release()
 	owner := h.toolOwners()["/tools/"+key]
 	if !user.IsAdmin() && (owner == "" || owner != user.ID) {
 		http.Error(w, "you can remove only tool plugins you installed yourself", http.StatusForbidden)
@@ -277,7 +289,7 @@ func (h *PluginsHandler) apiUserRemove(w http.ResponseWriter, r *http.Request) {
 		if h.unload != nil {
 			h.unload(ctx, wickplugin.KindTool, key)
 		}
-		if err := os.RemoveAll(filepath.Dir(f.BinaryPath)); err != nil {
+		if err := os.RemoveAll(f.Dir); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}

@@ -224,11 +224,14 @@ function wireAgeTicker(): void {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  const accountEl = document.querySelector<HTMLElement>("[data-shared-account-menu]");
-  if (accountEl) {
+  // The one account menu: Agents sidebar and every templ page (Profile,
+  // Admin, Mini Tools). The templ markup inside a container is the no-script
+  // fallback and is replaced here.
+  document.querySelectorAll<HTMLElement>("[data-shared-account-menu]").forEach((accountEl) => {
     const props = readAccountMenuData(accountEl);
-    mount(AccountMenu, { target: accountEl, props: { ...props, settingsLabel: "Agent settings", settingsHref: props.isAdmin ? accountEl.dataset.settingsHref : "" } });
-  }
+    accountEl.replaceChildren();
+    mount(AccountMenu, { target: accountEl, props: { ...props, settingsHref: props.isAdmin ? props.settingsHref : "" } });
+  });
   wirePin();
   wireDragToMove();
   wireLiveStatus();

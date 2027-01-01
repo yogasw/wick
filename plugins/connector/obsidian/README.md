@@ -52,6 +52,15 @@ a `.keep` file so GitHub stores the folder in the vault tree. Markdown
 frontmatter and Obsidian-compatible links remain plain text and can be edited
 with `update_note`. These operations do not require a running Obsidian app.
 
+Use `upload_file` to save files such as Python scripts, PDFs or ZIP archives
+without changing their name or converting them to Markdown. For example, send
+`{"path":"Infrastructure/rathole_manager.py","content_base64":"cHJpbnQoMSkK"}`.
+The upload is create-only, accepts up to 8 MiB decoded, and is limited to visible
+paths in the configured vault and branch. Enable the operation in permissions
+and use a token with `Contents: Read and write`. Uploaded bytes go into Git
+history: do not use this operation for credentials. Markdown-only search
+continues to ignore non-Markdown attachments; `upload_image` is unchanged.
+
 The connector follows Obsidian's open Markdown and API concepts. For
 agent-facing authoring guidance and format conventions, consult
 [Obsidian Skills](https://github.com/obsidianmd/obsidian-skills). The official

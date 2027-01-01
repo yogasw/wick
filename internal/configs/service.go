@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/rs/zerolog/log"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -731,9 +732,56 @@ func (s *Service) Regenerate(ctx context.Context, key string) error {
 // ── typed accessors ──────────────────────────────────────────
 // Add one per app-level key so callers don't pass string keys around.
 
-func (s *Service) AppName() string            { return s.Get(KeyAppName) }
-func (s *Service) AppDescription() string     { return s.Get(KeyAppDescription) }
-func (s *Service) SessionSecret() string      { return s.Get(KeySessionSecret) }
+func (s *Service) AppName() string        { return s.Get(KeyAppName) }
+func (s *Service) AppDescription() string { return s.Get(KeyAppDescription) }
+func (s *Service) SessionSecret() string  { return s.Get(KeySessionSecret) }
+
+// SSORequired controls browser authentication independently of machine tokens.
+func (s *Service) SSORequired() bool {
+	if _, v, ok := EnvOverrideFor(KeySSORequired); ok {
+		return v != "false"
+	}
+	return s.Get(KeySSORequired) == "true"
+}
+
+// PasskeyEnabled permits WebAuthn registration and optional standalone login.
+func (s *Service) PasskeyEnabled() bool {
+	if _, v, ok := EnvOverrideFor(KeyPasskeyEnabled); ok {
+		return v == "true"
+	}
+	return s.Get(KeyPasskeyEnabled) == "true"
+}
+
+// PasskeyLoginEnabled allows a passkey as the only sign-in step on the login
+// page. Off by default; enrolment and re-verification do not depend on it.
+func (s *Service) PasskeyLoginEnabled() bool { return s.Get(KeyPasskeyLogin) == "true" }
+
+// PasskeyRequired makes a passkey mandatory for every account (only while
+// passkeys are enabled; the env override is the host's way back in).
+func (s *Service) PasskeyRequired() bool {
+	if _, v, ok := EnvOverrideFor(KeyPasskeyRequired); ok {
+		return v == "true"
+	}
+	return s.Get(KeyPasskeyRequired) == "true"
+}
+
+// PasskeyPeriodicReverify controls the full-session gate independently of
+// passkey enrollment, login, and all sensitive feature checks. A missing row
+// preserves the previous secure default for existing installations.
+func (s *Service) PasskeyPeriodicReverify() bool {
+	return s.Get(KeyPasskeyPeriodicReverify) != "false"
+}
+
+// PasskeyReverifyHours is the configured interval for the periodic gate.
+// A stored value outside 1..Max (including legacy 0) reads as the default.
+func (s *Service) PasskeyReverifyHours() int {
+	n, err := strconv.Atoi(strings.TrimSpace(s.Get(KeyPasskeyReverifyHours)))
+	if err != nil || n < 1 || n > MaxPasskeyReverifyHours {
+		return DefaultPasskeyReverifyHours
+	}
+	return n
+}
+
 func (s *Service) AdminPasswordChanged() bool { return s.Get(KeyAdminPasswordChanged) == "true" }
 
 // AppURL returns the public URL. APP_URL env wins when set — lets the
@@ -833,4 +881,23 @@ func (s *Service) DecryptSecret(token string) (string, error) {
 		return token, nil
 	}
 	return e.DecryptMaster(token)
+}
+
+// SensitivePasskeyRecoveryOverride honors the existing host-only break-glass
+// setting, not a mutable dashboard setting. Normal route authorization remains.
+func (s *Service) SensitivePasskeyRecoveryOverride() bool {
+	_, v, ok := EnvOverrideFor(KeyPasskeyEnabled)
+	return ok && v == "false"
+}
+
+func (s *Service) SensitivePasskeyRequired(gate string) bool {
+	if strings.HasPrefix(gate, "plugin:") {
+		gate = "plugins"
+	}
+	for _, v := range strings.Split(s.Get(KeyPasskeySensitiveRequired), ",") {
+		if strings.TrimSpace(v) == gate {
+			return true
+		}
+	}
+	return false
 }

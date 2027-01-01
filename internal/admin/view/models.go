@@ -24,6 +24,10 @@ type UserRow struct {
 	// the one account "View as" is not offered for — switching into yourself
 	// does nothing except strand the return cookie.
 	Self bool
+	// Sessions / Passkeys: signed-in browsers and registered passkeys, for
+	// the Sign out devices and Reset passkeys actions.
+	Sessions int
+	Passkeys int
 }
 
 // MergeTarget is one selectable destination account.
