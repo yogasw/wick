@@ -146,6 +146,21 @@ func TestMarketplaceLifecycleWithPublishedConnector(t *testing.T) {
 	if _, err := h.MarketplaceUpdate(ctx, "slack", "connector", ""); err == nil || !strings.Contains(err.Error(), "no newer") {
 		t.Fatalf("updating to same version: %v", err)
 	}
+	// Simulate a previous build of the same version installed locally.
+	if err := h.store.RecordOfficial("slack", "connector", first, "old-hash", ""); err != nil {
+		t.Fatal(err)
+	}
+	h.registry.Invalidate()
+	result, err := h.MarketplaceCatalog(ctx)
+	if err != nil || !result.(marketplaceCatalog).Releases[0].CanUpdate {
+		t.Fatalf("revision not offered: %+v %v", result, err)
+	}
+	if _, err = h.MarketplaceUpdate(ctx, "slack", "connector", first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.MarketplaceUpdate(ctx, "slack", "connector", ""); err == nil {
+		t.Fatal("same archive offered twice")
+	}
 	advertised.Store(1)
 	h.registry.Invalidate()
 	out, err = h.MarketplaceCatalog(ctx)

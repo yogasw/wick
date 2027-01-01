@@ -29,9 +29,6 @@ func (m *Manager) InstallMarketplaceRelease(ctx context.Context, officialURL, so
 	if version != "" && !marketplaceVersion.MatchString(version) {
 		return Installed{}, fmt.Errorf("invalid release version %q", version)
 	}
-	if current != "" && version != "" && sameReleaseVersion(current, version) {
-		return Installed{}, fmt.Errorf("%s %q is already at version %s", kind, key, current)
-	}
 	entries, src, err := m.marketplaceReleaseEntries(ctx, officialURL, sourceID)
 	if err != nil {
 		return Installed{}, err
@@ -78,6 +75,7 @@ func (m *Manager) marketplaceReleaseEntries(ctx context.Context, officialURL, so
 
 func (m *Manager) selectMarketplaceRelease(ctx context.Context, entries []Entry, src *entity.PluginSource, officialURL, key, kind, version, current string) (Entry, error) {
 	var next Entry
+	st, _ := connplugin.NewStateStore(m.DB).Get(key)
 	var known, exact bool
 	for _, e := range entries {
 		if e.Key != key || wickplugin.NormalizeKind(e.Kind) != kind {
@@ -88,7 +86,15 @@ func (m *Manager) selectMarketplaceRelease(ctx context.Context, entries []Entry,
 			continue
 		}
 		exact = true
-		if e.Assets[HostOSArch()].URL == "" || (version == "" && current != "" && !connplugin.VersionStrictlyNewer(e.Version, current)) {
+		asset := e.Assets[HostOSArch()]
+		if asset.URL == "" {
+			continue
+		}
+		if current != "" && sameReleaseVersion(e.Version, current) {
+			if !connplugin.RevisionChanged(e.Version, current, asset.ZipSHA256, st.InstalledZipSHA256, e.Tree, st.InstalledTree) {
+				continue
+			}
+		} else if version == "" && current != "" && !connplugin.VersionStrictlyNewer(e.Version, current) {
 			continue
 		}
 		if next.Key == "" || connplugin.VersionStrictlyNewer(e.Version, next.Version) ||
@@ -101,6 +107,9 @@ func (m *Manager) selectMarketplaceRelease(ctx context.Context, entries []Entry,
 		return next, nil
 	}
 	if version != "" {
+		if current != "" && sameReleaseVersion(current, version) {
+			return Entry{}, fmt.Errorf("%s %q is already at version %s", kind, key, current)
+		}
 		if exact {
 			return Entry{}, fmt.Errorf("%s %q version %s has no build for %s", kind, key, version, HostOSArch())
 		}

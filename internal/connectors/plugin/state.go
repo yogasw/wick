@@ -120,6 +120,16 @@ func (s *StateStore) SetOrigin(key, origin string) error {
 	return s.db.Model(&entity.PluginState{}).Where("key = ?", key).Update("origin", origin).Error
 }
 
+// RecordOfficial stores the verified host archive for catalog installs.
+func (s *StateStore) RecordOfficial(key, kind, version, sum, tree string) error {
+	if err := s.Record(key, kind, version); err != nil || s == nil || s.db == nil {
+		return err
+	}
+	return s.db.Model(&entity.PluginState{}).Where("key = ?", key).Updates(map[string]any{
+		"origin": OriginOfficial, "source_id": "", "installed_zip_sha256": sum, "installed_tree": tree, "available_version": "",
+	}).Error
+}
+
 // ClearInstalled forgets the installed and available versions of key after
 // an uninstall, so Check updates stops reporting it. The row itself stays
 // (enable flag, origin, source link) and a reinstall records a version again.
@@ -128,7 +138,7 @@ func (s *StateStore) ClearInstalled(key string) error {
 		return nil
 	}
 	return s.db.Model(&entity.PluginState{}).Where("key = ?", key).
-		Updates(map[string]any{"installed_version": "", "available_version": ""}).Error
+		Updates(map[string]any{"installed_version": "", "available_version": "", "installed_zip_sha256": "", "installed_tree": ""}).Error
 }
 
 // Get returns the overlay row for key; ok=false when there is none.

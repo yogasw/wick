@@ -77,7 +77,7 @@ func pluginSearchCmd() *cobra.Command {
 				query = strings.ToLower(args[0])
 			}
 			reg := connplugin.DefaultRegistry()
-			list, err := reg.List(cmd.Context())
+			list, err := reg.ListAll(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -141,7 +141,7 @@ the tool is shared by the usual tool rules.`,
 				}
 				opts.ExpectedKey, opts.ExpectedKind = expectService, wickplugin.KindService
 			}
-			official := false
+			var official *connplugin.Available
 			// Bare name (not a URL, not an existing path) → resolve via registry.
 			if !strings.HasPrefix(src, "http://") && !strings.HasPrefix(src, "https://") {
 				if _, statErr := os.Stat(src); statErr != nil {
@@ -153,16 +153,29 @@ the tool is shared by the usual tool rules.`,
 						}
 						kind = wickplugin.KindService
 					}
-					avail, url, err := reg.ResolveKind(cmd.Context(), src, "", kind)
+					var avail connplugin.Available
+					var url string
+					var err error
+					if expectService != "" {
+						avail, url, err = reg.ResolveKind(cmd.Context(), src, "", kind)
+					} else {
+						avail, url, err = reg.ResolveAny(cmd.Context(), src, "")
+					}
 					if err != nil {
 						return err
 					}
 					fmt.Printf("resolved %s v%s → %s\n", avail.Name, avail.Version, url)
 					src = url
-					official = true
+					official = &avail
 				}
 			}
-			in, err := source.InstallPath(cmd.Context(), src, opts)
+			var in source.Installed
+			var err error
+			if official != nil && expectService == "" {
+				in, err = source.InstallCatalog(cmd.Context(), *official)
+			} else {
+				in, err = source.InstallPath(cmd.Context(), src, opts)
+			}
 			if err != nil {
 				return err
 			}
@@ -170,12 +183,9 @@ the tool is shared by the usual tool rules.`,
 			// A registry install is the official catalog; record it so
 			// Admin → Plugins shows the origin. A path / url install stays
 			// unrecorded (local). Best effort: the install itself succeeded.
-			if official {
+			if official != nil {
 				if err := withPluginStore(func(store *connplugin.StateStore) error {
-					if err := store.Record(in.Key, in.Kind, in.Version); err != nil {
-						return err
-					}
-					return store.SetOrigin(in.Key, connplugin.OriginOfficial)
+					return store.RecordOfficial(in.Key, in.Kind, in.Version, in.ZipSHA256, in.Tree)
 				}); err != nil {
 					fmt.Fprintf(os.Stderr, "warning: could not record origin: %v\n", err)
 				}

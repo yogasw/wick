@@ -271,13 +271,27 @@ func (m *Manager) Check(ctx context.Context, id string) (CheckResult, error) {
 
 	out := CheckResult{Entries: Entries(s), NotModified: res.NotModified}
 	installed := m.installedVersions()
+	states := map[string]entity.PluginState{}
+	rows, err := connplugin.NewStateStore(m.DB).All()
+	if err != nil {
+		return out, err
+	}
+	for _, st := range rows {
+		states[st.Key] = st
+	}
 	for _, e := range out.Entries {
 		cur, ok := installed[e.Key]
 		if !ok || (e.Kind != "" && wickplugin.NormalizeKind(e.Kind) != cur[0]) {
 			continue
 		}
 		avail := ""
-		if newer(e.Version, cur[1]) {
+		st := states[e.Key]
+		if st.SourceID != "" && st.SourceID != s.ID {
+			continue
+		}
+		asset := e.Assets[HostOSArch()]
+		changed := st.SourceID == s.ID && asset.URL != "" && connplugin.RevisionChanged(e.Version, cur[1], asset.ZipSHA256, st.InstalledZipSHA256, e.Tree, st.InstalledTree)
+		if newer(e.Version, cur[1]) || changed {
 			avail = e.Version
 			out.Updates = append(out.Updates, e.Key)
 		}
@@ -464,7 +478,7 @@ func (m *Manager) recordInstall(ctx context.Context, in Installed, sourceID, fro
 func (m *Manager) record(ctx context.Context, in Installed, sourceID, origin, action, from, actor string) {
 	_ = connplugin.NewStateStore(m.DB).Record(in.Key, in.Kind, in.Version)
 	m.DB.Model(&entity.PluginState{}).Where("key = ?", in.Key).
-		Updates(map[string]any{"source_id": sourceID, "available_version": "", "origin": origin})
+		Updates(map[string]any{"source_id": sourceID, "available_version": "", "origin": origin, "installed_zip_sha256": in.ZipSHA256, "installed_tree": in.Tree})
 	m.audit(entity.PluginAudit{Actor: actor, Action: action, SourceID: sourceID, Key: in.Key, FromVersion: from, ToVersion: in.Version, ZipSHA256: in.ZipSHA256})
 	// A new tool shows up for its installer only, with no toggle to flip;
 	// an admin shares it later with filter tags.

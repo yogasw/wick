@@ -72,6 +72,48 @@ run EVENT=repository_dispatch
 output_has 'full_test=false'
 run
 output_has 'full_test=false'
+# Exercise actual git trees with a local tagged remote and a legacy release.
+(
+  export PATH="${PATH#*:}"
+  mkdir -p ../scripts/ci
+  cp "$(dirname "$selector")/plugin-shared-hash.sh" ../scripts/ci/
+  git init -q ..
+  git add tool
+  git -c user.name=test -c user.email=test@example.org commit -qm fixture
+  git remote add origin "$tmp"
+  git tag tunnel/v0.1.1
+  tree=$(git rev-parse HEAD:plugins/tool/tunnel)
+  export CATALOG="$tmp/catalog.json" NOTES="$tmp/notes.json"
+  printf '[{"key":"tunnel","version":"0.1.1"}]' > "$CATALOG"
+  printf '{"tunnel/v0.1.1":"tree: %s"}' "$tree" > "$NOTES"
+  run
+  output_has 'any=false'
+  printf '[{"key":"tunnel","version":"0.1.1","tree":"%s","shared":"old"}]' "$tree" > "$CATALOG"
+  run
+  output_has 'any=true'
+  printf '[{"key":"tunnel","version":"0.1.1","tree":"%s"}]' "$tree" > "$CATALOG"
+  run
+  output_has 'any=false'
+  echo changed > tool/tunnel/main.go
+  git -c user.name=test -c user.email=test@example.org commit -qam changed
+  run
+  output_has 'any=true'
+  printf '[{"key":"tunnel","version":"0.1.2"}]' > "$CATALOG"
+  run
+  output_has 'any=false'
+  mkdir -p skin/aurora
+  echo '{"key":"aurora","version":"1.0.1"}' >skin/aurora/manifest.json
+  git add skin
+  git -c user.name=test -c user.email=test@example.org commit -qm skin
+  export SKIN_CATALOG="$tmp/skins.json"
+  echo '[]' > "$SKIN_CATALOG"
+  run
+  output_has 'matrix={"include":[{"kind":"skin","name":"aurora"}]}'
+  git tag skin/aurora@1.0.1
+  printf '[{"key":"aurora","version":"1.0.1","tree":"%s"}]' "$(git rev-parse HEAD:plugins/skin/aurora)" > "$SKIN_CATALOG"
+  run
+  output_has 'any=false'
+)
 mkdir -p connector/tunnel
 touch connector/tunnel/main.go
 printf '0.1.1\n' > connector/tunnel/VERSION
