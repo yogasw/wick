@@ -222,13 +222,13 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
   setRule(p:any,enabled:boolean,expectedEpoch:number){if(p?.workspace!==this.env.WORKSPACE_ID)throw Error("chunk_scope_invalid");return this.progress.setRule(p,enabled,expectedEpoch);}
   initialApproved(p:any){return p?.workspace===this.env.WORKSPACE_ID&&this.progress.initialApproved(p);}
   begin(...args:Parameters<typeof this.progress.begin>){return this.scoped(()=>this.progress.begin(...args));}
-  receipt(...args:Parameters<typeof this.progress.receipt>){return this.progress.receipt(...args);}
+  receipt(...args:Parameters<typeof this.progress.receipt>){return this.scoped(()=>this.progress.receipt(...args));}
   operation(...args:Parameters<typeof this.progress.operation>){return this.progress.operation(...args);}
   ensure(...args:Parameters<typeof this.progress.ensure>){return this.progress.ensure(...args);}
   ensureRange(...args:Parameters<typeof this.progress.ensureRange>){return this.progress.ensureRange(...args);}
   status(...args:Parameters<typeof this.progress.status>){return this.progress.status(...args);}
   commit(...args:Parameters<typeof this.progress.commit>){return this.scoped(()=>this.progress.commit(...args));}
-  renewReceipt(...args:Parameters<typeof this.progress.renewReceipt>){return this.progress.renewReceipt(...args);}
+  renewReceipt(...args:Parameters<typeof this.progress.renewReceipt>){return this.scoped(()=>this.progress.renewReceipt(...args));}
   readChunk(...args:Parameters<typeof this.progress.readChunk>){return this.progress.readChunk(...args);}
   readJoinManifest(...args:Parameters<typeof this.progress.readJoinManifest>){if(this.env.JOIN_R2_RESTORE_ENABLED!=="true")throw Error("join_restore_unavailable");return this.progress.readJoinManifest(...args);}
   readJoinChunk(...args:Parameters<typeof this.progress.readJoinChunk>){if(this.env.JOIN_R2_RESTORE_ENABLED!=="true")throw Error("join_restore_unavailable");return this.progress.readJoinChunk(...args);}

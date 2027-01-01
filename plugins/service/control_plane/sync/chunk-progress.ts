@@ -30,6 +30,15 @@ import type {JoinRestoreAccess,JoinRestoreProof} from "./join-r2-restore-policy.
 const id=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const hash=/^[0-9a-f]{64}$/u;
 const deny=()=>Error("chunk_progress_not_authorized");
+// Named refusal for the staged-rebaseline delivery path: a fixed code (no
+// request data) in the error and in a console.warn so live logs name it.
+const denyAt=(code:string)=>{console.warn(JSON.stringify({event:"chunk_progress_denied",code}));
+    return Error("chunk_denied:"+code);};
+async function at<T>(code:string,work:()=>T|Promise<T>):Promise<T>{
+  try{return await work();}
+  catch(e){if(e instanceof Error&&e.message.startsWith("chunk_denied:"))throw e;
+    throw denyAt(code);}
+}
 const enc=new TextEncoder();
 const sha=async (text:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",enc.encode(text))),b=>b.toString(16).padStart(2,"0")).join("");
 type Manifest={format:string,workspace:string,sender:string,receiver:string,dataset:string,snapshotId:string,keyId:string,keyEpoch:number,generation:number,plainBytes:number,cipherBytes:number,cipherSHA256:string,chunkSHA256s:string[],graphId?:string,policyEpoch?:number};
@@ -245,13 +254,18 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     const id=tx.get<string>(stageTargetKey(m));
       if(id===undefined)return undefined;
     const s=tx.get<Stage>(stageKey(id)),p=s?.approval.proposal;
-    if(!rebaseline||!hash.test(id)||!s||!p||tx.get<PreparedDecision>(decisionKey(id))?.phase==="aborted"||
-      s.approval.witness.proposalSHA256!==id||p.workspace!==rebaseline.workspace||p.graphId!==graphId||
-      p.expiresAt<=Math.floor(now()/1000)||tx.get<string>(stageSlotKey(m))!==id||JSON.stringify(policyOf(m))!==JSON.stringify(targetPolicy(p))||
-      (m.policyEpoch!==undefined&&m.policyEpoch!==p.target.policyEpoch)||(m.snapshotId!==undefined&&
+    if(!rebaseline||!hash.test(id)||!s||!p)throw denyAt("stage_missing");
+    if(tx.get<PreparedDecision>(decisionKey(id))?.phase==="aborted")throw denyAt("stage_aborted");
+    if(s.approval.witness.proposalSHA256!==id||p.workspace!==rebaseline.workspace||p.graphId!==graphId)throw denyAt("stage_scope_mismatch");
+    if(p.expiresAt<=Math.floor(now()/1000))throw denyAt("stage_expired");
+    if(tx.get<string>(stageSlotKey(m))!==id||JSON.stringify(policyOf(m))!==JSON.stringify(targetPolicy(p)))throw denyAt("stage_policy_mismatch");
+    if((m.policyEpoch!==undefined&&m.policyEpoch!==p.target.policyEpoch)||(m.snapshotId!==undefined&&
         m.snapshotId!==p.target.snapshotId)||(m.generation!==undefined&&m.generation!==1)||(m.graphId!==undefined&&
-        m.graphId!==p.graphId)||(m.plainBytes!==undefined&&m.plainBytes>p.target.maxPlainBytes)||
-        JSON.stringify(localFence(tx,p))!==JSON.stringify(s.fence))throw deny();
+        m.graphId!==p.graphId))throw denyAt("stage_manifest_mismatch");
+    if(m.plainBytes!==undefined&&m.plainBytes>p.target.maxPlainBytes)throw denyAt("stage_plain_bytes_exceeded");
+    let fence:LocalFence;
+    try{fence=localFence(tx,p);}catch{throw denyAt("stage_prior_fence_changed");}
+    if(JSON.stringify(fence)!==JSON.stringify(s.fence))throw denyAt("stage_prior_fence_changed");
     return id;
   }
   function requireRule(tx:Store,m:Policy & {policyEpoch?:number},epoch?:number) {
@@ -312,25 +326,29 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     const id=lineage(store,m);
       if(id===undefined||store.get<ActiveLineage>(activeSlotKey(m))?.id===id)return null;
     if(!rebaseline)throw deny();
-    const stage=store.get<Stage>(stageKey(id))!,approval=await verifyCurrentRebaselineApproval(stage.approval,
-      rebaseline.workspace,await rebaseline.ownerPin,Math.floor(now()/1000),rebaseline.current),p=approval.proposal;
+    const stage=store.get<Stage>(stageKey(id))!,approval=await at("staged_approval_not_current",async()=>
+      verifyCurrentRebaselineApproval(stage.approval,rebaseline.workspace,await rebaseline.ownerPin,Math.floor(now()/1000),
+        rebaseline.current)),p=approval.proposal;
     const localQuery:EnvelopeQuery={purpose:"snapshot",...policyOf(m)},workspaceQuery:EnvelopeQuery={purpose:
         "workspace-recovery",...policyOf(m),receiver:WORKSPACE_RECOVERY_RECIPIENT},deltaQuery:EnvelopeQuery={purpose:
         "delta",...policyOf(m),dataset:"sqlite-db",keyId:p.target.deltaKeyId,keyEpoch:p.target.deltaKeyEpoch};
-    const local=parseEnvelopeScope(await rebaseline.resolveCommitted(approval,localQuery)),workspace=
-      parseEnvelopeScope(await rebaseline.resolveCommitted(approval,workspaceQuery)),delta=
-      parseEnvelopeScope(await rebaseline.resolveCommitted(approval,deltaQuery));
+    const resolve=(code:string,q:EnvelopeQuery)=>at(code,async()=>parseEnvelopeScope(await rebaseline.resolveCommitted(approval,q)));
+    const local=await resolve("staged_local_envelope_unresolved",localQuery),workspace=
+      await resolve("staged_workspace_envelope_unresolved",workspaceQuery),delta=
+      await resolve("staged_delta_envelope_unresolved",deltaQuery);
     const match=(scope:EnvelopeScope,query:EnvelopeQuery)=>Object.entries(query).every(([k,v])=>scope[k as keyof EnvelopeScope]===v);
     if(!match(local,localQuery)||local.recoveryFingerprint!==p.target.sourceRecoveryFingerprint||
       local.envelopeSHA256!==p.target.envelopeSHA256||!match(workspace,workspaceQuery)||
       workspace.recoveryFingerprint!==p.workspaceRecoveryFingerprint||
       workspace.envelopeSHA256!==p.target.workspaceEnvelopeSHA256||!match(delta,deltaQuery)||
       delta.recoveryFingerprint!==p.target.sourceRecoveryFingerprint||
-      delta.envelopeSHA256!==p.target.deltaEnvelopeSHA256||await rebaseline.verifyReplica(approval,local)!==true||
-      await rebaseline.verifyReplica(approval,workspace)!==true||await rebaseline.verifyReplica(approval,delta)!==true||
-      lineage(store,m)!==id)throw deny();
-    await checkLive(m);
-    if(lineage(store,m)!==id)throw deny();
+      delta.envelopeSHA256!==p.target.deltaEnvelopeSHA256)throw denyAt("staged_envelope_scope_mismatch");
+    for(const [code,scope] of [["staged_local_replica_unverified",local],["staged_workspace_replica_unverified",workspace],
+      ["staged_delta_replica_unverified",delta]] as const)
+      if(await at(code,()=>rebaseline.verifyReplica(approval,scope))!==true)throw denyAt(code);
+    if(lineage(store,m)!==id)throw denyAt("staged_lineage_changed");
+    await at("staged_source_not_live",()=>checkLive(m));
+    if(lineage(store,m)!==id)throw denyAt("staged_lineage_changed");
     return {id,local,workspace,delta};
   }
   async function stagedEnvelopeFence(r:Row){
@@ -917,26 +935,30 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     });
   }
   async function receipt(raw:string,digest:string,credential:unknown){
-    const m=requireManifestGraph(parseManifest(raw));if(await sha(raw)!==digest)throw deny();
-    await proof(m,{action:"receipt",manifestSHA256:digest},credential);
-    const r=store.get<Row>(manifestKey(digest)),rule=requireRule(store,m,r?.epoch);
-    const envelope=r?await pinnedEnvelope(r):(await stagedEnvelopes(m))?.local??await envelopeFor(m);
-    if(r)await stagedEnvelopeFence(r);
+    const m=await at("receipt_manifest_invalid",()=>requireManifestGraph(parseManifest(raw)));
+    if(await sha(raw)!==digest)throw denyAt("receipt_digest_mismatch");
+    await at("receipt_proof_or_liveness",()=>proof(m,{action:"receipt",manifestSHA256:digest},credential));
+    const r=store.get<Row>(manifestKey(digest)),rule=await at("receipt_rule_or_lineage",()=>requireRule(store,m,r?.epoch));
+    const envelope=r?await at("receipt_pinned_envelope",()=>pinnedEnvelope(r)):
+      (await at("receipt_staged_envelopes",()=>stagedEnvelopes(m)))?.local??await at("receipt_envelope",()=>envelopeFor(m));
+    if(r)await at("receipt_staged_envelope_fence",()=>stagedEnvelopeFence(r));
     const current=store.get<Row>(manifestKey(digest));
-      if(requireRule(store,m,current?.epoch).lineage!==rule.lineage||(current&&current.lineage!==rule.lineage))throw deny();
-    if(current&&!sameEnvelope(current.envelope,envelope))throw deny();
+      if((await at("receipt_rule_or_lineage",()=>requireRule(store,m,current?.epoch))).lineage!==rule.lineage||
+        (current&&current.lineage!==rule.lineage))throw denyAt("receipt_lineage_changed");
+    if(current&&!sameEnvelope(current.envelope,envelope))throw denyAt("receipt_envelope_changed");
     if(current?.receipt&&Number(current.receipt.claims[15])<=Math.floor(now()/1000)){
       // Lost source receipt ACK may recover only the immutable signed
       // metadata for the still-current staged operation. No ciphertext
       // historical read or ordinary baseline receipt rule is widened.
       const stage=await stagedEnvelopes(m);
-      if(!stage||stage.id!==current.lineage)throw deny();
+      if(!stage||stage.id!==current.lineage)throw denyAt("receipt_expired_not_staged");
       const a=store.get<Stage>(stageKey(stage.id))?.approval,original=exactStagedReceipt(store,current,digest);
-      if(!a||await rebaseline?.verifySourceCustody?.(a)!==true||
-        await rebaseline?.verifyHistoricalReceipt?.(original)!==true||JSON.stringify(row(digest))!==JSON.stringify(current))throw deny();
+      if(!a||await rebaseline?.verifySourceCustody?.(a)!==true)throw denyAt("receipt_source_custody_unverified");
+      if(await rebaseline?.verifyHistoricalReceipt?.(original)!==true||JSON.stringify(row(digest))!==JSON.stringify(current))
+        throw denyAt("receipt_historical_unverified");
       return original;
     }
-    if(!current&&(store.get<number>(headKey(m,rule.lineage))??0)!==m.generation-1)throw deny();
+    if(!current&&(store.get<number>(headKey(m,rule.lineage))??0)!==m.generation-1)throw denyAt("receipt_generation_gap");
     return current?.receipt??null;
   }
   async function renewReceipt(raw:string,digest:string,credential:unknown) {

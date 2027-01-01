@@ -108,7 +108,15 @@ export function privateChunkHTTP(endpoint:string,coordinator:ChunkCoordinatorRPC
         await coordinator.operation(action as Phase,manifestSHA256,index,chunkSHA256,credential);
       }
       return new Response(null,{status:204});
-    }catch{return json({error:"chunk_operation_unavailable"},403);}
+    }catch(e){
+      // Fixed denial codes pass through; anything else stays opaque but its
+      // sanitized, bounded message is logged so the live log names it.
+      const message=e instanceof Error?e.message:"",action=req.url.startsWith(base.href+"/")?req.url.slice(base.href.length+1,base.href.length+24):"";
+      console.warn(JSON.stringify({event:"chunk_http_denied",action:action.replace(/[^a-z_]/gu,""),
+        message:message.replace(/[^A-Za-z0-9_:. -]/gu,"?").slice(0,160)}));
+      if(/^chunk_denied:[a-z0-9_-]{1,96}$/u.test(message))return json({error:message},403);
+      return json({error:"chunk_operation_unavailable"},403);
+    }
   };
 }
 
