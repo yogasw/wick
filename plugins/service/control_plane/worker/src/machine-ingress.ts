@@ -212,9 +212,16 @@ async function sourceApprovalView(raw:unknown,env:WorkerEnv,ref:Record<string,un
     "challengeDigest","nonceDigest"])||typeof r.signature!=="string"||
     ! /^[A-Za-z0-9_-]{86}$/.test(r.signature))throw Error("rebaseline_denied:gate_approval_shape");
   const p=canonicalRebaselineProposal(r.proposal,env.WORKSPACE_ID!,historicalAt??Math.floor(Date.now()/1000)),w=r.witness;
-  if(p.operationId!==ref.operationId||p.sourceNode!==ref.actor_node||p.graphId!==env.SYNC_AUTHORITY_GRAPH_ID||
-    w.proposalSHA256!==ref.proposalSHA256||await rebaselineProposalSHA256(p)!==w.proposalSHA256||![w.proposalSHA256,
-    w.intentDigest,w.challengeDigest,w.nonceDigest].every(v=>typeof v==="string"&&hash.test(v)))throw Error("rebaseline_denied:gate_approval_reference_mismatch");
+  // Same witness format as the signer's canonical witness: three hex SHA-256
+  // digests and a base64url intent digest (43 chars). Each check names itself.
+  if(p.operationId!==ref.operationId)throw Error("rebaseline_denied:gate_approval_operation_mismatch");
+  if(p.sourceNode!==ref.actor_node)throw Error("rebaseline_denied:gate_approval_source_mismatch");
+  if(p.graphId!==env.SYNC_AUTHORITY_GRAPH_ID)throw Error("rebaseline_denied:gate_approval_graph_mismatch");
+  if(![w.proposalSHA256,w.challengeDigest,w.nonceDigest].every(v=>typeof v==="string"&&hash.test(v))||
+    typeof w.intentDigest!=="string"||! /^[A-Za-z0-9_-]{43}$/u.test(w.intentDigest))
+    throw Error("rebaseline_denied:gate_approval_witness_format");
+  if(w.proposalSHA256!==ref.proposalSHA256)throw Error("rebaseline_denied:gate_approval_reference_mismatch");
+  if(await rebaselineProposalSHA256(p)!==w.proposalSHA256)throw Error("rebaseline_denied:gate_approval_digest_mismatch");
   return {proposal:p,witness:{proposalSHA256:w.proposalSHA256,intentDigest:w.intentDigest,challengeDigest:
         w.challengeDigest,nonceDigest:w.nonceDigest},signature:r.signature};
 }

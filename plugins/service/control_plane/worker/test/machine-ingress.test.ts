@@ -601,3 +601,44 @@ test("rebaseline approval staging states are named retryable 503s; other failure
  assert.deepEqual(await denied.json(),{error:thrown});
  assert.equal(calls,12);
 });
+
+test("a signed approval with the canonical base64url intent digest passes the Gate; each mismatch names itself",async()=>{
+ const {canonicalRebaselineProposal,rebaselineAudience,rebaselineProposalSHA256}=await import("../../sync/rebaseline-approval.ts");
+ const {env}=fixture(),H=(v:string)=>v.repeat(64),graphId=H("a"),operationId=H("b"),now=Math.floor(Date.now()/1000);
+ const proposal=canonicalRebaselineProposal({version:1,signerAudience:rebaselineAudience,operationId,workspace,sourceNode:"node-a",
+   dataset:"all",sender:"node-a",receiver:"node-a",graphId,prior:{baselineManifestSHA256:H("c"),baselineRootReceiptSHA256:H("d"),
+   baselineCurrentReceiptSHA256:H("e"),baselinePolicySHA256:H("f"),baselineKeyId:"old-snapshot",baselineKeyEpoch:1,baselinePolicyEpoch:1,
+   physicalPolicySHA256:H("0"),physicalChain:{workspace,sender:"node-a",receiver:"node-a",dataset:"sqlite-db",keyId:"old-delta",keyEpoch:2,
+   graphId,rootReceiptSHA256:H("d"),policyEpoch:2},headGeneration:2,headReceiptSHA256:H("1")},target:{snapshotId:"rb-"+operationId,
+   keyId:"rb-data-"+operationId,keyEpoch:3,policyEpoch:3,generation:1,envelopeSHA256:H("2"),sourceRecoveryFingerprint:H("3"),
+   workspaceEnvelopeSHA256:H("4"),deltaKeyId:"rb-delta-"+operationId,deltaKeyEpoch:3,deltaEnvelopeSHA256:H("5"),deltaLocalWrappedSHA256:H("6"),
+   maxChangedBytes:4<<20,maxCipherBytes:8<<20,requestIntervalMillis:4000,maxPlainBytes:256<<20,maxSpoolQuotaBytes:288<<20,
+   maxScratchQuotaBytes:320<<20},validator:{nodeId:"light-node",proofFingerprint:Buffer.alloc(32,2).toString("base64url"),
+   recoveryFingerprint:H("7"),mode:"detached-r2-restore-v1"},workspaceRecoveryFingerprint:H("8"),sourcePinSHA256:H("9"),
+   schemaSHA256:H("a"),issuedAt:now-10,expiresAt:now+3600},workspace,now);
+ const proposalSHA256=await rebaselineProposalSHA256(proposal);
+ const good={proposal,witness:{proposalSHA256,intentDigest:Buffer.alloc(32,5).toString("base64url"),challengeDigest:H("c"),
+   nonceDigest:H("d")},signature:"S".repeat(86)};
+ let approval:any=good;
+ const scoped={...env,SYNC_AUTHORITY_GRAPH_ID:graphId,ENROLLED_SYNC_CHUNK_IDENTITY:"true",GATE_OWNER_POLICY_STEPUP_ENABLED:"true",
+     GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",REBASELINE_SOURCE_NODE_ID:"node-a",BASELINE_POLICY_DELIVERY:{
+       rebaselineSource(){return JSON.stringify({approval});}}};
+ const req=(ref=proposalSHA256)=>{
+  const intent={action:"read_rebaseline_approval",workspace,actor_node:"node-a",operationId,proposalSHA256:ref},
+    cred={nodeId:"node-a",token:"A".repeat(43),sequence:1,proof:"B".repeat(86)};
+  return request("/v1/device/rebaseline-source/approval",{body:"",headers:{"Wick-Chunk-Intent":
+        Buffer.from(JSON.stringify(intent)).toString("base64url"),"Wick-Chunk-Credential":
+        Buffer.from(JSON.stringify(cred)).toString("base64url"),"content-length":"0"}});
+ };
+ const ok=await machineFetch(req(),scoped);
+ assert.equal(ok.status,200);
+ assert.deepEqual((await ok.json() as any).approval.witness,good.witness);
+ const expect=async(code:string,r:Request,over?:any)=>{const res=await machineFetch(r,over??scoped);
+   assert.equal(res.status,403);assert.deepEqual(await res.json(),{error:"rebaseline_denied:"+code});};
+ await expect("gate_approval_reference_mismatch",req(H("e")));
+ await expect("gate_approval_graph_mismatch",req(),{...scoped,SYNC_AUTHORITY_GRAPH_ID:H("f")});
+ approval={...good,witness:{...good.witness,intentDigest:H("e")}};
+ await expect("gate_approval_witness_format",req());
+ approval={...good,witness:{...good.witness,proposalSHA256:H("e")}};
+ await expect("gate_approval_digest_mismatch",req(H("e")));
+});
