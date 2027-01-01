@@ -23,7 +23,6 @@ import (
 )
 
 func main() {
-	wickplugin.DeclareHostAccess([]string{wickplugin.ScopeHostReplicaMetadataRead, wickplugin.ScopeHostReplicaMetadataApply}, nil)
 	if len(os.Args) > 1 && os.Args[1] == pqwrap.NativeReleaseCommand {
 		os.Exit(runNodeCLI(append([]string{"kms-unlock"}, os.Args[2:]...)))
 	}
