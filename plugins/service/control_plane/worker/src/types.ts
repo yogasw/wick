@@ -150,7 +150,10 @@ export interface WorkerEnv {
   GATE_MACHINE_ORIGIN?: string
   GATE_DATABASE_JOIN_ENABLED?: string
   GATE_JOIN_PASSKEY_REQUIRED?:string
-  JOIN_INVITATION_APPROVAL?:{begin(intent:unknown,label:unknown,proof:unknown):Promise<unknown>}
+  JOIN_INVITATION_APPROVAL?:{begin(intent:unknown,label:unknown,proof:unknown):Promise<unknown>;
+    joinAutoUpdate?(ticketHash:string,change:'progress'|'complete'|'revoke'):Promise<boolean>;
+    joinAutoStatus?(ticketHash:string):Promise<{window:string|null;until:number|null;active?:boolean;reason?:string;lastProgressAt?:number;lastDenied?:{reason:string;at:number}}|null>}
+  GATE_JOIN_AUTO_RESUME_ENABLED?:string
   GATE_LOGICAL_JOIN_TOKEN_ENABLED?:string
   GATE_LOGICAL_JOIN_AUTO_SOURCE_ENABLED?:string
   GATE_JOIN_BOOTSTRAP_PINS?:string

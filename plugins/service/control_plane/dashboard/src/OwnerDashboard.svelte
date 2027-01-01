@@ -346,6 +346,8 @@
   let pairLabel = $state('');
   let pairDatabase = $state('new');
   let pairSource = $state('');
+  // Owner-chosen auto-approve window for this Join (sync/join-policy.ts).
+  let pairAutoApprove = $state('24h');
   let pairInstallation = $state('existing');
   let pairPending = $state(false);
   let pairResult = $state(null);
@@ -435,7 +437,7 @@
       const sourceNode=pairIntent.sourceNode, setup=pairingSetup;
       const passkey=sourceNode&&infrastructure?.logicalJoinPasskey===true?await authorizeJoinPasskey(label,sourceNode,{signal:active.signal}):null;
       if(active!==pairController)return;
-      const result = await createOwnerInvitation({ label, setup,sourceNode,passkey }, { signal: active.signal });
+      const result = await createOwnerInvitation({ label, setup,sourceNode,passkey,autoApprove:passkey?pairAutoApprove:null }, { signal: active.signal });
       if (active !== pairController) return;
       pairClock = performance.now();
       pairResult = { ...result, label, monotonicDeadline: pairClock + (result.expiresAt - result.serverTime) };
@@ -1476,7 +1478,15 @@
                   </select>
                   <p class="hint">{pairDatabase === 'join' ? 'Join the source workspace by syncing supported datasets into this Wick installation.' : 'Reconcile supported datasets while preserving records on both installations.'} Gate verifies device possession and owner-approved record mappings before any data sync.</p>
                   <p class="hint">This is logical sync, not a full database restore. Device identity and protected recovery keys are not copied.</p>
-                  {#if infrastructure?.logicalJoinPasskey===true}<p class="hint">Confirm this invitation with your Gate passkey. No sign-out is required.</p>{/if}
+                  {#if infrastructure?.logicalJoinPasskey===true}
+                    <label for="join-auto-approve">Auto-approve later steps</label>
+                    <select id="join-auto-approve" class="entry" bind:value={pairAutoApprove} disabled={pairPending}>
+                      <option value="1h">For 1 hour</option>
+                      <option value="24h">For 24 hours</option>
+                      <option value="until-join-done">Until the join is done</option>
+                    </select>
+                    <p class="hint">Confirm this invitation with your Gate passkey once. Within this window the device resumes by itself; revoking the device ends it.</p>
+                  {/if}
                 {:else}
                   <p class="callout warning" role="status">{pairDatabase === 'join' ? 'Joining' : 'Merging'} is not available yet. The logical sync authority and owner approval must be ready.</p>
                 {/if}

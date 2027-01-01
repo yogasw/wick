@@ -1,3 +1,5 @@
+import {joinStepExpiry,joinStepExpiryOK,JOIN_CEREMONY_MS} from "./join-policy.ts";
+import {isJoinAutoProof} from "../worker/src/database-join.ts";
 import {activeRebaselineJoinScope,matchesActiveRebaselineJoinPin} from "./rebaseline-source-provisioning.ts";
 import type {OwnerPolicyStepUpState} from "./owner-policy-stepup-entrypoint.ts";
 import {canonicalPhysicalOwnerProposal,physicalDER,physicalLocalDomain,physicalProposalDigest} from './physical-owner-contract.ts';
@@ -175,9 +177,12 @@ export async function signSourceJoinTrust(decision:DatabaseJoinDecision,proof:un
  try{
   if(env.BASELINE_JOIN_TRUST_SIGNER_ENABLED!=='true'||env.BASELINE_POLICY_SIGNER_ENABLED!=='true'||env.SYNC_AUTHORITY_STATUS_MODE!=='production'||!env.BASELINE_POLICY_SIGNING_PRIVATE_JWK||!env.BASELINE_POLICY_DEVICE_PIN||!env.JOIN_SOURCE_BOOTSTRAP_PINS||!env.JOIN_SOURCE_BASELINE_EVIDENCE)return null;
   const passkeyRequired=env.JOIN_PASSKEY_REQUIRED==='true';
-  if(!(passkeyRequired?exact(proof,['jwt','origin','joinPasskey'])&&!!env.JOIN_INVITATION_AUTHORIZATION:exact(proof,['jwt','origin'])))return null;
-  const {jwt,origin}=proof as {jwt:string,origin:string};if(typeof jwt!=='string'||jwt.length>16384||origin!==env.DASHBOARD_ORIGIN||!origin)return null;
-  const request=new Request(origin,{headers:{'cf-access-jwt-assertion':jwt,origin}}),access=async()=>sameOriginMutation(request,env)&&await verifyOwner(request,env,{now,fetchKeys,...(passkeyRequired?{}:{maxTokenAgeSeconds:60})})===env.ACCESS_OWNER_SUB;
+  // Automatic resume (owner auto-approve window): no owner JWT; the Security
+  // grant is spent once via consumeSigner below, for a resume only.
+  const auto=isJoinAutoProof(proof)&&!!resume&&!successor&&passkeyRequired&&!!env.JOIN_INVITATION_AUTHORIZATION;
+  if(!auto&&!(passkeyRequired?exact(proof,['jwt','origin','joinPasskey'])&&!!env.JOIN_INVITATION_AUTHORIZATION:exact(proof,['jwt','origin'])))return null;
+  const {jwt,origin}=(auto?{jwt:'',origin:env.DASHBOARD_ORIGIN}:proof) as {jwt:string,origin:string};if(!auto&&(typeof jwt!=='string'||jwt.length>16384||origin!==env.DASHBOARD_ORIGIN||!origin))return null;
+  const request=new Request(origin||'https://invalid.invalid',{headers:{'cf-access-jwt-assertion':jwt,origin}}),access=async()=>auto||sameOriginMutation(request,env)&&await verifyOwner(request,env,{now,fetchKeys,...(passkeyRequired?{}:{maxTokenAgeSeconds:60})})===env.ACCESS_OWNER_SUB;
   if(!await access()||decision.workspace!==env.WORKSPACE_ID||decision.graphId!==env.SYNC_AUTHORITY_GRAPH_ID)return null;
   const resumeValid=async()=>!!resume&&passkeyRequired&&!!env.JOIN_RECIPIENT_IDENTITY&&validResumeJoinIntent(resume.intent,env.WORKSPACE_ID!,env.SYNC_AUTHORITY_GRAPH_ID!,now())&&sameResumeJoinIntent(resume.intent,decision,resume.recipient)&&await env.JOIN_RECIPIENT_IDENTITY.verifyRecipient(decision,resume.recipient)===true;
   const successorValid = async () =>
@@ -199,7 +204,7 @@ export async function signSourceJoinTrust(decision:DatabaseJoinDecision,proof:un
   if (
     delegated
       ? !(await delegationValid())
-      : decision.expiresAt <= now() || decision.expiresAt > now() + 300000
+      : !joinStepExpiryOK(decision.expiresAt, now())
   )
     return null
   const intent={workspace:decision.workspace,sourceNode:decision.sourceNode,dataset:decision.dataset,strategy:decision.strategy,graphId:decision.graphId,ticketHash:decision.ticketHash,expiresAt:decision.expiresAt};
@@ -238,7 +243,7 @@ export async function signSourceJoinTrust(decision:DatabaseJoinDecision,proof:un
   if(delegated&&(!await access()||!await evidence()||!await delegationValid()))return null;
   const issuedAt=now();
   const claims={decision:bundle.decision,pins:bundle.pins,sourceRecoveryFingerprint:first.recoveryFingerprint,
-      origin:machine.origin,issuedAt,expiresAt:delegated?issuedAt+30*60_000:decision.expiresAt+300000,...(delegated?{
+      origin:machine.origin,issuedAt,expiresAt:delegated?joinStepExpiry(issuedAt):decision.expiresAt+JOIN_CEREMONY_MS,...(delegated?{
         resume:{recipientNode:delegated.recipient.nodeId,recipientFingerprint:delegated.recipient.fingerprint,
           recoveryFingerprint:delegated.recipient.recoveryFingerprint}}:{})};
   return {claims,signature:await signed(key,delegated?'wick/control-plane/source-join-resume-trust/v1\0':

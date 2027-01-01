@@ -1,3 +1,4 @@
+import {JOIN_STEP_TTL_MS,isJoinAutoApproveWindow} from "../../sync/join-policy.ts";
 import { joinRestoreRowObservations } from '../../sync/join-restore-observation.ts';
 import {parseRebaselineStatus} from './rebaseline-status.ts';
 import {isRebaselineBlockedStage,isRebaselineSourceStage,parseContinuationOwnerView} from '../../sync/rebaseline-owner-view.ts';
@@ -421,14 +422,14 @@ export async function createOwnerPairing({ label, fingerprint: fp }: {label:stri
 
 // Server-generated invitation includes the canonical connection settings. We
 // verify the envelope against the authenticated overview before showing it.
-export async function createOwnerInvitation({ label, setup, sourceNode=null, passkey=null }: {label:string;setup:PairingSetup;sourceNode?:string|null;passkey?:JoinPasskey|null}, { signal, request = fetch }:OwnerRequestOptions = {}) {
+export async function createOwnerInvitation({ label, setup, sourceNode=null, passkey=null, autoApprove=null }: {label:string;setup:PairingSetup;sourceNode?:string|null;passkey?:JoinPasskey|null;autoApprove?:string|null}, { signal, request = fetch }:OwnerRequestOptions = {}) {
   const expected = pairingSetupRecord(setup);
-  if (!pairingLabel(label) || !expected || (sourceNode!==null&&!isIdentifier(sourceNode))||(passkey!==null&&(!sourceNode||typeof passkey!=='object'))) throw new OwnerReadError('invalid_pairing');
+  if (!pairingLabel(label) || !expected || (sourceNode!==null&&!isIdentifier(sourceNode))||(passkey!==null&&(!sourceNode||typeof passkey!=='object'))||(autoApprove!==null&&(passkey===null||!isJoinAutoApproveWindow(autoApprove)))) throw new OwnerReadError('invalid_pairing');
   const body = await withRequestTimeout(signal, (active) =>
-    requestJSON('/v1/pairings', active, request, true, sourceNode?{label,mode:'invite',database:'join',sourceNode,dataset:'all',strategy:'logical-merge',...(passkey?{passkey}:{})}:{ label, mode: 'invite' }));
+    requestJSON('/v1/pairings', active, request, true, sourceNode?{label,mode:'invite',database:'join',sourceNode,dataset:'all',strategy:'logical-merge',...(passkey?{passkey}:{}),...(autoApprove?{autoApprove}:{})}:{ label, mode: 'invite' }));
   const { pairingToken, expiresAt, pairingId, serverTime } = body ?? {};
   if (!isIdentifier(pairingId) || typeof pairingToken !== 'string' || !(sourceNode?/^wickpair2\.[A-Za-z0-9_-]{1,4086}$/:/^wickpair1\.[A-Za-z0-9_-]{1,758}$/).test(pairingToken) ||
-      !time(expiresAt) || !time(serverTime) || serverTime <= 0 || expiresAt <= serverTime || expiresAt-serverTime > 300_000 || (passkey!==null&&expiresAt!==passkey.expiresAt)) {
+      !time(expiresAt) || !time(serverTime) || serverTime <= 0 || expiresAt <= serverTime || expiresAt-serverTime > JOIN_STEP_TTL_MS || (passkey!==null&&expiresAt!==passkey.expiresAt)) {
     throw new OwnerReadError('invalid_response');
   }
   try {

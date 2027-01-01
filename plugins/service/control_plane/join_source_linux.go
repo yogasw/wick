@@ -164,6 +164,13 @@ func sourceJoinReceiptDigest(claims []json.RawMessage, signature []byte) (string
 const sourceJoinTrustDomain = "wick/control-plane/source-join-trust/v1\x00"
 const sourceJoinResumeTrustDomain = "wick/control-plane/source-join-resume-trust/v1\x00"
 
+// Join policy mirror of sync/join-policy.ts: one signed Join step lives at
+// most joinStepTTLMillis (24h no-progress limit); ceremony slack 5 min.
+const (
+	joinStepTTLMillis     = int64(24 * time.Hour / time.Millisecond)
+	joinCeremonyTTLMillis = int64(5 * time.Minute / time.Millisecond)
+)
+
 // Verify a public, narrowly scoped delegation using the existing root-pinned
 // baseline owner key. The network cannot choose a new root or recovery key.
 func verifySourceJoinTrust(s *nodeclient.SignedSourceJoinTrust, d nodeclient.JoinDecision, a baselineRootAnchor, v verifiedBaselineProvisioning, now time.Time, scope ...nodeclient.JoinChallengeScope) (*ecdsa.PublicKey, error) {
@@ -176,12 +183,12 @@ func verifySourceJoinTrust(s *nodeclient.SignedSourceJoinTrust, d nodeclient.Joi
 	}
 	domain := sourceJoinTrustDomain
 	if q.Resume == nil {
-		if q.ExpiresAt != d.ExpiresAt+300000 || q.IssuedAt >= d.ExpiresAt || d.ExpiresAt-q.IssuedAt > 300000 {
+		if q.ExpiresAt != d.ExpiresAt+joinCeremonyTTLMillis || q.IssuedAt >= d.ExpiresAt || d.ExpiresAt-q.IssuedAt > joinStepTTLMillis {
 			return nil, errLogicalRuntime
 		}
 	} else {
 		domain = sourceJoinResumeTrustDomain
-		if len(scope) != 1 || scope[0].TicketHash != d.TicketHash || scope[0].SourceNode != d.SourceNode || scope[0].RecipientNode != q.Resume.RecipientNode || scope[0].RecoveryFingerprint != q.Resume.RecoveryFingerprint || scope[0].ReceiptDigest != d.ReceiptDigest || !syncReference.MatchString(q.Resume.RecipientNode) || !validReceiverFingerprint(q.Resume.RecipientFingerprint) || !recoveryFingerprint.MatchString(q.Resume.RecoveryFingerprint) || q.ExpiresAt-q.IssuedAt > int64((30*time.Minute)/time.Millisecond) {
+		if len(scope) != 1 || scope[0].TicketHash != d.TicketHash || scope[0].SourceNode != d.SourceNode || scope[0].RecipientNode != q.Resume.RecipientNode || scope[0].RecoveryFingerprint != q.Resume.RecoveryFingerprint || scope[0].ReceiptDigest != d.ReceiptDigest || !syncReference.MatchString(q.Resume.RecipientNode) || !validReceiverFingerprint(q.Resume.RecipientFingerprint) || !recoveryFingerprint.MatchString(q.Resume.RecoveryFingerprint) || q.ExpiresAt-q.IssuedAt > joinStepTTLMillis {
 			return nil, errLogicalRuntime
 		}
 	}

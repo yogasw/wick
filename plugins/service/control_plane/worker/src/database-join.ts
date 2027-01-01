@@ -1,3 +1,4 @@
+import {joinCeremonyExpiryOK} from "../../sync/join-policy.ts";
 import type { JoinRestoreRowObservation } from '../../sync/join-restore-observation.ts';
 // Database join authorization lives behind a private service binding. A
 // pairing ticket is an opaque reference to one signed authority decision;
@@ -66,7 +67,7 @@ export function resumeJoinIntent(d:DatabaseJoinDecision,r:JoinRecipient,expiresA
 export function validResumeJoinIntent(raw:unknown,workspace:string,graphId:string,now:number):raw is JoinResumeIntent{
  if(!raw||typeof raw!=='object'||Array.isArray(raw))return false
  const i=raw as JoinResumeIntent,keys=['kind','workspace','sourceNode','recipientNode','graphId','ticketHash','decisionSignature','recipientFingerprint','recoveryFingerprint','receiptDigest','expiresAt']
- return Object.keys(i).length===keys.length&&keys.every(k=>Object.hasOwn(i,k))&&i.kind==='resume-join'&&i.workspace===workspace&&identifier.test(i.workspace)&&identifier.test(i.sourceNode)&&identifier.test(i.recipientNode)&&i.sourceNode!==i.recipientNode&&i.graphId===graphId&&graph.test(i.graphId)&&isToken(i.ticketHash)&&signature.test(i.decisionSignature)&&isToken(i.recipientFingerprint)&&hash.test(i.recoveryFingerprint)&&hash.test(i.receiptDigest)&&Number.isSafeInteger(i.expiresAt)&&i.expiresAt>now&&i.expiresAt<=now+302000
+ return Object.keys(i).length===keys.length&&keys.every(k=>Object.hasOwn(i,k))&&i.kind==='resume-join'&&i.workspace===workspace&&identifier.test(i.workspace)&&identifier.test(i.sourceNode)&&identifier.test(i.recipientNode)&&i.sourceNode!==i.recipientNode&&i.graphId===graphId&&graph.test(i.graphId)&&isToken(i.ticketHash)&&signature.test(i.decisionSignature)&&isToken(i.recipientFingerprint)&&hash.test(i.recoveryFingerprint)&&hash.test(i.receiptDigest)&&joinCeremonyExpiryOK(i.expiresAt,now)
 }
 export function sameResumeJoinIntent(i:JoinResumeIntent,d:DatabaseJoinDecision,r:JoinRecipient):boolean{
  return JSON.stringify(resumeJoinIntent(d,r,i.expiresAt))===JSON.stringify(i)
@@ -83,7 +84,10 @@ export type JoinResumeStatus={
   restoreRenewalCandidate?:import('../../sync/join-r2-restore-policy.ts').JoinRestoreRenewalScope;
   restoreSourceEvidence?:import('../../sync/logical-policy.ts').JoinSourceEvidence|null;
 }
-export interface JoinOwnerProof {jwt:string;origin:string;joinPasskey?:{label:string;nonce:string;assertion:unknown}}
+export interface JoinOwnerProof {jwt:string;origin:string;joinPasskey?:{label:string;nonce:string;assertion:unknown};autoApprove?:import('../../sync/join-policy.ts').JoinAutoApproveWindow}
+/** Machine-initiated Join resume inside the owner's auto-approve window (no owner JWT). */
+export type JoinAutoProof = {autoApprove:true}
+export const isJoinAutoProof=(p:unknown):p is JoinAutoProof=>!!p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).length===1&&(p as JoinAutoProof).autoApprove===true
 
 export interface DatabaseJoinAuthority {
   readiness(): Promise<unknown>
@@ -103,7 +107,7 @@ export interface DatabaseJoinAuthority {
   // Never return a storage grant, plaintext or recovery private key here.
   queueJoin(decision: DatabaseJoinDecision, recipient: JoinRecipient): Promise<unknown>
   resumeStatus?(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<JoinResumeStatus>
-  resume?(intent:JoinResumeIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof):Promise<unknown>
+  resume?(intent:JoinResumeIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof|JoinAutoProof):Promise<unknown>
 }
 export interface PendingDatabaseJoin {
   decision: DatabaseJoinDecision

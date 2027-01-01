@@ -908,3 +908,59 @@ test("same-node validator: mode must match node relation; signer requires both o
  assert.equal(await m.signRebaselineApproval(same,f.proof(),"D".repeat(43),await m.autoRebaselineWitness(same as any,"D".repeat(43)),r.env,r.current,r.consume,f.options),null);
  void key;
 });
+
+// Stage 2: Join auto-approve window and machine-initiated resume.
+async function joinAutoFixture(window:unknown){
+ const f=fixture(),{createJoinPasskeyApproval}=await import('./join-passkey-approval.ts');
+ f.env.JOIN_PASSKEY_REQUIRED='true';f.env.JOIN_GRAPH_ID='a'.repeat(64);
+ let t=f.options.now();const clock={...f.options,now:()=>t};
+ const approval=createJoinPasskeyApproval(f.store,f.env,clock),proof=f.proof({iat:Math.floor(t/1000)-120});
+ const ticketHash=enc(randomBytes(32));
+ const issue={workspace:'lab',sourceNode:'kilo',dataset:'all',strategy:'logical-merge',graphId:f.env.JOIN_GRAPH_ID,ticketHash,expiresAt:t+300000};
+ const c=await approval.begin(issue,'New Wick',proof);assert.ok(c);
+ const full:any={...proof,joinPasskey:{label:'New Wick',nonce:c.nonce,assertion:f.assertion(c.options.challenge,8)},autoApprove:window};
+ const approved=await approval.consume(issue,full);
+ const resume=(at:number,ticket=ticketHash)=>({kind:'resume-join',workspace:'lab',sourceNode:'kilo',recipientNode:'light',graphId:f.env.JOIN_GRAPH_ID,ticketHash:ticket,
+   decisionSignature:enc(randomBytes(64)),recipientFingerprint:enc(randomBytes(32)),recoveryFingerprint:'b'.repeat(64),receiptDigest:'c'.repeat(64),expiresAt:at+60_000});
+ return {approval,approved,ticketHash,resume,tick:(ms:number)=>{t+=ms;},now:()=>t};
+}
+test("join auto-approve window lets the machine resume once per step without the owner",async()=>{
+ const {approval,approved,ticketHash,resume,tick,now}=await joinAutoFixture('1h');
+ assert.equal(approved,true);
+ const r=resume(now());
+ assert.equal(await approval.consume(r,{autoApprove:true}),true);
+ assert.equal(await approval.consumeSigner(r,{autoApprove:true}),true);
+ assert.equal(await approval.consumeSigner(r,{autoApprove:true}),false);
+ // A different Join never rides on this grant.
+ assert.equal(await approval.consume(resume(now(),enc(randomBytes(32))),{autoApprove:true}),false);
+ // The 1h window ends: specific reason, owner must approve again.
+ tick(61*60_000);
+ assert.equal(await approval.consume(resume(now()),{autoApprove:true}),false);
+ assert.equal(approval.autoStatus(ticketHash)?.reason,'join_auto_window_ended');
+});
+test("join auto-approve until-done lapses after 24h without progress and on revoke",async()=>{
+ const {approval,ticketHash,resume,tick,now}=await joinAutoFixture('until-join-done');
+ tick(23*60*60_000);
+ assert.equal(approval.updateGrant(ticketHash,'progress'),true);
+ tick(23*60*60_000);
+ assert.equal((await approval.consumeAuto(resume(now()))).ok,true);
+ tick(25*60*60_000);
+ assert.deepEqual(await approval.consumeAuto(resume(now())),{ok:false,reason:'join_no_progress_24h'});
+ approval.updateGrant(ticketHash,'progress');
+ approval.updateGrant(ticketHash,'revoke');
+ assert.deepEqual(await approval.consumeAuto(resume(now())),{ok:false,reason:'join_auto_revoked'});
+ assert.equal(approval.autoStatus(ticketHash)?.lastDenied?.reason,'join_auto_revoked');
+});
+test("join without an auto-approve window keeps the passkey-only resume; bad window is refused",async()=>{
+ const none=await joinAutoFixture(undefined);
+ // exact proof keys: an explicit undefined window is not a valid window
+ assert.equal(none.approved,false);
+ const bad=await joinAutoFixture('forever');
+ assert.equal(bad.approved,false);
+ assert.deepEqual(await bad.approval.consumeAuto(bad.resume(bad.now())),{ok:false,reason:'join_auto_not_approved'});
+ const pol=await import('./join-policy.ts');
+ assert.equal(pol.joinAutoApproveUntil('24h',1000),1000+24*60*60_000);
+ assert.equal(pol.joinAutoApproveUntil('until-join-done',1000),null);
+ assert.equal(pol.joinStepExpiryOK(Date.now()+pol.JOIN_STEP_TTL_MS+1,Date.now()),false);
+ assert.equal(pol.joinCeremonyExpiryOK(Date.now()+10*60_000,Date.now()),false);
+});

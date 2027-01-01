@@ -1,3 +1,4 @@
+import {joinStepExpiry,joinStepExpiryOK,joinCeremonyExpiryOK,isJoinAutoApproveWindow,JOIN_CEREMONY_MS} from "../../sync/join-policy.ts";
 import {rebaselinePairAllowed,sameNodeValidatorMode} from "../../sync/rebaseline-same-node.ts";
 import {parseRebaselineOverview,rebaselineWindowSeconds} from "../../sync/rebaseline-owner-view.ts";
 import {exactJoinSourceEvidence,type JoinSourceEvidence} from '../../sync/logical-policy.ts';
@@ -364,6 +365,43 @@ function heartbeatSync(tx: Store, node: NodeRecord, body: JsonObject, current: n
   return { ...(syncRequest && { syncRequest }), ...(syncReceiptStatus && { syncReceiptStatus }), ...(syncWake && { syncWake }) }
 }
 
+// Automatic Join resume (Stage 2): on the recipient's own heartbeat, renew an
+// expired Join step inside the owner's auto-approve window — no "Resume Join"
+// click. Throttled; the last outcome is kept as a specific reason for Gate.
+export async function autoResumeJoin(store:Store,env:WorkerEnv,nodeId:string,now:Now,wake?:HandleOptions['wake']):Promise<string>{
+ if(env.GATE_JOIN_AUTO_RESUME_ENABLED!=='true'||env.GATE_JOIN_PASSKEY_REQUIRED!=='true')return 'join_auto_resume_disabled'
+ const a=joinAuthority(env);if(typeof a?.resume!=='function'||typeof a.resumeStatus!=='function')return 'join_resume_unavailable'
+ const mark='join-auto-resume:'+nodeId,last=store.get<{at:number;reason:string}>(mark)
+ if(last&&now()-last.at<60_000)return last.reason
+ store.put(mark,{at:now(),reason:'join_auto_checking'})
+ let reason='join_resume_unavailable'
+ try{
+  const p=resumePending(store,env,nodeId),status=await a.resumeStatus(p.decision,p.recipient)
+  if(status.resumeAvailable!==true)reason=status.state==='awaiting-artifact'?'join_in_progress':'join_resume_unavailable'
+  else{
+   const intent=resumeJoinIntent(p.decision,p.recipient,now()+JOIN_CEREMONY_MS)
+   let result:unknown=null;try{result=await a.resume(intent,p.decision,p.recipient,{autoApprove:true})}catch{result=null}
+   if(!result){
+    const s=await env.JOIN_INVITATION_APPROVAL?.joinAutoStatus?.(p.decision.ticketHash).catch(()=>null)
+    reason=s?.lastDenied?.reason??s?.reason??'join_auto_denied'
+   }else{
+    await wake?.prepare(p.decision.sourceNode,p.enrolledNodeId)
+    const ok=store.atomic(tx=>{
+     const live=readJoin(tx,p.enrolledNodeId)
+     if(!live?.recipient||JSON.stringify(live.decision)!==JSON.stringify(p.decision)||
+       JSON.stringify(live.recipient)!==JSON.stringify(p.recipient)||live.state==='awaiting-artifact')return false
+     const acknowledged=acknowledgeJoin(tx,p.enrolledNodeId,live,result)
+     if(acknowledged)markWake(tx,wakeEnabled(env),p.decision.sourceNode,p.enrolledNodeId)
+     return acknowledged
+    })
+    reason=ok?'join_auto_resumed':'join_resume_unavailable'
+    if(ok)await env.JOIN_INVITATION_APPROVAL?.joinAutoUpdate?.(p.decision.ticketHash,'progress').catch(()=>false)
+   }
+  }
+ }catch(e){reason=e instanceof Problem?e.code:'join_resume_unavailable'}
+ store.put(mark,{at:now(),reason})
+ return reason
+}
 function resumePending(store:Store,env:WorkerEnv,nodeId:unknown){
  assert(identifier(nodeId),400,'invalid_join_source')
  const p=readJoin(store,nodeId),node=store.get<NodeRecord>('node:'+nodeId);
@@ -376,7 +414,7 @@ async function beginResumeJoin(store:Store,body:JsonObject,request:Request,env:W
  const p=resumePending(store,env,body.resumeNode)
  assert((await a.resumeStatus(p.decision,p.recipient)).resumeAvailable===true,409,'join_resume_unavailable')
  const jwt=request.headers.get('cf-access-jwt-assertion'),origin=request.headers.get('origin');assert(jwt&&origin,401,'owner_reauth_required')
- const issuedAt=now(),expiresAt=issuedAt+300000,intent=resumeJoinIntent(p.decision,p.recipient,expiresAt);
+ const issuedAt=now(),expiresAt=issuedAt+JOIN_CEREMONY_MS,intent=resumeJoinIntent(p.decision,p.recipient,expiresAt);
  const approval=await env.JOIN_INVITATION_APPROVAL.begin(intent,'Resume Join',{jwt,origin}) as {nonce?:unknown,options?:unknown}|null
  assert(approval&&isToken(approval.nonce)&&approval.options,409,'join_passkey_unavailable')
  return reply({issuedAt,expiresAt,nonce:approval.nonce,options:approval.options})
@@ -384,7 +422,7 @@ async function beginResumeJoin(store:Store,body:JsonObject,request:Request,env:W
 async function finishResumeJoin(store:Store,body:JsonObject,request:Request,env:WorkerEnv,now:Now,wake?:HandleOptions['wake']){
  exact(body,['mode','resumeNode','expiresAt','nonce','assertion'])
  const a=joinAuthority(env);assert(env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&typeof a?.resume==='function'&&typeof a.resumeStatus==='function',409,'join_resume_unavailable')
- assert(Number.isSafeInteger(body.expiresAt)&&Number(body.expiresAt)>now()&&Number(body.expiresAt)<=now()+302000&&isToken(body.nonce)&&body.assertion&&typeof body.assertion==='object',409,'join_passkey_required')
+ assert(Number.isSafeInteger(body.expiresAt)&&joinCeremonyExpiryOK(Number(body.expiresAt),now())&&isToken(body.nonce)&&body.assertion&&typeof body.assertion==='object',409,'join_passkey_required')
  const p=resumePending(store,env,body.resumeNode),intent=resumeJoinIntent(p.decision,p.recipient,Number(body.expiresAt))
  const jwt=request.headers.get('cf-access-jwt-assertion'),origin=request.headers.get('origin');assert(jwt&&origin,401,'owner_reauth_required')
  let result:unknown;try{result=await a.resume(intent,p.decision,p.recipient,{jwt,origin,joinPasskey:{label:'Resume Join',nonce:body.nonce,assertion:body.assertion}})}catch{throw new Problem(409,'join_resume_unavailable')}
@@ -753,7 +791,7 @@ async function beginJoinPairing(store:Store, request:Request, env:WorkerEnv, now
   assert(label.trim()===label,400,'invalid_label')
   const jwt=request.headers.get('cf-access-jwt-assertion'),origin=request.headers.get('origin')
   assert(jwt&&origin,401,'owner_reauth_required')
-  const ticket=token(),issuedAt=now(),expiresAt=issuedAt+5*60_000
+  const ticket=token(),issuedAt=now(),expiresAt=joinStepExpiry(issuedAt)
   const intent={workspace:env.WORKSPACE_ID as string,sourceNode:body.sourceNode as string,dataset:'all',strategy:'logical-merge' as const,graphId:env.SYNC_AUTHORITY_GRAPH_ID as string,ticketHash:await digest(ticket),expiresAt}
   let approval:unknown
   try{approval=await env.JOIN_INVITATION_APPROVAL.begin(intent,label,{jwt,origin})}catch{throw new Problem(503,'join_passkey_unavailable')}
@@ -776,7 +814,9 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
     // Join cannot silently degrade to independent pairing.
     if (body.database === 'join') {
       assert(joinAuthority(env),409,'database_join_unavailable')
-      exact(body,['label','mode','database','sourceNode','dataset','strategy',...(env.GATE_JOIN_PASSKEY_REQUIRED==='true'?['passkey']:[])])
+      exact(body,['label','mode','database','sourceNode','dataset','strategy',...(env.GATE_JOIN_PASSKEY_REQUIRED==='true'?['passkey']:[]),
+        ...(Object.hasOwn(body,'autoApprove')?['autoApprove']:[])])
+      assert(!Object.hasOwn(body,'autoApprove')||(env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&isJoinAutoApproveWindow(body.autoApprove)),400,'invalid_join_auto_approve')
       assert(identifier(body.sourceNode) && identifier(body.dataset) &&
         ['empty-bootstrap','logical-merge'].includes(body.strategy as string),400,'invalid_join_source')
     } else if (body.database === 'new') exact(body, ['label', 'mode', 'database'])
@@ -795,12 +835,12 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
     assert(p&&typeof p==='object'&&!Array.isArray(p),409,'join_passkey_required')
     exact(p as JsonObject,['ticket','expiresAt','nonce','assertion'])
     const v=p as Record<string,unknown>
-    assert(body.strategy==='logical-merge'&&body.dataset==='all'&&isToken(v.ticket)&&isToken(v.nonce)&&Number.isSafeInteger(v.expiresAt)&&Number(v.expiresAt)>current&&Number(v.expiresAt)<=current+300_000&&v.assertion&&typeof v.assertion==='object',409,'join_passkey_required')
+    assert(body.strategy==='logical-merge'&&body.dataset==='all'&&isToken(v.ticket)&&isToken(v.nonce)&&joinStepExpiryOK(Number(v.expiresAt),current)&&v.assertion&&typeof v.assertion==='object',409,'join_passkey_required')
     pending=v as {ticket:string,expiresAt:number,nonce:string,assertion:unknown}
   }
   const ticket = pending?.ticket ?? token()
   const hash = await digest(ticket)
-  const expiresAt = pending?.expiresAt ?? current + 5 * 60_000
+  const expiresAt = pending?.expiresAt ?? (invite && body.database==='join' ? joinStepExpiry(current) : current + 5 * 60_000)
   const statusId = invite ? crypto.randomUUID() : null
   let decision:DatabaseJoinDecision|null=null
   let bootstrap:JoinBootstrapToken|null=null
@@ -815,7 +855,8 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
     // The private authority also checks freshness. Report a stale Access
     // proof as an actionable owner error before invoking that authority.
     if(!needsPasskey)assert(await freshOwner(request,env),409,'owner_reauth_required')
-    const proof:JoinOwnerProof=pending?{jwt,origin,joinPasskey:{label:body.label as string,nonce:pending.nonce,assertion:pending.assertion}}:{jwt,origin}
+    const proof:JoinOwnerProof=pending?{jwt,origin,joinPasskey:{label:body.label as string,nonce:pending.nonce,assertion:pending.assertion},
+      ...(isJoinAutoApproveWindow(body.autoApprove)?{autoApprove:body.autoApprove}:{})}:{jwt,origin}
     let signed:unknown
     try {
       assert(intent.strategy!=='logical-merge'||(env.GATE_LOGICAL_SYNC_INGRESS_ENABLED==='true'&&typeof env.LOGICAL_REVOKER?.revokeNode==='function'&&env.LOGICAL_DELIVERY&&['publish','pull','download'].every(k=>typeof (env.LOGICAL_DELIVERY as any)[k]==='function')),409,'database_join_unavailable')
@@ -998,6 +1039,9 @@ export async function revoke(store: Store, env: WorkerEnv, actor: string, nodeId
   // Arm before the tombstone/write and again afterwards to close the
   // alarm-delivery window for an immediately due or pre-existing alarm.
   if (schedule) await schedule(current + 1000)
+  // Owner revoke also ends any Join auto-approve grant for this device.
+  const revokedTickets=[...store.list<PendingDatabaseJoin>('database-join:',201)].filter(([,r])=>
+    r.enrolledNodeId===nodeId||r.decision.sourceNode===nodeId).map(([,r])=>r.decision.ticketHash)
   const node = store.atomic((tx) => {
     const key = 'node:' + nodeId
     const archived = 'revoked-node:' + nodeId
@@ -1020,6 +1064,7 @@ export async function revoke(store: Store, env: WorkerEnv, actor: string, nodeId
     return node
   })
   closeDevice?.(nodeId)
+  for(const t of revokedTickets)await env.JOIN_INVITATION_APPROVAL?.joinAutoUpdate?.(t,'revoke').catch(()=>false)
   try {
     if (schedule) await schedule(current + 1000)
   } catch {
@@ -1178,6 +1223,10 @@ async function nodeRequest(store: Store, id: string, op: string, request: Reques
       hint.sourceNode)&&/^[a-f0-9]{64}$/.test(hint.operationId)&&
       /^[a-f0-9]{64}$/.test(hint.proposalSHA256))rebaselineValidation={operationId:hint.operationId,proposalSHA256:hint.proposalSHA256};
   }
+  // Stage 2: renew an expired Join step automatically (owner auto-approve window).
+  let joinAutoResume:string|undefined
+  if(verifiedMachine&&op==='heartbeat'&&join?.recipient&&env.GATE_JOIN_AUTO_RESUME_ENABLED==='true'&&join.state!=='awaiting-artifact')
+    joinAutoResume=await autoResumeJoin(store,env,id,now,wake)
   let joinSuccessor:{oldTicketHash:string;
       newTicketHash:string}|undefined;
   if(verifiedMachine&&op==='heartbeat'&&join&&env.GATE_REBASELINE_OWNER_SETUP_ENABLED==='true'&&id===env.REBASELINE_VALIDATOR_NODE_ID){
@@ -1189,7 +1238,7 @@ async function nodeRequest(store: Store, id: string, op: string, request: Reques
       n?.revokedAt===null&&hint.expiresAt>now()&&joinSourceLive(store,join.decision.sourceNode))joinSuccessor={
         oldTicketHash:hint.oldTicketHash,newTicketHash:hint.newTicketHash};
   }
-  return reply({...result,...(join && {databaseJoin:{state:join.state}}),...(rebaselineValidation?{
+  return reply({...result,...(join && {databaseJoin:{state:join.state,...(joinAutoResume?{autoResume:joinAutoResume}:{})}}),...(rebaselineValidation?{
         rebaselineValidation}:{}),...(joinSuccessor?{joinSuccessor}:{})})
 }
 

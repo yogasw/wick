@@ -532,6 +532,11 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
   beginJoin(i:unknown,label:unknown,p:unknown){return this.joinApproval.beginDetailed(i,label,p);}
   consumeJoin(i:unknown,p:unknown){return this.joinApproval.consume(i,p);}
   consumeJoinSigner(i:unknown,p:unknown){return this.joinApproval.consumeSigner(i,p);}
+  // Auto-approve grant maintenance (Gate only): progress/complete/revoke and status.
+  joinAutoUpdate(ticketHash:string,change:unknown){return change==='progress'||change==='complete'||change==='revoke'?
+      this.joinApproval.updateGrant(ticketHash,change):false;}
+  joinAutoStatus(ticketHash:string){return this.joinApproval.autoStatus(ticketHash);}
+  joinAutoConsume(i:unknown){return this.joinApproval.consumeAuto(i);}
   // Only ApprovalState uses this DO method; neither the Gate entrypoint
   // nor a device can obtain a reusable authorization token.
   consumeUnlockPolicyApproval(nonce:unknown,pd:unknown,owner:unknown){
@@ -724,5 +729,9 @@ export class LogicalMappingAuthorization extends WorkerEntrypoint<Env>{consume(n
 
 // Separate issuance and verification capabilities. Gate gets challenge only;
 // private Join and source-trust signers consume exact one-use approval.
-export class JoinInvitationApproval extends WorkerEntrypoint<Env>{begin(i:unknown,label:unknown,p:unknown){return state(this.env).beginJoin(i,label,p);}}
-export class JoinInvitationAuthorization extends WorkerEntrypoint<Env>{consume(i:unknown,p:unknown){return state(this.env).consumeJoin(i,p);}consumeSigner(i:unknown,p:unknown){return state(this.env).consumeJoinSigner(i,p);}}
+export class JoinInvitationApproval extends WorkerEntrypoint<Env>{begin(i:unknown,label:unknown,p:unknown){return state(this.env).beginJoin(i,label,p);}
+  joinAutoUpdate(ticketHash:string,change:unknown){return state(this.env).joinAutoUpdate(ticketHash,change);}
+  joinAutoStatus(ticketHash:string){return state(this.env).joinAutoStatus(ticketHash);}}
+export class JoinInvitationAuthorization extends WorkerEntrypoint<Env>{consume(i:unknown,p:unknown){return state(this.env).consumeJoin(i,p);}consumeSigner(i:unknown,p:unknown){return state(this.env).consumeJoinSigner(i,p);}
+  joinAutoUpdate(ticketHash:string,change:unknown){return state(this.env).joinAutoUpdate(ticketHash,change);}
+  joinAutoStatus(ticketHash:string){return state(this.env).joinAutoStatus(ticketHash);}}
