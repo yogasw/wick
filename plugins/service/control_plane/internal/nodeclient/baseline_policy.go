@@ -19,6 +19,13 @@ import (
 const privateChunkPath = "/v1/chunks"
 const compactChunkRequestLimit = 45 * time.Second
 
+// chunkControlRequestLimit bounds one receipt/begin/commit/renew request. A
+// staged rebaseline control call re-verifies the approval and the staged
+// envelopes server-side (a full proof pass, 10-40 s live), so the 10 s
+// device limit cancelled every staged receipt lookup before the authority
+// answered. Per-chunk transfers keep their own limits.
+var chunkControlRequestLimit = 2 * time.Minute
+
 // VerifyBaselinePolicy obtains one current exact remote metadata check with
 // the enrolled proof and sequence. No key material, local path, policy
 // revision or source content is submitted. It never caches authorization.

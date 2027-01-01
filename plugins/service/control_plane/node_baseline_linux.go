@@ -630,7 +630,7 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 			receipt, err = snapshotstream.SendChunkedBaselineWithRetry(ctx, p.Capture.SpoolPath, intent, authorizeDelivery, bound, authority, time.Now)
 		}
 		if err != nil {
-			return fmt.Errorf("full baseline delivery unacknowledged at %s; exact ciphertext retained for authorized retry", deliveryStage)
+			return fmt.Errorf("full baseline delivery unacknowledged at %s (%s); exact ciphertext retained for authorized retry", deliveryStage, snapshotstream.ChunkDeliveryCause(err))
 		}
 		ack = nodeBaselineAck{ManifestSHA256: prepared.ManifestSHA256, Receipt: *receipt}
 		if !validBaselineAck(prepared, authority, ack) || j.record("receipt", ack) != nil {

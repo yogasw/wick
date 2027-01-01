@@ -355,3 +355,26 @@ func (t *httpChunkTransport) requestWithHeaders(ctx context.Context, m ChunkMani
 	}
 	return response, absent, nil
 }
+
+// ChunkDeliveryCause names why a chunk delivery failed with a fixed label for
+// logs and stop reasons; it never includes request or provider text.
+func ChunkDeliveryCause(err error) string {
+	var limited *chunkRateLimited
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, context.DeadlineExceeded):
+		return "request timed out"
+	case errors.Is(err, context.Canceled):
+		return "request cancelled"
+	case errors.Is(err, errChunkDeliveryUncertain):
+		return "delivery uncertain (transport, timeout or 5xx)"
+	case errors.As(err, &limited):
+		return "rate limited"
+	case strings.HasPrefix(err.Error(), "private chunk authority returned HTTP "):
+		return "authority " + strings.TrimPrefix(err.Error(), "private chunk authority returned ")
+	case err.Error() == "private chunk authorization failed":
+		return "device proof unavailable"
+	}
+	return "refused"
+}
