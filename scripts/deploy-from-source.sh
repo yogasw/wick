@@ -67,6 +67,8 @@ Flags
   --low-resource   wick: use Linux cgroup v1 memory and disk guards; clean Go/npm
                    caches before the resource check and after a successful build;
                    remove verified installed binary duplicates and source-build installers
+                   Existing Linux installs skip .deb packaging with a supported source ref.
+                   Host Go/npm cache cleanup precedes before-build hooks in this mode.
   --swap-mib N     with --low-resource, allocate N MiB of optional temporary swap
   --clean-caches-before  wick: clear Go build/module and npm caches before checking
                          build resources (automatic with --low-resource; no app data or backups)
@@ -965,6 +967,10 @@ wick_self() {
   say "version $ver"; run sedi "s/^version:.*/version: $ver/" wick.yml
   run rm -f bin/"$APP"-linux-* bin/"$APP"-darwin-*
   say "build ($TARGET)"
+  local skip_deb=0
+  if [[ $LOW_RESOURCE == 1 && $NOINSTALL == 0 && $installed == 1 && $OS == linux ]]; then
+    skip_deb=1
+  fi
   # Stamp the Wick source revision, not the scaffold's (usually absent) VCS.
   # A dirty checkout must not masquerade as an exact committed build.
   local build_commit="${BUILT_SHA:-dirty}" build_ref=""
@@ -973,9 +979,9 @@ wick_self() {
   if [ "$(go env GOOS 2>/dev/null || true)" = android ]; then
     # Termux's cgo headers are for Android and fail when Wick cross-builds a
     # linux/arm64 binary. Wick has a pure-Go path, so disable cgo for this build.
-    heavy "$APP-build" env WICK_BUILD_SOURCE_DIR="$SRC" WICK_BUILD_REF="$build_ref" WICK_BUILD_COMMIT="$build_commit" CGO_ENABLED=0 GOFLAGS= wick build --target "$TARGET"
+    heavy "$APP-build" env WICK_DEPLOY_SKIP_DEB="$skip_deb" WICK_BUILD_SOURCE_DIR="$SRC" WICK_BUILD_REF="$build_ref" WICK_BUILD_COMMIT="$build_commit" CGO_ENABLED=0 GOFLAGS= wick build --target "$TARGET"
   else
-    heavy "$APP-build" env WICK_BUILD_SOURCE_DIR="$SRC" WICK_BUILD_REF="$build_ref" WICK_BUILD_COMMIT="$build_commit" GOFLAGS= wick build --target "$TARGET"
+    heavy "$APP-build" env WICK_DEPLOY_SKIP_DEB="$skip_deb" WICK_BUILD_SOURCE_DIR="$SRC" WICK_BUILD_REF="$build_ref" WICK_BUILD_COMMIT="$build_commit" GOFLAGS= wick build --target "$TARGET"
   fi
   if [ "$DRY" = 0 ]; then BUILD_SUCCEEDED=1; fi
   if [ -n "${LIMITED_INSTALL_RECORD:-}" ]; then
@@ -1164,9 +1170,9 @@ run_limited_build() (
     exit "$final_status"
   }
   trap 'finish_limited_build $?' EXIT
-  run_before_build_hooks
-  # Reclaim opted-in host caches before measuring disk. Never skip the guard.
+  # Host hooks can enforce their own disk minimum before checkout.
   preflight_cache_cleanup
+  run_before_build_hooks
   available_mib() { awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo; }
   source_disk=$SRC
   while [[ ! -d "$source_disk" ]]; do source_disk=$(dirname -- "$source_disk"); done

@@ -285,7 +285,7 @@ Claude.ai will:
 3. Exchange the code at `/oauth/token` for an access + refresh token.
 4. Cache the tokens; refresh on its own as needed.
 
-If the user is not logged in to wick when the redirect lands, wick captures the destination, bounces through `/auth/login` (password or Google SSO), then resumes the consent flow.
+The advertised `/oauth/authorize` endpoint redirects the browser to `/auth/oauth/authorize` for consent. If the user is not logged in, wick captures that destination, bounces through `/auth/login` (password or SSO), then resumes consent. After approval, the registered client callback receives the authorization code and can close its popup. When using Cloudflare Access, protect `/auth/*` (including the consent route); keep discovery, registration, token exchange and bearer-authenticated MCP endpoints reachable by non-browser clients.
 
 ### Claude Desktop / Cursor / VSCode (Bearer)
 
