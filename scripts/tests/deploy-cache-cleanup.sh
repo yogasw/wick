@@ -110,6 +110,17 @@ echo 'PASS: automatic low-resource pre-clean, explicit flags, low-disk guard, lo
     touch "$cache/temporary"
   done
   : >"$TRACE"
+  work_dir="$tmp/private"
+  limited_build_step wick-templ true
+  grep -Fxq 'go clean -cache' "$TRACE"
+  if limited_build_step wick-fe-deps false; then exit 1; fi
+  test -f "$NPM_CONFIG_CACHE/temporary"
+  NPM_CONFIG_CACHE="$tmp/host-node-cache" limited_build_step wick-fe-deps true
+  test -d "$tmp/host-node-cache"
+  limited_build_step wick-fe-deps true
+  test ! -e "$NPM_CONFIG_CACHE"
+  test -f "$SRC/fe/node_modules/.wick-lock-sha"
+  test -f "$NODE_COMPILE_CACHE/temporary"
   FRESH_WICK_CHECKOUT=0
   limited_build_step wick-cli true
   test ! -e "$SRC/fe/node_modules"
