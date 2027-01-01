@@ -15,9 +15,7 @@ import type { WorkerEnv } from './types.ts'
 import { privateChunkHTTP } from '../../sync/chunk-private-http.ts'
 import { privateJoinChallengeHTTP } from '../../sync/join-challenge-http.ts'
 import {privateJoinR2HTTP} from '../../sync/join-r2-private-http.ts'
-import {privateLogicalMappingSetupHTTP} from "../../sync/logical-mapping-setup-http.ts"
 import {ownerPolicyStepUpHTTP} from "./owner-policy-stepup-http.ts"
-import { privateLogicalHTTP } from '../../sync/logical-private-http.ts'
 import { privateKeyEnvelopeHTTP } from '../../sync/key-envelope-private-http.ts'
 import {canonicalRegistrationIntent,canonicalRegistrationProposal} from "../../kms/approvals.ts"
 import {unbase64,requireEmptyBody,readBoundedBody} from '../../sync/private-device-http.ts'
@@ -159,18 +157,10 @@ async function joinR2MachineFetch(request:Request,env:WorkerEnv):Promise<Respons
  try{return await privateJoinR2HTTP(origin+JOIN_MACHINE_PATH+'/r2',env.WORKSPACE_ID,env.JOIN_R2_ENVELOPE,env.JOIN_R2_CHUNK_READER)(request)}catch{return error('machine_unavailable',503)}
 }
 
-export async function logicalMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
- const origin=gateMachineOrigin(env),action=new URL(request.url).pathname.slice(LOGICAL_MACHINE_PATH.length+1);
- if(['mapping_propose','mapping_read','mapping_cohort','mapping_catalog','mapping_union','mapping_match'].includes(action)){
-  if(action==='mapping_match'&&env.GATE_LOGICAL_MATCH_ENABLED!=='true')return error('not_found',404);
-  if(!origin||request.method!=='POST'||request.url!==origin+LOGICAL_MACHINE_PATH+'/'+action||env.GATE_LOGICAL_MAPPING_SETUP_ENABLED!=='true'||!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=='true'||!env.WORKSPACE_ID||!env.LOGICAL_MAPPING_SETUP)return error('not_found',404);
-  const denied=await backupMachineAdmission(request,env);if(denied)return denied;
-  try{return await privateLogicalMappingSetupHTTP(origin+LOGICAL_MACHINE_PATH,env.LOGICAL_MAPPING_SETUP,env.WORKSPACE_ID)(request)}catch{return error('machine_unavailable',503)}
- }
- if(!origin||request.method!=="POST"||!['publish','pull','download'].includes(action)||request.url!==origin+LOGICAL_MACHINE_PATH+"/"+action||env.GATE_LOGICAL_SYNC_INGRESS_ENABLED!=="true")return error("not_found",404);
- if(!gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=="true"||!env.WORKSPACE_ID||typeof env.LOGICAL_REVOKER?.revokeNode!=='function'||!env.LOGICAL_DELIVERY||!["publish","pull","download"].every(k=>typeof (env.LOGICAL_DELIVERY as any)[k]==="function"))return error("machine_unavailable",503);
- const denied=await backupMachineAdmission(request,env);if(denied)return denied;
- try{return await privateLogicalHTTP(origin+LOGICAL_MACHINE_PATH,env.LOGICAL_DELIVERY,env.WORKSPACE_ID)(request)}catch{return error("machine_unavailable",503)}
+// Continuous logical sync and mapping setup were removed (Join = R2 restore +
+// physical mirror). The path stays reserved so old nodes get a fixed reason.
+export async function logicalMachineFetch(_request:Request,_env:WorkerEnv):Promise<Response>{
+ return error('logical_sync_removed',410)
 }
 
 async function backupSetupMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{

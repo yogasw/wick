@@ -552,7 +552,7 @@ test('database join cannot silently issue an independent pairing invitation', as
   assert.equal((await f.owner('/v1/pairings',{...input,database:'new'})).status,201)
 })
 
-for (const updates of [{GATE_LOGICAL_SYNC_INGRESS_ENABLED:'true',LOGICAL_DELIVERY:{publish(){},pull(){},download(){}}},{GATE_PHYSICAL_MIRROR_ENABLED:'true'}] as Record<string,unknown>[]) test('one-token database join durably binds verified recovery key and queues only exact private authorization ('+Object.keys(updates)[0]+')', async () => {
+for (const updates of [{GATE_PHYSICAL_MIRROR_ENABLED:'true'}] as Record<string,unknown>[]) test('one-token database join durably binds verified recovery key and queues only exact private authorization ('+Object.keys(updates)[0]+')', async () => {
   const f=await testFixture({NODE_REQUEST_AUTH:'proof-v1',GATE_MACHINE_INGRESS_ENABLED:'true',GATE_MACHINE_ORIGIN:addr,
     GATE_DATABASE_JOIN_ENABLED:'true',GATE_JOIN_CHALLENGE_INGRESS_ENABLED:'true',JOIN_REVOKER:{revokeNode(){}},LOGICAL_REVOKER:{revokeNode(){}},ENROLLED_SYNC_CHUNK_IDENTITY:'true',...updates,DATABASE_JOIN_CHALLENGE:{challengeSource(){},challengeRecipient(){},offerChallenge(){},answerChallenge(){}},SYNC_AUTHORITY_STATUS_MODE:'production',SYNC_AUTHORITY_GRAPH_ID:'a'.repeat(64),
     GATE_CHUNK_INGRESS_ENABLED:'true',GATE_KEY_ENVELOPE_INGRESS_ENABLED:'true',

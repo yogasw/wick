@@ -55,10 +55,19 @@ scopes.
   Node-side setup: after the owner-approved Join restore, `control_plane join <source> -key-id K -database P
   -scratch D [-dry-run]` (root) writes `mirror-follower.json` from the verified restore permit; then set
   `physical_mirror_runtime=true` for the service in Wick Admin.
-- **Continuous logical sync removal** (partly done). The unreachable native runner (`node_sync_linux.go`,
-  `internal/syncrunner`, `internal/sqlitedelta`) is removed. The logical delivery runtime
-  (`node_logical_runtime_linux.go`, `nodeclient.LogicalRunner/Supervisor`, `sync/logical-*`) still carries the
-  one-time Merge import after an R2 restore; removing the continuous part first needs an import-only mode.
+- **Logical sync removed (Join = R2 restore + mirror follower)**. Node side gone: logical runtime, mapping setup,
+  `internal/logicalmerge`, `nodeclient` logical runner/supervisor/replica host; the heartbeat reports
+  `logicalSync: "off"`. Gate: `/v1/logical-sync/*` answers 410 `logical_sync_removed`; Join needs
+  `GATE_PHYSICAL_MIRROR_ENABLED` (else 409 `database_join_mirror_required`); the dashboard shows Merge as unavailable.
+  The Join wire strategy value stays `logical-merge` (it now means R2 restore Join).
+  **Still to retire (needs a Worker migration)**: the Authority/Security Workers export logical Durable Object classes
+  (`LogicalMappingRegistry`, `LogicalSyncRegistry`, … in `consolidated-control-entrypoint.ts`,
+  `three-worker-security-entrypoint.ts`, `compact-storage-entrypoint.ts`). Removing them needs a `deleted_classes`
+  migration in the same deploy, which a content-only upload cannot apply. Plan: replace each with a tombstone class
+  (methods throw `logical_sync_removed`), deploy, add the `deleted_classes` migration, then delete `sync/logical-*`
+  and the Gate mapping/match code paths (`GATE_LOGICAL_*`, `LOGICAL_MAPPING_*` in `worker/src/index.ts`).
+- **Merge (deferred)**: Merge = one-time snapshot import into the source (owner reviews conflicts), then normal Join.
+  Not built.
 - **One status translation**. The node maps its display strings to advisory codes
   (`node_runtime_observation_linux.go`) and the dashboard maps the codes back to labels (`owner-view.ts`);
   the node should emit codes straight from its state machine.

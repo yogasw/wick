@@ -58,7 +58,9 @@ export function summarizeNodes(nodes: readonly Pick<OwnerNode,"revokedAt"|"lastS
 // is missing, revoked, or the authority cannot issue logical invitations.
 export function pairingIntent(mode: unknown, source: unknown, infrastructure: Pick<OwnerInfrastructure,"logicalJoinToken">|null|undefined, nodes: readonly Pick<OwnerNode,"id"|"revokedAt"|"lastSeen">[]) {
   if (mode === 'new') return {available:true, usesSource:false, sourceNode:null};
-  const usesSource = mode === 'join' || mode === 'merge';
+  // Merge is deferred (one-time snapshot import, not built): never available.
+  if (mode === 'merge') return {available:false, usesSource:false, sourceNode:null, reason:'merge_deferred'};
+  const usesSource = mode === 'join';
   const eligible = usesSource && infrastructure?.logicalJoinToken === true &&
     typeof source === 'string' && source.length > 0 &&
     nodes.some(n=>n.id===source && n.revokedAt===null && n.lastSeen!==null);

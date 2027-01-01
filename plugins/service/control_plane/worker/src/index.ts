@@ -859,8 +859,8 @@ async function createPairing(store: Store, request: Request, env: WorkerEnv, now
       ...(isJoinAutoApproveWindow(body.autoApprove)?{autoApprove:body.autoApprove}:{})}:{jwt,origin}
     let signed:unknown
     try {
-      // Updates after the R2 restore come from the physical mirror follower or, until removed, logical sync.
-      assert(intent.strategy!=='logical-merge'||env.GATE_PHYSICAL_MIRROR_ENABLED==='true'||(env.GATE_LOGICAL_SYNC_INGRESS_ENABLED==='true'&&typeof env.LOGICAL_REVOKER?.revokeNode==='function'&&env.LOGICAL_DELIVERY&&['publish','pull','download'].every(k=>typeof (env.LOGICAL_DELIVERY as any)[k]==='function')),409,'database_join_unavailable')
+      // Join = owner-approved R2 restore + read-only physical mirror follower.
+      assert(intent.strategy!=='logical-merge'||env.GATE_PHYSICAL_MIRROR_ENABLED==='true',409,'database_join_mirror_required')
       assert(joinStrategyReady(await authority.readiness(),intent.graphId,intent.strategy),409,'database_join_unavailable')
       signed=await authority.issue(intent,proof)
     }

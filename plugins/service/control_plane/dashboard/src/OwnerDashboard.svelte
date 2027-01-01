@@ -358,14 +358,14 @@
   let pairController;
   let pairClock = $state(performance.now());
   let pairRemaining = $derived(pairResult ? Math.min(300, Math.max(0, Math.ceil((pairResult.monotonicDeadline - pairClock) / 1000))) : 0);
-  // Both Join (fresh installation) and Merge (existing records) use the
-  // reviewed logical invitation. Never imply a full database restore.
+  // Join = owner-approved R2 restore + read-only mirror. Merge is deferred.
   let pairIntent = $derived(pairingIntent(pairDatabase, pairSource, infrastructure, nodes));
   let pairUsesSource = $derived(pairIntent.usesSource);
   let pairValid = $derived(pairingLabel(pairLabel) && enrollmentAvailable && pairIntent.available);
   const pairMessages = {
     access_required: 'Pairing was denied. Check your Cloudflare Access session and the dashboard origin.',
     owner_reauth_required: 'Join requires fresh owner authentication. Sign out of Gate only, sign in again, and generate within 60 seconds.',
+    database_join_mirror_required: 'Join needs the physical mirror path (GATE_PHYSICAL_MIRROR_ENABLED) on Gate; merge-style Join was removed.',
     database_join_unavailable: 'The source device or private Join authority could not authorize this invitation. Check the source has a verified backup and heartbeat, then try again.',
     conflict: 'Pairing could not be confirmed because the registry state changed. Reload and try again.',
     join_passkey_required: 'Confirm the exact Join invitation with your passkey before generating a token.',
@@ -1467,7 +1467,7 @@
               <select class="entry" id="pair-database" bind:value={pairDatabase} disabled={pairPending}>
                 <option value="new">New independent database</option>
                 <option value="join">Join existing workspace (new device)</option>
-                <option value="merge">Merge existing databases</option>
+                <option value="merge" disabled>Merge existing databases (unavailable: deferred until snapshot import)</option>
               </select>
               {#if pairUsesSource}
                 {#if infrastructure?.logicalJoinToken===true}

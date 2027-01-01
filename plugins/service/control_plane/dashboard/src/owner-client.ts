@@ -226,7 +226,7 @@ export async function requestJSON(path: string, signal: AbortSignal, request: ty
   if (write && path === '/v1/pairings' && [409,503].includes(response.status)) {
     let error: string|null = null;
     try { error = (await parseResponse(response, signal))?.error; } catch { /* generic fallback */ }
-    if (['owner_reauth_required','database_join_unavailable','join_passkey_required','join_passkey_unavailable'].includes(error ?? '')) throw new OwnerReadError(error!);
+    if (['owner_reauth_required','database_join_unavailable','database_join_mirror_required','join_passkey_required','join_passkey_unavailable'].includes(error ?? '')) throw new OwnerReadError(error!);
     throw new OwnerReadError(response.status === 409 ? 'conflict' : 'unavailable');
   }
   if (write && response.status === 409) throw new OwnerReadError('conflict');

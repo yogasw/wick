@@ -25,18 +25,11 @@ test('wrong proof, hash, parent, fork, artifact and revocation fail closed',asyn
  const contentKey=[...f.objects.keys()].find(x=>x.endsWith('/content'))!;f.objects.set(contentKey,bytes(50));await assert.rejects(dl(api,'termux',1));api.revoke('termux');await assert.rejects(pull(api,'termux',0));await assert.rejects(send(api,a));f.db.close();
 });
 
-test('Gate machine route is opt-in, exact origin only, rate-limited and proof-bound',async()=>{
- const {withMachineIngress}=await import('../worker/src/machine-ingress.ts');const f=await fixture();const machine='https://devices.example.test',owner='https://gate.example.test';let rate=0;const env:any={WORKSPACE_ID:workspace,GATE_MACHINE_ORIGIN:machine,DASHBOARD_ORIGIN:owner,GATE_MACHINE_INGRESS_ENABLED:'true',GATE_LOGICAL_SYNC_INGRESS_ENABLED:'true',NODE_REQUEST_AUTH:'proof-v1',ENROLLED_SYNC_CHUNK_IDENTITY:'true',LOGICAL_DELIVERY:f.api,LOGICAL_REVOKER:{revokeNode(){}},GATE_MACHINE_RATE_LIMITER:{limit:()=>{rate++;return {success:true}}}};const gate=withMachineIngress({fetch:()=>new Response('owner',{status:200})});const a=publication('kilo',1,null,bytes(1),[bytes(4),bytes(7)]);
- const pack=(s:string)=>Buffer.from(s).toString('base64url');const pubBody=JSON.stringify({manifest:a.raw,content:Buffer.from(a.body).toString('base64url'),envelopes:a.wraps.map(x=>Buffer.from(x).toString('base64url'))});
- const request=(op:string,node:string,reference:string,body:string|null=null,origin=machine,extra={})=>{const i=proof(node,'logical_'+op,reference);const c=JSON.stringify({nodeId:node,token:'fixture',sequence:1,proof:'A'.repeat(86)});const headers:any={'cf-connecting-ip':'203.0.113.2','Wick-Logical-Intent':pack(i),'Wick-Logical-Credential':pack(c),...extra};if(body!==null){headers['content-type']='application/json';headers['content-length']=String(Buffer.byteLength(body));}return new Request(origin+'/v1/logical-sync/'+op,{method:'POST',headers,body});};
- // The synthetic identity double still checks exact intent; HTTP credential
- // is an object and must be matched via the actual header's actor/action.
- f.d.authenticate=async(actor,intent,credential)=>!!credential&&typeof credential==='object'&&(credential as any).nodeId===actor&&(credential as any).token==='fixture'&&JSON.parse(intent).actor_node===actor;
- const pub=()=>request('publish','kilo',sha(a.raw),pubBody);
- assert.equal((await gate.fetch(pub(),{...env,GATE_LOGICAL_SYNC_INGRESS_ENABLED:undefined},{} as any)).status,404);assert.equal((await gate.fetch(request('publish','kilo',sha(a.raw),pubBody,owner),env,{} as any)).status,404);assert.equal((await gate.fetch(request('publish','kilo',sha(a.raw),pubBody,machine,{origin:owner}),env,{} as any)).status,403);assert.equal(rate,0);
- const first=await gate.fetch(pub(),env,{} as any);assert.equal(first.status,200);assert.equal((await first.json() as any).receipts.length,2);const p=await gate.fetch(request('pull','termux','0'),env,{} as any);assert.equal(p.status,200);assert.equal((await p.json() as any).delivery.recipient.node,'termux');const d=await gate.fetch(request('download','termux','1'),env,{} as any);assert.deepEqual(await d.json(),{content:Buffer.from(a.body).toString('base64url'),envelope:Buffer.from(a.wraps[1]).toString('base64url')});assert.equal(rate,3);f.db.close();
+test("Gate logical machine route is removed with a fixed reason",async()=>{
+  const {logicalMachineFetch}=await import("../worker/src/machine-ingress.ts");
+  const r=await logicalMachineFetch(new Request("https://m.example/v1/logical-sync/publish",{method:"POST"}),{} as never);
+  assert.equal(r.status,410);assert.equal((await r.json()).error,"logical_sync_removed");
 });
-
 test('private exact apply permits require sole committed global head, independent mapping and current authorization',async()=>{
  const {createApplyPermitIssuer,goJSON}=await import('./logical-apply-permit.ts');
  const f=await fixture(),a=publication('kilo',1,null,bytes(1),[bytes(4),bytes(7)]),b=publication('termux',1,null,bytes(10),[bytes(13),bytes(16)]);let api=f.api;
