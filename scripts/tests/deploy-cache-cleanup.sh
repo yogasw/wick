@@ -226,3 +226,36 @@ C
   test -f bin/wick-test-clean-gate-linux-amd64
 )
 echo 'PASS: verified install artifact cleanup, deferred/no-install/failure retention, package identity and unrelated files'
+
+# Simulate back-to-back reloads without changing the host or sleeping.
+(
+  eval "$(sed -n '/^wait_for_build_memory() {/,/^}$/p' "$deploy")"
+  eval "$(grep '^readonly BUILD_' "$deploy")"
+  controller="$tmp/mock-controller"
+  swap_mib=640
+  tick=0
+  sleep() { test "$1" = 5; tick=$((tick + 1)); }
+  samples=(1731 1872 1800 1850 1860)
+  available_mib() { echo "${samples[tick]:-1731}"; }
+  disk_mib() { echo 2507; }
+  rc=0
+  wait_for_build_memory >"$tmp/no-controller" 2>&1 || rc=$?
+  test "$rc:$tick" = 75:0
+  grep -q 'writable cgroup v1' "$tmp/no-controller"
+  mkdir "$controller"
+  touch "$controller/memory.limit_in_bytes"
+  wait_for_build_memory
+  test "$tick:$available:$disk" = 4:1860:2507
+  tick=0
+  samples=()
+  rc=0
+  wait_for_build_memory >/dev/null 2>&1 || rc=$?
+  test "$rc:$tick" = 75:24
+  tick=0
+  samples=(1900 1900)
+  disk_mib() { echo "$((2176 - tick))"; }
+  rc=0
+  wait_for_build_memory >/dev/null 2>&1 || rc=$?
+  test "$rc:$tick" = 75:1
+)
+echo 'PASS: stable RAM, transient dip, bounded timeout and disk recheck'
