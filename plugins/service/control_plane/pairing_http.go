@@ -129,6 +129,9 @@ type pairingController struct {
 	mappingNext                                  time.Time
 	mappingFailures                              int
 	logicalStatus                                string
+	mirrorStatus, mirrorReason                   string
+	mirrorNext                                   time.Time
+	mirrorFailures                               int
 	logicalCursor                                uint64
 	logicalCaptureRotation, logicalApplyRotation int
 	logicalNext                                  time.Time
@@ -222,7 +225,7 @@ func (c *pairingController) supervise() {
 		}
 		sourcePin := strings.TrimSpace(c.cfg(cfgJoinSourcePin))
 		sourceAvailable := sourcePin != "" || ((c.cfg(cfgPairHeartbeat) == "true" || logicalEnabled || c.cfg(cfgJoinR2Runtime) == "true") && c.sourceJoinAvailable())
-		if c.cfg(cfgPairHeartbeat) != "true" && !c.physicalManagesHeartbeat() && profile == "" && !sourceAvailable && !c.joinBootstrapAvailable() && c.cfg(cfgJoinR2Runtime) != "true" {
+		if c.cfg(cfgPairHeartbeat) != "true" && !c.physicalManagesHeartbeat() && profile == "" && !sourceAvailable && !c.joinBootstrapAvailable() && c.cfg(cfgJoinR2Runtime) != "true" && c.cfg(cfgMirrorRuntime) != "true" {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -282,6 +285,20 @@ func (c *pairingController) supervise() {
 			} else {
 				c.logicalFailures = 0
 				c.logicalNext = time.Now().Add(time.Minute)
+			}
+		}
+		if s.Enrolled && c.cfg(cfgMirrorRuntime) == "true" && !time.Now().Before(c.mirrorNext) {
+			var err error
+			mirrorCtx, mirrorCancel := context.WithTimeout(context.Background(), 45*time.Second)
+			c.mirrorStatus, err = c.mirrorServiceTick(mirrorCtx)
+			mirrorCancel()
+			if err != nil {
+				c.mirrorReason = err.Error() // fixed reason codes, e.g. mirror_delta_key_unavailable
+				c.mirrorFailures = min(c.mirrorFailures+1, 5)
+				c.mirrorNext = time.Now().Add(time.Minute * time.Duration(1<<c.mirrorFailures))
+			} else {
+				c.mirrorReason, c.mirrorFailures = "", 0
+				c.mirrorNext = time.Now().Add(time.Minute)
 			}
 		}
 		if s.Enrolled && sourceAvailable && !c.joinBootstrapAvailable() && !time.Now().Before(c.joinNext) {

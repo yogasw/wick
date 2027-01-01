@@ -27,6 +27,12 @@ func (c *pairingController) mappingSetupTick(ctx context.Context, profile string
 }
 
 const cfgLogicalRuntime = "logical_sync_runtime"
+const cfgMirrorRuntime = "physical_mirror_runtime"
+
+func (c *pairingController) mirrorServiceTick(ctx context.Context) (string, error) {
+	return "Unavailable", errors.New("unsupported platform")
+}
+
 const cfgLogicalMatch = "logical_match_runtime"
 
 func (c *pairingController) logicalServiceTick(ctx context.Context, profile string) (string, error) {

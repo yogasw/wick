@@ -14,6 +14,9 @@ import (
 func (c *pairingController) nativeRuntimeObservation() nodeclient.NativeRuntimeObservation {
 	physical, _ := c.physicalObservation()
 	physicalCode := physicalRuntimeCode(c.cfg(cfgPhysicalRuntime) == "true", physical)
+	if physicalCode == "off" && c.cfg(cfgMirrorRuntime) == "true" {
+		physicalCode = physicalRuntimeCode(true, c.mirrorStatus) // read-only mirror follower
+	}
 	restoreEnabled := c.cfg(cfgJoinR2Runtime) == "true"
 	restoreCode := restoreRuntimeCode(restoreEnabled, c.joinR2Status)
 	logicalEnabled := c.cfg(cfgLogicalRuntime) == "true" || c.r2ImportReady() || restoreEnabled && c.successorJoinFence() && c.mappingProfile == automaticMappingProfile
