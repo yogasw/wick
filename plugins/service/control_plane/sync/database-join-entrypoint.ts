@@ -43,8 +43,8 @@ interface Env {
  WORKSPACE_RECOVERY_DEPOSIT_ENABLED?:string;
  WORKSPACE_RECOVERY_RELEASE_ENABLED?:string;
  WORKSPACE_RECOVERY_REWRAPPER?:{rewrap(intent:JoinRestoreIntent,signature:string,recipientPublic:string,
-     historicalReservation?:string):Promise<{body:Uint8Array;
-       schemaDigest:string}>;
+     historicalReservation?:string,opts?:{sharedKeyEpoch?:number}):Promise<{body:Uint8Array;
+       schemaDigest:string;workspaceKey?:Uint8Array;workspaceKeyEpoch?:number}>;
      rebaselineReady?():Promise<boolean>;
      rewrapRebaseline?(approval:unknown,evidence:unknown):Promise<Uint8Array>};
  JOIN_SOURCE_BASELINE_EVIDENCE?:{evidence(workspace:string,source:string,dataset:string,graph:string):Promise<JoinSourceEvidence|null>};
@@ -136,8 +136,8 @@ export class JoinAuthorityRegistry extends DurableObject<Env>{
   this.#restore=createJoinR2RestorePolicy({
    store:new SQLiteStore(ctx.storage),workspace:env.WORKSPACE_ID,graphId,now:Date.now,workspaceRecoveryEnabled:env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED==="true",
    verifyOwner:(i,p)=>env.JOIN_INVITATION_AUTHORIZATION!.consume(i,p as JoinOwnerProof),
-   rewrapWorkspace:env.WORKSPACE_RECOVERY_RELEASE_ENABLED==="true"&&env.WORKSPACE_RECOVERY_REWRAPPER?(i,s,p,r)=>
-     env.WORKSPACE_RECOVERY_REWRAPPER!.rewrap(i,s,p,...(r?[r]:[])):undefined,
+   rewrapWorkspace:env.WORKSPACE_RECOVERY_RELEASE_ENABLED==="true"&&env.WORKSPACE_RECOVERY_REWRAPPER?(i,s,p,r,o)=>
+     env.WORKSPACE_RECOVERY_REWRAPPER!.rewrap(i,s,p,r,o??{}):undefined,
    signPermit:async body=>{const signed=await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},await this.#restoreSigning!,new TextEncoder().encode(body));return btoa(String.fromCharCode(...new Uint8Array(signed))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');},
    authenticatePoll:async(w,n,c,ticketHash)=>{
     if(!c||typeof c!=='object'||Array.isArray(c)||Object.keys(c).length!==4)return false;
@@ -281,6 +281,7 @@ export class JoinAuthorityRegistry extends DurableObject<Env>{
  publishRestoreEnvelope(p:JoinRestoreProof,b:Uint8Array,c:unknown){return this.#restoreAccess().publishEnvelope(p,b,c);}
  reportRestorePreview(p:JoinRestoreProof,v:JoinRestorePreview,c:unknown){return this.#restoreAccess().reportPreview(p,v,c);}
  readRestoreEnvelope(p:JoinRestoreProof,c:unknown){return this.#restoreAccess().readEnvelope(p,c);}
+ readRestoreWorkspaceKey(p:JoinRestoreProof,c:unknown){return this.#restoreAccess().readWorkspaceKey(p,c);}
  // Private same-Security KMS rewrap only; source/machine entrypoints cannot
  // create/read this reservation or ask for historical source metadata.
  historicalWorkspaceRewrap(...a:Parameters<ReturnType<typeof createJoinR2RestorePolicy>["historicalWorkspaceRewrap"]>){
@@ -361,5 +362,6 @@ export class PrivateJoinR2Envelope extends WorkerEntrypoint<Env>{
  poll(actor:string,c:unknown,ticketHash?:string){return registry(this.env).pollRestore(actor,c,ticketHash);}
  publish(p:JoinRestoreProof,b:Uint8Array,c:unknown){return registry(this.env).publishRestoreEnvelope(p,b,c);}
  read(p:JoinRestoreProof,c:unknown){return registry(this.env).readRestoreEnvelope(p,c);}
+ readWorkspaceKey(p:JoinRestoreProof,c:unknown){return registry(this.env).readRestoreWorkspaceKey(p,c);}
  reportPreview(p:JoinRestoreProof,v:JoinRestorePreview,c:unknown){return registry(this.env).reportRestorePreview(p,v,c);}
 }

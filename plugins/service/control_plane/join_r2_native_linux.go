@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	tinkkeyset "github.com/tink-crypto/tink-go/v2/keyset"
 	"io"
 	"net/url"
 	"os"
@@ -463,7 +464,17 @@ func (c *pairingController) r2JoinRecipientTick(ctx context.Context, s pairingSt
 		return "Recipient recovery key unavailable", e
 	}
 	scope := snapshotstream.KeyEnvelopeScope{Purpose: "snapshot", EnvelopeSHA256: permit.EnvelopeDigest(), KeyScope: snapshotstream.ChunkKeyScope{Workspace: i.Workspace, Dataset: i.Dataset, Sender: i.SourceNode, Receiver: i.RecipientNode, KeyID: m.KeyID, KeyEpoch: i.KeyEpoch, RecoveryFingerprint: i.RecipientRecoveryFingerprint}}
+	// Shared workspace key: keep the released key (best effort; an older
+	// Worker that does not release it leaves the rewrap path unchanged).
+	if i.WorkspaceRecoveryFingerprint != "" {
+		retainReleasedWorkspaceKey(ctx, session, permit, private, t, i.Workspace, i.RecipientNode, i.RecipientRecoveryFingerprint, i.WorkspaceRecoveryFingerprint)
+	}
 	keyset, e := snapshotstream.OpenSnapshotRecoveryEnvelope(scope, envelope, private)
+	if e != nil && i.WorkspaceRecoveryFingerprint != "" {
+		// Later baselines: the Gate hands the original workspace-recovery
+		// envelope; open it with the retained shared workspace key.
+		keyset, e = openWithSharedWorkspaceKey(i.Workspace, i.Dataset, i.SourceNode, i.WorkspaceRecoveryKeyID, i.KeyEpoch, i.WorkspaceRecoveryFingerprint, envelope)
+	}
 	if e != nil {
 		return "Recipient snapshot key rejected", e
 	}
@@ -819,4 +830,28 @@ func (c *pairingController) retainR2ImportReady(s pairingStatus, t r2JoinTrust, 
 		return e
 	}
 	return nodePublish(dir, name, raw)
+}
+
+func retainReleasedWorkspaceKey(ctx context.Context, session *nodeclient.Session, permit nodeclient.VerifiedJoinRestorePermit, recipient hpke.PrivateKey, t r2JoinTrust, workspace, node, recipientFP, workspaceFP string) {
+	epoch, sealed, e := session.ReadJoinR2WorkspaceKey(ctx, permit)
+	if e != nil {
+		return
+	}
+	_, seed, e := openReleasedWorkspaceKey(sealed, recipient, workspaceKeyBinding{workspace, node, recipientFP, workspaceFP, epoch})
+	if e != nil {
+		return
+	}
+	defer clear(seed)
+	if cacheWorkspaceKey(epoch, workspaceFP, seed) == nil {
+		removeLegacyWorkspaceKeyFile(t.PermitDirectory)
+	}
+}
+
+func openWithSharedWorkspaceKey(workspace, dataset, source, keyID string, keyEpoch uint32, workspaceFP string, envelope []byte) (*tinkkeyset.Handle, error) {
+	private, _, e := workspaceRecoveryPrivate()
+	if e != nil {
+		return nil, e
+	}
+	return snapshotstream.OpenChunkKeyForRecipient(snapshotstream.ChunkKeyScope{Workspace: workspace, Dataset: dataset, Sender: source,
+		Receiver: workspaceRecoveryReceiver, KeyID: keyID, KeyEpoch: keyEpoch, RecoveryFingerprint: workspaceFP}, envelope, private)
 }

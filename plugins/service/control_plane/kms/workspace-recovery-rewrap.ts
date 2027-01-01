@@ -1,4 +1,7 @@
 import {rebaselinePairAllowed,sameNodeValidatorMode} from "../sync/rebaseline-same-node.ts";
+import {sealWorkspaceKey} from "./workspace-key-release.ts";
+// Workspace key epoch: bumped by rotation on device revoke (WORKSPACE_KEY_EPOCH).
+const workspaceKeyEpoch=(e:{WORKSPACE_KEY_EPOCH?:string})=>{const n=Number(e.WORKSPACE_KEY_EPOCH??"1");return Number.isSafeInteger(n)&&n>=1?n:1;};
 import {decodeRebaselineRPC,orderedRebaselineRPCApproval} from "../sync/rebaseline-rpc.ts";
 // Private Control & Security named entrypoint. No default fetch, R2 bucket
 // access, public grant, arbitrary decrypt operation, or plaintext key export.
@@ -168,6 +171,8 @@ interface Env{
  SYNC_NODE_IDENTITY?:{isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>};
  WORKSPACE_ID:string; JOIN_GRAPH_ID?:string; JOIN_SIGNING_JWK?:string;
  WORKSPACE_RECOVERY_RELEASE_ENABLED?:string;
+ WORKSPACE_KEY_RELEASE_ENABLED?:string;
+ WORKSPACE_KEY_EPOCH?:string;
  WORKSPACE_RECOVERY_PRIVATE?:string; WORKSPACE_RECOVERY_PUBLIC?:string; WORKSPACE_RECOVERY_FINGERPRINT?:string;
  BASELINE_POLICY_DEVICE_PIN?:string;
  JOIN_SOURCE_BASELINE_EVIDENCE?:{evidence(workspace:string,source:string,dataset:string,graph:string):Promise<JoinSourceEvidence|null>};
@@ -226,7 +231,7 @@ export class WorkspaceRecoveryRewrapper extends WorkerEntrypoint<Env>{
     }finally{seed.fill(0);}
  }
 
- async rewrap(rawIntent:JoinRestoreIntent,signature:string,recipientPublic:string,historicalReservation?:string){
+ async rewrap(rawIntent:JoinRestoreIntent,signature:string,recipientPublic:string,historicalReservation?:string,opts:{sharedKeyEpoch?:number}={}){
   const i=structuredClone(rawIntent);
   const env=this.env;
   if(env.WORKSPACE_RECOVERY_RELEASE_ENABLED!=="true"||!env.JOIN_GRAPH_ID||!env.KEY_ENVELOPE_REGISTRY||!env.JOIN_SOURCE_BASELINE_EVIDENCE||!env.BASELINE_POLICY_DEVICE_PIN||
@@ -276,9 +281,17 @@ export class WorkspaceRecoveryRewrapper extends WorkerEntrypoint<Env>{
    const original=await env.KEY_ENVELOPE_REGISTRY.getByName(i.workspace).readWorkspaceRestore(i,signature);
    let body:Uint8Array|undefined;
    try{
-    body=await rewrapWorkspaceCiphertext(scope,original,seed,bytes(publicPin.recoveryPublic),receiver,bytes(target.recoveryPublic));
+    // Recipient already holds the shared workspace key at this epoch: hand it
+    // the original workspace-recovery envelope (no per-recipient rewrap).
+    const shared=env.WORKSPACE_KEY_RELEASE_ENABLED==="true"&&opts.sharedKeyEpoch===workspaceKeyEpoch(env);
+    body=shared?Uint8Array.from(original):await rewrapWorkspaceCiphertext(scope,original,seed,bytes(publicPin.recoveryPublic),receiver,bytes(target.recoveryPublic));
+    // Shared workspace key: the same verified approval also releases the
+    // workspace recovery key itself, sealed to this recipient only.
+    const workspaceKey=env.WORKSPACE_KEY_RELEASE_ENABLED==="true"?await sealWorkspaceKey(seed,bytes(publicPin.recoveryPublic),
+      bytes(target.recoveryPublic),{workspace:i.workspace,recipientNode:i.recipientNode,recipientRecoveryFingerprint:
+      i.recipientRecoveryFingerprint,workspaceRecoveryFingerprint:i.workspaceRecoveryFingerprint,epoch:workspaceKeyEpoch(env)}):undefined;
     if(JSON.stringify(await evidence())!==JSON.stringify(mode))throw deny();
-    return {body,schemaDigest:mode.schemaDigest};
+    return {body,schemaDigest:mode.schemaDigest,...(workspaceKey?{workspaceKey,workspaceKeyEpoch:workspaceKeyEpoch(env)}:{})};
    }catch(e){body?.fill(0);
        throw e;
        }finally{original.fill(0);}
