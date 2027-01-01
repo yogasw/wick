@@ -227,7 +227,7 @@ describe("Provider Manager terminal step-up", () => {
     },
   );
 
-  it.each(["webtty", "plugin:control_plane", ""])(
+  it.each(["webtty", "plugin:demo_service", ""])(
     "does not treat %s as a provider terminal challenge",
     async (gate) => {
       vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("blocked", {

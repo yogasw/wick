@@ -144,10 +144,10 @@ echo 'PASS: ordered hooks, failures, lock, dry-run, validation, shallow and stan
 
 # Exercise the same CLI entry point as a Deploy from Source plugin profile.
 # Build/test/install are stubbed; Git really clones an isolated local fixture.
-mkdir -p "$tmp/plugin-origin/plugins/service/control_plane"
+mkdir -p "$tmp/plugin-origin/plugins/service/demo_service"
 printf 'name: wick-agent\n' >"$tmp/plugin-origin/wick.yml"
 printf 'module fixture\n\ngo 1.26\n' >"$tmp/plugin-origin/go.mod"
-printf '0.1.0\n' >"$tmp/plugin-origin/plugins/service/control_plane/VERSION"
+printf '0.1.0\n' >"$tmp/plugin-origin/plugins/service/demo_service/VERSION"
 git -C "$tmp/plugin-origin" init -q -b develop
 git -C "$tmp/plugin-origin" add .
 git -C "$tmp/plugin-origin" -c user.name=Test -c user.email=test@example.test commit -qm fixture
@@ -170,7 +170,7 @@ cat >"$tmp/bin/go" <<'MOCK'
 #!/bin/bash
 case "${1:-}" in
   test)
-    test "$2" = ./plugins/service/control_plane/... || exit 96
+    test "$2" = ./plugins/service/demo_service/... || exit 96
     echo test >> "$TRACE"
     exit "${TEST_EXIT:-0}" ;;
   mod)
@@ -184,17 +184,17 @@ MOCK
 cat >"$tmp/bin/wick" <<'MOCK'
 #!/bin/bash
 set -e
-test "$1 $2 $3 $4 $5 $6" = 'plugin build --kind service control_plane --target'
+test "$1 $2 $3 $4 $5 $6" = 'plugin build --kind service demo_service --target'
 printf 'build\n' >> "$TRACE"
 mkdir -p bin
-printf 'fixture\n' >"bin/control_plane-0.1.0-${7//\//-}.zip"
+printf 'fixture\n' >"bin/demo_service-0.1.0-${7//\//-}.zip"
 MOCK
 cat >"$tmp/bin/wick-agent" <<'MOCK'
 #!/bin/bash
 set -e
 case "$1 $2" in
   'plugin install') test -f "$3"; echo install >> "$TRACE" ;;
-  'plugin list') echo 'control_plane service 0.1.0' ;;
+  'plugin list') echo 'demo_service service 0.1.0' ;;
   *) exit 96 ;;
 esac
 MOCK
@@ -222,7 +222,7 @@ MOCK
 chmod +x "$tmp/bin/"*
 plugin_args=(plugins --dir "$PLUGIN_WORK" --git "$tmp/plugin-origin" --branch develop
   --wick "$tmp/src" --app wick-agent --clean-caches
-  --before-build "$tmp/bin/plugin-pre" --after-build "$tmp/bin/plugin-post" control_plane)
+  --before-build "$tmp/bin/plugin-pre" --after-build "$tmp/bin/plugin-post" demo_service)
 run_deploy 0 "${plugin_args[@]}"
 test "$(cat "$TRACE")" = $'before\nclone\ntest\nbuild\ninstall\ngo\nnpm\nafter:0'
 test ! -e "$PLUGIN_WORK"
