@@ -26,7 +26,7 @@ import {canonicalWorkspaceRecoveryDeposit,consumeWorkspaceRecoveryDepositWitness
 import type {KeyEnvelopeRegistry} from "./key-envelope-entrypoint.ts";
 import {verifyOwner} from "../worker/src/auth.ts";
 import {SQLiteStore} from "../worker/src/store.ts";
-import {createRebaselineStaging,approvalWhenStaged,type StagingAuthorities} from "./rebaseline-staging.ts";
+import {createRebaselineStaging,approvalWhenStaged,withRebaselineCurrentScope,type StagingAuthorities} from "./rebaseline-staging.ts";
 import {createOwnerPolicyStepUp,consumeUnlockPolicyApproval} from "./owner-policy-stepup.ts";
 import {createLegacyOwnerPolicyStepUp} from "./owner-policy-legacy-stepup.ts";
 import {createJoinPasskeyApproval} from "./join-passkey-approval.ts";
@@ -88,7 +88,8 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
   // caller inside the scope (review, auto approval, the signer's fresh
   // checks, both staging authorities) re-enters this DO and reuses the same
   // verified evidence instead of repeating ~40 sequential private RPCs.
-  private currentScope:{at:number,memo:Map<string,Promise<string>>}|null=null;
+  private currentScope:CurrentScope|null=null;
+  private scopeIds=new Map<string,CurrentScope>();
   private scopedCurrent(raw:string,read:(raw:string)=>Promise<string>):Promise<string>{
     const scope=this.currentScope;
     if(!scope||Date.now()-scope.at>=rebaselineCurrentScopeMillis)return read(raw);
@@ -98,11 +99,37 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
         pass.catch(()=>{if(scope.memo.get(raw)===pass)scope.memo.delete(raw);});}
     return pass;
   }
+  private openScope():CurrentScope{
+    const t=Date.now();
+    if(!this.currentScope||t-this.currentScope.at>=rebaselineCurrentScopeMillis)
+      this.currentScope={at:t,memo:new Map<string,Promise<string>>(),holders:0};
+    this.currentScope.holders++;
+    return this.currentScope;
+  }
+  private closeScope(scope:CurrentScope){
+    scope.holders--;
+    if(scope.holders<=0&&this.currentScope===scope)this.currentScope=null;
+  }
   private async inCurrentScope<T>(work:()=>Promise<T>):Promise<T>{
-    if(this.currentScope&&Date.now()-this.currentScope.at<rebaselineCurrentScopeMillis)return work();
-    const scope={at:Date.now(),memo:new Map<string,Promise<string>>()};
-    this.currentScope=scope;
-    try{return await work();}finally{if(this.currentScope===scope)this.currentScope=null;}
+    const scope=this.openScope();
+    try{return await work();}finally{this.closeScope(scope);}
+  }
+  // Request-wide scope for private callers whose request fans out through
+  // other DOs (source delivery, chunk begin/commit/activation). Memoization
+  // only: it grants nothing and expires with rebaselineCurrentScopeMillis.
+  openRebaselineCurrentScope():string{
+    const t=Date.now();
+    for(const [k,v] of this.scopeIds)if(t-v.at>=rebaselineCurrentScopeMillis){this.scopeIds.delete(k);
+        this.closeScope(v);}
+    if(this.scopeIds.size>=64)return "";
+    const id=crypto.randomUUID();
+    this.scopeIds.set(id,this.openScope());
+    return id;
+  }
+  closeRebaselineCurrentScope(id:string){
+    const scope=this.scopeIds.get(id);
+    if(scope){this.scopeIds.delete(id);
+        this.closeScope(scope);}
   }
   constructor(ctx:DurableObjectState,env:Env){
     super(ctx,env);this.joinApproval=createJoinPasskeyApproval(new SQLiteStore(ctx.storage),env);
@@ -605,6 +632,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
 }
 // One DO RPC per check; the readbacks never throw into the request path.
 const rebaselineCurrentScopeMillis=90_000;
+type CurrentScope={at:number,memo:Map<string,Promise<string>>,holders:number};
 export const rebaselineApprovalRefused="rebaseline_approval_refused:";
 export const rebaselineSourceDenied="rebaseline_denied:";
 function rebaselineStagingAuthorities(envs:DurableObjectStub<KeyEnvelopeRegistry>,
@@ -651,6 +679,11 @@ export class BaselinePolicyAuthorization extends WorkerEntrypoint<Env>{
 // a fresh sequence; only the approved device can retrieve the signed public pair.
 export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
  async rebaselineSource(raw:unknown,credential:unknown,body?:Uint8Array){
+  let owner:ReturnType<typeof state>|null=null;
+  try{owner=state(this.env);}catch{owner=null;}
+  return withRebaselineCurrentScope(owner,()=>this.rebaselineSourceRequest(raw,credential,body));
+ }
+ private async rebaselineSourceRequest(raw:unknown,credential:unknown,body?:Uint8Array){
   const e=this.env,w=e.WORKSPACE_ID,source=e.REBASELINE_SOURCE_NODE_ID,g=e.SYNC_AUTHORITY_GRAPH_ID;
   // Every refusal names a fixed code (no request/provider text) in the error
   // the Gate returns and in a console.warn, so the live log says which check.

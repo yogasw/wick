@@ -142,3 +142,12 @@ export function createRebaselineStaging(d:{
   function status(){return d.store.get<StagingJob>(rebaselineStagingKey)??null;}
   return {request,run,status};
 }
+
+// Holds one owner proof scope around a private request that fans out.
+export async function withRebaselineCurrentScope<T>(owner:{openRebaselineCurrentScope():Promise<string>|string;
+  closeRebaselineCurrentScope(id:string):Promise<void>|void}|null|undefined,work:()=>Promise<T>):Promise<T>{
+  let id="";
+  try{if(owner)id=await owner.openRebaselineCurrentScope();}catch{id="";}
+  try{return await work();}
+  finally{if(id&&owner)try{await owner.closeRebaselineCurrentScope(id);}catch{}}
+}

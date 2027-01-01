@@ -1,3 +1,4 @@
+import {withRebaselineCurrentScope} from "./rebaseline-staging.ts";
 import {rebaselinePairAllowed} from "./rebaseline-same-node.ts";
 import {selectLocalEnvelopeReadiness} from "./key-envelope-contract.ts";
 import type {EnvelopeReadinessMirror,EnvelopeReplicaDiagnostic} from "./key-envelope-contract.ts";
@@ -147,9 +148,9 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
   rebaselineStaged(...a:Parameters<typeof this.progress.rebaselineStaged>){a[0]=orderedRebaselineRPCApproval(a[0]);
       return this.progress.rebaselineStaged(...a);}
   stageRebaseline(...a:Parameters<typeof this.progress.stageRebaseline>){a[0]=orderedRebaselineRPCApproval(a[0]);
-      return this.progress.stageRebaseline(...a);}
+      return this.scoped(()=>this.progress.stageRebaseline(...a));}
   async activateRebaseline(...a:Parameters<typeof this.progress.activateRebaseline>){a[0]=orderedRebaselineRPCApproval(a[0]);
-      return JSON.stringify(await this.progress.activateRebaseline(...a));}
+      return JSON.stringify(await this.scoped(()=>this.progress.activateRebaseline(...a)));}
   async abortRebaseline(...a:Parameters<typeof this.progress.abortRebaseline>){a[0]=orderedRebaselineRPCApproval(a[0]);
       return JSON.stringify(await this.progress.abortRebaseline(...a));}
   finalizeRebaseline(...a:Parameters<typeof this.progress.finalizeRebaseline>){a[0]=orderedRebaselineRPCApproval(a[0]);
@@ -163,22 +164,30 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
       return JSON.stringify(await this.progress.activeRebaselineJoinEvidence(...a));}
   async rebaselineOwnerEvidence(...a:Parameters<typeof this.progress.rebaselineOwnerEvidence>){
       a[0]=orderedRebaselineRPCApproval(a[0]);
-      return JSON.stringify(await this.progress.rebaselineOwnerEvidence(...a));}
+      return JSON.stringify(await this.scoped(()=>this.progress.rebaselineOwnerEvidence(...a)));}
   async finalizedSourceActivation(...a:Parameters<typeof this.progress.finalizedSourceActivation>){
       a[0]=orderedRebaselineRPCApproval(a[0]);
-      return JSON.stringify(await this.progress.finalizedSourceActivation(...a));}
+      return JSON.stringify(await this.scoped(()=>this.progress.finalizedSourceActivation(...a)));}
   async retainedRebaselineDecision(...a:Parameters<typeof this.progress.retainedDecision>){a[0]=orderedRebaselineRPCApproval(a[0]);
       return JSON.stringify(await this.progress.retainedDecision(...a));}
   preparedRebaselineDecision(...a:Parameters<typeof this.progress.preparedMatches>){return this.progress.preparedMatches(orderedRebaselineRPCActivationBody(a[0]));}
   durableRebaselineActivation(...a:Parameters<typeof this.progress.durableActivation>){return this.progress.durableActivation(orderedRebaselineRPCActivation(a[0]));}
   async readStagedRebaselineEvidence(...a:Parameters<typeof this.progress.readStagedRebaselineEvidence>){
       a[0]=orderedRebaselineRPCApproval(a[0]);
-      return JSON.stringify(await this.progress.readStagedRebaselineEvidence(...a));}
+      return JSON.stringify(await this.scoped(()=>this.progress.readStagedRebaselineEvidence(...a)));}
   stagedValidationFence(...a:Parameters<typeof this.progress.stagedValidationFence>){a[0]=orderedRebaselineRPCApproval(a[0]);
       return this.progress.stagedValidationFence(...a);}
   readStagedRebaselineChunk(...a:Parameters<typeof this.progress.readStagedRebaselineChunk>){
       a[0]=orderedRebaselineRPCValidationAccess(a[0]);
       return this.progress.readStagedRebaselineChunk(...a);}
+  // Begin/commit/stage/activation re-verify the approval through the owner,
+  // envelope and replica authorities; one owner proof scope per call keeps
+  // that to a single physical proof pass instead of one per callback.
+  private scoped<T>(work:()=>T|Promise<T>):Promise<T>{
+    const owner=this.env.REBASELINE_OWNER_APPROVAL_ENABLED==="true"&&this.env.OWNER_POLICY_STEPUP_STATE?
+      this.env.OWNER_POLICY_STEPUP_STATE.getByName(this.env.WORKSPACE_ID):null;
+    return withRebaselineCurrentScope(owner,async()=>await work());
+  }
   rebaselineReady(){return this.progress.rebaselineReady();}
   rebaselineReadinessStage(){return this.progress.rebaselineReadinessStage();}
   async rebaselineCurrent(raw:string){
@@ -212,13 +221,13 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
   }
   setRule(p:any,enabled:boolean,expectedEpoch:number){if(p?.workspace!==this.env.WORKSPACE_ID)throw Error("chunk_scope_invalid");return this.progress.setRule(p,enabled,expectedEpoch);}
   initialApproved(p:any){return p?.workspace===this.env.WORKSPACE_ID&&this.progress.initialApproved(p);}
-  begin(...args:Parameters<typeof this.progress.begin>){return this.progress.begin(...args);}
+  begin(...args:Parameters<typeof this.progress.begin>){return this.scoped(()=>this.progress.begin(...args));}
   receipt(...args:Parameters<typeof this.progress.receipt>){return this.progress.receipt(...args);}
   operation(...args:Parameters<typeof this.progress.operation>){return this.progress.operation(...args);}
   ensure(...args:Parameters<typeof this.progress.ensure>){return this.progress.ensure(...args);}
   ensureRange(...args:Parameters<typeof this.progress.ensureRange>){return this.progress.ensureRange(...args);}
   status(...args:Parameters<typeof this.progress.status>){return this.progress.status(...args);}
-  commit(...args:Parameters<typeof this.progress.commit>){return this.progress.commit(...args);}
+  commit(...args:Parameters<typeof this.progress.commit>){return this.scoped(()=>this.progress.commit(...args));}
   renewReceipt(...args:Parameters<typeof this.progress.renewReceipt>){return this.progress.renewReceipt(...args);}
   readChunk(...args:Parameters<typeof this.progress.readChunk>){return this.progress.readChunk(...args);}
   readJoinManifest(...args:Parameters<typeof this.progress.readJoinManifest>){if(this.env.JOIN_R2_RESTORE_ENABLED!=="true")throw Error("join_restore_unavailable");return this.progress.readJoinManifest(...args);}

@@ -120,3 +120,18 @@ test("a readback RPC failure is treated as not staged, never as staged",async()=
   f.state.envelope=true;
   await assert.rejects(approvalWhenStaged(approval(),{authorities:f.authorities,enqueue:x=>staging.request("node-a",x)}),pending);
 });
+
+test("request scope: opened once, closed after success and failure, and never blocks work when unavailable",async()=>{
+  const {withRebaselineCurrentScope}=await import("./rebaseline-staging.ts");
+  const events:string[]=[];
+  const owner={openRebaselineCurrentScope:async()=>{events.push("open");return "id-1";},
+    closeRebaselineCurrentScope:async(id:string)=>{events.push("close:"+id);}};
+  assert.equal(await withRebaselineCurrentScope(owner,async()=>{events.push("work");return 7;}),7);
+  await assert.rejects(withRebaselineCurrentScope(owner,async()=>{throw Error("denied");}),{message:"denied"});
+  assert.deepEqual(events,["open","work","close:id-1","open","close:id-1"]);
+  const broken={openRebaselineCurrentScope:async()=>{throw Error("rpc");},closeRebaselineCurrentScope:async()=>{throw Error("never");}};
+  assert.equal(await withRebaselineCurrentScope(broken,async()=>1),1);
+  assert.equal(await withRebaselineCurrentScope(null,async()=>2),2);
+  const full={openRebaselineCurrentScope:async()=>"",closeRebaselineCurrentScope:async()=>{throw Error("not called");}};
+  assert.equal(await withRebaselineCurrentScope(full,async()=>3),3);
+});
