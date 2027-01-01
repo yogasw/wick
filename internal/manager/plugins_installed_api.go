@@ -145,7 +145,7 @@ func (h *PluginsHandler) apiInstalled(w http.ResponseWriter, r *http.Request) {
 			case originOfficial:
 				if a, ok := catalog[kind+":"+f.Key]; ok {
 					p.LatestVersion = a.Version
-					p.UpdateAvailable = connplugin.VersionNewer(a.Version, p.Version)
+					p.UpdateAvailable = connplugin.VersionNewer(a.Version, p.Version) || connplugin.RevisionChanged(a.Version, p.Version, a.ZipSHA256[host], st.InstalledZipSHA256, a.Tree, st.InstalledTree)
 					p.DownloadURL = safeURL(a.AssetFor(host))
 				}
 				p.SourceName = "Official wick"
@@ -197,7 +197,7 @@ func fillFromSource(p *installedPlugin, s entity.PluginSource, st entity.PluginS
 	} else {
 		p.SourceURL = safeURL(s.URL)
 	}
-	if st.AvailableVersion != "" && connplugin.VersionNewer(st.AvailableVersion, p.Version) {
+	if st.AvailableVersion != "" && (connplugin.VersionNewer(st.AvailableVersion, p.Version) || st.AvailableVersion == p.Version) {
 		p.LatestVersion, p.UpdateAvailable = st.AvailableVersion, true
 	}
 	if s.Private {

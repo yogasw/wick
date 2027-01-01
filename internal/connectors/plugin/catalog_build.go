@@ -25,12 +25,15 @@ import (
 // GHRelease is the slice of a GitHub release this needs. Decode the
 // `GET /repos/{owner}/{repo}/releases` response into []GHRelease.
 type GHRelease struct {
-	TagName string    `json:"tag_name"`
-	Assets  []GHAsset `json:"assets"`
+	Body        string    `json:"body"`
+	PublishedAt string    `json:"published_at"`
+	TagName     string    `json:"tag_name"`
+	Assets      []GHAsset `json:"assets"`
 }
 
 // GHAsset is one downloadable file on a release.
 type GHAsset struct {
+	Digest      string `json:"digest"`
 	Name        string `json:"name"`
 	DownloadURL string `json:"browser_download_url"`
 }
@@ -52,17 +55,20 @@ type ManifestFetcher func(zipURL string) (*wickplugin.Manifest, error)
 func BuildCatalog(releases []GHRelease, fetchManifest ManifestFetcher) []Available {
 	type picked struct {
 		version string
-		assets  []GHAsset
+		release GHRelease
 	}
 	best := map[string]picked{}
 	for _, r := range releases {
+		if strings.HasPrefix(r.TagName, "skin/") || r.Body == "Plugin assets uploading" {
+			continue
+		}
 		key, ver, ok := splitPluginTag(r.TagName)
 		if !ok {
 			continue // core release or malformed tag
 		}
 		cur, seen := best[key]
 		if !seen || semver.Compare("v"+ver, "v"+cur.version) > 0 {
-			best[key] = picked{version: ver, assets: r.Assets}
+			best[key] = picked{version: ver, release: r}
 		}
 	}
 
@@ -74,9 +80,31 @@ func BuildCatalog(releases []GHRelease, fetchManifest ManifestFetcher) []Availab
 			Version: p.version,
 			Assets:  map[string]string{},
 		}
-		for _, asset := range p.assets {
+		a.ReleasedAt = p.release.PublishedAt
+		for _, line := range strings.Split(p.release.Body, "\n") {
+			label, value, ok := strings.Cut(line, ":")
+			if !ok {
+				continue
+			}
+			value = strings.TrimSpace(value)
+			switch label {
+			case "tree":
+				a.Tree = value
+			case "shared":
+				a.Shared = value
+			case "released_at":
+				a.ReleasedAt = value
+			}
+		}
+		for _, asset := range p.release.Assets {
 			if oa, ok := osArchFromZipName(asset.Name); ok {
 				a.Assets[oa] = asset.DownloadURL
+				if sum, ok := strings.CutPrefix(asset.Digest, "sha256:"); ok && len(sum) == 64 {
+					if a.ZipSHA256 == nil {
+						a.ZipSHA256 = map[string]string{}
+					}
+					a.ZipSHA256[oa] = sum
+				}
 			}
 		}
 		// Backfill Name + Description + DefaultTags from the released manifest
@@ -103,6 +131,29 @@ func BuildCatalog(releases []GHRelease, fetchManifest ManifestFetcher) []Availab
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out
+}
+
+// BuildSkinCatalog keeps platform-independent skin archives out of binary
+// plugin discovery. Skin tags use skin/<key>@<manifest version>.
+func BuildSkinCatalog(releases []GHRelease) []Available {
+	var skins []GHRelease
+	for _, r := range releases {
+		name, ok := strings.CutPrefix(r.TagName, "skin/")
+		if !ok {
+			continue
+		}
+		key, v, ok := strings.Cut(name, "@")
+		if !ok || !semver.IsValid("v"+v) {
+			continue
+		}
+		r.TagName = key + "/v" + v
+		skins = append(skins, r)
+	}
+	entries := BuildCatalog(skins, nil)
+	for i := range entries {
+		entries[i].Kind = "skin"
+	}
+	return entries
 }
 
 // MarshalCatalog renders the catalog as the pretty JSON written to

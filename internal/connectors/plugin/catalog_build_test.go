@@ -92,9 +92,9 @@ func TestBuildCatalog(t *testing.T) {
 
 func TestSplitPluginTag(t *testing.T) {
 	cases := []struct {
-		tag             string
-		wantKey, wantV  string
-		wantOK          bool
+		tag            string
+		wantKey, wantV string
+		wantOK         bool
 	}{
 		{"httpbin/v0.1.0", "httpbin", "0.1.0", true},
 		{"my-plugin/v1.2.3", "my-plugin", "1.2.3", true},
@@ -159,5 +159,47 @@ func TestBuildCatalogKind(t *testing.T) {
 	listed, err := parseCatalog(data)
 	if err != nil || len(listed) != 1 || listed[0].Key != "echo" {
 		t.Fatalf("connector marketplace should list only echo: %+v %v", listed, err)
+	}
+}
+
+func TestCatalogRevisionRoundTrip(t *testing.T) {
+	const sum = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	catalog := BuildCatalog([]GHRelease{{TagName: "echo/v1.0.0", Body: "tree: abc\nshared: def\nreleased_at: now", Assets: []GHAsset{{Name: "echo-1.0.0-linux-amd64.zip", DownloadURL: "url", Digest: "sha256:" + sum}}}}, nil)
+	raw, err := MarshalCatalog(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []Available
+	if err = json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	a := got[0]
+	if a.Tree != "abc" || a.Shared != "def" || a.ReleasedAt != "now" || a.ZipSHA256["linux/amd64"] != sum || a.AssetFor("linux/amd64") != "url" {
+		t.Fatalf("catalog: %s", raw)
+	}
+	for _, tc := range []struct {
+		version, remote, local, tree, old string
+		want                              bool
+	}{
+		{"1.0.0", sum, "old", "", "", true},
+		{"1.0.0", sum, sum, "new", "old", false},
+		{"1.0.0", "", "", "new", "old", true},
+		{"1.0.0", "", "", "", "", false},
+		{"0.9.0", sum, "old", "", "", false},
+	} {
+		if RevisionChanged(tc.version, "1.0.0", tc.remote, tc.local, tc.tree, tc.old) != tc.want {
+			t.Errorf("revision: %+v", tc)
+		}
+	}
+}
+
+func TestSeparateSkinCatalog(t *testing.T) {
+	releases := []GHRelease{{TagName: "skin/valley@1.0.0", Body: "tree: abc", Assets: []GHAsset{{Name: "valley-1.0.0-any-any.zip", DownloadURL: "skin.zip"}}}}
+	if len(BuildCatalog(releases, nil)) != 0 {
+		t.Fatal("skin leaked into binary catalog")
+	}
+	got := BuildSkinCatalog(releases)
+	if len(got) != 1 || got[0].Kind != "skin" || got[0].Tree != "abc" || got[0].AssetFor("any/any") != "skin.zip" {
+		t.Fatalf("skins: %+v", got)
 	}
 }

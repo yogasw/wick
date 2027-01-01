@@ -19,13 +19,15 @@ type PluginState struct {
 	// source (a plugin source), url-zip (a one-off .zip link source) or
 	// upload. Empty = not recorded (copied in by hand, CLI path/url install,
 	// or installed before this column existed) — shown as local/unknown.
-	Origin           string
-	InstalledVersion string
-	AvailableVersion string
-	LastHealthAt     *time.Time
-	LastHealthOK     bool
-	LastHealthDetail string
-	UpdatedAt        time.Time
+	Origin             string
+	InstalledVersion   string
+	InstalledZipSHA256 string
+	InstalledTree      string
+	AvailableVersion   string
+	LastHealthAt       *time.Time
+	LastHealthOK       bool
+	LastHealthDetail   string
+	UpdatedAt          time.Time
 }
 
 // PluginReplacement marks that the data of a replaced key (OldKey, usually a

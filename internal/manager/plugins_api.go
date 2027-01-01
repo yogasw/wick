@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	connplugin "github.com/yogasw/wick/internal/connectors/plugin"
+	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/login"
 	pluginreplace "github.com/yogasw/wick/internal/plugins/replace"
 	pkgentity "github.com/yogasw/wick/pkg/entity"
@@ -160,18 +161,19 @@ func (h *PluginsHandler) RegisterRoutes(mux *http.ServeMux, authMidd *login.Midd
 // pluginEntry is the JSON shape the SPA renders. installed=false entries come
 // from the marketplace registry (Available); installed=true from the local scan.
 type pluginEntry struct {
-	Kind        string   `json:"kind"`
-	Key         string   `json:"key"`
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Version     string   `json:"version"`
-	Installed   bool     `json:"installed"`
-	Enabled     bool     `json:"enabled"`
-	ArchOK      bool     `json:"arch_ok"`
-	Host        string   `json:"host"`     // this server's os/arch, for "no build for X" copy
-	OSArch      []string `json:"os_arch"`  // os/arch the plugin ships a build for
-	Category    string   `json:"category"` // derived from DefaultTags via connectorCategory, like built-ins
-	Signed      string   `json:"signed"`   // none | valid | INVALID
+	tree, zipSum string
+	Kind         string   `json:"kind"`
+	Key          string   `json:"key"`
+	Name         string   `json:"name"`
+	Description  string   `json:"description"`
+	Version      string   `json:"version"`
+	Installed    bool     `json:"installed"`
+	Enabled      bool     `json:"enabled"`
+	ArchOK       bool     `json:"arch_ok"`
+	Host         string   `json:"host"`     // this server's os/arch, for "no build for X" copy
+	OSArch       []string `json:"os_arch"`  // os/arch the plugin ships a build for
+	Category     string   `json:"category"` // derived from DefaultTags via connectorCategory, like built-ins
+	Signed       string   `json:"signed"`   // none | valid | INVALID
 	// UpdateAvailable is set on installed entries when the catalog carries a
 	// newer version than the one on disk; LatestVersion is that catalog version.
 	UpdateAvailable bool   `json:"update_available,omitempty"`
@@ -231,10 +233,10 @@ func (h *PluginsHandler) listMarketplace(ctx context.Context, allKinds bool) plu
 	if allKinds {
 		kinds = wickplugin.Kinds
 	}
-	states := map[string]bool{}
+	states := map[string]entity.PluginState{}
 	if rows, err := h.store.All(); err == nil {
 		for _, st := range rows {
-			states[stateKind(st)+":"+st.Key] = st.Enabled
+			states[stateKind(st)+":"+st.Key] = st
 		}
 	}
 	installedKeys := map[string]bool{}
@@ -248,7 +250,7 @@ func (h *PluginsHandler) listMarketplace(ctx context.Context, allKinds bool) plu
 			id := kind + ":" + f.Key
 			enabled := true
 			if v, ok := states[id]; ok {
-				enabled = v
+				enabled = v.Enabled
 			}
 			archOK := false
 			for _, a := range f.Manifest.OSArch {
@@ -279,7 +281,8 @@ func (h *PluginsHandler) listMarketplace(ctx context.Context, allKinds bool) plu
 				Signed:      signed,
 			}
 			// Flag an update when the catalog carries a newer version than disk.
-			if c, ok := catalogByKey[id]; ok && connplugin.VersionNewer(c.Version, f.Manifest.Version) {
+			st := states[id]
+			if c, ok := catalogByKey[id]; ok && (connplugin.VersionNewer(c.Version, f.Manifest.Version) || (resolveOrigin(st) == originOfficial && connplugin.RevisionChanged(c.Version, f.Manifest.Version, c.ZipSHA256[host], st.InstalledZipSHA256, c.Tree, st.InstalledTree))) {
 				entry.UpdateAvailable = true
 				entry.LatestVersion = c.Version
 			}
@@ -303,6 +306,8 @@ func (h *PluginsHandler) listMarketplace(ctx context.Context, allKinds bool) plu
 			Name:        a.Name,
 			Description: a.Description,
 			Version:     a.Version,
+			tree:        a.Tree,
+			zipSum:      a.ZipSHA256[host],
 			Installed:   installedKeys[wickplugin.NormalizeKind(a.Kind)+":"+a.Key],
 			ArchOK:      a.AssetFor(host) != "",
 			Host:        host,

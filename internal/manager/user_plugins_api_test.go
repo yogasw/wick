@@ -17,6 +17,7 @@ import (
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/login"
 	"github.com/yogasw/wick/internal/pkg/postgres"
+	"github.com/yogasw/wick/internal/plugins/source"
 	"github.com/yogasw/wick/pkg/connector"
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 )
@@ -248,5 +249,26 @@ func TestUserListCanInstallFollowsSetting(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	if !out.CanInstall || !out.IsAdmin {
 		t.Fatalf("an admin can always install: %+v", out)
+	}
+}
+
+func TestUserListDetectsSameVersionToolRevision(t *testing.T) {
+	env := newUserPluginsEnv(t, true, map[string]string{"office": "tool"})
+	env.as("u-a", env.h.apiUserInstall, http.MethodPost, "/manager/api/user-plugins/install", `{"name":"office"}`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]connplugin.Available{{Key: "office", Kind: "tool", Version: "1.0.0", Tree: "new", Assets: map[string]string{source.HostOSArch(): "office.zip"}}})
+	}))
+	defer srv.Close()
+	t.Setenv("WICK_PLUGIN_CATALOG", srv.URL)
+	env.h.registry = connplugin.DefaultRegistry()
+	for _, want := range []bool{true, false} {
+		rec := env.as("u-a", env.h.apiUserList, http.MethodGet, "/manager/api/user-plugins", "")
+		var out userPluginsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || len(out.Installed) != 1 || out.Installed[0].UpdateAvailable != want {
+			t.Fatalf("want update=%v: %s", want, rec.Body.String())
+		}
+		if err := env.h.store.RecordOfficial("office", "tool", "1.0.0", "", "new"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
