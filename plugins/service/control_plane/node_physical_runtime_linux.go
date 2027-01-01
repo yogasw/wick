@@ -494,6 +494,14 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 		_, err = fmt.Fprintln(out, "Native physical incremental sync preflight verified; no upload requested.")
 		return err
 	}
+	// Best effort: without it the source still syncs, only read-only mirrors wait.
+	if a, e := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath); e == nil {
+		if tr, e := nodeclient.NewSessionKeyEnvelopeTransport(session); e == nil {
+			if e = publishWorkspaceDeltaKey(ctx, dir, cfg.prepared.Envelope.Intent, a, unwrap, tr.Publish); e != nil {
+				fmt.Fprintln(out, "Workspace delta key not published; read-only mirrors wait:", e)
+			}
+		}
+	}
 	runner := &sqlitepages.Runner{Journal: journal, Authorize: authorize, Unwrap: unwrap, Capture: func(c context.Context) (*os.File, func() error, error) {
 		targetSchema := ""
 		if a, e := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath); e == nil {

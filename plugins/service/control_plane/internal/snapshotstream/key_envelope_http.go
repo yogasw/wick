@@ -204,6 +204,24 @@ func (t *HTTPKeyEnvelopeTransport) Publish(ctx context.Context, s KeyEnvelopeSco
 	return *receipt.Created, nil
 }
 
+// ReadMirror reads a workspace-delta envelope as an approved mirror node.
+func (t *HTTPKeyEnvelopeTransport) ReadMirror(ctx context.Context, s KeyEnvelopeScope, actor string) ([]byte, error) {
+	i := s.intent(chunkwire.ReadKeyEnvelope)
+	i.ActorNode = actor
+	if s.Purpose != chunkwire.KeyEnvelopeWorkspaceDelta || !i.Valid() {
+		return nil, keyEnvelopeFail(i.Action, "invalid_scope", 0)
+	}
+	raw, err := t.request(ctx, i, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !s.matches(raw) {
+		clear(raw)
+		return nil, keyEnvelopeFail(i.Action, "digest_mismatch", http.StatusOK)
+	}
+	return raw, nil
+}
+
 // Read never creates an envelope. It verifies length and digest before any
 // caller attempts authenticated hybrid recovery.
 func (t *HTTPKeyEnvelopeTransport) Read(ctx context.Context, s KeyEnvelopeScope) ([]byte, error) {
