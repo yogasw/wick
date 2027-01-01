@@ -109,6 +109,38 @@ scopes.
 
 Node side: `/etc/wick/control-plane/rebaseline-source-anchor.json` (`autoRebaseline: true` for automatic mode); for same-node validation a Join trust file with `sameNodeValidationOnly: true`.
 
+### Automatic rebaseline + same-node validation: operator steps (source node, root)
+
+Prerequisites: the physical source is provisioned and `/etc/wick/control-plane/rebaseline-source-anchor.json`
+exists (root 0600, canonical JSON). Every command refuses with a reason code (`rebaseline_anchor_missing`,
+`validation_setup_trust_conflict`, …) and accepts `-dry-run` (except the read-only status).
+
+1. `control_plane rebaseline-auto enable` — sets `autoRebaseline: true` in the anchor, keeping every other field,
+   the canonical encoding, mode 0600 and owner. Prints `autoRebaseline=true written to <anchor>…` (or
+   `autoRebaseline already true …; nothing written`). `disable` removes the field again. Set
+   `REBASELINE_AUTO_APPROVE=true` on the Security and signer Workers.
+2. `control_plane validation-setup -join-pin <join.der> [-receipt-pin <receipt.der>]` — `-join-pin` is the Join
+   authority public DER (the file the `logical_join_source_public_pin` setting points to); the receipt pin defaults
+   to the source provisioning receipt key. Creates `~/.config/wick-control-plane/same-node-validation/` (0700) with
+   `validation-recovery-private.bin` (ML-KEM-768+X25519, root 0600), `join.der`, `receipt.der`, and writes the Join
+   trust file (`WICK_REPLICA_TRUST_FILE` or `~/.config/wick-control-plane/replica-trust.json`, 0600) with
+   `sameNodeValidationOnly: true`. The key is refused if it equals the source local or workspace recovery key (the
+   signer rejects that). An existing source-Join or mirror trust file is never replaced
+   (`validation_setup_trust_conflict`; move it away when no Join is in progress). Reruns reuse the key. The last
+   output line is `REBASELINE_SAME_NODE_RECOVERY_PUBLIC=<1622-char base64url>`.
+   **Key on disk:** the detached validator opens the staged recipient envelope with this private key
+   (`r2JoinRecovery`), so in KMS mode it is the one recovery key on disk. It only decrypts rebaseline validation
+   copies, never the workspace key, and stays root 0600 in a 0700 dir.
+3. Gate env: `REBASELINE_SAME_NODE_RECOVERY_PUBLIC=<value from step 2>`; `REBASELINE_SAME_NODE_VALIDATION=true`
+   (Gate, Authority, Security); `REBASELINE_SOURCE_NODE_ID` = `REBASELINE_VALIDATOR_NODE_ID` = the source node id.
+   In Wick Admin for service `control_plane`: `join_r2_restore_runtime=true`, `join_r2_plain_scratch=<private dir>`.
+4. Restart the plugin (the validator reads the trust file on its service tick).
+5. `control_plane rebaseline-status` — prints `anchor: … autoRebaseline=true`, `pending: preparation=… active=…
+   attempts=N` (plus one line per `rebaseline-<op>` dir), `same-node validation: ready (…)`,
+   `physical-chain checkpoint: <time>` and `blocking: none | <codes>` (local codes: `rebaseline_anchor_*`,
+   `rebaseline_pending`, `rebaseline_attempt_expired`, `rebaseline_preparation_invalid`,
+   `same_node_validation_trust_invalid`, `same_node_validation_key_invalid`; the live stage is on the Gate Devices page).
+
 ## Debugging
 
 - **Gate**: Devices page shows per-device status; rebaseline blocked stages and the automatic outcome (`auto` reason codes, labels in `dashboard/src/rebaseline-status.ts`); Join deny reasons (`joinDenyLabels` in `sync/join-policy.ts`); heartbeat `databaseJoin.autoResume`.

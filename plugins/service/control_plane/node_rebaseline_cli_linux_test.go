@@ -9,13 +9,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // testRebaselineCLI: temp dirs, injectable root check; the "root-owned" rule
 // is the loader rule minus uid 0 (regular, not a symlink, mode 0600).
 func testRebaselineCLI(t *testing.T) (*rebaselineCLI, *bytes.Buffer) {
 	t.Helper()
-	d := t.TempDir()
+	d := persistentTestDir(t)
 	out := &bytes.Buffer{}
 	c := &rebaselineCLI{out: out, isRoot: func() bool { return true }, anchorPath: filepath.Join(d, "etc", "rebaseline-source-anchor.json"),
 		home: filepath.Join(d, "home"), state: filepath.Join(d, "home", "state")}
@@ -35,6 +37,29 @@ func testRebaselineCLI(t *testing.T) (*rebaselineCLI, *bytes.Buffer) {
 		t.Fatal(e)
 	}
 	return c, out
+}
+
+// The provisioning helpers refuse tmpfs/ramfs (like production), so fall back
+// to a private dir next to the package when TMPDIR is a tmpfs.
+func persistentTestDir(t *testing.T) string {
+	t.Helper()
+	d := t.TempDir()
+	var fs unix.Statfs_t
+	if unix.Statfs(d, &fs) == nil && fs.Type != unix.TMPFS_MAGIC && fs.Type != unix.RAMFS_MAGIC {
+		return d
+	}
+	d, e := os.MkdirTemp(".", ".rebaseline-cli-test-")
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { os.RemoveAll(d) })
+	if d, e = filepath.Abs(d); e == nil {
+		d, e = filepath.EvalSymlinks(d)
+	}
+	if e != nil {
+		t.Fatal(e)
+	}
+	return d
 }
 
 func testAnchor(t *testing.T, c *rebaselineCLI, a rebaselineSourceAnchor) []byte {
