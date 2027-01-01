@@ -63,20 +63,20 @@ func TestPreparedEnvelopesOmitSchemaUnlessAuto(t *testing.T) {
 }
 
 func TestRebaselineAutoConfiguredFailsClosed(t *testing.T) {
-	old := rebaselineAutoAnchorPath
-	t.Cleanup(func() { rebaselineAutoAnchorPath = old })
+	old := rebaselineSourceAnchorPath
+	t.Cleanup(func() { rebaselineSourceAnchorPath = old })
 	dir := t.TempDir()
 	path := filepath.Join(dir, "anchor.json")
 	body, _ := json.Marshal(rebaselineSourceAnchor{Format: rebaselineSourceAnchorFormat, AutoRebaseline: true})
 	if e := os.WriteFile(path, body, 0600); e != nil {
 		t.Fatal(e)
 	}
-	rebaselineAutoAnchorPath = path
+	rebaselineSourceAnchorPath = path
 	// A non-root-owned (test temp) anchor is never trusted.
 	if os.Geteuid() != 0 && rebaselineAutoConfigured() {
 		t.Fatal("non-root anchor enabled automatic mode")
 	}
-	rebaselineAutoAnchorPath = filepath.Join(dir, "missing.json")
+	rebaselineSourceAnchorPath = filepath.Join(dir, "missing.json")
 	if rebaselineAutoConfigured() {
 		t.Fatal("missing anchor enabled automatic mode")
 	}

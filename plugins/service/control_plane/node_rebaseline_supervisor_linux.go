@@ -16,7 +16,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const rebaselineSourceAnchorPath = "/etc/wick/control-plane/rebaseline-source-anchor.json"
+// Production default; a var only so tests can point it at a temp dir.
+var rebaselineSourceAnchorPath = "/etc/wick/control-plane/rebaseline-source-anchor.json"
+
 const rebaselineSourceAnchorFormat = "wick-control-plane-rebaseline-source-anchor-v1"
 const rebaselineSourceProposalFile = "rebaseline-proposal-reference.json"
 const rebaselineSourceCompletedFile = "rebaseline-source-completed.json"
@@ -109,15 +111,13 @@ func autoRebaselineSchemaTarget(old string, trigger error) string {
 	return old
 }
 
-var rebaselineAutoAnchorPath = rebaselineSourceAnchorPath
-
 // Cheap read of the owner opt-in used where the full anchor is not loaded.
 // Any read/ownership/decoding problem means "off" (old bounded behaviour).
 func rebaselineAutoConfigured() bool {
-	if !rootOwnedRebaselinePath(rebaselineAutoAnchorPath) {
+	if !rootOwnedRebaselinePath(rebaselineSourceAnchorPath) {
 		return false
 	}
-	raw, e := nodeRead(rebaselineAutoAnchorPath, 8192)
+	raw, e := nodeRead(rebaselineSourceAnchorPath, 8192)
 	if e != nil {
 		return false
 	}

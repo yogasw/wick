@@ -19,7 +19,9 @@ import (
 const cfgMirrorRuntime = "physical_mirror_runtime"
 
 // Node-side provisioning (root-owned 0600, like the rebaseline anchor).
-const mirrorFollowerConfigPath = "/etc/wick/control-plane/mirror-follower.json"
+// Production default; a var only so tests can point it at a temp dir.
+var mirrorFollowerConfigPath = "/etc/wick/control-plane/mirror-follower.json"
+
 const mirrorFollowerFormat = "wick-control-plane-mirror-follower-v1"
 
 // Metadata only (lineage, generation, receipt digest): no key material.

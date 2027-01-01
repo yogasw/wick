@@ -20,7 +20,9 @@ import (
 	"time"
 )
 
-const productionAnchorPath = "/etc/wick/control-plane/baseline-anchor.json"
+// Production default; a var only so tests can point it at a temp dir.
+var productionAnchorPath = "/etc/wick/control-plane/baseline-anchor.json"
+
 const productionBundleFile = "baseline-provisioning.json"
 const productionBundleFormat = "wick-control-plane-baseline-provisioning-v1"
 const productionAnchorFormat = "wick-control-plane-baseline-anchor-v1"
