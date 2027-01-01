@@ -10,6 +10,56 @@ _Nothing yet — notes for the next release go here._
 
 ---
 
+## [v1.22.0](https://github.com/yogasw/wick/compare/v1.21.0...v1.22.0) — Sync, Auth & Plugins
+
+_Released on 2027-01-01_
+
+### Added
+
+- **Control Plane & Gate Owner Workspace**: Moved the control plane into a service plugin and introduced the Pocket Dock multi-page owner workspace served by the management Worker, featuring device enrollment, heartbeat ingress, owner pairing, measured R2 bucket usage, environment links, and read-only owner mode.
+- **Encrypted Snapshots & Incremental Delta Sync**: Added authenticated live-WAL SQLite snapshot capture, isolated scalar snapshot recovery, fail-closed initial snapshot and read-only encrypted Gate registry backups, private immutable R2 ciphertext staging and monotonic manifest publication, a transactional SQLite delta outbox with proof-bound encrypted replay, and a PostgreSQL Data Table delta pilot.
+- **Control Plane Authority & Reauthorization**: Added signed owner approval gates, atomic OIDC/KMS/Access reauthorization in SQLite transactions, private SQLite R2 grant authority, and durable revocation retries.
+- **Passkeys, Device Approval & Access Policies**: Integrated Cloudflare Access and WebAuthn policies, signed-in browser tracking with new-device approval, mandatory passkey step-up with configurable re-verification intervals (`1`–`8760` hours, defaulting to `24`), automatic passkey prompting on verify screens, sealed impersonation tickets, and admin reset controls.
+- **Credential Pause & Inactivity Policy**: Added reversible credential pausing and an inactivity policy with consent-based grant resumption.
+- **Account & Profile Settings**: Added a unified account menu with a passkey sign-in switch, reorganized profile settings with email change verification, and consolidated sign-in settings with Access login recovery.
+- **Hybrid Post-Quantum Encryption**: Protected Wick deployment keys with hybrid HPKE, added automatic startup migration for stored legacy secrets, shared the Core PQ recipient on trusted hosts, and supported private template and form transfers in Secure Exchange.
+- **Marketplace & Plugin Management (`wickmanager`)**: Added listing, installing, and lifecycle management for released marketplace plugins with exact release version support, admin read-only session operations, and MCP `connector_update` and `connector_delete` operations.
+- **Connector Streaming & Relay Transport**: Added opt-in mounted connector SSE streaming and a scoped, bounded duplex connector relay transport.
+- **MCP Tool Annotations**: Declared read-only connector operations and propagated `DestructiveHint` annotations across meta tools, `wick_roles`, and top-level connector tools.
+- **Connector Updates**:
+  - **Obsidian (`0.4.7`)**: Added generic file upload support for vault attachments.
+  - **Slack**: Exposed bot attachment text to workflow triggers.
+- **Deploy & Build Hooks**: Added optional local `before-build` and `after-build` hooks (including for targeted plugin builds), opt-in preflight cache cleanup, GitHub Actions artifact streaming into host staging, and changed-tree plugin publishing with replacement build detection at the same version.
+
+### Improved
+
+- **Low-Resource Source Deployments**: Waited for stable available RAM and checked cgroups before sizing builds, released transient caches earlier, reclaimed host caches and verified build artifacts, stripped low-resource Linux binaries, skipped `.deb` packaging on low-resource updates, and merged profile arguments.
+- **Auth & Profile UX**: Consolidated browser entries on the Devices page, displayed the viewer's own passkey state on the Security card, clarified password sign-in availability when SSO is required, and shared signed-in passkey verification in Svelte.
+- **Gate & Tunnel Dashboards**: Simplified the Gate dashboard to show live device and storage states and distinguish device-reported outcomes from verified storage; aligned OpenAI tunnel dashboard actions and observed evidence with managed client liveness.
+- **CI & Release Pipelines**: Validated plugin release selections before release jobs, verified selections without publishing on pull requests, and reused Wick and plugin builds across release runs.
+
+### Fixed
+
+- **Authentication & Access**:
+  - Cached Cloudflare Access signing keys, rate-limited unknown key IDs, preserved Access-bound sessions on requests missing assertions while wiping tampered cookies, replaced browser sessions on re-sign-in, and stopped serving expired Access keys.
+  - Resumed MCP OAuth consent on protected browser routes, gated all admin pages with roaming dev approval support, and restricted MCP session tools to the caller's own session while gating SSE `wick_execute`.
+- **Control Plane & Sync**:
+  - Explained `Sync now` refusals instead of reporting lost replies, gated delta sync on ready paired devices, persisted key versions across replay restarts, and prompted owners to sign in again on stale approval tokens.
+  - Required exact enrolled proof, detached receipts, and key/baseline epoch bindings before decrypting deltas, and disabled implicit proxies on private HTTPS receipt lookups.
+- **Plugins & Connectors**:
+  - Serialized marketplace and source plugin mutations and verified marketplace implementation trees.
+  - **Playwright (`0.14.49`)**: Recovered the retired CDN driver from a pinned npm package using shared recovery, `safeexec` wrappers, and safe archive extraction.
+  - **Agy**: Ran terminal and model listing commands under the instance `HOME` and cached failed usage probes for 10 seconds.
+  - **Tickets**: Resolved ticket statuses from the project board instead of a fixed enum.
+  - **MCP & SSE**: Included operation descriptions in frequent connector discovery, bounded SSE admission, and propagated flush failures.
+- **Core, Database & Deploy**:
+  - Closed stale server database connections after schema migrations.
+  - Isolated `managedbin` CLI version output from memory guard logs.
+  - Omitted sender lines on sub-agent pool results, fixed source deploy dry-run previews on fresh checkouts, used the default Vite config for Svelte passkey source deploys, and prevented test binaries from writing encryption keys to the live data directory.
+
+---
+
+
 ## [v1.21.0](https://github.com/yogasw/wick/compare/v1.20.1...v1.21.0) — Connectors & Skins
 
 _Released on 2026-12-14_
