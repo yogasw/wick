@@ -42,6 +42,8 @@ interface Env {
       rebaselineReady?():Promise<boolean>};
   KEY_ENVELOPE_R2_REQUIRED?:string;
   KEY_ENVELOPE_REGISTRY?:DurableObjectNamespace<KeyEnvelopeRegistry>;
+  // Authority JoinMirrorAuthority: approved shared-key mirror (released, not revoked).
+  JOIN_MIRROR?:{sharedKeyMirror(workspace:string,node:string):Promise<boolean>};
   SYNC_NODE_IDENTITY?:{
     authenticateIntent(workspace:string,node:string,token:unknown,sequence:unknown,proof:unknown,intent:string):Promise<{workspace:string,nodeId:string}|null>;
     isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>;
@@ -60,6 +62,7 @@ export class KeyEnvelopeRegistry extends DurableObject<Env>{
         };
     this.records=createKeyEnvelopeRegistry({
       store:new SQLiteStore(ctx.storage),
+      sharedKeyMirror:env.JOIN_MIRROR?async(workspace,node)=>await env.JOIN_MIRROR!.sharedKeyMirror(workspace,node)===true:undefined,
       workspaceRecoveryFingerprint:env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED==="true"?env.WORKSPACE_RECOVERY_FINGERPRINT:undefined,
       authenticate:async(workspace,actor,intent,credential:any)=>{
         if(env.KEY_ENVELOPE_ENABLED!=="true"||workspace!==env.WORKSPACE_ID||!env.SYNC_NODE_IDENTITY||credential?.nodeId!==actor)return false;
@@ -212,6 +215,7 @@ export class KeyEnvelopeRegistry extends DurableObject<Env>{
   }
   async publish(...args:Parameters<typeof this.records.publish>){this.check(args[0]);await this.requireCustodian(args[0]);return this.records.publish(...args);}
   read(...args:Parameters<typeof this.records.read>){this.check(args[0]);return this.records.read(...args);}
+  readMirror(...args:Parameters<typeof this.records.readMirror>){this.check(args[0]);return this.records.readMirror(...args);}
   // Private DO only, no entrypoint/HTTP exposure. Independent signature,
   // epoch, digest and recipient liveness before returning opaque ciphertext.
   async readWorkspaceRestore(rawIntent:JoinRestoreIntent,signature:string){
@@ -257,6 +261,7 @@ export class KeyEnvelopePublisher extends WorkerEntrypoint<Env>{
 }
 export class KeyEnvelopeRecipient extends WorkerEntrypoint<Env>{
   read(...args:Parameters<KeyEnvelopeRegistry["read"]>){return registry(this.env).read(...args);}
+  readMirror(...args:Parameters<KeyEnvelopeRegistry["readMirror"]>){return registry(this.env).readMirror(...args);}
 }
 // Private Storage-side check: validates the original DO record only. Bind
 // this capability exclusively to ciphertext Storage, not the public Gate.

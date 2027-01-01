@@ -366,3 +366,11 @@ export class PrivateJoinR2Envelope extends WorkerEntrypoint<Env>{
  readWorkspaceKey(p:JoinRestoreProof,c:unknown){return registry(this.env).readRestoreWorkspaceKey(p,c);}
  reportPreview(p:JoinRestoreProof,v:JoinRestorePreview,c:unknown){return registry(this.env).reportRestorePreview(p,v,c);}
 }
+
+// Security key-envelope registry capability: is this node an approved shared-key
+// mirror (key released, not revoked)? Boolean only, no key material.
+export class JoinMirrorAuthority extends WorkerEntrypoint<Env>{
+  async sharedKeyMirror(workspace:string,node:string){
+    return workspace===this.env.WORKSPACE_ID&&await registry(this.env).sharedKeyMirror(node)===true;
+  }
+}

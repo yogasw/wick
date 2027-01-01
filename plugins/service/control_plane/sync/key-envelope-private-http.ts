@@ -9,6 +9,7 @@ export interface KeyEnvelopePublisherRPC {
 }
 export interface KeyEnvelopeRecipientRPC {
   read(scope:EnvelopeScope,credential:unknown):Promise<Uint8Array|null>;
+  readMirror?(scope:EnvelopeScope,actor:string,credential:unknown):Promise<Uint8Array|null>;
 }
 const deny=()=>Error("key_envelope_http_not_authorized");
 const sha=async(bytes:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
@@ -26,7 +27,10 @@ export function privateKeyEnvelopeHTTP(endpoint:string,publisher:KeyEnvelopePubl
       const canonical={action,workspace,actor_node,purpose,dataset,sender,receiver,keyId,keyEpoch,recoveryFingerprint,envelopeSHA256};
       const scope=parseEnvelopeScope({purpose,workspace,dataset,sender,receiver,keyId,keyEpoch,recoveryFingerprint,envelopeSHA256});
       if(scope.purpose==="workspace-recovery"&&action!=="store_key_envelope")throw deny();
-      const actor=action==="store_key_envelope"?scope.sender:scope.receiver;
+      // workspace-delta is read by an approved mirror, never by its custody receiver.
+      const mirror=action==="read_key_envelope"&&scope.purpose==="workspace-delta";
+      if(mirror&&(typeof actor_node!=="string"||actor_node===scope.sender||actor_node===scope.receiver||!recipient.readMirror))throw deny();
+      const actor=action==="store_key_envelope"?scope.sender:mirror?actor_node:scope.receiver;
       const credential=JSON.parse(rawCredential);
       if(rawIntent!==JSON.stringify(canonical)||actor_node!==actor||
         !credential||typeof credential!=="object"||Object.keys(credential).length!==4||
@@ -43,7 +47,7 @@ export function privateKeyEnvelopeHTTP(endpoint:string,publisher:KeyEnvelopePubl
         return json({envelopeSHA256:scope.envelopeSHA256,stored:true,created:response.created});
       }
       await requireEmptyBody(req);
-      const bytes=await recipient.read(scope,credential);
+      const bytes=mirror?await recipient.readMirror!(scope,actor,credential):await recipient.read(scope,credential);
       // Only the independently authenticated recipient registry may return
       // authoritative absence. Missing keys are not a regenerate fallback.
       if(bytes===null)return json({status:"absent"},404,{"Wick-Key-Status":"absent"});
