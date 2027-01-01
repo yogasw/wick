@@ -9,7 +9,7 @@ scopes.
 
 | Piece | Where | Job |
 |---|---|---|
-| Gate (management Worker) | `worker/src/` (main `sync-identity.ts`), dashboard `dashboard/` | Public ingress: owner dashboard, device pairing, heartbeats, `/v1/chunks`, `/v1/database-join/r2/*` |
+| Gate (management Worker) | `worker/src/` (main `gate.ts`, dashboard `dashboard/` built and inlined at bundle time) | Public ingress: owner dashboard, device pairing, heartbeats, `/v1/chunks`, `/v1/database-join/r2/*` |
 | Security Worker | `sync/three-worker-security-entrypoint.ts` | Owner step-up (passkey), Join passkey + auto-approve grants, baseline/rebaseline signer, key-envelope registry, KMS rewrap/release |
 | Authority Worker | `sync/consolidated-control-entrypoint.ts` | Chunk/physical-delta progress, Join authority, R2 restore policy, rebaseline staging |
 | Storage Worker | `sync/compact-storage-entrypoint.ts` | Ciphertext only (R2 buckets), verifies leases; never sees keys |

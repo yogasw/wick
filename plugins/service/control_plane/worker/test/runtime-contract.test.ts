@@ -32,7 +32,7 @@ test('worker entry modules export only handlers, as workerd requires', async () 
       `index.ts exports ${name} (${typeof value})`);
   }
   // These two import cloudflare:workers, so check their source instead.
-  for (const entry of ['src/sync-identity.ts', 'src/private-command-signer.ts']) {
+  for (const entry of ['src/gate.ts', 'src/sync-identity.ts', 'src/private-command-signer.ts']) {
     const source = readFileSync(new URL('../' + entry, import.meta.url), 'utf8');
     assert.doesNotMatch(source, /^export\s+(const|let|var)\s/m, entry);
   }

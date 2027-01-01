@@ -16,4 +16,11 @@ if [ ! -d node_modules/esbuild ]; then
   command -v bun >/dev/null 2>&1 || { echo "control plane Workers: skipped, bun is required to install esbuild"; exit 0; }
   bun install --frozen-lockfile >/dev/null
 fi
+# The Gate entry inlines the built owner dashboard; build it fresh so the bundle
+# always carries the dashboard of this source tree.
+if grep -q '"worker/src/gate.ts"' "$file" && [ -z "${CONTROL_PLANE_DASHBOARD_DIST:-}" ]; then
+  command -v bun >/dev/null 2>&1 || { echo "control plane Workers: failed, bun is required to build the Gate dashboard"; exit 1; }
+  (cd dashboard && bun install >/dev/null && bun run build >/dev/null)
+  [ -f dashboard/dist/index.html ] || { echo "control plane Workers: failed, dashboard build produced no dist/index.html"; exit 1; }
+fi
 exec node tools/worker-deploy.ts "$@"

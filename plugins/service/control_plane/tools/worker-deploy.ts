@@ -8,6 +8,7 @@ import {createHash} from "node:crypto";
 import {mkdir,readFile,writeFile} from "node:fs/promises";
 import {dirname,join,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
+import {gateDashboardPlugin} from "./gate-dashboard.ts";
 
 export type WorkerDecl={name:string,entry:string};
 export type DeployFile={workers:WorkerDecl[],settings?:Record<string,Record<string,string>>};
@@ -56,10 +57,13 @@ export function mergeBindings(live:Binding[],delta:Record<string,string>):Bindin
   return out;
 }
 
-export async function buildBundle(root:string,entry:string):Promise<string>{
+// The Gate entry (worker/src/gate.ts) inlines the built dashboard from
+// dashboardDist (default dashboard/dist, or CONTROL_PLANE_DASHBOARD_DIST).
+export async function buildBundle(root:string,entry:string,
+  dashboardDist=process.env.CONTROL_PLANE_DASHBOARD_DIST||join(root,"dashboard","dist")):Promise<string>{
   const {build}=await import("esbuild");
   const b=await build({entryPoints:[join(root,entry)],bundle:true,format:"esm",platform:"browser",target:"es2024",
-    external:["cloudflare:workers","node:*"],write:false,legalComments:"none"});
+    external:["cloudflare:workers","node:*"],write:false,legalComments:"none",plugins:[gateDashboardPlugin(dashboardDist)]});
   return b.outputFiles[0].text;
 }
 
