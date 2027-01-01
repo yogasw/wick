@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/yogasw/wick/pkg/sqlitelifecycle"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/sqlitepages"
 )
 
@@ -133,4 +134,71 @@ func applyMirrorDelta(ctx context.Context, path string, head mirrorHead, d mirro
 		return head, e
 	}
 	return mirrorHead{Lineage: head.Lineage, Generation: d.Scope.Generation, ReceiptSHA256: d.ReceiptSHA256, Image: img}, nil
+}
+
+var (
+	errMirrorSource = errors.New("mirror_source_unavailable")
+	errMirrorKey    = errors.New("mirror_delta_key_unavailable")
+)
+
+// mirrorSource is the source chain as an approved mirror sees it
+// (nodeclient.NewPhysicalDeltaMirror: next/read only, receipt verified on Read).
+type mirrorSource interface {
+	Next(context.Context, sqlitepages.DeltaScope, uint64) (*nodeclient.PhysicalDelivery, error)
+	Read(context.Context, nodeclient.PhysicalDelivery) ([]byte, error)
+}
+
+// mirrorFollower pulls the source's next verified delta, opens its key with the
+// in-memory workspace key (workspace-delta envelope) and applies it under the
+// core write fence. Read-only: the fenced image swap is its only local write.
+type mirrorFollower struct {
+	Path, Scratch string
+	Chain         sqlitepages.DeltaScope // source chain key scope; receipts come from head
+	Source        mirrorSource
+	Decode        func([]byte) (sqlitepages.DeltaScope, sqlitepages.CipherIdentity, error)
+	Key           func(context.Context, sqlitepages.DeltaScope) ([]byte, error)
+	Authorize     func(context.Context, sqlitepages.DeltaScope, sqlitepages.CipherIdentity) error
+	Fence         mirrorFence
+	Max, Budget   int64
+}
+
+// Step applies at most one delta; applied=false with nil error means caught up.
+func (f mirrorFollower) Step(ctx context.Context, head mirrorHead) (mirrorHead, bool, error) {
+	chain := f.Chain
+	chain.RootReceiptSHA256, chain.PreviousReceiptSHA256, chain.Generation = head.Lineage, head.ReceiptSHA256, head.Generation
+	next, err := f.Source.Next(ctx, chain, head.Generation+1)
+	if err != nil {
+		return head, false, errMirrorSource
+	}
+	if next == nil {
+		return head, false, nil
+	}
+	scope, identity, err := f.Decode([]byte(next.Manifest))
+	if err != nil {
+		return head, false, errMirrorReceipt
+	}
+	body, err := f.Source.Read(ctx, *next)
+	if err != nil {
+		return head, false, errMirrorSource
+	}
+	key, err := f.Key(ctx, scope)
+	if err != nil {
+		return head, false, errMirrorKey
+	}
+	defer clear(key)
+	sealed, err := os.CreateTemp(f.Scratch, ".mirror-delta-")
+	if err != nil {
+		return head, false, errMirrorReplay
+	}
+	defer os.Remove(sealed.Name())
+	defer sealed.Close()
+	if _, err = sealed.Write(body); err != nil {
+		return head, false, errMirrorReplay
+	}
+	if _, err = sealed.Seek(0, 0); err != nil {
+		return head, false, errMirrorReplay
+	}
+	d := mirrorDelta{Sealed: sealed, Identity: identity, Scope: scope, ReceiptSHA256: provisioningHash(next.Receipt), Key: key}
+	h, err := applyMirrorDelta(ctx, f.Path, head, d, f.Authorize, f.Fence, f.Max, f.Budget)
+	return h, err == nil, err
 }
