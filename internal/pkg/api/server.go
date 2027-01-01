@@ -2360,7 +2360,6 @@ func NewServer() *Server {
 	})
 	// Type-level sharing: a custom connector's creator always sees its type.
 	connectorsSvc.SetTypeOwnerResolver(customConnSvc.OwnerOfKey)
-	configsSvc.SetReplicaCustomLoaded(customConnSvc.ReplicaDefinitionLoaded)
 	// Paste-page AI tab: the provider list resolves live per render /
 	// per parse, so adding or disabling a provider instance shows up
 	// without a restart. Only structured-output-capable providers
