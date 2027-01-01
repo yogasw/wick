@@ -10,7 +10,8 @@ export const restoreRuntimeLabels: Labels<'r2Restore'> = runtimeStatus.r2Restore
 const codes = <T extends object>(labels: T) => Object.keys(labels) as (keyof T & string)[];
 export const physicalRuntimeStates = codes(physicalRuntimeLabels);
 export const restoreRuntimeStates = codes(restoreRuntimeLabels);
-export const logicalRuntimeStates = codes(runtimeStatus.logicalSync); // logical sync removed: only 'off'
+// Logical sync was removed: nodes send 'off'; legacy codes stay accepted so an older node's heartbeat is not rejected during rollout.
+export const logicalRuntimeStates = codes(runtimeStatus.logicalSync);
 export type NativeRuntimeObservation = {physicalDelta: typeof physicalRuntimeStates[number]; r2Restore: typeof restoreRuntimeStates[number]; logicalSync: typeof logicalRuntimeStates[number]};
 export type NativeRuntimeState = NativeRuntimeObservation & {observedAt: number};
 

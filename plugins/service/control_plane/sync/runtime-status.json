@@ -30,6 +30,15 @@
     "source-preparing": "Preparing recipient recovery envelope"
   },
   "logicalSync": {
-    "off": "Logical sync removed"
+    "off": "Logical sync removed",
+    "waiting-restore": "Logical sync removed",
+    "waiting-mapping": "Logical sync removed",
+    "starting": "Logical sync removed",
+    "syncing": "Logical sync removed",
+    "waiting-cohort": "Logical sync removed",
+    "retry": "Logical sync removed",
+    "conflict": "Logical sync removed",
+    "waiting-match": "Logical sync removed",
+    "attested": "Logical sync removed"
   }
 }
