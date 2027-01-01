@@ -62,6 +62,7 @@ Flags
                    Strip debug symbols from the Wick CLI and server with supported refs.
                    Release templ and npm caches before frontend bundling.
                    Host Go/npm cache cleanup precedes before-build hooks in this mode.
+                   Wait up to 120s for two RAM samples >=1850 MiB, 5s apart.
   --swap-mib N     with --low-resource, allocate N MiB of optional temporary swap
   --clean-caches-before  wick: clear Go build/module and npm caches before checking
                          build resources (automatic with --low-resource; no app data or backups)
@@ -1093,6 +1094,31 @@ finish_standard_build() {
   exit "$final_status"
 }
 
+# A graceful reload can leave two daemons resident briefly. A single low
+# sample otherwise fixes a small cgroup cap for the entire frontend build.
+# Keep 400 MiB for the host and at least 1450 MiB for the build.
+wait_for_build_memory() {
+  local attempt ready=0
+  for ((attempt=0; attempt<=24; attempt++)); do
+    available=$(available_mib) || return 75
+    disk=$(disk_mib) || return 75
+    if ((disk < 1536 + swap_mib)); then break; fi
+    if ((available >= 1850)); then
+      ready=$((ready + 1))
+      if ((ready == 2)); then return 0; fi
+    else
+      ready=0
+    fi
+    if ((attempt == 24)); then break; fi
+    if ((attempt % 3 == 0)); then
+      echo "Waiting for stable RAM: ${available} MiB available, need 1850 MiB ($((attempt * 5))/120s)"
+    fi
+    sleep 5 || return 75
+  done
+  echo "Not enough headroom: RAM available ${available} MiB (need stable 1850), disk free ${disk} MiB (need $((1536 + swap_mib)))" >&2
+  return 75
+}
+
 run_limited_build() (
   state="${XDG_STATE_HOME:-$HOME/.local/state}/wick-build"
   scratch=${TMPDIR:-/tmp}
@@ -1127,14 +1153,9 @@ run_limited_build() (
   source_disk=$SRC
   while [[ ! -d "$source_disk" ]]; do source_disk=$(dirname -- "$source_disk"); done
   disk_mib() { df -Pk -- "$source_disk" "$state" "$scratch" "$build_dir" | awk 'NR>1 && (!n || $4<n) {n=$4} END {print int(n/1024)}'; }
-  available=$(available_mib)
-  disk=$(disk_mib)
+  wait_for_build_memory || exit 75
   memory_mib=$((available - 400))
   if ((memory_mib > 1700)); then memory_mib=1700; fi
-  if ((memory_mib < 1300 || disk < 1536 + swap_mib)); then
-    echo "Not enough headroom: RAM available ${available} MiB, disk free ${disk} MiB" >&2
-    exit 75
-  fi
   if ((swap_mib)); then
     export WICK_LIMITED_NODE_MIB=$((memory_mib + swap_mib - 500))
   else
