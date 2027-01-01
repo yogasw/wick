@@ -74,7 +74,7 @@ func (c *pairingController) reconcileJoinRecovery(s pairingStatus, ticket string
 		delay := time.Duration(c.joinReconcileFailures) * time.Minute
 		// Respect the shared Gate circuit breaker and provider Retry-After.
 		// A short local retry must never bypass a longer transport cooldown.
-		var limited *nodeclient.LogicalRateLimit
+		var limited *nodeclient.GateRateLimit
 		if errors.As(err, &limited) && limited.RetryAfter > delay {
 			delay = limited.RetryAfter
 		}

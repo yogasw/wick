@@ -22,13 +22,4 @@ func TestNativeRuntimeCodesDoNotConflateRestoreOrMatch(t *testing.T) {
 			t.Fatalf("got %s, want %s", got, want)
 		}
 	}
-	if got := logicalRuntimeCode(false, true, "", "", ""); got != "waiting-restore" {
-		t.Fatal(got)
-	}
-	if got := logicalRuntimeCode(true, true, "", "Cohort verified", ""); got != "waiting-mapping" {
-		t.Fatal(got)
-	}
-	if got := logicalRuntimeCode(true, true, "Owner mapping installed", "Change applied", "Current component heads attested"); got != "attested" {
-		t.Fatal(got)
-	}
 }

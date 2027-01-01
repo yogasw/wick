@@ -197,7 +197,7 @@ func (s *Session) rebaselineValidationCall(ctx context.Context, op string, i reb
 		defer response.Body.Close()
 		if response.StatusCode == http.StatusTooManyRequests {
 			if n, e := strconv.Atoi(response.Header.Get("Retry-After")); e == nil && n > 0 && n <= 300 {
-				return &LogicalRateLimit{RetryAfter: time.Duration(n) * time.Second}
+				return &GateRateLimit{RetryAfter: time.Duration(n) * time.Second}
 			}
 		}
 		if response.StatusCode != http.StatusOK || response.Uncompressed || response.Header.Get("Content-Encoding") != "" || response.Header.Get("Content-Type") != typ {

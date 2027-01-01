@@ -41,10 +41,10 @@ func (b *gateBackoff) pending() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.now().Before(b.until) {
-		return &LogicalRateLimit{RetryAfter: b.until.Sub(b.now())}
+		return &GateRateLimit{RetryAfter: b.until.Sub(b.now())}
 	}
 	if b.probing {
-		return &LogicalRateLimit{RetryAfter: time.Minute}
+		return &GateRateLimit{RetryAfter: time.Minute}
 	}
 	return nil
 }
@@ -54,11 +54,11 @@ func (b *gateBackoff) begin() (bool, uint64, error) {
 	defer b.mu.Unlock()
 	now := b.now()
 	if now.Before(b.until) {
-		return false, 0, &LogicalRateLimit{RetryAfter: b.until.Sub(now)}
+		return false, 0, &GateRateLimit{RetryAfter: b.until.Sub(now)}
 	}
 	if b.failures > 0 {
 		if b.probing {
-			return false, 0, &LogicalRateLimit{RetryAfter: time.Minute}
+			return false, 0, &GateRateLimit{RetryAfter: time.Minute}
 		}
 		b.probing = true
 		return true, b.generation, nil
@@ -161,4 +161,18 @@ func (c *Client) gatePending(ctx context.Context) error {
 		return t.backoff.pending()
 	}
 	return nil
+}
+
+// GateRateLimit carries a bounded retry delay from Gate; callers wait rather
+// than reusing a proof or polling in a busy loop.
+type GateRateLimit struct{ RetryAfter time.Duration }
+
+func (e *GateRateLimit) Error() string { return "gate rate limited" }
+
+// proofIntent is the signed intent of a proof-bound device call.
+type proofIntent struct {
+	Action    string `json:"action"`
+	Workspace string `json:"workspace"`
+	ActorNode string `json:"actor_node"`
+	Reference string `json:"reference"`
 }

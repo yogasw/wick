@@ -19,9 +19,7 @@ func (c *pairingController) nativeRuntimeObservation() nodeclient.NativeRuntimeO
 	}
 	restoreEnabled := c.cfg(cfgJoinR2Runtime) == "true"
 	restoreCode := restoreRuntimeCode(restoreEnabled, c.joinR2Status)
-	logicalEnabled := c.cfg(cfgLogicalRuntime) == "true" || c.r2ImportReady() || restoreEnabled && c.successorJoinFence() && c.mappingProfile == automaticMappingProfile
-	logicalCode := logicalRuntimeCode(logicalEnabled, restoreEnabled, c.mappingStatus, c.logicalStatus, c.logicalMatchStatus)
-	return nodeclient.NativeRuntimeObservation{PhysicalDelta: physicalCode, R2Restore: restoreCode, LogicalSync: logicalCode}
+	return nodeclient.NativeRuntimeObservation{PhysicalDelta: physicalCode, R2Restore: restoreCode, LogicalSync: "off"} // continuous logical sync was removed
 }
 
 func physicalRuntimeCode(enabled bool, status string) string {
@@ -84,35 +82,4 @@ func restoreRuntimeCode(enabled bool, status string) string {
 	default:
 		return "retry"
 	}
-}
-
-func logicalRuntimeCode(enabled, restoreEnabled bool, mapping, status, match string) string {
-	if !enabled {
-		if restoreEnabled {
-			return "waiting-restore"
-		}
-		return "off"
-	}
-	if mapping != "Owner mapping installed" {
-		return "waiting-mapping"
-	}
-	if strings.Contains(status, "Conflict") {
-		return "conflict"
-	}
-	if strings.Contains(status, "cohort") && strings.Contains(status, "Waiting") {
-		return "waiting-cohort"
-	}
-	if strings.Contains(status, "paused") || strings.Contains(status, "retry") {
-		return "retry"
-	}
-	if match == "Current component heads attested" {
-		return "attested"
-	}
-	if match != "" {
-		return "waiting-match"
-	}
-	if status == "" {
-		return "starting"
-	}
-	return "syncing"
 }

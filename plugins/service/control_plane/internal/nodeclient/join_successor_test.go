@@ -135,7 +135,7 @@ func TestJoinSuccessorExactProofRoutes(t *testing.T) {
 			w.WriteHeader(403)
 			return
 		}
-		want, _ := json.Marshal(logicalIntent{"join_challenge_" + action, testWorkspace, "recipient", hint.NewTicketHash})
+		want, _ := json.Marshal(proofIntent{"join_challenge_" + action, testWorkspace, "recipient", hint.NewTicketHash})
 		if !bytes.Equal(want, i) {
 			t.Error("not exact successor ticket proof")
 			w.WriteHeader(403)

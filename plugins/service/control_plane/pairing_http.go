@@ -214,80 +214,16 @@ func (c *pairingController) supervise() {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for range t.C {
-		autoR2 := c.r2ImportReady()
-		// A read-only physical mirror has one writer: the mirror follower.
-		mirror := c.cfg(cfgMirrorRuntime) == "true"
-		logicalEnabled := (c.cfg(cfgLogicalRuntime) == "true" || autoR2) && !c.successorJoinFence() && !mirror
-		profile := strings.TrimSpace(c.cfg(cfgMappingSetup))
-		if profile == "" && logicalEnabled {
-			profile = automaticProfile()
-		}
-		if c.successorJoinFence() {
-			profile = ""
-		}
 		sourcePin := strings.TrimSpace(c.cfg(cfgJoinSourcePin))
-		sourceAvailable := sourcePin != "" || ((c.cfg(cfgPairHeartbeat) == "true" || logicalEnabled || c.cfg(cfgJoinR2Runtime) == "true") && c.sourceJoinAvailable())
-		if c.cfg(cfgPairHeartbeat) != "true" && !c.physicalManagesHeartbeat() && profile == "" && !sourceAvailable && !c.joinBootstrapAvailable() && c.cfg(cfgJoinR2Runtime) != "true" && c.cfg(cfgMirrorRuntime) != "true" {
+		sourceAvailable := sourcePin != "" || ((c.cfg(cfgPairHeartbeat) == "true" || c.cfg(cfgJoinR2Runtime) == "true") && c.sourceJoinAvailable())
+		if c.cfg(cfgPairHeartbeat) != "true" && !c.physicalManagesHeartbeat() && !sourceAvailable && !c.joinBootstrapAvailable() && c.cfg(cfgJoinR2Runtime) != "true" && c.cfg(cfgMirrorRuntime) != "true" {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		c.mu.Lock()
 		s := c.inspect(ctx)
-		if !mirror && c.successorJoinFence() && c.cfg(cfgJoinR2Runtime) == "true" && c.successorReplicaSelected(s) {
-			profile = automaticMappingProfile
-			logicalEnabled = true
-		}
 		if c.cfg(cfgPairHeartbeat) == "true" || c.physicalManagesHeartbeat() {
 			c.heartbeatIfDue(ctx, s, time.Now())
-		}
-		if profile != c.mappingProfile {
-			c.mappingProfile = profile
-			c.mappingStatus = ""
-			c.mappingNext = time.Time{}
-			c.mappingFailures = 0
-			c.logicalStatus = ""
-			c.logicalCursor = 0
-			c.logicalCaptureRotation = 0
-			c.logicalApplyRotation = 0
-			c.logicalNext = time.Time{}
-			c.logicalFailures = 0
-		}
-		if profile != "" && s.Enrolled && c.mappingStatus != "Owner mapping installed" && !time.Now().Before(c.mappingNext) {
-			var err error
-			mappingCtx, mappingCancel := context.WithTimeout(context.Background(), 30*time.Second)
-			c.mappingStatus, err = c.mappingSetupTick(mappingCtx, profile)
-			mappingCancel()
-			if err != nil {
-				c.mappingFailures = min(c.mappingFailures+1, 5)
-				delay := max(idleControlPlaneDelay, time.Minute*time.Duration(1<<c.mappingFailures))
-				var limited *nodeclient.LogicalRateLimit
-				if errors.As(err, &limited) && limited.RetryAfter > delay {
-					delay = limited.RetryAfter
-				}
-				c.mappingNext = time.Now().Add(delay)
-			} else {
-				c.mappingFailures = 0
-				c.mappingNext = time.Now().Add(waitingControlPlaneDelay(c.mappingStatus))
-			}
-		}
-		if profile != "" && s.Enrolled && c.mappingStatus == "Owner mapping installed" && logicalEnabled && !time.Now().Before(c.logicalNext) {
-			var err error
-			// Mapping and heartbeat must not consume the logical runtime's time budget.
-			logicalCtx, logicalCancel := context.WithTimeout(context.Background(), 45*time.Second)
-			c.logicalStatus, err = c.logicalServiceTick(logicalCtx, profile)
-			logicalCancel()
-			if err != nil {
-				c.logicalFailures = min(c.logicalFailures+1, 5)
-				delay := time.Minute * time.Duration(1<<c.logicalFailures)
-				var limited *nodeclient.LogicalRateLimit
-				if errors.As(err, &limited) && limited.RetryAfter > delay {
-					delay = limited.RetryAfter
-				}
-				c.logicalNext = time.Now().Add(delay)
-			} else {
-				c.logicalFailures = 0
-				c.logicalNext = time.Now().Add(time.Minute)
-			}
 		}
 		if s.Enrolled && c.cfg(cfgMirrorRuntime) == "true" && !time.Now().Before(c.mirrorNext) {
 			var err error
@@ -317,10 +253,6 @@ func (c *pairingController) supervise() {
 			c.joinStatus, err = c.joinBootstrapTick(joinCtx, s)
 			joinCancel()
 			c.joinNext = time.Now().Add(joinBootstrapRetryDelay(c.joinStatus, err))
-		}
-		if !logicalEnabled {
-			c.logicalStatus = ""
-			c.logicalMatchStatus = ""
 		}
 		runR2 := s.Enrolled && c.cfg(cfgJoinR2Runtime) == "true" && !time.Now().Before(c.joinR2Next)
 		if c.cfg(cfgJoinR2Runtime) != "true" {
@@ -363,7 +295,7 @@ func (c *pairingController) supervise() {
 			c.joinR2Next = time.Now().Add(wakeRestoreDiscoveryDelay(status, connected))
 			if err != nil {
 				delay := max(2*time.Minute, waitingControlPlaneDelay(status))
-				var limited *nodeclient.LogicalRateLimit
+				var limited *nodeclient.GateRateLimit
 				if errors.As(err, &limited) && limited.RetryAfter > delay {
 					delay = limited.RetryAfter
 				}

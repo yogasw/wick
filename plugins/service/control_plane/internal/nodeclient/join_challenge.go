@@ -266,7 +266,7 @@ func (s *Session) joinProofCall(ctx context.Context, op, reference string, body 
 	if s == nil || s.client == nil || s.client.device == nil || s.client.device.fingerprint != s.fingerprint || !validToken(s.token) {
 		return errJoinProof
 	}
-	i := logicalIntent{"join_challenge_" + op, s.client.workspace, s.nodeID, reference}
+	i := proofIntent{"join_challenge_" + op, s.client.workspace, s.nodeID, reference}
 	raw, err := json.Marshal(i)
 	if err != nil {
 		return errJoinProof

@@ -376,7 +376,7 @@ func (s *Session) joinR2Call(ctx context.Context, op string, i joinR2Intent, bod
 		defer r.Body.Close()
 		if r.StatusCode == http.StatusTooManyRequests {
 			if seconds, e := strconv.Atoi(r.Header.Get("Retry-After")); e == nil && seconds > 0 && seconds <= 300 {
-				return &LogicalRateLimit{RetryAfter: time.Duration(seconds) * time.Second}
+				return &GateRateLimit{RetryAfter: time.Duration(seconds) * time.Second}
 			}
 		}
 		if r.StatusCode != http.StatusOK {

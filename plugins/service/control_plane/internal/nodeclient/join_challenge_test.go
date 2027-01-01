@@ -92,7 +92,7 @@ func TestJoinRecoveryPossessionProofAcrossSeparateDevices(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := base64.RawURLEncoding.DecodeString(r.Header.Get("Wick-Join-Intent"))
 		cred, _ := base64.RawURLEncoding.DecodeString(r.Header.Get("Wick-Join-Credential"))
-		var i logicalIntent
+		var i proofIntent
 		var c struct {
 			NodeID   string `json:"nodeId"`
 			Token    string `json:"token"`
