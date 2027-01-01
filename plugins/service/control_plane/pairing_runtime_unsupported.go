@@ -5,6 +5,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"os"
 )
 
 func (c *pairingController) inspect(context.Context) pairingStatus {
@@ -28,6 +31,11 @@ func (c *pairingController) mappingSetupTick(ctx context.Context, profile string
 
 const cfgLogicalRuntime = "logical_sync_runtime"
 const cfgMirrorRuntime = "physical_mirror_runtime"
+
+func runJoinCommand(args []string, out io.Writer) int {
+	fmt.Fprintln(os.Stderr, "join: native mirror join is verified on Linux only")
+	return 1
+}
 
 func (c *pairingController) mirrorServiceTick(ctx context.Context) (string, error) {
 	return "Unavailable", errors.New("unsupported platform")

@@ -4,6 +4,8 @@ package main
 
 import (
 	"os"
+
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -31,6 +33,15 @@ func TestMirrorFollowerConfigStrict(t *testing.T) {
 		if _, err := parseMirrorFollowerConfig([]byte(bad)); err == nil {
 			t.Fatal("accepted", name)
 		}
+	}
+	var p nodeclient.SignedJoinRestorePermit
+	p.Intent = nodeclient.JoinRestoreIntent{Workspace: "lab", GraphID: h, SourceNode: "source-a", Dataset: "all", ReceiptDigest: h, PolicyEpoch: 1}
+	c, err := mirrorJoinConfig(p, d+"/receipt.der", h, "source-a", "physical-delta", d+"/wick.db", d+"/scratch")
+	if err != nil || c.RootReceiptSHA256 != h || c.SourceNode != "source-a" || c.GraphID != h {
+		t.Fatal("join config not derived from the restore permit", err)
+	}
+	if _, err = mirrorJoinConfig(p, d+"/receipt.der", h, "source-b", "physical-delta", d+"/wick.db", d+"/scratch"); err == nil {
+		t.Fatal("join to a different source than the approved restore accepted")
 	}
 	if physicalRuntimeCode(true, "Ready") != "cycle-verified" || physicalRuntimeCode(true, "Sync paused") != "paused" || physicalRuntimeCode(true, "Syncing changes") != "syncing" {
 		t.Fatal("mirror status does not map to Gate codes")

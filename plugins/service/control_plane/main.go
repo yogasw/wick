@@ -30,6 +30,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "node" {
 		os.Exit(runNodeCLI(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "join" {
+		os.Exit(runJoinCommand(os.Args[2:], os.Stdout))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "preview" {
 		os.Exit(runPreview(os.Args[2:], os.Stdout, os.Stderr))
 	}
