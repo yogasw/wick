@@ -1,7 +1,7 @@
 // Private native envelope endpoint factory. Only machine ingress may mount
 // these exact proof-gated operations. No policy, grant, readiness, key
 // generation, raw key, or arbitrary storage route.
-import {KEY_ENVELOPE_MIN,KEY_ENVELOPE_LIMIT,parseEnvelopeScope} from "./key-envelope-registry.ts";
+import {KEY_ENVELOPE_MIN,KEY_ENVELOPE_LIMIT,parseEnvelopeScope,ADOPTED_COPY} from "./key-envelope-registry.ts";
 import type {EnvelopeScope} from "./key-envelope-registry.ts";
 import {unbase64,json,readBoundedBody,requireEmptyBody} from "./private-device-http.ts";
 export interface KeyEnvelopePublisherRPC {
@@ -52,7 +52,7 @@ export function privateKeyEnvelopeHTTP(endpoint:string,publisher:KeyEnvelopePubl
       // authoritative absence. Missing keys are not a regenerate fallback.
       if(bytes===null)return json({status:"absent"},404,{"Wick-Key-Status":"absent"});
       if(!(bytes instanceof Uint8Array)||bytes.byteLength<KEY_ENVELOPE_MIN||bytes.byteLength>KEY_ENVELOPE_LIMIT||
-          await sha(bytes)!==scope.envelopeSHA256)throw deny();
+          (await sha(bytes)!==scope.envelopeSHA256&&!(mirror&&scope.envelopeSHA256===ADOPTED_COPY)))throw deny();
       return new Response(Uint8Array.from(bytes),{status:200,headers:{"content-type":"application/octet-stream","content-length":String(bytes.byteLength),"cache-control":"no-store"}});
     }catch{return json({error:"key_envelope_operation_unavailable"},403);}
   };

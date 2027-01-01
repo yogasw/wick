@@ -267,6 +267,11 @@ test("workspace-delta: pinned to the source delta policy, readable only by an ap
  await assert.rejects(reg.publish(ws3,w3,proof("store_key_envelope",ws3,"src")),/key_envelope_workspace_delta_conflict/);
  await assert.rejects(reg.publish(ws,wsBytes,proof("store_key_envelope",ws,"src")),/key_envelope_workspace_delta_source_not_approved/);
  assert.deepEqual(await reg.readMirror(ws2,"mirror",proof("read_key_envelope",ws2,"mirror")),w2);
+ // Adopted-copy read: zero digest, exact key id/epoch/fingerprint only.
+ const adopted={...ws2,envelopeSHA256:"0".repeat(64)};
+ assert.deepEqual(await reg.readMirror(adopted,"mirror",proof("read_key_envelope",adopted,"mirror")),w2);
+ const oldEpoch={...adopted,keyEpoch:1};
+ assert.equal(await reg.readMirror(oldEpoch,"mirror",proof("read_key_envelope",oldEpoch,"mirror")),null);
  approved=false; // revoke stops future reads
  await assert.rejects(reg.readMirror(ws2,"mirror",proof("read_key_envelope",ws2,"mirror")),/key_envelope_mirror_not_approved/);
 });

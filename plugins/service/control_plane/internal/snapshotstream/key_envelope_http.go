@@ -134,6 +134,10 @@ func PrepareWorkspaceDeltaEnvelope(k ChunkKeyScope, key, workspacePublic []byte)
 
 // OpenWorkspaceDeltaEnvelope opens it with the in-memory workspace key.
 func OpenWorkspaceDeltaEnvelope(s KeyEnvelopeScope, raw []byte, workspace hpke.PrivateKey) ([]byte, error) {
+	if s.EnvelopeSHA256 == AdoptedCopy {
+		sum := sha256.Sum256(raw)
+		s.EnvelopeSHA256 = hex.EncodeToString(sum[:])
+	}
 	if s.Purpose != chunkwire.KeyEnvelopeWorkspaceDelta || !s.intent(chunkwire.StoreKeyEnvelope).Valid() || !s.matches(raw) {
 		return nil, errKeyEnvelope
 	}
@@ -215,12 +219,16 @@ func (t *HTTPKeyEnvelopeTransport) ReadMirror(ctx context.Context, s KeyEnvelope
 	if err != nil {
 		return nil, err
 	}
-	if !s.matches(raw) {
+	if s.EnvelopeSHA256 != AdoptedCopy && !s.matches(raw) || len(raw) < keyEnvelopeMinBytes || len(raw) > maxChunkKeyEnvelope {
 		clear(raw)
 		return nil, keyEnvelopeFail(i.Action, "digest_mismatch", http.StatusOK)
 	}
 	return raw, nil
 }
+
+// AdoptedCopy asks the registry for the adopted workspace-delta copy of the
+// exact key id, epoch and workspace fingerprint (a mirror does not know its digest).
+var AdoptedCopy = strings.Repeat("0", 64)
 
 // Read never creates an envelope. It verifies length and digest before any
 // caller attempts authenticated hybrid recovery.

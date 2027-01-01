@@ -27,6 +27,11 @@ func TestWorkspaceDeltaEnvelopeRoundTripAndScope(t *testing.T) {
 	if err != nil || !bytes.Equal(got, delta) {
 		t.Fatal("open mismatch", err)
 	}
+	adopted := s
+	adopted.EnvelopeSHA256 = AdoptedCopy
+	if got, err := OpenWorkspaceDeltaEnvelope(adopted, raw, workspace); err != nil || !bytes.Equal(got, delta) {
+		t.Fatal("adopted-copy open", err)
+	}
 	if _, err := OpenWorkspaceDeltaEnvelope(s, raw, other); err == nil {
 		t.Fatal("opened with a different key")
 	}

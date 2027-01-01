@@ -63,6 +63,7 @@ export const validEnvelopeBytes=async(scope:EnvelopeScope,bytes:unknown):Promise
   bytes instanceof Uint8Array&&bytes.byteLength>=KEY_ENVELOPE_MIN&&bytes.byteLength<=KEY_ENVELOPE_LIMIT&&await sha(bytes)===scope.envelopeSHA256;
 const equal=(a:EnvelopeScope,b:EnvelopeScope)=>JSON.stringify(a)===JSON.stringify(b);
 const scopeKey=(s:EnvelopeScope)=>JSON.stringify([s.purpose,s.workspace,s.dataset,s.sender,s.receiver]);
+export const ADOPTED_COPY="0".repeat(64);
 const policyKey=(s:EnvelopeScope)=>"key-envelope:policy:"+scopeKey(s);
 // Narrow freeze covers only the three exact old envelope tuples. It is
 // never released because a local timer expired: an independently verified
@@ -256,12 +257,19 @@ export function createKeyEnvelopeRegistry({store,authenticate,live,sharedKeyMirr
   }
   // Approved read-only mirror: the source delta key wrapped to the shared
   // workspace key. Only a live node the join authority lists as shared-key mirror.
+  // A mirror does not know the adopted copy's digest: an all-zero digest asks
+  // for the adopted copy of exactly this key id, epoch and workspace fingerprint.
   async function readMirror(raw:unknown,actor:string,credential:unknown){
-    const scope=parseEnvelopeScope(raw);
+    let scope=parseEnvelopeScope(raw);
     if(scope.purpose!=="workspace-delta"||typeof actor!=="string"||actor===scope.sender||actor===WORKSPACE_RECOVERY_RECIPIENT)throw Error("key_envelope_mirror_scope");
     await proof(scope,actor,"read_key_envelope",credential);
     if(await live(scope.workspace,actor)!==true)throw Error("key_envelope_mirror_not_live");
     if(!sharedKeyMirror||await sharedKeyMirror(scope.workspace,actor)!==true)throw Error("key_envelope_mirror_not_approved");
+    if(scope.envelopeSHA256===ADOPTED_COPY){
+      const adopted=store.get<Policy>(policyKey(scope))?.scope;
+      if(!adopted||adopted.keyId!==scope.keyId||adopted.keyEpoch!==scope.keyEpoch||adopted.recoveryFingerprint!==scope.recoveryFingerprint)return null;
+      scope=adopted;
+    }
     const p=requirePolicy(store,scope),existing=store.get<RecordValue>(objectKey(scope));
     if(!existing)return null;
     if(!equal(existing.scope,scope))throw deny();
