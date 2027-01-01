@@ -561,3 +561,34 @@ test("approved validator assignment uses same registry heartbeat, no extra idle 
  assert.equal((await beat(validator)).rebaselineValidation,undefined);
  assert.equal(rateKeys.length,4,"only actual existing heartbeats use limiter; no extra polling");
 });
+
+test("rebaseline approval staging states are named retryable 503s; other failures stay opaque 403",async()=>{
+ const {env}=fixture(),op="a".repeat(64),hash="b".repeat(64);
+ let thrown="rebaseline_staging_pending",calls=0;
+ const scoped={...env,ENROLLED_SYNC_CHUNK_IDENTITY:"true",GATE_OWNER_POLICY_STEPUP_ENABLED:"true",
+     GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",REBASELINE_SOURCE_NODE_ID:"node-a",BASELINE_POLICY_DELIVERY:{
+       rebaselineSource(){calls++;throw Error(thrown);}}};
+ const req=(operation:string,action:string)=>{
+  const intent={action,workspace,actor_node:"node-a",operationId:op,proposalSHA256:hash},
+    cred={nodeId:"node-a",token:"A".repeat(43),sequence:1,proof:"B".repeat(86)};
+  return request("/v1/device/rebaseline-source/"+operation,{body:"",headers:{"Wick-Chunk-Intent":
+        Buffer.from(JSON.stringify(intent)).toString("base64url"),"Wick-Chunk-Credential":
+        Buffer.from(JSON.stringify(cred)).toString("base64url"),"content-length":"0"}});
+ };
+ for(const name of ["rebaseline_staging_pending","rebaseline_staging_failed"]){
+  thrown=name;
+  const r=await machineFetch(req("approval","read_rebaseline_approval"),scoped);
+  assert.equal(r.status,503);
+  assert.deepEqual(await r.json(),{error:name});
+  assert.ok(Number(r.headers.get("retry-after"))>0);
+  // The same name from any other operation is not passed through.
+  assert.equal((await machineFetch(req("setup","read_rebaseline_setup"),scoped)).status,403);
+ }
+ for(const name of ["rebaseline_unavailable","rebaseline_staging_pending:extra","boom"]){
+  thrown=name;
+  const r=await machineFetch(req("approval","read_rebaseline_approval"),scoped);
+  assert.equal(r.status,403);
+  assert.deepEqual(await r.json(),{error:"rebaseline_unavailable"});
+ }
+ assert.equal(calls,7);
+});

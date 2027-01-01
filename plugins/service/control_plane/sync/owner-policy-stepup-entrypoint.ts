@@ -26,6 +26,7 @@ import {canonicalWorkspaceRecoveryDeposit,consumeWorkspaceRecoveryDepositWitness
 import type {KeyEnvelopeRegistry} from "./key-envelope-entrypoint.ts";
 import {verifyOwner} from "../worker/src/auth.ts";
 import {SQLiteStore} from "../worker/src/store.ts";
+import {createRebaselineStaging,approvalWhenStaged,type StagingAuthorities} from "./rebaseline-staging.ts";
 import {createOwnerPolicyStepUp,consumeUnlockPolicyApproval} from "./owner-policy-stepup.ts";
 import {createLegacyOwnerPolicyStepUp} from "./owner-policy-legacy-stepup.ts";
 import {createJoinPasskeyApproval} from "./join-passkey-approval.ts";
@@ -82,6 +83,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
   private rebaselineOwner:ReturnType<typeof createRebaselineOwnerBoundary>|null=null;
   private continuation:ReturnType<typeof createContinuationOwnerStepup>|null=null;
   private joinApproval:ReturnType<typeof createJoinPasskeyApproval>;
+  private staging:ReturnType<typeof createRebaselineStaging>|null=null;
   constructor(ctx:DurableObjectState,env:Env){
     super(ctx,env);this.joinApproval=createJoinPasskeyApproval(new SQLiteStore(ctx.storage),env);
     // The adapter is constructed inside Security. Never trust an environment
@@ -116,6 +118,9 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
         env.JOIN_RECIPIENT_IDENTITY?.rebaselineValidatorIdentity&&env.SYNC_NODE_IDENTITY&&
         env.LEGACY_GATE_PASSKEY_POLICY?.beginMapping&&env.LEGACY_GATE_PASSKEY_POLICY.finishMapping){
       const store=new SQLiteStore(ctx.storage),chunk=env.CHUNK_PROGRESS.getByName(w),identity=env.SYNC_NODE_IDENTITY;
+      if(env.KEY_ENVELOPE_REGISTRY)this.staging=createRebaselineStaging({store,
+        authorities:rebaselineStagingAuthorities(env.KEY_ENVELOPE_REGISTRY.getByName(w),chunk),
+        setAlarm:at=>ctx.storage.setAlarm(at),record:(node,operationId,reason)=>this.recordAutoStatus(node,operationId,reason)});
       const ownerPackages=async(workspace:string,node:string)=>"readRebaselineOwnerPackages" in this.stepup?
         this.stepup.readRebaselineOwnerPackages(workspace,node):null;
       const verifyPin=async()=>{
@@ -221,6 +226,15 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
   rebaselineBegin(ref:unknown,proof:unknown){return this.rebaselineOwner?.begin(ref,proof)??null;}
   rebaselineFinish(ref:unknown,proof:unknown,assertion:unknown){return this.rebaselineOwner?.finish(ref,proof,assertion)??null;}
   rebaselineStatus(ref:unknown,proof:unknown){return this.rebaselineOwner?.status(ref,proof)??null;}
+  // Queue staging for an approval the source already read through this DO.
+  // Called only by the private source delivery after proof authentication;
+  // the alarm runs the unchanged envelope and chunk staging authorities.
+  async requestRebaselineStaging(workspace:string,node:string,raw:unknown){
+    if(!this.staging||workspace!==this.env.WORKSPACE_ID||node!==this.env.REBASELINE_SOURCE_NODE_ID)
+      throw Error("rebaseline_staging_unavailable");
+    return this.staging.request(node,orderedRebaselineRPCApproval(raw as SignedRebaselineApproval));
+  }
+  override async alarm(){await this.staging?.run();}
   async rebaselineCurrent(workspace:string,node:string,graph:string){
     return JSON.stringify(await this.rebaselineCandidate?.current(workspace,node,graph)??null);
   }
@@ -552,6 +566,12 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
   readSignedPhysical(...a:Parameters<ReturnType<typeof createLegacyOwnerPolicyStepUp>["readSignedPhysical"]>){return "readSignedPhysical" in this.stepup?this.stepup.readSignedPhysical(...a):null;}
   consumeBaselineApproval(nonce:unknown,pd:unknown,jd:unknown){return "consumeBaselineApproval" in this.stepup?this.stepup.consumeBaselineApproval(nonce,pd,jd):false;}
 }
+// One DO RPC per check; the readbacks never throw into the request path.
+function rebaselineStagingAuthorities(envs:DurableObjectStub<KeyEnvelopeRegistry>,
+  chunk:DurableObjectStub<ChunkProgressRegistry>):StagingAuthorities{
+  return {envelopeStaged:async a=>await envs.rebaselineStaged(a)===true,chunkStaged:async a=>await chunk.rebaselineStaged(a)===true,
+    stageEnvelope:a=>envs.stageRebaseline(a),stageChunk:a=>chunk.stageRebaseline(a)};
+}
 function state(env:Env){
   if(env.OWNER_POLICY_STEPUP_ENABLED!=="true"||!env.WORKSPACE_ID||!env.OWNER_POLICY_STEPUP_STATE)throw Error("owner_policy_stepup_unavailable");
   return env.OWNER_POLICY_STEPUP_STATE.getByName(env.WORKSPACE_ID);
@@ -683,8 +703,10 @@ export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
     const a=signed?decodeRebaselineRPC<SignedRebaselineApproval>(signed,65536):null;
     if(!a)throw fail();
   if(action==="read_rebaseline_approval"){
-    await envs.stageRebaseline(a);
-      await chunk.stageRebaseline(a);
+    // Staging runs in the owner DO alarm, never on this request: two cheap
+    // stage readbacks here, or a named pending/failed state for the node.
+    await approvalWhenStaged(a,{authorities:rebaselineStagingAuthorities(envs,chunk),
+      enqueue:x=>owner.requestRebaselineStaging(w,source,x)});
     if(!await live())throw fail();
       return JSON.stringify({approval:a});
   }

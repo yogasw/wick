@@ -144,6 +144,8 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
     this.physical=createPhysicalRuntime(env,store,p=>this.progress.physicalBaselineEvidence(p),(p,observe)=>
       this.progress.rebaselineBaselineEvidence(p,observe),readiness);
   }
+  rebaselineStaged(...a:Parameters<typeof this.progress.rebaselineStaged>){a[0]=orderedRebaselineRPCApproval(a[0]);
+      return this.progress.rebaselineStaged(...a);}
   stageRebaseline(...a:Parameters<typeof this.progress.stageRebaseline>){a[0]=orderedRebaselineRPCApproval(a[0]);
       return this.progress.stageRebaseline(...a);}
   async activateRebaseline(...a:Parameters<typeof this.progress.activateRebaseline>){a[0]=orderedRebaselineRPCApproval(a[0]);

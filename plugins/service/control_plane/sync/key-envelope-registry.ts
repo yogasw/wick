@@ -399,6 +399,18 @@ export function createKeyEnvelopeRegistry({store,authenticate,live,sharedKeyMirr
           custody:scopes.custody,delta:scopes.delta,created:!existing};
     });
   }
+  // Cheap exact readback of an already admitted stage: local rows only, no
+  // owner verifier, provider read or liveness RPC. Never an authorization;
+  // stageRebaseline admitted this exact signed approval with every check and
+  // each later publish/commit step re-verifies it in full.
+  async function rebaselineStaged(rawApproval:unknown):Promise<boolean>{
+    try{
+      if(!rawApproval||typeof rawApproval!=="object"||Array.isArray(rawApproval))return false;
+      const a=rawApproval as SignedRebaselineApproval,digest=await signedApprovalSHA256(a);
+      return store.atomic(tx=>{requireStage(tx,a,digest);
+          return true;});
+    }catch{return false;}
+  }
   function stagedRecord(tx:Store,a:SignedRebaselineApproval,scope:EnvelopeScope) {
     const row=tx.get<RecordValue>(stageObjectKey(a,scope));
     if(row&&!equal(row.scope,scope))throw deny();
@@ -787,7 +799,7 @@ export function createKeyEnvelopeRegistry({store,authenticate,live,sharedKeyMirr
     });
   }
   return {initialApproved,setPolicy,publish,read,readMirror,committed,mirrorWritable,resolveCommitted,readWorkspaceCustody,workspaceDepositPolicyState,
-    stageRebaseline,publishRebaseline,readRebaselineWorkspaceCustody,rebaselineCommitted,
+    stageRebaseline,rebaselineStaged,publishRebaseline,readRebaselineWorkspaceCustody,rebaselineCommitted,
       resolveRebaselineCommitted,rebaselineStageFence,freezeRebaseline,rebaselineActivationFence,
       rebaselineFreezeRecorded,retainedRebaselineFreeze,settleRebaseline,rebaselineSettlementVerified,
       readWorkspaceCustodyForRestore,archivedEnvelopeEvidence};

@@ -286,6 +286,24 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       return {lineage:id,status:"staged" as const};
     });
   }
+  // Cheap exact readback of an already admitted stage (the same rows the
+  // idempotent branch of stageRebaseline compares), local store only. Never
+  // an authorization; begin/commit/activation re-verify the approval in full.
+  function rebaselineStaged(raw:unknown):boolean{
+    try{
+      if(!rebaseline||!graphId||!raw||typeof raw!=="object"||Array.isArray(raw))return false;
+      const approval=raw as SignedRebaselineApproval,p=approval.proposal,id=approval.witness?.proposalSHA256;
+      if(!p||typeof id!=="string"||!hash.test(id)||p.graphId!==graphId||p.expiresAt<=Math.floor(now()/1000))return false;
+      const target=targetPolicy(p);
+      return store.atomic(tx=>{
+        const saved=tx.get<Stage>(stageKey(id));
+        return !!saved&&JSON.stringify(saved.approval)===JSON.stringify(approval)&&
+          tx.get<PreparedDecision>(decisionKey(id))?.phase!=="aborted"&&tx.get<string>(stageSlotKey(target))===id&&
+          tx.get<string>(stageTargetKey(target))===id&&tx.get<Rule>(ruleKey(target,id))?.epoch===p.target.policyEpoch&&
+          JSON.stringify(localFence(tx,p))===JSON.stringify(saved.fence);
+      });
+    }catch{return false;}
+  }
   async function stagedEnvelopes(m:Policy & {policyEpoch?:number;
       generation?:number;
       snapshotId?:string;
@@ -1366,7 +1384,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     return await rebaseline.readiness?.()===true?null:"readiness-graph";
   }
   return {rebaselineReady:async()=>await rebaselineReadinessStage()===null,rebaselineReadinessStage,
-      readStagedRebaselineEvidence,stagedValidationFence,readStagedRebaselineChunk,stageRebaseline,activateRebaseline,
+      readStagedRebaselineEvidence,stagedValidationFence,readStagedRebaselineChunk,stageRebaseline,rebaselineStaged,activateRebaseline,
       activeRebaselineJoinEvidence,rebaselineOwnerEvidence,finalizedSourceActivation,abortRebaseline,finalizeRebaseline,
       retainedDecision,durableActivation,preparedMatches,setRule,initialApproved,begin,status,operation,ensure,
       ensureRange,authorizeLease,commit,receipt,renewReceipt,readChunk,readJoinManifest,readJoinChunk,joinCommittedChunk,

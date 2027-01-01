@@ -831,10 +831,21 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     await assert.rejects(baseline.begin(stagedRaw,stagedDigest,stagedProof('begin')));
       assert.equal(chunkWrites,initialWrites);
     await assert.rejects(baseline.stageRebaseline({...signedApproval,signature:'A'.repeat(86)}));
+    // Cheap readbacks report nothing before the full staging authorities ran.
+    assert.equal(await envelopeRegistry.rebaselineStaged(signedApproval),false);
+      assert.equal(baseline.rebaselineStaged(signedApproval),false);
     const stagedEnvelopeStatus=await envelopeRegistry.stageRebaseline(signedApproval);
       assert.equal(stagedEnvelopeStatus.created,true);
+    assert.equal(await envelopeRegistry.rebaselineStaged(signedApproval),true);
+      assert.equal(baseline.rebaselineStaged(signedApproval),false);
     const stagedStatus=await baseline.stageRebaseline(signedApproval);
       assert.equal(stagedStatus.status,'staged');
+    assert.equal(baseline.rebaselineStaged(signedApproval),true);
+    // Exact match only: another signature or operation is never "staged".
+    for(const other of [{...signedApproval,signature:'A'.repeat(86)},{...signedApproval,proposal:{...signedApproval.proposal,
+        expiresAt:signedApproval.proposal.expiresAt-1}}]){
+      assert.equal(await envelopeRegistry.rebaselineStaged(other),false);
+        assert.equal(baseline.rebaselineStaged(other),false);}
       assert.deepEqual(await baseline.stageRebaseline(signedApproval),stagedStatus);
     assert.deepEqual(store.get(originalHeadKey),originalHead);
       assert.deepEqual(store.get(legacyRuleKey),originalRule);

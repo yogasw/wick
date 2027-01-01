@@ -298,7 +298,14 @@ async function rebaselineSourceMachineFetch(request:Request,env:WorkerEnv):Promi
     const response=goJSON(out);
       if(new TextEncoder().encode(response).length>262144)throw Error("rebaseline_denied");
     return new Response(response,{headers:{"content-type":"application/json","cache-control":"no-store"}});
-  }catch{return error("rebaseline_unavailable",403);}
+  }catch(e){
+    // Staging runs off the request path in the owner DO. Only these two exact
+    // names pass through, as retryable 503s; every other failure is unchanged.
+    const name=e instanceof Error?e.message:"";
+    if(operation==="approval"&&(name==="rebaseline_staging_pending"||name==="rebaseline_staging_failed"))
+      return error(name,503,{"retry-after":name==="rebaseline_staging_pending"?"15":"30"});
+    return error("rebaseline_unavailable",403);
+  }
 }
 async function rebaselineValidatorMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
   const origin=gateMachineOrigin(env),operation=

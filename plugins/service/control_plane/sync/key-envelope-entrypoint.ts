@@ -146,6 +146,9 @@ export class KeyEnvelopeRegistry extends DurableObject<Env>{
   stageRebaseline(...a:Parameters<typeof this.records.stageRebaseline>){this.rebaselineEnabled();
       a[0]=orderedRebaselineRPCApproval(a[0]);
       return this.records.stageRebaseline(...a);}
+  rebaselineStaged(...a:Parameters<typeof this.records.rebaselineStaged>){this.rebaselineEnabled();
+      a[0]=orderedRebaselineRPCApproval(a[0]);
+      return this.records.rebaselineStaged(...a);}
   async publishRebaseline(...a:Parameters<typeof this.records.publishRebaseline>){
     this.rebaselineEnabled();
       this.check(a[1]);
