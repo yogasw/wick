@@ -53,8 +53,9 @@ scopes.
   the physicalDelta codes. A mirror node never runs the continuous logical tick. Lineage switch after a
   rebaseline still needs a new R2 restore (the follower pauses with `mirror_delta_other_lineage`).
   Node-side setup: after the owner-approved Join restore, `control_plane join <source> -key-id K -database P
-  -scratch D [-dry-run]` (root) writes `mirror-follower.json` from the verified restore permit; then set
-  `physical_mirror_runtime=true` for the service in Wick Admin.
+  -scratch D [-dry-run]` (root) writes `mirror-follower.json` from the verified restore permit; the follower
+  then starts on the next tick with no Wick Admin step (`physical_mirror_runtime` empty = on once that root-owned
+  file exists; `false` keeps it off).
 - **Logical sync removed (Join = R2 restore + mirror follower)**. Node side gone: logical runtime, mapping setup,
   `internal/logicalmerge`, `nodeclient` logical runner/supervisor/replica host; the heartbeat reports
   `logicalSync: "off"`. Gate: `/v1/logical-sync/*` answers 410 `logical_sync_removed`; Join needs
@@ -137,7 +138,18 @@ exists (root 0600, canonical JSON). Every command refuses with a reason code (`r
    copies, never the workspace key, and stays root 0600 in a 0700 dir.
 3. Gate env: `REBASELINE_SAME_NODE_RECOVERY_PUBLIC=<value from step 2>`; `REBASELINE_SAME_NODE_VALIDATION=true`
    (Gate, Authority, Security); `REBASELINE_SOURCE_NODE_ID` = `REBASELINE_VALIDATOR_NODE_ID` = the source node id.
-   In Wick Admin for service `control_plane`: `join_r2_restore_runtime=true`, `join_r2_plain_scratch=<private dir>`.
+   No Wick Admin step: `join_r2_restore_runtime` is on by default (set it to `false` to turn the R2 restore
+   runtime off on a node) and `join_r2_plain_scratch` defaults to `~/.local/state/wick-control-plane/join-scratch`.
+   The plugin creates that dir 0700 (owner = plugin user, parents through the same private walk as device state)
+   and mounts a private tmpfs on it on first use (`nosuid,nodev,noexec,mode=0700,size=576m`, plus `noswap` when
+   swap is active); it never mounts over a non-empty dir. An explicit `join_r2_plain_scratch` overrides and must
+   already be a private tmpfs; the plugin never mounts over an explicit path. Both roots get the same checks:
+   clean absolute path, no symlink, directory owned by the plugin user, owner-only mode, disjoint from the
+   device state dir and the credential dir, then the existing tmpfs/flags/noswap/free-space checks. Refusals
+   (all prefixed `join_r2_scratch_`): `not_canonical`, `missing`, `symlink`, `not_directory`, `owner`,
+   `not_private`, `overlaps_state`, `overlaps_credential`, `parent_unsafe`, `create_failed`, `statfs_failed`,
+   `not_empty`, `swap_unknown`, `mount_failed`, `home_invalid`. Nodes installed before this default keep a
+   stored `join_r2_restore_runtime=false` row; tick it once (Wick keeps stored values on upgrade).
 4. Restart the plugin. On its service tick the validator, for a staged validation assignment, loads the validation
    trust file when it exists (`same_node_validation_trust_invalid` if it fails the loader or is not
    `sameNodeValidationOnly`; no fallback then) and the Join trust only when it does not exist (recipient validator,
@@ -147,7 +159,9 @@ exists (root 0600, canonical JSON). Every command refuses with a reason code (`r
    attempts=N` (plus one line per `rebaseline-<op>` dir), `same-node validation: ready (trust <validation-trust.json>, …)`
    (or `not configured (no validation trust file at …; run validation-setup)`), `join trust: <path> present (Join role;
    not used for same-node validation)` when a Join trust exists,
-   `physical-chain checkpoint: <time>` and `blocking: none | <codes>` (local codes: `rebaseline_anchor_*`,
+   `r2 restore runtime: on by default …`, `r2 scratch: <default path> not created yet | present, tmpfs not
+   mounted yet | ready (private tmpfs) | unsafe (<join_r2_scratch_* reason>)` (the CLI cannot read Wick Admin
+   config; an explicit value there wins), `physical-chain checkpoint: <time>` and `blocking: none | <codes>` (local codes: `rebaseline_anchor_*`,
    `rebaseline_pending`, `rebaseline_attempt_expired`, `rebaseline_preparation_invalid`,
    `same_node_validation_trust_invalid`, `same_node_validation_key_invalid`; the live stage is on the Gate Devices page).
 

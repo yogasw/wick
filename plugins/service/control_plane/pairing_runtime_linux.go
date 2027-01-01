@@ -250,7 +250,7 @@ func (c *pairingController) heartbeat(ctx context.Context, s pairingStatus) erro
 		c.physicalWake.observe(pairScope(s), nil)
 		return errors.New("heartbeat not confirmed")
 	}
-	if c.cfg(cfgJoinR2Runtime) == "true" && observation.RebaselineValidation != nil {
+	if c.joinR2RuntimeEnabled() && observation.RebaselineValidation != nil {
 		c.rebaselineAssignment = observation.RebaselineValidation
 		c.rebaselineAssignmentScope = pairScope(s)
 		if rebaselineAssignmentChanged(previous, c.rebaselineAssignment, previousScope, c.rebaselineAssignmentScope) {

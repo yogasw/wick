@@ -206,7 +206,7 @@ func (c *rebaselineCLI) validationSetup(args []string) error {
 	fmt.Fprintf(c.out, "Validation recovery key: %s (root 0600, on disk: the detached validator opens the staged recipient envelope with it; it only decrypts rebaseline validation copies)\n", keyPath)
 	fmt.Fprintf(c.out, "Validation trust: %s (sameNodeValidationOnly=true, permit dir %s; Join trust %s untouched)\n", trustPath, custody, configuredReplicaTrustFile(c.home))
 	fmt.Fprintf(c.out, "Validation recovery fingerprint: %s\n", fp)
-	fmt.Fprintf(c.out, "Next: set on Gate the line below; REBASELINE_SAME_NODE_VALIDATION=true (Gate, Authority, Security); REBASELINE_SOURCE_NODE_ID=REBASELINE_VALIDATOR_NODE_ID=%s; set join_r2_restore_runtime=true and join_r2_plain_scratch for service control_plane; restart the plugin.\n", src.Node)
+	fmt.Fprintf(c.out, "Next: set on Gate the line below; REBASELINE_SAME_NODE_VALIDATION=true (Gate, Authority, Security); REBASELINE_SOURCE_NODE_ID=REBASELINE_VALIDATOR_NODE_ID=%s; restart the plugin. No Wick Admin step: the R2 restore runtime is on by default (join_r2_restore_runtime=false turns it off) and the scratch defaults to %s (0700, private tmpfs mounted on first use; join_r2_plain_scratch overrides).\n", src.Node, defaultR2ScratchPath(c.home))
 	fmt.Fprintf(c.out, "REBASELINE_SAME_NODE_RECOVERY_PUBLIC=%s\n", public)
 	return nil
 }

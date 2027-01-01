@@ -16,10 +16,10 @@ import (
 func (c *pairingController) nativeRuntimeObservation() nodeclient.NativeRuntimeObservation {
 	physical, _ := c.physicalObservation()
 	physicalCode := physicalRuntimeCode(c.cfg(cfgPhysicalRuntime) == "true", physical)
-	if physicalCode == "off" && c.cfg(cfgMirrorRuntime) == "true" {
+	if physicalCode == "off" && c.mirrorRuntimeEnabled() {
 		physicalCode = physicalRuntimeCode(true, c.mirrorStatus) // read-only mirror follower
 	}
-	restoreEnabled := c.cfg(cfgJoinR2Runtime) == "true"
+	restoreEnabled := c.joinR2RuntimeEnabled()
 	restoreCode := restoreRuntimeCode(restoreEnabled, c.joinR2Status)
 	return nodeclient.NativeRuntimeObservation{PhysicalDelta: runtimeCode("physicalDelta", physicalCode, "starting"),
 		R2Restore: runtimeCode("r2Restore", restoreCode, "retry"), LogicalSync: "off"} // continuous logical sync was removed

@@ -25,7 +25,8 @@ func TestRebaselineStatusReportsLocalState(t *testing.T) {
 			}
 		}
 	}
-	check("autoRebaseline=false", "preparation=none active=false attempts=0", "same-node validation: not configured", "physical-chain checkpoint: none", "blocking: none")
+	check("autoRebaseline=false", "preparation=none active=false attempts=0", "same-node validation: not configured", "physical-chain checkpoint: none", "blocking: none",
+		"r2 restore runtime: on by default", "r2 scratch: "+defaultR2ScratchPath(c.home)+" not created yet")
 
 	if e := c.auto([]string{"enable"}); e != nil {
 		t.Fatal(e)

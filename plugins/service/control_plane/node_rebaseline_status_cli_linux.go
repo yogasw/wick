@@ -132,6 +132,19 @@ func (c *rebaselineCLI) status(args []string) error {
 		}
 	}
 
+	// Effective R2 restore runtime and scratch. The CLI cannot read the Wick
+	// Admin service config, so it prints what the plugin applies when that
+	// config is empty; an explicit value there wins.
+	fmt.Fprintln(w, "r2 restore runtime: on by default (off only when service config join_r2_restore_runtime=false)")
+	if c.home != "" {
+		sp := defaultR2ScratchPath(c.home)
+		view, e := inspectR2Scratch(sp, c.state, filepath.Join(c.home, ".config", "wick-control-plane", "device-key"))
+		fmt.Fprintf(w, "r2 scratch: %s %s (default; service config join_r2_plain_scratch overrides)\n", sp, view)
+		if e != nil {
+			blocking = append(blocking, reasonCode(e))
+		}
+	}
+
 	// Last physical-chain checkpoint: newest file write in the journal dir.
 	var last time.Time
 	_ = filepath.WalkDir(filepath.Join(c.state, "physical-chain"), func(_ string, d os.DirEntry, e error) error {

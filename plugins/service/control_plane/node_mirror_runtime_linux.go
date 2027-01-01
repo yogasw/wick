@@ -204,3 +204,11 @@ func (c *pairingController) openNodeSession(ctx context.Context, state, credenti
 	}
 	return session, enrolled.NodeID, done, nil
 }
+
+// mirrorRuntimeEnabled: the follower runs by default once `control_plane join`
+// has written the root-owned follower config (that CLI step is the opt-in);
+// physical_mirror_runtime=false turns it off, =true keeps the old explicit
+// switch.
+func (c *pairingController) mirrorRuntimeEnabled() bool {
+	return configSwitch(c.cfg(cfgMirrorRuntime), rootOwnedRebaselinePath(mirrorFollowerConfigPath))
+}

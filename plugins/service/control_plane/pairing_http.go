@@ -215,8 +215,8 @@ func (c *pairingController) supervise() {
 	defer t.Stop()
 	for range t.C {
 		sourcePin := strings.TrimSpace(c.cfg(cfgJoinSourcePin))
-		sourceAvailable := sourcePin != "" || ((c.cfg(cfgPairHeartbeat) == "true" || c.cfg(cfgJoinR2Runtime) == "true") && c.sourceJoinAvailable())
-		if c.cfg(cfgPairHeartbeat) != "true" && !c.physicalManagesHeartbeat() && !sourceAvailable && !c.joinBootstrapAvailable() && c.cfg(cfgJoinR2Runtime) != "true" && c.cfg(cfgMirrorRuntime) != "true" {
+		sourceAvailable := sourcePin != "" || ((c.cfg(cfgPairHeartbeat) == "true" || c.joinR2RuntimeEnabled()) && c.sourceJoinAvailable())
+		if c.cfg(cfgPairHeartbeat) != "true" && !c.physicalManagesHeartbeat() && !sourceAvailable && !c.joinBootstrapAvailable() && !c.joinR2RuntimeEnabled() && !c.mirrorRuntimeEnabled() {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -225,7 +225,7 @@ func (c *pairingController) supervise() {
 		if c.cfg(cfgPairHeartbeat) == "true" || c.physicalManagesHeartbeat() {
 			c.heartbeatIfDue(ctx, s, time.Now())
 		}
-		if s.Enrolled && c.cfg(cfgMirrorRuntime) == "true" && !time.Now().Before(c.mirrorNext) {
+		if s.Enrolled && c.mirrorRuntimeEnabled() && !time.Now().Before(c.mirrorNext) {
 			var err error
 			mirrorCtx, mirrorCancel := context.WithTimeout(context.Background(), 45*time.Second)
 			c.mirrorStatus, err = c.mirrorServiceTick(mirrorCtx)
@@ -254,8 +254,8 @@ func (c *pairingController) supervise() {
 			joinCancel()
 			c.joinNext = time.Now().Add(joinBootstrapRetryDelay(c.joinStatus, err))
 		}
-		runR2 := s.Enrolled && c.cfg(cfgJoinR2Runtime) == "true" && !time.Now().Before(c.joinR2Next)
-		if c.cfg(cfgJoinR2Runtime) != "true" {
+		runR2 := s.Enrolled && c.joinR2RuntimeEnabled() && !time.Now().Before(c.joinR2Next)
+		if !c.joinR2RuntimeEnabled() {
 			c.joinR2Status = ""
 		}
 		if runR2 {
@@ -279,7 +279,7 @@ func (c *pairingController) supervise() {
 					case <-restoreCtx.Done():
 						return
 					case <-ticker.C:
-						if c.cfg(cfgJoinR2Runtime) != "true" {
+						if !c.joinR2RuntimeEnabled() {
 							restoreCancel()
 							return
 						}
@@ -841,4 +841,23 @@ func r2PairingSection(s pairingStatus) wickplugin.AdminPageSection {
 		},
 		Note: "Pairing alone does not upload your database or credentials.",
 	}
+}
+
+// joinR2RuntimeEnabled reports the reviewed R2 restore runtime switch. It is
+// on by default (no Wick Admin step); only an explicit false-like value in
+// join_r2_restore_runtime turns it off.
+func (c *pairingController) joinR2RuntimeEnabled() bool {
+	return configSwitch(c.cfg(cfgJoinR2Runtime), true)
+}
+
+// configSwitch reads a checkbox-style config value; empty or unrecognised
+// values keep def.
+func configSwitch(v string, def bool) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "true", "1", "on", "yes":
+		return true
+	case "false", "0", "off", "no":
+		return false
+	}
+	return def
 }

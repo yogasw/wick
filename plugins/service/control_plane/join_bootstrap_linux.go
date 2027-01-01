@@ -193,7 +193,7 @@ func (c *pairingController) joinBootstrapTick(ctx context.Context, s pairingStat
 		if te != nil {
 			return "Successor trust unavailable; old Join fenced", te
 		}
-		if status.Successor != nil && c.cfg(cfgJoinR2Runtime) == "true" {
+		if status.Successor != nil && c.joinR2RuntimeEnabled() {
 			if successor == nil {
 				signed, se := session.ReadJoinSuccessor(ctx, *status.Successor)
 				if se != nil || signed == nil {
@@ -210,13 +210,13 @@ func (c *pairingController) joinBootstrapTick(ctx context.Context, s pairingStat
 	} else if c.successorJoinFence() || status.Successor != nil {
 		return "Successor pinned trust unavailable", te
 	}
-	if status.Successor != nil && c.cfg(cfgJoinR2Runtime) != "true" {
+	if status.Successor != nil && !c.joinR2RuntimeEnabled() {
 		return "Successor restore disabled", nil
 	}
 	decision := b.Token.Decision
 	var challenge *nodeclient.JoinRecipientChallenge
 	if successor != nil {
-		if c.cfg(cfgJoinR2Runtime) != "true" {
+		if !c.joinR2RuntimeEnabled() {
 			return "Successor restore disabled", nil
 		}
 		decision = successor.Successor.Body.Decision

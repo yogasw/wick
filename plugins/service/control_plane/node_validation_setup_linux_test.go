@@ -150,6 +150,9 @@ func TestValidationSetupKeepsSourceJoinTrust(t *testing.T) {
 	if !strings.Contains(out.String(), "Validation trust: "+defaultValidationTrustFile(c.home)) {
 		t.Fatalf("output does not name the validation trust:\n%s", out)
 	}
+	if next := out.String(); !strings.Contains(next, "No Wick Admin step") || !strings.Contains(next, defaultR2ScratchPath(c.home)) || strings.Contains(next, "set join_r2_restore_runtime=true") {
+		t.Fatalf("Next: line still asks for manual R2 settings or omits the default scratch:\n%s", next)
+	}
 	if tr, _, e := readSameNodeValidationTrustAt(c.home); e != nil || !tr.SameNodeValidationOnly {
 		t.Fatal("validation trust not loadable", e)
 	}

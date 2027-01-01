@@ -87,3 +87,7 @@ func (c *pairingController) physicalManagesHeartbeat() bool { return false }
 func (c *pairingController) successorJoinFence() bool { return false }
 
 func (c *pairingController) successorReplicaSelected(pairingStatus) bool { return false }
+
+func (c *pairingController) mirrorRuntimeEnabled() bool {
+	return configSwitch(c.cfg(cfgMirrorRuntime), false)
+}

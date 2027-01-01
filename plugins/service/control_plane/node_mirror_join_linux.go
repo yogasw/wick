@@ -100,6 +100,6 @@ func runJoinCommand(args []string, out io.Writer) int {
 		os.Remove(tmp)
 		return fail(errMirrorJoin)
 	}
-	fmt.Fprintf(out, "Wrote %s. Next: set %s=true for service control_plane in Wick Admin; the mirror then follows %s read-only.\n", mirrorFollowerConfigPath, cfgMirrorRuntime, args[0])
+	fmt.Fprintf(out, "Wrote %s. Next: restart the plugin (or wait one tick); the mirror then follows %s read-only (set %s=false for service control_plane to keep it off).\n", mirrorFollowerConfigPath, args[0], cfgMirrorRuntime)
 	return 0
 }

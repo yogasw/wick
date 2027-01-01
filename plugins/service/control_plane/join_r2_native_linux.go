@@ -331,11 +331,11 @@ func r2JoinScratchChecked(configured string, plain int64) (string, func() error,
 	// dedicated tmpfs mounted noswap (Linux >=6.4). Verify its exact mount
 	// point/options from the kernel, not a config boolean. On a host with
 	// no active swap a trusted tmpfs can also be used.
-	swaps, e := os.ReadFile("/proc/swaps")
+	swap, e := r2SwapActive()
 	if e != nil {
 		return "", func() error { return nil }, errJoinR2Native
 	}
-	if len(strings.Split(strings.TrimSpace(string(swaps)), "\n")) != 1 {
+	if swap {
 		mounts, e := os.ReadFile("/proc/self/mountinfo")
 		if e != nil || !r2NoswapMount(string(mounts), configured) {
 			return "", func() error { return nil }, errJoinR2Native
@@ -520,7 +520,11 @@ func (c *pairingController) r2JoinRecipientTick(ctx context.Context, s pairingSt
 		return progress(), nil
 	}
 	// Final reconstruction checks the retained chunks again through cache.Open.
-	plain, cleanup, e := r2JoinScratch(c.cfg(cfgJoinR2Scratch), m.PlainBytes)
+	scratchRoot, e := c.r2ScratchRoot()
+	if e != nil {
+		return "R2 downloaded · protected scratch refused", e
+	}
+	plain, cleanup, e := r2JoinScratch(scratchRoot, m.PlainBytes)
 	if e != nil {
 		return "R2 downloaded · waiting for protected memory scratch", e
 	}
@@ -605,14 +609,14 @@ func (c *pairingController) r2JoinRecipientTick(ctx context.Context, s pairingSt
 func (c *pairingController) rebaselineValidationFor(s pairingStatus) (*nodeclient.RebaselineValidationAssignment, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !s.Enrolled || c.cfg(cfgJoinR2Runtime) != "true" || c.rebaselineAssignmentScope != pairScope(s) || c.rebaselineAssignment == nil || !c.rebaselineAssignment.Valid() {
+	if !s.Enrolled || !c.joinR2RuntimeEnabled() || c.rebaselineAssignmentScope != pairScope(s) || c.rebaselineAssignment == nil || !c.rebaselineAssignment.Valid() {
 		return nil, false
 	}
 	assignment := *c.rebaselineAssignment
 	return &assignment, c.rebaselineCompleted != nil && assignment == *c.rebaselineCompleted
 }
 func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStatus) (string, error) {
-	if !s.Enrolled || c.cfg(cfgJoinR2Runtime) != "true" {
+	if !s.Enrolled || !c.joinR2RuntimeEnabled() {
 		return "R2 Join restore disabled", nil
 	}
 	assignment, completed := c.rebaselineValidationFor(s)
@@ -695,7 +699,11 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 		if err != nil {
 			return "Independent staged validation permit rejected", err
 		}
-		result, status, err := validateRebaselineDetachedTick(ctx, s, t, permit, session, session, c.cfg(cfgJoinR2Scratch))
+		scratchRoot, err := c.r2ScratchRoot()
+		if err != nil {
+			return "Staged validation scratch refused", err
+		}
+		result, status, err := validateRebaselineDetachedTick(ctx, s, t, permit, session, session, scratchRoot)
 		if err != nil || result == nil {
 			return status, err
 		}
@@ -836,7 +844,7 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 // Existing logical runtime still independently requires owner-approved
 // mapping and a current verified cohort before it can publish or apply.
 func (c *pairingController) r2ImportReady() bool {
-	if c.cfg(cfgJoinR2Runtime) != "true" || c.successorJoinFence() {
+	if !c.joinR2RuntimeEnabled() || c.successorJoinFence() {
 		return false
 	}
 	t, pin, e := readR2JoinTrust()
