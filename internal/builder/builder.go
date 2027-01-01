@@ -63,6 +63,10 @@ func Build(cfg Config) (Result, error) {
 	}
 
 	ldflags := assembleLDFlags(cfg)
+	if cfg.GOOS == "linux" && os.Getenv("WICK_DEPLOY_STRIP") == "1" {
+		// Preserve version and source stamps while omitting linker debug data.
+		ldflags = append(ldflags, "-s", "-w")
+	}
 
 	// Build the gate sidecar BEFORE the main `go build` runs. This
 	// drops `internal/agents/gate/assets/gate-<os>-<arch>[.exe]` into

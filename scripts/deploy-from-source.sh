@@ -59,6 +59,8 @@ Flags
                    caches before the resource check and after a successful build;
                    remove verified installed binary duplicates and source-build installers
                    Existing Linux installs skip .deb packaging with a supported source ref.
+                   Strip debug symbols from the Wick CLI and server with supported refs.
+                   Release templ and npm caches before frontend bundling.
                    Host Go/npm cache cleanup precedes before-build hooks in this mode.
   --swap-mib N     with --low-resource, allocate N MiB of optional temporary swap
   --clean-caches-before  wick: clear Go build/module and npm caches before checking
@@ -188,10 +190,18 @@ limited_build_step() {
     fi
     # These caches belong solely to this limited build, not the host runtime.
     rm -rf --one-file-system -- "$NPM_CONFIG_CACHE" "$BUN_INSTALL_CACHE_DIR" "$NODE_COMPILE_CACHE"
-    go clean -cache || echo "Could not clear templ compilation cache" >&2
   fi
   if [[ $stage != wick-fe-build ]]; then
-    run nice -n 10 "$@"
+    run nice -n 10 "$@" || return $?
+    # Release temporary data as soon as each producer finishes. Keep the
+    # installed generators, frontend dependencies and Go modules for later.
+    case "$stage" in
+      wick-templ) go clean -cache || echo "Could not clear templ compilation cache" >&2 ;;
+      wick-fe-deps)
+        if [[ -n ${work_dir:-} && $NPM_CONFIG_CACHE == "$work_dir/npm" ]]; then
+          rm -rf --one-file-system -- "$NPM_CONFIG_CACHE"
+        fi ;;
+    esac
     return
   fi
   [[ $# -gt 5 && $1 == env && $2 == NODE_OPTIONS=* && $3 == npm && $4 == run && $5 == build ]] || exit 2
@@ -818,8 +828,10 @@ wick_self() {
   # `go install .` must use Wick's headless stub there.  Keep GOFLAGS empty on
   # regular Linux/macOS so an inherited shell flag cannot change the build.
   local cli_goflags=""
+  local -a cli_flags=()
+  if [[ $LOW_RESOURCE == 1 ]]; then cli_flags+=("-ldflags=-s -w"); fi
   [ "$(go env GOOS)" = android ] && cli_goflags="-tags=headless"
-  (cd "$SRC" 2>/dev/null || cd "$HOME"; heavy wick-cli env GOWORK=off GOFLAGS="$cli_goflags" go install .)
+  (cd "$SRC" 2>/dev/null || cd "$HOME"; heavy wick-cli env GOWORK=off GOFLAGS="$cli_goflags" go install "${cli_flags[@]}" .)
   local installed=0 base ver
   command -v "$APP" >/dev/null 2>&1 && installed=1
   if [ ! -f "$DIR/wick.yml" ]; then
@@ -917,9 +929,9 @@ wick_self() {
   if [ "$(go env GOOS 2>/dev/null || true)" = android ]; then
     # Termux's cgo headers are for Android and fail when Wick cross-builds a
     # linux/arm64 binary. Wick has a pure-Go path, so disable cgo for this build.
-    heavy "$APP-build" env WICK_DEPLOY_SKIP_DEB="$skip_deb" WICK_BUILD_SOURCE_DIR="$SRC" WICK_BUILD_REF="$build_ref" WICK_BUILD_COMMIT="$build_commit" CGO_ENABLED=0 GOFLAGS= wick build --target "$TARGET"
+    heavy "$APP-build" env WICK_DEPLOY_SKIP_DEB="$skip_deb" WICK_BUILD_SOURCE_DIR="$SRC" WICK_DEPLOY_STRIP="$LOW_RESOURCE" WICK_BUILD_REF="$build_ref" WICK_BUILD_COMMIT="$build_commit" CGO_ENABLED=0 GOFLAGS= wick build --target "$TARGET"
   else
-    heavy "$APP-build" env WICK_DEPLOY_SKIP_DEB="$skip_deb" WICK_BUILD_SOURCE_DIR="$SRC" WICK_BUILD_REF="$build_ref" WICK_BUILD_COMMIT="$build_commit" GOFLAGS= wick build --target "$TARGET"
+    heavy "$APP-build" env WICK_DEPLOY_SKIP_DEB="$skip_deb" WICK_BUILD_SOURCE_DIR="$SRC" WICK_DEPLOY_STRIP="$LOW_RESOURCE" WICK_BUILD_REF="$build_ref" WICK_BUILD_COMMIT="$build_commit" GOFLAGS= wick build --target "$TARGET"
   fi
   if [ "$DRY" = 0 ]; then BUILD_SUCCEEDED=1; fi
   if [ -n "${LIMITED_INSTALL_RECORD:-}" ]; then
