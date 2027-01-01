@@ -60,12 +60,30 @@ scopes.
   `logicalSync: "off"`. Gate: `/v1/logical-sync/*` answers 410 `logical_sync_removed`; Join needs
   `GATE_PHYSICAL_MIRROR_ENABLED` (else 409 `database_join_mirror_required`); the dashboard shows Merge as unavailable.
   The Join wire strategy value stays `logical-merge` (it now means R2 restore Join).
-  **Still to retire (needs a Worker migration)**: the Authority/Security Workers export logical Durable Object classes
-  (`LogicalMappingRegistry`, `LogicalSyncRegistry`, … in `consolidated-control-entrypoint.ts`,
-  `three-worker-security-entrypoint.ts`, `compact-storage-entrypoint.ts`). Removing them needs a `deleted_classes`
-  migration in the same deploy, which a content-only upload cannot apply. Plan: replace each with a tombstone class
-  (methods throw `logical_sync_removed`), deploy, add the `deleted_classes` migration, then delete `sync/logical-*`
-  and the Gate mapping/match code paths (`GATE_LOGICAL_*`, `LOGICAL_MAPPING_*` in `worker/src/index.ts`).
+  **Logical Durable Objects are tombstones** (`sync/logical-tombstones.ts`): the Authority Worker still exports
+  `LogicalMappingRegistry`, `LogicalPolicyRegistry`, `LogicalSyncRegistry` (Durable Objects) and the logical
+  service entrypoints (Authority, plus `PrivateLogicalStorage` in Storage and `LogicalMappingAuthorization` in
+  Security) under their old names, so a content-only upload still matches the existing namespaces and bindings.
+  Every `fetch` answers 410 `logical_sync_removed`; the DOs clear leftover alarms. Retire them in this order:
+  1. **Deploy tombstones** (content-only, `tools/worker-deploy.ts`): Gate (410 on `/v1/logical-sync/*`,
+     Merge unavailable), then Authority, Storage, Security. Watch the Authority logs for 24h: no
+     `logical_sync_removed` from a caller other than a stale node.
+  2. **Drop the logical bindings**: remove the `LOGICAL_*` service bindings from Gate/Security and the
+     `LOGICAL_MAPPING_REGISTRY`, `LOGICAL_POLICY_REGISTRY`, `LOGICAL_SYNC` Durable Object bindings from the
+     Authority Worker. A binding to a deleted class blocks the migration, so this step comes first.
+  3. **Full (non content-only) upload of the Authority Worker** with the migration below and the bindings
+     from step 2 removed. This permanently deletes the three namespaces and their stored data (only
+     logical mapping/policy/cursor bookkeeping; no chunk or key material lives there):
+     ```toml
+     [[migrations]]
+     tag = "v-logical-sync-removed"
+     deleted_classes = ["LogicalMappingRegistry", "LogicalPolicyRegistry", "LogicalSyncRegistry"]
+     ```
+     (upload API metadata: `"migrations": {"old_tag": "<current tag>", "new_tag": "v-logical-sync-removed",
+     "steps": [{"deleted_classes": [...]}]}`; read the current tag from the Worker settings first.)
+  4. **Delete the code**: `sync/logical-tombstones.ts`, the tombstone re-exports, `sync/logical-*`,
+     `tools/logical-*provider-plan.ts`, and the Gate mapping/match paths (`GATE_LOGICAL_*`,
+     `LOGICAL_MAPPING_*` in `worker/src/index.ts`); content-only upload again.
 - **Merge (deferred)**: Merge = one-time snapshot import into the source (owner reviews conflicts), then normal Join.
   Not built.
 - **One status translation** (done). `sync/runtime-status.json` is the only list of node runtime codes and

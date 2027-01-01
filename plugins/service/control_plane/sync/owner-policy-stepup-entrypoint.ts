@@ -725,7 +725,6 @@ export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
 
 // Different nonce namespace and exact digest: baseline passkey approvals
 // cannot authorize mapping registration.
-export class LogicalMappingAuthorization extends WorkerEntrypoint<Env>{consume(nonce:unknown,pd:unknown,jd:unknown){return state(this.env).consumeMappingApproval(nonce,pd,jd);}}
 
 // Separate issuance and verification capabilities. Gate gets challenge only;
 // private Join and source-trust signers consume exact one-use approval.
