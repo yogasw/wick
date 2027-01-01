@@ -42,11 +42,21 @@ scopes.
   fetch it again; rotation is only needed against a device that copied the key while it was running. Rotation needs
   epoched workspace keys in a Security DO, an owner-signed rotation record the source adopts instead of the
   root-owned `WorkspaceRecoveryPublicPath`, a forced rebaseline, and re-release to remaining devices.
-- **Mirror physical-delta follower**. The apply engine exists (`mirror_follower_linux.go`: strict receipt
-  order, replay into a private image, atomic swap under the core write fence, lineage switch on rebaseline).
-  Still missing before continuous logical sync can be removed: the source wraps each delta key to the
-  workspace key (new `workspace-delta` envelope purpose), recipient read leases for the source's delta
-  receipts/chunks, and the node loop + Gate status. Gate Join then stops requiring the logical ingress.
+- **Mirror physical-delta follower**. Done: the apply engine (`mirror_follower_linux.go`: strict receipt
+  order, replay into a private image, atomic swap under the core write fence, lineage switch on rebaseline)
+  and read access to the source chain (Authority `mirrorReader` behind `PHYSICAL_DELTA_MIRROR_ENABLED`,
+  allowed only for a registered, unrevoked node holding a shared-key release; Go `NewPhysicalDeltaMirror`
+  can only call `physical_delta_next`/`read`). Still missing before continuous logical sync can be removed:
+  (1) the source wraps each delta key to the workspace key (new `workspace-delta` envelope purpose in
+  `chunkwire` and `sync/key-envelope-contract.ts`, published next to the local `delta` envelope and listed in
+  the rebaseline target); (2) the Security key-envelope registry lets an approved mirror read that envelope,
+  checked against the Authority join registry (`sharedKeyMirror`); (3) the node loop (Next → Read →
+  open with the in-memory workspace key → `applyMirrorDelta`) and its Gate status code. Then Gate Join stops
+  requiring `GATE_LOGICAL_SYNC_INGRESS_ENABLED`, and `node_sync_linux.go`, `internal/syncrunner` and
+  `internal/sqlitedelta` (used only by continuous logical sync) are deleted; the one-time Merge import stays.
+- **One status translation**. The node maps its display strings to advisory codes
+  (`node_runtime_observation_linux.go`) and the dashboard maps the codes back to labels (`owner-view.ts`);
+  the node should emit codes straight from its state machine.
 
 ## Settings (Worker env)
 
@@ -57,6 +67,7 @@ scopes.
 | `REBASELINE_SAME_NODE_RECOVERY_PUBLIC` | Gate | Validation recovery public key for same-node validation |
 | `REBASELINE_SOURCE_NODE_ID` / `REBASELINE_VALIDATOR_NODE_ID` | all | Configured source and validator (equal allowed only with same-node validation) |
 | `GATE_JOIN_AUTO_RESUME_ENABLED` | Gate | `"true"`: recipient heartbeat renews expired Join steps inside the owner window |
+| `PHYSICAL_DELTA_MIRROR_ENABLED` | Authority | `"true"`: approved shared-key mirrors may read the source physical-delta chain |
 | `WORKSPACE_KEY_RELEASE_ENABLED`, `WORKSPACE_KEY_EPOCH` | Security | Release the shared workspace key to approved devices; epoch of the current key |
 | `REBASELINE_TARGET_SCHEMA_SHA256` | Security | Manual mode only: pinned target schema |
 
@@ -65,7 +76,7 @@ Node side: `/etc/wick/control-plane/rebaseline-source-anchor.json` (`autoRebasel
 ## Debugging
 
 - **Gate**: Devices page shows per-device status; rebaseline blocked stages and the automatic outcome (`auto` reason codes, labels in `dashboard/src/rebaseline-status.ts`); Join deny reasons (`joinDenyLabels` in `sync/join-policy.ts`); heartbeat `databaseJoin.autoResume`.
-- **Node state dir** (`/root/.local/state/wick-control-plane/device`): `rebaseline-*` attempt folders (`rebaseline-expired-recovery.json`, `rebaseline-schema-selection.json`, `rebaseline-proposal-reference.json`), `physical-chain` checkpoint, Join permit dir with `workspace-key.json`.
+- **Node state dir** (`/root/.local/state/wick-control-plane/device`): `rebaseline-*` attempt folders (`rebaseline-expired-recovery.json`, `rebaseline-schema-selection.json`, `rebaseline-proposal-reference.json`), `physical-chain` checkpoint, Join permit dir. The shared workspace key is never on disk (memory only); a legacy `workspace-key.json` is deleted after the next successful KMS fetch.
 - Every deny path returns a reason code; unknown codes are shown verbatim in Gate.
 
 ## Build and deploy
