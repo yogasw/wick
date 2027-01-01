@@ -1253,7 +1253,7 @@ finish_standard_build() {
 # Keep 400 MiB for the host and at least 1450 MiB for the build.
 wait_for_build_memory() {
   local attempt ready=0 attempts=$((BUILD_WAIT_SECONDS / BUILD_SAMPLE_SECONDS))
-  local required_disk=$((min_disk + swap_mib))
+  local required_disk=$((${min_disk:-$BUILD_MIN_DISK_MIB} + swap_mib))
   for ((attempt=0; attempt<=attempts; attempt++)); do
     available=$(available_mib) || return 75
     disk=$(disk_mib) || return 75
