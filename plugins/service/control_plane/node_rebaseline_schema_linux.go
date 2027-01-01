@@ -287,6 +287,15 @@ func rebaselineRetrySoon(err error) bool {
 	return err != nil && !errors.Is(err, context.Canceled) && nodeclient.RebaselineSourceTransient(err)
 }
 
+// rebaselinePollSoon: the staged source is complete and activation now
+// progresses on the authority side (validation prepare, validator report,
+// activation). Each poll is what queues that work, so poll every minute
+// instead of the 15-minute owner-wait cadence. Bounded by the attempt expiry.
+func rebaselinePollSoon(err error) bool {
+	var stop *rebaselineStopError
+	return errors.As(err, &stop) && stop.code == "rebaseline_awaiting_activation"
+}
+
 // autoRetargetRebaselineAttempt: automatic mode only. An unprepared,
 // authority-linked retry whose inherited target no longer equals the live
 // schema (core upgraded since the target was chosen) records the existing

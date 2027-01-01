@@ -445,7 +445,7 @@ func observeRebaselineSupervisorDetached(ctx context.Context, o nodeOptions, dir
 // record instead of being dropped.
 func observeRebaselineSupervisor(ctx context.Context, o nodeOptions, dir *os.File, meta nodePinned, node string, result error, log io.Writer) rebaselineSupervisorObservation {
 	obs := rebaselineSupervisorObservation{CheckedAt: time.Now().Unix(), Reason: rebaselineStopReason(result),
-		Step: rebaselineErrorStep(result), RetrySoon: rebaselineRetrySoon(result)}
+		Step: rebaselineErrorStep(result), RetrySoon: rebaselineRetrySoon(result) || rebaselinePollSoon(result)}
 	if cfg, e := loadOriginalPhysicalProvision(o, dir, meta, node); e == nil {
 		obs.PriorSchemaSHA256 = cfg.policy.Source.Capture.ExpectedSchema
 		if attempt, e := resolveRebaselineAttempt(o.state, cfg); e == nil {
