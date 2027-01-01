@@ -105,7 +105,7 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) time.Durati
 		if op == "sync-supervisor" || op == "sync-status" {
 			args = append(args, "-version", s.Version)
 		}
-		return runNodeWithNativeBindingsMode(ctx, args, out, nil, c.roots, nil, nil, true)
+		return runNodeWithNativeBindingsMode(ctx, args, out, nil, c.roots, nil, true)
 	}
 
 	if _, err := os.Lstat(filepath.Join(s.State, physicalLocalFile)); os.IsNotExist(err) {

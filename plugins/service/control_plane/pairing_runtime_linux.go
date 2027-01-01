@@ -245,7 +245,7 @@ func (c *pairingController) heartbeat(ctx context.Context, s pairingStatus) erro
 	c.rebaselineAssignment = nil
 	c.rebaselineAssignmentScope = ""
 	observation := c.nativeRuntimeObservation()
-	err := runNodeObserved(ctx, []string{"heartbeat", "-state", s.State, "-credential", s.Credential, "-version", s.Version}, &out, nil, c.roots, nil, nil, false, &observation)
+	err := runNodeObserved(ctx, []string{"heartbeat", "-state", s.State, "-credential", s.Credential, "-version", s.Version}, &out, nil, c.roots, nil, false, &observation)
 	if err != nil || ctx.Err() != nil || strings.TrimSpace(out.String()) != "Heartbeat verified for "+s.NodeID {
 		c.physicalWake.observe(pairScope(s), nil)
 		return errors.New("heartbeat not confirmed")

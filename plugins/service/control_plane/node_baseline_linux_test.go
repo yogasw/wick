@@ -399,7 +399,7 @@ func testNativeBaselineLoopback(t *testing.T, staged bool) {
 	var out bytes.Buffer
 	run := func(op string, b *nodeBaselineBindings, extra ...string) error {
 		args := append([]string{op, "-state", state, "-credential", credential}, extra...)
-		return runNodeWithNativeBindings(ctx, args, &out, func() ([]byte, error) { return []byte(ticket), nil }, roots, nil, b)
+		return runNodeWithNativeBindings(ctx, args, &out, func() ([]byte, error) { return []byte(ticket), nil }, roots, b)
 	}
 	if err := run("prepare", nil, "-origin", server.URL, "-workspace", workspace); err != nil {
 		t.Fatal(err)

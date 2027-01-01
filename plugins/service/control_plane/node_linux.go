@@ -103,7 +103,7 @@ func runNodeCLI(args []string) int {
 		}
 		return 0
 	}
-	if err := runNodeWithNativeBindingsMode(ctx, args, os.Stdout, reader, nil, nil, nil, true); err != nil {
+	if err := runNodeWithNativeBindingsMode(ctx, args, os.Stdout, reader, nil, nil, true); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -117,21 +117,17 @@ func unsupportedPairingShell() bool {
 }
 
 func runNode(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool) error {
-	return runNodeWithSyncBindings(ctx, args, out, readTicket, roots, nil)
+	return runNodeWithNativeBindings(ctx, args, out, readTicket, roots, nil)
 }
 
-func runNodeWithSyncBindings(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings) error {
-	return runNodeWithNativeBindings(ctx, args, out, readTicket, roots, bindings, nil)
+func runNodeWithNativeBindings(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, baseline *nodeBaselineBindings) error {
+	return runNodeWithNativeBindingsMode(ctx, args, out, readTicket, roots, baseline, false)
+}
+func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, baseline *nodeBaselineBindings, allowProduction bool) error {
+	return runNodeObserved(ctx, args, out, readTicket, roots, baseline, allowProduction, nil)
 }
 
-func runNodeWithNativeBindings(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings) error {
-	return runNodeWithNativeBindingsMode(ctx, args, out, readTicket, roots, bindings, baseline, false)
-}
-func runNodeWithNativeBindingsMode(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings, allowProduction bool) error {
-	return runNodeObserved(ctx, args, out, readTicket, roots, bindings, baseline, allowProduction, nil)
-}
-
-func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, bindings *nodeSyncBindings, baseline *nodeBaselineBindings, allowProduction bool, observation *nodeclient.NativeRuntimeObservation) error {
+func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTicket func() ([]byte, error), roots *x509.CertPool, baseline *nodeBaselineBindings, allowProduction bool, observation *nodeclient.NativeRuntimeObservation) error {
 	if len(args) == 0 {
 		return errors.New("usage: control_plane node kms-register|kms-unlock|prepare|fingerprint|enroll|heartbeat|sync-status|sync-supervisor|prepare-physical-key|publish-physical-key|import-physical-policy|prepare-physical-policy|fetch-physical-policy|physical-sync-setup|physical-restore-check|fetch-baseline-setup|prepare-local-baseline-custody|attest-local-baseline-custody|provision-local-baseline-source|prepare-baseline-envelope|publish-baseline-envelope|import-baseline|backup-baseline|restore-baseline [options]")
 	}
@@ -194,7 +190,7 @@ func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTick
 		return errors.New("invalid device options")
 	}
 	physicalRequested := false
-	if (op == "sync-status" || op == "sync-supervisor") && !bindings.complete() {
+	if op == "sync-status" || op == "sync-supervisor" {
 		if !allowProduction || os.Geteuid() != 0 {
 			return errSyncBindings
 		}
@@ -338,9 +334,6 @@ func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTick
 	}
 	if op == "physical-sync-setup" || op == "physical-restore-check" || physicalRequested {
 		return runPhysicalNode(ctx, op, o, dir, meta, enrolled.NodeID, session, db, out)
-	}
-	if op == "sync-status" || op == "sync-supervisor" {
-		return runSyncNode(ctx, op, o, meta.Workspace, enrolled.NodeID, session, db, out, bindings)
 	}
 	if op == "backup-baseline" || op == "restore-baseline" {
 		return runBaselineNode(ctx, op, o, meta.Workspace, enrolled.NodeID, session, dir, out, baseline)
