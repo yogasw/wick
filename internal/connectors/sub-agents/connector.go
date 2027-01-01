@@ -208,7 +208,7 @@ func Operations(deps Deps) []connector.Category {
 	h := newHandlers(deps)
 	return []connector.Category{
 		connector.Cat("Delegation", "Hand work to another agent and collect the answer.",
-			connector.Op("list_agents", "List Roles and Live Sub-agents",
+			connector.OpReadOnly("list_agents", "List Roles and Live Sub-agents",
 				"Returns two lists. `agents` is the ROLES you may delegate to — [{key, name, description, provider, default_max_turns}], "+
 					"scoped so you see the global ones plus any this project defines, a project role shadowing a global one of the same key. "+
 					"`instances` is the sub-agents that already EXIST in this conversation — [{handle, role, delegation_id, status, live}] — "+
@@ -313,7 +313,7 @@ func Operations(deps Deps) []connector.Category {
 		),
 
 		connector.Cat("Roles", "Define the roles you can delegate to.",
-			connector.Op("list_access", "List Grantable Tool Access",
+			connector.OpReadOnly("list_access", "List Grantable Tool Access",
 				"List the tool-access tags you can give a role, as {id, name}. Call this before create_agent when you want to "+
 					"restrict what a role may reach: pass a subset of these ids as allowed_tags. Omitting allowed_tags gives the "+
 					"role everything you can reach, which is the right default for a role doing work on your behalf. "+

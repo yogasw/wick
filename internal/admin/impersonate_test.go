@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -54,12 +55,16 @@ func startAs(h *Handler, actor *entity.User, targetID string) *httptest.Response
 
 // assertSwitchedTo checks the return trip is armed: the impersonation cookie
 // has to carry the ACTING admin's id, or "Back" cannot restore them.
-func assertSwitchedTo(t *testing.T, rec *httptest.ResponseRecorder, adminID string) {
+func assertSwitchedTo(t *testing.T, h *Handler, rec *httptest.ResponseRecorder, adminID, targetID string) {
 	t.Helper()
 	for _, c := range rec.Result().Cookies() {
 		if c.Name == impersonateCookie {
-			if c.Value != adminID {
-				t.Fatalf("return cookie = %q, want the acting admin %q", c.Value, adminID)
+			if c.Value == adminID {
+				t.Fatal("return cookie holds the bare admin id; it must be a sealed ticket")
+			}
+			got, ok := h.midd.OpenImpersonationTicket(c.Value, targetID)
+			if !ok || got != adminID {
+				t.Fatalf("return ticket opens to %q (ok=%v), want the acting admin %q", got, ok, adminID)
 			}
 			return
 		}
@@ -86,7 +91,7 @@ func TestImpersonate_AllowsAdminTarget(t *testing.T) {
 	if rec.Code != http.StatusFound {
 		t.Fatalf("code = %d, want 302 for an admin target", rec.Code)
 	}
-	assertSwitchedTo(t, rec, theAdmin.ID)
+	assertSwitchedTo(t, h, rec, theAdmin.ID, otherAdm.ID)
 }
 
 // TestImpersonate_AllowsOwner: IsOwner counts as admin, and the same widening
@@ -97,7 +102,7 @@ func TestImpersonate_AllowsOwner(t *testing.T) {
 	if rec.Code != http.StatusFound {
 		t.Fatalf("code = %d, want 302 for the owner", rec.Code)
 	}
-	assertSwitchedTo(t, rec, theAdmin.ID)
+	assertSwitchedTo(t, h, rec, theAdmin.ID, theOwner.ID)
 }
 
 // TestImpersonate_RefusesSelf is the one target left out: switching into
@@ -162,5 +167,35 @@ func TestIsImpersonating(t *testing.T) {
 	blank.AddCookie(&http.Cookie{Name: impersonateCookie, Value: ""})
 	if IsImpersonating(blank) {
 		t.Error("an empty cookie counted as an active switch")
+	}
+}
+
+// TestStopImpersonation_RejectsForgedCookie: a signed-in user who sets the
+// return cookie to an admin's ID by hand must not become that admin.
+func TestStopImpersonation_RejectsForgedCookie(t *testing.T) {
+	h := impersonateHandler(t, theAdmin, theUser)
+	stop := func(value string, actor *entity.User) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/admin/impersonate/stop", nil)
+		req.AddCookie(&http.Cookie{Name: impersonateCookie, Value: value})
+		req = req.WithContext(login.WithUser(req.Context(), actor, nil))
+		rec := httptest.NewRecorder()
+		h.stopImpersonation(rec, req)
+		return rec
+	}
+	if loc := stop(theAdmin.ID, theUser).Header().Get("Location"); loc != "/auth/login" {
+		t.Fatalf("forged bare-id cookie restored a session (Location %q)", loc)
+	}
+	// A genuine ticket issued for someone else is refused too.
+	ticket, err := h.midd.ImpersonationTicket(theAdmin.ID, "someone-else", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loc := stop(ticket, theUser).Header().Get("Location"); loc != "/auth/login" {
+		t.Fatalf("ticket for another target restored a session (Location %q)", loc)
+	}
+	// The real one works.
+	ticket, _ = h.midd.ImpersonationTicket(theAdmin.ID, theUser.ID, time.Minute)
+	if loc := stop(ticket, theUser).Header().Get("Location"); loc != "/admin/users" {
+		t.Fatalf("genuine ticket refused (Location %q)", loc)
 	}
 }

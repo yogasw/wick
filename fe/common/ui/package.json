@@ -30,6 +30,7 @@
     "ace-builds": "^1.44.0"
   },
   "scripts": {
-    "test:unit": "vitest run && node --test src/effort-ui.node-test.mjs"
+    "test:unit": "vitest run && node --test src/effort-ui.node-test.mjs src/passkey-bundle.node-test.mjs",
+    "build": "vite build"
   }
 }

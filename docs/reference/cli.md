@@ -6,10 +6,10 @@ outline: deep
 
 Wick ships two kinds of commands:
 
-- **Built-in commands** are hardcoded in the `wick` binary (`init`, `run`, `build`, `server`, `worker`, `all`, `skill`, `doctor`, `mcp`, `workflow`, `upgrade`, `version`). They work the same across every project and the behavior is fixed by the installed wick version.
+- **Built-in commands** are hardcoded in the `wick` binary (`init`, `run`, `build`, `server`, `worker`, `all`, `skill`, `doctor`, `pq`, `mcp`, `workflow`, `upgrade`, `version`). They work the same across every project and the behavior is fixed by the installed wick version.
 - **Task shortcuts** (`dev`, `setup`, `test`, `tidy`, `generate`) are thin wrappers that execute the matching task in your project's [`wick.yml`](./wick-yml). You can edit or extend those tasks per project; `wick run <task>` runs any arbitrary task defined there.
 
-Apps built by `wick build` also ship their own subcommand tree (`tray`, `server`, `worker`, `all`, `start`, `stop`, `status`, `service`, `config`, `mcp`, `uninstall`) — see the dedicated [App CLI Reference](./app-cli).
+Apps built by `wick build` also ship their own subcommand tree (`tray`, `server`, `worker`, `all`, `start`, `stop`, `status`, `service`, `config`, `pq`, `mcp`, `uninstall`) — see the dedicated [App CLI Reference](./app-cli).
 
 Run `wick --help` to print the current list.
 
@@ -190,6 +190,12 @@ Exits non-zero if any case fails. Useful in CI to gate workflow edits.
 
 ---
 
+### `wick pq`
+
+Use `keygen PRIVATE`, `public PRIVATE PUBLIC` and `bundle PUBLIC BUNDLE`
+for manual [key provisioning](./encrypted-fields#post-quantum-key-protection). Wick provisions keys automatically by default.
+These offline commands never overwrite existing keys.
+
 ### `wick doctor [binary]`
 
 Run a sequence of environment checks and print a summary. Each line reports `✓` (ok), `✗` (missing / broken), or `!` (warning). Exit code `0` when all required checks pass, `1` otherwise.
@@ -240,7 +246,7 @@ Example session (interactive):
 $ wick upgrade
 upgrade cli binary v0.1.13 -> v0.4.2? [Y/n]: y
 upgrade go.mod dep v0.1.13 -> v0.4.2? [Y/n]: y
-> go get github.com/yogasw/wick@v1.21.0
+> go get github.com/yogasw/wick@v1.22.0
 > go mod tidy
 Dockerfile: wick@v0.1.13 -> v0.4.2? [Y/n]: y
 ```

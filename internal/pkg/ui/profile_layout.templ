@@ -1,54 +1,40 @@
 package ui
 
-import "github.com/yogasw/wick/internal/entity"
+import (
+	"context"
+	"strconv"
 
-// ProfileTabKey identifies which tab should render as active.
+	"github.com/yogasw/wick/internal/entity"
+)
+
+// ProfileTabKey identifies the active page in the profile navigation.
 type ProfileTabKey string
 
 const (
-	ProfileTabAccount     ProfileTabKey = "account"
-	ProfileTabTokens      ProfileTabKey = "tokens"
-	ProfileTabConnections ProfileTabKey = "connections"
-	ProfileTabMCP         ProfileTabKey = "mcp"
-	ProfileTabAgents      ProfileTabKey = "agents"
+	ProfileTabAccount       ProfileTabKey = "account"
+	ProfileTabSecurity      ProfileTabKey = "security"
+	ProfileTabDevices       ProfileTabKey = "devices"
+	ProfileTabAppearance    ProfileTabKey = "appearance"
+	ProfileTabNotifications ProfileTabKey = "notifications"
+	ProfileTabTokens        ProfileTabKey = "tokens"
+	ProfileTabConnections   ProfileTabKey = "connections"
+	ProfileTabMCP           ProfileTabKey = "mcp"
 )
 
-// ProfileLayout is the shared chrome for every page under /profile/*.
-// Mirrors AdminLayout: a single sticky navbar carries the logo, the
-// "Profile" section label, the segmented tab pill group, and the
-// theme/user controls — so children render against the full
-// max-w-container width instead of a narrow account-style column.
+// ProfileLayout is the shared chrome for the profile and all its settings.
 templ ProfileLayout(title string, active ProfileTabKey, user *entity.User) {
 	@Layout(title) {
-		<!-- Same shape as AdminLayout, and for the same reason: five tabs, a
-		     brand, a theme picker and a user menu do not fit on one 360px
-		     line. Fixed at h-16 they did not wrap — they ran off the right
-		     edge and took the page's whole width with them. So the bar grows
-		     instead (min-h-16), and below md the tab group drops to its own
-		     full-width row under the brand. -->
 		<nav class="sticky top-0 z-50 flex min-h-16 items-center border-b border-white-300 dark:border-navy-600 bg-white-100 dark:bg-navy-700 shadow-sm">
-			<div class="mx-auto flex w-full max-w-container flex-wrap items-center justify-between md:justify-start gap-x-4 gap-y-3 px-6 py-3 md:py-0">
+			<div class="mx-auto flex w-full max-w-container flex-wrap items-center justify-between gap-3 px-6 py-3">
 				<div class="flex min-w-0 items-center gap-2">
 					<a href="/" class="inline-flex items-center gap-2 text-base font-semibold text-black-900 dark:text-white-100">
 						<span class="inline-block h-2 w-2 rounded-full bg-green-500"></span>
 						{ AppNameFromContext(ctx) }
 					</a>
 					<span class="text-black-600 dark:text-black-700">/</span>
-					<span class="flex items-center gap-1.5 text-sm font-medium text-black-800 dark:text-black-600">
-						<svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-							<path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.501 20.118a7.5 7.5 0 0 1 14.998 0A17.933 17.933 0 0 1 12 21.75c-2.676 0-5.216-.584-7.499-1.632Z"/>
-						</svg>
-						Profile
-					</span>
+					<span class="text-sm font-medium text-black-800 dark:text-black-600">Profile</span>
 				</div>
-				<div class="order-last flex w-full flex-wrap items-center gap-1 rounded-lg border border-white-300 dark:border-navy-600 bg-white-200 dark:bg-navy-800 p-1 md:order-none md:mr-auto md:w-auto">
-					@profileTab("/profile", "Account", active == ProfileTabAccount)
-					@profileTab("/profile/tokens", "Access Tokens", active == ProfileTabTokens)
-					@profileTab("/profile/connections", "Connected Apps", active == ProfileTabConnections)
-					@profileTab("/profile/mcp", "MCP", active == ProfileTabMCP)
-					@profileTab("/tools/agents", "Agents", active == ProfileTabAgents)
-				</div>
-				<div class="ml-auto flex items-center gap-3 md:order-last md:ml-0">
+				<div class="ml-auto flex items-center gap-3">
 					if user != nil {
 						@ThemePicker(ThemeByID(EffectiveTheme(user.Metadata.Theme)), EffectiveLightTheme(user.Metadata.LightTheme), EffectiveDarkTheme(user.Metadata.DarkTheme))
 					} else {
@@ -59,19 +45,104 @@ templ ProfileLayout(title string, active ProfileTabKey, user *entity.User) {
 				</div>
 			</div>
 		</nav>
-		{ children... }
+		<div class="mx-auto flex w-full max-w-container flex-col lg:flex-row">
+			<aside class="hidden px-4 py-8 lg:block lg:w-56 lg:shrink-0">
+				<div class="sticky top-16 self-start">
+					@profileNavigation(active)
+				</div>
+			</aside>
+			// Small screens: one scrollable row of pills instead of a
+			// collapsed dropdown, so the current section is always visible.
+			<nav aria-label="Profile settings" class="min-w-0 border-b border-white-300 dark:border-navy-600 px-4 py-3 lg:hidden">
+				<div class="flex gap-1 overflow-x-auto whitespace-nowrap">
+					for _, item := range profileNavItems() {
+						@profileTab(item.href, item.label, active == item.key, navBadge(ctx, item.key))
+					}
+				</div>
+			</nav>
+			<div class="min-w-0 flex-1">
+				{ children... }
+			</div>
+		</div>
 	}
 }
 
-templ profileTab(href string, label string, active bool) {
+type profileNavItem struct {
+	key   ProfileTabKey
+	href  string
+	label string
+	group string
+}
+
+// profileNavItems is the single list both navigations render from.
+func profileNavItems() []profileNavItem {
+	return []profileNavItem{
+		{ProfileTabAccount, "/profile", "Profile", "Account"},
+		{ProfileTabSecurity, "/profile?section=security", "Security", "Account"},
+		{ProfileTabDevices, "/profile/devices", "Devices", "Account"},
+		{ProfileTabAppearance, "/profile?section=appearance", "Appearance", "Account"},
+		{ProfileTabNotifications, "/profile?section=notifications", "Notifications", "Account"},
+		{ProfileTabTokens, "/profile/tokens", "Access Tokens", "Access & tools"},
+		{ProfileTabConnections, "/profile/connections", "Connected Apps", "Access & tools"},
+		{ProfileTabMCP, "/profile/mcp", "MCP", "Access & tools"},
+	}
+}
+
+type profileNavGroup struct {
+	title string
+	items []profileNavItem
+}
+
+func profileNavGroups() []profileNavGroup {
+	var out []profileNavGroup
+	for _, item := range profileNavItems() {
+		if len(out) == 0 || out[len(out)-1].title != item.group {
+			out = append(out, profileNavGroup{title: item.group})
+		}
+		out[len(out)-1].items = append(out[len(out)-1].items, item)
+	}
+	return out
+}
+
+// profileNavigation is the desktop sidebar: always a vertical list. It used
+// to switch direction with lg:flex-col, which fell back to wrapped rows
+// whenever the served stylesheet lacked that class.
+templ profileNavigation(active ProfileTabKey) {
+	<nav aria-label="Profile settings" class="flex flex-col gap-5">
+		for _, group := range profileNavGroups() {
+			<div class="flex flex-col gap-0.5">
+				<p class="px-3 pb-1 text-xs font-semibold uppercase tracking-wide text-black-700 dark:text-black-600">{ group.title }</p>
+				for _, item := range group.items {
+					@profileTab(item.href, item.label, active == item.key, navBadge(ctx, item.key))
+				}
+			</div>
+		}
+	</nav>
+}
+
+// navBadge is the count shown beside a profile tab (Devices only).
+func navBadge(ctx context.Context, key ProfileTabKey) int {
+	if key != ProfileTabDevices {
+		return 0
+	}
+	return DeviceAlertCount(ctx)
+}
+
+templ profileTab(href string, label string, active bool, badge int) {
 	<a
 		href={ templ.SafeURL(href) }
+		if active {
+			aria-current="page"
+		}
 		class={
-			"whitespace-nowrap rounded-md px-3 py-2 text-sm font-medium transition-colors sm:px-4",
-			templ.KV("bg-white-100 dark:bg-navy-700 text-black-900 dark:text-white-100 shadow-sm", active),
-			templ.KV("text-black-800 dark:text-black-600 hover:text-black-900 dark:hover:text-white-100", !active),
+			"flex shrink-0 items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
+			templ.KV("bg-white-300 dark:bg-navy-600 text-black-900 dark:text-white-100", active),
+			templ.KV("text-black-800 dark:text-black-600 hover:bg-white-200 dark:hover:bg-navy-700", !active),
 		}
 	>
-		{ label }
+		<span>{ label }</span>
+		if badge > 0 {
+			<span data-device-alert class="inline-flex min-w-5 items-center justify-center rounded-full bg-cau-400 px-1.5 text-xs font-semibold text-white-100" title="New sign-ins or approvals waiting">{ strconv.Itoa(badge) }</span>
+		}
 	</a>
 }

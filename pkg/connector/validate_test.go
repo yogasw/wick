@@ -82,3 +82,20 @@ func TestOpVisible(t *testing.T) {
 		t.Fatal("op without VisibleWhen is always visible")
 	}
 }
+
+func TestValidateModuleReadOnlyDestructive(t *testing.T) {
+	exec := func(c *Ctx) (any, error) { return nil, nil }
+	ro := OpReadOnly("list", "List", "list items", struct{}{}, exec, wickdocs.Docs{})
+	if !ro.ReadOnly || ro.Destructive {
+		t.Fatalf("OpReadOnly must set only ReadOnly: %+v", ro)
+	}
+	mod := Module{Meta: Meta{Key: "acme", Name: "Acme"}, Operations: []Category{Cat("Main", "", ro)}}
+	if err := ValidateModule(mod); err != nil {
+		t.Fatalf("read-only op: %v", err)
+	}
+	ro.Destructive = true
+	mod.Operations = []Category{Cat("Main", "", ro)}
+	if err := ValidateModule(mod); err == nil || !strings.Contains(err.Error(), "both read-only and destructive") {
+		t.Fatalf("want read-only + destructive rejected, got %v", err)
+	}
+}

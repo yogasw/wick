@@ -143,7 +143,7 @@ func TestOperations(t *testing.T) {
 	for _, c := range Operations() {
 		ops = append(ops, c.Ops...)
 	}
-	assert.Len(t, ops, 67)
+	assert.Len(t, ops, 70)
 	keys := make([]string, len(ops))
 	for i, op := range ops {
 		keys[i] = op.Key
@@ -164,7 +164,7 @@ func TestOperations(t *testing.T) {
 		"get_commit", "compare_commits",
 		"search_issues", "search_repos", "search_code",
 		"list_collaborators", "create_repo", "update_repo",
-		"list_workflows", "list_workflow_runs", "list_run_jobs", "get_job_log", "dispatch_workflow",
+		"list_workflows", "list_workflow_runs", "list_run_jobs", "get_job_log", "list_run_artifacts", "get_run_artifact", "download_run_artifact", "dispatch_workflow",
 		"list_hooks", "create_hook",
 		"list_rulesets", "get_ruleset", "get_branch_rules", "list_environments", "get_environment",
 		"validate_repo_setup", "token_access",

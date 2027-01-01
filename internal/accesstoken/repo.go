@@ -32,8 +32,7 @@ func (r *Repo) ListActiveByUser(ctx context.Context, userID string) ([]entity.Pe
 	return rows, err
 }
 
-// FindByHash looks up an active token by its SHA-256 hash. Returns
-// gorm.ErrRecordNotFound when no active row matches.
+// FindByHash looks up a non-revoked token, including paused tokens, by its hash.
 func (r *Repo) FindByHash(ctx context.Context, hash string) (*entity.PersonalAccessToken, error) {
 	var t entity.PersonalAccessToken
 	err := r.db.WithContext(ctx).
@@ -96,4 +95,23 @@ func (r *Repo) RevokeAny(ctx context.Context, id string) error {
 	return r.db.WithContext(ctx).Model(&entity.PersonalAccessToken{}).
 		Where("id = ? AND revoked_at IS NULL", id).
 		Update("revoked_at", &now).Error
+}
+
+// SetPaused updates only a non-revoked token belonging to the signed-in user.
+func (r *Repo) SetPaused(ctx context.Context, id, userID string, paused bool) error {
+	now := time.Now()
+	values := map[string]any{"paused_at": now}
+	if !paused {
+		values = map[string]any{"paused_at": nil, "resumed_at": now}
+	}
+	result := r.db.WithContext(ctx).Model(&entity.PersonalAccessToken{}).
+		Where("id = ? AND user_id = ? AND revoked_at IS NULL", id, userID).
+		Updates(values)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }

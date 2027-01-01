@@ -88,7 +88,7 @@ type alertsSetInput struct {
 
 func peopleOps(h *handlers) []connector.Operation {
 	return []connector.Operation{
-		connector.Op("user_list", "List Users",
+		connector.OpReadOnly("user_list", "List Users",
 			"List wick accounts with role, approval and tags. status=pending lists who waits for approval. Access: ADMIN ONLY. UI: <app_url>/admin/users.",
 			userListInput{}, h.userList, wickdocs.Docs{}),
 		connector.Op("user_approve", "Approve User",
@@ -103,7 +103,7 @@ func peopleOps(h *handlers) []connector.Operation {
 		connector.Op("user_set_tags", "Set User Tags",
 			"Give or take tags from an approved account, by tag name or id. Returns the tags it has afterwards. Access: ADMIN ONLY. UI: <app_url>/admin/users.",
 			userTagsInput{}, h.userSetTags, wickdocs.Docs{}),
-		connector.Op("tag_list", "List Tags",
+		connector.OpReadOnly("tag_list", "List Tags",
 			"List tags with flags and how many users / items carry each. Access: ADMIN ONLY. UI: <app_url>/admin/tags.",
 			emptyInput{}, h.tagList, wickdocs.Docs{}),
 		connector.Op("tag_create", "Create Tag",
@@ -115,13 +115,13 @@ func peopleOps(h *handlers) []connector.Operation {
 		connector.OpDestructive("tag_delete", "Delete Tag",
 			"Delete a tag; everyone and everything carrying it loses it. Access: ADMIN ONLY. UI: <app_url>/admin/tags.",
 			tagDeleteInput{}, h.tagDelete, wickdocs.Docs{}),
-		connector.Op("signup_get", "Get Sign-up Settings",
+		connector.OpReadOnly("signup_get", "Get Sign-up Settings",
 			"Google sign-in sign-up settings: auto_register, auto_approve_domains, auto_approve_tags, allowed_domains. The auto-approve domains and tags apply to chat-channel registrations (Slack) too. Access: ADMIN ONLY. UI: <app_url>/admin/advanced/sso.",
 			emptyInput{}, h.signupGet, wickdocs.Docs{}),
 		connector.Op("signup_set", "Set Sign-up Settings",
 			"Change auto-register, the auto-approve / allowed email domains, and the tags auto-approved accounts receive. Auto-approved accounts are plain users, never admin. Access: ADMIN ONLY. UI: <app_url>/admin/advanced/sso.",
 			signupSetInput{}, h.signupSet, wickdocs.Docs{}),
-		connector.Op("user_alerts_get", "Get Account Alert Targets",
+		connector.OpReadOnly("user_alerts_get", "Get Account Alert Targets",
 			"Where admin notices about accounts (new user waiting, user approved, account needs linking) go, plus the chat doors (instance keys) the caller is linked on, to build a target from. Access: ADMIN ONLY.",
 			emptyInput{}, h.alertsGet, wickdocs.Docs{}),
 		connector.Op("user_alerts_set", "Set Account Alert Targets",

@@ -6,6 +6,8 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+
+	"github.com/yogasw/wick/internal/pqwrap"
 )
 
 func Execute(tpl, designSystem, installScripts embed.FS) {
@@ -31,6 +33,7 @@ func Execute(tpl, designSystem, installScripts embed.FS) {
 	root.AddCommand(memoryCmd())
 	root.AddCommand(workflowCmd())
 	root.AddCommand(pluginCmd())
+	root.AddCommand(pqwrap.Command())
 	root.AddCommand(versionCmd())
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

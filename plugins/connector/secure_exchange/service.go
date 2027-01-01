@@ -50,23 +50,26 @@ func New(db *gorm.DB, crypt cryptor) *Service {
 // Receipt includes a narrowly scoped grant on create only. Status never
 // reissues credentials.
 type Receipt struct {
-	ID        string         `json:"id"`
-	Direction string         `json:"direction"`
-	Expires   time.Time      `json:"expires"`
-	Ready     bool           `json:"ready"`
-	Once      bool           `json:"once"`
-	Link      string         `json:"link"`
-	Transfer  *transferGrant `json:"transfer,omitempty"`
-	WakeOn    string         `json:"wake_on,omitempty"`
+	ID           string         `json:"id"`
+	Direction    string         `json:"direction"`
+	Expires      time.Time      `json:"expires"`
+	Ready        bool           `json:"ready"`
+	Once         bool           `json:"once"`
+	Link         string         `json:"link"`
+	Transfer     *transferGrant `json:"transfer,omitempty"`
+	WakeOn       string         `json:"wake_on,omitempty"`
+	Mode         string         `json:"mode,omitempty"`
+	OutputFormat string         `json:"output_format,omitempty"`
 }
 
 type transferGrant struct {
-	URL            string `json:"url"`
-	Action         string `json:"action"`
-	Key            string `json:"key"`
-	PasswordMode   string `json:"password_mode,omitempty"`
-	ReadPassword   string `json:"read_password,omitempty"`
-	MaxUploadBytes int    `json:"max_upload_bytes,omitempty"`
+	URL            string                `json:"url"`
+	Action         string                `json:"action"`
+	Key            string                `json:"key"`
+	PasswordMode   string                `json:"password_mode,omitempty"`
+	ReadPassword   string                `json:"read_password,omitempty"`
+	MaxUploadBytes int                   `json:"max_upload_bytes,omitempty"`
+	Request        *transferInstructions `json:"request,omitempty"`
 }
 
 type keys struct {
@@ -74,6 +77,7 @@ type keys struct {
 	TerminalRead                           string
 	CustomPassword                         bool
 	ID, Write, Read, Share, Password, Name string
+	Structured                             *structuredTemplate `json:",omitempty"`
 }
 
 func random() string {
@@ -115,15 +119,24 @@ func receipt(p Exchange, origin string) Receipt {
 	return receiptAt(p, root)
 }
 
+// withStructured reports only the mode and output format on control receipts.
+func (r Receipt) withStructured(spec *structuredTemplate) Receipt {
+	if spec != nil {
+		r.Mode = spec.Mode
+		r.OutputFormat = spec.Format
+	}
+	return r
+}
+
 func receiptAt(p Exchange, root string) Receipt {
 	return Receipt{ID: p.ID, Direction: p.Direction, Expires: p.Expires, Ready: p.Ready, Once: p.Once, Link: root + "/#" + p.ID, WakeOn: key + ":" + readyTopic(p.ID)}
 }
 
 func (s *Service) create(ctx context.Context, owner, dir, ttl string, repeat bool) (Exchange, error) {
-	return s.createWithGrant(ctx, owner, dir, ttl, repeat, nil, "")
+	return s.createWithGrant(ctx, owner, dir, ttl, repeat, nil, "", nil)
 }
 
-func (s *Service) createWithGrant(ctx context.Context, owner, dir, ttl string, repeat bool, grant *transferGrant, mode string) (Exchange, error) {
+func (s *Service) createWithGrant(ctx context.Context, owner, dir, ttl string, repeat bool, grant *transferGrant, mode string, spec *structuredTemplate) (Exchange, error) {
 	if ttl == "" {
 		ttl = "10m"
 	}
@@ -131,7 +144,7 @@ func (s *Service) createWithGrant(ctx context.Context, owner, dir, ttl string, r
 	if owner == "" || !ok || (dir != "to_browser" && dir != "to_shell" && dir != "share") {
 		return Exchange{}, errors.New("invalid transfer options")
 	}
-	k := keys{ID: random(), Write: random(), Read: random()}
+	k := keys{ID: random(), Write: random(), Read: random(), Structured: spec}
 	if dir == "share" || grant != nil && dir == "to_browser" {
 		k.Share = random()
 	}
@@ -220,14 +233,23 @@ func (s *Service) Control(ctx context.Context, owner, origin string, args map[st
 		if dir == "to_browser" || dir == "to_shell" {
 			grant = &transferGrant{}
 		}
-		p, err := s.createWithGrant(ctx, owner, dir, ttl, repeat, grant, mode)
+		inputMode, _ := args["mode"].(string)
+		format, _ := args["output_format"].(string)
+		templateText, _ := args["template"].(string)
+		fieldsJSON, _ := args["fields_json"].(string)
+		spec, err := parseStructured(dir, inputMode, format, templateText, fieldsJSON)
 		if err != nil {
 			return Receipt{}, err
 		}
-		result := receipt(p, origin)
+		p, err := s.createWithGrant(ctx, owner, dir, ttl, repeat, grant, mode, spec)
+		if err != nil {
+			return Receipt{}, err
+		}
+		result := receipt(p, origin).withStructured(spec)
 		if grant != nil {
 			root, _, _ := strings.Cut(result.Link, "/#")
 			grant.URL = root + "/public"
+			describeGrant(p.ID, grant)
 			result.Transfer = grant
 			if dir == "to_browser" {
 				_, k, ok := s.load(ctx, p.ID)
@@ -243,8 +265,8 @@ func (s *Service) Control(ctx context.Context, owner, origin string, args map[st
 	if op == "grant_receive" {
 		return s.grantReceive(ctx, owner, origin, id)
 	}
-	if p, _, ok := s.find(ctx, id, owner, ""); ok && op == "status" {
-		return receipt(p, origin), nil
+	if p, k, ok := s.find(ctx, id, owner, ""); ok && op == "status" {
+		return receipt(p, origin).withStructured(k.Structured), nil
 	}
 	return Receipt{}, errors.New("transfer unavailable")
 }
@@ -267,9 +289,10 @@ func (s *Service) grantReceive(ctx context.Context, owner, origin, id string) (R
 	if updated.Error != nil || updated.RowsAffected != 1 {
 		return Receipt{}, errors.New("transfer changed; check status and try again")
 	}
-	rec := receipt(p, origin)
+	rec := receipt(p, origin).withStructured(k.Structured)
 	root, _, _ := strings.Cut(rec.Link, "/#")
 	rec.Transfer = &transferGrant{URL: root + "/public", Action: "take", Key: k.TerminalRead}
+	describeGrant(p.ID, rec.Transfer)
 	return rec, nil
 }
 
@@ -294,6 +317,10 @@ func (s *Service) grantUpload(ctx context.Context, owner, root, id string) (Rece
 	}
 	rec := receiptAt(p, root)
 	rec.Transfer = &transferGrant{URL: root + "/public", Action: "send", Key: k.Write, MaxUploadBytes: 64 << 10}
+	if k.CustomPassword {
+		rec.Transfer.PasswordMode = "custom"
+	}
+	describeGrant(p.ID, rec.Transfer)
 	return rec, nil
 }
 

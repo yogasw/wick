@@ -1,4 +1,4 @@
-// Package sso manages SSO provider credentials (currently Google OAuth).
+// Package sso manages SSO provider credentials (Google OAuth and Cloudflare Access).
 // Credentials live in the `sso_providers` table and are cached in
 // memory after Bootstrap — lookups don't touch the DB. Saving a
 // provider via the admin UI refreshes the cache, so OAuth wiring
@@ -44,7 +44,7 @@ func NewService(db *gorm.DB) *Service {
 func (s *Service) Bootstrap(ctx context.Context) error {
 	// Seed the provider rows we care about. New providers get added
 	// here as we support them.
-	for _, provider := range []string{entity.SSOProviderGoogle} {
+	for _, provider := range []string{entity.SSOProviderGoogle, entity.SSOProviderCloudflare} {
 		if err := s.repo.EnsureProvider(ctx, provider); err != nil {
 			return fmt.Errorf("ensure provider %s: %w", provider, err)
 		}
@@ -76,7 +76,7 @@ func (s *Service) List() []entity.SSOProvider {
 	defer s.mu.RUnlock()
 	out := make([]entity.SSOProvider, 0, len(s.cache))
 	// Iterate in a stable order — follow the seed list above.
-	for _, provider := range []string{entity.SSOProviderGoogle} {
+	for _, provider := range []string{entity.SSOProviderGoogle, entity.SSOProviderCloudflare} {
 		if p, ok := s.cache[provider]; ok {
 			out = append(out, p)
 		}
@@ -94,13 +94,12 @@ func (s *Service) Get(provider string) (entity.SSOProvider, bool) {
 }
 
 // AnyEnabled reports whether at least one provider has Enabled=true
-// and non-empty credentials. Used by the login page to decide whether
-// to render the "Continue with Google" button.
+// and valid configuration.
 func (s *Service) AnyEnabled() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, p := range s.cache {
-		if p.Enabled && p.ClientID != "" && p.ClientSecret != "" {
+		if providerEnabled(p) {
 			return true
 		}
 	}
@@ -109,9 +108,11 @@ func (s *Service) AnyEnabled() bool {
 
 // UpdateInput is the editable part of a provider row.
 type UpdateInput struct {
-	ClientID     string
-	ClientSecret string
-	Enabled      bool
+	ClientID             string
+	ClientSecret         string
+	CloudflareTeamDomain string
+	CloudflareAudience   string
+	Enabled              bool
 	// AllowedDomains: comma-separated; empty = any domain may sign in.
 	AllowedDomains string
 	// AutoApproveDomains: comma-separated; empty = nobody is auto-approved.
@@ -124,6 +125,19 @@ type UpdateInput struct {
 
 // Update writes new settings for a provider and refreshes the cache.
 func (s *Service) Update(ctx context.Context, provider string, in UpdateInput) error {
+	if provider != entity.SSOProviderGoogle && provider != entity.SSOProviderCloudflare {
+		return fmt.Errorf("unknown SSO provider")
+	}
+	if provider == entity.SSOProviderCloudflare {
+		in.DisableAutoRegister = true
+		in.AutoApproveDomains = ""
+		in.AutoApproveTags = ""
+		in.CloudflareTeamDomain = strings.TrimSpace(in.CloudflareTeamDomain)
+		in.CloudflareAudience = strings.TrimSpace(in.CloudflareAudience)
+		if in.Enabled && (!validCloudflareTeam(in.CloudflareTeamDomain) || !validCloudflareAudience(in.CloudflareAudience)) {
+			return fmt.Errorf("Cloudflare Access requires an HTTPS team domain and application AUD tag")
+		}
+	}
 	in.AllowedDomains = normalizeDomains(in.AllowedDomains)
 	in.AutoApproveDomains = normalizeDomains(in.AutoApproveDomains)
 	in.AutoApproveTags = normalizeIDs(in.AutoApproveTags)

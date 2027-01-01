@@ -27,6 +27,10 @@ type createInput struct {
 	Direction    string `wick:"required;desc=to_shell for browser uploads, to_browser for terminal uploads, share for a browser-created recipient link."`
 	TTL          string `wick:"desc=10m (default), 1h, 1d, 7d or 30d."`
 	Repeat       bool   `wick:"desc=Explicitly allow repeated access until expiry. Default is one read."`
+	Mode         string `wick:"desc=standard (default file/private text), template (empty NAME= lines), or form (blank structured fields). Template/form require to_shell."`
+	Template     string `wick:"textarea;desc=For template mode: empty NAME= lines, one field per line, no values. The user fills values in the browser."`
+	FieldsJSON   string `wick:"textarea;desc=For form mode: JSON array of 1–32 field metadata objects: name, optional label, type (text, secret, textarea), required, optional placeholder/help. Never include actual values or defaults."`
+	OutputFormat string `wick:"desc=Structured output: env, txt or json. Default env for template, json for form."`
 }
 type statusInput struct {
 	ID string `wick:"required;desc=Receipt ID from create."`
@@ -54,11 +58,11 @@ func Module() connector.Module {
 		Configs: entity.StructToConfigs(Config{}),
 		Operations: []connector.Category{
 			connector.Cat("Exchange", "Private files and text",
-				connector.Op("create", "Create exchange", "Return a browser link and a one-transfer terminal key. Send file contents and custom passwords directly to the upload endpoint.",
+				connector.Op("create", "Create exchange", "Return a browser link and a one-transfer terminal key with exact POST URL, required header names, raw-body rules and CLI example. For to_browser use X-Connector-Exchange-ID, -Action, -Key, -Name on the Wick mount; never JSON/form data or secret values in MCP. For to_shell optionally request blank template/form fields.",
 					createInput{}, createOp, wickdocs.Docs{}),
 				connector.Op("status", "Check exchange", "Check a receipt belonging to the current account without reading its payload.",
 					statusInput{}, statusOp, wickdocs.Docs{}),
-				connector.Op("grant_receive", "Authorize terminal receive", "Return a temporary read key for an incoming exchange owned by the current account. Do not fetch or print its payload in MCP.",
+				connector.Op("grant_receive", "Authorize terminal receive", "Return a temporary read key and exact POST/CLI instructions for an incoming exchange owned by the current account. Do not fetch or print its payload in MCP.",
 					statusInput{}, grantReceiveOp, wickdocs.Docs{}),
 				connector.Op("receive_file", "Save incoming transfer to a private file", "Save an incoming transfer owned by the current account. Returns only the local file path, original filename, and byte count. Needs no transfer key.",
 					receiveInput{}, receiveFileOp, wickdocs.Docs{})),
@@ -120,7 +124,12 @@ func receiveFileOp(c *connector.Ctx) (any, error) {
 }
 
 func createOp(c *connector.Ctx) (any, error) {
-	return execute(c, map[string]any{"action": "create", "direction": c.Input("direction"), "ttl": c.Input("ttl"), "repeat": c.InputBool("repeat"), "password_mode": c.Input("password_mode")})
+	return execute(c, map[string]any{
+		"action": "create", "direction": c.Input("direction"), "ttl": c.Input("ttl"),
+		"repeat": c.InputBool("repeat"), "password_mode": c.Input("password_mode"),
+		"mode": c.Input("mode"), "template": c.Input("template"), "fields_json": c.Input("fields_json"),
+		"output_format": c.Input("output_format"),
+	})
 }
 
 func statusOp(c *connector.Ctx) (any, error) {

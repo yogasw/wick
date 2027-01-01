@@ -14,7 +14,7 @@ import (
 func stopAfterStart(t *testing.T, h *Handler) *httptest.ResponseRecorder {
 	t.Helper()
 	start := startAs(h, theAdmin, theUser.ID)
-	assertSwitchedTo(t, start, theAdmin.ID)
+	assertSwitchedTo(t, h, start, theAdmin.ID, theUser.ID)
 
 	req := httptest.NewRequest(http.MethodPost, "/admin/impersonate/stop", nil)
 	for _, c := range start.Result().Cookies() {

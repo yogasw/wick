@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createOwnerPairing } from '../src/owner-client.js';
+
+const fp = 'f'.repeat(43);
+const ticket = 't'.repeat(43);
+const now = () => 1_760_000_000_000;
+
+test('pairing sends one same-origin POST with only label and fingerprint', async () => {
+  const calls = [];
+  const result = await createOwnerPairing({ label: 'Laptop A', fingerprint: fp }, {
+    now,
+    request: async (path, init) => {
+      calls.push(path);
+      assert.equal(init.method, 'POST');
+      assert.equal(init.mode, 'same-origin');
+      assert.equal(init.credentials, 'same-origin');
+      assert.equal(init.redirect, 'manual');
+      assert.equal(init.headers.Authorization, undefined);
+      assert.deepEqual(JSON.parse(init.body), { label: 'Laptop A', fingerprint: fp });
+      return Response.json({ ticket, expiresAt: now() + 300_000, extra: 'ignored' }, { status: 201 });
+    },
+  });
+  assert.deepEqual(calls, ['/v1/pairings']);
+  assert.deepEqual(result, { ticket, expiresAt: now() + 300_000 });
+});
+
+test('pairing input is checked before any request', async () => {
+  let called = false;
+  const request = async () => { called = true; return Response.json({}); };
+  for (const input of [
+    { label: '', fingerprint: fp }, { label: ' ', fingerprint: fp }, { label: 'x'.repeat(81), fingerprint: fp },
+    { label: 'ok\nbad', fingerprint: fp }, { label: 'ok', fingerprint: 'short' }, { label: 'ok', fingerprint: fp + '=' },
+  ]) {
+    await assert.rejects(createOwnerPairing(input, { request, now }), { code: 'invalid_pairing' });
+  }
+  assert.equal(called, false);
+});
+
+test('pairing maps denials and limits and rejects odd tickets', async () => {
+  const cases = [
+    [new Response(null, { status: 401 }), 'access_required'],
+    [new Response(null, { status: 403 }), 'access_required'],
+    [Response.json({ error: 'registry_limit' }, { status: 429 }), 'registry_limit'],
+    [Response.json({ error: 'invalid_label' }, { status: 400 }), 'invalid_request'],
+    [Response.json({ error: 'registry_unavailable' }, { status: 500 }), 'unavailable'],
+    [Response.json({ ticket: 'short', expiresAt: now() + 300_000 }, { status: 201 }), 'invalid_response'],
+    [Response.json({ ticket, expiresAt: now() + 3_600_000 }, { status: 201 }), 'invalid_response'],
+    [Response.json({ ticket, expiresAt: 'soon' }, { status: 201 }), 'invalid_response'],
+  ];
+  for (const [response, code] of cases) {
+    await assert.rejects(createOwnerPairing({ label: 'Laptop A', fingerprint: fp }, {
+      now, request: async () => response,
+    }), { code });
+  }
+});
+
+test('a readonly Worker refusal is reported as read_only, other 403s as access_required', async () => {
+  const pair = (response) => createOwnerPairing({ label: 'Laptop A', fingerprint: fp }, { now, request: async () => response });
+  await assert.rejects(pair(Response.json({ error: 'read_only' }, { status: 403 })), { code: 'read_only' });
+  await assert.rejects(pair(Response.json({ error: 'origin_required' }, { status: 403 })), { code: 'access_required' });
+});

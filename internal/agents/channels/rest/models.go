@@ -124,9 +124,8 @@ func (c *Channel) handleModels(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, msg)
 		return
 	}
-	cl, status, msg := c.authBearer(r)
-	if status != 0 {
-		writeError(w, status, msg)
+	cl, ok := c.authBearer(w, r)
+	if !ok {
 		return
 	}
 	agents := agentModels(r.Context(), cl.UserID)

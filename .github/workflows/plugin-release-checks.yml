@@ -1,0 +1,24 @@
+name: Plugin release checks
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - '.github/workflows/plugin-release-checks.yml'
+      - '.github/workflows/release-plugins.yml'
+      - 'scripts/ci/select-release-plugins.sh'
+      - 'scripts/ci/test-select-release-plugins.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Validate release selection
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run isolated regression cases
+        run: bash scripts/ci/test-select-release-plugins.sh

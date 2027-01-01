@@ -9,6 +9,11 @@ A **plugin** is a connector, tool, job, or service shipped as a standalone binar
 
 From the LLM's side a plugin connector is indistinguishable from a built-in one — same `tool_id` shape, same encrypted fields, same audit trail, same tag-based access control. The difference is purely packaging.
 
+The official catalog can replace a build at the same version. Use
+`update_available` or marketplace `can_update` even when version strings match.
+A one-time update can establish the archive hash for an older installation.
+The original tag does not preserve the old ZIP after replacement.
+
 ## The four kinds
 
 | Kind | Lifetime | Reached by | Notes |
@@ -70,6 +75,29 @@ You can install without the catalog too:
 <app> plugin install ./my-connector/                          # a built {binary, plugin.json} dir
 <app> plugin install https://example.com/foo-0.1.0-linux-arm64.zip
 ```
+
+### From an admin agent: Wick Manager Marketplace
+
+- `wick_manager_plugin_list` returns the official catalog, configured sources, installed packages,
+  available releases, and host compatibility for connector, tool, job and
+  service plugins. Check `releases` for `installed_version`, `release_version`,
+  `status`, `can_install` and `can_update`.
+- `wick_manager_plugin_install` takes `key` and `kind` and rejects an already
+  installed package. Pass `source_id` for a configured source and optionally
+  `version` for an exact published release. Otherwise it selects the newest
+  compatible release the catalog offers.
+- `wick_manager_plugin_update` takes `key` and `kind`, and selects a newer
+  compatible release from the recorded source. Pass the exact destination
+  `version` to pin a release or intentionally roll back. Unordered version
+  labels require an explicit selection. If an exact version is unavailable,
+  nothing is changed. GitHub sources can resolve older tags; a URL index can
+  only provide versions it lists.
+- `wick_manager_plugin_uninstall` takes only `key` and `kind`. It unloads and
+  removes the package currently installed and retains its configuration.
+  Confirm the target with the admin before any mutation, then re-list.
+- These operations use the same Marketplace installers as Admin → Plugins.
+  They do not publish a GitHub release, accept URLs or files, or configure an
+  installed connector. Job plugins may require a restart to begin running.
 
 ### From an agent: the Plugins connector
 

@@ -256,6 +256,19 @@ function getBase(): string {
   return document.getElementById("app")?.dataset.base ?? "";
 }
 
+// Only the core terminal gate may redirect this UI. A successful challenge
+// returns to the page, never to the API URL or an automatic mutation replay.
+function openProviderTerminalPasskey(response: Response): void {
+  if (response.status !== 428) return;
+  const gate = response.headers.get("X-Wick-Sensitive-Passkey");
+  if (gate !== "provider-terminal") return;
+  const query = new URLSearchParams({
+    gate,
+    next: window.location.pathname + window.location.search,
+  });
+  window.location.assign(`/auth/passkey/verify?${query}`);
+}
+
 /* get/post/del are shared with sibling api modules (logintty.ts) — one
    fetch wrapper for the whole SPA, per the dedup rule. */
 export async function get<T>(path: string): Promise<T> {
@@ -264,6 +277,7 @@ export async function get<T>(path: string): Promise<T> {
     headers: { "Accept": "application/json" },
   });
   if (!resp.ok) {
+    openProviderTerminalPasskey(resp);
     const body = await resp.text().catch(() => "");
     throw new ApiError(resp.status, body || `HTTP ${resp.status}`);
   }
@@ -281,6 +295,7 @@ export async function post<T>(path: string, body?: unknown): Promise<T> {
   const resp = await fetch(path, init);
   if (resp.type === "opaqueredirect" || resp.status === 303) return undefined as unknown as T;
   if (!resp.ok) {
+    openProviderTerminalPasskey(resp);
     const text = await resp.text().catch(() => "");
     throw new ApiError(resp.status, text || `HTTP ${resp.status}`);
   }

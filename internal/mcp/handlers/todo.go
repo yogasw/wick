@@ -223,12 +223,23 @@ func WickTodo(w http.ResponseWriter, r *http.Request, req RPCRequest, rsp Respon
 // argument first, then the header every agent spawn carries. Shared by the
 // checklist store and the goal latch so the two can never disagree about
 // which session they are writing to.
+//
+// Only a session the caller may act in is returned (see SessionTrusted):
+// an argument naming somebody else's session falls back to the call's own
+// session, and a session that is not the caller's at all resolves to "",
+// which the callers report as skipped. Without this any approved caller
+// could overwrite another session's checklist or plant a goal that keeps
+// its agent running.
 func resolveTodoSession(r *http.Request, arg string) string {
-	if sid := strings.TrimSpace(arg); sid != "" {
+	if r == nil {
+		return ""
+	}
+	ctx := r.Context()
+	if sid := strings.TrimSpace(arg); sid != "" && SessionTrusted(ctx, sid) {
 		return sid
 	}
-	if r != nil {
-		return SessionOf(r)
+	if sid := SessionOf(r); sid != "" && SessionTrusted(ctx, sid) {
+		return sid
 	}
 	return ""
 }

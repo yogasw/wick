@@ -9,6 +9,7 @@ import (
 
 	"github.com/yogasw/wick/internal/accesstoken"
 	"github.com/yogasw/wick/internal/connectors"
+	"github.com/yogasw/wick/internal/credentialpause"
 	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/login"
 	"github.com/yogasw/wick/internal/mcp/handlers"
@@ -25,9 +26,8 @@ type userResolver interface {
 // while the OAuth server isn't wired (Phase C); when present it gets
 // every bearer that doesn't carry the wick_pat_ prefix.
 //
-// Returns user_id on success; ErrInvalid (or any error) on mismatch
-// — the middleware reports a single uniform 401, so callers can't
-// distinguish "wrong format" from "wrong token".
+// Returns user_id on success. Only a recognized, paused credential gets
+// dashboard guidance. Other validation failures get a uniform 401.
 type oauthValidator interface {
 	Authenticate(ctx context.Context, token string) (userID string, err error)
 }
@@ -169,6 +169,14 @@ func (m *AuthMiddleware) Wrap(next http.Handler) http.Handler {
 		}
 
 		userID, err := m.resolveToken(r.Context(), token)
+		if errors.Is(err, credentialpause.ErrPaused) {
+			path := credentialpause.ConnectionsPage
+			if strings.HasPrefix(token, accesstoken.Prefix) {
+				path = credentialpause.TokenPage
+			}
+			credentialpause.WriteResponse(w, path, false)
+			return
+		}
 		if err != nil {
 			m.reject(w, "invalid_token")
 			return

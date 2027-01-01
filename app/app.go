@@ -45,6 +45,7 @@ import (
 	"github.com/yogasw/wick/internal/pkg/logfiles"
 	"github.com/yogasw/wick/internal/pkg/upgrade"
 	"github.com/yogasw/wick/internal/pkg/worker"
+	"github.com/yogasw/wick/internal/pqwrap"
 	"github.com/yogasw/wick/internal/systemtray"
 	"github.com/yogasw/wick/internal/tools"
 	"github.com/yogasw/wick/internal/updater"
@@ -686,7 +687,7 @@ func Run() {
 		serverCmd, workerCmd, allCmd,
 		startCmd, stopCmd, restartCmd, reloadCmd, statusCmd, svcCmd,
 		mcpCmd, trayCmd,
-		configCmd(), pluginCmd(), uninstallCmd(),
+		configCmd(), pqwrap.Command(), pluginCmd(), uninstallCmd(),
 		versionCmd,
 		agentExecCmd(),
 		agentChannelCmd(),

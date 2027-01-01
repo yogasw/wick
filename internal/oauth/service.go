@@ -19,10 +19,9 @@
 //     explicitly requires PKCE for all clients, so the simplification
 //     costs us nothing.
 //   - The user-agent dance reuses wick's existing cookie session: at
-//     /authorize we check for a logged-in user, redirect to /auth/login
-//     if missing, and treat the post-login redirect as implicit
-//     consent (an admin-only consent UI is a follow-up; out of scope
-//     for the first cut).
+//     /auth/oauth/authorize we check for a logged-in user, redirect to
+//     /auth/login if missing, then render the explicit consent page.
+//     The advertised /oauth/authorize redirects to this browser route.
 //   - Refresh tokens rotate on every redemption per OAuth BCP. Reuse
 //     of a rotated refresh triggers chain-wide revocation.
 package oauth
@@ -40,6 +39,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/yogasw/wick/internal/credentialpause"
 	"github.com/yogasw/wick/internal/entity"
 )
 
@@ -168,6 +168,9 @@ func (s *Service) IssueAuthCode(ctx context.Context, p IssueAuthCodeParams) (str
 	if p.CodeChallengeMethod != "S256" {
 		return "", errors.New("code_challenge_method must be S256")
 	}
+	if err := s.repo.requireGrantActive(ctx, p.UserID, p.ClientID); err != nil {
+		return "", err
+	}
 	code, err := randomHex(32)
 	if err != nil {
 		return "", fmt.Errorf("generate code: %w", err)
@@ -208,17 +211,19 @@ func (s *Service) ExchangeAuthCode(ctx context.Context, code, clientID, redirect
 	if code == "" || clientID == "" || codeVerifier == "" {
 		return nil, ErrInvalid
 	}
-	row, err := s.repo.ConsumeAuthCode(ctx, code)
+	row, err := s.repo.ConsumeAuthCode(ctx, code, func(repo *Repo, row *entity.OAuthAuthorizationCode) error {
+		if row.ClientID != clientID || row.RedirectURI != redirectURI {
+			return ErrInvalid
+		}
+		if !verifyPKCE(codeVerifier, row.CodeChallenge, row.CodeChallengeMethod) {
+			return ErrInvalid
+		}
+		return repo.requireGrantActive(ctx, row.UserID, clientID)
+	})
+	if errors.Is(err, credentialpause.ErrPaused) {
+		return nil, err
+	}
 	if err != nil {
-		return nil, ErrInvalid
-	}
-	if row.ClientID != clientID {
-		return nil, ErrInvalid
-	}
-	if row.RedirectURI != redirectURI {
-		return nil, ErrInvalid
-	}
-	if !verifyPKCE(codeVerifier, row.CodeChallenge, row.CodeChallengeMethod) {
 		return nil, ErrInvalid
 	}
 	return s.mintTokenPair(ctx, clientID, row.UserID, row.Scope, nil)
@@ -243,6 +248,9 @@ func (s *Service) ExchangeRefreshToken(ctx context.Context, refresh, clientID st
 	if row.RevokedAt != nil || time.Now().After(row.ExpiresAt) {
 		_ = s.repo.RevokeChain(ctx, row.ID)
 		return nil, ErrInvalid
+	}
+	if err := s.repo.requireGrantActive(ctx, row.UserID, clientID); err != nil {
+		return nil, err
 	}
 	pair, err := s.mintTokenPair(ctx, clientID, row.UserID, row.Scope, &row.ID)
 	if err != nil {
@@ -308,6 +316,28 @@ func (s *Service) ListGrants(ctx context.Context, userID string) ([]Grant, error
 	return s.repo.ListGrantsByUser(ctx, userID)
 }
 
+// GrantStatus reports whether the user's grant for clientID is paused.
+func (s *Service) GrantStatus(ctx context.Context, userID, clientID string) (credentialpause.Status, error) {
+	return s.repo.GrantStatus(ctx, userID, clientID)
+}
+
+// ResumeForConsent clears a pause when the owner approves the app again on
+// the consent page. A fresh sign-in plus an explicit approval is a stronger
+// signal than the dashboard Resume button, so it is not refused. It is a
+// no-op when the grant is active or does not exist.
+func (s *Service) ResumeForConsent(ctx context.Context, userID, clientID string) error {
+	status, err := s.repo.GrantStatus(ctx, userID, clientID)
+	if err != nil || status == "" {
+		return err
+	}
+	return s.repo.SetGrantPaused(ctx, userID, clientID, false)
+}
+
+// SetGrantPaused pauses or resumes the user's grant without rotating credentials.
+func (s *Service) SetGrantPaused(ctx context.Context, userID, clientID string, paused bool) error {
+	return s.repo.SetGrantPaused(ctx, userID, clientID, paused)
+}
+
 // RevokeGrant disconnects a client from the user's account by
 // revoking every active token they hold for that client. The next
 // /mcp call from that client lands on a 401 with the standard
@@ -342,6 +372,9 @@ func (s *Service) Authenticate(ctx context.Context, plain string) (string, error
 	}
 	if row.Kind != "access" {
 		return "", ErrInvalid
+	}
+	if err := s.repo.requireGrantNotPaused(ctx, row.UserID, row.ClientID); err != nil {
+		return "", err
 	}
 	_ = s.repo.MarkUsed(ctx, row.ID)
 	return row.UserID, nil

@@ -51,6 +51,8 @@ func TestEnsureAgyHomeOwnFolderSharedBrain(t *testing.T) {
 	}
 	if env := OwnAccountEnv(Instance{Type: TypeAgy, Name: "agy-a"}); !containsKV(env, AgyHomeEnvKey+"="+a) {
 		t.Fatalf("account env lacks the agy home: %v", env)
+	} else if !containsKV(env, "HOME="+a) {
+		t.Fatalf("account env lacks HOME for the terminal and models: %v", env)
 	}
 }
 

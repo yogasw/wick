@@ -208,6 +208,7 @@ func (h *PluginSourcesHandler) apiInstall(w http.ResponseWriter, r *http.Request
 
 // availableView is one plugin offered by a source, with its install status.
 type availableView struct {
+	tree, zipSum     string
 	SourceID         string   `json:"source_id"`
 	SourceName       string   `json:"source_name"`
 	Key              string   `json:"key"`
@@ -221,7 +222,19 @@ type availableView struct {
 }
 
 func (h *PluginSourcesHandler) apiAvailable(w http.ResponseWriter, r *http.Request) {
-	list, _ := h.Sources.List()
+	out, err := h.listAvailable()
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"available": out, "is_admin": isAdmin(r)})
+}
+
+func (h *PluginSourcesHandler) listAvailable() ([]availableView, error) {
+	list, err := h.Sources.List()
+	if err != nil {
+		return nil, err
+	}
 	installed := installedVersions()
 	out := []availableView{}
 	// Installed plugins stay listed (installed_version set) so the
@@ -232,7 +245,7 @@ func (h *PluginSourcesHandler) apiAvailable(w http.ResponseWriter, r *http.Reque
 			continue
 		}
 		for _, e := range source.Entries(&s) {
-			v := availableView{SourceID: s.ID, SourceName: s.Name, Key: e.Key, Kind: wickplugin.NormalizeKind(e.Kind),
+			v := availableView{tree: e.Tree, zipSum: e.Assets[source.HostOSArch()].ZipSHA256, SourceID: s.ID, SourceName: s.Name, Key: e.Key, Kind: wickplugin.NormalizeKind(e.Kind),
 				Name: e.Name, Description: e.Description, Version: e.Version, InstalledVersion: installed[e.Key], OSArch: []string{}}
 			for oa := range e.Assets {
 				v.OSArch = append(v.OSArch, oa)
@@ -241,7 +254,7 @@ func (h *PluginSourcesHandler) apiAvailable(w http.ResponseWriter, r *http.Reque
 			out = append(out, v)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"available": out, "is_admin": isAdmin(r)})
+	return out, nil
 }
 
 func (h *PluginSourcesHandler) apiAudit(w http.ResponseWriter, r *http.Request) {

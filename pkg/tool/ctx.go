@@ -134,10 +134,34 @@ func SetUserResolver(fn UserResolver) { userResolver = fn }
 // which a shared secret always does.
 type TokenResolver func(ctx context.Context, token string) (User, bool)
 
-var tokenResolver TokenResolver
+// TokenResolverWithError preserves explicit credential errors for HTTP routes
+// that can guide the caller when authentication requires human action.
+type TokenResolverWithError func(ctx context.Context, token string) (User, bool, error)
+
+var tokenResolver TokenResolverWithError
 
 // SetTokenResolver installs the PAT resolver.
-func SetTokenResolver(fn TokenResolver) { tokenResolver = fn }
+func SetTokenResolver(fn TokenResolver) {
+	if fn == nil {
+		SetTokenResolverWithError(nil)
+		return
+	}
+	SetTokenResolverWithError(func(ctx context.Context, token string) (User, bool, error) {
+		u, ok := fn(ctx, token)
+		return u, ok, nil
+	})
+}
+
+// SetTokenResolverWithError installs the PAT resolver with error details.
+func SetTokenResolverWithError(fn TokenResolverWithError) { tokenResolver = fn }
+
+// ResolveTokenWithError validates a bearer and retains actionable errors.
+func ResolveTokenWithError(ctx context.Context, token string) (User, bool, error) {
+	if tokenResolver == nil || token == "" {
+		return User{}, false, nil
+	}
+	return tokenResolver(ctx, token)
+}
 
 // HeaderTokenResolver authenticates a webhook request by a credential that
 // is NOT a bearer PAT — on wick, the SSO JWT a custom MCP connector sends
@@ -156,10 +180,8 @@ func SetHeaderTokenResolver(fn HeaderTokenResolver) { headerTokenResolver = fn }
 // an unknown, revoked, or expired token, and whenever no resolver is
 // installed — so a missing session layer denies rather than admits.
 func ResolveToken(ctx context.Context, token string) (User, bool) {
-	if tokenResolver == nil || token == "" {
-		return User{}, false
-	}
-	return tokenResolver(ctx, token)
+	u, ok, err := ResolveTokenWithError(ctx, token)
+	return u, ok && err == nil
 }
 
 // NewCtx is used by wick when mounting handlers. Modules never call it

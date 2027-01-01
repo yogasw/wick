@@ -41,7 +41,7 @@ func sourceConfigs(ctx context.Context, db *gorm.DB) (*configs.Service, error) {
 	if err := cfg.Bootstrap(ctx); err != nil {
 		return nil, fmt.Errorf("configs: %w", err)
 	}
-	e, err := enc.New(cfg.EncryptionKey())
+	e, err := enc.NewForDB(cfg.EncryptionKey(), db)
 	if err != nil {
 		return nil, fmt.Errorf("encryption key: %w", err)
 	}

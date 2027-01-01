@@ -28,27 +28,5 @@ func accountThemeMode(user *entity.User) string {
 }
 
 templ sharedAgentAccountMenu(user *entity.User, settingsHref string) {
-	{{ v := ui.VersionInfoFromContext(ctx) }}
-	<div
-		data-shared-account-menu
-		data-viewer-name={ user.Name }
-		data-viewer-email={ viewerEmail(user) }
-		data-viewer-avatar={ viewerAvatar(user) }
-		data-viewer-admin?={ user.IsAdmin() }
-		data-viewing-as={ ui.ImpersonationFromContext(ctx).ActingAs }
-		data-app-version={ v.AppVersion }
-		data-wick-version={ v.WickVersion }
-		data-build-commit={ v.BuildCommit }
-		data-update-available?={ v.AnyUpdate() }
-		data-official-build?={ v.IsOfficial }
-		data-serving-pid={ accountServingPID() }
-		data-theme-mode={ accountThemeMode(user) }
-		data-theme-light={ ui.EffectiveLightTheme(user.Metadata.LightTheme) }
-		data-theme-dark={ ui.EffectiveDarkTheme(user.Metadata.DarkTheme) }
-		data-account-themes={ accountThemeCatalog(ctx) }
-		data-skins-enabled?={ ui.SkinsEnabled() }
-		if user.IsAdmin() {
-			data-settings-href={ settingsHref }
-		}
-	></div>
+	@ui.SharedAccountMenu(user, ui.AccountMenuOptions{SettingsHref: settingsHref, SettingsLabel: "Agent settings"})
 }

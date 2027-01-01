@@ -968,8 +968,13 @@ func (p *Pool) send(ctx context.Context, sessionID, agentName, source, role, tex
 	// a system context block or a sub-agent result has no human behind it,
 	// and stamping one would put a person's name on a message they never
 	// sent.
+	//
+	// A sub-agent's result travels on the ctx of the call that delegated
+	// it, so that ctx still names the person who asked. Reading it here
+	// would put their name on the result, and the leader would take wick's
+	// report for that person's new message.
 	var sender *store.Sender
-	if role == "user" && p.cfg.SenderFrom != nil {
+	if role == "user" && source != SourceSubAgent && p.cfg.SenderFrom != nil {
 		sender = p.cfg.SenderFrom(ctx)
 	}
 	// An actioncard click is marked by the postback endpoint on ctx, never
@@ -3740,6 +3745,11 @@ func sessionHasCLISession(s session.Session) bool {
 func sessionKey(sessionID, agentName string) string {
 	return sessionID + "::" + agentName
 }
+
+// SourceSubAgent marks a turn wick posts on a sub-agent's behalf (a
+// delegation result waking its leader). No person sent it, so it never
+// carries a sender line.
+const SourceSubAgent = "subagent"
 
 // withSenderLine stamps the `[from: …]` identity line on outbound text,
 // except when the text is a bare slash command — those must reach the CLI

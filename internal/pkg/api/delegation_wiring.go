@@ -64,7 +64,7 @@ func (d poolDeliverer) DeliverToSession(ctx context.Context, parentSessionID, ag
 
 // sourceSubAgent marks a turn wick posted on a sub-agent's behalf. The
 // front-end badges any source that is not the local UI.
-const sourceSubAgent = "subagent"
+const sourceSubAgent = agentpool.SourceSubAgent
 
 // poolSteerer delivers a human take-over message into a running
 // sub-agent's session.

@@ -80,10 +80,10 @@ func Operations(deps Deps) []connector.Category {
 	h := newHandlers(deps)
 	return []connector.Category{connector.Cat("Management", "Manage app variables, jobs, tools, connectors, and system preferences.",
 		// app_*
-		connector.Op("app_list", "List App Variables",
+		connector.OpReadOnly("app_list", "List App Variables",
 			"List app-level configuration variables (session secret, app URL, encryption key, etc). Returns array of {key, type, description, is_secret, is_set, is_locked, can_regenerate, value}. Secret values are masked. Access: ADMIN ONLY. UI: <app_url>/admin/variables.",
 			emptyInput{}, h.appList, wickdocs.Docs{}),
-		connector.Op("app_get_config", "Get App Variable",
+		connector.OpReadOnly("app_get_config", "Get App Variable",
 			"Get one app-level config row by key. Returns {key, type, description, is_secret, is_set, value} (value masked if secret). Access: ADMIN ONLY. UI: <app_url>/admin/variables.",
 			appGetInput{}, h.appGetConfig, wickdocs.Docs{}),
 		connector.Op("app_set_config", "Set App Variable",
@@ -96,10 +96,10 @@ func Operations(deps Deps) []connector.Category {
 				// job_*
 				Docs{}),
 
-		connector.Op("job_list", "List Jobs",
+		connector.OpReadOnly("job_list", "List Jobs",
 			"List background jobs visible to the caller. Tag-filtered: admin sees all, non-admin sees only jobs their tags grant access to. Returns array of {key, name, description, icon, schedule, enabled, last_status, last_run_at, total_runs, max_runs, has_config}. UI: <app_url>/admin/jobs (admin) or <app_url>/manager/jobs/{key} (per-job).",
 			emptyInput{}, h.jobList, wickdocs.Docs{}),
-		connector.Op("job_get", "Get Job",
+		connector.OpReadOnly("job_get", "Get Job",
 			"Get one job's full detail — meta + configs. Returns {meta, configs: [...]}. Secret config values masked. Access: per-job-access. UI: <app_url>/manager/jobs/{key}.",
 			jobKeyInput{}, h.jobGet, wickdocs.Docs{}),
 		connector.Op("job_set_config", "Set Job Config",
@@ -111,20 +111,20 @@ func Operations(deps Deps) []connector.Category {
 		connector.Op("job_run_now", "Run Job Now",
 			"Trigger an out-of-cycle run of the named job. Returns immediately with the run id; run executes in background. Errors if job is already running or max_runs reached. Returns {run_id, status: started, started_at}. Access: per-job-access. UI: <app_url>/manager/jobs/{key}.",
 			jobKeyInput{}, h.jobRunNow, wickdocs.Docs{}),
-		connector.Op("job_get_run", "Get Job Run",
+		connector.OpReadOnly("job_get_run", "Get Job Run",
 			"Get one job run's status + result. Caller must have tag access to the parent job. Returns {id, job_key, status, result, triggered_by, started_at, ended_at}. Access: per-job-access. UI: <app_url>/manager/jobs/{key}.",
 			jobGetRunInput{}, h.jobGetRun, wickdocs.Docs{}),
-		connector.Op("job_list_runs", "List Job Runs",
+		connector.OpReadOnly("job_list_runs", "List Job Runs",
 			"List recent runs of a job, newest first. Returns array of {id, status, triggered_by, started_at, ended_at, duration_ms}. Access: per-job-access. UI: <app_url>/manager/jobs/{key}.",
 			jobListRunsInput{}, h.jobListRuns, wickdocs.
 
 				// tool_*
 				Docs{}),
 
-		connector.Op("tool_list", "List Tools",
+		connector.OpReadOnly("tool_list", "List Tools",
 			"List tools (UI modules) visible to the caller. Tag-filtered. Returns array of {key, name, description, icon, category, has_config}. UI: <app_url>/admin/tools (admin) or <app_url>/manager/tools/{key}.",
 			emptyInput{}, h.toolList, wickdocs.Docs{}),
-		connector.Op("tool_get", "Get Tool",
+		connector.OpReadOnly("tool_get", "Get Tool",
 			"Get one tool's full detail — meta + configs. Returns {meta, configs: [...]} (secret masked). Access: per-tool-access. UI: <app_url>/manager/tools/{key}.",
 			toolKeyInput{}, h.toolGet, wickdocs.Docs{}),
 		connector.Op("tool_set_config", "Set Tool Config",
@@ -134,42 +134,48 @@ func Operations(deps Deps) []connector.Category {
 				// connector_*
 				Docs{}),
 
-		connector.Op("connector_list", "List Connectors",
+		connector.OpReadOnly("connector_list", "List Connectors",
 			"List connector instances visible to the caller. Tag-filtered. Returns array of {id, key, label, description, icon, status, total_tools, disabled, has_config}. status is ready (all required configs filled) or needs_setup. UI: <app_url>/admin/connectors (admin) or <app_url>/manager/connectors/{id}.",
 			emptyInput{}, h.connectorList, wickdocs.Docs{}),
-		connector.Op("connector_get", "Get Connector",
+		connector.OpReadOnly("connector_get", "Get Connector",
 			"Get one connector's full detail — meta + configs + operations. Returns {meta, configs: [...], operations: [{key, name, description, destructive}]}. Secret config masked. Access: per-connector-access. UI: <app_url>/manager/connectors/{id}.",
 			connectorIDInput{}, h.connectorGet, wickdocs.Docs{}),
 		connector.Op("connector_set_config", "Set Connector Config",
 			"Update one of a connector's config values. Rejects locked rows. Returns {ok: true, id, config_key, before, after} (masked if secret). Access: per-connector-access. MCP-permissive vs UI (UI: admin-only). UI: <app_url>/manager/connectors/{id}.",
 			connectorSetConfigInput{}, h.connectorSetConfig, wickdocs.Docs{}),
-		connector.Op("connector_clear_config", "Clear Connector Config",
+		connector.OpDestructive("connector_clear_config", "Clear Connector Config",
 			"Empty one of a connector's stored config values — the way to remove a stored secret, since connector_set_config with an empty value keeps it. Rejects locked, required and env-overridden rows. Returns {ok: true, id, config_key, before, after} (masked if secret). Access: per-connector-access. UI: <app_url>/manager/connectors/{id}.",
 			connectorClearConfigInput{}, h.connectorClearConfig, wickdocs.
 
 				// system_* (tray-only + admin)
 				Docs{}),
+		connector.Op("connector_update", "Update Connector Settings",
+			"Change an instance's settings, the same fields as the gear menu on the connector page: label, per-instance description (empty string clears it) and the row-level off switch. Only fields you pass change. Returns {ok: true, id, before, after}. Access: per-connector-access. UI: <app_url>/manager/connectors/{key}/{id}.",
+			connectorUpdateInput{}, h.connectorUpdate, wickdocs.Docs{}),
+		connector.OpDestructive("connector_delete", "Delete Connector Instance",
+			"Delete one connector instance: the row, its stored configs, operation switches and owner tag. Run history is kept for audit. Irreversible. Also removes a stale instance whose plugin is gone (shown as Module not registered). A built-in connector that is Fixed is re-created empty at the next restart. Returns {ok: true, id, key, label}. Access: per-connector-access. UI: gear menu, Delete.",
+			connectorIDInput{}, h.connectorDelete, wickdocs.Docs{}),
 
-		connector.Op("prompt_get", "Get Operator Prompt",
+		connector.OpReadOnly("prompt_get", "Get Operator Prompt",
 			"Read one operator prompt every agent spawn carries: system_prompt_security (security rules, right after wick's own rules, in EVERY session including sub-agents), system_prompt (the base, every session) or system_prompt_team (addition for Team agents only). Returns {key, value, version, bytes, pending_proposals}. Access: any signed-in user. UI: <app_url>/tools/agents/settings.",
 			promptKeyInput{}, h.promptGet, wickdocs.Docs{}),
 		connector.Op("prompt_set", "Propose Operator Prompt",
 			"Propose a new full text for an operator prompt. Does NOT apply it: it posts an approval card in this chat and an admin must click Accept in the browser before anything changes. Returns {status: pending_approval, approval_id, changes}. Access: ADMIN ONLY, and only from an agent session.",
 			promptSetInput{}, h.promptSet, wickdocs.Docs{}),
-		connector.Op("prompt_history", "Operator Prompt History",
+		connector.OpReadOnly("prompt_history", "Operator Prompt History",
 			"List the versions of an operator prompt (or your own Team instructions with key=team_instructions), newest first: who changed it, when, how (ui / approval / baseline), and the +/- line diff against the previous version; pending and declined proposals too. Access: any signed-in user.",
 			promptHistoryInput{}, h.promptHistory, wickdocs.Docs{}),
 		connector.Op("prompt_rollback", "Propose Operator Prompt Rollback",
 			"Propose restoring an earlier version of an operator prompt (see prompt_history). Like prompt_set it only posts an approval card; an admin must accept it in the browser. Returns {status: pending_approval, approval_id, changes}. Access: ADMIN ONLY, and only from an agent session.",
 			promptRollbackInput{}, h.promptRollback, wickdocs.Docs{}),
 
-		connector.Op("build_status", "Build / Deploy Status",
+		connector.OpReadOnly("build_status", "Build / Deploy Status",
 			"Running app version, next source build or patch version, deploy script progress (null if none reported), and for admins live handover state: pid, commit, pending candidate, blockers, auto_swap countdown, previous drain, last attempt and graceful/forced flags. Read-only. Use handover even when deploy is null.",
 			emptyInput{}, h.buildStatus, wickdocs.Docs{}),
 		connector.OpDestructive("force_swap", "Force Installed Build Swap",
 			"ADMIN ONLY. Start graceful handover to the already installed, validated candidate matching expected_version, without waiting for running work. May interrupt agent turns, workflows and requests. Read build_status first, show blockers to the human and obtain explicit confirmation for this target. Never call automatically. Returns acceptance, not proof of completion; verify the serving version and PID using build_status. Refuses missing/blocked candidates and previous generation still draining.",
 			forceSwapInput{}, h.forceSwap, wickdocs.Docs{}),
-		connector.Op("system_status", "System Status",
+		connector.OpReadOnly("system_status", "System Status",
 			"Get HTTP server + background worker process status. Only available when wick is launched via the system tray. Returns {server_running, server_port, worker_running, run_mode}. Access: ADMIN + tray-only.",
 			emptyInput{}, h.systemStatus, wickdocs.Docs{}),
 		connector.Op("system_server_start", "Start Server",
@@ -184,7 +190,7 @@ func Operations(deps Deps) []connector.Category {
 		connector.OpDestructive("system_worker_stop", "Stop Worker",
 			"Stop the background worker. Returns {ok: true}. Access: ADMIN + tray-only.",
 			emptyInput{}, h.systemWorkerStop, wickdocs.Docs{}),
-		connector.Op("system_prefs_get", "Get Tray Preferences",
+		connector.OpReadOnly("system_prefs_get", "Get Tray Preferences",
 			"Read per-machine tray preferences from ~/.<appName>/config.json. Returns {auto_start_app, auto_start_server, auto_start_worker, auto_update, port, log_retention_days, database_path}. Access: ADMIN + tray-only.",
 			emptyInput{}, h.systemPrefsGet, wickdocs.Docs{}),
 		connector.Op("system_prefs_set", "Set Tray Preferences",
@@ -195,7 +201,9 @@ func Operations(deps Deps) []connector.Category {
 				// empty Configs slice; the LLM sees `{}` as the input schema.
 			}),
 	),
+		connector.Cat("Marketplace", "List and install released plugins from the Wick Marketplace.", marketplaceOps(h)...),
 		connector.Cat("Usage", "Who uses wick and what it costs: the People & usage page as data.", append(usageOps(h), usageLimitOps(h)...)...),
+		connector.Cat("Sessions", "Read any conversation on the install, for debugging: find sessions, read their messages, see their todo, goal and session connectors. Read-only.", sessionOps(h)...),
 		connector.Cat("Users & access", "Approve users, set roles and tags, manage tags, Google sign-up auto-register / auto-approve domains, and where account alerts go.", peopleOps(h)...),
 	}
 }
@@ -264,6 +272,14 @@ type connectorSetConfigInput struct {
 	ID        string `wick:"required;desc=Connector instance id."`
 	ConfigKey string `wick:"required;desc=Config field key declared on the connector's Configs struct."`
 	Value     string `wick:"textarea;desc=New value."`
+}
+
+type connectorUpdateInput struct {
+	ID          string `wick:"required;desc=Connector instance id."`
+	Label       string `wick:"desc=New instance label. Empty = unchanged."`
+	Description string `wick:"textarea;desc=Per-instance description shown to agents. Empty = unchanged, use clear_description to remove it."`
+	ClearDesc   string `wick:"key=clear_description;dropdown=|true;desc=Set to true to clear the per-instance description."`
+	Disabled    string `wick:"dropdown=|true|false;desc=true turns the instance off (ops refused), false turns it back on. Empty = unchanged."`
 }
 
 type connectorClearConfigInput struct {

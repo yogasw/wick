@@ -140,6 +140,13 @@ type Operation struct {
 	Input       []entity.Config
 	Execute     ExecuteFunc `json:"-"`
 	Destructive bool
+	// ReadOnly marks an op that only reads: it changes nothing anywhere, so
+	// running it twice is harmless. MCP advertises it with readOnlyHint and
+	// idempotentHint, which lets a client run it without asking. Leave it
+	// false when unsure — an op that queues work, hands over a result once,
+	// or notifies someone is NOT read-only even though it destroys nothing.
+	// Mutually exclusive with Destructive (ValidateModule rejects both).
+	ReadOnly bool
 	// ConfigOnly marks an operation that exists only to back a config-form
 	// widget (e.g. an `html=<op>` datasource/browser picker) — NOT a tool the
 	// LLM should ever call. Such an op is hidden from the entire MCP surface
@@ -202,6 +209,14 @@ func Op[I any](key, name, description string, input I, exec ExecuteFunc, docs wi
 func OpDestructive[I any](key, name, description string, input I, exec ExecuteFunc, docs wickdocs.Docs) Operation {
 	op := Op(key, name, description, input, exec, docs)
 	op.Destructive = true
+	return op
+}
+
+// OpReadOnly is the read-only variant of Op, for an op that only reads
+// and changes nothing (see Operation.ReadOnly).
+func OpReadOnly[I any](key, name, description string, input I, exec ExecuteFunc, docs wickdocs.Docs) Operation {
+	op := Op(key, name, description, input, exec, docs)
+	op.ReadOnly = true
 	return op
 }
 
@@ -333,13 +348,28 @@ type OAuthMeta struct {
 // OAuth is non-nil when this connector supports user OAuth. The manager UI
 // shows an "OAuth App" section on the list page and a "Connect" button on
 // detail pages automatically — no per-connector handler wiring needed.
+// DuplexSession is a bounded JSON message channel over an exact mounted
+// connector route. The implementation must authenticate its first frame;
+// transport admission does not confer a user or credential.
+type DuplexSession interface {
+	Receive() ([]byte, error)
+	Send([]byte) error
+}
+
 type Module struct {
 	// HTTPRoutes maps exact "METHOD /path" keys to session, token or public.
 	// Only fixed connectors can mount under /c/{key}. HTTP runs inside the worker.
 	HTTPRoutes map[string]string `json:"http_routes,omitempty"`
-	HTTP       http.Handler      `json:"-"`
-	Meta       Meta
-	Configs    []entity.Config
+	// HTTPStreamRoutes opts exact existing public POST routes into bounded
+	// server streaming; the handler must independently authenticate its body.
+	HTTPStreamRoutes []string `json:"http_stream_routes,omitempty"`
+	// HTTPDuplexRoutes are opt-in exact public GET upgrades. No unary handler
+	// or arbitrary host connection is implicitly made duplex.
+	HTTPDuplexRoutes []string                                           `json:"http_duplex_routes,omitempty"`
+	HTTPDuplex       func(context.Context, string, DuplexSession) error `json:"-"`
+	HTTP             http.Handler                                       `json:"-"`
+	Meta             Meta
+	Configs          []entity.Config
 	// Operations is the connector's operations grouped into titled
 	// sections, in display order — the single, canonical representation.
 	// The admin detail page renders one section per Category (Title +

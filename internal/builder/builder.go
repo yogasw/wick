@@ -63,6 +63,10 @@ func Build(cfg Config) (Result, error) {
 	}
 
 	ldflags := assembleLDFlags(cfg)
+	if cfg.GOOS == "linux" && os.Getenv("WICK_DEPLOY_STRIP") == "1" {
+		// Preserve version and source stamps while omitting linker debug data.
+		ldflags = append(ldflags, "-s", "-w")
+	}
 
 	// Build the gate sidecar BEFORE the main `go build` runs. This
 	// drops `internal/agents/gate/assets/gate-<os>-<arch>[.exe]` into
@@ -129,6 +133,11 @@ func Build(cfg Config) (Result, error) {
 		}
 
 	case "linux":
+		// Existing low-resource deployments install the raw binary directly.
+		if os.Getenv("WICK_DEPLOY_SKIP_DEB") == "1" && !cfg.Installer {
+			fmt.Println("> skipping .deb for source update")
+			break
+		}
 		debPath, err := linux.PackageDeb(cfg.Output, gateArtifact, cfg.AppName, cfg.AppVersion, cfg.GOARCH)
 		if err != nil {
 			return res, fmt.Errorf("package linux deb: %w", err)

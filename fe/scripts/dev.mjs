@@ -60,6 +60,7 @@ const WORKSPACES = {
   // common/md ships its own standalone bundle (web/public/lib/wick-markdown.js);
   // nothing imports it as a module, so it builds on its own here.
   "common/md": "@wick-fe/common-md",
+  "common/ui": "@wick-fe/common-ui", // standalone passkey verification card
 };
 
 // common/* lib dir → the workspaces that import it. Editing a lib rebuilds

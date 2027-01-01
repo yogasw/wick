@@ -32,7 +32,11 @@ func (approvedUsers) GetUserFilterTagIDs(context.Context, string) []string { ret
 // returns the agent scope the handler saw.
 func patScopeFor(t *testing.T, userID, headerSession string) connectors.AgentScope {
 	t.Helper()
-	tokens := accesstoken.NewServiceFromDB(newTestDB(t))
+	db := newTestDB(t)
+	if err := db.Create(&entity.User{ID: userID, Name: userID, Email: userID + "@example.test"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	tokens := accesstoken.NewServiceFromDB(db)
 	issued, err := tokens.Issue(context.Background(), userID, "script")
 	if err != nil {
 		t.Fatalf("issue pat: %v", err)

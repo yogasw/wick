@@ -20,7 +20,7 @@ func newGrantTestRepo(t *testing.T) *Repo {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(&entity.OAuthClient{}, &entity.OAuthToken{}); err != nil {
+	if err := db.AutoMigrate(&entity.User{}, &entity.OAuthClient{}, &entity.OAuthAuthorizationCode{}, &entity.OAuthToken{}, &entity.OAuthGrantAccess{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if err := db.Create(&entity.OAuthClient{

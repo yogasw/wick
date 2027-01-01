@@ -12,7 +12,7 @@ Never invent a `tool_id` or a parameter name. Use one you were given, or discove
 ## Fastest path: ops you already know
 
 - A Team agent's prompt carries a **Frequent ops** block: its most used and pinned ops as `conn:<id>/<op>(param: type, opt?: type)`. Call those with `wick_execute` directly — no `wick_list`, no `wick_get`.
-- `wick_get({id})` also returns `frequent` for that connector (tool_id + `signature` + `note`).
+- `wick_get({id})` also returns `frequent` for that connector (tool_id + operation `description` + `signature` + `note`).
 - A param that does not fit the op is refused **before anything runs**; the error carries the full `input_schema`. Fix it and retry once.
 - **Destructive ops** (⚠) always get their schema fetched first, even when you think you know the params.
 - An op's `note` is a curated pitfall (pagination, id formats, what the response drops). Follow it.
@@ -62,6 +62,19 @@ Shortcut when you already know roughly what you need:
 wick_search({query: "loki query"})   → matched tool_id
 wick_execute({tool_id, params})
 ```
+
+## GitHub Actions artifact staging
+
+When an artifact must be installed on the Wick host, use the GitHub connector's
+`list_run_artifacts`, then `download_run_artifact` with exact owner, repo, run ID
+and artifact ID. Prefer pinning `expected_head_sha` and `expected_sha256`; if
+GitHub has no reported digest, an independently trusted digest is required.
+The download streams to private host staging (maximum 50 MiB by default) and
+returns a verified absolute path, size and SHA256, never bytes or signed URLs.
+No agent session is needed. Use that path only via separately approved Host
+Access/installation on the same host, checking the inner package and binary
+digest. No automatic installation or extraction. Staged files older than 24h
+may be cleaned on subsequent downloads; move only verified files if needed.
 
 ## Reading the list
 

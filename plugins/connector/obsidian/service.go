@@ -513,6 +513,7 @@ func (v vault) tags(ctx context.Context, folder string, offset int) (tagListResu
 }
 
 var inlineTagPattern = regexp.MustCompile(`(?:^|[[:space:]])#([[:alnum:]_/-]+)`)
+
 func extractTags(content string) []string {
 	seen := map[string]struct{}{}
 	add := func(tag string) {
@@ -601,4 +602,45 @@ func (v vault) uploadImage(ctx context.Context, name, encoded string) (appendRes
 		Branch:  branch,
 	})
 	return appendResult{Path: name, Branch: branch, Commit: sha, Created: true}, err
+}
+
+const maxFileBytes = 8 << 20
+
+func (v vault) uploadFile(ctx context.Context, name, encoded string) (appendResult, error) {
+	if !validNotePath(name) {
+		return appendResult{}, errors.New("file path must be visible and relative to the vault")
+	}
+	if len(encoded) > base64.StdEncoding.EncodedLen(maxFileBytes) {
+		return appendResult{}, errors.New("encoded file exceeds 8 MiB decoded limit")
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(raw) == 0 || len(raw) > maxFileBytes {
+		return appendResult{}, errors.New("file data must be nonempty, valid base64 up to 8 MiB")
+	}
+	branch, err := v.resolveBranch(ctx)
+	if err != nil {
+		return appendResult{}, err
+	}
+	entries, err := v.tree(ctx, branch)
+	if err != nil {
+		return appendResult{}, err
+	}
+	full := path.Join(v.root, name)
+	for _, entry := range entries {
+		switch {
+		case entry.Path == full:
+			return appendResult{}, errors.New("vault path already exists")
+		case strings.HasPrefix(full, entry.Path+"/") && (entry.Type != "tree" || entry.Mode != "040000"):
+			return appendResult{}, errors.New("file path must not cross a link or non-folder entry")
+		}
+	}
+	commit, err := v.write(ctx, full, writeRequest{
+		Message: "Add file to Obsidian vault",
+		Content: base64.StdEncoding.EncodeToString(raw),
+		Branch:  branch,
+	})
+	if err != nil {
+		return appendResult{}, err
+	}
+	return appendResult{Path: name, Branch: branch, Commit: commit, Created: true}, nil
 }

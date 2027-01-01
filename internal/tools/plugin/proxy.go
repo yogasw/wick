@@ -13,6 +13,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 
+	"github.com/yogasw/wick/internal/credentialpause"
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
 	"github.com/yogasw/wick/pkg/plugin/host"
 	"github.com/yogasw/wick/pkg/tool"
@@ -77,7 +78,12 @@ func (p *Proxy) ServeWebhook(c *tool.WebhookCtx, cfgKeys []string) {
 	for _, k := range cfgKeys {
 		req.cfg[k] = c.Cfg(k)
 	}
-	if u, ok := c.TokenCaller(); ok { // incl. wick's system identity
+	u, ok, err := c.TokenCallerWithError()
+	if errors.Is(err, credentialpause.ErrPaused) {
+		credentialpause.WriteResponse(c.W, credentialpause.TokenPage, false)
+		return
+	}
+	if ok {
 		req.tokenUser = &u
 	}
 	p.serve(c.W, c.R, req)

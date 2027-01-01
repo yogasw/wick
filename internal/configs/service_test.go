@@ -194,3 +194,73 @@ func equalSet(got, want []string) bool {
 	}
 	return true
 }
+
+func TestBrowserAuthPoliciesDefaultAndOverride(t *testing.T) {
+	t.Setenv("WICK_SSO_REQUIRED", "")
+	t.Setenv("WICK_PASSKEY_ENABLED", "")
+	t.Setenv("WICK_PASSKEY_REQUIRED", "")
+	svc := newTestSvc(t)
+	ctx := context.Background()
+	if err := svc.Bootstrap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if svc.SSORequired() || svc.PasskeyEnabled() {
+		t.Fatal("authentication policy changed by default")
+	}
+	if !svc.PasskeyPeriodicReverify() {
+		t.Fatal("existing periodic policy default changed")
+	}
+	if err := svc.Set(ctx, KeyPasskeyPeriodicReverify, "false"); err != nil || svc.PasskeyPeriodicReverify() {
+		t.Fatalf("feature-only policy not applied: %v", err)
+	}
+	if err := svc.Set(ctx, KeyPasskeyPeriodicReverify, "true"); err != nil || !svc.PasskeyPeriodicReverify() {
+		t.Fatalf("periodic policy not restored: %v", err)
+	}
+	if got := svc.PasskeyReverifyHours(); got != 24 {
+		t.Fatalf("default passkey re-verification = %d hours, want 24", got)
+	}
+	if err := svc.Set(ctx, KeyPasskeyReverifyHours, "0"); err == nil {
+		t.Fatal("0 hours accepted; use the independent periodic verification setting instead")
+	}
+	if err := svc.Set(ctx, KeyPasskeyReverifyHours, "12"); err != nil || svc.PasskeyReverifyHours() != 12 {
+		t.Fatalf("12 hours not applied: %v", err)
+	}
+	if err := svc.Set(ctx, KeySSORequired, "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Set(ctx, KeyPasskeyEnabled, "true"); err != nil {
+		t.Fatal(err)
+	}
+	if !svc.SSORequired() || !svc.PasskeyEnabled() {
+		t.Fatal("auth settings not applied")
+	}
+	if err := svc.Set(ctx, KeySSORequired, "typo"); err == nil {
+		t.Fatal("invalid bool accepted")
+	}
+	t.Setenv("WICK_SSO_REQUIRED", "false")
+	if svc.SSORequired() {
+		t.Fatal("host recovery override not applied")
+	}
+	if svc.PasskeyRequired() {
+		t.Fatal("passkey requirement on by default")
+	}
+	if err := svc.Set(ctx, KeyPasskeyRequired, "true"); err != nil || !svc.PasskeyRequired() {
+		t.Fatalf("passkey requirement not applied: %v", err)
+	}
+	// Host recovery for a lost passkey / broken enrolment.
+	t.Setenv("WICK_PASSKEY_REQUIRED", "false")
+	if svc.PasskeyRequired() {
+		t.Fatal("WICK_PASSKEY_REQUIRED=false not applied")
+	}
+	t.Setenv("WICK_PASSKEY_ENABLED", "false")
+	if svc.PasskeyEnabled() {
+		t.Fatal("WICK_PASSKEY_ENABLED=false not applied")
+	}
+	if !svc.SensitivePasskeyRecoveryOverride() {
+		t.Fatal("host recovery did not suspend sensitive gates")
+	}
+	t.Setenv("WICK_PASSKEY_ENABLED", "")
+	if svc.SensitivePasskeyRecoveryOverride() {
+		t.Fatal("normal configuration became a host recovery override")
+	}
+}

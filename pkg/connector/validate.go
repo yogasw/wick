@@ -22,6 +22,9 @@ func ValidateModule(mod Module) error {
 		configs[c.Key] = c
 	}
 	for _, op := range mod.AllOps() {
+		if op.ReadOnly && op.Destructive {
+			return fmt.Errorf("connector %q op %q: an op cannot be both read-only and destructive", mod.Meta.Key, op.Key)
+		}
 		if op.VisibleWhen == "" {
 			continue
 		}
