@@ -107,7 +107,7 @@ scopes.
 | `WORKSPACE_KEY_RELEASE_ENABLED`, `WORKSPACE_KEY_EPOCH` | Security | Release the shared workspace key to approved devices; epoch of the current key |
 | `REBASELINE_TARGET_SCHEMA_SHA256` | Security | Manual mode only: pinned target schema |
 
-Node side: `/etc/wick/control-plane/rebaseline-source-anchor.json` (`autoRebaseline: true` for automatic mode); for same-node validation a Join trust file with `sameNodeValidationOnly: true`.
+Node side: `/etc/wick/control-plane/rebaseline-source-anchor.json` (`autoRebaseline: true` for automatic mode); for same-node validation its own trust file `~/.config/wick-control-plane/validation-trust.json` (override: `WICK_VALIDATION_TRUST_FILE`, clean absolute path, must differ from the Join trust path) with `sameNodeValidationOnly: true`. The Join trust (`WICK_REPLICA_TRUST_FILE` or `replica-trust.json`) stays reserved for the Join-source / recipient role and is never read for same-node validation while the validation file exists.
 
 ### Automatic rebaseline + same-node validation: operator steps (source node, root)
 
@@ -122,11 +122,15 @@ exists (root 0600, canonical JSON). Every command refuses with a reason code (`r
 2. `control_plane validation-setup -join-pin <join.der> [-receipt-pin <receipt.der>]` — `-join-pin` is the Join
    authority public DER (the file the `logical_join_source_public_pin` setting points to); the receipt pin defaults
    to the source provisioning receipt key. Creates `~/.config/wick-control-plane/same-node-validation/` (0700) with
-   `validation-recovery-private.bin` (ML-KEM-768+X25519, root 0600), `join.der`, `receipt.der`, and writes the Join
-   trust file (`WICK_REPLICA_TRUST_FILE` or `~/.config/wick-control-plane/replica-trust.json`, 0600) with
-   `sameNodeValidationOnly: true`. The key is refused if it equals the source local or workspace recovery key (the
-   signer rejects that). An existing source-Join or mirror trust file is never replaced
-   (`validation_setup_trust_conflict`; move it away when no Join is in progress). Reruns reuse the key. The last
+   `validation-recovery-private.bin` (ML-KEM-768+X25519, root 0600), `join.der`, `receipt.der`, and writes the
+   validation trust file (`WICK_VALIDATION_TRUST_FILE` or `~/.config/wick-control-plane/validation-trust.json`, 0600)
+   with `sameNodeValidationOnly: true`. The Join trust file (`replica-trust.json`) is neither read nor written, so a
+   source that already holds a Join trust for its Join-source role provisions validation next to it. The key is
+   refused if it equals the source local or workspace recovery key (the signer rejects that). Refusals:
+   `validation_setup_trust_path_conflict` (validation path equals the Join trust path),
+   `validation_setup_trust_conflict` (a non-validation or different validation file already at the validation path).
+   If `WICK_VALIDATION_TRUST_FILE` is used, set it in the core startup environment too (the plugin inherits it) so
+   the validator reads the same file. Reruns reuse the key. The last
    output line is `REBASELINE_SAME_NODE_RECOVERY_PUBLIC=<1622-char base64url>`.
    **Key on disk:** the detached validator opens the staged recipient envelope with this private key
    (`r2JoinRecovery`), so in KMS mode it is the one recovery key on disk. It only decrypts rebaseline validation
@@ -134,9 +138,15 @@ exists (root 0600, canonical JSON). Every command refuses with a reason code (`r
 3. Gate env: `REBASELINE_SAME_NODE_RECOVERY_PUBLIC=<value from step 2>`; `REBASELINE_SAME_NODE_VALIDATION=true`
    (Gate, Authority, Security); `REBASELINE_SOURCE_NODE_ID` = `REBASELINE_VALIDATOR_NODE_ID` = the source node id.
    In Wick Admin for service `control_plane`: `join_r2_restore_runtime=true`, `join_r2_plain_scratch=<private dir>`.
-4. Restart the plugin (the validator reads the trust file on its service tick).
+4. Restart the plugin. On its service tick the validator, for a staged validation assignment, loads the validation
+   trust file when it exists (`same_node_validation_trust_invalid` if it fails the loader or is not
+   `sameNodeValidationOnly`; no fallback then) and the Join trust only when it does not exist (recipient validator,
+   or a legacy same-node trust written at the Join path). Without an assignment the Join trust drives the normal
+   Join flow; a node with only a validation trust reports `Same-node validator idle`.
 5. `control_plane rebaseline-status` — prints `anchor: … autoRebaseline=true`, `pending: preparation=… active=…
-   attempts=N` (plus one line per `rebaseline-<op>` dir), `same-node validation: ready (…)`,
+   attempts=N` (plus one line per `rebaseline-<op>` dir), `same-node validation: ready (trust <validation-trust.json>, …)`
+   (or `not configured (no validation trust file at …; run validation-setup)`), `join trust: <path> present (Join role;
+   not used for same-node validation)` when a Join trust exists,
    `physical-chain checkpoint: <time>` and `blocking: none | <codes>` (local codes: `rebaseline_anchor_*`,
    `rebaseline_pending`, `rebaseline_attempt_expired`, `rebaseline_preparation_invalid`,
    `same_node_validation_trust_invalid`, `same_node_validation_key_invalid`; the live stage is on the Gate Devices page).

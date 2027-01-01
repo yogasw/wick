@@ -89,15 +89,17 @@ func (c *rebaselineCLI) status(args []string) error {
 		}
 	}
 
-	// Same-node validation readiness: the exact loader + key check the validator uses.
-	trustPath := configuredReplicaTrustFile(c.home)
-	if _, e := os.Lstat(trustPath); trustPath == "" || e != nil {
-		fmt.Fprintf(w, "same-node validation: not configured (no Join trust file at %s)\n", trustPath)
-	} else if t, _, e := readR2JoinTrustAt(c.home); e != nil {
-		fmt.Fprintf(w, "same-node validation: invalid (same_node_validation_trust_invalid: %s or its permit dir/join.der fail the loader)\n", trustPath)
+	// Same-node validation readiness: the exact loader + key check the validator
+	// uses, on the dedicated validation trust (the Join trust is not consulted).
+	trustPath := configuredValidationTrustFile(c.home)
+	if trustPath == "" {
+		fmt.Fprintln(w, "same-node validation: invalid (same_node_validation_trust_invalid: WICK_VALIDATION_TRUST_FILE must be a clean absolute path)")
 		blocking = append(blocking, "same_node_validation_trust_invalid")
-	} else if !t.SameNodeValidationOnly {
-		fmt.Fprintf(w, "same-node validation: not configured (%s is a Join trust, not validation-only)\n", trustPath)
+	} else if _, e := os.Lstat(trustPath); e != nil {
+		fmt.Fprintf(w, "same-node validation: not configured (no validation trust file at %s; run validation-setup)\n", trustPath)
+	} else if t, _, e := readSameNodeValidationTrustAt(c.home); e != nil {
+		fmt.Fprintf(w, "same-node validation: invalid (%v)\n", e)
+		blocking = append(blocking, "same_node_validation_trust_invalid")
 	} else if _, e := r2JoinRecovery(t); e != nil {
 		fmt.Fprintf(w, "same-node validation: invalid (same_node_validation_key_invalid: %s does not match fingerprint %s)\n", t.RecoveryPrivatePath, t.RecoveryFingerprint)
 		blocking = append(blocking, "same_node_validation_key_invalid")
@@ -106,6 +108,11 @@ func (c *rebaselineCLI) status(args []string) error {
 		blocking = append(blocking, "same_node_validation_receipt_pin_invalid")
 	} else {
 		fmt.Fprintf(w, "same-node validation: ready (trust %s, node %s, recovery fingerprint %s)\n", trustPath, t.Node, t.RecoveryFingerprint)
+	}
+	if jp := configuredReplicaTrustFile(c.home); jp != "" {
+		if _, e := os.Lstat(jp); e == nil {
+			fmt.Fprintf(w, "join trust: %s present (Join role; not used for same-node validation)\n", jp)
+		}
 	}
 
 	// Last physical-chain checkpoint: newest file write in the journal dir.

@@ -53,7 +53,13 @@ func TestRebaselineStatusReportsLocalState(t *testing.T) {
 	os.Remove(filepath.Join(c.state, rebaselineActiveFile))
 	check("(expired)", "blocking: rebaseline_attempt_expired")
 
-	tr, _, _ := readR2JoinTrustAt(c.home)
+	// A Join trust (Join-source role) next to it changes nothing for validation.
+	joinPath := defaultReplicaTrustFile(c.home)
+	os.WriteFile(joinPath, []byte(`{"workspace":"lab"}`), 0o600)
+	check("same-node validation: ready (trust "+defaultValidationTrustFile(c.home), "join trust: "+joinPath+" present")
+	os.Remove(joinPath)
+
+	tr, _, _ := readSameNodeValidationTrustAt(c.home)
 	os.Remove(filepath.Join(tr.PermitDirectory, "join.der"))
 	os.Remove(c.anchorPath)
 	check("same_node_validation_trust_invalid", "anchor: ", "rebaseline_anchor_missing", "blocking: rebaseline_anchor_missing, rebaseline_attempt_expired, same_node_validation_trust_invalid")

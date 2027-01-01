@@ -40,7 +40,8 @@ func readP256PublicDER(path, code string) ([]byte, error) {
 // validationSetup: control_plane validation-setup -join-pin P [-receipt-pin P] [-dry-run]
 // Same-node validation on the SOURCE: a dedicated validation recovery key
 // (distinct from the source local and workspace recovery keys, as the Security
-// signer requires), the Join permit pins, and a validation-only Join trust file.
+// signer requires), the Join permit pins, and a validation-only trust file at
+// its own path (validation-trust.json); the Join trust is never read or written.
 func (c *rebaselineCLI) validationSetup(args []string) error {
 	f := flag.NewFlagSet("validation-setup", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
@@ -51,7 +52,7 @@ func (c *rebaselineCLI) validationSetup(args []string) error {
 		return errors.New("usage: control_plane validation-setup -join-pin /path/join.der [-receipt-pin /path/receipt.der] [-dry-run]")
 	}
 	if !c.isRoot() {
-		return errors.New("validation_setup_requires_root: the Join trust and validation key are root-owned; run as root")
+		return errors.New("validation_setup_requires_root: the validation trust and key are root-owned; run as root")
 	}
 	if c.home == "" || !canonicalNodePath(c.home) {
 		return errors.New("validation_setup_home_invalid: HOME must be a canonical absolute path (root's home)")
@@ -80,9 +81,12 @@ func (c *rebaselineCLI) validationSetup(args []string) error {
 	}
 	custody := filepath.Join(c.home, ".config", "wick-control-plane", sameNodeValidationDir)
 	keyPath := filepath.Join(custody, sameNodeValidationKeyFile)
-	trustPath := configuredReplicaTrustFile(c.home)
+	trustPath := configuredValidationTrustFile(c.home)
 	if trustPath == "" {
-		return errors.New("validation_setup_trust_path_invalid: WICK_REPLICA_TRUST_FILE must be a clean absolute path")
+		return errors.New("validation_setup_trust_path_invalid: WICK_VALIDATION_TRUST_FILE must be a clean absolute path")
+	}
+	if trustPath == configuredReplicaTrustFile(c.home) {
+		return fmt.Errorf("validation_setup_trust_path_conflict: %s is also the Join trust path (WICK_REPLICA_TRUST_FILE); point WICK_VALIDATION_TRUST_FILE at its own file", trustPath)
 	}
 	if c.state != "" && !nodePathsDisjoint(custody, c.state) {
 		return errors.New("validation_setup_custody_path_invalid: validation custody overlaps the device state dir")
@@ -118,12 +122,12 @@ func (c *rebaselineCLI) validationSetup(args []string) error {
 	if e != nil {
 		return e
 	}
-	// Never replace another Join trust (source Join custody or a mirror restore).
+	// Never replace a file that is not our own validation trust.
 	if old, e := nodeRead(trustPath, 16384); e == nil {
 		if !bytes.Equal(old, trustRaw) {
 			var t r2JoinTrust
 			if json.Unmarshal(old, &t) != nil || !t.SameNodeValidationOnly {
-				return fmt.Errorf("validation_setup_trust_conflict: %s already holds a Join trust (source Join or mirror restore); same-node validation needs that path — move it away once no Join is in progress, then rerun", trustPath)
+				return fmt.Errorf("validation_setup_trust_conflict: %s holds a file that is not a same-node validation trust; move it away (it is not the Join trust path), then rerun", trustPath)
 			}
 			return fmt.Errorf("validation_setup_trust_conflict: %s holds a different same-node validation trust (other key, scope or pins); remove it and %s to re-provision", trustPath, custody)
 		}
@@ -192,15 +196,15 @@ func (c *rebaselineCLI) validationSetup(args []string) error {
 		return e
 	}
 	// Read back through the same loader and key check the validator uses.
-	t, _, e := readR2JoinTrustAt(c.home)
-	if e != nil || !t.SameNodeValidationOnly || t.RecoveryFingerprint != fp {
-		return errors.New("validation_setup_verify_failed: the Join trust loader rejects the written files")
+	t, _, e := readSameNodeValidationTrustAt(c.home)
+	if e != nil || t.RecoveryFingerprint != fp {
+		return fmt.Errorf("validation_setup_verify_failed: the validation trust loader rejects the written files (%v)", e)
 	}
 	if _, e = r2JoinRecovery(t); e != nil {
 		return errors.New("validation_setup_verify_failed: the validation recovery key does not match the pinned fingerprint")
 	}
 	fmt.Fprintf(c.out, "Validation recovery key: %s (root 0600, on disk: the detached validator opens the staged recipient envelope with it; it only decrypts rebaseline validation copies)\n", keyPath)
-	fmt.Fprintf(c.out, "Join trust: %s (sameNodeValidationOnly=true, permit dir %s)\n", trustPath, custody)
+	fmt.Fprintf(c.out, "Validation trust: %s (sameNodeValidationOnly=true, permit dir %s; Join trust %s untouched)\n", trustPath, custody, configuredReplicaTrustFile(c.home))
 	fmt.Fprintf(c.out, "Validation recovery fingerprint: %s\n", fp)
 	fmt.Fprintf(c.out, "Next: set on Gate the line below; REBASELINE_SAME_NODE_VALIDATION=true (Gate, Authority, Security); REBASELINE_SOURCE_NODE_ID=REBASELINE_VALIDATOR_NODE_ID=%s; set join_r2_restore_runtime=true and join_r2_plain_scratch for service control_plane; restart the plugin.\n", src.Node)
 	fmt.Fprintf(c.out, "REBASELINE_SAME_NODE_RECOVERY_PUBLIC=%s\n", public)

@@ -27,6 +27,7 @@ func writeTestP256DER(t *testing.T, path string) {
 func testValidationCLI(t *testing.T) (*rebaselineCLI, *strings.Builder, *validationSource, string) {
 	t.Helper()
 	t.Setenv("WICK_REPLICA_TRUST_FILE", "")
+	t.Setenv("WICK_VALIDATION_TRUST_FILE", "")
 	c, _ := testRebaselineCLI(t)
 	out := &strings.Builder{}
 	c.out = out
@@ -66,7 +67,7 @@ func TestValidationSetupWritesLoadableTrustAndGatePublic(t *testing.T) {
 	if !ok || e != nil || len(value) != 1622 || len(pub) != 1216 || base64.RawURLEncoding.EncodeToString(pub) != value {
 		t.Fatalf("Gate value not in the expected encoding: %q", line)
 	}
-	tr, pin, e := readR2JoinTrustAt(c.home)
+	tr, pin, e := readSameNodeValidationTrustAt(c.home)
 	if e != nil || pin == nil || !tr.SameNodeValidationOnly || tr.Node != src.Node || tr.Workspace != src.Workspace || tr.Graph != src.Graph ||
 		tr.RecoveryFingerprint != provisioningHash(pub) || tr.PermitDirectory != custody {
 		t.Fatalf("trust not loadable: %+v %v", tr, e)
@@ -113,13 +114,64 @@ func TestValidationSetupRefusesWithReason(t *testing.T) {
 	src.Node = "source-b"
 	expect([]string{"-join-pin", join}, "validation_setup_anchor_scope_mismatch")
 	src.Node = "source-a"
-	// An existing source Join / mirror trust is never replaced.
-	trustPath := defaultReplicaTrustFile(c.home)
+	// A non-validation file at the validation path is never replaced.
+	trustPath := defaultValidationTrustFile(c.home)
 	os.MkdirAll(filepath.Dir(trustPath), 0o700)
 	other, _ := json.Marshal(r2JoinTrust{Workspace: "lab", Node: "source-a", PermitDirectory: "/x"})
 	os.WriteFile(trustPath, other, 0o600)
 	expect([]string{"-join-pin", join}, "validation_setup_trust_conflict")
 	os.Remove(trustPath)
+	// The validation path may never be the Join trust path.
+	t.Setenv("WICK_VALIDATION_TRUST_FILE", defaultReplicaTrustFile(c.home))
+	expect([]string{"-join-pin", join}, "validation_setup_trust_path_conflict")
+	t.Setenv("WICK_VALIDATION_TRUST_FILE", "relative.json")
+	expect([]string{"-join-pin", join}, "validation_setup_trust_path_invalid")
+	t.Setenv("WICK_VALIDATION_TRUST_FILE", "")
 	os.Remove(c.anchorPath)
 	expect([]string{"-join-pin", join}, "validation_setup_anchor_unavailable")
+}
+
+// A source that already holds a Join trust (its Join-source role) provisions
+// same-node validation in its own file and leaves the Join trust untouched.
+func TestValidationSetupKeepsSourceJoinTrust(t *testing.T) {
+	c, out, _, join := testValidationCLI(t)
+	joinPath := defaultReplicaTrustFile(c.home)
+	os.MkdirAll(filepath.Dir(joinPath), 0o700)
+	joinRaw, _ := json.Marshal(r2JoinTrust{Workspace: "lab", Node: "source-a", PermitDirectory: filepath.Join(c.home, "source-join-x")})
+	if e := os.WriteFile(joinPath, joinRaw, 0o600); e != nil {
+		t.Fatal(e)
+	}
+	if e := c.validationSetup([]string{"-join-pin", join}); e != nil {
+		t.Fatal("setup refused next to a Join trust:", e)
+	}
+	if got, _ := os.ReadFile(joinPath); string(got) != string(joinRaw) {
+		t.Fatal("Join trust was modified")
+	}
+	if !strings.Contains(out.String(), "Validation trust: "+defaultValidationTrustFile(c.home)) {
+		t.Fatalf("output does not name the validation trust:\n%s", out)
+	}
+	if tr, _, e := readSameNodeValidationTrustAt(c.home); e != nil || !tr.SameNodeValidationOnly {
+		t.Fatal("validation trust not loadable", e)
+	}
+	// The validator tick picks the validation trust over the Join trust.
+	t.Setenv("HOME", c.home)
+	if tr, _, e := readRebaselineValidatorTrust(); e != nil || !tr.SameNodeValidationOnly {
+		t.Fatalf("validator did not pick the validation trust: %+v %v", tr, e)
+	}
+	// A Join trust copied to the validation path is rejected with a reason.
+	os.WriteFile(defaultValidationTrustFile(c.home), joinRaw, 0o600)
+	if _, _, e := readSameNodeValidationTrustAt(c.home); e == nil || !strings.HasPrefix(e.Error(), "same_node_validation_trust_invalid") {
+		t.Fatal("Join trust accepted as validation trust", e)
+	}
+	if _, _, e := readRebaselineValidatorTrust(); e == nil || !strings.HasPrefix(e.Error(), "same_node_validation_trust_invalid") {
+		t.Fatal("validator fell back past an invalid validation trust", e)
+	}
+	// Without a validation trust the validator uses the Join trust (recipient / legacy).
+	os.Remove(defaultValidationTrustFile(c.home))
+	if sameNodeValidationTrustPresent(c.home) {
+		t.Fatal("validation trust reported present after removal")
+	}
+	if _, _, e := readRebaselineValidatorTrust(); e == nil || strings.HasPrefix(e.Error(), "same_node_validation_trust_invalid") {
+		t.Fatal("fallback did not go through the Join trust loader", e)
+	}
 }

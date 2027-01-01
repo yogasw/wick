@@ -43,3 +43,25 @@ func defaultReplicaTrustFile(home string) string {
 	}
 	return filepath.Join(home, ".config", "wick-control-plane", "replica-trust.json")
 }
+
+// configuredValidationTrustFile locates the same-node rebaseline validation
+// trust manifest (WICK_VALIDATION_TRUST_FILE or the default path). It is
+// separate from the Join trust so a source that also holds a Join trust can
+// run same-node validation without touching it. A path convention only.
+func configuredValidationTrustFile(home string) string {
+	path := os.Getenv("WICK_VALIDATION_TRUST_FILE")
+	if path == "" {
+		return defaultValidationTrustFile(home)
+	}
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Dir(path) == path {
+		return ""
+	}
+	return path
+}
+
+func defaultValidationTrustFile(home string) string {
+	if !filepath.IsAbs(home) {
+		return ""
+	}
+	return filepath.Join(home, ".config", "wick-control-plane", "validation-trust.json")
+}

@@ -54,11 +54,76 @@ func readR2JoinTrust() (r2JoinTrust, *ecdsa.PublicKey, error) {
 }
 
 func readR2JoinTrustAt(home string) (r2JoinTrust, *ecdsa.PublicKey, error) {
-	var t r2JoinTrust
 	if !canonicalNodePath(home) {
-		return t, nil, errJoinR2Native
+		return r2JoinTrust{}, nil, errJoinR2Native
 	}
-	trustPath := configuredReplicaTrustFile(home)
+	return readR2TrustFile(configuredReplicaTrustFile(home))
+}
+
+var errSameNodeValidationTrust = errors.New("same_node_validation_trust_invalid")
+
+// readSameNodeValidationTrustAt loads the dedicated same-node validation trust
+// (validation-trust.json). It accepts only a sameNodeValidationOnly manifest,
+// so a Join trust copied there never drives the validator. The Join trust
+// path is not read.
+func readSameNodeValidationTrustAt(home string) (r2JoinTrust, *ecdsa.PublicKey, error) {
+	if !canonicalNodePath(home) {
+		return r2JoinTrust{}, nil, fmt.Errorf("%w: HOME is not a canonical absolute path", errSameNodeValidationTrust)
+	}
+	path := configuredValidationTrustFile(home)
+	if path == "" {
+		return r2JoinTrust{}, nil, fmt.Errorf("%w: WICK_VALIDATION_TRUST_FILE must be a clean absolute path", errSameNodeValidationTrust)
+	}
+	if join := configuredReplicaTrustFile(home); join != "" && join == path {
+		return r2JoinTrust{}, nil, fmt.Errorf("%w: %s is also the Join trust path; same-node validation needs its own file", errSameNodeValidationTrust, path)
+	}
+	t, pin, e := readR2TrustFile(path)
+	if e != nil {
+		return t, nil, fmt.Errorf("%w: %s or its permit dir/join.der fail the loader: %v", errSameNodeValidationTrust, path, e)
+	}
+	if !t.SameNodeValidationOnly {
+		return t, nil, fmt.Errorf("%w: %s is not a sameNodeValidationOnly trust", errSameNodeValidationTrust, path)
+	}
+	return t, pin, nil
+}
+
+// sameNodeValidationTrustPresent reports whether the dedicated validation
+// trust file exists (valid or not), i.e. same-node validation is configured.
+func sameNodeValidationTrustPresent(home string) bool {
+	path := configuredValidationTrustFile(home)
+	if path == "" {
+		return os.Getenv("WICK_VALIDATION_TRUST_FILE") != ""
+	}
+	_, e := os.Lstat(path)
+	return !errors.Is(e, os.ErrNotExist)
+}
+
+func joinTrustAbsent(home string) bool {
+	path := configuredReplicaTrustFile(home)
+	if path == "" {
+		return false
+	}
+	_, e := os.Lstat(path)
+	return errors.Is(e, os.ErrNotExist)
+}
+
+// readRebaselineValidatorTrust picks the trust for a staged validation
+// assignment: the dedicated same-node validation trust when it exists,
+// otherwise the Join trust (a recipient validator, or a legacy same-node
+// trust written at the Join path).
+func readRebaselineValidatorTrust() (r2JoinTrust, *ecdsa.PublicKey, error) {
+	home, e := os.UserHomeDir()
+	if e != nil {
+		return r2JoinTrust{}, nil, fmt.Errorf("%w: HOME unavailable", errSameNodeValidationTrust)
+	}
+	if sameNodeValidationTrustPresent(home) {
+		return readSameNodeValidationTrustAt(home)
+	}
+	return readR2JoinTrustAt(home)
+}
+
+func readR2TrustFile(trustPath string) (r2JoinTrust, *ecdsa.PublicKey, error) {
+	var t r2JoinTrust
 	if !canonicalNodePath(trustPath) {
 		return t, nil, errJoinR2Native
 	}
@@ -557,12 +622,28 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 	if assignment == nil && !c.successorJoinFence() && c.r2ImportReady() {
 		return "R2 snapshot verified · preparing approved portable sync", nil
 	}
-	t, pin, e := readR2JoinTrust()
-	if e != nil {
-		return "Waiting for verified Join recovery trust", e
-	}
-	if t.SameNodeValidationOnly && assignment == nil {
-		return "Same-node validator idle · waiting for staged validation assignment", nil
+	var t r2JoinTrust
+	var pin *ecdsa.PublicKey
+	var e error
+	if assignment != nil {
+		// Same-node validation reads its own trust file; the Join trust is
+		// used only when none exists (recipient validator / legacy layout).
+		if t, pin, e = readRebaselineValidatorTrust(); e != nil {
+			return "Waiting for verified rebaseline validation trust", e
+		}
+	} else {
+		t, pin, e = readR2JoinTrust()
+		if e != nil {
+			// No Join trust at all on a same-node validator: idle, not an error.
+			// A Join trust that exists but fails keeps its own error.
+			if home, he := os.UserHomeDir(); he == nil && sameNodeValidationTrustPresent(home) && joinTrustAbsent(home) {
+				return "Same-node validator idle · waiting for staged validation assignment", nil
+			}
+			return "Waiting for verified Join recovery trust", e
+		}
+		if t.SameNodeValidationOnly {
+			return "Same-node validator idle · waiting for staged validation assignment", nil
+		}
 	}
 	dir, lock, e := nodeState(s.State)
 	if e != nil {
