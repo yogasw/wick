@@ -52,6 +52,9 @@ scopes.
   in-memory workspace key and applies with `mirrorFollower.Step` under the core write fence. Status goes through
   the physicalDelta codes. A mirror node never runs the continuous logical tick. Lineage switch after a
   rebaseline still needs a new R2 restore (the follower pauses with `mirror_delta_other_lineage`).
+  Node-side setup: after the owner-approved Join restore, `control_plane join <source> -key-id K -database P
+  -scratch D [-dry-run]` (root) writes `mirror-follower.json` from the verified restore permit; then set
+  `physical_mirror_runtime=true` for the service in Wick Admin.
 - **Continuous logical sync removal** (partly done). The unreachable native runner (`node_sync_linux.go`,
   `internal/syncrunner`, `internal/sqlitedelta`) is removed. The logical delivery runtime
   (`node_logical_runtime_linux.go`, `nodeclient.LogicalRunner/Supervisor`, `sync/logical-*`) still carries the
