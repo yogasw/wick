@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/chunkwire"
@@ -301,6 +302,7 @@ func stageNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.Fil
 	if err != nil {
 		return nil, err
 	}
+	current = reuseRebaselineSourceCurrent(current, rebaselineCurrentReuse, time.Now)
 	return stagedLocalRebaselineSource(ctx, o, session, cfg, rawApproval, pair, current)
 }
 func stagedLocalRebaselineSource(ctx context.Context, o nodeOptions, session *nodeclient.Session, cfg loadedPhysical, rawApproval []byte, pair localOwnerProposal, current verifyRebaselineSourceCurrent) ([]byte, error) {
@@ -355,6 +357,7 @@ func captureNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 	if err != nil {
 		return err
 	}
+	current = reuseRebaselineSourceCurrent(current, rebaselineCurrentReuse, time.Now)
 	a, p, err := rebaselineSourcePolicy(o, cfg, rawApproval, pair)
 	if err != nil || current(ctx, session, a) != nil {
 		return errRebaselineSource
@@ -411,6 +414,36 @@ func captureNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 	return runAuthorizedBaselineNode(ctx, "backup-baseline", session, child, out, b, p)
 }
 func qOldPolicy(c loadedPhysical) nodeBaselinePolicy { return c.policy.Source }
+
+// rebaselineCurrentReuse bounds how long one successful remote staged-source
+// verification (verify_setup, a full server-side proof pass of ~30 s live)
+// is reused inside one capture. The snapshot prepare runs authorize, lease,
+// codec and intent checks inside a fixed 2-minute window; re-running the
+// remote check for each exhausted that window. Local checks still run on
+// every call; only the remote readback is reused, for the exact approval.
+const rebaselineCurrentReuse = 45 * time.Second
+
+func reuseRebaselineSourceCurrent(current verifyRebaselineSourceCurrent, window time.Duration, now func() time.Time) verifyRebaselineSourceCurrent {
+	var mu sync.Mutex
+	var last time.Time
+	var verified signedRebaselineSourceApproval
+	return func(ctx context.Context, s *nodeclient.Session, a signedRebaselineSourceApproval) error {
+		if current == nil || ctx.Err() != nil {
+			return errRebaselineSource
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !last.IsZero() && a == verified && now().Sub(last) < window {
+			return nil
+		}
+		last = time.Time{}
+		if err := current(ctx, s, a); err != nil {
+			return err
+		}
+		last, verified = now(), a
+		return nil
+	}
+}
 
 func ensureRebaselineSourceDirs(p, old nodeBaselinePolicy) error {
 	for _, x := range [][2]string{{filepath.Dir(p.Capture.SpoolPath), filepath.Dir(old.Capture.SpoolPath)}, {p.RestoreCipherDir, old.RestoreCipherDir}, {filepath.Dir(p.RecoveryTarget), filepath.Dir(old.RecoveryTarget)}} {
