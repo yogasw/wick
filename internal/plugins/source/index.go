@@ -42,6 +42,9 @@ func (a *Asset) UnmarshalJSON(b []byte) error {
 
 // Entry is one plugin in plugins.json (always an array, even for one plugin).
 type Entry struct {
+	Tree      string            `json:"tree,omitempty"`
+	ZipSHA256 map[string]string `json:"zip_sha256,omitempty"`
+
 	Key          string              `json:"key"`
 	Kind         string              `json:"kind,omitempty"`
 	Name         string              `json:"name,omitempty"`
@@ -73,6 +76,9 @@ func ParseIndex(raw []byte, base string) ([]Entry, error) {
 			e.Name = e.Key
 		}
 		for oa, a := range e.Assets {
+			if a.ZipSHA256 == "" {
+				a.ZipSHA256 = e.ZipSHA256[oa]
+			}
 			a.URL = resolveURL(baseURL, a.URL)
 			e.Assets[oa] = a
 		}

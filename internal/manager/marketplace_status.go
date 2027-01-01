@@ -3,6 +3,7 @@ package manager
 import connplugin "github.com/yogasw/wick/internal/connectors/plugin"
 
 type marketplaceRelease struct {
+	tree, zipSum     string
 	Key              string `json:"key"`
 	Kind             string `json:"kind"`
 	SourceID         string `json:"source_id"`
@@ -23,11 +24,11 @@ func (h *PluginsHandler) marketplaceReleases(c marketplaceCatalog) []marketplace
 	rows := make([]marketplaceRelease, 0, len(c.Catalog)+len(c.SourceAvailable))
 	for _, p := range c.Catalog {
 		rows = append(rows, marketplaceRelease{Key: p.Key, Kind: p.Kind, SourceID: "official",
-			SourceName: "Official Wick", ReleaseVersion: p.Version, ArchOK: p.ArchOK})
+			tree: p.tree, zipSum: p.zipSum, SourceName: "Official Wick", ReleaseVersion: p.Version, ArchOK: p.ArchOK})
 	}
 	for _, p := range c.SourceAvailable {
 		rows = append(rows, marketplaceRelease{Key: p.Key, Kind: p.Kind, SourceID: p.SourceID,
-			SourceName: p.SourceName, ReleaseVersion: p.Version, ArchOK: p.ArchOK})
+			tree: p.tree, zipSum: p.zipSum, SourceName: p.SourceName, ReleaseVersion: p.Version, ArchOK: p.ArchOK})
 	}
 	for i := range rows {
 		r := &rows[i]
@@ -50,7 +51,7 @@ func (h *PluginsHandler) marketplaceReleases(c marketplaceCatalog) []marketplace
 		r.Status = "installed"
 		if !sameSource {
 			r.Status = "different_source"
-		} else if r.ArchOK && connplugin.VersionStrictlyNewer(r.ReleaseVersion, p.Version) {
+		} else if r.ArchOK && (connplugin.VersionStrictlyNewer(r.ReleaseVersion, p.Version) || connplugin.RevisionChanged(r.ReleaseVersion, p.Version, r.zipSum, st.InstalledZipSHA256, r.tree, st.InstalledTree)) {
 			r.Status, r.CanUpdate = "update_available", true
 		} else if r.ArchOK && r.ReleaseVersion != p.Version && !connplugin.ComparableVersions(r.ReleaseVersion, p.Version) {
 			r.Status = "version_unordered"

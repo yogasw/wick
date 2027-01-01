@@ -46,6 +46,11 @@ type Catalog struct {
 // entries that only have "name" are tolerated: parseCatalog backfills Key from
 // Name when Key is absent.
 type Available struct {
+	Shared     string            `json:"shared,omitempty"`
+	ReleasedAt string            `json:"released_at,omitempty"`
+	Tree       string            `json:"tree,omitempty"`
+	ZipSHA256  map[string]string `json:"zip_sha256,omitempty"`
+
 	Key         string `json:"key"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
@@ -79,12 +84,19 @@ func (a *Available) UnmarshalJSON(raw []byte) error {
 		var url string
 		if err := json.Unmarshal(asset, &url); err != nil {
 			var metadata struct {
-				URL string `json:"url"`
+				ZipSHA256 string `json:"zip_sha256"`
+				URL       string `json:"url"`
 			}
 			if err := json.Unmarshal(asset, &metadata); err != nil {
 				return fmt.Errorf("parse catalog asset %q: %w", platform, err)
 			}
 			url = metadata.URL
+			if metadata.ZipSHA256 != "" {
+				if a.ZipSHA256 == nil {
+					a.ZipSHA256 = map[string]string{}
+				}
+				a.ZipSHA256[platform] = metadata.ZipSHA256
+			}
 		}
 		a.Assets[platform] = url
 	}
@@ -93,6 +105,18 @@ func (a *Available) UnmarshalJSON(raw []byte) error {
 
 // AssetFor returns the download URL matching host (e.g. "linux/arm64"), or "".
 func (a Available) AssetFor(host string) string { return a.Assets[host] }
+
+// RevisionChanged compares only equal versions. Prefer the actual host archive:
+// other platforms may have been rebuilt while this one stayed untouched.
+func RevisionChanged(version, installed, sum, installedSum, tree, installedTree string) bool {
+	if version == "" || strings.TrimPrefix(version, "v") != strings.TrimPrefix(installed, "v") {
+		return false
+	}
+	if sum != "" {
+		return !strings.EqualFold(sum, installedSum)
+	}
+	return tree != "" && tree != installedTree
+}
 
 // VersionNewer reports whether catalog version a is strictly newer than the
 // installed version b, by semver. Versions may be bare ("1.4.2") or "v"-prefixed;
@@ -235,10 +259,19 @@ func (c *Catalog) ListAll(ctx context.Context) ([]Available, error) {
 // Resolve returns the arch-matching download URL for the named connector. host
 // defaults to the current runtime when empty.
 func (c *Catalog) Resolve(ctx context.Context, name, host string) (Available, string, error) {
+	return c.resolve(ctx, name, host, c.List)
+}
+
+// ResolveAny includes tools, jobs and services in the unified catalog.
+func (c *Catalog) ResolveAny(ctx context.Context, name, host string) (Available, string, error) {
+	return c.resolve(ctx, name, host, c.ListAll)
+}
+
+func (c *Catalog) resolve(ctx context.Context, name, host string, load func(context.Context) ([]Available, error)) (Available, string, error) {
 	if host == "" {
 		host = runtime.GOOS + "/" + runtime.GOARCH
 	}
-	list, err := c.List(ctx)
+	list, err := load(ctx)
 	if err != nil {
 		return Available{}, "", err
 	}
