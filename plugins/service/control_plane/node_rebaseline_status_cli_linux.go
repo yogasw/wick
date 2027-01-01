@@ -1,0 +1,132 @@
+//go:build linux && !android
+
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+var rebaselineAttemptDir = regexp.MustCompile(`^rebaseline-[a-f0-9]{64}$`)
+
+func reasonCode(e error) string {
+	code, _, _ := strings.Cut(e.Error(), ":")
+	return code
+}
+
+// status: control_plane rebaseline-status (read-only). Local files only; the
+// live stage and Gate-side deny codes are on the Gate Devices page.
+func (c *rebaselineCLI) status(args []string) error {
+	f := flag.NewFlagSet("rebaseline-status", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	if f.Parse(args) != nil || f.NArg() != 0 {
+		return errors.New("usage: control_plane rebaseline-status")
+	}
+	w := c.out
+	if !c.isRoot() {
+		fmt.Fprintln(w, "note: not root; root-owned files read as unavailable")
+	}
+	var blocking []string
+	if a, _, e := c.readAnchor(); e != nil {
+		fmt.Fprintf(w, "anchor: %s unavailable (%v)\n", c.anchorPath, e)
+		blocking = append(blocking, reasonCode(e))
+	} else {
+		fmt.Fprintf(w, "anchor: %s autoRebaseline=%t\n", c.anchorPath, a.AutoRebaseline)
+	}
+
+	// Pending preparation / attempt dirs in the device state.
+	entries, e := os.ReadDir(c.state)
+	if e != nil {
+		fmt.Fprintf(w, "pending: state %s unreadable (%v)\n", c.state, e)
+		blocking = append(blocking, "state_unreadable")
+	} else {
+		_, active := os.Lstat(filepath.Join(c.state, rebaselineActiveFile))
+		var attempts []string
+		for _, d := range entries {
+			if d.IsDir() && rebaselineAttemptDir.MatchString(d.Name()) {
+				attempts = append(attempts, d.Name())
+			}
+		}
+		prep := "none"
+		var p rebaselinePreparation
+		if raw, e := nodeRead(filepath.Join(c.state, rebaselinePreparationFile), 64<<10); e == nil {
+			if json.Unmarshal(raw, &p) != nil || p.ExpiresAt == 0 {
+				prep = "unreadable"
+				blocking = append(blocking, "rebaseline_preparation_invalid")
+			} else {
+				exp := time.Unix(p.ExpiresAt, 0).UTC()
+				prep = fmt.Sprintf("operation %s expires %s", p.OperationID, exp.Format(time.RFC3339))
+				if active != nil {
+					if time.Now().After(exp) {
+						prep += " (expired)"
+						blocking = append(blocking, "rebaseline_attempt_expired")
+					} else {
+						blocking = append(blocking, "rebaseline_pending")
+					}
+				}
+			}
+			clear(raw)
+		} else if !errors.Is(e, os.ErrNotExist) {
+			prep = "unreadable"
+			blocking = append(blocking, "rebaseline_preparation_invalid")
+		}
+		fmt.Fprintf(w, "pending: preparation=%s active=%t attempts=%d\n", prep, active == nil, len(attempts))
+		for _, a := range attempts {
+			files, _ := os.ReadDir(filepath.Join(c.state, a))
+			names := make([]string, 0, len(files))
+			for _, f := range files {
+				names = append(names, f.Name())
+			}
+			fmt.Fprintf(w, "  %s: %s\n", a, strings.Join(names, ", "))
+		}
+	}
+
+	// Same-node validation readiness: the exact loader + key check the validator uses.
+	trustPath := configuredReplicaTrustFile(c.home)
+	if _, e := os.Lstat(trustPath); trustPath == "" || e != nil {
+		fmt.Fprintf(w, "same-node validation: not configured (no Join trust file at %s)\n", trustPath)
+	} else if t, _, e := readR2JoinTrustAt(c.home); e != nil {
+		fmt.Fprintf(w, "same-node validation: invalid (same_node_validation_trust_invalid: %s or its permit dir/join.der fail the loader)\n", trustPath)
+		blocking = append(blocking, "same_node_validation_trust_invalid")
+	} else if !t.SameNodeValidationOnly {
+		fmt.Fprintf(w, "same-node validation: not configured (%s is a Join trust, not validation-only)\n", trustPath)
+	} else if _, e := r2JoinRecovery(t); e != nil {
+		fmt.Fprintf(w, "same-node validation: invalid (same_node_validation_key_invalid: %s does not match fingerprint %s)\n", t.RecoveryPrivatePath, t.RecoveryFingerprint)
+		blocking = append(blocking, "same_node_validation_key_invalid")
+	} else if _, e := readP256PublicDER(t.ReceiptPublicPath, "same_node_validation_receipt_pin_invalid"); e != nil {
+		fmt.Fprintf(w, "same-node validation: invalid (%v)\n", e)
+		blocking = append(blocking, "same_node_validation_receipt_pin_invalid")
+	} else {
+		fmt.Fprintf(w, "same-node validation: ready (trust %s, node %s, recovery fingerprint %s)\n", trustPath, t.Node, t.RecoveryFingerprint)
+	}
+
+	// Last physical-chain checkpoint: newest file write in the journal dir.
+	var last time.Time
+	_ = filepath.WalkDir(filepath.Join(c.state, "physical-chain"), func(_ string, d os.DirEntry, e error) error {
+		if e == nil && d.Type().IsRegular() {
+			if i, e := d.Info(); e == nil && i.ModTime().After(last) {
+				last = i.ModTime()
+			}
+		}
+		return nil
+	})
+	if last.IsZero() {
+		fmt.Fprintln(w, "physical-chain checkpoint: none")
+	} else {
+		fmt.Fprintf(w, "physical-chain checkpoint: %s (%s ago)\n", last.UTC().Format(time.RFC3339), time.Since(last).Round(time.Second))
+	}
+	if len(blocking) == 0 {
+		fmt.Fprintln(w, "blocking: none (local view; Gate Devices page shows the live stage)")
+	} else {
+		fmt.Fprintf(w, "blocking: %s (local view; Gate Devices page shows the live stage)\n", strings.Join(blocking, ", "))
+	}
+	return nil
+}

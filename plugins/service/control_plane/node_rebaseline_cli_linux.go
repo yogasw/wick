@@ -69,6 +69,8 @@ func (c *rebaselineCLI) run(cmd string, args []string) int {
 		e = c.auto(args)
 	case "validation-setup":
 		e = c.validationSetup(args)
+	case "rebaseline-status":
+		e = c.status(args)
 	default:
 		e = errors.New("usage: control_plane rebaseline-auto enable|disable | validation-setup | rebaseline-status")
 	}
