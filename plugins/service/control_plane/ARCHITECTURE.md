@@ -42,22 +42,20 @@ scopes.
   fetch it again; rotation is only needed against a device that copied the key while it was running. Rotation needs
   epoched workspace keys in a Security DO, an owner-signed rotation record the source adopts instead of the
   root-owned `WorkspaceRecoveryPublicPath`, a forced rebaseline, and re-release to remaining devices.
-- **Mirror physical-delta follower**. Done: the apply engine (`mirror_follower_linux.go`: strict receipt
-  order, replay into a private image, atomic swap under the core write fence, lineage switch on rebaseline)
-  and read access to the source chain (Authority `mirrorReader` behind `PHYSICAL_DELTA_MIRROR_ENABLED`,
-  allowed only for a registered, unrevoked node holding a shared-key release; Go `NewPhysicalDeltaMirror`
-  can only call `physical_delta_next`/`read`). Still missing before continuous logical sync can be removed:
-  the contract/registry layer also exists: purpose `workspace-delta` (chunkwire, `key-envelope-contract.ts`),
-  Go `PrepareWorkspaceDeltaEnvelope`/`OpenWorkspaceDeltaEnvelope`, and registry `readMirror` (pinned to the
-  approved source `delta` policy + stored envelope, read only by a live node that `sharedKeyMirror` approves;
-  reasons `key_envelope_mirror_scope|not_live|not_approved`). Still missing: (1) approval wiring: the
-  physical remote policy and rebaseline target carry `workspaceDeltaEnvelopeSHA256` and the owner/auto approval
-  sets that policy; (2) the source prepares and publishes it with the local `delta` envelope; (3) the Security
-  entrypoint injects `sharedKeyMirror` (binding to the Authority join registry) and exposes `readMirror`;
-  (4) the node loop (Next → Read → open with the in-memory workspace key → `applyMirrorDelta`) and its Gate
-  status code. Then Gate Join stops
-requiring `GATE_LOGICAL_SYNC_INGRESS_ENABLED`, and `node_sync_linux.go`, `internal/syncrunner` and
-  `internal/sqlitedelta` (used only by continuous logical sync) are deleted; the one-time Merge import stays.
+- **Mirror physical-delta follower** (done, behind settings). Source: after each physical cycle start it
+  wraps its delta key to the pinned workspace key (`node_workspace_delta_linux.go`, anchor
+  `WorkspaceRecoveryPublicPath`) and publishes a `workspace-delta` envelope; the key-envelope registry adopts
+  it, pinned to the approved source `delta` policy. Mirror: `node_mirror_runtime_linux.go` (cfg
+  `physical_mirror_runtime`, root-owned `/etc/wick/control-plane/mirror-follower.json`, metadata-only
+  `mirror-head.json`) pulls next/read through `NewPhysicalDeltaMirror`, reads the adopted envelope copy
+  (all-zero digest) through `readMirror` (Security asks the Authority `JoinMirrorAuthority`), opens it with the
+  in-memory workspace key and applies with `mirrorFollower.Step` under the core write fence. Status goes through
+  the physicalDelta codes. A mirror node never runs the continuous logical tick. Lineage switch after a
+  rebaseline still needs a new R2 restore (the follower pauses with `mirror_delta_other_lineage`).
+- **Continuous logical sync removal** (partly done). The unreachable native runner (`node_sync_linux.go`,
+  `internal/syncrunner`, `internal/sqlitedelta`) is removed. The logical delivery runtime
+  (`node_logical_runtime_linux.go`, `nodeclient.LogicalRunner/Supervisor`, `sync/logical-*`) still carries the
+  one-time Merge import after an R2 restore; removing the continuous part first needs an import-only mode.
 - **One status translation**. The node maps its display strings to advisory codes
   (`node_runtime_observation_linux.go`) and the dashboard maps the codes back to labels (`owner-view.ts`);
   the node should emit codes straight from its state machine.
@@ -71,6 +69,8 @@ requiring `GATE_LOGICAL_SYNC_INGRESS_ENABLED`, and `node_sync_linux.go`, `intern
 | `REBASELINE_SAME_NODE_RECOVERY_PUBLIC` | Gate | Validation recovery public key for same-node validation |
 | `REBASELINE_SOURCE_NODE_ID` / `REBASELINE_VALIDATOR_NODE_ID` | all | Configured source and validator (equal allowed only with same-node validation) |
 | `GATE_JOIN_AUTO_RESUME_ENABLED` | Gate | `"true"`: recipient heartbeat renews expired Join steps inside the owner window |
+| `GATE_PHYSICAL_MIRROR_ENABLED` | Gate | `"true"`: Join needs no logical ingress; updates come from the mirror follower |
+| `JOIN_MIRROR` (service binding) | Security key-envelope Worker | → Authority `JoinMirrorAuthority` (`sharedKeyMirror`) |
 | `PHYSICAL_DELTA_MIRROR_ENABLED` | Authority | `"true"`: approved shared-key mirrors may read the source physical-delta chain |
 | `WORKSPACE_KEY_RELEASE_ENABLED`, `WORKSPACE_KEY_EPOCH` | Security | Release the shared workspace key to approved devices; epoch of the current key |
 | `REBASELINE_TARGET_SCHEMA_SHA256` | Security | Manual mode only: pinned target schema |

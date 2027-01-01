@@ -215,7 +215,9 @@ func (c *pairingController) supervise() {
 	defer t.Stop()
 	for range t.C {
 		autoR2 := c.r2ImportReady()
-		logicalEnabled := (c.cfg(cfgLogicalRuntime) == "true" || autoR2) && !c.successorJoinFence()
+		// A read-only physical mirror has one writer: the mirror follower.
+		mirror := c.cfg(cfgMirrorRuntime) == "true"
+		logicalEnabled := (c.cfg(cfgLogicalRuntime) == "true" || autoR2) && !c.successorJoinFence() && !mirror
 		profile := strings.TrimSpace(c.cfg(cfgMappingSetup))
 		if profile == "" && logicalEnabled {
 			profile = automaticProfile()
@@ -231,7 +233,7 @@ func (c *pairingController) supervise() {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		c.mu.Lock()
 		s := c.inspect(ctx)
-		if c.successorJoinFence() && c.cfg(cfgJoinR2Runtime) == "true" && c.successorReplicaSelected(s) {
+		if !mirror && c.successorJoinFence() && c.cfg(cfgJoinR2Runtime) == "true" && c.successorReplicaSelected(s) {
 			profile = automaticMappingProfile
 			logicalEnabled = true
 		}
