@@ -34,6 +34,9 @@ type validationSource struct {
 	Workspace, Node, Graph    string
 	SourceRecoveryFingerprint string
 	ReceiptPublicPath         string
+	// ProvisioningExpiresAt: earliest signed expiry (unix seconds) of the
+	// root trust/policy/custody. Informational; facts stay valid after it.
+	ProvisioningExpiresAt int64
 }
 
 func defaultRebaselineCLI(out io.Writer) *rebaselineCLI {
@@ -46,13 +49,15 @@ func defaultRebaselineCLI(out io.Writer) *rebaselineCLI {
 		o := nodeOptions{state: c.state, credential: filepath.Join(c.home, ".config", "wick-control-plane", "device-key")}
 		a, e := readBaselineRootAnchor(o)
 		if e != nil {
-			return validationSource{}, errors.New("validation_setup_source_unprovisioned: no verified physical source provisioning on this node (run as root on the source)")
+			return validationSource{}, fmt.Errorf("validation_setup_source_unprovisioned: no verified physical source provisioning on this node (run as root on the source): %s", provisioningReason(e))
 		}
-		v, e := (&baselineProvisionedSource{o: o, anchor: a}).read()
+		// Identity facts only: the root bundle's short issued/expires window
+		// is not checked here (format, anchor, pins and signatures are).
+		v, e := (&baselineProvisionedSource{o: o, anchor: a}).readFacts()
 		if e != nil {
-			return validationSource{}, errors.New("validation_setup_source_unprovisioned: source provisioning bundle does not verify")
+			return validationSource{}, fmt.Errorf("validation_setup_source_unprovisioned: source provisioning bundle does not verify: %s", provisioningReason(e))
 		}
-		return validationSource{Workspace: a.Workspace, Node: a.NodeID, Graph: a.GraphID, SourceRecoveryFingerprint: v.trust.RecoveryFingerprint, ReceiptPublicPath: v.trust.ReceiptPublicPath}, nil
+		return validationSource{Workspace: a.Workspace, Node: a.NodeID, Graph: a.GraphID, SourceRecoveryFingerprint: v.trust.RecoveryFingerprint, ReceiptPublicPath: v.trust.ReceiptPublicPath, ProvisioningExpiresAt: v.expiresAt()}, nil
 	}
 	return c
 }

@@ -42,6 +42,23 @@ func (c *rebaselineCLI) status(args []string) error {
 		fmt.Fprintf(w, "anchor: %s autoRebaseline=%t\n", c.anchorPath, a.AutoRebaseline)
 	}
 
+	// Root provisioning bundle (identity facts; expiry is informational and
+	// never blocking here: validation-setup only reads the facts).
+	if c.source == nil {
+		fmt.Fprintln(w, "root provisioning: unavailable (no source reader)")
+	} else if src, e := c.source(); e != nil {
+		fmt.Fprintf(w, "root provisioning: unavailable (%v)\n", e)
+	} else if src.ProvisioningExpiresAt == 0 {
+		fmt.Fprintln(w, "root provisioning: verified (expiry unknown)")
+	} else {
+		exp := time.Unix(src.ProvisioningExpiresAt, 0).UTC()
+		state := "valid"
+		if !time.Now().Before(exp) {
+			state = "EXPIRED (facts still verify; backup/restore and source join offers need a fresh bundle or an active rebaseline)"
+		}
+		fmt.Fprintf(w, "root provisioning: expires %s, %s\n", exp.Format(time.RFC3339), state)
+	}
+
 	// Pending preparation / attempt dirs in the device state.
 	entries, e := os.ReadDir(c.state)
 	if e != nil {

@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"golang.org/x/sys/unix"
 	"net/url"
@@ -31,6 +32,61 @@ const productionCustodyDomain = "wick/control-plane/baseline-recovery-custody/v1
 const productionBundleLimit = 256 << 10
 
 var errProductionProvisioning = errors.New("native baseline Setup required: independently provisioned owner/graph/custody anchor and signed exact bundle missing or invalid")
+
+// errProvisioningExpired marks a failure caused only by a signed
+// issued/expires window versus the current time.
+var errProvisioningExpired = errors.New("baseline provisioning expired")
+
+// provisioningError keeps errors.Is(err, errProductionProvisioning) true for
+// every caller while carrying the specific reason.
+type provisioningError struct {
+	reason  string
+	expired bool
+}
+
+func (e *provisioningError) Error() string {
+	return errProductionProvisioning.Error() + ": " + e.reason
+}
+func (e *provisioningError) Is(t error) bool {
+	return t == errProductionProvisioning || (e.expired && t == errProvisioningExpired)
+}
+func provisioningFail(format string, args ...any) error {
+	return &provisioningError{reason: fmt.Sprintf(format, args...)}
+}
+
+// provisioningReason: the specific reason without the generic prefix.
+func provisioningReason(e error) string {
+	var p *provisioningError
+	if errors.As(e, &p) {
+		return p.reason
+	}
+	return e.Error()
+}
+
+// provisioningCheck selects how signed issued/expires windows are checked.
+// Strict (the default for every runtime caller) compares them with now.
+// facts skips only that comparison: format, anchor match, key pins, every
+// signature and the window shape are still verified. It is for callers that
+// read identity facts only and authorize no backup, restore or release.
+type provisioningCheck struct {
+	now   int64
+	facts bool
+}
+
+func strictProvisioning() provisioningCheck { return provisioningCheck{now: time.Now().Unix()} }
+
+func (c provisioningCheck) window(part string, issued, expires int64) error {
+	if c.facts {
+		return nil
+	}
+	if issued > c.now {
+		return provisioningFail("%s issued in the future (%s)", part, time.Unix(issued, 0).UTC().Format(time.RFC3339))
+	}
+	if expires <= c.now {
+		return &provisioningError{reason: fmt.Sprintf("%s expired at %s", part, time.Unix(expires, 0).UTC().Format(time.RFC3339)), expired: true}
+	}
+	return nil
+}
 
 type baselineRootAnchor struct {
 	Format                   string `json:"format"`
@@ -95,13 +151,16 @@ type verifiedBaselineProvisioning struct {
 // is accepted, not a path or fingerprint from the provisioning package.
 func readBaselineRootAnchor(o nodeOptions) (baselineRootAnchor, error) {
 	var bad baselineRootAnchor
-	if os.Geteuid() != 0 || !canonicalNodePath(productionAnchorPath) {
-		return bad, errProductionProvisioning
+	if os.Geteuid() != 0 {
+		return bad, provisioningFail("root anchor requires root (euid %d)", os.Geteuid())
+	}
+	if !canonicalNodePath(productionAnchorPath) {
+		return bad, provisioningFail("root anchor path %s is not canonical", productionAnchorPath)
 	}
 	for p := filepath.Dir(productionAnchorPath); ; p = filepath.Dir(p) {
 		var st unix.Stat_t
 		if unix.Lstat(p, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != 0 || st.Mode&0022 != 0 {
-			return bad, errProductionProvisioning
+			return bad, provisioningFail("root anchor parent %s must be a root-owned directory without group/world write", p)
 		}
 		if p == "/" {
 			break
@@ -109,19 +168,31 @@ func readBaselineRootAnchor(o nodeOptions) (baselineRootAnchor, error) {
 	}
 	var st unix.Stat_t
 	var fs unix.Statfs_t
-	if unix.Lstat(productionAnchorPath, &st) != nil || !nodePrivateFile(st) || st.Mode&0777 != 0600 || unix.Statfs(productionAnchorPath, &fs) != nil || fs.Type == unix.TMPFS_MAGIC || fs.Type == unix.RAMFS_MAGIC {
-		return bad, errProductionProvisioning
+	if e := unix.Lstat(productionAnchorPath, &st); e != nil {
+		return bad, provisioningFail("root anchor %s unavailable: %v", productionAnchorPath, e)
+	}
+	if !nodePrivateFile(st) || st.Mode&0777 != 0600 {
+		return bad, provisioningFail("root anchor %s must be a single-link root-owned 0600 regular file", productionAnchorPath)
+	}
+	if unix.Statfs(productionAnchorPath, &fs) != nil || fs.Type == unix.TMPFS_MAGIC || fs.Type == unix.RAMFS_MAGIC {
+		return bad, provisioningFail("root anchor %s must be on persistent storage (not tmpfs/ramfs)", productionAnchorPath)
 	}
 	raw, err := nodeRead(productionAnchorPath, nodeBaselineJournalLimit)
 	if err != nil {
-		return bad, errProductionProvisioning
+		return bad, provisioningFail("root anchor %s unreadable: %v", productionAnchorPath, err)
 	}
 	defer clear(raw)
 	var a baselineRootAnchor
-	if !decodeCanonicalBaseline(raw, &a) || !validBaselineAnchor(a, o) {
-		return bad, errProductionProvisioning
+	if !decodeCanonicalBaseline(raw, &a) {
+		return bad, provisioningFail("root anchor %s is not canonical strict JSON", productionAnchorPath)
+	}
+	if !validBaselineAnchor(a, o) {
+		return bad, errAnchorMismatch()
 	}
 	return a, nil
+}
+func errAnchorMismatch() error {
+	return provisioningFail("anchor mismatch: root anchor fields are invalid or its state/credential differ from this node's")
 }
 func validBaselineAnchor(a baselineRootAnchor, o nodeOptions) bool {
 	u, err := url.Parse(a.MachineOrigin)
@@ -166,65 +237,127 @@ func provisioningHash(raw []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 func verifyBaselineOwnerPair(o nodeOptions, a baselineRootAnchor, ownerDER, trustRaw, policyRaw []byte) (tr baselineProductionTrust, q nodeBaselinePolicy, owner *ecdsa.PublicKey, trustPayload, policyPayload []byte, err error) {
+	return verifyBaselineOwnerPairWith(strictProvisioning(), o, a, ownerDER, trustRaw, policyRaw)
+}
+func verifyBaselineOwnerPairWith(chk provisioningCheck, o nodeOptions, a baselineRootAnchor, ownerDER, trustRaw, policyRaw []byte) (tr baselineProductionTrust, q nodeBaselinePolicy, owner *ecdsa.PublicKey, trustPayload, policyPayload []byte, err error) {
+	fail := func(e error) (baselineProductionTrust, nodeBaselinePolicy, *ecdsa.PublicKey, []byte, []byte, error) {
+		return tr, q, nil, nil, nil, e
+	}
 	if !validBaselineAnchor(a, o) {
-		return tr, q, nil, nil, nil, errProductionProvisioning
+		return fail(errAnchorMismatch())
 	}
 	owner, err = pinnedProvisioningPublic(ownerDER, a.OwnerFingerprint)
 	if err != nil {
-		return tr, q, nil, nil, nil, err
+		return fail(provisioningFail("owner public key does not match the anchor pin"))
 	}
 	var t signedBaselineProductionTrust
 	var p signedNodeBaselinePolicy
-	if !decodeCanonicalBaseline(trustRaw, &t) || !decodeCanonicalBaseline(t.Trust, &tr) || !verifyProvisioningSignature(owner, baselineTrustDomain, t.Trust, t.Signature) || !decodeCanonicalBaseline(policyRaw, &p) || !decodeCanonicalBaseline(p.Policy, &q) || !verifyProvisioningSignature(owner, nodeBaselinePolicyDomain, p.Policy, p.Signature) {
-		return tr, q, nil, nil, nil, errProductionProvisioning
+	if !decodeCanonicalBaseline(trustRaw, &t) || !decodeCanonicalBaseline(t.Trust, &tr) {
+		return fail(provisioningFail("trust is not canonical strict JSON"))
 	}
-	now := time.Now().Unix()
-	if tr.Format != baselineTrustFormat || tr.Workspace != a.Workspace || tr.NodeID != a.NodeID || tr.OwnerFingerprint != a.OwnerFingerprint || tr.GraphID != a.GraphID || !validReceiverFingerprint(tr.ReceiptFingerprint) || tr.ReceiptFingerprint == a.OwnerFingerprint || tr.ReceiptFingerprint == a.CustodySignerFingerprint || !recoveryFingerprint.MatchString(tr.RecoveryFingerprint) || !nodeBaselinePath(tr.RecoveryPrivatePath) || !nodeBaselinePath(tr.ReceiptPublicPath) || tr.RecoveryPrivatePath == tr.ReceiptPublicPath || tr.IssuedAt <= 0 || tr.IssuedAt > now || tr.ExpiresAt <= now || tr.ExpiresAt-tr.IssuedAt > 30*24*60*60 || tr.RequestIntervalMillis < 4000 || tr.RequestIntervalMillis > 60000 {
-		return tr, q, nil, nil, nil, errProductionProvisioning
+	if !verifyProvisioningSignature(owner, baselineTrustDomain, t.Trust, t.Signature) {
+		return fail(provisioningFail("trust signature mismatch (owner key)"))
 	}
-	if validateLocalBaselinePolicy(o, a.Workspace, a.NodeID, q) != nil || q.TransportEndpoint != a.MachineOrigin+"/v1/chunks" || q.GraphID != a.GraphID || q.ExpiresAt > tr.ExpiresAt {
-		return tr, q, nil, nil, nil, errProductionProvisioning
+	if !decodeCanonicalBaseline(policyRaw, &p) || !decodeCanonicalBaseline(p.Policy, &q) {
+		return fail(provisioningFail("policy is not canonical strict JSON"))
+	}
+	if !verifyProvisioningSignature(owner, nodeBaselinePolicyDomain, p.Policy, p.Signature) {
+		return fail(provisioningFail("policy signature mismatch (owner key)"))
+	}
+	if tr.Format != baselineTrustFormat || tr.Workspace != a.Workspace || tr.NodeID != a.NodeID || tr.OwnerFingerprint != a.OwnerFingerprint || tr.GraphID != a.GraphID || !validReceiverFingerprint(tr.ReceiptFingerprint) || tr.ReceiptFingerprint == a.OwnerFingerprint || tr.ReceiptFingerprint == a.CustodySignerFingerprint || !recoveryFingerprint.MatchString(tr.RecoveryFingerprint) || !nodeBaselinePath(tr.RecoveryPrivatePath) || !nodeBaselinePath(tr.ReceiptPublicPath) || tr.RecoveryPrivatePath == tr.ReceiptPublicPath || tr.RequestIntervalMillis < 4000 || tr.RequestIntervalMillis > 60000 {
+		return fail(provisioningFail("anchor mismatch: trust format/workspace/node/owner/graph/receipt/recovery fields do not match the anchor"))
+	}
+	if tr.IssuedAt <= 0 || tr.ExpiresAt <= tr.IssuedAt || tr.ExpiresAt-tr.IssuedAt > 30*24*60*60 {
+		return fail(provisioningFail("trust issued/expires window malformed"))
+	}
+	if validateLocalBaselinePolicyShape(o, a.Workspace, a.NodeID, q) != nil || q.TransportEndpoint != a.MachineOrigin+"/v1/chunks" || q.GraphID != a.GraphID {
+		return fail(provisioningFail("anchor mismatch: policy fields, paths, endpoint or graph do not match the anchor and node"))
+	}
+	if q.ExpiresAt > tr.ExpiresAt {
+		return fail(provisioningFail("policy expires after the trust"))
 	}
 	mode := "restore"
 	if q.AllowBackup {
 		mode = "backup"
 	}
-	if !productionPolicyTrustMatches(o, tr, q, mode) {
-		return tr, q, nil, nil, nil, errProductionProvisioning
+	if !productionPolicyTrustShape(o, tr, q, mode) {
+		return fail(provisioningFail("policy does not match the trust (custody mode, fingerprints, epochs, scope or recovery path)"))
+	}
+	// Time windows last, so tampering or a mismatch is never reported as expiry.
+	if e := chk.window("trust", tr.IssuedAt, tr.ExpiresAt); e != nil {
+		return fail(e)
+	}
+	if e := chk.window("policy", q.IssuedAt, q.ExpiresAt); e != nil {
+		return fail(e)
 	}
 	return tr, q, owner, t.Trust, p.Policy, nil
 }
 func verifyBaselineProvisioning(o nodeOptions, a baselineRootAnchor, raw []byte) (verifiedBaselineProvisioning, error) {
+	return verifyBaselineProvisioningWith(strictProvisioning(), o, a, raw)
+}
+
+// verifyBaselineProvisioningFacts accepts an authentic bundle whose signed
+// windows have lapsed. Only for identity facts (workspace, node, graph,
+// fingerprints, pinned paths); never for backup/restore/release authority.
+func verifyBaselineProvisioningFacts(o nodeOptions, a baselineRootAnchor, raw []byte) (verifiedBaselineProvisioning, error) {
+	return verifyBaselineProvisioningWith(provisioningCheck{facts: true}, o, a, raw)
+}
+func verifyBaselineProvisioningWith(chk provisioningCheck, o nodeOptions, a baselineRootAnchor, raw []byte) (verifiedBaselineProvisioning, error) {
 	bad := verifiedBaselineProvisioning{}
-	if !validBaselineAnchor(a, o) || len(raw) == 0 || len(raw) > productionBundleLimit {
-		return bad, errProductionProvisioning
+	if !validBaselineAnchor(a, o) {
+		return bad, errAnchorMismatch()
+	}
+	if len(raw) == 0 || len(raw) > productionBundleLimit {
+		return bad, provisioningFail("bundle size %d outside 1..%d bytes", len(raw), productionBundleLimit)
 	}
 	var cfg verifiedBaselineProvisioning
 	b := &cfg.bundle
 	if !decodeCanonicalBaseline(raw, b) || b.Format != productionBundleFormat {
-		return bad, errProductionProvisioning
+		return bad, provisioningFail("bundle is not canonical strict JSON of format %s", productionBundleFormat)
 	}
-	tr, q, owner, trustPayload, policyPayload, err := verifyBaselineOwnerPair(o, a, b.OwnerPublicDER, b.Trust, b.Policy)
+	// Windows are checked once everything else verified (below).
+	tr, q, owner, trustPayload, policyPayload, err := verifyBaselineOwnerPairWith(provisioningCheck{facts: true}, o, a, b.OwnerPublicDER, b.Trust, b.Policy)
 	if err != nil {
 		return bad, err
 	}
 	custodySigner, err := pinnedProvisioningPublic(b.CustodyPublicDER, a.CustodySignerFingerprint)
 	if err != nil {
-		return bad, err
+		return bad, provisioningFail("custody signer public key does not match the anchor pin")
 	}
 	var c signedBaselineRecoveryCustody
-	if !decodeCanonicalBaseline(b.Custody, &c) || !decodeCanonicalBaseline(c.Custody, &cfg.custody) || !verifyProvisioningSignature(custodySigner, productionCustodyDomain, c.Custody, c.Signature) {
-		return bad, errProductionProvisioning
+	if !decodeCanonicalBaseline(b.Custody, &c) || !decodeCanonicalBaseline(c.Custody, &cfg.custody) {
+		return bad, provisioningFail("custody is not canonical strict JSON")
+	}
+	if !verifyProvisioningSignature(custodySigner, productionCustodyDomain, c.Custody, c.Signature) {
+		return bad, provisioningFail("custody signature mismatch (custody signer key)")
 	}
 	cu := cfg.custody
-	now := time.Now().Unix()
-	if cu.Format != productionCustodyFormat || cu.Workspace != a.Workspace || cu.NodeID != a.NodeID || cu.GraphID != a.GraphID || cu.RecoveryFingerprint != q.RecoveryFingerprint || cu.RecoveryPrivatePath != tr.RecoveryPrivatePath || !custodyEvidenceMatches(a, tr, q, cu) || !syncReference.MatchString(cu.CoreCustodyRef) || !recoveryFingerprint.MatchString(cu.SyntheticRecoveryProofSHA256) || !recoveryFingerprint.MatchString(cu.CoreRecoveryProofSHA256) || cu.TrustSHA256 != provisioningHash(trustPayload) || cu.PolicySHA256 != provisioningHash(policyPayload) || cu.IssuedAt <= 0 || cu.IssuedAt > now || cu.ExpiresAt <= now || cu.ExpiresAt > q.ExpiresAt {
-		return bad, errProductionProvisioning
+	if cu.Format != productionCustodyFormat || cu.Workspace != a.Workspace || cu.NodeID != a.NodeID || cu.GraphID != a.GraphID || cu.RecoveryFingerprint != q.RecoveryFingerprint || cu.RecoveryPrivatePath != tr.RecoveryPrivatePath || !custodyEvidenceMatches(a, tr, q, cu) || !syncReference.MatchString(cu.CoreCustodyRef) || !recoveryFingerprint.MatchString(cu.SyntheticRecoveryProofSHA256) || !recoveryFingerprint.MatchString(cu.CoreRecoveryProofSHA256) {
+		return bad, provisioningFail("anchor mismatch: custody fields do not match the anchor, trust or policy")
+	}
+	if cu.TrustSHA256 != provisioningHash(trustPayload) || cu.PolicySHA256 != provisioningHash(policyPayload) {
+		return bad, provisioningFail("custody is not bound to this trust/policy (digest mismatch)")
+	}
+	if cu.IssuedAt <= 0 || cu.ExpiresAt <= cu.IssuedAt || cu.ExpiresAt > q.ExpiresAt {
+		return bad, provisioningFail("custody issued/expires window malformed or outlives the policy")
+	}
+	for _, w := range []struct {
+		part            string
+		issued, expires int64
+	}{{"trust", tr.IssuedAt, tr.ExpiresAt}, {"policy", q.IssuedAt, q.ExpiresAt}, {"custody", cu.IssuedAt, cu.ExpiresAt}} {
+		if e := chk.window(w.part, w.issued, w.expires); e != nil {
+			return bad, e
+		}
 	}
 	cfg.owner = owner
 	cfg.trust = tr
 	cfg.policy = q
 	return cfg, nil
+}
+
+// expiresAt: the earliest signed expiry of trust, policy and custody.
+func (v verifiedBaselineProvisioning) expiresAt() int64 {
+	return min(v.trust.ExpiresAt, v.policy.ExpiresAt, v.custody.ExpiresAt)
 }
 
 type baselineProvisionedSource struct {
@@ -233,16 +366,28 @@ type baselineProvisionedSource struct {
 }
 
 func (s *baselineProvisionedSource) read() (verifiedBaselineProvisioning, error) {
+	return s.readWith(strictProvisioning())
+}
+
+// readFacts: see verifyBaselineProvisioningFacts. Identity facts only.
+func (s *baselineProvisionedSource) readFacts() (verifiedBaselineProvisioning, error) {
+	return s.readWith(provisioningCheck{facts: true})
+}
+func (s *baselineProvisionedSource) readWith(chk provisioningCheck) (verifiedBaselineProvisioning, error) {
 	a, err := readBaselineRootAnchor(s.o)
-	if err != nil || a != s.anchor {
-		return verifiedBaselineProvisioning{}, errProductionProvisioning
-	}
-	raw, err := nodeRead(filepath.Join(s.o.state, productionBundleFile), productionBundleLimit)
 	if err != nil {
-		return verifiedBaselineProvisioning{}, errProductionProvisioning
+		return verifiedBaselineProvisioning{}, err
+	}
+	if a != s.anchor {
+		return verifiedBaselineProvisioning{}, provisioningFail("anchor mismatch: root anchor changed since it was loaded")
+	}
+	path := filepath.Join(s.o.state, productionBundleFile)
+	raw, err := nodeRead(path, productionBundleLimit)
+	if err != nil {
+		return verifiedBaselineProvisioning{}, provisioningFail("bundle %s unreadable: %v", path, err)
 	}
 	defer clear(raw)
-	return verifyBaselineProvisioning(s.o, a, raw)
+	return verifyBaselineProvisioningWith(chk, s.o, a, raw)
 }
 func nodeCLIProductionBindings(o nodeOptions, op string) (*nodeBaselineBindings, error) {
 	a, err := readBaselineRootAnchor(o)
