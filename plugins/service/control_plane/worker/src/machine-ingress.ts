@@ -513,10 +513,16 @@ export async function machineFetch(request: Request, env: WorkerEnv): Promise<Re
   if (isKeyEnvelopePath(new URL(request.url).pathname)) return keyEnvelopeMachineFetch(request,env)
   const route = gateMachineRequest(request, env)
   if (!route || env.GATE_MACHINE_INGRESS_ENABLED !== 'true') return error('not_found', 404)
-  if (!gateMachineEnabled(env) || typeof env.GATE_MACHINE_RATE_LIMITER?.limit !== 'function' ||
-      typeof env.REGISTRY?.idFromName !== 'function' || typeof env.REGISTRY?.get !== 'function') {
+  // Every 503 below logs which fact failed (no request data); the response
+  // code stays machine_unavailable for existing clients.
+  const unavailable=(reason:string,detail?:unknown)=>{
+    console.warn(JSON.stringify({event:'gate_machine_unavailable',operation:route.operation,reason,
+      ...(detail instanceof Error?{message:detail.message.replace(/[^A-Za-z0-9_:. -]/gu,'?').slice(0,160)}:{})}))
     return error('machine_unavailable', 503)
   }
+  if (!gateMachineEnabled(env)) return unavailable('machine_ingress_unconfigured')
+  if (typeof env.GATE_MACHINE_RATE_LIMITER?.limit !== 'function') return unavailable('rate_limiter_binding_missing')
+  if (typeof env.REGISTRY?.idFromName !== 'function' || typeof env.REGISTRY?.get !== 'function') return unavailable('registry_binding_missing')
 
   const ip = edgeIP(request)
   if (!ip) return error('machine_request_denied', 403)
@@ -525,16 +531,18 @@ export async function machineFetch(request: Request, env: WorkerEnv): Promise<Re
       key: env.WORKSPACE_ID + ':' + route.operation + ':' + ip,
     })
     if (limited?.success === false) return error('rate_limited', 429, { 'retry-after': '60' })
-    if (limited?.success !== true) return error('machine_unavailable', 503)
+    if (limited?.success !== true) return unavailable('rate_limiter_unexpected_result')
 
     const url = new URL(request.url)
     url.pathname = GATE_MACHINE_PREFIX + url.pathname
     const forwarded = new Request(url, request)
     forwarded.headers.set('x-wick-gate-machine-workspace', env.WORKSPACE_ID as string)
     const registry = env.REGISTRY!.get(env.REGISTRY!.idFromName(env.WORKSPACE_ID as string))
-    return await registry.fetch(forwarded)
-  } catch {
-    return error('machine_unavailable', 503)
+    const response = await registry.fetch(forwarded)
+    if (response.status >= 500) console.warn(JSON.stringify({event:'gate_machine_registry_5xx',operation:route.operation,status:response.status}))
+    return response
+  } catch (e) {
+    return unavailable('rate_limiter_or_registry_threw', e)
   }
 }
 

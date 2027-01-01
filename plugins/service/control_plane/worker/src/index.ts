@@ -1620,8 +1620,14 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
     }
     return reply({ error: 'not_found' }, 404)
   } catch (err) {
-    if (err instanceof Problem) return reply({ error: err.code }, err.status)
-    // Do not return storage, key-import or request payload details.
+    if (err instanceof Problem) {
+      if (err.status >= 500) console.warn(JSON.stringify({event:'registry_problem_5xx',code:err.code}))
+      return reply({ error: err.code }, err.status)
+    }
+    // Do not return storage, key-import or request payload details; log only
+    // a sanitized bounded message so the live log names the failure.
+    console.warn(JSON.stringify({event:'registry_unavailable',message:err instanceof Error?
+      err.message.replace(/[^A-Za-z0-9_:. -]/gu,'?').slice(0,160):'non_error'}))
     return reply({ error: 'registry_unavailable' }, 503)
   }
 }
@@ -1689,6 +1695,8 @@ export class Registry {
       const route = gateMachineRequest(request, this.env, true)
       if (!route) return reply({error:'not_found'},404)
       if (!gateMachineEnabled(this.env) || request.headers.get('x-wick-gate-machine-workspace') !== this.env.WORKSPACE_ID) {
+        console.warn(JSON.stringify({event:'registry_machine_unavailable',operation:route.operation,
+          reason:gateMachineEnabled(this.env)?'workspace_header_mismatch':'machine_ingress_unconfigured'}))
         return reply({error:'machine_unavailable'},503)
       }
       // Restore the exact wire path that is covered by the existing device

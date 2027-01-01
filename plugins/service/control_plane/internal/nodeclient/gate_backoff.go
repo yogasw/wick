@@ -25,6 +25,9 @@ type gateBackoff struct {
 
 var deviceGateBackoffs sync.Map
 
+// gateBackoffBase is the first outage delay; each failed probe doubles it.
+const gateBackoffBase = 30 * time.Second
+
 func newGateBackoff() *gateBackoff {
 	return &gateBackoff{now: time.Now, jitter: func(d time.Duration) time.Duration {
 		return time.Duration(rand.Int64N(int64(d/5 + 1)))
@@ -99,8 +102,12 @@ func (b *gateBackoff) finish(probe bool, generation uint64, response *http.Respo
 		return
 	}
 	b.generation++
-	b.failures = min(b.failures+1, 5)
-	delay := min(time.Hour, 5*time.Minute*time.Duration(1<<(b.failures-1)))
+	// A single 5xx (a deploy, one cold isolate) used to silence every device
+	// request for 5+ minutes, including activation polls on a deadline.
+	// Start at 30 s and double per failed probe up to the same 1 h ceiling;
+	// an explicit Retry-After still wins.
+	b.failures = min(b.failures+1, 8)
+	delay := min(time.Hour, gateBackoffBase*time.Duration(1<<(b.failures-1)))
 	delay += b.jitter(delay)
 	now := b.now()
 	if response != nil {
