@@ -12,14 +12,13 @@
 # Override app:  APP=myapp REPO=org/myapp sh -c "$(curl -fsSL https://yogasw.github.io/wick/install.sh)"
 set -eu
 
-WITH_SERVICE=""; LEGACY_CONTROL_PLANE=0
+WITH_SERVICE=""
 case "${1:-}" in
-  --control-plane) WITH_SERVICE=control_plane; LEGACY_CONTROL_PLANE=1; shift ;;
   --with-service)
     WITH_SERVICE="${2:-}"
     [ -n "$WITH_SERVICE" ] || { echo "--with-service requires a service key." >&2; exit 2; }
     shift 2 ;;
-  --help|-h) printf '%s\n' 'Usage: install.sh [--with-service KEY | --control-plane]' '  --with-service KEY  install a missing official service plugin on Linux; configure it separately.' '  --control-plane     legacy Control Plane setup shortcut.'; exit 0 ;;
+  --help|-h) printf '%s\n' 'Usage: install.sh [--with-service KEY]' '  --with-service KEY  install a missing official service plugin on Linux; configure it separately.'; exit 0 ;;
 esac
 case "$WITH_SERVICE" in
   *[!a-z0-9_-]*|-*|*-) echo "Invalid service key." >&2; exit 2 ;;
@@ -309,12 +308,6 @@ service_handoff() {
   [ -n "$WITH_SERVICE" ] || return 0
   service_bin="$1"
   [ -x "$service_bin" ] || { echo "Wick binary not found; cannot prepare the service." >&2; return 1; }
-  if [ "$LEGACY_CONTROL_PLANE" = 1 ]; then
-    service_help=$("$service_bin" plugin --help </dev/null 2>/dev/null) || return 1
-    printf '%s\n' "$service_help" | grep -q 'control-plane-status' || {
-      echo "This Wick release lacks the legacy Control Plane handoff. Update Wick first." >&2; return 1;
-    }
-  fi
   service_list=$("$service_bin" plugin list </dev/null 2>/dev/null) || {
     echo "Could not read installed plugin state; no service change made." >&2; return 1;
   }
@@ -332,17 +325,7 @@ service_handoff() {
     fi
     rm -rf "$service_tmp"
   fi
-  if [ "$LEGACY_CONTROL_PLANE" = 1 ]; then
-    "$service_bin" plugin control-plane-status </dev/null || {
-      echo "Control Plane not ready for terminal handoff. Update/enable it explicitly in Wick Admin. No pairing attempted." >&2; return 1;
-    }
-    printf '%s\n' \
-      "Next: open Admin → Advanced → Wick Control Plane, then generate a fresh Gate token and paste it once." \
-      "Or from this installation's local operator terminal: wick-agent plugin control-plane-pair --confirm-exclusions" \
-      "Do not put a Gate token in the installer command, environment, URL or history. Pairing is not database join or sync."
-  else
     printf '%s\n' "Review service $WITH_SERVICE in Wick Admin. Setup is a separate local operator action."
-  fi
 }
 
 # Termux first — $PREFIX with com.termux marker

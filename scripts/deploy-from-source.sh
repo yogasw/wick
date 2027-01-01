@@ -62,7 +62,6 @@ Flags
                    possible (picked automatically when the daemon cannot reload)
   --no-install     build only: leave the result in bin/ and install nothing
   --with-service KEY  wick: build/install this missing service from the same checkout on Linux
-  --control-plane     legacy Control Plane setup shortcut
   --force          wick: rebuild even when the installed build is already from the newest commit
   --force-fe       rebuild every frontend workspace even when the FE source is unchanged
   --force-fe-deps  rerun npm ci even when package-lock.json and node_modules are unchanged
@@ -97,7 +96,7 @@ DIR=""; GIT_URL=""; BRANCH=""; APP=""; WICK_DIR=""; REF=master; SRC="$HOME/wick-
 UPGRADE=1; PULL=1; BUMP=1; TEST=1; ALL_PLUGINS=0; BUMP_PLUGINS=0; DRY=0; RESTART=0; NOINSTALL=0
 CLEAN_CACHES=0; CLEAN_CACHES_BEFORE=0; LOW_RESOURCE=0; SWAP_MIB=0
 BEFORE_BUILD_HOOKS=(); AFTER_BUILD_HOOKS=()
-BUILD_SUCCEEDED=0; WITH_SERVICE=""; LEGACY_CONTROL_PLANE=0
+BUILD_SUCCEEDED=0; WITH_SERVICE=""
 FORCE_FE=0; FORCE_FE_DEPS=0; KEYS=(); SRC_SET=0; REF_SET=0; LOCAL=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -110,9 +109,6 @@ while [ $# -gt 0 ]; do
     --wick) WICK_DIR="$(cd "$2" && pwd)"; shift 2 ;;
     --restart) RESTART=1; shift ;;
     --no-install) NOINSTALL=1; shift ;;
-    --control-plane)
-      [ -z "$WITH_SERVICE" ] || { echo "supply only one optional service" >&2; exit 2; }
-      WITH_SERVICE=control_plane; LEGACY_CONTROL_PLANE=1; shift ;;
     --with-service)
       [[ -z "$WITH_SERVICE" && ${2:-} =~ ^[a-z0-9_][a-z0-9_-]{0,63}$ && ${2:-} != *- ]] ||
         { echo "supply one valid service key" >&2; exit 2; }
@@ -502,10 +498,6 @@ source_service_handoff() {
     return 0
   fi
   local service_help service_list service_count service_ver service_zip
-  if [ "$LEGACY_CONTROL_PLANE" = 1 ]; then
-    service_help=$("$APP" plugin --help </dev/null 2>/dev/null) || die "Cannot inspect installed Wick plugin commands"
-    printf '%s\n' "$service_help" | grep -q 'control-plane-status' || die "Installed Wick has no Control Plane pairing handoff; use matching newer source"
-  fi
   service_list=$("$APP" plugin list </dev/null 2>/dev/null) || die "Cannot inspect installed plugin state"
   service_count=$(printf '%s\n' "$service_list" | awk -v key="$WITH_SERVICE" '$1==key && $2=="service" {n++} END {print n+0}')
   if [ "$service_count" = 0 ]; then
@@ -523,15 +515,7 @@ source_service_handoff() {
     rm -f "$service_zip"
   fi
   service_deploy_hook
-  if [ "$LEGACY_CONTROL_PLANE" = 1 ]; then
-    "$APP" plugin control-plane-status </dev/null || die "Control Plane needs explicit update/enable before pairing; inspect Wick Admin"
-    printf '%s\n' \
-      'Next: open Admin → Advanced → Wick Control Plane, then generate and paste one fresh Gate token.' \
-      "Or from this installation's local operator terminal: $APP plugin control-plane-pair --confirm-exclusions" \
-      'Never put a Gate token into the install script, shell history, environment or URL. Pairing does not authorize database join/sync.'
-  else
     printf '%s\n' "Review service $WITH_SERVICE in Wick Admin. Setup is a separate local operator action."
-  fi
 }
 
 # mark_built records the source commit the installed binary was built from (wick mode),

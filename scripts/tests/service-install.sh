@@ -8,9 +8,8 @@ trap 'rm -rf -- "$tmp"' EXIT
 export HOME="$tmp/home" TRACE="$tmp/trace" PLUGIN_STATE="$tmp/plugin-state" SRC="$tmp/source"
 export PATH="$tmp/bin:$PATH" VERSION=v1.0.0
 unset TERMUX_VERSION PREFIX TOKEN APP REPO WICK_PLUGIN_CATALOG WICK_DEPLOY_BEFORE_HOOKS_DONE WICK_DEPLOY_PREFLIGHT_CLEANED
-mkdir -p "$HOME/.local/bin" "$HOME/.wick-agent" "$tmp/bin" "$SRC/plugins/service/control_plane" "$SRC/plugins/service/fixture_service"
+mkdir -p "$HOME/.local/bin" "$HOME/.wick-agent" "$tmp/bin" "$SRC/plugins/service/fixture_service"
 printf 'module github.com/yogasw/wick\n\ngo 1.26\n' > "$SRC/go.mod"
-printf '0.1.0\n' > "$SRC/plugins/service/control_plane/VERSION"
 printf '0.1.0\n' > "$SRC/plugins/service/fixture_service/VERSION"
 git -C "$SRC" init -q
 git -C "$SRC" add .
@@ -40,26 +39,19 @@ set -e
 case "$*" in
   --version|version) echo 'wick-agent version 1.0.0 (wick test)' ;;
   start) echo start >> "$TRACE" ;;
-  'plugin --help') [[ ${OLD_CORE:-0} == 0 ]] && echo 'control-plane-status'; true ;;
   'plugin list') [[ ! -e "$PLUGIN_STATE" ]] || printf '%s service 0.1.0 arch:yes signed:valid enabled\n' "$(cat "$PLUGIN_STATE")" ;;
-  'plugin install --expect-service control_plane control_plane'|'plugin install --expect-service fixture_service fixture_service')
-    test ! -e control_plane
+  'plugin install --expect-service fixture_service fixture_service')
+    test ! -e fixture_service
     test -z "${WICK_PLUGIN_CATALOG:-}"
     ! read -r token
     echo install-marketplace >> "$TRACE"
     [[ ${INSTALL_FAILURE:-0} == 0 ]] || exit 71
     printf "%s" "$4" > "$PLUGIN_STATE"
     ;;
-  "plugin install --expect-service control_plane $SRC/plugins/bin/control_plane-0.1.0-linux-amd64.zip"|"plugin install --expect-service fixture_service $SRC/plugins/bin/fixture_service-0.1.0-linux-amd64.zip")
+  "plugin install --expect-service fixture_service $SRC/plugins/bin/fixture_service-0.1.0-linux-amd64.zip")
     test -f "$5"
     echo install-source >> "$TRACE"
     printf "%s" "$4" > "$PLUGIN_STATE"
-    ;;
-  'plugin control-plane-status')
-    echo check >> "$TRACE"
-    ! read -r token
-    test -e "$PLUGIN_STATE"
-    [[ ${UNSUPPORTED_PLUGIN:-0} == 0 ]]
     ;;
   *) echo "unexpected Wick command" >&2; exit 82 ;;
 esac
@@ -73,13 +65,13 @@ cat > "$tmp/bin/go" <<'MOCK'
 case "$*" in
   'env GOVERSION') echo go1.26.0 ;;
   'env GOPATH') echo "$HOME/go" ;;
-  'test ./service/control_plane/...'|'test ./service/fixture_service/...') echo source-test >> "$TRACE" ;;
+  'test ./service/fixture_service/...') echo source-test >> "$TRACE" ;;
   *) exit 83 ;;
 esac
 MOCK
 cat > "$tmp/bin/wick" <<'MOCK'
 #!/bin/bash
-case "$*" in 'plugin build --kind service control_plane --target linux/amd64'|'plugin build --kind service fixture_service --target linux/amd64') ;; *) exit 84;; esac
+case "$*" in 'plugin build --kind service fixture_service --target linux/amd64') ;; *) exit 84;; esac
 echo source-build >> "$TRACE"
 mkdir -p bin
 touch "bin/$5-0.1.0-linux-amd64.zip"
@@ -92,41 +84,22 @@ run() {
   if [[ $rc != "$expected" ]]; then cat "$tmp/output" >&2; echo "expected $expected got $rc" >&2; return 1; fi
 }
 
-# Official release entrypoint, same pipeline the Gate prints.
-WICK_PLUGIN_CATALOG=https://example.invalid/catalog run 0 sh -s -- --control-plane < "$scripts/install.sh"
-test "$(cat "$TRACE")" = $'start\ninstall-marketplace\ncheck'
-grep -q 'control-plane-pair --confirm-exclusions' "$tmp/output"
-# Existing plugin is never replaced. Unsupported existing plugin stops.
-run 0 sh -s -- --control-plane < "$scripts/install.sh"
-test "$(cat "$TRACE")" = $'start\ncheck'
-UNSUPPORTED_PLUGIN=1 run 1 sh -s -- --control-plane < "$scripts/install.sh"
-test "$(cat "$TRACE")" = $'start\ncheck'
-OLD_CORE=1 run 1 sh -s -- --control-plane < "$scripts/install.sh"
-test "$(cat "$TRACE")" = start
 rm -f "$PLUGIN_STATE"
-INSTALL_FAILURE=1 run 1 sh -s -- --control-plane < "$scripts/install.sh"
+INSTALL_FAILURE=1 run 1 sh -s -- --with-service fixture_service < "$scripts/install.sh"
 test "$(cat "$TRACE")" = $'start\ninstall-marketplace'
-# Wrong platform and accidentally supplied Gate token do not install or log it.
-TERMUX_VERSION=fixture run 2 sh -s -- --control-plane < "$scripts/install.sh"
+# Wrong platform and an accidentally supplied token do not install or log it.
+TERMUX_VERSION=fixture run 2 sh -s -- --with-service fixture_service < "$scripts/install.sh"
 test ! -s "$TRACE"
-MOCK_OS=Darwin run 2 sh -s -- --control-plane < "$scripts/install.sh"
+MOCK_OS=Darwin run 2 sh -s -- --with-service fixture_service < "$scripts/install.sh"
 test ! -s "$TRACE"
-TOKEN=wickpair1.fixture_secret run 2 sh -s -- --control-plane < "$scripts/install.sh"
-test ! -s "$TRACE"
+run 2 sh -s -- --with-service fixture_service wickpair1.fixture_secret < "$scripts/install.sh"
 ! grep -q fixture_secret "$tmp/output"
-run 2 sh -s -- --control-plane wickpair1.fixture_secret < "$scripts/install.sh"
-! grep -q fixture_secret "$tmp/output"
-
-# Source entrypoint: already-current core means no actual core build or daemon.
-run 0 bash "$scripts/deploy-from-source.sh" --src "$SRC" --no-pull --control-plane
-test "$(cat "$TRACE")" = $'source-test\nsource-build\ninstall-source\ncheck'
-run 0 bash "$scripts/deploy-from-source.sh" --src "$SRC" --no-pull --control-plane
-test "$(cat "$TRACE")" = check
-run 0 bash "$scripts/deploy-from-source.sh" --src "$SRC" --no-pull --control-plane --dry-run
+# Source entrypoint: dry run and low-resource refusal change nothing.
+run 0 bash "$scripts/deploy-from-source.sh" --src "$SRC" --no-pull --with-service fixture_service --dry-run
 test ! -s "$TRACE"
-run 1 bash "$scripts/deploy-from-source.sh" --src "$SRC" --no-pull --control-plane --low-resource
+run 1 bash "$scripts/deploy-from-source.sh" --src "$SRC" --no-pull --with-service fixture_service --low-resource
 test ! -s "$TRACE"
-run 2 bash "$scripts/deploy-from-source.sh" --src "$SRC" --no-pull --control-plane wickpair1.fixture_secret
+run 2 bash "$scripts/deploy-from-source.sh" --src "$SRC" --no-pull --with-service fixture_service wickpair1.fixture_secret
 ! grep -q fixture_secret "$tmp/output"
 rm -f "$PLUGIN_STATE"
 run 0 sh -s -- --with-service fixture_service < "$scripts/install.sh"
@@ -144,4 +117,4 @@ run 1 bash "$scripts/deploy-from-source.sh" --src "$SRC" --no-pull --with-servic
 test ! -s "$TRACE"
 run 0 sh -s -- < "$scripts/install.sh"
 test "$(cat "$TRACE")" = start
-echo 'PASS: release/source handoff, no token ingress, capability check, no replacement, dry run and unsupported platforms'
+echo 'PASS: generic service handoff (release and source), no token ingress, no replacement, dry run and unsupported platforms'
