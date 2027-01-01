@@ -105,6 +105,24 @@ const stageLabels:Record<RebaselineBlockedStage,string>={
   "final-recheck":"Final source or validator evidence changed",
   "candidate-row-conflict":"Another retained candidate prevents replacement",
   "expired-recovery-checking":"Authenticated expired-preparation check started; result not confirmed",
-  "expired-preparation-renewing":"Expired unsigned attempt released; awaiting fresh proposal"
+  "expired-preparation-renewing":"Expired unsigned attempt released; awaiting fresh proposal",
+  "auto-schema-disabled":"Schema changed — source sent a new schema but automatic rebaseline is off"
 };
+// Automatic-policy outcome line (REBASELINE_AUTO_APPROVE). Reason codes come
+// from the signer/step-up deny paths; unknown codes are shown verbatim.
+const autoLabels:Record<string,string>={
+  signed:"Schema changed — automatic rebaseline approved, staging in progress",
+  auto_approval_in_progress:"Schema changed — automatic rebaseline in progress",
+  candidate_not_current:"Automatic rebaseline waiting: candidate evidence changed, re-proposing",
+  proposal_invalid_or_expired:"Automatic rebaseline attempt expired — retrying automatically",
+  owner_ceremony_in_progress:"Automatic rebaseline paused: owner passkey approval in progress",
+  auto_sign_outcome_unknown:"Automatic rebaseline outcome unknown — next attempt will retry",
+  signer_unavailable:"Automatic rebaseline blocked: signer unavailable",
+  signer_auto_rpc_missing:"Automatic rebaseline blocked: signer Worker lacks the automatic path"
+};
+export function rebaselineAutoLabel(reason:string){
+  if(autoLabels[reason])return autoLabels[reason];
+  if(reason.startsWith("signer:"))return "Automatic rebaseline denied by signer: "+reason.slice(7);
+  return "Automatic rebaseline blocked: "+reason;
+}
 export function rebaselineBlockedLabel(stage:RebaselineBlockedStage){return stageLabels[stage];}

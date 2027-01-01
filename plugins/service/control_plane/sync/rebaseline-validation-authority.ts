@@ -1,3 +1,4 @@
+import {validatorModeMatches} from "./rebaseline-same-node.ts";
 // Private staged-only validation grant registry. Uses the existing Security
 // Store, signer, enrolled proof-v1 identity and chunk authority. No fetch
 // handler, generic storage grants, live DB access, or new Worker/DO.
@@ -537,7 +538,7 @@ export function createRebaselineValidationAuthority(d: ValidationAuthorityDeps) 
     if (
       !row?.permit ||
       i.actor_node !== row.body.validator.nodeId ||
-      row.body.sourceNode === i.actor_node ||
+      !validatorModeMatches(row.body.validator.mode, row.body.sourceNode, i.actor_node) ||
       row.body.expiresAt <= now()
     )
       throw deny();

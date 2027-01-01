@@ -186,6 +186,9 @@ func (c *pairingController) joinBootstrapTick(ctx context.Context, s pairingStat
 	// Existing enrolled heartbeat carries the singular successor hint.
 	var successor *retainedJoinSuccessor
 	t, trustPin, te := readR2JoinTrust()
+	if te == nil && t.SameNodeValidationOnly {
+		te = errJoinR2Native // validation-only trust never bootstraps a Join
+	}
 	if te == nil {
 		successor, te = readRetainedJoinSuccessor(s, t, trustPin)
 		if te != nil {

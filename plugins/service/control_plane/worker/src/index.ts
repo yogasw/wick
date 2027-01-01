@@ -1,3 +1,4 @@
+import {rebaselinePairAllowed,sameNodeValidatorMode} from "../../sync/rebaseline-same-node.ts";
 import {parseRebaselineOverview,rebaselineWindowSeconds} from "../../sync/rebaseline-owner-view.ts";
 import {exactJoinSourceEvidence,type JoinSourceEvidence} from '../../sync/logical-policy.ts';
 import { joinRestoreRowObservations } from '../../sync/join-restore-observation.ts';
@@ -1690,7 +1691,7 @@ export class Registry {
           exact(b,["workspace","sourceNode","validatorNode","graphId","assignment"]);
         assert(b.workspace===e.WORKSPACE_ID&&b.sourceNode===e.REBASELINE_SOURCE_NODE_ID&&
           b.validatorNode===e.REBASELINE_VALIDATOR_NODE_ID&&b.graphId===e.SYNC_AUTHORITY_GRAPH_ID&&identifier(b.sourceNode)&&
-          identifier(b.validatorNode)&&b.sourceNode!==b.validatorNode,403,"rebaseline_unavailable");
+          identifier(b.validatorNode)&&rebaselinePairAllowed(e,b.sourceNode,b.validatorNode),403,"rebaseline_unavailable");
         const a=b.assignment as JsonObject;
           exact(a,["operationId","proposalSHA256","expiresAt"]);
         assert(typeof a.operationId==="string"&&hash.test(a.operationId)&&typeof a.proposalSHA256==="string"&&
@@ -1749,7 +1750,21 @@ export class Registry {
           exact(b,['workspace','sourceNode','validatorNode','graphId']);
         assert(b.workspace===e.WORKSPACE_ID&&b.graphId===e.SYNC_AUTHORITY_GRAPH_ID&&identifier(b.sourceNode)&&
           identifier(b.validatorNode)&&b.sourceNode===e.REBASELINE_SOURCE_NODE_ID&&
-          b.validatorNode===e.REBASELINE_VALIDATOR_NODE_ID&&b.sourceNode!==b.validatorNode,403,'rebaseline_unavailable');
+          b.validatorNode===e.REBASELINE_VALIDATOR_NODE_ID&&rebaselinePairAllowed(e,b.sourceNode,b.validatorNode),403,'rebaseline_unavailable');
+        if(b.sourceNode===b.validatorNode){
+          // Same-node validation (auto + REBASELINE_SAME_NODE_VALIDATION): the
+          // source's own enrolled device proof plus an owner-pinned, separate
+          // validation recovery public key. No Join record exists for self.
+          const node=String(b.sourceNode),self=this.store.get<NodeRecord>('node:'+node);
+          if(!self?.deviceKey||self.revokedAt!==null||self.requiresDeviceProof!==true||!joinSourceLive(this.store,node))
+            return reply({error:'rebaseline_same_node_source_not_live'},403);
+          if(await digest(JSON.stringify({crv:self.deviceKey.crv,kty:self.deviceKey.kty,x:self.deviceKey.x,y:self.deviceKey.y}))!==self.fingerprint)
+            return reply({error:'rebaseline_same_node_proof_mismatch'},403);
+          const selfRecovery=e.REBASELINE_SAME_NODE_RECOVERY_PUBLIC?await parseRecoveryPublic(e.REBASELINE_SAME_NODE_RECOVERY_PUBLIC):null;
+          if(!selfRecovery)return reply({error:'rebaseline_same_node_recovery_unconfigured'},403);
+          return reply({nodeId:node,proofFingerprint:self.fingerprint,proofPublicJWK:self.deviceKey,
+            recoveryFingerprint:selfRecovery.recoveryFingerprint,recoveryPublic:selfRecovery.recoveryPublic,mode:sameNodeValidatorMode,live:true});
+        }
         const source=String(b.sourceNode),validator=String(b.validatorNode),p=readJoin(this.store,validator),n=
           this.store.get<NodeRecord>('node:'+validator);
         assert(p?.recipient&&n?.deviceKey&&n.revokedAt===null&&n.requiresDeviceProof===true&&

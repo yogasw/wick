@@ -1,3 +1,4 @@
+import {rebaselinePairAllowed,sameNodeValidatorMode} from "../sync/rebaseline-same-node.ts";
 import {decodeRebaselineRPC,orderedRebaselineRPCApproval} from "../sync/rebaseline-rpc.ts";
 // Private Control & Security named entrypoint. No default fetch, R2 bucket
 // access, public grant, arbitrary decrypt operation, or plaintext key export.
@@ -49,10 +50,13 @@ function pack(payload:Uint8Array,metadata:Uint8Array|null){
  if(out.length>KEY_ENVELOPE_LIMIT||out.length<KEY_ENVELOPE_MIN)throw deny();return out;
 }
 
-export async function rewrapWorkspaceCiphertext(scope:EnvelopeScope,raw:Uint8Array,seed:Uint8Array,publicPin:Uint8Array,recipient:EnvelopeScope,recipientPublic:Uint8Array){
+// sameNode: only for a signed same-node-r2-restore-v1 approval (auto + same-node
+// opt-in); the recipient is then the source node itself but must still use a
+// distinct validation recovery key.
+export async function rewrapWorkspaceCiphertext(scope:EnvelopeScope,raw:Uint8Array,seed:Uint8Array,publicPin:Uint8Array,recipient:EnvelopeScope,recipientPublic:Uint8Array,sameNode=false){
  if(scope.purpose!=="workspace-recovery"||scope.receiver!==WORKSPACE_RECOVERY_RECIPIENT||recipient.purpose!=="snapshot"||
     scope.workspace!==recipient.workspace||scope.dataset!==recipient.dataset||scope.sender!==recipient.sender||scope.keyId!==recipient.keyId||scope.keyEpoch!==recipient.keyEpoch||
-    recipient.receiver===scope.receiver||recipient.receiver===scope.sender||recipient.recoveryFingerprint===scope.recoveryFingerprint||seed.length!==32||publicPin.length!==1216||recipientPublic.length!==1216||
+    recipient.receiver===scope.receiver||(!sameNode&&recipient.receiver===scope.sender)||recipient.recoveryFingerprint===scope.recoveryFingerprint||seed.length!==32||publicPin.length!==1216||recipientPublic.length!==1216||
     !await validEnvelopeBytes(scope,raw)||hex(await crypto.subtle.digest("SHA-256",publicPin))!==scope.recoveryFingerprint||hex(await crypto.subtle.digest("SHA-256",recipientPublic))!==recipient.recoveryFingerprint)throw deny();
  const {payload,metadata}=unpack(raw);
  let plain:Uint8Array|undefined;const exactSeed=Uint8Array.from(seed);
@@ -99,7 +103,8 @@ export async function rewrapStagedWorkspaceForValidator(rawApproval:unknown,rawE
  if(!(original instanceof Uint8Array))throw deny();
  let body:Uint8Array|undefined;
  try{
-  body=await rewrapWorkspaceCiphertext(scope,original,d.seed,d.publicPin,recipient,bytes(recipientPublic));
+  body=await rewrapWorkspaceCiphertext(scope,original,d.seed,d.publicPin,recipient,bytes(recipientPublic),
+    p.validator.mode===sameNodeValidatorMode&&p.validator.nodeId===p.sourceNode);
   if(!exact(await verify(),{approval,evidence,recipientPublic}))throw deny();
   return body;
  }catch(e){body?.fill(0);
@@ -154,6 +159,8 @@ interface Env{
  REBASELINE_OWNER_APPROVAL_ENABLED?:string;
    REBASELINE_SOURCE_NODE_ID?:string;
    REBASELINE_VALIDATOR_NODE_ID?:string;
+   REBASELINE_AUTO_APPROVE?:string;
+   REBASELINE_SAME_NODE_VALIDATION?:string;
    PHYSICAL_DELTA_POLICY_PUBLIC_JWK?:string;
  OWNER_POLICY_STEPUP_STATE?:DurableObjectNamespace<OwnerPolicyStepUpState>;
    CHUNK_PROGRESS?:DurableObjectNamespace<ChunkProgressRegistry>;
@@ -177,7 +184,7 @@ export class WorkspaceRecoveryRewrapper extends WorkerEntrypoint<Env>{
      !!e.JOIN_GRAPH_ID&&!!e.OWNER_POLICY_STEPUP_STATE&&!!e.CHUNK_PROGRESS&&!!e.KEY_ENVELOPE_REGISTRY&&
      !!e.SYNC_NODE_IDENTITY&&typeof e.JOIN_RECIPIENT_IDENTITY?.rebaselineValidatorIdentity==="function"&&
      !!e.REBASELINE_SOURCE_NODE_ID&&!!e.REBASELINE_VALIDATOR_NODE_ID&&
-     e.REBASELINE_SOURCE_NODE_ID!==e.REBASELINE_VALIDATOR_NODE_ID&&!!e.PHYSICAL_DELTA_POLICY_PUBLIC_JWK&&!!p&&
+     rebaselinePairAllowed(e,e.REBASELINE_SOURCE_NODE_ID,e.REBASELINE_VALIDATOR_NODE_ID)&&!!e.PHYSICAL_DELTA_POLICY_PUBLIC_JWK&&!!p&&
      p.recoveryFingerprint===e.WORKSPACE_RECOVERY_FINGERPRINT&&typeof e.WORKSPACE_RECOVERY_PRIVATE==="string"&&
      e.WORKSPACE_RECOVERY_PRIVATE.length===43))return false;
    const seed=bytes(e.WORKSPACE_RECOVERY_PRIVATE);

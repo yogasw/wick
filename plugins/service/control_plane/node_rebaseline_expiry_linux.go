@@ -242,7 +242,7 @@ func resolveRebaselineAttempt(state string, cfg loadedPhysical) (rebaselineAttem
 				return rebaselineAttempt{}, e
 			}
 			continuation = &a
-		} else if current.Depth >= maxRebaselineRetryAttempts {
+		} else if rebaselineRetryLimited(current.Depth, rebaselineAutoConfigured()) {
 			return rebaselineAttempt{}, errRebaselinePending
 		}
 		nextPath := filepath.Join(state, "rebaseline-"+r.NextOperationID)
@@ -432,7 +432,7 @@ func recoverManagedExpiredRebaseline(ctx context.Context, o nodeOptions, dir, ch
 	if r == nil {
 		grant := ""
 		var localApproval *rebaselineContinuationApproval
-		if attempt.Depth >= maxRebaselineRetryAttempts {
+		if rebaselineRetryLimited(attempt.Depth, rebaselineAutoConfigured()) {
 			if attempt.Depth != maxRebaselineRetryAttempts {
 				return errRebaselinePending
 			}

@@ -28,7 +28,7 @@ export const rebaselineBlockedStages = [
   'old-root-mirror', ...envelopeReplicaStages, 'old-root-live', 'old-root-recheck', 'current-baseline',
   'workspace-replica', 'current-receipt', 'signed-root-receipt', 'signed-current-receipt',
   'current-recheck', 'current-mismatch', 'proposal', 'final-recheck', 'candidate-row-conflict',
-  'expired-recovery-checking', 'expired-preparation-renewing'
+  'expired-recovery-checking', 'expired-preparation-renewing', 'auto-schema-disabled'
 ] as const;
 export type RebaselineBlockedStage = typeof rebaselineBlockedStages[number];
 export function isRebaselineBlockedStage(value: unknown): value is RebaselineBlockedStage {
@@ -80,7 +80,7 @@ export const rebaselineStates = [
 export type RebaselineNodeStatus = RebaselineReference & {
   role: 'source' | 'validator';
   validatorNode: string;
-  validatorMode: 'detached-r2-restore-v1';
+  validatorMode: 'detached-r2-restore-v1' | 'same-node-r2-restore-v1';
   status: (typeof rebaselineStates)[number];
   issuedAt: number;
   expiresAt: number;
@@ -142,8 +142,9 @@ export function parseRebaselineNodeStatus(raw: unknown, now: number): Rebaseline
   });
   if (
     !text(r.validatorNode, id) ||
-    r.validatorNode === r.sourceNode ||
-    r.validatorMode !== 'detached-r2-restore-v1' ||
+    // Same node only with the explicit same-node mode (owner opt-in).
+    (r.validatorNode === r.sourceNode) !== (r.validatorMode === 'same-node-r2-restore-v1') ||
+    (r.validatorMode !== 'detached-r2-restore-v1' && r.validatorMode !== 'same-node-r2-restore-v1') ||
     !['source', 'validator'].includes(r.role) ||
     !rebaselineStates.includes(r.status) ||
     !time(r.issuedAt) ||
@@ -302,10 +303,11 @@ export function parseRebaselineOverview(
   now: number
 ) {
   const continuation=!!raw&&typeof raw==='object'&&Object.hasOwn(raw,'continuation');
+  const auto=!!raw&&typeof raw==='object'&&Object.hasOwn(raw,'auto');
   const blocked=!!raw&&typeof raw==='object'&&Object.hasOwn(raw,'blockedStage');
   const lastSource=!!raw&&typeof raw==='object'&&Object.hasOwn(raw,'lastSourceStage');
   if (!exact(raw, ['version', 'workspaceId', 'graphId', 'ready', 'rows',
-    ...(blocked?['blockedStage']:[]), ...(lastSource?['lastSourceStage']:[]),...(continuation?['continuation']:[])])) throw deny();
+    ...(blocked?['blockedStage']:[]), ...(lastSource?['lastSourceStage']:[]),...(continuation?['continuation']:[]),...(auto?['auto']:[])])) throw deny();
   const r = raw as {
     version: number;
     workspaceId: string;
@@ -315,6 +317,7 @@ export function parseRebaselineOverview(
     blockedStage?:unknown;
     lastSourceStage?:unknown;
     continuation?:unknown;
+    auto?:unknown;
   };
   if (
     r.version !== 1 ||
@@ -332,7 +335,7 @@ export function parseRebaselineOverview(
   const rows = r.rows.map((v) => parseRebaselineNodeStatus(v, now));
   const roles = new Set<string>();
   for (const v of rows) {
-    const k = v.role === 'source' ? v.sourceNode : v.validatorNode;
+    const k = v.role + ':' + (v.role === 'source' ? v.sourceNode : v.validatorNode);
     if (roles.has(k)) throw deny();
     roles.add(k);
     const peer = rows.find((x) => x.operationId === v.operationId && x.role !== v.role);
@@ -341,5 +344,13 @@ export function parseRebaselineOverview(
   return { version: 1 as const, workspaceId: workspace, graphId: graph, ready: r.ready, rows,
     ...(isRebaselineBlockedStage(r.blockedStage)?{blockedStage:r.blockedStage}:{}),
     ...(isRebaselineSourceStage(r.lastSourceStage)?{lastSourceStage:r.lastSourceStage}:{}),
-    ...(continuation?{continuation:parseContinuationOwnerView(r.continuation)}:{}) };
+    ...(continuation?{continuation:parseContinuationOwnerView(r.continuation)}:{}),
+    ...(auto?{auto:parseRebaselineAutoStatus(r.auto)}:{}) };
+}
+/** Automatic-policy outcome (reason code only, never a secret or approval). */
+export function parseRebaselineAutoStatus(raw: unknown) {
+  const v = raw as { operationId: string; reason: string; at: number };
+  if (!exact(raw, ['operationId', 'reason', 'at']) || !text(v.operationId, hash) ||
+    typeof v.reason !== 'string' || !/^[a-z0-9_:.-]{1,96}$/u.test(v.reason) || !time(v.at)) throw deny();
+  return { operationId: v.operationId, reason: v.reason, at: v.at };
 }

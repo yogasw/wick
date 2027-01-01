@@ -196,6 +196,9 @@ export interface WorkerEnv {
   GATE_REBASELINE_OWNER_SETUP_ENABLED?:string
   REBASELINE_SOURCE_NODE_ID?:string
   REBASELINE_VALIDATOR_NODE_ID?:string
+  REBASELINE_AUTO_APPROVE?:string
+  REBASELINE_SAME_NODE_VALIDATION?:string
+  REBASELINE_SAME_NODE_RECOVERY_PUBLIC?:string
   BASELINE_POLICY_DELIVERY?:{rebaselineSource?(intent:string,credential:string,body?:Uint8Array):
       Promise<string>;
       read(intent:unknown,credential:unknown):Promise<unknown>;

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/sqlitepages"
 	"golang.org/x/sys/unix"
 )
 
@@ -32,6 +33,10 @@ type rebaselineSourceAnchor struct {
 	TargetSchemaSHA256           *string                         `json:"targetSchemaSHA256,omitempty"`
 	RetrySchemaApproval          *rebaselineSchemaRetarget       `json:"retrySchemaApproval,omitempty"`
 	RetryContinuationApproval    *rebaselineContinuationApproval `json:"retryContinuationApproval,omitempty"`
+	// Owner opt-in (root-owned file): take the target schema from the verified
+	// drift digest and retry expired attempts without the bounded continuation.
+	// Pairs with REBASELINE_AUTO_APPROVE on the Security and signer Workers.
+	AutoRebaseline bool `json:"autoRebaseline,omitempty"`
 }
 
 type rebaselineSourceCompleted struct {
@@ -82,7 +87,49 @@ func readRebaselineSourceAnchor(o nodeOptions, cfg loadedPhysical, path string) 
 	if e != nil || provisioningHash(pub) != a.WorkspaceRecoveryFingerprint {
 		return a, errRebaselineSource
 	}
+	// Automatic mode has no pinned target: the pending attempt's immutable
+	// retained schema selection (verified offline at begin) is the target.
+	if a.AutoRebaseline && a.TargetSchemaSHA256 == nil {
+		if attempt, e := resolveRebaselineAttempt(o.state, cfg); e == nil &&
+			attempt.TargetSchema != cfg.policy.Source.Capture.ExpectedSchema && recoveryFingerprint.MatchString(attempt.TargetSchema) {
+			t := attempt.TargetSchema
+			a.TargetSchemaSHA256 = &t
+		}
+	}
 	return a, nil
+}
+
+// Automatic mode target: the schema digest the verified drift error names.
+// Any other trigger keeps the old schema (delta-budget rebaseline).
+func autoRebaselineSchemaTarget(old string, trigger error) string {
+	var drift *sqlitepages.VerifiedSchemaDriftError
+	if errors.As(trigger, &drift) && drift != nil && recoveryFingerprint.MatchString(drift.TargetSHA256) {
+		return drift.TargetSHA256
+	}
+	return old
+}
+
+var rebaselineAutoAnchorPath = rebaselineSourceAnchorPath
+
+// Cheap read of the owner opt-in used where the full anchor is not loaded.
+// Any read/ownership/decoding problem means "off" (old bounded behaviour).
+func rebaselineAutoConfigured() bool {
+	if !rootOwnedRebaselinePath(rebaselineAutoAnchorPath) {
+		return false
+	}
+	raw, e := nodeRead(rebaselineAutoAnchorPath, 8192)
+	if e != nil {
+		return false
+	}
+	defer clear(raw)
+	var a rebaselineSourceAnchor
+	return json.Unmarshal(raw, &a) == nil && a.Format == rebaselineSourceAnchorFormat && a.AutoRebaseline
+}
+
+// Manual mode stops at the bounded attempt count and waits for the owner
+// continuation; automatic mode keeps retrying expired attempts.
+func rebaselineRetryLimited(depth int, auto bool) bool {
+	return !auto && depth >= maxRebaselineRetryAttempts
 }
 
 func rootOwnedRebaselinePath(path string) bool {
@@ -182,6 +229,9 @@ func beginManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.Fi
 		return e
 	}
 	target := a.schemaTarget(cfg.policy.Source.Capture.ExpectedSchema)
+	if a.AutoRebaseline && a.TargetSchemaSHA256 == nil {
+		target = autoRebaselineSchemaTarget(cfg.policy.Source.Capture.ExpectedSchema, trigger)
+	}
 	if a.RetrySchemaApproval != nil || !rebaselineSchemaTriggerAllowed(cfg.policy.Source.Capture.ExpectedSchema, target, trigger) {
 		return errRebaselineSource
 	}

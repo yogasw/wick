@@ -258,6 +258,9 @@ func (c *pairingController) mappingSetupTick(ctx context.Context, profile string
 			return "Select protected epoch 2 mapping trust", errSuccessorReplicaSelection
 		}
 		selectedTrust, _, e = readR2JoinTrust()
+		if e == nil && selectedTrust.SameNodeValidationOnly {
+			return "Same-node validation trust is not a Join mapping trust", errJoinR2Native
+		}
 		if e != nil {
 			return "Successor mapping trust unavailable", e
 		}

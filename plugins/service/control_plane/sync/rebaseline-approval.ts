@@ -1,3 +1,5 @@
+import {isValidatorMode,sameNodeValidationEnabled,sameNodeValidatorMode,validatorModeMatches,
+  type RebaselineValidatorMode,type SameNodeEnv} from './rebaseline-same-node.ts';
 import { rebaselineWindowSeconds } from './rebaseline-owner-view.ts';
 // Private, source-only rebaseline approval contract. This increment creates
 // no route, Worker binding, data grant, lineage state or root transition.
@@ -68,7 +70,7 @@ export type RebaselineValidator = {
   nodeId: string;
   proofFingerprint: string;
   recoveryFingerprint: string;
-  mode: 'detached-r2-restore-v1';
+  mode: RebaselineValidatorMode;
 };
 /** Pins old lineage/head and immutable new candidate scope under unchanged workspace limits. */
 export type RebaselineProposal = {
@@ -254,7 +256,7 @@ export function canonicalRebaselineValidator(raw: unknown): RebaselineValidator 
     !isToken(v.proofFingerprint) ||
     encode(bytes(v.proofFingerprint)) !== v.proofFingerprint ||
     !validHashes(v.recoveryFingerprint) ||
-    v.mode !== 'detached-r2-restore-v1'
+    !isValidatorMode(v.mode)
   )
     throw deny();
   return out;
@@ -294,7 +296,7 @@ export function canonicalRebaselineProposal(
     p.signerAudience !== rebaselineAudience ||
     p.workspace !== workspace ||
     p.dataset !== 'all' ||
-    p.validator.nodeId === p.sourceNode ||
+    !validatorModeMatches(p.validator.mode, p.sourceNode, p.validator.nodeId) ||
     p.validator.recoveryFingerprint === p.workspaceRecoveryFingerprint ||
     p.validator.recoveryFingerprint === t.sourceRecoveryFingerprint ||
     !validIds(p.workspace, p.sourceNode) ||
@@ -340,6 +342,48 @@ export function configuredRebaselineSchema(prior: unknown, target: unknown = und
 /** Hashes canonical exact proposal for one-passkey challenge binding. */
 export const rebaselineProposalSHA256 = (p: RebaselineProposal) =>
   physicalHex('wick/control-plane-rebaseline-proposal/v1\0' + JSON.stringify(p));
+
+/** Explicit audit marker for approvals signed by the owner-configured automatic policy. */
+export const rebaselineAutoActor = 'auto-policy';
+const autoDomain = 'wick:rebaseline-auto-policy:v1';
+/** Owner opt-in: only the exact Worker setting enables automatic rebaseline approval. */
+export const rebaselineAutoApprovalEnabled = (env: { REBASELINE_AUTO_APPROVE?: string }) =>
+  env.REBASELINE_AUTO_APPROVE === 'true';
+/** Specific deny reason for automatic approval paths; manual paths keep their generic deny. */
+export class RebaselineAutoDenied extends Error {
+  readonly reason: string;
+  constructor(reason: string) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+const autoDeny = (reason: string) => new RebaselineAutoDenied(reason);
+/** Stable stand-in for the owner JWT digest so the one-use consume stays bound to the proposal. */
+export const rebaselineAutoJwtDigest = (proposalSHA256: string) =>
+  physicalHex(autoDomain + '\0jwt\0' + proposalSHA256);
+/** Deterministic witness whose intent and challenge digests name the auto-policy actor. */
+export async function autoRebaselineWitness(
+  p: RebaselineProposal,
+  nonce: string
+): Promise<RebaselineWitness> {
+  const proposalSHA256 = await rebaselineProposalSHA256(p);
+  return {
+    proposalSHA256,
+    intentDigest: await digest(JSON.stringify([autoDomain, p.workspace, rebaselineAutoActor, p])),
+    challengeDigest: await physicalHex(autoDomain + '\0challenge\0' + proposalSHA256),
+    nonceDigest: await physicalHex(nonce)
+  };
+}
+/** Audit helper: true only when a witness was produced by the auto-policy path. */
+export async function isAutoRebaselineWitness(p: RebaselineProposal, w: RebaselineWitness) {
+  const proposalSHA256 = await rebaselineProposalSHA256(p);
+  return (
+    w.proposalSHA256 === proposalSHA256 &&
+    w.intentDigest ===
+      (await digest(JSON.stringify([autoDomain, p.workspace, rebaselineAutoActor, p]))) &&
+    w.challengeDigest === (await physicalHex(autoDomain + '\0challenge\0' + proposalSHA256))
+  );
+}
 // The existing source pin is a flat record of provisioned public identifiers,
 // paths and limits. Bind a sorted canonical encoding, independent of JSON
 // property order in the provisioning environment.
@@ -408,6 +452,7 @@ interface BoundaryEnv extends LegacyGateOwnerEnv {
   OWNER_PASSKEY_PIN?: string;
   SYNC_AUTHORITY_STATUS_MODE?: string;
   SYNC_AUTHORITY_GRAPH_ID?: string;
+  REBASELINE_AUTO_APPROVE?: string;
 }
 interface SignerEnv extends BoundaryEnv {
   BASELINE_POLICY_SIGNER_ENABLED?: string;
@@ -471,6 +516,7 @@ export async function signRebaselineApproval(
     const p = canonicalRebaselineProposal(raw, env.WORKSPACE_ID!, Math.floor(now() / 1000));
     if (
       p.graphId !== env.SYNC_AUTHORITY_GRAPH_ID ||
+      p.validator.mode !== 'detached-r2-restore-v1' ||
       witness.proposalSHA256 !== (await rebaselineProposalSHA256(p)) ||
       witness.nonceDigest !== (await physicalHex(nonce))
     )
@@ -556,6 +602,130 @@ export async function signRebaselineApproval(
     return null;
   }
 }
+/** Result of the automatic signer: a signed approval or one specific deny reason. */
+export type AutoSignResult = { approval: SignedRebaselineApproval } | { denied: string };
+// Automatic policy path. Identical scope, pin, recovery, key and limit checks
+// as the owner path, minus the passkey. The target schema is taken from the
+// proposal (the source verified the staged snapshot schema offline) instead
+// of REBASELINE_TARGET_SCHEMA_SHA256. Only active with REBASELINE_AUTO_APPROVE.
+export async function signRebaselineAutoApproval(
+  raw: unknown,
+  nonce: string,
+  witness: RebaselineWitness,
+  env: SignerEnv & SameNodeEnv & { REBASELINE_SOURCE_NODE_ID?: string },
+  current: Current,
+  consume: Consume,
+  { now = Date.now }: Options = {}
+): Promise<AutoSignResult> {
+  try {
+    if (!rebaselineAutoApprovalEnabled(env)) throw autoDeny('auto_approval_disabled');
+    if (
+      !enabled(env) ||
+      env.BASELINE_POLICY_SIGNER_ENABLED !== 'true' ||
+      !env.BASELINE_POLICY_SIGNING_PRIVATE_JWK ||
+      !env.BASELINE_POLICY_DEVICE_PIN
+    )
+      throw autoDeny('signer_not_configured');
+    if (!isToken(nonce)) throw autoDeny('auto_nonce_invalid');
+    const sec = () => Math.floor(now() / 1000);
+    let p: RebaselineProposal;
+    try {
+      witness = canonicalWitness(witness);
+      p = canonicalRebaselineProposal(raw, env.WORKSPACE_ID!, sec());
+    } catch {
+      throw autoDeny('proposal_invalid_or_expired');
+    }
+    if (p.graphId !== env.SYNC_AUTHORITY_GRAPH_ID) throw autoDeny('graph_mismatch');
+    if (env.REBASELINE_SOURCE_NODE_ID !== undefined && env.REBASELINE_SOURCE_NODE_ID !== p.sourceNode)
+      throw autoDeny('source_node_not_configured');
+    if (p.validator.mode === sameNodeValidatorMode && !sameNodeValidationEnabled(env))
+      throw autoDeny('same_node_validation_disabled');
+    if (!exact(witness, await autoRebaselineWitness(p, nonce))) throw autoDeny('auto_witness_mismatch');
+    const reason = await sourcePinReason(p, env.BASELINE_POLICY_DEVICE_PIN);
+    if (reason) throw autoDeny(reason);
+    const key = await signerKey(env);
+    const fresh = async () => {
+      try {
+        canonicalRebaselineProposal(p, p.workspace, sec());
+      } catch {
+        throw autoDeny('proposal_expired');
+      }
+      try {
+        await requireCurrent(p, current);
+      } catch {
+        throw autoDeny('candidate_not_current');
+      }
+    };
+    await fresh();
+    const jwtDigest = await rebaselineAutoJwtDigest(witness.proposalSHA256);
+    if ((await consume(p.operationId, nonce, witness, jwtDigest)) !== true)
+      throw autoDeny('auto_consume_denied');
+    await fresh();
+    const signed = { proposal: p, witness };
+    const signature = physicalSignatureText(
+      new Uint8Array(
+        await crypto.subtle.sign(
+          { name: 'ECDSA', hash: 'SHA-256' },
+          key,
+          enc.encode(rebaselineDomain + JSON.stringify(signed))
+        )
+      )
+    );
+    await fresh();
+    return { approval: { ...signed, signature } };
+  } catch (e) {
+    return { denied: e instanceof RebaselineAutoDenied ? e.reason : 'auto_sign_failed' };
+  }
+}
+async function sourcePinReason(p: RebaselineProposal, rawPin: string): Promise<string | null> {
+  let pin: Record<string, unknown>;
+  try {
+    pin = record(JSON.parse(rawPin));
+    if ((await rebaselineSourcePinSHA256(pin)) !== p.sourcePinSHA256) return 'source_pin_mismatch';
+  } catch {
+    return 'source_pin_invalid';
+  }
+  if (pin.node_id !== p.sourceNode) return 'source_node_mismatch';
+  if (pin.graph_id !== p.graphId) return 'graph_mismatch';
+  // Auto mode: prior pin must still be well formed; the target comes from the proposal.
+  if (typeof pin.expected_schema !== 'string' || !hash.test(pin.expected_schema))
+    return 'source_pin_schema_invalid';
+  if (pin.recovery_fingerprint !== p.target.sourceRecoveryFingerprint)
+    return 'recovery_fingerprint_mismatch';
+  const limits = [pin.max_plain_bytes, pin.max_spool_quota_bytes, pin.max_scratch_quota_bytes];
+  if (!limits.every((v) => typeof v === 'number' && positive(v))) return 'source_pin_limits_invalid';
+  if (
+    p.target.maxPlainBytes > (pin.max_plain_bytes as number) ||
+    p.target.maxSpoolQuotaBytes > (pin.max_spool_quota_bytes as number) ||
+    p.target.maxScratchQuotaBytes > (pin.max_scratch_quota_bytes as number)
+  )
+    return 'size_limit_exceeded';
+  return null;
+}
+async function signerKey(env: SignerEnv) {
+  try {
+    const jwk = JSON.parse(env.BASELINE_POLICY_SIGNING_PRIVATE_JWK!) as JsonWebKey;
+    if (
+      !exact(jwk, { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y, d: jwk.d }) ||
+      jwk.kty !== 'EC' ||
+      jwk.crv !== 'P-256' ||
+      ![jwk.x, jwk.y, jwk.d].every((v) => isToken(v) && encode(bytes(v)) === v)
+    )
+      throw deny();
+    const fp = await digest(JSON.stringify({ crv: 'P-256', kty: 'EC', x: jwk.x, y: jwk.y }));
+    if (
+      fp !== env.BASELINE_POLICY_OWNER_FINGERPRINT ||
+      !isToken(env.BASELINE_POLICY_COMMAND_SIGNER_FINGERPRINT) ||
+      env.BASELINE_POLICY_COMMAND_SIGNER_FINGERPRINT === fp
+    )
+      throw deny();
+    return await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, [
+      'sign'
+    ]);
+  } catch {
+    throw autoDeny('signer_key_invalid');
+  }
+}
 /** Validates signature, exact scope and bounded owner approval lifetime. */
 export async function verifyRebaselineApproval(
   raw: unknown,
@@ -605,6 +775,12 @@ export function canAbandonUnsignedRebaseline(store:Store,operationId:string,
     nowUnixSeconds>0xffffffff||(proposalSHA256!==undefined&&!validHashes(proposalSHA256)))return false;
   const row=store.get<Pending>(operationKey(operationId));
   if(row===undefined)return true;
+  // Automatic policy rows never carry an owner credential. Once expired and
+  // never signed (approved = signer denied, consumed = outcome lost), they
+  // are disposable exactly like an expired owner challenge.
+  if(row&&typeof row==='object'&&row.actor===rebaselineAutoActor&&(row.phase==='approved'||row.phase==='consumed')&&
+    validHashes(proposalSHA256,row.proposalSHA256)&&row.proposalSHA256===proposalSHA256&&
+    Number.isSafeInteger(row.expiresAt)&&row.expiresAt>0&&row.expiresAt<=nowUnixSeconds*1000&&row.signed===undefined)return true;
   if(!row||typeof row!=='object'||!validHashes(proposalSHA256,row.proposalSHA256)||row.proposalSHA256!==proposalSHA256||
     row.phase!=='challenge'||!Number.isSafeInteger(row.expiresAt)||row.expiresAt<=0||
     row.expiresAt>nowUnixSeconds*1000||!isToken(row.nonce)||!isToken(row.intentDigest)||
@@ -818,7 +994,8 @@ export function createRebaselineOwnerStepUp(
       const k = operationKey(p.operationId),
         row = store.get<Pending>(k);
       if (!row) return { status: 'awaiting-owner' };
-      if (row.actor !== a.actor || row.proposalSHA256 !== proposalSHA256) throw deny();
+      if ((row.actor !== a.actor && row.actor !== rebaselineAutoActor) || row.proposalSHA256 !== proposalSHA256)
+        throw deny();
       if (row.phase === 'signed') {
         if (!row.signed || !row.witness) throw deny();
         const verified = await verifyResult(row.signed, p.workspace, Math.floor(now() / 1000));
@@ -895,5 +1072,100 @@ export function createRebaselineOwnerStepUp(
       return null;
     }
   }
-  return { begin, finish, consume, status, readForSource, readRetainedForActivation };
+  // Automatic policy: create the one-use approval row itself (actor
+  // "auto-policy"), let the independent signer re-check and consume it,
+  // then persist the verified approval exactly like the owner path does.
+  // Returns a specific reason on every deny; never touches owner rows that
+  // are still inside a live passkey ceremony.
+  async function autoApprove(
+    raw: unknown,
+    signAuto: (p: RebaselineProposal, nonce: string, witness: RebaselineWitness) => Promise<AutoSignResult | null>
+  ): Promise<{ status: 'signed'; approval: SignedRebaselineApproval } | { status: 'denied'; reason: string }> {
+    const denied = (reason: string) => ({ status: 'denied' as const, reason });
+    if (!rebaselineAutoApprovalEnabled(env)) return denied('auto_approval_disabled');
+    if (!enabled(env)) return denied('rebaseline_approval_not_configured');
+    let p: RebaselineProposal;
+    try {
+      p = canonicalRebaselineProposal(raw, env.WORKSPACE_ID!, Math.floor(now() / 1000));
+    } catch {
+      return denied('proposal_invalid_or_expired');
+    }
+    if (p.graphId !== env.SYNC_AUTHORITY_GRAPH_ID) return denied('graph_mismatch');
+    try {
+      await requireCurrent(p, current);
+    } catch {
+      return denied('candidate_not_current');
+    }
+    const proposalSHA256 = await rebaselineProposalSHA256(p),
+      k = operationKey(p.operationId),
+      nonce = token(),
+      witness = await autoRebaselineWitness(p, nonce);
+    const row: Pending = {
+      proposalSHA256,
+      intentDigest: witness.intentDigest,
+      actor: rebaselineAutoActor,
+      jwtDigest: await rebaselineAutoJwtDigest(proposalSHA256),
+      nonce,
+      expiresAt: Math.min(now() + 45000, p.expiresAt * 1000),
+      phase: 'approved',
+      challengeDigest: witness.challengeDigest
+    };
+    const claim = store.atomic((tx) => {
+      const old = tx.get<Pending>(k);
+      if (old === undefined) return null;
+      if (old.phase === 'signed') return 'signed';
+      if (old.proposalSHA256 !== proposalSHA256) return 'operation_proposal_conflict';
+      if (old.expiresAt > now())
+        return old.actor === rebaselineAutoActor ? 'auto_approval_in_progress' : 'owner_ceremony_in_progress';
+      if (old.phase === 'consumed') return 'auto_sign_outcome_unknown';
+      return null;
+    });
+    if (claim === 'signed') {
+      const a = await readForSource(p, p.workspace, p.sourceNode, proposalSHA256);
+      return a ? { status: 'signed', approval: a } : denied('retained_approval_not_current');
+    }
+    if (claim) return denied(claim);
+    store.atomic((tx) => {
+      const old = tx.get<Pending>(k);
+      if (old !== undefined && (old.phase !== 'approved' && old.phase !== 'challenge' || old.expiresAt > now()))
+        throw deny();
+      tx.put(k, row);
+    });
+    const release = () =>
+      store.atomic((tx) => {
+        if (exact(tx.get(k), row)) tx.remove(k);
+      });
+    let result: AutoSignResult | null;
+    try {
+      result = await signAuto(p, nonce, { ...witness });
+    } catch {
+      result = null;
+    }
+    if (!result || 'denied' in result) {
+      release();
+      return denied(result && 'denied' in result ? 'signer:' + result.denied : 'signer_unavailable');
+    }
+    try {
+      const verified = await verifyResult(result.approval, p.workspace, Math.floor(now() / 1000));
+      if (!exact(verified.proposal, p) || !exact(verified.witness, witness))
+        return denied('signer_result_mismatch');
+      await requireCurrent(p, current);
+      return store.atomic((tx) => {
+        const saved = tx.get<Pending>(k);
+        if (
+          !saved ||
+          saved.phase !== 'consumed' ||
+          saved.proposalSHA256 !== proposalSHA256 ||
+          !exact(saved.witness, witness) ||
+          saved.actor !== rebaselineAutoActor
+        )
+          return denied('auto_row_changed');
+        tx.put(k, { ...saved, phase: 'signed', signed: verified });
+        return { status: 'signed' as const, approval: verified };
+      });
+    } catch {
+      return denied('signer_result_invalid');
+    }
+  }
+  return { begin, finish, consume, status, readForSource, readRetainedForActivation, autoApprove };
 }

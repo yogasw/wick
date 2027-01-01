@@ -39,6 +39,10 @@ type r2JoinTrust struct {
 	RecoveryPrivatePath string `json:"recoveryPrivatePath"`
 	PermitDirectory     string `json:"permitDirectory"`
 	ReceiptPublicPath   string `json:"receiptPublicPath"`
+	// Same-node rebaseline validation (auto + same-node-local): the source
+	// node runs only the detached validation tick with a dedicated validation
+	// recovery key; it never enters the Join restore/import flow.
+	SameNodeValidationOnly bool `json:"sameNodeValidationOnly,omitempty"`
 }
 
 func readR2JoinTrust() (r2JoinTrust, *ecdsa.PublicKey, error) {
@@ -540,6 +544,9 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 	if e != nil {
 		return "Waiting for verified Join recovery trust", e
 	}
+	if t.SameNodeValidationOnly && assignment == nil {
+		return "Same-node validator idle · waiting for staged validation assignment", nil
+	}
 	dir, lock, e := nodeState(s.State)
 	if e != nil {
 		return "Waiting for protected device", e
@@ -735,7 +742,7 @@ func (c *pairingController) r2ImportReady() bool {
 		return false
 	}
 	t, pin, e := readR2JoinTrust()
-	if e != nil {
+	if e != nil || t.SameNodeValidationOnly {
 		return false
 	}
 	raw, e := nodeRead(filepath.Join(t.PermitDirectory, "r2-import-ready.json"), 16384)

@@ -1,3 +1,4 @@
+import {validatorModeMatches} from "./rebaseline-same-node.ts";
 import {isEnvelopeReplicaStage} from "./key-envelope-contract.ts";
 import type {EnvelopeReplicaDiagnostic} from "./key-envelope-contract.ts";
 import type {RebaselineBlockedStage} from "./rebaseline-owner-view.ts";
@@ -991,7 +992,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     if(!rebaseline?.validation||!access?.approval||!access.permit||await rebaseline.validation.revalidate(access)!==true)throw deny();
     const a=access.approval,p=a.proposal,b=access.permit.body,id=a.witness.proposalSHA256,r=row(digest);
     if(b.operationId!==p.operationId||b.proposalSHA256!==id||b.manifestSHA256!==digest||b.workspace!==p.workspace||
-      b.graphId!==graphId||b.validator.nodeId!==p.validator.nodeId||b.validator.nodeId===p.sourceNode||
+      b.graphId!==graphId||b.validator.nodeId!==p.validator.nodeId||!validatorModeMatches(p.validator.mode,p.sourceNode,b.validator.nodeId)||
       b.expiresAt<=Math.floor(now()/1000)||r.lineage!==id||lineage(store,r.manifest)!==id||
       store.get<ActiveLineage>(activeSlotKey(r.manifest))?.id===id||r.manifest.snapshotId!==p.target.snapshotId||
       r.manifest.generation!==1||r.manifest.keyId!==p.target.keyId||r.manifest.keyEpoch!==p.target.keyEpoch||

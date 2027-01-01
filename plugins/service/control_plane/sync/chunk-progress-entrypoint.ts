@@ -1,3 +1,4 @@
+import {rebaselinePairAllowed} from "./rebaseline-same-node.ts";
 import {selectLocalEnvelopeReadiness} from "./key-envelope-contract.ts";
 import type {EnvelopeReadinessMirror,EnvelopeReplicaDiagnostic} from "./key-envelope-contract.ts";
 import type {RebaselineBlockedStage} from "./rebaseline-owner-view.ts";
@@ -22,6 +23,8 @@ interface Env extends PhysicalRuntimeEnv {
   REBASELINE_ACTIVATION_PUBLIC_JWK?:string;
   REBASELINE_SOURCE_NODE_ID?:string;
   REBASELINE_VALIDATOR_NODE_ID?:string;
+  REBASELINE_AUTO_APPROVE?:string;
+  REBASELINE_SAME_NODE_VALIDATION?:string;
   OWNER_POLICY_STEPUP_STATE?:DurableObjectNamespace<OwnerPolicyStepUpState>;
   KEY_ENVELOPE_REGISTRY?:DurableObjectNamespace<KeyEnvelopeRegistry>;
   JOIN_RECIPIENT_IDENTITY?:{rebaselineValidatorIdentity(workspace:string,source:string,validator:string,graph:string):Promise<unknown>};
@@ -65,7 +68,7 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
       env.KEY_ENVELOPE_REGISTRY&&env.JOIN_RECIPIENT_IDENTITY?.rebaselineValidatorIdentity&&
       typeof validationStub?.readDetached==="function"&&typeof validationStub?.revalidateChunk==="function"&&
       typeof validationStub?.rebaselineReady==="function"&&env.REBASELINE_SOURCE_NODE_ID&&
-      env.REBASELINE_VALIDATOR_NODE_ID&&env.REBASELINE_SOURCE_NODE_ID!==env.REBASELINE_VALIDATOR_NODE_ID&&
+      env.REBASELINE_VALIDATOR_NODE_ID&&rebaselinePairAllowed(env,env.REBASELINE_SOURCE_NODE_ID,env.REBASELINE_VALIDATOR_NODE_ID)&&
       env.SYNC_NODE_IDENTITY&&env.CHUNK_STORAGE&&env.CHUNK_READER&&env.CHUNK_RECEIPT_SIGNER&&env.PHYSICAL_DELTA_SIGNER;
     let rb:ProgressDeps["rebaseline"];
     if(configured){
