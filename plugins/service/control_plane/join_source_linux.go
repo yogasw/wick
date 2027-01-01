@@ -13,7 +13,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/yogasw/wick/pkg/replica"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -242,7 +241,7 @@ func installSourceJoinTrust(a baselineRootAnchor, v verifiedBaselineProvisioning
 	}
 	defer clear(raw)
 	recovery, e := hpke.MLKEM768X25519().NewPrivateKey(raw)
-	if e != nil || replica.Fingerprint(recovery.PublicKey().Bytes()) != q.SourceRecoveryFingerprint {
+	if e != nil || provisioningHash(recovery.PublicKey().Bytes()) != q.SourceRecoveryFingerprint {
 		return errJoinSourceRuntime
 	}
 	home, e := os.UserHomeDir()

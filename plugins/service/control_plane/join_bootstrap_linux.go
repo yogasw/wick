@@ -13,7 +13,6 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/yogasw/wick/pkg/replica"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 )
 
@@ -277,7 +276,7 @@ func installJoinTrustSkeleton(b localJoinBootstrap, node string, recovery hpke.P
 	return installJoinTrustSkeletonAt(b, node, recovery, home, filepath.Dir(b.RecoveryPrivatePath))
 }
 func installJoinTrustSkeletonAt(b localJoinBootstrap, node string, recovery hpke.PrivateKey, home, custody string) error {
-	trustPath := replica.ConfiguredTrustFile(home)
+	trustPath := configuredReplicaTrustFile(home)
 	if trustPath == "" || recovery == nil || node == "" || !canonicalNodePath(b.RecoveryPrivatePath) || !canonicalNodePath(custody) {
 		return errJoinBootstrapSetup
 	}
@@ -328,7 +327,7 @@ func installJoinTrustSkeletonAt(b localJoinBootstrap, node string, recovery hpke
 		LocalGrantPrivatePath string `json:"localGrantPrivatePath"`
 		AuthorityStatePath    string `json:"authorityStatePath"`
 	}
-	f := trustSkeleton{Workspace: b.Workspace, Graph: b.Token.Decision.GraphID, Node: node, RecoveryFingerprint: replica.Fingerprint(recovery.PublicKey().Bytes()), Epoch: 1, GrantPublicPath: filepath.Join(custody, "grant.der"), ReceiptPublicPath: filepath.Join(custody, "receipt.der"), RemoteApplyPublicPath: filepath.Join(custody, "remote.der"), RecoveryPrivatePath: b.RecoveryPrivatePath, PermitDirectory: custody, LocalPolicyPath: filepath.Join(custody, "policy.json"), OwnerPolicyPublicPath: filepath.Join(custody, "owner.der"), LocalGrantPrivatePath: filepath.Join(custody, "grant.key"), AuthorityStatePath: filepath.Join(custody, "authority-state.json")}
+	f := trustSkeleton{Workspace: b.Workspace, Graph: b.Token.Decision.GraphID, Node: node, RecoveryFingerprint: provisioningHash(recovery.PublicKey().Bytes()), Epoch: 1, GrantPublicPath: filepath.Join(custody, "grant.der"), ReceiptPublicPath: filepath.Join(custody, "receipt.der"), RemoteApplyPublicPath: filepath.Join(custody, "remote.der"), RecoveryPrivatePath: b.RecoveryPrivatePath, PermitDirectory: custody, LocalPolicyPath: filepath.Join(custody, "policy.json"), OwnerPolicyPublicPath: filepath.Join(custody, "owner.der"), LocalGrantPrivatePath: filepath.Join(custody, "grant.key"), AuthorityStatePath: filepath.Join(custody, "authority-state.json")}
 	raw, e := json.Marshal(f)
 	if e != nil {
 		return e

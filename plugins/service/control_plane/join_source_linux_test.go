@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yogasw/wick/pkg/replica"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 )
 
@@ -34,7 +33,7 @@ func TestBaselineOwnerDelegationExactAndSourceRecoveryNotCopied(t *testing.T) {
 	joinDER, _ := x509.MarshalPKIXPublicKey(&join.PublicKey)
 	pins := nodeclient.JoinBootstrapPins{JoinPublicDER: base64.RawURLEncoding.EncodeToString(joinDER), OwnerPublicDER: pin(), ReceiptPublicDER: pin(), RemotePublicDER: pin()}
 	recovery, _ := hpke.MLKEM768X25519().GenerateKey()
-	fingerprint := replica.Fingerprint(recovery.PublicKey().Bytes())
+	fingerprint := provisioningHash(recovery.PublicKey().Bytes())
 	home := t.TempDir()
 	if e := os.Chmod(home, 0700); e != nil {
 		t.Fatal(e)
@@ -129,7 +128,7 @@ func TestBaselineOwnerDelegationExactAndSourceRecoveryNotCopied(t *testing.T) {
 	if e = installSourceJoinTrust(a, v, q); e != nil {
 		t.Fatal("exact retry denied", e)
 	}
-	path := replica.DefaultTrustFile(home)
+	path := defaultReplicaTrustFile(home)
 	body, e := os.ReadFile(path)
 	if e != nil {
 		t.Fatal(e)

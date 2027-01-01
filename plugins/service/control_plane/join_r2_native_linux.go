@@ -23,7 +23,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yogasw/wick/pkg/replica"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshot"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshotstream"
@@ -52,7 +51,7 @@ func readR2JoinTrust() (r2JoinTrust, *ecdsa.PublicKey, error) {
 	if e != nil || !canonicalNodePath(home) {
 		return t, nil, errJoinR2Native
 	}
-	trustPath := replica.ConfiguredTrustFile(home)
+	trustPath := configuredReplicaTrustFile(home)
 	if !canonicalNodePath(trustPath) {
 		return t, nil, errJoinR2Native
 	}
