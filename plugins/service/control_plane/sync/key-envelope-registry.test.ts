@@ -257,6 +257,16 @@ test("workspace-delta: pinned to the source delta policy, readable only by an ap
  await assert.rejects(reg.readMirror(ws,"src",proof("read_key_envelope",ws,"src")),/key_envelope_mirror_scope/);
  await assert.rejects(reg.readMirror(delta,"mirror",proof("read_key_envelope",delta,"mirror")),/key_envelope_mirror_scope/);
  await assert.rejects(reg.readMirror(ws,"gone",proof("read_key_envelope",ws,"gone")),/key_envelope_mirror_not_live/);
+ // Adopted at publish: a second epoch needs no setPolicy, a conflicting copy is refused.
+ const l2=crypto.getRandomValues(new Uint8Array(1300)),w2=crypto.getRandomValues(new Uint8Array(1300));
+ const d2={...delta,keyEpoch:2,envelopeSHA256:sha(l2)},ws2={...ws,keyEpoch:2,envelopeSHA256:sha(w2)};
+ await assert.rejects(reg.publish(ws2,w2,proof("store_key_envelope",ws2,"src")),/key_envelope_workspace_delta_source_not_approved/);
+ reg.setPolicy(d2,true,1);await reg.publish(d2,l2,proof("store_key_envelope",d2,"src"));
+ assert.equal((await reg.publish(ws2,w2,proof("store_key_envelope",ws2,"src"))).created,true);
+ const w3=crypto.getRandomValues(new Uint8Array(1300)),ws3={...ws2,envelopeSHA256:sha(w3)};
+ await assert.rejects(reg.publish(ws3,w3,proof("store_key_envelope",ws3,"src")),/key_envelope_workspace_delta_conflict/);
+ await assert.rejects(reg.publish(ws,wsBytes,proof("store_key_envelope",ws,"src")),/key_envelope_workspace_delta_source_not_approved/);
+ assert.deepEqual(await reg.readMirror(ws2,"mirror",proof("read_key_envelope",ws2,"mirror")),w2);
  approved=false; // revoke stops future reads
- await assert.rejects(reg.readMirror(ws,"mirror",proof("read_key_envelope",ws,"mirror")),/key_envelope_mirror_not_approved/);
+ await assert.rejects(reg.readMirror(ws2,"mirror",proof("read_key_envelope",ws2,"mirror")),/key_envelope_mirror_not_approved/);
 });

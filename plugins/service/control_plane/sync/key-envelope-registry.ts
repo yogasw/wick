@@ -194,11 +194,29 @@ export function createKeyEnvelopeRegistry({store,authenticate,live,sharedKeyMirr
     if(await authenticate(scope.workspace,actor,intent,credential)!==true)throw deny();
     await checkLive(scope);
   }
+  // The workspace copy of an approved delta key needs no second owner approval:
+  // it is pinned to the enabled source delta policy (same key id and epoch, its
+  // envelope stored) and to the workspace custody fingerprint; first write wins
+  // per epoch. A wrong key only makes mirror opens fail; the source already holds
+  // the plaintext. Revoking the source delta policy blocks every later read.
+  function adoptWorkspaceDelta(scope:EnvelopeScope){
+    store.atomic(tx=>{
+      try{sourcePolicy(tx,scope);}catch{throw Error("key_envelope_workspace_delta_source_not_approved");}
+      const prior=tx.get<Policy>(policyKey(scope));
+      if(prior&&prior.scope.keyEpoch===scope.keyEpoch){
+        if(!equal(prior.scope,scope)||!prior.enabled)throw Error("key_envelope_workspace_delta_conflict");
+        return;
+      }
+      if(prior&&prior.scope.keyEpoch>scope.keyEpoch)throw Error("key_envelope_workspace_delta_stale");
+      tx.put(policyKey(scope),{scope,enabled:true,revision:(prior?.revision??0)+1});
+    });
+  }
   async function publish(raw:unknown,ciphertext:Uint8Array,credential:unknown) {
     const scope=parseEnvelopeScope(raw);
     if(!(ciphertext instanceof Uint8Array)||ciphertext.byteLength<KEY_ENVELOPE_MIN||ciphertext.byteLength>KEY_ENVELOPE_LIMIT)throw deny();
     const bytes=Uint8Array.from(ciphertext);
     await proof(scope,scope.sender,"store_key_envelope",credential);
+    if(scope.purpose==="workspace-delta")adoptWorkspaceDelta(scope);
     const p=requirePolicy(store,scope);
     if(store.get<Freeze>(freezeKey(scope)))throw deny();
     if(await sha(bytes)!==scope.envelopeSHA256)throw deny();
