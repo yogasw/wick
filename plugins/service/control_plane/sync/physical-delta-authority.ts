@@ -24,6 +24,9 @@ export interface PhysicalAuthorityDeps {
  // in one fresh operation. It is never a cached result or a proof substitute.
  authorizeRootAndCurrent?:(chain:PhysicalChain,credential:unknown)=>Promise<boolean>;
  authenticate:(actor:string,intent:string,proof:unknown)=>Promise<boolean>;
+ // Read-only mirrors (Stage 2 follower): an approved, live Join recipient
+ // that holds the shared workspace key may read the source's signed deltas.
+ mirrorReader?:(workspace:string,actor:string,chain:PhysicalChain)=>Promise<boolean>;
  // The only holder of the immutable bucket. Conditional create, then exact
  // readback digest/length, not trust caller-provided metadata. No overwrite.
  storeAndVerify:(object:string,body:Uint8Array,manifest:PhysicalDelta)=>Promise<StorageEvidence>;
@@ -228,11 +231,16 @@ export function createPhysicalAuthority(d:PhysicalAuthorityDeps){
   if(d.maxBytes&&m.cipherBytes>await d.maxBytes(chainOf(m)))throw deny();
   return checkStorageManifest(m,id,operation==="read");
  }
- async function next(c:PhysicalChain,generation:number,credential:unknown){
+ async function mirror(c:PhysicalChain,actor:string){
+  if(actor===c.receiver)return;
+  if(!d.mirrorReader||await d.mirrorReader(c.workspace,actor,chainOf(c))!==true)throw Error("physical_mirror_not_allowed");
+ }
+ async function next(c:PhysicalChain,generation:number,credential:unknown,actor:string=c.receiver){
   c=orderedPhysicalRPCChain(c);
   if(!Number.isSafeInteger(generation)||generation<2||generation>physicalGenerationLimit)throw deny();
   const id=await digest(enc.encode(JSON.stringify({chain:c,generation})));
-  if(await d.authenticate(c.receiver,JSON.stringify({action:"physical_delta_next",workspace:c.workspace,actor_node:c.receiver,manifestSHA256:id}),credential)!==true)throw deny();
+  await mirror(c,actor);
+  if(await d.authenticate(actor,JSON.stringify({action:"physical_delta_next",workspace:c.workspace,actor_node:actor,manifestSHA256:id}),credential)!==true)throw deny();
   await current(c);
   return d.store.atomic(tx=>{
    const h=exact(tx,c);
@@ -243,9 +251,13 @@ export function createPhysicalAuthority(d:PhysicalAuthorityDeps){
    return {manifest:JSON.stringify(indexed.committed.manifest),receipt:indexed.committed.receipt};
   });
  }
- async function download(raw:string,credential:unknown){
+ async function download(raw:string,credential:unknown,actor?:string){
   const m=parsePhysicalManifest(raw),id=await digest(enc.encode(raw));
-  await proof(m,id,"physical_delta_read",credential);
+  if(actor!==undefined&&actor!==m.sender){
+   await mirror(m,actor);
+   if(await d.authenticate(actor,JSON.stringify({action:"physical_delta_read",workspace:m.workspace,actor_node:actor,manifestSHA256:id}),credential)!==true)throw deny();
+   await current(m);
+  }else await proof(m,id,"physical_delta_read",credential);
   if(!d.readAndVerify)throw deny();
   checkStorageManifest(m,id,true);
   const out=await d.readAndVerify(objectKey(m,id),m);

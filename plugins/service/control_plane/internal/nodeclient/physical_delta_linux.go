@@ -42,6 +42,20 @@ type PhysicalDeltaTransport struct {
 	policy        sqlitepages.PhysicalWirePolicy
 	authority     *ecdsa.PublicKey
 	BeforeRequest func(context.Context) error
+	// mirrorSource is set for a read-only mirror: it follows this source's
+	// chain with next/read only (Gate checks the mirror approval).
+	mirrorSource string
+}
+
+// NewPhysicalDeltaMirror returns a read-only transport that follows the
+// source's signed physical-delta chain (next/read only).
+func NewPhysicalDeltaMirror(s *Session, p sqlitepages.PhysicalWirePolicy, key *ecdsa.PublicKey, source string) (*PhysicalDeltaTransport, error) {
+	t, e := NewPhysicalDeltaTransport(s, p, key)
+	if e != nil || !idPattern.MatchString(source) || source == s.nodeID {
+		return nil, errPhysicalTransport
+	}
+	t.mirrorSource = source
+	return t, nil
 }
 
 func NewPhysicalDeltaTransport(s *Session, p sqlitepages.PhysicalWirePolicy, key *ecdsa.PublicKey) (*PhysicalDeltaTransport, error) {
@@ -57,7 +71,8 @@ func (t *PhysicalDeltaTransport) request(ctx context.Context, method, suffix, ac
 		return nil, errPhysicalTransport
 	}
 	s := t.session
-	if s.client == nil || s.client.device == nil || s.client.device.fingerprint != s.fingerprint || !validToken(s.token) {
+	if s.client == nil || s.client.device == nil || s.client.device.fingerprint != s.fingerprint || !validToken(s.token) ||
+		t.mirrorSource != "" && action != "physical_delta_next" && action != "physical_delta_read" {
 		return nil, errPhysicalTransport
 	}
 	digest := sha256.Sum256(manifest)
@@ -218,7 +233,14 @@ type PhysicalHead struct {
 }
 
 func (t *PhysicalDeltaTransport) chain(s sqlitepages.DeltaScope) (PhysicalChain, error) {
-	if t == nil || t.session == nil || s.Workspace != t.session.client.workspace || s.Sender != t.session.nodeID || s.Receiver != t.session.nodeID || s.Dataset != "sqlite-db" || !physicalDigest.MatchString(s.RootReceiptSHA256) {
+	if t == nil || t.session == nil {
+		return PhysicalChain{}, errPhysicalTransport
+	}
+	owner := t.session.nodeID
+	if t.mirrorSource != "" {
+		owner = t.mirrorSource
+	}
+	if s.Workspace != t.session.client.workspace || s.Sender != owner || s.Receiver != owner || s.Dataset != "sqlite-db" || !physicalDigest.MatchString(s.RootReceiptSHA256) {
 		return PhysicalChain{}, errPhysicalTransport
 	}
 	return PhysicalChain{s.Workspace, s.Sender, s.Receiver, s.Dataset, s.KeyID, s.KeyEpoch, t.policy.GraphID, s.RootReceiptSHA256, t.policy.Epoch}, nil

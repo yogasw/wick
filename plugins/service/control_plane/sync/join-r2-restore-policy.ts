@@ -564,6 +564,11 @@ export function createJoinR2RestorePolicy(d:Deps){
    return {status:'accepted'};
   });
  }
+ // Approved read-only mirror: shared workspace key released and not revoked.
+ function sharedKeyMirror(node:string){
+  if(!text(node,id))return false;
+  return d.store.atomic(tx=>tx.get(revoked(node))===undefined&&tx.get(releasedKey(node))!==undefined);
+ }
  function revokeNode(workspace:string,node:string){
   if(workspace!==d.workspace||!text(node,id))throw deny();
   // Revoke also forgets any shared workspace key release: no future release
@@ -571,5 +576,5 @@ export function createJoinR2RestorePolicy(d:Deps){
   d.store.atomic(tx=>{tx.put(revoked(node),true);tx.remove(releasedKey(node));});
  }
  return {approve,poll,historicalWorkspaceRewrap,authorize,revalidate,publishEnvelope,readEnvelope,readWorkspaceKey,ownerStatus,
-     ownerNoPermit,ownerRowObservation,ownerRenewalCandidate,successorPreviewEvidence,reportPreview,revokeNode};
+     ownerNoPermit,ownerRowObservation,ownerRenewalCandidate,successorPreviewEvidence,reportPreview,revokeNode,sharedKeyMirror};
 }

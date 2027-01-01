@@ -30,6 +30,7 @@ interface Env extends PhysicalRuntimeEnv {
   JOIN_RECIPIENT_IDENTITY?:{rebaselineValidatorIdentity(workspace:string,source:string,validator:string,graph:string):Promise<unknown>};
   JOIN_REGISTRY?:{getByName(workspace:string):{
     rebaselineReady():Promise<boolean>;
+    sharedKeyMirror(node:string):Promise<boolean>;
     revalidateChunk(access:RebaselineValidationAccess):Promise<boolean>;
     readDetached(...a:Parameters<NonNullable<NonNullable<NonNullable<ProgressDeps["rebaseline"]>["activation"]>["readDetached"]>>):
       ReturnType<NonNullable<NonNullable<NonNullable<ProgressDeps["rebaseline"]>["activation"]>["readDetached"]>>;

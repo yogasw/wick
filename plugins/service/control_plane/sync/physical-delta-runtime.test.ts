@@ -1408,3 +1408,20 @@ test('machine initialization requires both separate authorities unless explicitl
     assert.deepEqual(calls.splice(0),['proof','combined','proof','combined']);
   }finally{db.close();}
 });
+
+test("physical delta mirror reader: only an approved live mirror may read the source chain",async()=>{
+  const {createPhysicalAuthority}=await import("./physical-delta-authority.ts");
+  const calls:string[]=[];
+  const store={atomic:(f:any)=>f(store),get:()=>undefined,put:()=>{},remove:()=>{},list:()=>[]} as any;
+  const mk=(mirrorReader?:any)=>createPhysicalAuthority({store,approveRoot:async()=>true,authorize:async()=>true,
+    authenticate:async(actor:string)=>{calls.push(actor);return true;},storeAndVerify:async()=>{throw Error("unused");},
+    sign:async()=>"",verifySignature:async()=>true,...(mirrorReader?{mirrorReader}:{})} as any);
+  const chain={workspace:"lab",sender:"source-a",receiver:"source-a",dataset:"sqlite-db",keyId:"delta-key",keyEpoch:1,graphId:"a".repeat(64),rootReceiptSHA256:"b".repeat(64),policyEpoch:1};
+  // No mirror reader configured: a different actor is refused with a reason, before authentication.
+  await assert.rejects(mk().next(chain as any,2,{},"mirror-b"),/physical_mirror_not_allowed/);
+  await assert.rejects(mk(async()=>false).next(chain as any,2,{},"mirror-b"),/physical_mirror_not_allowed/);
+  assert.deepEqual(calls,[]);
+  // Approved mirror authenticates as itself (then the chain head check applies).
+  await assert.rejects(mk(async(w:string,a:string)=>w==="lab"&&a==="mirror-b").next(chain as any,2,{},"mirror-b"));
+  assert.deepEqual(calls,["mirror-b"]);
+});

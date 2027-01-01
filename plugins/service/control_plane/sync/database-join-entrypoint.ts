@@ -282,6 +282,7 @@ export class JoinAuthorityRegistry extends DurableObject<Env>{
  reportRestorePreview(p:JoinRestoreProof,v:JoinRestorePreview,c:unknown){return this.#restoreAccess().reportPreview(p,v,c);}
  readRestoreEnvelope(p:JoinRestoreProof,c:unknown){return this.#restoreAccess().readEnvelope(p,c);}
  readRestoreWorkspaceKey(p:JoinRestoreProof,c:unknown){return this.#restoreAccess().readWorkspaceKey(p,c);}
+ sharedKeyMirror(node:string){return this.#restore?this.#restore.sharedKeyMirror(node):false;}
  // Private same-Security KMS rewrap only; source/machine entrypoints cannot
  // create/read this reservation or ask for historical source metadata.
  historicalWorkspaceRewrap(...a:Parameters<ReturnType<typeof createJoinR2RestorePolicy>["historicalWorkspaceRewrap"]>){
