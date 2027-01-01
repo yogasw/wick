@@ -964,3 +964,18 @@ test("join without an auto-approve window keeps the passkey-only resume; bad win
  assert.equal(pol.joinStepExpiryOK(Date.now()+pol.JOIN_STEP_TTL_MS+1,Date.now()),false);
  assert.equal(pol.joinCeremonyExpiryOK(Date.now()+10*60_000,Date.now()),false);
 });
+test("an expired consumed auto-policy row (signer result lost) is re-armed and signed; an owner one stays fail-closed",async()=>{
+ const {m,f,r,env,sign,key}=await autoFixture();
+ env.REBASELINE_AUTO_APPROVE="true";
+ const digest=await m.rebaselineProposalSHA256(r.p as any),t=f.options.now();
+ const stuck={proposalSHA256:digest,intentDigest:"1".repeat(64),actor:m.rebaselineAutoActor,jwtDigest:"1".repeat(64),
+   expiresAt:t-5000,phase:"consumed",challengeDigest:"2".repeat(64),witness:{}};
+ f.store.put(key,{...stuck,expiresAt:t+30000});
+ assert.deepEqual(await r.stepup.autoApprove(r.p,sign),{status:"denied",reason:"auto_approval_in_progress"});
+ f.store.put(key,stuck);
+ const out=await r.stepup.autoApprove(r.p,sign);
+ assert.equal(out.status,"signed");
+ assert.equal(f.store.get<any>(key).phase,"signed");
+ f.store.put(key,{...stuck,actor:"owner"});
+ assert.deepEqual(await r.stepup.autoApprove(r.p,sign),{status:"denied",reason:"auto_sign_outcome_unknown"});
+});

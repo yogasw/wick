@@ -1117,7 +1117,12 @@ export function createRebaselineOwnerStepUp(
       if (old.proposalSHA256 !== proposalSHA256) return 'operation_proposal_conflict';
       if (old.expiresAt > now())
         return old.actor === rebaselineAutoActor ? 'auto_approval_in_progress' : 'owner_ceremony_in_progress';
-      if (old.phase === 'consumed') return 'auto_sign_outcome_unknown';
+      // An expired automatic claim whose signer result never came back (the
+      // request was cut off after the one-use nonce was consumed) holds no
+      // delivered approval: the signed result is only ever stored below.
+      // Re-arm it with a fresh nonce; the signer repeats every check. An
+      // owner ceremony stays fail-closed.
+      if (old.phase === 'consumed' && old.actor !== rebaselineAutoActor) return 'auto_sign_outcome_unknown';
       return null;
     });
     if (claim === 'signed') {
@@ -1127,7 +1132,8 @@ export function createRebaselineOwnerStepUp(
     if (claim) return denied(claim);
     store.atomic((tx) => {
       const old = tx.get<Pending>(k);
-      if (old !== undefined && (old.phase !== 'approved' && old.phase !== 'challenge' || old.expiresAt > now()))
+      if (old !== undefined && (old.phase !== 'approved' && old.phase !== 'challenge' &&
+        !(old.phase === 'consumed' && old.actor === rebaselineAutoActor) || old.expiresAt > now()))
         throw deny();
       tx.put(k, row);
     });

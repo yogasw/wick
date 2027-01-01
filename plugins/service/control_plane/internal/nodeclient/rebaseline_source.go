@@ -12,6 +12,8 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/chunkwire"
@@ -72,6 +74,30 @@ type rebaselineTransientError struct{ cause error }
 
 func (e *rebaselineTransientError) Error() string { return e.cause.Error() }
 func (e *rebaselineTransientError) Unwrap() error { return e.cause }
+
+// RebaselineSourceRefused carries the fixed reason code the authority
+// returns (HTTP 409) when it refuses the approval read, e.g. an automatic
+// approval the signer declined. It still unwraps to the opaque source error.
+type RebaselineSourceRefused struct{ Reason string }
+
+func (e *RebaselineSourceRefused) Error() string {
+	return errRebaselineSource.Error() + ": " + e.Reason
+}
+func (e *RebaselineSourceRefused) Unwrap() error { return errRebaselineSource }
+
+var rebaselineRefusedCode = regexp.MustCompile(`^rebaseline_approval_refused:[a-z0-9_-]{1,96}$`)
+
+// rebaselineRefusal reads a bounded 409 body {"error":"rebaseline_approval_refused:<code>"}.
+func rebaselineRefusal(body io.Reader) error {
+	var v struct {
+		Error string `json:"error"`
+	}
+	raw, e := io.ReadAll(io.LimitReader(body, 512))
+	if e != nil || json.Unmarshal(raw, &v) != nil || !rebaselineRefusedCode.MatchString(v.Error) {
+		return errRebaselineSource
+	}
+	return &RebaselineSourceRefused{Reason: strings.TrimPrefix(v.Error, "rebaseline_approval_refused:")}
+}
 
 // RebaselineSourceTransient reports whether a staged rebaseline-source error
 // is a transport/timeout/rate-limit condition (retry soon), as opposed to a
@@ -209,6 +235,9 @@ func (s *Session) rebaselineSourceRequest(ctx context.Context, path string, inte
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 			return failTransient("response-status")
 		}
+		if resp.StatusCode == http.StatusConflict && path == "approval" {
+			return rebaselineRefusal(resp.Body)
+		}
 		if resp.StatusCode != 200 {
 			return fail("response-status")
 		}
@@ -258,6 +287,10 @@ func (s *Session) rebaselineSourceRequest(ctx context.Context, path string, inte
 		var transient *rebaselineTransientError
 		if errors.As(err, &transient) {
 			return transient
+		}
+		var refused *RebaselineSourceRefused
+		if errors.As(err, &refused) {
+			return refused
 		}
 		return errRebaselineSource
 	}

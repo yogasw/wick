@@ -304,6 +304,8 @@ async function rebaselineSourceMachineFetch(request:Request,env:WorkerEnv):Promi
     const name=e instanceof Error?e.message:"";
     if(operation==="approval"&&(name==="rebaseline_staging_pending"||name==="rebaseline_staging_failed"))
       return error(name,503,{"retry-after":name==="rebaseline_staging_pending"?"15":"30"});
+    // Fixed reason code from the owner authority (no request or provider text).
+    if(operation==="approval"&&/^rebaseline_approval_refused:[a-z0-9_-]{1,96}$/u.test(name))return error(name,409);
     return error("rebaseline_unavailable",403);
   }
 }

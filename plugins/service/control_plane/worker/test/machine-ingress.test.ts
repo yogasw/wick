@@ -584,11 +584,16 @@ test("rebaseline approval staging states are named retryable 503s; other failure
   // The same name from any other operation is not passed through.
   assert.equal((await machineFetch(req("setup","read_rebaseline_setup"),scoped)).status,403);
  }
- for(const name of ["rebaseline_unavailable","rebaseline_staging_pending:extra","boom"]){
+ thrown="rebaseline_approval_refused:auto_auto_sign_outcome_unknown";
+ const refused=await machineFetch(req("approval","read_rebaseline_approval"),scoped);
+ assert.equal(refused.status,409);
+ assert.deepEqual(await refused.json(),{error:thrown});
+ assert.equal((await machineFetch(req("setup","read_rebaseline_setup"),scoped)).status,403);
+ for(const name of ["rebaseline_unavailable","rebaseline_staging_pending:extra","boom","rebaseline_approval_refused:Bad Text","rebaseline_approval_refused:"]){
   thrown=name;
   const r=await machineFetch(req("approval","read_rebaseline_approval"),scoped);
   assert.equal(r.status,403);
   assert.deepEqual(await r.json(),{error:"rebaseline_unavailable"});
  }
- assert.equal(calls,7);
+ assert.equal(calls,11);
 });

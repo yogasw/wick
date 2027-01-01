@@ -84,6 +84,26 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
   private continuation:ReturnType<typeof createContinuationOwnerStepup>|null=null;
   private joinApproval:ReturnType<typeof createJoinPasskeyApproval>;
   private staging:ReturnType<typeof createRebaselineStaging>|null=null;
+  // One full physical proof pass per approval read / staging run. Every
+  // caller inside the scope (review, auto approval, the signer's fresh
+  // checks, both staging authorities) re-enters this DO and reuses the same
+  // verified evidence instead of repeating ~40 sequential private RPCs.
+  private currentScope:{at:number,memo:Map<string,Promise<string>>}|null=null;
+  private scopedCurrent(raw:string,read:(raw:string)=>Promise<string>):Promise<string>{
+    const scope=this.currentScope;
+    if(!scope||Date.now()-scope.at>=rebaselineCurrentScopeMillis)return read(raw);
+    let pass=scope.memo.get(raw);
+    if(!pass){pass=read(raw);
+        scope.memo.set(raw,pass);
+        pass.catch(()=>{if(scope.memo.get(raw)===pass)scope.memo.delete(raw);});}
+    return pass;
+  }
+  private async inCurrentScope<T>(work:()=>Promise<T>):Promise<T>{
+    if(this.currentScope&&Date.now()-this.currentScope.at<rebaselineCurrentScopeMillis)return work();
+    const scope={at:Date.now(),memo:new Map<string,Promise<string>>()};
+    this.currentScope=scope;
+    try{return await work();}finally{if(this.currentScope===scope)this.currentScope=null;}
+  }
   constructor(ctx:DurableObjectState,env:Env){
     super(ctx,env);this.joinApproval=createJoinPasskeyApproval(new SQLiteStore(ctx.storage),env);
     // The adapter is constructed inside Security. Never trust an environment
@@ -120,7 +140,8 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
       const store=new SQLiteStore(ctx.storage),chunk=env.CHUNK_PROGRESS.getByName(w),identity=env.SYNC_NODE_IDENTITY;
       if(env.KEY_ENVELOPE_REGISTRY)this.staging=createRebaselineStaging({store,
         authorities:rebaselineStagingAuthorities(env.KEY_ENVELOPE_REGISTRY.getByName(w),chunk),
-        setAlarm:at=>ctx.storage.setAlarm(at),record:(node,operationId,reason)=>this.recordAutoStatus(node,operationId,reason)});
+        setAlarm:at=>{console.log(JSON.stringify({event:"rebaseline_staging_alarm_scheduled",at:new Date(at).toISOString()}));
+          return ctx.storage.setAlarm(at);},record:(node,operationId,reason)=>this.recordAutoStatus(node,operationId,reason)});
       const ownerPackages=async(workspace:string,node:string)=>"readRebaselineOwnerPackages" in this.stepup?
         this.stepup.readRebaselineOwnerPackages(workspace,node):null;
       const verifyPin=async()=>{
@@ -148,7 +169,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
               recoveryFingerprint:r.recoveryFingerprint,mode:r.mode}:null;
         },current:async(chain:PhysicalChain)=>{
           const r=decodeRebaselineRPC<{evidence?:Awaited<ReturnType<ReturnType<typeof import("./physical-delta-runtime.ts").createPhysicalRuntime>["rebaselineCurrent"]>>;blockedStage?:unknown}>(
-            await chunk.rebaselineCurrent(JSON.stringify(chain)),65536);
+            await this.scopedCurrent(JSON.stringify(chain),raw=>chunk.rebaselineCurrent(raw)),65536);
           if(Object.keys(r).length!==1)throw Error("rebaseline_unavailable");
           if(isRebaselineBlockedStage(r.blockedStage))throw new RebaselineStageDenied(r.blockedStage);
           if(!r.evidence)throw Error("rebaseline_unavailable");
@@ -234,7 +255,11 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
       throw Error("rebaseline_staging_unavailable");
     return this.staging.request(node,orderedRebaselineRPCApproval(raw as SignedRebaselineApproval));
   }
-  override async alarm(){await this.staging?.run();}
+  override async alarm(){
+    const before=this.staging?.status()?.phase??null;
+    const after=this.staging?await this.inCurrentScope(()=>this.staging!.run()):null;
+    console.log(JSON.stringify({event:"rebaseline_staging_alarm_ran",before,after,reason:this.staging?.status()?.reason??null}));
+  }
   async rebaselineCurrent(workspace:string,node:string,graph:string){
     return JSON.stringify(await this.rebaselineCandidate?.current(workspace,node,graph)??null);
   }
@@ -341,26 +366,38 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
     }catch{return null;}
   }
   async readRebaselineApproval(workspace:string,node:string,raw:unknown){
-    try{
-      if(!this.rebaselineCandidate||!this.rebaselineStepup||workspace!==this.env.WORKSPACE_ID||
-        node!==this.env.REBASELINE_SOURCE_NODE_ID)return null;
-      const ref=parseRebaselineReference(raw);
-        if(ref.sourceNode!==node)return null;
-      const proposal=await this.rebaselineCandidate.review(workspace,node,this.env.SYNC_AUTHORITY_GRAPH_ID!);
-      if(!proposal||proposal.operationId!==ref.operationId)return null;
-      const a=await this.rebaselineStepup.readForSource(proposal,workspace,node,ref.proposalSHA256);
-      if(a)return JSON.stringify(a);
-      // Owner opted into automatic rebaseline: sign on the source's own
-      // approval poll. The independent signer repeats every scope check.
-      if(!rebaselineAutoApprovalEnabled(this.env))return null;
-      const signer=this.env.BASELINE_POLICY_SIGNER;
-      const out=signer?.signRebaselineAuto?await this.rebaselineStepup.autoApprove(proposal,async(p,nonce,witness)=>{
-          const r=await signer.signRebaselineAuto!(p,nonce,witness);
-          return r&&"approval" in r?{approval:orderedRebaselineRPCApproval(r.approval)}:r;
-        }):{status:"denied" as const,reason:"signer_auto_rpc_missing"};
-      this.recordAutoStatus(node,ref.operationId,out.status==="signed"?"signed":out.reason);
-      return out.status==="signed"?JSON.stringify(out.approval):null;
-    }catch{return null;}
+    const r=await this.readRebaselineApprovalResult(workspace,node,raw);
+    return "approval" in r?r.approval:null;
+  }
+  // Same checks as before; a refusal now carries a fixed reason code that the
+  // source delivery passes to the node instead of an opaque 403.
+  async readRebaselineApprovalResult(workspace:string,node:string,raw:unknown):Promise<{approval:string}|{reason:string}>{
+    return this.inCurrentScope(async()=>{
+      try{
+        if(!this.rebaselineCandidate||!this.rebaselineStepup)return {reason:"approval_authority_not_configured"};
+        if(workspace!==this.env.WORKSPACE_ID||node!==this.env.REBASELINE_SOURCE_NODE_ID)return {reason:"source_not_configured"};
+        const ref=parseRebaselineReference(raw);
+          if(ref.sourceNode!==node)return {reason:"source_mismatch"};
+        let proposal;
+        try{proposal=await this.rebaselineCandidate.review(workspace,node,this.env.SYNC_AUTHORITY_GRAPH_ID!);}
+        catch(e){return {reason:e instanceof RebaselineStageDenied?"candidate_blocked_"+e.stage:"candidate_review_failed"};}
+        if(!proposal)return {reason:"candidate_not_current"};
+        if(proposal.operationId!==ref.operationId)return {reason:"operation_mismatch"};
+        const a=await this.rebaselineStepup.readForSource(proposal,workspace,node,ref.proposalSHA256);
+        if(a)return {approval:JSON.stringify(a)};
+        // Owner opted into automatic rebaseline: sign on the source's own
+        // approval poll. The independent signer repeats every scope check.
+        if(!rebaselineAutoApprovalEnabled(this.env))return {reason:"awaiting_owner_approval"};
+        const signer=this.env.BASELINE_POLICY_SIGNER;
+        const out=signer?.signRebaselineAuto?await this.rebaselineStepup.autoApprove(proposal,async(p,nonce,witness)=>{
+            const r=await signer.signRebaselineAuto!(p,nonce,witness);
+            return r&&"approval" in r?{approval:orderedRebaselineRPCApproval(r.approval)}:r;
+          }):{status:"denied" as const,reason:"signer_auto_rpc_missing"};
+        this.recordAutoStatus(node,ref.operationId,out.status==="signed"?"signed":out.reason);
+        if(out.status!=="signed")console.log(JSON.stringify({event:"rebaseline_auto_approve_refused",reason:out.reason}));
+        return out.status==="signed"?{approval:JSON.stringify(out.approval)}:{reason:"auto_"+out.reason};
+      }catch{return {reason:"approval_read_failed"};}
+    });
   }
   // Last automatic-approval outcome for the Gate status line (no secrets).
   private recordAutoStatus(node:string,operationId:string,reason:string){
@@ -567,6 +604,8 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
   consumeBaselineApproval(nonce:unknown,pd:unknown,jd:unknown){return "consumeBaselineApproval" in this.stepup?this.stepup.consumeBaselineApproval(nonce,pd,jd):false;}
 }
 // One DO RPC per check; the readbacks never throw into the request path.
+const rebaselineCurrentScopeMillis=90_000;
+export const rebaselineApprovalRefused="rebaseline_approval_refused:";
 function rebaselineStagingAuthorities(envs:DurableObjectStub<KeyEnvelopeRegistry>,
   chunk:DurableObjectStub<ChunkProgressRegistry>):StagingAuthorities{
   return {envelopeStaged:async a=>await envs.rebaselineStaged(a)===true,chunkStaged:async a=>await chunk.rebaselineStaged(a)===true,
@@ -699,10 +738,11 @@ export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
       if(!result||!await live())throw fail();
       return result;
   }
-  const signed=await owner.readRebaselineApproval(w,source,ref);
-    const a=signed?decodeRebaselineRPC<SignedRebaselineApproval>(signed,65536):null;
-    if(!a)throw fail();
   if(action==="read_rebaseline_approval"){
+    const read=await owner.readRebaselineApprovalResult(w,source,ref);
+    if(!("approval" in read))throw Error(rebaselineApprovalRefused+read.reason);
+    const a=decodeRebaselineRPC<SignedRebaselineApproval>(read.approval,65536);
+    if(!a)throw fail();
     // Staging runs in the owner DO alarm, never on this request: two cheap
     // stage readbacks here, or a named pending/failed state for the node.
     await approvalWhenStaged(a,{authorities:rebaselineStagingAuthorities(envs,chunk),
@@ -710,6 +750,9 @@ export class BaselinePolicyDelivery extends WorkerEntrypoint<Env>{
     if(!await live())throw fail();
       return JSON.stringify({approval:a});
   }
+  const signed=await owner.readRebaselineApproval(w,source,ref);
+    const a=signed?decodeRebaselineRPC<SignedRebaselineApproval>(signed,65536):null;
+    if(!a)throw fail();
   const pkg=await owner.signedRebaselineSource(a);
     if(!pkg||!await live())throw fail();
   return JSON.stringify(action==="read_rebaseline_setup"?{approval:a,package:pkg}:{verified:true});
