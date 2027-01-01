@@ -46,9 +46,16 @@ type r2JoinTrust struct {
 }
 
 func readR2JoinTrust() (r2JoinTrust, *ecdsa.PublicKey, error) {
-	var t r2JoinTrust
 	home, e := os.UserHomeDir()
-	if e != nil || !canonicalNodePath(home) {
+	if e != nil {
+		return r2JoinTrust{}, nil, errJoinR2Native
+	}
+	return readR2JoinTrustAt(home)
+}
+
+func readR2JoinTrustAt(home string) (r2JoinTrust, *ecdsa.PublicKey, error) {
+	var t r2JoinTrust
+	if !canonicalNodePath(home) {
 		return t, nil, errJoinR2Native
 	}
 	trustPath := configuredReplicaTrustFile(home)
