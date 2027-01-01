@@ -133,6 +133,27 @@ func (c *rebaselineCLI) status(args []string) error {
 		}
 	}
 
+	// The Admin runtime loop records every cycle, including stops before the
+	// supervisor runs (enrollment/host version/device lock), with its reason.
+	if lo, e := readPhysicalLoopObservation(c.state); e == nil {
+		at := time.Unix(lo.CheckedAt, 0).UTC()
+		stale := ""
+		if time.Since(at) > 20*time.Minute {
+			stale = " (stale: no runtime loop cycle for over 20 minutes)"
+		}
+		fmt.Fprintf(w, "runtime loop: checked %s status %q reached supervisor=%t%s\n", at.Format(time.RFC3339), lo.Status, lo.ReachedSupervisor, stale)
+		if lo.Progress != "" {
+			fmt.Fprintf(w, "  %s\n", lo.Progress)
+		}
+		if lo.Status == "Setup required" {
+			blocking = append(blocking, "physical_loop_setup_required: "+lo.Progress)
+		}
+	} else if !errors.Is(e, os.ErrNotExist) {
+		fmt.Fprintf(w, "runtime loop: observation unreadable (%v)\n", e)
+	} else {
+		fmt.Fprintln(w, "runtime loop: no observation yet (the Admin physical runtime has not completed a cycle)")
+	}
+
 	// Same-node validation readiness: the exact loader + key check the validator
 	// uses, on the dedicated validation trust (the Join trust is not consulted).
 	trustPath := configuredValidationTrustFile(c.home)
@@ -266,6 +287,19 @@ func readRebaselineObservation(state string) (rebaselineSupervisorObservation, e
 	}
 	if json.Unmarshal(raw, &obs) != nil {
 		return obs, errors.New("rebaseline_observation_invalid: not a supervisor observation record")
+	}
+	return obs, nil
+}
+
+func readPhysicalLoopObservation(state string) (physicalLoopObservation, error) {
+	var obs physicalLoopObservation
+	raw, e := nodeRead(filepath.Join(state, physicalLoopObservationFile), 8192)
+	if e != nil {
+		return obs, e
+	}
+	defer clear(raw)
+	if json.Unmarshal(raw, &obs) != nil {
+		return obs, errors.New("physical_loop_observation_invalid: not a runtime loop record")
 	}
 	return obs, nil
 }

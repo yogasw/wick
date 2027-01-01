@@ -96,9 +96,15 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) time.Durati
 	s := c.inspect(ctx)
 	c.heartbeatIfDue(ctx, s, time.Now())
 	c.mu.Unlock()
-	if !s.Enrolled || !s.HeartbeatReady {
-		c.setPhysical("Setup required", "Pairing and protected enrollment must be available.")
-		return idleControlPlaneDelay
+	// Every exit records the loop's own status for rebaseline-status, so a
+	// stop before the supervisor runs is never reported as "no observation".
+	reachedSupervisor := false
+	defer func() { c.recordPhysicalLoop(s.State, reachedSupervisor) }()
+	if reason := physicalSetupBlocker(s); reason != "" {
+		// Usually transient (host API not answering at startup, device lock
+		// held by another protected operation): retry soon, not in 15 min.
+		c.setPhysical("Setup required", reason)
+		return time.Minute
 	}
 	run := func(op string, out io.Writer) error {
 		args := []string{op, "-state", s.State, "-credential", s.Credential}
@@ -139,12 +145,19 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) time.Durati
 	}
 	if pending, e := rebaselineSourcePending(s.State); e != nil || pending {
 		c.setPhysical("Review baseline layout", "Exact staged baseline operation retained. Waiting for approval, detached validation or activation.")
-		if e == nil {
-			active := false
-			_ = run("sync-supervisor", physicalProgressSink{controller: c, active: &active})
-			if active {
-				return time.Minute
-			}
+		if e != nil {
+			c.setPhysical("Review baseline layout", "Blocking: rebaseline_pending_unreadable: staged baseline state cannot be read.")
+			return idleControlPlaneDelay
+		}
+		active := false
+		started := time.Now().Unix()
+		reachedSupervisor = true
+		err := run("sync-supervisor", physicalProgressSink{controller: c, active: &active})
+		if active {
+			return time.Minute
+		}
+		if reason := physicalSupervisorReason(s.State, started, err); reason != "" {
+			c.setPhysical("Review baseline layout", "Blocking: "+reason)
 		}
 		return idleControlPlaneDelay
 	}
@@ -153,6 +166,7 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) time.Durati
 	// request immediately before it. Only an explicit preflight failure can
 	// enter the original same-root setup/recovery path.
 	c.setPhysical("Syncing changes", "Capturing changed pages and verifying signed receipt.")
+	reachedSupervisor = true
 	idle := false
 	err := run("sync-supervisor", physicalProgressSink{controller: c, idle: &idle})
 	if errors.Is(err, errPhysicalPreflight) {
@@ -191,6 +205,76 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) time.Durati
 	}
 	c.setPhysical("Ready", "Cycle verified. Check receipt history to confirm a new incremental upload.")
 	return physicalCycleDelay(!idle, idle)
+}
+
+// physicalSetupBlocker names exactly which readiness fact is missing. It never
+// depends on provisioning bundles: enrollment and the host version only.
+func physicalSetupBlocker(s pairingStatus) string {
+	switch {
+	case s.Busy:
+		return "Device lock held by another protected operation. Retrying in 1 minute."
+	case !s.Enrolled:
+		return "Enrollment not verified: " + s.Detail + " Retrying in 1 minute."
+	case !s.HeartbeatReady:
+		return "Host Wick version unavailable (host API did not answer or no pair version configured). Retrying in 1 minute."
+	}
+	return ""
+}
+
+const physicalLoopObservationFile = "physical-loop-observation.json"
+
+// physicalLoopObservation is diagnostic only, like the supervisor record:
+// never read back by any authorization path.
+type physicalLoopObservation struct {
+	CheckedAt         int64  `json:"checkedAt"`
+	Status            string `json:"status"`
+	Progress          string `json:"progress,omitempty"`
+	ReachedSupervisor bool   `json:"reachedSupervisor"`
+}
+
+func (c *pairingController) recordPhysicalLoop(state string, reached bool) {
+	if state == "" {
+		return
+	}
+	status, progress := c.physicalObservation()
+	raw, err := json.Marshal(physicalLoopObservation{CheckedAt: time.Now().Unix(), Status: status, Progress: progress, ReachedSupervisor: reached})
+	if err != nil {
+		return
+	}
+	dir, err := openNodeStateDirectory(state)
+	if err != nil {
+		return
+	}
+	defer dir.Close()
+	if err = replacePhysicalMetadata(dir, physicalLoopObservationFile, raw); err != nil {
+		fmt.Fprintf(os.Stderr, "control_plane physical loop observation not recorded: %v\n", err)
+	}
+}
+
+// physicalSupervisorReason: the supervisor's own record from this run when
+// present, else the bounded code of why the run did not reach it.
+func physicalSupervisorReason(state string, started int64, err error) string {
+	if obs, e := readRebaselineObservation(state); e == nil && obs.CheckedAt >= started && obs.Reason != "" {
+		return boundedReason(obs.Reason)
+	}
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, errNodeStateBusy):
+		return "device_lock_busy: another protected operation holds the device lock"
+	case errors.Is(err, errSyncBindings):
+		return "sync_bindings_unavailable: physical sync is not provisioned for this runtime"
+	case errors.Is(err, errRebaselinePending):
+		return "rebaseline_pending: supervisor stopped without recording a reason"
+	}
+	return "supervisor_run_failed: " + boundedReason(reasonCode(err))
+}
+
+func boundedReason(r string) string {
+	if len(r) > 200 {
+		return r[:200] + "..."
+	}
+	return r
 }
 
 // Only bounded, fixed-format progress strings from this in-process runtime
