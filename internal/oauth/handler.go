@@ -36,19 +36,21 @@ func NewHandler(svc *Service, cfg appConfig) *Handler {
 	return &Handler{svc: svc, cfg: cfg}
 }
 
-// Register wires routes. /authorize and the /profile/connections
-// pages need the cookie session populated (they call login.GetUser);
-// the root mux already wraps everything with Session middleware.
-//
-// The /profile/connections POST routes pass auth via the supplied
-// middleware so an unauthenticated request gets bounced to /auth/login
-// instead of silently failing.
+// Browser consent must run on an Access-protected path, unlike token exchange
+// and dynamic registration which are called by clients without browser SSO.
+const browserAuthorizePath = "/auth/oauth/authorize"
+
+// Register wires routes. Browser consent and /profile/connections need the
+// cookie session populated (they call login.GetUser); the root mux already
+// wraps everything with Session middleware.
 func (h *Handler) Register(mux *http.ServeMux, midd *login.Middleware) {
 	mux.Handle("GET /.well-known/oauth-protected-resource", http.HandlerFunc(h.protectedResourceMetadata))
 	mux.Handle("GET /.well-known/oauth-authorization-server", http.HandlerFunc(h.authorizationServerMetadata))
 	mux.Handle("POST /oauth/register", http.HandlerFunc(h.registerClient))
-	mux.Handle("GET /oauth/authorize", http.HandlerFunc(h.authorize))
-	mux.Handle("POST /oauth/authorize", http.HandlerFunc(h.consent))
+	mux.HandleFunc("GET /oauth/authorize", redirectBrowserAuthorize)
+	mux.HandleFunc("POST /oauth/authorize", redirectBrowserAuthorize)
+	mux.Handle("GET "+browserAuthorizePath, http.HandlerFunc(h.authorize))
+	mux.Handle("POST "+browserAuthorizePath, http.HandlerFunc(h.consent))
 	mux.Handle("POST /oauth/token", http.HandlerFunc(h.token))
 
 	// Per-user grant management lives under /profile/* so it sits
@@ -220,9 +222,23 @@ func (h *Handler) registerClient(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// ── GET /oauth/authorize (RFC 6749 §4.1.1 + RFC 7636) ────────────────
+// ── Browser authorization (RFC 6749 §4.1.1 + RFC 7636) ────────────────
+
+// redirectBrowserAuthorize keeps the advertised OAuth endpoint compatible with
+// existing clients, while moving the browser to the authenticated surface.
+// Retain the query verbatim and preserve the method for previously rendered
+// consent forms; the destination still revalidates the client and PKCE.
+func redirectBrowserAuthorize(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	target := browserAuthorizePath
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+}
 
 func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	q := r.URL.Query()
 	clientID := q.Get("client_id")
 	redirectURI := q.Get("redirect_uri")
@@ -255,9 +271,9 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 	user := login.GetUser(r.Context())
 	if user == nil {
 		// Bounce through wick's existing login flow, then come back.
-		// One-shot cookie carries the destination so the password
-		// and Google callback paths both honor it.
-		login.SetAfterLoginRedirect(w, r, "/oauth/authorize?"+r.URL.RawQuery)
+		// Resume on the protected browser route, not the public OAuth
+		// endpoint which may be bypassed by the reverse proxy.
+		login.SetAfterLoginRedirect(w, r, browserAuthorizePath+"?"+r.URL.RawQuery)
 		http.Redirect(w, r, "/auth/login", http.StatusFound)
 		return
 	}
@@ -266,7 +282,7 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Render consent. POST goes to /oauth/authorize (POST handler
+	// Render consent. POST goes to the protected browser route (POST handler
 	// below); on Approve it mints the code + redirects back to the
 	// client's redirect_uri.
 	// A paused grant is resumed by approving again; say so up front.
@@ -284,16 +300,27 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 	}).Render(r.Context(), w)
 }
 
-// POST /oauth/authorize is the consent submit. Always re-validates
+// POST /auth/oauth/authorize is the consent submit. Always re-validates
 // the parameters since the form is hosted on a same-origin page.
 func (h *Handler) consent(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if err := http.NewCrossOriginProtection().Check(r); err != nil {
+		http.Error(w, "cross-site request refused", http.StatusForbidden)
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	user := login.GetUser(r.Context())
 	if user == nil || !user.Approved {
-		http.Redirect(w, r, "/auth/login", http.StatusFound)
+		// Re-enter authorization after login and require a fresh decision.
+		q := url.Values{"response_type": {"code"}}
+		for _, key := range []string{"client_id", "redirect_uri", "state", "scope", "code_challenge", "code_challenge_method"} {
+			q.Set(key, r.FormValue(key))
+		}
+		login.SetAfterLoginRedirect(w, r, browserAuthorizePath+"?"+q.Encode())
+		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
 		return
 	}
 	clientID := r.FormValue("client_id")

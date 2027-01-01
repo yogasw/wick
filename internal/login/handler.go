@@ -36,7 +36,7 @@ const afterLoginCookie = "_st_after_login"
 // land on, instead of "/". Paths must start with "/" and not "//".
 // Used by /oauth/authorize when the user isn't logged in yet.
 func SetAfterLoginRedirect(w http.ResponseWriter, r *http.Request, path string) {
-	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
+	if safeNext(path) != path {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -59,10 +59,7 @@ func (h *Handler) consumeAfterLogin(w http.ResponseWriter, r *http.Request) stri
 		return "/"
 	}
 	http.SetCookie(w, &http.Cookie{Name: afterLoginCookie, Path: "/", MaxAge: -1})
-	if !strings.HasPrefix(c.Value, "/") || strings.HasPrefix(c.Value, "//") {
-		return "/"
-	}
-	return c.Value
+	return safeNext(c.Value)
 }
 
 // appConfig is the subset of configs.Service the handler needs. Kept
@@ -158,7 +155,7 @@ func (h *Handler) Register(mux *http.ServeMux, sessionMidd *Middleware) {
 func (h *Handler) loginPage(w http.ResponseWriter, r *http.Request) {
 	user := GetUser(r.Context())
 	if user != nil && user.Approved {
-		http.Redirect(w, r, "/", http.StatusFound)
+		http.Redirect(w, r, h.consumeAfterLogin(w, r), http.StatusFound)
 		return
 	}
 	errMsg := r.URL.Query().Get("error")
@@ -174,7 +171,7 @@ func (h *Handler) loginPage(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) loginGoogle(w http.ResponseWriter, r *http.Request) {
 	user := GetUser(r.Context())
 	if user != nil && user.Approved {
-		http.Redirect(w, r, "/", http.StatusFound)
+		http.Redirect(w, r, h.consumeAfterLogin(w, r), http.StatusFound)
 		return
 	}
 	oauthCfg, ok := h.googleOAuth()

@@ -19,10 +19,9 @@
 //     explicitly requires PKCE for all clients, so the simplification
 //     costs us nothing.
 //   - The user-agent dance reuses wick's existing cookie session: at
-//     /authorize we check for a logged-in user, redirect to /auth/login
-//     if missing, and treat the post-login redirect as implicit
-//     consent (an admin-only consent UI is a follow-up; out of scope
-//     for the first cut).
+//     /auth/oauth/authorize we check for a logged-in user, redirect to
+//     /auth/login if missing, then render the explicit consent page.
+//     The advertised /oauth/authorize redirects to this browser route.
 //   - Refresh tokens rotate on every redemption per OAuth BCP. Reuse
 //     of a rotated refresh triggers chain-wide revocation.
 package oauth
