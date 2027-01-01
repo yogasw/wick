@@ -232,3 +232,31 @@ test("signed private rebaseline stage preserves historical envelope readers and 
  await assert.rejects(reg.stageRebaseline(signed));
  db.close();
 });
+test("workspace-delta: pinned to the source delta policy, readable only by an approved mirror",async()=>{
+ const db=new DatabaseSync(":memory:");db.exec("CREATE TABLE state(k TEXT PRIMARY KEY,v TEXT)");
+ const store:any={atomic(fn){db.exec("BEGIN IMMEDIATE");try{const r=fn(store);db.exec("COMMIT");return r;}catch(e){db.exec("ROLLBACK");throw e;}},
+ get(k){const r=db.prepare("SELECT v FROM state WHERE k=?").get(k);return r?JSON.parse(r.v):undefined;},
+ put(k,v){db.prepare("INSERT INTO state VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k,JSON.stringify(v));}};
+ const pin="9".repeat(64),localBytes=crypto.getRandomValues(new Uint8Array(1300)),wsBytes=crypto.getRandomValues(new Uint8Array(1300));
+ const delta={purpose:"delta" as const,workspace:"lab",dataset:"db",sender:"src",receiver:"src",keyId:"dk",keyEpoch:1,recoveryFingerprint:"a".repeat(64),envelopeSHA256:sha(localBytes)};
+ const ws={...delta,purpose:"workspace-delta" as const,receiver:"workspace-recovery",recoveryFingerprint:pin,envelopeSHA256:sha(wsBytes)};
+ const proof=(action:string,s:any,actor:string)=>JSON.stringify({action,workspace:s.workspace,actor_node:actor,purpose:s.purpose,dataset:s.dataset,sender:s.sender,receiver:s.receiver,keyId:s.keyId,keyEpoch:s.keyEpoch,recoveryFingerprint:s.recoveryFingerprint,envelopeSHA256:s.envelopeSHA256});
+ let approved=true;
+ const reg=createKeyEnvelopeRegistry({store,workspaceRecoveryFingerprint:pin,authenticate:async(_w,_a,intent,credential)=>intent===credential,
+  live:async(_w,n)=>["src","mirror","other"].includes(n),sharedKeyMirror:async(_w,n)=>approved&&n==="mirror"});
+ assert.throws(()=>reg.setPolicy(ws,true,0)); // no source delta policy yet
+ reg.setPolicy(delta,true,0);
+ assert.throws(()=>reg.setPolicy(ws,true,0)); // source delta envelope not stored yet
+ await reg.publish(delta,localBytes,proof("store_key_envelope",delta,"src"));
+ reg.setPolicy(ws,true,0);
+ assert.throws(()=>reg.setPolicy({...ws,recoveryFingerprint:"b".repeat(64),envelopeSHA256:sha(new Uint8Array(1))},true,0));
+ assert.equal((await reg.publish(ws,wsBytes,proof("store_key_envelope",ws,"src"))).created,true);
+ await assert.rejects(reg.read(ws,proof("read_key_envelope",ws,"workspace-recovery")));
+ assert.deepEqual(await reg.readMirror(ws,"mirror",proof("read_key_envelope",ws,"mirror")),wsBytes);
+ await assert.rejects(reg.readMirror(ws,"other",proof("read_key_envelope",ws,"other")),/key_envelope_mirror_not_approved/);
+ await assert.rejects(reg.readMirror(ws,"src",proof("read_key_envelope",ws,"src")),/key_envelope_mirror_scope/);
+ await assert.rejects(reg.readMirror(delta,"mirror",proof("read_key_envelope",delta,"mirror")),/key_envelope_mirror_scope/);
+ await assert.rejects(reg.readMirror(ws,"gone",proof("read_key_envelope",ws,"gone")),/key_envelope_mirror_not_live/);
+ approved=false; // revoke stops future reads
+ await assert.rejects(reg.readMirror(ws,"mirror",proof("read_key_envelope",ws,"mirror")),/key_envelope_mirror_not_approved/);
+});

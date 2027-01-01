@@ -124,6 +124,21 @@ func PrepareDeltaRecoveryEnvelope(k ChunkKeyScope, key, approvedPublic []byte) (
 	raw, err := WrapDeltaKeyForRecipient(k, key, approvedPublic)
 	return preparedKeyEnvelope(k, chunkwire.KeyEnvelopeDelta, raw, err)
 }
+
+// PrepareWorkspaceDeltaEnvelope wraps the same delta key to the shared
+// workspace key so approved read-only mirrors can follow the source chain.
+func PrepareWorkspaceDeltaEnvelope(k ChunkKeyScope, key, workspacePublic []byte) (KeyEnvelopeScope, []byte, error) {
+	raw, err := WrapDeltaKeyForRecipient(k, key, workspacePublic)
+	return preparedKeyEnvelope(k, chunkwire.KeyEnvelopeWorkspaceDelta, raw, err)
+}
+
+// OpenWorkspaceDeltaEnvelope opens it with the in-memory workspace key.
+func OpenWorkspaceDeltaEnvelope(s KeyEnvelopeScope, raw []byte, workspace hpke.PrivateKey) ([]byte, error) {
+	if s.Purpose != chunkwire.KeyEnvelopeWorkspaceDelta || !s.intent(chunkwire.StoreKeyEnvelope).Valid() || !s.matches(raw) {
+		return nil, errKeyEnvelope
+	}
+	return OpenDeltaKeyForRecipient(s.KeyScope, raw, workspace)
+}
 func OpenSnapshotRecoveryEnvelope(s KeyEnvelopeScope, raw []byte, recovery hpke.PrivateKey) (*keyset.Handle, error) {
 	if s.Purpose != chunkwire.KeyEnvelopeSnapshot || !s.intent(chunkwire.ReadKeyEnvelope).Valid() || !s.matches(raw) {
 		return nil, errKeyEnvelope
