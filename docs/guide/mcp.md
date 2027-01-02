@@ -496,7 +496,19 @@ Default response is `Content-Type: application/json` — single round-trip. Wick
 - The client requested it via `Accept: text/event-stream`.
 - The connector calls `c.ReportProgress(...)` mid-execution.
 
-Server-initiated push (`GET /mcp`) is not currently used. The tool list only changes when connector rows are added/removed in the admin UI; clients can re-fetch `tools/list` on demand, so `notifications/tools/list_changed` is not emitted.
+Server-initiated push (`GET /mcp`) is not currently used. Refresh `tools/list` after enabling or disabling optional services. Wick does not emit `notifications/tools/list_changed`.
+
+### Optional Wick Realtime over WebSocket
+
+For repeated calls and progress updates, install the trusted `realtime` service with the `mcp.realtime` callback scope. This Wick-specific transport carries JSON-RPC 2.0 over `/x/realtime/ws`. Configure a trusted HTTPS app URL and route the original MCP requests and service callbacks to the same Wick process. Restarting Wick drops all in-memory leases.
+
+1. Connect over HTTP MCP with a direct PAT or OAuth access token. Refresh `tools/list` and call `wick_realtime` with `{"action":"skills"}` for the installed service's client instructions.
+2. Generate a fresh private verifier locally. Call `open` with its base64url-encoded SHA-256 challenge. Send the returned session, single-use ticket and verifier in the first `realtime/auth` frame over WSS within five seconds of connecting.
+3. Initialize MCP on the socket and use the existing tools. Use `status` or `close` with the session ID over the original authenticated MCP connection. After a disconnect, request a fresh ticket. Check the outcome of interrupted writes before retrying.
+
+Wick binds each lease to the original user and credential ID. The service uses its own callback credential and a private handle. The MCP bearer stays with Wick. Keep verifiers, tickets, handles, headers and frames out of logs. Scoped, internal, stdio, session-bound and delegated calls cannot issue tickets.
+
+Tickets expire after 60 seconds. Wick allows four leases per user, 64 per process and eight concurrent calls per lease. Sessions end after 15 minutes idle or one hour total. Each forwarded request checks the original credential, user approval and current tags. Idle connections recheck access every 30 seconds. Revocation cannot undo completed actions.
 
 ## Audit trail
 
