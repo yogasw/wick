@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   BACKUP_V2_PART_SIZE, BackupV2Error, backupV2Config, backupV2Key, backupV2NodeAction, backupV2OwnerStatus,
-  backupV2RetentionDeletes, parseBackupV2Key, presignV4, pruneBackupsV2,
+  backupV2RetentionDeletes, changesKey, changesNodeAction, parseBackupV2Key, presignV4, pruneBackupsV2, type ChangesDevice,
   type BackupV2Bucket, type BackupV2Device, type BackupV2Env, type BackupV2Object,
 } from '../src/backup-v2.ts'
 
@@ -130,4 +130,44 @@ test('retention keeps 24h, one per day for 30 days, then one per month', async (
   await pruneBackupsV2({ BACKUP_BUCKET: bucket }, NOW)
   assert.equal(deleted.length, 1)
   assert.equal((await pruneBackupsV2({}, NOW)).reason, 'backup_v2_not_configured')
+})
+
+test('changes: Gate-issued seq, If-None-Match PUT, verify, list for peers with cursors', async () => {
+  const { bucket, objects } = fakeBucket()
+  const devices = new Map<string, ChangesDevice>()
+  await rejectsCode(changesNodeAction('presign-put', 'node-a', { sha256: SHA, size: 10 }, {}, NOW, devices), 'backup_v2_not_configured')
+  const put = await changesNodeAction('presign-put', 'node-a', { sha256: SHA, size: 10 }, env(bucket), NOW, devices)
+  const body = put.body as { seq: number; key: string; url: string; headers: Record<string, string> }
+  assert.equal(body.seq, 1)
+  assert.equal(body.key, changesKey('node-a', 1))
+  assert.equal(body.headers['if-none-match'], '*')
+  assert.equal(new URL(body.url).searchParams.get('X-Amz-SignedHeaders'), 'content-length;host;if-none-match;x-amz-checksum-sha256;x-amz-meta-sha256')
+  devices.set('node-a', put.changes!)
+  const put2 = await changesNodeAction('presign-put', 'node-a', { sha256: SHA, size: 10 }, env(bucket), NOW, devices)
+  assert.equal((put2.body as { seq: number }).seq, 2)
+  devices.set('node-a', put2.changes!)
+
+  await rejectsCode(changesNodeAction('complete', 'node-a', { seq: 3, key: changesKey('node-a', 3), sha256: SHA, size: 10 }, env(bucket), NOW, devices), 'changes_unknown_seq')
+  await rejectsCode(changesNodeAction('complete', 'node-a', { seq: 1, key: changesKey('node-b', 1), sha256: SHA, size: 10 }, env(bucket), NOW, devices), 'changes_invalid_key')
+  await rejectsCode(changesNodeAction('complete', 'node-a', { seq: 1, key: changesKey('node-a', 1), sha256: SHA, size: 10 }, env(bucket), NOW, devices), 'changes_object_missing')
+  objects.set(changesKey('node-a', 1), { key: changesKey('node-a', 1), size: 10, uploaded: new Date(NOW), customMetadata: { sha256: 'b'.repeat(64) } })
+  await rejectsCode(changesNodeAction('complete', 'node-a', { seq: 1, key: changesKey('node-a', 1), sha256: SHA, size: 10 }, env(bucket), NOW, devices), 'changes_sha256_mismatch')
+  objects.set(changesKey('node-a', 1), { key: changesKey('node-a', 1), size: 10, uploaded: new Date(NOW), customMetadata: { sha256: SHA } })
+  const done = await changesNodeAction('complete', 'node-a', { seq: 1, key: changesKey('node-a', 1), sha256: SHA, size: 10 }, env(bucket), NOW, devices)
+  devices.set('node-a', done.changes!)
+  assert.deepEqual(done.changes!.committed.map(e => e.seq), [1])
+
+  const list = await changesNodeAction('list', 'node-b', { cursors: {} }, env(bucket), NOW, devices)
+  const items = (list.body as { items: { device: string; seq: number; url: string }[]; resync: string[] })
+  assert.deepEqual(items.items.map(i => [i.device, i.seq]), [['node-a', 1]])
+  assert.equal(new URL(items.items[0]!.url).pathname, '/wick-agent/' + changesKey('node-a', 1))
+  assert.deepEqual(items.resync, [])
+  const after = await changesNodeAction('list', 'node-b', { cursors: { 'node-a': 1 } }, env(bucket), NOW, devices)
+  assert.equal((after.body as { items: unknown[] }).items.length, 0)
+  const self = await changesNodeAction('list', 'node-a', { cursors: {} }, env(bucket), NOW, devices)
+  assert.equal((self.body as { items: unknown[] }).items.length, 0, 'own batches are never listed back')
+  // A peer behind the retained window is told to resync from a snapshot.
+  devices.set('node-a', { device: 'node-a', allocated: 9000, committed: [{ seq: 8000, sha256: SHA, size: 10, at: NOW }] })
+  const behind = await changesNodeAction('list', 'node-b', { cursors: { 'node-a': 10 } }, env(bucket), NOW, devices)
+  assert.deepEqual((behind.body as { resync: string[] }).resync, ['node-a'])
 })

@@ -21,7 +21,7 @@ import type {DatabaseJoinDecision,DatabaseJoinStrategy,PendingDatabaseJoin,JoinR
 import { additionalRevocations, alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
 import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.ts'
 import { SQLiteStore } from './store.ts'
-import { backupV2NodeAction, backupV2OwnerStatus, BackupV2Error, pruneBackupsV2, type BackupV2Action, type BackupV2Device } from './backup-v2.ts'
+import { backupV2NodeAction, backupV2OwnerStatus, BackupV2Error, changesNodeAction, pruneBackupsV2, type BackupV2Action, type BackupV2Device, type BackupV2Result, type ChangesAction, type ChangesDevice } from './backup-v2.ts'
 import {acceptWake,acknowledgeWake,armPendingWake,clearWake,closeUnexpectedWakeMessage,closeWake,markWake,notifyWake,ownerWakeCandidate,ownerWakePath,prepareWakeAlarm,prepareWakeTicket,recordOwnerWake,retainWakeTicket,runWakeAlarm,type OwnerWakeKind} from './wake.ts'
 import { parseBackupProgress } from '../../sync/backup-progress.ts'
 import { validStorageUsage } from '../../sync/storage-metadata.ts'
@@ -44,7 +44,8 @@ export interface HandleOptions {
   wake?: {prepare:(...nodes:string[])=>Promise<void>;send:(...nodes:string[])=>Promise<void>}
   closeWake?: (node:string)=>void
 }
-export interface MachineRoute { path: string, operation: 'enroll' | 'heartbeat' | 'wake-ticket' | 'wake' | 'backup-v2' }
+export interface MachineRoute { path: string, operation: 'enroll' | 'heartbeat' | 'wake-ticket' | 'wake' | 'backup-v2' | 'changes' }
+const changesPath = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/changes\/(presign-put|complete|list)$/
 const backupV2Path = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/backup-v2\/(presign-put|complete|presign-get|latest)$/
 type JsonWithBytes = { value: JsonObject, raw: Uint8Array }
 
@@ -119,6 +120,7 @@ export function gateMachineRequest(request: Request, env: WorkerEnv, internal = 
   if(request.method!=='POST')return null
   if (path === '/v1/enroll') return { path, operation: 'enroll' }
   if (backupV2Path.test(path)) return { path, operation: 'backup-v2' }
+  if (changesPath.test(path)) return { path, operation: 'changes' }
   return gateHeartbeat.test(path) ? { path, operation: 'heartbeat' } : null
 }
 
@@ -1247,13 +1249,14 @@ async function nodeRequest(store: Store, id: string, op: string, request: Reques
 }
 
 const backupV2Prefix = 'backup-v2:'
+const changesPrefix = 'changes:'
 function readBackupV2Devices(store: Store): BackupV2Device[] {
   return store.list<BackupV2Device>(backupV2Prefix, 1000).map(([, v]) => v)
 }
 
 // Backup v2 node actions. Same bearer + device proof + durable sequence as
 // heartbeat (proof is mandatory here); a verified backup is one DO write.
-async function backupV2Request(store: Store, id: string, action: BackupV2Action, request: Request, env: WorkerEnv, now: Now): Promise<Response> {
+async function backupV2Request(store: Store, id: string, action: BackupV2Action | ChangesAction, request: Request, env: WorkerEnv, now: Now, changes = false): Promise<Response> {
   const auth = request.headers.get('authorization') ?? ''
   const secret = auth.startsWith('Bearer ') ? auth.slice(7) : null
   assert(isToken(secret), 401, 'invalid_node')
@@ -1267,11 +1270,15 @@ async function backupV2Request(store: Store, id: string, action: BackupV2Action,
     assert(node.fingerprint === enrolled!.fingerprint, 401, 'invalid_node')
     tx.put('node:' + node.id, node)
   })
-  const devices = new Map(readBackupV2Devices(store).map(d => [d.device, d]))
-  let result
-  try { result = await backupV2NodeAction(action, id, parsed.value, env, now(), devices) }
-  catch (err) { if (err instanceof BackupV2Error) throw new Problem(err.status, err.code); throw new Problem(502, 'backup_v2_storage_error') }
+  let result: BackupV2Result & { changes?: ChangesDevice }
+  try {
+    result = changes
+      ? await changesNodeAction(action as ChangesAction, id, parsed.value, env, now(), new Map(store.list<ChangesDevice>(changesPrefix, 1000).map(([, d]) => [d.device, d])))
+      : await backupV2NodeAction(action as BackupV2Action, id, parsed.value, env, now(), new Map(readBackupV2Devices(store).map(d => [d.device, d])))
+  }
+  catch (err) { if (err instanceof BackupV2Error) throw new Problem(err.status, err.code); throw new Problem(502, changes ? 'changes_storage_error' : 'backup_v2_storage_error') }
   if (result.record) { const record = result.record; store.atomic(tx => tx.put(backupV2Prefix + id, record)) }
+  if (result.changes) { const record = result.changes; store.atomic(tx => tx.put(changesPrefix + id, record)) }
   return reply(result.body, result.status)
 }
 
@@ -1296,6 +1303,8 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
     if (request.method === 'POST' && path === '/v1/enroll') return await enroll(store, request, env, now,options.wake)
     const backupRoute = backupV2Path.exec(path)
     if (request.method === 'POST' && backupRoute) return await backupV2Request(store, backupRoute[1]!, backupRoute[2] as BackupV2Action, request, env, now)
+    const changesRoute = changesPath.exec(path)
+    if (request.method === 'POST' && changesRoute) return await backupV2Request(store, changesRoute[1]!, changesRoute[2] as ChangesAction, request, env, now, true)
     if (request.method === 'POST' && route && nodeOperations.has(route[2])) {
       return await nodeRequest(store, route[1], route[2], request, env, now, options.machineHeartbeat === true,options.wake)
     }

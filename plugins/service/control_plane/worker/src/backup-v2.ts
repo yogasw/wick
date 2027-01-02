@@ -266,3 +266,63 @@ export async function pruneBackupsV2(env: BackupV2Env, now: number, options: { d
 }
 
 export { b64ToHex as backupV2Base64ToHex }
+
+// ---- two-way sync: append-only change batches ----
+// changes/<device>/<seq>.wbk. Gate issues seq (one DO write), presigns a
+// single PUT with If-None-Match: * so a seq is written once, verifies the
+// object on complete and lists committed batches of other devices.
+export interface ChangesEntry { seq: number; sha256: string; size: number; at: number }
+export interface ChangesDevice { device: string; allocated: number; committed: ChangesEntry[] }
+export type ChangesAction = 'presign-put' | 'complete' | 'list'
+export const CHANGES_RETAINED = 5000
+export const CHANGES_MAX_OBJECT = 256 * 1024 * 1024
+const CHANGES_LIST_LIMIT = 100
+
+export const changesKey = (device: string, seq: number) => `changes/${device}/${seq}.wbk`
+
+export async function changesNodeAction(action: ChangesAction, device: string, body: Record<string, unknown>, env: BackupV2Env,
+  now: number, devices: Map<string, ChangesDevice>): Promise<BackupV2Result & { changes?: ChangesDevice }> {
+  if (!DEVICE.test(device)) fail(401, 'invalid_node')
+  const config = requireConfig(env)
+  const own: ChangesDevice = devices.get(device) ?? { device, allocated: 0, committed: [] }
+  if (action === 'presign-put') {
+    const sha256 = typeof body.sha256 === 'string' && SHA.test(body.sha256) ? body.sha256 : fail(400, 'changes_invalid_sha256')
+    const size = num(body.size, 1, CHANGES_MAX_OBJECT) ?? fail(400, 'changes_invalid_size')
+    const seq = own.allocated + 1
+    const key = changesKey(device, seq)
+    const headers = { 'if-none-match': '*', 'x-amz-checksum-sha256': hexToB64(sha256), 'x-amz-meta-sha256': sha256 }
+    const url = await r2Presign(config, 'PUT', key, now, undefined, { ...headers, 'content-length': String(size) })
+    return { status: 200, body: { seq, key, url, headers, expiresAt: now + BACKUP_V2_PRESIGN_SECONDS * 1000 }, changes: { ...own, allocated: seq } }
+  }
+  if (action === 'complete') {
+    const seq = num(body.seq, 1, own.allocated) ?? fail(400, 'changes_unknown_seq')
+    if (body.key !== changesKey(device, seq!)) fail(400, 'changes_invalid_key')
+    const sha256 = typeof body.sha256 === 'string' && SHA.test(body.sha256) ? body.sha256 : fail(400, 'changes_invalid_sha256')
+    const size = num(body.size, 1, CHANGES_MAX_OBJECT) ?? fail(400, 'changes_invalid_size')
+    if (own.committed.some(e => e.seq === seq)) return { status: 200, body: { seq, committed: true } }
+    const head = await requireBucket(env).head(changesKey(device, seq!))
+    if (!head) fail(409, 'changes_object_missing')
+    if (head!.size !== size) fail(409, 'changes_size_mismatch')
+    const stored = head!.checksums?.sha256 ? hex(head!.checksums.sha256) : head!.customMetadata?.sha256
+    if (stored !== sha256) fail(409, stored ? 'changes_sha256_mismatch' : 'changes_sha256_unverifiable')
+    const committed = [...own.committed, { seq: seq!, sha256: sha256!, size: size!, at: now }].sort((a, b) => a.seq - b.seq).slice(-CHANGES_RETAINED)
+    return { status: 200, body: { seq, committed: true }, changes: { ...own, committed } }
+  }
+  if (action === 'list') {
+    const cursors = body.cursors && typeof body.cursors === 'object' && !Array.isArray(body.cursors) ? body.cursors as Record<string, unknown> : {}
+    const items: { device: string; seq: number; sha256: string; size: number; url: string }[] = []
+    const resync: string[] = []
+    for (const d of [...devices.values()].sort((a, b) => a.device.localeCompare(b.device))) {
+      if (d.device === device || !d.committed.length) continue
+      const after = num(cursors[d.device], 0, Number.MAX_SAFE_INTEGER) ?? 0
+      // A peer behind the retained window must restore a snapshot first.
+      if (d.committed[0]!.seq > after + 1 && d.allocated > after) resync.push(d.device)
+      for (const e of d.committed) {
+        if (e.seq <= after || items.length >= CHANGES_LIST_LIMIT) continue
+        items.push({ device: d.device, seq: e.seq, sha256: e.sha256, size: e.size, url: await r2Presign(config, 'GET', changesKey(d.device, e.seq), now) })
+      }
+    }
+    return { status: 200, body: { items, resync, more: items.length >= CHANGES_LIST_LIMIT } }
+  }
+  return fail(404, 'not_found')
+}
