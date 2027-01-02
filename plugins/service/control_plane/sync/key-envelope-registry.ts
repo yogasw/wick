@@ -50,6 +50,13 @@ function stagedScopes(a:SignedRebaselineApproval){
   };
 }
 const deny=()=>Error("key_envelope_not_authorized");
+// Same denial, with a fixed stage code for rebaseline staging diagnostics.
+const denyStage=(code:string)=>Error("key_envelope_not_authorized:"+code);
+async function denyAs<T>(code:string,work:()=>T|Promise<T>):Promise<T>{
+  try{return await work();}
+  catch(e){if(e instanceof Error&&e.message.startsWith("key_envelope_not_authorized:"))throw e;
+    throw denyStage(code);}
+}
 const sha=async(bytes:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
 const signedApprovalSHA256=(a:SignedRebaselineApproval)=>sha(new TextEncoder().encode(JSON.stringify(a)));
 // Deterministic, immutable replica identity. Do not expose workspace/node
@@ -63,6 +70,7 @@ export const validEnvelopeBytes=async(scope:EnvelopeScope,bytes:unknown):Promise
   bytes instanceof Uint8Array&&bytes.byteLength>=KEY_ENVELOPE_MIN&&bytes.byteLength<=KEY_ENVELOPE_LIMIT&&await sha(bytes)===scope.envelopeSHA256;
 const equal=(a:EnvelopeScope,b:EnvelopeScope)=>JSON.stringify(a)===JSON.stringify(b);
 const scopeKey=(s:EnvelopeScope)=>JSON.stringify([s.purpose,s.workspace,s.dataset,s.sender,s.receiver]);
+export const ADOPTED_COPY="0".repeat(64);
 const policyKey=(s:EnvelopeScope)=>"key-envelope:policy:"+scopeKey(s);
 // Narrow freeze covers only the three exact old envelope tuples. It is
 // never released because a local timer expired: an independently verified
@@ -96,6 +104,8 @@ export interface EnvelopeDeps {
   store:Store;
   authenticate:(workspace:string,actor:string,intent:string,credential:unknown)=>Promise<boolean>;
   live:(workspace:string,node:string)=>Promise<boolean>;
+  // Join authority: node holds an unrevoked shared workspace key release.
+  sharedKeyMirror?:(workspace:string,node:string)=>Promise<boolean>;
   workspaceRecoveryFingerprint?:string;
   // Supplied only by independently wired private rebaseline orchestration.
   // It must verify the pinned signature AND exact current candidate evidence.
@@ -108,12 +118,14 @@ export interface EnvelopeDeps {
   verifyRebaselineActivation?:(receipt:unknown,approval:SignedRebaselineApproval)=>Promise<SignedRebaselineActivation>;
   now?:()=>number;
 }
-export function createKeyEnvelopeRegistry({store,authenticate,live,workspaceRecoveryFingerprint,
+export function createKeyEnvelopeRegistry({store,authenticate,live,sharedKeyMirror,workspaceRecoveryFingerprint,
     verifyCurrentRebaselineApproval,verifyRebaselineReplica,verifyRebaselineActivation,now=Date.now}:EnvelopeDeps) {
   function sourcePolicy(tx:Store,scope:EnvelopeScope){
-    if(scope.purpose!=="workspace-recovery")return;
+    // Workspace copies are pinned to the exact approved source snapshot/delta.
+    const purpose=scope.purpose==="workspace-recovery"?"snapshot" as const:scope.purpose==="workspace-delta"?"delta" as const:undefined;
+    if(!purpose)return;
     if(!workspaceRecoveryFingerprint||scope.recoveryFingerprint!==workspaceRecoveryFingerprint)throw deny();
-    const source={...scope,purpose:"snapshot" as const,receiver:scope.sender};
+    const source={...scope,purpose,receiver:scope.sender};
     const p=tx.get<Policy>(policyKey(source));
     if(!p?.enabled||p.scope.keyId!==scope.keyId||p.scope.keyEpoch!==scope.keyEpoch||
       p.scope.recoveryFingerprint===scope.recoveryFingerprint||p.scope.envelopeSHA256===scope.envelopeSHA256)throw deny();
@@ -150,7 +162,7 @@ export function createKeyEnvelopeRegistry({store,authenticate,live,workspaceReco
       if(enabled)sourcePolicy(tx,scope);
       // Ordinary snapshot and delta remain separate; workspace custody
       // is additionally pinned to the exact existing source epoch.
-      if(scope.purpose!=="workspace-recovery"){
+      if(scope.purpose==="snapshot"||scope.purpose==="delta"){
         const other=tx.get<Policy>(policyKey({...scope,purpose:scope.purpose==="snapshot"?"delta":"snapshot"}));
         if(other?.scope.envelopeSHA256===scope.envelopeSHA256)throw deny();
       }
@@ -179,7 +191,7 @@ export function createKeyEnvelopeRegistry({store,authenticate,live,workspaceReco
   }
   async function checkLive(scope:EnvelopeScope){
     if(await live(scope.workspace,scope.sender)!==true)throw deny();
-    if(scope.purpose==="workspace-recovery"){
+    if(scope.purpose==="workspace-recovery"||scope.purpose==="workspace-delta"){
       if(scope.recoveryFingerprint!==workspaceRecoveryFingerprint)throw deny();
     }else if(scope.receiver!==scope.sender&&await live(scope.workspace,scope.receiver)!==true)throw deny();
   }
@@ -190,11 +202,29 @@ export function createKeyEnvelopeRegistry({store,authenticate,live,workspaceReco
     if(await authenticate(scope.workspace,actor,intent,credential)!==true)throw deny();
     await checkLive(scope);
   }
+  // The workspace copy of an approved delta key needs no second owner approval:
+  // it is pinned to the enabled source delta policy (same key id and epoch, its
+  // envelope stored) and to the workspace custody fingerprint; first write wins
+  // per epoch. A wrong key only makes mirror opens fail; the source already holds
+  // the plaintext. Revoking the source delta policy blocks every later read.
+  function adoptWorkspaceDelta(scope:EnvelopeScope){
+    store.atomic(tx=>{
+      try{sourcePolicy(tx,scope);}catch{throw Error("key_envelope_workspace_delta_source_not_approved");}
+      const prior=tx.get<Policy>(policyKey(scope));
+      if(prior&&prior.scope.keyEpoch===scope.keyEpoch){
+        if(!equal(prior.scope,scope)||!prior.enabled)throw Error("key_envelope_workspace_delta_conflict");
+        return;
+      }
+      if(prior&&prior.scope.keyEpoch>scope.keyEpoch)throw Error("key_envelope_workspace_delta_stale");
+      tx.put(policyKey(scope),{scope,enabled:true,revision:(prior?.revision??0)+1});
+    });
+  }
   async function publish(raw:unknown,ciphertext:Uint8Array,credential:unknown) {
     const scope=parseEnvelopeScope(raw);
     if(!(ciphertext instanceof Uint8Array)||ciphertext.byteLength<KEY_ENVELOPE_MIN||ciphertext.byteLength>KEY_ENVELOPE_LIMIT)throw deny();
     const bytes=Uint8Array.from(ciphertext);
     await proof(scope,scope.sender,"store_key_envelope",credential);
+    if(scope.purpose==="workspace-delta")adoptWorkspaceDelta(scope);
     const p=requirePolicy(store,scope);
     if(store.get<Freeze>(freezeKey(scope)))throw deny();
     if(await sha(bytes)!==scope.envelopeSHA256)throw deny();
@@ -214,7 +244,7 @@ export function createKeyEnvelopeRegistry({store,authenticate,live,workspaceReco
   async function read(raw:unknown,credential:unknown) {
     const scope=parseEnvelopeScope(raw);
     // Custody is not an enrolled node. No device-readable workspace envelope.
-    if(scope.purpose==="workspace-recovery")throw deny();
+    if(scope.purpose==="workspace-recovery"||scope.purpose==="workspace-delta")throw deny();
     await proof(scope,scope.receiver,"read_key_envelope",credential);
     const p=requirePolicy(store,scope);
     let existing=store.get<RecordValue>(objectKey(scope));
@@ -229,6 +259,29 @@ export function createKeyEnvelopeRegistry({store,authenticate,live,workspaceReco
     const bytes=opaqueDecode(existing);
     if(await sha(bytes)!==scope.envelopeSHA256)throw deny();
     await checkLive(scope);
+    requirePolicy(store,scope,p.revision);
+    return bytes;
+  }
+  // Approved read-only mirror: the source delta key wrapped to the shared
+  // workspace key. Only a live node the join authority lists as shared-key mirror.
+  // A mirror does not know the adopted copy's digest: an all-zero digest asks
+  // for the adopted copy of exactly this key id, epoch and workspace fingerprint.
+  async function readMirror(raw:unknown,actor:string,credential:unknown){
+    let scope=parseEnvelopeScope(raw);
+    if(scope.purpose!=="workspace-delta"||typeof actor!=="string"||actor===scope.sender||actor===WORKSPACE_RECOVERY_RECIPIENT)throw Error("key_envelope_mirror_scope");
+    await proof(scope,actor,"read_key_envelope",credential);
+    if(await live(scope.workspace,actor)!==true)throw Error("key_envelope_mirror_not_live");
+    if(!sharedKeyMirror||await sharedKeyMirror(scope.workspace,actor)!==true)throw Error("key_envelope_mirror_not_approved");
+    if(scope.envelopeSHA256===ADOPTED_COPY){
+      const adopted=store.get<Policy>(policyKey(scope))?.scope;
+      if(!adopted||adopted.keyId!==scope.keyId||adopted.keyEpoch!==scope.keyEpoch||adopted.recoveryFingerprint!==scope.recoveryFingerprint)return null;
+      scope=adopted;
+    }
+    const p=requirePolicy(store,scope),existing=store.get<RecordValue>(objectKey(scope));
+    if(!existing)return null;
+    if(!equal(existing.scope,scope))throw deny();
+    const bytes=opaqueDecode(existing);
+    if(await sha(bytes)!==scope.envelopeSHA256)throw deny();
     requirePolicy(store,scope,p.revision);
     return bytes;
   }
@@ -335,23 +388,43 @@ export function createKeyEnvelopeRegistry({store,authenticate,live,workspaceReco
     return scope;
   }
   async function stageRebaseline(rawApproval:unknown) {
-    const a=await checkedApproval(rawApproval),approvalSHA256=await signedApprovalSHA256(a),scopes=stagedScopes(a),
-      prior=priorPolicies(store,a);
+    // Each refusal keeps the registry's denial and adds a fixed stage code so
+    // the staging job can persist why it failed (no request data).
+    const a=await denyAs("stage_approval_not_current",()=>checkedApproval(rawApproval)),approvalSHA256=
+      await signedApprovalSHA256(a),scopes=await denyAs("stage_scope_invalid",()=>stagedScopes(a)),
+      prior=await denyAs("stage_prior_policy",()=>priorPolicies(store,a));
     // Cheap local policy checks do not replace independent current evidence or
     // verification of the old opaque rows before admitting the stage.
-    if(!await committed(prior.oldLocal.scope)||!await committed(prior.oldCustody.scope)||
-      !await committed(prior.oldDelta.scope))throw deny();
-    await checkedApproval(a);
-    await checkLive(scopes.local);
+    if(!await committed(prior.oldLocal.scope))throw denyStage("stage_prior_local_uncommitted");
+    if(!await committed(prior.oldCustody.scope))throw denyStage("stage_prior_custody_uncommitted");
+    if(!await committed(prior.oldDelta.scope))throw denyStage("stage_prior_delta_uncommitted");
+    await denyAs("stage_approval_not_current",()=>checkedApproval(a));
+    await denyAs("stage_source_not_live",()=>checkLive(scopes.local));
     return store.atomic(tx=>{
-      if(a.proposal.expiresAt<=Math.floor(now()/1000)||tx.get<Settlement>(settlementKey(a))||!exact(priorPolicies(tx,a),prior))throw deny();
+      if(a.proposal.expiresAt<=Math.floor(now()/1000))throw denyStage("stage_expired");
+      if(tx.get<Settlement>(settlementKey(a)))throw denyStage("stage_settled");
+      let current;
+      try{current=priorPolicies(tx,a);}catch{throw denyStage("stage_prior_policy_changed");}
+      if(!exact(current,prior))throw denyStage("stage_prior_policy_changed");
       const row={approval:a,approvalSHA256,...scopes,...prior};
       const existing=tx.get<RebaselineStage>(stageKey(a));
-      if(existing&&!exact(existing,row))throw deny();
+      if(existing&&!exact(existing,row))throw denyStage("stage_record_mismatch");
       if(!existing)tx.put(stageKey(a),row);
       return {operationId:a.proposal.operationId,proposalSHA256:a.witness.proposalSHA256,local:scopes.local,
           custody:scopes.custody,delta:scopes.delta,created:!existing};
     });
+  }
+  // Cheap exact readback of an already admitted stage: local rows only, no
+  // owner verifier, provider read or liveness RPC. Never an authorization;
+  // stageRebaseline admitted this exact signed approval with every check and
+  // each later publish/commit step re-verifies it in full.
+  async function rebaselineStaged(rawApproval:unknown):Promise<boolean>{
+    try{
+      if(!rawApproval||typeof rawApproval!=="object"||Array.isArray(rawApproval))return false;
+      const a=rawApproval as SignedRebaselineApproval,digest=await signedApprovalSHA256(a);
+      return store.atomic(tx=>{requireStage(tx,a,digest);
+          return true;});
+    }catch{return false;}
   }
   function stagedRecord(tx:Store,a:SignedRebaselineApproval,scope:EnvelopeScope) {
     const row=tx.get<RecordValue>(stageObjectKey(a,scope));
@@ -740,8 +813,8 @@ export function createKeyEnvelopeRegistry({store,authenticate,live,workspaceReco
       return bytes;
     });
   }
-  return {initialApproved,setPolicy,publish,read,committed,mirrorWritable,resolveCommitted,readWorkspaceCustody,workspaceDepositPolicyState,
-    stageRebaseline,publishRebaseline,readRebaselineWorkspaceCustody,rebaselineCommitted,
+  return {initialApproved,setPolicy,publish,read,readMirror,committed,mirrorWritable,resolveCommitted,readWorkspaceCustody,workspaceDepositPolicyState,
+    stageRebaseline,rebaselineStaged,publishRebaseline,readRebaselineWorkspaceCustody,rebaselineCommitted,
       resolveRebaselineCommitted,rebaselineStageFence,freezeRebaseline,rebaselineActivationFence,
       rebaselineFreezeRecorded,retainedRebaselineFreeze,settleRebaseline,rebaselineSettlementVerified,
       readWorkspaceCustodyForRestore,archivedEnvelopeEvidence};

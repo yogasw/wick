@@ -39,7 +39,9 @@ const hash = /^[a-f0-9]{64}$/u,
   chunkBytes = 1024 * 1024,
   prefix = 'rebaseline:validation:grant:';
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const deny = () => Error('rebaseline_validation_denied');
+// Every denial names a fixed code; the Gate passes "rebaseline_denied:<code>"
+// through in the 403 body and logs it, so the node can report why.
+const deny = (code = 'validation_denied') => Error('rebaseline_denied:signer_' + code);
 const record = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v);
 const hex = (v: unknown) => typeof v === 'string' && hash.test(v);
 /** Exact staged immutable manifest and receipt plus scoped recovery envelope metadata. */
@@ -76,6 +78,13 @@ export type ValidationAuthorityDeps = {
     index: number,
     chunkSHA256: string
   ) => Promise<Uint8Array>;
+  // Optional batch read: one staged fence for a contiguous range of chunks.
+  // Without it, the bulk path falls back to readStagedChunk per index.
+  readStagedChunks?: (
+    access: StagedValidationAccess,
+    start: number,
+    chunkSHA256s: string[]
+  ) => Promise<Uint8Array[]>;
   identity: (workspace: string, node: string) => Promise<ValidationIdentity | null>;
   live: (workspace: string, node: string) => Promise<boolean>;
   authenticate: (
@@ -112,7 +121,7 @@ type Grant = {
   result?: SignedRebaselineDetachedValidation;
   assignmentAcknowledged?: true;
 };
-type Operation = 'poll' | 'read_manifest' | 'read_envelope' | 'read_chunk' | 'report';
+type Operation = 'poll' | 'read_manifest' | 'read_envelope' | 'read_chunk' | 'report' | 'open_bulk';
 type Intent = {
   action: `rebaseline_validation_${Operation}`;
   workspace: string;
@@ -129,15 +138,57 @@ type Intent = {
 };
 const rowKey = (workspace: string, operationId: string) =>
   prefix + JSON.stringify([workspace, operationId]);
+// One bulk download token per operation. Only its SHA-256 is stored; the
+// token is returned once, over the device-proof authenticated open_bulk call.
+const bulkKey = (workspace: string, operationId: string) =>
+  'rebaseline-validation-bulk:' + JSON.stringify([workspace, operationId]);
+/** Bulk token lifetime (capped by the permit expiry) and range size. */
+export const BULK_TOKEN_SECONDS = 20 * 60,
+  BULK_MAX_CHUNKS = 8;
+type BulkGrant = {
+  tokenSHA256: string;
+  permitSHA256: string;
+  manifestSHA256: string;
+  receiptSHA256: string;
+  validatorNode: string;
+  expiresAt: number;
+};
+const bulkToken = /^[A-Za-z0-9_-]{43}$/u;
+function parseBulkRequest(raw: unknown) {
+  if (typeof raw !== 'string' || raw.length > 512) throw deny('bulk_request_shape');
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    throw deny('bulk_request_shape');
+  }
+  const r = v as { operationId: string; token: string; start: number; count: number };
+  if (
+    !record(v) ||
+    JSON.stringify(v) !==
+      JSON.stringify({ operationId: r.operationId, token: r.token, start: r.start, count: r.count }) ||
+    !hex(r.operationId) ||
+    typeof r.token !== 'string' ||
+    !bulkToken.test(r.token) ||
+    !Number.isSafeInteger(r.start) ||
+    r.start < 0 ||
+    r.start >= 512 ||
+    !Number.isSafeInteger(r.count) ||
+    r.count < 1 ||
+    r.count > BULK_MAX_CHUNKS
+  )
+    throw deny('bulk_request_shape');
+  return r;
+}
 function parseIntent(raw: unknown, workspace: string): { intent: Intent; op: Operation } {
-  if (!record(raw)) throw deny();
+  if (!record(raw)) throw deny('intent_shape');
   const i = raw as Intent;
   const op =
     typeof i.action === 'string'
       ? (i.action.slice('rebaseline_validation_'.length) as Operation)
       : ('' as Operation);
   if (
-    !['poll', 'read_manifest', 'read_envelope', 'read_chunk', 'report'].includes(op) ||
+    !['poll', 'read_manifest', 'read_envelope', 'read_chunk', 'report', 'open_bulk'].includes(op) ||
     i.action !== 'rebaseline_validation_' + op ||
     i.workspace !== workspace ||
     typeof i.actor_node !== 'string' ||
@@ -145,7 +196,7 @@ function parseIntent(raw: unknown, workspace: string): { intent: Intent; op: Ope
     i.validatorNode !== i.actor_node ||
     !hex(i.operationId)
   )
-    throw deny();
+    throw deny('intent_shape');
   const base = {
     action: i.action,
     workspace: i.workspace,
@@ -297,7 +348,7 @@ export async function currentValidationIdentity(
   a: SignedRebaselineApproval
 ) {
   const p = a.proposal;
-  if ((await d.live(p.workspace, p.sourceNode)) !== true) throw deny();
+  if ((await d.live(p.workspace, p.sourceNode)) !== true) throw deny('source_not_live');
   const current = await d.identity(p.workspace, p.validator.nodeId),
     pub = current && (await parseRecoveryPublic(current.recoveryPublic));
   if (
@@ -307,12 +358,12 @@ export async function currentValidationIdentity(
     current.recoveryFingerprint !== p.validator.recoveryFingerprint ||
     pub.recoveryFingerprint !== p.validator.recoveryFingerprint
   )
-    throw deny();
+    throw deny('validator_identity_mismatch');
   await verifyRebaselineValidatorKey(
     { workspace: p.workspace, validator: p.validator },
     async () => current
   );
-  if ((await d.live(p.workspace, p.validator.nodeId)) !== true) throw deny();
+  if ((await d.live(p.workspace, p.validator.nodeId)) !== true) throw deny('validator_not_live');
   return { current, recipientPublic: pub.recoveryPublic };
 }
 
@@ -322,10 +373,10 @@ export function createRebaselineValidationAuthority(d: ValidationAuthorityDeps) 
   const read = (op: string) => d.store.get<Grant>(rowKey(d.workspace, op));
   async function approved(raw: unknown) {
     const a = await d.verifyCurrentApproval(raw);
-    if (!a || !equal(a, raw)) throw deny();
+    if (!a || !equal(a, raw)) throw deny('approval_not_current');
     const p = canonicalRebaselineProposal(a.proposal, d.workspace, now());
     if (p.graphId !== d.graphId || a.witness.proposalSHA256 !== (await rebaselineProposalSHA256(p)))
-      throw deny();
+      throw deny('approval_proposal_mismatch');
     return structuredClone(a);
   }
   async function stage(a: SignedRebaselineApproval) {
@@ -343,7 +394,7 @@ export function createRebaselineValidationAuthority(d: ValidationAuthorityDeps) 
       identity.recipientPublic !== row.recipientPublic ||
       row.body.expiresAt <= now()
     )
-      throw deny();
+      throw deny('grant_not_current');
     return identity;
   }
   const unchanged = (row: Grant) =>
@@ -520,37 +571,35 @@ export function createRebaselineValidationAuthority(d: ValidationAuthorityDeps) 
   }
   async function proof(raw: unknown, credential: unknown, expected: Operation) {
     const { intent, op } = parseIntent(raw, d.workspace);
+    if (op !== expected) throw deny('intent_operation');
     if (
-      op !== expected ||
       (await d.authenticate(
         intent.workspace,
         intent.actor_node,
         JSON.stringify(intent),
         credential
-      )) !== true ||
-      (await d.live(intent.workspace, intent.actor_node)) !== true
+      )) !== true
     )
-      throw deny();
+      throw deny('device_proof');
+    if ((await d.live(intent.workspace, intent.actor_node)) !== true) throw deny('validator_not_live');
     return intent;
   }
   async function grantFor(i: Intent, full = true) {
     const row = read(i.operationId);
-    if (
-      !row?.permit ||
-      i.actor_node !== row.body.validator.nodeId ||
-      !validatorModeMatches(row.body.validator.mode, row.body.sourceNode, i.actor_node) ||
-      row.body.expiresAt <= now()
-    )
-      throw deny();
+    if (!row?.permit) throw deny('no_permit');
+    if (i.actor_node !== row.body.validator.nodeId) throw deny('validator_mismatch');
+    if (!validatorModeMatches(row.body.validator.mode, row.body.sourceNode, i.actor_node))
+      throw deny('validator_mode');
+    if (row.body.expiresAt <= now()) throw deny('permit_expired');
     if (
       i.action !== 'rebaseline_validation_poll' &&
       (i.permitSHA256 !== (await rebaselineValidationPermitSHA256(row.permit)) ||
         i.manifestSHA256 !== row.body.manifestSHA256 ||
         i.receiptSHA256 !== row.body.receiptSHA256)
     )
-      throw deny();
+      throw deny('permit_reference_mismatch');
     if (full) await exactCurrent(row);
-    if (!(await durablePermit(row, row.permit))) throw deny();
+    if (!(await durablePermit(row, row.permit))) throw deny('permit_not_durable');
     return row as Grant & { permit: SignedRebaselineValidationPermit };
   }
   async function poll(raw: unknown, credential: unknown) {
@@ -571,11 +620,11 @@ export function createRebaselineValidationAuthority(d: ValidationAuthorityDeps) 
   async function readEnvelope(raw: unknown, credential: unknown) {
     const i = await proof(raw, credential, 'read_envelope'),
       row = await grantFor(i);
-    if (i.envelopeSHA256 !== row.body.recipientEnvelopeSHA256) throw deny();
+    if (i.envelopeSHA256 !== row.body.recipientEnvelopeSHA256) throw deny('envelope_mismatch');
     const bytes = await decodeOpaque(row);
     if (!(await durablePermit(row, row.permit))) {
       bytes.fill(0);
-      throw deny();
+      throw deny('permit_not_durable');
     }
     return bytes;
   }
@@ -609,7 +658,7 @@ export function createRebaselineValidationAuthority(d: ValidationAuthorityDeps) 
         row.body.receiptSHA256
       )) !== true
     )
-      throw deny();
+      throw deny('chunk_fence');
     const access = { approval: row.approval, permit: row.permit };
     const bytes = await d.readStagedChunk(access, index, digest);
     if (
@@ -618,8 +667,107 @@ export function createRebaselineValidationAuthority(d: ValidationAuthorityDeps) 
       (await physicalHex(bytes)) !== digest ||
       !(await revalidate(access))
     )
-      throw deny();
+      throw deny('chunk_bytes');
     return bytes;
+  }
+  // One device proof and one full grant proof pass, then a short-lived token
+  // bound to this exact permit/manifest/receipt and validator. Reopening
+  // replaces the previous token; report and expiry end it.
+  async function openBulk(raw: unknown, credential: unknown) {
+    const i = await proof(raw, credential, 'open_bulk'),
+      row = await grantFor(i);
+    if (row.result) throw deny('bulk_already_reported');
+    if (
+      (await d.stagedValidationFence(
+        row.approval,
+        row.body.manifestSHA256,
+        row.body.receiptSHA256
+      )) !== true
+    )
+      throw deny('chunk_fence');
+    const bytes = crypto.getRandomValues(new Uint8Array(32)),
+      token = encodeOpaque(bytes).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
+    bytes.fill(0);
+    const expiresAt = Math.min(now() + BULK_TOKEN_SECONDS, row.body.expiresAt);
+    const grant: BulkGrant = {
+      tokenSHA256: await physicalHex(token),
+      permitSHA256: i.permitSHA256!,
+      manifestSHA256: row.body.manifestSHA256,
+      receiptSHA256: row.body.receiptSHA256,
+      validatorNode: i.actor_node,
+      expiresAt
+    };
+    d.store.atomic((tx) => {
+      if (!equal(tx.get<Grant>(rowKey(d.workspace, i.operationId)), row)) throw deny('bulk_grant_changed');
+      tx.put(bulkKey(d.workspace, i.operationId), grant);
+    });
+    return { token, expiresAt, maxChunks: BULK_MAX_CHUNKS };
+  }
+  // Token-keyed contiguous range read. No device proof or sequence per
+  // request: the token alone names one operation's staged chunks, and every
+  // request still rechecks the durable permit row and the staged fence.
+  async function readChunksBulk(raw: unknown) {
+    const r = parseBulkRequest(raw),
+      k = bulkKey(d.workspace, r.operationId),
+      grant = d.store.get<BulkGrant>(k);
+    if (!grant) throw deny('bulk_no_token');
+    if ((await physicalHex(r.token)) !== grant.tokenSHA256) throw deny('bulk_token_mismatch');
+    if (grant.expiresAt <= now()) {
+      d.store.remove(k);
+      throw deny('bulk_token_expired');
+    }
+    const row = read(r.operationId);
+    if (!row?.permit) throw deny('no_permit');
+    if (row.result) throw deny('bulk_already_reported');
+    if (
+      row.body.expiresAt <= now() ||
+      row.body.validator.nodeId !== grant.validatorNode ||
+      !validatorModeMatches(row.body.validator.mode, row.body.sourceNode, grant.validatorNode)
+    )
+      throw deny('permit_expired');
+    if (
+      (await rebaselineValidationPermitSHA256(row.permit)) !== grant.permitSHA256 ||
+      row.body.manifestSHA256 !== grant.manifestSHA256 ||
+      row.body.receiptSHA256 !== grant.receiptSHA256
+    )
+      throw deny('bulk_permit_changed');
+    if ((await d.live(d.workspace, grant.validatorNode)) !== true) throw deny('validator_not_live');
+    const m = row.evidence.manifest;
+    if (r.start + r.count > m.chunkSHA256s.length) throw deny('bulk_range');
+    if (
+      (await d.stagedValidationFence(
+        row.approval,
+        row.body.manifestSHA256,
+        row.body.receiptSHA256
+      )) !== true
+    )
+      throw deny('chunk_fence');
+    const access = { approval: row.approval, permit: row.permit },
+      digests = m.chunkSHA256s.slice(r.start, r.start + r.count);
+    const parts = d.readStagedChunks
+      ? await d.readStagedChunks(access, r.start, digests)
+      : await Promise.all(digests.map((h, j) => d.readStagedChunk(access, r.start + j, h)));
+    if (!Array.isArray(parts) || parts.length !== digests.length) throw deny('chunk_bytes');
+    let total = 0;
+    for (let j = 0; j < parts.length; j++) {
+      const index = r.start + j,
+        bytes = parts[j];
+      if (
+        !(bytes instanceof Uint8Array) ||
+        bytes.byteLength !== Math.min(chunkBytes, m.cipherBytes - index * chunkBytes) ||
+        (await physicalHex(bytes)) !== digests[j]
+      )
+        throw deny('chunk_bytes');
+      total += bytes.byteLength;
+    }
+    if (!(await revalidate(access))) throw deny('permit_not_durable');
+    const out = new Uint8Array(total);
+    let at = 0;
+    for (const p of parts) {
+      out.set(p, at);
+      at += p.byteLength;
+    }
+    return out;
   }
   async function report(raw: unknown, rawResult: string, credential: unknown) {
     const i = await proof(raw, credential, 'report'),
@@ -629,9 +777,9 @@ export function createRebaselineValidationAuthority(d: ValidationAuthorityDeps) 
       rawResult.length > 4096 ||
       (await physicalHex(rawResult)) !== i.reportSHA256
     )
-      throw deny();
+      throw deny('report_digest');
     const parsed = JSON.parse(rawResult);
-    if (JSON.stringify(parsed) !== rawResult) throw deny();
+    if (JSON.stringify(parsed) !== rawResult) throw deny('report_not_canonical');
     const result = await verifyRebaselineDetachedReport(
       parsed,
       row.permit,
@@ -645,17 +793,18 @@ export function createRebaselineValidationAuthority(d: ValidationAuthorityDeps) 
     await exactCurrent(row);
     return d.store.atomic((tx) => {
       const current = tx.get<Grant>(key(row.approval));
-      if (!current) throw deny();
+      if (!current) throw deny('report_grant_missing');
       if (current.result) {
         if (
           !equal(current.result, result) ||
           !equal({ ...current, result: undefined }, { ...row, result: undefined })
         )
-          throw deny();
+          throw deny('report_conflict');
       } else {
-        if (!equal(current, row)) throw deny();
+        if (!equal(current, row)) throw deny('report_conflict');
         tx.put(key(row.approval), { ...current, result });
       }
+      tx.remove(bulkKey(d.workspace, row.body.operationId));
       return { status: 'accepted' as const, reportSHA256: i.reportSHA256! };
     });
   }
@@ -859,6 +1008,8 @@ export function createRebaselineValidationAuthority(d: ValidationAuthorityDeps) 
     readManifest,
     readEnvelope,
     readChunk,
+    openBulk,
+    readChunksBulk,
     report,
     revalidate,
     readDetached,

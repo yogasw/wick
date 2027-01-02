@@ -200,7 +200,7 @@ try {
     assert.equal((await auth('heartbeat',{version:'synthetic'},99,{signedBody:{version:'other'}})).status,401)
     assert.equal((await auth('heartbeat',{version:'synthetic'},99,{signedPath:path+'/poll'})).status,401)
   }
-  const nativeRuntime={physicalDelta:'cycle-verified',r2Restore:'waiting-scratch',logicalSync:'waiting-restore'}
+  const nativeRuntime={physicalDelta:'cycle-verified',r2Restore:'waiting-scratch',logicalSync:'off'}
   const heartbeat=proofRequired?{version:'synthetic',nativeRuntime}:{version:'synthetic'}
   const checkHeartbeat=()=>proofRequired
     ? authFor(device.privateKey,token,node.id,'/fixture-machine'+path+'/heartbeat',heartbeat,1,{signedPath:path+'/heartbeat'})

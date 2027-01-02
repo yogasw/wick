@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/chunkwire"
@@ -301,6 +302,7 @@ func stageNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.Fil
 	if err != nil {
 		return nil, err
 	}
+	current = reuseRebaselineSourceCurrent(current, rebaselineCurrentReuse, time.Now)
 	return stagedLocalRebaselineSource(ctx, o, session, cfg, rawApproval, pair, current)
 }
 func stagedLocalRebaselineSource(ctx context.Context, o nodeOptions, session *nodeclient.Session, cfg loadedPhysical, rawApproval []byte, pair localOwnerProposal, current verifyRebaselineSourceCurrent) ([]byte, error) {
@@ -355,6 +357,7 @@ func captureNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 	if err != nil {
 		return err
 	}
+	current = reuseRebaselineSourceCurrent(current, rebaselineCurrentReuse, time.Now)
 	a, p, err := rebaselineSourcePolicy(o, cfg, rawApproval, pair)
 	if err != nil || current(ctx, session, a) != nil {
 		return errRebaselineSource
@@ -411,6 +414,36 @@ func captureNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 	return runAuthorizedBaselineNode(ctx, "backup-baseline", session, child, out, b, p)
 }
 func qOldPolicy(c loadedPhysical) nodeBaselinePolicy { return c.policy.Source }
+
+// rebaselineCurrentReuse bounds how long one successful remote staged-source
+// verification (verify_setup, a full server-side proof pass of ~30 s live)
+// is reused inside one capture. The snapshot prepare runs authorize, lease,
+// codec and intent checks inside a fixed 2-minute window; re-running the
+// remote check for each exhausted that window. Local checks still run on
+// every call; only the remote readback is reused, for the exact approval.
+const rebaselineCurrentReuse = 45 * time.Second
+
+func reuseRebaselineSourceCurrent(current verifyRebaselineSourceCurrent, window time.Duration, now func() time.Time) verifyRebaselineSourceCurrent {
+	var mu sync.Mutex
+	var last time.Time
+	var verified signedRebaselineSourceApproval
+	return func(ctx context.Context, s *nodeclient.Session, a signedRebaselineSourceApproval) error {
+		if current == nil || ctx.Err() != nil {
+			return errRebaselineSource
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !last.IsZero() && a == verified && now().Sub(last) < window {
+			return nil
+		}
+		last = time.Time{}
+		if err := current(ctx, s, a); err != nil {
+			return err
+		}
+		last, verified = now(), a
+		return nil
+	}
+}
 
 func ensureRebaselineSourceDirs(p, old nodeBaselinePolicy) error {
 	for _, x := range [][2]string{{filepath.Dir(p.Capture.SpoolPath), filepath.Dir(old.Capture.SpoolPath)}, {p.RestoreCipherDir, old.RestoreCipherDir}, {filepath.Dir(p.RecoveryTarget), filepath.Dir(old.RecoveryTarget)}} {
@@ -588,27 +621,83 @@ func retainRebaselineProposalReference(child *os.File, ref nodeclient.Rebaseline
 	return nil
 }
 
+// rebaselineSourceProgressFile lets a later supervisor cycle skip staged
+// uploads this attempt already completed (envelope mirrors, custody record).
+// It is a local work cache, never an authorization: the staged backend still
+// requires the committed mirrors and verified custody before begin/commit,
+// and any non-transient capture refusal drops the cache so they are redone.
+const rebaselineSourceProgressFile = "rebaseline-source-progress.json"
+
+type rebaselineSourceProgress struct {
+	OperationID     string `json:"operationId"`
+	ProposalSHA256  string `json:"proposalSHA256"`
+	EnvelopesSHA256 string `json:"envelopesSHA256,omitempty"`
+	CustodySHA256   string `json:"custodySHA256,omitempty"`
+}
+
+func readRebaselineSourceProgress(child *os.File, operationID, proposal string) rebaselineSourceProgress {
+	fresh := rebaselineSourceProgress{OperationID: operationID, ProposalSHA256: proposal}
+	raw, e := nodeRead(filepath.Join(child.Name(), rebaselineSourceProgressFile), 4096)
+	if e != nil {
+		return fresh
+	}
+	defer clear(raw)
+	var p rebaselineSourceProgress
+	if json.Unmarshal(raw, &p) != nil || p.OperationID != operationID || p.ProposalSHA256 != proposal {
+		return fresh
+	}
+	return p
+}
+
+func writeRebaselineSourceProgress(child *os.File, p rebaselineSourceProgress) {
+	raw, e := json.Marshal(p)
+	if e == nil {
+		e = replacePhysicalMetadata(child, rebaselineSourceProgressFile, raw)
+	}
+	if e != nil {
+		fmt.Fprintf(os.Stderr, "control_plane rebaseline: progress not recorded (steps are redone next cycle): %v\n", e)
+	}
+}
+
+// runNativeRebaselineSource tags any failure with the step it stopped at, so
+// the supervisor observation and rebaseline-status name it.
 func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File, meta nodePinned, node string, session *nodeclient.Session, operationID, workspacePublic, targetSchema string, out io.Writer) error {
+	step := "local-checks"
+	err := runNativeRebaselineSourceSteps(ctx, &step, o, dir, meta, node, session, operationID, workspacePublic, targetSchema, out)
+	return rebaselineAtStep(step, err)
+}
+
+func runNativeRebaselineSourceSteps(ctx context.Context, step *string, o nodeOptions, dir *os.File, meta nodePinned, node string, session *nodeclient.Session, operationID, workspacePublic, targetSchema string, out io.Writer) error {
 	if session == nil || dir == nil || ctx.Err() != nil {
-		return errRebaselineSource
+		return rebaselineStop("rebaseline_session_unavailable", "no enrolled session or the supervisor is stopping")
 	}
 	cfg, err := loadPhysicalProvision(o, dir, meta, node)
-	if err != nil || !recoveryFingerprint.MatchString(targetSchema) {
-		return errRebaselineSource
+	if err != nil {
+		return rebaselineStop("rebaseline_physical_policy_unavailable", "physical provision does not load: "+err.Error())
+	}
+	if !recoveryFingerprint.MatchString(targetSchema) {
+		return rebaselineStop("rebaseline_target_schema_invalid", "attempt target schema digest is malformed")
 	}
 	anchor, err := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)
-	if err != nil || anchor.WorkspaceRecoveryPublicPath != workspacePublic || !rebaselineAnchorMatchesAttempt(o.state, cfg, operationID, targetSchema, anchor) {
-		return errRebaselineSource
-	}
-	if verifyRebaselineSchemaSelection(o.state, cfg, operationID, targetSchema) != nil {
-		return errRebaselineSource
-	}
-	if targetSchema != cfg.policy.Source.Capture.ExpectedSchema && checkRebaselineSourceSchema(ctx, cfg.policy.Source, targetSchema) != nil {
-		return errRebaselineSource
-	}
-	prepared, err := prepareNativeRebaseline(ctx, o, dir, meta, node, session, operationID, workspacePublic)
 	if err != nil {
 		return err
+	}
+	if anchor.WorkspaceRecoveryPublicPath != workspacePublic || !rebaselineAnchorMatchesAttempt(o.state, cfg, operationID, targetSchema, anchor) {
+		return rebaselineStop("rebaseline_anchor_attempt_mismatch", "anchor no longer matches attempt "+operationID+" target "+targetSchema)
+	}
+	if verifyRebaselineSchemaSelection(o.state, cfg, operationID, targetSchema) != nil {
+		return rebaselineStop("rebaseline_schema_selection_mismatch", "retained schema selection for "+operationID+" does not equal target "+targetSchema)
+	}
+	if targetSchema != cfg.policy.Source.Capture.ExpectedSchema {
+		*step = "schema-check"
+		if err = checkRebaselineSourceSchema(ctx, cfg.policy.Source, targetSchema); err != nil {
+			return err
+		}
+	}
+	*step = "preparation"
+	prepared, err := prepareNativeRebaseline(ctx, o, dir, meta, node, session, operationID, workspacePublic)
+	if err != nil {
+		return rebaselineWrap(err, "rebaseline_preparation_failed", "preparing attempt "+operationID+": "+err.Error())
 	}
 	child, err := openNodeStateDirectory(filepath.Join(o.state, "rebaseline-"+operationID))
 	if err != nil {
@@ -626,6 +715,7 @@ func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File,
 		prepared.TargetSchemaSHA256 = targetSchema
 	}
 	const proposalFile = rebaselineSourceProposalFile
+	*step = "proposal-reference"
 	var ref nodeclient.RebaselineSourceProposalResult
 	if raw, e := nodeRead(filepath.Join(child.Name(), proposalFile), 8192); e == nil {
 		defer clear(raw)
@@ -635,6 +725,7 @@ func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File,
 	} else if !os.IsNotExist(e) {
 		return errRebaselineSource
 	} else {
+		*step = "proposal-submit"
 		body, e := json.Marshal(prepared)
 		if e != nil {
 			return errRebaselineSource
@@ -649,10 +740,12 @@ func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File,
 			return errRebaselineSource
 		}
 	}
+	*step = "approval-read"
 	rawApproval, err := session.ReadRebaselineSourceApproval(ctx, operationID, ref.ProposalSHA256)
 	if err != nil {
 		return err
 	}
+	*step = "approval-verify"
 	cfg, err = loadPhysicalProvision(o, dir, meta, node)
 	if err != nil {
 		return err
@@ -673,6 +766,7 @@ func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File,
 	if targetSchema != cfg.policy.Source.Capture.ExpectedSchema && checkRebaselineSourceSchema(ctx, cfg.policy.Source, targetSchema) != nil {
 		return errRebaselineSource
 	}
+	*step = "local-envelopes"
 	sealed, err := verifiedRebaselineSourceChild(o, a.Proposal, cfg)
 	if err != nil {
 		return err
@@ -702,14 +796,25 @@ func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File,
 	}
 	defer clear(delta.LocalWrapped)
 	defer clear(delta.Envelope.Ciphertext)
-	for _, e := range []nativePreparedEnvelope{local, workspace, delta.Envelope} {
-		if ctx.Err() != nil || time.Now().Unix() >= a.Proposal.ExpiresAt {
-			return errRebaselineSource
+	*step = "envelope-mirror"
+	envelopes := []nativePreparedEnvelope{local, workspace, delta.Envelope}
+	mirrored := provisioningHash([]byte(local.Intent.EnvelopeSHA256 + workspace.Intent.EnvelopeSHA256 + delta.Envelope.Intent.EnvelopeSHA256))
+	progress := readRebaselineSourceProgress(child, operationID, ref.ProposalSHA256)
+	if progress.EnvelopesSHA256 != mirrored {
+		for _, e := range envelopes {
+			if ctx.Err() != nil || time.Now().Unix() >= a.Proposal.ExpiresAt {
+				return errRebaselineSource
+			}
+			if err = session.StoreRebaselineSourceEnvelope(ctx, operationID, ref.ProposalSHA256, e.Intent, e.Ciphertext); err != nil {
+				return err
+			}
 		}
-		if err = session.StoreRebaselineSourceEnvelope(ctx, operationID, ref.ProposalSHA256, e.Intent, e.Ciphertext); err != nil {
-			return err
-		}
+		progress.EnvelopesSHA256 = mirrored
+		writeRebaselineSourceProgress(child, progress)
+	} else if ctx.Err() != nil || time.Now().Unix() >= a.Proposal.ExpiresAt {
+		return errRebaselineSource
 	}
+	*step = "setup-read"
 	setup, err := session.ReadRebaselineSourceSetup(ctx, operationID, ref.ProposalSHA256)
 	if err != nil {
 		return err
@@ -724,20 +829,33 @@ func runNativeRebaselineSource(ctx context.Context, o nodeOptions, dir *os.File,
 		}
 		return s.VerifyRebaselineSourceSetup(c, operationID, ref.ProposalSHA256)
 	}
+	*step = "staged-custody-bundle"
 	bundle, err := stageNativeRebaselineSource(ctx, o, dir, meta, node, session, rawApproval, pair, current)
 	if err != nil {
 		return err
 	}
 	defer clear(bundle)
-	if err = session.RecordRebaselineSourceCustody(ctx, operationID, ref.ProposalSHA256, bundle); err != nil {
-		return err
+	*step = "custody-record"
+	if custody := provisioningHash(bundle); progress.CustodySHA256 != custody {
+		if err = session.RecordRebaselineSourceCustody(ctx, operationID, ref.ProposalSHA256, bundle); err != nil {
+			return err
+		}
+		progress.CustodySHA256 = custody
+		writeRebaselineSourceProgress(child, progress)
 	}
 	// The staged backend independently requires the retained verified
 	// custody record before begin and commit; this native acknowledgement
 	// alone is explicitly not an authority grant.
+	*step = "staged-capture"
 	if err = captureNativeRebaselineSource(ctx, o, dir, meta, node, session, rawApproval, pair, current, out); err != nil {
+		if !rebaselineRetrySoon(err) {
+			// The backend may have refused because a mirror or custody
+			// record is missing: redo them on the next cycle.
+			writeRebaselineSourceProgress(child, rebaselineSourceProgress{OperationID: operationID, ProposalSHA256: ref.ProposalSHA256})
+		}
 		return err
 	}
+	*step = "completion-record"
 	_, policy, err := rebaselineSourcePolicy(o, cfg, rawApproval, pair)
 	if err != nil {
 		return err

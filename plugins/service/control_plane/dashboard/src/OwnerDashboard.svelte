@@ -33,7 +33,6 @@
     deviceSyncLabel,
     devicePhysicalDeltaLabel,
     deviceRestoreObservation,
-    deviceLogicalObservation,
     deviceMatchLabel,
     deviceMatchBlocker,
     deviceJoinLabel,
@@ -346,6 +345,8 @@
   let pairLabel = $state('');
   let pairDatabase = $state('new');
   let pairSource = $state('');
+  // Owner-chosen auto-approve window for this Join (sync/join-policy.ts).
+  let pairAutoApprove = $state('24h');
   let pairInstallation = $state('existing');
   let pairPending = $state(false);
   let pairResult = $state(null);
@@ -356,14 +357,14 @@
   let pairController;
   let pairClock = $state(performance.now());
   let pairRemaining = $derived(pairResult ? Math.min(300, Math.max(0, Math.ceil((pairResult.monotonicDeadline - pairClock) / 1000))) : 0);
-  // Both Join (fresh installation) and Merge (existing records) use the
-  // reviewed logical invitation. Never imply a full database restore.
+  // Join = owner-approved R2 restore + read-only mirror. Merge is deferred.
   let pairIntent = $derived(pairingIntent(pairDatabase, pairSource, infrastructure, nodes));
   let pairUsesSource = $derived(pairIntent.usesSource);
   let pairValid = $derived(pairingLabel(pairLabel) && enrollmentAvailable && pairIntent.available);
   const pairMessages = {
     access_required: 'Pairing was denied. Check your Cloudflare Access session and the dashboard origin.',
     owner_reauth_required: 'Join requires fresh owner authentication. Sign out of Gate only, sign in again, and generate within 60 seconds.',
+    database_join_mirror_required: 'Join needs the physical mirror path (GATE_PHYSICAL_MIRROR_ENABLED) on Gate; merge-style Join was removed.',
     database_join_unavailable: 'The source device or private Join authority could not authorize this invitation. Check the source has a verified backup and heartbeat, then try again.',
     conflict: 'Pairing could not be confirmed because the registry state changed. Reload and try again.',
     join_passkey_required: 'Confirm the exact Join invitation with your passkey before generating a token.',
@@ -435,7 +436,7 @@
       const sourceNode=pairIntent.sourceNode, setup=pairingSetup;
       const passkey=sourceNode&&infrastructure?.logicalJoinPasskey===true?await authorizeJoinPasskey(label,sourceNode,{signal:active.signal}):null;
       if(active!==pairController)return;
-      const result = await createOwnerInvitation({ label, setup,sourceNode,passkey }, { signal: active.signal });
+      const result = await createOwnerInvitation({ label, setup,sourceNode,passkey,autoApprove:passkey?pairAutoApprove:null }, { signal: active.signal });
       if (active !== pairController) return;
       pairClock = performance.now();
       pairResult = { ...result, label, monotonicDeadline: pairClock + (result.expiresAt - result.serverTime) };
@@ -1158,7 +1159,7 @@
                 {:else}
                   <div><dt>Sync now</dt><dd>{deviceSyncLabel(node)}</dd></div>
                 {/if}
-                <div><dt>Data match</dt><dd>{deviceMatchLabel(node)}{#if deviceMatchLabel(node)==='Not verified'}<small>{deviceLogicalObservation(node,now,online) ?? deviceMatchBlocker(node) ?? 'Waiting for verified evidence'}</small>{/if}</dd></div>
+                <div><dt>Data match</dt><dd>{deviceMatchLabel(node)}{#if deviceMatchLabel(node)==='Not verified'}<small>{deviceMatchBlocker(node) ?? 'Waiting for verified evidence'}</small>{/if}</dd></div>
                 {#if expandedDevice===node.id&&node.joinSuccessor&&pendingApprovals.includes('successor')}
                 <section class="callout" id={'successor:'+node.id} tabindex="-1" aria-label="Current backup restore review">
                   <strong>Current backup restore</strong><p>The previous authorization expired. Keep this existing paired device and recovery key.</p>
@@ -1465,7 +1466,7 @@
               <select class="entry" id="pair-database" bind:value={pairDatabase} disabled={pairPending}>
                 <option value="new">New independent database</option>
                 <option value="join">Join existing workspace (new device)</option>
-                <option value="merge">Merge existing databases</option>
+                <option value="merge" disabled>Merge existing databases (unavailable: deferred until snapshot import)</option>
               </select>
               {#if pairUsesSource}
                 {#if infrastructure?.logicalJoinToken===true}
@@ -1476,7 +1477,15 @@
                   </select>
                   <p class="hint">{pairDatabase === 'join' ? 'Join the source workspace by syncing supported datasets into this Wick installation.' : 'Reconcile supported datasets while preserving records on both installations.'} Gate verifies device possession and owner-approved record mappings before any data sync.</p>
                   <p class="hint">This is logical sync, not a full database restore. Device identity and protected recovery keys are not copied.</p>
-                  {#if infrastructure?.logicalJoinPasskey===true}<p class="hint">Confirm this invitation with your Gate passkey. No sign-out is required.</p>{/if}
+                  {#if infrastructure?.logicalJoinPasskey===true}
+                    <label for="join-auto-approve">Auto-approve later steps</label>
+                    <select id="join-auto-approve" class="entry" bind:value={pairAutoApprove} disabled={pairPending}>
+                      <option value="1h">For 1 hour</option>
+                      <option value="24h">For 24 hours</option>
+                      <option value="until-join-done">Until the join is done</option>
+                    </select>
+                    <p class="hint">Confirm this invitation with your Gate passkey once. Within this window the device resumes by itself; revoking the device ends it.</p>
+                  {/if}
                 {:else}
                   <p class="callout warning" role="status">{pairDatabase === 'join' ? 'Joining' : 'Merging'} is not available yet. The logical sync authority and owner approval must be ready.</p>
                 {/if}
@@ -1491,12 +1500,12 @@
               {#if pairInstallation === 'new'}
                 <p>Install first, then generate a fresh token (it expires in five minutes). Enter it only in Wick’s Control Plane or its hidden terminal prompt. Never add the token to a shell command.</p>
                 <h3>Install prebuilt release (Linux)</h3>
-                <code class="ticket-code">curl -fsSL https://yogasw.github.io/wick/install.sh | sh -s -- --control-plane</code>
+                <code class="ticket-code">curl -fsSL https://yogasw.github.io/wick/install.sh | sh -s -- --with-service control_plane</code>
                 <h3>Build from source (Linux)</h3>
-                <code class="ticket-code">curl -fsSL https://yogasw.github.io/wick/deploy-from-source.sh | bash -s -- --control-plane</code>
+                <code class="ticket-code">curl -fsSL https://yogasw.github.io/wick/deploy-from-source.sh | bash -s -- --with-service control_plane</code>
                 <p class="hint">Use a release or source ref that includes this handoff. Native pairing on Termux/Android and macOS is not yet verified. Installation alone does not enroll or join the device.</p>
               {:else}
-                <p class="hint">Already installed? Skip installation; run wick-agent plugin control-plane-status to check support, or open Admin → Advanced → Wick Control Plane.</p>
+                <p class="hint">Already installed? Skip installation; run wick-agent plugin setup-status control_plane to check support, or open Admin → Advanced → Wick Control Plane.</p>
               {/if}
               <p><a href="https://yogasw.github.io/wick/plugins/control-plane.html">Control Plane setup guide</a></p>
               <div class="actions">

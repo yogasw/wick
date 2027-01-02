@@ -22,13 +22,25 @@ func TestNativeRuntimeCodesDoNotConflateRestoreOrMatch(t *testing.T) {
 			t.Fatalf("got %s, want %s", got, want)
 		}
 	}
-	if got := logicalRuntimeCode(false, true, "", "", ""); got != "waiting-restore" {
-		t.Fatal(got)
+}
+
+// Every code the node can emit must be in the shared runtime-status.json.
+func TestNativeRuntimeCodesAreInSharedList(t *testing.T) {
+	for _, st := range []string{"", "Waiting for owner", "Setup required", "Applying approved key", "Verifying recovery", "Syncing changes", "Ready", "Sync paused", "Review baseline layout"} {
+		for _, on := range []bool{false, true} {
+			if c := physicalRuntimeCode(on, st); runtimeCode("physicalDelta", c, "") != c {
+				t.Fatalf("physical code %q missing from sync/runtime-status.json", c)
+			}
+		}
 	}
-	if got := logicalRuntimeCode(true, true, "", "Cohort verified", ""); got != "waiting-mapping" {
-		t.Fatal(got)
+	for _, st := range []string{"", "R2 snapshot verified · Gate acknowledgement pending", "R2 snapshot verified", "R2 download · 1", "memory scratch", "disk space", "SQLite integrity", "scope mismatch", "recovery trust", "restore approval", "manifest", "R2 recovery envelope ready", "recovery envelope", "other"} {
+		for _, on := range []bool{false, true} {
+			if c := restoreRuntimeCode(on, st); runtimeCode("r2Restore", c, "") != c {
+				t.Fatalf("restore code %q missing from sync/runtime-status.json", c)
+			}
+		}
 	}
-	if got := logicalRuntimeCode(true, true, "Owner mapping installed", "Change applied", "Current component heads attested"); got != "attested" {
-		t.Fatal(got)
+	if runtimeCode("logicalSync", "off", "") != "off" || runtimeCode("physicalDelta", "bogus", "starting") != "starting" {
+		t.Fatal("shared list lookup broken")
 	}
 }

@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yogasw/wick/pkg/replica"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 )
 
@@ -34,7 +33,7 @@ func TestBaselineOwnerDelegationExactAndSourceRecoveryNotCopied(t *testing.T) {
 	joinDER, _ := x509.MarshalPKIXPublicKey(&join.PublicKey)
 	pins := nodeclient.JoinBootstrapPins{JoinPublicDER: base64.RawURLEncoding.EncodeToString(joinDER), OwnerPublicDER: pin(), ReceiptPublicDER: pin(), RemotePublicDER: pin()}
 	recovery, _ := hpke.MLKEM768X25519().GenerateKey()
-	fingerprint := replica.Fingerprint(recovery.PublicKey().Bytes())
+	fingerprint := provisioningHash(recovery.PublicKey().Bytes())
 	home := t.TempDir()
 	if e := os.Chmod(home, 0700); e != nil {
 		t.Fatal(e)
@@ -129,7 +128,7 @@ func TestBaselineOwnerDelegationExactAndSourceRecoveryNotCopied(t *testing.T) {
 	if e = installSourceJoinTrust(a, v, q); e != nil {
 		t.Fatal("exact retry denied", e)
 	}
-	path := replica.DefaultTrustFile(home)
+	path := defaultReplicaTrustFile(home)
 	body, e := os.ReadFile(path)
 	if e != nil {
 		t.Fatal(e)
@@ -152,18 +151,8 @@ func TestBaselineOwnerDelegationExactAndSourceRecoveryNotCopied(t *testing.T) {
 	}
 	custom := filepath.Join(home, "operator-replica", "trust.json")
 	t.Setenv("WICK_REPLICA_TRUST_FILE", custom)
-	if automaticProfile() != "" {
-		t.Fatal("missing configured trust must not fall back to legacy")
-	}
 	if e = installSourceJoinTrust(a, v, q); e != nil {
 		t.Fatal("approved provisioning at the custom path failed", e)
-	}
-	if got := automaticProfile(); got != automaticMappingProfile {
-		t.Fatal("automatic mapping ignored the custom path")
-	}
-	profile, e := readMappingSetup(automaticMappingProfile)
-	if e != nil || profile.Trust != custom || filepath.Dir(profile.Draft) != trust.PermitDirectory {
-		t.Fatal("mapping setup selected the wrong trust or custody", e)
 	}
 	if _, _, e = readR2JoinTrust(); e != nil {
 		t.Fatal("R2 restore ignored the selected protected trust", e)
@@ -177,17 +166,11 @@ func TestBaselineOwnerDelegationExactAndSourceRecoveryNotCopied(t *testing.T) {
 	if _, _, e := readR2JoinTrust(); e == nil {
 		t.Fatal("R2 read accepted nonprivate trust")
 	}
-	if _, e := readMappingSetup(automaticMappingProfile); e == nil {
-		t.Fatal("mapping accepted nonprivate trust")
-	}
 	link := filepath.Join(home, "linked-trust.json")
 	if e := os.Symlink(path, link); e != nil {
 		t.Fatal(e)
 	}
 	t.Setenv("WICK_REPLICA_TRUST_FILE", link)
-	if automaticProfile() != "" {
-		t.Fatal("symlink selected for automatic mapping")
-	}
 	if _, _, e := readR2JoinTrust(); e == nil {
 		t.Fatal("R2 read accepted trust symlink")
 	}

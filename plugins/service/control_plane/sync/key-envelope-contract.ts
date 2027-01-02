@@ -1,6 +1,6 @@
 // Shared public envelope scope contract, independent of the private registry.
 export const WORKSPACE_RECOVERY_RECIPIENT="workspace-recovery";
-export type EnvelopePurpose="snapshot"|"delta"|"workspace-recovery";
+export type EnvelopePurpose="snapshot"|"delta"|"workspace-recovery"|"workspace-delta";
 export interface EnvelopeScope {
   purpose:EnvelopePurpose,workspace:string,dataset:string,sender:string,receiver:string,
   keyId:string,keyEpoch:number,recoveryFingerprint:string,envelopeSHA256:string,
@@ -13,8 +13,8 @@ export function parseEnvelopeScope(raw:unknown):EnvelopeScope {
   const {purpose,workspace,dataset,sender,receiver,keyId,keyEpoch,recoveryFingerprint,envelopeSHA256}=raw as EnvelopeScope;
   const s={purpose,workspace,dataset,sender,receiver,keyId,keyEpoch,recoveryFingerprint,envelopeSHA256};
   if(Object.keys(raw).length!==Object.keys(s).length||!Object.keys(s).every(k=>Object.hasOwn(raw,k))||
-    !["snapshot","delta","workspace-recovery"].includes(purpose)||
-    sender===WORKSPACE_RECOVERY_RECIPIENT||(purpose==="workspace-recovery"?receiver!==WORKSPACE_RECOVERY_RECIPIENT:receiver===WORKSPACE_RECOVERY_RECIPIENT)||
+    !["snapshot","delta","workspace-recovery","workspace-delta"].includes(purpose)||
+    sender===WORKSPACE_RECOVERY_RECIPIENT||(purpose==="workspace-recovery"||purpose==="workspace-delta"?receiver!==WORKSPACE_RECOVERY_RECIPIENT:receiver===WORKSPACE_RECOVERY_RECIPIENT)||
     ![workspace,dataset,sender,receiver,keyId].every(v=>typeof v==="string"&&id.test(v))||
     !Number.isSafeInteger(keyEpoch)||keyEpoch<1||keyEpoch>0xffffffff||
     typeof recoveryFingerprint!=="string"||!hash.test(recoveryFingerprint)||

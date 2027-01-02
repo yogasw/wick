@@ -769,6 +769,18 @@ const operationKey = (id: string) => 'owner-policy:rebaseline-operation:' + id;
  * `nowUnixSeconds` is the authority's Unix seconds; pending rows store expiry in milliseconds.
  * The uint32 epoch bound rejects a milliseconds value accidentally supplied by a future caller.
  */
+/** Auto-policy row whose signed approval has expired (activation window over).
+ * Only the caller's independent "activation never started" evidence may turn
+ * this into a release; by itself it grants nothing. */
+export function isExpiredSignedAutoRebaseline(store:Store,operationId:string,proposalSHA256:string|undefined,
+  nowUnixSeconds:number):boolean {
+  if(!validHashes(operationId)||!validHashes(proposalSHA256)||!Number.isSafeInteger(nowUnixSeconds)||nowUnixSeconds<=0)return false;
+  const row=store.get<Pending>(operationKey(operationId));
+  return !!row&&typeof row==='object'&&row.actor===rebaselineAutoActor&&row.phase==='signed'&&
+    row.proposalSHA256===proposalSHA256&&!!row.signed&&row.signed.witness?.proposalSHA256===proposalSHA256&&
+    row.signed.proposal?.operationId===operationId&&Number.isSafeInteger(row.signed.proposal?.expiresAt)&&
+    row.signed.proposal.expiresAt<=nowUnixSeconds;
+}
 export function canAbandonUnsignedRebaseline(store:Store,operationId:string,
   proposalSHA256:string|undefined,nowUnixSeconds:number):boolean {
   if(!validHashes(operationId)||!Number.isSafeInteger(nowUnixSeconds)||nowUnixSeconds<=0||
@@ -1117,7 +1129,12 @@ export function createRebaselineOwnerStepUp(
       if (old.proposalSHA256 !== proposalSHA256) return 'operation_proposal_conflict';
       if (old.expiresAt > now())
         return old.actor === rebaselineAutoActor ? 'auto_approval_in_progress' : 'owner_ceremony_in_progress';
-      if (old.phase === 'consumed') return 'auto_sign_outcome_unknown';
+      // An expired automatic claim whose signer result never came back (the
+      // request was cut off after the one-use nonce was consumed) holds no
+      // delivered approval: the signed result is only ever stored below.
+      // Re-arm it with a fresh nonce; the signer repeats every check. An
+      // owner ceremony stays fail-closed.
+      if (old.phase === 'consumed' && old.actor !== rebaselineAutoActor) return 'auto_sign_outcome_unknown';
       return null;
     });
     if (claim === 'signed') {
@@ -1127,7 +1144,8 @@ export function createRebaselineOwnerStepUp(
     if (claim) return denied(claim);
     store.atomic((tx) => {
       const old = tx.get<Pending>(k);
-      if (old !== undefined && (old.phase !== 'approved' && old.phase !== 'challenge' || old.expiresAt > now()))
+      if (old !== undefined && (old.phase !== 'approved' && old.phase !== 'challenge' &&
+        !(old.phase === 'consumed' && old.actor === rebaselineAutoActor) || old.expiresAt > now()))
         throw deny();
       tx.put(k, row);
     });

@@ -19,6 +19,13 @@ import (
 const privateChunkPath = "/v1/chunks"
 const compactChunkRequestLimit = 45 * time.Second
 
+// chunkControlRequestLimit bounds one receipt/begin/commit/renew request. A
+// staged rebaseline control call re-verifies the approval and the staged
+// envelopes server-side (a full proof pass, 10-40 s live), so the 10 s
+// device limit cancelled every staged receipt lookup before the authority
+// answered. Per-chunk transfers keep their own limits.
+var chunkControlRequestLimit = 2 * time.Minute
+
 // VerifyBaselinePolicy obtains one current exact remote metadata check with
 // the enrolled proof and sequence. No key material, local path, policy
 // revision or source content is submitted. It never caches authorization.
@@ -124,20 +131,28 @@ func (s *Session) SessionBaselineHTTPClient(endpoint string) (*http.Client, erro
 		return nil, bad
 	}
 	base := s.client.http.Transport
-	compact := base
+	compact, control := base, base
 	if clone, _, ok := cloneGateTransport(base, compactChunkRequestLimit); ok {
 		compact = clone
 	}
-	// Ordinary operations remain constrained by their existing 10s proof
-	// context. The compact operation spans multiple independently checked
-	// provider leases, so bind its own finite, longer deadline.
-	return &http.Client{Transport: &baselineOriginTransport{origin: s.client.origin, base: base, compact: compact}, Timeout: compactChunkRequestLimit, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
+	// Receipt/begin/commit/renew answer only after a server-side proof pass
+	// (10-40 s for a staged rebaseline); the enrolled transport's 10 s
+	// response-header timeout hung up on every staged receipt lookup.
+	if clone, _, ok := cloneGateTransport(base, chunkControlRequestLimit); ok {
+		control = clone
+	}
+	// Ordinary per-chunk operations remain constrained by their existing 10s
+	// proof context. The compact operation spans multiple independently
+	// checked provider leases, so bind its own finite, longer deadline.
+	return &http.Client{Transport: &baselineOriginTransport{origin: s.client.origin, base: base, compact: compact, control: control},
+		Timeout: max(compactChunkRequestLimit, chunkControlRequestLimit), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
 }
 
 type baselineOriginTransport struct {
 	origin  string
 	base    http.RoundTripper
 	compact http.RoundTripper
+	control http.RoundTripper
 }
 
 func (t *baselineOriginTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -171,6 +186,9 @@ func (t *baselineOriginTransport) RoundTrip(req *http.Request) (*http.Response, 
 	}
 	if (action == "ensure" || action == "ensure_range") && t.compact != nil {
 		return t.compact.RoundTrip(req)
+	}
+	if chunkRequestLimit(action) == chunkControlRequestLimit && t.control != nil {
+		return t.control.RoundTrip(req)
 	}
 	return t.base.RoundTrip(req)
 }

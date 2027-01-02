@@ -158,25 +158,194 @@ func rebaselineSchemaTriggerAllowed(old, target string, trigger error) bool {
 // mode=ro sees current WAL catalog; immutable=1 would ignore that WAL.
 func checkRebaselineSourceSchema(ctx context.Context, p nodeBaselinePolicy, target string) error {
 	if !recoveryFingerprint.MatchString(target) {
-		return errRebaselineSource
+		return rebaselineStop("rebaseline_target_schema_invalid", "target schema digest is malformed")
 	}
-	return withCoordinatedCoreSourceLease(ctx, p, func(c context.Context, recheck func(context.Context) error) error {
+	got, e := readRebaselineSourceSchema(ctx, p, func(got string) bool { return got == target })
+	if e != nil {
+		return e
+	}
+	if got != target {
+		return rebaselineStop("rebaseline_live_schema_mismatch", "live source schema "+got+" differs from attempt target "+target)
+	}
+	return nil
+}
+
+// readRebaselineSourceSchema returns the live catalog digest. keep reports
+// whether the digest is acceptable; the source identity is rechecked after
+// the read only in that case (a rejected digest is reported as is).
+func readRebaselineSourceSchema(ctx context.Context, p nodeBaselinePolicy, keep func(string) bool) (string, error) {
+	var got string
+	e := withCoordinatedCoreSourceLease(ctx, p, func(c context.Context, recheck func(context.Context) error) error {
 		if recheck(c) != nil {
-			return errRebaselineSource
+			return rebaselineStop("rebaseline_source_identity_changed", "pinned source inode/owner changed before the schema read")
 		}
 		u := url.URL{Scheme: "file", Path: filepath.ToSlash(p.Capture.Source), RawQuery: "mode=ro&_pragma=trusted_schema(0)&_pragma=query_only(1)&_pragma=temp_store(2)"}
 		db, e := sql.Open("sqlite", u.String())
 		if e != nil {
-			return errRebaselineSource
+			return rebaselineStop("rebaseline_live_schema_unreadable", "open source read-only failed")
 		}
 		db.SetMaxOpenConns(1)
-		got, e := snapshot.OfflineSchemaDigest(c, db)
+		digest, e := snapshot.OfflineSchemaDigest(c, db)
 		closeErr := db.Close()
-		if e != nil || closeErr != nil || got != target || recheck(c) != nil {
-			return errRebaselineSource
+		if e != nil || closeErr != nil {
+			return rebaselineStop("rebaseline_live_schema_unreadable", "offline schema digest failed")
+		}
+		got = digest
+		if keep != nil && keep(digest) && recheck(c) != nil {
+			return rebaselineStop("rebaseline_source_identity_changed", "pinned source inode/owner changed during the schema read")
 		}
 		return nil
 	})
+	if e != nil {
+		var stop *rebaselineStopError
+		if !errors.As(e, &stop) {
+			e = rebaselineStop("rebaseline_source_lease_unavailable", "coordinated core source lease unavailable: "+e.Error())
+		}
+		return "", e
+	}
+	return got, nil
+}
+
+// rebaselineStopError keeps the existing sentinel (errors.Is still matches
+// errRebaselineSource / errRebaselinePending) and adds one exact reason that
+// the supervisor logs and rebaseline-status shows as "blocking: <reason>".
+type rebaselineStopError struct {
+	base   error
+	code   string
+	detail string
+}
+
+func (e *rebaselineStopError) Error() string { return e.code + ": " + e.detail }
+func (e *rebaselineStopError) Unwrap() error { return e.base }
+
+func rebaselineStop(code, detail string) error {
+	return &rebaselineStopError{base: errRebaselineSource, code: code, detail: detail}
+}
+
+func rebaselineWait(code, detail string) error {
+	return &rebaselineStopError{base: errRebaselinePending, code: code, detail: detail}
+}
+
+// rebaselineStopReason: exact reason text for logs/status. A bare pending
+// sentinel after a submitted proposal is the normal wait, not a fault.
+func rebaselineStopReason(e error) string {
+	var stop *rebaselineStopError
+	switch {
+	case e == nil:
+		return ""
+	case errors.As(e, &stop):
+		return stop.Error()
+	case rebaselineStepCause(e) == errRebaselinePending:
+		return "rebaseline_awaiting_approval: proposal submitted; waiting for signed approval, staged validation or activation"
+	}
+	return "rebaseline_stopped: " + e.Error()
+}
+
+// rebaselineStepError names the supervisor step (proposal-submit,
+// approval-read, envelope-mirror, staged-capture, ...) an error came from.
+// Diagnostic only: the text and sentinel of the cause are unchanged.
+type rebaselineStepError struct {
+	step string
+	err  error
+}
+
+func (e *rebaselineStepError) Error() string { return e.err.Error() }
+func (e *rebaselineStepError) Unwrap() error { return e.err }
+
+// rebaselineAtStep tags err with step unless an inner step is already named.
+func rebaselineAtStep(step string, err error) error {
+	var s *rebaselineStepError
+	if err == nil || errors.As(err, &s) {
+		return err
+	}
+	return &rebaselineStepError{step: step, err: err}
+}
+
+func rebaselineErrorStep(err error) string {
+	var s *rebaselineStepError
+	if errors.As(err, &s) {
+		return s.step
+	}
+	return ""
+}
+
+// rebaselineStepCause strips step tags so a bare sentinel stays recognisable.
+func rebaselineStepCause(err error) error {
+	for {
+		s, ok := err.(*rebaselineStepError)
+		if !ok {
+			return err
+		}
+		err = s.err
+	}
+}
+
+// rebaselineRetrySoon: a transport/timeout/rate-limit failure of the staged
+// work, worth another supervisor cycle in one minute. Owner/authority waits
+// and refusals are not.
+func rebaselineRetrySoon(err error) bool {
+	return err != nil && !errors.Is(err, context.Canceled) && nodeclient.RebaselineSourceTransient(err)
+}
+
+// rebaselinePollSoon: the staged source is complete and activation now
+// progresses on the authority side (validation prepare, validator report,
+// activation). Each poll is what queues that work, so poll every minute
+// instead of the 15-minute owner-wait cadence. Bounded by the attempt expiry.
+func rebaselinePollSoon(err error) bool {
+	var stop *rebaselineStopError
+	return errors.As(err, &stop) && (stop.code == "rebaseline_awaiting_activation" || stop.code == "rebaseline_release_pending")
+}
+
+// autoRetargetRebaselineAttempt: automatic mode only. An unprepared,
+// authority-linked retry whose inherited target no longer equals the live
+// schema (core upgraded since the target was chosen) records the existing
+// immutable retarget decision for the live digest, so no operator pin is
+// needed. The same exactRetrySchemaRetarget/recordRetrySchemaRetarget fences
+// as the manual path apply; a prepared attempt is never retargeted.
+func autoRetargetRebaselineAttempt(ctx context.Context, state string, child *os.File, cfg loadedPhysical, attempt rebaselineAttempt,
+	readLive func(context.Context) (string, error), autoOn func() bool) (rebaselineAttempt, error) {
+	if attempt.Preparation != nil || attempt.SchemaRetarget != nil {
+		return attempt, nil
+	}
+	live, e := readLive(ctx)
+	if e != nil {
+		return attempt, e
+	}
+	if live == attempt.TargetSchema {
+		return attempt, nil
+	}
+	old := cfg.policy.Source.Capture.ExpectedSchema
+	if live == old {
+		return attempt, rebaselineStop("rebaseline_live_schema_reverted", "live schema "+live+" equals the signed prior schema; attempt target "+attempt.TargetSchema+" cannot be retargeted back")
+	}
+	if attempt.Depth < 1 || attempt.PreviousPreparation == nil || attempt.ContinuationApproval != nil {
+		return attempt, rebaselineStop("rebaseline_live_schema_mismatch", "live schema "+live+" differs from attempt target "+attempt.TargetSchema+"; first/continuation attempt cannot be retargeted, waiting for expiry")
+	}
+	raw, e := json.Marshal(*attempt.PreviousPreparation)
+	if e != nil {
+		return attempt, rebaselineStop("rebaseline_auto_retarget_failed", "previous preparation encode failed")
+	}
+	approval := rebaselineSchemaRetarget{OperationID: attempt.OperationID, PriorPreparationSHA256: nodeclient.RebaselinePreparationSHA256(raw),
+		PreviousTargetSchemaSHA256: attempt.TargetSchema, TargetSchemaSHA256: live}
+	if !exactRetrySchemaRetarget(cfg, attempt, approval) {
+		return attempt, rebaselineStop("rebaseline_auto_retarget_unlinked", "attempt "+attempt.OperationID+" is not the exact retry of its previous preparation")
+	}
+	if e = recordRetrySchemaRetarget(ctx, child, cfg, attempt, approval, func(c context.Context) error {
+		if autoOn == nil || !autoOn() {
+			return errRebaselineSource
+		}
+		if got, e := readLive(c); e != nil || got != live {
+			return errRebaselineSource
+		}
+		return nil
+	}); e != nil {
+		return attempt, rebaselineStop("rebaseline_auto_retarget_failed", "retarget of unprepared attempt "+attempt.OperationID+" to live schema "+live+" refused (attempt child not unprepared, anchor auto off or schema moved)")
+	}
+	next, e := resolveRebaselineAttempt(state, cfg)
+	if e != nil || next.OperationID != attempt.OperationID || next.TargetSchema != live || next.SchemaRetarget == nil {
+		return attempt, rebaselineStop("rebaseline_auto_retarget_failed", "retarget recorded but the attempt chain does not resolve to it")
+	}
+	return next, nil
 }
 
 func schemaSelection(cfg loadedPhysical, op, target string) rebaselineSchemaSelection {
@@ -269,5 +438,8 @@ func rebaselineAnchorMatchesAttempt(state string, cfg loadedPhysical, operationI
 	if attempt.ContinuationApproval != nil && (anchor.RetryContinuationApproval == nil || *anchor.RetryContinuationApproval != *attempt.ContinuationApproval) {
 		return false
 	}
-	return attempt.SchemaRetarget == nil || (anchor.RetrySchemaApproval != nil && *anchor.RetrySchemaApproval == *attempt.SchemaRetarget)
+	// Automatic mode: the recorded retarget itself was fenced against the
+	// previous authority-abandoned preparation; no manual grant is required.
+	return attempt.SchemaRetarget == nil || anchor.AutoRebaseline ||
+		(anchor.RetrySchemaApproval != nil && *anchor.RetrySchemaApproval == *attempt.SchemaRetarget)
 }

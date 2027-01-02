@@ -552,9 +552,9 @@ test('database join cannot silently issue an independent pairing invitation', as
   assert.equal((await f.owner('/v1/pairings',{...input,database:'new'})).status,201)
 })
 
-test('one-token database join durably binds verified recovery key and queues only exact private authorization', async () => {
+for (const updates of [{GATE_PHYSICAL_MIRROR_ENABLED:'true'}] as Record<string,unknown>[]) test('one-token database join durably binds verified recovery key and queues only exact private authorization ('+Object.keys(updates)[0]+')', async () => {
   const f=await testFixture({NODE_REQUEST_AUTH:'proof-v1',GATE_MACHINE_INGRESS_ENABLED:'true',GATE_MACHINE_ORIGIN:addr,
-    GATE_DATABASE_JOIN_ENABLED:'true',GATE_JOIN_CHALLENGE_INGRESS_ENABLED:'true',JOIN_REVOKER:{revokeNode(){}},LOGICAL_REVOKER:{revokeNode(){}},ENROLLED_SYNC_CHUNK_IDENTITY:'true',GATE_LOGICAL_SYNC_INGRESS_ENABLED:'true',LOGICAL_DELIVERY:{publish(){},pull(){},download(){}},DATABASE_JOIN_CHALLENGE:{challengeSource(){},challengeRecipient(){},offerChallenge(){},answerChallenge(){}},SYNC_AUTHORITY_STATUS_MODE:'production',SYNC_AUTHORITY_GRAPH_ID:'a'.repeat(64),
+    GATE_DATABASE_JOIN_ENABLED:'true',GATE_JOIN_CHALLENGE_INGRESS_ENABLED:'true',JOIN_REVOKER:{revokeNode(){}},LOGICAL_REVOKER:{revokeNode(){}},ENROLLED_SYNC_CHUNK_IDENTITY:'true',...updates,DATABASE_JOIN_CHALLENGE:{challengeSource(){},challengeRecipient(){},offerChallenge(){},answerChallenge(){}},SYNC_AUTHORITY_STATUS_MODE:'production',SYNC_AUTHORITY_GRAPH_ID:'a'.repeat(64),
     GATE_CHUNK_INGRESS_ENABLED:'true',GATE_KEY_ENVELOPE_INGRESS_ENABLED:'true',
     CHUNK_COORDINATOR:{},CHUNK_RECIPIENT_COORDINATOR:{},KEY_ENVELOPE_PUBLISHER:{},KEY_ENVELOPE_RECIPIENT:{}})
   f.options.machineHeartbeat=true
@@ -642,7 +642,7 @@ test('one-token database join durably binds verified recovery key and queues onl
   const pack=await issued.json()
   const payload=JSON.parse(Buffer.from(pack.pairingToken.slice('wickpair1.'.length),'base64url').toString())
   assert.deepEqual(Object.keys(payload),['origin','workspace','ticket','expiresAt'])
-  assert.equal(payload.expiresAt-f.options.now(),300_000)
+  assert.equal(payload.expiresAt-f.options.now(),24*60*60_000) // join-policy JOIN_STEP_TTL_MS
   assert.equal(revision(source.node.id),1)
   assert.deepEqual(wakeCalls,[[source.node.id]])
   assert.equal(issues,1)
@@ -713,14 +713,14 @@ test('one-token database join durably binds verified recovery key and queues onl
   assert.ok((await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})).status>=400);
   const challengeResponse=await f.owner('/v1/pairings/challenge',{label:'new recipient',sourceNode:source.node.id},{'cf-access-jwt-assertion':'fixture-verified-owner'});
   assert.equal(challengeResponse.status,200);const challenge=await challengeResponse.json();
-  assert.equal(challenge.nonce,nonce);assert.equal(challengeIntent.ticketHash,await digest(challenge.ticket));assert.equal(challengeLabel,'new recipient');assert.equal(challengeIntent.expiresAt,challenge.expiresAt);assert.equal(challenge.expiresAt-challenge.issuedAt,300000);
+  assert.equal(challenge.nonce,nonce);assert.equal(challengeIntent.ticketHash,await digest(challenge.ticket));assert.equal(challengeLabel,'new recipient');assert.equal(challengeIntent.expiresAt,challenge.expiresAt);assert.equal(challenge.expiresAt-challenge.issuedAt,24*60*60_000);
   // The authority double already verifies the owner proof; explicitly check
   // the exact challenge is forwarded, independent of old Access freshness.
   const issueBefore=f.env.DATABASE_JOIN_AUTHORITY.issue;
   f.env.DATABASE_JOIN_AUTHORITY.issue=async(i,p)=>{assert.equal(i.ticketHash,challengeIntent.ticketHash);assert.equal(i.expiresAt,challengeIntent.expiresAt);assert.deepEqual(p.joinPasskey,{label:'new recipient',nonce,assertion:{fixture:true}});return issueBefore(i,p)};
   const scoped={...invite,dataset:'all',passkey:{ticket:challenge.ticket,expiresAt:challenge.expiresAt,nonce,assertion:{fixture:true}}};
   const completed=await f.owner('/v1/pairings',scoped,{'cf-access-jwt-assertion':'fixture-verified-owner'});
-  assert.equal(completed.status,201);const paired=await completed.json();assert.match(paired.pairingToken,/^wickpair2\./);assert.ok(paired.expiresAt>paired.serverTime&&paired.expiresAt-paired.serverTime<=300000);
+  assert.equal(completed.status,201);const paired=await completed.json();assert.match(paired.pairingToken,/^wickpair2\./);assert.ok(paired.expiresAt>paired.serverTime&&paired.expiresAt-paired.serverTime<=24*60*60_000);
   f.env.DATABASE_JOIN_AUTHORITY.issue=issueBefore;
   f.options.freshOwner=f.options.owner;delete f.env.GATE_JOIN_PASSKEY_REQUIRED;
   f.env.GATE_JOIN_BOOTSTRAP_PINS=JSON.stringify({...pinBundle,joinPublicDER:pubs[0]});assert.equal((await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})).status,409);
@@ -744,12 +744,13 @@ test('one-token database join durably binds verified recovery key and queues onl
   f.env.DATABASE_JOIN_AUTHORITY.queueJoin=async(dec,rec)=>({status:'challenged',ticketHash:dec.ticketHash,nodeId:rec.nodeId,recoveryFingerprint:rec.recoveryFingerprint,receiptDigest:dec.receiptDigest});
   const retried=await beat(recipient.node,recipient.token,keys,6,body);assert.equal((await retried.json()).databaseJoin.state,'awaiting-recovery-proof');
   // A valid signed invitation may still expire while advisory scheduling
-  // is waiting. The original five-minute window must not be extended.
+  // is waiting. The original Join step window (join-policy JOIN_STEP_TTL_MS,
+  // 24h) must not be extended.
   delete f.env.GATE_JOIN_PASSKEY_REQUIRED
   f.env.GATE_JOIN_BOOTSTRAP_PINS=JSON.stringify(pinBundle)
   const previousRevision=revision(source.node.id)
   const previousWakeCount=wakeCalls.length
-  f.options.wake.prepare=async()=>{f.advance(300_001)}
+  f.options.wake.prepare=async()=>{f.advance(24*60*60_000+1)}
   const late=await f.owner('/v1/pairings',invite,{'cf-access-jwt-assertion':'fixture-verified-owner'})
   assert.equal(late.status,409)
   assert.equal(revision(source.node.id),previousRevision)
@@ -1315,3 +1316,31 @@ test('successor owner action changes only active exact same-node claim, preserve
   )
   assert.equal(approvals, 1)
 })
+
+test("positive liveness cache: only live is remembered, for a bounded TTL",async()=>{
+ const {cachedLive,rememberLive,LIVE_CACHE_MS}=await import("../src/live-cache.ts");
+ const t0=1_000_000;
+ assert.equal(cachedLive("ws\0node-live",t0),false);
+ rememberLive("ws\0node-live",t0);
+ assert.equal(cachedLive("ws\0node-live",t0+LIVE_CACHE_MS-1),true);
+ assert.equal(cachedLive("ws\0node-live",t0+LIVE_CACHE_MS),false);
+ assert.equal(cachedLive("ws\0node-live",t0+1),false,"expired entries are dropped, not revived");
+});
+
+test("validator identity cache: one DO read per TTL, concurrent callers share it, denials never cached",async()=>{
+ const {cachedIdentity,LIVE_CACHE_MS}=await import("../src/live-cache.ts");
+ const t0=2_000_000;let reads=0;
+ const live=async()=>{reads++;return {nodeId:"n",live:true};};
+ const all=await Promise.all(Array.from({length:15},()=>cachedIdentity("k-live",live,t0)));
+ assert.equal(reads,1);assert.ok(all.every(v=>(v as any).live===true));
+ await cachedIdentity("k-live",live,t0+LIVE_CACHE_MS-1);assert.equal(reads,1);
+ await cachedIdentity("k-live",live,t0+LIVE_CACHE_MS);assert.equal(reads,2,"expired entry reloads");
+ let denied=0;const deny=async()=>{denied++;return null;};
+ assert.equal(await cachedIdentity("k-deny",deny,t0),null);
+ assert.equal(await cachedIdentity("k-deny",deny,t0+1),null);
+ assert.equal(denied,2,"a denial is never cached");
+ let thrown=0;const boom=async()=>{thrown++;throw new Error("registry down");};
+ await assert.rejects(cachedIdentity("k-err",boom,t0),{message:"registry down"});
+ await assert.rejects(cachedIdentity("k-err",boom,t0+1),{message:"registry down"});
+ assert.equal(thrown,2);
+});

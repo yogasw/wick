@@ -40,11 +40,11 @@ The older one-command shortcuts still work on supported Linux installations:
 ::: code-group
 
 ```bash [Prebuilt (Linux)]
-curl -fsSL https://yogasw.github.io/wick/install.sh | sh -s -- --control-plane
+curl -fsSL https://yogasw.github.io/wick/install.sh | sh -s -- --with-service control_plane
 ```
 
 ```bash [Source (Linux)]
-curl -fsSL https://yogasw.github.io/wick/deploy-from-source.sh | bash -s -- --control-plane
+curl -fsSL https://yogasw.github.io/wick/deploy-from-source.sh | bash -s -- --with-service control_plane
 ```
 
 :::
@@ -57,7 +57,7 @@ If a package or capability is unavailable, use the matching newer source/release
 or explicitly update the service, then check again:
 
 ```bash
-wick-agent plugin control-plane-status
+wick-agent plugin setup-status control_plane
 ```
 
 Use only a release/source ref that contains this new handoff. For low-resource
@@ -75,8 +75,8 @@ agent session or an installer pipeline), use the hidden terminal prompt:
 wick-agent plugin setup control_plane --confirm-exclusions
 ```
 
-The legacy `plugin control-plane-pair` and `plugin control-plane-status` commands
-remain available for older compatible Control Plane binaries.
+Older Control Plane binaries without the generic local-setup protocol must be
+updated first; the legacy `control-plane-*` commands were removed.
 
 Only pass `--confirm-exclusions` if local device state and credential storage
 are deliberately excluded from backup/restore. Paste the single token at the

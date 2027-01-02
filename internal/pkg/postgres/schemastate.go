@@ -30,12 +30,12 @@ import (
 // schemaEpoch folds the hand-written DDL into the fingerprint. Hashing the
 // models covers AutoMigrate's input, but not the raw statements that run
 // after it in migrate() — DropStaleProfileKeyIndex, idx_storage_tree,
-// idx_agent_delegations_root_handle. Those are idempotent and stay on the
-// hot path, but if one is EDITED its new form must be applied everywhere,
+// idx_agent_delegations_root_handle, DropRetiredJoinTables. Those are
+// idempotent and stay on the hot path, but if one is EDITED its new form must be applied everywhere,
 // and self-healing ones (idx_storage_tree installs once duplicates are
 // cleared) must keep re-running. Bump this when that hand-written DDL
 // changes shape; model changes need no bump.
-const schemaEpoch = 1
+const schemaEpoch = 2
 
 // migratedModels is the single source of truth for what Migrate manages.
 // migrate() feeds it to AutoMigrate and modelFingerprint hashes it, so the
@@ -59,8 +59,6 @@ var migratedModels = []any{
 	&entity.Job{},
 	&entity.JobRun{},
 	&entity.Connector{},
-	&entity.ConnectorJoinMapping{},
-	&entity.ConnectorJoinReceipt{},
 	&entity.ConnectorOperation{},
 	&entity.ConnectorRun{},
 	&entity.ConnectorRunLend{},

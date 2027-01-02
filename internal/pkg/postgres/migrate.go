@@ -33,6 +33,17 @@ func DropStaleProfileKeyIndex(db *gorm.DB) {
 	}
 }
 
+// DropRetiredJoinTables removes the connector Join mapping/receipt tables
+// left by the retired logical Join path. IF EXISTS keeps it a no-op on
+// databases that never had them; both tables held only Join bookkeeping.
+func DropRetiredJoinTables(db *gorm.DB) {
+	for _, t := range []string{"connector_join_mappings", "connector_join_receipts"} {
+		if res := db.Exec(`DROP TABLE IF EXISTS ` + t); res.Error != nil {
+			log.Warn().Err(res.Error).Str("component", "migrate").Str("table", t).Msg("could not drop retired join table")
+		}
+	}
+}
+
 // migrated records which databases this process has already migrated,
 // keyed by DSN.
 //
@@ -189,6 +200,7 @@ func migrate(db *gorm.DB) {
 	// to exist before the single-column one is removed, so the table is
 	// never briefly without a uniqueness guard on the key.
 	DropStaleProfileKeyIndex(db)
+	DropRetiredJoinTables(db)
 
 	// Create adjacency-list unique index — not managed by AutoMigrate.
 	// Soft-fail: a DB with duplicate (provider, instance, parent_id, name)

@@ -46,6 +46,10 @@ func (c *JoinChunkCache) request(index int) (ImmutableChunkRequest, error) {
 	}
 	return immutableChunkRequest(c.manifest, c.digest, index)
 }
+
+// Request returns the exact manifest-pinned request for one chunk, so a bulk
+// reader can ask for a range and still verify each chunk locally.
+func (c *JoinChunkCache) Request(index int) (ImmutableChunkRequest, error) { return c.request(index) }
 func (c *JoinChunkCache) path(index int) string {
 	return filepath.Join(c.dir, c.digest+"-"+strconv.Itoa(index)+".cipher")
 }

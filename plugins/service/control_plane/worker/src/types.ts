@@ -150,7 +150,10 @@ export interface WorkerEnv {
   GATE_MACHINE_ORIGIN?: string
   GATE_DATABASE_JOIN_ENABLED?: string
   GATE_JOIN_PASSKEY_REQUIRED?:string
-  JOIN_INVITATION_APPROVAL?:{begin(intent:unknown,label:unknown,proof:unknown):Promise<unknown>}
+  JOIN_INVITATION_APPROVAL?:{begin(intent:unknown,label:unknown,proof:unknown):Promise<unknown>;
+    joinAutoUpdate?(ticketHash:string,change:'progress'|'complete'|'revoke'):Promise<boolean>;
+    joinAutoStatus?(ticketHash:string):Promise<{window:string|null;until:number|null;active?:boolean;reason?:string;lastProgressAt?:number;lastDenied?:{reason:string;at:number}}|null>}
+  GATE_JOIN_AUTO_RESUME_ENABLED?:string
   GATE_LOGICAL_JOIN_TOKEN_ENABLED?:string
   GATE_LOGICAL_JOIN_AUTO_SOURCE_ENABLED?:string
   GATE_JOIN_BOOTSTRAP_PINS?:string
@@ -166,7 +169,7 @@ export interface WorkerEnv {
   GATE_KMS_UNLOCK_POLICY_ENABLED?:string
   KMS_NODE_APPROVAL?:{stageRegistration?(intent:unknown,credential:unknown,encryptedBundles:unknown):Promise<unknown>;requestRoutine(intent:unknown,credential:unknown):Promise<unknown>;releaseRoutine(intent:unknown,credential:unknown,sessionPublic:string,sessionSignature:string):Promise<unknown>}
   JOIN_R2_ENVELOPE?:JoinR2EnvelopeRPC&{rebaselineValidation?(operation:string,intent:string,credential:string,
-      body?:Uint8Array):Promise<string|Uint8Array>}
+      body?:Uint8Array):Promise<string|Uint8Array>;rebaselineValidationBulk?(request:string):Promise<Uint8Array>}
   JOIN_R2_CHUNK_READER?:JoinR2ChunkRPC
   JOIN_R2_RESTORE_OWNER?:{approve(intent:JoinRestoreIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof):Promise<unknown>;status?(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<{state:string;renewalScope?:JoinRestoreRenewalScope;recoveryIdentity?:JoinRecoveryIdentity;preview?:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}}>}
   JOIN_R2_SOURCE_EVIDENCE?:{evidence(workspace:string,source:string,dataset:string,graph:string):Promise<JoinSourceEvidence|null>}
@@ -178,6 +181,7 @@ export interface WorkerEnv {
   CHUNK_COORDINATOR?: ChunkCoordinatorRPC
   CHUNK_RECIPIENT_COORDINATOR?: ChunkRecipientRPC
   GATE_LOGICAL_SYNC_INGRESS_ENABLED?: string
+  GATE_PHYSICAL_MIRROR_ENABLED?: string
   LOGICAL_DELIVERY?: LogicalDeliveryRPC
   GATE_LOGICAL_MAPPING_SETUP_ENABLED?: string
   GATE_LOGICAL_MATCH_ENABLED?: string

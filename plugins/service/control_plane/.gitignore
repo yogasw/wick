@@ -4,3 +4,4 @@ worker/.deploy.*.toml
 
 node_modules/
 bun.lock
+deploy.workers.json

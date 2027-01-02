@@ -1,3 +1,4 @@
+import {JOIN_STEP_TTL_MS} from "./join-policy.ts";
 // Isolated join-authorization protocol pilot. Not registered on any public
 // route and not a grant issuer. A verified claim is only permission to ask
 // authorized custody to prepare a new recipient-bound snapshot.
@@ -31,7 +32,7 @@ const fingerprint = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const deny = () => new Error("database_join_not_authorized");
 const encoder = new TextEncoder();
 const claimKey = (hash: string) => "device-join-claim:" + hash;
-const MAX_TTL_MS = 5 * 60_000;
+const MAX_TTL_MS = JOIN_STEP_TTL_MS;
 
 function canonical(input: JoinAuthorization): JoinAuthorization {
   const {purpose,workspace,dataset,sender,manifestDigest,receiptDigest,generation,keyEpoch,ticketDigest,expiresAt} = input;

@@ -3,6 +3,8 @@ package nodeclient
 import (
 	"context"
 	"encoding/json"
+	"time"
+
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/chunkwire"
 )
 
@@ -19,10 +21,7 @@ func (s *Session) UseChunkAuthorization(ctx context.Context, workspace, node str
 		index := *i.Index
 		i.Index = &index
 	}
-	limit := requestLimit
-	if i.Action == "ensure" || i.Action == "ensure_range" {
-		limit = compactChunkRequestLimit
-	}
+	limit := chunkRequestLimit(i.Action)
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	return s.withNodeSequence(ctx, func(sequence uint64) error {
@@ -41,4 +40,15 @@ func (s *Session) UseChunkAuthorization(ctx context.Context, workspace, node str
 		}
 		return submit(ctx, SyncAuthorization{s.nodeID, s.token, sequence, proof}, i)
 	})
+}
+
+// chunkRequestLimit selects the request bound for one chunk action.
+func chunkRequestLimit(action string) time.Duration {
+	switch action {
+	case "ensure", "ensure_range":
+		return compactChunkRequestLimit
+	case "receipt", "begin", "commit", "renew_receipt":
+		return chunkControlRequestLimit
+	}
+	return requestLimit
 }

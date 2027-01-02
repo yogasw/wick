@@ -94,7 +94,8 @@ test('fresh Join and existing Merge both require a live eligible source and neve
   const {pairingIntent}=await import('../src/owner-view.ts');
   const source={id:'source-kilo',revokedAt:null,lastSeen:now()};
   const infra={logicalJoinToken:true};
-  for(const mode of ['join','merge']){
+  assert.deepEqual(pairingIntent('merge','source-kilo',infra,[source]),{available:false,usesSource:false,sourceNode:null,reason:'merge_deferred'});
+  for(const mode of ['join']){
     assert.deepEqual(pairingIntent(mode,'source-kilo',infra,[source]),{available:true,usesSource:true,sourceNode:'source-kilo'});
     assert.deepEqual(pairingIntent(mode,'source-kilo',null,[source]),{available:false,usesSource:true,sourceNode:null});
     assert.equal(pairingIntent(mode,'',infra,[source]).available,false);

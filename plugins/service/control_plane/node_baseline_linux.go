@@ -100,7 +100,13 @@ func (b *nodeBaselineBindings) complete() bool {
 }
 func (p nodeBaselinePolicy) validTime() bool {
 	now := time.Now().Unix()
-	return p.IssuedAt > 0 && p.IssuedAt <= now && p.ExpiresAt > now && p.ExpiresAt-p.IssuedAt <= 24*60*60
+	return p.validWindow() && p.IssuedAt <= now && p.ExpiresAt > now
+}
+
+// validWindow: the signed issued/expires pair is well formed (positive,
+// ordered, at most 24h) regardless of the current time.
+func (p nodeBaselinePolicy) validWindow() bool {
+	return p.IssuedAt > 0 && p.ExpiresAt > p.IssuedAt && p.ExpiresAt-p.IssuedAt <= 24*60*60
 }
 func nodeBaselinePath(path string) bool {
 	return filepath.IsAbs(path) && filepath.Clean(path) == path && path != "/"
@@ -147,8 +153,17 @@ func readNodeBaselinePolicy(ctx context.Context, o nodeOptions, workspace, nodeI
 }
 
 func validateLocalBaselinePolicy(o nodeOptions, workspace, nodeID string, p nodeBaselinePolicy) error {
+	if !p.validTime() {
+		return errBaselinePolicy
+	}
+	return validateLocalBaselinePolicyShape(o, workspace, nodeID, p)
+}
+
+// validateLocalBaselinePolicyShape is validateLocalBaselinePolicy without the
+// current-time check (the issued/expires pair must still be well formed).
+func validateLocalBaselinePolicyShape(o nodeOptions, workspace, nodeID string, p nodeBaselinePolicy) error {
 	if p.Format != nodeBaselinePolicyVersion || p.Workspace != workspace || p.NodeID != nodeID ||
-		!syncReference.MatchString(p.Revision) || !p.validTime() || (!p.AllowBackup && !p.AllowRestore) ||
+		!syncReference.MatchString(p.Revision) || !p.validWindow() || (!p.AllowBackup && !p.AllowRestore) ||
 		p.Capture.Scope.Workspace != workspace || p.Capture.Scope.Sender != nodeID || p.Capture.Scope.Receiver != nodeID ||
 		p.Capture.Scope.Dataset != "all" || p.Capture.Scope.PlainBytes != 0 || p.Capture.GraphID != p.GraphID || p.Capture.PolicyEpoch != p.RemotePolicyEpoch || p.Capture.Generation == 0 ||
 		p.Capture.Generation > (1<<53)-1 || p.Capture.KeyEpoch == 0 || !syncReference.MatchString(p.Capture.Scope.SnapshotID) ||
@@ -615,7 +630,7 @@ func runAuthorizedBaselineNode(ctx context.Context, op string, session *nodeclie
 			receipt, err = snapshotstream.SendChunkedBaselineWithRetry(ctx, p.Capture.SpoolPath, intent, authorizeDelivery, bound, authority, time.Now)
 		}
 		if err != nil {
-			return fmt.Errorf("full baseline delivery unacknowledged at %s; exact ciphertext retained for authorized retry", deliveryStage)
+			return fmt.Errorf("full baseline delivery unacknowledged at %s (%s); exact ciphertext retained for authorized retry", deliveryStage, snapshotstream.ChunkDeliveryCause(err))
 		}
 		ack = nodeBaselineAck{ManifestSHA256: prepared.ManifestSHA256, Receipt: *receipt}
 		if !validBaselineAck(prepared, authority, ack) || j.record("receipt", ack) != nil {

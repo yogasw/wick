@@ -447,8 +447,10 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     let candidateUse=false,candidateClock=Date.now(),recoveryCheckingReads=0;
     let configuredTargetSchema: string|undefined = "9".repeat(64);
     assert.notEqual(configuredTargetSchema,source.capture.ExpectedSchema);
+    let candidateAuto=false,candidateNeverActivated:undefined|((op:string,digest:string)=>Promise<boolean>);
     const candidate=createRebaselineCandidateAuthority({store,workspace,graphId:graph,ownerPublicJWK:ownerPin,now:()=>candidateClock,
-        get targetSchema(){return configuredTargetSchema;},
+        get targetSchema(){return configuredTargetSchema;},get autoApprove(){return candidateAuto;},
+        get signedNeverActivated(){return candidateNeverActivated;},
         ownerFingerprint:ownerFP,sourcePin:JSON.stringify(sourcePin),live:async(w,n)=>active&&w===workspace&&(n===node||
         (validatorLive&&n===validator.nodeId)),validatorIdentity:async(w,n,g)=>w===workspace&&n===node&&g===graph?
         validator:null,authenticate:async(w,n,intent,cred)=>{if(candidateUse||w!==workspace||n!==node||
@@ -561,10 +563,31 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
       {status:'retained',operationId:shortOp,preparationSHA256:await nativeRebaselinePreparationDigest(shortNative.preparation),
         proposalSHA256:shortResult.proposalSHA256});
     assert.deepEqual(store.get(ownerOp),fakeChallenge);
-    // Model an independently expired never-consumed challenge in this isolated fixture.
-    store.put(ownerOp,{...fakeChallenge,phase:'challenge'});
+    // Expired auto-signed approval whose activation never started: retained
+    // unless auto mode AND independent never-activated evidence agree.
+    const {rebaselineAutoActor}=await import('./rebaseline-approval.ts');
+    const signedRow={proposalSHA256:shortResult.proposalSHA256,phase:'signed',actor:rebaselineAutoActor,
+      intentDigest:'A'.repeat(43),jwtDigest:'4'.repeat(64),expiresAt:(sec+60)*1000,
+      signed:{proposal:{operationId:shortOp,expiresAt:sec+120},witness:{proposalSHA256:shortResult.proposalSHA256}}};
+    store.put(ownerOp,signedRow);
+    const retained={status:'retained',operationId:shortOp,preparationSHA256:await nativeRebaselinePreparationDigest(shortNative.preparation),
+        proposalSHA256:shortResult.proposalSHA256};
+    candidateUse=false;
+    assert.deepEqual(await candidate.recoverExpired(shortNative.preparation,await recoveryProof(shortNative.preparation)),retained);
+    candidateAuto=true;candidateNeverActivated=async()=>false;candidateUse=false;
+    assert.deepEqual(await candidate.recoverExpired(shortNative.preparation,await recoveryProof(shortNative.preparation)),retained);
+    candidateNeverActivated=async(op,digest)=>op===shortOp&&digest===shortResult.proposalSHA256;
+    store.put(ownerOp,{...signedRow,actor:'owner'});candidateUse=false;
+    assert.deepEqual(await candidate.recoverExpired(shortNative.preparation,await recoveryProof(shortNative.preparation)),retained,
+      'an owner-signed approval is never released by this path');
+    store.put(ownerOp,{...signedRow,signed:{...signedRow.signed,proposal:{operationId:shortOp,expiresAt:sec+600}}});candidateUse=false;
+    assert.deepEqual(await candidate.recoverExpired(shortNative.preparation,await recoveryProof(shortNative.preparation)),retained,
+      'a signed approval that has not expired is never released');
+    store.put(ownerOp,signedRow);
     candidateUse=false;
     const released=await candidate.recoverExpired(shortNative.preparation,await recoveryProof(shortNative.preparation));
+    assert.equal(store.get<{released?:string}>('rebaseline:abandoned-preparation:'+shortOp)?.released,'expired-signed-never-activated');
+    candidateAuto=false;candidateNeverActivated=undefined;
     assert.deepEqual(released,{status:'expired-unsigned-abandoned',operationId:shortOp,
       preparationSHA256:await nativeRebaselinePreparationDigest(shortNative.preparation),
       proposalSHA256:shortResult.proposalSHA256});
@@ -831,10 +854,36 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     await assert.rejects(baseline.begin(stagedRaw,stagedDigest,stagedProof('begin')));
       assert.equal(chunkWrites,initialWrites);
     await assert.rejects(baseline.stageRebaseline({...signedApproval,signature:'A'.repeat(86)}));
+    // Cheap readbacks report nothing before the full staging authorities ran.
+    assert.equal(await envelopeRegistry.rebaselineStaged(signedApproval),false);
+      assert.equal(baseline.rebaselineStaged(signedApproval),false);
     const stagedEnvelopeStatus=await envelopeRegistry.stageRebaseline(signedApproval);
       assert.equal(stagedEnvelopeStatus.created,true);
+    assert.equal(await envelopeRegistry.rebaselineStaged(signedApproval),true);
+      assert.equal(baseline.rebaselineStaged(signedApproval),false);
+    // Linked retry after a signed release: the expired earlier attempt still
+    // holds the per-target stage slot (the slot key has no key id). With an
+    // activation decision row it stays held (named refusal); released and
+    // never decided, the slot is reclaimed for this exact new approval.
+    const slotKey='chunk:rebaseline:slot:'+JSON.stringify([workspace,'all',node,node]),heldId='0'.repeat(64);
+    store.put('chunk:rebaseline:stage:'+heldId,{approval:{...signedApproval,proposal:{...signedApproval.proposal,
+        operationId:'1'.repeat(64),expiresAt:1},witness:{...signedApproval.witness,proposalSHA256:heldId}},fence:{}});
+    store.put(slotKey,heldId);
+    store.put('chunk:rebaseline:decision:'+heldId,{phase:'prepared'});
+    await assert.rejects(baseline.stageRebaseline(signedApproval),{message:'chunk_denied:stage_slot_held'});
+    assert.equal(store.get(slotKey),heldId);
+    store.remove('chunk:rebaseline:decision:'+heldId);
     const stagedStatus=await baseline.stageRebaseline(signedApproval);
       assert.equal(stagedStatus.status,'staged');
+    assert.equal(store.get(slotKey),signedApproval.witness.proposalSHA256);
+    assert.deepEqual((store.get('chunk:rebaseline:slot-released:'+heldId) as {releasedFor:string}).releasedFor,
+      signedApproval.witness.proposalSHA256);
+    assert.equal(baseline.rebaselineStaged(signedApproval),true);
+    // Exact match only: another signature or operation is never "staged".
+    for(const other of [{...signedApproval,signature:'A'.repeat(86)},{...signedApproval,proposal:{...signedApproval.proposal,
+        expiresAt:signedApproval.proposal.expiresAt-1}}]){
+      assert.equal(await envelopeRegistry.rebaselineStaged(other),false);
+        assert.equal(baseline.rebaselineStaged(other),false);}
       assert.deepEqual(await baseline.stageRebaseline(signedApproval),stagedStatus);
     assert.deepEqual(store.get(originalHeadKey),originalHead);
       assert.deepEqual(store.get(legacyRuleKey),originalRule);
@@ -1407,4 +1456,21 @@ test('machine initialization requires both separate authorities unless explicitl
     await assert.rejects(authority.ensureInitialized(chain,'proof'));
     assert.deepEqual(calls.splice(0),['proof','combined','proof','combined']);
   }finally{db.close();}
+});
+
+test("physical delta mirror reader: only an approved live mirror may read the source chain",async()=>{
+  const {createPhysicalAuthority}=await import("./physical-delta-authority.ts");
+  const calls:string[]=[];
+  const store={atomic:(f:any)=>f(store),get:()=>undefined,put:()=>{},remove:()=>{},list:()=>[]} as any;
+  const mk=(mirrorReader?:any)=>createPhysicalAuthority({store,approveRoot:async()=>true,authorize:async()=>true,
+    authenticate:async(actor:string)=>{calls.push(actor);return true;},storeAndVerify:async()=>{throw Error("unused");},
+    sign:async()=>"",verifySignature:async()=>true,...(mirrorReader?{mirrorReader}:{})} as any);
+  const chain={workspace:"lab",sender:"source-a",receiver:"source-a",dataset:"sqlite-db",keyId:"delta-key",keyEpoch:1,graphId:"a".repeat(64),rootReceiptSHA256:"b".repeat(64),policyEpoch:1};
+  // No mirror reader configured: a different actor is refused with a reason, before authentication.
+  await assert.rejects(mk().next(chain as any,2,{},"mirror-b"),/physical_mirror_not_allowed/);
+  await assert.rejects(mk(async()=>false).next(chain as any,2,{},"mirror-b"),/physical_mirror_not_allowed/);
+  assert.deepEqual(calls,[]);
+  // Approved mirror authenticates as itself (then the chain head check applies).
+  await assert.rejects(mk(async(w:string,a:string)=>w==="lab"&&a==="mirror-b").next(chain as any,2,{},"mirror-b"));
+  assert.deepEqual(calls,["mirror-b"]);
 });

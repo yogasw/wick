@@ -1,3 +1,4 @@
+import {memoizedLiveness} from "../worker/src/live-cache.ts";
 import {createEnvelopeReadiness} from "./key-envelope-contract.ts";
 import type {EnvelopeReplicaDiagnostic} from "./key-envelope-contract.ts";
 import {decodeRebaselineRPC,orderedRebaselineRPCApproval,orderedRebaselineRPCActivation} from "./rebaseline-rpc.ts";
@@ -42,6 +43,8 @@ interface Env {
       rebaselineReady?():Promise<boolean>};
   KEY_ENVELOPE_R2_REQUIRED?:string;
   KEY_ENVELOPE_REGISTRY?:DurableObjectNamespace<KeyEnvelopeRegistry>;
+  // Authority JoinMirrorAuthority: approved shared-key mirror (released, not revoked).
+  JOIN_MIRROR?:{sharedKeyMirror(workspace:string,node:string):Promise<boolean>};
   SYNC_NODE_IDENTITY?:{
     authenticateIntent(workspace:string,node:string,token:unknown,sequence:unknown,proof:unknown,intent:string):Promise<{workspace:string,nodeId:string}|null>;
     isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>;
@@ -51,6 +54,9 @@ export class KeyEnvelopeRegistry extends DurableObject<Env>{
   private records:ReturnType<typeof createKeyEnvelopeRegistry>;
   constructor(ctx:DurableObjectState,env:Env){
     super(ctx,env);
+    // One staging/proof pass re-asks the same liveness many times: memoize
+    // positive answers for this isolate (denials are never cached).
+    env={...env,SYNC_NODE_IDENTITY:memoizedLiveness(env.SYNC_NODE_IDENTITY)};
     const w=env.WORKSPACE_ID,ready=env.REBASELINE_OWNER_APPROVAL_ENABLED==="true"&&ctx.id.name===w&&
       env.OWNER_POLICY_STEPUP_STATE&&env.CHUNK_PROGRESS&&env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK&&
       env.REBASELINE_ACTIVATION_PUBLIC_JWK&&env.KEY_ENVELOPE_R2_MIRROR?.verifyRebaseline&&env.KEY_ENVELOPE_R2_MIRROR.mirrorRebaseline;
@@ -60,6 +66,7 @@ export class KeyEnvelopeRegistry extends DurableObject<Env>{
         };
     this.records=createKeyEnvelopeRegistry({
       store:new SQLiteStore(ctx.storage),
+      sharedKeyMirror:env.JOIN_MIRROR?async(workspace,node)=>await env.JOIN_MIRROR!.sharedKeyMirror(workspace,node)===true:undefined,
       workspaceRecoveryFingerprint:env.WORKSPACE_RECOVERY_DEPOSIT_ENABLED==="true"?env.WORKSPACE_RECOVERY_FINGERPRINT:undefined,
       authenticate:async(workspace,actor,intent,credential:any)=>{
         if(env.KEY_ENVELOPE_ENABLED!=="true"||workspace!==env.WORKSPACE_ID||!env.SYNC_NODE_IDENTITY||credential?.nodeId!==actor)return false;
@@ -143,6 +150,9 @@ export class KeyEnvelopeRegistry extends DurableObject<Env>{
   stageRebaseline(...a:Parameters<typeof this.records.stageRebaseline>){this.rebaselineEnabled();
       a[0]=orderedRebaselineRPCApproval(a[0]);
       return this.records.stageRebaseline(...a);}
+  rebaselineStaged(...a:Parameters<typeof this.records.rebaselineStaged>){this.rebaselineEnabled();
+      a[0]=orderedRebaselineRPCApproval(a[0]);
+      return this.records.rebaselineStaged(...a);}
   async publishRebaseline(...a:Parameters<typeof this.records.publishRebaseline>){
     this.rebaselineEnabled();
       this.check(a[1]);
@@ -212,6 +222,7 @@ export class KeyEnvelopeRegistry extends DurableObject<Env>{
   }
   async publish(...args:Parameters<typeof this.records.publish>){this.check(args[0]);await this.requireCustodian(args[0]);return this.records.publish(...args);}
   read(...args:Parameters<typeof this.records.read>){this.check(args[0]);return this.records.read(...args);}
+  readMirror(...args:Parameters<typeof this.records.readMirror>){this.check(args[0]);return this.records.readMirror(...args);}
   // Private DO only, no entrypoint/HTTP exposure. Independent signature,
   // epoch, digest and recipient liveness before returning opaque ciphertext.
   async readWorkspaceRestore(rawIntent:JoinRestoreIntent,signature:string){
@@ -257,6 +268,7 @@ export class KeyEnvelopePublisher extends WorkerEntrypoint<Env>{
 }
 export class KeyEnvelopeRecipient extends WorkerEntrypoint<Env>{
   read(...args:Parameters<KeyEnvelopeRegistry["read"]>){return registry(this.env).read(...args);}
+  readMirror(...args:Parameters<KeyEnvelopeRegistry["readMirror"]>){return registry(this.env).readMirror(...args);}
 }
 // Private Storage-side check: validates the original DO record only. Bind
 // this capability exclusively to ciphertext Storage, not the public Gate.

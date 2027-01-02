@@ -13,7 +13,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/yogasw/wick/pkg/replica"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -43,12 +42,12 @@ func sourceJoinEvidence(o nodeOptions, dir *os.File, d nodeclient.JoinDecision) 
 			return e
 		}
 		if !sourceJoinDecisionMatchesPhysical(d, cfg) {
-			return errLogicalRuntime
+			return errJoinSourceRuntime
 		}
 		return nil
 	}
 	if d.Workspace != v.policy.Workspace || d.SourceNode != v.policy.NodeID || d.GraphID != v.policy.GraphID || d.Dataset != v.policy.Capture.Scope.Dataset || d.Generation != v.policy.Capture.Generation || d.KeyEpoch != v.policy.Capture.KeyEpoch || d.Strategy != "logical-merge" {
-		return errLogicalRuntime
+		return errJoinSourceRuntime
 	}
 	j, e := baselineJournal(dir, v.policy)
 	if e != nil {
@@ -57,25 +56,25 @@ func sourceJoinEvidence(o nodeOptions, dir *os.File, d nodeclient.JoinDecision) 
 	var intent snapshotstream.BaselineIntent
 	have, e := j.read("intent", &intent)
 	if e != nil || !have || !baselineIntentAllowed(v.policy, intent) {
-		return errLogicalRuntime
+		return errJoinSourceRuntime
 	}
 	var prepared snapshot.PreparedFullBaseline
 	have, e = j.read("prepared", &prepared)
 	if e != nil || !have || !preparedBaselineAllowed(v.policy, intent, prepared) || prepared.ManifestSHA256 != d.ManifestDigest {
-		return errLogicalRuntime
+		return errJoinSourceRuntime
 	}
 	var ack nodeBaselineAck
 	have, e = j.read("receipt", &ack)
 	if e != nil || !have {
-		return errLogicalRuntime
+		return errJoinSourceRuntime
 	}
 	pin, e := readPinnedBaselinePublic(v.trust.ReceiptPublicPath, v.policy.ReceiptFingerprint)
 	if e != nil || !validBaselineAck(prepared, pin, ack) {
-		return errLogicalRuntime
+		return errJoinSourceRuntime
 	}
 	hash, e := sourceJoinReceiptDigest(ack.Receipt.Claims, ack.Receipt.Signature)
 	if e != nil || hash != d.ReceiptDigest {
-		return errLogicalRuntime
+		return errJoinSourceRuntime
 	}
 	return nil
 }
@@ -94,7 +93,7 @@ func sourceJoinDecisionMatchesPhysical(d nodeclient.JoinDecision, cfg loadedPhys
 func sourceJoinProvision(o nodeOptions, dir *os.File, a baselineRootAnchor) (verifiedBaselineProvisioning, bool, error) {
 	var bad verifiedBaselineProvisioning
 	if pending, e := rebaselineSourcePending(o.state); e != nil || pending {
-		return bad, false, errLogicalRuntime
+		return bad, false, errJoinSourceRuntime
 	}
 	raw, e := nodeRead(filepath.Join(o.state, rebaselineActiveFile), rebaselineActiveLimit)
 	if os.IsNotExist(e) {
@@ -107,11 +106,11 @@ func sourceJoinProvision(o nodeOptions, dir *os.File, a baselineRootAnchor) (ver
 	defer clear(raw)
 	var selection nodeclient.RebaselineSourceActivation
 	if !decodeCanonicalBaseline(raw, &selection) {
-		return bad, false, errLogicalRuntime
+		return bad, false, errJoinSourceRuntime
 	}
 	cfg, e := loadPhysicalProvision(o, dir, nodePinned{a.MachineOrigin, a.Workspace, "linux"}, a.NodeID)
 	if e != nil || cfg.root != a || cfg.state == o.state {
-		return bad, false, errLogicalRuntime
+		return bad, false, errJoinSourceRuntime
 	}
 	activation, e := verifyRebaselineActiveReceipt(selection.Activation, cfg.receipt, time.Now().Unix())
 	if e != nil {
@@ -128,11 +127,11 @@ func sourceJoinProvision(o nodeOptions, dir *os.File, a baselineRootAnchor) (ver
 	}
 	defer clear(bundleRaw)
 	if verifyActivatedCustody(a, child, cfg.policy.Source, activation.Body.DecidedAt) != nil {
-		return bad, false, errLogicalRuntime
+		return bad, false, errJoinSourceRuntime
 	}
 	again, e := nodeRead(filepath.Join(child.Name(), productionBundleFile), productionBundleLimit)
 	if e != nil || !bytes.Equal(bundleRaw, again) {
-		return bad, false, errLogicalRuntime
+		return bad, false, errJoinSourceRuntime
 	}
 	defer clear(again)
 	var b baselineProvisioningBundle
@@ -141,7 +140,7 @@ func sourceJoinProvision(o nodeOptions, dir *os.File, a baselineRootAnchor) (ver
 	var c signedBaselineRecoveryCustody
 	var cu baselineRecoveryCustody
 	if !decodeCanonicalBaseline(bundleRaw, &b) || !decodeCanonicalBaseline(b.Trust, &t) || !decodeCanonicalBaseline(t.Trust, &tr) || !decodeCanonicalBaseline(b.Custody, &c) || !decodeCanonicalBaseline(c.Custody, &cu) {
-		return bad, false, errLogicalRuntime
+		return bad, false, errJoinSourceRuntime
 	}
 	return verifiedBaselineProvisioning{bundle: b, trust: tr, policy: cfg.policy.Source, custody: cu, owner: cfg.owner}, true, nil
 }
@@ -164,30 +163,37 @@ func sourceJoinReceiptDigest(claims []json.RawMessage, signature []byte) (string
 const sourceJoinTrustDomain = "wick/control-plane/source-join-trust/v1\x00"
 const sourceJoinResumeTrustDomain = "wick/control-plane/source-join-resume-trust/v1\x00"
 
+// Join policy mirror of sync/join-policy.ts: one signed Join step lives at
+// most joinStepTTLMillis (24h no-progress limit); ceremony slack 5 min.
+const (
+	joinStepTTLMillis     = int64(24 * time.Hour / time.Millisecond)
+	joinCeremonyTTLMillis = int64(5 * time.Minute / time.Millisecond)
+)
+
 // Verify a public, narrowly scoped delegation using the existing root-pinned
 // baseline owner key. The network cannot choose a new root or recovery key.
 func verifySourceJoinTrust(s *nodeclient.SignedSourceJoinTrust, d nodeclient.JoinDecision, a baselineRootAnchor, v verifiedBaselineProvisioning, now time.Time, scope ...nodeclient.JoinChallengeScope) (*ecdsa.PublicKey, error) {
 	if s == nil || v.owner == nil {
-		return nil, errLogicalRuntime
+		return nil, errJoinSourceRuntime
 	}
 	q := s.Claims
 	if !reflect.DeepEqual(q.Decision, d) || d.Strategy != "logical-merge" || d.Workspace != a.Workspace || d.SourceNode != a.NodeID || d.GraphID != a.GraphID || q.Origin != a.MachineOrigin || q.SourceRecoveryFingerprint != v.trust.RecoveryFingerprint || q.SourceRecoveryFingerprint != v.policy.RecoveryFingerprint || q.IssuedAt <= 0 || q.IssuedAt > now.UnixMilli() || q.ExpiresAt <= now.UnixMilli() {
-		return nil, errLogicalRuntime
+		return nil, errJoinSourceRuntime
 	}
 	domain := sourceJoinTrustDomain
 	if q.Resume == nil {
-		if q.ExpiresAt != d.ExpiresAt+300000 || q.IssuedAt >= d.ExpiresAt || d.ExpiresAt-q.IssuedAt > 300000 {
-			return nil, errLogicalRuntime
+		if q.ExpiresAt != d.ExpiresAt+joinCeremonyTTLMillis || q.IssuedAt >= d.ExpiresAt || d.ExpiresAt-q.IssuedAt > joinStepTTLMillis {
+			return nil, errJoinSourceRuntime
 		}
 	} else {
 		domain = sourceJoinResumeTrustDomain
-		if len(scope) != 1 || scope[0].TicketHash != d.TicketHash || scope[0].SourceNode != d.SourceNode || scope[0].RecipientNode != q.Resume.RecipientNode || scope[0].RecoveryFingerprint != q.Resume.RecoveryFingerprint || scope[0].ReceiptDigest != d.ReceiptDigest || !syncReference.MatchString(q.Resume.RecipientNode) || !validReceiverFingerprint(q.Resume.RecipientFingerprint) || !recoveryFingerprint.MatchString(q.Resume.RecoveryFingerprint) || q.ExpiresAt-q.IssuedAt > int64((30*time.Minute)/time.Millisecond) {
-			return nil, errLogicalRuntime
+		if len(scope) != 1 || scope[0].TicketHash != d.TicketHash || scope[0].SourceNode != d.SourceNode || scope[0].RecipientNode != q.Resume.RecipientNode || scope[0].RecoveryFingerprint != q.Resume.RecoveryFingerprint || scope[0].ReceiptDigest != d.ReceiptDigest || !syncReference.MatchString(q.Resume.RecipientNode) || !validReceiverFingerprint(q.Resume.RecipientFingerprint) || !recoveryFingerprint.MatchString(q.Resume.RecoveryFingerprint) || q.ExpiresAt-q.IssuedAt > joinStepTTLMillis {
+			return nil, errJoinSourceRuntime
 		}
 	}
 	body, e := json.Marshal(q)
 	if e != nil || !verifyProvisioningSignature(v.owner, domain, body, s.Signature) {
-		return nil, errLogicalRuntime
+		return nil, errJoinSourceRuntime
 	}
 	ownerDER, e := x509.MarshalPKIXPublicKey(v.owner)
 	if e != nil {
@@ -197,7 +203,7 @@ func verifySourceJoinTrust(s *nodeclient.SignedSourceJoinTrust, d nodeclient.Joi
 	var pin *ecdsa.PublicKey
 	for i, raw := range []string{q.Pins.JoinPublicDER, q.Pins.OwnerPublicDER, q.Pins.ReceiptPublicDER, q.Pins.RemotePublicDER} {
 		if seen[raw] {
-			return nil, errLogicalRuntime
+			return nil, errJoinSourceRuntime
 		}
 		seen[raw] = true
 		p, _, e := parseJoinPin(raw)
@@ -206,7 +212,7 @@ func verifySourceJoinTrust(s *nodeclient.SignedSourceJoinTrust, d nodeclient.Joi
 		}
 		fp, e := nodeclient.Fingerprint(p)
 		if e != nil || fp == a.OwnerFingerprint || fp == a.CustodySignerFingerprint || fp == v.trust.ReceiptFingerprint {
-			return nil, errLogicalRuntime
+			return nil, errJoinSourceRuntime
 		}
 		if i == 0 {
 			pin = p
@@ -224,10 +230,10 @@ func (c *pairingController) sourceJoinAvailable() bool {
 }
 func installSourceJoinTrust(a baselineRootAnchor, v verifiedBaselineProvisioning, q nodeclient.SourceJoinTrustClaims) error {
 	if v.custody.Mode == baselineLocalMode && (!localCustodyDirValid(a.LocalCustodyDir) || verifyLocalCorePins(a) != nil) {
-		return errLogicalRuntime
+		return errJoinSourceRuntime
 	}
 	if !canonicalNodePath(v.trust.RecoveryPrivatePath) || !nodePathsDisjoint(v.trust.RecoveryPrivatePath, a.State) || !nodePathsDisjoint(v.trust.RecoveryPrivatePath, a.Credential) {
-		return errLogicalRuntime
+		return errJoinSourceRuntime
 	}
 	raw, e := nodeRead(v.trust.RecoveryPrivatePath, 4096)
 	if e != nil {
@@ -235,16 +241,16 @@ func installSourceJoinTrust(a baselineRootAnchor, v verifiedBaselineProvisioning
 	}
 	defer clear(raw)
 	recovery, e := hpke.MLKEM768X25519().NewPrivateKey(raw)
-	if e != nil || replica.Fingerprint(recovery.PublicKey().Bytes()) != q.SourceRecoveryFingerprint {
-		return errLogicalRuntime
+	if e != nil || provisioningHash(recovery.PublicKey().Bytes()) != q.SourceRecoveryFingerprint {
+		return errJoinSourceRuntime
 	}
 	home, e := os.UserHomeDir()
 	if e != nil || !canonicalNodePath(home) {
-		return errLogicalRuntime
+		return errJoinSourceRuntime
 	}
 	custody := filepath.Join(home, ".config", "wick-control-plane", "source-join-"+q.Decision.TicketHash)
 	if !nodePathsDisjoint(custody, a.State) || !nodePathsDisjoint(custody, a.Credential) || !nodePathsDisjoint(custody, v.trust.RecoveryPrivatePath) {
-		return errLogicalRuntime
+		return errJoinSourceRuntime
 	}
 	dir, e := privatePairParent(home, custody)
 	if e != nil {
@@ -257,7 +263,7 @@ func installSourceJoinTrust(a baselineRootAnchor, v verifiedBaselineProvisioning
 
 func (c *pairingController) sourceJoinTick(ctx context.Context, s pairingStatus, pinPath string) (string, error) {
 	if !s.Enrolled || (pinPath != "" && !canonicalNodePath(pinPath)) {
-		return "Source join pin unavailable", errLogicalRuntime
+		return "Source join pin unavailable", errJoinSourceRuntime
 	}
 	var pin *ecdsa.PublicKey
 	if pinPath != "" {
@@ -291,7 +297,7 @@ func (c *pairingController) sourceJoinTick(ctx context.Context, s pairingStatus,
 	}
 	var enrolled protectedEnrollment
 	if nodeReadJSON(filepath.Join(s.State, sessionFile), &enrolled) != nil {
-		return "Enrollment unavailable", errLogicalRuntime
+		return "Enrollment unavailable", errJoinSourceRuntime
 	}
 	db, seq, e := nodeSequences(ctx, s.State, false)
 	if e != nil {
@@ -323,26 +329,26 @@ func (c *pairingController) sourceJoinTick(ctx context.Context, s pairingStatus,
 			return "Source baseline trust unavailable", e
 		}
 		if meta.Origin != anchor.MachineOrigin || meta.Workspace != anchor.Workspace || enrolled.NodeID != anchor.NodeID {
-			return "Source identity mismatch", errLogicalRuntime
+			return "Source identity mismatch", errJoinSourceRuntime
 		}
 		p, e := verifySourceJoinTrust(challenge.SourceTrust, challenge.Decision, anchor, provision, time.Now(), challenge.Scope)
 		if e != nil {
 			return "Source authority delegation denied", e
 		}
 		if pin != nil && !pin.Equal(p) {
-			return "Source authority pin mismatch", errLogicalRuntime
+			return "Source authority pin mismatch", errJoinSourceRuntime
 		}
 		pin = p
 	}
 	if pin == nil {
-		return "Waiting for baseline-owner source authorization", errLogicalRuntime
+		return "Waiting for baseline-owner source authorization", errJoinSourceRuntime
 	}
 	policy := func(ctx context.Context, d nodeclient.JoinDecision, scope nodeclient.JoinChallengeScope) error {
 		if ctx.Err() != nil || scope.SourceNode != enrolled.NodeID || !reflect.DeepEqual(d, challenge.Decision) {
-			return errLogicalRuntime
+			return errJoinSourceRuntime
 		}
 		if _, e := os.Lstat(filepath.Join(s.State, rebaselineActiveFile)); e == nil && (challenge.SourceTrust == nil || challenge.SourceTrust.Claims.Resume == nil) {
-			return errLogicalRuntime
+			return errJoinSourceRuntime
 		}
 		return sourceJoinEvidence(nodeOptions{state: s.State, credential: s.Credential}, dir, d)
 	}
@@ -351,12 +357,12 @@ func (c *pairingController) sourceJoinTick(ctx context.Context, s pairingStatus,
 	name := "join-offer-" + challenge.Scope.ChallengeID + ".json"
 	var offer nodeclient.JoinChallengeOffer
 	if filepath.Base(name) != name {
-		return "Invalid challenge", errLogicalRuntime
+		return "Invalid challenge", errJoinSourceRuntime
 	}
 	saved, e := nodeRead(filepath.Join(s.State, name), 8192)
 	if e == nil {
 		if json.Unmarshal(saved, &offer) != nil || !reflect.DeepEqual(offer.Scope, challenge.Scope) || policy(ctx, challenge.Decision, challenge.Scope) != nil {
-			return "Source challenge state invalid", errLogicalRuntime
+			return "Source challenge state invalid", errJoinSourceRuntime
 		}
 		// Revalidate exact signed invitation/challenge through the native helper
 		// before retrying stored opaque ciphertext; it is never replaced.
@@ -370,7 +376,7 @@ func (c *pairingController) sourceJoinTick(ctx context.Context, s pairingStatus,
 		}
 		serialized, e := json.Marshal(offer)
 		if e != nil || nodePublish(dir, name, serialized) != nil {
-			return "Cannot retain source challenge", errLogicalRuntime
+			return "Cannot retain source challenge", errJoinSourceRuntime
 		}
 	} else {
 		return "Source challenge journal unavailable", e
@@ -381,12 +387,12 @@ func (c *pairingController) sourceJoinTick(ctx context.Context, s pairingStatus,
 		}
 		current, activeNow, e := sourceJoinProvision(nodeOptions{state: s.State, credential: s.Credential}, dir, anchor)
 		if e != nil || activeNow != activeRebaseline || !reflect.DeepEqual(current.bundle, provision.bundle) {
-			return "Source trust changed during join", errLogicalRuntime
+			return "Source trust changed during join", errJoinSourceRuntime
 		}
 		if activeRebaseline {
 			// New successor possession needs no global old mapping trust change.
 			if challenge.SourceTrust.Claims.Resume == nil {
-				return "Successor owner delegation required", errLogicalRuntime
+				return "Successor owner delegation required", errJoinSourceRuntime
 			}
 			existing, _, err := readSourceSuccessor(s, dir)
 			if err != nil {
@@ -394,7 +400,7 @@ func (c *pairingController) sourceJoinTick(ctx context.Context, s pairingStatus,
 			}
 			if existing != nil {
 				if !reflect.DeepEqual(existing.Trust, *challenge.SourceTrust) || existing.Scope.RecipientNode != challenge.Scope.RecipientNode || existing.Scope.RecoveryFingerprint != challenge.Scope.RecoveryFingerprint || existing.Scope.ReceiptDigest != challenge.Scope.ReceiptDigest {
-					return "Successor source trust changed", errLogicalRuntime
+					return "Successor source trust changed", errJoinSourceRuntime
 				}
 			} else {
 				if err = retainSourceSuccessor(dir, retainedSourceSuccessor{*challenge.SourceTrust, challenge.Scope, time.Now().UnixMilli()}); err != nil {

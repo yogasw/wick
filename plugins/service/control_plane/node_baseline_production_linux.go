@@ -155,9 +155,15 @@ func custodyModeMatches(p nodeBaselinePolicy, tr baselineProductionTrust) bool {
 	return localCustodyApproved(p, tr) || (offlineCustodyMode(p.CustodyMode, p.LocalLossAccepted) && offlineCustodyMode(tr.CustodyMode, tr.LocalLossAccepted))
 }
 func productionPolicyTrustMatches(o nodeOptions, tr baselineProductionTrust, p nodeBaselinePolicy, mode string) bool {
+	return p.validTime() && productionPolicyTrustShape(o, tr, p, mode)
+}
+
+// productionPolicyTrustShape is productionPolicyTrustMatches without the
+// current-time check (the issued/expires pair must still be well formed).
+func productionPolicyTrustShape(o nodeOptions, tr baselineProductionTrust, p nodeBaselinePolicy, mode string) bool {
 	if !custodyModeMatches(p, tr) || p.Workspace != tr.Workspace || p.NodeID != tr.NodeID || p.GraphID != tr.GraphID || p.RemotePolicyEpoch == 0 || p.RemotePolicyEpoch > (1<<53)-1 || p.Capture.GraphID != p.GraphID || p.Capture.PolicyEpoch != p.RemotePolicyEpoch || p.RecoveryFingerprint != tr.RecoveryFingerprint || p.ReceiptFingerprint != tr.ReceiptFingerprint ||
 		!recoveryFingerprint.MatchString(p.EnvelopeSHA256) || p.SourceDevice == 0 || p.SourceInode == 0 ||
-		!p.validTime() || p.Capture.Scope.Workspace != p.Workspace || p.Capture.Scope.Sender != p.NodeID || p.Capture.Scope.Receiver != p.NodeID || p.Capture.Scope.Dataset != "all" ||
+		!p.validWindow() || p.Capture.Scope.Workspace != p.Workspace || p.Capture.Scope.Sender != p.NodeID || p.Capture.Scope.Receiver != p.NodeID || p.Capture.Scope.Dataset != "all" ||
 		((mode == "backup") && !p.AllowBackup) || ((mode == "restore") && !p.AllowRestore) {
 		return false
 	}

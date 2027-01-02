@@ -12,6 +12,9 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"regexp"
+	"strings"
+	"time"
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/chunkwire"
 )
@@ -55,6 +58,110 @@ func rebaselineAckTimeout(ctx context.Context, err error) bool {
 }
 
 const rebaselineSourceLimit = 256 << 10
+
+// rebaselineSourceRequestLimit bounds one staged rebaseline-source request.
+// It is longer than the heartbeat requestLimit on purpose: the approval poll
+// may sign the automatic approval through the independent signer inside the
+// same request, and envelope/custody requests carry proof-bound bodies.
+// Heartbeats and every other device call keep requestLimit. A var only so
+// tests can shorten it.
+var rebaselineSourceRequestLimit = 2 * time.Minute
+
+// rebaselineTransientError marks a staged rebaseline-source failure that is
+// worth retrying soon (transport, timeout, 429/5xx). Its text stays the
+// opaque cause; no request, credential or provider text is attached.
+type rebaselineTransientError struct{ cause error }
+
+func (e *rebaselineTransientError) Error() string { return e.cause.Error() }
+func (e *rebaselineTransientError) Unwrap() error { return e.cause }
+
+// RebaselineSourceRefused carries the fixed reason code the authority
+// returns (HTTP 409) when it refuses the approval read, e.g. an automatic
+// approval the signer declined. It still unwraps to the opaque source error.
+type RebaselineSourceRefused struct{ Reason string }
+
+func (e *RebaselineSourceRefused) Error() string {
+	return errRebaselineSource.Error() + ": " + e.Reason
+}
+func (e *RebaselineSourceRefused) Unwrap() error { return errRebaselineSource }
+
+var rebaselineRefusedCode = regexp.MustCompile(`^rebaseline_(approval_refused|denied):[a-z0-9_-]{1,96}$`)
+
+// rebaselineRefusal reads a bounded 409/403 body carrying a fixed code
+// ("rebaseline_approval_refused:<code>" or "rebaseline_denied:<code>").
+func rebaselineRefusal(body io.Reader) error {
+	var v struct {
+		Error string `json:"error"`
+	}
+	raw, e := io.ReadAll(io.LimitReader(body, 512))
+	if e != nil || json.Unmarshal(raw, &v) != nil || !rebaselineRefusedCode.MatchString(v.Error) {
+		return errRebaselineSource
+	}
+	return &RebaselineSourceRefused{Reason: strings.TrimPrefix(v.Error, "rebaseline_approval_refused:")}
+}
+
+// RebaselineStagingWait: the authority answered the approval read with a
+// named staging state (HTTP 503): still staging the signed approval
+// ("rebaseline_staging_pending[:reason]") or its last bounded staging round
+// failed ("rebaseline_staging_failed:<reason>"). Reason is the authority's
+// fixed-charset "<phase>:<code>". Not transient: the supervisor backs off
+// 1, 2, 5, then 15 minutes instead of retrying every minute.
+type RebaselineStagingWait struct {
+	Failed bool
+	Reason string
+}
+
+func (e *RebaselineStagingWait) Error() string {
+	state := "rebaseline_staging_pending"
+	if e.Failed {
+		state = "rebaseline_staging_failed"
+	}
+	if e.Reason != "" {
+		state += ":" + e.Reason
+	}
+	return errRebaselineSource.Error() + ": " + state
+}
+func (e *RebaselineStagingWait) Unwrap() error { return errRebaselineSource }
+
+var rebaselineStagingCode = regexp.MustCompile(`^rebaseline_staging_(pending|failed)(?::([a-z0-9_.:-]{1,160}))?$`)
+
+// rebaselineStagingState reads a bounded 503 body; nil unless it carries an
+// exact staging state name.
+func rebaselineStagingState(body io.Reader) *RebaselineStagingWait {
+	var v struct {
+		Error string `json:"error"`
+	}
+	raw, e := io.ReadAll(io.LimitReader(body, 512))
+	if e != nil || json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	m := rebaselineStagingCode.FindStringSubmatch(v.Error)
+	if m == nil {
+		return nil
+	}
+	return &RebaselineStagingWait{Failed: m[1] == "failed", Reason: m[2]}
+}
+
+// RebaselineSourceTransient reports whether a staged rebaseline-source error
+// is a transport/timeout/rate-limit condition (retry soon), as opposed to a
+// refusal or a missing approval (wait for the owner or authority).
+func RebaselineSourceTransient(err error) bool {
+	if err == nil {
+		return false
+	}
+	var t *rebaselineTransientError
+	var g *GateRateLimit
+	var n net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &t) || errors.As(err, &g) || (errors.As(err, &n) && n.Timeout()) {
+		return true
+	}
+	switch RebaselineProposalAckStage(err) {
+	case "transport", "transport-timeout", "sequence-timeout", "response-body-timeout":
+		return true
+	}
+	return false
+}
+
 const rebaselineSourceOrigin = "/v1/device/rebaseline-source/"
 
 type RebaselineSourcePackage struct {
@@ -92,6 +199,20 @@ func (s *Session) rebaselineSourceRef(action, operation, digest string) (rebasel
 	return rebaselineSourceRef{action, s.client.workspace, s.nodeID, operation, digest}, nil
 }
 
+// rebaselineSourceHTTP clones the session client (same origin, TLS roots and
+// Gate backoff) with the rebaseline-source limit for both the client timeout
+// and the response-header timeout; the shared client keeps requestLimit.
+func (s *Session) rebaselineSourceHTTP() (*http.Client, func(), bool) {
+	clone, closeIdle, ok := cloneGateTransport(s.client.http.Transport, rebaselineSourceRequestLimit)
+	if !ok {
+		return nil, func() {}, false
+	}
+	private := *s.client.http
+	private.Transport = clone
+	private.Timeout = rebaselineSourceRequestLimit
+	return &private, closeIdle, true
+}
+
 // No caller-selected route or signing method is exposed. Each exported
 // operation below constructs its own canonical exact proof/credential.
 func (s *Session) rebaselineSourceRequest(ctx context.Context, path string, intent any, body []byte, contentType string, result any) error {
@@ -101,10 +222,17 @@ func (s *Session) rebaselineSourceRequest(ctx context.Context, path string, inte
 		}
 		return errRebaselineSource
 	}
+	failTransient := func(stage string) error {
+		cause := &rebaselineTransientError{cause: errRebaselineSource}
+		if path == "propose" {
+			return &proposalAckError{stage: stage, cause: cause}
+		}
+		return cause
+	}
 	if s == nil || s.client == nil || s.client.device == nil || s.client.device.fingerprint != s.fingerprint || !validToken(s.token) || len(body) > rebaselineSourceLimit {
 		return fail("request")
 	}
-	ctx, cancel := context.WithTimeout(ctx, requestLimit)
+	ctx, cancel := context.WithTimeout(ctx, rebaselineSourceRequestLimit)
 	defer cancel()
 	err := s.withNodeSequence(ctx, func(sequence uint64) error {
 		i, e := json.Marshal(intent)
@@ -133,15 +261,31 @@ func (s *Session) rebaselineSourceRequest(ctx context.Context, path string, inte
 		if len(body) > 0 {
 			req.Header.Set("Content-Type", contentType)
 		}
-		resp, e := s.client.http.Do(req)
+		client, closeIdle, ok := s.rebaselineSourceHTTP()
+		if !ok {
+			return fail("request")
+		}
+		defer closeIdle()
+		resp, e := client.Do(req)
 		if e != nil {
 			if rebaselineAckTimeout(ctx, e) {
-				return fail("transport-timeout")
+				return failTransient("transport-timeout")
 			}
-			return fail("transport")
+			return failTransient("transport")
 		}
 		defer resp.Body.Close()
 		typ, _, e := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		if resp.StatusCode == http.StatusServiceUnavailable && path == "approval" {
+			if wait := rebaselineStagingState(resp.Body); wait != nil {
+				return wait
+			}
+		}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			return failTransient("response-status")
+		}
+		if resp.StatusCode == http.StatusConflict && path == "approval" || resp.StatusCode == http.StatusForbidden && path != "propose" {
+			return rebaselineRefusal(resp.Body)
+		}
 		if resp.StatusCode != 200 {
 			return fail("response-status")
 		}
@@ -151,7 +295,7 @@ func (s *Session) rebaselineSourceRequest(ctx context.Context, path string, inte
 		raw, e := io.ReadAll(io.LimitReader(resp.Body, rebaselineSourceLimit+1))
 		if e != nil || len(raw) > rebaselineSourceLimit {
 			if e != nil && rebaselineAckTimeout(ctx, e) {
-				return fail("response-body-timeout")
+				return failTransient("response-body-timeout")
 			}
 			return fail("response-body")
 		}
@@ -176,14 +320,29 @@ func (s *Session) rebaselineSourceRequest(ctx context.Context, path string, inte
 					stage = "sequence-timeout"
 				}
 			}
-			cause := errRebaselineSource
+			var cause error = errRebaselineSource
+			var transient *rebaselineTransientError
 			if ctx.Err() != nil {
 				cause = ctx.Err()
+			} else if errors.As(err, &transient) {
+				cause = transient
 			}
 			return &proposalAckError{stage: stage, cause: cause}
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		var transient *rebaselineTransientError
+		if errors.As(err, &transient) {
+			return transient
+		}
+		var refused *RebaselineSourceRefused
+		if errors.As(err, &refused) {
+			return refused
+		}
+		var wait *RebaselineStagingWait
+		if errors.As(err, &wait) {
+			return wait
 		}
 		return errRebaselineSource
 	}

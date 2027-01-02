@@ -63,20 +63,20 @@ func TestPreparedEnvelopesOmitSchemaUnlessAuto(t *testing.T) {
 }
 
 func TestRebaselineAutoConfiguredFailsClosed(t *testing.T) {
-	old := rebaselineAutoAnchorPath
-	t.Cleanup(func() { rebaselineAutoAnchorPath = old })
+	old := rebaselineSourceAnchorPath
+	t.Cleanup(func() { rebaselineSourceAnchorPath = old })
 	dir := t.TempDir()
 	path := filepath.Join(dir, "anchor.json")
 	body, _ := json.Marshal(rebaselineSourceAnchor{Format: rebaselineSourceAnchorFormat, AutoRebaseline: true})
 	if e := os.WriteFile(path, body, 0600); e != nil {
 		t.Fatal(e)
 	}
-	rebaselineAutoAnchorPath = path
+	rebaselineSourceAnchorPath = path
 	// A non-root-owned (test temp) anchor is never trusted.
 	if os.Geteuid() != 0 && rebaselineAutoConfigured() {
 		t.Fatal("non-root anchor enabled automatic mode")
 	}
-	rebaselineAutoAnchorPath = filepath.Join(dir, "missing.json")
+	rebaselineSourceAnchorPath = filepath.Join(dir, "missing.json")
 	if rebaselineAutoConfigured() {
 		t.Fatal("missing anchor enabled automatic mode")
 	}
@@ -107,5 +107,30 @@ func TestSameNodeValidationTrustNeverImportsOrBootstraps(t *testing.T) {
 	}
 	if json.Unmarshal([]byte(`{"sameNodeValidationOnly":true}`), &trust) != nil || !trust.SameNodeValidationOnly {
 		t.Fatal("validation-only flag not decoded")
+	}
+}
+
+func TestCleanupSupersededRebaselineAttemptsKeepsActiveOnly(t *testing.T) {
+	state := t.TempDir()
+	active, old1, old2 := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	for _, n := range []string{"rebaseline-" + active, "rebaseline-" + old1, "rebaseline-" + old2, "rebaseline-notanop", "physical-chain"} {
+		if e := os.MkdirAll(filepath.Join(state, n), 0700); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e := os.WriteFile(filepath.Join(state, "rebaseline-"+old1, rebaselineExpiredRecoveryFile), []byte("{}"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	n, e := cleanupSupersededRebaselineAttempts(state, active)
+	if e != nil || n != 2 {
+		t.Fatalf("removed=%d err=%v", n, e)
+	}
+	for _, keep := range []string{"rebaseline-" + active, "rebaseline-notanop", "physical-chain"} {
+		if _, e := os.Stat(filepath.Join(state, keep)); e != nil {
+			t.Fatalf("%s removed: %v", keep, e)
+		}
+	}
+	if _, e := cleanupSupersededRebaselineAttempts(state, "bad"); e == nil {
+		t.Fatal("invalid active operation accepted")
 	}
 }

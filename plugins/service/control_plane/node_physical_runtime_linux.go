@@ -267,7 +267,13 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 		if op != "sync-supervisor" {
 			return errRebaselinePending
 		}
-		if err := resumeManagedRebaselineSource(ctx, o, dir, meta, nodeID, session, out); err != nil {
+		resumeCtx, cancelResume := context.WithTimeout(ctx, rebaselineResumeLimit)
+		err := resumeManagedRebaselineSource(resumeCtx, o, dir, meta, nodeID, session, out)
+		cancelResume()
+		if err != nil {
+			// Never swallow the reason: log it and record it for
+			// rebaseline-status ("blocking: <reason> ... step <name>").
+			observeRebaselineSupervisorDetached(ctx, o, dir, meta, nodeID, rebaselineAtStep("resume-checks", err), os.Stderr)
 			return errRebaselinePending
 		}
 	}
@@ -494,6 +500,14 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 		_, err = fmt.Fprintln(out, "Native physical incremental sync preflight verified; no upload requested.")
 		return err
 	}
+	// Best effort: without it the source still syncs, only read-only mirrors wait.
+	if a, e := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath); e == nil {
+		if tr, e := nodeclient.NewSessionKeyEnvelopeTransport(session); e == nil {
+			if e = publishWorkspaceDeltaKey(ctx, dir, cfg.prepared.Envelope.Intent, a, unwrap, tr.Publish); e != nil {
+				fmt.Fprintln(out, "Workspace delta key not published; read-only mirrors wait:", e)
+			}
+		}
+	}
 	runner := &sqlitepages.Runner{Journal: journal, Authorize: authorize, Unwrap: unwrap, Capture: func(c context.Context) (*os.File, func() error, error) {
 		targetSchema := ""
 		if a, e := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath); e == nil {
@@ -509,6 +523,9 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 		return errPhysicalProvision
 	}
 	published := false
+	// Stamp before capture: a write during this cycle changes the stamp, so
+	// the next controller tick still runs a real cycle.
+	stamp, stampErr := stampPhysicalSource(o.state, p.Source.Capture.Source, time.Now())
 	run := func(c context.Context) (nodeclient.SyncResult, error) {
 		if !ready(c) {
 			return nodeclient.SyncFailed, errPhysicalPreflight
@@ -532,6 +549,7 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 		if scheduledErr != nil {
 			if errors.Is(scheduledErr, sqlitepages.ErrDeltaBudget) || errors.Is(scheduledErr, sqlitepages.ErrVerifiedSchemaDrift) {
 				if e := beginManagedRebaselineSource(ctx, o, dir, meta, nodeID, session, cfg, scheduledErr, out); e != nil {
+					observeRebaselineSupervisorDetached(ctx, o, dir, meta, nodeID, rebaselineAtStep("begin-checks", e), os.Stderr)
 					if pending, _ := rebaselineSourcePending(o.state); pending {
 						return errRebaselinePending
 					}
@@ -543,6 +561,13 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 			return heartbeatErr
 		}
 		if o.interval == 0 {
+			// Record only when nothing changed during the cycle either (a
+			// checkpoint or write meanwhile means the next tick runs again).
+			if after, e := stampPhysicalSource(o.state, p.Source.Capture.Source, time.Now()); stampErr == nil && e == nil && physicalStampsEqual(stamp, after) {
+				if e := recordPhysicalSourceFingerprint(o.state, stamp); e != nil {
+					fmt.Fprintf(os.Stderr, "control_plane physical source fingerprint not recorded: %v\n", e)
+				}
+			}
 			if !published {
 				if _, err = fmt.Fprintln(out, "Native physical incremental cycle up to date."); err != nil {
 					return err

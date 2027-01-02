@@ -51,6 +51,15 @@ const denied = async (fn: () => Promise<unknown>) => {
   }
   ok(failed, 'expected denial');
 };
+const deniedWith = async (fn: () => Promise<unknown>, code: string) => {
+  let message = '';
+  try {
+    await fn();
+  } catch (e) {
+    message = e instanceof Error ? e.message : String(e);
+  }
+  ok(message === 'rebaseline_denied:signer_' + code, `expected ${code}, got ${message || 'success'}`);
+};
 const H = (c: string) => c.repeat(64),
   opaque = () => crypto.getRandomValues(new Uint8Array(1300));
 const enc = new TextEncoder(),
@@ -672,6 +681,49 @@ export async function runRebaselineValidationAuthorityFixture(
   await denied(async () => authority.readChunk(chunkIntent, await credential(chunkIntent)));
   identityChanged = false;
   changeIdentityDuringRead = false;
+  // Bulk: one proof-bound open, then token-keyed range reads scoped to this
+  // permit's staged chunks only.
+  const sourceBulk = make('open_bulk', {}, sourceNode);
+  await denied(async () => authority.openBulk(sourceBulk, await credential(sourceBulk)));
+  const openIntent = make('open_bulk');
+  const bulk = await authority.openBulk(openIntent, await credential(openIntent));
+  ok(/^[A-Za-z0-9_-]{43}$/u.test(bulk.token) && bulk.maxChunks === 8, 'bulk token shape');
+  ok(bulk.expiresAt > clock && bulk.expiresAt <= permit.body.expiresAt, 'bulk token outlives permit');
+  const range = (o: Record<string, unknown> = {}) =>
+    JSON.stringify({ operationId, token: bulk.token, start: 0, count: 1, ...o });
+  ok(
+    (await physicalHex(await authority.readChunksBulk(range()))) === chunkDigest,
+    'bulk range read failed'
+  );
+  await deniedWith(() => authority.readChunksBulk(range({ token: 'A'.repeat(43) })), 'bulk_token_mismatch');
+  await deniedWith(() => authority.readChunksBulk(range({ operationId: H('9') })), 'bulk_no_token');
+  await deniedWith(() => authority.readChunksBulk(range({ count: 2 })), 'bulk_range');
+  await deniedWith(() => authority.readChunksBulk(range({ start: 1 })), 'bulk_range');
+  await deniedWith(() => authority.readChunksBulk(range({ count: 9 })), 'bulk_request_shape');
+  await deniedWith(
+    () => authority.readChunksBulk(JSON.stringify({ token: bulk.token, operationId, start: 0, count: 1 })),
+    'bulk_request_shape'
+  );
+  await deniedWith(() => authority.readChunksBulk(range({ extra: 1 })), 'bulk_request_shape');
+  stageDigestChanged = true;
+  await deniedWith(() => authority.readChunksBulk(range()), 'chunk_fence');
+  stageDigestChanged = false;
+  validatorLive = false;
+  await deniedWith(() => authority.readChunksBulk(range()), 'validator_not_live');
+  validatorLive = true;
+  const bulkClock = clock;
+  clock = bulk.expiresAt;
+  await deniedWith(() => authority.readChunksBulk(range()), 'bulk_token_expired');
+  await deniedWith(() => authority.readChunksBulk(range()), 'bulk_no_token');
+  clock = bulkClock;
+  const reopened = await authority.openBulk(openIntent, await credential(openIntent));
+  ok(reopened.token !== bulk.token, 'bulk token reused');
+  await deniedWith(() => authority.readChunksBulk(range()), 'bulk_token_mismatch');
+  const reopenedRange = JSON.stringify({ operationId, token: reopened.token, start: 0, count: 1 });
+  ok(
+    (await physicalHex(await authority.readChunksBulk(reopenedRange))) === chunkDigest,
+    'reopened bulk read failed'
+  );
   ok(
     (await authority.readDetached(approval, evidence.manifestSHA256, evidence.receiptSHA256)) ===
       null,
@@ -716,6 +768,11 @@ export async function runRebaselineValidationAuthorityFixture(
   await denied(async () => authority.report(badReport, sourceRaw, await credential(badReport)));
   const first = await authority.report(report, raw, await credential(report)),
     retry = await authority.report(report, raw, await credential(report));
+  await deniedWith(() => authority.readChunksBulk(reopenedRange), 'bulk_no_token');
+  await deniedWith(
+    async () => authority.openBulk(openIntent, await credential(openIntent)),
+    'bulk_already_reported'
+  );
   ok(
     eq(await authority.completedAssignment(report, first), {
       operationId,

@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/yogasw/wick/pkg/replica"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 )
 
@@ -255,7 +254,7 @@ func selectedSuccessorReplicaTrust(s pairingStatus, t r2JoinTrust, pin *ecdsa.Pu
 		return false
 	}
 	path := filepath.Join(t.PermitDirectory, successorReplicaTrustFile)
-	if replica.ConfiguredTrustFile(home) != path {
+	if configuredReplicaTrustFile(home) != path {
 		return false
 	}
 	raw, e := nodeRead(path, 16384)

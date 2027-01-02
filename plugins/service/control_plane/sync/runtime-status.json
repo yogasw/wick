@@ -1,0 +1,44 @@
+{
+  "physicalDelta": {
+    "off": "Runtime disabled",
+    "starting": "Runtime starting",
+    "waiting-approval": "Waiting for owner approval",
+    "setup-unavailable": "Node setup blocked",
+    "installing": "Installing policy",
+    "verifying-recovery": "Verifying recovery",
+    "syncing": "Syncing changes",
+    "cycle-verified": "Node reports successful sync check",
+    "receipt-verified": "Node reports successful sync check",
+    "paused": "Sync paused",
+    "layout-review": "Baseline layout review required"
+  },
+  "r2Restore": {
+    "off": "R2 restore disabled on node",
+    "starting": "Restore starting",
+    "waiting-owner": "Waiting for restore approval",
+    "waiting-trust": "Waiting for protected recovery trust",
+    "waiting-envelope": "Waiting for recovery envelope",
+    "waiting-manifest": "Waiting for verified manifest",
+    "waiting-disk": "Insufficient private disk space",
+    "waiting-scratch": "Protected memory scratch required",
+    "downloading": "Downloading verified R2 chunks",
+    "validating": "Validating SQLite snapshot",
+    "awaiting-ack": "Waiting for Gate acknowledgement",
+    "snapshot-validated": "Node reports snapshot validated",
+    "retry": "Restore retry pending",
+    "scope-mismatch": "Restore scope or receipt mismatch",
+    "source-preparing": "Preparing recipient recovery envelope"
+  },
+  "logicalSync": {
+    "off": "Logical sync removed",
+    "waiting-restore": "Logical sync removed",
+    "waiting-mapping": "Logical sync removed",
+    "starting": "Logical sync removed",
+    "syncing": "Logical sync removed",
+    "waiting-cohort": "Logical sync removed",
+    "retry": "Logical sync removed",
+    "conflict": "Logical sync removed",
+    "waiting-match": "Logical sync removed",
+    "attested": "Logical sync removed"
+  }
+}

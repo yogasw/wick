@@ -137,8 +137,11 @@ The optional `GATE_WORKER_NAME` plain-text deployment setting names the Gate Wor
 
 ### Private production chunk identity
 
-For the bounded chunk authority, the management entry module is
-`src/sync-identity.ts`. Custom owner/machine ingress wrappers must re-export
+For the bounded chunk authority, the management (Gate) entry module is
+`src/gate.ts`: it wraps `src/sync-identity.ts` with the owner ingress (the
+built `dashboard/dist` is inlined at bundle time by `tools/gate-dashboard.ts`,
+no Workers assets binding) and the machine ingress. Bundling `src/sync-identity.ts`
+alone yields a Gate without the owner dashboard. Custom owner/machine ingress wrappers must re-export
 `RegistryChunkIdentity` alongside `Registry`. The authority's
 `SYNC_NODE_IDENTITY` service binding must target that **named** entrypoint,
 never the public default handler or the legacy `RegistrySyncIdentity`.

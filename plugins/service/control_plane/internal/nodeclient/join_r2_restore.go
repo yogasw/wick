@@ -262,6 +262,29 @@ func (s *Session) ReadJoinR2Envelope(ctx context.Context, v VerifiedJoinRestoreP
 	return b, nil
 }
 
+// ReadJoinR2WorkspaceKey returns the shared workspace key released to this
+// recipient after the owner-approved Join (epoch + HPKE-sealed seed). The
+// caller opens it with its own enrolled Join recovery key.
+func (s *Session) ReadJoinR2WorkspaceKey(ctx context.Context, v VerifiedJoinRestorePermit) (uint32, []byte, error) {
+	i, e := s.joinR2Operation(v, "read_workspace_key")
+	if e != nil || !v.EnvelopeReady() || v.Intent().WorkspaceRecoveryFingerprint == "" {
+		return 0, nil, errJoinR2
+	}
+	i.EnvelopeDigest = v.EnvelopeDigest()
+	var b []byte
+	if e = s.joinR2Call(ctx, "read_workspace_key", i, nil, &b, 4100); e != nil {
+		return 0, nil, e
+	}
+	if len(b) < 4+64 {
+		return 0, nil, errJoinR2
+	}
+	epoch := uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+	if epoch == 0 {
+		return 0, nil, errJoinR2
+	}
+	return epoch, b[4:], nil
+}
+
 type JoinR2Manifest struct {
 	Manifest       snapshotstream.ChunkManifest `json:"manifest"`
 	Receipt        snapshotstream.ChunkReceipt  `json:"receipt"`
@@ -353,7 +376,7 @@ func (s *Session) joinR2Call(ctx context.Context, op string, i joinR2Intent, bod
 		defer r.Body.Close()
 		if r.StatusCode == http.StatusTooManyRequests {
 			if seconds, e := strconv.Atoi(r.Header.Get("Retry-After")); e == nil && seconds > 0 && seconds <= 300 {
-				return &LogicalRateLimit{RetryAfter: time.Duration(seconds) * time.Second}
+				return &GateRateLimit{RetryAfter: time.Duration(seconds) * time.Second}
 			}
 		}
 		if r.StatusCode != http.StatusOK {

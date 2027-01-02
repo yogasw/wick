@@ -1,6 +1,7 @@
 import type { JoinRestoreRowObservation } from '../../sync/join-restore-observation.ts';
 import type { RestoreEvidenceReason } from './owner-types.ts';
 import type { OwnerNode, OwnerInfrastructure } from './owner-client.ts';
+import { physicalRuntimeLabels, restoreRuntimeLabels } from '../../sync/native-runtime-observation.ts';
 // Pure helpers for the owner dashboard view. Kept outside the component so
 // node --test can cover them without a browser.
 
@@ -58,7 +59,9 @@ export function summarizeNodes(nodes: readonly Pick<OwnerNode,"revokedAt"|"lastS
 // is missing, revoked, or the authority cannot issue logical invitations.
 export function pairingIntent(mode: unknown, source: unknown, infrastructure: Pick<OwnerInfrastructure,"logicalJoinToken">|null|undefined, nodes: readonly Pick<OwnerNode,"id"|"revokedAt"|"lastSeen">[]) {
   if (mode === 'new') return {available:true, usesSource:false, sourceNode:null};
-  const usesSource = mode === 'join' || mode === 'merge';
+  // Merge is deferred (one-time snapshot import, not built): never available.
+  if (mode === 'merge') return {available:false, usesSource:false, sourceNode:null, reason:'merge_deferred'};
+  const usesSource = mode === 'join';
   const eligible = usesSource && infrastructure?.logicalJoinToken === true &&
     typeof source === 'string' && source.length > 0 &&
     nodes.some(n=>n.id===source && n.revokedAt===null && n.lastSeen!==null);
@@ -172,12 +175,6 @@ export function deviceJoinStatusRetry(node:OwnerNode, now:number, registryChecke
       j.r2RestoreReason!=='restore-intent-invalid');
 }
 
-const physicalNodeLabels = {
-  off:'Runtime disabled', starting:'Runtime starting', 'waiting-approval':'Waiting for owner approval',
-  'setup-unavailable':'Node setup blocked', installing:'Installing policy', 'verifying-recovery':'Verifying recovery',
-  syncing:'Syncing changes', 'cycle-verified':'Node reports successful sync check',
-  'receipt-verified':'Node reports successful sync check', paused:'Sync paused', 'layout-review':'Baseline layout review required',
-} as const;
 export function restoreEvidenceExplanation(reason:RestoreEvidenceReason|undefined,row?:JoinRestoreRowObservation){
   const labels:Record<RestoreEvidenceReason,string> = {
     'restore-status-timeout':'Restore authority timed out.',
@@ -205,30 +202,12 @@ export function deviceJoinEvidenceObservation(node:OwnerNode){
   const join=node.logicalJoins?.find(j=>j.r2Restore==='restore-evidence-unavailable'&&j.r2RestoreReason);
   return join?.r2RestoreReason?restoreEvidenceExplanation(join.r2RestoreReason,join.r2RestoreRowObservation):null;
 }
-const restoreNodeLabels = {
-  off:'R2 restore disabled on node', starting:'Restore starting', 'waiting-owner':'Waiting for restore approval',
-  'waiting-trust':'Waiting for protected recovery trust', 'waiting-envelope':'Waiting for recovery envelope',
-  'waiting-manifest':'Waiting for verified manifest', 'waiting-disk':'Insufficient private disk space',
-  'waiting-scratch':'Protected memory scratch required', downloading:'Downloading verified R2 chunks',
-  validating:'Validating SQLite snapshot', 'awaiting-ack':'Waiting for Gate acknowledgement',
-  'snapshot-validated':'Node reports snapshot validated', retry:'Restore retry pending',
-  'scope-mismatch':'Restore scope or receipt mismatch', 'source-preparing':'Preparing recipient recovery envelope',
-} as const;
-const logicalNodeLabels = {
-  off:'Logical runtime disabled', 'waiting-restore':'Waiting for verified restore', 'waiting-mapping':'Waiting for approved mapping',
-  starting:'Logical runtime starting', syncing:'Applying authorized changes', 'waiting-cohort':'Waiting for authorized cohort',
-  retry:'Logical sync retry pending', conflict:'Conflict requires review', 'waiting-match':'Waiting for signed match evidence',
-  attested:'Node reports current heads attested',
-} as const;
 export function deviceRestoreObservation(node:OwnerNode, now:number, online:boolean) {
   const r = freshRuntime(node, now, online);
   if (!r) return null;
   if (node.logicalJoins?.length && node.logicalJoins.every(join => join.role === 'source') &&
     ['downloading', 'validating', 'awaiting-ack', 'snapshot-validated'].includes(r.r2Restore)) return null;
-  return restoreNodeLabels[r.r2Restore];
-}
-export function deviceLogicalObservation(node:OwnerNode, now:number, online:boolean) {
-  const r=freshRuntime(node,now,online);return r?logicalNodeLabels[r.logicalSync]:null;
+  return restoreRuntimeLabels[r.r2Restore];
 }
 
 // Native physical-policy evidence is independent of legacy Sync Now.
@@ -240,7 +219,7 @@ export function devicePhysicalDeltaLabel(node: Pick<OwnerNode, 'revokedAt'|'nati
   if (enabled === false) return 'Not enabled';
   if (enabled !== true || !online) return 'Status unknown';
   const runtime=freshRuntime(node,now,online);
-  if (runtime) return physicalNodeLabels[runtime.physicalDelta];
+  if (runtime) return physicalRuntimeLabels[runtime.physicalDelta];
   if (!evidence) return 'Checking setup';
   if (now - evidence.checkedAt > STALE_AFTER_MS || evidence.checkedAt > now + 60_000) return 'Status stale';
   switch (evidence.status) {

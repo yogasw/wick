@@ -1,9 +1,17 @@
 // A proof-bound heartbeat may report only these bounded advisory states.
 // Never use a runtime observation as authorization, a restore receipt or a data-match assertion.
 // The legacy receipt-verified label remains compatible but denotes only a successful cycle.
-export const physicalRuntimeStates = ['off','starting','waiting-approval','setup-unavailable','installing','verifying-recovery','syncing','cycle-verified','receipt-verified','paused','layout-review'] as const;
-export const restoreRuntimeStates = ['off','starting','waiting-owner','waiting-trust','waiting-envelope','waiting-manifest','waiting-disk','waiting-scratch','downloading','validating','awaiting-ack','snapshot-validated','retry','scope-mismatch','source-preparing'] as const;
-export const logicalRuntimeStates = ['off','waiting-restore','waiting-mapping','starting','syncing','waiting-cohort','retry','conflict','waiting-match','attested'] as const;
+// Single source of the codes and their owner labels: runtime-status.json,
+// also embedded by the Go node (node_runtime_observation_linux.go).
+import runtimeStatus from './runtime-status.json' with {type: 'json'};
+type Labels<K extends keyof typeof runtimeStatus> = Readonly<Record<keyof typeof runtimeStatus[K], string>>;
+export const physicalRuntimeLabels: Labels<'physicalDelta'> = runtimeStatus.physicalDelta;
+export const restoreRuntimeLabels: Labels<'r2Restore'> = runtimeStatus.r2Restore;
+const codes = <T extends object>(labels: T) => Object.keys(labels) as (keyof T & string)[];
+export const physicalRuntimeStates = codes(physicalRuntimeLabels);
+export const restoreRuntimeStates = codes(restoreRuntimeLabels);
+// Logical sync was removed: nodes send 'off'; legacy codes stay accepted so an older node's heartbeat is not rejected during rollout.
+export const logicalRuntimeStates = codes(runtimeStatus.logicalSync);
 export type NativeRuntimeObservation = {physicalDelta: typeof physicalRuntimeStates[number]; r2Restore: typeof restoreRuntimeStates[number]; logicalSync: typeof logicalRuntimeStates[number]};
 export type NativeRuntimeState = NativeRuntimeObservation & {observedAt: number};
 

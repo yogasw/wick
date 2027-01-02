@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -170,7 +171,7 @@ func TestRebaselineDetachedNativeValidation(t *testing.T) {
 	}
 	s := pairingStatus{Workspace: workspace, NodeID: validator, State: filepath.Join(base, "state"), Credential: filepath.Join(base, "credential")}
 	trust := r2JoinTrust{Workspace: workspace, Graph: graph, Node: validator, RecoveryFingerprint: recfp, RecoveryPrivatePath: recoveryPath, ReceiptPublicPath: receiptPath, PermitDirectory: filepath.Join(base, "permit")}
-	for no, which := range []string{"good", "corrupt", "schema", "foreign-key", "revoked", "cleanup", "expired"} {
+	for no, which := range []string{"good", "corrupt", "schema", "foreign-key", "revoked", "cleanup", "expired", "bulk", "bulk-corrupt", "bulk-unsupported"} {
 		t.Run(which, func(t *testing.T) {
 			op := strings.Repeat(string(rune('1'+no)), 64)
 			dbPath := filepath.Join(base, which+".sqlite")
@@ -311,17 +312,29 @@ func TestRebaselineDetachedNativeValidation(t *testing.T) {
 					}
 				}
 			}
-			proof, _, e := validateRebaselineDetachedTick(ctx, s, trust, permit, session, transport, scratchRoot)
-			if which == "good" {
+			var tr rebaselineValidationTransport = transport
+			var bulk *validationBulkFixture
+			if strings.HasPrefix(which, "bulk") {
+				bulk = &validationBulkFixture{validationFixtureTransport: transport, corrupt: which == "bulk-corrupt", unsupported: which == "bulk-unsupported"}
+				tr = bulk
+			}
+			proof, _, e := validateRebaselineDetachedTick(ctx, s, trust, permit, session, tr, scratchRoot)
+			switch {
+			case which == "bulk" && (bulk.opens != 1 || bulk.ranges == 0):
+				t.Fatalf("bulk path not used: opens=%d ranges=%d", bulk.opens, bulk.ranges)
+			case which == "bulk-unsupported" && bulk.ranges != 0:
+				t.Fatal("unsupported bulk route was read")
+			}
+			if which == "good" || which == "bulk" || which == "bulk-unsupported" {
 				if e != nil || proof == nil || !proof.Body.ScratchCleaned || proof.Body.LiveInstall {
 					t.Fatalf("detached validation failed: %v", e)
 				}
-				retry, _, e := validateRebaselineDetachedTick(ctx, s, trust, permit, session, transport, scratchRoot)
+				retry, _, e := validateRebaselineDetachedTick(ctx, s, trust, permit, session, tr, scratchRoot)
 				if e != nil || retry == nil || *retry != *proof {
 					t.Fatal("exact retained proof retry failed", e)
 				}
 				transport.revoked = true
-				if retry, _, e = validateRebaselineDetachedTick(ctx, s, trust, permit, session, transport, scratchRoot); e == nil || retry != nil {
+				if retry, _, e = validateRebaselineDetachedTick(ctx, s, trust, permit, session, tr, scratchRoot); e == nil || retry != nil {
 					t.Fatal("retained proof bypassed fresh revocation")
 				}
 			} else if e == nil || proof != nil {
@@ -345,4 +358,40 @@ func TestRebaselineDetachedNativeValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// validationBulkFixture adds the bulk token/range reads on top of the
+// per-chunk fixture, with a corrupt-chunk and an old-Gate (404) mode.
+type validationBulkFixture struct {
+	*validationFixtureTransport
+	corrupt, unsupported bool
+	mu                   sync.Mutex
+	opens, ranges        int
+}
+
+func (f *validationBulkFixture) OpenRebaselineValidationBulk(_ context.Context, v nodeclient.VerifiedRebaselineValidationPermit) (*nodeclient.RebaselineValidationBulk, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.unsupported {
+		return nil, errors.New("rebaseline validation unavailable: open_bulk_response status=404")
+	}
+	f.opens++
+	return &nodeclient.RebaselineValidationBulk{Token: strings.Repeat("Q", 43), ExpiresAt: v.Body().ExpiresAt, MaxChunks: 8}, nil
+}
+func (f *validationBulkFixture) ReadRebaselineValidationChunks(ctx context.Context, v nodeclient.VerifiedRebaselineValidationPermit, _ *nodeclient.RebaselineValidationBulk, ks []snapshotstream.ImmutableChunkRequest) ([][]byte, error) {
+	f.mu.Lock()
+	f.ranges++
+	f.mu.Unlock()
+	out := make([][]byte, len(ks))
+	for j, k := range ks {
+		b, e := f.validationFixtureTransport.ReadRebaselineValidationChunk(ctx, v, k)
+		if e != nil {
+			return nil, e
+		}
+		if f.corrupt {
+			b[len(b)-1] ^= 1
+		}
+		out[j] = b
+	}
+	return out, nil
 }

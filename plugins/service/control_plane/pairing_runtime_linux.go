@@ -242,15 +242,20 @@ func (c *pairingController) heartbeat(ctx context.Context, s pairingStatus) erro
 	// command; require confirmed nonempty output and a still-live request.
 	var out bytes.Buffer
 	previous, previousScope := c.rebaselineAssignment, c.rebaselineAssignmentScope
-	c.rebaselineAssignment = nil
-	c.rebaselineAssignmentScope = ""
 	observation := c.nativeRuntimeObservation()
-	err := runNodeObserved(ctx, []string{"heartbeat", "-state", s.State, "-credential", s.Credential, "-version", s.Version}, &out, nil, c.roots, nil, nil, false, &observation)
+	err := runNodeObserved(ctx, []string{"heartbeat", "-state", s.State, "-credential", s.Credential, "-version", s.Version}, &out, nil, c.roots, nil, false, &observation)
 	if err != nil || ctx.Err() != nil || strings.TrimSpace(out.String()) != "Heartbeat verified for "+s.NodeID {
+		// An unconfirmed heartbeat (device lock busy with the validator or the
+		// supervisor, transport error) says nothing about the assignment: keep
+		// the last authenticated hint so the running validation is not idled.
+		// Only a confirmed heartbeat replaces or clears it. The hint is never a
+		// grant; the validator still polls and verifies the signed permit.
 		c.physicalWake.observe(pairScope(s), nil)
 		return errors.New("heartbeat not confirmed")
 	}
-	if c.cfg(cfgJoinR2Runtime) == "true" && observation.RebaselineValidation != nil {
+	c.rebaselineAssignment = nil
+	c.rebaselineAssignmentScope = ""
+	if c.joinR2RuntimeEnabled() && observation.RebaselineValidation != nil {
 		c.rebaselineAssignment = observation.RebaselineValidation
 		c.rebaselineAssignmentScope = pairScope(s)
 		if rebaselineAssignmentChanged(previous, c.rebaselineAssignment, previousScope, c.rebaselineAssignmentScope) {

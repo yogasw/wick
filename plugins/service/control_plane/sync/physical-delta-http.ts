@@ -9,8 +9,8 @@ export interface PhysicalDeltaRPC {
   status(chain:PhysicalChain,credential:unknown):Promise<{generation:number,receiptSHA256:string}>;
   receipt(raw:string,credential:unknown):Promise<Receipt|null>;
   publish(raw:string,body:Uint8Array,credential:unknown):Promise<Receipt>;
-  next(chain:PhysicalChain,generation:number,credential:unknown):Promise<{manifest:string,receipt:Receipt}|null>;
-  read(raw:string,credential:unknown):Promise<Uint8Array>;
+  next(chain:PhysicalChain,generation:number,credential:unknown,actor?:string):Promise<{manifest:string,receipt:Receipt}|null>;
+  read(raw:string,credential:unknown,actor?:string):Promise<Uint8Array>;
 }
 const deny=()=>Error('physical_delta_http_denied');
 const dec=new TextDecoder('utf-8',{fatal:true});
@@ -71,17 +71,20 @@ export function privatePhysicalDeltaHTTP(endpoint:string,rpc:PhysicalDeltaRPC,wo
       if(await physicalHex(raw)!==i.manifestSHA256)throw deny();
       if(op==='initialize'||op==='status'||op==='next'){
         const data=JSON.parse(raw),c=canonicalPhysicalChain(op==='next'?data.chain:data);
-        if(c.workspace!==workspace||c.sender!==i.actor_node||c.receiver!==i.actor_node)throw deny();
+        // next: a different actor is a read-only mirror; the authority checks it.
+        const mirrorActor=op==='next'&&c.sender===c.receiver&&i.actor_node!==c.sender;
+        if(c.workspace!==workspace||!mirrorActor&&(c.sender!==i.actor_node||c.receiver!==i.actor_node))throw deny();
         if(op==='initialize'||op==='status'){
           if(raw!==JSON.stringify(c))throw deny();
           const value=op==='initialize'?await rpc.initialize(c,credential):await rpc.status(c,credential);
           return canonicalJSON(canonicalHead(value,c));
         }
         if(raw!==JSON.stringify({chain:c,generation:data.generation})||!Number.isSafeInteger(data.generation)||data.generation<2)throw deny();
-        return canonicalJSON({entry:await canonicalEntry(await rpc.next(c,data.generation,credential),c,data.generation)});
+        return canonicalJSON({entry:await canonicalEntry(await rpc.next(c,data.generation,credential,...(mirrorActor?[i.actor_node]:[])),c,data.generation)});
       }
       const m=parsePhysicalManifest(raw);
-      if(m.workspace!==workspace||m.sender!==i.actor_node||m.receiver!==i.actor_node)throw deny();
+      const mirrorRead=op==='read'&&m.sender===m.receiver&&i.actor_node!==m.sender;
+      if(m.workspace!==workspace||!mirrorRead&&(m.sender!==i.actor_node||m.receiver!==i.actor_node))throw deny();
       if(op==='publish'){
         const receipt=await rpc.publish(raw,await readBoundedBody(req,physicalCipherLimit),credential);
         return canonicalJSON(await canonicalReceipt(receipt,raw,m));
@@ -90,7 +93,7 @@ export function privatePhysicalDeltaHTTP(endpoint:string,rpc:PhysicalDeltaRPC,wo
         const receipt=await rpc.receipt(raw,credential);
         return receipt===null?json({status:'absent'},404,{'Wick-Physical-Status':'absent'}):canonicalJSON(await canonicalReceipt(receipt,raw,m));
       }
-      const body=await rpc.read(raw,credential);
+      const body=await rpc.read(raw,credential,...(mirrorRead?[i.actor_node]:[]));
       if(!(body instanceof Uint8Array)||body.length!==m.cipherBytes||await physicalHex(body)!==m.cipherSHA256)throw deny();
       return new Response(Uint8Array.from(body),{headers:{'content-type':'application/octet-stream','content-length':String(body.length),'cache-control':'no-store'}});
     }catch{return json({error:'physical_delta_unavailable'},403);}

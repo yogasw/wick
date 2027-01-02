@@ -666,8 +666,6 @@ func (s *Service) setOwned(ctx context.Context, owner, key, value string) error 
 		}
 		stored = ct
 	}
-	unlock := s.lockReplicaUI(owner, key)
-	defer unlock()
 	s.dropSnapshot(owner, key)
 	if err := s.repo.SetValue(ctx, owner, key, stored); err != nil {
 		return err
@@ -685,7 +683,6 @@ func (s *Service) setOwned(ctx context.Context, owner, key, value string) error 
 	s.cache[ownerKey{Owner: owner, Key: key}] = *fresh
 	hook := s.onChange
 	s.mu.Unlock()
-	unlock()
 	if hook != nil && before != plaintext {
 		hook(ctx, owner, key, before, plaintext)
 	}
@@ -712,8 +709,6 @@ func (s *Service) ClearOwned(ctx context.Context, owner, key string) error {
 			return fmt.Errorf("config %q is overridden by the %s environment variable — unset it and restart to edit from the UI", key, envName)
 		}
 	}
-	unlock := s.lockReplicaUI(owner, key)
-	defer unlock()
 	s.dropSnapshot(owner, key)
 	if err := s.repo.SetValue(ctx, owner, key, ""); err != nil {
 		return err

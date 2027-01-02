@@ -1,3 +1,4 @@
+import {joinStepExpiryOK,joinStepLifetimeOK} from "./join-policy.ts";
 import {matchesSource,joinRestorePreviewInput,type JoinRestoreIntent,type JoinRestorePreview} from "./join-r2-restore-policy.ts";
 import {exactJoinSourceEvidence,type JoinSourceEvidence} from './logical-policy.ts';
 import {joinSuccessorIndexKey,type JoinRestoreRowObservation} from './join-restore-observation.ts';
@@ -48,7 +49,7 @@ function validIntent(i:JoinIssueIntent,graphId:string,now:number):boolean {
   return !!i && Object.keys(i).length===fields.length && fields.every(k=>Object.hasOwn(i,k)) &&
     [i.workspace,i.sourceNode,i.dataset].every(v=>typeof v==='string'&&ID.test(v)) &&
     ['empty-bootstrap','logical-merge'].includes(i.strategy) && i.graphId===graphId && HASH.test(graphId) &&
-    isToken(i.ticketHash) && Number.isSafeInteger(i.expiresAt) && i.expiresAt>now && i.expiresAt<=now+300_000
+    isToken(i.ticketHash) && joinStepExpiryOK(i.expiresAt,now)
 }
 
 function sameSource(decision:DatabaseJoinDecision,source:VerifiedSource|null):boolean {
@@ -220,7 +221,7 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
     if(!resumable(row,prior)||await d.verifyResumeOwner(intent,proof)!==true)throw DENY()
     const trust=await d.signResumeSourceTrust(decision,recipient,intent,proof);
     const a=trust?.claims.resume
-    if(!trust||!sameDecision(trust.claims.decision,decision)||!a||a.recipientNode!==recipient.nodeId||a.recipientFingerprint!==recipient.fingerprint||a.recoveryFingerprint!==recipient.recoveryFingerprint||trust.claims.issuedAt>d.now()||trust.claims.expiresAt<=d.now()||trust.claims.expiresAt-trust.claims.issuedAt>30*60_000||!validResumeJoinIntent(intent,decision.workspace,d.graphId,d.now())||JSON.stringify((await confirmedResumeClaim(decision,recipient)).row)!==JSON.stringify(row))throw DENY()
+    if(!trust||!sameDecision(trust.claims.decision,decision)||!a||a.recipientNode!==recipient.nodeId||a.recipientFingerprint!==recipient.fingerprint||a.recoveryFingerprint!==recipient.recoveryFingerprint||trust.claims.issuedAt>d.now()||trust.claims.expiresAt<=d.now()||!joinStepLifetimeOK(trust.claims.issuedAt,trust.claims.expiresAt)||!validResumeJoinIntent(intent,decision.workspace,d.graphId,d.now())||JSON.stringify((await confirmedResumeClaim(decision,recipient)).row)!==JSON.stringify(row))throw DENY()
     return d.store.atomic(tx=>{
       const current=tx.get<Row>(key(decision.ticketHash));
       if(!current||JSON.stringify(current)!==JSON.stringify(row)||!resumable(current,possession.status(tx,decision,recipient)))throw DENY()
@@ -358,7 +359,7 @@ export function createPrivateDatabaseJoinAuthority(d:PrivateJoinDeps) {
       resume.recipientFingerprint !== r.fingerprint ||
       resume.recoveryFingerprint !== r.recoveryFingerprint ||
       trust.claims.expiresAt <= d.now() ||
-      trust.claims.expiresAt - trust.claims.issuedAt > 30 * 60_000
+      !joinStepLifetimeOK(trust.claims.issuedAt, trust.claims.expiresAt)
     )
       throw DENY()
     const signed = await signJoinSuccessor(i, decision, d.signingKey, d.now()),

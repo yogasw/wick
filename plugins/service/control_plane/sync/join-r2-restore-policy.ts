@@ -26,7 +26,7 @@ export type JoinRestoreAccess={intent:JoinRestoreIntent;envelopeDigest:string};
 export const joinRestoreSigningInput=(i:JoinRestoreIntent)=>JSON.stringify(['wick-join-r2-restore-v1',i.workspace,i.graphId,i.ticketHash,i.sourceNode,i.recipientNode,i.sourceRecoveryFingerprint,i.recipientFingerprint,i.recipientRecoveryFingerprint,i.dataset,i.manifestDigest,i.receiptDigest,i.generation,i.keyEpoch,i.policyEpoch,i.expiresAt,...(i.workspaceRecoveryFingerprint?['workspace-recovery',i.workspaceRecoveryFingerprint,i.workspaceRecoveryEnvelopeSHA256,i.workspaceRecoveryKeyId]:[])]);
 export const joinRestoreArtifactInput=(i:JoinRestoreIntent,ed:string,sd:string)=>JSON.stringify(['wick-join-r2-artifact-v1',i.workspace,i.graphId,i.ticketHash,i.manifestDigest,i.receiptDigest,i.recipientNode,i.recipientRecoveryFingerprint,ed,sd]);
 export const joinRestorePreviewInput=(i:JoinRestoreIntent,v:JoinRestorePreview)=>JSON.stringify(['wick-join-r2-preview-v1',i.workspace,i.graphId,i.ticketHash,i.sourceNode,i.recipientNode,i.manifestDigest,i.receiptDigest,v.schemaDigest,v.connectorCount,v.customDefinitionCount,v.verifiedAt]);
-export type JoinRestoreAction='publish-envelope'|'read-envelope'|'read-manifest'|'read-chunk'|'report-preview';
+export type JoinRestoreAction='publish-envelope'|'read-envelope'|'read-workspace-key'|'read-manifest'|'read-chunk'|'report-preview';
 export type JoinRestorePreview={manifestDigest:string;receiptDigest:string;schemaDigest:string;connectorCount:number;customDefinitionCount:number;verifiedAt:number};
 export type JoinRestoreProof={actor:string;action:JoinRestoreAction;ticketHash:string;manifestDigest:string;recipientNode:string;envelopeDigest?:string;schemaDigest?:string;index?:number;chunkDigest?:string;previewDigest?:string};
 type Deps={
@@ -61,8 +61,8 @@ type Deps={
      decision:DatabaseJoinDecision;
      recipient:JoinRecipient}|null>;
  rewrapWorkspace?:(intent:Readonly<JoinRestoreIntent>,permitSignature:string,recipientPublic:string,
-   historicalReservation?:string)=>Promise<{body:Uint8Array;
-     schemaDigest:string}>;
+   historicalReservation?:string,opts?:{sharedKeyEpoch?:number})=>Promise<{body:Uint8Array;
+     schemaDigest:string;workspaceKey?:Uint8Array;workspaceKeyEpoch?:number}>;
 };
 function valid(i:JoinRestoreIntent,d:Deps,now:number){return validJoinRestoreIntent(i,d.workspace,d.graphId,now);}
 // Independent private custody recipient checks the exact signed permit,
@@ -100,7 +100,11 @@ type HistoricalReservation={intent:JoinRestoreIntent;
     recipientRecoveryFingerprint:string;
     tokenHash:string;
     expiresAt:number};
-type OpaqueEnvelope={intent:JoinRestoreIntent;digest:string;schemaDigest:string;artifactSignature:string;encoded:string;length:number};
+// Per-recipient record of the shared workspace key release (node → key epoch).
+const releasedKey=(node:string)=>'join-r2:workspace-key-released:'+node;
+type OpaqueEnvelope={intent:JoinRestoreIntent;digest:string;schemaDigest:string;artifactSignature:string;encoded:string;length:number;
+  // Shared workspace key sealed to this recipient (Stage 2), when released.
+  workspaceKey?:{encoded:string;epoch:number}};
 const opaqueDigest=async(bytes:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',Uint8Array.from(bytes))),x=>x.toString(16).padStart(2,'0')).join('');
 function decodeOpaque(row:OpaqueEnvelope){
  if(!row||!Number.isSafeInteger(row.length)||row.length<KEY_ENVELOPE_MIN||row.length>KEY_ENVELOPE_LIMIT||typeof row.encoded!=='string'||row.encoded.length>Math.ceil(KEY_ENVELOPE_LIMIT/3)*4)throw deny();
@@ -300,7 +304,12 @@ export function createJoinR2RestorePolicy(d:Deps){
    });
   }
   try{
-  const result=await d.rewrapWorkspace(i,row.signature,row.recipient.recoveryPublic,...(reservation?[reservation]:[]));
+  // Shared workspace key already released to this exact recipient and
+  // workspace key: ask for the original envelope instead of a rewrap.
+  const held=d.store.get<{recipientRecoveryFingerprint:string;workspaceRecoveryFingerprint:string;epoch:number}>(releasedKey(i.recipientNode));
+  const sharedKeyEpoch=held&&held.recipientRecoveryFingerprint===i.recipientRecoveryFingerprint&&
+    held.workspaceRecoveryFingerprint===i.workspaceRecoveryFingerprint?held.epoch:undefined;
+  const result=await d.rewrapWorkspace(i,row.signature,row.recipient.recoveryPublic,reservation,sharedKeyEpoch?{sharedKeyEpoch}:{});
   if(!(result?.body instanceof Uint8Array)||result.body.length<KEY_ENVELOPE_MIN||result.body.length>KEY_ENVELOPE_LIMIT||!text(result.schemaDigest,hash))throw deny();
   const bytes=Uint8Array.from(result.body),digest=await opaqueDigest(bytes);
   const artifactSignature=await d.signPermit(joinRestoreArtifactInput(i,digest,result.schemaDigest));
@@ -314,9 +323,14 @@ export function createJoinR2RestorePolicy(d:Deps){
     if(!prior||!same(prior.intent,i)||prior.digest!==current.envelopeDigest||prior.schemaDigest!==current.schemaDigest)throw deny();
     return current; // concurrent exact retry returns the first immutable artifact
    }
-   const value:OpaqueEnvelope={intent:i,digest,schemaDigest:result.schemaDigest,artifactSignature,encoded:btoa(String.fromCharCode(...bytes)),length:bytes.length};
+   const released=result.workspaceKey instanceof Uint8Array&&result.workspaceKey.length>32&&result.workspaceKey.length<=4096&&
+     Number.isSafeInteger(result.workspaceKeyEpoch)&&result.workspaceKeyEpoch!>=1?{encoded:btoa(String.fromCharCode(...result.workspaceKey)),epoch:result.workspaceKeyEpoch!}:undefined;
+   const value:OpaqueEnvelope={intent:i,digest,schemaDigest:result.schemaDigest,artifactSignature,encoded:btoa(String.fromCharCode(...bytes)),length:bytes.length,
+     ...(released?{workspaceKey:released}:{})};
    const next={...current,envelopeDigest:digest,schemaDigest:result.schemaDigest};
    tx.put(opaqueKey(i.ticketHash),value);tx.put(key(i.ticketHash),next);
+   if(released)tx.put(releasedKey(i.recipientNode),{recipientRecoveryFingerprint:i.recipientRecoveryFingerprint,
+     workspaceRecoveryFingerprint:i.workspaceRecoveryFingerprint,epoch:released.epoch});
    return next;
   });
   }finally{
@@ -341,7 +355,7 @@ export function createJoinR2RestorePolicy(d:Deps){
   const p=Object.freeze(structuredClone(raw));
   if(!p||!text(p.ticketHash,token)||!text(p.manifestDigest,hash)||!text(p.actor,id)||!text(p.recipientNode,id))throw deny();
   const base=['actor','action','ticketHash','manifestDigest','recipientNode'];
-  if(p.action==='publish-envelope'||p.action==='read-envelope'){
+  if(p.action==='publish-envelope'||p.action==='read-envelope'||p.action==='read-workspace-key'){
    if(!exact(p,[...base,'envelopeDigest',...(p.action==='publish-envelope'?['schemaDigest']:[])])||!text(p.envelopeDigest,hash)||p.action==='publish-envelope'&&!text(p.schemaDigest,hash))throw deny();
   }else if(p.action==='report-preview'){
    if(!exact(p,[...base,'previewDigest'])||!text(p.previewDigest,hash))throw deny();
@@ -395,6 +409,17 @@ export function createJoinR2RestorePolicy(d:Deps){
    if(!prior)tx.put(opaqueKey(intent.ticketHash),value);
    return {digest,stored:true,created:!prior};
   });
+ }
+ // Same authorization as readEnvelope; returns epoch + sealed shared workspace key.
+ async function readWorkspaceKey(proof:JoinRestoreProof,credential:unknown){
+  if(d.committedEnvelope||proof.action!=='read-workspace-key')throw deny();
+  const access=await authorize(proof,credential);
+  const row=d.store.get<OpaqueEnvelope>(opaqueKey(access.intent.ticketHash));
+  if(!row||!same(row.intent,access.intent)||row.digest!==access.envelopeDigest)throw deny();
+  if(!row.workspaceKey)throw Error('workspace_key_not_released');
+  if(!await revalidate({intent:access.intent,envelopeDigest:row.digest}))throw deny();
+  const raw=Uint8Array.from(atob(row.workspaceKey.encoded),c=>c.charCodeAt(0)),out=new Uint8Array(4+raw.length);
+  new DataView(out.buffer).setUint32(0,row.workspaceKey.epoch);out.set(raw,4);return out;
  }
  async function readEnvelope(proof:JoinRestoreProof,credential:unknown){
   if(d.committedEnvelope||proof.action!=='read-envelope')throw deny();
@@ -539,10 +564,17 @@ export function createJoinR2RestorePolicy(d:Deps){
    return {status:'accepted'};
   });
  }
+ // Approved read-only mirror: shared workspace key released and not revoked.
+ function sharedKeyMirror(node:string){
+  if(!text(node,id))return false;
+  return d.store.atomic(tx=>tx.get(revoked(node))===undefined&&tx.get(releasedKey(node))!==undefined);
+ }
  function revokeNode(workspace:string,node:string){
   if(workspace!==d.workspace||!text(node,id))throw deny();
-  d.store.atomic(tx=>tx.put(revoked(node),true));
+  // Revoke also forgets any shared workspace key release: no future release
+  // or original-envelope pass-through to this device (alive() denies it too).
+  d.store.atomic(tx=>{tx.put(revoked(node),true);tx.remove(releasedKey(node));});
  }
- return {approve,poll,historicalWorkspaceRewrap,authorize,revalidate,publishEnvelope,readEnvelope,ownerStatus,
-     ownerNoPermit,ownerRowObservation,ownerRenewalCandidate,successorPreviewEvidence,reportPreview,revokeNode};
+ return {approve,poll,historicalWorkspaceRewrap,authorize,revalidate,publishEnvelope,readEnvelope,readWorkspaceKey,ownerStatus,
+     ownerNoPermit,ownerRowObservation,ownerRenewalCandidate,successorPreviewEvidence,reportPreview,revokeNode,sharedKeyMirror};
 }

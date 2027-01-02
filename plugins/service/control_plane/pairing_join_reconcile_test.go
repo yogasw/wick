@@ -134,7 +134,7 @@ func TestJoinReconcileFailureBackoffAndScope(t *testing.T) {
 	if _, err := c.reconcileJoinRecovery(s, "other-ticket", status, now, fail); joinBootstrapRetryDelay("", err) != time.Minute {
 		t.Fatal("changed enrolled scope inherited failure streak", err)
 	}
-	limited := &nodeclient.LogicalRateLimit{RetryAfter: 8 * time.Minute}
+	limited := &nodeclient.GateRateLimit{RetryAfter: 8 * time.Minute}
 	if _, err := c.reconcileJoinRecovery(s, "rate-limited-ticket", status, now, func() (nodeclient.DatabaseJoinProgress, error) {
 		return nodeclient.DatabaseJoinProgress{}, limited
 	}); joinBootstrapRetryDelay("", err) != limited.RetryAfter || c.joinReconcileNext != now.Add(limited.RetryAfter) {

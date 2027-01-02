@@ -161,7 +161,7 @@ func replaceExpiredPhysicalCandidate(dir *os.File, raw []byte) error {
 // Replace only fixed native metadata names, never a caller-supplied path or
 // any receipt, key, policy or spool. The caller holds the device lock.
 func replacePhysicalMetadata(dir *os.File, name string, raw []byte) error {
-	if name != physicalCandidateFile && name != physicalRecoveryStageFile {
+	if name != physicalCandidateFile && name != physicalRecoveryStageFile && name != rebaselineSupervisorObservationFile && name != physicalLoopObservationFile && name != rebaselineSourceProgressFile && name != rebaselineValidatorObservationFile {
 		return errPhysicalProvision
 	}
 	f, err := os.CreateTemp(dir.Name(), ".physical-metadata-")

@@ -15,6 +15,9 @@ const leaseKey=(lease:string)=>'physical:lease:'+lease;
 const policyKey=physicalPolicyStorageKey;
 export interface PhysicalRuntimeEnv {
   WORKSPACE_ID:string;
+  // Approved read-only mirrors (join restore policy: shared key released, not revoked).
+  PHYSICAL_DELTA_MIRROR_ENABLED?:string;
+  JOIN_REGISTRY?:{getByName(workspace:string):{sharedKeyMirror?(node:string):Promise<boolean>}};
   PHYSICAL_DELTA_ENABLED?:string;
   PHYSICAL_DELTA_POLICY_PUBLIC_JWK?:string;
   SYNC_AUTHORITY_GRAPH_ID?:string;
@@ -130,6 +133,9 @@ export function createPhysicalRuntime(env:PhysicalRuntimeEnv,store:Store,baselin
   }
   const authority=createPhysicalAuthority({
     store,approveRoot:authorize,authorize,authenticate,
+    mirrorReader:env.PHYSICAL_DELTA_MIRROR_ENABLED==="true"&&env.JOIN_REGISTRY?async(workspace,actor,chain)=>
+      workspace===env.WORKSPACE_ID&&actor!==chain.sender&&await env.SYNC_NODE_IDENTITY?.isProofRegisteredAndNotRevoked(workspace,actor)===true&&
+      await env.JOIN_REGISTRY!.getByName(workspace).sharedKeyMirror?.(actor)===true:undefined,
     // authorize itself checks the signed policy, original verified receipt,
     // exact envelope replica/re-resolution and both device liveness fences.
     // No second identical graph traversal on an authenticated initialize.

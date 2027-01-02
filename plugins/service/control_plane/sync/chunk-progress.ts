@@ -30,6 +30,15 @@ import type {JoinRestoreAccess,JoinRestoreProof} from "./join-r2-restore-policy.
 const id=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const hash=/^[0-9a-f]{64}$/u;
 const deny=()=>Error("chunk_progress_not_authorized");
+// Named refusal for the staged-rebaseline delivery path: a fixed code (no
+// request data) in the error and in a console.warn so live logs name it.
+const denyAt=(code:string)=>{console.warn(JSON.stringify({event:"chunk_progress_denied",code}));
+    return Error("chunk_denied:"+code);};
+async function at<T>(code:string,work:()=>T|Promise<T>):Promise<T>{
+  try{return await work();}
+  catch(e){if(e instanceof Error&&e.message.startsWith("chunk_denied:"))throw e;
+    throw denyAt(code);}
+}
 const enc=new TextEncoder();
 const sha=async (text:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",enc.encode(text))),b=>b.toString(16).padStart(2,"0")).join("");
 type Manifest={format:string,workspace:string,sender:string,receiver:string,dataset:string,snapshotId:string,keyId:string,keyEpoch:number,generation:number,plainBytes:number,cipherBytes:number,cipherSHA256:string,chunkSHA256s:string[],graphId?:string,policyEpoch?:number};
@@ -245,13 +254,18 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     const id=tx.get<string>(stageTargetKey(m));
       if(id===undefined)return undefined;
     const s=tx.get<Stage>(stageKey(id)),p=s?.approval.proposal;
-    if(!rebaseline||!hash.test(id)||!s||!p||tx.get<PreparedDecision>(decisionKey(id))?.phase==="aborted"||
-      s.approval.witness.proposalSHA256!==id||p.workspace!==rebaseline.workspace||p.graphId!==graphId||
-      p.expiresAt<=Math.floor(now()/1000)||tx.get<string>(stageSlotKey(m))!==id||JSON.stringify(policyOf(m))!==JSON.stringify(targetPolicy(p))||
-      (m.policyEpoch!==undefined&&m.policyEpoch!==p.target.policyEpoch)||(m.snapshotId!==undefined&&
+    if(!rebaseline||!hash.test(id)||!s||!p)throw denyAt("stage_missing");
+    if(tx.get<PreparedDecision>(decisionKey(id))?.phase==="aborted")throw denyAt("stage_aborted");
+    if(s.approval.witness.proposalSHA256!==id||p.workspace!==rebaseline.workspace||p.graphId!==graphId)throw denyAt("stage_scope_mismatch");
+    if(p.expiresAt<=Math.floor(now()/1000))throw denyAt("stage_expired");
+    if(tx.get<string>(stageSlotKey(m))!==id||JSON.stringify(policyOf(m))!==JSON.stringify(targetPolicy(p)))throw denyAt("stage_policy_mismatch");
+    if((m.policyEpoch!==undefined&&m.policyEpoch!==p.target.policyEpoch)||(m.snapshotId!==undefined&&
         m.snapshotId!==p.target.snapshotId)||(m.generation!==undefined&&m.generation!==1)||(m.graphId!==undefined&&
-        m.graphId!==p.graphId)||(m.plainBytes!==undefined&&m.plainBytes>p.target.maxPlainBytes)||
-        JSON.stringify(localFence(tx,p))!==JSON.stringify(s.fence))throw deny();
+        m.graphId!==p.graphId))throw denyAt("stage_manifest_mismatch");
+    if(m.plainBytes!==undefined&&m.plainBytes>p.target.maxPlainBytes)throw denyAt("stage_plain_bytes_exceeded");
+    let fence:LocalFence;
+    try{fence=localFence(tx,p);}catch{throw denyAt("stage_prior_fence_changed");}
+    if(JSON.stringify(fence)!==JSON.stringify(s.fence))throw denyAt("stage_prior_fence_changed");
     return id;
   }
   function requireRule(tx:Store,m:Policy & {policyEpoch?:number},epoch?:number) {
@@ -259,32 +273,77 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     if(!r?.enabled||JSON.stringify(r.policy)!==JSON.stringify(p)||(epoch!==undefined&&r.epoch!==epoch)||(m.policyEpoch!==undefined&&r.epoch!==m.policyEpoch))throw deny();
     return {...r,lineage:id};
   }
+  // A slot still held by an earlier stage whose signed approval expired
+  // before any activation decision (no decision row, not active, no chunk
+  // freeze) is a released attempt: every use of that stage re-checks expiry,
+  // so it can never begin, commit or activate again. Only the slot pointer
+  // is freed for the linked retry; the old stage row, its target mapping and
+  // lineage rule stay as evidence, and the release is recorded.
+  function expiredUndecidedSlot(tx:Store,heldId:string,target:Policy):boolean{
+    if(!hash.test(heldId))return false;
+    const held=tx.get<Stage>(stageKey(heldId)),hp=held?.approval?.proposal;
+    return !!held&&!!hp&&held.approval.witness?.proposalSHA256===heldId&&hp.expiresAt<=Math.floor(now()/1000)&&
+      key(targetPolicy(hp))===key(target)&&tx.get<PreparedDecision>(decisionKey(heldId))===undefined&&
+      tx.get<ActiveLineage>(activeSlotKey(target))?.id!==heldId&&tx.get<string>(chunkFreezeKey(target))!==heldId;
+  }
   async function stageRebaseline(raw:unknown){
-    if(!rebaseline||!graphId)throw deny();
+    if(!rebaseline||!graphId)throw denyAt("stage_unconfigured");
     const verify=async()=>verifyCurrentRebaselineApproval(raw,rebaseline.workspace,await rebaseline.ownerPin,
       Math.floor(now()/1000),rebaseline.current);
-    const approval=await verify(),p=approval.proposal,id=approval.witness.proposalSHA256,target=targetPolicy(p);
-    if(p.graphId!==graphId)throw deny();
-    const fence=store.atomic(tx=>localFence(tx,p));
+    const approval=await at("stage_approval_not_current",verify),p=approval.proposal,id=approval.witness.proposalSHA256,
+      target=targetPolicy(p);
+    if(p.graphId!==graphId)throw denyAt("stage_graph_mismatch");
+    const fence=await at("stage_prior_fence",()=>store.atomic(tx=>localFence(tx,p)));
     if(await sha(JSON.stringify(fence.receipt))!==p.prior.baselineCurrentReceiptSHA256||
-      await sha(JSON.stringify(fence.historicalReceipt))!==p.prior.baselineRootReceiptSHA256||
-      JSON.stringify(await verify())!==JSON.stringify(approval))throw deny();
-    await checkLive(target);
+      await sha(JSON.stringify(fence.historicalReceipt))!==p.prior.baselineRootReceiptSHA256)throw denyAt("stage_prior_receipt_mismatch");
+    if(JSON.stringify(await at("stage_approval_not_current",verify))!==JSON.stringify(approval))throw denyAt("stage_approval_changed");
+    await at("stage_target_not_live",()=>checkLive(target));
     return store.atomic(tx=>{
-      if(JSON.stringify(localFence(tx,p))!==JSON.stringify(fence)||p.expiresAt<=Math.floor(now()/1000))throw deny();
-      const saved=tx.get<Stage>(stageKey(id)),slot=tx.get<string>(stageSlotKey(target)),mapping=tx.get<string>(stageTargetKey(target));
+      if(p.expiresAt<=Math.floor(now()/1000))throw denyAt("stage_expired");
+      let current:LocalFence;
+      try{current=localFence(tx,p);}catch{throw denyAt("stage_prior_fence_changed");}
+      if(JSON.stringify(current)!==JSON.stringify(fence))throw denyAt("stage_prior_fence_changed");
+      const saved=tx.get<Stage>(stageKey(id)),mapping=tx.get<string>(stageTargetKey(target));
+      let slot=tx.get<string>(stageSlotKey(target));
       const record={approval,fence};
-      if(saved){if(tx.get<PreparedDecision>(decisionKey(id))?.phase==="aborted"||slot!==id||mapping!==id||
-          JSON.stringify(saved)!==JSON.stringify(record)||tx.get<Rule>(ruleKey(target,
-          id))?.epoch!==p.target.policyEpoch)throw deny();
+      if(saved){if(tx.get<PreparedDecision>(decisionKey(id))?.phase==="aborted")throw denyAt("stage_aborted");
+          if(slot!==id||mapping!==id)throw denyAt("stage_slot_mismatch");
+          if(JSON.stringify(saved)!==JSON.stringify(record))throw denyAt("stage_record_mismatch");
+          if(tx.get<Rule>(ruleKey(target,id))?.epoch!==p.target.policyEpoch)throw denyAt("stage_rule_mismatch");
           return {lineage:id,status:"staged" as const};}
-      if(slot!==undefined||mapping!==undefined||tx.get<Rule>(ruleKey(target,id))!==undefined)throw deny();
+      if(slot!==undefined&&slot!==id&&expiredUndecidedSlot(tx,slot,target)){
+        tx.remove(stageSlotKey(target));
+        tx.put("chunk:rebaseline:slot-released:"+slot,{releasedFor:id,at:Math.floor(now()/1000)});
+        console.log(JSON.stringify({event:"chunk_rebaseline_expired_slot_released"}));
+        slot=undefined;
+      }
+      if(slot!==undefined)throw denyAt("stage_slot_held");
+      if(mapping!==undefined)throw denyAt("stage_target_mapped");
+      if(tx.get<Rule>(ruleKey(target,id))!==undefined)throw denyAt("stage_rule_exists");
       tx.put(stageKey(id),record);
         tx.put(stageSlotKey(target),id);
         tx.put(stageTargetKey(target),id);
       tx.put(ruleKey(target,id),{policy:target,epoch:p.target.policyEpoch,enabled:true} satisfies Rule);
       return {lineage:id,status:"staged" as const};
     });
+  }
+  // Cheap exact readback of an already admitted stage (the same rows the
+  // idempotent branch of stageRebaseline compares), local store only. Never
+  // an authorization; begin/commit/activation re-verify the approval in full.
+  function rebaselineStaged(raw:unknown):boolean{
+    try{
+      if(!rebaseline||!graphId||!raw||typeof raw!=="object"||Array.isArray(raw))return false;
+      const approval=raw as SignedRebaselineApproval,p=approval.proposal,id=approval.witness?.proposalSHA256;
+      if(!p||typeof id!=="string"||!hash.test(id)||p.graphId!==graphId||p.expiresAt<=Math.floor(now()/1000))return false;
+      const target=targetPolicy(p);
+      return store.atomic(tx=>{
+        const saved=tx.get<Stage>(stageKey(id));
+        return !!saved&&JSON.stringify(saved.approval)===JSON.stringify(approval)&&
+          tx.get<PreparedDecision>(decisionKey(id))?.phase!=="aborted"&&tx.get<string>(stageSlotKey(target))===id&&
+          tx.get<string>(stageTargetKey(target))===id&&tx.get<Rule>(ruleKey(target,id))?.epoch===p.target.policyEpoch&&
+          JSON.stringify(localFence(tx,p))===JSON.stringify(saved.fence);
+      });
+    }catch{return false;}
   }
   async function stagedEnvelopes(m:Policy & {policyEpoch?:number;
       generation?:number;
@@ -294,25 +353,29 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     const id=lineage(store,m);
       if(id===undefined||store.get<ActiveLineage>(activeSlotKey(m))?.id===id)return null;
     if(!rebaseline)throw deny();
-    const stage=store.get<Stage>(stageKey(id))!,approval=await verifyCurrentRebaselineApproval(stage.approval,
-      rebaseline.workspace,await rebaseline.ownerPin,Math.floor(now()/1000),rebaseline.current),p=approval.proposal;
+    const stage=store.get<Stage>(stageKey(id))!,approval=await at("staged_approval_not_current",async()=>
+      verifyCurrentRebaselineApproval(stage.approval,rebaseline.workspace,await rebaseline.ownerPin,Math.floor(now()/1000),
+        rebaseline.current)),p=approval.proposal;
     const localQuery:EnvelopeQuery={purpose:"snapshot",...policyOf(m)},workspaceQuery:EnvelopeQuery={purpose:
         "workspace-recovery",...policyOf(m),receiver:WORKSPACE_RECOVERY_RECIPIENT},deltaQuery:EnvelopeQuery={purpose:
         "delta",...policyOf(m),dataset:"sqlite-db",keyId:p.target.deltaKeyId,keyEpoch:p.target.deltaKeyEpoch};
-    const local=parseEnvelopeScope(await rebaseline.resolveCommitted(approval,localQuery)),workspace=
-      parseEnvelopeScope(await rebaseline.resolveCommitted(approval,workspaceQuery)),delta=
-      parseEnvelopeScope(await rebaseline.resolveCommitted(approval,deltaQuery));
+    const resolve=(code:string,q:EnvelopeQuery)=>at(code,async()=>parseEnvelopeScope(await rebaseline.resolveCommitted(approval,q)));
+    const local=await resolve("staged_local_envelope_unresolved",localQuery),workspace=
+      await resolve("staged_workspace_envelope_unresolved",workspaceQuery),delta=
+      await resolve("staged_delta_envelope_unresolved",deltaQuery);
     const match=(scope:EnvelopeScope,query:EnvelopeQuery)=>Object.entries(query).every(([k,v])=>scope[k as keyof EnvelopeScope]===v);
     if(!match(local,localQuery)||local.recoveryFingerprint!==p.target.sourceRecoveryFingerprint||
       local.envelopeSHA256!==p.target.envelopeSHA256||!match(workspace,workspaceQuery)||
       workspace.recoveryFingerprint!==p.workspaceRecoveryFingerprint||
       workspace.envelopeSHA256!==p.target.workspaceEnvelopeSHA256||!match(delta,deltaQuery)||
       delta.recoveryFingerprint!==p.target.sourceRecoveryFingerprint||
-      delta.envelopeSHA256!==p.target.deltaEnvelopeSHA256||await rebaseline.verifyReplica(approval,local)!==true||
-      await rebaseline.verifyReplica(approval,workspace)!==true||await rebaseline.verifyReplica(approval,delta)!==true||
-      lineage(store,m)!==id)throw deny();
-    await checkLive(m);
-    if(lineage(store,m)!==id)throw deny();
+      delta.envelopeSHA256!==p.target.deltaEnvelopeSHA256)throw denyAt("staged_envelope_scope_mismatch");
+    for(const [code,scope] of [["staged_local_replica_unverified",local],["staged_workspace_replica_unverified",workspace],
+      ["staged_delta_replica_unverified",delta]] as const)
+      if(await at(code,()=>rebaseline.verifyReplica(approval,scope))!==true)throw denyAt(code);
+    if(lineage(store,m)!==id)throw denyAt("staged_lineage_changed");
+    await at("staged_source_not_live",()=>checkLive(m));
+    if(lineage(store,m)!==id)throw denyAt("staged_lineage_changed");
     return {id,local,workspace,delta};
   }
   async function stagedEnvelopeFence(r:Row){
@@ -362,6 +425,13 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       JSON.stringify(localFence(store,p))!==JSON.stringify(stage.fence)||JSON.stringify(exactStagedReceipt(store,
       row(head.digest),head.digest))!==JSON.stringify(receipt))throw deny();
     return {stage,manifestDigest:head.digest,receiptSHA256,receipt,newProvision,detachedProofSHA256:detached.proofSHA256};
+  }
+  // Metadata only: whether any activation decision row exists for an
+  // operation (prepared/signing/signed/committed/aborted). Never a grant.
+  function decisionPhase(id:string):string|null{
+    if(typeof id!=="string"||!hash.test(id))return null;
+    const phase=store.get<PreparedDecision>(decisionKey(id))?.phase;
+    return typeof phase==="string"?phase:null;
   }
   function preparedMatches(body:RebaselineActivationBody){const r=
       store.get<PreparedDecision>(decisionKey(body.proposalSHA256));
@@ -899,26 +969,30 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     });
   }
   async function receipt(raw:string,digest:string,credential:unknown){
-    const m=requireManifestGraph(parseManifest(raw));if(await sha(raw)!==digest)throw deny();
-    await proof(m,{action:"receipt",manifestSHA256:digest},credential);
-    const r=store.get<Row>(manifestKey(digest)),rule=requireRule(store,m,r?.epoch);
-    const envelope=r?await pinnedEnvelope(r):(await stagedEnvelopes(m))?.local??await envelopeFor(m);
-    if(r)await stagedEnvelopeFence(r);
+    const m=await at("receipt_manifest_invalid",()=>requireManifestGraph(parseManifest(raw)));
+    if(await sha(raw)!==digest)throw denyAt("receipt_digest_mismatch");
+    await at("receipt_proof_or_liveness",()=>proof(m,{action:"receipt",manifestSHA256:digest},credential));
+    const r=store.get<Row>(manifestKey(digest)),rule=await at("receipt_rule_or_lineage",()=>requireRule(store,m,r?.epoch));
+    const envelope=r?await at("receipt_pinned_envelope",()=>pinnedEnvelope(r)):
+      (await at("receipt_staged_envelopes",()=>stagedEnvelopes(m)))?.local??await at("receipt_envelope",()=>envelopeFor(m));
+    if(r)await at("receipt_staged_envelope_fence",()=>stagedEnvelopeFence(r));
     const current=store.get<Row>(manifestKey(digest));
-      if(requireRule(store,m,current?.epoch).lineage!==rule.lineage||(current&&current.lineage!==rule.lineage))throw deny();
-    if(current&&!sameEnvelope(current.envelope,envelope))throw deny();
+      if((await at("receipt_rule_or_lineage",()=>requireRule(store,m,current?.epoch))).lineage!==rule.lineage||
+        (current&&current.lineage!==rule.lineage))throw denyAt("receipt_lineage_changed");
+    if(current&&!sameEnvelope(current.envelope,envelope))throw denyAt("receipt_envelope_changed");
     if(current?.receipt&&Number(current.receipt.claims[15])<=Math.floor(now()/1000)){
       // Lost source receipt ACK may recover only the immutable signed
       // metadata for the still-current staged operation. No ciphertext
       // historical read or ordinary baseline receipt rule is widened.
       const stage=await stagedEnvelopes(m);
-      if(!stage||stage.id!==current.lineage)throw deny();
+      if(!stage||stage.id!==current.lineage)throw denyAt("receipt_expired_not_staged");
       const a=store.get<Stage>(stageKey(stage.id))?.approval,original=exactStagedReceipt(store,current,digest);
-      if(!a||await rebaseline?.verifySourceCustody?.(a)!==true||
-        await rebaseline?.verifyHistoricalReceipt?.(original)!==true||JSON.stringify(row(digest))!==JSON.stringify(current))throw deny();
+      if(!a||await rebaseline?.verifySourceCustody?.(a)!==true)throw denyAt("receipt_source_custody_unverified");
+      if(await rebaseline?.verifyHistoricalReceipt?.(original)!==true||JSON.stringify(row(digest))!==JSON.stringify(current))
+        throw denyAt("receipt_historical_unverified");
       return original;
     }
-    if(!current&&(store.get<number>(headKey(m,rule.lineage))??0)!==m.generation-1)throw deny();
+    if(!current&&(store.get<number>(headKey(m,rule.lineage))??0)!==m.generation-1)throw denyAt("receipt_generation_gap");
     return current?.receipt??null;
   }
   async function renewReceipt(raw:string,digest:string,credential:unknown) {
@@ -1020,6 +1094,34 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       await authorizeLease(lease,e,"read");
         return bytes;
     }finally{store.remove("chunk:lease:"+lease);}
+  }
+  // Bulk validator range: one full staged fence before and after the batch
+  // instead of two per chunk. Each read keeps its own lease, which the storage
+  // Worker still authorizes per object; the lease itself is rechecked locally.
+  async function readStagedRebaselineChunks(access:RebaselineValidationAccess,start:number,chunkSHA256s:string[]){
+    if(typeof read!=="function"||!Number.isSafeInteger(start)||start<0||!Array.isArray(chunkSHA256s)||chunkSHA256s.length<1||
+      chunkSHA256s.length>8||!chunkSHA256s.every(h=>typeof h==="string"&&hash.test(h)))throw deny();
+    const digest=access?.permit?.body?.manifestSHA256,{r}=await checkedStagedValidation(access,digest),
+      entries=chunkSHA256s.map((h,j)=>{const e=entry(r.manifest,digest,start+j);if(e.chunkSHA256!==h)throw deny();return e;}),
+      leases=entries.map(()=>crypto.randomUUID());
+    store.atomic(tx=>{
+      const current=tx.get<Row>(manifestKey(digest))!;
+        exactStagedReceipt(tx,current,digest);
+      if(JSON.stringify(current)!==JSON.stringify(r)||lineage(tx,current.manifest)!==r.lineage)throw deny();
+      entries.forEach((e,j)=>reserveLease(tx,leases[j],digest,start+j,"read",undefined,access));
+    });
+    try{
+      const parts=await Promise.all(entries.map(async(e,j)=>{
+        const bytes=await read(e,leases[j]);
+        if(!(bytes instanceof Uint8Array)||bytes.byteLength!==Math.min(CHUNK_BYTES,r.manifest.cipherBytes-(start+j)*CHUNK_BYTES))throw deny();
+        await verifyBodyHash(bytes,e.chunkSHA256);
+        const {l}=checkLease(leases[j],"read");
+        if(l.index!==start+j||l.digest!==digest)throw deny();
+        return bytes;
+      }));
+      await checkedStagedValidation(access,digest);
+      return parts;
+    }finally{for(const l of leases)store.remove("chunk:lease:"+l);}
   }
   async function readChunk(digest:string,index:number,chunkSHA256:string,credential:unknown) {
     if(typeof read!=="function")throw deny();
@@ -1366,7 +1468,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     return await rebaseline.readiness?.()===true?null:"readiness-graph";
   }
   return {rebaselineReady:async()=>await rebaselineReadinessStage()===null,rebaselineReadinessStage,
-      readStagedRebaselineEvidence,stagedValidationFence,readStagedRebaselineChunk,stageRebaseline,activateRebaseline,
+      readStagedRebaselineEvidence,stagedValidationFence,readStagedRebaselineChunk,readStagedRebaselineChunks,stageRebaseline,rebaselineStaged,decisionPhase,activateRebaseline,
       activeRebaselineJoinEvidence,rebaselineOwnerEvidence,finalizedSourceActivation,abortRebaseline,finalizeRebaseline,
       retainedDecision,durableActivation,preparedMatches,setRule,initialApproved,begin,status,operation,ensure,
       ensureRange,authorizeLease,commit,receipt,renewReceipt,readChunk,readJoinManifest,readJoinChunk,joinCommittedChunk,

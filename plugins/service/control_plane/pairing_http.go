@@ -129,6 +129,9 @@ type pairingController struct {
 	mappingNext                                  time.Time
 	mappingFailures                              int
 	logicalStatus                                string
+	mirrorStatus, mirrorReason                   string
+	mirrorNext                                   time.Time
+	mirrorFailures                               int
 	logicalCursor                                uint64
 	logicalCaptureRotation, logicalApplyRotation int
 	logicalNext                                  time.Time
@@ -153,6 +156,7 @@ type pairingController struct {
 	socketWake                                   socketWakeState
 	physicalSocketPending                        string
 	physicalSocketWake                           string
+	physicalWoken                                bool // set by supervisePhysical: a Gate wake forces a real cycle
 }
 
 func pairScope(s pairingStatus) string { return s.State + "\x00" + s.Fingerprint + "\x00" + s.NodeID }
@@ -211,77 +215,29 @@ func (c *pairingController) supervise() {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for range t.C {
-		autoR2 := c.r2ImportReady()
-		logicalEnabled := (c.cfg(cfgLogicalRuntime) == "true" || autoR2) && !c.successorJoinFence()
-		profile := strings.TrimSpace(c.cfg(cfgMappingSetup))
-		if profile == "" && logicalEnabled {
-			profile = automaticProfile()
-		}
-		if c.successorJoinFence() {
-			profile = ""
-		}
 		sourcePin := strings.TrimSpace(c.cfg(cfgJoinSourcePin))
-		sourceAvailable := sourcePin != "" || ((c.cfg(cfgPairHeartbeat) == "true" || logicalEnabled || c.cfg(cfgJoinR2Runtime) == "true") && c.sourceJoinAvailable())
-		if c.cfg(cfgPairHeartbeat) != "true" && !c.physicalManagesHeartbeat() && profile == "" && !sourceAvailable && !c.joinBootstrapAvailable() && c.cfg(cfgJoinR2Runtime) != "true" {
+		sourceAvailable := sourcePin != "" || ((c.cfg(cfgPairHeartbeat) == "true" || c.joinR2RuntimeEnabled()) && c.sourceJoinAvailable())
+		if c.cfg(cfgPairHeartbeat) != "true" && !c.physicalManagesHeartbeat() && !sourceAvailable && !c.joinBootstrapAvailable() && !c.joinR2RuntimeEnabled() && !c.mirrorRuntimeEnabled() {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		c.mu.Lock()
 		s := c.inspect(ctx)
-		if c.successorJoinFence() && c.cfg(cfgJoinR2Runtime) == "true" && c.successorReplicaSelected(s) {
-			profile = automaticMappingProfile
-			logicalEnabled = true
-		}
 		if c.cfg(cfgPairHeartbeat) == "true" || c.physicalManagesHeartbeat() {
 			c.heartbeatIfDue(ctx, s, time.Now())
 		}
-		if profile != c.mappingProfile {
-			c.mappingProfile = profile
-			c.mappingStatus = ""
-			c.mappingNext = time.Time{}
-			c.mappingFailures = 0
-			c.logicalStatus = ""
-			c.logicalCursor = 0
-			c.logicalCaptureRotation = 0
-			c.logicalApplyRotation = 0
-			c.logicalNext = time.Time{}
-			c.logicalFailures = 0
-		}
-		if profile != "" && s.Enrolled && c.mappingStatus != "Owner mapping installed" && !time.Now().Before(c.mappingNext) {
+		if s.Enrolled && c.mirrorRuntimeEnabled() && !time.Now().Before(c.mirrorNext) {
 			var err error
-			mappingCtx, mappingCancel := context.WithTimeout(context.Background(), 30*time.Second)
-			c.mappingStatus, err = c.mappingSetupTick(mappingCtx, profile)
-			mappingCancel()
+			mirrorCtx, mirrorCancel := context.WithTimeout(context.Background(), 45*time.Second)
+			c.mirrorStatus, err = c.mirrorServiceTick(mirrorCtx)
+			mirrorCancel()
 			if err != nil {
-				c.mappingFailures = min(c.mappingFailures+1, 5)
-				delay := max(idleControlPlaneDelay, time.Minute*time.Duration(1<<c.mappingFailures))
-				var limited *nodeclient.LogicalRateLimit
-				if errors.As(err, &limited) && limited.RetryAfter > delay {
-					delay = limited.RetryAfter
-				}
-				c.mappingNext = time.Now().Add(delay)
+				c.mirrorReason = err.Error() // fixed reason codes, e.g. mirror_delta_key_unavailable
+				c.mirrorFailures = min(c.mirrorFailures+1, 5)
+				c.mirrorNext = time.Now().Add(time.Minute * time.Duration(1<<c.mirrorFailures))
 			} else {
-				c.mappingFailures = 0
-				c.mappingNext = time.Now().Add(waitingControlPlaneDelay(c.mappingStatus))
-			}
-		}
-		if profile != "" && s.Enrolled && c.mappingStatus == "Owner mapping installed" && logicalEnabled && !time.Now().Before(c.logicalNext) {
-			var err error
-			// Mapping and heartbeat must not consume the logical runtime's time budget.
-			logicalCtx, logicalCancel := context.WithTimeout(context.Background(), 45*time.Second)
-			c.logicalStatus, err = c.logicalServiceTick(logicalCtx, profile)
-			logicalCancel()
-			if err != nil {
-				c.logicalFailures = min(c.logicalFailures+1, 5)
-				delay := time.Minute * time.Duration(1<<c.logicalFailures)
-				var limited *nodeclient.LogicalRateLimit
-				if errors.As(err, &limited) && limited.RetryAfter > delay {
-					delay = limited.RetryAfter
-				}
-				c.logicalNext = time.Now().Add(delay)
-			} else {
-				c.logicalFailures = 0
-				c.logicalNext = time.Now().Add(time.Minute)
+				c.mirrorReason, c.mirrorFailures = "", 0
+				c.mirrorNext = time.Now().Add(time.Minute)
 			}
 		}
 		if s.Enrolled && sourceAvailable && !c.joinBootstrapAvailable() && !time.Now().Before(c.joinNext) {
@@ -299,12 +255,8 @@ func (c *pairingController) supervise() {
 			joinCancel()
 			c.joinNext = time.Now().Add(joinBootstrapRetryDelay(c.joinStatus, err))
 		}
-		if !logicalEnabled {
-			c.logicalStatus = ""
-			c.logicalMatchStatus = ""
-		}
-		runR2 := s.Enrolled && c.cfg(cfgJoinR2Runtime) == "true" && !time.Now().Before(c.joinR2Next)
-		if c.cfg(cfgJoinR2Runtime) != "true" {
+		runR2 := s.Enrolled && c.joinR2RuntimeEnabled() && !time.Now().Before(c.joinR2Next)
+		if !c.joinR2RuntimeEnabled() {
 			c.joinR2Status = ""
 		}
 		if runR2 {
@@ -328,7 +280,7 @@ func (c *pairingController) supervise() {
 					case <-restoreCtx.Done():
 						return
 					case <-ticker.C:
-						if c.cfg(cfgJoinR2Runtime) != "true" {
+						if !c.joinR2RuntimeEnabled() {
 							restoreCancel()
 							return
 						}
@@ -338,19 +290,29 @@ func (c *pairingController) supervise() {
 			status, err := c.joinR2ServiceTick(restoreCtx, s)
 			close(done)
 			restoreCancel()
+			validator, validatorDone := c.rebaselineValidationFor(s)
 			c.mu.Lock()
 			c.joinR2Status = status
 			connected := c.socketWake.isConnected(socketWakeScope(s))
 			c.joinR2Next = time.Now().Add(wakeRestoreDiscoveryDelay(status, connected))
 			if err != nil {
 				delay := max(2*time.Minute, waitingControlPlaneDelay(status))
-				var limited *nodeclient.LogicalRateLimit
+				var limited *nodeclient.GateRateLimit
 				if errors.As(err, &limited) && limited.RetryAfter > delay {
 					delay = limited.RetryAfter
 				}
 				c.joinR2Next = time.Now().Add(delay)
 			}
+			if validator != nil && !validatorDone {
+				// An active validation (permit granted or expected) retries
+				// on its own short cadence, never the idle discovery delay.
+				c.joinR2Next = time.Now().Add(rebaselineValidatorDelay(status, err))
+			}
+			next := c.joinR2Next
 			c.mu.Unlock()
+			if validator != nil {
+				recordRebaselineValidator(s.State, validator.OperationID, status, err, next)
+			}
 		}
 	}
 }
@@ -890,4 +852,23 @@ func r2PairingSection(s pairingStatus) wickplugin.AdminPageSection {
 		},
 		Note: "Pairing alone does not upload your database or credentials.",
 	}
+}
+
+// joinR2RuntimeEnabled reports the reviewed R2 restore runtime switch. It is
+// on by default (no Wick Admin step); only an explicit false-like value in
+// join_r2_restore_runtime turns it off.
+func (c *pairingController) joinR2RuntimeEnabled() bool {
+	return configSwitch(c.cfg(cfgJoinR2Runtime), true)
+}
+
+// configSwitch reads a checkbox-style config value; empty or unrecognised
+// values keep def.
+func configSwitch(v string, def bool) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "true", "1", "on", "yes":
+		return true
+	case "false", "0", "off", "no":
+		return false
+	}
+	return def
 }

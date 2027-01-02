@@ -1,3 +1,4 @@
+import {joinStepExpiry} from "../../sync/join-policy.ts";
 // One explicitly reviewed replacement of an expired restore claim for the
 // exact same proof-v1 enrolled recipient. No pairing, live import or retarget
 // of the old signed decision; all new source evidence is independently read.
@@ -317,7 +318,7 @@ export function joinSuccessorBody(
     workspaceRecoveryKeyId: i.workspaceRecoveryKeyId,
     restoreExpiresAt: i.restoreExpiresAt,
     issuedAt,
-    expiresAt: issuedAt + 30 * 60_000
+    expiresAt: joinStepExpiry(issuedAt)
   }
 }
 export async function signJoinSuccessor(

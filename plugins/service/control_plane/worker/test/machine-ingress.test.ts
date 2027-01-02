@@ -510,6 +510,88 @@ test("validator ingress accepts only exact staged operation and digest, never so
        }});
    assert.equal((await wrapper.fetch(call("poll",poll,{origin:owner}),scoped as any,{} as any)).status,404);
 });
+test("same-node validator reaches poll/read/report only with both opt-ins; every denial names its code",async()=>{
+ const {env}=fixture(),operationId="a".repeat(64),digest64="b".repeat(64);
+ let result:any={permit:null},signerError="";
+ const base={...env,ENROLLED_SYNC_CHUNK_IDENTITY:"true",GATE_OWNER_POLICY_STEPUP_ENABLED:"true",
+     GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",REBASELINE_SOURCE_NODE_ID:"node-a",REBASELINE_VALIDATOR_NODE_ID:"node-a",
+     JOIN_R2_ENVELOPE:{rebaselineValidation(){if(signerError)throw Error(signerError);return JSON.stringify(result);}}};
+ const same={...base,REBASELINE_AUTO_APPROVE:"true",REBASELINE_SAME_NODE_VALIDATION:"true"};
+ const call=(op:string,i:Record<string,unknown>,body="")=>request("/v1/device/rebaseline-validation/"+op,{body,
+     headers:{"content-length":String(body.length),...(body?{"content-type":"application/json"}:{}),
+       "Wick-Rebaseline-Validation-Intent":Buffer.from(JSON.stringify(i)).toString("base64url"),
+       "Wick-Rebaseline-Validation-Credential":Buffer.from(JSON.stringify({nodeId:i.actor_node,token:"A".repeat(43),
+         sequence:1,proof:"B".repeat(86)})).toString("base64url")}});
+ const poll={action:"rebaseline_validation_poll",workspace,actor_node:"node-a",operationId,validatorNode:"node-a"};
+ const code=async(r:Response)=>{assert.equal(r.status,403);return (await r.json() as any).error;};
+ // Detached default: the source can never poll as its own validator.
+ assert.equal(await code(await machineFetch(call("poll",poll),base)),"rebaseline_denied:gate_validation_validator_is_source");
+ assert.equal(await code(await machineFetch(call("poll",poll),{...same,REBASELINE_SAME_NODE_VALIDATION:"false"})),
+     "rebaseline_denied:gate_validation_validator_is_source");
+ assert.deepEqual(await (await machineFetch(call("poll",poll),same)).json(),{permit:null});
+ const manifest={...poll,action:"rebaseline_validation_read_manifest",permitSHA256:digest64,manifestSHA256:digest64,
+     receiptSHA256:digest64,validatorNode:"node-a"};
+ delete (manifest as any).validatorNode;(manifest as any).validatorNode="node-a";
+ signerError="rebaseline_denied:signer_no_permit";
+ assert.equal(await code(await machineFetch(call("read_manifest",manifest),same)),"rebaseline_denied:signer_no_permit");
+ const report="{}",reportSHA256=Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(report))).toString("hex");
+ const rep={...manifest,action:"rebaseline_validation_report",reportSHA256};
+ delete (rep as any).validatorNode;(rep as any).validatorNode="node-a";delete (rep as any).reportSHA256;(rep as any).reportSHA256=reportSHA256;
+ signerError="";result={status:"accepted",reportSHA256};
+ assert.deepEqual(await (await machineFetch(call("report",rep,report),same)).json(),{status:"accepted",reportSHA256});
+ // Gate-side failures are named too; unnamed signer errors stay opaque.
+ assert.equal(await code(await machineFetch(call("poll",{...poll,actor_node:"node-b",validatorNode:"node-b"}),same)),
+     "rebaseline_denied:gate_validation_not_configured_validator");
+ assert.equal(await code(await machineFetch(call("poll",{...poll,arbitrary:"x"}),same)),"rebaseline_denied:gate_validation_intent_shape");
+ signerError="storage exploded at /secret/path";
+ assert.equal(await code(await machineFetch(call("poll",poll),same)),"rebaseline_unavailable");
+ // Separate validator nodes keep every check with the same-node flags on.
+ const detached={...same,REBASELINE_VALIDATOR_NODE_ID:"node-v"};
+ signerError="";result={permit:null};
+ assert.equal(await code(await machineFetch(call("poll",poll),detached)),"rebaseline_denied:gate_validation_not_configured_validator");
+ assert.deepEqual(await (await machineFetch(call("poll",{...poll,actor_node:"node-v",validatorNode:"node-v"}),detached)).json(),{permit:null});
+});
+
+test("validator bulk: open_bulk returns a checked token; read_chunks is token-keyed, bounded and names every denial",async()=>{
+ const {env}=fixture(),operationId="a".repeat(64),digest64="b".repeat(64),token="T".repeat(43);
+ let bulkCalls:string[]=[],bulkResult:any=new Uint8Array(2048).fill(7),openResult:any={token,expiresAt:Math.floor(Date.now()/1000)+600,maxChunks:8};
+ const scoped={...env,ENROLLED_SYNC_CHUNK_IDENTITY:"true",GATE_OWNER_POLICY_STEPUP_ENABLED:"true",
+     GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",REBASELINE_SOURCE_NODE_ID:"source",REBASELINE_VALIDATOR_NODE_ID:"validator",
+     JOIN_R2_ENVELOPE:{rebaselineValidation(op:string){assert.equal(op,"open_bulk");return JSON.stringify(openResult);},
+       rebaselineValidationBulk(raw:string){bulkCalls.push(raw);if(bulkResult instanceof Error)throw bulkResult;return bulkResult;}}};
+ const open={action:"rebaseline_validation_open_bulk",workspace,actor_node:"validator",operationId,permitSHA256:digest64,
+     manifestSHA256:digest64,receiptSHA256:digest64,validatorNode:"validator"};
+ const openCall=(i:Record<string,unknown>)=>request("/v1/device/rebaseline-validation/open_bulk",{body:"",
+     headers:{"content-length":"0","Wick-Rebaseline-Validation-Intent":Buffer.from(JSON.stringify(i)).toString("base64url"),
+       "Wick-Rebaseline-Validation-Credential":Buffer.from(JSON.stringify({nodeId:i.actor_node,token:"A".repeat(43),
+         sequence:1,proof:"B".repeat(86)})).toString("base64url")}});
+ const code=async(r:Response)=>{assert.equal(r.status,403);return (await r.json() as any).error;};
+ assert.deepEqual(await (await machineFetch(openCall(open),scoped)).json(),openResult);
+ openResult={...openResult,maxChunks:64};
+ assert.equal(await code(await machineFetch(openCall(open),scoped)),"rebaseline_denied:gate_validation_response_shape_open_bulk");
+ const bulkCall=(h:unknown,body="")=>request("/v1/device/rebaseline-validation/read_chunks",{body,
+     headers:{"content-length":String(body.length),"Wick-Rebaseline-Validation-Bulk":Buffer.from(typeof h==="string"?h:JSON.stringify(h)).toString("base64url")}});
+ const range={operationId,token,start:0,count:2};
+ // Route is off unless the validator flags and the signer bulk RPC exist.
+ assert.equal((await machineFetch(bulkCall(range),env)).status,404);
+ const good=await machineFetch(bulkCall(range),scoped);
+   assert.equal(good.status,200);
+   assert.equal(good.headers.get("content-type"),"application/octet-stream");
+   assert.deepEqual(new Uint8Array(await good.arrayBuffer()),bulkResult);
+   assert.deepEqual(bulkCalls,[JSON.stringify(range)]);
+ assert.equal(await code(await machineFetch(bulkCall({...range,count:9}),scoped)),"rebaseline_denied:gate_bulk_header_shape");
+ assert.equal(await code(await machineFetch(bulkCall({token,operationId,start:0,count:2}),scoped)),"rebaseline_denied:gate_bulk_header_shape");
+ assert.equal(await code(await machineFetch(bulkCall({...range,path:"x"}),scoped)),"rebaseline_denied:gate_bulk_header_shape");
+ assert.equal(await code(await machineFetch(bulkCall({...range,token:"short"}),scoped)),"rebaseline_denied:gate_bulk_header_shape");
+ assert.equal(await code(await machineFetch(bulkCall("not json"),scoped)),"rebaseline_denied:gate_bulk_header_shape");
+   assert.equal(bulkCalls.length,1);
+ bulkResult=new Uint8Array(3*1048576);
+ assert.equal(await code(await machineFetch(bulkCall(range),scoped)),"rebaseline_denied:gate_bulk_bytes_mismatch");
+ bulkResult=Error("rebaseline_denied:signer_bulk_token_expired");
+ assert.equal(await code(await machineFetch(bulkCall(range),scoped)),"rebaseline_denied:signer_bulk_token_expired");
+ bulkResult=Error("provider detail /secret");
+ assert.equal(await code(await machineFetch(bulkCall(range),scoped)),"rebaseline_unavailable");
+});
 
 test("approved validator assignment uses same registry heartbeat, no extra idle remote request or revoked hint",async t=>{
  const {env,rateKeys}=fixture(),g="a".repeat(64),source="source",validator="validator";
@@ -560,4 +642,132 @@ test("approved validator assignment uses same registry heartbeat, no extra idle 
  registry.store.put("node:"+source,{...sourceRow,revokedAt:Date.now()});
  assert.equal((await beat(validator)).rebaselineValidation,undefined);
  assert.equal(rateKeys.length,4,"only actual existing heartbeats use limiter; no extra polling");
+});
+
+test("rebaseline approval staging states are named retryable 503s; other failures stay opaque 403",async()=>{
+ const {env}=fixture(),op="a".repeat(64),hash="b".repeat(64);
+ let thrown="rebaseline_staging_pending",calls=0;
+ const scoped={...env,ENROLLED_SYNC_CHUNK_IDENTITY:"true",GATE_OWNER_POLICY_STEPUP_ENABLED:"true",
+     GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",REBASELINE_SOURCE_NODE_ID:"node-a",BASELINE_POLICY_DELIVERY:{
+       rebaselineSource(){calls++;throw Error(thrown);}}};
+ const req=(operation:string,action:string)=>{
+  const intent={action,workspace,actor_node:"node-a",operationId:op,proposalSHA256:hash},
+    cred={nodeId:"node-a",token:"A".repeat(43),sequence:1,proof:"B".repeat(86)};
+  return request("/v1/device/rebaseline-source/"+operation,{body:"",headers:{"Wick-Chunk-Intent":
+        Buffer.from(JSON.stringify(intent)).toString("base64url"),"Wick-Chunk-Credential":
+        Buffer.from(JSON.stringify(cred)).toString("base64url"),"content-length":"0"}});
+ };
+ for(const name of ["rebaseline_staging_pending","rebaseline_staging_failed","rebaseline_staging_pending:chunk:chunk_denied:stage_slot_held",
+   "rebaseline_staging_failed:envelope:key_envelope_not_authorized:stage_prior_policy"]){
+  thrown=name;
+  const r=await machineFetch(req("approval","read_rebaseline_approval"),scoped);
+  assert.equal(r.status,503);
+  assert.deepEqual(await r.json(),{error:name});
+  assert.ok(Number(r.headers.get("retry-after"))>0);
+  // The same name from any other operation is not passed through.
+  assert.equal((await machineFetch(req("setup","read_rebaseline_setup"),scoped)).status,403);
+ }
+ thrown="rebaseline_approval_refused:auto_auto_sign_outcome_unknown";
+ const refused=await machineFetch(req("approval","read_rebaseline_approval"),scoped);
+ assert.equal(refused.status,409);
+ assert.deepEqual(await refused.json(),{error:thrown});
+ assert.equal((await machineFetch(req("setup","read_rebaseline_setup"),scoped)).status,403);
+ for(const name of ["rebaseline_unavailable","rebaseline_staging_pending:Bad Text","rebaseline_staging_failed:","rebaseline_staging_failedx","boom","rebaseline_approval_refused:Bad Text","rebaseline_approval_refused:"]){
+  thrown=name;
+  const r=await machineFetch(req("approval","read_rebaseline_approval"),scoped);
+  assert.equal(r.status,403);
+  assert.deepEqual(await r.json(),{error:"rebaseline_unavailable"});
+ }
+ thrown="rebaseline_denied:not_ready_readiness-owner";
+ const denied=await machineFetch(req("approval","read_rebaseline_approval"),scoped);
+ assert.equal(denied.status,403);
+ assert.deepEqual(await denied.json(),{error:thrown});
+ assert.equal(calls,18);
+});
+
+test("a signed approval with the canonical base64url intent digest passes the Gate; each mismatch names itself",async()=>{
+ const {canonicalRebaselineProposal,rebaselineAudience,rebaselineProposalSHA256}=await import("../../sync/rebaseline-approval.ts");
+ const {env}=fixture(),H=(v:string)=>v.repeat(64),graphId=H("a"),operationId=H("b"),now=Math.floor(Date.now()/1000);
+ const proposal=canonicalRebaselineProposal({version:1,signerAudience:rebaselineAudience,operationId,workspace,sourceNode:"node-a",
+   dataset:"all",sender:"node-a",receiver:"node-a",graphId,prior:{baselineManifestSHA256:H("c"),baselineRootReceiptSHA256:H("d"),
+   baselineCurrentReceiptSHA256:H("e"),baselinePolicySHA256:H("f"),baselineKeyId:"old-snapshot",baselineKeyEpoch:1,baselinePolicyEpoch:1,
+   physicalPolicySHA256:H("0"),physicalChain:{workspace,sender:"node-a",receiver:"node-a",dataset:"sqlite-db",keyId:"old-delta",keyEpoch:2,
+   graphId,rootReceiptSHA256:H("d"),policyEpoch:2},headGeneration:2,headReceiptSHA256:H("1")},target:{snapshotId:"rb-"+operationId,
+   keyId:"rb-data-"+operationId,keyEpoch:3,policyEpoch:3,generation:1,envelopeSHA256:H("2"),sourceRecoveryFingerprint:H("3"),
+   workspaceEnvelopeSHA256:H("4"),deltaKeyId:"rb-delta-"+operationId,deltaKeyEpoch:3,deltaEnvelopeSHA256:H("5"),deltaLocalWrappedSHA256:H("6"),
+   maxChangedBytes:4<<20,maxCipherBytes:8<<20,requestIntervalMillis:4000,maxPlainBytes:256<<20,maxSpoolQuotaBytes:288<<20,
+   maxScratchQuotaBytes:320<<20},validator:{nodeId:"light-node",proofFingerprint:Buffer.alloc(32,2).toString("base64url"),
+   recoveryFingerprint:H("7"),mode:"detached-r2-restore-v1"},workspaceRecoveryFingerprint:H("8"),sourcePinSHA256:H("9"),
+   schemaSHA256:H("a"),issuedAt:now-10,expiresAt:now+3600},workspace,now);
+ const proposalSHA256=await rebaselineProposalSHA256(proposal);
+ const good={proposal,witness:{proposalSHA256,intentDigest:Buffer.alloc(32,5).toString("base64url"),challengeDigest:H("c"),
+   nonceDigest:H("d")},signature:"S".repeat(86)};
+ let approval:any=good;
+ const scoped={...env,SYNC_AUTHORITY_GRAPH_ID:graphId,ENROLLED_SYNC_CHUNK_IDENTITY:"true",GATE_OWNER_POLICY_STEPUP_ENABLED:"true",
+     GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",REBASELINE_SOURCE_NODE_ID:"node-a",BASELINE_POLICY_DELIVERY:{
+       rebaselineSource(){return JSON.stringify({approval});}}};
+ const req=(ref=proposalSHA256)=>{
+  const intent={action:"read_rebaseline_approval",workspace,actor_node:"node-a",operationId,proposalSHA256:ref},
+    cred={nodeId:"node-a",token:"A".repeat(43),sequence:1,proof:"B".repeat(86)};
+  return request("/v1/device/rebaseline-source/approval",{body:"",headers:{"Wick-Chunk-Intent":
+        Buffer.from(JSON.stringify(intent)).toString("base64url"),"Wick-Chunk-Credential":
+        Buffer.from(JSON.stringify(cred)).toString("base64url"),"content-length":"0"}});
+ };
+ const ok=await machineFetch(req(),scoped);
+ assert.equal(ok.status,200);
+ assert.deepEqual((await ok.json() as any).approval.witness,good.witness);
+ const expect=async(code:string,r:Request,over?:any)=>{const res=await machineFetch(r,over??scoped);
+   assert.equal(res.status,403);assert.deepEqual(await res.json(),{error:"rebaseline_denied:"+code});};
+ await expect("gate_approval_reference_mismatch",req(H("e")));
+ await expect("gate_approval_graph_mismatch",req(),{...scoped,SYNC_AUTHORITY_GRAPH_ID:H("f")});
+ approval={...good,witness:{...good.witness,intentDigest:H("e")}};
+ await expect("gate_approval_witness_format",req());
+ approval={...good,witness:{...good.witness,proposalSHA256:H("e")}};
+ await expect("gate_approval_digest_mismatch",req(H("e")));
+});
+
+test("same-node validator assignment is recorded for the live source itself and reaches its heartbeat; off without the flag",async t=>{
+ const {env}=fixture(),g="a".repeat(64),node="node-s";
+ Object.assign(env,{ENROLLED_SYNC_CHUNK_IDENTITY:"true",GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",
+     REBASELINE_SOURCE_NODE_ID:node,REBASELINE_VALIDATOR_NODE_ID:node,SYNC_AUTHORITY_GRAPH_ID:g,
+     REBASELINE_AUTO_APPROVE:"true",REBASELINE_SAME_NODE_VALIDATION:"true"});
+ const {db,registry}=realRegistry(env);
+   t.after(()=>db.close());
+   env.REGISTRY.get=()=>registry;
+ const keys=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]),j=
+   await crypto.subtle.exportKey("jwk",keys.publicKey),deviceKey={kty:"EC",crv:"P-256",x:j.x,y:j.y};
+ const fingerprint=await digest(JSON.stringify({crv:"P-256",kty:"EC",x:j.x,y:j.y})),token="A".repeat(43),tokenHash=
+   await digest(token),now=Date.now();
+ const row={id:node,label:"fixture",platform:"linux",fingerprint,deviceKey,tokenHash,sequence:0,createdAt:now,
+     requiresDeviceProof:true,lastSeen:now,revokedAt:null,version:null};
+ registry.store.put("node:"+node,row);
+ const assignment={operationId:"c".repeat(64),proposalSHA256:"d".repeat(64),expiresAt:Math.floor(now/1000)+600};
+ const privateReq=(op:string,a:any=assignment)=>new Request("https://internal.invalid/__wick-private/rebaseline/"+op,{
+     method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({workspace,sourceNode:node,
+       validatorNode:node,graphId:g,assignment:a})});
+ // Without the same-node flag the pair itself is refused.
+ env.REBASELINE_SAME_NODE_VALIDATION="false";
+ assert.equal((await registry.fetch(privateReq("record-assignment"))).status,403);
+ env.REBASELINE_SAME_NODE_VALIDATION="true";
+ // Expiry outside the bounded window names itself.
+ const late=await registry.fetch(privateReq("record-assignment",{...assignment,expiresAt:Math.floor(now/1000)+10*86400}));
+ assert.equal(late.status,403);
+ assert.deepEqual(await late.json(),{error:"rebaseline_assignment_expiry_invalid"});
+ assert.equal((await registry.fetch(privateReq("record-assignment"))).status,200);
+ const conflict=await registry.fetch(privateReq("record-assignment",{...assignment,operationId:"f".repeat(64)}));
+ assert.equal(conflict.status,403);
+ assert.deepEqual(await conflict.json(),{error:"rebaseline_assignment_conflict"});
+ const path="/v1/nodes/"+node+"/heartbeat",body=JSON.stringify({version:"fixture"}),proof=
+   encode(new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},keys.privateKey,
+     await deviceProofInput(workspace,node,"POST",path,"1",tokenHash,new TextEncoder().encode(body)))));
+ const res=await machineFetch(request(path,{body,headers:{authorization:"Bearer "+token,"x-wick-sequence":"1",
+       "x-wick-device-proof":proof}}),env);
+ assert.equal(res.status,200);
+ assert.deepEqual((await res.json() as any).rebaselineValidation,{operationId:assignment.operationId,proposalSHA256:assignment.proposalSHA256});
+ // A revoked source is never assigned.
+ assert.equal((await registry.fetch(privateReq("clear-assignment"))).status,200);
+ registry.store.put("node:"+node,{...row,revokedAt:Date.now()});
+ const revoked=await registry.fetch(privateReq("record-assignment"));
+ assert.equal(revoked.status,403);
+ assert.deepEqual(await revoked.json(),{error:"rebaseline_same_node_source_not_live"});
 });

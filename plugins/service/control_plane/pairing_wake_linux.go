@@ -94,7 +94,7 @@ func (c *pairingController) superviseWake() {
 			// Older/default-off Gates respond with an ordinary refusal.
 			// Keep the signed fallback and avoid repeated ticket attempts.
 			delay = 15 * time.Minute
-			var limited *nodeclient.LogicalRateLimit
+			var limited *nodeclient.GateRateLimit
 			if errors.As(err, &limited) {
 				delay = max(delay, limited.RetryAfter)
 			}

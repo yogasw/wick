@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	tinkkeyset "github.com/tink-crypto/tink-go/v2/keyset"
 	"io"
 	"net/url"
 	"os"
@@ -22,7 +23,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yogasw/wick/pkg/replica"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshot"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshotstream"
@@ -46,12 +46,84 @@ type r2JoinTrust struct {
 }
 
 func readR2JoinTrust() (r2JoinTrust, *ecdsa.PublicKey, error) {
-	var t r2JoinTrust
 	home, e := os.UserHomeDir()
-	if e != nil || !canonicalNodePath(home) {
-		return t, nil, errJoinR2Native
+	if e != nil {
+		return r2JoinTrust{}, nil, errJoinR2Native
 	}
-	trustPath := replica.ConfiguredTrustFile(home)
+	return readR2JoinTrustAt(home)
+}
+
+func readR2JoinTrustAt(home string) (r2JoinTrust, *ecdsa.PublicKey, error) {
+	if !canonicalNodePath(home) {
+		return r2JoinTrust{}, nil, errJoinR2Native
+	}
+	return readR2TrustFile(configuredReplicaTrustFile(home))
+}
+
+var errSameNodeValidationTrust = errors.New("same_node_validation_trust_invalid")
+
+// readSameNodeValidationTrustAt loads the dedicated same-node validation trust
+// (validation-trust.json). It accepts only a sameNodeValidationOnly manifest,
+// so a Join trust copied there never drives the validator. The Join trust
+// path is not read.
+func readSameNodeValidationTrustAt(home string) (r2JoinTrust, *ecdsa.PublicKey, error) {
+	if !canonicalNodePath(home) {
+		return r2JoinTrust{}, nil, fmt.Errorf("%w: HOME is not a canonical absolute path", errSameNodeValidationTrust)
+	}
+	path := configuredValidationTrustFile(home)
+	if path == "" {
+		return r2JoinTrust{}, nil, fmt.Errorf("%w: WICK_VALIDATION_TRUST_FILE must be a clean absolute path", errSameNodeValidationTrust)
+	}
+	if join := configuredReplicaTrustFile(home); join != "" && join == path {
+		return r2JoinTrust{}, nil, fmt.Errorf("%w: %s is also the Join trust path; same-node validation needs its own file", errSameNodeValidationTrust, path)
+	}
+	t, pin, e := readR2TrustFile(path)
+	if e != nil {
+		return t, nil, fmt.Errorf("%w: %s or its permit dir/join.der fail the loader: %v", errSameNodeValidationTrust, path, e)
+	}
+	if !t.SameNodeValidationOnly {
+		return t, nil, fmt.Errorf("%w: %s is not a sameNodeValidationOnly trust", errSameNodeValidationTrust, path)
+	}
+	return t, pin, nil
+}
+
+// sameNodeValidationTrustPresent reports whether the dedicated validation
+// trust file exists (valid or not), i.e. same-node validation is configured.
+func sameNodeValidationTrustPresent(home string) bool {
+	path := configuredValidationTrustFile(home)
+	if path == "" {
+		return os.Getenv("WICK_VALIDATION_TRUST_FILE") != ""
+	}
+	_, e := os.Lstat(path)
+	return !errors.Is(e, os.ErrNotExist)
+}
+
+func joinTrustAbsent(home string) bool {
+	path := configuredReplicaTrustFile(home)
+	if path == "" {
+		return false
+	}
+	_, e := os.Lstat(path)
+	return errors.Is(e, os.ErrNotExist)
+}
+
+// readRebaselineValidatorTrust picks the trust for a staged validation
+// assignment: the dedicated same-node validation trust when it exists,
+// otherwise the Join trust (a recipient validator, or a legacy same-node
+// trust written at the Join path).
+func readRebaselineValidatorTrust() (r2JoinTrust, *ecdsa.PublicKey, error) {
+	home, e := os.UserHomeDir()
+	if e != nil {
+		return r2JoinTrust{}, nil, fmt.Errorf("%w: HOME unavailable", errSameNodeValidationTrust)
+	}
+	if sameNodeValidationTrustPresent(home) {
+		return readSameNodeValidationTrustAt(home)
+	}
+	return readR2JoinTrustAt(home)
+}
+
+func readR2TrustFile(trustPath string) (r2JoinTrust, *ecdsa.PublicKey, error) {
+	var t r2JoinTrust
 	if !canonicalNodePath(trustPath) {
 		return t, nil, errJoinR2Native
 	}
@@ -221,6 +293,9 @@ func r2JoinIntent(m snapshotstream.ChunkManifest) snapshotstream.BaselineIntent 
 	return snapshotstream.BaselineIntent{Scope: snapshotstream.Scope{Workspace: m.Workspace, Sender: m.Sender, Receiver: m.Receiver, Dataset: m.Dataset, SnapshotID: m.SnapshotID, KeyID: m.KeyID, PlainBytes: m.PlainBytes}, Generation: m.Generation, KeyEpoch: m.KeyEpoch, GraphID: m.GraphID, PolicyEpoch: m.PolicyEpoch}
 }
 
+// Own limit for the validator report, independent of the tick budget.
+var rebaselineValidatorReportLimit = 90 * time.Second
+
 const cfgJoinR2Runtime = "join_r2_restore_runtime"
 const cfgJoinR2Scratch = "join_r2_plain_scratch"
 
@@ -259,11 +334,11 @@ func r2JoinScratchChecked(configured string, plain int64) (string, func() error,
 	// dedicated tmpfs mounted noswap (Linux >=6.4). Verify its exact mount
 	// point/options from the kernel, not a config boolean. On a host with
 	// no active swap a trusted tmpfs can also be used.
-	swaps, e := os.ReadFile("/proc/swaps")
+	swap, e := r2SwapActive()
 	if e != nil {
 		return "", func() error { return nil }, errJoinR2Native
 	}
-	if len(strings.Split(strings.TrimSpace(string(swaps)), "\n")) != 1 {
+	if swap {
 		mounts, e := os.ReadFile("/proc/self/mountinfo")
 		if e != nil || !r2NoswapMount(string(mounts), configured) {
 			return "", func() error { return nil }, errJoinR2Native
@@ -448,7 +523,11 @@ func (c *pairingController) r2JoinRecipientTick(ctx context.Context, s pairingSt
 		return progress(), nil
 	}
 	// Final reconstruction checks the retained chunks again through cache.Open.
-	plain, cleanup, e := r2JoinScratch(c.cfg(cfgJoinR2Scratch), m.PlainBytes)
+	scratchRoot, e := c.r2ScratchRoot()
+	if e != nil {
+		return "R2 downloaded · protected scratch refused", e
+	}
+	plain, cleanup, e := r2JoinScratch(scratchRoot, m.PlainBytes)
 	if e != nil {
 		return "R2 downloaded · waiting for protected memory scratch", e
 	}
@@ -463,7 +542,17 @@ func (c *pairingController) r2JoinRecipientTick(ctx context.Context, s pairingSt
 		return "Recipient recovery key unavailable", e
 	}
 	scope := snapshotstream.KeyEnvelopeScope{Purpose: "snapshot", EnvelopeSHA256: permit.EnvelopeDigest(), KeyScope: snapshotstream.ChunkKeyScope{Workspace: i.Workspace, Dataset: i.Dataset, Sender: i.SourceNode, Receiver: i.RecipientNode, KeyID: m.KeyID, KeyEpoch: i.KeyEpoch, RecoveryFingerprint: i.RecipientRecoveryFingerprint}}
+	// Shared workspace key: keep the released key (best effort; an older
+	// Worker that does not release it leaves the rewrap path unchanged).
+	if i.WorkspaceRecoveryFingerprint != "" {
+		retainReleasedWorkspaceKey(ctx, session, permit, private, t, i.Workspace, i.RecipientNode, i.RecipientRecoveryFingerprint, i.WorkspaceRecoveryFingerprint)
+	}
 	keyset, e := snapshotstream.OpenSnapshotRecoveryEnvelope(scope, envelope, private)
+	if e != nil && i.WorkspaceRecoveryFingerprint != "" {
+		// Later baselines: the Gate hands the original workspace-recovery
+		// envelope; open it with the retained shared workspace key.
+		keyset, e = openWithSharedWorkspaceKey(i.Workspace, i.Dataset, i.SourceNode, i.WorkspaceRecoveryKeyID, i.KeyEpoch, i.WorkspaceRecoveryFingerprint, envelope)
+	}
 	if e != nil {
 		return "Recipient snapshot key rejected", e
 	}
@@ -523,14 +612,14 @@ func (c *pairingController) r2JoinRecipientTick(ctx context.Context, s pairingSt
 func (c *pairingController) rebaselineValidationFor(s pairingStatus) (*nodeclient.RebaselineValidationAssignment, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !s.Enrolled || c.cfg(cfgJoinR2Runtime) != "true" || c.rebaselineAssignmentScope != pairScope(s) || c.rebaselineAssignment == nil || !c.rebaselineAssignment.Valid() {
+	if !s.Enrolled || !c.joinR2RuntimeEnabled() || c.rebaselineAssignmentScope != pairScope(s) || c.rebaselineAssignment == nil || !c.rebaselineAssignment.Valid() {
 		return nil, false
 	}
 	assignment := *c.rebaselineAssignment
 	return &assignment, c.rebaselineCompleted != nil && assignment == *c.rebaselineCompleted
 }
 func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStatus) (string, error) {
-	if !s.Enrolled || c.cfg(cfgJoinR2Runtime) != "true" {
+	if !s.Enrolled || !c.joinR2RuntimeEnabled() {
 		return "R2 Join restore disabled", nil
 	}
 	assignment, completed := c.rebaselineValidationFor(s)
@@ -540,15 +629,34 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 	if assignment == nil && !c.successorJoinFence() && c.r2ImportReady() {
 		return "R2 snapshot verified · preparing approved portable sync", nil
 	}
-	t, pin, e := readR2JoinTrust()
-	if e != nil {
-		return "Waiting for verified Join recovery trust", e
-	}
-	if t.SameNodeValidationOnly && assignment == nil {
-		return "Same-node validator idle · waiting for staged validation assignment", nil
+	var t r2JoinTrust
+	var pin *ecdsa.PublicKey
+	var e error
+	if assignment != nil {
+		// Same-node validation reads its own trust file; the Join trust is
+		// used only when none exists (recipient validator / legacy layout).
+		if t, pin, e = readRebaselineValidatorTrust(); e != nil {
+			return "Waiting for verified rebaseline validation trust", fmt.Errorf("rebaseline_validator_trust_unavailable: %w", e)
+		}
+	} else {
+		t, pin, e = readR2JoinTrust()
+		if e != nil {
+			// No Join trust at all on a same-node validator: idle, not an error.
+			// A Join trust that exists but fails keeps its own error.
+			if home, he := os.UserHomeDir(); he == nil && sameNodeValidationTrustPresent(home) && joinTrustAbsent(home) {
+				return "Same-node validator idle · waiting for staged validation assignment", nil
+			}
+			return "Waiting for verified Join recovery trust", e
+		}
+		if t.SameNodeValidationOnly {
+			return "Same-node validator idle · waiting for staged validation assignment", nil
+		}
 	}
 	dir, lock, e := nodeState(s.State)
 	if e != nil {
+		if assignment != nil {
+			e = fmt.Errorf("rebaseline_validator_device_lock: %w", e)
+		}
 		return "Waiting for protected device", e
 	}
 	defer dir.Close()
@@ -585,24 +693,38 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 	if assignment != nil {
 		raw, err := session.PollRebaselineValidation(ctx, assignment.OperationID)
 		if err != nil {
-			return "Waiting for exact staged validation permit", err
+			return "Waiting for exact staged validation permit", fmt.Errorf("rebaseline_validator_poll_failed: %w", err)
 		}
 		if raw == nil {
 			return "Waiting for exact staged validation permit", nil
 		}
 		if raw.Body.ProposalSHA256 != assignment.ProposalSHA256 {
-			return "Staged validation assignment changed", errJoinR2Native
+			return "Staged validation assignment changed", fmt.Errorf("rebaseline_validator_assignment_changed: permit proposal %s, assigned %s: %w", raw.Body.ProposalSHA256, assignment.ProposalSHA256, errJoinR2Native)
 		}
 		permit, err := nodeclient.VerifyRebaselineValidationPermit(*raw, pin, t.Workspace, t.Graph, t.Node, s.Fingerprint, t.RecoveryFingerprint, time.Now())
 		if err != nil {
-			return "Independent staged validation permit rejected", err
+			return "Independent staged validation permit rejected", fmt.Errorf("rebaseline_validator_permit_rejected: %s: %w", rebaselinePermitMismatch(*raw, pin, t, s.Fingerprint, time.Now()), err)
 		}
-		result, status, err := validateRebaselineDetachedTick(ctx, s, t, permit, session, session, c.cfg(cfgJoinR2Scratch))
-		if err != nil || result == nil {
-			return status, err
+		scratchRoot, err := c.r2ScratchRoot()
+		if err != nil {
+			return "Staged validation scratch refused", fmt.Errorf("rebaseline_validator_scratch_refused: %w", err)
 		}
-		if err = session.ReportRebaselineValidation(ctx, permit, *result); err != nil {
-			return "Detached verification complete · acknowledgement pending", err
+		result, status, err := validateRebaselineDetachedTick(ctx, s, t, permit, session, session, scratchRoot)
+		if err != nil {
+			return status, fmt.Errorf("rebaseline_validator_failed: %s: %w", status, err)
+		}
+		if result == nil {
+			return status, nil
+		}
+		// The verification pass can use up the tick budget; the report gets
+		// its own bounded limit (tick 3 min + 90 s stays under the 5-minute
+		// heartbeat window). The retained result is resent each tick until
+		// acknowledged, and the authority accepts an identical resend.
+		reportCtx, reportCancel := context.WithTimeout(context.WithoutCancel(ctx), rebaselineValidatorReportLimit)
+		err = session.ReportRebaselineValidation(reportCtx, permit, *result)
+		reportCancel()
+		if err != nil {
+			return "Detached verification complete · acknowledgement pending", fmt.Errorf("rebaseline_validator_report_failed: %w", err)
 		}
 		c.mu.Lock()
 		c.rebaselineCompleted = assignment
@@ -738,7 +860,7 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 // Existing logical runtime still independently requires owner-approved
 // mapping and a current verified cohort before it can publish or apply.
 func (c *pairingController) r2ImportReady() bool {
-	if c.cfg(cfgJoinR2Runtime) != "true" || c.successorJoinFence() {
+	if !c.joinR2RuntimeEnabled() || c.successorJoinFence() {
 		return false
 	}
 	t, pin, e := readR2JoinTrust()
@@ -819,4 +941,28 @@ func (c *pairingController) retainR2ImportReady(s pairingStatus, t r2JoinTrust, 
 		return e
 	}
 	return nodePublish(dir, name, raw)
+}
+
+func retainReleasedWorkspaceKey(ctx context.Context, session *nodeclient.Session, permit nodeclient.VerifiedJoinRestorePermit, recipient hpke.PrivateKey, t r2JoinTrust, workspace, node, recipientFP, workspaceFP string) {
+	epoch, sealed, e := session.ReadJoinR2WorkspaceKey(ctx, permit)
+	if e != nil {
+		return
+	}
+	_, seed, e := openReleasedWorkspaceKey(sealed, recipient, workspaceKeyBinding{workspace, node, recipientFP, workspaceFP, epoch})
+	if e != nil {
+		return
+	}
+	defer clear(seed)
+	if cacheWorkspaceKey(epoch, workspaceFP, seed) == nil {
+		removeLegacyWorkspaceKeyFile(t.PermitDirectory)
+	}
+}
+
+func openWithSharedWorkspaceKey(workspace, dataset, source, keyID string, keyEpoch uint32, workspaceFP string, envelope []byte) (*tinkkeyset.Handle, error) {
+	private, _, e := workspaceRecoveryPrivate()
+	if e != nil {
+		return nil, e
+	}
+	return snapshotstream.OpenChunkKeyForRecipient(snapshotstream.ChunkKeyScope{Workspace: workspace, Dataset: dataset, Sender: source,
+		Receiver: workspaceRecoveryReceiver, KeyID: keyID, KeyEpoch: keyEpoch, RecoveryFingerprint: workspaceFP}, envelope, private)
 }

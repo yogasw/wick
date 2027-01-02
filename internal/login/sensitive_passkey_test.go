@@ -73,10 +73,10 @@ func TestSensitivePasskeyScope(t *testing.T) {
 	if got := run("POST", "/tools/agents/api/providers/claude/default/terminal", c); got != 428 {
 		t.Fatal("advanced grant crossed terminal purposes", got)
 	}
-	if !m.sensitiveGrant(req("GET", "/", c), "enrolled", "plugin:control_plane") {
+	if !m.sensitiveGrant(req("GET", "/", c), "enrolled", "plugin:demo_service") {
 		t.Fatal("advanced grant not shared with admin plugin")
 	}
-	if m.sensitiveGrant(req("GET", "/", c), "other-user", "plugin:control_plane") {
+	if m.sensitiveGrant(req("GET", "/", c), "other-user", "plugin:demo_service") {
 		t.Fatal("advanced grant crossed users")
 	}
 	m.sensitiveGrants[sensitiveGrantKey(req("GET", "/", c), "enrolled", "admin-advanced")] = time.Now().Add(-time.Second)

@@ -61,8 +61,7 @@ func scanInstalled() ([]installedPlugin, error) {
 
 func pluginCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "plugin", Short: "Manage plugins (connectors, tools, jobs, services)"}
-	cmd.AddCommand(pluginSearchCmd(), pluginInstallCmd(), pluginListCmd(), pluginRemoveCmd(), pluginEnableCmd(), pluginDisableCmd(), pluginSourceCmd(), pluginLocalSetupStatusCmd(), pluginLocalSetupCmd(), pluginControlPlaneStatusCmd(), pluginControlPlanePairCmd())
-	cmd.AddCommand(pluginReplicaAuthorityInitCmd(), pluginReplicaAuthoritySetupCmd(false), pluginReplicaAuthoritySetupCmd(true))
+	cmd.AddCommand(pluginSearchCmd(), pluginInstallCmd(), pluginListCmd(), pluginRemoveCmd(), pluginEnableCmd(), pluginDisableCmd(), pluginSourceCmd(), pluginLocalSetupStatusCmd(), pluginLocalSetupCmd())
 	return cmd
 }
 

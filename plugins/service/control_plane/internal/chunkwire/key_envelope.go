@@ -6,8 +6,11 @@ const (
 	KeyEnvelopeSnapshot  = "snapshot"
 	KeyEnvelopeDelta     = "delta"
 	KeyEnvelopeWorkspace = "workspace-recovery"
-	StoreKeyEnvelope     = "store_key_envelope"
-	ReadKeyEnvelope      = "read_key_envelope"
+	// KeyEnvelopeWorkspaceDelta is the source delta key wrapped to the shared
+	// workspace key, readable only by an approved read-only mirror.
+	KeyEnvelopeWorkspaceDelta = "workspace-delta"
+	StoreKeyEnvelope          = "store_key_envelope"
+	ReadKeyEnvelope           = "read_key_envelope"
 )
 
 var keyComponent = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
@@ -30,7 +33,7 @@ type KeyEnvelopeIntent struct {
 
 func (i KeyEnvelopeIntent) Valid() bool {
 	if !identity.MatchString(i.Workspace) || !identity.MatchString(i.ActorNode) ||
-		(i.Purpose != KeyEnvelopeSnapshot && i.Purpose != KeyEnvelopeDelta && i.Purpose != KeyEnvelopeWorkspace) || i.KeyEpoch == 0 ||
+		(i.Purpose != KeyEnvelopeSnapshot && i.Purpose != KeyEnvelopeDelta && i.Purpose != KeyEnvelopeWorkspace && i.Purpose != KeyEnvelopeWorkspaceDelta) || i.KeyEpoch == 0 ||
 		!digest.MatchString(i.RecoveryFingerprint) || !digest.MatchString(i.EnvelopeSHA256) {
 		return false
 	}
@@ -41,6 +44,10 @@ func (i KeyEnvelopeIntent) Valid() bool {
 	}
 	if i.Sender == KeyEnvelopeWorkspace {
 		return false
+	}
+	if i.Purpose == KeyEnvelopeWorkspaceDelta {
+		return i.Receiver == KeyEnvelopeWorkspace && ((i.Action == StoreKeyEnvelope && i.ActorNode == i.Sender) ||
+			(i.Action == ReadKeyEnvelope && i.ActorNode != i.Sender && i.ActorNode != KeyEnvelopeWorkspace))
 	}
 	if i.Purpose == KeyEnvelopeWorkspace {
 		return i.Receiver == KeyEnvelopeWorkspace && i.Action == StoreKeyEnvelope && i.ActorNode == i.Sender

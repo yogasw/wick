@@ -109,7 +109,7 @@ test("source Join trust delegates only fixed public pins and exact committed bas
  recipientLive=false;assert.equal(await signSourceJoinTrust(old,rp,f.env,{...f.options,resume:{intent,recipient}}),null);recipientLive=true;
  const resumed=await signSourceJoinTrust(old,rp,f.env,{...f.options,resume:{intent,recipient}});assert.ok(resumed);
  assert.deepEqual(resumed.claims.decision,old);assert.equal(resumed.claims.resume?.recipientNode,recipient.nodeId);
- assert.equal(resumed.claims.expiresAt-resumed.claims.issuedAt,1800000);
+ assert.equal(resumed.claims.expiresAt-resumed.claims.issuedAt,24*60*60_000); // join-policy JOIN_STEP_TTL_MS
  assert.ok(verify('sha256',Buffer.from('wick/control-plane/source-join-resume-trust/v1\0'+JSON.stringify(resumed.claims)),ownerKey,Buffer.from(resumed.signature,'base64')));
  assert.equal(await signSourceJoinTrust(old,rp,f.env,{...f.options,resume:{intent,recipient}}),null);
  if(process.env.WICK_RESUME_SOURCE_VECTOR){const {writeFileSync}=await import('node:fs');writeFileSync(process.env.WICK_RESUME_SOURCE_VECTOR,JSON.stringify({ownerDER:ownerKey.export({type:'spki',format:'der'}).toString('base64'),delegation:resumed}));}

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -25,6 +26,9 @@ type rebaselineExpiredRecoveryRecord struct {
 	Decision           nodeclient.RebaselineExpiredRecovery `json:"decision"`
 	TargetSchemaSHA256 string                               `json:"targetSchemaSHA256"`
 	NextOperationID    string                               `json:"nextOperationId,omitempty"`
+	// SignedRelease marks an authority abandonment of an expired auto-signed
+	// attempt that holds local signed/staged evidence (auto mode only).
+	SignedRelease bool `json:"signedRelease,omitempty"`
 }
 
 // Root-owned local opt-in references an independently owner-passkey issued
@@ -153,6 +157,9 @@ func validateExpiredRecovery(record rebaselineExpiredRecoveryRecord, p rebaselin
 	if d.ContinuationGrantSHA256 != "" && (!recoveryFingerprint.MatchString(d.ContinuationGrantSHA256) || !recoveryFingerprint.MatchString(d.ProposalSHA256) || d.ContinuationGrantExpiresAt <= 0 || d.ContinuationGrantExpiresAt > 0xffffffff) {
 		return false
 	}
+	if record.SignedRelease && (d.Status != "expired-unsigned-abandoned" || d.ContinuationGrantSHA256 != "") {
+		return false
+	}
 	if d.ContinuationGrantSHA256 == "" && d.ContinuationGrantExpiresAt != 0 {
 		return false
 	}
@@ -211,7 +218,15 @@ func resolveRebaselineAttempt(state string, cfg loadedPhysical) (rebaselineAttem
 		}
 		r, e := readExpiredRecovery(child, *current.Preparation, current.TargetSchema)
 		if e == nil && r != nil && r.Decision.Status == "expired-unsigned-abandoned" {
-			e = checkUnsignedRebaselineChild(child)
+			if r.SignedRelease && r.Decision.ContinuationGrantSHA256 == "" {
+				// Authority-released signed attempt: a local activation
+				// selector for it still forbids moving on.
+				if rebaselineActivatedLocally(state, current.OperationID) {
+					e = errRebaselinePending
+				}
+			} else {
+				e = checkUnsignedRebaselineChild(child)
+			}
 			if e == nil {
 				ref, re := readRebaselineSourceReference(child)
 				if re == nil && ref.ProposalSHA256 != r.Decision.ProposalSHA256 {
@@ -353,20 +368,36 @@ func recordExpiredRecovery(ctx context.Context, child *os.File, p rebaselinePrep
 	return recordExpiredRecoveryGrant(ctx, child, p, target, "", recover, now)
 }
 func recordExpiredRecoveryGrant(ctx context.Context, child *os.File, p rebaselinePreparation, target, grant string, recover expiredRecoveryRead, now int64) (*rebaselineExpiredRecoveryRecord, error) {
+	return recordExpiredRecoveryMode(ctx, child, p, target, grant, recover, now, false)
+}
+
+// recordExpiredRecoveryMode: allowSigned (automatic mode, no continuation
+// grant, no local activation selector for this operation) lets an expired
+// attempt that already holds a signed/staged package ask the authority, which
+// releases it only for an expired auto-signed approval whose activation never
+// started. A recorded "retained" answer is asked again in that mode; an
+// abandonment, once recorded, is never repeated.
+func recordExpiredRecoveryMode(ctx context.Context, child *os.File, p rebaselinePreparation, target, grant string, recover expiredRecoveryRead, now int64, allowSigned bool) (*rebaselineExpiredRecoveryRecord, error) {
 	if child == nil || recover == nil || ctx.Err() != nil || now < p.ExpiresAt {
 		return nil, errRebaselineSource
 	}
+	var retainedPrior *rebaselineExpiredRecoveryRecord
 	if prior, e := readExpiredRecovery(child, p, target); e != nil || prior != nil {
 		if prior != nil && prior.Decision.ContinuationGrantSHA256 != grant {
 			return nil, errRebaselineSource
 		}
-		return prior, e
+		if !(allowSigned && e == nil && prior.Decision.Status == "retained" && grant == "") {
+			return prior, e
+		}
+		retainedPrior = prior
 	}
 	// A locally retained signed package is evidence against an unsigned
 	// abandonment. Its exact reference remains eligible for activation;
 	// never ask to abandon it merely because the local approval expired.
-	if e := checkUnsignedRebaselineChild(child); e != nil {
-		return nil, e
+	if !allowSigned {
+		if e := checkUnsignedRebaselineChild(child); e != nil {
+			return nil, e
+		}
 	}
 	raw, e := json.Marshal(p)
 	if e != nil {
@@ -383,9 +414,13 @@ func recordExpiredRecoveryGrant(ctx context.Context, child *os.File, p rebaselin
 			r.NextOperationID = continuationRebaselineOperation(p, nodeclient.RebaselinePreparationSHA256(raw), grant)
 		}
 		// A local signed owner package or activation/capture completion
-		// contradicts abandonment even if a remote response says otherwise.
-		if e = checkUnsignedRebaselineChild(child); e != nil {
-			return nil, e
+		// contradicts abandonment even if a remote response says otherwise
+		// (except the authority's auto-signed never-activated release).
+		if ce := checkUnsignedRebaselineChild(child); ce != nil {
+			if !allowSigned || grant != "" {
+				return nil, ce
+			}
+			r.SignedRelease = true
 		}
 	}
 	ref, e := readRebaselineSourceReference(child)
@@ -402,6 +437,17 @@ func recordExpiredRecoveryGrant(ctx context.Context, child *os.File, p rebaselin
 	body, e := json.Marshal(r)
 	if e != nil {
 		return nil, e
+	}
+	if retainedPrior != nil {
+		if r.Decision == retainedPrior.Decision {
+			return retainedPrior, nil
+		}
+		// Only a re-asked "retained" record is ever replaced. A crash here
+		// leaves no record; the next tick asks again and the authority
+		// replays its archived disposition.
+		if e = os.Remove(filepath.Join(child.Name(), rebaselineExpiredRecoveryFile)); e != nil && !os.IsNotExist(e) {
+			return nil, e
+		}
 	}
 	if e = nodePublish(child, rebaselineExpiredRecoveryFile, body); e != nil {
 		return nil, e
@@ -429,7 +475,8 @@ func recoverManagedExpiredRebaseline(ctx context.Context, o nodeOptions, dir, ch
 		return errRebaselineSource
 	}
 	r := attempt.Recovery
-	if r == nil {
+	allowSigned := rebaselineAutoConfigured() && !rebaselineActivatedLocally(o.state, p.OperationID)
+	if r == nil || allowSigned && r.Decision.Status == "retained" && r.Decision.ContinuationGrantSHA256 == "" {
 		grant := ""
 		var localApproval *rebaselineContinuationApproval
 		if rebaselineRetryLimited(attempt.Depth, rebaselineAutoConfigured()) {
@@ -477,7 +524,7 @@ func recoverManagedExpiredRebaseline(ctx context.Context, o nodeOptions, dir, ch
 				return result, nil
 			}
 		}
-		r, e = recordExpiredRecoveryGrant(ctx, child, *p, attempt.TargetSchema, grant, recover, time.Now().Unix())
+		r, e = recordExpiredRecoveryMode(ctx, child, *p, attempt.TargetSchema, grant, recover, time.Now().Unix(), allowSigned)
 		if e != nil {
 			return e
 		}
@@ -521,4 +568,18 @@ func linkedRetryAfterRecovery(ctx context.Context, state string, cfg loadedPhysi
 		return rebaselineAttempt{}, errRebaselinePending
 	}
 	return next, nil
+}
+
+// rebaselineActivatedLocally is conservative: any unreadable active selector,
+// or one naming this operation, counts as activated (never released).
+func rebaselineActivatedLocally(state, op string) bool {
+	raw, e := nodeRead(filepath.Join(state, rebaselineActiveFile), rebaselineActiveLimit)
+	if os.IsNotExist(e) {
+		return false
+	}
+	if e != nil {
+		return true
+	}
+	defer clear(raw)
+	return bytes.Contains(raw, []byte(op))
 }

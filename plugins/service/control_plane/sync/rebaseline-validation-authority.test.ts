@@ -42,7 +42,7 @@ test('private staged validator grant issuance, proof-bound reads and exact durab
     assert.deepEqual(await runRebaselineValidationAuthorityFixture(store), {
       passed: true,
       actualRewrap: false,
-      providerReads: 3
+      providerReads: 5
     });
   } finally {
     db.close();

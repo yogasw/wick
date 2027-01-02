@@ -5,6 +5,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 )
 
 func (c *pairingController) inspect(context.Context) pairingStatus {
@@ -27,6 +33,22 @@ func (c *pairingController) mappingSetupTick(ctx context.Context, profile string
 }
 
 const cfgLogicalRuntime = "logical_sync_runtime"
+const cfgMirrorRuntime = "physical_mirror_runtime"
+
+func runJoinCommand(args []string, out io.Writer) int {
+	fmt.Fprintln(os.Stderr, "join: native mirror join is verified on Linux only")
+	return 1
+}
+
+func runRebaselineCLI(cmd string, args []string, out io.Writer) int {
+	fmt.Fprintln(os.Stderr, cmd+": rebaseline provisioning is verified on Linux only")
+	return 1
+}
+
+func (c *pairingController) mirrorServiceTick(ctx context.Context) (string, error) {
+	return "Unavailable", errors.New("unsupported platform")
+}
+
 const cfgLogicalMatch = "logical_match_runtime"
 
 func (c *pairingController) logicalServiceTick(ctx context.Context, profile string) (string, error) {
@@ -62,9 +84,19 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 
 func (c *pairingController) r2ImportReady() bool { return false }
 
+func (c *pairingController) rebaselineValidationFor(pairingStatus) (*nodeclient.RebaselineValidationAssignment, bool) {
+	return nil, false
+}
+func rebaselineValidatorDelay(string, error) time.Duration               { return time.Minute }
+func recordRebaselineValidator(string, string, string, error, time.Time) {}
+
 func (c *pairingController) supervisePhysical()             {}
 func (c *pairingController) physicalManagesHeartbeat() bool { return false }
 
 func (c *pairingController) successorJoinFence() bool { return false }
 
 func (c *pairingController) successorReplicaSelected(pairingStatus) bool { return false }
+
+func (c *pairingController) mirrorRuntimeEnabled() bool {
+	return configSwitch(c.cfg(cfgMirrorRuntime), false)
+}

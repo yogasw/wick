@@ -13,7 +13,6 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/yogasw/wick/pkg/replica"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 )
 
@@ -36,15 +35,15 @@ func (c *pairingController) joinBootstrapAvailable() bool {
 // protected recovery key is created once outside enrolled device state.
 func (c *pairingController) prepareJoinBootstrap(ctx context.Context, s pairingStatus, t gatePairingToken) error {
 	if ctx.Err() != nil || t.Join == nil || s.Enrolled || s.State == "" || s.Origin != t.Origin || s.Workspace != t.Workspace {
-		return errMappingSetup
+		return errJoinBootstrapSetup
 	}
 	home, e := os.UserHomeDir()
 	if e != nil || !canonicalNodePath(home) {
-		return errMappingSetup
+		return errJoinBootstrapSetup
 	}
 	recoveryDir := filepath.Join(home, ".config", "wick-control-plane", "join-"+t.Join.Decision.TicketHash)
 	if !nodePathsDisjoint(recoveryDir, s.State) || !nodePathsDisjoint(recoveryDir, s.Credential) {
-		return errMappingSetup
+		return errJoinBootstrapSetup
 	}
 	parent, e := privatePairParent(home, recoveryDir)
 	if e != nil {
@@ -65,26 +64,26 @@ func (c *pairingController) prepareJoinBootstrap(ctx context.Context, s pairingS
 	defer lock.Close()
 	if existing, e := nodeRead(filepath.Join(s.State, joinBootstrapFile), 8192); e == nil {
 		if !bytes.Equal(existing, raw) {
-			return errMappingSetup
+			return errJoinBootstrapSetup
 		}
 		key, e := nodeRead(path, 4096)
 		defer clear(key)
 		if e != nil {
-			return errMappingSetup
+			return errJoinBootstrapSetup
 		}
 		_, e = hpke.MLKEM768X25519().NewPrivateKey(key)
 		return e
 	} else if !errors.Is(e, os.ErrNotExist) {
-		return errMappingSetup
+		return errJoinBootstrapSetup
 	}
 	if !absent(path) {
 		key, e := nodeRead(path, 4096)
 		defer clear(key)
 		if e != nil {
-			return errMappingSetup
+			return errJoinBootstrapSetup
 		}
 		if _, e = hpke.MLKEM768X25519().NewPrivateKey(key); e != nil {
-			return errMappingSetup
+			return errJoinBootstrapSetup
 		}
 		return nodePublish(dir, joinBootstrapFile, raw)
 	}
@@ -108,7 +107,7 @@ func (c *pairingController) prepareJoinBootstrap(ctx context.Context, s pairingS
 // only this retained invitation's exact challenge using local custody.
 func (c *pairingController) joinBootstrapTick(ctx context.Context, s pairingStatus) (string, error) {
 	if !s.Enrolled || !s.HeartbeatReady {
-		return "Waiting for enrolled device", errMappingSetup
+		return "Waiting for enrolled device", errJoinBootstrapSetup
 	}
 	dir, lock, e := nodeState(s.State)
 	if e != nil {
@@ -122,7 +121,7 @@ func (c *pairingController) joinBootstrapTick(ctx context.Context, s pairingStat
 	}
 	var b localJoinBootstrap
 	if json.Unmarshal(raw, &b) != nil || b.Origin != s.Origin || b.Workspace != s.Workspace || !canonicalNodePath(b.RecoveryPrivatePath) || !nodePathsDisjoint(b.RecoveryPrivatePath, s.State) || !nodePathsDisjoint(b.RecoveryPrivatePath, s.Credential) {
-		return "Join setup invalid", errMappingSetup
+		return "Join setup invalid", errJoinBootstrapSetup
 	}
 	pin, _, e := parseJoinPin(b.Token.Pins.JoinPublicDER)
 	if e != nil {
@@ -152,7 +151,7 @@ func (c *pairingController) joinBootstrapTick(ctx context.Context, s pairingStat
 	}
 	var enrolled protectedEnrollment
 	if nodeReadJSON(filepath.Join(s.State, sessionFile), &enrolled) != nil {
-		return "Enrollment unavailable", errMappingSetup
+		return "Enrollment unavailable", errJoinBootstrapSetup
 	}
 	db, seq, e := nodeSequences(ctx, s.State, false)
 	if e != nil {
@@ -194,30 +193,30 @@ func (c *pairingController) joinBootstrapTick(ctx context.Context, s pairingStat
 		if te != nil {
 			return "Successor trust unavailable; old Join fenced", te
 		}
-		if status.Successor != nil && c.cfg(cfgJoinR2Runtime) == "true" {
+		if status.Successor != nil && c.joinR2RuntimeEnabled() {
 			if successor == nil {
 				signed, se := session.ReadJoinSuccessor(ctx, *status.Successor)
 				if se != nil || signed == nil {
-					return "Waiting for exact approved successor", errMappingSetup
+					return "Waiting for exact approved successor", errJoinBootstrapSetup
 				}
 				successor, se = retainJoinSuccessor(ctx, s, dir, t, trustPin, *status.Successor, *signed, time.Now())
 				if se != nil {
 					return "Successor signed approval rejected", se
 				}
 			} else if successor.Successor.Body.OldTicketHash != status.Successor.OldTicketHash || successor.Successor.Body.Decision.TicketHash != status.Successor.NewTicketHash {
-				return "Successor changed; old Join fenced", errMappingSetup
+				return "Successor changed; old Join fenced", errJoinBootstrapSetup
 			}
 		}
 	} else if c.successorJoinFence() || status.Successor != nil {
 		return "Successor pinned trust unavailable", te
 	}
-	if status.Successor != nil && c.cfg(cfgJoinR2Runtime) != "true" {
+	if status.Successor != nil && !c.joinR2RuntimeEnabled() {
 		return "Successor restore disabled", nil
 	}
 	decision := b.Token.Decision
 	var challenge *nodeclient.JoinRecipientChallenge
 	if successor != nil {
-		if c.cfg(cfgJoinR2Runtime) != "true" {
+		if !c.joinR2RuntimeEnabled() {
 			return "Successor restore disabled", nil
 		}
 		decision = successor.Successor.Body.Decision
@@ -248,7 +247,7 @@ func (c *pairingController) joinBootstrapTick(ctx context.Context, s pairingStat
 	}
 	policy := func(ctx context.Context, d nodeclient.JoinDecision, scope nodeclient.JoinChallengeScope) error {
 		if ctx.Err() != nil || !reflect.DeepEqual(d, decision) || scope.RecipientNode != enrolled.NodeID || scope.Workspace != meta.Workspace {
-			return errMappingSetup
+			return errJoinBootstrapSetup
 		}
 		return nil
 	}
@@ -268,18 +267,18 @@ func (c *pairingController) joinBootstrapTick(ctx context.Context, s pairingStat
 // exist before core can load the connected authority.
 func installJoinTrustSkeleton(b localJoinBootstrap, node string, recovery hpke.PrivateKey) error {
 	if recovery == nil || node == "" {
-		return errMappingSetup
+		return errJoinBootstrapSetup
 	}
 	home, e := os.UserHomeDir()
 	if e != nil {
-		return errMappingSetup
+		return errJoinBootstrapSetup
 	}
 	return installJoinTrustSkeletonAt(b, node, recovery, home, filepath.Dir(b.RecoveryPrivatePath))
 }
 func installJoinTrustSkeletonAt(b localJoinBootstrap, node string, recovery hpke.PrivateKey, home, custody string) error {
-	trustPath := replica.ConfiguredTrustFile(home)
+	trustPath := configuredReplicaTrustFile(home)
 	if trustPath == "" || recovery == nil || node == "" || !canonicalNodePath(b.RecoveryPrivatePath) || !canonicalNodePath(custody) {
-		return errMappingSetup
+		return errJoinBootstrapSetup
 	}
 	root, e := privatePairParent(home, filepath.Dir(trustPath))
 	if e != nil {
@@ -295,11 +294,11 @@ func installJoinTrustSkeletonAt(b localJoinBootstrap, node string, recovery hpke
 		path := filepath.Join(dir.Name(), name)
 		if old, e := nodeRead(path, int64(len(raw))); e == nil {
 			if !bytes.Equal(old, raw) {
-				return errMappingSetup
+				return errJoinBootstrapSetup
 			}
 			return nil
 		} else if !errors.Is(e, os.ErrNotExist) {
-			return errMappingSetup
+			return errJoinBootstrapSetup
 		}
 		return nodePublish(dir, name, raw)
 	}
@@ -328,7 +327,7 @@ func installJoinTrustSkeletonAt(b localJoinBootstrap, node string, recovery hpke
 		LocalGrantPrivatePath string `json:"localGrantPrivatePath"`
 		AuthorityStatePath    string `json:"authorityStatePath"`
 	}
-	f := trustSkeleton{Workspace: b.Workspace, Graph: b.Token.Decision.GraphID, Node: node, RecoveryFingerprint: replica.Fingerprint(recovery.PublicKey().Bytes()), Epoch: 1, GrantPublicPath: filepath.Join(custody, "grant.der"), ReceiptPublicPath: filepath.Join(custody, "receipt.der"), RemoteApplyPublicPath: filepath.Join(custody, "remote.der"), RecoveryPrivatePath: b.RecoveryPrivatePath, PermitDirectory: custody, LocalPolicyPath: filepath.Join(custody, "policy.json"), OwnerPolicyPublicPath: filepath.Join(custody, "owner.der"), LocalGrantPrivatePath: filepath.Join(custody, "grant.key"), AuthorityStatePath: filepath.Join(custody, "authority-state.json")}
+	f := trustSkeleton{Workspace: b.Workspace, Graph: b.Token.Decision.GraphID, Node: node, RecoveryFingerprint: provisioningHash(recovery.PublicKey().Bytes()), Epoch: 1, GrantPublicPath: filepath.Join(custody, "grant.der"), ReceiptPublicPath: filepath.Join(custody, "receipt.der"), RemoteApplyPublicPath: filepath.Join(custody, "remote.der"), RecoveryPrivatePath: b.RecoveryPrivatePath, PermitDirectory: custody, LocalPolicyPath: filepath.Join(custody, "policy.json"), OwnerPolicyPublicPath: filepath.Join(custody, "owner.der"), LocalGrantPrivatePath: filepath.Join(custody, "grant.key"), AuthorityStatePath: filepath.Join(custody, "authority-state.json")}
 	raw, e := json.Marshal(f)
 	if e != nil {
 		return e

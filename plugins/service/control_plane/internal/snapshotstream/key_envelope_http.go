@@ -124,6 +124,25 @@ func PrepareDeltaRecoveryEnvelope(k ChunkKeyScope, key, approvedPublic []byte) (
 	raw, err := WrapDeltaKeyForRecipient(k, key, approvedPublic)
 	return preparedKeyEnvelope(k, chunkwire.KeyEnvelopeDelta, raw, err)
 }
+
+// PrepareWorkspaceDeltaEnvelope wraps the same delta key to the shared
+// workspace key so approved read-only mirrors can follow the source chain.
+func PrepareWorkspaceDeltaEnvelope(k ChunkKeyScope, key, workspacePublic []byte) (KeyEnvelopeScope, []byte, error) {
+	raw, err := WrapDeltaKeyForRecipient(k, key, workspacePublic)
+	return preparedKeyEnvelope(k, chunkwire.KeyEnvelopeWorkspaceDelta, raw, err)
+}
+
+// OpenWorkspaceDeltaEnvelope opens it with the in-memory workspace key.
+func OpenWorkspaceDeltaEnvelope(s KeyEnvelopeScope, raw []byte, workspace hpke.PrivateKey) ([]byte, error) {
+	if s.EnvelopeSHA256 == AdoptedCopy {
+		sum := sha256.Sum256(raw)
+		s.EnvelopeSHA256 = hex.EncodeToString(sum[:])
+	}
+	if s.Purpose != chunkwire.KeyEnvelopeWorkspaceDelta || !s.intent(chunkwire.StoreKeyEnvelope).Valid() || !s.matches(raw) {
+		return nil, errKeyEnvelope
+	}
+	return OpenDeltaKeyForRecipient(s.KeyScope, raw, workspace)
+}
 func OpenSnapshotRecoveryEnvelope(s KeyEnvelopeScope, raw []byte, recovery hpke.PrivateKey) (*keyset.Handle, error) {
 	if s.Purpose != chunkwire.KeyEnvelopeSnapshot || !s.intent(chunkwire.ReadKeyEnvelope).Valid() || !s.matches(raw) {
 		return nil, errKeyEnvelope
@@ -188,6 +207,28 @@ func (t *HTTPKeyEnvelopeTransport) Publish(ctx context.Context, s KeyEnvelopeSco
 	}
 	return *receipt.Created, nil
 }
+
+// ReadMirror reads a workspace-delta envelope as an approved mirror node.
+func (t *HTTPKeyEnvelopeTransport) ReadMirror(ctx context.Context, s KeyEnvelopeScope, actor string) ([]byte, error) {
+	i := s.intent(chunkwire.ReadKeyEnvelope)
+	i.ActorNode = actor
+	if s.Purpose != chunkwire.KeyEnvelopeWorkspaceDelta || !i.Valid() {
+		return nil, keyEnvelopeFail(i.Action, "invalid_scope", 0)
+	}
+	raw, err := t.request(ctx, i, nil)
+	if err != nil {
+		return nil, err
+	}
+	if s.EnvelopeSHA256 != AdoptedCopy && !s.matches(raw) || len(raw) < keyEnvelopeMinBytes || len(raw) > maxChunkKeyEnvelope {
+		clear(raw)
+		return nil, keyEnvelopeFail(i.Action, "digest_mismatch", http.StatusOK)
+	}
+	return raw, nil
+}
+
+// AdoptedCopy asks the registry for the adopted workspace-delta copy of the
+// exact key id, epoch and workspace fingerprint (a mirror does not know its digest).
+var AdoptedCopy = strings.Repeat("0", 64)
 
 // Read never creates an envelope. It verifies length and digest before any
 // caller attempts authenticated hybrid recovery.

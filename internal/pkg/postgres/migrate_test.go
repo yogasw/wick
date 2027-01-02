@@ -204,3 +204,21 @@ func TestMigrate_IdxStorageTree_DuplicatesDontCrash(t *testing.T) {
 	// Should not panic / log.Fatal.
 	Migrate(db)
 }
+
+// TestDropRetiredJoinTablesIsSafeNoOp: drops the legacy Join tables when
+// present and is a no-op when they never existed.
+func TestDropRetiredJoinTablesIsSafeNoOp(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: NewLogLevel("silent")})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	DropRetiredJoinTables(db) // never existed
+	if err := db.Exec(`CREATE TABLE connector_join_mappings (local_id text)`).Error; err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	DropRetiredJoinTables(db)
+	DropRetiredJoinTables(db)
+	if db.Migrator().HasTable("connector_join_mappings") {
+		t.Fatal("legacy join table still present")
+	}
+}

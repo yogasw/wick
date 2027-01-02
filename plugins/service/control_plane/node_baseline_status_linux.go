@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,35 +15,77 @@ import (
 )
 
 // Observations are not authorization. All evidence below is scoped to the
-// independently anchored, currently valid signed provisioning bundle.
-// Journal entries are published atomically; reading them cannot consume
-// sequence numbers, take the uploader's lock, access keys or access R2.
+// independently anchored signed provisioning bundle. Journal entries are
+// published atomically; reading them cannot consume sequence numbers, take
+// the uploader's lock, access keys or access R2.
 func observeLocalBaseline(o nodeOptions, dir *os.File, busy bool) localBaselineStatus {
 	if _, err := os.Lstat(filepath.Join(o.state, productionBundleFile)); os.IsNotExist(err) {
 		return localBaselineStatus{}
 	}
-	unknown := localBaselineStatus{Status: "Review backup policy", Description: "Existing provisioning could not be verified. Do not recreate the device or delete its backup."}
 	a, err := readBaselineRootAnchor(o)
 	if err != nil {
-		return unknown
+		return unverifiedBaselineStatus("root anchor: " + provisioningReason(err))
 	}
-	v, err := (&baselineProvisionedSource{o: o, anchor: a}).read()
+	return observeProvisionedBaseline(&baselineProvisionedSource{o: o, anchor: a}, dir, busy)
+}
+
+type baselineProvisioningReader interface {
+	read() (verifiedBaselineProvisioning, error)
+	readFacts() (verifiedBaselineProvisioning, error)
+}
+
+// unverifiedBaselineStatus always names why provisioning did not verify.
+func unverifiedBaselineStatus(reason string) localBaselineStatus {
+	if len(reason) > 240 {
+		reason = reason[:240] + "..."
+	}
+	return localBaselineStatus{Status: "Review backup policy", Description: "Existing provisioning could not be verified (" + reason + "). Do not recreate the device or delete its backup."}
+}
+
+// observeProvisionedBaseline: an authentic bundle whose signed window only
+// lapsed is reported as expired, not as unverifiable. Its facts (signatures,
+// anchor, pins) still verify; it authorizes no new backup. A signed
+// rebaseline is how the node receives a fresh bundle, so the status must not
+// tell the operator to stop or recreate anything.
+func observeProvisionedBaseline(src baselineProvisioningReader, dir *os.File, busy bool) localBaselineStatus {
+	v, err := src.read()
+	expiredNote := ""
+	if errors.Is(err, errProvisioningExpired) {
+		facts, ferr := src.readFacts()
+		if ferr != nil {
+			return unverifiedBaselineStatus(provisioningReason(ferr))
+		}
+		v, err = facts, nil
+		expiredNote = " Signed backup policy expired at " + time.Unix(v.expiresAt(), 0).UTC().Format(time.RFC3339) +
+			" (signatures, anchor and key pins still verify): new backups with this policy are refused; incremental sync and a signed rebaseline continue and install a fresh policy."
+	}
 	if err != nil {
-		return unknown
+		return unverifiedBaselineStatus(provisioningReason(err))
 	}
+	s := observeBaselineJournal(v, dir, busy)
+	if expiredNote != "" && s.Status != "Review backup policy" {
+		if s.Status != "Backup acknowledged" {
+			s.Status = "Backup policy expired"
+		}
+		s.Description += expiredNote
+	}
+	return s
+}
+
+func observeBaselineJournal(v verifiedBaselineProvisioning, dir *os.File, busy bool) localBaselineStatus {
 	j, err := baselineJournal(dir, v.policy)
 	if err != nil {
-		return unknown
+		return unverifiedBaselineStatus("baseline journal unavailable")
 	}
 	var intent snapshotstream.BaselineIntent
 	haveIntent, err := j.read("intent", &intent)
 	if err != nil || haveIntent && !baselineIntentAllowed(v.policy, intent) {
-		return unknown
+		return unverifiedBaselineStatus("journal intent unreadable or not allowed by the signed policy")
 	}
 	var prepared snapshot.PreparedFullBaseline
 	havePrepared, err := j.read("prepared", &prepared)
 	if err != nil || havePrepared && (!haveIntent || !preparedBaselineAllowed(v.policy, intent, prepared)) {
-		return unknown
+		return unverifiedBaselineStatus("prepared snapshot record unreadable or not allowed by the signed policy")
 	}
 	if !havePrepared {
 		if busy {
@@ -58,12 +101,12 @@ func observeLocalBaseline(o nodeOptions, dir *os.File, busy bool) localBaselineS
 	var ack nodeBaselineAck
 	haveAck, err := j.read("receipt", &ack)
 	if err != nil {
-		return unknown
+		return unverifiedBaselineStatus("receipt record unreadable")
 	}
 	if haveAck {
 		key, err := readPinnedBaselinePublic(v.trust.ReceiptPublicPath, v.policy.ReceiptFingerprint)
 		if err != nil || !validBaselineAck(prepared, key, ack) {
-			return unknown
+			return unverifiedBaselineStatus("receipt does not verify with the pinned receipt key")
 		}
 		s.Status = "Backup acknowledged"
 		s.Description = "Signed remote receipt verified locally for this exact encrypted snapshot. This does not verify current storage availability or a restore."

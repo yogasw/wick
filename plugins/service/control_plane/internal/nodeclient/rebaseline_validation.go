@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/snapshotstream"
 	"math/big"
 	"time"
@@ -72,11 +73,11 @@ func (v VerifiedRebaselineValidationPermit) ValidAt(now time.Time) bool {
 func DecodeRebaselineValidationPermit(raw []byte) (SignedRebaselineValidationPermit, error) {
 	var v SignedRebaselineValidationPermit
 	if len(raw) == 0 || len(raw) > 8192 || json.Unmarshal(raw, &v) != nil {
-		return v, errRebaselineValidation
+		return v, fmt.Errorf("%w: permit_decode", errRebaselineValidation)
 	}
 	canonical, e := json.Marshal(v)
 	if e != nil || !bytes.Equal(canonical, raw) {
-		return SignedRebaselineValidationPermit{}, errRebaselineValidation
+		return SignedRebaselineValidationPermit{}, fmt.Errorf("%w: permit_not_canonical", errRebaselineValidation)
 	}
 	return v, nil
 }
@@ -95,6 +96,9 @@ func ValidatorModeMatches(mode, source, validator string) bool {
 
 func VerifyRebaselineValidationPermit(p SignedRebaselineValidationPermit, pin *ecdsa.PublicKey, workspace, graph, node, proof, recovery string, now time.Time) (VerifiedRebaselineValidationPermit, error) {
 	b := p.Body
+	if r := rebaselinePermitMismatch(b, pin, workspace, graph, node, proof, recovery, now); r != "" {
+		return VerifiedRebaselineValidationPermit{}, fmt.Errorf("%w: %s", errRebaselineValidation, r)
+	}
 	if pin == nil || pin.Curve != elliptic.P256() || pin.X == nil || pin.Y == nil || !pin.Curve.IsOnCurve(pin.X, pin.Y) ||
 		b.Version != 1 || b.Audience != rebaselineValidationAudience || b.Workspace != workspace || b.GraphID != graph || b.Validator.NodeID != node ||
 		b.Validator.ProofFingerprint != proof || b.Validator.RecoveryFingerprint != recovery ||
@@ -209,4 +213,38 @@ func (s *Session) VerifyRetainedRebaselineDetachedValidation(v VerifiedRebaselin
 		return SignedRebaselineDetachedValidation{}, errRebaselineValidation
 	}
 	return r, nil
+}
+
+// rebaselinePermitMismatch names the first failed permit check so the
+// validator observation shows why a granted permit was refused locally.
+func rebaselinePermitMismatch(b RebaselineValidationBody, pin *ecdsa.PublicKey, workspace, graph, node, proof, recovery string, now time.Time) string {
+	switch {
+	case pin == nil || pin.Curve != elliptic.P256() || pin.X == nil || pin.Y == nil || !pin.Curve.IsOnCurve(pin.X, pin.Y):
+		return "permit_pin_invalid"
+	case b.Version != 1:
+		return "permit_version"
+	case b.Audience != rebaselineValidationAudience:
+		return "permit_audience"
+	case b.Workspace != workspace:
+		return "permit_workspace"
+	case b.GraphID != graph:
+		return "permit_graph"
+	case b.Validator.NodeID != node:
+		return "permit_validator_node"
+	case b.Validator.ProofFingerprint != proof:
+		return "permit_proof_fingerprint"
+	case b.Validator.RecoveryFingerprint != recovery:
+		return "permit_recovery_fingerprint"
+	case !ValidatorModeMatches(b.Validator.Mode, b.SourceNode, node):
+		return "permit_validator_mode:" + b.Validator.Mode
+	case b.SnapshotID != "rb-"+b.OperationID || b.KeyID != "rb-data-"+b.OperationID:
+		return "permit_snapshot_or_key_id"
+	case b.Generation != 1 || b.KeyEpoch == 0 || b.PolicyEpoch == 0 || b.PolicyEpoch > 1<<53-1:
+		return "permit_epoch"
+	case b.ExpiresAt <= now.Unix():
+		return "permit_expired"
+	case b.ExpiresAt > now.Add(time.Duration(snapshotstream.StagedBaselineWindowMaxSeconds)*time.Second).Unix():
+		return "permit_expiry_beyond_window"
+	}
+	return ""
 }

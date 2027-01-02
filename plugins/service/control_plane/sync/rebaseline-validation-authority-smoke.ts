@@ -82,7 +82,7 @@ try {
       signal: AbortSignal.timeout(30000)
     });
     assert.equal(r.status, 200, output + '\n' + (await r.clone().text()));
-    assert.deepEqual(await r.json(), { passed: true, actualRewrap: true, providerReads: 3 });
+    assert.deepEqual(await r.json(), { passed: true, actualRewrap: true, providerReads: 5 });
   }
   console.log(
     'PASS: actual local Workerd SQLite DO, signed staged-only validator grant + actual PQ RKMS recipient rewrap, exact proof and revocation races'
