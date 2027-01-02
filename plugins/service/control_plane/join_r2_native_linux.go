@@ -633,7 +633,7 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 		// Same-node validation reads its own trust file; the Join trust is
 		// used only when none exists (recipient validator / legacy layout).
 		if t, pin, e = readRebaselineValidatorTrust(); e != nil {
-			return "Waiting for verified rebaseline validation trust", e
+			return "Waiting for verified rebaseline validation trust", fmt.Errorf("rebaseline_validator_trust_unavailable: %w", e)
 		}
 	} else {
 		t, pin, e = readR2JoinTrust()
@@ -651,6 +651,9 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 	}
 	dir, lock, e := nodeState(s.State)
 	if e != nil {
+		if assignment != nil {
+			e = fmt.Errorf("rebaseline_validator_device_lock: %w", e)
+		}
 		return "Waiting for protected device", e
 	}
 	defer dir.Close()
@@ -687,28 +690,31 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 	if assignment != nil {
 		raw, err := session.PollRebaselineValidation(ctx, assignment.OperationID)
 		if err != nil {
-			return "Waiting for exact staged validation permit", err
+			return "Waiting for exact staged validation permit", fmt.Errorf("rebaseline_validator_poll_failed: %w", err)
 		}
 		if raw == nil {
 			return "Waiting for exact staged validation permit", nil
 		}
 		if raw.Body.ProposalSHA256 != assignment.ProposalSHA256 {
-			return "Staged validation assignment changed", errJoinR2Native
+			return "Staged validation assignment changed", fmt.Errorf("rebaseline_validator_assignment_changed: permit proposal %s, assigned %s: %w", raw.Body.ProposalSHA256, assignment.ProposalSHA256, errJoinR2Native)
 		}
 		permit, err := nodeclient.VerifyRebaselineValidationPermit(*raw, pin, t.Workspace, t.Graph, t.Node, s.Fingerprint, t.RecoveryFingerprint, time.Now())
 		if err != nil {
-			return "Independent staged validation permit rejected", err
+			return "Independent staged validation permit rejected", fmt.Errorf("rebaseline_validator_permit_rejected: %s: %w", rebaselinePermitMismatch(*raw, pin, t, s.Fingerprint, time.Now()), err)
 		}
 		scratchRoot, err := c.r2ScratchRoot()
 		if err != nil {
-			return "Staged validation scratch refused", err
+			return "Staged validation scratch refused", fmt.Errorf("rebaseline_validator_scratch_refused: %w", err)
 		}
 		result, status, err := validateRebaselineDetachedTick(ctx, s, t, permit, session, session, scratchRoot)
-		if err != nil || result == nil {
-			return status, err
+		if err != nil {
+			return status, fmt.Errorf("rebaseline_validator_failed: %s: %w", status, err)
+		}
+		if result == nil {
+			return status, nil
 		}
 		if err = session.ReportRebaselineValidation(ctx, permit, *result); err != nil {
-			return "Detached verification complete · acknowledgement pending", err
+			return "Detached verification complete · acknowledgement pending", fmt.Errorf("rebaseline_validator_report_failed: %w", err)
 		}
 		c.mu.Lock()
 		c.rebaselineCompleted = assignment

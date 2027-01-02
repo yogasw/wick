@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
@@ -196,12 +197,36 @@ func readRebaselineSourceReference(child *os.File) (nodeclient.RebaselineSourceP
 // drops to the normal 15-minute wait to keep idle Durable Object traffic low.
 const rebaselineActivationFastWindow = 20 * time.Minute
 
-func rebaselineAwaitingActivation(child *os.File, op string, now time.Time) error {
+func rebaselineAwaitingActivation(child *os.File, op string, now time.Time, refusal ...error) error {
 	detail := "staged source complete for " + op + "; waiting for activation"
+	// While the authority is still preparing validation or waiting for the
+	// validator's report, the chain is actively progressing: keep the 1-minute
+	// poll regardless of the fast window, and name the refusal.
+	if reason := rebaselineActivationProgressing(refusal...); reason != "" {
+		return rebaselineWait("rebaseline_awaiting_activation", detail+" ("+reason+"; polling every minute)")
+	}
 	if st, e := os.Stat(filepath.Join(child.Name(), rebaselineSourceCompletedFile)); e == nil && now.Sub(st.ModTime()) > rebaselineActivationFastWindow {
 		return rebaselineWait("rebaseline_awaiting_activation_slow", detail+" (polling every 15 minutes)")
 	}
 	return rebaselineWait("rebaseline_awaiting_activation", detail)
+}
+
+// rebaselineActivationProgressing returns the authority refusal code when an
+// activation read was refused only because validation is still in progress
+// (prepare or validator report pending), else "".
+func rebaselineActivationProgressing(refusal ...error) string {
+	for _, e := range refusal {
+		var refused *nodeclient.RebaselineSourceRefused
+		if e == nil || !errors.As(e, &refused) {
+			continue
+		}
+		for _, code := range []string{"activation_awaiting_validator_report", "activation_validation_preparing"} {
+			if strings.HasSuffix(refused.Reason, ":"+code) || refused.Reason == code {
+				return code
+			}
+		}
+	}
+	return ""
 }
 
 // rebaselineReleasePending: after an expired attempt asked the authority, a
@@ -379,11 +404,14 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 			// Activation is read only once the staged upload completed locally
 			// (or once after expiry): before approval/upload it can only be
 			// refused (activation_validation_preparing) and costs a proof pass.
-			if (complete || expired) && activateNativeRebaselineSource(ctx, o, dir, meta, node, session, attempt.OperationID, ref.ProposalSHA256) == nil {
-				return nil
+			var activationErr error
+			if complete || expired {
+				if activationErr = activateNativeRebaselineSource(ctx, o, dir, meta, node, session, attempt.OperationID, ref.ProposalSHA256); activationErr == nil {
+					return nil
+				}
 			}
 			if complete && !expired {
-				return rebaselineAwaitingActivation(child, attempt.OperationID, time.Now())
+				return rebaselineAwaitingActivation(child, attempt.OperationID, time.Now(), activationErr)
 			}
 		} else if !os.IsNotExist(e) {
 			return rebaselineStop("rebaseline_proposal_reference_invalid", "attempt "+attempt.OperationID+": "+e.Error())

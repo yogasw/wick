@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
+
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 )
 
 func (c *pairingController) inspect(context.Context) pairingStatus {
@@ -80,6 +83,12 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 }
 
 func (c *pairingController) r2ImportReady() bool { return false }
+
+func (c *pairingController) rebaselineValidationFor(pairingStatus) (*nodeclient.RebaselineValidationAssignment, bool) {
+	return nil, false
+}
+func rebaselineValidatorDelay(string, error) time.Duration               { return time.Minute }
+func recordRebaselineValidator(string, string, string, error, time.Time) {}
 
 func (c *pairingController) supervisePhysical()             {}
 func (c *pairingController) physicalManagesHeartbeat() bool { return false }

@@ -46,7 +46,22 @@ func validateRebaselineDetachedTick(ctx context.Context, s pairingStatus, t r2Jo
 	b := permit.Body()
 	if transport == nil || !session.MatchesRebaselineValidator(permit, time.Now()) || t.Node != s.NodeID || b.Validator.NodeID != s.NodeID || !nodeclient.ValidatorModeMatches(b.Validator.Mode, b.SourceNode, s.NodeID) ||
 		b.Workspace != s.Workspace || b.Workspace != t.Workspace || b.GraphID != t.Graph || b.Validator.RecoveryFingerprint != t.RecoveryFingerprint {
-		return nil, "Detached validator identity mismatch", errJoinR2Native
+		why := "session does not match the permit validator"
+		switch {
+		case transport == nil:
+			why = "no validation transport"
+		case t.Node != s.NodeID || b.Validator.NodeID != s.NodeID:
+			why = fmt.Sprintf("validator node: trust %s, device %s, permit %s", t.Node, s.NodeID, b.Validator.NodeID)
+		case b.Workspace != s.Workspace || b.Workspace != t.Workspace:
+			why = fmt.Sprintf("workspace: permit %s, device %s, trust %s", b.Workspace, s.Workspace, t.Workspace)
+		case b.GraphID != t.Graph:
+			why = fmt.Sprintf("graph: permit %s, trust %s", b.GraphID, t.Graph)
+		case b.Validator.RecoveryFingerprint != t.RecoveryFingerprint:
+			why = "recovery fingerprint differs from the validation trust"
+		case !nodeclient.ValidatorModeMatches(b.Validator.Mode, b.SourceNode, s.NodeID):
+			why = "validator mode " + b.Validator.Mode
+		}
+		return nil, "Detached validator identity mismatch", fmt.Errorf("rebaseline_validator_identity_mismatch: %s: %w", why, errJoinR2Native)
 	}
 	remote, e := transport.ReadRebaselineValidationManifest(ctx, permit)
 	if e != nil {

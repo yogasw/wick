@@ -162,6 +162,26 @@ func (c *rebaselineCLI) status(args []string) error {
 		fmt.Fprintln(w, "runtime loop: no observation yet (the Admin physical runtime has not completed a cycle)")
 	}
 
+	// Validator ticks for an active assignment (same-node or detached): the
+	// last status, its named reason and the next attempt.
+	if vo, e := readRebaselineValidatorObservation(c.state); e == nil {
+		at := time.Unix(vo.CheckedAt, 0).UTC()
+		fmt.Fprintf(w, "validator: checked %s operation %s status %q", at.Format(time.RFC3339), vo.OperationID, vo.Status)
+		if vo.NextAttemptAt != 0 {
+			fmt.Fprintf(w, " next %s", time.Unix(vo.NextAttemptAt, 0).UTC().Format(time.RFC3339))
+		}
+		fmt.Fprintln(w)
+		if vo.Reason != "" {
+			fmt.Fprintf(w, "  reason: %s\n", vo.Reason)
+			code, _, _ := strings.Cut(vo.Reason, ":")
+			blocking = append(blocking, code)
+		}
+	} else if !errors.Is(e, os.ErrNotExist) {
+		fmt.Fprintf(w, "validator: observation unreadable (%v)\n", e)
+	} else {
+		fmt.Fprintln(w, "validator: no observation yet (recorded when the validator runs for an assignment)")
+	}
+
 	// Same-node validation readiness: the exact loader + key check the validator
 	// uses, on the dedicated validation trust (the Join trust is not consulted).
 	trustPath := configuredValidationTrustFile(c.home)

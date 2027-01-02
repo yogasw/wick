@@ -290,6 +290,7 @@ func (c *pairingController) supervise() {
 			status, err := c.joinR2ServiceTick(restoreCtx, s)
 			close(done)
 			restoreCancel()
+			validator, validatorDone := c.rebaselineValidationFor(s)
 			c.mu.Lock()
 			c.joinR2Status = status
 			connected := c.socketWake.isConnected(socketWakeScope(s))
@@ -302,7 +303,16 @@ func (c *pairingController) supervise() {
 				}
 				c.joinR2Next = time.Now().Add(delay)
 			}
+			if validator != nil && !validatorDone {
+				// An active validation (permit granted or expected) retries
+				// on its own short cadence, never the idle discovery delay.
+				c.joinR2Next = time.Now().Add(rebaselineValidatorDelay(status, err))
+			}
+			next := c.joinR2Next
 			c.mu.Unlock()
+			if validator != nil {
+				recordRebaselineValidator(s.State, validator.OperationID, status, err, next)
+			}
 		}
 	}
 }
