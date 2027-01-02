@@ -363,21 +363,44 @@ func (s *Service) ListAllGrants(ctx context.Context) ([]AdminGrant, error) {
 // Mirrors accesstoken.Service.Authenticate so the MCP middleware can
 // hand off identical-shaped calls.
 func (s *Service) Authenticate(ctx context.Context, plain string) (string, error) {
+	row, err := s.AuthenticateToken(ctx, plain)
+	if err != nil {
+		return "", err
+	}
+	return row.UserID, nil
+}
+
+// AuthenticateToken returns the verified row for binding short-lived transports.
+func (s *Service) AuthenticateToken(ctx context.Context, plain string) (*entity.OAuthToken, error) {
 	if !strings.HasPrefix(plain, AccessTokenPrefix) {
-		return "", ErrInvalid
+		return nil, ErrInvalid
 	}
 	row, err := s.repo.FindActiveTokenByHash(ctx, hashToken(plain))
 	if err != nil {
-		return "", ErrInvalid
+		return nil, ErrInvalid
 	}
+	return s.activeAccessToken(ctx, row)
+}
+
+// Revalidate checks the exact access token, including its grant and expiry.
+func (s *Service) Revalidate(ctx context.Context, id, userID string) error {
+	row, err := s.repo.findActiveToken(ctx, "id = ? AND user_id = ?", id, userID)
+	if err != nil {
+		return ErrInvalid
+	}
+	_, err = s.activeAccessToken(ctx, row)
+	return err
+}
+
+func (s *Service) activeAccessToken(ctx context.Context, row *entity.OAuthToken) (*entity.OAuthToken, error) {
 	if row.Kind != "access" {
-		return "", ErrInvalid
+		return nil, ErrInvalid
 	}
 	if err := s.repo.requireGrantNotPaused(ctx, row.UserID, row.ClientID); err != nil {
-		return "", err
+		return nil, err
 	}
 	_ = s.repo.MarkUsed(ctx, row.ID)
-	return row.UserID, nil
+	return row, nil
 }
 
 // ── Hashing / random helpers ─────────────────────────────────────────

@@ -3695,6 +3695,7 @@ func NewServer() *Server {
 		return out.Bytes(), err
 	}
 
+	mcpHandler.EnableServiceTools(servicePlugins, mcpAuth)
 	servicePlugins.BaseURL = func() string { return strings.TrimRight(configsSvc.AppURL(), "/") }
 	servicePlugins.SessionUser = func(req *http.Request) *serviceplugin.User {
 		u := login.GetUser(req.Context())

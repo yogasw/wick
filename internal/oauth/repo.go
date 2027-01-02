@@ -72,9 +72,13 @@ func (r *Repo) CreateToken(ctx context.Context, t *entity.OAuthToken) error {
 }
 
 func (r *Repo) FindActiveTokenByHash(ctx context.Context, hash string) (*entity.OAuthToken, error) {
+	return r.findActiveToken(ctx, "token_hash = ?", hash)
+}
+
+func (r *Repo) findActiveToken(ctx context.Context, filter string, args ...any) (*entity.OAuthToken, error) {
 	var t entity.OAuthToken
-	err := r.db.WithContext(ctx).
-		Where("token_hash = ? AND revoked_at IS NULL AND expires_at > ?", hash, time.Now()).
+	err := r.db.WithContext(ctx).Where(filter, args...).
+		Where("revoked_at IS NULL AND expires_at > ?", time.Now()).
 		First(&t).Error
 	if err != nil {
 		return nil, err
