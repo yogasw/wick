@@ -291,10 +291,10 @@ func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTick
 		return errors.New("protected enrollment unavailable; revoke and re-enroll if key material was lost")
 	}
 	if op == "changes-sync" {
-		return runChangesSyncNode(ctx, o, enrolled.NodeID, session, out)
+		return runChangesSyncNode(ctx, o, meta.Workspace, enrolled.NodeID, session, out)
 	}
 	if op == "backup-v2" || op == "backup-v2-restore" {
-		return runBackupV2Node(ctx, o, enrolled.NodeID, session, out)
+		return runBackupV2Node(ctx, o, meta.Workspace, enrolled.NodeID, session, out)
 	}
 	if op == "kms-register" {
 		var registration pqwrap.RegistrationPackage

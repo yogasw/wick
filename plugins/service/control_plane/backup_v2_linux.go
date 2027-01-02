@@ -44,7 +44,9 @@ import (
 
 const (
 	backupV2Magic       = "WBK2\x00"
-	backupV2Version     = 1
+	backupV2VersionV1   = 1 // single slot (earlier builds), open only
+	backupV2Version     = 2 // multi-slot DEK
+	backupV2MaxSlots    = 4
 	backupV2CodecFlate  = 1 // stdlib DEFLATE; zstd is not a module dependency yet (codec byte reserved)
 	backupV2DEKInfo     = "wick/control-plane/backup-v2/dek/v1\x00"
 	backupV2MinInterval = 15 * time.Minute
@@ -332,41 +334,66 @@ func backupV2Columns(ctx context.Context, conn *sql.Conn, table string) ([]strin
 	return cols, rows.Err()
 }
 
-// backupV2Keyring wraps the per-backup DEK to the shared workspace recovery key.
-type backupV2Keyring struct {
+// backupV2Slot is one recipient of the per-object DEK: an HPKE key pair
+// (private nil when this node can only seal to it).
+type backupV2Slot struct {
 	public      hpke.PublicKey
-	private     hpke.PrivateKey // nil on a node that only seals
+	private     hpke.PrivateKey
 	epoch       uint32
 	fingerprint [32]byte
 }
 
+// backupV2Keyring lists every recipient the DEK is sealed to. Slot 0 is the
+// node's own opening slot (local-custody subkey or in-memory workspace key);
+// a workspace slot lets any device holding the KMS-released workspace key
+// open the object on a new server.
+type backupV2Keyring struct {
+	slots  []backupV2Slot
+	source string // human-readable key path, reported in the status file
+}
+
 var errBackupV2Key = errors.New("backup_v2_key_unavailable: shared workspace key is not in memory (KMS release needed)")
 
-// workspaceBackupKeyring uses the in-memory shared workspace key
-// (workspace_key_linux.go); nothing is read from disk.
-func workspaceBackupKeyring() (backupV2Keyring, error) {
-	private, epoch, e := workspaceRecoveryPrivate()
-	if e != nil {
-		return backupV2Keyring{}, errBackupV2Key
+func newBackupV2Slot(private hpke.PrivateKey, public hpke.PublicKey, epoch uint32) (backupV2Slot, error) {
+	if private != nil {
+		public = private.PublicKey()
 	}
-	return newBackupV2Keyring(private, epoch)
+	if public == nil || epoch == 0 {
+		return backupV2Slot{}, errBackupV2Key
+	}
+	return backupV2Slot{public: public, private: private, epoch: epoch, fingerprint: sha256.Sum256(public.Bytes())}, nil
 }
 
 func newBackupV2Keyring(private hpke.PrivateKey, epoch uint32) (backupV2Keyring, error) {
-	if private == nil || epoch == 0 {
+	if private == nil {
 		return backupV2Keyring{}, errBackupV2Key
 	}
-	pub := private.PublicKey()
-	return backupV2Keyring{public: pub, private: private, epoch: epoch, fingerprint: sha256.Sum256(pub.Bytes())}, nil
+	s, e := newBackupV2Slot(private, nil, epoch)
+	if e != nil {
+		return backupV2Keyring{}, e
+	}
+	return backupV2Keyring{slots: []backupV2Slot{s}, source: "workspace_memory"}, nil
 }
 
-func (k backupV2Keyring) info() []byte {
-	return append([]byte(backupV2DEKInfo), hex.EncodeToString(k.fingerprint[:])...)
+// canOpen reports whether at least one slot holds a private key.
+func (k backupV2Keyring) canOpen() bool {
+	for _, s := range k.slots {
+		if s.private != nil {
+			return true
+		}
+	}
+	return false
 }
 
-// packBackupV2 compresses and encrypts plain into one object.
+func (s backupV2Slot) info() []byte {
+	return append([]byte(backupV2DEKInfo), hex.EncodeToString(s.fingerprint[:])...)
+}
+
+// packBackupV2 compresses and encrypts plain into one object. Format v2:
+// magic|2|codec|n|n×(epoch u32|fp 32|len u16|wrapped)|nonce|ciphertext, the
+// whole header is AEAD associated data.
 func packBackupV2(plain []byte, k backupV2Keyring) ([]byte, error) {
-	if k.public == nil || k.epoch == 0 {
+	if len(k.slots) == 0 || len(k.slots) > backupV2MaxSlots {
 		return nil, errBackupV2Key
 	}
 	var z bytes.Buffer
@@ -385,21 +412,26 @@ func packBackupV2(plain []byte, k backupV2Keyring) ([]byte, error) {
 	if _, e = rand.Read(dek); e != nil {
 		return nil, e
 	}
-	wrapped, e := hpke.Seal(k.public, hpke.HKDFSHA256(), hpke.AES256GCM(), k.info(), dek)
-	if e != nil || len(wrapped) > 0xffff {
-		return nil, errors.New("backup_v2_wrap_failed")
+	head := make([]byte, 0, 1024)
+	head = append(head, backupV2Magic...)
+	head = append(head, backupV2Version, backupV2CodecFlate, byte(len(k.slots)))
+	for _, s := range k.slots {
+		if s.public == nil || s.epoch == 0 {
+			return nil, errBackupV2Key
+		}
+		wrapped, e := hpke.Seal(s.public, hpke.HKDFSHA256(), hpke.AES256GCM(), s.info(), dek)
+		if e != nil || len(wrapped) > 0xffff {
+			return nil, errors.New("backup_v2_wrap_failed")
+		}
+		head = binary.BigEndian.AppendUint32(head, s.epoch)
+		head = append(head, s.fingerprint[:]...)
+		head = binary.BigEndian.AppendUint16(head, uint16(len(wrapped)))
+		head = append(head, wrapped...)
 	}
 	aead, e := chacha20poly1305.NewX(dek)
 	if e != nil {
 		return nil, e
 	}
-	head := make([]byte, 0, 64+len(wrapped)+chacha20poly1305.NonceSizeX)
-	head = append(head, backupV2Magic...)
-	head = append(head, backupV2Version, backupV2CodecFlate)
-	head = binary.BigEndian.AppendUint32(head, k.epoch)
-	head = append(head, k.fingerprint[:]...)
-	head = binary.BigEndian.AppendUint16(head, uint16(len(wrapped)))
-	head = append(head, wrapped...)
 	nonce := make([]byte, chacha20poly1305.NonceSizeX)
 	if _, e = rand.Read(nonce); e != nil {
 		return nil, e
@@ -408,26 +440,74 @@ func packBackupV2(plain []byte, k backupV2Keyring) ([]byte, error) {
 	return aead.Seal(head, nonce, z.Bytes(), head), nil
 }
 
-// unpackBackupV2 authenticates, decrypts and decompresses one object.
+type backupV2WrappedSlot struct {
+	epoch   uint32
+	fp      []byte
+	wrapped []byte
+}
+
+// unpackBackupV2 authenticates, decrypts and decompresses one object (v1
+// single-slot objects from earlier builds still open).
 func unpackBackupV2(obj []byte, k backupV2Keyring, limit int64) ([]byte, error) {
 	bad := errors.New("backup_v2_object_invalid")
-	fixed := len(backupV2Magic) + 2 + 4 + 32 + 2
-	if len(obj) < fixed || string(obj[:len(backupV2Magic)]) != backupV2Magic || obj[5] != backupV2Version || obj[6] != backupV2CodecFlate {
+	m := len(backupV2Magic)
+	if len(obj) < m+2 || string(obj[:m]) != backupV2Magic || obj[m+1] != backupV2CodecFlate {
 		return nil, bad
 	}
-	epoch := binary.BigEndian.Uint32(obj[7:11])
-	if k.private == nil || epoch != k.epoch || !bytes.Equal(obj[11:43], k.fingerprint[:]) {
+	var slots []backupV2WrappedSlot
+	off := m + 2
+	n := 1
+	switch obj[m] {
+	case backupV2VersionV1:
+	case backupV2Version:
+		if len(obj) <= off {
+			return nil, bad
+		}
+		n = int(obj[off])
+		off++
+		if n == 0 || n > backupV2MaxSlots {
+			return nil, bad
+		}
+	default:
+		return nil, bad
+	}
+	for range n {
+		if len(obj) < off+4+32+2 {
+			return nil, bad
+		}
+		l := int(binary.BigEndian.Uint16(obj[off+36 : off+38]))
+		if len(obj) < off+38+l {
+			return nil, bad
+		}
+		slots = append(slots, backupV2WrappedSlot{binary.BigEndian.Uint32(obj[off : off+4]), obj[off+4 : off+36], obj[off+38 : off+38+l]})
+		off += 38 + l
+	}
+	if len(obj) < off+chacha20poly1305.NonceSizeX+chacha20poly1305.Overhead {
+		return nil, bad
+	}
+	nonce := obj[off : off+chacha20poly1305.NonceSizeX]
+	head := obj[:off+chacha20poly1305.NonceSizeX]
+	var dek []byte
+	matched := false
+	for _, w := range slots {
+		for _, s := range k.slots {
+			if s.private == nil || !bytes.Equal(w.fp, s.fingerprint[:]) { // fingerprint pins the key; epoch is informational
+				continue
+			}
+			matched = true
+			d, e := hpke.Open(s.private, hpke.HKDFSHA256(), hpke.AES256GCM(), s.info(), w.wrapped)
+			if e == nil && len(d) == chacha20poly1305.KeySize {
+				dek = d
+			}
+		}
+		if dek != nil {
+			break
+		}
+	}
+	if !matched {
 		return nil, errors.New("backup_v2_key_mismatch")
 	}
-	n := int(binary.BigEndian.Uint16(obj[43:45]))
-	if len(obj) < fixed+n+chacha20poly1305.NonceSizeX+chacha20poly1305.Overhead {
-		return nil, bad
-	}
-	wrapped := obj[45 : 45+n]
-	nonce := obj[45+n : 45+n+chacha20poly1305.NonceSizeX]
-	head := obj[:45+n+chacha20poly1305.NonceSizeX]
-	dek, e := hpke.Open(k.private, hpke.HKDFSHA256(), hpke.AES256GCM(), k.info(), wrapped)
-	if e != nil || len(dek) != chacha20poly1305.KeySize {
+	if dek == nil {
 		return nil, errors.New("backup_v2_unwrap_failed")
 	}
 	defer clear(dek)
@@ -505,6 +585,9 @@ type backupV2Status struct {
 	RestoreTest    string          `json:"restoreTest,omitempty"`
 	RestoreTestAt  time.Time       `json:"restoreTestAt,omitzero"`
 	ConsecutiveErr int             `json:"consecutiveErrors,omitempty"`
+	Detail         string          `json:"detail,omitempty"`    // full text of the last skip/failure
+	KeySource      string          `json:"keySource,omitempty"` // which key path sealed the last object
+	Database       string          `json:"database,omitempty"`  // sqlite path used (resolved default included)
 }
 
 // backupV2Decide returns whether to run now and why. Unchanged data inside

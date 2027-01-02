@@ -50,24 +50,25 @@ func (r backupV2Run) once(ctx context.Context) (backupV2Status, error) {
 	s.LastCheckAt = now
 	fp, e := backupV2Fingerprint(r.db)
 	if e != nil {
-		s.State, s.Reason = "failed", "backup_v2_db_unreadable"
+		s.State, s.Reason, s.Detail = "failed", "backup_v2_db_unreadable", "fingerprint "+r.db+": "+e.Error()
 		_ = writeBackupV2Status(r.stateDir, s)
 		return s, errors.New(s.Reason)
 	}
 	if run, why := backupV2Decide(now, s, fp); !run && !r.force {
 		s.Reason = why
-		if s.State == "" || s.State == "running" {
-			s.State = "idle"
+		if s.State != "failed" && s.State != "verified" { // skipped/disabled/running/empty
+			s.State, s.Detail = "idle", ""
 		}
 		s.NextRunAt = backupV2NextRun(s)
 		_ = writeBackupV2Status(r.stateDir, s)
 		return s, nil
 	}
-	s.LastAttemptAt, s.State, s.Reason = now, "running", ""
+	s.LastAttemptAt, s.State, s.Reason, s.Detail = now, "running", "", ""
+	s.KeySource, s.Database = r.keyring.source, r.db
 	_ = writeBackupV2Status(r.stateDir, s)
 	rec, tables, plainSize, test, err := r.upload(ctx, now, s)
 	if err != nil {
-		s.State, s.Reason, s.Verified = "failed", backupV2Reason(err), false
+		s.State, s.Reason, s.Verified, s.Detail = "failed", backupV2Reason(err), false, err.Error()
 		s.ConsecutiveErr++
 	} else {
 		s.State, s.Reason, s.Verified, s.ConsecutiveErr = "verified", "", true, 0
@@ -305,42 +306,167 @@ func backupV2HTTPClient() *http.Client                 { return &http.Client{Tim
 func (c *pairingController) backupV2StatusDir() string { return strings.TrimSpace(c.cfg(cfgPairState)) }
 
 // superviseBackupV2 checks once a minute. The decision reads only local file
-// metadata; a network call happens only when a backup is due.
+// metadata; a network call happens only when a backup is due. Every skip and
+// failure is written to the status file (never skipped silently).
 func (c *pairingController) superviseBackupV2() {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for range t.C {
-		if !c.backupV2Enabled() {
-			continue
-		}
-		db := strings.TrimSpace(c.cfg(cfgSQLitePath))
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		c.mu.Lock()
-		s := c.inspect(ctx)
-		c.mu.Unlock()
-		cancel()
-		if !s.Enrolled || s.State == "" || !filepath.IsAbs(db) {
-			continue
-		}
-		fp, e := backupV2Fingerprint(db)
-		if e != nil {
-			continue
-		}
-		if run, _ := backupV2Decide(time.Now().UTC(), readBackupV2Status(s.State), fp); !run {
-			continue
-		}
-		ctx, cancel = context.WithTimeout(context.Background(), 20*time.Minute)
-		_ = runNode(ctx, []string{"backup-v2", "-state", s.State, "-credential", s.Credential, "-db", db,
-			"-exclude", c.cfg(cfgBackupV2Exclude)}, io.Discard, nil, c.roots)
-		cancel()
+		c.backupV2Tick()
 	}
 }
 
-// runBackupV2Node is the "node backup-v2" / "restore" entry after the device
-// session is resumed (node_linux.go).
-func runBackupV2Node(ctx context.Context, o nodeOptions, node string, session *nodeclient.Session, out io.Writer) error {
-	k, e := workspaceBackupKeyring()
+func (c *pairingController) backupV2Tick() {
+	fallback := c.backupV2StatusDir()
+	if fallback == "" {
+		fallback, _, _ = c.pairPaths()
+	}
+	if !c.backupV2Enabled() {
+		noteBackupV2(fallback, "disabled", "backup_v2_disabled", cfgBackupV2+" is off")
+		return
+	}
+	db, why := resolveBackupV2DB(c.cfg(cfgSQLitePath))
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	c.mu.Lock()
+	s := c.inspect(ctx)
+	c.mu.Unlock()
+	cancel()
+	dir := s.State
+	if dir == "" {
+		dir = fallback
+	}
+	switch {
+	case !s.Enrolled:
+		noteBackupV2(dir, "skipped", "backup_v2_not_enrolled", "device is not enrolled with Gate")
+		return
+	case s.State == "":
+		noteBackupV2(dir, "skipped", "backup_v2_state_missing", "device state directory is empty")
+		return
+	case why != "":
+		noteBackupV2(dir, "skipped", why, "set "+cfgSQLitePath+" to the absolute path of the Wick SQLite database")
+		return
+	}
+	fp, e := backupV2Fingerprint(db)
 	if e != nil {
+		noteBackupV2(dir, "failed", "backup_v2_db_unreadable", "fingerprint "+db+": "+e.Error())
+		return
+	}
+	st := readBackupV2Status(s.State)
+	if run, why := backupV2Decide(time.Now().UTC(), st, fp); !run {
+		if st.State == "skipped" || st.State == "disabled" {
+			noteBackupV2(s.State, "idle", why, "") // the earlier skip no longer applies
+		}
+		return
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 20*time.Minute)
+	out := &tailBuffer{max: 4096}
+	err := runNode(ctx, []string{"backup-v2", "-state", s.State, "-credential", s.Credential, "-db", db,
+		"-exclude", c.cfg(cfgBackupV2Exclude)}, out, nil, c.roots)
+	cancel()
+	if err != nil {
+		st := readBackupV2Status(s.State)
+		if st.State != "failed" {
+			st.State, st.Reason = "failed", backupV2Reason(err)
+		}
+		st.LastCheckAt, st.Detail = time.Now().UTC(), strings.TrimSpace(err.Error()+" "+out.String())
+		_ = writeBackupV2Status(s.State, st)
+	}
+}
+
+// noteBackupV2 records a skip/failure reason. An unchanged reason is
+// rewritten at most every 10 minutes (timestamp refresh) to keep writes low.
+func noteBackupV2(dir, state, reason, detail string) {
+	if dir == "" || !filepath.IsAbs(dir) {
+		return
+	}
+	st := readBackupV2Status(dir)
+	now := time.Now().UTC()
+	if st.State == state && st.Reason == reason && st.Detail == detail && now.Sub(st.LastCheckAt) < 10*time.Minute {
+		return
+	}
+	st.State, st.Reason, st.Detail, st.LastCheckAt = state, reason, detail, now
+	_ = writeBackupV2Status(dir, st)
+}
+
+// tailBuffer keeps the last max bytes written (runNode output).
+type tailBuffer struct {
+	max int
+	b   []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if len(t.b) > t.max {
+		t.b = append([]byte(nil), t.b[len(t.b)-t.max:]...)
+	}
+	return len(p), nil
+}
+func (t *tailBuffer) String() string { return strings.TrimSpace(string(t.b)) }
+
+// resolveBackupV2DB returns the database path or a reason code. An empty
+// sqlite_path falls back to the host Wick SQLite DB only when it is known
+// for certain (DATABASE_URL or WICK_DATA_DIR pointing at a SQLite file).
+func resolveBackupV2DB(configured string) (string, string) {
+	if p := strings.TrimSpace(configured); p != "" {
+		if !filepath.IsAbs(p) {
+			return "", "sqlite_path_not_absolute"
+		}
+		return p, ""
+	}
+	if p := hostWickDBPath(); p != "" {
+		return p, ""
+	}
+	return "", "sqlite_path_missing"
+}
+
+func hostWickDBPath() string {
+	if u := strings.TrimSpace(os.Getenv("DATABASE_URL")); u != "" {
+		u = strings.TrimPrefix(u, "file:")
+		if i := strings.IndexByte(u, '?'); i >= 0 {
+			u = u[:i]
+		}
+		if isSQLiteFile(u) {
+			return u
+		}
+		return "" // PostgreSQL or unknown: not a reliable SQLite path
+	}
+	if d := strings.TrimSpace(os.Getenv("WICK_DATA_DIR")); filepath.IsAbs(d) {
+		if p := filepath.Join(d, "wick.db"); isSQLiteFile(p) {
+			return p
+		}
+	}
+	return ""
+}
+
+func isSQLiteFile(p string) bool {
+	if !filepath.IsAbs(p) {
+		return false
+	}
+	f, e := os.Open(p)
+	if e != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, 16)
+	n, _ := io.ReadFull(f, head)
+	return n == 16 && string(head) == "SQLite format 3\x00"
+}
+
+// runBackupV2Node is the "node backup-v2" / "restore" entry after the device
+// session is resumed (node_linux.go). The key comes from nodeBackupV2Keyring
+// (backup_v2_key_linux.go), so a fresh process works.
+func runBackupV2Node(ctx context.Context, o nodeOptions, workspace, node string, session *nodeclient.Session, out io.Writer) error {
+	k, e := nodeBackupV2Keyring(o, workspace, node)
+	if e != nil {
+		if !o.backupRestore && filepath.IsAbs(o.state) {
+			st := readBackupV2Status(o.state)
+			now := time.Now().UTC()
+			st.State, st.Reason, st.Detail, st.Verified = "failed", backupV2Reason(e), e.Error(), false
+			st.LastCheckAt, st.LastAttemptAt = now, now // retry_wait, not a retry every minute
+			st.ConsecutiveErr++
+			st.NextRunAt = backupV2NextRun(st)
+			_ = writeBackupV2Status(o.state, st)
+		}
 		return e
 	}
 	if o.backupRestore {
@@ -351,7 +477,7 @@ func runBackupV2Node(ctx context.Context, o nodeOptions, node string, session *n
 		if e != nil {
 			return e
 		}
-		fmt.Fprintf(out, "Restored %s (%d bytes, sha256 %s) to %s\n", got.Key, got.Size, got.SHA256, o.backupTarget)
+		fmt.Fprintf(out, "Restored %s (%d bytes, sha256 %s) to %s with %s\n", got.Key, got.Size, got.SHA256, o.backupTarget, k.source)
 		return nil
 	}
 	r := backupV2Run{gate: session, http: backupV2HTTPClient(), keyring: k, device: node, db: o.backupDB, stateDir: o.state,
@@ -360,6 +486,6 @@ func runBackupV2Node(ctx context.Context, o nodeOptions, node string, session *n
 	if e != nil {
 		return e
 	}
-	fmt.Fprintf(out, "Backup v2 %s %s\n", s.State, s.Reason)
+	fmt.Fprintf(out, "Backup v2 %s %s (key %s)\n", s.State, s.Reason, k.source)
 	return nil
 }

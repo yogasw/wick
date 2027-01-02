@@ -174,15 +174,18 @@ func writeTwoWayStatus(dir string, s twoWayStatus) {
 
 // runChangesSyncNode is "node changes-sync": one capture → commit → (pull)
 // cycle on the live DB at -db, sidecar state in the device state dir.
-func runChangesSyncNode(ctx context.Context, o nodeOptions, node string, session *nodeclient.Session, out io.Writer) error {
+func runChangesSyncNode(ctx context.Context, o nodeOptions, workspace, node string, session *nodeclient.Session, out io.Writer) error {
 	if !filepath.IsAbs(o.backupDB) {
 		return errors.New("changes_v2_db_required: pass an absolute -db path")
 	}
 	if _, e := os.Stat(o.backupDB); e != nil {
 		return errors.New("changes_v2_db_unreadable")
 	}
-	k, e := workspaceBackupKeyring()
+	k, e := nodeBackupV2Keyring(o, workspace, node)
 	if e != nil {
+		st := readTwoWayStatus(o.state)
+		st.State, st.Reason, st.LastRunAt = "failed", backupV2Reason(e), time.Now().UTC()
+		writeTwoWayStatus(o.state, st)
 		return e
 	}
 	side, e := openSyncSide(filepath.Join(o.state, changesSideFile))
@@ -273,9 +276,9 @@ func (c *pairingController) twoWayTick(lastFP *string) {
 	if c.cfg(cfgTwoWaySync) != "true" {
 		return
 	}
-	db := strings.TrimSpace(c.cfg(cfgSQLitePath))
+	db, _ := resolveBackupV2DB(c.cfg(cfgSQLitePath))
 	state, cred, _ := c.pairPaths()
-	if state == "" || !filepath.IsAbs(db) {
+	if state == "" || db == "" {
 		return
 	}
 	fp, e := backupV2Fingerprint(db)
