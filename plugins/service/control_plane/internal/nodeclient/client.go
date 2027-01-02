@@ -101,6 +101,7 @@ type Node struct {
 	Version              *string                         `json:"version"`
 	RebaselineValidation *RebaselineValidationAssignment `json:"-"`
 	SyncWake             *SyncRequest                    `json:"-"`
+	Targets              *DeviceTargets                  `json:"-"`
 }
 
 // SequenceAllocator must atomically commit the next sequence for a node to
@@ -268,7 +269,37 @@ func displayVersion(version string) bool {
 // Heartbeat reserves a new sequence before each attempt. Use an explicit retry
 // with a new sequence after a retryable transport error.
 func (s *Session) Heartbeat(ctx context.Context, version string) (Node, error) {
-	return s.heartbeat(ctx, version, nil)
+	return s.heartbeat(ctx, version, nil, nil)
+}
+
+// DeviceBuild is the advisory build report of the device: core version and
+// commit, plugin commit and the optional features this plugin build
+// supports. It is display data only, never authorization.
+type DeviceBuild struct {
+	CoreVersion  string   `json:"coreVersion,omitempty"`
+	CoreCommit   string   `json:"coreCommit,omitempty"`
+	PluginCommit string   `json:"pluginCommit,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+// DeviceTargets are the core/plugin refs the owner set in Gate settings
+// (TARGET_CORE_REF, TARGET_PLUGIN_REF, TARGET_REPO). Empty when unset.
+type DeviceTargets struct {
+	CoreRef   string `json:"coreRef,omitempty"`
+	PluginRef string `json:"pluginRef,omitempty"`
+	Repo      string `json:"repo,omitempty"`
+}
+
+// HeartbeatWithBuild adds the build report. A Gate without build support
+// rejects the unknown field with 400: retry without it (fresh sequence),
+// which itself falls back to a plain heartbeat on an even older Gate.
+func (s *Session) HeartbeatWithBuild(ctx context.Context, version string, runtime NativeRuntimeObservation, build DeviceBuild) (Node, error) {
+	node, err := s.heartbeat(ctx, version, &runtime, &build)
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) && httpErr.Status == http.StatusBadRequest && ctx.Err() == nil {
+		return s.HeartbeatWithRuntime(ctx, version, runtime)
+	}
+	return node, err
 }
 
 // NativeRuntimeObservation contains bounded advisory states, never credentials,
@@ -294,7 +325,7 @@ type NativeRuntimeObservation struct {
 // Older Gates reject the added field with 400; retry a plain heartbeat using
 // a fresh sequence, so a staged rollout does not disconnect an enrolled node.
 func (s *Session) HeartbeatWithRuntime(ctx context.Context, version string, runtime NativeRuntimeObservation) (Node, error) {
-	node, err := s.heartbeat(ctx, version, &runtime)
+	node, err := s.heartbeat(ctx, version, &runtime, nil)
 	var httpErr *HTTPError
 	if errors.As(err, &httpErr) && httpErr.Status == http.StatusBadRequest && ctx.Err() == nil {
 		return s.Heartbeat(ctx, version)
@@ -302,7 +333,7 @@ func (s *Session) HeartbeatWithRuntime(ctx context.Context, version string, runt
 	return node, err
 }
 
-func (s *Session) heartbeat(ctx context.Context, version string, runtime *NativeRuntimeObservation) (Node, error) {
+func (s *Session) heartbeat(ctx context.Context, version string, runtime *NativeRuntimeObservation, build *DeviceBuild) (Node, error) {
 	if s == nil || s.client == nil || !displayVersion(version) {
 		return Node{}, errors.New("invalid management heartbeat")
 	}
@@ -310,11 +341,13 @@ func (s *Session) heartbeat(ctx context.Context, version string, runtime *Native
 		Node                 Node                            `json:"node"`
 		RebaselineValidation *RebaselineValidationAssignment `json:"rebaselineValidation,omitempty"`
 		SyncWake             *SyncRequest                    `json:"syncWake,omitempty"`
+		Targets              *DeviceTargets                  `json:"targets,omitempty"`
 	}
 	request := struct {
 		Version string                    `json:"version"`
 		Runtime *NativeRuntimeObservation `json:"nativeRuntime,omitempty"`
-	}{Version: version, Runtime: runtime}
+		Build   *DeviceBuild              `json:"build,omitempty"`
+	}{Version: version, Runtime: runtime, Build: build}
 	if err := s.nodePost(ctx, "heartbeat", request, &reply); err != nil {
 		return Node{}, err
 	}
@@ -328,6 +361,9 @@ func (s *Session) heartbeat(ctx context.Context, version string, runtime *Native
 	}
 	if runtime != nil && validSyncWake(reply.SyncWake, time.Now(), *node.LastSeen) {
 		node.SyncWake = reply.SyncWake
+	}
+	if build != nil && reply.Targets != nil {
+		node.Targets = reply.Targets
 	}
 	return node, nil
 }

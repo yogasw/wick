@@ -17,6 +17,10 @@
 //	control_plane rebaseline-auto enable|disable [-dry-run]
 //	control_plane validation-setup -join-pin <join.der> [-receipt-pin <receipt.der>] [-dry-run]
 //	control_plane rebaseline-status
+//
+// Device upkeep (any user that owns the device state):
+//
+//	control_plane doctor|repair|resync [-state DIR -credential FILE] [-db FILE]
 package main
 
 import (
@@ -37,6 +41,12 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "restore" {
 		// Backup v2: control_plane restore --latest --target <new db> --state <dir> --credential <file>
 		os.Exit(runNodeCLI(append([]string{"backup-v2-restore"}, os.Args[2:]...)))
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "doctor" || os.Args[1] == "repair" || os.Args[1] == "resync") {
+		// control_plane doctor: versions vs target, pairing, keys, backup, two-way (exit 0 ok, 1 problem, 3 unpaired)
+		// control_plane repair: idempotent; force backup, then doctor
+		// control_plane resync: force backup + pull two-way changes, then doctor
+		os.Exit(runDeviceCLI(os.Args[1], os.Args[2:], os.Stdout))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "join" {
 		os.Exit(runJoinCommand(os.Args[2:], os.Stdout))

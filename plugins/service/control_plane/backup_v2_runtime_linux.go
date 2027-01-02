@@ -479,7 +479,10 @@ func handleBackupV2Intent(ctx context.Context, gate backupV2IntentGate, state st
 		return nil
 	}
 	var runErr error
-	if req.Intent == "backup_v2_run" && !statusOnly {
+	if (req.Intent == "backup_v2_run" || req.Intent == "repair") && !statusOnly {
+		// repair: the in-process steps a device can do without root are a
+		// forced backup and a report of its build; a core/plugin upgrade
+		// needs the install command (root) and is named in the report.
 		runErr = run()
 	} else if filepath.IsAbs(state) {
 		if st := readBackupV2Status(state); st.State != "" {
@@ -488,7 +491,11 @@ func handleBackupV2Intent(ctx context.Context, gate backupV2IntentGate, state st
 			_ = writeBackupV2Status(state, st)
 		}
 	}
-	if e := gate.BackupV2Report(ctx, backupV2ReportFrom(*req, readBackupV2Status(state), runErr)); e != nil {
+	report := backupV2ReportFrom(*req, readBackupV2Status(state), runErr)
+	if req.Intent == "repair" {
+		report = repairReport(report, readDeviceVersion(state), pluginBuildCommit())
+	}
+	if e := gate.BackupV2Report(ctx, report); e != nil {
 		return fmt.Errorf("backup_v2_report_failed: %w", e)
 	}
 	fmt.Fprintf(out, "Backup v2 request %s (%s) reported\n", req.ID, req.Intent)

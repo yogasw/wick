@@ -374,7 +374,10 @@ func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTick
 		var node nodeclient.Node
 		var err error
 		if observation != nil {
-			node, err = session.HeartbeatWithRuntime(ctx, o.version, *observation)
+			node, err = session.HeartbeatWithBuild(ctx, o.version, *observation, deviceBuild(o.version))
+			if err == nil {
+				noteDeviceVersion(o.state, o.version, node.Targets)
+			}
 		} else {
 			node, err = session.Heartbeat(ctx, o.version)
 		}

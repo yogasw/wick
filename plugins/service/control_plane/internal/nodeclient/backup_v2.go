@@ -205,7 +205,7 @@ func (s *Session) ChangesList(ctx context.Context, cursors map[string]string, us
 // once after a Gate wake.
 type BackupV2Intent struct {
 	ID     string `json:"id"`
-	Intent string `json:"intent"` // backup_v2_run | backup_v2_status
+	Intent string `json:"intent"` // backup_v2_run | backup_v2_status | repair
 	Force  bool   `json:"force"`
 }
 
@@ -230,7 +230,7 @@ func (s *Session) BackupV2Intent(ctx context.Context) (*BackupV2Intent, error) {
 	if err := s.nodePost(ctx, "backup-v2/intent", struct{}{}, &out); err != nil {
 		return nil, err
 	}
-	if out.Request != nil && (out.Request.ID == "" || (out.Request.Intent != "backup_v2_run" && out.Request.Intent != "backup_v2_status")) {
+	if out.Request != nil && (out.Request.ID == "" || (out.Request.Intent != "backup_v2_run" && out.Request.Intent != "backup_v2_status" && out.Request.Intent != "repair")) {
 		return nil, errors.New("backup_v2_intent_invalid")
 	}
 	return out.Request, nil
