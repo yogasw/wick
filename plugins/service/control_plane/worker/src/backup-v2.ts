@@ -276,7 +276,7 @@ export interface ChangesDevice { device: string; allocated: number; committed: C
 export type ChangesAction = 'presign-put' | 'complete' | 'list'
 export const CHANGES_RETAINED = 5000
 export const CHANGES_MAX_OBJECT = 256 * 1024 * 1024
-const CHANGES_LIST_LIMIT = 100
+const CHANGES_LIST_LIMIT = 16 // node replies are capped at 16 KB; the node pages with `more`
 
 export const changesKey = (device: string, seq: number) => `changes/${device}/${seq}.wbk`
 

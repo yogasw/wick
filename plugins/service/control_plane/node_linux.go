@@ -42,6 +42,8 @@ const (
 type nodeOptions struct {
 	backupDB, backupExclude, backupTarget, backupKey                        string
 	backupForce, backupRestore, backupLatest                                bool
+	syncModes                                                               string
+	syncPull                                                                bool
 	state, credential, origin, workspace, version                           string
 	interval                                                                time.Duration
 	provisioningPackage                                                     string
@@ -148,6 +150,11 @@ func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTick
 		f.StringVar(&o.backupDB, "db", "", "absolute path of the live wick SQLite database (opened read-only)")
 		f.StringVar(&o.backupExclude, "exclude", "", "comma separated tables or patterns to skip; empty = defaults")
 		f.BoolVar(&o.backupForce, "force", false, "run now even when the database is unchanged")
+	case "changes-sync":
+		f.StringVar(&o.backupDB, "db", "", "absolute path of the live wick SQLite database")
+		f.StringVar(&o.backupExclude, "exclude", "", "backup v2 exclude list (tables skipped by sync too)")
+		f.StringVar(&o.syncModes, "modes", "", "per-table modes: table=two-way|backup-only|skip, comma separated")
+		f.BoolVar(&o.syncPull, "pull", true, "also pull and merge peer batches")
 	case "backup-v2-restore":
 		o.backupRestore = true
 		f.BoolVar(&o.backupLatest, "latest", false, "restore the latest verified backup of this device")
@@ -277,6 +284,9 @@ func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTick
 	}, seq)
 	if err != nil {
 		return errors.New("protected enrollment unavailable; revoke and re-enroll if key material was lost")
+	}
+	if op == "changes-sync" {
+		return runChangesSyncNode(ctx, o, enrolled.NodeID, session, out)
 	}
 	if op == "backup-v2" || op == "backup-v2-restore" {
 		return runBackupV2Node(ctx, o, enrolled.NodeID, session, out)

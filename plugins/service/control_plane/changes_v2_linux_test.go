@@ -4,9 +4,17 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"io"
+	"net/http"
+	"net/http/httptest"
+
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -263,5 +271,73 @@ func TestSyncTableModes(t *testing.T) {
 	}
 	if reflect.DeepEqual(parseSyncModes(""), nil) {
 		t.Fatal("empty modes map expected")
+	}
+}
+
+type fakeChangesAPI struct {
+	base    string
+	objects map[string][]byte
+	seq     uint64
+	list    nodeclient.ChangesList
+	gotINM  string
+}
+
+func (f *fakeChangesAPI) ChangesPresignPut(_ context.Context, sum string, size int64) (nodeclient.ChangesPresignPut, error) {
+	f.seq++
+	b, _ := hex.DecodeString(sum)
+	key := fmt.Sprintf("changes/node-a/%d.wbk", f.seq)
+	return nodeclient.ChangesPresignPut{Seq: f.seq, Key: key, URL: f.base + "/" + key,
+		Headers: map[string]string{"if-none-match": "*", "x-amz-checksum-sha256": base64.StdEncoding.EncodeToString(b), "x-amz-meta-sha256": sum}}, nil
+}
+func (f *fakeChangesAPI) ChangesComplete(_ context.Context, seq uint64, key, sum string, size int64) error {
+	if int64(len(f.objects[key])) != size {
+		return errors.New("missing")
+	}
+	return nil
+}
+func (f *fakeChangesAPI) ChangesList(context.Context, map[string]uint64) (nodeclient.ChangesList, error) {
+	return f.list, nil
+}
+
+func TestGateChangesTransport(t *testing.T) {
+	f := &fakeChangesAPI{objects: map[string][]byte{}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimPrefix(r.URL.Path, "/")
+		if r.Method == http.MethodPut {
+			f.gotINM = r.Header.Get("If-None-Match")
+			if _, exists := f.objects[key]; exists {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			b, _ := io.ReadAll(r.Body)
+			f.objects[key] = b
+			return
+		}
+		_, _ = w.Write(f.objects[key])
+	}))
+	defer srv.Close()
+	f.base = srv.URL
+	g := gateChanges{api: f, http: http.DefaultClient}
+	seq, e := g.Push(context.Background(), "node-a", []byte("batch-1"))
+	if e != nil || seq != 1 || f.gotINM != "*" {
+		t.Fatalf("push: %d %v if-none-match=%q", seq, e, f.gotINM)
+	}
+	f.seq = 0 // a reused seq must not overwrite the stored object
+	if _, e := g.Push(context.Background(), "node-a", []byte("batch-x")); e == nil || !strings.Contains(e.Error(), "backup_v2_upload_status_412") {
+		t.Fatalf("overwrite must be refused: %v", e)
+	}
+	sum := sha256.Sum256([]byte("batch-1"))
+	f.list = nodeclient.ChangesList{Items: []nodeclient.ChangesItem{{Device: "node-a", Seq: 1, SHA256: hex.EncodeToString(sum[:]), Size: 7, URL: srv.URL + "/changes/node-a/1.wbk"}}}
+	got, e := g.Pull(context.Background(), "node-b", nil)
+	if e != nil || len(got) != 1 || string(got[0].Object) != "batch-1" {
+		t.Fatalf("pull: %v %v", got, e)
+	}
+	f.list.Items[0].SHA256 = strings.Repeat("0", 64)
+	if _, e := g.Pull(context.Background(), "node-b", nil); e == nil || e.Error() != "changes_v2_sha256_mismatch" {
+		t.Fatalf("tampered batch must fail: %v", e)
+	}
+	f.list = nodeclient.ChangesList{Resync: []string{"node-a"}}
+	if _, e := g.Pull(context.Background(), "node-b", nil); e == nil || !strings.Contains(e.Error(), "changes_v2_resync_required") {
+		t.Fatalf("resync must be reported: %v", e)
 	}
 }

@@ -17,6 +17,8 @@ const (
 	cfgBackupV2        = "backup_v2_runtime"
 	cfgBackupV2Exclude = "backup_v2_exclude"
 	cfgLegacySyncLoop  = "legacy_sync_loop"
+	cfgTwoWaySync      = "two_way_sync"
+	cfgTwoWayModes     = "two_way_sync_tables"
 )
 
 // Module describes the service. Paths are relative to /x/control_plane.
@@ -48,6 +50,8 @@ func Module() service.Module {
 			{Key: cfgPhysicalRuntime, Type: "checkbox", Value: "false", Description: "Request owner approval for this device’s incremental SQLite backup, verify recovery in private R2, then sync changed pages. Off by default; never authorizes another device or a full replacement backup."},
 			{Key: cfgBackupV2, Type: "checkbox", Value: "false", Description: "Backup v2: logical per-table export of the database at sqlite_path, encrypted with the shared workspace key and uploaded to R2 through a Gate presigned URL. Runs only when the database changed (at most every 15 minutes) plus once a day; idle = no network calls."},
 			{Key: cfgBackupV2Exclude, Description: "Backup v2 tables to skip: comma separated names or patterns. Empty = plugin_host_calls, connector_runs, job_runs, code_mode_runs, *_runs, *_calls, *_logs. New tables are included unless they match."},
+			{Key: cfgTwoWaySync, Type: "checkbox", Value: "false", Description: "Two-way sync: capture changed rows of two-way tables at sqlite_path every minute (local scan; upload only when rows changed) and pull + merge other devices' changes every 5 minutes, last writer wins. Start a new device from a restored backup v2 snapshot. Off by default."},
+			{Key: cfgTwoWayModes, Description: "Two-way sync table modes: table=two-way|backup-only|skip, comma separated, names or patterns. Defaults: log tables (backup v2 exclude list) skip; schema_migrations, *_sessions, *_cache, *_locks, *_leases, *_queue backup-only; everything else two-way."},
 			{Key: cfgLegacySyncLoop, Type: "checkbox", Value: "true", Description: "Old physical/rebaseline sync loop. On by default; uncheck (false) to switch it off once backup v2 has a verified backup. Nothing is deleted."},
 			{Key: cfgPairHeartbeat, Type: "checkbox", Value: "false", Description: "Send a proof-bound heartbeat after enrollment: ten minutes when idle with a healthy Gate wake connection, otherwise three minutes. Active work retains its shorter cadence. Disable other heartbeat supervisors first."},
 		},

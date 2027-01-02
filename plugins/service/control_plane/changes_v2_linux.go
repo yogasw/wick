@@ -757,3 +757,15 @@ func (t *twoWaySync) once(ctx context.Context, pull bool) (twoWayResult, error) 
 	}
 	return r, e
 }
+
+// openLiveForSync opens the running wick DB for merge writes; wick keeps
+// WAL mode, busy_timeout waits for its writers.
+func openLiveForSync(p string) *sql.DB {
+	u := url.URL{Scheme: "file", Path: p, RawQuery: "mode=rw&_pragma=busy_timeout(15000)&_pragma=trusted_schema(0)"}
+	db, e := sql.Open("sqlite", u.String())
+	if e != nil {
+		return nil
+	}
+	db.SetMaxOpenConns(1)
+	return db
+}
