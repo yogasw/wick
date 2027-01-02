@@ -552,6 +552,47 @@ test("same-node validator reaches poll/read/report only with both opt-ins; every
  assert.deepEqual(await (await machineFetch(call("poll",{...poll,actor_node:"node-v",validatorNode:"node-v"}),detached)).json(),{permit:null});
 });
 
+test("validator bulk: open_bulk returns a checked token; read_chunks is token-keyed, bounded and names every denial",async()=>{
+ const {env}=fixture(),operationId="a".repeat(64),digest64="b".repeat(64),token="T".repeat(43);
+ let bulkCalls:string[]=[],bulkResult:any=new Uint8Array(2048).fill(7),openResult:any={token,expiresAt:Math.floor(Date.now()/1000)+600,maxChunks:8};
+ const scoped={...env,ENROLLED_SYNC_CHUNK_IDENTITY:"true",GATE_OWNER_POLICY_STEPUP_ENABLED:"true",
+     GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",REBASELINE_SOURCE_NODE_ID:"source",REBASELINE_VALIDATOR_NODE_ID:"validator",
+     JOIN_R2_ENVELOPE:{rebaselineValidation(op:string){assert.equal(op,"open_bulk");return JSON.stringify(openResult);},
+       rebaselineValidationBulk(raw:string){bulkCalls.push(raw);if(bulkResult instanceof Error)throw bulkResult;return bulkResult;}}};
+ const open={action:"rebaseline_validation_open_bulk",workspace,actor_node:"validator",operationId,permitSHA256:digest64,
+     manifestSHA256:digest64,receiptSHA256:digest64,validatorNode:"validator"};
+ const openCall=(i:Record<string,unknown>)=>request("/v1/device/rebaseline-validation/open_bulk",{body:"",
+     headers:{"content-length":"0","Wick-Rebaseline-Validation-Intent":Buffer.from(JSON.stringify(i)).toString("base64url"),
+       "Wick-Rebaseline-Validation-Credential":Buffer.from(JSON.stringify({nodeId:i.actor_node,token:"A".repeat(43),
+         sequence:1,proof:"B".repeat(86)})).toString("base64url")}});
+ const code=async(r:Response)=>{assert.equal(r.status,403);return (await r.json() as any).error;};
+ assert.deepEqual(await (await machineFetch(openCall(open),scoped)).json(),openResult);
+ openResult={...openResult,maxChunks:64};
+ assert.equal(await code(await machineFetch(openCall(open),scoped)),"rebaseline_denied:gate_validation_response_shape_open_bulk");
+ const bulkCall=(h:unknown,body="")=>request("/v1/device/rebaseline-validation/read_chunks",{body,
+     headers:{"content-length":String(body.length),"Wick-Rebaseline-Validation-Bulk":Buffer.from(typeof h==="string"?h:JSON.stringify(h)).toString("base64url")}});
+ const range={operationId,token,start:0,count:2};
+ // Route is off unless the validator flags and the signer bulk RPC exist.
+ assert.equal((await machineFetch(bulkCall(range),env)).status,404);
+ const good=await machineFetch(bulkCall(range),scoped);
+   assert.equal(good.status,200);
+   assert.equal(good.headers.get("content-type"),"application/octet-stream");
+   assert.deepEqual(new Uint8Array(await good.arrayBuffer()),bulkResult);
+   assert.deepEqual(bulkCalls,[JSON.stringify(range)]);
+ assert.equal(await code(await machineFetch(bulkCall({...range,count:9}),scoped)),"rebaseline_denied:gate_bulk_header_shape");
+ assert.equal(await code(await machineFetch(bulkCall({token,operationId,start:0,count:2}),scoped)),"rebaseline_denied:gate_bulk_header_shape");
+ assert.equal(await code(await machineFetch(bulkCall({...range,path:"x"}),scoped)),"rebaseline_denied:gate_bulk_header_shape");
+ assert.equal(await code(await machineFetch(bulkCall({...range,token:"short"}),scoped)),"rebaseline_denied:gate_bulk_header_shape");
+ assert.equal(await code(await machineFetch(bulkCall("not json"),scoped)),"rebaseline_denied:gate_bulk_header_shape");
+   assert.equal(bulkCalls.length,1);
+ bulkResult=new Uint8Array(3*1048576);
+ assert.equal(await code(await machineFetch(bulkCall(range),scoped)),"rebaseline_denied:gate_bulk_bytes_mismatch");
+ bulkResult=Error("rebaseline_denied:signer_bulk_token_expired");
+ assert.equal(await code(await machineFetch(bulkCall(range),scoped)),"rebaseline_denied:signer_bulk_token_expired");
+ bulkResult=Error("provider detail /secret");
+ assert.equal(await code(await machineFetch(bulkCall(range),scoped)),"rebaseline_unavailable");
+});
+
 test("approved validator assignment uses same registry heartbeat, no extra idle remote request or revoked hint",async t=>{
  const {env,rateKeys}=fixture(),g="a".repeat(64),source="source",validator="validator";
  Object.assign(env,{ENROLLED_SYNC_CHUNK_IDENTITY:"true",GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",
