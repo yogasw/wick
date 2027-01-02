@@ -28,10 +28,14 @@ export interface MatchComponent {
     conflicts: number;
     different: number;
 }
+export const joinStateReasons = ['authority-status-invalid','authority-status-missing','recipient-status-missing','claim-changed','source-not-live','recipient-not-live'] as const;
+export type JoinStateReason = (typeof joinStateReasons)[number];
 export interface LogicalJoin {
     peerId: string;
     role: 'source' | 'recipient';
     state: JoinState;
+    /** Fixed Gate code naming why state is status-unavailable. */
+    stateReason?: JoinStateReason;
     sourceTrustExpiresAt: number | null;
     resumeAvailable: boolean;
     mapping: {

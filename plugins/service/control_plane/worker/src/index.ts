@@ -1339,7 +1339,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
       const joinStatus=await Promise.all(joinRows.slice(0,200).map(p=>{
         const read=ownerJoinReadBudget();
         return (async()=>{
-          let state:string=p.state,sourceTrustExpiresAt:number|null=null,resumeAvailable=false
+          let state:string=p.state,sourceTrustExpiresAt:number|null=null,resumeAvailable=false,stateReason:string|null=null
           let dataMatch:MatchResult|null=null
           const refresh=matchRecheck(store,p)
           let recheck:{requestedAt:number,status:string}|null=null
@@ -1387,9 +1387,9 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
                 verifiedSourceObservation=exactJoinSourceEvidence(evidence,p.decision)
                   ?{evidence,reason:null}:{evidence:null,reason:'source-evidence-mismatch'};
               }
-            }else state='status-unavailable';
+            }else{state='status-unavailable';stateReason='authority-status-invalid';}
           }else if(p.recipient||state==='awaiting-artifact'){
-            state='status-unavailable';
+            state='status-unavailable';stateReason=p.recipient?'authority-status-missing':'recipient-status-missing';
           }
           // The same private Join DO already verified this exact claim and
           // can observe that its restore row is absent in that transaction.
@@ -1463,11 +1463,11 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
           // A claim or enrollment changed while waiting: discard all derived
           // authority results, never offer a stale action for a rotated pair.
           if(JSON.stringify(readJoin(store,p.enrolledNodeId))!==JSON.stringify(p)||!joinSourceLive(store,p.decision.sourceNode)||!joinSourceLive(store,p.enrolledNodeId)){
-            state='status-unavailable';sourceTrustExpiresAt=null;resumeAvailable=false;
+            state='status-unavailable';stateReason=!joinSourceLive(store,p.decision.sourceNode)?'source-not-live':!joinSourceLive(store,p.enrolledNodeId)?'recipient-not-live':'claim-changed';sourceTrustExpiresAt=null;resumeAvailable=false;
             dataMatch=null;r2Restore=null;r2RestoreReason=null;restoreRowObservation=null;recoveryIdentity=null;r2Preview=null;mapping=null;
           }
           if(refresh&&state!=='status-unavailable'&&env.GATE_LOGICAL_MATCH_ENABLED==='true')recheck={requestedAt:refresh.requestedAt,status:dataMatch&&dataMatch.state!=='not-verified'?'complete':now()-refresh.requestedAt>180_000?'timeout':'pending'}
-          return {claim:p,source:p.decision.sourceNode,recipient:p.enrolledNodeId,state,sourceTrustExpiresAt,resumeAvailable,mapping,dataMatch,recheck,r2Restore,r2RestoreReason,restoreRowObservation,r2Preview,recoveryIdentity}
+          return {claim:p,source:p.decision.sourceNode,recipient:p.enrolledNodeId,state,stateReason:state==='status-unavailable'?stateReason:null,sourceTrustExpiresAt,resumeAvailable,mapping,dataMatch,recheck,r2Restore,r2RestoreReason,restoreRowObservation,r2Preview,recoveryIdentity}
         })()
       }))
       const [rebaseline,successorCandidate]=await Promise.all([rebaselineOverview,successorPending]);
@@ -1489,7 +1489,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
       }))
       const currentJoins=joinStatus.map(j=>{
         if(JSON.stringify(readJoin(store,j.recipient))===JSON.stringify(j.claim)&&joinSourceLive(store,j.source)&&joinSourceLive(store,j.recipient))return j;
-        return {...j,state:'status-unavailable',sourceTrustExpiresAt:null,resumeAvailable:false,mapping:null,dataMatch:null,recheck:null,r2Restore:null,r2RestoreReason:null,restoreRowObservation:null,r2Preview:null,recoveryIdentity:null};
+        return {...j,state:'status-unavailable',stateReason:!joinSourceLive(store,j.source)?'source-not-live':!joinSourceLive(store,j.recipient)?'recipient-not-live':'claim-changed',sourceTrustExpiresAt:null,resumeAvailable:false,mapping:null,dataMatch:null,recheck:null,r2Restore:null,r2RestoreReason:null,restoreRowObservation:null,r2Preview:null,recoveryIdentity:null};
       });
       const rebaselineRows=rebaseline?.ready?rebaseline.rows.filter(r=>active.some(n=>n.id===r.sourceNode&&
         n.revokedAt===null&&n.requiresDeviceProof===true)&&active.some(n=>n.id===r.validatorNode&&n.revokedAt===null&&
@@ -1512,7 +1512,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
       }
       const nodes=nodeRows.map(node=>{const logicalJoins=currentJoins.filter(j=>j.source===node.id||
           j.recipient===node.id).map(j=>({peerId:j.source===node.id?j.recipient:j.source,role:j.source===node.id?'source':
-            'recipient',state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&
+            'recipient',state:j.state,...(j.stateReason?{stateReason:j.stateReason}:{}),sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:j.recipient===node.id&&
             j.resumeAvailable,mapping:j.mapping,match:j.dataMatch?.state??'not-verified',...(j.dataMatch?{dataMatch:
               j.dataMatch}:{}),...(j.recheck?{matchRecheck:j.recheck}:{}),...(j.r2Restore?{r2Restore:j.r2Restore}:{}),
             ...(j.r2Restore==='restore-evidence-unavailable'&&j.r2RestoreReason?{r2RestoreReason:j.r2RestoreReason}:{}),

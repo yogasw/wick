@@ -2,7 +2,7 @@ import {JOIN_STEP_TTL_MS,isJoinAutoApproveWindow} from "../../sync/join-policy.t
 import { joinRestoreRowObservations } from '../../sync/join-restore-observation.ts';
 import {parseRebaselineStatus} from './rebaseline-status.ts';
 import {isRebaselineBlockedStage,isRebaselineSourceStage,parseContinuationOwnerView} from '../../sync/rebaseline-owner-view.ts';
-import { restoreEvidenceReasons } from './owner-types.ts';
+import { restoreEvidenceReasons, joinStateReasons } from './owner-types.ts';
 import {canonicalWorkspaceRecoveryDeposit,workspaceRecoveryDepositStatuses} from '../../sync/workspace-recovery-deposit-contract.ts';
 import type {WorkspaceRecoveryDepositProposal,WorkspaceRecoveryDepositStatus} from '../../sync/workspace-recovery-deposit-contract.ts';
 import {canonicalRegistrationView} from '../../kms/approvals.ts';
@@ -86,7 +86,7 @@ function nodeRecord(raw: any): OwnerNode {
       typeof k.recipientRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.recipientRecoveryFingerprint)&&
       Number.isSafeInteger(k.keyEpoch)&&k.keyEpoch>0&&k.keyEpoch<=0xffffffff?
       {sourceRecoveryFingerprint:k.sourceRecoveryFingerprint,recipientRecoveryFingerprint:k.recipientRecoveryFingerprint,keyEpoch:k.keyEpoch,...(typeof k.workspaceRecoveryFingerprint==='string'&&/^[a-f0-9]{64}$/.test(k.workspaceRecoveryFingerprint)&&k.workspaceRecoveryFingerprint!==k.sourceRecoveryFingerprint&&k.workspaceRecoveryFingerprint!==k.recipientRecoveryFingerprint?{workspaceRecoveryFingerprint:k.workspaceRecoveryFingerprint}:{})}:null;
-    return [{peerId:j.peerId,role:j.role,state:j.state,sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:
+    return [{peerId:j.peerId,role:j.role,state:j.state,...(j.state==='status-unavailable'&&joinStateReasons.includes(j.stateReason)?{stateReason:j.stateReason}:{}),sourceTrustExpiresAt:j.sourceTrustExpiresAt,resumeAvailable:
         j.role==='recipient'&&j.resumeAvailable,mapping,match:dataMatch?.state??'not-verified',...(dataMatch?{dataMatch}:
         {}),...(recheck?{matchRecheck:recheck}:{}),...(recoveryIdentity?{recoveryIdentity}:{}),
         ...(j.r2Restore==='snapshot-validated'&&j.r2Preview&&[j.r2Preview.connectorCount,

@@ -233,6 +233,31 @@ export function devicePhysicalDeltaLabel(node: Pick<OwnerNode, 'revokedAt'|'nati
   }
 }
 
+// The DB delta card and the Rebaseline card share one source of truth: while
+// a staged rebaseline is moving (or the node still reports the old generic
+// layout code for it), name the rebaseline stage instead of a layout review.
+const rebaselineStageText:Record<string,string>={
+  'awaiting-owner':'owner approval required',approved:'approved · staging next',staging:'uploading encrypted snapshot',
+  staged:'snapshot committed · detached validation next',validating:'detached validation running',
+  validated:'validated · activation next',activating:'activation running',active:'activated · delta sync initializing',
+  blocked:'blocked',expired:'approval window expired'
+};
+export function deviceDeltaStageLabel(base:string,node:Pick<OwnerNode,'nativeRuntime'|'rebaseline'>,peerVerified:boolean,now:number){
+  const code=node.nativeRuntime?.physicalDelta;
+  const r=node.rebaseline;
+  // Only a fresh runtime label (already chosen by devicePhysicalDeltaLabel) is refined.
+  const fresh=(code==='rebaseline-in-progress'||code==='layout-review')&&base===physicalRuntimeLabels[code];
+  if(!r||!peerVerified||!fresh)return base;
+  const at=r.committed?.activatedAt??r.committed?.validatedAt??r.progress?.checkedAt??null;
+  const when=at?' '+new Date(at*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):'';
+  if(r.status==='active'&&r.committed?.activatedAt&&code==='layout-review')return base;
+  if(rebaselineWindowEndedAt(r,now))return 'New baseline · approval window ended';
+  return 'New baseline · '+(rebaselineStageText[r.status]??r.status)+when;
+}
+function rebaselineWindowEndedAt(r:NonNullable<OwnerNode['rebaseline']>,now:number){
+  return !['active','blocked','expired'].includes(r.status)&&r.expiresAt*1000<=now;
+}
+
 // For multiple peers, report a match only when every reported scope matches.
 export function deviceMatchLabel(node: Pick<OwnerNode, 'logicalJoins'>) {
   const joins = node.logicalJoins ?? [];
@@ -282,6 +307,11 @@ export function rebaselinePeer(node:OwnerNode,nodes:readonly OwnerNode[]){
   const status=node.rebaseline;
     if(!status)return null;
   const id=status.role==='source'?status.validatorNode:status.sourceNode;
+  // Same-node custody (owner opt-in, enforced by the shared parser): Gate
+  // emits one authority row for the single device, so there is no second
+  // device row to cross-check. The device itself is its validator.
+  if(status.validatorMode==='same-node-r2-restore-v1'&&status.sourceNode===status.validatorNode&&id===node.id)
+    return node.revokedAt===null&&node.heartbeatStatus!=='revoked'?node:null;
   const peer=nodes.find(n=>n.id===id),other=peer?.rebaseline;
   if(!peer||peer.revokedAt!==null||peer.heartbeatStatus==='revoked'||!other||
     other.role===(status.role)||other.operationId!==status.operationId||other.proposalSHA256!==status.proposalSHA256||

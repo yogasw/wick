@@ -43,6 +43,7 @@
     deviceJoinEvidenceObservation,
     rebaselineApprovalRequired,
     rebaselinePeer,
+    deviceDeltaStageLabel,
   } from './owner-view.ts';
 
   let pairingSetup = $state<PairingSetup|null>(null);
@@ -286,7 +287,7 @@
   let storageConnected = $derived(storageState === 'configured' && storageUsage !== null);
   let authorityStatus = $derived(infrastructure?.authorityIntegration ?? (storageConnected ? 'not_verified' : 'not_linked'));
   let authorityLabel = $derived(({not_linked:'Not linked',not_verified:'Not verified',linked:'Linked',verified:'Verified'})[authorityStatus]);
-  let nativeSyncLabel = $derived(!infrastructure ? 'Unknown' : !infrastructure.syncRequests ? 'Disabled' : infrastructure.syncReadyDevices > 0 ? `Enabled · ${infrastructure.syncReadyDevices} ready` : 'Enabled; no verified native readiness');
+  let nativeSyncLabel = $derived(!infrastructure ? 'Unknown' : !infrastructure.syncRequests ? (infrastructure.physicalOwnerSetup ? 'Off · DB delta syncs on its own schedule' : 'Disabled (Gate sync requests not enabled)') : infrastructure.syncReadyDevices > 0 ? `Enabled · ${infrastructure.syncReadyDevices} ready` : 'Enabled; no verified native readiness');
   let storageLabel = $derived(storageConnected && temporaryConnected ? '2 buckets connected' : storageConnected ? 'Metadata connected' : storageState === 'loading' ? 'Checking…' : storageState === 'unavailable' ? 'Metadata unavailable' : 'Not connected');
   function storageBytes(value:number) {
     const units = ['B','KiB','MiB','GiB','TiB'];
@@ -552,6 +553,15 @@
     'resume-required':'Recovery authorization expired',
     expired:'Recovery authorization expired',
     'status-unavailable':'Join status unavailable'
+  };
+  // Gate names why a Join status could not be confirmed (fixed codes only).
+  const joinStateReasonText:Record<string,string>={
+    'authority-status-invalid':'Join authority timed out or returned no valid status; Retry status refreshes it.',
+    'authority-status-missing':'Join authority cannot report recipient status (Security Worker lacks resumeStatus).',
+    'recipient-status-missing':'Recipient recovery record not found for this Join.',
+    'claim-changed':'The Join claim or device enrollment changed during the check; refresh.',
+    'source-not-live':'The source device enrollment is not current.',
+    'recipient-not-live':'The recipient device enrollment is not current.'
   };
   const mappingStatusText={'waiting-catalog':'Preparing catalog','awaiting-owner':'Waiting for owner approval',approved:'Approved'};
   function rebaselineFresh(){
@@ -1155,7 +1165,7 @@
                   {:else}<dd><time datetime={new Date(node.lastSeen).toISOString()} title={localTime(node.lastSeen)}>{node.lastSeen > now + 60_000 ? 'Clock differs' : relativeTime(node.lastSeen, now)}</time><small>{localTime(node.lastSeen)}</small></dd>{/if}
                 </div>
                 {#if infrastructure?.physicalOwnerSetup || !infrastructure?.syncRequests}
-                  <div><dt>DB delta</dt><dd>{devicePhysicalDeltaLabel(node,infrastructure?.physicalOwnerSetup,physicalSummaries[node.id],now,online)}</dd></div>
+                  <div><dt>DB delta</dt><dd>{deviceDeltaStageLabel(devicePhysicalDeltaLabel(node,infrastructure?.physicalOwnerSetup,physicalSummaries[node.id],now,online),node,rebaselineFresh()&&!!rebaselinePeer(node,nodes),now)}</dd></div>
                 {:else}
                   <div><dt>Sync now</dt><dd>{deviceSyncLabel(node)}</dd></div>
                 {/if}
@@ -1290,7 +1300,7 @@
                         <button type="button" onclick={() => void openRecipient(join.peerId, recipientTarget)}>Go to recipient: {peerLabel}</button>
                       {:else if !recipientTarget}<small>Recipient Join card not available. Refresh the device list.</small>{/if}
                     {/if}
-                    <p><span class="pill" class:warning={['resume-required','expired','status-unavailable'].includes(join.state)}>{joinStatusText[join.state] ?? 'Status unavailable'}</span></p>
+                    <p><span class="pill" class:warning={['resume-required','expired','status-unavailable'].includes(join.state)}>{joinStatusText[join.state] ?? 'Status unavailable'}</span>{#if join.state==='status-unavailable'&&join.stateReason}<small> {joinStateReasonText[join.stateReason] ?? join.stateReason}</small>{/if}</p>
                     {#if join.recoveryIdentity}
                       <p><strong>Backup recovery keys</strong> · epoch {join.recoveryIdentity.keyEpoch}</p>
                       {#if join.recoveryIdentity.workspaceRecoveryFingerprint}<p><strong>Workspace KMS ID:</strong> <code>sha256:{join.recoveryIdentity.workspaceRecoveryFingerprint.slice(0,12)}…{join.recoveryIdentity.workspaceRecoveryFingerprint.slice(-8)}</code></p><small>Encrypted workspace recovery envelope verified in R2. Remote unlock is not yet verified.</small>{/if}

@@ -11,6 +11,26 @@
  let prepared=$derived.by(()=>{try{return current?prepareInitialBaselineProposal(JSON.stringify(current.proposal),{workspaceId,nodeId:selected,deviceOrigin}):null}catch{return null}});
  let status=$derived(current?.status);
  let controller: AbortController|undefined, loadSeq=0, lastResume=0, autoResumePaused=false;
+ let rowError=$derived((current as any)?.error as string|undefined);
+ class SetupLoadError extends Error{status:number;code:string;constructor(status:number,code:string){super(code||'setup_unavailable');this.status=status;this.code=code;}}
+ // Fixed Gate codes (owner-policy-stepup-http.ts) → owner text. The raw
+ // status and code are always shown so a new code is never hidden.
+ const setupCodes:Record<string,string>={
+  owner_reauth:'Your owner session needs refreshing. Sign in again.',
+  setup_status_rpc_missing:'The policy signer Worker does not expose the setup status RPC. Redeploy the signer and Gate.',
+  setup_proposal_config_invalid:'GATE_BACKUP_SETUP_PROPOSALS is not valid for this workspace.',
+  setup_status_rpc_failed:'The policy signer did not answer the status request.',
+  setup_status_invalid_status:'The policy signer returned a status Gate does not accept.',
+  setup_status_invalid_response:'The signed policy does not match the configured backup proposal.',
+  setup_status_malformed:'The policy signer returned an unreadable signed policy.',
+  setup_response_not_json:'Gate returned a non-JSON response.',
+  setup_response_invalid:'Gate returned no proposal list.',
+  setup_too_many_proposals:'Gate returned more than 16 proposals.'
+ };
+ function setupLoadNotice(e:unknown){
+  if(e instanceof SetupLoadError)return `Backup setup could not be loaded (HTTP ${e.status}${e.code?' · '+e.code:''}). ${setupCodes[e.code]??'Try Refresh status.'}`;
+  return `Backup setup could not be loaded (network: ${e instanceof Error?e.message:'request failed'}). Try Refresh status.`;
+ }
  let proposalKey=$derived(JSON.stringify(prepared?.baseline??null));
  $effect(()=>{proposalKey;reviewed=false;});
 
@@ -23,18 +43,21 @@
   loading=true;
   try{
    const response=await fetch('/v1/owner/policy/setup',{credentials:'same-origin',redirect:'error',cache:'no-store'});
-   if(!response.ok)throw Error('setup_unavailable');
-   const result=await response.json();
-   if(!Array.isArray(result.proposals)||result.proposals.length>16)throw Error('invalid_setup');
+   if(!response.ok){let code='';try{code=String((await response.json()).error??'')}catch{}throw new SetupLoadError(response.status,code);}
+   let result:any;
+   try{result=await response.json();}catch{throw new SetupLoadError(response.status,'setup_response_not_json');}
+   if(!Array.isArray(result?.proposals))throw new SetupLoadError(response.status,'setup_response_invalid');
+   if(result.proposals.length>16)throw new SetupLoadError(response.status,'setup_too_many_proposals');
    if(run!==loadSeq)return;
    proposals=result.proposals;
+   if(notice.startsWith('Backup setup could not be loaded'))notice='';
    // Only advance an already recorded, exact passkey approval. Never
    // open a passkey prompt or renew an expired authorization on a timer.
    if(canAutoPoll()&&!autoResumePaused&&!busy&&status?.approval==='active'&&!status.signed&&!status.blocked&&Date.now()-lastResume>=60000){
     void resume();
    }
    return true;
-  }catch{if(run===loadSeq)notice='Backup setup could not be loaded. Try Refresh status.';return false;}
+  }catch(e){if(run===loadSeq)notice=setupLoadNotice(e);return false;}
   finally{if(run===loadSeq)loading=false;}
  }
  async function approve(){
@@ -69,6 +92,7 @@
   <p>Choose a paired device, then approve its encrypted R2 backup with your passkey. The device must finish the encrypted backup before it is verified.</p>
   <label>Device <select bind:value={selected} disabled={busy} onchange={()=>{reviewed=false;notice='';autoResumePaused=false;}}><option value="">Choose paired device</option>{#each active as n}<option value={n.id}>{n.label} · {n.platform}</option>{/each}</select></label>
   {#if loading}<p role="status">Loading backup setup…</p>
+  {:else if selected&&rowError}<p class="callout warning" role="status">Backup status for this device could not be read ({rowError}). {setupCodes[rowError]??''}</p>
   {:else if selected&&!prepared}<p class="hint">Waiting for the device to prepare its backup settings.</p>
   {:else if prepared}
    <dl class="infrastructure-details"><div><dt>Dataset</dt><dd>Entire database</dd></div><div><dt>Recovery</dt><dd>{prepared.baseline.trust.custody_mode==='same-node-local'?'Same device only':'Independent recovery'}</dd></div></dl>

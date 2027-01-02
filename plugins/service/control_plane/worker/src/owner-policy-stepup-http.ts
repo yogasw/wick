@@ -133,12 +133,24 @@ export async function ownerPolicyStepUpHTTP(request:Request,env:Env,verifyOption
    try{return reply(200,{candidates:await mappingCandidates(env)});}catch{return reply(503,{error:"mapping_setup_unavailable"});}
  }
  if(url.pathname==="/v1/owner/policy/setup"){
-   if(request.method!=="GET"||!await verifyOwner(request,env,verifyOptions)||!env.OWNER_POLICY_STEPUP.status)return reply(403,{error:"owner_reauth"});
-   try{
-    const proof={jwt:request.headers.get("cf-access-jwt-assertion"),origin:env.DASHBOARD_ORIGIN};
-    const proposals=await Promise.all(configuredProposals(env).map(async proposal=>({proposal,status:setupStatus(await env.OWNER_POLICY_STEPUP!.status!("setup",proposal,proof),proposal)})));
-    return reply(200,{proposals});
-   }catch{return reply(503,{error:"setup_unavailable"});}
+   if(request.method!=="GET")return reply(405,{error:"method_not_allowed"});
+   if(!await verifyOwner(request,env,verifyOptions))return reply(403,{error:"owner_reauth"});
+   // A missing status RPC is a deployment gap, not an expired owner session.
+   if(!env.OWNER_POLICY_STEPUP.status)return reply(503,{error:"setup_status_rpc_missing"});
+   let configured:ReturnType<typeof configuredProposals>;
+   try{configured=configuredProposals(env);}catch{return reply(503,{error:"setup_proposal_config_invalid"});}
+   const proof={jwt:request.headers.get("cf-access-jwt-assertion"),origin:env.DASHBOARD_ORIGIN};
+   // One proposal whose status cannot be read must not hide the others: each
+   // row carries its own fixed error code instead of failing the whole card.
+   const proposals=await Promise.all(configured.map(async proposal=>{
+     let raw:unknown;
+     try{raw=await env.OWNER_POLICY_STEPUP!.status!("setup",proposal,proof);}catch{return {proposal,status:null,error:"setup_status_rpc_failed"};}
+     try{return {proposal,status:setupStatus(raw,proposal)};}catch(e){
+       const code=e instanceof Error&&["invalid_status","invalid_response"].includes(e.message)?"setup_status_"+e.message:"setup_status_malformed";
+       return {proposal,status:null,error:code};
+     }
+   }));
+   return reply(200,{proposals});
  }
  if(request.method!=="POST")return reply(404,{error:"not_found"});
  if(env.DASHBOARD_MODE!==undefined&&env.DASHBOARD_MODE!=="manage")return reply(403,{error:"read_only"});
