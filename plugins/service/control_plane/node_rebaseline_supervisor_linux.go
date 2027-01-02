@@ -372,12 +372,15 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 		expired := attempt.Preparation.ExpiresAt <= time.Now().Unix()
 		ref, e := readRebaselineSourceReference(child)
 		if e == nil {
-			if activateNativeRebaselineSource(ctx, o, dir, meta, node, session, attempt.OperationID, ref.ProposalSHA256) == nil {
-				return nil
-			}
 			complete, cerr := rebaselineSourceCompletedLocally(child, attempt.OperationID, ref.ProposalSHA256)
 			if cerr != nil {
 				return rebaselineStop("rebaseline_completion_marker_invalid", cerr.Error())
+			}
+			// Activation is read only once the staged upload completed locally
+			// (or once after expiry): before approval/upload it can only be
+			// refused (activation_validation_preparing) and costs a proof pass.
+			if (complete || expired) && activateNativeRebaselineSource(ctx, o, dir, meta, node, session, attempt.OperationID, ref.ProposalSHA256) == nil {
+				return nil
 			}
 			if complete && !expired {
 				return rebaselineAwaitingActivation(child, attempt.OperationID, time.Now())
