@@ -154,7 +154,8 @@ func validateRebaselineDetachedTick(ctx context.Context, s pairingStatus, t r2Jo
 		if run != nil {
 			select {
 			case <-run.done:
-				if run.err != nil {
+				// A Gate without the bulk route falls through to per-chunk reads.
+				if run.err != nil && !errors.Is(run.err, errValidationBulkUnsupported) {
 					return nil, progress() + " · bulk download failed, retrying", run.err
 				}
 				if count, verified, missing, e = cache.Scan(ctx); e != nil {
