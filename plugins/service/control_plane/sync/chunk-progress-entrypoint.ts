@@ -145,6 +145,7 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
     this.physical=createPhysicalRuntime(env,store,p=>this.progress.physicalBaselineEvidence(p),(p,observe)=>
       this.progress.rebaselineBaselineEvidence(p,observe),readiness);
   }
+  rebaselineDecisionPhase(id:string){return this.progress.decisionPhase(id);}
   rebaselineStaged(...a:Parameters<typeof this.progress.rebaselineStaged>){a[0]=orderedRebaselineRPCApproval(a[0]);
       return this.progress.rebaselineStaged(...a);}
   stageRebaseline(...a:Parameters<typeof this.progress.stageRebaseline>){a[0]=orderedRebaselineRPCApproval(a[0]);
@@ -188,8 +189,18 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
       this.env.OWNER_POLICY_STEPUP_STATE.getByName(this.env.WORKSPACE_ID):null;
     return withRebaselineCurrentScope(owner,async()=>await work());
   }
-  rebaselineReady(){return this.progress.rebaselineReady();}
-  rebaselineReadinessStage(){return this.progress.rebaselineReadinessStage();}
+  // Readiness fans out to the validation, owner, envelope and replica
+  // authorities (4+ Durable Object requests) and every source request and
+  // owner poll asks for it. A "ready" answer is reused for 60 s per object;
+  // a blocked stage is never cached.
+  private readyUntil=0;
+  async rebaselineReadinessStage(){
+    if(Date.now()<this.readyUntil)return null;
+    const stage=await this.progress.rebaselineReadinessStage();
+    this.readyUntil=stage===null?Date.now()+60_000:0;
+    return stage;
+  }
+  async rebaselineReady(){return await this.rebaselineReadinessStage()===null;}
   async rebaselineCurrent(raw:string){
     let stage:RebaselineBlockedStage="physical-current";
     try{

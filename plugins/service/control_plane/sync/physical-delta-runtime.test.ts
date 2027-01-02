@@ -447,8 +447,10 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
     let candidateUse=false,candidateClock=Date.now(),recoveryCheckingReads=0;
     let configuredTargetSchema: string|undefined = "9".repeat(64);
     assert.notEqual(configuredTargetSchema,source.capture.ExpectedSchema);
+    let candidateAuto=false,candidateNeverActivated:undefined|((op:string,digest:string)=>Promise<boolean>);
     const candidate=createRebaselineCandidateAuthority({store,workspace,graphId:graph,ownerPublicJWK:ownerPin,now:()=>candidateClock,
-        get targetSchema(){return configuredTargetSchema;},
+        get targetSchema(){return configuredTargetSchema;},get autoApprove(){return candidateAuto;},
+        get signedNeverActivated(){return candidateNeverActivated;},
         ownerFingerprint:ownerFP,sourcePin:JSON.stringify(sourcePin),live:async(w,n)=>active&&w===workspace&&(n===node||
         (validatorLive&&n===validator.nodeId)),validatorIdentity:async(w,n,g)=>w===workspace&&n===node&&g===graph?
         validator:null,authenticate:async(w,n,intent,cred)=>{if(candidateUse||w!==workspace||n!==node||
@@ -561,10 +563,31 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
       {status:'retained',operationId:shortOp,preparationSHA256:await nativeRebaselinePreparationDigest(shortNative.preparation),
         proposalSHA256:shortResult.proposalSHA256});
     assert.deepEqual(store.get(ownerOp),fakeChallenge);
-    // Model an independently expired never-consumed challenge in this isolated fixture.
-    store.put(ownerOp,{...fakeChallenge,phase:'challenge'});
+    // Expired auto-signed approval whose activation never started: retained
+    // unless auto mode AND independent never-activated evidence agree.
+    const {rebaselineAutoActor}=await import('./rebaseline-approval.ts');
+    const signedRow={proposalSHA256:shortResult.proposalSHA256,phase:'signed',actor:rebaselineAutoActor,
+      intentDigest:'A'.repeat(43),jwtDigest:'4'.repeat(64),expiresAt:(sec+60)*1000,
+      signed:{proposal:{operationId:shortOp,expiresAt:sec+120},witness:{proposalSHA256:shortResult.proposalSHA256}}};
+    store.put(ownerOp,signedRow);
+    const retained={status:'retained',operationId:shortOp,preparationSHA256:await nativeRebaselinePreparationDigest(shortNative.preparation),
+        proposalSHA256:shortResult.proposalSHA256};
+    candidateUse=false;
+    assert.deepEqual(await candidate.recoverExpired(shortNative.preparation,await recoveryProof(shortNative.preparation)),retained);
+    candidateAuto=true;candidateNeverActivated=async()=>false;candidateUse=false;
+    assert.deepEqual(await candidate.recoverExpired(shortNative.preparation,await recoveryProof(shortNative.preparation)),retained);
+    candidateNeverActivated=async(op,digest)=>op===shortOp&&digest===shortResult.proposalSHA256;
+    store.put(ownerOp,{...signedRow,actor:'owner'});candidateUse=false;
+    assert.deepEqual(await candidate.recoverExpired(shortNative.preparation,await recoveryProof(shortNative.preparation)),retained,
+      'an owner-signed approval is never released by this path');
+    store.put(ownerOp,{...signedRow,signed:{...signedRow.signed,proposal:{operationId:shortOp,expiresAt:sec+600}}});candidateUse=false;
+    assert.deepEqual(await candidate.recoverExpired(shortNative.preparation,await recoveryProof(shortNative.preparation)),retained,
+      'a signed approval that has not expired is never released');
+    store.put(ownerOp,signedRow);
     candidateUse=false;
     const released=await candidate.recoverExpired(shortNative.preparation,await recoveryProof(shortNative.preparation));
+    assert.equal(store.get<{released?:string}>('rebaseline:abandoned-preparation:'+shortOp)?.released,'expired-signed-never-activated');
+    candidateAuto=false;candidateNeverActivated=undefined;
     assert.deepEqual(released,{status:'expired-unsigned-abandoned',operationId:shortOp,
       preparationSHA256:await nativeRebaselinePreparationDigest(shortNative.preparation),
       proposalSHA256:shortResult.proposalSHA256});

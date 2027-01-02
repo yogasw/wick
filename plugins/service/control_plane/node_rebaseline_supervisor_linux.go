@@ -190,6 +190,20 @@ func readRebaselineSourceReference(child *os.File) (nodeclient.RebaselineSourceP
 	return ref, nil
 }
 
+// rebaselineActivationFastWindow: right after the staged source completes,
+// the authority-side chain (validation prepare, validator report, activation)
+// advances on each poll, so poll every minute. Past this window the poll
+// drops to the normal 15-minute wait to keep idle Durable Object traffic low.
+const rebaselineActivationFastWindow = 20 * time.Minute
+
+func rebaselineAwaitingActivation(child *os.File, op string, now time.Time) error {
+	detail := "staged source complete for " + op + "; waiting for activation"
+	if st, e := os.Stat(filepath.Join(child.Name(), rebaselineSourceCompletedFile)); e == nil && now.Sub(st.ModTime()) > rebaselineActivationFastWindow {
+		return rebaselineWait("rebaseline_awaiting_activation_slow", detail+" (polling every 15 minutes)")
+	}
+	return rebaselineWait("rebaseline_awaiting_activation", detail)
+}
+
 func rebaselineSourceCompletedLocally(child *os.File, op, digest string) (bool, error) {
 	raw, e := nodeRead(filepath.Join(child.Name(), rebaselineSourceCompletedFile), 8192)
 	if os.IsNotExist(e) {
@@ -319,6 +333,10 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 		return rebaselineStop("rebaseline_retarget_approval_mismatch", "attempt "+attempt.OperationID+" was retargeted but the anchor retrySchemaApproval no longer matches it")
 	}
 	if attempt.Preparation != nil {
+		// An expired attempt can no longer be activated: after one activation
+		// read (a commit may have landed just before expiry) it always takes
+		// the expiry/release branch below, never the awaiting-activation wait.
+		expired := attempt.Preparation.ExpiresAt <= time.Now().Unix()
 		ref, e := readRebaselineSourceReference(child)
 		if e == nil {
 			if activateNativeRebaselineSource(ctx, o, dir, meta, node, session, attempt.OperationID, ref.ProposalSHA256) == nil {
@@ -328,8 +346,8 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 			if cerr != nil {
 				return rebaselineStop("rebaseline_completion_marker_invalid", cerr.Error())
 			}
-			if complete {
-				return rebaselineWait("rebaseline_awaiting_activation", "staged source complete for "+attempt.OperationID+"; waiting for activation")
+			if complete && !expired {
+				return rebaselineAwaitingActivation(child, attempt.OperationID, time.Now())
 			}
 		} else if !os.IsNotExist(e) {
 			return rebaselineStop("rebaseline_proposal_reference_invalid", "attempt "+attempt.OperationID+": "+e.Error())

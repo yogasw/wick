@@ -1,5 +1,6 @@
 import {rebaselinePairAllowed} from "../../sync/rebaseline-same-node.ts";
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { cachedLive, rememberLive } from "./live-cache.ts";
 import { chunkIdentityEnabled, MAX_SYNC_INTENT_BYTES, SYNC_PROOF_PATH } from "./device-proof.ts";
 import type {DatabaseJoinDecision,JoinRecipient} from "./database-join.ts"
 import type { WorkerEnv } from "./types.ts";
@@ -73,7 +74,11 @@ export class RegistryChunkIdentity extends WorkerEntrypoint<WorkerEnv> {
     return this.#registry(workspace,nodeId,{token,sequence,proof,intent});
   }
   async isProofRegisteredAndNotRevoked(workspace:unknown,nodeId:unknown):Promise<boolean> {
-    return !!await this.#registry(workspace,nodeId,null);
+    const key=typeof workspace==="string"&&typeof nodeId==="string"?workspace+"\0"+nodeId:"";
+    if(key&&workspace===this.env.WORKSPACE_ID&&chunkIdentityEnabled(this.env)&&cachedLive(key))return true;
+    const live=!!await this.#registry(workspace,nodeId,null);
+    if(live&&key)rememberLive(key);
+    return live;
   }
 }
 

@@ -195,6 +195,18 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
           const r=await env.JOIN_RECIPIENT_IDENTITY!.rebaselineValidatorIdentity(workspace,node,validator,graph) as any;
           return r?.live===true&&r.nodeId===validator?{nodeId:r.nodeId,proofFingerprint:r.proofFingerprint,
               recoveryFingerprint:r.recoveryFingerprint,mode:r.mode}:null;
+        },signedNeverActivated:async(operationId:string,proposalSHA256:string)=>{
+          // Evidence, not a grant: the exact retained signed approval, no
+          // chunk activation decision row and no recorded envelope freeze.
+          try{
+            const a=await this.rebaselineStepup?.readRetainedForActivation(w,source,operationId,proposalSHA256);
+            if(!a||a.proposal.expiresAt>Math.floor(Date.now()/1000))return false;
+            if(await chunk.rebaselineDecisionPhase(a.witness.proposalSHA256)!==null)return false;
+            const envs=env.KEY_ENVELOPE_REGISTRY?.getByName(w);
+            if(!envs||await envs.retainedRebaselineFreeze(a))return false;
+            console.log(JSON.stringify({event:"rebaseline_expired_signed_release_eligible"}));
+            return true;
+          }catch{return false;}
         },current:async(chain:PhysicalChain)=>{
           const r=decodeRebaselineRPC<{evidence?:Awaited<ReturnType<ReturnType<typeof import("./physical-delta-runtime.ts").createPhysicalRuntime>["rebaselineCurrent"]>>;blockedStage?:unknown}>(
             await this.scopedCurrent(JSON.stringify(chain),raw=>chunk.rebaselineCurrent(raw)),65536);

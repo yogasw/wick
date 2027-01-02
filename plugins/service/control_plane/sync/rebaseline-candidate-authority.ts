@@ -23,6 +23,7 @@ import {
   canonicalRebaselineProposal,
   configuredRebaselineSchema,
   canAbandonUnsignedRebaseline,
+  isExpiredSignedAutoRebaseline,
   canonicalRebaselineValidator,
   rebaselineAudience,
   rebaselineProposalSHA256,
@@ -124,6 +125,11 @@ export interface CandidateDeps {
     graph: string
   ) => Promise<RebaselineValidator | null>;
   current: (chain: PhysicalChain) => Promise<Current>;
+  // Auto mode only: independent evidence that an expired auto-signed
+  // operation never started activation (no chunk decision, no envelope
+  // freeze). Lets the expired-attempt recovery release it like an unsigned
+  // one; absent or false keeps the retained activation/abort flow.
+  signedNeverActivated?: (operationId: string, proposalSHA256: string) => Promise<boolean>;
   now?: () => number;
 }
 /** Exact native preparation metadata, independently scoped and time bounded. */
@@ -394,7 +400,7 @@ type ExpiredDisposition={
   continuationGrantSHA256?:string;
   continuationGrantExpiresAt?:number;
 };
-type ExpiredArchive={preparation:NativePreparation;disposition:ExpiredDisposition;candidate?:Row};
+type ExpiredArchive={preparation:NativePreparation;disposition:ExpiredDisposition;candidate?:Row;released?:'expired-signed-never-activated'};
 type StageObservation = {stage: RebaselineBlockedStage; observedAt:number; sourceNode:string};
 /** Internal fixed-stage failure; never carries raw errors or identifying data. */
 export class RebaselineStageDenied extends Error {
@@ -672,7 +678,15 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
         await rebaselineProposalSHA256(old.proposal)!==old.digest||old.proposal.operationId!==p.operationId))throw deny();
       // A potentially approved or ambiguous operation must retain its exact
       // reference and use the existing activation/abort flow, never rotate.
-      if(!canAbandonUnsignedRebaseline(d.store,p.operationId,old?.digest,now())){
+      // Expired auto-signed operation whose activation never started: the
+      // approval can no longer be used (expired), so release it through the
+      // same bounded abandon/linked-retry path. Owner-signed rows, a live
+      // continuation grant or any started activation keep "retained".
+      const release=async(tx:Store)=>d.autoApprove===true&&!continuationGrantSHA256&&!!old&&
+        isExpiredSignedAutoRebaseline(tx,p.operationId,old.digest,now());
+      const released=!canAbandonUnsignedRebaseline(d.store,p.operationId,old?.digest,now())&&await release(d.store)&&
+        await d.signedNeverActivated?.(p.operationId,old!.digest)===true;
+      if(!released&&!canAbandonUnsignedRebaseline(d.store,p.operationId,old?.digest,now())){
         // An owner row without its exact candidate has no recoverable reference.
         // Deny early; the final transaction also preserves this guard against races.
         if(!old||!await d.live(d.workspace,source)||!eq(d.store.get<Row>(key),old))throw deny();
@@ -695,16 +709,18 @@ export function createRebaselineCandidateAuthority(d: CandidateDeps) {
       if(continuationGrantSHA256&&!grant)throw deny();
       stage='candidate-row-conflict';
       return d.store.atomic(tx=>{
-        if(!eq(tx.get<Row>(key),old)||tx.get(archive)!==undefined||
+        if(!eq(tx.get<Row>(key),old)||tx.get(archive)!==undefined||(released?
+          !isExpiredSignedAutoRebaseline(tx,p.operationId,old?.digest,now()):
           tx.get('rebaseline:source-custody:'+p.operationId)!==undefined||
-          !canAbandonUnsignedRebaseline(tx,p.operationId,old?.digest,now()))throw deny();
+          !canAbandonUnsignedRebaseline(tx,p.operationId,old?.digest,now())))throw deny();
         if(continuationGrantSHA256){
           if(!scope||!continuationStillCurrent(tx,scope)||!consumeContinuationGrant(tx,scope,continuationGrantSHA256,(d.now??Date.now)()))throw deny();
         }else if(!reserveExpiredRebaselineAttempt(tx,p,d.autoApprove===true))throw deny();
         const disposition:ExpiredDisposition={status:'expired-unsigned-abandoned',operationId:p.operationId,
           preparationSHA256,...(old?{proposalSHA256:old.digest}:{}),...(grant?{continuationGrantSHA256,continuationGrantExpiresAt:Math.floor(grant.expiresAt/1000)}:{})};
         // Atomic owner row fence; preserve old exact candidate and disposition.
-        tx.put(archive,{preparation:p,disposition,...(old?{candidate:old}:{})} satisfies ExpiredArchive);
+        tx.put(archive,{preparation:p,disposition,...(old?{candidate:old}:{}),
+          ...(released?{released:'expired-signed-never-activated' as const}:{})} satisfies ExpiredArchive);
         if(old)tx.remove(key);
         tx.put(diagnosticKey,{stage:'expired-preparation-renewing',observedAt:now(),sourceNode:source} satisfies StageObservation);
         return disposition;

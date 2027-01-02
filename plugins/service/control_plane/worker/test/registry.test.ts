@@ -1316,3 +1316,13 @@ test('successor owner action changes only active exact same-node claim, preserve
   )
   assert.equal(approvals, 1)
 })
+
+test("positive liveness cache: only live is remembered, for a bounded TTL",async()=>{
+ const {cachedLive,rememberLive,LIVE_CACHE_MS}=await import("../src/live-cache.ts");
+ const t0=1_000_000;
+ assert.equal(cachedLive("ws\0node-live",t0),false);
+ rememberLive("ws\0node-live",t0);
+ assert.equal(cachedLive("ws\0node-live",t0+LIVE_CACHE_MS-1),true);
+ assert.equal(cachedLive("ws\0node-live",t0+LIVE_CACHE_MS),false);
+ assert.equal(cachedLive("ws\0node-live",t0+1),false,"expired entries are dropped, not revived");
+});

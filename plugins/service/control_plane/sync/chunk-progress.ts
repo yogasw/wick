@@ -399,6 +399,13 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       row(head.digest),head.digest))!==JSON.stringify(receipt))throw deny();
     return {stage,manifestDigest:head.digest,receiptSHA256,receipt,newProvision,detachedProofSHA256:detached.proofSHA256};
   }
+  // Metadata only: whether any activation decision row exists for an
+  // operation (prepared/signing/signed/committed/aborted). Never a grant.
+  function decisionPhase(id:string):string|null{
+    if(typeof id!=="string"||!hash.test(id))return null;
+    const phase=store.get<PreparedDecision>(decisionKey(id))?.phase;
+    return typeof phase==="string"?phase:null;
+  }
   function preparedMatches(body:RebaselineActivationBody){const r=
       store.get<PreparedDecision>(decisionKey(body.proposalSHA256));
       return !!r&&(r.phase==="prepared"||r.phase==="signing"||r.phase==="signed")&&JSON.stringify(r.body)===JSON.stringify(body);}
@@ -1406,7 +1413,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     return await rebaseline.readiness?.()===true?null:"readiness-graph";
   }
   return {rebaselineReady:async()=>await rebaselineReadinessStage()===null,rebaselineReadinessStage,
-      readStagedRebaselineEvidence,stagedValidationFence,readStagedRebaselineChunk,stageRebaseline,rebaselineStaged,activateRebaseline,
+      readStagedRebaselineEvidence,stagedValidationFence,readStagedRebaselineChunk,stageRebaseline,rebaselineStaged,decisionPhase,activateRebaseline,
       activeRebaselineJoinEvidence,rebaselineOwnerEvidence,finalizedSourceActivation,abortRebaseline,finalizeRebaseline,
       retainedDecision,durableActivation,preparedMatches,setRule,initialApproved,begin,status,operation,ensure,
       ensureRange,authorizeLease,commit,receipt,renewReceipt,readChunk,readJoinManifest,readJoinChunk,joinCommittedChunk,
