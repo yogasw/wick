@@ -498,17 +498,15 @@ Default response is `Content-Type: application/json` — single round-trip. Wick
 
 Server-initiated push (`GET /mcp`) is not currently used. Refresh `tools/list` after enabling or disabling optional services. Wick does not emit `notifications/tools/list_changed`.
 
-### Optional Wick Realtime over WebSocket
+### Optional service tools
 
-For repeated calls and progress updates, install the trusted `realtime` service with the `mcp.realtime` callback scope. This Wick-specific transport carries JSON-RPC 2.0 over `/x/realtime/ws`. Configure a trusted HTTPS app URL and route the original MCP requests and service callbacks to the same Wick process. Restarting Wick drops all in-memory leases.
+A trusted service declaring the `mcp.delegate` callback scope exposes a tool named `wick_service_<key>` to direct PAT and OAuth clients. Refresh `tools/list` after installing or removing a service. Listing reads manifest metadata without waking a sleeping service. Calling the tool wakes it. A manually stopped service stays unavailable until started. To block callbacks across host restarts, revoke callback access. After allowing access again, restart the service.
 
-1. Connect over HTTP MCP with a direct PAT or OAuth access token. Refresh `tools/list` and call `wick_realtime` with `{"action":"skills"}` for the installed service's client instructions.
-2. Generate a fresh private verifier locally. Call `open` with its base64url-encoded SHA-256 challenge. Send the returned session, single-use ticket and verifier in the first `realtime/auth` frame over WSS within five seconds of connecting.
-3. Initialize MCP on the socket and use the existing tools. Use `status` or `close` with the session ID over the original authenticated MCP connection. After a disconnect, request a fresh ticket. Check the outcome of interrupted writes before retrying.
+Use `{"action":"skills"}` to read the plugin's instructions. The optional `input` object carries service-defined arguments. Only `open` delegates the caller's MCP authority. Grant this capability only to trusted service builds. A compromised service can act with the caller's permissions during a grant.
 
-Wick binds each lease to the original user and credential ID. The service uses its own callback credential and a private handle. The MCP bearer stays with Wick. Keep verifiers, tickets, handles, headers and frames out of logs. Scoped, internal, stdio, session-bound and delegated calls cannot issue tickets.
+Wick posts the action, input and verified user and credential references to the service's private `/_wick/mcp` handler. Only open includes a process-bound grant. The service must keep it private and use its scoped callback credential on `POST /x/-/api/mcp` with `Mcp-Grant` and `Mcp-Action` (`check`, `forward`, or `release`). Never log these headers, private payloads or authorization data. Route callbacks to the issuing Wick process.
 
-Tickets expire after 60 seconds. Wick allows four leases per user, 64 per process and eight concurrent calls per lease. Sessions end after 15 minutes idle or one hour total. Each forwarded request checks the original credential, user approval and current tags. Idle connections recheck access every 30 seconds. Revocation cannot undo completed actions.
+Wick rechecks the original credential, user approval and current tags before dispatch. Forwarded calls cannot create grants. Grants expire within one hour and end on callback revocation or process exit. Limits are four grants per user, 64 per host process and eight concurrent requests per grant. Release unused grants promptly. Cancellation cannot undo completed operations.
 
 ## Audit trail
 

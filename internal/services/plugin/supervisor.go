@@ -188,6 +188,7 @@ type Status struct {
 // Supervisor keeps one service plugin process running: spawn, push config,
 // watch for exit, restart with backoff 1s→30s until Stop.
 type Supervisor struct {
+	endProcess           func()
 	key, binary, sockDir string
 	spawn                spawnFn
 	// env is called before every spawn (callback token, base URL).
@@ -438,6 +439,9 @@ func (s *Supervisor) loop(ctx context.Context, wake chan struct{}) {
 		started := time.Now()
 		exited, err := s.runOnce(ctx)
 		s.finishWake()
+		if (err != nil || ctx.Err() != nil) && s.endProcess != nil {
+			s.endProcess()
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -445,6 +449,9 @@ func (s *Supervisor) loop(ctx context.Context, wake chan struct{}) {
 			s.Logs.Printf("start failed: %v", err)
 		} else {
 			slept, done := s.watch(ctx, exited)
+			if s.endProcess != nil {
+				s.endProcess()
+			}
 			if done {
 				return
 			}
