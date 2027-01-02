@@ -21,6 +21,7 @@ import type {DatabaseJoinDecision,DatabaseJoinStrategy,PendingDatabaseJoin,JoinR
 import { additionalRevocations, alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
 import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.ts'
 import { SQLiteStore } from './store.ts'
+import { backupV2NodeAction, backupV2OwnerStatus, BackupV2Error, pruneBackupsV2, type BackupV2Action, type BackupV2Device } from './backup-v2.ts'
 import {acceptWake,acknowledgeWake,armPendingWake,clearWake,closeUnexpectedWakeMessage,closeWake,markWake,notifyWake,ownerWakeCandidate,ownerWakePath,prepareWakeAlarm,prepareWakeTicket,recordOwnerWake,retainWakeTicket,runWakeAlarm,type OwnerWakeKind} from './wake.ts'
 import { parseBackupProgress } from '../../sync/backup-progress.ts'
 import { validStorageUsage } from '../../sync/storage-metadata.ts'
@@ -43,7 +44,8 @@ export interface HandleOptions {
   wake?: {prepare:(...nodes:string[])=>Promise<void>;send:(...nodes:string[])=>Promise<void>}
   closeWake?: (node:string)=>void
 }
-export interface MachineRoute { path: string, operation: 'enroll' | 'heartbeat' | 'wake-ticket' | 'wake' }
+export interface MachineRoute { path: string, operation: 'enroll' | 'heartbeat' | 'wake-ticket' | 'wake' | 'backup-v2' }
+const backupV2Path = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/backup-v2\/(presign-put|complete|presign-get|latest)$/
 type JsonWithBytes = { value: JsonObject, raw: Uint8Array }
 
 const ID = /^[a-zA-Z0-9_-]{1,64}$/
@@ -116,6 +118,7 @@ export function gateMachineRequest(request: Request, env: WorkerEnv, internal = 
     return {path,operation:'wake'}
   if(request.method!=='POST')return null
   if (path === '/v1/enroll') return { path, operation: 'enroll' }
+  if (backupV2Path.test(path)) return { path, operation: 'backup-v2' }
   return gateHeartbeat.test(path) ? { path, operation: 'heartbeat' } : null
 }
 
@@ -1243,6 +1246,35 @@ async function nodeRequest(store: Store, id: string, op: string, request: Reques
         rebaselineValidation}:{}),...(joinSuccessor?{joinSuccessor}:{})})
 }
 
+const backupV2Prefix = 'backup-v2:'
+function readBackupV2Devices(store: Store): BackupV2Device[] {
+  return store.list<BackupV2Device>(backupV2Prefix, 1000).map(([, v]) => v)
+}
+
+// Backup v2 node actions. Same bearer + device proof + durable sequence as
+// heartbeat (proof is mandatory here); a verified backup is one DO write.
+async function backupV2Request(store: Store, id: string, action: BackupV2Action, request: Request, env: WorkerEnv, now: Now): Promise<Response> {
+  const auth = request.headers.get('authorization') ?? ''
+  const secret = auth.startsWith('Bearer ') ? auth.slice(7) : null
+  assert(isToken(secret), 401, 'invalid_node')
+  const enrolled = store.get<NodeRecord>('node:' + id)
+  assert(enrolled && enrolled.revokedAt == null, 401, 'invalid_node')
+  assert(needsDeviceProof(env, enrolled), 401, 'backup_v2_device_proof_required')
+  const [hash, parsed] = await Promise.all([digest(secret!), json(request, true)])
+  assert(enrolled!.tokenHash === hash && await verifyDeviceProof(enrolled, env.WORKSPACE_ID, request, hash, parsed.raw), 401, 'invalid_node')
+  store.atomic(tx => {
+    const node = authenticateNode(tx, id, hash, request)
+    assert(node.fingerprint === enrolled!.fingerprint, 401, 'invalid_node')
+    tx.put('node:' + node.id, node)
+  })
+  const devices = new Map(readBackupV2Devices(store).map(d => [d.device, d]))
+  let result
+  try { result = await backupV2NodeAction(action, id, parsed.value, env, now(), devices) }
+  catch (err) { if (err instanceof BackupV2Error) throw new Problem(err.status, err.code); throw new Problem(502, 'backup_v2_storage_error') }
+  if (result.record) { const record = result.record; store.atomic(tx => tx.put(backupV2Prefix + id, record)) }
+  return reply(result.body, result.status)
+}
+
 // DASHBOARD_MODE: "manage" (default) or "readonly". Readonly refuses every
 // owner write here, server-side; the dashboard only mirrors it. Any other
 // value is a configuration error and fails closed.
@@ -1262,6 +1294,8 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
     assert(identifier(env.WORKSPACE_ID) && proofModeValid(env) && dashboardMode(env), 503, 'workspace_not_configured')
     const route = nodePath.exec(path)
     if (request.method === 'POST' && path === '/v1/enroll') return await enroll(store, request, env, now,options.wake)
+    const backupRoute = backupV2Path.exec(path)
+    if (request.method === 'POST' && backupRoute) return await backupV2Request(store, backupRoute[1]!, backupRoute[2] as BackupV2Action, request, env, now)
     if (request.method === 'POST' && route && nodeOperations.has(route[2])) {
       return await nodeRequest(store, route[1], route[2], request, env, now, options.machineHeartbeat === true,options.wake)
     }
@@ -1287,6 +1321,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
       } catch { return reply({status:'unavailable'}) }
       finally {if(timer!==undefined)clearTimeout(timer)}
     }
+    if (request.method === 'GET' && path === '/v1/backup-v2/status') return reply(backupV2OwnerStatus(env, readBackupV2Devices(store)))
     if (request.method === 'GET' && path === '/v1/storage/status') {
       assert(new URL(request.url).search === '', 400, 'invalid_storage_query')
       if (typeof env.STORAGE_METADATA?.usage !== 'function') return reply({status:'unconfigured'})
@@ -1908,7 +1943,11 @@ export class Registry {
   }
   async alarm(): Promise<void> {
     try{await alarmRun(this.store,this.env,this.storage,Date.now,revokeComplete)}
-    finally{await runWakeAlarm(this.context,this.store,wakeEnabled(this.env),Date.now)}
+    finally{
+      await runWakeAlarm(this.context,this.store,wakeEnabled(this.env),Date.now)
+      // Backup v2 retention (24h all, daily 30d, monthly); opt-in, never blocks the alarm.
+      if(this.env.BACKUP_V2_PRUNE_ENABLED==='true')await pruneBackupsV2(this.env,Date.now()).catch(()=>undefined)
+    }
   }
 }
 

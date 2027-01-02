@@ -1,3 +1,4 @@
+import type { BackupV2Env } from './backup-v2.ts'
 import type {NativeRuntimeState} from "../../sync/native-runtime-observation.ts";
 import type {PhysicalDeltaRPC} from "../../sync/physical-delta-http.ts";
 import type {MatchResult} from '../../sync/logical-data-match.ts';
@@ -128,7 +129,7 @@ export interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>
 }
 
-export interface WorkerEnv {
+export interface WorkerEnv extends BackupV2Env {
   WORKSPACE_ID?: string
   DASHBOARD_ORIGIN?: string
   DASHBOARD_MODE?: string

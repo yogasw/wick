@@ -11,7 +11,7 @@ export function makeOwnerIngress(assets:AssetMap, revision:string, authorize=ver
     const u = new URL(request.url);
     if (u.origin !== env.DASHBOARD_ORIGIN) return new Response('Not found',{status:404,headers:secure});
     const asset = Object.hasOwn(assets,u.pathname) && ['GET','HEAD'].includes(request.method);
-    const registryRead = request.method==='GET' && (['/v1/nodes','/v1/audit','/v1/storage/status','/v1/storage/progress'].includes(u.pathname) || /^\/v1\/pairings\/[A-Za-z0-9_-]{1,64}$/.test(u.pathname) || /^\/v1\/nodes\/[A-Za-z0-9_-]+\/revocation$/.test(u.pathname));
+    const registryRead = request.method==='GET' && (['/v1/nodes','/v1/audit','/v1/storage/status','/v1/storage/progress','/v1/backup-v2/status'].includes(u.pathname) || /^\/v1\/pairings\/[A-Za-z0-9_-]{1,64}$/.test(u.pathname) || /^\/v1\/nodes\/[A-Za-z0-9_-]+\/revocation$/.test(u.pathname));
     const registryWrite = request.method==='POST' && (u.pathname==='/v1/pairings' || u.pathname==='/v1/pairings/challenge' || u.pathname==='/v1/join-r2/challenge' || u.pathname==='/v1/join-r2/approve' || u.pathname==='/v1/join-match/recheck' || /^\/v1\/nodes\/[A-Za-z0-9_-]+\/revoke$/.test(u.pathname));
     const syncNow=request.method==='POST' && /^\/v1\/nodes\/[A-Za-z0-9_-]{1,64}\/sync-now$/.test(u.pathname) && request.url===env.DASHBOARD_ORIGIN+u.pathname;
     const policyRoute=ownerPolicyRoute(request,env.DASHBOARD_ORIGIN);
