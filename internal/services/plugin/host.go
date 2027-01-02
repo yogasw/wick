@@ -206,6 +206,13 @@ func (h *Host) loadFound(f connplugin.Found, enabled func(string) bool, record f
 // Add registers one service (not started).
 func (h *Host) Add(key, version string, sm wickplugin.ServiceModule, binary string) *Service {
 	sup := newSupervisor(key, binary, h.sockDir, h.spawn)
+	if h.Tokens != nil {
+		sup.endProcess = func() {
+			h.Tokens.mu.Lock()
+			defer h.Tokens.mu.Unlock()
+			h.Tokens.dropCallback(key)
+		}
+	}
 	sup.env = func() []string { return h.processEnv(key, sm.CallbackScopes) }
 	sup.cfg = func() map[string]string { return h.configValues(key) }
 	sup.autoOff = h.autoOffFunc(key)

@@ -496,7 +496,17 @@ Default response is `Content-Type: application/json` — single round-trip. Wick
 - The client requested it via `Accept: text/event-stream`.
 - The connector calls `c.ReportProgress(...)` mid-execution.
 
-Server-initiated push (`GET /mcp`) is not currently used. The tool list only changes when connector rows are added/removed in the admin UI; clients can re-fetch `tools/list` on demand, so `notifications/tools/list_changed` is not emitted.
+Server-initiated push (`GET /mcp`) is not currently used. Refresh `tools/list` after enabling or disabling optional services. Wick does not emit `notifications/tools/list_changed`.
+
+### Optional service tools
+
+A trusted service declaring the `mcp.delegate` callback scope exposes a tool named `wick_service_<key>` to direct PAT and OAuth clients. Refresh `tools/list` after installing or removing a service. Listing reads manifest metadata without waking a sleeping service. Calling the tool wakes it. A manually stopped service stays unavailable until started. To block callbacks across host restarts, revoke callback access. After allowing access again, restart the service.
+
+Use `{"action":"skills"}` to read the plugin's instructions. The optional `input` object carries service-defined arguments. Only `open` delegates the caller's MCP authority. Grant this capability only to trusted service builds. A compromised service can act with the caller's permissions during a grant.
+
+Wick posts the action, input and verified user and credential references to the service's private `/_wick/mcp` handler. Only open includes a process-bound grant. The service must keep it private and use its scoped callback credential on `POST /x/-/api/mcp` with `Mcp-Grant` and `Mcp-Action` (`check`, `forward`, or `release`). Never log these headers, private payloads or authorization data. Route callbacks to the issuing Wick process.
+
+Wick rechecks the original credential, user approval and current tags before dispatch. Forwarded calls cannot create grants. Grants expire within one hour and end on callback revocation or process exit. Limits are four grants per user, 64 per host process and eight concurrent requests per grant. Release unused grants promptly. Cancellation cannot undo completed operations.
 
 ## Audit trail
 

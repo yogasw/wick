@@ -35,6 +35,7 @@ const latestProtocolVersion = "2025-03-26"
 // wick_search, wick_execute) let the LLM discover connectors at runtime.
 // Adding/removing connectors never changes the cached tool list.
 type Handler struct {
+	services   *serviceTools
 	connectors *connectors.Service
 	version    string
 	commit     string
@@ -328,6 +329,7 @@ func negotiateProtocolVersion(requested string) string {
 
 func (h *Handler) handleToolsList(w http.ResponseWriter, r *http.Request, req rpcRequest) {
 	tools := handlers.MetaToolDescriptors()
+	tools = append(tools, h.services.list(r)...)
 	// Two connectors also surface their ops as top-level tools:
 	// wickmanager (admin) and sub-agents (delegation). Both stay real
 	// connector rows — wick_list discovery, the admin page, tag
@@ -426,6 +428,10 @@ func (h *Handler) dispatchTool(w http.ResponseWriter, r *http.Request, hreq hand
 	// never shown.
 	if !connectors.ToolAllowed(r.Context(), name) {
 		rsp.ToolError(w, hreq.ID, "tool "+name+" is switched off for this agent", name)
+		return
+	}
+	if key, ok := strings.CutPrefix(name, servicePrefix); ok {
+		h.services.call(w, r, rsp, hreq, key, args, user.ID)
 		return
 	}
 	switch name {

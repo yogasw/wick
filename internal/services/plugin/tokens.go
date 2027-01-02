@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -56,6 +57,8 @@ type Tokens struct {
 }
 
 type callbackEntry struct {
+	ctx    context.Context
+	cancel context.CancelFunc
 	key    string
 	scopes []string
 }
@@ -204,13 +207,15 @@ func (t *Tokens) IssueCallback(key string, scopes []string) (string, bool) {
 		return "", false
 	}
 	plain := randToken(callbackPrefix)
-	t.callback[hashToken(plain)] = callbackEntry{key: key, scopes: append([]string(nil), scopes...)}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.callback[hashToken(plain)] = callbackEntry{ctx: ctx, cancel: cancel, key: key, scopes: append([]string(nil), scopes...)}
 	return plain, true
 }
 
 func (t *Tokens) dropCallback(key string) {
 	for h, e := range t.callback {
 		if e.key == key {
+			e.cancel()
 			delete(t.callback, h)
 		}
 	}
@@ -271,4 +276,17 @@ func (t *Tokens) LookupCallback(bearer string) (key string, scopes []string, ok 
 	defer t.mu.Unlock()
 	e, ok := t.callback[hashToken(bearer)]
 	return e.key, e.scopes, ok
+}
+
+// CallbackContext ends on process exit, callback rotation or admin revoke.
+// It never exposes the callback credential.
+func (t *Tokens) CallbackContext(key string) context.Context {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, e := range t.callback {
+		if e.key == key {
+			return e.ctx
+		}
+	}
+	return nil
 }
