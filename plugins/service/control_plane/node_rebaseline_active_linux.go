@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -117,52 +118,87 @@ func verifyActivatedCustody(a baselineRootAnchor, child *os.File, p nodeBaseline
 func verifyActiveRebaselineSource(o nodeOptions, old loadedPhysical, selection nodeclient.RebaselineSourceActivation) (loadedPhysical, error) {
 	var bad loadedPhysical
 	if !selection.Finalized || len(selection.Provisioning) > productionBundleLimit {
-		return bad, errRebaselineSource
+		return bad, fmt.Errorf("%w: selection_not_finalized", errRebaselineSource)
 	}
 	receipt, e := verifyRebaselineActiveReceipt(selection.Activation, old.receipt, time.Now().Unix())
 	if e != nil {
-		return bad, e
+		return bad, fmt.Errorf("active_receipt: %w", e)
 	}
 	body := receipt.Body
 	a, e := readRebaselineSourceApproval(selection.Approval, old.owner, body.DecidedAt)
 	if e != nil {
-		return bad, e
+		return bad, fmt.Errorf("active_approval: %w", e)
 	}
 	p, t := a.Proposal, a.Proposal.Target
-	if body.OperationID != p.OperationID || body.ProposalSHA256 != a.Witness.ProposalSHA256 || body.Workspace != p.Workspace || body.SourceNode != p.SourceNode || body.GraphID != p.GraphID || body.Prior != p.Prior ||
-		p.Prior.PhysicalPolicySHA256 != old.digest || p.Prior.PhysicalChain != old.policy.Remote.Chain ||
-		p.Prior.BaselineManifestSHA256 != old.policy.Remote.BaselineManifestSHA256 ||
-		p.Prior.BaselineKeyID != old.policy.Remote.BaselineKeyID ||
-		p.Prior.BaselineKeyEpoch != old.policy.Remote.BaselineKeyEpoch || p.Prior.BaselinePolicyEpoch != old.policy.Remote.BaselinePolicyEpoch ||
-		t.KeyID != "rb-data-"+p.OperationID || t.DeltaKeyID != "rb-delta-"+p.OperationID ||
-		t.SnapshotID != "rb-"+p.OperationID || t.KeyEpoch <= max(old.policy.Remote.BaselineKeyEpoch,
-		old.policy.Remote.Chain.KeyEpoch) || t.PolicyEpoch <= max(old.policy.Remote.BaselinePolicyEpoch, old.policy.Remote.Chain.PolicyEpoch) ||
-		t.MaxPlainBytes != old.policy.Source.Capture.MaxPlainBytes ||
-		t.MaxSpoolQuotaBytes != old.policy.Source.Capture.SpoolQuotaBytes ||
-		t.MaxScratchQuotaBytes != old.policy.Source.Capture.ScratchQuotaBytes ||
-		t.MaxChangedBytes != old.policy.MaxChangedBytes || t.MaxCipherBytes != old.policy.Remote.MaxCipherBytes ||
-		t.RequestIntervalMillis != old.policy.RequestIntervalMillis ||
-		body.Target.PhysicalPolicySHA256 != provisioningHash([]byte(selection.Provisioning)) || body.Target.BaselineManifestSHA256 == p.Prior.BaselineManifestSHA256 || body.Target.BaselineReceiptSHA256 == p.Prior.BaselineRootReceiptSHA256 {
-		return bad, errRebaselineSource
+	for i, bad1 := range []bool{
+		body.OperationID != p.OperationID,
+		body.ProposalSHA256 != a.Witness.ProposalSHA256,
+		body.Workspace != p.Workspace,
+		body.SourceNode != p.SourceNode,
+		body.GraphID != p.GraphID,
+		body.Prior != p.Prior,
+		p.Prior.PhysicalPolicySHA256 != old.digest,
+		p.Prior.PhysicalChain != old.policy.Remote.Chain,
+		p.Prior.BaselineManifestSHA256 != old.policy.Remote.BaselineManifestSHA256,
+		p.Prior.BaselineKeyID != old.policy.Remote.BaselineKeyID,
+		p.Prior.BaselineKeyEpoch != old.policy.Remote.BaselineKeyEpoch,
+		p.Prior.BaselinePolicyEpoch != old.policy.Remote.BaselinePolicyEpoch,
+		t.KeyID != "rb-data-"+p.OperationID,
+		t.DeltaKeyID != "rb-delta-"+p.OperationID,
+		t.SnapshotID != "rb-"+p.OperationID,
+		t.KeyEpoch <= max(old.policy.Remote.BaselineKeyEpoch,
+			old.policy.Remote.Chain.KeyEpoch),
+		t.PolicyEpoch <= max(old.policy.Remote.BaselinePolicyEpoch, old.policy.Remote.Chain.PolicyEpoch),
+		t.MaxPlainBytes != old.policy.Source.Capture.MaxPlainBytes,
+		t.MaxSpoolQuotaBytes != old.policy.Source.Capture.SpoolQuotaBytes,
+		t.MaxScratchQuotaBytes != old.policy.Source.Capture.ScratchQuotaBytes,
+		t.MaxChangedBytes != old.policy.MaxChangedBytes,
+		t.MaxCipherBytes != old.policy.Remote.MaxCipherBytes,
+		t.RequestIntervalMillis != old.policy.RequestIntervalMillis,
+		body.Target.PhysicalPolicySHA256 != provisioningHash([]byte(selection.Provisioning)),
+		body.Target.BaselineManifestSHA256 == p.Prior.BaselineManifestSHA256,
+		body.Target.BaselineReceiptSHA256 == p.Prior.BaselineRootReceiptSHA256,
+	} {
+		if bad1 {
+			return bad, fmt.Errorf("%w: prior_target_check_%d", errRebaselineSource, i)
+		}
 	}
 	child, e := verifiedRebaselineSourceChild(o, p, old)
 	if e != nil {
-		return bad, e
+		return bad, fmt.Errorf("active_source_child: %w", e)
 	}
 	defer child.Close()
 	target, e := verifyPhysicalProvisionInState(o, old.root, child, []byte(selection.Provisioning))
 	if e != nil {
-		return bad, e
+		return bad, fmt.Errorf("active_target_provision: %w", e)
 	}
 	q, c := target.policy, target.policy.Remote.Chain
-	if c != body.Target.PhysicalChain || c.RootReceiptSHA256 != body.Target.BaselineReceiptSHA256 || q.Remote.BaselineManifestSHA256 != body.Target.BaselineManifestSHA256 || c.KeyID != t.DeltaKeyID || c.KeyEpoch != t.DeltaKeyEpoch || c.PolicyEpoch != t.PolicyEpoch ||
-		q.Remote.BaselineKeyID != t.KeyID || q.Remote.BaselineKeyEpoch != t.KeyEpoch ||
-		q.Remote.BaselinePolicyEpoch != t.PolicyEpoch || q.Remote.RecoveryFingerprint != t.SourceRecoveryFingerprint ||
-		q.Remote.BaselineEnvelopeSHA256 != t.EnvelopeSHA256 || q.Remote.DeltaEnvelopeSHA256 != t.DeltaEnvelopeSHA256 ||
-		q.Remote.MaxCipherBytes != t.MaxCipherBytes || q.LocalWrappedSHA256 != t.DeltaLocalWrappedSHA256 ||
-		q.MaxChangedBytes != t.MaxChangedBytes || q.RequestIntervalMillis != t.RequestIntervalMillis ||
-		q.Remote.IssuedAt != p.IssuedAt || q.Remote.ExpiresAt > old.policy.Remote.ExpiresAt || q.Source != expectedRebaselineSourcePolicy(old.policy.Source, p) || q.Source.Capture.ExpectedSchema != p.SchemaSHA256 || verifyActivatedCustody(old.root, child, q.Source, body.DecidedAt) != nil {
-		return bad, errRebaselineSource
+	for i, bad2 := range []bool{
+		c != body.Target.PhysicalChain,
+		c.RootReceiptSHA256 != body.Target.BaselineReceiptSHA256,
+		q.Remote.BaselineManifestSHA256 != body.Target.BaselineManifestSHA256,
+		c.KeyID != t.DeltaKeyID,
+		c.KeyEpoch != t.DeltaKeyEpoch,
+		c.PolicyEpoch != t.PolicyEpoch,
+		q.Remote.BaselineKeyID != t.KeyID,
+		q.Remote.BaselineKeyEpoch != t.KeyEpoch,
+		q.Remote.BaselinePolicyEpoch != t.PolicyEpoch,
+		q.Remote.RecoveryFingerprint != t.SourceRecoveryFingerprint,
+		q.Remote.BaselineEnvelopeSHA256 != t.EnvelopeSHA256,
+		q.Remote.DeltaEnvelopeSHA256 != t.DeltaEnvelopeSHA256,
+		q.Remote.MaxCipherBytes != t.MaxCipherBytes,
+		q.LocalWrappedSHA256 != t.DeltaLocalWrappedSHA256,
+		q.MaxChangedBytes != t.MaxChangedBytes,
+		q.RequestIntervalMillis != t.RequestIntervalMillis,
+		q.Remote.IssuedAt != p.IssuedAt,
+		q.Remote.ExpiresAt > old.policy.Remote.ExpiresAt,
+		q.Source != expectedRebaselineSourcePolicy(old.policy.Source, p),
+		q.Source.Capture.ExpectedSchema != p.SchemaSHA256,
+		verifyActivatedCustody(old.root, child, q.Source, body.DecidedAt) != nil,
+	} {
+		if bad2 {
+			return bad, fmt.Errorf("%w: target_policy_check_%d", errRebaselineSource, i)
+		}
 	}
 	return target, nil
 }
