@@ -300,8 +300,9 @@ func backupV2Restore(ctx context.Context, gate backupV2Gate, client *http.Client
 	return got, nil
 }
 
-func (c *pairingController) backupV2Enabled() bool     { return c.cfg(cfgBackupV2) == "true" }
-func (c *pairingController) legacySyncOff() bool       { return c.cfg(cfgLegacySyncLoop) == "false" }
+// Defaults when no explicit value is stored: backup v2 on, legacy loop off.
+func (c *pairingController) backupV2Enabled() bool     { return backupV2On(c.cfg(cfgBackupV2)) }
+func (c *pairingController) legacySyncOff() bool       { return legacySyncOffValue(c.cfg(cfgLegacySyncLoop)) }
 func backupV2HTTPClient() *http.Client                 { return &http.Client{Timeout: 10 * time.Minute} }
 func (c *pairingController) backupV2StatusDir() string { return strings.TrimSpace(c.cfg(cfgPairState)) }
 

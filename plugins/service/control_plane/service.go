@@ -51,14 +51,14 @@ func Module() service.Module {
 			{Key: cfgJoinR2Scratch, Description: "Optional override for the plaintext scratch root of R2 Join validation: an existing owner-only (0700) private noswap tmpfs, no symlinks, outside device state and credential dirs. Empty = ~/.local/state/wick-control-plane/join-scratch, created 0700 with a private tmpfs (nosuid,nodev,noexec; noswap when swap is active) mounted by the plugin."},
 			{Key: cfgMirrorRuntime, Description: "Physical mirror follower. Empty = runs automatically once `control_plane join` has written the root-owned /etc/wick/control-plane/mirror-follower.json; false keeps it off; true forces the old explicit switch."},
 			{Key: cfgPhysicalRuntime, Type: "checkbox", Value: "false", Description: "Request owner approval for this device’s incremental SQLite backup, verify recovery in private R2, then sync changed pages. Off by default; never authorizes another device or a full replacement backup."},
-			{Key: cfgBackupV2, Type: "checkbox", Value: "false", Description: "Backup v2: logical per-table export of the database at sqlite_path, encrypted to a node subkey (HKDF \"wick-backup-v2\" of the local-custody recovery key) and to the shared workspace key (KMS release restores on a new server), uploaded to R2 through a Gate presigned URL. Runs only when the database changed (at most every 15 minutes) plus once a day; idle = no network calls."},
+			{Key: cfgBackupV2, Type: "checkbox", Value: "true", Description: "Backup v2 (on by default; uncheck to turn off): logical per-table export of the database at sqlite_path, encrypted to a node subkey (HKDF \"wick-backup-v2\" of the local-custody recovery key) and to the shared workspace key (KMS release restores on a new server), uploaded to R2 through a Gate presigned URL. Runs only when the database changed (at most every 15 minutes) plus once a day; idle = no network calls."},
 			{Key: cfgBackupV2Exclude, Description: "Backup v2 tables to skip: comma separated names or patterns. Empty = plugin_host_calls, connector_runs, job_runs, code_mode_runs, *_runs, *_calls, *_logs. New tables are included unless they match."},
 			{Key: cfgTwoWaySync, Type: "checkbox", Value: "false", Description: "Two-way sync: capture changed rows of two-way tables at sqlite_path every minute (local scan; upload only when rows changed) and pull + merge other devices' changes every 5 minutes, last writer wins. Start a new device from a restored backup v2 snapshot. Off by default."},
 			{Key: cfgTwoWayModes, Description: "Two-way sync table modes: table=two-way|backup-only|skip, comma separated, names or patterns. Defaults: log tables (backup v2 exclude list) skip; schema_migrations, *_sessions, *_cache, *_locks, *_leases, *_queue backup-only; everything else two-way."},
 			{Key: cfgTwoWayWifiOnly, Type: "checkbox", Value: "false", Description: "Two-way sync: pause uploads and downloads while the host reports a metered network (best effort)."},
 			{Key: cfgTwoWayMetered, Type: "checkbox", Value: "false", Description: "Set by the host when the current network is metered (mobile data). WICK_NETWORK_METERED=1 works too."},
 			{Key: cfgTwoWayDailyCap, Value: "20971520", Description: "Two-way sync daily data cap in bytes (upload + download, UTC day). Reaching it pauses sync with reason changes_v2_paused_daily_byte_cap. 0 = unlimited."},
-			{Key: cfgLegacySyncLoop, Type: "checkbox", Value: "true", Description: "Old physical/rebaseline sync loop. On by default; uncheck (false) to switch it off once backup v2 has a verified backup. Nothing is deleted."},
+			{Key: cfgLegacySyncLoop, Type: "checkbox", Value: "false", Description: "Old physical/rebaseline sync loop, replaced by backup v2. Off by default (empty = off); check (true) to turn it back on. Nothing is deleted."},
 			{Key: cfgPairHeartbeat, Type: "checkbox", Value: "false", Description: "Send a proof-bound heartbeat after enrollment: ten minutes when idle with a healthy Gate wake connection, otherwise three minutes. Active work retains its shorter cadence. Disable other heartbeat supervisors first."},
 		},
 		AutoOff: service.AutoOff{Reason: "Keeps explicitly enabled device heartbeat, approved join setup and reviewed physical SQLite sync running."},
@@ -99,3 +99,10 @@ func previewHandler(cfg func(string) string) http.Handler {
 func isAdmin(r *http.Request) bool {
 	return r.Header.Get("X-Wick-User-Role") == "admin"
 }
+
+// backupV2On: empty (no explicit value) = on; only "false" turns it off.
+func backupV2On(v string) bool { return strings.TrimSpace(v) != "false" }
+
+// legacySyncOffValue: empty (no explicit value) = off; only "true" keeps the
+// old physical/rebaseline loop running.
+func legacySyncOffValue(v string) bool { return strings.TrimSpace(v) != "true" }

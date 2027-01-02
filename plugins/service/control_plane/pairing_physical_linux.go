@@ -41,7 +41,7 @@ func (c *pairingController) supervisePhysical() {
 			c.setPhysical("", "")
 			next = time.Time{}
 		} else if c.legacySyncOff() {
-			c.setPhysical("Off", "Old physical/rebaseline sync switched off (legacy_sync_loop=false); backup v2 is used instead.")
+			c.setPhysical("Off", "Old physical/rebaseline sync switched off (legacy_sync_loop is not true); backup v2 is used instead.")
 			next = time.Time{}
 		} else if !c.physicalManagesHeartbeat() {
 			c.setPhysical("Unavailable", "Protected native root custody is required.")

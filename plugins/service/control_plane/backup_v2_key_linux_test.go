@@ -139,7 +139,7 @@ func TestBackupV2V1ObjectOpens(t *testing.T) {
 
 func TestBackupV2TickStatusReasons(t *testing.T) {
 	state := t.TempDir()
-	cfg := map[string]string{cfgPairState: state, cfgPairCredential: filepath.Join(t.TempDir(), "device-key")}
+	cfg := map[string]string{cfgPairState: state, cfgPairCredential: filepath.Join(t.TempDir(), "device-key"), cfgBackupV2: "false"}
 	c := newPairingController(func(k string) string { return cfg[k] }, nil)
 	c.backupV2Tick()
 	if s := readBackupV2Status(state); s.State != "disabled" || s.Reason != "backup_v2_disabled" || s.LastCheckAt.IsZero() {
