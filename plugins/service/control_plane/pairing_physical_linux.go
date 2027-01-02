@@ -192,6 +192,7 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) time.Durati
 				stage = "unverified"
 			}
 			fmt.Fprintf(os.Stderr, "control_plane physical recovery paused stage=%s\n", stage)
+			recordPhysicalLoopCause(s.State, stage, setupErr)
 			c.setPhysical("Sync paused", "Recovery paused at "+stage+". No full upload fallback.")
 			return idleControlPlaneDelay
 		}
@@ -216,6 +217,7 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) time.Durati
 			reason = reason[:240]
 		}
 		fmt.Fprintf(os.Stderr, "control_plane physical sync paused: %s\n", reason)
+		recordPhysicalLoopCause(s.State, snapshotstream.RecoveryStage(err), err)
 		c.setPhysical("Sync paused", "Sync cycle stopped: "+reason+". Exact retry retained.")
 		return idleControlPlaneDelay
 	}
@@ -364,4 +366,26 @@ func (w physicalProgressSink) Write(p []byte) (int, error) {
 		w.controller.setPhysical(status, line)
 	}
 	return len(p), nil
+}
+
+// recordPhysicalLoopCause keeps the underlying cause of a paused cycle in a
+// root-only local file. Stage labels stay the only thing shown in status
+// surfaces; operators read this file to see which check failed.
+func recordPhysicalLoopCause(state, stage string, err error) {
+	if state == "" || err == nil {
+		return
+	}
+	cause := err
+	if inner := errors.Unwrap(err); inner != nil {
+		cause = inner
+	}
+	msg := cause.Error()
+	if len(msg) > 600 {
+		msg = msg[:600]
+	}
+	raw, e := json.Marshal(map[string]any{"at": time.Now().UTC().Format(time.RFC3339), "stage": stage, "cause": msg})
+	if e != nil {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(state, "physical-loop-cause.json"), raw, 0o600)
 }
