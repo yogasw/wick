@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {formatBytes,parseBackupV2Status,restoreTestLabel,tableTotals} from '../src/backup-v2-view.ts';
+import {formatBytes,latestUsage,parseBackupV2Status,restoreTestLabel,tableTotals} from '../src/backup-v2-view.ts';
 
 const SHA='c'.repeat(64);
 test('parses the Gate backup v2 status and derives card fields',()=>{
@@ -15,8 +15,13 @@ test('parses the Gate backup v2 status and derives card fields',()=>{
   assert.equal(formatBytes(-1),'unknown');
 });
 test('not configured and malformed responses',()=>{
-  assert.deepEqual(parseBackupV2Status({configured:false,missing:['R2_ACCOUNT_ID'],devices:[]}),{configured:false,missing:['R2_ACCOUNT_ID'],reason:null,devices:[]});
+  assert.deepEqual(parseBackupV2Status({configured:false,missing:['R2_ACCOUNT_ID'],devices:[]}),{configured:false,missing:['R2_ACCOUNT_ID'],reason:null,devices:[],twoWay:[]});
   assert.equal(parseBackupV2Status({configured:true,devices:[{device:'x',latest:{key:'k',sha256:'bad',size:1,verifiedAt:1}}]}),null);
   assert.equal(parseBackupV2Status([]),null);
   assert.equal(restoreTestLabel(null),'Not run');
+});
+test('two-way data usage per device',()=>{
+  const view=parseBackupV2Status({configured:true,devices:[],twoWay:[{device:'phone-1',head:'d'.repeat(64),commits:3,lastCommitAt:5,usage:[{day:'2027-01-01',up:1,down:2},{day:'2027-01-02',up:1024,down:2048}]}]});
+  assert.equal(view?.twoWay[0]?.commits,3);
+  assert.deepEqual(latestUsage(view!.twoWay[0]!),{day:'2027-01-02',up:1024,down:2048,total:3072});
 });

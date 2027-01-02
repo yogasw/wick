@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import StatusDetail from './StatusDetail.svelte';
   import { readOwnerBackupV2Status } from './owner-client.ts';
-  import { formatBytes, restoreTestLabel, tableTotals, type BackupV2StatusView } from './backup-v2-view.ts';
+  import { formatBytes, latestUsage, restoreTestLabel, tableTotals, type BackupV2StatusView } from './backup-v2-view.ts';
   // Backup v2: logical per-table backup pushed by the node straight to R2
   // and verified by Gate. Read-only card.
   let view = $state<BackupV2StatusView|null>(null);
@@ -55,4 +55,17 @@
     </details>
     <StatusDetail stage={d.verified ? 'verified' : 'unverified'} reason={null} updatedAt={d.verifiedAt} raw={d.raw}/>
   {/each}
+  {#if view && view.twoWay.length}
+    <h3>Two-way sync</h3>
+    <table>
+      <thead><tr><th>Device</th><th>Head</th><th>Commits</th><th>Last commit</th><th>Data (last day)</th></tr></thead>
+      <tbody>
+        {#each view.twoWay as t (t.device)}
+          {@const u = latestUsage(t)}
+          <tr><td><code>{t.device}</code></td><td><code>{t.head ? t.head.slice(0, 12) : '—'}</code></td><td>{t.commits}</td><td>{when(t.lastCommitAt)}</td>
+            <td>{u ? `${u.day}: ↑ ${formatBytes(u.up)} · ↓ ${formatBytes(u.down)}` : 'not reported'}</td></tr>
+        {/each}
+      </tbody>
+    </table>
+  {/if}
 </section>

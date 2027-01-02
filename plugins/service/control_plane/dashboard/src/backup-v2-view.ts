@@ -5,7 +5,8 @@ export interface BackupV2DeviceView {
   device:string;key:string;file:string;sha256:string;size:number;verifiedAt:number;verified:boolean;
   plainSize:number|null;tables:BackupV2Table[];nextRunAt:number|null;restoreTest:string|null;raw:unknown
 }
-export interface BackupV2StatusView {configured:boolean;missing:string[];reason:string|null;devices:BackupV2DeviceView[]}
+export interface TwoWayDeviceView {device:string;head:string;commits:number;lastCommitAt:number|null;usage:{day:string;up:number;down:number}[]}
+export interface BackupV2StatusView {configured:boolean;missing:string[];reason:string|null;devices:BackupV2DeviceView[];twoWay:TwoWayDeviceView[]}
 
 const int=(v:unknown,min=0)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=min;
 
@@ -25,7 +26,10 @@ export function parseBackupV2Status(body:unknown):BackupV2StatusView|null{
       plainSize:int(s?.plainSize)?s.plainSize:null,tables,nextRunAt:int(s?.nextRunAt,1)?s.nextRunAt:null,
       restoreTest:typeof s?.restoreTest==='string'?s.restoreTest:null,raw:d});
   }
-  return {configured:b.configured,missing,reason:typeof b.reason==='string'?b.reason:null,devices};
+  const twoWay:TwoWayDeviceView[]=Array.isArray(b.twoWay)?b.twoWay.flatMap((d:any)=>typeof d?.device==='string'?[{device:d.device,head:typeof d.head==='string'?d.head:'',
+    commits:int(d.commits)?d.commits:0,lastCommitAt:int(d.lastCommitAt,1)?d.lastCommitAt:null,
+    usage:Array.isArray(d.usage)?d.usage.filter((u:any)=>typeof u?.day==='string'&&int(u.up)&&int(u.down)):[]}]:[]):[];
+  return {configured:b.configured,missing,reason:typeof b.reason==='string'?b.reason:null,devices,twoWay};
 }
 
 export function formatBytes(n:number):string{
@@ -44,4 +48,10 @@ export function tableTotals(tables:BackupV2Table[]){
 export function restoreTestLabel(v:string|null):string{
   if(v==='local_ok')return 'Passed (node decrypted and opened the backup)';
   return v?v:'Not run';
+}
+
+/** Today's (last reported day) data usage of a device, up + down. */
+export function latestUsage(d:TwoWayDeviceView){
+  const u=d.usage.at(-1);
+  return u?{day:u.day,up:u.up,down:u.down,total:u.up+u.down}:null;
 }
