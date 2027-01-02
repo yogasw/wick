@@ -283,9 +283,12 @@ func (a RebaselineValidationAssignment) Valid() bool {
 }
 
 type NativeRuntimeObservation struct {
-	PhysicalDelta        string                          `json:"physicalDelta"`
-	R2Restore            string                          `json:"r2Restore"`
-	LogicalSync          string                          `json:"logicalSync"`
+	PhysicalDelta string `json:"physicalDelta"`
+	R2Restore     string `json:"r2Restore"`
+	LogicalSync   string `json:"logicalSync"`
+	// LegacySync is "on" or "off": the old physical/rebaseline loop switch
+	// (legacy_sync_loop). Optional; Gate ignores an unknown value.
+	LegacySync           string                          `json:"legacySync,omitempty"`
 	RebaselineValidation *RebaselineValidationAssignment `json:"-"`
 	SyncWake             *SyncRequest                    `json:"-"`
 }

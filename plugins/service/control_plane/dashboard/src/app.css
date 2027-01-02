@@ -241,6 +241,9 @@ main { max-width:760px; min-width:0; margin:auto; padding:30px 20px calc(105px +
 .device-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; padding:12px 0; border-top:1px solid var(--line); border-bottom:1px solid var(--line); font-size:.82rem; }
 .device-metrics dt { margin-bottom:4px; }
 .device-metrics dd { overflow-wrap:anywhere; }
+.device-backup-v2 dd strong { color:var(--ink); }
+.legacy-sync-off dd { color:var(--sub); }
+.legacy-sync-off pre { max-height:16rem; overflow:auto; font-size:.72rem; }
 .device-metrics small { margin-top:4px; font-size:.72rem; }
 .device-row-actions { display:flex; flex-wrap:wrap; gap:8px; }
 .device-row-actions button { min-height:44px; }

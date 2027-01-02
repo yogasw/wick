@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {formatBytes,latestUsage,parseBackupV2Status,restoreTestLabel,tableTotals} from '../src/backup-v2-view.ts';
+import {formatBytes,latestUsage,legacySyncCollapsed,parseBackupV2Status,restoreTestLabel,tableTotals} from '../src/backup-v2-view.ts';
 
 const SHA='c'.repeat(64);
 test('parses the Gate backup v2 status and derives card fields',()=>{
@@ -24,4 +24,13 @@ test('two-way data usage per device',()=>{
   const view=parseBackupV2Status({configured:true,devices:[],twoWay:[{device:'phone-1',head:'d'.repeat(64),commits:3,lastCommitAt:5,usage:[{day:'2027-01-01',up:1,down:2},{day:'2027-01-02',up:1024,down:2048}]}]});
   assert.equal(view?.twoWay[0]?.commits,3);
   assert.deepEqual(latestUsage(view!.twoWay[0]!),{day:'2027-01-02',up:1024,down:2048,total:3072});
+});
+
+test('legacy cards collapse when the node reports the old loop off, or backup v2 is verified and the loop is not running',()=>{
+  assert.equal(legacySyncCollapsed({physicalDelta:'syncing',legacySync:'off'},null),true);
+  assert.equal(legacySyncCollapsed({physicalDelta:'off',legacySync:'on'},{verified:true}),false);
+  assert.equal(legacySyncCollapsed({physicalDelta:'off'},{verified:true}),true);
+  assert.equal(legacySyncCollapsed(undefined,{verified:true}),true);
+  assert.equal(legacySyncCollapsed({physicalDelta:'paused'},{verified:true}),false);
+  assert.equal(legacySyncCollapsed({physicalDelta:'off'},null),false);
 });

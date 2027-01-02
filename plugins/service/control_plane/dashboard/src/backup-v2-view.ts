@@ -55,3 +55,12 @@ export function latestUsage(d:TwoWayDeviceView){
   const u=d.usage.at(-1);
   return u?{day:u.day,up:u.up,down:u.down,total:u.up+u.down}:null;
 }
+
+/** Collapse the old DB delta / Rebaseline / Join / Data match cards: the node
+ * reports legacy_sync_loop off, or (older node, no report) backup v2 is
+ * verified for it and the old loop is not running. */
+export function legacySyncCollapsed(runtime:{physicalDelta?:string;legacySync?:string}|null|undefined,backup:Pick<BackupV2DeviceView,'verified'>|null|undefined):boolean{
+  if(runtime?.legacySync==='off')return true;
+  if(runtime?.legacySync==='on')return false;
+  return backup?.verified===true&&(!runtime||runtime.physicalDelta==='off');
+}

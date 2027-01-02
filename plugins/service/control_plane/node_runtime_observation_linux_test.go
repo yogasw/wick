@@ -44,3 +44,15 @@ func TestNativeRuntimeCodesAreInSharedList(t *testing.T) {
 		t.Fatal("shared list lookup broken")
 	}
 }
+
+func TestNativeRuntimeReportsLegacySync(t *testing.T) {
+	cfg := map[string]string{}
+	c := newPairingController(func(k string) string { return cfg[k] }, nil)
+	if got := c.nativeRuntimeObservation().LegacySync; got != "off" {
+		t.Fatalf("empty legacy_sync_loop must report off, got %q", got)
+	}
+	cfg[cfgLegacySyncLoop] = "true"
+	if got := c.nativeRuntimeObservation().LegacySync; got != "on" {
+		t.Fatalf("legacy_sync_loop=true must report on, got %q", got)
+	}
+}

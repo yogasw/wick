@@ -6,6 +6,7 @@
   import BackupOwnerSetup from './BackupOwnerSetup.svelte';
   import BackupProgress from './BackupProgress.svelte';
   import BackupV2Card from './BackupV2Card.svelte';
+  import { formatBytes, legacySyncCollapsed, type BackupV2StatusView } from './backup-v2-view.ts';
   import LogicalMappingSetup from './LogicalMappingSetup.svelte';
   import WorkspaceKMSSetup from './WorkspaceKMSSetup.svelte';
   import RebaselineStatus from './RebaselineStatus.svelte';
@@ -16,7 +17,7 @@
   import WorkspaceRecoveryDeposit from './WorkspaceRecoveryDeposit.svelte';
   import {
     loadOwnerOverview, loadOwnerAudit, readOwnerKMSRegistration, readOwnerWorkspaceRecoveryDeposit, readOwnerPhysicalSetup, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, requestOwnerMatchRecheck, syncRequestable,
-    createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, pairingLabel, LOGOUT_PATH,
+    createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, readOwnerBackupV2Status, pairingLabel, LOGOUT_PATH,
   } from './owner-client.ts';
   import { authorizeJoinPasskey, resumeOwnerJoin, approveSuccessorJoin, approveJoinR2Restore, approveOwnerPolicy } from './owner-policy-stepup.ts';
   import { routeFromHash } from './owner-navigation.ts';
@@ -144,6 +145,11 @@
   }
   let state = $state('loading');
   let nodes = $state<OwnerNode[]>([]);
+  // Backup v2 per device (same Gate read as the Storage card). Failure keeps
+  // the last view; the Storage card shows the raw error.
+  let backupV2 = $state<BackupV2StatusView|null>(null);
+  async function refreshBackupV2(){ try { backupV2 = await readOwnerBackupV2Status(); } catch { /* shown on the Storage card */ } }
+  const backupV2For = (id:string) => backupV2?.devices.find(d => d.device === id) ?? null;
   let pendingRevocations = $state(0);
   let events = $state<OwnerEvent[]>([]);
   let controller: AbortController|undefined;
@@ -523,6 +529,7 @@
       if (active !== controller || !online) return;
       if(!quiet){kmsSummaries={}; recoverySummaries={}; physicalSummaries={};summaryRefreshEpoch++;}
       nodes = result.nodes;
+      void refreshBackupV2();
       pendingRevocations = result.pendingRevocations ?? 0;
       if(includeAudit)events = result.events;
       mode = result.mode;
@@ -1025,8 +1032,8 @@
     {/if}
 
     {#if route === 'storage' && state === 'ready'}
-      <BackupProgress {nodes}/>
       <BackupV2Card/>
+      <BackupProgress {nodes}/>
       <section class="card worker-overview" aria-labelledby="storage-live-status">
         <div><p class="eyebrow">Destination</p><h2 id="storage-live-status">{storageConnected ? storageUsage.bucketName : storageState === 'unavailable' ? 'R2 metadata unavailable' : 'No R2 destination connected'}</h2><p>{storageConnected ? 'Read-only bucket metadata is verified. This is not evidence that native sync or restore is enabled.' : 'Storage usage is unavailable until a private destination and its authorized metadata service are connected. Device pairing and R2 configuration are separate steps.'}</p></div>
         <span class="badge" class:positive={storageConnected} class:caution={!storageConnected}>{storageConnected ? 'Metadata only' : storageState === 'loading' ? 'Checking…' : 'Setup required'}</span>
@@ -1116,7 +1123,9 @@
             {@const kmsLabel = kmsSummaryLabel(node.id)}
             {@const pendingApprovals = approvalsFor(node)}
             {@const needsJoinApproval = pendingApprovals.includes('join')}
-            {@const needsRuntimeSetup = runtimeSetupFor(node)}
+            {@const bv2 = backupV2For(node.id)}
+            {@const legacyOff = legacySyncCollapsed(node.nativeRuntime, bv2)}
+            {@const needsRuntimeSetup = runtimeSetupFor(node) && !legacyOff}
             {@const needsJoinRetry = joinRetryFor(node)}
             {@const adminLink = node.wickAdminOrigin ? node.wickAdminOrigin+'/manager/services/control_plane' : null}
             {@const recipientLinks=(node.logicalJoins??[]).filter(j=>j.role==='source' && j.match!=='match').flatMap(j=>{
@@ -1170,11 +1179,17 @@
                 <p class="device-next-step">Enable <strong>Physical delta runtime</strong> on {node.label} before approving its exact backup scope in Gate. {#if !adminLink}Open Wick Manager → Control Plane.{/if}</p>
               {/if}
               <dl class="device-metrics">
+                <div class="device-backup-v2"><dt>Backup v2</dt><dd>{#if bv2}<strong>{bv2.verified ? '✓ Verified' : 'Not verified'}</strong> · {formatBytes(bv2.size)}<small>{localTime(bv2.verifiedAt)}</small>{:else}No verified backup yet{/if}</dd></div>
                 <div><dt>Last ping</dt>
                   {#if node.lastSeen === null}<dd>Never</dd>
                   {:else}<dd><time datetime={new Date(node.lastSeen).toISOString()} title={localTime(node.lastSeen)}>{node.lastSeen > now + 60_000 ? 'Clock differs' : relativeTime(node.lastSeen, now)}</time><small>{localTime(node.lastSeen)}</small></dd>{/if}
                 </div>
-                {#if infrastructure?.physicalOwnerSetup || !infrastructure?.syncRequests}
+                {#if legacyOff}
+                  <div class="legacy-sync-off"><dt>Legacy sync</dt><dd>off (replaced by Backup v2)
+                    <details><summary>Old status</summary><pre>{JSON.stringify({nativeRuntime:node.nativeRuntime??null,physicalSetup:physicalSummaries[node.id]??null,
+                      rebaseline:node.rebaseline??null,rebaselineBlockedStage:node.rebaselineBlockedStage??null,rebaselineAuto:node.rebaselineAuto??null,
+                      logicalJoins:node.logicalJoins??[]},null,2)}</pre></details></dd></div>
+                {:else if infrastructure?.physicalOwnerSetup || !infrastructure?.syncRequests}
                   <div><dt>DB delta</dt><dd>{deviceDeltaStageLabel(devicePhysicalDeltaLabel(node,infrastructure?.physicalOwnerSetup,physicalSummaries[node.id],now,online),node,rebaselineFresh()&&!!rebaselinePeer(node,nodes),now)}
                     <StatusDetail stage={node.nativeRuntime?.physicalDelta??'not-reported'} reason={physicalSummaries[node.id]?.status??null}
                       updatedAt={node.nativeRuntime?.observedAt??physicalSummaries[node.id]?.checkedAt??null}
@@ -1182,10 +1197,12 @@
                 {:else}
                   <div><dt>Sync now</dt><dd>{deviceSyncLabel(node)}</dd></div>
                 {/if}
+                {#if !legacyOff}
                 <div><dt>Data match</dt><dd>{deviceMatchLabel(node)}{#if deviceMatchLabel(node)==='Not verified'}<small>{deviceMatchBlocker(node) ?? 'Waiting for verified evidence'}</small>{/if}
                   <StatusDetail stage={(node.logicalJoins??[]).map(j=>j.match).join(',')||'no-join'}
                     reason={(node.logicalJoins??[]).find(j=>j.matchRecheck)?.matchRecheck?.status??null} {updatedAt}
                     raw={(node.logicalJoins??[]).map(j=>({peerId:j.peerId,match:j.match,dataMatch:j.dataMatch??null,matchRecheck:j.matchRecheck??null}))}/></dd></div>
+                {/if}
                 {#if expandedDevice===node.id&&node.joinSuccessor&&pendingApprovals.includes('successor')}
                 <section class="callout" id={'successor:'+node.id} tabindex="-1" aria-label="Current backup restore review">
                   <strong>Current backup restore</strong><p>The previous authorization expired. Keep this existing paired device and recovery key.</p>
@@ -1195,13 +1212,14 @@
                   <button type="button" class="primary" disabled={resumePending!==null} onclick={()=>void submitSuccessor(node)}>{resumePending===node.id?'Waiting for passkey…':'Approve current backup restore'}</button>
                 </section>
               {/if}
-              {#if node.logicalJoins?.length}<div><dt>Join</dt><dd>{deviceJoinLabel(node)}{#if deviceJoinEvidenceObservation(node) ?? deviceRestoreObservation(node,now,online)}<small>{deviceJoinEvidenceObservation(node) ?? deviceRestoreObservation(node,now,online)}</small>{/if}
+              {#if node.logicalJoins?.length && !legacyOff}<div><dt>Join</dt><dd>{deviceJoinLabel(node)}{#if deviceJoinEvidenceObservation(node) ?? deviceRestoreObservation(node,now,online)}<small>{deviceJoinEvidenceObservation(node) ?? deviceRestoreObservation(node,now,online)}</small>{/if}
                 <StatusDetail stage={node.logicalJoins.map(j=>j.r2Restore??j.state).join(',')}
                   reason={node.logicalJoins.find(j=>j.stateReason||j.r2RestoreReason)?.stateReason??node.logicalJoins.find(j=>j.r2RestoreReason)?.r2RestoreReason??null}
                   {updatedAt} raw={node.logicalJoins.map(j=>({peerId:j.peerId,role:j.role,state:j.state,stateReason:j.stateReason??null,
                     r2Restore:j.r2Restore??null,r2RestoreReason:j.r2RestoreReason??null,r2RestoreRowObservation:j.r2RestoreRowObservation??null,
                     mapping:j.mapping,resumeAvailable:j.resumeAvailable,runtimeRestore:node.nativeRuntime?.r2Restore??null}))}/></dd></div>{/if}
-                {#if infrastructure?.rebaselineOwnerSetup && node.rebaseline}
+                {#if legacyOff}
+                {:else if infrastructure?.rebaselineOwnerSetup && node.rebaseline}
                   <div><dt>{node.rebaseline.role==='source'?'Rebaseline':'Detached validation'}</dt><dd>{rebaselineFresh()&&rebaselinePeer(node,nodes)?rebaselineObservedLabel(node.rebaseline,now):'Status unavailable · refresh'}
                     <StatusDetail stage={node.rebaseline.status} reason={node.rebaselineAuto?.reason??null}
                       updatedAt={(node.rebaseline.progress?.checkedAt??node.rebaseline.committed?.activatedAt??node.rebaseline.committed?.validatedAt??node.rebaseline.issuedAt)*1000}
@@ -1219,7 +1237,7 @@
                 {/if}
                 <div><dt>RKMS</dt><dd>{health === 'revoked' ? 'Revoked' : infrastructure?.kmsRegistration ? kmsLabel : 'Unavailable'}</dd></div>
               </dl>
-              {#if infrastructure?.rebaselineOwnerSetup && node.rebaseline?.role==='source'}
+              {#if infrastructure?.rebaselineOwnerSetup && node.rebaseline?.role==='source' && !legacyOff}
                 <DeltaProgress {node} current={rebaselineFresh()&&!!rebaselinePeer(node,nodes)} {now}/>
               {/if}
               {#if node.rebaselineContinuation&&rebaselineFresh()}

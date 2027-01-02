@@ -21,8 +21,13 @@ func (c *pairingController) nativeRuntimeObservation() nodeclient.NativeRuntimeO
 	}
 	restoreEnabled := c.joinR2RuntimeEnabled()
 	restoreCode := restoreRuntimeCode(restoreEnabled, c.joinR2Status)
+	legacy := "on"
+	if c.legacySyncOff() {
+		legacy = "off"
+	}
 	return nodeclient.NativeRuntimeObservation{PhysicalDelta: runtimeCode("physicalDelta", physicalCode, "starting"),
-		R2Restore: runtimeCode("r2Restore", restoreCode, "retry"), LogicalSync: "off"} // continuous logical sync was removed
+		R2Restore: runtimeCode("r2Restore", restoreCode, "retry"), LogicalSync: "off", // continuous logical sync was removed
+		LegacySync: legacy}
 }
 
 // runtime-status.json is the single list of advisory codes (and their owner
@@ -52,6 +57,8 @@ func physicalRuntimeCode(enabled bool, status string) string {
 		return "off"
 	}
 	switch status {
+	case "Off": // legacy_sync_loop is off (supervisePhysical)
+		return "off"
 	case "Waiting for owner", "Approval finalizing":
 		return "waiting-approval"
 	case "Setup required", "Setup unavailable", "Unavailable":
