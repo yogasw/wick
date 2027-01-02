@@ -1095,6 +1095,34 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
         return bytes;
     }finally{store.remove("chunk:lease:"+lease);}
   }
+  // Bulk validator range: one full staged fence before and after the batch
+  // instead of two per chunk. Each read keeps its own lease, which the storage
+  // Worker still authorizes per object; the lease itself is rechecked locally.
+  async function readStagedRebaselineChunks(access:RebaselineValidationAccess,start:number,chunkSHA256s:string[]){
+    if(typeof read!=="function"||!Number.isSafeInteger(start)||start<0||!Array.isArray(chunkSHA256s)||chunkSHA256s.length<1||
+      chunkSHA256s.length>8||!chunkSHA256s.every(h=>typeof h==="string"&&hash.test(h)))throw deny();
+    const digest=access?.permit?.body?.manifestSHA256,{r}=await checkedStagedValidation(access,digest),
+      entries=chunkSHA256s.map((h,j)=>{const e=entry(r.manifest,digest,start+j);if(e.chunkSHA256!==h)throw deny();return e;}),
+      leases=entries.map(()=>crypto.randomUUID());
+    store.atomic(tx=>{
+      const current=tx.get<Row>(manifestKey(digest))!;
+        exactStagedReceipt(tx,current,digest);
+      if(JSON.stringify(current)!==JSON.stringify(r)||lineage(tx,current.manifest)!==r.lineage)throw deny();
+      entries.forEach((e,j)=>reserveLease(tx,leases[j],digest,start+j,"read",undefined,access));
+    });
+    try{
+      const parts=await Promise.all(entries.map(async(e,j)=>{
+        const bytes=await read(e,leases[j]);
+        if(!(bytes instanceof Uint8Array)||bytes.byteLength!==Math.min(CHUNK_BYTES,r.manifest.cipherBytes-(start+j)*CHUNK_BYTES))throw deny();
+        await verifyBodyHash(bytes,e.chunkSHA256);
+        const {l}=checkLease(leases[j],"read");
+        if(l.index!==start+j||l.digest!==digest)throw deny();
+        return bytes;
+      }));
+      await checkedStagedValidation(access,digest);
+      return parts;
+    }finally{for(const l of leases)store.remove("chunk:lease:"+l);}
+  }
   async function readChunk(digest:string,index:number,chunkSHA256:string,credential:unknown) {
     if(typeof read!=="function")throw deny();
     const r=row(digest),e=entry(r.manifest,digest,index);
@@ -1440,7 +1468,7 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     return await rebaseline.readiness?.()===true?null:"readiness-graph";
   }
   return {rebaselineReady:async()=>await rebaselineReadinessStage()===null,rebaselineReadinessStage,
-      readStagedRebaselineEvidence,stagedValidationFence,readStagedRebaselineChunk,stageRebaseline,rebaselineStaged,decisionPhase,activateRebaseline,
+      readStagedRebaselineEvidence,stagedValidationFence,readStagedRebaselineChunk,readStagedRebaselineChunks,stageRebaseline,rebaselineStaged,decisionPhase,activateRebaseline,
       activeRebaselineJoinEvidence,rebaselineOwnerEvidence,finalizedSourceActivation,abortRebaseline,finalizeRebaseline,
       retainedDecision,durableActivation,preparedMatches,setRule,initialApproved,begin,status,operation,ensure,
       ensureRange,authorizeLease,commit,receipt,renewReceipt,readChunk,readJoinManifest,readJoinChunk,joinCommittedChunk,

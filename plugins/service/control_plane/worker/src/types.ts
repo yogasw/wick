@@ -169,7 +169,7 @@ export interface WorkerEnv {
   GATE_KMS_UNLOCK_POLICY_ENABLED?:string
   KMS_NODE_APPROVAL?:{stageRegistration?(intent:unknown,credential:unknown,encryptedBundles:unknown):Promise<unknown>;requestRoutine(intent:unknown,credential:unknown):Promise<unknown>;releaseRoutine(intent:unknown,credential:unknown,sessionPublic:string,sessionSignature:string):Promise<unknown>}
   JOIN_R2_ENVELOPE?:JoinR2EnvelopeRPC&{rebaselineValidation?(operation:string,intent:string,credential:string,
-      body?:Uint8Array):Promise<string|Uint8Array>}
+      body?:Uint8Array):Promise<string|Uint8Array>;rebaselineValidationBulk?(request:string):Promise<Uint8Array>}
   JOIN_R2_CHUNK_READER?:JoinR2ChunkRPC
   JOIN_R2_RESTORE_OWNER?:{approve(intent:JoinRestoreIntent,decision:DatabaseJoinDecision,recipient:JoinRecipient,proof:JoinOwnerProof):Promise<unknown>;status?(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<{state:string;renewalScope?:JoinRestoreRenewalScope;recoveryIdentity?:JoinRecoveryIdentity;preview?:{connectorCount:number;customDefinitionCount:number;verifiedAt:number}}>}
   JOIN_R2_SOURCE_EVIDENCE?:{evidence(workspace:string,source:string,dataset:string,graph:string):Promise<JoinSourceEvidence|null>}

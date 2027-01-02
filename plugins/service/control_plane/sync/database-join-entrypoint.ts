@@ -204,7 +204,7 @@ export class JoinAuthorityRegistry extends DurableObject<Env>{
     const authority:ReturnType<typeof createRebaselineValidationAuthority>=createRebaselineValidationAuthority({
         store:new SQLiteStore(ctx.storage),workspace:w,graphId,...deps,verifyCurrentApproval,permitPin,
      readStagedEvidence:async a=>decodeRebaselineRPC(await chunk.readStagedRebaselineEvidence(a),262144),stagedValidationFence:(...a)=>
-       chunk.stagedValidationFence(...a),readStagedChunk:(...a)=>chunk.readStagedRebaselineChunk(...a),
+       chunk.stagedValidationFence(...a),readStagedChunk:(...a)=>chunk.readStagedRebaselineChunk(...a),readStagedChunks:(...a)=>chunk.readStagedRebaselineChunks(...a),
      retainedActivation:async a=>decodeRebaselineRPC(await chunk.retainedRebaselineDecision(a),262144),rewrapStagedWorkspace:(a,evidence)=>
        env.WORKSPACE_RECOVERY_REWRAPPER!.rewrapRebaseline!(a,JSON.stringify(evidence)),
      authenticate:async(workspace,node,intent,credential)=>{
@@ -252,6 +252,12 @@ export class JoinAuthorityRegistry extends DurableObject<Env>{
      return (await this.#validationAccess()).validationStatus(orderedRebaselineRPCApproval(a),orderedRebaselineRPCActivation(r));}
  // Existing machine-only private entrypoint, fixed operation family. No
  // source-facing permit/envelope, owner generic read or new Worker binding.
+ // Token-keyed bulk range read after one open_bulk proof pass. The raw
+ // request is canonical JSON {operationId,token,start,count}; no credential.
+ async rebaselineValidationBulk(rawRequest:unknown){
+  const grant=await this.#validationAccess().catch(()=>{throw Error("rebaseline_denied:signer_authority_unavailable");});
+  return grant.readChunksBulk(rawRequest);
+ }
  async rebaselineValidation(operation:string,rawIntent:unknown,credential:unknown,body?:Uint8Array){
   const grant=await this.#validationAccess().catch(()=>{throw Error("rebaseline_denied:signer_authority_unavailable");});
   const intent=decodeRebaselineRPC(rawIntent,4096),cred=decodeRebaselineRPC(credential,4096);
@@ -261,6 +267,7 @@ export class JoinAuthorityRegistry extends DurableObject<Env>{
    case "read_manifest":return JSON.stringify(await grant.readManifest(intent,cred));
    case "read_envelope":return grant.readEnvelope(intent,cred);
    case "read_chunk":return grant.readChunk(intent,cred);
+   case "open_bulk":return JSON.stringify(await grant.openBulk(intent,cred));
    case "report":{
     if(!(body instanceof Uint8Array)||body.byteLength<1||body.byteLength>4096)throw Error("rebaseline_denied:signer_report_body");
     const accepted=await grant.report(intent,new TextDecoder("utf-8",{fatal:true}).decode(body),cred),ref=
@@ -360,6 +367,7 @@ export class PrivateJoinR2RestoreAccess extends WorkerEntrypoint<Env>{
 export class PrivateJoinR2Envelope extends WorkerEntrypoint<Env>{
  rebaselineValidation(operation:string,rawIntent:unknown,credential:unknown,body?:Uint8Array){
      return registry(this.env).rebaselineValidation(operation,rawIntent,credential,body);}
+ rebaselineValidationBulk(rawRequest:unknown){return registry(this.env).rebaselineValidationBulk(rawRequest);}
  poll(actor:string,c:unknown,ticketHash?:string){return registry(this.env).pollRestore(actor,c,ticketHash);}
  publish(p:JoinRestoreProof,b:Uint8Array,c:unknown){return registry(this.env).publishRestoreEnvelope(p,b,c);}
  read(p:JoinRestoreProof,c:unknown){return registry(this.env).readRestoreEnvelope(p,c);}

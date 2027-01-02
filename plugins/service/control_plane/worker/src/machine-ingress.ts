@@ -324,11 +324,43 @@ async function rebaselineSourceMachineFetch(request:Request,env:WorkerEnv):Promi
     return error("rebaseline_unavailable",403);
   }
 }
+// Token-keyed bulk range read after one open_bulk proof pass. The token is a
+// short-lived capability for one operation's staged chunks only; the signer
+// rechecks it, the durable permit and the staged fence on every request.
+async function rebaselineValidatorBulkFetch(request:Request,env:WorkerEnv):Promise<Response>{
+  const denied=await backupMachineAdmission(request,env);
+    if(denied)return denied;
+  try{
+    const raw=unbase64(request.headers.get("Wick-Rebaseline-Validation-Bulk")??"",512);
+    let r:any;
+    try{r=JSON.parse(raw);}catch{throw Error("rebaseline_denied:gate_bulk_header_shape");}
+    if(!r||typeof r!=="object"||Array.isArray(r)||JSON.stringify(r)!==raw||JSON.stringify(r)!==JSON.stringify({operationId:r.operationId,
+      token:r.token,start:r.start,count:r.count})||typeof r.operationId!=="string"||!/^[a-f0-9]{64}$/u.test(r.operationId)||
+      typeof r.token!=="string"||!/^[A-Za-z0-9_-]{43}$/u.test(r.token)||!Number.isInteger(r.start)||r.start<0||r.start>=512||
+      !Number.isInteger(r.count)||r.count<1||r.count>8)throw Error("rebaseline_denied:gate_bulk_header_shape");
+    await requireEmptyBody(request);
+    if(typeof env.JOIN_R2_ENVELOPE?.rebaselineValidationBulk!=="function")throw Error("rebaseline_denied:gate_bulk_unavailable");
+    const result=await env.JOIN_R2_ENVELOPE.rebaselineValidationBulk(raw);
+    if(!(result instanceof Uint8Array)||result.byteLength<1||result.byteLength>r.count*1048576)
+      throw Error("rebaseline_denied:gate_bulk_bytes_mismatch");
+    return new Response(Uint8Array.from(result),{headers:{"content-type":"application/octet-stream","cache-control":"no-store"}});
+  }catch(e){
+    const name=e instanceof Error?e.message:"";
+    console.warn(JSON.stringify({event:"rebaseline_validation_gate_error",operation:"read_chunks",
+      message:name.replace(/[^A-Za-z0-9_:. -]/gu,"?").slice(0,220)}));
+    if(/^rebaseline_denied:[a-z0-9_-]{1,96}$/u.test(name))return error(name,403);
+    return error("rebaseline_unavailable",403);
+  }
+}
 async function rebaselineValidatorMachineFetch(request:Request,env:WorkerEnv):Promise<Response>{
   const origin=gateMachineOrigin(env),operation=
     new URL(request.url).pathname.slice(rebaselineValidatorPrefix.length),hash=/^[a-f0-9]{64}$/u;
+  if(origin&&request.method==="POST"&&operation==="read_chunks"&&request.url===origin+rebaselineValidatorPrefix+operation&&
+    env.GATE_REBASELINE_OWNER_SETUP_ENABLED==="true"&&env.GATE_OWNER_POLICY_STEPUP_ENABLED==="true"&&
+    gateMachineEnabled(env)&&env.ENROLLED_SYNC_CHUNK_IDENTITY==="true"&&
+    typeof env.JOIN_R2_ENVELOPE?.rebaselineValidationBulk==="function")return rebaselineValidatorBulkFetch(request,env);
   if(!origin||request.method!=="POST"||request.url!==origin+rebaselineValidatorPrefix+operation||!["poll",
-    "read_manifest","read_envelope","read_chunk","report"].includes(operation)||
+    "read_manifest","read_envelope","read_chunk","report","open_bulk"].includes(operation)||
     env.GATE_REBASELINE_OWNER_SETUP_ENABLED!=="true"||env.GATE_OWNER_POLICY_STEPUP_ENABLED!=="true"||
     !gateMachineEnabled(env)||env.ENROLLED_SYNC_CHUNK_IDENTITY!=="true"||
     typeof env.JOIN_R2_ENVELOPE?.rebaselineValidation!=="function")return error("not_found",404);
@@ -398,7 +430,10 @@ async function rebaselineValidatorMachineFetch(request:Request,env:WorkerEnv):Pr
         Object.keys(receipt).length!==2||!Array.isArray(receipt.claims)||receipt.claims.length!==16||
         typeof receipt.signature!=="string"||await physicalHex(JSON.stringify(receipt))!==i.receiptSHA256)throw Error("rebaseline_denied:gate_validation_manifest_mismatch");
       out={manifest,receipt:{claims:receipt.claims,signature:receipt.signature},envelopeDigest:r.envelopeDigest};
-    }else if(operation==="report"&&Object.keys(r).length===2&&r.status==="accepted"&&
+    }else if(operation==="open_bulk"&&Object.keys(r).length===3&&typeof r.token==="string"&&
+      /^[A-Za-z0-9_-]{43}$/u.test(r.token)&&Number.isSafeInteger(r.expiresAt)&&(r.expiresAt as number)>Math.floor(Date.now()/1000)&&
+      r.maxChunks===8)out={token:r.token,expiresAt:r.expiresAt,maxChunks:r.maxChunks};
+    else if(operation==="report"&&Object.keys(r).length===2&&r.status==="accepted"&&
       r.reportSHA256===i.reportSHA256)out={status:"accepted",reportSHA256:r.reportSHA256};
     else throw Error("rebaseline_denied:gate_validation_response_shape_"+operation);
     const text=goJSON(out);

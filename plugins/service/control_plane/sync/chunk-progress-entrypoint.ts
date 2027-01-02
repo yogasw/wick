@@ -185,6 +185,9 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
   readStagedRebaselineChunk(...a:Parameters<typeof this.progress.readStagedRebaselineChunk>){
       a[0]=orderedRebaselineRPCValidationAccess(a[0]);
       return this.progress.readStagedRebaselineChunk(...a);}
+  readStagedRebaselineChunks(...a:Parameters<typeof this.progress.readStagedRebaselineChunks>){
+      a[0]=orderedRebaselineRPCValidationAccess(a[0]);
+      return this.progress.readStagedRebaselineChunks(...a);}
   // Begin/commit/stage/activation re-verify the approval through the owner,
   // envelope and replica authorities; one owner proof scope per call keeps
   // that to a single physical proof pass instead of one per callback.
