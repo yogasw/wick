@@ -4,11 +4,10 @@
   import {canonicalPhysicalOwnerProposal} from '../../sync/physical-owner-contract.ts';
   import type { OwnerNode, OwnerEvent, OwnerInfrastructure, RegistrationView, PairingSetup, StorageUsage, StorageResult, PendingRevocation } from './owner-client.ts';
   import BackupV2Card from './BackupV2Card.svelte';
-  import { backupV2RequestLine, formatBytes, type BackupV2StatusView } from './backup-v2-view.ts';
+  import { backupV2RequestLine, deviceBackupSummary, formatBytes, type BackupV2StatusView } from './backup-v2-view.ts';
   import WorkspaceKMSSetup from './WorkspaceKMSSetup.svelte';
   import StatusDetail from './StatusDetail.svelte';
   import {rebaselineBlockedLabel,rebaselineObservedLabel,rebaselineRef,rebaselineRefKey} from './rebaseline-status.ts';
-  import WorkspaceRecoveryDeposit from './WorkspaceRecoveryDeposit.svelte';
   import {
     loadOwnerOverview, loadOwnerAudit, readOwnerKMSRegistration, readOwnerWorkspaceRecoveryDeposit, readOwnerPhysicalSetup, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, requestOwnerMatchRecheck, syncRequestable,
     createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, readOwnerBackupV2Status, requestOwnerBackupV2, pairingLabel, LOGOUT_PATH,
@@ -16,7 +15,6 @@
   import { authorizeJoinPasskey, resumeOwnerJoin, approveSuccessorJoin, approveJoinR2Restore, approveOwnerPolicy } from './owner-policy-stepup.ts';
   import { routeFromHash } from './owner-navigation.ts';
   import { sourceRepository, sourceRoot, workerRoles as setupRoles, roleConfigured, deploymentBrief } from './worker-setup.ts';
-  import { storageSources, storageSetupBrief } from './storage-setup.ts';
   import {
     relativeTime,
     summarizeNodes,
@@ -89,11 +87,11 @@
   let mutationController: AbortController|undefined;
 
   const sections = [
-    { id: 'overview', label: 'Home', eyebrow: 'Workspace overview', icon: 'M3 10l9-7 9 7v11H3zM9 21v-7h6v7', title: 'Wick Gate', description: 'Devices are where Wick runs. R2 is where snapshots are stored. Manage them separately here.' },
-    { id: 'devices', label: 'Devices', eyebrow: 'Device registry', icon: 'M3 5h18v12H3zM8 21h8m-4-4v4', title: 'Devices', description: 'Manage Wick devices, keys and sync.' },
-    { id: 'storage', label: 'R2', eyebrow: 'Object storage', icon: 'M7 18H6a4 4 0 1 1 .8-7.9A6 6 0 0 1 18 9a4.5 4.5 0 0 1 .5 9H17m-5-7v10m-3-7 3-3 3 3', title: 'R2 Storage', description: 'See the R2 destination for Wick snapshots. Pair devices separately in Devices.' },
+    { id: 'overview', label: 'Home', eyebrow: 'Workspace overview', icon: 'M3 10l9-7 9 7v11H3zM9 21v-7h6v7', title: 'Wick Gate', description: 'Backup status for every device, and what needs your attention.' },
+    { id: 'devices', label: 'Devices', eyebrow: 'Device registry', icon: 'M3 5h18v12H3zM8 21h8m-4-4v4', title: 'Devices', description: 'Each paired Wick device with its backup, two-way commits and keys.' },
+    { id: 'storage', label: 'R2', eyebrow: 'Object storage', icon: 'M7 18H6a4 4 0 1 1 .8-7.9A6 6 0 0 1 18 9a4.5 4.5 0 0 1 .5 9H17m-5-7v10m-3-7 3-3 3 3', title: 'Backup', description: 'Each device uploads an encrypted logical snapshot of its database to your private R2 bucket; Gate verifies size and checksum. Devices exchange changes as two-way commits.' },
     { id: 'security', label: 'Security', eyebrow: 'Protection', icon: 'M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Zm-3-10 2 2 4-4', title: 'Security', description: 'See what Gate verifies, what Wick handles locally, and which remote security features are unavailable.' },
-    { id: 'audit', label: 'Audit', eyebrow: 'Evidence', icon: 'M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h4', title: 'Audit log', description: 'Confirmed registry events, separate from R2 usage and encryption status.' },
+    { id: 'audit', label: 'Audit', eyebrow: 'Evidence', icon: 'M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h4', title: 'Audit log', description: 'Pairing, revocation and backup requests confirmed by the registry.' },
   ];
   let route = $state(typeof window === 'undefined' ? 'overview' : routeFromHash(window.location.hash));
   const workerSection = { id: 'workers', eyebrow: 'Deployment guide', title: 'Cloudflare Workers', description: 'See the configured roles, what is still missing, and how to prepare a deployment.' };
@@ -210,7 +208,7 @@
   $effect(() => {
     const workspace = infrastructure?.workspaceId;
     const kms = infrastructure?.kmsRegistration === true;
-    const recovery = infrastructure?.workspaceRecoveryDeposit === true;
+    const recovery = false; // recovery deposits are not part of Backup
     const physical = infrastructure?.physicalOwnerSetup === true && canWrite;
     if (state !== 'ready' || !workspace || !approvalRegistryVerified) {
       kmsSummaries={}; recoverySummaries={}; physicalSummaries={}; summaryWorkspace=undefined; summaryOffset=0;
@@ -256,9 +254,8 @@
   function approvalsFor(node:OwnerNode){
     return devicePendingApprovals(node,infrastructure,canWrite,now,online&&approvalRegistryVerified?updatedAt:null,
       recoverySummaries[node.id],physicalSummaries[node.id],kmsSummaries[node.id],nodes)
-      // Only backup v2 related approvals remain (workspace recovery, RKMS);
-      // the old physical / rebaseline / Join / successor paths are not used.
-      .filter(kind=>kind==='recovery'||kind==='rkms');
+      // RKMS is the only owner approval Backup still needs.
+      .filter(kind=>kind==='rkms');
   }
 
   function runtimeSetupFor(node:OwnerNode) {
@@ -300,13 +297,40 @@
     const record = kmsSummaries[id];
     return record && now - record.checkedAt <= STALE_AFTER_MS ? record.label : 'Not checked';
   }
+  // One key/approval label per device, shown the same on Home and Devices.
+  type Tone='positive'|'caution'|'neutral';
+  function keyStatus(node:OwnerNode):{label:string;tone:Tone}{
+    if(node.revokedAt!==null||node.heartbeatStatus==='revoked')return {label:'Revoked',tone:'neutral'};
+    if(!infrastructure?.kmsRegistration)return {label:'RKMS not linked',tone:'neutral'};
+    if(approvalsFor(node).includes('rkms'))return {label:'RKMS approval required',tone:'caution'};
+    const label=kmsSummaryLabel(node.id);
+    return label==='Registered'?{label:'RKMS registered',tone:'positive'}
+      :label==='Not checked'?{label:'RKMS checking…',tone:'neutral'}
+      :{label:'RKMS '+label.toLowerCase(),tone:'caution'};
+  }
+  let activeNodes=$derived(nodes.filter((n:OwnerNode)=>n.revokedAt===null&&n.heartbeatStatus!=='revoked'));
+  const nodeLabel=(id:string)=>nodes.find((n:OwnerNode)=>n.id===id)?.label??(id.length>12?id.slice(0,12)+'…':id);
+  // Home "Needs attention": only things the owner can act on.
+  let attention=$derived.by(()=>{
+    const out:{key:string;text:string;href:string}[]=[];
+    if(backupV2&&!backupV2.configured)out.push({key:'backup',text:'Backup is not configured'+(backupV2.missing.length?' · missing '+backupV2.missing.join(', '):''),href:'#storage'});
+    for(const node of activeNodes){
+      const health=deviceConnectivity(node,now,online&&approvalRegistryVerified?updatedAt:null);
+      if(health==='stale'||health==='offline')out.push({key:'health:'+node.id,text:node.label+' is '+connectivityLabels[health].toLowerCase()+(node.lastSeen?' · last heartbeat '+relativeTime(node.lastSeen,now):' · no heartbeat yet'),href:'#devices'});
+      const b=deviceBackupSummary(backupV2,node.id),line=backupV2RequestLine(backupV2,node.id,localTime,now,node.version);
+      if(line?.failed&&!line.detail)out.push({key:'request:'+node.id,text:node.label+': '+line.text,href:'#devices'});
+      else if(b.failed)out.push({key:'failed:'+node.id,text:node.label+': last backup failed · '+b.failure,href:'#devices'});
+      else if(backupV2?.configured&&!b.backup)out.push({key:'none:'+node.id,text:node.label+': no verified backup yet',href:'#devices'});
+      if(keyStatus(node).label==='RKMS approval required')out.push({key:'rkms:'+node.id,text:node.label+': RKMS approval required',href:'#devices'});
+    }
+    for(const r of pendingRevocationDetails)out.push({key:'revoke:'+r.node,text:'Revocation pending for '+nodeLabel(r.node)+' · waiting on '+r.targets.join(', '),href:'#devices'});
+    if(pendingRevocations>pendingRevocationDetails.length)out.push({key:'revoke:more',text:(pendingRevocations-pendingRevocationDetails.length)+' more revocations pending',href:'#devices'});
+    return out;
+  });
   let workerRoles = $derived(infrastructure ? 1 + Number(infrastructure.commandSigner) + Number(infrastructure.kmsRevoker) : null);
   let workerBrief = $derived(deploymentBrief(infrastructure));
-  let storageBrief = $derived(storageSetupBrief(infrastructure, summary.active));
   let storageConnected = $derived(storageState === 'configured' && storageUsage !== null);
-  let authorityStatus = $derived(infrastructure?.authorityIntegration ?? (storageConnected ? 'not_verified' : 'not_linked'));
-  let authorityLabel = $derived(({not_linked:'Not linked',not_verified:'Not verified',linked:'Linked',verified:'Verified'})[authorityStatus]);
-  let storageLabel = $derived(storageConnected && temporaryConnected ? '2 buckets connected' : storageConnected ? 'Metadata connected' : storageState === 'loading' ? 'Checking…' : storageState === 'unavailable' ? 'Metadata unavailable' : 'Not connected');
+  let storageLabel = $derived(storageConnected ? 'Bucket connected' : storageState === 'loading' ? 'Checking…' : storageState === 'unavailable' ? 'Usage unavailable' : 'Not connected');
   function storageBytes(value:number) {
     const units = ['B','KiB','MiB','GiB','TiB'];
     let size = value, u = 0;
@@ -342,14 +366,6 @@
     }
     if(online&&visible&&['overview','storage'].includes(route)&&Date.now()-storageLastChecked>=300_000)queueMicrotask(()=>{if(online&&visible&&['overview','storage'].includes(route))void refreshStorage();});
   });
-  let storageHelpOpen = $state(false);
-  let storageCopied = $state(false);
-  let storageCopyError = $state(false);
-  async function copyStorageBrief() {
-    storageCopyError = false;
-    try { await navigator.clipboard.writeText(storageBrief); storageCopied = true; }
-    catch { storageCopied = false; storageCopyError = true; }
-  }
   let briefCopied = $state(false);
   let briefCopyError = $state(false);
   async function copyWorkerBrief() {
@@ -408,7 +424,7 @@
   const dates = new Intl.DateTimeFormat('en-GB', {
     year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'shortOffset',
   });
-  const labels = {
+  const labels: Record<string,string> = {
     'pairing.created': 'Pairing code created',
     'node.enrolled': 'Node paired',
     'node.revoked': 'Node access revoked',
@@ -421,7 +437,10 @@
     'sync.published': 'Device reported changes published',
     'sync.up_to_date': 'Device reported no pending changes',
     'sync.failed': 'Device reported sync failure',
+    'backup_v2.run_requested': 'Backup requested',
+    'backup_v2.status_requested': 'Backup status check requested',
   };
+  const eventLabel=(operation:string)=>labels[operation]??operation.replace(/[._]/g,' ');
   const messages = {
     access_required: 'Owner access required. Reopen the dashboard through its Cloudflare Access hostname and try again.',
     unavailable: 'Could not reach the management API. Check your connection and the /v1 route on this origin.',
@@ -685,7 +704,7 @@
     finally{matchPending=null;await reload(true);}
   }
   const syncStatusText = {
-    unavailable: 'Sync is unavailable in this deployment. Complete the R2 and native sync setup first.',
+    unavailable: 'Sync is unavailable in this deployment.',
     not_ready: 'Waiting for the device to report sync readiness in a verified heartbeat.',
     ready: 'Ready to sync changes',
     pending: 'Sync requested',
@@ -890,6 +909,8 @@
   onclick={(event) => { if (profile?.open && !profile.contains(event.target)) closeProfile(); }}
 />
 
+{#snippet when(ms: number|null|undefined)}{#if ms === null || ms === undefined}—{:else}<time datetime={new Date(ms).toISOString()} title={localTime(ms)}>{ms > now + 60_000 ? 'clock differs' : relativeTime(ms, now)}</time>{/if}{/snippet}
+
 {#snippet sectionIcon(path)}
   <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={path}/></svg>
 {/snippet}
@@ -943,7 +964,7 @@
     {/if}
     {#if route === 'devices' && state === 'ready' && nodes.length === 0}
       <section class="next-step" aria-labelledby="device-step">
-        <div><h2 id="device-step">{enrollmentAvailable ? (summary.active ? 'Manage paired Wick devices' : 'Pair Wick, then check its heartbeat') : (summary.active ? 'Manage paired Wick devices' : 'Pairing is not available here yet')}</h2><p>{enrollmentAvailable ? (summary.active ? 'Check each device’s last verified heartbeat or pair another installation. Storage and remote key management are configured separately.' : 'Pairing registers Wick with Gate. It does not turn on R2 sync or remote key management.') : 'This Gate can show registered devices, but device enrollment is not enabled here.'}</p></div>
+        <div><h2 id="device-step">{enrollmentAvailable ? (summary.active ? 'Manage paired Wick devices' : 'Pair Wick, then check its heartbeat') : (summary.active ? 'Manage paired Wick devices' : 'Pairing is not available here yet')}</h2><p>{enrollmentAvailable ? (summary.active ? 'Check each device’s last verified heartbeat or pair another installation. ' : 'Pairing registers Wick with Gate. Backups start on the device once Backup is configured.') : 'This Gate can show registered devices, but device enrollment is not enabled here.'}</p></div>
       </section>
     {/if}
     {#if route === 'devices' && actionResult}
@@ -968,45 +989,72 @@
     {#if route === 'overview' && state === 'ready'}
       {#if summary.active === 0}
         <section class="next-step" aria-labelledby="gate-next-title">
-          <div><p class="eyebrow">{enrollmentAvailable ? 'Next step' : 'Device setup'}</p><h2 id="gate-next-title">{enrollmentAvailable ? 'Pair your first device' : 'Device enrollment is unavailable'}</h2><p>{enrollmentAvailable ? 'Pair Wick, then check its heartbeat. Pairing does not start R2 sync.' : 'This workspace cannot register a Wick installation yet. There is nothing to pair from this dashboard.'}</p></div>
+          <div><p class="eyebrow">{enrollmentAvailable ? 'Next step' : 'Device setup'}</p><h2 id="gate-next-title">{enrollmentAvailable ? 'Pair your first device' : 'Device enrollment is unavailable'}</h2><p>{enrollmentAvailable ? 'Pair Wick, then check its heartbeat and its first backup.' : 'This workspace cannot register a Wick installation yet. There is nothing to pair from this dashboard.'}</p></div>
           <a class="gate-button" href="#devices">Open Devices</a>
         </section>
       {/if}
-      <div class="home-summary" aria-label="Workspace summary">
-        <a class="card home-metric" href="#devices"><span>Wick devices</span><strong>{summary.active} paired</strong><small>{heartbeatRecent} seen in the last day · {summary.never} awaiting heartbeat</small><span class="home-chevron" aria-hidden="true">›</span></a>
-        <a class="card home-metric" href="#workers"><span>Cloudflare Workers</span><strong>{workerRoles === null ? 'Unknown' : workerRoles + ' of 3 configured'}</strong><small>View roles &amp; installation guide</small><span class="home-chevron" aria-hidden="true">›</span></a>
-        <a class="card home-metric" href="#storage"><span>R2 Storage</span><strong>{storageLabel}</strong><small>{storageConnected ? observedBytes(storageUsage) + " · " + storageUsage.bucketName : "No verified destination metadata"}{temporaryConnected ? " · " + temporaryStorage.bucketName : ""}</small><span class="home-chevron" aria-hidden="true">›</span></a>
-        <a class="card home-metric" href="#security"><span>Security</span><strong>Access verified</strong><small>{infrastructure ? (infrastructure.kmsRevoker ? 'KMS binding configured' : 'Remote KMS not linked') : 'Remote KMS status unavailable'}</small><span class="home-chevron" aria-hidden="true">›</span></a>
-        <a class="card home-metric" href="#audit"><span>Audit log</span><strong>View log</strong><small>Recent registry activity</small><span class="home-chevron" aria-hidden="true">›</span></a>
-      </div>
-      <section class="section gate-infrastructure" aria-labelledby="gate-infrastructure-heading">
-        <h2 id="gate-infrastructure-heading">Gate connection</h2>
-        {#if infrastructure}
-          <div class="card infrastructure-card">
-            <div class="infrastructure-heading">
-              <div><h3>{infrastructure.workerName ?? 'Gate Worker'}</h3><p>One Gate Worker serves the dashboard and device API. Full management deploys three separate Workers: Gate, private command signer and KMS.</p></div>
-              <span class="badge positive">Registry online</span>
-            </div>
-            <dl class="infrastructure-details">
-              <div><dt>Owner dashboard</dt><dd>{infrastructure.dashboardOrigin}</dd></div>
-              <div><dt>Device API</dt><dd>{infrastructure.deviceOrigin ?? 'Not configured'}</dd></div>
-              <div><dt>Workspace</dt><dd>{infrastructure.workspaceId}</dd></div>
-              <div><dt>Registry</dt><dd>Durable Object · responding</dd></div>
-            </dl>
-            <p class="hint">The remaining private Workers are optional for pairing and necessary for their respective management features.</p>
-            <a class="link-button" href="#workers">View Worker roles and installation guide</a>
-          </div>
-        {:else if pairingSetup}
-          <div class="card connection-summary"><p><strong>Device API:</strong> {pairingSetup.deviceOrigin}</p><p><strong>Workspace:</strong> {pairingSetup.workspaceId}</p><p class="hint">Worker topology is not advertised by this Gate version.</p></div>
+      <section class="card home-status" aria-labelledby="home-backup-heading">
+        <div class="infrastructure-heading">
+          <div><p class="eyebrow">Backup</p><h2 id="home-backup-heading">{backupV2Label}</h2></div>
+          <span class="badge" class:positive={backupV2?.configured === true && backupV2Verified > 0} class:caution={backupV2 !== null && (!backupV2.configured || backupV2Verified === 0)}>{attention.length ? attention.length + ' to check' : 'All good'}</span>
+        </div>
+        <dl class="infrastructure-details">
+          <div><dt>Devices</dt><dd>{summary.active} paired · {connectivityCounts.online} online</dd></div>
+          <div><dt>Storage used</dt><dd>{storageConnected ? observedBytes(storageUsage) : storageState === 'loading' ? 'Checking…' : 'Unavailable'}</dd></div>
+          <div><dt>Gate</dt><dd>{approvalRegistryVerified ? 'Registry connected' : 'Registry not verified'}</dd></div>
+        </dl>
+      </section>
+      <section class="section" aria-labelledby="home-attention-heading">
+        <h2 id="home-attention-heading">Needs attention</h2>
+        {#if attention.length}
+          <ul class="card home-attention">
+            {#each attention as item (item.key)}<li><a href={item.href}>{item.text}</a></li>{/each}
+          </ul>
         {:else}
-          <p class="callout">Connection metadata is not available in this deployment.</p>
+          <p class="card home-attention-empty">Nothing needs attention.</p>
         {/if}
       </section>
+      {#if activeNodes.length}
+        <section class="section" aria-labelledby="home-devices-heading">
+          <div class="infrastructure-heading"><h2 id="home-devices-heading">Devices</h2><a class="link-button" href="#devices">Details</a></div>
+          <ul class="card home-devices">
+            {#each activeNodes as node (node.id)}
+              {@const health = deviceConnectivity(node, now, online ? updatedAt : null)}
+              {@const b = deviceBackupSummary(backupV2, node.id)}
+              {@const key = keyStatus(node)}
+              <li>
+                <span class="home-device-name"><i class="device-status-dot" data-health={health} aria-hidden="true"></i><strong>{node.label}</strong><small>{connectivityLabels[health]}</small></span>
+                <span>Backup {#if b.backup}{@render when(b.backup.at)} · {formatBytes(b.backup.size)} · {b.backup.verified ? '✓ verified' : 'not verified'}{:else}none yet{/if}</span>
+                <span>Two-way {#if b.twoWay}<code>{b.twoWay.head ?? '—'}</code> · last commit {@render when(b.twoWay.lastCommitAt)}{:else}not reported{/if}</span>
+                <span class="badge" class:positive={key.tone === 'positive'} class:caution={key.tone === 'caution'}>{key.label}</span>
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
+      <div class="home-summary" aria-label="More">
+        <a class="card home-metric" href="#security"><span>Security</span><strong>Access verified</strong><small>{infrastructure ? (infrastructure.kmsRevoker ? 'KMS binding configured' : 'Remote KMS not linked') : 'Remote KMS status unavailable'}</small><span class="home-chevron" aria-hidden="true">›</span></a>
+        <a class="card home-metric" href="#workers"><span>Cloudflare Workers</span><strong>{workerRoles === null ? 'Unknown' : workerRoles + ' of 3 configured'}</strong><small>Roles &amp; installation guide</small><span class="home-chevron" aria-hidden="true">›</span></a>
+        <a class="card home-metric" href="#audit"><span>Audit log</span><strong>View log</strong><small>Pairing, revocation, backup requests</small><span class="home-chevron" aria-hidden="true">›</span></a>
+      </div>
+      {#if infrastructure}
+        <details class="section card gate-connection">
+          <summary>Gate connection · {infrastructure.workerName ?? 'Gate Worker'}</summary>
+          <dl class="infrastructure-details">
+            <div><dt>Owner dashboard</dt><dd>{infrastructure.dashboardOrigin}</dd></div>
+            <div><dt>Device API</dt><dd>{infrastructure.deviceOrigin ?? 'Not configured'}</dd></div>
+            <div><dt>Workspace</dt><dd>{infrastructure.workspaceId}</dd></div>
+            <div><dt>Registry</dt><dd>Durable Object · responding</dd></div>
+          </dl>
+        </details>
+      {:else if pairingSetup}
+        <div class="card connection-summary"><p><strong>Device API:</strong> {pairingSetup.deviceOrigin}</p><p><strong>Workspace:</strong> {pairingSetup.workspaceId}</p></div>
+      {/if}
     {/if}
 
     {#if route === 'workers' && state === 'ready'}
       <section class="card worker-overview" aria-labelledby="worker-summary-heading">
-        <div><p class="eyebrow">Full management deployment</p><h2 id="worker-summary-heading">{workerRoles === null ? 'Configuration unknown' : workerRoles + ' of 3 roles configured'}</h2><p>Pairing needs Gate only. The private signer and KMS are separate Workers for their own features. R2 sync requires additional reviewed storage and authority services.</p></div>
+        <div><p class="eyebrow">Full management deployment</p><h2 id="worker-summary-heading">{workerRoles === null ? 'Configuration unknown' : workerRoles + ' of 3 roles configured'}</h2><p>Pairing needs Gate only. The private signer and KMS are separate Workers for their own features. Backup is configured on Gate; see the Backup page.</p></div>
         <span class="badge" class:positive={workerRoles === 3} class:caution={workerRoles !== 3}>{workerRoles === null ? 'Configuration unknown' : workerRoles === 3 ? 'All core roles linked' : 'Additional roles not linked'}</span>
       </section>
       <section class="section worker-role-list" aria-label="Worker role details">
@@ -1031,7 +1079,7 @@
         <p>Read the repository setup and rollout docs first. For a <strong>new isolated deployment</strong>, prepare <code>deploy.env</code> from <code>deploy.env.example</code>, configure Access and the private signer secret, then validate:</p>
         <pre class="install-code">cd {sourceRoot}{'\n'}./deploy.sh --dry-run</pre>
         <p>The full <code>./deploy.sh</code> deploys KMS, signer, then Gate and its dashboard. If Gate already exists, do not run it blindly: inspect the deployed script names, existing registry and bindings, and prepare only missing roles. Review changes before applying them.</p>
-        <p class="hint">No automatic deployment, secret generation, remote commands, key unlock or R2 sync is performed from this page.</p>
+        <p class="hint">No automatic deployment, secret generation, remote commands or key unlock is performed from this page.</p>
       </section>
       <section class="section card worker-guide" aria-labelledby="agent-brief-heading">
         <div class="infrastructure-heading"><h2 id="agent-brief-heading">Hand off to an agent</h2><button type="button" class="primary" onclick={copyWorkerBrief}>{briefCopied ? 'Copied' : 'Copy agent brief'}</button></div>
@@ -1042,79 +1090,32 @@
     {/if}
 
     {#if route === 'storage' && state === 'ready'}
-      <BackupV2Card/>
       <section class="card worker-overview" aria-labelledby="storage-live-status">
-        <div><p class="eyebrow">Destination</p><h2 id="storage-live-status">{storageConnected ? storageUsage.bucketName : storageState === 'unavailable' ? 'R2 metadata unavailable' : 'No R2 destination connected'}</h2><p>{storageConnected ? 'Read-only bucket metadata is verified. This is not evidence that native sync or restore is enabled.' : 'Storage usage is unavailable until a private destination and its authorized metadata service are connected. Device pairing and R2 configuration are separate steps.'}</p></div>
-        <span class="badge" class:positive={storageConnected} class:caution={!storageConnected}>{storageConnected ? 'Metadata only' : storageState === 'loading' ? 'Checking…' : 'Setup required'}</span>
-      </section>
-      {#if storageConnected}
-        <section class="section card worker-guide" aria-label="Observed R2 usage">
-          <div class="infrastructure-heading"><h2>Backup destination</h2><button type="button" onclick={refreshStorage}>Refresh usage</button></div>
-          <dl class="infrastructure-details"><div><dt>Bucket</dt><dd>{storageUsage.bucketName}</dd></div><div><dt>Object bytes</dt><dd>{observedBytes(storageUsage)}</dd></div><div><dt>Objects</dt><dd>{storageUsage.complete ? '' : '≥ '}{storageUsage.objects}</dd></div><div><dt>Checked</dt><dd>{localTime(storageUsage.checkedAt)}</dd></div></dl>
-          <p class="hint">{storageUsage.complete ? 'Observed object-list total; not a billing figure.' : 'Bounded scan reached its page limit; actual usage may be higher.'} No object names or contents are returned.</p>
-        </section>
-      {:else if infrastructure?.storageMetadata && storageState === 'unavailable'}
-        <button type="button" onclick={refreshStorage}>Retry usage check</button>
-      {/if}
-      <section class="section card worker-guide" aria-label="Temporary upload storage">
-        <div class="infrastructure-heading"><h2>Temporary upload storage</h2><span class="badge" class:positive={temporaryConnected} class:caution={!temporaryConnected}>{temporaryConnected ? 'Metadata verified' : temporaryStorage?.status === 'unavailable' ? 'Unavailable' : storageState === 'loading' ? 'Checking…' : 'Not configured'}</span></div>
-        <p>Private encrypted chunks wait here for validation and promotion to the backup destination. This is not a development environment.</p>
-        {#if temporaryConnected}
-          <dl class="infrastructure-details"><div><dt>Bucket</dt><dd>{temporaryStorage.bucketName}</dd></div><div><dt>Object bytes</dt><dd>{observedBytes(temporaryStorage)}</dd></div><div><dt>Objects</dt><dd>{temporaryStorage.complete ? '' : '≥ '}{temporaryStorage.objects}</dd></div><div><dt>Checked</dt><dd>{localTime(temporaryStorage.checkedAt)}</dd></div></dl>
-          <p class="hint">{temporaryStorage.complete ? 'Observed object-list total; not a billing figure.' : 'Bounded scan reached its page limit; actual usage may be higher.'} No object names or contents are returned.</p>
+        <div><p class="eyebrow">R2 bucket</p><h2 id="storage-live-status">{storageConnected ? storageUsage.bucketName : storageState === 'unavailable' ? 'Bucket usage unavailable' : storageState === 'loading' ? 'Checking…' : 'No bucket connected'}</h2>
+          <p>{storageConnected ? 'Encrypted backups from every device are stored here.' : 'Gate shows bucket usage once its storage binding is configured.'}</p></div>
+        <span class="badge" class:positive={storageConnected} class:caution={!storageConnected}>{storageLabel}</span>
+        {#if storageConnected}
+          <dl class="infrastructure-details"><div><dt>Used</dt><dd>{observedBytes(storageUsage)}</dd></div><div><dt>Objects</dt><dd>{storageUsage.complete ? '' : '≥ '}{storageUsage.objects}</dd></div><div><dt>Checked</dt><dd>{@render when(storageUsage.checkedAt)}</dd></div></dl>
+          <p class="hint">{storageUsage.complete ? 'Observed object-list total; not a billing figure.' : 'Bounded scan reached its page limit; actual usage may be higher.'}</p>
         {/if}
+        {#if infrastructure?.storageMetadata}<button type="button" onclick={refreshStorage} disabled={storageState === 'loading'}>{storageState === 'unavailable' ? 'Retry usage check' : 'Refresh usage'}</button>{/if}
       </section>
+      <BackupV2Card deviceLabel={nodeLabel}/>
       <section class="section card worker-guide" aria-labelledby="storage-readiness">
-        <div class="infrastructure-heading setup-status-heading"><h2 id="storage-readiness">Setup status</h2><button class="help-icon" type="button" aria-label="R2 setup help" title="R2 setup guide" aria-expanded={storageHelpOpen} aria-controls="storage-help" onclick={() => storageHelpOpen = !storageHelpOpen}>?</button></div>
+        <h2 id="storage-readiness">Status</h2>
         <div class="linked-services">
+          <div><span>Backup</span><span class="badge" class:positive={backupV2?.configured === true && backupV2Verified > 0} class:caution={backupV2?.configured !== true || backupV2Verified === 0}>{backupV2Label}</span></div>
           <div><span>Wick devices</span><span class="badge" class:positive={summary.active > 0}>{summary.active} paired</span></div>
           <div><span>Recent heartbeat</span><span class="badge" class:positive={heartbeatRecent > 0}>{heartbeatRecent} seen in last day</span></div>
-          <div><span>Private R2 destination</span><span class="badge" class:positive={storageConnected} class:caution={!storageConnected}>{storageLabel}</span></div>
-          <div><span>Temporary upload storage</span><span class="badge" class:positive={temporaryConnected} class:caution={!temporaryConnected}>{temporaryConnected ? 'Metadata connected' : 'Not verified'}</span></div>
-          <div><span>Backup</span><span class="badge" class:positive={backupV2?.configured === true && backupV2Verified > 0} class:caution={backupV2?.configured !== true || backupV2Verified === 0}>{backupV2Label}</span></div>
-          <div><span>Storage usage</span><span class="badge">{storageConnected ? observedBytes(storageUsage) : "Unavailable"}</span></div>
+          <div><span>Storage used</span><span class="badge">{storageConnected ? observedBytes(storageUsage) : 'Unavailable'}</span></div>
         </div>
-        <StatusDetail stage={authorityStatus ?? 'unknown'} reason={storageState==='configured'?null:storageState}
+        <StatusDetail stage={!backupV2 ? 'unknown' : !backupV2.configured ? 'not_configured' : backupV2Verified ? 'active' : 'configured'} reason={backupV2?.reason ?? (storageState === 'configured' ? null : storageState)}
           updatedAt={storageUsage?.checkedAt ?? updatedAt}
           raw={{storageState,storage:storageUsage?{bytes:storageUsage.bytes,itemCount:storageUsage.objects,complete:storageUsage.complete,checkedAt:storageUsage.checkedAt}:null,
-            temporary:temporaryStorage?.status??null,authorityIntegration:infrastructure?.authorityIntegration??null,
             backupV2:backupV2?{configured:backupV2.configured,missing:backupV2.missing,verifiedDevices:backupV2Verified}:null,
             devicesPaired:summary.active,devicesSeenLastDay:heartbeatRecent}}/>
-        {#if summary.active === 0}<p>Pair at least one Wick installation before enabling device sync. <a href="#devices">Set up a device</a>.</p>{/if}
-        <p class="hint">{authorityStatus === 'verified' ? "A current authorized baseline was committed with verified encrypted chunks and a matching recovery envelope. This does not attest current object availability, restore, or incremental sync." : authorityStatus === 'linked' ? "The private authority is linked; no current authorized baseline evidence has been verified." : storageConnected ? "Metadata is connected; backup and restore are not verified." : "A bucket must be connected separately even when every Wick device is paired."}</p>
+        {#if summary.active === 0}<p>Pair a Wick installation to start backing it up. <a href="#devices">Set up a device</a>.</p>{/if}
       </section>
-      <div id="storage-help" hidden={!storageHelpOpen}>
-      <section class="section card worker-guide" aria-labelledby="storage-setup-guide">
-        <h2 id="storage-setup-guide">{storageConnected ? 'Complete native sync setup' : 'Connect R2 — setup guide'}</h2>
-        <p class="callout warning" role="status">{#if storageConnected}<strong>Storage metadata connected.</strong> Database backup requires separate native sync and authorization setup.{:else}<strong>Not ready for manual activation.</strong> This Gate has no connected storage integration. Creating a bucket or pairing Wick does not activate database backup.{/if}</p>
-        <ol class="steps">
-          <li><strong>{storageConnected ? "Owner — private backup bucket verified." : "Owner — choose a private backup bucket."}</strong> In <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener noreferrer">Cloudflare Dashboard</a>, open R2 Object Storage, then choose Create bucket or select an existing dedicated bucket. Leave public access disabled. If you already have a dedicated private bucket, your part of this step is complete. R2 does not have a staging or production setting.</li>
-          <li><strong>Operator — install and connect the private Wick services.</strong> Give your agent the bucket name and the setup brief below. The operator must deploy the reviewed storage metadata, storage, authority and policy integration before adding the bindings. These services cannot be created through this Gate yet; do not add a bucket directly to Gate.</li>
-          <li><strong>Operator — verify backup and restore.</strong> Test encrypted upload, incremental changes, deletes, retry and detached restore with synthetic data in separate development buckets. If the streaming transport needs temporary upload storage, the operator configures it; this is not a Cloudflare staging environment.</li>
-          <li><strong>Owner — approve database backup.</strong> Once the tested private connection is ready, the operator can enable sync for your paired Wick installation. Verify the first backup and restore before scheduling change-only sync.</li>
-        </ol>
-        <details><summary>Manual binding reference (after the services are installed)</summary>
-          <p>Open Workers &amp; Pages → select the deployed private Worker → Bindings → Add binding. Names below are interface names, not pre-existing Worker names.</p>
-          <dl class="infrastructure-details">
-            <div><dt>Storage Worker</dt><dd><code>SNAPSHOT_BUCKET</code> → approved private backup bucket; <code>SYNC_AUTHORITY</code> → authority Worker, entrypoint <code>SnapshotGrantVerifier</code>.</dd></div>
-            <div><dt>Authority Worker</dt><dd><code>GRANT_REGISTRY</code> → <code>SyncGrantRegistry</code> Durable Object; <code>SYNC_POLICY</code> → trusted private policy resolver.</dd></div>
-            <div><dt>Storage metadata</dt><dd><code>METADATA_BUCKET</code> → approved bucket; <code>METADATA_BUCKET_NAME</code> → its name; <code>TEMPORARY_METADATA_BUCKET</code> and <code>TEMPORARY_METADATA_BUCKET_NAME</code> → distinct private temporary upload bucket. Gate binds only <code>STORAGE_METADATA</code> to the private <code>StorageMetadata</code> entrypoint.</dd></div>
-          </dl>
-        </details>
-        <p>Repository: <a href={sourceRepository} target="_blank" rel="noopener noreferrer">yogasw/wick</a></p>
-        <dl class="infrastructure-details">
-          {#each storageSources as item (item.path)}
-            <div><dt>{item.label}</dt><dd><code>{sourceRoot}/{item.path}</code></dd></div>
-          {/each}
-        </dl>
-      </section>
-      <section class="section card worker-guide" aria-labelledby="storage-agent-brief">
-        <div class="infrastructure-heading"><h2 id="storage-agent-brief">Hand off to an agent</h2><button type="button" class="primary" onclick={copyStorageBrief}>{storageCopied ? 'Copied' : 'Copy R2 setup brief'}</button></div>
-        <p>Includes current setup status, source paths and a safe implementation checklist. It does not include secrets or perform any deployment.</p>
-        <details><summary>Preview agent instructions</summary><pre class="install-code agent-brief">{storageBrief}</pre></details>
-        {#if storageCopyError}<p class="callout warning" role="status">Clipboard unavailable. Open the preview and copy the text manually.</p>{/if}
-      </section>
-      </div>
     {/if}
     {#if route === 'devices'}
     <section id="owner-nodes" class="section" aria-busy={state === 'loading'}>
@@ -1140,9 +1141,9 @@
             {@const health = deviceConnectivity(node, now, online ? updatedAt : null)}
             {@const kmsLabel = kmsSummaryLabel(node.id)}
             {@const pendingApprovals = approvalsFor(node)}
-            {@const needsJoinApproval = pendingApprovals.includes('join')}
             {@const bv2 = backupV2For(node.id)}
-            {@const line = backupV2RequestLine(backupV2, node.id, localTime)}
+            {@const line = backupV2RequestLine(backupV2, node.id, localTime, now, node.version)}
+            {@const key = keyStatus(node)}
             {@const adminLink = node.wickAdminOrigin ? node.wickAdminOrigin+'/manager/services/control_plane' : null}
             <article class="card device-row" aria-label={'Device ' + node.label}>
               <header class="device-main">
@@ -1181,11 +1182,9 @@
                   <i class="approval-dot" aria-hidden="true"></i><strong>Action required</strong>
                   <small>{pendingApprovals.map(kind=>approvalLabels[kind]).join(' · ')}</small>
                 </div>
-              {:else if approvalCheckUnknown(node)}
-                <small class="device-approval-unknown">Approval status not fully checked</small>
               {/if}
               <dl class="device-metrics">
-                <div class="device-backup-v2"><dt>Backup</dt><dd>{#if bv2}<strong>{bv2.verified ? '✓ Verified' : 'Not verified'}</strong> · {formatBytes(bv2.size)}<small>{localTime(bv2.verifiedAt)}</small>{:else}No verified backup yet{/if}
+                <div class="device-backup-v2"><dt>Backup</dt><dd>{#if bv2}<strong>{bv2.verified ? '✓ Verified' : 'Not verified'}</strong> · {formatBytes(bv2.size)}<small>{@render when(bv2.verifiedAt)}</small>{:else}No verified backup yet{/if}
                   {#if line}<small class:warning={line.failed}>{line.text}</small>{#if line.detail}<details><summary>Raw error</summary><pre>{line.detail}</pre></details>{/if}{/if}
                   {#if backupV2Errors[node.id]}<small class="warning">Request failed: <code>{backupV2Errors[node.id]}</code></small>{/if}
                   {#if canWrite && node.revokedAt === null}<span class="device-row-actions">
@@ -1194,9 +1193,9 @@
                   </span>{/if}</dd></div>
                 <div><dt>Last ping</dt>
                   {#if node.lastSeen === null}<dd>Never</dd>
-                  {:else}<dd><time datetime={new Date(node.lastSeen).toISOString()} title={localTime(node.lastSeen)}>{node.lastSeen > now + 60_000 ? 'Clock differs' : relativeTime(node.lastSeen, now)}</time><small>{localTime(node.lastSeen)}</small></dd>{/if}
+                  {:else}<dd>{@render when(node.lastSeen)}</dd>{/if}
                 </div>
-                <div><dt>RKMS</dt><dd>{health === 'revoked' ? 'Revoked' : infrastructure?.kmsRegistration ? kmsLabel : 'Unavailable'}</dd></div>
+                <div><dt>Keys</dt><dd><span class="badge" class:positive={key.tone === 'positive'} class:caution={key.tone === 'caution'}>{key.label}</span></dd></div>
               </dl>
               <div id={'info:' + node.id} class="device-raw" hidden={expandedInfo !== node.id}>
                 <dl class="facts">
@@ -1213,17 +1212,11 @@
                   {#if adminLink}
                     <a class="gate-button" href={adminLink} target="_blank" rel="noopener noreferrer" aria-label={'Open Wick Control Plane for '+node.label}>Open Wick</a>
                   {/if}
-                  <button type="button" class:device-approval-action={needsJoinApproval} aria-label={'Manage device ' + node.label}
+                  <button type="button" aria-label={'Manage device ' + node.label}
                     aria-expanded={expandedDevice === node.id} aria-controls={'device:' + node.id}
                     onclick={() => toggleDevice(node.id)}>
-                    {#if needsJoinApproval && expandedDevice !== node.id}<i class="approval-dot" aria-hidden="true"></i>{/if}{expandedDevice === node.id ? 'Hide details' : node.logicalJoins?.length ? (needsJoinApproval ? 'Review Join' : 'View Join') : 'Manage device'}
+                    {expandedDevice === node.id ? 'Hide details' : 'Manage device'}
                   </button>
-                  {#if pendingApprovals.includes('successor')}
-                    <button type="button" class="device-approval-action" onclick={()=>void openRecipient(node.id,'successor:'+node.id)} aria-label={'Review current backup restore for '+node.label}><i class="approval-dot" aria-hidden="true"></i>Review current backup restore</button>
-                  {/if}
-                  {#if pendingApprovals.includes('recovery')}
-                    <button type="button" class="device-approval-action" onclick={()=>void openRecipient(node.id,'recovery:'+node.id)} aria-label={'Review R2 recovery for '+node.label}><i class="approval-dot" aria-hidden="true"></i>Review R2</button>
-                  {/if}
                   {#if infrastructure?.kmsRegistration}
                     <button type="button" class:device-approval-action={pendingApprovals.includes('rkms')} aria-label={(expandedKmsNode === node.id ? 'Hide' : 'Manage') + ' RKMS approvals for ' + node.label}
                       aria-expanded={expandedKmsNode === node.id} aria-controls={'kms:' + node.id}
@@ -1244,11 +1237,6 @@
                     {/key}
                   {/if}
                 </div>
-              {/if}
-              {#if expandedDevice === node.id && health !== 'revoked' && infrastructure?.workspaceRecoveryDeposit}
-                {#key infrastructure.workspaceId}
-                  <WorkspaceRecoveryDeposit {node} workspace={infrastructure.workspaceId} {canWrite} onStatus={status=>storeRecoverySummary(node.id,status)}/>
-                {/key}
               {/if}
               {#if canWrite && node.revokedAt === null}
                 <button class="revoke-button" disabled={revokePending || syncPending || resumePending!==null} onclick={() => openRevoke(node)}>Revoke access <span class="sr-only">{node.label}</span></button>
@@ -1383,7 +1371,7 @@
         <div class="data-row"><div><h2>Hybrid post-quantum encryption</h2><span class="badge">Check on Wick</span></div>
           <p>Wick handles local encryption. Gate cannot tell whether it is enabled on a device and never reads private keys.</p></div>
         <div class="data-row"><div><h2>Remote key management (KMS)</h2><span class="badge caution">{infrastructure?.kmsRemoteRelease?'Release route configured · boot not verified':'Remote unlock not enabled'}</span></div>
-          <p>{infrastructure?.kmsRevoker ? 'A KMS revocation binding is configured. Join recovery is separate and uses a recipient-specific approved recovery envelope.' : 'KMS is not linked to this Gate. Device pairing does not configure remote key management.'} <a href="#workers">View Worker setup guide</a>.</p>
+          <p>{infrastructure?.kmsRevoker ? 'A KMS revocation binding is configured; revoking a device also revokes its keys.' : 'KMS is not linked to this Gate. Device pairing does not configure remote key management.'} <a href="#workers">View Worker setup guide</a>.</p>
           {#if infrastructure?.kmsRegistration}
             <p>Workspace registration is available. <a href="#devices">Manage device approvals and key fingerprints</a>.</p>
           {/if}</div>
@@ -1398,14 +1386,14 @@
       {#if state === 'ready' && events.length}
         <ol class="audit card">
           {#each events as event}
-            <li><strong>{labels[event.operation]}</strong>
-              <small><time datetime={new Date(event.at).toISOString()} title={localTime(event.at)}>{relativeTime(event.at, now)}</time> · {localTime(event.at)}{event.target ? ' · Node ' + event.target : ''}</small>
+            <li><strong>{eventLabel(event.operation)}</strong>
+              <small>{@render when(event.at)}{event.target ? ' · ' + nodeLabel(event.target) : ''}</small>
               {#if event.reference}<small>Reference <code>{event.reference}</code></small>{/if}
             </li>
           {/each}
         </ol>
       {:else if state === 'ready'}
-        <div class="card empty"><h3>No registry events yet</h3><p>Pairing and revocation appear after the registry confirms them.</p><a href="#devices">View devices</a></div>
+        <div class="card empty"><h3>No registry events yet</h3><p>Pairing, revocation and backup requests appear after the registry confirms them.</p><a href="#devices">View devices</a></div>
       {/if}
     </section>
     {/if}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loadOwnerOverview, requestOwnerDeltaSync } from '../src/owner-client.ts';
+import { loadOwnerAudit, loadOwnerOverview, requestOwnerDeltaSync } from '../src/owner-client.ts';
 
 const node = {
   id: 'node-1', label: 'Fixture Node', platform: 'android',
@@ -326,4 +326,19 @@ test('restore diagnostic reasons are allowlisted and only included on unavailabl
  assert.equal((await load({...join,r2RestoreReason:'restore-status-timeout',r2RestoreRowObservation:'recorded-expired'})).nodes[0].logicalJoins[0].r2RestoreRowObservation,'recorded-expired');
  assert.equal((await load({...join,r2RestoreRowObservation:'PRIVATE_PROVIDER_ERROR'})).nodes[0].logicalJoins[0].r2RestoreRowObservation,undefined);
  assert.equal((await load({...join,r2Restore:'resume-required',r2RestoreRowObservation:'recorded-expired'})).nodes[0].logicalJoins[0].r2RestoreRowObservation,undefined);
+});
+
+test('audit log accepts backup request events and unknown future kinds, still rejects malformed rows', async () => {
+  const at = 1_760_000_000_000;
+  const events = [
+    { operation: 'backup_v2.run_requested', target: 'node-1', reference: '0b6c1d2e-3f40-4a5b-8c7d-9e0f1a2b3c4d', at },
+    { operation: 'backup_v2.status_requested', target: 'node-1', reference: 'r-2', at },
+    { operation: 'node.revocation_complete', target: 'node-1', reference: null, at },
+    { operation: 'changes.committed', target: 'node-2', reference: null, at },
+  ];
+  const read = await loadOwnerAudit({ request: async () => Response.json({ events }) });
+  assert.deepEqual(read.map(e => e.operation), events.map(e => e.operation));
+  for (const operation of ['', 'Backup Now', 'a.b.c', 'x'.repeat(40) + '.y', 7]) {
+    await assert.rejects(loadOwnerAudit({ request: async () => Response.json({ events: [{ ...events[0], operation }] }) }), (e: any) => (e.code ?? e.message) === 'invalid_response');
+  }
 });

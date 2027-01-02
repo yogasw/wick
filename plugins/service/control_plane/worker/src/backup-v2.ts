@@ -391,6 +391,9 @@ export type BackupV2Intent = 'backup_v2_run' | 'backup_v2_status'
 export interface BackupV2Request { id: string; intent: BackupV2Intent; force: boolean; requestedAt: number; deliveredAt: number | null; completedAt: number | null }
 export interface BackupV2Report { requestId: string | null; intent: BackupV2Intent | null; state: string; reason: string | null; detail: string | null; verified: boolean; size: number | null; lastSuccessAt: number | null; lastCheckAt: number | null; reportedAt: number }
 export const BACKUP_V2_REQUEST_COOLDOWN = 15_000
+// An owner request the device has not fetched within this window is stale:
+// Gate no longer delivers it and the owner view reports it as expired.
+export const BACKUP_V2_REQUEST_TTL = 10 * 60_000
 export const backupV2RequestPrefix = 'backup-v2-request:'
 export const backupV2ReportPrefix = 'backup-v2-report:'
 const REPORT_TEXT_MAX = 2000
@@ -398,6 +401,12 @@ const REPORT_TEXT_MAX = 2000
 export function newBackupV2Request(intent: BackupV2Intent, id: string, now: number, previous: BackupV2Request | null | undefined): BackupV2Request {
   if (previous && now - previous.requestedAt < BACKUP_V2_REQUEST_COOLDOWN) fail(429, 'backup_v2_request_cooldown')
   return { id, intent, force: intent === 'backup_v2_run', requestedAt: now, deliveredAt: null, completedAt: null }
+}
+
+/** The request to hand the node on its next intent fetch, or null (none, already delivered, or expired). */
+export function deliverableBackupV2Request(r: BackupV2Request | null | undefined, now: number): BackupV2Request | null {
+  if (!r || r.deliveredAt !== null || r.completedAt !== null || now - r.requestedAt > BACKUP_V2_REQUEST_TTL) return null
+  return r
 }
 
 /** Tolerant: unknown fields are ignored, text is bounded; only a missing state is refused. */

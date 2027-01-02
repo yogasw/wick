@@ -207,3 +207,14 @@ test('owner backup v2 requests: cooldown, force only for run, tolerant node repo
   assert.equal(rep.verified, false)
   assert.throws(() => parseBackupV2Report({ verified: true }, NOW), (e: unknown) => e instanceof BackupV2Error && e.code === 'backup_v2_report_state_missing')
 })
+
+test('owner request is delivered once and only within 10 minutes', async () => {
+  const { newBackupV2Request, deliverableBackupV2Request, BACKUP_V2_REQUEST_TTL } = await import('../src/backup-v2.ts')
+  const req = newBackupV2Request('backup_v2_status', 'req-ttl', NOW, null)
+  assert.equal(BACKUP_V2_REQUEST_TTL, 600_000)
+  assert.equal(deliverableBackupV2Request(req, NOW + BACKUP_V2_REQUEST_TTL)?.id, 'req-ttl')
+  assert.equal(deliverableBackupV2Request(req, NOW + BACKUP_V2_REQUEST_TTL + 1), null)
+  assert.equal(deliverableBackupV2Request({ ...req, deliveredAt: NOW + 1 }, NOW + 2), null)
+  assert.equal(deliverableBackupV2Request({ ...req, completedAt: NOW + 1 }, NOW + 2), null)
+  assert.equal(deliverableBackupV2Request(null, NOW), null)
+})

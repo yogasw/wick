@@ -49,7 +49,12 @@ const operations = new Set([
   'pairing.created', 'node.enrolled', 'node.revoked', 'node.revocation_complete', 'command.queued',
   'command.applied', 'command.rejected', 'command.failed',
   'sync.requested', 'sync.published', 'sync.up_to_date', 'sync.failed',
+  'backup_v2.run_requested', 'backup_v2.status_requested',
 ]);
+// A newer Gate may add event kinds. Accept any "area.action" name so one new
+// kind never hides the whole log; the view shows unknown kinds generically.
+const operationName = /^[a-z0-9_]{1,32}\.[a-z0-9_]{1,48}$/;
+export const knownAuditOperation = (operation: string) => operations.has(operation);
 
 export class OwnerReadError extends Error {
   readonly code: string;
@@ -152,7 +157,7 @@ function nodeRecord(raw: any): OwnerNode {
 
 function eventRecord(raw: any): OwnerEvent {
   const { operation, target, reference, at } = raw ?? {};
-  if (!operations.has(operation) || (target !== null && !isIdentifier(target)) ||
+  if (typeof operation !== 'string' || !operationName.test(operation) || (target !== null && !isIdentifier(target)) ||
       (reference !== null && !isIdentifier(reference)) || !time(at)) {
     throw new OwnerReadError('invalid_response');
   }

@@ -21,7 +21,7 @@ import type {DatabaseJoinDecision,DatabaseJoinStrategy,PendingDatabaseJoin,JoinR
 import { alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationList, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
 import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.ts'
 import { SQLiteStore } from './store.ts'
-import { backupV2NodeAction, backupV2OwnerStatus, BackupV2Error, newBackupV2Request, parseBackupV2Report, backupV2RequestPrefix, backupV2ReportPrefix, type BackupV2Request, type BackupV2Report, type BackupV2Intent, changesNodeAction, changesOwnerStatus, pruneBackupsV2, pruneChangesPending, type BackupV2Action, type BackupV2Device, type BackupV2Result, type ChangesAction, type ChangesDevice } from './backup-v2.ts'
+import { backupV2NodeAction, backupV2OwnerStatus, BackupV2Error, deliverableBackupV2Request, newBackupV2Request, parseBackupV2Report, backupV2RequestPrefix, backupV2ReportPrefix, type BackupV2Request, type BackupV2Report, type BackupV2Intent, changesNodeAction, changesOwnerStatus, pruneBackupsV2, pruneChangesPending, type BackupV2Action, type BackupV2Device, type BackupV2Result, type ChangesAction, type ChangesDevice } from './backup-v2.ts'
 import {acceptWake,acknowledgeWake,armPendingWake,clearWake,closeUnexpectedWakeMessage,closeWake,markWake,notifyWake,ownerWakeCandidate,ownerWakePath,prepareWakeAlarm,prepareWakeTicket,recordOwnerWake,retainWakeTicket,runWakeAlarm,type OwnerWakeKind} from './wake.ts'
 import { parseBackupProgress } from '../../sync/backup-progress.ts'
 import { validStorageUsage } from '../../sync/storage-metadata.ts'
@@ -1296,9 +1296,9 @@ async function backupV2Request(store: Store, id: string, action: BackupV2Action 
   if (!changes && (action as string) === 'intent') {
     // One delivery per owner request; a repeated fetch returns null.
     const req = store.atomic(tx => {
-      const r = tx.get<BackupV2Request>(backupV2RequestPrefix + id)
-      if (!r || r.deliveredAt !== null) return null
-      const delivered = { ...r, deliveredAt: now() }
+      const current = now(), r = deliverableBackupV2Request(tx.get<BackupV2Request>(backupV2RequestPrefix + id), current)
+      if (!r) return null
+      const delivered = { ...r, deliveredAt: current }
       tx.put(backupV2RequestPrefix + id, delivered)
       return delivered
     })

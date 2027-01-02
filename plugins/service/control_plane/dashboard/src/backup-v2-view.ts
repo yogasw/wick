@@ -66,14 +66,52 @@ export function latestUsage(d:TwoWayDeviceView){
   return u?{day:u.day,up:u.up,down:u.down,total:u.up+u.down}:null;
 }
 
-/** Owner request line for a device: pending request, else the last node report. */
-export function backupV2RequestLine(view:BackupV2StatusView|null,device:string,when:(ms:number)=>string):{pending:boolean;failed:boolean;text:string;detail:string|null}|null{
+/** Gate stops delivering an owner request the device has not picked up in this window. */
+export const BACKUP_V2_REQUEST_TTL_MS=10*60_000;
+
+/** Evidence that a device runs a Wick build with Backup: any backup, report or two-way record. */
+export function deviceHasBackupSupport(view:BackupV2StatusView|null,device:string):boolean{
+  return Boolean(view&&(view.devices.some(d=>d.device===device)||view.reports.some(r=>r.device===device)||view.twoWay.some(t=>t.device===device)));
+}
+
+/** "73 tables included · 1,204 rows" — bytes only when the node could measure them (dbstat). */
+export function tablesLine(tables:BackupV2Table[]):string{
+  if(!tables.length)return 'Not reported';
+  const t=tableTotals(tables), num=new Intl.NumberFormat('en');
+  const rows=tables.filter(x=>x.included&&x.rows>=0).reduce((a,x)=>a+x.rows,0);
+  const counted=tables.some(x=>x.included&&x.rows>=0);
+  const inc=`${t.included} included`+(counted?` · ${num.format(rows)} rows`:'')+(t.includedBytes>=0?` · ${formatBytes(t.includedBytes)}`:'');
+  return inc+(t.excluded?` · ${t.excluded} excluded`+(t.excludedBytes>=0&&t.excludedBytes>0?` (${formatBytes(t.excludedBytes)})`:''):'');
+}
+
+export interface BackupV2RequestLine {pending:boolean;failed:boolean;text:string;detail:string|null}
+
+/** Owner request line for a device: pending request, expired request, else the last node report.
+ *  `now` and `version` are optional so older callers keep the plain pending text. */
+export function backupV2RequestLine(view:BackupV2StatusView|null,device:string,when:(ms:number)=>string,now?:number,version?:string|null):BackupV2RequestLine|null{
   const req=view?.requests.find(r=>r.device===device)??null, rep=view?.reports.find(r=>r.device===device)??null;
-  if(req&&req.completedAt===null)return {pending:true,failed:false,detail:null,
-    text:(req.intent==='backup_v2_run'?'Backup requested':'Status check requested')+(req.deliveredAt?' · device is working on it':' · waiting for the device to wake')};
+  if(req&&req.completedAt===null){
+    const expired=now!==undefined&&req.deliveredAt===null&&now-req.requestedAt>BACKUP_V2_REQUEST_TTL_MS;
+    if(!expired)return {pending:true,failed:false,detail:null,
+      text:(req.intent==='backup_v2_run'?'Backup requested':'Status check requested')+(req.deliveredAt?' · device is working on it':' · waiting for the device to wake')};
+    if(!deviceHasBackupSupport(view,device))return {pending:false,failed:true,detail:null,
+      text:`Backup not supported on this device's version${version?' ('+version+')':''} — update Wick`};
+    return {pending:false,failed:true,detail:null,
+      text:`${req.intent==='backup_v2_run'?'Backup request':'Status check'} expired · the device did not pick it up within 10 minutes (requested ${when(req.requestedAt)}). Check it is online, then try again.`};
+  }
   if(!rep)return null;
   const failed=rep.state==='failed'||rep.state==='unknown';
   const text=rep.verified&&rep.state==='verified'?`✓ Verified${rep.size!==null?' · '+formatBytes(rep.size):''}${rep.lastSuccessAt?' · '+when(rep.lastSuccessAt):''}`
     :`${rep.state}${rep.reason?' · '+rep.reason:''}`;
   return {pending:false,failed,text:text+' (reported '+when(rep.reportedAt)+')',detail:rep.detail};
+}
+
+/** One-line Home summary per device: last backup and two-way state. */
+export function deviceBackupSummary(view:BackupV2StatusView|null,device:string){
+  const b=view?.devices.find(d=>d.device===device)??null, t=view?.twoWay.find(x=>x.device===device)??null;
+  const rep=view?.reports.find(r=>r.device===device)??null;
+  return {backup:b?{at:b.verifiedAt,size:b.size,verified:b.verified}:null,
+    failed:Boolean(rep&&(rep.state==='failed'||rep.state==='unknown')&&(!b||rep.reportedAt>b.verifiedAt)),
+    failure:rep&&(rep.state==='failed'||rep.state==='unknown')?rep.reason??rep.state:null,
+    twoWay:t?{head:t.head?t.head.slice(0,12):null,commits:t.commits,lastCommitAt:t.lastCommitAt}:null};
 }
