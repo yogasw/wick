@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -45,8 +46,18 @@ func (s *Session) PollRebaselineValidation(ctx context.Context, operationID stri
 	if e := s.rebaselineValidationCall(ctx, "poll", rebaselineValidationIntent{OperationID: operationID, ValidatorNode: s.nodeID}, nil, &r, 8192); e != nil {
 		return nil, e
 	}
-	if r.Permit != nil && (r.Permit.Body.OperationID != operationID || r.Permit.Body.Validator.NodeID != s.nodeID || r.Permit.Body.Validator.ProofFingerprint != s.fingerprint || !ValidatorModeMatches(r.Permit.Body.Validator.Mode, r.Permit.Body.SourceNode, s.nodeID)) {
-		return nil, errRebaselineValidation
+	if r.Permit != nil {
+		b := r.Permit.Body
+		switch {
+		case b.OperationID != operationID:
+			return nil, fmt.Errorf("%w: poll_permit_operation", errRebaselineValidation)
+		case b.Validator.NodeID != s.nodeID:
+			return nil, fmt.Errorf("%w: poll_permit_validator_node", errRebaselineValidation)
+		case b.Validator.ProofFingerprint != s.fingerprint:
+			return nil, fmt.Errorf("%w: poll_permit_proof_fingerprint", errRebaselineValidation)
+		case !ValidatorModeMatches(b.Validator.Mode, b.SourceNode, s.nodeID):
+			return nil, fmt.Errorf("%w: poll_permit_mode:%s", errRebaselineValidation, b.Validator.Mode)
+		}
 	}
 	return r.Permit, nil // caller independently verifies signed permit and local pins
 }
@@ -193,7 +204,7 @@ func (s *Session) rebaselineValidationCall(ctx context.Context, op string, i reb
 		}
 		response, e := s.client.http.Do(req)
 		if e != nil {
-			return errRebaselineValidation
+			return fmt.Errorf("%w: %s_transport", errRebaselineValidation, op)
 		}
 		defer response.Body.Close()
 		if response.StatusCode == http.StatusTooManyRequests {
@@ -205,11 +216,11 @@ func (s *Session) rebaselineValidationCall(ctx context.Context, op string, i reb
 			return rebaselineValidationRefusal(response.Body)
 		}
 		if response.StatusCode != http.StatusOK || response.Uncompressed || response.Header.Get("Content-Encoding") != "" || response.Header.Get("Content-Type") != typ {
-			return errRebaselineValidation
+			return fmt.Errorf("%w: %s_response status=%d type=%q encoding=%q", errRebaselineValidation, op, response.StatusCode, response.Header.Get("Content-Type"), response.Header.Get("Content-Encoding"))
 		}
 		b, e := io.ReadAll(io.LimitReader(response.Body, int64(limit)+1))
 		if e != nil || len(b) > limit {
-			return errRebaselineValidation
+			return fmt.Errorf("%w: %s_body_too_large limit=%d", errRebaselineValidation, op, limit)
 		}
 		if dst, ok := out.(*[]byte); ok {
 			*dst = b
@@ -218,12 +229,12 @@ func (s *Session) rebaselineValidationCall(ctx context.Context, op string, i reb
 		defer clear(b)
 		dec := json.NewDecoder(bytes.NewReader(b))
 		dec.DisallowUnknownFields()
-		if dec.Decode(out) != nil {
-			return errRebaselineValidation
+		if de := dec.Decode(out); de != nil {
+			return fmt.Errorf("%w: %s_decode: %.160s", errRebaselineValidation, op, de.Error())
 		}
 		var extra any
 		if dec.Decode(&extra) != io.EOF {
-			return errRebaselineValidation
+			return fmt.Errorf("%w: %s_trailing_data", errRebaselineValidation, op)
 		}
 		return nil
 	})
