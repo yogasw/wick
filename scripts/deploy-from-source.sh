@@ -22,6 +22,9 @@ done
 unset _argument
 
 readonly BUILD_MIN_RAM_MIB=1850 BUILD_MIN_DISK_MIB=1536
+# With --swap-mib the swap carries part of the build; RAM need drops by the
+# swap size but never below this floor (host 400 MiB + build cap 850 MiB).
+readonly BUILD_MIN_RAM_WITH_SWAP_MIB=1250
 # plugins --low-resource: no frontend, one small module graph and a sparse checkout.
 readonly PLUGIN_MIN_DISK_MIB=1024 PLUGIN_STOP_DISK_MIB=384
 readonly BUILD_WAIT_SECONDS=120 BUILD_SAMPLE_SECONDS=5
@@ -94,8 +97,8 @@ Flags
                    temporary and removed afterwards. Name plugin keys for the smallest
                    checkout (without keys all of plugins/ is checked out to compare VERSION).
 EOF
-  printf '                   Wait up to %ss for two RAM samples >=%s MiB, %ss apart.\n' \
-    "$BUILD_WAIT_SECONDS" "$BUILD_MIN_RAM_MIB" "$BUILD_SAMPLE_SECONDS"
+  printf '                   Wait up to %ss for two RAM samples >=%s MiB, %ss apart\n                   (with --swap-mib N: %s MiB minus N, at least %s MiB).\n' \
+    "$BUILD_WAIT_SECONDS" "$BUILD_MIN_RAM_MIB" "$BUILD_SAMPLE_SECONDS" "$BUILD_MIN_RAM_MIB" "$BUILD_MIN_RAM_WITH_SWAP_MIB"
   cat <<'EOF'
   --swap-mib N     with --low-resource, allocate N MiB of optional temporary swap
   --clean-caches-before  wick: clear Go build/module and npm caches before checking
@@ -1313,6 +1316,11 @@ finish_standard_build() {
 wait_for_build_memory() {
   local attempt ready=0 attempts=$((BUILD_WAIT_SECONDS / BUILD_SAMPLE_SECONDS))
   local required_disk=$((${min_disk:-$BUILD_MIN_DISK_MIB} + swap_mib))
+  local required_ram=$BUILD_MIN_RAM_MIB
+  if ((swap_mib > 0)); then
+    required_ram=$((BUILD_MIN_RAM_MIB - swap_mib))
+    ((required_ram >= BUILD_MIN_RAM_WITH_SWAP_MIB)) || required_ram=$BUILD_MIN_RAM_WITH_SWAP_MIB
+  fi
   for ((attempt=0; attempt<=attempts; attempt++)); do
     available=$(available_mib) || return 75
     disk=$(disk_mib) || return 75
@@ -1322,7 +1330,7 @@ wait_for_build_memory() {
       echo "A writable cgroup v1 memory controller is required" >&2
       return 75
     fi
-    if ((available >= BUILD_MIN_RAM_MIB)); then
+    if ((available >= required_ram)); then
       ready=$((ready + 1))
       if ((ready == 2)); then return 0; fi
     else
@@ -1330,11 +1338,11 @@ wait_for_build_memory() {
     fi
     if ((attempt == attempts)); then break; fi
     if ((attempt % 3 == 0)); then
-      echo "Waiting for stable RAM: ${available} MiB available, need $BUILD_MIN_RAM_MIB MiB ($((attempt * BUILD_SAMPLE_SECONDS))/$BUILD_WAIT_SECONDS s)"
+      echo "Waiting for stable RAM: ${available} MiB available, need $required_ram MiB ($((attempt * BUILD_SAMPLE_SECONDS))/$BUILD_WAIT_SECONDS s)"
     fi
     sleep "$BUILD_SAMPLE_SECONDS" || return 75
   done
-  echo "Not enough headroom: RAM available ${available} MiB (need stable $BUILD_MIN_RAM_MIB), disk free ${disk} MiB (need $required_disk)" >&2
+  echo "Not enough headroom: RAM available ${available} MiB (need stable $required_ram), disk free ${disk} MiB (need $required_disk)" >&2
   return 75
 }
 
