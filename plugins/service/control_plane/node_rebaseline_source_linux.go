@@ -224,26 +224,47 @@ func rebaselineSourcePolicy(o nodeOptions, cfg loadedPhysical, rawApproval []byt
 func verifiedRebaselineSourceChild(o nodeOptions, p rebaselineSourceProposal, cfg loadedPhysical) (*os.File, error) {
 	selectionPath, err := rebaselineOperationDirectory(o.state, cfg, p.OperationID)
 	if err != nil {
-		return nil, errRebaselineSource
+		return nil, fmt.Errorf("%w: source_child_1", errRebaselineSource)
 	}
 	raw, err := nodeRead(filepath.Join(selectionPath, rebaselinePreparationFile), 32<<10)
 	if err != nil {
-		return nil, errRebaselineSource
+		return nil, fmt.Errorf("%w: source_child_2", errRebaselineSource)
 	}
 	defer clear(raw)
 	var saved rebaselinePreparation
 	t := p.Target
-	if !decodeCanonicalBaseline(raw, &saved) || saved.Format != rebaselinePreparationFormat || saved.OperationID != p.OperationID || saved.Workspace != p.Workspace || saved.NodeID != p.SourceNode || saved.GraphID != p.GraphID ||
-		saved.PriorManifestSHA256 != p.Prior.BaselineManifestSHA256 || saved.PriorPhysicalProvisionSHA256 != p.Prior.PhysicalPolicySHA256 || saved.PriorChain != p.Prior.PhysicalChain || saved.PriorHead.Generation != p.Prior.HeadGeneration || saved.PriorHead.ReceiptSHA256 != p.Prior.HeadReceiptSHA256 ||
-		saved.SnapshotID != t.SnapshotID || saved.KeyID != t.KeyID || saved.KeyEpoch != t.KeyEpoch ||
-		saved.PolicyEpoch != t.PolicyEpoch || saved.DeltaKeyID != t.DeltaKeyID || saved.DeltaKeyEpoch != t.DeltaKeyEpoch ||
-		saved.LocalRecoveryFingerprint != t.SourceRecoveryFingerprint ||
-		saved.WorkspaceRecoveryFingerprint != p.WorkspaceRecoveryFingerprint || saved.IssuedAt != p.IssuedAt || saved.ExpiresAt != p.ExpiresAt {
-		return nil, errRebaselineSource
+	if !decodeCanonicalBaseline(raw, &saved) {
+		return nil, fmt.Errorf("%w: source_child_preparation_decode", errRebaselineSource)
+	}
+	for name, mismatch := range map[string]bool{
+		"Format":                       saved.Format != rebaselinePreparationFormat,
+		"OperationID":                  saved.OperationID != p.OperationID,
+		"Workspace":                    saved.Workspace != p.Workspace,
+		"NodeID":                       saved.NodeID != p.SourceNode,
+		"GraphID":                      saved.GraphID != p.GraphID,
+		"PriorManifestSHA256":          saved.PriorManifestSHA256 != p.Prior.BaselineManifestSHA256,
+		"PriorPhysicalProvisionSHA256": saved.PriorPhysicalProvisionSHA256 != p.Prior.PhysicalPolicySHA256,
+		"PriorChain":                   saved.PriorChain != p.Prior.PhysicalChain,
+		"PriorHead.Generation":         saved.PriorHead.Generation != p.Prior.HeadGeneration,
+		"PriorHead.ReceiptSHA256":      saved.PriorHead.ReceiptSHA256 != p.Prior.HeadReceiptSHA256,
+		"SnapshotID":                   saved.SnapshotID != t.SnapshotID,
+		"KeyID":                        saved.KeyID != t.KeyID,
+		"KeyEpoch":                     saved.KeyEpoch != t.KeyEpoch,
+		"PolicyEpoch":                  saved.PolicyEpoch != t.PolicyEpoch,
+		"DeltaKeyID":                   saved.DeltaKeyID != t.DeltaKeyID,
+		"DeltaKeyEpoch":                saved.DeltaKeyEpoch != t.DeltaKeyEpoch,
+		"LocalRecoveryFingerprint":     saved.LocalRecoveryFingerprint != t.SourceRecoveryFingerprint,
+		"WorkspaceRecoveryFingerprint": saved.WorkspaceRecoveryFingerprint != p.WorkspaceRecoveryFingerprint,
+		"IssuedAt":                     saved.IssuedAt != p.IssuedAt,
+		"ExpiresAt":                    saved.ExpiresAt != p.ExpiresAt,
+	} {
+		if mismatch {
+			return nil, fmt.Errorf("%w: source_child_preparation_%s", errRebaselineSource, name)
+		}
 	}
 	child, err := openNodeStateDirectory(filepath.Join(o.state, "rebaseline-"+p.OperationID))
 	if err != nil {
-		return nil, errRebaselineSource
+		return nil, fmt.Errorf("%w: source_child_4", errRebaselineSource)
 	}
 	ok := false
 	defer func() {
@@ -252,29 +273,29 @@ func verifiedRebaselineSourceChild(o nodeOptions, p rebaselineSourceProposal, cf
 		}
 	}()
 	if verifyRebaselineSchemaSelection(o.state, cfg, p.OperationID, p.SchemaSHA256) != nil {
-		return nil, errRebaselineSource
+		return nil, fmt.Errorf("%w: source_child_5", errRebaselineSource)
 	}
 	local, err := readPreparedBaselineEnvelope(child.Name(), p.Workspace, p.SourceNode)
 	if err != nil {
-		return nil, errRebaselineSource
+		return nil, fmt.Errorf("%w: source_child_6", errRebaselineSource)
 	}
 	defer clear(local.Ciphertext)
 	ws, err := readPreparedEnvelopeMode(child.Name(), p.Workspace, p.SourceNode, true)
 	if err != nil {
-		return nil, errRebaselineSource
+		return nil, fmt.Errorf("%w: source_child_7", errRebaselineSource)
 	}
 	defer clear(ws.Ciphertext)
 	protector, err := physicalProtector(cfg.root)
 	if err != nil {
-		return nil, errRebaselineSource
+		return nil, fmt.Errorf("%w: source_child_8", errRebaselineSource)
 	}
 	private, err := readPinnedRecoveryKey(filepath.Join(cfg.root.LocalCustodyDir, localRecoveryPrivate), t.SourceRecoveryFingerprint)
 	if err != nil {
-		return nil, errRebaselineSource
+		return nil, fmt.Errorf("%w: source_child_9", errRebaselineSource)
 	}
 	delta, err := readPhysicalKey(child.Name(), p.Workspace, p.SourceNode, protector, private)
 	if err != nil {
-		return nil, errRebaselineSource
+		return nil, fmt.Errorf("%w: source_child_10", errRebaselineSource)
 	}
 	defer clear(delta.LocalWrapped)
 	defer clear(delta.Envelope.Ciphertext)
@@ -283,7 +304,7 @@ func verifiedRebaselineSourceChild(o nodeOptions, p rebaselineSourceProposal, cf
 		delta.Envelope.Intent.KeyID != t.DeltaKeyID || delta.Envelope.Intent.KeyEpoch != t.DeltaKeyEpoch ||
 		delta.Envelope.Intent.RecoveryFingerprint != t.SourceRecoveryFingerprint ||
 		delta.Envelope.Intent.EnvelopeSHA256 != t.DeltaEnvelopeSHA256 || provisioningHash(delta.LocalWrapped) != t.DeltaLocalWrappedSHA256 {
-		return nil, errRebaselineSource
+		return nil, fmt.Errorf("%w: source_child_11", errRebaselineSource)
 	}
 	ok = true
 	return child, nil
