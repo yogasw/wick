@@ -569,7 +569,7 @@ func backupV2Fingerprint(db string) (string, error) {
 // backupV2Status is written next to the device state for the local page and
 // summarised to Gate with each verified backup. No keys, URLs or credentials.
 type backupV2Status struct {
-	State          string          `json:"state"` // idle|running|verified|failed|disabled
+	State          string          `json:"state"` // idle|running|verified|failed|disabled|skipped|busy
 	Reason         string          `json:"reason,omitempty"`
 	Fingerprint    string          `json:"fingerprint,omitempty"`
 	LastAttemptAt  time.Time       `json:"lastAttemptAt,omitzero"`

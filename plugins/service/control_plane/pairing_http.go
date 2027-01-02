@@ -159,9 +159,15 @@ type pairingController struct {
 	backupV2Wake                                 chan struct{}
 	backupV2WakeOnce                             sync.Once
 	backupV2NotEnrolledSince                     time.Time
-	physicalSocketPending                        string
-	physicalSocketWake                           string
-	physicalWoken                                bool // set by supervisePhysical: a Gate wake forces a real cycle
+	// protectedRunMu serializes in-process protected node runs of the backup
+	// and two-way supervisors: one Gate wake starts both, and the state flock
+	// is per open file, so they would otherwise refuse each other as busy.
+	protectedRunMu        sync.Mutex
+	backupV2IntentRetry   bool                                             // owner request not fetched yet (state lock busy); retried each tick
+	runNodeFn             func(context.Context, []string, io.Writer) error // test seam; nil = runNode
+	physicalSocketPending string
+	physicalSocketWake    string
+	physicalWoken         bool // set by supervisePhysical: a Gate wake forces a real cycle
 }
 
 func pairScope(s pairingStatus) string { return s.State + "\x00" + s.Fingerprint + "\x00" + s.NodeID }

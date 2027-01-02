@@ -46,7 +46,7 @@ type backupV2Run struct {
 // window returns before any network call.
 func (r backupV2Run) once(ctx context.Context) (backupV2Status, error) {
 	now := r.now().UTC()
-	s := readBackupV2Status(r.stateDir)
+	s := clearBackupV2Busy(readBackupV2Status(r.stateDir)) // the lock is held now
 	s.LastCheckAt = now
 	fp, e := backupV2Fingerprint(r.db)
 	if e != nil {
@@ -317,6 +317,9 @@ func (c *pairingController) superviseBackupV2() {
 	for {
 		select {
 		case <-t.C:
+			if c.backupV2IntentRetry {
+				c.backupV2Intent() // the owner request is still waiting at Gate
+			}
 			c.backupV2Tick()
 		case <-c.backupV2WakeC():
 			c.backupV2Intent()
@@ -339,7 +342,8 @@ func (c *pairingController) signalBackupV2Wake() {
 }
 
 // backupV2Intent runs "node backup-v2 -intent": fetch the pending owner
-// request, run once (force) or refresh the status, report to Gate.
+// request, run once (force) or refresh the status, report to Gate. It holds
+// no lock itself: runNode takes the device state lock for the run only.
 func (c *pairingController) backupV2Intent() {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	c.mu.Lock()
@@ -347,6 +351,9 @@ func (c *pairingController) backupV2Intent() {
 	c.mu.Unlock()
 	cancel()
 	if !s.Enrolled || s.State == "" || s.Credential == "" {
+		// Busy also lands here (inspect cannot open a held lock): keep the
+		// retry so the request is fetched once the lock is free.
+		c.backupV2IntentRetry = s.Busy
 		return // no device session: Gate keeps the request until the next wake
 	}
 	db, why := resolveBackupV2DB(c.cfg(cfgSQLitePath))
@@ -358,23 +365,112 @@ func (c *pairingController) backupV2Intent() {
 		noteBackupV2(s.State, "skipped", why, "set "+cfgSQLitePath+" to the absolute path of the Wick SQLite database")
 		args = append(args, "-status-only")
 	}
-	ctx, cancel = context.WithTimeout(context.Background(), 20*time.Minute)
+	c.runBackupV2IntentArgs(s.State, args)
+}
+
+// runBackupV2IntentArgs runs the intent command and records its outcome.
+// Busy (another protected operation) is retried, then reported as "busy"
+// and retried on the next tick; it is never a failed backup. Any other
+// error concerns the owner request (fetch/report/session), not the backup:
+// a failed backup run already wrote "failed" itself, so the state is kept.
+func (c *pairingController) runBackupV2IntentArgs(state string, args []string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 	out := &tailBuffer{max: 4096}
-	if err := runNode(ctx, args, out, nil, c.roots); err != nil {
-		st := readBackupV2Status(s.State)
+	err := c.runProtectedNode(ctx, args, out, backupV2BusyWindow)
+	c.backupV2IntentRetry = errors.Is(err, errNodeStateBusy)
+	switch {
+	case err == nil:
+	case c.backupV2IntentRetry:
+		markBackupV2Busy(state, err)
+	default:
+		st := readBackupV2Status(state)
 		st.LastCheckAt = time.Now().UTC()
-		if st.State != "failed" {
-			st.State, st.Reason = "failed", backupV2Reason(err)
-		}
-		st.Detail = strings.TrimSpace(err.Error() + " " + out.String())
-		_ = writeBackupV2Status(s.State, st)
+		st.Detail = strings.TrimSpace("backup_v2_intent_incomplete: owner request not completed: " + err.Error() + " " + out.String())
+		_ = writeBackupV2Status(state, st)
 	}
 }
 
-// runBackupV2Intent is "node backup-v2 -intent".
+var (
+	backupV2BusyWindow = 2 * time.Minute // how long a held state lock is waited out
+	backupV2BusyPoll   = 5 * time.Second
+)
+
+// runProtectedNode runs one in-process protected node command (runNode
+// takes the device state lock inside). protectedRunMu serializes the
+// backup and two-way supervisors; another holder of the state lock
+// (heartbeat, pairing inspect, wake preparation) is waited out for up to
+// window. The last error is returned (errNodeStateBusy when still held).
+func (c *pairingController) runProtectedNode(ctx context.Context, args []string, out io.Writer, window time.Duration) error {
+	run := c.runNodeFn
+	if run == nil {
+		run = func(ctx context.Context, args []string, out io.Writer) error {
+			return runNode(ctx, args, out, nil, c.roots)
+		}
+	}
+	deadline := time.Now().Add(window)
+	for {
+		c.protectedRunMu.Lock()
+		err := run(ctx, args, out)
+		c.protectedRunMu.Unlock()
+		if !errors.Is(err, errNodeStateBusy) || !time.Now().Before(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(backupV2BusyPoll):
+		}
+	}
+}
+
+// markBackupV2Busy records a run/request that could not start because the
+// device state lock stayed held. Last-success fields are kept.
+func markBackupV2Busy(dir string, err error) {
+	if dir == "" || !filepath.IsAbs(dir) {
+		return
+	}
+	st := readBackupV2Status(dir)
+	st.State, st.Reason, st.LastCheckAt = "busy", "backup_v2_device_busy", time.Now().UTC()
+	st.Detail = "another protected device operation held the state lock for " + backupV2BusyWindow.String() + " (" + err.Error() + "); retried on the next check"
+	_ = writeBackupV2Status(dir, st)
+}
+
+// clearBackupV2Busy restores the state a busy mark replaced.
+func clearBackupV2Busy(st backupV2Status) backupV2Status {
+	if st.State != "busy" {
+		return st
+	}
+	st.State, st.Reason, st.Detail = "idle", "", ""
+	if st.Verified {
+		st.State = "verified"
+	}
+	return st
+}
+
+// backupV2IntentGate is the subset of *nodeclient.Session used by the
+// owner request path (fake in tests).
+type backupV2IntentGate interface {
+	BackupV2Intent(context.Context) (*nodeclient.BackupV2Intent, error)
+	BackupV2Report(context.Context, nodeclient.BackupV2Report) error
+}
+
+// runBackupV2Intent is "node backup-v2 -intent" (runs under the state lock
+// runNode already holds; the nested run does not lock again).
 func runBackupV2Intent(ctx context.Context, o nodeOptions, workspace, node string, session *nodeclient.Session, out io.Writer) error {
-	req, e := session.BackupV2Intent(ctx)
+	return handleBackupV2Intent(ctx, session, o.state, o.backupStatusOnly, func() error {
+		run := o
+		run.backupIntent, run.backupForce = false, true
+		return runBackupV2Node(ctx, run, workspace, node, session, io.Discard)
+	}, out)
+}
+
+// handleBackupV2Intent fetches one owner request. backup_v2_run runs the
+// backup once; backup_v2_status only refreshes the check time (no run, the
+// state is never changed). Either way the request id is reported to Gate,
+// which marks the request completed.
+func handleBackupV2Intent(ctx context.Context, gate backupV2IntentGate, state string, statusOnly bool, run func() error, out io.Writer) error {
+	req, e := gate.BackupV2Intent(ctx)
 	if e != nil {
 		return fmt.Errorf("backup_v2_intent_fetch_failed: %w", e)
 	}
@@ -383,12 +479,16 @@ func runBackupV2Intent(ctx context.Context, o nodeOptions, workspace, node strin
 		return nil
 	}
 	var runErr error
-	if req.Intent == "backup_v2_run" && !o.backupStatusOnly {
-		run := o
-		run.backupIntent, run.backupForce = false, true
-		runErr = runBackupV2Node(ctx, run, workspace, node, session, io.Discard)
+	if req.Intent == "backup_v2_run" && !statusOnly {
+		runErr = run()
+	} else if filepath.IsAbs(state) {
+		if st := readBackupV2Status(state); st.State != "" {
+			st = clearBackupV2Busy(st) // we hold the lock now: no longer busy
+			st.LastCheckAt = time.Now().UTC()
+			_ = writeBackupV2Status(state, st)
+		}
 	}
-	if e := session.BackupV2Report(ctx, backupV2ReportFrom(*req, readBackupV2Status(o.state), runErr)); e != nil {
+	if e := gate.BackupV2Report(ctx, backupV2ReportFrom(*req, readBackupV2Status(state), runErr)); e != nil {
 		return fmt.Errorf("backup_v2_report_failed: %w", e)
 	}
 	fmt.Fprintf(out, "Backup v2 request %s (%s) reported\n", req.ID, req.Intent)
@@ -468,17 +568,22 @@ func (c *pairingController) backupV2Tick() {
 	}
 	st := readBackupV2Status(s.State)
 	if run, why := backupV2Decide(time.Now().UTC(), st, fp); !run {
-		if st.State == "skipped" || st.State == "disabled" {
+		switch st.State {
+		case "skipped", "disabled":
 			noteBackupV2(s.State, "idle", why, "") // the earlier skip no longer applies
+		case "busy":
+			_ = writeBackupV2Status(s.State, clearBackupV2Busy(st))
 		}
 		return
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 20*time.Minute)
 	out := &tailBuffer{max: 4096}
-	err := runNode(ctx, []string{"backup-v2", "-state", s.State, "-credential", s.Credential, "-db", db,
-		"-exclude", c.cfg(cfgBackupV2Exclude)}, out, nil, c.roots)
+	err := c.runProtectedNode(ctx, []string{"backup-v2", "-state", s.State, "-credential", s.Credential, "-db", db,
+		"-exclude", c.cfg(cfgBackupV2Exclude)}, out, backupV2BusyWindow)
 	cancel()
-	if err != nil {
+	if errors.Is(err, errNodeStateBusy) {
+		markBackupV2Busy(s.State, err) // not a failed backup; the next tick retries
+	} else if err != nil {
 		st := readBackupV2Status(s.State)
 		if st.State != "failed" {
 			st.State, st.Reason = "failed", backupV2Reason(err)

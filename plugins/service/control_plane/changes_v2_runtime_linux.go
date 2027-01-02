@@ -292,10 +292,10 @@ func (c *pairingController) twoWayTick(lastFP *string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	err := runNode(ctx, []string{"changes-sync", "-state", state, "-credential", cred, "-db", db,
+	err := c.runProtectedNode(ctx, []string{"changes-sync", "-state", state, "-credential", cred, "-db", db,
 		"-exclude", c.cfg(cfgBackupV2Exclude), "-modes", c.cfg(cfgTwoWayModes), fmt.Sprintf("-pull=%v", pull),
 		fmt.Sprintf("-wifi-only=%v", c.cfg(cfgTwoWayWifiOnly) == "true"), fmt.Sprintf("-metered=%v", hostMetered(c.cfg(cfgTwoWayMetered))),
-		"-daily-byte-cap", strconv.FormatInt(parseByteCap(c.cfg(cfgTwoWayDailyCap)), 10)}, io.Discard, nil, c.roots)
+		"-daily-byte-cap", strconv.FormatInt(parseByteCap(c.cfg(cfgTwoWayDailyCap)), 10)}, io.Discard, 0)
 	if err == nil {
 		*lastFP = fp
 	} else if woken {
