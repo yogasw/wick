@@ -220,3 +220,17 @@ run_deploy 1 --src "$src" --ref develop --no-pull --no-test --deploy-plugin nope
 grep -q -- "--deploy-plugin: no plugin 'nope' with a VERSION under" "$tmp/output"
 test ! -s "$TRACE"
 echo 'PASS: --deploy-plugin validation, low-resource dry-run order, same-checkout plugin build and install'
+
+# Service hooks are opt-in and execute only after plugin installation.
+cat >"$src/plugins/service/demo/deploy-hook.sh" <<'MOCK'
+#!/bin/bash
+echo hook >> "$TRACE"
+MOCK
+run_deploy 0 --src "$src" --ref develop --no-pull --no-test --deploy-plugin demo
+! grep -q "^hook$" "$TRACE"
+WICK_RUN_SERVICE_DEPLOY_HOOKS=1 run_deploy 0 --src "$src" --ref develop --no-pull --no-test --deploy-plugin demo
+test "$(grep -vx df "$TRACE")" = $'build\ninstall\nhook'
+WICK_RUN_SERVICE_DEPLOY_HOOKS=1 run_deploy 0 --src "$src" --ref develop --no-pull --no-test --dry-run --deploy-plugin demo
+! grep -q "^hook$" "$TRACE"
+grep -Fq "deploy-hook.sh --dry-run" "$tmp/output"
+echo "PASS: optional service hooks run after install, never during dry-run"
