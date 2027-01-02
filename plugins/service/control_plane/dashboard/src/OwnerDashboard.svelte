@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import {canAutoPoll,startActiveStatusPolling} from './status-polling.ts';
   import {canonicalPhysicalOwnerProposal} from '../../sync/physical-owner-contract.ts';
-  import type { OwnerNode, OwnerEvent, OwnerInfrastructure, RegistrationView, PairingSetup, StorageUsage, StorageResult } from './owner-client.ts';
+  import type { OwnerNode, OwnerEvent, OwnerInfrastructure, RegistrationView, PairingSetup, StorageUsage, StorageResult, PendingRevocation } from './owner-client.ts';
   import BackupV2Card from './BackupV2Card.svelte';
   import { backupV2RequestLine, formatBytes, type BackupV2StatusView } from './backup-v2-view.ts';
   import WorkspaceKMSSetup from './WorkspaceKMSSetup.svelte';
@@ -42,6 +42,7 @@
     rebaselineApprovalRequired,
     rebaselinePeer,
     deviceDeltaStageLabel,
+    pendingRevocationRows,
   } from './owner-view.ts';
 
   let pairingSetup = $state<PairingSetup|null>(null);
@@ -157,6 +158,7 @@
     finally { backupV2Pending = null; }
   }
   let pendingRevocations = $state(0);
+  let pendingRevocationDetails = $state<PendingRevocation[]>([]);
   let events = $state<OwnerEvent[]>([]);
   let controller: AbortController|undefined;
   let updatedAt = $state<number|null>(null);
@@ -538,6 +540,7 @@
       nodes = result.nodes;
       void refreshBackupV2();
       pendingRevocations = result.pendingRevocations ?? 0;
+      pendingRevocationDetails = result.pendingRevocationDetails ?? [];
       if(includeAudit)events = result.events;
       mode = result.mode;
       pairingSetup = result.pairingSetup ?? null;
@@ -744,7 +747,7 @@
       text: 'The local registry revoked access for ' + node.label + '. Revocation is still pending in other services.',
     };
     if (node.propagation === 'complete') return {
-      text: 'The registry, snapshot storage, and KMS confirmed revocation for ' + node.label + '.',
+      text: 'The registry and every bound service confirmed revocation for ' + node.label + '.',
     };
     if (node.propagation === 'local_only') return {
       text: 'The registry confirmed revocation for ' + node.label + '. Other services have not confirmed it yet.',
@@ -1117,7 +1120,19 @@
     <section id="owner-nodes" class="section" aria-busy={state === 'loading'}>
       <h2 class="sr-only" tabindex="-1" bind:this={nodeHeading}>Registered devices</h2>
       {#if state === 'ready' && pendingRevocations}
-        <p class="callout warning" role="status">{pendingRevocations}{pendingRevocations === 1000 ? '+' : ''} revocations awaiting confirmation from other services.</p>
+        <div class="callout warning pending-revocations" role="status">
+          <p>{pendingRevocations}{pendingRevocations === 1000 ? '+' : ''} {pendingRevocations === 1 ? 'revocation' : 'revocations'} awaiting confirmation. The registry already blocks these devices; the services below have not confirmed yet.</p>
+          <ul>
+            {#each pendingRevocationRows(pendingRevocationDetails) as r (r.node)}
+              <li><code title={r.node}>{r.shortNode}</code> · waiting on <code>{r.targets}</code> · attempts <code>{r.attempts}</code>
+                · next retry <time datetime={new Date(r.due).toISOString()}>{localTime(r.due)}</time>
+                · last error <code>{r.lastError}</code></li>
+            {/each}
+          </ul>
+          {#if pendingRevocations > pendingRevocationDetails.length}<small>Showing the first {pendingRevocationDetails.length}, soonest retry first.</small>{/if}
+          <StatusDetail stage="revocation_pending" reason={pendingRevocationDetails[0]?.lastErrors[0]?.code ?? null} updatedAt={updatedAt}
+            raw={{pendingRevocations, pending: pendingRevocationDetails}}/>
+        </div>
       {/if}
       {#if state === 'ready' && nodes.length}
         <div class="device-list">

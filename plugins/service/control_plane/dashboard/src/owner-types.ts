@@ -130,11 +130,20 @@ export interface OwnerInfrastructure {
     physicalOwnerSetup?: boolean;
     rebaselineOwnerSetup?: boolean;
 }
+export interface PendingRevocation {
+    node: string;
+    targets: string[];
+    attempt: number;
+    due: number;
+    lastAttemptAt: number | null;
+    lastErrors: { target: string; code: string }[];
+}
 export interface OwnerOverview {
     nodes: OwnerNode[];
     events: OwnerEvent[];
     mode: 'manage' | 'readonly';
     pendingRevocations?: number;
+    pendingRevocationDetails?: PendingRevocation[];
     pairingSetup?: PairingSetup;
     infrastructure?: OwnerInfrastructure;
 }

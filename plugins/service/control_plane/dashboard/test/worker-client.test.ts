@@ -11,6 +11,7 @@ test('dashboard uses the Worker handler with signed owner claims and same-origin
     ACCESS_TEAM_URL: 'https://fixture.cloudflareaccess.com',
     ACCESS_OWNER_SUB: 'fixture-owner',
     ACCESS_AUDIENCE: 'fixture-audience',
+    KMS_REVOKER: { async apply() { return { error: 'unavailable' }; } },
   };
   const now = 1_760_000_000_000;
   const keys = await crypto.subtle.generateKey(
@@ -88,8 +89,12 @@ test('dashboard uses the Worker handler with signed owner claims and same-origin
   const revoked = await readOwnerRevocation('fixture', {request: viaIngress(good)});
   assert.equal(revoked.revokedAt, updated.revokedAt);
   assert.equal(revoked.propagation, 'pending');
-  assert.deepEqual(revoked.pending, ['snapshot', 'kms']);
+  assert.deepEqual(revoked.pending, ['kms']);
   assert.equal(refreshed.pendingRevocations, 1);
+  assert.equal(refreshed.pendingRevocationDetails.length, 1);
+  assert.equal(refreshed.pendingRevocationDetails[0].node, 'fixture');
+  assert.deepEqual(refreshed.pendingRevocationDetails[0].targets, ['kms']);
+  assert.deepEqual(refreshed.pendingRevocationDetails[0].lastErrors, [{ target: 'kms', code: 'kms_unavailable' }]);
   await assert.rejects(readOwnerRevocation('fixture', {request: viaIngress(undefined)}), {code: 'access_required'});
   assert.ok(refreshed.events.some((event) => event.operation === 'node.revoked'));
 });

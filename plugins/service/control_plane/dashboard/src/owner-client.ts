@@ -22,7 +22,8 @@ import type {
   StorageUsage,
   StorageResult,
   PairingProgress,
-  RevocationResult
+  RevocationResult,
+  PendingRevocation
 } from './owner-types.ts';
 export type * from './owner-types.ts';
 
@@ -340,6 +341,20 @@ export async function loadOwnerAudit({signal,request=fetch}:OwnerRequestOptions=
   return withRequestTimeout(signal,active=>readList('/v1/audit','events',eventRecord,active,request));
 }
 
+const revocationCode = /^[a-z0-9_.-]{1,64}$/;
+// Same fields the Worker stores on the retry job; anything else is dropped.
+function pendingRevocationRecord(raw: any): PendingRevocation {
+  const time = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 0;
+  if (!raw || typeof raw !== 'object' || typeof raw.node !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(raw.node) ||
+      !Array.isArray(raw.targets) || !raw.targets.length || raw.targets.length > 8 || !raw.targets.every((t: unknown) => typeof t === 'string' && revocationCode.test(t)) ||
+      !Number.isSafeInteger(raw.attempt) || raw.attempt < 0 || !time(raw.due) ||
+      !(raw.lastAttemptAt === null || time(raw.lastAttemptAt)) || !Array.isArray(raw.lastErrors) || raw.lastErrors.length > 8 ||
+      !raw.lastErrors.every((e: any) => e && typeof e.target === 'string' && revocationCode.test(e.target) && typeof e.code === 'string' && revocationCode.test(e.code)))
+    throw new OwnerReadError('invalid_response');
+  return {node: raw.node, targets: [...raw.targets], attempt: raw.attempt, due: raw.due, lastAttemptAt: raw.lastAttemptAt,
+    lastErrors: raw.lastErrors.map((e: any) => ({target: e.target, code: e.code}))};
+}
+
 export async function loadOwnerOverview({ signal, request = fetch, includeAudit = true }: OwnerRequestOptions & {includeAudit?:boolean} = {}): Promise<OwnerOverview> {
   // Fixed relative paths keep requests inside the explicitly configured
   // ingress origin. Do not add configurable cross-origin URL parameters.
@@ -351,6 +366,9 @@ export async function loadOwnerOverview({ signal, request = fetch, includeAudit 
   const nodes: OwnerNode[] = overview.nodes.map(nodeRecord);
   const pending = overview.pendingRevocations ?? 0;
   if (!Number.isSafeInteger(pending) || pending < 0 || pending > 1000) throw new OwnerReadError('invalid_response');
+  const rawDetails = overview.pendingRevocationDetails ?? [];
+  if (!Array.isArray(rawDetails) || rawDetails.length > 20) throw new OwnerReadError('invalid_response');
+  const pendingDetails = rawDetails.map(pendingRevocationRecord);
   if (new Set(nodes.map(({ id }) => id)).size !== nodes.length) {
     throw new OwnerReadError('invalid_response');
   }
@@ -359,7 +377,7 @@ export async function loadOwnerOverview({ signal, request = fetch, includeAudit 
   if (mode !== 'manage' && mode !== 'readonly') throw new OwnerReadError('invalid_response');
   const pairingSetup = pairingSetupRecord(overview.pairingSetup);
   const infrastructure = infrastructureRecord(overview.infrastructure, pairingSetup);
-  return { nodes, events, mode, ...(pending ? {pendingRevocations:pending} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) };
+  return { nodes, events, mode, ...(pending ? {pendingRevocations:pending, pendingRevocationDetails:pendingDetails} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) };
 }
 
 export async function requestOwnerMatchRecheck(recipientNode: string,sourceNode:string,{signal,request=fetch}: OwnerRequestOptions={}){

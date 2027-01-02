@@ -94,9 +94,9 @@ test('auth separation, origin guard, fingerprint binding, one-time enrollment an
   f.restart()
   assert.equal((await heartbeat(1)).status, 409)
   assert.equal((await heartbeat(2)).status, 200)
-  assert.equal((await f.owner('/v1/nodes/' + node.id + '/revoke', {})).status, 503)
+  assert.equal((await f.owner('/v1/nodes/' + node.id + '/revoke', {})).status, 200)
   assert.equal((await heartbeat(3)).status, 401)
-  assert.equal((await f.owner('/v1/nodes/' + node.id + '/revoke', {})).status, 503)
+  assert.equal((await f.owner('/v1/nodes/' + node.id + '/revoke', {})).status, 200)
   const { events } = await (await f.owner('/v1/audit')).json()
   assert.equal(events.filter((event) => event.operation === 'node.revoked').length, 1)
 })
@@ -1344,3 +1344,29 @@ test("validator identity cache: one DO read per TTL, concurrent callers share it
  await assert.rejects(cachedIdentity("k-err",boom,t0+1),{message:"registry down"});
  assert.equal(thrown,2);
 });
+
+test('backup v2 and two-way changes refuse a revoked device before any presign or commit', async () => {
+  const f = await testFixture({NODE_REQUEST_AUTH:'proof-v1'})
+  const {ticket} = await f.createPair()
+  const {node, token: bearer} = await (await f.enroll(ticket)).json()
+  let seq = 0
+  const signed = async (path, body) => {
+    seq++
+    const input = await deviceProofInput(f.env.WORKSPACE_ID, node.id, 'POST', path, String(seq), await digest(bearer), new TextEncoder().encode(JSON.stringify(body)))
+    const proof = encode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'}, f.deviceKeys.privateKey, input)))
+    return f.call(path, body, {authorization:'Bearer '+bearer, 'x-wick-sequence':String(seq), 'x-wick-device-proof':proof})
+  }
+  const paths = ['/v1/nodes/'+node.id+'/backup-v2/presign-put', '/v1/nodes/'+node.id+'/backup-v2/complete',
+    '/v1/nodes/'+node.id+'/changes/presign-put', '/v1/nodes/'+node.id+'/changes/commit']
+  // Enrolled: authentication passes and storage reports it is not configured.
+  for (const path of paths) {
+    const live = await signed(path, {})
+    assert.notEqual(live.status, 401, path)
+  }
+  assert.equal((await f.owner('/v1/nodes/'+node.id+'/revoke', {})).status, 200)
+  for (const path of paths) {
+    const denied = await signed(path, {size: 1, sha256: 'a'.repeat(64)})
+    assert.equal(denied.status, 401, path)
+    assert.equal((await denied.json()).error, 'invalid_node', path)
+  }
+})

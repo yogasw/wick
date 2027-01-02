@@ -1,36 +1,79 @@
 import type { Store, WorkerEnv } from "./types.ts"
 
-export type RevocationTarget = "snapshot" | "kms" | "join" | "logical"
-export interface RevocationJob { workspace: string, actor: string, node: string, due: number, attempt: number }
-interface RevocationReceipt { workspace: string, node: string, target: RevocationTarget }
+// KMS is the only remote service that still holds state a revoked device
+// could use. Backup v2 and two-way changes authorize every presign, complete
+// and commit against the live registry record, which revoke removes in the
+// same transaction, so they need no remote fence.
+export type RevocationTarget = "kms" | "snapshot" | "join" | "logical"
+export interface RevocationError { target: RevocationTarget, code: string }
+export interface RevocationJob {
+  workspace: string, actor: string, node: string, due: number, attempt: number,
+  // Absent on jobs written by older Gate versions, which fenced snapshot too.
+  targets?: RevocationTarget[], lastErrors?: RevocationError[], lastAttemptAt?: number
+}
+interface RevocationReceipt {
+  workspace: string, node: string, target: RevocationTarget,
+  reason?: "service_removed", detail?: string, at?: number
+}
+export interface PendingRevocationView {
+  node: string, targets: RevocationTarget[], attempt: number, due: number,
+  lastAttemptAt: number | null, lastErrors: RevocationError[]
+}
 export type RevocationComplete = (tx: Store, node: string, now: number) => void
 export interface AlarmStorage { getAlarm(): Promise<number | null>, setAlarm(time: number): Promise<void> }
 
-const names: RevocationTarget[] = ["snapshot", "kms"]
-const requiredKey=(node:string)=>"revoke-required:"+node
-// Persist extra targets when any reviewed join/logical graph is configured.
-// Disabling its flag/binding later cannot erase an unacknowledged fence.
-export function additionalRevocations(env:WorkerEnv):RevocationTarget[]{const out:RevocationTarget[]=[];if(env.GATE_DATABASE_JOIN_ENABLED==="true"||env.DATABASE_JOIN_AUTHORITY||env.JOIN_REVOKER)out.push("join");if(env.GATE_LOGICAL_SYNC_INGRESS_ENABLED==="true"||env.LOGICAL_DELIVERY||env.LOGICAL_REVOKER)out.push("logical");return out;}
+const required: RevocationTarget[] = ["kms"]
+// Services removed from the product. A job enqueued while they existed still
+// lists them; its next run records a service_removed receipt instead of
+// retrying forever. No migration is needed.
+const removedTargets = new Set<RevocationTarget>(["snapshot", "join", "logical"])
+// Written by older Gate versions for join/logical; read only so those jobs drain.
+const requiredKey = (node: string) => "revoke-required:" + node
 const base = 1000
 const cap = 5 * 60 * 1000
 const timeout = 3500
 const batch = 8
+const listLimit = 1000
+const detailLimit = 20
 const wakePrefix = "revoke-due:"
 const key = (node: string) => "revoke-job:" + node
 const wakeKey = (due: number, node: string) => wakePrefix + String(due).padStart(16, "0") + ":" + node
 const receiptKey = (node: string, target: RevocationTarget) => "revoke-receipt:" + node + ":" + target
 
-export function pendingRevocation(store: Store, workspace: string | undefined, node: string): RevocationTarget[] {
-  return [...new Set([...names,...(store.get<RevocationTarget[]>(requiredKey(node))??[])])].filter((target) => {
+// Absence enables forwarding; explicit opt-out and invalid values keep KMS
+// pending rather than giving a misleading local-only success.
+const fanoutEnabled = (env: WorkerEnv) => [undefined, "true"].includes(env.REVOCATION_FANOUT_ENABLED)
+
+// Non-null means the target no longer exists and is acknowledged with this detail.
+function removedDetail(env: WorkerEnv, target: RevocationTarget): string | null {
+  if (removedTargets.has(target)) return "target_removed"
+  if (target === "kms" && fanoutEnabled(env) && !env.KMS_REVOKER) return "binding_missing"
+  return null
+}
+
+function targetsOf(store: Store, node: string): RevocationTarget[] {
+  const job = store.get<RevocationJob>(key(node))
+  if (!job) return required
+  return job.targets ?? [...new Set<RevocationTarget>(["snapshot", ...required, ...(store.get<RevocationTarget[]>(requiredKey(node)) ?? [])])]
+}
+
+function unacknowledged(store: Store, workspace: string | undefined, node: string): RevocationTarget[] {
+  return targetsOf(store, node).filter((target) => {
     const receipt = store.get<RevocationReceipt>(receiptKey(node, target))
     return receipt?.workspace !== workspace || receipt?.node !== node || receipt?.target !== target
   })
 }
 
-export function enqueueRevocation(tx: Store, workspace: string, actor: string, node: string, now: number,extra:RevocationTarget[]=[]): void {
-  if(extra.length)tx.put(requiredKey(node),[...new Set([...(tx.get<RevocationTarget[]>(requiredKey(node))??[]),...extra])]);
-  if (!pendingRevocation(tx, workspace, node).length || tx.get(key(node))) return
-  const job: RevocationJob = {workspace, actor, node, due: now, attempt: 0}
+/** Targets that still have to confirm; removed services are not listed. */
+export function pendingRevocation(store: Store, workspace: string | undefined, node: string, env: WorkerEnv): RevocationTarget[] {
+  return unacknowledged(store, workspace, node).filter((target) => removedDetail(env, target) === null)
+}
+
+export function enqueueRevocation(tx: Store, workspace: string, actor: string, node: string, now: number): void {
+  // A job is created even when every target is removed, so the next run
+  // records the service_removed receipts and the completion audit event.
+  if (!unacknowledged(tx, workspace, node).length || tx.get(key(node))) return
+  const job: RevocationJob = {workspace, actor, node, due: now, attempt: 0, targets: [...required]}
   tx.put(key(node), job)
   tx.put(wakeKey(now, node), job)
 }
@@ -46,20 +89,20 @@ async function bounded<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
-async function fence(env: WorkerEnv, job: RevocationJob, target: RevocationTarget): Promise<boolean> {
-  // Absence enables forwarding; explicit opt-out and invalid values remain
-  // pending, rather than giving a misleading local-only success.
-  if (![undefined, "true"].includes(env.REVOCATION_FANOUT_ENABLED) ||
-      env.WORKSPACE_ID !== job.workspace) return false
+// Returns null when the target acknowledged, otherwise a specific error code.
+async function fence(env: WorkerEnv, job: RevocationJob, target: RevocationTarget): Promise<string | null> {
+  if (!fanoutEnabled(env)) return "fanout_disabled"
+  if (env.WORKSPACE_ID !== job.workspace) return "workspace_mismatch"
+  if (target !== "kms") return "unknown_target"
   const {workspace, actor, node} = job
   try {
-    const result = await bounded(async () => target === "snapshot"
-      ? env.SNAPSHOT_REVOKER!.revokeNode(workspace,node)
-      : target === "kms" ? (await env.KMS_REVOKER!.apply("revoke",{workspace,subject:actor},{node,permanent:true}))?.result
-      : target === "join" ? env.JOIN_REVOKER!.revokeNode(workspace,node) : env.LOGICAL_REVOKER!.revokeNode(workspace,node))
-    return result?.workspace === workspace && result?.node === node && result?.revoked === true
-  } catch {
-    return false
+    const out = await bounded(async () => env.KMS_REVOKER!.apply("revoke", {workspace, subject: actor}, {node, permanent: true}))
+    const result = out?.result
+    if (result?.workspace === workspace && result?.node === node && result?.revoked === true) return null
+    const error = (out as {error?: unknown} | null | undefined)?.error
+    return typeof error === "string" && /^[a-z0-9_.-]{1,48}$/.test(error) ? "kms_" + error : "kms_not_acknowledged"
+  } catch (err) {
+    return err instanceof Error && err.message === "remote revocation timeout" ? "kms_timeout" : "kms_unreachable"
   }
 }
 
@@ -67,15 +110,22 @@ export async function runRevocation(store: Store, env: WorkerEnv, node: string, 
   onComplete: RevocationComplete = () => {}): Promise<void> {
   const job = store.get<RevocationJob>(key(node))
   if (!job) return
-  const pending = pendingRevocation(store, job.workspace, node)
-  await Promise.all(pending.map(async (target) => {
-    if (!await fence(env, job, target)) return
-    store.atomic((tx) => tx.put(receiptKey(node, target), {workspace:job.workspace,node,target} satisfies RevocationReceipt))
+  const errors: RevocationError[] = []
+  await Promise.all(unacknowledged(store, job.workspace, node).map(async (target) => {
+    const removed = removedDetail(env, target)
+    const code = removed === null ? await fence(env, job, target) : null
+    if (code !== null) {
+      errors.push({target, code})
+      return
+    }
+    const receipt: RevocationReceipt = {workspace: job.workspace, node, target, at: now(),
+      ...(removed === null ? {} : {reason: "service_removed" as const, detail: removed})}
+    store.atomic((tx) => tx.put(receiptKey(node, target), receipt))
   }))
   store.atomic((tx) => {
     const live = tx.get<RevocationJob>(key(node))
     if (!live || live.workspace !== job.workspace) return
-    if (!pendingRevocation(tx, live.workspace, live.node).length) {
+    if (!unacknowledged(tx, live.workspace, live.node).length) {
       tx.remove(wakeKey(live.due, node))
       tx.remove(key(node))
       onComplete(tx, node, now())
@@ -83,6 +133,8 @@ export async function runRevocation(store: Store, env: WorkerEnv, node: string, 
       tx.remove(wakeKey(live.due, node))
       live.attempt = Math.min(live.attempt + 1, 31)
       live.due = now() + Math.min(cap, base * 2 ** Math.min(live.attempt - 1, 19))
+      live.lastErrors = errors
+      live.lastAttemptAt = now()
       tx.put(key(node), live)
       tx.put(wakeKey(live.due, node), live)
     }
@@ -114,5 +166,16 @@ export async function scheduleRevocationAlarm(storage: Partial<AlarmStorage> | n
   if (armed === null || armed > time) await storage.setAlarm!(time)
 }
 
-// The overview badge is capped; the alarm still drains the queue by due time.
-export const pendingRevocationCount = (store: Store): number => store.list(wakePrefix,1000).length
+/** Jobs still waiting on a live target, soonest retry first. The count is
+ * capped at 1000 and the detail list at 20; the alarm drains by due time. */
+export function pendingRevocationList(store: Store, env: WorkerEnv): {count: number, items: PendingRevocationView[]} {
+  const items: PendingRevocationView[] = []
+  for (const [, wake] of store.list<RevocationJob>(wakePrefix, listLimit)) {
+    const job = store.get<RevocationJob>(key(wake.node)) ?? wake
+    const targets = pendingRevocation(store, job.workspace, job.node, env)
+    if (!targets.length) continue
+    items.push({node: job.node, targets, attempt: job.attempt, due: job.due,
+      lastAttemptAt: job.lastAttemptAt ?? null, lastErrors: (job.lastErrors ?? []).filter((e) => targets.includes(e.target))})
+  }
+  return {count: items.length, items: items.slice(0, detailLimit)}
+}

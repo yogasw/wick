@@ -1,6 +1,6 @@
 import type { JoinRestoreRowObservation } from '../../sync/join-restore-observation.ts';
 import type { RestoreEvidenceReason } from './owner-types.ts';
-import type { OwnerNode, OwnerInfrastructure } from './owner-client.ts';
+import type { OwnerNode, OwnerInfrastructure, PendingRevocation } from './owner-client.ts';
 import { physicalRuntimeLabels, restoreRuntimeLabels } from '../../sync/native-runtime-observation.ts';
 // Pure helpers for the owner dashboard view. Kept outside the component so
 // node --test can cover them without a browser.
@@ -362,4 +362,18 @@ export function devicePendingApprovals(node:OwnerNode, infrastructure:OwnerInfra
   if(infrastructure.kmsRegistration&&fresh(rkms)&&(rkms?.pending??0)>0)out.push('rkms');
   if(rebaselineApprovalRequired(node,allNodes,infrastructure,canWrite,now,registryCheckedAt))out.push('rebaseline');
   return out;
+}
+
+/** One line of facts per pending revocation: short device id, the targets
+ * still waiting, attempts, next retry and the last error code per target. */
+export function pendingRevocationRows(items: readonly PendingRevocation[]) {
+  return items.map((r) => ({
+    node: r.node,
+    shortNode: r.node.length > 12 ? r.node.slice(0, 12) + '…' : r.node,
+    targets: r.targets.join(', '),
+    attempts: r.attempt,
+    due: r.due,
+    lastAttemptAt: r.lastAttemptAt,
+    lastError: r.lastErrors.length ? r.lastErrors.map((e) => e.target + ':' + e.code).join(', ') : 'none',
+  }));
 }

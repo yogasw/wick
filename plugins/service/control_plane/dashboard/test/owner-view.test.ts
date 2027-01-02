@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction, joinRecipientTarget, deviceConnectivity, deviceMatchLabel, deviceSyncLabel, devicePhysicalDeltaLabel, deviceRestoreObservation, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals, deviceRuntimeSetupRequired, deviceJoinStatusRetry, restoreEvidenceExplanation, deviceJoinEvidenceObservation } from '../src/owner-view.ts';
+import { relativeTime, nodeHealth, summarizeNodes, mappingRecordSummary, joinNextAction, joinRecipientTarget, deviceConnectivity, deviceMatchLabel, deviceSyncLabel, devicePhysicalDeltaLabel, deviceRestoreObservation, deviceMatchBlocker, deviceJoinLabel, devicePendingApprovals, deviceRuntimeSetupRequired, deviceJoinStatusRetry, restoreEvidenceExplanation, deviceJoinEvidenceObservation, pendingRevocationRows } from '../src/owner-view.ts';
 
 const now = 1_760_000_000_000;
 const node = (over) => ({ id: 'n', revokedAt: null, lastSeen: null, ...over });
@@ -208,3 +208,13 @@ test('longer presence window never lengthens protected runtime evidence freshnes
   assert.equal(deviceConnectivity(n,now,now),'online')
   assert.equal(devicePhysicalDeltaLabel(n,true,{proposal:null,status:'approved',checkedAt:now},now,true),'Policy approved · sync unverified')
 })
+
+test('pending revocation rows show short id, waiting targets, attempts, retry and last error', () => {
+  const rows = pendingRevocationRows([
+    { node: 'abcdefghijklmnopqrst', targets: ['kms'], attempt: 7, due: now + 60_000, lastAttemptAt: now, lastErrors: [{ target: 'kms', code: 'kms_unavailable' }] },
+    { node: 'short-id', targets: ['kms'], attempt: 0, due: now, lastAttemptAt: null, lastErrors: [] },
+  ]);
+  assert.deepEqual(rows[0], { node: 'abcdefghijklmnopqrst', shortNode: 'abcdefghijkl…', targets: 'kms', attempts: 7, due: now + 60_000, lastAttemptAt: now, lastError: 'kms:kms_unavailable' });
+  assert.equal(rows[1].shortNode, 'short-id');
+  assert.equal(rows[1].lastError, 'none');
+});

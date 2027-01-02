@@ -18,7 +18,7 @@ import type {JoinSuccessorIntent} from "./join-successor.ts";
 import {replaceJoinWithSuccessor,acknowledgeJoin,claimJoin,joinAuthority,joinSourceLive,joinStrategyReady,
     parseJoinDecision,parseRecoveryPublic,readJoin,recordJoin,revokeJoin,resumeJoinIntent} from "./database-join.ts"
 import type {DatabaseJoinDecision,DatabaseJoinStrategy,PendingDatabaseJoin,JoinRecipient,JoinOwnerProof} from "./database-join.ts"
-import { additionalRevocations, alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
+import { alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationList, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
 import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.ts'
 import { SQLiteStore } from './store.ts'
 import { backupV2NodeAction, backupV2OwnerStatus, BackupV2Error, newBackupV2Request, parseBackupV2Report, backupV2RequestPrefix, backupV2ReportPrefix, type BackupV2Request, type BackupV2Report, type BackupV2Intent, changesNodeAction, changesOwnerStatus, pruneBackupsV2, pruneChangesPending, type BackupV2Action, type BackupV2Device, type BackupV2Result, type ChangesAction, type ChangesDevice } from './backup-v2.ts'
@@ -1089,7 +1089,7 @@ export async function revoke(store: Store, env: WorkerEnv, actor: string, nodeId
     }
     tx.put(archived, node)
     tx.remove(key)
-    enqueueRevocation(tx, env.WORKSPACE_ID as string, actor, nodeId, current, additionalRevocations(env))
+    enqueueRevocation(tx, env.WORKSPACE_ID as string, actor, nodeId, current)
     return node
   })
   closeDevice?.(nodeId)
@@ -1100,7 +1100,7 @@ export async function revoke(store: Store, env: WorkerEnv, actor: string, nodeId
     // Pending remains durable; owner readback must not report success.
   }
   await runRevocation(store, env, nodeId, () => current, revokeComplete)
-  const pending = pendingRevocation(store, env.WORKSPACE_ID, nodeId)
+  const pending = pendingRevocation(store, env.WORKSPACE_ID, nodeId, env)
   return reply({node:publicNode(node),propagation:pending.length ? "pending" : "complete",pending},pending.length ? 503 : 200)
 }
 
@@ -1641,7 +1641,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
             ...(rebaseline?.auto&&node.id===env.REBASELINE_SOURCE_NODE_ID&&node.revokedAt===null&&
               (!rb||rb.operationId===rebaseline.auto.operationId)?{rebaselineAuto:rebaseline.auto}:{}),
             ...(admin?{wickAdminOrigin:admin}:{}),...(logicalJoins.length?{logicalJoins}:{})}})
-      const pendingRevocations = pendingRevocationCount(store)
+      const revocations = pendingRevocationList(store, env)
       // Publish only the actual validated machine endpoint and workspace, never
       // Access settings, registry internals or tokens. This path has passed owner auth.
       const deviceOrigin = gateMachineEnabled(env) ? gateMachineOrigin(env) : null
@@ -1691,7 +1691,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
         ...(env.GATE_JOIN_PASSKEY_REQUIRED!==undefined?{logicalJoinPasskey:env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&!!env.JOIN_INVITATION_APPROVAL}:{}),
         storageMetadata: typeof env.STORAGE_METADATA?.usage === 'function',
       } : null
-      return reply({ nodes, mode: dashboardMode(env), ...(pendingRevocations ? {pendingRevocations} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) })
+      return reply({ nodes, mode: dashboardMode(env), ...(revocations.count ? {pendingRevocations: revocations.count, pendingRevocationDetails: revocations.items} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) })
     }
     const revocation = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/revocation$/.exec(path)
     if (request.method === 'GET' && revocation) {
@@ -1699,7 +1699,7 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
       const node = store.get<NodeRecord>("revoked-node:" + id) ?? store.get<NodeRecord>("node:" + id)
       assert(node, 404, "node_unavailable")
       if (node.revokedAt == null) return reply({node:publicNode(node),propagation:"active"})
-      const pending = pendingRevocation(store,env.WORKSPACE_ID,id)
+      const pending = pendingRevocation(store,env.WORKSPACE_ID,id,env)
       return reply({node:publicNode(node),propagation:pending.length ? "pending" : "complete",pending})
     }
     if (request.method === 'GET' && path === '/v1/audit') {

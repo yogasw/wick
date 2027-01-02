@@ -274,3 +274,6 @@ main { max-width:760px; min-width:0; margin:auto; padding:30px 20px calc(105px +
 .dock-icon { position:relative; display:inline-flex; align-items:center; justify-content:center; }
 .dock-approval-dot { position:absolute; top:-2px; right:-4px; box-shadow:0 0 0 2px var(--panel); }
 .gate-dock a[aria-current="page"] .dock-approval-dot { box-shadow:0 0 0 2px var(--tint); }
+.pending-revocations p { margin:0 0 6px; }
+.pending-revocations ul { margin:0 0 6px; padding-left:18px; font-size:.85rem; }
+.pending-revocations li { overflow-wrap:anywhere; }
