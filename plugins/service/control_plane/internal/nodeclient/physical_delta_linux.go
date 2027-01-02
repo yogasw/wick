@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -26,6 +27,20 @@ const maxPhysicalCipher = 8 << 20
 const maxPhysicalReply = 8192
 
 var errPhysicalTransport = errors.New("private physical delta transport unavailable")
+
+// PhysicalTransportStatus: the authority answered a physical request with a
+// non-200 HTTP status (errors.Is errPhysicalTransport). Only the status code
+// is kept, never the response body.
+type PhysicalTransportStatus struct {
+	Action string
+	Status int
+}
+
+func (e *PhysicalTransportStatus) Error() string {
+	return fmt.Sprintf("%s: %s answered http %d", errPhysicalTransport.Error(), e.Action, e.Status)
+}
+func (e *PhysicalTransportStatus) Unwrap() error { return errPhysicalTransport }
+
 var physicalDigest = regexp.MustCompile("^[a-f0-9]{64}$")
 
 type physicalIntent struct {
@@ -149,7 +164,7 @@ func (t *PhysicalDeltaTransport) request(ctx context.Context, method, suffix, ac
 			return nil
 		}
 		if resp.StatusCode != 200 {
-			return errPhysicalTransport
+			return &PhysicalTransportStatus{Action: action, Status: resp.StatusCode}
 		}
 		typ, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 		want := "application/json"
@@ -171,6 +186,10 @@ func (t *PhysicalDeltaTransport) request(ctx context.Context, method, suffix, ac
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		var refused *PhysicalTransportStatus
+		if errors.As(err, &refused) {
+			return nil, refused
 		}
 		return nil, errPhysicalTransport
 	}

@@ -133,6 +133,8 @@ func TestRebaselineEnvelopePreparationRetainsOldAndStagesExactFreshKey(t *testin
 	revoked = true
 	if _, e := prepareRebaselineEnvelopes(context.Background(), o, dir, cfg, protector, current, operation, workspacePublic, timeNow); e == nil {
 		t.Fatal("revoked accepted")
+	} else {
+		wantPreparationReason(t, e, "current_physical_head_unavailable: revoked")
 	}
 	revoked = false
 	if _, e := os.Stat(filepath.Join(state, rebaselinePreparationFile)); !os.IsNotExist(e) {
@@ -260,6 +262,8 @@ func TestRebaselineEnvelopePreparationRetainsOldAndStagesExactFreshKey(t *testin
 	head = nodeclient.PhysicalHead{Generation: 2, ReceiptSHA256: strings.Repeat("1", 64)}
 	if _, e = prepareRebaselineEnvelopes(context.Background(), o, dir, cfg, protector, current, operation, workspacePublic, timeNow); e == nil {
 		t.Fatal("stale head accepted")
+	} else {
+		wantPreparationReason(t, e, "retained_selection_prior_physical_head_changed")
 	}
 	head = first.Preparation.PriorHead
 	// Revocation after staging cannot return candidate evidence.
@@ -273,10 +277,14 @@ func TestRebaselineEnvelopePreparationRetainsOldAndStagesExactFreshKey(t *testin
 	}
 	if _, e = prepareRebaselineEnvelopes(context.Background(), o, dir, cfg, protector, postRevoked, operation, workspacePublic, timeNow); e == nil || checks != 2 {
 		t.Fatal("post-stage revocation accepted")
+	} else {
+		wantPreparationReason(t, e, "current_physical_head_unavailable_after_stage: revoked")
 	}
 	now = time.Unix(first.Preparation.ExpiresAt, 0)
 	if _, e = prepareRebaselineEnvelopes(context.Background(), o, dir, cfg, protector, current, operation, workspacePublic, timeNow); e == nil {
 		t.Fatal("expired operation accepted")
+	} else {
+		wantPreparationReason(t, e, "retained_selection_expired")
 	}
 	oldPrep, e := nodeRead(filepath.Join(state, rebaselinePreparationFile), 32<<10)
 	if e != nil {
@@ -360,6 +368,8 @@ func TestRebaselineEnvelopePreparationRetainsOldAndStagesExactFreshKey(t *testin
 	head = nodeclient.PhysicalHead{Generation: 2, ReceiptSHA256: strings.Repeat("1", 64)}
 	if _, e = prepareRebaselineEnvelopes(context.Background(), o, dir, cfg, protector, current, attempt.OperationID, workspacePublic, timeNow); e == nil {
 		t.Fatal("advanced old head accepted by retry")
+	} else {
+		wantPreparationReason(t, e, "linked_prior_attempt_prior_physical_head_changed")
 	}
 	head = first.Preparation.PriorHead
 	retried, e := prepareRebaselineEnvelopes(context.Background(), o, dir, cfg, protector, current, attempt.OperationID, workspacePublic, timeNow)
@@ -367,6 +377,12 @@ func TestRebaselineEnvelopePreparationRetainsOldAndStagesExactFreshKey(t *testin
 		retried.Preparation.KeyID == first.Preparation.KeyID || retried.LocalEnvelopeSHA256 == first.LocalEnvelopeSHA256 ||
 		retried.DeltaEnvelopeSHA256 == first.DeltaEnvelopeSHA256 || retried.Preparation.PriorHead != head {
 		t.Fatal("exact distinct encrypted retry", e)
+	}
+	// Every supervisor cycle re-runs preparation of the linked retry: the
+	// retained selection must verify again, unchanged.
+	again, e := prepareRebaselineEnvelopes(context.Background(), o, dir, cfg, protector, current, attempt.OperationID, workspacePublic, timeNow)
+	if e != nil || again != retried {
+		t.Fatal("linked retry re-preparation", e)
 	}
 	if pending, e := rebaselineSourcePending(state); e != nil || !pending {
 		t.Fatal("old writes unfenced")
@@ -421,5 +437,12 @@ func TestRebaselineEnvelopePreparationRetainsOldAndStagesExactFreshKey(t *testin
 		if e != nil || !bytes.Equal(after, b) {
 			t.Fatal("original changed on retry", name, e)
 		}
+	}
+}
+
+func wantPreparationReason(t *testing.T, e error, reason string) {
+	t.Helper()
+	if !errors.Is(e, errRebaselinePreparation) || !strings.Contains(e.Error(), errRebaselinePreparation.Error()+": "+reason) {
+		t.Fatalf("preparation refusal %q does not name %q", e, reason)
 	}
 }
