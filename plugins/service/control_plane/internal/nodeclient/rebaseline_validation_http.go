@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -44,7 +45,7 @@ func (s *Session) PollRebaselineValidation(ctx context.Context, operationID stri
 	if e := s.rebaselineValidationCall(ctx, "poll", rebaselineValidationIntent{OperationID: operationID, ValidatorNode: s.nodeID}, nil, &r, 8192); e != nil {
 		return nil, e
 	}
-	if r.Permit != nil && (r.Permit.Body.OperationID != operationID || r.Permit.Body.Validator.NodeID != s.nodeID || r.Permit.Body.Validator.ProofFingerprint != s.fingerprint || r.Permit.Body.SourceNode == s.nodeID) {
+	if r.Permit != nil && (r.Permit.Body.OperationID != operationID || r.Permit.Body.Validator.NodeID != s.nodeID || r.Permit.Body.Validator.ProofFingerprint != s.fingerprint || !ValidatorModeMatches(r.Permit.Body.Validator.Mode, r.Permit.Body.SourceNode, s.nodeID)) {
 		return nil, errRebaselineValidation
 	}
 	return r.Permit, nil // caller independently verifies signed permit and local pins
@@ -200,6 +201,9 @@ func (s *Session) rebaselineValidationCall(ctx context.Context, op string, i reb
 				return &GateRateLimit{RetryAfter: time.Duration(n) * time.Second}
 			}
 		}
+		if response.StatusCode == http.StatusForbidden {
+			return rebaselineValidationRefusal(response.Body)
+		}
 		if response.StatusCode != http.StatusOK || response.Uncompressed || response.Header.Get("Content-Encoding") != "" || response.Header.Get("Content-Type") != typ {
 			return errRebaselineValidation
 		}
@@ -223,4 +227,29 @@ func (s *Session) rebaselineValidationCall(ctx context.Context, op string, i reb
 		}
 		return nil
 	})
+}
+
+// RebaselineValidationRefused carries the fixed denial code from a 403
+// validation poll/read/report ("rebaseline_denied:<code>"). It still unwraps
+// to the opaque validation error.
+type RebaselineValidationRefused struct{ Reason string }
+
+func (e *RebaselineValidationRefused) Error() string {
+	return errRebaselineValidation.Error() + ": " + e.Reason
+}
+func (e *RebaselineValidationRefused) Unwrap() error { return errRebaselineValidation }
+
+var rebaselineValidationDeniedCode = regexp.MustCompile(`^rebaseline_denied:[a-z0-9_-]{1,96}$`)
+
+// rebaselineValidationRefusal reads a bounded 403 body; an unnamed body stays
+// "rebaseline_unavailable" so the node log always shows a reason.
+func rebaselineValidationRefusal(body io.Reader) error {
+	var v struct {
+		Error string `json:"error"`
+	}
+	raw, e := io.ReadAll(io.LimitReader(body, 512))
+	if e != nil || json.Unmarshal(raw, &v) != nil || !rebaselineValidationDeniedCode.MatchString(v.Error) {
+		return &RebaselineValidationRefused{Reason: "rebaseline_unavailable"}
+	}
+	return &RebaselineValidationRefused{Reason: v.Error}
 }

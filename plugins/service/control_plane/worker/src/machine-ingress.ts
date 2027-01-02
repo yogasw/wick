@@ -1,4 +1,4 @@
-import {validatorModeMatches,sameNodeValidatorMode,sameNodeValidationEnabled} from "../../sync/rebaseline-same-node.ts";
+import {validatorModeMatches,sameNodeValidatorMode,sameNodeValidationEnabled,rebaselinePairAllowed} from "../../sync/rebaseline-same-node.ts";
 import {parseRebaselineCandidateAckIntent,parseRebaselineCandidateAck} from "../../sync/rebaseline-candidate-ack.ts";
 import {decodeRebaselineRPC} from "../../sync/rebaseline-rpc.ts";
 import {parseManifest} from "../../sync/chunk-progress.ts";
@@ -337,31 +337,38 @@ async function rebaselineValidatorMachineFetch(request:Request,env:WorkerEnv):Pr
   try{
     const raw=unbase64(request.headers.get("Wick-Rebaseline-Validation-Intent")??"",4096),cred=
       unbase64(request.headers.get("Wick-Rebaseline-Validation-Credential")??"",4096),i=JSON.parse(raw),c=JSON.parse(cred);
-    if(JSON.stringify(i)!==raw||JSON.stringify(c)!==cred||i.action!=="rebaseline_validation_"+operation||
-      i.workspace!==env.WORKSPACE_ID||i.actor_node!==env.REBASELINE_VALIDATOR_NODE_ID||
-      i.actor_node===env.REBASELINE_SOURCE_NODE_ID||i.validatorNode!==i.actor_node||c.nodeId!==i.actor_node||
-      !hash.test(i.operationId))throw Error("rebaseline_denied");
+    if(JSON.stringify(i)!==raw||JSON.stringify(c)!==cred)throw Error("rebaseline_denied:gate_validation_header_not_canonical");
+    if(i.action!=="rebaseline_validation_"+operation)throw Error("rebaseline_denied:gate_validation_action_mismatch");
+    if(i.workspace!==env.WORKSPACE_ID)throw Error("rebaseline_denied:gate_validation_workspace_mismatch");
+    if(i.actor_node!==env.REBASELINE_VALIDATOR_NODE_ID)throw Error("rebaseline_denied:gate_validation_not_configured_validator");
+    // Separate validator nodes stay mandatory unless the owner opted into
+    // same-node validation (auto approve + same-node), where the configured
+    // validator is the source node itself.
+    if(!rebaselinePairAllowed(env,env.REBASELINE_SOURCE_NODE_ID,i.actor_node))
+      throw Error("rebaseline_denied:gate_validation_validator_is_source");
+    if(i.validatorNode!==i.actor_node||c.nodeId!==i.actor_node)throw Error("rebaseline_denied:gate_validation_actor_mismatch");
+    if(!hash.test(i.operationId))throw Error("rebaseline_denied:gate_validation_operation_id");
     const keys=["action","workspace","actor_node","operationId",...(operation==="poll"?[]:["permitSHA256",
       "manifestSHA256","receiptSHA256"]),"validatorNode",...(operation==="read_envelope"?["envelopeSHA256"]:
       operation==="read_chunk"?["index","chunkSHA256"]:operation==="report"?["reportSHA256"]:[])];
     if(Object.keys(i).length!==keys.length||!keys.every((k,j)=>Object.keys(i)[j]===k)||keys.filter(k=>
       k.endsWith("SHA256")).some(k=>typeof i[k]!=="string"||!hash.test(i[k]))||operation==="read_chunk"&&
-      (!Number.isInteger(i.index)||i.index<0||i.index>=512))throw Error("rebaseline_denied");
+      (!Number.isInteger(i.index)||i.index<0||i.index>=512))throw Error("rebaseline_denied:gate_validation_intent_shape");
     let body:Uint8Array|undefined;
     if(operation==="report"){
-      if(request.headers.get("content-type")!=="application/json")throw Error("rebaseline_denied");
+      if(request.headers.get("content-type")!=="application/json")throw Error("rebaseline_denied:gate_validation_content_type_json");
       body=await readBoundedBody(request,4096);
-        if(await physicalHex(body)!==i.reportSHA256)throw Error("rebaseline_denied");
+        if(await physicalHex(body)!==i.reportSHA256)throw Error("rebaseline_denied:gate_validation_report_digest");
     }else await requireEmptyBody(request);
     const result=await env.JOIN_R2_ENVELOPE.rebaselineValidation(operation,raw,cred,body);
     if(operation==="read_chunk"||operation==="read_envelope"){
       if(!(result instanceof Uint8Array)||result.byteLength<1||result.byteLength>(operation==="read_chunk"?1048576:
         16384)||operation==="read_envelope"&&result.byteLength<1024||await physicalHex(result)!==(operation==="read_chunk"?
-        i.chunkSHA256:i.envelopeSHA256))throw Error("rebaseline_denied");
+        i.chunkSHA256:i.envelopeSHA256))throw Error("rebaseline_denied:gate_validation_bytes_mismatch");
       return new Response(Uint8Array.from(result),{headers:{"content-type":"application/octet-stream","cache-control":"no-store"}});
     }
     const r=decodeRebaselineRPC<Record<string,unknown>>(result,262144);
-    if(!r||Array.isArray(r)||typeof r!=="object")throw Error("rebaseline_denied");
+    if(!r||Array.isArray(r)||typeof r!=="object")throw Error("rebaseline_denied:gate_validation_signer_result_not_object");
       let out:unknown;
     if(operation==="poll"&&Object.keys(r).length===1&&Object.hasOwn(r,"permit")){
       if(r.permit===null)out={permit:null};
@@ -381,7 +388,7 @@ async function rebaselineValidatorMachineFetch(request:Request,env:WorkerEnv):Pr
           !hash.test(p.validator.recoveryFingerprint)||p.generation!==1||p.snapshotId!=="rb-"+i.operationId||
           p.keyId!=="rb-data-"+i.operationId||!Number.isSafeInteger(p.keyEpoch)||p.keyEpoch<1||
           !Number.isSafeInteger(p.policyEpoch)||p.policyEpoch<1||!Number.isSafeInteger(p.expiresAt)||
-          p.expiresAt<=Math.floor(Date.now()/1000))throw Error("rebaseline_denied");
+          p.expiresAt<=Math.floor(Date.now()/1000))throw Error("rebaseline_denied:gate_validation_permit_shape");
         out={permit:{body:Object.fromEntries(fields.map(k=>[k,p[k]])),signature:permit.signature}};
       }
     }else if(operation==="read_manifest"&&Object.keys(r).length===3&&r.manifest&&r.receipt&&
@@ -389,15 +396,23 @@ async function rebaselineValidatorMachineFetch(request:Request,env:WorkerEnv):Pr
       const manifest=parseManifest(JSON.stringify(r.manifest)),receipt=r.receipt as {claims:unknown[],signature:string};
       if(await physicalHex(JSON.stringify(manifest))!==i.manifestSHA256||!receipt||
         Object.keys(receipt).length!==2||!Array.isArray(receipt.claims)||receipt.claims.length!==16||
-        typeof receipt.signature!=="string"||await physicalHex(JSON.stringify(receipt))!==i.receiptSHA256)throw Error("rebaseline_denied");
+        typeof receipt.signature!=="string"||await physicalHex(JSON.stringify(receipt))!==i.receiptSHA256)throw Error("rebaseline_denied:gate_validation_manifest_mismatch");
       out={manifest,receipt:{claims:receipt.claims,signature:receipt.signature},envelopeDigest:r.envelopeDigest};
     }else if(operation==="report"&&Object.keys(r).length===2&&r.status==="accepted"&&
       r.reportSHA256===i.reportSHA256)out={status:"accepted",reportSHA256:r.reportSHA256};
-    else throw Error("rebaseline_denied");
+    else throw Error("rebaseline_denied:gate_validation_response_shape_"+operation);
     const text=goJSON(out);
-      if(new TextEncoder().encode(text).length>65536)throw Error("rebaseline_denied");
+      if(new TextEncoder().encode(text).length>65536)throw Error("rebaseline_denied:gate_validation_response_too_large");
     return new Response(text,{headers:{"content-type":"application/json","cache-control":"no-store"}});
-  }catch{return error("rebaseline_unavailable",403);}
+  }catch(e){
+    // Fixed denial codes from the Gate or the signer pass through in the 403
+    // body; anything else stays opaque, with its sanitized message logged.
+    const name=e instanceof Error?e.message:"";
+    console.warn(JSON.stringify({event:"rebaseline_validation_gate_error",operation,
+      message:name.replace(/[^A-Za-z0-9_:. -]/gu,"?").slice(0,220)}));
+    if(/^rebaseline_denied:[a-z0-9_-]{1,96}$/u.test(name))return error(name,403);
+    return error("rebaseline_unavailable",403);
+  }
 }
 // Gate forwards only exact device proof credentials to the private Security
 // authority. The owner dashboard never exposes a raw key or release RPC.

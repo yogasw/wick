@@ -510,6 +510,47 @@ test("validator ingress accepts only exact staged operation and digest, never so
        }});
    assert.equal((await wrapper.fetch(call("poll",poll,{origin:owner}),scoped as any,{} as any)).status,404);
 });
+test("same-node validator reaches poll/read/report only with both opt-ins; every denial names its code",async()=>{
+ const {env}=fixture(),operationId="a".repeat(64),digest64="b".repeat(64);
+ let result:any={permit:null},signerError="";
+ const base={...env,ENROLLED_SYNC_CHUNK_IDENTITY:"true",GATE_OWNER_POLICY_STEPUP_ENABLED:"true",
+     GATE_REBASELINE_OWNER_SETUP_ENABLED:"true",REBASELINE_SOURCE_NODE_ID:"node-a",REBASELINE_VALIDATOR_NODE_ID:"node-a",
+     JOIN_R2_ENVELOPE:{rebaselineValidation(){if(signerError)throw Error(signerError);return JSON.stringify(result);}}};
+ const same={...base,REBASELINE_AUTO_APPROVE:"true",REBASELINE_SAME_NODE_VALIDATION:"true"};
+ const call=(op:string,i:Record<string,unknown>,body="")=>request("/v1/device/rebaseline-validation/"+op,{body,
+     headers:{"content-length":String(body.length),...(body?{"content-type":"application/json"}:{}),
+       "Wick-Rebaseline-Validation-Intent":Buffer.from(JSON.stringify(i)).toString("base64url"),
+       "Wick-Rebaseline-Validation-Credential":Buffer.from(JSON.stringify({nodeId:i.actor_node,token:"A".repeat(43),
+         sequence:1,proof:"B".repeat(86)})).toString("base64url")}});
+ const poll={action:"rebaseline_validation_poll",workspace,actor_node:"node-a",operationId,validatorNode:"node-a"};
+ const code=async(r:Response)=>{assert.equal(r.status,403);return (await r.json() as any).error;};
+ // Detached default: the source can never poll as its own validator.
+ assert.equal(await code(await machineFetch(call("poll",poll),base)),"rebaseline_denied:gate_validation_validator_is_source");
+ assert.equal(await code(await machineFetch(call("poll",poll),{...same,REBASELINE_SAME_NODE_VALIDATION:"false"})),
+     "rebaseline_denied:gate_validation_validator_is_source");
+ assert.deepEqual(await (await machineFetch(call("poll",poll),same)).json(),{permit:null});
+ const manifest={...poll,action:"rebaseline_validation_read_manifest",permitSHA256:digest64,manifestSHA256:digest64,
+     receiptSHA256:digest64,validatorNode:"node-a"};
+ delete (manifest as any).validatorNode;(manifest as any).validatorNode="node-a";
+ signerError="rebaseline_denied:signer_no_permit";
+ assert.equal(await code(await machineFetch(call("read_manifest",manifest),same)),"rebaseline_denied:signer_no_permit");
+ const report="{}",reportSHA256=Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(report))).toString("hex");
+ const rep={...manifest,action:"rebaseline_validation_report",reportSHA256};
+ delete (rep as any).validatorNode;(rep as any).validatorNode="node-a";delete (rep as any).reportSHA256;(rep as any).reportSHA256=reportSHA256;
+ signerError="";result={status:"accepted",reportSHA256};
+ assert.deepEqual(await (await machineFetch(call("report",rep,report),same)).json(),{status:"accepted",reportSHA256});
+ // Gate-side failures are named too; unnamed signer errors stay opaque.
+ assert.equal(await code(await machineFetch(call("poll",{...poll,actor_node:"node-b",validatorNode:"node-b"}),same)),
+     "rebaseline_denied:gate_validation_not_configured_validator");
+ assert.equal(await code(await machineFetch(call("poll",{...poll,arbitrary:"x"}),same)),"rebaseline_denied:gate_validation_intent_shape");
+ signerError="storage exploded at /secret/path";
+ assert.equal(await code(await machineFetch(call("poll",poll),same)),"rebaseline_unavailable");
+ // Separate validator nodes keep every check with the same-node flags on.
+ const detached={...same,REBASELINE_VALIDATOR_NODE_ID:"node-v"};
+ signerError="";result={permit:null};
+ assert.equal(await code(await machineFetch(call("poll",poll),detached)),"rebaseline_denied:gate_validation_not_configured_validator");
+ assert.deepEqual(await (await machineFetch(call("poll",{...poll,actor_node:"node-v",validatorNode:"node-v"}),detached)).json(),{permit:null});
+});
 
 test("approved validator assignment uses same registry heartbeat, no extra idle remote request or revoked hint",async t=>{
  const {env,rateKeys}=fixture(),g="a".repeat(64),source="source",validator="validator";

@@ -253,23 +253,23 @@ export class JoinAuthorityRegistry extends DurableObject<Env>{
  // Existing machine-only private entrypoint, fixed operation family. No
  // source-facing permit/envelope, owner generic read or new Worker binding.
  async rebaselineValidation(operation:string,rawIntent:unknown,credential:unknown,body?:Uint8Array){
-  const grant=await this.#validationAccess();
+  const grant=await this.#validationAccess().catch(()=>{throw Error("rebaseline_denied:signer_authority_unavailable");});
   const intent=decodeRebaselineRPC(rawIntent,4096),cred=decodeRebaselineRPC(credential,4096);
-  if(operation!=="report"&&body!==undefined)throw Error("rebaseline_unavailable");
+  if(operation!=="report"&&body!==undefined)throw Error("rebaseline_denied:signer_unexpected_body");
   switch(operation){
    case "poll":return JSON.stringify({permit:await grant.poll(intent,cred)});
    case "read_manifest":return JSON.stringify(await grant.readManifest(intent,cred));
    case "read_envelope":return grant.readEnvelope(intent,cred);
    case "read_chunk":return grant.readChunk(intent,cred);
    case "report":{
-    if(!(body instanceof Uint8Array)||body.byteLength<1||body.byteLength>4096)throw Error("rebaseline_unavailable");
+    if(!(body instanceof Uint8Array)||body.byteLength<1||body.byteLength>4096)throw Error("rebaseline_denied:signer_report_body");
     const accepted=await grant.report(intent,new TextDecoder("utf-8",{fatal:true}).decode(body),cred),ref=
       await grant.completedAssignment(intent,accepted),e=this.env;
     if(!ref||await e.JOIN_RECIPIENT_IDENTITY!.clearRebaselineAssignment!(e.WORKSPACE_ID,
-      e.REBASELINE_SOURCE_NODE_ID!,e.REBASELINE_VALIDATOR_NODE_ID!,e.JOIN_GRAPH_ID!,ref)!==true)throw Error("rebaseline_unavailable");
+      e.REBASELINE_SOURCE_NODE_ID!,e.REBASELINE_VALIDATOR_NODE_ID!,e.JOIN_GRAPH_ID!,ref)!==true)throw Error("rebaseline_denied:signer_assignment_clear");
     return JSON.stringify(accepted);
    }
-   default:throw Error("rebaseline_unavailable");
+   default:throw Error("rebaseline_denied:signer_operation");
   }
  }
  #restoreAccess(){if(!this.#restore)throw Error('join_restore_unavailable');return this.#restore;}
