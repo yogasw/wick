@@ -211,7 +211,12 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) time.Durati
 			c.setPhysical("Review baseline layout", "Changed-page budget exceeded. No full snapshot was uploaded.")
 			return idleControlPlaneDelay
 		}
-		c.setPhysical("Sync paused", "Current authorization, changed-page budget or receipt requires attention. Exact retry retained.")
+		reason := err.Error()
+		if len(reason) > 240 {
+			reason = reason[:240]
+		}
+		fmt.Fprintf(os.Stderr, "control_plane physical sync paused: %s\n", reason)
+		c.setPhysical("Sync paused", "Sync cycle stopped: "+reason+". Exact retry retained.")
 		return idleControlPlaneDelay
 	}
 	c.setPhysical("Ready", "Cycle verified. Check receipt history to confirm a new incremental upload.")
