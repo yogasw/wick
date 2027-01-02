@@ -269,6 +269,16 @@ func (c *pairingController) recordPhysicalLoop(state string, reached bool) {
 // authority keeps the idle cadence.
 func (c *pairingController) pendingRebaselineDelay(state string, started int64, prev rebaselineSupervisorObservation, err error) time.Duration {
 	reason, soon := physicalSupervisorOutcome(state, started, prev, err)
+	if obs, e := readRebaselineObservation(state); e == nil && obs.CheckedAt >= started && obs.RetryAfterSeconds > 0 {
+		// The authority is staging (or its last staging round failed):
+		// back off 1, 2, 5, then 15 minutes instead of every minute.
+		wait := time.Duration(min(obs.RetryAfterSeconds, int64(idleControlPlaneDelay/time.Second))) * time.Second
+		if reason != "" {
+			c.setPhysical("Review baseline layout", boundedReason("Blocking: "+reason)+
+				fmt.Sprintf(" staging retry in %d minutes.", max(1, int(wait/time.Minute))))
+		}
+		return wait
+	}
 	if reason != "" {
 		retry := "next check in 15 minutes (owner or external approval)"
 		if soon {

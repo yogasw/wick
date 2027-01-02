@@ -469,8 +469,13 @@ type rebaselineSupervisorObservation struct {
 	// Step is the supervisor step the run stopped at (approval-read,
 	// envelope-mirror, staged-capture, ...). RetrySoon marks a transport,
 	// timeout or rate-limit stop: the runtime loop retries in one minute.
-	Step                 string `json:"step,omitempty"`
-	RetrySoon            bool   `json:"retrySoon,omitempty"`
+	Step      string `json:"step,omitempty"`
+	RetrySoon bool   `json:"retrySoon,omitempty"`
+	// StagingWaits counts consecutive runs of this operation stopped by the
+	// authority's staging state (pending/failed); RetryAfterSeconds is the
+	// resulting backoff (1, 2, 5, then 15 minutes).
+	StagingWaits         int    `json:"stagingWaits,omitempty"`
+	RetryAfterSeconds    int64  `json:"retryAfterSeconds,omitempty"`
 	PreparationExpiresAt int64  `json:"preparationExpiresAt,omitempty"`
 	PriorSchemaSHA256    string `json:"priorSchemaSHA256,omitempty"`
 	TargetSchemaSHA256   string `json:"targetSchemaSHA256,omitempty"`
@@ -519,6 +524,12 @@ func observeRebaselineSupervisor(ctx context.Context, o nodeOptions, dir *os.Fil
 	} else {
 		obs.Stage = "original policy unavailable: " + e.Error()
 	}
+	var wait *nodeclient.RebaselineStagingWait
+	if errors.As(result, &wait) {
+		obs.StagingWaits = nextRebaselineStagingWaits(dir.Name(), obs.OperationID)
+		obs.RetrySoon = false
+		obs.RetryAfterSeconds = int64(rebaselineStagingBackoff(obs.StagingWaits) / time.Second)
+	}
 	if raw, e := json.Marshal(obs); e == nil {
 		if e = replacePhysicalMetadata(dir, rebaselineSupervisorObservationFile, raw); e != nil && log != nil {
 			fmt.Fprintf(log, "control_plane rebaseline: observation not recorded: %v\n", e)
@@ -529,6 +540,29 @@ func observeRebaselineSupervisor(ctx context.Context, o nodeOptions, dir *os.Fil
 			obs.Reason, obs.OperationID, obs.Depth, obs.Stage, obs.Step, obs.RetrySoon, obs.TargetSchemaSHA256, obs.LiveSchemaSHA256, obs.LiveSchemaError)
 	}
 	return obs
+}
+
+// rebaselineStagingBackoff: delay before the n-th consecutive approval read
+// that the authority answered with a staging state. Each read costs Gate and
+// Durable Object calls while the owner DO stages off the request path.
+func rebaselineStagingBackoff(n int) time.Duration {
+	ladder := []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
+	if n < 1 {
+		n = 1
+	}
+	if n > len(ladder) {
+		n = len(ladder)
+	}
+	return ladder[n-1]
+}
+
+// nextRebaselineStagingWaits continues the count from the previous record
+// of the same operation; another operation or any other stop restarts at 1.
+func nextRebaselineStagingWaits(state, operationID string) int {
+	if prev, e := readRebaselineObservation(state); e == nil && prev.StagingWaits > 0 && prev.OperationID == operationID {
+		return prev.StagingWaits + 1
+	}
+	return 1
 }
 
 func rebaselineAttemptStage(a rebaselineAttempt) string {

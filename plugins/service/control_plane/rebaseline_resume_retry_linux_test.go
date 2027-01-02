@@ -115,3 +115,51 @@ func TestRebaselineSourceProgressIsPerProposal(t *testing.T) {
 		t.Fatalf("other operation reused progress %+v", p)
 	}
 }
+
+// An approval read answered with a staging state backs off 1, 2, 5, then 15
+// minutes per operation, and the delay/progress carry the authority's reason.
+func TestRebaselineStagingWaitBacksOff(t *testing.T) {
+	for n, want := range map[int]time.Duration{0: time.Minute, 1: time.Minute, 2: 2 * time.Minute, 3: 5 * time.Minute, 4: 15 * time.Minute, 9: 15 * time.Minute} {
+		if got := rebaselineStagingBackoff(n); got != want {
+			t.Fatalf("backoff(%d) = %v want %v", n, got, want)
+		}
+	}
+	state := t.TempDir()
+	write := func(o rebaselineSupervisorObservation) {
+		raw, _ := json.Marshal(o)
+		if err := os.WriteFile(filepath.Join(state, rebaselineSupervisorObservationFile), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := nextRebaselineStagingWaits(state, "op"); n != 1 {
+		t.Fatalf("no record = %d", n)
+	}
+	write(rebaselineSupervisorObservation{CheckedAt: 1, OperationID: "op", StagingWaits: 2})
+	if n := nextRebaselineStagingWaits(state, "op"); n != 3 {
+		t.Fatalf("same operation = %d", n)
+	}
+	if n := nextRebaselineStagingWaits(state, "other"); n != 1 {
+		t.Fatalf("other operation = %d", n)
+	}
+	const started = 1000
+	c := newPairingController(func(k string) string {
+		if k == cfgPhysicalRuntime {
+			return "true"
+		}
+		return ""
+	}, nil)
+	reason := "rebaseline_stopped: staged source rebaseline authorization unavailable: rebaseline_staging_failed:chunk:chunk_denied:stage_slot_held"
+	write(rebaselineSupervisorObservation{CheckedAt: started, OperationID: "op", Stage: "prepared", Step: "approval-read",
+		Reason: reason, StagingWaits: 3, RetryAfterSeconds: int64(rebaselineStagingBackoff(3) / time.Second)})
+	if got := c.pendingRebaselineDelay(state, started, rebaselineSupervisorObservation{}, errRebaselinePending); got != 5*time.Minute {
+		t.Fatalf("delay %v want 5m", got)
+	}
+	if _, progress := c.physicalObservation(); !strings.Contains(progress, "stage_slot_held (step approval-read) staging retry in 5 minutes") {
+		t.Fatalf("progress %q", progress)
+	}
+	// A record from an earlier run never applies its backoff to this one.
+	write(rebaselineSupervisorObservation{CheckedAt: started - 1, OperationID: "op", RetryAfterSeconds: 900})
+	if got := c.pendingRebaselineDelay(state, started, rebaselineSupervisorObservation{}, context.DeadlineExceeded); got != time.Minute {
+		t.Fatalf("stale record delay %v", got)
+	}
+}

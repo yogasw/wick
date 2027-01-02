@@ -33,13 +33,37 @@ export interface StagingJob {
   phase:StagingPhase;
   attempts:number;
   at:number;
+  // Last failure: "<phase>:<fixed authority code>", e.g.
+  // "chunk:chunk_denied:stage_slot_held". Persisted across retries/rounds.
   reason?:string;
+  // Failed rounds since the last success or new approval (cooldown growth).
+  rounds?:number;
 }
 export const rebaselineStagingKey="rebaseline:staging-job";
 export const rebaselineStagingPending="rebaseline_staging_pending";
 export const rebaselineStagingFailed="rebaseline_staging_failed";
+// Alarm retries inside one round: 30 s, 1, 2, 4 min (exponential, capped),
+// then the round ends in "failed". A failed round is requeued by the next
+// approval poll only after a cooldown that doubles per failed round (15, 30,
+// 60 min, capped), so a persistent denial costs a few proof passes an hour
+// instead of one round every few minutes.
 export const stagingRetryMillis=30_000;
+export const stagingRetryMaxMillis=15*60_000;
 export const stagingMaxAttempts=5;
+export const stagingFailedCooldownMillis=15*60_000;
+export const stagingFailedCooldownMaxMillis=60*60_000;
+export const stagingRetryDelay=(attempts:number)=>Math.min(stagingRetryMillis*2**Math.max(0,attempts-1),stagingRetryMaxMillis);
+export const stagingFailedCooldown=(rounds:number)=>Math.min(stagingFailedCooldownMillis*2**Math.max(0,rounds-1),stagingFailedCooldownMaxMillis);
+// Fixed-charset, bounded reason from a thrown staging error. Authority errors
+// are fixed codes ("chunk_denied:stage_slot_held", "key_envelope_not_authorized:
+// stage_prior_policy"); anything else is reduced to the same charset.
+const reasonCharset=/[^a-z0-9_.:-]+/gu;
+export function stagingErrorCode(e:unknown):string{
+  const raw=e instanceof Error?e.message:typeof e==="string"?e:"";
+  const code=raw.toLowerCase().replace(reasonCharset,"_").replace(/^_+|_+$/gu,"").slice(0,96);
+  return code||"unnamed_error";
+}
+export const stagingReasonPattern=/^[a-z0-9_.:-]{1,160}$/u;
 // A running phase older than this lost its alarm (eviction); run it again.
 export const stagingStaleMillis=5*60_000;
 const hash=/^[a-f0-9]{64}$/u;
@@ -48,13 +72,16 @@ const hash=/^[a-f0-9]{64}$/u;
 // this exact signed approval. Otherwise queue the job and name the state.
 export async function approvalWhenStaged(a:SignedRebaselineApproval,d:{
   authorities:Pick<StagingAuthorities,"envelopeStaged"|"chunkStaged">;
-  enqueue:(a:SignedRebaselineApproval)=>Promise<{phase:StagingPhase}|null>;
+  enqueue:(a:SignedRebaselineApproval)=>Promise<{phase:StagingPhase;reason?:string}|null>;
 }):Promise<SignedRebaselineApproval>{
   const [envelope,chunk]=await Promise.all([
     d.authorities.envelopeStaged(a).catch(()=>false),d.authorities.chunkStaged(a).catch(()=>false)]);
   if(envelope===true&&chunk===true)return a;
   const job=await d.enqueue(a);
-  throw Error(job?.phase==="failed"?rebaselineStagingFailed:rebaselineStagingPending);
+  // The last persisted failure reason travels with both states, so the Gate
+  // log and the node see why staging is not done (pending = still retrying).
+  const name=job?.phase==="failed"?rebaselineStagingFailed:rebaselineStagingPending;
+  throw Error(job?.reason&&stagingReasonPattern.test(job.reason)?name+":"+job.reason:name);
 }
 
 export function createRebaselineStaging(d:{
@@ -83,13 +110,14 @@ export function createRebaselineStaging(d:{
       // Caller saw a missing stage although the job finished: run it again.
       // The staging authorities are idempotent and deny a changed world.
       if(job.phase==="staged"){
-        tx.put(rebaselineStagingKey,{...job,phase:"queued",attempts:0,at:t,reason:undefined});
+        tx.put(rebaselineStagingKey,{...job,phase:"queued",attempts:0,at:t,reason:undefined,rounds:0});
         return {phase:"queued" as StagingPhase,alarm:true};
       }
       if(job.phase==="failed"){
-        if(t-job.at<stagingRetryMillis)return {phase:job.phase,reason:job.reason,alarm:false};
+        if(t-job.at<stagingFailedCooldown(job.rounds??1))return {phase:job.phase,reason:job.reason,alarm:false};
+        // Keep the last reason visible while the new round runs.
         tx.put(rebaselineStagingKey,{...job,phase:"queued",attempts:0,at:t});
-        return {phase:"queued" as StagingPhase,alarm:true};
+        return {phase:"queued" as StagingPhase,reason:job.reason,alarm:true};
       }
       // A queued/retrying job waits for its alarm; a job whose alarm was
       // lost (eviction mid-run) is started again after the stale window.
@@ -121,21 +149,23 @@ export function createRebaselineStaging(d:{
       job=save(job,{phase:"chunk"});
       if(await d.authorities.chunkStaged(a).catch(()=>false)!==true)await d.authorities.stageChunk(a);
       if(await d.authorities.chunkStaged(a)!==true)throw Error("rebaseline_staging_chunk_not_readable");
-      job=save(job,{phase:"staged",attempts:0,reason:undefined});
+      job=save(job,{phase:"staged",attempts:0,reason:undefined,rounds:0});
       record(job.node,job.operationId,"staged");
       return "staged";
-    }catch{
-      const attempts=job.attempts+1,reason="rebaseline_staging_"+step+"_denied";
+    }catch(e){
+      // Persist the real failure (phase + fixed authority code), never drop it.
+      const attempts=job.attempts+1,reason=(step+":"+stagingErrorCode(e)).slice(0,160);
       // Resume at the failed phase; a completed envelope phase is kept.
       const resume:StagingPhase=step==="chunk"?"envelope-staged":"queued";
       if(attempts>=stagingMaxAttempts){
-        save(job,{phase:"failed",attempts,reason});
-        record(job.node,job.operationId,reason);
+        const rounds=(job.rounds??0)+1;
+        save(job,{phase:"failed",attempts,reason,rounds});
+        record(job.node,job.operationId,rebaselineStagingFailed+":"+reason);
         return "failed";
       }
       save(job,{phase:resume,attempts,reason});
-      record(job.node,job.operationId,reason+"-retrying");
-      await d.setAlarm(now()+stagingRetryMillis*attempts);
+      record(job.node,job.operationId,rebaselineStagingPending+":"+reason);
+      await d.setAlarm(now()+stagingRetryDelay(attempts));
       return resume;
     }
   }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {createRebaselineStaging,approvalWhenStaged,rebaselineStagingKey,stagingRetryMillis,stagingMaxAttempts,
-  stagingStaleMillis,type StagingStore,type StagingAuthorities} from "./rebaseline-staging.ts";
+  stagingStaleMillis,stagingFailedCooldown,stagingRetryDelay,stagingErrorCode,type StagingStore,type StagingAuthorities} from "./rebaseline-staging.ts";
 import type {SignedRebaselineApproval} from "./rebaseline-approval.ts";
 
 const H=(c:string)=>c.repeat(64);
@@ -32,7 +32,7 @@ function setup(){
     return staging.request("node-a",x);}});
   return {f,store,staging,alarms,records,poll,advance:(ms:number)=>{t+=ms;},now:()=>t};
 }
-const pending={message:"rebaseline_staging_pending"},failed={message:"rebaseline_staging_failed"};
+const pending={message:"rebaseline_staging_pending"};
 
 test("N approval polls never stage inline: two readback RPCs each, one alarm does the work once",async()=>{
   const {f,alarms,staging,poll}=setup(),N=50;
@@ -58,9 +58,9 @@ test("a failed chunk phase resumes without repeating the completed envelope phas
   await assert.rejects(poll(),pending);
   assert.equal(await staging.run(),"envelope-staged");
   assert.equal(alarms.at(-1),now()+stagingRetryMillis);
-  assert.equal(staging.status()?.reason,"rebaseline_staging_chunk_denied");
-  assert.ok(records.includes("rebaseline_staging_chunk_denied-retrying"));
-  await assert.rejects(poll(),pending);
+  assert.equal(staging.status()?.reason,"chunk:denied");
+  assert.ok(records.includes("rebaseline_staging_pending:chunk:denied"));
+  await assert.rejects(poll(),{message:"rebaseline_staging_pending:chunk:denied"});
   assert.equal(alarms.length,2,"a retrying job is not re-alarmed by polls");
   assert.equal(await staging.run(),"staged");
   assert.equal(f.calls.stageEnvelope,1,"envelope staged exactly once");
@@ -84,11 +84,13 @@ test("bounded retries end in a named failed state and requeue only after the ret
   await assert.rejects(poll(),pending);
   for(let i=1;i<stagingMaxAttempts;i++)assert.equal(await staging.run(),"queued");
   assert.equal(await staging.run(),"failed");
-  assert.equal(staging.status()?.reason,"rebaseline_staging_envelope_denied");
-  await assert.rejects(poll(),failed);
+  assert.equal(staging.status()?.reason,"envelope:denied");
+  await assert.rejects(poll(),{message:"rebaseline_staging_failed:envelope:denied"});
   assert.equal(await staging.run(),"failed","failed job does not run by itself");
-  advance(stagingRetryMillis);
-  await assert.rejects(poll(),pending);
+  advance(stagingFailedCooldown(1)-1);
+  await assert.rejects(poll(),{message:"rebaseline_staging_failed:envelope:denied"});
+  advance(1);
+  await assert.rejects(poll(),{message:"rebaseline_staging_pending:envelope:denied"},"new round keeps the last reason");
   assert.equal(await staging.run(),"staged");
   assert.equal(f.calls.stageEnvelope,stagingMaxAttempts+1);
 });
@@ -134,4 +136,52 @@ test("request scope: opened once, closed after success and failure, and never bl
   assert.equal(await withRebaselineCurrentScope(null,async()=>2),2);
   const full={openRebaselineCurrentScope:async()=>"",closeRebaselineCurrentScope:async()=>{throw Error("not called");}};
   assert.equal(await withRebaselineCurrentScope(full,async()=>3),3);
+});
+
+test("the real failure reason is persisted and surfaced as rebaseline_staging_failed:<phase>:<code>",async()=>{
+  const {f,staging,poll,records}=setup();
+  f.authorities.stageChunk=async()=>{f.calls.stageChunk++;throw Error("chunk_denied:stage_slot_held");};
+  await assert.rejects(poll(),pending);
+  assert.equal(await staging.run(),"envelope-staged");
+  assert.equal(staging.status()?.reason,"chunk:chunk_denied:stage_slot_held");
+  await assert.rejects(poll(),{message:"rebaseline_staging_pending:chunk:chunk_denied:stage_slot_held"});
+  for(let i=1;i<stagingMaxAttempts;i++)await staging.run();
+  assert.equal(staging.status()?.phase,"failed");
+  assert.ok(records.includes("rebaseline_staging_failed:chunk:chunk_denied:stage_slot_held"));
+  await assert.rejects(poll(),{message:"rebaseline_staging_failed:chunk:chunk_denied:stage_slot_held"});
+  // Unknown error text is reduced to the fixed charset and bounded.
+  assert.equal(stagingErrorCode(Error("Bad Thing! <x>")),"bad_thing_x");
+  assert.equal(stagingErrorCode(Error("")),"unnamed_error");
+  assert.equal(stagingErrorCode("x".repeat(500)).length,96);
+});
+
+test("alarm retries back off exponentially and failed rounds cool down longer each time (bounded DO calls)",async()=>{
+  const {f,staging,poll,alarms,advance,now}=setup();
+  f.state.failEnvelope=1000;
+  await assert.rejects(poll(),pending);
+  for(let i=1;i<stagingMaxAttempts;i++){
+    assert.equal(await staging.run(),"queued");
+    assert.equal(alarms.at(-1),now()+stagingRetryDelay(i));
+  }
+  assert.deepEqual([1,2,3,4].map(stagingRetryDelay),[30_000,60_000,120_000,240_000]);
+  assert.equal(stagingRetryDelay(50),15*60_000,"capped");
+  assert.equal(await staging.run(),"failed");
+  assert.equal(staging.status()?.rounds,1);
+  // Node polls during the cooldown cost only the readbacks + one job read.
+  const runs=f.calls.stageEnvelope;
+  for(let i=0;i<10;i++){advance(60_000);await assert.rejects(poll(),/rebaseline_staging_failed:envelope:denied/u);}
+  assert.equal(f.calls.stageEnvelope,runs,"no staging pass during the cooldown");
+  advance(stagingFailedCooldown(1));
+  await assert.rejects(poll(),/rebaseline_staging_pending/u);
+  for(let i=0;i<stagingMaxAttempts;i++)await staging.run();
+  assert.equal(staging.status()?.rounds,2);
+  assert.equal(stagingFailedCooldown(2),30*60_000);
+  assert.equal(stagingFailedCooldown(9),60*60_000,"capped");
+  advance(stagingFailedCooldown(1));
+  await assert.rejects(poll(),/rebaseline_staging_failed/u,"second round waits the doubled cooldown");
+  f.state.failEnvelope=0;
+  advance(stagingFailedCooldown(2));
+  await assert.rejects(poll(),/rebaseline_staging_pending/u);
+  assert.equal(await staging.run(),"staged");
+  assert.equal(staging.status()?.rounds,0,"success resets the cooldown growth");
 });

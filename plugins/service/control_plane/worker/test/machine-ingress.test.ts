@@ -575,7 +575,8 @@ test("rebaseline approval staging states are named retryable 503s; other failure
         Buffer.from(JSON.stringify(intent)).toString("base64url"),"Wick-Chunk-Credential":
         Buffer.from(JSON.stringify(cred)).toString("base64url"),"content-length":"0"}});
  };
- for(const name of ["rebaseline_staging_pending","rebaseline_staging_failed"]){
+ for(const name of ["rebaseline_staging_pending","rebaseline_staging_failed","rebaseline_staging_pending:chunk:chunk_denied:stage_slot_held",
+   "rebaseline_staging_failed:envelope:key_envelope_not_authorized:stage_prior_policy"]){
   thrown=name;
   const r=await machineFetch(req("approval","read_rebaseline_approval"),scoped);
   assert.equal(r.status,503);
@@ -589,7 +590,7 @@ test("rebaseline approval staging states are named retryable 503s; other failure
  assert.equal(refused.status,409);
  assert.deepEqual(await refused.json(),{error:thrown});
  assert.equal((await machineFetch(req("setup","read_rebaseline_setup"),scoped)).status,403);
- for(const name of ["rebaseline_unavailable","rebaseline_staging_pending:extra","boom","rebaseline_approval_refused:Bad Text","rebaseline_approval_refused:"]){
+ for(const name of ["rebaseline_unavailable","rebaseline_staging_pending:Bad Text","rebaseline_staging_failed:","rebaseline_staging_failedx","boom","rebaseline_approval_refused:Bad Text","rebaseline_approval_refused:"]){
   thrown=name;
   const r=await machineFetch(req("approval","read_rebaseline_approval"),scoped);
   assert.equal(r.status,403);
@@ -599,7 +600,7 @@ test("rebaseline approval staging states are named retryable 503s; other failure
  const denied=await machineFetch(req("approval","read_rebaseline_approval"),scoped);
  assert.equal(denied.status,403);
  assert.deepEqual(await denied.json(),{error:thrown});
- assert.equal(calls,12);
+ assert.equal(calls,18);
 });
 
 test("a signed approval with the canonical base64url intent digest passes the Gate; each mismatch names itself",async()=>{

@@ -312,9 +312,12 @@ async function rebaselineSourceMachineFetch(request:Request,env:WorkerEnv):Promi
     // Fixed denial codes from the Gate or the signer pass through in the 403
     // body; anything else stays opaque, with its sanitized message logged.
     console.warn(JSON.stringify({event:"rebaseline_source_gate_error",operation,
-      message:name.replace(/[^A-Za-z0-9_:. -]/gu,"?").slice(0,160)}));
-    if(operation==="approval"&&(name==="rebaseline_staging_pending"||name==="rebaseline_staging_failed"))
-      return error(name,503,{"retry-after":name==="rebaseline_staging_pending"?"15":"30"});
+      message:name.replace(/[^A-Za-z0-9_:. -]/gu,"?").slice(0,220)}));
+    // "rebaseline_staging_failed:<phase>:<code>" names the persisted staging
+    // failure; the reason is a fixed-charset code from the owner DO job.
+    const staging=/^rebaseline_staging_(pending|failed)(?::[a-z0-9_.:-]{1,160})?$/u.exec(name);
+    if(operation==="approval"&&staging)
+      return error(name,503,{"retry-after":staging[1]==="pending"?"60":"300"});
     // Fixed reason code from the owner authority (no request or provider text).
     if(operation==="approval"&&/^rebaseline_approval_refused:[a-z0-9_-]{1,96}$/u.test(name))return error(name,409);
     if(/^rebaseline_denied:[a-z0-9_-]{1,96}$/u.test(name))return error(name,403);

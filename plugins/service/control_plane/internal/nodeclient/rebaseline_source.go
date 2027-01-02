@@ -100,6 +100,48 @@ func rebaselineRefusal(body io.Reader) error {
 	return &RebaselineSourceRefused{Reason: strings.TrimPrefix(v.Error, "rebaseline_approval_refused:")}
 }
 
+// RebaselineStagingWait: the authority answered the approval read with a
+// named staging state (HTTP 503): still staging the signed approval
+// ("rebaseline_staging_pending[:reason]") or its last bounded staging round
+// failed ("rebaseline_staging_failed:<reason>"). Reason is the authority's
+// fixed-charset "<phase>:<code>". Not transient: the supervisor backs off
+// 1, 2, 5, then 15 minutes instead of retrying every minute.
+type RebaselineStagingWait struct {
+	Failed bool
+	Reason string
+}
+
+func (e *RebaselineStagingWait) Error() string {
+	state := "rebaseline_staging_pending"
+	if e.Failed {
+		state = "rebaseline_staging_failed"
+	}
+	if e.Reason != "" {
+		state += ":" + e.Reason
+	}
+	return errRebaselineSource.Error() + ": " + state
+}
+func (e *RebaselineStagingWait) Unwrap() error { return errRebaselineSource }
+
+var rebaselineStagingCode = regexp.MustCompile(`^rebaseline_staging_(pending|failed)(?::([a-z0-9_.:-]{1,160}))?$`)
+
+// rebaselineStagingState reads a bounded 503 body; nil unless it carries an
+// exact staging state name.
+func rebaselineStagingState(body io.Reader) *RebaselineStagingWait {
+	var v struct {
+		Error string `json:"error"`
+	}
+	raw, e := io.ReadAll(io.LimitReader(body, 512))
+	if e != nil || json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	m := rebaselineStagingCode.FindStringSubmatch(v.Error)
+	if m == nil {
+		return nil
+	}
+	return &RebaselineStagingWait{Failed: m[1] == "failed", Reason: m[2]}
+}
+
 // RebaselineSourceTransient reports whether a staged rebaseline-source error
 // is a transport/timeout/rate-limit condition (retry soon), as opposed to a
 // refusal or a missing approval (wait for the owner or authority).
@@ -233,6 +275,11 @@ func (s *Session) rebaselineSourceRequest(ctx context.Context, path string, inte
 		}
 		defer resp.Body.Close()
 		typ, _, e := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		if resp.StatusCode == http.StatusServiceUnavailable && path == "approval" {
+			if wait := rebaselineStagingState(resp.Body); wait != nil {
+				return wait
+			}
+		}
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 			return failTransient("response-status")
 		}
@@ -292,6 +339,10 @@ func (s *Session) rebaselineSourceRequest(ctx context.Context, path string, inte
 		var refused *RebaselineSourceRefused
 		if errors.As(err, &refused) {
 			return refused
+		}
+		var wait *RebaselineStagingWait
+		if errors.As(err, &wait) {
+			return wait
 		}
 		return errRebaselineSource
 	}

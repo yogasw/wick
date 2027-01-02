@@ -50,6 +50,13 @@ function stagedScopes(a:SignedRebaselineApproval){
   };
 }
 const deny=()=>Error("key_envelope_not_authorized");
+// Same denial, with a fixed stage code for rebaseline staging diagnostics.
+const denyStage=(code:string)=>Error("key_envelope_not_authorized:"+code);
+async function denyAs<T>(code:string,work:()=>T|Promise<T>):Promise<T>{
+  try{return await work();}
+  catch(e){if(e instanceof Error&&e.message.startsWith("key_envelope_not_authorized:"))throw e;
+    throw denyStage(code);}
+}
 const sha=async(bytes:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
 const signedApprovalSHA256=(a:SignedRebaselineApproval)=>sha(new TextEncoder().encode(JSON.stringify(a)));
 // Deterministic, immutable replica identity. Do not expose workspace/node
@@ -381,19 +388,27 @@ export function createKeyEnvelopeRegistry({store,authenticate,live,sharedKeyMirr
     return scope;
   }
   async function stageRebaseline(rawApproval:unknown) {
-    const a=await checkedApproval(rawApproval),approvalSHA256=await signedApprovalSHA256(a),scopes=stagedScopes(a),
-      prior=priorPolicies(store,a);
+    // Each refusal keeps the registry's denial and adds a fixed stage code so
+    // the staging job can persist why it failed (no request data).
+    const a=await denyAs("stage_approval_not_current",()=>checkedApproval(rawApproval)),approvalSHA256=
+      await signedApprovalSHA256(a),scopes=await denyAs("stage_scope_invalid",()=>stagedScopes(a)),
+      prior=await denyAs("stage_prior_policy",()=>priorPolicies(store,a));
     // Cheap local policy checks do not replace independent current evidence or
     // verification of the old opaque rows before admitting the stage.
-    if(!await committed(prior.oldLocal.scope)||!await committed(prior.oldCustody.scope)||
-      !await committed(prior.oldDelta.scope))throw deny();
-    await checkedApproval(a);
-    await checkLive(scopes.local);
+    if(!await committed(prior.oldLocal.scope))throw denyStage("stage_prior_local_uncommitted");
+    if(!await committed(prior.oldCustody.scope))throw denyStage("stage_prior_custody_uncommitted");
+    if(!await committed(prior.oldDelta.scope))throw denyStage("stage_prior_delta_uncommitted");
+    await denyAs("stage_approval_not_current",()=>checkedApproval(a));
+    await denyAs("stage_source_not_live",()=>checkLive(scopes.local));
     return store.atomic(tx=>{
-      if(a.proposal.expiresAt<=Math.floor(now()/1000)||tx.get<Settlement>(settlementKey(a))||!exact(priorPolicies(tx,a),prior))throw deny();
+      if(a.proposal.expiresAt<=Math.floor(now()/1000))throw denyStage("stage_expired");
+      if(tx.get<Settlement>(settlementKey(a)))throw denyStage("stage_settled");
+      let current;
+      try{current=priorPolicies(tx,a);}catch{throw denyStage("stage_prior_policy_changed");}
+      if(!exact(current,prior))throw denyStage("stage_prior_policy_changed");
       const row={approval:a,approvalSHA256,...scopes,...prior};
       const existing=tx.get<RebaselineStage>(stageKey(a));
-      if(existing&&!exact(existing,row))throw deny();
+      if(existing&&!exact(existing,row))throw denyStage("stage_record_mismatch");
       if(!existing)tx.put(stageKey(a),row);
       return {operationId:a.proposal.operationId,proposalSHA256:a.witness.proposalSHA256,local:scopes.local,
           custody:scopes.custody,delta:scopes.delta,created:!existing};
