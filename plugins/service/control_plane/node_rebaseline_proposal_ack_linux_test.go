@@ -64,7 +64,7 @@ func TestRebaselineProposalReferenceAckPublication(t *testing.T) {
 		}
 		return ""
 	}, nil)
-	c.setPhysical("Review baseline layout", "pending")
+	c.setPhysical(physicalStatusRebaseline, "pending")
 	var out bytes.Buffer
 	observeRebaselineProposalAck(&out, "local-reference-publish")
 	sink := physicalProgressSink{controller: c}

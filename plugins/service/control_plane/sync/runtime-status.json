@@ -10,7 +10,8 @@
     "cycle-verified": "Node reports successful sync check",
     "receipt-verified": "Node reports successful sync check",
     "paused": "Sync paused",
-    "layout-review": "Baseline layout review required"
+    "layout-review": "Baseline layout review required",
+    "rebaseline-in-progress": "New baseline in progress (see Rebaseline stage)"
   },
   "r2Restore": {
     "off": "R2 restore disabled on node",

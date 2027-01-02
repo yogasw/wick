@@ -145,9 +145,9 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) time.Durati
 		return idleControlPlaneDelay
 	}
 	if pending, e := rebaselineSourcePending(s.State); e != nil || pending {
-		c.setPhysical("Review baseline layout", "Exact staged baseline operation retained. Waiting for approval, detached validation or activation.")
+		c.setPhysical(physicalStatusRebaseline, "Exact staged baseline operation retained. Waiting for approval, detached validation or activation.")
 		if e != nil {
-			c.setPhysical("Review baseline layout", "Blocking: rebaseline_pending_unreadable: staged baseline state cannot be read.")
+			c.setPhysical(physicalStatusRebaseline, "Blocking: rebaseline_pending_unreadable: staged baseline state cannot be read.")
 			return idleControlPlaneDelay
 		}
 		active := false
@@ -201,7 +201,7 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) time.Durati
 	}
 	if err != nil {
 		if errors.Is(err, errRebaselinePending) {
-			c.setPhysical("Review baseline layout", "Exact staged baseline operation retained. Waiting for signed approval or detached validation.")
+			c.setPhysical(physicalStatusRebaseline, "Exact staged baseline operation retained. Waiting for signed approval or detached validation.")
 			return c.pendingRebaselineDelay(s.State, started, prev, err)
 		}
 		if errors.Is(err, sqlitepages.ErrVerifiedSchemaDrift) {
@@ -224,6 +224,12 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) time.Durati
 	c.setPhysical("Ready", "Cycle verified. Check receipt history to confirm a new incremental upload.")
 	return physicalCycleDelay(!idle, idle)
 }
+
+// physicalStatusRebaseline is a staged rebaseline operation moving through
+// owner approval, staging, detached validation and activation. It is not a
+// layout problem: "Review baseline layout" stays reserved for a verified
+// schema drift or an exceeded changed-page budget, which need a new baseline.
+const physicalStatusRebaseline = "Rebaseline in progress"
 
 // physicalSetupBlocker names exactly which readiness fact is missing. It never
 // depends on provisioning bundles: enrollment and the host version only.
@@ -281,7 +287,7 @@ func (c *pairingController) pendingRebaselineDelay(state string, started int64, 
 		// back off 1, 2, 5, then 15 minutes instead of every minute.
 		wait := time.Duration(min(obs.RetryAfterSeconds, int64(idleControlPlaneDelay/time.Second))) * time.Second
 		if reason != "" {
-			c.setPhysical("Review baseline layout", boundedReason("Blocking: "+reason)+
+			c.setPhysical(physicalStatusRebaseline, boundedReason("Blocking: "+reason)+
 				fmt.Sprintf(" staging retry in %d minutes.", max(1, int(wait/time.Minute))))
 		}
 		return wait
@@ -291,7 +297,7 @@ func (c *pairingController) pendingRebaselineDelay(state string, started int64, 
 		if soon {
 			retry = "retrying in 1 minute"
 		}
-		c.setPhysical("Review baseline layout", boundedReason("Blocking: "+reason)+" "+retry+".")
+		c.setPhysical(physicalStatusRebaseline, boundedReason("Blocking: "+reason)+" "+retry+".")
 	}
 	if soon {
 		return time.Minute

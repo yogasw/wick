@@ -68,6 +68,8 @@ func physicalRuntimeCode(enabled bool, status string) string {
 		return "paused"
 	case "Review baseline layout":
 		return "layout-review"
+	case physicalStatusRebaseline:
+		return "rebaseline-in-progress"
 	default:
 		return "starting"
 	}

@@ -82,7 +82,7 @@ func TestPendingRebaselineRetriesSoonOnProgressOrTransient(t *testing.T) {
 			if tc.obs != nil {
 				write(*tc.obs)
 			}
-			c.setPhysical("Review baseline layout", "")
+			c.setPhysical(physicalStatusRebaseline, "")
 			if got := c.pendingRebaselineDelay(state, started, prev, tc.err); got != tc.want {
 				t.Fatalf("delay %v want %v", got, tc.want)
 			}

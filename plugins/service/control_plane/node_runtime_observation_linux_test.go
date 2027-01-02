@@ -26,7 +26,7 @@ func TestNativeRuntimeCodesDoNotConflateRestoreOrMatch(t *testing.T) {
 
 // Every code the node can emit must be in the shared runtime-status.json.
 func TestNativeRuntimeCodesAreInSharedList(t *testing.T) {
-	for _, st := range []string{"", "Waiting for owner", "Setup required", "Applying approved key", "Verifying recovery", "Syncing changes", "Ready", "Sync paused", "Review baseline layout"} {
+	for _, st := range []string{"", "Waiting for owner", "Setup required", "Applying approved key", "Verifying recovery", "Syncing changes", "Ready", "Sync paused", "Review baseline layout", physicalStatusRebaseline} {
 		for _, on := range []bool{false, true} {
 			if c := physicalRuntimeCode(on, st); runtimeCode("physicalDelta", c, "") != c {
 				t.Fatalf("physical code %q missing from sync/runtime-status.json", c)

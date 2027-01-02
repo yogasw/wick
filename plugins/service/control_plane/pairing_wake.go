@@ -135,7 +135,7 @@ func wakeRestoreDiscoveryDelay(status string, connected bool) time.Duration {
 func (c *pairingController) physicalDiscoveryNeeded() bool {
 	status, _ := c.physicalObservation()
 	switch status {
-	case "Waiting for owner", "Approval finalizing", "Setup pending", "Review baseline layout":
+	case "Waiting for owner", "Approval finalizing", "Setup pending", "Review baseline layout", physicalStatusRebaseline:
 		return true
 	default:
 		return false

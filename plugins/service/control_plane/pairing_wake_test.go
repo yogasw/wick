@@ -73,7 +73,7 @@ func TestConnectedWakeIdleCadenceAndActiveFallback(t *testing.T) {
 	if c.wakeHeartbeatDelay(true) != connectedWakeHeartbeatDelay || c.wakeHeartbeatDelay(false) != 3*time.Minute {
 		t.Fatal("healthy idle physical cadence must depend on authenticated socket")
 	}
-	for _, status := range []string{"Syncing changes", "Verifying recovery", "Review baseline layout", "Setup pending"} {
+	for _, status := range []string{"Syncing changes", "Verifying recovery", "Review baseline layout", physicalStatusRebaseline, "Setup pending"} {
 		c.physicalStatus = status
 		if c.wakeHeartbeatDelay(true) != 3*time.Minute {
 			t.Fatal("active physical work inherited idle heartbeat")
