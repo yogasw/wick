@@ -329,6 +329,15 @@ func rebaselineOperationDirectory(state string, cfg loadedPhysical, op string) (
 		return "", fmt.Errorf("%w: attempt_chain: %v", errRebaselineSource, e)
 	}
 	if attempt.OperationID != op {
+		// After activation the retry chain may be rooted at a superseded
+		// preparation whose walk no longer reaches the activated attempt.
+		// The locally activated attempt keeps its own preparation in its
+		// directory; every field is still verified against the proposal.
+		if dir := filepath.Join(state, "rebaseline-"+op); rebaselineActivatedLocally(state, op) {
+			if _, se := os.Lstat(filepath.Join(dir, rebaselinePreparationFile)); se == nil {
+				return dir, nil
+			}
+		}
 		return "", fmt.Errorf("%w: attempt_chain_head %.12s != %.12s", errRebaselineSource, attempt.OperationID, op)
 	}
 	return attempt.Directory, nil

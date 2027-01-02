@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -390,13 +391,13 @@ func retainRebaselineSchemaSelection(child *os.File, cfg loadedPhysical, op, tar
 
 func verifyRebaselineSchemaSelection(state string, cfg loadedPhysical, op, target string) error {
 	if !canonicalNodePath(state) || !recoveryFingerprint.MatchString(op) || !recoveryFingerprint.MatchString(target) {
-		return errRebaselineSource
+		return fmt.Errorf("%w: schema_selection_1", errRebaselineSource)
 	}
 	want := schemaSelection(cfg, op, target)
 	attempt, e := resolveRebaselineAttempt(state, cfg)
 	if e == nil && attempt.OperationID == op && attempt.SchemaRetarget != nil {
 		if attempt.TargetSchema != target {
-			return errRebaselineSource
+			return fmt.Errorf("%w: schema_selection_2", errRebaselineSource)
 		}
 		// Resolver verified the exact original selection and immutable retarget
 		// against the authority-abandoned previous preparation.
@@ -404,19 +405,19 @@ func verifyRebaselineSchemaSelection(state string, cfg loadedPhysical, op, targe
 	}
 	selectionPath, e := rebaselineOperationDirectory(state, cfg, op)
 	if e != nil {
-		return errRebaselineSource
+		return fmt.Errorf("%w: schema_selection_3", errRebaselineSource)
 	}
 	raw, e := nodeRead(filepath.Join(selectionPath, rebaselineSchemaSelectionFile), 8192)
 	if errors.Is(e, os.ErrNotExist) && target == want.PriorSchemaSHA256 {
 		return nil
 	}
 	if e != nil {
-		return errRebaselineSource
+		return fmt.Errorf("%w: schema_selection_4", errRebaselineSource)
 	}
 	defer clear(raw)
 	canonical, e := json.Marshal(want)
 	if e != nil || !bytes.Equal(raw, canonical) {
-		return errRebaselineSource
+		return fmt.Errorf("%w: schema_selection_5", errRebaselineSource)
 	}
 	return nil
 }

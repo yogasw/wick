@@ -272,8 +272,8 @@ func verifiedRebaselineSourceChild(o nodeOptions, p rebaselineSourceProposal, cf
 			child.Close()
 		}
 	}()
-	if verifyRebaselineSchemaSelection(o.state, cfg, p.OperationID, p.SchemaSHA256) != nil {
-		return nil, fmt.Errorf("%w: source_child_5", errRebaselineSource)
+	if se := verifyRebaselineSchemaSelection(o.state, cfg, p.OperationID, p.SchemaSHA256); se != nil {
+		return nil, fmt.Errorf("source_child_schema: %w", se)
 	}
 	local, err := readPreparedBaselineEnvelope(child.Name(), p.Workspace, p.SourceNode)
 	if err != nil {
