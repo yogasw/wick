@@ -1535,6 +1535,9 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
               active.some(n=>n.id===node.id&&n.requiresDeviceProof===true)?{
                 rebaselineBlockedStage:rebaseline.blockedStage,
                 ...(rebaseline.lastSourceStage?{rebaselineLastSourceStage:rebaseline.lastSourceStage}:{})}:{}),
+            // Automatic-policy reason code only (no secret), so the owner sees why a rebaseline waits.
+            ...(rebaseline?.auto&&node.id===env.REBASELINE_SOURCE_NODE_ID&&node.revokedAt===null&&
+              (!rb||rb.operationId===rebaseline.auto.operationId)?{rebaselineAuto:rebaseline.auto}:{}),
             ...(admin?{wickAdminOrigin:admin}:{}),...(logicalJoins.length?{logicalJoins}:{})}})
       const pendingRevocations = pendingRevocationCount(store)
       // Publish only the actual validated machine endpoint and workspace, never

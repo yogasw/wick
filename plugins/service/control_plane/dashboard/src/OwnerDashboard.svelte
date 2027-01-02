@@ -8,6 +8,8 @@
   import LogicalMappingSetup from './LogicalMappingSetup.svelte';
   import WorkspaceKMSSetup from './WorkspaceKMSSetup.svelte';
   import RebaselineStatus from './RebaselineStatus.svelte';
+  import DeltaProgress from './DeltaProgress.svelte';
+  import StatusDetail from './StatusDetail.svelte';
   import {rebaselineBlockedLabel,rebaselineObservedLabel,rebaselineRef,rebaselineRefKey} from './rebaseline-status.ts';
   import PhysicalDeltaSetup from './PhysicalDeltaSetup.svelte';
   import WorkspaceRecoveryDeposit from './WorkspaceRecoveryDeposit.svelte';
@@ -1055,6 +1057,12 @@
           <div><span>Sync requests</span><span class="badge" class:positive={infrastructure?.syncRequests === true && infrastructure?.syncReadyDevices > 0} class:caution={infrastructure?.syncRequests !== true || !(infrastructure?.syncReadyDevices > 0)}>{nativeSyncLabel}</span></div>
           <div><span>Storage usage</span><span class="badge">{storageConnected ? observedBytes(storageUsage) : "Unavailable"}</span></div>
         </div>
+        <StatusDetail stage={authorityStatus ?? 'unknown'} reason={storageState==='configured'?null:storageState}
+          updatedAt={storageUsage?.checkedAt ?? updatedAt}
+          raw={{storageState,storage:storageUsage?{bytes:storageUsage.bytes,itemCount:storageUsage.objects,complete:storageUsage.complete,checkedAt:storageUsage.checkedAt}:null,
+            temporary:temporaryStorage?.status??null,authorityIntegration:infrastructure?.authorityIntegration??null,
+            syncRequests:infrastructure?.syncRequests??null,syncReadyDevices:infrastructure?.syncReadyDevices??null,
+            devicesPaired:summary.active,devicesSeenLastDay:heartbeatRecent}}/>
         {#if summary.active === 0}<p>Pair at least one Wick installation before enabling device sync. <a href="#devices">Set up a device</a>.</p>{/if}
         <p class="hint">{authorityStatus === 'verified' ? "A current authorized baseline was committed with verified encrypted chunks and a matching recovery envelope. This does not attest current object availability, restore, or incremental sync." : authorityStatus === 'linked' ? "The private authority is linked; no current authorized baseline evidence has been verified." : storageConnected ? "Metadata is connected; backup and restore are not verified." : "A bucket must be connected separately even when every Wick device is paired."}</p>
       </section>
@@ -1165,11 +1173,17 @@
                   {:else}<dd><time datetime={new Date(node.lastSeen).toISOString()} title={localTime(node.lastSeen)}>{node.lastSeen > now + 60_000 ? 'Clock differs' : relativeTime(node.lastSeen, now)}</time><small>{localTime(node.lastSeen)}</small></dd>{/if}
                 </div>
                 {#if infrastructure?.physicalOwnerSetup || !infrastructure?.syncRequests}
-                  <div><dt>DB delta</dt><dd>{deviceDeltaStageLabel(devicePhysicalDeltaLabel(node,infrastructure?.physicalOwnerSetup,physicalSummaries[node.id],now,online),node,rebaselineFresh()&&!!rebaselinePeer(node,nodes),now)}</dd></div>
+                  <div><dt>DB delta</dt><dd>{deviceDeltaStageLabel(devicePhysicalDeltaLabel(node,infrastructure?.physicalOwnerSetup,physicalSummaries[node.id],now,online),node,rebaselineFresh()&&!!rebaselinePeer(node,nodes),now)}
+                    <StatusDetail stage={node.nativeRuntime?.physicalDelta??'not-reported'} reason={physicalSummaries[node.id]?.status??null}
+                      updatedAt={node.nativeRuntime?.observedAt??physicalSummaries[node.id]?.checkedAt??null}
+                      raw={{nativeRuntime:node.nativeRuntime??null,physicalSetup:physicalSummaries[node.id]??null,rebaselineStatus:node.rebaseline?.status??null}}/></dd></div>
                 {:else}
                   <div><dt>Sync now</dt><dd>{deviceSyncLabel(node)}</dd></div>
                 {/if}
-                <div><dt>Data match</dt><dd>{deviceMatchLabel(node)}{#if deviceMatchLabel(node)==='Not verified'}<small>{deviceMatchBlocker(node) ?? 'Waiting for verified evidence'}</small>{/if}</dd></div>
+                <div><dt>Data match</dt><dd>{deviceMatchLabel(node)}{#if deviceMatchLabel(node)==='Not verified'}<small>{deviceMatchBlocker(node) ?? 'Waiting for verified evidence'}</small>{/if}
+                  <StatusDetail stage={(node.logicalJoins??[]).map(j=>j.match).join(',')||'no-join'}
+                    reason={(node.logicalJoins??[]).find(j=>j.matchRecheck)?.matchRecheck?.status??null} {updatedAt}
+                    raw={(node.logicalJoins??[]).map(j=>({peerId:j.peerId,match:j.match,dataMatch:j.dataMatch??null,matchRecheck:j.matchRecheck??null}))}/></dd></div>
                 {#if expandedDevice===node.id&&node.joinSuccessor&&pendingApprovals.includes('successor')}
                 <section class="callout" id={'successor:'+node.id} tabindex="-1" aria-label="Current backup restore review">
                   <strong>Current backup restore</strong><p>The previous authorization expired. Keep this existing paired device and recovery key.</p>
@@ -1179,9 +1193,17 @@
                   <button type="button" class="primary" disabled={resumePending!==null} onclick={()=>void submitSuccessor(node)}>{resumePending===node.id?'Waiting for passkey…':'Approve current backup restore'}</button>
                 </section>
               {/if}
-              {#if node.logicalJoins?.length}<div><dt>Join</dt><dd>{deviceJoinLabel(node)}{#if deviceJoinEvidenceObservation(node) ?? deviceRestoreObservation(node,now,online)}<small>{deviceJoinEvidenceObservation(node) ?? deviceRestoreObservation(node,now,online)}</small>{/if}</dd></div>{/if}
+              {#if node.logicalJoins?.length}<div><dt>Join</dt><dd>{deviceJoinLabel(node)}{#if deviceJoinEvidenceObservation(node) ?? deviceRestoreObservation(node,now,online)}<small>{deviceJoinEvidenceObservation(node) ?? deviceRestoreObservation(node,now,online)}</small>{/if}
+                <StatusDetail stage={node.logicalJoins.map(j=>j.r2Restore??j.state).join(',')}
+                  reason={node.logicalJoins.find(j=>j.stateReason||j.r2RestoreReason)?.stateReason??node.logicalJoins.find(j=>j.r2RestoreReason)?.r2RestoreReason??null}
+                  {updatedAt} raw={node.logicalJoins.map(j=>({peerId:j.peerId,role:j.role,state:j.state,stateReason:j.stateReason??null,
+                    r2Restore:j.r2Restore??null,r2RestoreReason:j.r2RestoreReason??null,r2RestoreRowObservation:j.r2RestoreRowObservation??null,
+                    mapping:j.mapping,resumeAvailable:j.resumeAvailable,runtimeRestore:node.nativeRuntime?.r2Restore??null}))}/></dd></div>{/if}
                 {#if infrastructure?.rebaselineOwnerSetup && node.rebaseline}
-                  <div><dt>{node.rebaseline.role==='source'?'Rebaseline':'Detached validation'}</dt><dd>{rebaselineFresh()&&rebaselinePeer(node,nodes)?rebaselineObservedLabel(node.rebaseline,now):'Status unavailable · refresh'}</dd></div>
+                  <div><dt>{node.rebaseline.role==='source'?'Rebaseline':'Detached validation'}</dt><dd>{rebaselineFresh()&&rebaselinePeer(node,nodes)?rebaselineObservedLabel(node.rebaseline,now):'Status unavailable · refresh'}
+                    <StatusDetail stage={node.rebaseline.status} reason={node.rebaselineAuto?.reason??null}
+                      updatedAt={(node.rebaseline.progress?.checkedAt??node.rebaseline.committed?.activatedAt??node.rebaseline.committed?.validatedAt??node.rebaseline.issuedAt)*1000}
+                      raw={{rebaseline:node.rebaseline,rebaselineAuto:node.rebaselineAuto??null}}/></dd></div>
                 {:else if node.rebaselineBlockedStage}
                   <div><dt>Rebaseline</dt><dd>{rebaselineFresh()?'Blocked':'Status unavailable · refresh'}
                     {#if rebaselineFresh()}
@@ -1189,10 +1211,15 @@
                       {#if node.rebaselineLastSourceStage}
                         <small>Last authenticated source check: {rebaselineBlockedLabel(node.rebaselineLastSourceStage)}</small>
                       {/if}
-                    {/if}</dd></div>
+                    {/if}
+                    <StatusDetail stage="blocked" reason={node.rebaselineAuto?.reason??node.rebaselineBlockedStage} {updatedAt}
+                      raw={{rebaselineBlockedStage:node.rebaselineBlockedStage,rebaselineLastSourceStage:node.rebaselineLastSourceStage??null,rebaselineAuto:node.rebaselineAuto??null}}/></dd></div>
                 {/if}
                 <div><dt>RKMS</dt><dd>{health === 'revoked' ? 'Revoked' : infrastructure?.kmsRegistration ? kmsLabel : 'Unavailable'}</dd></div>
               </dl>
+              {#if infrastructure?.rebaselineOwnerSetup && node.rebaseline?.role==='source'}
+                <DeltaProgress {node} current={rebaselineFresh()&&!!rebaselinePeer(node,nodes)} {now}/>
+              {/if}
               {#if node.rebaselineContinuation&&rebaselineFresh()}
                 {@const c=node.rebaselineContinuation}
                 <section class="callout">

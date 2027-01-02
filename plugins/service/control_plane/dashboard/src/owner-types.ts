@@ -87,6 +87,8 @@ export interface OwnerNode {
     rebaselineContinuation?:ContinuationOwnerView;
     rebaselineBlockedStage?:RebaselineBlockedStage;
     rebaselineLastSourceStage?:RebaselineSourceStage;
+    /** Automatic-policy outcome reason code for this node's rebaseline (no secrets). */
+    rebaselineAuto?:{operationId:string;reason:string;at:number};
     joinSuccessor?: {sourceNode:string;
         manifestDigest:string;
         receiptDigest:string;

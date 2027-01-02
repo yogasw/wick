@@ -1,7 +1,7 @@
 import {JOIN_STEP_TTL_MS,isJoinAutoApproveWindow} from "../../sync/join-policy.ts";
 import { joinRestoreRowObservations } from '../../sync/join-restore-observation.ts';
 import {parseRebaselineStatus} from './rebaseline-status.ts';
-import {isRebaselineBlockedStage,isRebaselineSourceStage,parseContinuationOwnerView} from '../../sync/rebaseline-owner-view.ts';
+import {isRebaselineBlockedStage,isRebaselineSourceStage,parseContinuationOwnerView,parseRebaselineAutoStatus} from '../../sync/rebaseline-owner-view.ts';
 import { restoreEvidenceReasons, joinStateReasons } from './owner-types.ts';
 import {canonicalWorkspaceRecoveryDeposit,workspaceRecoveryDepositStatuses} from '../../sync/workspace-recovery-deposit-contract.ts';
 import type {WorkspaceRecoveryDepositProposal,WorkspaceRecoveryDepositStatus} from '../../sync/workspace-recovery-deposit-contract.ts';
@@ -134,7 +134,10 @@ function nodeRecord(raw: any): OwnerNode {
   try{if(revokedAt===null&&raw.rebaselineContinuation){
     const c=parseContinuationOwnerView(raw.rebaselineContinuation);if(c.ref.sourceNode===id)continuation=c;
   }}catch{/* untrusted invalid status */}
+  let rebaselineAuto;
+  try{if(revokedAt===null&&raw.rebaselineAuto)rebaselineAuto=parseRebaselineAutoStatus(raw.rebaselineAuto);}catch{/* untrusted invalid status */}
   return { id, label, platform, fingerprint: fp, createdAt, lastSeen, revokedAt, version,
+      ...(rebaselineAuto?{rebaselineAuto}:{}),
       ...(continuation?{rebaselineContinuation:continuation}:{}),
     ...(wickAdminOrigin?{wickAdminOrigin}:{}),...(syncNow ? { syncNow } : {}),...(heartbeatStatus?{
         heartbeatStatus}:{}),...(raw.heartbeatStaleAfterMs===20*60_000?{heartbeatStaleAfterMs:20*60_000}:{}),...(nativeRuntime?{nativeRuntime}:{}),...(logicalJoins.length?{logicalJoins}:{}),

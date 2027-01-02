@@ -5,6 +5,7 @@
   import type { BackupProgress } from '../../sync/backup-progress.ts';
   import {readOwnerBackupProgress} from './owner-client.ts';
   import {formatVerifiedRate,formatRemaining} from './backup-rate.ts';
+  import StatusDetail from './StatusDetail.svelte';
   let {nodes=[]}: {nodes?:OwnerNode[]}=$props();
   let status=$state('loading');
   let rows=$state<BackupProgress[]>([]);
@@ -23,6 +24,13 @@
     if(r.stagedChunks>r.promotedChunks)return 'Promoting to destination';
     if(r.promotedChunks>r.verifiedChunks)return 'Verifying encrypted chunks';
     return 'Uploading encrypted chunks';
+  }
+  function stageCode(r:BackupProgress){
+    if(r.receiptCommitted)return 'receipt-committed';
+    if(r.verifiedChunks===r.totalChunks)return 'finalizing-receipt';
+    if(r.stagedChunks>r.promotedChunks)return 'promoting';
+    if(r.promotedChunks>r.verifiedChunks)return 'verifying';
+    return 'uploading';
   }
   async function refresh(){
     if(disposed||controller)return;
@@ -95,6 +103,8 @@
         <div><span class="metric-label">Time remaining</span><strong>{r.receiptCommitted?'Done':r.verifiedChunks===r.totalChunks?'Finalizing':estimate?formatRemaining(estimate.eta):'Measuring…'}</strong><small>{r.receiptCommitted?'Signed receipt verified':'Based on verified speed'}</small></div>
         <div><span class="metric-label">Last activity</span><strong class="metric-time">{clock(r.updatedAt)}</strong><small>{r.startedAt===null?'Start time not reported': 'Started '+clock(r.startedAt)}</small></div>
       </div>
+      <StatusDetail stage={stageCode(r)} reason={!r.receiptCommitted&&r.updatedAt!==null&&checkedAt-r.updatedAt>180000?'no-recent-progress':null}
+        updatedAt={r.updatedAt} raw={r}/>
       <details class="transfer-details">
         <summary>Transfer stages</summary>
         <dl class="infrastructure-details">
