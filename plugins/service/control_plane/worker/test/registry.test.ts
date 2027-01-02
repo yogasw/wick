@@ -1326,3 +1326,21 @@ test("positive liveness cache: only live is remembered, for a bounded TTL",async
  assert.equal(cachedLive("ws\0node-live",t0+LIVE_CACHE_MS),false);
  assert.equal(cachedLive("ws\0node-live",t0+1),false,"expired entries are dropped, not revived");
 });
+
+test("validator identity cache: one DO read per TTL, concurrent callers share it, denials never cached",async()=>{
+ const {cachedIdentity,LIVE_CACHE_MS}=await import("../src/live-cache.ts");
+ const t0=2_000_000;let reads=0;
+ const live=async()=>{reads++;return {nodeId:"n",live:true};};
+ const all=await Promise.all(Array.from({length:15},()=>cachedIdentity("k-live",live,t0)));
+ assert.equal(reads,1);assert.ok(all.every(v=>(v as any).live===true));
+ await cachedIdentity("k-live",live,t0+LIVE_CACHE_MS-1);assert.equal(reads,1);
+ await cachedIdentity("k-live",live,t0+LIVE_CACHE_MS);assert.equal(reads,2,"expired entry reloads");
+ let denied=0;const deny=async()=>{denied++;return null;};
+ assert.equal(await cachedIdentity("k-deny",deny,t0),null);
+ assert.equal(await cachedIdentity("k-deny",deny,t0+1),null);
+ assert.equal(denied,2,"a denial is never cached");
+ let thrown=0;const boom=async()=>{thrown++;throw new Error("registry down");};
+ await assert.rejects(cachedIdentity("k-err",boom,t0),{message:"registry down"});
+ await assert.rejects(cachedIdentity("k-err",boom,t0+1),{message:"registry down"});
+ assert.equal(thrown,2);
+});

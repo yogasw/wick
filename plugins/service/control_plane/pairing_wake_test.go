@@ -21,7 +21,7 @@ func TestSocketWakeScopeReplayAndFallback(t *testing.T) {
 	if !c.consumeSocketWake(s) || !c.heartbeatNext.IsZero() || !c.joinNext.IsZero() {
 		t.Fatal("initial socket snapshot did not request signed catchup")
 	}
-	if c.wakeHeartbeatDelay(true) != 10*time.Minute {
+	if c.wakeHeartbeatDelay(true) != connectedWakeHeartbeatDelay {
 		t.Fatal("connected idle heartbeat cadence")
 	}
 	c.heartbeatNext = now
@@ -70,7 +70,7 @@ func TestConnectedWakeIdleCadenceAndActiveFallback(t *testing.T) {
 		return ""
 	}, nil)
 	c.physicalStatus = "Ready"
-	if c.wakeHeartbeatDelay(true) != 10*time.Minute || c.wakeHeartbeatDelay(false) != 3*time.Minute {
+	if c.wakeHeartbeatDelay(true) != connectedWakeHeartbeatDelay || c.wakeHeartbeatDelay(false) != 3*time.Minute {
 		t.Fatal("healthy idle physical cadence must depend on authenticated socket")
 	}
 	for _, status := range []string{"Syncing changes", "Verifying recovery", "Review baseline layout", "Setup pending"} {
@@ -79,7 +79,7 @@ func TestConnectedWakeIdleCadenceAndActiveFallback(t *testing.T) {
 			t.Fatal("active physical work inherited idle heartbeat")
 		}
 	}
-	if wakeSourceDiscoveryDelay("No pending source challenge", nil, true) != 10*time.Minute ||
+	if wakeSourceDiscoveryDelay("No pending source challenge", nil, true) != connectedWakeHeartbeatDelay ||
 		wakeSourceDiscoveryDelay("No pending source challenge", nil, false) != 3*time.Minute ||
 		wakeSourceDiscoveryDelay("Join awaiting-recovery-proof", nil, true) != time.Minute {
 		t.Fatal("source invitation active and fallback deadlines changed")

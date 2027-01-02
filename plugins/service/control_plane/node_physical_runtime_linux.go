@@ -523,6 +523,9 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 		return errPhysicalProvision
 	}
 	published := false
+	// Stamp before capture: a write during this cycle changes the stamp, so
+	// the next controller tick still runs a real cycle.
+	stamp, stampErr := stampPhysicalSource(o.state, p.Source.Capture.Source, time.Now())
 	run := func(c context.Context) (nodeclient.SyncResult, error) {
 		if !ready(c) {
 			return nodeclient.SyncFailed, errPhysicalPreflight
@@ -558,6 +561,13 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 			return heartbeatErr
 		}
 		if o.interval == 0 {
+			// Record only when nothing changed during the cycle either (a
+			// checkpoint or write meanwhile means the next tick runs again).
+			if after, e := stampPhysicalSource(o.state, p.Source.Capture.Source, time.Now()); stampErr == nil && e == nil && physicalStampsEqual(stamp, after) {
+				if e := recordPhysicalSourceFingerprint(o.state, stamp); e != nil {
+					fmt.Fprintf(os.Stderr, "control_plane physical source fingerprint not recorded: %v\n", e)
+				}
+			}
 			if !published {
 				if _, err = fmt.Fprintln(out, "Native physical incremental cycle up to date."); err != nil {
 					return err

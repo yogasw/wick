@@ -63,7 +63,7 @@ func socketWakeScope(s pairingStatus) string {
 	return pairScope(s) + "\x00" + s.Origin + "\x00" + s.Workspace
 }
 
-const connectedWakeHeartbeatDelay = 10 * time.Minute
+const connectedWakeHeartbeatDelay = 15 * time.Minute
 
 func (c *pairingController) consumeSocketWake(s pairingStatus) bool {
 	connected, pending := c.socketWake.consume(socketWakeScope(s))

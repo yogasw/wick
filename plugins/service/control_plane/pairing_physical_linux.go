@@ -42,7 +42,8 @@ func (c *pairingController) supervisePhysical() {
 			next = time.Time{}
 		} else if !c.physicalManagesHeartbeat() {
 			c.setPhysical("Unavailable", "Protected native root custody is required.")
-		} else if c.physicalWakeDue() || !time.Now().Before(next) {
+		} else if woken := c.physicalWakeDue(); woken || !time.Now().Before(next) {
+			c.physicalWoken = woken
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 			done := make(chan struct{})
 			go func() {
@@ -163,6 +164,16 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) time.Durati
 	// marker before capture. Do not make a second independent full status
 	// request immediately before it. Only an explicit preflight failure can
 	// enter the original same-root setup/recovery path.
+	// Nothing written locally since the last successful cycle and no Gate
+	// wake: skip the whole cycle (zero Gate/Durable Object calls) and look
+	// again in a minute with a local stat only.
+	woken := c.physicalWoken
+	c.physicalWoken = false
+	if !woken && physicalSourceUnchanged(s.State, time.Now()) {
+		c.setPhysical("Ready", "No local database change since the last verified cycle; sync skipped.")
+		return time.Minute
+	}
+	clearPhysicalSourceFingerprint(s.State)
 	c.setPhysical("Syncing changes", "Capturing changed pages and verifying signed receipt.")
 	reachedSupervisor = true
 	prev, _ := readRebaselineObservation(s.State)

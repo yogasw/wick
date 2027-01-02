@@ -156,6 +156,7 @@ type pairingController struct {
 	socketWake                                   socketWakeState
 	physicalSocketPending                        string
 	physicalSocketWake                           string
+	physicalWoken                                bool // set by supervisePhysical: a Gate wake forces a real cycle
 }
 
 func pairScope(s pairingStatus) string { return s.State + "\x00" + s.Fingerprint + "\x00" + s.NodeID }

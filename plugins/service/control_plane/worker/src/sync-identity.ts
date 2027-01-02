@@ -1,6 +1,6 @@
 import {rebaselinePairAllowed} from "../../sync/rebaseline-same-node.ts";
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { cachedLive, rememberLive } from "./live-cache.ts";
+import { cachedIdentity, cachedLive, rememberLive } from "./live-cache.ts";
 import { chunkIdentityEnabled, MAX_SYNC_INTENT_BYTES, SYNC_PROOF_PATH } from "./device-proof.ts";
 import type {DatabaseJoinDecision,JoinRecipient} from "./database-join.ts"
 import type { WorkerEnv } from "./types.ts";
@@ -107,10 +107,13 @@ export class RegistryJoinIdentity extends WorkerEntrypoint<WorkerEnv> {
     if(!e.REGISTRY||e.GATE_REBASELINE_OWNER_SETUP_ENABLED!=='true'||!chunkIdentityEnabled(e)||
       workspace!==e.WORKSPACE_ID||sourceNode!==e.REBASELINE_SOURCE_NODE_ID||
       validatorNode!==e.REBASELINE_VALIDATOR_NODE_ID||graphId!==e.SYNC_AUTHORITY_GRAPH_ID||!rebaselinePairAllowed(e,sourceNode,validatorNode))return null;
-    const stub=e.REGISTRY.get(e.REGISTRY.idFromName(workspace));
-    const response=await stub.fetch(new Request('https://internal.invalid/__wick-private/rebaseline/validator-identity',
-      {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({workspace,sourceNode,validatorNode,graphId})}));
-    return response.ok?response.json():null;
+    const registry=e.REGISTRY;
+    return cachedIdentity([workspace,sourceNode,validatorNode,graphId].join("\0"),async()=>{
+      const stub=registry.get(registry.idFromName(workspace));
+      const response=await stub.fetch(new Request('https://internal.invalid/__wick-private/rebaseline/validator-identity',
+        {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({workspace,sourceNode,validatorNode,graphId})}));
+      return response.ok?response.json():null;
+    });
   }
   async verifyRecipient(decision:DatabaseJoinDecision,recipient:JoinRecipient):Promise<boolean>{
     if(!this.env.REGISTRY||!chunkIdentityEnabled(this.env)||decision?.workspace!==this.env.WORKSPACE_ID||decision.graphId!==this.env.SYNC_AUTHORITY_GRAPH_ID)return false;
