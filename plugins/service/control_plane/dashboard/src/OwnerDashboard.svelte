@@ -3,11 +3,8 @@
   import {canAutoPoll,startActiveStatusPolling} from './status-polling.ts';
   import {canonicalPhysicalOwnerProposal} from '../../sync/physical-owner-contract.ts';
   import type { OwnerNode, OwnerEvent, OwnerInfrastructure, RegistrationView, PairingSetup, StorageUsage, StorageResult } from './owner-client.ts';
-  import BackupOwnerSetup from './BackupOwnerSetup.svelte';
-  import BackupProgress from './BackupProgress.svelte';
   import BackupV2Card from './BackupV2Card.svelte';
   import { backupV2RequestLine, formatBytes, type BackupV2StatusView } from './backup-v2-view.ts';
-  import LogicalMappingSetup from './LogicalMappingSetup.svelte';
   import WorkspaceKMSSetup from './WorkspaceKMSSetup.svelte';
   import StatusDetail from './StatusDetail.svelte';
   import {rebaselineBlockedLabel,rebaselineObservedLabel,rebaselineRef,rebaselineRefKey} from './rebaseline-status.ts';
@@ -255,7 +252,9 @@
   function approvalsFor(node:OwnerNode){
     return devicePendingApprovals(node,infrastructure,canWrite,now,online&&approvalRegistryVerified?updatedAt:null,
       recoverySummaries[node.id],physicalSummaries[node.id],kmsSummaries[node.id],nodes)
-      .filter(kind=>(kind!=='physical'||!runtimeSetupFor(node))&&(kind!=='rebaseline'||!rebaselineAttempt(node)&&!rebaselinePending));
+      // Only backup v2 related approvals remain (workspace recovery, RKMS);
+      // the old physical / rebaseline / Join / successor paths are not used.
+      .filter(kind=>kind==='recovery'||kind==='rkms');
   }
 
   function runtimeSetupFor(node:OwnerNode) {
@@ -264,7 +263,7 @@
   function joinRetryFor(node:OwnerNode) {
     return canWrite&&approvalRegistryVerified&&online&&deviceJoinStatusRetry(node,now,updatedAt);
   }
-  let pendingApprovalDevices = $derived(nodes.filter(node=>approvalsFor(node).length>0||runtimeSetupFor(node)).length);
+  let pendingApprovalDevices = $derived(nodes.filter(node=>approvalsFor(node).length>0).length);
   function approvalCheckUnknown(node:OwnerNode){
     if(!canWrite||!infrastructure||node.revokedAt!==null||node.heartbeatStatus==='revoked')return false;
     const current=(view:{checkedAt:number}|undefined)=>Boolean(online&&approvalRegistryVerified&&view&&now-view.checkedAt<=STALE_AFTER_MS);
@@ -894,7 +893,7 @@
 <div class="app owner-app gate-shell" class:keyboard-open={keyboardOpen} data-theme={theme}>
   <a href="#main-owner" class="skip">Skip to content</a>
   <main id="main-owner" tabindex="-1">
-    {#if ['devices/pair','devices/mapping'].includes(route)}
+    {#if route === 'devices/pair'}
       <a href="#devices" class="back-link">← All devices</a>
     {:else if route === 'workers'}
       <a href="#home" class="back-link">← Home</a>
@@ -1040,7 +1039,6 @@
 
     {#if route === 'storage' && state === 'ready'}
       <BackupV2Card/>
-      <BackupProgress {nodes}/>
       <section class="card worker-overview" aria-labelledby="storage-live-status">
         <div><p class="eyebrow">Destination</p><h2 id="storage-live-status">{storageConnected ? storageUsage.bucketName : storageState === 'unavailable' ? 'R2 metadata unavailable' : 'No R2 destination connected'}</h2><p>{storageConnected ? 'Read-only bucket metadata is verified. This is not evidence that native sync or restore is enabled.' : 'Storage usage is unavailable until a private destination and its authorized metadata service are connected. Device pairing and R2 configuration are separate steps.'}</p></div>
         <span class="badge" class:positive={storageConnected} class:caution={!storageConnected}>{storageConnected ? 'Metadata only' : storageState === 'loading' ? 'Checking…' : 'Setup required'}</span>
@@ -1082,7 +1080,6 @@
         {#if summary.active === 0}<p>Pair at least one Wick installation before enabling device sync. <a href="#devices">Set up a device</a>.</p>{/if}
         <p class="hint">{authorityStatus === 'verified' ? "A current authorized baseline was committed with verified encrypted chunks and a matching recovery envelope. This does not attest current object availability, restore, or incremental sync." : authorityStatus === 'linked' ? "The private authority is linked; no current authorized baseline evidence has been verified." : storageConnected ? "Metadata is connected; backup and restore are not verified." : "A bucket must be connected separately even when every Wick device is paired."}</p>
       </section>
-      <BackupOwnerSetup {nodes} workspaceId={infrastructure?.workspaceId} deviceOrigin={infrastructure?.deviceOrigin} available={canWrite && infrastructure?.ownerPolicyStepUp===true && (authorityStatus==='linked'||authorityStatus==='verified') && storageConnected && temporaryConnected}/>
       <div id="storage-help" hidden={!storageHelpOpen}>
       <section class="section card worker-guide" aria-labelledby="storage-setup-guide">
         <h2 id="storage-setup-guide">{storageConnected ? 'Complete native sync setup' : 'Connect R2 — setup guide'}</h2>
@@ -1361,11 +1358,6 @@
       </section>
     {/if}
     
-    {#if route === 'devices/mapping' && state === 'ready' && canWrite && infrastructure?.logicalMappingSetup===true}
-      <LogicalMappingSetup {nodes} workspaceId={infrastructure.workspaceId}/>
-    {:else if route === 'devices/mapping' && state === 'ready'}
-      <p role="status" class="callout">Mapping review is unavailable in this session or deployment. Existing pairing is unchanged.</p>
-    {/if}
     {#if route === 'devices/pair' && state === 'ready' && enrollmentAvailable && mode==='readonly'}
       <p class="callout warning">Pairing is disabled in read-only mode.</p>
     {/if}
