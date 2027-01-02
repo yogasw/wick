@@ -1,3 +1,4 @@
+import {memoizedLiveness} from "../worker/src/live-cache.ts";
 import {rebaselinePairAllowed,sameNodeValidationEnabled} from "./rebaseline-same-node.ts";
 import {parseRebaselineCandidateAckIntent,parseRebaselineCandidateAck} from "./rebaseline-candidate-ack.ts";
 import {createContinuationOwnerStepup} from "./rebaseline-continuation.ts";
@@ -165,7 +166,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
         env.BASELINE_POLICY_SIGNER?.signRebaseline&&env.CHUNK_PROGRESS&&
         env.JOIN_RECIPIENT_IDENTITY?.rebaselineValidatorIdentity&&env.SYNC_NODE_IDENTITY&&
         env.LEGACY_GATE_PASSKEY_POLICY?.beginMapping&&env.LEGACY_GATE_PASSKEY_POLICY.finishMapping){
-      const store=new SQLiteStore(ctx.storage),chunk=env.CHUNK_PROGRESS.getByName(w),identity=env.SYNC_NODE_IDENTITY;
+      const store=new SQLiteStore(ctx.storage),chunk=env.CHUNK_PROGRESS.getByName(w),identity=memoizedLiveness(env.SYNC_NODE_IDENTITY)!;
       if(env.KEY_ENVELOPE_REGISTRY)this.staging=createRebaselineStaging({store,
         authorities:rebaselineStagingAuthorities(env.KEY_ENVELOPE_REGISTRY.getByName(w),chunk),
         setAlarm:at=>{console.log(JSON.stringify({event:"rebaseline_staging_alarm_scheduled",at:new Date(at).toISOString()}));

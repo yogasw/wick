@@ -33,3 +33,33 @@ export function cachedIdentity(key:string,load:()=>Promise<unknown>,now=Date.now
   identityCache.set(key,{until:now+LIVE_CACHE_MS,value});
   return value;
 }
+
+// Caller-side positive liveness for private Durable Objects (chunk progress,
+// key envelope registry). One staging/proof pass asks the same source's
+// liveness dozens of times, and every ask was one identity RPC (then one
+// Registry DO request). Same rule as above: only "live" is remembered for
+// LIVE_CACHE_MS, a denial or error is never cached, concurrent callers share
+// one in-flight check. Every other identity method passes through unchanged.
+type LiveIdentity={isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>};
+const liveInFlight=new Map<string,{until:number,value:Promise<boolean>}>();
+export function memoizedLiveness<T extends LiveIdentity>(identity:T|undefined,now:()=>number=Date.now):T|undefined{
+  if(!identity)return identity;
+  const check=(workspace:string,node:string):Promise<boolean>=>{
+    const key=JSON.stringify([workspace,node]),t=now(),hit=liveInFlight.get(key);
+    if(hit&&hit.until>t)return hit.value;
+    if(hit)liveInFlight.delete(key);
+    if(liveInFlight.size>=256)liveInFlight.clear();
+    const value=Promise.resolve().then(()=>identity.isProofRegisteredAndNotRevoked(workspace,node)).then(v=>{
+      if(v!==true&&liveInFlight.get(key)?.value===value)liveInFlight.delete(key);
+      return v===true;
+    },err=>{if(liveInFlight.get(key)?.value===value)liveInFlight.delete(key);throw err;});
+    liveInFlight.set(key,{until:t+LIVE_CACHE_MS,value});
+    return value;
+  };
+  return new Proxy(identity,{get(target,prop){
+    if(prop==="isProofRegisteredAndNotRevoked")return check;
+    const v=Reflect.get(target,prop);
+    return typeof v==="function"?v.bind(target):v;
+  }});
+}
+export function clearMemoizedLiveness(){liveInFlight.clear();}

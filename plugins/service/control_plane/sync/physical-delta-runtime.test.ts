@@ -861,8 +861,23 @@ test('actual signed historical baseline, scoped owner config, machine proof, imm
       assert.equal(stagedEnvelopeStatus.created,true);
     assert.equal(await envelopeRegistry.rebaselineStaged(signedApproval),true);
       assert.equal(baseline.rebaselineStaged(signedApproval),false);
+    // Linked retry after a signed release: the expired earlier attempt still
+    // holds the per-target stage slot (the slot key has no key id). With an
+    // activation decision row it stays held (named refusal); released and
+    // never decided, the slot is reclaimed for this exact new approval.
+    const slotKey='chunk:rebaseline:slot:'+JSON.stringify([workspace,'all',node,node]),heldId='0'.repeat(64);
+    store.put('chunk:rebaseline:stage:'+heldId,{approval:{...signedApproval,proposal:{...signedApproval.proposal,
+        operationId:'1'.repeat(64),expiresAt:1},witness:{...signedApproval.witness,proposalSHA256:heldId}},fence:{}});
+    store.put(slotKey,heldId);
+    store.put('chunk:rebaseline:decision:'+heldId,{phase:'prepared'});
+    await assert.rejects(baseline.stageRebaseline(signedApproval),{message:'chunk_denied:stage_slot_held'});
+    assert.equal(store.get(slotKey),heldId);
+    store.remove('chunk:rebaseline:decision:'+heldId);
     const stagedStatus=await baseline.stageRebaseline(signedApproval);
       assert.equal(stagedStatus.status,'staged');
+    assert.equal(store.get(slotKey),signedApproval.witness.proposalSHA256);
+    assert.deepEqual((store.get('chunk:rebaseline:slot-released:'+heldId) as {releasedFor:string}).releasedFor,
+      signedApproval.witness.proposalSHA256);
     assert.equal(baseline.rebaselineStaged(signedApproval),true);
     // Exact match only: another signature or operation is never "staged".
     for(const other of [{...signedApproval,signature:'A'.repeat(86)},{...signedApproval,proposal:{...signedApproval.proposal,

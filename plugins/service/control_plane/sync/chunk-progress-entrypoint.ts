@@ -1,3 +1,4 @@
+import {memoizedLiveness} from "../worker/src/live-cache.ts";
 import {withRebaselineCurrentScope} from "./rebaseline-staging.ts";
 import {rebaselinePairAllowed} from "./rebaseline-same-node.ts";
 import {selectLocalEnvelopeReadiness} from "./key-envelope-contract.ts";
@@ -62,6 +63,9 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
   private physical:ReturnType<typeof createPhysicalRuntime>;
   constructor(ctx:DurableObjectState,env:Env){
     super(ctx,env);
+    // One staging/proof pass re-asks the same liveness many times: memoize
+    // positive answers for this isolate (denials are never cached).
+    env={...env,SYNC_NODE_IDENTITY:memoizedLiveness(env.SYNC_NODE_IDENTITY)};
     const store=new SQLiteStore(ctx.storage);
     const w=env.WORKSPACE_ID,validationStub=env.JOIN_REGISTRY?.getByName(w),g=
       productionGraphId(env.SYNC_AUTHORITY_STATUS_MODE,env.SYNC_AUTHORITY_GRAPH_ID);

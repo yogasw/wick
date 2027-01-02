@@ -1,3 +1,4 @@
+import {memoizedLiveness} from "../worker/src/live-cache.ts";
 import {createEnvelopeReadiness} from "./key-envelope-contract.ts";
 import type {EnvelopeReplicaDiagnostic} from "./key-envelope-contract.ts";
 import {decodeRebaselineRPC,orderedRebaselineRPCApproval,orderedRebaselineRPCActivation} from "./rebaseline-rpc.ts";
@@ -53,6 +54,9 @@ export class KeyEnvelopeRegistry extends DurableObject<Env>{
   private records:ReturnType<typeof createKeyEnvelopeRegistry>;
   constructor(ctx:DurableObjectState,env:Env){
     super(ctx,env);
+    // One staging/proof pass re-asks the same liveness many times: memoize
+    // positive answers for this isolate (denials are never cached).
+    env={...env,SYNC_NODE_IDENTITY:memoizedLiveness(env.SYNC_NODE_IDENTITY)};
     const w=env.WORKSPACE_ID,ready=env.REBASELINE_OWNER_APPROVAL_ENABLED==="true"&&ctx.id.name===w&&
       env.OWNER_POLICY_STEPUP_STATE&&env.CHUNK_PROGRESS&&env.PHYSICAL_DELTA_POLICY_PUBLIC_JWK&&
       env.REBASELINE_ACTIVATION_PUBLIC_JWK&&env.KEY_ENVELOPE_R2_MIRROR?.verifyRebaseline&&env.KEY_ENVELOPE_R2_MIRROR.mirrorRebaseline;

@@ -273,26 +273,53 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
     if(!r?.enabled||JSON.stringify(r.policy)!==JSON.stringify(p)||(epoch!==undefined&&r.epoch!==epoch)||(m.policyEpoch!==undefined&&r.epoch!==m.policyEpoch))throw deny();
     return {...r,lineage:id};
   }
+  // A slot still held by an earlier stage whose signed approval expired
+  // before any activation decision (no decision row, not active, no chunk
+  // freeze) is a released attempt: every use of that stage re-checks expiry,
+  // so it can never begin, commit or activate again. Only the slot pointer
+  // is freed for the linked retry; the old stage row, its target mapping and
+  // lineage rule stay as evidence, and the release is recorded.
+  function expiredUndecidedSlot(tx:Store,heldId:string,target:Policy):boolean{
+    if(!hash.test(heldId))return false;
+    const held=tx.get<Stage>(stageKey(heldId)),hp=held?.approval?.proposal;
+    return !!held&&!!hp&&held.approval.witness?.proposalSHA256===heldId&&hp.expiresAt<=Math.floor(now()/1000)&&
+      key(targetPolicy(hp))===key(target)&&tx.get<PreparedDecision>(decisionKey(heldId))===undefined&&
+      tx.get<ActiveLineage>(activeSlotKey(target))?.id!==heldId&&tx.get<string>(chunkFreezeKey(target))!==heldId;
+  }
   async function stageRebaseline(raw:unknown){
-    if(!rebaseline||!graphId)throw deny();
+    if(!rebaseline||!graphId)throw denyAt("stage_unconfigured");
     const verify=async()=>verifyCurrentRebaselineApproval(raw,rebaseline.workspace,await rebaseline.ownerPin,
       Math.floor(now()/1000),rebaseline.current);
-    const approval=await verify(),p=approval.proposal,id=approval.witness.proposalSHA256,target=targetPolicy(p);
-    if(p.graphId!==graphId)throw deny();
-    const fence=store.atomic(tx=>localFence(tx,p));
+    const approval=await at("stage_approval_not_current",verify),p=approval.proposal,id=approval.witness.proposalSHA256,
+      target=targetPolicy(p);
+    if(p.graphId!==graphId)throw denyAt("stage_graph_mismatch");
+    const fence=await at("stage_prior_fence",()=>store.atomic(tx=>localFence(tx,p)));
     if(await sha(JSON.stringify(fence.receipt))!==p.prior.baselineCurrentReceiptSHA256||
-      await sha(JSON.stringify(fence.historicalReceipt))!==p.prior.baselineRootReceiptSHA256||
-      JSON.stringify(await verify())!==JSON.stringify(approval))throw deny();
-    await checkLive(target);
+      await sha(JSON.stringify(fence.historicalReceipt))!==p.prior.baselineRootReceiptSHA256)throw denyAt("stage_prior_receipt_mismatch");
+    if(JSON.stringify(await at("stage_approval_not_current",verify))!==JSON.stringify(approval))throw denyAt("stage_approval_changed");
+    await at("stage_target_not_live",()=>checkLive(target));
     return store.atomic(tx=>{
-      if(JSON.stringify(localFence(tx,p))!==JSON.stringify(fence)||p.expiresAt<=Math.floor(now()/1000))throw deny();
-      const saved=tx.get<Stage>(stageKey(id)),slot=tx.get<string>(stageSlotKey(target)),mapping=tx.get<string>(stageTargetKey(target));
+      if(p.expiresAt<=Math.floor(now()/1000))throw denyAt("stage_expired");
+      let current:LocalFence;
+      try{current=localFence(tx,p);}catch{throw denyAt("stage_prior_fence_changed");}
+      if(JSON.stringify(current)!==JSON.stringify(fence))throw denyAt("stage_prior_fence_changed");
+      const saved=tx.get<Stage>(stageKey(id)),mapping=tx.get<string>(stageTargetKey(target));
+      let slot=tx.get<string>(stageSlotKey(target));
       const record={approval,fence};
-      if(saved){if(tx.get<PreparedDecision>(decisionKey(id))?.phase==="aborted"||slot!==id||mapping!==id||
-          JSON.stringify(saved)!==JSON.stringify(record)||tx.get<Rule>(ruleKey(target,
-          id))?.epoch!==p.target.policyEpoch)throw deny();
+      if(saved){if(tx.get<PreparedDecision>(decisionKey(id))?.phase==="aborted")throw denyAt("stage_aborted");
+          if(slot!==id||mapping!==id)throw denyAt("stage_slot_mismatch");
+          if(JSON.stringify(saved)!==JSON.stringify(record))throw denyAt("stage_record_mismatch");
+          if(tx.get<Rule>(ruleKey(target,id))?.epoch!==p.target.policyEpoch)throw denyAt("stage_rule_mismatch");
           return {lineage:id,status:"staged" as const};}
-      if(slot!==undefined||mapping!==undefined||tx.get<Rule>(ruleKey(target,id))!==undefined)throw deny();
+      if(slot!==undefined&&slot!==id&&expiredUndecidedSlot(tx,slot,target)){
+        tx.remove(stageSlotKey(target));
+        tx.put("chunk:rebaseline:slot-released:"+slot,{releasedFor:id,at:Math.floor(now()/1000)});
+        console.log(JSON.stringify({event:"chunk_rebaseline_expired_slot_released"}));
+        slot=undefined;
+      }
+      if(slot!==undefined)throw denyAt("stage_slot_held");
+      if(mapping!==undefined)throw denyAt("stage_target_mapped");
+      if(tx.get<Rule>(ruleKey(target,id))!==undefined)throw denyAt("stage_rule_exists");
       tx.put(stageKey(id),record);
         tx.put(stageSlotKey(target),id);
         tx.put(stageTargetKey(target),id);
