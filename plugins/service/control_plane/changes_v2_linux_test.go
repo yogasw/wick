@@ -26,55 +26,65 @@ import (
 	"time"
 )
 
-// memChanges mimics Gate + R2: Gate issues seq per device, the object key
-// changes/<device>/<seq>.wbk is written once (If-None-Match: *).
+// memChanges mimics Gate + R2 in the commit model: objects go to
+// pending/<device>/<sha>.wbk (If-None-Match), commit is a compare-and-swap
+// of the device head, peers see only referenced commits in chain order.
 type memChanges struct {
 	mu      sync.Mutex
-	seq     map[string]uint64
+	heads   map[string]string
+	chain   map[string][]string // device -> commit shas in order
 	objects map[string][]byte
 	fail    bool
+	commits int
 }
 
 func newMemChanges() *memChanges {
-	return &memChanges{seq: map[string]uint64{}, objects: map[string][]byte{}}
+	return &memChanges{heads: map[string]string{}, chain: map[string][]string{}, objects: map[string][]byte{}}
 }
 
-func (m *memChanges) Push(_ context.Context, device string, obj []byte) (uint64, error) {
+func (m *memChanges) Commit(_ context.Context, c commitRequest) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.fail {
-		return 0, errors.New("offline")
+		return errors.New("offline")
 	}
-	m.seq[device]++
-	key := fmt.Sprintf("changes/%s/%d.wbk", device, m.seq[device])
-	if _, exists := m.objects[key]; exists {
-		return 0, errors.New("precondition failed")
+	dev := strings.SplitN(c.HLCTo, ".", 3)[2]
+	key := "pending/" + dev + "/" + c.SHA256 + ".wbk"
+	if _, exists := m.objects[key]; !exists {
+		m.objects[key] = append([]byte(nil), c.Object...)
 	}
-	m.objects[key] = append([]byte(nil), obj...)
-	return m.seq[device], nil
+	if m.heads[dev] != c.Parent {
+		return &nonFastForward{Head: m.heads[dev]}
+	}
+	m.heads[dev] = c.SHA256
+	m.chain[dev] = append(m.chain[dev], c.SHA256)
+	m.commits++
+	return nil
 }
 
-func (m *memChanges) Pull(_ context.Context, device string, cursors map[string]uint64) ([]pulledBatch, error) {
+func (m *memChanges) Pull(_ context.Context, cursors map[string]string) ([]pulledCommit, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.fail {
 		return nil, errors.New("offline")
 	}
-	var out []pulledBatch
-	for dev, last := range m.seq {
-		if dev == device {
-			continue
+	var devs []string
+	for d := range m.chain {
+		devs = append(devs, d)
+	}
+	sort.Strings(devs)
+	var out []pulledCommit
+	for _, d := range devs {
+		start := 0
+		for i, sha := range m.chain[d] {
+			if sha == cursors[d] {
+				start = i + 1
+			}
 		}
-		for s := cursors[dev] + 1; s <= last; s++ {
-			out = append(out, pulledBatch{Device: dev, Seq: s, Object: m.objects[fmt.Sprintf("changes/%s/%d.wbk", dev, s)]})
+		for _, sha := range m.chain[d][start:] {
+			out = append(out, pulledCommit{Device: d, SHA256: sha, Object: m.objects["pending/"+d+"/"+sha+".wbk"]})
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Device != out[j].Device {
-			return out[i].Device < out[j].Device
-		}
-		return out[i].Seq < out[j].Seq
-	})
 	return out, nil
 }
 
@@ -186,7 +196,7 @@ func TestTwoWayConvergence(t *testing.T) {
 		`INSERT INTO job_runs(out) VALUES ('a-only log')`,
 		`INSERT INTO schema_migrations VALUES (2)`,
 	)
-	if r, e := devA.once(ctx, false); e != nil || r.Captured != 6 || r.Pushed != 1 {
+	if r, e := devA.once(ctx, false); e != nil || r.Captured != 6 || r.Pushed != 6 || r.Head == "" {
 		t.Fatalf("A capture: %+v %v", r, e)
 	}
 	// B edits later (its HLC wins on the shared rows).
@@ -245,7 +255,7 @@ func TestTwoWayConvergence(t *testing.T) {
 			t.Fatalf("not quiescent %s: %+v %v", d.device, r, e)
 		}
 	}
-	if len(tr.objects) != 2 { // one batch per device; the failed push stayed queued
+	if tr.commits != 2 || len(tr.objects) != 2 { // one coalesced commit per device; the failed push stayed queued
 		t.Fatalf("append-only objects: %d", len(tr.objects))
 	}
 }
@@ -275,27 +285,32 @@ func TestSyncTableModes(t *testing.T) {
 }
 
 type fakeChangesAPI struct {
-	base    string
-	objects map[string][]byte
-	seq     uint64
-	list    nodeclient.ChangesList
-	gotINM  string
+	base     string
+	objects  map[string][]byte
+	head     string
+	list     nodeclient.ChangesList
+	gotINM   string
+	lastList map[string]string
 }
 
 func (f *fakeChangesAPI) ChangesPresignPut(_ context.Context, sum string, size int64) (nodeclient.ChangesPresignPut, error) {
-	f.seq++
 	b, _ := hex.DecodeString(sum)
-	key := fmt.Sprintf("changes/node-a/%d.wbk", f.seq)
-	return nodeclient.ChangesPresignPut{Seq: f.seq, Key: key, URL: f.base + "/" + key,
+	key := "pending/node-a/" + sum + ".wbk"
+	return nodeclient.ChangesPresignPut{Key: key, URL: f.base + "/" + key,
 		Headers: map[string]string{"if-none-match": "*", "x-amz-checksum-sha256": base64.StdEncoding.EncodeToString(b), "x-amz-meta-sha256": sum}}, nil
 }
-func (f *fakeChangesAPI) ChangesComplete(_ context.Context, seq uint64, key, sum string, size int64) error {
-	if int64(len(f.objects[key])) != size {
-		return errors.New("missing")
+func (f *fakeChangesAPI) ChangesCommit(_ context.Context, in nodeclient.ChangesCommitRequest) (nodeclient.ChangesCommitResult, error) {
+	if int64(len(f.objects["pending/node-a/"+in.SHA256+".wbk"])) != in.Size {
+		return nodeclient.ChangesCommitResult{}, errors.New("missing")
 	}
-	return nil
+	if in.Parent != f.head {
+		return nodeclient.ChangesCommitResult{Head: f.head, Rejected: true}, nil
+	}
+	f.head = in.SHA256
+	return nodeclient.ChangesCommitResult{Head: f.head}, nil
 }
-func (f *fakeChangesAPI) ChangesList(context.Context, map[string]uint64) (nodeclient.ChangesList, error) {
+func (f *fakeChangesAPI) ChangesList(_ context.Context, cur map[string]string, _ *nodeclient.ChangesUsage) (nodeclient.ChangesList, error) {
+	f.lastList = cur
 	return f.list, nil
 }
 
@@ -318,26 +333,108 @@ func TestGateChangesTransport(t *testing.T) {
 	defer srv.Close()
 	f.base = srv.URL
 	g := gateChanges{api: f, http: http.DefaultClient}
-	seq, e := g.Push(context.Background(), "node-a", []byte("batch-1"))
-	if e != nil || seq != 1 || f.gotINM != "*" {
-		t.Fatalf("push: %d %v if-none-match=%q", seq, e, f.gotINM)
+	obj := []byte("commit-1")
+	sum := sha256.Sum256(obj)
+	sha := hex.EncodeToString(sum[:])
+	if e := g.Commit(context.Background(), commitRequest{Object: obj, SHA256: sha}); e != nil || f.gotINM != "*" || f.head != sha {
+		t.Fatalf("commit: %v if-none-match=%q head=%s", e, f.gotINM, f.head)
 	}
-	f.seq = 0 // a reused seq must not overwrite the stored object
-	if _, e := g.Push(context.Background(), "node-a", []byte("batch-x")); e == nil || !strings.Contains(e.Error(), "backup_v2_upload_status_412") {
-		t.Fatalf("overwrite must be refused: %v", e)
+	// Same content again (retry after a lost reply): object exists (412), commit is non-fast-forward.
+	var nff *nonFastForward
+	if e := g.Commit(context.Background(), commitRequest{Object: obj, SHA256: sha}); !errors.As(e, &nff) || nff.Head != sha {
+		t.Fatalf("stale parent must be a non-fast-forward with Gate's head: %v", e)
 	}
-	sum := sha256.Sum256([]byte("batch-1"))
-	f.list = nodeclient.ChangesList{Items: []nodeclient.ChangesItem{{Device: "node-a", Seq: 1, SHA256: hex.EncodeToString(sum[:]), Size: 7, URL: srv.URL + "/changes/node-a/1.wbk"}}}
-	got, e := g.Pull(context.Background(), "node-b", nil)
-	if e != nil || len(got) != 1 || string(got[0].Object) != "batch-1" {
+	if e := g.Commit(context.Background(), commitRequest{Object: obj, SHA256: strings.Repeat("0", 64)}); e == nil || e.Error() != "changes_v2_sha256_mismatch" {
+		t.Fatalf("wrong sha must fail: %v", e)
+	}
+	f.list = nodeclient.ChangesList{Items: []nodeclient.ChangesItem{{Device: "node-a", SHA256: sha, Size: int64(len(obj)), URL: srv.URL + "/pending/node-a/" + sha + ".wbk"}}}
+	got, e := g.Pull(context.Background(), map[string]string{"node-a": ""})
+	if e != nil || len(got) != 1 || string(got[0].Object) != "commit-1" {
 		t.Fatalf("pull: %v %v", got, e)
 	}
 	f.list.Items[0].SHA256 = strings.Repeat("0", 64)
-	if _, e := g.Pull(context.Background(), "node-b", nil); e == nil || e.Error() != "changes_v2_sha256_mismatch" {
-		t.Fatalf("tampered batch must fail: %v", e)
+	if _, e := g.Pull(context.Background(), nil); e == nil || e.Error() != "changes_v2_sha256_mismatch" {
+		t.Fatalf("tampered commit must fail: %v", e)
 	}
 	f.list = nodeclient.ChangesList{Resync: []string{"node-a"}}
-	if _, e := g.Pull(context.Background(), "node-b", nil); e == nil || !strings.Contains(e.Error(), "changes_v2_resync_required") {
+	if _, e := g.Pull(context.Background(), nil); e == nil || !strings.Contains(e.Error(), "changes_v2_resync_required") {
 		t.Fatalf("resync must be reported: %v", e)
+	}
+}
+
+func TestTwoWayPolicy(t *testing.T) {
+	ctx := context.Background()
+	p := filepath.Join(t.TempDir(), "a.db")
+	db := openRW(t, p)
+	mustExec(t, db, `CREATE TABLE settings(k TEXT PRIMARY KEY, v TEXT)`, `INSERT INTO settings VALUES ('k','1')`)
+	clock := &simClock{at: time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)}
+	tr := newMemChanges()
+	d := newDevice(t, "node-a", p, testBackupKeyring(t), tr, clock)
+	d.dbPath = p
+	d.net = netPolicy{Coalesce: 10 * time.Second, DailyCap: 1, Clock: clock.now}
+	if r, e := d.once(ctx, false); e != nil || !r.Baseline || !r.Scanned {
+		t.Fatalf("baseline: %+v %v", r, e)
+	}
+	// Unchanged DB: no scan, no network.
+	if r, e := d.once(ctx, true); e != nil || r.Scanned || r.Paused != "" || r.Captured != 0 {
+		t.Fatalf("idle: %+v %v", r, e)
+	}
+	// Change inside the coalesce window: captured, not yet committed.
+	mustExec(t, d.live, `UPDATE settings SET v='2'`)
+	clock.at = clock.at.Add(time.Second)
+	if r, e := d.once(ctx, false); e != nil || r.Captured != 1 || !r.Pending || tr.commits != 0 {
+		t.Fatalf("coalesce: %+v %v commits=%d", r, e, tr.commits)
+	}
+	clock.at = clock.at.Add(11 * time.Second) // no new edits: the coalesce window has passed
+	// Window passed, but the daily cap (1 byte) pauses the upload with a reason.
+	if r, e := d.once(ctx, false); e != nil || r.Paused != "changes_v2_paused_daily_byte_cap" || tr.commits != 0 {
+		t.Fatalf("cap: %+v %v", r, e)
+	}
+	d.net.DailyCap = 0
+	d.net.WifiOnly, d.net.Metered = true, true
+	if r, e := d.once(ctx, false); e != nil || r.Paused != "changes_v2_paused_metered_network" {
+		t.Fatalf("metered: %+v %v", r, e)
+	}
+	d.net.Metered = false
+	r, e := d.once(ctx, false)
+	if e != nil || tr.commits != 1 || r.Pushed != 1 || r.BytesUp == 0 {
+		t.Fatalf("coalesced commit: %+v %v commits=%d", r, e, tr.commits)
+	}
+	if day, up, _ := d.usage(ctx); day != "2027-01-02" || up != r.BytesUp {
+		t.Fatalf("usage not recorded: %s %d", day, up)
+	}
+	// Sidecar lost its head (e.g. restored): Gate rejects, the device adopts Gate's head and retries.
+	if _, e := d.side.Exec(`UPDATE meta SET v='' WHERE k='head'`); e != nil {
+		t.Fatal(e)
+	}
+	mustExec(t, d.live, `UPDATE settings SET v='4'`)
+	clock.at = clock.at.Add(time.Minute)
+	if _, e := d.once(ctx, false); e != nil {
+		t.Fatal(e)
+	}
+	clock.at = clock.at.Add(time.Minute)
+	if r, e := d.once(ctx, false); e != nil || tr.commits != 2 || r.Head != tr.heads["node-a"] {
+		t.Fatalf("non-fast-forward recovery: %+v %v commits=%d", r, e, tr.commits)
+	}
+	// Supervisor decisions.
+	now := clock.at
+	st := twoWayStatus{LastPullAt: now.Add(-time.Hour)}
+	if run, _ := twoWayDue(now, st, "fp", "fp", false); run {
+		t.Fatal("idle must not run")
+	}
+	if run, pull := twoWayDue(now, st, "fp", "fp", true); !run || !pull {
+		t.Fatal("a wake must pull")
+	}
+	if run, pull := twoWayDue(now, st, "fp2", "fp", false); !run || pull {
+		t.Fatal("a DB change runs capture without pull")
+	}
+	if run, pull := twoWayDue(now, twoWayStatus{LastPullAt: now.Add(-7 * time.Hour)}, "fp", "fp", false); !run || !pull {
+		t.Fatal("6h fallback pull")
+	}
+	if run, _ := twoWayDue(now, twoWayStatus{LastPullAt: now, Pending: true, LastChangeAt: now.Add(-11 * time.Second)}, "fp", "fp", false); !run {
+		t.Fatal("coalesced commit due")
+	}
+	if parseByteCap("") != 20<<20 || parseByteCap("0") != 0 {
+		t.Fatal("byte cap default")
 	}
 }

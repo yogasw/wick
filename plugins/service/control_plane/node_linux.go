@@ -44,6 +44,8 @@ type nodeOptions struct {
 	backupForce, backupRestore, backupLatest                                bool
 	syncModes                                                               string
 	syncPull                                                                bool
+	syncWifiOnly, syncMetered                                               bool
+	syncDailyCap                                                            int64
 	state, credential, origin, workspace, version                           string
 	interval                                                                time.Duration
 	provisioningPackage                                                     string
@@ -155,6 +157,9 @@ func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTick
 		f.StringVar(&o.backupExclude, "exclude", "", "backup v2 exclude list (tables skipped by sync too)")
 		f.StringVar(&o.syncModes, "modes", "", "per-table modes: table=two-way|backup-only|skip, comma separated")
 		f.BoolVar(&o.syncPull, "pull", true, "also pull and merge peer batches")
+		f.BoolVar(&o.syncWifiOnly, "wifi-only", false, "pause uploads/downloads on a metered network")
+		f.BoolVar(&o.syncMetered, "metered", false, "the host reports a metered network (best effort)")
+		f.Int64Var(&o.syncDailyCap, "daily-byte-cap", twoWayDefaultDayCap, "bytes up+down per UTC day; 0 = unlimited")
 	case "backup-v2-restore":
 		o.backupRestore = true
 		f.BoolVar(&o.backupLatest, "latest", false, "restore the latest verified backup of this device")

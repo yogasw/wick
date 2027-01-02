@@ -137,6 +137,7 @@ func (c *pairingController) listenSocketWake(ticket *nodeclient.WakeTicket, s pa
 		}
 	}()
 	_ = ticket.Listen(ctx, func(revision uint64) error {
+		c.twoWayWoken.Store(true) // peers committed changes (or other work): pull once
 		return c.socketWake.observe(scope, revision)
 	})
 	c.socketWake.disconnected(scope)

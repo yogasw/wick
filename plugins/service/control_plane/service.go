@@ -19,6 +19,9 @@ const (
 	cfgLegacySyncLoop  = "legacy_sync_loop"
 	cfgTwoWaySync      = "two_way_sync"
 	cfgTwoWayModes     = "two_way_sync_tables"
+	cfgTwoWayWifiOnly  = "two_way_wifi_only"
+	cfgTwoWayMetered   = "two_way_network_metered"
+	cfgTwoWayDailyCap  = "two_way_daily_byte_cap"
 )
 
 // Module describes the service. Paths are relative to /x/control_plane.
@@ -52,6 +55,9 @@ func Module() service.Module {
 			{Key: cfgBackupV2Exclude, Description: "Backup v2 tables to skip: comma separated names or patterns. Empty = plugin_host_calls, connector_runs, job_runs, code_mode_runs, *_runs, *_calls, *_logs. New tables are included unless they match."},
 			{Key: cfgTwoWaySync, Type: "checkbox", Value: "false", Description: "Two-way sync: capture changed rows of two-way tables at sqlite_path every minute (local scan; upload only when rows changed) and pull + merge other devices' changes every 5 minutes, last writer wins. Start a new device from a restored backup v2 snapshot. Off by default."},
 			{Key: cfgTwoWayModes, Description: "Two-way sync table modes: table=two-way|backup-only|skip, comma separated, names or patterns. Defaults: log tables (backup v2 exclude list) skip; schema_migrations, *_sessions, *_cache, *_locks, *_leases, *_queue backup-only; everything else two-way."},
+			{Key: cfgTwoWayWifiOnly, Type: "checkbox", Value: "false", Description: "Two-way sync: pause uploads and downloads while the host reports a metered network (best effort)."},
+			{Key: cfgTwoWayMetered, Type: "checkbox", Value: "false", Description: "Set by the host when the current network is metered (mobile data). WICK_NETWORK_METERED=1 works too."},
+			{Key: cfgTwoWayDailyCap, Value: "20971520", Description: "Two-way sync daily data cap in bytes (upload + download, UTC day). Reaching it pauses sync with reason changes_v2_paused_daily_byte_cap. 0 = unlimited."},
 			{Key: cfgLegacySyncLoop, Type: "checkbox", Value: "true", Description: "Old physical/rebaseline sync loop. On by default; uncheck (false) to switch it off once backup v2 has a verified backup. Nothing is deleted."},
 			{Key: cfgPairHeartbeat, Type: "checkbox", Value: "false", Description: "Send a proof-bound heartbeat after enrollment: ten minutes when idle with a healthy Gate wake connection, otherwise three minutes. Active work retains its shorter cadence. Disable other heartbeat supervisors first."},
 		},

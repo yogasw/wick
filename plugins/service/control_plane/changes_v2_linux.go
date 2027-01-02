@@ -301,6 +301,7 @@ func openSyncSide(file string) (*sql.DB, error) {
 		`CREATE TABLE IF NOT EXISTS rows(tbl TEXT NOT NULL, pk TEXT NOT NULL, hash TEXT NOT NULL, hlc TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(tbl, pk)) WITHOUT ROWID`,
 		`CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID`,
 		`CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, batch BLOB NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS usage(day TEXT PRIMARY KEY, up INTEGER NOT NULL DEFAULT 0, down INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID`,
 	} {
 		if _, e := db.Exec(q); e != nil {
 			db.Close()
@@ -343,34 +344,77 @@ func loadSideRows(ctx context.Context, q queryer, table string) (map[string]side
 
 // ---- engine ----
 
-type changesTransport interface {
-	// Push stores one encrypted batch as changes/<device>/<seq>.wbk and returns seq.
-	Push(ctx context.Context, device string, object []byte) (uint64, error)
-	// Pull returns batches of other devices after the cursors, ascending per device.
-	Pull(ctx context.Context, device string, cursors map[string]uint64) ([]pulledBatch, error)
+// A change file is an immutable commit object (git-like): its name is the
+// sha256 of the encrypted object, it names the device's previous commit as
+// parent and carries the HLC range of its rows. It is uploaded to
+// pending/<device>/<sha>.wbk; Gate then verifies it and moves the device
+// head from parent to sha (compare-and-swap). Only referenced commits are
+// visible to peers.
+type commitObject struct {
+	Format  string      `json:"format"`
+	Device  string      `json:"device"`
+	Parent  string      `json:"parent"` // "" for the first commit
+	HLCFrom string      `json:"hlcFrom"`
+	HLCTo   string      `json:"hlcTo"`
+	Changes []rowChange `json:"changes"`
 }
 
-type pulledBatch struct {
-	Device string
-	Seq    uint64
-	Object []byte
+type changesTransport interface {
+	// Commit uploads obj (If-None-Match) and asks Gate to move this device's
+	// head from parent to sha. A *nonFastForward error carries Gate's head.
+	Commit(ctx context.Context, c commitRequest) error
+	// Pull returns referenced commits of other devices after the cursors
+	// (commit sha per device), in chain order per device.
+	Pull(ctx context.Context, cursors map[string]string) ([]pulledCommit, error)
+}
+
+type commitRequest struct {
+	Object             []byte
+	SHA256, Parent     string
+	HLCFrom, HLCTo     string
+	UsageDay           string
+	UsageUp, UsageDown int64
+}
+
+type pulledCommit struct {
+	Device, SHA256 string
+	Object         []byte
+}
+
+// nonFastForward: parent is not the device head on Gate.
+type nonFastForward struct{ Head string }
+
+func (e *nonFastForward) Error() string { return "changes_v2_non_fast_forward" }
+
+// netPolicy is checked before any upload or download.
+type netPolicy struct {
+	WifiOnly bool
+	Metered  bool  // best effort flag set by the host
+	DailyCap int64 // bytes up+down per UTC day; 0 = unlimited
+	Coalesce time.Duration
+	Clock    func() time.Time
 }
 
 type twoWaySync struct {
 	device    string
-	live      *sql.DB // wick DB (read-write: merge writes rows)
+	dbPath    string // optional: skip the scan when the DB fingerprint is unchanged
+	live      *sql.DB
 	side      *sql.DB
 	keyring   backupV2Keyring
 	transport changesTransport
 	clock     *hlcClock
 	modes     map[string]string
 	exclude   []string
+	net       netPolicy
 }
 
 type twoWayResult struct {
 	Captured, Pushed, Applied, Skipped int
-	Baseline                           bool
-	Cursors                            map[string]uint64
+	Baseline, Scanned, Pending         bool
+	Paused                             string
+	Head                               string
+	Cursors                            map[string]string
+	BytesUp, BytesDown                 int64
 }
 
 func (t *twoWaySync) twoWayTables(ctx context.Context) ([]tableShape, error) {
@@ -494,87 +538,215 @@ func (t *twoWaySync) saveClock(ctx context.Context, x execer) error {
 	return e
 }
 
-// push sends queued batches oldest first; a failure keeps the rest queued.
-func (t *twoWaySync) push(ctx context.Context) (int, error) {
-	n := 0
-	for {
-		var id int64
-		var batch []byte
-		e := t.side.QueryRowContext(ctx, `SELECT id, batch FROM outbox ORDER BY id LIMIT 1`).Scan(&id, &batch)
-		if errors.Is(e, sql.ErrNoRows) {
-			return n, nil
-		}
-		if e != nil {
-			return n, e
-		}
-		obj, e := packBackupV2(batch, t.keyring)
-		if e != nil {
-			return n, e
-		}
-		if _, e := t.transport.Push(ctx, t.device, obj); e != nil {
-			return n, fmt.Errorf("changes_v2_push_failed: %w", e)
-		}
-		if _, e := t.side.ExecContext(ctx, `DELETE FROM outbox WHERE id=?`, id); e != nil {
-			return n, e
-		}
-		n++
+func (t *twoWaySync) now() time.Time {
+	if t.net.Clock != nil {
+		return t.net.Clock().UTC()
 	}
+	return time.Now().UTC()
 }
 
-func (t *twoWaySync) cursors(ctx context.Context) (map[string]uint64, error) {
+func (t *twoWaySync) setMeta(ctx context.Context, x execer, k, v string) error {
+	_, e := x.ExecContext(ctx, `INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, k, v)
+	return e
+}
+
+// usage returns today's bytes up/down (UTC day).
+func (t *twoWaySync) usage(ctx context.Context) (string, int64, int64) {
+	day := t.now().Format("2006-01-02")
+	var up, down int64
+	_ = t.side.QueryRowContext(ctx, `SELECT up, down FROM usage WHERE day=?`, day).Scan(&up, &down)
+	return day, up, down
+}
+
+func (t *twoWaySync) addUsage(ctx context.Context, up, down int64) {
+	day := t.now().Format("2006-01-02")
+	_, _ = t.side.ExecContext(ctx, `INSERT INTO usage(day,up,down) VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET up=up+excluded.up, down=down+excluded.down`, day, up, down)
+	_, _ = t.side.ExecContext(ctx, `DELETE FROM usage WHERE day < ?`, t.now().AddDate(0, 0, -30).Format("2006-01-02"))
+}
+
+// networkPaused returns a reason when uploads/downloads must wait.
+func (t *twoWaySync) networkPaused(ctx context.Context, next int64) string {
+	if t.net.WifiOnly && t.net.Metered {
+		return "changes_v2_paused_metered_network"
+	}
+	if t.net.DailyCap > 0 {
+		if _, up, down := t.usage(ctx); up+down >= t.net.DailyCap || up+down+next > t.net.DailyCap {
+			return "changes_v2_paused_daily_byte_cap"
+		}
+	}
+	return ""
+}
+
+// pendingCommit merges every queued batch into one commit (coalescing): per
+// row only the newest change is kept.
+func (t *twoWaySync) pendingCommit(ctx context.Context) ([]int64, []rowChange, error) {
+	rows, e := t.side.QueryContext(ctx, `SELECT id, batch FROM outbox ORDER BY id`)
+	if e != nil {
+		return nil, nil, e
+	}
+	defer rows.Close()
+	var ids []int64
+	latest := map[string]rowChange{}
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if e := rows.Scan(&id, &raw); e != nil {
+			return nil, nil, e
+		}
+		var b changeBatch
+		if e := json.Unmarshal(raw, &b); e != nil {
+			return nil, nil, e
+		}
+		ids = append(ids, id)
+		for _, c := range b.Changes {
+			k := c.Table + "\x00" + c.PK
+			if old, ok := latest[k]; !ok || c.HLC > old.HLC {
+				latest[k] = c
+			}
+		}
+		if len(latest) >= changesMaxBatch {
+			break
+		}
+	}
+	out := make([]rowChange, 0, len(latest))
+	for _, c := range latest {
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].HLC < out[j].HLC })
+	return ids, out, rows.Err()
+}
+
+// push commits the coalesced outbox once no new rows changed for the
+// coalesce window. A non-fast-forward adopts Gate's head and retries once.
+func (t *twoWaySync) push(ctx context.Context, r *twoWayResult) error {
+	ids, changes, e := t.pendingCommit(ctx)
+	if e != nil || len(ids) == 0 {
+		return e
+	}
+	r.Pending = true
+	if last, _ := time.Parse(time.RFC3339Nano, sideMeta(ctx, t.side, "last_change_at")); t.net.Coalesce > 0 && t.now().Sub(last) < t.net.Coalesce {
+		return nil // still inside the coalesce window
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		parent := sideMeta(ctx, t.side, "head")
+		raw, e := json.Marshal(commitObject{Format: changesFormat, Device: t.device, Parent: parent,
+			HLCFrom: changes[0].HLC, HLCTo: changes[len(changes)-1].HLC, Changes: changes})
+		if e != nil {
+			return e
+		}
+		obj, e := packBackupV2(raw, t.keyring)
+		if e != nil {
+			return e
+		}
+		if reason := t.networkPaused(ctx, int64(len(obj))); reason != "" {
+			r.Paused = reason
+			return nil
+		}
+		sum := sha256.Sum256(obj)
+		sha := hex.EncodeToString(sum[:])
+		day, up, down := t.usage(ctx)
+		err := t.transport.Commit(ctx, commitRequest{Object: obj, SHA256: sha, Parent: parent, HLCFrom: changes[0].HLC,
+			HLCTo: changes[len(changes)-1].HLC, UsageDay: day, UsageUp: up + int64(len(obj)), UsageDown: down})
+		var nff *nonFastForward
+		if errors.As(err, &nff) && attempt == 0 {
+			if e := t.setMeta(ctx, t.side, "head", nff.Head); e != nil {
+				return e
+			}
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("changes_v2_push_failed: %w", err)
+		}
+		t.addUsage(ctx, int64(len(obj)), 0)
+		r.BytesUp += int64(len(obj))
+		tx, e := t.side.BeginTx(ctx, nil)
+		if e != nil {
+			return e
+		}
+		defer tx.Rollback()
+		for _, id := range ids {
+			if _, e := tx.ExecContext(ctx, `DELETE FROM outbox WHERE id=?`, id); e != nil {
+				return e
+			}
+		}
+		if e := t.setMeta(ctx, tx, "head", sha); e != nil {
+			return e
+		}
+		r.Pushed, r.Head, r.Pending = len(changes), sha, false
+		return tx.Commit()
+	}
+	return errors.New("changes_v2_non_fast_forward")
+}
+
+func (t *twoWaySync) cursors(ctx context.Context) (map[string]string, error) {
 	rows, e := t.side.QueryContext(ctx, `SELECT k, v FROM meta WHERE k LIKE 'cursor:%'`)
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
-	out := map[string]uint64{}
+	out := map[string]string{}
 	for rows.Next() {
 		var k, v string
 		if e := rows.Scan(&k, &v); e != nil {
 			return nil, e
 		}
-		n, _ := strconv.ParseUint(v, 10, 64)
-		out[strings.TrimPrefix(k, "cursor:")] = n
+		out[strings.TrimPrefix(k, "cursor:")] = v
 	}
 	return out, rows.Err()
 }
 
-// pull applies peer batches in order and advances each peer cursor.
-func (t *twoWaySync) pull(ctx context.Context) (int, int, map[string]uint64, error) {
+// pull applies peer commits in chain order and advances each peer cursor.
+// Each commit must name the previous applied commit of that peer as parent.
+func (t *twoWaySync) pull(ctx context.Context, r *twoWayResult) error {
 	cur, e := t.cursors(ctx)
 	if e != nil {
-		return 0, 0, nil, e
+		return e
 	}
-	batches, e := t.transport.Pull(ctx, t.device, cur)
+	r.Cursors = cur
+	if reason := t.networkPaused(ctx, 0); reason != "" {
+		r.Paused = reason
+		return nil
+	}
+	commits, e := t.transport.Pull(ctx, cur)
+	for _, c := range commits {
+		t.addUsage(ctx, 0, int64(len(c.Object)))
+		r.BytesDown += int64(len(c.Object))
+	}
 	if e != nil {
-		return 0, 0, cur, fmt.Errorf("changes_v2_pull_failed: %w", e)
+		return fmt.Errorf("changes_v2_pull_failed: %w", e)
 	}
-	applied, skipped := 0, 0
-	for _, b := range batches {
-		if b.Device == t.device || b.Seq <= cur[b.Device] {
+	for _, c := range commits {
+		if c.Device == t.device {
 			continue
 		}
-		plain, e := unpackBackupV2(b.Object, t.keyring, 256<<20)
+		sum := sha256.Sum256(c.Object)
+		if hex.EncodeToString(sum[:]) != c.SHA256 {
+			return errors.New("changes_v2_sha256_mismatch")
+		}
+		plain, e := unpackBackupV2(c.Object, t.keyring, 256<<20)
 		if e != nil {
-			return applied, skipped, cur, e
+			return e
 		}
-		var batch changeBatch
-		if e := json.Unmarshal(plain, &batch); e != nil || batch.Format != changesFormat || batch.Device != b.Device {
-			return applied, skipped, cur, errors.New("changes_v2_batch_invalid")
+		var obj commitObject
+		if e := json.Unmarshal(plain, &obj); e != nil || obj.Format != changesFormat || obj.Device != c.Device {
+			return errors.New("changes_v2_commit_invalid")
 		}
-		a, s, e := t.apply(ctx, batch.Changes, b.Device, b.Seq)
+		if obj.Parent != cur[c.Device] {
+			return errors.New("changes_v2_chain_broken: commit parent is not the last applied commit of " + c.Device)
+		}
+		a, s, e := t.apply(ctx, obj.Changes, c.Device, c.SHA256)
 		if e != nil {
-			return applied, skipped, cur, e
+			return e
 		}
-		applied, skipped = applied+a, skipped+s
-		cur[b.Device] = b.Seq
+		r.Applied, r.Skipped = r.Applied+a, r.Skipped+s
+		cur[c.Device] = c.SHA256
 	}
-	return applied, skipped, cur, nil
+	return nil
 }
 
 // apply merges one batch with last-writer-wins and records the cursor in
 // the same sidecar transaction.
-func (t *twoWaySync) apply(ctx context.Context, changes []rowChange, peer string, seq uint64) (int, int, error) {
+func (t *twoWaySync) apply(ctx context.Context, changes []rowChange, peer string, cursor string) (int, int, error) {
 	shapes := map[string]tableShape{}
 	tables, e := t.twoWayTables(ctx)
 	if e != nil {
@@ -652,7 +824,7 @@ func (t *twoWaySync) apply(ctx context.Context, changes []rowChange, peer string
 		}
 		applied++
 	}
-	if _, e := tx.ExecContext(ctx, `INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, "cursor:"+peer, strconv.FormatUint(seq, 10)); e != nil {
+	if _, e := tx.ExecContext(ctx, `INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, "cursor:"+peer, cursor); e != nil {
 		return 0, 0, e
 	}
 	if e := t.saveClock(ctx, tx); e != nil {
@@ -741,21 +913,41 @@ func upsertRow(ctx context.Context, conn *sql.Conn, s tableShape, pk []cell, row
 	return e
 }
 
-// once runs capture → push → pull. Capture is local only; the network is
-// used only when the outbox has batches or for the pull.
+// once runs capture → push → pull. The scan is skipped while the DB
+// fingerprint is unchanged; the network is used only to commit a coalesced
+// outbox or when pull is requested (Gate wake or the slow fallback).
 func (t *twoWaySync) once(ctx context.Context, pull bool) (twoWayResult, error) {
 	var r twoWayResult
-	var e error
-	if r.Captured, r.Baseline, e = t.capture(ctx); e != nil {
-		return r, e
+	fp := ""
+	if t.dbPath != "" {
+		fp, _ = backupV2Fingerprint(t.dbPath)
 	}
-	if r.Pushed, e = t.push(ctx); e != nil {
+	if fp == "" || fp != sideMeta(ctx, t.side, "fingerprint") {
+		r.Scanned = true
+		var e error
+		if r.Captured, r.Baseline, e = t.capture(ctx); e != nil {
+			return r, e
+		}
+		if r.Captured > 0 {
+			_ = t.setMeta(ctx, t.side, "last_change_at", t.now().Format(time.RFC3339Nano))
+		}
+	}
+	if e := t.push(ctx, &r); e != nil {
 		return r, e
 	}
 	if pull {
-		r.Applied, r.Skipped, r.Cursors, e = t.pull(ctx)
+		if e := t.pull(ctx, &r); e != nil {
+			return r, e
+		}
 	}
-	return r, e
+	switch {
+	case r.Applied > 0:
+		_ = t.setMeta(ctx, t.side, "fingerprint", "") // merges changed the file: rescan once next cycle
+	case r.Scanned && fp != "":
+		_ = t.setMeta(ctx, t.side, "fingerprint", fp) // the value read before the scan
+	}
+	r.Head = sideMeta(ctx, t.side, "head")
+	return r, nil
 }
 
 // openLiveForSync opens the running wick DB for merge writes; wick keeps

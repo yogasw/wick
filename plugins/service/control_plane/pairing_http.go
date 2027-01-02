@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	wickplugin "github.com/yogasw/wick/pkg/plugin"
@@ -118,6 +119,7 @@ type localBaselineStatus struct {
 }
 
 type pairingController struct {
+	twoWayWoken                                  atomic.Bool // set by any Gate wake; the two-way supervisor pulls
 	cfg                                          func(string) string
 	roots                                        *x509.CertPool
 	hostVersion                                  func(context.Context) string
@@ -183,6 +185,7 @@ func registerPairing(mux *http.ServeMux, cfg func(string) string) {
 	go c.supervise()
 	go c.supervisePhysical()
 	go c.superviseBackupV2()
+	go c.superviseTwoWay()
 	go c.superviseWake()
 }
 

@@ -107,20 +107,42 @@ func (s *Session) BackupV2PresignGet(ctx context.Context, key string) (BackupV2G
 	return out, nil
 }
 
-// Two-way sync change batches (changes/<device>/<seq>.wbk).
+// Two-way sync commits: pending/<device>/<sha>.wbk, then a Gate commit that
+// moves the device head from parent to sha (compare-and-swap).
 
 type ChangesPresignPut struct {
-	Seq       uint64            `json:"seq"`
 	Key       string            `json:"key"`
 	URL       string            `json:"url"`
 	Headers   map[string]string `json:"headers"`
 	ExpiresAt int64             `json:"expiresAt"`
 }
 
+type ChangesCommitRequest struct {
+	SHA256  string        `json:"sha256"`
+	Parent  string        `json:"parent"`
+	Size    int64         `json:"size"`
+	HLCFrom string        `json:"hlcFrom"`
+	HLCTo   string        `json:"hlcTo"`
+	Usage   *ChangesUsage `json:"usage,omitempty"`
+}
+
+type ChangesUsage struct {
+	Day  string `json:"day"`
+	Up   int64  `json:"up"`
+	Down int64  `json:"down"`
+}
+
+// ChangesCommitResult: Head is the device head after the call. Rejected is
+// true for a non-fast-forward (parent was not the head).
+type ChangesCommitResult struct {
+	Head     string `json:"head"`
+	Rejected bool   `json:"-"`
+}
+
 type ChangesItem struct {
 	Device string `json:"device"`
-	Seq    uint64 `json:"seq"`
 	SHA256 string `json:"sha256"`
+	Parent string `json:"parent"`
 	Size   int64  `json:"size"`
 	URL    string `json:"url"`
 }
@@ -142,35 +164,36 @@ func (s *Session) ChangesPresignPut(ctx context.Context, sha256 string, size int
 	}{sha256, size}, &out); err != nil {
 		return out, err
 	}
-	if out.Seq == 0 || out.URL == "" || out.Key == "" {
+	if out.URL == "" || out.Key == "" {
 		return out, errors.New("invalid changes presign response")
 	}
 	return out, nil
 }
 
-func (s *Session) ChangesComplete(ctx context.Context, seq uint64, key, sha256 string, size int64) error {
+// ChangesCommit returns Rejected with Gate's head on HTTP 409 non-fast-forward.
+func (s *Session) ChangesCommit(ctx context.Context, in ChangesCommitRequest) (ChangesCommitResult, error) {
 	var out struct {
-		Seq       uint64 `json:"seq"`
+		Head      string `json:"head"`
 		Committed bool   `json:"committed"`
+		Error     string `json:"error"`
 	}
-	if err := s.nodePost(ctx, "changes/complete", struct {
-		Seq    uint64 `json:"seq"`
-		Key    string `json:"key"`
-		SHA256 string `json:"sha256"`
-		Size   int64  `json:"size"`
-	}{seq, key, sha256, size}, &out); err != nil {
-		return err
+	if err := s.nodePost(ctx, "changes/commit", in, &out); err != nil {
+		return ChangesCommitResult{}, err
 	}
-	if out.Seq != seq || !out.Committed {
-		return errors.New("changes batch was not committed by Gate")
+	if out.Error == "changes_non_fast_forward" {
+		return ChangesCommitResult{Head: out.Head, Rejected: true}, nil
 	}
-	return nil
+	if !out.Committed || out.Head != in.SHA256 {
+		return ChangesCommitResult{}, errors.New("changes commit was not accepted by Gate")
+	}
+	return ChangesCommitResult{Head: out.Head}, nil
 }
 
-func (s *Session) ChangesList(ctx context.Context, cursors map[string]uint64) (ChangesList, error) {
+func (s *Session) ChangesList(ctx context.Context, cursors map[string]string, usage *ChangesUsage) (ChangesList, error) {
 	var out ChangesList
 	err := s.nodePost(ctx, "changes/list", struct {
-		Cursors map[string]uint64 `json:"cursors"`
-	}{cursors}, &out)
+		Cursors map[string]string `json:"cursors"`
+		Usage   *ChangesUsage     `json:"usage,omitempty"`
+	}{cursors, usage}, &out)
 	return out, err
 }

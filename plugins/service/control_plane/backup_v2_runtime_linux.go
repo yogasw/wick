@@ -301,9 +301,7 @@ func (c *pairingController) backupV2StatusDir() string { return strings.TrimSpac
 func (c *pairingController) superviseBackupV2() {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
-	lastPull := time.Time{}
 	for range t.C {
-		c.twoWayTick(&lastPull)
 		if !c.backupV2Enabled() {
 			continue
 		}
@@ -356,27 +354,4 @@ func runBackupV2Node(ctx context.Context, o nodeOptions, node string, session *n
 	}
 	fmt.Fprintf(out, "Backup v2 %s %s\n", s.State, s.Reason)
 	return nil
-}
-
-// twoWayTick runs one capture (+ pull every 5 minutes) when two_way_sync is on.
-func (c *pairingController) twoWayTick(lastPull *time.Time) {
-	if c.cfg(cfgTwoWaySync) != "true" {
-		return
-	}
-	db := strings.TrimSpace(c.cfg(cfgSQLitePath))
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	c.mu.Lock()
-	s := c.inspect(ctx)
-	c.mu.Unlock()
-	cancel()
-	if !s.Enrolled || s.State == "" || !filepath.IsAbs(db) {
-		return
-	}
-	pull := time.Since(*lastPull) >= 5*time.Minute
-	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-	if runNode(ctx, []string{"changes-sync", "-state", s.State, "-credential", s.Credential, "-db", db,
-		"-exclude", c.cfg(cfgBackupV2Exclude), "-modes", c.cfg(cfgTwoWayModes), fmt.Sprintf("-pull=%v", pull)}, io.Discard, nil, c.roots) == nil && pull {
-		*lastPull = time.Now()
-	}
 }
