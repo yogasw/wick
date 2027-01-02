@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,12 +31,16 @@ func TestAwaitingValidatorReportKeepsMinutePollPastFastWindow(t *testing.T) {
 	if err := os.Chtimes(marker, old, old); err != nil {
 		t.Fatal(err)
 	}
-	for _, code := range []string{"activation_awaiting_validator_report", "activation_validation_preparing"} {
+	for _, code := range []string{"activation_awaiting_validator_report", "activation_validation_preparing", "activation_pending"} {
 		refused := &nodeclient.RebaselineSourceRefused{Reason: "rebaseline_denied:" + code}
 		e := rebaselineAwaitingActivation(child, "op", time.Now(), refused)
 		if !rebaselinePollSoon(e) || !strings.Contains(e.Error(), code) {
 			t.Fatalf("%s must keep the 1-minute poll and name the refusal: %v", code, e)
 		}
+	}
+	timedOut := fmt.Errorf("activation read: %w", context.DeadlineExceeded)
+	if e := rebaselineAwaitingActivation(child, "op", time.Now(), timedOut); !rebaselinePollSoon(e) || !strings.Contains(e.Error(), "activation_read_timeout") {
+		t.Fatalf("a timed-out activation read may have raced a commit and must poll every minute: %v", e)
 	}
 	other := &nodeclient.RebaselineSourceRefused{Reason: "rebaseline_denied:activation_owner_wait"}
 	if e := rebaselineAwaitingActivation(child, "op", time.Now(), other); rebaselinePollSoon(e) {

@@ -293,6 +293,9 @@ func r2JoinIntent(m snapshotstream.ChunkManifest) snapshotstream.BaselineIntent 
 	return snapshotstream.BaselineIntent{Scope: snapshotstream.Scope{Workspace: m.Workspace, Sender: m.Sender, Receiver: m.Receiver, Dataset: m.Dataset, SnapshotID: m.SnapshotID, KeyID: m.KeyID, PlainBytes: m.PlainBytes}, Generation: m.Generation, KeyEpoch: m.KeyEpoch, GraphID: m.GraphID, PolicyEpoch: m.PolicyEpoch}
 }
 
+// Own limit for the validator report, independent of the tick budget.
+var rebaselineValidatorReportLimit = 90 * time.Second
+
 const cfgJoinR2Runtime = "join_r2_restore_runtime"
 const cfgJoinR2Scratch = "join_r2_plain_scratch"
 
@@ -713,7 +716,14 @@ func (c *pairingController) joinR2ServiceTick(ctx context.Context, s pairingStat
 		if result == nil {
 			return status, nil
 		}
-		if err = session.ReportRebaselineValidation(ctx, permit, *result); err != nil {
+		// The verification pass can use up the tick budget; the report gets
+		// its own bounded limit (tick 3 min + 90 s stays under the 5-minute
+		// heartbeat window). The retained result is resent each tick until
+		// acknowledged, and the authority accepts an identical resend.
+		reportCtx, reportCancel := context.WithTimeout(context.WithoutCancel(ctx), rebaselineValidatorReportLimit)
+		err = session.ReportRebaselineValidation(reportCtx, permit, *result)
+		reportCancel()
+		if err != nil {
 			return "Detached verification complete · acknowledgement pending", fmt.Errorf("rebaseline_validator_report_failed: %w", err)
 		}
 		c.mu.Lock()

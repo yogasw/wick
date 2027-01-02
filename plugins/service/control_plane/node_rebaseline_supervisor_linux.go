@@ -216,11 +216,17 @@ func rebaselineAwaitingActivation(child *os.File, op string, now time.Time, refu
 // (prepare or validator report pending), else "".
 func rebaselineActivationProgressing(refusal ...error) string {
 	for _, e := range refusal {
+		// A read that hit the node's request limit may have raced a server
+		// side commit: poll again soon so the retained activation is picked up.
+		if errors.Is(e, context.DeadlineExceeded) {
+			return "activation_read_timeout"
+		}
 		var refused *nodeclient.RebaselineSourceRefused
 		if e == nil || !errors.As(e, &refused) {
 			continue
 		}
-		for _, code := range []string{"activation_awaiting_validator_report", "activation_validation_preparing"} {
+		// activation_pending: the owner DO alarm is running the commit pass.
+		for _, code := range []string{"activation_awaiting_validator_report", "activation_validation_preparing", "activation_pending"} {
 			if strings.HasSuffix(refused.Reason, ":"+code) || refused.Reason == code {
 				return code
 			}

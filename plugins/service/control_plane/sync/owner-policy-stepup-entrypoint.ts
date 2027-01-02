@@ -7,6 +7,7 @@ import {decodeRebaselineRPC,orderedRebaselineRPCApproval,orderedRebaselineRPCAct
 import type {JoinRestoreIntent} from "./join-r2-restore-policy.ts";
 import {signRebaselineActivation,type RebaselineActivationBody,type SignedRebaselineActivation} from "./rebaseline-activation.ts";
 import {physicalHex} from "./physical-delta-policy.ts";
+import {activationJobKey,activationJobPoll,activationJobAfterRun,activationJobRetryMillis,type ActivationJob} from "./rebaseline-activation-job.ts";
 import {createRebaselineSourceProvisioning,verifyFinalizedRebaselineSourcePackage,type StagedSourcePackage,
     type ActiveRebaselineJoinScope,type ActiveRebaselineJoinPin} from "./rebaseline-source-provisioning.ts";
 import {verifyRebaselineSourceCustody,type RebaselineCustodyPin} from "./rebaseline-source-custody.ts";
@@ -301,6 +302,7 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
     const after=this.staging?await this.inCurrentScope(()=>this.staging!.run()):null;
     console.log(JSON.stringify({event:"rebaseline_staging_alarm_ran",before,after,reason:this.staging?.status()?.reason??null}));
     await this.runValidationPrepare();
+    await this.runActivation();
   }
   async rebaselineCurrent(workspace:string,node:string,graph:string){
     return JSON.stringify(await this.rebaselineCandidate?.current(workspace,node,graph)??null);
@@ -390,18 +392,11 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
           return {reason:"activation_attempt_expired"};
         }
         if(!validation)return {reason:"activation_validation_not_configured"};
-        // Existing owner approval already binds source and independent
-        // validator. This prepares only an exact staged committed grant,
-        // never returns a recipient envelope or permit to the source.
         const candidate=await validation.activationCandidate(a);
         if(!candidate)return {reason:await this.queueValidationPrepare(a)};
-        const stage=decodeRebaselineRPC<ProgressResult<"readStagedRebaselineEvidence">>(await chunk.readStagedRebaselineEvidence(a),262144);
-        if(stage.manifestSHA256!==candidate.manifestSHA256||stage.receiptSHA256!==candidate.receiptSHA256)return {reason:"activation_candidate_stage_mismatch"};
-        const detached=orderedRebaselineRPCDetachedEvidence(await validation.readDetached(a,stage.manifestSHA256,stage.receiptSHA256));
-        if(!detached)return {reason:"activation_detached_evidence_missing"};
-        const provisioning=await this.signedRebaselinePhysical(a,stage.manifest,stage.receipt,detached);
-        const freeze=await envs.freezeRebaseline(a);
-        receipt=decodeRebaselineRPC<ProgressResult<"activateRebaseline">>(await chunk.activateRebaseline(a,freeze.freezeSHA256,provisioning),262144);
+        // The proof/sign/commit pass runs once in the owner DO alarm, never
+        // on this poll: it can outlive the node's request limit.
+        return {reason:await this.queueActivation(a)};
       }
       if(receipt.body.decision==="abort"){await envs.settleRebaseline(a,receipt);
           return {reason:"activation_aborted"};}
@@ -414,6 +409,61 @@ export class OwnerPolicyStepUpState extends DurableObject<Env>{
       return out?{activation:out}:{reason:"activation_not_finalized"};
     }catch{return {reason:"activation_read_failed"};}
    });
+  }
+  // Single-flight activation job for the alarm (see rebaseline-activation-job.ts).
+  private async queueActivation(a:SignedRebaselineApproval):Promise<string>{
+    const store=new SQLiteStore(this.ctx.storage),t=Date.now(),id=a.witness.proposalSHA256;
+    const poll=activationJobPoll(store.get<ActivationJob>(activationJobKey),id,t);
+    if(poll.queue){store.put(activationJobKey,{proposalSHA256:id,approval:a,phase:"queued",attempts:0,at:t} satisfies ActivationJob);
+      await this.scheduleAlarm(t);}
+    return poll.reason;
+  }
+  private async runActivation(){
+    const store=new SQLiteStore(this.ctx.storage),job=store.get<ActivationJob>(activationJobKey);
+    if(!job||job.phase!=="queued")return;
+    store.put(activationJobKey,{...job,phase:"running",at:Date.now()} satisfies ActivationJob);
+    const started=Date.now();
+    let reason:string|null;
+    try{reason=await this.inCurrentScope(()=>this.commitActivation(job.approval));}catch{reason="activation_commit_failed";}
+    const next=activationJobAfterRun(job,reason,Date.now());
+    store.put(activationJobKey,next);
+    console.log(JSON.stringify({event:"rebaseline_activation_job",phase:next.phase,attempts:next.attempts,
+      reason:next.reason??null,millis:Date.now()-started}));
+    if(next.phase==="queued")await this.scheduleAlarm(Date.now()+activationJobRetryMillis*next.attempts);
+  }
+  // The former inline activation body, unchanged checks. null = committed,
+  // settled and finalized; otherwise the specific refusal.
+  private async commitActivation(a:SignedRebaselineApproval):Promise<string|null>{
+    const w=this.env.WORKSPACE_ID!,validation=this.env.JOIN_REGISTRY?.getByName(w);
+    if(!this.env.CHUNK_PROGRESS||!this.env.KEY_ENVELOPE_REGISTRY)return "activation_authority_not_configured";
+    const chunk=this.env.CHUNK_PROGRESS.getByName(w),envs=this.env.KEY_ENVELOPE_REGISTRY.getByName(w);
+    let receipt=decodeRebaselineRPC<ProgressResult<"retainedDecision">>(await chunk.retainedRebaselineDecision(a),262144);
+    if(!receipt){
+      if(a.proposal.expiresAt<=Math.floor(Date.now()/1000))return "activation_attempt_expired";
+      if(!validation)return "activation_validation_not_configured";
+      // Existing owner approval already binds source and independent
+      // validator. This prepares only an exact staged committed grant,
+      // never returns a recipient envelope or permit to the source.
+      const candidate=await validation.activationCandidate(a);
+      if(!candidate)return "activation_awaiting_validator_report";
+      let stage:ProgressResult<"readStagedRebaselineEvidence">;
+      try{stage=decodeRebaselineRPC<ProgressResult<"readStagedRebaselineEvidence">>(await chunk.readStagedRebaselineEvidence(a),262144);}
+      catch{return "activation_stage_unreadable";}
+      if(stage.manifestSHA256!==candidate.manifestSHA256||stage.receiptSHA256!==candidate.receiptSHA256)return "activation_candidate_stage_mismatch";
+      const detached=orderedRebaselineRPCDetachedEvidence(await validation.readDetached(a,stage.manifestSHA256,stage.receiptSHA256));
+      if(!detached)return "activation_detached_evidence_missing";
+      let provisioning:string;
+      try{provisioning=await this.signedRebaselinePhysical(a,stage.manifest,stage.receipt,detached);}
+      catch{return "activation_provisioning_failed";}
+      let freeze:{freezeSHA256:string};
+      try{freeze=await envs.freezeRebaseline(a);}catch{return "activation_freeze_failed";}
+      try{receipt=decodeRebaselineRPC<ProgressResult<"activateRebaseline">>(await chunk.activateRebaseline(a,freeze.freezeSHA256,provisioning),262144);}
+      catch{return "activation_commit_failed";}
+    }
+    if(receipt.body.decision==="abort"){await envs.settleRebaseline(a,receipt);return "activation_aborted";}
+    if(receipt.body.decision!=="commit")return "activation_decision_invalid";
+    try{await envs.settleRebaseline(a,receipt);await chunk.finalizeRebaseline(a);}catch{return "activation_settle_failed";}
+    return null;
   }
   // Queue validation prepare for the alarm; idempotent per proposal. Returns
   // the fixed reason the source poll reports.
