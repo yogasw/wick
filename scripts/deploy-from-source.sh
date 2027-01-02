@@ -1156,6 +1156,22 @@ deploy_plugins_from_source() {
   plugins
 }
 
+# Run optional service hooks only after installation, outside build limits.
+run_source_service_hooks() {
+  [ "${WICK_RUN_SERVICE_DEPLOY_HOOKS:-0}" = 1 ] || return 0
+  local key hook
+  for key in "${DEPLOY_PLUGINS[@]}"; do
+    hook="$SRC/plugins/service/$key/deploy-hook.sh"
+    [ -f "$hook" ] || continue
+    say "Service $key deploy hook"
+    if [ "$DRY" = 1 ]; then
+      run bash "$hook" --dry-run
+    else
+      bash "$hook" || die "Service deploy hook failed: $key"
+    fi
+  done
+}
+
 purge_build_caches() {
   say "clean Go build/module and npm caches"
   if [ "$DRY" = 1 ]; then
@@ -1446,6 +1462,7 @@ run_limited_build() (
     say "install ${plugin_record[i+1]}/${plugin_record[i+2]} outside build limits"
     install_plugin_zip "${plugin_record[@]:i:5}"
   done
+  if [ "$CMD" = wick ]; then run_source_service_hooks; fi
 )
 
 if [ "$LOW_RESOURCE" = 1 ] && [ "$DRY" = 0 ]; then
@@ -1459,7 +1476,8 @@ case "$CMD" in
     run_before_build_hooks
     preflight_cache_cleanup
     wick_self
-    deploy_plugins_from_source ;;
+    deploy_plugins_from_source
+    run_source_service_hooks ;;
   setup)   resolve_dir; setup ;;
   core)    resolve_dir; core ;;
   plugins)
