@@ -31,9 +31,14 @@ test('production owner wrapper independently authenticates exact per-device rout
     assert.equal((await route.fetch(req(path,'POST',token(),machine),env,{} as any)).status,404);
     assert.equal((await route.fetch(req(path+'?x=1','POST'),env,{} as any)).status,404);
     assert.equal((await route.fetch(req(path,'GET'),env,{} as any)).status,404);
+    const bv2='/v1/nodes/node/backup-v2/request/status';
+    assert.equal((await route.fetch(req(bv2,'POST'),env,{} as any)).status,200);
+    assert.equal((await route.fetch(req(bv2,'POST',token('other')),env,{} as any)).status,403);
+    assert.equal((await route.fetch(req(bv2,'POST',token(),machine),env,{} as any)).status,404);
+    assert.equal((await route.fetch(req('/v1/nodes/node/backup-v2/request/other','POST'),env,{} as any)).status,404);
   }
   assert.deepEqual(reads,['kms:node','physical:node','kms:node','physical:node']);
-  assert.deepEqual(writes,[owner+'/v1/nodes/node/sync-now',owner+'/v1/nodes/node/sync-now']);
+  assert.deepEqual(writes,[owner+'/v1/nodes/node/sync-now',owner+'/v1/nodes/node/backup-v2/request/status',owner+'/v1/nodes/node/sync-now',owner+'/v1/nodes/node/backup-v2/request/status']);
   const asset=await wrapper.fetch(req('/'),env);assert.equal(asset.status,200);
   assert.equal(asset.headers.get('x-wick-dashboard-revision'),'fixture');
   assert.equal(asset.headers.get('x-frame-options'),'DENY');

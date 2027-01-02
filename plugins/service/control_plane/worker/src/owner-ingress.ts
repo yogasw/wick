@@ -14,8 +14,9 @@ export function makeOwnerIngress(assets:AssetMap, revision:string, authorize=ver
     const registryRead = request.method==='GET' && (['/v1/nodes','/v1/audit','/v1/storage/status','/v1/storage/progress','/v1/backup-v2/status'].includes(u.pathname) || /^\/v1\/pairings\/[A-Za-z0-9_-]{1,64}$/.test(u.pathname) || /^\/v1\/nodes\/[A-Za-z0-9_-]+\/revocation$/.test(u.pathname));
     const registryWrite = request.method==='POST' && (u.pathname==='/v1/pairings' || u.pathname==='/v1/pairings/challenge' || u.pathname==='/v1/join-r2/challenge' || u.pathname==='/v1/join-r2/approve' || u.pathname==='/v1/join-match/recheck' || /^\/v1\/nodes\/[A-Za-z0-9_-]+\/revoke$/.test(u.pathname));
     const syncNow=request.method==='POST' && /^\/v1\/nodes\/[A-Za-z0-9_-]{1,64}\/sync-now$/.test(u.pathname) && request.url===env.DASHBOARD_ORIGIN+u.pathname;
+    const backupV2Request=request.method==='POST' && /^\/v1\/nodes\/[A-Za-z0-9_-]{1,64}\/backup-v2\/request\/(run|status)$/.test(u.pathname) && request.url===env.DASHBOARD_ORIGIN+u.pathname;
     const policyRoute=ownerPolicyRoute(request,env.DASHBOARD_ORIGIN);
-    if (!(asset || registryRead || registryWrite || syncNow || policyRoute)) return new Response('Not found',{status:404,headers:secure});
+    if (!(asset || registryRead || registryWrite || syncNow || backupV2Request || policyRoute)) return new Response('Not found',{status:404,headers:secure});
     if (!await authorize(request,env)) return new Response('Forbidden',{status:403,headers:secure});
     if (policyRoute) return (await ownerPolicyStepUpHTTP(request,env)) ?? new Response('Not found',{status:404,headers:secure});
     if (!asset) return downstream.fetch(request,env);
