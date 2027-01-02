@@ -267,62 +267,108 @@ export async function pruneBackupsV2(env: BackupV2Env, now: number, options: { d
 
 export { b64ToHex as backupV2Base64ToHex }
 
-// ---- two-way sync: append-only change batches ----
-// changes/<device>/<seq>.wbk. Gate issues seq (one DO write), presigns a
-// single PUT with If-None-Match: * so a seq is written once, verifies the
-// object on complete and lists committed batches of other devices.
-export interface ChangesEntry { seq: number; sha256: string; size: number; at: number }
-export interface ChangesDevice { device: string; allocated: number; committed: ChangesEntry[] }
-export type ChangesAction = 'presign-put' | 'complete' | 'list'
+// ---- two-way sync: git-like commits ----
+// A device uploads an immutable commit object to pending/<device>/<sha>.wbk
+// (If-None-Match: *), then calls commit {sha256, parent}. Gate HEADs the
+// object and moves the device head from parent to sha (compare-and-swap, one
+// DO write); a parent that is not the head is a non-fast-forward. Only
+// referenced commits are listed to peers; unreferenced pending objects older
+// than a day are pruned (gc).
+export interface ChangesCommit { sha256: string; parent: string; size: number; hlcFrom: string; hlcTo: string; at: number }
+export interface ChangesUsageDay { day: string; up: number; down: number }
+export interface ChangesDevice { device: string; head: string; commits: ChangesCommit[]; usage: ChangesUsageDay[] }
+export type ChangesAction = 'presign-put' | 'commit' | 'list'
 export const CHANGES_RETAINED = 5000
 export const CHANGES_MAX_OBJECT = 256 * 1024 * 1024
+export const CHANGES_PENDING_TTL = 86400_000
 const CHANGES_LIST_LIMIT = 16 // node replies are capped at 16 KB; the node pages with `more`
+const HLC = /^[0-9a-f]{13}\.[0-9a-f]{6}\.[a-zA-Z0-9_-]{1,64}$/u
 
-export const changesKey = (device: string, seq: number) => `changes/${device}/${seq}.wbk`
+export const changesPendingKey = (device: string, sha256: string) => `pending/${device}/${sha256}.wbk`
+
+function mergeUsage(list: ChangesUsageDay[], v: unknown): ChangesUsageDay[] {
+  const u = v as Record<string, unknown> | null
+  if (!u || typeof u.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(u.day)) return list
+  const up = num(u.up, 0, Number.MAX_SAFE_INTEGER), down = num(u.down, 0, Number.MAX_SAFE_INTEGER)
+  if (up === null || down === null) return list
+  return [...list.filter(d => d.day !== u.day), { day: u.day, up, down }].sort((a, b) => a.day.localeCompare(b.day)).slice(-30)
+}
 
 export async function changesNodeAction(action: ChangesAction, device: string, body: Record<string, unknown>, env: BackupV2Env,
-  now: number, devices: Map<string, ChangesDevice>): Promise<BackupV2Result & { changes?: ChangesDevice }> {
+  now: number, devices: Map<string, ChangesDevice>): Promise<BackupV2Result & { changes?: ChangesDevice; wakePeers?: boolean }> {
   if (!DEVICE.test(device)) fail(401, 'invalid_node')
   const config = requireConfig(env)
-  const own: ChangesDevice = devices.get(device) ?? { device, allocated: 0, committed: [] }
+  const own: ChangesDevice = devices.get(device) ?? { device, head: '', commits: [], usage: [] }
   if (action === 'presign-put') {
     const sha256 = typeof body.sha256 === 'string' && SHA.test(body.sha256) ? body.sha256 : fail(400, 'changes_invalid_sha256')
     const size = num(body.size, 1, CHANGES_MAX_OBJECT) ?? fail(400, 'changes_invalid_size')
-    const seq = own.allocated + 1
-    const key = changesKey(device, seq)
-    const headers = { 'if-none-match': '*', 'x-amz-checksum-sha256': hexToB64(sha256), 'x-amz-meta-sha256': sha256 }
+    const key = changesPendingKey(device, sha256!)
+    const headers = { 'if-none-match': '*', 'x-amz-checksum-sha256': hexToB64(sha256!), 'x-amz-meta-sha256': sha256! }
     const url = await r2Presign(config, 'PUT', key, now, undefined, { ...headers, 'content-length': String(size) })
-    return { status: 200, body: { seq, key, url, headers, expiresAt: now + BACKUP_V2_PRESIGN_SECONDS * 1000 }, changes: { ...own, allocated: seq } }
+    return { status: 200, body: { key, url, headers, expiresAt: now + BACKUP_V2_PRESIGN_SECONDS * 1000 } }
   }
-  if (action === 'complete') {
-    const seq = num(body.seq, 1, own.allocated) ?? fail(400, 'changes_unknown_seq')
-    if (body.key !== changesKey(device, seq!)) fail(400, 'changes_invalid_key')
+  if (action === 'commit') {
     const sha256 = typeof body.sha256 === 'string' && SHA.test(body.sha256) ? body.sha256 : fail(400, 'changes_invalid_sha256')
+    const parent = body.parent === '' || typeof body.parent === 'string' && SHA.test(body.parent) ? body.parent as string : fail(400, 'changes_invalid_parent')
     const size = num(body.size, 1, CHANGES_MAX_OBJECT) ?? fail(400, 'changes_invalid_size')
-    if (own.committed.some(e => e.seq === seq)) return { status: 200, body: { seq, committed: true } }
-    const head = await requireBucket(env).head(changesKey(device, seq!))
+    const hlcFrom = typeof body.hlcFrom === 'string' && HLC.test(body.hlcFrom) ? body.hlcFrom : fail(400, 'changes_invalid_hlc')
+    const hlcTo = typeof body.hlcTo === 'string' && HLC.test(body.hlcTo) && body.hlcTo >= hlcFrom! ? body.hlcTo : fail(400, 'changes_invalid_hlc')
+    if (own.head === sha256) return { status: 200, body: { head: own.head, committed: true } } // retried commit
+    // Non-fast-forward is a normal answer (200) so the node can read Gate's head.
+    if (parent !== own.head) return { status: 200, body: { error: 'changes_non_fast_forward', head: own.head, committed: false } }
+    const head = await requireBucket(env).head(changesPendingKey(device, sha256!))
     if (!head) fail(409, 'changes_object_missing')
     if (head!.size !== size) fail(409, 'changes_size_mismatch')
     const stored = head!.checksums?.sha256 ? hex(head!.checksums.sha256) : head!.customMetadata?.sha256
     if (stored !== sha256) fail(409, stored ? 'changes_sha256_mismatch' : 'changes_sha256_unverifiable')
-    const committed = [...own.committed, { seq: seq!, sha256: sha256!, size: size!, at: now }].sort((a, b) => a.seq - b.seq).slice(-CHANGES_RETAINED)
-    return { status: 200, body: { seq, committed: true }, changes: { ...own, committed } }
+    const commits = [...own.commits, { sha256: sha256!, parent: parent!, size: size!, hlcFrom: hlcFrom!, hlcTo: hlcTo!, at: now }].slice(-CHANGES_RETAINED)
+    return { status: 200, body: { head: sha256, committed: true }, changes: { ...own, head: sha256!, commits, usage: mergeUsage(own.usage, body.usage) }, wakePeers: true }
   }
   if (action === 'list') {
     const cursors = body.cursors && typeof body.cursors === 'object' && !Array.isArray(body.cursors) ? body.cursors as Record<string, unknown> : {}
-    const items: { device: string; seq: number; sha256: string; size: number; url: string }[] = []
+    const items: { device: string; sha256: string; parent: string; size: number; url: string }[] = []
     const resync: string[] = []
+    let more = false
     for (const d of [...devices.values()].sort((a, b) => a.device.localeCompare(b.device))) {
-      if (d.device === device || !d.committed.length) continue
-      const after = num(cursors[d.device], 0, Number.MAX_SAFE_INTEGER) ?? 0
-      // A peer behind the retained window must restore a snapshot first.
-      if (d.committed[0]!.seq > after + 1 && d.allocated > after) resync.push(d.device)
-      for (const e of d.committed) {
-        if (e.seq <= after || items.length >= CHANGES_LIST_LIMIT) continue
-        items.push({ device: d.device, seq: e.seq, sha256: e.sha256, size: e.size, url: await r2Presign(config, 'GET', changesKey(d.device, e.seq), now) })
+      if (d.device === device || !d.commits.length) continue
+      const after = typeof cursors[d.device] === 'string' ? cursors[d.device] as string : ''
+      let start = 0
+      if (after) {
+        const i = d.commits.findIndex(c => c.sha256 === after)
+        if (i < 0) { resync.push(d.device); continue }
+        start = i + 1
+      } else if (d.commits[0]!.parent !== '') { resync.push(d.device); continue } // first commits were compacted
+      for (const c of d.commits.slice(start)) {
+        if (items.length >= CHANGES_LIST_LIMIT) { more = true; break }
+        items.push({ device: d.device, sha256: c.sha256, parent: c.parent, size: c.size, url: await r2Presign(config, 'GET', changesPendingKey(d.device, c.sha256), now) })
       }
     }
-    return { status: 200, body: { items, resync, more: items.length >= CHANGES_LIST_LIMIT } }
+    const usage = mergeUsage(own.usage, body.usage)
+    const changed = JSON.stringify(usage) !== JSON.stringify(own.usage)
+    return { status: 200, body: { items, resync, more }, ...(changed ? { changes: { ...own, usage } } : {}) }
   }
   return fail(404, 'not_found')
+}
+
+/** gc: delete pending objects no device head chain references, older than a day. */
+export async function pruneChangesPending(env: BackupV2Env, devices: ChangesDevice[], now: number, options: { dryRun?: boolean } = {}): Promise<{ deleted: string[]; reason?: string }> {
+  const bucket = env.BACKUP_BUCKET
+  if (!bucket) return { deleted: [], reason: 'backup_v2_not_configured' }
+  const referenced = new Set(devices.flatMap(d => d.commits.map(c => changesPendingKey(d.device, c.sha256))))
+  const deleted: string[] = []
+  let cursor: string | undefined
+  for (let page = 0; page < 100; page++) {
+    const res = await bucket.list({ prefix: 'pending/', cursor, limit: 1000 })
+    for (const o of res.objects) if (!referenced.has(o.key) && now - o.uploaded.getTime() > CHANGES_PENDING_TTL) deleted.push(o.key)
+    if (!res.truncated) { cursor = undefined; break }
+    cursor = res.cursor
+  }
+  if (cursor) return { deleted: [], reason: 'changes_listing_truncated' }
+  if (!options.dryRun) for (let i = 0; i < deleted.length; i += 1000) await bucket.delete(deleted.slice(i, i + 1000))
+  return { deleted }
+}
+
+/** Owner view of two-way sync: head, commit count, last commit, data usage per device. */
+export function changesOwnerStatus(devices: ChangesDevice[]) {
+  return devices.map(d => ({ device: d.device, head: d.head, commits: d.commits.length, lastCommitAt: d.commits.at(-1)?.at ?? null, usage: d.usage.slice(-14) }))
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   BACKUP_V2_PART_SIZE, BackupV2Error, backupV2Config, backupV2Key, backupV2NodeAction, backupV2OwnerStatus,
-  backupV2RetentionDeletes, changesKey, changesNodeAction, parseBackupV2Key, presignV4, pruneBackupsV2, type ChangesDevice,
+  backupV2RetentionDeletes, changesNodeAction, changesOwnerStatus, changesPendingKey, pruneChangesPending, parseBackupV2Key, presignV4, pruneBackupsV2, type ChangesDevice,
   type BackupV2Bucket, type BackupV2Device, type BackupV2Env, type BackupV2Object,
 } from '../src/backup-v2.ts'
 
@@ -132,42 +132,62 @@ test('retention keeps 24h, one per day for 30 days, then one per month', async (
   assert.equal((await pruneBackupsV2({}, NOW)).reason, 'backup_v2_not_configured')
 })
 
-test('changes: Gate-issued seq, If-None-Match PUT, verify, list for peers with cursors', async () => {
-  const { bucket, objects } = fakeBucket()
+test('changes: pending upload, commit compare-and-swap, non-fast-forward, peer list, gc', async () => {
+  const { bucket, objects, deleted } = fakeBucket()
   const devices = new Map<string, ChangesDevice>()
-  await rejectsCode(changesNodeAction('presign-put', 'node-a', { sha256: SHA, size: 10 }, {}, NOW, devices), 'backup_v2_not_configured')
-  const put = await changesNodeAction('presign-put', 'node-a', { sha256: SHA, size: 10 }, env(bucket), NOW, devices)
-  const body = put.body as { seq: number; key: string; url: string; headers: Record<string, string> }
-  assert.equal(body.seq, 1)
-  assert.equal(body.key, changesKey('node-a', 1))
+  const A = 'a'.repeat(64), B = 'b'.repeat(64)
+  const hlc = (n: number) => `${n.toString(16).padStart(13, '0')}.000000.node-a`
+  await rejectsCode(changesNodeAction('presign-put', 'node-a', { sha256: A, size: 10 }, {}, NOW, devices), 'backup_v2_not_configured')
+  const put = await changesNodeAction('presign-put', 'node-a', { sha256: A, size: 10 }, env(bucket), NOW, devices)
+  const body = put.body as { key: string; url: string; headers: Record<string, string> }
+  assert.equal(body.key, changesPendingKey('node-a', A))
   assert.equal(body.headers['if-none-match'], '*')
   assert.equal(new URL(body.url).searchParams.get('X-Amz-SignedHeaders'), 'content-length;host;if-none-match;x-amz-checksum-sha256;x-amz-meta-sha256')
-  devices.set('node-a', put.changes!)
-  const put2 = await changesNodeAction('presign-put', 'node-a', { sha256: SHA, size: 10 }, env(bucket), NOW, devices)
-  assert.equal((put2.body as { seq: number }).seq, 2)
-  devices.set('node-a', put2.changes!)
+  assert.equal(put.changes, undefined, 'presign writes nothing')
 
-  await rejectsCode(changesNodeAction('complete', 'node-a', { seq: 3, key: changesKey('node-a', 3), sha256: SHA, size: 10 }, env(bucket), NOW, devices), 'changes_unknown_seq')
-  await rejectsCode(changesNodeAction('complete', 'node-a', { seq: 1, key: changesKey('node-b', 1), sha256: SHA, size: 10 }, env(bucket), NOW, devices), 'changes_invalid_key')
-  await rejectsCode(changesNodeAction('complete', 'node-a', { seq: 1, key: changesKey('node-a', 1), sha256: SHA, size: 10 }, env(bucket), NOW, devices), 'changes_object_missing')
-  objects.set(changesKey('node-a', 1), { key: changesKey('node-a', 1), size: 10, uploaded: new Date(NOW), customMetadata: { sha256: 'b'.repeat(64) } })
-  await rejectsCode(changesNodeAction('complete', 'node-a', { seq: 1, key: changesKey('node-a', 1), sha256: SHA, size: 10 }, env(bucket), NOW, devices), 'changes_sha256_mismatch')
-  objects.set(changesKey('node-a', 1), { key: changesKey('node-a', 1), size: 10, uploaded: new Date(NOW), customMetadata: { sha256: SHA } })
-  const done = await changesNodeAction('complete', 'node-a', { seq: 1, key: changesKey('node-a', 1), sha256: SHA, size: 10 }, env(bucket), NOW, devices)
-  devices.set('node-a', done.changes!)
-  assert.deepEqual(done.changes!.committed.map(e => e.seq), [1])
+  const commit = (sha: string, parent: string, size = 10) => changesNodeAction('commit', 'node-a',
+    { sha256: sha, parent, size, hlcFrom: hlc(1), hlcTo: hlc(2), usage: { day: '2027-01-02', up: 10, down: 0 } }, env(bucket), NOW, devices)
+  await rejectsCode(commit(A, ''), 'changes_object_missing')
+  objects.set(changesPendingKey('node-a', A), { key: changesPendingKey('node-a', A), size: 10, uploaded: new Date(NOW), customMetadata: { sha256: 'c'.repeat(64) } })
+  await rejectsCode(commit(A, ''), 'changes_sha256_mismatch')
+  objects.set(changesPendingKey('node-a', A), { key: changesPendingKey('node-a', A), size: 10, uploaded: new Date(NOW), checksums: { sha256: new Uint8Array(Buffer.from(A, 'hex')).buffer } })
+  await rejectsCode(commit(A, '', 11), 'changes_size_mismatch')
+  await rejectsCode(changesNodeAction('commit', 'node-a', { sha256: A, parent: '', size: 10, hlcFrom: hlc(2), hlcTo: hlc(1) }, env(bucket), NOW, devices), 'changes_invalid_hlc')
+  const first = await commit(A, '')
+  assert.deepEqual(first.body, { head: A, committed: true })
+  assert.equal(first.wakePeers, true)
+  devices.set('node-a', first.changes!)
+  assert.deepEqual((await commit(A, '')).body, { head: A, committed: true }, 'retried commit is idempotent')
+  // Stale parent: non-fast-forward with Gate's head, nothing written.
+  const nff = await commit(B, '')
+  assert.deepEqual(nff.body, { error: 'changes_non_fast_forward', head: A, committed: false })
+  assert.equal(nff.changes, undefined)
+  objects.set(changesPendingKey('node-a', B), { key: changesPendingKey('node-a', B), size: 10, uploaded: new Date(NOW), customMetadata: { sha256: B } })
+  const second = await commit(B, A)
+  devices.set('node-a', second.changes!)
+  assert.deepEqual(second.changes!.commits.map(c => [c.sha256, c.parent]), [[A, ''], [B, A]])
 
-  const list = await changesNodeAction('list', 'node-b', { cursors: {} }, env(bucket), NOW, devices)
-  const items = (list.body as { items: { device: string; seq: number; url: string }[]; resync: string[] })
-  assert.deepEqual(items.items.map(i => [i.device, i.seq]), [['node-a', 1]])
-  assert.equal(new URL(items.items[0]!.url).pathname, '/wick-agent/' + changesKey('node-a', 1))
-  assert.deepEqual(items.resync, [])
-  const after = await changesNodeAction('list', 'node-b', { cursors: { 'node-a': 1 } }, env(bucket), NOW, devices)
-  assert.equal((after.body as { items: unknown[] }).items.length, 0)
-  const self = await changesNodeAction('list', 'node-a', { cursors: {} }, env(bucket), NOW, devices)
-  assert.equal((self.body as { items: unknown[] }).items.length, 0, 'own batches are never listed back')
-  // A peer behind the retained window is told to resync from a snapshot.
-  devices.set('node-a', { device: 'node-a', allocated: 9000, committed: [{ seq: 8000, sha256: SHA, size: 10, at: NOW }] })
-  const behind = await changesNodeAction('list', 'node-b', { cursors: { 'node-a': 10 } }, env(bucket), NOW, devices)
-  assert.deepEqual((behind.body as { resync: string[] }).resync, ['node-a'])
+  // Peers see referenced commits after their cursor, in chain order; never their own.
+  const list = await changesNodeAction('list', 'node-b', { cursors: {}, usage: { day: '2027-01-02', up: 0, down: 20 } }, env(bucket), NOW, devices)
+  const items = (list.body as { items: { device: string; sha256: string; parent: string; url: string }[] }).items
+  assert.deepEqual(items.map(i => [i.sha256, i.parent]), [[A, ''], [B, A]])
+  assert.equal(new URL(items[0]!.url).pathname, '/wick-agent/' + changesPendingKey('node-a', A))
+  assert.equal(list.changes?.usage[0]?.down, 20, 'pull usage is recorded for the dashboard')
+  const after = await changesNodeAction('list', 'node-b', { cursors: { 'node-a': A } }, env(bucket), NOW, devices)
+  assert.deepEqual((after.body as { items: { sha256: string }[] }).items.map(i => i.sha256), [B])
+  assert.equal(((await changesNodeAction('list', 'node-a', {}, env(bucket), NOW, devices)).body as { items: unknown[] }).items.length, 0)
+  const unknown = await changesNodeAction('list', 'node-b', { cursors: { 'node-a': 'd'.repeat(64) } }, env(bucket), NOW, devices)
+  assert.deepEqual((unknown.body as { resync: string[] }).resync, ['node-a'])
+
+  // gc: unreferenced pending objects older than a day; referenced ones stay.
+  const stray = changesPendingKey('node-a', 'e'.repeat(64)), fresh = changesPendingKey('node-a', 'f'.repeat(64))
+  objects.set(stray, { key: stray, size: 1, uploaded: new Date(NOW - 2 * 86400_000) })
+  objects.set(fresh, { key: fresh, size: 1, uploaded: new Date(NOW - 3600_000) })
+  const old = objects.get(changesPendingKey('node-a', A))!
+  objects.set(changesPendingKey('node-a', A), { ...old, uploaded: new Date(NOW - 5 * 86400_000) })
+  assert.deepEqual((await pruneChangesPending({ BACKUP_BUCKET: bucket }, [...devices.values()], NOW)).deleted, [stray])
+  assert.deepEqual(deleted, [stray])
+  const view = changesOwnerStatus([...devices.values()])
+  assert.equal(view[0]?.head, B)
+  assert.equal(view[0]?.commits, 2)
 })
