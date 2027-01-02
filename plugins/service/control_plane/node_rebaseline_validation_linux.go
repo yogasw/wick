@@ -147,6 +147,24 @@ func validateRebaselineDetachedTick(ctx context.Context, s pairingStatus, t r2Jo
 	progress := func() string {
 		return fmt.Sprintf("Detached validation download · %d/%d verified chunks · %d/%d bytes", count, len(m.ChunkSHA256s), verified, m.CipherBytes)
 	}
+	if bt, ok := transport.(rebaselineValidationBulkTransport); ok && len(missing) > 0 {
+		run := validationBulkStart(b.OperationID, func(bulkCtx context.Context) error {
+			return validationBulkDownload(bulkCtx, bt, permit, cache, missing, authorize)
+		})
+		if run != nil {
+			select {
+			case <-run.done:
+				if run.err != nil {
+					return nil, progress() + " · bulk download failed, retrying", run.err
+				}
+				if count, verified, missing, e = cache.Scan(ctx); e != nil {
+					return nil, "Validator cache integrity failed", e
+				}
+			case <-ctx.Done():
+				return nil, progress() + " · bulk download running", nil
+			}
+		}
+	}
 	if len(missing) > 0 {
 		download, cancel := context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()

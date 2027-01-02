@@ -128,6 +128,114 @@ func (s *Session) ReadRebaselineValidationChunk(ctx context.Context, v VerifiedR
 	}
 	return b, nil
 }
+
+// RebaselineValidationBulk is the short-lived capability open_bulk returns:
+// it names only this permit's staged chunks and expires with the permit.
+type RebaselineValidationBulk struct {
+	Token     string `json:"token"`
+	ExpiresAt int64  `json:"expiresAt"`
+	MaxChunks int    `json:"maxChunks"`
+}
+
+// RebaselineValidationBulkMaxChunks is the server cap for one range read.
+const RebaselineValidationBulkMaxChunks = 8
+
+var bulkTokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+
+// OpenRebaselineValidationBulk spends the one device proof and server proof
+// pass; the returned token then serves parallel range reads.
+func (s *Session) OpenRebaselineValidationBulk(ctx context.Context, v VerifiedRebaselineValidationPermit) (*RebaselineValidationBulk, error) {
+	i, e := s.validationIntent(v)
+	if e != nil {
+		return nil, e
+	}
+	var r RebaselineValidationBulk
+	if e = s.rebaselineValidationCall(ctx, "open_bulk", i, nil, &r, 4096); e != nil {
+		return nil, e
+	}
+	if !bulkTokenPattern.MatchString(r.Token) || r.MaxChunks < 1 || r.MaxChunks > RebaselineValidationBulkMaxChunks || r.ExpiresAt <= time.Now().Unix() || r.ExpiresAt > v.Body().ExpiresAt {
+		return nil, fmt.Errorf("%w: open_bulk_response_shape", errRebaselineValidation)
+	}
+	return &r, nil
+}
+
+// ReadRebaselineValidationChunks reads one contiguous range with the bulk
+// token. No node sequence is spent, so ranges can run in parallel; every
+// chunk is checked against the permit-pinned manifest size and SHA-256.
+func (s *Session) ReadRebaselineValidationChunks(ctx context.Context, v VerifiedRebaselineValidationPermit, bulk *RebaselineValidationBulk, ks []snapshotstream.ImmutableChunkRequest) ([][]byte, error) {
+	i, e := s.validationIntent(v)
+	if e != nil {
+		return nil, e
+	}
+	if bulk == nil || !bulkTokenPattern.MatchString(bulk.Token) || len(ks) < 1 || len(ks) > bulk.MaxChunks || len(ks) > RebaselineValidationBulkMaxChunks {
+		return nil, fmt.Errorf("%w: read_chunks_request_shape", errRebaselineValidation)
+	}
+	if bulk.ExpiresAt <= time.Now().Unix() {
+		return nil, &RebaselineValidationRefused{Reason: "rebaseline_denied:client_bulk_token_expired"}
+	}
+	var total int64
+	for j, k := range ks {
+		if k.ManifestSHA256 != i.ManifestSHA256 || k.Index != ks[0].Index+j || k.Index < 0 || k.Index >= 512 || k.Bytes <= 0 || k.Bytes > snapshotstream.ChunkBytes || !joinHash.MatchString(k.SHA256) {
+			return nil, fmt.Errorf("%w: read_chunks_request_shape", errRebaselineValidation)
+		}
+		total += k.Bytes
+	}
+	if s == nil || s.client == nil || s.client.http == nil {
+		return nil, errRebaselineValidation
+	}
+	header, e := json.Marshal(struct {
+		OperationID string `json:"operationId"`
+		Token       string `json:"token"`
+		Start       int    `json:"start"`
+		Count       int    `json:"count"`
+	}{i.OperationID, bulk.Token, ks[0].Index, len(ks)})
+	if e != nil {
+		return nil, errRebaselineValidation
+	}
+	ctx, cancel := context.WithTimeout(ctx, rebaselineValidationRequestLimit)
+	defer cancel()
+	req, e := http.NewRequestWithContext(ctx, http.MethodPost, s.client.origin+rebaselineValidationPath+"read_chunks", nil)
+	if e != nil {
+		return nil, errRebaselineValidation
+	}
+	req.Header.Set("Accept-Encoding", "identity")
+	req.Header.Set("Accept", "application/octet-stream")
+	req.Header.Set("Wick-Rebaseline-Validation-Bulk", base64.RawURLEncoding.EncodeToString(header))
+	response, e := s.rebaselineValidationHTTP().Do(req)
+	if e != nil {
+		return nil, fmt.Errorf("%w: read_chunks_transport: %.160s", errRebaselineValidation, e.Error())
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusTooManyRequests {
+		if n, e := strconv.Atoi(response.Header.Get("Retry-After")); e == nil && n > 0 && n <= 300 {
+			return nil, &GateRateLimit{RetryAfter: time.Duration(n) * time.Second}
+		}
+	}
+	if response.StatusCode == http.StatusForbidden {
+		return nil, rebaselineValidationRefusal(response.Body)
+	}
+	if response.StatusCode != http.StatusOK || response.Uncompressed || response.Header.Get("Content-Encoding") != "" || response.Header.Get("Content-Type") != "application/octet-stream" {
+		return nil, fmt.Errorf("%w: read_chunks_response status=%d type=%q encoding=%q", errRebaselineValidation, response.StatusCode, response.Header.Get("Content-Type"), response.Header.Get("Content-Encoding"))
+	}
+	b, e := io.ReadAll(io.LimitReader(response.Body, total+1))
+	if e != nil {
+		return nil, fmt.Errorf("%w: read_chunks_transport: %.160s", errRebaselineValidation, e.Error())
+	}
+	if int64(len(b)) != total {
+		clear(b)
+		return nil, fmt.Errorf("%w: read_chunks_length got=%d want=%d", errRebaselineValidation, len(b), total)
+	}
+	out, at := make([][]byte, len(ks)), int64(0)
+	for j, k := range ks {
+		part := b[at : at+k.Bytes : at+k.Bytes]
+		if joinDigest(part) != k.SHA256 {
+			clear(b)
+			return nil, fmt.Errorf("%w: read_chunks_digest_mismatch index=%d", errRebaselineValidation, k.Index)
+		}
+		out[j], at = part, at+k.Bytes
+	}
+	return out, nil
+}
 func (s *Session) ReportRebaselineValidation(ctx context.Context, v VerifiedRebaselineValidationPermit, result SignedRebaselineDetachedValidation) error {
 	i, e := s.validationIntent(v)
 	if e != nil {
@@ -162,7 +270,7 @@ func (s *Session) rebaselineValidationCall(ctx context.Context, op string, i reb
 		return errRebaselineValidation
 	}
 	switch op {
-	case "poll", "read_manifest", "read_envelope", "read_chunk", "report":
+	case "poll", "read_manifest", "read_envelope", "read_chunk", "report", "open_bulk":
 	default:
 		return errRebaselineValidation
 	}
