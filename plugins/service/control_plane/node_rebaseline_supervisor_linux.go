@@ -204,6 +204,39 @@ func rebaselineAwaitingActivation(child *os.File, op string, now time.Time) erro
 	return rebaselineWait("rebaseline_awaiting_activation", detail)
 }
 
+// rebaselineReleasePending: after an expired attempt asked the authority, a
+// recorded "retained" answer (auto release may still follow) or a recorded
+// release whose next attempt is not linked yet is polled every minute for
+// rebaselineActivationFastWindow after the record was written, then falls
+// back to the 15-minute cadence. Hard errors keep their own reason.
+func rebaselineReleasePending(child *os.File, attempt rebaselineAttempt, cause error, now time.Time) error {
+	detail := "no linked retry after expired attempt " + attempt.OperationID
+	wrapped := rebaselineWrap(cause, "rebaseline_retry_link_pending", detail)
+	if !errors.Is(cause, errRebaselinePending) || attempt.Preparation == nil {
+		return wrapped
+	}
+	st, e := os.Stat(filepath.Join(child.Name(), rebaselineExpiredRecoveryFile))
+	if e != nil {
+		return wrapped
+	}
+	r, e := readExpiredRecovery(child, *attempt.Preparation, attempt.TargetSchema)
+	if e != nil || r == nil {
+		return wrapped
+	}
+	switch {
+	case r.Decision.Status == "retained":
+		detail = "authority retained expired attempt " + attempt.OperationID + "; asking again for release"
+	case r.NextOperationID != "":
+		detail = "authority released expired attempt " + attempt.OperationID + "; linking retry " + r.NextOperationID
+	default:
+		return wrapped
+	}
+	if now.Sub(st.ModTime()) > rebaselineActivationFastWindow {
+		return rebaselineWait("rebaseline_release_pending_slow", detail+" (polling every 15 minutes)")
+	}
+	return rebaselineWait("rebaseline_release_pending", detail)
+}
+
 func rebaselineSourceCompletedLocally(child *os.File, op, digest string) (bool, error) {
 	raw, e := nodeRead(filepath.Join(child.Name(), rebaselineSourceCompletedFile), 8192)
 	if os.IsNotExist(e) {
@@ -358,7 +391,7 @@ func resumeManagedRebaselineSource(ctx context.Context, o nodeOptions, dir *os.F
 			}
 			next, e := linkedRetryAfterRecovery(ctx, o.state, cfg, attempt)
 			if e != nil {
-				return rebaselineAtStep("retry-link", rebaselineWrap(e, "rebaseline_retry_link_pending", "no linked retry after expired attempt "+attempt.OperationID))
+				return rebaselineAtStep("retry-link", rebaselineReleasePending(child, attempt, e, time.Now()))
 			}
 			if next.ContinuationApproval != nil {
 				current, e := readRebaselineSourceAnchor(o, cfg, rebaselineSourceAnchorPath)

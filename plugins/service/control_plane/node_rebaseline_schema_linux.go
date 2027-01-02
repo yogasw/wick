@@ -293,7 +293,7 @@ func rebaselineRetrySoon(err error) bool {
 // instead of the 15-minute owner-wait cadence. Bounded by the attempt expiry.
 func rebaselinePollSoon(err error) bool {
 	var stop *rebaselineStopError
-	return errors.As(err, &stop) && stop.code == "rebaseline_awaiting_activation"
+	return errors.As(err, &stop) && (stop.code == "rebaseline_awaiting_activation" || stop.code == "rebaseline_release_pending")
 }
 
 // autoRetargetRebaselineAttempt: automatic mode only. An unprepared,
