@@ -25,7 +25,9 @@ export interface ChunkScope extends StreamScope {
 export interface ChunkIdentity extends ChunkScope {
   chunkBytes: number, stageRef: string, immutableRef: string,
 }
-type Bucket = Pick<R2Bucket,"head"|"get"|"put">;
+// delete is optional so read/write-only test doubles stay valid; cleanup is
+// best effort and never changes an operation's verified result.
+type Bucket = Pick<R2Bucket,"head"|"get"|"put"> & {delete?: R2Bucket["delete"]};
 export interface ChunkDeps {
   staging: Bucket, immutable: Bucket,
   authorize: (entry: Readonly<ChunkIdentity>) => unknown,
@@ -140,7 +142,54 @@ export async function verifyChunk(deps: ChunkDeps, raw: unknown) {
   const {s,current}=await context(deps,raw);
   await checkedBytes(await deps.immutable.get(s.immutableRef),s.immutableRef,s,deps.signal);
   await current();
+  // The immutable bytes are verified: the temporary staging copy of this
+  // exact chunk is no longer needed (promote re-checks immutable first).
+  if(typeof deps.staging.delete==="function"){try{await deps.staging.delete(s.stageRef);}catch{/* retried by pruneStagingChunks */}}
   return {scope:s,verified:true as const};
+}
+
+export const CHUNK_STAGE_PREFIX="wick-chunk-stage/v1/";
+export const CHUNK_IMMUTABLE_PREFIX="wick-chunk-immutable/v1/";
+export const STAGING_RETENTION_MS=48*60*60*1000;
+type ListBucket=Pick<R2Bucket,"list"|"delete">;
+export type PruneResult={dryRun:boolean;scanned:number;matched:number;deleted:number;bytes:number;truncated:boolean};
+async function pruneWhere(bucket:ListBucket,prefix:string,match:(o:R2Object)=>boolean,dryRun:boolean,limit:number):Promise<PruneResult>{
+  const r:PruneResult={dryRun,scanned:0,matched:0,deleted:0,bytes:0,truncated:false};
+  let cursor:string|undefined;
+  do{
+    const page=await bucket.list({prefix,cursor,limit:Math.min(1000,limit-r.scanned)});
+    const victims:string[]=[];
+    for(const o of page.objects){r.scanned++;if(match(o)){r.matched++;r.bytes+=o.size;victims.push(o.key);}}
+    if(!dryRun&&victims.length){await bucket.delete(victims);r.deleted+=victims.length;}
+    cursor=page.truncated?page.cursor:undefined;
+    if(cursor&&r.scanned>=limit){r.truncated=true;break;}
+  }while(cursor);
+  return r;
+}
+function prunePrefix(base:string,workspace:unknown){
+  if(typeof workspace!=="string"||!component.test(workspace))throw Error("chunk_prune_workspace_invalid");
+  return base+workspace+"/";
+}
+// Staging copies of abandoned or expired attempts: anything older than the
+// retention window is unusable for a current lease and only costs storage.
+// Deleting one at worst forces that chunk to be uploaded again.
+export async function pruneStagingChunks(staging:ListBucket,workspace:unknown,{now=Date.now(),maxAgeMs=STAGING_RETENTION_MS,dryRun=true,limit=10000}:{now?:number;maxAgeMs?:number;dryRun?:boolean;limit?:number}={}){
+  if(!Number.isSafeInteger(maxAgeMs)||maxAgeMs<60*60*1000)throw Error("chunk_prune_retention_too_short");
+  const cutoff=now-maxAgeMs;
+  return pruneWhere(staging,prunePrefix(CHUNK_STAGE_PREFIX,workspace),o=>o.uploaded.getTime()<cutoff,dryRun,limit);
+}
+// Superseded attempts in the destination: immutable chunk objects whose
+// manifest is not in the authority's retained set (current committed
+// baseline, in-flight uploads, rebaseline active/archive). The keep set must
+// be non-empty so a missing authority answer can never delete everything.
+export async function pruneSupersededChunks(immutable:ListBucket,workspace:unknown,keep:unknown,{dryRun=true,limit=10000}:{dryRun?:boolean;limit?:number}={}){
+  if(!Array.isArray(keep)||keep.length===0||keep.length>4096||!keep.every(k=>typeof k==="string"&&digest.test(k)))throw Error("chunk_prune_keep_set_invalid");
+  const retained=new Set(keep as string[]),prefix=prunePrefix(CHUNK_IMMUTABLE_PREFIX,workspace);
+  return pruneWhere(immutable,prefix,o=>{
+    // workspace/dataset/sender/receiver/snapshot/key/generation/epoch/cipher/manifest/index/chunk
+    const parts=o.key.slice(CHUNK_IMMUTABLE_PREFIX.length).split("/");
+    return parts.length===12&&digest.test(parts[9])&&!retained.has(parts[9]);
+  },dryRun,limit);
 }
 
 

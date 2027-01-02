@@ -46,7 +46,9 @@ interface Env extends PhysicalRuntimeEnv {
     authenticateIntent(workspace:string,node:string,token:unknown,sequence:unknown,proof:unknown,intent:string):Promise<{workspace:string,nodeId:string}|null>;
     isProofRegisteredAndNotRevoked(workspace:string,node:string):Promise<boolean>;
   };
-  CHUNK_STORAGE?:{transfer(phase:Phase,entry:unknown,lease:string,body?:Uint8Array):Promise<unknown>};
+  CHUNK_STORAGE?:{transfer(phase:Phase,entry:unknown,lease:string,body?:Uint8Array):Promise<unknown>;
+    pruneStaging?(workspace:string,opts?:{dryRun?:boolean}):Promise<unknown>;
+    pruneSuperseded?(workspace:string,keep:string[],opts?:{dryRun?:boolean}):Promise<unknown>};
   KEY_ENVELOPE_R2_REQUIRED?:string;
   KEY_ENVELOPE_ENABLED?:string;
   KEY_ENVELOPE_R2_MIRROR?:EnvelopeReadinessMirror;
@@ -236,6 +238,16 @@ export class ChunkProgressRegistry extends DurableObject<Env> {
     const graphId=productionGraphId(this.env.SYNC_AUTHORITY_STATUS_MODE,this.env.SYNC_AUTHORITY_GRAPH_ID);
     if(!graphId)throw Error("sync_authority_status_unavailable");
     return {version:1,workspaceId:this.env.WORKSPACE_ID,graphId,mode:"production",rows:this.progress.backupProgress(this.env.WORKSPACE_ID)};
+  }
+  // Storage cleanup after promotion/expiry. Dry run unless dryRun===false.
+  // The retained set comes from this authority, never from the caller.
+  async pruneChunks(opts?:{dryRun?:boolean}){
+    const storage=this.env.CHUNK_STORAGE;
+    if(typeof storage?.pruneStaging!=="function"||typeof storage?.pruneSuperseded!=="function")throw Error("chunk_prune_storage_rpc_missing");
+    const dryRun=opts?.dryRun!==false,keep=this.progress.retainedChunkManifests(this.env.WORKSPACE_ID);
+    return {dryRun,retainedManifests:keep.length,
+      staging:await storage.pruneStaging(this.env.WORKSPACE_ID,{dryRun}),
+      superseded:await storage.pruneSuperseded(this.env.WORKSPACE_ID,keep,{dryRun})};
   }
   setRule(p:any,enabled:boolean,expectedEpoch:number){if(p?.workspace!==this.env.WORKSPACE_ID)throw Error("chunk_scope_invalid");return this.progress.setRule(p,enabled,expectedEpoch);}
   initialApproved(p:any){return p?.workspace===this.env.WORKSPACE_ID&&this.progress.initialApproved(p);}

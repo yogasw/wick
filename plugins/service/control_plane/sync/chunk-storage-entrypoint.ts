@@ -1,7 +1,7 @@
 // Private R2 capability. No default fetch handler. The binding receives only
 // a short scoped lease, never node token, policy administration, or signer.
 import {WorkerEntrypoint} from "cloudflare:workers";
-import {stageChunk,promoteChunk,verifyChunk,CHUNK_AGGREGATE_LIMIT} from "./bounded-chunk.ts";
+import {stageChunk,promoteChunk,verifyChunk,pruneStagingChunks,pruneSupersededChunks,CHUNK_AGGREGATE_LIMIT} from "./bounded-chunk.ts";
 import {createPrivateEnvelopeReplica,createRebaselineEnvelopeReplica} from "./key-envelope-storage.ts";
 type Phase="stage"|"promote"|"verify";
 interface Env {
@@ -56,5 +56,14 @@ export class PrivateChunkStorage extends WorkerEntrypoint<Env> {
     if(phase==="promote"&&body===undefined)return promoteChunk(deps,entry);
     if(phase==="verify"&&body===undefined)return verifyChunk(deps,entry);
     throw Error("chunk_storage_operation_invalid");
+  }
+  // Cleanup only: fixed key prefixes, workspace-scoped, dry run by default.
+  // The caller (chunk authority) supplies the retained manifest set.
+  pruneStaging(workspace:string,opts?:{dryRun?:boolean;maxAgeMs?:number}){
+    return pruneStagingChunks(this.env.STAGING,workspace,{dryRun:opts?.dryRun!==false,...(opts?.maxAgeMs?{maxAgeMs:opts.maxAgeMs}:{})});
+  }
+  pruneSuperseded(workspace:string,keep:string[],opts?:{dryRun?:boolean}){
+    if(this.env.STAGING===this.env.IMMUTABLE)throw Error("chunk_storage_unconfigured");
+    return pruneSupersededChunks(this.env.IMMUTABLE,workspace,keep,{dryRun:opts?.dryRun!==false});
   }
 }

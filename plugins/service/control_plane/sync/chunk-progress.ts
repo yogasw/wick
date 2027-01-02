@@ -1461,6 +1461,33 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       return results;
     });
   }
+  // Manifests whose immutable chunks must survive a prune: every lineage head
+  // (current committed baseline), pending upload, rebaseline active/archive
+  // entry, and any uncommitted manifest touched inside the staging window.
+  // A list that reaches its bound makes the set incomplete: refuse.
+  function retainedChunkManifests(workspace:string,now=Date.now()):string[]{
+    if(!graphId||!id.test(workspace))throw Error("chunk_prune_authority_unavailable");
+    return store.atomic(tx=>{
+      const keep=new Set<string>(),cap=512;
+      const take=<T>(prefix:string,pick:(v:T)=>unknown)=>{
+        const rows=tx.list<T>(prefix,cap);
+        if(rows.length>=cap)throw Error("chunk_prune_keep_set_incomplete");
+        for(const [,v] of rows){const d=pick(v);if(typeof d==="string"&&hash.test(d))keep.add(d);}
+      };
+      take<{digest:string}>("chunk:pending:",v=>v?.digest);
+      take<{digest:string}>("chunk:verified-head:",v=>v?.digest);
+      take<ActiveLineage>("chunk:rebaseline:active:",v=>v?.manifestDigest);
+      take<ArchivedBaseline>("chunk:rebaseline:archive:",v=>v?.manifestDigest);
+      const rows=tx.list<Row>("chunk:manifest:",4096);
+      if(rows.length>=4096)throw Error("chunk_prune_keep_set_incomplete");
+      for(const [k,r] of rows){
+        const d=k.slice("chunk:manifest:".length);
+        if(hash.test(d)&&!r?.receipt&&(r?.updatedAt??r?.startedAt??now)>now-48*60*60*1000)keep.add(d);
+      }
+      if(!keep.size)throw Error("chunk_prune_no_committed_baseline");
+      return [...keep];
+    });
+  }
   async function rebaselineReadinessStage():Promise<RebaselineBlockedStage|null>{
     if(!rebaseline?.activation||!rebaseline.validation||!rebaseline.verifyHistoricalReceipt||
        !rebaseline.verifySourceCustody)return "readiness-graph";
@@ -1473,6 +1500,6 @@ export function createChunkProgress({store,authenticate,live,transfer,resolveEnv
       retainedDecision,durableActivation,preparedMatches,setRule,initialApproved,begin,status,operation,ensure,
       ensureRange,authorizeLease,commit,receipt,renewReceipt,readChunk,readJoinManifest,readJoinChunk,joinCommittedChunk,
       verifyPolicy,eligible,hasVerifiedBaseline,joinSourceEvidence,historicalSourceEvidence,physicalBaselineEvidence,
-      rebaselineBaselineEvidence,backupProgress};
+      rebaselineBaselineEvidence,backupProgress,retainedChunkManifests};
 }
 
