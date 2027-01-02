@@ -38,7 +38,7 @@ export class BackupV2Error extends Error {
 const fail = (status: number, code: string): never => { throw new BackupV2Error(status, code) }
 
 export interface BackupV2Record { key: string; sha256: string; size: number; verifiedAt: number; verified: true }
-export interface BackupV2Summary { plainSize: number; tables: { name: string; rows: number; bytes: number; included: boolean; reason?: string }[]; nextRunAt?: number; restoreTest?: string }
+export interface BackupV2Summary { plainSize: number; tables: { name: string; rows: number; bytes: number; included: boolean; reason?: string }[]; nextRunAt?: number; restoreTest?: string; heads?: Record<string, string> }
 export interface BackupV2Device { device: string; latest: BackupV2Record; summary: BackupV2Summary | null; history: BackupV2Record[] }
 
 export interface BackupV2Config { accessKeyId: string; secretAccessKey: string; accountId: string; bucket: string }
@@ -198,9 +198,18 @@ export async function backupV2NodeAction(action: BackupV2Action, device: string,
     const wanted = typeof body.key === 'string' && body.key ? body.key : d!.latest.key
     const record = d!.history.find(r => r.key === wanted) ?? fail(404, 'backup_v2_unknown_key')
     const url = await r2Presign(config, 'GET', record!.key, now)
-    return { status: 200, body: { ...record, url, expiresAt: now + BACKUP_V2_PRESIGN_SECONDS * 1000 } }
+    const heads = record!.key === d!.latest.key ? d!.summary?.heads : undefined
+    return { status: 200, body: { ...record, ...(heads ? { heads } : {}), url, expiresAt: now + BACKUP_V2_PRESIGN_SECONDS * 1000 } }
   }
   return fail(404, 'not_found')
+}
+
+// Snapshot anchor: two-way heads (device → commit sha) the snapshot contains.
+function parseHeads(v: unknown): Record<string, string> | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+  const out: Record<string, string> = {}
+  for (const [k, sha] of Object.entries(v as Record<string, unknown>).slice(0, 100)) if (DEVICE.test(k) && typeof sha === 'string' && SHA.test(sha)) out[k] = sha
+  return Object.keys(out).length ? out : null
 }
 
 function parseSummary(v: unknown): BackupV2Summary | null {
@@ -214,7 +223,8 @@ function parseSummary(v: unknown): BackupV2Summary | null {
   }) : []
   return { plainSize: num(s.plainSize, 0, Number.MAX_SAFE_INTEGER) ?? 0, tables,
     ...(num(s.nextRunAt, 0, Number.MAX_SAFE_INTEGER) !== null ? { nextRunAt: s.nextRunAt as number } : {}),
-    ...(typeof s.restoreTest === 'string' ? { restoreTest: s.restoreTest.slice(0, 40) } : {}) }
+    ...(typeof s.restoreTest === 'string' ? { restoreTest: s.restoreTest.slice(0, 40) } : {}),
+    ...(parseHeads(s.heads) ? { heads: parseHeads(s.heads)! } : {}) }
 }
 
 /** Owner dashboard view: configured flag (missing secret names only) + per-device records. */

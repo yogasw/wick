@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -99,6 +100,7 @@ func (r backupV2Run) upload(ctx context.Context, now time.Time, s backupV2Status
 	}
 	defer os.RemoveAll(work)
 	out := filepath.Join(work, "export.db")
+	heads := twoWayHeads(ctx, r.stateDir, r.device) // before the export: nothing after it is skipped
 	tables, e := exportBackupV2(ctx, r.db, out, r.exclude)
 	if e != nil {
 		return zero, nil, 0, "", e
@@ -135,7 +137,7 @@ func (r backupV2Run) upload(ctx context.Context, now time.Time, s backupV2Status
 		return zero, nil, 0, "", fmt.Errorf("backup_v2_presign_failed: %w", e)
 	}
 	done := nodeclient.BackupV2CompleteRequest{Key: put.Key, SHA256: hexSum, Size: req.Size, UploadID: put.UploadID,
-		Summary: nodeclient.BackupV2Summary{PlainSize: plainSize, Tables: tables, NextRunAt: now.Add(backupV2MinInterval).UnixMilli(), RestoreTest: test}}
+		Summary: nodeclient.BackupV2Summary{PlainSize: plainSize, Tables: tables, NextRunAt: now.Add(backupV2MinInterval).UnixMilli(), RestoreTest: test, Heads: heads}}
 	if put.URL != "" {
 		if _, e := r.put(ctx, put.URL, put.Headers, obj); e != nil {
 			return zero, nil, 0, "", e
@@ -287,6 +289,12 @@ func backupV2Restore(ctx context.Context, gate backupV2Gate, client *http.Client
 	// Link fails if target appeared meanwhile: never replaces an existing file.
 	if e := os.Link(tmpName, target); e != nil {
 		return got, errors.New("backup_v2_restore_target_exists")
+	}
+	if len(got.Heads) > 0 {
+		// Two-way anchor for the clone's first sync (see importTwoWayAnchor).
+		if raw, e := json.Marshal(got.Heads); e == nil {
+			_ = os.WriteFile(target+twoWayAnchorSuffix, raw, 0o600)
+		}
 	}
 	return got, nil
 }

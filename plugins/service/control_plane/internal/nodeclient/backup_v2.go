@@ -40,6 +40,8 @@ type BackupV2Summary struct {
 	Tables      any    `json:"tables"`
 	NextRunAt   int64  `json:"nextRunAt,omitempty"`
 	RestoreTest string `json:"restoreTest,omitempty"`
+	// Heads anchors two-way sync: device → last commit included in the snapshot.
+	Heads map[string]string `json:"heads,omitempty"`
 }
 
 type BackupV2CompleteRequest struct {
@@ -61,8 +63,9 @@ type BackupV2Record struct {
 
 type BackupV2Get struct {
 	BackupV2Record
-	URL       string `json:"url"`
-	ExpiresAt int64  `json:"expiresAt"`
+	Heads     map[string]string `json:"heads,omitempty"`
+	URL       string            `json:"url"`
+	ExpiresAt int64             `json:"expiresAt"`
 }
 
 func (s *Session) BackupV2PresignPut(ctx context.Context, in BackupV2PresignPutRequest) (BackupV2PresignPut, error) {

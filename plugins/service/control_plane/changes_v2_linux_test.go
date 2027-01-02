@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -436,5 +437,64 @@ func TestTwoWayPolicy(t *testing.T) {
 	}
 	if parseByteCap("") != 20<<20 || parseByteCap("0") != 0 {
 		t.Fatal("byte cap default")
+	}
+}
+
+func TestTwoWaySnapshotAnchor(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.db")
+	seed := openRW(t, a)
+	mustExec(t, seed, `CREATE TABLE settings(k TEXT PRIMARY KEY, v TEXT)`, `INSERT INTO settings VALUES ('k1','1')`)
+	k := testBackupKeyring(t)
+	tr := newMemChanges()
+	clock := &simClock{at: time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)}
+	devA := newDevice(t, "node-a", a, k, tr, clock)
+	stateA := t.TempDir()
+	side, e := openSyncSide(filepath.Join(stateA, changesSideFile))
+	if e != nil {
+		t.Fatal(e)
+	}
+	devA.side = side
+	if _, e := devA.once(ctx, false); e != nil {
+		t.Fatal(e)
+	}
+	mustExec(t, devA.live, `UPDATE settings SET v='2'`, `INSERT INTO settings VALUES ('k2','x')`)
+	clock.at = clock.at.Add(time.Minute)
+	r, e := devA.once(ctx, false)
+	if e != nil || r.Head == "" {
+		t.Fatalf("commit: %+v %v", r, e)
+	}
+	// Snapshot of A: heads read from A's sidecar, DB copied as the clone base.
+	side.Close()
+	heads := twoWayHeads(ctx, stateA, "node-a")
+	if heads["node-a"] != r.Head {
+		t.Fatalf("snapshot heads: %v want %s", heads, r.Head)
+	}
+	side, _ = openSyncSide(filepath.Join(stateA, changesSideFile))
+	devA.side = side
+	t.Cleanup(func() { side.Close() })
+	raw, _ := os.ReadFile(a)
+	b := filepath.Join(dir, "b.db")
+	_ = os.WriteFile(b, raw, 0o600)
+	hb, _ := json.Marshal(heads)
+	_ = os.WriteFile(b+twoWayAnchorSuffix, hb, 0o600)
+
+	devB := newDevice(t, "node-b", b, k, tr, clock)
+	devB.dbPath = b
+	rb, e := devB.once(ctx, true)
+	if e != nil || !rb.Baseline || rb.Applied != 0 || rb.Cursors["node-a"] != r.Head {
+		t.Fatalf("clone must start at the snapshot heads: %+v %v", rb, e)
+	}
+	mustExec(t, devA.live, `UPDATE settings SET v='3' WHERE k='k1'`)
+	clock.at = clock.at.Add(time.Minute)
+	if _, e := devA.once(ctx, false); e != nil {
+		t.Fatal(e)
+	}
+	if rb, e = devB.once(ctx, true); e != nil || rb.Applied != 1 {
+		t.Fatalf("later commit must apply on the clone: %+v %v", rb, e)
+	}
+	if dump(t, devA.live, "settings") != dump(t, devB.live, "settings") {
+		t.Fatal("clone diverged")
 	}
 }

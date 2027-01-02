@@ -29,7 +29,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -918,6 +920,9 @@ func upsertRow(ctx context.Context, conn *sql.Conn, s tableShape, pk []cell, row
 // outbox or when pull is requested (Gate wake or the slow fallback).
 func (t *twoWaySync) once(ctx context.Context, pull bool) (twoWayResult, error) {
 	var r twoWayResult
+	if e := t.importTwoWayAnchor(ctx); e != nil {
+		return r, e
+	}
 	fp := ""
 	if t.dbPath != "" {
 		fp, _ = backupV2Fingerprint(t.dbPath)
@@ -960,4 +965,62 @@ func openLiveForSync(p string) *sql.DB {
 	}
 	db.SetMaxOpenConns(1)
 	return db
+}
+
+const twoWayAnchorSuffix = ".two-way-heads.json"
+
+// twoWayHeads returns this device's head and its peer cursors from the
+// sidecar (nil when two-way sync never ran): the commits a snapshot covers.
+func twoWayHeads(ctx context.Context, stateDir, device string) map[string]string {
+	file := filepath.Join(stateDir, changesSideFile)
+	if _, e := os.Stat(file); e != nil {
+		return nil
+	}
+	side, e := openSyncSide(file)
+	if e != nil {
+		return nil
+	}
+	defer side.Close()
+	t := &twoWaySync{side: side}
+	heads, e := t.cursors(ctx)
+	if e != nil {
+		return nil
+	}
+	if h := sideMeta(ctx, side, "head"); h != "" {
+		heads[device] = h
+	}
+	for k, v := range heads {
+		if v == "" {
+			delete(heads, k)
+		}
+	}
+	if len(heads) == 0 {
+		return nil
+	}
+	return heads
+}
+
+// importTwoWayAnchor: a device restored from a snapshot starts each peer
+// cursor at the commit the snapshot already contains.
+func (t *twoWaySync) importTwoWayAnchor(ctx context.Context) error {
+	if t.dbPath == "" || sideMeta(ctx, t.side, "baseline") != "" {
+		return nil
+	}
+	raw, e := os.ReadFile(t.dbPath + twoWayAnchorSuffix)
+	if errors.Is(e, os.ErrNotExist) {
+		return nil
+	}
+	var heads map[string]string
+	if e != nil || json.Unmarshal(raw, &heads) != nil {
+		return errors.New("changes_v2_anchor_invalid")
+	}
+	for dev, sha := range heads {
+		if dev == t.device || len(sha) != 64 {
+			continue
+		}
+		if e := t.setMeta(ctx, t.side, "cursor:"+dev, sha); e != nil {
+			return e
+		}
+	}
+	return nil
 }
