@@ -133,6 +133,45 @@ bash scripts/deploy-from-source.sh --src "$PWD" --ref develop \
 ```
 
 Save the low-resource arguments in your Deploy from Source profile.
+
+### Plugins on a low-memory host
+
+`plugins --low-resource` builds plugins under the same memory and disk guards
+with a lower disk minimum (1024 MiB instead of 1536 MiB), since no frontend
+is built. A new `--git` clone is shallow, blobless and sparse: it checks out
+the root files (`go.mod`, `go.sum`, `wick.yml`), `pkg/`, the plugin folders
+named on the command line and, found with `go list`, the other root-module
+packages those plugins import. An existing `--dir` checkout is reused; a
+sparse one is widened the same way, a full one is left as it is. Tests and
+builds run with `GOFLAGS=-p=1`, `GOMAXPROCS=1` and `GOMEMLIMIT=750MiB`
+against temporary Go caches that are removed afterwards, and each plugin is
+installed after the build limits are released.
+
+```bash
+bash scripts/deploy-from-source.sh plugins --low-resource \
+  --git https://github.com/yogasw/wick.git --branch develop --dir ~/wick-plugins loki
+```
+
+Name the plugin keys for the smallest checkout. Without keys the whole
+`plugins/` folder is checked out so every `VERSION` can be compared.
+
+### Wick and plugins in one run
+
+`--deploy-plugin KEY[,KEY...]` (repeatable) adds plugins to the normal wick
+build: wick is built and installed first, then each listed plugin is built
+from the same wick source checkout and installed into the new app, whatever
+its `VERSION`. A key with no `plugins/<kind>/<key>/VERSION` in that checkout
+stops the run. With `--low-resource` the plugins are built in the same
+guarded build right after wick, under the same limits, and every install
+(wick first, then the plugins) happens after the limits are released.
+
+```bash
+bash scripts/deploy-from-source.sh --src "$PWD" --ref develop \
+  --low-resource --deploy-plugin control_plane
+```
+
+`--deploy-plugin` cannot be combined with `--no-install`. To build only
+plugins, keep using `deploy-from-source.sh plugins ... KEY...`.
 Cache cleanup is for the Unix Wick build and can make dependency
 downloads slower on the next build.
 The disk and memory guards still stop a build if there is not enough
