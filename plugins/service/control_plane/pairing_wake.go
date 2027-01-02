@@ -74,6 +74,7 @@ func (c *pairingController) consumeSocketWake(s pairingStatus) bool {
 		c.heartbeatNext = time.Time{}
 		c.joinNext = time.Time{}
 		c.joinReconcileWakeScope = socketWakeScope(s)
+		c.signalBackupV2Wake() // owner Backup now / Check status request, if any
 		if s.Enrolled && c.physicalDiscoveryNeeded() {
 			c.physicalSocketPending = socketWakeScope(s)
 		}

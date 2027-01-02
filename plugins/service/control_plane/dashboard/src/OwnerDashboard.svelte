@@ -6,7 +6,7 @@
   import BackupOwnerSetup from './BackupOwnerSetup.svelte';
   import BackupProgress from './BackupProgress.svelte';
   import BackupV2Card from './BackupV2Card.svelte';
-  import { formatBytes, legacySyncCollapsed, type BackupV2StatusView } from './backup-v2-view.ts';
+  import { backupV2RequestLine, formatBytes, legacySyncCollapsed, type BackupV2StatusView } from './backup-v2-view.ts';
   import LogicalMappingSetup from './LogicalMappingSetup.svelte';
   import WorkspaceKMSSetup from './WorkspaceKMSSetup.svelte';
   import RebaselineStatus from './RebaselineStatus.svelte';
@@ -17,7 +17,7 @@
   import WorkspaceRecoveryDeposit from './WorkspaceRecoveryDeposit.svelte';
   import {
     loadOwnerOverview, loadOwnerAudit, readOwnerKMSRegistration, readOwnerWorkspaceRecoveryDeposit, readOwnerPhysicalSetup, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, requestOwnerMatchRecheck, syncRequestable,
-    createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, readOwnerBackupV2Status, pairingLabel, LOGOUT_PATH,
+    createOwnerInvitation, readOwnerPairingStatus, readOwnerStorageStatus, readOwnerBackupV2Status, requestOwnerBackupV2, pairingLabel, LOGOUT_PATH,
   } from './owner-client.ts';
   import { authorizeJoinPasskey, resumeOwnerJoin, approveSuccessorJoin, approveJoinR2Restore, approveOwnerPolicy } from './owner-policy-stepup.ts';
   import { routeFromHash } from './owner-navigation.ts';
@@ -150,6 +150,16 @@
   let backupV2 = $state<BackupV2StatusView|null>(null);
   async function refreshBackupV2(){ try { backupV2 = await readOwnerBackupV2Status(); } catch { /* shown on the Storage card */ } }
   const backupV2For = (id:string) => backupV2?.devices.find(d => d.device === id) ?? null;
+  let backupV2Pending = $state<string|null>(null);
+  let backupV2Errors = $state<Record<string,string>>({});
+  async function requestBackupV2(nodeId:string, kind:'run'|'status'){
+    backupV2Pending = nodeId; backupV2Errors = {...backupV2Errors, [nodeId]: ''};
+    try { await requestOwnerBackupV2(nodeId, kind); await refreshBackupV2();
+      // The node reports after its wake; re-read a few times.
+      for (const ms of [5_000, 20_000, 60_000]) setTimeout(() => void refreshBackupV2(), ms);
+    } catch (e) { backupV2Errors = {...backupV2Errors, [nodeId]: e instanceof Error ? e.message : 'request_failed'}; }
+    finally { backupV2Pending = null; }
+  }
   let pendingRevocations = $state(0);
   let events = $state<OwnerEvent[]>([]);
   let controller: AbortController|undefined;
@@ -1124,6 +1134,7 @@
             {@const pendingApprovals = approvalsFor(node)}
             {@const needsJoinApproval = pendingApprovals.includes('join')}
             {@const bv2 = backupV2For(node.id)}
+            {@const line = backupV2RequestLine(backupV2, node.id, localTime)}
             {@const legacyOff = legacySyncCollapsed(node.nativeRuntime, bv2)}
             {@const needsRuntimeSetup = runtimeSetupFor(node) && !legacyOff}
             {@const needsJoinRetry = joinRetryFor(node)}
@@ -1179,7 +1190,13 @@
                 <p class="device-next-step">Enable <strong>Physical delta runtime</strong> on {node.label} before approving its exact backup scope in Gate. {#if !adminLink}Open Wick Manager → Control Plane.{/if}</p>
               {/if}
               <dl class="device-metrics">
-                <div class="device-backup-v2"><dt>Backup v2</dt><dd>{#if bv2}<strong>{bv2.verified ? '✓ Verified' : 'Not verified'}</strong> · {formatBytes(bv2.size)}<small>{localTime(bv2.verifiedAt)}</small>{:else}No verified backup yet{/if}</dd></div>
+                <div class="device-backup-v2"><dt>Backup v2</dt><dd>{#if bv2}<strong>{bv2.verified ? '✓ Verified' : 'Not verified'}</strong> · {formatBytes(bv2.size)}<small>{localTime(bv2.verifiedAt)}</small>{:else}No verified backup yet{/if}
+                  {#if line}<small class:warning={line.failed}>{line.text}</small>{#if line.detail}<details><summary>Raw error</summary><pre>{line.detail}</pre></details>{/if}{/if}
+                  {#if backupV2Errors[node.id]}<small class="warning">Request failed: <code>{backupV2Errors[node.id]}</code></small>{/if}
+                  {#if canWrite && node.revokedAt === null}<span class="device-row-actions">
+                    <button type="button" disabled={backupV2Pending !== null || line?.pending} onclick={() => void requestBackupV2(node.id, 'run')}>{line?.failed ? 'Retry' : 'Backup now'}</button>
+                    <button type="button" disabled={backupV2Pending !== null || line?.pending} onclick={() => void requestBackupV2(node.id, 'status')}>Check status</button>
+                  </span>{/if}</dd></div>
                 <div><dt>Last ping</dt>
                   {#if node.lastSeen === null}<dd>Never</dd>
                   {:else}<dd><time datetime={new Date(node.lastSeen).toISOString()} title={localTime(node.lastSeen)}>{node.lastSeen > now + 60_000 ? 'Clock differs' : relativeTime(node.lastSeen, now)}</time><small>{localTime(node.lastSeen)}</small></dd>{/if}

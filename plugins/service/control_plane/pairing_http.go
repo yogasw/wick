@@ -156,6 +156,9 @@ type pairingController struct {
 	physicalStatus, physicalProgress             string
 	physicalWake                                 physicalWakeState
 	socketWake                                   socketWakeState
+	backupV2Wake                                 chan struct{}
+	backupV2WakeOnce                             sync.Once
+	backupV2NotEnrolledSince                     time.Time
 	physicalSocketPending                        string
 	physicalSocketWake                           string
 	physicalWoken                                bool // set by supervisePhysical: a Gate wake forces a real cycle

@@ -42,6 +42,7 @@ const (
 type nodeOptions struct {
 	backupDB, backupExclude, backupTarget, backupKey                        string
 	backupForce, backupRestore, backupLatest                                bool
+	backupIntent, backupStatusOnly                                          bool
 	syncModes                                                               string
 	syncPull                                                                bool
 	syncWifiOnly, syncMetered                                               bool
@@ -152,6 +153,8 @@ func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTick
 		f.StringVar(&o.backupDB, "db", "", "absolute path of the live wick SQLite database (opened read-only)")
 		f.StringVar(&o.backupExclude, "exclude", "", "comma separated tables or patterns to skip; empty = defaults")
 		f.BoolVar(&o.backupForce, "force", false, "run now even when the database is unchanged")
+		f.BoolVar(&o.backupIntent, "intent", false, "fetch one owner request from Gate (after a wake), run or check it, and report the result")
+		f.BoolVar(&o.backupStatusOnly, "status-only", false, "with -intent: report the current status even for a run request (backup v2 off or no database)")
 	case "changes-sync":
 		f.StringVar(&o.backupDB, "db", "", "absolute path of the live wick SQLite database")
 		f.StringVar(&o.backupExclude, "exclude", "", "backup v2 exclude list (tables skipped by sync too)")

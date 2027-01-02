@@ -6,7 +6,9 @@ export interface BackupV2DeviceView {
   plainSize:number|null;tables:BackupV2Table[];nextRunAt:number|null;restoreTest:string|null;raw:unknown
 }
 export interface TwoWayDeviceView {device:string;head:string;commits:number;lastCommitAt:number|null;usage:{day:string;up:number;down:number}[]}
-export interface BackupV2StatusView {configured:boolean;missing:string[];reason:string|null;devices:BackupV2DeviceView[];twoWay:TwoWayDeviceView[]}
+export interface BackupV2RequestView {device:string;id:string;intent:'backup_v2_run'|'backup_v2_status';requestedAt:number;deliveredAt:number|null;completedAt:number|null}
+export interface BackupV2ReportView {device:string;requestId:string|null;intent:string|null;state:string;reason:string|null;detail:string|null;verified:boolean;size:number|null;lastSuccessAt:number|null;lastCheckAt:number|null;reportedAt:number}
+export interface BackupV2StatusView {configured:boolean;missing:string[];reason:string|null;devices:BackupV2DeviceView[];twoWay:TwoWayDeviceView[];requests:BackupV2RequestView[];reports:BackupV2ReportView[]}
 
 const int=(v:unknown,min=0)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=min;
 
@@ -29,7 +31,15 @@ export function parseBackupV2Status(body:unknown):BackupV2StatusView|null{
   const twoWay:TwoWayDeviceView[]=Array.isArray(b.twoWay)?b.twoWay.flatMap((d:any)=>typeof d?.device==='string'?[{device:d.device,head:typeof d.head==='string'?d.head:'',
     commits:int(d.commits)?d.commits:0,lastCommitAt:int(d.lastCommitAt,1)?d.lastCommitAt:null,
     usage:Array.isArray(d.usage)?d.usage.filter((u:any)=>typeof u?.day==='string'&&int(u.up)&&int(u.down)):[]}]:[]):[];
-  return {configured:b.configured,missing,reason:typeof b.reason==='string'?b.reason:null,devices,twoWay};
+  // Owner requests / node reports: tolerant, a malformed row is skipped.
+  const str=(v:unknown)=>typeof v==='string'?v:null, ms=(v:unknown)=>int(v,1)?v as number:null;
+  const requests:BackupV2RequestView[]=Array.isArray(b.requests)?b.requests.flatMap((r:any)=>typeof r?.device==='string'&&typeof r.id==='string'&&
+    (r.intent==='backup_v2_run'||r.intent==='backup_v2_status')&&int(r.requestedAt,1)?[{device:r.device,id:r.id,intent:r.intent,requestedAt:r.requestedAt,
+      deliveredAt:ms(r.deliveredAt),completedAt:ms(r.completedAt)}]:[]):[];
+  const reports:BackupV2ReportView[]=Array.isArray(b.reports)?b.reports.flatMap((r:any)=>typeof r?.device==='string'&&typeof r.state==='string'&&int(r.reportedAt,1)?[{
+    device:r.device,requestId:str(r.requestId),intent:str(r.intent),state:r.state,reason:str(r.reason),detail:str(r.detail),verified:r.verified===true,
+    size:int(r.size)?r.size:null,lastSuccessAt:ms(r.lastSuccessAt),lastCheckAt:ms(r.lastCheckAt),reportedAt:r.reportedAt}]:[]):[];
+  return {configured:b.configured,missing,reason:typeof b.reason==='string'?b.reason:null,devices,twoWay,requests,reports};
 }
 
 export function formatBytes(n:number):string{
@@ -63,4 +73,16 @@ export function legacySyncCollapsed(runtime:{physicalDelta?:string;legacySync?:s
   if(runtime?.legacySync==='off')return true;
   if(runtime?.legacySync==='on')return false;
   return backup?.verified===true&&(!runtime||runtime.physicalDelta==='off');
+}
+
+/** Owner request line for a device: pending request, else the last node report. */
+export function backupV2RequestLine(view:BackupV2StatusView|null,device:string,when:(ms:number)=>string):{pending:boolean;failed:boolean;text:string;detail:string|null}|null{
+  const req=view?.requests.find(r=>r.device===device)??null, rep=view?.reports.find(r=>r.device===device)??null;
+  if(req&&req.completedAt===null)return {pending:true,failed:false,detail:null,
+    text:(req.intent==='backup_v2_run'?'Backup requested':'Status check requested')+(req.deliveredAt?' · device is working on it':' · waiting for the device to wake')};
+  if(!rep)return null;
+  const failed=rep.state==='failed'||rep.state==='unknown';
+  const text=rep.verified&&rep.state==='verified'?`✓ Verified${rep.size!==null?' · '+formatBytes(rep.size):''}${rep.lastSuccessAt?' · '+when(rep.lastSuccessAt):''}`
+    :`${rep.state}${rep.reason?' · '+rep.reason:''}`;
+  return {pending:false,failed,text:text+' (reported '+when(rep.reportedAt)+')',detail:rep.detail};
 }

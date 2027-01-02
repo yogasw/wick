@@ -301,8 +301,11 @@ func backupV2Restore(ctx context.Context, gate backupV2Gate, client *http.Client
 }
 
 // Defaults when no explicit value is stored: backup v2 on, legacy loop off.
-func (c *pairingController) backupV2Enabled() bool     { return backupV2On(c.cfg(cfgBackupV2)) }
-func (c *pairingController) legacySyncOff() bool       { return legacySyncOffValue(c.cfg(cfgLegacySyncLoop)) }
+func (c *pairingController) backupV2Enabled() bool { return backupV2On(c.cfg(cfgBackupV2)) }
+func (c *pairingController) legacySyncOff() bool   { return legacySyncOffValue(c.cfg(cfgLegacySyncLoop)) }
+
+const backupV2NotEnrolledGrace = 5 * time.Minute
+
 func backupV2HTTPClient() *http.Client                 { return &http.Client{Timeout: 10 * time.Minute} }
 func (c *pairingController) backupV2StatusDir() string { return strings.TrimSpace(c.cfg(cfgPairState)) }
 
@@ -312,9 +315,109 @@ func (c *pairingController) backupV2StatusDir() string { return strings.TrimSpac
 func (c *pairingController) superviseBackupV2() {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
-	for range t.C {
-		c.backupV2Tick()
+	for {
+		select {
+		case <-t.C:
+			c.backupV2Tick()
+		case <-c.backupV2WakeC():
+			c.backupV2Intent()
+		}
 	}
+}
+
+// backupV2WakeC is signalled (coalesced) by a Gate wake; the supervisor then
+// fetches one owner request (Backup now / Check status).
+func (c *pairingController) backupV2WakeC() chan struct{} {
+	c.backupV2WakeOnce.Do(func() { c.backupV2Wake = make(chan struct{}, 1) })
+	return c.backupV2Wake
+}
+
+func (c *pairingController) signalBackupV2Wake() {
+	select {
+	case c.backupV2WakeC() <- struct{}{}:
+	default:
+	}
+}
+
+// backupV2Intent runs "node backup-v2 -intent": fetch the pending owner
+// request, run once (force) or refresh the status, report to Gate.
+func (c *pairingController) backupV2Intent() {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	c.mu.Lock()
+	s := c.inspect(ctx)
+	c.mu.Unlock()
+	cancel()
+	if !s.Enrolled || s.State == "" || s.Credential == "" {
+		return // no device session: Gate keeps the request until the next wake
+	}
+	db, why := resolveBackupV2DB(c.cfg(cfgSQLitePath))
+	args := []string{"backup-v2", "-intent", "-state", s.State, "-credential", s.Credential, "-db", db, "-exclude", c.cfg(cfgBackupV2Exclude)}
+	if !c.backupV2Enabled() {
+		noteBackupV2(s.State, "disabled", "backup_v2_disabled", cfgBackupV2+" is off")
+		args = append(args, "-status-only")
+	} else if why != "" {
+		noteBackupV2(s.State, "skipped", why, "set "+cfgSQLitePath+" to the absolute path of the Wick SQLite database")
+		args = append(args, "-status-only")
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+	out := &tailBuffer{max: 4096}
+	if err := runNode(ctx, args, out, nil, c.roots); err != nil {
+		st := readBackupV2Status(s.State)
+		st.LastCheckAt = time.Now().UTC()
+		if st.State != "failed" {
+			st.State, st.Reason = "failed", backupV2Reason(err)
+		}
+		st.Detail = strings.TrimSpace(err.Error() + " " + out.String())
+		_ = writeBackupV2Status(s.State, st)
+	}
+}
+
+// runBackupV2Intent is "node backup-v2 -intent".
+func runBackupV2Intent(ctx context.Context, o nodeOptions, workspace, node string, session *nodeclient.Session, out io.Writer) error {
+	req, e := session.BackupV2Intent(ctx)
+	if e != nil {
+		return fmt.Errorf("backup_v2_intent_fetch_failed: %w", e)
+	}
+	if req == nil {
+		fmt.Fprintln(out, "Backup v2: no pending owner request")
+		return nil
+	}
+	var runErr error
+	if req.Intent == "backup_v2_run" && !o.backupStatusOnly {
+		run := o
+		run.backupIntent, run.backupForce = false, true
+		runErr = runBackupV2Node(ctx, run, workspace, node, session, io.Discard)
+	}
+	if e := session.BackupV2Report(ctx, backupV2ReportFrom(*req, readBackupV2Status(o.state), runErr)); e != nil {
+		return fmt.Errorf("backup_v2_report_failed: %w", e)
+	}
+	fmt.Fprintf(out, "Backup v2 request %s (%s) reported\n", req.ID, req.Intent)
+	return runErr
+}
+
+// backupV2ReportFrom builds the owner report from the local status file.
+func backupV2ReportFrom(req nodeclient.BackupV2Intent, st backupV2Status, runErr error) nodeclient.BackupV2Report {
+	r := nodeclient.BackupV2Report{RequestID: req.ID, Intent: req.Intent, State: st.State, Reason: st.Reason, Detail: st.Detail, Verified: st.Verified, Size: st.Size}
+	if !st.LastSuccessAt.IsZero() {
+		r.LastSuccessAt = st.LastSuccessAt.UnixMilli()
+	}
+	if !st.LastCheckAt.IsZero() {
+		r.LastCheckAt = st.LastCheckAt.UnixMilli()
+	}
+	if runErr != nil && r.State != "failed" {
+		r.State, r.Reason, r.Verified = "failed", backupV2Reason(runErr), false
+	}
+	if runErr != nil && r.Detail == "" {
+		r.Detail = runErr.Error()
+	}
+	if r.State == "" {
+		r.State, r.Reason = "unknown", "backup_v2_status_missing"
+	}
+	if len(r.Detail) > 2000 {
+		r.Detail = r.Detail[:2000]
+	}
+	return r
 }
 
 func (c *pairingController) backupV2Tick() {
@@ -336,8 +439,20 @@ func (c *pairingController) backupV2Tick() {
 	if dir == "" {
 		dir = fallback
 	}
+	if s.Enrolled {
+		c.backupV2NotEnrolledSince = time.Time{}
+	}
 	switch {
 	case !s.Enrolled:
+		// Transient right after a process start while pairing state loads:
+		// retry next tick; report only when it persists past the grace.
+		now := time.Now()
+		if c.backupV2NotEnrolledSince.IsZero() {
+			c.backupV2NotEnrolledSince = now
+		}
+		if now.Sub(c.backupV2NotEnrolledSince) < backupV2NotEnrolledGrace {
+			return
+		}
 		noteBackupV2(dir, "skipped", "backup_v2_not_enrolled", "device is not enrolled with Gate")
 		return
 	case s.State == "":
@@ -457,6 +572,9 @@ func isSQLiteFile(p string) bool {
 // session is resumed (node_linux.go). The key comes from nodeBackupV2Keyring
 // (backup_v2_key_linux.go), so a fresh process works.
 func runBackupV2Node(ctx context.Context, o nodeOptions, workspace, node string, session *nodeclient.Session, out io.Writer) error {
+	if o.backupIntent {
+		return runBackupV2Intent(ctx, o, workspace, node, session, out)
+	}
 	k, e := nodeBackupV2Keyring(o, workspace, node)
 	if e != nil {
 		if !o.backupRestore && filepath.IsAbs(o.state) {

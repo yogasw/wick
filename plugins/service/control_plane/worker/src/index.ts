@@ -21,7 +21,7 @@ import type {DatabaseJoinDecision,DatabaseJoinStrategy,PendingDatabaseJoin,JoinR
 import { additionalRevocations, alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationCount, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
 import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.ts'
 import { SQLiteStore } from './store.ts'
-import { backupV2NodeAction, backupV2OwnerStatus, BackupV2Error, changesNodeAction, changesOwnerStatus, pruneBackupsV2, pruneChangesPending, type BackupV2Action, type BackupV2Device, type BackupV2Result, type ChangesAction, type ChangesDevice } from './backup-v2.ts'
+import { backupV2NodeAction, backupV2OwnerStatus, BackupV2Error, newBackupV2Request, parseBackupV2Report, backupV2RequestPrefix, backupV2ReportPrefix, type BackupV2Request, type BackupV2Report, type BackupV2Intent, changesNodeAction, changesOwnerStatus, pruneBackupsV2, pruneChangesPending, type BackupV2Action, type BackupV2Device, type BackupV2Result, type ChangesAction, type ChangesDevice } from './backup-v2.ts'
 import {acceptWake,acknowledgeWake,armPendingWake,clearWake,closeUnexpectedWakeMessage,closeWake,markWake,notifyWake,ownerWakeCandidate,ownerWakePath,prepareWakeAlarm,prepareWakeTicket,recordOwnerWake,retainWakeTicket,runWakeAlarm,type OwnerWakeKind} from './wake.ts'
 import { parseBackupProgress } from '../../sync/backup-progress.ts'
 import { validStorageUsage } from '../../sync/storage-metadata.ts'
@@ -46,7 +46,8 @@ export interface HandleOptions {
 }
 export interface MachineRoute { path: string, operation: 'enroll' | 'heartbeat' | 'wake-ticket' | 'wake' | 'backup-v2' | 'changes' }
 const changesPath = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/changes\/(presign-put|commit|list)$/
-const backupV2Path = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/backup-v2\/(presign-put|complete|presign-get|latest)$/
+const backupV2Path = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/backup-v2\/(presign-put|complete|presign-get|latest|intent|report)$/
+const backupV2OwnerRequestPath = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/backup-v2\/request\/(run|status)$/
 type JsonWithBytes = { value: JsonObject, raw: Uint8Array }
 
 const ID = /^[a-zA-Z0-9_-]{1,64}$/
@@ -316,6 +317,28 @@ async function requestDeltaSync(store: Store, nodeId: string, request: Request, 
     audit(tx, 'sync.requested', nodeId, current, job.id)
     markWake(tx,wakeEnabled(env),nodeId)
     return reply({ syncRequest: publicSyncRequest(job) }, 202)
+  })
+  await wake?.send(nodeId)
+  return response
+}
+
+// Owner "Backup now / Retry" (force run) or "Check status": store one request
+// and wake the node through the existing wake socket (same path as sync-now).
+async function requestBackupV2(store: Store, nodeId: string, intent: BackupV2Intent, request: Request, env: WorkerEnv, now: Now, wake?: HandleOptions['wake']): Promise<Response> {
+  exact(await json(request), [])
+  assert(wakeEnabled(env), 503, 'backup_v2_request_wake_unavailable')
+  await wake?.prepare(nodeId)
+  const current = now()
+  const response = store.atomic(tx => {
+    const node = tx.get<NodeRecord>('node:' + nodeId)
+    assert(node && node.revokedAt == null, 404, 'node_unavailable')
+    let req: BackupV2Request
+    try { req = newBackupV2Request(intent, crypto.randomUUID(), current, tx.get<BackupV2Request>(backupV2RequestPrefix + nodeId)) }
+    catch (err) { if (err instanceof BackupV2Error) throw new Problem(err.status, err.code); throw err }
+    tx.put(backupV2RequestPrefix + nodeId, req)
+    audit(tx, 'backup_v2.' + (intent === 'backup_v2_run' ? 'run' : 'status') + '_requested', nodeId, current, req.id)
+    markWake(tx, wakeEnabled(env), nodeId)
+    return reply({ request: req }, 202)
   })
   await wake?.send(nodeId)
   return response
@@ -1270,6 +1293,28 @@ async function backupV2Request(store: Store, id: string, action: BackupV2Action 
     assert(node.fingerprint === enrolled!.fingerprint, 401, 'invalid_node')
     tx.put('node:' + node.id, node)
   })
+  if (!changes && (action as string) === 'intent') {
+    // One delivery per owner request; a repeated fetch returns null.
+    const req = store.atomic(tx => {
+      const r = tx.get<BackupV2Request>(backupV2RequestPrefix + id)
+      if (!r || r.deliveredAt !== null) return null
+      const delivered = { ...r, deliveredAt: now() }
+      tx.put(backupV2RequestPrefix + id, delivered)
+      return delivered
+    })
+    return reply({ request: req ? { id: req.id, intent: req.intent, force: req.force } : null })
+  }
+  if (!changes && (action as string) === 'report') {
+    let report: BackupV2Report
+    try { report = parseBackupV2Report(parsed.value, now()) }
+    catch (err) { if (err instanceof BackupV2Error) throw new Problem(err.status, err.code); throw err }
+    store.atomic(tx => {
+      tx.put(backupV2ReportPrefix + id, report)
+      const r = tx.get<BackupV2Request>(backupV2RequestPrefix + id)
+      if (r && report.requestId === r.id && r.completedAt === null) tx.put(backupV2RequestPrefix + id, { ...r, completedAt: report.reportedAt })
+    })
+    return reply({ ok: true })
+  }
   let result: BackupV2Result & { changes?: ChangesDevice; wakePeers?: boolean }
   try {
     result = changes
@@ -1341,7 +1386,9 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
       } catch { return reply({status:'unavailable'}) }
       finally {if(timer!==undefined)clearTimeout(timer)}
     }
-    if (request.method === 'GET' && path === '/v1/backup-v2/status') return reply({...backupV2OwnerStatus(env, readBackupV2Devices(store)), twoWay: changesOwnerStatus(store.list<ChangesDevice>(changesPrefix, 1000).map(([, d]) => d))})
+    if (request.method === 'GET' && path === '/v1/backup-v2/status') return reply({...backupV2OwnerStatus(env, readBackupV2Devices(store)), twoWay: changesOwnerStatus(store.list<ChangesDevice>(changesPrefix, 1000).map(([, d]) => d)),
+      requests: store.list<BackupV2Request>(backupV2RequestPrefix, 1000).map(([k, v]) => ({ device: k.slice(backupV2RequestPrefix.length), ...v })),
+      reports: store.list<BackupV2Report>(backupV2ReportPrefix, 1000).map(([k, v]) => ({ device: k.slice(backupV2ReportPrefix.length), ...v }))})
     if (request.method === 'GET' && path === '/v1/storage/status') {
       assert(new URL(request.url).search === '', 400, 'invalid_storage_query')
       if (typeof env.STORAGE_METADATA?.usage !== 'function') return reply({status:'unconfigured'})
@@ -1669,6 +1716,11 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
       if (route?.[2] === 'sync-now') {
         assert(request.url === new URL(request.url).origin + path, 400, 'invalid_sync_path')
         return await requestDeltaSync(store, route[1], request, env, now,options.wake)
+      }
+      const backupV2Owner = backupV2OwnerRequestPath.exec(path)
+      if (backupV2Owner) {
+        assert(request.url === new URL(request.url).origin + path, 400, 'invalid_backup_v2_request_path')
+        return await requestBackupV2(store, backupV2Owner[1]!, backupV2Owner[2] === 'run' ? 'backup_v2_run' : 'backup_v2_status', request, env, now, options.wake)
       }
       if (route?.[2] === 'commands') return await createCommand(store, route[1], request, env, now, sign)
       if (route?.[2] === 'revoke') {

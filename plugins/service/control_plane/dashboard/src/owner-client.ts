@@ -369,6 +369,16 @@ export async function requestOwnerMatchRecheck(recipientNode: string,sourceNode:
   return result;
 }
 
+/** Backup v2 "Backup now / Retry" (run) or "Check status": Gate wakes the node. */
+export async function requestOwnerBackupV2(nodeId: string, kind: 'run'|'status', { signal, request = fetch }: OwnerRequestOptions = {}) {
+  if (!isIdentifier(nodeId)) throw new OwnerReadError('invalid_node');
+  const body = await withRequestTimeout(signal, (active) =>
+    requestJSON('/v1/nodes/' + nodeId + '/backup-v2/request/' + kind, active, request, true));
+  const r = body?.request;
+  if (typeof r?.id !== 'string' || !time(r.requestedAt)) throw new OwnerReadError('invalid_response');
+  return { id: r.id as string, requestedAt: r.requestedAt as number };
+}
+
 export async function requestOwnerDeltaSync(nodeId: string, { signal, request = fetch }: OwnerRequestOptions = {}) {
   if (!isIdentifier(nodeId)) throw new OwnerReadError('invalid_node');
   const body = await withRequestTimeout(signal, (active) =>

@@ -200,3 +200,52 @@ func (s *Session) ChangesList(ctx context.Context, cursors map[string]string, us
 	}{cursors, usage}, &out)
 	return out, err
 }
+
+// BackupV2Intent is one owner request (Backup now / Check status) delivered
+// once after a Gate wake.
+type BackupV2Intent struct {
+	ID     string `json:"id"`
+	Intent string `json:"intent"` // backup_v2_run | backup_v2_status
+	Force  bool   `json:"force"`
+}
+
+// BackupV2Report is the outcome shown on the owner's Backup v2 card.
+type BackupV2Report struct {
+	RequestID     string `json:"requestId,omitempty"`
+	Intent        string `json:"intent,omitempty"`
+	State         string `json:"state"`
+	Reason        string `json:"reason,omitempty"`
+	Detail        string `json:"detail,omitempty"`
+	Verified      bool   `json:"verified"`
+	Size          int64  `json:"size,omitempty"`
+	LastSuccessAt int64  `json:"lastSuccessAt,omitempty"` // unix ms
+	LastCheckAt   int64  `json:"lastCheckAt,omitempty"`   // unix ms
+}
+
+// BackupV2Intent returns the pending owner request, or nil when none.
+func (s *Session) BackupV2Intent(ctx context.Context) (*BackupV2Intent, error) {
+	var out struct {
+		Request *BackupV2Intent `json:"request"`
+	}
+	if err := s.nodePost(ctx, "backup-v2/intent", struct{}{}, &out); err != nil {
+		return nil, err
+	}
+	if out.Request != nil && (out.Request.ID == "" || (out.Request.Intent != "backup_v2_run" && out.Request.Intent != "backup_v2_status")) {
+		return nil, errors.New("backup_v2_intent_invalid")
+	}
+	return out.Request, nil
+}
+
+// BackupV2Report sends the outcome of an owner request.
+func (s *Session) BackupV2Report(ctx context.Context, r BackupV2Report) error {
+	var out struct {
+		OK bool `json:"ok"`
+	}
+	if err := s.nodePost(ctx, "backup-v2/report", r, &out); err != nil {
+		return err
+	}
+	if !out.OK {
+		return errors.New("backup_v2_report_not_accepted")
+	}
+	return nil
+}

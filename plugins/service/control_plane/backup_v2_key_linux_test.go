@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/yogasw/wick/plugins/service/control_plane/internal/nodeclient"
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
@@ -145,10 +147,30 @@ func TestBackupV2TickStatusReasons(t *testing.T) {
 	if s := readBackupV2Status(state); s.State != "disabled" || s.Reason != "backup_v2_disabled" || s.LastCheckAt.IsZero() {
 		t.Fatalf("disabled must be recorded: %+v", s)
 	}
-	cfg[cfgBackupV2] = "true"
+	cfg[cfgBackupV2] = ""
+	c.backupV2Tick()
+	if s := readBackupV2Status(state); s.Reason != "backup_v2_disabled" {
+		t.Fatalf("not enrolled inside the start grace must not be reported: %+v", s)
+	}
+	c.backupV2NotEnrolledSince = time.Now().Add(-backupV2NotEnrolledGrace - time.Second)
 	c.backupV2Tick()
 	if s := readBackupV2Status(state); s.State != "skipped" || s.Reason != "backup_v2_not_enrolled" || s.Detail == "" {
-		t.Fatalf("not enrolled must be recorded: %+v", s)
+		t.Fatalf("not enrolled past the grace must be recorded: %+v", s)
+	}
+}
+
+func TestBackupV2ReportFrom(t *testing.T) {
+	req := nodeclient.BackupV2Intent{ID: "req-1", Intent: "backup_v2_run", Force: true}
+	ok := backupV2ReportFrom(req, backupV2Status{State: "verified", Verified: true, Size: 42, LastSuccessAt: time.UnixMilli(5)}, nil)
+	if ok.State != "verified" || !ok.Verified || ok.Size != 42 || ok.LastSuccessAt != 5 || ok.RequestID != "req-1" {
+		t.Fatalf("verified report: %+v", ok)
+	}
+	bad := backupV2ReportFrom(req, backupV2Status{State: "idle"}, errors.New("backup_v2_presign_failed: 503"))
+	if bad.State != "failed" || bad.Reason != "backup_v2_presign_failed" || bad.Verified || bad.Detail == "" {
+		t.Fatalf("failed report must carry the raw error: %+v", bad)
+	}
+	if empty := backupV2ReportFrom(req, backupV2Status{}, nil); empty.State != "unknown" || empty.Reason != "backup_v2_status_missing" {
+		t.Fatalf("missing status must have a reason: %+v", empty)
 	}
 }
 
