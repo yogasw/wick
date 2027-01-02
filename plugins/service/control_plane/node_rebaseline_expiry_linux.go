@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -324,8 +325,11 @@ func rebaselineOperationDirectory(state string, cfg loadedPhysical, op string) (
 	if os.IsNotExist(e) {
 		return state, nil
 	}
-	if e != nil || attempt.OperationID != op {
-		return "", errRebaselineSource
+	if e != nil {
+		return "", fmt.Errorf("%w: attempt_chain: %v", errRebaselineSource, e)
+	}
+	if attempt.OperationID != op {
+		return "", fmt.Errorf("%w: attempt_chain_head %.12s != %.12s", errRebaselineSource, attempt.OperationID, op)
 	}
 	return attempt.Directory, nil
 }
