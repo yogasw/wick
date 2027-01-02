@@ -34,6 +34,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "node" {
 		os.Exit(runNodeCLI(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "restore" {
+		// Backup v2: control_plane restore --latest --target <new db> --state <dir> --credential <file>
+		os.Exit(runNodeCLI(append([]string{"backup-v2-restore"}, os.Args[2:]...)))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "join" {
 		os.Exit(runJoinCommand(os.Args[2:], os.Stdout))
 	}

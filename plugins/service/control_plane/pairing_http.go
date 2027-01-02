@@ -182,6 +182,7 @@ func registerPairing(mux *http.ServeMux, cfg func(string) string) {
 	// goroutine and exits with it. Disabled unless an admin opts in.
 	go c.supervise()
 	go c.supervisePhysical()
+	go c.superviseBackupV2()
 	go c.superviseWake()
 }
 

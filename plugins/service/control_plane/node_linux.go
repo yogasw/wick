@@ -40,6 +40,8 @@ const (
 )
 
 type nodeOptions struct {
+	backupDB, backupExclude, backupTarget, backupKey                        string
+	backupForce, backupRestore, backupLatest                                bool
 	state, credential, origin, workspace, version                           string
 	interval                                                                time.Duration
 	provisioningPackage                                                     string
@@ -142,6 +144,15 @@ func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTick
 		f.StringVar(&o.origin, "origin", "", "trusted HTTPS device origin")
 		f.StringVar(&o.workspace, "workspace", "", "trusted workspace")
 	case "fingerprint", "enroll", "backup-baseline", "restore-baseline", "fetch-baseline-setup":
+	case "backup-v2":
+		f.StringVar(&o.backupDB, "db", "", "absolute path of the live wick SQLite database (opened read-only)")
+		f.StringVar(&o.backupExclude, "exclude", "", "comma separated tables or patterns to skip; empty = defaults")
+		f.BoolVar(&o.backupForce, "force", false, "run now even when the database is unchanged")
+	case "backup-v2-restore":
+		o.backupRestore = true
+		f.BoolVar(&o.backupLatest, "latest", false, "restore the latest verified backup of this device")
+		f.StringVar(&o.backupKey, "key", "", "restore this object key instead of the latest")
+		f.StringVar(&o.backupTarget, "target", "", "absolute path of the new DB file; must not exist")
 	case "kms-register":
 		f.StringVar(&o.kmsRegistrationFile, "registration-file", "", "owner-only encrypted registration package")
 	case "kms-unlock":
@@ -266,6 +277,9 @@ func runNodeObserved(ctx context.Context, args []string, out io.Writer, readTick
 	}, seq)
 	if err != nil {
 		return errors.New("protected enrollment unavailable; revoke and re-enroll if key material was lost")
+	}
+	if op == "backup-v2" || op == "backup-v2-restore" {
+		return runBackupV2Node(ctx, o, enrolled.NodeID, session, out)
 	}
 	if op == "kms-register" {
 		var registration pqwrap.RegistrationPackage

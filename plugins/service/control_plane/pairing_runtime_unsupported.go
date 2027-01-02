@@ -100,3 +100,5 @@ func (c *pairingController) successorReplicaSelected(pairingStatus) bool { retur
 func (c *pairingController) mirrorRuntimeEnabled() bool {
 	return configSwitch(c.cfg(cfgMirrorRuntime), false)
 }
+
+func (c *pairingController) superviseBackupV2() {}
