@@ -361,3 +361,11 @@ build fails with "-mod may only be set to readonly or vendor".
 
 If the machine has a `buildq` command on `PATH` (a host-wide build queue), tests and builds
 run through it, one heavy job at a time; otherwise they run at low priority (`nice`).
+
+### Optional service deployment hooks
+
+Set `WICK_RUN_SERVICE_DEPLOY_HOOKS=1` with `--deploy-plugin` to run a selected service’s `deploy-hook.sh` after installation. Hooks are opt-in, run outside low-resource build limits, and are only printed in dry-run mode. Services without a hook are skipped. Hooks may perform external deployment; review the source before enabling them.
+
+```bash
+WICK_RUN_SERVICE_DEPLOY_HOOKS=1 bash scripts/deploy-from-source.sh --deploy-plugin demo
+```
