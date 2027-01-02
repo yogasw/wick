@@ -13,8 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/yogasw/wick/internal/accesstoken"
-	"github.com/yogasw/wick/internal/entity"
 	"github.com/yogasw/wick/internal/mcp/handlers"
 )
 
@@ -23,46 +21,6 @@ const (
 	sessionLife = time.Hour
 	idleLife    = 15 * time.Minute
 )
-
-// Only AuthMiddleware can establish a credential binding. Never derive it
-// from tool arguments, a plugin-supplied owner, or a session header.
-type bindingKey struct{}
-type binding struct{ user, kind, id string }
-
-type oauthReference interface {
-	AuthenticateToken(context.Context, string) (*entity.OAuthToken, error)
-	Revalidate(context.Context, string, string) error
-}
-
-func (m *AuthMiddleware) bindToken(ctx context.Context, token string) (binding, error) {
-	if strings.HasPrefix(token, accesstoken.Prefix) {
-		row, err := m.tokens.AuthenticateToken(ctx, token)
-		if err != nil {
-			return binding{}, err
-		}
-		return binding{row.UserID, "pat", row.ID}, nil
-	}
-	if oauth, ok := m.oauth.(oauthReference); ok {
-		row, err := oauth.AuthenticateToken(ctx, token)
-		if err != nil {
-			return binding{}, err
-		}
-		return binding{row.UserID, "oauth", row.ID}, nil
-	}
-	id, err := m.resolveToken(ctx, token)
-	return binding{user: id}, err
-}
-
-func (m *AuthMiddleware) recheck(ctx context.Context, b binding) bool {
-	switch b.kind {
-	case "pat":
-		return m.tokens != nil && m.tokens.Revalidate(ctx, b.id, b.user) == nil
-	case "oauth":
-		oauth, ok := m.oauth.(oauthReference)
-		return ok && oauth.Revalidate(ctx, b.id, b.user) == nil
-	}
-	return false
-}
 
 type lease struct {
 	owner                   binding

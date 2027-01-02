@@ -384,12 +384,11 @@ func (s *Service) AuthenticateToken(ctx context.Context, plain string) (*entity.
 
 // Revalidate checks the exact access token, including its grant and expiry.
 func (s *Service) Revalidate(ctx context.Context, id, userID string) error {
-	var row entity.OAuthToken
-	err := s.repo.db.WithContext(ctx).Where("id = ? AND user_id = ? AND revoked_at IS NULL AND expires_at > ?", id, userID, time.Now()).First(&row).Error
+	row, err := s.repo.findActiveToken(ctx, "id = ? AND user_id = ?", id, userID)
 	if err != nil {
 		return ErrInvalid
 	}
-	_, err = s.activeAccessToken(ctx, &row)
+	_, err = s.activeAccessToken(ctx, row)
 	return err
 }
 

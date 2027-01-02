@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-
-	"github.com/yogasw/wick/internal/login"
 )
 
 // ServeHTTP handles only authenticated service callbacks. The server checks
@@ -72,11 +70,11 @@ func (rt *Realtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	user, err := rt.auth.users.GetUserByID(ctx, l.owner.user)
+	ctx, rejection := rt.auth.userContext(ctx, l.owner.user)
 	if ctx.Err() != nil {
 		return
 	}
-	if err != nil || user == nil || !user.Approved || user.ID != l.owner.user {
+	if rejection != "" {
 		rt.invalidate(l)
 		w.WriteHeader(http.StatusUnauthorized)
 		return
@@ -90,8 +88,7 @@ func (rt *Realtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "forward":
 		// Re-enter the same MCP dispatcher with fresh tags. No bindingKey is
 		// installed here, so the socket cannot mint or renew a delegation.
-		tags := rt.auth.users.GetUserFilterTagIDs(ctx, user.ID)
-		req, err := http.NewRequestWithContext(login.WithUser(ctx, user, tags), http.MethodPost, "/mcp", r.Body)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/mcp", r.Body)
 		if err != nil || ctx.Err() != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return

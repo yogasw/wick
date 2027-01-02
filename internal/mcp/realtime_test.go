@@ -154,3 +154,32 @@ func TestRealtimeOriginalCredential(t *testing.T) {
 		t.Fatal("revoked access survived")
 	}
 }
+
+type realtimeUserResolver struct {
+	approvedUsers
+	user entity.User
+}
+
+func (r realtimeUserResolver) GetUserByID(context.Context, string) (*entity.User, error) {
+	return &r.user, nil
+}
+
+func TestRealtimeUserContext(t *testing.T) {
+	for _, tc := range []struct {
+		user entity.User
+		want string
+	}{
+		{entity.User{ID: "owner", Approved: true}, ""},
+		{entity.User{ID: "owner"}, "insufficient_scope"},
+		{entity.User{ID: "other", Approved: true}, "invalid_token"},
+	} {
+		auth := NewAuthMiddleware(nil, realtimeUserResolver{user: tc.user}, nil, "")
+		ctx, rejection := auth.userContext(t.Context(), "owner")
+		if rejection != tc.want {
+			t.Fatalf("got %q, want %q", rejection, tc.want)
+		}
+		if ctx.Value(bindingKey{}) != nil {
+			t.Fatal("loading a user must not grant ticket issuance")
+		}
+	}
+}
