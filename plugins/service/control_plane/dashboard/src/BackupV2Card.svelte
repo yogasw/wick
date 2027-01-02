@@ -20,11 +20,11 @@
 
 <section class="section card worker-guide" aria-labelledby="backup-v2-heading">
   <div class="infrastructure-heading">
-    <h2 id="backup-v2-heading">Backup v2</h2>
+    <h2 id="backup-v2-heading">Backup</h2>
     <button type="button" onclick={refresh} disabled={loading}>{loading ? 'Checking…' : 'Refresh'}</button>
   </div>
   {#if error}
-    <p class="callout warning" role="status">Backup v2 status unavailable (<code>{error}</code>).</p>
+    <p class="callout warning" role="status">Backup status unavailable (<code>{error}</code>).</p>
   {:else if view && !view.configured}
     <p class="callout warning" role="status">Not configured: <code>backup_v2_not_configured</code>{#if view.missing.length} · missing {view.missing.join(', ')}{/if}{#if view.reason} · {view.reason}{/if}.</p>
   {/if}

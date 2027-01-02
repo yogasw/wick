@@ -142,6 +142,8 @@
   // Backup v2 per device (same Gate read as the Storage card). Failure keeps
   // the last view; the Storage card shows the raw error.
   let backupV2 = $state<BackupV2StatusView|null>(null);
+  let backupV2Verified = $derived(backupV2 ? backupV2.devices.filter(d => d.verified).length : 0);
+  let backupV2Label = $derived(!backupV2 ? 'Unknown' : !backupV2.configured ? 'Not configured' + (backupV2.missing.length ? ' · missing ' + backupV2.missing.join(', ') : '') : backupV2Verified > 0 ? `Active · ${backupV2Verified} device${backupV2Verified === 1 ? '' : 's'} verified` : 'Configured · no verified backup yet');
   async function refreshBackupV2(){ try { backupV2 = await readOwnerBackupV2Status(); } catch { /* shown on the Storage card */ } }
   const backupV2For = (id:string) => backupV2?.devices.find(d => d.device === id) ?? null;
   let backupV2Pending = $state<string|null>(null);
@@ -302,7 +304,6 @@
   let storageConnected = $derived(storageState === 'configured' && storageUsage !== null);
   let authorityStatus = $derived(infrastructure?.authorityIntegration ?? (storageConnected ? 'not_verified' : 'not_linked'));
   let authorityLabel = $derived(({not_linked:'Not linked',not_verified:'Not verified',linked:'Linked',verified:'Verified'})[authorityStatus]);
-  let nativeSyncLabel = $derived(!infrastructure ? 'Unknown' : !infrastructure.syncRequests ? (infrastructure.physicalOwnerSetup ? 'Off · DB delta syncs on its own schedule' : 'Disabled (Gate sync requests not enabled)') : infrastructure.syncReadyDevices > 0 ? `Enabled · ${infrastructure.syncReadyDevices} ready` : 'Enabled; no verified native readiness');
   let storageLabel = $derived(storageConnected && temporaryConnected ? '2 buckets connected' : storageConnected ? 'Metadata connected' : storageState === 'loading' ? 'Checking…' : storageState === 'unavailable' ? 'Metadata unavailable' : 'Not connected');
   function storageBytes(value:number) {
     const units = ['B','KiB','MiB','GiB','TiB'];
@@ -1067,15 +1068,14 @@
           <div><span>Recent heartbeat</span><span class="badge" class:positive={heartbeatRecent > 0}>{heartbeatRecent} seen in last day</span></div>
           <div><span>Private R2 destination</span><span class="badge" class:positive={storageConnected} class:caution={!storageConnected}>{storageLabel}</span></div>
           <div><span>Temporary upload storage</span><span class="badge" class:positive={temporaryConnected} class:caution={!temporaryConnected}>{temporaryConnected ? 'Metadata connected' : 'Not verified'}</span></div>
-          <div><span>Storage / authority integration</span><span class="badge" class:positive={authorityStatus === 'verified'} class:caution={authorityStatus !== 'verified'}>{authorityLabel}</span></div>
-          <div><span>Sync requests</span><span class="badge" class:positive={infrastructure?.syncRequests === true && infrastructure?.syncReadyDevices > 0} class:caution={infrastructure?.syncRequests !== true || !(infrastructure?.syncReadyDevices > 0)}>{nativeSyncLabel}</span></div>
+          <div><span>Backup</span><span class="badge" class:positive={backupV2?.configured === true && backupV2Verified > 0} class:caution={backupV2?.configured !== true || backupV2Verified === 0}>{backupV2Label}</span></div>
           <div><span>Storage usage</span><span class="badge">{storageConnected ? observedBytes(storageUsage) : "Unavailable"}</span></div>
         </div>
         <StatusDetail stage={authorityStatus ?? 'unknown'} reason={storageState==='configured'?null:storageState}
           updatedAt={storageUsage?.checkedAt ?? updatedAt}
           raw={{storageState,storage:storageUsage?{bytes:storageUsage.bytes,itemCount:storageUsage.objects,complete:storageUsage.complete,checkedAt:storageUsage.checkedAt}:null,
             temporary:temporaryStorage?.status??null,authorityIntegration:infrastructure?.authorityIntegration??null,
-            syncRequests:infrastructure?.syncRequests??null,syncReadyDevices:infrastructure?.syncReadyDevices??null,
+            backupV2:backupV2?{configured:backupV2.configured,missing:backupV2.missing,verifiedDevices:backupV2Verified}:null,
             devicesPaired:summary.active,devicesSeenLastDay:heartbeatRecent}}/>
         {#if summary.active === 0}<p>Pair at least one Wick installation before enabling device sync. <a href="#devices">Set up a device</a>.</p>{/if}
         <p class="hint">{authorityStatus === 'verified' ? "A current authorized baseline was committed with verified encrypted chunks and a matching recovery envelope. This does not attest current object availability, restore, or incremental sync." : authorityStatus === 'linked' ? "The private authority is linked; no current authorized baseline evidence has been verified." : storageConnected ? "Metadata is connected; backup and restore are not verified." : "A bucket must be connected separately even when every Wick device is paired."}</p>
@@ -1093,11 +1093,10 @@
         <details><summary>Manual binding reference (after the services are installed)</summary>
           <p>Open Workers &amp; Pages → select the deployed private Worker → Bindings → Add binding. Names below are interface names, not pre-existing Worker names.</p>
           <dl class="infrastructure-details">
-            <div><dt>Storage Worker</dt><dd><code>SNAPSHOT_BUCKET</code> → approved private backup bucket (bounded legacy adapter); <code>SYNC_AUTHORITY</code> → authority Worker, entrypoint <code>SnapshotGrantVerifier</code>.</dd></div>
+            <div><dt>Storage Worker</dt><dd><code>SNAPSHOT_BUCKET</code> → approved private backup bucket; <code>SYNC_AUTHORITY</code> → authority Worker, entrypoint <code>SnapshotGrantVerifier</code>.</dd></div>
             <div><dt>Authority Worker</dt><dd><code>GRANT_REGISTRY</code> → <code>SyncGrantRegistry</code> Durable Object; <code>SYNC_POLICY</code> → trusted private policy resolver.</dd></div>
             <div><dt>Storage metadata</dt><dd><code>METADATA_BUCKET</code> → approved bucket; <code>METADATA_BUCKET_NAME</code> → its name; <code>TEMPORARY_METADATA_BUCKET</code> and <code>TEMPORARY_METADATA_BUCKET_NAME</code> → distinct private temporary upload bucket. Gate binds only <code>STORAGE_METADATA</code> to the private <code>StorageMetadata</code> entrypoint.</dd></div>
           </dl>
-          <p class="hint">Do not use the legacy 33 MiB adapter for a larger database. The streaming transport requires separate reviewed bindings. Never enable sync just by changing a flag.</p>
         </details>
         <p>Repository: <a href={sourceRepository} target="_blank" rel="noopener noreferrer">yogasw/wick</a></p>
         <dl class="infrastructure-details">
@@ -1171,7 +1170,7 @@
                 <small class="device-approval-unknown">Approval status not fully checked</small>
               {/if}
               <dl class="device-metrics">
-                <div class="device-backup-v2"><dt>Backup v2</dt><dd>{#if bv2}<strong>{bv2.verified ? '✓ Verified' : 'Not verified'}</strong> · {formatBytes(bv2.size)}<small>{localTime(bv2.verifiedAt)}</small>{:else}No verified backup yet{/if}
+                <div class="device-backup-v2"><dt>Backup</dt><dd>{#if bv2}<strong>{bv2.verified ? '✓ Verified' : 'Not verified'}</strong> · {formatBytes(bv2.size)}<small>{localTime(bv2.verifiedAt)}</small>{:else}No verified backup yet{/if}
                   {#if line}<small class:warning={line.failed}>{line.text}</small>{#if line.detail}<details><summary>Raw error</summary><pre>{line.detail}</pre></details>{/if}{/if}
                   {#if backupV2Errors[node.id]}<small class="warning">Request failed: <code>{backupV2Errors[node.id]}</code></small>{/if}
                   {#if canWrite && node.revokedAt === null}<span class="device-row-actions">
