@@ -168,7 +168,8 @@ func (m *AuthMiddleware) Wrap(next http.Handler) http.Handler {
 			return
 		}
 
-		userID, err := m.resolveToken(r.Context(), token)
+		ref, err := m.bindToken(r.Context(), token)
+		userID := ref.user
 		if errors.Is(err, credentialpause.ErrPaused) {
 			path := credentialpause.ConnectionsPage
 			if strings.HasPrefix(token, accesstoken.Prefix) {
@@ -192,6 +193,7 @@ func (m *AuthMiddleware) Wrap(next http.Handler) http.Handler {
 		}
 		tagIDs := m.users.GetUserFilterTagIDs(r.Context(), user.ID)
 		ctx := login.WithUser(r.Context(), user, tagIDs)
+		ctx = context.WithValue(ctx, bindingKey{}, ref)
 		serveWithSession(next, w, r, ctx, false)
 	})
 }

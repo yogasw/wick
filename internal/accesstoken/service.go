@@ -169,6 +169,20 @@ func (s *Service) AuthenticateToken(ctx context.Context, plain string) (*entity.
 	if err != nil {
 		return nil, ErrInvalid
 	}
+	return s.activeToken(ctx, row)
+}
+
+// Revalidate checks a previously authenticated token reference. IDs are not credentials.
+func (s *Service) Revalidate(ctx context.Context, id, userID string) error {
+	row, err := s.repo.GetForUser(ctx, id, userID)
+	if err != nil || row.RevokedAt != nil {
+		return ErrInvalid
+	}
+	_, err = s.activeToken(ctx, row)
+	return err
+}
+
+func (s *Service) activeToken(ctx context.Context, row *entity.PersonalAccessToken) (*entity.PersonalAccessToken, error) {
 	if row.PausedAt != nil {
 		return nil, credentialpause.ErrPaused
 	}

@@ -321,7 +321,16 @@ func (a *activityTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		a.s.touch(-1)
 		return nil, err
 	}
-	resp.Body = &activityBody{ReadCloser: resp.Body, done: sync.OnceFunc(func() { a.s.touch(-1) })}
+	body := &activityBody{ReadCloser: resp.Body, done: sync.OnceFunc(func() { a.s.touch(-1) })}
+	// ReverseProxy needs a writable body to tunnel an upgraded connection.
+	if rw, ok := resp.Body.(io.ReadWriteCloser); ok && resp.StatusCode == http.StatusSwitchingProtocols {
+		resp.Body = struct {
+			*activityBody
+			io.Writer
+		}{body, rw}
+	} else {
+		resp.Body = body
+	}
 	return resp, nil
 }
 
