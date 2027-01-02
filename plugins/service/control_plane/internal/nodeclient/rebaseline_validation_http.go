@@ -173,8 +173,9 @@ func (s *Session) rebaselineValidationCall(ctx context.Context, op string, i reb
 	if e != nil {
 		return errRebaselineValidation
 	}
-	ctx, cancel := context.WithTimeout(ctx, requestLimit)
+	ctx, cancel := context.WithTimeout(ctx, rebaselineValidationRequestLimit)
 	defer cancel()
+	httpClient := s.rebaselineValidationHTTP()
 	return s.withNodeSequence(ctx, func(seq uint64) error {
 		input := deviceProofInput(i.Workspace, i.Actor, syncProofPath, s.token, seq, raw)
 		proof, e := s.client.device.signDeviceInput(input)
@@ -202,9 +203,9 @@ func (s *Session) rebaselineValidationCall(ctx context.Context, op string, i reb
 		if len(payload) > 0 {
 			req.Header.Set("Content-Type", "application/json")
 		}
-		response, e := s.client.http.Do(req)
+		response, e := httpClient.Do(req)
 		if e != nil {
-			return fmt.Errorf("%w: %s_transport", errRebaselineValidation, op)
+			return fmt.Errorf("%w: %s_transport: %.160s", errRebaselineValidation, op, e.Error())
 		}
 		defer response.Body.Close()
 		if response.StatusCode == http.StatusTooManyRequests {
@@ -263,4 +264,20 @@ func rebaselineValidationRefusal(body io.Reader) error {
 		return &RebaselineValidationRefused{Reason: "rebaseline_unavailable"}
 	}
 	return &RebaselineValidationRefused{Reason: v.Error}
+}
+
+// rebaselineValidationRequestLimit bounds one validation poll/read/report.
+// Each answers only after a server-side proof pass (about 30 s live), which
+// the enrolled transport's 10 s response-header timeout always hung up on.
+var rebaselineValidationRequestLimit = 2 * time.Minute
+
+func (s *Session) rebaselineValidationHTTP() *http.Client {
+	base := s.client.http
+	if base == nil || base.Transport == nil {
+		return base
+	}
+	if clone, _, ok := cloneGateTransport(base.Transport, rebaselineValidationRequestLimit); ok {
+		return &http.Client{Transport: clone, Timeout: rebaselineValidationRequestLimit, CheckRedirect: base.CheckRedirect}
+	}
+	return base
 }
