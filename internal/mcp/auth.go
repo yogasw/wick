@@ -168,7 +168,7 @@ func (m *AuthMiddleware) Wrap(next http.Handler) http.Handler {
 			return
 		}
 
-		userID, err := m.resolveToken(r.Context(), token)
+		ref, err := m.resolveToken(r.Context(), token)
 		if errors.Is(err, credentialpause.ErrPaused) {
 			path := credentialpause.ConnectionsPage
 			if strings.HasPrefix(token, accesstoken.Prefix) {
@@ -181,17 +181,12 @@ func (m *AuthMiddleware) Wrap(next http.Handler) http.Handler {
 			m.reject(w, "invalid_token")
 			return
 		}
-		user, err := m.users.GetUserByID(r.Context(), userID)
-		if err != nil || user == nil {
-			m.reject(w, "invalid_token")
+		ctx, rejection := m.userContext(r.Context(), ref.user)
+		if rejection != "" {
+			m.reject(w, rejection)
 			return
 		}
-		if !user.Approved {
-			m.reject(w, "insufficient_scope")
-			return
-		}
-		tagIDs := m.users.GetUserFilterTagIDs(r.Context(), user.ID)
-		ctx := login.WithUser(r.Context(), user, tagIDs)
+		ctx = context.WithValue(ctx, bindingKey{}, ref)
 		serveWithSession(next, w, r, ctx, false)
 	})
 }
@@ -224,16 +219,61 @@ func serveWithSession(next http.Handler, w http.ResponseWriter, r *http.Request,
 	next.ServeHTTP(w, r.WithContext(ctx))
 }
 
-// resolveToken dispatches by token shape. PAT prefix → accesstoken
-// path; anything else → OAuth (when wired) or reject.
-func (m *AuthMiddleware) resolveToken(ctx context.Context, token string) (string, error) {
+// Only AuthMiddleware can establish a credential binding. Never derive it
+// from tool arguments, a plugin-supplied owner, or a session header.
+type bindingKey struct{}
+type binding struct{ user, kind, id string }
+
+type oauthReference interface {
+	AuthenticateToken(context.Context, string) (*entity.OAuthToken, error)
+	Revalidate(context.Context, string, string) error
+}
+
+func (m *AuthMiddleware) resolveToken(ctx context.Context, token string) (binding, error) {
 	if strings.HasPrefix(token, accesstoken.Prefix) {
-		return m.tokens.Authenticate(ctx, token)
+		row, err := m.tokens.AuthenticateToken(ctx, token)
+		if err != nil {
+			return binding{}, err
+		}
+		return binding{row.UserID, "pat", row.ID}, nil
 	}
-	if m.oauth != nil {
-		return m.oauth.Authenticate(ctx, token)
+	if oauth, ok := m.oauth.(oauthReference); ok {
+		row, err := oauth.AuthenticateToken(ctx, token)
+		if err != nil {
+			return binding{}, err
+		}
+		return binding{row.UserID, "oauth", row.ID}, nil
 	}
-	return "", errors.New("no validator for token")
+	if m.oauth == nil {
+		return binding{}, errors.New("no validator for token")
+	}
+	id, err := m.oauth.Authenticate(ctx, token)
+	return binding{user: id}, err
+}
+
+func (m *AuthMiddleware) recheck(ctx context.Context, b binding) bool {
+	switch b.kind {
+	case "pat":
+		return m.tokens != nil && m.tokens.Revalidate(ctx, b.id, b.user) == nil
+	case "oauth":
+		oauth, ok := m.oauth.(oauthReference)
+		return ok && oauth.Revalidate(ctx, b.id, b.user) == nil
+	}
+	return false
+}
+
+// userContext resolves the current approval and filter tags for both HTTP
+// and delegated calls. Only the original HTTP request gets an issuer binding.
+func (m *AuthMiddleware) userContext(ctx context.Context, id string) (context.Context, string) {
+	user, err := m.users.GetUserByID(ctx, id)
+	if err != nil || user == nil || user.ID != id || id == "" {
+		return ctx, "invalid_token"
+	}
+	if !user.Approved {
+		return ctx, "insufficient_scope"
+	}
+	tags := m.users.GetUserFilterTagIDs(ctx, id)
+	return login.WithUser(ctx, user, tags), ""
 }
 
 // reject writes a 401 with the WWW-Authenticate challenge per RFC

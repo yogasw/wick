@@ -188,6 +188,7 @@ type Status struct {
 // Supervisor keeps one service plugin process running: spawn, push config,
 // watch for exit, restart with backoff 1s→30s until Stop.
 type Supervisor struct {
+	endProcess           func()
 	key, binary, sockDir string
 	spawn                spawnFn
 	// env is called before every spawn (callback token, base URL).
@@ -321,7 +322,16 @@ func (a *activityTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		a.s.touch(-1)
 		return nil, err
 	}
-	resp.Body = &activityBody{ReadCloser: resp.Body, done: sync.OnceFunc(func() { a.s.touch(-1) })}
+	body := &activityBody{ReadCloser: resp.Body, done: sync.OnceFunc(func() { a.s.touch(-1) })}
+	// ReverseProxy needs a writable body to tunnel an upgraded connection.
+	if rw, ok := resp.Body.(io.ReadWriteCloser); ok && resp.StatusCode == http.StatusSwitchingProtocols {
+		resp.Body = struct {
+			*activityBody
+			io.Writer
+		}{body, rw}
+	} else {
+		resp.Body = body
+	}
 	return resp, nil
 }
 
@@ -429,6 +439,9 @@ func (s *Supervisor) loop(ctx context.Context, wake chan struct{}) {
 		started := time.Now()
 		exited, err := s.runOnce(ctx)
 		s.finishWake()
+		if (err != nil || ctx.Err() != nil) && s.endProcess != nil {
+			s.endProcess()
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -436,6 +449,9 @@ func (s *Supervisor) loop(ctx context.Context, wake chan struct{}) {
 			s.Logs.Printf("start failed: %v", err)
 		} else {
 			slept, done := s.watch(ctx, exited)
+			if s.endProcess != nil {
+				s.endProcess()
+			}
 			if done {
 				return
 			}
