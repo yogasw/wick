@@ -1,3 +1,4 @@
+import type { DeviceBuild } from './device-repair.ts'
 import type { BackupV2Env } from './backup-v2.ts'
 import type {NativeRuntimeState} from "../../sync/native-runtime-observation.ts";
 import type {PhysicalDeltaRPC} from "../../sync/physical-delta-http.ts";
@@ -40,6 +41,7 @@ export interface NodeRecord {
   version: string | null
   deltaSyncReadyAt?: number
   nativeRuntime?: NativeRuntimeState
+  build?: DeviceBuild
 }
 
 export type PublicNode = Omit<NodeRecord,
@@ -192,6 +194,10 @@ export interface WorkerEnv extends BackupV2Env {
   KEY_ENVELOPE_PUBLISHER?: KeyEnvelopePublisherRPC
   KEY_ENVELOPE_RECIPIENT?: KeyEnvelopeRecipientRPC
   REVOCATION_FANOUT_ENABLED?: string
+  // Fix / Update targets (plain vars): a version tag or commit; repo = https URL.
+  TARGET_CORE_REF?: string
+  TARGET_PLUGIN_REF?: string
+  TARGET_REPO?: string
   SYNC_AUTHORITY_STATUS_MODE?:string
   SYNC_AUTHORITY_GRAPH_ID?:string
   SYNC_AUTHORITY_STATUS?:{readiness():Promise<unknown>;backupProgress?():Promise<unknown>}

@@ -18,6 +18,7 @@ import type {JoinSuccessorIntent} from "./join-successor.ts";
 import {replaceJoinWithSuccessor,acknowledgeJoin,claimJoin,joinAuthority,joinSourceLive,joinStrategyReady,
     parseJoinDecision,parseRecoveryPublic,readJoin,recordJoin,revokeJoin,resumeJoinIntent} from "./database-join.ts"
 import type {DatabaseJoinDecision,DatabaseJoinStrategy,PendingDatabaseJoin,JoinRecipient,JoinOwnerProof} from "./database-join.ts"
+import { deviceTargets, installCommand, installLLMText, installTokenDenial, installTokenPrefix, INSTALL_REPORT_TTL, newInstallTokenRecord, parseDeviceBuild, parseInstallReport, renderInstallScript, scriptSHA256, supportsRepair, versionStatus, type InstallTokenRecord } from './device-repair.ts'
 import { alarmRun, enqueueRevocation, pendingRevocation, pendingRevocationList, runRevocation, scheduleRevocationAlarm } from './revocation.ts'
 import { digest, isToken, sameOriginMutation, SignerRefused, signRegistryCommand, token, verifyEnrollment, verifyOwner } from './auth.ts'
 import { SQLiteStore } from './store.ts'
@@ -336,7 +337,7 @@ async function requestBackupV2(store: Store, nodeId: string, intent: BackupV2Int
     try { req = newBackupV2Request(intent, crypto.randomUUID(), current, tx.get<BackupV2Request>(backupV2RequestPrefix + nodeId)) }
     catch (err) { if (err instanceof BackupV2Error) throw new Problem(err.status, err.code); throw err }
     tx.put(backupV2RequestPrefix + nodeId, req)
-    audit(tx, 'backup_v2.' + (intent === 'backup_v2_run' ? 'run' : 'status') + '_requested', nodeId, current, req.id)
+    audit(tx, (intent === 'repair' ? 'device.repair' : 'backup_v2.' + (intent === 'backup_v2_run' ? 'run' : 'status')) + '_requested', nodeId, current, req.id)
     markWake(tx, wakeEnabled(env), nodeId)
     return reply({ request: req }, 202)
   })
@@ -1063,6 +1064,86 @@ function activeNodes(tx: Store): NodeRecord[] {
 
 const revokeComplete: RevocationComplete = (tx, node, now) => audit(tx, "node.revocation_complete", node, now)
 
+// ---- Fix / Update ----
+const REPAIR_ONLINE_MS = 20 * 60_000
+const REVOCATION_RETRY_COOLDOWN = 10_000
+
+// Owner: one-time install link bound to this node (hashed at rest, 15 min, single use).
+async function createInstallToken(store: Store, nodeId: string, request: Request, env: WorkerEnv, now: Now): Promise<Response> {
+  exact(await json(request), [])
+  const current = now(), secret = token(), hash = await digest(secret)
+  const gate = new URL(request.url).origin
+  const node = store.get<NodeRecord>('node:' + nodeId) ?? store.get<NodeRecord>('revoked-node:' + nodeId)
+  assert(node, 404, 'node_unavailable')
+  const targets = deviceTargets(env), status = versionStatus(node.build, targets)
+  const command = installCommand(gate, secret)
+  store.atomic(tx => {
+    for (const [key, r] of tx.list<InstallTokenRecord>(installTokenPrefix, maxRecords))
+      if (current > Math.max(r.expiresAt, r.reportUntil ?? 0)) tx.remove(key)
+    tx.put(installTokenPrefix + hash, newInstallTokenRecord(nodeId, current))
+    audit(tx, 'device.install_token_created', nodeId, current)
+  })
+  return reply({ command, expiresAt: current + 15 * 60_000, targets, versionStatus: status, llm: installLLMText(nodeId, command, targets, status) }, 201)
+}
+
+// Unauthenticated: the one-time token is the credential. Consumed on first fetch.
+async function serveInstallScript(store: Store, secret: string, request: Request, env: WorkerEnv, now: Now): Promise<Response> {
+  const hash = await digest(secret), current = now(), gate = new URL(request.url).origin
+  const record = store.atomic(tx => {
+    const r = tx.get<InstallTokenRecord>(installTokenPrefix + hash)
+    const denied = installTokenDenial(r, current)
+    if (denied) throw new Problem(denied === 'install_token_unknown' ? 404 : 410, denied)
+    const used = { ...r!, usedAt: current, reportUntil: current + INSTALL_REPORT_TTL }
+    tx.put(installTokenPrefix + hash, used)
+    audit(tx, 'device.install_script_served', used.nodeId, current)
+    return used
+  })
+  let script: string
+  try { script = renderInstallScript({ gate, token: secret, nodeId: record.nodeId, targets: deviceTargets(env) }) }
+  catch { throw new Problem(503, 'install_script_input_invalid') }
+  return new Response(script, { status: 200, headers: { 'content-type': 'text/x-shellscript; charset=utf-8', 'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff', 'x-wick-script-sha256': await scriptSHA256(script) } })
+}
+
+async function acceptInstallReport(store: Store, secret: string, request: Request, now: Now): Promise<Response> {
+  const body = await json(request), hash = await digest(secret), current = now()
+  const report = parseInstallReport(body, current)
+  assert(report, 400, 'install_report_invalid')
+  return store.atomic(tx => {
+    const r = tx.get<InstallTokenRecord>(installTokenPrefix + hash)
+    assert(r, 404, 'install_token_unknown')
+    assert(r.usedAt !== null, 409, 'install_token_not_used')
+    assert(r.reportUntil !== null && current <= r.reportUntil, 410, 'install_report_expired')
+    tx.put(installTokenPrefix + hash, { ...r, report })
+    audit(tx, 'device.install_' + report!.state, r.nodeId, current)
+    return reply({ ok: true })
+  })
+}
+
+// Owner: wake intent "repair" to an online node whose plugin reports it.
+async function requestRepair(store: Store, nodeId: string, request: Request, env: WorkerEnv, now: Now, wake?: HandleOptions['wake']): Promise<Response> {
+  const node = store.get<NodeRecord>('node:' + nodeId)
+  assert(node && node.revokedAt == null, 404, 'node_unavailable')
+  assert(supportsRepair(node.build), 409, 'repair_not_supported')
+  assert(node.lastSeen !== null && now() - node.lastSeen <= REPAIR_ONLINE_MS, 409, 'node_offline')
+  return await requestBackupV2(store, nodeId, 'repair', request, env, now, wake)
+}
+
+// Owner: "Retry now" for a pending revocation (same fence as the alarm).
+async function retryRevocation(store: Store, nodeId: string, request: Request, env: WorkerEnv, now: Now): Promise<Response> {
+  exact(await json(request), [])
+  const node = store.get<NodeRecord>('revoked-node:' + nodeId)
+  assert(node && node.revokedAt != null, 404, 'revocation_unavailable')
+  const before = pendingRevocationList(store, env).items.find(i => i.node === nodeId)
+  assert(pendingRevocation(store, env.WORKSPACE_ID, nodeId, env).length, 409, 'revocation_not_pending')
+  assert(!before?.lastAttemptAt || now() - before.lastAttemptAt >= REVOCATION_RETRY_COOLDOWN, 429, 'revocation_retry_cooldown')
+  store.atomic(tx => audit(tx, 'node.revocation_retry', nodeId, now()))
+  await runRevocation(store, env, nodeId, now, revokeComplete)
+  const pending = pendingRevocation(store, env.WORKSPACE_ID, nodeId, env)
+  const after = pendingRevocationList(store, env).items.find(i => i.node === nodeId)
+  return reply({ propagation: pending.length ? 'pending' : 'complete', pending, lastErrors: after?.lastErrors ?? [] }, pending.length ? 503 : 200)
+}
+
 export async function revoke(store: Store, env: WorkerEnv, actor: string, nodeId: string, current: number,
   schedule?: (time: number) => Promise<void>,closeDevice?:HandleOptions['closeWake']): Promise<Response> {
   // Arm before the tombstone/write and again afterwards to close the
@@ -1104,11 +1185,15 @@ export async function revoke(store: Store, env: WorkerEnv, actor: string, nodeId
   return reply({node:publicNode(node),propagation:pending.length ? "pending" : "complete",pending},pending.length ? 503 : 200)
 }
 
+function compactTargets(t: ReturnType<typeof deviceTargets>) {
+  return { ...(t.coreRef ? { coreRef: t.coreRef } : {}), ...(t.pluginRef ? { pluginRef: t.pluginRef } : {}), ...(t.repo ? { repo: t.repo } : {}) }
+}
+
 function nodeWork(tx: Store, node: NodeRecord, operation: string, body: JsonObject, current: number,
-  machineHeartbeat: boolean, deltaEnabled: boolean): object {
+  machineHeartbeat: boolean, deltaEnabled: boolean, targets?: ReturnType<typeof deviceTargets>): object {
   const prefix = 'command:' + node.id + ':'
   if (operation === 'heartbeat') {
-    exact(body, ['version'], machineHeartbeat ? ['deltaSyncReady', 'syncReceipt', 'joinRecoveryPublic', 'nativeRuntime'] : [])
+    exact(body, ['version'], machineHeartbeat ? ['deltaSyncReady', 'syncReceipt', 'joinRecoveryPublic', 'nativeRuntime', 'build'] : [])
     assert(displayLabel(body.version), 400, 'invalid_version')
     // This field is admitted only on the verified machine heartbeat. Its
     // values are observations, never permission or evidence for either sync path.
@@ -1117,10 +1202,13 @@ function nodeWork(tx: Store, node: NodeRecord, operation: string, body: JsonObje
       assert(runtime,400,'invalid_native_runtime')
       node.nativeRuntime={...runtime,observedAt:current}
     }
+    // Advisory build report, parsed tolerantly: a bad field is dropped, never a refused heartbeat.
+    const build = Object.hasOwn(body,'build') ? parseDeviceBuild(body.build, current) : null
+    if (build) node.build = build
     node.lastSeen = current
     node.version = body.version
     const sync = machineHeartbeat ? heartbeatSync(tx, node, body, current, deltaEnabled) : {}
-    return { node: publicNode(node), ...sync }
+    return { node: publicNode(node), ...sync, ...(build && targets ? { targets: compactTargets(targets) } : {}) }
   }
   if (operation === 'poll') {
     exact(body, [])
@@ -1210,7 +1298,7 @@ async function nodeRequest(store: Store, id: string, op: string, request: Reques
       assert(claim && claim.decision.graphId===env.SYNC_AUTHORITY_GRAPH_ID,409,'database_join_unavailable')
       pending=claim
     }
-    const result = nodeWork(tx,node,op,body,current,verifiedMachine,deltaSyncEnabled(env))
+    const result = nodeWork(tx,node,op,body,current,verifiedMachine,deltaSyncEnabled(env),deviceTargets(env))
     tx.put('node:' + node.id, node)
     return {result,pending}
   })
@@ -1364,6 +1452,9 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
     if (request.method === 'POST' && route && nodeOperations.has(route[2])) {
       return await nodeRequest(store, route[1], route[2], request, env, now, options.machineHeartbeat === true,options.wake)
     }
+    const install = /^\/install\/([A-Za-z0-9_-]{43})(\/report)?$/.exec(path)
+    if (install && request.method === 'GET' && !install[2]) return await serveInstallScript(store, install[1]!, request, env, now)
+    if (install && request.method === 'POST' && install[2]) return await acceptInstallReport(store, install[1]!, request, now)
     const actor = await owner(request, env)
     assert(actor, 401, 'owner_required')
     const pairingStatus = /^\/v1\/pairings\/([a-zA-Z0-9_-]{1,64})$/.exec(path)
@@ -1623,11 +1714,12 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
               j.recoveryIdentity}:{})}));
           // Presence only: signed action and runtime evidence windows are unchanged.
           const heartbeatStaleAfterMs=wakeEnabled(env)?20*60_000:5*60_000;
+          const targets=deviceTargets(env);
           const heartbeatStatus=node.revokedAt!==null?"revoked":node.lastSeen===null?"never":current-node.lastSeen>heartbeatStaleAfterMs?
           "stale":"current";
           const admin=wickAdminOrigin(env,node);
           const rb=rebaselineRows.find(r=>(r.role==='source'?r.sourceNode:r.validatorNode)===node.id);
-          return {...node,heartbeatStatus,...(wakeEnabled(env)?{heartbeatStaleAfterMs}:{}),...(successorSummary?.nodeId===node.id?{joinSuccessor:{sourceNode:
+          return {...node,heartbeatStatus,versionStatus:versionStatus(node.build,targets),repairSupported:supportsRepair(node.build),...(wakeEnabled(env)?{heartbeatStaleAfterMs}:{}),...(successorSummary?.nodeId===node.id?{joinSuccessor:{sourceNode:
                 successorSummary.sourceNode,manifestDigest:successorSummary.manifestDigest,receiptDigest:
                 successorSummary.receiptDigest,keyEpoch:successorSummary.keyEpoch,policyEpoch:successorSummary.policyEpoch}}:{}),
             ...(rb?{rebaseline:rb}:{}),
@@ -1691,7 +1783,8 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
         ...(env.GATE_JOIN_PASSKEY_REQUIRED!==undefined?{logicalJoinPasskey:env.GATE_JOIN_PASSKEY_REQUIRED==='true'&&!!env.JOIN_INVITATION_APPROVAL}:{}),
         storageMetadata: typeof env.STORAGE_METADATA?.usage === 'function',
       } : null
-      return reply({ nodes, mode: dashboardMode(env), ...(revocations.count ? {pendingRevocations: revocations.count, pendingRevocationDetails: revocations.items} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) })
+      const listTargets = deviceTargets(env)
+      return reply({ nodes, mode: dashboardMode(env), ...(listTargets.coreRef || listTargets.pluginRef || listTargets.repo ? { targets: listTargets } : {}), ...(revocations.count ? {pendingRevocations: revocations.count, pendingRevocationDetails: revocations.items} : {}), ...(pairingSetup ? {pairingSetup} : {}), ...(infrastructure ? {infrastructure} : {}) })
     }
     const revocation = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/revocation$/.exec(path)
     if (request.method === 'GET' && revocation) {
@@ -1721,6 +1814,13 @@ export async function handle(request: Request, env: WorkerEnv, store: Store, opt
       if (backupV2Owner) {
         assert(request.url === new URL(request.url).origin + path, 400, 'invalid_backup_v2_request_path')
         return await requestBackupV2(store, backupV2Owner[1]!, backupV2Owner[2] === 'run' ? 'backup_v2_run' : 'backup_v2_status', request, env, now, options.wake)
+      }
+      const deviceAction = /^\/v1\/nodes\/([a-zA-Z0-9_-]{1,64})\/(install-token|repair|revocation\/retry)$/.exec(path)
+      if (deviceAction) {
+        assert(request.url === new URL(request.url).origin + path, 400, 'invalid_device_action_path')
+        if (deviceAction[2] === 'install-token') return await createInstallToken(store, deviceAction[1]!, request, env, now)
+        if (deviceAction[2] === 'repair') return await requestRepair(store, deviceAction[1]!, request, env, now, options.wake)
+        return await retryRevocation(store, deviceAction[1]!, request, env, now)
       }
       if (route?.[2] === 'commands') return await createCommand(store, route[1], request, env, now, sign)
       if (route?.[2] === 'revoke') {

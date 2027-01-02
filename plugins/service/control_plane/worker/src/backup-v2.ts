@@ -387,7 +387,7 @@ export function changesOwnerStatus(devices: ChangesDevice[]) {
 // The owner stores one request per device and Gate wakes the node through
 // the existing wake socket. The node fetches it with "intent" (device proof)
 // and reports the outcome with "report". Never authorization for anything else.
-export type BackupV2Intent = 'backup_v2_run' | 'backup_v2_status'
+export type BackupV2Intent = 'backup_v2_run' | 'backup_v2_status' | 'repair'
 export interface BackupV2Request { id: string; intent: BackupV2Intent; force: boolean; requestedAt: number; deliveredAt: number | null; completedAt: number | null }
 export interface BackupV2Report { requestId: string | null; intent: BackupV2Intent | null; state: string; reason: string | null; detail: string | null; verified: boolean; size: number | null; lastSuccessAt: number | null; lastCheckAt: number | null; reportedAt: number }
 export const BACKUP_V2_REQUEST_COOLDOWN = 15_000
@@ -400,7 +400,7 @@ const REPORT_TEXT_MAX = 2000
 
 export function newBackupV2Request(intent: BackupV2Intent, id: string, now: number, previous: BackupV2Request | null | undefined): BackupV2Request {
   if (previous && now - previous.requestedAt < BACKUP_V2_REQUEST_COOLDOWN) fail(429, 'backup_v2_request_cooldown')
-  return { id, intent, force: intent === 'backup_v2_run', requestedAt: now, deliveredAt: null, completedAt: null }
+  return { id, intent, force: intent !== 'backup_v2_status', requestedAt: now, deliveredAt: null, completedAt: null }
 }
 
 /** The request to hand the node on its next intent fetch, or null (none, already delivered, or expired). */
@@ -415,7 +415,7 @@ export function parseBackupV2Report(body: Record<string, unknown>, now: number):
   const ms = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null
   const state = text(body.state)
   if (!state || state.length > 32) fail(400, 'backup_v2_report_state_missing')
-  const intent = body.intent === 'backup_v2_run' || body.intent === 'backup_v2_status' ? body.intent : null
+  const intent = body.intent === 'backup_v2_run' || body.intent === 'backup_v2_status' || body.intent === 'repair' ? body.intent : null
   const requestId = typeof body.requestId === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(body.requestId) ? body.requestId : null
   return { requestId, intent, state: state!, reason: text(body.reason), detail: text(body.detail), verified: body.verified === true,
     size: typeof body.size === 'number' && Number.isSafeInteger(body.size) && body.size >= 0 ? body.size : null,
