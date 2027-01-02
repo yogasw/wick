@@ -56,10 +56,17 @@ export function memoizedLiveness<T extends LiveIdentity>(identity:T|undefined,no
     liveInFlight.set(key,{until:t+LIVE_CACHE_MS,value});
     return value;
   };
+  // A Workers RPC stub method is callable but not a real Function: reading
+  // .bind/.call/.apply on it names another remote property instead of
+  // Function.prototype, so authenticateIntent through v.bind(target) never
+  // reached the identity service (every physical/key/step-up proof denied).
+  // Forward as a plain method call on the binding at call time.
   return new Proxy(identity,{get(target,prop){
     if(prop==="isProofRegisteredAndNotRevoked")return check;
     const v=Reflect.get(target,prop);
-    return typeof v==="function"?v.bind(target):v;
+    if(typeof v!=="function"||prop==="then")return v;
+    const methods=target as unknown as Record<PropertyKey,(...args:unknown[])=>unknown>;
+    return (...args:unknown[])=>methods[prop](...args);
   }});
 }
 export function clearMemoizedLiveness(){liveInFlight.clear();}

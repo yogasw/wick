@@ -26,3 +26,17 @@ test("memoized liveness: one identity RPC per TTL for a live node, denials and e
   assert.equal(live.other(),"id","other methods pass through bound to the binding");
   assert.equal(memoizedLiveness(undefined),undefined);
 });
+
+test("memoized liveness forwards RPC-stub methods without Function.prototype (no bind/call/apply)",async()=>{
+  clearMemoizedLiveness();
+  const seen:unknown[][]=[];
+  // Like a Workers RPC stub method: callable, yet no Function.prototype, so
+  // .bind is not available on it.
+  const authenticateIntent=function(this:unknown,...args:unknown[]){seen.push([this===stub,...args]);return Promise.resolve({workspace:"ws",nodeId:"n"});};
+  Object.setPrototypeOf(authenticateIntent,null);
+  const stub={authenticateIntent,async isProofRegisteredAndNotRevoked(){return true;}};
+  assert.equal((authenticateIntent as unknown as {bind?:unknown}).bind,undefined);
+  const live=memoizedLiveness(stub)!;
+  assert.deepEqual(await live.authenticateIntent("ws","n",1),{workspace:"ws",nodeId:"n"});
+  assert.deepEqual(seen,[[true,"ws","n",1]],"called as a method on the binding with the exact arguments");
+});
