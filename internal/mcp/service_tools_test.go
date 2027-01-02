@@ -114,7 +114,7 @@ func TestServiceUserContext(t *testing.T) {
 			t.Fatalf("got %q, want %q", rejection, tc.want)
 		}
 		if ctx.Value(bindingKey{}) != nil {
-			t.Fatal("loading a user must not grant ticket issuance")
+			t.Fatal("loading a user must not authorize delegation")
 		}
 	}
 }
